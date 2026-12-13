@@ -27259,6 +27259,7 @@ async def _exec_mass_report(
                  op_id, len(_already_reported))
 
     ok_count, fail_count = 0, 0
+    msgs_total = peer_total = opened_total = left_total = blocked_total = 0
     total = len(accounts)
 
     for idx, acc in enumerate(accounts, 1):
@@ -27273,14 +27274,23 @@ async def _exec_mass_report(
                 pool, "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
             continue
         try:
-            if mode == "msg" and msg_ids:
-                res = await rep.report_message(
-                    acc["session_str"], dict(acc), target, msg_ids, reason, report_text
-                )
-            else:
-                res = await rep.report_peer(
-                    acc["session_str"], dict(acc), target, reason, report_text
-                )
+            # Полный путь человека: открыть ресурс (вступить / «Старт» боту) →
+            # выбрать сообщения ресурса → «Пожаловаться» → заблокировать
+            # (бот/пользователь) или покинуть (канал/чат). Явные msg_ids
+            # владельца приоритетнее автоподбора.
+            res = await rep.report_resource(
+                acc["session_str"], dict(acc), target, reason, report_text,
+                msg_ids=(msg_ids if mode == "msg" else None),
+            )
+            msgs_total += int(res.get("msgs_reported") or 0)
+            if res.get("peer_reported"):
+                peer_total += 1
+            if res.get("joined") or res.get("started_bot"):
+                opened_total += 1
+            if res.get("left"):
+                left_total += 1
+            if res.get("blocked"):
+                blocked_total += 1
             if res["ok"]:
                 ok_count += 1
                 # _safe_execute, а не pool.execute: жалоба уже отправлена, и
@@ -27334,6 +27344,11 @@ async def _exec_mass_report(
     summary = (
         f"🚨 Жалобы на {target} [{reason_label}]\n"
         f"{head}{scope}"
+        + (f"\n🚪 Открыли ресурс: {opened_total}" if opened_total else "")
+        + (f"\n📝 Жалоб на сообщения: {msgs_total}, на ресурс: {peer_total}"
+           if (msgs_total or peer_total) else "")
+        + (f"\n🚫 Заблокировали: {blocked_total}" if blocked_total else "")
+        + (f"\n👋 Покинули: {left_total}" if left_total else "")
         + (f"\n⚠️ Ошибок: {fail_count}" if fail_count else "")
         + (f"\n{_why_frag}" if _why_frag else "")
         + "\nЗапрос отправлен в Telegram — это не подтверждение рассмотрения "
@@ -27357,6 +27372,8 @@ async def _exec_mass_report(
         except Exception:
             log.debug("mass_report case store failed op=%s", op_id, exc_info=True)
     return {"status": status, "ok": ok_count, "failed": fail_count,
+            "msgs_reported": msgs_total, "peer_reported": peer_total,
+            "opened": opened_total, "left": left_total, "blocked": blocked_total,
             "busy": _busy_cnt, "skipped_quarantine": _skipped_quar,
             "unused_reasons": _why_counts, "summary": summary}
 

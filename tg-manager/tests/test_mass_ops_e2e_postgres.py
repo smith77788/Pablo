@@ -78,6 +78,13 @@ class _Stand:
             return {"ok": False, "error": "ReportDeclined"}
         return {"ok": True}
 
+    async def _report_resource(self, session, acc, target, reason, text="",
+                               msg_ids=None, *a, **k):
+        if self.mode == "error":
+            return {"ok": False, "error": "ReportDeclined"}
+        return {"ok": True, "peer_reported": True, "msgs_reported": 1,
+                "joined": True, "left": True}
+
     async def _send_dm(self, session_str, user_id, text, _acc=None, username=None, **k):
         if self.mode == "error":
             return {"status": "blocked", "error": "UserPrivacyRestricted"}
@@ -290,6 +297,7 @@ def stand():
         "leave_channel": account_manager.leave_channel,
         "report_peer": reporter_engine.report_peer,
         "report_message": reporter_engine.report_message,
+        "report_resource": reporter_engine.report_resource,
         "send_dm": dm_engine.send_dm,
         "post_to_channel": account_manager.post_to_channel,
         "get_dialogs": account_manager.get_dialogs,
@@ -301,6 +309,7 @@ def stand():
     account_manager.leave_channel = s._leave
     reporter_engine.report_peer = s._report_peer
     reporter_engine.report_message = s._report_message
+    reporter_engine.report_resource = s._report_resource
     dm_engine.send_dm = s._send_dm
     account_manager.post_to_channel = s._post_to_channel
     account_manager.get_dialogs = s._get_dialogs
@@ -331,6 +340,7 @@ def stand():
     account_manager.leave_channel = _orig["leave_channel"]
     reporter_engine.report_peer = _orig["report_peer"]
     reporter_engine.report_message = _orig["report_message"]
+    reporter_engine.report_resource = _orig["report_resource"]
     dm_engine.send_dm = _orig["send_dm"]
     account_manager.post_to_channel = _orig["post_to_channel"]
     account_manager.get_dialogs = _orig["get_dialogs"]
