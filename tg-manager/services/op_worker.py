@@ -23027,7 +23027,8 @@ async def _exec_boost_bot_starts(
         starts_per_min = int(params.get("starts_per_min") or 1)
     except (TypeError, ValueError):
         starts_per_min = 1
-    if starts_per_min not in (1, 2, 3, 5):
+    # Любое значение 1–120 (не только 1/2/3/5): gap = 60/rate.
+    if not 1 <= starts_per_min <= 120:
         starts_per_min = 1
     try:
         starts_per_account = int(params.get("starts_per_account") or 1)
@@ -23087,22 +23088,26 @@ async def _exec_boost_bot_starts(
 
         ok_count, fail_count = 0, 0
         total = len(accounts) * starts_per_account
+        _counts_lock = asyncio.Lock()
 
-        for idx, acc in enumerate(accounts, 1):
-            if await _is_cancelled(pool, op_id):
-                break
+        async def _run_one_account(idx: int, acc: dict) -> None:
+            """Один аккаунт ведёт СВОЙ ритм /start; аккаунты идут параллельно."""
+            nonlocal ok_count, fail_count
             _acc_key = f"acc#{acc['id']}"
             if _acc_key in _already_done:
-                # Работа сделана прошлым прогоном: засчитываем, иначе владелец
-                # увидит «2 из 40» на отработавшей операции и запустит её руками.
-                ok_count += starts_per_account
+                async with _counts_lock:
+                    ok_count += starts_per_account
                 await _safe_execute(
                     pool,
                     "UPDATE operation_queue SET done_items=done_items+$2 WHERE id=$1",
                     op_id, starts_per_account)
-                continue
-            acc_ok, acc_fail = 0, 0
+                return
+            acc_ok = 0
             try:
+                # Микро-сдвиг между аккаунтами: параллель, но не один и тот
+                # миллисекундный залп на Telegram.
+                if idx > 1:
+                    await asyncio.sleep(0.12 * idx)
                 for n in range(starts_per_account):
                     if await _is_cancelled(pool, op_id):
                         break
@@ -23110,8 +23115,8 @@ async def _exec_boost_bot_starts(
                         acc["session_str"], bot_username, payload, _acc=dict(acc)
                     )
                     if res.get("error"):
-                        acc_fail += 1
-                        fail_count += 1
+                        async with _counts_lock:
+                            fail_count += 1
                         await _record_boost_flood(pool, acc["id"], res.get("error") or "", op_id)
                         await _journal_write(
                             pool,
@@ -23119,12 +23124,12 @@ async def _exec_boost_bot_starts(
                             op_id, (idx - 1) * starts_per_account + n + 1, f"{_acc_key}#{n+1}",
                             (res.get("error") or "")[:200], int(acc["id"]),
                         )
-                        # Flood/ban — дальше с этого аккаунта не бьём.
                         if res.get("flood_wait") or res.get("banned") or res.get("proxy_error"):
                             break
                     else:
                         acc_ok += 1
-                        ok_count += 1
+                        async with _counts_lock:
+                            ok_count += 1
                     await _safe_execute(
                         pool, "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
                     if n + 1 < starts_per_account and not await _is_cancelled(pool, op_id):
@@ -23135,13 +23140,21 @@ async def _exec_boost_bot_starts(
                         pool, op_id, idx, _acc_key, acc_id=acc["id"])
             except Exception as exc:
                 log.warning("boost_bot_starts op=%d acc=%s: %s", op_id, acc.get("id"), exc)
-                fail_count += 1
+                async with _counts_lock:
+                    fail_count += 1
+
+        # Параллельно всеми аккаунтами (не по очереди): каждый держит свой
+        # интервал 60/rate, счётчики под замком.
+        await asyncio.gather(*(
+            _run_one_account(i, a) for i, a in enumerate(accounts, 1)
+        ))
 
         summary = (
             f"🚀 Тест бота: @{bot_username}"
             + (f" (payload: {payload})" if payload else "")
             + f"\n✅ /start: {ok_count}/{total}"
-            + f"\n⏱ Ритм: {starts_per_min}/мин · стартов с аккаунта: {starts_per_account}"
+            + f"\n⏱ Ритм: {starts_per_min}/мин с аккаунта · стартов: {starts_per_account}"
+            + f"\n👥 Аккаунтов: {len(accounts)} — работали одновременно"
             + (f"\n⚠️ Ошибок: {fail_count}" if fail_count else "")
             + (f"\n💎 Пропущено не-Premium: {skipped_premium}" if skipped_premium else "")
             + (f"\n🛡 Пропущено (риск-пульс): {skipped_quar}" if skipped_quar else "")

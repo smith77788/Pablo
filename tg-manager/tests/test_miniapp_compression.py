@@ -333,9 +333,12 @@ def test_gzip_unsupported_system_keeps_working(monkeypatch):
 def test_dense_gzip_is_bounded_to_medium_external_scripts():
     from services import miniapp_gzip
 
+    assert miniapp_gzip._level(8 * 1024, False) == 9
     assert miniapp_gzip._level(24 * 1024, False) == 9
     assert miniapp_gzip._level(120 * 1024, False) == 9
-    assert miniapp_gzip._level(24 * 1024 - 1, True) == 9
+    assert miniapp_gzip._level(8 * 1024 - 1, True) == 9
+    assert miniapp_gzip._level(8 * 1024, True) == 10
+    assert miniapp_gzip._level(24 * 1024 - 1, True) == 10
     assert miniapp_gzip._level(24 * 1024, True) == 10
     assert miniapp_gzip._level(120 * 1024, True) == 10
     assert miniapp_gzip._level(120 * 1024 + 1, True) == 9

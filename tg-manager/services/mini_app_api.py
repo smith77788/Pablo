@@ -2937,6 +2937,34 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
 
     app.middlewares.append(platform_ban_middleware)
 
+    # Тело изменяющего запроса Mini App — всегда JSON-ОБЪЕКТ: клиент ни в одной
+    # ручке не шлёт массив или голое значение. Пробой всех 656 изменяющих
+    # ручек на живой базе (12.12.2026): тело-список или null роняло около двухсот
+    # из них на `body.get(...)` — AttributeError, лог исключения и 500 вместо
+    # честного 400. Чинить в каждой — оставить класс открытым для следующей,
+    # поэтому проверка формы стоит слоем, самым внутренним (после проверок
+    # доступа). Битый JSON сюда не относится: его по-прежнему разбирает ручка,
+    # у многих для него свой текст.
+    @web.middleware
+    async def json_object_body_middleware(request: web.Request, handler):
+        if (request.method in ("POST", "PUT", "PATCH", "DELETE")
+                and request.path.startswith("/api/miniapp/")
+                and request.content_type == "application/json"
+                and request.can_read_body):
+            raw = await request.read()  # aiohttp кэширует тело: ручка прочтёт его снова
+            if raw.strip():
+                try:
+                    parsed = json.loads(raw)
+                except ValueError:
+                    parsed = {}
+                if not isinstance(parsed, dict):
+                    log.info("miniapp %s %s: тело не объект JSON (%s)",
+                             request.method, request.path, type(parsed).__name__)
+                    return _err("Неверный формат запроса: ожидался объект JSON", 400)
+        return await handler(request)
+
+    app.middlewares.append(json_object_body_middleware)
+
     async def _apply_inline_migrations(application: web.Application) -> None:
         await apply_inline_migrations(pool)
         # Одна база людей, шаг 2: старые «Клиенты» переезжают в «Контакты»
@@ -4299,8 +4327,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 starts_per_min = int(body.get("starts_per_min") or 3)
             except (TypeError, ValueError):
                 starts_per_min = 3
-            if starts_per_min not in (1, 2, 3, 5):
-                return _err("Ритм: 1, 2, 3 или 5 /start в минуту", 400)
+            if not 1 <= starts_per_min <= 120:
+                return _err("Ритм: любое число от 1 до 120 /start в минуту", 400)
             try:
                 starts_per_account = int(body.get("starts_per_account") or 5)
             except (TypeError, ValueError):
@@ -11408,6 +11436,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     mini_app_ton_wallet.setup_routes(app, pool)
     mini_app_agent_bridge.setup_routes(app, pool)
     mini_app_bots.setup_routes(app, pool)
+    from services import mini_app_loadtest
+    mini_app_loadtest.setup_routes(app, pool)
     from services import mini_app_bot_settings
     mini_app_bot_settings.setup_routes(app, pool)
     from services import mini_app_owner_telegram
