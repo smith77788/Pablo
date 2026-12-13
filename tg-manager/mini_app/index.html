@@ -1907,6 +1907,18 @@ textarea.ff-control{resize:vertical}
   <div class="sub-sb" id="bd-body"><div class="spin-wrap"><div class="spin"></div></div></div>
 </div>
 
+<!-- ══════════════════════ BOT LOADTEST ══════════════════════ -->
+<div class="screen" id="s-bot-loadtest">
+  <div class="hdr">
+    <div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
+    <div class="hdr-title" id="ltTitle">⚡ Нагрузочный тест</div>
+  </div>
+  <div class="sub-sb">
+    <div class="hint" style="padding:0 16px 8px" id="ltBot"></div>
+    <div id="ltBody"></div>
+  </div>
+</div>
+
 <!-- ══════════════════════ AUTO-REPLIES ══════════════════════ -->
 <div class="screen" id="s-autoreplies">
   <div class="hdr">
@@ -6431,8 +6443,32 @@ textarea.ff-control{resize:vertical}
       </div>
       <div class="field" id="boostF-target"><label>Цель — чьи сторис смотреть (@username)</label><input type="text" id="boostTarget" placeholder="@username"></div>
       <div class="field" id="boostF-subtarget"><label>Канал/группа для вступления (@username или t.me/+hash)</label><input type="text" id="boostSubTarget" placeholder="@channel или t.me/+hash"></div>
-      <div class="field" id="boostF-botuser"><label>@username бота</label><input type="text" id="boostBotUsername" placeholder="@mybot"></div>
+      <div class="field" id="boostF-botuser"><label>Ссылка на бота</label><input type="text" id="boostBotUsername" placeholder="https://t.me/mybot или @mybot"></div>
       <div class="field" id="boostF-payload"><label>Что придёт в /start (необязательно)</label><input type="text" id="boostPayload" placeholder="ref_XXXX"></div>
+      <div class="field" id="boostF-rate">
+        <label>Ритм: /start в минуту с каждого аккаунта</label>
+        <input type="number" id="boostRate" class="inp" value="3" min="1" max="120000" step="1" oninput="boostRateNote()">
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0">
+          <button type="button" class="btn btn-s" onclick="boostSetRate(1)">1</button>
+          <button type="button" class="btn btn-s" onclick="boostSetRate(3)">3</button>
+          <button type="button" class="btn btn-s" onclick="boostSetRate(10)">10</button>
+          <button type="button" class="btn btn-s" onclick="boostSetRate(60)">60</button>
+          <button type="button" class="btn btn-s" onclick="boostSetRate(1000)">1000</button>
+          <button type="button" class="btn btn-s" onclick="boostSetRate(60000)">60000</button>
+          <button type="button" class="btn btn-s" onclick="boostSetRate(120000)">120000</button>
+        </div>
+        <div class="field-note">Любое число от 1 до 120000. Интервал считается в миллисекундах.</div>
+      </div>
+      <div class="field" id="boostF-starts">
+        <label>Всего /start с каждого аккаунта</label>
+        <input type="number" id="boostStartsPerAcc" class="inp" value="5" min="1" max="120000" oninput="boostRateNote()">
+        <div class="field-note" id="boostRateNote">5 стартов по 3/мин — около 1,5 минуты с аккаунта. Все выбранные аккаунты работают одновременно.</div>
+      </div>
+      <div class="field" id="boostF-accpick">
+        <label>Аккаунты флота (несколько — работают вместе)</label>
+        <div id="boostFleetPick" class="field-note">Загружаю аккаунты…</div>
+        <div class="field-note">Без отметки — столько лучших, сколько указано ниже.</div>
+      </div>
       <div class="field" id="boostF-premium" style="display:none">
         <label>Фильтр аккаунтов</label>
         <select id="boostPremiumOnly" class="sel">
@@ -23315,13 +23351,67 @@ function boostSetType(t) {
   show('boostF-subtarget', t==='subscribers');
   show('boostF-botuser', t==='bot_starts');
   show('boostF-payload', t==='bot_starts');
+  show('boostF-rate', t==='bot_starts');
+  show('boostF-starts', t==='bot_starts');
+  show('boostF-accpick', t==='bot_starts');
   show('boostF-premium', t==='subscribers'||t==='bot_starts');
+  if (t==='bot_starts') {
+    loadBoostFleet();
+    boostRateNote();
+  }
+}
+function boostSetRate(n) {
+  const el = document.getElementById('boostRate');
+  if (el) el.value = String(n);
+  boostRateNote();
+}
+function boostRateNote() {
+  const note = document.getElementById('boostRateNote');
+  const rate = Math.max(1, Math.min(120000, parseInt(document.getElementById('boostRate')?.value) || 3));
+  const n = parseInt(document.getElementById('boostStartsPerAcc')?.value) || 5;
+  if (!note) return;
+  // Интервал между /start — в миллисекундах (не в секундах).
+  const gapMs = 60000 / rate;
+  const totalMs = n <= 1 ? 0 : (n - 1) * gapMs;
+  const fmtMs = (ms) => ms < 1 ? ms.toFixed(3) + ' мс'
+    : ms < 1000 ? Math.round(ms * 10) / 10 + ' мс'
+    : (Math.round(ms / 100) / 10) + ' с';
+  note.textContent = n <= 1
+    ? `1 /start сразу. Интервал ${fmtMs(gapMs)} между /start. Все аккаунты — одновременно.`
+    : `${n} стартов · интервал ${fmtMs(gapMs)} · около ${fmtMs(totalMs)} с аккаунта. Все выбранные аккаунты работают одновременно.`;
+}
+async function loadBoostFleet() {
+  const el = document.getElementById('boostFleetPick');
+  if (!el) return;
+  el.innerHTML = '<div class="field-note">Загружаю аккаунты…</div>';
+  try {
+    const d = await api('/api/miniapp/strike/status');
+    const fleet = (d && d.fleet) || [];
+    el.innerHTML = fleet.length ? fleet.map(a =>
+      `<label class="chk-row" style="display:flex;align-items:center;gap:8px;padding:5px 0;cursor:pointer">
+        <input type="checkbox" class="boostFleetCb" value="${esc(String(a.id))}">
+        <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(a.label||('#'+a.id))}</span>
+      </label>`
+    ).join('') + `<div style="display:flex;gap:8px;margin:4px 0">
+        <button type="button" class="btn btn-s" onclick="boostPickAllFleet(true)">Выбрать все</button>
+        <button type="button" class="btn btn-s" onclick="boostPickAllFleet(false)">Снять все</button>
+      </div>` : '<div class="field-note">Нет активных аккаунтов флота</div>';
+  } catch (e) {
+    el.innerHTML = empty('📇', 'Не удалось загрузить аккаунты', '');
+  }
+}
+function boostPickAllFleet(on) {
+  document.querySelectorAll('.boostFleetCb').forEach(cb => { cb.checked = !!on; });
+}
+function _boostPickedAccounts() {
+  return [...document.querySelectorAll('.boostFleetCb:checked')]
+    .map(cb => parseInt(cb.value)).filter(n => !isNaN(n));
 }
 // Наборы накрутки: тип и все поля формы под именем. Частая работа — одни и те
 // же каналы с тем же разбросом и числом аккаунтов; раньше всё вводилось заново.
 const BOOST_FIELDS = ['boostChannel','boostMsgIds','boostMsgId','boostEmojiMode','boostEmoji',
   'boostSpread','boostTarget','boostSubTarget','boostBotUsername','boostPayload',
-  'boostPremiumOnly','boostAccCount'];
+  'boostPremiumOnly','boostAccCount','boostRate','boostStartsPerAcc'];
 function _boostSnapshot() {
   const f = {};
   BOOST_FIELDS.forEach(id => { const el = document.getElementById(id); if (el) f[id] = el.value; });
@@ -23419,7 +23509,17 @@ async function submitBoost() {
     payload.bot_username=document.getElementById('boostBotUsername').value.trim();
     payload.payload=document.getElementById('boostPayload').value.trim();
     payload.premium_only=document.getElementById('boostPremiumOnly').value==='1';
-    if(!payload.bot_username){ errEl.textContent='Укажите @username бота'; return; }
+    payload.starts_per_min=parseInt(document.getElementById('boostRate')?.value)||3;
+    payload.starts_per_account=parseInt(document.getElementById('boostStartsPerAcc')?.value)||5;
+    if (!(payload.starts_per_min >= 1 && payload.starts_per_min <= 120000)) {
+      errEl.textContent='Ритм: любое число от 1 до 120000 в минуту'; return;
+    }
+    if (payload.starts_per_account < 1 || payload.starts_per_account > 120000) {
+      errEl.textContent='Число /start на аккаунт: 1–120000'; return;
+    }
+    const picked=_boostPickedAccounts();
+    if (picked.length) payload.account_ids=picked;
+    if(!payload.bot_username){ errEl.textContent='Укажите ссылку на бота или @username'; return; }
   }
   if (BOOST_TYPE==='views' || BOOST_TYPE==='reactions') {
     const _sp = parseInt(document.getElementById('boostSpread').value) || 0;
@@ -23429,20 +23529,23 @@ async function submitBoost() {
   // цель называем до нажатия, как в остальных массовых операциях.
   const _bLbl = {views:'Накрутить просмотры', reactions:'Поставить реакции',
                  stories:'Накрутить просмотры сторис', subscribers:'Привести подписчиков',
-                 bot_starts:'Накрутить запуски бота'}[BOOST_TYPE] || 'Запустить накрутку';
+                 bot_starts:'Запустить тестовые /start в боте'}[BOOST_TYPE] || 'Запустить накрутку';
   const _bTgt = payload.channel || payload.target || payload.bot_username || '';
-  const _bN = acc_count > 0 ? acc_count : 0;
+  const _bN = (payload.account_ids && payload.account_ids.length) || acc_count;
   const _bScale = _bN
     ? `${num(_bN)} ${plural(_bN,'аккаунтом','аккаунтами','аккаунтами')}`
     : 'доступными аккаунтами';
+  const _bExtra = BOOST_TYPE === 'bot_starts'
+    ? `\nРитм: ${payload.starts_per_min}/мин · стартов с аккаунта: ${payload.starts_per_account}`
+    : '';
   if (!await askConfirm(
-      `${_bLbl}${_bTgt ? ' для «' + _bTgt + '»' : ''} ${_bScale}?\n\n`
+      `${_bLbl}${_bTgt ? ' для «' + _bTgt + '»' : ''} ${_bScale}?${_bExtra}\n\n`
       + 'Действия выполнят живые аккаунты — это тратит их доверие и добавляет риск бана.')) return;
   const btn=document.getElementById('boostBtn'); btn.disabled=true; btn.textContent='Запускаю…';
   try {
     const r=await api('/api/miniapp/boost',{method:'POST',body:JSON.stringify(payload)});
-    saveFormPrefs('boostLast', {snap: _boostSnapshot()});
     toast(`🚀 Поставлено в очередь (#${r.op_id}) · ${r.accounts} акк.`);
+    try { saveFormPrefs('boostLast', {snap: _boostSnapshot()}); } catch(_) {}
     openBoost();
   } catch(e) { errEl.textContent=errRu(e,'Ошибка'); }
   finally { btn.disabled=false; btn.textContent='🚀 Запустить'; }
@@ -26625,9 +26728,12 @@ async function loadDashboardSeries() {
       ? `Последний замер: ${last.value} · дней с замерами: ${num(pts.length)}`
       : `Всего за период: ${num(Math.round(sum))} · дней с записями: ${num(pts.length)}`);
   } catch(e) {
-    if (box) { box.textContent = ''; box.style.display = 'none'; }
+    // Ошибку — в слот пустого состояния, а не во всю обёртку: обёртка держит
+    // canvas, и после её перезаписи «Повторить» находило null и график
+    // пропадал до перезапуска приложения.
+    if (cv) cv.style.display = 'none';
+    if (box) { box.style.display = 'block'; box.innerHTML = errHtml(errRu(e), 'loadDashboardSeries()'); }
     txt('dashSeriesSum', '');
-    txt('dashChartWrap', errHtml(errRu(e), 'loadDashboardSeries()'));
   }
 }
 
@@ -43856,6 +43962,7 @@ function renderAudSegChart(segments) {
 <script src="screens/bots_list.js"></script>
 <script src="screens/bot_detail.js"></script>
 <script src="screens/bot_serverless.js"></script>
+<script src="screens/bot_loadtest.js"></script>
 <script src="screens/bot_settings.js"></script>
 <script src="screens/bot_factory.js"></script>
 <script src="screens/bot_mesh.js"></script>

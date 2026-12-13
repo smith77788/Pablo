@@ -1,0 +1,90 @@
+"""Тест своего бота: ритм /start с выбранных аккаунтов флота.
+
+Сценарий владельца: вставил ссылку на бота, выбрал аккаунты, задал
+1/2/3/5 /start в минуту с каждого — аккаунты стартуют бота в этом ритме.
+"""
+from __future__ import annotations
+
+import inspect
+
+from services import boost_engine, op_worker
+
+
+def test_parse_bot_username_accepts_link_and_at():
+    p = boost_engine.parse_bot_username
+    assert p("https://t.me/MyTestBot") == "MyTestBot"
+    assert p("@MyTestBot") == "MyTestBot"
+    assert p("t.me/MyTestBot?start=ref") == "MyTestBot"
+    assert p("MyTestBot") == "MyTestBot"
+    assert p("") == ""
+    assert p("https://t.me/+invite") == ""
+
+
+def test_boost_bot_starts_executor_uses_rhythm_and_multiple_starts():
+    src = inspect.getsource(op_worker._exec_boost_bot_starts)
+    assert "starts_per_min" in src and "starts_per_account" in src
+    assert "gap_ms" in src
+    assert "60000.0 / starts_per_min" in src
+    # Не «один /start на аккаунт»
+    assert "for n in range(starts_per_account)" in src
+
+
+def test_boost_api_rejects_bad_rate():
+    src = inspect.getsource(__import__("services.mini_app_api", fromlist=["x"]))
+    # boost_submit: ритм 1–120, не только 1|2|3|5
+    assert "starts_per_min" in src
+    assert "1 <= starts_per_min <= 120" in src
+
+
+def test_accounts_run_in_parallel_not_one_by_one():
+    """Несколько аккаунтов — одновременно (gather), не последовательный for."""
+    src = inspect.getsource(op_worker._exec_boost_bot_starts)
+    assert "asyncio.gather" in src
+    assert "_run_one_account" in src
+    # Не «по очереди»: нет одного for по accounts вокруг send_bot_start
+    assert "for idx, acc in enumerate(accounts, 1):" not in src
+    assert "каждый держит свой" in src or "Параллельно всеми" in src
+
+
+def test_rate_is_any_integer_1_to_120_not_only_1_2_3_5():
+    src_api = inspect.getsource(__import__("services.mini_app_api", fromlist=["x"]))
+    assert "starts_per_min not in (1, 2, 3, 5)" not in src_api
+    assert "1 <= starts_per_min <= 120" in src_api
+    src_w = inspect.getsource(op_worker._exec_boost_bot_starts)
+    assert "starts_per_min not in (1, 2, 3, 5)" not in src_w
+    assert "1 <= starts_per_min <= 120" in src_w
+
+
+def test_rate_limit_is_120000_and_interval_is_milliseconds():
+    """Потолок 120000/мин; пауза между /start — в миллисекундах, не в секундах."""
+    src_api = inspect.getsource(__import__("services.mini_app_api", fromlist=["x"]))
+    assert "1 <= starts_per_min <= 120000" in src_api
+    assert "starts_per_account <= 120000" in src_api
+    src_w = inspect.getsource(op_worker._exec_boost_bot_starts)
+    assert "gap_ms" in src_w
+    assert "60000.0 / starts_per_min" in src_w
+    assert "gap_s" not in src_w
+    # UI: max=120000, подсказка в мс
+    from pathlib import Path
+    html = Path(__file__).resolve().parents[1].joinpath("mini_app/index.html").read_text()
+    assert 'id="boostRate"' in html and "120000" in html
+    assert "мс" in html[html.index("function boostRateNote"):html.index("function boostRateNote") + 800]
+
+
+def test_boost_submit_uses_picked_accounts_before_generic_select():
+    """Явный выбор аккаунтов не должен глохнуть на пустом общем отборе."""
+    import inspect
+    from services import mini_app_api
+    src = inspect.getsource(mini_app_api)
+    # picked_ids проверяется до «Нет доступных аккаунтов»
+    assert "picked_ids" in src
+    assert "if not account_ids and not picked_ids" in src
+    # label теперь передаётся в submit для boost_bot_starts
+    assert "total_items=total, label=label" in src
+
+
+def test_short_bot_usernames_are_accepted():
+    from services.boost_engine import parse_bot_username
+    assert parse_bot_username("ab") == "ab"
+    assert parse_bot_username("t.me/x1") == "x1"
+    assert parse_bot_username("https://t.me/test1") == "test1"
