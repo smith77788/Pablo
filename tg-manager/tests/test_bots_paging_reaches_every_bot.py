@@ -186,6 +186,34 @@ def test_access_check_closes_on_a_database_error():
     assert asyncio.run(M._user_can_use_bot(_Broken(), 555, 777)) is False
 
 
+def test_loadtest_is_owner_scoped_not_visibility_scoped():
+    """Нагрузка токеном бота — мутация, а не чтение видимости.
+
+    `_user_can_use_bot` (своё + экосистема + пространство) пропускает viewer'а
+    рабочего пространства: он бота ВИДИТ. Но loadtest берёт сохранённый токен
+    и гоняет трафик — это право владельца (`added_by`), как у create_deeplink
+    и прочих мутаций. Проверка видимости здесь открывала бы viewer'у кнопку
+    «запустить нагрузку» на чужого бота.
+    """
+    from aiohttp.test_utils import make_mocked_request
+    from services import mini_app_loadtest
+
+    pool = _Pool()
+    app = web.Application()
+    mini_app_loadtest.setup_routes(app, pool)
+    route = next(r for r in app.router.routes()
+                 if r.method == "POST" and "loadtest" in (r.resource.canonical or ""))
+    request = make_mocked_request(
+        "POST", "/api/miniapp/bot/1/loadtest", match_info={"bot_id": "1"})
+    response = asyncio.run(route.handler(request))
+    assert response.status == 404, (
+        "чужой (не added_by) получил не 404 — нагрузка токеном открыта не-владельцу")
+    q, args = pool.calls[0]
+    assert "added_by=$2" in q, (
+        "loadtest скоупится не по владельцу:\n" + q)
+    assert args == (1, UID), f"порядок параметров сменился: {args}"
+
+
 def test_count_and_list_agree_on_the_same_column():
     """Счёт по строкам обещал бы страницы, которых нет."""
     # Тело ручки по ТОЧНЫМ границам функции, в любом модуле API-слоя: срез

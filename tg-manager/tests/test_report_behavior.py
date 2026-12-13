@@ -525,3 +525,24 @@ def test_case_category_is_abuse_category_not_tg_reason():
     # Обратимость: категория → повод → категория для точных пар
     for cat in ("scam", "csam", "drugs", "spam", "privacy", "other"):
         assert ar.category_for_tg_reason(ar.tg_reason_for(cat)) in (cat, "porn")
+
+
+def test_compose_legal_letters_two_packages_and_rights_holder():
+    """Два письма: Telegram DSA + правообладатель; аватар — только иллюстрация."""
+    from services.abuse_report import compose_legal_letters
+
+    report = {"target": "@Abcdef", "category": "scam",
+              "evidence": ["https://t.me/abcdef/9"], "context": "Мошеннические схемы."}
+    letters = compose_legal_letters(report, {"username": "abcdef", "display_name": "Abc"},
+                                    ref_id="AR-1", rights_holder="brand@example.com",
+                                    sender_email="me@x.test", sender_name="Op")
+    assert len(letters) == 2
+    (tg_rc, tg_sub, tg_body), (rh_rc, rh_sub, rh_body) = letters
+    assert tg_rc == ["abuse@telegram.org"]
+    assert "DSA" in tg_sub or "Illegal" in tg_sub
+    assert "@abcdef" in tg_body or "abcdef" in tg_body
+    assert rh_rc == ["brand@example.com"]
+    assert "NOT attached" in tg_body or "NOT" in tg_body
+    # без правообладателя — одно письмо
+    one = compose_legal_letters(report, None, ref_id="AR-2")
+    assert len(one) == 1

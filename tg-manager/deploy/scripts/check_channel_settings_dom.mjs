@@ -22,7 +22,7 @@ try {
     const staleGate = new Promise(resolve=>{ staleRelease=resolve; });
     const postStarted = new Promise(resolve=>{ postBegin=resolve; });
     const postGate = new Promise(resolve=>{ postRelease=resolve; });
-    let reopenBegin, reopenRelease, channelReads = 0, renewed = false;
+    let reopenBegin, reopenRelease, channelReads = 0, authToken = "stub";
     let revokedBegin, revokedRelease;
     const revokedStarted = new Promise(resolve=>{ revokedBegin=resolve; });
     const revokedGate = new Promise(resolve=>{ revokedRelease=resolve; });
@@ -43,7 +43,7 @@ try {
       const req=route.request(),url=new URL(req.url()),p=url.pathname;
       if (url.hostname !== 'channelsettings.test') return route.abort();
       if (p.endsWith('/telegram-web-app.js')) return route.fulfill({contentType:'application/javascript',body:''});
-      if (p === '/api/miniapp/auth') return route.fulfill({json:{token:renewed?'renewed':'stub',user_id:1}});
+      if (p === '/api/miniapp/auth') return route.fulfill({json:{token:authToken,user_id:1}});
       const m=p.match(/^\/api\/miniapp\/channel\/(21|22|23|24|25)\/settings$/);
       if (m) {
         const id=m[1];
@@ -66,7 +66,7 @@ try {
         if (id==='24') {
           const auth=req.headers().authorization;
           renewalReads.push(auth);
-          if (auth==='Bearer stub') return route.fulfill({status:401,json:{error:'expired'}});
+          if (auth==='Bearer renewed-during-write') return route.fulfill({status:401,json:{error:'expired'}});
         }
         if (id==='25') { revokedBegin(); await revokedGate; }
         if (id==='21') channelReads++;
@@ -143,9 +143,22 @@ try {
         [['21','noforwards',true],['21','username','changed_name']]);
       await modal.getByRole('checkbox',{name:'Вступление по заявке',exact:false}).check();
       await reopenStarted;
+      authToken='renewed-during-write';
+      const sameProof=await page.evaluate(async()=>{
+        const scope=_editorAuth();
+        await _reAuth();
+        return TK==='renewed-during-write' && scope===_editorAuth();
+      });
+      assert.equal(sameProof,true);
       const readCount = channelReads;
       await page.evaluate(()=>{window.csReopened=openChSettings(21);});
       await modal.getByText('Загружаем настройки…',{exact:true}).waitFor();
+      // Let a prematurely issued read finish, then check while the write is still held.
+      const readBeforeWrite=await page.evaluate(async()=>Promise.race([
+        window.csReopened.then(()=>true),
+        new Promise(resolve=>setTimeout(()=>resolve(false),250)),
+      ]));
+      assert.equal(readBeforeWrite,false,'same-proof renewal must not read before the pending write');
       assert.equal(channelReads,readCount);
       reopenRelease();
       await page.evaluate(()=>window.csReopened);
@@ -161,9 +174,9 @@ try {
       assert.equal(await modal.getByRole('textbox',{name:'Публичный адрес'}).count(),0);
       await page.evaluate(()=>openChSettings(23));
       await modal.getByRole('button',{name:'Повторить',exact:true}).waitFor();
-      renewed=true;
+      authToken='renewed';
       await page.evaluate(()=>openChSettings(24));
-      assert.deepEqual(renewalReads,['Bearer stub','Bearer renewed']);
+      assert.deepEqual(renewalReads,['Bearer renewed-during-write','Bearer renewed']);
       assert.equal(await modal.getByText('Старый канал',{exact:true}).isVisible(),true,
         'same-proof 401 renewal must replace loading with the settings snapshot');
       await page.evaluate(()=>{window.csRevoked=openChSettings(25);});

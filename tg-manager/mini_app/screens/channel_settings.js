@@ -38,7 +38,8 @@ async function openChSettings(chId) {
     // Если диалог этого же ресурса открыли, пока старый POST ещё в полёте,
     // читаем Telegram после записи, а не показываем снимок до записи.
     const oldWrite = _csWrites.get(id);
-    if (oldWrite?.session === state.session) await oldWrite.done;
+    // The same signed owner can renew the bearer while that write is pending.
+    if (oldWrite?.scope === scope) await oldWrite.done;
     if (!active()) throw new Error('Сеанс изменился');
     const d = await api('/api/miniapp/channel/' + encodeURIComponent(id) + '/settings',
       {editorScope:scope, editorActive:active});
@@ -219,7 +220,7 @@ async function csSet(key, value, el, state = _csActive) {
   _csStatus('Сохраняем…');
   const request = api('/api/miniapp/channel/' + encodeURIComponent(state.id) + '/settings', {
     method:'POST', body:JSON.stringify({key,value,is_group:state.data.settings.is_group})});
-  const write = {session:state.session, done:request.then(()=>{},()=>{})};
+  const write = {scope:state.scope, done:request.then(()=>{},()=>{})};
   _csWrites.set(state.id, write);
   let message, failed = false;
   try {

@@ -1122,7 +1122,10 @@ def setup_routes(app: web.Application, pool) -> None:
         if mailbox_ids:
             base = {"target": target, "category": category,
                     "evidence": data.get("evidence"), "context": data.get("context"),
-                    "recipient_key": data.get("recipient_key")}
+                    "recipient_key": data.get("recipient_key"),
+                    "rights_holder": data.get("rights_holder") or data.get("rights_holder_email"),
+                    "sender_name": data.get("sender_name"),
+                    "card": data.get("card")}
             res = await abuse_report.send_report_multi(pool, uid, base, mailbox_ids)
             if res.get("status") == "invalid":
                 # Неполные данные письма. Если in-app ветка уже поставлена — не

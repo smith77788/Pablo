@@ -906,7 +906,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Неверный идентификатор сценария", 400)
         chat_id = None
         try:
-            body = await request.json() if request.can_read_body else {}
+            body = await request.json()
         except Exception:
             body = {}
         raw = (body or {}).get("chat_id") if isinstance(body, dict) else None
