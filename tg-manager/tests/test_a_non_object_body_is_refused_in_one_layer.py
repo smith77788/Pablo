@@ -79,3 +79,44 @@ def test_an_object_still_reaches_the_handler(monkeypatch):
 def test_broken_json_is_left_to_the_handler(monkeypatch):
     _, _, seen = _run(monkeypatch, _post("{not json"))
     assert seen == [""]  # ручка сама решила, что делать с битым телом
+
+
+def test_an_int_beyond_bigint_is_a_clean_400(monkeypatch):
+    status, data, seen = _run(monkeypatch, _post('{"id": "x", "n": [1, {"k": 1' + "0" * 30 + "}]}"))
+    assert status == 400
+    assert "число" in data.get("error", "").lower()
+    assert seen == []
+
+
+def test_bigint_edges_still_pass():
+    from services.mini_app_api import _has_oversized_int
+    assert not _has_oversized_int({"a": 2**63 - 1, "b": -(2**63), "c": True, "d": "9" * 40})
+    assert _has_oversized_int({"a": 2**63})
+    assert _has_oversized_int({"a": [[-(2**63) - 1]]})
+
+
+def test_a_nul_in_the_body_is_a_clean_400(monkeypatch):
+    status, _, seen = _run(monkeypatch, _post('{"id": "a\\u0000b"}'))
+    assert status == 400
+    assert seen == []
+
+
+def test_a_nul_in_the_query_is_refused_before_the_handler(monkeypatch):
+    async def send(client):
+        return await client.post(PATH + "?id=%00", data='{"id": "x"}',
+                                 headers={"Content-Type": "application/json"})
+    status, _, seen = _run(monkeypatch, send)
+    assert status == 400
+    assert seen == []
+
+
+def test_query_shape_rules():
+    from multidict import MultiDict
+    from services.mini_app_api import query_shape_error as q
+    assert q(MultiDict(id="1" + "0" * 30))
+    assert q(MultiDict(limit="-" + "9" * 25))
+    assert q(MultiDict(status="a\x00"))
+    assert q(MultiDict(id=str(2**63 - 1))) is None
+    assert q(MultiDict(id=str(-(2**63)))) is None
+    assert q(MultiDict(q="1" * 30)) is None  # поиск по длинной цепочке цифр — законен
+    assert q(MultiDict(limit="abc", days="")) is None  # разбор слов — дело ручки

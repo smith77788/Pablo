@@ -972,6 +972,71 @@ _BAD_BODY = ("Запрос не разобран: приложение отпр�
 _BODY_READERS = ("json", "post")
 
 
+_INT64_MAX = 2**63 - 1
+
+
+def _has_oversized_int(value, _depth: int = 0) -> bool:
+    """Есть ли в разобранном теле целое за пределами int64.
+
+    Ни одно поле Mini App не держит числа больше bigint: id Telegram и базы,
+    суммы в центах, лимиты. Такое число asyncpg отказывается кодировать
+    (DataError ← OverflowError), и пробой ручек на живой базе (13.12.2026)
+    показал 500 в шести ручках — у трёх своя общая ветка `except` с 500,
+    до страховочного слоя исключение не доходит. Поэтому отсекаем раньше,
+    одной проверкой формы тела. Глубина ограничена: тело — не дерево в сотни
+    уровней, а обход не должен стать способом нагрузить сервер."""
+    if _depth > 32:
+        return False
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return value > _INT64_MAX or value < -_INT64_MAX - 1
+    if isinstance(value, dict):
+        return any(_has_oversized_int(v, _depth + 1) for v in value.values())
+    if isinstance(value, list):
+        return any(_has_oversized_int(v, _depth + 1) for v in value)
+    return False
+
+
+def _has_nul(value, _depth: int = 0) -> bool:
+    """Есть ли нулевой символ в строке тела (в ключе или значении).
+
+    Postgres не хранит U+0000 в text: запрос с ним падает
+    CharacterNotInRepertoireError, и ручка отвечает 500. Ни одно поле Mini App
+    его не содержит законно."""
+    if _depth > 32:
+        return False
+    if isinstance(value, str):
+        return "\x00" in value
+    if isinstance(value, dict):
+        return any(_has_nul(k, _depth + 1) or _has_nul(v, _depth + 1)
+                   for k, v in value.items())
+    if isinstance(value, list):
+        return any(_has_nul(v, _depth + 1) for v in value)
+    return False
+
+
+# Поля строки запроса со свободным текстом: длинная цепочка цифр в поиске —
+# законный запрос, а не число-id.
+_FREE_TEXT_QUERY_KEYS = frozenset(("q", "query", "search", "text", "term"))
+_DIGITS_RE = re.compile(r"-?\d{19,}")
+
+
+def query_shape_error(query) -> str | None:
+    """Текст отказа 400, если строка запроса заведомо не годится для базы.
+
+    Пробой GET-ручек (13.12.2026): `%00` в любом параметре ронял в 500 двадцать
+    ручек, число больше bigint в id/limit — ещё десять. Ручки читают
+    параметры кто как, поэтому проверка — одна, слоем."""
+    for key, val in query.items():
+        if "\x00" in key or "\x00" in val:
+            return "Недопустимый символ в запросе"
+        if (key not in _FREE_TEXT_QUERY_KEYS and _DIGITS_RE.fullmatch(val.strip())
+                and not (-_INT64_MAX - 1 <= int(val) <= _INT64_MAX)):
+            return "Слишком большое число в запросе"
+    return None
+
+
 def bad_body_response(request, exc: BaseException):
     """Ответ 400, если тело прислано сломанным; иначе None.
 
@@ -2947,6 +3012,13 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     # у многих для него свой текст.
     @web.middleware
     async def json_object_body_middleware(request: web.Request, handler):
+        # Строка запроса — тем же слоем, для любого метода (см. query_shape_error).
+        if request.path.startswith("/api/miniapp/") and request.query_string:
+            bad = query_shape_error(request.query)
+            if bad:
+                log.info("miniapp %s %s: строка запроса отклонена (%s)",
+                         request.method, request.path, bad)
+                return _err(bad, 400)
         if (request.method in ("POST", "PUT", "PATCH", "DELETE")
                 and request.path.startswith("/api/miniapp/")
                 and request.content_type == "application/json"
@@ -2961,6 +3033,14 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                     log.info("miniapp %s %s: тело не объект JSON (%s)",
                              request.method, request.path, type(parsed).__name__)
                     return _err("Неверный формат запроса: ожидался объект JSON", 400)
+                if _has_oversized_int(parsed):
+                    log.info("miniapp %s %s: число в теле за пределами int64",
+                             request.method, request.path)
+                    return _err("Слишком большое число в запросе", 400)
+                if _has_nul(parsed):
+                    log.info("miniapp %s %s: нулевой символ в теле",
+                             request.method, request.path)
+                    return _err("Недопустимый символ в запросе", 400)
         return await handler(request)
 
     app.middlewares.append(json_object_body_middleware)
@@ -4215,6 +4295,11 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         except (TypeError, ValueError):
             acc_count = 0
 
+        # Явный выбор аккаунтов (bot_starts) — сильнее «N лучших». Проверяем
+        # его ДО общего отбора: иначе пустой общий SELECT давал 400, хотя
+        # владелец уже отметил конкретные аккаунты.
+        picked_ids = [int(x) for x in (body.get("account_ids") or []) if str(x).isdigit()]
+
         # Подбор аккаунтов как в боте: активные, без кулдауна, по trust_score.
         # Статус — по допуску (`account_clearance`): спам-блок и прогрев
         # годятся для просмотров, реакций, вступления и стартов ботов, а
@@ -4234,7 +4319,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             "ORDER BY trust_score DESC NULLS LAST LIMIT $2",
             uid, acc_count if acc_count > 0 else 1000)
         account_ids = [r["id"] for r in (rows or [])]
-        if not account_ids:
+        if not account_ids and not picked_ids:
             return _err("Нет доступных аккаунтов", 400)
 
         def _parse_ids(raw: str) -> list[int]:
@@ -4327,18 +4412,17 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 starts_per_min = int(body.get("starts_per_min") or 3)
             except (TypeError, ValueError):
                 starts_per_min = 3
-            if not 1 <= starts_per_min <= 120:
-                return _err("Ритм: любое число от 1 до 120 /start в минуту", 400)
+            if not 1 <= starts_per_min <= 120000:
+                return _err("Ритм: любое число от 1 до 120000 /start в минуту", 400)
             try:
                 starts_per_account = int(body.get("starts_per_account") or 5)
             except (TypeError, ValueError):
                 starts_per_account = 5
-            if not 1 <= starts_per_account <= 200:
-                return _err("Число /start на аккаунт: 1–200", 400)
+            if not 1 <= starts_per_account <= 120000:
+                return _err("Число /start на аккаунт: 1–120000", 400)
             # Явный выбор аккаунтов сильнее «N лучших».
-            picked = [int(x) for x in (body.get("account_ids") or []) if str(x).isdigit()]
+            picked = list(dict.fromkeys(picked_ids))[:200]
             if picked:
-                picked = list(dict.fromkeys(picked))[:200]
                 rows = await _safe_fetch(pool,
                     "SELECT id FROM tg_accounts "
                     "WHERE owner_id=$1 AND is_active=TRUE AND session_str IS NOT NULL "
@@ -4348,7 +4432,11 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                     uid, picked)
                 account_ids = [r["id"] for r in (rows or [])]
                 if not account_ids:
-                    return _err("Выбранные аккаунты недоступны (неактивны / кулдаун)", 400)
+                    return _err(
+                        "Выбранные аккаунты недоступны (неактивны / нет сессии / кулдаун). "
+                        "Снимите кулдаун или выберите другие.", 400)
+            elif not account_ids:
+                return _err("Нет доступных аккаунтов", 400)
             op_type = "boost_bot_starts"
             params = {
                 "bot_username": bot_username,
@@ -4375,7 +4463,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         try:
             if op_type in ("boost_subscribers", "boost_bot_starts"):
                 from services import operation_bus
-                op_id = await operation_bus.submit(pool, uid, op_type, params, total_items=total)
+                op_id = await operation_bus.submit(
+                    pool, uid, op_type, params, total_items=total, label=label)
             else:
                 op_id = await _obus.submit(
                     pool, uid, op_type, params, total_items=total, label=label)

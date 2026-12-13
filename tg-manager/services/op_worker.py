@@ -3007,14 +3007,14 @@ async def _claim_with_provisional(
         return []
 
 
-async def try_claim_accounts(acc_ids: list[int]) -> list[int]:
+async def try_claim_accounts(acc_ids: list[int], *, bg_wait_s: float | None = None) -> list[int]:
     """Захват под живые сессии; операция, не получившая НИЧЕГО, ждёт фон.
 
     Вне операции (прогрев, призрак, монитор) — ровно `_try_claim_accounts_now`.
     В операции отказанные аккаунты становятся спросом (см. выше), и если не
     выдано ни одного, а кого-то держит фоновый цикл этого процесса, — ждём до
-    _BG_HOLD_WAIT_S, пока он уступит. Частичный захват возвращается сразу, как
-    и раньше: исполнители умеют работать с тем, что дали.
+    _BG_HOLD_WAIT_S (или bg_wait_s), пока он уступит. Частичный захват
+    возвращается сразу, как и раньше: исполнители умеют работать с тем, что дали.
     """
     ids = [int(a) for a in acc_ids]
     granted = await _try_claim_accounts_now(ids)
@@ -3027,7 +3027,7 @@ async def try_claim_accounts(acc_ids: list[int]) -> list[int]:
     _note_op_demand(missing)
     if granted:
         return granted
-    return await claim_background_held(missing)
+    return await claim_background_held(missing, wait_s=bg_wait_s)
 
 
 async def claim_background_held(acc_ids: list[int], wait_s: float | None = None) -> list[int]:
@@ -23019,6 +23019,12 @@ async def _exec_boost_bot_starts(
     from services import account_manager
 
     bot_username = (params.get("bot_username") or "").strip().lstrip("@")
+    if bot_username and ("t.me/" in bot_username.lower() or "/" in bot_username):
+        try:
+            from services.boost_engine import parse_bot_username as _pbn
+            bot_username = _pbn(bot_username) or bot_username.lstrip("@")
+        except Exception:
+            pass
     payload = (params.get("payload") or "").strip() or None
     account_ids = [int(i) for i in (params.get("account_ids") or [])]
     premium_only = bool(params.get("premium_only"))
@@ -23027,15 +23033,16 @@ async def _exec_boost_bot_starts(
         starts_per_min = int(params.get("starts_per_min") or 1)
     except (TypeError, ValueError):
         starts_per_min = 1
-    # Любое значение 1–120 (не только 1/2/3/5): gap = 60/rate.
-    if not 1 <= starts_per_min <= 120:
+    # Любое значение 1–120000 (не только 1/2/3/5 и не «потолок 120»).
+    if not 1 <= starts_per_min <= 120000:
         starts_per_min = 1
     try:
         starts_per_account = int(params.get("starts_per_account") or 1)
     except (TypeError, ValueError):
         starts_per_account = 1
-    starts_per_account = max(1, min(200, starts_per_account))
-    gap_s = 60.0 / starts_per_min
+    starts_per_account = max(1, min(120000, starts_per_account))
+    # Интервал в миллисекундах: 60000 / rate. 120000/мин → 0.5 мс.
+    gap_ms = 60000.0 / starts_per_min
 
     if not bot_username or not account_ids:
         return {"status": "failed", "summary": "⚠️ Неполные параметры boost_bot_starts"}
@@ -23046,9 +23053,10 @@ async def _exec_boost_bot_starts(
         return {"status": "failed", "summary": await _no_accounts_summary(
             pool, owner_id, "bot_start", account_ids)}
 
-    # Отказной захват: каждый аккаунт работает своей живой сессией. Без захвата
-    # он мог параллельно вести другую операцию → две сессии на одном auth-key.
-    claimed_ids = await try_claim_accounts([int(a["id"]) for a in accounts])
+    # Захват с коротким ожиданием фона (не 45 с): тест своего бота стартует
+    # сразу. Полный requeue при полной занятости — ниже, это не «очередь claim».
+    claimed_ids = await try_claim_accounts(
+        [int(a["id"]) for a in accounts], bg_wait_s=1.0)
     if not claimed_ids:
         return {"status": "requeue",
                 "summary": "⏳ Все аккаунты заняты другой операцией — попробуйте позже"}
@@ -23087,54 +23095,73 @@ async def _exec_boost_bot_starts(
                      op_id, len(_already_done))
 
         ok_count, fail_count = 0, 0
+        flood_count = 0
+        banned_count = 0
         total = len(accounts) * starts_per_account
         _counts_lock = asyncio.Lock()
-
-        async def _run_one_account(idx: int, acc: dict) -> None:
-            """Один аккаунт ведёт СВОЙ ритм /start; аккаунты идут параллельно."""
-            nonlocal ok_count, fail_count
+        _work: list[tuple[int, dict, str]] = []
+        for idx, acc in enumerate(accounts, 1):
+            if await _is_cancelled(pool, op_id):
+                break
             _acc_key = f"acc#{acc['id']}"
             if _acc_key in _already_done:
-                async with _counts_lock:
-                    ok_count += starts_per_account
+                ok_count += 1
                 await _safe_execute(
                     pool,
-                    "UPDATE operation_queue SET done_items=done_items+$2 WHERE id=$1",
-                    op_id, starts_per_account)
+                    "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1",
+                    op_id)
+                if starts_per_account > 1:
+                    await _safe_execute(
+                        pool,
+                        "UPDATE operation_queue SET done_items=done_items+$2 WHERE id=$1",
+                        op_id, starts_per_account - 1)
+                continue
+            _work.append((idx, acc, _acc_key))
+
+        async def _run_one_account(idx: int, acc: dict, _acc_key: str) -> None:
+            """Один аккаунт ведёт СВОЙ ритм /start; аккаунты идут параллельно."""
+            nonlocal ok_count, fail_count, flood_count, banned_count
+            if await _is_cancelled(pool, op_id):
                 return
             acc_ok = 0
             try:
-                # Микро-сдвиг между аккаунтами: параллель, но не один и тот
-                # миллисекундный залп на Telegram.
-                if idx > 1:
-                    await asyncio.sleep(0.12 * idx)
-                for n in range(starts_per_account):
-                    if await _is_cancelled(pool, op_id):
-                        break
-                    res = await account_manager.send_bot_start(
-                        acc["session_str"], bot_username, payload, _acc=dict(acc)
-                    )
-                    if res.get("error"):
-                        async with _counts_lock:
-                            fail_count += 1
-                        await _record_boost_flood(pool, acc["id"], res.get("error") or "", op_id)
-                        await _journal_write(
-                            pool,
-                            "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) VALUES($1,$2,$3,'error',$4,$5)",
-                            op_id, (idx - 1) * starts_per_account + n + 1, f"{_acc_key}#{n+1}",
-                            (res.get("error") or "")[:200], int(acc["id"]),
-                        )
-                        if res.get("flood_wait") or res.get("banned") or res.get("proxy_error"):
-                            break
-                    else:
-                        acc_ok += 1
-                        async with _counts_lock:
-                            ok_count += 1
+                # Залп: все аккаунты стартуют сразу (без сдвига по idx).
+                # Пауза — только заданный ритм /start, без губернатора в burst.
+                gap_s = await _governed_delay(pool, owner_id, gap_ms / 1000.0)
+                if gap_ms <= 5:
+                    gap_s = min(gap_s, 0.005)
+                res = await account_manager.send_bot_start_rhythm(
+                    acc["session_str"], bot_username, payload,
+                    count=starts_per_account, gap_s=gap_s,
+                    _acc=dict(acc),
+                )
+                n_ok = int(res.get("ok") or 0)
+                n_fail = int(res.get("failed") or 0)
+                acc_ok += n_ok
+                async with _counts_lock:
+                    ok_count += n_ok
+                    fail_count += n_fail
+                    if res.get("flood_wait"):
+                        flood_count += 1
+                    if res.get("banned"):
+                        banned_count += 1
+                if n_ok:
                     await _safe_execute(
-                        pool, "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
-                    if n + 1 < starts_per_account and not await _is_cancelled(pool, op_id):
-                        # Ритм: 60 / starts_per_min между /start одного аккаунта.
-                        await asyncio.sleep(await _governed_delay(pool, owner_id, gap_s))
+                        pool,
+                        "UPDATE operation_queue SET done_items=done_items+$2 WHERE id=$1",
+                        op_id, n_ok)
+                if res.get("error"):
+                    await _record_boost_flood(pool, acc["id"], res.get("error") or "", op_id)
+                    if res.get("flood_wait"):
+                        await _note_flood_penalty(
+                            pool, acc["id"], res.get("flood_wait"), "bot_start", op_id)
+                    await _journal_write(
+                        pool,
+                        "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) "
+                        "VALUES($1,$2,$3,'error',$4,$5)",
+                        op_id, idx, _acc_key,
+                        (res.get("error") or "")[:200], int(acc["id"]),
+                    )
                 if acc_ok:
                     await _journal_done(
                         pool, op_id, idx, _acc_key, acc_id=acc["id"])
@@ -23146,18 +23173,24 @@ async def _exec_boost_bot_starts(
         # Параллельно всеми аккаунтами (не по очереди): каждый держит свой
         # интервал 60/rate, счётчики под замком.
         await asyncio.gather(*(
-            _run_one_account(i, a) for i, a in enumerate(accounts, 1)
+            _run_one_account(i, a, k) for i, a, k in _work
         ))
 
         summary = (
             f"🚀 Тест бота: @{bot_username}"
             + (f" (payload: {payload})" if payload else "")
             + f"\n✅ /start: {ok_count}/{total}"
-            + f"\n⏱ Ритм: {starts_per_min}/мин с аккаунта · стартов: {starts_per_account}"
+            + f"\n⏱ Ритм: {starts_per_min}/мин · интервал {gap_ms:.3g} мс · стартов с аккаунта: {starts_per_account}"
             + f"\n👥 Аккаунтов: {len(accounts)} — работали одновременно"
             + (f"\n⚠️ Ошибок: {fail_count}" if fail_count else "")
+            + (f"\n🛑 FloodWait Telegram: {flood_count} — нагрузка упёрлась в лимит"
+               if flood_count else "")
+            + (f"\n🚫 Заблокировано аккаунтов: {banned_count}" if banned_count else "")
             + (f"\n💎 Пропущено не-Premium: {skipped_premium}" if skipped_premium else "")
             + (f"\n🛡 Пропущено (риск-пульс): {skipped_quar}" if skipped_quar else "")
+            + ("\nℹ️ Бот может ограничить Telegram при высокой нагрузке — "
+               "это ожидаемый исход стресс-теста, а не сбой модуля."
+               if flood_count or ok_count > 50 else "")
         )
         return {"status": "done", "ok": ok_count, "failed": fail_count, "summary": summary}
     finally:

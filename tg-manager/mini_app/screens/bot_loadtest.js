@@ -81,6 +81,8 @@ function _ltStart() {
     _ltDone('Тест завершён.');
   }).catch(e => {
     if (e.name === 'AbortError') return;
+    const body = document.getElementById('ltBody');
+    if (body) body.querySelector('.spin-wrap')?.remove();
     _ltDone('Ошибка соединения: ' + e.message);
   });
 }
@@ -112,8 +114,8 @@ function _ltEvent(ev) {
                      (ev.rate_limited_429 ? `  429: ${ev.rate_limited_429}` : '') +
                      (ev.error_pct > 0 ? `  ошибок ${ev.error_pct.toFixed(1)}%` : '');
       el.style.opacity = '1';
-      el.innerHTML = `<div class="row-ico">${ico}</div>
-        <div class="row-body"><div class="row-name">${ev.target_rps}/с</div>
+      el.innerHTML = `<div class="row-ico">${esc(ico)}</div>
+        <div class="row-body"><div class="row-name">${esc(String(ev.target_rps))}/с</div>
         <div class="row-val">${esc(detail)}</div></div>`;
     }
   } else if (ev.event === 'done') {
@@ -134,6 +136,13 @@ function _ltEvent(ev) {
 
 function _ltDone(msg) {
   _ltRunning = false;
+  // Спиннер в ltBody гасим всегда: иначе при ошибке/финише экран остаётся
+  // в вечной загрузке без кнопок.
+  const body = document.getElementById('ltBody');
+  if (body) {
+    const sp = body.querySelector('.spin-wrap');
+    if (sp) sp.remove();
+  }
   const log = document.getElementById('ltLog');
   if (log && !document.getElementById('ltVerdict')?.innerHTML) {
     log.innerHTML += `<div class="card" style="margin-top:12px"><div class="card-body" style="padding:16px;text-align:center">

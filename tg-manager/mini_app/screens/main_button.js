@@ -70,9 +70,12 @@
 
   if (supported) {
     MB.onClick(() => {
-      if (cur && !cur.disabled) {
+      // Перечитываем цель в момент клика: cur мог устареть (сменился экран),
+      // и MainButton давал «тихий» клик в пустоту.
+      const el = mainActionTarget() || cur;
+      if (el && !el.disabled) {
         try { W.HapticFeedback && W.HapticFeedback.impactOccurred('medium'); } catch (_) {}
-        cur.click();
+        el.click();
       }
     });
     setInterval(sync, 300);
