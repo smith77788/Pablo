@@ -18,6 +18,11 @@ try {
     'p=out/"index.html"',
     'src=p.read_text(encoding="utf-8")',
     'assert "theme_eva.css" in assets.asset_refs(src)',
+    'marker=chr(60)+"style>:root[data-skin=eva]{--fixture-theme-order:later}"+chr(60)+"/style>"',
+    'closing=src.index("</template>",src.index("evaThemeTemplate"))+len("</template>")',
+    'src=src[:closing]+marker+src[closing:]',
+    'css=out/"theme_eva.css"',
+    'css.write_text(css.read_text(encoding="utf-8")+"\\n:root[data-skin=eva]{--fixture-theme-order:theme}",encoding="utf-8")',
     'p.write_text(assets.stamp_versions(src,{"theme_eva.css":"testf17"}),encoding="utf-8")',
   ].join('\n'),temp,process.argv.includes('--full')?'full':'lazy']);
   browser=await (await chromiumOf()).launch(LAUNCH);
@@ -65,6 +70,7 @@ try {
     await page.waitForFunction(()=>window.__appBooted===true);
     if(startEva){
       await page.waitForFunction(()=>getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()==='#060405');
+      assert.equal(await page.evaluate(()=>getComputedStyle(document.documentElement).getPropertyValue('--fixture-theme-order').trim()),'later','theme must retain its original cascade order');
       assert.deepEqual(styles,['?v=testf17']);
       assert.deepEqual(await page.evaluate(()=>window.fixtureThemeErrors),[]);
       assert.deepEqual(writes,[]);
@@ -85,6 +91,7 @@ try {
     await theme.getByText('Авто',{exact:true}).click();
     await theme.getByText(/Ева/, {exact:false}).click();
     await page.waitForFunction(()=>getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()==='#060405');
+    assert.equal(await page.evaluate(()=>getComputedStyle(document.documentElement).getPropertyValue('--fixture-theme-order').trim()),'later','theme must retain its original cascade order');
     assert.deepEqual(styles,['?v=testf17','?v=testf17']);
     await theme.getByText('Авто',{exact:true}).click();
     assert.equal(await page.evaluate(()=>document.documentElement.getAttribute('data-theme')),color);

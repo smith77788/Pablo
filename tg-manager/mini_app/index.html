@@ -1606,10 +1606,11 @@ textarea.ff-control{resize:vertical}
   function ensureEvaStyle() {
     if (document.documentElement.getAttribute('data-skin') !== 'eva' ||
         document.getElementById('evaThemeStyle')) return;
-    var link = document.getElementById('evaThemeTemplate').content.firstElementChild.cloneNode();
+    var slot = document.getElementById('evaThemeTemplate');
+    var link = slot.content.firstElementChild.cloneNode();
     link.id = 'evaThemeStyle';
     link.addEventListener('error', function () { link.remove(); }, {once:true});
-    document.head.appendChild(link);
+    slot.after(link);
   }
   window.addEventListener('ig:theme', ensureEvaStyle);
   ensureEvaStyle();
