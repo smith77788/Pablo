@@ -2129,9 +2129,9 @@ textarea.ff-control{resize:vertical}
     <div class="hdr-title">📡 Каналы и чаты аккаунта</div>
   </div>
   <div class="sub-sb">
-    <div style="display:flex;gap:8px;padding:4px 0 8px">
-      <button class="btn btn-p" onclick="openChannelFactory()" style="flex:1 1 auto;font-size:13px;padding:10px 6px">🏭 Создать</button>
-      <button class="btn btn-s" onclick="accAction(ACC_CONSOLE_ID,'scan','Сканировать каналы/группы этого аккаунта и завести их сюда?')" style="flex:1 1 auto;font-size:13px;padding:10px 6px" title="Найти каналы/группы, где состоит аккаунт">🔎 Скан ресурсов</button>
+    <div id="acchanTools" hidden style="gap:8px;padding:4px 0 8px">
+      <button class="btn btn-p" type="button" data-account-channel-create style="flex:1 1 auto;font-size:13px;padding:10px 6px">🏭 Создать</button>
+      <button class="btn btn-s" type="button" data-account-channel-scan style="flex:1 1 auto;font-size:13px;padding:10px 6px" title="Найти каналы/группы, где состоит аккаунт">🔎 Скан ресурсов</button>
     </div>
     <div class="lst" id="acchanList"><div class="spin-wrap"><div class="spin"></div></div></div>
   </div>
@@ -10923,7 +10923,7 @@ function invalidResourceNotice(msg) {
 // Теперь обновление одно, а его результат общий: все ждут одно и то же обещание
 // и повторяют запрос уже с новым токеном. Ссылка обнуляется по завершении, так
 // что следующий 401 (и неудачная попытка) обновит токен заново.
-let _reAuthInFlight = null, _editorScope;
+let _reAuthInFlight = null, _editorScope, _accChannelsView;
 function _editorProof() {
   if(tg.initData) return 'tg:'+(_mirrorId()||'')+':'+tg.initData;
   try { return localStorage.getItem(DEVICE_TOKEN_KEY); } catch(_) { return null; }
@@ -10932,6 +10932,7 @@ function _editorAuth() {
   const proof=_editorProof();
   if(_editorScope?.token!==TK || _editorScope?.proof!==proof) {
     _editorScope={token:TK,proof,pending:new Map()};
+    if(_accChannelsView) _clearAccountChannelView(true);
     if(typeof farmScopeChanged==='function') farmScopeChanged(_editorScope);
     if(typeof leadDeskScopeChanged==='function') leadDeskScopeChanged(_editorScope);
   }
@@ -12090,6 +12091,7 @@ function closeAllModals() {
 }
 
 function goTab(tab) {
+  if (_accChannelsView) _clearAccountChannelView(false);
   closeAllModals();
   try { tg.BackButton?.hide(); } catch(_) {}
   if (STACK.length) {
@@ -12507,6 +12509,7 @@ function back() {
   if (id === 's-accchat') ACC_CHAT_TARGET = null;
   else if (id === 's-accdialogs') ACC_DIALOG_ORIGIN = null;
   else if (id === 's-acccontacts') ACC_CONTACT_ORIGIN = null;
+  else if (id === 's-accchannels') _clearAccountChannelView(false);
   if (typeof uxRememberScroll === 'function') uxRememberScroll(id);
   document.getElementById(id)?.classList.remove('show');
   // Возвращаем предыдущий экран стека, либо экран текущей вкладки.
@@ -12514,6 +12517,7 @@ function back() {
   const pel = document.getElementById(prev);
   if (pel) pel.classList.add('show');
   if (prev === 's-accchat' || prev === 's-accdialogs' || prev === 's-acccontacts') resumeAccountConsole(prev);
+  if (prev === 's-accchannels') _checkAccountChannelView();
   if (prev === 's-globalpresence' && gpRefresh) openGlobalPresence(false,true);
   if (prev === 's-gpdetail' && gpRefresh && _GPD_ARGS) openGpDetail(..._GPD_ARGS);
   if (prev==='s-farm' && typeof _farmResume==='function') _farmResume();
@@ -15772,33 +15776,62 @@ async function submitAccountChat(target, suffix, body, draft, errorText) {
 // Каналы/чаты, привязанные к ЭТОМУ аккаунту (managed_channels.acc_id), а не весь
 // портфель владельца — так «Разделы» больше не роняют в общий список. Выбор в
 // списке ведёт в карточку канала (openChannel) с управлением/историей/постингом.
-let _accChannelsSeq = 0;
+function _clearAccountChannelView(notice) {
+  _accChannelsView = null;
+  const panel = document.getElementById('acchanList'), tools = document.getElementById('acchanTools');
+  if (panel) {
+    panel.onclick = null;
+    panel.innerHTML = notice ? invalidResourceNotice('Сеанс изменился. Откройте список заново из карточки аккаунта.') : '';
+  }
+  if (tools) { tools.onclick = null; tools.hidden = true; tools.style.display = ''; }
+}
+function _accChannelProofBound(scope) { return !!TK && !!scope?.proof && scope.proof === _deviceProof; }
+function _checkAccountChannelView() {
+  if (_accChannelsView && !_accChannelProofBound(_editorAuth())) _clearAccountChannelView(true);
+}
+for (const event of ['focus','pageshow','storage']) window.addEventListener(event,_checkAccountChannelView);
+document.addEventListener('visibilitychange',_checkAccountChannelView);
+
 async function openAccountChannels(accId) {
   const account = typeof accId === 'string' ? accId : Number.isSafeInteger(accId) ? String(accId) : '';
   if (!/^[1-9]\d{0,9}$/.test(account) || Number(account) > 2147483647) return;
+  const session = _editorAuth();
+  if (!TK) return;
+  const view = _accChannelsView = {};
   ACC_CONSOLE_ID = accId;
-  const seq = ++_accChannelsSeq, session = _editorAuth();
   push('s-accchannels');
-  const panel = document.getElementById('acchanList');
-  const visible = () => seq === _accChannelsSeq && ACC_CONSOLE_ID === accId
+  const panel = document.getElementById('acchanList'), tools = document.getElementById('acchanTools');
+  const visible = () => _accChannelsView === view && ACC_CONSOLE_ID === accId
     && document.getElementById('s-accchannels')?.classList.contains('show');
-  const current = () => visible() && session === _editorAuth() && TK !== false;
+  const current = () => visible() && session === _editorAuth() && _accChannelProofBound(session);
   const retry = retryCall('openAccountChannels', account);
   const unavailable = () => invalidResourceNotice('Сеанс изменился. Откройте список заново из карточки аккаунта.');
-  if (!panel) return;
+  if (!panel || !tools) return;
+  if (!current()) { _clearAccountChannelView(true); return; }
+  tools.hidden = true; tools.style.display = '';
+  const showTools = () => { tools.hidden = false; tools.style.display = 'flex'; };
+  tools.onclick = event => {
+    const btn = event.target.closest('button');
+    if (!btn || tools.hidden || !current()) return;
+    if (btn.hasAttribute('data-account-channel-scan'))
+      accAction(accId,'scan','Сканировать каналы/группы этого аккаунта и завести их сюда?',
+        {editorScope:session,editorActive:current});
+    if (btn.hasAttribute('data-account-channel-create')) openChannelFactory(undefined,{current});
+  };
   panel.onclick = event => {
     const btn = event.target.closest('button[data-account-channel]');
     if (btn && panel.contains(btn) && current()) openChannel(btn.dataset.accountChannel);
   };
   txt('acchanList', '<div class="spin-wrap" role="status" aria-label="Загрузка каналов и чатов"><div class="spin"></div></div>');
   try {
-    const d = await api('/api/miniapp/account/'+account+'/channels',{editorScope:session,editorActive:visible});
+    const d = await api('/api/miniapp/account/'+account+'/channels',{editorScope:session,editorActive:current});
     if (!visible()) return;
     if (!current()) { txt('acchanList', unavailable()); return; }
     const list = d?.channels;
     if (!Array.isArray(list) || !Number.isSafeInteger(d.total) || d.total < list.length
         || (!list.length && d.total !== 0)) throw new Error('Не удалось прочитать список каналов и чатов');
     if (!list.length) {
+      showTools();
       txt('acchanList', empty('📡','У аккаунта нет каналов/чатов',
         'Создайте новый или запустите «Скан ресурсов» — найдём, где состоит этот аккаунт'));
       return;
@@ -15819,6 +15852,7 @@ async function openAccountChannels(accId) {
             +body+'<span class="li-right" aria-hidden="true"><span class="chev">›</span></span></button>'
         : '<div class="li">'+body+'<span class="li-right">Нет точного ID</span></div>';
     });
+    showTools();
     txt('acchanList', rendered.join('') + anCap(list.length, d.total, 'канал', 'канала', 'каналов'));
   } catch(e) {
     if (!visible()) return;
@@ -18947,7 +18981,8 @@ async function runNowOp(id) {
 // Опрос статуса операции после enqueue — показывает РЕАЛЬНЫЙ итог (успех/ошибка),
 // а не только «поставлено в очередь». Для единичных действий: устраняет ощущение
 // «ничего не происходит» при тихом фоновом провале (мёртвый аккаунт/прокси).
-async function pollOpResult(opId, label, onDone){
+async function pollOpResult(opId, label, onDone, scope){
+  const active = () => !scope || (scope.editorActive() && scope.editorScope === _editorAuth());
   if ((typeof opId !== 'string' && !Number.isSafeInteger(opId))
       || !/^[1-9][0-9]{0,9}$/.test(String(opId)) || Number(opId) > 2147483647) return;
   opId = String(opId);
@@ -18960,9 +18995,11 @@ async function pollOpResult(opId, label, onDone){
   let lastKnown = '', lastReadConfirmed = false;
   for(let i=0;i<24;i++){            // ~24 × 2.5с ≈ 60с, без времени запросов
     await new Promise(r=>setTimeout(r,2500));
+    if (!active()) return;
     lastReadConfirmed = false;
     let d;
-    try { d = await api('/api/miniapp/operation/'+opId, {cache:'no-store'}); } catch(_){ continue; }
+    try { d = await api('/api/miniapp/operation/'+opId, {cache:'no-store',...scope}); } catch(_){ continue; }
+    if (!active()) return;
     if (!d || Array.isArray(d) || typeof d !== 'object'
         || d.operation_id !== opId || (d.id != null && String(d.id) !== opId)
         || typeof d.status !== 'string' || typeof d.lifecycle !== 'string') continue;
@@ -18975,6 +19012,7 @@ async function pollOpResult(opId, label, onDone){
     lastKnown = states[d.lifecycle];
     lastReadConfirmed = true;
   }
+  if (!active()) return;
   const name = label || 'Операция';
   if (!lastKnown) toast('⚠️ '+name+': не удалось проверить статус. См. «Очередь операций».');
   else if (!lastReadConfirmed) toast('⚠️ '+name+': статус не обновился. Последний известный: '+lastKnown+'. См. «Очередь операций».');

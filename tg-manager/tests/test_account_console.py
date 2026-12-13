@@ -208,9 +208,7 @@ def test_account_channels_scoped_by_account():
     assert "WHERE a.owner_id=$1 AND a.id=$2" in body, "не подтверждён владелец аккаунта"
     # Экран достижим и ведёт в карточку канала для управления.
     assert re.search(r"push\('s-accchannels'\)", HTML), "к экрану каналов аккаунта нет входа"
-    m2 = re.search(r"function openAccountChannels\(", HTML)
-    assert m2 and "openChannel(" in HTML[m2.start(): m2.start() + 1400], \
-        "из списка нельзя открыть карточку канала"
+    assert "openChannel(" in js_function("openAccountChannels"), "из списка нельзя открыть карточку канала"
 
 
 def test_account_bots_scoped_by_account():
