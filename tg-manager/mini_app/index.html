@@ -6477,7 +6477,7 @@ textarea.ff-control{resize:vertical}
       <div class="field" id="boostF-accpick">
         <label>Аккаунты флота (несколько — работают вместе)</label>
         <div id="boostFleetPick" class="field-note">Загружаю аккаунты…</div>
-        <div class="field-note">Без отметки — столько лучших, сколько указано ниже.</div>
+        <div class="field-note">Без отметки — все доступные аккаунты флота.</div>
       </div>
       <div class="field" id="boostF-premium" style="display:none">
         <label>Фильтр аккаунтов</label>
@@ -6486,7 +6486,7 @@ textarea.ff-control{resize:vertical}
           <option value="1">💎 Только Premium</option>
         </select>
       </div>
-      <div class="field"><label>Количество аккаунтов (0 = все доступные)</label><input type="number" id="boostAccCount" value="0" min="0" class="inp"></div>
+      <div class="field" id="boostF-acccnt"><label>Количество аккаунтов (0 = все доступные)</label><input type="number" id="boostAccCount" value="0" min="0" class="inp"></div>
       <div class="field-err" id="boostErr"></div>
       <button type="button" class="btn btn-p" data-main id="boostBtn" onclick="submitBoost()" style="width:100%">🚀 Запустить</button>
     </div>
@@ -23368,6 +23368,8 @@ function boostSetType(t) {
   show('boostF-starts', t==='bot_starts');
   show('boostF-accpick', t==='bot_starts');
   show('boostF-premium', t==='subscribers'||t==='bot_starts');
+  // При bot_starts состав задаёт пикер; «N лучших» рядом с ним врёт.
+  show('boostF-acccnt', t!=='bot_starts');
   if (t==='bot_starts') {
     loadBoostFleet();
     boostRateNote();

@@ -90,6 +90,8 @@ def test_rate_limit_is_120000_and_interval_is_milliseconds():
     rate_block = html[html.index('id="boostF-rate"'):html.index('id="boostF-starts"')]
     for n in (1, 2, 3, 5):
         assert f"boostSetRate({n})" in rate_block, f"нет пресета ритма {n}/мин"
+    # Пикер аккаунтов и «N лучших» не спорят: для bot_starts поле count скрыто.
+    assert "show('boostF-acccnt', t!=='bot_starts')" in html
 
 
 def test_boost_submit_uses_picked_accounts_before_generic_select():
