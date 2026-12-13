@@ -119,3 +119,39 @@ def test_send_bot_start_rhythm_one_connect_many_sends(monkeypatch):
         am.send_bot_start_rhythm('sess', 'mybot', None, count=5, gap_s=0))
     assert res['ok'] == 5 and res.get('failed') in (0, None)
     assert fake.connects == 1 and fake.sends == 5
+
+
+def test_burst_mode_sends_without_sleep_between(monkeypatch):
+    """Интервал ≤5 мс — пачки параллельных send, без asyncio.sleep в цикле."""
+    import asyncio
+    from services import account_manager as am
+
+    class FakeClient:
+        def __init__(self):
+            self.sends = 0
+            self.slept = 0
+        async def connect(self):
+            pass
+        async def disconnect(self):
+            pass
+        async def get_entity(self, ref):
+            return 'ent'
+        async def send_message(self, ent, text):
+            self.sends += 1
+
+    fake = FakeClient()
+    monkeypatch.setattr(am, '_make_client', lambda *a, **k: fake)
+
+    async def _connect(c, _acc=None, where=None):
+        await c.connect()
+    monkeypatch.setattr(am, '_connect_and_track', _connect)
+
+    async def _no_sleep(_delay=None):
+        fake.slept += 1
+    monkeypatch.setattr(asyncio, 'sleep', _no_sleep)
+
+    res = asyncio.new_event_loop().run_until_complete(
+        am.send_bot_start_rhythm('sess', 'mybot', None, count=10, gap_s=0.001))
+    assert res['ok'] == 10
+    assert fake.sends == 10
+    assert fake.slept == 0, 'burst не должен спать между /start'

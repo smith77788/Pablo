@@ -23111,9 +23111,9 @@ async def _exec_boost_bot_starts(
                 return
             acc_ok = 0
             try:
-                # Микро-сдвиг между аккаунтами: параллель, но не залп.
-                if idx > 1:
-                    await asyncio.sleep(min(0.05 * idx, 1.0))
+                # Мгновенный ритм (интервал ≤ 5 мс): без сдвига, все сразу.
+                if gap_ms > 5 and idx > 1:
+                    await asyncio.sleep(min(0.02 * idx, 0.4))
                 # Одна сессия на аккаунт: N /start без connect на каждый.
                 # Интервал — ТОЛЬКО заданный ритм (без _governed_delay):
                 # губернатор ×10 превращал 0.5 мс в секунды «давления флота».

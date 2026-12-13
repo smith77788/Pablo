@@ -6347,35 +6347,54 @@ async def send_bot_start_rhythm(
     ok = 0
     failed = 0
     last_err = None
+
+    async def _one_send() -> str | dict:
+        try:
+            await asyncio.wait_for(client.send_message(entity, text), timeout=_OP_TIMEOUT)
+            return "ok"
+        except FloodWaitError as fw:
+            return {"flood_wait": int(getattr(fw, "seconds", 0) or 0),
+                    "error": f"FloodWait {fw.seconds}с"}
+        except UserDeactivatedBanError as e:
+            return {"banned": True, "error": f"Аккаунт заблокирован: {e}"}
+        except (asyncio.TimeoutError, OSError, ConnectionError) as e:
+            return {"proxy_error": True, "error": f"Ошибка сети: {e}"}
+        except Exception as e:
+            return {"error": str(e)[:200]}
+
     try:
         await _connect_and_track(client, _acc, "bot_start")
         entity = await asyncio.wait_for(client.get_entity(target), timeout=_OP_TIMEOUT)
-        for n in range(count):
-            try:
-                await asyncio.wait_for(client.send_message(entity, text), timeout=_OP_TIMEOUT)
-                ok += 1
-                last_err = None
-            except FloodWaitError as fw:
-                failed += 1
-                last_err = {
-                    "error": f"FloodWait {fw.seconds}с — подождите перед запуском бота",
-                    "flood_wait": int(getattr(fw, "seconds", 0) or 0),
-                }
-                break
-            except UserDeactivatedBanError as e:
-                failed += 1
-                last_err = {"error": f"Аккаунт заблокирован: {e}", "banned": True}
-                break
-            except (asyncio.TimeoutError, OSError, ConnectionError) as e:
-                failed += 1
-                last_err = {"error": f"Ошибка сети: {e}", "proxy_error": True}
-                break
-            except Exception as e:
-                failed += 1
-                last_err = {"error": str(e)[:200]}
-                break
-            if gap_s > 0 and n + 1 < count:
-                await asyncio.sleep(gap_s)
+        # Burst, если ритм «мгновенный» (интервал ≤ 5 мс): шлём параллельными
+        # пачками на ОДНОМ подключении, без sleep и без очереди между send.
+        if gap_s <= 0.005:
+            burst = 64
+            pending = count
+            while pending > 0 and not last_err:
+                n = min(burst, pending)
+                outs = await asyncio.gather(*(_one_send() for _ in range(n)))
+                for out in outs:
+                    if out == "ok":
+                        ok += 1
+                    else:
+                        failed += 1
+                        if isinstance(out, dict):
+                            last_err = out
+                            break
+                pending -= n
+        else:
+            for n in range(count):
+                out = await _one_send()
+                if out == "ok":
+                    ok += 1
+                    last_err = None
+                else:
+                    failed += 1
+                    if isinstance(out, dict):
+                        last_err = out
+                        break
+                if gap_s > 0 and n + 1 < count:
+                    await asyncio.sleep(gap_s)
         if ok == 0 and last_err:
             return {**last_err, "ok": 0, "failed": failed or 1}
         return {"ok": ok, "failed": failed, "error": (last_err or {}).get("error")}
