@@ -971,24 +971,38 @@ let _spOrdersCache = [];
 // Экспорт шёл из того, что лежит на экране, — то есть из первой страницы.
 // В бухгалтерию уходили первые сто заказов, и файл не говорил, что он урезан.
 // Теперь экспорт сам доходит до конца списка, а если не дошёл — говорит.
+// Выгрузка идёт по ТОМУ ЖЕ срезу, что на экране. Раньше она начинала с
+// отфильтрованной страницы в кэше, а догружала БЕЗ состояния и поиска: в файле
+// оказывалась смесь отобранного с неотобранным, да ещё с повторами, и такой
+// файл уносили в бухгалтерию как «заказы по срезу».
+function _spOrdQuery() {
+  return (SP_ORD_FILTER ? '&status=' + encodeURIComponent(SP_ORD_FILTER) : '')
+    + (SP_ORD_Q ? '&q=' + encodeURIComponent(SP_ORD_Q) : '');
+}
+
 async function spExportOrdersCsv() {
   const out = document.getElementById('spCsvOut');
-  if (out) out.innerHTML = '<div style="font-size:12px;color:var(--hint)">⏳ Собираю все заказы…</div>';
-  let all = (_spOrdersCache || []).slice(), total = SP_ORD_TOTAL || all.length, cut = false;
+  const slice = (SP_ORD_FILTER ? (SP_ORD_STATUSES[SP_ORD_FILTER] || SP_ORD_FILTER) : '')
+    + (SP_ORD_Q ? (SP_ORD_FILTER ? ', ' : '') + 'поиск «' + SP_ORD_Q + '»' : '');
+  if (out) out.innerHTML = '<div style="font-size:12px;color:var(--hint)">⏳ Собираю заказы'
+    + (slice ? ' (' + esc(slice) + ')' : '') + '…</div>';
+  let all = [], total = SP_ORD_TOTAL || 0, cut = false;
   try {
     let guard = 0;
-    while (all.length < total && guard++ < 200) {
-      const d = await api('/api/miniapp/sales/orders?limit=500&offset=' + all.length);
+    do {
+      const d = await api('/api/miniapp/sales/orders?limit=500&offset=' + all.length
+        + _spOrdQuery());
       const page = listOf(d, 'orders');
+      total = totalOf(d, all.concat(page));
       if (!page.length) break;
       all = all.concat(page);
-      total = totalOf(d, all);
-    }
+    } while (all.length < total && guard++ < 200);
   } catch (e) {
     cut = true;
   }
   if (all.length < total) cut = true;
-  const rows = [['id', 'status', 'customer', 'phone', 'items', 'total', 'currency', 'promo']];
+  const rows = [['id', 'status', 'status_ru', 'customer', 'phone', 'items',
+                 'total', 'currency', 'promo', 'note']];
   all.forEach(o => {
     let contact = o.contact;
     if (typeof contact === 'string') { try { contact = JSON.parse(contact); } catch (_) { contact = {}; } }
@@ -996,10 +1010,11 @@ async function spExportOrdersCsv() {
     if (typeof items === 'string') { try { items = JSON.parse(items); } catch (_) { items = []; } }
     const itemsStr = (Array.isArray(items) ? items : []).map(it =>
       (it.name || '') + (it.qty > 1 ? ' x' + it.qty : '')).join('; ');
-    rows.push([o.id, o.status || '',
+    rows.push([o.id, o.status || '', o.status_ru || '',
       o.customer_username ? '@' + o.customer_username : (o.customer_name || o.customer_chat_id),
       (contact && contact.phone) || '', itemsStr,
-      ((o.total_cents || 0) / 100).toFixed(2), o.currency || 'USD', o.promo_code || '']);
+      ((o.total_cents || 0) / 100).toFixed(2), o.currency || 'USD', o.promo_code || '',
+      o.note || '']);
   });
   const csv = rows.map(r => r.map(c => {
     const s = String(c == null ? '' : c);
@@ -1013,7 +1028,8 @@ async function spExportOrdersCsv() {
       : '';
     out.innerHTML = note +
       '<div style="font-size:12px;color:var(--hint);margin-bottom:4px">' +
-      'Скопируйте CSV · заказов: ' + num(all.length) +
+      'Скопируйте CSV · заказов: ' + num(all.length)
+      + (slice ? ' · срез: ' + esc(slice) : ' · весь список') +
       '</div><textarea class="inp" rows="6" style="width:100%;font-family:monospace;font-size:11px" ' +
       'onclick="this.select()">' + esc(csv) + '</textarea>';
   }
@@ -1194,7 +1210,7 @@ async function spChatSend() {
 let SP_ORD_ROWS = [], SP_ORD_OFFSET = 0, SP_ORD_TOTAL = 0;
 // Подписи состояний приходят С СЕРВЕРА (bot_sales_persona.ORDER_STATUSES):
 // своя копия словаря печатала машинное слово всему, чего в ней не было.
-let SP_ORD_STATUSES = {}, SP_ORD_FILTER = '';
+let SP_ORD_STATUSES = {}, SP_ORD_FILTER = '', SP_ORD_Q = '';
 
 async function spOrdersMore() {
   SP_ORD_OFFSET = SP_ORD_ROWS.length;
@@ -1206,6 +1222,16 @@ async function spOrdersMore() {
 async function spOrdFilter(st) {
   SP_ORD_FILTER = st || '';
   await spOrders(null);
+}
+
+// Найти заказ по покупателю, заметке или номеру. Номер — главный способ назвать
+// заказ: владелец видит «#128» в тосте и в переписке с клиентом.
+async function spOrdSearch() {
+  const el = document.getElementById('spOrdQ');
+  SP_ORD_Q = (el && el.value || '').trim();
+  await spOrders(null);
+  const again = document.getElementById('spOrdQ');
+  if (again) { again.value = SP_ORD_Q; again.focus(); }
 }
 
 // Перевести заказ в другое состояние. Список закрытый и приходит с сервера,
@@ -1248,7 +1274,8 @@ async function spOrders(pid, keep) {
   if (!keep) body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
     const d = await api('/api/miniapp/sales/orders?limit=100&offset=' + SP_ORD_OFFSET
-      + (SP_ORD_FILTER ? '&status=' + encodeURIComponent(SP_ORD_FILTER) : ''));
+      + (SP_ORD_FILTER ? '&status=' + encodeURIComponent(SP_ORD_FILTER) : '')
+      + (SP_ORD_Q ? '&q=' + encodeURIComponent(SP_ORD_Q) : ''));
     SP_ORD_STATUSES = (d && d.statuses) || SP_ORD_STATUSES;
     const _page = listOf(d, 'orders');
     SP_ORD_ROWS = SP_ORD_OFFSET ? SP_ORD_ROWS.concat(_page) : _page;
@@ -1256,6 +1283,12 @@ async function spOrders(pid, keep) {
     const orders = SP_ORD_ROWS;
     // Чипы состояний строятся ДО проверки на пустоту: пустой срез — это ответ
     // «в этом состоянии заказов нет», и выйти из него должно быть чем.
+    const search = '<div style="display:flex;gap:6px;margin-bottom:8px">'
+      + '<input id="spOrdQ" class="inp" style="flex:1 1 auto;padding:8px;font-size:13px"'
+      + ' placeholder="Покупатель, заметка или #номер" value="' + escJs(SP_ORD_Q) + '"'
+      + ' onkeydown="if(event.key===\'Enter\')spOrdSearch()">'
+      + '<button class="btn btn-s" style="padding:8px 10px;font-size:13px" onclick="spOrdSearch()">🔍</button>'
+      + '</div>';
     const chips = '<div class="seg" style="margin-bottom:8px">'
       + ['', ...Object.keys(SP_ORD_STATUSES)].map(k =>
           '<div class="seg-i' + (SP_ORD_FILTER === k ? ' on' : '') + '"'
@@ -1263,16 +1296,23 @@ async function spOrders(pid, keep) {
           + esc(k ? SP_ORD_STATUSES[k] : 'Все') + '</div>').join('')
       + '</div>';
     if (!orders.length) {
-      body.innerHTML = chips + '<div style="text-align:center;color:var(--hint);padding:30px">'
-        + (SP_ORD_FILTER ? 'В этом состоянии заказов нет' : 'Заказов пока нет') + '</div>';
+      body.innerHTML = search + chips + '<div style="text-align:center;color:var(--hint);padding:30px">'
+        + (SP_ORD_Q ? 'По запросу «' + esc(SP_ORD_Q) + '» заказов нет'
+          : SP_ORD_FILTER ? 'В этом состоянии заказов нет' : 'Заказов пока нет') + '</div>';
       return;
     }
     _spOrdersCache = orders;
     // Итог в заголовке — чтобы число было видно ДО прокрутки; «показано N из M»
     // говорит сама кнопка «Показать ещё» внизу списка.
-    body.innerHTML = chips
+    // Сколько в этих заказах денег — по валютам среза. «Двенадцать заказов» не
+    // отвечает на вопрос, ради которого на экран и заходят.
+    const sums = (d && d.sums) || [];
+    const sumLine = sums.length
+      ? ' · ' + sums.map(c => (Number(c.cents || 0) / 100).toFixed(2) + ' ' + esc(c.currency)).join(' · ')
+      : '';
+    body.innerHTML = search + chips
       + '<div style="color:var(--hint);font-size:12px;margin-bottom:6px">Заказов: '
-      + num(SP_ORD_TOTAL) + '</div>' +
+      + num(SP_ORD_TOTAL) + sumLine + '</div>' +
       '<button class="btn btn-s" style="width:100%;margin-bottom:10px" ' +
       'onclick="spExportOrdersCsv()">⬇️ Экспорт CSV</button>' +
       '<div id="spCsvOut"></div>' + orders.map(o => {

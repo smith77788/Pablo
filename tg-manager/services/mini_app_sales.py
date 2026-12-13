@@ -411,14 +411,21 @@ def setup_routes(app: web.Application, pool) -> None:
         off = _list_offset(request)
         if _st is not None and _st not in _bsp.ORDER_STATUSES:
             return _err("Неизвестное состояние заказа", 400)
+        # Поиск идёт в ТЕ ЖЕ условия, что список, итог и суммы: иначе «показано
+        # 3 из 128» под найденной тройкой, а деньги под ней — от всех ста
+        # двадцати восьми (тот же разрыв «вижу одно — считаю другое»).
+        _q = validate_string(q.get("q"), max_len=64, required=False) or ""
         orders = await _bsp.list_orders(pool, uid, bot_id=bid, status=_st,
-                                        limit=lim, offset=off)
-        total = await _bsp.count_orders(pool, uid, bot_id=bid, status=_st)
+                                        search=_q, limit=lim, offset=off)
+        total = await _bsp.count_orders(pool, uid, bot_id=bid, status=_st,
+                                        search=_q)
         # Подпись состояния — С СЕРВЕРА: своя копия словаря на экране печатала
         # машинное слово всему, чего в ней не было.
         for o in orders:
             o["status_ru"] = _bsp.order_status_ru(o.get("status"))
-        return _json_resp({"orders": orders, "total": total,
+        return _json_resp({"orders": orders, "total": total, "q": _q,
+                           "sums": await _bsp.order_totals(
+                               pool, uid, bot_id=bid, status=_st, search=_q),
                            "statuses": _bsp.ORDER_STATUSES,
                            "page": {"limit": lim, "offset": off,
                                     "has_more": off + len(orders) < total}})

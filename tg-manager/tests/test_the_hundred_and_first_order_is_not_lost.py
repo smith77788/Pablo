@@ -45,6 +45,14 @@ class _Pool:
         self.queries.append((q, a))
         if "bot_sales_orders" not in q:
             return []
+        # По той же таблице ходит и запрос сумм по валютам (`order_totals`) —
+        # у него нет ни LIMIT, ни OFFSET. Заглушка, принимавшая КАЖДЫЙ запрос к
+        # таблице за страницу, падала на нём IndexError.
+        if "GROUP BY" in q:
+            return [{"currency": "USD", "orders": self.total,
+                     "cents": 100 * self.total}]
+        if "LIMIT" not in q:
+            return []
         lim = int(a[-2]); off = int(a[-1])
         n = max(0, min(lim, self.total - off))
         return [{"id": off + i, "status": "new", "customer_chat_id": 1000 + off + i,

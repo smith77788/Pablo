@@ -89,3 +89,56 @@ def test_two_currencies_are_never_added_up_postgres():
             await pool.close()
 
     asyncio.new_event_loop().run_until_complete(go())
+
+
+def test_the_orders_slice_shows_its_money():
+    """«Двенадцать заказов» не отвечает на вопрос, с которым заходят на экран."""
+    import inspect
+    src = inspect.getsource(bsp.order_totals)
+    assert "GROUP BY" in src
+    assert "_order_conds" in src, "итог считается НЕ по тем же условиям, что срез"
+    from tests.miniapp_source import api_source
+    api = api_source()
+    assert "_bsp.order_totals(" in api
+    import pathlib
+    js = (pathlib.Path(__file__).resolve().parent.parent
+          / "mini_app" / "screens" / "sales_manager.js").read_text(encoding="utf-8")
+    assert "d.sums" in js and "c.currency" in js
+
+
+@pytest.mark.skipif(not DSN, reason="нужен живой Postgres: INFRAGRAM_TEST_DSN")
+def test_the_slice_total_follows_the_filter_postgres():
+    import asyncio
+
+    import asyncpg
+
+    OWN, BOT = 801322, 557322
+
+    async def go():
+        pool = await asyncpg.create_pool(DSN, min_size=1, max_size=3)
+
+        async def _cl():
+            for t in ("bot_sales_orders", "bot_sales_dialogs", "bot_sales_personas"):
+                await pool.execute(f"DELETE FROM {t} WHERE owner_id=$1", OWN)
+        try:
+            await _cl()
+            p = await bsp.create_persona(pool, OWN, "Счетовод")
+            pid = p["id"]
+            o1 = await bsp.create_order(pool, OWN, BOT, pid, 1, total_cents=1000,
+                                        currency="USD")
+            await bsp.create_order(pool, OWN, BOT, pid, 2, total_cents=70000,
+                                   currency="RUB")
+            await bsp.update_order(pool, o1["id"], OWN, status="done")
+            whole = {r["currency"]: r["cents"]
+                     for r in await bsp.order_totals(pool, OWN)}
+            assert whole == {"USD": 1000, "RUB": 70000}
+            done = await bsp.order_totals(pool, OWN, status="done")
+            assert [(r["currency"], r["cents"], r["orders"]) for r in done] == [
+                ("USD", 1000, 1)]
+            # Срез без заказов — пустой итог, а не ноль «чего-то».
+            assert await bsp.order_totals(pool, OWN, status="cancelled") == []
+        finally:
+            await _cl()
+            await pool.close()
+
+    asyncio.new_event_loop().run_until_complete(go())
