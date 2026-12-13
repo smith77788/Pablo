@@ -424,6 +424,8 @@ def setup_routes(app: web.Application, pool) -> None:
         for o in orders:
             o["status_ru"] = _bsp.order_status_ru(o.get("status"))
         return _json_resp({"orders": orders, "total": total, "q": _q,
+                           "status_counts": await _bsp.order_status_counts(
+                               pool, uid, bot_id=bid, search=_q),
                            "sums": await _bsp.order_totals(
                                pool, uid, bot_id=bid, status=_st, search=_q),
                            "statuses": _bsp.ORDER_STATUSES,

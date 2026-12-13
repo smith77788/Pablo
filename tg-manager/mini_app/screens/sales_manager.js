@@ -1277,6 +1277,7 @@ async function spOrders(pid, keep) {
       + (SP_ORD_FILTER ? '&status=' + encodeURIComponent(SP_ORD_FILTER) : '')
       + (SP_ORD_Q ? '&q=' + encodeURIComponent(SP_ORD_Q) : ''));
     SP_ORD_STATUSES = (d && d.statuses) || SP_ORD_STATUSES;
+    const stCount = (d && d.status_counts) || {};
     const _page = listOf(d, 'orders');
     SP_ORD_ROWS = SP_ORD_OFFSET ? SP_ORD_ROWS.concat(_page) : _page;
     SP_ORD_TOTAL = totalOf(d, SP_ORD_ROWS);
@@ -1293,7 +1294,12 @@ async function spOrders(pid, keep) {
       + ['', ...Object.keys(SP_ORD_STATUSES)].map(k =>
           '<div class="seg-i' + (SP_ORD_FILTER === k ? ' on' : '') + '"'
           + ' onclick="spOrdFilter(\'' + escJs(k) + '\')" role="button" tabindex="0">'
-          + esc(k ? SP_ORD_STATUSES[k] : 'Все') + '</div>').join('')
+          + esc(k ? SP_ORD_STATUSES[k] : 'Все')
+          + ((k ? stCount[k] : Object.keys(stCount).reduce((a, x) => a + (stCount[x] || 0), 0))
+              ? ' <b>' + num(k ? stCount[k]
+                  : Object.keys(stCount).reduce((a, x) => a + (stCount[x] || 0), 0)) + '</b>'
+              : '')
+          + '</div>').join('')
       + '</div>';
     if (!orders.length) {
       body.innerHTML = search + chips + '<div style="text-align:center;color:var(--hint);padding:30px">'

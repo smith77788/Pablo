@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import pathlib
+import re
 
 import pytest
 
@@ -38,7 +39,14 @@ def test_the_search_lives_in_the_shared_conditions():
 def test_the_route_passes_the_same_search_everywhere():
     from tests.miniapp_source import api_function
     fn = api_function("sp_orders")
-    assert fn.count("search=_q") == 3, "срез, итог и суммы обязаны считаться одинаково"
+    # Сколько движковых дверей по заказам зовёт ручка — столько раз обязан уйти
+    # и поиск: срез, итог, суммы и счётчики чипов считаются по одному условию.
+    doors = re.findall(r"_bsp\.(list_orders|count_orders|order_totals|order_status_counts)\(", fn)
+    assert doors, "ручка перестала звать движок заказов — почини измеритель"
+    assert fn.count("search=_q") == len(doors), (
+        "каждая дверь по заказам обязана считаться по тому же поиску: "
+        f"дверей {len(doors)}, поисков {fn.count('search=_q')}"
+    )
     assert 'validate_string(q.get("q")' in fn
 
 

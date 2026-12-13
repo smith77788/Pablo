@@ -48,6 +48,10 @@ class _Pool:
         # По той же таблице ходит и запрос сумм по валютам (`order_totals`) —
         # у него нет ни LIMIT, ни OFFSET. Заглушка, принимавшая КАЖДЫЙ запрос к
         # таблице за страницу, падала на нём IndexError.
+        # Счётчики чипов (`order_status_counts`) тоже группируют по этой
+        # таблице, но отдают состояния, а не валюты.
+        if "SELECT status" in q and "GROUP BY" in q:
+            return [{"status": "new", "n": self.total}]
         if "GROUP BY" in q:
             return [{"currency": "USD", "orders": self.total,
                      "cents": 100 * self.total}]

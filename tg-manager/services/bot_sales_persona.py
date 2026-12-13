@@ -1693,6 +1693,22 @@ async def order_totals(pool, owner_id: int, *, bot_id: int | None = None,
              "cents": int(r["cents"] or 0)} for r in rows]
 
 
+async def order_status_counts(pool, owner_id: int, *, bot_id: int | None = None,
+                              search: str | None = None) -> dict[str, int]:
+    """Сколько заказов в каждом состоянии — для чипов среза.
+
+    Первый вопрос на экране заказов — «сколько новых ждёт», и ответа на него не
+    было: чипы состояний стояли без чисел, и узнать, пуст ли срез, можно было
+    только ткнув в него. Фильтр состояния здесь НЕ применяется намеренно: чипы
+    обязаны показывать всю картину, в том числе из открытого среза.
+    """
+    conds, args = _order_conds(owner_id, bot_id, None, search)
+    rows = await pool.fetch(
+        f"""SELECT status, count(*) AS n FROM bot_sales_orders
+             WHERE {' AND '.join(conds)} GROUP BY 1""", *args)
+    return {str(r["status"] or ""): int(r["n"] or 0) for r in rows}
+
+
 # ── Фоллоуап: дожим замолчавшего клиента ─────────────────────────────────────
 async def list_followup_due(pool, *, limit: int = 200) -> list[dict]:
     """Диалоги, которым пора отправить фоллоуап: включён, есть текст, диалог не
