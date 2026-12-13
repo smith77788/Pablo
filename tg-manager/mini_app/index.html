@@ -24063,7 +24063,7 @@ async function loadAicFootprint(more) {
     txt('aicFootprint', AIC_FP.map(c => {
       const name = c.username ? '@' + c.username : (c.title || 'Канал ' + c.channel_id);
       const open = c.username
-        ? `<button type="button" class="btn btn-s" onclick="openTgUser('${escJs(c.username)}')" aria-label="Открыть ${esc(name)} в Telegram">↗</button>`
+        ? `<button type="button" class="btn btn-s" onclick="openTgUser('${escJs(c.username)}')" aria-label="Открыть канал в Telegram">↗</button>`
         : '';
       const op = c.last_op_id
         ? `<button type="button" class="btn btn-s" onclick="openOpDetail(${Number(c.last_op_id)})" aria-label="Открыть последнюю операцию">›</button>`

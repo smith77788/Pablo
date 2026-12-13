@@ -51,8 +51,16 @@ def test_empty_escapes_action_label():
 
 
 def test_err_html_still_escapes():
-    """Паритет с соседним хелпером — он и был образцом."""
-    assert "${esc(msg)}" in _fn_source("errHtml")
+    """Текст ошибки экранируется — паритет с empty().
+
+    errHtml больше не вставляет текст сам: он собирает кнопку запасного выхода
+    и отдаёт msg в общий errorBlockHtml(), а тот кладёт его через esc(). Проверка
+    идёт по реальному пути: errHtml обязан звать errorBlockHtml, а тот —
+    экранировать msg. Так исчезновение esc в любом из двух звеньев всё равно
+    краснит тест, а не зеленеет на переехавшей реализации.
+    """
+    assert "errorBlockHtml(msg" in _fn_source("errHtml")
+    assert "${esc(msg)}" in _fn_source("errorBlockHtml")
 
 
 def _empty_call_args(src: str) -> list[str]:
