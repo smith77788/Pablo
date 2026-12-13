@@ -320,6 +320,30 @@ async def _default_send(pool, mailbox: dict, recipients: list[str], subject: str
         return False, str(e)[:160]
 
 
+async def _ensure_card(target: str, card: dict | None) -> dict:
+    """Публичная карточка t.me для письма (имя, описание, аватар-иллюстрация).
+
+    Mini App не присылает `card` — раньше письмо уходило без аватара и с
+    «карточка не получена». Тянем сами, fail-soft: жалоба без карточки валидна.
+    """
+    if isinstance(card, dict) and card.get("fetched"):
+        return card
+    t = (target or "").strip()
+    if not t:
+        return card if isinstance(card, dict) else {}
+    try:
+        from services.tg_card import fetch_tg_card
+        url = t if t.startswith("http") else f"https://t.me/{t.lstrip('@')}"
+        fetched = await fetch_tg_card(url)
+        if isinstance(card, dict) and card:
+            merged = dict(fetched)
+            merged.update({k: v for k, v in card.items() if v})
+            return merged
+        return fetched
+    except Exception:
+        return card if isinstance(card, dict) else {}
+
+
 def compose_legal_letters(
     report: dict,
     card: dict | None = None,
@@ -578,7 +602,8 @@ async def send_report(pool, owner_id: int, data: Any, *,
                 "message": "Почтовый ящик не подключён. Подключите свою почту "
                            "(раздел почты), и жалоба уйдёт с неё."})
 
-    card = data.get("card") if isinstance(data.get("card"), dict) else {}
+    card = await _ensure_card(clean.get("target") or "",
+                              data.get("card") if isinstance(data.get("card"), dict) else None)
     rights_holder = str(data.get("rights_holder") or data.get("rights_holder_email") or "").strip()
     sender_email = (mailbox.get("email") or "")
     sender_name = str(data.get("sender_name") or "").strip()
@@ -679,8 +704,13 @@ async def send_report_multi(pool, owner_id: int, data: Any, mailbox_ids: list[in
     sent = failed = no_mailbox = 0
     recipients: list[str] = []
     escalation: list[str] = escalation_for(clean["category"])
+    # Карточку тянем ОДИН раз на пакет: иначе N ящиков = N походов на t.me.
+    shared_card = await _ensure_card(
+        clean.get("target") or "",
+        data.get("card") if isinstance(data.get("card"), dict) else None)
     for mid in ids:
-        res = await send_report(pool, owner_id, {**clean, "mailbox_id": mid},
+        res = await send_report(pool, owner_id,
+                                {**clean, "mailbox_id": mid, "card": shared_card},
                                 send_fn=send_fn, now=now, check_duplicate=False)
         status = res.get("status")
         recipients = res.get("recipients") or recipients
