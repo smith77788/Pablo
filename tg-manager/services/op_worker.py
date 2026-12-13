@@ -1,5 +1,7 @@
 """Фоновый воркер для выполнения очереди операций (параллельный режим)."""
 
+from __future__ import annotations
+
 import asyncio
 import collections
 import contextlib
@@ -13,10 +15,10 @@ import time
 from collections.abc import Awaitable, Callable
 from datetime import datetime as _HealthClaimStamp
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import aiohttp
 import asyncpg
-from aiogram import Bot
 from database import db
 from services.logger import log_exc_swallow
 from services.error_codes import ErrorCode
@@ -32,6 +34,11 @@ from services import replica_guard as _rguard
 from services.pacing_engine import get_pacing_engine
 from services.secret_masking import mask_bot_token, redact_secrets
 from bot.utils.fmt import plural
+
+if TYPE_CHECKING:
+    # aiogram.Bot здесь — только аннотации. Импорт на верхнем уровне тянул
+    # весь пакет aiogram (~3 с + пики) на каждый тест, который дёргает воркер.
+    from aiogram import Bot
 
 log = logging.getLogger(__name__)
 
@@ -7307,7 +7314,7 @@ async def _process_pending(pool: asyncpg.Pool, bot: Bot,
 
 # Контракт исполнителя из комментария выше, записанный типом: имя OpHandler
 # нигде не определено, и аннотация ссылалась в пустоту.
-OpHandler = Callable[[asyncpg.Pool, Bot, int, int, dict], Awaitable[dict]]
+OpHandler = Callable[[asyncpg.Pool, "Bot", int, int, dict], Awaitable[dict]]
 
 _DISPATCH: dict[str, OpHandler] | None = None
 
