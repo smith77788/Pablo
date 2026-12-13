@@ -326,6 +326,16 @@ def test_complaint_submit_skips_duplicate_recheck_for_mailboxes():
                    for kw in call.keywords), "check_duplicate должен быть False"
 
 
+def test_complaint_ui_shows_the_server_message_not_a_blank_refusal():
+    """needs_review / no_mailbox обязаны донести message сервера, а не «не отправлено»."""
+    from pathlib import Path
+    html = Path(ar.__file__).resolve().parents[1] / "mini_app" / "index.html"
+    src = html.read_text("utf-8")
+    block = src.split("const email = r && r.email;", 1)[1].split("if (r && r.ok)", 1)[0]
+    assert "email.message" in block and "email.status" in block, (
+        "UI жалоб теряет message/status писем:\n" + block)
+
+
 def test_image_subtype_detects_real_magic():
     assert ar._image_subtype(b"\x89PNG\r\n\x1a\nxxxx") == "png"
     assert ar._image_subtype(b"GIF89a") == "gif"

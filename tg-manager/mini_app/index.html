@@ -23273,6 +23273,8 @@ async function submitComplaintUnified() {
     else if (inApp && inApp.error) parts.push('in-app: ' + inApp.error);
     if (email && email.sent) parts.push(`письма: отправлено ${email.sent}`);
     else if (email && email.error) parts.push('письма: ' + email.error);
+    else if (email && email.message) parts.push('письма: ' + email.message);
+    else if (email && email.status) parts.push('письма: ' + (email.status_label || email.status));
     if (r && r.ok) {
       const warn = (r.evidence_warnings || []).join(' · ');
       toast('🚨 Запросы отправлены. ' + (parts.join(' · ') || '')
