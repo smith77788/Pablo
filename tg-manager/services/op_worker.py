@@ -1,7 +1,5 @@
 """Фоновый воркер для выполнения очереди операций (параллельный режим)."""
 
-from __future__ import annotations
-
 import asyncio
 import collections
 import contextlib
@@ -15,7 +13,7 @@ import time
 from collections.abc import Awaitable, Callable
 from datetime import datetime as _HealthClaimStamp
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import aiohttp
 import asyncpg
@@ -35,10 +33,14 @@ from services.pacing_engine import get_pacing_engine
 from services.secret_masking import mask_bot_token, redact_secrets
 from bot.utils.fmt import plural
 
+# aiogram.Bot — только аннотации. Импорт на верхнем уровне тянул весь пакет
+# aiogram (десятки секунд на холодном кэше) на каждый тест воркера.
+# НЕ использовать `from __future__ import annotations`: dataclass с строковыми
+# аннотациями падает в _is_type (`sys.modules.get(cls.__module__) is None`).
 if TYPE_CHECKING:
-    # aiogram.Bot здесь — только аннотации. Импорт на верхнем уровне тянул
-    # весь пакет aiogram (~3 с + пики) на каждый тест, который дёргает воркер.
     from aiogram import Bot
+else:
+    Bot = Any
 
 log = logging.getLogger(__name__)
 
