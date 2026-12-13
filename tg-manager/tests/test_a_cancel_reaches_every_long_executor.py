@@ -49,12 +49,6 @@ DELEGATED: dict[str, tuple[str, str]] = {
         "перебор username ведёт contact_finder.hunt: исполнитель передаёт "
         "ему колбэк is_cancelled, и опрос идёт внутри перебора",
     ),
-    "_exec_boost_bot_starts": (
-        "services/account_manager.py",
-        "залп /start фанится по аккаунтам через gather, а цикл сообщений "
-        "ведёт send_bot_start_rhythm: исполнитель передаёт ему колбэк "
-        "is_cancelled, и опрос идёт между пачками и сообщениями внутри ритма",
-    ),
 }
 
 
