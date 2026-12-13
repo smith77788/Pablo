@@ -11825,7 +11825,12 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             body = await request.json()
         except Exception:
             body = {}
-        action_id = (body.get("id") or "").strip()
+        # Ключ подсказки — строка. Число или список в id раньше роняли ручку
+        # в 500 на .strip(): кривое тело — ошибка клиента, а не сервера.
+        raw_id = body.get("id") if isinstance(body, dict) else None
+        if raw_id is not None and not isinstance(raw_id, str):
+            return _err("Неверный идентификатор подсказки", 400)
+        action_id = (raw_id or "").strip()
         try:
             result = await _apply_next_action(pool, uid, action_id)
             if result.get("error"):
