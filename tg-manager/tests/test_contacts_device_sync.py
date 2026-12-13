@@ -192,6 +192,10 @@ def test_executor_pushes_hub_and_reads_book_back(monkeypatch):
     monkeypatch.setattr(op_worker, "release_accounts", _none)
     monkeypatch.setattr(op_worker, "_safe_execute", _none)
     monkeypatch.setattr(op_worker._infra_mem, "is_account_quarantined", _no)
+    # Счастливый путь не «отменена». Без этого кэш `_is_cancelled(op_id=1)`
+    # от соседнего теста в том же процессе уводил исполнитель в cancelled.
+    monkeypatch.setattr(op_worker, "_is_cancelled", _no)
+    op_worker._cancel_cache.pop(1, None)
     res = asyncio.run(op_worker._exec_contacts_push(None, 1, 5, {"account_ids": [7]}))
     assert res["status"] == "done" and res["ok"] == 2
     assert "добавлено 2" in res["summary"]
