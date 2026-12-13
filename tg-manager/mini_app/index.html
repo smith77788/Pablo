@@ -23575,6 +23575,29 @@ async function submitBoost() {
   }
 }
 
+// Привязка в обход inline-onclick: в некоторых WebView/CSP onclick не
+// срабатывает — владелец видел «ничего не происходит». Дублируем явно.
+(function bindBoostLaunch() {
+  const bind = () => {
+    const btn = document.getElementById('boostBtn');
+    if (!btn || btn.dataset.boostBound) return;
+    btn.dataset.boostBound = '1';
+    btn.addEventListener('click', function (ev) {
+      try { ev.preventDefault(); } catch (_) {}
+      if (btn.disabled) return;
+      submitBoost();
+    });
+  };
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', bind, { once: true });
+  } else {
+    bind();
+  }
+  // Кнопка появляется в разметке сразу; на случай пересборки слоя — повтор.
+  setTimeout(bind, 0);
+  setTimeout(bind, 500);
+})();
+
 // ── Новые пользователи ───────────────────────────────────
 // Экспорт CSV — открываем ссылку с токеном в внешнем браузере (надёжно в TMA)
 async function exportCSV(path) {
