@@ -3021,7 +3021,10 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 and request.path.startswith("/api/miniapp/")
                 and request.content_type == "application/json"
                 and request.can_read_body):
-            raw = await request.read()  # aiohttp кэширует тело: ручка прочтёт его снова
+            try:
+                raw = await request.read()  # aiohttp кэширует тело: ручка прочтёт его снова
+            except web.HTTPRequestEntityTooLarge:
+                return _err("Размер запроса превышает допустимый предел", 413)
             if raw.strip():
                 try:
                     parsed = json.loads(raw)
