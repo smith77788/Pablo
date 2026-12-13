@@ -4325,8 +4325,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 starts_per_min = int(body.get("starts_per_min") or 3)
             except (TypeError, ValueError):
                 starts_per_min = 3
-            if starts_per_min not in (1, 2, 3, 5):
-                return _err("Ритм: 1, 2, 3 или 5 /start в минуту", 400)
+            if not 1 <= starts_per_min <= 120:
+                return _err("Ритм: любое число от 1 до 120 /start в минуту", 400)
             try:
                 starts_per_account = int(body.get("starts_per_account") or 5)
             except (TypeError, ValueError):

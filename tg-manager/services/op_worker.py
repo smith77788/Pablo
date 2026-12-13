@@ -23027,7 +23027,8 @@ async def _exec_boost_bot_starts(
         starts_per_min = int(params.get("starts_per_min") or 1)
     except (TypeError, ValueError):
         starts_per_min = 1
-    if starts_per_min not in (1, 2, 3, 5):
+    # Любое значение 1–120 (не только 1/2/3/5): gap = 60/rate.
+    if not 1 <= starts_per_min <= 120:
         starts_per_min = 1
     try:
         starts_per_account = int(params.get("starts_per_account") or 1)
