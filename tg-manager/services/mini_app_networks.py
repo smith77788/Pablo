@@ -867,11 +867,13 @@ def setup_routes(app: web.Application, pool) -> None:
                 return _err(not_ready, 400)
         elif preview:
             return _json_resp(plan)
-        elif request.can_read_body:
+        else:
             # Согласие пилота теряет силу после отзыва доступа к нему.
+            # Тело читаем всегда: can_read_body=False при живом теле пропускал
+            # этот отказ и уводил в очередь с отозванным доступом.
             try:
                 body = await request.json()
-            except (ValueError, web.HTTPBadRequest):
+            except Exception:
                 body = None
             if isinstance(body, dict) and ("approval" in body or "account_id" in body):
                 return _err("Доступ к пилоту отозван", 403)

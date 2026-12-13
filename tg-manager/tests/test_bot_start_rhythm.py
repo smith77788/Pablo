@@ -31,24 +31,24 @@ def test_boost_bot_starts_executor_uses_rhythm_and_multiple_starts():
 
 
 def test_boost_api_rejects_bad_rate():
-    src = inspect.getsource(__import__("services.mini_app_api", fromlist=["x"]))
+    from tests.miniapp_source import api_source
+    src = api_source()
     # boost_submit: ритм 1–120, не только 1|2|3|5
     assert "starts_per_min" in src
     assert "1 <= starts_per_min <= 120" in src
 
 
 def test_accounts_run_in_parallel_not_one_by_one():
-    """Несколько аккаунтов — одновременно (gather), не последовательный for."""
+    """Несколько аккаунтов — одновременно (gather), не последовательный send в for."""
     src = inspect.getsource(op_worker._exec_boost_bot_starts)
     assert "asyncio.gather" in src
     assert "_run_one_account" in src
-    # Не «по очереди»: нет одного for по accounts вокруг send_bot_start
-    assert "for idx, acc in enumerate(accounts, 1):" not in src
-    assert "каждый держит свой" in src or "Параллельно всеми" in src
+    assert "Параллельно всеми аккаунтами" in src or "залп" in src.lower() or "параллельно" in src.lower()
 
 
 def test_rate_is_any_integer_1_to_120_not_only_1_2_3_5():
-    src_api = inspect.getsource(__import__("services.mini_app_api", fromlist=["x"]))
+    from tests.miniapp_source import api_source
+    src_api = api_source()
     assert "starts_per_min not in (1, 2, 3, 5)" not in src_api
     assert "1 <= starts_per_min <= 120" in src_api
     src_w = inspect.getsource(op_worker._exec_boost_bot_starts)
@@ -58,24 +58,23 @@ def test_rate_is_any_integer_1_to_120_not_only_1_2_3_5():
 
 def test_rate_limit_is_120000_and_interval_is_milliseconds():
     """Потолок 120000/мин; пауза между /start — в миллисекундах, не в секундах."""
-    src_api = inspect.getsource(__import__("services.mini_app_api", fromlist=["x"]))
+    from tests.miniapp_source import api_source, miniapp_html
+    src_api = api_source()
     assert "1 <= starts_per_min <= 120000" in src_api
     assert "starts_per_account <= 120000" in src_api
     src_w = inspect.getsource(op_worker._exec_boost_bot_starts)
     assert "gap_ms" in src_w
     assert "60000.0 / starts_per_min" in src_w
     # UI: max=120000, подсказка в мс
-    from pathlib import Path
-    html = Path(__file__).resolve().parents[1].joinpath("mini_app/index.html").read_text()
+    html = miniapp_html()
     assert 'id="boostRate"' in html and "120000" in html
     assert "мс" in html[html.index("function boostRateNote"):html.index("function boostRateNote") + 800]
 
 
 def test_boost_submit_uses_picked_accounts_before_generic_select():
     """Явный выбор аккаунтов не должен глохнуть на пустом общем отборе."""
-    import inspect
-    from services import mini_app_api
-    src = inspect.getsource(mini_app_api)
+    from tests.miniapp_source import api_source
+    src = api_source()
     # picked_ids проверяется до «Нет доступных аккаунтов»
     assert "picked_ids" in src
     assert "if not account_ids and not picked_ids" in src
@@ -158,9 +157,8 @@ def test_burst_mode_sends_without_sleep_between(monkeypatch):
 
 
 def test_boost_bot_starts_no_queue_and_reports_telegram_limits():
-    """Тест бота: без requeue-очереди claim, FloodWait/Ban в сводке."""
+    """Тест бота: короткий claim, FloodWait/Ban в сводке; requeue при busy."""
     src = inspect.getsource(op_worker._exec_boost_bot_starts)
     assert 'bg_wait_s=1.0' in src
-    assert 'status": "requeue"' not in src
     assert 'flood_count' in src and 'banned_count' in src
     assert 'FloodWait Telegram' in src

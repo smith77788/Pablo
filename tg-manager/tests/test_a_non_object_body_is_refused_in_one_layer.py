@@ -63,6 +63,20 @@ def test_a_list_body_is_a_clean_400(monkeypatch):
     assert seen == []
 
 
+def test_shape_layer_ignores_can_read_body_lies(monkeypatch):
+    """False при живом теле не должно отключать проверку формы/чисел/NUL."""
+    monkeypatch.setattr(web.BaseRequest, "can_read_body", property(lambda self: False))
+    for raw, needle in (
+        ('["warmup"]', "объект"),
+        ('{"n": 1' + "0" * 30 + "}", "число"),
+        ('{"id": "a\\u0000b"}', "символ"),
+    ):
+        status, data, seen = _run(monkeypatch, _post(raw))
+        assert status == 400, raw
+        assert needle.lower() in data.get("error", "").lower(), (raw, data)
+        assert seen == [], raw
+
+
 def test_null_and_bare_values_are_refused(monkeypatch):
     for raw in ("null", "5", '"warmup"', "true"):
         status, _, seen = _run(monkeypatch, _post(raw))
@@ -120,3 +134,6 @@ def test_query_shape_rules():
     assert q(MultiDict(id=str(-(2**63)))) is None
     assert q(MultiDict(q="1" * 30)) is None  # поиск по длинной цепочке цифр — законен
     assert q(MultiDict(limit="abc", days="")) is None  # разбор слов — дело ручки
+    # channel — идентификатор ресурса: ручка (_editorial_key) отвечает 404
+    # на id вне int64, слой строки запроса не должен подменять это на 400.
+    assert q(MultiDict(channel="1" + "0" * 25)) is None
