@@ -195,7 +195,6 @@ def test_loadtest_is_owner_scoped_not_visibility_scoped():
     и прочих мутаций. Проверка видимости здесь открывала бы viewer'у кнопку
     «запустить нагрузку» на чужого бота.
     """
-    from aiohttp import web
     from aiohttp.test_utils import make_mocked_request
     from services import mini_app_loadtest
 
