@@ -37,6 +37,15 @@ let calls = []; let asked = 0;
 async function api(url, opt){ calls.push([url, opt && opt.method]); return ROWS; }
 async function askConfirm(){ asked++; return true; }
 function toast(){} function errRu(e){ return String(e); }
+// Общие двери экрана: кнопка «Показать ещё» и экранирование для onclick.
+// Накопитель страниц объявлен здесь же — в `index.html` он глобальный, а
+// функция вызывается в этой песочнице в одиночку.
+var _CM_AP_ROWS = {};
+function escJs(s){ return String(s).replace(/'/g, "\\'"); }
+function moreBtn(shown, total, fn){
+  return Number(total) > Number(shown)
+    ? '<button onclick="' + fn + '">Показать ещё</button>' : '';
+}
 """
 
 

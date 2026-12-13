@@ -303,15 +303,19 @@ function _cmWhen(iso) {
 
 // Действующие цепочки автопостинга: видно, что публикуется и когда следующий
 // круг, и любую можно остановить. chId=null — все цепочки владельца.
-async function loadChAutoposts(chId, boxId) {
+// Накопленные страницы по боксу: ручка отдаёт страницу, а не весь список, и
+// потолок у неё 500 — то есть «попросить побольше» упирается в стену, за
+// которой цепочки владельцу не видно вовсе. Долистываем смещением.
+var _CM_AP_ROWS = {};
+async function loadChAutoposts(chId, boxId, more) {
   const box = document.getElementById(boxId);
   if (!box) return;
+  if (!more) _CM_AP_ROWS[boxId] = [];
+  const got = _CM_AP_ROWS[boxId] || (_CM_AP_ROWS[boxId] = []);
   let d;
   try {
-    // Потолок был 50 и молчал: пятьдесят первая цепочка публикаций на экране
-    // не существовала, а остановить невидимое нельзя. Просим просторную
-    // страницу и называем итог.
-    d = await api('/api/miniapp/channels/autoposts?limit=200' + (chId ? '&channel_id=' + encodeURIComponent(chId) : ''));
+    d = await api('/api/miniapp/channels/autoposts?limit=100&offset=' + got.length
+                  + (chId ? '&channel_id=' + encodeURIComponent(chId) : ''));
   } catch (e) {
     // Пустое место читалось как «автопостинг не настроен» — а это ровно та
     // мысль, из-за которой владелец настроил бы цепочку второй раз.
@@ -319,11 +323,12 @@ async function loadChAutoposts(chId, boxId) {
                             retryCall('loadChAutoposts', chId ? Number(chId) : null, boxId));
     return;
   }
-  const rows = d.autoposts || [];
+  _CM_AP_ROWS[boxId] = got.concat(d.autoposts || []);
+  const rows = _CM_AP_ROWS[boxId];
   const total = (d && d.total != null) ? Number(d.total) : rows.length;
   const head = `<div class="sec" style="margin-top:8px">Автопостинг${chId ? ' канала' : ''}${total ? ' · ' + num(total) : ''}</div>`
     + (total > rows.length
-        ? `<div style="padding:2px 14px 6px;font-size:11px;color:var(--hint)">Показано ${num(rows.length)} из ${num(total)} — остальные цепочки видно в «Операциях»</div>`
+        ? `<div style="padding:2px 14px 6px;font-size:11px;color:var(--hint)">Показано ${num(rows.length)} из ${num(total)}</div>`
         : '');
   if (!rows.length) {
     box.innerHTML = head + `<div class="lst" style="padding:12px 14px;font-size:13px;color:var(--hint)">Не настроен. ${boxId === 'chdAutoposts' ? `<a href="#" onclick="openChAutopost([${Number(chId)}]);return false" style="color:var(--accent)">Настроить за минуту →</a>` : ''}</div>`;
@@ -355,7 +360,10 @@ async function loadChAutoposts(chId, boxId) {
       <div style="display:flex;gap:6px;flex:0 0 auto">${nowBtn}${pauseBtn}
       <button class="btn btn-s" style="${sb}" title="Остановить совсем" onclick="event.stopPropagation();stopChAutopost(${id}, ${ch}, '${boxId}')">⏹</button></div>
     </div>`;
-  }).join('') + '</div>';
+  }).join('') + '</div>'
+    + moreBtn(rows.length, total,
+              'loadChAutoposts(' + (chId ? Number(chId) : 'null') + ', '
+              + "'" + escJs(String(boxId)) + "', true)");
 }
 
 const _CH_AP_ACT = {

@@ -28174,9 +28174,13 @@ async function openReferral() {
 // было нельзя: заявки на выплату никто не создавал и никто не читал. Здесь
 // обе половины — своя заявка и её состояние.
 let REF_PAYOUT = null;
+// Заявки копятся здесь: страница с сервера приходит по двадцать, а история
+// выплат — это как раз то, за чем на экран возвращаются через полгода.
+let REF_PAY_ROWS = [];
+let REF_PAY_TOTAL = 0;
 function refPayoutRender() {
   const b = (REF_PAYOUT && REF_PAYOUT.balance) || {};
-  const reqs = (REF_PAYOUT && REF_PAYOUT.requests) || [];
+  const reqs = REF_PAY_ROWS;
   const usd = v => '$' + Number(v || 0).toFixed(2).replace('.', ',');
   const avail = Number(b.available || 0), minUsd = Number(b.min_usd || 10);
   const open = reqs.find(r => r.status === 'pending' || r.status === 'approved');
@@ -28201,19 +28205,26 @@ function refPayoutRender() {
   }
   const done = reqs.filter(r => r.status === 'paid' || r.status === 'rejected');
   if (done.length) {
-    h += `<div class="li-sub wrap" style="padding:6px 2px 2px">История заявок</div><div class="lst">`
-      + done.slice(0, 10).map(r => `<div class="row"><div class="row-body">
+    h += `<div class="li-sub wrap" style="padding:6px 2px 2px">История заявок · ${num(done.length)} из ${num(REF_PAY_TOTAL)}</div><div class="lst">`
+      + done.map(r => `<div class="row"><div class="row-body">
           <div class="row-name">${usd(r.amount_usd)} · ${esc(r.status_ru || '')}</div>
           <div class="row-val" style="white-space:normal">${esc(r.method_ru || '')}${
             r.processed_at ? ' · ' + ago(r.processed_at) : ''}${
             r.admin_note ? ' · ' + esc(r.admin_note) : ''}</div></div></div>`).join('')
-      + `</div>`;
+      + `</div>`
+      + moreBtn(REF_PAY_ROWS.length, REF_PAY_TOTAL, 'loadRefPayouts(true)');
   }
   txt('referralPayout', h);
 }
-async function loadRefPayouts() {
+async function loadRefPayouts(more) {
+  // Долистывание идёт смещением, а не растущим limit: потолок ручки — 200,
+  // и «показать ещё» ростом предела молча упёрлось бы в него навсегда.
+  if (!more) { REF_PAY_ROWS = []; REF_PAY_TOTAL = 0; }
   try {
-    REF_PAYOUT = await api('/api/miniapp/referral/payouts');
+    const d = await api('/api/miniapp/referral/payouts?limit=20&offset=' + REF_PAY_ROWS.length);
+    REF_PAYOUT = d;
+    REF_PAY_ROWS = REF_PAY_ROWS.concat(listOf(d, 'requests'));
+    REF_PAY_TOTAL = Number(totalOf(d, REF_PAY_ROWS));
     refPayoutRender();
   } catch(e) { txt('referralPayout', errHtml(errRu(e), 'loadRefPayouts()')); }
 }
@@ -28756,8 +28767,11 @@ async function giftsLoadMore() {
 let GIFT_PAY = 'auto';
 let GIFT_RECIPS = [];
 // Потолки страниц: первая страница короткая, «показать всё» просит больше.
-let GIFT_RECIPS_LIMIT = 100;
-let CROSSPOST_LIMIT = 100;
+// Долистывание обоих списков идёт СМЕЩЕНИЕМ: «показать всё» ростом предела
+// упиралось в потолок ручки (500) и дальше возвращало ту же страницу, а
+// кнопка продолжала обещать остальных.
+let GIFT_RECIPS_TOTAL = 0;
+let CROSSPOST_ROWS = [], CROSSPOST_TOTAL = 0;
 
 async function openGifts() {
   push('s-gifts');
@@ -28852,11 +28866,13 @@ function giftsTransferStart() {
   gtLoadSaved();
 }
 
-async function gtLoadSaved() {
+async function gtLoadSaved(more) {
+  if (!more) { GIFT_RECIPS = []; GIFT_RECIPS_TOTAL = 0; }
   try {
-    const d = await api('/api/miniapp/gifts/recipients?limit=' + GIFT_RECIPS_LIMIT);
-    GIFT_RECIPS = listOf(d,'recipients');
-    const gtTotal = totalOf(d, GIFT_RECIPS);
+    const d = await api('/api/miniapp/gifts/recipients?limit=100&offset=' + GIFT_RECIPS.length);
+    GIFT_RECIPS = GIFT_RECIPS.concat(listOf(d,'recipients'));
+    GIFT_RECIPS_TOTAL = Number(totalOf(d, GIFT_RECIPS));
+    const gtTotal = GIFT_RECIPS_TOTAL;
     if (!GIFT_RECIPS.length) { txt('gtSaved',''); return; }
     // `moreBtn` сам печатает «показать ещё · N из M» — число владелец видит,
     // а не догадывается, что список кончился.
@@ -28882,8 +28898,7 @@ async function gtLoadSaved() {
 function gtShowAllSaved() {
   // Передача подарка необратима: выбрать не того получателя из-за того, что
   // нужный не влез в страницу, дороже лишнего запроса.
-  GIFT_RECIPS_LIMIT = 500;
-  gtLoadSaved();
+  gtLoadSaved(true);
 }
 
 function gtPickSaved(n) {
@@ -36869,7 +36884,11 @@ async function ecoResync(mode) {
 // ТОЛЬКО в Telegram-боте, хотя движок один (`ecosystem_brain`): в мини-аппе
 // экосистему можно было создать, наполнить и удалить, но не раскатать
 // настройки удачной на остальные — то есть ради чего ДНК и заведена.
-let ECO_DNA_LIMIT = 50;
+// Долистывание идёт смещением: у ручки слепков потолок 300, и «показать
+// ещё» ростом предела упиралось бы в него молча, оставив остальные слепки
+// недостижимыми с экрана.
+let ECO_DNA_ROWS = [];
+let ECO_DNA_TOTAL = 0;
 async function ecoDnaCapture() {
   if (!CUR_ECO_ID) return;
   // askPrompt, а не нативный prompt: внутри Telegram WebView его может не
@@ -36884,14 +36903,17 @@ async function ecoDnaCapture() {
     ecoDnaPick();
   } catch(e) { toast('⚠️ ' + errRu(e, 'Слепок не снялся')); }
 }
-async function ecoDnaPick() {
+async function ecoDnaPick(more) {
   const box = document.getElementById('ecoDnaBox');
   if (!box) return;
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  if (!more) { ECO_DNA_ROWS = []; ECO_DNA_TOTAL = 0;
+    box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>'; }
   try {
-    const d = await api('/api/miniapp/ecosystem_dna?limit=' + ECO_DNA_LIMIT);
-    const rows = listOf(d, 'items');
-    const dnaTotal = totalOf(d, rows);
+    const d = await api('/api/miniapp/ecosystem_dna?limit=50&offset=' + ECO_DNA_ROWS.length);
+    ECO_DNA_ROWS = ECO_DNA_ROWS.concat(listOf(d, 'items'));
+    const rows = ECO_DNA_ROWS;
+    ECO_DNA_TOTAL = Number(totalOf(d, rows));
+    const dnaTotal = ECO_DNA_TOTAL;
     if (!rows.length) {
       box.innerHTML = empty('🧬','Слепков пока нет',
         'Снимите слепок с экосистемы, которая вас устраивает, — и применяйте его к остальным');
@@ -36912,7 +36934,7 @@ async function ecoDnaPick() {
     box.innerHTML = errHtml(errRu(e, 'Слепки не загрузились'), retryCall('ecoDnaPick'));
   }
 }
-function ecoDnaMore() { ECO_DNA_LIMIT += 100; ecoDnaPick(); }
+function ecoDnaMore() { ecoDnaPick(true); }
 async function ecoDnaApply(dnaId, name) {
   if (!CUR_ECO_ID) return;
   if (!(await askConfirm('Применить слепок «' + (name||('#'+dnaId)) + '» к этой экосистеме? Изменятся её настройки: тип, регион, описание. Состав участников не тронется.'))) return;
@@ -41078,7 +41100,11 @@ async function submitOpClone(opId) {
   }
 }
 
-let ADM_USERS_Q = '', ADM_USERS_LIMIT = 100, _admUsersT = null;
+// Долистывание идёт смещением: потолок ручки — 500, и «показать ещё»
+// ростом предела после пятисотого пользователя возвращало бы ту же
+// страницу, а кнопка продолжала бы обещать остальных.
+let ADM_USERS_Q = '', _admUsersT = null;
+let ADM_USERS_ROWS = [], ADM_USERS_TOTAL = 0;
 // Поиск по пользователям платформы — НА СЕРВЕРЕ: страница сотней последних, и
 // отбор по ней не нашёл бы никого, кто в неё не попал.
 function admUsersSearch() {
@@ -41086,25 +41112,27 @@ function admUsersSearch() {
   _admUsersT = setTimeout(() => {
     const el = document.getElementById('admUsersQ');
     ADM_USERS_Q = el ? el.value.trim() : '';
-    ADM_USERS_LIMIT = 100;
     openAdminUsers(true);
   }, 350);
 }
-function admUsersMore() { ADM_USERS_LIMIT += 200; openAdminUsers(true); }
+function admUsersMore() { openAdminUsers(true, true); }
 function admUsersClearQ() {
   const el = document.getElementById('admUsersQ'); if (el) el.value = '';
   ADM_USERS_Q = ''; openAdminUsers(true);
 }
 
-async function openAdminUsers(keep) {
-  if (!keep) { ADM_USERS_Q = ''; ADM_USERS_LIMIT = 100; }
+async function openAdminUsers(keep, more) {
+  if (!keep) { ADM_USERS_Q = ''; }
   if (!keep) push('s-admin-users');
-  txt('adm-users-body', '<div class="spin-wrap"><div class="spin"></div></div>');
+  if (!more) { ADM_USERS_ROWS = []; ADM_USERS_TOTAL = 0;
+    txt('adm-users-body', '<div class="spin-wrap"><div class="spin"></div></div>'); }
   try {
-    const d = await api('/api/miniapp/admin/users?limit=' + ADM_USERS_LIMIT
+    const d = await api('/api/miniapp/admin/users?limit=100&offset=' + ADM_USERS_ROWS.length
                         + '&q=' + encodeURIComponent(ADM_USERS_Q));
-    const users = listOf(d,'users');
-    const usersTotal = totalOf(d, users);
+    ADM_USERS_ROWS = ADM_USERS_ROWS.concat(listOf(d,'users'));
+    const users = ADM_USERS_ROWS;
+    ADM_USERS_TOTAL = Number(totalOf(d, users));
+    const usersTotal = ADM_USERS_TOTAL;
     // Пустой список рисовал пустой div: экран оставался заголовком над
     // чернотой — ни слова о том, что это, пусто или сломалось. Замерено
     // обходом на пустых ответах: ни одного знака на всём экране.
@@ -41705,13 +41733,16 @@ async function openNetworkBuilder(projectId) {
     }
   }
 }
-async function loadCrosspost() {
+async function loadCrosspost(more) {
   const el = document.getElementById('crosspostList');
   if (!el) return;
+  if (!more) { CROSSPOST_ROWS = []; CROSSPOST_TOTAL = 0; }
   try {
-    const d = await api('/api/miniapp/crosspost/links?limit=' + CROSSPOST_LIMIT);
-    const links = listOf(d,'links');
-    const cpTotal = totalOf(d, links);
+    const d = await api('/api/miniapp/crosspost/links?limit=100&offset=' + CROSSPOST_ROWS.length);
+    CROSSPOST_ROWS = CROSSPOST_ROWS.concat(listOf(d,'links'));
+    const links = CROSSPOST_ROWS;
+    CROSSPOST_TOTAL = Number(totalOf(d, links));
+    const cpTotal = CROSSPOST_TOTAL;
     if (!links.length) { el.innerHTML = '<div style="font-size:12px;color:var(--hint)">Правил нет. Добавьте ребро «кросспостинг» в связку и разверните её.</div>'; return; }
     el.innerHTML = moreBtn(links.length, cpTotal, 'crosspostShowAll()')
       + links.map(l=>`<div class="row">
@@ -41726,8 +41757,7 @@ async function loadCrosspost() {
   }
 }
 function crosspostShowAll() {
-  CROSSPOST_LIMIT = 500;
-  loadCrosspost();
+  loadCrosspost(true);
 }
 
 async function runCrosspost() {
