@@ -119,6 +119,24 @@ def test_json_upload_over_the_limit_refuses_in_russian(monkeypatch):
     assert status == 413, f"отказ по размеру пришёл как {status}: {body[:200]}"
     assert "Maximum request body size" not in body, "англоязычный отказ от aiohttp"
     assert "предел" in body, f"нет русского объяснения: {body[:200]}"
+    assert "через приложение" in json.loads(body)["error"]
+    assert not received, "отклонённый файл не должен доходить до хранилища"
+
+
+def test_json_upload_below_limit_still_reads_cached_bytes(monkeypatch):
+    received: list = []
+    app = _serve(monkeypatch, received)
+    payload = b"legacy upload"
+    data = {"name": "report.bin", "data_b64": base64.b64encode(payload).decode()}
+
+    async def go(base):
+        async with ClientSession() as s:
+            async with s.post(base + "/api/miniapp/cloud/upload", json=data) as response:
+                return response.status
+
+    assert asyncio.run(_with_server(app, go)) == 200
+    assert received == [{"owner": UID, "name": "report.bin",
+                         "size": len(payload), "data": payload}]
 
 
 def test_empty_upload_is_refused(monkeypatch):

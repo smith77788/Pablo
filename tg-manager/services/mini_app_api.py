@@ -3021,7 +3021,14 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 and request.path.startswith("/api/miniapp/")
                 and request.content_type == "application/json"
                 and request.can_read_body):
-            raw = await request.read()  # aiohttp кэширует тело: ручка прочтёт его снова
+            try:
+                raw = await request.read()  # aiohttp кэширует тело для обработчика
+            except web.HTTPRequestEntityTooLarge:
+                # Отказ рождается здесь, раньше обработчика; не меняем лимит тела.
+                msg = "Размер JSON-запроса превышает допустимый предел"
+                if request.path == "/api/miniapp/cloud/upload":
+                    msg += ". Загрузите файл через приложение, а не в JSON"
+                return _err(msg, 413)
             if raw.strip():
                 try:
                     parsed = json.loads(raw)
