@@ -23128,12 +23128,20 @@ async def _exec_boost_bot_starts(
                 continue
             _work.append((idx, acc, _acc_key))
 
+        async def _cancelled() -> bool:
+            # Дверь отмены для залпа: owner нажал «Остановить» — пачки /start
+            # внутри send_bot_start_rhythm прекращаются на ближайшем чекпоинте,
+            # а не доигрывают весь ритм до конца.
+            return await _is_cancelled(pool, op_id)
+
         async def _run_one_account(idx: int, acc: dict, _acc_key: str) -> None:
             """Один аккаунт ведёт СВОЙ ритм /start; аккаунты идут параллельно."""
             nonlocal ok_count, fail_count, flood_count, banned_count
             if await _is_cancelled(pool, op_id):
                 return
             acc_ok = 0
+            if await _cancelled():
+                return
             try:
                 # Залп: все аккаунты стартуют сразу (без сдвига по idx).
                 # Пауза — только заданный ритм /start, без губернатора в burst.
@@ -23144,6 +23152,7 @@ async def _exec_boost_bot_starts(
                     acc["session_str"], bot_username, payload,
                     count=starts_per_account, gap_s=gap_s,
                     _acc=dict(acc),
+                    is_cancelled=_cancelled,
                 )
                 n_ok = int(res.get("ok") or 0)
                 n_fail = int(res.get("failed") or 0)

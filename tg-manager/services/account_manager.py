@@ -6364,8 +6364,14 @@ async def send_bot_start_rhythm(
     count: int = 1,
     gap_s: float = 0.0,
     _acc: dict | None = None,
+    is_cancelled=None,
 ) -> dict:
     """N × /start боту с интервалом gap_s, ОДНО подключение на аккаунт.
+
+    `is_cancelled` — необязательный async-предикат отмены: исполнитель отдаёт
+    сюда свою дверь `op_worker._is_cancelled`, и залп спрашивает её между
+    пачками/сообщениями (тот же колбэк-паттерн, что у contact_finder.hunt).
+    Без него (прямой вызов, тест) ритм идёт как прежде.
 
     Раньше каждый /start поднимал свою сессию (connect+resolve+send+disconnect)
     — секунды на старт вместо миллисекунд ритма. Здесь клиент один: resolve
@@ -6425,6 +6431,8 @@ async def send_bot_start_rhythm(
             burst = 8
             pending = count
             while pending > 0 and not last_err:
+                if is_cancelled is not None and await is_cancelled():
+                    break
                 n = min(burst, pending)
                 outs = await asyncio.gather(*(_one_send() for _ in range(n)))
                 for out in outs:
@@ -6442,6 +6450,8 @@ async def send_bot_start_rhythm(
                 pending -= n
         else:
             for n in range(count):
+                if is_cancelled is not None and await is_cancelled():
+                    break
                 out = await _one_send()
                 if out == "ok":
                     ok += 1
