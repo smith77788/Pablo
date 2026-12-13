@@ -523,14 +523,20 @@ async def cmd_backup(message: Message, pool: asyncpg.Pool, bot) -> None:
         return
     await message.answer("🗄 Снимаю бэкап БД…")
     res = await db_backup.run_backup_once(pool, bot, note="ручной запуск")
-    if res.get("ok"):
-        await message.answer(
-            f"✅ Бэкап готов: {res['size'] / (1024*1024):.1f} МБ, "
-            f"частей: {res['parts']}. Отправлен в чат <code>{dest}</code>.",
-            parse_mode="HTML", reply_markup=terminal_kb())
+    parts = res.get("parts")
+    telegram_confirmed = res.get("ok") is True and type(parts) is int and parts > 0
+    s3_confirmed = res.get("ok") is True and bool(res.get("s3"))
+    if not (telegram_confirmed or s3_confirmed):
+        text = "❌ Ни одна копия не подтверждена. Проверьте журнал резервного копирования."
     else:
-        await message.answer(f"❌ Бэкап не удался: {res.get('error')}",
-                             reply_markup=terminal_kb())
+        text = f"🗄 Бэкап: {res['size'] / (1024*1024):.1f} МБ.\n"
+        text += (f"Telegram: приняты все части ({parts})." if telegram_confirmed
+                 else "Telegram: доставка не подтверждена.")
+        if s3_confirmed:
+            text += "\nS3: копия подтверждена."
+        elif res.get("s3_error"):
+            text += "\nS3: копия не подтверждена."
+    await message.answer(text, reply_markup=terminal_kb())
 
 
 @router.message(Command("reconcile_payments"))
