@@ -7171,17 +7171,22 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _err("Unauthorized", 401)
         try:
             rows = await pool.fetch(
-                """SELECT entity_id, entity_type, entity_name, username,
-                          reg_date, method, checked_at, participants_count,
-                          verified, scam, fake, premium,
-                          confidence_lo, confidence_hi, confidence_score, dc_id
-                   FROM reg_check_cache WHERE checked_by=$1
-                   ORDER BY checked_at DESC, entity_id DESC, entity_type
+                """SELECT v.entity_id, v.entity_type, c.entity_name, c.username,
+                          c.reg_date, c.method, v.checked_at, c.participants_count,
+                          c.verified, c.scam, c.fake, c.premium,
+                          c.confidence_lo, c.confidence_hi, c.confidence_score,
+                          c.dc_id
+                   FROM reg_check_views v
+                   JOIN reg_check_cache c
+                     ON c.entity_id = v.entity_id
+                    AND c.entity_type = v.entity_type
+                   WHERE v.owner_id=$1
+                   ORDER BY v.checked_at DESC, v.entity_id DESC, v.entity_type
                    LIMIT $2 OFFSET $3""",
                 uid, _list_limit(request, 30, 1000), _list_offset(request),
             )
             total = await _safe_count(pool,
-                "SELECT COUNT(*) FROM reg_check_cache WHERE checked_by=$1", uid)
+                "SELECT COUNT(*) FROM reg_check_views WHERE owner_id=$1", uid)
             checks = []
             for r in rows:
                 d = dict(r)
@@ -7303,8 +7308,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     async def follows_add(request: web.Request) -> web.Response:
         """Поставить объект под наблюдение.
 
-        Объект берётся из того, что владелец уже проверял: id и тип лежат в
-        `reg_check_cache`. Принимать произвольный id нельзя — он ничего не
+        Объект берётся из того, что владелец уже проверял: его собственный
+        журнал проверок (`reg_check_views`; раньше читалась перезаписываемая
+        колонка общего кэша). Принимать произвольный id нельзя — он ничего не
         значит без разбора ссылки, который живёт в движке проверки, и кнопка
         обещала бы наблюдение за объектом, которого продукт не видел.
         """
@@ -7319,9 +7325,12 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             entity_id = int(body.get("entity_id"))
         except (TypeError, ValueError):
             return _err("Неверный идентификатор объекта", 400)
+        # Свой журнал проверок, а НЕ `checked_by` общего кэша: ту колонку
+        # перезаписывает последний проверявший, и кнопка отвечала «Сначала
+        # проверьте этот объект» ровно тому, кто его проверял.
         known = await _safe_fetchrow(pool,
-            "SELECT entity_type FROM reg_check_cache"
-            " WHERE checked_by=$1 AND entity_id=$2"
+            "SELECT entity_type FROM reg_check_views"
+            " WHERE owner_id=$1 AND entity_id=$2"
             " ORDER BY checked_at DESC LIMIT 1", uid, entity_id)
         if not known:
             return _err("Сначала проверьте этот объект — наблюдать можно за "

@@ -214,6 +214,14 @@ _TREE_SKIP_DIRS = {"tests", "__pycache__", ".git", "node_modules", "venv",
                    ".venv", "migrations"}
 
 
+# Проверочные скрипты выпуска поднимают СВОЮ одноразовую базу и насыпают в неё
+# заготовки строк журнала, чтобы проверить разбор/выгрузку. Это не путь
+# продукта: в Telegram они не ходят, повторять им нечего, а их записи не видит
+# ни один прогон операции. Форма имени закрытая, чтобы под неё нельзя было
+# завести настоящего писателя.
+_EVIDENCE_SCRIPT = re.compile(r"^deploy[\\/]scripts[\\/]check_\w+_evidence\.py$")
+
+
 def _modules_writing_the_journal() -> set[str]:
     out = set()
     for base, dirs, files in os.walk(ROOT):
@@ -222,6 +230,8 @@ def _modules_writing_the_journal() -> set[str]:
             if not f.endswith(".py"):
                 continue
             path = os.path.join(base, f)
+            if _EVIDENCE_SCRIPT.match(os.path.relpath(path, ROOT)):
+                continue
             with open(path, encoding="utf-8") as fh:
                 src = fh.read()
             if re.search(r"INSERT\s+INTO\s+operation_log", src, re.I):
@@ -242,6 +252,12 @@ _OWN_JOURNAL = {
     # а повторную доставку держит долговечный request_id в самом Direct.
     os.path.join("services", "instagram_campaign.py"):
         "сбой записи валит запуск; дубль держит request_id Direct",
+    # Вердикт здоровья аккаунта: отметка журнала — CTE ВНУТРИ того же запроса,
+    # что пишет сам вердикт, и идёт голым pool.fetchrow. Либо есть и вердикт, и
+    # отметка, либо прогон падает; молча потеряться отметке негде. Внешнего
+    # действия в Telegram шаг не делает — он только читает состояние аккаунта.
+    os.path.join("services", "account_health_verdict.py"):
+        "отметка — CTE в одном запросе с вердиктом, пишется голым fetchrow",
 }
 
 

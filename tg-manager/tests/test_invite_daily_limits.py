@@ -318,14 +318,29 @@ def test_status_check_returns_profile_facts():
 
 
 def test_health_check_persists_profile_facts():
-    import inspect
-    from services import op_worker
-    src = inspect.getsource(op_worker._exec_check_accounts_health)
-    assert "profile_checked_at=NOW()" in src, "иначе факты негде взять"
-    assert "isinstance(_prof, dict)" in src, (
+    """Факты профиля пишет проверка здоровья — и только когда реально добыла.
+
+    Мерка читала SQL ПРЯМО в теле исполнителя. Запись вердикта уехала в
+    `services/account_health_verdict` (один атомарный запрос вместо трёх), и
+    старая форма покраснела на здоровом коде — тот же класс «код уехал в одно
+    место, измеритель остался смотреть на прежнюю форму» из CLAUDE.md.
+    Проверяются обе половины: исполнитель передаёт профиль только словарём, а
+    хранилище ставит отметку времени только когда профиль пришёл.
+    """
+    from pathlib import Path as _P
+
+    root = _P(__file__).resolve().parents[1]
+    worker = (root / "services" / "op_worker.py").read_text(encoding="utf-8")
+    start = worker.index("async def _exec_check_accounts_health")
+    body = worker[start: worker.index("\nasync def ", start + 10)]
+    assert "profile=profile if isinstance(profile, dict) else None" in body, (
         "писать только когда проверка их реально добыла: пустая запись сделала бы "
         "'не проверяли' неотличимым от 'нет Premium'"
     )
+    store = (root / "services" / "account_health_verdict.py").read_text(encoding="utf-8")
+    assert "profile_checked_at=CASE WHEN $11::bool THEN now()" in store, (
+        "иначе факты негде взять")
+    assert "is_premium" in store and "has_photo" in store
 
 
 def test_schema_migration_present():

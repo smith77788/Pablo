@@ -76,10 +76,13 @@ def test_the_watch_list_pages_and_counts():
 
 def test_a_watch_is_only_for_what_the_product_has_seen():
     body = api_function("follows_add")
-    assert "reg_check_cache" in body, (
+    # Журнал проверок ВЛАДЕЛЬЦА (`reg_check_views`, schema_v428). Раньше здесь
+    # читался общий кэш по колонке `checked_by`, а её перезаписывает последний
+    # проверявший: кнопка отказывала ровно тому, кто объект проверял.
+    assert "reg_check_views" in body, (
         "наблюдение ставится по произвольному id — кнопка обещала бы слежение"
         " за объектом, которого продукт не видел")
-    assert "checked_by=$1" in body, (
+    assert "owner_id=$1 AND entity_id=$2" in body, (
         "тип объекта берётся из чужих проверок")
     assert "_FOLLOW_TYPES" in body, (
         "тип не сверяется со списком — CHECK таблицы отбил бы вставку целиком")
