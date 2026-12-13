@@ -24,10 +24,6 @@ SPINNER_EXCEPTIONS = {
     # invite.js: ошибки приходят через Promise.allSettled (opsD.reason), и
     # контейнер заполняется в обычном потоке, а не в catch.
     "massInviteHistory": "ошибку разбирает allSettled, а не catch",
-    # bot_loadtest.js: спиннер залпа снимает _ltDone на ЛЮБОМ исходе
-    # (успех/ошибка !resp.ok/обрыв .catch/событие error), а не блок catch —
-    # он единственная дверь выхода и удаляет .spin-wrap из ltBody.
-    "ltBody": "спиннер снимает _ltDone на любом исходе, а не catch",
 }
 
 # Имена, которые выглядят вызовом функции, но ею не являются.
