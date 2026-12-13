@@ -987,7 +987,15 @@ div[style*="background:var(--bg2)"]{border:1px solid var(--border)}
    ряды выбора, что и фильтры, — там перенос уже сделан. */
 .lf-chips{display:flex;flex-wrap:wrap;gap:6px;padding:0 16px 8px}
 .lf-chips::-webkit-scrollbar{display:none}
-.lf-chip{flex:none;cursor:pointer;font-size:12px;min-height:34px;display:inline-flex;align-items:center;padding:6px 12px;border-radius:20px;border:1.5px solid rgba(var(--fg-rgb),.12);background:rgba(var(--fg-rgb),.04);color:var(--text);white-space:nowrap}
+/* Длинная подпись чипа РАНЬШЕ уезжала за правый край экрана: `flex:none` +
+   `white-space:nowrap` не давали ему ни сжаться, ни перенестись, а полоса
+   чипов не прокручивается (`flex-wrap:wrap`), поэтому хвост текста просто
+   пропадал — и не как «…», а бесследно. Подписи приходят С СЕРВЕРА (срез
+   списка каналов, исходы шага операции, источники в «Новых людях»), так что
+   их длину фронт не знает. Теперь чип не шире экрана и при нужде переносит
+   текст: он становится выше, зато виден целиком. Обрезать молча нельзя —
+   это то же «часть выдана за целое». */
+.lf-chip{flex:none;max-width:100%;cursor:pointer;font-size:12px;min-height:34px;display:inline-flex;align-items:center;padding:6px 12px;border-radius:20px;border:1.5px solid rgba(var(--fg-rgb),.12);background:rgba(var(--fg-rgb),.04);color:var(--text);white-space:normal;overflow-wrap:anywhere;text-align:center}
 .lf-chip.on{border-color:var(--accent);background:var(--accent-soft-2)}
 .lst-more{padding:2px 16px 10px}
 .lst-more-note{font-size:12px;color:var(--hint);text-align:center;padding:6px 8px 8px;line-height:1.45}
