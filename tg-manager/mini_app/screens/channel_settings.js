@@ -20,8 +20,13 @@ function _csModal(inner) {
   return el;
 }
 
+function _csOwnsScope(scope) {
+  return typeof TK === 'string' && TK.length > 0 && scope?.token === TK &&
+    !!scope.proof && scope.proof === _deviceProof && scope === _editorAuth();
+}
+
 function _csCurrent(state) {
-  return _csActive === state && state.session === TK && state.scope === _editorAuth() &&
+  return _csActive === state && state.session === TK && _csOwnsScope(state.scope) &&
     document.getElementById('csMbg')?.classList.contains('show');
 }
 
@@ -30,11 +35,12 @@ async function openChSettings(chId) {
   const scope = _editorAuth();
   const state = {id, session:TK, scope, pane:'main', data:null, draft:null, saving:false, confirming:false};
   const visible = () => _csActive === state && document.getElementById('csMbg')?.classList.contains('show');
-  const active = () => visible() && TK !== false && scope === _editorAuth();
+  const active = () => visible() && _csOwnsScope(scope);
   _csActive = state;
   _csModal('<div id="csTitle" class="modal-title">Настройки</div><p role="status">Загружаем настройки…</p>');
   showModal('csMbg');
   try {
+    if (!active()) throw new Error('Сеанс изменился');
     // Если диалог этого же ресурса открыли, пока старый POST ещё в полёте,
     // читаем Telegram после записи, а не показываем снимок до записи.
     const oldWrite = _csWrites.get(id);

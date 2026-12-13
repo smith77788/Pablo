@@ -186,6 +186,17 @@ try {
       await page.evaluate(()=>window.csRevoked);
       await modal.getByText('Откройте настройки заново',{exact:false}).waitFor();
       assert.equal(await modal.locator('.cs-fields').count(),0);
+      const readsWithOldBearer = channelReads;
+      const writesWithOldBearer = posts.length;
+      await page.evaluate(()=>openChSettings(21));
+      assert.equal(channelReads,readsWithOldBearer,'changed proof must not admit an old-bearer GET');
+      assert.equal(await modal.locator('.cs-fields').count(),0);
+      assert.equal(posts.length,writesWithOldBearer);
+      authToken='attested-new-proof';
+      await page.evaluate(()=>_reAuth());
+      await page.evaluate(()=>openChSettings(21));
+      assert.equal(channelReads,readsWithOldBearer+1,'new proof after exchange can read settings');
+      assert.equal(await modal.locator('.cs-fields').count(),1);
       assert.deepEqual(errors,[]);
     }
     await page.close();
