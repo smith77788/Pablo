@@ -5464,6 +5464,7 @@ textarea.ff-control{resize:vertical}
       <span class="vfilter on" data-bsact="" onclick="setBsActive('')">Все</span>
       <span class="vfilter" data-bsact="yes" onclick="setBsActive('yes')">🟢 Активные</span>
       <span class="vfilter" data-bsact="no" onclick="setBsActive('no')">🔴 Заблокировали</span>
+      <span class="vfilter" onclick="bsTagAll()" title="Поставить или снять тег всем, кто сейчас в срезе">🏷 Пометить срез</span>
     </div>
     <div class="lst" id="bsList"><div class="spin-wrap"><div class="spin"></div></div></div>
     <div id="bs-more" style="padding:12px 16px;display:none">
@@ -17051,6 +17052,7 @@ function openBcastPick() {
   { const _tb=document.getElementById('bcastTextB'); if(_tb) _tb.value=''; }
   if (typeof updateBcastAb === 'function') updateBcastAb();
   { const _sg=document.getElementById('bcastSegment'); if(_sg) _sg.value='all'; }
+  loadBcastTagOptions();   // теги выбранного бота — как аудитории рассылки
   { const _sc=document.getElementById('bcastSchedule'); if(_sc) _sc.value='0'; }
   document.getElementById('bcastLen').textContent='0';
   document.getElementById('bcastErr').style.display='none';
@@ -17065,6 +17067,30 @@ function openBcastPick() {
 
 
 
+
+// Теги подписчиков как АУДИТОРИЯ рассылки. Теги у бота были давно (их пишет
+// автоматизация, по ним работает срез списка и выгрузка), а рассылке они были
+// недоступны: «только тем, у кого стоит #опт» продукт не умел нигде. Условие
+// собирает общая дверь сервера (broadcaster.segment_clause), поэтому счётчик
+// получателей, предпросмотр и отправка берут ОДНУ аудиторию.
+async function loadBcastTagOptions() {
+  const sel = document.getElementById('bcastSegment');
+  const bot = document.getElementById('bcastBot');
+  if (!sel || !bot || !bot.value) return;
+  // Прошлые теги убираем: они от прошлого бота, а тег чужого бота — пустая
+  // аудитория, и рассылка «никому» выглядела бы как поломка.
+  sel.querySelectorAll('option[data-tagopt]').forEach(o => o.remove());
+  try {
+    const d = await api('/api/miniapp/bot/'+encodeURIComponent(bot.value)+'/tags');
+    for (const t of (d.tags || [])) {
+      const o = document.createElement('option');
+      o.value = 'tag:' + t.tag;
+      o.textContent = 'С тегом #' + t.tag + ' (' + num(t.count) + ')';
+      o.setAttribute('data-tagopt', '1');
+      sel.appendChild(o);
+    }
+  } catch(_) { /* теги — уточнение выбора, а не условие его работы */ }
+}
 
 async function updateBcastRecip() {
   const sel = document.getElementById('bcastBot');
@@ -17220,7 +17246,12 @@ function _restoreBcastForm() {
   }
 }
 
-document.getElementById('bcastBot').addEventListener('change', updateBcastRecip);
+document.getElementById('bcastBot').addEventListener('change', () => {
+  // Теги — свои у каждого бота, поэтому список пунктов пересобирается
+  // при смене бота, а не один раз при открытии экрана.
+  loadBcastTagOptions();
+  updateBcastRecip();
+});
 
 function closeBcast() { document.getElementById('bcastMbg').classList.remove('show'); }
 
@@ -17272,7 +17303,12 @@ async function sendBcast() {
   const silent = !!document.getElementById('bcastSilent')?.checked;
   const textB = (document.getElementById('bcastTextB')?.value || '').trim();
   const segment = document.getElementById('bcastSegment')?.value || 'all';
-  const segLabel = {all:'Всем', active_7d:'Активным 7д', active_30d:'Активным 30д'}[segment] || 'Всем';
+  // Подпись берётся из выбранного пункта, а не из своего словаря: словарь не
+  // знал ни «Спящих», ни тегов, и предпросмотр массовой отправки писал «Всем»
+  // над срезом — согласие давалось не на то.
+  const segEl = document.getElementById('bcastSegment');
+  const segLabel = (segEl && segEl.selectedOptions[0]
+    ? segEl.selectedOptions[0].textContent : 'Всем подписчикам').trim();
   const schedMin = parseInt(document.getElementById('bcastSchedule')?.value||'0')||0;
   const schedLabel = document.getElementById('bcastSchedule')?.selectedOptions[0]?.textContent || 'Сейчас';
   // Предпросмотр перед отправкой — защита от случайной рассылки
@@ -23588,6 +23624,7 @@ async function submitAiComment() {
 // ── SEO ──────────────────────────────────────────────────
 // Сколько каналов ждут применения описания — для подтверждения «Применить всё».
 let SEO_SUG_N = 0;
+let SEO_APPLY_N = 0;   // каналов под «Применить всем» — число СЕРВЕРА
 async function openSeo() {
   push('s-seo');
   txt('seoKeywords','<div class="spin-wrap"><div class="spin"></div></div>');
@@ -23604,6 +23641,11 @@ async function openSeo() {
     `).join('') : empty('🔍','Нет ключевых слов','Добавьте слово во вкладке «Позиции ботов»',{label:'🤖 К позициям ботов', fn:'openRanking()'}));
     const sug = d.suggestions||[];
     SEO_SUG_N = sug.length;
+    // Сколько каналов затронет «Применить всем» — считает СЕРВЕР тем же
+    // условием, которым пойдёт операция. Лента показывает последние двадцать
+    // предложений, и её длина отвечала на другой вопрос: предложений могло
+    // быть больше, чем влезло, или двадцать штук на три канала.
+    SEO_APPLY_N = Number(d.apply_all_channels || 0);
     txt('seoSuggestions', sug.length ? sug.map(s=>`
       <div class="row">
         <div class="row-ico" style="background:var(--bg-purple-16)">✨</div>
@@ -23781,13 +23823,25 @@ async function applySeoAll() {
   // «Всех каналов» без числа читается как «всей сетки»: предложений может быть
   // три из двухсот каналов. И ноль предложений — это не повод подтверждать
   // операцию, которая ничего не сделает.
-  if (!SEO_SUG_N) { toast('Готовых SEO-предложений нет — запустите SEO-анализ в боте'); return; }
-  if (!await askConfirm('Обновить описания у ' + num(SEO_SUG_N) + ' '
-      + plural(SEO_SUG_N, 'канала', 'каналов', 'каналов')
+  if (!SEO_APPLY_N) {
+    toast(SEO_SUG_N
+      ? 'Предложения есть, но ни у одного канала нет управляющего аккаунта'
+      : 'Готовых SEO-предложений нет — запустите SEO-анализ в боте');
+    return;
+  }
+  if (!await askConfirm('Обновить описания у ' + num(SEO_APPLY_N) + ' '
+      + plural(SEO_APPLY_N, 'канала', 'каналов', 'каналов')
       + ' с готовыми предложениями? Названия и username не изменятся.')) return;
   try {
     const r = await api('/api/miniapp/seo/apply_all', {method:'POST'});
-    toast(`✅ Поставлено в очередь: ${r.count||0} каналов. Результат — в операциях/боте.`);
+    const n = Number(r.count || 0);
+    // Если сервер взял другое число каналов, чем обещало подтверждение, это
+    // надо СКАЗАТЬ: иначе владелец запомнит своё число, а операция пойдёт по
+    // другому, и расхождение всплывёт только в журнале.
+    toast('✅ Поставлено в очередь: ' + num(n) + ' '
+      + plural(n, 'канал', 'канала', 'каналов')
+      + (n !== SEO_APPLY_N ? ' (не ' + num(SEO_APPLY_N) + ' — список изменился)' : '')
+      + '. Результат — в операциях/боте.');
   } catch(e) {
     toast('⚠️ '+errRu(e,'Ошибка'));
   }

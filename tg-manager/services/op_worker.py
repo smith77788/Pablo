@@ -30017,8 +30017,9 @@ async def _exec_run_broadcast(
     # рассылки не попадал вовсе.
     # «Это подмножество аудитории?» — спрашиваем у того же списка сегментов,
     # что и выборка: иначе ответ разъедется с тем, кого реально выбрали.
-    from services.broadcaster import BROADCAST_SEGMENTS as _SEG
-    _is_subset = bool(_SEG.get(segment)) or bool(isinstance(explicit_ids, list) and explicit_ids)
+    from services.broadcaster import is_subset_segment as _is_subset_segment
+    _is_subset = _is_subset_segment(segment) or bool(
+        isinstance(explicit_ids, list) and explicit_ids)
 
     # Create/reuse broadcast record
     if not broadcast_id:

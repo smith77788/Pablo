@@ -463,10 +463,17 @@ def setup_routes(app: web.Application, pool) -> None:
                 .replace("$PAT", f"${pat_ph}").replace("$BARE", f"${bare_ph}")
                 .replace("$ACT", f"${act_ph}"))
 
-    def _subs_active(request: web.Request) -> str:
+    def _subs_active_value(raw) -> str:
         """Срез по состоянию: 'yes' (активные), 'no' (заблокировали), '' (все)."""
-        raw = (request.query.get("active") or "").strip().lower()
-        return raw if raw in ("yes", "no") else ""
+        s = str(raw or "").strip().lower()
+        return s if s in ("yes", "no") else ""
+
+    def _subs_active(request: web.Request) -> str:
+        return _subs_active_value(request.query.get("active"))
+
+    # Потолок массовой пометки за одно нажатие: больше — честный отказ с
+    # числом, а не молчаливая пометка первых.
+    _TAG_ALL_CAP = 50000
 
     async def bot_subscribers(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -508,7 +515,13 @@ def setup_routes(app: web.Application, pool) -> None:
         # читает, и ключ выпадает из сверки молча.
         rows = await _safe_fetch(pool,
             "SELECT bu.user_id, bu.username, bu.first_name, bu.last_seen,"
-            "       bu.is_active, bu.first_seen"
+            "       bu.is_active, bu.first_seen,"
+            # Теги строкой списком: без них снять тег с человека было бы не с
+            # чего — экран не знает, что на нём стоит.
+            "       COALESCE((SELECT array_agg(ut2.tag ORDER BY ut2.tag)"
+            "                   FROM user_tags ut2"
+            "                  WHERE ut2.bot_id=bu.bot_id AND ut2.user_id=bu.user_id),"
+            "                '{}')::text[] AS tags"
             " FROM bot_users bu"
             " WHERE bu.bot_id=$1" + _subs_slice(2, 5, 6, 7) +
             " ORDER BY bu.last_seen DESC NULLS LAST, bu.user_id"
@@ -520,6 +533,166 @@ def setup_routes(app: web.Application, pool) -> None:
         return _json_resp({"subscribers": rows, "total": total, "offset": offset,
                            "tag": tag, "q": needle, "active": active,
                            "page": _page_meta(offset, limit, len(rows or []), total)})
+
+    async def bot_subscribers_tag_all(request: web.Request) -> web.Response:
+        """Поставить или снять тег ВСЕМУ текущему срезу подписчиков.
+
+        Срез (тег, поиск, состояние) уже есть на экране, выгрузка его уважает,
+        рассылка умеет ходить по тегу — не хватало только способа пометить
+        найденных: помечать тысячу человек по одному не работа. Срез берётся
+        ТОЙ ЖЕ дверью (`_subs_slice`), что список и счётчик, иначе пометится
+        не то, что владелец видел.
+
+        Операция массовая, но работает только с базой: живых действий в
+        Telegram нет, поэтому канарейка тут не нужна. Нужны потолок, честный
+        счётчик и идемпотентность — UNIQUE (bot_id, user_id, tag) делает
+        повтор пустой операцией, а ответ называет, сколько строк РЕАЛЬНО
+        изменилось, а не сколько человек в срезе.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            bot_id = int(request.match_info["bot_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор бота", 400)
+        if not await _user_can_use_bot(pool, uid, bot_id):
+            return _err("Бот не найден", 404)
+        try:
+            body = await request.json()
+        except Exception:
+            return _err("Неверное тело запроса", 400)
+        tag = validate_string(body.get("tag"), max_len=64) or ""
+        tag = tag.strip().lstrip("#").strip()
+        if not tag:
+            return _err("Тег не указан", 400)
+        action = str(body.get("action") or "add").lower()
+        if action not in ("add", "remove"):
+            return _err("Неизвестное действие с тегом", 400)
+        slice_tag = (body.get("slice_tag") or "").strip()[:64]
+        needle = (body.get("q") or "").strip()[:64]
+        bare = needle.lstrip("@").strip()
+        active = _subs_active_value(body.get("active"))
+        # Потолок — чтобы одно нажатие не переписывало миллион строк одной
+        # транзакцией. Срез больше потолка — честный отказ с числом, а не
+        # молчаливая пометка первых пятидесяти тысяч.
+        in_slice = await _safe_count(pool,
+            "SELECT COUNT(*) FROM bot_users bu WHERE bu.bot_id=$1"
+            + _subs_slice(2, 3, 4, 5),
+            bot_id, slice_tag, like_or_all(bare), bare, active)
+        if int(in_slice or 0) > _TAG_ALL_CAP:
+            return _err(
+                f"В срезе {int(in_slice)} подписчиков — это больше потолка "
+                f"{_TAG_ALL_CAP} за одно нажатие. Сузьте срез поиском или "
+                f"состоянием.", 400)
+        if not in_slice:
+            return _err("В этом срезе никого нет", 400)
+        try:
+            if action == "add":
+                res = await pool.execute(
+                    "INSERT INTO user_tags (bot_id, user_id, tag)"
+                    " SELECT bu.bot_id, bu.user_id, $6 FROM bot_users bu"
+                    " WHERE bu.bot_id=$1" + _subs_slice(2, 3, 4, 5) +
+                    " ON CONFLICT (bot_id, user_id, tag) DO NOTHING",
+                    bot_id, slice_tag, like_or_all(bare), bare, active, tag)
+            else:
+                res = await pool.execute(
+                    "DELETE FROM user_tags ut WHERE ut.bot_id=$1 AND ut.tag=$6"
+                    " AND EXISTS (SELECT 1 FROM bot_users bu"
+                    "             WHERE bu.bot_id=ut.bot_id AND bu.user_id=ut.user_id"
+                    "               AND bu.bot_id=$1" + _subs_slice(2, 3, 4, 5) + ")",
+                    bot_id, slice_tag, like_or_all(bare), bare, active, tag)
+        except Exception:
+            log.exception("bot_subscribers_tag_all uid=%d bot=%d", uid, bot_id)
+            return _err(_INTERNAL_ERROR, 500)
+        # Честный счётчик: сколько строк изменилось, а не сколько человек в
+        # срезе. Повторное нажатие даёт ноль — и это правда, а не поломка.
+        try:
+            changed = int(str(res).rsplit(" ", 1)[-1])
+        except (TypeError, ValueError):
+            changed = 0
+        return _json_resp({"ok": True, "action": action, "tag": tag,
+                           "in_slice": int(in_slice or 0), "changed": changed})
+
+    async def bot_tags(request: web.Request) -> web.Response:
+        """Теги подписчиков бота с числом людей — для срезов и рассылки по тегу.
+
+        Статистика бота отдаёт десять самых частых, и этого хватает картинке,
+        но не выбору: тег, которым помечены пятеро, в десятку не попадёт, а
+        рассылать по нему надо.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            bot_id = int(request.match_info["bot_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор бота", 400)
+        if not await _user_can_use_bot(pool, uid, bot_id):
+            return _err("Бот не найден", 404)
+        rows = await _safe_fetch(pool,
+            "SELECT tag, COUNT(*) AS cnt FROM user_tags WHERE bot_id=$1"
+            " GROUP BY tag ORDER BY cnt DESC, tag LIMIT 200", bot_id)
+        return _json_resp({"tags": [{"tag": r["tag"], "count": int(r["cnt"])}
+                                    for r in (rows or [])]})
+
+    async def bot_subscriber_tag(request: web.Request) -> web.Response:
+        """Поставить или снять тег подписчику бота — руками.
+
+        Теги подписчиков писала только автоматизация (`workflow_runtime`), а
+        владелец мог их лишь СМОТРЕТЬ: в боте есть удаление тега у всех сразу,
+        и больше ничего. Сегмент «эти пятеро спрашивали про опт» завести было
+        нечем, хотя срез по тегу на экране подписчиков уже работает.
+
+        Идемпотентно по построению: UNIQUE (bot_id, user_id, tag) — повторное
+        нажатие не плодит строку, снятие несуществующего тега не ошибка.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            bot_id = int(request.match_info["bot_id"])
+            user_id = int(request.match_info["user_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор", 400)
+        if not await _user_can_use_bot(pool, uid, bot_id):
+            return _err("Бот не найден", 404)
+        try:
+            body = await request.json()
+        except Exception:
+            return _err("Неверное тело запроса", 400)
+        tag = validate_string(body.get("tag"), max_len=64) or ""
+        tag = tag.strip().lstrip("#").strip()
+        if not tag:
+            return _err("Тег не указан", 400)
+        action = str(body.get("action") or "add").lower()
+        if action not in ("add", "remove"):
+            return _err("Неизвестное действие с тегом", 400)
+        # Подписчик обязан быть у ЭТОГО бота: user_id приходит из адреса, а
+        # user_tags своего владельца не имеет — скоуп держит только бот.
+        known = await _safe_count(pool,
+            "SELECT COUNT(*) FROM bot_users WHERE bot_id=$1 AND user_id=$2",
+            bot_id, user_id)
+        if not known:
+            return _err("Подписчик не найден у этого бота", 404)
+        try:
+            if action == "add":
+                await pool.execute(
+                    "INSERT INTO user_tags (bot_id, user_id, tag) VALUES ($1,$2,$3)"
+                    " ON CONFLICT (bot_id, user_id, tag) DO NOTHING",
+                    bot_id, user_id, tag)
+            else:
+                await pool.execute(
+                    "DELETE FROM user_tags WHERE bot_id=$1 AND user_id=$2 AND tag=$3",
+                    bot_id, user_id, tag)
+        except Exception:
+            log.exception("bot_subscriber_tag uid=%d bot=%d", uid, bot_id)
+            return _err(_INTERNAL_ERROR, 500)
+        rows = await _safe_fetch(pool,
+            "SELECT tag FROM user_tags WHERE bot_id=$1 AND user_id=$2 ORDER BY tag",
+            bot_id, user_id)
+        return _json_resp({"ok": True, "action": action, "tag": tag,
+                           "tags": [r["tag"] for r in (rows or [])]})
 
     async def bot_subscribers_export(request: web.Request) -> web.Response:
         """Выгрузка подписчиков бота в CSV — ТЕМ ЖЕ срезом, что на экране.
@@ -2269,6 +2442,9 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/bot/{bot_id}/funnels", bot_funnels)
     app.router.add_get("/api/miniapp/bot/{bot_id}/subscribers", bot_subscribers)
     app.router.add_get("/api/miniapp/bot/{bot_id}/subscribers/export", bot_subscribers_export)
+    app.router.add_post("/api/miniapp/bot/{bot_id}/subscriber/{user_id}/tag", bot_subscriber_tag)
+    app.router.add_get("/api/miniapp/bot/{bot_id}/tags", bot_tags)
+    app.router.add_post("/api/miniapp/bot/{bot_id}/subscribers/tag_all", bot_subscribers_tag_all)
     app.router.add_put("/api/miniapp/bot/{bot_id}/toggle", toggle_bot)
     app.router.add_post("/api/miniapp/bot/{bot_id}/funnel", create_funnel)
     app.router.add_get("/api/miniapp/bot/{bot_id}/audience", bot_audience)

@@ -477,6 +477,8 @@ function bsSliceQS(tag, needle) {
 // по загруженной странице он нашёл бы активных только среди первых пятидесяти,
 // а счётчик «из N» отвечал бы на другой вопрос, чем список под ним.
 var BS_ACTIVE = '';
+// Загруженные строки подписчиков: меню тегов должно знать, что уже стоит.
+var BS_ROWS = [];
 function setBsActive(v) {
   BS_ACTIVE = (v === 'yes' || v === 'no') ? v : '';
   document.querySelectorAll('#s-botsubs [data-bsact]').forEach(el => {
@@ -484,6 +486,75 @@ function setBsActive(v) {
   });
   BS_OFFSET = 0;
   loadBotSubs(false);
+}
+
+// Теги подписчика РУКАМИ. Писала их только автоматизация, а владелец мог лишь
+// смотреть: завести сегмент «эти пятеро спрашивали про опт» было нечем, хотя
+// срез по тегу на экране уже работает. Снять тег можно там же, где поставить.
+async function bsTagMenu(userId) {
+  const read = _botScreenReads.get('s-botsubs');
+  if (!read || !read.botId) { toast('⚠️ Бот не выбран'); return; }
+  const row = (BS_ROWS || []).find(r => Number(r.user_id) === Number(userId));
+  const have = (row && row.tags) ? row.tags.slice() : [];
+  const opts = [{value:'__add', label:'➕ Поставить тег'}].concat(
+    have.map(t => ({value:t, label:'➖ Снять тег #' + t})));
+  const pick = await askChoice('Теги подписчика', opts);
+  if (!pick) return;
+  let tag = pick, action = 'remove';
+  if (pick === '__add') {
+    action = 'add';
+    const raw = await askPrompt('Какой тег поставить?',
+      {placeholder:'например: опт'});
+    if (raw === null) return;
+    tag = String(raw).trim().replace(/^#/, '').slice(0, 64);
+    if (!tag) { toast('⚠️ Тег не указан'); return; }
+  }
+  try {
+    const r = await api('/api/miniapp/bot/'+read.botId+'/subscriber/'+userId+'/tag',
+      {method:'POST', body: JSON.stringify({tag: tag, action: action})});
+    if (row) row.tags = (r && r.tags) || [];
+    toast(action === 'add' ? '✅ Тег #'+tag+' поставлен' : '✅ Тег #'+tag+' снят');
+    BS_OFFSET = 0;
+    loadBotSubs(false);
+  } catch(e) { toast('⚠️ '+errRu(e, 'Не удалось изменить теги')); }
+}
+
+// Массовая пометка ТЕКУЩЕГО среза. Помечать тысячу человек по одному — не
+// работа, а срез уже есть: фильтр → тег → рассылка по тегу. Подтверждение
+// называет число из счётчика сервера, а не длину загруженной страницы.
+async function bsTagAll() {
+  const read = _botScreenReads.get('s-botsubs');
+  if (!read || !read.botId) { toast('⚠️ Бот не выбран'); return; }
+  if (!BS_TOTAL) { toast('⚠️ В этом срезе никого нет'); return; }
+  const act = await askChoice('Тег всему срезу: ' + num(BS_TOTAL) + ' '
+    + plural(BS_TOTAL, 'подписчик', 'подписчика', 'подписчиков'), [
+      {value:'add', label:'➕ Поставить тег всем в срезе'},
+      {value:'remove', label:'➖ Снять тег у всех в срезе'}]);
+  if (!act) return;
+  const raw = await askPrompt(act === 'add' ? 'Какой тег поставить?' : 'Какой тег снять?',
+    {placeholder:'например: опт'});
+  if (raw === null) return;
+  const tag = String(raw).trim().replace(/^#/, '').slice(0, 64);
+  if (!tag) { toast('⚠️ Тег не указан'); return; }
+  if (!await askConfirm((act === 'add' ? 'Поставить тег #' : 'Снять тег #') + tag
+      + (act === 'add' ? ' у ' : ' у ') + num(BS_TOTAL) + ' '
+      + plural(BS_TOTAL, 'подписчика', 'подписчиков', 'подписчиков')
+      + ' в текущем срезе?')) return;
+  try {
+    const r = await api('/api/miniapp/bot/'+read.botId+'/subscribers/tag_all',
+      {method:'POST', body: JSON.stringify({
+        tag: tag, action: act,
+        slice_tag: BS_TAG || '', q: BS_Q || '', active: BS_ACTIVE || ''})});
+    // Честное число: сколько строк РЕАЛЬНО изменилось. Повтор даёт ноль, и это
+    // правда, а не поломка, — поэтому так и пишем.
+    const n = Number(r.changed || 0);
+    toast(n
+      ? '✅ ' + (act === 'add' ? 'Тег поставлен: ' : 'Тег снят: ') + num(n) + ' из '
+        + num(Number(r.in_slice || 0))
+      : (act === 'add' ? 'Тег уже стоял у всех в срезе' : 'Этого тега в срезе не было'));
+    BS_OFFSET = 0;
+    loadBotSubs(false);
+  } catch(e) { toast('⚠️ '+errRu(e, 'Не удалось изменить теги среза')); }
 }
 
 // Выгрузка подписчиков тем же срезом, что на экране.
@@ -507,6 +578,7 @@ async function loadBotSubs(append) {
                        + bsSliceQS(tag, needle));
     if (!_botShowsRead(screen, read)) return;
     const subs = d.subscribers||[];
+    BS_ROWS = append ? BS_ROWS.concat(subs) : subs.slice();
     BS_TOTAL = d.total||0;
     // «Найдено» — при ЛЮБОМ срезе: «40 000 подписчиков» над списком активных
     // было бы верным числом на неверный вопрос.
@@ -541,9 +613,12 @@ async function loadBotSubs(append) {
         <div class="ava ava-teal">👤</div>
         <div class="li-body">
           <div class="li-name">${esc(name)}${u.username?' <span style="color:var(--hint)">@'+esc(u.username)+'</span>':''}</div>
-          <div class="li-sub">${u.is_active?'🟢 Активен':'🔴 Неактивен'} · ${ago(u.last_seen)}</div>
+          <div class="li-sub">${u.is_active?'🟢 Активен':'🔴 Неактивен'} · ${ago(u.last_seen)}${
+            (u.tags&&u.tags.length)?' · '+u.tags.map(t=>'#'+esc(t)).join(' '):''}</div>
         </div>
         <span class="badge ${u.is_active?'b-gr':'b-gy'}">#${u.user_id}</span>
+        <span class="icon-btn" role="button" tabindex="0" title="Теги подписчика"
+          onclick="event.stopPropagation();bsTagMenu(${u.user_id})">🏷</span>
       </div>`;
     }).join('');
     if (append) {

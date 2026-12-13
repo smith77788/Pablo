@@ -1116,7 +1116,7 @@ async def mass_broadcast_with_scheduling(
     segment = (schedule.get("segment") or "all")
     # Общий список условий, а не своя копия: иначе «Спящие» в расписании и
     # «Спящие» в отправке — две разные аудитории.
-    _seg_sql = BROADCAST_SEGMENTS.get(segment, "")
+    _seg_sql, _seg_args = segment_clause(segment)
 
     # safe_count: сегментный фильтр по last_seen может ссылаться на колонку,
     # которой ещё нет при миграционном лаге — тогда COUNT падает UndefinedColumn.
@@ -1125,7 +1125,7 @@ async def mass_broadcast_with_scheduling(
         pool,
         "SELECT COUNT(*) FROM bot_users WHERE bot_id=$1 AND is_active=true "
         "AND suspect=false AND is_blocked=false" + _seg_sql,
-        bot_id,
+        bot_id, *_seg_args,
     )
 
     buttons = []
@@ -1336,12 +1336,61 @@ BROADCAST_SEGMENTS = {
 }
 
 
+# Сегмент по ТЕГУ подписчика. Теги у бота есть давно (их пишет автоматизация,
+# по ним работает срез списка и выгрузка), а рассылке они были недоступны: ни
+# одна аудитория продукта не умела «только те, у кого стоит #опт». Тег — это
+# текст владельца, поэтому он идёт ПАРАМЕТРОМ, а не склейкой в запрос, и
+# условие собирает одна дверь на счётчик, предпросмотр и отправку.
+SEGMENT_TAG_PREFIX = "tag:"
+SEGMENT_TAG_MAX = 64
+
+
+def segment_tag(segment) -> str:
+    """Тег сегмента «tag:опт» → «опт». Не тег-сегмент → пустая строка."""
+    s = str(segment or "")
+    if not s.startswith(SEGMENT_TAG_PREFIX):
+        return ""
+    return s[len(SEGMENT_TAG_PREFIX):].strip().lstrip("#").strip()[:SEGMENT_TAG_MAX]
+
+
+def segment_clause(segment, next_ph: int = 2) -> tuple[str, list]:
+    """Условие сегмента и его параметры ПОСЛЕ bot_id ($1).
+
+    Запрос обязан брать таблицу `bot_users` под её именем (без псевдонима) —
+    условие ссылается на её колонки напрямую.
+    """
+    raw = str(segment or "")
+    tag = segment_tag(segment)
+    if raw.startswith(SEGMENT_TAG_PREFIX) and not tag:
+        # Сломанный тег-сегмент фейлится ЗАКРЫТО: пустое условие означало бы
+        # «вся аудитория», то есть сообщение всем подписчикам вместо среза.
+        return " AND FALSE", []
+    if tag:
+        return (" AND EXISTS (SELECT 1 FROM user_tags ut"
+                "             WHERE ut.bot_id=bot_users.bot_id"
+                f"               AND ut.user_id=bot_users.user_id AND ut.tag=${next_ph})",
+                [tag])
+    return BROADCAST_SEGMENTS.get(str(segment or "all"), ""), []
+
+
+def is_known_segment(segment) -> bool:
+    """«all», известное временное окно или непустой тег."""
+    s = str(segment or "all")
+    return s == "all" or s in BROADCAST_SEGMENTS or bool(segment_tag(s))
+
+
+def is_subset_segment(segment) -> bool:
+    """Сегмент сужает аудиторию (а значит, рассылка идёт по подмножеству)."""
+    s = str(segment or "all")
+    return bool(BROADCAST_SEGMENTS.get(s)) or bool(segment_tag(s))
+
+
 async def broadcast_audience_ids(pool, bot_id: int, segment: str | None = None) -> list[int]:
     """Активные подписчики бота, суженные сегментом. Пустой/незнакомый — все."""
-    cond = BROADCAST_SEGMENTS.get(str(segment or "all"), "")
+    cond, args = segment_clause(segment)
     rows = await pool.fetch(
         "SELECT user_id FROM bot_users WHERE bot_id=$1 AND is_active=TRUE "
-        "AND is_blocked=FALSE AND suspect=FALSE" + cond, int(bot_id))
+        "AND is_blocked=FALSE AND suspect=FALSE" + cond, int(bot_id), *args)
     return [int(r["user_id"]) for r in (rows or [])]
 
 

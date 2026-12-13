@@ -145,6 +145,7 @@ GET /api/miniapp/bot/{bot_id}/settings
 GET /api/miniapp/bot/{bot_id}/stats
 GET /api/miniapp/bot/{bot_id}/subscribers
 GET /api/miniapp/bot/{bot_id}/subscribers/export
+GET /api/miniapp/bot/{bot_id}/tags
 GET /api/miniapp/bot/{bot_id}/webhook
 GET /api/miniapp/bot_factory
 GET /api/miniapp/bots
@@ -598,6 +599,7 @@ HEAD /api/miniapp/bot/{bot_id}/settings
 HEAD /api/miniapp/bot/{bot_id}/stats
 HEAD /api/miniapp/bot/{bot_id}/subscribers
 HEAD /api/miniapp/bot/{bot_id}/subscribers/export
+HEAD /api/miniapp/bot/{bot_id}/tags
 HEAD /api/miniapp/bot/{bot_id}/webhook
 HEAD /api/miniapp/bot_factory
 HEAD /api/miniapp/bots
@@ -1055,6 +1057,8 @@ POST /api/miniapp/bot/{bot_id}/profile
 POST /api/miniapp/bot/{bot_id}/schedule
 POST /api/miniapp/bot/{bot_id}/serverless/export
 POST /api/miniapp/bot/{bot_id}/settings
+POST /api/miniapp/bot/{bot_id}/subscriber/{user_id}/tag
+POST /api/miniapp/bot/{bot_id}/subscribers/tag_all
 POST /api/miniapp/bot/{bot_id}/swarm
 POST /api/miniapp/bot_factory/create
 POST /api/miniapp/bot_factory/create_new
