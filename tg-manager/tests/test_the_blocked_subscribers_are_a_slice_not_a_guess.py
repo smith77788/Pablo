@@ -50,7 +50,7 @@ def test_the_state_is_a_condition_in_the_shared_slice():
 
 
 def test_only_yes_and_no_turn_the_slice_on():
-    fn = py_function("services/mini_app_bots.py", "_subs_active")
+    fn = py_function("services/mini_app_bots.py", "_subs_active_value")
     assert '("yes", "no")' in fn, (
         "мусор в параметре обязан ВЫКЛЮЧАТЬ срез, а не отдавать пустой список: "
         "пустой экран читается как «подписчиков нет»")
@@ -75,7 +75,9 @@ def test_the_screen_has_the_chips():
     screen = html[i:html.index("</div>\n\n", i)]
     for value in ('data-bsact=""', 'data-bsact="yes"', 'data-bsact="no"'):
         assert value in screen, "на экране нет чипа среза: " + value
-    assert "Заблокировали" in screen, "чип заблокировавших назван не по-русски"
+    assert "Не получат" in screen, (
+        "чип назван состоянием, а не тем, что владельца волнует: дойдёт ли "
+        "до человека рассылка")
 
 
 def test_the_chip_goes_to_the_server_and_resets_the_page():
@@ -101,7 +103,7 @@ def test_the_slice_is_reset_when_another_bot_opens():
 
 def test_the_empty_slice_names_its_reason():
     fn = _js("loadBotSubs")
-    assert "Активных нет" in fn, "пустой срез активных без своей причины"
+    assert "Получателей нет" in fn, "пустой срез получателей без своей причины"
     assert fn.count("empty(") == 4, (
         "у пустого ответа четыре разные причины: поиск, состояние, тег, "
         "пустая база")

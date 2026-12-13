@@ -9,6 +9,7 @@ DELETE /api/miniapp/auto_reply/{reply_id}
 DELETE /api/miniapp/bot/{bot_id}
 DELETE /api/miniapp/bot/{bot_id}/avatar
 DELETE /api/miniapp/bot/{bot_id}/multigeo/{lang}
+DELETE /api/miniapp/bot/{bot_id}/tag
 DELETE /api/miniapp/bot/{bot_id}/webhook
 DELETE /api/miniapp/channel/{ch_id}
 DELETE /api/miniapp/chatlist_folders/{folder_id}
@@ -974,15 +975,18 @@ HEAD /tonconnect-manifest.json
 HEAD /webhooks/instagram
 HEAD /{code}
 OPTIONS /api/miniapp/{path}
+PATCH /api/miniapp/bot/{bot_id}/tag
 PATCH /api/miniapp/dm_campaign/{campaign_id}
 PATCH /api/miniapp/flood/{bot_id}
 PATCH /api/miniapp/funnel/step/{step_id}
 PATCH /api/miniapp/mp/provider/{pid}
 PATCH /api/miniapp/mp/service/{sid}
+PATCH /api/miniapp/sales/delivery/{did}
 PATCH /api/miniapp/sales/faq/{fid}
 PATCH /api/miniapp/sales/order/{oid}
 PATCH /api/miniapp/sales/persona/{pid}
 PATCH /api/miniapp/sales/product/{prid}
+PATCH /api/miniapp/sales/promo/{prid}
 PATCH /api/miniapp/uch/intent/rule/{rule_id}
 PATCH /api/miniapp/workflows/{wf_id}
 POST /api/miniapp/ab/followup

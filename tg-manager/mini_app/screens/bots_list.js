@@ -122,10 +122,32 @@ async function loadMoreBots() {
   } finally { if (gen===_botListGen) BOT_LOADING = false; }
 }
 
+// Поиск спрашивает СЕРВЕР и ДОГРУЖАЕТ найденных в общий набор. Раньше он шёл
+// по загруженным строкам: у владельца с большим парком «ничего не найдено»
+// означало «нет среди загруженных», а добраться до остальных можно было только
+// кнопкой «загрузить ещё». Догрузка (а не замена) оставляет `BOTS` полным —
+// из него берут выбор бота другие экраны и рассылка по сети ботов.
+let BOT_SEARCH_SERVER = '';
 function onBotSearch(v) {
   BOT_SEARCH = (v||'').trim().toLowerCase();
   clearTimeout(_botSearchT);
-  _botSearchT = setTimeout(()=>{ renderBotFilterChips(); renderBots(); }, 200);
+  _botSearchT = setTimeout(async () => {
+    renderBotFilterChips(); renderBots();
+    const needle = BOT_SEARCH;
+    // Одна буква на большом парке — это почти весь парк: ждём двух.
+    if (needle.length < 2 || BOT_SEARCH_SERVER === needle) return;
+    try {
+      const d = await api('/api/miniapp/bots?limit=200&q=' + encodeURIComponent(needle));
+      if (BOT_SEARCH !== needle) return;   // пока искали, запрос сменился
+      BOT_SEARCH_SERVER = needle;
+      const known = new Set(BOTS.map(b => String(b.bot_id)));
+      let added = 0;
+      for (const b of listOf(d, 'bots')) {
+        if (!known.has(String(b.bot_id))) { BOTS.push(b); added++; }
+      }
+      if (added) { renderBotFilterChips(); renderBots(); }
+    } catch(_) { /* поиск на сервере — уточнение, список уже показан */ }
+  }, 300);
 }
 
 function filterBots(mode) {
@@ -136,7 +158,7 @@ function filterBots(mode) {
 }
 
 function resetBotFilters() {
-  BOT_SEARCH = ''; BOT_FILTER = 'all';
+  BOT_SEARCH = ''; BOT_FILTER = 'all'; BOT_SEARCH_SERVER = '';
   const i = document.getElementById('botSearch'); if (i) i.value = '';
   renderBotFilterChips(); renderBots();
 }
@@ -178,8 +200,13 @@ function renderBotLoadMore(shownCount) {
   // поиск», — которая появлялась на потолке 5000. Выполнить этот совет было
   // нельзя: поиск шёл по тем же загруженным строкам, и остальные боты не
   // доставались никак. Потолка больше нет, страницы идут по offset до конца.
+  // Если поиск уже сходил на сервер, «среди загруженных» — неправда: искали по
+  // ВСЕМ ботам, а найденные догружены сюда. Неверная оговорка хуже её
+  // отсутствия: она отправляет владельца жать «загрузить ещё» без причины.
   const note = filtering
-    ? `Найдено ${shownCount!=null?shownCount:0} среди загруженных ${loaded} из ${BOT_TOTAL}.`
+    ? (BOT_SEARCH && BOT_SEARCH_SERVER === BOT_SEARCH
+        ? `Найдено ${shownCount!=null?shownCount:0} — искали по всем ботам.`
+        : `Найдено ${shownCount!=null?shownCount:0} среди загруженных ${loaded} из ${BOT_TOTAL}.`)
     : '';
   box.innerHTML = (note ? `<div class="lst-more-note">${esc(note)}</div>` : '')
     + `<button class="btn btn-s" onclick="loadMoreBots()" style="width:100%;font-size:13px;padding:10px">Загрузить ещё · показано ${loaded} из ${BOT_TOTAL}</button>`;

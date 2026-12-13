@@ -351,6 +351,32 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("sp_delivery_add uid=%s pid=%s", uid, pid)
             return _err(_INTERNAL_ERROR, 500)
 
+    async def sp_delivery_update(request):
+        """Правка способа доставки. Раньше его можно было только удалить и
+        завести заново: поднял цену — набирай название, срок и зоны снова.
+        Движок правку умел (`update_delivery`), ручки к нему не было, то есть
+        механизм был исправен и не выполнялся ни разу."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            did = int(request.match_info["did"])
+            d = await request.json()
+        except Exception:
+            return _err("Неверный запрос", 400)
+        try:
+            if d.get("price") is not None and d.get("price_cents") is None:
+                d["price_cents"] = _mp.to_cents(d.pop("price"))
+            r = await _bsp.update_delivery(pool, did, uid, **d)
+            if not r:
+                return _err("Не найдено", 404)
+            return _json_resp({"ok": True, "delivery": r})
+        except ValueError as e:
+            return _err(str(e), 400)
+        except Exception:
+            log.exception("sp_delivery_update uid=%s did=%s", uid, did)
+            return _err(_INTERNAL_ERROR, 500)
+
     async def sp_delivery_delete(request):
         uid = _get_uid(request)
         if not uid:
@@ -385,6 +411,36 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err(str(e), 400)
         except Exception:
             log.exception("sp_promo_add uid=%s pid=%s", uid, pid)
+            return _err(_INTERNAL_ERROR, 500)
+
+    async def sp_promo_update(request):
+        """Правка промокода: процент и минимальная сумма заказа.
+
+        Удаление промокода гасит его СРАЗУ (о чём честно предупреждает экран),
+        поэтому «удалить и завести заново» ради смены процента — это окно, в
+        котором клиент получает отказ по живому коду.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            prid = int(request.match_info["prid"])
+            d = await request.json()
+        except Exception:
+            return _err("Неверный запрос", 400)
+        try:
+            if d.get("min_total") is not None and d.get("min_total_cents") is None:
+                d["min_total_cents"] = _mp.to_cents(d.pop("min_total"))
+            if d.get("percent") is not None:
+                d["percent"] = int_field(d.get("percent"), "Процент скидки", default=0)
+            r = await _bsp.update_promo(pool, prid, uid, **d)
+            if not r:
+                return _err("Не найдено", 404)
+            return _json_resp({"ok": True, "promo": r})
+        except ValueError as e:
+            return _err(str(e), 400)
+        except Exception:
+            log.exception("sp_promo_update uid=%s prid=%s", uid, prid)
             return _err(_INTERNAL_ERROR, 500)
 
     async def sp_promo_delete(request):
@@ -550,8 +606,10 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/sales/persona/{pid}/example", sp_example_add)
     app.router.add_delete("/api/miniapp/sales/example/{eid}", sp_example_delete)
     app.router.add_post("/api/miniapp/sales/persona/{pid}/delivery", sp_delivery_add)
+    app.router.add_patch("/api/miniapp/sales/delivery/{did}", sp_delivery_update)
     app.router.add_delete("/api/miniapp/sales/delivery/{did}", sp_delivery_delete)
     app.router.add_post("/api/miniapp/sales/persona/{pid}/promo", sp_promo_add)
+    app.router.add_patch("/api/miniapp/sales/promo/{prid}", sp_promo_update)
     app.router.add_delete("/api/miniapp/sales/promo/{prid}", sp_promo_delete)
     app.router.add_get("/api/miniapp/sales/orders", sp_orders)
     app.router.add_patch("/api/miniapp/sales/order/{oid}", sp_order_update)

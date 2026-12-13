@@ -5462,8 +5462,8 @@ textarea.ff-control{resize:vertical}
     </div>
     <div style="display:flex;gap:6px;padding:8px 16px 0;overflow-x:auto">
       <span class="vfilter on" data-bsact="" onclick="setBsActive('')">Все</span>
-      <span class="vfilter" data-bsact="yes" onclick="setBsActive('yes')">🟢 Активные</span>
-      <span class="vfilter" data-bsact="no" onclick="setBsActive('no')">🔴 Заблокировали</span>
+      <span class="vfilter" data-bsact="yes" onclick="setBsActive('yes')">🟢 Получат рассылку</span>
+      <span class="vfilter" data-bsact="no" onclick="setBsActive('no')">🚫 Не получат</span>
       <span class="vfilter" onclick="bsTagAll()" title="Поставить или снять тег всем, кто сейчас в срезе">🏷 Пометить срез</span>
     </div>
     <div class="lst" id="bsList"><div class="spin-wrap"><div class="spin"></div></div></div>
@@ -9196,6 +9196,7 @@ textarea.ff-control{resize:vertical}
         <span class="chip" role="button" tabindex="0" onclick="insTok('bcastText','DATE')">Дата</span>
         <span class="chip" role="button" tabindex="0" onclick="insTok('bcastText','TIME')">Время</span>
       </div>
+      <div class="field-note" style="margin-top:4px">Можно подставить и своё поле подписчика (их пишут сценарии): <b>{{CITY}}</b>, <b>{{SOURCE}}</b> — как названо поле. У кого поля нет, место останется пустым.</div>
     </div>
     <div class="field">
       <label>Второй вариант текста — A/B-тест (необязательно)</label>
@@ -17092,6 +17093,45 @@ async function loadBcastTagOptions() {
   } catch(_) { /* теги — уточнение выбора, а не условие его работы */ }
 }
 
+// Управление тегом целиком: переименовать у всех или снять у всех.
+// Переименования не было нигде — ни в мини-аппе, ни в боте (там только
+// удаление), поэтому опечатка в теге, который уже раздала автоматизация,
+// лечилась снятием у всех и расстановкой заново, то есть никак.
+async function botTagMenu(botId, tag, cnt) {
+  const act = await askChoice('Тег #' + tag + ' · ' + num(cnt) + ' '
+    + plural(cnt, 'человек', 'человека', 'человек'), [
+      {value:'rename', label:'✏️ Переименовать у всех'},
+      {value:'delete', label:'🗑 Снять у всех'}]);
+  if (!act) return;
+  try {
+    if (act === 'rename') {
+      const raw = await askPrompt('Новое имя тега', {value: tag, placeholder:'например: опт'});
+      if (raw === null) return;
+      const next = String(raw).trim().replace(/^#/, '').slice(0, 64);
+      if (!next || next === tag) { toast('Имя не изменилось'); return; }
+      const r = await api('/api/miniapp/bot/'+botId+'/tag',
+        {method:'PATCH', body: JSON.stringify({tag: tag, new_tag: next})});
+      // Говорим и «было», и «перенесено»: у кого новый тег уже стоял, второй
+      // строки не появилось, и числа законно расходятся.
+      toast('✅ #' + tag + ' → #' + next + ': ' + num(Number(r.moved||0)) + ' из '
+        + num(Number(r.had||0)));
+    } else {
+      if (!await askConfirm('Снять тег #' + tag + ' у ' + num(cnt) + ' '
+          + plural(cnt, 'подписчика', 'подписчиков', 'подписчиков')
+          + '? Срезы и рассылки по этому тегу перестанут кого-либо находить.')) return;
+      const r = await api('/api/miniapp/bot/'+botId+'/tag?tag='+encodeURIComponent(tag),
+        {method:'DELETE'});
+      toast('✅ Тег снят у ' + num(Number(r.removed||0)));
+    }
+    // Перерисовываем ТОТ экран, на котором стоит список тегов (аудитория
+    // бота), а не статистику: перерисовка чужого экрана оставила бы старые
+    // числа под новым тостом.
+    if (typeof loadAudience === 'function') {
+      loadAudience(botId, typeof AUD_NAME !== 'undefined' ? AUD_NAME : '');
+    }
+  } catch(e) { toast('⚠️ '+errRu(e, 'Не удалось изменить тег')); }
+}
+
 async function updateBcastRecip() {
   const sel = document.getElementById('bcastBot');
   const opt = sel.selectedOptions[0];
@@ -17313,10 +17353,20 @@ async function sendBcast() {
   const schedLabel = document.getElementById('bcastSchedule')?.selectedOptions[0]?.textContent || 'Сейчас';
   // Предпросмотр перед отправкой — защита от случайной рассылки
   const recip = document.getElementById('bcastRecip')?.textContent || '';
+  // Свои поля подписчика подставляются (их пишут сценарии), но у кого поля
+  // нет — место останется пустым, и это надо сказать ДО отправки: раньше
+  // неизвестная подстановка уходила живому человеку буквально, скобками.
+  const _ownTok = [...new Set((text.match(/\{\{(\w+)\}\}/g) || [])
+    .map(t => t.slice(2, -2).toUpperCase()))]
+    .filter(t => !['FIRST_NAME','LAST_NAME','FULL_NAME','USERNAME','BOT_NAME',
+                   'DATE','DATE_SHORT','TIME'].includes(t));
+  const _tokNote = _ownTok.length
+    ? `\n\n🔤 Из полей подписчика: ${_ownTok.map(t=>'{{'+t+'}}').join(', ')} — у кого поля нет, место будет пустым`
+    : '';
   const preview = `${schedMin>0?'Запланировать':'Отправить'} ${textB?'A/B-тест':'рассылку'}?\n\n🕐 ${schedLabel}\n👥 ${segLabel}\n📨 ${recip}\n\n«${text.slice(0,160)}${text.length>160?'…':''}»`
     + (textB?`\n\nВариант Б: «${textB.slice(0,160)}${textB.length>160?'…':''}»\n🧪 Аудитория делится пополам случайно`:'')
     + (buttons.length?`\n\n🔘 Кнопок: ${buttons.length}`:'')
-    + (silent?'\n🔕 Без звука':'');
+    + (silent?'\n🔕 Без звука':'') + _tokNote;
   if (!await askConfirm(preview)) return;
   const btn = document.getElementById('bcastBtn');
   btn.disabled=true; btn.textContent='⏳ Отправка...';
@@ -19523,6 +19573,16 @@ async function loadAudience(botId, botName) {
   try {
     const d = await api('/api/miniapp/bot/'+botId+'/audience');
     AUD_ACTIVE = Number(d.total) || 0;
+    // Теги — отдельной ручкой и ЦЕЛИКОМ: в сводке аудитории их десять самых
+    // частых, и тега, которым помечены пятеро, на экране не было вовсе —
+    // ни посмотреть людей, ни переименовать, ни снять. Сводку этим не
+    // перегружаем: сбой тегов оставляет экран с её собственным списком.
+    try {
+      const t = await api('/api/miniapp/bot/'+botId+'/tags');
+      if (t && Array.isArray(t.tags)) {
+        d.tags = t.tags.map(x => ({tag: x.tag, cnt: x.count}));
+      }
+    } catch(_) {}
     txt('aud-body', buildAudience(d, botId, botName));
   } catch(e) {
     txt('aud-body', errHtml(errRu(e), `loadAudience(${botId},'${escJs(botName)}')`));
@@ -19557,6 +19617,8 @@ function buildAudience(d, botId, botName) {
       <div class="li-body"><div class="li-name">#${esc(t.tag||'')}</div>
         <div class="li-sub">показать подписчиков с этим тегом</div></div>
       <span class="badge b-bl">${num(t.cnt||0)}</span>
+      <span class="icon-btn" role="button" tabindex="0" title="Переименовать или снять тег у всех"
+        onclick="event.stopPropagation();botTagMenu(${botId},'${escJs(t.tag||'')}',${Number(t.cnt||0)})">⚙️</span>
     </div>`).join('')}</div>` : '';
   const tile = (val, lbl, fn, hint) => `<div class="s2col" role="button" tabindex="0"
       style="cursor:pointer" onclick="${fn}">

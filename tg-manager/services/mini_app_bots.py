@@ -146,24 +146,40 @@ def setup_routes(app: web.Application, pool) -> None:
                       COUNT(DISTINCT bu.user_id) AS total_users
                FROM managed_bots mb
                LEFT JOIN bot_users bu ON bu.bot_id=mb.bot_id
-               WHERE ({visible})
+               WHERE ({visible}){needle}
                GROUP BY mb.bot_id, mb.username, mb.first_name, mb.is_active{group}
                ORDER BY {order}, mb.bot_id LIMIT $2 OFFSET $3"""
+        # Поиск по ботам шёл ТОЛЬКО по загруженным строкам: у владельца с
+        # большим парком «ничего не найдено» означало «нет среди загруженных»,
+        # и докопаться до остальных можно было лишь кнопкой «загрузить ещё».
+        # Сам докстринг выше называл серверный поиск отдельной задачей — вот
+        # она. Срез НЕ сужает общий набор `BOTS` на клиенте: найденные боты
+        # ДОГРУЖАЮТСЯ в него, поэтому выбор бота в других экранах и рассылка
+        # по сети по-прежнему видят всех.
+        needle = (q.get("q") or "").strip()[:64]
+        bare = needle.lstrip("@").strip()
+        _NEEDLE_SQL = (
+            " AND ($4 = '' OR mb.username ILIKE $4 ESCAPE '\\'"
+            "               OR mb.first_name ILIKE $4 ESCAPE '\\'"
+            "               OR mb.bot_id::text = $5)"
+        )
         from services import list_sort
         order = list_sort.order_by("bots", q.get("sort"), q.get("dir"))
         try:
             rows = await pool.fetch(
                 _BOTS_SQL.format(health=_BOT_HEALTH_COLS, visible=_BOTS_VISIBLE_SQL,
+                                 needle=_NEEDLE_SQL,
                                  group=",\n mb.last_error, mb.fail_streak, mb.last_ok_at, mb.extra_username",
                                  order=order),
-                uid, limit, offset)
+                uid, limit, offset, like_or_all(bare), bare)
         except Exception:
             log.warning("bots uid=%d: нет колонок здоровья, показываем список без них", uid)
             # Без колонок здоровья сортировать по сбоям нечем — порядок по умолчанию.
             rows = await _safe_fetch(
                 pool, _BOTS_SQL.format(health="", visible=_BOTS_VISIBLE_SQL, group="",
+                                       needle=_NEEDLE_SQL,
                                        order=list_sort.order_by("bots", None)),
-                uid, limit, offset)
+                uid, limit, offset, like_or_all(bare), bare)
         # Честное состояние каждого бота. Раньше бот с отозванным токеном
         # выглядел здесь ровно как рабочий: подписчики ему писали, ответа не
         # было, и об этом знал только серверный лог.
@@ -176,12 +192,16 @@ def setup_routes(app: web.Application, pool) -> None:
         # Считаем то же поле, что отдаёт список (DISTINCT mb.bot_id): один бот
         # лежит отдельной строкой у каждого владельца, и счёт по строкам обещал
         # бы страницы, которых нет.
+        # Общее число — ПО ТОМУ ЖЕ срезу, что список: иначе «показано 3 из 412»
+        # стояло бы под тремя найденными и читалось как обрыв загрузки.
         total = await _safe_count(pool,
             f"""SELECT COUNT(DISTINCT mb.bot_id) FROM managed_bots mb
-                WHERE ({_BOTS_VISIBLE_SQL})""", uid)
+                WHERE ({_BOTS_VISIBLE_SQL})"""
+            + _NEEDLE_SQL.replace("$4", "$2").replace("$5", "$3"),
+            uid, like_or_all(bare), bare)
         rows = [{**dict(row), "bot_id_text": str(row["bot_id"])} for row in (rows or [])]
         return _json_resp({"bots": rows, "total": int(total or 0),
-                           "resource_menu": True,
+                           "resource_menu": True, "q": needle,
                            "offset": offset, "limit": limit})
 
     async def bot_detail(request: web.Request) -> web.Response:
@@ -452,10 +472,15 @@ def setup_routes(app: web.Application, pool) -> None:
         " AND ($PAT = '' OR bu.username ILIKE $PAT ESCAPE '\\'"
         "                OR bu.first_name ILIKE $PAT ESCAPE '\\'"
         "                OR bu.user_id::text = $BARE)"
-        # Активные и заблокировавшие бота — разные аудитории, и для рассылки
-        # важны только первые: «40 000 подписчиков» над списком, где половина
-        # заблокировала бота, — верное число на неверный вопрос.
-        " AND ($ACT = '' OR ($ACT = 'yes') = COALESCE(bu.is_active, TRUE))"
+        # «Активен» на экране обязан значить ровно то же, что у рассылки:
+        # достижимость там считается по ТРЁМ колонкам (is_active, is_blocked,
+        # suspect — broadcaster, auto_funnel, consent_campaign, dm_engine), а
+        # список знал только первую. Поэтому человек, заблокировавший бота,
+        # стоял в списке «Активен», а в число получателей не попадал, и два
+        # честных числа продукта расходились без объяснения.
+        " AND ($ACT = '' OR ($ACT = 'yes') = (COALESCE(bu.is_active, TRUE)"
+        "                                     AND NOT COALESCE(bu.is_blocked, FALSE)"
+        "                                     AND NOT COALESCE(bu.suspect, FALSE)))"
     )
 
     def _subs_slice(tag_ph: int, pat_ph: int, bare_ph: int, act_ph: int) -> str:
@@ -515,7 +540,7 @@ def setup_routes(app: web.Application, pool) -> None:
         # читает, и ключ выпадает из сверки молча.
         rows = await _safe_fetch(pool,
             "SELECT bu.user_id, bu.username, bu.first_name, bu.last_seen,"
-            "       bu.is_active, bu.first_seen,"
+            "       bu.is_active, bu.is_blocked, bu.suspect, bu.first_seen,"
             # Теги строкой списком: без них снять тег с человека было бы не с
             # чего — экран не знает, что на нём стоит.
             "       COALESCE((SELECT array_agg(ut2.tag ORDER BY ut2.tag)"
@@ -636,6 +661,88 @@ def setup_routes(app: web.Application, pool) -> None:
         return _json_resp({"tags": [{"tag": r["tag"], "count": int(r["cnt"])}
                                     for r in (rows or [])]})
 
+    async def bot_tag_rename(request: web.Request) -> web.Response:
+        """Переименовать тег у ВСЕХ подписчиков бота.
+
+        Переименования не было нигде: ни в мини-аппе, ни в боте (там есть
+        только удаление тега у всех). Опечатка в теге, который уже раздала
+        автоматизация, лечилась снятием у всех и расстановкой заново — то
+        есть никак.
+
+        Перенос идёт в два шага, потому что у тега есть UNIQUE
+        (bot_id, user_id, tag): у кого новый тег уже стоял, строка не
+        задваивается, а старая снимается. Счётчик честный — сколько человек
+        РЕАЛЬНО получили новый тег.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            bot_id = int(request.match_info["bot_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор бота", 400)
+        if not await _user_can_use_bot(pool, uid, bot_id):
+            return _err("Бот не найден", 404)
+        try:
+            body = await request.json()
+        except Exception:
+            return _err("Неверное тело запроса", 400)
+        old = (validate_string(body.get("tag"), max_len=64) or "").strip().lstrip("#").strip()
+        new = (validate_string(body.get("new_tag"), max_len=64) or "").strip().lstrip("#").strip()
+        if not old or not new:
+            return _err("Нужны старый и новый тег", 400)
+        if old == new:
+            return _err("Теги совпадают — нечего менять", 400)
+        had = await _safe_count(pool,
+            "SELECT COUNT(*) FROM user_tags WHERE bot_id=$1 AND tag=$2", bot_id, old)
+        if not had:
+            return _err(f"Тег #{old} сейчас ни на ком не стоит", 404)
+        try:
+            res = await pool.execute(
+                "INSERT INTO user_tags (bot_id, user_id, tag)"
+                " SELECT bot_id, user_id, $3 FROM user_tags"
+                " WHERE bot_id=$1 AND tag=$2"
+                " ON CONFLICT (bot_id, user_id, tag) DO NOTHING",
+                bot_id, old, new)
+            await pool.execute(
+                "DELETE FROM user_tags WHERE bot_id=$1 AND tag=$2", bot_id, old)
+        except Exception:
+            log.exception("bot_tag_rename uid=%d bot=%d", uid, bot_id)
+            return _err(_INTERNAL_ERROR, 500)
+        try:
+            moved = int(str(res).rsplit(" ", 1)[-1])
+        except (TypeError, ValueError):
+            moved = 0
+        return _json_resp({"ok": True, "tag": new, "old_tag": old,
+                           "had": int(had or 0), "moved": moved})
+
+    async def bot_tag_delete(request: web.Request) -> web.Response:
+        """Снять тег со ВСЕХ подписчиков бота. В боте это умеет CRM, в
+        мини-аппе не умел никто, хотя срез и рассылка по тегу живут здесь."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            bot_id = int(request.match_info["bot_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор бота", 400)
+        if not await _user_can_use_bot(pool, uid, bot_id):
+            return _err("Бот не найден", 404)
+        tag = (request.query.get("tag") or "").strip().lstrip("#").strip()[:64]
+        if not tag:
+            return _err("Тег не указан", 400)
+        try:
+            res = await pool.execute(
+                "DELETE FROM user_tags WHERE bot_id=$1 AND tag=$2", bot_id, tag)
+        except Exception:
+            log.exception("bot_tag_delete uid=%d bot=%d", uid, bot_id)
+            return _err(_INTERNAL_ERROR, 500)
+        try:
+            removed = int(str(res).rsplit(" ", 1)[-1])
+        except (TypeError, ValueError):
+            removed = 0
+        return _json_resp({"ok": True, "tag": tag, "removed": removed})
+
     async def bot_subscriber_tag(request: web.Request) -> web.Response:
         """Поставить или снять тег подписчику бота — руками.
 
@@ -715,17 +822,29 @@ def setup_routes(app: web.Application, pool) -> None:
         active = _subs_active(request)
         rows = await _safe_fetch(pool,
             "SELECT bu.user_id, bu.username, bu.first_name, bu.last_seen,"
-            "       bu.is_active, bu.first_seen"
+            "       bu.is_active, bu.is_blocked, bu.suspect, bu.first_seen"
             " FROM bot_users bu"
             " WHERE bu.bot_id=$1" + _subs_slice(2, 3, 4, 5) +
             " ORDER BY bu.last_seen DESC NULLS LAST, bu.user_id"
             " LIMIT 50000", bot_id, tag, like_or_all(bare), bare, active)
+        def _reach(r) -> str:
+            if not r.get("is_active"):
+                return "нет: неактивен"
+            if r.get("is_blocked"):
+                return "нет: заблокировал бота"
+            if r.get("suspect"):
+                return "нет: помечен подозрительным"
+            return "да"
+
         data = [[r.get("user_id"), r.get("username"), r.get("first_name"),
-                 r.get("last_seen"), r.get("first_seen"),
-                 "да" if r.get("is_active") else "нет"] for r in (rows or [])]
+                 r.get("last_seen"), r.get("first_seen"), _reach(r)]
+                for r in (rows or [])]
+        # Колонка называется «получит рассылку», а не «активен»: активность —
+        # одна из трёх причин, и выгрузку несут наружу как ответ на вопрос
+        # «кому дойдёт».
         return _csv_resp(f"subscribers_{bot_id}.csv",
                          ["user_id", "username", "first_name", "last_seen",
-                          "first_seen", "active"], data)
+                          "first_seen", "will_receive"], data)
 
     async def bot_deeplinks(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -2444,6 +2563,8 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/bot/{bot_id}/subscribers/export", bot_subscribers_export)
     app.router.add_post("/api/miniapp/bot/{bot_id}/subscriber/{user_id}/tag", bot_subscriber_tag)
     app.router.add_get("/api/miniapp/bot/{bot_id}/tags", bot_tags)
+    app.router.add_patch("/api/miniapp/bot/{bot_id}/tag", bot_tag_rename)
+    app.router.add_delete("/api/miniapp/bot/{bot_id}/tag", bot_tag_delete)
     app.router.add_post("/api/miniapp/bot/{bot_id}/subscribers/tag_all", bot_subscribers_tag_all)
     app.router.add_put("/api/miniapp/bot/{bot_id}/toggle", toggle_bot)
     app.router.add_post("/api/miniapp/bot/{bot_id}/funnel", create_funnel)

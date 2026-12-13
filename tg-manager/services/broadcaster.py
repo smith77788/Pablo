@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 from datetime import datetime
 
@@ -157,6 +158,10 @@ async def _set_note(pool, broadcast_id: int, note: str | None) -> None:
         logger.debug("Broadcast %d: причина не записана", broadcast_id, exc_info=True)
 
 
+# Остаток вида {{ЧТО_ТО}} после всех подстановок.
+_LEFTOVER_PLACEHOLDER = re.compile(r"\{\{\w+\}\}")
+
+
 def _render_for_user(text: str, user_info: dict, bot_name: str = "") -> str:
     """Render {{PLACEHOLDER}} tokens for a specific user."""
     if not text or "{{" not in text:
@@ -168,19 +173,34 @@ def _render_for_user(text: str, user_info: dict, bot_name: str = "") -> str:
     from services import recipient_time
     now = recipient_time.now_for(user_info.get("fields") if isinstance(
         user_info.get("fields"), dict) else None, user_info.get("language_code"))
-    return replace_placeholders(
-        text,
-        {
-            "USERNAME": f"@{username}" if username else first_name,
-            "FIRST_NAME": first_name,
-            "LAST_NAME": last_name,
-            "FULL_NAME": f"{first_name} {last_name}".strip(),
-            "BOT_NAME": bot_name,
-            "DATE": now.strftime("%d.%m.%Y"),
-            "DATE_SHORT": now.strftime("%d.%m"),
-            "TIME": now.strftime("%H:%M"),
-        },
-    )
+    values = {
+        "USERNAME": f"@{username}" if username else first_name,
+        "FIRST_NAME": first_name,
+        "LAST_NAME": last_name,
+        "FULL_NAME": f"{first_name} {last_name}".strip(),
+        "BOT_NAME": bot_name,
+        "DATE": now.strftime("%d.%m.%Y"),
+        "DATE_SHORT": now.strftime("%d.%m"),
+        "TIME": now.strftime("%H:%M"),
+    }
+    # Поля самого подписчика (`bot_users.fields`) — их пишет автоматизация
+    # (город, источник, что угодно по сценарию), и подстановка их НЕ ЗНАЛА:
+    # `{{CITY}}` уходил живому человеку буквально, двумя фигурными скобками.
+    # Свои поля не перебивают системные имена выше: иначе поле «FIRST_NAME»
+    # из сценария молча заменило бы настоящее имя получателя.
+    own = user_info.get("fields")
+    if isinstance(own, dict):
+        for k, v in own.items():
+            key = str(k).strip().upper()
+            if not key or key in values or not re.fullmatch(r"\w+", key, re.ASCII):
+                continue
+            if isinstance(v, (str, int, float)) and not isinstance(v, bool):
+                values[key] = str(v)[:200]
+    text = replace_placeholders(text, values)
+    # Что не подставилось — УБИРАЕМ. Оставлять «{{CITY}}» в сообщении живому
+    # человеку хуже пустого места: это выглядит как сломанный бот, а
+    # предупреждение об этом экран показывает ещё до отправки.
+    return _LEFTOVER_PLACEHOLDER.sub("", text)
 
 
 async def _load_user_map(pool, bot_id: int, user_ids) -> dict[int, dict]:

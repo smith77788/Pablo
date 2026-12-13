@@ -479,6 +479,21 @@ function bsSliceQS(tag, needle) {
 var BS_ACTIVE = '';
 // Загруженные строки подписчиков: меню тегов должно знать, что уже стоит.
 var BS_ROWS = [];
+
+// Дойдёт ли до человека рассылка. У рассылки это ТРИ колонки (is_active,
+// is_blocked, suspect — так считают broadcaster, авто-воронка, кампания
+// согласий и ЛС), а список знал только первую: заблокировавший бота стоял
+// «Активен» и в число получателей не попадал, то есть два честных числа
+// продукта расходились без объяснения.
+function bsWillGet(u) {
+  return !!u.is_active && !u.is_blocked && !u.suspect;
+}
+function bsReach(u) {
+  if (!u.is_active) return '🔴 Неактивен';
+  if (u.is_blocked) return '🚫 Заблокировал бота';
+  if (u.suspect) return '⚠️ Помечен подозрительным';
+  return '🟢 Получит рассылку';
+}
 function setBsActive(v) {
   BS_ACTIVE = (v === 'yes' || v === 'no') ? v : '';
   document.querySelectorAll('#s-botsubs [data-bsact]').forEach(el => {
@@ -592,10 +607,10 @@ async function loadBotSubs(append) {
         ? empty('🔍','Никого не нашлось','По запросу «'+esc(needle)+'» среди подписчиков совпадений нет',
                 {label:'Показать всех', fn:'bsSearchClear()'})
         : BS_ACTIVE
-        ? empty('👥', BS_ACTIVE==='yes'?'Активных нет':'Заблокировавших нет',
+        ? empty('👥', BS_ACTIVE==='yes'?'Получателей нет':'Все получат рассылку',
                 BS_ACTIVE==='yes'
-                  ? 'Ни один подписчик сейчас не активен — рассылка никого не застанет'
-                  : 'Бота никто не заблокировал',
+                  ? 'Рассылка сейчас никого не застанет: все неактивны, заблокировали бота или помечены подозрительными'
+                  : 'Никто не выпал из аудитории рассылки',
                 {label:'Все подписчики', fn:"setBsActive('')"})
         : BS_TAG
         ? empty('🏷','Никого с этим тегом','Тег #'+esc(BS_TAG)+' сейчас ни на кого не стоит',
@@ -613,10 +628,10 @@ async function loadBotSubs(append) {
         <div class="ava ava-teal">👤</div>
         <div class="li-body">
           <div class="li-name">${esc(name)}${u.username?' <span style="color:var(--hint)">@'+esc(u.username)+'</span>':''}</div>
-          <div class="li-sub">${u.is_active?'🟢 Активен':'🔴 Неактивен'} · ${ago(u.last_seen)}${
+          <div class="li-sub">${bsReach(u)} · ${ago(u.last_seen)}${
             (u.tags&&u.tags.length)?' · '+u.tags.map(t=>'#'+esc(t)).join(' '):''}</div>
         </div>
-        <span class="badge ${u.is_active?'b-gr':'b-gy'}">#${u.user_id}</span>
+        <span class="badge ${bsWillGet(u)?'b-gr':'b-gy'}">#${u.user_id}</span>
         <span class="icon-btn" role="button" tabindex="0" title="Теги подписчика"
           onclick="event.stopPropagation();bsTagMenu(${u.user_id})">🏷</span>
       </div>`;

@@ -79,7 +79,14 @@ def test_the_segment_conditions_live_in_exactly_one_place():
         assert not SEG_BLOCK.findall(src), (
             f"{rel}: словарь сегментов списан себе заново — сводите его к "
             f"{SEG_HOME}")
-        assert "BROADCAST_SEGMENTS" in src, (
+        # 13.12.2026: у сегмента по ТЕГУ есть параметр, а таблица окон его
+        # держать не может, поэтому дверь стала функцией
+        # (`segment_clause` / `is_subset_segment` / `is_known_segment`).
+        # Правило то же — сегменты берутся из общего дома, а не из своей
+        # копии, — но теперь общим может быть и имя функции.
+        assert any(name in src for name in (
+            "BROADCAST_SEGMENTS", "segment_clause", "is_subset_segment",
+            "is_known_segment")), (
             f"{rel}: общий список не импортируется, а сегменты где-то берутся")
 
 

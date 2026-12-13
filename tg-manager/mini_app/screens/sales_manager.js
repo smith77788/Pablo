@@ -449,7 +449,7 @@ function _spRenderForm(persona, products) {
       '<div style="display:flex;gap:8px;margin:0 0 4px">' +
       '<input type="text" id="nf_kw" placeholder="Ключевые слова (через запятую)" class="inp" style="flex:2">' +
       '<input type="number" id="nf_prio" placeholder="Приоритет" class="inp" style="flex:1">' +
-      '<button class="btn btn-s" onclick="spAddFaq()">➕</button></div>' +
+      '<button class="btn btn-s" id="nf_save" onclick="spAddFaq()">➕</button></div>' +
       '<div style="font-size:12px;color:var(--hint);padding:0 2px 12px">' +
       'Менеджер отвечает по базе знаний с приоритетом над догадками — меньше выдумывает.</div>';
 
@@ -471,7 +471,7 @@ function _spRenderForm(persona, products) {
       '<div style="display:flex;gap:8px;margin:0 0 4px">' +
       '<input type="text" id="nd_eta" placeholder="Срок (1-2 дня)" class="inp" style="flex:1">' +
       '<input type="text" id="nd_zones" placeholder="Зоны (Москва, МО)" class="inp" style="flex:1">' +
-      '<button class="btn btn-s" onclick="spAddDelivery()">➕</button></div>' +
+      '<button class="btn btn-s" id="nd_save" onclick="spAddDelivery()">➕</button></div>' +
       '<div style="font-size:12px;color:var(--hint);padding:0 2px 12px">' +
       'Менеджер называет только эти способы и цены — не выдумывает.</div>';
 
@@ -482,7 +482,7 @@ function _spRenderForm(persona, products) {
       '<input type="text" id="np_code" placeholder="Код (SALE10)" class="inp" style="flex:2">' +
       '<input type="number" min="1" max="100" id="np_percent" placeholder="%" class="inp" style="flex:1">' +
       '<input type="number" step="0.01" min="0" id="np_mintotal" placeholder="От суммы" class="inp" style="flex:1">' +
-      '<button class="btn btn-s" onclick="spAddPromo()">➕</button></div>' +
+      '<button class="btn btn-s" id="np2_save" onclick="spAddPromo()">➕</button></div>' +
       '<div style="font-size:12px;color:var(--hint);padding:0 2px 12px">' +
       'Скидку по коду система применяет к заказу автоматически при совпадении.</div>';
   }
@@ -555,6 +555,8 @@ function _spRenderFaqs(faqs) {
     const a = esc((f.answer || '').slice(0, 120));
     return '<div class="row"><div class="row-body"><div class="row-name">' + (q || '—') +
       '</div><div class="row-val" style="white-space:normal">' + a + '</div></div>' +
+      '<button class="btn btn-s" style="padding:5px 10px" aria-label="Изменить" ' +
+      'onclick="spEditFaq(' + f.id + ')">✏️</button>' +
       '<button class="btn btn-s" style="color:var(--red);padding:5px 10px" ' +
       'onclick="spDelFaq(' + f.id + ')">✕</button></div>';
   }).join('');
@@ -582,15 +584,20 @@ async function spAddFaq() {
   const kw = (document.getElementById('nf_kw').value || '').trim();
   const prio = parseInt((document.getElementById('nf_prio') || {}).value || '0', 10) || 0;
   if (!q && !a) { toast('Заполните вопрос или ответ'); return; }
+  const body = { question: q, answer: a, keywords: kw, priority: prio };
   try {
-    await api('/api/miniapp/sales/persona/' + pid + '/faq',
-      { method: 'POST', body: JSON.stringify({ question: q, answer: a, keywords: kw, priority: prio }) });
+    if (_SP_EDIT_FID !== null) {
+      await api('/api/miniapp/sales/faq/' + _SP_EDIT_FID,
+        { method: 'PATCH', body: JSON.stringify(body) });
+    } else {
+      await api('/api/miniapp/sales/persona/' + pid + '/faq',
+        { method: 'POST', body: JSON.stringify(body) });
+    }
     const d = await api('/api/miniapp/sales/persona/' + pid);
     _spCurrent._faqs = d.faqs || [];
     document.getElementById('spFaqs').innerHTML = _spRenderFaqs(_spCurrent._faqs);
-    ['nf_q', 'nf_a', 'nf_kw', 'nf_prio'].forEach(id => {
-      const el = document.getElementById(id); if (el) el.value = '';
-    });
+    toast(_SP_EDIT_FID !== null ? '💾 Вопрос изменён' : '➕ Вопрос добавлен');
+    _spEditResetFaq();
   } catch (e) { toast(errRu(e, 'Ошибка')); }
 }
 
@@ -599,6 +606,7 @@ async function spDelFaq(fid) {
   // Вопрос и ответ человек писал руками, а 🗑 стоит в строке списка: промах
   // пальцем стирал их без вопроса и без отмены.
   if (!await askConfirm('Удалить этот вопрос и ответ?')) return;
+  if (_SP_EDIT_FID !== null && Number(_SP_EDIT_FID) === Number(fid)) _spEditResetFaq();
   try {
     await api('/api/miniapp/sales/faq/' + fid, { method: 'DELETE' });
     const d = await api('/api/miniapp/sales/persona/' + pid);
@@ -645,6 +653,8 @@ function _spRenderDelivery(items) {
     const extra = [d.eta, d.zones].filter(Boolean).map(esc).join(' · ');
     return '<div class="row"><div class="row-body"><div class="row-name">' + esc(d.name) +
       '</div><div class="row-val">' + price + (extra ? ' · ' + extra : '') + '</div></div>' +
+      '<button class="btn btn-s" style="padding:5px 10px" aria-label="Изменить" ' +
+      'onclick="spEditDelivery(' + d.id + ')">✏️</button>' +
       '<button class="btn btn-s" style="color:var(--red);padding:5px 10px" ' +
       'onclick="spDelDelivery(' + d.id + ')">✕</button></div>';
   }).join('');
@@ -658,6 +668,8 @@ function _spRenderPromos(items) {
     const mt = p.min_total_cents ? (' · от ' + (p.min_total_cents / 100).toFixed(2)) : '';
     return '<div class="row"><div class="row-body"><div class="row-name">' + esc(p.code) +
       '</div><div class="row-val">−' + parseInt(p.percent, 10) + '%' + mt + '</div></div>' +
+      '<button class="btn btn-s" style="padding:5px 10px" aria-label="Изменить" ' +
+      'onclick="spEditPromo(' + p.id + ')">✏️</button>' +
       '<button class="btn btn-s" style="color:var(--red);padding:5px 10px" ' +
       'onclick="spDelPromo(' + p.id + ')">✕</button></div>';
   }).join('');
@@ -671,21 +683,27 @@ async function spAddDelivery() {
   const eta = (document.getElementById('nd_eta').value || '').trim();
   const zones = (document.getElementById('nd_zones').value || '').trim();
   if (!name) { toast('Название способа'); return; }
+  const body = { name: name, price: price || '0', eta: eta, zones: zones };
   try {
-    await api('/api/miniapp/sales/persona/' + pid + '/delivery',
-      { method: 'POST', body: JSON.stringify({ name: name, price: price || '0', eta: eta, zones: zones }) });
+    if (_SP_EDIT_DID !== null) {
+      await api('/api/miniapp/sales/delivery/' + _SP_EDIT_DID,
+        { method: 'PATCH', body: JSON.stringify(body) });
+    } else {
+      await api('/api/miniapp/sales/persona/' + pid + '/delivery',
+        { method: 'POST', body: JSON.stringify(body) });
+    }
     const d = await api('/api/miniapp/sales/persona/' + pid);
     _spCurrent._delivery = d.delivery || [];
     document.getElementById('spDelivery').innerHTML = _spRenderDelivery(_spCurrent._delivery);
-    ['nd_name', 'nd_price', 'nd_eta', 'nd_zones'].forEach(id => {
-      const el = document.getElementById(id); if (el) el.value = '';
-    });
+    toast(_SP_EDIT_DID !== null ? '💾 Способ изменён' : '➕ Способ добавлен');
+    _spEditResetDelivery();
   } catch (e) { toast(errRu(e, 'Ошибка')); }
 }
 
 async function spDelDelivery(did) {
   const pid = _spCurrent && _spCurrent.id;
   if (!await askConfirm('Удалить способ доставки?')) return;
+  if (_SP_EDIT_DID !== null && Number(_SP_EDIT_DID) === Number(did)) _spEditResetDelivery();
   try {
     await api('/api/miniapp/sales/delivery/' + did, { method: 'DELETE' });
     const d = await api('/api/miniapp/sales/persona/' + pid);
@@ -703,20 +721,27 @@ async function spAddPromo() {
   if (!code) { toast('Код промокода'); return; }
   if (percent < 1 || percent > 100) { toast('Процент 1–100'); return; }
   try {
-    await api('/api/miniapp/sales/persona/' + pid + '/promo',
-      { method: 'POST', body: JSON.stringify({ code: code, percent: percent, min_total: minTotal || '0' }) });
+    if (_SP_EDIT_PROMO !== null) {
+      // Код не трогаем: по нему клиенты уже могли получить скидку, а смена
+      // кода правкой выглядит как «тот же промокод», которым он не является.
+      await api('/api/miniapp/sales/promo/' + _SP_EDIT_PROMO,
+        { method: 'PATCH', body: JSON.stringify({ percent: percent, min_total: minTotal || '0' }) });
+    } else {
+      await api('/api/miniapp/sales/persona/' + pid + '/promo',
+        { method: 'POST', body: JSON.stringify({ code: code, percent: percent, min_total: minTotal || '0' }) });
+    }
     const d = await api('/api/miniapp/sales/persona/' + pid);
     _spCurrent._promos = d.promos || [];
     document.getElementById('spPromos').innerHTML = _spRenderPromos(_spCurrent._promos);
-    ['np_code', 'np_percent', 'np_mintotal'].forEach(id => {
-      const el = document.getElementById(id); if (el) el.value = '';
-    });
+    toast(_SP_EDIT_PROMO !== null ? '💾 Промокод изменён' : '➕ Промокод добавлен');
+    _spEditResetPromo();
   } catch (e) { toast(errRu(e, 'Ошибка')); }
 }
 
 async function spDelPromo(prid) {
   const pid = _spCurrent && _spCurrent.id;
   if (!await askConfirm('Удалить промокод? Он перестанет действовать сразу.')) return;
+  if (_SP_EDIT_PROMO !== null && Number(_SP_EDIT_PROMO) === Number(prid)) _spEditResetPromo();
   try {
     await api('/api/miniapp/sales/promo/' + prid, { method: 'DELETE' });
     const d = await api('/api/miniapp/sales/persona/' + pid);
@@ -830,6 +855,63 @@ async function spSave() {
 // на сервере: ручка PATCH была, а в приложении товар можно было лишь завести и
 // удалить, то есть опечатка в цене стоила артикула, вариантов и описания.
 let _SP_EDIT_PRID = null;
+// Правка вопроса, способа доставки и промокода. Раньше их можно было только
+// удалить и завести заново: ошибся в ответе — набирай вопрос, ответ, ключевые
+// слова и приоритет снова, а удаление промокода гасит его СРАЗУ, то есть
+// «удалить и завести» ради смены процента — это окно, в котором живой код
+// получает отказ. Движок правку умел (update_faq/update_delivery/
+// update_promo), двери к ней не было — механизм исправен и не выполняется ни
+// разу. Форма та же, что у добавления: второй формы правки не заводим.
+let _SP_EDIT_FID = null, _SP_EDIT_DID = null, _SP_EDIT_PROMO = null;
+
+function _spEditResetFaq() {
+  _SP_EDIT_FID = null;
+  ['nf_q', 'nf_a', 'nf_kw', 'nf_prio'].forEach(id => _spVal(id, ''));
+  const b = document.getElementById('nf_save'); if (b) b.textContent = '➕';
+}
+function _spEditResetDelivery() {
+  _SP_EDIT_DID = null;
+  ['nd_name', 'nd_price', 'nd_eta', 'nd_zones'].forEach(id => _spVal(id, ''));
+  const b = document.getElementById('nd_save'); if (b) b.textContent = '➕';
+}
+function _spEditResetPromo() {
+  _SP_EDIT_PROMO = null;
+  ['np_code', 'np_percent', 'np_mintotal'].forEach(id => _spVal(id, ''));
+  const b = document.getElementById('np2_save'); if (b) b.textContent = '➕';
+}
+
+function spEditFaq(fid) {
+  const f = ((_spCurrent && _spCurrent._faqs) || []).find(x => Number(x.id) === Number(fid));
+  if (!f) { toast('Вопрос не найден — обновите экран'); return; }
+  _SP_EDIT_FID = Number(fid);
+  _spVal('nf_q', f.question); _spVal('nf_a', f.answer);
+  _spVal('nf_kw', f.keywords); _spVal('nf_prio', f.priority || 0);
+  const b = document.getElementById('nf_save'); if (b) b.textContent = '💾';
+  const el = document.getElementById('nf_q'); if (el) el.focus();
+  toast('Правим вопрос. Сохранит 💾');
+}
+function spEditDelivery(did) {
+  const d = ((_spCurrent && _spCurrent._delivery) || []).find(x => Number(x.id) === Number(did));
+  if (!d) { toast('Способ не найден — обновите экран'); return; }
+  _SP_EDIT_DID = Number(did);
+  _spVal('nd_name', d.name);
+  _spVal('nd_price', ((d.price_cents || 0) / 100).toFixed(2));
+  _spVal('nd_eta', d.eta); _spVal('nd_zones', d.zones);
+  const b = document.getElementById('nd_save'); if (b) b.textContent = '💾';
+  const el = document.getElementById('nd_name'); if (el) el.focus();
+  toast('Правим способ доставки. Сохранит 💾');
+}
+function spEditPromo(prid) {
+  const p = ((_spCurrent && _spCurrent._promos) || []).find(x => Number(x.id) === Number(prid));
+  if (!p) { toast('Промокод не найден — обновите экран'); return; }
+  _SP_EDIT_PROMO = Number(prid);
+  _spVal('np_code', p.code);
+  _spVal('np_percent', parseInt(p.percent, 10) || 0);
+  _spVal('np_mintotal', ((p.min_total_cents || 0) / 100).toFixed(2));
+  const b = document.getElementById('np2_save'); if (b) b.textContent = '💾';
+  const el = document.getElementById('np_percent'); if (el) el.focus();
+  toast('Правим промокод. Код остаётся прежним');
+}
 
 function _spVal(id, v) {
   const el = document.getElementById(id);
