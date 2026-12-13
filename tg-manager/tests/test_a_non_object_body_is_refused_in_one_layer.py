@@ -120,3 +120,6 @@ def test_query_shape_rules():
     assert q(MultiDict(id=str(-(2**63)))) is None
     assert q(MultiDict(q="1" * 30)) is None  # поиск по длинной цепочке цифр — законен
     assert q(MultiDict(limit="abc", days="")) is None  # разбор слов — дело ручки
+    # channel — идентификатор ресурса: ручка (_editorial_key) отвечает 404
+    # на id вне int64, слой строки запроса не должен подменять это на 400.
+    assert q(MultiDict(channel="1" + "0" * 25)) is None
