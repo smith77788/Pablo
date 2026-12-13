@@ -6447,21 +6447,21 @@ textarea.ff-control{resize:vertical}
       <div class="field" id="boostF-payload"><label>Что придёт в /start (необязательно)</label><input type="text" id="boostPayload" placeholder="ref_XXXX"></div>
       <div class="field" id="boostF-rate">
         <label>Ритм: /start в минуту с каждого аккаунта</label>
-        <input type="number" id="boostRate" class="inp" value="3" min="1" max="120" step="1" oninput="boostRateNote()">
+        <input type="number" id="boostRate" class="inp" value="3" min="1" max="120000" step="1" oninput="boostRateNote()">
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0">
           <button type="button" class="btn btn-s" onclick="boostSetRate(1)">1</button>
-          <button type="button" class="btn btn-s" onclick="boostSetRate(2)">2</button>
           <button type="button" class="btn btn-s" onclick="boostSetRate(3)">3</button>
-          <button type="button" class="btn btn-s" onclick="boostSetRate(5)">5</button>
           <button type="button" class="btn btn-s" onclick="boostSetRate(10)">10</button>
-          <button type="button" class="btn btn-s" onclick="boostSetRate(30)">30</button>
           <button type="button" class="btn btn-s" onclick="boostSetRate(60)">60</button>
+          <button type="button" class="btn btn-s" onclick="boostSetRate(1000)">1000</button>
+          <button type="button" class="btn btn-s" onclick="boostSetRate(60000)">60000</button>
+          <button type="button" class="btn btn-s" onclick="boostSetRate(120000)">120000</button>
         </div>
-        <div class="field-note">Любое число от 1 до 120. 60/мин = один /start в секунду.</div>
+        <div class="field-note">Любое число от 1 до 120000. Интервал считается в миллисекундах.</div>
       </div>
       <div class="field" id="boostF-starts">
         <label>Всего /start с каждого аккаунта</label>
-        <input type="number" id="boostStartsPerAcc" class="inp" value="5" min="1" max="200" oninput="boostRateNote()">
+        <input type="number" id="boostStartsPerAcc" class="inp" value="5" min="1" max="120000" oninput="boostRateNote()">
         <div class="field-note" id="boostRateNote">5 стартов по 3/мин — около 1,5 минуты с аккаунта. Все выбранные аккаунты работают одновременно.</div>
       </div>
       <div class="field" id="boostF-accpick">
@@ -23367,13 +23367,18 @@ function boostSetRate(n) {
 }
 function boostRateNote() {
   const note = document.getElementById('boostRateNote');
-  const rate = Math.max(1, Math.min(120, parseInt(document.getElementById('boostRate')?.value) || 3));
+  const rate = Math.max(1, Math.min(120000, parseInt(document.getElementById('boostRate')?.value) || 3));
   const n = parseInt(document.getElementById('boostStartsPerAcc')?.value) || 5;
   if (!note) return;
-  const sec = n <= 1 ? 0 : Math.round((n - 1) * (60 / rate));
+  // Интервал между /start — в миллисекундах (не в секундах).
+  const gapMs = 60000 / rate;
+  const totalMs = n <= 1 ? 0 : (n - 1) * gapMs;
+  const fmtMs = (ms) => ms < 1 ? ms.toFixed(3) + ' мс'
+    : ms < 1000 ? Math.round(ms * 10) / 10 + ' мс'
+    : (Math.round(ms / 100) / 10) + ' с';
   note.textContent = n <= 1
-    ? `1 /start сразу. Ритм ${rate}/мин с аккаунта при большем числе стартов. Все аккаунты — одновременно.`
-    : `${n} стартов по ${rate}/мин — около ${sec >= 60 ? (Math.round(sec / 60 * 10) / 10) + ' мин' : sec + ' с'} с аккаунта. Все выбранные аккаунты работают одновременно.`;
+    ? `1 /start сразу. Интервал ${fmtMs(gapMs)} между /start. Все аккаунты — одновременно.`
+    : `${n} стартов · интервал ${fmtMs(gapMs)} · около ${fmtMs(totalMs)} с аккаунта. Все выбранные аккаунты работают одновременно.`;
 }
 async function loadBoostFleet() {
   const el = document.getElementById('boostFleetPick');
@@ -23506,11 +23511,11 @@ async function submitBoost() {
     payload.premium_only=document.getElementById('boostPremiumOnly').value==='1';
     payload.starts_per_min=parseInt(document.getElementById('boostRate')?.value)||3;
     payload.starts_per_account=parseInt(document.getElementById('boostStartsPerAcc')?.value)||5;
-    if (!(payload.starts_per_min >= 1 && payload.starts_per_min <= 120)) {
-      errEl.textContent='Ритм: любое число от 1 до 120 в минуту'; return;
+    if (!(payload.starts_per_min >= 1 && payload.starts_per_min <= 120000)) {
+      errEl.textContent='Ритм: любое число от 1 до 120000 в минуту'; return;
     }
-    if (payload.starts_per_account < 1 || payload.starts_per_account > 200) {
-      errEl.textContent='Число /start на аккаунт: 1–200'; return;
+    if (payload.starts_per_account < 1 || payload.starts_per_account > 120000) {
+      errEl.textContent='Число /start на аккаунт: 1–120000'; return;
     }
     const picked=_boostPickedAccounts();
     if (picked.length) payload.account_ids=picked;

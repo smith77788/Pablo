@@ -4325,14 +4325,14 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 starts_per_min = int(body.get("starts_per_min") or 3)
             except (TypeError, ValueError):
                 starts_per_min = 3
-            if not 1 <= starts_per_min <= 120:
-                return _err("Ритм: любое число от 1 до 120 /start в минуту", 400)
+            if not 1 <= starts_per_min <= 120000:
+                return _err("Ритм: любое число от 1 до 120000 /start в минуту", 400)
             try:
                 starts_per_account = int(body.get("starts_per_account") or 5)
             except (TypeError, ValueError):
                 starts_per_account = 5
-            if not 1 <= starts_per_account <= 200:
-                return _err("Число /start на аккаунт: 1–200", 400)
+            if not 1 <= starts_per_account <= 120000:
+                return _err("Число /start на аккаунт: 1–120000", 400)
             # Явный выбор аккаунтов сильнее «N лучших».
             picked = [int(x) for x in (body.get("account_ids") or []) if str(x).isdigit()]
             if picked:

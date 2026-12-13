@@ -23,8 +23,8 @@ def test_parse_bot_username_accepts_link_and_at():
 def test_boost_bot_starts_executor_uses_rhythm_and_multiple_starts():
     src = inspect.getsource(op_worker._exec_boost_bot_starts)
     assert "starts_per_min" in src and "starts_per_account" in src
-    assert "gap_s" in src
-    assert "60.0 / starts_per_min" in src
+    assert "gap_ms" in src
+    assert "60000.0 / starts_per_min" in src
     # Не «один /start на аккаунт»
     assert "for n in range(starts_per_account)" in src
 
@@ -53,3 +53,19 @@ def test_rate_is_any_integer_1_to_120_not_only_1_2_3_5():
     src_w = inspect.getsource(op_worker._exec_boost_bot_starts)
     assert "starts_per_min not in (1, 2, 3, 5)" not in src_w
     assert "1 <= starts_per_min <= 120" in src_w
+
+
+def test_rate_limit_is_120000_and_interval_is_milliseconds():
+    """Потолок 120000/мин; пауза между /start — в миллисекундах, не в секундах."""
+    src_api = inspect.getsource(__import__("services.mini_app_api", fromlist=["x"]))
+    assert "1 <= starts_per_min <= 120000" in src_api
+    assert "starts_per_account <= 120000" in src_api
+    src_w = inspect.getsource(op_worker._exec_boost_bot_starts)
+    assert "gap_ms" in src_w
+    assert "60000.0 / starts_per_min" in src_w
+    assert "gap_s" not in src_w
+    # UI: max=120000, подсказка в мс
+    from pathlib import Path
+    html = Path(__file__).resolve().parents[1].joinpath("mini_app/index.html").read_text()
+    assert 'id="boostRate"' in html and "120000" in html
+    assert "мс" in html[html.index("function boostRateNote"):html.index("function boostRateNote") + 800]

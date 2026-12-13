@@ -23027,15 +23027,16 @@ async def _exec_boost_bot_starts(
         starts_per_min = int(params.get("starts_per_min") or 1)
     except (TypeError, ValueError):
         starts_per_min = 1
-    # Любое значение 1–120 (не только 1/2/3/5): gap = 60/rate.
-    if not 1 <= starts_per_min <= 120:
+    # Любое значение 1–120000 (не только 1/2/3/5 и не «потолок 120»).
+    if not 1 <= starts_per_min <= 120000:
         starts_per_min = 1
     try:
         starts_per_account = int(params.get("starts_per_account") or 1)
     except (TypeError, ValueError):
         starts_per_account = 1
-    starts_per_account = max(1, min(200, starts_per_account))
-    gap_s = 60.0 / starts_per_min
+    starts_per_account = max(1, min(120000, starts_per_account))
+    # Интервал в миллисекундах: 60000 / rate. 120000/мин → 0.5 мс.
+    gap_ms = 60000.0 / starts_per_min
 
     if not bot_username or not account_ids:
         return {"status": "failed", "summary": "⚠️ Неполные параметры boost_bot_starts"}
@@ -23133,8 +23134,8 @@ async def _exec_boost_bot_starts(
                     await _safe_execute(
                         pool, "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
                     if n + 1 < starts_per_account and not await _is_cancelled(pool, op_id):
-                        # Ритм: 60 / starts_per_min между /start одного аккаунта.
-                        await asyncio.sleep(await _governed_delay(pool, owner_id, gap_s))
+                        # Ритм: интервал в миллисекундах между /start одного аккаунта.
+                        await asyncio.sleep(await _governed_delay(pool, owner_id, gap_ms / 1000.0))
                 if acc_ok:
                     await _journal_done(
                         pool, op_id, idx, _acc_key, acc_id=acc["id"])
@@ -23153,7 +23154,7 @@ async def _exec_boost_bot_starts(
             f"🚀 Тест бота: @{bot_username}"
             + (f" (payload: {payload})" if payload else "")
             + f"\n✅ /start: {ok_count}/{total}"
-            + f"\n⏱ Ритм: {starts_per_min}/мин с аккаунта · стартов: {starts_per_account}"
+            + f"\n⏱ Ритм: {starts_per_min}/мин · интервал {gap_ms:.3g} мс · стартов с аккаунта: {starts_per_account}"
             + f"\n👥 Аккаунтов: {len(accounts)} — работали одновременно"
             + (f"\n⚠️ Ошибок: {fail_count}" if fail_count else "")
             + (f"\n💎 Пропущено не-Premium: {skipped_premium}" if skipped_premium else "")
