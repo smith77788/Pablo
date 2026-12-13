@@ -28,6 +28,7 @@ def setup_routes(app: web.Application, pool) -> None:
         _spintax_pack, int_field, log,
     )
     from services.security import validate_integer, validate_string
+    from services.mini_app_find import like_or_all
 
     # Отбор получателей самопиара. Условие слово в слово повторяет
     # op_worker._exec_self_promo_blast: число в подтверждении обязано совпадать
@@ -763,12 +764,12 @@ def setup_routes(app: web.Application, pool) -> None:
                 FROM managed_bots mb
                 LEFT JOIN memory_settings ms ON ms.bot_id = mb.bot_id
                 WHERE mb.added_by = $1 AND mb.deleted_at IS NULL
-                  AND ($4 = '' OR mb.first_name ILIKE '%' || $4 || '%'
-                               OR mb.username ILIKE '%' || $4 || '%')
+                  AND ($4 = '' OR mb.first_name ILIKE $4 ESCAPE '\\'
+                               OR mb.username ILIKE $4 ESCAPE '\\')
                 ORDER BY fact_count DESC, conv_users DESC, mb.bot_id
                 LIMIT $2 OFFSET $3
                 """,
-                uid, limit, offset, q,
+                uid, limit, offset, like_or_all(q),
             )
             out = []
             for r in rows:
@@ -781,8 +782,8 @@ def setup_routes(app: web.Application, pool) -> None:
                 pool,
                 "SELECT COUNT(*) FROM managed_bots "
                 "WHERE added_by=$1 AND deleted_at IS NULL "
-                "AND ($2 = '' OR first_name ILIKE '%' || $2 || '%' "
-                "             OR username ILIKE '%' || $2 || '%')", uid, q)
+                "AND ($2 = '' OR first_name ILIKE $2 ESCAPE '\\' "
+                "             OR username ILIKE $2 ESCAPE '\\')", uid, like_or_all(q))
             total = max(int(total or 0), offset + len(out))
             # Раньше ручка отдавала голый МАССИВ и обрезала его на 300 без
             # слова об остальных: у владельца с большим парком ботов память

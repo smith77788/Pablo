@@ -98,7 +98,7 @@ def setup_routes(app: web.Application, pool) -> None:
         _json_resp, _list_limit, _list_offset, _page_meta, _safe_count,
         _safe_fetch, bad_body_response, log,
     )
-
+    from services.mini_app_find import like_or_all
 
     def _plan_ru(plan) -> str:
         """Название тарифа по-русски: владелец платформы не читает по-английски.
@@ -133,17 +133,17 @@ def setup_routes(app: web.Application, pool) -> None:
                 """SELECT user_id, username, first_name, current_plan, plan_expires_at,
                           registered_at AS created_at, last_seen AS last_active_at
                    FROM platform_users
-                    WHERE ($3 = '' OR username ILIKE '%' || $3 || '%'
-                                   OR first_name ILIKE '%' || $3 || '%'
-                                   OR user_id::text = $3)
+                    WHERE ($3 = '' OR username ILIKE $3 ESCAPE '\\'
+                                   OR first_name ILIKE $3 ESCAPE '\\'
+                                   OR user_id::text = $4)
                     ORDER BY registered_at DESC, user_id
-                    LIMIT $1 OFFSET $2""", limit, offset, q)
+                    LIMIT $1 OFFSET $2""", limit, offset, like_or_all(q), q)
             total = await _safe_count(
                 pool,
                 "SELECT COUNT(*) FROM platform_users "
-                " WHERE ($1 = '' OR username ILIKE '%' || $1 || '%'"
-                "                OR first_name ILIKE '%' || $1 || '%'"
-                "                OR user_id::text = $1)", q)
+                " WHERE ($1 = '' OR username ILIKE $1 ESCAPE '\\'"
+                "                OR first_name ILIKE $1 ESCAPE '\\'"
+                "                OR user_id::text = $2)", like_or_all(q), q)
             return _json_resp({
                 "users": [{**dict(r), "plan_ru": _plan_ru(r["current_plan"])}
                           for r in rows],

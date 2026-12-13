@@ -94,11 +94,12 @@ def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты ботов на приложении мини-аппа."""
     from services import operation_bus as _obus
     from services.mini_app_api import (
-        _BOTS_VISIBLE_SQL, _INTERNAL_ERROR, _cached_user, _err, _get_uid,
-        _json_resp, _list_limit, _list_offset, _page_meta, _safe_count,
-        _safe_fetch, _safe_fetchrow, _str_list, _text, _user_can_use_bot, log,
-        schedule_repeat_minutes,
+        _BOTS_VISIBLE_SQL, _INTERNAL_ERROR, _cached_user, _csv_resp, _err,
+        _get_uid, _json_resp, _list_limit, _list_offset, _page_meta,
+        _safe_count, _safe_fetch, _safe_fetchrow, _str_list, _text,
+        _user_can_use_bot, log, schedule_repeat_minutes,
     )
+    from services.mini_app_find import like_or_all
     from services.security import (
         escape_html, resolve_url_is_public, selection_ids, tg_id, validate_bot_token,
         validate_integer, validate_start_param, validate_string,
@@ -438,6 +439,35 @@ def setup_routes(app: web.Application, pool) -> None:
                GROUP BY f.id ORDER BY f.created_at DESC""", bot_id)
         return _json_resp({"funnels": rows})
 
+    # Срез подписчиков: тег и поиск. ОДНА дверь на просмотр, счётчик и
+    # выгрузку — иначе экран показывает одно, а CSV отдаёт другое, и заметить
+    # это можно только по факту (разбор того же класса — у аудитории парсера).
+    # `%` и `_` в запросе — БУКВЫ, а не джокеры: без экранирования «_» находил
+    # бы любого подписчика, а «100%» — «100» и что угодно после. Шаблон собирает
+    # общая дверь (`mini_app_find.like_or_all`), пустой запрос остаётся пустой
+    # строкой — ею условие и выключается.
+    _SUBS_SLICE = (
+        " AND ($TAG = '' OR EXISTS (SELECT 1 FROM user_tags ut"
+        "        WHERE ut.bot_id=bu.bot_id AND ut.user_id=bu.user_id AND ut.tag=$TAG))"
+        " AND ($PAT = '' OR bu.username ILIKE $PAT ESCAPE '\\'"
+        "                OR bu.first_name ILIKE $PAT ESCAPE '\\'"
+        "                OR bu.user_id::text = $BARE)"
+        # Активные и заблокировавшие бота — разные аудитории, и для рассылки
+        # важны только первые: «40 000 подписчиков» над списком, где половина
+        # заблокировала бота, — верное число на неверный вопрос.
+        " AND ($ACT = '' OR ($ACT = 'yes') = COALESCE(bu.is_active, TRUE))"
+    )
+
+    def _subs_slice(tag_ph: int, pat_ph: int, bare_ph: int, act_ph: int) -> str:
+        return (_SUBS_SLICE.replace("$TAG", f"${tag_ph}")
+                .replace("$PAT", f"${pat_ph}").replace("$BARE", f"${bare_ph}")
+                .replace("$ACT", f"${act_ph}"))
+
+    def _subs_active(request: web.Request) -> str:
+        """Срез по состоянию: 'yes' (активные), 'no' (заблокировали), '' (все)."""
+        raw = (request.query.get("active") or "").strip().lower()
+        return raw if raw in ("yes", "no") else ""
+
     async def bot_subscribers(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
@@ -467,6 +497,7 @@ def setup_routes(app: web.Application, pool) -> None:
         # выборке и в счётчике, иначе «найдено N» разойдётся со списком.
         needle = (request.query.get("q") or "").strip()[:64]
         bare = needle.lstrip("@").strip()
+        active = _subs_active(request)
         # Срез — условием в ОДНОМ запросе, а не вторым запросом с JOIN: во-первых
         # тег может стоять на человеке дважды и строка бы удвоилась, во-вторых
         # ручку с двумя выборками на один ключ перестаёт разбирать сторож
@@ -476,28 +507,52 @@ def setup_routes(app: web.Application, pool) -> None:
         # элемента из текста выборки, а собранную по частям строку он не
         # читает, и ключ выпадает из сверки молча.
         rows = await _safe_fetch(pool,
-            """SELECT bu.user_id, bu.username, bu.first_name, bu.last_seen,
-                      bu.is_active, bu.first_seen
-               FROM bot_users bu
-               WHERE bu.bot_id=$1
-                 AND ($2 = '' OR EXISTS (SELECT 1 FROM user_tags ut
-                                          WHERE ut.bot_id=bu.bot_id
-                                            AND ut.user_id=bu.user_id AND ut.tag=$2))
-                 AND ($5 = '' OR bu.username ILIKE '%' || $5 || '%'
-                              OR bu.first_name ILIKE '%' || $5 || '%'
-                              OR bu.user_id::text = $5)
-               ORDER BY bu.last_seen DESC NULLS LAST, bu.user_id
-               LIMIT $4 OFFSET $3""", bot_id, tag, offset, limit, bare)
+            "SELECT bu.user_id, bu.username, bu.first_name, bu.last_seen,"
+            "       bu.is_active, bu.first_seen"
+            " FROM bot_users bu"
+            " WHERE bu.bot_id=$1" + _subs_slice(2, 5, 6, 7) +
+            " ORDER BY bu.last_seen DESC NULLS LAST, bu.user_id"
+            " LIMIT $4 OFFSET $3", bot_id, tag, offset, limit,
+            like_or_all(bare), bare, active)
         total = await _safe_count(pool,
-            "SELECT COUNT(*) FROM bot_users bu WHERE bu.bot_id=$1 "
-            "AND ($2 = '' OR EXISTS (SELECT 1 FROM user_tags ut "
-            "WHERE ut.bot_id=bu.bot_id AND ut.user_id=bu.user_id AND ut.tag=$2)) "
-            "AND ($3 = '' OR bu.username ILIKE '%' || $3 || '%' "
-            "OR bu.first_name ILIKE '%' || $3 || '%' OR bu.user_id::text = $3)",
-            bot_id, tag, bare)
+            "SELECT COUNT(*) FROM bot_users bu WHERE bu.bot_id=$1"
+            + _subs_slice(2, 3, 4, 5), bot_id, tag, like_or_all(bare), bare, active)
         return _json_resp({"subscribers": rows, "total": total, "offset": offset,
-                           "tag": tag, "q": needle,
+                           "tag": tag, "q": needle, "active": active,
                            "page": _page_meta(offset, limit, len(rows or []), total)})
+
+    async def bot_subscribers_export(request: web.Request) -> web.Response:
+        """Выгрузка подписчиков бота в CSV — ТЕМ ЖЕ срезом, что на экране.
+
+        Выгрузка, которая не повторяет фильтр, хуже отсутствия выгрузки:
+        владелец сузил список тегом и поиском, нажал «Скачать» и получил всю
+        аудиторию, а узнал бы об этом только в Excel.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            bot_id = int(request.match_info["bot_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор бота", 400)
+        if not await _user_can_use_bot(pool, uid, bot_id):
+            return _err("Бот не найден", 404)
+        tag = (request.query.get("tag") or "").strip()[:64]
+        bare = (request.query.get("q") or "").strip()[:64].lstrip("@").strip()
+        active = _subs_active(request)
+        rows = await _safe_fetch(pool,
+            "SELECT bu.user_id, bu.username, bu.first_name, bu.last_seen,"
+            "       bu.is_active, bu.first_seen"
+            " FROM bot_users bu"
+            " WHERE bu.bot_id=$1" + _subs_slice(2, 3, 4, 5) +
+            " ORDER BY bu.last_seen DESC NULLS LAST, bu.user_id"
+            " LIMIT 50000", bot_id, tag, like_or_all(bare), bare, active)
+        data = [[r.get("user_id"), r.get("username"), r.get("first_name"),
+                 r.get("last_seen"), r.get("first_seen"),
+                 "да" if r.get("is_active") else "нет"] for r in (rows or [])]
+        return _csv_resp(f"subscribers_{bot_id}.csv",
+                         ["user_id", "username", "first_name", "last_seen",
+                          "first_seen", "active"], data)
 
     async def bot_deeplinks(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -2213,6 +2268,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_put("/api/miniapp/auto_reply/{reply_id}", update_auto_reply)
     app.router.add_get("/api/miniapp/bot/{bot_id}/funnels", bot_funnels)
     app.router.add_get("/api/miniapp/bot/{bot_id}/subscribers", bot_subscribers)
+    app.router.add_get("/api/miniapp/bot/{bot_id}/subscribers/export", bot_subscribers_export)
     app.router.add_put("/api/miniapp/bot/{bot_id}/toggle", toggle_bot)
     app.router.add_post("/api/miniapp/bot/{bot_id}/funnel", create_funnel)
     app.router.add_get("/api/miniapp/bot/{bot_id}/audience", bot_audience)

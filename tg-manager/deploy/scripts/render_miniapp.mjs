@@ -845,7 +845,27 @@ const SCROLL_END = () => {
   const cands = [scr, document.scrollingElement, ...scr.querySelectorAll('*')]
     .filter(el => el && el.scrollHeight - el.clientHeight > 4
                   && (el === document.scrollingElement || scrolls(el)));
-  for (const el of cands) el.scrollTop = el.scrollHeight;
+  // Крутим ДВАЖДЫ и между проходами отдаём приложению событие 'scroll'.
+  //
+  // Присваивание scrollTop не вызывает обработчик, который ждёт приложение:
+  // плавающая кнопка «наверх» показывается и выдаёт экрану запас снизу именно
+  // по этому событию. Без него мерка снималась в вёрстке БЕЗ запаса, и
+  // появлялись находки «button.ux-top закрывает последнюю строку» там, где в
+  // браузере не закрыто ничего (проверено на s-audience-analytics: класс
+  // ux-topspace стоит, запас 124px, пересечения с кнопкой нет). Детектор,
+  // дающий находку на заведомо здоровом примере, чинится сам, а не код.
+  //
+  // Второй проход обязателен: запас снизу УДЛИНЯЕТ содержимое на свою высоту,
+  // и после одного прохода прокрутка оказывается короче конца ровно на неё —
+  // тогда мерка закрытого текста не снимается вовсе («прокрутка не дошла»).
+  for (let pass = 0; pass < 2; pass++) {
+    for (const el of cands) {
+      el.scrollTop = el.scrollHeight;
+      if (!pass) {
+        try { el.dispatchEvent(new Event('scroll', { bubbles: true })); } catch (_) {}
+      }
+    }
+  }
   const stuck = cands.filter(
     el => el.scrollTop + el.clientHeight < el.scrollHeight - 4);
   // Какой именно ящик не доехал — часть ответа, а не подробность: без имени

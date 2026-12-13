@@ -68,3 +68,23 @@ def test_the_seo_apply_all_refuses_when_there_is_nothing():
         "не делает")
     # Число берётся там, где список и построен, а не угадывается.
     assert "SEO_SUG_N = sug.length;" in js_function("openSeo")
+
+
+def test_the_segment_dm_names_the_recipients_not_the_senders():
+    """«Отправить СЕГМЕНТУ с 5 аккаунтов» называло отправителей и ни одного
+    получателя: по этой фразе нельзя отличить пятерых адресатов от пяти тысяч.
+
+    Число берётся из предпросмотра (`addressable_dm` — ровно те, кому есть
+    куда писать), который экран и так показывает над кнопкой; не посчитан —
+    так и сказано, а не выдано за ноль.
+    """
+    fn = js_function("submitContactWrite")
+    assert "SEG_ADDRESSABLE" in fn, "получателей неоткуда взять"
+    assert "num(SEG_ADDRESSABLE)" in fn and "plural(SEG_ADDRESSABLE" in fn
+    assert "число получателей уточняется" in fn, (
+        "непосчитанный предпросмотр нельзя выдавать за известное число")
+    assert "SEG_ADDRESSABLE === 0" in fn, (
+        "сегмент, в котором некому написать, не должен спрашивать подтверждение")
+    pre = js_function("_loadSegmentPreview")
+    assert "SEG_ADDRESSABLE = Number(p.addressable_dm);" in pre, (
+        "считать адресуемых на экране значит разойтись с тем, кого отберёт сервер")

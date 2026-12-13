@@ -5453,8 +5453,18 @@ textarea.ff-control{resize:vertical}
     <div class="hdr-meta"><div class="hdr-user" id="bs-cnt"></div></div>
   </div>
   <div class="sub-sb">
-    <div style="padding:8px 16px 0"><input id="bsSearch" class="inp" maxlength="64"
-      placeholder="Имя, @ник или ID подписчика" oninput="bsSearchChanged()"></div>
+    <div style="padding:8px 16px 0;display:flex;gap:6px;align-items:center">
+      <input id="bsSearch" class="inp" maxlength="64" style="flex:1 1 auto"
+        placeholder="Имя, @ник или ID подписчика" oninput="bsSearchChanged()">
+      <button class="btn btn-s" style="flex:0 0 auto;padding:10px 10px"
+        title="Скачать CSV тем же срезом, что на экране"
+        onclick="exportBotSubs()">⬇️ CSV</button>
+    </div>
+    <div style="display:flex;gap:6px;padding:8px 16px 0;overflow-x:auto">
+      <span class="vfilter on" data-bsact="" onclick="setBsActive('')">Все</span>
+      <span class="vfilter" data-bsact="yes" onclick="setBsActive('yes')">🟢 Активные</span>
+      <span class="vfilter" data-bsact="no" onclick="setBsActive('no')">🔴 Заблокировали</span>
+    </div>
     <div class="lst" id="bsList"><div class="spin-wrap"><div class="spin"></div></div></div>
     <div id="bs-more" style="padding:12px 16px;display:none">
       <button class="btn btn-s" style="width:100%" onclick="loadMoreSubs()">Загрузить ещё</button>
@@ -23793,6 +23803,8 @@ let CONTACT_STAGE = null;      // CRM-стадия | null
 let CONTACT_SEGMENT = null;
 let SEGMENT_WHOLE = false;     // действие по всему срезу (а не по галочкам)
 let SEGMENT_TARGET = null;     // {mode:'whole',filters} | {mode:'ids',ids} — для модалок
+let SEG_ADDRESSABLE = null;    // адресуемых в ЛС по последнему предпросмотру
+let SEG_INVITABLE = null;      // кого можно пригласить по последнему предпросмотру
 
 function toggleGenderFilter(g, el) {
   CONTACT_GENDER = (CONTACT_GENDER === g) ? null : g;
@@ -24861,15 +24873,27 @@ function segmentActFromSaved(id, kind) {
     _loadSegmentPreview('cciPreview');
   }
 }
+// previewElId сам говорит, под какое действие считаем: у ЛС и у инвайта
+// РАЗНЫЕ правила адресуемости (`addressable_dm` против `addressable_invite`:
+// инвайту годится и телефон, ЛС — нет), и до этого в обоих модалах печаталось
+// число для ЛС. На экране приглашения владелец читал чужое число как своё.
 async function _loadSegmentPreview(previewElId) {
   const el = document.getElementById(previewElId);
   if (!el || !SEGMENT_TARGET) return;
+  const forInvite = previewElId === 'cciPreview';
   el.style.display = 'block';
   el.innerHTML = '<span style="color:var(--hint)">Считаю сегмент…</span>';
   try {
     const p = await api('/api/miniapp/uch/segment/preview', {method:'POST', body:JSON.stringify(_segmentBody(SEGMENT_TARGET))});
-    el.innerHTML = `🎯 В сегменте: <b>${p.total}</b> · адресуемых в ЛС: <b>${p.addressable_dm}</b>`
-      + (p.skipped_dm?` · без @username/ID: ${p.skipped_dm}`:'')
+    // Сколько человек реально получит ЛС — для подтверждения отправки: оно
+    // спрашивало «отправить СЕГМЕНТУ с N аккаунтов», то есть называло число
+    // отправителей и ни одного получателя.
+    const able = Number(forInvite ? p.addressable_invite : p.addressable_dm);
+    if (forInvite) SEG_INVITABLE = able; else SEG_ADDRESSABLE = able;
+    el.innerHTML = `🎯 В сегменте: <b>${p.total}</b> · `
+      + (forInvite ? `можно пригласить: <b>${num(able)}</b>` : `адресуемых в ЛС: <b>${num(able)}</b>`)
+      + (!forInvite && p.skipped_dm?` · без @username/ID: ${p.skipped_dm}`:'')
+      + (forInvite && p.resolved > able ? ` · без @username, ID и телефона: ${num(p.resolved - able)}`:'')
       // Срез больше потолка одного запуска: раньше здесь печаталась длина
       // ОБРЕЗАННОЙ выдачи как размер сегмента, и остаток исчезал молча.
       + (p.omitted>0?`<br><span style="color:var(--orange)">⚠️ За один запуск возьму первые <b>${p.resolved}</b> — остальные <b>${p.omitted}</b> в эту отправку не попадут, повторите после неё</span>`:'')
@@ -24878,6 +24902,7 @@ async function _loadSegmentPreview(previewElId) {
   } catch(e){ el.innerHTML = '<span style="color:var(--red)">Не удалось посчитать сегмент</span>'; }
 }
 function openSegmentWrite() {
+  SEG_ADDRESSABLE = null;
   SEGMENT_TARGET = _segmentTargetInit();
   if (!SEGMENT_TARGET) { toast('❗ Выберите контакты или включите «весь срез»'); return; }
   const t = document.getElementById('ccwText'); if (t) t.value = '';
@@ -24890,6 +24915,7 @@ function openSegmentWrite() {
   _loadSegmentPreview('ccwPreview');
 }
 function openSegmentInvite() {
+  SEG_INVITABLE = null;
   SEGMENT_TARGET = _segmentTargetInit();
   if (!SEGMENT_TARGET) { toast('❗ Выберите контакты или включите «весь срез»'); return; }
   const g = document.getElementById('cciGroup'); if (g) g.value = '';
@@ -24908,7 +24934,12 @@ async function submitContactWrite() {
   const accIds = _contactPickedAccs();
   if (!accIds.length) { err.textContent = 'Выберите хотя бы один аккаунт'; return; }
   const seg = SEGMENT_TARGET;
-  const who = seg ? 'СЕГМЕНТУ' : 'контакту';
+  const who = seg
+    ? (Number.isFinite(SEG_ADDRESSABLE)
+        ? `${num(SEG_ADDRESSABLE)} ${plural(SEG_ADDRESSABLE,'человеку','людям','людям')} из сегмента`
+        : 'СЕГМЕНТУ (число получателей уточняется)')
+    : 'контакту';
+  if (seg && SEG_ADDRESSABLE === 0) { err.textContent = 'В сегменте некому написать: ни у кого нет @username или ID'; return; }
   if (!await askConfirm(`Отправить ${file?'медиа':'сообщение'} ${who} с ${accIds.length} ${plural(accIds.length,'аккаунта','аккаунтов','аккаунтов')}?\nУйдёт реальным людям — отменить нельзя.`)) return;
   try {
     let r;
@@ -24935,6 +24966,7 @@ async function submitContactWrite() {
       closeModal('mo-contact-write');
       if (fileEl) fileEl.value = '';
       SEGMENT_TARGET = null;
+      SEG_ADDRESSABLE = null;
       toast(`✉️ Запущено: ${r.recipients} получателей${r.chunks>1?` · ${r.chunks} операц.`:` · #${r.op_ids&&r.op_ids[0]}`}${r.omitted>0?` · не попали: ${r.omitted}`:''}`);
       return;
     }
@@ -25192,7 +25224,14 @@ async function submitContactInvite() {
   const accIds = _contactPickedAccs();
   if (!accIds.length) { err.textContent = 'Выберите хотя бы один аккаунт'; return; }
   const seg = SEGMENT_TARGET;
-  if (seg && !await askConfirm(`Пригласить весь сегмент в «${group}» с ${accIds.length} ${plural(accIds.length,'аккаунта','аккаунтов','аккаунтов')}?`)) return;
+  if (seg && SEG_INVITABLE === 0) {
+    err.textContent = 'В сегменте некого приглашать: ни у кого нет @username, ID или телефона';
+    return;
+  }
+  const whom = Number.isFinite(SEG_INVITABLE)
+    ? `${num(SEG_INVITABLE)} ${plural(SEG_INVITABLE,'человека','человек','человек')} из сегмента`
+    : 'весь сегмент (число уточняется)';
+  if (seg && !await askConfirm(`Пригласить ${whom} в «${group}» с ${accIds.length} ${plural(accIds.length,'аккаунта','аккаунтов','аккаунтов')}?\nИнвайт — самая баноопасная операция, приглашения увидят реальные люди.`)) return;
   try {
     let r;
     if (seg) {
@@ -25200,6 +25239,7 @@ async function submitContactInvite() {
       r = await api('/api/miniapp/uch/segment/invite', {method:'POST', body: JSON.stringify(body)});
       closeModal('mo-contact-invite');
       SEGMENT_TARGET = null;
+      SEG_INVITABLE = null;
       toast(`➕ Инвайт сегмента запущен (операция #${r.op_id}) — ${r.targets} целей × ${r.accounts} акк.${r.omitted>0?` · не попали: ${r.omitted}`:''}`);
       return;
     }

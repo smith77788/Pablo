@@ -432,6 +432,12 @@ async function openBotSubs(botId, botName, tag = '') {
   txt('bs-cnt', '');
   BS_Q = '';
   { const si = document.getElementById('bsSearch'); if (si) si.value = ''; }
+  // Срез по состоянию — у каждого бота свой: чип, оставшийся от прошлого бота,
+  // показал бы часть аудитории как всю.
+  BS_ACTIVE = '';
+  document.querySelectorAll('#s-botsubs [data-bsact]').forEach(el => {
+    el.classList.toggle('on', !el.getAttribute('data-bsact'));
+  });
   txt('bsList', '<div class="spin-wrap"><div class="spin"></div></div>');
   const more = document.getElementById('bs-more');
   more.style.display='none';
@@ -458,6 +464,37 @@ function bsSearchChanged() {
   }, 350);
 }
 
+// Срез подписчиков (тег и поиск) собирается ОДНОЙ дверью: просмотр и выгрузка
+// обязаны спрашивать одно и то же, иначе владелец сузит список и скачает всю
+// аудиторию, а заметит это только в Excel.
+function bsSliceQS(tag, needle) {
+  return (tag ? '&tag='+encodeURIComponent(tag) : '')
+       + (needle ? '&q='+encodeURIComponent(needle) : '')
+       + (BS_ACTIVE ? '&active='+encodeURIComponent(BS_ACTIVE) : '');
+}
+
+// Активные и заблокировавшие бота — разные аудитории. Отбор делает СЕРВЕР:
+// по загруженной странице он нашёл бы активных только среди первых пятидесяти,
+// а счётчик «из N» отвечал бы на другой вопрос, чем список под ним.
+var BS_ACTIVE = '';
+function setBsActive(v) {
+  BS_ACTIVE = (v === 'yes' || v === 'no') ? v : '';
+  document.querySelectorAll('#s-botsubs [data-bsact]').forEach(el => {
+    el.classList.toggle('on', (el.getAttribute('data-bsact') || '') === BS_ACTIVE);
+  });
+  BS_OFFSET = 0;
+  loadBotSubs(false);
+}
+
+// Выгрузка подписчиков тем же срезом, что на экране.
+async function exportBotSubs() {
+  const read = _botScreenReads.get('s-botsubs');
+  if (!read || !read.botId) { toast('⚠️ Бот не выбран'); return; }
+  if (!BS_TOTAL) { toast('⚠️ В этом срезе некого выгружать'); return; }
+  await exportCSV('/api/miniapp/bot/'+read.botId+'/subscribers/export?'
+                  + bsSliceQS(BS_TAG, BS_Q).slice(1));
+}
+
 async function loadBotSubs(append) {
   const screen = 's-botsubs', read = _botScreenReads.get(screen);
   if (!_botShowsRead(screen, read) || read.loading) return;
@@ -467,12 +504,13 @@ async function loadBotSubs(append) {
   if (moreBtn) moreBtn.disabled = true;
   try {
     const d = await api('/api/miniapp/bot/'+id+'/subscribers?offset='+offset
-                       + (tag ? '&tag='+encodeURIComponent(tag) : '')
-                       + (needle ? '&q='+encodeURIComponent(needle) : ''));
+                       + bsSliceQS(tag, needle));
     if (!_botShowsRead(screen, read)) return;
     const subs = d.subscribers||[];
     BS_TOTAL = d.total||0;
-    txt('bs-cnt', (needle ? 'найдено ' : '')
+    // «Найдено» — при ЛЮБОМ срезе: «40 000 подписчиков» над списком активных
+    // было бы верным числом на неверный вопрос.
+    txt('bs-cnt', ((needle || BS_ACTIVE) ? 'найдено ' : '')
         + num(BS_TOTAL)+' '+plural(BS_TOTAL,'подписчик','подписчика','подписчиков'));
     if (!subs.length && !append) {
       // Причина пустого ответа у поиска, тега и пустой базы разная: «нет
@@ -481,6 +519,12 @@ async function loadBotSubs(append) {
       txt('bsList', needle
         ? empty('🔍','Никого не нашлось','По запросу «'+esc(needle)+'» среди подписчиков совпадений нет',
                 {label:'Показать всех', fn:'bsSearchClear()'})
+        : BS_ACTIVE
+        ? empty('👥', BS_ACTIVE==='yes'?'Активных нет':'Заблокировавших нет',
+                BS_ACTIVE==='yes'
+                  ? 'Ни один подписчик сейчас не активен — рассылка никого не застанет'
+                  : 'Бота никто не заблокировал',
+                {label:'Все подписчики', fn:"setBsActive('')"})
         : BS_TAG
         ? empty('🏷','Никого с этим тегом','Тег #'+esc(BS_TAG)+' сейчас ни на кого не стоит',
                 {label:'Все подписчики',

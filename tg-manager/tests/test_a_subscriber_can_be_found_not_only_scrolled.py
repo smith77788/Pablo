@@ -42,13 +42,19 @@ def test_the_route_takes_a_search_string():
 
 
 def test_the_list_and_the_counter_filter_by_the_same_condition():
+    src = (_ROOT / "services" / "mini_app_bots.py").read_text(encoding="utf-8")
+    door = src[src.index("_SUBS_SLICE = ("):src.index("async def bot_subscribers")]
+    assert "bu.username ILIKE" in door, "в общей двери среза нет поиска по нику"
+    assert "bu.first_name ILIKE" in door, "в общей двери среза нет поиска по имени"
+    assert "bu.user_id::text =" in door, "в общей двери среза нет поиска по ID"
+    assert "FROM user_tags ut" in door, "срез по тегу обязан жить в той же двери"
     fn = py_function("services/mini_app_bots.py", "bot_subscribers")
     rows = fn[fn.index("rows = await _safe_fetch"):fn.index("total = await _safe_count")]
     total = fn[fn.index("total = await _safe_count"):]
     for part, where in ((rows, "выборка"), (total, "счётчик")):
-        assert "bu.username ILIKE" in part, where
-        assert "bu.first_name ILIKE" in part, where
-        assert "bu.user_id::text =" in part, where
+        assert "_subs_slice(" in part, (
+            where + ": условие собрано мимо общей двери — «найдено N» разойдётся "
+            "со списком при следующей правке")
 
 
 def test_the_screen_has_a_field_and_sends_it():
@@ -58,7 +64,9 @@ def test_the_screen_has_a_field_and_sends_it():
     assert 'id="bsSearch"' in screen, "поля поиска на экране подписчиков нет"
     assert 'maxlength="64"' in screen, "длина поля расходится с потолком ручки"
     fn = _js("loadBotSubs")
-    assert "'&q='+encodeURIComponent(needle)" in fn, "запрос не уходит на сервер"
+    assert "bsSliceQS(tag, needle)" in fn, "запрос не уходит на сервер"
+    door = _js("bsSliceQS")
+    assert "'&q='+encodeURIComponent(needle)" in door, "поиск не уходит на сервер"
 
 
 def test_the_search_does_not_fire_on_every_letter():
