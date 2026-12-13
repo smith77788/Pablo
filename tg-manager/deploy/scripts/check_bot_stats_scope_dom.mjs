@@ -102,6 +102,8 @@ for(const width of [320,390]){
     assert.equal(renewed.auth,'Bearer offline-renewed');
     await renewed.reply({aud_total:12345});
     await p.evaluate(()=>window.read);
+    assert.equal(await p.evaluate(()=>window._bstatsLast?.aud_total),12345,
+      'the verified retry must populate the current statistics even after token renewal');
     await p.locator('#bstatsDetails button[onclick="botStatsCopy()"]').click();
     assert.match(await p.evaluate(()=>copied[0]),/Private Alpha/);
     await p.evaluate(()=>{window.openRelay=(id)=>jumps.push(id);tg.initData='other-proof';window.dispatchEvent(new Event('focus'));});
@@ -127,9 +129,15 @@ for(const width of [320,390]){
   });
   test(width+' stats: first entry refuses a bearer from the previous proof',async t=>{
     const {p,requests}=await fixture(t,width,'normal');
-    await p.evaluate(()=>{tg.initData='other-proof';return openBotStats(101,'Private Alpha');});
-    await p.waitForTimeout(25);
+    await p.evaluate(()=>{
+      tg.initData='other-proof';
+      window.readFinished=false;
+      window.read=openBotStats(101,'Private Alpha').finally(()=>{window.readFinished=true;});
+    });
+    for(let i=0;i<160&&!requests.length&&!await p.evaluate(()=>window.readFinished);i++)
+      await new Promise(r=>setTimeout(r,10));
     assert.equal(requests.length,0);
+    assert.equal(await p.evaluate(()=>window.readFinished),true,'the stale entry must settle');
     assert.doesNotMatch(await p.locator('#s-botstats').textContent(),/Private Alpha/);
   });
   test(width+' stats: paired-device proof can renew without losing the view',async t=>{
@@ -140,6 +148,51 @@ for(const width of [320,390]){
     await p.evaluate(()=>window.read);
     assert.deepEqual(authPaths,['/api/miniapp/pair/exchange','/api/miniapp/pair/exchange']);
     assert.match(await p.locator('#s-botstats').innerText(),/Paired Fixture/);
+  });
+  test(width+' stats: current error can retry without reviving a popped response',async t=>{
+    const {p,next,writes}=await fixture(t,width,'normal');
+    await p.evaluate(()=>{window.read=openBotStats(101,'Retired Fixture');});
+    const previous=await next();
+    await p.evaluate(()=>{window.previous=window.read;back();window.read=openBotStats(202,'Current Fixture');});
+    const current=await next();
+    assert.match(current.u.pathname,/202\/stats$/);
+    await current.reply({error:'Fixture rejected'},422);
+    await p.evaluate(()=>window.read);
+    await p.locator('#bstatsGrid button').click();
+    const retry=await next();
+    assert.match(retry.u.pathname,/202\/stats$/);
+    await retry.reply({aud_total:24680});
+    await p.waitForFunction(()=>window._bstatsLast?.aud_total===24680);
+    await previous.reply({aud_total:98765});
+    await p.evaluate(()=>window.previous);
+    assert.equal(await p.evaluate(()=>window._bstatsLast?.aud_total),24680);
+    assert.doesNotMatch(await p.locator('#s-botstats').innerText(),/Retired Fixture|98.?765/);
+    assert.deepEqual(writes,[]);
+  });
+  test(width+' stats: a covered view receives its result but cannot copy until Back',async t=>{
+    const {p,next}=await fixture(t,width,'normal');
+    await p.evaluate(()=>{window.read=openBotStats(101,'Private Alpha');});
+    const r=await next();
+    await p.evaluate(()=>{push('s-botsubs');});
+    await r.reply({aud_total:45678});
+    await p.evaluate(()=>window.read);
+    await p.evaluate(()=>botStatsCopy());
+    assert.deepEqual(await p.evaluate(()=>copied),[]);
+    await p.evaluate(()=>back());
+    assert.equal(await p.evaluate(()=>window._bstatsLast?.aud_total),45678);
+    await p.locator('#bstatsDetails button[onclick="botStatsCopy()"]').click();
+    assert.match(await p.evaluate(()=>copied[0]),/Private Alpha/);
+  });
+  test(width+' stats: a changed proof retires even a covered view',async t=>{
+    const {p,next}=await fixture(t,width,'normal');
+    await p.evaluate(()=>{window.read=openBotStats(101,'Previous Owner');});
+    const r=await next();
+    await p.evaluate(()=>{push('s-botsubs');tg.initData='other-proof';window.dispatchEvent(new Event('focus'));});
+    await r.reply({aud_total:45678});
+    await p.evaluate(()=>window.read);
+    await p.evaluate(()=>back());
+    assert.equal(await p.evaluate(()=>window._bstatsLast),null);
+    assert.doesNotMatch(await p.locator('#s-botstats').innerText(),/Previous Owner|45.?678/);
   });
   test(width+' stats: Back retires only the popped stats screen',async t=>{
     const {p,next}=await fixture(t,width,'normal');

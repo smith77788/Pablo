@@ -155,6 +155,7 @@ function buildBotDetail(d) {
       {ico:'⌨️',lbl:'Команды',        requiresActive:true, fn:`openBotCommands(${bid})`},
       {ico:'🔗',lbl:'Вебхук',        requiresActive:true, fn:`openBotWebhook(${bid},'${bnJs}')`},
       {ico:'☁️',lbl:'Экспорт в Telegram Serverless', fn:`openBotServerless(${bid})`},
+      {ico:'⚡',lbl:'Нагрузочный тест', fn:`openBotLoadtest(${bid},'${bnJs}')`},
       {ico:'🌍',lbl:'Мультигео',      requiresActive:true, fn:`openMultigeo()`},
       {ico:'📝',lbl:'Заметка',        fn:`openBotNote(${bid})`},
       {ico:'🏷',lbl:'Доп. username',  fn:`openBotExtraUsername(${bid})`},
@@ -712,10 +713,13 @@ function botStatsCloseView(changed = false) {
   txt('bstatsChart', ''); txt('bstatsDetails', '');
   txt('bstatsGrid', changed ? '<p>Сеанс изменился. Откройте статистику заново из карточки бота.</p>' : '');
 }
-function botStatsViewActive(view = _botStatsView) {
+function botStatsViewCurrent(view) {
   const scope = _editorAuth();
   botStatsScopeChanged(scope);
-  return !!view && _botStatsView === view && view.scope === scope &&
+  return !!view && _botStatsView === view && view.scope === scope && STACK.includes('s-botstats');
+}
+function botStatsViewActive() {
+  return botStatsViewCurrent(_botStatsView) &&
     document.getElementById('s-botstats')?.classList.contains('show');
 }
 
@@ -741,8 +745,8 @@ async function openBotStats(botId, botName) {
   txt('bstatsChart', '');
   txt('bstatsDetails', '');
   try {
-    const d = await api('/api/miniapp/bot/'+botId+'/stats', {editorScope:scope, editorActive:()=>botStatsViewActive(view)});
-    if (!botStatsViewActive(view)) return;
+    const d = await api('/api/miniapp/bot/'+botId+'/stats', {editorScope:scope, editorActive:()=>botStatsViewCurrent(view)});
+    if (!botStatsViewCurrent(view)) return;
     // Четырнадцать чисел, из которых не нажималось ни одно: «Воронок 3» — а
     // каких, «Рассылок 12» — а чем кончились. Каждое число ведёт туда, где
     // стоит то, что оно посчитало.
@@ -791,7 +795,7 @@ async function openBotStats(botId, botName) {
     BSTATS_SUBS = d.aud_total||0;
     window._bstatsLast = d;
   } catch(e) {
-    if (!botStatsViewActive(view)) return;
+    if (!botStatsViewCurrent(view)) return;
     txt('bstatsChart', ''); txt('bstatsDetails', '');
     txt('bstatsGrid', `<div style="grid-column:1/-1">${errHtml(errRu(e), retryCall('openBotStats', botId, botName))}</div>`);
   }
