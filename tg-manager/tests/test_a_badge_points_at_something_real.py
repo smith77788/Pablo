@@ -84,7 +84,11 @@ def test_the_operations_badge_leads_to_the_same_rows_it_counted():
     assert 'status_filter == "active"' in OPS, (
         "у операций нет среза «в работе» — значок вёл бы в «Работают» или "
         "«Ожидают», то есть мог открыть пустой список")
-    assert "AND oq.status IN ('pending','running')" in OPS
+    # Срез «в работе» строится из фрагмента _status, вклеиваемого в WHERE через
+    # `AND oq.{_status}` — поэтому contiguous-строки «AND oq.status IN (…)» в
+    # исходнике нет, но результат ровно такой. Проверяем обе части.
+    assert "status IN ('pending','running')" in OPS, "срез «в работе» — не pending+running"
+    assert "AND oq.{_status}" in OPS, "срез не скоупится алиасом oq. в WHERE"
     assert "opsGo('active')" in TABS, "полоса ведёт не на тот срез"
     assert "active:'в работе'" in HTML, (
         "срез без русской подписи объяснит пустой список сырым ключом «active»")
