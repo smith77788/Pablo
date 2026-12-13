@@ -160,7 +160,14 @@
       return (v === 'light' || v === 'dark') ? v : '';
     } catch (_) { return ''; }
   }
+  // Тема «EVA» (пульт NERV, по мотивам EVA-UI) — отдельный выбор поверх
+  // тёмной схемы: хранится тем же ключом, цвета клиента к ней не
+  // примешиваются, палитра и шрифты — в theme_eva.css.
+  function savedSkin() {
+    try { return localStorage.getItem(THEME_KEY) === 'eva' ? 'eva' : ''; } catch (_) { return ''; }
+  }
   function scheme() {
+    if (savedSkin()) return 'dark';
     var own = savedScheme();
     if (own) return own;
     if (inTelegram() && (tg.colorScheme === 'light' || tg.colorScheme === 'dark')) return tg.colorScheme;
@@ -227,16 +234,25 @@
 
   function apply() {
     var sc = scheme();
+    var skin = savedSkin();
     root.setAttribute('data-theme', sc);
+    if (skin) root.setAttribute('data-skin', skin); else root.removeAttribute('data-skin');
     var page = null;
-    try { page = applyClientColors(sc); } catch (_) { page = null; }
+    if (skin) {
+      // Цвета клиента у темы EVA не участвуют: снимаем их с <html>, иначе
+      // инлайновые переменные перебили бы палитру из theme_eva.css.
+      try { THEME_VARS.forEach(function (k) { root.style.removeProperty(k); }); } catch (_) {}
+      page = '#060405';
+    } else {
+      try { page = applyClientColors(sc); } catch (_) { page = null; }
+    }
     if (!page) page = sc === 'dark' ? '#171e26' : '#f1f1f3';
     try {
       var m = document.querySelector('meta[name="theme-color"]');
       if (m) m.setAttribute('content', page);
     } catch (_) {}
     paintTelegramChrome(page);
-    try { window.dispatchEvent(new CustomEvent('ig:theme', { detail: { scheme: sc } })); } catch (_) {}
+    try { window.dispatchEvent(new CustomEvent('ig:theme', { detail: { scheme: sc, skin: skin || '' } })); } catch (_) {}
   }
 
   window.__applyTheme = apply;
@@ -244,12 +260,12 @@
   // 'auto' — снять свой выбор и снова слушать клиента.
   window.__setTheme = function (mode) {
     try {
-      if (mode === 'light' || mode === 'dark') localStorage.setItem(THEME_KEY, mode);
+      if (mode === 'light' || mode === 'dark' || mode === 'eva') localStorage.setItem(THEME_KEY, mode);
       else localStorage.removeItem(THEME_KEY);
     } catch (_) {}
     apply();
   };
-  window.__themeMode = function () { return savedScheme() || 'auto'; };
+  window.__themeMode = function () { return savedSkin() || savedScheme() || 'auto'; };
   apply();
   try { if (tg && tg.onEvent) tg.onEvent('themeChanged', apply); } catch (_) {}
   try {
@@ -1584,6 +1600,7 @@ textarea.ff-control{resize:vertical}
   }
 </script>
 <link rel="stylesheet" href="ui_kit.css">
+<link rel="stylesheet" href="theme_eva.css">
 <style>
   .fleet-registry{margin:12px 14px 0}
   .fleet-registry summary{min-height:44px;cursor:pointer;overflow-wrap:anywhere}
@@ -40827,7 +40844,7 @@ function renderThemeRow() {
   const mode = (typeof window.__themeMode === 'function') ? window.__themeMode() : 'auto';
   box.innerHTML = UI.segmented(
     [{ value: 'auto', label: 'Авто' }, { value: 'light', label: '☀️ Светлая' },
-     { value: 'dark', label: '🌙 Тёмная' }],
+     { value: 'dark', label: '🌙 Тёмная' }, { value: 'eva', label: '⚠️ Ева' }],
     mode, 'setAppTheme');
 }
 
