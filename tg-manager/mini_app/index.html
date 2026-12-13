@@ -6362,36 +6362,47 @@ textarea.ff-control{resize:vertical}
     <div class="hdr-title">🚨 Жалобы</div>
   </div>
   <div class="sub-sb">
-    <div style="padding:12px 16px">
-      <p class="field-note">Единая жалоба: in-app жалоба выбранными аккаунтами флота и/или письмо с ваших ящиков в компетентный орган. Категория задаёт и повод Telegram, и текст письма. Решение о блокировке принимает модерация — Infragram его не гарантирует.</p>
-      <div class="field"><label for="cmpTarget">Ресурс или сообщение</label><input type="text" id="cmpTarget" maxlength="256" placeholder="@channel или https://t.me/channel/123" oninput="invalidateComplaintDraft()"></div>
-      <div class="field"><label for="cmpCategory">Категория нарушения</label><select id="cmpCategory" class="sel" onchange="invalidateComplaintDraft()"><option value="">Загрузка…</option></select></div>
-      <div class="field"><label for="cmpEvidence">Ссылки на сообщения, по одной в строке</label><textarea id="cmpEvidence" rows="3" maxlength="8000" oninput="invalidateComplaintDraft()" placeholder="Если сверху уже указано сообщение, повторять его не нужно"></textarea></div>
-      <div class="field"><label for="cmpContext">Что произошло и что проверить</label><textarea id="cmpContext" rows="3" maxlength="2000" oninput="invalidateComplaintDraft()" placeholder="Опишите наблюдаемые факты. Не вставляйте сам материал."></textarea></div>
-      <div class="sec" style="margin:12px 0 6px">Кто подаёт</div>
-      <div class="field-note">Отметьте аккаунты флота (in-app) и/или почтовые ящики (письмо). Без выбора отправить некуда.</div>
-      <div id="cmpFleetPick"></div>
-      <div id="cmpMailboxPick"></div>
+    <div style="padding:10px 16px 4px">
+      <p class="field-note" style="margin:0 0 8px">In-app и/или письмо с ваших ящиков. Решение — за модерацией.</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <div class="field" style="flex:2 1 180px;min-width:160px"><label for="cmpTarget">Цель</label>
+          <input type="text" id="cmpTarget" maxlength="256" placeholder="@channel или t.me/…" oninput="invalidateComplaintDraft()"></div>
+        <div class="field" style="flex:1 1 120px"><label for="cmpCategory">Категория</label>
+          <select id="cmpCategory" class="sel" onchange="invalidateComplaintDraft()"><option value="">Загрузка…</option></select></div>
+      </div>
+      <div id="cmpCardPreview" class="field-note" style="margin:0 0 6px"></div>
+      <div class="field"><label for="cmpEvidence">Ссылки на сообщения</label>
+        <textarea id="cmpEvidence" rows="2" maxlength="8000" oninput="invalidateComplaintDraft()" placeholder="По одной в строке"></textarea></div>
+      <div class="field"><label for="cmpContext">Что проверить</label>
+        <textarea id="cmpContext" rows="2" maxlength="2000" oninput="invalidateComplaintDraft()" placeholder="Факты, без самого материала"></textarea></div>
+      <div class="field"><label for="cmpRights">Почта правообладателя (необязательно)</label>
+        <input type="email" id="cmpRights" maxlength="120" placeholder="brand-safety@example.com"></div>
+      <details style="margin:8px 0"><summary style="cursor:pointer;font-size:13px;color:var(--hint)">Кто подаёт (аккаунты / ящики)</summary>
+        <div class="field-note" style="margin:6px 0">Без отметки отправить некуда.</div>
+        <div id="cmpFleetPick"></div>
+        <div id="cmpMailboxPick"></div>
+      </details>
       <div class="field-err" id="complaintErr" role="alert"></div>
       <button class="btn btn-p" id="complaintSendBtn" onclick="submitComplaintUnified()" style="width:100%">🚨 Отправить жалобу</button>
-      <button class="btn btn-s" id="complaintBtn" onclick="submitComplaint()" style="width:100%;margin-top:8px">Подготовить черновик для ручной жалобы</button>
-      <div id="cmpResult" style="margin-top:10px" hidden>
-        <p class="field-note">Черновик · не отправлен. В Telegram откройте нужное сообщение и выберите «Пожаловаться».</p>
-        <div class="field"><label for="cmpDraft">Текст для проверки</label><textarea id="cmpDraft" readonly rows="6"></textarea></div>
-        <button class="btn btn-s" onclick="copyText(document.getElementById('cmpDraft').value)">Скопировать текст</button>
-        <button class="btn btn-s" id="cmpOpenEvidence" onclick="openComplaintEvidence()">Открыть сообщение в Telegram</button>
+      <button class="btn btn-s" id="complaintBtn" onclick="submitComplaint()" style="width:100%;margin-top:6px">Черновик для ручной жалобы</button>
+      <div id="cmpResult" style="margin-top:8px" hidden>
+        <p class="field-note" style="margin:0 0 6px">Черновик · не отправлен.</p>
+        <textarea id="cmpDraft" readonly rows="4"></textarea>
+        <div style="display:flex;gap:6px;margin-top:6px">
+          <button class="btn btn-s" onclick="copyText(document.getElementById('cmpDraft').value)">Копировать</button>
+          <button class="btn btn-s" id="cmpOpenEvidence" onclick="openComplaintEvidence()">Открыть в Telegram</button>
+        </div>
       </div>
     </div>
 
-    <div class="sec" style="margin-top:8px">История дел</div>
-    <p class="field-note" style="padding:0 16px">Записи «запрос отправлен» не подтверждают решение Telegram. Ручные черновики здесь не появляются.</p>
+    <div class="sec" style="margin-top:6px">История дел</div>
     <div style="padding:6px 16px 0;display:flex;gap:6px;flex-wrap:wrap">
-      <input id="cmpHistQ" class="inp" placeholder="Поиск: цель, №, категория" style="flex:1 1 140px;min-width:120px" oninput="_loadComplaintHistory()">
-      <select id="cmpHistStatus" class="sel" style="flex:0 1 120px" onchange="_loadComplaintHistory()">
+      <input id="cmpHistQ" class="inp" placeholder="Поиск" style="flex:1 1 100px;min-width:90px" oninput="_loadComplaintHistory()">
+      <select id="cmpHistStatus" class="sel" style="flex:0 1 110px" onchange="_loadComplaintHistory()">
         <option value="">Все</option>
         <option value="submitted">Отправлено</option>
         <option value="send_failed">Не ушло</option>
-        <option value="needs_review">Нужна проверка</option>
+        <option value="needs_review">Проверка</option>
         <option value="no_mailbox">Нет ящика</option>
       </select>
     </div>
@@ -23253,6 +23264,7 @@ async function submitComplaintUnified() {
         report_text: reportText, evidence: evidenceOut,
         context: reportText,
         user_confirmed: true,
+        rights_holder: (document.getElementById('cmpRights')?.value || '').trim(),
       }),
     });
     const inApp = r && r.in_app;

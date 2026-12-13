@@ -16,6 +16,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import secrets as _secrets
@@ -319,6 +320,181 @@ async def _default_send(pool, mailbox: dict, recipients: list[str], subject: str
         return False, str(e)[:160]
 
 
+def compose_legal_letters(
+    report: dict,
+    card: dict | None = None,
+    *,
+    ref_id: str,
+    rights_holder: str = "",
+    sender_email: str = "",
+    sender_name: str = "",
+    now: Optional[datetime] = None,
+) -> list[tuple[list[str], str, str]]:
+    """Два юридических письма: Telegram (DSA/abuse) и правообладатель.
+
+    card — публичная карточка t.me (services.tg_card). Тексты — только факты
+    и ссылки; сам материал не вкладываем (аватар — иллюстрация профиля).
+    """
+    now = now or datetime.now(timezone.utc)
+    cat = CATEGORIES.get(report["category"], CATEGORIES["other"])
+    target = report.get("target") or ""
+    username = ""
+    if card and card.get("username"):
+        username = f"@{card['username']}"
+    elif target:
+        username = target
+    card_lines = []
+    try:
+        from services import tg_card
+        card_lines = tg_card.card_summary_lines(card or {})
+    except Exception:
+        card_lines = [f"Target: {target}"]
+    ev = "\n".join(f"  {i}. {ref}" for i, ref in enumerate(report.get("evidence") or [], 1))
+    who = sender_name or "Resource operator"
+    mail = sender_email or "operator@localhost"
+
+    tg_subject = (
+        f"Notice of Illegal Content / Impersonation (DSA Art. 16): {username} "
+        f"[{ref_id}]"
+    )
+    tg_body = "\n".join([
+        "Dear Telegram Trust & Safety / DSA Compliance Team,",
+        "",
+        "Pursuant to Article 16 of Regulation (EU) 2022/2065 (Digital Services Act) "
+        "and Telegram’s Terms of Service, I submit this notice of a public resource "
+        "that appears to violate the rules. The decision to restrict or remove it "
+        "is yours; this is a report with evidence, not a demand.",
+        "",
+        "1. Identification of the resource:",
+        *["   " + ln for ln in card_lines],
+        "",
+        f"2. Category (operator): {cat['subject']}",
+        "",
+        "3. Evidence (links / message IDs — the reported material itself is NOT attached):",
+        ev,
+        "",
+        "4. Context:",
+        report.get("context") or "",
+        "",
+        f"5. Statement of good faith: the information in this notice is accurate to "
+        f"the best of my knowledge (ref {ref_id}).",
+        "",
+        "The profile avatar from the public t.me card is attached as illustration, "
+        "not as the reported material.",
+        "",
+        f"Sincerely,",
+        who,
+        mail,
+    ])
+
+    letters: list[tuple[list[str], str, str]] = [(
+        ["abuse@telegram.org"],
+        tg_subject,
+        tg_body,
+    )]
+
+    if rights_holder:
+        rh_subject = (
+            f"Brand Impersonation / Unauthorized use on Telegram: {username} "
+            f"[{ref_id}]"
+        )
+        rh_body = "\n".join([
+            "Dear Brand Protection / Trust & Safety Team,",
+            "",
+            "I am reporting a public Telegram resource that appears to impersonate "
+            "a protected brand and/or sell unauthorized services. I am sharing this "
+            "so you can submit an official takedown via the appropriate channel "
+            "(e.g. dmca@telegram.org / @notoscam).",
+            "",
+            "1. Resource:",
+            *["   " + ln for ln in card_lines],
+            "",
+            f"2. Category (operator): {cat['subject']}",
+            "",
+            "3. Evidence (links — material not attached):",
+            ev,
+            "",
+            "4. Context:",
+            report.get("context") or "",
+            "",
+            "Best regards,",
+            who,
+            mail,
+        ])
+        letters.append(([rights_holder.strip()], rh_subject, rh_body))
+    return letters
+
+
+async def _send_mail_with_image(
+    pool, mailbox: dict, recipients: list[str], subject: str, body: str,
+    image: bytes | None = None, filename: str = "profile_avatar.jpg",
+) -> tuple[bool, str]:
+    """SMTP-письмо с необязательной картинкой (аватар публичной карточки)."""
+    try:
+        from services.strike_engine import _email_secret_for_account
+        from services.token_vault import decrypt_token
+        mailbox = dict(mailbox)
+        if (mailbox.get('auth_type') or 'password') != 'oauth':
+            secret = decrypt_token(mailbox.get('smtp_pass') or '')
+            if not secret or secret.startswith('ENC:'):
+                return False, 'Не удалось прочитать пароль ящика. Переподключите почту.'
+            mailbox['smtp_pass'] = secret
+        secret, auth_type = await _email_secret_for_account(pool, mailbox)
+        ok, err = await asyncio.to_thread(
+            _smtp_send_image_sync,
+            mailbox["smtp_host"], mailbox["smtp_port"], mailbox["email"], secret,
+            mailbox["email"], ", ".join(recipients), subject, body, auth_type,
+            image, filename,
+        )
+        return bool(ok), str(err or "")
+    except Exception as e:  # noqa: BLE001
+        return False, str(e)[:160]
+
+
+def _smtp_send_image_sync(
+    host, port, user, secret, from_addr, to_addr, subject, body, auth_type,
+    image: bytes | None, filename: str,
+) -> tuple[bool, str]:
+    import smtplib
+    from email.mime.image import MIMEImage
+    from email.mime.multipart import MIMEMultipart
+    from email.mime.text import MIMEText
+
+    msg = MIMEMultipart()
+    msg["From"] = from_addr
+    msg["To"] = to_addr if isinstance(to_addr, str) else ", ".join(to_addr)
+    msg["Subject"] = subject
+    msg.attach(MIMEText(body, "plain", "utf-8"))
+    if image:
+        try:
+            img = MIMEImage(image)
+            img.add_header("Content-Disposition", "attachment", filename=filename)
+            msg.attach(img)
+        except Exception:
+            pass
+    port = int(port or 465)
+    if auth_type == "oauth":
+        from services.strike_engine import _smtp_send_sync
+        _smtp_send_sync(host, port, user, secret, from_addr, to_addr, subject, body,
+                        auth_type)
+        return True, ""
+    if port == 465:
+        srv = smtplib.SMTP_SSL(host, port)
+    else:
+        srv = smtplib.SMTP(host, port)
+        try:
+            srv.starttls()
+        except Exception:
+            pass
+    with srv:
+        srv.login(user, secret)
+        srv.sendmail(from_addr,
+                     [to_addr] if isinstance(to_addr, str) else list(to_addr),
+                     msg.as_string())
+    return True, ""
+
+
+
 def _ref_id() -> str:
     return "AR-" + _secrets.token_hex(4).upper()
 
@@ -378,15 +554,40 @@ async def send_report(pool, owner_id: int, data: Any, *,
                 "message": "Почтовый ящик не подключён. Подключите свою почту "
                            "(раздел почты), и жалоба уйдёт с неё."})
 
-    subject, body = compose_email(clean, ref_id=ref_id, now=now)
+    card = data.get("card") if isinstance(data.get("card"), dict) else {}
+    rights_holder = str(data.get("rights_holder") or data.get("rights_holder_email") or "").strip()
+    sender_email = (mailbox.get("email") or "")
+    sender_name = str(data.get("sender_name") or "").strip()
+    letters = compose_legal_letters(
+        clean, card, ref_id=ref_id, rights_holder=rights_holder,
+        sender_email=sender_email, sender_name=sender_name, now=now)
+    avatar = card.get("avatar") if card else None
+    recipients = list(dict.fromkeys(
+        r for rcpts, _s, _b in letters for r in rcpts))
+
     if send_fn is None:
-        async def send_fn(mb, rcpts, subj, bd):  # noqa: E731 — связываем pool
-            return await _default_send(pool, mb, rcpts, subj, bd)
+        async def _one(mb, rcpts, subj, bd):  # noqa: E731 — pool в замыкании
+            return await _send_mail_with_image(
+                pool, mb, rcpts, subj, bd, avatar,
+                filename=f"{(card.get('username') or 'profile')}_avatar.jpg")
+        send_one = _one
+    else:
+        send_one = send_fn
+
+    ok = True
+    err = ""
+    sent_n = 0
     try:
-        ok, err = await send_fn(mailbox, recipients, subject, body)
+        for rcpts, subj, bd in letters:
+            ok1, err1 = await send_one(mailbox, rcpts, subj, bd)
+            if ok1:
+                sent_n += 1
+            else:
+                ok = False
+                err = err1 or err
     except Exception as e:  # noqa: BLE001
         ok, err = False, str(e)[:160]
-    status = "sent" if ok else "send_failed"
+    status = "sent" if ok else ("sent" if sent_n else "send_failed")
     await _store(pool, owner_id, clean, ref_id, status=status,
                  recipient=", ".join(recipients), sent_at=(now if ok else None),
                  error=(None if ok else err),
