@@ -15,14 +15,17 @@ try {
   for (const [width, color] of [[320,'dark'], [390,'light']]) {
     const page = await browser.newPage({viewport:{width,height:640},serviceWorkers:'block'});
     page.setDefaultTimeout(8000);
-    const errors = [], posts = [];
+    const errors = [], posts = [], postAuths = [];
+    let retiredPostStarted, retiredPostRelease;
+    const retiredPostReady = new Promise(resolve=>{retiredPostStarted=resolve;});
+    const retiredPostGate = new Promise(resolve=>{retiredPostRelease=resolve;});
     page.on('pageerror', error => errors.push(error.message));
     let staleBegin, staleRelease, postBegin, postRelease;
     const staleStarted = new Promise(resolve=>{ staleBegin=resolve; });
     const staleGate = new Promise(resolve=>{ staleRelease=resolve; });
     const postStarted = new Promise(resolve=>{ postBegin=resolve; });
     const postGate = new Promise(resolve=>{ postRelease=resolve; });
-    let reopenBegin, reopenRelease, channelReads = 0, authToken = "stub";
+    let reopenBegin, reopenRelease, channelReads = 0, authToken = "stub", loseReceipt = false, loseRead = false;
     let revokedBegin, revokedRelease;
     const revokedStarted = new Promise(resolve=>{ revokedBegin=resolve; });
     const revokedGate = new Promise(resolve=>{ revokedRelease=resolve; });
@@ -50,6 +53,13 @@ try {
         if (req.method()==='POST') {
           const body=req.postDataJSON();
           posts.push([id,body]);
+          postAuths.push(req.headers().authorization);
+          if (body.key==='noforwards' && body.value===true &&
+              req.headers().authorization==='Bearer second-proof-renewed') {
+            retiredPostStarted();
+            await retiredPostGate;
+            return route.fulfill({status:401,json:{error:'old request rejected'}});
+          }
           if (baseline) return route.fulfill({json:{settings:data[id].settings}});
           if (body.key === 'noforwards') {
             postBegin();
@@ -61,6 +71,7 @@ try {
           }
           if (body.key==='slowmode') return route.fulfill({status:400,json:{error:'Недостаточно прав'}});
           data[id].settings = {...data[id].settings,[body.key]:body.value};
+          if (loseReceipt) { loseReceipt=false; return route.abort(); }
           return route.fulfill({json:{settings:data[id].settings}});
         }
         if (id==='24') {
@@ -70,6 +81,7 @@ try {
         }
         if (id==='25') { revokedBegin(); await revokedGate; }
         if (id==='21') channelReads++;
+        if (id==='21' && loseRead) { loseRead=false; return route.fulfill({json:{ok:true}}); }
         if (id==='21' && staleBegin) {
           staleBegin();
           staleBegin=null;
@@ -197,6 +209,101 @@ try {
       await page.evaluate(()=>openChSettings(21));
       assert.equal(channelReads,readsWithOldBearer+1,'new proof after exchange can read settings');
       assert.equal(await modal.locator('.cs-fields').count(),1);
+      await page.evaluate(()=>_editorAuth());
+      assert.equal(await modal.getByText('Старый канал',{exact:true}).count(),1,
+        'a refresh of the same proof must not scrub the visible settings');
+      await page.evaluate(()=>{
+        window.fixtureRetiredSave=document.querySelector('#csMbg [data-cs-setting]');
+        window.fixtureRetiredSave.focus();
+        tg.initData='newer-unattested-synthetic-proof';
+        _editorAuth();
+      });
+      assert.equal(await modal.getByText('Старый канал',{exact:true}).count(),0,
+        'an observed proof change must remove the old title without opening another screen');
+      assert.equal(await modal.locator('.cs-fields').count(),0);
+      await modal.getByText('Откройте настройки заново',{exact:false}).waitFor();
+      await page.evaluate(()=>window.fixtureRetiredSave.dispatchEvent(new Event('change',{bubbles:true})));
+      assert.equal(posts.length,writesWithOldBearer);
+      assert.equal(await modal.locator('.modal-x').evaluate(node=>node===document.activeElement),true,
+        'focus should move to close rather than disappear with the retired field');
+      authToken='second-attested-proof';
+      await page.evaluate(()=>_reAuth());
+      await page.evaluate(()=>openChSettings(21));
+      assert.equal(await modal.getByText('Старый канал',{exact:true}).count(),1);
+      authToken='second-proof-renewed';
+      assert.equal(await page.evaluate(async()=>{
+        const scope=_editorAuth();
+        await _reAuth();
+        return TK==='second-proof-renewed' && scope===_editorAuth();
+      }),true);
+      await modal.getByRole('checkbox',{name:'Запретить копирование',exact:false}).uncheck();
+      await modal.getByText('Изменение применено',{exact:true}).waitFor({timeout:1300})
+        .catch(error=>{throw Error('a normal signed renewal must not disable an already-open settings form', {cause:error});});
+      assert.equal(posts.length,writesWithOldBearer+1);
+      assert.equal(postAuths.at(-1),'Bearer second-proof-renewed');
+      const copy = modal.getByRole('checkbox',{name:'Запретить копирование',exact:false});
+      await copy.check();
+      await retiredPostReady;
+      await page.evaluate(()=>{tg.initData='third-signed-synthetic-proof'; _editorAuth();});
+      authToken='third-attested-proof';
+      await page.evaluate(()=>_reAuth());
+      await page.evaluate(()=>openChSettings(21));
+      await copy.click();
+      await modal.getByText('Пока не удаётся сохранить.',{exact:false}).waitFor();
+      assert.equal(posts.length,writesWithOldBearer+2,
+        'a new proof must not attach to or duplicate an admitted old write');
+      retiredPostRelease();
+      await page.waitForFunction(()=>!_csWrites.has('21'));
+      assert.equal(posts.length,writesWithOldBearer+2,
+        'late 401 from a closed scope must not resend with the new proof');
+      assert.equal(await copy.isChecked(),false);
+      await copy.check();
+      await modal.getByText('Изменение применено',{exact:true}).waitFor();
+      assert.equal(postAuths.at(-1),'Bearer third-attested-proof');
+      await page.evaluate(()=>{
+        closeModal('csMbg');
+        tg.initData='fourth-unattested-proof';
+        _editorAuth();
+      });
+      assert.equal(await modal.locator('.cs-fields').count(),0,
+        'scope changes must erase the hidden DOM too');
+      assert.equal(await modal.locator('button').count(),0,
+        'closed settings should stay closed and must not retain old actions');
+      assert.equal(posts.length,writesWithOldBearer+3);
+      await page.evaluate(()=>_reAuth());
+      await page.evaluate(()=>openChSettings(21));
+      const countBeforeLost = posts.length;
+      const readsBeforeLost = channelReads;
+      assert.equal(await copy.isChecked(),true);
+      loseReceipt = true;
+      // An abort may replace the field before Playwright can check its new value.
+      await copy.click();
+      const refresh = modal.getByRole('button',{name:'Сверить настройки',exact:true});
+      await refresh.waitFor();
+      assert.equal(await refresh.evaluate(node=>node===document.activeElement),true);
+      assert.equal(posts.length,countBeforeLost+1);
+      assert.equal(channelReads,readsBeforeLost);
+      assert.equal(await copy.count(),0,'must not offer edits against a stale snapshot');
+      loseRead = true;
+      await refresh.click();
+      const retry = modal.getByRole('button',{name:'Повторить',exact:true});
+      await retry.waitFor();
+      assert.equal(await retry.evaluate(node=>node===document.activeElement),true,
+        'a failed read must keep keyboard focus inside recovery');
+      assert.equal(await copy.count(),0);
+      assert.equal(posts.length,countBeforeLost+1);
+      assert.equal(channelReads,readsBeforeLost+1);
+      await retry.evaluate(node=>{window.retiredSettingsRetry=node.onclick;});
+      await retry.press('Enter');
+      await copy.waitFor();
+      assert.equal(await page.evaluate(()=>{
+        const current = _csActive;
+        window.retiredSettingsRetry();
+        return _csActive === current;
+      }),true,'a replaced retry must not open another visit');
+      assert.equal(await copy.isChecked(),false,'must display the fresh independent read');
+      assert.equal(posts.length,countBeforeLost+1,'reconciliation must never resend the write');
+      assert.equal(channelReads,readsBeforeLost+2);
       assert.deepEqual(errors,[]);
     }
     await page.close();

@@ -13,10 +13,10 @@ import time
 from collections.abc import Awaitable, Callable
 from datetime import datetime as _HealthClaimStamp
 from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
 import aiohttp
 import asyncpg
-from aiogram import Bot
 from database import db
 from services.logger import log_exc_swallow
 from services.error_codes import ErrorCode
@@ -32,6 +32,15 @@ from services import replica_guard as _rguard
 from services.pacing_engine import get_pacing_engine
 from services.secret_masking import mask_bot_token, redact_secrets
 from bot.utils.fmt import plural
+
+# aiogram.Bot — только аннотации. Импорт на верхнем уровне тянул весь пакет
+# aiogram (десятки секунд на холодном кэше) на каждый тест воркера.
+# НЕ использовать `from __future__ import annotations`: dataclass с строковыми
+# аннотациями падает в _is_type (`sys.modules.get(cls.__module__) is None`).
+if TYPE_CHECKING:
+    from aiogram import Bot
+else:
+    Bot = Any
 
 log = logging.getLogger(__name__)
 
@@ -3044,17 +3053,27 @@ async def claim_background_held(acc_ids: list[int], wait_s: float | None = None)
         return got
     deadline = time.monotonic() + (_BG_HOLD_WAIT_S if wait_s is None else float(wait_s))
     while pending:
+        if time.monotonic() >= deadline:
+            break
         async with _accounts_lock:
             waiting = [a for a in pending if _held_by_background_locked(a)]
-        if not waiting or time.monotonic() >= deadline:
-            break
-        _note_op_demand(waiting)
-        await asyncio.sleep(_BG_HOLD_POLL_S)
-        more = await _try_claim_accounts_now(waiting, after_background_wait=True)
+        if waiting:
+            _note_op_demand(waiting)
+            await asyncio.sleep(_BG_HOLD_POLL_S)
+            more = await _try_claim_accounts_now(waiting, after_background_wait=True)
+        else:
+            # Фон только что уступил. Раньше цикл здесь выходил с пустыми
+            # руками: «не held» считалось концом ожидания, а не сигналом
+            # забрать освободившийся. Один захват — иначе операция получала []
+            # ровно в щель между release фоном и нашим следующим опросом.
+            more = await _try_claim_accounts_now(pending, after_background_wait=True)
         if more:
             _drop_op_demand(more)
             got.extend(more)
             pending = [a for a in pending if a not in set(more)]
+        elif not waiting:
+            # Ничем фон не держит и забрать не вышло — это уже чужая аренда.
+            break
     if got:
         log.info("op=%s: дождался %d аккаунтов, которые уступил фоновый прогрев",
                  _current_op.get(), len(got))
@@ -7297,7 +7316,7 @@ async def _process_pending(pool: asyncpg.Pool, bot: Bot,
 
 # Контракт исполнителя из комментария выше, записанный типом: имя OpHandler
 # нигде не определено, и аннотация ссылалась в пустоту.
-OpHandler = Callable[[asyncpg.Pool, Bot, int, int, dict], Awaitable[dict]]
+OpHandler = Callable[[asyncpg.Pool, "Bot", int, int, dict], Awaitable[dict]]
 
 _DISPATCH: dict[str, OpHandler] | None = None
 
@@ -23105,12 +23124,16 @@ async def _exec_boost_bot_starts(
                 break
             _acc_key = f"acc#{acc['id']}"
             if _acc_key in _already_done:
+                # Единица skip-журнала — аккаунт (`acc#`), поэтому счётчик
+                # успеха ровно +1 (контракт test_op_resume_no_duplicate_actions).
+                # Прогресс — в /start: total = accounts × starts_per_account.
                 ok_count += 1
                 await _safe_execute(
                     pool,
                     "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1",
                     op_id)
                 if starts_per_account > 1:
+                    ok_count += starts_per_account - 1
                     await _safe_execute(
                         pool,
                         "UPDATE operation_queue SET done_items=done_items+$2 WHERE id=$1",

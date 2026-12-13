@@ -1126,7 +1126,11 @@ def setup_routes(app: web.Application, pool) -> None:
                     "rights_holder": data.get("rights_holder") or data.get("rights_holder_email"),
                     "sender_name": data.get("sender_name"),
                     "card": data.get("card")}
-            res = await abuse_report.send_report_multi(pool, uid, base, mailbox_ids)
+            # check_duplicate=False: повтор уже проверен выше, а in-app ветка
+            # (если была) только что положила журнал с тем же fingerprint —
+            # без флага письма молча отвечали needs_review и не уходили.
+            res = await abuse_report.send_report_multi(
+                pool, uid, base, mailbox_ids, check_duplicate=False)
             if res.get("status") == "invalid":
                 # Неполные данные письма. Если in-app ветка уже поставлена — не
                 # рушим весь запрос 400-кой, а честно возвращаем причину.
