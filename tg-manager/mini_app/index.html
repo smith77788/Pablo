@@ -31578,7 +31578,17 @@ async function openNotaryCert(id) {
   txt('notaryCert', '<div class="spin-wrap"><div class="spin"></div></div>');
   try {
     const d = await api('/api/miniapp/notary/'+id);
-    const f = d.facts || {};
+    const f = d.facts || {}, w = d.watch || {};
+    // Что ОБЕЩАЛИ и когда пост пропал — главные факты спора с каналом, и
+    // именно их на экране не было: сервер отдавал и окно размещения, и
+    // absent_since, а протокол показывал только «последний раз на месте».
+    const _dt = v => v ? new Date(v).toLocaleString('ru-RU') : '—';
+    const pf = _dt(w.promised_from), pu = _dt(w.promised_until);
+    const promisedNote = f.absent_since
+      ? ('🔴 пропал ' + _dt(f.absent_since))
+      : (f.held_min_h != null
+          ? 'Пост не пропадал ни в одной проверке'
+          : 'Проверок пока не было');
     // Подпись показываем только подтверждённую: «подписано, но не сходится» —
     // хуже, чем без подписи вовсе.
     const sigRow = d.signed
@@ -31600,11 +31610,15 @@ async function openNotaryCert(id) {
       </div>
       ${burst}
       <div class="lst">
+        ${w.channel_ref ? `<div class="row"><div class="row-body"><div class="row-name">Канал</div><div class="row-val">${esc(w.channel_title || w.channel_ref)}${w.advertiser ? ' · рекламодатель: ' + esc(w.advertiser) : ''}</div></div></div>` : ''}
+        <div class="row"><div class="row-body"><div class="row-name">Обещанное размещение</div><div class="row-val">${pf} → ${pu}</div>
+          <div class="row-val" style="color:var(--hint)">${promisedNote}</div></div></div>
         <div class="row"><div class="row-body"><div class="row-name">Впервые зафиксирован</div><div class="row-val">${f.first_seen_at?new Date(f.first_seen_at).toLocaleString('ru-RU'):'—'}</div></div></div>
         <div class="row"><div class="row-body"><div class="row-name">Последний раз на месте</div><div class="row-val">${f.last_seen_at?new Date(f.last_seen_at).toLocaleString('ru-RU'):'—'}</div></div></div>
         <div class="row"><div class="row-body"><div class="row-name">Подтверждённое удержание</div><div class="row-val">${f.held_min_h!=null?('не менее '+Number(f.held_min_h).toFixed(1).replace('.',',')+' ч'):'—'}</div></div></div>
         <div class="row"><div class="row-body"><div class="row-name">Просмотры</div><div class="row-val">${f.views_first!=null?(num(f.views_first)+' → '+num(f.views_last)):'—'}</div></div></div>
-        <div class="row"><div class="row-body"><div class="row-name">Наблюдений</div><div class="row-val">${num(f.n_total||0)} · покрытие ${Math.round((f.coverage||0)*100)}%</div></div></div>
+        <div class="row"><div class="row-body"><div class="row-name">Наблюдений</div><div class="row-val">${num(f.n_total||0)} · покрытие ${Math.round((f.coverage||0)*100)}%</div>
+          <div class="row-val" style="color:var(--hint)">на месте ${num(f.n_present||0)} · отсутствует ${num(f.n_absent||0)} · не удалось проверить ${num(f.n_unknown||0)}</div></div></div>
         ${sigRow}
       </div>
       <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
