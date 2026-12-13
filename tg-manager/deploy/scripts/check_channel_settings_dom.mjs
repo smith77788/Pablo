@@ -16,6 +16,8 @@ try {
     const page = await browser.newPage({viewport:{width,height:640},serviceWorkers:'block'});
     page.setDefaultTimeout(8000);
     const errors = [], posts = [];
+    let ownerProof='stub', next401=false, renewalReads=0, auths=0;
+    let nextLatePost=null;
     page.on('pageerror', error => errors.push(error.message));
     let staleBegin, staleRelease, postBegin, postRelease;
     const staleStarted = new Promise(resolve=>{ staleBegin=resolve; });
@@ -39,13 +41,27 @@ try {
       const req=route.request(),url=new URL(req.url()),p=url.pathname;
       if (url.hostname !== 'channelsettings.test') return route.abort();
       if (p.endsWith('/telegram-web-app.js')) return route.fulfill({contentType:'application/javascript',body:''});
-      if (p === '/api/miniapp/auth') return route.fulfill({json:{token:'stub',user_id:1}});
+      if (p === '/api/miniapp/auth') {
+        auths++;
+        ownerProof=req.postDataJSON().initData;
+        return route.fulfill({json:{token:renewalReads?'renewed-stub':'stub',user_id:1}});
+      }
+      if (p === '/api/miniapp/channel/21') {
+        return route.fulfill({json:{channel:{channel_id:21,channel_id_text:'21',title:'Своя карточка',role:'owner'}}});
+      }
       const m=p.match(/^\/api\/miniapp\/channel\/(21|22|23)\/settings$/);
       if (m) {
         const id=m[1];
         if (req.method()==='POST') {
           const body=req.postDataJSON();
           posts.push([id,body]);
+          if(nextLatePost && body.key==='ttl'){
+            const late=nextLatePost;
+            nextLatePost=null;
+            late.mark();
+            await late.gate;
+            return route.fulfill({status:401,json:{error:'closed fixture'}});
+          }
           if (baseline) return route.fulfill({json:{settings:data[id].settings}});
           if (body.key === 'noforwards') {
             postBegin();
@@ -60,6 +76,11 @@ try {
           return route.fulfill({json:{settings:data[id].settings}});
         }
         if (id==='21') channelReads++;
+        if(id==='22' && next401){
+          next401=false;
+          renewalReads++;
+          return route.fulfill({status:401,json:{error:'expired fixture'}});
+        }
         if (id==='21' && staleBegin) {
           staleBegin();
           staleBegin=null;
@@ -83,6 +104,7 @@ try {
         setHeaderColor:noop,setBackgroundColor:noop,setBottomBarColor:noop,
         HapticFeedback:{impactOccurred:noop,notificationOccurred:noop},
         showConfirm:(msg,callback)=>{ window.fixtureCsConfirm=callback; },
+        openTelegramLink:url=>{window.fixtureCsOpened=url;},
         BackButton:{show:noop,hide:noop,onClick:noop}};
       Object.defineProperty(window,'Telegram',{get:()=>({WebApp:wa}),set:noop});
       localStorage.setItem('infragram_session_token','stub');
@@ -151,6 +173,59 @@ try {
       assert.equal(await modal.getByRole('textbox',{name:'Публичный адрес'}).count(),0);
       await page.evaluate(()=>openChSettings(23));
       await modal.getByRole('button',{name:'Повторить',exact:true}).waitFor();
+      await modal.getByRole('button',{name:'Закрыть',exact:true}).click();
+      if(!process.env.CS_SCOPE_ONLY) {
+        next401=true;
+        await page.evaluate(()=>openChSettings(22));
+        await modal.getByText('Новая группа',{exact:true}).waitFor();
+        assert.equal(ownerProof,'stub');
+        assert.equal(await page.evaluate(()=>TK),'renewed-stub');
+        await modal.getByRole('button',{name:'t.me/fresh_group ↗'}).click();
+        assert.equal(await page.evaluate(()=>window.fixtureCsOpened),'https://t.me/fresh_group');
+        await modal.getByRole('button',{name:'Закрыть',exact:true}).click();
+        assert.equal(await modal.locator('#csUsername').count(),0);
+        await page.evaluate(()=>openChSettings(22));
+        await modal.getByText('Новая группа',{exact:true}).waitFor();
+        let mark, release;
+        const met=new Promise(resolve=>{mark=resolve;});
+        nextLatePost={mark,gate:new Promise(resolve=>{release=resolve;})};
+        const prevPosts=posts.length, prevAuths=auths;
+        await modal.getByRole('combobox',{name:'Автоудаление сообщений'}).selectOption('86400');
+        await met;
+        const waiting=page.evaluate(()=>_csWrites.get('22').done);
+        await modal.getByRole('button',{name:'Закрыть',exact:true}).click();
+        release();
+        await waiting;
+        assert.equal(posts.length,prevPosts+1);
+        assert.equal(auths,prevAuths);
+        assert.equal(await modal.locator('#csUsername').count(),0);
+      }
+      await page.evaluate(()=>openChannel(21));
+      const settingsEntry=page.locator('#chd-body').getByRole('button',{name:/Настройки/});
+      await settingsEntry.click();
+      await modal.getByText('Старый канал',{exact:true}).waitFor();
+      await modal.getByRole('textbox',{name:'Публичный адрес'}).fill('');
+      await modal.getByRole('button',{name:'Сохранить адрес'}).click();
+      await page.waitForFunction(()=>!!window.fixtureCsConfirm);
+      const writesBefore=posts.length;
+      const readsBefore=channelReads;
+      await page.evaluate(()=>{tg.initData='different-fixture';window.dispatchEvent(new Event('focus'));});
+      assert.equal(await modal.isVisible(),false);
+      assert.equal(await modal.locator('#csUsername').count(),0);
+      await page.evaluate(()=>{window.fixtureCsConfirm(true);window.fixtureCsConfirm=null;});
+      assert.equal(posts.length,writesBefore);
+      await settingsEntry.click();
+      assert.equal(await modal.isVisible(),false);
+      assert.equal(channelReads,readsBefore);
+      await page.evaluate(()=>openChannel(21));
+      await settingsEntry.click();
+      await modal.getByText('Старый канал',{exact:true}).waitFor();
+      assert.equal(channelReads,readsBefore+1);
+      await page.evaluate(()=>goTab('home'));
+      assert.equal(await modal.isVisible(),false);
+      assert.equal(await modal.locator('#csUsername').count(),0);
+      assert.equal(channelReads,readsBefore+1);
+      assert.equal(posts.length,writesBefore);
       assert.deepEqual(errors,[]);
     }
     await page.close();
