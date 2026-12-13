@@ -511,11 +511,14 @@ def _with_label(payload: dict) -> dict:
 
 async def send_report(pool, owner_id: int, data: Any, *,
                       send_fn: Optional[SendFn] = None,
-                      now: Optional[datetime] = None) -> dict:
+                      now: Optional[datetime] = None,
+                      check_duplicate: bool = True) -> dict:
     """Проверить и отправить ОДНУ жалобу со своего ящика. Честный статус.
 
     Статусы: invalid | no_mailbox | sent | send_failed. «sent» — письмо ушло, это
     НЕ «ресурс заблокирован». Любой исход пишется в журнал abuse_reports.
+    `check_duplicate=False` — для многоящиковой отправки: дедуп один на пакет,
+    иначе письма со 2-го ящика молча считаются повтором первого.
     """
     now = now or datetime.now(timezone.utc)
     clean, errors = validate_report(data)
@@ -536,15 +539,17 @@ async def send_report(pool, owner_id: int, data: Any, *,
     escalation = escalation_for(clean["category"])
 
     # Дедуп: то же дело (цель + ссылки) уже уходило — не шлём второй раз молча.
-    dup = await find_recent_duplicate(pool, owner_id, clean)
-    if dup:
-        return _with_label({"status": "needs_review", "ref_id": dup.get("ref_id"),
-                "recipients": recipients, "escalation": escalation,
-                "duplicate_of": dup,
-                "message": "Похожее обращение уже отправлялось "
-                           f"({dup.get('ref_id')}, {dup.get('created_at')}). "
-                           "Повторная отправка не увеличит шанс рассмотрения — "
-                           "откройте историю или уточните доказательства."})
+    # В многоящиковом пакете проверка одна на весь пакет (см. send_report_multi).
+    if check_duplicate:
+        dup = await find_recent_duplicate(pool, owner_id, clean)
+        if dup:
+            return _with_label({"status": "needs_review", "ref_id": dup.get("ref_id"),
+                    "recipients": recipients, "escalation": escalation,
+                    "duplicate_of": dup,
+                    "message": "Похожее обращение уже отправлялось "
+                               f"({dup.get('ref_id')}, {dup.get('created_at')}). "
+                               "Повторная отправка не увеличит шанс рассмотрения — "
+                               "откройте историю или уточните доказательства."})
 
     if not mailbox:
         await _store(pool, owner_id, clean, ref_id, status="no_mailbox",
@@ -632,13 +637,26 @@ async def send_report_multi(pool, owner_id: int, data: Any, mailbox_ids: list[in
         return _with_label({"status": "invalid", "errors": errors, "requested": len(ids),
                 "sent": 0, "failed": 0, "no_mailbox": 0, "results": []})
 
+    # Дедуп — один на пакет. Раньше send_report проверял его на КАЖДОМ ящике:
+    # после успеха первого остальные отвечали needs_review и не уходили —
+    # «выбор ящиков» сводился к одному письму.
+    dup = await find_recent_duplicate(pool, owner_id, clean)
+    if dup:
+        return _with_label({"status": "needs_review", "ref_id": dup.get("ref_id"),
+                "requested": len(ids), "sent": 0, "failed": 0, "no_mailbox": 0,
+                "results": [], "duplicate_of": dup,
+                "message": "Похожее обращение уже отправлялось "
+                           f"({dup.get('ref_id')}, {dup.get('created_at')}). "
+                           "Повторная отправка не увеличит шанс рассмотрения — "
+                           "откройте историю или уточните доказательства."})
+
     results: list[dict] = []
     sent = failed = no_mailbox = 0
     recipients: list[str] = []
     escalation: list[str] = escalation_for(clean["category"])
     for mid in ids:
         res = await send_report(pool, owner_id, {**clean, "mailbox_id": mid},
-                                send_fn=send_fn, now=now)
+                                send_fn=send_fn, now=now, check_duplicate=False)
         status = res.get("status")
         recipients = res.get("recipients") or recipients
         if status == "sent":
