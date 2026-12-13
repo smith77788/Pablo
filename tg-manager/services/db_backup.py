@@ -731,6 +731,13 @@ def s3_sign_put(cfg: dict, key: str, body: bytes, now: datetime) -> tuple[str, d
     return f"{u.scheme}://{host}{path}", out
 
 
+class _BackupS3Rejected(RuntimeError):
+    """A storage HTTP rejection with only its numeric status."""
+    def __init__(self, status: int):
+        self.status = status
+        super().__init__(f"S3 отклонил запись (HTTP {status})")
+
+
 async def upload_to_s3(payload: bytes, filename: str) -> Optional[str]:
     """Положить архив в S3-совместимое хранилище. None — не настроено."""
     cfg = _s3_config()
@@ -744,8 +751,8 @@ async def upload_to_s3(payload: bytes, filename: str) -> Optional[str]:
     async with aiohttp.ClientSession(timeout=timeout) as http:
         async with http.put(url, data=payload, headers=headers) as r:
             if r.status >= 300:
-                text = (await r.text())[:300]
-                raise RuntimeError(f"S3 ответил {r.status}: {text}")
+                # Provider error bodies can include private request details.
+                raise _BackupS3Rejected(r.status)
     return key
 
 
@@ -835,10 +842,14 @@ async def run_backup_once(pool, bot, *, note: str = "", drill: bool = False) -> 
         if key:
             result["s3"] = key
             note = (note + "\n" if note else "") + "☁️ Копия в S3"
-    except Exception as e:
-        # Копия в S3 — второй рубеж; её сбой не отменяет отправку в Telegram.
-        log.error("db_backup: загрузка в S3 упала: %s", e, exc_info=True)
-        result["s3_error"] = str(e)
+    except _BackupS3Rejected as exc:
+        log.warning("db_backup: S3 отклонил запись (HTTP %d)", exc.status)
+        result["s3_error"] = str(exc)
+    except Exception as exc:
+        # Network exceptions can contain endpoint or request details.
+        # Keep Telegram fallback and report only the exception class.
+        log.warning("db_backup: ошибка записи в S3 (тип=%s)", type(exc).__name__)
+        result["s3_error"] = "не удалось сохранить копию в S3"
     try:
         parts = await send_backup(bot, chat_id, payload, caption_note=note,
                                   backup_document=backup_document)

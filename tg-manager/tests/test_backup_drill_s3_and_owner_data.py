@@ -52,7 +52,34 @@ def test_s3_is_off_without_config(monkeypatch):
     assert _run(bk.upload_to_s3(b"x", "f")) is None
 
 
-def test_s3_failure_does_not_cancel_telegram_copy(monkeypatch):
+def test_s3_rejection_keeps_status_without_reading_provider_body(monkeypatch):
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    class Reply:
+        status = 403
+
+        async def text(self):
+            pytest.fail("No provider error body should be read")
+
+    @asynccontextmanager
+    async def put(*args, **kwargs):
+        yield Reply()
+
+    @asynccontextmanager
+    async def session(*args, **kwargs):
+        yield SimpleNamespace(put=put)
+
+    monkeypatch.setattr(bk, "_s3_config", lambda: {"prefix": "test/"})
+    monkeypatch.setattr(bk, "s3_sign_put", lambda *args: ("https://unused.invalid", {}))
+    monkeypatch.setattr("aiohttp.ClientSession", session)
+    with pytest.raises(bk._BackupS3Rejected, match="HTTP 403") as caught:
+        _run(bk.upload_to_s3(b"synthetic backup", "test.gz"))
+    assert caught.value.status == 403
+
+
+@pytest.mark.parametrize("http_rejection", [False, True])
+def test_s3_failure_does_not_cancel_telegram_copy(monkeypatch, caplog, http_rejection):
     import tarfile
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
@@ -70,7 +97,9 @@ def test_s3_failure_does_not_cancel_telegram_copy(monkeypatch):
         return arch
 
     async def _boom(payload, name):
-        raise RuntimeError("S3 ответил 403")
+        if http_rejection:
+            raise bk._BackupS3Rejected(403)
+        raise RuntimeError("synthetic private transport diagnostic")
 
     sent = []
 
@@ -82,7 +111,15 @@ def test_s3_failure_does_not_cancel_telegram_copy(monkeypatch):
     monkeypatch.setattr(bk, "create_archive", _arch)
     monkeypatch.setattr(bk, "upload_to_s3", _boom)
     res = _run(bk.run_backup_once(object(), _Bot()))
-    assert res["ok"] is True and "403" in res["s3_error"] and sent
+    assert res["ok"] is True and sent
+    assert "synthetic private transport diagnostic" not in caplog.text
+    assert "synthetic private transport diagnostic" not in repr(res)
+    if http_rejection:
+        assert "HTTP 403" in res["s3_error"]
+        assert "HTTP 403" in caplog.text
+    else:
+        assert res["s3_error"] == "не удалось сохранить копию в S3"
+        assert "RuntimeError" in caplog.text
 
 
 def test_csv_row_count_respects_quoted_newlines():
