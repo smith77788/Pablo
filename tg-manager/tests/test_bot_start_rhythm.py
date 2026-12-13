@@ -43,6 +43,19 @@ def test_accounts_run_in_parallel_not_one_by_one():
     src = inspect.getsource(op_worker._exec_boost_bot_starts)
     assert "asyncio.gather" in src
     assert "_run_one_account" in src
+
+
+def test_skip_after_restart_counts_starts_not_accounts():
+    """Повтор: уже отработанный аккаунт двигает ok_count на starts_per_account.
+
+    total = accounts × starts_per_account; skip с `ok_count += 1` показывал
+    «1 из 10» на аккаунте, который честно выполнил 5 стартов.
+    """
+    src = inspect.getsource(op_worker._exec_boost_bot_starts)
+    skip = src.split("_already_done", 1)[1].split("_work.append", 1)[0]
+    assert "ok_count += starts_per_account" in skip, (
+        "skip начисляет не те /start, что live-путь:\n" + skip)
+    assert "done_items=done_items+$2" in skip
     assert "Параллельно всеми аккаунтами" in src or "залп" in src.lower() or "параллельно" in src.lower()
 
 
