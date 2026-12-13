@@ -22,7 +22,11 @@ try {
     const staleGate = new Promise(resolve=>{ staleRelease=resolve; });
     const postStarted = new Promise(resolve=>{ postBegin=resolve; });
     const postGate = new Promise(resolve=>{ postRelease=resolve; });
-    let reopenBegin, reopenRelease, channelReads = 0;
+    let reopenBegin, reopenRelease, channelReads = 0, renewed = false;
+    let revokedBegin, revokedRelease;
+    const revokedStarted = new Promise(resolve=>{ revokedBegin=resolve; });
+    const revokedGate = new Promise(resolve=>{ revokedRelease=resolve; });
+    const renewalReads = [];
     const reopenStarted = new Promise(resolve=>{ reopenBegin=resolve; });
     const reopenGate = new Promise(resolve=>{ reopenRelease=resolve; });
     const labels = Object.fromEntries(Array.from({length:12},(_,i)=>['fixture_right_'+i,'Разрешение '+i]));
@@ -34,13 +38,13 @@ try {
         permissions:Object.fromEntries(Object.keys(labels).map(k=>[k,true]))},
       perm_labels:labels,groups:[],
     });
-    const data = {'21':getData('21'),'22':getData('22')};
+    const data = {'21':getData('21'),'22':getData('22'),'24':getData('21'),'25':getData('21')};
     await page.route('**/*', async route => {
       const req=route.request(),url=new URL(req.url()),p=url.pathname;
       if (url.hostname !== 'channelsettings.test') return route.abort();
       if (p.endsWith('/telegram-web-app.js')) return route.fulfill({contentType:'application/javascript',body:''});
-      if (p === '/api/miniapp/auth') return route.fulfill({json:{token:'stub',user_id:1}});
-      const m=p.match(/^\/api\/miniapp\/channel\/(21|22|23)\/settings$/);
+      if (p === '/api/miniapp/auth') return route.fulfill({json:{token:renewed?'renewed':'stub',user_id:1}});
+      const m=p.match(/^\/api\/miniapp\/channel\/(21|22|23|24|25)\/settings$/);
       if (m) {
         const id=m[1];
         if (req.method()==='POST') {
@@ -59,6 +63,12 @@ try {
           data[id].settings = {...data[id].settings,[body.key]:body.value};
           return route.fulfill({json:{settings:data[id].settings}});
         }
+        if (id==='24') {
+          const auth=req.headers().authorization;
+          renewalReads.push(auth);
+          if (auth==='Bearer stub') return route.fulfill({status:401,json:{error:'expired'}});
+        }
+        if (id==='25') { revokedBegin(); await revokedGate; }
         if (id==='21') channelReads++;
         if (id==='21' && staleBegin) {
           staleBegin();
@@ -151,6 +161,18 @@ try {
       assert.equal(await modal.getByRole('textbox',{name:'Публичный адрес'}).count(),0);
       await page.evaluate(()=>openChSettings(23));
       await modal.getByRole('button',{name:'Повторить',exact:true}).waitFor();
+      renewed=true;
+      await page.evaluate(()=>openChSettings(24));
+      assert.deepEqual(renewalReads,['Bearer stub','Bearer renewed']);
+      assert.equal(await modal.getByText('Старый канал',{exact:true}).isVisible(),true,
+        'same-proof 401 renewal must replace loading with the settings snapshot');
+      await page.evaluate(()=>{window.csRevoked=openChSettings(25);});
+      await revokedStarted;
+      await page.evaluate(()=>{ tg.initData='another-synthetic-proof'; });
+      revokedRelease();
+      await page.evaluate(()=>window.csRevoked);
+      await modal.getByText('Откройте настройки заново',{exact:false}).waitFor();
+      assert.equal(await modal.locator('.cs-fields').count(),0);
       assert.deepEqual(errors,[]);
     }
     await page.close();

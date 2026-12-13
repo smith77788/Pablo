@@ -21,13 +21,16 @@ function _csModal(inner) {
 }
 
 function _csCurrent(state) {
-  return _csActive === state && state.session === TK &&
+  return _csActive === state && state.session === TK && state.scope === _editorAuth() &&
     document.getElementById('csMbg')?.classList.contains('show');
 }
 
 async function openChSettings(chId) {
   const id = String(chId);
-  const state = {id, session:TK, pane:'main', data:null, draft:null, saving:false, confirming:false};
+  const scope = _editorAuth();
+  const state = {id, session:TK, scope, pane:'main', data:null, draft:null, saving:false, confirming:false};
+  const visible = () => _csActive === state && document.getElementById('csMbg')?.classList.contains('show');
+  const active = () => visible() && TK !== false && scope === _editorAuth();
   _csActive = state;
   _csModal('<div id="csTitle" class="modal-title">Настройки</div><p role="status">Загружаем настройки…</p>');
   showModal('csMbg');
@@ -36,14 +39,20 @@ async function openChSettings(chId) {
     // читаем Telegram после записи, а не показываем снимок до записи.
     const oldWrite = _csWrites.get(id);
     if (oldWrite?.session === state.session) await oldWrite.done;
-    if (!_csCurrent(state)) return;
-    const d = await api('/api/miniapp/channel/' + encodeURIComponent(id) + '/settings');
-    if (!_csCurrent(state)) return;
+    if (!active()) throw new Error('Сеанс изменился');
+    const d = await api('/api/miniapp/channel/' + encodeURIComponent(id) + '/settings',
+      {editorScope:scope, editorActive:active});
+    if (!active()) throw new Error('Сеанс изменился');
     if (!d?.settings || typeof d.settings.is_group !== 'boolean') throw new Error('Нет снимка настроек');
+    state.session = TK;
     state.data = d;
     _csRender(state);
   } catch (e) {
-    if (!_csCurrent(state)) return;
+    if (!visible()) return;
+    if (!active()) {
+      _csModal('<div id="csTitle" class="modal-title">Настройки</div><p role="alert">Сеанс изменился. Откройте настройки заново.</p>');
+      return;
+    }
     const modal = _csModal('<div id="csTitle" class="modal-title">Настройки</div>' +
       `<p role="alert" class="field-note">${esc(errRu(e, 'Не удалось прочитать настройки'))}</p>` +
       '<button type="button" class="btn btn-s" data-cs-retry>Повторить</button>');
