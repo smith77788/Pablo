@@ -609,7 +609,8 @@ async def send_report(pool, owner_id: int, data: Any, *,
 
 async def send_report_multi(pool, owner_id: int, data: Any, mailbox_ids: list[int], *,
                             send_fn: Optional[SendFn] = None,
-                            now: Optional[datetime] = None) -> dict:
+                            now: Optional[datetime] = None,
+                            check_duplicate: bool = True) -> dict:
     """Отправить жалобу с НЕСКОЛЬКИХ ящиков оператора (по одному письму с каждого).
 
     Единый модуль Жалоб: оператор выбирает один или несколько своих подключённых
@@ -619,6 +620,10 @@ async def send_report_multi(pool, owner_id: int, data: Any, mailbox_ids: list[in
 
     Валидация обращения — ОДИН раз: если ссылки/контекст неполны, не шлём ни
     одного письма и возвращаем ошибку (иначе каждый ящик вернул бы тот же список).
+
+    `check_duplicate=False` — когда вызывающий уже проверил повтор (или это
+    второй вектор ТОГО ЖЕ запроса: in-app только что положил свой журнал с тем
+    же fingerprint, и письма молча считались бы его дублем).
     """
     ids: list[int] = []
     for raw in (mailbox_ids or []):
@@ -640,15 +645,16 @@ async def send_report_multi(pool, owner_id: int, data: Any, mailbox_ids: list[in
     # Дедуп — один на пакет. Раньше send_report проверял его на КАЖДОМ ящике:
     # после успеха первого остальные отвечали needs_review и не уходили —
     # «выбор ящиков» сводился к одному письму.
-    dup = await find_recent_duplicate(pool, owner_id, clean)
-    if dup:
-        return _with_label({"status": "needs_review", "ref_id": dup.get("ref_id"),
-                "requested": len(ids), "sent": 0, "failed": 0, "no_mailbox": 0,
-                "results": [], "duplicate_of": dup,
-                "message": "Похожее обращение уже отправлялось "
-                           f"({dup.get('ref_id')}, {dup.get('created_at')}). "
-                           "Повторная отправка не увеличит шанс рассмотрения — "
-                           "откройте историю или уточните доказательства."})
+    if check_duplicate:
+        dup = await find_recent_duplicate(pool, owner_id, clean)
+        if dup:
+            return _with_label({"status": "needs_review", "ref_id": dup.get("ref_id"),
+                    "requested": len(ids), "sent": 0, "failed": 0, "no_mailbox": 0,
+                    "results": [], "duplicate_of": dup,
+                    "message": "Похожее обращение уже отправлялось "
+                               f"({dup.get('ref_id')}, {dup.get('created_at')}). "
+                               "Повторная отправка не увеличит шанс рассмотрения — "
+                               "откройте историю или уточните доказательства."})
 
     results: list[dict] = []
     sent = failed = no_mailbox = 0
