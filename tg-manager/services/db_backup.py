@@ -79,7 +79,7 @@ def backup_chat_id() -> Optional[int]:
         try:
             return int(raw)
         except ValueError:
-            log.warning("db_backup: DB_BACKUP_CHAT_ID не число: %r", raw)
+            log.warning("db_backup: DB_BACKUP_CHAT_ID не число")
     try:
         from config import ADMIN_IDS
         if ADMIN_IDS:
@@ -122,8 +122,9 @@ def _backup_keys() -> list[bytes]:
     try:
         from services.token_vault import _decrypt_keys
         keys.extend(k for k in _decrypt_keys() if k not in keys)
-    except Exception:
-        log.warning("db_backup: связка ключей token_vault недоступна", exc_info=True)
+    except Exception as exc:
+        log.warning("db_backup: связка ключей token_vault недоступна (тип=%s)",
+                    type(exc).__name__)
     return keys
 
 
@@ -349,7 +350,7 @@ async def send_backup(bot, chat_id: int, archive: bytes, *, caption_note: str = 
                 last_err = e
                 if attempt < _SEND_ATTEMPTS:
                     log.warning("db_backup: отправка части %d/%d, попытка %d не удалась (%s) — повтор",
-                                idx, total, attempt, e)
+                                idx, total, attempt, type(e).__name__)
                     await asyncio.sleep(2 * attempt)
         if last_err is not None:
             raise last_err
@@ -872,8 +873,8 @@ async def run_backup_loop(pool, bot) -> None:
             n += 1
         except asyncio.CancelledError:
             raise
-        except Exception:
-            log.warning("db_backup: цикл упал", exc_info=True)
+        except Exception as exc:
+            log.warning("db_backup: цикл упал (тип=%s)", type(exc).__name__)
         await asyncio.sleep(_INTERVAL_SEC)
 
 
