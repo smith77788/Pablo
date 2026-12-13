@@ -6397,7 +6397,15 @@ async def send_bot_start_rhythm(
                     await asyncio.sleep(gap_s)
         if ok == 0 and last_err:
             return {**last_err, "ok": 0, "failed": failed or 1}
-        return {"ok": ok, "failed": failed, "error": (last_err or {}).get("error")}
+        out = {"ok": ok, "failed": failed, "error": (last_err or {}).get("error")}
+        if last_err:
+            if last_err.get("flood_wait") is not None:
+                out["flood_wait"] = last_err.get("flood_wait")
+            if last_err.get("banned"):
+                out["banned"] = True
+            if last_err.get("proxy_error"):
+                out["proxy_error"] = True
+        return out
     except asyncio.TimeoutError:
         _record_proxy_fail(_acc, "bot_start")
         return {"error": "Timeout при подключении — прокси недоступен",

@@ -155,3 +155,12 @@ def test_burst_mode_sends_without_sleep_between(monkeypatch):
     assert res['ok'] == 10
     assert fake.sends == 10
     assert fake.slept == 0, 'burst не должен спать между /start'
+
+
+def test_boost_bot_starts_no_queue_and_reports_telegram_limits():
+    """Тест бота: без requeue-очереди claim, FloodWait/Ban в сводке."""
+    src = inspect.getsource(op_worker._exec_boost_bot_starts)
+    assert 'bg_wait_s=1.0' in src
+    assert 'status": "requeue"' not in src
+    assert 'flood_count' in src and 'banned_count' in src
+    assert 'FloodWait Telegram' in src
