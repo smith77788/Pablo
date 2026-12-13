@@ -31,6 +31,16 @@ def setup_routes(app: web.Application, pool) -> None:
         _get_uid, _is_admin, _json_resp, _list_limit, _list_offset, log,
         read_upload, read_upload_text, bad_body_response,
     )
+    # aiohttp client_max_size (1 МБ по умолчанию) режет тело ДО ручки и
+    # отдаёт английский 413. Квота облака — мегабайты; поднимаем потолок
+    # приложения, свои лимиты (_read_upload / len(blob)) остаются авторитетными.
+    try:
+        from services import tg_cloud as _tgc
+        _need = int(getattr(_tgc, "MAX_FILE_BYTES", 0) or 0) + 1_000_000
+        if _need > int(getattr(app, "client_max_size", 0) or 0):
+            app._client_max_size = _need
+    except Exception:
+        pass
 
     async def _read_upload(part, max_bytes: int) -> bytes:
         """Прочитать multipart-part с жёстким лимитом (защита от OOM).
@@ -141,6 +151,17 @@ def setup_routes(app: web.Application, pool) -> None:
         from services import tg_cloud
         cap_mb = tg_cloud.MAX_FILE_BYTES // (1024 * 1024)
         too_big = f"файл больше предела одной загрузки ({cap_mb} МБ)"
+        ctype0 = (request.headers.get('Content-Type') or '').lower()
+        # JSON-путь буферизуется aiohttp целиком и рубится на client_max_size
+        # (1 МБ) с английским reason. Ранний отказ по Content-Length — по-русски.
+        # multipart читается потоком и живёт под своим большим пределом.
+        if not ctype0.startswith('multipart/'):
+            try:
+                cl = int(request.headers.get('Content-Length') or 0)
+            except (TypeError, ValueError):
+                cl = 0
+            if cl > 1024 * 1024:
+                return _err(too_big, 413)
         try:
             import base64 as _b64
             ctype = (request.headers.get('Content-Type') or '').lower()
@@ -163,9 +184,14 @@ def setup_routes(app: web.Application, pool) -> None:
             else:
                 try:
                     d = await request.json()
-                except web.HTTPRequestEntityTooLarge:
-                    return _err(too_big, 413)
-                except Exception:
+                except Exception as e:
+                    # aiohttp рубит тело на client_max_size ДО нашего разбора;
+                    # HTTPRequestEntityTooLarge умеет превращаться в ответ с
+                    # английским reason — гасим раньше и по-русски.
+                    name_e = type(e).__name__
+                    if name_e == "HTTPRequestEntityTooLarge" or isinstance(
+                            e, web.HTTPRequestEntityTooLarge) or "body size" in str(e).lower():
+                        return _err(too_big, 413)
                     return _err("не удалось разобрать запрос", 400)
                 name = (d.get('name') or '').strip()
                 raw = d.get('data_b64') or ''
@@ -186,7 +212,11 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err(str(e) or "нет доступа к облаку — требуется подписка", 403)
         except tg_cloud.QuotaExceeded as e:
             return _err(str(e), 413)
+        except web.HTTPRequestEntityTooLarge:
+            return _err(too_big, 413)
         except Exception as exc:
+            if type(exc).__name__ == "HTTPRequestEntityTooLarge" or "body size" in str(exc).lower():
+                return _err(too_big, 413)
             _bad = bad_body_response(request, exc)
             if _bad is not None:
                 return _bad
