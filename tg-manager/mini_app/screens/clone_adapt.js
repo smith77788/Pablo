@@ -161,7 +161,10 @@ async function openCloneModal(prefill) {
   txt('claTargets', '<div class="spin-wrap"><div class="spin"></div></div>');
   showModal('mo-clone');
   try {
-    const d = await api('/api/miniapp/bots');
+    // Берём список ЦЕЛИКОМ (потолок ручки 5000): выбор целей и поиск по ним
+    // идут по загруженному, а ручка отдаёт по 500 — бот за потолком страницы
+    // не был бы целью вовсе, и «Никого не нашлось» было бы неправдой.
+    const d = await api('/api/miniapp/bots?limit=5000');
     CLA.bots = (d.bots || d || []).filter(b => b.bot_id);
     if (CLA.bots.length < 2) {
       srcEl.innerHTML = '<option value="">Нужно минимум два бота</option>';
@@ -225,7 +228,8 @@ function claRenderTargets() {
     <label class="chk-row" style="display:flex;align-items:center;gap:8px;font-size:13px;padding:5px 0">
       <input type="checkbox" ${CLA.targets.has(Number(b.bot_id)) ? 'checked' : ''} onchange="claToggleTarget(${Number(b.bot_id)}, this.checked)">
       <span>${esc(claBotLabel(b))}${b.username && b.first_name ? ` <span style="color:var(--hint)">${esc(b.first_name)}</span>` : ''}</span>
-    </label>`).join('') : '<div style="font-size:12px;color:var(--hint)">Никого не нашлось</div>');
+    </label>`).join('') : '<div style="font-size:12px;color:var(--hint)">Среди ' + num(CLA.bots.length)
+      + ' ' + plural(CLA.bots.length, 'бота', 'ботов', 'ботов') + ' совпадений нет</div>');
   claTargetCount();
 }
 

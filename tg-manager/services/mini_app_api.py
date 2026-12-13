@@ -3564,8 +3564,21 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             "twofa_saved": bool(r["twofa_saved"]),
             "persona": r["persona_name"] or "",
         } for r in rows]
+        # «Доступно» считалось как len(accounts), а список обрезан пятью
+        # сотнями: у владельца с большим флотом число было МЕНЬШЕ правды и
+        # подавалось как факт. Считаем теми же условиями, что и страницу.
+        total = await _safe_count(
+            pool,
+            "SELECT COUNT(*) FROM tg_accounts a "
+            "WHERE a.owner_id=$1 AND a.is_active=TRUE AND a.session_str IS NOT NULL "
+            "AND (a.cooldown_until IS NULL OR a.cooldown_until < NOW())",
+            uid,
+        )
+        total = max(int(total or 0), len(accounts))
         return _json_resp({
-            "available_accounts": len(accounts),
+            "available_accounts": total,
+            "shown_accounts": len(accounts),
+            "has_more": total > len(accounts),
             "accounts": accounts,
             "twofa_saved": sum(1 for a in accounts if a["twofa_saved"]),
         })

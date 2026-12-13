@@ -34,8 +34,9 @@ UX = (ROOT / "mini_app" / "screens" / "ux_kit.js").read_text(encoding="utf-8")
 def test_the_reserve_exists_in_css():
     assert ".screen.ux-topspace .sb{" in CSS, (
         "запаса под плавающей кнопкой нет — последняя строка снова под ней")
-    assert ".screen.ux-topspace .sub-sb{" in CSS, (
-        "вложенные экраны остались без запаса")
+    assert ".screen.ux-topspace .sub-sb{padding-bottom:124px}" in CSS, (
+        "вложенный экран прячет таббар, поэтому запас считается от низа окна: "
+        "кнопка стоит на 72px и сама 42px высотой — меньше 114px не закрывает её")
     # Запас обязан быть БОЛЬШЕ обычного, иначе он ничего не резервирует.
     base = CSS.split(".sb{padding-bottom:calc(")[1].split(")}")[0]
     more = CSS.split(".screen.ux-topspace .sb{padding-bottom:calc(")[1].split(")}")[0]

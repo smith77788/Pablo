@@ -25,9 +25,16 @@ API = api_source()
 
 
 def _events_section() -> str:
+    """Срез по ГРАНИЦАМ элемента, а не окном фиксированной длины: окно
+    промахнулось бы при первом сдвиге разметки, и «goTab нет» стало бы
+    правдой само собой."""
     i = HTML.find("Последние события")
     assert i > 0, "секция «Последние события» исчезла с экрана итогов"
-    return HTML[i:i + 700]
+    start = HTML.rfind('<div class="sec-row"', 0, i)
+    assert start > 0, "строка секции с ссылкой исчезла — почини измеритель"
+    end = HTML.find("</div>", HTML.find("</span>", i))
+    assert end > start, "конец строки секции не найден"
+    return HTML[start:end]
 
 
 def test_the_link_opens_the_operations_journal():

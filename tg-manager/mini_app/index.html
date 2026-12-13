@@ -378,7 +378,7 @@ html,body{height:100%;overflow:hidden;font-family:-apple-system,BlinkMacSystemFo
 /* Пока видна плавающая кнопка «наверх» (42px над таббаром), экрану нужен
    запас снизу: иначе последняя строка списка лежит под ней. */
 .screen.ux-topspace .sb{padding-bottom:calc(var(--tab-h) + var(--safe-b) + 72px)}
-.screen.ux-topspace .sub-sb{padding-bottom:84px}
+.screen.ux-topspace .sub-sb{padding-bottom:124px} /* вложенный экран прячет таббар, поэтому запас считается от низа окна: кнопка стоит на 72px и сама 42px высотой */
 /* Содержимое не должно начинаться вплотную к шапке: замер по всем экранам
    показал разброс от 0 до 40px. Восемь пикселей сверху телу экрана и
    вдвое меньший верхний отступ у первого заголовка раздела выравнивают ритм. */
@@ -9742,7 +9742,8 @@ textarea.ff-control{resize:vertical}
     <div class="modal-x" onclick="closeAdIntelModal()" role="button" tabindex="0" aria-label="Закрыть">✕</div>
     <div class="modal-title">📡 Каналы на разведку</div>
     <div class="field"><label for="adIntelCh">Каналы — по одному в строке, до 20 за раз</label>
-      <textarea id="adIntelCh" class="inp" rows="4" placeholder="@durov&#10;t.me/telegram&#10;https://t.me/s/tginfo"></textarea>
+      <textarea id="adIntelCh" class="inp" rows="4" oninput="adIntelCountCh()" placeholder="@durov&#10;t.me/telegram&#10;https://t.me/s/tginfo"></textarea>
+      <div class="field-note" id="adIntelCount" role="status"></div>
       <div class="field-note">Подойдут @имя, имя или ссылка t.me/имя. Закрытые каналы по ссылке-приглашению не сканируются. Каждый канал — отдельная операция: аккаунт только читает последние 100 постов, ничего не отправляет.</div>
     </div>
     <div class="field-err" id="adIntelErr"></div>
@@ -10595,6 +10596,9 @@ let STACK = [];        // sub-screen stack
 let LOADED = {};       // which tabs loaded
 let SSE = null;
 let BOTS = [];         // cached bot list
+// Сколько ботов у владельца ВСЕГО по ответу сервера: по нему видно, что в
+// кэше лежит лишь страница, и выбор по кэшу был бы неполным.
+let BOTS_TOTAL = 0;
 let CUR_BOT = null;    // bot for sub-screens
 let CUR_ACCS = [];     // cached accounts
 let CUR_CHANNELS = []; // cached channels
@@ -22412,6 +22416,7 @@ function bstatsGo(where) {
 // проба на одном → запуск. Шаблоны раскрываются у КАЖДОГО аккаунта отдельно.
 let SETTER_OP = 'name';
 let SETTER_ACCS = [];
+let SETTER_TOTAL = 0;
 let SETTER_PICKED = new Set();
 let SETTER_PICK_MODE = 'top';
 const SETTER_POOLS = {
@@ -22431,6 +22436,10 @@ async function openProfileSetter() {
     const d = await api('/api/miniapp/profile_setter/status');
     document.getElementById('setterAvail').textContent = d.available_accounts;
     SETTER_ACCS = d.accounts || [];
+    // Список приходит страницей (на сервере потолок 500), а выбор и поиск идут
+    // по нему: когда аккаунтов больше, об этом надо СКАЗАТЬ, иначе «Поиск
+    // ничего не нашёл» и «Выбрано 0 из 500» — неправда.
+    SETTER_TOTAL = Number(d.available_accounts || SETTER_ACCS.length);
     const ids = new Set(SETTER_ACCS.map(a=>a.id));
     SETTER_PICKED = new Set([...SETTER_PICKED].filter(i=>ids.has(i)));
     const n2 = d.twofa_saved || 0;
@@ -22560,12 +22569,23 @@ function renderSetterAccounts() {
       <input type="checkbox" ${SETTER_PICKED.has(a.id)?'checked':''} onchange="setterToggleAcc(${a.id}, this.checked)" style="width:20px;height:20px;margin-right:10px">
       <div class="row-body"><div class="row-name">${esc(a.first_name||a.phone||('#'+a.id))}${a.username?' · @'+esc(a.username):''}</div>
       <div class="row-val">${esc(a.phone||'')}${a.persona?' · 🎭 '+esc(a.persona):''}${a.twofa_saved?' · 🔐':''}</div></div>
-    </label>`).join('') : empty('📱','Нет аккаунтов', q ? 'Поиск ничего не нашёл' : 'Нет живых аккаунтов с сессией'));
-  txt('setterPickedN', `Выбрано: ${num(SETTER_PICKED.size)} из ${num(SETTER_ACCS.length)}`);
+    </label>`).join('') : empty('📱','Нет аккаунтов', q
+      ? 'Среди ' + num(SETTER_ACCS.length) + ' загруженных совпадений нет'
+      : 'Нет живых аккаунтов с сессией'));
+  txt('setterPickedN', _setterPickedLine());
+}
+// Подпись одна на оба места: и у списка, и у переключателя галочки. Когда
+// страница короче флота, она прямо называет оба числа — иначе «из 500»
+// читалось как «это все аккаунты».
+function _setterPickedLine() {
+  const shown = SETTER_ACCS.length;
+  const total = Math.max(Number(SETTER_TOTAL || 0), shown);
+  return 'Выбрано: ' + num(SETTER_PICKED.size) + ' из ' + num(shown)
+    + (total > shown ? ' · показаны первые ' + num(shown) + ' из ' + num(total) : '');
 }
 function setterToggleAcc(id, on) {
   if (on) SETTER_PICKED.add(id); else SETTER_PICKED.delete(id);
-  txt('setterPickedN', `Выбрано: ${num(SETTER_PICKED.size)} из ${num(SETTER_ACCS.length)}`);
+  txt('setterPickedN', _setterPickedLine());
 }
 function setterSelectAll(on) {
   const q = ((document.getElementById('setterAccSearch')||{}).value||'').trim().toLowerCase();
@@ -32894,15 +32914,53 @@ function openAdIntelModal(prefill) {
   document.getElementById('adIntelErr').textContent='';
   document.getElementById('adIntelBtn').disabled=false;
   document.getElementById('adIntelBtn').textContent='🚀 Запустить сканирование';
+  // «Разведать все (N)» подставляет найденное пачкой, и она бывает больше
+  // предела: пересчитываем сразу, не дожидаясь правки поля руками.
+  adIntelCountCh();
   document.getElementById('adIntelMbg').classList.add('show');
 }
 function closeAdIntelModal() {
   document.getElementById('adIntelMbg').classList.remove('show');
 }
+// Сервер принимает за раз столько каналов и отбивает ВЕСЬ запрос, если их
+// больше. Раньше владелец вставлял список из полусотни, жал «Запустить» и
+// получал отказ целиком — уже после того, как собрал список.
+const AD_INTEL_BATCH = 20;
+// Разбор — тот же, что на сервере (`_ad_intel_inputs`): по пробелам, запятым
+// и точкам с запятой, без повторов без учёта регистра. Считать иначе значит
+// обещать не то число, которое проверит сервер.
+function _adIntelList(raw) {
+  const seen = new Set(), out = [];
+  String(raw || '').split(/[\s,;]+/).forEach(x => {
+    const v = x.trim();
+    if (v && !seen.has(v.toLowerCase())) { seen.add(v.toLowerCase()); out.push(v); }
+  });
+  return out;
+}
+function adIntelCountCh() {
+  const list = _adIntelList((document.getElementById('adIntelCh')||{}).value);
+  const over = Math.max(0, list.length - AD_INTEL_BATCH);
+  const btn = document.getElementById('adIntelBtn');
+  txt('adIntelCount', !list.length ? ''
+    : over ? 'Каналов в списке: ' + num(list.length) + ' · за раз принимается '
+             + num(AD_INTEL_BATCH) + ', уберите ' + num(over)
+    : 'Каналов в списке: ' + num(list.length));
+  if (btn) {
+    btn.disabled = !!over;
+    btn.textContent = over ? 'Уберите ' + num(over) + ' ' + plural(over, 'канал', 'канала', 'каналов')
+                           : '🚀 Запустить сканирование';
+  }
+}
 async function submitAdIntelChannel() {
   const raw = document.getElementById('adIntelCh').value.trim();
   const errEl = document.getElementById('adIntelErr');
   if (!raw) { errEl.textContent='Укажите хотя бы один канал'; return; }
+  const list = _adIntelList(raw);
+  if (list.length > AD_INTEL_BATCH) {
+    errEl.textContent = 'За раз — не больше ' + num(AD_INTEL_BATCH)
+      + ' каналов. Сейчас их ' + num(list.length) + '.';
+    return;
+  }
   const btn = document.getElementById('adIntelBtn');
   btn.disabled=true; btn.textContent='Отправляю…';
   try {
@@ -34596,14 +34654,23 @@ function cleanerSelectAll(on) {
   vis.forEach(a => { if (on) CLEANER_SEL.add(a.id); else CLEANER_SEL.delete(a.id); });
   renderCleanerAccounts();
 }
+// Сервер берёт за раз не больше стольких аккаунтов и отказывает целиком.
+// Раньше владелец узнавал об этом ПОСЛЕ отметки трёхсот аккаунтов и нажатия
+// «Запустить» — отказ приходил на весь запрос, и отменить лишние приходилось
+// руками, не зная даже, сколько именно лишних.
+const CLEANER_MAX_ACCS = 200;
 function cleanerUpdateBtn() {
   const btn = document.getElementById('cleanerBtn'); if (!btn) return;
   const n = CLEANER_SEL.size;
-  txt('cleanerSelCnt', n ? '· выбрано '+n : '');
+  const over = Math.max(0, n - CLEANER_MAX_ACCS);
+  txt('cleanerSelCnt', n ? '· выбрано ' + num(n)
+      + (over ? ' · это на ' + num(over) + ' больше предела в ' + num(CLEANER_MAX_ACCS) : '') : '');
   const dry = CLEANER_OP!=='read_all_dialogs' && document.getElementById('cleanerDry').checked;
-  btn.disabled = !n;
+  btn.disabled = !n || !!over;
   btn.className = 'btn ' + (dry || CLEANER_OP==='read_all_dialogs' ? 'btn-p' : 'btn-d');
-  btn.textContent = !n ? 'Выберите аккаунты' : (dry ? '🧪 Посчитать' : '🚀 Запустить') + ' · ' + n + ' акк.';
+  btn.textContent = !n ? 'Выберите аккаунты'
+    : over ? 'Снимите ' + num(over) + ' ' + plural(over, 'аккаунт', 'аккаунта', 'аккаунтов')
+    : (dry ? '🧪 Посчитать' : '🚀 Запустить') + ' · ' + n + ' акк.';
 }
 function cleanerBody() {
   const v = id => document.getElementById(id);
@@ -42998,9 +43065,24 @@ let _wfEditIdx = null;
 let _wfBotIds = [];
 let _wfBotsPick = new Set();
 
-function openWfBotsModal() {
+async function openWfBotsModal() {
   if (!_currentWfId) return;
-  if (!BOTS.length) { toast('❗ Сначала загрузите боты'); return; }
+  // Раньше тут стояло «Сначала загрузите боты» — совет, которому с этого
+  // экрана последовать нельзя. И вторая половина беды: поиск в окне идёт ПО
+  // ЗАГРУЖЕННЫМ, а список ботов приходит страницей по 500, то есть бот за
+  // потолком страницы для сценария не существовал вовсе и «Ничего не
+  // найдено» было неправдой. Грузим сами и берём весь список (потолок ручки
+  // 5000).
+  if (!BOTS.length || BOTS_TOTAL > BOTS.length) {
+    try {
+      const d = await api('/api/miniapp/bots?limit=5000');
+      BOTS = listOf(d, 'bots');
+      BOTS_TOTAL = Number(totalOf(d, BOTS));
+    } catch (e) {
+      toast('⚠️ ' + errRu(e, 'Список ботов не загрузился'));
+      if (!BOTS.length) return;
+    }
+  }
   _wfBotsPick = new Set(_wfBotIds);
   document.getElementById('wfBotsFilter').value = '';
   document.getElementById('wfBotsErr').style.display = 'none';
@@ -43015,7 +43097,7 @@ function _wfBotsRender() {
     const id = Number(b.bot_id);
     const name = b.username ? '@' + b.username : (b.first_name || 'Бот #' + id);
     return `<label class="chk-row" style="display:flex;gap:8px;align-items:center;padding:6px 2px;cursor:pointer"><input type="checkbox" ${_wfBotsPick.has(id) ? 'checked' : ''} onchange="_wfBotsToggle(${id}, this.checked)"> <span>${esc(name)}</span>${b.is_active === false ? '<span class="hint">· отключён</span>' : ''}</label>`;
-  }).join('') || '<div class="hint">Ничего не найдено</div>');
+  }).join('') || '<div class="hint">Ничего не найдено среди ' + num(BOTS.length) + '</div>');
   document.getElementById('wfBotsCount').textContent = _wfBotsPick.size ? 'Отмечено ботов: ' + _wfBotsPick.size : 'Не отмечено — сценарий будет на всех ваших ботах';
 }
 
