@@ -119,6 +119,88 @@ async def test_send_failed_is_honest():
     assert res["status"] == "send_failed" and res["error"] == "smtp down"
 
 
+@pytest.mark.asyncio
+async def test_multi_mailbox_sends_from_each_without_mid_batch_duplicate():
+    """Выбор ящиков — письмо с КАЖДОГО, а не только с первого.
+
+    После успеха первого ящика дедуп по fingerprint считал остальные повтором
+    и молча не отправлял: «отправить с 3 ящиков» превращалось в одно письмо.
+    """
+    mailboxes = {
+        11: {"id": 11, "email": "a@example.com", "smtp_host": "smtp", "smtp_port": 465,
+             "smtp_pass": "", "auth_type": "oauth", "oauth_provider": "gmail",
+             "oauth_refresh_token": "", "oauth_access_token": "", "oauth_expires_at": None},
+        22: {"id": 22, "email": "b@example.com", "smtp_host": "smtp", "smtp_port": 465,
+             "smtp_pass": "", "auth_type": "oauth", "oauth_provider": "gmail",
+             "oauth_refresh_token": "", "oauth_access_token": "", "oauth_expires_at": None},
+    }
+    sent_from: list[str] = []
+    stored: list[str] = []
+
+    async def fake_mailbox(_pool, _owner, mailbox_id=None):
+        return mailboxes.get(int(mailbox_id)) if mailbox_id is not None else None
+
+    async def fake_send(mb, rcpts, subj, body):
+        sent_from.append(mb["email"])
+        return True, ""
+
+    async def fake_store(_pool, _owner, clean, ref_id, **kw):
+        # Каждый ящик пишет свою строку — и это не должно блокировать следующий.
+        stored.append(f"{ref_id}:{kw.get('status')}")
+
+    async def no_dup(*a, **k):
+        return None
+
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr(ar, "_primary_mailbox", fake_mailbox)
+    monkeypatch.setattr(ar, "_store", fake_store)
+    monkeypatch.setattr(ar, "find_recent_duplicate", no_dup)
+    try:
+        res = await ar.send_report_multi(
+            FakePool(), 42, _ok_data(), [11, 22], send_fn=fake_send)
+    finally:
+        monkeypatch.undo()
+    assert res["status"] == "sent" and res["sent"] == 2 and res["failed"] == 0
+    assert sent_from == ["a@example.com", "b@example.com"]
+    assert len(stored) == 2
+    assert [r["status"] for r in res["results"]] == ["sent", "sent"]
+
+
+@pytest.mark.asyncio
+async def test_multi_mailbox_still_blocks_an_actual_repeat():
+    """Повтор того же дела — по-прежнему не уходит ни с одного ящика."""
+    seen: list[str] = []
+
+    async def fake_mailbox(_pool, _owner, mailbox_id=None):
+        return {"id": int(mailbox_id or 1), "email": "x@example.com",
+                "smtp_host": "smtp", "smtp_port": 465, "smtp_pass": "",
+                "auth_type": "oauth", "oauth_provider": "gmail",
+                "oauth_refresh_token": "", "oauth_access_token": "",
+                "oauth_expires_at": None}
+
+    async def fake_send(mb, rcpts, subj, body):
+        seen.append(mb["email"])
+        return True, ""
+
+    async def fake_store(*a, **k):
+        return None
+
+    async def yes_dup(*a, **k):
+        return {"ref_id": "AR-OLD", "status": "sent", "created_at": "2026-01-01T00:00:00"}
+
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr(ar, "_primary_mailbox", fake_mailbox)
+    monkeypatch.setattr(ar, "_store", fake_store)
+    monkeypatch.setattr(ar, "find_recent_duplicate", yes_dup)
+    try:
+        res = await ar.send_report_multi(
+            FakePool(), 42, _ok_data(), [1, 2], send_fn=fake_send)
+    finally:
+        monkeypatch.undo()
+    assert res["status"] == "needs_review"
+    assert seen == [] and res["sent"] == 0
+
+
 def test_migration_registered():
     import os
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
