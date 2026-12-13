@@ -998,6 +998,45 @@ def _has_oversized_int(value, _depth: int = 0) -> bool:
     return False
 
 
+def _has_nul(value, _depth: int = 0) -> bool:
+    """Есть ли нулевой символ в строке тела (в ключе или значении).
+
+    Postgres не хранит U+0000 в text: запрос с ним падает
+    CharacterNotInRepertoireError, и ручка отвечает 500. Ни одно поле Mini App
+    его не содержит законно."""
+    if _depth > 32:
+        return False
+    if isinstance(value, str):
+        return "\x00" in value
+    if isinstance(value, dict):
+        return any(_has_nul(k, _depth + 1) or _has_nul(v, _depth + 1)
+                   for k, v in value.items())
+    if isinstance(value, list):
+        return any(_has_nul(v, _depth + 1) for v in value)
+    return False
+
+
+# Поля строки запроса со свободным текстом: длинная цепочка цифр в поиске —
+# законный запрос, а не число-id.
+_FREE_TEXT_QUERY_KEYS = frozenset(("q", "query", "search", "text", "term"))
+_DIGITS_RE = re.compile(r"-?\d{19,}")
+
+
+def query_shape_error(query) -> str | None:
+    """Текст отказа 400, если строка запроса заведомо не годится для базы.
+
+    Пробой GET-ручек (13.12.2026): `%00` в любом параметре ронял в 500 двадцать
+    ручек, число больше bigint в id/limit — ещё десять. Ручки читают
+    параметры кто как, поэтому проверка — одна, слоем."""
+    for key, val in query.items():
+        if "\x00" in key or "\x00" in val:
+            return "Недопустимый символ в запросе"
+        if (key not in _FREE_TEXT_QUERY_KEYS and _DIGITS_RE.fullmatch(val.strip())
+                and not (-_INT64_MAX - 1 <= int(val) <= _INT64_MAX)):
+            return "Слишком большое число в запросе"
+    return None
+
+
 def bad_body_response(request, exc: BaseException):
     """Ответ 400, если тело прислано сломанным; иначе None.
 
@@ -2971,6 +3010,13 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     # у многих для него свой текст.
     @web.middleware
     async def json_object_body_middleware(request: web.Request, handler):
+        # Строка запроса — тем же слоем, для любого метода (см. query_shape_error).
+        if request.path.startswith("/api/miniapp/") and request.query_string:
+            bad = query_shape_error(request.query)
+            if bad:
+                log.info("miniapp %s %s: строка запроса отклонена (%s)",
+                         request.method, request.path, bad)
+                return _err(bad, 400)
         if (request.method in ("POST", "PUT", "PATCH", "DELETE")
                 and request.path.startswith("/api/miniapp/")
                 and request.content_type == "application/json"
@@ -2989,6 +3035,10 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                     log.info("miniapp %s %s: число в теле за пределами int64",
                              request.method, request.path)
                     return _err("Слишком большое число в запросе", 400)
+                if _has_nul(parsed):
+                    log.info("miniapp %s %s: нулевой символ в теле",
+                             request.method, request.path)
+                    return _err("Недопустимый символ в запросе", 400)
         return await handler(request)
 
     app.middlewares.append(json_object_body_middleware)
