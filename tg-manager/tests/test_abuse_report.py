@@ -262,6 +262,64 @@ def test_complaint_submit_skips_duplicate_recheck_for_mailboxes():
                    for kw in call.keywords), "check_duplicate должен быть False"
 
 
+def test_image_subtype_detects_real_magic():
+    assert ar._image_subtype(b"\x89PNG\r\n\x1a\nxxxx") == "png"
+    assert ar._image_subtype(b"GIF89a") == "gif"
+    assert ar._image_subtype(b"\xff\xd8\xff\xd9") == "jpeg"
+
+
+def test_oauth_smtp_still_attaches_the_avatar():
+    """OAuth-ящик не должен терять вложение: раньше MIME с аватаром выбрасывался.
+
+    `_smtp_send_image_sync` собирал MIMEMultipart с картинкой, а ветка oauth
+    уходила в `_smtp_send_sync` с голым body — правообладатель получал письмо
+    без иллюстрации профиля.
+    """
+    import smtplib as _smtplib
+
+    sent: list[str] = []
+
+    class _FakeSMTP:
+        def __init__(self, *a, **k):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def starttls(self):
+            return None
+
+        def login(self, *a, **k):
+            raise AssertionError("oauth не должен уходить в login")
+
+        def docmd(self, *a, **k):
+            return 235, "ok"
+
+        def sendmail(self, from_addr, to_addr, raw):
+            sent.append(raw)
+
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr(_smtplib, "SMTP", _FakeSMTP)
+    monkeypatch.setattr(_smtplib, "SMTP_SSL", _FakeSMTP)
+    try:
+        ok, err = ar._smtp_send_image_sync(
+            "smtp.example.com", 587, "me@example.com", "token",
+            "me@example.com", "brand@example.com",
+            "Subject", "Body", "oauth",
+            image=b"\xff\xd8\xff\xd9", filename="ava.jpg")
+    finally:
+        monkeypatch.undo()
+    assert ok and not err
+    assert sent, "письмо не ушло"
+    raw = sent[0]
+    assert "ava.jpg" in raw or "image/jpeg" in raw or "image/" in raw, (
+        f"аватар не приложен к oauth-письму:\n{raw[:400]}")
+    assert "Body" in raw or "Qm9keQ==" in raw  # plain или base64 «Body»
+
+
 def test_migration_registered():
     import os
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
