@@ -63,6 +63,20 @@ def test_a_list_body_is_a_clean_400(monkeypatch):
     assert seen == []
 
 
+def test_shape_layer_ignores_can_read_body_lies(monkeypatch):
+    """False при живом теле не должно отключать проверку формы/чисел/NUL."""
+    monkeypatch.setattr(web.BaseRequest, "can_read_body", property(lambda self: False))
+    for raw, needle in (
+        ('["warmup"]', "объект"),
+        ('{"n": 1' + "0" * 30 + "}", "число"),
+        ('{"id": "a\\u0000b"}', "символ"),
+    ):
+        status, data, seen = _run(monkeypatch, _post(raw))
+        assert status == 400, raw
+        assert needle.lower() in data.get("error", "").lower(), (raw, data)
+        assert seen == [], raw
+
+
 def test_null_and_bare_values_are_refused(monkeypatch):
     for raw in ("null", "5", '"warmup"', "true"):
         status, _, seen = _run(monkeypatch, _post(raw))

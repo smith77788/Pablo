@@ -1173,7 +1173,15 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Unauthorized", 401)
         try:
             plan_id = int(request.match_info["plan_id"])
-            body = await request.json() if getattr(request, "can_read_body", False) else {}
+            # can_read_body в части клиентов/версий aiohttp — False при живом теле;
+            # без чтения JSON подтверждение назначения и названий не доходило,
+            # и честный запуск отвечал 409 «проверьте названия».
+            try:
+                body = await request.json()
+            except Exception:
+                body = {}
+            if not isinstance(body, dict):
+                body = {}
             confirmed = body.get("confirmed_destination")
             confirmed_titles = body.get("confirmed_title_review")
             if confirmed_titles is not None and (
