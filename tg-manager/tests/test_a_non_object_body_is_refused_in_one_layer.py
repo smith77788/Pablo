@@ -9,7 +9,6 @@ import asyncio
 
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
-
 from services import mini_app_api
 
 PATH = "/api/miniapp/next_actions/apply"
@@ -72,11 +71,11 @@ def test_null_and_bare_values_are_refused(monkeypatch):
 
 
 def test_an_object_still_reaches_the_handler(monkeypatch):
-    status, data, seen = _run(monkeypatch, _post('{"id": "warmup_more"}'))
+    _, data, seen = _run(monkeypatch, _post('{"id": "warmup_more"}'))
     assert seen == ["warmup_more"]
     assert data.get("error") == "Подсказка устарела"
 
 
 def test_broken_json_is_left_to_the_handler(monkeypatch):
-    status, _, seen = _run(monkeypatch, _post("{not json"))
+    _, _, seen = _run(monkeypatch, _post("{not json"))
     assert seen == [""]  # ручка сама решила, что делать с битым телом
