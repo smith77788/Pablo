@@ -1052,6 +1052,7 @@ POST /api/miniapp/bot/{bot_id}/auto_reply
 POST /api/miniapp/bot/{bot_id}/avatar
 POST /api/miniapp/bot/{bot_id}/deeplink
 POST /api/miniapp/bot/{bot_id}/funnel
+POST /api/miniapp/bot/{bot_id}/loadtest
 POST /api/miniapp/bot/{bot_id}/multigeo
 POST /api/miniapp/bot/{bot_id}/multigeo/apply
 POST /api/miniapp/bot/{bot_id}/multigeo/copy

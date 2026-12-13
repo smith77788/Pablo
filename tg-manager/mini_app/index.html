@@ -1907,6 +1907,18 @@ textarea.ff-control{resize:vertical}
   <div class="sub-sb" id="bd-body"><div class="spin-wrap"><div class="spin"></div></div></div>
 </div>
 
+<!-- ══════════════════════ BOT LOADTEST ══════════════════════ -->
+<div class="screen" id="s-bot-loadtest">
+  <div class="hdr">
+    <div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
+    <div class="hdr-title" id="ltTitle">⚡ Нагрузочный тест</div>
+  </div>
+  <div class="sub-sb">
+    <div class="hint" style="padding:0 16px 8px" id="ltBot"></div>
+    <div id="ltBody"></div>
+  </div>
+</div>
+
 <!-- ══════════════════════ AUTO-REPLIES ══════════════════════ -->
 <div class="screen" id="s-autoreplies">
   <div class="hdr">
@@ -43933,6 +43945,7 @@ function renderAudSegChart(segments) {
 <script src="screens/bots_list.js"></script>
 <script src="screens/bot_detail.js"></script>
 <script src="screens/bot_serverless.js"></script>
+<script src="screens/bot_loadtest.js"></script>
 <script src="screens/bot_settings.js"></script>
 <script src="screens/bot_factory.js"></script>
 <script src="screens/bot_mesh.js"></script>
