@@ -1296,8 +1296,18 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             from services import error_digest
 
-            return _json_resp(await error_digest.owner_failures(
-                pool, uid, days=days, limit=limit))
+            d = await error_digest.owner_failures(pool, uid, days=days, limit=limit)
+            # Итог называем ЗДЕСЬ, а не только в движке: обрезанный список
+            # причин читается как «вот все мои беды», и невидимая третья
+            # причина означает, что чинят не её.
+            return _json_resp({
+                "days": d["days"],
+                "finished": d["finished"],
+                "failed": d["failed"],
+                "groups": d["groups"],
+                "groups_total": d["groups_total"],
+                "has_more": d["has_more"],
+            })
         except Exception:
             log.exception("operations_failures uid=%d", uid)
             return _err("Не удалось собрать сводку сбоев", 500)

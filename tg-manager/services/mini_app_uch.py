@@ -141,7 +141,21 @@ def setup_routes(app: web.Application, pool) -> None:
     async def uch_contacts(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid: return _err("Unauthorized", 401)
-        filters = _contact_filters(request)
+        # Посмотреть СОХРАНЁННЫЙ сегмент тем же списком. Экран сегментов давал
+        # сразу «Написать» и «Пригласить», а увидеть, кто туда попал, было
+        # негде: отборов там больше, чем умеет собрать единственный чип списка
+        # (сегмент из фразы комбинирует оси). Условие берём из самого сегмента,
+        # а не пересобираем по параметрам — тогда «вижу» и «действую» это
+        # буквально один и тот же `_segment_where`.
+        seg_id = validate_integer(request.query.get("segment_id"), min_val=1)
+        seg_filters = None
+        if seg_id is not None:
+            from services.contacts_hub.repository import get_segment_filters
+
+            seg_filters = await get_segment_filters(pool, uid, seg_id)
+            if seg_filters is None:
+                return _err("Сегмент не найден", 404)
+        filters = seg_filters if seg_filters is not None else _contact_filters(request)
         # Пагинация: без неё список молча обрезался дефолтным limit=100 — при 2.9к+
         # контактов пользователь видел «лишь десятки» и не мог долистать до
         # остальных. limit зажат, offset — для «Показать ещё».
@@ -159,6 +173,11 @@ def setup_routes(app: web.Application, pool) -> None:
                                         **filters)
             result['offset'] = offset
             result['limit'] = limit
+            if seg_id is not None:
+                from services.contacts_hub.segments import describe_filters
+
+                result['segment_id'] = seg_id
+                result['segment_ru'] = describe_filters(seg_filters or {})
             return _json_resp(result)
         except Exception:
             log.exception("uch_contacts")
@@ -871,7 +890,15 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Unauthorized", 401)
         try:
             from services.contacts_hub.repository import list_segments
-            return _json_resp({"segments": await list_segments(pool, uid)})
+            from services.contacts_hub.segments import describe_filters
+
+            segs = await list_segments(pool, uid)
+            # Срез словами — чтобы «Написать» не ушло по не тому сегменту:
+            # имя и число их не различают. Подписи собирает сервер, рядом с
+            # разбором осей (см. segments.describe_filters).
+            for seg in segs:
+                seg["filters_ru"] = describe_filters(seg.get("filters") or {})
+            return _json_resp({"segments": segs})
         except Exception:
             log.exception("uch_segments_list uid=%s", uid)
             return _err(_INTERNAL_ERROR, 500)
@@ -2320,9 +2347,21 @@ def setup_routes(app: web.Application, pool) -> None:
                 if not _UUID_RE.match(x):
                     return None, "Неверный идентификатор контакта"
             return ids, None
-        filters = _contact_filters(request)
-        if not _filters_are_set(filters):
-            return None, None
+        # Экран выгрузки берёт параметры у `contactFilterParams()`, а она в
+        # режиме просмотра сохранённого сегмента шлёт ОДИН `segment_id`. Без
+        # этой ветки ни один чип не выставлен, срез считается пустым, и
+        # «выгрузить, что вижу» молча отдавало бы весь справочник.
+        seg_id = validate_integer(request.query.get('segment_id'), min_val=1)
+        if seg_id is not None:
+            from services.contacts_hub.repository import get_segment_filters
+            seg_filters = await get_segment_filters(pool, uid, seg_id)
+            if seg_filters is None:
+                return None, "Сегмент не найден"
+            filters = seg_filters
+        else:
+            filters = _contact_filters(request)
+            if not _filters_are_set(filters):
+                return None, None
         from services.contacts_hub.repository import get_contacts
         res = await get_contacts(pool, uid, limit=_EXPORT_SLICE_CAP, offset=0,
                                  **filters)

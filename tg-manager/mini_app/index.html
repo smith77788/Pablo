@@ -17346,7 +17346,13 @@ async function loadOpsFailures() {
     // Доля от завершившихся: «120 сбоев» без неё не прочитать — это процент
     // или половина.
     const share = fin ? ' · ' + Math.round(failed * 100 / fin) + '% от завершившихся' : '';
-    const head = `<p>Сорвалось ${num(failed)} из ${num(fin)}${share}</p>`;
+    // Причин бывает больше, чем приехало: без этой подписи обрезанный список
+    // читается как «вот все мои беды», и чинят не ту причину.
+    const gt = Number(d && d.groups_total || groups.length);
+    const cut = gt > groups.length
+      ? `<p style="color:var(--hint);font-size:12px">Показаны ${num(groups.length)} частых причин из ${num(gt)}</p>`
+      : '';
+    const head = `<p>Сорвалось ${num(failed)} из ${num(fin)}${share}</p>` + cut;
     host.innerHTML = head + groups.map(g => `
       <div class="row">
         <div class="row-body">
@@ -23740,6 +23746,10 @@ async function applySeoAll() {
 let CONTACT_FILTER = null;
 let CONTACT_GENDER = null;     // 'm' | 'f' | 'unknown' | null — доп. ось сегмента
 let CONTACT_STAGE = null;      // CRM-стадия | null
+// Просмотр состава СОХРАНЁННОГО сегмента: {id, name} | null. Пока он включён,
+// список и массовое действие берут фильтры сегмента С СЕРВЕРА, а не чипы экрана —
+// иначе «вижу состав сегмента, пишу по чипам» разошлись бы снова.
+let CONTACT_SEGMENT = null;
 let SEGMENT_WHOLE = false;     // действие по всему срезу (а не по галочкам)
 let SEGMENT_TARGET = null;     // {mode:'whole',filters} | {mode:'ids',ids} — для модалок
 
@@ -23796,7 +23806,7 @@ function _currentSegmentFilters() {
   delete f.excluded_only;
   return f;
 }
-function openContacts() { push('s-contacts'); txt('contactsList','<div class="spin-wrap"><div class="spin"></div></div>'); loadContacts(); loadContactStats(); }
+function openContacts() { CONTACT_SEGMENT = null; push('s-contacts'); txt('contactsList','<div class="spin-wrap"><div class="spin"></div></div>'); loadContacts(); loadContactStats(); }
 
 // ══════════════════════ ХРАНИЛИЩЕ (Echo Vault) ══════════════════════
 // Архив бизнес-переписки: список чатов → сообщения (с пометками «изменено»/
@@ -24211,6 +24221,8 @@ function lastSeenLabel(t, at) {
 // первой правке фильтра.
 function contactFilterParams() {
   const params = new URLSearchParams();
+  // Смотрим состав сохранённого сегмента — отбор целиком задаёт он сам.
+  if (CONTACT_SEGMENT) { params.set('segment_id', CONTACT_SEGMENT.id); return params; }
   const q = (document.getElementById('contactSearch')?.value||'').trim();
   if (q) params.set('search', q);
   if (CONTACT_FILTER === 'favorite') params.set('favorite', '1');
@@ -24659,6 +24671,9 @@ function toggleWelcomeAb(el) {
 
 // Что за цель у сегментного действия: весь срез (фильтры) или отмеченные id.
 function _segmentTargetInit() {
+  // Смотрим состав сохранённого сегмента — действие идёт ровно по нему,
+  // тем же путём, что и кнопки на карточке сегмента.
+  if (CONTACT_SEGMENT) return {mode:'saved', id: CONTACT_SEGMENT.id};
   if (SEGMENT_WHOLE && CONTACT_FILTER === 'excluded') {
     toast('🙈 Это личные контакты — они вне рассылок и инвайтов. Снимите пометку или отметьте нужных вручную');
     return null;
@@ -24696,15 +24711,37 @@ async function openSavedSegments() {
     box.innerHTML = segs.map(s=>`<div class="li" style="flex-direction:column;align-items:stretch;gap:8px">
       <div style="display:flex;align-items:center;gap:8px">
         <div class="li-body"><div class="li-name">${esc(s.name)}</div>
-          <div class="li-sub">${s.count!=null?('👥 '+num(s.count)+' контактов'):'—'}</div></div>
+          <div class="li-sub">${s.count!=null?('👥 '+num(s.count)+' контактов'):'—'}</div>
+          <!-- Что именно отбирает сегмент. Имя и число его не описывают, а
+               «Написать» по не тому сегменту — это массовая отправка не той
+               аудитории. Подписи приходят с сервера (describe_filters). -->
+          <div class="li-sub" style="color:var(--hint);white-space:normal">${
+            (s.filters_ru && s.filters_ru.length)
+              ? esc(s.filters_ru.join(' · '))
+              : 'Весь справочник — без отбора'}</div></div>
         <span class="icon-tap" style="color:var(--red);font-size:14px" onclick="deleteSavedSegment(${s.id}, this)" role="button" tabindex="0" aria-label="Удалить">🗑</span>
       </div>
       <div style="display:flex;gap:6px">
+        <button class="btn btn-s" style="flex:1 1 auto;font-size:12px" onclick="viewSavedSegment(${s.id}, '${escJs(s.name||'')}')">👁 Кто внутри</button>
         <button class="btn btn-p" style="flex:1 1 auto;font-size:12px" onclick="segmentActFromSaved(${s.id},'write')">✍️ Написать</button>
         <button class="btn btn-s" style="flex:1 1 auto;font-size:12px" onclick="segmentActFromSaved(${s.id},'invite')">➕ Пригласить</button>
       </div>
     </div>`).join('');
   } catch(e){ box.innerHTML = errHtml(errRu(e),'openSavedSegments()'); }
+}
+// Открыть состав сохранённого сегмента в обычном списке контактов. Имя и число
+// не говорят, КТО внутри, а «Написать» по сегменту — массовая отправка: увидеть
+// людей до отправки важнее, чем доверять подписи.
+function viewSavedSegment(id, name) {
+  CONTACT_SEGMENT = {id, name: name || 'Сегмент'};
+  CONTACT_FILTER = null; CONTACT_GENDER = null; CONTACT_STAGE = null;
+  CONTACT_GROUP = null; CONTACT_ACCOUNT = null;
+  CONTACT_SELECTED.clear();
+  const q = document.getElementById('contactSearch'); if (q) q.value = '';
+  document.querySelectorAll('#contactFilterSeg [data-f]').forEach(b => b.classList.remove('on'));
+  push('s-contacts');
+  txt('contactsList','<div class="spin-wrap"><div class="spin"></div></div>');
+  loadContacts();
 }
 async function deleteSavedSegment(id, _el) {
   if (!await confirmDelete('Удалить сегмент', _el, '(контакты не трогаются)')) return;
@@ -26321,16 +26358,25 @@ function cgClearGroup() {
   loadContacts();
 }
 
+// Выйти из просмотра состава сегмента обратно в обычный список.
+function contactClearSegment() {
+  CONTACT_SEGMENT = null;
+  cgRenderBanner();
+  loadContacts();
+  loadContactStats();
+}
+
 function cgRenderBanner() {
   const el = document.getElementById('contactGroupBar');
   if (!el) return;
-  const what = CONTACT_GROUP ? {ico:'📁', lbl:'Группа', name:CONTACT_GROUP.name}
-             : CONTACT_ACCOUNT ? {ico:'📡', lbl:'Аккаунт', name:CONTACT_ACCOUNT.name}
+  const what = CONTACT_SEGMENT ? {ico:'📂', lbl:'Сегмент', name:CONTACT_SEGMENT.name, off:'contactClearSegment()'}
+             : CONTACT_GROUP ? {ico:'📁', lbl:'Группа', name:CONTACT_GROUP.name, off:'cgClearGroup()'}
+             : CONTACT_ACCOUNT ? {ico:'📡', lbl:'Аккаунт', name:CONTACT_ACCOUNT.name, off:'cgClearGroup()'}
              : null;
   if (!what) { el.style.display = 'none'; el.innerHTML = ''; return; }
   el.style.display = 'block';
   el.innerHTML = `<span>${what.ico} ${what.lbl}: <b>${esc(what.name)}</b></span>`
-    + `<span class="icon-tap" onclick="cgClearGroup()" role="button" tabindex="0" aria-label="Снять фильтр" style="float:right">✕</span>`;
+    + `<span class="icon-tap" onclick="${what.off}" role="button" tabindex="0" aria-label="Снять фильтр" style="float:right">✕</span>`;
 }
 
 // Отправить выбранные контакты в группу.

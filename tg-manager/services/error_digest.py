@@ -125,7 +125,12 @@ async def owner_failures(pool, owner_id: int, days: int = 7,
               AND finished_at > now() - make_interval(days => $2)
             ORDER BY finished_at DESC
             LIMIT $3""", owner_id, days, _MAX_ROWS)
-    groups = group_failures(rows, limit)
+    # Групп бывает больше, чем помещается в ответ, и обрезанный список читается
+    # как «вот все мои беды». Считаем ВСЕ группы и говорим, сколько за потолком:
+    # по этой сводке решают, что чинить, и невидимая третья причина означает,
+    # что чинят не её.
+    all_groups = group_failures(rows, 10_000)
+    groups = all_groups[:limit]
     for g in groups:
         g.pop("users", None)
     return {
@@ -133,4 +138,6 @@ async def owner_failures(pool, owner_id: int, days: int = 7,
         "finished": int(totals["finished"] or 0) if totals else 0,
         "failed": int(totals["failed"] or 0) if totals else 0,
         "groups": groups,
+        "groups_total": len(all_groups),
+        "has_more": len(all_groups) > len(groups),
     }

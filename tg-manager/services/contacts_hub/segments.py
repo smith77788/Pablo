@@ -76,6 +76,53 @@ def segment_filters(src: dict) -> dict:
     }
 
 
+# Подписи осей среза — НА СЕРВЕРЕ, рядом с их разбором. Сохранённый сегмент
+# показывался владельцу одним именем и числом: «Написать» по не тому сегменту —
+# это массовое сообщение не той аудитории, а отличить «Premium в переговорах» от
+# «Premium с телефоном» было нечем. Собирай подписи экран у себя — они разошлись
+# бы с разбором на первой же новой оси.
+_AXIS_RU = {
+    "favorite_only": "⭐ избранные",
+    "premium_only": "💎 Premium",
+    "multi_only": "👥 мульти-аккаунт",
+    "mutual_only": "↔ взаимные",
+    "with_phone_only": "📱 с телефоном",
+    "with_username_only": "с ником",
+    "excluded_only": "🙈 личные",
+}
+_GENDER_RU = {"m": "♂ мужчины", "f": "♀ женщины", "unknown": "пол не определён"}
+
+
+def describe_filters(f: dict) -> list[str]:
+    """Срез словами — по одной короткой подписи на ось. Пустой срез → []."""
+    out: list[str] = []
+    f = f or {}
+    search = (f.get("search") or "").strip()
+    if search:
+        out.append("поиск «" + search[:40] + "»")
+    tag = (f.get("tag") or "").strip()
+    if tag:
+        out.append("#" + tag[:30])
+    for key, label in _AXIS_RU.items():
+        if f.get(key):
+            out.append(label)
+    g = _GENDER_RU.get(f.get("gender"))
+    if g:
+        out.append(g)
+    stage = (f.get("crm_stage") or "").strip()
+    if stage:
+        try:
+            from services.contacts_hub.crm_engine import STAGE_LABELS
+        except Exception:
+            STAGE_LABELS = {}
+        out.append("стадия: " + str(STAGE_LABELS.get(stage, stage)))
+    if f.get("group_id"):
+        out.append("одна группа контактов")
+    if f.get("account_id"):
+        out.append("контакты одного аккаунта")
+    return out
+
+
 def _valid_ids(raw) -> list[str]:
     """Идентификаторы контактов из тела запроса.
 
