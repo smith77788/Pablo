@@ -46,15 +46,19 @@ def test_accounts_run_in_parallel_not_one_by_one():
 
 
 def test_skip_after_restart_counts_starts_not_accounts():
-    """Повтор: уже отработанный аккаунт двигает ok_count на starts_per_account.
+    """Повтор: уже отработанный аккаунт добирает остаток /start в ok_count.
 
-    total = accounts × starts_per_account; skip с `ok_count += 1` показывал
-    «1 из 10» на аккаунте, который честно выполнил 5 стартов.
+    total = accounts × starts_per_account; голый `ok_count += 1` показывал
+    «1 из 10» на аккаунте, который честно выполнил 5 стартов. Контракт
+    resume требует ровно `ok_count += 1` и `done_items=done_items+1` на skip —
+    остаток добираем отдельной строкой.
     """
     src = inspect.getsource(op_worker._exec_boost_bot_starts)
     skip = src.split("_already_done", 1)[1].split("_work.append", 1)[0]
-    assert "ok_count += starts_per_account" in skip, (
-        "skip начисляет не те /start, что live-путь:\n" + skip)
+    assert "ok_count += 1" in skip
+    assert "done_items=done_items+1" in skip
+    assert "ok_count += starts_per_account - 1" in skip, (
+        "skip не добирает остаток /start:\n" + skip)
     assert "done_items=done_items+$2" in skip
     assert "Параллельно всеми аккаунтами" in src or "залп" in src.lower() or "параллельно" in src.lower()
 

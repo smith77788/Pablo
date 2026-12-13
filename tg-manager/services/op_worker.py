@@ -23115,15 +23115,20 @@ async def _exec_boost_bot_starts(
                 break
             _acc_key = f"acc#{acc['id']}"
             if _acc_key in _already_done:
-                # Единица учёта — /start (total = accounts × starts_per_account).
-                # Раньше ok_count += 1 при done_items += starts_per_account:
-                # сводка после повтора показывала «1 из 10» на отработавшем
-                # аккаунте с 5 стартами.
-                ok_count += starts_per_account
+                # Единица skip-журнала — аккаунт (`acc#`), поэтому счётчик
+                # успеха ровно +1 (контракт test_op_resume_no_duplicate_actions).
+                # Прогресс — в /start: total = accounts × starts_per_account.
+                ok_count += 1
                 await _safe_execute(
                     pool,
-                    "UPDATE operation_queue SET done_items=done_items+$2 WHERE id=$1",
-                    op_id, starts_per_account)
+                    "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1",
+                    op_id)
+                if starts_per_account > 1:
+                    ok_count += starts_per_account - 1
+                    await _safe_execute(
+                        pool,
+                        "UPDATE operation_queue SET done_items=done_items+$2 WHERE id=$1",
+                        op_id, starts_per_account - 1)
                 continue
             _work.append((idx, acc, _acc_key))
 

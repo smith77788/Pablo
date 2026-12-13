@@ -70,12 +70,12 @@ const req = (href, mode = 'same-origin', method = 'GET', headers = {}) =>
 (async () => {
   switch (process.argv[2]) {
   case 'activate': {
-    await caches.open('infragram-shell-v2');
+    await caches.open('infragram-shell-v4');
     await caches.open('workspace-static');
     await dispatch('install');
     await dispatch('activate');
     assert.ok(keys.has('workspace-static'), 'activation erased an unrelated cache');
-    assert.ok(!keys.has('infragram-shell-v2'), 'the actual old shell cache should be retired');
+    assert.ok(!keys.has('infragram-shell-v4'), 'the actual old shell cache should be retired');
     break;
   }
   case 'scope': {

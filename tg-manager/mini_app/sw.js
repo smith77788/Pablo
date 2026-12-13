@@ -2,7 +2,7 @@
  * The install-time shell is fetched without credentials so launch navigation
  * can fall back offline without persisting a user-specific response or URL.
  */
-const CACHE = 'infragram-shell-v4';
+const CACHE = 'infragram-shell-v5';
 const ROOT = new URL(self.registration.scope);
 const SHELL = ['.', 'manifest.webmanifest', 'telegram-web-app.js',
                'icon.svg', 'icon-maskable.svg'];
