@@ -2550,13 +2550,26 @@ async def _retry_total_items(pool: asyncpg.Pool, op_id: int, src_total) -> int:
 
 
 async def has_pending_dead_letter_receipt(pool, owner_id: int, hours: int) -> bool:
-    return bool(await pool.fetchval(
-        """SELECT EXISTS (
-            SELECT 1 FROM operation_queue WHERE owner_id=$1 AND status='failed'
-              AND dead_letter_receipt_due_at IS NOT NULL AND result IS NULL
-              AND created_at > now() - ($2 * INTERVAL '1 hour')
-        )""", owner_id, hours,
-    ))
+    """Есть ли у владельца сорвавшаяся операция, чей разбор ещё не пришёл.
+
+    Фейлится ЗАКРЫТО (False) намеренно: это подсказка к ответу «повторять
+    нечего», а не замок перед необратимым действием. Блип базы здесь ронял весь
+    `resubmit_unfinished` уже ПОСЛЕ того, как повторять было нечего, — и
+    владелец получал «не удалось повторить» там, где верный ответ «нечего
+    повторять». Наоборот — объявить разбор ожидающимся на сбое — хуже: это
+    запрещает повтор, которого никто не запрещал.
+    """
+    try:
+        return bool(await pool.fetchval(
+            """SELECT EXISTS (
+                SELECT 1 FROM operation_queue WHERE owner_id=$1 AND status='failed'
+                  AND dead_letter_receipt_due_at IS NOT NULL AND result IS NULL
+                  AND created_at > now() - ($2 * INTERVAL '1 hour')
+            )""", owner_id, hours,
+        ))
+    except Exception as exc:
+        log.warning("has_pending_dead_letter_receipt owner=%s: %s", owner_id, exc)
+        return False
 
 
 async def resubmit_unfinished(

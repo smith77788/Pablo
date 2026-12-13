@@ -117,6 +117,18 @@ async def _recover_owner(
     return actions
 
 
+async def recover_now(pool: asyncpg.Pool, owner_id: int) -> list[RecoveryAction]:
+    """Ручной прогон самопочинки по одному владельцу — ЕДИНСТВЕННАЯ дверь для UI.
+
+    И бот («Здоровье инфраструктуры»), и мини-апп зовут её, а не `_recover_owner`
+    напрямую: иначе у двух поверхностей разъезжается `report_trigger`, и записи
+    в `recovery_events` перестают отличать ручной прогон от фонового. Бота здесь
+    нет намеренно — сообщения о находках владельцу отправлять не надо, он сам
+    смотрит на результат прогона.
+    """
+    return await _recover_owner(pool, None, owner_id, report_trigger="manual")
+
+
 # ─── Account Recovery ─────────────────────────────────────────────────────────
 
 

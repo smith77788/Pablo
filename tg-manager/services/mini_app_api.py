@@ -10465,13 +10465,91 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         # починок за сутки» выглядели одинаково.
         rec_total = await _safe_count(
             pool, "SELECT COUNT(*) FROM recovery_events WHERE owner_id=$1", uid)
+        # Оценка здоровья 0–100 и её тренд. Это число считает
+        # `recovery_engine.take_health_snapshot`, бот печатает его первой
+        # строкой «Здоровья инфраструктуры» — а на экране его не было вовсе:
+        # владелец видел список находок, но не видел, стало лучше или хуже.
+        # Считаем только на первой странице: «показать ещё» листает журнал
+        # починок, и пересчитывать из-за него снимок незачем.
+        health: dict = {}
+        if not rec_offset:
+            try:
+                from services import recovery_engine as _rec
+
+                cur = await _rec.get_current_health(pool, uid)
+                score = cur.get("health_score")
+                trend = await _safe_fetch(
+                    pool,
+                    "SELECT health_score, snapshot_at FROM system_health_snapshots "
+                    "WHERE owner_id=$1 ORDER BY snapshot_at DESC LIMIT 24", uid)
+                points = [
+                    {"score": int(r["health_score"] or 0), "at": r["snapshot_at"]}
+                    for r in reversed(trend or []) if r["health_score"] is not None
+                ]
+                scores = [p["score"] for p in points]
+                health = {
+                    "score": int(score) if score is not None else None,
+                    "trend": points,
+                    "min": min(scores) if scores else None,
+                    "max": max(scores) if scores else None,
+                    "avg": round(sum(scores) / len(scores)) if scores else None,
+                }
+            except Exception:
+                log.exception("infra_health_overview health uid=%d", uid)
+                health = {}
         return _json_resp({
             "alerts": alerts,
+            "health": health,
             "recovery": [dict(r) for r in recovery],
             "recovery_total": rec_total,
             "recovery_page": _page_meta(rec_offset, rec_limit,
                                         len(recovery), rec_total),
         })
+
+    async def infra_health_recover(request: web.Request) -> web.Response:
+        """Запустить самопочинку сейчас — то, что в боте делает «🔄 Запустить».
+
+        Движок самовосстановления (`recovery_engine`) чинит аккаунты, прокси,
+        очередь и зависшие операции сам раз в пятнадцать минут, и ПРОСИТЬ его
+        пройтись сейчас можно было только из бота. Владельцу, который смотрит
+        на оповещение в мини-аппе, оставалось ждать следующего цикла.
+
+        Два тапа подряд не дают двух прогонов: прогон идёт под
+        `pg_try_advisory_xact_lock` по владельцу, и второй получает честный
+        отказ, а не вторую попытку чинить то же самое (переназначение прокси и
+        охлаждение аккаунта идемпотентны не везде).
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import recovery_engine as _rec
+        try:
+            async with pool.acquire() as conn:
+                async with conn.transaction():
+                    got = await conn.fetchval(
+                        "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))",
+                        f"infra-recover:{uid}")
+                    if not got:
+                        return _err("Самопочинка уже идёт — подождите, она вот-вот "
+                                    "закончится", 409)
+                    actions = await _rec.recover_now(pool, uid)
+        except Exception:
+            log.exception("infra_health_recover uid=%d", uid)
+            return _err("Не удалось запустить самопочинку", 500)
+        rows = [{
+            "recovery_type": a.recovery_type,
+            "target_type": a.target_type,
+            "target_id": a.target_id,
+            "action": a.action,
+            "status": a.status,
+            "severity": a.severity,
+            "label": str((a.details or {}).get("label") or "")[:120],
+        } for a in actions]
+        counts: dict[str, int] = {}
+        for a in actions:
+            counts[a.status] = counts.get(a.status, 0) + 1
+        return _json_resp({"ok": True, "total": len(rows),
+                           "counts": counts, "actions": rows[:20]})
 
     # ── Swarm ─────────────────────────────────────────────────────────────────
 
@@ -11794,6 +11872,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     app.router.add_get("/api/miniapp/infra_health", infra_health_overview)
     app.router.add_post("/api/miniapp/infra_health/anomaly/{anomaly_id}/resolve", infra_health_resolve)
     app.router.add_post("/api/miniapp/infra_health/resolve_all", infra_health_resolve_all)
+    app.router.add_post("/api/miniapp/infra_health/recover", infra_health_recover)
     app.router.add_post("/api/miniapp/infra_health/mute/{anomaly_type}", infra_health_mute)
     # Swarm
     app.router.add_get("/api/miniapp/swarm", swarm_metrics)

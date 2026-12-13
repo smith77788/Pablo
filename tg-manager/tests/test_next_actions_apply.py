@@ -10,11 +10,23 @@ from services.mini_app_api import _retry_failed_ops_core
 
 
 class _Pool:
-    def __init__(self, rows):
+    """Двойник пула. `fetchval` обязателен: когда повторять нечего,
+    `resubmit_unfinished` спрашивает у базы, не ждёт ли владелец разбора
+    сорвавшейся операции (`has_pending_dead_letter_receipt`). Без этого метода
+    тест падал на AttributeError и не проверял НИЧЕГО из того, ради чего
+    написан."""
+
+    def __init__(self, rows, *, fetchval=False):
         self._rows = rows
+        self._fetchval = fetchval
 
     async def fetch(self, q, *a):
         return self._rows
+
+    async def fetchval(self, q, *a):
+        if isinstance(self._fetchval, BaseException):
+            raise self._fetchval
+        return self._fetchval
 
 
 async def test_retry_skips_mass_publish_and_submits_rest(monkeypatch):
@@ -68,6 +80,18 @@ async def test_retry_empty(monkeypatch):
     monkeypatch.setattr(obus, "submit", fake_submit)
     res = await _retry_failed_ops_core(_Pool([]), uid=1)
     assert (res["ok"], res["retried"], res["skipped"]) == (True, 0, 0)
+    assert res["receipt_pending"] is False
+
+
+async def test_a_db_blip_does_not_turn_nothing_to_retry_into_an_error():
+    """Блип базы на подсказке о разборе не должен ронять весь ответ.
+
+    Спрашивается она только тогда, когда повторять нечего, — то есть ответ
+    «нечего повторять» превращался в «не удалось повторить» на ровном месте."""
+    res = await _retry_failed_ops_core(
+        _Pool([], fetchval=RuntimeError("база моргнула")), uid=1)
+    assert (res["ok"], res["retried"]) == (True, 0)
+    assert res["receipt_pending"] is False
 
 
 async def test_build_ecosystem_core_creates_and_adds_channels(monkeypatch):

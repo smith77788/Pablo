@@ -349,7 +349,7 @@ async def cb_hc_run_recovery(
         from services import recovery_engine
 
         # Запустить recovery engine для этого пользователя
-        actions = await recovery_engine._recover_owner(pool, None, owner_id, report_trigger="manual")
+        actions = await recovery_engine.recover_now(pool, owner_id)
         success = [a for a in actions if a.status == "success"]
         skipped = [a for a in actions if a.status == "skipped"]
         observed = [a for a in actions if a.status == "observed"]

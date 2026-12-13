@@ -225,8 +225,17 @@ def setup_routes(app: web.Application, pool) -> None:
                 )
             except Exception:
                 events = []
+            # Авто-управление — opt-in флаг в meta.auto_manage, который читает
+            # фоновый цикл `ecosystem_brain.run_auto_management` (раз в 6 часов
+            # добавляет новые каналы владельца и убирает мёртвые). Отдельным
+            # полем, а не внутри `meta`: asyncpg отдаёт jsonb СТРОКОЙ, и экран
+            # читал бы его как текст.
+            from services import ecosystem_brain as _eb
+
+            auto_manage = await _eb.is_auto_manage_enabled(pool, eco_id, uid)
             return _json_resp({
                 "eco": dict(eco),
+                "auto_manage": bool(auto_manage),
                 "members": members,
                 "members_total": int(members_total or len(members)),
                 "events": [dict(ev) for ev in events],
@@ -235,6 +244,34 @@ def setup_routes(app: web.Application, pool) -> None:
         except Exception:
             log.exception("ecosystem_detail uid=%d eco=%d", uid, eco_id)
             return _err(_INTERNAL_ERROR, 500)
+
+    async def ecosystem_auto_manage(request: web.Request) -> web.Response:
+        """Включить/выключить авто-управление экосистемой — только из бота было.
+
+        Флаг читает фоновый цикл `ecosystem_brain.run_auto_management`: раз в
+        шесть часов он добавляет в экосистему недавно заведённые каналы
+        владельца и убирает те, что перестали публиковать. Переключатель жил
+        ТОЛЬКО кнопкой в боте, то есть владелец, ведущий экосистемы из
+        приложения, не мог ни включить это, ни узнать, включено ли.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        eco_id = validate_integer(request.match_info.get("eco_id"), min_val=1)
+        if eco_id is None:
+            return _err("Неверный идентификатор экосистемы", 400)
+        try:
+            data = await request.json()
+        except Exception:
+            data = {}
+        enabled = bool((data or {}).get("enabled"))
+        from services import ecosystem_brain as _eb
+
+        # Скоуп держит сам UPDATE движка (WHERE id=$1 AND owner_id=$2);
+        # «не нашлось» = чужая или удалённая экосистема.
+        if not await _eb.set_auto_manage(pool, eco_id, uid, enabled):
+            return _err("Экосистема не найдена", 404)
+        return _json_resp({"ok": True, "auto_manage": enabled})
 
     # Подписи видов дрейфа — НА СЕРВЕРЕ: в боте такой же список лежит в
     # обработчике, и экран мини-аппа, собери он подписи у себя, разошёлся бы с
@@ -1396,6 +1433,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/ecosystem/{eco_id}", ecosystem_detail)
     app.router.add_post("/api/miniapp/ecosystem/{eco_id}/auto_discover", ecosystem_auto_discover)
     app.router.add_post("/api/miniapp/ecosystem/{eco_id}/resync", ecosystem_resync)
+    app.router.add_post("/api/miniapp/ecosystem/{eco_id}/auto_manage", ecosystem_auto_manage)
     app.router.add_post("/api/miniapp/ecosystem/{eco_id}/member/drop", ecosystem_member_drop)
     app.router.add_get("/api/miniapp/ecosystem/{eco_id}/drift", ecosystem_drift)
     app.router.add_post("/api/miniapp/ecosystem", ecosystem_create)

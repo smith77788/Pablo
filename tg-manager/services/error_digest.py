@@ -96,3 +96,41 @@ async def top_failures(pool, days: int = 7, limit: int = 15) -> dict:
         "users_hit": int(totals["users_hit"] or 0) if totals else 0,
         "groups": group_failures(rows, limit),
     }
+
+
+async def owner_failures(pool, owner_id: int, days: int = 7,
+                         limit: int = 15) -> dict:
+    """То же, но по операциям ОДНОГО владельца — для мини-аппа.
+
+    `top_failures` считает по всей платформе и годится только админке. Владелец
+    же видел причины сбоев поштучно: журнал операций показывает текст ошибки в
+    карточке, то есть «одно и то же третий день» и «три разные беды» выглядели
+    одинаково. Здесь те же группы «вид операции + причина», но в своём срезе;
+    `users_hit` тут смысла не имеет и не возвращается.
+    """
+    days = max(1, min(int(days), 90))
+    totals = await pool.fetchrow(
+        """SELECT COUNT(*) FILTER (WHERE status <> 'cancelled') AS finished,
+                  COUNT(*) FILTER (WHERE status = 'failed') AS failed
+             FROM operation_queue
+            WHERE owner_id = $1
+              AND finished_at > now() - make_interval(days => $2)""",
+        owner_id, days)
+    rows = await pool.fetch(
+        """SELECT id, owner_id, op_type, finished_at,
+                  COALESCE(NULLIF(error_msg, ''), last_error, '') AS error
+             FROM operation_queue
+            WHERE owner_id = $1
+              AND status = 'failed'
+              AND finished_at > now() - make_interval(days => $2)
+            ORDER BY finished_at DESC
+            LIMIT $3""", owner_id, days, _MAX_ROWS)
+    groups = group_failures(rows, limit)
+    for g in groups:
+        g.pop("users", None)
+    return {
+        "days": days,
+        "finished": int(totals["finished"] or 0) if totals else 0,
+        "failed": int(totals["failed"] or 0) if totals else 0,
+        "groups": groups,
+    }

@@ -25,7 +25,7 @@ def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты очереди операций на приложении мини-аппа."""
     from services.mini_app_api import (
         _INTERNAL_ERROR, OPERATION_STATUSES, _csv_resp, _err, _get_uid,
-        _json, _json_resp, _obus, _retry_sources, _safe_fetch,
+        _json, _json_resp, _list_limit, _obus, _retry_sources, _safe_fetch,
         _safe_fetchrow, _safe_fetchval, bad_body_response, log, op_status,
     )
     from services.security import validate_integer
@@ -1277,6 +1277,31 @@ def setup_routes(app: web.Application, pool) -> None:
             log.warning("resume_operations uid=%d: %s", uid, e)
             return _err("Не удалось возобновить", 500)
 
+    async def operations_failures(request: web.Request) -> web.Response:
+        """Что чаще всего срывается у ВЛАДЕЛЬЦА — группами «вид + причина».
+
+        Журнал операций печатает причину поштучно, в карточке. Поэтому «одна и
+        та же беда третий день подряд» и «три разные беды по разу» выглядели
+        одинаково, и чинили то, что попалось на глаза последним. Движок
+        группировки (`services/error_digest`) в продукте был, но его единственная
+        дверь считала по всей платформе и жила в админке.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        days = validate_integer(request.query.get("days", 7), min_val=1, max_val=90)
+        if days is None:
+            return _err("Период — от 1 до 90 суток")
+        limit = _list_limit(request, 15, 50)
+        try:
+            from services import error_digest
+
+            return _json_resp(await error_digest.owner_failures(
+                pool, uid, days=days, limit=limit))
+        except Exception:
+            log.exception("operations_failures uid=%d", uid)
+            return _err("Не удалось собрать сводку сбоев", 500)
+
     async def retry_operation(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
@@ -2004,6 +2029,8 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/operations/pause", pause_operations)
     app.router.add_post("/api/miniapp/operations/resume", resume_operations)
     app.router.add_post("/api/miniapp/operations/retry_failed", operations_retry_failed)
+    # Литеральный путь — ДО шаблонного /operations/{op_id}/cleanup ниже.
+    app.router.add_get("/api/miniapp/operations/failures", operations_failures)
     app.router.add_get("/api/miniapp/operations/export", operation_export)
     app.router.add_get("/api/miniapp/operations/{op_id}/cleanup", restriction_cleanup)
     app.router.add_post("/api/miniapp/operations/{op_id}/cleanup", restriction_cleanup)

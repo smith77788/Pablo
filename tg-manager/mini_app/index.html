@@ -3482,7 +3482,12 @@ textarea.ff-control{resize:vertical}
   <div class="hdr"><div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div><div class="hdr-title">❤️ Здоровье</div></div>
   <div class="filter-chips mod-tabs" data-module="health" data-tab="infra" role="tablist" aria-label="Вкладки модуля «Здоровье»"></div>
   <div class="sub-sb">
-    <div class="sec">Активные оповещения</div>
+    <!-- Оценка здоровья и ручной прогон самопочинки. И число, и кнопка были
+         только в боте: на экране владелец видел находки, но не видел оценки и
+         не мог попросить движок пройтись сейчас, а ждал следующего цикла. -->
+    <div class="sec">Оценка здоровья</div>
+    <div id="ihScore"><div class="spin-wrap"><div class="spin"></div></div></div>
+    <div class="sec" style="margin-top:8px">Активные оповещения</div>
     <div class="lst" id="ihAlerts"><div class="spin-wrap"><div class="spin"></div></div></div>
     <div class="sec" style="margin-top:8px">Предохранитель</div>
     <div id="ihImmunity"><div class="spin-wrap"><div class="spin"></div></div></div>
@@ -5125,6 +5130,18 @@ textarea.ff-control{resize:vertical}
       <button type="button" class="btn btn-s" id="opsTimingRead">Рассчитать</button>
       <div id="opsTimingMessage" role="status"></div>
       <div id="opsTimingReport" style="overflow-wrap:anywhere"></div>
+    </details>
+    <!-- «Что чаще всего срывается»: журнал печатал причину поштучно, в
+         карточке, поэтому одна беда третий день подряд и три разные беды по
+         разу выглядели одинаково. Группы считает services/error_digest. -->
+    <details id="opsFailures" class="card" style="margin:8px 0" ontoggle="if(this.open) loadOpsFailures()">
+      <summary style="min-height:44px;align-content:center;cursor:pointer;font-weight:600">Что чаще всего срывается</summary>
+      <label>Период
+        <select class="inp" id="opsFailDays" onchange="loadOpsFailures()">
+          <option value="1">24 часа</option><option value="7" selected>7 дней</option><option value="30">30 дней</option>
+        </select>
+      </label>
+      <div id="opsFailBody" role="status"></div>
     </details>
     <input class="inp lst-search" id="opsSearch" type="text" oninput="onOpsSearch(this.value)"
            placeholder="🔍 Поиск: название или тип операции" autocomplete="off"
@@ -17302,6 +17319,48 @@ const OPS_STATUS_LABELS = {pending:'ожидают', running:'работают',
                            // ключом «по фильтру «active»».
                            active:'в работе'};
 function OPS_STATUS_RU(s) { return OPS_STATUS_LABELS[s] || s; }
+// Сводка «что чаще всего срывается». Группы (вид операции + причина без
+// номеров и имён) считает services/error_digest — тот же код, которым это
+// печатает админка, но в срезе владельца. Открывается по раскрытию блока,
+// а не на каждом входе в журнал: лишний запрос на каждом открытии экрана.
+async function loadOpsFailures() {
+  const host = document.getElementById('opsFailBody');
+  if (!host) return;
+  const days = Number((document.getElementById('opsFailDays') || {}).value || 7);
+  host.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  try {
+    const d = await api('/api/miniapp/operations/failures?days=' + days);
+    const groups = (d && d.groups) || [];
+    const failed = Number(d && d.failed || 0), fin = Number(d && d.finished || 0);
+    if (!groups.length) {
+      host.innerHTML = fin
+        ? `<p>За период сорвавшихся операций нет — завершилось ${num(fin)} ${plural(fin,'операция','операции','операций')}.</p>`
+        : '<p>За период не завершилось ни одной операции, считать нечего.</p>';
+      return;
+    }
+    // Доля от завершившихся: «120 сбоев» без неё не прочитать — это процент
+    // или половина.
+    const share = fin ? ' · ' + Math.round(failed * 100 / fin) + '% от завершившихся' : '';
+    host.innerHTML = `<p>Сорвалось ${num(failed)} из ${num(fin)}${share}</p>` + groups.map(g => `
+      <div class="row">
+        <div class="row-body">
+          <div class="row-name">${esc(opRu(g.op_type) || g.op_type || 'операция')} · ${num(g.count)} ${plural(Number(g.count)||0,'сбой','сбоя','сбоев')}</div>
+          <div class="row-val" style="white-space:normal;line-height:1.35">${esc(g.error || 'без текста ошибки')}</div>
+          <div class="row-val" style="color:var(--hint)">последний раз ${ago(g.last_at)}</div>
+          <div style="margin-top:6px"><button class="btn btn-s" style="padding:5px 10px;font-size:12px;min-width:0" onclick="opsFailOpen('${esc(String(g.op_type||''))}')">Показать такие операции</button></div>
+        </div>
+      </div>`).join('');
+  } catch(e) { host.innerHTML = errHtml(errRu(e), 'loadOpsFailures()'); }
+}
+// Из группы — в журнал по этому типу и статусу «ошибки»: раньше причину
+// читали в карточке, а вернуться к «всем таким» было нечем.
+function opsFailOpen(type) {
+  // opsGo сам снимает поиск, проект и подсвечивает нужный сегмент — своим
+  // querySelector по номеру чипа это ломалось бы от любой перестановки.
+  opsGo('failed');
+  const sel = document.getElementById('opsType');
+  if (sel && type) { sel.value = type; onOpsType(type); }
+}
 let OPS_PROJECT_ID = null;
 let OPS_TIMING_RUN = 0;
 let OPS_TIMING_TARGET = null;
@@ -34648,6 +34707,20 @@ function ihAnomalyName(t) { return (IH_ANOMALY[t] || [])[0] || (t || 'наход
 function ihAnomalyGo(t) { return (IH_ANOMALY[t] || [])[1] || ''; }
 function ihAnomalyAct(t) { return (IH_ANOMALY[t] || [])[2] || 'Открыть'; }
 function ihRecoveryRu(t) { return IH_RECOVERY[t] || (t || '—'); }
+// Оценка здоровья 0–100: цвет и полоска — те же пороги, что печатает бот
+// (recovery_engine.take_health_snapshot — один источник числа на обе
+// поверхности, второго счётчика здоровья не заводить).
+function ihScoreColor(v) {
+  if (v >= 80) return 'var(--green)';
+  if (v >= 50) return 'var(--orange)';
+  return 'var(--red)';
+}
+function ihScoreWord(v) {
+  if (v >= 80) return 'в норме';
+  if (v >= 60) return 'есть к чему присмотреться';
+  if (v >= 40) return 'заметно просела';
+  return 'плохо';
+}
 function ihActionRu(a) { return IH_ACTION[a] || (a || '—'); }
 
 async function ihResolve(id, el) {
@@ -34741,6 +34814,34 @@ async function openInfraHealth(keep) {
     // Своей плитки у инфраструктуры больше нет (вкладка модуля «Здоровье»), а
     // голый getElementById на снятой плитке ронял экран.
     txt('m-ih-val', alerts.length?`${alerts.length} ${plural(alerts.length,'оповещение','оповещения','оповещений')}`:'Всё в норме');
+    // Оценка приходит только с первой страницей: «показать ещё» листает
+    // журнал починок и снимок здоровья не трогает — поэтому не затираем.
+    if (!keep) {
+      const h = (d && d.health) || {};
+      const sc = (h.score === null || h.score === undefined) ? null : Number(h.score);
+      const btn = '<button class="btn btn-p" style="padding:7px 14px;font-size:13px;min-width:0" onclick="ihRecoverNow(this)">🔄 Починить сейчас</button>';
+      if (sc === null || !isFinite(sc)) {
+        txt('ihScore', `<div class="lst"><div class="row"><div class="row-body">
+          <div class="row-name">Оценки пока нет</div>
+          <div class="row-val" style="white-space:normal">Движок самовосстановления считает её сам раз в пятнадцать минут. Можно не ждать и попросить его пройтись сейчас.</div>
+          <div style="margin-top:8px">${btn}</div>
+        </div></div></div>`);
+      } else {
+        const pts = (h.trend || []).map(x => Number(x.score)).filter(x => isFinite(x));
+        const spark = pts.length > 1
+          ? pts.slice(-16).map(x => '▁▂▃▄▅▆▇█'[Math.min(7, Math.floor(x / 12.5))]).join('')
+          : '';
+        const width = Math.max(0, Math.min(100, sc));
+        txt('ihScore', `<div class="lst"><div class="row"><div class="row-body">
+          <div class="row-name" style="color:${ihScoreColor(sc)}">${num(sc)}/100 · ${esc(ihScoreWord(sc))}</div>
+          <div style="height:8px;border-radius:4px;background:var(--bg-input);overflow:hidden;margin:6px 0">
+            <div style="height:100%;width:${width}%;background:${ihScoreColor(sc)}"></div>
+          </div>
+          ${spark ? `<div class="row-val" style="color:var(--hint)">За сутки: <span style="letter-spacing:1px">${esc(spark)}</span>${h.min != null ? ` · минимум ${num(h.min)}, максимум ${num(h.max)}, в среднем ${num(h.avg)}` : ''}</div>` : '<div class="row-val" style="color:var(--hint);white-space:normal">Тренд появится после нескольких циклов — снимок пока один.</div>'}
+          <div style="margin-top:8px">${btn}</div>
+        </div></div></div>`);
+      }
+    }
     IH_REC = IH_REC.concat(listOf(d,'recovery'));
     const recovery = IH_REC;
     // Итог называет сервер по всей таблице.
@@ -34760,7 +34861,32 @@ async function openInfraHealth(keep) {
     }
   } catch(e) {
     txt('ihAlerts', errHtml(errRu(e), 'openInfraHealth()'));
+    txt('ihScore','');
     txt('ihRecovery','');
+  }
+}
+
+// Попросить движок самовосстановления пройтись сейчас. В боте это кнопка
+// «🔄 Запустить», и из мини-аппа её не было: владелец, увидевший оповещение,
+// мог только ждать следующего цикла (пятнадцать минут).
+async function ihRecoverNow(btn) {
+  if (!await askConfirm('Запустить самопочинку сейчас?\n\nДвижок проверит аккаунты, прокси, очередь и зависшие операции и починит то, что чинится само. Операции он не отменяет.')) return;
+  if (btn) { btn.disabled = true; btn.textContent = '🔄 Чиню…'; }
+  try {
+    const r = await api('/api/miniapp/infra_health/recover', {method:'POST'});
+    const n = Number(r.total || 0), c = r.counts || {};
+    if (!n) toast('✅ Чинить нечего — движок не нашёл, что поправить');
+    else {
+      const ok = Number(c.success || 0), obs = Number(c.observed || 0);
+      let t = '🔄 Действий: ' + num(n);
+      if (ok) t += '; починено: ' + num(ok);
+      if (obs) t += '; требуют проверки: ' + num(obs);
+      toast(t);
+    }
+    openInfraHealth();
+  } catch(e) {
+    if (btn) { btn.disabled = false; btn.textContent = '🔄 Починить сейчас'; }
+    toast('⚠️ ' + errRu(e, 'Ошибка'));
   }
 }
 
@@ -36482,6 +36608,23 @@ async function ecoEdit() {
 // что на экране, а список обрывался пятьюдесятью — и экран честно писал
 // «показано 50 из 70», то есть объявлял тупик.
 let ECO_MEMBERS = [];
+// Включить/выключить авто-ведение экосистемы. Флажок возвращаем на место при
+// отказе: иначе экран показывал бы включённым то, что сервер не принял.
+async function ecoSetAutoManage(box) {
+  if (!box || CUR_ECO_ID == null) return;
+  const want = !!box.checked;
+  box.disabled = true;
+  try {
+    const r = await api(`/api/miniapp/ecosystem/${Number(CUR_ECO_ID)}/auto_manage`,
+      {method:'POST', body:JSON.stringify({enabled: want})});
+    box.checked = !!(r && r.auto_manage);
+    toast(box.checked ? '✅ Система будет вести экосистему сама'
+                      : '⏹ Сама вести не буду');
+  } catch(e) {
+    box.checked = !want;
+    toast('⚠️ ' + errRu(e, 'Ошибка'));
+  } finally { box.disabled = false; }
+}
 async function openEcoDetail(ecoId, ecoName, more) {
   CUR_ECO_ID = ecoId;
   if (!more) {
@@ -36514,6 +36657,20 @@ async function openEcoDetail(ecoId, ecoName, more) {
         <button class="btn btn-p" style="flex:2" onclick="ecoAutoDiscover()">🔎 Авто-наполнить участников</button>
         <button class="btn btn-s" style="flex:1" onclick="ecoEdit()">✏️ Изменить</button>
       </div>
+      <!-- Авто-управление: opt-in флаг, который читает фоновый цикл
+           ecosystem_brain.run_auto_management. Переключатель был ТОЛЬКО в боте,
+           то есть из приложения нельзя было ни включить его, ни узнать, включён
+           ли он. Подпись честно называет, что именно цикл делает. -->
+      <div class="lst" style="margin:8px 16px 0"><div class="row"><div class="row-body">
+        <label class="chk-row" style="display:flex;align-items:center;gap:8px;font-size:14px">
+          <input type="checkbox" id="ecoAutoManage" ${d.auto_manage ? 'checked' : ''}
+                 onchange="ecoSetAutoManage(this)"> Вести экосистему самостоятельно
+        </label>
+        <div class="row-val" style="white-space:normal;line-height:1.4;color:var(--hint)">
+          Раз в шесть часов система сама добавит сюда ваши новые каналы и уберёт те,
+          что перестали публиковать. Ничего не публикует и операций не создаёт.
+        </div>
+      </div></div></div>
       <div class="sec" style="margin-top:8px">Участники${total?' ('+num(total)+')':''}</div>
       <div class="lst" style="margin:0 16px">`;
     if (!members.length) {
