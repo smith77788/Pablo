@@ -70,6 +70,13 @@ def test_compose_email_has_links_not_material():
     assert "not attached" in body.lower()  # явно сказано: материал не приложен
 
 
+def test_legal_letter_goes_to_abuse_and_eu_dsa_representative():
+    clean, _ = ar.validate_report(_ok_data())
+    letters = ar.compose_legal_letters(clean, None, ref_id="AR-X",
+                                       sender_email="me@example.com")
+    assert letters and letters[0][0] == ["abuse@telegram.org", "dsa.telegram@edsr.eu"]
+
+
 def test_compose_csam_mentions_authorities():
     clean, _ = ar.validate_report(_ok_data(category="csam"))
     _, body = ar.compose_email(clean, ref_id="AR-X")
@@ -104,7 +111,8 @@ async def test_send_sent_is_not_a_block_confirmation():
     assert res["status"] == "sent"
     assert res["status"] not in ("blocked", "removed", "banned")
     assert "не подтверждение удаления" in res["note"].lower()
-    assert calls["to"] == ["abuse@telegram.org"]  # одно письмо, один адрес-деск
+    # Одно письмо — abuse@ и представитель ЕС по DSA (Art. 16).
+    assert calls["to"] == ["abuse@telegram.org", "dsa.telegram@edsr.eu"]
 
 
 @pytest.mark.asyncio

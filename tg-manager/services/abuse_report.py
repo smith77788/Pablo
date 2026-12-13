@@ -388,7 +388,10 @@ def compose_legal_letters(
     ])
 
     letters: list[tuple[list[str], str, str]] = [(
-        ["abuse@telegram.org"],
+        # abuse@ — общая дверь Trust & Safety; dsa.telegram@edsr.eu —
+        # представитель ЕС по DSA (Article 16). Оба адреса из рабочего
+        # сценария оператора: одно письмо, два компетентных получателя.
+        ["abuse@telegram.org", "dsa.telegram@edsr.eu"],
         tg_subject,
         tg_body,
     )]
