@@ -69,3 +69,22 @@ def test_rate_limit_is_120000_and_interval_is_milliseconds():
     html = Path(__file__).resolve().parents[1].joinpath("mini_app/index.html").read_text()
     assert 'id="boostRate"' in html and "120000" in html
     assert "мс" in html[html.index("function boostRateNote"):html.index("function boostRateNote") + 800]
+
+
+def test_boost_submit_uses_picked_accounts_before_generic_select():
+    """Явный выбор аккаунтов не должен глохнуть на пустом общем отборе."""
+    import inspect
+    from services import mini_app_api
+    src = inspect.getsource(mini_app_api)
+    # picked_ids проверяется до «Нет доступных аккаунтов»
+    assert "picked_ids" in src
+    assert "if not account_ids and not picked_ids" in src
+    # label теперь передаётся в submit для boost_bot_starts
+    assert "total_items=total, label=label" in src
+
+
+def test_short_bot_usernames_are_accepted():
+    from services.boost_engine import parse_bot_username
+    assert parse_bot_username("ab") == "ab"
+    assert parse_bot_username("t.me/x1") == "x1"
+    assert parse_bot_username("https://t.me/test1") == "test1"

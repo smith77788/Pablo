@@ -23544,8 +23544,8 @@ async function submitBoost() {
   const btn=document.getElementById('boostBtn'); btn.disabled=true; btn.textContent='Запускаю…';
   try {
     const r=await api('/api/miniapp/boost',{method:'POST',body:JSON.stringify(payload)});
-    saveFormPrefs('boostLast', {snap: _boostSnapshot()});
     toast(`🚀 Поставлено в очередь (#${r.op_id}) · ${r.accounts} акк.`);
+    try { saveFormPrefs('boostLast', {snap: _boostSnapshot()}); } catch(_) {}
     openBoost();
   } catch(e) { errEl.textContent=errRu(e,'Ошибка'); }
   finally { btn.disabled=false; btn.textContent='🚀 Запустить'; }

@@ -23019,6 +23019,12 @@ async def _exec_boost_bot_starts(
     from services import account_manager
 
     bot_username = (params.get("bot_username") or "").strip().lstrip("@")
+    if bot_username and ("t.me/" in bot_username.lower() or "/" in bot_username):
+        try:
+            from services.boost_engine import parse_bot_username as _pbn
+            bot_username = _pbn(bot_username) or bot_username.lstrip("@")
+        except Exception:
+            pass
     payload = (params.get("payload") or "").strip() or None
     account_ids = [int(i) for i in (params.get("account_ids") or [])]
     premium_only = bool(params.get("premium_only"))

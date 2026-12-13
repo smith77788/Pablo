@@ -4213,6 +4213,11 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         except (TypeError, ValueError):
             acc_count = 0
 
+        # Явный выбор аккаунтов (bot_starts) — сильнее «N лучших». Проверяем
+        # его ДО общего отбора: иначе пустой общий SELECT давал 400, хотя
+        # владелец уже отметил конкретные аккаунты.
+        picked_ids = [int(x) for x in (body.get("account_ids") or []) if str(x).isdigit()]
+
         # Подбор аккаунтов как в боте: активные, без кулдауна, по trust_score.
         # Статус — по допуску (`account_clearance`): спам-блок и прогрев
         # годятся для просмотров, реакций, вступления и стартов ботов, а
@@ -4232,7 +4237,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             "ORDER BY trust_score DESC NULLS LAST LIMIT $2",
             uid, acc_count if acc_count > 0 else 1000)
         account_ids = [r["id"] for r in (rows or [])]
-        if not account_ids:
+        if not account_ids and not picked_ids:
             return _err("Нет доступных аккаунтов", 400)
 
         def _parse_ids(raw: str) -> list[int]:
@@ -4334,9 +4339,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             if not 1 <= starts_per_account <= 120000:
                 return _err("Число /start на аккаунт: 1–120000", 400)
             # Явный выбор аккаунтов сильнее «N лучших».
-            picked = [int(x) for x in (body.get("account_ids") or []) if str(x).isdigit()]
+            picked = list(dict.fromkeys(picked_ids))[:200]
             if picked:
-                picked = list(dict.fromkeys(picked))[:200]
                 rows = await _safe_fetch(pool,
                     "SELECT id FROM tg_accounts "
                     "WHERE owner_id=$1 AND is_active=TRUE AND session_str IS NOT NULL "
@@ -4346,7 +4350,11 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                     uid, picked)
                 account_ids = [r["id"] for r in (rows or [])]
                 if not account_ids:
-                    return _err("Выбранные аккаунты недоступны (неактивны / кулдаун)", 400)
+                    return _err(
+                        "Выбранные аккаунты недоступны (неактивны / нет сессии / кулдаун). "
+                        "Снимите кулдаун или выберите другие.", 400)
+            elif not account_ids:
+                return _err("Нет доступных аккаунтов", 400)
             op_type = "boost_bot_starts"
             params = {
                 "bot_username": bot_username,
@@ -4373,7 +4381,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         try:
             if op_type in ("boost_subscribers", "boost_bot_starts"):
                 from services import operation_bus
-                op_id = await operation_bus.submit(pool, uid, op_type, params, total_items=total)
+                op_id = await operation_bus.submit(
+                    pool, uid, op_type, params, total_items=total, label=label)
             else:
                 op_id = await _obus.submit(
                     pool, uid, op_type, params, total_items=total, label=label)
