@@ -212,11 +212,36 @@ jobs:
           browser_tools="$RUNNER_TEMP/infragram-browser"
           npm install --prefix "$browser_tools" --no-save --no-package-lock --ignore-scripts playwright@1.57.0
           export PLAYWRIGHT_BROWSERS_PATH="$browser_tools/browsers"
-          "$browser_tools/node_modules/.bin/playwright" install --with-deps chromium
+          browser_cli="$browser_tools/node_modules/.bin/playwright"
+          "$browser_cli" install chromium
           export PLAYWRIGHT_JS="$browser_tools/node_modules/playwright/index.mjs"
           CHROME_BIN="$(node --input-type=module -e 'const {chromium} = await import(process.env.PLAYWRIGHT_JS); process.stdout.write(chromium.executablePath());')"
           test -f "$PLAYWRIGHT_JS"
           test -x "$CHROME_BIN"
+          export CHROME_BIN
+          probe_chromium() {
+            node --input-type=module <<'JS'
+          const { chromium } = await import(process.env.PLAYWRIGHT_JS);
+          const browser = await chromium.launch({
+            executablePath: process.env.CHROME_BIN, headless: true, timeout: 15000,
+          });
+          try {
+            const page = await browser.newPage();
+            await page.setContent('<main>ready</main>', {timeout: 5000});
+            if ((await page.locator('main').textContent({timeout: 5000})) !== 'ready') {
+              throw new Error('Chromium DOM smoke check failed');
+            }
+          } finally {
+            await browser.close();
+          }
+          JS
+          }
+          # Image updates may break unrelated apt mirrors. Don't contact them
+          # if the pinned Chromium already works with the runner libraries.
+          if ! probe_chromium; then
+            "$browser_cli" install-deps chromium
+            probe_chromium
+          fi
           printf 'PLAYWRIGHT_BROWSERS_PATH=%s\nPLAYWRIGHT_JS=%s\nCHROME_BIN=%s\n' \
             "$PLAYWRIGHT_BROWSERS_PATH" "$PLAYWRIGHT_JS" "$CHROME_BIN" >> "$GITHUB_ENV"
 
