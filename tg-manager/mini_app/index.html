@@ -6445,10 +6445,10 @@ textarea.ff-control{resize:vertical}
       <div class="field" id="boostF-starts">
         <label>Всего /start с каждого аккаунта</label>
         <input type="number" id="boostStartsPerAcc" class="inp" value="5" min="1" max="200" oninput="boostRateNote()">
-        <div class="field-note" id="boostRateNote">5 стартов по 3/мин — около 1,5 минуты с аккаунта. Аккаунты работают параллельно.</div>
+        <div class="field-note" id="boostRateNote">5 стартов по 3/мин — около 1,5 минуты с аккаунта. Все выбранные аккаунты работают одновременно.</div>
       </div>
       <div class="field" id="boostF-accpick">
-        <label>Аккаунты флота</label>
+        <label>Аккаунты флота (несколько — работают вместе)</label>
         <div id="boostFleetPick" class="field-note">Загружаю аккаунты…</div>
         <div class="field-note">Без отметки — столько лучших, сколько указано ниже.</div>
       </div>
@@ -23350,8 +23350,8 @@ function boostRateNote() {
   if (!note) return;
   const sec = n <= 1 ? 0 : Math.round((n - 1) * (60 / rate));
   note.textContent = n <= 1
-    ? `1 /start сразу. Ритм ${rate}/мин с аккаунта при большем числе стартов.`
-    : `${n} стартов по ${rate}/мин — около ${sec >= 60 ? (Math.round(sec / 60 * 10) / 10) + ' мин' : sec + ' с'} с аккаунта. Аккаунты работают параллельно.`;
+    ? `1 /start сразу. Ритм ${rate}/мин с аккаунта при большем числе стартов. Все аккаунты — одновременно.`
+    : `${n} стартов по ${rate}/мин — около ${sec >= 60 ? (Math.round(sec / 60 * 10) / 10) + ' мин' : sec + ' с'} с аккаунта. Все выбранные аккаунты работают одновременно.`;
 }
 async function loadBoostFleet() {
   const el = document.getElementById('boostFleetPick');
