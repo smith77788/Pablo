@@ -5256,6 +5256,7 @@ textarea.ff-control{resize:vertical}
       <div class="seg-opt" data-f="mutual" onclick="filterContacts('mutual',this)">↔ Взаимные</div>
       <div class="seg-opt" data-f="phone" onclick="filterContacts('phone',this)">📱 С телефоном</div>
       <div class="seg-opt" data-f="username" onclick="filterContacts('username',this)">С ником</div>
+      <div class="seg-opt" data-f="excluded" onclick="filterContacts('excluded',this)">🙈 Личные</div>
     </div>
     <!-- Доп. оси сегмента: пол и CRM-стадия (комбинируются с фильтром выше) -->
     <div style="display:flex;gap:6px;padding:4px 0 2px;overflow-x:auto;-webkit-overflow-scrolling:touch">
@@ -17333,21 +17334,26 @@ async function loadOpsFailures() {
     const groups = (d && d.groups) || [];
     const failed = Number(d && d.failed || 0), fin = Number(d && d.finished || 0);
     if (!groups.length) {
-      host.innerHTML = fin
+      // Собираем в переменную и присваиваем одной строкой — так же, как
+      // остальные экраны: подстановки в строке с innerHTML считает сторож
+      // tests/test_innerhtml_interpolations_are_escaped.py.
+      const none = fin
         ? `<p>За период сорвавшихся операций нет — завершилось ${num(fin)} ${plural(fin,'операция','операции','операций')}.</p>`
         : '<p>За период не завершилось ни одной операции, считать нечего.</p>';
+      host.innerHTML = none;
       return;
     }
     // Доля от завершившихся: «120 сбоев» без неё не прочитать — это процент
     // или половина.
     const share = fin ? ' · ' + Math.round(failed * 100 / fin) + '% от завершившихся' : '';
-    host.innerHTML = `<p>Сорвалось ${num(failed)} из ${num(fin)}${share}</p>` + groups.map(g => `
+    const head = `<p>Сорвалось ${num(failed)} из ${num(fin)}${share}</p>`;
+    host.innerHTML = head + groups.map(g => `
       <div class="row">
         <div class="row-body">
-          <div class="row-name">${esc(opRu(g.op_type) || g.op_type || 'операция')} · ${num(g.count)} ${plural(Number(g.count)||0,'сбой','сбоя','сбоев')}</div>
+          <div class="row-name">${esc(opRu(g.op_type) || 'операция')} · ${num(g.count)} ${plural(Number(g.count)||0,'сбой','сбоя','сбоев')}</div>
           <div class="row-val" style="white-space:normal;line-height:1.35">${esc(g.error || 'без текста ошибки')}</div>
           <div class="row-val" style="color:var(--hint)">последний раз ${ago(g.last_at)}</div>
-          <div style="margin-top:6px"><button class="btn btn-s" style="padding:5px 10px;font-size:12px;min-width:0" onclick="opsFailOpen('${esc(String(g.op_type||''))}')">Показать такие операции</button></div>
+          <div style="margin-top:6px"><button class="btn btn-s" style="padding:5px 10px;font-size:12px;min-width:0" onclick="opsFailOpen('${escJs(String(g.op_type||''))}')">Показать такие операции</button></div>
         </div>
       </div>`).join('');
   } catch(e) { host.innerHTML = errHtml(errRu(e), 'loadOpsFailures()'); }
@@ -23778,15 +23784,16 @@ function toggleSegmentWhole() {
 }
 // Фильтры текущего среза — ОДИН источник правды для списка и действия по срезу.
 function _currentSegmentFilters() {
-  const q = (document.getElementById('contactSearch')?.value||'').trim();
-  const f = {};
-  if (q) f.search = q;
-  if (CONTACT_FILTER === 'favorite') f.favorite = 1;
-  if (CONTACT_FILTER === 'premium') f.premium = 1;
-  if (CONTACT_FILTER === 'multi') f.multi = 1;
-  if (CONTACT_FILTER === 'mutual') f.mutual = 1;
-  if (CONTACT_GENDER) f.gender = CONTACT_GENDER;
-  if (CONTACT_STAGE) f.crm_stage = CONTACT_STAGE;
+  // Один сборщик на список и на действие: собственный перечень осей здесь
+  // отставал от списка молча. Он не знал про «📱 Телефон», «С ником», группу и
+  // аккаунт — и действие по «всему срезу» уходило по ВСЕМУ справочнику, хотя на
+  // экране был виден узкий срез. Имена ключей — те же, что разбирает сервер
+  // (services/contacts_hub/segments.segment_filters).
+  const f = Object.fromEntries(contactFilterParams());
+  // «Личные» в срез массового действия не превращаются НИКОГДА: смысл пометки
+  // в том, что человек вне рассылок и инвайтов. Этот срез — для просмотра и
+  // снятия пометки, и действие по нему отбивается явно (_segmentTargetInit).
+  delete f.excluded_only;
   return f;
 }
 function openContacts() { push('s-contacts'); txt('contactsList','<div class="spin-wrap"><div class="spin"></div></div>'); loadContacts(); loadContactStats(); }
@@ -24212,6 +24219,10 @@ function contactFilterParams() {
   if (CONTACT_FILTER === 'mutual') params.set('mutual', '1');
   if (CONTACT_FILTER === 'phone') params.set('with_phone', '1');
   if (CONTACT_FILTER === 'username') params.set('with_username', '1');
+  // Срез «личные» (вне рассылок и инвайтов). Пометить контакт личным экран умел,
+  // а список личных существовал только в репозитории: снять пометку можно было
+  // лишь с того, кого удалось найти поиском по имени.
+  if (CONTACT_FILTER === 'excluded') params.set('excluded_only', '1');
   if (CONTACT_GENDER) params.set('gender', CONTACT_GENDER);
   if (CONTACT_STAGE) params.set('crm_stage', CONTACT_STAGE);
   if (CONTACT_GROUP) params.set('group_id', CONTACT_GROUP.id);
@@ -24429,6 +24440,8 @@ async function loadContactStats() {
           'Есть @ник — самый надёжный адрес для сообщения и приглашения')
       + contactsKpiCard(d.mutual, '↔ Взаимные', null, 'mutual',
           'Двусторонняя связь: аккаунт и собеседник добавили друг друга в контакты')
+      + contactsKpiCard(d.excluded, '🙈 Личные', null, 'excluded',
+          'Помечены личными: не попадают в рассылки и инвайты. Отсюда пометку можно снять')
     );
   } catch(e) {
     // Нули вместо цифр — это утверждение, которого мы не проверяли. Пустая
@@ -24646,6 +24659,10 @@ function toggleWelcomeAb(el) {
 
 // Что за цель у сегментного действия: весь срез (фильтры) или отмеченные id.
 function _segmentTargetInit() {
+  if (SEGMENT_WHOLE && CONTACT_FILTER === 'excluded') {
+    toast('🙈 Это личные контакты — они вне рассылок и инвайтов. Снимите пометку или отметьте нужных вручную');
+    return null;
+  }
   if (SEGMENT_WHOLE) return {mode:'whole', filters:_currentSegmentFilters()};
   const ids = [...CONTACT_SELECTED];
   return ids.length ? {mode:'ids', ids} : null;

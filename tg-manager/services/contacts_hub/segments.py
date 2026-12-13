@@ -65,6 +65,12 @@ def segment_filters(src: dict) -> dict:
         "group_id": _int("group_id"),
         "favorite_only": _b("favorite"), "premium_only": _b("premium"),
         "multi_only": _b("multi"), "mutual_only": _b("mutual"),
+        # Срезы «📱 Телефон» и «С ником» экран показывал, а сюда они не
+        # доезжали: действие по «всему срезу» уходило по ВСЕМУ справочнику,
+        # то есть владелец видел один список, а писал другому. Остальные оси
+        # (группа, аккаунт) здесь были всегда — не доезжали они с фронта.
+        "with_phone_only": _b("with_phone"),
+        "with_username_only": _b("with_username"),
         "gender": g, "crm_stage": (src.get("crm_stage") or "").strip()[:40] or None,
         "account_id": _int("account_id"),
     }

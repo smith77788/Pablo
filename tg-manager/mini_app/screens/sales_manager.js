@@ -412,7 +412,7 @@ function _spRenderForm(persona, products) {
     h += '<div style="display:flex;gap:8px;margin:6px 0 4px">' +
       '<input type="text" id="np_name" placeholder="Товар" class="inp" style="flex:2">' +
       '<input type="number" id="np_price" placeholder="Цена" class="inp" style="flex:1">' +
-      '<button class="btn btn-s" onclick="spAddProduct()">➕</button></div>';
+      '<button class="btn btn-s" id="np_save" onclick="spAddProduct()">➕</button></div>';
     h += '<div style="display:flex;gap:8px;margin:0 0 4px">' +
       '<input type="number" id="np_min_qty" placeholder="Мин. заказ" class="inp" style="flex:1" min="1" value="1">' +
       '<input type="text" id="np_unit" placeholder="Ед. (шт, г, кг)" class="inp" style="flex:1" value="шт">' +
@@ -420,6 +420,15 @@ function _spRenderForm(persona, products) {
       '</div>' +
       '<div style="display:flex;gap:8px;margin:0 0 4px">' +
       '<input type="text" id="np_related" placeholder="С этим берут (через запятую)" class="inp" style="flex:1">' +
+      '</div>' +
+      // Артикул и описание сервер принимал и хранил всегда, а формы для них не
+      // было: «с этим берут» ссылалось на артикулы, которых завести было негде,
+      // а описание товара менеджер-бот брать было неоткуда.
+      '<div style="display:flex;gap:8px;margin:0 0 4px">' +
+      '<input type="text" id="np_sku" placeholder="Артикул" class="inp" style="flex:1">' +
+      '</div>' +
+      '<div style="display:flex;gap:8px;margin:0 0 4px">' +
+      '<textarea id="np_desc" rows="2" placeholder="Описание товара (его пересказывает менеджер)" class="inp" style="flex:1;resize:none"></textarea>' +
       '</div>' +
       '<div style="display:flex;gap:8px;margin:0 0 4px">' +
       '<input type="text" id="np_variants" placeholder="Варианты: S:5.00, M:6.00" class="inp" style="flex:1">' +
@@ -526,9 +535,13 @@ function _spRenderProducts(products) {
     let vs = pr.variants;
     if (typeof vs === 'string') { try { vs = JSON.parse(vs); } catch (_) { vs = []; } }
     const vNote = (Array.isArray(vs) && vs.length) ? ' · вариантов: ' + vs.length : '';
+    const skuNote = pr.sku ? ' · арт. ' + esc(String(pr.sku)) : '';
     return '<div class="row"><div class="row-body"><div class="row-name">' + esc(pr.name) +
       '</div><div class="row-val">' + price + (pr.in_stock ? '' : ' · нет в наличии') +
-      minNote + stockNote + vNote + '</div></div><button class="btn btn-s" style="color:var(--red);padding:5px 10px" ' +
+      minNote + stockNote + vNote + skuNote + '</div></div>' +
+      '<button class="btn btn-s" style="padding:5px 10px" aria-label="Изменить товар" ' +
+      'onclick="spEditProduct(' + pr.id + ')">✏️</button>' +
+      '<button class="btn btn-s" style="color:var(--red);padding:5px 10px" ' +
       'onclick="spDelProduct(' + pr.id + ')">✕</button></div>';
   }).join('');
 }
@@ -813,6 +826,50 @@ async function spSave() {
   }
 }
 
+// Какой товар правим прямо сейчас (null — заводим новый). Правка жила только
+// на сервере: ручка PATCH была, а в приложении товар можно было лишь завести и
+// удалить, то есть опечатка в цене стоила артикула, вариантов и описания.
+let _SP_EDIT_PRID = null;
+
+function _spVal(id, v) {
+  const el = document.getElementById(id);
+  if (el) el.value = v === null || v === undefined ? '' : String(v);
+}
+
+function _spEditReset() {
+  _SP_EDIT_PRID = null;
+  ['np_name', 'np_price', 'np_stock', 'np_related', 'np_variants', 'np_sku', 'np_desc']
+    .forEach(id => _spVal(id, ''));
+  _spVal('np_min_qty', '1');
+  _spVal('np_unit', 'шт');
+  const b = document.getElementById('np_save');
+  if (b) b.textContent = '➕';
+}
+
+function spEditProduct(prid) {
+  const list = (_spCurrent && _spCurrent._products) || [];
+  const pr = list.find(x => Number(x.id) === Number(prid));
+  if (!pr) { toast('Товар не найден — обновите экран'); return; }
+  _SP_EDIT_PRID = Number(prid);
+  _spVal('np_name', pr.name);
+  _spVal('np_price', ((pr.price_cents || 0) / 100).toFixed(2));
+  _spVal('np_min_qty', pr.min_qty || 1);
+  _spVal('np_unit', pr.unit || 'шт');
+  _spVal('np_stock', pr.stock_qty);
+  _spVal('np_related', pr.related_skus);
+  _spVal('np_sku', pr.sku);
+  _spVal('np_desc', pr.description);
+  let vs = pr.variants;
+  if (typeof vs === 'string') { try { vs = JSON.parse(vs); } catch (_) { vs = []; } }
+  _spVal('np_variants', (Array.isArray(vs) ? vs : [])
+    .map(v => (v.name || '') + ':' + ((v.price_cents || 0) / 100).toFixed(2)).join(', '));
+  const b = document.getElementById('np_save');
+  if (b) b.textContent = '💾';
+  const n = document.getElementById('np_name');
+  if (n) n.focus();
+  toast('Правим «' + (pr.name || 'товар') + '». Пустое поле очищает значение');
+}
+
 async function spAddProduct() {
   const pid = _spCurrent && _spCurrent.id;
   if (!pid) return;
@@ -831,19 +888,28 @@ async function spAddProduct() {
     const pc = Math.round(parseFloat((parts[1] || '0').trim()) * 100) || 0;
     return nm ? { name: nm, price_cents: pc } : null;
   }).filter(Boolean) : [];
+  const sku = ((document.getElementById('np_sku') || {}).value || '').trim();
+  const desc = ((document.getElementById('np_desc') || {}).value || '').trim();
   const body = { name: name, price: price || '0', min_qty: (minQ > 0 ? minQ : 1),
-    unit: unit, related_skus: related, variants: variants };
-  if (stockRaw !== '') body.stock_qty = parseInt(stockRaw, 10);
+    unit: unit, related_skus: related, variants: variants, sku: sku, description: desc };
+  // Пустой остаток означает «неограниченно», и при ПРАВКЕ его надо уметь
+  // вернуть в это состояние, а не только задать числом.
+  if (stockRaw !== '' || _SP_EDIT_PRID !== null) {
+    body.stock_qty = stockRaw === '' ? '' : parseInt(stockRaw, 10);
+  }
   try {
-    await api('/api/miniapp/sales/persona/' + pid + '/product',
-      { method: 'POST', body: JSON.stringify(body) });
+    if (_SP_EDIT_PRID !== null) {
+      await api('/api/miniapp/sales/product/' + _SP_EDIT_PRID,
+        { method: 'PATCH', body: JSON.stringify(body) });
+    } else {
+      await api('/api/miniapp/sales/persona/' + pid + '/product',
+        { method: 'POST', body: JSON.stringify(body) });
+    }
     const d = await api('/api/miniapp/sales/persona/' + pid);
+    if (_spCurrent) _spCurrent._products = d.products || [];
     document.getElementById('spProducts').innerHTML = _spRenderProducts(d.products || []);
-    ['np_name', 'np_price', 'np_stock', 'np_related', 'np_variants'].forEach(id => {
-      const el = document.getElementById(id); if (el) el.value = '';
-    });
-    if (document.getElementById('np_min_qty')) document.getElementById('np_min_qty').value = '1';
-    if (document.getElementById('np_unit')) document.getElementById('np_unit').value = 'шт';
+    toast(_SP_EDIT_PRID !== null ? '💾 Товар изменён' : '➕ Товар добавлен');
+    _spEditReset();
   } catch (e) { toast(errRu(e, 'Ошибка')); }
 }
 
@@ -853,6 +919,10 @@ async function spDelProduct(prid) {
   try {
     await api('/api/miniapp/sales/product/' + prid, { method: 'DELETE' });
     const d = await api('/api/miniapp/sales/persona/' + pid);
+    if (_spCurrent) _spCurrent._products = d.products || [];
+    // Удалили ровно тот товар, который правим, — форма обязана выйти из
+    // правки, иначе «Сохранить» ушло бы в несуществующий id.
+    if (_SP_EDIT_PRID !== null && Number(_SP_EDIT_PRID) === Number(prid)) _spEditReset();
     document.getElementById('spProducts').innerHTML = _spRenderProducts(d.products || []);
   } catch (e) { toast(errRu(e, 'Ошибка')); }
 }
