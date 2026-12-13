@@ -23330,6 +23330,11 @@ const GROWTH_FIELDS = ['growthNiche','growthGeo','growthPromo','growthAccCount',
 const GROWTH_SEGS = ['growthGroupsSeg','growthPaceSeg','aicPostsSeg','aicPickSeg','aicLenSeg'];
 const GROWTH_CHECKS = ['aicJoin','aicSkipDone'];
 // Паузы темпа в минутах — те же числа, что в growth_agent_settings.GROWTH_PACES.
+// Темпы — КОПИЯ `services/growth_agent_settings.GROWTH_PACES` в минутах (там
+// секунды). Копия нужна, потому что оценку длительности показывают ДО запроса,
+// в подтверждении запуска. Расхождение означало бы, что владельцу назвали
+// время, которого операция не держит, поэтому таблицы сверяет
+// tests/test_the_growth_pace_is_one_table.py — правка на сервере краснит его.
 const GROWTH_PACE_MIN = {standard:{jp:[3,8], bw:[10,20]}, careful:{jp:[6,15], bw:[20,40]}};
 let _growthTab = 'promo';
 
@@ -23515,7 +23520,11 @@ async function submitGrowth(dryRun) {
   btn.disabled=true; btn.textContent=dryRun?'Ищу группы…':'Запускаю…';
   try {
     const r=await api('/api/miniapp/growth',{method:'POST',body:JSON.stringify(body)});
-    toast(dryRun ? `🔍 Ищу группы (#${r.op_id}) — список будет в истории` : `🌿 Продвижение запущено (#${r.op_id})`);
+    // Оценку после запуска берём С СЕРВЕРА (eta_min/eta_max): она посчитана по
+    // тем же паузам, которыми операция реально живёт, и это последнее число,
+    // которое владелец видит перед тем, как закрыть экран.
+    const eta = (r.eta_max ? ' · займёт ~' + num(r.eta_min||0) + '–' + num(r.eta_max) + ' мин' : '');
+    toast(dryRun ? `🔍 Ищу группы (#${r.op_id}) — список будет в истории` : `🌿 Продвижение запущено (#${r.op_id})${eta}`);
     growthTab('history');
   } catch(e) { errEl.textContent=errRu(e,'Ошибка'); }
   finally { btn.disabled=false; btn.textContent=label; }

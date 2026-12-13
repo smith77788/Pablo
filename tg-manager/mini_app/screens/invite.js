@@ -681,8 +681,27 @@ async function loadInvitePreflight(audience) {
     const warns = (d.warnings||[]).map(w =>
       `<div style="margin-top:4px;padding:6px 8px;background:var(--card-2,rgba(255,180,0,.08));border-radius:8px;line-height:1.4">${esc(w)}</div>`
     ).join('');
+    // ВЕРДИКТ, а не ещё одно число. Сервер считает `can_launch`, и при нуле
+    // пригодных аккаунтов экран показывал только «Пригодно аккаунтов: 0» среди
+    // пяти других чисел: владелец нажимал «Запустить» и узнавал об этом из
+    // отказа. Причину называем по тем же счётчикам, а запуску не мешаем —
+    // предстартовая проверка не предохранитель (отказ придёт с сервера).
+    let verdict = '';
+    if (d.can_launch === false) {
+      const why = !a.total
+        ? 'Аккаунтов нет вовсе — добавьте хотя бы один.'
+        : (a.quarantined && a.quarantined >= (a.total - (a.proxy_broken || 0)))
+          ? 'Все аккаунты под риск-пульсом — дайте им отдохнуть и вернитесь.'
+          : (a.proxy_broken
+            ? 'У пригодных аккаунтов битые прокси — почините прокси или снимите привязку.'
+            : 'Ни один аккаунт не годится для инвайта прямо сейчас.');
+      verdict = '<div style="margin-top:6px;padding:7px 9px;border-radius:8px;line-height:1.4;'
+        + 'background:rgba(255,80,80,.10);color:var(--red)">🚫 <b>Запускать нечем.</b> '
+        + esc(why) + '</div>';
+    }
     el.innerHTML =
-      `<div style="line-height:1.5">${parts.join(' · ')}` + (passLine?` · ${passLine}`:'') + `</div>` + warns;
+      `<div style="line-height:1.5">${parts.join(' · ')}` + (passLine?` · ${passLine}`:'') + `</div>`
+      + verdict + warns;
   } catch (e) {
     // Запуску не мешаем (проверка не предохранитель), но пустота читалась
     // как «проверка прошла»: предстартовые предупреждения — единственное

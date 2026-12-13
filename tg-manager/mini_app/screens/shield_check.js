@@ -111,13 +111,19 @@ function _shMonSavedInterval() {
   const v = Number(p.interval_min);
   return Number.isFinite(v) && v > 0 ? v : null;
 }
-function _shMonInitialInterval(monitors, saved) {
+// Интервал по умолчанию держит СЕРВЕР (`default_interval_min`), он же им и
+// подставляет при включении. Своя константа 720 жила в двух местах экрана:
+// правка на сервере молча расходилась бы с тем, что выбрано в списке.
+let _SH_MON_DEFAULT = 720;
+function _shMonInitialInterval(monitors, saved, dflt) {
   const on = ['health', 'restrictions', 'geoban']
     .map(k => monitors && monitors[k])
     .find(it => it && it.enabled && Number(it.interval_min) > 0);
   if (on) return Number(on.interval_min);
   if (Number(saved) > 0) return Number(saved);
-  return 720;
+  // Серверный default приходит аргументом: функция остаётся проверяемой
+  // по одному своему тексту, без глобалов экрана.
+  return Number(dflt) > 0 ? Number(dflt) : 720;
 }
 function _shMonIntervalOptions(selected) {
   const opts = _SH_MON_INTERVALS.slice();
@@ -129,6 +135,7 @@ function _shMonIntervalOptions(selected) {
 
 function _shMonRender(mon) {
   if (!mon || !mon.monitors) return '';
+  if (Number(mon.default_interval_min) > 0) _SH_MON_DEFAULT = Number(mon.default_interval_min);
   const m = mon.monitors;
   const kinds = ['health', 'restrictions', 'geoban'];
   let rows = '';
@@ -169,7 +176,7 @@ function _shMonRender(mon) {
       '<div style="display:flex;align-items:center;gap:8px;margin-bottom:4px">' +
         '<span style="font-size:13px;color:var(--hint)">Интервал:</span>' +
         '<select id="shMonInterval" class="sel" style="flex:1 1 auto;padding:8px;font-size:13px">' +
-          _shMonIntervalOptions(_shMonInitialInterval(m, _shMonSavedInterval())) +
+          _shMonIntervalOptions(_shMonInitialInterval(m, _shMonSavedInterval(), _SH_MON_DEFAULT)) +
         '</select>' +
       '</div>' +
       rows +
@@ -177,7 +184,7 @@ function _shMonRender(mon) {
 }
 
 async function shMonToggle(kind, enabled) {
-  let interval = 720;
+  let interval = _SH_MON_DEFAULT;
   const sel = document.getElementById('shMonInterval');
   if (sel && enabled) { const v = parseInt(sel.value, 10); if (Number.isFinite(v)) interval = v; }
   if (enabled && typeof saveFormPrefs === 'function') saveFormPrefs('shield_monitor', { interval_min: interval });
