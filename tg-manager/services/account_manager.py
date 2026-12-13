@@ -6410,6 +6410,9 @@ async def send_bot_start_rhythm(
         except UserDeactivatedBanError as e:
             return {"banned": True, "error": f"Аккаунт заблокирован: {e}"}
         except (OSError, ConnectionError) as e:
+            busy = _busy_session_result(e)
+            if busy is not None:
+                return busy
             return {"proxy_error": True, "error": f"Ошибка сети: {e}"}
         except Exception as e:
             return {"error": str(e)[:200]}

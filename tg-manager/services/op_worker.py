@@ -23101,6 +23101,8 @@ async def _exec_boost_bot_starts(
         _counts_lock = asyncio.Lock()
         _work: list[tuple[int, dict, str]] = []
         for idx, acc in enumerate(accounts, 1):
+            if await _is_cancelled(pool, op_id):
+                break
             _acc_key = f"acc#{acc['id']}"
             if _acc_key in _already_done:
                 ok_count += 1
@@ -23119,6 +23121,8 @@ async def _exec_boost_bot_starts(
         async def _run_one_account(idx: int, acc: dict, _acc_key: str) -> None:
             """Один аккаунт ведёт СВОЙ ритм /start; аккаунты идут параллельно."""
             nonlocal ok_count, fail_count, flood_count, banned_count
+            if await _is_cancelled(pool, op_id):
+                return
             acc_ok = 0
             try:
                 # Залп: все аккаунты стартуют сразу (без сдвига по idx).
