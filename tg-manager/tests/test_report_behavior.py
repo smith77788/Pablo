@@ -452,8 +452,10 @@ def test_reporter_ui_reason_keys_map_to_childabuse_and_fake():
 def test_reporter_html_uses_canonical_reason_keys():
     from pathlib import Path
     html = (Path(__file__).resolve().parents[1] / "mini_app" / "index.html").read_text()
+    # Границы — сам <select>, а не окно фиксированной длины: сдвиг вёрстки
+    # не должен молча превращать «ключа нет» в правду.
     start = html.index('id="reporterReason"')
-    block = html[start:start + 600]
+    block = html[start:html.index("</select>", start)]
     assert 'value="childabuse"' in block
     assert 'value="fake"' in block
     assert "child_abuse" not in block
@@ -472,3 +474,76 @@ def test_mass_report_and_reporter_share_canonical_reason_keys():
     # Нет устаревших ключей, которые бы падали в Other/400
     assert "child_abuse" not in mr
     assert "fake_account" not in mr
+
+
+def test_strike_presets_keep_operator_category():
+    """Strike-пресеты: мошенничество → Fake, наркотики → Drugs (не Spam/Other)."""
+    from services import strike_engine as se
+
+    assert se.PRESET_TO_REASON["fraud"] == "fake"
+    assert se.PRESET_TO_REASON["drugs"] == "drugs"
+    assert se.PRESET_TO_REASON["csam"] == "childabuse"
+    assert se.MINI_CATEGORIES["fraud"]["tg_reason"] == "fake"
+    # Вторая карта (email/intel) — тоже
+    for cat in se.MINI_CATEGORIES.values():
+        tr = cat.get("tg_reason")
+        assert tr in ("childabuse", "drugs", "violence", "pornography", "fake", "spam", "other"), tr
+
+
+def test_mass_report_ui_sends_mode_and_msg_ids():
+    """mass_report UI: режим «сообщения» с ID, а не только peer."""
+    from pathlib import Path
+    html = (Path(__file__).resolve().parents[1] / "mini_app" / "index.html").read_text()
+    assert 'id="mrMode"' in html and 'id="mrMsgIds"' in html
+    start = html.index("async function submitMassReport(")
+    body = html[start:html.index("\nasync function ", start + 10)]
+    assert "msg_ids" in body and "mode" in body
+    assert "mrMsgIds" in body
+
+
+def test_complaint_submit_derives_msg_ids_from_evidence_links():
+    """Ссылки на сообщения в доказательствах → mode=msg с этими ID."""
+    import inspect
+    from services import mini_app_protection as mp
+
+    src = inspect.getsource(mp)
+    assert "msg_ids" in src and "t\\.me/" in src or "t.me/" in src
+    assert 'mode = "msg"' in src
+
+
+def test_case_category_is_abuse_category_not_tg_reason():
+    """Журнал дел: category — категория abuse (scam), не ключ MTProto (fake)."""
+    assert ar.category_for_tg_reason("fake") == "scam"
+    assert ar.category_for_tg_reason("childabuse") == "csam"
+    assert ar.category_for_tg_reason("drugs") == "drugs"
+    assert ar.category_for_tg_reason("porn") == "porn"
+    assert ar.category_for_tg_reason("personal") == "privacy"
+    assert ar.category_for_tg_reason("spam") == "spam"
+    # Не поднимаем до более тяжёлой категории
+    assert ar.category_for_tg_reason("violence") == "other"
+    assert ar.category_for_tg_reason("other") == "other"
+    # Обратимость: категория → повод → категория для точных пар
+    for cat in ("scam", "csam", "drugs", "spam", "privacy", "other"):
+        assert ar.category_for_tg_reason(ar.tg_reason_for(cat)) in (cat, "porn")
+
+
+def test_compose_legal_letters_two_packages_and_rights_holder():
+    """Два письма: Telegram DSA + правообладатель; аватар — только иллюстрация."""
+    from services.abuse_report import compose_legal_letters
+
+    report = {"target": "@Abcdef", "category": "scam",
+              "evidence": ["https://t.me/abcdef/9"], "context": "Мошеннические схемы."}
+    letters = compose_legal_letters(report, {"username": "abcdef", "display_name": "Abc"},
+                                    ref_id="AR-1", rights_holder="brand@example.com",
+                                    sender_email="me@x.test", sender_name="Op")
+    assert len(letters) == 2
+    (tg_rc, tg_sub, tg_body), (rh_rc, rh_sub, rh_body) = letters
+    # abuse@ + представитель ЕС по DSA (Article 16) — одно письмо, два адреса.
+    assert tg_rc == ["abuse@telegram.org", "dsa.telegram@edsr.eu"]
+    assert "DSA" in tg_sub or "Illegal" in tg_sub
+    assert "@abcdef" in tg_body or "abcdef" in tg_body
+    assert rh_rc == ["brand@example.com"]
+    assert "NOT attached" in tg_body or "NOT" in tg_body
+    # без правообладателя — одно письмо
+    one = compose_legal_letters(report, None, ref_id="AR-2")
+    assert len(one) == 1

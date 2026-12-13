@@ -1695,12 +1695,15 @@ def setup_routes(app: web.Application, pool) -> None:
         # не превращалось в «включить», если экран показывал устаревшее
         # состояние. Без тела — прежнее переключение. Удалённого бота пауза не
         # трогает: вернуть его можно только повторным добавлением токена.
+        # can_read_body=False при живом теле терял {"active": false} — пауза
+        # превращалась в «включить». Тело читаем всегда; его отсутствие —
+        # прежнее переключение.
         want = None
-        if request.can_read_body:
-            try:
-                body = await request.json()
-            except ValueError:
-                return _err("Неверное состояние бота", 400)
+        try:
+            body = await request.json()
+        except Exception:
+            body = None
+        if body is not None:
             if not isinstance(body, dict) or not isinstance(body.get("active"), bool):
                 return _err("Укажите состояние бота", 400)
             want = body["active"]

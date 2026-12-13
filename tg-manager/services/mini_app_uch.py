@@ -1490,7 +1490,12 @@ def setup_routes(app: web.Application, pool) -> None:
         if not uid: return _err("Unauthorized", 401)
         try:
             cid = request.match_info['contact_id']
-            body = await request.json() if request.can_read_body else {}
+            try:
+                body = await request.json()
+            except Exception:
+                body = {}
+            if not isinstance(body, dict):
+                body = {}
             reason = validate_string(body.get('reason'), max_len=300) if body.get('reason') else None
             from services.contact_invite_link import opt_out_contact
             stored = await opt_out_contact(pool, uid, cid, reason=reason)

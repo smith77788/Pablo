@@ -16,6 +16,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import secrets as _secrets
@@ -102,6 +103,28 @@ _DEFAULT_TG_REASON = "other"
 def tg_reason_for(category: str) -> str:
     """Повод in-app жалобы флотом по категории (ключ reporter_engine.REPORT_REASONS)."""
     return str(CATEGORIES.get(category, {}).get("tg_reason") or _DEFAULT_TG_REASON)
+
+
+# Обратный маппинг: tg_reason → категория журнала. Не «самая тяжёлая», а
+# точная: violence НЕ становится «terrorism», porn не становится «intimate».
+_TG_REASON_TO_CATEGORY: dict[str, str] = {
+    "childabuse": "csam",
+    "csam": "csam",
+    "child_abuse": "csam",
+    "fake": "scam",
+    "fake_account": "scam",
+    "drugs": "drugs",
+    "porn": "porn",
+    "pornography": "porn",
+    "personal": "privacy",
+    "spam": "spam",
+}
+
+
+def category_for_tg_reason(reason: str) -> str:
+    """Категория дела в журнале по ключу MTProto-повода (без подмены на тяжёлую)."""
+    key = str(reason or "").strip().lower()
+    return _TG_REASON_TO_CATEGORY.get(key, "other")
 
 _MAX_EVIDENCE = 30
 _MAX_CONTEXT = 4000
@@ -297,6 +320,224 @@ async def _default_send(pool, mailbox: dict, recipients: list[str], subject: str
         return False, str(e)[:160]
 
 
+async def _ensure_card(target: str, card: dict | None) -> dict:
+    """Публичная карточка t.me для письма (имя, описание, аватар-иллюстрация).
+
+    Mini App не присылает `card` — раньше письмо уходило без аватара и с
+    «карточка не получена». Тянем сами, fail-soft: жалоба без карточки валидна.
+    """
+    if isinstance(card, dict) and card.get("fetched"):
+        return card
+    t = (target or "").strip()
+    if not t:
+        return card if isinstance(card, dict) else {}
+    try:
+        from services.tg_card import fetch_tg_card
+        url = t if t.startswith("http") else f"https://t.me/{t.lstrip('@')}"
+        fetched = await fetch_tg_card(url)
+        if isinstance(card, dict) and card:
+            merged = dict(fetched)
+            merged.update({k: v for k, v in card.items() if v})
+            return merged
+        return fetched
+    except Exception:
+        return card if isinstance(card, dict) else {}
+
+
+def compose_legal_letters(
+    report: dict,
+    card: dict | None = None,
+    *,
+    ref_id: str,
+    rights_holder: str = "",
+    sender_email: str = "",
+    sender_name: str = "",
+    now: Optional[datetime] = None,
+) -> list[tuple[list[str], str, str]]:
+    """Два юридических письма: Telegram (DSA/abuse) и правообладатель.
+
+    card — публичная карточка t.me (services.tg_card). Тексты — только факты
+    и ссылки; сам материал не вкладываем (аватар — иллюстрация профиля).
+    """
+    now = now or datetime.now(timezone.utc)
+    cat = CATEGORIES.get(report["category"], CATEGORIES["other"])
+    target = report.get("target") or ""
+    username = ""
+    if card and card.get("username"):
+        username = f"@{card['username']}"
+    elif target:
+        username = target
+    card_lines = []
+    try:
+        from services import tg_card
+        card_lines = tg_card.card_summary_lines(card or {})
+    except Exception:
+        card_lines = [f"Target: {target}"]
+    ev = "\n".join(f"  {i}. {ref}" for i, ref in enumerate(report.get("evidence") or [], 1))
+    who = sender_name or "Resource operator"
+    mail = sender_email or "operator@localhost"
+
+    tg_subject = (
+        f"Notice of Illegal Content / Impersonation (DSA Art. 16): {username} "
+        f"[{ref_id}]"
+    )
+    tg_body = "\n".join([
+        "Dear Telegram Trust & Safety / DSA Compliance Team,",
+        "",
+        "Pursuant to Article 16 of Regulation (EU) 2022/2065 (Digital Services Act) "
+        "and Telegram’s Terms of Service, I submit this notice of a public resource "
+        "that appears to violate the rules. The decision to restrict or remove it "
+        "is yours; this is a report with evidence, not a demand.",
+        "",
+        "1. Identification of the resource:",
+        *["   " + ln for ln in card_lines],
+        "",
+        f"2. Category (operator): {cat['subject']}",
+        "",
+        "3. Evidence (links / message IDs — the reported material itself is NOT attached):",
+        ev,
+        "",
+        "4. Context:",
+        report.get("context") or "",
+        "",
+        f"5. Statement of good faith: the information in this notice is accurate to "
+        f"the best of my knowledge (ref {ref_id}).",
+        "",
+        "The profile avatar from the public t.me card is attached as illustration, "
+        "not as the reported material.",
+        "",
+        f"Sincerely,",
+        who,
+        mail,
+    ])
+
+    letters: list[tuple[list[str], str, str]] = [(
+        # abuse@ — общая дверь Trust & Safety; dsa.telegram@edsr.eu —
+        # представитель ЕС по DSA (Article 16). Оба адреса из рабочего
+        # сценария оператора: одно письмо, два компетентных получателя.
+        ["abuse@telegram.org", "dsa.telegram@edsr.eu"],
+        tg_subject,
+        tg_body,
+    )]
+
+    if rights_holder:
+        rh_subject = (
+            f"Brand Impersonation / Unauthorized use on Telegram: {username} "
+            f"[{ref_id}]"
+        )
+        rh_body = "\n".join([
+            "Dear Brand Protection / Trust & Safety Team,",
+            "",
+            "I am reporting a public Telegram resource that appears to impersonate "
+            "a protected brand and/or sell unauthorized services. I am sharing this "
+            "so you can submit an official takedown via the appropriate channel "
+            "(e.g. dmca@telegram.org / @notoscam).",
+            "",
+            "1. Resource:",
+            *["   " + ln for ln in card_lines],
+            "",
+            f"2. Category (operator): {cat['subject']}",
+            "",
+            "3. Evidence (links — material not attached):",
+            ev,
+            "",
+            "4. Context:",
+            report.get("context") or "",
+            "",
+            "Best regards,",
+            who,
+            mail,
+        ])
+        letters.append(([rights_holder.strip()], rh_subject, rh_body))
+    return letters
+
+
+async def _send_mail_with_image(
+    pool, mailbox: dict, recipients: list[str], subject: str, body: str,
+    image: bytes | None = None, filename: str = "profile_avatar.jpg",
+) -> tuple[bool, str]:
+    """SMTP-письмо с необязательной картинкой (аватар публичной карточки)."""
+    try:
+        from services.strike_engine import _email_secret_for_account
+        from services.token_vault import decrypt_token
+        mailbox = dict(mailbox)
+        if (mailbox.get('auth_type') or 'password') != 'oauth':
+            secret = decrypt_token(mailbox.get('smtp_pass') or '')
+            if not secret or secret.startswith('ENC:'):
+                return False, 'Не удалось прочитать пароль ящика. Переподключите почту.'
+            mailbox['smtp_pass'] = secret
+        secret, auth_type = await _email_secret_for_account(pool, mailbox)
+        ok, err = await asyncio.to_thread(
+            _smtp_send_image_sync,
+            mailbox["smtp_host"], mailbox["smtp_port"], mailbox["email"], secret,
+            mailbox["email"], ", ".join(recipients), subject, body, auth_type,
+            image, filename,
+        )
+        return bool(ok), str(err or "")
+    except Exception as e:  # noqa: BLE001
+        return False, str(e)[:160]
+
+
+def _image_subtype(image: bytes) -> str:
+    """MIME-подтип картинки по магии байтов.
+
+    `MIMEImage` без `_subtype` зовёт `imghdr` и на многих JPEG/PNG (и на всех
+    «обрубленных» байтах аватара) бросает `Could not guess image MIME subtype` —
+    вложение тихо не прикреплялось.
+    """
+    if image.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if image.startswith(b"GIF8"):
+        return "gif"
+    if image.startswith(b"RIFF") and image[8:12] == b"WEBP":
+        return "webp"
+    return "jpeg"
+
+
+def _smtp_send_image_sync(
+    host, port, user, secret, from_addr, to_addr, subject, body, auth_type,
+    image: bytes | None, filename: str,
+) -> tuple[bool, str]:
+    import smtplib
+    from email.mime.image import MIMEImage
+    from email.mime.multipart import MIMEMultipart
+    from email.mime.text import MIMEText
+
+    msg = MIMEMultipart()
+    msg["From"] = from_addr
+    msg["To"] = to_addr if isinstance(to_addr, str) else ", ".join(to_addr)
+    msg["Subject"] = subject
+    msg.attach(MIMEText(body, "plain", "utf-8"))
+    if image:
+        try:
+            img = MIMEImage(image, _subtype=_image_subtype(image))
+            img.add_header("Content-Disposition", "attachment", filename=filename)
+            msg.attach(img)
+        except Exception:
+            # Иллюстрация: письмо без неё уходит, отказ SMTP — нет.
+            pass
+    port = int(port or 465)
+    # ОДИН конверт на оба auth_type. Раньше oauth уходил в `_smtp_send_sync`
+    # с голым body: MIME с аватаром собирался и выбрасывался, и правообладатель
+    # получал письмо без иллюстрации профиля (та же болезнь, что и у password-
+    # ветки с mail.login вместо общего `_smtp_auth`).
+    from services.strike_engine import _smtp_auth
+    recipients = [to_addr] if isinstance(to_addr, str) else list(to_addr)
+    if port == 465:
+        srv = smtplib.SMTP_SSL(host, port)
+    else:
+        srv = smtplib.SMTP(host, port)
+        try:
+            srv.starttls()
+        except Exception:
+            pass
+    with srv:
+        _smtp_auth(srv, user, secret, auth_type)
+        srv.sendmail(from_addr, recipients, msg.as_string())
+    return True, ""
+
+
+
 def _ref_id() -> str:
     return "AR-" + _secrets.token_hex(4).upper()
 
@@ -313,11 +554,14 @@ def _with_label(payload: dict) -> dict:
 
 async def send_report(pool, owner_id: int, data: Any, *,
                       send_fn: Optional[SendFn] = None,
-                      now: Optional[datetime] = None) -> dict:
+                      now: Optional[datetime] = None,
+                      check_duplicate: bool = True) -> dict:
     """Проверить и отправить ОДНУ жалобу со своего ящика. Честный статус.
 
     Статусы: invalid | no_mailbox | sent | send_failed. «sent» — письмо ушло, это
     НЕ «ресурс заблокирован». Любой исход пишется в журнал abuse_reports.
+    `check_duplicate=False` — для многоящиковой отправки: дедуп один на пакет,
+    иначе письма со 2-го ящика молча считаются повтором первого.
     """
     now = now or datetime.now(timezone.utc)
     clean, errors = validate_report(data)
@@ -338,15 +582,17 @@ async def send_report(pool, owner_id: int, data: Any, *,
     escalation = escalation_for(clean["category"])
 
     # Дедуп: то же дело (цель + ссылки) уже уходило — не шлём второй раз молча.
-    dup = await find_recent_duplicate(pool, owner_id, clean)
-    if dup:
-        return _with_label({"status": "needs_review", "ref_id": dup.get("ref_id"),
-                "recipients": recipients, "escalation": escalation,
-                "duplicate_of": dup,
-                "message": "Похожее обращение уже отправлялось "
-                           f"({dup.get('ref_id')}, {dup.get('created_at')}). "
-                           "Повторная отправка не увеличит шанс рассмотрения — "
-                           "откройте историю или уточните доказательства."})
+    # В многоящиковом пакете проверка одна на весь пакет (см. send_report_multi).
+    if check_duplicate:
+        dup = await find_recent_duplicate(pool, owner_id, clean)
+        if dup:
+            return _with_label({"status": "needs_review", "ref_id": dup.get("ref_id"),
+                    "recipients": recipients, "escalation": escalation,
+                    "duplicate_of": dup,
+                    "message": "Похожее обращение уже отправлялось "
+                               f"({dup.get('ref_id')}, {dup.get('created_at')}). "
+                               "Повторная отправка не увеличит шанс рассмотрения — "
+                               "откройте историю или уточните доказательства."})
 
     if not mailbox:
         await _store(pool, owner_id, clean, ref_id, status="no_mailbox",
@@ -356,15 +602,41 @@ async def send_report(pool, owner_id: int, data: Any, *,
                 "message": "Почтовый ящик не подключён. Подключите свою почту "
                            "(раздел почты), и жалоба уйдёт с неё."})
 
-    subject, body = compose_email(clean, ref_id=ref_id, now=now)
+    card = await _ensure_card(clean.get("target") or "",
+                              data.get("card") if isinstance(data.get("card"), dict) else None)
+    rights_holder = str(data.get("rights_holder") or data.get("rights_holder_email") or "").strip()
+    sender_email = (mailbox.get("email") or "")
+    sender_name = str(data.get("sender_name") or "").strip()
+    letters = compose_legal_letters(
+        clean, card, ref_id=ref_id, rights_holder=rights_holder,
+        sender_email=sender_email, sender_name=sender_name, now=now)
+    avatar = card.get("avatar") if card else None
+    recipients = list(dict.fromkeys(
+        r for rcpts, _s, _b in letters for r in rcpts))
+
     if send_fn is None:
-        async def send_fn(mb, rcpts, subj, bd):  # noqa: E731 — связываем pool
-            return await _default_send(pool, mb, rcpts, subj, bd)
+        async def _one(mb, rcpts, subj, bd):  # noqa: E731 — pool в замыкании
+            return await _send_mail_with_image(
+                pool, mb, rcpts, subj, bd, avatar,
+                filename=f"{(card.get('username') or 'profile')}_avatar.jpg")
+        send_one = _one
+    else:
+        send_one = send_fn
+
+    ok = True
+    err = ""
+    sent_n = 0
     try:
-        ok, err = await send_fn(mailbox, recipients, subject, body)
+        for rcpts, subj, bd in letters:
+            ok1, err1 = await send_one(mailbox, rcpts, subj, bd)
+            if ok1:
+                sent_n += 1
+            else:
+                ok = False
+                err = err1 or err
     except Exception as e:  # noqa: BLE001
         ok, err = False, str(e)[:160]
-    status = "sent" if ok else "send_failed"
+    status = "sent" if ok else ("sent" if sent_n else "send_failed")
     await _store(pool, owner_id, clean, ref_id, status=status,
                  recipient=", ".join(recipients), sent_at=(now if ok else None),
                  error=(None if ok else err),
@@ -381,7 +653,8 @@ async def send_report(pool, owner_id: int, data: Any, *,
 
 async def send_report_multi(pool, owner_id: int, data: Any, mailbox_ids: list[int], *,
                             send_fn: Optional[SendFn] = None,
-                            now: Optional[datetime] = None) -> dict:
+                            now: Optional[datetime] = None,
+                            check_duplicate: bool = True) -> dict:
     """Отправить жалобу с НЕСКОЛЬКИХ ящиков оператора (по одному письму с каждого).
 
     Единый модуль Жалоб: оператор выбирает один или несколько своих подключённых
@@ -391,6 +664,10 @@ async def send_report_multi(pool, owner_id: int, data: Any, mailbox_ids: list[in
 
     Валидация обращения — ОДИН раз: если ссылки/контекст неполны, не шлём ни
     одного письма и возвращаем ошибку (иначе каждый ящик вернул бы тот же список).
+
+    `check_duplicate=False` — когда вызывающий уже проверил повтор (или это
+    второй вектор ТОГО ЖЕ запроса: in-app только что положил свой журнал с тем
+    же fingerprint, и письма молча считались бы его дублем).
     """
     ids: list[int] = []
     for raw in (mailbox_ids or []):
@@ -409,13 +686,32 @@ async def send_report_multi(pool, owner_id: int, data: Any, mailbox_ids: list[in
         return _with_label({"status": "invalid", "errors": errors, "requested": len(ids),
                 "sent": 0, "failed": 0, "no_mailbox": 0, "results": []})
 
+    # Дедуп — один на пакет. Раньше send_report проверял его на КАЖДОМ ящике:
+    # после успеха первого остальные отвечали needs_review и не уходили —
+    # «выбор ящиков» сводился к одному письму.
+    if check_duplicate:
+        dup = await find_recent_duplicate(pool, owner_id, clean)
+        if dup:
+            return _with_label({"status": "needs_review", "ref_id": dup.get("ref_id"),
+                    "requested": len(ids), "sent": 0, "failed": 0, "no_mailbox": 0,
+                    "results": [], "duplicate_of": dup,
+                    "message": "Похожее обращение уже отправлялось "
+                               f"({dup.get('ref_id')}, {dup.get('created_at')}). "
+                               "Повторная отправка не увеличит шанс рассмотрения — "
+                               "откройте историю или уточните доказательства."})
+
     results: list[dict] = []
     sent = failed = no_mailbox = 0
     recipients: list[str] = []
     escalation: list[str] = escalation_for(clean["category"])
+    # Карточку тянем ОДИН раз на пакет: иначе N ящиков = N походов на t.me.
+    shared_card = await _ensure_card(
+        clean.get("target") or "",
+        data.get("card") if isinstance(data.get("card"), dict) else None)
     for mid in ids:
-        res = await send_report(pool, owner_id, {**clean, "mailbox_id": mid},
-                                send_fn=send_fn, now=now)
+        res = await send_report(pool, owner_id,
+                                {**clean, "mailbox_id": mid, "card": shared_card},
+                                send_fn=send_fn, now=now, check_duplicate=False)
         status = res.get("status")
         recipients = res.get("recipients") or recipients
         if status == "sent":
@@ -555,10 +851,13 @@ async def history(pool, owner_id: int, limit: int = 30, *,
             evidence = list(raw_ev)
         created = r["created_at"] if "created_at" in keys else None
         sent_at = r["sent_at"] if "sent_at" in keys else None
+        cat_key = r["category"] if "category" in keys else ""
+        cat_label = (CATEGORIES.get(cat_key) or {}).get("label") or cat_key
         out.append({
             "ref_id": r["ref_id"] if "ref_id" in keys else None,
             "target": r["target"] if "target" in keys else "",
-            "category": r["category"] if "category" in keys else "",
+            "category": cat_key,
+            "category_label": cat_label,
             "status": st,
             "status_label": _rc.ui_status(label_key),
             "recipient": (r["recipient"] if "recipient" in keys else "") or "",

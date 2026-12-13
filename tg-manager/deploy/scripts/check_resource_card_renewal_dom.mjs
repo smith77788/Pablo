@@ -292,3 +292,45 @@ test('account channel list stops reading an operation after scope retirement',as
   await poll('771','Synthetic',undefined,scope);
   assert.equal(requests.length,1);
 });
+
+for (const width of [320,390]) {
+  test(width+' account channel actions wait for an authorized readable catalogue',{timeout:15000},async t=>{
+    const {p,next,writes,requests}=await fixture(t,width,'normal');
+    const screen=p.locator('#s-accchannels'), tools=p.locator('#acchanTools');
+    const channelList=p.locator('#acchanList');
+    await p.evaluate(()=>{window.fixtureAccountConfirms=0;askConfirm=async()=>{window.fixtureAccountConfirms++;return false;};});
+    const open=async id=>{
+      await p.evaluate(id=>{window.opening=openAccountChannels(id);},id);
+      const req=await next();
+      assert.equal(req.u.pathname,`/api/miniapp/account/${id}/channels`);
+      await tools.waitFor({state:'hidden',timeout:1200});
+      const confirmations=await p.evaluate(()=>window.fixtureAccountConfirms);
+      await tools.evaluate(node=>node.querySelector('[data-account-channel-scan]').click());
+      assert.equal(await p.evaluate(()=>window.fixtureAccountConfirms),confirmations);
+      assert.equal(await channelList.getByRole('status',{name:'Загрузка каналов и чатов'}).count(),1);
+      return req;
+    };
+    await (await open(22)).reply({error:'Доступ недоступен'},403);
+    await p.evaluate(()=>window.opening);
+    assert.equal(await tools.isVisible(),false);
+    const retry=channelList.getByRole('button',{name:/Повторить/});
+    await retry.click();
+    const invalid=await next();
+    assert.equal(invalid.u.pathname,'/api/miniapp/account/22/channels');
+    await invalid.reply({channels:[],total:1});
+    await retry.waitFor();
+    assert.equal(await tools.isVisible(),false);
+    await retry.click();
+    await (await next()).reply({channels:[],total:0});
+    await screen.getByText('У аккаунта нет каналов/чатов',{exact:true}).waitFor();
+    await tools.waitFor();
+    await tools.getByRole('button',{name:/Скан ресурсов/}).click();
+    assert.equal(await p.evaluate(()=>window.fixtureAccountConfirms),1);
+    const different=await open(23);
+    await different.reply({channels:[{channel_id_text:'950',title:'Other synthetic resource',type:'channel'}],total:1});
+    await p.evaluate(()=>window.opening);
+    await tools.waitFor();
+    assert.equal(await channelList.getByRole('button',{name:/Other synthetic resource/}).count(),1);
+    assert.deepEqual(writes,[]);assert.deepEqual(requests,[]);
+  });
+}

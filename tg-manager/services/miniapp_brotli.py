@@ -44,33 +44,22 @@ def available() -> bool:
 
 
 def accepts(accept_encoding: str | None) -> bool:
-    """Explicit Brotli support."""
-    return accepts_coding(accept_encoding, "br")
-
-
-def accepts_coding(accept_encoding: str | None, coding: str) -> bool:
-    """Match an explicit case-insensitive coding and positive quality.
-
-    Keep this static-serving policy conservative: a wildcard does not opt a
-    client into a particular compressor, and a conflicting duplicate refusal
-    must not accidentally opt it in.
-    """
-    accepted = False
+    """Клиент согласен на br. Точное слово, а не подстрока: «xbr» — не br."""
     for part in (accept_encoding or "").lower().split(","):
-        token, *params = part.split(";")
-        if token.strip() != coding:
-            continue
-        for param in params:
-            name, sep, value = param.strip().partition("=")
-            if name.strip() != "q":
-                continue
+        if part.split(";", 1)[0].strip() == "br":
+            return not _q_zero(part)
+    return False
+
+
+def _q_zero(part: str) -> bool:
+    for p in part.split(";")[1:]:
+        p = p.strip().lower()
+        if p.startswith("q="):
             try:
-                if not sep or not 0.0 < float(value.strip()) <= 1.0:
-                    return False
+                return float(p[2:]) == 0.0
             except ValueError:
                 return False
-        accepted = True
-    return accepted
+    return False
 
 
 def get_or_schedule(name: str, version: Hashable,

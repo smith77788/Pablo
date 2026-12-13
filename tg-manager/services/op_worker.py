@@ -1,5 +1,7 @@
 """Фоновый воркер для выполнения очереди операций (параллельный режим)."""
 
+from __future__ import annotations
+
 import asyncio
 import collections
 import contextlib
@@ -13,10 +15,10 @@ import time
 from collections.abc import Awaitable, Callable
 from datetime import datetime as _HealthClaimStamp
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import aiohttp
 import asyncpg
-from aiogram import Bot
 from database import db
 from services.logger import log_exc_swallow
 from services.error_codes import ErrorCode
@@ -32,6 +34,11 @@ from services import replica_guard as _rguard
 from services.pacing_engine import get_pacing_engine
 from services.secret_masking import mask_bot_token, redact_secrets
 from bot.utils.fmt import plural
+
+if TYPE_CHECKING:
+    # aiogram.Bot здесь — только аннотации. Импорт на верхнем уровне тянул
+    # весь пакет aiogram (~3 с + пики) на каждый тест, который дёргает воркер.
+    from aiogram import Bot
 
 log = logging.getLogger(__name__)
 
@@ -3007,14 +3014,14 @@ async def _claim_with_provisional(
         return []
 
 
-async def try_claim_accounts(acc_ids: list[int]) -> list[int]:
+async def try_claim_accounts(acc_ids: list[int], *, bg_wait_s: float | None = None) -> list[int]:
     """Захват под живые сессии; операция, не получившая НИЧЕГО, ждёт фон.
 
     Вне операции (прогрев, призрак, монитор) — ровно `_try_claim_accounts_now`.
     В операции отказанные аккаунты становятся спросом (см. выше), и если не
     выдано ни одного, а кого-то держит фоновый цикл этого процесса, — ждём до
-    _BG_HOLD_WAIT_S, пока он уступит. Частичный захват возвращается сразу, как
-    и раньше: исполнители умеют работать с тем, что дали.
+    _BG_HOLD_WAIT_S (или bg_wait_s), пока он уступит. Частичный захват
+    возвращается сразу, как и раньше: исполнители умеют работать с тем, что дали.
     """
     ids = [int(a) for a in acc_ids]
     granted = await _try_claim_accounts_now(ids)
@@ -3027,7 +3034,7 @@ async def try_claim_accounts(acc_ids: list[int]) -> list[int]:
     _note_op_demand(missing)
     if granted:
         return granted
-    return await claim_background_held(missing)
+    return await claim_background_held(missing, wait_s=bg_wait_s)
 
 
 async def claim_background_held(acc_ids: list[int], wait_s: float | None = None) -> list[int]:
@@ -3044,17 +3051,27 @@ async def claim_background_held(acc_ids: list[int], wait_s: float | None = None)
         return got
     deadline = time.monotonic() + (_BG_HOLD_WAIT_S if wait_s is None else float(wait_s))
     while pending:
+        if time.monotonic() >= deadline:
+            break
         async with _accounts_lock:
             waiting = [a for a in pending if _held_by_background_locked(a)]
-        if not waiting or time.monotonic() >= deadline:
-            break
-        _note_op_demand(waiting)
-        await asyncio.sleep(_BG_HOLD_POLL_S)
-        more = await _try_claim_accounts_now(waiting, after_background_wait=True)
+        if waiting:
+            _note_op_demand(waiting)
+            await asyncio.sleep(_BG_HOLD_POLL_S)
+            more = await _try_claim_accounts_now(waiting, after_background_wait=True)
+        else:
+            # Фон только что уступил. Раньше цикл здесь выходил с пустыми
+            # руками: «не held» считалось концом ожидания, а не сигналом
+            # забрать освободившийся. Один захват — иначе операция получала []
+            # ровно в щель между release фоном и нашим следующим опросом.
+            more = await _try_claim_accounts_now(pending, after_background_wait=True)
         if more:
             _drop_op_demand(more)
             got.extend(more)
             pending = [a for a in pending if a not in set(more)]
+        elif not waiting:
+            # Ничем фон не держит и забрать не вышло — это уже чужая аренда.
+            break
     if got:
         log.info("op=%s: дождался %d аккаунтов, которые уступил фоновый прогрев",
                  _current_op.get(), len(got))
@@ -7297,7 +7314,7 @@ async def _process_pending(pool: asyncpg.Pool, bot: Bot,
 
 # Контракт исполнителя из комментария выше, записанный типом: имя OpHandler
 # нигде не определено, и аннотация ссылалась в пустоту.
-OpHandler = Callable[[asyncpg.Pool, Bot, int, int, dict], Awaitable[dict]]
+OpHandler = Callable[[asyncpg.Pool, "Bot", int, int, dict], Awaitable[dict]]
 
 _DISPATCH: dict[str, OpHandler] | None = None
 
@@ -23018,10 +23035,31 @@ async def _exec_boost_bot_starts(
     """Накрутка стартов в ботах: каждый аккаунт отправляет /start (с payload) боту."""
     from services import account_manager
 
-    bot_username = (params.get("bot_username") or "").strip()
+    bot_username = (params.get("bot_username") or "").strip().lstrip("@")
+    if bot_username and ("t.me/" in bot_username.lower() or "/" in bot_username):
+        try:
+            from services.boost_engine import parse_bot_username as _pbn
+            bot_username = _pbn(bot_username) or bot_username.lstrip("@")
+        except Exception:
+            pass
     payload = (params.get("payload") or "").strip() or None
     account_ids = [int(i) for i in (params.get("account_ids") or [])]
     premium_only = bool(params.get("premium_only"))
+    # Ритм теста своего бота: N /start с аккаунта, пауза 60/rate между ними.
+    try:
+        starts_per_min = int(params.get("starts_per_min") or 1)
+    except (TypeError, ValueError):
+        starts_per_min = 1
+    # Любое значение 1–120000 (не только 1/2/3/5 и не «потолок 120»).
+    if not 1 <= starts_per_min <= 120000:
+        starts_per_min = 1
+    try:
+        starts_per_account = int(params.get("starts_per_account") or 1)
+    except (TypeError, ValueError):
+        starts_per_account = 1
+    starts_per_account = max(1, min(120000, starts_per_account))
+    # Интервал в миллисекундах: 60000 / rate. 120000/мин → 0.5 мс.
+    gap_ms = 60000.0 / starts_per_min
 
     if not bot_username or not account_ids:
         return {"status": "failed", "summary": "⚠️ Неполные параметры boost_bot_starts"}
@@ -23032,9 +23070,10 @@ async def _exec_boost_bot_starts(
         return {"status": "failed", "summary": await _no_accounts_summary(
             pool, owner_id, "bot_start", account_ids)}
 
-    # Отказной захват: каждый аккаунт работает своей живой сессией. Без захвата
-    # он мог параллельно вести другую операцию → две сессии на одном auth-key.
-    claimed_ids = await try_claim_accounts([int(a["id"]) for a in accounts])
+    # Захват с коротким ожиданием фона (не 45 с): тест своего бота стартует
+    # сразу. Полный requeue при полной занятости — ниже, это не «очередь claim».
+    claimed_ids = await try_claim_accounts(
+        [int(a["id"]) for a in accounts], bg_wait_s=1.0)
     if not claimed_ids:
         return {"status": "requeue",
                 "summary": "⏳ Все аккаунты заняты другой операцией — попробуйте позже"}
@@ -23054,7 +23093,8 @@ async def _exec_boost_bot_starts(
         if skipped_premium or skipped_quar:
             await _safe_execute(
                     pool,
-                "UPDATE operation_queue SET total_items=$1 WHERE id=$2", len(accounts), op_id
+                "UPDATE operation_queue SET total_items=$1 WHERE id=$2",
+                len(accounts) * starts_per_account, op_id
             )
 
         # Идемпотентность повтора. Повтор запускает исполнителя заново с
@@ -23072,56 +23112,106 @@ async def _exec_boost_bot_starts(
                      op_id, len(_already_done))
 
         ok_count, fail_count = 0, 0
-        total = len(accounts)
-
+        flood_count = 0
+        banned_count = 0
+        total = len(accounts) * starts_per_account
+        _counts_lock = asyncio.Lock()
+        _work: list[tuple[int, dict, str]] = []
         for idx, acc in enumerate(accounts, 1):
             if await _is_cancelled(pool, op_id):
                 break
             _acc_key = f"acc#{acc['id']}"
             if _acc_key in _already_done:
-                # Работа сделана прошлым прогоном: засчитываем, иначе владелец
-                # увидит «2 из 40» на отработавшей операции и запустит её руками.
+                # Единица skip-журнала — аккаунт (`acc#`), поэтому счётчик
+                # успеха ровно +1 (контракт test_op_resume_no_duplicate_actions).
+                # Прогресс — в /start: total = accounts × starts_per_account.
                 ok_count += 1
                 await _safe_execute(
                     pool,
-                    "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
+                    "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1",
+                    op_id)
+                if starts_per_account > 1:
+                    ok_count += starts_per_account - 1
+                    await _safe_execute(
+                        pool,
+                        "UPDATE operation_queue SET done_items=done_items+$2 WHERE id=$1",
+                        op_id, starts_per_account - 1)
                 continue
+            _work.append((idx, acc, _acc_key))
+
+        async def _run_one_account(idx: int, acc: dict, _acc_key: str) -> None:
+            """Один аккаунт ведёт СВОЙ ритм /start; аккаунты идут параллельно."""
+            nonlocal ok_count, fail_count, flood_count, banned_count
+            if await _is_cancelled(pool, op_id):
+                return
+            acc_ok = 0
             try:
-                res = await account_manager.send_bot_start(
-                    acc["session_str"], bot_username, payload, _acc=dict(acc)
+                # Залп: все аккаунты стартуют сразу (без сдвига по idx).
+                # Пауза — только заданный ритм /start, без губернатора в burst.
+                gap_s = await _governed_delay(pool, owner_id, gap_ms / 1000.0)
+                if gap_ms <= 5:
+                    gap_s = min(gap_s, 0.005)
+                res = await account_manager.send_bot_start_rhythm(
+                    acc["session_str"], bot_username, payload,
+                    count=starts_per_account, gap_s=gap_s,
+                    _acc=dict(acc),
                 )
+                n_ok = int(res.get("ok") or 0)
+                n_fail = int(res.get("failed") or 0)
+                acc_ok += n_ok
+                async with _counts_lock:
+                    ok_count += n_ok
+                    fail_count += n_fail
+                    if res.get("flood_wait"):
+                        flood_count += 1
+                    if res.get("banned"):
+                        banned_count += 1
+                if n_ok:
+                    await _safe_execute(
+                        pool,
+                        "UPDATE operation_queue SET done_items=done_items+$2 WHERE id=$1",
+                        op_id, n_ok)
                 if res.get("error"):
-                    fail_count += 1
                     await _record_boost_flood(pool, acc["id"], res.get("error") or "", op_id)
+                    if res.get("flood_wait"):
+                        await _note_flood_penalty(
+                            pool, acc["id"], res.get("flood_wait"), "bot_start", op_id)
                     await _journal_write(
                         pool,
-                        "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) VALUES($1,$2,$3,'error',$4,$5)",
-                        op_id, idx, _acc_key, (res.get("error") or "")[:200], int(acc["id"]),
+                        "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) "
+                        "VALUES($1,$2,$3,'error',$4,$5)",
+                        op_id, idx, _acc_key,
+                        (res.get("error") or "")[:200], int(acc["id"]),
                     )
-                else:
-                    ok_count += 1
+                if acc_ok:
                     await _journal_done(
-                        pool,
-                        op_id,
-                        idx,
-                        _acc_key, acc_id=acc["id"])
+                        pool, op_id, idx, _acc_key, acc_id=acc["id"])
             except Exception as exc:
                 log.warning("boost_bot_starts op=%d acc=%s: %s", op_id, acc.get("id"), exc)
-                fail_count += 1
+                async with _counts_lock:
+                    fail_count += 1
 
-            await _safe_execute(
-                    pool,"UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
-            if idx < total:
-                # межцелевой темп накрутки под губернатором (давление флота тормозит)
-                await asyncio.sleep(await _governed_delay(pool, owner_id, random.uniform(2.5, 6.0)))
+        # Параллельно всеми аккаунтами (не по очереди): каждый держит свой
+        # интервал 60/rate, счётчики под замком.
+        await asyncio.gather(*(
+            _run_one_account(i, a, k) for i, a, k in _work
+        ))
 
         summary = (
-            f"🚀 Старты в боте: @{bot_username}"
+            f"🚀 Тест бота: @{bot_username}"
             + (f" (payload: {payload})" if payload else "")
-            + f"\n✅ Стартов: {ok_count}/{total}"
+            + f"\n✅ /start: {ok_count}/{total}"
+            + f"\n⏱ Ритм: {starts_per_min}/мин · интервал {gap_ms:.3g} мс · стартов с аккаунта: {starts_per_account}"
+            + f"\n👥 Аккаунтов: {len(accounts)} — работали одновременно"
             + (f"\n⚠️ Ошибок: {fail_count}" if fail_count else "")
+            + (f"\n🛑 FloodWait Telegram: {flood_count} — нагрузка упёрлась в лимит"
+               if flood_count else "")
+            + (f"\n🚫 Заблокировано аккаунтов: {banned_count}" if banned_count else "")
             + (f"\n💎 Пропущено не-Premium: {skipped_premium}" if skipped_premium else "")
             + (f"\n🛡 Пропущено (риск-пульс): {skipped_quar}" if skipped_quar else "")
+            + ("\nℹ️ Бот может ограничить Telegram при высокой нагрузке — "
+               "это ожидаемый исход стресс-теста, а не сбой модуля."
+               if flood_count or ok_count > 50 else "")
         )
         return {"status": "done", "ok": ok_count, "failed": fail_count, "summary": summary}
     finally:
@@ -27236,6 +27326,7 @@ async def _exec_mass_report(
                  op_id, len(_already_reported))
 
     ok_count, fail_count = 0, 0
+    msgs_total = peer_total = opened_total = left_total = blocked_total = 0
     total = len(accounts)
 
     for idx, acc in enumerate(accounts, 1):
@@ -27250,14 +27341,23 @@ async def _exec_mass_report(
                 pool, "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
             continue
         try:
-            if mode == "msg" and msg_ids:
-                res = await rep.report_message(
-                    acc["session_str"], dict(acc), target, msg_ids, reason, report_text
-                )
-            else:
-                res = await rep.report_peer(
-                    acc["session_str"], dict(acc), target, reason, report_text
-                )
+            # Полный путь человека: открыть ресурс (вступить / «Старт» боту) →
+            # выбрать сообщения ресурса → «Пожаловаться» → заблокировать
+            # (бот/пользователь) или покинуть (канал/чат). Явные msg_ids
+            # владельца приоритетнее автоподбора.
+            res = await rep.report_resource(
+                acc["session_str"], dict(acc), target, reason, report_text,
+                msg_ids=(msg_ids if mode == "msg" else None),
+            )
+            msgs_total += int(res.get("msgs_reported") or 0)
+            if res.get("peer_reported"):
+                peer_total += 1
+            if res.get("joined") or res.get("started_bot"):
+                opened_total += 1
+            if res.get("left"):
+                left_total += 1
+            if res.get("blocked"):
+                blocked_total += 1
             if res["ok"]:
                 ok_count += 1
                 # _safe_execute, а не pool.execute: жалоба уже отправлена, и
@@ -27311,6 +27411,11 @@ async def _exec_mass_report(
     summary = (
         f"🚨 Жалобы на {target} [{reason_label}]\n"
         f"{head}{scope}"
+        + (f"\n🚪 Открыли ресурс: {opened_total}" if opened_total else "")
+        + (f"\n📝 Жалоб на сообщения: {msgs_total}, на ресурс: {peer_total}"
+           if (msgs_total or peer_total) else "")
+        + (f"\n🚫 Заблокировали: {blocked_total}" if blocked_total else "")
+        + (f"\n👋 Покинули: {left_total}" if left_total else "")
         + (f"\n⚠️ Ошибок: {fail_count}" if fail_count else "")
         + (f"\n{_why_frag}" if _why_frag else "")
         + "\nЗапрос отправлен в Telegram — это не подтверждение рассмотрения "
@@ -27324,7 +27429,7 @@ async def _exec_mass_report(
             from services import report_case as _rc
             await _ar._store(
                 pool, owner_id,
-                {"target": target, "category": reason,
+                {"target": target, "category": _ar.category_for_tg_reason(reason),
                  "evidence": [target] if target else [],
                  "context": report_text or ""},
                 f"MR-{op_id:08x}".upper()[-12:],
@@ -27334,6 +27439,8 @@ async def _exec_mass_report(
         except Exception:
             log.debug("mass_report case store failed op=%s", op_id, exc_info=True)
     return {"status": status, "ok": ok_count, "failed": fail_count,
+            "msgs_reported": msgs_total, "peer_reported": peer_total,
+            "opened": opened_total, "left": left_total, "blocked": blocked_total,
             "busy": _busy_cnt, "skipped_quarantine": _skipped_quar,
             "unused_reasons": _why_counts, "summary": summary}
 
@@ -29799,7 +29906,7 @@ async def _exec_report_peer(
             from services import report_case as _rc
             await _ar._store(
                 pool, owner_id,
-                {"target": target, "category": reason,
+                {"target": target, "category": _ar.category_for_tg_reason(reason),
                  "evidence": [target] if target else [], "context": ""},
                 f"RP-{op_id:08x}".upper()[-12:],
                 status=_rc.SUBMITTED, recipient="Telegram MTProto",

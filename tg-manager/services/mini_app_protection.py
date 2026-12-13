@@ -1003,6 +1003,16 @@ def setup_routes(app: web.Application, pool) -> None:
         report_text = validate_string(data.get("report_text"), max_len=512) or ""
         mode = "msg" if str(data.get("mode")) == "msg" else "peer"
         msg_ids = [int(x) for x in (data.get("msg_ids") or []) if str(x).isdigit()][:50]
+        # Доказательства-ссылки на сообщения → messages.report теми же ID.
+        if not msg_ids:
+            import re as _re
+            for ref in ev_check.refs:
+                m = _re.search(r"t\.me/(?:s/)?(?:c/\d+|[A-Za-z][\w]{2,31})/(\d+)", ref)
+                if m:
+                    msg_ids.append(int(m.group(1)))
+            msg_ids = list(dict.fromkeys(msg_ids))[:50]
+            if msg_ids:
+                mode = "msg"
 
         in_app: dict | None = None
         email: dict | None = None
@@ -1112,8 +1122,15 @@ def setup_routes(app: web.Application, pool) -> None:
         if mailbox_ids:
             base = {"target": target, "category": category,
                     "evidence": data.get("evidence"), "context": data.get("context"),
-                    "recipient_key": data.get("recipient_key")}
-            res = await abuse_report.send_report_multi(pool, uid, base, mailbox_ids)
+                    "recipient_key": data.get("recipient_key"),
+                    "rights_holder": data.get("rights_holder") or data.get("rights_holder_email"),
+                    "sender_name": data.get("sender_name"),
+                    "card": data.get("card")}
+            # check_duplicate=False: повтор уже проверен выше, а in-app ветка
+            # (если была) только что положила журнал с тем же fingerprint —
+            # без флага письма молча отвечали needs_review и не уходили.
+            res = await abuse_report.send_report_multi(
+                pool, uid, base, mailbox_ids, check_duplicate=False)
             if res.get("status") == "invalid":
                 # Неполные данные письма. Если in-app ветка уже поставлена — не
                 # рушим весь запрос 400-кой, а честно возвращаем причину.

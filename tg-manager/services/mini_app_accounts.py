@@ -713,9 +713,13 @@ def setup_routes(app: web.Application, pool) -> None:
         # удалён и не заморожен. Полная ещё спрашивает @SpamBot про спамблок —
         # это дольше и само по себе действие аккаунта. Исполнитель умел обе,
         # экран всегда запускал полную. По умолчанию — полная, как было.
+        # can_read_body в части клиентов/версий aiohttp — False при живом теле;
+        # без чтения JSON настройка «быстрая проверка» не доходила до params.
         try:
-            _body = await request.json() if request.can_read_body else {}
+            _body = await request.json()
         except Exception:
+            _body = {}
+        if not isinstance(_body, dict):
             _body = {}
         _spambot = not (isinstance(_body, dict) and _body.get("spambot") is False)
         try:

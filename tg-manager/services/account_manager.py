@@ -6356,6 +6356,142 @@ async def send_bot_start(
             log_exc_swallow(log, "Сбой в send_bot_start")
 
 
+async def send_bot_start_rhythm(
+    session_string: str,
+    bot_username: str,
+    payload: str | None = None,
+    *,
+    count: int = 1,
+    gap_s: float = 0.0,
+    _acc: dict | None = None,
+) -> dict:
+    """N × /start боту с интервалом gap_s, ОДНО подключение на аккаунт.
+
+    Раньше каждый /start поднимал свою сессию (connect+resolve+send+disconnect)
+    — секунды на старт вместо миллисекунд ритма. Здесь клиент один: resolve
+    цели один раз, дальше только send_message.
+
+    Returns {"ok": N, "failed": M, "error": ...} — error только если сессия
+    не поднялась / бот не найден / flood/ban на первом же шаге.
+    """
+    if not session_string:
+        return {"error": "session_str отсутствует — сессия недоступна", "ok": 0, "failed": 1}
+    target = (bot_username or "").strip().lstrip("@")
+    if not target:
+        return {"error": "Не указан бот", "ok": 0, "failed": 1}
+    count = max(1, int(count or 1))
+    gap_s = max(0.0, float(gap_s or 0.0))
+    text = f"/start {payload}" if payload else "/start"
+    from telethon.errors import (
+        FloodWaitError,
+        UserDeactivatedBanError,
+        UsernameNotOccupiedError,
+        UsernameInvalidError,
+    )
+
+    client = _make_client(session_string, _acc)
+    ok = 0
+    failed = 0
+    last_err = None
+    # В burst не держим 45 с: Telethon на одном сокете валился от залпа
+    # из 64 долгих RPC — 2 /start и зависание до таймаута.
+    burst_timeout = min(_OP_TIMEOUT, 2.0)
+    entity = None
+
+    async def _one_send() -> str | dict:
+        try:
+            await asyncio.wait_for(client.send_message(entity, text), timeout=burst_timeout)
+            return "ok"
+        except asyncio.TimeoutError:
+            return {"error": f"send /start > {burst_timeout:.0f}s — соединение не отвечает"}
+        except FloodWaitError as fw:
+            return {"flood_wait": int(getattr(fw, "seconds", 0) or 0),
+                    "error": f"FloodWait {fw.seconds}с"}
+        except UserDeactivatedBanError as e:
+            return {"banned": True, "error": f"Аккаунт заблокирован: {e}"}
+        except (OSError, ConnectionError) as e:
+            busy = _busy_session_result(e)
+            if busy is not None:
+                return busy
+            return {"proxy_error": True, "error": f"Ошибка сети: {e}"}
+        except Exception as e:
+            return {"error": str(e)[:200]}
+
+    try:
+        await _connect_and_track(client, _acc, "bot_start")
+        entity = await asyncio.wait_for(client.get_entity(target), timeout=_OP_TIMEOUT)
+        # Burst: параллельные send небольшими пачками. Без sleep между ними.
+        if gap_s <= 0.005:
+            burst = 8
+            pending = count
+            while pending > 0 and not last_err:
+                n = min(burst, pending)
+                outs = await asyncio.gather(*(_one_send() for _ in range(n)))
+                for out in outs:
+                    if out == "ok":
+                        ok += 1
+                    else:
+                        failed += 1
+                        if isinstance(out, dict) and not last_err:
+                            last_err = out
+                # Flood/ban — стоп аккаунта; таймаут считаем ошибкой и идём дальше
+                # до исчерпания лимита, но не висим 45 с на каждой пачке.
+                if last_err and (last_err.get("flood_wait") is not None
+                                 or last_err.get("banned") or last_err.get("proxy_error")):
+                    break
+                pending -= n
+        else:
+            for n in range(count):
+                out = await _one_send()
+                if out == "ok":
+                    ok += 1
+                    last_err = None
+                else:
+                    failed += 1
+                    if isinstance(out, dict):
+                        last_err = out
+                        break
+                if gap_s > 0 and n + 1 < count:
+                    await asyncio.sleep(gap_s)
+        if ok == 0 and last_err:
+            return {**last_err, "ok": 0, "failed": failed or 1}
+        out = {"ok": ok, "failed": failed, "error": (last_err or {}).get("error")}
+        if last_err:
+            if last_err.get("flood_wait") is not None:
+                out["flood_wait"] = last_err.get("flood_wait")
+            if last_err.get("banned"):
+                out["banned"] = True
+            if last_err.get("proxy_error"):
+                out["proxy_error"] = True
+        return out
+    except asyncio.TimeoutError:
+        _record_proxy_fail(_acc, "bot_start")
+        return {"error": "Timeout при подключении — прокси недоступен",
+                "proxy_error": True, "ok": 0, "failed": count}
+    except (OSError, ConnectionError) as e:
+        _busy = _busy_session_result(e)
+        if _busy is not None:
+            return {**_busy, "ok": 0, "failed": count}
+        _record_proxy_fail(_acc, "bot_start")
+        return {"error": f"Ошибка сети (прокси?): {e}", "proxy_error": True,
+                "ok": 0, "failed": count}
+    except Exception as e:
+        if isinstance(e, FloodWaitError):
+            return {"error": f"FloodWait {e.seconds}с — подождите перед запуском бота",
+                    "flood_wait": e.seconds, "ok": 0, "failed": count}
+        if isinstance(e, UserDeactivatedBanError):
+            return {"error": f"Аккаунт заблокирован: {e}", "banned": True, "ok": 0, "failed": count}
+        if isinstance(e, (UsernameNotOccupiedError, UsernameInvalidError)):
+            return {"error": "Бот не найден — проверьте username", "ok": 0, "failed": count}
+        log.exception("send_bot_start_rhythm error: %s", e)
+        return {"error": str(e)[:200], "ok": 0, "failed": count}
+    finally:
+        try:
+            await safe_disconnect(client)
+        except Exception:
+            log_exc_swallow(log, "Сбой в send_bot_start_rhythm")
+
+
 async def leave_channel(
     session_string: str, channel_id: int | str, _acc: dict | None = None
 ) -> dict:
