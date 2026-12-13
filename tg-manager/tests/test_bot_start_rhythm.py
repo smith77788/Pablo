@@ -69,6 +69,10 @@ def test_rate_limit_is_120000_and_interval_is_milliseconds():
     html = miniapp_html()
     assert 'id="boostRate"' in html and "120000" in html
     assert "мс" in html[html.index("function boostRateNote"):html.index("function boostRateNote") + 800]
+    # Пресеты из рабочего сценария оператора: 1 / 2 / 3 / 5 в минуту.
+    rate_block = html[html.index('id="boostF-rate"'):html.index('id="boostF-starts"')]
+    for n in (1, 2, 3, 5):
+        assert f"boostSetRate({n})" in rate_block, f"нет пресета ритма {n}/мин"
 
 
 def test_boost_submit_uses_picked_accounts_before_generic_select():

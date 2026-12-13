@@ -7,6 +7,12 @@
 let _ltBotId = 0, _ltBotName = '', _ltRunning = false, _ltSteps = [];
 
 async function openBotLoadtest(botId, botName) {
+  // Новый вход — гасим прошлый поток. Иначе «назад» и снова «Запустить»
+  // открывал ВТОРОЙ SSE на тот же бот, пока первый ещё лил ступени.
+  if (_ltAbort) {
+    try { _ltAbort.abort(); } catch (_) {}
+    _ltAbort = null;
+  }
   _ltBotId = botId;
   _ltBotName = botName || 'бот';
   _ltRunning = false;
@@ -40,6 +46,10 @@ function _ltIdleHtml() {
 
 function _ltStart() {
   if (_ltRunning) return;
+  if (_ltAbort) {
+    try { _ltAbort.abort(); } catch (_) {}
+    _ltAbort = null;
+  }
   _ltRunning = true;
   _ltSteps = [];
   txt('ltBody', '<div class="spin-wrap"><div class="spin"></div></div><div id="ltLog" style="padding:12px 16px"></div>');

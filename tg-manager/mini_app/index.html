@@ -6461,14 +6461,13 @@ textarea.ff-control{resize:vertical}
         <input type="number" id="boostRate" class="inp" value="3" min="1" max="120000" step="1" oninput="boostRateNote()">
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0">
           <button type="button" class="btn btn-s" onclick="boostSetRate(1)">1</button>
+          <button type="button" class="btn btn-s" onclick="boostSetRate(2)">2</button>
           <button type="button" class="btn btn-s" onclick="boostSetRate(3)">3</button>
+          <button type="button" class="btn btn-s" onclick="boostSetRate(5)">5</button>
           <button type="button" class="btn btn-s" onclick="boostSetRate(10)">10</button>
           <button type="button" class="btn btn-s" onclick="boostSetRate(60)">60</button>
-          <button type="button" class="btn btn-s" onclick="boostSetRate(1000)">1000</button>
-          <button type="button" class="btn btn-s" onclick="boostSetRate(60000)">60000</button>
-          <button type="button" class="btn btn-s" onclick="boostSetRate(120000)">120000</button>
         </div>
-        <div class="field-note">Любое число от 1 до 120000. Интервал считается в миллисекундах.</div>
+        <div class="field-note">Частые: 1 / 2 / 3 / 5 в минуту. Можно любое число до 120000 — интервал в миллисекундах.</div>
       </div>
       <div class="field" id="boostF-starts">
         <label>Всего /start с каждого аккаунта</label>
