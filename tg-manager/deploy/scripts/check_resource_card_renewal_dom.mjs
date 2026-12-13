@@ -37,7 +37,7 @@ async function fixture(t,width,variant) {
     if(u.hostname!=='fixture.invalid') return r.abort();
     if(['/api/miniapp/auth','/api/miniapp/pair/exchange'].includes(route)) {
       authPaths.push(route);
-      const token=++authCount===1?'offline-owner':'offline-renewed';
+      const token=++authCount===1?'offline-owner':authCount===2?'offline-renewed':'offline-renewed-'+authCount;
       if(authCount===2 && variant==='during-renewal-replacement'){
         await new Promise(resolve=>{renewReply=async ()=>{
           await r.fulfill({json:{token}});
@@ -258,7 +258,7 @@ test('account channel list does not use an obsolete operation receipt',{timeout:
   const entered=new Promise(resolve=>notifyEntry=resolve);
   const scope={editorScope,editorActive:()=>active};
   const accAction=runInNewContext(action+'\naccAction',{
-    askConfirm:async()=>true, _editorAuth:()=>editorScope,
+    askConfirm:async()=>true, _editorAuth:()=>editorScope, _API_INFLIGHT:new Map(),
     api:(url,opts)=>{apiCalls.push([url,opts.editorScope]);return new Promise(resolve=>{complete=resolve;notifyEntry();});},
     toast:value=>messages.push(value), pollOpResult:(...args)=>polls.push(args),
   });
@@ -334,3 +334,51 @@ for (const width of [320,390]) {
     assert.deepEqual(writes,[]);assert.deepEqual(requests,[]);
   });
 }
+
+
+for (const width of [320,390]) {
+  test(width+' account channel list requires an attested credential then accepts renewal',{timeout:15000},async t=>{
+    const {p,next,writes,requests,authPaths}=await fixture(t,width,'normal');
+    const list=p.locator('#acchanList'),tools=p.locator('#acchanTools');
+    await p.evaluate(async()=>{
+      Telegram.WebApp.initData='replacement-fixture';
+      await openAccountChannels(22);
+    });
+    assert.equal(await list.getByText(/Сеанс изменился/).count(),1);
+    assert.equal(await tools.isVisible(),false);
+    assert.deepEqual(requests,[],'a stale bearer must not make a protected request');
+    await p.evaluate(async()=>{await _reAuth();window.opening=openAccountChannels(22);});
+    const current=await next();
+    assert.equal(current.auth,'Bearer offline-renewed');
+    await current.reply({error:'Expired'},401);
+    const renewed=await next();
+    assert.equal(renewed.u.pathname,current.u.pathname);
+    assert.equal(renewed.auth,'Bearer offline-renewed-3');
+    await renewed.reply({channels:[],total:0});
+    await p.evaluate(()=>window.opening);
+    assert.equal(authPaths.length,3);
+    assert.equal(await list.getByText('У аккаунта нет каналов/чатов',{exact:true}).count(),1);
+    assert.equal(await tools.isVisible(),true);
+    assert.deepEqual(writes,[]);
+  });
+}
+
+test('scoped account scan never joins an older pending receipt',async()=>{
+  const actions=fs.readFileSync(path.join(root,'mini_app/screens/accounts_list.js'),'utf8');
+  const action=actions.slice(actions.indexOf('async function accAction'),actions.indexOf('async function checkAccount'));
+  const scope={},messages=[],calls=[],polls=[];
+  const scanPath='/api/miniapp/account/22/action/scan';
+  const previous=new Map([['POST '+scanPath+' ',Promise.resolve({op_id:901})]]);
+  const run=runInNewContext(action+'\naccAction',{
+    askConfirm:async()=>true,_editorAuth:()=>scope,_API_INFLIGHT:previous,
+    api:async url=>{calls.push(url);return {op_id:902};},
+    toast:v=>messages.push(v),pollOpResult:id=>polls.push(id),
+  });
+  const ctx={editorScope:scope,editorActive:()=>true};
+  await run(22,'scan','Synthetic confirmation',ctx);
+  assert.deepEqual(calls,[]);assert.deepEqual(polls,[]);
+  assert.ok(messages.every(m=>!m.includes('901')));
+  previous.clear();
+  await run(22,'scan','Synthetic confirmation',ctx);
+  assert.deepEqual(calls,[scanPath]);assert.deepEqual(polls,[902]);
+});

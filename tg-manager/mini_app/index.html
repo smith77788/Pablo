@@ -15785,7 +15785,10 @@ function _clearAccountChannelView(notice) {
   }
   if (tools) { tools.onclick = null; tools.hidden = true; tools.style.display = ''; }
 }
-function _checkAccountChannelView() { if (_accChannelsView) _editorAuth(); }
+function _accChannelProofBound(scope) { return !!TK && !!scope?.proof && scope.proof === _deviceProof; }
+function _checkAccountChannelView() {
+  if (_accChannelsView && !_accChannelProofBound(_editorAuth())) _clearAccountChannelView(true);
+}
 for (const event of ['focus','pageshow','storage']) window.addEventListener(event,_checkAccountChannelView);
 document.addEventListener('visibilitychange',_checkAccountChannelView);
 
@@ -15800,10 +15803,11 @@ async function openAccountChannels(accId) {
   const panel = document.getElementById('acchanList'), tools = document.getElementById('acchanTools');
   const visible = () => _accChannelsView === view && ACC_CONSOLE_ID === accId
     && document.getElementById('s-accchannels')?.classList.contains('show');
-  const current = () => visible() && session === _editorAuth() && !!TK;
+  const current = () => visible() && session === _editorAuth() && _accChannelProofBound(session);
   const retry = retryCall('openAccountChannels', account);
   const unavailable = () => invalidResourceNotice('Сеанс изменился. Откройте список заново из карточки аккаунта.');
   if (!panel || !tools) return;
+  if (!current()) { _clearAccountChannelView(true); return; }
   tools.hidden = true; tools.style.display = '';
   const showTools = () => { tools.hidden = false; tools.style.display = 'flex'; };
   tools.onclick = event => {
@@ -15820,7 +15824,7 @@ async function openAccountChannels(accId) {
   };
   txt('acchanList', '<div class="spin-wrap" role="status" aria-label="Загрузка каналов и чатов"><div class="spin"></div></div>');
   try {
-    const d = await api('/api/miniapp/account/'+account+'/channels',{editorScope:session,editorActive:visible});
+    const d = await api('/api/miniapp/account/'+account+'/channels',{editorScope:session,editorActive:current});
     if (!visible()) return;
     if (!current()) { txt('acchanList', unavailable()); return; }
     const list = d?.channels;
