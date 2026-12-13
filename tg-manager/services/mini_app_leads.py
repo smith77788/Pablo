@@ -39,6 +39,10 @@ _SOURCE_RU = {
     "join_request": "Подал заявку",
 }
 
+# Подписи действий — по ОДНОЙ на каждый вид, который пишет журнал. Трёх не
+# хватало («note», «remind», «stage»), и журнал печатал для них общее слово
+# «Действие»: заметка, напоминание и перевод по воронке, сделанные из бота,
+# в приложении выглядели одинаково и безымянно.
 _ACTION_RU = {
     "crm": "📇 В CRM",
     "message": "✉️ Сообщение",
@@ -46,6 +50,9 @@ _ACTION_RU = {
     "favorite": "⭐ В избранное",
     "opt_out": "🚫 Не писать",
     "kick": "🚪 Удалён",
+    "note": "📝 Заметка",
+    "remind": "⏰ Напоминание",
+    "stage": "🎯 Стадия сделки",
 }
 
 
@@ -59,7 +66,9 @@ def setup_routes(app: web.Application, pool) -> None:
         _page_meta,
         _safe_count,
         _safe_fetch,
+        _safe_fetchval,
         log,
+        validate_string,
     )
 
     def _lead_row(r) -> dict:
@@ -141,8 +150,28 @@ def setup_routes(app: web.Application, pool) -> None:
         if not lead:
             return _err("Человек не найден", 404)
         acts = await _ld.recent_actions(pool, uid, lead_id, limit=20)
+        # Текущая стадия — чтобы кнопка «Стадия сделки» называла, ГДЕ человек
+        # стоит сейчас, а не открывала выбор вслепую. Подпись — из единого
+        # списка (`crm_engine.STAGE_LABELS`). Сбой чтения не стоит карточки:
+        # без стадии кнопка просто не называет её.
+        row = _lead_row(lead)
+        if lead.get("contact_id"):
+            try:
+                from services.contacts_hub import crm_engine as _crm
+
+                _st = await _safe_fetchval(
+                    pool,
+                    "SELECT stage FROM contact_crm WHERE contact_id=$1::uuid "
+                    "AND owner_id=$2",
+                    str(lead["contact_id"]), uid)
+                if _st:
+                    row["stage"] = _st
+                    row["stage_label"] = _crm.STAGE_LABELS.get(_st, "")
+            except Exception:
+                log.debug("lead_card: стадия не прочитана lead=%s", lead_id,
+                          exc_info=True)
         return _json_resp({
-            "lead": _lead_row(lead),
+            "lead": row,
             "actions": [{
                 "action": a.get("action"),
                 "label": _ACTION_RU.get(a.get("action") or "", "Действие"),
@@ -223,6 +252,114 @@ def setup_routes(app: web.Application, pool) -> None:
                              via="miniapp", detail=", ".join(added)[:300])
         return _json_resp({"ok": True, "targets": added})
 
+    async def lead_stage(request: web.Request) -> web.Response:
+        """Перевести человека по воронке CRM.
+
+        Умение было ТОЛЬКО в боте (`bot/handlers/lead_actions.py`), а владелец
+        работает в мини-аппе: действие, доступное лишь в боте, для него почти
+        не существует. Стадии — один список на продукт
+        (`crm_engine.STAGE_LABELS`), своего здесь не держим.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        lead, bad = await _lead_or_404(uid, request)
+        if bad is not None:
+            return bad
+        try:
+            body = await request.json()
+        except Exception:
+            return _err("Неверное тело запроса", 400)
+        stage = validate_string((body or {}).get("stage"), 32, required=False) or ""
+        from services.contacts_hub import crm_engine as _crm
+        if stage not in _crm.STAGE_LABELS:
+            return _err("Неизвестная стадия сделки", 400)
+        try:
+            res = await _ld.set_stage(pool, uid, lead, stage)
+        except _crm.BadStage:
+            return _err("Неизвестная стадия сделки", 400)
+        except Exception:
+            log.exception("lead_stage uid=%s lead=%s", uid, lead["id"])
+            return _err("Не удалось перевести по воронке", 500)
+        await _ld.log_action(pool, uid, int(lead["id"]), "stage",
+                             via="miniapp", detail=res.get("stage_label") or stage)
+        return _json_resp({"ok": True, "stage": res.get("stage"),
+                           "stage_label": res.get("stage_label"),
+                           "contact_id": res.get("contact_id")})
+
+    async def lead_note(request: web.Request) -> web.Response:
+        """Заметка о человеке — касание «Заметка» в его CRM. Тоже была только в боте."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        lead, bad = await _lead_or_404(uid, request)
+        if bad is not None:
+            return bad
+        try:
+            body = await request.json()
+        except Exception:
+            return _err("Неверное тело запроса", 400)
+        text = validate_string((body or {}).get("text"), 1000, required=False) or ""
+        if not text.strip():
+            return _err("Заметка пустая", 400)
+        try:
+            res = await _ld.add_note(pool, uid, lead, text)
+        except Exception:
+            log.exception("lead_note uid=%s lead=%s", uid, lead["id"])
+            return _err("Не удалось сохранить заметку", 500)
+        await _ld.log_action(pool, uid, int(lead["id"]), "note",
+                             via="miniapp", detail=text[:200])
+        return _json_resp({"ok": True, "contact_id": res.get("contact_id")})
+
+    async def lead_remind(request: web.Request) -> web.Response:
+        """«Напомнить связаться»: срок в CRM плюс напоминание в очередь доставки.
+
+        Сроки — закрытый список движка (`lead_desk.REMIND_OPTIONS`), чтобы
+        кнопка экрана и кнопка бота означали ровно одно и то же. Очередь могла
+        не принять напоминание — тогда срок в CRM записан, а напоминания не
+        будет, и владельцу об этом говорим честно (`queued`).
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        lead, bad = await _lead_or_404(uid, request)
+        if bad is not None:
+            return bad
+        try:
+            body = await request.json()
+        except Exception:
+            return _err("Неверное тело запроса", 400)
+        key = validate_string((body or {}).get("when"), 8, required=False) or ""
+        if key not in _ld.REMIND_OPTIONS:
+            return _err("Неизвестный срок напоминания", 400)
+        try:
+            res = await _ld.schedule_reminder(pool, uid, lead, key)
+        except Exception:
+            log.exception("lead_remind uid=%s lead=%s", uid, lead["id"])
+            return _err("Не удалось поставить напоминание", 500)
+        await _ld.log_action(pool, uid, int(lead["id"]), "remind",
+                             ok=bool(res.get("queued")), via="miniapp",
+                             detail=res.get("label") or key)
+        return _json_resp({"ok": True, "queued": bool(res.get("queued")),
+                           "label": res.get("label"),
+                           "due": (res["due"].isoformat() if res.get("due") else None)})
+
+    async def lead_remind_options(request: web.Request) -> web.Response:
+        """Сроки напоминания и стадии воронки — списками С СЕРВЕРА.
+
+        Экран не держит своей копии: разъехавшись, кнопка показывала бы срок,
+        которого движок не знает, и отвечала бы отказом «кнопка устарела».
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services.contacts_hub import crm_engine as _crm
+        return _json_resp({
+            "remind": [{"key": k, "label": v[1], "hours": v[0]}
+                       for k, v in _ld.REMIND_OPTIONS.items()],
+            "stages": [{"key": k, "label": v} for k, v in _crm.STAGE_LABELS.items()],
+        })
+
     async def lead_actions_feed(request: web.Request) -> web.Response:
         """Журнал действий по всем лидам — страницами.
 
@@ -273,7 +410,11 @@ def setup_routes(app: web.Application, pool) -> None:
     # Литеральные маршруты — ДО шаблонных.
     app.router.add_get("/api/miniapp/leads", leads_list)
     app.router.add_get("/api/miniapp/leads/actions", lead_actions_feed)
+    app.router.add_get("/api/miniapp/leads/options", lead_remind_options)
     app.router.add_get("/api/miniapp/leads/{lead_id}", lead_card)
     app.router.add_post("/api/miniapp/leads/{lead_id}/crm", lead_to_crm)
     app.router.add_post("/api/miniapp/leads/{lead_id}/favorite", lead_favorite)
     app.router.add_post("/api/miniapp/leads/{lead_id}/opt_out", lead_opt_out)
+    app.router.add_post("/api/miniapp/leads/{lead_id}/stage", lead_stage)
+    app.router.add_post("/api/miniapp/leads/{lead_id}/note", lead_note)
+    app.router.add_post("/api/miniapp/leads/{lead_id}/remind", lead_remind)

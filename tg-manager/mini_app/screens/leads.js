@@ -178,6 +178,10 @@ async function openLeadCard(leadId) {
     + '<div style="display:flex;flex-direction:column;gap:6px">'
     + '<button class="btn btn-p" onclick="ldToCrm(' + Number(l.id) + ')">📇 В CRM</button>'
     + '<button class="btn btn-s" onclick="ldFavorite(' + Number(l.id) + ')">⭐ В избранное</button>'
+    + '<button class="btn btn-s" onclick="ldStage(' + Number(l.id) + ')">🎯 Стадия сделки'
+    + (l.stage_label ? ' · ' + esc(l.stage_label) : '') + '</button>'
+    + '<button class="btn btn-s" onclick="ldRemind(' + Number(l.id) + ')">⏰ Напомнить связаться</button>'
+    + '<button class="btn btn-s" onclick="ldNote(' + Number(l.id) + ')">📝 Заметка</button>'
     + '<button class="btn btn-s" onclick="ldOptOut(' + Number(l.id) + ')">🚫 Не писать</button>'
     + '</div>'
     // Честно про то, чего экран не делает: обещать отправку кнопкой, за
@@ -193,6 +197,71 @@ async function openLeadCard(leadId) {
           + '</div>'
         : '');
   showInfo('🆕 ' + (l.name || 'Новый человек'), body);
+}
+
+// Стадии воронки и сроки напоминания берём С СЕРВЕРА и запоминаем на время
+// сессии: свой список на экране разъехался бы с движком, и кнопка начала бы
+// предлагать срок, которого движок не знает, — ровно тот отказ «кнопка
+// устарела», который видно в боте.
+let LD_OPTIONS = null;
+
+async function _ldOptions() {
+  if (LD_OPTIONS) return LD_OPTIONS;
+  LD_OPTIONS = await api('/api/miniapp/leads/options');
+  return LD_OPTIONS;
+}
+
+async function ldStage(leadId) {
+  let opts;
+  try { opts = await _ldOptions(); }
+  catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось получить список стадий')); return; }
+  const stages = listOf(opts, 'stages');
+  if (!stages.length) { toast('⚠️ Список стадий пуст'); return; }
+  const stage = await askChoice('Стадия сделки',
+    stages.map(x => ({label: x.label, value: x.key})));
+  if (!stage) return;
+  try {
+    const r = await api('/api/miniapp/leads/' + Number(leadId) + '/stage',
+                        {method: 'POST', body: JSON.stringify({stage})});
+    toast('🎯 Стадия: ' + ((r && r.stage_label) || stage));
+    LD_ROWS = []; LD_FEED = [];
+    await loadLeads();
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось перевести по воронке')); }
+}
+
+async function ldRemind(leadId) {
+  let opts;
+  try { opts = await _ldOptions(); }
+  catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось получить сроки')); return; }
+  const list = listOf(opts, 'remind');
+  if (!list.length) { toast('⚠️ Список сроков пуст'); return; }
+  const when = await askChoice('Когда напомнить',
+    list.map(x => ({label: x.label, value: x.key})));
+  if (!when) return;
+  try {
+    const r = await api('/api/miniapp/leads/' + Number(leadId) + '/remind',
+                        {method: 'POST', body: JSON.stringify({when})});
+    // Очередь доставки могла напоминание не принять. Срок в CRM при этом
+    // записан — говорим ровно то, что произошло, а не «готово».
+    toast(r && r.queued === false
+      ? '⚠️ Срок записан в CRM, но очередь напоминаний его не приняла'
+      : '⏰ Напомню ' + ((r && r.label) || ''));
+    LD_FEED = [];
+    await loadLeads();
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось поставить напоминание')); }
+}
+
+async function ldNote(leadId) {
+  const text = ((await askPrompt('Заметка о человеке',
+    {multiline: true, placeholder: 'Что важно помнить'})) || '').trim();
+  if (!text) return;
+  try {
+    await api('/api/miniapp/leads/' + Number(leadId) + '/note',
+              {method: 'POST', body: JSON.stringify({text})});
+    toast('📝 Заметка сохранена');
+    LD_FEED = [];
+    await loadLeads();
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось сохранить заметку')); }
 }
 
 async function ldToCrm(leadId) {
