@@ -1600,7 +1600,21 @@ textarea.ff-control{resize:vertical}
   }
 </script>
 <link rel="stylesheet" href="ui_kit.css">
-<link rel="stylesheet" href="theme_eva.css">
+<template id="evaThemeTemplate"><link rel="stylesheet" href="theme_eva.css"></template>
+<script>
+(function () {
+  function ensureEvaStyle() {
+    if (document.documentElement.getAttribute('data-skin') !== 'eva' ||
+        document.getElementById('evaThemeStyle')) return;
+    var link = document.getElementById('evaThemeTemplate').content.firstElementChild.cloneNode();
+    link.id = 'evaThemeStyle';
+    link.addEventListener('error', function () { link.remove(); }, {once:true});
+    document.head.appendChild(link);
+  }
+  window.addEventListener('ig:theme', ensureEvaStyle);
+  ensureEvaStyle();
+})();
+</script>
 <style>
   .fleet-registry{margin:12px 14px 0}
   .fleet-registry summary{min-height:44px;cursor:pointer;overflow-wrap:anywhere}
