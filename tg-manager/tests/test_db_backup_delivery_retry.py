@@ -53,3 +53,24 @@ def test_long_rate_refusal_is_not_retried_early(monkeypatch):
         asyncio.run(db_backup.send_backup(bot, 7, b"abcdefg"))
     assert _names(bot) == ["part001of003"]
     sleep.assert_not_awaited()
+
+
+def test_typed_refusal_respects_retry_attempt_limit(monkeypatch):
+    method = SendDocument(chat_id=7, document="synthetic")
+    refusal = TelegramRetryAfter(method=method, message="synthetic", retry_after=2)
+    bot, sleep = _transport(monkeypatch, [refusal, refusal, refusal, None])
+    with pytest.raises(TelegramRetryAfter):
+        asyncio.run(db_backup.send_backup(bot, 7, b"abcdefg"))
+    assert _names(bot) == ["part001of003"] * 3
+    assert [call.args[0] for call in sleep.await_args_list] == [2, 2]
+
+
+def test_cancel_during_wait_never_sends_another_part(monkeypatch):
+    method = SendDocument(chat_id=7, document="synthetic")
+    refusal = TelegramRetryAfter(method=method, message="synthetic", retry_after=2)
+    bot, sleep = _transport(monkeypatch, [refusal, None])
+    sleep.side_effect = asyncio.CancelledError()
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(db_backup.send_backup(bot, 7, b"abcdefg"))
+    assert _names(bot) == ["part001of003"]
+    sleep.assert_awaited_once_with(2)
