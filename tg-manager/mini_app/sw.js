@@ -1,78 +1,52 @@
-/* Public Mini App shell only. Online responses remain network-first.
- * The install-time shell is fetched without credentials so launch navigation
- * can fall back offline without persisting a user-specific response or URL.
+/* Mini App navigation is network-first. The no-connection page is standalone:
+ * it never combines an old shell with assets from a newer deployment, and
+ * launch URLs, app responses and account data never enter CacheStorage.
  */
-const CACHE = 'infragram-shell-v5';
 const ROOT = new URL(self.registration.scope);
-const SHELL = ['.', 'manifest.webmanifest', 'telegram-web-app.js',
-               'icon.svg', 'icon-maskable.svg'];
-const OWN_VERSION = /^infragram-shell-v[0-9]+$/;
-
-function cacheable(resp) {
-  if (!resp || resp.status !== 200 || resp.type !== 'basic' || resp.redirected) return false;
-  const control = resp.headers.get('Cache-Control') || '';
-  const vary = resp.headers.get('Vary') || '';
-  return !/(?:^|,)\s*(?:private|no-store)\b/i.test(control) &&
-    !/(?:^|,)\s*(?:cookie|authorization|\*)\s*(?:,|$)/i.test(vary);
-}
-
-function publicAsset(url) {
-  const path = url.pathname.slice(ROOT.pathname.length);
-  const versioned = !url.search || /^\?v=[a-z0-9._-]{1,64}$/i.test(url.search);
-  return versioned && path !== 'sw.js' && (
-    SHELL.includes(path) ||
-    /^(?:screens\/)?[a-z0-9_-]+\.(?:js|css|svg)$/i.test(path) ||
-    /^lazy\/[0-9a-f]{16}\.js$/.test(path)
-  );
-}
+const LEGACY_SHELL_CACHE = /^infragram-shell-v[0-9]+$/;
+const OFFLINE_PAGE = `<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Infragram · Нет связи</title>
+<style>
+:root { color-scheme: light dark; font: 1rem system-ui, sans-serif; }
+body { margin: 0; min-height: 100vh; display: grid; place-items: center; }
+main { width: min(100% - 2rem, 28rem); }
+a { display: inline-flex; align-items: center; min-height: 44px; }
+</style>
+<main>
+  <h1>Нет связи с Infragram</h1>
+  <p>Для открытия приложения нужно подключение к интернету. Когда связь появится, попробуйте снова.</p>
+  <a href="">Повторить</a>
+</main></html>`;
 
 self.addEventListener('install', function (e) {
-  self.skipWaiting();
-  e.waitUntil(caches.open(CACHE).then(function (c) {
-    return Promise.all(SHELL.map(async function (name) {
-      const url = new URL(name, ROOT).href;
-      try {
-        const response = await fetch(url, { credentials: 'omit', cache: 'no-cache' });
-        if (cacheable(response)) await c.put(url, response);
-      } catch (_) { /* installation works even if one asset is unavailable */ }
-    }));
-  }));
+  e.waitUntil(self.skipWaiting());
 });
 
 self.addEventListener('activate', function (e) {
   e.waitUntil(
     caches.keys().then(function (keys) {
-      return Promise.all(keys
-        .filter(function (key) { return key !== CACHE && OWN_VERSION.test(key); })
-        .map(function (key) { return caches.delete(key); }));
+      return Promise.all(keys.filter(function (key) {
+        return LEGACY_SHELL_CACHE.test(key);
+      }).map(function (key) {
+        return caches.delete(key);
+      }));
     }).then(function () { return self.clients.claim(); })
   );
 });
 
 self.addEventListener('fetch', function (e) {
   const req = e.request;
-  if (req.method !== 'GET' || req.headers.has('Authorization')) return;
+  if (req.method !== 'GET' || req.mode !== 'navigate' || req.headers.has('Authorization')) return;
   const url = new URL(req.url);
-  if (url.origin !== ROOT.origin || !url.pathname.startsWith(ROOT.pathname) ||
-      url.pathname.includes('/api/')) return;
-  const navigation = req.mode === 'navigate' && url.pathname === ROOT.pathname;
-  if (!navigation && !publicAsset(url)) return;
+  if (url.origin !== ROOT.origin || url.pathname !== ROOT.pathname) return;
 
-  let saved = Promise.resolve();
-  const response = fetch(req).then(function (resp) {
-    if (!navigation && cacheable(resp)) {
-      const copy = resp.clone();
-      saved = caches.open(CACHE).then(function (c) { return c.put(req, copy); }).catch(function () {});
-    }
-    return resp;
-  }).catch(async function () {
-    try {
-      const c = await caches.open(CACHE);
-      const hit = await c.match(navigation ? ROOT.href : req);
-      if (hit) return hit;
-    } catch (_) { /* the cache may be unavailable, too */ }
-    return new Response('Offline', { status: 503, headers: { 'Content-Type': 'text/plain' } });
-  });
-  e.respondWith(response);
-  e.waitUntil(response.then(function () { return saved; }));
+  e.respondWith(fetch(req).catch(function () {
+    return new Response(OFFLINE_PAGE, { status: 503, headers: {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'",
+      'Referrer-Policy': 'no-referrer',
+    }});
+  }));
 });
