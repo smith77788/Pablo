@@ -3,8 +3,10 @@ import http from 'node:http';
 import {readFileSync} from 'node:fs';
 const {chromium} = await import(process.env.PLAYWRIGHT_JS || 'playwright');
 let build='A', apiCount=0;
+const networkPaths=[];
 const worker=readFileSync(new URL('../../mini_app/sw.js', import.meta.url));
 const server=http.createServer((req,res)=>{
+  networkPaths.push(req.url);
   const path=new URL(req.url,'http://fixture').pathname;
   if (path.endsWith('/sw.js')) { res.setHeader('content-type','text/javascript'); return res.end(worker); }
   if (path==='/miniapp/') {
@@ -39,23 +41,24 @@ try {
     await p.reload();
     assert.equal(await p.locator('#build').textContent(),'A');
     build='B';
-    await p.goto(root+'?start=fixture');
+    await p.goto(root+'?start=fixture#launch=synthetic-fragment');
     assert.equal(await p.locator('#build').textContent(),'B');
     assert.equal(await p.evaluate(async()=>await (await fetch('/api/status')).text()),'fresh');
     const keys=await p.evaluate(()=>caches.keys());
     assert.deepEqual(keys,['other-app']);
     await ctx.setOffline(true);
-    const pageResponse=await p.goto(root+'?start=fixture');
+    const pageResponse=await p.reload();
     assert.equal(pageResponse.status(),503);
     assert.equal(await p.locator('h1').textContent(),'Нет связи с Infragram');
-    assert.equal(await p.locator('#build,script,link').count(),0);
+    assert.equal(await p.locator('#build,script[src],link').count(),0);
     assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
     await ctx.setOffline(false);
-    await p.getByRole('link',{name:'Повторить'}).click();
+    await p.getByText('Повторить',{exact:true}).click();
     assert.equal(await p.locator('#build').textContent(),'B');
-    assert.match(p.url(),/start=fixture/);
+    assert.equal(p.url(), root+'?start=fixture#launch=synthetic-fragment');
     console.log(width+'px: B online, standalone offline status, B restored; app caches retired');
     await ctx.close();
   }
   assert.equal(apiCount,2);
+  assert.ok(networkPaths.every(path=>!path.includes('synthetic-fragment')));
 } finally {await b?.close();server.close();}

@@ -4,6 +4,8 @@
  */
 const ROOT = new URL(self.registration.scope);
 const LEGACY_SHELL_CACHE = /^infragram-shell-v[0-9]+$/;
+const OFFLINE_RETRY = 'document.getElementById("retry").onclick = () => location.reload();';
+const OFFLINE_RETRY_HASH = 'zBda4fRx0C9tN3ZyA+tsIEjlSkcI5/aywjr0VuXwZwA=';
 const OFFLINE_PAGE = `<!doctype html>
 <html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Infragram · Нет связи</title>
@@ -11,13 +13,13 @@ const OFFLINE_PAGE = `<!doctype html>
 :root { color-scheme: light dark; font: 1rem system-ui, sans-serif; }
 body { margin: 0; min-height: 100vh; display: grid; place-items: center; }
 main { width: min(100% - 2rem, 28rem); }
-a { display: inline-flex; align-items: center; min-height: 44px; }
+button { font: inherit; padding-inline: 1rem; min-height: 44px; }
 </style>
 <main>
   <h1>Нет связи с Infragram</h1>
   <p>Для открытия приложения нужно подключение к интернету. Когда связь появится, попробуйте снова.</p>
-  <a href="">Повторить</a>
-</main></html>`;
+  <button type="button" id="retry">Повторить</button>
+</main><script>${OFFLINE_RETRY}</script></html>`;
 
 self.addEventListener('install', function (e) {
   e.waitUntil(self.skipWaiting());
@@ -45,7 +47,7 @@ self.addEventListener('fetch', function (e) {
     return new Response(OFFLINE_PAGE, { status: 503, headers: {
       'Content-Type': 'text/html; charset=utf-8',
       'Cache-Control': 'no-store',
-      'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'",
+      'Content-Security-Policy': `default-src 'none'; script-src 'sha256-${OFFLINE_RETRY_HASH}'; style-src 'unsafe-inline'; base-uri 'none'`,
       'Referrer-Policy': 'no-referrer',
     }});
   }));

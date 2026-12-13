@@ -10,6 +10,7 @@ SW = Path(__file__).resolve().parents[1] / "mini_app" / "sw.js"
 SCRIPT = r"""
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
+const { createHash } = require('node:crypto');
 const { runInNewContext } = require('node:vm');
 const source = readFileSync(process.argv[1], 'utf8');
 const root = 'https://fixture.invalid/miniapp/';
@@ -101,7 +102,14 @@ async function dispatch(event, request) {
     const body = await result.text();
     assert.match(body, /Нет связи с Infragram/);
     assert.match(body, /Повторить/);
-    assert.doesNotMatch(body, /foreign fixture|old app fixture|private-fixture|<script|<link/);
+    assert.doesNotMatch(body, /foreign fixture|old app fixture|private-fixture|<script\s|<link/);
+    const retryCode = body.match(/<script>([^<]+)<\/script>/)[1];
+    const csp = result.headers.get('Content-Security-Policy');
+    const sha = createHash('sha256').update(retryCode).digest('base64');
+    assert.equal(retryCode, 'document.getElementById("retry").onclick = () => location.reload();');
+    assert.match(csp, /default-src 'none'/);
+    assert.ok(csp.includes("script-src 'sha256-" + sha + "'"));
+    assert.ok(!csp.includes("script-src 'unsafe-inline'"));
     break;
   }
   default: throw Error('invalid scenario');
