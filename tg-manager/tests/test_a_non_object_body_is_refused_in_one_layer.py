@@ -79,3 +79,17 @@ def test_an_object_still_reaches_the_handler(monkeypatch):
 def test_broken_json_is_left_to_the_handler(monkeypatch):
     _, _, seen = _run(monkeypatch, _post("{not json"))
     assert seen == [""]  # ручка сама решила, что делать с битым телом
+
+
+def test_an_int_beyond_bigint_is_a_clean_400(monkeypatch):
+    status, data, seen = _run(monkeypatch, _post('{"id": "x", "n": [1, {"k": 1' + "0" * 30 + "}]}"))
+    assert status == 400
+    assert "число" in data.get("error", "").lower()
+    assert seen == []
+
+
+def test_bigint_edges_still_pass():
+    from services.mini_app_api import _has_oversized_int
+    assert not _has_oversized_int({"a": 2**63 - 1, "b": -(2**63), "c": True, "d": "9" * 40})
+    assert _has_oversized_int({"a": 2**63})
+    assert _has_oversized_int({"a": [[-(2**63) - 1]]})

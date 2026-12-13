@@ -972,6 +972,32 @@ _BAD_BODY = ("Запрос не разобран: приложение отпр�
 _BODY_READERS = ("json", "post")
 
 
+_INT64_MAX = 2**63 - 1
+
+
+def _has_oversized_int(value, _depth: int = 0) -> bool:
+    """Есть ли в разобранном теле целое за пределами int64.
+
+    Ни одно поле Mini App не держит числа больше bigint: id Telegram и базы,
+    суммы в центах, лимиты. Такое число asyncpg отказывается кодировать
+    (DataError ← OverflowError), и пробой ручек на живой базе (13.12.2026)
+    показал 500 в шести ручках — у трёх своя общая ветка `except` с 500,
+    до страховочного слоя исключение не доходит. Поэтому отсекаем раньше,
+    одной проверкой формы тела. Глубина ограничена: тело — не дерево в сотни
+    уровней, а обход не должен стать способом нагрузить сервер."""
+    if _depth > 32:
+        return False
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return value > _INT64_MAX or value < -_INT64_MAX - 1
+    if isinstance(value, dict):
+        return any(_has_oversized_int(v, _depth + 1) for v in value.values())
+    if isinstance(value, list):
+        return any(_has_oversized_int(v, _depth + 1) for v in value)
+    return False
+
+
 def bad_body_response(request, exc: BaseException):
     """Ответ 400, если тело прислано сломанным; иначе None.
 
@@ -2959,6 +2985,10 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                     log.info("miniapp %s %s: тело не объект JSON (%s)",
                              request.method, request.path, type(parsed).__name__)
                     return _err("Неверный формат запроса: ожидался объект JSON", 400)
+                if _has_oversized_int(parsed):
+                    log.info("miniapp %s %s: число в теле за пределами int64",
+                             request.method, request.path)
+                    return _err("Слишком большое число в запросе", 400)
         return await handler(request)
 
     app.middlewares.append(json_object_body_middleware)
