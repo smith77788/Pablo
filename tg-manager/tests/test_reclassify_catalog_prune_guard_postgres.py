@@ -55,6 +55,7 @@ async def test_catalog_never_prunes_on_ambiguous_or_stale_evidence(monkeypatch, 
             """,owner,json.dumps({"prune":case!="member_counts"}))
             op_ids.append(op_id)
             observed = []
+            count_reads = []
 
             def dialog(target, title, members):
                 return {"id":target,"title":title,"type":"channel","access_hash":1,
@@ -74,9 +75,12 @@ async def test_catalog_never_prunes_on_ambiguous_or_stale_evidence(monkeypatch, 
                     rows += [dialog(entity+i,"fixture",4) for i in range(1,300)]
                 return rows
 
-            async def fake_members(*args, **kwargs):
-                assert case=="member_counts"
-                return {entity:{"members_count":19},entity+50:{"members_count":99}}
+            async def fake_members(_session, peers, *, _acc, limit):
+                assert case == "member_counts"
+                assert _acc["owner_id"] == owner and _acc["id"] in accounts[:2]
+                assert list(peers) == [entity]
+                count_reads.append(tuple(peers))
+                return {entity: {"members_count": 19}, entity + 50: {"members_count": 99}}
 
             monkeypatch.setattr(account_manager,"get_dialogs",fake_dialogs)
             monkeypatch.setattr(account_manager,"get_channels_full_info",fake_members)
@@ -99,6 +103,11 @@ async def test_catalog_never_prunes_on_ambiguous_or_stale_evidence(monkeypatch, 
                         self.members+=1
                     return await pool.execute(sql,*args,**kw)
 
+                async def fetchrow(self, sql, *args, **kw):
+                    if "WITH owned_counts AS MATERIALIZED" in sql:
+                        self.members += 1
+                    return await pool.fetchrow(sql, *args, **kw)
+
             meter=Meter()
             await w._process_pending(meter,None,slot_cap=1)
             task, = [t for t in w._active_op_tasks if t.get_name()==f"op:{op_id}"]
@@ -108,7 +117,11 @@ async def test_catalog_never_prunes_on_ambiguous_or_stale_evidence(monkeypatch, 
             resource=await pool.fetchrow("""
                 SELECT title,is_admin,is_creator,members_count FROM managed_channels WHERE owner_id=$1 AND channel_id=$2
             """,owner,entity)
-            assert (await pool.fetchval("SELECT title FROM managed_channels WHERE owner_id=$1 AND channel_id=$2",other,entity))=="fixture card"
+            outsider = await pool.fetchrow(
+                "SELECT title, members_count FROM managed_channels WHERE owner_id=$1 AND channel_id=$2",
+                other, entity,
+            )
+            assert tuple(outsider) == ("fixture card", 12)
             if case=="complete":
                 assert resource is None, resource
             else:
@@ -128,8 +141,16 @@ async def test_catalog_never_prunes_on_ambiguous_or_stale_evidence(monkeypatch, 
                 assert "Ранее подтверждённые права сохранены: 1" in result["summary"]
             if case in {"incomplete","cap"}:
                 assert result["roles_unconfirmed"] >= 1
-            if case=="member_counts":
-                assert meter.members==1 and result["members_refreshed"]==1 and resource["members_count"]==19
+            if case == "member_counts":
+                assert count_reads == [(entity,)]
+                assert meter.members == 1
+                assert result["members_refreshed"] == 1
+                assert resource["members_count"] == 19
+                assert not await pool.fetchval(
+                    "SELECT 1 FROM managed_channels WHERE owner_id=$1 AND channel_id=$2", owner, entity + 50,
+                )
+            else:
+                assert count_reads == []
         finally:
             await pool.execute("DELETE FROM operation_queue WHERE id=ANY($1::int[])",op_ids)
             await pool.execute("DELETE FROM managed_channels WHERE owner_id=ANY($1::bigint[])",[owner,other])
