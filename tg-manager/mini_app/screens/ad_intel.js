@@ -153,7 +153,7 @@ async function adIntelLoad(append) {
     const csv = adIntelLoad.items.length
       ? `<button class="btn btn-s" style="width:100%;margin-top:8px" onclick="adIntelExportCsv()">⬇️ Выгрузить показанное в CSV · ${num(adIntelLoad.items.length)}</button>` : '';
     txt('adIntelMore', (d.has_more
-      ? `<button class="btn btn-s" style="width:100%" onclick="adIntelMore()">Показать ещё · ${num(shown)} из ${num(d.total||0)}</button>`
+      ? `<button class="btn btn-s" style="width:100%" onclick="uxMoreGuard(this,()=>(adIntelMore()))">Показать ещё · ${num(shown)} из ${num(d.total||0)}</button>`
       : (d.total ? `<div class="field-note" style="text-align:center">Всего: ${num(d.total)}</div>` : '')) + csv);
   } catch (e) {
     if (!append) el.innerHTML = errHtml(errRu(e), 'adIntelReload()');
