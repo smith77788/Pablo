@@ -92,12 +92,24 @@ def test_editing_sends_patch_not_post():
 
 
 def test_the_promo_code_itself_is_not_rewritten():
+    """Тело ИМЕННО PATCH-запроса, а не окно в 600 знаков вокруг слова PATCH.
+
+    Окно фиксированной длины с отрицательным утверждением выключается молча:
+    сдвинулся код — окно промахнулось — «code: здесь нет» стало правдой, и
+    проверка перестала проверять. Это и поймал
+    tests/test_no_silently_disabled_guards.py. Границы берём по самому вызову:
+    от `'PATCH'` до конца его `JSON.stringify({...})`.
+    """
     body = _js("spAddPromo")
-    i = body.index("PATCH")
-    around = body[max(0, i - 400):i + 200]
-    assert "code:" not in around.split("JSON.stringify({")[-1], (
+    assert "PATCH" in body, "правка промокода больше не шлёт PATCH"
+    tail = body[body.index("PATCH"):]
+    start = tail.index("JSON.stringify({")
+    payload = tail[start + len("JSON.stringify({"):]
+    payload = payload[:payload.index("}")]
+    assert payload.strip(), "у PATCH-запроса не видно тела — проверять нечего"
+    assert "code:" not in payload, (
         "смена кода правкой выглядит как «тот же промокод», которым он уже не "
-        "является: по старому коду клиенты могли получить скидку")
+        f"является: по старому коду клиенты могли получить скидку; тело: {payload}")
 
 
 def test_deleting_what_is_being_edited_leaves_the_form():
