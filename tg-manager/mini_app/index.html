@@ -1159,6 +1159,13 @@ select:not([multiple]):not([size]){-webkit-appearance:none;appearance:none;backg
 #s-more.lab-off:not(.lab-search) [data-section="lab"]{display:none!important}
 .lab-toggle{margin:14px 16px 4px;padding:12px 14px;border-radius:14px;border:1px dashed var(--sep);display:flex;align-items:center;gap:10px;font-size:var(--ui-fs-sm);color:var(--hint);cursor:pointer}
 .lab-toggle b{color:var(--text)}
+/* Пять главных сценариев (экран «Разделы»). Каталог из шестидесяти с лишним
+   плиток свёрнут, пока его не раскроют кнопкой «Все разделы» или не начнут
+   искать (класс lab-search): функции не удалены, у каждой остаётся дверь,
+   а боковое меню и поиск по-прежнему видят все плитки. Выбор помнит браузер
+   зрителя (localStorage['ig_all_sections']). */
+#s-more.focus:not(.lab-search) :is(#moreCatBar,.sec,.sec-desc,.mgmt-grid,.lab-toggle){display:none!important}
+#s-more.lab-search #moreFocus,#s-more.lab-search #moreAllToggle{display:none}
 .mgmt-tile{background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius-lg);padding:11px 7px 9px;display:flex;flex-direction:column;align-items:center;gap:6px;cursor:pointer;transition:transform .18s var(--spring),box-shadow .2s var(--ease),border-color .2s,background .2s;text-align:center;min-height:68px;justify-content:flex-start;box-shadow:var(--shadow)}
 .mgmt-tile:active{transform:translateY(1px) scale(.95);box-shadow:var(--shadow-lg);border-color:var(--border-strong);background:var(--bg3)}
 /* Иконочный чип: своя приглушённая заливка по currentColor (hue-класс задаёт цвет).
@@ -2753,6 +2760,40 @@ textarea.ff-control{resize:vertical}
          было нельзя. -->
     <div id="moreCatBar" style="display:flex;gap:8px;overflow-x:auto;padding:8px 16px 4px;-ms-overflow-style:none;scrollbar-width:none;-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 28px),transparent);mask-image:linear-gradient(to right,#000 calc(100% - 28px),transparent)"></div>
     <div id="moreNoResult"  class="empty-inline" style="display:none">Ничего не найдено</div>
+
+    <!-- Пять главных сценариев: рост и заработок на своих ботах и каналах.
+         Остальной каталог — за кнопкой «Все разделы» (CSS #s-more.focus). -->
+    <div id="moreFocus" class="ui-scn-list">
+      <div class="ui-sec-title">Главное</div>
+      <div class="ui-scn" role="button" tabindex="0" onclick="openFactory()">
+        <span class="ui-scn-ico">🚀</span>
+        <span class="ui-scn-body"><b>Запустить бота или канал</b><span>Создать, оформить и подключить</span></span>
+        <span class="ui-scn-go" aria-hidden="true">›</span>
+      </div>
+      <div class="ui-scn" role="button" tabindex="0" onclick="openParser()">
+        <span class="ui-scn-ico">👥</span>
+        <span class="ui-scn-body"><b>Собрать аудиторию</b><span>Парсер чатов и каналов, база контактов</span></span>
+        <span class="ui-scn-go" aria-hidden="true">›</span>
+      </div>
+      <div class="ui-scn" role="button" tabindex="0" onclick="goTab('broadcasts')">
+        <span class="ui-scn-ico">📨</span>
+        <span class="ui-scn-body"><b>Написать подписчикам</b><span>Рассылки ботов и публикации в каналы</span></span>
+        <span class="ui-scn-go" aria-hidden="true">›</span>
+      </div>
+      <div class="ui-scn" role="button" tabindex="0" onclick="openSalesManager()">
+        <span class="ui-scn-ico">💰</span>
+        <span class="ui-scn-body"><b>Продавать</b><span>ИИ-менеджер продаж, заказы и оплаты</span></span>
+        <span class="ui-scn-go" aria-hidden="true">›</span>
+      </div>
+      <div class="ui-scn" role="button" tabindex="0" onclick="openUnifiedDashboard()">
+        <span class="ui-scn-ico">📊</span>
+        <span class="ui-scn-body"><b>Смотреть результат</b><span>Деньги, лиды и охват за неделю</span></span>
+        <span class="ui-scn-go" aria-hidden="true">›</span>
+      </div>
+    </div>
+    <div id="moreAllToggle" class="ui-scn-all" role="button" tabindex="0" onclick="toggleAllSections()">
+      <span id="moreAllLbl">Все разделы</span><span id="moreAllCnt" class="ui-scn-cnt"></span>
+    </div>
 
     <!-- 📊 Итоги — состав раздела: services/task_sections.py -->
     <div class="sec" data-section="overview">📊 Итоги</div>
@@ -10794,6 +10835,7 @@ function hidePairingOverlay(owner){
       await new Promise(r => document.addEventListener('DOMContentLoaded', r, { once: true }));
     }
     applyLabState();
+    applyFocusState();
     loadHome();
     openSSE();
     loadSub();
@@ -11983,6 +12025,9 @@ function openSection(key) {
   const sec = more && more.querySelector('.sec[data-section="' + key + '"]');
   if (!sec) { toast('⚠️ Нет такого раздела'); return false; }
   if (key === 'lab' && !labEnabled()) setLab(true);
+  // Раздел открыт по ключу (плитка главной, меню, диплинк) — каталог должен
+  // быть виден, иначе переход привёл бы к пяти сценариям вместо раздела.
+  if (!allSectionsShown()) setAllSections(true);
   const chip = document.querySelector('#moreCatBar .chip[data-section="' + key + '"]');
   moreCategory(sec.dataset.catIdx, chip);
   return true;
@@ -12009,6 +12054,34 @@ function setLab(on) {
   const bar = document.getElementById('moreCatBar'); if (bar) delete bar.dataset.built;
   const nb = document.getElementById('navBody'); if (nb) delete nb.dataset.built;
   buildMoreCategories();
+}
+// ── Пять главных сценариев: каталог свёрнут, пока его не раскроют ───────
+// По умолчанию экран «Разделы» показывает пять сценариев, а не шестьдесят с
+// лишним плиток; раскрытие помнит браузер зрителя, как и Лабораторию.
+function allSectionsShown() {
+  try { return localStorage.getItem('ig_all_sections') === '1'; } catch(_) { return false; }
+}
+function applyFocusState() {
+  const more = document.getElementById('s-more');
+  if (!more) return;
+  const on = allSectionsShown();
+  more.classList.toggle('focus', !on);
+  const lbl = document.getElementById('moreAllLbl');
+  if (lbl) lbl.textContent = on ? 'Свернуть разделы' : 'Все разделы';
+  const cnt = document.getElementById('moreAllCnt');
+  if (cnt) {
+    const labOn = labEnabled();
+    const n = Array.from(more.querySelectorAll('.mgmt-grid[data-section] .mgmt-tile'))
+      .filter(t => labOn || t.closest('.mgmt-grid').dataset.section !== 'lab').length;
+    cnt.textContent = on ? '' : String(n);
+  }
+}
+function setAllSections(on) {
+  try { localStorage.setItem('ig_all_sections', on ? '1' : '0'); } catch(_) {}
+  applyFocusState();
+}
+function toggleAllSections() {
+  setAllSections(!allSectionsShown());
 }
 function toggleLab() {
   const on = !labEnabled();
