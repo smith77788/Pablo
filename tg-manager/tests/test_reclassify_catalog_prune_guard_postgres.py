@@ -11,7 +11,7 @@ import pytest
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["incomplete", "cap", "known", "complete", "cancel", "successor", "initial_successor", "member_counts"])
+@pytest.mark.parametrize("case", ["incomplete", "cap", "known", "complete", "cancel", "successor", "initial_successor", "member_counts", "member_counts_unavailable"])
 async def test_catalog_never_prunes_on_ambiguous_or_stale_evidence(monkeypatch, case):
     dsn = os.getenv("INFRAGRAM_TEST_DSN")
     if not dsn:
@@ -28,6 +28,7 @@ async def test_catalog_never_prunes_on_ambiguous_or_stale_evidence(monkeypatch, 
         pytest.fail("no real clients allowed in this fixture")
 
     owner, other, entity = 9714311, 9714312, 612007006
+    needs_members = case in {"member_counts", "member_counts_unavailable"}
     monkeypatch.setenv("OP_SHARDED_EXECUTOR","0")
     monkeypatch.setattr(db, "notify_if_enabled",noop)
     monkeypatch.setattr(w,"_notify_operation_accepted",noop)
@@ -52,7 +53,7 @@ async def test_catalog_never_prunes_on_ambiguous_or_stale_evidence(monkeypatch, 
             op_id = await pool.fetchval("""
                 INSERT INTO operation_queue(owner_id,op_type,status,params,total_items,done_items)
                 VALUES($1,'reclassify_channels','pending',$2::jsonb,2,0) RETURNING id
-            """,owner,json.dumps({"prune":case!="member_counts"}))
+            """,owner,json.dumps({"prune": not needs_members}))
             op_ids.append(op_id)
             observed = []
 
@@ -75,13 +76,15 @@ async def test_catalog_never_prunes_on_ambiguous_or_stale_evidence(monkeypatch, 
                     await replace_attempt()
                 if case=="incomplete" and _acc["id"]==accounts[1]:
                     return [dialog(entity+1,"unrelated catalogue card",4)]
-                rows=[dialog(entity,"fresh card",0 if case=="member_counts" else 12)]
+                rows=[dialog(entity,"fresh card",0 if needs_members else 12)]
                 if case=="cap" and _acc["id"]==accounts[1]:
                     rows += [dialog(entity+i,"fixture",4) for i in range(1,300)]
                 return rows
 
             async def fake_members(*args, **kwargs):
-                assert case=="member_counts"
+                assert needs_members
+                if case=="member_counts_unavailable":
+                    return {}
                 return {entity:{"members_count":19},entity+50:{"members_count":99}}
 
             monkeypatch.setattr(account_manager,"get_dialogs",fake_dialogs)
@@ -116,7 +119,11 @@ async def test_catalog_never_prunes_on_ambiguous_or_stale_evidence(monkeypatch, 
             resource=await pool.fetchrow("""
                 SELECT title,is_admin,is_creator,members_count FROM managed_channels WHERE owner_id=$1 AND channel_id=$2
             """,owner,entity)
-            assert (await pool.fetchval("SELECT title FROM managed_channels WHERE owner_id=$1 AND channel_id=$2",other,entity))=="fixture card"
+            outsider = await pool.fetchrow(
+                "SELECT title,members_count FROM managed_channels WHERE owner_id=$1 AND channel_id=$2",
+                other, entity,
+            )
+            assert tuple(outsider) == ("fixture card", 12)
             if case=="complete":
                 assert resource is None, resource
             else:
@@ -141,6 +148,8 @@ async def test_catalog_never_prunes_on_ambiguous_or_stale_evidence(monkeypatch, 
                 assert "Ранее подтверждённые права сохранены: 1" in result["summary"]
             if case in {"incomplete","cap"}:
                 assert result["roles_unconfirmed"] >= 1
+            if case=="member_counts_unavailable":
+                assert meter.members == 0 and resource["members_count"] == 12
             if case=="member_counts":
                 assert meter.members==1 and result["members_refreshed"]==1 and resource["members_count"]==19
         finally:
