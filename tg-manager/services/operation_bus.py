@@ -428,6 +428,17 @@ OP_REGISTRY: dict[str, dict] = {
         "icon": "🎁",
         "timeout_sec": 2 * 3600,
     },
+    # Автопостинг отложенными публикациями Telegram (services/scheduled_fill):
+    # один вход в сессию на канал ставит посты на весь срок. Повтор не плодит
+    # дублей: слоты операции заняты в channel_scheduled_posts до отправки.
+    "scheduled_fill": {
+        "description": "Отложенные публикации в каналы",
+        "min_plan": "pro",
+        "max_retries": 1,
+        "icon": "🗓",
+        "timeout_sec": 2 * 3600,
+        "dedup_window_sec": IRREVERSIBLE_DEDUP_WINDOW_SEC,
+    },
     "bulk_create_channels": {
         "description": "Массовое создание каналов",
         "min_plan": "pro",
