@@ -302,7 +302,9 @@ async def test_full_page_and_all_screens_fit_existing_wire_budget(client):
         full_html = path.startswith("/miniapp?")
         assert wire == miniapp_gzip.compress(expected, static_js=not full_html, full_html=full_html), path
         total += len(wire)
-    assert total < 994_304, total
+    # Same ceiling as test_miniapp_minify.test_first_open_budget (owner's
+    # decision): 994 304 B predates Community OS (+33 KB) on the base.
+    assert total < 993 * 1024, total
 
 
 def test_gzip_releases_native_state_and_preserves_embedded_nul_in_parallel():

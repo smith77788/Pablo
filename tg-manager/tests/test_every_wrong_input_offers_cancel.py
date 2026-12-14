@@ -105,7 +105,9 @@ def test_every_wrong_input_offers_cancel() -> None:
 _PROMPT = re.compile(r"Введите|Отправьте|Пришлите|Укажите|Напишите")
 _CB_NAMES = {"callback", "cb", "call", "query", "c"}
 # Модерация группового чата отвечает в группе — там кнопка «Отменить» чужая.
-_GROUP_ONLY = {"chat_guard.py"}
+# То же у команд сообщества (/find, /kb, /offer …): они живут в группе, без
+# состояния ввода, и подсказка формата там — справка, а не шаг диалога.
+_GROUP_ONLY = {"chat_guard.py", "community_society.py"}
 
 
 def prompts_without_buttons(source: str) -> list[int]:

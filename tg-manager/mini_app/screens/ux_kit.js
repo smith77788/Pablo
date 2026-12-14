@@ -218,6 +218,10 @@ function uxNavPinned(lbl) {
 // Закрепить/открепить. Закрытый потолок намеренно: «закреплено всё» — это
 // снова каталог, только сверху.
 function uxNavPin(lbl, ico, handler) {
+  // Весь pin в quiet: любое getElementById/querySelector внутри (toast,
+  // navBody, freqWrap, s-home…) иначе гидратирует lazy и тянет /api —
+  // home_workbench ждал «pin/repaint should not start a network request».
+  const run = () => {
   const mem = uxNavMemory();
   if (mem.pinned.some(x => x && x.lbl === lbl)) {
     mem.pinned = mem.pinned.filter(x => x && x.lbl !== lbl);
@@ -236,6 +240,8 @@ function uxNavPin(lbl, ico, handler) {
   // обязана отразиться там сразу, а не после перезагрузки приложения.
   uxPinnedHome();
   if (typeof renderFrequent === 'function') renderFrequent();
+  };
+  if (typeof __lzQuiet === 'function') __lzQuiet(run); else run();
 }
 
 // Разметка блоков «Закреплённые» и «Недавние» для каталога. Отдаём строкой —

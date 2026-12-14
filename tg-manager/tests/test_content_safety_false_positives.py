@@ -13,6 +13,7 @@
 """
 import pytest
 
+from services import content_safety
 from services.content_safety import scan_text
 
 LEGIT = [
@@ -126,3 +127,25 @@ def test_explain_failure_cannot_unblock_publication(monkeypatch):
     # после explain всё ещё return failed (не падение в except → публикация)
     after = block.split("content_safety.explain", 1)[1]
     assert 'status": "failed"' in after or "'status': 'failed'" in after
+
+
+def test_explain_safe_never_throws():
+    assert content_safety.explain_safe("csam_strong")
+    assert content_safety.explain_safe(None)
+    assert content_safety.explain_safe("unknown_rule")
+    # даже если explain сломается — ветка отказа не падает
+    monkey = __import__("unittest.mock", fromlist=["patch"]).patch
+    with monkey.object(content_safety, "explain", side_effect=RuntimeError("x")):
+        assert content_safety.explain_safe("csam_strong")
+
+
+def test_all_enforce_block_paths_show_reason():
+    """ai_comment / niche_presence / growth_agent называют причину, не только mass_publish."""
+    import inspect
+    from services import op_worker
+    src = inspect.getsource(op_worker)
+    for surface in ('surface="ai_comment"', 'surface="niche_presence"', 'surface="growth_agent"'):
+        i = src.find(surface)
+        assert i > 0, surface
+        block = src[i:i+600]
+        assert "explain_safe" in block or "explain(" in block, surface

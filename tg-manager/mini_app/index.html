@@ -2975,6 +2975,12 @@ textarea.ff-control{resize:vertical}
         <div class="mgmt-tile-lbl">Охрана чатов</div>
         <div class="mgmt-tile-val" id="m-guard-cnt"></div>
       </div>
+      <!-- Конструктор сообществ: screens/community_builder.js, /api/miniapp/cb/*. -->
+      <div class="mgmt-tile" onclick="openCommunityBuilder()">
+        <div class="mgmt-tile-ico">🏛</div>
+        <div class="mgmt-tile-lbl">Конструктор сообществ</div>
+        <div class="mgmt-tile-val" id="m-cb-val"></div>
+      </div>
       <!-- Виртуальный администратор жил только кнопкой внутри «Каналов»:
            владелец, открывший «Ещё», его не находил. -->
       <div class="mgmt-tile" onclick="openVaAdmin()">
@@ -12188,6 +12194,7 @@ function goTab(tab) {
 // Пер-модульные описания «что делает» (по названию плитки). Показываются
 // подписью в боковом меню и как tooltip на плитках каталога «Все функции».
 const MODULE_DESCS = {
+  'Конструктор сообществ':'Группа-форум по шаблону: темы, правила, участники, биржа и ИИ-менеджер',
   'Ферма отлёжки':'Создание каналов, групп и ботов, отлёжка с ежедневными публикациями и выдача готовых на ваши аккаунты',
   'Поиск по своему':'Один запрос по аккаунтам, ботам, каналам, контактам, рассылкам и операциям',
   'Уведомления':'История событий: итоги операций, ограничения аккаунтов, новые подписчики',
@@ -14143,6 +14150,9 @@ function replayAction(onclick) {
 // Один и тот же вызов с завершающей точкой с запятой занимает только одно место;
 // разные аргументы (например, общий и проектный журнал) не смешиваем.
 function renderFrequent() {
+  // quiet на ВСЁ чтение: getElementById('freqWrap'/'freqList'/'s-home') и
+  // querySelectorAll('[onclick]') иначе гидратируют lazy на pin/repaint.
+  const _render = () => {
   const wrap = document.getElementById('freqWrap');
   const list = document.getElementById('freqList');
   if (!wrap || !list) return;
@@ -14155,9 +14165,7 @@ function renderFrequent() {
   const readShown = () => Array.from(home ? home.querySelectorAll(
     ':is(.home-primary,#homeResume,#homePinned) [onclick]') : [],
     node => key(node.getAttribute('onclick')));
-  // quiet: токен 'onclick' в селекторе = «наполнить всю отложенную разметку».
-  const shown = new Set((typeof __lzQuiet === 'function')
-    ? __lzQuiet(readShown) : readShown());
+  const shown = new Set(readShown());
   const ranked = Object.entries(_freqLoad())
     .map(([onclick, e]) => ({ ...e, onclick }))
     .filter(x => x.count >= 2)
@@ -14182,6 +14190,8 @@ function renderFrequent() {
       <span class="freq-chip-lbl">${esc(x.label)}</span>
     </button>`).join('');
   try { modernizeIcons(list); } catch(_) {}
+  };
+  if (typeof __lzQuiet === 'function') __lzQuiet(_render); else _render();
 }
 // Отрисованные чипы: обработчик получает индекс, строку вызова берём отсюда.
 let _FREQ_ITEMS = [];
@@ -40645,6 +40655,9 @@ const OP_RU = {
   channel_import_all:'Импорт каналов со всех аккаунтов',
   check_channel_rankings:'Замер позиций каналов/чатов в поиске по ключам',
   community_add_channel:'Канал ноды-сообщества',
+  community_deploy:'Развёртывание сообщества',
+  community_publish:'Публикация в сообщество',
+  community_club_invites:'Приглашения в закрытый клуб',
   community_liven:'Оживление ноды флотом',
   community_set_staff:'Роли ноды-сообщества',
   connect_discovered_bots:'Подключение найденных на флоте ботов',
@@ -44227,5 +44240,6 @@ function renderAudSegChart(segments) {
 <script src="screens/op_live_bar.js"></script>
 <script src="screens/planner.js"></script>
 <script src="screens/catalog_counters.js"></script>
+<script src="screens/community_builder.js"></script>
 </body>
 </html>

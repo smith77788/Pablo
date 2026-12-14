@@ -63,6 +63,14 @@ def explain(rule: str | None) -> str:
     return RULE_REASONS.get(rule or "", "сработал фильтр безопасности")
 
 
+def explain_safe(rule: str | None) -> str:
+    """explain() никогда не должен ронять ветку отказа (см. mass_publish)."""
+    try:
+        return explain(rule)
+    except Exception:
+        return f"правило {rule}" if rule else "сработал фильтр безопасности"
+
+
 @dataclass(frozen=True)
 class SafetyVerdict:
     blocked: bool
