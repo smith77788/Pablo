@@ -357,6 +357,7 @@ async function loadMoreAccounts() {
     const listEl = document.getElementById('accList');
     if (hadRows && more.length && listEl && !fleetIsWide() && listEl.querySelector('.acc-row')) {
       listEl.insertAdjacentHTML('beforeend', more.map(accRowHtml).join(''));
+      _observeAccAvatars(listEl);
     } else if (!hadRows || more.length) {
       renderAccounts(CUR_ACCS);
     }
@@ -428,6 +429,58 @@ function accStatusOf(a) {
   return {status:'Активен', cls:'b-gr', ava_cls:'ava-teal'};
 }
 
+// Avatar lookup is optional and separate from loading account rows.
+const _accAvatarScheduled = new WeakSet();
+const _accAvatarQueue = [];
+let _accAvatarRunning = false;
+async function _drainAccAvatars() {
+  if (_accAvatarRunning) return;
+  _accAvatarRunning = true;
+  try {
+    while (_accAvatarQueue.length) {
+      const [node, id, scope] = _accAvatarQueue.shift();
+      const current = () => node.isConnected && node.dataset.accAvatar === id &&
+        scope === _editorAuth() && node.closest('.screen.show') && !document.hidden;
+      if (!current()) continue;
+      try {
+        const r = await api('/api/miniapp/account/'+id+'/avatar',
+          {editorScope:scope, editorActive:current, timeoutMs:6500});
+        if (!current() || typeof r?.avatar !== 'string' || r.avatar.length > 87400 ||
+            !/^[A-Za-z0-9+/]+={0,2}$/.test(r.avatar)) continue;
+        const img = new Image();
+        img.alt = '';
+        img.style.cssText = 'width:100%;height:100%;object-fit:cover;border-radius:inherit;display:block';
+        img.onload = () => { if (current()) node.replaceChildren(img); };
+        img.src = 'data:image/jpeg;base64,'+r.avatar;
+      } catch (_) { /* No photo is preferable to a broken card. */ }
+    }
+  } finally {
+    _accAvatarRunning = false;
+  }
+}
+function _queueAccAvatar(node) {
+  const id = node.dataset.accAvatar;
+  if (_accAvatarScheduled.has(node) || _accAvatarQueue.length >= 24 || !/^[1-9][0-9]{0,9}$/.test(id || '')) return;
+  _accAvatarScheduled.add(node);
+  _accAvatarQueue.push([node, id, _editorAuth()]);
+  void _drainAccAvatars();
+}
+let _accAvatarObserver;
+function _observeAccAvatars(host) {
+  if (typeof IntersectionObserver !== 'function') return;
+  if (!_accAvatarObserver) _accAvatarObserver = new IntersectionObserver(entries => {
+    for (const e of entries) {
+      if (!e.target.isConnected || e.isIntersecting) {
+        _accAvatarObserver.unobserve(e.target);
+        if (e.target.isConnected && e.isIntersecting) _queueAccAvatar(e.target);
+      }
+    }
+  });
+  host.querySelectorAll('[data-acc-avatar]').forEach(node => {
+    if (!_accAvatarScheduled.has(node)) _accAvatarObserver.observe(node);
+  });
+}
+
 function renderAccounts(list) {
   // Подсветка активного сохранённого вида идёт за фильтром и поиском.
   if (typeof _fxMarkViews === 'function') _fxMarkViews('accounts');
@@ -443,7 +496,9 @@ function renderAccounts(list) {
   _accToolsShown(true);
   // Широкий экран — плотная таблица с сортировкой по заголовкам (fleet_tools.js).
   if (fleetIsWide()) { el.innerHTML = accTableHtml(list); return; }
+  _accAvatarObserver?.disconnect();
   el.innerHTML = list.map(accRowHtml).join('');
+  _observeAccAvatars(el);
 }
 
 // Одна строка мобильного списка. Вынесена, чтобы подгрузка и выбор строки
@@ -498,7 +553,7 @@ function accRowHtml(a) {
     const menu = !ACC_SEL_MODE && catalogResourceMenus.account;
     return `<div class="acc-row ${ACC_SEL_MODE&&sel?'sel':''}" data-acc-id="${a.id}" ${menu ? `data-resource-node="${esc(a.id)}"` : ''} onclick="${onclick}">
       ${checkbox}
-      <div class="ava ${ava_cls}" style="font-size:15px">${flag}</div>
+      <div class="ava ${ava_cls}" ${a.avatar_eligible === true && Number.isInteger(a.id) && a.id > 0 ? `data-acc-avatar="${a.id}"` : ''} style="font-size:15px">${flag}</div>
       <div class="acc-body">
         <div class="acc-name">${esc(name)} ${stageBadge(a.stage)}</div>
         <div class="acc-phone">${esc(phone)}</div>
@@ -622,6 +677,11 @@ async function openAccount(accId) {
     window._accDetail = d.account;
     resourceMenu(d.account);
     loadAccBanRisk(accId, active, session);
+    const photo = document.querySelector('#acd-body .profile-ava');
+    if (photo && d.avatar_eligible === true) {
+      photo.dataset.accAvatar = String(id);
+      _queueAccAvatar(photo);
+    }
   } catch(e) {
     if (!visible()) return;
     if (!active()) {
