@@ -18156,7 +18156,9 @@ function _opDetProgressStates(t) {
     new Set(rows.map(x => x.key)).size === rows.length ? rows : null;
 }
 function _opDetLiveHtml(o) {
-  const t = o.journal_unavailable === true ? null : o.targets;
+  // Catalogue refresh counts account scan attempts, not channel results.
+  const scan = o.op_type === 'reclassify_channels';
+  const t = scan || o.journal_unavailable === true ? null : o.targets;
   const count = n => Number.isSafeInteger(n) && n >= 0 ? n : null;
   const states = _opDetProgressStates(t);
   const queueTotal = count(o.total_items);
@@ -18172,12 +18174,12 @@ function _opDetLiveHtml(o) {
   const now = _opNowLine(o);
   const timing = _opSnapshotTiming(o);
   let h = `<div class="lst" style="margin:12px 16px 0;padding:14px">
-    <div style="font-size:12px;color:var(--hint)">${t ? 'Выполнено' : 'Обработано'}</div>`;
+    <div style="font-size:12px;color:var(--hint)">${scan ? 'Обработано аккаунтов' : t ? 'Выполнено' : 'Обработано'}</div>`;
   if (doneN !== null) h += `<div style="font-size:24px;font-weight:700;line-height:1.2"><span data-op-read-count>${num(doneN)}</span>${hasRatio ?
     ` <span style="font-size:15px;font-weight:500;color:var(--hint)">из ${num(total)}</span>` : ''}</div>`;
   else h += '<div class="field-note">Счётчик не подтверждён.</div>';
   if (hasRatio) h += `<div class="prog" style="margin:8px 0 2px" aria-hidden="true"><div class="prog-fill"${t ? '' : ' data-op-bar="' + o.id + '"'} style="width:${pct}%"></div></div>
-    <div class="field-note">${t ? 'По журналу целей' : 'По счётчику очереди'}, не доля исходного плана.</div>`;
+    <div class="field-note">${scan ? 'Счётчик попыток по очереди, не число успешных проверок или обновлённых карточек.' : (t ? 'По журналу целей' : 'По счётчику очереди') + ', не доля исходного плана.'}</div>`;
   else if (!(total > 0)) h += '<div class="field-note">Объём не подтверждён.</div>';
   if (now) h += `<div id="opdetNow" style="font-size:13px;margin-top:8px;white-space:pre-line">${esc(now)}</div>`;
   if (timing.cancellation !== null) h += `<div data-op-cancellation class="field-note">Отметка об отмене: ${esc(new Date(timing.cancellation).toLocaleString('ru-RU'))}</div>`;
@@ -18362,7 +18364,8 @@ function _opDetWatch(o) {
       if (String(n.lifecycle || '') !== lc0 || String(n.status || '') !== st0) { openOpDetail(id); return; }
       OPDET_OK_AT = Date.now();
       const live = document.getElementById('opdetLive');
-      if (live) live.innerHTML = _opDetLiveHtml({...n,id});
+      // The narrow live projection omits the type; the owned card has it.
+      if (live) live.innerHTML = _opDetLiveHtml({...n,id,op_type:o.op_type});
       const badge = document.getElementById('opdetBadge');
       if (badge) {
         const [bc,bl] = _opLifeBadge(n);
@@ -18638,7 +18641,9 @@ async function openOpDetail(opId) {
           <div class="lst-more" id="oplogMore"></div>`);
         renderOpLog();
       } else {
-        txt('opdetJournal', '<div class="field-note">'+(logs.journal_pruned?'Срок хранения журнала истёк.':'В журнале пока нет записей.')+'</div>');
+        txt('opdetJournal', '<div class="field-note">'+(logs.journal_pruned?'Срок хранения журнала истёк.':o.op_type==='reclassify_channels'
+          ?'По отдельным целям записей нет. Общий итог — во вкладке «Обзор».'
+          :'В журнале пока нет записей.')+'</div>');
       }
       drawReview(logs, false);
     }
