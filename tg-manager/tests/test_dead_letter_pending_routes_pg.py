@@ -273,6 +273,10 @@ async def test_create_pool_does_not_accept_recorded_but_incomplete_schema(monkey
     dsn = migrated_local_dsn
     from database import db
 
+    # db.create_pool() ходит в собственный DATABASE_URL (в тестах — заглушка
+    # «postgres://test»), а проверять надо ровно ту мигрированную базу, где
+    # лежит журнал и триггер. Указываем ему на тот же loopback-DSN.
+    monkeypatch.setattr(db, "DATABASE_URL", dsn)
     monkeypatch.delenv("SCHEMA_STRICT", raising=False)
     # create_pool() берёт config.DATABASE_URL (импорт при загрузке модуля).
     # Без подмены на loopback-DSN теста он лезет в env/дефолт и падает
