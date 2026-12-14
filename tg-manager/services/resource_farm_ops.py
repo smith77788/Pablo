@@ -558,6 +558,87 @@ async def _post_one(pool, owner_id: int, acc: dict, res: dict, profile, rng) -> 
     return f"flood:{flood}" if flood else "fail"
 
 
+_TEND_ISSUES_MAX = 15
+# Ресурс без исполнителя откладываем надолго: аккаунт, выпавший из флота
+# (сессия, статус, карантин), сам за 15 минут не вернётся, а каждый такт с ним
+# — это пустая операция «отлёжки» в списке владельца.
+_NO_EXECUTOR_DEFER_S = 6 * 3600
+_COOLDOWN_SLACK_S = 5 * 60
+_CHECK_RETRY_S = 6 * 3600
+
+
+def _clean_title(value: object) -> str:
+    """Название ресурса — внешний текст из Telegram: только для показа, коротко."""
+    text = "".join(ch for ch in str(value or "") if ch.isprintable()).strip()
+    return (text[:60] + "…") if len(text) > 60 else (text or "без названия")
+
+
+def _issue(issues: list, title: object, reason: str) -> None:
+    if len(issues) < _TEND_ISSUES_MAX:
+        issues.append({"title": _clean_title(title), "reason": reason[:200]})
+
+
+async def _why_unusable(pool, owner_id: int, acc_ids: list[int]) -> dict[int, tuple[str, float]]:
+    """Почему аккаунт не годится в исполнители: (причина по-русски, на сколько отложить).
+
+    Только для объяснения и срока следующей попытки — отбор исполнителя
+    по-прежнему делает единая дверь (`_accounts`). Сбой чтения не мешает
+    отлёжке: причина становится общей, срок — стандартным.
+    """
+    ids = sorted({int(a) for a in acc_ids if a})
+    out: dict[int, tuple[str, float]] = {}
+    rows = {}
+    if ids:
+        try:
+            rows = {int(r["id"]): r for r in await pool.fetch(
+                """SELECT id, is_active, COALESCE(acc_status, 'active') AS acc_status,
+                          cooldown_until,
+                          EXTRACT(EPOCH FROM (cooldown_until - now())) AS cooldown_left
+                     FROM tg_accounts WHERE owner_id=$1 AND id = ANY($2::bigint[])""",
+                owner_id, ids)}
+        except Exception:
+            log.warning("farm_tend: причины недоступности исполнителей не прочитаны", exc_info=True)
+            rows = None
+    for a in ids:
+        if rows is None:
+            out[a] = ("аккаунт сейчас не годится для публикаций", float(_NO_EXECUTOR_DEFER_S))
+            continue
+        r = rows.get(a)
+        if r is None:
+            out[a] = (f"аккаунт #{a} удалён из флота", float(_NO_EXECUTOR_DEFER_S))
+        elif not r["is_active"]:
+            out[a] = (f"аккаунт #{a} отключён", float(_NO_EXECUTOR_DEFER_S))
+        elif r["cooldown_left"] is not None and float(r["cooldown_left"]) > 0:
+            left = float(r["cooldown_left"])
+            out[a] = (f"аккаунт #{a} на паузе ещё {max(1, round(left / 60))} мин",
+                      min(left + _COOLDOWN_SLACK_S, float(_NO_EXECUTOR_DEFER_S)))
+        elif r["acc_status"] != "active":
+            out[a] = (f"аккаунт #{a} в состоянии «{_clean_title(r['acc_status'])}» — публиковать нельзя",
+                      float(_NO_EXECUTOR_DEFER_S))
+        else:
+            out[a] = (f"аккаунт #{a} без сессии, под карантином риск-пульса или без прокси",
+                      float(_NO_EXECUTOR_DEFER_S))
+    return out
+
+
+async def _defer_no_executor(pool, resources: list[dict], reason_of, issues: list) -> None:
+    """Отложить ресурсы, которым некем публиковать, и записать причину.
+
+    Без сдвига срока ресурс остаётся «просроченным», и фоновый цикл фермы
+    каждые 15 минут заводит новую пустую операцию отлёжки — ровно жалоба
+    владельца («спамит пустыми операциями»). Слот не занимается, ничего не
+    публикуется: это только перенос попытки. ``reason_of(r)`` отдаёт
+    (причина по-русски, через сколько секунд пробовать снова).
+    """
+    for r in resources:
+        reason, delay = reason_of(r)
+        await pool.execute(
+            "UPDATE farm_resources SET next_post_at = now() + make_interval(secs => $2), "
+            "last_error = $3 WHERE id = $1 AND next_post_at <= now()",
+            r["id"], float(delay), ("Некем публиковать: " + reason)[:300])
+        _issue(issues, r.get("title"), "некем публиковать — " + reason)
+
+
 async def exec_tend(pool, bot, op_id: int, owner_id: int, params: dict) -> dict:
     from services.op_worker import (
         _is_cancelled, _note_flood_penalty, cancellable_pause, release_accounts, try_claim_account)
@@ -568,7 +649,8 @@ async def exec_tend(pool, bot, op_id: int, owner_id: int, params: dict) -> dict:
     # Report only branches that ran; these counts do not authorize a repeat,
     # change a delay, or prove that a previously reserved slot was published.
     blockers = {"executor_unavailable": 0, "lease_denied": 0, "notext": 0, "dup": 0,
-                "bot_no_token": 0, "check_unavailable": 0}
+                "bot_no_token": 0, "check_unavailable": 0, "check_failed": 0}
+    issues: list[dict] = []
     profiles: dict[int, dict] = {}
 
     async def profile_of(pid):
@@ -596,16 +678,23 @@ async def exec_tend(pool, bot, op_id: int, owner_id: int, params: dict) -> dict:
         acc = usable.get(acc_id)
         if acc is None:
             # Создатель недоступен — пробуем резервного админа ресурса.
+            orphaned = []
             for r in items:
                 b = r.get("backup_acc_id")
-                if b:
+                if b and int(b) != acc_id:
                     by_backup.setdefault(int(b), []).append(r)
                 else:
-                    await pool.execute(
-                        "UPDATE farm_resources SET next_post_at=now()+interval '2 hours', "
-                        "last_error='Аккаунт-создатель недоступен, резервного админа нет' WHERE id=$1",
-                        r["id"])
-                    blockers["executor_unavailable"] += 1
+                    orphaned.append(r)
+            if orphaned:
+                blockers["executor_unavailable"] += len(orphaned)
+                why = await _why_unusable(pool, owner_id, [acc_id])
+                no_one = ("у ресурса нет аккаунта-создателя и резервного админа",
+                          float(_NO_EXECUTOR_DEFER_S))
+                await _defer_no_executor(
+                    pool, orphaned,
+                    lambda r: (why.get(acc_id, no_one)[0] + ", резервного админа нет",
+                               why.get(acc_id, no_one)[1]) if acc_id else no_one,
+                    issues)
             return
         async with sem:
             if not await try_claim_account(acc_id):
@@ -651,7 +740,24 @@ async def exec_tend(pool, bot, op_id: int, owner_id: int, params: dict) -> dict:
     if by_backup and not cancelled["v"]:
         backups = {int(a["id"]): a for a in await _accounts(pool, owner_id, list(by_backup), "post")}
         usable.update(backups)
-        blockers["executor_unavailable"] += sum(len(items) for a, items in by_backup.items() if a not in backups)
+        stranded = [r for a, items in by_backup.items() if a not in backups for r in items]
+        if stranded:
+            # И создатель, и резервный админ не годятся. Раньше эти ресурсы
+            # только считались — срок не сдвигался, и каждый такт фермы
+            # создавал новую пустую операцию с теми же «без исполнителя».
+            blockers["executor_unavailable"] += len(stranded)
+            why = await _why_unusable(
+                pool, owner_id, [int(r.get("creator_acc_id") or 0) for r in stranded]
+                + [int(r["backup_acc_id"]) for r in stranded])
+
+            def stranded_reason(r):
+                creator = int(r.get("creator_acc_id") or 0)
+                c_reason = why[creator][0] if creator in why else "создателя нет"
+                b_reason, b_delay = why.get(int(r["backup_acc_id"]),
+                                            ("резервный админ недоступен", float(_NO_EXECUTOR_DEFER_S)))
+                return f"создатель: {c_reason}; резерв: {b_reason}", b_delay
+
+            await _defer_no_executor(pool, stranded, stranded_reason, issues)
         await asyncio.gather(*(run_acc(a, items) for a, items in by_backup.items() if a in backups))
     if cancelled["v"]:
         return _tend_result(counters, cancelled=True)
@@ -710,11 +816,16 @@ async def exec_tend(pool, bot, op_id: int, owner_id: int, params: dict) -> dict:
         await asyncio.sleep(rng.uniform(1, 4))
 
     # ── 3. Обслуживание: хозяин для ботов, резервный админ, живость, проверка ─
-    await _maintain(pool, owner_id, op_id, counters, rng, blockers)
+    await _maintain(pool, owner_id, op_id, counters, rng, blockers, issues)
     result = _tend_result(counters, cancelled=False)
     # Reporting only: sizes of the two existing, bounded snapshots, not counts of external actions.
     result["selection"] = {"channel_group": len(due), "bot": len(bots)}
     result["tend_blockers"] = blockers
+    # Поимённо: какой ресурс и почему не обслужен (не больше _TEND_ISSUES_MAX).
+    result["tend_issues"] = issues
+    if any(blockers.values()) or issues:
+        log.info("farm_tend op=%s owner=%s: blockers=%s issues=%d", op_id, owner_id,
+                 {k: v for k, v in blockers.items() if v}, len(issues))
     return result
 
 
@@ -736,7 +847,7 @@ def _tend_result(c: dict, *, cancelled: bool) -> dict:
 
 
 async def _maintain(pool, owner_id: int, op_id: int, counters: dict, rng,
-                    blockers: dict | None = None) -> None:
+                    blockers: dict | None = None, issues: list | None = None) -> None:
     from services import account_manager as am
     from services.op_worker import _is_cancelled, release_accounts, try_claim_account
 
@@ -881,6 +992,8 @@ async def _maintain(pool, owner_id: int, op_id: int, counters: dict, rng,
             # операцию отлёжки каждые 15 минут, пока аккаунт недоступен.
             if blockers is not None:
                 blockers["check_unavailable"] += 1
+            if issues is not None:
+                _issue(issues, r.get("title"), "проверка живости отложена: аккаунт-создатель недоступен")
             await pool.execute(
                 "UPDATE farm_resources SET alive_checked_at = now() - interval '18 hours'"
                 + snapshot_filter, *identity)
@@ -893,6 +1006,21 @@ async def _maintain(pool, owner_id: int, op_id: int, counters: dict, rng,
         if out.get("outcome") == "ok" and not out.get("restricted"):
             await pool.execute(
                 "UPDATE farm_resources SET alive_checked_at=now()" + snapshot_filter, *identity)
+        elif out.get("outcome") != "not_found" and not out.get("restricted"):
+            # Проверка не дала ответа (сеть, флуд, сессия). Раньше курсор не
+            # двигался, ресурс оставался «пора проверить», и каждый такт фермы
+            # заводил новую операцию, которая снова проверяла те же ресурсы
+            # впустую. Повтор — через ~6 часов, статус ресурса не трогаем.
+            if blockers is not None:
+                blockers["check_failed"] = blockers.get("check_failed", 0) + 1
+            if issues is not None:
+                _issue(issues, r.get("title"),
+                       ("проверка живости отложена: Telegram попросил паузу" if tg.is_transient(out)
+                        and out.get("outcome") != "error" else "проверка живости не удалась")
+                       + ", повтор через 6 ч")
+            await pool.execute(
+                "UPDATE farm_resources SET alive_checked_at = now() - make_interval(secs => $9)"
+                + snapshot_filter, *identity, float(24 * 3600 - _CHECK_RETRY_S))
         elif (out.get("outcome") == "not_found" or out.get("restricted")) and r["status"] in (
             "warming", "ready",
         ):
