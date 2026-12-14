@@ -27673,7 +27673,9 @@ async def _exec_ai_comment(
     verdict = await content_safety.enforce(
         pool, owner_id, niche or "comment", cfg["extra_instruction"], surface="ai_comment")
     if verdict.blocked:
-        return {"status": "failed", "summary": "⚠️ Контент заблокирован политикой платформы"}
+        return {"status": "failed", "summary":
+                "⚠️ Контент заблокирован политикой платформы\n"
+                f"Причина: {content_safety.explain_safe(verdict.rule)} (правило {verdict.rule})"}
 
     accounts = await resource_selector.select_all_active(
         pool, owner_id, action_type="comment", respect_cooldown=True, op_class="group_message")
@@ -27914,7 +27916,9 @@ async def _exec_niche_presence(
     verdict = await content_safety.enforce(
         pool, owner_id, campaign["niche"], campaign["promo_text"] or "", surface="niche_presence")
     if verdict.blocked:
-        return {"status": "failed", "summary": "⚠️ Контент заблокирован политикой платформы"}
+        return {"status": "failed", "summary":
+                "⚠️ Контент заблокирован политикой платформы\n"
+                f"Причина: {content_safety.explain_safe(verdict.rule)} (правило {verdict.rule})"}
 
     accounts = await resource_selector.select_all_active(
         pool, owner_id, action_type="comment", respect_cooldown=True, op_class="group_message")
@@ -28363,7 +28367,9 @@ async def _exec_niche_growth_post(
         pool, owner_id, niche, promo_text, surface="growth_agent"
     )
     if _verdict.blocked:
-        return {"status": "failed", "reason": "Контент заблокирован политикой платформы"}
+        return {"status": "failed",
+                "reason": "Контент заблокирован политикой платформы: "
+                          f"{content_safety.explain_safe(_verdict.rule)} (правило {_verdict.rule})"}
 
     # Выбираем прогретые аккаунты для постинга (запрошенное количество, дефолт 3)
     accounts = await resource_selector.select_accounts(pool, owner_id, acc_count, action_type="post")
