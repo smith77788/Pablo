@@ -877,11 +877,14 @@ def setup_routes(app: web.Application, pool) -> None:
             body = await request.json()
         except Exception:
             return _err("Не удалось разобрать запрос", 400)
-        from services import operation_bus, scheduled_fill
+        from services import scheduled_fill
         try:
             res = await scheduled_fill.submit(pool, uid, body)
-        except operation_bus.PlanRequiredError as e:
-            return _err(f"Отложенные публикации доступны на тарифе «{e.required_plan}» и выше", 403)
+        except PermissionError as exc:
+            # PlanRequiredError — наследник PermissionError: отказ по тарифу.
+            plan = getattr(exc, "required_plan", "")
+            return _err(f"Отложенные публикации доступны на тарифе «{plan}» и выше" if plan
+                        else (str(exc) or "Требуется подписка"), 403)
         except Exception:
             log.exception("channels_scheduled_fill uid=%d", uid)
             return _err(_INTERNAL_ERROR, 500)
