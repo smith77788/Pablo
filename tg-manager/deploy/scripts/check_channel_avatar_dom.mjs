@@ -54,6 +54,7 @@ try {
         onEvent:noop,offEvent:noop,setHeaderColor:noop,setBackgroundColor:noop,setBottomBarColor:noop,
         HapticFeedback:{impactOccurred:noop,notificationOccurred:noop},BackButton:{show:noop,hide:noop,onClick:noop}};
       window.__lzNoIdle=true;
+      window.avatarFixture=wa;
       Object.defineProperty(window,'Telegram',{get:()=>({WebApp:wa}),set:noop});
       localStorage.setItem('infragram_session_token','stub');
     },colorScheme);
@@ -68,6 +69,12 @@ try {
     assert.ok(await img.evaluate(el=>el.complete && el.naturalWidth===4));
     await list.getByText('Тест Чат',{exact:true}).scrollIntoViewIfNeeded();
     await started;
+    await page.evaluate(()=>{
+      window.avatarFixture.initData='new-unverified-proof';
+      window.dispatchEvent(new Event('focus'));
+    });
+    assert.equal(await channel.locator('img').count(),0);
+    assert.match(await channel.locator('.ava').textContent(),/📡/);
     replace=true;
     await page.evaluate(()=>reloadChannels());
     const memberRow=list.locator('.li').filter({hasText:'Только участник'});

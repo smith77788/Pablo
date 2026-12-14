@@ -805,8 +805,18 @@ function openChannelDescriptionPlan() {
 function _watchChannelAvatarRows() {
   const host = document.getElementById('chList');
   if (!host || typeof IntersectionObserver !== 'function' || typeof MutationObserver !== 'function') return;
-  const queue = [];
+  const queue = [], source = new WeakMap(), painted = new Map();
   let running = false;
+  const currentProof = scope => !!scope?.proof && !!TK && scope.proof === _deviceProof && scope === _editorAuth();
+  function prunePaint() {
+    for (const [node, record] of painted) {
+      if (node.isConnected && currentProof(record.scope) && painted.size <= 64) continue;
+      if (node.isConnected && node.contains(record.image)) node.replaceChildren(...record.fallback);
+      painted.delete(node);
+    }
+  }
+  for (const name of ['focus','pageshow','storage']) window.addEventListener(name,prunePaint);
+  document.addEventListener('visibilitychange',prunePaint);
   async function drain() {
     if (running) return;
     running = true;
@@ -814,7 +824,7 @@ function _watchChannelAvatarRows() {
       while (queue.length) {
         const [node,id,scope] = queue.shift();
         const current = () => node.isConnected && node.dataset.channelAvatar === id &&
-          scope === _editorAuth() && node.closest('.screen.show') && !document.hidden;
+          currentProof(scope) && node.closest('.screen.show') && !document.hidden;
         if (!current()) continue;
         try {
           const r = await api('/api/miniapp/channel/'+id+'/avatar',
@@ -824,7 +834,12 @@ function _watchChannelAvatarRows() {
           const image = new Image();
           image.alt = '';
           image.style.cssText = 'width:100%;height:100%;object-fit:cover;border-radius:inherit;display:block';
-          image.onload = () => { if (current()) node.replaceChildren(image); };
+          image.onload = () => {
+            if (!current()) return;
+            painted.set(node,{scope,image,fallback:[...node.childNodes]});
+            node.replaceChildren(image);
+            prunePaint();
+          };
           image.src = 'data:image/jpeg;base64,'+r.avatar;
         } catch (_) { /* The list already has a usable fallback. */ }
       }
@@ -837,16 +852,20 @@ function _watchChannelAvatarRows() {
     for (const e of entries) {
       if (!e.target.isConnected || e.isIntersecting) {
         visible.unobserve(e.target);
-        if (!e.target.isConnected || !e.isIntersecting || done.has(e.target) || queue.length >= 24) continue;
+        const scope = source.get(e.target);
+        if (!e.target.isConnected || !e.isIntersecting || !currentProof(scope) ||
+            done.has(e.target) || queue.length >= 24) continue;
         done.add(e.target);
-        queue.push([e.target,e.target.dataset.channelAvatar,_editorAuth()]);
+        queue.push([e.target,e.target.dataset.channelAvatar,scope]);
         void drain();
       }
     }
   });
   const scan = () => {
     visible.disconnect();
-    if (typeof CUR_CHANNELS === 'undefined') return;
+    prunePaint();
+    const scope = _editorAuth();
+    if (!currentProof(scope) || typeof CUR_CHANNELS === 'undefined') return;
     const managed = new Set(CUR_CHANNELS.filter(c=>c.role==='owner'||c.role==='admin')
       .map(c=>catalogResourceId(c,'channel')));
     for (const row of host.children) {
@@ -854,7 +873,8 @@ function _watchChannelAvatarRows() {
       if (!node || done.has(node)) continue;
       // Use the exact canonical text from the existing card navigation path.
       const id = /^openChannel\('(-?[1-9]\d{0,15})'\)$/.exec(row.getAttribute('onclick')||'')?.[1];
-      if (!id || !managed.has(id)) continue;
+      if (!id || !managed.has(id) || (source.has(node) && source.get(node) !== scope)) continue;
+      source.set(node,scope);
       node.dataset.channelAvatar = id;
       visible.observe(node);
     }
