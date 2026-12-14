@@ -37,12 +37,25 @@ async function checkAccount(id) {
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
 }
 
-async function toggleAccount(id) {
+async function toggleAccount(id, button, cardActive, session) {
+  const current = () => button.isConnected && cardActive();
+  if (!current() || button.disabled) return;
+  button.disabled = true;
   try {
-    const r = await api(`/api/miniapp/account/${id}/toggle`, {method:'POST'});
-    toast(r.is_active ? '▶️ Аккаунт включён' : '⏸ Аккаунт выключен');
-    openAccount(id);  // обновить экран
-  } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
+    const r = await api(`/api/miniapp/account/${id}/toggle`,
+      {method:'POST', editorScope:session, editorActive:current});
+    if (!current()) return;
+    if (r?.ok !== true || typeof r.is_active !== 'boolean') throw new Error('Новый статус не подтверждён');
+    toast(r.is_active ? '▶️ Участие в операциях включено' : '⏸ Участие в операциях выключено');
+    await openAccount(id);
+  } catch(e) {
+    if (!current()) return;
+    toast('⚠️ '+errRu(e,'Не удалось подтвердить изменение'));
+    // Read the current state before allowing another toggle. Do not replay the POST.
+    await openAccount(id);
+  } finally {
+    if (button.isConnected) button.disabled = false;
+  }
 }
 
 async function deleteAccount(id, _el) {
@@ -620,6 +633,20 @@ async function openAccount(accId) {
     txt('acd-body', buildAccDetail(d)
         + '<div id="acdBanRisk" style="padding:0 16px 10px"></div>');
     window._accDetail = d.account;
+    const body = document.getElementById('acd-body');
+    const toggle = body.querySelector(`button[onclick="toggleAccount(${id})"]`);
+    const badges = body.querySelector('.profile-badges');
+    if (toggle) {
+      // Move the existing owner control, rather than exposing another action.
+      toggle.removeAttribute('onclick');
+      if (badges && typeof d.account.is_active === 'boolean') {
+        toggle.dataset.accountOperationToggle = '';
+        toggle.style.marginTop = '6px';
+        toggle.textContent = d.account.is_active ? 'Выключить для операций' : 'Включить для операций';
+        badges.after(toggle);
+        toggle.addEventListener('click', () => toggleAccount(id, toggle, active, session));
+      } else toggle.remove();
+    }
     resourceMenu(d.account);
     loadAccBanRisk(accId, active, session);
   } catch(e) {
