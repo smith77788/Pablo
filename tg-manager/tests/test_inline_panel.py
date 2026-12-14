@@ -315,18 +315,67 @@ async def test_private_app_button_opens_the_app_home_without_an_identity_token(m
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("chat_type", ["private", "group", "supergroup", "channel", None])
-async def test_shared_inline_cards_are_neutral_and_do_not_read_owner_data(chat_type):
+async def test_shared_inline_cards_launch_in_chat_without_leaking_workspace_data(chat_type):
+    # В общем чате пульт отдаёт две карточки: действия «с этим чатом» (кнопки,
+    # привязанные к владельцу, без единой приватной строки) и ссылку в бот за
+    # остальным. Ни одна не читает базу и не зависит от запроса.
     pool = FakePool(op=_op(label="private-fixture"), ops=[_op(label="private-fixture")])
     for query in ("", "#77", "флот", "операции", "неприменимый запрос"):
         results = await panel.build_results(pool, 42, query, chat_type)
-        assert len(results) == 1 and results[0].id == "igp-private-workspace"
-        body = " ".join((results[0].title, results[0].description, results[0].input_message_content.message_text))
-        assert "private-fixture" not in body and "#77" not in body
-        buttons = _buttons(results[0].reply_markup)
-        assert len(buttons) == 1 and not buttons[0].callback_data
-        assert buttons[0].url == "https://t.me/MEXAHI3MBOT?start=infragram_work"
+        assert [r.id for r in results] == ["igp-launch-here", "igp-private-workspace"]
+        for r in results:
+            body = " ".join((r.title, r.description, r.input_message_content.message_text))
+            assert "private-fixture" not in body and "#77" not in body
+        launch, workspace = results
+        assert any(b.callback_data and panel.PanelCb.unpack(b.callback_data).o == panel.owner_tag(42)
+                   for b in _buttons(launch.reply_markup))
+        ws = _buttons(workspace.reply_markup)
+        assert len(ws) == 1 and ws[0].url == "https://t.me/MEXAHI3MBOT?start=infragram_work"
     pool.fetchrow.assert_not_awaited()
     pool.fetch.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_inline_launch_actions_run_in_chat_while_dashboard_stays_private(monkeypatch):
+    # На инлайн-сообщении в общем чате: действия запуска работают прямо тут и
+    # правят то же сообщение, а снимки рабочего стола отбиваются всплывающим
+    # окном и не трогают базу.
+    pool = FakePool()
+    bot = SimpleNamespace(edit_message_text=AsyncMock())
+    render = AsyncMock(return_value=("экран запуска", None, ""))
+    monkeypatch.setattr(panel, "render", render)
+
+    launch_cb = SimpleNamespace(from_user=SimpleNamespace(id=42), message=None,
+                                inline_message_id="imid", answer=AsyncMock())
+    await panel.panel_callback(launch_cb, panel.PanelCb(v="t", k="", o=panel.owner_tag(42), d=1), bot, pool)
+    assert render.await_args.kwargs["shared"] is True
+    assert render.await_args.kwargs["inline_message_id"] == "imid"
+    assert bot.edit_message_text.await_args.kwargs["inline_message_id"] == "imid"
+
+    render.reset_mock()
+    bot.edit_message_text.reset_mock()
+    dash_cb = SimpleNamespace(from_user=SimpleNamespace(id=42), message=None,
+                              inline_message_id="imid", answer=AsyncMock())
+    await panel.panel_callback(dash_cb, panel.PanelCb(v="f", k="", o=panel.owner_tag(42), d=1), bot, pool)
+    render.assert_not_awaited()
+    bot.edit_message_text.assert_not_awaited()
+    assert dash_cb.answer.await_args.kwargs.get("show_alert") is True
+    pool.fetchrow.assert_not_awaited()
+    pool.fetch.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_launch_in_a_shared_chat_keeps_the_op_number_out_of_the_message(monkeypatch):
+    from services import operation_bus
+
+    monkeypatch.setattr(operation_bus, "submit", AsyncMock(return_value=901))
+    monkeypatch.setattr(quick, "pick_accounts", AsyncMock(return_value=[11, 12]))
+    pool = FakePool(op=_op(id=901, status="pending", op_type="bulk_join", label="Секретный проект Х"))
+    c = panel._Ctx(panel.owner_tag(5), True)
+    text, _, note = await panel.render(pool, 5, c, "x", "jn1.some_group.", shared=True)
+    assert "#901" not in text and "Секретный проект Х" not in text
+    assert "поставлена в очередь" in text
+    assert "#901" in note  # номер операции — только во всплывающем окне владельца
 
 
 @pytest.mark.asyncio

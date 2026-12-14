@@ -137,7 +137,7 @@ function createTonWalletCore() {
         <p>${esc(data.address)}</p><p class="hint">Источник: TONAPI · ${esc(new Date(data.updated_at).toLocaleString('ru-RU'))}</p>
         <button class="btn btn-s" onclick="tonWalletRefresh()">Обновить</button><h3>NFT · показано ${items.length}</h3>
         ${items.length ? items.map(item => `<div class="card"><strong>${esc(item.name)}</strong><p>${esc(item.collection)}</p><p class="hint">${esc(item.address)}</p></div>`).join('') : '<p>На этой странице NFT не найдены</p>'}
-        ${more ? '<button class="btn btn-s" onclick="tonWalletMore()">Показать ещё NFT</button>' : ''}</div>`;
+        ${more ? '<button class="btn btn-s" onclick="uxMoreGuard(this,()=>(tonWalletMore()))">Показать ещё NFT</button>' : ''}</div>`;
       try { sessionStorage.setItem(storageKey,JSON.stringify(selected)); } catch (_) {}
       note('Портфель обновлён. Владение адресом не подтверждено');
     } catch (_) {

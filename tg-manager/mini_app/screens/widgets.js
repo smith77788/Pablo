@@ -76,9 +76,9 @@ function _wgModeLabels() {
 
 function _wgRenderTpls() {
   const tiles = WG.tpls.map(t => `<button type="button" class="btn btn-s wg-tpl" data-tpl="${esc(t.id)}"
-      style="flex:1 1 45%;min-height:40px;font-size:13px;padding:8px 6px" onclick="wgPickTpl(this.dataset.tpl)">${esc(t.name)}</button>`);
+      style="flex:1 1 45%;min-height:40px;font-size:var(--fs-md);padding:8px 6px" onclick="wgPickTpl(this.dataset.tpl)">${esc(t.name)}</button>`);
   tiles.push(`<button type="button" class="btn btn-s wg-tpl" data-tpl="html"
-      style="flex:1 1 45%;min-height:40px;font-size:13px;padding:8px 6px" onclick="wgPickTpl('html')">🧑‍💻 Свой HTML-код</button>`);
+      style="flex:1 1 45%;min-height:40px;font-size:var(--fs-md);padding:8px 6px" onclick="wgPickTpl('html')">🧑‍💻 Свой HTML-код</button>`);
   document.getElementById('wgTplGrid').innerHTML = tiles.join('');
 }
 
@@ -358,10 +358,10 @@ function _wgRow(w) {
       ${votes ? `<div class="row-val" style="margin-top:2px">${esc(votes)}</div>` : ''}
     </div>
     <div style="display:flex;gap:6px;width:100%;margin-top:8px">
-      ${w.editable ? `<button class="btn btn-s" style="flex:1;min-height:32px;font-size:13px;padding:6px" onclick="wgOpenEdit(${Number(w.id)})">✏️ Изменить</button>` : ''}
-      ${wgCanReuse(w) ? `<button class="btn btn-s" style="flex:1;min-height:32px;font-size:13px;padding:6px" onclick="wgReuse(${Number(w.id)})">🔁 Ещё раз</button>` : ''}
-      ${w.shared ? `<button class="btn btn-s" style="flex:1;min-height:32px;font-size:13px;padding:6px" onclick="wgBroadcast(${Number(w.id)})">📣 Подписчикам</button>` : ''}
-      <button class="btn btn-s" style="flex:1;min-height:32px;font-size:13px;padding:6px" onclick="wgDelete(${Number(w.id)}, this)">🗑 Удалить</button>
+      ${w.editable ? `<button class="btn btn-s" style="flex:1;min-height:32px;font-size:var(--fs-md);padding:6px" onclick="wgOpenEdit(${Number(w.id)})">✏️ Изменить</button>` : ''}
+      ${wgCanReuse(w) ? `<button class="btn btn-s" style="flex:1;min-height:32px;font-size:var(--fs-md);padding:6px" onclick="wgReuse(${Number(w.id)})">🔁 Ещё раз</button>` : ''}
+      ${w.shared ? `<button class="btn btn-s" style="flex:1;min-height:32px;font-size:var(--fs-md);padding:6px" onclick="wgBroadcast(${Number(w.id)})">📣 Подписчикам</button>` : ''}
+      <button class="btn btn-s" style="flex:1;min-height:32px;font-size:var(--fs-md);padding:6px" onclick="wgDelete(${Number(w.id)}, this)">🗑 Удалить</button>
     </div>
   </div>`;
 }

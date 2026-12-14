@@ -129,9 +129,9 @@ function _dgVerdict(failed, pending, subset, reasons) {
     <div style="display:flex;gap:10px;align-items:flex-start">
       <div style="font-size:28px;line-height:1">${ico}</div>
       <div><div style="font-weight:600">${esc(head)}</div>
-      <div style="font-size:13px;color:var(--hint);line-height:1.5;margin-top:3px">${esc(why)}${pending ? ' · Ждём: ' + pending : ''}${failed.length ? ' · Не ответили: ' + failed.length + ' (' + failed.map(c => c[1]).join(', ') + ')' : ''}${failed.length && _dgWhy(reasons) ? ' · Причина: ' + esc(_dgWhy(reasons)) : ''}</div></div>
+      <div style="font-size:var(--fs-md);color:var(--hint);line-height:1.5;margin-top:3px">${esc(why)}${pending ? ' · Ждём: ' + pending : ''}${failed.length ? ' · Не ответили: ' + failed.length + ' (' + failed.map(c => c[1]).join(', ') + ')' : ''}${failed.length && _dgWhy(reasons) ? ' · Причина: ' + esc(_dgWhy(reasons)) : ''}</div></div>
     </div>
-    ${subset ? '<p style="font-size:13px;color:var(--hint)">Повторены только недоступные проверки. Остальные данные из предыдущей проверки.</p>' : ''}
+    ${subset ? '<p style="font-size:var(--fs-md);color:var(--hint)">Повторены только недоступные проверки. Остальные данные из предыдущей проверки.</p>' : ''}
     ${!pending && failed.length ? '<button class="btn btn-s" style="margin-top:8px" onclick="_dgLoad(true)">Повторить недоступные</button>' : ''}
   </div>`;
 }
@@ -142,7 +142,7 @@ function _dgCircuit() {
   const open = c.status === 'open';
   return `<div class="sec">🛑 Предохранитель очереди</div>
     <div class="card" style="margin:0 16px;padding:12px">
-      <div style="font-size:13px;line-height:1.6">
+      <div style="font-size:var(--fs-md);line-height:1.6">
         Состояние: <b>${open ? 'разомкнут' : 'закрыт'}</b><br>
         Отказов подряд: <b>${num(c.failures || 0)}</b>${open && c.cooldown_remaining_s ? `<br>Включится через: <b>${Math.ceil(Number(c.cooldown_remaining_s) / 60)} мин</b>` : ''}
       </div>
@@ -209,14 +209,14 @@ function _dgLive() {
           <span class="li-sub">${esc([o.status, o.at ? ago(o.at) : ''].filter(Boolean).join(' · '))}</span></span>
           <span class="chev">›</span>
         </button>`).join('') + '</div>'
-    : '<div style="font-size:13px;color:var(--hint);padding:0 16px">В последнем ответе нет активных операций.</div>';
+    : '<div style="font-size:var(--fs-md);color:var(--hint);padding:0 16px">В последнем ответе нет активных операций.</div>';
 
   if (queue.length) {
-    h += '<div class="sec">📥 В очереди по типам</div><div class="card" style="margin:0 16px;padding:12px;font-size:13px;line-height:1.7">' +
+    h += '<div class="sec">📥 В очереди по типам</div><div class="card" style="margin:0 16px;padding:12px;font-size:var(--fs-md);line-height:1.7">' +
       queue.map(row => `${esc(row.label)}: <b>${num(row.value)}</b>`).join('<br>') + '</div>';
   }
   if (accountStatus.length) {
-    h += '<div class="sec">📱 Флот по состояниям</div><div class="card" style="margin:0 16px;padding:12px;font-size:13px;line-height:1.7">' +
+    h += '<div class="sec">📱 Флот по состояниям</div><div class="card" style="margin:0 16px;padding:12px;font-size:var(--fs-md);line-height:1.7">' +
       accountStatus.map(row => `${esc(row.label)}: <b>${num(row.value)}</b>`).join('<br>') + '</div>';
   }
   if (events.length) {
