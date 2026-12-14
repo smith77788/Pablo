@@ -99,7 +99,12 @@ def test_sections_screen_opens_with_five_scenarios():
             assert fn in defined, f"«{title}» ведёт в {fn}(), а такой функции нет"
     # Каталог свёрнут по умолчанию, но не потерян: свёртку снимают поиск и
     # переход в раздел по ключу.
-    assert '<div class="screen focus" id="s-more">' in HTML
+    # Класс focus ставит applyFocusState при открытии вкладки (buildMoreFocus
+    # из buildMoreCategories), до первой отрисовки «Разделов».
+    i = HTML.index("function buildMoreCategories()")
+    assert "buildMoreFocus();" in HTML[i:i + 200]
+    i = HTML.index("function applyFocusState()")
+    assert "classList.toggle('focus', !on)" in HTML[i:i + 400]
     assert re.search(r"#s-more\.focus:not\(\.lab-search\) :is\(#moreCatBar,\.sec,\.sec-desc,\.mgmt-grid,\.lab-toggle\)", HTML)
     i = HTML.index("function openSection(key)")
     assert "setAllSections(true)" in HTML[i:i + 900], "переход в раздел по ключу не раскрывает каталог"

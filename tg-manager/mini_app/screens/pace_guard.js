@@ -108,7 +108,7 @@ function paceRender() {
 
   // ── Предохранитель темпа ──
   h += '<div class="sec">Предохранитель темпа</div>' +
-    '<div class="u-text-sm u-c-hint u-lh-1_45" style="padding:0 16px 8px">' +
+    '<div class="u-c-hint u-lh-1_45 u-text-sm" style="padding:0 16px 8px">' +
     'Лимиты на один аккаунт: не чаще одного действия в N секунд, не больше N в час и N в сутки. ' +
     'Действие сверх лимита не уходит в Telegram — аккаунт встаёт на паузу до конца окна, ' +
     'и это не засчитывается ему как флуд. Короткий интервал система выжидает сама. ' +
@@ -129,12 +129,12 @@ function paceRender() {
       `<input type="number" min="0" inputmode="numeric" id="pace-${k.key}-${f}" value="${v}" ` +
       `style="width:${w}px" aria-label="${esc(k.label)}">`;
     h += `<div class="row"><div class="row-body"><div class="row-title">${esc(k.label)}${mine}</div>` +
-      `<div class="row-sub u-gap-6 u-fw-wrap u-ai-center" style="display:flex">` +
+      `<div class="row-sub u-ai-center u-fw-wrap u-gap-6" style="display:flex">` +
       `раз в ${inp('min_interval_s', l.min_interval_s || 0, 64)} с · ` +
       `${inp('per_hour', l.per_hour || 0, 64)} в час · ` +
       `${inp('per_day', l.per_day || 0, 72)} в сутки</div></div></div>`;
   }
-  h += '</div><div class="u-text-sm u-c-hint" style="padding:4px 16px">0 — без этого лимита.</div>' +
+  h += '</div><div class="u-c-hint u-text-sm" style="padding:4px 16px">0 — без этого лимита.</div>' +
     '<div class="u-gap-8" style="display:flex;padding:8px 16px 16px">' +
     '<button class="btn btn-p u-f-1-1-auto" onclick="paceSave()">💾 Сохранить лимиты</button>' +
     '<button class="btn btn-s" onclick="paceLoad()">🔄 Обновить</button></div>';

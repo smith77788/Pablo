@@ -110,7 +110,7 @@ async function loadMoreBots() {
     toast('⚠️ '+(errRu(e,'Ошибка')));
     // Не оставляем застрявшую крутилку: у сценария всегда есть видимый выход.
     const focus = restore();
-    if (box) box.innerHTML = '<button class="btn btn-s u-w-100p u-text-md" onclick="loadMoreBots()" style="padding:10px">↺ Повторить загрузку</button>';
+    if (box) box.innerHTML = '<button class="btn btn-s u-text-md u-w-100p" onclick="loadMoreBots()" style="padding:10px">↺ Повторить загрузку</button>';
     focus();
   } finally { if (gen===_botListGen) BOT_LOADING = false; }
 }
@@ -159,7 +159,7 @@ function renderBotLoadMore(shownCount) {
   const loaded = BOTS.length;
   if (loaded && _botListSort!==fleetSortQS('bots')) {
     box.innerHTML=`<div class="lst-more-note">${_botListSort===null?'Показан сохранённый список.':'Показан прежний порядок списка.'}</div>`
-      + '<button class="btn btn-s u-w-100p u-text-md" onclick="loadBots()" style="padding:10px">↺ Повторить обновление</button>';
+      + '<button class="btn btn-s u-text-md u-w-100p" onclick="loadBots()" style="padding:10px">↺ Повторить обновление</button>';
     return;
   }
   if (!loaded || loaded >= BOT_TOTAL) { box.innerHTML=''; return; }

@@ -74,7 +74,7 @@ async function loadDeadEntities() {
       + '<div class="lst" style="padding:14px">' + rows
       + '<button type="button" class="btn btn-s u-w-100p">Открыть карточку проверки</button>'
       + (result.cleanup_available
-        ? '<button type="button" class="btn btn-p u-w-100p u-mt-8">Управлять найденными</button>'
+        ? '<button type="button" class="btn btn-p u-mt-8 u-w-100p">Управлять найденными</button>'
         : '') + '</div>';
     const [details, manage] = box.querySelectorAll('button');
     details.onclick = () => openOpDetail(String(result.op_id));
@@ -150,11 +150,11 @@ function _shMonRender(mon) {
   return '' +
     '<div class="sec">🔁 Авто-мониторинг флота</div>' +
     '<div class="lst" style="padding:14px">' +
-      '<div class="u-text-md u-lh-1_5 u-c-hint u-mb-6">' +
+      '<div class="u-c-hint u-lh-1_5 u-mb-6 u-text-md">' +
         'Проверяйте флот автоматически на заданном интервале — находки идут в пульс. Ничего не меняет.' +
       '</div>' +
       '<div class="u-ai-center u-gap-8 u-mb-4" style="display:flex">' +
-        '<span class="u-text-md u-c-hint">Интервал:</span>' +
+        '<span class="u-c-hint u-text-md">Интервал:</span>' +
         '<select id="shMonInterval" class="sel" style="flex:1 1 auto;padding:8px;font-size:var(--fs-md)">' +
           _shMonIntervalOptions(_shMonInitialInterval(m, _shMonSavedInterval())) +
         '</select>' +
@@ -194,7 +194,7 @@ function _shGeoRender(g) {
     note = 'Для проверки гео-доступности нужны аккаунты с прокси минимум в <b>2 разных странах</b> — ' +
            'сейчас различимо: <b>' + geos + '</b>. Добавьте прокси ещё одной страны прямо здесь — ' +
            'страна определится автоматически.';
-    btn = '<button class="btn btn-s u-w-100p u-mb-8" disabled>🌍 Нужны аккаунты в 2+ странах</button>';
+    btn = '<button class="btn btn-s u-mb-8 u-w-100p" disabled>🌍 Нужны аккаунты в 2+ странах</button>';
   } else {
     note = 'Откроет каждый ваш публичный канал, чат и бота (' + channels + ' ' + _shChanPlural(channels) +
            ', ' + bots + ' ' + _shBotPlural(bots) + ') с аккаунтов <b>' + geos + '</b> разных стран ' +
@@ -211,7 +211,7 @@ function _shGeoRender(g) {
   return '' +
     '<div class="sec">🌍 Гео-доступность ресурсов</div>' +
     '<div class="lst" style="padding:14px">' +
-      '<div class="u-text-md u-lh-1_5 u-c-hint u-mb-12">' + note + '</div>' +
+      '<div class="u-c-hint u-lh-1_5 u-mb-12 u-text-md">' + note + '</div>' +
       btn +
       tools +
     '</div>';
@@ -269,7 +269,7 @@ function _shRender(t) {
   const disabled = total === 0 ? ' disabled' : '';
   return '' +
     '<div class="sec">Что проверяем</div>' +
-    '<div class="lst u-text-md u-lh-1_5 u-c-hint" style="padding:12px 14px">' +
+    '<div class="lst u-c-hint u-lh-1_5 u-text-md" style="padding:12px 14px">' +
       'Наблюдающий аккаунт по очереди проверяет каждый ваш канал, чат и бота:' +
       '<br>• <b>официальное ограничение</b> — Telegram прямо помечает сущность (блок по стране, копирайт и т.п.);' +
       '<br>• <b>скрыт из поиска</b> — публичная ссылка открывается, но в глобальном поиске сущность не находится (теневой бан);' +
@@ -282,12 +282,12 @@ function _shRender(t) {
     '<div class="lst" style="padding:14px">' +
       '<div class="u-mb-12" style="display:flex;gap:16px">' +
         '<div><div style="font-size:22px;font-weight:600">' + (Number(t.channels) || 0) + '</div>' +
-          '<div class="u-text-sm u-c-hint">каналов и чатов</div></div>' +
+          '<div class="u-c-hint u-text-sm">каналов и чатов</div></div>' +
         '<div><div style="font-size:22px;font-weight:600">' + (Number(t.bots) || 0) + '</div>' +
-          '<div class="u-text-sm u-c-hint">ботов</div></div>' +
+          '<div class="u-c-hint u-text-sm">ботов</div></div>' +
       '</div>' +
       (total === 0
-        ? '<div class="u-text-md u-c-hint">Сначала подключите каналы/чаты или ботов — проверять пока нечего.</div>'
+        ? '<div class="u-c-hint u-text-md">Сначала подключите каналы/чаты или ботов — проверять пока нечего.</div>'
         : '<button class="btn btn-p" id="shRunBtn" onclick="runShieldCheck()" style="width:100%"' + disabled + '>' +
             '🛡 Проверить ' + total + ' ' + _shPlural(total) + '</button>') +
     '</div>' +
@@ -419,11 +419,11 @@ function _restrCleanupRender(list) {
     return '<label class="chk-row u-ai-flex-start u-gap-8 u-text-base" style="display:flex;padding:9px 0;border-top:1px solid var(--sep)">' +
       '<input type="checkbox" class="restr-cb" ' + (x.id_text ? (x.dead ? 'checked' : '') : 'disabled') + ' value="' + esc(x.id_text || '') + '" data-kind="' + esc(x.kind || '') + '" style="margin-top:3px">' +
       '<div class="u-f-1-1-auto u-minw-0">' +
-        '<div class="u-ws-nowrap u-to-ellipsis" style="font-weight:600;overflow:hidden">' + ico + ' ' + esc(x.title || x.id) + '</div>' +
-        '<div class="u-text-sm u-mt-2"><span style="color:' + stColor + '">' + esc(x.status_label || '') + '</span>' + (x.reason ? ('<span class="u-c-hint"> · ' + esc(x.reason) + '</span>') : '') + '</div>' +
+        '<div class="u-to-ellipsis u-ws-nowrap" style="font-weight:600;overflow:hidden">' + ico + ' ' + esc(x.title || x.id) + '</div>' +
+        '<div class="u-mt-2 u-text-sm"><span style="color:' + stColor + '">' + esc(x.status_label || '') + '</span>' + (x.reason ? ('<span class="u-c-hint"> · ' + esc(x.reason) + '</span>') : '') + '</div>' +
       '</div></label>';
   }).join('');
-  return '<div class="u-text-md u-lh-1_5 u-c-hint" style="margin:12px 14px 6px">' +
+  return '<div class="u-c-hint u-lh-1_5 u-text-md" style="margin:12px 14px 6px">' +
       'Проверка нашла <b>' + list.length + '</b> ' + _shPlural(list.length) + ' с проблемами. ' +
       'Отметьте, что убрать из вашего списка. <b>Недоступные</b> в Telegram уже мертвы — отмечены сразу. ' +
       '<b>Заблокированные</b> и <b>скрытые из поиска</b> ещё живы: удаление убирает их только из вашего списка в Infragram, в Telegram они остаются.' +

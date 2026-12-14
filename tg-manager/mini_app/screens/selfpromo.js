@@ -90,7 +90,7 @@ function _spcRenderList() {
         <div class="row-val u-ws-normal">${esc(_spcStatsLine(c))}</div>
         <div class="row-val u-c-hint">${esc(c.segment_ru)} · ${esc(auto)}</div>
       </div>
-      <div class="u-gap-6 u-w-100p u-mt-8" style="display:flex">
+      <div class="u-gap-6 u-mt-8 u-w-100p" style="display:flex">
         <button class="btn btn-p" style="flex:2;min-height:34px;font-size:var(--fs-md);padding:6px" onclick="spcLaunch(${id}, this)">▶ Запустить</button>
         <button class="btn btn-s" style="flex:1;min-height:34px;font-size:var(--fs-md);padding:6px" onclick="spcOpenEditor(${id})">✏️ Изменить</button>
         <button class="btn btn-s" style="flex:0 0 auto;min-height:34px;font-size:var(--fs-md);padding:6px 10px" onclick="spcDuplicate(${id})" title="Сделать копию" aria-label="Сделать копию">📋</button>
@@ -162,13 +162,13 @@ function spcOpenEditor(id, preset) {
         <input type="checkbox" class="spc-bot" value="${esc(b.bot_id)}" ${(!botSel || botSel.has(Number(b.bot_id))) ? 'checked' : ''} onchange="spcPreviewSoon()">
         <span class="u-f-1 u-minw-0 u-to-ellipsis" style="overflow:hidden">@${esc(b.username || b.first_name || b.bot_id)}</span>
         <span class="u-c-hint u-text-sm">${esc(_spcExact(b.subs))} подп.</span></label>`).join('')
-    : '<div class="u-text-md u-c-hint" style="padding:6px 0">Активных ботов нет</div>';
+    : '<div class="u-c-hint u-text-md" style="padding:6px 0">Активных ботов нет</div>';
   document.getElementById('spcChannels').innerHTML = (SPC.data.channels || []).length
     ? SPC.data.channels.map(ch => `<label class="chk-row u-ai-center u-gap-8 u-text-base" style="display:flex;padding:6px 0">
         <input type="checkbox" class="spc-ch" value="${esc(ch.channel_id)}" ${chSel.has(Number(ch.channel_id)) ? 'checked' : ''} onchange="spcPreviewSoon()">
         <span class="u-f-1 u-minw-0 u-to-ellipsis" style="overflow:hidden">${esc(ch.title || (ch.username ? '@' + ch.username : 'Канал'))}</span>
         <span class="u-c-hint u-text-sm">${esc(_spcExact(ch.members))} уч.</span></label>`).join('')
-    : '<div class="u-text-md u-c-hint" style="padding:6px 0">Каналов нет</div>';
+    : '<div class="u-c-hint u-text-md" style="padding:6px 0">Каналов нет</div>';
   spcKindChanged(true);
 }
 

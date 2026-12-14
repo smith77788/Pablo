@@ -69,10 +69,10 @@ async function openRetention(days) {
           '</div><div class="row-right">›</div></div>';
       }).join('');
       out += '</div>';
-      out += '<div class="u-m-8-16-0 u-text-xs u-c-hint u-lh-1_4">' +
+      out += '<div class="u-c-hint u-lh-1_4 u-m-8-16-0 u-text-xs">' +
         'Приветствие, правила и капчу для чата настраивает «Модератор чатов»: команда /guard в самом чате.</div>';
     } else if (d.joined) {
-      out += '<div class="u-m-8-16-0 u-text-sm u-c-hint u-lh-1_45">' +
+      out += '<div class="u-c-hint u-lh-1_45 u-m-8-16-0 u-text-sm">' +
         'Уходов за период не зафиксировано. Важно: отток виден только по чатам, где наш бот — ' +
         'администратор. Если бота в чате нет, Telegram об уходах не сообщает никому.</div>';
     }

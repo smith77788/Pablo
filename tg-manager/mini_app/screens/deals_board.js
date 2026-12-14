@@ -83,7 +83,7 @@ function _dkScreen() {
     '<div class="hdr">' +
       '<div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>' +
       '<div class="hdr-title">👤 CRM</div>' +
-      '<div class="hdr-meta u-ml-auto u-gap-6 u-ai-center" style="display:flex">' +
+      '<div class="hdr-meta u-ai-center u-gap-6 u-ml-auto" style="display:flex">' +
         '<button class="btn btn-p u-text-md" style="padding:7px 12px" onclick="openDealModal()">➕ Сделка</button>' +
         '<div class="icon-btn" role="button" tabindex="0" aria-label="Обновить" onclick="loadDealsBoard()">🔄</div>' +
       '</div>' +
@@ -94,7 +94,7 @@ function _dkScreen() {
       // Быстрый отбор по доске: найти клиента по имени, компании, нику или
       // названию сделки и показать тех, кому пора напомнить. Поле живёт вне
       // dkTop, чтобы перерисовка доски не сбивала набор текста.
-      '<div class="dk-filter u-gap-6 u-ai-center" style="display:flex;padding:0 16px 8px">' +
+      '<div class="dk-filter u-ai-center u-gap-6" style="display:flex;padding:0 16px 8px">' +
         '<input type="search" id="dkQ" class="inp" style="flex:1 1 auto;min-width:0" ' +
           'placeholder="🔍 Имя, компания, @ник или сделка" oninput="dkSetQuery(this.value)">' +
         '<span class="chip" id="dkDueChip" role="button" tabindex="0" onclick="dkToggleDue()">⏰ Пора</span>' +
@@ -616,7 +616,7 @@ function dkOpenDeal(id) {
     d.contact ? '👤 ' + esc(d.contact) : '',
     d.value ? '💰 ' + _dkAmount(d.value) + ' ' + esc(d.currency) : '',
     d.notes ? '📝 ' + esc(d.notes) : '',
-  ].filter(Boolean).map(function (x) { return '<div class="u-text-md u-m-0-0-4">' + x + '</div>'; }).join('');
+  ].filter(Boolean).map(function (x) { return '<div class="u-m-0-0-4 u-text-md">' + x + '</div>'; }).join('');
   const stages = _dkStages(d.stage, 'dkMoveDeal(' + id + ',');
   document.getElementById('dkCardBody').innerHTML =
     (facts ? '<div class="u-m-0-0-12">' + facts + '</div>' : '') +

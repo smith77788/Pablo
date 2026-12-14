@@ -66,7 +66,7 @@ function _nrRow(c) {
       <div class="row-val u-ws-normal">${esc(line2)}</div>
       <div class="row-val u-c-hint">${esc(reach)}</div>
     </div>
-    <div class="u-gap-6 u-w-100p u-mt-8 u-fw-wrap" style="display:flex">
+    <div class="u-fw-wrap u-gap-6 u-mt-8 u-w-100p" style="display:flex">
       <button class="btn btn-p" style="flex:1;min-height:34px;font-size:var(--fs-md);padding:6px" onclick="nrScan(${id}, this)">🔭 Искать ещё</button>
       <button class="btn btn-s" style="flex:1;min-height:34px;font-size:var(--fs-md);padding:6px" onclick="nrOpenAssets(${id})">📋 Каталог (${esc(_nrNum(s.found))})</button>
       <button class="btn btn-s" style="flex:1;min-height:34px;font-size:var(--fs-md);padding:6px" onclick="nrOpenForm(${id})">✏️</button>
@@ -221,7 +221,7 @@ function _nrAssetRow(a) {
         <div class="row-val">@${esc(a.username)} · ${esc(_nrNum(a.members))} уч. · <span class="nr-st">${esc(a.status_ru)}</span></div>
         <div class="row-val u-c-hint">${esc(a.source_ru)}${a.keyword ? ' · «' + esc(a.keyword) + '»' : ''}${a.actions_done ? ' · действий: ' + esc(_nrNum(a.actions_done)) : ''}</div>
       </div>
-      <div class="u-gap-6 u-w-100p u-mt-6" style="display:flex">
+      <div class="u-gap-6 u-mt-6 u-w-100p" style="display:flex">
         <button class="btn btn-s" style="flex:1;min-height:32px;font-size:var(--fs-md);padding:6px" onclick="openTgLink('https://t.me/${escJs(a.username)}')">Открыть</button>
         ${a.kind === 'group' ? `<button class="btn btn-s" style="flex:1;min-height:32px;font-size:var(--fs-md);padding:6px" onclick="startChatWarmup('${escJs(a.username)}', this)">🔥 Прогрев флотом</button>` : ''}
         ${a.status !== 'skipped' ? `<button class="btn btn-s" style="flex:1;min-height:32px;font-size:var(--fs-md);padding:6px" onclick="nrSkip(${Number(a.id)}, this)">Не наше</button>` : ''}
@@ -288,7 +288,7 @@ async function nrUnskip(assetId, el) {
 // Ссылки загруженной части каталога одним списком — чтобы отдать их в
 // рассылку, таблицу или другому сервису, а не открывать по одной.
 function _nrCopyBtn() {
-  return '<button class="btn btn-s u-w-100p u-mb-8" onclick="nrCopyLinks()">📋 Скопировать ссылки показанных</button>';
+  return '<button class="btn btn-s u-mb-8 u-w-100p" onclick="nrCopyLinks()">📋 Скопировать ссылки показанных</button>';
 }
 
 function nrLinksText(items) {
@@ -364,7 +364,7 @@ async function nrOpenLog(more) {
         <div class="row-ico" style="background:${a.status === 'ok' ? 'var(--bg-green-16)' : 'var(--bg-red-16)'}">${a.status === 'ok' ? '✓' : '!'}</div>
         <div class="row-body">
           <div class="row-name">${esc(kinds[a.kind] || a.kind)} · ${esc(a.title || '@' + a.username)}</div>
-          <div class="row-val u-ws-normal u-c-hint">${esc((a.detail || '').slice(0, 160))}</div>
+          <div class="row-val u-c-hint u-ws-normal">${esc((a.detail || '').slice(0, 160))}</div>
         </div>
       </div>`).join('') + moreBtn(NR.log.length, NR.logTotal, 'nrOpenLog(1)')
       : empty('📝', 'Действий ещё не было', 'Запустите присутствие — здесь появится, что и где сделали.');

@@ -38,10 +38,10 @@ async function loadPresetLibrary() {
     return;
   }
   box.innerHTML = PL_ROWS.map((p, i) => '<div class="card u-m-0-0-8" style="padding:12px">'
-    + '<div class="u-jc-space-between u-gap-8 u-ai-baseline" style="display:flex">'
+    + '<div class="u-ai-baseline u-gap-8 u-jc-space-between" style="display:flex">'
     + '<div style="font-weight:600">' + esc(p.name) + '</div>'
-    + '<div class="u-text-sm u-c-hint">' + esc(p.asset_label || '') + '</div></div>'
-    + '<div class="u-text-sm u-c-hint u-mt-3 u-lh-1_45">'
+    + '<div class="u-c-hint u-text-sm">' + esc(p.asset_label || '') + '</div></div>'
+    + '<div class="u-c-hint u-lh-1_45 u-mt-3 u-text-sm">'
     + esc(p.description || '') + '</div>'
     + _plPreview(p)
     + '<button class="btn btn-s" style="width:100%;margin-top:8px;font-size:var(--fs-md)" onclick="openPresetClone(' + i + ')">📋 Скопировать в мои шаблоны</button>'
@@ -69,23 +69,23 @@ function plSetType(key) {
 function _plPreview(p) {
   const v = p.preview || {};
   let h = '';
-  if (v.title) h += '<div class="u-text-sm u-mt-6">📛 ' + esc(v.title) + '</div>';
-  if (v.short) h += '<div class="u-text-sm u-c-hint u-mt-2">' + esc(v.short) + '</div>';
+  if (v.title) h += '<div class="u-mt-6 u-text-sm">📛 ' + esc(v.title) + '</div>';
+  if (v.short) h += '<div class="u-c-hint u-mt-2 u-text-sm">' + esc(v.short) + '</div>';
   if (v.description) {
-    h += '<div class="u-text-sm u-c-hint u-mt-4 u-ws-pre-wrap">'
+    h += '<div class="u-c-hint u-mt-4 u-text-sm u-ws-pre-wrap">'
       + esc(v.description) + '</div>';
   }
   if (v.text) {
-    h += '<div class="u-text-sm u-mt-6 u-ws-pre-wrap">' + esc(v.text) + '</div>';
+    h += '<div class="u-mt-6 u-text-sm u-ws-pre-wrap">' + esc(v.text) + '</div>';
   }
   if (v.welcome) {
-    h += '<div class="u-text-sm u-mt-6 u-ws-pre-wrap">💬 ' + esc(v.welcome) + '</div>';
+    h += '<div class="u-mt-6 u-text-sm u-ws-pre-wrap">💬 ' + esc(v.welcome) + '</div>';
   }
   const cmds = v.commands || [];
   if (cmds.length) {
-    h += '<div class="u-text-sm u-c-hint u-mt-6">🤖 Команд: '
+    h += '<div class="u-c-hint u-mt-6 u-text-sm">🤖 Команд: '
       + num(cmds.length) + '</div>'
-      + cmds.map(c => '<div class="u-text-sm u-c-hint">/' + esc(c.command)
+      + cmds.map(c => '<div class="u-c-hint u-text-sm">/' + esc(c.command)
         + ' — ' + esc(c.description) + '</div>').join('');
   }
   return h;
@@ -108,7 +108,7 @@ function _plModalEnsure() {
     + '<div class="modal-title" id="plMoTitle">Скопировать пресет</div>'
     + '<div id="plFields"></div>'
     + '<div class="field-err" id="plErr"></div>'
-    + '<button class="btn btn-p u-w-100p u-mt-8" data-main onclick="submitPresetClone()">📋 Скопировать</button>'
+    + '<button class="btn btn-p u-mt-8 u-w-100p" data-main onclick="submitPresetClone()">📋 Скопировать</button>'
     + '</div>';
   document.body.appendChild(m);
   return m;
@@ -128,7 +128,7 @@ function openPresetClone(i) {
         ? fields.map(f => '<div class="field"><label>' + esc(f.label) + '</label>'
             + '<input class="inp" data-pl-key="' + esc(f.key) + '" value="'
             + esc(f.default || '') + '"></div>').join('')
-        : '<div class="u-text-sm u-c-hint">У этого пресета нет настраиваемых полей — скопируется как есть.</div>'));
+        : '<div class="u-c-hint u-text-sm">У этого пресета нет настраиваемых полей — скопируется как есть.</div>'));
   txt('plErr', '');
   showModal('plMbg');
 }

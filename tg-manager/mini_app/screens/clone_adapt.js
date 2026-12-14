@@ -100,7 +100,7 @@ function claGroupHtml(g) {
     <div class="row-val u-c-hint">${ago(first.created_at)} · ${esc(first.fields_label || '—')}${adapt.length ? ' · ' + adapt.join(' · ') : ''}</div>
     <div class="row-val">${parts.join(' · ')}</div>
     <div class="lst u-mt-6">${g.rows.map(claRowHtml).join('')}</div>
-    ${btns.length ? `<div class="u-gap-6 u-fw-wrap u-mt-8" style="display:flex">${btns.join('')}</div>` : ''}
+    ${btns.length ? `<div class="u-fw-wrap u-gap-6 u-mt-8" style="display:flex">${btns.join('')}</div>` : ''}
   </div>`;
 }
 
@@ -114,10 +114,10 @@ function claRowHtml(r) {
         ? `<span class="u-c-hint">${c.note ? esc(c.note) : 'уже было «' + esc(c.after) + '»'}</span>`
         : `«${esc(c.before)}» → «${esc(c.after)}»${c.truncated ? ' <span class="u-c-orange">(обрезано по лимиту Telegram)</span>' : ''}`;
       return `<div class="u-text-sm" style="margin:3px 0">${mark} <b>${esc(c.label)}</b>: ${body}${c.reason ? `<div class="u-c-red">${esc(c.reason)}</div>` : ''}</div>`;
-    }).join('')}</div>` : (r.details ? `<div class="u-text-sm u-c-hint">${esc(r.details)}</div>` : '');
+    }).join('')}</div>` : (r.details ? `<div class="u-c-hint u-text-sm">${esc(r.details)}</div>` : '');
   const tap = ch.length ? ` onclick="claToggleDet(${Number(r.id)})" role="button" tabindex="0" style="cursor:pointer"` : '';
   return `<div class="row"${tap}><div class="row-body">
-      <div class="row-name u-text-md">${esc(tgt)} <span class="badge ${cls}">${lbl}</span>${ch.length ? ' <span class="u-text-xs u-c-hint">подробнее ▾</span>' : ''}</div>
+      <div class="row-name u-text-md">${esc(tgt)} <span class="badge ${cls}">${lbl}</span>${ch.length ? ' <span class="u-c-hint u-text-xs">подробнее ▾</span>' : ''}</div>
       ${det}
     </div></div>`;
 }
@@ -225,7 +225,7 @@ function claRenderTargets() {
     <label class="chk-row u-ai-center u-gap-8 u-text-md" style="display:flex;padding:5px 0">
       <input type="checkbox" ${CLA.targets.has(Number(b.bot_id)) ? 'checked' : ''} onchange="claToggleTarget(${Number(b.bot_id)}, this.checked)">
       <span>${esc(claBotLabel(b))}${b.username && b.first_name ? ` <span class="u-c-hint">${esc(b.first_name)}</span>` : ''}</span>
-    </label>`).join('') : '<div class="u-text-sm u-c-hint">Никого не нашлось</div>');
+    </label>`).join('') : '<div class="u-c-hint u-text-sm">Никого не нашлось</div>');
   claTargetCount();
 }
 
@@ -270,7 +270,7 @@ function claNamePreset(tpl) {
 
 function claRenderReps() {
   txt('claReps', CLA.reps.map((r, i) => `
-    <div class="u-gap-6 u-ai-center u-mb-6" style="display:flex">
+    <div class="u-ai-center u-gap-6 u-mb-6" style="display:flex">
       <input type="text" class="inp-sm" style="flex:1 1 0;min-width:0" placeholder="что" value="${esc(r[0])}" oninput="claRepSet(${i},0,this.value)">
       <span>→</span>
       <input type="text" class="inp-sm" style="flex:1 1 0;min-width:0" placeholder="на что" value="${esc(r[1])}" oninput="claRepSet(${i},1,this.value)">
@@ -289,7 +289,7 @@ function claLangModeChanged() {
   box.style.display = 'flex';
   const have = (CLA.profile && CLA.profile.langs) || [];
   if (!have.length) {
-    box.innerHTML = '<span class="u-text-sm u-c-hint">У образца нет переводов — будет перенесён только основной профиль.</span>';
+    box.innerHTML = '<span class="u-c-hint u-text-sm">У образца нет переводов — будет перенесён только основной профиль.</span>';
     return;
   }
   box.innerHTML = have.map(l =>
@@ -301,7 +301,7 @@ function claToggleLang(code) {
 }
 
 function claPreviewStale() {
-  if (CLA.previewOk) txt('claPreview', '<div class="u-text-sm u-c-hint u-mt-6">Настройки изменились — нажмите «Что изменится», чтобы обновить предпросмотр.</div>');
+  if (CLA.previewOk) txt('claPreview', '<div class="u-c-hint u-mt-6 u-text-sm">Настройки изменились — нажмите «Что изменится», чтобы обновить предпросмотр.</div>');
   CLA.previewOk = false;
 }
 
@@ -341,15 +341,15 @@ async function claPreview() {
     const changes = tg.reduce((a, t) => a + (t.counts.change || 0), 0);
     const head = `<div class="card u-mt-8" style="padding:10px">
       <div><b>${esc(d.source)} → ${num(d.total)} ${plural(d.total, 'бот', 'бота', 'ботов')}</b></div>
-      <div class="u-text-sm u-c-hint">${esc(d.summary || '')}</div>
-      ${d.shown < d.total ? `<div class="u-text-sm u-c-hint">Показаны первые ${num(d.shown)} — остальные пройдут по тем же правилам.</div>` : ''}
-      ${!changes ? '<div class="u-text-sm u-c-green">У показанных ботов всё уже как у образца — менять нечего.</div>' : ''}
+      <div class="u-c-hint u-text-sm">${esc(d.summary || '')}</div>
+      ${d.shown < d.total ? `<div class="u-c-hint u-text-sm">Показаны первые ${num(d.shown)} — остальные пройдут по тем же правилам.</div>` : ''}
+      ${!changes ? '<div class="u-c-green u-text-sm">У показанных ботов всё уже как у образца — менять нечего.</div>' : ''}
     </div>`;
     txt('claPreview', head + tg.map(t => `
       <div class="card u-mt-6" style="padding:10px">
         <div class="row-name u-text-md">${esc(t.label)} · изменится ${num(t.counts.change)}${t.counts.same ? ', совпадает ' + num(t.counts.same) : ''}</div>
         ${t.steps.filter(s => !s.same).map(s => `<div class="u-text-sm" style="margin:3px 0"><b>${esc(s.label)}</b>: «${esc(s.before)}» → «${esc(s.after)}»${s.truncated ? ' <span class="u-c-orange">(обрезано по лимиту Telegram)</span>' : ''}</div>`).join('')}
-        ${t.steps.filter(s => s.same && s.note).map(s => `<div class="u-text-sm u-c-hint">${esc(s.label)}: ${esc(s.note)}</div>`).join('')}
+        ${t.steps.filter(s => s.same && s.note).map(s => `<div class="u-c-hint u-text-sm">${esc(s.label)}: ${esc(s.note)}</div>`).join('')}
       </div>`).join(''));
     CLA.previewOk = true;
   } catch (e) { txt('claPreview', errHtml(errRu(e, 'Предпросмотр не получился'), 'claPreview()')); }

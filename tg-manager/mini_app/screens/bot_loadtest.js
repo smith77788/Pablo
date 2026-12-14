@@ -30,7 +30,7 @@ function _ltIdleHtml() {
         <div class="u-mb-12" style="font-size:40px">🚀</div>
         <div style="font-size:var(--fs-lg);font-weight:600;margin-bottom:8px">Проверьте, сколько выдержит ваш бот</div>
         <div class="hint" style="margin-bottom:16px">Нагрузка растёт ступенями (1→2→5→10→20→50 в секунду), пока бот не начнёт тормозить.</div>
-        <button class="btn btn-p u-w-100p u-text-lg" style="padding:12px" onclick="_ltStart()">Запустить тест</button>
+        <button class="btn btn-p u-text-lg u-w-100p" style="padding:12px" onclick="_ltStart()">Запустить тест</button>
       </div>
     </div>
     <div class="card u-mt-8">

@@ -133,7 +133,7 @@ function _pxhRender() {
   const sum = PXH_SUM || {};
   let h = `<div class="modal-title">🕘 ${esc(PXH_LABEL || ('Прокси #' + PXH_ID))}</div>`;
   if (!rows.length) {
-    h += `<div class="u-text-md u-c-hint u-lh-1_6">
+    h += `<div class="u-c-hint u-lh-1_6 u-text-md">
       Этот прокси ещё ни разу не проверялся, поэтому истории нет. Нажмите 🔄
       в строке прокси — проверка запишется, и дальше здесь будет видно, как
       часто он отваливается и насколько медленный.
@@ -179,7 +179,7 @@ function _pxhRender() {
     }
     if (PXH_VIEW?.error) h += '<div role="status" class="li-sub">' + esc(PXH_VIEW.error) + '</div>';
   }
-  h += `<div class="u-gap-8 u-mt-12 u-fw-wrap" style="display:flex">
+  h += `<div class="u-fw-wrap u-gap-8 u-mt-12" style="display:flex">
     <button class="btn btn-p u-f-1-1-auto" onclick="pxhCheckNow()">🔄 Проверить сейчас</button>
     <button class="btn btn-s u-f-1-1-auto" onclick="pxhClose()">Закрыть</button>
   </div>`;

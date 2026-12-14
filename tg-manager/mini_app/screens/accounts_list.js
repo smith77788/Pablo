@@ -492,7 +492,7 @@ function accRowHtml(a) {
     const checkbox = ACC_SEL_MODE ? `<div class="acc-check ${sel?'on':''}">${sel?'✓':''}</div>` : '';
     const right = ACC_SEL_MODE ? '' : `<div class="acc-right">
         <span class="badge ${cls}">${status}</span>
-        ${a.verdict ? '' : `<span class="u-text-xs u-c-hint">${trust}%</span>`}
+        ${a.verdict ? '' : `<span class="u-c-hint u-text-xs">${trust}%</span>`}
         <span class="chev">›</span>
       </div>`;
     const menu = !ACC_SEL_MODE && catalogResourceMenus.account;
@@ -647,34 +647,34 @@ async function loadAccBanRisk(accId, isCurrent, session) {
     el = document.getElementById('acdBanRisk');
   }
   if (!el) return;
-  el.innerHTML = '<div class="u-text-sm u-c-hint">Считаю риск бана…</div>';
+  el.innerHTML = '<div class="u-c-hint u-text-sm">Считаю риск бана…</div>';
   let d;
   try {
     d = await api('/api/miniapp/account/' + accId + '/ban_risk', {editorScope:session});
   } catch (e) {
     if (!el.isConnected || !isCurrent()) return;
-    el.innerHTML = '<div class="u-text-sm u-c-hint">'
+    el.innerHTML = '<div class="u-c-hint u-text-sm">'
       + esc(errRu(e, 'Риск бана не посчитался')) + '</div>';
     return;
   }
   if (!el.isConnected || !isCurrent()) return;
   if (d.failed || typeof d.risk_score !== 'number' || !Number.isFinite(d.risk_score)) {
     // Ноль баллов читается как «всё спокойно» — а посчитать не вышло.
-    el.innerHTML = '<div class="u-text-sm u-c-hint">Риск бана посчитать не вышло — это не «риск низкий».</div>';
+    el.innerHTML = '<div class="u-c-hint u-text-sm">Риск бана посчитать не вышло — это не «риск низкий».</div>';
     return;
   }
   const sc = d.risk_score;
   const col = sc >= 70 ? 'var(--red)' : sc >= 50 ? 'var(--orange)'
             : sc >= 25 ? 'var(--yellow,#eab308)' : 'var(--green)';
   el.innerHTML = '<div class="card" style="padding:10px 12px">'
-    + '<div class="u-jc-space-between u-ai-baseline u-gap-8" style="display:flex">'
+    + '<div class="u-ai-baseline u-gap-8 u-jc-space-between" style="display:flex">'
     + '<div style="font-weight:600;font-size:var(--fs-md)">⚠️ Риск бана за сутки</div>'
     + '<div style="font-size:var(--fs-md);color:' + col + '">' + esc(d.risk_label || '') + ' · '
     + num(sc) + '/100</div></div>'
     + ((d.reasons || []).length
-        ? (d.reasons || []).map(r => '<div class="u-text-sm u-c-hint u-mt-3">• '
+        ? (d.reasons || []).map(r => '<div class="u-c-hint u-mt-3 u-text-sm">• '
             + esc(r) + '</div>').join('')
-        : '<div class="u-text-sm u-c-hint u-mt-3">Поводов за сутки не нашлось.</div>')
+        : '<div class="u-c-hint u-mt-3 u-text-sm">Поводов за сутки не нашлось.</div>')
     + '</div>';
 }
 
@@ -715,10 +715,10 @@ function buildAccSessions(d) {
   const list = d.sessions || [];
   const canClose = d.can_close !== false;
   const freshNote = canClose ? '' :
-    `<div class="u-text-sm u-lh-1_45 u-c-hint" style="margin:10px 14px;padding:11px;border-radius:12px;background:rgba(251,191,36,.12)">
+    `<div class="u-c-hint u-lh-1_45 u-text-sm" style="margin:10px 14px;padding:11px;border-radius:12px;background:rgba(251,191,36,.12)">
       ⏳ Чужие сеансы можно закрывать только из сеанса старше суток. Этот аккаунт вошёл в Infragram недавно — закрытие станет доступно через 24 часа после входа. Пометить «это я» можно уже сейчас.
     </div>`;
-  const head = `<div class="u-text-md u-lh-1_45 u-c-hint" style="margin:10px 14px 2px">
+  const head = `<div class="u-c-hint u-lh-1_45 u-text-md" style="margin:10px 14px 2px">
       Устройства, которые сейчас вошли в аккаунт (кроме нашего рабочего сеанса). Если сеанс ваш — пометьте <b>«это я»</b>, он перестанет считаться чужим и автозащита его не закроет. Чужой — <b>завершите</b>.
     </div>`;
   if (!list.length) {
@@ -740,7 +740,7 @@ function buildAccSessions(d) {
         <div class="li-name">${title}${badge}</div>
         ${where?`<div class="li-sub">${where}</div>`:''}
         <div class="li-sub">${when?('вход '+when):''}${act?(' · был '+act):''}</div>
-        <div class="u-gap-6 u-fw-wrap u-mt-7" style="display:flex">
+        <div class="u-fw-wrap u-gap-6 u-mt-7" style="display:flex">
           <button class="btn btn-s" style="flex:0 0 auto;font-size:var(--fs-sm);padding:7px 12px" onclick="accSessTrust('${h}', ${trusted?'false':'true'}, this)">${trusted?'↩️ Не я':'✅ Это я'}</button>
           ${trusted?'':`<button class="btn btn-d" style="flex:0 0 auto;font-size:var(--fs-sm);padding:7px 12px" ${canClose?'':'disabled title="Доступно через сутки после входа аккаунта"'} onclick="accSessClose('${h}', this)">🚪 Завершить</button>`}
         </div>
@@ -994,15 +994,15 @@ function _accSafetyEnsure() {
   const panel = document.createElement('div');
   panel.id = 'fsPanel';
   panel.style.cssText = 'display:none;margin:0 0 8px;padding:0 0 0 30px';
-  panel.innerHTML = '<div class="u-text-sm u-c-hint u-mb-4">Сила пауз</div>'
+  panel.innerHTML = '<div class="u-c-hint u-mb-4 u-text-sm">Сила пауз</div>'
     + '<div class="lf-chips" id="fsStrength" role="group" aria-label="Сила бережного режима" style="margin-bottom:10px"></div>'
-    + '<div class="u-text-sm u-c-hint u-mb-4">Суточный лимит ЛС на аккаунт</div>'
-    + '<div class="u-gap-8 u-ai-center" style="display:flex">'
+    + '<div class="u-c-hint u-mb-4 u-text-sm">Суточный лимит ЛС на аккаунт</div>'
+    + '<div class="u-ai-center u-gap-8" style="display:flex">'
     + '<input type="number" id="fsDmCap" class="inp" min="0" max="50" inputmode="numeric" '
     + 'placeholder="0 — без потолка" aria-label="Суточный лимит ЛС на аккаунт" '
     + 'style="flex:1;margin:0" onchange="fsSaveSafety()">'
-    + '<span class="u-text-sm u-c-hint">писем/сутки</span></div>'
-    + '<div class="u-text-sm u-c-hint u-mt-4">'
+    + '<span class="u-c-hint u-text-sm">писем/сутки</span></div>'
+    + '<div class="u-c-hint u-mt-4 u-text-sm">'
     + 'Потолок для всех операций: аккаунт, отправивший столько писем, до завтра '
     + 'выбывает из рассылок. 0 — без потолка, лимит считается сам по возрасту и истории.</div>';
   label.parentNode.insertBefore(panel, label.nextSibling);

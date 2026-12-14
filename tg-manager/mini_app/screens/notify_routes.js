@@ -90,8 +90,8 @@ function _nrRenderList() {
   }).join('');
   _nrModal(`<div class="modal-title">📡 Каналы уведомлений</div>
     ${routes.length ? `<div class="lst">${rows}</div>` : '<p class="li-sub">Маршрутов пока нет.</p>'}
-    <button class="btn btn-p u-w-100p u-mt-10" onclick="nrouteOpen(0)">Новый маршрут</button>
-    <button class="btn btn-s u-w-100p u-mt-8" style="min-height:44px" onclick="_nrCrmAlerts()">Входящие CRM в личке бота</button>
+    <button class="btn btn-p u-mt-10 u-w-100p" onclick="nrouteOpen(0)">Новый маршрут</button>
+    <button class="btn btn-s u-mt-8 u-w-100p" style="min-height:44px" onclick="_nrCrmAlerts()">Входящие CRM в личке бота</button>
     ${_nrHowTo()}`);
 }
 
@@ -154,7 +154,7 @@ function _nrRenderEdit() {
     <fieldset id="nrFields" style="border:0;padding:0;margin:0;min-width:0">
     <input style="${field}" maxlength="60" aria-label="Название маршрута" placeholder="Название" value="${esc(r.name || '')}" oninput="_nrEdit.name=this.value">
     <div class="sec u-m-10-0-4">Куда слать</div>
-    ${chats.length ? `<select aria-label="Канал назначения" style="${field}" onchange="_nrEdit.chat_id=Number(this.value)">${chatOpts}</select>` : '<div class="u-text-base u-c-red">Нет подключённых каналов</div>'}
+    ${chats.length ? `<select aria-label="Канал назначения" style="${field}" onchange="_nrEdit.chat_id=Number(this.value)">${chatOpts}</select>` : '<div class="u-c-red u-text-base">Нет подключённых каналов</div>'}
     ${_nrHowTo()}
     <div class="sec u-m-10-0-4">Какие боты</div>
     ${check('Все боты (включая новые)', all, 'nrouteAllBots(this.checked)')}
@@ -164,7 +164,7 @@ function _nrRenderEdit() {
     ${check('Без копии в личку, если доставлено в канал', r.mute_dm, '_nrEdit.mute_dm=this.checked')}
     ${check('Маршрут включён', r.enabled, '_nrEdit.enabled=this.checked')}
     <div role="status" id="nrErr" style="color:var(--red);font-size:var(--fs-md);min-height:16px"></div>
-    <div class="u-gap-8 u-fw-wrap u-mt-6" style="display:flex">
+    <div class="u-fw-wrap u-gap-8 u-mt-6" style="display:flex">
       <button class="btn btn-p u-f-1-1-100p" onclick="nrouteSave()">Сохранить</button>
       ${r.id ? `<button class="btn btn-s" id="nrTestButton" style="flex:1" ${_nrTests.has(Number(r.id)) ? 'disabled' : ''} onclick="nrouteTest(${Number(r.id)}, this)">Проверить сохранённый</button>
       <button class="btn btn-d" style="flex:1" onclick="nrouteDelete(${Number(r.id)})">🗑 Удалить</button>` : ''}

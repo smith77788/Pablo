@@ -204,9 +204,9 @@ async function gpOpenGoal(id) {
   const pace = p.pace == null ? '—' : String(p.pace).replace('.', ',');
   document.getElementById('gpGoalHead').innerHTML = `
     <div style="font-size:var(--fs-lg);font-weight:600;color:${color}">${esc(g.state_ru)}</div>
-    <div class="u-text-md u-lh-1_5 u-ws-normal" style="padding:4px 0 6px">${esc(p.verdict)}</div>
+    <div class="u-lh-1_5 u-text-md u-ws-normal" style="padding:4px 0 6px">${esc(p.verdict)}</div>
     ${_gpBar(p)}
-    <div class="u-gap-8 u-fw-wrap" style="display:flex;padding:6px 0">
+    <div class="u-fw-wrap u-gap-8" style="display:flex;padding:6px 0">
       ${chip(_gpNum(p.current) + ' / ' + _gpNum(p.target), 'сейчас / цель')}
       ${chip(_gpNum(p.remaining), 'осталось')}
       ${chip(p.days_left > 0 ? _gpNum(p.days_left) : '0', 'дней до срока')}
@@ -229,7 +229,7 @@ async function gpOpenGoal(id) {
         <div class="row-name u-ws-normal">${esc(lv.title)} ${est}</div>
         <div class="row-val u-ws-normal">${esc((lv.facts || []).join(' · '))}</div>
         ${lv.missing ? `<div class="row-val u-ws-normal" style="color:var(--orange, #e6a23c)">${esc(lv.missing)}</div>` : ''}
-        <div class="row-val u-ws-normal u-c-hint u-text-xs">${esc(lv.estimate_note || '')}</div>
+        <div class="row-val u-c-hint u-text-xs u-ws-normal">${esc(lv.estimate_note || '')}</div>
       </div><span class="chev">›</span>
     </div>`;
   }).join('');
@@ -363,7 +363,7 @@ async function buildIntentPlan() {
     + (p.goal ? ' · ' + esc(p.goal) : '') + '</div>';
   // Запас ресурсов — рядом с планом: план на двадцать объектов при трёх
   // живых аккаунтах читается иначе, чем сам по себе.
-  h += '<div class="u-text-sm u-c-hint u-mt-3">Есть: '
+  h += '<div class="u-c-hint u-mt-3 u-text-sm">Есть: '
     + num(r.accounts_available || 0) + ' '
     + plural(r.accounts_available || 0, 'аккаунт', 'аккаунта', 'аккаунтов')
     + ' · ' + num(r.proxies_available || 0) + ' '
@@ -371,14 +371,14 @@ async function buildIntentPlan() {
     + (r.active_operations ? ' · в работе ' + num(r.active_operations) + ' оп.' : '')
     + '</div>';
   if (!steps.length) {
-    h += '<div class="u-text-sm u-mt-5">Шагов план не предложил — опишите задачу конкретнее.</div>';
+    h += '<div class="u-mt-5 u-text-sm">Шагов план не предложил — опишите задачу конкретнее.</div>';
   } else {
     h += '<div class="u-mt-6">' + steps.map(st =>
-      '<div class="u-text-sm u-mt-3">' + esc(st) + '</div>').join('') + '</div>';
+      '<div class="u-mt-3 u-text-sm">' + esc(st) + '</div>').join('') + '</div>';
   }
   if (p.n_accounts_selected != null && p.n_accounts_available != null
       && p.n_accounts_selected < p.n_accounts_available) {
-    h += '<div class="u-text-sm u-c-hint u-mt-4">Для плана берутся '
+    h += '<div class="u-c-hint u-mt-4 u-text-sm">Для плана берутся '
       + num(p.n_accounts_selected) + ' из ' + num(p.n_accounts_available)
       + ' — остальные не подходят по доверию или без сессии.</div>';
   }

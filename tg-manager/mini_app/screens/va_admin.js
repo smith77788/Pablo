@@ -187,7 +187,7 @@ async function _vaLoadList() {
   _vaListTotal = Number(d.total) || 0;
   _vaListHasMore = !!d.has_more;
   _vaListPage = Number(d.page) || 0;
-  let h = '<div class="lst u-text-md u-lh-1_5 u-c-hint" style="padding:12px 14px">' +
+  let h = '<div class="lst u-c-hint u-lh-1_5 u-text-md" style="padding:12px 14px">' +
     'Выберите канал и поставьте администратора. Он сам разберётся в нише канала, составит контент-план, ' +
     'будет писать и публиковать посты под рост аудитории и заявки, следить за статистикой и присылать ' +
     'вам отчёт раз в сутки. Степень самостоятельности выбираете вы.</div>';
@@ -320,7 +320,7 @@ function _vaNetworkHtml(n) {
   };
   let h = '<div class="sec">Сеть каналов</div><div class="lst" style="padding:2px 0 8px">' +
     '<div class="kpi-row">' +
-      kpi(_vaNum(n.admins_active) + '<span class="u-text-md u-c-hint">/' + _vaNum(n.admins_installed) + '</span>', 'ведут каналы') +
+      kpi(_vaNum(n.admins_active) + '<span class="u-c-hint u-text-md">/' + _vaNum(n.admins_installed) + '</span>', 'ведут каналы') +
       kpi(_vaNum(n.posts_7d), 'постов за неделю') +
       kpi(n.avg_views_7d ? _vaNum(n.avg_views_7d) : '—', 'средний охват') +
       kpi(n.members_total ? _vaNum(n.members_total) : '—', 'подписчиков') +
@@ -332,7 +332,7 @@ function _vaNetworkHtml(n) {
     h += '<div class="u-text-md" style="padding:6px 14px">✍️ Готово постов впрок: <b>' + _vaNum(n.prewritten) + '</b></div>';
   }
   if (n.ai_waiting) {
-    h += '<div class="u-text-md u-c-hint" style="padding:6px 14px">⏳ Ждут сброса лимита ИИ: <b>' +
+    h += '<div class="u-c-hint u-text-md" style="padding:6px 14px">⏳ Ждут сброса лимита ИИ: <b>' +
       _vaNum(n.ai_waiting) + '</b> ' + plural(n.ai_waiting, 'канал', 'канала', 'каналов') +
       '. Это не сбой: продолжат сами, вмешиваться не нужно.</div>';
   }
@@ -406,7 +406,7 @@ function _vaDraftsHtml(drafts, ctx, firstPage = true) {
     const reasons = (x.reasons || []).length
       ? '<div class="u-mt-8" style="color:var(--orange,#fb923c)">✍️ ' + x.reasons.map(esc).join('<br>✍️ ') + '</div>' : '';
     return '<div class="lst" style="padding:12px 14px">' +
-      '<div class="u-text-sm u-c-hint u-mb-6">' + esc(x.title || '') +
+      '<div class="u-c-hint u-mb-6 u-text-sm">' + esc(x.title || '') +
         (x.pillar ? ' · ' + esc(x.pillar) : '') + '</div>' +
       '<div id="vaBody' + ctx + '-' + x.id + '"' + (x.media_id ? ' data-media="1"' : '') + ' style="white-space:pre-wrap;font-size:var(--fs-base);line-height:1.45">' + esc(x.body) + '</div>' + reasons +
       (x.media_id ? '<div class="u-mt-8">Фото: ' + esc(x.media_description || '') +
@@ -499,7 +499,7 @@ const _VA_WHY = [['offtopic', 'Не по теме'], ['ads', 'Слишком р�
 function vaDraftWhy(id, ctx) {
   const box = document.getElementById('vaWhy' + id);
   if (!box) return vaDraftAct(id, 'reject');
-  box.innerHTML = '<div class="u-text-sm u-c-hint" style="margin:10px 0 6px">Почему пропускаете? Администратор учтёт это в следующих постах.</div>' +
+  box.innerHTML = '<div class="u-c-hint u-text-sm" style="margin:10px 0 6px">Почему пропускаете? Администратор учтёт это в следующих постах.</div>' +
     '<div class="u-fw-wrap u-gap-6" style="display:flex">' + _VA_WHY.map(function (w) {
       return '<button class="btn btn-s" style="padding:6px 10px;font-size:var(--fs-sm)" onclick="_vaDraftCtx=\'' + ctx + '\';vaDraftAct(' + id + ',\'reject\',\'' + w[0] + '\',\'' + ctx + '\')">' + w[1] + '</button>';
     }).join('') + '</div>';
@@ -571,7 +571,7 @@ function _vaTz(cur) {
 }
 
 function _vaInstallHtml(ch, s) {
-  return '<div class="lst u-text-md u-lh-1_5" style="padding:14px">' +
+  return '<div class="lst u-lh-1_5 u-text-md" style="padding:14px">' +
       '<b>' + esc(ch.title || ch.username || '') + '</b><br><br>' +
       'Администратор сам изучит канал: название, описание, подписчиков и уже вышедшие посты. ' +
       'Если канал пустой — определит нишу по названию и начнёт с поста-знакомства. ' +
@@ -595,7 +595,7 @@ function _vaReportHtml(r, s) {
   const delta = (r.members_delta_7d === null || r.members_delta_7d === undefined) ? '' :
     ' <span style="color:' + (r.members_delta_7d >= 0 ? 'var(--green)' : 'var(--red,#ef4444)') + '">(' +
     (r.members_delta_7d >= 0 ? '+' : '') + r.members_delta_7d + ' за неделю)</span>';
-  let h = '<div class="sec">Статистика</div><div class="lst u-text-md u-lh-1_7" style="padding:12px 14px">' +
+  let h = '<div class="sec">Статистика</div><div class="lst u-lh-1_7 u-text-md" style="padding:12px 14px">' +
     'Подписчиков: <b>' + (r.members !== null && r.members !== undefined ? _vaNum(r.members) : (s.members_count ? _vaNum(s.members_count) : '—')) + '</b>' + delta + '<br>' +
     'Постов за неделю: <b>' + _vaNum(r.posts_7d) + '</b>' + (r.avg_views_7d ? ', в среднем <b>' + _vaNum(r.avg_views_7d) + '</b> ' + plural(r.avg_views_7d, 'просмотр', 'просмотра', 'просмотров') : '') + '<br>' +
     'Всего постов в памяти: ' + _vaNum(r.posts_total);
@@ -638,7 +638,7 @@ function _vaControlHtml(control) {
     '<div class="field-note u-m-0-0-8">Знания, стратегия, источники, план, аккаунты, операции, редактор и обучение проверяются вместе.</div>' +
     (score === null ? '' : '<div class="lst u-mb-8" style="padding:12px 14px">' +
       '<b>Проверки без предупреждений: ' + score + ' %</b><br>' +
-      '<span class="u-text-sm u-c-hint">Требуют внимания: ' + _vaNum(summary.warnings || 0) +
+      '<span class="u-c-hint u-text-sm">Требуют внимания: ' + _vaNum(summary.warnings || 0) +
       ' из ' + _vaNum(summary.total || cards.length) + '.</span></div>') +
     '<div class="lst">';
   cards.slice(0, 4).forEach(function (card) {
@@ -685,7 +685,7 @@ function _vaBriefHtml(b) {
   if ((b.objections || []).length) rows.push('<b>Возражения:</b> ' + b.objections.map(esc).join('; '));
   if ((b.triggers || []).length) rows.push('<b>Что приводит к заявке:</b> ' + b.triggers.map(esc).join('; '));
   if (!rows.length) return '';
-  return '<div class="sec">Как администратор понял нишу</div><div class="lst u-text-md u-lh-1_6" style="padding:12px 14px">' +
+  return '<div class="sec">Как администратор понял нишу</div><div class="lst u-lh-1_6 u-text-md" style="padding:12px 14px">' +
     rows.join('<br>') + '</div>';
 }
 
@@ -708,7 +708,7 @@ function _vaBusinessHtml(b) {
   // неё никто не добирался. Заполняют их один раз, а заходят на экран, чтобы
   // посмотреть, как идут дела. В свёрнутом виде справа видно, сколько заполнено.
   const bizDone = _VA_BIZ_KEYS.filter(function (k) { return b[k[0]]; }).length;
-  return '<details class="acc-actions u-m-0-0-12 u-bg-bg3" style="border-radius:12px">' +
+  return '<details class="acc-actions u-bg-bg3 u-m-0-0-12" style="border-radius:12px">' +
     '<summary style="cursor:pointer;font-size:var(--fs-base);font-weight:500;padding:12px 12px;display:flex;align-items:center;gap:8px">' +
       '<span class="u-f-1 u-minw-0">💼 Бизнес</span>' +
       '<span style="font-size:var(--fs-sm);color:var(--hint);font-weight:400;white-space:nowrap">' +
@@ -816,9 +816,9 @@ function _vaRefHtml(r) {
     body = rows.join('<br>');
   }
   return '<div class="lst u-text-md" style="padding:12px 14px;line-height:1.55">' +
-    '<div class="u-jc-space-between u-gap-8 u-ai-center u-mb-6" style="display:flex">' +
-      '<b>' + esc(r.label || ('@' + r.username)) + (r.private ? ' 🔒' : '') + '</b><span class="u-text-sm u-c-hint">' + esc(r.kind_label) + '</span></div>' +
-    (r.focus ? '<div class="u-mb-8 u-c-hint">Ваш ориентир: ' + esc(r.focus) + '</div>' : '') + body +
+    '<div class="u-ai-center u-gap-8 u-jc-space-between u-mb-6" style="display:flex">' +
+      '<b>' + esc(r.label || ('@' + r.username)) + (r.private ? ' 🔒' : '') + '</b><span class="u-c-hint u-text-sm">' + esc(r.kind_label) + '</span></div>' +
+    (r.focus ? '<div class="u-c-hint u-mb-8">Ваш ориентир: ' + esc(r.focus) + '</div>' : '') + body +
     '<div class="u-gap-8 u-mt-10" style="display:flex">' +
       '<button class="btn btn-s" style="flex:1;padding:6px" onclick="vaRefAct(' + r.id + ',\'refresh\')">🔄 Изучить заново</button>' +
       '<button class="btn btn-s" style="padding:6px 12px" onclick="vaRefAct(' + r.id + ',\'delete\')" aria-label="Убрать образец">🗑</button>' +
@@ -868,11 +868,11 @@ function _vaChannelHtml(d) {
     return '<div role="status" class="lst" style="padding:12px 14px;color:var(--orange,#fb923c)">' + esc(warning) +
       ' <button class="btn btn-s" onclick="_vaLoadChannel()">Повторить</button></div>';
   }).join('');
-  h += '<div class="lst u-text-md u-lh-1_6" style="padding:14px">' +
+  h += '<div class="lst u-lh-1_6 u-text-md" style="padding:14px">' +
     '<b>' + esc(ch.title || ch.username || '') + '</b><br>' + state +
     (s.enabled && s.setup_done ? '<br>Следующий пост: <b>' + _vaWhen(s.next_post_at) + '</b>' : '') +
     (s.last_post_at ? '<br>Последний пост: ' + _vaWhen(s.last_post_at) : '') +
-    '<div class="u-gap-8 u-mt-12 u-fw-wrap" style="display:flex">' +
+    '<div class="u-fw-wrap u-gap-8 u-mt-12" style="display:flex">' +
       '<button class="btn btn-p" id="vaNowBtn" style="flex:1 1 45%" onclick="vaPostNow()">✍️ Пост сейчас</button>' +
       (s.enabled
         ? '<button class="btn btn-s u-f-1-1-45p" onclick="vaToggle(false)">⏸ Остановить</button>'
@@ -882,7 +882,7 @@ function _vaChannelHtml(d) {
     [ch.title, s.topic].filter(Boolean).join(' '));
   const hasNewsSources = (d.references || []).some(function (ref) { return ref.kind === 'competitor'; });
   if (isNewsChannel && !hasNewsSources) {
-    h += '<div class="lst u-mt-8 u-text-md u-lh-1_5" role="status" style="padding:12px 14px;color:var(--orange,#fb923c)">' +
+    h += '<div class="lst u-lh-1_5 u-mt-8 u-text-md" role="status" style="padding:12px 14px;color:var(--orange,#fb923c)">' +
       'Для свежих новостных черновиков добавьте публичные каналы-источники во вкладке «Знания». Без свежего повода администратор пропустит публикацию, а не заменит её советами или выдуманными новостями. ' +
       '<button class="btn btn-s" onclick="vaSelectTab(\'knowledge\')">Добавить источник</button></div>';
   }
@@ -915,7 +915,7 @@ function _vaChannelHtml(d) {
     }).join('') + '</select><div class="field-note">Действует при включённой общей стратегии. Она задаёт единый ресурс для перехода; голос канала сохраняется.</div></div>' +
     '<div class="field"><label>О проекте своими словами</label><textarea id="vaProject" rows="3" maxlength="2000">' + esc(s.project_info) + '</textarea></div>' +
     '<div class="field"><label>Куда вести клиентов</label><input id="vaContact" maxlength="200" value="' + esc(s.lead_contact) + '" placeholder="@manager, сайт или номер">' +
-      '<div class="u-text-sm u-c-hint u-mt-4">Укажите @основной канал, заведённый в Infragram, и в каждом посте будет своя ссылка-приглашение: администратор посчитает, сколько людей пришло с какого поста.</div></div>' +
+      '<div class="u-c-hint u-mt-4 u-text-sm">Укажите @основной канал, заведённый в Infragram, и в каждом посте будет своя ссылка-приглашение: администратор посчитает, сколько людей пришло с какого поста.</div></div>' +
     _vaBusinessHtml(s.business || {}) +
     '<details class="acc-actions u-m-0-0-12"><summary style="padding:12px;cursor:pointer">Расписание и самостоятельность</summary>' +
     '<div class="u-gap-10" style="display:flex">' +
@@ -937,7 +937,7 @@ function _vaChannelHtml(d) {
       _vaOpt('uk', s.lang || '', 'Украинский') +
       _vaOpt('en', s.lang || '', 'Английский') + '</select>' +
       '<div class="field-note">Все посты будут писаться строго на выбранном языке.</div></div>' +
-    '</details><details class="acc-actions u-m-0-0-12 u-bg-bg3" style="border-radius:12px">' +
+    '</details><details class="acc-actions u-bg-bg3 u-m-0-0-12" style="border-radius:12px">' +
       '<summary style="cursor:pointer;font-size:var(--fs-base);font-weight:500;padding:12px 12px;display:flex;align-items:center;gap:8px">' +
         '<span class="u-f-1 u-minw-0">📝 Как писать</span>' +
         '<span style="font-size:var(--fs-sm);color:var(--hint);font-weight:400;white-space:nowrap">заполнил сам</span>' +
@@ -952,7 +952,7 @@ function _vaChannelHtml(d) {
         '<div class="field"><label>Рубрики и доли</label><textarea id="vaPillars" rows="4">' +
           esc((d.pillars || []).map(function (p) { return p.name + ': ' + p.weight; }).join('\n')) + '</textarea>' +
           '<div class="field-note">Одна на строку, доля 1–10. Администратор сам подстраивает доли по просмотрам.</div></div>' +
-        '<label class="u-gap-8 u-ai-center u-text-md" style="display:flex;margin:4px 0 12px">' +
+        '<label class="u-ai-center u-gap-8 u-text-md" style="display:flex;margin:4px 0 12px">' +
           '<input type="checkbox" id="vaTune"' + (s.auto_tune ? ' checked' : '') + '> Подстраивать рубрики по статистике</label>' +
       '</div>' +
     '</details>' +
@@ -965,7 +965,7 @@ function _vaChannelHtml(d) {
   h += '</section>';
   const ev = d.events || [];
   if (ev.length) {
-    h += '<details class="acc-actions"><summary style="padding:12px;cursor:pointer">Журнал администратора</summary><div class="lst u-text-sm u-lh-1_6" style="padding:10px 14px">' +
+    h += '<details class="acc-actions"><summary style="padding:12px;cursor:pointer">Журнал администратора</summary><div class="lst u-lh-1_6 u-text-sm" style="padding:10px 14px">' +
       ev.map(function (e) { return '<div><span class="u-c-hint">' + _vaWhen(e.at) + '</span> · ' + esc(e.text) + '</div>'; }).join('') +
       '</div></details>';
   }
@@ -974,7 +974,7 @@ function _vaChannelHtml(d) {
 
 function _vaMediaHtml(cid) {
   return '<details class="acc-actions"><summary style="padding:14px;cursor:pointer">Изображения для постов</summary>' +
-    '<div class="lst u-text-md u-lh-1_5" style="padding:14px">' +
+    '<div class="lst u-lh-1_5 u-text-md" style="padding:14px">' +
     'Отправьте основному боту фотографию с подписью:<br><code class="u-ow-anywhere">/va_photo ' + esc(cid) +
     ' описание изображения</code><br>Добавляйте только свои или разрешённые для публикации фото. ' +
     'Отправка разрешает использовать фото в этом канале. Описание должно точно отражать изображение. ' +
@@ -992,7 +992,7 @@ async function vaMediaLoad(cid) {
     const data = await api('/api/miniapp/va/channel/' + encodeURIComponent(cid) + '/media');
     if (!box.isConnected || String(cid) !== String(_vaCid)) return;
     box.innerHTML = (data.items || []).map(function (item) {
-      return '<div class="u-mt-12">' + esc(item.description) + '<div class="u-gap-8 u-fw-wrap" style="display:flex">' +
+      return '<div class="u-mt-12">' + esc(item.description) + '<div class="u-fw-wrap u-gap-8" style="display:flex">' +
         '<button class="btn btn-s" onclick="vaMediaPreview(\'' + esc(cid) + '\',' + Number(item.id) + ',this)">Показать фото</button>' +
         '<button class="btn btn-s" onclick="vaMediaRemove(\'' + esc(cid) + '\',' + Number(item.id) + ')">Отключить</button></div></div>';
     }).join('') || 'Пока нет одобренных изображений.';
@@ -1111,7 +1111,7 @@ async function vaLoadStrategy() {
 function _vaStrategyHtml(s) {
   const b = s.business || {};
   return '<div class="lst u-lh-1_6" style="padding:16px;background:linear-gradient(135deg,var(--bg2),var(--bg3))">' +
-    '<b>Одна цель. Разные голоса.</b><br><span class="u-text-md u-c-hint">Каналы знакомят, объясняют и укрепляют доверие. ' +
+    '<b>Одна цель. Разные голоса.</b><br><span class="u-c-hint u-text-md">Каналы знакомят, объясняют и укрепляют доверие. ' +
     'Переходы ведут в выбранный ресурс. Стратегия применяется к следующим планам и новым текстам; готовые черновики проверяйте отдельно.</span></div>' +
     '<div class="lst" style="padding:14px"><label class="u-ai-center u-gap-10" style="display:flex">' +
     '<input type="checkbox" id="vaNetEnabled"' + (s.enabled ? ' checked' : '') + '> Единая стратегия включена</label>' +

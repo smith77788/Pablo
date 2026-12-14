@@ -48,7 +48,7 @@ async function pickAccounts(opts) {
       if (!rows.length) {
         // Пустое состояние отвечает на вопрос «почему пусто»: при поиске это
         // не «аккаунтов нет», а «по этому запросу нет».
-        box.innerHTML = '<div class="u-text-md u-c-hint" style="padding:10px 2px">'
+        box.innerHTML = '<div class="u-c-hint u-text-md" style="padding:10px 2px">'
           + (q ? 'По запросу ничего не нашлось.' : 'Аккаунтов пока нет.') + '</div>';
         meta.textContent = '';
         return;

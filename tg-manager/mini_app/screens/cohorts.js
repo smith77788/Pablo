@@ -70,7 +70,7 @@ function _coRender() {
     {label:'Купили', value:_coPct(t.paying_share)},
     {label:'На покупателя', value:_coMoney(t.arppu, sym)},
   ]) + '</div>';
-  out += '<div class="u-text-sm u-c-hint" style="margin:2px 16px 0">' +
+  out += '<div class="u-c-hint u-text-sm" style="margin:2px 16px 0">' +
     num(t.people || 0) + ' человек пришли за период · ' + num(t.buyers || 0) + ' купили · выручка ' +
     _coMoney(t.revenue, sym) + '</div>';
 
@@ -139,7 +139,7 @@ function _coRender() {
     return '<div class="row" style="display:block">' +
       '<div class="row-body"><div class="row-name">' + esc(s.label) + '</div>' +
         '<div class="row-val">' + _coMoney(s.ltv, sym) + '</div></div>' +
-      '<div class="u-text-sm u-mt-4 u-c-hint u-lh-1_5">' +
+      '<div class="u-c-hint u-lh-1_5 u-mt-4 u-text-sm">' +
         num(s.people) + ' чел. · купили ' + _coPct(s.paying_share) +
         ' · выручка ' + _coMoney(s.revenue, sym) +
         (s.arppu != null ? ' · на покупателя ' + _coMoney(s.arppu, sym) : '') +
@@ -239,7 +239,7 @@ function _msRender() {
       <p class="hint">За единицу в ${esc(main)}. Пусто: авто, если курс есть.</p>
       ${main !== base.currency ? '<p class="hint">Сохранятся курсы только новой валюты.</p>' : ''}
       <div class="lst">${rows}</div>
-      <button class="btn btn-p u-w-100p u-mt-8">Сохранить</button>
+      <button class="btn btn-p u-mt-8 u-w-100p">Сохранить</button>
     </fieldset><div id="ms-status" role="status" class="hint"></div></form>`);
 }
 function _msInputs() {

@@ -159,7 +159,7 @@ async function _fmRun(q, seq = ++_fmSeq, session = _fmSession()) {
         ? '<button class="btn btn-s" style="margin:4px 0 8px;font-size:var(--fs-sm);padding:6px 12px" onclick="' +
           ('fmOpenMore(\'' + esc(g.key) + '\')') + '">Ещё ' +
           num(g.total - g.items.length) + (_FM_MORE_Q[g.key] ? ' — открыть с поиском «' + esc(q) + '»' : ' — открыть раздел') + '</button>' : '';
-      return '<div class="u-text-sm u-c-hint" style="margin:8px 2px 2px">' + esc(g.label) + ' · ' + num(g.total) + '</div>' +
+      return '<div class="u-c-hint u-text-sm" style="margin:8px 2px 2px">' + esc(g.label) + ' · ' + num(g.total) + '</div>' +
         '<div class="card" style="padding:0 12px">' + rows + '</div>' + more;
     }).join('');
   box._groups = groups;

@@ -357,7 +357,7 @@ function _wgRow(w) {
       <div class="row-val">${esc(w.template_name)} · @${esc(w.bot_username)} · ${esc(where)} · ${esc(when)}</div>
       ${votes ? `<div class="row-val u-mt-2">${esc(votes)}</div>` : ''}
     </div>
-    <div class="u-gap-6 u-w-100p u-mt-8" style="display:flex">
+    <div class="u-gap-6 u-mt-8 u-w-100p" style="display:flex">
       ${w.editable ? `<button class="btn btn-s" style="flex:1;min-height:32px;font-size:var(--fs-md);padding:6px" onclick="wgOpenEdit(${Number(w.id)})">✏️ Изменить</button>` : ''}
       ${wgCanReuse(w) ? `<button class="btn btn-s" style="flex:1;min-height:32px;font-size:var(--fs-md);padding:6px" onclick="wgReuse(${Number(w.id)})">🔁 Ещё раз</button>` : ''}
       ${w.shared ? `<button class="btn btn-s" style="flex:1;min-height:32px;font-size:var(--fs-md);padding:6px" onclick="wgBroadcast(${Number(w.id)})">📣 Подписчикам</button>` : ''}

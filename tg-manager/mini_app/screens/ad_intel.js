@@ -151,7 +151,7 @@ async function adIntelLoad(append) {
     }
     const shown = _adi.offset + items.length;
     const csv = adIntelLoad.items.length
-      ? `<button class="btn btn-s u-w-100p u-mt-8" onclick="adIntelExportCsv()">⬇️ Выгрузить показанное в CSV · ${num(adIntelLoad.items.length)}</button>` : '';
+      ? `<button class="btn btn-s u-mt-8 u-w-100p" onclick="adIntelExportCsv()">⬇️ Выгрузить показанное в CSV · ${num(adIntelLoad.items.length)}</button>` : '';
     txt('adIntelMore', (d.has_more
       ? `<button class="btn btn-s" style="width:100%" onclick="uxMoreGuard(this,()=>(adIntelMore()))">Показать ещё · ${num(shown)} из ${num(d.total||0)}</button>`
       : (d.total ? `<div class="field-note u-ta-center">Всего: ${num(d.total)}</div>` : '')) + csv);
@@ -290,10 +290,10 @@ function adIntelAdRow(a, showChannel) {
   const open = a.channel && a.msg_id ? `openTgUser('${escJs(a.channel)}/${Number(a.msg_id)}')` : '';
   return `
     <div class="card${open ? ' tap' : ''}" ${open ? `role="button" tabindex="0" onclick="${open}"` : ''} style="margin:0 16px 8px">
-      <div class="u-text-sm u-c-hint u-mb-4">${where}${badge}${adiAgo(a.date)} · ${num(a.views||0)} просмотров · ER ${adiPct(a.er)}</div>
+      <div class="u-c-hint u-mb-4 u-text-sm">${where}${badge}${adiAgo(a.date)} · ${num(a.views||0)} просмотров · ER ${adiPct(a.er)}</div>
       <div class="u-text-md u-ws-pre-wrap" style="max-height:7.5em;overflow:hidden">${esc(a.text || '')}</div>
-      <div class="u-text-sm u-mt-6">Рекламодатель: ${who}</div>
-      ${why ? `<div class="u-text-xs u-c-hint u-mt-2">Почему реклама: ${esc(why)} · уверенность ${Number(a.confidence)||0}%</div>` : ''}
+      <div class="u-mt-6 u-text-sm">Рекламодатель: ${who}</div>
+      ${why ? `<div class="u-c-hint u-mt-2 u-text-xs">Почему реклама: ${esc(why)} · уверенность ${Number(a.confidence)||0}%</div>` : ''}
     </div>`;
 }
 
@@ -321,7 +321,7 @@ async function openAdChannel(username) {
     txt('adChanBody', `
       ${err}
       <div class="kpi-row" style="padding:8px 16px 10px">
-        ${kpi((Number(c.quality_score)||0).toFixed(0) + '<span class="u-text-sm u-c-hint">/100</span>', 'Качество')}
+        ${kpi((Number(c.quality_score)||0).toFixed(0) + '<span class="u-c-hint u-text-sm">/100</span>', 'Качество')}
         ${kpi(num(c.subscribers||0), 'Подписчиков')}
         ${kpi(adiPct(c.reach_rate), 'Охват поста')}
         ${kpi(adiPct(c.engagement_rate), 'Вовлечённость')}
@@ -473,7 +473,7 @@ async function adIntelMarketLoad() {
   // но он назван, и остальные ниши догружаются.
   const nichesTotal = Number(d.niches_total != null ? d.niches_total : niches.length);
   const nichesCut = nichesTotal > niches.length
-    ? '<div class="u-text-xs u-c-hint" style="padding:0 0 6px">Показано '
+    ? '<div class="u-c-hint u-text-xs" style="padding:0 0 6px">Показано '
       + num(niches.length) + ' ' + plural(niches.length, 'ниша', 'ниши', 'нишей')
       + ' из ' + num(nichesTotal)
       + ' · <span class="u-c-accent" onclick="adIntelMarketAllNiches()" style="cursor:pointer">показать все</span></div>'
@@ -495,10 +495,10 @@ async function adIntelMarketLoad() {
   // Средняя цена — главная цифра экрана: ради неё отчёт и открывают.
   let html = chips
     + '<div class="card u-m-0-0-8" style="padding:14px">'
-    + '<div class="u-text-sm u-c-hint">Средняя цена размещения'
+    + '<div class="u-c-hint u-text-sm">Средняя цена размещения'
     + (_adi.marketNiche ? ' в нише «' + esc(_adi.marketNiche) + '»' : '') + '</div>'
     + '<div style="font-size:24px;font-weight:700;margin-top:2px">' + adiRub(d.avg_price) + '</div>'
-    + '<div class="u-text-sm u-c-hint u-mt-6">Каналов: ' + num(d.total_channels)
+    + '<div class="u-c-hint u-mt-6 u-text-sm">Каналов: ' + num(d.total_channels)
     + ' · среднее качество ' + num(d.avg_quality) + ' из 100'
     + ' · рекламных постов ' + num(d.total_ad_posts) + '</div></div>';
   if (top.length) {
@@ -512,7 +512,7 @@ async function adIntelMarketLoad() {
   }
   if (advs.length) {
     html += '<div class="sec" style="padding-left:0">Кто покупает здесь рекламу · 30 дней</div>'
-      + '<div class="u-text-sm u-c-hint u-m-0-0-6">Вернувшийся рекламодатель — честный сигнал: он увидел результат и заплатил снова.</div>'
+      + '<div class="u-c-hint u-m-0-0-6 u-text-sm">Вернувшийся рекламодатель — честный сигнал: он увидел результат и заплатил снова.</div>'
       + advs.map(a => '<div class="li"><div class="li-body">'
         + '<div class="li-name">@' + esc(a.advertiser_username || '') + '</div>'
         + '<div class="li-sub">' + num(a.placements_count) + ' '

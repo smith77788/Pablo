@@ -9,10 +9,10 @@ function renderOwnerTelegramGuard(data) {
   const panel = document.getElementById('ownerTelegramGuard');
   if (!panel) return;
   const title = '<div class="sec">🛡 Мой Telegram-аккаунт</div>';
-  const note = '<p class="u-text-md u-c-hint">Здесь устройства вашего личного Telegram. Входы в Infragram показаны отдельно ниже; код Infragram не заменяет облачный пароль Telegram.</p>';
+  const note = '<p class="u-c-hint u-text-md">Здесь устройства вашего личного Telegram. Входы в Infragram показаны отдельно ниже; код Infragram не заменяет облачный пароль Telegram.</p>';
   if (data.connected !== true || data.verified !== true) {
     const heading = data.connected === true ? 'Принадлежность аккаунта не подтверждена' : 'Личный Telegram не подключён';
-    panel.innerHTML = title + '<div class="card" style="padding:12px">' + '<b>' + esc(heading) + '</b>' + note + '<p>' + esc(data.message || 'Для контроля устройств нужна авторизованная сессия именно вашего Telegram-аккаунта.') + '</p><p class="u-text-md">Нажмите «Подключить мой Telegram», выберите вход по номеру и добавьте свой личный аккаунт. После входа вернитесь сюда и обновите проверку. Аккаунт с другим Telegram ID не будет принят как ваш основной.</p><div class="actions u-gap-8 u-fw-wrap" style="display:flex"><button class="btn btn-p" onclick="openAccImportModal()">Подключить мой Telegram</button><button class="btn btn-s" onclick="loadOwnerTelegramGuard()">Проверить подключение</button></div></div>';
+    panel.innerHTML = title + '<div class="card" style="padding:12px">' + '<b>' + esc(heading) + '</b>' + note + '<p>' + esc(data.message || 'Для контроля устройств нужна авторизованная сессия именно вашего Telegram-аккаунта.') + '</p><p class="u-text-md">Нажмите «Подключить мой Telegram», выберите вход по номеру и добавьте свой личный аккаунт. После входа вернитесь сюда и обновите проверку. Аккаунт с другим Telegram ID не будет принят как ваш основной.</p><div class="actions u-fw-wrap u-gap-8" style="display:flex"><button class="btn btn-p" onclick="openAccImportModal()">Подключить мой Telegram</button><button class="btn btn-s" onclick="loadOwnerTelegramGuard()">Проверить подключение</button></div></div>';
     return;
   }
   const account = data.account || {};
@@ -23,10 +23,10 @@ function renderOwnerTelegramGuard(data) {
   const monitorText = monitoring.mode === 'notify_only' ? 'Режим: уведомлять о новых устройствах, без автоматического завершения сеансов.' : 'Режим фоновой проверки не подтверждён.';
   const monitorLast = monitoring.last_checked_at ? 'Последняя проверка устройств: '+String(monitoring.last_checked_at) : 'Время последней проверки ещё не подтверждено.';
   const list = Array.isArray(data.sessions) ? data.sessions : [];
-  let html = title + '<div class="card" style="padding:12px"><b>' + esc(identity || 'Ваш Telegram-аккаунт') + '</b>' + note + '<p>' + esc(password) + '</p><p class="u-text-md u-c-hint">' + esc(monitorText) + (Number.isFinite(interval) && interval > 0 ? ' '+esc('Фоновая проверка: интервал '+interval+' сек.; при задержках Telegram дольше.') : '') + '<br>' + esc(monitorLast) + '</p>';
+  let html = title + '<div class="card" style="padding:12px"><b>' + esc(identity || 'Ваш Telegram-аккаунт') + '</b>' + note + '<p>' + esc(password) + '</p><p class="u-c-hint u-text-md">' + esc(monitorText) + (Number.isFinite(interval) && interval > 0 ? ' '+esc('Фоновая проверка: интервал '+interval+' сек.; при задержках Telegram дольше.') : '') + '<br>' + esc(monitorLast) + '</p>';
   html += '<button class="btn btn-s" onclick="openOwnerTelegramPassword()">Настроить облачный пароль Telegram</button>';
   if (monitoring.recorded === false) html += '<p class="u-c-orange">Список получен, но результат проверки не записан. Повторные уведомления и фоновый контроль пока не подтверждены.</p>';
-  if (!data.can_close) html += '<p class="u-text-md u-c-orange">Telegram не разрешает завершать другие устройства из нового сеанса Infragram до истечения 24 часов. При срочной угрозе завершите чужой сеанс с вашего старого устройства: Telegram → Настройки → Устройства.</p>';
+  if (!data.can_close) html += '<p class="u-c-orange u-text-md">Telegram не разрешает завершать другие устройства из нового сеанса Infragram до истечения 24 часов. При срочной угрозе завершите чужой сеанс с вашего старого устройства: Telegram → Настройки → Устройства.</p>';
   if (data.message) html += '<p class="u-text-md">' + esc(data.message) + '</p>';
   if (!list.length) html += '<p>Сведения об устройствах не получены. Пустой список не подтверждает отсутствие чужих входов.</p>';
   list.forEach((session, index) => {
@@ -34,9 +34,9 @@ function renderOwnerTelegramGuard(data) {
     const label = [session.device, session.platform, session.app].filter(Boolean).join(' · ') || 'Неизвестное устройство';
     const where = [session.country, session.ip].filter(Boolean).join(' · ');
     const protectedSession = session.current || session.reserve || String(session.hash) === '0';
-    html += '<div class="u-ow-anywhere" style="border-top:1px solid var(--sep);padding:12px 0"><b>' + esc(label) + '</b><div class="u-text-sm u-c-hint">' + esc(flags.join(' · ') || 'Доверие не подтверждено') + '</div><div class="u-text-md">' + esc(where) + '<br>' + esc('Вход: '+ownerTelegramWhen(session.created)) + '<br>' + esc('Активность: '+ownerTelegramWhen(session.active)) + '</div>';
+    html += '<div class="u-ow-anywhere" style="border-top:1px solid var(--sep);padding:12px 0"><b>' + esc(label) + '</b><div class="u-c-hint u-text-sm">' + esc(flags.join(' · ') || 'Доверие не подтверждено') + '</div><div class="u-text-md">' + esc(where) + '<br>' + esc('Вход: '+ownerTelegramWhen(session.created)) + '<br>' + esc('Активность: '+ownerTelegramWhen(session.active)) + '</div>';
     if (!protectedSession) {
-      html += '<div class="actions u-gap-8 u-fw-wrap u-mt-8" style="display:flex"><button class="btn btn-s" onclick="ownerTelegramTrust('+esc(index)+')">' + esc(session.trusted ? 'Снять доверие' : 'Это моё устройство') + '</button>';
+      html += '<div class="actions u-fw-wrap u-gap-8 u-mt-8" style="display:flex"><button class="btn btn-s" onclick="ownerTelegramTrust('+esc(index)+')">' + esc(session.trusted ? 'Снять доверие' : 'Это моё устройство') + '</button>';
       if (data.can_close && !session.trusted) html += '<button class="btn btn-d" onclick="ownerTelegramClose('+esc(index)+')">Завершить сеанс</button>';
       html += '</div>';
     }

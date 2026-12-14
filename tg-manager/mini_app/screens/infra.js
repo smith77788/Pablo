@@ -60,18 +60,18 @@ function infraAuditRowHtml(a) {
       </div></summary>${_infraAuditDetail(a)}</details>`;
 }
 function _infraAuditDetail(a) {
-  const line = (k, v) => v ? `<div class="u-text-sm u-c-hint u-mt-4"><b>${esc(k)}:</b> ${v}</div>` : '';
+  const line = (k, v) => v ? `<div class="u-c-hint u-mt-4 u-text-sm"><b>${esc(k)}:</b> ${v}</div>` : '';
   const btns = [];
   if (a.operation_id) btns.push(`<button class="mini-btn" onclick="openOpDetail(${Number(a.operation_id)})">📋 Операция #${Number(a.operation_id)}</button>`);
   if (a.account_id) btns.push(`<button class="mini-btn" onclick="openAccount(${Number(a.account_id)})">👤 Аккаунт</button>`);
-  return `<div class="u-mt-6 u-bg-bg" style="padding:8px 10px;border-radius:10px">`
+  return `<div class="u-bg-bg u-mt-6" style="padding:8px 10px;border-radius:10px">`
     + line('Итог', esc(a.result_ru || a.result || ''))
     + line('Объект', `<span class="u-ow-anywhere">${esc(a.target || '')}</span>`)
     + line('Аккаунт', esc(a.account_label || '') + (a.account_pool ? ` · пул «${esc(infraPoolLabel(a.account_pool))}»` : ''))
     + line('Пауза Telegram', a.flood_wait_s ? `${num(a.flood_wait_s)} с` : '')
     + line('Длительность', a.duration_ms ? `${num(a.duration_ms)} мс` : '')
     + line('Технические подробности', a.error_raw ? `<code class="u-wb-break-word">${esc(a.error_raw)}</code>` : '')
-    + (btns.length ? `<div class="u-gap-6 u-fw-wrap u-mt-8" style="display:flex">${btns.join('')}</div>` : '')
+    + (btns.length ? `<div class="u-fw-wrap u-gap-6 u-mt-8" style="display:flex">${btns.join('')}</div>` : '')
     + `</div>`;
 }
 // ── Пулы ────────────────────────────────────────────────────────────────────
@@ -125,7 +125,7 @@ async function openInfra() {
 
     INFRA_POOLS = d.pools_full || (d.pools || []).map(p => ({pool: p.pool, label: infraPoolLabel(p.pool), total: p.cnt, alive: p.cnt}));
     INFRA_UNPOOLED = d.unpooled || {total: 0, alive: 0};
-    const actions = `<div class="u-gap-8 u-fw-wrap" style="display:flex;padding:4px 16px 10px">
+    const actions = `<div class="u-fw-wrap u-gap-8" style="display:flex;padding:4px 16px 10px">
         <button class="mini-btn" onclick="infraPoolCreate()">➕ Новый пул</button>
         <button class="mini-btn" onclick="infraPoolRebalance()">⚖️ Разложить по здоровью</button>
       </div>`;
@@ -199,13 +199,13 @@ function _infraCopilotRender() {
         <div class="row-body">
           <div class="row-name">${esc(r.severity_label || '')} ${esc(r.title || '')}</div>
           <div class="row-val u-ws-normal">${esc(r.explanation || '')}</div>
-          <div class="row-val u-ws-normal u-c-hint">💡 ${esc(r.recommendation || '')}</div>
+          <div class="row-val u-c-hint u-ws-normal">💡 ${esc(r.recommendation || '')}</div>
           <div class="row-val u-c-hint">${esc(r.category_label || '')}</div>
         </div>
       </div>`).join('') + '</div>'
       + moreBtn(ICO_ROWS.length, ICO_TOTAL, 'infraCopilot(1)');
   }
-  out += `<button class="btn btn-s u-w-100p u-mt-8" onclick="infraCopilot()">↺ Разобрать заново</button>`;
+  out += `<button class="btn btn-s u-mt-8 u-w-100p" onclick="infraCopilot()">↺ Разобрать заново</button>`;
   txt('infraCopilot', out);
 }
 
@@ -235,12 +235,12 @@ async function infraPressure() {
             : score >= 31 ? 'var(--yellow,#eab308)' : 'var(--green)';
   const bd = d.breakdown || {};
   let out = '<div class="card u-m-0-0-8" style="padding:12px">'
-    + '<div class="u-jc-space-between u-ai-baseline u-gap-8" style="display:flex">'
-    + '<div style="font-size:26px;font-weight:700;color:' + col + '">' + num(score) + '<span class="u-text-base u-c-hint">/100</span></div>'
+    + '<div class="u-ai-baseline u-gap-8 u-jc-space-between" style="display:flex">'
+    + '<div style="font-size:26px;font-weight:700;color:' + col + '">' + num(score) + '<span class="u-c-hint u-text-base">/100</span></div>'
     + '<div style="font-size:var(--fs-md);color:' + col + '">' + esc((d.level_emoji || '') + ' ' + (d.level_label || '')) + '</div></div>'
     + '<div class="u-m-8-0-2" style="height:8px;border-radius:5px;background:var(--bg2);overflow:hidden">'
     + '<div style="height:100%;width:' + Math.max(2, Math.min(100, score)) + '%;background:' + col + '"></div></div>'
-    + '<div class="u-text-sm u-c-hint">' + esc(infraPressureHint(score)) + '</div></div>';
+    + '<div class="u-c-hint u-text-sm">' + esc(infraPressureHint(score)) + '</div></div>';
   const comp = listOf(d, 'components');
   if (comp.length) {
     out += '<div class="lst">' + comp.map(c =>
@@ -318,7 +318,7 @@ function _infraAdviceRender() {
       </div>`).join('') + '</div>'
       + moreBtn(IAD_ROWS.length, IAD_TOTAL, 'infraAdvice(1)');
   }
-  out += `<button class="btn btn-s u-w-100p u-mt-8" onclick="infraAdvice()">↺ Проверить заново</button>`;
+  out += `<button class="btn btn-s u-mt-8 u-w-100p" onclick="infraAdvice()">↺ Проверить заново</button>`;
   txt('infraAdvice', out);
 }
 
@@ -763,7 +763,7 @@ function _topoRender() {
              style="display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:8px;background:var(--bg)">
           <span>${c.kind === 'group' ? '👥' : '📢'}</span>
           <span class="u-f-1 u-minw-0 u-to-ellipsis u-ws-nowrap" style="overflow:hidden">${esc(_chName(c))}</span>
-          ${c.members != null ? `<span class="u-text-sm u-c-hint">${num(c.members)}</span>` : ''}
+          ${c.members != null ? `<span class="u-c-hint u-text-sm">${num(c.members)}</span>` : ''}
         </div>`).join('') + `</div>` : '';
     return `<div class="row u-ai-flex-start">
         <div class="row-ico tap" style="background:var(--bg-blue-16)" onclick="openAccount(${Number(a.acc_id)})" role="button" tabindex="0" title="Карточка аккаунта">📱</div>

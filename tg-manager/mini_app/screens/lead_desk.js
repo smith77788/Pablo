@@ -89,7 +89,7 @@ function _ldRender(d) {
       <div class="u-text-base">${esc(who)} <span class="u-c-hint u-text-sm">${esc(_ldWhen(l.last_at))}</span></div>
       <div class="li-sub u-ws-normal">${esc(tail)}</div></div>`;
   }).join('') || '<div class="li-sub" style="padding:8px 0">Пока никого. Новые люди появятся здесь после первого уведомления.</div>';
-  const tpls = (d.templates || []).map(t => `<div class="row u-gap-8 u-ai-flex-start" style="padding:8px 0;border-top:1px solid var(--sep);display:flex">
+  const tpls = (d.templates || []).map(t => `<div class="row u-ai-flex-start u-gap-8" style="padding:8px 0;border-top:1px solid var(--sep);display:flex">
       <div class="u-f-1 u-minw-0"><div class="row-name u-text-base">${esc(t.title)}${t.custom ? '' : ' <span class="u-c-hint u-text-sm">встроенный</span>'}</div>
       <div class="li-sub u-ws-pre-wrap">${esc(t.body)}</div></div>
       ${t.custom ? `<button class="btn btn-s" data-template-id="${Number(t.id)}" onclick="_ldDelTpl(${Number(t.id)},this)" aria-label="Удалить шаблон">🗑</button>` : ''}</div>`).join('');
@@ -101,7 +101,7 @@ function _ldRender(d) {
     <div style="padding:8px 0;border-top:1px solid var(--sep)">
       <input id="ldTplTitle" maxlength="32" placeholder="Название кнопки (необязательно)" style="width:100%;margin-bottom:6px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:var(--radius);padding:8px">
       <textarea id="ldTplBody" maxlength="4000" rows="3" placeholder="Текст сообщения человеку" style="width:100%;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:var(--radius);padding:8px"></textarea>
-      <button class="btn btn-s u-w-100p u-mt-6" onclick="_ldAddTpl()">➕ Добавить шаблон</button>
+      <button class="btn btn-s u-mt-6 u-w-100p" onclick="_ldAddTpl()">➕ Добавить шаблон</button>
     </div>
     <div class="u-mt-10" style="font-weight:600">Последние люди</div>
     ${leads}`);

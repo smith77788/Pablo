@@ -47,7 +47,7 @@ function _fgRender(d) {
   h += '<div style="padding:10px 12px;border-radius:10px;margin-bottom:10px;background:' +
     (on ? 'rgba(52,211,153,.10)' : 'var(--bg2)') + '">' +
     '<b>' + (on ? '🛡 Защита включена' : '⚪️ Защита выключена') + '</b>' +
-    '<div class="u-text-sm u-c-hint u-mt-3">' +
+    '<div class="u-c-hint u-mt-3 u-text-sm">' +
     (on ? 'Бот под наблюдением. Обычные подписчики не затрагиваются — реагируем только на резкий всплеск.'
         : 'Ничего не меняется. Если вы намеренно используете накрутку для продвижения — так и оставьте.') +
     '</div></div>';
@@ -55,7 +55,7 @@ function _fgRender(d) {
   // «Как это работает» — раскрывающийся блок, чтобы не пугать простыней текста
   h += '<details class="u-mb-12" style="background:var(--bg2);border-radius:10px;padding:8px 12px">' +
     '<summary style="cursor:pointer;font-weight:500">❓ Как это работает и что выбрать</summary>' +
-    '<div class="u-text-md u-c-hint u-mt-8 u-lh-1_5">' +
+    '<div class="u-c-hint u-lh-1_5 u-mt-8 u-text-md">' +
     '<p>Защита ловит <b>накрутку по скорости</b>: если на бота вдруг подписывается ' +
     'намного больше людей в минуту, чем обычно, — это почти всегда боты. Такой всплеск ' +
     'нельзя «замаскировать под живого», поэтому обойти защиту, в отличие от проверки по ' +
@@ -78,14 +78,14 @@ function _fgRender(d) {
   if (ep) {
     h += '<div class="u-mb-10" style="padding:10px 12px;background:rgba(248,113,113,.10);border-radius:10px">' +
       '<div class="u-c-red" style="font-weight:600">⚠️ Прямо сейчас идёт всплеск</div>' +
-      '<div class="u-text-sm u-c-hint u-mt-4">Пик: ' +
+      '<div class="u-c-hint u-mt-4 u-text-sm">Пик: ' +
       esc(String(ep.peak_per_min || 0)) + ' новых/мин · помечено в этой атаке: ' +
       esc(String(ep.suspected_count || 0)) + '. Можно «Заблокировать волну» и «Очистить» ниже.</div></div>';
   }
   h += '<div class="u-gap-8 u-mb-14" style="display:flex">' +
     '<div class="u-f-1" style="padding:10px;background:var(--bg2);border-radius:10px">' +
     '<div style="font-size:20px;font-weight:600">' + suspects + '</div>' +
-    '<div class="u-text-xs u-c-hint">помечено накрученными (вне рассылок)</div></div></div>';
+    '<div class="u-c-hint u-text-xs">помечено накрученными (вне рассылок)</div></div></div>';
 
   // Режим
   h += '<div class="sec">1. Режим защиты</div>';
@@ -96,7 +96,7 @@ function _fgRender(d) {
       '<input type="radio" name="fg_mode" value="' + m[0] + '"' + (cfg.mode === m[0] ? ' checked' : '') +
       ' style="margin-top:3px">' +
       '<div><div style="font-weight:500">' + esc(m[1]) + rec + '</div>' +
-      '<div class="u-text-sm u-c-hint">' + esc(m[2]) + '</div></div></label>';
+      '<div class="u-c-hint u-text-sm">' + esc(m[2]) + '</div></div></label>';
   }).join('');
 
   // Порог
@@ -110,24 +110,24 @@ function _fgRender(d) {
     'часть накрутки проскочит. Начните с 30 и подстройте по факту.</div></div>';
 
   h += '<button class="btn btn-p u-w-100p" style="margin:6px 0 6px" onclick="fgSave()">💾 Сохранить настройки</button>';
-  h += '<button class="btn btn-s u-w-100p u-m-0-0-4" onclick="fgApplyAll()">📋 Применить эти настройки ко всем ботам</button>';
-  h += '<div class="u-text-sm u-c-hint" style="padding:0 2px 18px">Тот же режим и порог встанут на каждого вашего бота — не нужно открывать их по одному.</div>';
+  h += '<button class="btn btn-s u-m-0-0-4 u-w-100p" onclick="fgApplyAll()">📋 Применить эти настройки ко всем ботам</button>';
+  h += '<div class="u-c-hint u-text-sm" style="padding:0 2px 18px">Тот же режим и порог встанут на каждого вашего бота — не нужно открывать их по одному.</div>';
 
   // Быстрые действия
   h += '<div class="sec">3. Быстрая очистка и блок</div>';
-  h += '<div class="u-text-sm u-c-hint" style="padding:0 2px 8px">' +
+  h += '<div class="u-c-hint u-text-sm" style="padding:0 2px 8px">' +
     'Если атака уже прошла или защита была выключена — пометьте и уберите накрученных вручную.</div>';
   h += '<div class="u-gap-8 u-mb-4" style="display:flex">' +
     '<input type="number" id="fg_minutes" min="1" value="10" class="inp" style="flex:1" placeholder="минут">' +
     '<button class="btn btn-s u-f-2" onclick="fgFlagRecent()">🚫 Заблокировать волну</button></div>' +
-    '<div class="u-text-sm u-c-hint" style="padding:0 2px 12px">Пометит всех, кто подписался за указанное число минут ' +
+    '<div class="u-c-hint u-text-sm" style="padding:0 2px 12px">Пометит всех, кто подписался за указанное число минут ' +
     '(например, за время атаки). Их можно потом «Очистить».</div>';
-  h += '<button class="btn btn-s u-w-100p u-mb-4" onclick="fgPurge(false)">🧹 Очистить накрученных — мягко</button>';
-  h += '<div class="u-text-sm u-c-hint" style="padding:0 2px 10px">Убирает помеченных из аудитории рассылок. Строки остаются — можно вернуть кнопкой ниже.</div>';
-  h += '<button class="btn btn-s u-w-100p u-c-red u-mb-4" onclick="fgPurge(true)">🗑 Удалить накрученных — безвозвратно</button>';
-  h += '<div class="u-text-sm u-c-hint" style="padding:0 2px 10px">Полностью удаляет помеченных из базы бота. Отменить нельзя.</div>';
+  h += '<button class="btn btn-s u-mb-4 u-w-100p" onclick="fgPurge(false)">🧹 Очистить накрученных — мягко</button>';
+  h += '<div class="u-c-hint u-text-sm" style="padding:0 2px 10px">Убирает помеченных из аудитории рассылок. Строки остаются — можно вернуть кнопкой ниже.</div>';
+  h += '<button class="btn btn-s u-c-red u-mb-4 u-w-100p" onclick="fgPurge(true)">🗑 Удалить накрученных — безвозвратно</button>';
+  h += '<div class="u-c-hint u-text-sm" style="padding:0 2px 10px">Полностью удаляет помеченных из базы бота. Отменить нельзя.</div>';
   h += '<button class="btn btn-s u-w-100p" style="margin-bottom:20px" onclick="fgUnflag()">↩️ Снять все флаги (вернуть в аудиторию)</button>';
-  h += '<div class="u-text-sm u-c-hint" style="padding:0 2px 24px">Используйте, если защита пометила живых людей — снимает флаг «накрутка» со всех и возвращает их в аудиторию.</div>';
+  h += '<div class="u-c-hint u-text-sm" style="padding:0 2px 24px">Используйте, если защита пометила живых людей — снимает флаг «накрутка» со всех и возвращает их в аудиторию.</div>';
   return h;
 }
 

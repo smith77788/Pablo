@@ -124,7 +124,7 @@ function _rkhRender() {
   const rows = RKH_ROWS;
   let h = `<div class="modal-title">📈 ${esc(RKH_WORD || 'История позиций')}</div>`;
   if (!rows.length) {
-    h += `<div class="u-text-md u-c-hint u-lh-1_6">
+    h += `<div class="u-c-hint u-lh-1_6 u-text-md">
       Замеров пока нет. Позиция в поиске Telegram не считается сама: откройте
       поиск, найдите своего бота по этому слову и запишите строку, на которой
       он стоит. Из этих замеров и собирается история с трендом.
@@ -157,10 +157,10 @@ function _rkhRender() {
       allLabel: 'Показаны все замеры',
     });
   }
-  h += `<div class="u-gap-8 u-mt-12 u-fw-wrap" style="display:flex">
+  h += `<div class="u-fw-wrap u-gap-8 u-mt-12" style="display:flex">
     <button class="btn btn-p u-f-1-1-auto" onclick="rkRecord(false)">Записать замер</button>
     <button class="btn btn-s u-f-1-1-auto" onclick="rkRecord(true)">Не нашёлся</button>
   </div>
-  <button class="btn btn-s u-w-100p u-mt-8" onclick="rkhClose()">Закрыть</button>`;
+  <button class="btn btn-s u-mt-8 u-w-100p" onclick="rkhClose()">Закрыть</button>`;
   txt('rkhBody', h);
 }

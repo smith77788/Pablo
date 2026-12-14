@@ -37,7 +37,7 @@ async function openOperationCleanup(opId, context = null) {
   overlay.innerHTML = '<div class="modal" role="dialog" aria-modal="true" aria-label="Уборка по итогам проверки">'
     + '<div class="modal-title">Уборка по итогам проверки</div>'
     + '<div data-cleanup-body></div><div data-cleanup-notice role="status" class="field-note"></div>'
-    + '<button type="button" class="btn btn-s u-w-100p u-mt-12" data-cleanup-close>Закрыть</button></div>';
+    + '<button type="button" class="btn btn-s u-mt-12 u-w-100p" data-cleanup-close>Закрыть</button></div>';
   const body = overlay.querySelector('[data-cleanup-body]');
   const notice = overlay.querySelector('[data-cleanup-notice]');
   const close = overlay.querySelector('[data-cleanup-close]');
@@ -227,7 +227,7 @@ async function openOperationCleanup(opId, context = null) {
         + Object.entries(statusText).map(([key, label]) => `<option value="${key}">${label}</option>`).join('')
         + '</select></div><div class="field"><label for="opCleanupSearch">Найти ресурс</label>'
         + '<input type="search" class="inp" id="opCleanupSearch" placeholder="Название или точный ID" autocomplete="off"></div>'
-        + '<div class="u-gap-8 u-mb-8 u-fw-wrap" style="display:flex">'
+        + '<div class="u-fw-wrap u-gap-8 u-mb-8" style="display:flex">'
         + '<button type="button" class="btn btn-s" data-cleanup-select-all>Выбрать доступные</button>'
         + '<button type="button" class="btn btn-s" data-cleanup-clear>Снять выбор</button>'
         + '<button type="button" class="btn btn-s" data-cleanup-selected aria-pressed="false">Только выбранные</button></div>'
@@ -236,8 +236,8 @@ async function openOperationCleanup(opId, context = null) {
         + '<button type="button" class="btn btn-s" data-cleanup-prev>Назад</button> '
         + '<span data-cleanup-page role="status"></span> '
         + '<button type="button" class="btn btn-s" data-cleanup-next>Вперёд</button></div>'
-        + '<button type="button" class="btn btn-p u-w-100p u-mt-12" data-cleanup-preview>Проверить план</button>'
-        + '<button type="button" class="btn btn-s u-w-100p u-mt-8" data-cleanup-recheck hidden>Обновить список и проверить выбор</button>';
+        + '<button type="button" class="btn btn-p u-mt-12 u-w-100p" data-cleanup-preview>Проверить план</button>'
+        + '<button type="button" class="btn btn-s u-mt-8 u-w-100p" data-cleanup-recheck hidden>Обновить список и проверить выбор</button>';
       const action = body.querySelector('[data-cleanup-action]');
       const project = body.querySelector('[data-cleanup-project]');
       const projectField = body.querySelector('[data-cleanup-project-field]');
@@ -536,7 +536,7 @@ async function openOperationCleanup(opId, context = null) {
       + (scope ? ' · ' + esc(scope) : '') + '</div>'
       + '<div data-cleanup-review></div>'
       + (!applied.length ? '<div class="field-note">Сервер не вернул результаты по ресурсам.</div>' : '')
-      + '<button type="button" class="btn btn-s u-w-100p u-mt-12" data-cleanup-refresh>Обновить список</button>';
+      + '<button type="button" class="btn btn-s u-mt-12 u-w-100p" data-cleanup-refresh>Обновить список</button>';
     renderReview(applied, item => [successful(item) ? successLabel : outcomeText[item.outcome] || 'Нет подтверждения изменения',
       successful(item) ? '' : item.reason, statusText[item.status], item.finding_reason].filter(Boolean).join(' · '),
     successful,
@@ -561,8 +561,8 @@ async function openOperationCleanup(opId, context = null) {
     body.innerHTML = `<div class="field-note" data-cleanup-summary tabindex="-1">${esc(summary)}</div>`
       + '<div data-cleanup-review></div>'
       + (!items.length ? '<div class="field-note">Сейчас нет ресурсов для этого действия.</div>' : '')
-      + (readyCount && preview.token ? `<button type="button" class="btn btn-p u-w-100p u-mt-12" data-cleanup-apply>Подтвердить · ${readyCount}</button>` : '')
-      + '<button type="button" class="btn btn-s u-w-100p u-mt-8" data-cleanup-reload>Вернуться к выбору</button>';
+      + (readyCount && preview.token ? `<button type="button" class="btn btn-p u-mt-12 u-w-100p" data-cleanup-apply>Подтвердить · ${readyCount}</button>` : '')
+      + '<button type="button" class="btn btn-s u-mt-8 u-w-100p" data-cleanup-reload>Вернуться к выбору</button>';
     const reload = body.querySelector('[data-cleanup-reload]');
     reload.onclick = restoreSelection;
     const apply = body.querySelector('[data-cleanup-apply]');

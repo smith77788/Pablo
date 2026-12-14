@@ -45,7 +45,7 @@ function _cilRender(contactId, d) {
         '<div class="row-val">' + esc(String(h.created_at || '').slice(0, 16).replace('T', ' ')) +
         '</div></div></div>'
       ).join('') + '</div>'
-    : '<div class="u-text-md u-c-hint" style="padding:4px 0">Инвайтов не найдено</div>';
+    : '<div class="u-c-hint u-text-md" style="padding:4px 0">Инвайтов не найдено</div>';
   const badge = optedOut
     ? '<span class="badge b-rd">🚫 В реестре «не приглашать»</span>'
     : '<span class="badge b-gr">✅ Можно приглашать</span>';

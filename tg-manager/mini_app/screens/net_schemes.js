@@ -137,7 +137,7 @@ function _nsTemplates() {
             <div class="li-sub">${esc(sub)}</div>
           </div>
         </div>
-        ${t.description ? `<div class="u-text-sm u-c-hint u-mt-6">${esc(String(t.description))}</div>` : ''}
+        ${t.description ? `<div class="u-c-hint u-mt-6 u-text-sm">${esc(String(t.description))}</div>` : ''}
         <div class="u-gap-8 u-mt-8" style="display:flex">
           <button class="btn btn-p" style="padding:6px 10px;font-size:var(--fs-sm)" onclick="nsDeploy(${Number(t.id)},'${escJs(String(t.name || ''))}')">Развернуть</button>
           <button class="btn btn-s" style="padding:6px 10px;font-size:var(--fs-sm)" onclick="nsDeleteTemplate(${Number(t.id)},'${escJs(String(t.name || ''))}')">Удалить</button>
@@ -165,12 +165,12 @@ function _nsNewForm() {
   const types = Object.keys(NS_TYPE_RU);
   return `<details class="card u-m-12-16" style="padding:12px">
     <summary style="font-weight:600;cursor:pointer">➕ Новая схема</summary>
-    <div class="u-mt-10 u-fd-column u-gap-8" style="display:flex">
+    <div class="u-fd-column u-gap-8 u-mt-10" style="display:flex">
       <input id="nsTplName" class="inp" placeholder="Название: «Канал + чат + бот»" maxlength="120">
       <select id="nsTplType" class="inp">${types.map(t => `<option value="${esc(t)}">${esc(nsTypeRu(t))}</option>`).join('')}</select>
       <textarea id="nsTplDesc" class="inp" rows="2" placeholder="Для чего эта схема" maxlength="600"></textarea>
       <button class="btn btn-p" onclick="nsCreateTemplate()">Создать схему</button>
-      <div class="u-text-sm u-c-hint">Узлы и связи добавляются после создания — на экране самого экземпляра.</div>
+      <div class="u-c-hint u-text-sm">Узлы и связи добавляются после создания — на экране самого экземпляра.</div>
     </div>
   </details>`;
 }
@@ -181,7 +181,7 @@ function _nsDetail() {
   const nodes = listOf(d, 'nodes'), edges = listOf(d, 'edges');
   let h = `<div class="card u-m-12-16" style="padding:12px">
     <div style="font-weight:600">${esc(String(inst.name || ('Экземпляр #' + (inst.id || ''))))}</div>
-    <div class="u-text-md u-c-hint u-mt-4">${esc([inst.status || '', inst.created_at ? ago(inst.created_at) : ''].filter(Boolean).join(' · '))}</div>
+    <div class="u-c-hint u-mt-4 u-text-md">${esc([inst.status || '', inst.created_at ? ago(inst.created_at) : ''].filter(Boolean).join(' · '))}</div>
     <button class="btn btn-s u-mt-10" onclick="nsBack()">◀️ К списку</button>
   </div>`;
   h += '<div class="sec">📍 Узлы' + (nodes.length ? ' — ' + num(nodes.length) : '') + '</div>';
@@ -190,13 +190,13 @@ function _nsDetail() {
       <div class="li-name">${esc(String(n.title || n.name || n.node_type || ('Узел #' + n.id)))}</div>
       <div class="li-sub">${esc([n.node_type || '', n.status || '', n.external_id ? String(n.external_id) : ''].filter(Boolean).join(' · '))}</div>
     </div></div>`).join('') + '</div>'
-    : '<div class="u-text-md u-c-hint" style="padding:0 16px">Узлов пока нет: экземпляр создан, но ресурсы к нему не привязаны.</div>';
+    : '<div class="u-c-hint u-text-md" style="padding:0 16px">Узлов пока нет: экземпляр создан, но ресурсы к нему не привязаны.</div>';
   h += '<div class="sec">🔗 Связи' + (edges.length ? ' — ' + num(edges.length) : '') + '</div>';
   h += edges.length ? '<div class="lst">' + edges.map(e =>
     `<div class="li"><div class="ava">🔗</div><div class="li-body">
       <div class="li-name">${esc(String(e.edge_type || 'связь'))}</div>
       <div class="li-sub">${esc(String(e.from_node_id || '?') + ' → ' + String(e.to_node_id || '?'))}</div>
     </div></div>`).join('') + '</div>'
-    : '<div class="u-text-md u-c-hint" style="padding:0 16px 12px">Связей пока нет.</div>';
+    : '<div class="u-c-hint u-text-md" style="padding:0 16px 12px">Связей пока нет.</div>';
   return h;
 }

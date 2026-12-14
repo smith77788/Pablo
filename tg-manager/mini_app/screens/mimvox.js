@@ -43,7 +43,7 @@ function createMimvoxCore() {
     el.id = 's-mimvox'; el.className = 'screen';
     el.innerHTML = '<div class="hdr"><button class="back" onclick="back()" aria-label="Назад">←</button>' +
       '<div class="hdr-title">Озвучка Mimvox</div><button class="back" onclick="openMimvox()" aria-label="Проверить подключение">⟳</button></div>' +
-      '<div class="sb u-ow-anywhere u-minw-0" style="padding:12px 16px">' +
+      '<div class="sb u-minw-0 u-ow-anywhere" style="padding:12px 16px">' +
       '<div class="ui-block u-m-0-0-12"><p>Озвучьте текст своим голосом или голосом, на использование которого получено разрешение. Аудио можно прослушать и скачать. Сообщения и публикации автоматически не отправляются.</p>' +
       '<p class="hint">Текст передаётся настроенному серверу Mimvox. Голоса и модели хранятся на нём.</p></div>' +
       '<div id="mimvoxConnection" role="status" aria-live="polite"></div>' +

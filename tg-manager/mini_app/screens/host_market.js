@@ -159,17 +159,17 @@ async function hmBuy() {
     }
     txt('hmBody', `<div class="card u-m-12-16" style="padding:14px">
       <div class="u-mb-8" style="font-weight:600">💳 Счёт на подключение</div>
-      <div class="u-text-md u-c-hint u-lh-1_6">
+      <div class="u-c-hint u-lh-1_6 u-text-md">
         Переведите <b>ровно</b> ${esc(String(r.amount_usdt))} USDT (TRC-20) на адрес ниже.
         Сумма с копейками закреплена за вашим счётом — по ней платёж и узнаётся,
         поэтому не округляйте её.
       </div>
       <div class="u-ai-center u-gap-8 u-mt-10" style="display:flex">
-        <code class="u-wb-break-all u-text-sm u-f-1">${esc(String(r.wallet))}</code>
+        <code class="u-f-1 u-text-sm u-wb-break-all">${esc(String(r.wallet))}</code>
         <button class="btn btn-s" style="flex:0 0 auto" onclick="hmCopyWallet('${escJs(String(r.wallet))}')">Копировать</button>
       </div>
-      <div class="u-text-sm u-c-hint u-mt-10">Доступ включится сам, когда перевод подтвердится в сети. Счёт: ${esc(String(r.reference || ''))}</div>
-      <button class="btn btn-s u-w-100p u-mt-12" onclick="loadHostMarket()">Проверить доступ</button>
+      <div class="u-c-hint u-mt-10 u-text-sm">Доступ включится сам, когда перевод подтвердится в сети. Счёт: ${esc(String(r.reference || ''))}</div>
+      <button class="btn btn-s u-mt-12 u-w-100p" onclick="loadHostMarket()">Проверить доступ</button>
     </div>`);
   } catch (e) {
     toast('⚠️ ' + errRu(e, 'Не удалось оформить покупку'));
@@ -265,12 +265,12 @@ function _hmLocked(st) {
   return `<div class="card u-m-12-16 u-ta-center" style="padding:16px">
     <div style="font-size:34px">🖥</div>
     <div class="u-m-6-0-4" style="font-weight:600">Серверы и прокси</div>
-    <div class="u-text-md u-c-hint u-lh-1_6">
+    <div class="u-c-hint u-lh-1_6 u-text-md">
       Отдельный модуль: берите в аренду сервер или прокси у других владельцев —
       или сдавайте свои и получайте за это оплату. Плата за модуль разовая.
     </div>
     <div style="font-weight:600;margin:12px 0 2px">${esc(hmPrice(st.price_usd))}</div>
-    <div class="u-text-sm u-c-hint">один раз, без подписки</div>
+    <div class="u-c-hint u-text-sm">один раз, без подписки</div>
     <button class="btn btn-p" id="hmBuyBtn" style="margin-top:12px" onclick="hmBuy()">Подключить модуль</button>
   </div>`;
 }
@@ -299,7 +299,7 @@ function _hmOfferRow(o, mine) {
       </div>
       ${act}
     </div>
-    ${o.description ? `<div class="u-text-sm u-c-hint u-mt-6">${esc(String(o.description))}</div>` : ''}
+    ${o.description ? `<div class="u-c-hint u-mt-6 u-text-sm">${esc(String(o.description))}</div>` : ''}
   </div>`;
 }
 
@@ -376,7 +376,7 @@ function _hmNewForm(st) {
   const periods = Array.isArray(st.periods) ? st.periods : Object.keys(HM_PERIOD_RU);
   return `<details id="hmNewForm" class="card" style="margin:12px 16px;padding:12px">
     <summary style="font-weight:600;cursor:pointer">➕ Выставить своё предложение</summary>
-    <div class="u-mt-10 u-fd-column u-gap-8" style="display:flex">
+    <div class="u-fd-column u-gap-8 u-mt-10" style="display:flex">
       <input id="hmNewTitle" class="inp" placeholder="Название: «Сервер 4 ядра, Германия»" maxlength="120">
       <select id="hmNewKind" class="inp">${kinds.map(k => `<option value="${esc(k)}">${esc(hmKindRu(k))}</option>`).join('')}</select>
       <div class="u-gap-8" style="display:flex">
@@ -399,6 +399,6 @@ function _hmAdmin(st) {
       <input id="hmPriceInp" class="inp" type="number" min="1" step="1" value="${esc(String(st.price_usd || ''))}" style="flex:1">
       <button class="btn btn-s" onclick="hmSetPrice()">Сохранить</button>
     </div>
-    <div class="u-text-sm u-c-hint u-mt-6">Цена в USD, разовая плата за доступ к модулю.</div>
+    <div class="u-c-hint u-mt-6 u-text-sm">Цена в USD, разовая плата за доступ к модулю.</div>
   </div>`;
 }

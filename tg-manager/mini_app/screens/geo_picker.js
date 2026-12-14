@@ -186,7 +186,7 @@ function gpGeoRenderCities() {
     gpUpdateCityCount();
     return;
   }
-  list.innerHTML=state.cities.length ? state.cities.map((city,index)=>`<label class="chk-row u-gap-8 u-ai-flex-start" style="display:flex;padding:8px 0;border-bottom:1px solid var(--sep)"><input type="checkbox" class="gp-city-cb" value="${esc(gpCityKey(city))}" ${esc(state.selected.has(gpCityKey(city))?'checked':'')} onchange="gpGeoChoose(${esc(index)},this.checked)" style="flex-shrink:0;margin-top:4px"><span>${esc(city.city_native||city.city)}<small class="u-c-hint" style="display:block">${esc([city.region_native||city.region,city.country_native||city.country,city.population ? Number(city.population).toLocaleString('ru-RU')+' чел.' : ''].filter(Boolean).join(' · '))}</small></span></label>`).join('') : '<div style="padding:12px">Города не найдены. Измените фильтры.</div>';
+  list.innerHTML=state.cities.length ? state.cities.map((city,index)=>`<label class="chk-row u-ai-flex-start u-gap-8" style="display:flex;padding:8px 0;border-bottom:1px solid var(--sep)"><input type="checkbox" class="gp-city-cb" value="${esc(gpCityKey(city))}" ${esc(state.selected.has(gpCityKey(city))?'checked':'')} onchange="gpGeoChoose(${esc(index)},this.checked)" style="flex-shrink:0;margin-top:4px"><span>${esc(city.city_native||city.city)}<small class="u-c-hint" style="display:block">${esc([city.region_native||city.region,city.country_native||city.country,city.population ? Number(city.population).toLocaleString('ru-RU')+' чел.' : ''].filter(Boolean).join(' · '))}</small></span></label>`).join('') : '<div style="padding:12px">Города не найдены. Измените фильтры.</div>';
   pages.innerHTML=state.filtered===0?'':`<button type="button" class="btn-sm" ${esc(state.offset===0?'disabled':'')} onclick="gpLoadPresetCities(GP_GEO_PICKER.key,Math.max(0,GP_GEO_PICKER.offset-50))">← Назад</button><span class="u-text-sm">${esc(state.filtered ? state.offset+1 : 0)}–${esc(state.offset+state.cities.length)} из ${esc(state.filtered)}</span><button type="button" class="btn-sm" ${esc(state.next===null?'disabled':'')} onclick="gpLoadPresetCities(GP_GEO_PICKER.key,GP_GEO_PICKER.next)">Далее →</button>`;
   gpUpdateCityCount();
 }
@@ -294,7 +294,7 @@ function gpGeoRenderSelected() {
   state.selectedPage=Math.max(0,Math.min(last,state.selectedPage));
   const start=state.selectedPage*size;
   const slice=matches.slice(start,start+size);
-  const results=`<div class="u-text-sm u-c-hint" role="status">${matches.length
+  const results=`<div class="u-c-hint u-text-sm" role="status">${matches.length
       ?'Выбранные: '+(start+1)+'–'+(start+slice.length)+' из '+matches.length
       :'Нет выбранных городов по этому фильтру.'}</div>
     <div>${slice.map(([key,city])=>{
@@ -304,7 +304,7 @@ function gpGeoRenderSelected() {
         data-gp-selected-key="${esc(key)}" onclick="gpGeoRemoveSelectedKey(this.dataset.gpSelectedKey)"
         aria-label="Убрать ${esc(label)}${where?', '+esc(where):''}">${esc(label)}${where?' · '+esc(where):''} ×</button>`;
     }).join('')}</div>
-    ${last?`<div class="u-gap-8 u-fw-wrap" style="display:flex">
+    ${last?`<div class="u-fw-wrap u-gap-8" style="display:flex">
       <button type="button" class="btn-sm" ${state.selectedPage===0?'disabled':''} onclick="gpGeoSelectedMove(-1)">Предыдущие</button>
       <button type="button" class="btn-sm" ${state.selectedPage===last?'disabled':''} onclick="gpGeoSelectedMove(1)">Следующие</button>
     </div>`:''}`;

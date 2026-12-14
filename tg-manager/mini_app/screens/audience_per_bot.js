@@ -86,7 +86,7 @@ function _apbSegments(d) {
   return '<div class="lst">' + segments.map(s => `<div class="li">
     <div class="li-body">
       <div class="li-name">${esc(s.name || '')}</div>
-      <div class="li-sub u-ws-normal u-ow-anywhere">${apbNum(s.user_count)} чел. · ${apbPct(s.percentage)}${s.avg_engagement ? ' · в среднем ' + apbNum(s.avg_engagement) + ' сообщ.' : ''}</div>
-      ${s.description ? '<div class="li-sub u-ws-normal u-ow-anywhere">' + esc(s.description) + '</div>' : ''}
+      <div class="li-sub u-ow-anywhere u-ws-normal">${apbNum(s.user_count)} чел. · ${apbPct(s.percentage)}${s.avg_engagement ? ' · в среднем ' + apbNum(s.avg_engagement) + ' сообщ.' : ''}</div>
+      ${s.description ? '<div class="li-sub u-ow-anywhere u-ws-normal">' + esc(s.description) + '</div>' : ''}
     </div></div>`).join('') + '</div>';
 }

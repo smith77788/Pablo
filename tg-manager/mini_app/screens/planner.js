@@ -141,7 +141,7 @@ function _plRepeatSelect(opts, cur) {
 function _plForm({title, sub, text, when, repeat, repeatOpts, btn}) {
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   return `<div class="modal-title">${esc(title)}</div>
-    ${sub ? `<div class="u-text-md u-c-hint" style="margin:-4px 0 10px">${esc(sub)}</div>` : ''}
+    ${sub ? `<div class="u-c-hint u-text-md" style="margin:-4px 0 10px">${esc(sub)}</div>` : ''}
     ${text !== undefined ? `<div class="field"><label>Текст сообщения</label><textarea id="plText" rows="5" maxlength="4096">${esc(text)}</textarea></div>` : ''}
     <div class="field"><label for="plWhen">Дата и время (${esc(zone || 'по вашим часам')})</label><input type="datetime-local" id="plWhen" value="${esc(when)}" oninput="plWhenChanged()">
       <div class="preset-row u-mt-6">
@@ -246,7 +246,7 @@ async function plPickBot() {
     if (!box) return;
     box.innerHTML = bots.length ? '<div class="lst">' + bots.map(b =>
       `<div class="li" role="button" tabindex="0" onclick="plNewBroadcast(${Number(b.bot_id)})"><div class="ava ava-orange">🤖</div><div class="li-body"><div class="li-name">@${esc(b.username || b.first_name || b.bot_id)}</div><div class="li-sub">${esc(num(b.subscriber_count || 0))} подп.</div></div><span class="chev">›</span></div>`
-    ).join('') + '</div>' : '<div class="u-text-md u-c-hint" style="padding:6px 0">Нет активных ботов — добавьте бота во вкладке «Боты».</div>';
+    ).join('') + '</div>' : '<div class="u-c-hint u-text-md" style="padding:6px 0">Нет активных ботов — добавьте бота во вкладке «Боты».</div>';
   } catch (e) {
     const box = activeBox();
     if (box) box.innerHTML = errHtml(errRu(e, 'Не удалось загрузить ботов'), retryCall('plPickBot'));
@@ -280,7 +280,7 @@ async function plPickOp() {
     ).join('') + '</div>' + UI.more({shown: items.length, total: pg ? pg.total : null,
         maybeMore: !!(pg && pg.has_more), fn: 'plPickMore()',
         allLabel: 'Показано всё, что можно повторять'})
-      : '<div class="u-text-md u-c-hint" style="padding:6px 0">Пока нечего повторять: здесь появятся завершённые публикации, рассылки и проверки флота.</div>';
+      : '<div class="u-c-hint u-text-md" style="padding:6px 0">Пока нечего повторять: здесь появятся завершённые публикации, рассылки и проверки флота.</div>';
   } catch (e) {
     const box = activeBox();
     if (box) box.innerHTML = errHtml(errRu(e, 'Не удалось загрузить операции'), retryCall('plPickOp'));
