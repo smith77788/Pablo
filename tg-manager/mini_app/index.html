@@ -14143,6 +14143,9 @@ function replayAction(onclick) {
 // Один и тот же вызов с завершающей точкой с запятой занимает только одно место;
 // разные аргументы (например, общий и проектный журнал) не смешиваем.
 function renderFrequent() {
+  // quiet на ВСЁ чтение: getElementById('freqWrap'/'freqList'/'s-home') и
+  // querySelectorAll('[onclick]') иначе гидратируют lazy на pin/repaint.
+  const _render = () => {
   const wrap = document.getElementById('freqWrap');
   const list = document.getElementById('freqList');
   if (!wrap || !list) return;
@@ -14155,9 +14158,7 @@ function renderFrequent() {
   const readShown = () => Array.from(home ? home.querySelectorAll(
     ':is(.home-primary,#homeResume,#homePinned) [onclick]') : [],
     node => key(node.getAttribute('onclick')));
-  // quiet: токен 'onclick' в селекторе = «наполнить всю отложенную разметку».
-  const shown = new Set((typeof __lzQuiet === 'function')
-    ? __lzQuiet(readShown) : readShown());
+  const shown = new Set(readShown());
   const ranked = Object.entries(_freqLoad())
     .map(([onclick, e]) => ({ ...e, onclick }))
     .filter(x => x.count >= 2)
@@ -14182,6 +14183,8 @@ function renderFrequent() {
       <span class="freq-chip-lbl">${esc(x.label)}</span>
     </button>`).join('');
   try { modernizeIcons(list); } catch(_) {}
+  };
+  if (typeof __lzQuiet === 'function') __lzQuiet(_render); else _render();
 }
 // Отрисованные чипы: обработчик получает индекс, строку вызова берём отсюда.
 let _FREQ_ITEMS = [];
