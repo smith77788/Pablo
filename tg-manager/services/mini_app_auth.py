@@ -188,19 +188,19 @@ def parse_token_sid(token: str, bot_token: str,
     return uid, sid
 
 
-def token_can_write(token: str, bot_token: str, now: float | None = None) -> bool:
-    """Вправе ли токен менять данные: окно записи ещё не истекло.
+def token_write_expired(token: str, bot_token: str, now: float | None = None) -> bool:
+    """Истекло ли у токена окно записи (WRITE_WINDOW).
 
-    Токен без окна (выдан до этой проверки или служебными скриптами) — вправе:
-    после выкатки такие доживают свои два часа. Все новые входы получают окно
-    (mini_app_api.auth, pair_exchange). Невалидный токен — False.
+    True только для настоящего (подписанного) токена с окном, которое уже
+    закрылось. Токен без окна (выдан до этой проверки или служебными
+    скриптами) доживает свои два часа как раньше; все новые входы получают
+    окно (mini_app_api.auth, pair_exchange). Невалидный токен — не наша забота:
+    его отбивает проверка входа в самой ручке.
     """
     uid, _sid, wu = _parse_token_full(token, bot_token)
-    if not uid:
+    if not uid or wu is None:
         return False
-    if wu is None:
-        return True
-    return (now if now is not None else time.time()) <= wu
+    return (now if now is not None else time.time()) > wu
 
 
 def parse_token(token: str, bot_token: str, max_age: int = 7200) -> Optional[int]:
