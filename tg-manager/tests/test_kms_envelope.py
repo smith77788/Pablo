@@ -166,7 +166,6 @@ def test_require_vault_key_checks_dek(vault):
 # ── Скрипт инициализации DEK ─────────────────────────────────────────────────
 def test_init_script_round_trips(vault, monkeypatch, capsys):
     vault(TOKEN_ENCRYPTION_KEY=_ENV_KEY, KMS_PROVIDER="local", KMS_LOCAL_KEK=_KEK)
-    import importlib
     import deploy.scripts.kms_init_dek as init
     importlib.reload(init)
     assert init.main() == 0

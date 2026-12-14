@@ -124,9 +124,8 @@ class VaultDEKError(RuntimeError):
 
 
 def _unwrap(provider, b64: str) -> bytes:
-    import base64 as _b64
     try:
-        wrapped = _b64.b64decode(b64)
+        wrapped = base64.b64decode(b64)
     except Exception as exc:
         raise VaultDEKError("VAULT_WRAPPED_DEK не является base64") from exc
     try:
