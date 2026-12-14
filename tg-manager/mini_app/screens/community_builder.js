@@ -29,6 +29,7 @@ function _cbk() {
   ['agents', '🧑‍💼 Администрация'], ['brain', '🧠 Коллективный разум'],
   ['members', '👥 Участники'], ['graph', '🕸 Граф'], ['opps', '🎯 Возможности'],
   ['market', '🛒 Маркетплейс'], ['exchange', '🔁 Биржа и сделки'], ['trust', '🔐 Доверие'],
+  ['ventures', '🚀 Проекты'],
   ['moderation', '🛡 Модерация'],
   ['automation', '⚙️ Автоматизация'], ['analytics', '📈 Аналитика'], ['settings', '🔧 Настройки'],
 ],
@@ -267,6 +268,7 @@ function cbRender() {
     case 'market': return cbPaneMarket();
     case 'exchange': return cbPaneExchange();
     case 'trust': return cbPaneTrust();
+    case 'ventures': return cbPaneVentures();
     case 'moderation': return cbPaneModeration();
     case 'automation': return cbPaneAutomation();
     case 'analytics': return cbPaneAnalytics();
@@ -1047,6 +1049,71 @@ async function cbOrderResolve(i, resolution) {
 async function cbReviewHide(id, hide) {
   try { await api(_cbPath('/review/' + Number(id) + '/hide'), {method: 'POST', body: JSON.stringify({hidden: !!Number(hide)})}); toast('Готово'); cbPaneExchange(); }
   catch (e) { toast('⚠️ ' + errRu(e)); }
+}
+
+// ── Проекты участников (Venture Engine) ─────────────────────────────────────
+// Проект заводит участник командой /venture, команду набирает /join. Здесь
+// администрация видит все проекты, подбор кандидатов по графу и вехи.
+async function cbPaneVentures() {
+  let d;
+  const st = CB.ventureStage || 'active';
+  try { d = await api(_cbPath('/ventures?stage=' + encodeURIComponent(st))); } catch (e) { _cbPane(_cbErr(e)); return; }
+  CB.ventures = d;
+  let h = _cbCard(_cbHint('Участник заводит проект командой /venture (название, проблема, нужные роли), другие подают заявку /join. Автор решает заявки кнопками в личке бота. Прогресс — вехи с подтверждением «что сделано». Проект без событий 30 дней помечается как застывший.'));
+  h += '<div class="filter-chips" style="padding:0 16px 8px;flex-wrap:wrap">' + [['active', 'Активные'], ['idea', 'Идеи'], ['mvp', 'Первая версия'], ['closed', 'Закрытые'], ['', 'Все']].map(([k, l]) =>
+    `<div class="chip${st === k ? ' on' : ''}" onclick="${UI.call('cbVenturesFilter', k)}">${l}</div>`).join('') + '</div>';
+  h += `<div class="sec">Проекты · ${d.total}</div><div class="lst">`;
+  if (!d.items.length) h += '<div class="empty">Проектов в этом срезе нет.</div>';
+  for (const v of d.items) {
+    h += `<div class="row"><div class="row-body"><div class="row-title">№${v.id} · ${esc(v.title)} · ${esc(v.stage_label)}${v.stale ? ' · 💤 застыл' : ''}</div>` +
+      `<div class="row-sub">автор ${esc(v.lead_name || v.lead_tg)} · команда ${v.team} · открытых ролей ${v.open_roles}${v.open_role_titles ? ' (' + esc(v.open_role_titles) + ')' : ''} · заявок ${v.pending_apps} · вехи ${v.ms_done}/${v.ms_total}</div>` +
+      `<div>${UI.button('Открыть', 'cbVentureOpen', v.id)}</div></div></div>`;
+  }
+  h += '</div><div id="cb-venture-card"></div>';
+  _cbPane(h);
+}
+function cbVenturesFilter(k) { CB.ventureStage = k; cbPaneVentures(); }
+async function cbVentureOpen(id) {
+  const box = document.getElementById('cb-venture-card');
+  if (!box) return;
+  let d;
+  try { d = await api(_cbPath('/venture/' + Number(id))); } catch (e) { box.innerHTML = _cbErr(e); return; }
+  const v = d.venture;
+  CB.venture = d;
+  let h = `<div class="sec">№${v.id} «${esc(v.title)}»</div>` + _cbCard(
+    (v.problem ? `<div style="white-space:pre-wrap">${esc(v.problem)}</div>` : '') +
+    `Этап<select id="cb-vn-stage" class="inp">${Object.entries(d.stages).map(([k, l]) => `<option value="${k}"${v.stage === k ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>` +
+    _cbBtn('Сменить этап', 'cbVentureStage()'));
+  h += '<div class="sec">Команда и роли</div><div class="lst">' + (v.roles.length ? v.roles.map(r =>
+    `<div class="row"><div class="row-body"><div class="row-title">${esc(r.title)} · ${r.status === 'filled' ? '✅ ' + esc(r.filled_name || r.filled_by_tg) : r.status === 'open' ? 'ищут' : 'отменена'}</div></div></div>`).join('') : '<div class="empty">Ролей нет</div>') + '</div>';
+  h += _cbCard('Новая роль<input id="cb-vn-role" class="inp">' + _cbBtn('➕ Добавить роль', 'cbVentureRole()'));
+  if (d.candidates.length) h += '<div class="sec">Кого позвать (по графу)</div><div class="lst">' + d.candidates.map(c =>
+    `<div class="row"><div class="row-body"><div class="row-title">${esc(c.name)} → ${esc(c.role)}${c.open_to_intro ? '' : ' · 🔒 не открыт к знакомствам'}</div><div class="row-sub">${esc(c.why)}</div></div></div>`).join('') + '</div>';
+  const apps = v.applications.filter(a => a.status === 'pending');
+  h += `<div class="sec">Заявки · ждут ${apps.length}</div><div class="lst">` + (v.applications.length ? v.applications.map(a =>
+    `<div class="row"><div class="row-body"><div class="row-title">${esc(a.name || a.tg_user_id)} → ${esc(a.role_title)} · ${esc(a.status_label)}</div><div class="row-sub">${esc(a.note || '')}</div>` +
+    (a.status === 'pending' ? `<div>${UI.button('✅ Взять', 'cbVentureApp', a.id, 1)} ${UI.button('✖️ Отклонить', 'cbVentureApp', a.id, 0)}</div>` : '') + '</div></div>').join('') : '<div class="empty">Заявок не было</div>') + '</div>';
+  h += `<div class="sec">Вехи · ${v.progress.done}/${v.progress.total}</div><div class="lst">` + v.milestones.map(m =>
+    `<div class="row"><div class="row-body"><div class="row-title">${m.done_at ? '✅' : '○'} ${esc(m.title)}${m.due_date ? ' · до ' + esc(m.due_date) : ''}</div>${m.evidence ? `<div class="row-sub">${esc(m.evidence)}</div>` : ''}` +
+    (m.done_at ? '' : `<div>${UI.button('Отметить выполненной', 'cbMilestoneDone', m.id)}</div>`) + '</div></div>').join('') + '</div>';
+  h += _cbCard('Новая веха<input id="cb-vn-ms" class="inp">Срок<input id="cb-vn-due" class="inp" type="date">' + _cbBtn('➕ Добавить веху', 'cbVentureMilestone()'));
+  h += '<div class="sec">Лента проекта</div><div class="lst">' + v.events.map(e =>
+    `<div class="row"><div class="row-body"><div class="row-sub">${_cbDate(e.created_at)} · ${esc(e.actor)} · ${esc(e.note)}</div></div></div>`).join('') + '</div>';
+  box.innerHTML = h;
+  box.scrollIntoView({behavior: 'smooth'});
+}
+async function _cbVenturePost(path, body, okMsg) {
+  const id = CB.venture && CB.venture.venture.id;
+  try { await api(_cbPath(path), {method: 'POST', body: JSON.stringify(body)}); toast(okMsg); await cbPaneVentures(); if (id) cbVentureOpen(id); }
+  catch (e) { toast('⚠️ ' + errRu(e)); }
+}
+function cbVentureStage() { _cbVenturePost('/venture/' + Number(CB.venture.venture.id) + '/stage', {stage: _cbVal('cb-vn-stage')}, 'Этап изменён'); }
+function cbVentureRole() { _cbVenturePost('/venture/' + Number(CB.venture.venture.id) + '/role', {title: _cbVal('cb-vn-role')}, 'Роль добавлена'); }
+function cbVentureMilestone() { _cbVenturePost('/venture/' + Number(CB.venture.venture.id) + '/milestone', {title: _cbVal('cb-vn-ms'), due: _cbVal('cb-vn-due')}, 'Веха добавлена'); }
+function cbVentureApp(aid, accept) { _cbVenturePost('/venture_app/' + Number(aid), {accept: !!Number(accept)}, Number(accept) ? 'Принят в команду' : 'Отклонено'); }
+function cbMilestoneDone(mid) {
+  const evidence = prompt('Что именно сделано? Ссылка, цифра или результат — без этого веха не закрывается.', '');
+  if (evidence) _cbVenturePost('/milestone/' + Number(mid) + '/done', {evidence}, '✅ Веха закрыта');
 }
 
 // ── Протокол доверия ────────────────────────────────────────────────────────

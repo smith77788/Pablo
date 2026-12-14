@@ -490,3 +490,65 @@ CREATE TABLE IF NOT EXISTS cb_verifications (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_cb_verifications_live
     ON cb_verifications(community_id, tg_user_id, field, lower(value)) WHERE revoked_at IS NULL;
+
+-- ── Venture Engine: проекты участников, команда, вехи ──────────────────────
+CREATE TABLE IF NOT EXISTS cb_ventures (
+    id            BIGSERIAL PRIMARY KEY,
+    community_id  BIGINT NOT NULL REFERENCES cb_communities(id) ON DELETE CASCADE,
+    entity_id     BIGINT REFERENCES cb_entities(id) ON DELETE SET NULL,
+    lead_tg       BIGINT NOT NULL,
+    title         TEXT NOT NULL,
+    problem       TEXT NOT NULL DEFAULT '',
+    stage         TEXT NOT NULL DEFAULT 'idea'
+                  CHECK (stage IN ('idea', 'validation', 'mvp', 'launch', 'growth', 'closed')),
+    visibility    TEXT NOT NULL DEFAULT 'members' CHECK (visibility IN ('public', 'members', 'admins')),
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_cb_ventures ON cb_ventures(community_id, stage, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS cb_venture_roles (
+    id           BIGSERIAL PRIMARY KEY,
+    venture_id   BIGINT NOT NULL REFERENCES cb_ventures(id) ON DELETE CASCADE,
+    title        TEXT NOT NULL,
+    status       TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'filled', 'cancelled')),
+    filled_by_tg BIGINT,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS cb_venture_applications (
+    id          BIGSERIAL PRIMARY KEY,
+    venture_id  BIGINT NOT NULL REFERENCES cb_ventures(id) ON DELETE CASCADE,
+    role_id     BIGINT NOT NULL REFERENCES cb_venture_roles(id) ON DELETE CASCADE,
+    tg_user_id  BIGINT NOT NULL,
+    note        TEXT NOT NULL DEFAULT '',
+    status      TEXT NOT NULL DEFAULT 'pending'
+                CHECK (status IN ('pending', 'accepted', 'declined', 'withdrawn')),
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    decided_at  TIMESTAMPTZ
+);
+-- Одна живая заявка человека на одну роль: повторный /join не плодит заявки.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_cb_venture_app_pending
+    ON cb_venture_applications(role_id, tg_user_id) WHERE status = 'pending';
+
+CREATE TABLE IF NOT EXISTS cb_venture_milestones (
+    id          BIGSERIAL PRIMARY KEY,
+    venture_id  BIGINT NOT NULL REFERENCES cb_ventures(id) ON DELETE CASCADE,
+    title       TEXT NOT NULL,
+    due_date    DATE,
+    done_at     TIMESTAMPTZ,
+    evidence    TEXT NOT NULL DEFAULT '',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Лента проекта: этапы, приход людей в команду, закрытые вехи. По ней же
+-- видно, что проект жив, а не только объявлен.
+CREATE TABLE IF NOT EXISTS cb_venture_events (
+    id          BIGSERIAL PRIMARY KEY,
+    venture_id  BIGINT NOT NULL REFERENCES cb_ventures(id) ON DELETE CASCADE,
+    actor       TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    note        TEXT NOT NULL DEFAULT '',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_cb_venture_events ON cb_venture_events(venture_id, id);

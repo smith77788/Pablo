@@ -24,6 +24,7 @@ def setup_routes(app: web.Application, pool) -> None:
     from services import community_designer as cdz
     from services import community_exchange as ex
     from services import community_trust as trust
+    from services import community_ventures as cv
     from services import community_agents as cag
     from services import community_brain as brain
     from services import community_graph as cg
@@ -545,6 +546,82 @@ def setup_routes(app: web.Application, pool) -> None:
         ok = await ex.hide_review(pool, cid, _int(request.match_info.get("rid"), 0) or 0,
                                   hidden=bool(data.get("hidden", True)))
         return _json_resp({"ok": True}) if ok else _err("Отзыв не найден", 404)
+
+    # ── проекты участников ──────────────────────────────────────────────
+    async def cb_ventures(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own_cb_community(request)
+        if bad:
+            return bad
+        res = await cv.list_ventures(pool, cid, stage=request.query.get("stage", "active"), limit=50)
+        return _json_resp({"items": res["items"], "total": res["total"], "stages": cv.STAGES})
+
+    async def cb_venture_get(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own_cb_community(request)
+        if bad:
+            return bad
+        vid = _int(request.match_info.get("vid"), 0) or 0
+        v = await cv.get_venture(pool, cid, vid)
+        if not v:
+            return _err("Проект не найден", 404)
+        return _json_resp({"venture": v, "candidates": await cv.suggest_candidates(pool, cid, vid, viewer="owner"),
+                           "stages": cv.STAGES})
+
+    async def cb_venture_stage(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own_cb_community(request)
+        if bad:
+            return bad
+        data = await _body(request)
+        try:
+            v = await cv.set_stage(pool, cid, _int(request.match_info.get("vid"), 0) or 0,
+                                   str(data.get("stage") or ""), note=str(data.get("note") or ""))
+        except ValueError as e:
+            return _err(str(e), 400)
+        return _json_resp({"ok": True, "venture": v}) if v else _err("Проект не найден", 404)
+
+    async def cb_venture_role(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own_cb_community(request)
+        if bad:
+            return bad
+        data = await _body(request)
+        try:
+            r = await cv.add_role(pool, cid, _int(request.match_info.get("vid"), 0) or 0, str(data.get("title") or ""))
+        except ValueError as e:
+            return _err(str(e), 400)
+        return _json_resp({"ok": True, "role": r}) if r else _err("Проект не найден", 404)
+
+    async def cb_venture_milestone(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own_cb_community(request)
+        if bad:
+            return bad
+        data = await _body(request)
+        try:
+            due = _dt(data.get("due"))
+            r = await cv.add_milestone(pool, cid, _int(request.match_info.get("vid"), 0) or 0,
+                                       str(data.get("title") or ""), due=due.date() if due else None)
+        except ValueError as e:
+            return _err(str(e), 400)
+        return _json_resp({"ok": True, "milestone": r}) if r else _err("Проект не найден", 404)
+
+    async def cb_venture_milestone_done(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own_cb_community(request)
+        if bad:
+            return bad
+        data = await _body(request)
+        try:
+            r = await cv.complete_milestone(pool, cid, _int(request.match_info.get("mid"), 0) or 0,
+                                            evidence=str(data.get("evidence") or ""))
+        except ValueError as e:
+            return _err(str(e), 400)
+        return _json_resp({"ok": True, "milestone": r}) if r else _err("Веха не найдена или уже закрыта", 409)
+
+    async def cb_venture_app_decide(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own_cb_community(request)
+        if bad:
+            return bad
+        data = await _body(request)
+        r = await cv.decide(pool, _int(request.match_info.get("aid"), 0) or 0,
+                            accept=bool(data.get("accept")), community_id=cid)
+        return _json_resp({"ok": True, "application": r}) if r else _err("Заявка уже решена или роль занята", 409)
 
     # ── протокол доверия ────────────────────────────────────────────────
     async def cb_trust(request: web.Request) -> web.Response:
@@ -1164,6 +1241,13 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/cb/community/{cid}/trust/{tg}/verify", cb_trust_verify)
     app.router.add_get("/api/miniapp/cb/community/{cid}/verifications", cb_verifications)
     app.router.add_post("/api/miniapp/cb/community/{cid}/verification/{vid}/revoke", cb_verification_revoke)
+    app.router.add_get("/api/miniapp/cb/community/{cid}/ventures", cb_ventures)
+    app.router.add_get("/api/miniapp/cb/community/{cid}/venture/{vid}", cb_venture_get)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/venture/{vid}/stage", cb_venture_stage)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/venture/{vid}/role", cb_venture_role)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/venture/{vid}/milestone", cb_venture_milestone)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/milestone/{mid}/done", cb_venture_milestone_done)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/venture_app/{aid}", cb_venture_app_decide)
     app.router.add_get("/api/miniapp/cb/community/{cid}/kb", cb_kb)
     app.router.add_post("/api/miniapp/cb/community/{cid}/kb", cb_kb_save)
     app.router.add_delete("/api/miniapp/cb/community/{cid}/kb/{aid}", cb_kb_delete)

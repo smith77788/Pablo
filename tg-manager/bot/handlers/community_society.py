@@ -66,6 +66,13 @@ class CbReviewCb(CallbackData, prefix="cbrv"):
     stars: int
 
 
+class CbVentureAppCb(CallbackData, prefix="cbva"):
+    """Решение автора проекта по заявке в команду. Строку собирает
+    `community_ventures.app_callback`; права — по id нажавшего."""
+    action: str        # ok | no
+    aid: int
+
+
 # ── Кэш «чат → сообщество» ───────────────────────────────────────────────────
 # Middleware смотрит каждое групповое сообщение всех групп бота; ходить в базу
 # на каждое — дорого. Короткий кэш на минуту; пропуск сообщества на минуту
@@ -174,7 +181,9 @@ HELP = (
     "/order &lt;задача&gt; — заказать (ответом на предложение или сообщение участника)\n"
     "/orders — ваши заказы и их статусы\n"
     "/review &lt;номер&gt; &lt;текст&gt; — дописать отзыв к завершённому заказу\n"
-    "/trust — профиль доверия: что подтверждено, что заявлено, что из истории\n\n"
+    "/trust — профиль доверия: что подтверждено, что заявлено, что из истории\n"
+    "/venture — завести проект и набрать команду, /ventures — проекты и открытые роли\n"
+    "/join &lt;номер&gt; &lt;роль&gt; — подать заявку в команду проекта\n\n"
     "Публикации проверяет модератор и выкладывает в профильный раздел."
 )
 
@@ -676,3 +685,116 @@ async def cb_review(callback: CallbackQuery, callback_data: CbReviewCb, pool: as
                 f"<code>/review {callback_data.oid} текст</code>")
     except Exception:  # noqa: BLE001
         pass
+
+
+# ── Проекты: команда и вехи ─────────────────────────────────────────────────
+
+VENTURE_HINT = ("Заведите проект одной командой:\n<code>/venture Название проекта\n"
+                "Проблема: что решаем и для кого\nРоли: дизайнер, разработчик, маркетолог</code>")
+
+
+@router.message(Command("venture"), F.chat.type.in_(_GROUP))
+async def cmd_venture(message: Message, command: CommandObject, pool: asyncpg.Pool) -> None:
+    from services import community_graph as cg
+    from services import community_ventures as cv
+    com = await _need(message, pool)
+    u = message.from_user
+    text = (command.args or "").strip()
+    if not u or not text:
+        await message.reply(VENTURE_HINT)
+        return
+    lines = text.splitlines()
+    title, problem, roles = lines[0].strip(), "", []
+    for line in lines[1:]:
+        low = line.strip().lower()
+        if low.startswith("проблема:"):
+            problem = line.split(":", 1)[1].strip()
+        elif low.startswith("роли:"):
+            roles = cg.split_list(line.split(":", 1)[1])
+        elif line.strip():
+            problem = (problem + "\n" + line.strip()).strip()
+    await soc.touch_member(pool, com["id"], u.id, username=u.username or "", full_name=_name(u))
+    try:
+        v = await cv.create_venture(pool, com["id"], lead_tg=u.id, title=title, problem=problem, roles=roles)
+    except ValueError as e:
+        await message.reply(owner_error(e))
+        return
+    roles_line = ", ".join(r["title"] for r in v["roles"]) or "пока не указаны"
+    await message.reply(f"🚀 Проект №{v['id']} «{html.escape(v['title'])}» заведён. Ищем: {html.escape(roles_line)}.\n"
+                        f"Участники подают заявку: <code>/join {v['id']} роль</code>. "
+                        "Решение по заявкам придёт вам в личные сообщения.")
+
+
+@router.message(Command("ventures"), F.chat.type.in_(_GROUP))
+async def cmd_ventures(message: Message, pool: asyncpg.Pool) -> None:
+    from services import community_ventures as cv
+    com = await _need(message, pool)
+    res = await cv.list_ventures(pool, com["id"], stage="active", viewer="member", limit=10)
+    if not res["items"]:
+        await message.reply("Открытых проектов пока нет.\n\n" + VENTURE_HINT)
+        return
+    lines = [f"<b>Проекты сообщества</b> (всего {res['total']}):"]
+    lines += [html.escape(cv.venture_text(v)) for v in res["items"]]
+    lines.append("\nВ команду: <code>/join номер роль коротко о себе</code>")
+    await message.reply("\n".join(lines))
+
+
+@router.message(Command("join"), F.chat.type.in_(_GROUP))
+async def cmd_join(message: Message, command: CommandObject, bot: Bot, pool: asyncpg.Pool) -> None:
+    from aiogram.types import InlineKeyboardMarkup
+    from services import community_ventures as cv
+    com = await _need(message, pool)
+    u = message.from_user
+    parts = (command.args or "").strip().split(maxsplit=1)
+    if not u or not parts or not parts[0].lstrip("№").isdigit():
+        await message.reply("Напишите номер проекта и роль: <code>/join 3 дизайнер — делал лендинги для ботов</code>")
+        return
+    rest = parts[1] if len(parts) > 1 else ""
+    # «дизайнер — о себе» или «дизайнер о себе»: роль ищется по началу названия.
+    role, _, note = rest.partition("—") if "—" in rest else rest.partition(" ")
+    await soc.touch_member(pool, com["id"], u.id, username=u.username or "", full_name=_name(u))
+    try:
+        app = await cv.apply(pool, com["id"], int(parts[0].lstrip("№")), tg_user_id=u.id,
+                             role_title=role.strip(), note=note.strip())
+    except ValueError as e:
+        await message.reply(owner_error(e))
+        return
+    who = html.escape(_name(u) + (f" (@{u.username})" if u.username else ""))
+    markup = InlineKeyboardMarkup.model_validate({"inline_keyboard": [[
+        {"text": "✅ Взять в команду", "callback_data": cv.app_callback("ok", app["id"])},
+        {"text": "✖️ Отклонить", "callback_data": cv.app_callback("no", app["id"])}]]})
+    try:
+        await bot.send_message(app["lead_tg"],
+                               f"🙋 Заявка в проект «{html.escape(app['venture_title'])}»\n"
+                               f"Роль: {html.escape(app['role_title'])}\nКто: {who}"
+                               + (f"\nО себе: {html.escape(app['note'])}" if app["note"] else ""),
+                               reply_markup=markup)
+        await message.reply("📨 Заявка отправлена автору проекта. Ответ придёт вам в личные сообщения.")
+    except Exception:  # noqa: BLE001 — автор мог не открывать бота; заявка видна администрации
+        await message.reply("📝 Заявка записана, но автор проекта не открывал бота — уведомление не дошло. "
+                            "Её видит администрация сообщества.")
+
+
+@router.callback_query(CbVentureAppCb.filter())
+async def cb_venture_app(callback: CallbackQuery, callback_data: CbVentureAppCb, bot: Bot,
+                         pool: asyncpg.Pool) -> None:
+    from services import community_ventures as cv
+    r = await cv.decide(pool, callback_data.aid, accept=callback_data.action == "ok", by_tg=callback.from_user.id)
+    if not r:
+        await callback.answer("Заявка уже решена, роль занята или проект не ваш", show_alert=True)
+        return
+    await callback.answer("Принято в команду" if r["status"] == "accepted" else "Отклонено")
+    try:
+        if callback.message:
+            await callback.message.edit_reply_markup(reply_markup=None)
+    except Exception:  # noqa: BLE001
+        pass
+    text = (f"🎉 Вас взяли в команду проекта «{html.escape(r['venture_title'])}» на роль "
+            f"«{html.escape(r['role_title'])}». Автор свяжется с вами."
+            if r["status"] == "accepted" else
+            f"Заявка в проект «{html.escape(r['venture_title'])}» на роль «{html.escape(r['role_title'])}» "
+            "отклонена автором.")
+    try:
+        await bot.send_message(int(r["tg_user_id"]), text)
+    except Exception:  # noqa: BLE001 — человек мог не открывать бота; решение записано
+        log.info("venture app %s: ответ не доставлен", callback_data.aid)
