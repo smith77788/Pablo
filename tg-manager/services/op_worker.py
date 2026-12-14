@@ -9927,11 +9927,19 @@ async def _exec_mass_publish(
                 )
             except Exception as e:
                 log.warning("compliance_engine record (content_block) failed for op %d: %s", op_id, e)
+            # explain() — только оформление. Ошибка форматирования НЕ должна
+            # выкидывать из ветки blocked: общий except ниже гасил исключение
+            # и публикация запрещённого контента продолжалась.
+            reason = f"правило {_v.rule}"
+            try:
+                reason = f"{content_safety.explain(_v.rule)} (правило {_v.rule})"
+            except Exception:
+                pass
             return {
                 "status": "failed",
                 "summary": (
                     "🚫 Публикация заблокирована: запрещённый контент\n"
-                    f"Причина: {content_safety.explain(_v.rule)} (правило {_v.rule})"
+                    f"Причина: {reason}"
                 ),
             }
     except Exception as _cs_err:
