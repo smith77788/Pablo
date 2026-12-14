@@ -13710,9 +13710,13 @@ const FD_STEP_TITLE = {
 let _FD_ERRS = [];   // последние ошибки операций — тап открывает операцию
 async function fleetDoctorLoad(){
   const el=document.getElementById('fleetDoctorBody'); if(!el) return;
+  const request = el.fleetDoctorRequest = {};
+  const current = () => el.fleetDoctorRequest === request &&
+    document.getElementById('s-fleetdoctor')?.classList.contains('show');
   el.innerHTML='<div class="spin-wrap"><div class="spin"></div></div>';
   try{
     const d=await api('/api/miniapp/fleet/diagnose');
+    if(!current()) return;
     const v=d.verdict||{}, f=d.funnel||{};
     const okc=v.ok?'rgba(52,211,153,.12)':'rgba(251,191,36,.12)';
     const fix=FD_FIX[v.key];
@@ -13763,14 +13767,18 @@ async function fleetDoctorLoad(){
     // Что сейчас занято: числа вели в никуда, хотя экран операций умеет
     // показать ровно эти срезы.
     const st=d.stuck||{};
+    const tally=n=>Number.isSafeInteger(n)&&n>=0 ? num(n) : '—';
+    const running=tally(st.running_ops), pending=tally(st.pending_ops), leases=tally(f.in_operation);
     h+=`<div style="display:flex;gap:8px;margin:0 0 10px">
       <div class="kpi-card tap-card" onclick="opsGo('running')" role="button" tabindex="0">
-        <div class="kpi-val">${num(st.running_ops||0)}</div><div class="kpi-lbl">В работе ›</div></div>
+        <div class="kpi-val">${running}</div><div class="kpi-lbl">В работе ›</div></div>
       <div class="kpi-card tap-card" onclick="opsGo('pending')" role="button" tabindex="0">
-        <div class="kpi-val">${num(st.pending_ops||0)}</div><div class="kpi-lbl">В очереди ›</div></div>
+        <div class="kpi-val">${pending}</div><div class="kpi-lbl">В очереди ›</div></div>
       <div class="kpi-card">
-        <div class="kpi-val">${num(f.in_operation||0)}</div><div class="kpi-lbl">${f.stale_operation_flags===undefined?'Занято акк.':'Аренды в БД'}</div></div>
+        <div class="kpi-val">${leases}</div><div class="kpi-lbl">${f.stale_operation_flags===undefined?'Занято акк.':'Аренды в БД'}</div></div>
     </div>`;
+    if([running,pending,leases].includes('—'))
+      h+='<div class="hint" role="status">Не все показатели подтверждены.</div>';
     if(f.stale_operation_flags)h+=`<div class="hint">Старые флаги без аренды: ${num(f.stale_operation_flags)}</div>`;
     // Последние реальные ошибки операций — тап открывает саму операцию.
     _FD_ERRS=d.recent_errors||[];
@@ -13784,7 +13792,7 @@ async function fleetDoctorLoad(){
         <div style="font-size:var(--fs-xs);color:var(--red);margin-top:2px;line-height:1.4">${esc(e.error||'')}</div></div>`).join('');
     }
     el.innerHTML=h;
-  }catch(e){ el.innerHTML=errHtml(errRu(e),'fleetDoctorLoad()'); }
+  }catch(e){ if(current()) el.innerHTML=errHtml(errRu(e),'fleetDoctorLoad()'); }
 }
 // Кто отсеялся на шаге воронки: имя аккаунта и чем он болен, тап — в карточку.
 async function fdBlocked(step){
