@@ -18,6 +18,11 @@ def test_worker_records_existing_selection_without_another_read_or_rpc(monkeypat
             self.steps = []
 
         async def fetch(self, sql, *args):
+            if "FROM tg_accounts" in sql:
+                # Только объяснение причины: аккаунта-создателя во флоте нет.
+                assert args == (5, [7])
+                self.steps.append("why")
+                return []
             assert "farm_resources" in sql and args[0] == 5
             if "kind IN ('channel','group')" in sql:
                 self.steps.append("channels")
@@ -27,7 +32,8 @@ def test_worker_records_existing_selection_without_another_read_or_rpc(monkeypat
             return []
 
         async def execute(self, sql, *args):
-            assert "next_post_at" in sql and "last_error" in sql and args == (9,)
+            assert "next_post_at" in sql and "last_error" in sql and args[:2] == (9, 6 * 3600.0)
+            assert "next_post_at <= now()" in sql and "удалён из флота" in args[2]
             self.steps.append("existing_defer")
 
     pool = Pool()
@@ -39,7 +45,7 @@ def test_worker_records_existing_selection_without_another_read_or_rpc(monkeypat
     monkeypatch.setattr(ops.tg, "bot_alive", deny)
     result = asyncio.run(ops.exec_tend(pool, None, 88, 5, {}))
     assert result["status"] == "done" and result["ok"] == 0
-    assert pool.steps == (["channels", "existing_defer", "bots"] if due else ["channels", "bots"])
+    assert pool.steps == (["channels", "why", "existing_defer", "bots"] if due else ["channels", "bots"])
     assert result["selection"] == {"channel_group": len(due), "bot": 0}
     projection = op_screen.outcome({"lifecycle": "done", "op_type": "farm_tend"}, executor_result=result)
     assert expected in projection["lines"]
@@ -80,6 +86,8 @@ def test_tend_saves_observed_skip_without_pretending_to_send(monkeypatch, reason
     class Pool:
         async def fetch(self, sql, *args):
             assert args[0] == 5
+            if "FROM tg_accounts" in sql:
+                return []
             if "kind IN ('channel','group')" in sql:
                 return [{"id": 9, "creator_acc_id": 7, "profile_id": None,
                          "backup_acc_id": 8 if reason == "backup_ineligible" else None}]
@@ -95,7 +103,7 @@ def test_tend_saves_observed_skip_without_pretending_to_send(monkeypatch, reason
                 assert "next_post_at" in sql and args[0] == [9]
                 events.append("lease defer")
             else:
-                assert "next_post_at" in sql and "last_error" in sql and args == (9,)
+                assert "next_post_at" in sql and "last_error" in sql and args[0] == 9
                 events.append("original defer")
 
     eligible = reason in {"lease_denied","notext","dup"}
@@ -112,7 +120,11 @@ def test_tend_saves_observed_skip_without_pretending_to_send(monkeypatch, reason
     result = asyncio.run(ops.exec_tend(Pool(), None, 88, 5, {}))
     assert result["status"] == "done" and result["ok"] == 0
     assert result["post_fail"] == 0 and result["notify_owner"] is False
+    # backup_ineligible: и создатель, и резерв не годятся — срок тоже сдвигается
+    # (раньше нет: ресурс оставался просроченным, и каждый такт фермы заводил
+    # новую пустую операцию).
     expected_events = {"creator_ineligible": ["original defer"],
+                       "backup_ineligible": ["original defer"],
                        "lease_denied": ["lease defer"]}.get(reason, [])
     assert events == expected_events
     assert post.await_count == int(reason in {"notext","dup"})
