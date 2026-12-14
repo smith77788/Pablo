@@ -87,8 +87,11 @@ try {
     await more.click();
     for(let i=0;i<80&&!release;i++)await page.waitForTimeout(20);
     assert.equal(typeof release,'function');
-    await more.click();
+    // uxMoreGuard держит кнопку disabled («Загружаю…») — обычный click ждёт
+    // enabled и падает по таймауту. force=click мимо; охранник обязан отбить.
+    await more.click({force:true});
     assert.equal(secondAttempt,2);
+    assert.equal(await more.isDisabled(), true, 'кнопка должна быть disabled на время догрузки');
     await dialog.getByRole('button',{name:'Закрыть',exact:true}).click();
     await source.nth(1).click();
     await dialog.getByText('Этот прокси ещё ни разу не проверялся',{exact:false}).waitFor();
