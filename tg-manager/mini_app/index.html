@@ -473,7 +473,7 @@ html.tg-back .hdr > .back{display:none}
 .ni-pin:active{background:var(--sep)}
 .ux-netbar{position:fixed;left:0;right:0;bottom:calc(var(--tab-h) + var(--safe-b));z-index:70;padding:7px 12px;text-align:center;font-size:12px;font-weight:600;background:var(--orange,#e0b268);color:#1b1b1b;box-shadow:0 -6px 20px rgba(0,0,0,.18);animation:ux-netbar-in .22s var(--ease,ease)}
 @keyframes ux-netbar-in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}
-.ux-top{position:fixed;right:14px;bottom:calc(72px + env(safe-area-inset-bottom,0px));z-index:60;width:42px;height:42px;border:0;border-radius:50%;background:var(--bg3);color:var(--text);font-size:18px;line-height:42px;box-shadow:0 2px 10px rgba(0,0,0,.35);cursor:pointer}
+.ux-top{position:fixed;right:14px;bottom:calc(var(--tab-h) + var(--safe-b) + 14px);z-index:60;width:42px;height:42px;border:0;border-radius:50%;background:var(--bg3);color:var(--text);font-size:18px;line-height:42px;box-shadow:0 2px 10px rgba(0,0,0,.35);cursor:pointer}
 .ux-pullbar{position:fixed;left:50%;transform:translateX(-50%);top:calc(8px + env(safe-area-inset-top,0px));z-index:71;padding:6px 14px;border-radius:999px;font-size:12px;font-weight:600;background:var(--bg3);color:var(--text);box-shadow:0 2px 10px rgba(0,0,0,.35)}
 .ux-stale{padding:6px 16px;font-size:12px;color:var(--hint)}
 .fa-hit{background:rgba(var(--accent-rgb),.22);color:inherit;border-radius:3px;padding:0 1px}
@@ -488,6 +488,16 @@ html.tg-back .hdr > .back{display:none}
    идущая работа — спокойный акцент. */
 .tab-badge.is-info{background:var(--accent,#4a98ea)}
 .ux-top:active{opacity:.7}
+/* Кнопка «наверх» висит НАД содержимым, и в упоре прокрутки то, что под ней,
+   не достаётся НИКАК: прокрутить дальше некуда, а кнопка не уходит. Обход
+   13.12.2026 намерил это на трёх экранах — под кнопкой оказались «✕» в
+   промо, «1 ок» в админской сводке и «1,2М» в аналитике аудитории. Пока
+   кнопка показана, экран получает запас ровно на её высоту с отступом:
+   нижняя строка уезжает выше неё, а когда кнопка прячется, запас исчезает.
+   Сама кнопка теперь стоит от полосы вкладок, а не от жёстких 72px: в
+   широком режиме полосы нет, и прежняя кнопка висела посреди пустоты,
+   закрывая почти сто пикселей содержимого. */
+body.ux-fab-room .screen.show{padding-bottom:48px}
 .hdr-badge{position:absolute;top:-2px;right:-2px;min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--red);color:#fff;font-size:10px;font-weight:700;line-height:16px;text-align:center}
 .icon-tap{display:inline-flex;align-items:center;justify-content:center;min-width:36px;min-height:36px;flex-shrink:0;cursor:pointer;border-radius:10px;-webkit-tap-highlight-color:transparent}
 .icon-tap:active{background:var(--sep)}
@@ -688,7 +698,15 @@ div[style*="background:var(--bg2)"]{border:1px solid var(--border)}
    выглядела по-разному. Больше двух строк не даём — иначе строки списка
    перестают читаться как одинаковые. */
 .li-name{font-size:15px;font-weight:500;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere}
-.li-sub{font-size:13px;color:var(--hint);margin-top:1px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* `display:block` здесь не косметика, а условие работы многоточия: у
+   строчного элемента `overflow` не применяется вовсе, и обещанное
+   `text-overflow:ellipsis` не исполняется — текст просто вылезает за край
+   экрана. Обход 13.12.2026 показал это на списке ботов аккаунта: двадцать
+   пять подписей с правым краем 440 при окне 390, то есть «@имя · активен»
+   уходило за экран целиком. Из 219 мест класс стоял на `<div>` (там
+   многоточие работало) и на четырёх `<span>` (там нет) — одно свойство
+   делает все места одинаковыми. */
+.li-sub{display:block;font-size:13px;color:var(--hint);margin-top:1px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* Строка, которая несёт НЕСКОЛЬКО фактов сразу (тип · состояние · задержка ·
    аккаунты), в одну строку на телефоне не влезает: под неё остаётся ~120px при
    нужных 220, и многоточие съедает ровно то, ради чего на строку смотрят —
@@ -37714,11 +37732,14 @@ async function loadChannelRanks(offset=0,focus=false) {
   try {
     const d=await api('/api/miniapp/channel_rankings?'+new URLSearchParams({q,offset,limit:60}));
     if(!current()) return;
-    const rows=d.keywords,p=d.page;
+    // `page` без `total` печатался как «1–25 из undefined»: число в подписи
+    // берём, только если оно пришло числом, иначе говорим один диапазон.
+    const rows=d.keywords||[],p=d.page||{};
     if(offset && !rows.length) return loadChannelRanks();
     txt('crList',rows.map(k=>channelRankRow(k)).join('') || '<p>Нет совпадений</p>');
     const btn=(label,n)=>`<button class="btn btn-s" onclick="loadChannelRanks(${n},true)">${label}</button>`;
-    txt('crPage',rows.length ? `${offset+1}–${offset+rows.length} из ${p.total}`
+    const crTotal=Number.isFinite(Number(p.total))?num(Number(p.total)):null;
+    txt('crPage',rows.length ? `${offset+1}–${offset+rows.length}`+(crTotal?` из ${crTotal}`:'')
       +(offset?btn('Назад',offset-60):'')+(p.has_more?btn('Дальше',offset+rows.length):''):'');
     if(focus) document.getElementById('crPage').focus();
   } catch(e) {
@@ -39016,7 +39037,7 @@ async function openNarrativeDetail(cid, topic) {
           ? `<button class="btn btn-g" onclick="resumeNarrative(${c.id})">▶ Возобновить</button>`
           : `<button class="btn btn-o" onclick="pauseNarrative(${c.id})">⏸ Пауза</button>`}
       </div>`:''}
-      <div class="sec" style="margin-top:8px">Посты (${_NARRD_PAGE ? _NARRD_PAGE.total : posts.length})</div>
+      <div class="sec" style="margin-top:8px">Посты (${num(Number(_NARRD_PAGE && _NARRD_PAGE.total != null ? _NARRD_PAGE.total : posts.length) || 0)})</div>
       <div id="narrPosts"></div>
     `;
     txt('narr-body', html);
@@ -41760,16 +41781,20 @@ async function openAdminUserDetail(userId) {
 // нет — ни токена бота, ни строки сессии; телефон приходит с сервера уже
 // хвостом. Решение о доступе не новое: админ-панель БОТА показывает все боты
 // системы с владельцами и умеет «Экспорт токенов», то есть строго больше.
+const ADM_UA_KINDS = ['bots', 'channels', 'accounts'];
 let ADM_UA_KIND = 'bots';
 async function openAdminUserAssets(kind) {
   if (!ADM_UD_ID) return;
-  ADM_UA_KIND = kind || 'bots';
+  // Вид проверяем по списку, а не по истинности: чужое значение делало
+  // `d[вид]` пустым, и экран показывал общий «Что-то пошло не так» вместо
+  // данных — ошибку, по которой не понять ничего.
+  ADM_UA_KIND = ADM_UA_KINDS.includes(kind) ? kind : 'bots';
   push('s-admin-user-assets');
   txt('adm-ua-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   loadAdminUserAssets();
 }
 
-async function admUaTab(kind) { ADM_UA_KIND = kind; loadAdminUserAssets(); }
+async function admUaTab(kind) { ADM_UA_KIND = ADM_UA_KINDS.includes(kind) ? kind : 'bots'; loadAdminUserAssets(); }
 
 async function loadAdminUserAssets() {
   if (!ADM_UD_ID) return;
