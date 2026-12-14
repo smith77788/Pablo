@@ -13,7 +13,8 @@
   /* Радиусы */
   --ui-r-sm:10px; --ui-r:var(--radius,14px); --ui-r-lg:var(--radius-lg,18px);
   /* Типографика */
-  --ui-fs-xs:11px; --ui-fs-sm:12px; --ui-fs:14px; --ui-fs-lg:17px; --ui-fs-xl:22px;
+  /* Шкала — общая с приложением (--fs-* в index.html); запасные значения — на случай отдельного показа. */
+  --ui-fs-xs:var(--fs-xs,11px); --ui-fs-sm:var(--fs-sm,12px); --ui-fs:var(--fs-base,14px); --ui-fs-lg:var(--fs-xl,17px); --ui-fs-xl:22px;
   --ui-fw:500; --ui-fw-b:700;
   /* Поверхности и текст */
   --ui-surface:var(--bg2,#1f2732);

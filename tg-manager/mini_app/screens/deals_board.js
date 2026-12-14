@@ -48,11 +48,11 @@ function _dkStyles() {
       'border:1px solid var(--border);border-radius:var(--radius-lg);display:flex;flex-direction:column;min-height:120px}' +
     '@media (min-width:720px){.dk-col{flex:0 0 260px}}' +
     '.dk-colhdr{padding:10px 12px 8px;border-bottom:1px solid var(--sep)}' +
-    '.dk-colname{font-size:13px;font-weight:700;display:flex;align-items:center;gap:6px}' +
-    '.dk-cnt{font-size:11px;font-weight:600;color:var(--hint);background:var(--bg-input);border-radius:10px;padding:1px 7px}' +
+    '.dk-colname{font-size:var(--fs-md);font-weight:700;display:flex;align-items:center;gap:6px}' +
+    '.dk-cnt{font-size:var(--fs-xs);font-weight:600;color:var(--hint);background:var(--bg-input);border-radius:10px;padding:1px 7px}' +
     '.dk-add{margin-left:auto;width:44px;height:44px;border-radius:50%;background:var(--bg-input);color:var(--accent);' +
-      'display:inline-flex;align-items:center;justify-content:center;font-size:15px;line-height:1;cursor:pointer;flex:0 0 auto}' +
-    '.dk-sum{font-size:11px;color:var(--hint);margin-top:3px;min-height:14px}' +
+      'display:inline-flex;align-items:center;justify-content:center;font-size:var(--fs-lg);line-height:1;cursor:pointer;flex:0 0 auto}' +
+    '.dk-sum{font-size:var(--fs-xs);color:var(--hint);margin-top:3px;min-height:14px}' +
     '.dk-cards{padding:8px;display:flex;flex-direction:column;gap:8px}' +
     '.dk-card{background:var(--bg);border:1px solid var(--border);border-radius:var(--radius);padding:9px 10px;cursor:pointer;position:relative}' +
     '.dk-open{position:absolute;inset:0;width:100%;border-radius:inherit;background:none}' +
@@ -60,14 +60,14 @@ function _dkStyles() {
     '#dkCardTitle{overflow-wrap:anywhere}.dk-price{display:grid;gap:8px;margin:0 0 12px;border:0;padding:0;min-width:0}' +
     '.dk-price>div{display:flex;gap:8px}.dk-price input{min-width:0;flex:1}.dk-price select{width:auto}.dk-price .btn,.dk-stagebtn{min-height:44px}' +
     '.dk-card.busy{opacity:.5;pointer-events:none}' +
-    '.dk-name{font-size:14px;font-weight:600;padding-right:46px;overflow-wrap:anywhere}' +
-    '.dk-sub{font-size:12px;color:var(--hint);margin-top:2px;overflow-wrap:anywhere}' +
-    '.dk-val{font-size:13px;font-weight:600;margin-top:4px}' +
-    '.dk-rem{font-size:11px;margin-top:4px;color:var(--hint)}' +
+    '.dk-name{font-size:var(--fs-base);font-weight:600;padding-right:46px;overflow-wrap:anywhere}' +
+    '.dk-sub{font-size:var(--fs-sm);color:var(--hint);margin-top:2px;overflow-wrap:anywhere}' +
+    '.dk-val{font-size:var(--fs-md);font-weight:600;margin-top:4px}' +
+    '.dk-rem{font-size:var(--fs-xs);margin-top:4px;color:var(--hint)}' +
     '.dk-rem.due{color:var(--red);font-weight:600}' +
     '.dk-next{position:absolute;top:5px;right:5px;width:44px;height:44px;border-radius:50%;border:1px solid var(--border);' +
-      'background:var(--bg2);color:var(--accent);display:flex;align-items:center;justify-content:center;font-size:14px;cursor:pointer}' +
-    '.dk-empty{font-size:12px;color:var(--hint);text-align:center;padding:14px 6px}' +
+      'background:var(--bg2);color:var(--accent);display:flex;align-items:center;justify-content:center;font-size:var(--fs-base);cursor:pointer}' +
+    '.dk-empty{font-size:var(--fs-sm);color:var(--hint);text-align:center;padding:14px 6px}' +
     '.dk-stagebtn{display:block;width:100%;margin:0 0 8px;text-align:left}';
   document.head.appendChild(st);
 }
@@ -84,7 +84,7 @@ function _dkScreen() {
       '<div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>' +
       '<div class="hdr-title">👤 CRM</div>' +
       '<div class="hdr-meta" style="margin-left:auto;display:flex;gap:6px;align-items:center">' +
-        '<button class="btn btn-p" style="padding:7px 12px;font-size:13px" onclick="openDealModal()">➕ Сделка</button>' +
+        '<button class="btn btn-p" style="padding:7px 12px;font-size:var(--fs-md)" onclick="openDealModal()">➕ Сделка</button>' +
         '<div class="icon-btn" role="button" tabindex="0" aria-label="Обновить" onclick="loadDealsBoard()">🔄</div>' +
       '</div>' +
     '</div>' +
@@ -251,7 +251,7 @@ function _dkRender() {
   // загруженных» в других списках.
   const anyMore = cols.some(function (c) { return c.has_more || c.deals_has_more; });
   const searchNote = (_dkFiltering() && anyMore)
-    ? '<div style="margin:0 16px 8px;padding:8px 12px;background:var(--bg2);border-left:3px solid var(--orange,#f59e0b);border-radius:8px;font-size:12px;line-height:1.4">' +
+    ? '<div style="margin:0 16px 8px;padding:8px 12px;background:var(--bg2);border-left:3px solid var(--orange,#f59e0b);border-radius:8px;font-size:var(--fs-sm);line-height:1.4">' +
       'Поиск идёт по загруженным карточкам. Если клиента не видно — нажмите «Показать ещё» в колонке, чтобы искать глубже.</div>'
     : '';
   body.innerHTML = searchNote + '<div class="dk-board">' + cols.map(function (col) {
@@ -388,7 +388,7 @@ async function dkAnalytics(days) {
   (a.stages || []).forEach(function (s) {
     const bar = a.cohort ? Math.round(100 * s.reached / a.cohort) : 0;
     h += '<div class="li" style="margin-bottom:6px;display:block">' +
-      '<div style="display:flex;justify-content:space-between;font-size:13px;font-weight:600">' +
+      '<div style="display:flex;justify-content:space-between;font-size:var(--fs-md);font-weight:600">' +
         '<span>' + esc(s.label) + '</span><span>' + num(s.reached) + '</span></div>' +
       '<div style="height:6px;background:var(--bg-input);border-radius:3px;margin:5px 0">' +
         '<div style="height:6px;width:' + bar + '%;background:var(--accent);border-radius:3px"></div></div>' +
@@ -506,7 +506,7 @@ function dkOpenCard(cid) {
       '<select id="dk-card-cur" class="inp" aria-label="Валюта">' + crmCurrencyOptions(c.currency) + '</select></div>' +
       '<button class="btn btn-s">Сохранить сумму</button></fieldset></form>' +
     '<div class="field-note" role="status" id="dkPriceStatus"></div>' +
-    '<div style="font-size:12px;font-weight:600;color:var(--hint);margin:0 0 6px">Перевести на стадию</div>' +
+    '<div style="font-size:var(--fs-sm);font-weight:600;color:var(--hint);margin:0 0 6px">Перевести на стадию</div>' +
     stages;
   showModal('mo-dk-card');
   document.querySelector('#mo-dk-card .modal-x').focus();
@@ -616,11 +616,11 @@ function dkOpenDeal(id) {
     d.contact ? '👤 ' + esc(d.contact) : '',
     d.value ? '💰 ' + _dkAmount(d.value) + ' ' + esc(d.currency) : '',
     d.notes ? '📝 ' + esc(d.notes) : '',
-  ].filter(Boolean).map(function (x) { return '<div style="font-size:13px;margin:0 0 4px">' + x + '</div>'; }).join('');
+  ].filter(Boolean).map(function (x) { return '<div style="font-size:var(--fs-md);margin:0 0 4px">' + x + '</div>'; }).join('');
   const stages = _dkStages(d.stage, 'dkMoveDeal(' + id + ',');
   document.getElementById('dkCardBody').innerHTML =
     (facts ? '<div style="margin:0 0 12px">' + facts + '</div>' : '') +
-    '<div style="font-size:12px;font-weight:600;color:var(--hint);margin:0 0 6px">Перевести на стадию</div>' +
+    '<div style="font-size:var(--fs-sm);font-weight:600;color:var(--hint);margin:0 0 6px">Перевести на стадию</div>' +
     stages +
     '<button class="btn btn-s" style="width:100%;margin-top:6px" onclick="dkEditDeal(' + id + ')">✏️ Изменить</button>' +
     '<button class="btn btn-d" style="width:100%;margin-top:6px" onclick="dkDeleteDeal(' + id + ', this)">🗑 Удалить сделку</button>';
