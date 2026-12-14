@@ -38,8 +38,13 @@ async function checkAccount(id) {
 }
 
 async function toggleAccount(id, button, cardActive, session) {
-  const current = () => button.isConnected && cardActive();
+  const revision = STACK_REV;
+  const current = () => revision === STACK_REV && button.isConnected && cardActive();
   if (!current() || button.disabled) return;
+  if (button.dataset.accountOperationStale) {
+    await openAccount(id);
+    return;
+  }
   button.disabled = true;
   try {
     const r = await api(`/api/miniapp/account/${id}/toggle`,
@@ -54,7 +59,15 @@ async function toggleAccount(id, button, cardActive, session) {
     // Read the current state before allowing another toggle. Do not replay the POST.
     await openAccount(id);
   } finally {
-    if (button.isConnected) button.disabled = false;
+    if (button.isConnected) {
+      if (!current()) {
+        // Coming back to the same DOM does not revive the vanished action.
+        // Its write may have landed: offer a fresh read, not a second toggle.
+        button.dataset.accountOperationStale = '1';
+        button.textContent = 'Обновить статус';
+      }
+      button.disabled = false;
+    }
   }
 }
 
