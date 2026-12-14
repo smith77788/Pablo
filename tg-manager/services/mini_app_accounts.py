@@ -2591,7 +2591,6 @@ def setup_routes(app: web.Application, pool) -> None:
         uid = _get_uid(request)
         if not uid: return _err("Unauthorized", 401)
         try:
-            import base64
             from services import account_manager as am
             png = await asyncio.wait_for(am.start_qr_login(uid), timeout=40)
             b64 = base64.b64encode(png).decode("ascii")
