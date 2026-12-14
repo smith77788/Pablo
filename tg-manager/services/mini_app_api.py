@@ -4635,7 +4635,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         _v = await content_safety.enforce(
             pool, uid, niche or "comment", cfg["extra_instruction"], surface="ai_comment")
         if _v.blocked:
-            return _err("Контент заблокирован политикой платформы", 403)
+            return _err(
+                "Контент заблокирован политикой платформы: "
+                f"{content_safety.explain_safe(_v.rule)} (правило {_v.rule})", 403)
         has_acc = await _safe_count(pool,
             "SELECT COUNT(*) FROM tg_accounts WHERE owner_id=$1 AND is_active=TRUE AND session_str IS NOT NULL",
             uid)
