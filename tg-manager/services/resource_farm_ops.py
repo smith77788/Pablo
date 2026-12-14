@@ -764,7 +764,7 @@ async def _why_unusable(pool, owner_id: int, acc_ids: list[int]) -> dict[int, tu
     return out
 
 
-async def _defer_no_executor(pool, resources: list[dict], reason_of, issues: list) -> None:
+async def _defer_no_executor(pool, owner_id: int, resources: list[dict], reason_of, issues: list) -> None:
     """Отложить ресурсы, которым некем публиковать, и записать причину.
 
     Без сдвига срока ресурс остаётся «просроченным», и фоновый цикл фермы
@@ -775,11 +775,22 @@ async def _defer_no_executor(pool, resources: list[dict], reason_of, issues: lis
     """
     for r in resources:
         reason, delay = reason_of(r)
-        await pool.execute(
-            "UPDATE farm_resources SET next_post_at = now() + make_interval(secs => $2), "
-            "last_error = $3 WHERE id = $1 AND next_post_at <= now()",
-            r["id"], float(delay), ("Некем публиковать: " + reason)[:300])
-        _issue(issues, r.get("title"), "некем публиковать — " + reason)
+        # Eligibility and explanation are observations of this exact snapshot,
+        # not authority to replace a schedule edited while they were loading.
+        saved = await pool.execute(
+            """UPDATE farm_resources SET next_post_at = now() + make_interval(secs => $2),
+                      last_error = $3, updated_at = now()
+                 WHERE id = $1 AND owner_id = $4 AND next_post_at <= now()
+                   AND next_post_at = $5 AND updated_at = $6
+                   AND kind = $7 AND status = $8 AND tg_id = $9
+                   AND creator_acc_id IS NOT DISTINCT FROM $10
+                   AND backup_acc_id IS NOT DISTINCT FROM $11
+                   AND last_error IS NOT DISTINCT FROM $12""",
+            r["id"], float(delay), ("Некем публиковать: " + reason)[:300], owner_id,
+            r["next_post_at"], r["updated_at"], r["kind"], r["status"], r["tg_id"],
+            r["creator_acc_id"], r["backup_acc_id"], r["last_error"])
+        if saved == "UPDATE 1":
+            _issue(issues, r.get("title"), "некем публиковать — " + reason)
 
 
 async def exec_tend(pool, bot, op_id: int, owner_id: int, params: dict) -> dict:
@@ -834,7 +845,7 @@ async def exec_tend(pool, bot, op_id: int, owner_id: int, params: dict) -> dict:
                 no_one = ("у ресурса нет аккаунта-создателя и резервного админа",
                           float(_NO_EXECUTOR_DEFER_S))
                 await _defer_no_executor(
-                    pool, orphaned,
+                    pool, owner_id, orphaned,
                     lambda r: (why.get(acc_id, no_one)[0] + ", резервного админа нет",
                                why.get(acc_id, no_one)[1]) if acc_id else no_one,
                     issues)
@@ -910,7 +921,7 @@ async def exec_tend(pool, bot, op_id: int, owner_id: int, params: dict) -> dict:
                                             ("резервный админ недоступен", float(_NO_EXECUTOR_DEFER_S)))
                 return f"создатель: {c_reason}; резерв: {b_reason}", b_delay
 
-            await _defer_no_executor(pool, stranded, stranded_reason, issues)
+            await _defer_no_executor(pool, owner_id, stranded, stranded_reason, issues)
         await asyncio.gather(*(run_acc(a, items) for a, items in by_backup.items() if a in backups))
     if cancelled["v"]:
         return _tend_result(counters, cancelled=True)
