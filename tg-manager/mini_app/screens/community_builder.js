@@ -96,7 +96,8 @@ async function cbLoadOverview() {
   try {
     CB.overview = await api('/api/miniapp/cb/overview');
   } catch (e) { body.innerHTML = _cbErr(e); return; }
-  const o = CB.overview;
+  const o = CB.overview = Object.assign({communities: [], templates: [], kinds: {}}, CB.overview || {});
+  o.communities = o.communities || []; o.templates = o.templates || [];
   const tile = document.getElementById('m-cb-val');
   if (tile) tile.textContent = o.communities.length ? `${o.communities.length} ${plural(o.communities.length, 'сообщество', 'сообщества', 'сообществ')}` : '';
   let h = _cbCard(
@@ -315,7 +316,7 @@ function cbPaneDeploy() {
   let h = _cbCard('<div style="font-weight:600;margin-bottom:6px">Что развернуть</div>' +
     _cbHint('Без отметок — всё. Отметьте части для выборочного развёртывания или обновления.') +
     Object.entries(parts).map(([k, l]) =>
-      `<label style="display:flex;gap:8px;align-items:center;padding:4px 0"><input type="checkbox" ${CB.parts.includes(k) ? 'checked' : ''} onchange="${UI.call('cbTogglePart', k)}"> ${esc(l)}</label>`).join('') +
+      `<label class="chk-row" style="display:flex;gap:8px;align-items:center;padding:4px 0"><input type="checkbox" ${CB.parts.includes(k) ? 'checked' : ''} onchange="${UI.call('cbTogglePart', k)}"> ${esc(l)}</label>`).join('') +
     '<div style="margin-top:8px">' + _cbBtn('👁 Предпросмотр', 'cbPreview()', 'sec') + _cbBtn('🚀 Развернуть', 'cbDeploy()') + _cbBtn('🔄 Проверить группу', 'cbRecheck()', 'sec') + '</div>' +
     (CB.dirty ? '<div style="color:var(--orange);margin-top:6px">Есть несохранённые изменения структуры — сохраните их во вкладке «Структура».</div>' : ''));
   if (CB.preview) {
@@ -327,7 +328,7 @@ function cbPaneDeploy() {
       const forced = CB.force.includes(it.key);
       h += `<div class="row"><div class="row-body"><div class="row-title">${esc(it.label)}</div>` +
         `<div class="row-sub"><span style="color:${col}">${esc(lbl)}</span> · ${esc(it.reason)} · ${esc(it.part_label)}` +
-        (it.action === 'blocked' ? `<br><label><input type="checkbox" ${forced ? 'checked' : ''} onchange="cbToggleForce(${CB.preview.items.indexOf(it)})"> пересоздать (проверьте, что в группе нет такого элемента)</label>` : '') +
+        (it.action === 'blocked' ? `<br><label class="chk-row"><input type="checkbox" ${forced ? 'checked' : ''} onchange="cbToggleForce(${CB.preview.items.indexOf(it)})"> пересоздать (проверьте, что в группе нет такого элемента)</label>` : '') +
         '</div></div></div>';
     }
     if (!CB.showSkip && CB.preview.items.length > 40 && cnt.skip) h += `<div class="row tap" onclick="cbShowSkip()"><div class="row-body"><div class="row-sub">Показать элементы без изменений (${cnt.skip})</div></div></div>`;
@@ -397,7 +398,7 @@ async function cbLoadOps() {
     return `<div class="row tap" onclick="openOpDetail(${Number(o.id)})"><div class="row-body"><div class="row-title">${esc(label)} №${Number(o.id)}</div>` +
       `<div class="row-sub">${esc(_cbk().op_st[o.status] || o.status)}${pct !== null && o.status === 'running' ? ` · ${o.done_items}/${o.total_items} (${pct}%)` : ''} · ${_cbDate(o.created_at)}` +
       (o.summary ? `<br>${esc(o.summary)}` : '') + '</div></div><div class="row-arr">›</div></div>';
-  }).join('');
+  }).join('') + (Number(d.total) > Math.min(15, ops.length) ? _cbHint(`Показаны последние ${Math.min(15, ops.length)} из ${Number(d.total)}. Остальные — в разделе «Операции».`) : '');
   // Прогон закончился — обновим статус и отчёт сообщества.
   if (CB._wasRunning && !running) { CB._wasRunning = false; await cbLoadCommunity(CB.com.id); return; }
   CB._wasRunning = running;
@@ -432,20 +433,20 @@ function cbPaneStructure() {
   h += '</div>' + _cbCard(_cbBtn('➕ Добавить раздел', 'cbSecAdd()', 'sec'));
   h += '<div class="sec">Правила сообщества</div>' + _cbCard(
     `<textarea class="inp" rows="10" oninput="cbSetRoot('rules', this.value)">${esc(c.rules || '')}</textarea>` +
-    `<label style="display:block;margin-top:6px"><input type="checkbox" ${c.pin_rules !== false ? 'checked' : ''} onchange="cbSetRoot('pin_rules', this.checked)"> закрепить правила</label>`);
+    `<label class="chk-row" style="display:block;margin-top:6px"><input type="checkbox" ${c.pin_rules !== false ? 'checked' : ''} onchange="cbSetRoot('pin_rules', this.checked)"> закрепить правила</label>`);
   h += '<div class="sec">Приветствие новых участников</div>' + _cbCard(
-    `<label><input type="checkbox" ${w.enabled !== false ? 'checked' : ''} onchange="cbSetWelcome('enabled', this.checked)"> приветствовать</label>` +
+    `<label class="chk-row"><input type="checkbox" ${w.enabled !== false ? 'checked' : ''} onchange="cbSetWelcome('enabled', this.checked)"> приветствовать</label>` +
     `<textarea class="inp" rows="7" oninput="cbSetWelcome('text', this.value)">${esc(w.text || '')}</textarea>` +
     _cbHint('{name} — имя участника. Приветствие отправляет бот «Охраны чатов».') +
     'Удалять приветствие через, сек (0 — не удалять)<input class="inp" type="number" min="0" max="86400" value="' + Number(w.ttl || 0) + '" oninput="cbSetWelcome(\'ttl\', Number(this.value))">');
   const nav = c.navigation || {};
   h += '<div class="sec">Навигация и команды</div>' + _cbCard(
-    `<label style="display:block"><input type="checkbox" ${nav.enabled !== false ? 'checked' : ''} onchange="cbSetNav('enabled', this.checked)"> сообщение-навигация с кнопками на все разделы</label>` +
-    `<label style="display:block"><input type="checkbox" ${nav.pin !== false ? 'checked' : ''} onchange="cbSetNav('pin', this.checked)"> закрепить навигацию</label>` +
+    `<label class="chk-row" style="display:block"><input type="checkbox" ${nav.enabled !== false ? 'checked' : ''} onchange="cbSetNav('enabled', this.checked)"> сообщение-навигация с кнопками на все разделы</label>` +
+    `<label class="chk-row" style="display:block"><input type="checkbox" ${nav.pin !== false ? 'checked' : ''} onchange="cbSetNav('pin', this.checked)"> закрепить навигацию</label>` +
     'Заголовок навигации<input class="inp" value="' + esc(nav.title || '') + '" oninput="cbSetNav(\'title\', this.value)">' +
-    `<label style="display:block;margin-top:6px"><input type="checkbox" ${c.commands !== false ? 'checked' : ''} onchange="cbSetRoot('commands', this.checked)"> показать участникам команды бота (/me, /find, /offer…)</label>`);
+    `<label class="chk-row" style="display:block;margin-top:6px"><input type="checkbox" ${c.commands !== false ? 'checked' : ''} onchange="cbSetRoot('commands', this.checked)"> показать участникам команды бота (/me, /find, /offer…)</label>`);
   h += '<div class="sec">Права участников</div>' + _cbCard(Object.entries(CB.permLabels || {}).map(([k, l]) =>
-    `<label style="display:block;padding:3px 0"><input type="checkbox" ${(c.permissions || {})[k] ? 'checked' : ''} onchange="${UI.call('cbSetPerm', k)}"> ${esc(l)}</label>`).join(''));
+    `<label class="chk-row" style="display:block;padding:3px 0"><input type="checkbox" ${(c.permissions || {})[k] ? 'checked' : ''} onchange="${UI.call('cbSetPerm', k)}"> ${esc(l)}</label>`).join(''));
   _cbPane(h);
 }
 
@@ -454,7 +455,7 @@ function _cbSecEditor(s, i) {
     _cbCard(`<div style="display:flex;justify-content:space-between"><b>Материал ${j + 1}</b><span class="ui-btn" onclick="cbPostDel(${i},${j})">🗑</span></div>` +
       `Заголовок<input class="inp" value="${esc(p.title || '')}" oninput="cbSetPost(${i},${j},'title',this.value)">` +
       `Текст<textarea class="inp" rows="8" maxlength="4096" oninput="cbSetPost(${i},${j},'body',this.value)">${esc(p.body || '')}</textarea>` +
-      `<label><input type="checkbox" ${p.pin ? 'checked' : ''} onchange="cbSetPost(${i},${j},'pin',this.checked)"> закрепить в разделе</label>`)).join('');
+      `<label class="chk-row"><input type="checkbox" ${p.pin ? 'checked' : ''} onchange="cbSetPost(${i},${j},'pin',this.checked)"> закрепить в разделе</label>`)).join('');
   const intro = cbIntroPreview(s);
   return `<div style="padding:8px 0">` +
     `<div style="display:grid;grid-template-columns:70px 1fr;gap:6px">` +
@@ -468,9 +469,9 @@ function _cbSecEditor(s, i) {
       `<span onclick="cbSetSec(${i},'icon_color',${col});cbPaneStructure()" style="display:inline-block;width:22px;height:22px;border-radius:50%;margin:2px;cursor:pointer;background:#${col.toString(16).padStart(6, '0')};${s.icon_color === col ? 'outline:2px solid var(--text)' : ''}"></span>`).join('') +
     `<div>Вид раздела <select class="inp" onchange="cbSetSec(${i},'listing_kind',this.value)">` +
     Object.entries(_cbk().lkinds).map(([k, l]) => `<option value="${k}"${(s.listing_kind || '') === k ? ' selected' : ''}>${l}</option>`).join('') + '</select></div>' +
-    `<label style="display:block"><input type="checkbox" ${s.enabled !== false ? 'checked' : ''} onchange="cbSetSec(${i},'enabled',this.checked)"> раздел включён</label>` +
-    `<label style="display:block"><input type="checkbox" ${s.closed ? 'checked' : ''} onchange="cbSetSec(${i},'closed',this.checked)"> только администраторы пишут (тема закрыта)</label>` +
-    `<label style="display:block"><input type="checkbox" ${s.general ? 'checked' : ''} onchange="cbSetGeneral(${i},this.checked)"> это общий раздел General</label>` +
+    `<label class="chk-row" style="display:block"><input type="checkbox" ${s.enabled !== false ? 'checked' : ''} onchange="cbSetSec(${i},'enabled',this.checked)"> раздел включён</label>` +
+    `<label class="chk-row" style="display:block"><input type="checkbox" ${s.closed ? 'checked' : ''} onchange="cbSetSec(${i},'closed',this.checked)"> только администраторы пишут (тема закрыта)</label>` +
+    `<label class="chk-row" style="display:block"><input type="checkbox" ${s.general ? 'checked' : ''} onchange="cbSetGeneral(${i},this.checked)"> это общий раздел General</label>` +
     '<div class="sec">Как будет выглядеть описание раздела</div>' +
     `<div style="white-space:pre-wrap;background:var(--card,rgba(127,127,127,.08));border-radius:12px;padding:10px;font-size:var(--fs-sm)">${esc(intro)}</div>` +
     '<div class="sec">Стартовые материалы</div>' + posts +
@@ -902,7 +903,7 @@ async function cbPaneMembers() {
   h += '<div class="sec">Каталог компаний и сервисов</div>' + _cbCard(
     'Название<input id="cb-co-name" class="inp">Категория<input id="cb-co-cat" class="inp" placeholder="SMM-панель, сетка каналов, разработка…">' +
     'Описание<textarea id="cb-co-desc" class="inp" rows="3"></textarea>Сайт или канал<input id="cb-co-web" class="inp">' +
-    '<label><input type="checkbox" id="cb-co-ver"> проверенная компания</label><br>' + _cbBtn('💾 Сохранить компанию', 'cbCompanySave()'));
+    '<label class="chk-row"><input type="checkbox" id="cb-co-ver"> проверенная компания</label><br>' + _cbBtn('💾 Сохранить компанию', 'cbCompanySave()'));
   h += '<div class="lst">' + ((co.items || []).length ? co.items.map(c =>
     `<div class="row"><div class="row-body"><div class="row-title">${esc(c.name)} ${c.verified ? '✅' : ''}</div><div class="row-sub">${esc(c.category)}${c.website ? ' · ' + esc(c.website) : ''}<br>${esc(c.description)}</div><div>${UI.button('🗑', 'cbCompanyDel', c.id)}</div></div></div>`).join('') : '<div class="empty">Компаний пока нет</div>') + '</div>';
   _cbPane(h);
@@ -976,7 +977,7 @@ async function cbPaneModeration() {
   try { [d, cl] = await Promise.all([api(_cbPath('/moderation')), api(_cbPath('/clubs'))]); } catch (e) { _cbPane(_cbErr(e)); return; }
   const m = CB.cfg.moderation || {};
   const g = (d.guard || {}).settings || {};
-  const chk = (k, l) => `<label style="display:block;padding:3px 0"><input type="checkbox" id="cbm-${k}" ${(m[k] ?? g[k]) ? 'checked' : ''}> ${esc(l)}</label>`;
+  const chk = (k, l) => `<label class="chk-row" style="display:block;padding:3px 0"><input type="checkbox" id="cbm-${k}" ${(m[k] ?? g[k]) ? 'checked' : ''}> ${esc(l)}</label>`;
   const num = (k, l) => `<div>${esc(l)} <input class="inp" style="width:90px;display:inline-block" type="number" id="cbm-${k}" value="${Number(m[k] ?? g[k] ?? 0)}"></div>`;
   let h = _cbCard('<div style="font-weight:600">Модерация группы</div>' +
     _cbHint(d.guard ? (d.guard.is_active ? '«Охрана чатов» активна в этой группе.' : 'Охрана выключена — бот не администратор или был удалён.') : 'Охрана включится при развёртывании.') +
@@ -993,7 +994,7 @@ async function cbPaneModeration() {
   h += '<div class="sec">Закрытые клубы</div>' + _cbCard('<div style="font-weight:600">Новый клуб — отдельная приватная группа</div>' +
     _cbHint('Добавьте бота администратором в приватную группу клуба с правом «Пригласительные ссылки». Участники, подходящие под правило, получат персональные одноразовые ссылки.') +
     'Группа клуба<input id="cb-club-chat" class="inp" placeholder="id -100… или @username">Название<input id="cb-club-title" class="inp">' +
-    '<label><input type="checkbox" id="cb-club-ver" checked> только верифицированные</label><br>Минимальная репутация<input id="cb-club-rep" class="inp" type="number" value="0">' +
+    '<label class="chk-row"><input type="checkbox" id="cb-club-ver" checked> только верифицированные</label><br>Минимальная репутация<input id="cb-club-rep" class="inp" type="number" value="0">' +
     _cbBtn('➕ Добавить клуб', 'cbClubSave()'));
   h += '<div class="lst">' + ((cl.items || []).length ? cl.items.map(c =>
     `<div class="row"><div class="row-body"><div class="row-title">🔐 ${esc(c.title)}</div><div class="row-sub">${c.access_rule.verified ? 'верифицированные' : 'все'}${c.access_rule.min_reputation ? ' · репутация от ' + c.access_rule.min_reputation : ''} · приглашено ${c.invited}</div>` +
@@ -1045,16 +1046,16 @@ async function cbPaneAutomation() {
   let h = _cbCard('<div style="font-weight:600">Автономность ИИ-менеджера</div>' +
     Object.entries(ai.autonomy).map(([k, l]) => `<label style="display:block;padding:4px 0"><input type="radio" name="cb-aut" value="${k}" ${s.autonomy === k ? 'checked' : ''}> ${esc(l)}</label>`).join(''));
   h += _cbCard('<div style="font-weight:600">Расписание (время МСК)</div>' +
-    `<label style="display:block"><input type="checkbox" id="cba-daily" ${s.daily_digest ? 'checked' : ''}> ежедневный дайджест в</label><input id="cba-dh" class="inp" type="number" min="0" max="23" value="${Number(s.daily_hour)}">` +
-    `<label style="display:block;margin-top:6px"><input type="checkbox" id="cba-weekly" ${s.weekly_digest ? 'checked' : ''}> еженедельный дайджест</label>` +
+    `<label class="chk-row" style="display:block"><input type="checkbox" id="cba-daily" ${s.daily_digest ? 'checked' : ''}> ежедневный дайджест в</label><input id="cba-dh" class="inp" type="number" min="0" max="23" value="${Number(s.daily_hour)}">` +
+    `<label class="chk-row" style="display:block;margin-top:6px"><input type="checkbox" id="cba-weekly" ${s.weekly_digest ? 'checked' : ''}> еженедельный дайджест</label>` +
     `<select id="cba-wd" class="inp">${days.map((d, i) => `<option value="${i}"${Number(s.weekly_day) === i ? ' selected' : ''}>${d}</option>`).join('')}</select>` +
     `<input id="cba-wh" class="inp" type="number" min="0" max="23" value="${Number(s.weekly_hour)}">` +
     `Раздел для дайджестов<select id="cba-sec" class="inp">${_cbSecOptions(s.digest_section, true)}</select>`);
   h += _cbCard('<div style="font-weight:600">Стиль и проверка</div>' +
     `Тон<input id="cba-tone" class="inp" value="${esc(s.tone)}">Аудитория<input id="cba-aud" class="inp" value="${esc(s.audience)}">` +
     `Объём<select id="cba-len" class="inp">${[['short', 'коротко'], ['medium', 'средне'], ['long', 'подробно']].map(([v, l]) => `<option value="${v}"${s.length === v ? ' selected' : ''}>${l}</option>`).join('')}</select>` +
-    `<label style="display:block"><input type="checkbox" id="cba-emoji" ${s.emoji ? 'checked' : ''}> эмодзи</label>` +
-    `<label style="display:block"><input type="checkbox" id="cba-fc" ${s.fact_check ? 'checked' : ''}> проверять факты по источникам</label>` +
+    `<label class="chk-row" style="display:block"><input type="checkbox" id="cba-emoji" ${s.emoji ? 'checked' : ''}> эмодзи</label>` +
+    `<label class="chk-row" style="display:block"><input type="checkbox" id="cba-fc" ${s.fact_check ? 'checked' : ''}> проверять факты по источникам</label>` +
     `Приоритетные темы (через запятую)<input id="cba-focus" class="inp" value="${esc((s.focus_topics || []).join(', '))}">` +
     `Запрещено<input id="cba-forb" class="inp" value="${esc(s.forbidden)}">` + _cbBtn('💾 Сохранить настройки', 'cbAiSettingsSave()'));
   h += '<div class="sec">Источники новостей (RSS/Atom)</div>' + _cbCard(

@@ -18,7 +18,7 @@ from aiohttp import web
 
 
 def setup_routes(app: web.Application, pool) -> None:
-    from services.mini_app_api import _INTERNAL_ERROR, _err, _get_uid, _json_resp, log
+    from services.mini_app_api import _INTERNAL_ERROR, _err, _get_uid, _json_resp, _safe_fetchval, log
     from services import community_ai as cai
     from services import community_builder as cb
     from services import community_designer as cdz
@@ -41,14 +41,20 @@ def setup_routes(app: web.Application, pool) -> None:
         except (TypeError, ValueError):
             return default
 
-    async def _own(request: web.Request) -> tuple[int | None, int | None, web.Response | None]:
+    async def _own_cb_community(request: web.Request) -> tuple[int | None, int | None, web.Response | None]:
+        """Калитка каждой ручки сообщества: id из адреса принадлежит uid.
+
+        Всё, что ручка читает дальше по `community_id`, скоупится этой
+        проверкой: таблицы cb_* висят на cb_communities и своего owner_id не
+        имеют. Признана храповиком test_miniapp_path_param_scope_ratchet."""
         uid = _get_uid(request)
         if not uid:
             return None, None, _err("Unauthorized", 401)
         cid = _int(request.match_info.get("cid"))
         if cid is None:
             return uid, None, _err("Неверный идентификатор сообщества", 400)
-        if not await soc.own_community(pool, uid, cid):
+        # fail-closed: ошибка базы даёт None — то есть отказ, а не пропуск.
+        if not await _safe_fetchval(pool, "SELECT 1 FROM cb_communities WHERE id=$1 AND owner_id=$2", cid, uid):
             return uid, None, _err("Сообщество не найдено", 404)
         return uid, cid, None
 
@@ -242,7 +248,7 @@ def setup_routes(app: web.Application, pool) -> None:
 
     # ── сообщество ───────────────────────────────────────────────────────
     async def cb_get(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         com = await cb.get_community(pool, uid, cid)
@@ -258,7 +264,7 @@ def setup_routes(app: web.Application, pool) -> None:
                            "permission_labels": ct.PERMISSION_LABELS})
 
     async def cb_config_put(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         try:
@@ -268,7 +274,7 @@ def setup_routes(app: web.Application, pool) -> None:
         return _json_resp({"ok": True, "config": cfg})
 
     async def cb_apply_template(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         try:
@@ -279,7 +285,7 @@ def setup_routes(app: web.Application, pool) -> None:
         return _json_resp({"ok": True, "config": cfg})
 
     async def cb_save_as_template(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         com = await cb.get_community(pool, uid, cid)
@@ -296,7 +302,7 @@ def setup_routes(app: web.Application, pool) -> None:
         return only, force
 
     async def cb_preview(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         only, force = _only_force(await _body(request))
@@ -313,7 +319,7 @@ def setup_routes(app: web.Application, pool) -> None:
         return _json_resp({"items": items, "counts": counts})
 
     async def cb_deploy(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         only, force = _only_force(await _body(request))
@@ -327,6 +333,8 @@ def setup_routes(app: web.Application, pool) -> None:
             ct.validate_config(com["config"])
             op_id = await _submit(uid, "community_deploy",
                                   {"community_id": cid, "only": only or [], "force_keys": force or []})
+        except PermissionError as exc:
+            return _err(str(exc), 403)
         except ct.ConfigError as e:
             return _err(str(e), 400)
         except Exception as e:
@@ -337,7 +345,7 @@ def setup_routes(app: web.Application, pool) -> None:
         return _json_resp({"ok": True, "op_id": op_id})
 
     async def cb_recheck(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         com = await cb.get_community(pool, uid, cid)
@@ -352,14 +360,14 @@ def setup_routes(app: web.Application, pool) -> None:
         return _json_resp(info)
 
     async def cb_archive(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         await cb.archive_community(pool, uid, cid)
         return _json_resp({"ok": True})
 
     async def cb_ops(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         rows = await pool.fetch(
@@ -377,11 +385,14 @@ def setup_routes(app: web.Application, pool) -> None:
                     res = {}
             d["summary"] = (res or {}).get("summary") if isinstance(res, dict) else ""
             out.append(d)
-        return _json_resp({"ops": out})
+        total = int(await pool.fetchval(
+            """SELECT COUNT(*) FROM operation_queue WHERE owner_id=$1 AND op_type LIKE 'community\\_%'
+                 AND params->>'community_id' = $2""", uid, str(cid)) or 0)
+        return _json_resp({"ops": out, "total": total})
 
     # ── участники, компании ──────────────────────────────────────────────
     async def cb_members(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         q = request.query
@@ -393,7 +404,7 @@ def setup_routes(app: web.Application, pool) -> None:
         return _json_resp(res)
 
     async def cb_member_set(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         mid = _int(request.match_info.get("mid"))
@@ -407,13 +418,13 @@ def setup_routes(app: web.Application, pool) -> None:
         return _json_resp({"ok": True, "member": row}) if row else _err("Участник не найден", 404)
 
     async def cb_companies(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         return _json_resp({"items": await soc.list_companies(pool, cid, request.query.get("q", ""))})
 
     async def cb_company_save(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         try:
@@ -422,7 +433,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err(str(e), 400)
 
     async def cb_company_delete(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         ok = await soc.delete_company(pool, cid, _int(request.match_info.get("oid"), 0) or 0)
@@ -430,7 +441,7 @@ def setup_routes(app: web.Application, pool) -> None:
 
     # ── маркетплейс ─────────────────────────────────────────────────────
     async def cb_listings(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         q = request.query
@@ -439,7 +450,7 @@ def setup_routes(app: web.Application, pool) -> None:
                            "kinds": soc.LISTING_KINDS, "statuses": soc.LISTING_STATUSES})
 
     async def cb_listing_create(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         data = await _body(request)
@@ -450,12 +461,15 @@ def setup_routes(app: web.Application, pool) -> None:
                                            tags=data.get("tags") or [], source="owner", status="approved")
         except ValueError as e:
             return _err(str(e), 400)
-        op_id = await _submit(uid, "community_publish", {"community_id": cid, "target": "listing", "id": row["id"]},
-                              total=1)
+        try:
+            op_id = await _submit(uid, "community_publish", {"community_id": cid, "target": "listing", "id": row["id"]},
+                                  total=1)
+        except PermissionError as exc:
+            return _err(str(exc), 403)
         return _json_resp({"ok": True, "listing": row, "op_id": op_id})
 
     async def cb_listing_decision(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         lid = _int(request.match_info.get("lid"), 0) or 0
@@ -470,20 +484,23 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Публикация не найдена или уже обработана", 404)
         op_id = None
         if decision == "approve":
-            op_id = await _submit(uid, "community_publish", {"community_id": cid, "target": "listing", "id": lid},
-                                  total=1)
+            try:
+                op_id = await _submit(uid, "community_publish", {"community_id": cid, "target": "listing", "id": lid},
+                                      total=1)
+            except PermissionError as exc:
+                return _err(str(exc), 403)
         return _json_resp({"ok": True, "listing": row, "op_id": op_id})
 
     # ── база знаний ─────────────────────────────────────────────────────
     async def cb_kb(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         return _json_resp({"items": await soc.kb_list(pool, cid, q=request.query.get("q", ""),
                                                       status=request.query.get("status", ""))})
 
     async def cb_kb_save(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         try:
@@ -492,19 +509,22 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err(str(e), 400)
 
     async def cb_kb_delete(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         return _json_resp({"ok": await soc.kb_delete(pool, cid, _int(request.match_info.get("aid"), 0) or 0)})
 
     async def cb_kb_publish(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         aid = _int(request.match_info.get("aid"), 0) or 0
         if not await pool.fetchval("SELECT 1 FROM cb_kb_articles WHERE id=$1 AND community_id=$2", aid, cid):
             return _err("Материал не найден", 404)
-        op_id = await _submit(uid, "community_publish", {"community_id": cid, "target": "kb", "id": aid}, total=1)
+        try:
+            op_id = await _submit(uid, "community_publish", {"community_id": cid, "target": "kb", "id": aid}, total=1)
+        except PermissionError as exc:
+            return _err(str(exc), 403)
         return _json_resp({"ok": True, "op_id": op_id})
 
     # ── граф сообщества ─────────────────────────────────────────────────
@@ -512,7 +532,7 @@ def setup_routes(app: web.Application, pool) -> None:
         return [k for k in str(q.get("kinds") or "").split(",") if k in cg.KINDS]
 
     async def cb_graph(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         q = request.rel_url.query
@@ -524,7 +544,7 @@ def setup_routes(app: web.Application, pool) -> None:
                            "provenance": cg.PROVENANCE, "visibility": cg.VISIBILITY})
 
     async def cb_graph_view(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         q = request.rel_url.query
@@ -536,14 +556,14 @@ def setup_routes(app: web.Application, pool) -> None:
                                             limit=_int(q.get("limit"), 120) or 120))
 
     async def cb_graph_entity(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         e = await cg.get_entity(pool, cid, _int(request.match_info.get("eid"), 0) or 0, viewer="owner")
         return _json_resp({"entity": e}) if e else _err("Узел не найден", 404)
 
     async def cb_graph_entity_add(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         data = await _body(request)
@@ -562,7 +582,7 @@ def setup_routes(app: web.Application, pool) -> None:
         return _json_resp({"ok": True, "entity": e})
 
     async def cb_graph_entity_verify(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         data = await _body(request)
@@ -571,21 +591,21 @@ def setup_routes(app: web.Application, pool) -> None:
         return _json_resp({"ok": True}) if ok else _err("Узел не найден", 404)
 
     async def cb_graph_entity_confirm(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         ok = await cg.confirm_entity(pool, cid, _int(request.match_info.get("eid"), 0) or 0)
         return _json_resp({"ok": True}) if ok else _err("Узел не найден", 404)
 
     async def cb_graph_entity_archive(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         ok = await cg.archive_entity(pool, cid, _int(request.match_info.get("eid"), 0) or 0)
         return _json_resp({"ok": True}) if ok else _err("Узел не найден или это участник", 404)
 
     async def cb_graph_rebuild(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         try:
@@ -596,7 +616,7 @@ def setup_routes(app: web.Application, pool) -> None:
         return _json_resp({"ok": True, **n})
 
     async def cb_graph_team(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         try:
@@ -607,7 +627,7 @@ def setup_routes(app: web.Application, pool) -> None:
 
     # ── возможности и знакомства ────────────────────────────────────────
     async def cb_opportunities(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         q = request.rel_url.query
@@ -620,7 +640,7 @@ def setup_routes(app: web.Application, pool) -> None:
         })
 
     async def cb_intro_create(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         data = await _body(request)
@@ -637,12 +657,17 @@ def setup_routes(app: web.Application, pool) -> None:
                                            origin="owner", entity_id=ent)
         except ValueError as e:
             return _err(str(e), 400)
-        op_id = await _submit(uid, "community_publish", {"community_id": cid, "target": "intro",
-                                                         "id": intro["id"]}, total=1)
+        try:
+            op_id = await _submit(uid, "community_publish", {"community_id": cid, "target": "intro",
+                                                             "id": intro["id"]}, total=1)
+        except PermissionError as exc:
+            # Запрос не уйдёт — снимаем его, иначе пара заперта «ждёт ответа» на две недели.
+            await pool.execute("UPDATE cb_intros SET status='undeliverable', decided_at=now() WHERE id=$1", intro["id"])
+            return _err(str(exc), 403)
         return _json_resp({"ok": True, "intro": intro, "op_id": op_id})
 
     async def cb_intro_outcome(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         data = await _body(request)
@@ -655,13 +680,13 @@ def setup_routes(app: web.Application, pool) -> None:
 
     # ── опросы и мероприятия ────────────────────────────────────────────
     async def cb_events(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         return _json_resp({"items": await soc.event_list(pool, cid)})
 
     async def cb_event_save(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         try:
@@ -670,7 +695,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err(str(e), 400)
 
     async def cb_event_publish(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         eid = _int(request.match_info.get("eid"), 0) or 0
@@ -683,20 +708,25 @@ def setup_routes(app: web.Application, pool) -> None:
             eid, cid, "scheduled" if when else "draft")
         if res != "UPDATE 1":
             return _err("Событие не найдено или уже опубликовано", 404)
-        op_id = await _submit(uid, "community_publish", {"community_id": cid, "target": "event", "id": eid},
-                              total=1, scheduled_for=when)
+        try:
+            op_id = await _submit(uid, "community_publish", {"community_id": cid, "target": "event", "id": eid},
+                                  total=1, scheduled_for=when)
+        except PermissionError as exc:
+            # Отметка «к публикации» уже стоит — возвращаем событие в черновик.
+            await pool.execute("UPDATE cb_events SET status='draft' WHERE id=$1 AND community_id=$2", eid, cid)
+            return _err(str(exc), 403)
         await pool.execute("UPDATE cb_events SET op_id=$2 WHERE id=$1", eid, op_id)
         return _json_resp({"ok": True, "op_id": op_id})
 
     # ── закрытые клубы ──────────────────────────────────────────────────
     async def cb_clubs(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         return _json_resp({"items": await soc.club_list(pool, cid), "roles": soc.ROLES})
 
     async def cb_club_save(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         data = await _body(request)
@@ -717,25 +747,28 @@ def setup_routes(app: web.Application, pool) -> None:
         return _json_resp({"ok": True, "club": row})
 
     async def cb_club_members(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         return _json_resp({"items": await soc.club_eligible_members(
             pool, cid, _int(request.match_info.get("club"), 0) or 0)})
 
     async def cb_club_invite(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         club = _int(request.match_info.get("club"), 0) or 0
         if not await pool.fetchval("SELECT 1 FROM cb_clubs WHERE id=$1 AND community_id=$2", club, cid):
             return _err("Клуб не найден", 404)
-        op_id = await _submit(uid, "community_club_invites", {"community_id": cid, "club_id": club})
+        try:
+            op_id = await _submit(uid, "community_club_invites", {"community_id": cid, "club_id": club})
+        except PermissionError as exc:
+            return _err(str(exc), 403)
         return _json_resp({"ok": True, "op_id": op_id})
 
     # ── аналитика, модерация ────────────────────────────────────────────
     async def cb_analytics(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         com = await cb.get_community(pool, uid, cid)
@@ -746,7 +779,7 @@ def setup_routes(app: web.Application, pool) -> None:
         return _json_resp(stats)
 
     async def cb_modlog(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         com = await cb.get_community(pool, uid, cid)
@@ -759,7 +792,7 @@ def setup_routes(app: web.Application, pool) -> None:
 
     async def cb_moderation_save(request: web.Request) -> web.Response:
         """Приветствие и модерация: правка в конфигурации + сразу в «Охрану чатов»."""
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         com = await cb.get_community(pool, uid, cid)
@@ -778,7 +811,7 @@ def setup_routes(app: web.Application, pool) -> None:
 
     # ── ИИ-менеджер ─────────────────────────────────────────────────────
     async def cb_ai(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         com = await cb.get_community(pool, uid, cid)
@@ -789,7 +822,7 @@ def setup_routes(app: web.Application, pool) -> None:
                            "sources": await cai.list_sources(pool, cid)})
 
     async def cb_ai_settings(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         com = await cb.get_community(pool, uid, cid)
@@ -798,7 +831,7 @@ def setup_routes(app: web.Application, pool) -> None:
         return _json_resp({"ok": True, "settings": s})
 
     async def cb_ai_generate(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         com = await cb.get_community(pool, uid, cid)
@@ -818,7 +851,7 @@ def setup_routes(app: web.Application, pool) -> None:
         return _json_resp({"ok": True, "draft": d})
 
     async def cb_ai_digest(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         com = await cb.get_community(pool, uid, cid)
@@ -829,7 +862,7 @@ def setup_routes(app: web.Application, pool) -> None:
         return _json_resp({"ok": True, "draft": d})
 
     async def cb_ai_draft_create(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         data = await _body(request)
@@ -842,7 +875,7 @@ def setup_routes(app: web.Application, pool) -> None:
         return _json_resp({"ok": True, "draft": d})
 
     async def cb_ai_draft_edit(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         data = await _body(request)
@@ -852,7 +885,7 @@ def setup_routes(app: web.Application, pool) -> None:
         return _json_resp({"ok": True, "draft": d}) if d else _err("Черновик не найден или уже опубликован", 404)
 
     async def cb_ai_draft_publish(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         com = await cb.get_community(pool, uid, cid)
@@ -865,7 +898,7 @@ def setup_routes(app: web.Application, pool) -> None:
         return _json_resp({"ok": True, "op_id": op_id})
 
     async def cb_ai_draft_reject(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         did = _int(request.match_info.get("did"), 0) or 0
@@ -877,7 +910,7 @@ def setup_routes(app: web.Application, pool) -> None:
         return _json_resp({"ok": True})
 
     async def cb_ai_source_add(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         data = await _body(request)
@@ -888,13 +921,13 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err(str(e), 400)
 
     async def cb_ai_source_delete(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         return _json_resp({"ok": await cai.delete_source(pool, cid, _int(request.match_info.get("sid"), 0) or 0)})
 
     async def cb_ai_insights(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         com = await cb.get_community(pool, uid, cid)
@@ -911,7 +944,7 @@ def setup_routes(app: web.Application, pool) -> None:
         })
 
     async def cb_ai_plan(request: web.Request) -> web.Response:
-        uid, cid, bad = await _own(request)
+        uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
         com = await cb.get_community(pool, uid, cid)

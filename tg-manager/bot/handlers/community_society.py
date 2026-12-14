@@ -307,8 +307,13 @@ async def cmd_intro(message: Message, command: CommandObject, pool: asyncpg.Pool
     except ValueError as e:
         await message.reply(owner_error(e))
         return
-    await operation_bus.submit(pool, com["owner_id"], "community_publish",
-                               {"community_id": com["id"], "target": "intro", "id": intro["id"]}, total_items=1)
+    try:
+        await operation_bus.submit(pool, com["owner_id"], "community_publish",
+                                   {"community_id": com["id"], "target": "intro", "id": intro["id"]}, total_items=1)
+    except PermissionError:
+        await pool.execute("UPDATE cb_intros SET status='undeliverable', decided_at=now() WHERE id=$1", intro["id"])
+        await message.reply("Знакомства в этом сообществе сейчас недоступны — тариф владельца их не включает.")
+        return
     await message.reply("📨 Запрос знакомства отправлен в личные сообщения. "
                         "Контакт откроется, только если участник согласится.")
 
