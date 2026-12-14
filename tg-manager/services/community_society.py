@@ -16,6 +16,7 @@ import json
 import logging
 import re
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from typing import Any, Optional
 
 import asyncpg
@@ -43,6 +44,8 @@ def _row(r: Any) -> dict[str, Any]:
     for k, v in list(d.items()):
         if isinstance(v, datetime):
             d[k] = v.isoformat()
+        elif isinstance(v, Decimal):
+            d[k] = float(v)
     return d
 
 
@@ -318,10 +321,26 @@ def parse_listing(text: str) -> tuple[str, str]:
     return lines[0].strip()[:200], "\n".join(lines[1:]).strip()[:3500]
 
 
+def listing_meta(body: str) -> tuple[str, Any, str]:
+    """Строки «Цена: …» и «Категория: …» из тела публикации — в поля биржи.
+    Возвращает (тело без этих строк, цена Decimal|None, категория)."""
+    from services.community_exchange import parse_price
+    keep, price, category = [], None, ""
+    for line in (body or "").splitlines():
+        low = line.strip().lower()
+        if low.startswith("цена:"):
+            price = parse_price(line.split(":", 1)[1])
+        elif low.startswith("категория:"):
+            category = line.split(":", 1)[1].strip()[:60]
+        else:
+            keep.append(line)
+    return "\n".join(keep).strip(), price, category
+
+
 async def create_listing(pool: asyncpg.Pool, community_id: int, kind: str, *, title: str, body: str = "",
                          author_user_id: Optional[int] = None, author_name: str = "",
                          tags: list[str] | None = None, source: str = "chat",
-                         status: str = "pending") -> dict[str, Any]:
+                         status: str = "pending", price: Any = None, category: str = "") -> dict[str, Any]:
     if kind not in LISTING_KINDS:
         raise ValueError("Неизвестный вид публикации")
     if not title.strip():
@@ -334,10 +353,11 @@ async def create_listing(pool: asyncpg.Pool, community_id: int, kind: str, *, ti
         if recent >= 3:
             raise ValueError("Не больше трёх публикаций такого вида в неделю")
     r = await pool.fetchrow(
-        """INSERT INTO cb_listings(community_id, kind, author_user_id, author_name, title, body, tags, status, source)
-           VALUES($1,$2,$3,$4,$5,$6,$7::text[],$8,$9) RETURNING *""",
+        """INSERT INTO cb_listings(community_id, kind, author_user_id, author_name, title, body, tags, status,
+                                  source, price, category)
+           VALUES($1,$2,$3,$4,$5,$6,$7::text[],$8,$9,$10,$11) RETURNING *""",
         community_id, kind, author_user_id, author_name[:128], title.strip()[:200], body.strip()[:3500],
-        [t.lower()[:40] for t in (tags or [])][:10], status, source)
+        [t.lower()[:40] for t in (tags or [])][:10], status, source, price, (category or "").strip()[:60])
     return _row(r)
 
 
@@ -387,6 +407,16 @@ def listing_text(listing: dict[str, Any], *, verified: bool = False) -> str:
     parts = [head]
     if listing.get("body"):
         parts += ["", listing["body"]]
+    meta = []
+    if listing.get("category"):
+        meta.append(f"Категория: {listing['category']}")
+    if listing.get("price") is not None:
+        meta.append(f"Цена: {float(listing['price']):,.0f} ₽".replace(",", " "))
+    if meta:
+        parts += [""] + meta
+    if listing.get("kind") in ("offer", "service") and listing.get("status") in ("approved", "published"):
+        meta_hint = "Заказать: ответьте на это сообщение командой /order и коротко опишите задачу"
+        parts += ["", meta_hint]
     author = listing.get("author_name")
     if author:
         parts += ["", f"Автор: {author}"]

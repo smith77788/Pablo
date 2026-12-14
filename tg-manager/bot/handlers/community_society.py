@@ -53,6 +53,19 @@ class CbIntroCb(CallbackData, prefix="cbin"):
     cid: int
 
 
+class CbOrderCb(CallbackData, prefix="cbo"):
+    """Кнопка стороны заказа. Строку собирает `community_exchange.order_callback`.
+    Сообщества в кнопке нет: заказ и роль нажавшего берутся из базы."""
+    action: str
+    oid: int
+
+
+class CbReviewCb(CallbackData, prefix="cbrv"):
+    """Оценка второй стороне после завершения заказа."""
+    oid: int
+    stars: int
+
+
 # ── Кэш «чат → сообщество» ───────────────────────────────────────────────────
 # Middleware смотрит каждое групповое сообщение всех групп бота; ходить в базу
 # на каждое — дорого. Короткий кэш на минуту; пропуск сообщества на минуту
@@ -157,7 +170,11 @@ HELP = (
     "/kb &lt;запрос&gt; — поиск по базе знаний\n"
     "/ask &lt;вопрос&gt; — ответ по базе знаний и обсуждениям, со ссылками на источники\n"
     "/match — кого вам стоит знать: по вашим «Ищу» и «Предлагаю»\n"
-    "/intro &lt;причина&gt; — попросить знакомства (ответом на сообщение участника)\n\n"
+    "/intro &lt;причина&gt; — попросить знакомства (ответом на сообщение участника)\n"
+    "/order &lt;задача&gt; — заказать (ответом на предложение или сообщение участника)\n"
+    "/orders — ваши заказы и их статусы\n"
+    "/review &lt;номер&gt; &lt;текст&gt; — дописать отзыв к завершённому заказу\n"
+    "/trust — профиль доверия: что подтверждено, что заявлено, что из истории\n\n"
     "Публикации проверяет модератор и выкладывает в профильный раздел."
 )
 
@@ -396,8 +413,10 @@ async def cmd_listing(message: Message, command: CommandObject, bot: Bot, pool: 
     if cmd == "cv":
         title = "Резюме: " + title
     try:
+        body, price, category = soc.listing_meta(body)
         lst = await soc.create_listing(pool, com["id"], kind, title=title, body=body, author_user_id=u.id,
-                                       author_name=_name(u) + (f" (@{u.username})" if u.username else ""))
+                                       author_name=_name(u) + (f" (@{u.username})" if u.username else ""),
+                                       price=price, category=category)
     except ValueError as e:
         await message.reply(owner_error(e))
         return
@@ -485,3 +504,175 @@ async def cb_intro(callback: CallbackQuery, callback_data: CbIntroCb, bot: Bot, 
                                    + "\n\nПо итогу сотрудничества администрация может отметить результат.")
         except Exception:  # noqa: BLE001 — человек мог закрыть ЛС с ботом; согласие уже записано
             log.info("community intro %s: не доставлено %s", callback_data.iid, to)
+
+
+# ── Биржа: заказы, отзывы, доверие ──────────────────────────────────────────
+
+async def _send_order_notice(bot: Bot, pool: asyncpg.Pool, event_id: int, *, skip_tg: int | None = None) -> int:
+    """Карточка заказа обеим сторонам (кроме нажавшего — ему правится его
+    сообщение). Событие занимается до отправки: повтор не шлёт второй раз."""
+    from aiogram.types import InlineKeyboardMarkup
+    from services import community_exchange as ex
+    got = await ex.pending_notices(pool, event_id)
+    if not got:
+        return 0
+    order, note = got["order"], ex.notice_note(got["event"])
+    sent = 0
+    for role, to in (("buyer", order["buyer_tg"]), ("seller", order["seller_tg"])):
+        if skip_tg is not None and int(to) == int(skip_tg):
+            continue
+        markup = ex.markup_for(order, role)
+        try:
+            await bot.send_message(int(to), html.escape(ex.order_text(order, role, event_note=note)),
+                                   reply_markup=InlineKeyboardMarkup.model_validate(markup) if markup else None)
+            sent += 1
+        except Exception:  # noqa: BLE001 — человек мог не запускать бота; заказ виден в /orders
+            log.info("community order %s: уведомление не доставлено %s", order["id"], to)
+    return sent
+
+
+@router.message(Command("order"), F.chat.type.in_(_GROUP))
+async def cmd_order(message: Message, command: CommandObject, bot: Bot, pool: asyncpg.Pool) -> None:
+    from services import community_exchange as ex
+    com = await _need(message, pool)
+    u = message.from_user
+    reply = message.reply_to_message
+    if not u or not reply:
+        await message.reply("Ответьте командой /order на опубликованное предложение (или на сообщение "
+                            "участника) и коротко опишите задачу.")
+        return
+    details = (command.args or "").strip()
+    listing_id = await pool.fetchval(
+        "SELECT id FROM cb_listings WHERE community_id=$1 AND tg_message_id=$2 AND status='published'",
+        com["id"], reply.message_id)
+    seller = None
+    title = ""
+    if not listing_id:
+        target = reply.from_user
+        if not target or target.is_bot:
+            await message.reply("Это сообщение не опубликованное предложение и не сообщение участника.")
+            return
+        if not details:
+            await message.reply("Опишите задачу после /order — это и будет заказ.")
+            return
+        seller, title = target.id, details.splitlines()[0][:200]
+    await soc.touch_member(pool, com["id"], u.id, username=u.username or "", full_name=_name(u))
+    try:
+        price = None
+        for line in details.splitlines():
+            if line.strip().lower().startswith("цена:"):
+                price = line.split(":", 1)[1]
+        order = await ex.create_order(pool, com["id"], buyer_tg=u.id, listing_id=listing_id, seller_tg=seller,
+                                      title=title, details=details, price=price)
+    except ValueError as e:
+        await message.reply(owner_error(e))
+        return
+    sent = await _send_order_notice(bot, pool, order["event_id"], skip_tg=u.id)
+    if sent:
+        await message.reply(f"🔁 Заказ №{order['id']} отправлен исполнителю в личные сообщения. "
+                            "Статус — командой /orders, ответ придёт сюда же, в личку от бота.")
+    else:
+        await message.reply(f"🔁 Заказ №{order['id']} создан, но исполнитель не открывал бота — "
+                            "сообщение до него не дошло. Попросите его написать боту и набрать /orders.")
+
+
+@router.message(Command("orders"), F.chat.type.in_(_GROUP))
+async def cmd_orders(message: Message, pool: asyncpg.Pool) -> None:
+    from services import community_exchange as ex
+    com = await _need(message, pool)
+    if not message.from_user:
+        return
+    res = await ex.list_orders(pool, com["id"], tg_id=message.from_user.id, limit=10)
+    if not res["items"]:
+        await message.reply("У вас пока нет заказов. Заказать — ответом /order на опубликованное предложение.")
+        return
+    lines = [f"<b>Ваши заказы</b> (всего {res['total']}, показаны последние {len(res['items'])}):"]
+    for o in res["items"]:
+        side = "заказчик" if int(o["buyer_tg"]) == message.from_user.id else "исполнитель"
+        lines.append(f"№{o['id']} · {html.escape(o['title'][:60])} — {o['status_label']} ({side})")
+    lines.append("\nКнопки действий приходят в личные сообщения от бота.")
+    await message.reply("\n".join(lines))
+
+
+@router.message(Command("review"), F.chat.type.in_(_GROUP))
+async def cmd_review(message: Message, command: CommandObject, pool: asyncpg.Pool) -> None:
+    from services import community_exchange as ex
+    await _need(message, pool)
+    parts = (command.args or "").strip().split(maxsplit=1)
+    if len(parts) < 2 or not parts[0].lstrip("№").isdigit() or not message.from_user:
+        await message.reply("Напишите номер заказа и текст отзыва: <code>/review 12 Сделали быстро</code>")
+        return
+    try:
+        await ex.add_review(pool, int(parts[0].lstrip("№")), author_tg=message.from_user.id, body=parts[1])
+    except ValueError as e:
+        await message.reply(owner_error(e))
+        return
+    await message.reply("📝 Отзыв дополнен.")
+
+
+@router.message(Command("trust"), F.chat.type.in_(_GROUP))
+async def cmd_trust(message: Message, pool: asyncpg.Pool) -> None:
+    from services import community_trust as trust
+    com = await _need(message, pool)
+    target = message.reply_to_message.from_user if message.reply_to_message else message.from_user
+    if not target or target.is_bot:
+        await message.reply("Ответьте /trust на сообщение участника или наберите без ответа — для себя.")
+        return
+    p = await trust.profile(pool, com["id"], target.id, viewer="member")
+    if not p:
+        await message.reply("Этого участника ещё нет в каталоге сообщества.")
+        return
+    await message.reply(html.escape(trust.profile_text(p)))
+
+
+@router.callback_query(CbOrderCb.filter())
+async def cb_order(callback: CallbackQuery, callback_data: CbOrderCb, bot: Bot, pool: asyncpg.Pool) -> None:
+    """Действие стороны заказа. Роль проверяет сам переход по id нажавшего."""
+    from aiogram.types import InlineKeyboardMarkup
+    from services import community_exchange as ex
+    try:
+        order = await ex.transition(pool, callback_data.oid, actor_tg=callback.from_user.id,
+                                    action=callback_data.action)
+    except ValueError as e:
+        await callback.answer(owner_error(e, html_escape=False), show_alert=True)
+        return
+    await callback.answer(order["status_label"])
+    role = order["actor_role"]
+    markup = ex.markup_for(order, role)
+    try:
+        if callback.message:
+            await callback.message.edit_text(
+                html.escape(ex.order_text(order, role)),
+                reply_markup=InlineKeyboardMarkup.model_validate(markup) if markup else None)
+    except Exception:  # noqa: BLE001 — старое сообщение могло не редактироваться; переход записан
+        pass
+    await _send_order_notice(bot, pool, order["event_id"], skip_tg=callback.from_user.id)
+    if order["status"] == "disputed":
+        owner = await pool.fetchrow("SELECT owner_id, title FROM cb_communities WHERE id=$1",
+                                    int(order["community_id"]))
+        if owner:
+            try:
+                await bot.send_message(int(owner["owner_id"]),
+                                       f"⚖️ Открыт спор по заказу №{order['id']} в «{html.escape(owner['title'])}». "
+                                       "Решение — в мини-аппе: Конструктор сообществ → Биржа.")
+            except Exception:  # noqa: BLE001 — спор виден на экране биржи
+                log.debug("dispute notify owner failed", exc_info=True)
+
+
+@router.callback_query(CbReviewCb.filter())
+async def cb_review(callback: CallbackQuery, callback_data: CbReviewCb, pool: asyncpg.Pool) -> None:
+    from services import community_exchange as ex
+    try:
+        await ex.add_review(pool, callback_data.oid, author_tg=callback.from_user.id, stars=callback_data.stars)
+    except ValueError as e:
+        await callback.answer(owner_error(e, html_escape=False), show_alert=True)
+        return
+    await callback.answer("Спасибо за оценку")
+    try:
+        if callback.message:
+            await callback.message.edit_reply_markup(reply_markup=None)
+            await callback.message.answer(
+                f"Оценка {'⭐' * callback_data.stars} сохранена. Дописать отзыв словами можно в группе: "
+                f"<code>/review {callback_data.oid} текст</code>")
+    except Exception:  # noqa: BLE001
+        pass

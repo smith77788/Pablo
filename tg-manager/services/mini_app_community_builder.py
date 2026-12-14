@@ -22,6 +22,8 @@ def setup_routes(app: web.Application, pool) -> None:
     from services import community_ai as cai
     from services import community_builder as cb
     from services import community_designer as cdz
+    from services import community_exchange as ex
+    from services import community_trust as trust
     from services import community_agents as cag
     from services import community_brain as brain
     from services import community_graph as cg
@@ -460,7 +462,9 @@ def setup_routes(app: web.Application, pool) -> None:
             row = await soc.create_listing(pool, cid, str(data.get("kind") or "offer"),
                                            title=str(data.get("title") or ""), body=str(data.get("body") or ""),
                                            author_name=str(data.get("author_name") or "Администрация"),
-                                           tags=data.get("tags") or [], source="owner", status="approved")
+                                           tags=data.get("tags") or [], source="owner", status="approved",
+                                           price=ex.parse_price(data.get("price")),
+                                           category=str(data.get("category") or ""))
         except ValueError as e:
             return _err(str(e), 400)
         try:
@@ -492,6 +496,96 @@ def setup_routes(app: web.Application, pool) -> None:
             except PermissionError as exc:
                 return _err(str(exc), 403)
         return _json_resp({"ok": True, "listing": row, "op_id": op_id})
+
+    # ── биржа: заказы, споры, отзывы ────────────────────────────────────
+    async def cb_exchange(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own_cb_community(request)
+        if bad:
+            return bad
+        q = request.query
+        res = await ex.list_orders(pool, cid, status=q.get("status", ""), limit=50,
+                                   offset=_int(q.get("offset"), 0) or 0)
+        return _json_resp({"stats": await ex.stats(pool, cid), "orders": res["items"], "total": res["total"],
+                           "statuses": ex.STATUSES, "resolutions": ex.RESOLUTIONS})
+
+    async def cb_order_get(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own_cb_community(request)
+        if bad:
+            return bad
+        o = await ex.order_history(pool, cid, _int(request.match_info.get("oid"), 0) or 0)
+        return _json_resp({"order": o}) if o else _err("Заказ не найден", 404)
+
+    async def cb_order_resolve(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own_cb_community(request)
+        if bad:
+            return bad
+        data = await _body(request)
+        try:
+            o = await ex.resolve_dispute(pool, cid, _int(request.match_info.get("oid"), 0) or 0,
+                                         resolution=str(data.get("resolution") or ""),
+                                         note=str(data.get("note") or ""), actor=f"владелец {uid}")
+        except ValueError as e:
+            return _err(str(e), 400)
+        if not o:
+            return _err("Спор уже решён или заказ не в споре", 409)
+        try:
+            op_id = await _submit(uid, "community_publish", {"community_id": cid, "target": "order_event",
+                                                             "id": o["event_id"]}, total=1)
+        except PermissionError as exc:
+            # Решение уже записано (стороны увидят его в /orders) — честно
+            # говорим, что не ушло только уведомление, и почему.
+            return _err(f"Решение записано, но уведомление сторонам не отправлено: {exc}", 403)
+        return _json_resp({"ok": True, "order": o, "op_id": op_id, "notified": True})
+
+    async def cb_review_hide(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own_cb_community(request)
+        if bad:
+            return bad
+        data = await _body(request)
+        ok = await ex.hide_review(pool, cid, _int(request.match_info.get("rid"), 0) or 0,
+                                  hidden=bool(data.get("hidden", True)))
+        return _json_resp({"ok": True}) if ok else _err("Отзыв не найден", 404)
+
+    # ── протокол доверия ────────────────────────────────────────────────
+    async def cb_trust(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own_cb_community(request)
+        if bad:
+            return bad
+        p = await trust.profile(pool, cid, _int(request.match_info.get("tg"), 0) or 0, viewer="owner")
+        if not p:
+            return _err("Участник не найден", 404)
+        return _json_resp({"profile": p, "fields": trust.FIELDS, "methods": trust.METHODS})
+
+    async def cb_trust_verify(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own_cb_community(request)
+        if bad:
+            return bad
+        data = await _body(request)
+        try:
+            v = await trust.verify(pool, cid, _int(request.match_info.get("tg"), 0) or 0,
+                                   field=str(data.get("field") or ""), value=str(data.get("value") or ""),
+                                   method=str(data.get("method") or ""), note=str(data.get("note") or ""),
+                                   by=f"владелец {uid}")
+        except ValueError as e:
+            return _err(str(e), 400)
+        return _json_resp({"ok": True, "verification": v})
+
+    async def cb_verification_revoke(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own_cb_community(request)
+        if bad:
+            return bad
+        data = await _body(request)
+        r = await trust.revoke(pool, cid, _int(request.match_info.get("vid"), 0) or 0,
+                               reason=str(data.get("reason") or ""), by=f"владелец {uid}")
+        return _json_resp({"ok": True}) if r else _err("Подтверждение не найдено или уже отозвано", 404)
+
+    async def cb_verifications(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own_cb_community(request)
+        if bad:
+            return bad
+        res = await trust.list_verifications(pool, cid, limit=100)
+        return _json_resp({"items": res["items"], "total": res["total"], "fields": trust.FIELDS,
+                           "methods": trust.METHODS})
 
     # ── база знаний ─────────────────────────────────────────────────────
     async def cb_kb(request: web.Request) -> web.Response:
@@ -1062,6 +1156,14 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/cb/community/{cid}/listings", cb_listings)
     app.router.add_post("/api/miniapp/cb/community/{cid}/listing", cb_listing_create)
     app.router.add_post("/api/miniapp/cb/community/{cid}/listing/{lid}/decision", cb_listing_decision)
+    app.router.add_get("/api/miniapp/cb/community/{cid}/exchange", cb_exchange)
+    app.router.add_get("/api/miniapp/cb/community/{cid}/order/{oid}", cb_order_get)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/order/{oid}/resolve", cb_order_resolve)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/review/{rid}/hide", cb_review_hide)
+    app.router.add_get("/api/miniapp/cb/community/{cid}/trust/{tg}", cb_trust)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/trust/{tg}/verify", cb_trust_verify)
+    app.router.add_get("/api/miniapp/cb/community/{cid}/verifications", cb_verifications)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/verification/{vid}/revoke", cb_verification_revoke)
     app.router.add_get("/api/miniapp/cb/community/{cid}/kb", cb_kb)
     app.router.add_post("/api/miniapp/cb/community/{cid}/kb", cb_kb_save)
     app.router.add_delete("/api/miniapp/cb/community/{cid}/kb/{aid}", cb_kb_delete)

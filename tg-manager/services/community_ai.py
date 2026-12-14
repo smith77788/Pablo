@@ -735,8 +735,9 @@ async def graph_tick(pool: asyncpg.Pool) -> dict[str, int]:
 
     Пересборка идемпотентна (upsert по ключу сущности), поэтому повтор на
     двух репликах ничего не дублирует."""
-    from services import community_graph, community_opportunities
-    n = {"communities": 0, "expired": await community_opportunities.expire_intros(pool)}
+    from services import community_exchange, community_graph, community_opportunities
+    n = {"communities": 0, "expired": await community_opportunities.expire_intros(pool),
+         "orders_expired": await community_exchange.expire_requests(pool)}
     for r in await pool.fetch("SELECT id FROM cb_communities WHERE status<>'archived' ORDER BY id"):
         await community_graph.sync_community(pool, r["id"])
         n["communities"] += 1

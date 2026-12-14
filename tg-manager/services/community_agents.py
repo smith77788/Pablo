@@ -345,6 +345,24 @@ async def _marketplace_manager(pool, com) -> int:
                          body="Опубликовано больше 30 дней назад. Закрытое объявление уходит из подбора и графа.",
                          payload={"listing_id": r["id"]}, dedup_key=f"close:{r['id']}"):
             n += 1
+    # Биржа: споры ждут решения администрации, сданные работы — подтверждения заказчика.
+    for r in await pool.fetch(
+            """SELECT o.id, o.title, d.reason FROM cb_orders o JOIN cb_disputes d ON d.order_id=o.id
+               WHERE o.community_id=$1 AND o.status='disputed' ORDER BY d.created_at LIMIT 20""", com["id"]):
+        if await propose(pool, com["id"], "marketplace_manager", "note",
+                         f"Спор по заказу №{r['id']} «{r['title'][:60]}» ждёт решения",
+                         body=("Причина: " + (r["reason"] or "не указана"))[:500]
+                              + "\nРешите его во вкладке «Биржа»: история заказа там же.",
+                         payload={"order_id": r["id"]}, dedup_key=f"dispute:{r['id']}"):
+            n += 1
+    for r in await pool.fetch(
+            """SELECT id, title FROM cb_orders WHERE community_id=$1 AND status='delivered'
+               AND updated_at < now() - interval '7 days' ORDER BY updated_at LIMIT 20""", com["id"]):
+        if await propose(pool, com["id"], "marketplace_manager", "note",
+                         f"Заказ №{r['id']} «{r['title'][:60]}» сдан неделю назад и не подтверждён",
+                         body="Заказчик не подтвердил выполнение и не открыл спор. Стоит уточнить у сторон.",
+                         payload={"order_id": r["id"]}, dedup_key=f"stale_delivered:{r['id']}"):
+            n += 1
     return n
 
 

@@ -28,7 +28,8 @@ function _cbk() {
   ['templates', '📐 Шаблоны'], ['content', '✍️ Контент-студия'], ['ai', '🤖 ИИ-менеджер'],
   ['agents', '🧑‍💼 Администрация'], ['brain', '🧠 Коллективный разум'],
   ['members', '👥 Участники'], ['graph', '🕸 Граф'], ['opps', '🎯 Возможности'],
-  ['market', '🛒 Маркетплейс'], ['moderation', '🛡 Модерация'],
+  ['market', '🛒 Маркетплейс'], ['exchange', '🔁 Биржа и сделки'], ['trust', '🔐 Доверие'],
+  ['moderation', '🛡 Модерация'],
   ['automation', '⚙️ Автоматизация'], ['analytics', '📈 Аналитика'], ['settings', '🔧 Настройки'],
 ],
     status: {
@@ -264,6 +265,8 @@ function cbRender() {
     case 'brain': return cbPaneBrain();
     case 'opps': return cbPaneOpps();
     case 'market': return cbPaneMarket();
+    case 'exchange': return cbPaneExchange();
+    case 'trust': return cbPaneTrust();
     case 'moderation': return cbPaneModeration();
     case 'automation': return cbPaneAutomation();
     case 'analytics': return cbPaneAnalytics();
@@ -900,7 +903,7 @@ async function cbPaneMembers() {
       `<br>${m.open_to_intro ? '🤝 открыт к знакомствам' : '🔒 знакомства выключены'} · ${esc({public: 'видно всем', members: 'видно участникам', admins: 'только администрации'}[m.visibility] || 'видно участникам')}` + '</div>' +
       `<div><select class="inp" style="width:auto;display:inline-block" onchange="cbMemberRole(${i}, this.value)">` +
       Object.entries(CB.roles).map(([k, l]) => `<option value="${k}"${m.role === k ? ' selected' : ''}>${esc(l)}</option>`).join('') + '</select> ' +
-      UI.button(m.verified ? 'Снять верификацию' : '✅ Верифицировать', 'cbMemberVerify', i) + ' ' + UI.button('⛔ Скрыть из каталога', 'cbMemberBan', i) + '</div></div></div>';
+      UI.button(m.verified ? 'Снять верификацию' : '✅ Верифицировать', 'cbMemberVerify', i) + ' ' + UI.button('⛔ Скрыть из каталога', 'cbMemberBan', i) + ' ' + UI.button('🔐 Доверие', 'cbTrustOpen', m.tg_user_id) + '</div></div></div>';
   });
   h += '</div>';
   h += '<div class="sec">Каталог компаний и сервисов</div>' + _cbCard(
@@ -946,7 +949,7 @@ async function cbPaneMarket() {
   if (!(d.items || []).length) h += '<div class="empty">Пусто. Участники публикуют командами /offer, /request, /job, /cv, /project, /partner — публикации приходят сюда на проверку.</div>';
   for (const l of d.items || []) {
     h += `<div class="row"><div class="row-body"><div class="row-title">${esc(l.kind_label)}: ${esc(l.title)}</div>` +
-      `<div class="row-sub">${esc(l.status_label)} · ${esc(l.author_name || '—')}${l.author_verified ? ' ✅' : ''}${l.author_reputation ? ' · репутация ' + l.author_reputation : ''} · ${_cbDate(l.created_at)}` +
+      `<div class="row-sub">${esc(l.status_label)}${l.category ? ' · ' + esc(l.category) : ''}${l.price != null ? ' · ' + Number(l.price).toLocaleString('ru-RU') + ' ₽' : ''} · ${esc(l.author_name || '—')}${l.author_verified ? ' ✅' : ''}${l.author_reputation ? ' · репутация ' + l.author_reputation : ''} · ${_cbDate(l.created_at)}` +
       (l.body ? `<div style="white-space:pre-wrap;margin-top:4px">${esc(l.body)}</div>` : '') +
       (l.reject_reason ? `<div style="color:var(--orange)">${esc(l.reject_reason)}</div>` : '') + '</div>' +
       (['pending', 'approved'].includes(l.status) ? `<div>${UI.button('✅ Опубликовать', 'cbListingApprove', l.id)} ${UI.button('❌ Отклонить', 'cbListingReject', l.id)}</div>` : '') +
@@ -954,7 +957,10 @@ async function cbPaneMarket() {
   }
   h += '</div><div class="sec">Опубликовать от администрации</div>' + _cbCard(
     `<select id="cb-ls-kind" class="inp">${Object.entries(d.kinds || {}).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('')}</select>` +
-    'Заголовок<input id="cb-ls-title" class="inp">Текст<textarea id="cb-ls-body" class="inp" rows="5"></textarea>' + _cbBtn('📣 Опубликовать', 'cbListingCreate()'));
+    'Заголовок<input id="cb-ls-title" class="inp">Текст<textarea id="cb-ls-body" class="inp" rows="5"></textarea>' +
+    'Категория<input id="cb-ls-cat" class="inp" placeholder="Трафик, разработка, дизайн…">Цена, ₽ (пусто — по договорённости)<input id="cb-ls-price" class="inp" inputmode="decimal">' +
+    _cbHint('Участники указывают цену и категорию строками «Цена: 5000» и «Категория: …» в тексте /offer. Опубликованное предложение заказывают ответом /order — заказ появится во вкладке «Биржа и сделки».') +
+    _cbBtn('📣 Опубликовать', 'cbListingCreate()'));
   _cbPane(h);
 }
 function cbListingsFilter(k) { CB.listingsStatus = k; cbPaneMarket(); }
@@ -969,9 +975,128 @@ function cbListingReject(id) { const r = prompt('Причина отказа (у
 function cbListingClose(id) { _cbListingDecision(id, 'close'); }
 async function cbListingCreate() {
   try {
-    await api(_cbPath('/listing'), {method: 'POST', body: JSON.stringify({kind: _cbVal('cb-ls-kind'), title: _cbVal('cb-ls-title'), body: _cbVal('cb-ls-body')})});
+    await api(_cbPath('/listing'), {method: 'POST', body: JSON.stringify({kind: _cbVal('cb-ls-kind'), title: _cbVal('cb-ls-title'), body: _cbVal('cb-ls-body'),
+      category: _cbVal('cb-ls-cat'), price: _cbVal('cb-ls-price')})});
     toast('📣 Публикуется'); cbPaneMarket();
   } catch (e) { toast('⚠️ ' + errRu(e)); }
+}
+
+// ── Биржа: заказы, споры, отзывы ────────────────────────────────────────────
+// Сделки ведут сами участники кнопками в личных сообщениях бота; здесь
+// владелец видит оборот, историю каждого заказа и решает споры.
+async function cbPaneExchange() {
+  let d;
+  const st = CB.ordersStatus || 'open';
+  try { d = await api(_cbPath('/exchange?status=' + encodeURIComponent(st))); } catch (e) { _cbPane(_cbErr(e)); return; }
+  CB.exchange = d;
+  const s = d.stats || {};
+  let h = UI.stats([
+    {ico: '🔁', label: 'В работе', value: s.open ?? 0},
+    {ico: '✅', label: 'Завершено', value: s.completed ?? 0, sub: s.completion_rate != null ? Math.round(s.completion_rate * 100) + '% доводят до конца' : ''},
+    {ico: '💰', label: 'Оборот, ₽', value: Number(s.volume_rub || 0).toLocaleString('ru-RU'), sub: 'по завершённым, со слов сторон'},
+    {ico: '⭐', label: 'Средняя оценка', value: s.avg_rating ?? '—', sub: (s.reviews || 0) + ' отзывов'},
+    {ico: '⚖️', label: 'Споров открыто', value: s.disputes_open ?? 0},
+  ]);
+  h += _cbCard(_cbHint('Заказ создаёт участник ответом /order на опубликованное предложение. Дальше стороны жмут кнопки в личке бота: принять → в работе → сдано → подтвердить. Деньги через бота не проходят — цена здесь договорённость сторон. Спор решает администрация: здесь видна вся история заказа.'));
+  h += '<div class="filter-chips" style="padding:0 16px 8px;flex-wrap:wrap">' + [['open', 'Открытые'], ['disputed', 'Споры'], ['completed', 'Завершённые'], ['cancelled', 'Отменённые'], ['', 'Все']].map(([k, l]) =>
+    `<div class="chip${st === k ? ' on' : ''}" onclick="${UI.call('cbOrdersFilter', k)}">${l}</div>`).join('') + '</div>';
+  h += `<div class="sec">Заказы · ${d.total}</div><div class="lst">`;
+  if (!d.orders.length) h += '<div class="empty">Заказов в этом срезе нет.</div>';
+  d.orders.forEach((o, i) => {
+    h += `<div class="row"><div class="row-body"><div class="row-title">№${o.id} · ${esc(o.title)} · ${esc(o.status_label)}</div>` +
+      `<div class="row-sub">${esc(o.buyer_name || o.buyer_tg)} → ${esc(o.seller_name || o.seller_tg)} · ${o.price != null ? Number(o.price).toLocaleString('ru-RU') + ' ' + esc(o.currency) : 'цена по договорённости'} · ${_cbDate(o.updated_at)}` +
+      (o.status === 'disputed' && o.dispute_reason ? `<br>⚖️ Причина спора: ${esc(o.dispute_reason)}` : '') + '</div>' +
+      `<div>${UI.button('📜 История', 'cbOrderOpen', i)}` +
+      (o.status === 'disputed' ? ' ' + Object.entries(d.resolutions || {}).map(([k, l]) => UI.button(l, 'cbOrderResolve', i, k)).join(' ') : '') +
+      '</div></div></div>';
+  });
+  h += '</div>';
+  if (d.total > d.orders.length) h += `<div class="empty">Показаны последние ${d.orders.length} из ${d.total}. Сузьте срез фильтром выше.</div>`;
+  h += '<div id="cb-order-card"></div>';
+  _cbPane(h);
+}
+function cbOrdersFilter(k) { CB.ordersStatus = k; cbPaneExchange(); }
+async function cbOrderOpen(i) {
+  const o = CB.exchange && CB.exchange.orders[i];
+  const box = document.getElementById('cb-order-card');
+  if (!o || !box) return;
+  let d;
+  try { d = await api(_cbPath('/order/' + Number(o.id))); } catch (e) { box.innerHTML = _cbErr(e); return; }
+  const x = d.order;
+  let h = `<div class="sec">История заказа №${x.id}</div>` + _cbCard(
+    (x.details ? `<div style="white-space:pre-wrap">${esc(x.details)}</div>` : '') +
+    '<div class="lst">' + x.events.map(e => `<div class="row"><div class="row-body"><div class="row-title">${esc(_cbOrderSt(e.from_status) ? _cbOrderSt(e.from_status) + ' → ' : '')}${esc(_cbOrderSt(e.to_status))}</div><div class="row-sub">${esc(e.actor)} · ${_cbDate(e.created_at)}${e.note ? '<br>' + esc(e.note) : ''}</div></div></div>`).join('') + '</div>' +
+    (x.reviews.length ? '<div class="sec">Отзывы</div><div class="lst">' + x.reviews.map(r =>
+      `<div class="row"><div class="row-body"><div class="row-title">${'⭐'.repeat(Number(r.stars) || 0)}${r.hidden ? ' · скрыт' : ''}</div><div class="row-sub">${esc(r.body || 'без текста')}</div><div>${UI.button(r.hidden ? 'Показать' : 'Скрыть отзыв', 'cbReviewHide', r.id, r.hidden ? 0 : 1)}</div></div></div>`).join('') + '</div>' : ''));
+  box.innerHTML = h;
+  box.scrollIntoView({behavior: 'smooth'});
+}
+function _cbOrderSt(k) { return k ? ((CB.exchange && CB.exchange.statuses) || {})[k] || k : ''; }
+async function cbOrderResolve(i, resolution) {
+  const o = CB.exchange && CB.exchange.orders[i];
+  if (!o) return;
+  const label = (CB.exchange.resolutions || {})[resolution] || '';
+  if (!await askConfirm(`Решить спор по заказу №${o.id}: ${label}? Решение окончательное, стороны получат уведомление.`)) return;
+  const note = prompt('Пояснение для сторон (необязательно)', '') || '';
+  try {
+    await api(_cbPath('/order/' + Number(o.id) + '/resolve'), {method: 'POST', body: JSON.stringify({resolution, note})});
+    toast('⚖️ Решение записано, стороны уведомляются');
+    cbPaneExchange();
+  } catch (e) { toast('⚠️ ' + errRu(e)); cbPaneExchange(); }
+}
+async function cbReviewHide(id, hide) {
+  try { await api(_cbPath('/review/' + Number(id) + '/hide'), {method: 'POST', body: JSON.stringify({hidden: !!Number(hide)})}); toast('Готово'); cbPaneExchange(); }
+  catch (e) { toast('⚠️ ' + errRu(e)); }
+}
+
+// ── Протокол доверия ────────────────────────────────────────────────────────
+// Три слоя раздельно: заявлено (профиль), подтверждено (кем и как), вычислено
+// (сделки, оценки, споры, стаж). Оценка — сумма слагаемых с объяснением.
+function cbTrustOpen(tg) { CB.trustTg = Number(tg) || 0; cbTab('trust'); }
+async function cbPaneTrust() {
+  let v, p = null;
+  try {
+    v = await api(_cbPath('/verifications'));
+    if (CB.trustTg) p = await api(_cbPath('/trust/' + Number(CB.trustTg)));
+  } catch (e) { _cbPane(_cbErr(e)); return; }
+  CB.trustMeta = v;
+  let h = _cbCard(_cbHint('Откройте участника кнопкой «🔐 Доверие» во вкладке «Участники». Подтверждайте только то, что действительно проверили, и указывайте способ — участники видят его в карточке /trust.'));
+  if (p) {
+    const x = p.profile, c = x.computed;
+    h += `<div class="sec">${esc(x.name)}${x.username ? ' · @' + esc(x.username) : ''} — доверие ${x.score}/100</div>`;
+    h += _cbCard('<b>Из чего оценка</b><br>' + (x.explain.length ? x.explain.map(esc).join('<br>') : 'пока ничего: нет ни подтверждений, ни истории'));
+    h += '<div class="sec">Заявлено участником</div>' + _cbCard(Object.keys(x.declared).length ? Object.entries(x.declared).map(([k, val]) =>
+      `<b>${esc({specialization: 'Специализация', company: 'Компания', about: 'О себе', looking_for: 'Ищет', offers: 'Предлагает', interests: 'Интересы'}[k] || k)}:</b> ${esc(Array.isArray(val) ? val.join(', ') : val)}`).join('<br>') : 'Профиль не заполнен');
+    h += '<div class="sec">Подтверждено администрацией</div><div class="lst">' + (x.verified.length ? x.verified.map(z =>
+      `<div class="row"><div class="row-body"><div class="row-title">${esc(z.field_label)}${z.value ? ': ' + esc(z.value) : ''}</div><div class="row-sub">${esc(z.method_label)} · ${esc(z.verified_by || '')} · ${_cbDate(z.created_at)}${z.note ? '<br>' + esc(z.note) : ''}</div><div>${UI.button('Отозвать', 'cbTrustRevoke', z.id)}</div></div></div>`).join('') : '<div class="empty">Ничего не подтверждено</div>') + '</div>';
+    h += _cbCard(`Что подтверждаете<select id="cb-tr-field" class="inp">${Object.entries(p.fields).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select>` +
+      'Значение (компания, навык, должность)<input id="cb-tr-value" class="inp">' +
+      `Как проверено<select id="cb-tr-method" class="inp">${Object.entries(p.methods).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select>` +
+      'Заметка<input id="cb-tr-note" class="inp">' + _cbBtn('✅ Подтвердить', 'cbTrustVerify()'));
+    h += '<div class="sec">Из истории</div>' + UI.stats([
+      {ico: '🤝', label: 'Сделок', value: c.deals_as_seller + c.deals_as_buyer, sub: `исполнитель ${c.deals_as_seller}, заказчик ${c.deals_as_buyer}`},
+      {ico: '⭐', label: 'Оценка', value: c.avg_rating ?? '—', sub: c.reviews + ' отзывов'},
+      {ico: '⚖️', label: 'Проиграно споров', value: c.disputes_lost},
+      {ico: '📅', label: 'В сообществе, дн.', value: c.tenure_days},
+    ]);
+    if (x.reviews.length) h += '<div class="lst">' + x.reviews.map(r => `<div class="row"><div class="row-body"><div class="row-title">${'⭐'.repeat(Number(r.stars) || 0)} · ${esc(r.author || 'участник')}</div><div class="row-sub">${esc(r.body || 'без текста')}</div></div></div>`).join('') + '</div>';
+  }
+  h += `<div class="sec">Действующие подтверждения · ${v.total}</div><div class="lst">` + (v.items.length ? v.items.map(z =>
+    `<div class="row"><div class="row-body"><div class="row-title">${esc(z.name || z.tg_user_id)} · ${esc(z.field_label)}${z.value ? ': ' + esc(z.value) : ''}</div><div class="row-sub">${esc(z.method_label)} · ${_cbDate(z.created_at)}</div><div>${UI.button('Открыть', 'cbTrustOpen', z.tg_user_id)}</div></div></div>`).join('') : '<div class="empty">Подтверждений пока нет</div>') + '</div>';
+  _cbPane(h);
+}
+async function cbTrustVerify() {
+  try {
+    await api(_cbPath('/trust/' + Number(CB.trustTg) + '/verify'), {method: 'POST', body: JSON.stringify({
+      field: _cbVal('cb-tr-field'), value: _cbVal('cb-tr-value'), method: _cbVal('cb-tr-method'), note: _cbVal('cb-tr-note')})});
+    toast('✅ Подтверждено'); cbPaneTrust();
+  } catch (e) { toast('⚠️ ' + errRu(e)); }
+}
+async function cbTrustRevoke(id) {
+  if (!await askConfirm('Отозвать подтверждение? Оно останется в истории как отозванное.')) return;
+  const reason = prompt('Причина отзыва', '') || '';
+  try { await api(_cbPath('/verification/' + Number(id) + '/revoke'), {method: 'POST', body: JSON.stringify({reason})}); toast('Отозвано'); cbPaneTrust(); }
+  catch (e) { toast('⚠️ ' + errRu(e)); }
 }
 
 // ── Модерация и закрытые клубы ──────────────────────────────────────────────

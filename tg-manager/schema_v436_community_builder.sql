@@ -397,3 +397,96 @@ CREATE TABLE IF NOT EXISTS cb_agent_actions (
 CREATE UNIQUE INDEX IF NOT EXISTS uq_cb_agent_actions_dedup
     ON cb_agent_actions(community_id, agent_key, dedup_key) WHERE dedup_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_cb_agent_actions_open ON cb_agent_actions(community_id, status, created_at DESC);
+
+-- ── Resource Exchange: заказы, отзывы, споры ────────────────────────────────
+-- Цена и категория предложения — отдельными полями, чтобы биржу можно было
+-- фильтровать, а оборот считать, а не выковыривать из текста.
+ALTER TABLE cb_listings ADD COLUMN IF NOT EXISTS category TEXT NOT NULL DEFAULT '';
+ALTER TABLE cb_listings ADD COLUMN IF NOT EXISTS price NUMERIC(14, 2);
+ALTER TABLE cb_listings ADD COLUMN IF NOT EXISTS currency TEXT NOT NULL DEFAULT 'RUB';
+
+CREATE TABLE IF NOT EXISTS cb_orders (
+    id            BIGSERIAL PRIMARY KEY,
+    community_id  BIGINT NOT NULL REFERENCES cb_communities(id) ON DELETE CASCADE,
+    listing_id    BIGINT REFERENCES cb_listings(id) ON DELETE SET NULL,
+    buyer_tg      BIGINT NOT NULL,
+    seller_tg     BIGINT NOT NULL,
+    title         TEXT NOT NULL,
+    details       TEXT NOT NULL DEFAULT '',
+    price         NUMERIC(14, 2),
+    currency      TEXT NOT NULL DEFAULT 'RUB',
+    status        TEXT NOT NULL DEFAULT 'requested'
+                  CHECK (status IN ('requested', 'accepted', 'in_progress', 'delivered',
+                                    'completed', 'declined', 'cancelled', 'disputed')),
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    completed_at  TIMESTAMPTZ,
+    CHECK (buyer_tg <> seller_tg)
+);
+-- Один открытый заказ покупателя на одно предложение: двойной тап не плодит заказы.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_cb_orders_open
+    ON cb_orders(listing_id, buyer_tg)
+    WHERE listing_id IS NOT NULL AND status IN ('requested', 'accepted', 'in_progress', 'delivered', 'disputed');
+CREATE INDEX IF NOT EXISTS idx_cb_orders_status ON cb_orders(community_id, status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_cb_orders_seller ON cb_orders(community_id, seller_tg, status);
+
+-- История заказа: кто, когда и из какого статуса в какой перевёл.
+CREATE TABLE IF NOT EXISTS cb_order_events (
+    id           BIGSERIAL PRIMARY KEY,
+    order_id     BIGINT NOT NULL REFERENCES cb_orders(id) ON DELETE CASCADE,
+    actor        TEXT NOT NULL,
+    from_status  TEXT NOT NULL DEFAULT '',
+    to_status    TEXT NOT NULL,
+    note         TEXT NOT NULL DEFAULT '',
+    notified_at  TIMESTAMPTZ,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_cb_order_events ON cb_order_events(order_id, id);
+
+CREATE TABLE IF NOT EXISTS cb_reviews (
+    id          BIGSERIAL PRIMARY KEY,
+    order_id    BIGINT NOT NULL REFERENCES cb_orders(id) ON DELETE CASCADE,
+    community_id BIGINT NOT NULL REFERENCES cb_communities(id) ON DELETE CASCADE,
+    author_tg   BIGINT NOT NULL,
+    target_tg   BIGINT NOT NULL,
+    stars       SMALLINT NOT NULL CHECK (stars BETWEEN 1 AND 5),
+    body        TEXT NOT NULL DEFAULT '',
+    hidden      BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (order_id, author_tg)
+);
+CREATE INDEX IF NOT EXISTS idx_cb_reviews_target ON cb_reviews(community_id, target_tg);
+
+CREATE TABLE IF NOT EXISTS cb_disputes (
+    id           BIGSERIAL PRIMARY KEY,
+    order_id     BIGINT NOT NULL UNIQUE REFERENCES cb_orders(id) ON DELETE CASCADE,
+    community_id BIGINT NOT NULL REFERENCES cb_communities(id) ON DELETE CASCADE,
+    opened_by    BIGINT NOT NULL,
+    reason       TEXT NOT NULL DEFAULT '',
+    status       TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'resolved')),
+    resolution   TEXT NOT NULL DEFAULT '' CHECK (resolution IN ('', 'buyer', 'seller', 'mutual')),
+    resolution_note TEXT NOT NULL DEFAULT '',
+    resolved_by  TEXT NOT NULL DEFAULT '',
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    resolved_at  TIMESTAMPTZ
+);
+
+-- ── Trust Protocol: подтверждения ───────────────────────────────────────────
+-- Заявленное лежит в профиле (cb_members), вычисленное считается из сделок,
+-- отзывов и истории; здесь — только то, что кто-то из администрации проверил,
+-- с указанием как и кем. Отзыв подтверждения не стирает строку.
+CREATE TABLE IF NOT EXISTS cb_verifications (
+    id            BIGSERIAL PRIMARY KEY,
+    community_id  BIGINT NOT NULL REFERENCES cb_communities(id) ON DELETE CASCADE,
+    tg_user_id    BIGINT NOT NULL,
+    field         TEXT NOT NULL CHECK (field IN ('identity', 'company', 'role', 'skill', 'other')),
+    value         TEXT NOT NULL DEFAULT '',
+    method        TEXT NOT NULL CHECK (method IN ('document', 'call', 'reference', 'deal_history', 'public_source')),
+    note          TEXT NOT NULL DEFAULT '',
+    verified_by   TEXT NOT NULL DEFAULT '',
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    revoked_at    TIMESTAMPTZ,
+    revoke_reason TEXT NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_cb_verifications_live
+    ON cb_verifications(community_id, tg_user_id, field, lower(value)) WHERE revoked_at IS NULL;

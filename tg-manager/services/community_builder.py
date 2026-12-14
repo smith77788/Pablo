@@ -992,6 +992,29 @@ async def _run_intro(pool: asyncpg.Pool, tg, com: dict[str, Any], intro_id: int)
     return {"status": "done", "summary": "🤝 Запрос знакомства доставлен", "ok": 1}
 
 
+async def _run_order_event(pool: asyncpg.Pool, tg, com: dict[str, Any], event_id: int) -> dict[str, Any]:
+    """Уведомить обе стороны заказа о событии (например, решении по спору).
+    Событие занимается до отправки: повтор операции второй раз не пишет."""
+    from services import community_exchange as ex
+    got = await ex.pending_notices(pool, event_id)
+    if not got or int(got["order"]["community_id"]) != int(com["id"]):
+        return {"status": "done", "summary": "Уведомление по заказу уже отправлено", "ok": 0, "skipped": 1}
+    order, note = got["order"], ex.notice_note(got["event"])
+    ok = failed = 0
+    for role, to in (("buyer", order["buyer_tg"]), ("seller", order["seller_tg"])):
+        kwargs: dict[str, Any] = {"chat_id": int(to), "text": ex.order_text(order, role, event_note=note)}
+        markup = ex.markup_for(order, role)
+        if markup:
+            kwargs["reply_markup"] = markup
+        try:
+            await tg.call("sendMessage", **kwargs)
+            ok += 1
+        except TgError:
+            failed += 1
+    summary = f"🔁 Заказ №{order['id']}: уведомлено сторон {ok} из 2"
+    return {"status": "done" if ok else "failed", "summary": summary, "ok": ok, "failed": failed}
+
+
 async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str, Any],
                       hooks: Hooks) -> dict[str, Any]:
     """Публикация одного материала в раздел сообщества.
@@ -1015,6 +1038,8 @@ async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str
 
     if target == "intro":
         return await _run_intro(pool, tg, com, obj_id)
+    if target == "order_event":
+        return await _run_order_event(pool, tg, com, obj_id)
     if target == "draft":
         row = await pool.fetchrow(
             "UPDATE cb_ai_drafts SET status='published', published_at=now(), error='' WHERE id=$1 "
