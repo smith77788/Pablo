@@ -12264,8 +12264,12 @@ function buildDrawer() {
   //    без дублей: верхние вкладки (Дашборд/Боты/Аккаунты/Рассылки/Все функции)
   //    и повторяющиеся ярлыки не выводятся повторно; секция «Быстрые действия»
   //    пропускается целиком (она дублирует навигацию и живёт на главном).
-  const more = document.getElementById('s-more');
-  if (more) {
+  const more = (typeof __lzQuiet === 'function')
+    ? __lzQuiet(() => document.getElementById('s-more'))
+    : document.getElementById('s-more');
+  // Отложенный каталог (#s-more) не наполняем ради звезды в меню: гидратация
+  // тянула chunk'и и /api на pin/repaint (test_home_workbench_dom).
+  if (more && !more.hasAttribute('data-lz')) {
     // «Рассылки» — та же вкладка, что «Сообщения» сверху: второй раз не выводим.
     const seen = new Set(['итоги','боты','аккаунты','рассылки','сообщения','разделы']);
     const labOn = labEnabled();

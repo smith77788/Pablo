@@ -620,7 +620,11 @@ _LOADER_SRC = r"""(function () {
   }
   var mo = null;
   if (left) {
-    wrap(DP, 'getElementById', function (_r, id) { var s = IDS[id]; if (s !== undefined) mat(s); });
+    wrap(DP, 'getElementById', function (_r, id) {
+      // quiet — «прочитать, не наполняя» (buildDrawer смотрит #s-more, чтобы
+      // собрать каталог, и не должен поднимать отложенный экран с его /api).
+      if (!quiet) { var s = IDS[id]; if (s !== undefined) mat(s); }
+    });
     ['querySelector', 'querySelectorAll', 'getElementsByClassName', 'getElementsByTagName'].forEach(function (n) {
       wrap(DP, n, touch); wrap(EP, n, touch);
     });
