@@ -149,3 +149,13 @@ def test_all_enforce_block_paths_show_reason():
         assert i > 0, surface
         block = src[i:i+600]
         assert "explain_safe" in block or "explain(" in block, surface
+
+
+def test_broadcast_and_warmup_show_block_reason():
+    """broadcaster и chat_warmup называют причину, как mass_publish."""
+    from pathlib import Path as _P
+    root = _P(__file__).resolve().parents[1]
+    b = (root / "services" / "broadcaster.py").read_text("utf-8")
+    w = (root / "services" / "chat_warmup.py").read_text("utf-8")
+    assert "explain_safe" in b and "blocked: " in b
+    assert "explain_safe" in w
