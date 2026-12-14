@@ -299,7 +299,8 @@ async def test_full_page_and_all_screens_fit_existing_wire_budget(client):
             expected = _served(INDEX)
         else:
             expected = _served(os.path.join(ROOT, "mini_app", path.removeprefix("/miniapp/")))
-        assert wire == miniapp_gzip.compress(expected, static_js=not path.startswith("/miniapp?")), path
+        full_html = path.startswith("/miniapp?")
+        assert wire == miniapp_gzip.compress(expected, static_js=not full_html, full_html=full_html), path
         total += len(wire)
     assert total < 994_304, total
 
@@ -330,9 +331,10 @@ def test_gzip_unsupported_system_keeps_working(monkeypatch):
     assert miniapp_gzip.compress(data) == gzip.compress(data, compresslevel=6, mtime=0)
     assert gzip.decompress(miniapp_gzip.compress(data)) == data
 
-def test_dense_gzip_is_bounded_to_medium_external_scripts():
+def test_dense_gzip_keeps_lazy_pages_and_other_assets_at_existing_level():
     from services import miniapp_gzip
 
+    assert miniapp_gzip._level(8 * 1024, False, full_html=True) == 10
     assert miniapp_gzip._level(8 * 1024, False) == 9
     assert miniapp_gzip._level(24 * 1024, False) == 9
     assert miniapp_gzip._level(120 * 1024, False) == 9

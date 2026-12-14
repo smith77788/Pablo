@@ -35,17 +35,21 @@ def using_native() -> bool:
     return _native is not None
 
 
-def _level(size: int, static_js: bool) -> int:
+def _level(size: int, static_js: bool, *, full_html: bool = False) -> int:
+    # The full fallback shares one off-loop compression per version. The
+    # default lazy document keeps its existing cheaper first-open policy.
+    if full_html:
+        return 10
     # Medium scripts save enough bytes to justify the extra off-loop work.
     # Keep the existing ceiling, and leave HTML, CSS and lazy chunks alone.
     return 10 if static_js and 8 * 1024 <= size <= 120 * 1024 else _LEVEL
 
 
-def compress(data: bytes, *, static_js: bool = False) -> bytes:
+def compress(data: bytes, *, static_js: bool = False, full_html: bool = False) -> bytes:
     """Return RFC 1952 gzip, without modifying or interpreting the given bytes."""
     lib = _native
     if lib is not None:
-        compressor = lib.libdeflate_alloc_compressor(_level(len(data), static_js))
+        compressor = lib.libdeflate_alloc_compressor(_level(len(data), static_js, full_html=full_html))
         if compressor:
             try:
                 capacity = lib.libdeflate_gzip_compress_bound(compressor, len(data))

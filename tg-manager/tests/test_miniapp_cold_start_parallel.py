@@ -27,11 +27,11 @@ async def test_simultaneous_visits_prepare_each_static_version_once(monkeypatch)
         time.sleep(0.045)  # guarantee overlapping cache misses; not a speed estimate
         return safe(fn, src, label)
 
-    def measured_compress(body, *, static_js=False):
+    def measured_compress(body, *, static_js=False, full_html=False):
         with lock:
             counts[("gzip", static_js)] += 1
         time.sleep(0.045)
-        return compress(body, static_js=static_js)
+        return compress(body, static_js=static_js, full_html=full_html)
 
     monkeypatch.setattr(miniapp_minify, "safe", measured_safe)
     monkeypatch.setattr(miniapp_gzip, "compress", measured_compress)

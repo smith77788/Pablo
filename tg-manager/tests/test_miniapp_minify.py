@@ -448,7 +448,7 @@ def test_first_open_budget():
     # без подъёма; живой замер после слияния — ниже в этом же круге.
     raw = open(INDEX, encoding="utf-8").read()
     from services import miniapp_gzip
-    total = len(miniapp_gzip.compress(mm.minify_html(raw).encode()))
+    total = len(miniapp_gzip.compress(mm.minify_html(raw).encode(), full_html=True))
     for f in glob.glob(os.path.join(ROOT, "mini_app", "screens", "*.js")):
         total += len(miniapp_gzip.compress(mm.strip_js(open(f, encoding="utf-8").read()).encode(), static_js=True))
     # Интеграции: на 21273c5c весь код занимал 882583 байта. Пять модулей
