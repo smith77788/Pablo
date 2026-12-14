@@ -20922,9 +20922,11 @@ async def _exec_reclassify_channels(
         # Досчитываем его прямым GetFullChannel по тем каналам, о которых обход
         # промолчал: одно подключение на аккаунт, с паузами и потолком.
         counted = 0
+        count_read_failed = count_write_failed = False
         _crows = []
         _need_count = [cid for cid, m in meta_map.items() if not m.get("members")]
         if _need_count and accounts:
+            _count_requested = set(_need_count)
             _acc0 = accounts[0]
             try:
                 _full = await account_manager.get_channels_full_info(
@@ -20932,11 +20934,12 @@ async def _exec_reclassify_channels(
                     limit=_MEMBERS_REFRESH_CAP,
                 )
             except Exception as _fexc:
-                log.warning("_exec_reclassify_channels: счётчики не собраны: %s", _fexc)
+                count_read_failed = local_failures = True
+                log.warning("_exec_reclassify_channels: счётчики не собраны: %s", type(_fexc).__name__)
                 _full = {}
             _crows = [(int(cid), int(info.get("members_count") or 0))
                       for cid, info in (_full or {}).items()
-                      if cid in meta_map and int(info.get("members_count") or 0) > 0]
+                      if cid in _count_requested and int(info.get("members_count") or 0) > 0]
 
         if claimed_at is not None:
             try:
@@ -21012,7 +21015,7 @@ async def _exec_reclassify_channels(
                 )
                 counted = int(changes.split()[-1])
             except Exception as _cexc:
-                local_failures = True
+                count_write_failed = local_failures = True
                 log.warning("_exec_reclassify_channels: счётчики не записаны: %s", type(_cexc).__name__)
 
         # Проставляем роль по подтверждённым каналам.
@@ -21086,21 +21089,18 @@ async def _exec_reclassify_channels(
         kept = len(owned_ids)
         err_note = f"\n⚠️ Сессий с ошибкой: {errors}" if errors else ""
         upd_note = f"\n🔄 Обновлено карточек: {refreshed}" if refreshed else ""
-        # Счётчики называем отдельно: раньше «Обновлено карточек» включало и
-        # каналы, у которых число участников осталось старым, — отчёт обещал
-        # больше, чем было сделано.
-        cnt_note = f"\n👥 Пересчитано участников: {counted}" if counted else ""
-        if _need_count and not _crows:
-            cnt_note = "\n👥 Не получено подтверждённых чисел участников для каталога"
-        elif _need_count and not counted:
-            # Числа пришли, но ни одно не разошлось с сохранённым: запись идёт
-            # по `IS DISTINCT FROM`, то есть ноль здесь значит «всё и так
-            # совпадало». МОЛЧАТЬ об этом нельзя: отчёт без строки про
-            # участников читается как «пересчёт не делался», и владелец
-            # запускает проверку каталога второй раз ради числа, которое уже
-            # подтверждено.
-            cnt_note = ("\n👥 Число участников не обновилось: "
-                        "подтверждённые числа совпали с сохранёнными")
+        # UPDATE 0 also occurs when the peer is absent from this owner's catalogue.
+        # It does not prove that the old value matched or that a write was committed.
+        cnt_note = f"\n👥 Каналов и чатов с обновлённым числом участников: {counted}" if counted else ""
+        counts_unconfirmed = len(_need_count) - len(_crows)
+        if count_read_failed:
+            cnt_note += "\n👥 Проверка числа участников не завершена"
+        elif counts_unconfirmed:
+            cnt_note += f"\n👥 Каналов и чатов без подтверждённого числа участников: {counts_unconfirmed}"
+        if count_write_failed:
+            cnt_note += "\n⚠️ Запись числа участников не подтверждена"
+        elif _crows and not counted:
+            cnt_note += "\n👥 Число участников не обновилось: запись не изменила ни одной строки"
         skipped_roles = len(member_candidates) - len(foreign_ids)
         guard_note = (f"\n🛡 Недостаточно данных о ролях: {skipped_roles}; карточки сохранены"
                       if skipped_roles else "")
@@ -21112,7 +21112,7 @@ async def _exec_reclassify_channels(
             guard_note += "\n⚠️ Часть изменений каталога не подтверждена"
         primary = (f"🚫 Убрано карточек: {removed}" if prune
                    else f"🚫 Помечено карточек: {marked}")
-        partial = incomplete or bool(skipped_roles) or local_failures
+        partial = incomplete or bool(skipped_roles) or local_failures or bool(counts_unconfirmed)
         summary = (("⚠️ Каталог обновлён частично" if partial else "✅ Каталог проверен")
                    + f"\n👑 Подтверждены права: {kept}\n{primary}"
                    + upd_note + cnt_note + guard_note + err_note)
