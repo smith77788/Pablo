@@ -528,7 +528,7 @@ async function _farmContent() {
     '<textarea id="farm-p-prompt" rows="2" placeholder="Тон, формат, рубрики" class="inp" style="flex:1 1 100%">' + UI.esc(p.ai_prompt) + '</textarea>' +
     '<label style="flex:1 1 100%;font-size:var(--fs-sm)">Доля постов от ИИ: <b id="farm-p-share-v">' + (p.ai_share) + '%</b>' +
       '<input id="farm-p-share" type="range" min="0" max="100" step="10" value="' + p.ai_share + '" oninput="document.getElementById(\'farm-p-share-v\').textContent=this.value+\'%\'" style="width:100%"></label>' +
-    '<label style="flex:1 1 100%;font-size:12px">Отложенные публикации: <b id="farm-p-sched-v">' + _farmSchedLabel(p.schedule_days || 0) + '</b>' +
+    '<label style="flex:1 1 100%;font-size:var(--fs-sm)">Отложенные публикации: <b id="farm-p-sched-v">' + _farmSchedLabel(p.schedule_days || 0) + '</b>' +
       '<input id="farm-p-sched" type="range" min="0" max="60" step="1" value="' + (p.schedule_days || 0) + '" oninput="document.getElementById(\'farm-p-sched-v\').textContent=_farmSchedLabel(this.value)" style="width:100%">' +
       '<span class="muted" style="display:block">Аккаунт заходит один раз и ставит посты в «Отправить позже» на этот срок — Telegram выпускает их сам. Сколько постов в день — по пресету. Не больше 90 отложенных в канале (предел Telegram — 100).</span></label>' +
     '<textarea id="farm-p-tpl" rows="6" placeholder="Заготовки через строку ---; варианты {а|б}." class="inp" style="flex:1 1 100%">' +

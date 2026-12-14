@@ -292,6 +292,7 @@ async function submitChAutopost() {
 // ставит все посты периода в «Отправить позже» — дальше Telegram выпускает их
 // сам (POST /api/miniapp/channels/scheduled_fill, список —
 // GET /api/miniapp/channels/scheduled_posts).
+const _csF = (lbl, inner, flex) => `<div class="field"${flex ? ' style="flex:1"' : ''}><label style="font-size:var(--fs-md);color:var(--hint)">${lbl}</label>${inner}</div>`;
 function openChScheduled(ids) {
   ids = _cmIdsNorm(ids);
   if (!ids.length) { toast('Выберите хотя бы один канал'); return; }
@@ -299,26 +300,14 @@ function openChScheduled(ids) {
   const tz = -Math.round(new Date().getTimezoneOffset() / 60);
   _cmModal('mo-ch-sched', `
     <div class="modal-title">🗓 Отложенные публикации</div>
-    <div style="font-size:12px;color:var(--hint);margin-bottom:10px">Посты для ${esc(_cmWhat(ids))} встанут в «Отправить позже» Telegram на весь срок. Аккаунт заходит один раз, а выпускает посты сам Telegram. В одном канале может стоять не больше 100 отложенных, поэтому ставим не больше 90.</div>
-    <div style="display:flex;gap:8px">
-      <div class="field" style="flex:1"><label style="font-size:13px;color:var(--hint)">На сколько дней</label>
-        <input id="csDays" type="number" min="1" max="60" value="14" class="inp" oninput="_csTotal()"></div>
-      <div class="field" style="flex:1"><label style="font-size:13px;color:var(--hint)">Публикаций в день</label>
-        <input id="csPerDay" type="number" min="1" max="12" value="2" class="inp" oninput="_csTotal()"></div>
-    </div>
-    <div style="display:flex;gap:8px">
-      <div class="field" style="flex:1"><label style="font-size:13px;color:var(--hint)">Выходят с (час)</label>
-        <input id="csFrom" type="number" min="0" max="23" value="9" class="inp"></div>
-      <div class="field" style="flex:1"><label style="font-size:13px;color:var(--hint)">до (час)</label>
-        <input id="csTo" type="number" min="1" max="24" value="21" class="inp"></div>
-    </div>
+    <div style="font-size:var(--fs-sm);color:var(--hint);margin-bottom:10px">Посты для ${esc(_cmWhat(ids))} встанут в «Отправить позже» Telegram на весь срок. Аккаунт заходит один раз, а выпускает посты сам Telegram. В одном канале может стоять не больше 100 отложенных, поэтому ставим не больше 90.</div>
+    <div style="display:flex;gap:8px">${_csF('На сколько дней', '<input id="csDays" type="number" min="1" max="60" value="14" class="inp" oninput="_csTotal()">', 1)}${_csF('Публикаций в день', '<input id="csPerDay" type="number" min="1" max="12" value="2" class="inp" oninput="_csTotal()">', 1)}</div>
+    <div style="display:flex;gap:8px">${_csF('Выходят с (час)', '<input id="csFrom" type="number" min="0" max="23" value="9" class="inp">', 1)}${_csF('до (час)', '<input id="csTo" type="number" min="1" max="24" value="21" class="inp">', 1)}</div>
     <input type="hidden" id="csTz" value="${tz}">
-    <div class="field"><label style="font-size:13px;color:var(--hint)">Свои тексты: каждый с новой строки через ---, варианты {а|б}. Оставьте пустым, и посты напишет ИИ по теме.</label>
-      <textarea id="csTexts" rows="5" class="inp" style="width:100%;box-sizing:border-box" placeholder="Текст первого поста&#10;---&#10;Текст второго поста"></textarea></div>
-    <div class="field"><label style="font-size:13px;color:var(--hint)">Тема и тон для ИИ (если своих текстов нет)</label>
-      <input id="csTopic" class="inp" placeholder="Например: новости фитнеса, коротко и по делу"></div>
-    <div id="csTotal" style="font-size:12px;color:var(--hint);margin-top:4px"></div>
-    <div id="csErr" style="color:var(--red);font-size:13px;margin-top:6px;min-height:16px"></div>
+    ${_csF('Свои тексты через строку ---, варианты {а|б}. Пусто — посты напишет ИИ по теме.', '<textarea id="csTexts" rows="5" class="inp" style="width:100%;box-sizing:border-box" placeholder="Первый пост&#10;---&#10;Второй пост"></textarea>')}
+    ${_csF('Тема и тон для ИИ', '<input id="csTopic" class="inp" placeholder="Например: новости фитнеса, коротко">')}
+    <div id="csTotal" style="font-size:var(--fs-sm);color:var(--hint);margin-top:4px"></div>
+    <div id="csErr" style="color:var(--red);font-size:var(--fs-md);margin-top:6px;min-height:16px"></div>
     <button class="btn btn-p" id="csBtn" onclick="submitChScheduled()" style="width:100%;margin-top:8px">🗓 Поставить в отложенные</button>
     <div id="csUpcoming" style="margin-top:12px"></div>`);
   showModal('mo-ch-sched');
@@ -373,13 +362,13 @@ async function loadChScheduled(chId, boxId) {
   const rows = d.items || [];
   const total = (d && d.total != null) ? Number(d.total) : rows.length;
   const head = `<div class="sec" style="margin-top:8px">Стоит в отложенных${total ? ' · ' + num(total) : ''}</div>`;
-  if (!rows.length) { box.innerHTML = head + '<div class="lst" style="padding:12px 14px;font-size:13px;color:var(--hint)">Пока ничего не стоит.</div>'; return; }
+  if (!rows.length) { box.innerHTML = head + '<div class="lst" style="padding:12px 14px;font-size:var(--fs-md);color:var(--hint)">Пока ничего не стоит.</div>'; return; }
   const chs = [...new Set(rows.map(r => Number(r.channel_id)))];
   box.innerHTML = head + '<div class="lst">' + rows.slice(0, 30).map(r => `<div class="li">
       <div class="ava ava-purple">🗓</div>
       <div class="li-body"><div class="li-name">${esc((r.text || 'Пост').slice(0, 60))}</div>
       <div class="li-sub">${esc(_cmWhen(r.slot_at))}${chId ? '' : ' · ' + esc(r.title || '')}</div></div></div>`).join('') + '</div>'
-    + (total > 30 ? `<div style="padding:2px 14px 6px;font-size:11px;color:var(--hint)">Показаны ближайшие 30 из ${num(total)}</div>` : '')
+    + (total > 30 ? `<div style="padding:2px 14px 6px;font-size:var(--fs-xs);color:var(--hint)">Показаны ближайшие 30 из ${num(total)}</div>` : '')
     + `<button class="btn btn-s" style="width:100%;margin-top:8px" onclick="clearChScheduled([${chs.join(',')}])">✖ Снять ещё не вышедшие</button>`;
 }
 
