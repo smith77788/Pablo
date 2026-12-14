@@ -69,7 +69,7 @@ function rfRender() {
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">${url?`<a class="btn btn-s" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Оригинал в Telegram</a>`:''}
       <button class="btn btn-s" onclick="rfTranslate(${i})" ${r.translating?'disabled':''}>${r.translating?'Переводим…':r.showTranslation?'Показать оригинал':r.translation?'Показать перевод':'Перевести на русский'}</button></div>
       ${r.truncated&&r.showTranslation?'<p class="hint">Переведены первые 12 000 символов.</p>':''}</article>`;
-  }).join('')+(RF.page.has_more?'<button class="btn btn-s" onclick="rfLoad(true)">Показать ещё</button>':''));
+  }).join('')+(RF.page.has_more?'<button class="btn btn-s" onclick="uxMoreGuard(this,()=>(rfLoad(true)))">Показать ещё</button>':''));
 }
 async function rfTranslate(index) {
   const r=RF.rows[index];if(!r||r.translating)return;

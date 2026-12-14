@@ -175,7 +175,7 @@ function renderBotLoadMore(shownCount) {
     ? `Найдено ${shownCount!=null?shownCount:0} среди загруженных ${loaded} из ${BOT_TOTAL}.`
     : '';
   box.innerHTML = (note ? `<div class="lst-more-note">${esc(note)}</div>` : '')
-    + `<button class="btn btn-s" onclick="loadMoreBots()" style="width:100%;font-size:var(--fs-md);padding:10px">Загрузить ещё · показано ${loaded} из ${BOT_TOTAL}</button>`;
+    + `<button class="btn btn-s" onclick="uxMoreGuard(this,()=>(loadMoreBots()))" style="width:100%;font-size:var(--fs-md);padding:10px">Загрузить ещё · показано ${loaded} из ${BOT_TOTAL}</button>`;
 }
 
 // Скан флота на ботов: спрашивает @BotFather от лица каждого аккаунта.

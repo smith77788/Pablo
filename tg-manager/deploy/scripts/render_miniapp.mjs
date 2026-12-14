@@ -743,8 +743,73 @@ await page.addInitScript((mode) => {
         user_count: 3100 - i * 400, percentage: 0.25 - i * 0.03,
         avg_engagement: 12 - i, description: LONG }));
     }
+    // Безопасность админа и уборка ограничений: действия в коде экранов есть,
+    // а на экране их не было — заглушка отдавала пустоту, и обход мерил
+    // законное «ничего не найдено» вместо населённой разметки. Строки длинные
+    // намеренно: именно на них ломается обрезка в один ряд.
+    if (url.indexOf('/admin/security') >= 0) {
+      const off = qnum('offset', 0);
+      o.violations = ROWS.slice(0, 12).map((r, i) => ({ ...r,
+        user_id: 5000 + off + i, username: i % 2 ? 'очень_длинный_псевдоним_' + i : null,
+        first_name: LONG, attempt_ru: ['Вход в закрытый раздел', 'Чужая операция',
+          'Подбор кода'][i % 3], attempt_type: 'section',
+        ip_address: '203.0.113.' + (i + 1),
+        details: { section: LONG, path: '/api/miniapp/admin/' + 'очень-длинный-путь-' + i },
+        created_at: '2026-12-1' + (i % 9) + 'T10:00:00Z' }));
+      o.by_type = [{ attempt_ru: 'Вход в закрытый раздел', attempt_type: 'section', n: 41 },
+                   { attempt_ru: 'Чужая операция', attempt_type: 'foreign_op', n: 7 }];
+      // Итог НАМЕРЕННО больше страницы: при `total === shown` кнопка «Показать
+      // ещё» не рисуется вовсе, и экран выглядит «без единого действия», хотя
+      // в коде они есть — обход так и писал «не накормлен заглушкой».
+      o.total = 48 + off;
+    }
+    // Озвучка Mimvox: форма скрыта, пока сервер не подтвердил готовность и не
+    // прислал голоса. Без этого экран открывался пустым — «ни одного действия».
+    if (url.indexOf('/miniapp/mimvox') >= 0) {
+      o.configured = true; o.enabled = true; o.ready = true; o.max_chars = 4096;
+      o.message = 'Сервер готов к озвучке.';
+      o.voices = [{ id: 'anna', name: 'Анна', language: 'ru' },
+                  { id: 'oleg', name: 'Олег', language: 'ru' },
+                  { id: 'kate', name: 'Kate', language: 'en' }];
+    }
+    // Карточка рекламодателя: заглушка не отдавала ей ничего, и обход мерил
+    // три нуля и два «ничего нет» — то есть пустую карточку вместо живой.
+    if (url.indexOf('/ad_intel/advertiser/') >= 0) {
+      const name = decodeURIComponent(String(url).split('/advertiser/')[1] || 'рекламодатель')
+        .replace(/[?#].*$/, '');
+      o.username = name; o.kind = 'channel'; o.kind_label = 'Рекламодатель';
+      o.niche = 'маркетинг и автоматизация';
+      o.placements = 48; o.channels = 9; o.views = 1240000;
+      o.first_seen = '2026-06-02T10:00:00Z'; o.last_seen = '2026-12-12T10:00:00Z';
+      o.can_track = true; o.tracked = false;
+      o.channels_list = ROWS.slice(0, 9).map((r, i) => ({ ...r, username: 'канал_' + i,
+        title: LONG, posts: 12 - i, views: 140000 - i * 9000, subscribers: 61000 - i * 4000,
+        ad_price_rub: 25000 - i * 1500, last_seen: '2026-12-1' + (i % 9) + 'T10:00:00Z' }));
+      o.ads = ROWS.slice(0, 6).map((r, i) => ({ ...r, id: 800 + i, text: LONG,
+        channel_username: 'канал_' + i, channel_title: LONG, views: 90000 - i * 7000,
+        er: 0.08 - i * 0.005, date: '2026-12-1' + (i % 9) + 'T10:00:00Z' }));
+    }
+    if (url.indexOf('/restrictions/problems') >= 0) {
+      o.problems = ROWS.slice(0, 9).map((r, i) => ({ ...r,
+        id_text: '-100' + (7000 + i), kind: ['channel', 'group', 'bot'][i % 3],
+        title: LONG, status: ['restricted', 'unreachable', 'hidden'][i % 3],
+        status_label: ['Заблокирован', 'Недоступен', 'Скрыт из поиска'][i % 3],
+        dead: i % 3 === 1, reason: LONG }));
+    }
     // Instagram: переписка читает `thread` объектом, а синхронизация сверяет
     // `account_id` с запрошенным и требует строковый (или пустой) статус.
+    // Аккаунты Instagram: экран истории переписки открывается ТОЛЬКО у
+    // профессионального активного аккаунта (кнопку «История переписки» рядом с
+    // остальными он и рисует только им). Пока заглушка отдавала другой вид,
+    // экран в полном обходе показывал «Импорт недоступен» и числился «не
+    // накормлен», хотя в одиночном прогоне (список аккаунтов ещё не загружен)
+    // открывался целиком. Расхождение одиночного и полного прогона — всегда
+    // состояние, оставленное прошлым экраном.
+    if (url.indexOf('/instagram/accounts') >= 0) {
+      o.accounts = ROWS.slice(0, 3).map((r, i) => ({ ...r, id: i + 1,
+        username: ['мой_магазин', 'второй_профиль', 'личный'][i], kind: i === 2 ? 'personal' : 'professional',
+        status: 'active', followers: 12400 - i * 3000, token_expires_at: '2027-03-01T10:00:00Z' }));
+    }
     if (url.indexOf('/instagram/messages') >= 0) {
       o.thread = ent({ id: Number(uid) || 1, peer_name: LONG, peer_username: 'клиент_инстаграм',
         peer_id: 9001, account_username: 'мой_магазин', can_reply: true, stage: 'new' });
@@ -1582,9 +1647,12 @@ if (sweepMode) {
     console.log('МЕРКА МАШИННОГО ТЕКСТА СЛЕПА — «подсказок нет» ничего не означает');
     process.exitCode = 2;
   }
-  if (failEnMode) {
-    // Мерка английского нужна только в режиме английской ошибки, и ровно там
-    // она обязана доказать, что видит: кладём на экран английскую фразу.
+  {
+    // Мерка английского работает во ВСЕХ режимах (в режиме английской ошибки —
+    // находкой, иначе подсказкой), поэтому и доказывать, что она видит, она
+    // обязана во всех: иначе «английского нет» значит ровно столько же,
+    // сколько прежнее «h-overflow: OK», то есть ничего. Кладём на экран
+    // заведомо английскую фразу.
     const es = await page.evaluate((src) => {
       const en = new Function('return (' + src + ')()');
       const scr = document.querySelector('.screen.show');
@@ -1632,6 +1700,7 @@ if (sweepMode) {
   const acts = new Map();      // экран → сколько на нём действий
   const seen = new Set();          // какие экраны обход ДЕЙСТВИТЕЛЬНО показал
   const mute = [];                 // открывашки, не открывшие ничего
+  const probeDead = [];            // то же, но у вызовов с подставленным id
   const hints = [];                // машинный текст: подсказка, не находка
   const seedDead = [];             // затравка есть, а экран всё равно не открылся
   const torn = [];                 // вызовы, на которых обход сорвался (перезагрузка страницы)
@@ -1764,6 +1833,11 @@ if (sweepMode) {
     // не сменился» одинаково звучит и когда открывашка ничего не сделала, и
     // когда она открыла экран, который уже был показан.
     else if (!probe) mute.push(`${fn} (${beforeId}→${shownId})`);
+    // Пробный вызов, не открывший свой экран, прежде не попадал НИКУДА:
+    // строка охвата показывала «101 из 102 попыток», а какая именно
+    // сорвалась — не говорил никто. Экран при этом уходил в «не показано
+    // экранов», то есть выглядел непокрытым без причины.
+    else probeDead.push(`${fn} (${beforeId}→${shownId})`);
     // Отдельным `if`, а НЕ веткой `else if` выше: вставленный между `if` и
     // `else` оператор перевешивает `else` на себя, и список немых открывашек
     // начинает собирать как раз те, что отработали. Проверено на себе.
@@ -1914,14 +1988,25 @@ if (sweepMode) {
     // число, на другом список; отличить тут беду приложения от беды заглушки
     // нельзя. Это подсказка «посмотри сюда», а не приговор.
     if (gb.hits && gb.hits.length) hints.push(fn + ' | ' + gb.hits.slice(0, 2).join(' | '));
-    if (failEnMode) {
-      // Здесь это именно НАХОДКА, а не подсказка: разметка по-русски (её
-      // держит отдельная проверка), значит английская фраза на экране
-      // пришла из тела ответа и её увидел бы владелец.
+    {
+      // В режиме английской ошибки это именно НАХОДКА: разметка по-русски (её
+      // держит отдельная проверка), значит английская фраза на экране пришла
+      // из тела ответа и её увидел бы владелец.
+      //
+      // В остальных режимах — ПОДСКАЗКА, и она нужна там не меньше. Мерку
+      // заводили ради английского из ответа сервера и там же её и заперли, а
+      // английский приходит и в ОБЫЧНОМ режиме: на экране доставки стояла
+      // дословная причина Telegram «Connection timed out» — единственная
+      // строка, ради которой на экран заходят, и нечитаемая для владельца.
+      // Мерка её видела и молчала, потому что режим был не тот. Находкой в
+      // обычном режиме это сделать нельзя: там в разметке есть и законная
+      // латиница (имена, домены), а её отличает уже другая проверка.
       const en = await page.evaluate((src) => new Function('return (' + src + ')()')(), ENGLISH.toString());
       if (en.toast) enToastSeen++;
       if (en.hits && en.hits.length) {
-        problems.push(`АНГЛИЙСКИЙ ${en.hits.length}: ` + en.hits.slice(0, 2).join(' ; '));
+        (failEnMode ? problems : hints).push(
+          (failEnMode ? '' : fn + ' | ') + `АНГЛИЙСКИЙ ${en.hits.length}: `
+          + en.hits.slice(0, 2).join(' ; '));
       }
     }
     if (emptyMode) {
@@ -1980,11 +2065,13 @@ if (sweepMode) {
     if (sel) problems.push(sel);
     const gb = await page.evaluate((src) => new Function('return (' + src + ')()')(), GIBBERISH.toString());
     if (gb.hits && gb.hits.length) hints.push('вкладка ' + t + ' | ' + gb.hits.slice(0, 2).join(' | '));
-    if (failEnMode) {
+    {
       const en = await page.evaluate((src) => new Function('return (' + src + ')()')(), ENGLISH.toString());
       if (en.toast) enToastSeen++;
       if (en.hits && en.hits.length) {
-        problems.push(`АНГЛИЙСКИЙ ${en.hits.length}: ` + en.hits.slice(0, 2).join(' ; '));
+        (failEnMode ? problems : hints).push(
+          (failEnMode ? '' : 'вкладка ' + t + ' | ') + `АНГЛИЙСКИЙ ${en.hits.length}: `
+          + en.hits.slice(0, 2).join(' ; '));
       }
     }
     if (emptyMode) {
@@ -2049,10 +2136,12 @@ if (sweepMode) {
     if (m.n) report.push('окно ' + id + ' | ' + `ОБРЕЗАНО ${m.n}: ` + m.worst.join(' ; '));
     const mg = await page.evaluate((src) => new Function('return (' + src + ')()')(), GIBBERISH.toString());
     if (mg.hits && mg.hits.length) hints.push('окно ' + id + ' | ' + mg.hits.slice(0, 2).join(' | '));
-    if (failEnMode) {
+    {
       const me = await page.evaluate((src) => new Function('return (' + src + ')()')(), ENGLISH.toString());
       if (me.hits && me.hits.length) {
-        report.push('окно ' + id + ' | ' + `АНГЛИЙСКИЙ ${me.hits.length}: ` + me.hits.slice(0, 2).join(' ; '));
+        (failEnMode ? report : hints).push(
+          'окно ' + id + ' | ' + `АНГЛИЙСКИЙ ${me.hits.length}: `
+          + me.hits.slice(0, 2).join(' ; '));
       }
     }
     // `live` здесь обнулялся и больше НИКОГДА не читался: ошибка страницы,
@@ -2073,6 +2162,11 @@ if (sweepMode) {
     + `(ширина окна ${VW}); окон проверено: ${modalIds.length}`);
   console.log(`из них пробными вызовами с подставленным id: ${probesShown} `
     + `из ${probesTotal} попыток`);
+  if (probeDead.length) {
+    console.log(`пробных вызовов, НЕ открывших свой экран: ${probeDead.length}`
+      + ` — ${probeDead.slice(0, 12).join(' ')}`
+      + (probeDead.length > 12 ? ' …' : ''));
+  }
   if (mute.length) {
     console.log(`открывашек без аргументов, НЕ открывших свой экран: ${mute.length}`
       + ` — ${mute.slice(0, 12).join(' ')}` + (mute.length > 12 ? ' …' : ''));
@@ -2153,9 +2247,11 @@ if (sweepMode) {
   console.log(`с находками: ${report.length}`);
   report.forEach(r => console.log('  ' + r));
   if (hints.length) {
-    console.log(`\nмашинный текст на экране (ПОДСКАЗКА, не находка — заглушка`
-      + ` отдаёт одну форму ответа на все маршруты и сама порождает часть`
-      + ` этих мест; проверять каждое вручную): ${hints.length}`);
+    console.log(`\nмашинный и английский текст на экране (ПОДСКАЗКА, не находка`
+      + ` — заглушка отдаёт одну форму ответа на все маршруты и сама порождает`
+      + ` часть этих мест, а часть латиницы законна: имена, домены, дословные`
+      + ` слова Telegram рядом с переводом; проверять каждое вручную):`
+      + ` ${hints.length}`);
     hints.forEach(h => console.log('  ' + h));
   }
   // Негодная мерка важнее находки: 1 прежде перетирала уже выставленную 2.
@@ -2172,7 +2268,7 @@ if (sweepMode) {
       width: VW, theme: process.env.MINIAPP_THEME || 'dark',
       credentials: 'synthetic-only',
       coverage: { seen: [...seen].sort(), total: total.length, missed,
-                  torn, seedDead, unopened: mute, scrollStuck },
+                  torn, seedDead, unopened: mute, probeDead, scrollStuck },
       // Только синтетические данные; дополнительно маскируем случайный
       // credential-shaped текст ошибки перед сохранением артефакта.
       findings: report.map(scrub),

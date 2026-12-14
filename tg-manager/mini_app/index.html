@@ -5533,7 +5533,7 @@ textarea.ff-control{resize:vertical}
   <div class="sub-sb">
     <div class="lst" id="bsList"><div class="spin-wrap"><div class="spin"></div></div></div>
     <div id="bs-more" style="padding:12px 16px;display:none">
-      <button class="btn btn-s" style="width:100%" onclick="loadMoreSubs()">Загрузить ещё</button>
+      <button class="btn btn-s" style="width:100%" onclick="uxMoreGuard(this,()=>(loadMoreSubs()))">Загрузить ещё</button>
     </div>
   </div>
 </div>
@@ -5648,7 +5648,7 @@ textarea.ff-control{resize:vertical}
     <div id="crmTagsBar" style="display:flex;gap:6px;padding:4px 16px 8px;overflow-x:auto;flex-wrap:nowrap;-webkit-overflow-scrolling:touch"></div>
     <div class="lst" id="crmList"><div class="spin-wrap"><div class="spin"></div></div></div>
     <div id="crm-more" style="padding:12px 16px;display:none">
-      <button class="btn btn-s" id="crmMoreBtn" style="width:100%" onclick="loadMoreCRM()">Загрузить ещё</button>
+      <button class="btn btn-s" id="crmMoreBtn" style="width:100%" onclick="uxMoreGuard(this,()=>(loadMoreCRM()))">Загрузить ещё</button>
     </div>
   </div>
 </div>
@@ -16516,7 +16516,7 @@ function renderChLoadMore() {
     ? `Найдено ${CH_TOTAL} по всем каналам.`
     : '';
   box.innerHTML = (note ? `<div class="lst-more-note">${esc(note)}</div>` : '')
-    + `<button class="btn btn-s" onclick="loadMoreChannels()" style="width:100%;font-size:var(--fs-md);padding:10px">Загрузить ещё · показано ${loaded} из ${CH_TOTAL}</button>`;
+    + `<button class="btn btn-s" onclick="uxMoreGuard(this,()=>(loadMoreChannels()))" style="width:100%;font-size:var(--fs-md);padding:10px">Загрузить ещё · показано ${loaded} из ${CH_TOTAL}</button>`;
 }
 
 // Аргумент больше не нужен: срез всегда считается от CUR_CHANNELS, чтобы поиск,
@@ -17132,7 +17132,7 @@ function renderBcastMore() {
   if (!box) return;
   const t = _bcastShownTotal();
   if (BCAST_ROWS.length >= t || !t) { box.innerHTML=''; return; }
-  box.innerHTML = `<button class="btn btn-s" style="width:100%;font-size:var(--fs-md);padding:10px" onclick="loadMoreBcasts()">Загрузить ещё · показано ${String(BCAST_ROWS.length)} из ${String(t)}</button>`;
+  box.innerHTML = `<button class="btn btn-s" style="width:100%;font-size:var(--fs-md);padding:10px" onclick="uxMoreGuard(this,()=>(loadMoreBcasts()))">Загрузить ещё · показано ${String(BCAST_ROWS.length)} из ${String(t)}</button>`;
 }
 async function filterBcasts(status) {
   if (BCAST_LOADING) return;
@@ -17939,7 +17939,7 @@ function renderOpsLoadMore() {
   const box = document.getElementById('opsLoadMore');
   if (!box) return;
   if (!OPS_ROWS.length || OPS_ROWS.length >= OPS_TOTAL) { box.innerHTML=''; return; }
-  box.innerHTML = `<button class="btn btn-s" onclick="loadMoreOps()" style="width:100%;font-size:var(--fs-md);padding:10px">Загрузить ещё · показано ${num(OPS_ROWS.length)} из ${num(OPS_TOTAL)}</button>`;
+  box.innerHTML = `<button class="btn btn-s" onclick="uxMoreGuard(this,()=>(loadMoreOps()))" style="width:100%;font-size:var(--fs-md);padding:10px">Загрузить ещё · показано ${num(OPS_ROWS.length)} из ${num(OPS_TOTAL)}</button>`;
 }
 async function loadMoreOps() {
   if (OPS_LOADING || OPS_ROWS.length >= OPS_TOTAL) return;
@@ -18866,7 +18866,7 @@ function renderOpLogMore() {
   if (!box) return;
   const t = _opLogShownTotal();
   if (OPLOG_ROWS.length >= t || !t) { box.innerHTML=''; return; }
-  box.innerHTML = `<button class="btn btn-s" style="width:100%;font-size:var(--fs-md);padding:10px" onclick="loadMoreOpLog()">Загрузить ещё · показано ${_opLogNum(OPLOG_ROWS.length)} из ${_opLogNum(t)}</button>`;
+  box.innerHTML = `<button class="btn btn-s" style="width:100%;font-size:var(--fs-md);padding:10px" onclick="uxMoreGuard(this,()=>(loadMoreOpLog()))">Загрузить ещё · показано ${_opLogNum(OPLOG_ROWS.length)} из ${_opLogNum(t)}</button>`;
 }
 // Строки одного аккаунта: из итога исполнителя («ошибок 40») к самим целям
 // и причинам. 0 снимает срез.
@@ -21818,7 +21818,7 @@ function renderPpLoadMore() {
   const loaded = _proxyPoolData.length;
   if (loaded >= PP_TOTAL || !PP_TOTAL) { box.innerHTML=''; return; }
   const narrowed = (PP_FILTER !== 'all') || !!PP_SEARCH.trim();
-  box.innerHTML = `<button class="btn btn-s" style="width:100%;font-size:var(--fs-md);padding:10px" onclick="loadMoreProxies()">Загрузить ещё · показано ${num(loaded)} из ${num(PP_TOTAL)}</button>`
+  box.innerHTML = `<button class="btn btn-s" style="width:100%;font-size:var(--fs-md);padding:10px" onclick="uxMoreGuard(this,()=>(loadMoreProxies()))">Загрузить ещё · показано ${num(loaded)} из ${num(PP_TOTAL)}</button>`
     + (narrowed ? `<div class="lst-more-note">Поиск и фильтр идут по загруженным ${num(loaded)} из ${num(PP_TOTAL)} — догрузите остальные, если нужного нет.</div>` : '');
 }
 function renderProxyPoolBars(items) {
@@ -24972,7 +24972,7 @@ async function loadContacts(append=false) {
       // «лишь десятки» при тысячах контактов).
       if (CONTACT_OFFSET < total) {
         listEl.insertAdjacentHTML('beforeend',
-          `<button id="contactsMore" class="btn btn-s" style="width:100%;margin:8px 0" onclick="loadContacts(true)">Показать ещё · ${num(CONTACT_OFFSET)} из ${num(total)}</button>`);
+          `<button id="contactsMore" class="btn btn-s" style="width:100%;margin:8px 0" onclick="uxMoreGuard(this,()=>(loadContacts(true)))">Показать ещё · ${num(CONTACT_OFFSET)} из ${num(total)}</button>`);
       }
     }
   } catch(e) { if(!append) txt('contactsList', errHtml(errRu(e),'loadContacts()')); else toast('⚠️ '+errRu(e,'Ошибка')); }
@@ -34044,7 +34044,7 @@ function renderStrikeList() {
     </div>`;
   }).join('');
   const p = STRIKE_PAGE;
-  if (p && p.has_more) html += `<div style="padding:8px"><button class="btn btn-s" style="width:100%" onclick="loadMoreStrike()">Загрузить ещё</button></div>`;
+  if (p && p.has_more) html += `<div style="padding:8px"><button class="btn btn-s" style="width:100%" onclick="uxMoreGuard(this,()=>(loadMoreStrike()))">Загрузить ещё</button></div>`;
   txt('strikeList', html);
 }
 function strikeOpenTarget(i) {
@@ -34638,7 +34638,7 @@ async function loadParsedAudience(source, append) {
       return;
     }
     const more = shown < AUD_TOTAL
-      ? `<div style="padding:10px 0"><button class="btn btn-s" id="audMoreBtn" style="width:100%" onclick="audLoadMore()">Загрузить ещё ${num(Math.min(AUD_PAGE, AUD_TOTAL - shown))}</button></div>`
+      ? `<div style="padding:10px 0"><button class="btn btn-s" id="audMoreBtn" style="width:100%" onclick="uxMoreGuard(this,()=>(audLoadMore()))">Загрузить ещё ${num(Math.min(AUD_PAGE, AUD_TOTAL - shown))}</button></div>`
       : '';
     txt('parserAudList', filterBar+header+AUD_ROWS.map((u,i)=>`
       <div class="row tap" role="button" tabindex="0" onclick="audCopyOne(${i})" title="Скопировать @username или ID">
@@ -40380,9 +40380,38 @@ function copyText(t) { return copyToClipboard(t); }
 // обрывался на первой странице: тридцать из восьмидесяти выглядели как «всё,
 // что есть», и владелец действовал по неполному списку, не зная об этом.
 // Вид и текст — те же, что у списка контактов, где эта кнопка появилась первой.
+// Кнопка «ещё» ОТКЛЮЧАЕТ СЕБЯ на время загрузки и ВОЗВРАЩАЕТСЯ, если загрузка
+// не удалась.
+//
+// Смещение следующей страницы каждый загрузчик мини-аппа считает одинаково — по
+// длине уже показанного списка. Пока ответ не пришёл, длина не меняется, и
+// второе нажатие просит у сервера ТО ЖЕ САМОЕ: та же страница дописывается
+// второй раз, в списке дубли, счётчик «N из M» перескакивает. Нажимают второй
+// раз не от нетерпения — кнопка на нажатие никак не отвечала, а отсутствие
+// ответа читается как непопадание.
+//
+// Возврат обязателен: часть загрузчиков на ошибке только показывает всплывашку
+// и выходит, НИЧЕГО не перерисовывая (`loadMoreStrike`), — без возврата кнопка
+// залипла бы «Загружаю…» навсегда, и страница стала бы недостижимой. Если
+// загрузка удалась, список перерисован и прежнего узла в документе уже нет:
+// `isConnected` это и ловит, поэтому возврат ничего не портит.
+function uxMoreGuard(btn, run) {
+  if (!btn || btn.disabled) return;
+  const label = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'Загружаю…';
+  const back = () => {
+    if (!btn.isConnected) return;
+    btn.disabled = false;
+    btn.textContent = label;
+  };
+  let r;
+  try { r = run(); } catch (e) { back(); throw e; }
+  if (r && typeof r.then === 'function') r.then(back, back); else back();
+}
 function moreBtn(shown, total, fn) {
   if (!(Number(total) > Number(shown))) return '';
-  return `<button class="btn btn-s" style="width:100%;margin:8px 0" onclick="${fn}">`
+  return `<button class="btn btn-s" style="width:100%;margin:8px 0" onclick="uxMoreGuard(this,()=>(${fn}))">`
        + `Показать ещё · ${num(shown)} из ${num(total)}</button>`;
 }
 // Ответ списка: раньше часть маршрутов отдавала голый массив. Читаем оба вида,
