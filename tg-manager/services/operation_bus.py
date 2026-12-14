@@ -1005,6 +1005,30 @@ OP_REGISTRY: dict[str, dict] = {
         "max_retries": 1,
         "icon": "🖥",
     },
+    "community_deploy": {
+        "description": "Развёртывание сообщества",
+        "min_plan": "starter",
+        "max_retries": 1,
+        "icon": "🏛",
+        # Повтор после таймаута клиента запустил бы второй прогон по той же
+        # группе; журнал cb_deploy_items не даст дублей, но второй прогон — лишние
+        # вызовы Telegram и путаница в отчёте.
+        "dedup_window_sec": IRREVERSIBLE_DEDUP_WINDOW_SEC,
+    },
+    "community_publish": {
+        "description": "Публикация в сообщество",
+        "min_plan": "starter",
+        "max_retries": 1,
+        "icon": "📣",
+        "dedup_window_sec": IRREVERSIBLE_DEDUP_WINDOW_SEC,
+    },
+    "community_club_invites": {
+        "description": "Приглашения в закрытый клуб",
+        "min_plan": "starter",
+        "max_retries": 1,
+        "icon": "🔐",
+        "dedup_window_sec": IRREVERSIBLE_DEDUP_WINDOW_SEC,
+    },
     "community_liven": {
         "description": "Оживление ноды флотом",
         "min_plan": "starter",

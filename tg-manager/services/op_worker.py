@@ -7458,6 +7458,9 @@ def _build_dispatch() -> dict:
         "group_announce": _exec_group_announce,
         "community_add_channel": _exec_community_add_channel,
         "community_liven": _exec_community_liven,
+        "community_deploy": _exec_community_deploy,
+        "community_publish": _exec_community_publish,
+        "community_club_invites": _exec_community_club_invites,
         "community_set_staff": _exec_community_set_staff,
         # ── Аккаунты ──────────────────────────────────────────────────────────
         "bulk_update_profile": _exec_bulk_update_profile,
@@ -21729,6 +21732,85 @@ async def _exec_community_add_channel(
                      f"второй раз; остальные имена запустите заново")
     return {"status": "done" if created else "failed", "created": created,
             "fail": failed_names, "unmarked": unmarked, "summary": _summary}
+
+
+def _community_hooks(pool: asyncpg.Pool, op_id: int):
+    """Связь движка Community Builder с очередью: отмена из БАЗЫ, прогресс,
+    общий счёт целей и пауза, которая замечает «Отменить»."""
+    from services import community_builder as cb
+
+    async def _progress(n: int) -> None:
+        await _mark_progress(pool, op_id, n)
+
+    async def _total(n: int) -> None:
+        await _declare_total_items(pool, op_id, n)
+
+    async def _cancelled() -> bool:
+        return await _is_cancelled(pool, op_id)
+
+    async def _pause(sec: float):
+        return await cancellable_pause(pool, op_id, sec, where="community")
+
+    return cb.Hooks(is_cancelled=_cancelled, progress=_progress,
+                    declare_total=_total, pause=_pause)
+
+
+async def _community_tg():
+    """Bot API основного бота — тот же, что держит «Охрану чатов» в группе."""
+    from config import BOT_TOKEN
+    from services import community_builder as cb
+    sess = aiohttp.ClientSession()
+    return sess, cb.BotApiTelegram(sess, BOT_TOKEN)
+
+
+async def _exec_community_deploy(
+    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
+) -> dict:
+    """Community Builder: развернуть/обновить инфраструктуру сообщества.
+
+    Идемпотентность держит журнал `cb_deploy_items` (ключ элемента + отпечаток
+    содержимого, занятие ключа ДО создания) — см. services/community_builder."""
+    from services import community_builder as cb
+    try:
+        community_id = int(params.get("community_id"))
+    except (TypeError, ValueError):
+        return {"status": "failed", "summary": "⚠️ Сообщество: не указан id"}
+    sess, tg = await _community_tg()
+    try:
+        from config import BOT_TOKEN
+        bot_id = int(str(BOT_TOKEN).split(":", 1)[0])
+        return await cb.run_deploy(
+            pool, tg, owner_id=owner_id, community_id=community_id, op_id=op_id,
+            bot_id=bot_id, hooks=_community_hooks(pool, op_id),
+            only=params.get("only") or None, force_keys=params.get("force_keys") or None)
+    finally:
+        await sess.close()
+
+
+async def _exec_community_publish(
+    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
+) -> dict:
+    """Публикация материала сообщества; отметка «опубликовано» — до отправки."""
+    from services import community_builder as cb
+    sess, tg = await _community_tg()
+    try:
+        return await cb.run_publish(pool, tg, owner_id=owner_id, params=params,
+                                    hooks=_community_hooks(pool, op_id))
+    finally:
+        await sess.close()
+
+
+async def _exec_community_club_invites(
+    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
+) -> dict:
+    """Персональные приглашения в закрытый клуб; строка приглашения — до ссылки."""
+    from services import community_builder as cb
+    sess, tg = await _community_tg()
+    try:
+        return await cb.run_club_invites(pool, tg, owner_id=owner_id, params=params,
+                                         hooks=_community_hooks(pool, op_id))
+    finally:
+        await sess.close()
 
 
 async def _node_members_already(pool, node_id: int) -> list[int]:
