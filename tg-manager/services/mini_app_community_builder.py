@@ -22,6 +22,8 @@ def setup_routes(app: web.Application, pool) -> None:
     from services import community_ai as cai
     from services import community_builder as cb
     from services import community_designer as cdz
+    from services import community_agents as cag
+    from services import community_brain as brain
     from services import community_graph as cg
     from services import community_opportunities as opp
     from services import community_society as soc
@@ -678,6 +680,89 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err(str(e), 400)
         return _json_resp({"ok": True, "intro": r}) if r else _err("Итог ставится только принятому знакомству", 409)
 
+    # ── коллективный разум ──────────────────────────────────────────────
+    async def cb_brain(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own_cb_community(request)
+        if bad:
+            return bad
+        com = await cb.get_community(pool, uid, cid)
+        s = cai.merge_settings(com.get("ai_settings"))
+        return _json_resp({"stats": await brain.stats(pool, com), "brain_sections": s.get("brain_sections") or [],
+                           "experts": await brain.experts(pool, cid, limit=20)})
+
+    async def cb_brain_ask(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own_cb_community(request)
+        if bad:
+            return bad
+        com = await cb.get_community(pool, uid, cid)
+        q = str((await _body(request)).get("q") or "").strip()
+        if len(q) < 5:
+            return _err("Напишите вопрос подробнее", 400)
+        try:
+            return _json_resp(await brain.answer(pool, com, q[:500]))
+        except Exception:
+            log.exception("cb_brain_ask uid=%s", uid)
+            return _err(_INTERNAL_ERROR, 500)
+
+    async def cb_brain_sections(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own_cb_community(request)
+        if bad:
+            return bad
+        com = await cb.get_community(pool, uid, cid)
+        keys = {x["key"] for x in (com["config"].get("sections") or [])}
+        want = [k for k in ((await _body(request)).get("brain_sections") or []) if k in keys]
+        s = cai.clean_settings({"brain_sections": want}, com.get("ai_settings"))
+        await cai.save_settings(pool, cid, s)
+        return _json_resp({"ok": True, "brain_sections": s["brain_sections"]})
+
+    # ── администрация: агенты ───────────────────────────────────────────
+    async def cb_agents(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own_cb_community(request)
+        if bad:
+            return bad
+        q = request.rel_url.query
+        acts = await cag.list_actions(pool, cid, status=q.get("status", ""), agent=q.get("agent", ""), limit=100)
+        return _json_resp({"agents": await cag.agents_state(pool, cid), "actions": acts["items"],
+                           "actions_total": acts["total"], "autonomy": cag.AUTONOMY,
+                           "statuses": cag.STATUSES, "kinds": cag.KIND_LABELS})
+
+    async def cb_agent_config(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own_cb_community(request)
+        if bad:
+            return bad
+        try:
+            await cag.configure(pool, cid, request.match_info.get("key", ""), await _body(request))
+        except ValueError as e:
+            return _err(str(e), 400)
+        return _json_resp({"ok": True})
+
+    async def cb_agent_run(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own_cb_community(request)
+        if bad:
+            return bad
+        key = request.match_info.get("key", "")
+        if key not in cag.AGENTS:
+            return _err("Неизвестный агент", 404)
+        com = await cb.get_community(pool, uid, cid)
+        return _json_resp({"ok": True, **await cag.run_agent(pool, com, key)})
+
+    async def cb_agent_action(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own_cb_community(request)
+        if bad:
+            return bad
+        aid = _int(request.match_info.get("aid"), 0) or 0
+        decision = str((await _body(request)).get("decision") or "")
+        if decision == "reject":
+            ok = await cag.reject_action(pool, cid, aid)
+            return _json_resp({"ok": True}) if ok else _err("Предложение уже обработано", 409)
+        if decision != "apply":
+            return _err("Неизвестное решение", 400)
+        com = await cb.get_community(pool, uid, cid)
+        res = await cag.apply_action(pool, com, aid)
+        if not res:
+            return _err("Предложение уже обработано", 409)
+        return _json_resp({"ok": res["status"] == "applied", "action": res})
+
     # ── опросы и мероприятия ────────────────────────────────────────────
     async def cb_events(request: web.Request) -> web.Response:
         uid, cid, bad = await _own_cb_community(request)
@@ -993,6 +1078,13 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/cb/community/{cid}/opportunities", cb_opportunities)
     app.router.add_post("/api/miniapp/cb/community/{cid}/intro", cb_intro_create)
     app.router.add_post("/api/miniapp/cb/community/{cid}/intro/{iid}/outcome", cb_intro_outcome)
+    app.router.add_get("/api/miniapp/cb/community/{cid}/brain", cb_brain)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/brain/ask", cb_brain_ask)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/brain/sections", cb_brain_sections)
+    app.router.add_get("/api/miniapp/cb/community/{cid}/agents", cb_agents)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/agent/{key}/config", cb_agent_config)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/agent/{key}/run", cb_agent_run)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/agent_action/{aid}", cb_agent_action)
     app.router.add_get("/api/miniapp/cb/community/{cid}/events", cb_events)
     app.router.add_post("/api/miniapp/cb/community/{cid}/event", cb_event_save)
     app.router.add_post("/api/miniapp/cb/community/{cid}/event/{eid}/publish", cb_event_publish)

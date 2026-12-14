@@ -25,7 +25,8 @@ function _cbk() {
   return _CBK || (_CBK = {
     tabs: [
   ['dash', '📊 Обзор'], ['deploy', '🚀 Развёртывание'], ['structure', '🧱 Структура'],
-  ['templates', '📐 Шаблоны'], ['content', '✍️ Контент'], ['ai', '🤖 ИИ-менеджер'],
+  ['templates', '📐 Шаблоны'], ['content', '✍️ Контент-студия'], ['ai', '🤖 ИИ-менеджер'],
+  ['agents', '🧑‍💼 Администрация'], ['brain', '🧠 Коллективный разум'],
   ['members', '👥 Участники'], ['graph', '🕸 Граф'], ['opps', '🎯 Возможности'],
   ['market', '🛒 Маркетплейс'], ['moderation', '🛡 Модерация'],
   ['automation', '⚙️ Автоматизация'], ['analytics', '📈 Аналитика'], ['settings', '🔧 Настройки'],
@@ -259,6 +260,8 @@ function cbRender() {
     case 'ai': return cbPaneAi();
     case 'members': return cbPaneMembers();
     case 'graph': return cbPaneGraph();
+    case 'agents': return cbPaneAgents();
+    case 'brain': return cbPaneBrain();
     case 'opps': return cbPaneOpps();
     case 'market': return cbPaneMarket();
     case 'moderation': return cbPaneModeration();
@@ -1358,4 +1361,114 @@ async function cbIntroOutcome(i, outcome) {
     await api(_cbPath('/intro/' + Number(x.id) + '/outcome'), {method: 'POST', body: JSON.stringify({outcome, note})});
     toast('Итог записан'); cbPaneOpps();
   } catch (e) { toast('⚠️ ' + errRu(e)); }
+}
+
+
+// ── Администрация: команда ИИ-агентов ──────────────────────────────────────
+// Агенты кладут ПРЕДЛОЖЕНИЯ в общий журнал. Применяет владелец; при
+// автономности «авто» — само, но только безопасное (черновики, сводки).
+async function cbPaneAgents() {
+  let d;
+  try { d = await api(_cbPath('/agents' + (CB.agentsFilter ? '?status=' + CB.agentsFilter : ''))); } catch (e) { _cbPane(_cbErr(e)); return; }
+  CB.agents = d;
+  const open = d.agents.reduce((n, a) => n + a.proposed, 0);
+  let h = UI.stats([
+    {ico: '🧑‍💼', label: 'Агентов включено', value: d.agents.filter(a => a.enabled && a.autonomy !== 'manual').length},
+    {ico: '📥', label: 'Ждут решения', value: open},
+    {ico: '✅', label: 'Применено', value: d.agents.reduce((n, a) => n + a.applied, 0)},
+  ]);
+  h += _cbCard(_cbHint('Каждый агент читает реальные данные сообщества и предлагает действия с объяснением. Публикация и письма людям — только после вашего решения. «Авто» применяет само лишь безопасное: черновики и сводки, которые всё равно проходят согласование.'));
+  h += '<div class="sec">Команда</div><div class="lst">';
+  d.agents.forEach((a, i) => {
+    h += `<div class="row"><div class="row-body"><div class="row-title">${esc(a.emoji + ' ' + a.title)}${a.proposed ? ' · 📥 ' + a.proposed : ''}</div>` +
+      `<div class="row-sub">${esc(a.role)}<br>Инструменты: ${esc(a.tools.join(', '))}<br>Критерий качества: ${esc(a.quality)}` +
+      `<br>Последний запуск: ${a.last_run_at ? _cbDate(a.last_run_at) + ' — ' + esc(a.last_result) : 'ещё не запускался'}</div>` +
+      `<div><select class="inp" style="width:auto;display:inline-block" onchange="cbAgentSet(${i}, 'autonomy', this.value)">` +
+      Object.entries(d.autonomy).map(([k, l]) => `<option value="${k}"${a.autonomy === k ? ' selected' : ''}>${esc(l)}</option>`).join('') + '</select> ' +
+      `<select class="inp" style="width:auto;display:inline-block" onchange="cbAgentSet(${i}, 'every_hours', this.value)">` +
+      [[1, 'каждый час'], [6, 'раз в 6 ч'], [12, 'раз в 12 ч'], [24, 'раз в день'], [168, 'раз в неделю']].map(([v, l]) => `<option value="${v}"${Number(a.every_hours) === v ? ' selected' : ''}>${l}</option>`).join('') + '</select> ' +
+      UI.button(a.enabled ? '⏸ Выключить' : '▶️ Включить', 'cbAgentToggle', i) + ' ' + UI.button('▶ Запустить сейчас', 'cbAgentRun', i) + '</div></div></div>';
+  });
+  h += '</div>';
+  h += '<div class="sec">Журнал действий</div><div class="filter-chips" style="padding:0 16px 8px;flex-wrap:wrap">' +
+    [['', 'Все']].concat(Object.entries(d.statuses)).map(([k, l]) => `<div class="chip${(CB.agentsFilter || '') === k ? ' on' : ''}" onclick="${UI.call('cbAgentsFilter', k)}">${esc(l)}</div>`).join('') + '</div><div class="lst">';
+  if (!d.actions.length) h += '<div class="empty">Агенты ещё ничего не предложили. Включите нужных и нажмите «Запустить сейчас».</div>';
+  d.actions.forEach((x, i) => {
+    h += `<div class="row"><div class="row-body"><div class="row-title">${esc(x.agent)} · ${esc(x.kind_label)}: ${esc(x.title)}</div>` +
+      `<div class="row-sub">${esc(x.body).slice(0, 600)}<br>${esc(x.status_label)} · ${_cbDate(x.created_at)}${x.result ? ' · ' + esc(x.result) : ''}</div>` +
+      (x.status === 'proposed' ? '<div>' + (x.can_apply ? UI.button('✅ Применить', 'cbAgentAct', i, 'apply') + ' ' : '') + UI.button(x.can_apply ? 'Отклонить' : 'Понятно', 'cbAgentAct', i, 'reject') + '</div>' : '') +
+      '</div></div>';
+  });
+  h += '</div>' + (d.actions_total > d.actions.length ? _cbHint(`Показаны последние ${d.actions.length} из ${d.actions_total}.`) : '');
+  _cbPane(h);
+}
+function cbAgentsFilter(k) { CB.agentsFilter = k; cbPaneAgents(); }
+async function _cbAgentSave(a, patch) {
+  try {
+    await api(_cbPath('/agent/' + encodeURIComponent(a.key) + '/config'), {method: 'POST', body: JSON.stringify(Object.assign({enabled: a.enabled, autonomy: a.autonomy, every_hours: a.every_hours}, patch))});
+    toast('Сохранено'); cbPaneAgents();
+  } catch (e) { toast('⚠️ ' + errRu(e)); }
+}
+function cbAgentSet(i, k, v) { const a = CB.agents.agents[i]; if (a) _cbAgentSave(a, {[k]: k === 'every_hours' ? Number(v) : v}); }
+function cbAgentToggle(i) { const a = CB.agents.agents[i]; if (a) _cbAgentSave(a, {enabled: !a.enabled}); }
+async function cbAgentRun(i) {
+  const a = CB.agents.agents[i];
+  if (!a) return;
+  toast('⏳ ' + a.title + ' работает…');
+  try { const r = await api(_cbPath('/agent/' + encodeURIComponent(a.key) + '/run'), {method: 'POST', body: '{}'}); toast(`${a.title}: ${r.result}${r.auto_applied ? ', применено само: ' + r.auto_applied : ''}`); cbPaneAgents(); }
+  catch (e) { toast('⚠️ ' + errRu(e)); }
+}
+async function cbAgentAct(i, decision) {
+  const x = CB.agents.actions[i];
+  if (!x) return;
+  if (decision === 'apply' && x.kind === 'intro' && !await askConfirm('Отправить адресату запрос знакомства в личные сообщения? Контакт откроется, только если он согласится.')) return;
+  try {
+    const r = await api(_cbPath('/agent_action/' + Number(x.id)), {method: 'POST', body: JSON.stringify({decision})});
+    toast(decision === 'reject' ? 'Отклонено' : (r.ok ? '✅ ' + (r.action.result || 'Применено') : '⚠️ ' + (r.action.result || 'Не получилось')));
+    cbPaneAgents();
+  } catch (e) { toast('⚠️ ' + errRu(e)); }
+}
+
+// ── Коллективный разум ─────────────────────────────────────────────────────
+async function cbPaneBrain() {
+  let d;
+  try { d = await api(_cbPath('/brain')); } catch (e) { _cbPane(_cbErr(e)); return; }
+  const st = d.stats, on = new Set(d.brain_sections || []);
+  let h = UI.stats([
+    {ico: '🧠', label: 'Материалов в базе', value: st.kb_active, sub: st.kb_from_brain ? `из обсуждений: ${st.kb_from_brain}` : ''},
+    {ico: '💬', label: 'Сообщений на разборе', value: st.messages_pending, sub: `хранится ${st.messages_kept}, срок ${st.retention_days} дн.`},
+    {ico: '⏳', label: 'Устарело', value: st.kb_stale},
+  ]);
+  h += _cbCard('<div style="font-weight:600">Где собирать знания</div>' +
+    _cbHint(`Коллективный разум сохраняет сообщения ТОЛЬКО из отмеченных разделов и только на ${st.retention_days} дней — чтобы куратор знаний извлёк из них материалы со ссылкой на источник. Остальная переписка не сохраняется. Сообщите участникам об этом в правилах раздела.`) +
+    _cbSections().filter(x => x.enabled !== false).map(x => `<label class="chk-row" style="display:block;padding:3px 0"><input type="checkbox" class="cb-brain-sec" value="${esc(x.key)}"${on.has(x.key) ? ' checked' : ''}> ${esc((x.emoji || '') + ' ' + x.title)}</label>`).join('') +
+    _cbBtn('💾 Сохранить', 'cbBrainSave()'));
+  h += '<div class="sec">Спросить базу</div>' + _cbCard(
+    '<input id="cb-brain-q" class="inp" placeholder="Вопрос, как его задал бы участник" onkeydown="if(event.key===\'Enter\')cbBrainAsk()">' +
+    _cbBtn('🔎 Найти и ответить', 'cbBrainAsk()') + '<div id="cb-brain-out"></div>' +
+    _cbHint('Тот же ответ участники получают в группе командой /ask. Ответ строится только по найденным источникам; если их нет — так и пишется.'));
+  if (d.experts.length) {
+    h += '<div class="sec">Каталог опыта</div><div class="lst">' + d.experts.map(x =>
+      `<div class="row"><div class="row-body"><div class="row-title">${esc(x.name)} · материалов ${Number(x.articles)}</div><div class="row-sub">${esc(x.topics.join(', ') || 'без тегов')}</div></div></div>`).join('') + '</div>';
+  }
+  h += _cbCard(_cbHint('Извлечение знаний, обновление устаревшего и поиск противоречий делает агент «Куратор знаний» — во вкладке «Администрация».') + _cbBtn('🧑‍💼 Открыть администрацию', "cbTab('agents')", 'sec'));
+  _cbPane(h);
+}
+async function cbBrainSave() {
+  const keys = Array.from(document.querySelectorAll('.cb-brain-sec')).filter(x => x.checked).map(x => x.value);
+  try { await api(_cbPath('/brain/sections'), {method: 'POST', body: JSON.stringify({brain_sections: keys})}); toast(keys.length ? `Сбор знаний включён в разделах: ${keys.length}` : 'Сбор знаний выключен'); }
+  catch (e) { toast('⚠️ ' + errRu(e)); }
+}
+async function cbBrainAsk() {
+  const q = ((document.getElementById('cb-brain-q') || {}).value || '').trim();
+  const el = document.getElementById('cb-brain-out');
+  if (!el) return;
+  if (q.length < 5) { toast('Напишите вопрос подробнее'); return; }
+  el.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  try {
+    const r = await api(_cbPath('/brain/ask'), {method: 'POST', body: JSON.stringify({q})});
+    if (!r.found) { el.innerHTML = _cbHint('В базе знаний и сохранённых обсуждениях ответа нет.'); return; }
+    el.innerHTML = (r.answer ? `<div style="margin:8px 0;white-space:pre-wrap">${esc(r.answer)}</div>` : _cbHint(r.ai === false ? 'ИИ не ответил — ниже то, что нашлось.' : '')) +
+      r.sources.map((x, i) => `<div style="margin:4px 0">[${i + 1}] ${x.link ? `<a href="${esc(x.link)}" target="_blank" rel="noopener">${esc(x.title)}</a>` : esc(x.title)}<div style="color:var(--hint);font-size:var(--fs-sm)">${esc(x.snippet)}</div></div>`).join('');
+  } catch (e) { el.innerHTML = errHtml(errRu(e, 'Не удалось найти ответ'), 'cbBrainAsk()'); }
 }

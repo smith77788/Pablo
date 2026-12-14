@@ -26,7 +26,7 @@ from aiogram import BaseMiddleware, Bot, F, Router
 from aiogram.dispatcher.event.bases import SkipHandler
 from aiogram.filters import Command, CommandObject
 from aiogram.filters.callback_data import CallbackData
-from aiogram.types import CallbackQuery, Message, TelegramObject
+from aiogram.types import CallbackQuery, LinkPreviewOptions, Message, TelegramObject
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from bot.utils.owner_error import owner_error
@@ -71,6 +71,14 @@ async def _community(pool: asyncpg.Pool, chat_id: int) -> dict[str, Any] | None:
     except Exception:  # noqa: BLE001 - нет базы — нет сообщества, обработка идёт дальше
         log.debug("community_by_chat failed chat=%s", chat_id, exc_info=True)
         return hit[1] if hit else None
+    if com:
+        # Разделы, где владелец разрешил собирать знания, — в тот же кэш:
+        # middleware спрашивает их на каждом сообщении.
+        try:
+            from services import community_brain
+            com["_brain_threads"] = await community_brain.brain_threads(pool, com["id"], com.get("ai_settings"))
+        except Exception:  # noqa: BLE001 — без списка просто ничего не сохраняем
+            com["_brain_threads"] = set()
     if len(_CACHE) > 5000:
         _CACHE.clear()
     _CACHE[chat_id] = (now, com)
@@ -125,6 +133,13 @@ class CommunityActivityMiddleware(BaseMiddleware):
             return
         await soc.touch_member(pool, cid, u.id, username=u.username or "", full_name=_name(u), message=True)
         await soc.record_activity(pool, cid, thread, messages=1)
+        # Коллективный разум: только разделы, отмеченные владельцем.
+        if int(thread or 0) in (com.get("_brain_threads") or set()) and (m.text or m.caption):
+            from services import community_brain
+            await community_brain.capture(
+                pool, cid, thread_id=thread, message_id=m.message_id, author_tg=u.id, author_name=_name(u),
+                text=m.text or m.caption or "",
+                reply_to=m.reply_to_message.message_id if m.reply_to_message else None)
 
 
 # ── Команды ──────────────────────────────────────────────────────────────────
@@ -140,6 +155,7 @@ HELP = (
     "/project — совместный проект, /partner — партнёрство\n"
     "/rep — поблагодарить участника (ответом на его сообщение)\n"
     "/kb &lt;запрос&gt; — поиск по базе знаний\n"
+    "/ask &lt;вопрос&gt; — ответ по базе знаний и обсуждениям, со ссылками на источники\n"
     "/match — кого вам стоит знать: по вашим «Ищу» и «Предлагаю»\n"
     "/intro &lt;причина&gt; — попросить знакомства (ответом на сообщение участника)\n\n"
     "Публикации проверяет модератор и выкладывает в профильный раздел."
@@ -261,6 +277,30 @@ async def cmd_rep(message: Message, command: CommandObject, pool: asyncpg.Pool) 
         await message.reply(f"🤝 Спасибо отмечено. Репутация {html.escape(_name(target))}: {res['reputation']}")
     else:
         await message.reply(html.escape(res["reason"]))
+
+
+@router.message(Command("ask"), F.chat.type.in_(_GROUP))
+async def cmd_ask(message: Message, command: CommandObject, pool: asyncpg.Pool) -> None:
+    """Ответ коллективного разума: только по базе знаний и сохранённым
+    обсуждениям, с номерами источников. Нет в источниках — так и говорим."""
+    com = await _need(message, pool)
+    q = (command.args or "").strip()
+    if len(q) < 5:
+        await message.reply("Напишите вопрос после команды: <code>/ask как прогревать аккаунты под рекламу</code>")
+        return
+    from services import community_brain
+    res = await community_brain.answer(pool, com, q)
+    if not res["found"]:
+        await message.reply("В базе знаний и обсуждениях ответа пока нет. Задайте вопрос в профильном разделе — "
+                            "удачный ответ куратор сохранит в базу.")
+        return
+    lines = []
+    for i, s in enumerate(res["sources"][:6], 1):
+        title = html.escape(s["title"][:80])
+        lines.append(f"[{i}] " + (f'<a href="{html.escape(s["link"])}">{title}</a>' if s.get("link") else title))
+    body = html.escape(res["answer"]) if res.get("answer") else "Нашлось по теме:"
+    await message.reply(f"🧠 {body}\n\n<b>Источники</b>\n" + "\n".join(lines),
+                        link_preview_options=LinkPreviewOptions(is_disabled=True))
 
 
 @router.message(Command("match"), F.chat.type.in_(_GROUP))
@@ -427,10 +467,13 @@ async def cb_intro(callback: CallbackQuery, callback_data: CbIntroCb, bot: Bot, 
         await callback.answer("Отклонено")
         return
     await callback.answer("Принято")
+    # Дальше — только из строки, которую адресат сам закрыл своим решением,
+    # а не из кнопки: решение проверено по его id.
+    community_id = int(row["community_id"])
 
     async def _card(tg_id: int) -> str:
         m = await pool.fetchrow("SELECT full_name, username, specialization FROM cb_members "
-                                "WHERE community_id=$1 AND tg_user_id=$2", callback_data.cid, tg_id)
+                                "WHERE community_id=$1 AND tg_user_id=$2", community_id, tg_id)
         name = html.escape((m and m["full_name"]) or "участник")
         link = f"@{html.escape(m['username'])}" if m and m["username"] else f'<a href="tg://user?id={int(tg_id)}">написать</a>'
         spec = f" — {html.escape(m['specialization'])}" if m and m["specialization"] else ""

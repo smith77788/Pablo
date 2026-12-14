@@ -68,6 +68,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "weekly_hour": 12,
     "digest_section": "announcements",
     "content_plan": [],
+    # Разделы, где коллективный разум сохраняет сообщения и извлекает знания.
+    # Пусто — не читается ничего: сбор знаний включает владелец явно.
+    "brain_sections": [],
 }
 _LENGTH = {"short": "до 600 знаков", "medium": "800–1500 знаков", "long": "2000–3000 знаков"}
 _MSK = timezone(timedelta(hours=3))
@@ -109,6 +112,8 @@ def clean_settings(data: dict[str, Any], current: dict[str, Any]) -> dict[str, A
         s["focus_topics"] = [str(t).strip()[:60] for t in (data["focus_topics"] or []) if str(t).strip()][:20]
     if "digest_section" in data:
         s["digest_section"] = str(data["digest_section"] or "")[:40]
+    if "brain_sections" in data:
+        s["brain_sections"] = [str(k)[:40] for k in (data["brain_sections"] or []) if str(k).strip()][:40]
     return s
 
 
@@ -715,6 +720,13 @@ async def run_loop(pool: asyncpg.Pool, interval: float = 600.0) -> None:
             raise
         except Exception:  # noqa: BLE001
             log.exception("community_ai.graph_tick")
+        try:
+            from services import community_agents
+            await community_agents.tick(pool)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            log.exception("community_ai.agents_tick")
         await asyncio.sleep(interval)
 
 

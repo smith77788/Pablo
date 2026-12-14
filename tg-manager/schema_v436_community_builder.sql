@@ -330,3 +330,70 @@ CREATE TABLE IF NOT EXISTS cb_intros (
 CREATE UNIQUE INDEX IF NOT EXISTS uq_cb_intros_pending
     ON cb_intros(community_id, from_tg, to_tg) WHERE status = 'pending';
 CREATE INDEX IF NOT EXISTS idx_cb_intros_to ON cb_intros(community_id, to_tg, status);
+
+-- ═══════════════════════════════════════════════════════════════════════════
+-- Collective Brain и AI Administration (services/community_brain,
+-- services/community_agents).
+--
+-- Коллективный разум читает ТОЛЬКО разделы, которые владелец явно отметил
+-- как «собирать знания» (ai_settings.brain_sections), и хранит текст этих
+-- сообщений ограниченное время (BRAIN_RETENTION_DAYS) — ровно чтобы извлечь
+-- из обсуждения знание со ссылкой на источник. Остальная переписка не
+-- сохраняется никогда.
+--
+-- Агенты администрации (архитектор, менеджер, главный редактор, аналитик,
+-- куратор знаний, бизнес-координатор, менеджер биржи, модератор, стратег
+-- роста) работают одинаково: читают реальные данные сообщества, кладут
+-- ПРЕДЛОЖЕНИЯ в журнал cb_agent_actions, а применяются они по решению
+-- владельца или — только безопасные виды — сами при автономности «авто».
+
+CREATE TABLE IF NOT EXISTS cb_brain_messages (
+    id             BIGSERIAL PRIMARY KEY,
+    community_id   BIGINT NOT NULL REFERENCES cb_communities(id) ON DELETE CASCADE,
+    tg_thread_id   BIGINT,
+    tg_message_id  BIGINT NOT NULL,
+    reply_to       BIGINT,
+    author_tg      BIGINT,
+    author_name    TEXT NOT NULL DEFAULT '',
+    text           TEXT NOT NULL,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    processed_at   TIMESTAMPTZ,
+    UNIQUE (community_id, tg_message_id)
+);
+CREATE INDEX IF NOT EXISTS idx_cb_brain_pending ON cb_brain_messages(community_id, processed_at, created_at);
+
+ALTER TABLE cb_kb_articles ADD COLUMN IF NOT EXISTS sources JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE cb_kb_articles ADD COLUMN IF NOT EXISTS contributors BIGINT[] NOT NULL DEFAULT '{}';
+
+CREATE TABLE IF NOT EXISTS cb_agents (
+    community_id  BIGINT NOT NULL REFERENCES cb_communities(id) ON DELETE CASCADE,
+    agent_key     TEXT NOT NULL,
+    enabled       BOOLEAN NOT NULL DEFAULT TRUE,
+    autonomy      TEXT NOT NULL DEFAULT 'review' CHECK (autonomy IN ('manual', 'review', 'auto')),
+    every_hours   INTEGER NOT NULL DEFAULT 24 CHECK (every_hours BETWEEN 1 AND 720),
+    settings      JSONB NOT NULL DEFAULT '{}'::jsonb,
+    last_run_at   TIMESTAMPTZ,
+    last_result   TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (community_id, agent_key)
+);
+
+CREATE TABLE IF NOT EXISTS cb_agent_actions (
+    id            BIGSERIAL PRIMARY KEY,
+    community_id  BIGINT NOT NULL REFERENCES cb_communities(id) ON DELETE CASCADE,
+    agent_key     TEXT NOT NULL,
+    kind          TEXT NOT NULL,
+    title         TEXT NOT NULL,
+    body          TEXT NOT NULL DEFAULT '',
+    payload       JSONB NOT NULL DEFAULT '{}'::jsonb,
+    status        TEXT NOT NULL DEFAULT 'proposed'
+                  CHECK (status IN ('proposed', 'applied', 'rejected', 'failed')),
+    dedup_key     TEXT,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    decided_at    TIMESTAMPTZ,
+    decided_by    TEXT NOT NULL DEFAULT '',
+    result        TEXT NOT NULL DEFAULT ''
+);
+-- Одно и то же предложение агент не кладёт дважды (повтор прогона, две реплики).
+CREATE UNIQUE INDEX IF NOT EXISTS uq_cb_agent_actions_dedup
+    ON cb_agent_actions(community_id, agent_key, dedup_key) WHERE dedup_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_cb_agent_actions_open ON cb_agent_actions(community_id, status, created_at DESC);
