@@ -14,7 +14,11 @@ def test_inline_media_recovery_never_reuploads_bytes_or_recovers_explicit_refusa
     start = source.index("async function uploadInlineMedia(")
     end = source.index("\nfunction pickMediaInto", start)
     helper = source[start:end]
-    assert source.count("await uploadInlineMedia(file,") == 2
+    # Каждый выбор файла с устройства обязан идти через этот помощник (в нём —
+    # восстановление по чеку без повторной заливки байт). Загрузчиков три:
+    # pickMediaInto (одиночное поле), pickMediaAppend (поле-альбом публикации) и
+    # cloudUpload. Новый загрузчик — плюс к счётчику, а не мимо помощника.
+    assert source.count("await uploadInlineMedia(file,") == 3
     js = """
       const assert = require('node:assert/strict');
       const {File} = require('node:buffer');

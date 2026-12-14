@@ -273,3 +273,136 @@ async def fleet_remainder(pool, owner_id: int) -> list[str]:
         targets, {int(r["user_id"]) for r in bot_rows},
         {"@" + r["username"] for r in bot_rows if r["username"]}, opted)
     return split["via_fleet"]
+
+
+# Получатель, назначенный аккаунтам флота (ЛС с аккаунта, а не ботом), в
+# consent_campaign_recipients помечается bot_id=0: у ботов id всегда > 0.
+MANAGER_SENDER = 0
+
+
+def manager_targets(consent_targets: list[str], opted_out: set[str],
+                    already: set[str], uname_by_id: dict[int, str]) -> dict:
+    """Чистая выборка для ЛС с выбранных аккаунтов флота.
+
+    Личный аккаунт находит человека надёжно только по @username: по голому id
+    Telegram отдаёт его лишь тому, кто этого человека уже видел, а аккаунт флота
+    подписчиков бота не видел никогда. Поэтому берутся люди с известным id
+    И ником (ник — из подписчиков ботов). Без ника — `no_username`: им может
+    написать бот. Только ник без id — `no_id`: журнал кампании ЛС ведётся по
+    id, и таких дважды не отличить; их добавляет инвайт.
+    → {"targets": [{user_id, username}], "no_username": n, "no_id": n}."""
+    out, no_un, no_id = [], 0, 0
+    for t in consent_targets:
+        if t in opted_out or t in already:
+            continue
+        if t.isdigit():
+            un = uname_by_id.get(int(t))
+            if not un:
+                no_un += 1
+                continue
+            if "@" + un.lower() in opted_out:
+                continue
+            out.append({"user_id": int(t), "username": un})
+        elif t.startswith("@"):
+            no_id += 1
+    return {"targets": out, "no_username": no_un, "no_id": no_id}
+
+
+def manager_forecast(remaining: int, caps: dict[int, int]) -> dict:
+    per_day = sum(max(0, int(c)) for c in caps.values())
+    days = (None if not per_day else -(-int(remaining) // per_day)) if remaining else 0
+    return {"per_day": per_day, "days": days, "managers": len(caps)}
+
+
+async def launch_manager(pool, http, owner_id: int, *, chat: str, link_bot_id: int,
+                         manager_ids: list[int], text: str) -> dict:
+    """ЛС с выбранных владельцем аккаунтов флота всем из базы согласий, кому
+    приглашение в этот чат ещё не назначено (в т.ч. ботом).
+
+    Ссылка — та же ссылка-заявка кампании (её создаёт бот-админ), поэтому
+    заявки людей из базы одобряются автоматически и считаются вступившими.
+    Отправку ведёт обычная кампания ЛС (`dm_engine`): суточные лимиты
+    аккаунтов, карантин, радар жалоб, тихие часы, журнал «не писать дважды»
+    — её. Кампания идёт столько дней, сколько требуют лимиты выбранных аккаунтов."""
+    from services import contact_opt_out, dm_engine, operation_bus
+    text = (text or "").strip()
+    if not text:
+        raise CampaignError("Напишите текст приглашения")
+    if len(text) > MAX_TEXT:
+        raise CampaignError(f"Текст длиннее {MAX_TEXT} символов")
+    ids = sorted({int(x) for x in (manager_ids or []) if str(x).strip().isdigit()})
+    if not ids:
+        raise CampaignError("Выберите хотя бы один аккаунт флота")
+    own = {int(r["id"]) for r in await pool.fetch(
+        "SELECT id FROM tg_accounts WHERE owner_id=$1 AND id = ANY($2::bigint[])",
+        int(owner_id), ids)}
+    if own != set(ids):
+        raise CampaignError("Среди выбранных есть чужой или удалённый аккаунт")
+    consent = [r["target"] for r in await pool.fetch(
+        "SELECT target FROM consent_contacts WHERE owner_id=$1 ORDER BY imported_at, target",
+        int(owner_id))]
+    if not consent:
+        raise CampaignError("База согласий пуста — сначала загрузите её")
+    token = await _bot_token(pool, owner_id, link_bot_id)
+    opted = await contact_opt_out.load_opted_out(pool, owner_id, strict=True)
+    made = await _create_link(http, token, chat, "Приглашение с аккаунтов флота")
+    if not made["invite_link"]:
+        raise CampaignError("Telegram не вернул ссылку — попробуйте ещё раз")
+    full_text = render_text(text) + "\n\n" + made["invite_link"]
+    camp_id = await pool.fetchval(
+        "INSERT INTO consent_campaigns(owner_id, chat_id, chat_title, link_bot_id, "
+        "invite_link, message_text) VALUES($1,$2,$3,$4,$5,$6) RETURNING id",
+        int(owner_id), made["chat_id"], made["title"], int(link_bot_id),
+        made["invite_link"], full_text)
+    # Кому в этот чат уже назначено — по id (бот, прошлые рассылки с аккаунтов).
+    assigned = {str(int(r["user_id"])) for r in await pool.fetch(
+        "SELECT user_id FROM consent_campaign_recipients WHERE owner_id=$1 AND chat_id=$2",
+        int(owner_id), made["chat_id"])}
+    unames = {int(r["user_id"]): r["username"] for r in await pool.fetch(
+        "SELECT DISTINCT ON (bu.user_id) bu.user_id, bu.username FROM bot_users bu "
+        "JOIN managed_bots mb ON mb.bot_id=bu.bot_id "
+        "WHERE mb.added_by=$1 AND bu.username IS NOT NULL AND bu.username<>'' "
+        "ORDER BY bu.user_id, bu.last_seen DESC", int(owner_id))}
+    sel = manager_targets(consent, opted, assigned, unames)
+    picks = sel["targets"]
+    # Отметка ДО постановки — тем же замком (владелец, чат, человек).
+    id_picks = [p["user_id"] for p in picks]
+    marked = set()
+    if id_picks:
+        rows = await pool.fetch(
+            "INSERT INTO consent_campaign_recipients(campaign_id, owner_id, chat_id, "
+            "user_id, bot_id) SELECT $1,$2,$3,u,$4 FROM unnest($5::bigint[]) AS u "
+            "ON CONFLICT DO NOTHING RETURNING user_id",
+            camp_id, int(owner_id), made["chat_id"], MANAGER_SENDER, id_picks)
+        marked = {int(r["user_id"]) for r in rows}
+    targets = [p for p in picks if p["user_id"] in marked]
+    if not targets:
+        await pool.execute("UPDATE consent_campaigns SET recipients=0 WHERE id=$1", camp_id)
+        return {"campaign_id": camp_id, "recipients": 0, "invite_link": made["invite_link"],
+                "chat_title": made["title"], "forecast": manager_forecast(0, {}),
+                "no_username": sel["no_username"], "no_id": sel["no_id"]}
+    try:
+        dm_id, _reused = await dm_engine.find_or_create_campaign(
+            pool, owner_id, name=f"Приглашение с аккаунтов: {made['title'][:40]}",
+            text_template=full_text, target_type="import_list", target_id=None,
+            status="running",
+            params={"import_list": targets, "account_ids": ids, "quiet_hours": True,
+                    "consent_campaign_id": camp_id},
+            total_targets=len(targets))
+        op_id = await operation_bus.submit(
+            pool, owner_id, "dm_campaign", {"campaign_id": dm_id},
+            total_items=len(targets),
+            label=f"Приглашение с аккаунтов: {made['title'][:40]}")
+    except Exception:
+        log.exception("consent_campaign: кампания ЛС с аккаунтов не поставлена")
+        await pool.execute(
+            "DELETE FROM consent_campaign_recipients WHERE campaign_id=$1", camp_id)
+        raise
+    await pool.execute(
+        "UPDATE consent_campaigns SET op_ids=$2::jsonb, recipients=$3 WHERE id=$1",
+        camp_id, json.dumps([int(op_id)]), len(targets))
+    caps = await dm_engine.dm_caps_for(pool, owner_id, ids, None)
+    return {"campaign_id": camp_id, "recipients": len(targets),
+            "invite_link": made["invite_link"], "chat_title": made["title"],
+            "forecast": manager_forecast(len(targets), caps),
+            "no_username": sel["no_username"], "no_id": sel["no_id"]}

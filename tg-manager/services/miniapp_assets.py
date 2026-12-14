@@ -17,6 +17,7 @@
 """
 from __future__ import annotations
 
+import functools
 import hashlib
 import os
 import re
@@ -49,8 +50,18 @@ def version_token(full_path: str) -> str | None:
     return f"{int(st.st_mtime):x}{int(st.st_size):x}"
 
 
+@functools.lru_cache(maxsize=2048)
 def resolve(static_root: str, rel: str) -> str | None:
-    """Путь файла внутри mini_app/ или None (выход наружу через «../» — None)."""
+    """Путь файла внутри mini_app/ или None (выход наружу через «../» — None).
+
+    Запоминается: страница сверяет версии ВСЕХ своих скриптов (~90) на каждом
+    открытии, и `realpath` — это lstat на каждый компонент пути, то есть сотни
+    системных вызовов на цикле событий. Каждый вызов отпускает GIL, и пока
+    рядом в потоке идёт тяжёлая работа (нарезка страницы после выкладки), он
+    ждёт его обратно до 5 мс: замер 07.12.2026 — открытие страницы держало
+    цикл больше секунды. Каталог мини-аппа внутри образа не меняется, а
+    `version_token` по-прежнему делает `stat` и видит новую версию файла.
+    """
     root = os.path.realpath(static_root)
     full = os.path.realpath(os.path.join(root, rel))
     if not full.startswith(root + os.sep):

@@ -79,6 +79,7 @@ def test_each_renewal_adds_a_month_once_and_can_be_cancelled():
         pytest.skip("нужен живой Postgres: задайте INFRAGRAM_TEST_DSN")
     import asyncpg
     from bot.handlers import subscription as sh
+    from tests.test_stars_contract_cancellation import callback
 
     payload = f"{UID}:paid:1:PAY-SUBS01"
 
@@ -106,10 +107,10 @@ def test_each_renewal_adds_a_month_once_and_can_be_cancelled():
                 "ORDER BY id", UID)
             tier = await pool.fetchval("SELECT tier FROM subscriptions WHERE user_id=$1", UID)
 
-            cb = _Callback()
-            cb.from_user.id = UID
+            cb = callback(UID)
             cb.bot = _Bot()
-            await sh.cb_stars_cancel(cb, pool)
+            cid = await pool.fetchval("SELECT id FROM payments WHERE reference='PAY-SUBS01'")
+            await sh.cb_stars_cancel_id(cb, SubCb(action="stars_cancel_id", plan=sh._stars_contract_token(cid, "sub-charge-1")), pool)
             after = await sh.active_stars_subscription(pool, UID)
             return first, active, renewed, again, stranger, rows, tier, cb, after
         finally:
@@ -128,7 +129,7 @@ def test_each_renewal_adds_a_month_once_and_can_be_cancelled():
     assert tier == "start"
     assert cb.bot.cancels == [{"user_id": UID, "telegram_payment_charge_id": "sub-charge-1",
                                "is_canceled": True}]
-    assert after is None and "Автопродление отключено" in cb.message.edits[-1][0]
+    assert after is None and "Автопродление по выбранной подписке отключено" in cb.message.edits[-1][0]
 
 
 def test_renewal_update_is_routed_to_the_renewal():

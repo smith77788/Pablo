@@ -8,25 +8,6 @@
 
 let _eoEcoId = null;
 
-function _eoScreen(id, title) {
-  let el = document.getElementById(id);
-  if (el) return el;
-  el = document.createElement('div');
-  el.className = 'screen';
-  el.id = id;
-  el.innerHTML =
-    '<div class="hdr">' +
-      '<div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>' +
-      '<div class="hdr-title">' + esc(title) + '</div>' +
-      '<div class="icon-btn" role="button" tabindex="0" aria-label="Обновить" ' +
-        'style="margin-left:auto" onclick="openEcoOverlaps(_eoEcoId)">🔄</div>' +
-    '</div>' +
-    '<div class="sb"><div id="' + id + '-body" style="padding:6px 0">' +
-      '<div class="spin-wrap"><div class="spin"></div></div>' +
-    '</div></div>';
-  document.body.appendChild(el);
-  return el;
-}
 
 // Насколько пересечение существенно: подсказка, что с ним делать.
 function _eoTone(pct) {
@@ -110,7 +91,7 @@ function eoCopyReport() {
 
 async function openEcoOverlaps(ecoId) {
   _eoEcoId = ecoId;
-  _eoScreen('s-ecooverlaps', '🔀 Пересечения аудитории');
+  _mountClassicScreen('s-ecooverlaps', '🔀 Пересечения аудитории', () => openEcoOverlaps(_eoEcoId));
   push('s-ecooverlaps');
   const body = document.getElementById('s-ecooverlaps-body');
   body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';

@@ -117,6 +117,7 @@ console.log('js-ошибок:', errs.length); errs.slice(0,6).forEach(e=>console
 // именно поэтому. Отчёт для человека выше остаётся как был.
 console.log('JSON ' + JSON.stringify({
   over: o, taps: t, errors: errs.length, opens: res.opens, ran: res.ran,
+  overflow: res.findings.flatMap(f => f.over.map(x => ({ ...x, label: f.label }))).slice(0, 12),
   worst: Object.entries(agg).sort((a, b) => b[1] - a[1]).slice(0, 12).map(([k, v]) => v + 'x ' + k),
   worst_over: Object.entries(over).sort((a, b) => b[1] - a[1]).slice(0, 12).map(([k, v]) => v + 'x ' + k),
 }));

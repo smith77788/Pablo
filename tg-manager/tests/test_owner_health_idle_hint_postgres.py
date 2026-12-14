@@ -35,6 +35,11 @@ async def _exercise(monkeypatch, scenario):
     monkeypatch.setattr(worker, "_active_op_tasks", set())
     monkeypatch.setattr(worker, "_active_lock", asyncio.Lock())
     monkeypatch.setattr(worker, "_op_started_mono", {})
+    # Фоновые циклы прошлых тестов держат аренду/свой pool: без сброса
+    # acquire_executor_lease отвечает False, а claim видит «pool is closing».
+    from services import replica_guard as _rguard
+    monkeypatch.setattr(_rguard, "_lease_held_by", None)
+    monkeypatch.setattr(_rguard, "_local_lease_windows", {})
     called = []
 
     async def observe(_pool, _bot, row):
@@ -253,8 +258,15 @@ def test_quick_owner_health_submit_to_durable_receipt(monkeypatch, use_hint):
     for key in ("BOT_TOKEN", "MANAGER_BOT_TOKEN"):
         monkeypatch.setenv(key, secret)
     monkeypatch.setenv("INFRAGRAM_ROLE", "all")
+    # Быстрых дорог к старту две: подсказка здоровья и общий будильник
+    # исполнителя на постановку (services/op_submit_wake.py). Прогон с
+    # подсказкой выключает будильник, прогон без неё — подсказку: иначе
+    # зелёный результат не говорит, какая из дорог сработала.
     if not use_hint:
         monkeypatch.setattr(owner_health_hint, "offer", lambda *_args, **_kwargs: None)
+    else:
+        from services import op_submit_wake
+        monkeypatch.setattr(op_submit_wake, "poke", lambda: None)
     monkeypatch.setenv("OP_SHARDED_EXECUTOR", "0")
     monkeypatch.setattr(worker, "_shutting_down", False)
     monkeypatch.setattr(worker, "_active_op_ids", set())
@@ -355,10 +367,10 @@ def test_quick_owner_health_submit_to_durable_receipt(monkeypatch, use_hint):
                     )
                     == "active"
                 )
-                if use_hint:
-                    assert elapsed < worker._POLL_INTERVAL - 2
-                else:
-                    assert elapsed >= worker._POLL_INTERVAL - 1
+                # Раньше без подсказки проверка ждала круг поллера
+                # (elapsed >= _POLL_INTERVAL - 1). Теперь её будит общий
+                # будильник на постановку — тот же обычный разбор, только сразу.
+                assert elapsed < worker._POLL_INTERVAL - 2
             finally:
                 loop_task.cancel()
                 with suppress(asyncio.CancelledError):

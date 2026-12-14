@@ -248,6 +248,11 @@ def permanent_alert_recipients() -> set[int]:
     return _admin_ids()
 
 
+def is_permanent_platform_admin(user_id: int) -> bool:
+    """Configured role only; expiring grants must be checked in storage."""
+    return user_id in _admin_ids()
+
+
 def is_platform_admin(user_id: int) -> bool:
     """Admins bypass all subscription gates and get enterprise access."""
     ids = _admin_ids()

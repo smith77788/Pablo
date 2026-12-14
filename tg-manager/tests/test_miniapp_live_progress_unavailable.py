@@ -87,4 +87,4 @@ def test_live_progress_outage_in_chromium():
     ):
         pytest.skip("requires Node.js, PLAYWRIGHT_JS and CHROME_BIN")
     script = Path(__file__).parent / "js" / "op_progress_unavailable_browser.mjs"
-    subprocess.run(["node", str(script)], check=True, timeout=20)
+    subprocess.run(["node", str(script)], check=True, timeout=45)

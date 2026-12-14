@@ -325,7 +325,12 @@ async function openAdChannel(username) {
   txt('adChanBody', '<div class="spin-wrap"><div class="spin"></div></div>');
   try {
     const c = await api('/api/miniapp/ad_intel/channel/' + encodeURIComponent(username));
-    txt('adChanTitle', '📺 ' + esc(adiChanName(c)));
+    // Запасное имя — то, по которому экран и открыли: без него ответ без
+    // `title` и `username` давал заголовок «📺 @undefined». (Эту же находку
+    // параллельно закрыла соседняя ветка; здесь она закрыта общей дверью —
+    // `@` появляется только при наличии ника, и при пустом ответе остаётся
+    // честное «Канал».)
+    txt('adChanTitle', '📺 ' + esc(oneOf(c.title, atName(c.username), atName(username), 'Канал')));
     const kpi = (v, l) => `<div class="kpi-card"><div class="kpi-val">${v}</div><div class="kpi-lbl">${l}</div></div>`;
     const flags = (c.fraud_flags || []);
     const err = c.last_error ? `<div class="card" style="margin:0 16px 8px;font-size:13px">⚠️ Последнее обновление не удалось: ${esc(c.last_error)}</div>` : '';
@@ -403,6 +408,9 @@ async function openAdAdvertiser(username) {
   txt('adAdvBody', '<div class="spin-wrap"><div class="spin"></div></div>');
   try {
     const a = await api('/api/miniapp/ad_intel/advertiser/' + encodeURIComponent(username));
+    // Запасной ник — тот, по которому экран открыли (находка соседней ветки);
+    // форму подписи даёт общая дверь, поэтому пустой ответ не превращается в
+    // «🏢 @undefined».
     txt('adAdvTitle', '🏢 ' + esc(adiWho(a.kind, oneOf(a.username, username), 'Рекламодатель без ника')));
     const kpi = (v, l) => `<div class="kpi-card"><div class="kpi-val">${v}</div><div class="kpi-lbl">${l}</div></div>`;
     const chans = (a.channels_list || []).map(c => `

@@ -219,7 +219,6 @@ _TREE_SKIP_DIRS = {"tests", "__pycache__", ".git", "node_modules", "venv",
 # продукта: в Telegram они не ходят, повторять им нечего, а их записи не видит
 # ни один прогон операции. Форма имени закрытая, чтобы под неё нельзя было
 # завести настоящего писателя.
-_EVIDENCE_SCRIPT = re.compile(r"^deploy[\\/]scripts[\\/]check_\w+_evidence\.py$")
 
 
 def _modules_writing_the_journal() -> set[str]:
@@ -230,12 +229,17 @@ def _modules_writing_the_journal() -> set[str]:
             if not f.endswith(".py"):
                 continue
             path = os.path.join(base, f)
-            if _EVIDENCE_SCRIPT.match(os.path.relpath(path, ROOT)):
+            rel = os.path.relpath(path, ROOT)
+            # Репетиционные check-скрипты пишут журнал в ЛОКАЛЬНУЮ базу
+            # репетиции — это не отметка продукта и не путь повтора. Правило
+            # канонной ветки шире прежнего `check_*_evidence.py` и покрывает
+            # его целиком, поэтому отдельного регулярного выражения больше нет.
+            if rel.startswith(os.path.join("deploy", "scripts", "check_")):
                 continue
             with open(path, encoding="utf-8") as fh:
                 src = fh.read()
             if re.search(r"INSERT\s+INTO\s+operation_log", src, re.I):
-                out.add(os.path.relpath(path, ROOT))
+                out.add(rel)
     return out
 
 

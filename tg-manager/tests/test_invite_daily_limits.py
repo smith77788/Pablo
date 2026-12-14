@@ -326,6 +326,10 @@ def test_health_check_persists_profile_facts():
     место, измеритель остался смотреть на прежнюю форму» из CLAUDE.md.
     Проверяются обе половины: исполнитель передаёт профиль только словарём, а
     хранилище ставит отметку времени только когда профиль пришёл.
+
+    14.12.2026: литерал проверки подтянут к имени переменной в исполнителе
+    (`_prof`) — слияние с рабочей веткой переименовало её, и сторож, искавший
+    прежнее имя, покраснел бы на живом коде.
     """
     from pathlib import Path as _P
 
@@ -333,7 +337,7 @@ def test_health_check_persists_profile_facts():
     worker = (root / "services" / "op_worker.py").read_text(encoding="utf-8")
     start = worker.index("async def _exec_check_accounts_health")
     body = worker[start: worker.index("\nasync def ", start + 10)]
-    assert "profile=profile if isinstance(profile, dict) else None" in body, (
+    assert "profile=_prof if isinstance(_prof, dict) else None" in body, (
         "писать только когда проверка их реально добыла: пустая запись сделала бы "
         "'не проверяли' неотличимым от 'нет Premium'"
     )

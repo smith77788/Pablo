@@ -9,6 +9,8 @@ from urllib.parse import urlsplit
 import asyncpg
 import pytest
 
+from tests.isolated_migrated_pg import migrated_local_dsn  # noqa: F401 (pytest fixture)
+
 
 NAME = "schema_v423_cancel_receipt_confirmed_at.sql"
 DDL = (Path(__file__).resolve().parents[1] / NAME).read_text()
@@ -31,8 +33,8 @@ async def _snapshot(conn, oid):
 
 
 @pytest.mark.asyncio
-async def test_migrated_queue_stamps_only_the_actual_cancelled_result(local_connect):
-    conn = await local_connect()
+async def test_migrated_queue_stamps_only_the_actual_cancelled_result(migrated_local_dsn):
+    conn = await asyncpg.connect(migrated_local_dsn)
     outer = conn.transaction()
     await outer.start()
     try:

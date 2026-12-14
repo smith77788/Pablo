@@ -318,7 +318,10 @@ async def release_executor_lease(pool, worker_id: str, *, retire: bool = False) 
     except Exception:
         log_exc_swallow(log, "replica_guard.release_executor_lease")
     finally:
-        if not window.retired:
+        # Retire блокирует НОВЫЕ захваты только пока идёт слив pending.
+        # Если окно оставить с closing=True после retire, этот процесс уже
+        # никогда не возьмёт аренду (так падали health-тесты после shutdown).
+        if not window.pending:
             _local_lease_windows.pop(worker_id, None)
 
 

@@ -93,8 +93,14 @@ def test_the_operations_badge_leads_to_the_same_rows_it_counted():
     assert re.search(r"""_status = ["']status IN \('pending','running'\)["']""", ops), (
         "срез «в работе» перестал считать ровно pending+running — значок и "
         "список разойдутся")
-    assert '_where = _scope + (f" AND oq.{_status}"' in ops, (
-        "условие среза не попадает в WHERE — срез откроет всё подряд")
+    # 14.12.2026, слияние с канонной веткой: условие теперь собирается ДВУМЯ
+    # именами — `_status` для счёта и `_status_where` с префиксом таблицы для
+    # WHERE, — а прежняя склейка из одного имени исчезла. Сторож, искавший её
+    # дословно, снова покраснел бы на живом коде. Проверяем ту же суть: у
+    # условия WHERE есть префикс алиаса `oq.`, и он тот же самый.
+    assert '_status_where = "AND oq.status IN (\'pending\',\'running\')"' in ops, (
+        "условие среза не попадает в WHERE с префиксом oq. — срез откроет всё "
+        "подряд")
     assert "opsGo('active')" in TABS, "полоса ведёт не на тот срез"
     assert "active:'в работе'" in HTML, (
         "срез без русской подписи объяснит пустой список сырым ключом «active»")

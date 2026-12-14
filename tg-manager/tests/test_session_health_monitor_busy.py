@@ -59,6 +59,7 @@ async def test_periodic_monitor_preserves_busy_session_evidence(
     claim.assert_awaited_once_with(
         pool, row["owner_id"], row["id"], revision=row["health_state_revision"],
         proxy_url=row["proxy_url"], relay_url=row["cf_relay_url"],
+        session_str=row.get("session_str"),
     )
     release.assert_awaited_once_with([row["id"]])
     no_connector.assert_not_called()

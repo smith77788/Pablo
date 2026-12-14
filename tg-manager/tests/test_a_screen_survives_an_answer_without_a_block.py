@@ -65,9 +65,43 @@ def test_the_ghost_switch_off_names_how_many_it_switches():
     assert "GHOST_BULK_ON = on;" in _HTML, "число берётся не с того же экрана, что кнопка"
 
 
+# Законные формы защиты: запасной пустой блок (`g.progress || {}`) и РАННИЙ
+# ВОЗВРАТ, когда блока нет вовсе (`if (!g || !g.progress) { … return; }`).
+# Вторая форма приехала канонной веткой 14.12.2026 — она честнее первой, потому
+# что говорит владельцу, почему пусто, — и измеритель объявил её нарушением.
+# Форма добавлена И в мерку, И в пробник ниже: иначе следующий, кто её напишет,
+# снова упрётся в красное на правильном коде.
+_GUARD_FORMS = ("g.progress ||", "(g.progress || {})")
+
+
+def _unguarded_progress_lines(src: str) -> list[str]:
+    out = []
+    for ln in _nocomments(src).splitlines():
+        if "g.progress" not in ln:
+            continue
+        if any(f in ln for f in _GUARD_FORMS):
+            continue
+        # Ранний возврат: строка сама проверяет отсутствие блока и выходит.
+        if "!g.progress" in ln and "return" in ln:
+            continue
+        out.append(ln)
+    return out
+
+
 def test_no_screen_of_the_plan_reads_progress_unguarded():
     """Та же форма обращения живёт ещё в трёх местах экрана цели."""
-    bad = [ln for ln in _nocomments(_GP).splitlines()
-           if "g.progress" in ln and "g.progress ||" not in ln
-           and "(g.progress || {})" not in ln]
+    bad = _unguarded_progress_lines(_GP)
     assert not bad, "непроверенное чтение блока прогресса: " + "; ".join(bad)
+
+
+def test_the_probe_still_bites_a_bare_read():
+    """Мерка, которая ничего не находит, зелёная всегда.
+
+    Проверяем обе стороны: голое чтение она ловит, а обе законные формы —
+    запасной блок и ранний возврат — пропускает.
+    """
+    assert _unguarded_progress_lines("  const c = g.progress.current;") == [
+        "  const c = g.progress.current;"]
+    assert _unguarded_progress_lines("  const pr = g.progress || {};") == []
+    assert _unguarded_progress_lines(
+        "  if (!g || !g.progress) { toast('нет'); return; }") == []

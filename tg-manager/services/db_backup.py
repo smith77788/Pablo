@@ -446,6 +446,35 @@ def _archive_sequence_values(manifest: dict) -> dict[str, int]:
     return sequences
 
 
+# A consistent database snapshot cannot capture later consent changes or
+# external effects. Keep these jobs terminal even if the next binary is old.
+# The SQL is intentionally limited to explicit tables and admission statuses.
+_RESTORE_HOLD_UPDATES = {
+    # "cancelled" queue rows drive legacy linked-broadcast cleanup. Restoring
+    # a partial archive must not synthesize that owner cancellation signal.
+    "operation_queue": """
+        UPDATE public.operation_queue
+           SET status='failed', finished_at=COALESCE(finished_at, NOW()),
+               error_msg=concat_ws(E'\n', $1::text || ' (' || status || ')',
+                                   NULLIF(error_msg, '')),
+               result=COALESCE(result, jsonb_build_object(
+                   'restore_review_required', true, 'summary', $1::text))
+         WHERE status IN ('pending', 'running', 'paused', 'scheduled', 'waiting_approval')
+    """,
+    "broadcasts": """
+        UPDATE public.broadcasts
+           SET status='cancelled', finished_at=COALESCE(finished_at, NOW()),
+               status_note=concat_ws(E'\n', $1::text || ' (' || status || ')',
+                                      NULLIF(status_note, ''))
+         WHERE status IN ('pending', 'running')
+    """,
+    "scheduled_broadcasts": """
+        UPDATE public.scheduled_broadcasts SET status='cancelled'
+         WHERE status IN ('pending', 'processing')
+    """,
+}
+
+
 async def restore_archive(pool, archive: bytes, *, truncate: bool = True) -> dict:
     """Восстановить данные из архива. ВНИМАНИЕ: перезаписывает таблицы из дампа.
 
@@ -455,9 +484,13 @@ async def restore_archive(pool, archive: bytes, *, truncate: bool = True) -> dic
     При truncate=True каскад очищает и зависимые таблицы, в том числе
     исключённые из дампа журналы. Только для подготовленной базы без активных
     писателей. Роль восстановления должна владеть последовательностями или
-    иметь полномочия их владельца. Любая ошибка восстановления счётчика
+    иметь полномочия их владельца. Незавершённые строки очереди, рассылок
+    и их расписания не возобновляются автоматически; их число — в execution_hold.
+    Любая ошибка восстановления счётчика
     откатывает транзакцию вместе с таблицами.
     """
+    from services.op_status import RESTORE_REVIEW_MESSAGE
+
     manifest, tables = parse_archive(archive)
     columns = _archive_columns(tables)
     sequences = _archive_sequence_values(manifest)
@@ -479,6 +512,11 @@ async def restore_archive(pool, archive: bytes, *, truncate: bool = True) -> dic
                 raise ValueError("состав столбцов отличается: " + ", ".join(different))
             report["skipped"] = missing
             present = [t for t in tables if t not in missing]
+            hold_tables = [t for t in _RESTORE_HOLD_UPDATES if t in present]
+            # Append has no way to distinguish restored rows from existing
+            # jobs in the target; never silently terminalize unrelated rows.
+            if hold_tables and not truncate:
+                raise ValueError("таблицы исполняемых задач требуют truncate=True")
             await conn.execute("SET LOCAL session_replication_role = replica")
             # Один TRUNCATE сохраняет согласованность целевого набора.
             # CASCADE нужен для исключённых из штатных архивов журналов с FK.
@@ -491,6 +529,12 @@ async def restore_archive(pool, archive: bytes, *, truncate: bool = True) -> dic
                     columns=columns[tbl], format="csv", header=True)
                 report["restored"].append(tbl)
                 report["rows"] += int(status.removeprefix("COPY "))
+            if hold_tables:
+                held = report["execution_hold"] = {}
+                for table in hold_tables:
+                    args = () if table == "scheduled_broadcasts" else (RESTORE_REVIEW_MESSAGE,)
+                    status = await conn.execute(_RESTORE_HOLD_UPDATES[table], *args)
+                    held[table] = int(status.removeprefix("UPDATE "))
             for name, value in sorted(sequences.items()):
                 ident = _public_ident(name)
                 # RESTART rewrites the sequence into transaction-owned storage.
@@ -818,19 +862,63 @@ async def run_backup_loop(pool, bot) -> None:
     log.info("db_backup: автобэкап запущен (каждые %dч)", _INTERVAL_SEC // 3600)
     # Первый бэкап — вскоре после старта, но не мгновенно (дать БД подняться).
     await asyncio.sleep(120)
+    # Расписание — от последнего УСПЕШНОГО бэкапа в базе, а не от старта
+    # процесса. Прод-лог 13.12.2026: деплоев было ~20 за день, и каждый старт
+    # снимал полный дамп с учением восстановления (~8 минут нагрузки на базу,
+    # 13 МБ в чат), то есть «каждые 6ч» на деле было «каждые 30 минут».
+    wait = await _seconds_until_due(pool)
+    if wait > 0:
+        log.info("db_backup: последний бэкап свежий, следующий через %d мин", wait // 60)
+        await asyncio.sleep(wait)
     every = _drill_every()
     n = 0
     while True:
+        ok = False
         try:
             # Учение на первом бэкапе после старта и далее раз в `every`.
-            await run_backup_once(pool, bot, note="автоматический",
-                                  drill=bool(every) and n % every == 0)
+            res = await run_backup_once(pool, bot, note="автоматический",
+                                        drill=bool(every) and n % every == 0)
             n += 1
+            ok = bool(res.get("ok"))
+            if ok:
+                await _mark_backup_done(pool)
         except asyncio.CancelledError:
             raise
         except Exception:
             log.warning("db_backup: цикл упал", exc_info=True)
-        await asyncio.sleep(_INTERVAL_SEC)
+        # Неудача (например, таймаут дампа) — повтор через полчаса, а не через
+        # шесть часов: иначе база остаётся без свежей копии на полдня.
+        await asyncio.sleep(_INTERVAL_SEC if ok else min(_RETRY_SEC, _INTERVAL_SEC))
+
+
+_RETRY_SEC = int(os.getenv("DB_BACKUP_RETRY_SEC", str(30 * 60)))
+_LAST_OK_KEY = "db_backup_last_ok"
+
+
+async def _seconds_until_due(pool) -> int:
+    """Сколько ждать до очередного бэкапа по отметке последнего успеха (0 — пора)."""
+    try:
+        age = await pool.fetchval(
+            "SELECT EXTRACT(EPOCH FROM (now() - updated_at)) FROM platform_settings WHERE key=$1",
+            _LAST_OK_KEY)
+    except Exception:
+        log.warning("db_backup: отметка последнего бэкапа не прочитана — снимаю сейчас",
+                    exc_info=True)
+        return 0
+    if age is None:
+        return 0
+    return max(0, int(_INTERVAL_SEC - float(age)))
+
+
+async def _mark_backup_done(pool) -> None:
+    try:
+        await pool.execute(
+            """INSERT INTO platform_settings (key, value, updated_at) VALUES ($1, 'ok', now())
+               ON CONFLICT (key) DO UPDATE SET value='ok', updated_at=now()""",
+            _LAST_OK_KEY)
+    except Exception:
+        # Без отметки следующий старт снимет лишний бэкап — это не потеря данных.
+        log.warning("db_backup: отметка успеха не записана", exc_info=True)
 
 
 def _cli(argv: list[str]) -> int:

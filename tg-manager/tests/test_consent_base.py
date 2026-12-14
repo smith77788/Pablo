@@ -106,3 +106,37 @@ def test_opt_out_by_username_blocks_too():
 def test_every_invitation_says_how_to_stop():
     assert cc.STOP_HINT in cc.render_text("Привет! Вступайте")
     assert cc.render_text(cc.render_text("x")).count(cc.STOP_HINT) == 1
+
+
+# ── ЛС с выбранных аккаунтов флота ────────────────────────────────────────────────
+def test_manager_writes_only_to_people_it_can_find():
+    sel = cc.manager_targets(
+        ["10", "11", "12", "13", "@boris"],
+        opted_out={"12", "@vera"}, already={"13"},
+        uname_by_id={10: "Anna", 11: None, 12: "Gleb", 14: "Vera"})
+    # 10 — есть ник; 11 — без ника (только бот); 12 — отказ; 13 — уже звали;
+    # @boris — без id, журнал ЛС его не различит.
+    assert sel["targets"] == [{"user_id": 10, "username": "Anna"}]
+    assert sel["no_username"] == 1
+    assert sel["no_id"] == 1
+
+
+def test_opt_out_by_username_stops_manager_too():
+    sel = cc.manager_targets(["14"], opted_out={"@vera"}, already=set(),
+                             uname_by_id={14: "Vera"})
+    assert sel["targets"] == []
+
+
+def test_manager_forecast_is_honest_about_days():
+    f = cc.manager_forecast(20000, {1: 30, 2: 30})
+    assert f == {"per_day": 60, "days": 334, "managers": 2}
+    assert cc.manager_forecast(0, {})["days"] == 0
+    assert cc.manager_forecast(5, {})["days"] is None
+
+
+def test_assigned_senders_are_read_from_params():
+    from services.dm_engine import _assigned_accounts
+    assert _assigned_accounts({"account_ids": [1, "2", "x"]}) == {1, 2}
+    assert _assigned_accounts('{"account_ids": [3]}') == {3}
+    assert _assigned_accounts({}) == set()
+    assert _assigned_accounts(None) == set()

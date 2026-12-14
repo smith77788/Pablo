@@ -22,7 +22,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 
 def _migration() -> str:
-    return (ROOT / "schema_v428_reg_check_views.sql").read_text(encoding="utf-8")
+    return (ROOT / "schema_v435_reg_check_views.sql").read_text(encoding="utf-8")
 
 
 def test_the_personal_journal_exists_and_is_one_row_per_owner_and_object():
@@ -42,7 +42,7 @@ def test_the_migration_keeps_what_the_shared_cache_still_remembers():
 
 def test_the_migration_is_locked():
     locked = (ROOT / "schema_checksums.txt").read_text(encoding="utf-8")
-    assert "schema_v428_reg_check_views.sql" in locked
+    assert "schema_v435_reg_check_views.sql" in locked
 
 
 def test_a_check_writes_the_owners_own_row():

@@ -156,7 +156,7 @@ def test_client_reauths_instead_of_looping_on_an_expired_token():
     assert "_reAuth()" in body, "токен не обновляется — экран замрёт на старых цифрах"
     # Неудачное обновление токена не должно оставлять поток мёртвым.
     onerror = body[body.index("stream.onerror"):]
-    assert re.search(r"if \(_sseRetry === 2\) _reAuth\(\);", onerror), (
+    assert re.search(r"if \(_sseRetry === 2\) _reAuth\(\)[^;]*;\s*reconnect\(", onerror), (
         "после _reAuth обязан оставаться запасной таймер переподключения")
 
 

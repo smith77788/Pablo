@@ -75,7 +75,8 @@ def test_created_resource_is_recorded_before_the_slow_finishing_steps():
     # наличие SQL в теле исполнителя: смысл проверки в том, где стоит отметка.
     src = inspect.getsource(op_worker._exec_global_presence_channel)
     mark = src.index("_mark_gp_asset(")
-    pause = src.index("waiting %.0fs before assigning username")
+    # Пауза перед public address — окно смерти процесса; отметка обязана быть ДО неё.
+    pause = src.index("phase=before_public_address")
     assert mark < pause, (
         "созданный канал отмечается уже после паузы 90-180с — обрыв в этом "
         "окне снова оставит цель без следа, и повтор создаст второй канал"

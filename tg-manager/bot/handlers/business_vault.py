@@ -167,29 +167,23 @@ async def on_business_connection(event: BusinessConnection, bot: Bot,
         log.debug("vault: не удалось отправить уведомление о подключении owner=%s", owner_id)
 
 
-async def _owner_for(pool: asyncpg.Pool, conn_id: str | None) -> int | None:
-    if not conn_id:
-        return None
-    conn = await vault.get_connection(pool, conn_id)
-    return conn["owner_id"] if conn else None
-
-
 @router.business_message()
 async def on_business_message(message: Message, bot: Bot, pool: asyncpg.Pool) -> None:
     """Новое сообщение в бизнес-чате пользователя — архивируем + сенсор намерений."""
     conn_id = getattr(message, "business_connection_id", None)
-    owner_id = await _owner_for(pool, conn_id)
-    if owner_id is None:
-        log.debug("vault: business_message без известного подключения %s", conn_id)
-        return
     try:
-        await vault.archive_message(pool, message, owner_id, conn_id)
+        async with vault.admit_business_event(pool, conn_id) as (db, owner_id):
+            if owner_id is None:
+                return
+            await vault.archive_message(db, message, owner_id, conn_id)
     except Exception:
-        log.exception("vault: archive_message failed owner=%s", owner_id)
+        log.exception("vault: failed to admit/archive business_message")
+        return
     # Сенсор намерений: только ВХОДЯЩИЕ (что написал собеседник). Fail-open —
     # сбой сенсора не должен ломать архивацию.
     try:
-        if vault.direction_of(message, owner_id) == "in":
+        if (vault.direction_of(message, owner_id) == "in"
+                and await vault.business_event_still_admitted(pool, owner_id, conn_id)):
             from services import intent_sensor
             await intent_sensor.scan_incoming(
                 pool, bot, owner_id, vault.peer_of(message), vault.text_of(message))
@@ -203,18 +197,18 @@ async def on_edited_business_message(message: Message, bot: Bot,
     """Правка сообщения — сохраняем и старую, и новую версию; «ловец» шлёт
     было→стало (только для входящих правок собеседника)."""
     conn_id = getattr(message, "business_connection_id", None)
-    owner_id = await _owner_for(pool, conn_id)
-    if owner_id is None:
-        return
     try:
-        info = await vault.record_edit(pool, message, owner_id)
+        async with vault.admit_business_event(pool, conn_id) as (db, owner_id):
+            if owner_id is None:
+                return
+            info = await vault.record_edit(db, message, owner_id)
     except Exception:
-        log.exception("vault: record_edit failed owner=%s", owner_id)
+        log.exception("vault: failed to admit/archive business edit")
         return
     if not info.get("changed") or info.get("direction") != "in":
         return
     try:
-        prefs = await vault.get_notify_prefs(pool, owner_id)
+        prefs = await vault.get_notify_prefs(pool, owner_id, connection_id=conn_id)
         if not prefs["notify_edited"]:
             return
         who = _esc(info.get("peer_name") or "Собеседник")
@@ -233,25 +227,26 @@ async def on_deleted_business_messages(event: BusinessMessagesDeleted, bot: Bot,
                                        pool: asyncpg.Pool) -> None:
     """Удаление у пользователя — помечаем в архиве, контент СОХРАНЯЕМ; «ловец»
     шлёт, что именно удалил собеседник."""
-    owner_id = await _owner_for(pool, getattr(event, "business_connection_id", None))
-    if owner_id is None:
-        return
+    conn_id = getattr(event, "business_connection_id", None)
     chat_id = getattr(getattr(event, "chat", None), "id", None)
     msg_ids = list(getattr(event, "message_ids", None) or [])
     if chat_id is None or not msg_ids:
         return
     try:
-        # Сначала достаём содержимое ВХОДЯЩИХ (для уведомления), пока не потеряли контекст.
-        incoming = await vault.deleted_incoming_rows(pool, owner_id, chat_id, msg_ids)
-        n = await vault.mark_deleted(pool, owner_id, chat_id, msg_ids)
+        async with vault.admit_business_event(pool, conn_id) as (db, owner_id):
+            if owner_id is None:
+                return
+            # Чтение содержимого и отметка удаления под тем же допуском.
+            incoming = await vault.deleted_incoming_rows(db, owner_id, chat_id, msg_ids)
+            n = await vault.mark_deleted(db, owner_id, chat_id, msg_ids)
         log.info("vault: помечено удалёнными %d сообщ. owner=%s chat=%s", n, owner_id, chat_id)
     except Exception:
-        log.exception("vault: mark_deleted failed owner=%s", owner_id)
+        log.exception("vault: failed to admit/archive business deletion")
         return
-    if not incoming:
+    if not n or not incoming:
         return  # удалены только исходящие самого пользователя — не сигнал
     try:
-        prefs = await vault.get_notify_prefs(pool, owner_id)
+        prefs = await vault.get_notify_prefs(pool, owner_id, connection_id=conn_id)
         if not prefs["notify_deleted"]:
             return
         who = _esc((incoming[0].get("peer_name")) or "Собеседник")

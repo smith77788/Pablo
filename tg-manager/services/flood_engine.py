@@ -410,6 +410,12 @@ def is_account_cooling(account_id: int) -> bool:
     return state.cooldown_until > time.monotonic()
 
 
+def has_local_account_cooldown(account_id: int) -> bool:
+    """Inspect an existing local deadline without allocating account state."""
+    state = _flood_state.get(account_id)
+    return state is not None and state.cooldown_until > time.monotonic()
+
+
 def seconds_until_ready(account_id: int) -> float:
     """Get seconds remaining until an account's cooldown expires.
 
@@ -1047,6 +1053,22 @@ async def record_flood(
     operation_id: Optional[int] = None,
 ) -> float:
     """Record a FloodWait event. Returns the actual cooldown seconds applied."""
+    # Пауза, которую выписал НАШ предохранитель темпа (services/pace_guard),
+    # приходит к исполнителю той же FloodWaitError, но Telegram здесь ничего
+    # не отвечал. Аккаунт ставим на паузу с понятной причиной, а серию флудов,
+    # риск, выученные задержки и доверие не трогаем: наказывать аккаунт за
+    # собственную осторожность — значит выводить из работы здоровые аккаунты.
+    _own = _pace_self_imposed(account_id)
+    if _own:
+        state = get_account_state(account_id)
+        state.cooldown_until = max(state.cooldown_until,
+                                   time.monotonic() + wait_seconds)
+        if pool is not None:
+            from services import pace_guard as _pg
+            await apply_cooldown(pool, account_id, wait_seconds,
+                                 reason=_pg.refusal_text(_own, wait_seconds),
+                                 flood=False)
+        return float(wait_seconds)
     # Метрика (аудит №6): всплеск флудов — самый ранний признак, что флот
     # перегрет. Раньше это было видно только вычитыванием логов постфактум.
     try:
@@ -1142,6 +1164,15 @@ async def record_flood(
     return actual_wait
 
 
+def _pace_self_imposed(account_id) -> str | None:
+    """Причина, если последняя пауза аккаунта — от предохранителя темпа."""
+    try:
+        from services import pace_guard as _pg
+        return _pg.self_imposed(account_id)
+    except Exception:
+        return None
+
+
 async def apply_cooldown(
     pool: Optional[asyncpg.Pool],
     account_id: int,
@@ -1175,6 +1206,13 @@ async def apply_cooldown(
     как того требует общее правило про скоуп (аккаунт чужого владельца трогать
     нельзя даже паузой).
     """
+    if bump_flood_count or flood:
+        _own = _pace_self_imposed(account_id)
+        if _own:
+            # См. record_flood: это пауза предохранителя, а не флуд Telegram.
+            from services import pace_guard as _pg
+            bump_flood_count, flood = False, False
+            reason = _pg.refusal_text(_own, seconds)
     if pool is None:
         return True
     for _attempt in (1, 2):
@@ -1412,6 +1450,8 @@ async def get_best_account(
         "a.owner_id = $1",
         "a.is_active = TRUE",
         "a.session_str IS NOT NULL",
+        # Disconnected rows must not consume the candidate window before rank.
+        "BTRIM(a.session_str, CHR(9)||CHR(10)||CHR(13)||' ') <> ''",
         "(a.cooldown_until IS NULL OR a.cooldown_until < NOW())",
         # Мёртвые по статусу не годятся для действия. Раньше исполнители несли
         # этот фильтр каждый у себя (NOT IN banned/deactivated/session_expired);
@@ -1538,6 +1578,8 @@ async def get_active_accounts(
         "a.owner_id = $1",
         "a.is_active = TRUE",
         "a.session_str IS NOT NULL",
+        # Disconnected rows must not consume the candidate window before rank.
+        "BTRIM(a.session_str, CHR(9)||CHR(10)||CHR(13)||' ') <> ''",
         "(a.cooldown_until IS NULL OR a.cooldown_until < NOW())",
     ]
     params: list = [owner_id]

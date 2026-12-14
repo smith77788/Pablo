@@ -1186,3 +1186,81 @@ def test_a_torn_call_says_whether_the_page_went_anywhere():
     i = src.index("if (torn.length) {")
     assert "navs.length" in src[i:i + 400], (
         "свидетель должен говорить именно при сорванном вызове")
+
+
+def _measure(src: str, head: str, tail: str) -> str:
+    """Тело одной мерки: от её заголовка до конца её обхода элементов."""
+    i = src.index(head)
+    return src[i:src.index(tail, i)]
+
+
+def test_a_collapsed_fold_is_not_measured_as_if_it_were_drawn():
+    """Самая частая находка обхода 13.12.2026 оказалась ложью инструмента.
+
+    «ЗАКРЫТО 8: div.mini-bar-lbl под div.tab «Пн»» приходило с восьми экранов.
+    Проверено прямо, щупом в браузере: названия дней недели лежат в свёрнутой
+    `<details class="home-fold">`, Chrome прячет её нутро через
+    `::details-content { content-visibility: hidden }` — коробки и
+    прямоугольники остаются (верх 816–830 при полосе вкладок 787–844), поэтому
+    `elementFromPoint` честно возвращает вкладку, а нарисовано там НИЧЕГО.
+    Три строковых свойства (`display`, `visibility`, `opacity`) этого не видят:
+    ни одно из них не меняется. Видит ровно `checkVisibility()`, и у того же
+    элемента он возвращает false.
+
+    Поэтому каждая мерка, которая судит по ГЕОМЕТРИИ, обязана спрашивать
+    `checkVisibility()`. Строковые свойства остаются рядом: метод не проверяет
+    `visibility` и `opacity`, если его об этом не просить.
+    """
+    src = _src()
+    for head, tail in (
+        ("const CLIPPED = () => {", "\nconst COVERED"),
+        ("const COVERED = () => {", "\nconst SCROLL_END"),
+        ("const ACTIONS = () => {", "\nconst MUTE"),
+        ("const low = await page.evaluate(() => {", "return out.slice(0, 6);"),
+    ):
+        body = _measure(src, head, tail)
+        assert "checkVisibility" in body, (
+            f"мерка «{head}» судит по геометрии, но не спрашивает "
+            "checkVisibility(): нутро свёрнутой <details> она снова посчитает "
+            "нарисованным")
+
+    assert len(re.findall(r"checkVisibility && !", src)) >= 4, (
+        "запас на отсутствие метода обязателен: без него старый Chromium "
+        "уронит весь обход вместо одной находки")
+
+
+def test_a_variant_parameter_is_never_fed_an_id():
+    """Единица в параметре-варианте — не «какой-нибудь id», а чужой вызов.
+
+    Живой случай 13.12.2026: список открывашек звал `openAdminUserAssets(1)`,
+    экран ставил `ADM_UA_KIND = 1`, читал `d[1]`, получал `undefined.length` и
+    попадал в отчёт как «ОТВЕТИЛ ОШИБКОЙ». Тот же экран в одиночном прогоне,
+    без аргумента, открылся без единой находки — то есть беда была в мерке.
+
+    Держим ОБА направления: вариант и булев флаг не получают значения, а
+    настоящий id в той же подписи — получает. Иначе «починка» сводится к тому,
+    что обход перестаёт подставлять аргументы вовсе и экраны деталей снова
+    становятся непокрытыми.
+    """
+    out = subprocess.run([sys.executable, str(_OPENERS)], capture_output=True,
+                         text=True, check=True, timeout=120).stdout
+    calls = {l.split()[0].split("|")[0]: l.split()[0] for l in out.splitlines() if l.strip()}
+    bare = {
+        "openAdminUserAssets": "kind",      # что показать, а не какую запись
+        "openResourceFarm": "tab",
+        "opsGo": "status",
+        "openProxyPool": "filter",
+        "openUniCampaign": "kind",
+        "showDiscoveredBots": "more",       # булев «догрузить ещё»
+    }
+    for fn, why in bare.items():
+        assert calls.get(fn) == fn, (
+            f"обход зовёт {calls.get(fn)}: единица уходит в «{why}» — это "
+            "другой вызов, а не другой id")
+    kept = {"openWarmupLog": "openWarmupLog|1", "nrOpenAssets": "nrOpenAssets|1",
+            "spcOpenEditor": "spcOpenEditor|1", "openSemPerson": "openSemPerson|1",
+            "openEcoDetail": "openEcoDetail|1|1", "openGpDetail": "openGpDetail|1|1"}
+    for fn, want in kept.items():
+        assert calls.get(fn) == want, (
+            f"{fn}: id перестал подставляться ({calls.get(fn)}) — экран детали "
+            "снова станет непокрытым")

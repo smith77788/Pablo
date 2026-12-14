@@ -64,7 +64,8 @@ async def test_fleet_timeout_failure_reaches_the_owner(sent):
     assert sent, "операция владельца умерла молча — он видел «ожидает», потом ничего"
     owner, text = sent[0]
     assert owner == 555
-    assert "#7" in text and "занят" in text
+    assert "#7" in text and "не удалось начать работу" in text, (
+        "владельцу не объяснено, чем кончилось ожидание флота")
 
 
 @pytest.mark.asyncio

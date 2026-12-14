@@ -318,6 +318,21 @@ async def flush_bans(pool) -> int:
     return done
 
 
+async def flush_pace_guard(pool, worker_id: str = "") -> int:
+    """Окна предохранителя темпа (services/pace_guard): свои действия в базу,
+    чужие — из базы, политики владельцев — в память двери."""
+    from services import pace_guard
+
+    try:
+        return await pace_guard.sync(pool, worker_id)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _metric("infragram_pacing_sync_errors_total")
+        log_exc_swallow(log, "pacing_store.flush_pace_guard")
+        return 0
+
+
 async def sync_once(pool, worker_id: str = "") -> None:
     """Один обмен: сначала запись (чтобы окно включало свои исходы), потом чтение."""
     global _cycle_failed
@@ -329,6 +344,7 @@ async def sync_once(pool, worker_id: str = "") -> None:
         await flush_direct_actions(pool)
         await flush_peer_floods(pool)
         await flush_bans(pool)
+        await flush_pace_guard(pool, worker_id)
         await pull_window(pool)
     except asyncio.CancelledError:
         raise
@@ -368,3 +384,4 @@ async def _final_flush(pool, worker_id: str) -> None:
     await flush_direct_actions(pool)
     await flush_peer_floods(pool)
     await flush_bans(pool)
+    await flush_pace_guard(pool, worker_id)

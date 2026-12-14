@@ -367,7 +367,7 @@ async def cmd_start(message: Message, pool: asyncpg.Pool) -> None:
         return
 
     if start_param == "share_ops":
-        await cmd_app(message, prefer_workcenter=True)
+        await cmd_app(message)
         return
     if start_param == "share_guard":
         from aiogram.utils.keyboard import InlineKeyboardBuilder
@@ -875,7 +875,7 @@ async def _open_shared_app_section(message: Message, card) -> None:
 
 
 @router.message(Command("app"))
-async def cmd_app(message: Message, prefer_workcenter: bool = False) -> None:
+async def cmd_app(message: Message) -> None:
     """Открыть Infragram Mini App."""
     from config import MINI_APP_URL as _MINI_APP_URL
     from aiogram.utils.keyboard import InlineKeyboardBuilder
@@ -907,11 +907,7 @@ async def cmd_app(message: Message, prefer_workcenter: bool = False) -> None:
         return
 
     kb = InlineKeyboardBuilder()
-    if prefer_workcenter:
-        kb.button(text="🎛 Рабочий центр", web_app=WebAppInfo(url=f"{url}#workcenter"))
     kb.button(text="🌐 Открыть приложение", web_app=WebAppInfo(url=url))
-    if not prefer_workcenter:
-        kb.button(text="🎛 Рабочий центр", web_app=WebAppInfo(url=f"{url}#workcenter"))
     kb.adjust(1)
     await message.answer(
         "📱 <b>Infragram Mini App</b>\n\n"

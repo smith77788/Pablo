@@ -24,7 +24,7 @@ before(async()=>{
 });
 after(async()=>{await browser?.close();if(temp) fs.rmSync(temp,{recursive:true,force:true});});
 const defer=()=>{let resolve;const promise=new Promise(r=>{resolve=r;});return {resolve,promise};};
-async function fixture(t,width) {
+async function fixture(t,width, onList) {
   const p=await browser.newPage({viewport:{width,height:820},isMobile:true,hasTouch:true,serviceWorkers:'block',timezoneId:'UTC'});
   t.after(()=>p.close());
   p.setDefaultTimeout(7000);
@@ -42,6 +42,7 @@ async function fixture(t,width) {
     }
     const base={op_type:'global_presence_channel',created_at:date};
     if(route==='/api/miniapp/operations') {
+      if (onList) return onList(r,u.searchParams,base);
       listPending.resolve();await listReady.promise;
       return r.fulfill({json:{operations:[waiting,partial,stopping].map(row=>({...base,...row})),
         counts:{pending:1,partial:1,cancelled:1},total:3}});
@@ -127,3 +128,84 @@ for(const width of [320,390]) {
     ]);
   });
 }
+
+for(const width of [320,390]) test(width+'px: search invalidates old operation rows, bulk selection and pending pagination', {timeout:18000}, async t=>{
+  const queries=[], oldPage=defer(), releaseOld=defer(), newPage=defer(), releaseNew=defer();
+  let searchFailures=0;
+  const {p,writes}=await fixture(t,width,async (route,q,base)=>{
+    const key=q.get('q')||'', offset=Number(q.get('offset')), status=q.get('status')||'';
+    queries.push([key,offset,status]);
+    if (key==='Сбой') {
+      if (++searchFailures===1) return route.fulfill({status:500,json:{error:'Временный сбой списка'}});
+      return route.fulfill({json:{operations:[],total:0,counts:{}}});
+    }
+    let row={...waiting};
+    if (!key && offset) {
+      oldPage.resolve();await releaseOld.promise;
+      row={...partial,label:'Поздняя страница'};
+    } else if (key==='Итог' && !offset) {
+      newPage.resolve();await releaseNew.promise;
+      row={...partial,label:'Итог поиска'};
+    } else if (key) {
+      row={...stopping,label:'Ошибка нового среза'};
+    }
+    return route.fulfill({json:{operations:[{...base,...row}],total:!key?2:1,counts:{[row.status]:1}}});
+  });
+  await p.locator('#op-row-987').waitFor();
+  await p.locator('#opsSelBtn').tap();
+  await p.locator('#opsSelBar').getByRole('button',{name:'Выбрать все на экране'}).tap();
+  assert.match(await p.locator('#opsSelBar').textContent(),/Выбрано: 1/);
+  await p.locator('#opsLoadMore button').tap();
+  await oldPage.promise;
+  const search=p.locator('#opsSearch');
+  // Observe in the same input event turn; browser timing cannot mask a stale UI.
+  const immediate=await search.evaluate(el=>{
+    el.value='Итог';
+    el.dispatchEvent(new Event('input',{bubbles:true}));
+    return {rows:document.querySelectorAll('#opsList .li').length,
+      actions:document.querySelectorAll('#opsSelBar button:not([disabled])').length,
+      page:document.querySelector('#opsLoadMore').textContent.trim()};
+  });
+  releaseOld.resolve();
+  if (baseline) {
+    await newPage.promise;releaseNew.resolve();
+    assert.equal(immediate.rows,1);
+    assert.ok(immediate.actions>0);
+    t.diagnostic('Base keeps a prior-query row and active actions after input');
+    return;
+  }
+  assert.equal(immediate.rows,0);
+  assert.equal(immediate.actions,0);
+  assert.equal(immediate.page,'');
+  await newPage.promise;
+  await p.locator('#opsSelBtn').tap();
+  assert.equal(await p.locator('#opsList .spin').isVisible(),true);
+  releaseNew.resolve();
+  await p.locator('#opsList').getByText('Итог поиска',{exact:true}).waitFor();
+  assert.doesNotMatch(await p.locator('#opsList').textContent(),/Поздняя страница/);
+  await search.evaluate(el=>{
+    el.value='Ошибка';
+    el.dispatchEvent(new Event('input',{bubbles:true}));
+    document.querySelector('#ops-seg [onclick*="failed"]').click();
+  });
+  await p.locator('#opsList').getByText('Ошибка нового среза',{exact:true}).waitFor();
+  await p.waitForTimeout(450);
+  assert.deepEqual(queries,[['',0,''],['',1,''],['Итог',0,''],['Ошибка',0,'failed']]);
+  await search.fill('Сбой');
+  const retry=p.locator('#opsList .err-retry');
+  await retry.waitFor();
+  await p.locator('#opsSelBtn').tap();
+  assert.equal(await retry.isVisible(),true);
+  assert.doesNotMatch(await p.locator('#opsList').textContent(),/Ничего не найдено/);
+  await retry.tap();
+  await p.locator('#opsList').getByText('Ничего не найдено',{exact:true}).waitFor();
+  assert.deepEqual(queries.slice(4),[['Сбой',0,'failed'],['Сбой',0,'failed']]);
+  await search.evaluate(el=>{
+    el.value='Уход';
+    el.dispatchEvent(new Event('input',{bubbles:true}));
+    window.fixtureBack();
+  });
+  await p.waitForTimeout(450);
+  assert.equal(queries.length,6);
+  assert.deepEqual(writes,[]);
+});

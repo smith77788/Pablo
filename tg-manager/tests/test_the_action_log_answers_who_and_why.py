@@ -29,7 +29,8 @@ def test_lookup_is_server_scoped_and_pageable():
     body = _fn("loadActionLog")
     assert "q:AL_QUERY,verdict:AL_VERDICT" in body
     assert "AL_PAGE=d.page" in body
-    assert "session===TK" in body and "seq===alSeq" in body
+    assert "session===_editorAuth()" in body and "seq===alSeq" in body
+    assert "editorScope:session" in body and "editorActive:visible" in body
 
 
 def test_picker_exposes_native_actions_and_pressed_state():
@@ -58,3 +59,10 @@ def test_the_log_asks_for_pages_not_for_everything():
         "журнал запрошен без страницы — двести строк одной массовой операции "
         "обрежутся молча")
     assert "d.page" in body, "конверт страницы не читается — «есть ещё» будет выдумкой"
+
+
+
+def test_the_more_button_passes_a_function_name_not_code():
+    body = _fn("_alMoreHtml")
+    assert "fn: 'loadMoreActionLog'" in body
+    assert "function loadMoreActionLog() { loadActionLog(true); }" in SRC

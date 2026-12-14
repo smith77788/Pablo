@@ -20,6 +20,7 @@ function _bfSavePrefs(extra) {
 }
 function _bfBotsWord(n) { return plural(n, 'бот', 'бота', 'ботов'); }
 
+const _BF_ACCOUNT_PAGE_SIZE = 200;
 let _bfReadGeneration = 0;
 let _bfReceiptPromise;
 let _bfReceiptInit;
@@ -62,14 +63,26 @@ async function _bfLoadAccounts(generation) {
   const host = _bfEl('bfAccts');
   host.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
-    const data = await api('/api/miniapp/accounts?filter=active&limit=200');
+    const data = await api('/api/miniapp/accounts?filter=active&limit='+_BF_ACCOUNT_PAGE_SIZE);
     if (generation!==_bfReadGeneration) return;
-    const active = listOf(data,'accounts').filter(a=>a.is_active && _bfId(a.id));
+    const rows = listOf(data,'accounts');
+    const active = rows.filter(a=>a.is_active && _bfId(a.id));
+    const page = data?.page;
+    const total = page?.filtered_total;
+    let scope = '';
+    if (page?.has_more === true) {
+      scope = active.length && Number.isSafeInteger(total) && total>rows.length
+        ? 'Показано '+num(active.length)+' из '+num(total)+'.'
+        : 'Список неполный.';
+    } else if (rows.length>=_BF_ACCOUNT_PAGE_SIZE && !(page?.has_more===false && total===rows.length)) {
+      scope = 'Полнота списка не подтверждена.';
+    }
+    const notice = scope ? '<div class="field-note" role="status">'+esc(scope+' Выбор действует только в этом списке.')+'</div>' : '';
     if (!active.length) {
-      host.innerHTML = '<div class="empty-inline">Нет активных аккаунтов</div>';
+      host.innerHTML = notice || '<div class="empty-inline">Нет активных аккаунтов</div>';
       return;
     }
-    host.innerHTML=active.map(a=>{
+    host.innerHTML=notice+active.map(a=>{
       const state = String(a.acc_status || 'ok').toLowerCase();
       const owned = Number(a.bots_owned ?? 0);
       const remaining = Math.max(0,BOTFATHER_BOT_CAP-owned);

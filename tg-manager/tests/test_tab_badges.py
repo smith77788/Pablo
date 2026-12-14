@@ -64,7 +64,7 @@ function tab(id, lbl) {
     appendChild(c) { kids.push(c); },
     querySelector(sel) {
       if (sel === '.tab-lbl') return {textContent: lbl};
-      return kids.find(k => k.className === sel.slice(1)) || null;
+      return kids.find(k => k.className.split(' ').includes(sel.slice(1))) || null;
     },
     setAttribute(k, v) { this.attrs[k] = v; }};
   return tabs[id] = t;
@@ -72,9 +72,12 @@ function tab(id, lbl) {
 const document = { getElementById: id => tabs[id] || null,
   createElement: () => ({className: '', textContent: '', style: {}}) };
 """
-    names = ("TAB_BADGE_OF", "setTabBadge")
+    names = ("TAB_BADGE_OF", "TAB_BADGE_TONE", "setTabBadge", "_badgeQuiet")
     src = stand + "const TAB_BADGE_OF = " + re.search(
         r"const TAB_BADGE_OF = (\{[\s\S]*?\});", JS).group(1) + ";\n" + \
+        "const TAB_BADGE_TONE = " + re.search(
+        r"const TAB_BADGE_TONE = (\{[\s\S]*?\});", JS).group(1) + ";\n" + \
+        re.search(r"\nfunction _badgeQuiet\([\s\S]*?\n}\n", JS).group(0) + \
         re.search(r"\nfunction setTabBadge\([\s\S]*?\n}\n", JS).group(0) + r"""
 tab('t-accounts', 'Аккаунты');
 setTabBadge('accounts', 3);

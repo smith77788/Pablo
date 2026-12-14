@@ -64,7 +64,7 @@ def test_the_shared_door_walks_the_pages():
 
 def test_the_limit_asked_matches_the_server_cap():
     fn = _fn(HTML, "accPickerLoad")
-    assert "limit=' + ACC_PICKER_PAGE" in fn
+    assert "limit=200" in fn
     assert "ACC_PICKER_PAGE = 200" in HTML, (
         "просить больше серверного потолка бессмысленно — лишнее отрежут молча")
 

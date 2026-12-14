@@ -118,14 +118,19 @@ async def enqueue(pool, user_id: int, pref: str, text: str, reply_markup=None,
             )
             row_id = await conn.fetchval(
                 """INSERT INTO notification_outbox
-                       (user_id, pref, text, reply_markup, last_error, next_attempt_at)
-                   SELECT $1, $2, $3, $4, $5, now() + make_interval(secs => $6)
+                       (user_id, pref, text, reply_markup, last_error, next_attempt_at,
+                        due_at)
+                   SELECT $1, $2, $3, $4, $5, now() + make_interval(secs => $6),
+                          CASE WHEN $8 THEN now() + make_interval(secs => $6) END
                     WHERE (SELECT COUNT(*) FROM notification_outbox
                             WHERE user_id = $1) < $7
                    RETURNING id""",
                 uid, str(pref or "")[:40], str(text),
                 _markup_to_text(reply_markup), str(error or "")[:300],
-                float(max(delay_s, backoff_for(1))), _PER_USER_CAP)
+                float(max(delay_s, backoff_for(1))), _PER_USER_CAP,
+                # Отложенное (напоминание) живёт сутки от СРОКА, а не от
+                # постановки: иначе «через 3 дня» после одного сбоя удалялось.
+                bool(delay_s and float(delay_s) > 0))
     except Exception:
         log_exc_swallow(log, f"notify_outbox.enqueue user={user_id}")
         return False
@@ -149,7 +154,7 @@ async def _claim(pool) -> list:
                    FOR UPDATE SKIP LOCKED)
            RETURNING o.id, o.user_id, o.pref, o.text, o.reply_markup,
                      o.attempts,
-                     EXTRACT(EPOCH FROM (now() - o.created_at)) AS age_s""",
+                     EXTRACT(EPOCH FROM (now() - COALESCE(o.due_at, o.created_at))) AS age_s""",
         _BATCH, float(_CLAIM_S))
 
 

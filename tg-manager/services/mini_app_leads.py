@@ -23,12 +23,24 @@
 виртуального менеджера. Это необратимое действие наружу, и его шаги
 (выбор текста в личке, проверка пульса аккаунта, операция ЛС) живут в боте.
 Экран об этом говорит прямо, а не делает вид, что кнопки просто нет.
+
+СТОЛ МЕНЕДЖЕРА. Параллельная ветка построила по тому же движку второй экран —
+обзор виртуального менеджера со сводкой за неделю и шаблонами ответов
+(`screens/lead_desk.js`). Обе работы сохранены: список лидов остался на
+`GET /api/miniapp/leads`, обзор переехал на `GET /api/miniapp/leads/desk`
+(менеджер, сводка, последние лиды, шаблоны), шаблоны — своими ручками.
+Сливать их в одну ручку не стали: у списка листание и отбор, у обзора — срез
+«что сейчас», и общий ответ был бы вдвое тяжелее для обоих.
 """
 from __future__ import annotations
 
 from aiohttp import web
 
 from services import lead_desk as _ld
+
+# Сколько последних лидов показывает обзор («стол менеджера»): у него нет
+# листания, это срез «что сейчас».
+_DESK_LIMIT = 50
 
 # Источники лида по-русски — НА СЕРВЕРЕ: те же подписи печатает бот
 # (`lead_desk.KINDS`), и собери их экран сам, на новом источнике два
@@ -407,8 +419,99 @@ def setup_routes(app: web.Application, pool) -> None:
             **_page_meta(off, lim, len(items), int(total)),
         })
 
+    # ── Стол менеджера: работа параллельной ветки, сохранена целиком ────────
+
+    async def leads_desk(request: web.Request) -> web.Response:
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            mgr = await _ld.get_manager(pool, uid)
+            listening = bool(mgr) and await pool.fetchval(
+                "SELECT listener_enabled FROM tg_accounts WHERE id = $1 AND owner_id = $2",
+                int(mgr["account_id"]), uid)
+            stats = await _ld.stats(pool, uid, 7)
+            replies = await pool.fetchval(
+                "SELECT count(*) FROM lead_actions WHERE owner_id = $1 AND action = 'reply' "
+                "AND created_at > now() - interval '7 days'", uid)
+            rows = await pool.fetch(
+                "SELECT id, tg_user_id, username, first_name, last_name, source_kind, "
+                " source_title, status, replies, contact_id IS NOT NULL AS in_crm, "
+                " last_event_at, last_inbound_at "
+                "FROM user_leads WHERE owner_id = $1 "
+                "ORDER BY GREATEST(last_event_at, COALESCE(last_inbound_at, last_event_at)) DESC "
+                "LIMIT $2", uid, _DESK_LIMIT)
+            templates = await _ld.list_templates(pool, uid)
+        except Exception:
+            log.exception("leads desk uid=%s", uid)
+            return _err("Не удалось загрузить лидов", 500)
+        leads = [{
+            "id": int(r["id"]),
+            "tg_user_id": int(r["tg_user_id"]),
+            "username": r["username"] or "",
+            "name": " ".join(x for x in (r["first_name"], r["last_name"]) if x),
+            "source": _ld.KINDS.get(r["source_kind"] or "", ""),
+            "source_title": r["source_title"] or "",
+            "status": _ld.STATUS_LABELS.get(r["status"] or "new", r["status"] or ""),
+            "replies": int(r["replies"] or 0),
+            "in_crm": bool(r["in_crm"]),
+            "last_at": max(x for x in (r["last_event_at"], r["last_inbound_at"]) if x).isoformat(),
+        } for r in rows or ()]
+        return _json_resp({
+            "manager": ({"label": _ld.account_label(mgr), "listening": bool(listening)}
+                        if mgr else None),
+            "stats": {**{k: int(v or 0) for k, v in (stats.get("leads") or {}).items()},
+                      "replies": int(replies or 0)},
+            "leads": leads,
+            "templates": [{"key": t["key"], "title": t["title"], "body": t["body"],
+                           "custom": t["custom"],
+                           "id": int(t["key"][1:]) if t["custom"] else None}
+                          for t in templates],
+            "templates_max": _ld.TEMPLATES_MAX,
+        })
+
+    async def lead_template_add(request: web.Request) -> web.Response:
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            body = await request.json()
+        except Exception:
+            return _err("Неверный запрос: нужен текст шаблона", 400)
+        if not isinstance(body, dict):
+            return _err("Неверный запрос: нужен текст шаблона", 400)
+        try:
+            res = await _ld.add_template(pool, uid, str(body.get("body") or ""),
+                                         str(body.get("title") or ""))
+        except Exception:
+            log.exception("leads template add uid=%s", uid)
+            return _err("Не удалось сохранить шаблон", 500)
+        if not res.get("ok"):
+            return _err(res.get("error") or "Шаблон не сохранён", 400)
+        return _json_resp({"ok": True, "id": res["id"]})
+
+    async def lead_template_delete(request: web.Request) -> web.Response:
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            tid = int(request.match_info["tpl_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор шаблона", 400)
+        try:
+            ok = await _ld.delete_template(pool, uid, tid)
+        except Exception:
+            log.exception("leads template delete uid=%s", uid)
+            return _err("Не удалось удалить шаблон", 500)
+        if not ok:
+            return _err("Шаблон не найден", 404)
+        return _json_resp({"ok": True})
+
     # Литеральные маршруты — ДО шаблонных.
     app.router.add_get("/api/miniapp/leads", leads_list)
+    app.router.add_get("/api/miniapp/leads/desk", leads_desk)
+    app.router.add_post("/api/miniapp/leads/templates", lead_template_add)
+    app.router.add_delete("/api/miniapp/leads/templates/{tpl_id}", lead_template_delete)
     app.router.add_get("/api/miniapp/leads/actions", lead_actions_feed)
     app.router.add_get("/api/miniapp/leads/options", lead_remind_options)
     app.router.add_get("/api/miniapp/leads/{lead_id}", lead_card)

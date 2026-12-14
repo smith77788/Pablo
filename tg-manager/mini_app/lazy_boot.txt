@@ -49,3 +49,5 @@ renderSummary
 setCache
 updatePlan
 urlTicket
+uxForgetLocal
+_editorProof

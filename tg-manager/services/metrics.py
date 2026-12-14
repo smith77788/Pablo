@@ -265,6 +265,10 @@ _HELP = {
     "infragram_account_identity_completed_total": (
         "Клиент аккаунта собран по неполному словарю: id, устройство или прокси "
         "добраны по сессии на общем входе"),
+    "infragram_pace_guard_total": (
+        "Предохранитель темпа аккаунтов (services/pace_guard): waited — дверь "
+        "выждала интервал между действиями, refused — лимит в час или в "
+        "сутки исчерпан, запрос до Telegram не дошёл"),
     "infragram_flood_floor_events_total": (
         "Паузы Telegram на общем входе: noted — замечена, refused — запрос "
         "остановлен до истечения паузы и до Telegram не дошёл"),

@@ -28,22 +28,32 @@ def _renewal_source() -> str:
 def test_browser_session_renews_through_pairing():
     script = '''
 const vm=require('vm'),assert=require('assert');
-const ctx={tg:{initData:''}, TK:'expired', _reAuthInFlight:null, _editorScope:undefined,
-  DEVICE_TOKEN_KEY:'dev', localStorage:{getItem:()=> 'paired-device'},
-  _mirrorId:()=>null,
-  calls:0, opened:0,
-  // Настоящая дверь зовёт callback: токен попадает в TK только через renew,
-  // и только если доказательство то же. Заглушка обязана это повторять,
-  // иначе стенд проверяет не продление, а сам себя.
-  acquireSessionToken:async(renew, ok)=>{ctx.calls++;
-    assert.equal(ok('paired-device'), true, 'продление не признало связанное устройство');
-    assert.equal(ok('someone-else'), false, 'продление приняло чужое доказательство');
-    renew('fresh','paired-device'); return 'fresh';},
-  openSSE:()=>ctx.opened++, fetchT:()=>{throw Error('unexpected Telegram auth')}};
+const proof='paired-test-device', scope={proof,token:'expired'};
+// `_editorProof` и `_editorAuth` берутся ИЗ index.html (их внедряет
+// _renewal_source), поэтому заглушки этих имён в контексте затираются живым
+// кодом. Настоящий `_editorProof` читает токен устройства из localStorage по
+// ключу DEVICE_TOKEN_KEY — без этих трёх заглушек он возвращает null,
+// `_editorAuth` заводит НОВЫЙ доступ вместо `scope`, и стенд краснеет на
+// живом коде (14.12.2026, слияние: стенд канона и связка продления этой
+// ветки встретились впервые).
+const ctx={tg:{initData:''},TK:'expired',_reAuthInFlight:null,
+  DEVICE_TOKEN_KEY:'dev',localStorage:{getItem:()=>proof},_mirrorId:()=>null,
+  _editorScope:scope,_deviceProof:proof,
+  calls:0,opened:0,telegramAuthCalls:0,
+  acquireSessionToken:async(accept,allows)=>{
+    ctx.calls++;
+    assert.equal(allows(proof),true);
+    assert.equal(allows('different-test-device'),false);
+    accept('fresh',proof);
+  },
+  openSSE:()=>ctx.opened++,
+  fetchT:()=>{ctx.telegramAuthCalls++;throw Error('unexpected Telegram auth')}};
 vm.createContext(ctx);
 vm.runInContext(process.argv[1],ctx);
-(async()=>{await Promise.all([ctx._reAuth(),ctx._reAuth()]);
-assert.equal(ctx.TK,'fresh');assert.equal(ctx.calls,1);assert.equal(ctx.opened,1);
+(async()=>{const first=ctx._reAuth(), second=ctx._reAuth();
+assert.equal(first,second);await Promise.all([first,second]);
+assert.equal(ctx.TK,'fresh');assert.equal(scope.token,'fresh');
+assert.equal(ctx.calls,1);assert.equal(ctx.opened,1);assert.equal(ctx.telegramAuthCalls,0);
 assert.equal(ctx._reAuthInFlight,null);
 })().catch(e=>{console.error(e);process.exitCode=1});
 '''

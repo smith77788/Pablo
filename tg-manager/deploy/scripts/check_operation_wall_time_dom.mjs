@@ -250,3 +250,42 @@ if(!baseline) test('an early cancellation timestamp never becomes a completion t
   assert.equal(await marker.count(),0);
   assert.deepEqual(writes,[]);
 });
+
+for(const width of [320,390]) test(width+'px: operation detail never derives a total or percentage from partial evidence',async t=>{
+  const {p,writes,update}=await fixture(t,width);
+  const live=screen(p).locator('#opdetLive');
+  const bar=live.locator('.prog-fill');
+  await update({...base,op_type:'farm_tend',total_items:0,done_items:0,targets:{total:0,states:[]}});
+  assert.match(await live.innerText(),/Объём не подтверждён/);
+  assert.doesNotMatch(await live.innerText(),/0\s*из\s*0|\d%/);
+  assert.equal(await bar.count(),0);
+  // The API may derive a positive total from the number of journal events,
+  // even though the queue still has no plan size. That cannot be a ratio.
+  await update({...base,total_items:null,done_items:0,targets:{total:2,seen:2,states:[{key:'done',n:2,label:'Выполнены'}]}});
+  assert.equal(await live.locator('[data-op-read-count]').innerText(),'2');
+  assert.match(await live.innerText(),/Объём не подтверждён/);
+  assert.doesNotMatch(await live.innerText(),/2\s*из\s*2/);
+  assert.equal(await bar.count(),0);
+  await update({...base,total_items:null,done_items:7,targets:null,journal_unavailable:true});
+  assert.equal(await live.locator('[data-op-read-count]').innerText(),'7');
+  assert.match(await live.innerText(),/Журнал временно недоступен/);
+  assert.equal(await bar.count(),0);
+  await update({...base,total_items:25,done_items:null,targets:null,journal_unavailable:true});
+  assert.match(await live.innerText(),/Счётчик не подтверждён/);
+  assert.doesNotMatch(await live.innerText(),/0\s*из\s*25/);
+  assert.equal(await bar.count(),0);
+  await update({...base,targets:{total:25,states:[null,{key:'done',n:8,label:'Выполнены'}]}});
+  assert.match(await live.innerText(),/Счётчик не подтверждён/);
+  assert.equal(await live.locator('.lf-chip').count(),0);
+  assert.equal(await bar.count(),0);
+  await update({...base,targets:{total:25,states:[
+    {key:'done',n:2,label:'Выполнены'},{key:'done',n:8,label:'Выполнены'}]}});
+  assert.match(await live.innerText(),/Счётчик не подтверждён/);
+  assert.equal(await bar.count(),0);
+  // A complete next snapshot restores the normal count and queue bar.
+  await update({...base,total_items:25,done_items:7,targets:null});
+  assert.match(await live.innerText(),/7\s*из\s*25/);
+  assert.equal(await bar.count(),1);
+  assert.equal(await bar.getAttribute('style'),'width:28%');
+  assert.deepEqual(writes,[]);
+});

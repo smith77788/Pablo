@@ -3,8 +3,9 @@
 Владелец заводит сколько угодно маршрутов — по одному на сеть проектов:
 КУДА (канал/группа, где главный бот админ), КАКИЕ боты (все или выбранные;
 id 0 — каналы/чаты, где админ сам главный бот) и КАКИЕ события («запустили
-бота», «заявка на вступление»). Только обезличенная сводка уходит во все
-подходящие маршруты.
+бота», «заявка на вступление»). Событие уходит во все подходящие маршруты:
+подробной карточкой с меню действий (details, по умолчанию) или, для
+каналов, которые видят посторонние, обезличенной сводкой (schema_v428).
 
 Личка владельца остаётся страховкой: она замолкает, только если подходящий
 маршрут с «не дублировать в личку» действительно доставил сообщение. Канал,
@@ -73,13 +74,15 @@ def normalize(body: dict) -> tuple[dict | None, str]:
     return {
         "name": name, "chat_id": chat_id, "bot_ids": bot_ids, "events": events,
         "mute_dm": bool(body.get("mute_dm")), "enabled": body.get("enabled", True) is not False,
+        "details": body.get("details", True) is not False,
     }, ""
 
 
 async def list_routes(pool, owner_id: int) -> list[dict]:
     rows = await pool.fetch(
         "SELECT id, name, chat_id, chat_title, bot_ids, events, mute_dm, enabled, "
-        "last_error, updated_at FROM bot_notify_routes WHERE owner_id=$1 ORDER BY id",
+        "details, last_error, updated_at FROM bot_notify_routes WHERE owner_id=$1 "
+        "ORDER BY id",
         owner_id)
     out = []
     for r in rows or ():
@@ -97,21 +100,23 @@ async def save_route(pool, owner_id: int, route: dict, chat_title: str,
         return await pool.fetchval(
             """UPDATE bot_notify_routes
                   SET name=$3, chat_id=$4, chat_title=$5, bot_ids=$6::bigint[],
-                      events=$7::text[], mute_dm=$8, enabled=$9, last_error=NULL,
-                      updated_at=now()
+                      events=$7::text[], mute_dm=$8, enabled=$9, details=$10,
+                      last_error=NULL, updated_at=now()
                 WHERE id=$1 AND owner_id=$2 RETURNING id""",
             int(route_id), owner_id, route["name"], route["chat_id"], chat_title,
-            route["bot_ids"], route["events"], route["mute_dm"], route["enabled"])
+            route["bot_ids"], route["events"], route["mute_dm"], route["enabled"],
+            route.get("details", True) is not False)
     n = await pool.fetchval(
         "SELECT count(*) FROM bot_notify_routes WHERE owner_id=$1", owner_id)
     if int(n or 0) >= MAX_ROUTES:
         raise ValueError(f"Не больше {MAX_ROUTES} каналов уведомлений")
     return await pool.fetchval(
         """INSERT INTO bot_notify_routes(owner_id, name, chat_id, chat_title, bot_ids,
-                                         events, mute_dm, enabled)
-           VALUES($1,$2,$3,$4,$5::bigint[],$6::text[],$7,$8) RETURNING id""",
+                                         events, mute_dm, enabled, details)
+           VALUES($1,$2,$3,$4,$5::bigint[],$6::text[],$7,$8,$9) RETURNING id""",
         owner_id, route["name"], route["chat_id"], chat_title, route["bot_ids"],
-        route["events"], route["mute_dm"], route["enabled"])
+        route["events"], route["mute_dm"], route["enabled"],
+        route.get("details", True) is not False)
 
 
 async def delete_route(pool, owner_id: int, route_id: int) -> bool:
@@ -121,10 +126,18 @@ async def delete_route(pool, owner_id: int, route_id: int) -> bool:
 
 
 async def deliver(pool, main_bot, owner_id: int, *, bot_id: int, event: str,
-                  count: int, new: int = 0) -> bool:
-    """Send an aggregate, never an identity, source label, or action target.
+                  count: int, new: int = 0, card: str | None = None,
+                  reply_markup=None, sent: list | None = None) -> bool:
+    """Разослать по подходящим маршрутам. True — личку можно не дублировать.
 
-    True suppresses the private copy only after a configured route succeeds.
+    Маршрут с details (по умолчанию) получает карточку `card` с меню
+    `reply_markup` — имя, TG ID, @username, телефон и действия. Маршрут без
+    details — только обезличенную сводку из вида события и чисел: она не
+    зависит ни от текста, ни от кнопок вызывающего кода (#360). Нет карточки
+    — сводку получают все.
+
+    `sent` — сюда (chat_id, message_id) каждой ушедшей КАРТОЧКИ: её потом
+    правят, когда номер из профиля Telegram найдётся (bot_event_notify).
     """
     if type(count) is not int or count < 1 or type(new) is not int or not 0 <= new <= count:
         return False
@@ -147,10 +160,15 @@ async def deliver(pool, main_bot, owner_id: int, *, bot_id: int, event: str,
     for r in routes:
         if not matches(r, bot_id, event):
             continue
+        detailed = bool(card) and r.get("details", True) is not False
         try:
-            await main_bot.send_message(int(r["chat_id"]), text, parse_mode="HTML",
-                                        reply_markup=None,
-                                        disable_web_page_preview=True)
+            msg = await main_bot.send_message(int(r["chat_id"]), card if detailed else text,
+                                              parse_mode="HTML",
+                                              reply_markup=reply_markup if detailed else None,
+                                              disable_web_page_preview=True)
+            mid = getattr(msg, "message_id", None)
+            if detailed and sent is not None and type(mid) is int:
+                sent.append((int(r["chat_id"]), mid))
             if r.get("last_error"):
                 await _mark(pool, r["id"], None)
             if r.get("mute_dm"):

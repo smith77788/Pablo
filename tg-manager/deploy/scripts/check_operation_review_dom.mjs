@@ -74,7 +74,9 @@ try {
     await page.evaluate(id=>openOpDetail(id),exact);
     const body=page.locator('#opdetBody');
     const measure = async locator=>Math.round(await locator.evaluate(el=>el.getBoundingClientRect().top-document.getElementById('opdetTitle').getBoundingClientRect().bottom));
-    await body.getByText('Обычная запись',{exact:true}).waitFor();
+    // The journal is in the Targets panel. Start on Overview for the shortcut.
+    const tab=name=>page.getByRole('tab',{name,exact:true}).click();
+    await body.getByText('Обычная запись',{exact:true}).waitFor({state:baseline?'visible':'attached'});
 
     if (baseline) {
       const old=page.locator('#oplogChips').getByText(/Ошибка 3/);
@@ -89,7 +91,7 @@ try {
       const error=top.getByRole('button',{name:'Ошибки · 3'});
       await error.waitFor();
       const y=await measure(error);
-      assert.ok(y>0 && y<350);
+      assert.ok(y>0 && y<350, width+" "+theme+" distance="+y);
       if (shots) await page.screenshot({path:path.join(shots,`after-${width}-${theme}.png`)});
       assert.equal(journalHits,1);
       await error.focus();
@@ -97,20 +99,24 @@ try {
       await body.getByText('Точная ошибка в конце',{exact:true}).waitFor();
       assert.equal(await page.locator(':focus').getAttribute('id'),'oplogSec');
       assert.equal(await body.getByText('Обычная запись',{exact:true}).count(),0);
+      await tab('Обзор');
       await top.getByRole('button',{name:'Таймауты · 1'}).click();
       await body.getByText('Точный таймаут',{exact:true}).waitFor();
+      await tab('Обзор');
       await top.getByRole('button',{name:'Ожидание Telegram · 1'}).click();
       await body.getByText('Ограничение Telegram',{exact:true}).waitFor();
       assert.equal(journalHits,4);
       console.log(width,theme,'new trigger distance',y);
       mode='fail';
       await page.evaluate(id=>openOpDetail(id),exact);
+      await tab('Обзор');
       await top.getByText('Причины пока недоступны:',{exact:false}).waitFor();
       assert.equal(await top.getByRole('button',{name:'Ошибки · 3'}).count(),0);
       await top.getByRole('button',{name:'К повтору загрузки журнала'}).click();
       assert.equal(await page.locator(':focus').getAttribute('id'),'opdetJournal');
       mode='pruned';
       await body.getByRole('button',{name:'Повторить загрузку журнала'}).click();
+      await tab('Обзор');
       await top.getByText('Причины больше недоступны: срок хранения журнала истёк.',{exact:true}).waitFor();
       assert.equal(await top.getByRole('button').count(),0);
       mode='empty';

@@ -1,4 +1,4 @@
-"""Platform signup never echoes name data; notary still escapes channel titles."""
+"""Имена в личных уведомлениях администраторов остаются текстом, не разметкой."""
 from __future__ import annotations
 
 from services import notary_observer
@@ -15,7 +15,7 @@ class _Bot:
         self.sent.append(text)
 
 
-async def test_new_platform_user_does_not_disclose_name(monkeypatch):
+async def test_new_platform_user_escapes_name_in_private_admin_card(monkeypatch):
     monkeypatch.setenv("ADMIN_IDS", "42")
     monkeypatch.setattr(admin, "_NOTIFY_NEW_USERS", True)
 
@@ -29,7 +29,9 @@ async def test_new_platform_user_does_not_disclose_name(monkeypatch):
     bot = _Bot()
     await admin.notify_new_platform_user(bot, _Pool(), 7, None, EVIL)
     assert bot.sent, "уведомление не отправлено"
-    assert "phish.example" not in bot.sent[0] and "жми" not in bot.sent[0]
+    assert '<a href="https://phish.example">' not in bot.sent[0]
+    assert "&lt;a href=&quot;https://phish.example&quot;&gt;" in bot.sent[0]
+    assert "&amp; &lt;" in bot.sent[0]
 
 
 async def test_notary_alert_escapes_channel_title():

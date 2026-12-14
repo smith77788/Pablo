@@ -65,8 +65,15 @@ function uxSyncTopButton(el) {
   // Кнопка висит НАД содержимым в правом нижнем углу: пока она показана,
   // последняя строка списка оказывалась под ней, и нажатие на её действие
   // («Удалить», «Применить», «⏹») попадало в «наверх». Поэтому вместе с
-  // кнопкой экрану выдаётся запас снизу — ровно на её след, и ровно пока она
-  // видна, чтобы на непрокрученных экранах пустоты не появлялось.
+  // кнопкой выдаётся запас снизу — ровно на её след и ровно пока она видна.
+  // Запас ставится на `body`, а не на сам экран: правило в стилях выбирает
+  // показанный экран само, и снятая метка не остаётся висеть на том экране, с
+  // которого ушли. Метка на экране при этом остаётся: её правила посчитаны по
+  // следу самой кнопки (72px снизу плюс 42px высоты, отдельно для вложенного
+  // экрана, который прячет таббар), и терять этот запас нельзя. Снимается она
+  // здесь же — при `show === false`, то есть висеть на покинутом экране ей
+  // негде: обход вёрстки проверяет оба запаса.
+  document.body.classList.toggle('ux-fab-room', show);
   if (active && active.classList) active.classList.toggle('ux-topspace', show);
 }
 
@@ -221,6 +228,7 @@ function uxNavPin(lbl, ico, handler) {
   // Главный экран показывает то же закреплённое: звезда, нажатая в каталоге,
   // обязана отразиться там сразу, а не после перезагрузки приложения.
   uxPinnedHome();
+  if (typeof renderFrequent === 'function') renderFrequent();
 }
 
 // Разметка блоков «Закреплённые» и «Недавние» для каталога. Отдаём строкой —
@@ -574,21 +582,20 @@ const UX_LOCAL_KEYS = [
   'infragram_theme',
 ];
 
-function uxForgetLocal() {
+function uxForgetLocal(keepTheme) {
   let n = 0;
   // Кэши списков и экранов зовутся одинаково (infragram_cache_*), поэтому
   // перебираем хранилище, а не держим второй список их имён: он устарел бы на
   // первом же новом экране.
   try {
-    const keys = [];
-    for (let i = 0; i < localStorage.length; i++) keys.push(localStorage.key(i));
-    keys.forEach(k => {
-      if (!k) return;
-      if (UX_LOCAL_KEYS.indexOf(k) >= 0 || k.indexOf('infragram_cache_') === 0) {
+    // Storage may reorder keys after a removal; enumerate a snapshot first.
+    const keys = Array.from({length:localStorage.length}, (_, i)=>localStorage.key(i));
+    for(const k of keys) {
+      if (k && k!==(keepTheme&&'infragram_theme') && (k.startsWith('infragram_cache_') || UX_LOCAL_KEYS.includes(k))) {
         localStorage.removeItem(k);
         n++;
       }
-    });
+    }
   } catch (_) { return 0; }
   return n;
 }

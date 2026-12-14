@@ -55,7 +55,7 @@ function refreshOpenHomePanels() {
   const panels = [
     // Полоса Хранилища отсюда ушла вместе со своим контейнером: он больше не
     // внутри этой секции, и грузить его дважды незачем (см. loadHome).
-    ['homeProjectsFold', () => loadHomeProjects()],
+    ['homeProjectsFold', () => Promise.all([loadHomeProjects(), vaultPromoHome()])],
     ['homeMetricsFold', () => loadHomeMetrics()],
     ['homeHealthFold', () => loadOrganismPulse()],
   ];

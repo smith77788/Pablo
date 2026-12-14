@@ -44,25 +44,6 @@ function _ibSplit() {
   return document.body.classList.contains('wide');
 }
 
-function _ibScreen(id, title, refreshFn) {
-  let el = document.getElementById(id);
-  if (el) return el;
-  el = document.createElement('div');
-  el.className = 'screen';
-  el.id = id;
-  el.innerHTML =
-    '<div class="hdr">' +
-      '<div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>' +
-      '<div class="hdr-title" id="' + id + '-title">' + title + '</div>' +
-      '<div class="icon-btn" role="button" tabindex="0" aria-label="Обновить" ' +
-        'style="margin-left:auto" onclick="' + refreshFn + '">🔄</div>' +
-    '</div>' +
-    '<div class="sb"><div id="' + id + '-body" style="padding:6px 0">' +
-      '<div class="spin-wrap"><div class="spin"></div></div>' +
-    '</div></div>';
-  document.body.appendChild(el);
-  return el;
-}
 
 const IB_SRC_ICON = {fleet: '👤', vault: '🗄', bot: '🤖', relay: '🔁'};
 // Тип ждущего входящего (services/ai_inbox_assist.label_threads).
@@ -102,7 +83,7 @@ async function openInbox(waiting) {
   _ibRows = [];
   if (waiting !== undefined) _ibWaiting = !!waiting;
   const waitingOnly = _ibWaiting;
-  _ibScreen('s-inbox', '📥 Входящие', 'openInbox()');
+  _mountClassicScreen('s-inbox', '📥 Входящие', () => openInbox(), {titleId:true});
   push('s-inbox');
   const body = document.getElementById('s-inbox-body');
   body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
@@ -211,7 +192,7 @@ async function openInboxThread(i) {
     pane.innerHTML = '<div class="ib-pane-hdr">💬 ' + esc(nm) + '</div><div id="s-inbox-pane-body"></div>';
     body = document.getElementById('s-inbox-pane-body');
   } else {
-    _ibScreen('s-inboxthread', '💬 Переписка', 'refreshInboxThread()');
+    _mountClassicScreen('s-inboxthread', '💬 Переписка', () => refreshInboxThread(), {titleId:true});
     push('s-inboxthread');
     const ttl = document.getElementById('s-inboxthread-title');
     if (ttl) ttl.textContent = '💬 ' + nm;

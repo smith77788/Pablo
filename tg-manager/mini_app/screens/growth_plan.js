@@ -79,6 +79,9 @@ function _gpBar(p) {
 }
 
 function _gpGoalRow(g) {
+  // Сводка над списком давно читает `g.progress || {}`, а строка читала поле
+  // напрямую: одна цель без прогресса роняла ВЕСЬ список, и владелец видел
+  // «Не удалось загрузить цели» вместо девяти исправных целей.
   const p = g.progress || {}, color = _GP_STATE_COLOR[p.state] || 'var(--accent)';
   return `<div class="row tap" onclick="gpOpenGoal(${Number(g.id)})" role="button" tabindex="0">
     <div class="row-ico" style="background:var(--bg-purple-16)">${g.asset_kind === 'bot' ? '🤖' : '📡'}</div>
@@ -288,12 +291,14 @@ async function gpOpenSelfPromo(kind, id) {
 // надеяться, что он остался в истории: план открывают и из уведомления.
 function gpEditGoal() {
   const g = GP.goal;
-  if (!g) return;
-  // Форма правки читала `g.progress.current` и `g.progress.target` без
-  // проверки: ответ без блока прогресса (старый кэш, частичный ответ) ронял
-  // не поле, а ВСЮ форму — экран открывался и оставался без значений, без
-  // кнопки и без объяснения. Поймано обходом экранов 14.12.2026
-  // (`THREW: Cannot read properties of undefined (reading 'current')`).
+  // Форма правки трогает ЧЕТЫРЕ поля прогресса. Цель без прогресса сюда
+  // доходить не должна, но если дойдёт, половина формы уже перерисована, и
+  // владелец останется на экране с пустыми полями и без объяснения. Поэтому
+  // неполную цель разворачиваем до того, как что-то менять.
+  if (!g || !g.progress) { toast('⚠️ Цель ещё не загрузилась, откройте её заново'); return; }
+  // А НЕПОЛНЫЙ блок прогресса (пришёл, но без отдельных полей) форму ронять не
+  // должен тем более: обход экранов 14.12.2026 поймал здесь
+  // `THREW: Cannot read properties of undefined (reading 'current')`.
   const pr = g.progress || {};
   if (typeof CUR !== 'undefined' && CUR === 'growthhub') back(); else push('s-growthhub');
   GP.edit = g.id;

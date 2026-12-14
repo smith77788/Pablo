@@ -45,7 +45,7 @@ async function fixture(t,width,variant) {
       } else await r.fulfill({json:{token}});
       return;
     }
-    if(/^\/api\/miniapp\/(?:channel|bot|account)\/-?[0-9]+$/.test(route)) {
+    if(/^\/api\/miniapp\/(?:channel|bot|account)\/-?[0-9]+(?:\/channels)?$/.test(route)) {
       assert.equal(req.method(),'GET');
       await new Promise(resolve=>requests.push({u,auth:req.headers().authorization,reply:async (json,status=200)=>{
         await r.fulfill({status,json});
@@ -144,4 +144,65 @@ for(const width of [320,390]) {
       });
     }
   }
+}
+
+
+for(const width of [320,390]) {
+  test(width+' account channel list keeps the newer visible account',{timeout:15000},async t=>{
+    const {p,next,writes,requests}=await fixture(t,width,'normal');
+    await p.evaluate(()=>{window.priorOpening=openAccountChannels(11);});
+    const prior=await next();
+    assert.equal(prior.u.pathname,'/api/miniapp/account/11/channels');
+    await p.evaluate(()=>{back();window.opening=openAccountChannels(22);});
+    const current=await next();
+    assert.equal(current.u.pathname,'/api/miniapp/account/22/channels');
+    const wide='-9223372036854775808';
+    await current.reply({channels:[
+      {channel_id_text:wide,channel_id:Number(wide),title:'Current channel',type:'channel',member_count:3},
+      {channel_id:9007199254740992,title:'Channel without exact ID',type:'group',member_count:1},
+    ],total:501});
+    await p.evaluate(()=>window.opening);
+    await prior.reply({channels:[{channel_id:154,title:'Previous channel',type:'channel',member_count:5}],total:1});
+    await p.evaluate(()=>window.priorOpening);
+    const list=p.locator('#acchanList'), card=list.getByRole('button',{name:/Current channel/});
+    assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth),width);
+    assert.equal(await list.getByText('Previous channel',{exact:true}).count(),0);
+    assert.equal(await card.count(),1);
+    assert.equal(await list.getByText('Нет точного ID',{exact:true}).count(),1);
+    assert.equal(await list.getByText(/Показаны 2 из 501/).count(),1);
+    await card.focus();await p.keyboard.press('Enter');
+    const opened=await next();
+    assert.equal(opened.u.pathname,'/api/miniapp/channel/'+wide);
+    await opened.reply({channel:{channel_id:Number(wide),channel_id_text:wide,title:'Current channel',type:'channel',role:'owner'}});
+    await p.locator('#s-chdetail.show').waitFor();
+    await p.evaluate(()=>back());
+    assert.equal(await card.count(),1);
+    assert.deepEqual(writes,[]);assert.deepEqual(requests,[]);
+  });
+
+  test(width+' account channel list refuses stale session and retries current failure',{timeout:15000},async t=>{
+    const {p,next,writes,requests}=await fixture(t,width,'normal');
+    await p.evaluate(()=>{window.opening=openAccountChannels(11);});
+    const stale=await next();
+    await p.evaluate(()=>{TK='replacement-fixture-token';});
+    await stale.reply({channels:[{channel_id:144,title:'Prior session channel',type:'channel'}],total:1});
+    await p.evaluate(()=>window.opening);
+    const list=p.locator('#acchanList');
+    assert.equal(await list.getByText('Prior session channel',{exact:true}).count(),0);
+    assert.equal(await list.locator('.spin-wrap').count(),0);
+    assert.equal(await list.getByRole('button',{name:/Назад/}).count(),1);
+
+    await p.evaluate(()=>{back();window.opening=openAccountChannels(22);});
+    const broken=await next();
+    await broken.reply({error:'Не удалось прочитать список'},422);
+    await p.evaluate(()=>window.opening);
+    assert.equal(await list.getByText('У аккаунта нет каналов/чатов',{exact:true}).count(),0);
+    await list.getByRole('button',{name:/Повторить/}).click();
+    const retry=await next();
+    assert.equal(retry.u.pathname,'/api/miniapp/account/22/channels');
+    assert.equal(retry.auth,'Bearer replacement-fixture-token');
+    await retry.reply({channels:[],total:0});
+    await list.getByText('У аккаунта нет каналов/чатов',{exact:true}).waitFor();
+    assert.deepEqual(writes,[]);assert.deepEqual(requests,[]);
+  });
 }

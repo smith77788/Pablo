@@ -32,9 +32,9 @@ function _udEnsureScreen() {
   el.id = 's-uni-dash';
   el.innerHTML =
     '<div class="hdr">' +
-      '<div class="hdr-burger" onclick="back()">‹</div>' +
+      '<button class="hdr-burger" type="button" onclick="back()" aria-label="Назад">‹</button>' +
       '<div class="hdr-title">📊 Дашборд</div>' +
-      '<div class="hdr-burger" onclick="_udReload()" title="Обновить">⟳</div>' +
+      '<button class="hdr-burger" type="button" onclick="_udReload()" aria-label="Обновить" title="Обновить">⟳</button>' +
     '</div>' +
     // Полоска вкладок модуля «Дашборд» (SCREEN_MODULES.overview в index.html).
     '<div class="filter-chips mod-tabs" data-module="overview" data-tab="now" role="tablist" aria-label="Вкладки модуля «Дашборд»"></div>' +
@@ -377,10 +377,10 @@ const _UD_LAUNCH = [
 ];
 function _udRenderMore() {
   const tiles = _UD_LAUNCH.filter(t => typeof window[t.fn] === 'function').map(t =>
-    `<div onclick="${t.fn}()" style="cursor:pointer;background:var(--card,var(--bg-input));` +
-    'border-radius:12px;padding:14px 10px;text-align:center">' +
-    `<div style="font-size:24px">${t.ico}</div>` +
-    `<div style="font-size:12px;margin-top:6px;color:var(--fg)">${esc(t.lbl)}</div></div>`).join('');
+    `<button type="button" onclick="${t.fn}()" style="cursor:pointer;background:var(--card,var(--bg-input));` +
+    'border:0;border-radius:12px;padding:14px 10px;text-align:center;font:inherit;min-width:0">' +
+    `<span aria-hidden="true" style="display:block;font-size:24px">${t.ico}</span>` +
+    `<span style="display:block;font-size:12px;margin-top:6px;color:var(--fg);overflow-wrap:anywhere">${esc(t.lbl)}</span></button>`).join('');
   return '<div style="font-size:12px;color:var(--hint);margin-bottom:10px">' +
     'Все детальные дашборды и статистики — в одном месте:</div>' +
     `<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px">${tiles}</div>`;

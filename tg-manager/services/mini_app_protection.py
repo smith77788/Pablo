@@ -996,6 +996,17 @@ def setup_routes(app: web.Application, pool) -> None:
         if category not in abuse_report.CATEGORIES:
             return _err("Выберите категорию нарушения из списка", 400)
 
+        # Связка «цель ↔ доказательства» — до любого вектора. Доказательства на
+        # чужой ресурс или сам материал не уходят ни флотом, ни письмом.
+        from services import report_case as _rc
+        ev_raw = data.get("evidence") or []
+        if isinstance(ev_raw, str):
+            ev_raw = [x for x in ev_raw.splitlines() if x.strip()]
+        ev_check = _rc.check_evidence(target, category, [str(x or "") for x in ev_raw])
+        if not ev_check.ok:
+            return _err("; ".join(ev_check.errors), 400)
+        evidence_warnings = list(ev_check.warnings)
+
         account_ids = [int(x) for x in (data.get("account_ids") or []) if str(x).isdigit()]
         mailbox_ids = [int(x) for x in (data.get("mailbox_ids") or []) if str(x).isdigit()]
         # Дедуп, сохраняя порядок; ящики ограничиваем потолком (письма шлём
@@ -1007,9 +1018,31 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Выберите хотя бы один аккаунт флота или почтовый ящик "
                         "для подачи жалобы", 400)
 
+        # Тот же кейс уже уходил — не плодим повторные обращения.
+        _case = {"target": target, "category": category,
+                 "evidence": list(ev_check.refs),
+                 "context": str(data.get("context") or data.get("report_text") or "")}
+        dup = await abuse_report.find_recent_duplicate(pool, uid, _case)
+        if dup:
+            return _err(
+                "Похожее обращение уже отправлялось "
+                f"({dup.get('ref_id')}, {dup.get('created_at')}). "
+                "Повтор не увеличит шанс рассмотрения — откройте историю "
+                "или уточните доказательства.", 409)
+
         report_text = validate_string(data.get("report_text"), max_len=512) or ""
         mode = "msg" if str(data.get("mode")) == "msg" else "peer"
         msg_ids = [int(x) for x in (data.get("msg_ids") or []) if str(x).isdigit()][:50]
+        # Доказательства-ссылки на сообщения → messages.report теми же ID.
+        if not msg_ids:
+            import re as _re
+            for ref in ev_check.refs:
+                m = _re.search(r"t\.me/(?:s/)?(?:c/\d+|[A-Za-z][\w]{2,31})/(\d+)", ref)
+                if m:
+                    msg_ids.append(int(m.group(1)))
+            msg_ids = list(dict.fromkeys(msg_ids))[:50]
+            if msg_ids:
+                mode = "msg"
 
         in_app: dict | None = None
         email: dict | None = None
@@ -1083,7 +1116,25 @@ def setup_routes(app: web.Application, pool) -> None:
                         in_app = {"op_id": op_id, "accounts": len(usable_ids),
                                   "selected": len(account_ids),
                                   "dropped": dropped_counts,
-                                  "dropped_note": dropped_note}
+                                  "dropped_note": dropped_note,
+                                  "api_status": "queued",
+                                  "status_label": _rc.ui_status(_rc.SUBMITTED)}
+                        try:
+                            from datetime import datetime as _dt, timezone as _tz
+                            _confirmed_at = (
+                                _dt.now(_tz.utc) if data.get("user_confirmed") else None)
+                            await abuse_report._store(
+                                pool, uid,
+                                {"target": target, "category": category,
+                                 "evidence": list(ev_check.refs),
+                                 "context": report_text},
+                                "AR-" + f"{op_id:08x}".upper()[-8:],
+                                status=_rc.SUBMITTED, recipient="Telegram MTProto",
+                                sent_at=None, channel="mtproto",
+                                api_status="queued", user_confirmed_at=_confirmed_at,
+                                op_id=int(op_id))
+                        except Exception:
+                            log.debug("complaint_submit case store failed", exc_info=True)
                     except PermissionError as exc:
                         # Отказ по тарифу (operation_bus.PlanRequiredError) — НЕ
                         # ошибка сервера. Если in-app — единственный вектор,
@@ -1101,8 +1152,15 @@ def setup_routes(app: web.Application, pool) -> None:
         if mailbox_ids:
             base = {"target": target, "category": category,
                     "evidence": data.get("evidence"), "context": data.get("context"),
-                    "recipient_key": data.get("recipient_key")}
-            res = await abuse_report.send_report_multi(pool, uid, base, mailbox_ids)
+                    "recipient_key": data.get("recipient_key"),
+                    "rights_holder": data.get("rights_holder") or data.get("rights_holder_email"),
+                    "sender_name": data.get("sender_name"),
+                    "card": data.get("card")}
+            # check_duplicate=False: повтор уже проверен выше, а in-app ветка
+            # (если была) только что положила журнал с тем же fingerprint —
+            # без флага письма молча отвечали needs_review и не уходили.
+            res = await abuse_report.send_report_multi(
+                pool, uid, base, mailbox_ids, check_duplicate=False)
             if res.get("status") == "invalid":
                 # Неполные данные письма. Если in-app ветка уже поставлена — не
                 # рушим весь запрос 400-кой, а честно возвращаем причину.
@@ -1123,25 +1181,32 @@ def setup_routes(app: web.Application, pool) -> None:
 
         # ok=True, если хоть один вектор реально отработал (in-app поставлен ИЛИ
         # письмо ушло). Иначе честный провал — операция НЕ выдаёт ложный успех.
+        # ok ≠ решение модерации и ≠ блокировка.
         ok = bool((in_app and in_app.get("op_id")) or (email and email.get("sent")))
-        return _json_resp({"ok": ok, "in_app": in_app, "email": email})
+        return _json_resp({"ok": ok, "in_app": in_app, "email": email,
+                           "evidence_warnings": evidence_warnings,
+                           "moderation_outcome": None,
+                           "note": "Запросы отправлены. Рассмотрение и блокировку "
+                                   "подтверждает только Telegram — здесь её нет."})
 
     async def complaint_history(request: web.Request) -> web.Response:
-        """История почтовых жалоб оператора (метаданные). In-app жалобы видны в
-        общей очереди операций."""
+        """История дел оператора (метаданные, in-app и email)."""
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
         try:
             from services import abuse_report
             lim = _list_limit(request, 30, 100)
-            rows = await abuse_report.history(pool, uid, limit=lim)
+            q = (request.rel_url.query.get("q") or "").strip() or None
+            status = (request.rel_url.query.get("status") or "").strip() or None
+            rows = await abuse_report.history(pool, uid, limit=lim, q=q, status=status)
             # Честный итог: список урезан потолком — говорим, сколько всего, чтобы
             # экран не выдал первые N за всю историю (храповик «потолок назван»).
             total = await _safe_count(
                 pool, "SELECT COUNT(*) FROM abuse_reports WHERE owner_id=$1", uid)
             return _json_resp({"ok": True, "email": rows, "total": int(total or 0),
-                               "has_more": int(total or 0) > len(rows)})
+                               "has_more": int(total or 0) > len(rows),
+                               "filtered": bool(q or status)})
         except Exception:
             log.exception("complaint_history uid=%d", uid)
             return _json_resp({"ok": True, "email": [], "total": 0, "has_more": False})

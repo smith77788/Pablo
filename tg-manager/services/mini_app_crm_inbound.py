@@ -69,7 +69,7 @@ async def _enabled_value(request: web.Request) -> bool | web.Response:
 
 def make_handlers(pool):
     """Return GET and POST for PATH; mount via the ordinary Mini App app."""
-    async def get(request: web.Request) -> web.Response:
+    async def crm_alert_get(request: web.Request) -> web.Response:
         uid, err = _actor_or_error(request)
         if err is not None:
             return err
@@ -84,7 +84,7 @@ def make_handlers(pool):
             log.warning("CRM inbound preference read unavailable (%s)", type(exc).__name__)
             return _reject("settings_unavailable", 503)
 
-    async def post(request: web.Request) -> web.Response:
+    async def crm_alert_post(request: web.Request) -> web.Response:
         uid, err = _actor_or_error(request)
         if err is not None:
             return err
@@ -109,4 +109,4 @@ def make_handlers(pool):
             log.warning("CRM inbound preference update unavailable (%s)", type(exc).__name__)
             return _reject("settings_unavailable", 503)
 
-    return get, post
+    return crm_alert_get, crm_alert_post

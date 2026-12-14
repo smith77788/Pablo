@@ -106,7 +106,13 @@ NO_DEFERRED_INTENT = (
 )
 
 
-async def settle_deferred_intent(pool, op_id: int, owner: int, worker: str, claimed_at: datetime) -> None:
+NO_SAVED_RECEIPT = " AND (result IS NULL OR result='null'::jsonb)"
+
+
+async def settle_deferred_intent(
+    pool, op_id: int, owner: int, worker: str, claimed_at: datetime, *,
+    blank_receipt_only: bool = False,
+) -> None:
     """Honor queued owner intent without writing an ordinary terminal result."""
     try:
         await pool.execute(
@@ -117,7 +123,8 @@ async def settle_deferred_intent(pool, op_id: int, owner: int, worker: str, clai
                  started_at=NULL, claimed_by=NULL, acct_wait_since=NULL
                WHERE id=$1 AND owner_id=$2 AND claimed_by=$3 AND started_at=$4
                  AND op_type='check_accounts_health' AND status='running'
-                 AND (pause_requested OR requires_approval OR scheduled_for > statement_timestamp())""",
+                 AND (pause_requested OR requires_approval OR scheduled_for > statement_timestamp())"""
+            + (NO_SAVED_RECEIPT if blank_receipt_only else ""),
             op_id, owner, worker, claimed_at, timeout=3.0,
         )
     except Exception as exc:

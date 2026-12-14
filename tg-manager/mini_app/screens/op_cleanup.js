@@ -122,7 +122,7 @@ async function openOperationCleanup(opId, context = null) {
     }
   }
 
-  async function load(selection = null, message = '') {
+  async function loadCleanupFindings(selection = null, message = '') {
     notice.textContent = 'Загружаем результат проверки…';
     body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
     try {
@@ -435,7 +435,7 @@ async function openOperationCleanup(opId, context = null) {
             if (cleanupRequestRejected(e)) {
               const recheck = body.querySelector('[data-cleanup-recheck]');
               recheck.hidden = false;
-              recheck.onclick = () => load(selectionSnapshot, 'Список обновлён. Проверьте выбор.');
+              recheck.onclick = () => loadCleanupFindings(selectionSnapshot, 'Список обновлён. Проверьте выбор.');
               recheck.focus();
             }
           }
@@ -456,7 +456,7 @@ async function openOperationCleanup(opId, context = null) {
       if (!overlay.isConnected) return;
       body.innerHTML = '<button type="button" class="btn btn-s" style="width:100%">Повторить загрузку</button>';
       const retry = body.querySelector('button');
-      retry.onclick = () => load(selection, message);
+      retry.onclick = () => loadCleanupFindings(selection, message);
       retry.focus();
       notice.textContent = errRu(e, 'Не удалось загрузить результат проверки');
     }
@@ -541,7 +541,7 @@ async function openOperationCleanup(opId, context = null) {
       successful(item) ? '' : item.reason, statusText[item.status], item.finding_reason].filter(Boolean).join(' · '),
     successful,
     {result:true, canRecover:payload.action === 'disable' && !result.replayed});
-    body.querySelector('[data-cleanup-refresh]').onclick = () => load();
+    body.querySelector('[data-cleanup-refresh]').onclick = () => loadCleanupFindings();
     body.querySelector('[data-cleanup-summary]').focus();
     notice.textContent = '';
   }
@@ -591,8 +591,8 @@ async function openOperationCleanup(opId, context = null) {
         reload.disabled = false;
         reload.textContent = rejected ? 'Обновить список и проверить выбор' : 'Обновить список';
         reload.onclick = rejected
-          ? () => load(selectionSnapshot, 'Список обновлён. Проверьте выбор.')
-          : () => load();
+          ? () => loadCleanupFindings(selectionSnapshot, 'Список обновлён. Проверьте выбор.')
+          : () => loadCleanupFindings();
         reload.focus();
         notice.textContent = errRu(e, 'Не удалось получить результат') + (rejected
           ? ' Для следующего действия нужен новый план.'
@@ -603,5 +603,5 @@ async function openOperationCleanup(opId, context = null) {
     };
   }
 
-  await load();
+  await loadCleanupFindings();
 }

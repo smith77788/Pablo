@@ -1,6 +1,7 @@
 """Claude (Anthropic) — первоклассный путь генерации через официальный SDK.
 
-Модель по умолчанию — claude-opus-4-8 с adaptive thinking и effort=xhigh. Вызов
+Длинные тексты по умолчанию пишет та же модель, что и живой разговор
+(CHAT_MODEL ниже), с adaptive thinking и effort=high. Вызов
 идёт СТРИМИНГОМ (`messages.stream` + `get_final_message`): при большом
 `max_tokens` (64000) не-стриминговый запрос упирается в HTTP-таймаут SDK, поэтому
 стриминг обязателен, а не опция.
@@ -30,10 +31,16 @@ from services.ai_providers import _key
 
 log = logging.getLogger(__name__)
 
-# adaptive thinking у Opus 4.8 ВЫКЛЮЧЕН по умолчанию — включаем явно.
-# effort=xhigh — рекомендованный уровень для кодинга/агентных задач.
-MODEL: str = os.getenv("ANTHROPIC_MODEL", "claude-opus-4-8")
-EFFORT: str = os.getenv("ANTHROPIC_EFFORT", "xhigh")
+# Модель длинных текстов (посты, шаблоны, рерайт). По умолчанию — та же,
+# что у живого разговора: две разные модели по умолчанию означали, что
+# старая оставалась в работе после смены поколения (так и было: тексты шли
+# через модель прошлого поколения, дороже и медленнее текущей).
+# effort=high, а не xhigh: на xhigh ответ с потолком в 64000 токенов не
+# укладывался в таймаут вызова (120 с), и текст уходил к запасному
+# провайдеру. Рассуждения включаем явно — так запрос одинаков на всех моделях.
+_DEFAULT_MODEL = "claude-opus-5-5"
+MODEL: str = os.getenv("ANTHROPIC_MODEL", _DEFAULT_MODEL)
+EFFORT: str = os.getenv("ANTHROPIC_EFFORT", "high")
 
 
 def _max_tokens() -> int:
@@ -101,7 +108,7 @@ def _extract_text(message) -> str:
 # Живой разговор с клиентом (продавец в боте, AI-автоответ): важна скорость и
 # надёжность, а не глубина рассуждений. Отдельная модель и низкий effort —
 # чтобы ответ клиенту не ждал минуту, как пост в канал на xhigh.
-CHAT_MODEL: str = os.getenv("ANTHROPIC_CHAT_MODEL", "claude-opus-5-5")
+CHAT_MODEL: str = os.getenv("ANTHROPIC_CHAT_MODEL", _DEFAULT_MODEL)
 CHAT_EFFORT: str = os.getenv("ANTHROPIC_CHAT_EFFORT", "low")
 # Запас под рассуждения: при adaptive thinking они входят в max_tokens, и
 # потолок «400 токенов на реплику» оборвал бы ответ раньше, чем модель его начнёт.
@@ -175,8 +182,8 @@ async def describe_image(system: str, b64: str, media_type: str, ask: str, *,
 
 
 async def complete(system: str, user: str, *, timeout: float = 120.0) -> str:
-    """Единичный запрос к Claude Opus 4.8 (adaptive thinking, effort=xhigh),
-    стримингом. Возвращает текст ответа. Кидает, если ключ не задан или SDK/сеть
+    """Единичный запрос к Claude (модель MODEL, adaptive thinking, effort
+    EFFORT), стримингом. Возвращает текст ответа. Кидает, если ключ не задан или SDK/сеть
     отказали (вызывающий делает failover)."""
     if not enabled():
         raise RuntimeError("Anthropic не настроен: задайте ANTHROPIC_API_KEY, "
@@ -194,3 +201,67 @@ async def complete(system: str, user: str, *, timeout: float = 120.0) -> str:
     ) as stream:
         message = await stream.get_final_message()
     return _extract_text(message)
+
+
+# ── Живая проверка: принят ли ключ и доступна ли модель ─────────────────────
+def ping_reason(exc: BaseException) -> str:
+    """Причина сбоя проверки — по-русски, для владельца. По коду ответа, а не
+    по классу исключения: так одинаково читаются ответы и прямого API, и
+    прокси (ANTHROPIC_BASE_URL)."""
+    status = getattr(exc, "status_code", None)
+    if status is None:
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+    return status_reason(status)
+
+
+def status_reason(status: int | None) -> str:
+    """Русская причина по HTTP-коду ответа провайдера ИИ (общая для Claude и
+    OpenAI-совместимых)."""
+    if status is None:
+        return "нет связи с сервисом"
+    if status == 401:
+        return "ключ не принят"
+    if status == 403:
+        return "у ключа нет доступа к модели"
+    if status == 404:
+        return "модель не найдена"
+    if status == 429:
+        return "исчерпан лимит запросов или баланс"
+    if status in (400, 402):
+        return "запрос отклонён: проверьте баланс аккаунта"
+    if status >= 500:
+        return "сервис временно недоступен"
+    return f"ошибка сервиса ({status})"
+
+
+async def _ping_model(client, model: str) -> None:
+    # Настоящий запрос по тому же пути, что и работа: подтверждает и ключ, и
+    # доступ к модели. Минимум токенов, низкий effort — проверка стоит копейки.
+    await client.messages.create(
+        model=model,
+        max_tokens=64,
+        output_config={"effort": "low"},
+        messages=[{"role": "user", "content": "Ответь одним словом: да"}],
+    )
+
+
+async def ping(timeout: float = 15.0) -> dict:
+    """Проверить Claude живым запросом. Возвращает
+    {name, ok, ms, models, reason}; не бросает. Проверяются обе модели —
+    разговора и длинных текстов, — если они разные."""
+    import asyncio
+    import time as _time
+
+    models = list(dict.fromkeys([CHAT_MODEL, MODEL]))
+    out = {"name": "Claude", "models": models}
+    if not enabled():
+        return {**out, "ok": False, "ms": 0, "reason": "ключ не задан"}
+    t0 = _time.monotonic()
+    try:
+        client = _make_client(timeout, max_retries=0)
+        await asyncio.gather(*[_ping_model(client, m) for m in models])
+    except Exception as exc:
+        return {**out, "ok": False, "ms": int((_time.monotonic() - t0) * 1000),
+                "reason": ping_reason(exc)}
+    return {**out, "ok": True, "ms": int((_time.monotonic() - t0) * 1000),
+            "reason": ""}

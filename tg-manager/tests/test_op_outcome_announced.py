@@ -25,6 +25,8 @@ import ast
 import os
 import re
 
+from services.op_status import IN_FLIGHT
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = "services/op_worker.py"
 
@@ -52,14 +54,87 @@ def _functions(src: str) -> list[tuple[str, str]]:
     return out
 
 
-def _status_literals(body: str) -> set[str]:
-    """Строковые литералы, которые функция кладёт в переменную статуса.
+def _plain_bindings(fn, name):
+    """Collect simple local assignments; unknown binding shapes prove nothing."""
+    nodes = list(ast.walk(fn))
+    if any(
+        (n is not fn and isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)))
+        or isinstance(n, (ast.Match, ast.Import, ast.ImportFrom, ast.Global, ast.Nonlocal))
+        or isinstance(n, ast.arg) and n.arg == name
+        or isinstance(n, ast.ExceptHandler) and n.name == name
+        for n in nodes
+    ):
+        return []
+    assignments = [n for n in nodes if isinstance(n, ast.Assign) and len(n.targets) == 1
+                   and isinstance(n.targets[0], ast.Name) and n.targets[0].id == name]
+    bound = {id(n.targets[0]) for n in assignments}
+    assigned = {id(n) for n in nodes if isinstance(n, ast.Name) and n.id == name
+                and isinstance(n.ctx, (ast.Store, ast.Del))}
+    return [n.value for n in assignments] if bound == assigned else []
 
-    `status = "paused"`, `next_status = \'pending\'`, а также ветки
-    `CASE WHEN … THEN \'paused\'` внутри самого запроса.
+
+def _proven_wait_assignment(body: str, param: int) -> bool:
+    """Exempt a bound SQL parameter only when every possible local value is in flight.
+
+    Restrict the proof to one visible update, plain literals and an exact
+    positional binding. All other SQL/AST shapes retain the original check.
     """
-    return {m.group(2) for m in re.finditer(
-        r"\b(?:next_status|new_status|status)\s*=\s*(['\"])([a-z_]+)\1", body)}
+    if body.count("UPDATE operation_queue") != 1 or param < 1:
+        return False
+    try:
+        fn = ast.parse(body).body[0]
+    except (SyntaxError, IndexError):
+        return False
+    if not isinstance(fn, (ast.AsyncFunctionDef, ast.FunctionDef)):
+        return False
+    calls = [
+        n for n in ast.walk(fn) if isinstance(n, ast.Call) and n.args
+        and isinstance(n.func, ast.Attribute) and n.func.attr == "execute"
+        and "UPDATE operation_queue" in ast.unparse(n.args[0])
+    ]
+    if len(calls) != 1:
+        return False
+    query, *args = calls[0].args
+    if isinstance(query, ast.Constant) and isinstance(query.value, str):
+        sql = query.value
+    elif isinstance(query, ast.JoinedStr):
+        parts = []
+        for part in query.values:
+            if isinstance(part, ast.Constant) and isinstance(part.value, str):
+                parts.append(part.value)
+            elif (isinstance(part, ast.FormattedValue) and isinstance(part.value, ast.Name)
+                  and part.conversion == -1 and part.format_spec is None):
+                values = _plain_bindings(fn, part.value.id)
+                if len(values) != 1 or not isinstance(values[0], ast.Constant) or not isinstance(values[0].value, str):
+                    return False
+                parts.append(values[0].value)
+            else:
+                return False
+        sql = "".join(parts)
+    else:
+        return False
+    set_part = re.split(r"\bWHERE\b", sql, maxsplit=1, flags=re.I)[0]
+    if re.findall(r"\bstatus\s*=\s*\$(\d+)\b", set_part) != [str(param)]:
+        return False
+    expanded = []
+    for arg in args:
+        if isinstance(arg, ast.Starred):
+            if not isinstance(arg.value, ast.Name):
+                return False
+            values = _plain_bindings(fn, arg.value.id)
+            if (len(values) != 1 or not isinstance(values[0], ast.Tuple)
+                    or any(isinstance(v, ast.Starred) for v in values[0].elts)):
+                return False
+            expanded.extend(values[0].elts)
+        else:
+            expanded.append(arg)
+    if len(expanded) < param or not isinstance(expanded[param - 1], ast.Name):
+        return False
+    values = _plain_bindings(fn, expanded[param - 1].id)
+    return bool(values) and all(
+        isinstance(v, ast.Constant) and isinstance(v.value, str) and v.value in IN_FLIGHT
+        for v in values
+    )
 
 
 def _writes_terminal_status(body: str) -> bool:
@@ -80,17 +155,8 @@ def _writes_terminal_status(body: str) -> bool:
             continue
         if re.search(r"status\s*=\s*'(%s)'" % "|".join(_TERMINAL), set_part):
             return True
-        if re.search(r"status\s*=\s*\$\d", set_part):
-            # Параметр — ещё не терминальный статус. Два допуска к исполнению
-            # (`_admit_claimed_dispatch`, `_project_effect_gate`) пишут
-            # ПАРАМЕТРОМ ровно 'paused'/'waiting_approval'/'pending': это
-            # возврат попытки, а не закрытие операции, объявлять там нечего.
-            # Поэтому смотрим, какие именно литералы функция кладёт в это
-            # имя: пустой набор (или хоть один терминальный) — считаем
-            # закрытием, как раньше.
-            if _status_literals(body) and not (
-                    _status_literals(body) & set(_TERMINAL)):
-                continue
+        dynamic = re.search(r"status\s*=\s*\$(\d+)", set_part)
+        if dynamic and not _proven_wait_assignment(body, int(dynamic.group(1))):
             return True
     return False
 
@@ -112,6 +178,20 @@ def test_every_terminal_close_announces_its_outcome():
         "её не будет ни на графике исходов, ни в памяти организма, ни в "
         "подписанном аудит-трейле:\n  " + "\n  ".join(silent)
     )
+
+
+def test_dynamic_status_exception_checks_values_and_bound_argument():
+    bodies = dict(_functions(_read(SRC)))
+    for name in ("_admit_claimed_dispatch", "_project_effect_gate"):
+        source = bodies[name]
+        assert not _writes_terminal_status(source), name
+        for value in ("done", "partial", "cancelled", "failed"):
+            altered = source.replace('"paused"', repr(value), 1)
+            assert altered != source and _writes_terminal_status(altered), (name, value)
+        indirect = source.replace('"waiting_approval"', 'read_status()', 1)
+        assert _writes_terminal_status(indirect), name
+    swapped = bodies["_project_effect_gate"].replace("op_id,status,timeout", "status,op_id,timeout", 1)
+    assert _writes_terminal_status(swapped)
 
 
 def test_the_detector_actually_finds_the_closers():
@@ -401,6 +481,15 @@ def test_the_hand_off_excuse_is_checkable():
 # переход на параметр и был бы способом обойти храповик. Поэтому у смягчения
 # есть два пробника — на здоровом и на больном примере.
 
+# 14.12.2026, слияние с канонной веткой. Пробник был написан под ПРЕЖНИЙ
+# измеритель (он смотрел, какие литералы функция кладёт в имя статуса, и
+# позиции параметра не сверял), поэтому связывал `status=$5` первым же
+# аргументом — в настоящем коде такой формы нет. Новый измеритель
+# (`_proven_wait_assignment`) требует точной позиции: иначе обойти храповик
+# хватило бы одного переставленного аргумента, и ровно это сторожит
+# `test_dynamic_status_exception_checks_values_and_bound_argument` на ЖИВЫХ
+# допусках. Пробник приведён к честной форме: статус связан той позицией, под
+# которой стоит в запросе.
 _ADMISSION = """
 async def f(pool, row):
     if current["pause_requested"]:
@@ -410,7 +499,20 @@ async def f(pool, row):
     else:
         next_status = "pending"
     await conn.execute(
-        "UPDATE operation_queue SET status=$5,started_at=NULL WHERE id=$1", next_status)
+        "UPDATE operation_queue SET status=$2,started_at=NULL WHERE id=$1",
+        op_id, next_status)
+"""
+
+# Тот же возврат попытки, записанный выражением CASE внутри запроса — форма
+# живого `_project_effect_gate`: параметра статуса нет вовсе, а все литералы
+# ветвей нетерминальные.
+_ADMISSION_BY_CASE = """
+async def f(pool, op_id):
+    state = ("CASE WHEN pause_requested THEN 'paused' "
+             "WHEN requires_approval THEN 'waiting_approval' ELSE 'pending' END")
+    await conn.execute(
+        f"UPDATE operation_queue SET status={state}, started_at=NULL WHERE id=$1",
+        op_id)
 """
 
 _CLOSE_BY_PARAM = """
@@ -430,6 +532,18 @@ async def f(pool, op_id, status):
 def test_the_probe_lets_the_admission_through():
     assert not _writes_terminal_status(_ADMISSION), (
         "возврат попытки в очередь принят за закрытие операции")
+    assert not _writes_terminal_status(_ADMISSION_BY_CASE), (
+        "возврат попытки выражением CASE принят за закрытие операции")
+    # И обратная сторона того же пробника: стоит одной ветви стать
+    # терминальной — храповик обязан укусить, иначе допуск станет дырой.
+    assert _writes_terminal_status(_ADMISSION.replace('"paused"', '"failed"', 1))
+    # Форму CASE измеритель по тексту не разбирает вовсе: `status={state}` —
+    # это подстановка, и терминальная ветвь внутри неё отсюда не видна. Это не
+    # дыра храповика, а его граница, и сторожит её пробник на ЖИВОМ коде
+    # (`test_dynamic_status_exception_checks_values_and_bound_argument`): он
+    # подменяет литерал прямо в `_admit_claimed_dispatch` и
+    # `_project_effect_gate` и требует укуса. Проверено 14.12.2026 — синтетика
+    # эту половину доказать не может, поэтому здесь её и не утверждаем.
 
 
 def test_the_probe_still_bites_a_close_written_by_parameter():

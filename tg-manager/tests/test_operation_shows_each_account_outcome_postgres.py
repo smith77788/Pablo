@@ -23,7 +23,7 @@ OWNER = 990771
 OTHER = 990772
 
 
-async def _scenario(monkeypatch):
+async def _scenario(monkeypatch, *, repeat=False):
     from services import mini_app_api
     from services.mini_app_auth import make_token
 
@@ -51,6 +51,14 @@ async def _scenario(monkeypatch):
                 (op, 2, "promote", "error", "служебная", a2),
                 # строка без исполнителя (другой исполнитель) — не в итоге
                 (op, 3, "u6", "ok", "", None)]
+        if repeat:
+            rows += [
+                (op, 4, "u3", "ok", "Выполнено во второй попытке", a1),
+                (op, 5, "u3", "retry", "Информационная строка о повторе", a1),
+                (op, 6, "u2", "error", "Последний подтверждённый отказ", a1),
+                (op, 7, "u3", "error", "Другая попытка другим аккаунтом", a2),
+                (op, 8, "u5", "success", "Исполнено", a2),
+            ]
         await pool.executemany(
             "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id)"
             " VALUES($1,$2,$3,$4,$5,$6)", rows)
@@ -101,3 +109,18 @@ def test_each_executor_has_its_outcome(monkeypatch):
     assert all(r["acc_name"] == "Борис" for r in by_acc["logs"])
     assert whole["total"] == 7
     assert [r["acc_name"] for r in whole["logs"] if r["target"] == "u6"] == [None]
+
+
+def test_executor_outcome_counts_latest_conclusive_event_per_account_and_target(monkeypatch):
+    import asyncio
+
+    a1, a2, status, body, foreign, (by_acc, whole) = asyncio.run(
+        _scenario(monkeypatch, repeat=True))
+    assert status == 200 and foreign in (403, 404)
+    outcomes = {e["id"]: e["outcome"] for e in body["executors"]}
+    assert outcomes[a1] == {"ok": 2, "err": 1, "last_err": "Последний подтверждённый отказ"}
+    assert outcomes[a2] == {"ok": 1, "err": 2, "last_err": "Другая попытка другим аккаунтом"}
+    # The full history remains available, including superseded evidence.
+    assert whole["total"] == 12
+    assert by_acc["total"] == 5
+    assert sum(row["target"] == "u5" for row in by_acc["logs"]) == 2

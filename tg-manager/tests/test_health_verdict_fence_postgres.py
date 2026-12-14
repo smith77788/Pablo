@@ -40,6 +40,22 @@ async def test_actual_health_worker_persists_only_current_verdict(monkeypatch, c
     monkeypatch.setattr(am, "_make_client", forbidden)
     async with asyncpg.create_pool(dsn, min_size=1, max_size=4) as pool:
         worker.init_op_worker_pool(pool)
+        # Сброс аренды/окна replica_guard: фоновые циклы прошлых тестов
+        # иначе дают acquire=False и «pool is closing» на claim.
+        from services import replica_guard as _rguard
+        monkeypatch.setattr(_rguard, "_lease_held_by", None)
+        monkeypatch.setattr(_rguard, "_local_lease_windows", {})
+        # Хвостовые задачи прошлых тестов держат claim на уже мёртвом пуле
+        # («pool is closing») и снимают op_id из реестра до нашего _process_pending.
+        for _t in list(worker._active_op_tasks):
+            _t.cancel()
+        worker._active_op_ids.clear()
+        worker._active_op_tasks.clear()
+        # Хвостовые pending/running прошлых тестов шардa: slot_cap=1 берёт
+        # САМУЮ старую, и наша health-операция остаётся без задачи (task, = []).
+        await pool.execute(
+            "DELETE FROM operation_queue WHERE status IN ('pending','running')")
+
         own, requester = 9717233, 9717233
         if case == "admin":
             requester = 9717234
@@ -173,7 +189,12 @@ async def test_actual_health_worker_persists_only_current_verdict(monkeypatch, c
                 )
             observed = Witness()
             await worker._process_pending(observed, None, slot_cap=1)
-            task, = [t for t in worker._active_op_tasks if t.get_name()==f"op:{oid}"]
+            _tasks = [t for t in worker._active_op_tasks if t.get_name()==f"op:{oid}"]
+            if not _tasks:
+                _row = await pool.fetchrow(
+                    "SELECT status, started_at, claimed_by FROM operation_queue WHERE id=$1", oid)
+                pytest.fail(f"claim не поднял задачу health op={oid}: {_row}")
+            task, = _tasks
             await asyncio.wait_for(asyncio.shield(task), 10)
             assert calls == (0 if case.startswith("pre_admission_") else 1)
             local = await pool.fetchrow(

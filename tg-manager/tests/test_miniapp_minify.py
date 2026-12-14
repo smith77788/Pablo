@@ -103,7 +103,20 @@ def _typescript() -> str | None:
     except Exception:
         return None
     p = os.path.join(root, "typescript")
-    return p if os.path.isdir(p) else None
+    if not os.path.isdir(p):
+        return None
+    # TypeScript 7 (tsgo) не отдаёт JS-API createSourceFile — прогон упал бы
+    # на MODULE_NOT_FOUND/undefined, а не на содержательной проверке.
+    try:
+        probe = subprocess.run(
+            ["node", "-e", f"const t=require({p!r}); process.exit(t.createSourceFile?0:1)"],
+            capture_output=True, timeout=20,
+        )
+        if probe.returncode != 0:
+            return None
+    except Exception:
+        return None
+    return p
 
 
 def test_syntax_tree_is_unchanged(tmp_path):
@@ -614,7 +627,83 @@ def test_first_open_budget():
     # Рычаг на следующий упор прежний и уже описан выше: раздавать редкие
     # экраны отдельными пакетами, чтобы они в этот счёт не входили. Вынос из
     # index.html в screens/*.js его не уменьшает — замер складывает оба.
-    assert total < 972 * 1024, f"весь код мини-аппа {total // 1024} КБ — больше потолка 972 КБ"
+    #
+    # 07.12.2026, модуль «Ферма отлёжки»: 948 -> 956 КБ. Обе величины замерены
+    # этим же кодом, база — через `git stash -u`: база ветки 969 242 байта
+    # (запас под 948 КБ = 970 752 был 1 510), новый экран
+    # screens/resource_farm.js плюс плитка и запись в OP_RU дали 8 007 байт,
+    # итог 977 249 (954,3 КБ). Это целый модуль, которого в продукте не было:
+    # четыре вкладки (ресурсы с фильтрами, сортировкой и выгрузкой CSV,
+    # задания на создание, заказы на выдачу с получателями и подтверждением
+    # получения, профили контента с заготовками), а не правка старых экранов.
+    # Байты ужаты до подъёма: разметка полей собирается одной константой
+    # FARM_INP вместо style="…" на каждом поле, статусы и подписи приходят с
+    # сервера (/api/miniapp/farm/meta) и не дублируются во фронте, фильтры и
+    # строки списка — общие компоненты UI.* из screens/ui_kit.js.
+    # Бюджет ПЕРВОГО открытия не вырос: экран ленивый, его отдельно стережёт
+    # tests/test_miniapp_lazy.py::test_first_open_budget (зелёный).
+    # После слияний с канонной веткой (пикер аккаунтов круга 20, страницы
+    # списков круга 21, своды и поиск круга 22 — всё того же дня) живой замер
+    # этим же кодом — 982 776 байт (959,7 КБ): 974 769 базы плюс те же 8 007
+    # байт модуля. Потолок взят 961 КБ = 984 064, а не 960 КБ = 983 040: по
+    # опыту этих же слияний канонная ветка добавляет свои ~900 байт уже ПОСЛЕ
+    # замера, и запас в 264 байта покраснел бы на следующем слиянии, а не на
+    # правке. Запас — 1 288 байт.
+    # 07.12.2026, экран операции по ТЗ владельца. Экран добавил
+    # 5 849 байт (замер на базе bc7cbac5 этим же кодом): `screens/op_detail_kit.js`
+    # (вкладки, шапка, «Факты системы» отдельно от рекомендации, история, итог
+    # «Что получилось?», подтверждение остановки с целями и последствиями,
+    # контекстное меню, список операций слева на широком окне) и
+    # `op_detail.css`. Стили — отдельным файлом, он подключается при первом
+    # открытии операции: в бюджет ПЕРВОГО открытия приложения экран не
+    # добавил ничего. Он уже в составе этой ветки. После слияния Фермы отлёжки с экраном
+    # операции живой замер этим же кодом — 988 752 байта (965,6 КБ).
+    # Потолок взят 967 КБ = 990 208, а не 966 КБ = 989 184: по опыту этих
+    # слияний канонная ветка добавляет ~900 байт уже ПОСЛЕ замера, и запас в
+    # 432 байта покраснел бы на следующем слиянии. Запас — 1 456 байт.
+    #
+    # 09.12.2026: 967 -> 971 КБ, слияние ветки «Темп и состояние»
+    # (screens/pace_guard.js) с этой веткой. Экран предохранителя темпа —
+    # целый новый экран, складывается с уже стоящими здесь «Фермой отлёжки» и
+    # экраном операции; удалений кода не было (указание владельца «ничего
+    # ниоткуда не убирать»). Живой замер этим же кодом — 992 648 байт
+    # (969,4 КБ): база ветки плюс ~3 035 байт вкладки «⏱ Темп и состояние».
+    # Потолок взят 971 КБ = 994 304, а не 970 КБ: по опыту этих слияний
+    # канонная ветка добавляет ~900 байт уже ПОСЛЕ замера. Запас — 1 656 байт.
+    # 11.12.2026: 971 -> 976 КБ. Круг guardian-инвариантов и Mini App-контрактов
+    # (chk-row, _errText, смещение списков, кэш ботов, sb-pass, меню каналов)
+    # добавил ~4,5 КБ gzip без удалений. Живой замер этим же кодом — 998 866.
+    # Потолок 976 КБ = 999 424; запас ~558 байт — следующее слияние канонной
+    # ветки снова подвинет потолок осознанной правкой, а не тихо.
+    #
+    # 11.12.2026 (модуль Жалоб): 976 -> 979 КБ. Единый модуль Жалоб — выбор
+    # флота/ящиков, submitComplaintUnified, честные status_label в истории,
+    # loadComplaintPickers. Живой замер этим же кодом — 1 000 691 (977,2 КБ).
+    # Потолок 979 КБ = 1 002 496; запас 1 805 байт.
+    #
+    # 12.12.2026 (тест своего бота): 979 -> 982 КБ. Ритм /start 1–5 в минуту,
+    # выбор аккаунтов флота, ссылка на бота, boostRateNote. Живой замер —
+    # 1 002 695 (979,2 КБ). Потолок 982 КБ = 1 005 568; запас ~2,8 КБ.
+    #
+    # 12.12.2026 (тихий клик): 982 -> 985 КБ. bindBoostLaunch, устойчивый
+    # submitBoost, MainButton re-query, sw shell-v2. Замер — 1 005 637
+    # (982,1 КБ). Потолок 985 КБ = 1 008 640; запас ~3 КБ.
+    #
+    # 14.12.2026, слияние круга 28 с канонной веткой: 985 -> 1004 КБ. Замерено
+    # этим же кодом в отдельных worktree по обеим сторонам: ветка круга 28 —
+    # 995 283 байта (972,0 КБ), канон — 1 005 898 (982,3 КБ), слияние —
+    # 1 026 563 (1002,5 КБ). Прибавка 20 665 байт над каноном — это ровно наша
+    # сторона (круги 23-28), а не новый жир: ни одной строки не удалено
+    # сознательно, таково указание владельца про слияние («главное не затереть
+    # ничью работу»). Байты перед этим искали: мёртвых правил CSS нет (сторож
+    # tests/test_no_dead_css_rules.py зелёный), неподключённых screens/*.js
+    # нет, а семь копий имени канала сведены в общую дверь `chanName` тем же
+    # кругом (это и вернуло круг 28 под прежний потолок до слияния).
+    # Потолок 1004 КБ = 1 028 096, запас 1 533 байта — как и прежде с
+    # расчётом на ~900 байт, которые добавляет следующее слияние уже ПОСЛЕ
+    # замера. Рычаг на следующий упор прежний: раздавать редкие экраны
+    # отдельными пакетами, чтобы они в этот счёт не входили.
+    assert total < 1004 * 1024, f"весь код мини-аппа {total // 1024} КБ — больше потолка 1004 КБ"
 
 
 def test_service_worker_waits_for_the_first_minutes():
@@ -636,6 +725,91 @@ def test_explicit_semicolon_can_share_line_but_asi_and_html_comment_cannot():
     source = "let a = 1;\nlet b = 2;\nfunction f(){\nreturn\n{x,y};\n}\na();\n  --> comment\nb();"
     compact = mm.strip_js(source)
     assert "a=1;let b=2;function" in compact
-    assert "return\n{x,y};\n}" in compact
+    assert "return\n{x,y};}" in compact  # ASI before the block remains; separator before } is explicit
     assert "a();\n-->" in compact and "\nb();" in compact
-    assert ";\n}" in compact
+
+
+def test_open_brace_line_join_preserves_asi_literals_and_classic_comments():
+    source = """const results = [];
+function run(){
+  return
+  {ignored: 1};
+}
+if (true){
+  results.push(run() === undefined);
+}
+if (true){
+   --> legacy line comment (not a JS expression)
+  results.push(2);
+}
+const value = `line{
+  content`;
+const number = ({
+  count: 3
+}).count;
+console.log(JSON.stringify([results, value, number]));
+"""
+    compact = mm.strip_js(source)
+    assert "function run(){return\n" in compact
+    assert "({count:3" in compact
+    assert "{\n  content`" in compact
+    assert "{\n\u00a0-->" in compact
+    if not shutil.which("node"):
+        pytest.skip("нужен node")
+    outputs = [subprocess.check_output(["node", "-e", js], text=True) for js in (source, compact)]
+    assert [json.loads(output) for output in outputs] == [[[True, 2], "line{\n  content", 3]] * 2
+
+
+def test_continuation_delimiters_join_without_crossing_asi_or_html_comments():
+    source = """const trace = [];
+const $result = Math.max(
+  3,
+  4);
+const items =
+  [
+    $result,
+    2
+  ];
+const wrap = {
+  value:
+    items[0],
+  label: `before
+  after`,
+};
+let i = 0;
+i++
+trace.push(i);
+<!-- legacy comment; (
+trace.push(wrap.value);
+ --> other legacy comment; {
+trace.push(items.length);
+function answer() {
+  return
+  {ambiguous: 1};
+}
+trace.push(answer() === undefined, wrap.label);
+console.log(JSON.stringify(trace));
+"""
+    compact = mm.strip_js(source)
+    assert 'Math.max(3,4)' in compact
+    assert '[$result,2' in compact
+    assert 'value:items' in compact
+    assert 'i++\ntrace' in compact and 'return\n{' in compact
+    assert 'comment;\n' in compact or 'comment; (\n' in compact or 'comment;(\n' in compact
+    assert 'comment;{\n' in compact or 'comment; {\n' in compact
+    assert '`before\n  after`' in compact
+    assert subprocess.check_output(["node", "-e", compact]) == subprocess.check_output(["node", "-e", source])
+
+
+@pytest.mark.parametrize("separator", ["\r", "\u2028", "\u2029", "\n/* пояснение */ "])
+def test_continuation_ignores_delimiters_in_legacy_comment_after_js_line_end(separator):
+    source = "let x=0;" + separator + "--> legacy (\nx=1;\nconsole.log(x)"
+    assert subprocess.check_output(["node", "-e", mm.strip_js(source)]) == b"1\n"
+
+
+def test_hashbang_remains_opaque_and_does_not_swallow_code():
+    head = "#! /some/bin/env  node ("
+    source = head + "\nconsole.log(1);"
+    compact = mm.strip_js(source)
+    assert compact.splitlines()[0] == head
+    assert subprocess.check_output(["node", "-e", compact]) == b"1\n"

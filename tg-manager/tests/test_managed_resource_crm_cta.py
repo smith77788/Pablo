@@ -53,11 +53,18 @@ def test_exact_cta_is_private_only_and_never_added_to_channel_route(monkeypatch,
 
     asyncio.run(run(False))
     assert route.await_args.args == (pool, bot, 42)
-    assert route.await_args.kwargs.get("reply_markup") is None
-    assert route.await_args.kwargs == {
+    kw = dict(route.await_args.kwargs)
+    channel_markup = kw.pop("reply_markup")
+    assert kw.pop("card")  # карточка для маршрутов с подробностями (schema_v428)
+    # Куда deliver кладёт ушедшие карточки, чтобы дописать найденный номер.
+    assert kw.pop("sent") == []
+    assert kw == {
         "bot_id": 0 if kind == "join_request" else 31, "event": kind, "count": 1,
-        **({"new": 1} if kind == "start" else {}),
+        "new": 1 if kind == "start" else 0,
     }
+    # Ссылка на контакт в мини-аппе остаётся только в личке.
+    assert not any(getattr(b, "web_app", None)
+                   for row in channel_markup.inline_keyboard for b in row)
     assert notify.await_args.args[:4] == (pool, bot, 42, "new_user")
     assert notify.await_args.kwargs["link"] == _LINK
     rows = notify.await_args.kwargs["reply_markup"].inline_keyboard

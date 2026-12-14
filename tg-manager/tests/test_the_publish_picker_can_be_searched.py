@@ -25,7 +25,8 @@ def test_the_picker_asks_the_server_not_the_loaded_page():
         "поиск по загруженной странице не найдёт канал, который в неё не "
         "попал — отбор обязан уходить на сервер")
     assert "MP_CHAN_Q" in body, "экран не передаёт сам запрос"
-    assert "MP_CHAN_LIMIT" in body, "потолок страницы прибит в адресе"
+    assert "MP_CHAN_PAGE" in body and "offset=" in body, (
+        "потолок страницы и смещение прибиты в адресе")
 
 
 def test_the_search_is_debounced():
@@ -33,7 +34,7 @@ def test_the_search_is_debounced():
     assert "setTimeout" in body, (
         "запрос уходит на каждую букву — на сотнях каналов это очередь "
         "запросов вместо поиска")
-    assert "MP_CHAN_LIMIT = 200" in body, (
+    assert "MP_CHAN_OFFSET = 0" in body, (
         "после нового запроса страница обязана начинаться с начала")
 
 
@@ -48,7 +49,7 @@ def test_the_picker_says_how_many_there_are():
 
 def test_an_empty_search_is_not_an_empty_account():
     body = js_function("loadMpChannelPicker")
-    i = body.index("if (!chs.length)")
+    i = body.index("if (!chs.length")
     branch = body[i:i + 400]
     assert "MP_CHAN_Q" in branch, (
         "пустой результат поиска неотличим от «каналов нет»: совет к ним "
@@ -69,7 +70,7 @@ def test_bulk_marking_keeps_earlier_choices():
 
 def test_marks_survive_a_search():
     body = js_function("loadMpChannelPicker")
-    tail = body[body.index("box.innerHTML = chs.map"):]
+    tail = body[body.index("pageHtml = chs.map"):]
     assert "MP_PICKED.has(id)" in tail, (
         "после поиска отмеченные строки перерисовываются неотмеченными: "
         "владелец видит, что выбор пропал, хотя он в наборе")

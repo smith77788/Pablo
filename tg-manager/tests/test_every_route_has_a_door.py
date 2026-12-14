@@ -183,12 +183,19 @@ def test_an_assembled_door_needs_both_halves():
                                       named_only)
     both = glued_only + named_only
     assert _assembled_from_prefix("/api/miniapp/bots/profile_preview", both)
-    # и живой фронт: обе сборки, которые я прочитал глазами
+    # и живой фронт: сборка, которую я прочитал глазами.
+    # 14.12.2026: предпросмотр профиля ботов из этого пробника убран — он
+    # БОЛЬШЕ НЕ собирается, `screens/bots_list.js` зовёт его полным литералом
+    # (`start('/api/miniapp/bots/profile_preview')`). Пробник на живом коде
+    # обязан называть живую форму, иначе краснеет на здоровом коде, и проверять
+    # нечего. Прямой вызов сторожит общая мерка (`test_the_measure_sees_a_door_
+    # and_its_absence`), а послабку — синтетика выше.
     front = _front_source()
-    assert _assembled_from_prefix("/api/miniapp/bots/profile_preview", front), (
-        "предпросмотр профиля ботов зовётся из screens/bots_list.js")
+    assert _prefix_called("/api/miniapp/bots/profile_preview", front), (
+        "предпросмотр профиля ботов зовётся полным литералом из "
+        "screens/bots_list.js")
     assert "/api/miniapp/account/{acc_id}/meta" in _ASSEMBLED_TAILS, (
-        "правка метки аккаунта зовётся из saveAccEditor тем же способом")
+        "правка метки аккаунта зовётся из saveAccEditor сборкой из префикса")
 
 
 # ── Мерка видит оба случая ──────────────────────────────────────────────────
@@ -313,14 +320,31 @@ def test_assembled_tails_registry_is_not_rotting():
     """Список собираемых хвостов — опись, а не оправдание.
 
     Каждая запись обязана быть зарегистрированным маршрутом И обязана быть
-    нужной: если хвост появился в исходнике литералом, запись лишняя.
+    нужной: если ПУТЬ появился в исходнике литералом, запись лишняя.
+
+    14.12.2026: «лишняя» искалась одним хвостом (`_tail(p) in front`), а хвост
+    — это обычное слово вроде `/meta`. Слияние с канонной веткой принесло
+    `api('/api/miniapp/farm/meta', …)`, и запись про метку аккаунта объявилась
+    лишней, хотя `saveAccEditor` по-прежнему собирает свой путь из префикса.
+    Это ровно случай «правится измеритель, а не код» из CLAUDE.md: литералом
+    считается путь, у которого в ОДНОЙ строке-литерале стоят и префикс записи,
+    и её хвост, а не любое совпадение хвоста где угодно во фронте.
     """
     paths = set(_miniapp_paths())
     ghosts = sorted(p for p in _ASSEMBLED_TAILS if p not in paths)
     assert not ghosts, ("в _ASSEMBLED_TAILS пути, которых нет среди маршрутов:"
                         "\n  " + "\n  ".join(ghosts))
     front = _front_source()
-    useless = sorted(p for p in _ASSEMBLED_TAILS if _tail(p) in front)
+
+    def _called_as_one_literal(path: str) -> bool:
+        pref, tail = path.split("{")[0], _tail(path)
+        if not tail:
+            return False
+        q = "['\"`]"
+        return bool(re.search(q + re.escape(pref) + "[^'\"`]*?" + re.escape(tail)
+                              + q, front))
+
+    useless = sorted(p for p in _ASSEMBLED_TAILS if _called_as_one_literal(p))
     assert not useless, ("хвост этих путей есть на фронте литералом — запись в "
                          "_ASSEMBLED_TAILS больше ничего не прикрывает:\n  "
                          + "\n  ".join(useless))

@@ -67,25 +67,24 @@ def test_counts_use_the_same_slice_as_the_list():
     _cwhere дополняется где-то в обработчике», и оно проходило на одной только
     ветке фильтра по типу — то есть на удалённом поиске тоже было зелёным."""
     src = _handler("operations")
-    # всё, что собирает условие счётчиков, — от его объявления до запроса
-    start = src.index("_cwhere = ")
+    # Счётчики и страница делят одно условие `_scope`.
+    start = src.index("_scope = ")
     end = src.index("GROUP BY status")
     assert start < end, "условие счётчиков объявлено после самого запроса"
     counts = src[start:end]
     assert "label ILIKE" in counts and "op_type ILIKE" in counts, (
         "поиск не попал в счётчики: плитки покажут число не из этого списка"
     )
-    assert "_cargs.append(f'%{_q}%')" in counts or '_cargs.append(f"%{_q}%")' in counts, (
+    assert "_args.append(f'%{_q}%')" in counts or '_args.append(f"%{_q}%")' in counts, (
         "счётчики не получают поисковое слово параметром"
     )
 
 
 def test_status_stays_the_second_parameter():
-    """Гейт фильтра по статусу смотрит на `oq.status=$2` в последнем запросе."""
+    """Гейт фильтра по статусу смотрит на `oq.status=$N` в последнем запросе."""
     src = _handler("operations")
-    assert "oq.status=${len(_wargs)}" in src or "oq.status=$" in src
-    i = src.index("_where = 'oq.owner_id=$1'") if "_where = 'oq.owner_id=$1'" in src \
-        else src.index('_where = "oq.owner_id=$1"')
+    assert "oq.status=${len(_args)}" in src or "oq.status=$" in src
+    i = src.index("_scope = ")
     tail = src[i:]
     assert tail.index("status_filter") < tail.index("op_type_filter"), (
         "статус обязан добавляться в условие ПЕРВЫМ, иначе он перестанет быть $2"

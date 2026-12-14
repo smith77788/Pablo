@@ -83,7 +83,7 @@ function _nrRenderList() {
       <button class="btn btn-s li-body" style="display:block;flex:1;min-width:0;min-height:44px;text-align:left" onclick="nrouteOpen(${Number(r.id)})">
         <div class="li-name">${esc(r.name || r.chat_title || 'Канал #' + r.chat_id)}</div>
         <div class="li-sub">${r.enabled ? 'Включён' : 'На паузе'} · ${esc(r.chat_title || String(r.chat_id))} · ${esc(bots)}</div>
-        <div class="li-sub">${esc(events)}${r.mute_dm ? ' · без лички' : ''}</div>
+        <div class="li-sub">${esc(events)}${r.details === false ? ' · только счётчик' : ''}${r.mute_dm ? ' · без лички' : ''}</div>
         ${r.last_error ? `<div class="li-sub" style="color:var(--red)">⚠️ ${esc(r.last_error)}</div>` : ''}
       </button>
       <button class="btn btn-s" style="min-height:44px;min-width:44px" aria-label="${r.enabled ? 'Поставить на паузу' : 'Включить'}" onclick="nrouteQuickToggle(${Number(r.id)}, this)">${r.enabled ? '⏸' : '▶'}</button></div>`;
@@ -129,7 +129,7 @@ function nrouteOpen(id) {
   _nrEdit = r ? JSON.parse(JSON.stringify(r)) : {
     id: null, name: '', chat_id: _nrData.chats?.length === 1 ? _nrData.chats[0].chat_id : 0,
     bot_ids: null, events: Object.keys(_nrData?.events || {start: 1, join_request: 1, join: 1}),
-    mute_dm: false, enabled: true,
+    mute_dm: false, enabled: true, details: true,
   };
   _nrRenderEdit();
 }
@@ -142,7 +142,7 @@ function _nrRenderEdit() {
   const chatOpts = (hasChat ? '' : '<option value="">Выберите доступный канал</option>') + chats.map(c => `<option value="${esc(String(c.chat_id))}" ${String(c.chat_id) === String(r.chat_id) ? 'selected' : ''}>${esc(c.title)}</option>`).join('');
   const all = r.bot_ids == null;
   const sel = new Set((r.bot_ids || []).map(Number));
-  const check = (label, on, fn) => `<label style="display:flex;align-items:center;gap:8px;min-height:44px;border-bottom:1px solid var(--sep);overflow-wrap:anywhere">
+  const check = (label, on, fn) => `<label class="chk-row" style="display:flex;align-items:center;gap:8px;min-height:44px;border-bottom:1px solid var(--sep);overflow-wrap:anywhere">
     <input type="checkbox" ${on ? 'checked' : ''} onchange="${fn}">
     <span>${label}</span></label>`;
   const botRows = all ? '' : [{bot_id: 0, title: 'Главный бот'}].concat(d.bots || []).map(b =>
@@ -160,6 +160,7 @@ function _nrRenderEdit() {
     ${check('Все боты (включая новые)', all, 'nrouteAllBots(this.checked)')}
     <div style="max-height:220px;overflow:auto">${botRows}</div>
     <div class="sec">События</div>${evRows}
+    ${check('Подробная карточка с кнопками (имя, TG ID, @username, телефон). Выключите, если канал видят посторонние: придёт только счётчик', r.details !== false, '_nrEdit.details=this.checked')}
     ${check('Без копии в личку, если доставлено в канал', r.mute_dm, '_nrEdit.mute_dm=this.checked')}
     ${check('Маршрут включён', r.enabled, '_nrEdit.enabled=this.checked')}
     <div role="status" id="nrErr" style="color:var(--red);font-size:13px;min-height:16px"></div>

@@ -11,30 +11,6 @@ let _mfDays = 30;
 let _mfRows = [];
 const MF_PERIODS = [[7, '7 дней'], [30, '30 дней'], [90, '90 дней']];
 
-function _mfScreen() {
-  const id = 's-moneyfunnel';
-  let el = document.getElementById(id);
-  if (el) return el;
-  el = document.createElement('div');
-  el.className = 'screen';
-  el.id = id;
-  el.innerHTML =
-    '<div class="hdr">' +
-      '<div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>' +
-      '<div class="hdr-title">👤 CRM</div>' +
-      '<div class="icon-btn" role="button" tabindex="0" aria-label="Обновить" ' +
-        'style="margin-left:auto" onclick="openMoneyFunnel(_mfDays)">🔄</div>' +
-    '</div>' +
-    // Полоска вкладок модуля «CRM» (SCREEN_MODULES.crm в index.html).
-    '<div class="filter-chips mod-tabs" data-module="crm" data-tab="money" role="tablist" aria-label="Вкладки модуля «CRM»"></div>' +
-    '<div class="sb"><div id="' + id + '-body" style="padding:6px 0">' +
-      '<div class="spin-wrap"><div class="spin"></div></div>' +
-    '</div></div>';
-  document.body.appendChild(el);
-  // Экран рождается после загрузки страницы: общий рендер вкладок его не видел.
-  if (typeof _renderModuleTabs === 'function') _renderModuleTabs();
-  return el;
-}
 
 function _mfMoney(list) {
   // Суммы в разных валютах не складываем: «итого» из рублей с долларами было
@@ -68,6 +44,14 @@ function _mfPickDays(days) {
   }
   const saved = Number(((typeof loadFormPrefs === 'function' && loadFormPrefs('money_funnel')) || {}).days);
   return ok(saved) ? saved : (_mfDays || 30);
+}
+
+function _mfScreen() {
+  const current = document.getElementById('s-moneyfunnel');
+  if (current) return current;
+  const screen = _mountClassicScreen('s-moneyfunnel', '👤 CRM', () => openMoneyFunnel(_mfDays), {tabs:'money'});
+  if (typeof _renderModuleTabs === 'function') _renderModuleTabs();
+  return screen;
 }
 
 async function openMoneyFunnel(days) {

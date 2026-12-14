@@ -88,7 +88,7 @@ def test_worker_done_and_failure_paths_keep_explicit_read_only_link_contract():
     tree = next(node for node in module.body if isinstance(node, ast.AsyncFunctionDef)
                 and node.name == "_run_op_task")
     as_code=ast.unparse(tree)
-    assert "_notify_operation_accepted(pool, bot, owner_id, op_id, op_type)" in as_code
+    assert "_notify_operation_accepted(pool, bot, owner_id, op_id, op_type, scheduled=" in as_code
     assert "_notify_operation_failed_attempt(pool, bot, owner_id, op_id, op_type, _crash_status" in as_code
     done=[
         n for n in ast.walk(tree) if isinstance(n,ast.Call)

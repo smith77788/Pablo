@@ -144,7 +144,8 @@ def setup_routes(app: web.Application, pool) -> None:
         # без них (см. ту же защиту в обзоре прогрева).
         # extra_username (schema_v261) — сюда же: без миграции запасной запрос
         # просто не покажет второй username, а список останется.
-        _BOT_HEALTH_COLS = "mb.last_error, mb.fail_streak, mb.last_ok_at, mb.extra_username,"
+        _BOT_HEALTH_COLS = ("mb.last_error, mb.fail_streak, mb.last_ok_at, mb.extra_username, "
+                            "mb.tg_blocked_at, mb.tg_block_reason,")
         _BOTS_SQL = """SELECT DISTINCT mb.bot_id, mb.username, mb.first_name, mb.is_active,
                       {health}
                       BOOL_OR(mb.added_by=$1) AS is_owned,
@@ -175,7 +176,8 @@ def setup_routes(app: web.Application, pool) -> None:
             rows = await pool.fetch(
                 _BOTS_SQL.format(health=_BOT_HEALTH_COLS, visible=_BOTS_VISIBLE_SQL,
                                  needle=_NEEDLE_SQL,
-                                 group=",\n mb.last_error, mb.fail_streak, mb.last_ok_at, mb.extra_username",
+                                 group=",\n mb.last_error, mb.fail_streak, mb.last_ok_at, mb.extra_username,"
+                                       " mb.tg_blocked_at, mb.tg_block_reason",
                                  order=order),
                 uid, limit, offset, like_or_all(bare), bare)
         except Exception:
@@ -2067,12 +2069,15 @@ def setup_routes(app: web.Application, pool) -> None:
         # не превращалось в «включить», если экран показывал устаревшее
         # состояние. Без тела — прежнее переключение. Удалённого бота пауза не
         # трогает: вернуть его можно только повторным добавлением токена.
+        # can_read_body=False при живом теле терял {"active": false} — пауза
+        # превращалась в «включить». Тело читаем всегда; его отсутствие —
+        # прежнее переключение.
         want = None
-        if request.can_read_body:
-            try:
-                body = await request.json()
-            except ValueError:
-                return _err("Неверное состояние бота", 400)
+        try:
+            body = await request.json()
+        except Exception:
+            body = None
+        if body is not None:
             if not isinstance(body, dict) or not isinstance(body.get("active"), bool):
                 return _err("Укажите состояние бота", 400)
             want = body["active"]

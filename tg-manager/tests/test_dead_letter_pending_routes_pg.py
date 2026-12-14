@@ -9,6 +9,8 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from tests.isolated_migrated_pg import migrated_local_dsn  # noqa: F401
+
 
 @pytest.mark.asyncio
 async def test_pending_receipt_is_a_conflict_without_queue_or_quota_admission(monkeypatch):
@@ -265,13 +267,21 @@ async def test_startup_guard_rejects_disabled_admission_trigger():
 
 
 @pytest.mark.asyncio
-async def test_create_pool_does_not_accept_recorded_but_incomplete_schema(monkeypatch):
-    dsn = os.environ.get("INFRAGRAM_TEST_DSN", "")
-    if not dsn or urlsplit(dsn).hostname != "127.0.0.1":
-        pytest.skip("requires disposable loopback PostgreSQL")
+async def test_create_pool_does_not_accept_recorded_but_incomplete_schema(monkeypatch, migrated_local_dsn):  # noqa: F811 (pytest fixture)
+    # This test needs a prior recorded migration, not just the session
+    # fixture's raw SQL baseline whose contents depend on shard ordering.
+    dsn = migrated_local_dsn
     from database import db
 
+    # db.create_pool() ходит в собственный DATABASE_URL (в тестах — заглушка
+    # «postgres://test»), а проверять надо ровно ту мигрированную базу, где
+    # лежит журнал и триггер. Указываем ему на тот же loopback-DSN.
+    monkeypatch.setattr(db, "DATABASE_URL", dsn)
     monkeypatch.delenv("SCHEMA_STRICT", raising=False)
+    # create_pool() берёт config.DATABASE_URL (импорт при загрузке модуля).
+    # Без подмены на loopback-DSN теста он лезет в env/дефолт и падает
+    # gaierror в CI (Name or service not known), а не проверяет схему.
+    monkeypatch.setattr(db, "DATABASE_URL", dsn)
     created = []
     original = asyncpg.create_pool
 

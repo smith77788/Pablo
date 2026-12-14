@@ -62,17 +62,27 @@ const cls = new Set();
 const screenEl = {scrollTop: 0, classList: {
   toggle: (n, on) => { if (on) cls.add(n); else cls.delete(n); }}};
 const UX_TOP_AT = 600;
-const document = {getElementById: () => btn};
+// 14.12.2026: запасов теперь ДВА — метка на экране (`ux-topspace`, её правила
+// посчитаны по следу кнопки) и метка на body (`ux-fab-room`, её ставит
+// канонная ветка, и правило в стилях само выбирает показанный экран). Стенд
+// без `document.body` падал с TypeError, то есть пробник перестал видеть
+// заведомо живой код; обе метки обязаны выдаваться и сниматься вместе с
+// кнопкой, поэтому проверяются обе.
+const bodyCls = new Set();
+const document = {getElementById: () => btn, body: {classList: {
+  toggle: (n, on) => { if (on) bodyCls.add(n); else bodyCls.delete(n); }}}};
 function uxActiveScreen() { return screenEl; }
 """ + body + """
 const out = [];
 for (const top of [0, 1200, 0]) {
   screenEl.scrollTop = top;
   uxSyncTopButton();
-  out.push([btn.style.display === '', cls.has('ux-topspace')]);
+  out.push([btn.style.display === '', cls.has('ux-topspace'),
+            bodyCls.has('ux-fab-room')]);
 }
 console.log(JSON.stringify(out));
 """
     res = subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True)
     got = json.loads(res.stdout)
-    assert got == [[False, False], [True, True], [False, False]], got
+    assert got == [[False, False, False], [True, True, True],
+                   [False, False, False]], got

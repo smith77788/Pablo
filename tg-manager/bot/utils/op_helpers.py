@@ -8,8 +8,14 @@ from __future__ import annotations
 
 import random
 import re
+from typing import TYPE_CHECKING
+
 import asyncpg
-from aiogram.types import CallbackQuery, Message
+
+if TYPE_CHECKING:
+    # Только аннотации: import aiogram здесь тянет весь пакет на каждый
+    # `import op_worker` (а с ним — все тесты воркера).
+    from aiogram.types import CallbackQuery, Message
 
 _FLOOD_RE = re.compile(r"flood.wait|FLOOD_WAIT|FloodWait", re.IGNORECASE)
 
@@ -129,7 +135,9 @@ async def safe_edit(
         pass
 
     msg = callback.message
-    if not isinstance(msg, Message):
+    # Duck-type вместо isinstance(..., Message): InaccessibleMessage и
+    # не-сообщение отсекаются тем же способом, без runtime-импорта aiogram.
+    if msg is None or not hasattr(msg, "edit_text"):
         return
     try:
         await msg.edit_text(text, parse_mode=parse_mode, reply_markup=reply_markup)

@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 
@@ -70,46 +71,68 @@ def test_the_screen_says_it_too():
 
 @live
 def test_postgres_keeps_the_worst_account_in_the_first_fifty():
-    """Поведение: флот из 60 аккаунтов, сбойный — один, и он обязан быть виден."""
+    """Настоящая GET-ручка с подписанным запросом и изолированной базой."""
     import asyncpg
+    from aiohttp import web
+    from aiohttp.test_utils import make_mocked_request
+    from services import mini_app_api, mini_app_dm
+    from services.mini_app_auth import make_token
 
-    sql = _by_account_sql()
+    owner = 991778
+    route_template = "/api/miniapp/dm_campaign/{campaign_id}/report"
 
     async def run():
         conn = await asyncpg.connect(DSN)
-        cid = None
+        tx = conn.transaction()
+        await tx.start()
         try:
             cid = await conn.fetchval(
-                """INSERT INTO dm_campaigns(owner_id, name, text_template, status)
-                   VALUES(991778, 'контроль разбивки', 'привет', 'completed')
-                   RETURNING id""")
-            # 59 исправных аккаунтов: по две удачные отправки каждый.
-            for acc in range(1000, 1059):
-                for uid in (acc * 10, acc * 10 + 1):
-                    await conn.execute(
-                        """INSERT INTO dm_campaign_log(campaign_id, account_id,
-                               tg_user_id, status) VALUES($1,$2,$3,'sent')""",
-                        cid, acc, uid)
-            # И один сбойный: не ушло ничего, зато много. По прежнему порядку
-            # (sent DESC) он стоял шестидесятым и в LIMIT 50 не попадал.
-            for uid in range(900000, 900100):
-                await conn.execute(
-                    """INSERT INTO dm_campaign_log(campaign_id, account_id,
-                           tg_user_id, status, error_msg)
-                       VALUES($1, 2000, $2, 'blocked', 'заблокировали')""",
-                    cid, uid)
-            rows = await conn.fetch(sql, cid)
-            return [(r["account_id"], r["sent"], r["failed"]) for r in rows]
+                """INSERT INTO dm_campaigns(owner_id,name,text_template,status)
+                   VALUES($1,'контроль разбивки','синтетика','completed') RETURNING id""",
+                owner)
+            await conn.executemany(
+                """INSERT INTO dm_campaign_log(campaign_id,account_id,tg_user_id,status)
+                   VALUES($1,$2,$3,$4)""",
+                [(cid, acc, uid, 'sent')
+                 for acc in range(1000, 1059) for uid in (acc * 10, acc * 10 + 1)]
+                + [(cid, 2000, uid, 'blocked') for uid in range(900000, 900100)])
+            app = web.Application()
+            mini_app_dm.setup_routes(app, conn)
+            route = next(r for r in app.router.routes()
+                         if r.method == "GET" and r.resource.canonical == route_template)
+
+            async def get(uid, query=""):
+                token = make_token(uid, mini_app_api._bot_token()) if uid else None
+                request = make_mocked_request(
+                    "GET", route_template.format(campaign_id=cid) + query,
+                    headers={"Authorization": f"Bearer {token}"} if token else {},
+                    match_info={"campaign_id": str(cid)}, app=app)
+                response = await route.handler(request)
+                return response.status, json.loads(response.text)
+
+            status, first = await get(owner)
+            assert status == 200, first
+            rows = first['by_account']
+            assert first['accounts_total'] == 60
+            assert first['accounts_shown'] == len(rows) == 50
+            assert first['accounts_page']['has_more'] is True
+            assert (rows[0]['account_id'], rows[0]['sent'], rows[0]['failed']) == (2000, 0, 100)
+            assert [r['account_id'] for r in rows[1:]] == list(range(1000, 1049))
+
+            status, expanded = await get(owner, "?limit=60")
+            assert status == 200
+            assert expanded['by_account'][:50] == rows
+            assert expanded['accounts_total'] == expanded['accounts_shown'] == 60
+            assert expanded['accounts_page']['has_more'] is False
+            assert expanded['recent_page'] == first['recent_page']
+            assert expanded['recent'] == first['recent']
+
+            assert (await get(None))[0] == 401
+            status, denied = await get(owner + 1)
+            assert status == 404
+            assert 'by_account' not in denied
         finally:
-            if cid is not None:
-                await conn.execute("DELETE FROM dm_campaign_log WHERE campaign_id=$1", cid)
-                await conn.execute("DELETE FROM dm_campaigns WHERE id=$1", cid)
+            await tx.rollback()
             await conn.close()
 
-    rows = asyncio.run(run())
-    assert len(rows) == 50, f"потолок разбивки изменился: {len(rows)}"
-    ids = [r[0] for r in rows]
-    assert 2000 in ids, (
-        "сбойный аккаунт не попал в разбивку — владелец не узнает, что чинить")
-    assert ids[0] == 2000, f"сбойный аккаунт не первый: {ids[:3]}"
-    assert rows[0][1] == 0 and rows[0][2] == 100, rows[0]
+    asyncio.run(run())

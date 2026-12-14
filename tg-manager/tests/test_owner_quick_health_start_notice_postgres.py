@@ -57,7 +57,11 @@ def test_signed_health_start_notice_does_not_delay_quick_result(monkeypatch, ful
         return None
 
     def forbidden(*_args, **_kwargs):
-        pytest.fail("No live Telegram client may be created by this test")
+        import traceback
+        pytest.fail(
+            "No live Telegram client may be created by this test\n"
+            + "".join(traceback.format_stack(limit=12))
+        )
 
     async def probe(_session, *, _acc, check_spambot):
         assert check_spambot is full
@@ -82,6 +86,11 @@ def test_signed_health_start_notice_does_not_delay_quick_result(monkeypatch, ful
     monkeypatch.setattr(operation_bus, "_enforce_immunity", noop)
     monkeypatch.setattr(account_manager, "check_account_status_full", probe)
     monkeypatch.setattr(account_manager, "_make_client", forbidden)
+    if hasattr(account_manager, "create_client"):
+        monkeypatch.setattr(account_manager, "create_client", forbidden)
+    # Фоновые циклы прошлых тестов не должны дёргать Telegram мимо probe.
+    worker._active_op_ids.clear()
+    worker._active_op_tasks.clear()
 
     async def run():
         monkeypatch.setattr(worker, "_active_lock", asyncio.Lock())
@@ -100,6 +109,12 @@ def test_signed_health_start_notice_does_not_delay_quick_result(monkeypatch, ful
                 "ALTER TABLE platform_users ADD COLUMN IF NOT EXISTS settings_json TEXT"
             )
             await pool.execute("DELETE FROM executor_lease")
+            # Этот тест поднимает НАСТОЯЩИЙ цикл воркера, а он разбирает ВСЮ
+            # очередь: оставшаяся от соседнего файла в этой же части pending/
+            # running-операция была бы подхвачена и упёрлась бы в forbidden
+            # `_make_client` («No live Telegram client…»). Чистим перед стартом.
+            await pool.execute(
+                "DELETE FROM operation_queue WHERE status IN ('pending','running')")
             await pool.execute("INSERT INTO platform_users(user_id) VALUES($1)", owner)
             account = await pool.fetchval(
                 "INSERT INTO tg_accounts(owner_id,phone,session_str,is_active,acc_status) "

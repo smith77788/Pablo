@@ -1575,6 +1575,47 @@ async def get_broadcast(
     return await pool.fetchrow("SELECT * FROM broadcasts WHERE id=$1", broadcast_id)
 
 
+# Constant fragment shared by owner cancellation and startup recovery.
+# Neither a historical JSON reference nor a row ID alone grants ownership.
+_BROADCAST_OPERATION_LINK = """
+    oq.owner_id = b.created_by
+    AND (
+      (oq.op_type = 'run_broadcast' AND oq.params->>'broadcast_id' = b.id::text)
+      OR (oq.op_type = 'network_broadcast' AND EXISTS (
+        SELECT 1 FROM jsonb_array_elements_text(CASE
+          WHEN jsonb_typeof(oq.params->'launched_bc_ids') = 'array'
+          THEN oq.params->'launched_bc_ids' ELSE '[]'::jsonb END) AS links(id)
+        WHERE links.id = b.id::text
+      ))
+    )
+"""
+
+
+# All operation-history deletion paths bind their source to alias oq.
+# PostgreSQL's committed snapshot sees an unfinished child until its durable
+# stop commits, even if another session is currently updating that child.
+BROADCAST_STOP_SOURCE_RETENTION_SQL = (
+    " AND NOT (oq.status='cancelled' AND EXISTS ("
+    "SELECT 1 FROM broadcasts b WHERE b.status IN ('running','pending') AND "
+    + _BROADCAST_OPERATION_LINK + "))"
+)
+
+
+async def cancel_operation_broadcast_rows(
+    pool: asyncpg.Pool, op_id: int, owner_id: int,
+) -> list[int]:
+    """Return only durable stop transitions authorized by this operation."""
+    rows = await pool.fetch(
+        """UPDATE broadcasts b SET status='cancelled', finished_at=NOW()
+           FROM operation_queue oq
+           WHERE oq.id=$1 AND oq.owner_id=$2 AND oq.status='cancelled'
+             AND b.status IN ('running','pending') AND """ + _BROADCAST_OPERATION_LINK +
+        " RETURNING b.id",
+        op_id, owner_id,
+    )
+    return [int(row["id"]) for row in rows]
+
+
 async def get_interrupted_broadcasts(pool: asyncpg.Pool) -> list[dict]:
     """Рассылки, оборвавшиеся на рестарте процесса (status running/pending).
 
@@ -1593,11 +1634,9 @@ async def get_interrupted_broadcasts(pool: asyncpg.Pool) -> list[dict]:
     # отмена через шину гасит их сразу (operation_bus.stop_linked_broadcasts).
     # Сбой этой записи выборку не отменяет: условие ниже повторяет его.
     _cancelled_owner = (
-        "EXISTS (SELECT 1 FROM operation_queue oq "
-        " WHERE oq.status = 'cancelled' "
-        "   AND (oq.params->>'broadcast_id' = b.id::text "
-        "        OR COALESCE(oq.params->'launched_bc_ids', '[]'::jsonb) "
-        "           @> to_jsonb(b.id)))")
+        "EXISTS (SELECT 1 FROM operation_queue oq WHERE oq.status = 'cancelled' "
+        "AND " + _BROADCAST_OPERATION_LINK + ")"
+    )
     try:
         await pool.execute(
             "UPDATE broadcasts b SET status='cancelled', finished_at=NOW() "
@@ -1623,6 +1662,7 @@ async def get_interrupted_broadcasts(pool: asyncpg.Pool) -> list[dict]:
                JOIN managed_bots m ON m.bot_id = b.bot_id
                WHERE b.status IN ('running', 'pending') AND m.is_active = TRUE
                  AND m.token IS NOT NULL
+                 AND NOT """ + _cancelled_owner + """
                ORDER BY b.id"""
         )
     from services.token_vault import decrypt_token as _dt

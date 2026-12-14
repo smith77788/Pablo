@@ -69,10 +69,21 @@ def _unread(front: str, server: str) -> list[str]:
 
 
 def test_the_key_parser_reads_a_known_healthy_call():
-    """`mass_report` посылает три поля; его значения ключами не считаются."""
+    """`mass_report` посылает пять полей; его значения ключами не считаются.
+
+    14.12.2026, слияние с канонной веткой: к прежним четырём полям добавились
+    `mode` и `msg_ids` — жалоба на КОНКРЕТНЫЕ сообщения, а не только на
+    собеседника. Обе читаются на сервере (`services/mini_app_api.py`: `mode =
+    "msg" if str(data.get("mode")) == "msg" else "peer"`, и `msg_ids` уезжает
+    в параметры операции), то есть настоящее правило файла не нарушено —
+    покраснел пробник, который пинит ТОЧНЫЙ набор полей. Набор здесь и должен
+    быть точным: пробник сторожит сам разбор вызова, и «подросло на два поля»
+    без проверки, что они читаются, — это как раз то, что файл запрещает.
+    """
     fields = dict(_body_fields(_front()))
     keys = fields.get("/api/miniapp/mass_report")
-    assert keys == {"target", "reason", "report_text", "account_ids"}, keys
+    assert keys == {"target", "reason", "report_text", "account_ids",
+                    "mode", "msg_ids"}, keys
     assert "reportText" not in (keys or set())
     assert "accIds" not in (keys or set())
 

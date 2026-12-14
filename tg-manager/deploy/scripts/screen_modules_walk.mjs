@@ -10,6 +10,23 @@ const { LAUNCH, chromiumOf } = await import('./_chrome.mjs');
 const chromium = await chromiumOf();
 const b = await chromium.launch(LAUNCH); const p = await b.newPage({viewport:{width:390,height:800}});
 const errs=[]; p.on('pageerror',e=>errs.push(e.message));
+// file:// не резолвит `/miniapp/*.js` — отдаём как статик-сервер.
+const fs = require('fs');
+await p.route('**/miniapp/**', async (route) => {
+  const url = new URL(route.request().url());
+  let rel = url.pathname.replace(/^\/+/, '');
+  // Боевой сервер отдаёт /miniapp/* из каталога mini_app/ (с подчёркиванием).
+  if (rel === 'miniapp' || rel.startsWith('miniapp/')) {
+    rel = 'mini_app/' + rel.slice('miniapp/'.length);
+  }
+  const file = path.resolve(ROOT, rel);
+  try {
+    const body = fs.readFileSync(file);
+    const type = file.endsWith('.js') ? 'text/javascript'
+      : file.endsWith('.css') ? 'text/css' : 'text/html';
+    await route.fulfill({ status: 200, contentType: type, body });
+  } catch { await route.continue(); }
+});
 await p.goto('file://'+ROOT+'/mini_app/index.html'); await p.waitForTimeout(1500);
 const r = await p.evaluate(async()=>{document.querySelectorAll('body > div').forEach(d=>{if(/Вход в Infragram/.test(d.textContent)&&!d.querySelector('#s-ranking'))d.remove();});
  const w=()=>new Promise(r=>setTimeout(r,250)); const bad=[]; const unreachable=[];

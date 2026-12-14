@@ -8,8 +8,8 @@ Postgres не принимает, сравнение jsonb со строкой, 
 аргумента. Такой запрос падает КАЖДЫЙ раз, его гасит `except`, и наружу это
 выходит нулём или пустым экраном — «функция просто не работает».
 
-ЧТО ДЕЛАЕТ. Отдаёт каждый запрос самому Postgres командой PREPARE: тот
-разбирает и планирует его по настоящей схеме, но не исполняет. Никаких
+ЧТО ДЕЛАЕТ. Передаёт запрос PostgreSQL через asyncpg.Connection.prepare:
+сервер разбирает его по рабочей схеме, но не исполняет. Никаких
 регулярок — судит база. Так найдено:
   • весь `services/audience_analytics` работал по колонке `channel_id`, которой
     нет ни в bot_users, ни в user_activity, ни в content_performance (там
@@ -50,6 +50,22 @@ pytestmark = pytest.mark.skipif(
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "tests"}
 
+# Стенды с собственной одноразовой схемой. Это точные файлы, а не исключение
+# всего deploy/scripts: запросы эксплуатации и аудита остаются под проверкой.
+# Каждый стенд проверяется своим точным сценарием; чужую для него рабочую
+# схему не дополняем таблицами тестовых данных.
+_FIXTURE_SQL_FILES = frozenset({
+    "deploy/scripts/check_channel_write_postgres.py",       # PG canary fixture
+    "deploy/scripts/channel_description_journal.py",       # used only by that canary
+    "deploy/scripts/check_channel_write_protocol.py",       # SQLite canary fixture
+    "deploy/scripts/check_owner_archive.py",                 # disposable PG
+    "deploy/scripts/check_webhook_journal.py",               # disposable PG
+    "deploy/scripts/check_fleet_pool_plan.py",               # disposable PG
+    "deploy/scripts/check_channel_rank_evidence.py",         # disposable PG
+    "deploy/scripts/check_cloud_manifest_page.py",           # disposable PG
+    "deploy/scripts/check_resource_feed_snapshot.py",        # disposable PG
+})
+
 # Имена методов драйвера, первый аргумент которых — готовый запрос.
 _DRIVER_CALLS = {"fetch", "fetchrow", "fetchval", "execute", "executemany"}
 _STARTS = re.compile(r"^\s*(SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM|WITH)\b", re.I)
@@ -84,6 +100,8 @@ def _py_files():
                 continue
             path = os.path.join(dirpath, fname)
             rel = os.path.relpath(path, ROOT).replace(os.sep, "/")
+            if rel in _FIXTURE_SQL_FILES:
+                continue
             try:
                 tree = ast.parse(open(path, encoding="utf-8", errors="ignore").read())
             except SyntaxError:
@@ -211,19 +229,18 @@ def _param_gap(sql: str) -> set[int]:
 
 def broken_queries(conn) -> list[tuple[str, str, str]]:
     """[(где, ошибка, начало запроса)] — запросы, которые Postgres не принял."""
-    async def _check():
+    async def _check(connection):
         bad: list[tuple[str, str, str]] = []
         seen: set[str] = set()
-        for i, (rel, lineno, sql) in enumerate(driver_queries()):
+        for rel, lineno, sql in driver_queries():
             if sql in seen or _allowed(rel, sql):
                 continue
             seen.add(sql)
             try:
-                await conn.execute(f"PREPARE _sqlcheck_{i} AS {sql}")
-                await conn.execute(f"DEALLOCATE _sqlcheck_{i}")
+                await connection.prepare(sql)
             except Exception as exc:
                 # Тип параметра, который Postgres не может вывести из текста,
-                # — не про схему: драйвер получает его от asyncpg. НО та же
+                # — не про схему, этой проверке недоступен вызов. НО та же
                 # ошибка приходит и на дырявую нумерацию ($2 есть, $1 нет), а
                 # это не «не выводится тип», это запрос, который падает каждый
                 # раз в проде. Такой пропускать нельзя — см. _param_gap.
@@ -235,7 +252,11 @@ def broken_queries(conn) -> list[tuple[str, str, str]]:
                             " ".join(sql.split())[:110]))
         return bad
 
-    return _run(_check())
+    async def _with_connection():
+        async with conn.acquire() as connection:
+            return await _check(connection)
+
+    return _run(_with_connection())
 
 
 # ── Тесты ─────────────────────────────────────────────────────────────────────
@@ -271,23 +292,40 @@ def test_schema_snapshot_is_complete(conn):
         assert got == 1, f"{table}.{column} нет в снимке — схема накатана не вся"
 
 
-def test_probe_catches_a_broken_query(conn):
-    """Проверка измерителя на заведомо сломанном и заведомо здоровом запросе."""
-    async def _try(sql):
-        try:
-            await conn.execute(f"PREPARE _probe_self AS {sql}")
-            await conn.execute("DEALLOCATE _probe_self")
-            return None
-        except Exception as exc:
-            return type(exc).__name__
+def test_probe_catches_a_broken_query(conn, monkeypatch):
+    """Проверяем сам пробник, а не повторяем его реализацию в тесте."""
+    path = "services/synthetic_probe.py"
+    queries = (
+        "SELECT id FROM tg_accounts WHERE owner_id=$1",
+        "SELECT id FROM tg_accounts WHERE missing_probe_column > now()",
+        "SELECT b.bot_id, b.username FROM managed_bots b GROUP BY b.bot_id",
+        "SELECT 1; SELECT 2",
+    )
+    monkeypatch.setitem(globals(), "driver_queries", lambda: (
+        (path, line, sql) for line, sql in enumerate(queries, start=1)
+    ))
+    bad = {where: error for where, error, _sql in broken_queries(conn)}
+    assert f"{path}:1" not in bad, "валидный запрос отклонён"
+    assert "missing_probe_column" in bad[f"{path}:2"]
+    assert "GROUP BY" in bad[f"{path}:3"]
+    assert "multiple commands" in bad[f"{path}:4"], (
+        "составной текст не должен попадать в режим исполнения")
 
-    assert _run(_try("SELECT id FROM tg_accounts WHERE owner_id=$1")) is None, (
-        "заведомо здоровый запрос не принят — измеритель врёт")
-    assert _run(_try("SELECT id FROM tg_accounts WHERE created_at > now()")) == (
-        "UndefinedColumnError"), "измеритель не видит несуществующую колонку"
-    assert _run(_try("SELECT b.bot_id, b.username FROM managed_bots b "
-                     "GROUP BY b.bot_id")) == "GroupingError", (
-        "измеритель не видит неверную группировку")
+
+def test_only_explicit_fixture_files_are_outside_production_schema():
+    files = {rel for rel, _tree in _py_files()}
+    assert not files.intersection(_FIXTURE_SQL_FILES)
+    assert all(os.path.isfile(os.path.join(ROOT, rel)) for rel in _FIXTURE_SQL_FILES)
+    # Незнакомый скрипт не должен пропасть из проверки по имени или каталогу.
+    assert {
+        "deploy/scripts/audit_channel_renames.py",
+        "deploy/scripts/encrypt_legacy_secrets.py",
+        "deploy/scripts/rotate_vault_key.py",
+    } <= files
+    assert "deploy/scripts/audit_channel_renames.py" in {
+        rel for rel, _line, _sql in driver_queries()
+    }
+
 
 
 # ── ON CONFLICT: PREPARE этого класса не ловит ────────────────────────────────

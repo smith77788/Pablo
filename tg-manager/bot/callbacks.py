@@ -280,6 +280,10 @@ class BmCb(CallbackData, prefix="bm"):
     op_id: int = 0
 
 
+# Navigation-only origin for the notification screens; legacy page=0 is Home.
+NOTIFY_SETTINGS_ORIGIN = 1
+
+
 class CapCb(CallbackData, prefix="cap"):
     """Кнопка «остальное не поместилось» в срезанном списке выбора.
 
@@ -827,11 +831,14 @@ class JoinReqCb(CallbackData, prefix="jreq"):
 class LeadCb(CallbackData, prefix="lead"):
     """Быстрые действия по новому пользователю из уведомления о нём.
 
-    action: crm — в CRM; wb/wm — написать от бота / от менеджера;
-    inv — выбрать ресурс; iv — ресурс выбран (arg = ключ ресурса);
-    ivs — отправить приглашение (arg = «ключ:bot|mgr»); card — карточка;
-    tpl — шаблон текста (arg = «bot|mgr:номер»); setm — назначить менеджера
-    (arg = id аккаунта); stats — аналитика; x — отменить ввод.
+    action: crm — в CRM; wb/wm — меню «написать» от бота / от менеджера;
+    wt — свой текст, ta — новый шаблон (arg = b|m); tpl — показать шаблон,
+    tps — отправить его (arg = «b|m-ключ», ключ d<n> встроенный, t<id> свой);
+    inv/ib — выбрать ресурс; iv — ресурс выбран (arg = ключ ресурса);
+    card — карточка с перепиской; setm — назначить менеджера (arg = id
+    аккаунта); pick — человек из сводки, bl — назад к сводке (arg = id
+    сводки); stats — аналитика; x — отменить ввод. В arg нельзя «:» —
+    это разделитель самого callback_data.
     """
 
     action: str

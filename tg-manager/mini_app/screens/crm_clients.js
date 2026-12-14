@@ -58,7 +58,7 @@ function renderCrmClient() {
       : '<p style="color:var(--hint)">Добавьте контакты, теги или заметки в настройках клиента.</p>'}
     <div id="crmClientStatus" role="status" aria-live="polite"></div>
     <details><summary style="min-height:44px;padding:10px 0">Другие действия</summary>
-      <button type="button" class="btn btn-s" onclick="deleteCrmClient(this)">Удалить клиентскую карточку</button>
+      <button type="button" class="btn btn-s" onclick="deleteCrmClient(this, this)">Удалить клиентскую карточку</button>
     </details>
   </div>`);
 }
@@ -174,9 +174,10 @@ async function reviewCrmClient() {
   }
 }
 
-async function deleteCrmClient(button) {
+async function deleteCrmClient(button, rowEl) {
   const state = crmClient;
-  if (!state || state.saving || !await confirmDelete('Удалить клиента из CRM и Контактов', button)) return;
+  const el = rowEl || button;
+  if (!state || state.saving || !await confirmDelete('Удалить клиента из CRM и Контактов', el)) return;
   if (state !== crmClient || state.saving || !crmClientIsVisible()) return;
   state.saving = true;
   button.disabled = true;

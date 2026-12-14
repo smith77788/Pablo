@@ -282,6 +282,7 @@ def _wrap_client_flood_floor(client, account_id):
     from services import flood_engine as _fe
 
     from services import account_gate as _gate
+    from services import pace_guard as _pg
 
     async def _call(sender, request, *a, **k):
         names = _request_names(request)
@@ -312,6 +313,16 @@ def _wrap_client_flood_floor(client, account_id):
                 break
             inline_budget -= left
             await asyncio.sleep(left)
+        # Предохранитель темпа (services/pace_guard): интервал, лимит в час и
+        # в сутки на аккаунт по виду действия. Короткий остаток интервала
+        # выжидает сам, дольше — отказ той же FloodWaitError с остатком.
+        # Действие считается ДО отправки: ушедший запрос, на который ответ не
+        # пришёл, для Telegram всё равно был.
+        _in_op = _gate.in_operation()
+        _kinds = await _pg.guard(aid, request, in_operation=_in_op,
+                                 to_a_person=_gate._to_a_person)
+        if _kinds:
+            _pg.note_sent(aid, _kinds)
         try:
             _res = await _orig_call(sender, request, *a, **k)
             if not _gate.in_operation():
@@ -320,6 +331,9 @@ def _wrap_client_flood_floor(client, account_id):
         except Exception as e:
             if type(e).__name__ == "FloodWaitError":
                 secs = getattr(e, "seconds", 0) or 0
+                # Настоящая пауза Telegram: отметка «пауза наша» больше не
+                # верна, флуд обязан засчитаться как флуд.
+                _pg.clear_self_imposed(aid)
                 for n in names:
                     _fe.note_floor(aid, n, secs)
             else:
@@ -1349,35 +1363,6 @@ def format_telegram_join_ref_display(value: str) -> str:
     return f"@{ref_value}"
 
 
-def _select_report_option_for_reason(options: list, reason: str) -> bytes | None:
-    """Pick the best report option Telegram offered for the requested reason."""
-    hints = {
-        "spam": ("spam", "unwanted", "advertising", "unsolicited", "спам", "реклам"),
-        "violence": ("violence", "violent", "harm", "abuse", "насил", "жест"),
-        "pornography": ("porn", "sexual", "adult", "explicit", "nudity", "порно"),
-        "childabuse": ("child", "minor", "children", "underage", "csam", "дет"),
-        "copyright": ("copyright", "dmca", "intellectual", "автор"),
-        "drugs": ("drug", "substance", "narcotic", "нарко"),
-        "personal": ("personal", "private", "privacy", "личн", "данн"),
-        "fake": ("fake", "scam", "fraud", "impersonat", "мошен", "фейк"),
-        "other": ("other", "else", "другое", "иное"),
-        "weapons": ("weapon", "arms", "firearm", "explosive", "оружи"),
-        "terrorism": ("terror", "extremi", "incit", "террор", "экстрем"),
-        "fraud": ("fraud", "scam", "financial", "мошен", "финанс"),
-        "escort": ("escort", "prostit", "sexual", "услуг", "сексуальн"),
-        "geo": ("geo", "irrelevant", "geography", "геогр"),
-    }.get(reason, ())
-    for opt in options:
-        text = (getattr(opt, "text", "") or "").lower()
-        if any(hint in text for hint in hints):
-            value = getattr(opt, "option", None)
-            if value is not None:
-                return value
-    if options:
-        return getattr(options[0], "option", None)
-    return None
-
-
 async def _submit_message_report(
     client: Any,
     request_cls: Any,
@@ -1387,67 +1372,22 @@ async def _submit_message_report(
     reason: str,
     stage: str,
 ) -> bool:
-    """Submit a message report using Telegram's option-based flow."""
-    from telethon.tl.types import (
-        ReportResultAddComment,
-        ReportResultChooseOption,
-        ReportResultReported,
-    )
+    """Жалоба на сообщения через опционный поток, строго по реальному поводу.
 
-    async def _traverse(option: bytes, depth: int) -> bool:
-        if depth > 5:
-            return False
-        try:
-            result = await asyncio.wait_for(
-                client(
-                    request_cls(
-                        peer=peer_obj,
-                        id=msg_ids,
-                        option=option,
-                        message=comment if depth > 0 else "",
-                    )
-                ),
-                timeout=_OP_TIMEOUT,
-            )
-        except Exception as exc:
-            log.warning("%s: %s", stage, exc)
-            return False
-        if isinstance(result, ReportResultReported):
-            return True
-        if isinstance(result, ReportResultAddComment):
-            try:
-                final = await asyncio.wait_for(
-                    client(
-                        request_cls(
-                            peer=peer_obj,
-                            id=msg_ids,
-                            option=result.option,
-                            message=comment,
-                        )
-                    ),
-                    timeout=_OP_TIMEOUT,
-                )
-                return isinstance(final, ReportResultReported)
-            except Exception as exc:
-                log.warning("%s: %s", stage, exc)
-                return False
-        if isinstance(result, ReportResultChooseOption):
-            options = result.options or []
-            preferred = _select_report_option_for_reason(options, reason)
-            ordered: list[bytes] = []
-            if preferred is not None:
-                ordered.append(preferred)
-            for opt in options:
-                value = getattr(opt, "option", None)
-                if value is not None and value != preferred:
-                    ordered.append(value)
-            for value in ordered:
-                await asyncio.sleep(random.uniform(0.25, 0.75))
-                if await _traverse(value, depth + 1):
-                    return True
+    Делегирует в общий честный поток (services.report_target.submit_message_report):
+    на каждом шаге выбора берётся только совпадающая с нарушением опция (или
+    честное «Другое»), без перебора всех вариантов подряд — тот перебор отправлял
+    жалобу под той причиной, что примет Telegram, а не под реальной.
+    """
+    from services.report_target import submit_message_report
+    try:
+        return await submit_message_report(
+            client, request_cls, peer_obj, msg_ids, reason, comment,
+            timeout=_OP_TIMEOUT,
+            pre_sleep=lambda: asyncio.sleep(random.uniform(0.25, 0.75)))
+    except Exception as exc:
+        log.warning("%s: %s", stage, exc)
         return False
-
-    return await _traverse(b"", 0)
 
 
 # ── Отпечатки клиента: СТАРЕЮЩИЙ АКТИВ, требует регулярной актуализации ───────
@@ -5249,6 +5189,7 @@ async def _check_all_sessions(pool: "asyncpg.Pool", bot=None) -> None:
             _leased = await _opw.try_claim_session_monitor(
                 pool, _owner, acc["id"], revision=acc["health_state_revision"],
                 proxy_url=acc["proxy_url"], relay_url=acc["cf_relay_url"],
+                session_str=acc.get("session_str"),
             )
         except Exception as exc:
             log.warning("session_health: admission unconfirmed (%s)", type(exc).__name__)
@@ -6413,6 +6354,142 @@ async def send_bot_start(
             await safe_disconnect(client)
         except Exception:
             log_exc_swallow(log, "Сбой в send_bot_start")
+
+
+async def send_bot_start_rhythm(
+    session_string: str,
+    bot_username: str,
+    payload: str | None = None,
+    *,
+    count: int = 1,
+    gap_s: float = 0.0,
+    _acc: dict | None = None,
+) -> dict:
+    """N × /start боту с интервалом gap_s, ОДНО подключение на аккаунт.
+
+    Раньше каждый /start поднимал свою сессию (connect+resolve+send+disconnect)
+    — секунды на старт вместо миллисекунд ритма. Здесь клиент один: resolve
+    цели один раз, дальше только send_message.
+
+    Returns {"ok": N, "failed": M, "error": ...} — error только если сессия
+    не поднялась / бот не найден / flood/ban на первом же шаге.
+    """
+    if not session_string:
+        return {"error": "session_str отсутствует — сессия недоступна", "ok": 0, "failed": 1}
+    target = (bot_username or "").strip().lstrip("@")
+    if not target:
+        return {"error": "Не указан бот", "ok": 0, "failed": 1}
+    count = max(1, int(count or 1))
+    gap_s = max(0.0, float(gap_s or 0.0))
+    text = f"/start {payload}" if payload else "/start"
+    from telethon.errors import (
+        FloodWaitError,
+        UserDeactivatedBanError,
+        UsernameNotOccupiedError,
+        UsernameInvalidError,
+    )
+
+    client = _make_client(session_string, _acc)
+    ok = 0
+    failed = 0
+    last_err = None
+    # В burst не держим 45 с: Telethon на одном сокете валился от залпа
+    # из 64 долгих RPC — 2 /start и зависание до таймаута.
+    burst_timeout = min(_OP_TIMEOUT, 2.0)
+    entity = None
+
+    async def _one_send() -> str | dict:
+        try:
+            await asyncio.wait_for(client.send_message(entity, text), timeout=burst_timeout)
+            return "ok"
+        except asyncio.TimeoutError:
+            return {"error": f"send /start > {burst_timeout:.0f}s — соединение не отвечает"}
+        except FloodWaitError as fw:
+            return {"flood_wait": int(getattr(fw, "seconds", 0) or 0),
+                    "error": f"FloodWait {fw.seconds}с"}
+        except UserDeactivatedBanError as e:
+            return {"banned": True, "error": f"Аккаунт заблокирован: {e}"}
+        except (OSError, ConnectionError) as e:
+            busy = _busy_session_result(e)
+            if busy is not None:
+                return busy
+            return {"proxy_error": True, "error": f"Ошибка сети: {e}"}
+        except Exception as e:
+            return {"error": str(e)[:200]}
+
+    try:
+        await _connect_and_track(client, _acc, "bot_start")
+        entity = await asyncio.wait_for(client.get_entity(target), timeout=_OP_TIMEOUT)
+        # Burst: параллельные send небольшими пачками. Без sleep между ними.
+        if gap_s <= 0.005:
+            burst = 8
+            pending = count
+            while pending > 0 and not last_err:
+                n = min(burst, pending)
+                outs = await asyncio.gather(*(_one_send() for _ in range(n)))
+                for out in outs:
+                    if out == "ok":
+                        ok += 1
+                    else:
+                        failed += 1
+                        if isinstance(out, dict) and not last_err:
+                            last_err = out
+                # Flood/ban — стоп аккаунта; таймаут считаем ошибкой и идём дальше
+                # до исчерпания лимита, но не висим 45 с на каждой пачке.
+                if last_err and (last_err.get("flood_wait") is not None
+                                 or last_err.get("banned") or last_err.get("proxy_error")):
+                    break
+                pending -= n
+        else:
+            for n in range(count):
+                out = await _one_send()
+                if out == "ok":
+                    ok += 1
+                    last_err = None
+                else:
+                    failed += 1
+                    if isinstance(out, dict):
+                        last_err = out
+                        break
+                if gap_s > 0 and n + 1 < count:
+                    await asyncio.sleep(gap_s)
+        if ok == 0 and last_err:
+            return {**last_err, "ok": 0, "failed": failed or 1}
+        out = {"ok": ok, "failed": failed, "error": (last_err or {}).get("error")}
+        if last_err:
+            if last_err.get("flood_wait") is not None:
+                out["flood_wait"] = last_err.get("flood_wait")
+            if last_err.get("banned"):
+                out["banned"] = True
+            if last_err.get("proxy_error"):
+                out["proxy_error"] = True
+        return out
+    except asyncio.TimeoutError:
+        _record_proxy_fail(_acc, "bot_start")
+        return {"error": "Timeout при подключении — прокси недоступен",
+                "proxy_error": True, "ok": 0, "failed": count}
+    except (OSError, ConnectionError) as e:
+        _busy = _busy_session_result(e)
+        if _busy is not None:
+            return {**_busy, "ok": 0, "failed": count}
+        _record_proxy_fail(_acc, "bot_start")
+        return {"error": f"Ошибка сети (прокси?): {e}", "proxy_error": True,
+                "ok": 0, "failed": count}
+    except Exception as e:
+        if isinstance(e, FloodWaitError):
+            return {"error": f"FloodWait {e.seconds}с — подождите перед запуском бота",
+                    "flood_wait": e.seconds, "ok": 0, "failed": count}
+        if isinstance(e, UserDeactivatedBanError):
+            return {"error": f"Аккаунт заблокирован: {e}", "banned": True, "ok": 0, "failed": count}
+        if isinstance(e, (UsernameNotOccupiedError, UsernameInvalidError)):
+            return {"error": "Бот не найден — проверьте username", "ok": 0, "failed": count}
+        log.exception("send_bot_start_rhythm error: %s", e)
+        return {"error": str(e)[:200], "ok": 0, "failed": count}
+    finally:
+        try:
+            await safe_disconnect(client)
+        except Exception:
+            log_exc_swallow(log, "Сбой в send_bot_start_rhythm")
 
 
 async def leave_channel(
@@ -8320,6 +8397,7 @@ async def post_to_channel(
     media_type: str | None = None,
     media_bytes: bytes | None = None,
     media_filename: str = "media",
+    media_items: list[tuple[bytes, str]] | None = None,
 ) -> dict:
     """Post a text (or media+caption) message to a channel/group.
 
@@ -8342,7 +8420,7 @@ async def post_to_channel(
             "error": "Неверный формат. Укажите @PostBot и один код публикации",
             "validation_error": True,
         }
-    if postbot_reference and (media_bytes or media_file_id):
+    if postbot_reference and (media_bytes or media_file_id or media_items):
         return {
             "error": (
                 "Публикация PostBot уже содержит собственные вложения. "
@@ -8424,11 +8502,33 @@ async def post_to_channel(
                 postbot_reference,
                 timeout=_OP_TIMEOUT,
             )
-        elif media_bytes and media_type:
+        elif media_items and len(media_items) > 1:
+            # Альбом (media group): Telethon шлёт список файлов одной группой.
+            # Подпись у альбома одна — на первом вложении, Telegram покажет её
+            # под всей группой.
+            import io as _io
+            _files = []
+            for _mb, _fn in media_items[:10]:
+                _fo = _io.BytesIO(_mb)
+                _fo.name = _fn or "media"
+                _files.append(_fo)
+            msg = await asyncio.wait_for(
+                client.send_file(peer, file=_files, caption=text, parse_mode="html"),
+                timeout=_OP_TIMEOUT,
+            )
+            # send_file со списком возвращает список сообщений — для msg_id берём первое.
+            if isinstance(msg, (list, tuple)) and msg:
+                msg = msg[0]
+        elif (media_bytes and media_type) or media_items:
             # Send media via raw bytes (Bot API file_ids don't work in MTProto/Telethon).
             import io as _io
-            file_obj = _io.BytesIO(media_bytes)
-            file_obj.name = media_filename
+            if media_items:
+                _mb, _fn = media_items[0]
+                file_obj = _io.BytesIO(_mb)
+                file_obj.name = _fn or media_filename
+            else:
+                file_obj = _io.BytesIO(media_bytes)
+                file_obj.name = media_filename
             msg = await asyncio.wait_for(
                 client.send_file(peer, file=file_obj, caption=text, parse_mode="html"),
                 timeout=_OP_TIMEOUT,
@@ -8526,36 +8626,51 @@ async def report_peer(
 ) -> bool:
     """Report a channel/user to Telegram moderators.
 
-    reason: 'spam' | 'violence' | 'pornography' | 'childabuse' | 'copyright' | 'other'
+    reason: 'spam' | 'violence' | 'porn' | 'childabuse' | 'csam' | 'other' | …
+    Цель — через общий services.report_target (t.me/ссылка/приватный инвайт).
+    Неизвестный повод НЕ подменяется на Spam — только Other.
     """
     from telethon.tl.functions.account import ReportPeerRequest
     from telethon.tl.types import (
-        InputReportReasonSpam,
-        InputReportReasonViolence,
-        InputReportReasonPornography,
         InputReportReasonChildAbuse,
         InputReportReasonCopyright,
+        InputReportReasonFake,
+        InputReportReasonIllegalDrugs,
         InputReportReasonOther,
+        InputReportReasonPersonalDetails,
+        InputReportReasonPornography,
+        InputReportReasonSpam,
+        InputReportReasonViolence,
     )
+    from services.report_target import ReportTargetUnresolvable, resolve_report_target
 
     reason_map = {
         "spam": InputReportReasonSpam(),
         "violence": InputReportReasonViolence(),
+        "porn": InputReportReasonPornography(),
         "pornography": InputReportReasonPornography(),
         "childabuse": InputReportReasonChildAbuse(),
+        "csam": InputReportReasonChildAbuse(),
+        "drugs": InputReportReasonIllegalDrugs(),
+        "fake": InputReportReasonFake(),
+        "personal": InputReportReasonPersonalDetails(),
         "copyright": InputReportReasonCopyright(),
         "other": InputReportReasonOther(),
     }
-    tg_reason = reason_map.get(reason, InputReportReasonSpam())
+    # Незнакомый ключ → Other (честный общий повод), НЕ Spam.
+    tg_reason = reason_map.get(reason, InputReportReasonOther())
     client = _make_client(session_string, _acc)
     try:
         await asyncio.wait_for(client.connect(), timeout=_CONNECT_TIMEOUT)
-        entity = await asyncio.wait_for(client.get_entity(peer_username.lstrip("@")), timeout=_OP_TIMEOUT)
+        entity, _joined = await resolve_report_target(client, peer_username)
         await asyncio.wait_for(
             client(ReportPeerRequest(
                 peer=entity, reason=tg_reason, message=message)),
             timeout=_OP_TIMEOUT)
         return True
+    except ReportTargetUnresolvable as exc:
+        log.info("report_peer target=%s недоступна: %s", peer_username, exc.user_message)
+        return False
     except Exception as e:
         log.exception("report_peer error: %s", e)
         return False
@@ -8649,8 +8764,10 @@ async def report_peer_deep(
     reason_map: dict = {
         "spam": InputReportReasonSpam(),
         "violence": InputReportReasonViolence(),
+        "porn": InputReportReasonPornography(),
         "pornography": InputReportReasonPornography(),
         "childabuse": InputReportReasonChildAbuse(),
+        "csam": InputReportReasonChildAbuse(),
         "copyright": InputReportReasonCopyright(),
         "other": InputReportReasonOther(),
     }
@@ -8666,32 +8783,22 @@ async def report_peer_deep(
             reason_map[_key] = getattr(_tlt, _type_name)()
         except Exception:
             log_exc_swallow(log, "Сбой в report_peer_deep")
-    # Escalation: primary → all applicable secondary reasons
-    _escalation: dict[str, list[str]] = {
-        "childabuse": ["pornography", "violence", "drugs", "spam", "other"],
-        "drugs": ["childabuse", "violence", "spam", "other"],
-        "violence": ["childabuse", "spam", "drugs", "fake", "other"],
-        "pornography": ["childabuse", "spam", "other", "violence"],
-        "spam": ["other", "violence", "personal", "fake"],
-        "other": ["spam", "violence", "pornography", "drugs"],
-        "copyright": ["spam", "other"],
-    }
-
     _report_bots: dict[str, str] = {
         "childabuse": "stopCA",
+        "csam": "stopCA",
         "drugs": "stopCA",
         "violence": "notoscam",
         "other": "notoscam",
         "spam": "notoscam",
+        "porn": "notoscam",
         "pornography": "notoscam",
     }
 
+    # Повод — СТРОГО по реальному нарушению. Прежняя «эскалация» добавляла к
+    # поводу более тяжёлые причины (порнография → ещё и насилие над детьми) —
+    # подмена на тяжёлую, ровно то, на что жаловался владелец. Повод ровно один.
     tg_reason = reason_map.get(reason, InputReportReasonOther())
-    # Build ordered reason cycle: primary first, then all secondary
     all_reasons_cycle = [tg_reason]
-    for sec_key in _escalation.get(reason, []):
-        if sec_key in reason_map:
-            all_reasons_cycle.append(reason_map[sec_key])
 
     result = {
         "peer_reported": False,
@@ -8717,7 +8824,11 @@ async def report_peer_deep(
     client = timeboxed(client)
     try:
         await asyncio.wait_for(client.connect(), timeout=_CONNECT_TIMEOUT)
-        entity = await client.get_entity(peer_username.lstrip("@"))
+        # Единый резолв (t.me/инвайт/паблик) — см. services.report_target.
+        from services.report_target import resolve_report_target
+
+        entity, _joined = await resolve_report_target(
+            client, peer_username, timeout=_OP_TIMEOUT, full_entity=True)
         is_channel = isinstance(entity, Channel)
 
         # ── 1. ReportPeer — все причины по кругу ──────────────────────────
@@ -8766,7 +8877,13 @@ async def report_peer_deep(
                 await client(JoinChannelRequest(entity))
                 result["joined"] = True
                 # Обновляем entity после join — access hash обновляется в сессии
-                entity = await client.get_entity(peer_username.lstrip("@"))
+                from telethon.tl.types import InputChannel
+
+                try:
+                    entity = await client.get_entity(
+                        InputChannel(entity.id, getattr(entity, "access_hash", 0)))
+                except Exception:
+                    entity = await client.get_entity(entity)
                 await asyncio.sleep(random.uniform(2.0, 4.5))
             except Exception as e:
                 log.warning("report_peer_deep[3/join]: %s", e)
@@ -9047,10 +9164,10 @@ async def report_peer_deep_v2(  # noqa: C901
         ChannelParticipantsAdmins,
         ReactionEmoji,
         InputMessagesFilterPinned,
-        ReportResultAddComment,
-        ReportResultChooseOption,
-        ReportResultReported,
     )
+    # Опционный поток жалобы на сообщения (строго по реальному поводу) — общий с
+    # массовой жалобой, живёт в services.report_target.
+    from services.report_target import submit_message_report
 
     _RPP = None
     try:
@@ -9092,8 +9209,14 @@ async def report_peer_deep_v2(  # noqa: C901
     _rm: dict = {
         "spam": InputReportReasonSpam(),
         "violence": InputReportReasonViolence(),
+        # `porn` — ключ reporter_engine / abuse_report (Мини-апп, единый модуль
+        # Жалоб); `pornography` — ключ старого report_peer_deep. Без алиаса
+        # жалоба на порно уходила как Other.
+        "porn": InputReportReasonPornography(),
         "pornography": InputReportReasonPornography(),
         "childabuse": InputReportReasonChildAbuse(),
+        "child_abuse": InputReportReasonChildAbuse(),
+        "csam": InputReportReasonChildAbuse(),
         "copyright": InputReportReasonCopyright(),
         "other": InputReportReasonOther(),
     }
@@ -9109,22 +9232,8 @@ async def report_peer_deep_v2(  # noqa: C901
             _rm[_rk] = getattr(_tlt, _tn)()
         except Exception as e:
             log.debug("rpv2: reason_map import %s: %s", _tn, e)
+    _rm["fake_account"] = _rm.get("fake")
 
-    _escalation: dict[str, list[str]] = {
-        "childabuse": ["pornography", "violence", "drugs", "spam", "other"],
-        "csam": ["pornography", "violence", "drugs", "spam", "other"],
-        "drugs": ["childabuse", "violence", "spam", "other"],
-        "violence": ["childabuse", "spam", "drugs", "fake", "other"],
-        "terrorism": ["childabuse", "violence", "spam", "drugs", "other"],
-        "pornography": ["childabuse", "spam", "other", "violence"],
-        "escort": ["pornography", "childabuse", "spam", "other"],
-        "spam": ["other", "violence", "personal", "fake"],
-        "other": ["spam", "violence", "pornography", "drugs"],
-        "copyright": ["spam", "other"],
-        "fraud": ["spam", "other", "fake", "violence"],
-        "weapons": ["violence", "spam", "other"],
-        "darknet": ["spam", "other", "drugs"],
-    }
     # Несколько ботов-получателей доказательств — по типу нарушения.
     # Пересылка в несколько независимых инстанций усиливает сигнал.
     _fwd_bots_multi: dict[str, list[str]] = {
@@ -9135,14 +9244,18 @@ async def report_peer_deep_v2(  # noqa: C901
         "fraud": ["notoscam"],
         "escort": ["stopCA", "notoscam"],
         "spam": ["notoscam"],
+        "porn": ["notoscam", "stopCA"],
         "pornography": ["notoscam", "stopCA"],
         "other": ["notoscam"],
     }
 
+    # Повод жалобы — СТРОГО по реальному нарушению, выбранному оператором.
+    # Раньше здесь была «эскалация»: к поводу добавлялась пачка более тяжёлых
+    # причин (порнография → ещё и насилие над детьми, спам → насилие), и жалоба
+    # уходила под обвинением тяжелее реального. Это и была жалоба владельца —
+    # причина обязана совпадать с нарушением, без подмены на тяжёлую.
     tg_reason = _rm.get(reason, InputReportReasonOther())
-    all_reasons: list = [tg_reason] + [
-        _rm[k] for k in _escalation.get(reason, []) if k in _rm
-    ]
+    all_reasons: list = [tg_reason]
     _raw_pool: list[str] = msg_messages or ([message] if message else [])
     msg_pool: list[str] = [t for t in _raw_pool if t.strip()] or [
         "Report: inappropriate content"
@@ -9196,155 +9309,29 @@ async def report_peer_deep_v2(  # noqa: C901
     async def _timed(coro, timeout: float = 15.0):
         return await asyncio.wait_for(coro, timeout=timeout)
 
-    def _select_report_option(options: list) -> bytes | None:
-        """Pick best-matching option by reason. Returns bytes option value or None."""
-        hints = {
-            "spam": (
-                "spam",
-                "спам",
-                "unwanted",
-                "advertising",
-                "реклам",
-                "unsolicited",
-            ),
-            "violence": (
-                "violence",
-                "violent",
-                "насил",
-                "жест",
-                "жестокост",
-                "harm",
-                "abuse",
-                "hurt",
-            ),
-            "pornography": (
-                "porn",
-                "sexual",
-                "adult",
-                "порно",
-                "сексу",
-                "18+",
-                "explicit",
-                "nudity",
-            ),
-            "childabuse": (
-                "child",
-                "minor",
-                "children",
-                "дет",
-                "несовершен",
-                "csam",
-                "underage",
-                "abuse",
-            ),
-            "copyright": ("copyright", "автор", "dmca", "intellectual", "авторск"),
-            "drugs": (
-                "drug",
-                "нарко",
-                "substance",
-                "наркотик",
-                "нарк",
-                "illegal substance",
-                "narcotic",
-            ),
-            "personal": ("personal", "private", "личн", "privacy", "данн"),
-            "fake": (
-                "fake",
-                "scam",
-                "fraud",
-                "фейк",
-                "мошен",
-                "impersonat",
-                "phishing",
-            ),
-            "other": ("other", "другое", "else", "иное", "прочее"),
-            "weapons": ("weapon", "оружи", "arms", "firearm", "explosive"),
-            "terrorism": ("terror", "extremi", "террор", "экстрем", "incit"),
-            "fraud": ("fraud", "scam", "мошен", "financial", "финанс"),
-            "escort": ("escort", "prostit", "услуг", "сексуальн"),
-            "geo": ("geo", "irrelevant", "geography", "геогр", "not relevant"),
-        }.get(reason, ())
-        opt_texts = [f"'{(getattr(o, 'text', '') or '')}'" for o in options]
-        log.debug("rpv2 option_select reason=%s available=%s", reason, opt_texts)
-        for opt in options:
-            text = (getattr(opt, "text", "") or "").lower()
-            if any(hint in text for hint in hints):
-                val = getattr(opt, "option", None)
-                if val is not None:
-                    return val
-        # Fallback: первый доступный вариант
-        if options:
-            val = getattr(options[0], "option", None)
-            if val is not None:
-                return val
-        log.warning("rpv2 option_select: no option bytes in %s", opt_texts)
-        return None
-
     async def _report_message_ids(
         peer_obj, msg_ids: list[int], comment: str, stage: str
     ) -> bool:
-        """BFS через все доступные опции жалобы. Пробует ВСЕ пути до ReportResultReported.
-        В отличие от линейного перебора — не сдаётся при первом несовпадении.
+        """Жалоба на сообщения через опционный поток, СТРОГО по реальному поводу.
+
+        Раньше здесь был обход-BFS, перебиравший ВСЕ варианты до первого
+        принятого, — то есть жалоба уходила под той причиной, что примет
+        Telegram, а не под реальной (подмена на более тяжёлую). Теперь на каждом
+        шаге выбора берётся только совпадающий с нарушением повод (или честное
+        «Другое»), общий опционный поток — в services.report_target. Нет честной
+        опции → жалоба не отправляется.
         """
-
-        async def _traverse(opt_bytes: bytes, depth: int) -> bool:
-            if depth > 5:
-                return False
-            try:
-                result = await _timed(
-                    client(
-                        MsgReportRequest(
-                            peer=peer_obj,
-                            id=msg_ids,
-                            option=opt_bytes,
-                            message=comment if depth > 0 else "",
-                        )
-                    ),
-                    20.0,
-                )
-            except Exception as e:
-                err = str(e)
-                _record_error(stage, e)
-                if "FLOOD_WAIT" in err.upper():
-                    await asyncio.sleep(_flood(err))
-                return False
-            if isinstance(result, ReportResultReported):
-                return True
-            if isinstance(result, ReportResultAddComment):
-                try:
-                    final = await _timed(
-                        client(
-                            MsgReportRequest(
-                                peer=peer_obj,
-                                id=msg_ids,
-                                option=result.option,
-                                message=comment,
-                            )
-                        ),
-                        15.0,
-                    )
-                    return isinstance(final, ReportResultReported)
-                except Exception as e:
-                    _record_error(stage, e)
-                    return False
-            if isinstance(result, ReportResultChooseOption):
-                opts = result.options or []
-                # Сначала пробуем лучшее совпадение, затем остальные по порядку
-                best_bytes = _select_report_option(opts)
-                ordered: list[bytes] = []
-                if best_bytes is not None:
-                    ordered.append(best_bytes)
-                for o in opts:
-                    v = getattr(o, "option", None)
-                    if v is not None and v != best_bytes:
-                        ordered.append(v)
-                for opt_val in ordered:
-                    await asyncio.sleep(random.uniform(0.4, 1.0))
-                    if await _traverse(opt_val, depth + 1):
-                        return True
+        try:
+            return await submit_message_report(
+                client, MsgReportRequest, peer_obj, msg_ids, reason, comment,
+                timeout=20.0,
+                pre_sleep=lambda: asyncio.sleep(random.uniform(0.4, 1.0)))
+        except Exception as e:
+            err = str(e)
+            _record_error(stage, e)
+            if "FLOOD_WAIT" in err.upper():
+                await asyncio.sleep(_flood(err))
             return False
-
-        return await _traverse(b"", 0)
 
     client = _make_client(session_string, _acc)
     # Потолок на КАЖДЫЙ запрос: см. _Timeboxed. Одной строкой вместо
@@ -9495,7 +9482,15 @@ async def report_peer_deep_v2(  # noqa: C901
                         str(_gcr_e)[:80],
                     )
                     try:
-                        entity = await _timed(client.get_entity(peer), 8.0)
+                        # Обновление после join — через InputChannel(id, access_hash),
+                        # а НЕ get_entity(peer): для приватного инвайта `peer` —
+                        # «+HASH», и get_entity его не резолвит.
+                        from telethon.tl.types import InputChannel as _IC
+
+                        entity = await _timed(
+                            client.get_entity(
+                                _IC(entity.id, getattr(entity, "access_hash", 0))),
+                            8.0)
                         log.info(
                             "rpv2[3/get_entity] acc=%s ah=%s",
                             acc_id,

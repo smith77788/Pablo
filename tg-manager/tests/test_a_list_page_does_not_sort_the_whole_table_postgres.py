@@ -31,7 +31,7 @@ import pytest
 
 DSN = os.getenv("INFRAGRAM_TEST_DSN", "")
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-MIGRATION = ROOT / "schema_v429_page_order_indexes.sql"
+MIGRATION = ROOT / "schema_v436_page_order_indexes.sql"
 
 
 def test_the_migration_is_in_place_and_locked():

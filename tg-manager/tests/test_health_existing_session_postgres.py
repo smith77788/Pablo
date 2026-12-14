@@ -72,6 +72,22 @@ async def test_queue_records_busy_session_as_unchecked_without_reactivating(monk
         key = am._session_key(stored, {"id": aid})
         assert am._try_acquire_session(key)
         worker.init_op_worker_pool(pool)
+        # Сброс аренды/окна replica_guard: фоновые циклы прошлых тестов
+        # иначе дают acquire=False и «pool is closing» на claim.
+        from services import replica_guard as _rguard
+        monkeypatch.setattr(_rguard, "_lease_held_by", None)
+        monkeypatch.setattr(_rguard, "_local_lease_windows", {})
+        # Хвостовые задачи прошлых тестов держат claim на уже мёртвом пуле
+        # («pool is closing») и снимают op_id из реестра до нашего _process_pending.
+        for _t in list(worker._active_op_tasks):
+            _t.cancel()
+        worker._active_op_ids.clear()
+        worker._active_op_tasks.clear()
+        # Хвостовые pending/running других тестов шардa; СВОЙ op уже вставлен.
+        await pool.execute(
+            "DELETE FROM operation_queue WHERE status IN ('pending','running') AND id != $1",
+            oid)
+
         task = None
         try:
             await worker._process_pending(pool, None, slot_cap=1)

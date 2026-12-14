@@ -134,7 +134,12 @@ def test_confirming_functions_accept_the_element():
             continue
         sig = re.search(r"^(?:async )?function " + re.escape(name) + r"\s*\(([^)]*)\)", SRC, re.M)
         params = [p.strip() for p in sig.group(1).split(",") if p.strip()]
-        assert len(params) >= 2, f"{name}: нет параметра под элемент строки"
+        # Элемент приходит ПОСЛЕДНИМ аргументом (это и стережёт
+        # test_call_sites_pass_the_element: последний аргумент разметки — `this`).
+        # У строки списка это `(id, el)`, у экрана-карточки удаляемое берётся из
+        # состояния, и элемент — единственный аргумент (`deleteCrmClient(button)`).
+        # Поэтому требуем хотя бы один параметр под элемент, а не ровно два.
+        assert len(params) >= 1, f"{name}: нет параметра под элемент строки"
 
 
 def _menu_calls(name: str) -> list[str]:

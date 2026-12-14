@@ -182,3 +182,44 @@ def test_pending_replacement_is_found(pool):
         assert _run(w.pending_replacement_op(pool, OWNER, CH + 2)) is None
     finally:
         _run(pool.execute("DELETE FROM operation_queue WHERE owner_id=$1", OWNER))
+
+
+def test_full_check_marks_on_live_db(pool):
+    from services import tg_block_watch as w
+    _run(_clean(pool))
+    _run(_add_channels(pool, 2))
+    _run(w.sync_partial(pool, OWNER, {CH + 1: "спам — только iOS"}, [CH + 2]))
+    assert _run(w.set_search_hidden(pool, OWNER, CH + 2, True)) is True
+    assert _run(w.set_search_hidden(pool, OWNER, CH + 2, True)) is False
+    rows = {r["channel_id"]: r for r in _run(pool.fetch(
+        "SELECT channel_id, tg_partial_reason, tg_search_hidden_at FROM managed_channels "
+        "WHERE owner_id=$1", OWNER))}
+    assert rows[CH + 1]["tg_partial_reason"] == "спам — только iOS"
+    assert rows[CH + 2]["tg_search_hidden_at"] is not None
+    _run(w.sync_partial(pool, OWNER, {}, [CH + 1]))
+    assert _run(pool.fetchval("SELECT tg_partial_reason FROM managed_channels "
+                              "WHERE channel_id=$1", CH + 1)) is None
+
+    _run(pool.execute(
+        "INSERT INTO managed_bots (token, bot_id, username, added_by) "
+        "VALUES ('tgb-test-token-2', $1, 'livebot', $2)", OWNER * 10 + 1, OWNER))
+    assert _run(w.mark_bot_blocked(pool, OWNER, OWNER * 10 + 1, "спам")) is True
+    assert _run(w.mark_bot_blocked(pool, OWNER, OWNER * 10 + 1, "спам")) is False
+    counts = _run(pool.fetchrow(w._WAVE_COUNTS_SQL, OWNER, 60, 3))
+    assert counts["dead_bots"] == 1, "заблокированный бот с живым токеном не попал в волну"
+    assert _run(w.clear_bot_blocked(pool, OWNER, OWNER * 10 + 1)) is True
+
+
+def test_due_owners_skip_recently_checked(pool):
+    from services import operation_bus, tg_block_watch as w
+    _run(_clean(pool))
+    _run(pool.execute("DELETE FROM operation_queue WHERE owner_id=$1", OWNER))
+    _run(_add_channels(pool, 1))
+    due = lambda: {int(r["owner_id"]) for r in _run(pool.fetch(w._DUE_OWNERS_SQL, 24, 100000))}  # noqa: E731
+    assert OWNER in due()
+    _run(operation_bus.submit(pool, OWNER, "check_owned_restrictions",
+                              {"owner_id": OWNER, "scheduled": True}, total_items=1))
+    try:
+        assert OWNER not in due(), "проверка поставлена второй раз за сутки"
+    finally:
+        _run(pool.execute("DELETE FROM operation_queue WHERE owner_id=$1", OWNER))

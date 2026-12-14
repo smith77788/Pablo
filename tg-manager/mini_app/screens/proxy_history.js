@@ -13,41 +13,91 @@
 
 let PXH_ID = 0, PXH_LABEL = '', PXH_ROWS = [], PXH_SUM = null;
 const PXH_PAGE_SIZE = 60;
+let PXH_VIEW = null;
+
+function _pxhCurrent(view) {
+  return PXH_VIEW === view && view.scope === _editorAuth() &&
+    document.getElementById('pxhMbg')?.classList.contains('show');
+}
+
+function _pxhPage(d, offset) {
+  if (!Array.isArray(d?.items) || d.page?.offset !== offset ||
+      d.page?.shown !== d.items.length || d.items.length > PXH_PAGE_SIZE ||
+      d.items.some(row => !row || typeof row !== 'object' || Array.isArray(row)) ||
+      typeof d.page?.has_more !== 'boolean' ||
+      (d.page.has_more && d.items.length === 0)) {
+    throw new Error('Сервер не вернул полную страницу');
+  }
+  return d;
+}
+
+function _pxhRead(view, offset) {
+  return api('/api/miniapp/proxy/' + view.id + '/history'
+    + '?limit=' + PXH_PAGE_SIZE + '&offset=' + offset, {
+    editorScope: view.scope, editorActive: () => _pxhCurrent(view),
+  });
+}
 
 async function pxHistory(id, label) {
   PXH_ID = Number(id);
   PXH_LABEL = String(label || '');
+  const view = {id: PXH_ID, label: PXH_LABEL, scope: _editorAuth(), offset: 0, busy: false, error: ''};
+  PXH_VIEW = view;
   PXH_ROWS = [];
   PXH_SUM = null;
   _pxhShow('<div class="spin-wrap"><div class="spin"></div></div>');
   try {
-    const d = await api('/api/miniapp/proxy/' + PXH_ID + '/history'
-                        + '?limit=' + PXH_PAGE_SIZE + '&offset=0');
-    PXH_ROWS = listOf(d, 'items');
-    PXH_SUM = d || null;
+    const response = await _pxhRead(view, 0);
+    if (!_pxhCurrent(view)) return;
+    const d = _pxhPage(response, 0);
+    PXH_ROWS = d.items.slice();
+    PXH_SUM = d;
+    view.offset = d.items.length;
     _pxhRender();
   } catch (e) {
+    if (!_pxhCurrent(view)) return;
     _pxhShow(errHtml(errRu(e, 'Не удалось загрузить историю проверок'),
-                     retryCall('pxHistory', PXH_ID, PXH_LABEL)));
+                     retryCall('pxHistory', view.id, view.label)));
+  } finally {
+    if (PXH_VIEW === view && view.scope !== _editorAuth()) pxhClose();
   }
 }
 
-// Догрузка следующей страницы: смещение считается от числа уже показанных
-// строк, прежние остаются на месте. Повторы отсекаем по времени проверки —
-// страница может перехлестнуться, если проверка прошла между запросами.
+// Advance by rows returned by the server, not by the deduplicated display count.
 async function pxhMore() {
-  if (!PXH_ID) return;
+  const view = PXH_VIEW;
+  if (!view || !_pxhCurrent(view) || view.busy || !PXH_SUM?.page?.has_more) return;
+  view.busy = true;
+  const offset = view.offset;
   try {
-    const d = await api('/api/miniapp/proxy/' + PXH_ID + '/history'
-                        + '?limit=' + PXH_PAGE_SIZE + '&offset=' + PXH_ROWS.length);
+    const response = await _pxhRead(view, offset);
+    if (!_pxhCurrent(view)) return;
+    const d = _pxhPage(response, offset);
     const seen = new Set(PXH_ROWS.map(r => String(r.checked_at)));
-    listOf(d, 'items').forEach(r => {
+    d.items.forEach(r => {
       const k = String(r.checked_at);
       if (!seen.has(k)) { seen.add(k); PXH_ROWS.push(r); }
     });
-    if (d) PXH_SUM = d;
+    view.offset += d.items.length;
+    view.error = '';
+    PXH_SUM = d;
     _pxhRender();
-  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось догрузить историю')); }
+  } catch (e) {
+    if (!_pxhCurrent(view)) return;
+    if ([401,403,404].includes(e.status)) {
+      PXH_ROWS = [];
+      PXH_SUM = null;
+      _pxhShow(errHtml('История этого прокси больше недоступна',
+                       retryCall('pxHistory', view.id, view.label)));
+      return;
+    }
+    view.error = 'Не удалось догрузить историю. Попробуйте снова.';
+    _pxhRender();
+  } finally {
+    view.busy = false;
+    // Auth change must not reopen a closed or replaced dialog.
+    if (PXH_VIEW === view && view.scope !== _editorAuth()) pxhClose();
+  }
 }
 
 function _pxhModal() {
@@ -68,8 +118,14 @@ function _pxhModal() {
 function _pxhShow(html) { _pxhModal(); txt('pxhBody', html); }
 
 function pxhClose() {
+  PXH_VIEW = null;
+  PXH_ROWS = [];
+  PXH_SUM = null;
   const el = document.getElementById('pxhMbg');
-  if (el) el.classList.remove('show');
+  if (el) {
+    el.classList.remove('show');
+    txt('pxhBody', '');
+  }
 }
 
 function _pxhRender() {
@@ -111,13 +167,17 @@ function _pxhRender() {
         <div class="li-sub wrap">${esc(r.checked_at ? ago(r.checked_at) : '')}${lat}${why}</div>
       </div></div>`;
     }).join('') + '</div>';
-    h += UI.more({
-      shown: rows.length,
-      total: (sum.page && sum.page.total != null) ? sum.page.total : null,
-      maybeMore: !!(sum.page && sum.page.has_more),
-      fn: 'pxhMore()',
-      allLabel: 'Показаны все проверки',
-    });
+    const hasMore = sum.page?.has_more === true;
+    const totalRows = sum.page?.total;
+    if (hasMore) {
+      h += UI.more({shown: rows.length, total: totalRows > rows.length ? totalRows : null,
+        maybeMore: true, fn: 'pxhMore'});
+    } else if (Number.isSafeInteger(totalRows) && totalRows === rows.length) {
+      h += UI.more({shown: rows.length, total: totalRows, allLabel: 'Показаны все проверки'});
+    } else {
+      h += '<div class="ui-more-note">Показано проверок: ' + num(rows.length) + '</div>';
+    }
+    if (PXH_VIEW?.error) h += '<div role="status" class="li-sub">' + esc(PXH_VIEW.error) + '</div>';
   }
   h += `<div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">
     <button class="btn btn-p" style="flex:1 1 auto" onclick="pxhCheckNow()">🔄 Проверить сейчас</button>

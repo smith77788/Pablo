@@ -26,12 +26,15 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 HTML = (ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
 PROMO = (ROOT / "mini_app" / "screens" / "vault_promo.js").read_text(encoding="utf-8")
 KB = (ROOT / "bot" / "keyboards.py").read_text(encoding="utf-8")
+HOME = (ROOT / "mini_app" / "screens" / "home_screen.js").read_text(encoding="utf-8")
 
 
 def test_the_home_screen_has_a_place_for_the_offer():
     assert 'id="vaultPromo"' in HTML, "на главном экране нет места для предложения"
-    assert "vaultPromoHome()" in HTML, (
-        "предложение никто не наполняет: место есть, а вызова нет")
+    fold = re.search(r'<details[^>]+id="homeProjectsFold">([\s\S]*?)</details>', HTML)
+    assert fold and 'id="vaultPromo"' in fold.group(1), "предложение не находится в секции проектов"
+    assert re.search(r"\['homeProjectsFold'[^\n]*vaultPromoHome\(\)", HOME), (
+        "открытие проектов не загружает предложение Хранилища")
     assert '<script src="screens/vault_promo.js"></script>' in HTML, (
         "файл экрана не подключён — функции не будет, нажатие бросит ошибку")
 

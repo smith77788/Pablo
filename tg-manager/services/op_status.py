@@ -38,6 +38,12 @@ PARTIAL = "partial"
 FAILED = "failed"
 CANCELLED = "cancelled"
 
+# Reserved prefix written by cold restore; compare literally, not via SQL LIKE.
+RESTORE_REVIEW_MESSAGE = "После восстановления повторы отключены: прежний исход неизвестен, нужна сверка."
+
+def needs_restore_review(evidence: object) -> bool:
+    return isinstance(evidence, str) and evidence.startswith(RESTORE_REVIEW_MESSAGE)
+
 # Операция ещё живёт: её нельзя ни повторять, ни считать завершённой.
 # paused/scheduled/waiting_approval — состояния ожидания, которые ставят
 # отдельные подсистемы (пауза владельцем, отложенный старт, апрув).

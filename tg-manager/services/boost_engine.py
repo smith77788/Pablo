@@ -41,6 +41,22 @@ def parse_channel_ref(text: str) -> str:
     return formatted or text
 
 
+def parse_bot_username(text: str) -> str:
+    """Ссылка/упоминание бота → username без @ и t.me.
+
+    Принимает @mybot, mybot, https://t.me/mybot, t.me/mybot?start=ref.
+    Не требуем официальный суффикс bot: тестовые боты бывают короткими.
+    """
+    s = str(text or "").strip()
+    if not s:
+        return ""
+    s = re.sub(r"^(?:https?:\/\/)?t\.me\/(?:s\/)?", "", s, flags=re.I)
+    s = s.split("?")[0].split("/")[0].strip().lstrip("@")
+    if not re.match(r"^[A-Za-z][A-Za-z0-9_]{1,63}$", s):
+        return ""
+    return s
+
+
 def parse_msg_ids(text: str) -> list[int]:
     """Парсинг строки с ID сообщений: '123, 124-126, 130' → [123,124,125,126,130]."""
     ids: list[int] = []

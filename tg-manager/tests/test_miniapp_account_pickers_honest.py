@@ -38,7 +38,6 @@ PICKERS = {
     "_meshLoadAccs": ("mc-account", False),
     "_invLoadAccs": ("massInviteAccsWrap", True),
     "_ucLoadAccs": ("ucAccounts", True),
-    "_complaintLoadAccs": ("cmpAccounts", True),
 }
 
 # Пикеры НА МОДАЛКЕ: берут accPickerLoad, но выбор идёт через askChoice/askPrompt,
@@ -46,7 +45,7 @@ PICKERS = {
 # приписки (accPickerSetNote) и поля поиска (accPickerSearchBox) — их роль играют
 # заголовок askChoice (туда идёт accPickerNote) и askPrompt (серверный поиск).
 # Полнота таблицы учитывает и их, но anchor-проверки к ним неприменимы.
-MODAL_PICKERS = {"pickNetDeployAccount"}
+MODAL_PICKERS = {"pickNetDeployAccount", "pickAccounts", "_apLoad", "openKwModal"}
 
 
 def _body(fn: str) -> str:

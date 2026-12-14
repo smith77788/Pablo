@@ -47,7 +47,15 @@ function screen(id, top) {
     toggle(c, on) { if (on) this._on.add(c); else this._on.delete(c); },
     contains(c) { return this._on.has(c); } }};
 }
-const document = { getElementById: id => made[id] || null };
+// `document.body` нужен `uxSyncTopButton`: запас под плавающей кнопкой —
+// метка на body (`ux-fab-room`), её ставит канонная ветка. Без заглушки стенд
+// падал с TypeError, то есть переставал видеть заведомо живой код
+// (14.12.2026, слияние).
+const bodyClasses = new Set();
+const document = { getElementById: id => made[id] || null, body: { classList: {
+  add(c) { bodyClasses.add(c); }, remove(c) { bodyClasses.delete(c); },
+  toggle(c, on) { if (on) bodyClasses.add(c); else bodyClasses.delete(c); },
+  contains(c) { return bodyClasses.has(c); } } } };
 const requestAnimationFrame = fn => fn();
 """
 

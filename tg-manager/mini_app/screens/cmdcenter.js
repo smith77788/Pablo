@@ -42,9 +42,9 @@ function _ccEnsureScreen() {
   el.id = 's-cmdcenter';
   el.innerHTML =
     '<div class="hdr">' +
-      '<div class="hdr-burger" onclick="back()">‹</div>' +
+      '<button class="hdr-burger" type="button" onclick="back()" aria-label="Назад">‹</button>' +
       '<div class="hdr-title">📊 Командный центр</div>' +
-      '<div class="hdr-burger" onclick="openCmdCenter()" title="Обновить">⟳</div>' +
+      '<button class="hdr-burger" type="button" onclick="openCmdCenter()" aria-label="Обновить" title="Обновить">⟳</button>' +
     '</div>' +
     '<div class="sb"><div id="ccBody" style="padding:4px 0">' +
       '<div class="spin-wrap"><div class="spin"></div></div>' +

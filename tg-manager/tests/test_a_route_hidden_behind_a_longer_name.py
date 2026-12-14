@@ -53,4 +53,11 @@ def test_the_csv_export_is_still_scoped_to_the_owner():
     body = src[start: src.index("\n    async def ", start + 10)]
     assert "WHERE owner_id=$1" in body
     # Вся платформа — только по явному запросу админа, не по умолчанию.
-    assert "_wants_platform_scope(request, uid)" in body
+    # 14.12.2026: дверь переименована канонной веткой
+    # (`_wants_platform_scope` -> `_platform_read_requested` плюс отдельный
+    # `_platform_read_denial`), поведение то же. Пинить прежнее имя значит
+    # краснеть на живом коде — ровно случай «переименовал дверь, поищи её имя
+    # в tests/» из CLAUDE.md.
+    assert "_platform_read_requested(request)" in body
+    assert "_platform_read_denial(uid)" in body, (
+        "запрос всей платформы больше не проверяет право на неё")

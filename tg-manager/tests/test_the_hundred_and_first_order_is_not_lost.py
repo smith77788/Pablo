@@ -30,7 +30,7 @@ from aiohttp import web
 from services import bot_sales_persona as BSP
 from services import mini_app_api as M
 from services import mini_app_sales as S
-from tests.miniapp_source import source_of
+from tests.miniapp_source import MINI_APP, source_of
 
 UID = 818202
 PATH = "/api/miniapp/sales/orders"

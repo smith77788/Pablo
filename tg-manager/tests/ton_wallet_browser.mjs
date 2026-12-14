@@ -34,7 +34,7 @@ try {
   const kit = '<style>'+fs.readFileSync('mini_app/ui_kit.css','utf8')+'</style>';
   await page.setContent('<!doctype html><html><head>'+styles+kit+'</head><body><div id="app"><div id="content"><div id="s-gifts" class="screen show"></div></div></div></body></html>');
   await page.evaluate(() => {
-    window.STACK=[];window.CUR='gifts';window.tg={};window.closeAllModals=()=>{};
+    window.STACK=[];window.STACK_REV=0;window.CUR='gifts';window.tg={};window.closeAllModals=()=>{};
     window.showTabbar=()=>{};window._syncBackButton=()=>{};
     window.calls=[];window.opened=[];
     window.open=(...args)=>opened.push(args);

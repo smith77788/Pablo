@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import re
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 
 import pytest
 
@@ -180,7 +182,22 @@ def test_account_held_by_background_loop_is_waited_for_not_dropped(monkeypatch):
     """Аккаунт, который в момент старта держал призрак/прогрев (секунды), раньше
     выпадал из прогона насовсем. Теперь его ждут и берут."""
     _reset()
-    ow._db_pool = _FakePool(running=1)
+    expected = (101, 7, ow._WORKER_ID, datetime(2026, 12, 10, tzinfo=timezone.utc))
+
+    class WaitPool(_FakePool):
+        @asynccontextmanager
+        async def acquire(self):
+            yield self
+
+        @asynccontextmanager
+        async def transaction(self):
+            yield
+
+        async def fetchrow(self, query, *args):
+            assert "FOR SHARE" in query and tuple(args) == expected
+            return {"stopped": None}
+
+    ow._db_pool = WaitPool(running=1)
     monkeypatch.setattr(ow, "_BG_HOLD_WAIT_S", 5.0)
     monkeypatch.setattr(ow, "_BG_HOLD_POLL_S", 0.05)
     ow._accounts_in_use.add(3)          # фоновый цикл держит аккаунт 3
@@ -190,9 +207,12 @@ def test_account_held_by_background_loop_is_waited_for_not_dropped(monkeypatch):
             await asyncio.sleep(0.2)
             await ow.release_accounts([3])
         t = asyncio.create_task(_bg_done())
-        got = await ow._claim_available_accounts(101, _accts(4), owner_id=7)
-        await t
-        return got
+        token = ow._current_dispatch_attempt.set(expected)
+        try:
+            return await ow._claim_available_accounts(101, _accts(4), owner_id=7)
+        finally:
+            ow._current_dispatch_attempt.reset(token)
+            await t
 
     got = asyncio.run(_run())
     assert sorted(a["id"] for a in got) == [1, 2, 3, 4]

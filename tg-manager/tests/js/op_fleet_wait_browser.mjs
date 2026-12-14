@@ -15,6 +15,7 @@ try {
     let OPS_SEL = new Set();
     let OPS_SEL_MODE = false;
     let OPS_ROWS = [];
+    let OPS_SEARCH_UNVERIFIED = false;
     function txt(id, html) { document.getElementById(id).innerHTML = html; }
     function esc(s) { let n = document.createElement('div'); n.textContent = s; return n.innerHTML; }
     const num = String, opRu = s => s;

@@ -20,6 +20,7 @@ from typing import Any, Optional
 
 import asyncpg
 
+from services import op_status
 from services.factory_launch_receipts import FactoryLaunch, find_factory_receipt, lock_factory_launch
 
 log = logging.getLogger(__name__)
@@ -402,6 +403,30 @@ OP_REGISTRY: dict[str, dict] = {
         "min_plan": "pro",
         "max_retries": 2,
         "icon": "↩️",
+    },
+    # ── Ферма отлёжки (services/resource_farm*) ──────────────────────────────
+    # Прогон каждой из трёх укладывается в бюджет исполнителя (≤ 50 минут),
+    # дальше работу подхватывает следующий прогон от фонового цикла фермы.
+    "farm_create": {
+        "description": "Ферма: создание каналов, групп и ботов",
+        "min_plan": "pro",
+        "max_retries": 2,
+        "icon": "🌾",
+        "timeout_sec": 2 * 3600,
+    },
+    "farm_tend": {
+        "description": "Ферма: отлёжка (публикации и активность)",
+        "min_plan": "pro",
+        "max_retries": 1,
+        "icon": "🌾",
+        "timeout_sec": 2 * 3600,
+    },
+    "farm_transfer": {
+        "description": "Ферма: передача владельца по заказу",
+        "min_plan": "pro",
+        "max_retries": 2,
+        "icon": "🎁",
+        "timeout_sec": 2 * 3600,
     },
     "bulk_create_channels": {
         "description": "Массовое создание каналов",
@@ -1303,6 +1328,14 @@ async def submit(
     ):
         raise DeadLetterReceiptPending()
 
+    if lineage and await pool.fetchval(
+        """SELECT EXISTS (
+             SELECT 1 FROM operation_queue WHERE owner_id=$1 AND id=ANY($2::int[])
+               AND starts_with(COALESCE(error_msg, ''), $3::text)
+           )""", owner_id, lineage, op_status.RESTORE_REVIEW_MESSAGE,
+    ):
+        raise ProjectPublishReviewRequired(op_status.RESTORE_REVIEW_MESSAGE)
+
     if factory_launch:
         if op_type not in ("bulk_create_channels", "bot_factory"):
             raise ValueError("factory receipt on unsupported operation")
@@ -1677,6 +1710,18 @@ async def submit(
             # It is already committed; the next regular scan still sees it.
             log.debug("operation_bus: optional owner-health hint unavailable", exc_info=True)
 
+    # Разбудить исполнителя: операция «на сейчас» стартует сразу, а не через
+    # остаток 10-секундного сна поллера (services/op_submit_wake.py). Только
+    # после коммита — будильник до вставки строки разбудил бы пустой разбор.
+    # Отложенную будить незачем: поллер не возьмёт её раньше срока.
+    if sched is None:
+        try:
+            from services import op_submit_wake
+
+            op_submit_wake.poke()
+        except Exception:
+            log.debug("operation_bus: будильник исполнителя недоступен", exc_info=True)
+
     return op_id
 
 
@@ -1691,6 +1736,48 @@ async def submit(
 # Сужать набор поверхность по-прежнему может (апрув — только
 # 'waiting_approval'); расширять больше некуда.
 CANCELLABLE = ("pending", "running", "paused", "scheduled", "waiting_approval")
+
+
+async def _savepoint_step(pool, step):
+    """Дополнительный шаг отмены, который не должен ронять её транзакцию.
+
+    `cancel` зовут ВНУТРИ чужой транзакции (instagram_campaign.control_campaign
+    держит conn.transaction()). Сбой побочного шага — нет таблицы broadcasts,
+    журнал недоступен — помечает транзакцию aborted, и уже выставленный
+    finished_at откатывается, а дверь к тому моменту уже вернула True:
+    владелец видит «отменена», операция остаётся pending. SAVEPOINT откатывает
+    только шаг; сама отмена фиксируется.
+    """
+    try:
+        in_tx = bool(pool.is_in_transaction())
+    except Exception:
+        in_tx = False
+    if not in_tx:
+        try:
+            return await step()
+        except Exception as e:
+            log.warning("operation_bus: побочный шаг отмены не выполнен: %s", e)
+            return None
+    await pool.execute("SAVEPOINT op_cancel_optional")
+    try:
+        result = await step()
+    except Exception as e:
+        try:
+            await pool.execute("ROLLBACK TO SAVEPOINT op_cancel_optional")
+        except Exception:
+            pass
+        log.warning("operation_bus: побочный шаг отмены не выполнен: %s", e)
+        return None
+    # Шаг мог ПРОГЛОТИТЬ SQL-ошибку (log_exc_swallow) — транзакция уже
+    # aborted, RELEASE тогда падает. Откатываем savepoint и не топим отмену.
+    try:
+        await pool.execute("RELEASE SAVEPOINT op_cancel_optional")
+    except Exception:
+        try:
+            await pool.execute("ROLLBACK TO SAVEPOINT op_cancel_optional")
+        except Exception:
+            pass
+    return result
 
 
 async def cancel(
@@ -1748,15 +1835,17 @@ async def cancel(
     # видит никогда, а запущенная может не дожить до своей проверки отмены
     # (SIGTERM на деплое) — и в обоих случаях ближайший деплой отправлял
     # ОТМЕНЁННУЮ рассылку живым людям.
-    await stop_linked_broadcasts(pool, row["params"])
+    await _savepoint_step(
+        pool, lambda: stop_linked_broadcasts(pool, op_id, owner_id))
     # Итог запущенной операции пишет сам воркер, а ожидающей — эта дверь.
     # Если журнал временно недоступен, статус всё равно сохранён: сторож
     # сможет дописать итог, когда получит подтверждённые счётчики.
     if str(row["was_status"]) == "running":
         return True
-    await _close_cancelled_pending(pool, op_id, owner_id,
-                                   str(row["op_type"] or "unknown"), row["params"],
-                                   finished_at=row["finished_at"])
+    await _savepoint_step(pool, lambda: _close_cancelled_pending(
+        pool, op_id, owner_id,
+        str(row["op_type"] or "unknown"), row["params"],
+        finished_at=row["finished_at"]))
     return True
 
 
@@ -1884,20 +1973,30 @@ def linked_broadcast_ids(params) -> list[int]:
     return out
 
 
-async def stop_linked_broadcasts(pool: asyncpg.Pool, params) -> int:
-    """Погасить рассылки отменённой операции. Никогда не бросает.
+async def stop_linked_broadcasts(pool: asyncpg.Pool, op_id: int, owner_id: int) -> int:
+    """Stop only broadcasts durably bound to this cancelled owned operation."""
+    from database import db
 
-    Терминальный статус пишем только тем, кто ещё ('pending','running'): исход,
-    который рассылка успела записать сама, не переписываем. Задачу этого
-    процесса снимаем тоже — она прочла бы отмену и сама, но через окно кэша.
-    Возвращает число погашенных строк.
-    """
-    ids = linked_broadcast_ids(params)
+    for attempt in range(2):
+        try:
+            ids = await db.cancel_operation_broadcast_rows(pool, op_id, owner_id)
+            break
+        except Exception:
+            if attempt == 0:
+                await asyncio.sleep(0.5)
+    else:
+        # A later startup can reconcile the durable operation cancellation.
+        log.warning("operation_bus: linked broadcast stop not confirmed op=%s", op_id)
+        try:
+            from services import metrics
+            metrics.inc("infragram_broadcast_stop_write_failures_total")
+        except Exception:
+            pass
+        return 0
     if not ids:
         return 0
     try:
         from services import broadcaster as _bc
-
         for bc_id in ids:
             try:
                 _bc.cancel(bc_id)
@@ -1905,20 +2004,7 @@ async def stop_linked_broadcasts(pool: asyncpg.Pool, params) -> int:
                 pass
     except Exception:
         pass
-    try:
-        res = await pool.execute(
-            "UPDATE broadcasts SET status='cancelled', finished_at=NOW() "
-            "WHERE id = ANY($1::bigint[]) AND status IN ('pending','running')",
-            ids)
-        tail = str(res or "").rsplit(" ", 1)[-1]
-        return int(tail) if tail.isdigit() else 0
-    except Exception as e:
-        # Не роняем отмену: строку операции уже погасили, а рассылку с
-        # отменённой операцией не поднимет и старт процесса
-        # (db.get_interrupted_broadcasts проверяет хозяина).
-        log.warning("operation_bus: рассылки отменённой операции %s не "
-                    "погашены: %s", ids, e)
-        return 0
+    return len(ids)
 
 
 async def _close_cancelled_pending(
@@ -1935,7 +2021,6 @@ async def _close_cancelled_pending(
     восстановить итог отдельно от уже принятой отмены.
     """
     try:
-        from services import op_status
         from services import op_worker as _ow
 
         if isinstance(params, str):
@@ -2441,7 +2526,7 @@ async def submit_retry_failed(
     «повтор не поддержан для этого типа» — разные ответы для пользователя.
     """
     row = await pool.fetchrow(
-        "SELECT owner_id, op_type, params, status, "
+        f"SELECT owner_id, op_type, params, status, {op_status.sql_error_reason()} AS error_msg, "
         "       (result IS NOT NULL AND result <> 'null'::jsonb) AS stop_confirmed, "
         "       (dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending, "
         "       (result->>'project_publish_scope_refused' IS NOT NULL "
@@ -2601,6 +2686,7 @@ async def resubmit_unfinished(
            WHERE owner_id=$1 AND status IN {_ost.sql_unfinished_list()}
              AND created_at > NOW() - ($2 * INTERVAL '1 hour')
              AND (dead_letter_receipt_due_at IS NULL OR result IS NOT NULL)
+             AND NOT starts_with(COALESCE(error_msg, ''), $3::text)
              -- Операции с убранным журналом целей не предлагаем вообще:
              -- повтор по ним сделал бы всю работу заново (см. resubmit_one).
              -- Окно здесь в часах, так что в норме таких тут и не бывает;
@@ -2617,7 +2703,7 @@ async def resubmit_unfinished(
                   WHERE c.owner_id = $1
                     AND c.params->>'retry_of_op' = operation_queue.id::text)
            ORDER BY created_at DESC LIMIT {int(limit)}""",
-        owner_id, hours)
+        owner_id, hours, _ost.RESTORE_REVIEW_MESSAGE)
     retried, skipped, dropped, plan_blocked = 0, 0, 0, 0
     pending = busy = False
     for r in (rows or []):
@@ -2669,6 +2755,8 @@ async def resubmit_unfinished(
 def retry_stop_blocker(operation) -> str | None:
     """A cancel request is not proof that the previous attempt stopped."""
     evidence = dict(operation)
+    if op_status.needs_restore_review(evidence.get("error_msg")):
+        return op_status.RESTORE_REVIEW_MESSAGE
     if evidence.get("status") == "failed" and evidence.get("receipt_pending") is True:
         return DEAD_LETTER_RECEIPT_PENDING_MESSAGE
     if evidence.get("status") == "cancelled" and evidence.get("stop_confirmed") is not True:
@@ -2793,7 +2881,8 @@ async def resubmit_one(pool: asyncpg.Pool, owner_id: int, op_id: int) -> dict:
     from services import operation_retry as _oretry
 
     row = await pool.fetchrow(
-        "SELECT owner_id, op_type, params, label, status, total_items, done_items, "
+        f"SELECT owner_id, op_type, params, label, status, total_items, done_items, "
+        f"{op_status.sql_error_reason()} AS error_msg, "
         "       (result IS NOT NULL AND result <> 'null'::jsonb) AS stop_confirmed, "
         "       (dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending, "
         "       (result->>'project_publish_scope_refused' IS NOT NULL "

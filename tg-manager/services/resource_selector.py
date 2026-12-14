@@ -210,6 +210,7 @@ async def select_all_active(
 
     _cls = op_class if op_class is not None else _clear.op_class_for(action_type)
     conditions = ["a.owner_id=$1", "a.is_active=TRUE", "a.session_str IS NOT NULL",
+                  "BTRIM(a.session_str, CHR(9)||CHR(10)||CHR(13)||' ') <> ''",
                   # Мёртвые по статусу не годятся для действия. Раньше bulk-
                   # исполнители несли этот фильтр каждый у себя; после переноса
                   # выбора в единую дверь он обязан быть здесь, иначе миграция

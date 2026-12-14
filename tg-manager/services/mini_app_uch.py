@@ -1517,7 +1517,12 @@ def setup_routes(app: web.Application, pool) -> None:
         if not uid: return _err("Unauthorized", 401)
         try:
             cid = request.match_info['contact_id']
-            body = await request.json() if request.can_read_body else {}
+            try:
+                body = await request.json()
+            except Exception:
+                body = {}
+            if not isinstance(body, dict):
+                body = {}
             reason = validate_string(body.get('reason'), max_len=300) if body.get('reason') else None
             from services.contact_invite_link import opt_out_contact
             stored = await opt_out_contact(pool, uid, cid, reason=reason)
@@ -2068,23 +2073,6 @@ def setup_routes(app: web.Application, pool) -> None:
             return None, None, None, None, "Укажите ключ для проверки прошлого результата"
         return [cid.lower() for cid in ids], value, UUID(raw_id) if raw_id else None, receipt_only, None
 
-    async def uch_bulk_results(request: web.Request) -> web.Response:
-        uid = _get_uid(request)
-        if not uid:
-            return _err("Unauthorized", 401)
-        from services.contacts_hub.bulk_ops_engine import latest_bulk_contact_results
-
-        try:
-            results = await latest_bulk_contact_results(pool, uid)
-        except _bulk_db_unavailable_errors:
-            return bulk_contact_unavailable()
-        except Exception:
-            log.exception("uch_bulk_results")
-            return _err(_INTERNAL_ERROR, 500)
-        response = _json_resp({"results": results})
-        response.headers["Cache-Control"] = "no-store"
-        return response
-
     async def uch_bulk_favorite(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid: return _err("Unauthorized", 401)
@@ -2612,7 +2600,6 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_put("/api/miniapp/uch/smart-tags/rules/{rule_id}/toggle", uch_smart_tag_rule_toggle)
     app.router.add_post("/api/miniapp/uch/bulk/tag", uch_bulk_tag)
     app.router.add_post("/api/miniapp/uch/bulk/untag", uch_bulk_untag)
-    app.router.add_get("/api/miniapp/uch/bulk/results", uch_bulk_results)
     app.router.add_post("/api/miniapp/uch/bulk/favorite", uch_bulk_favorite)
     app.router.add_post("/api/miniapp/uch/bulk/delete", uch_bulk_delete)
     app.router.add_post("/api/miniapp/uch/bulk/exclude", uch_bulk_exclude)

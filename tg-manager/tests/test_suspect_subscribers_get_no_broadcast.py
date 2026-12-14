@@ -117,6 +117,8 @@ def test_funnels_skip_suspects():
     for seg, where in auto_funnel._SEGMENT_WHERE.items():
         assert "bot_users" not in where and "FROM" not in where.upper(), seg
         assert where == "" or where.lstrip().startswith("AND"), seg
+    assert len(auto_funnel._SEGMENT_WHERE) >= 4, (
+        f"сегментов воронки стало меньше: {len(auto_funnel._SEGMENT_WHERE)}")
 
 
 def test_bot_segments_skip_suspects():

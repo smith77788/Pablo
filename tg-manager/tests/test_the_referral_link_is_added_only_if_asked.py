@@ -77,14 +77,14 @@ def test_the_route_defaults_to_true_like_the_schema():
 
 
 def test_the_migration_keeps_todays_behaviour_for_old_rows():
-    sql = (_ROOT / "schema_v430_self_promo_referral_choice.sql").read_text(encoding="utf-8")
+    sql = (_ROOT / "schema_v437_self_promo_referral_choice.sql").read_text(encoding="utf-8")
     low = " ".join(sql.lower().split())
     assert "update self_promo_templates" in low
     assert "set add_referral = true" in low
     # Только те строки, которые ссылку получают и сегодня.
     assert "cta_url is null" in low
     checks = (_ROOT / "schema_checksums.txt").read_text(encoding="utf-8")
-    assert "schema_v430_self_promo_referral_choice.sql" in checks, (
+    assert "schema_v437_self_promo_referral_choice.sql" in checks, (
         "миграция не залочена — python deploy/scripts/lock_migrations.py")
 
 

@@ -31,15 +31,12 @@ def test_exact_uuid_survives_notification_outbox_serialization():
     assert (url.scheme, url.hostname, url.path) == ("https", "fixture.invalid", "/miniapp/")
     assert url.fragment == "crm_contact:" + CONTACT
     assert parse_qs(url.query) == {"keep": ["1+2"], "crm_contact": [CONTACT]}
-    # Сверяем ПОСЛЕ того же круга сериализации, а не с объектом в памяти.
-    # Проектная раскраска кнопок (`bot/utils/button_styles`) ставится
-    # ГЛОБАЛЬНО и назад не снимается: если её установил любой другой набор
-    # в том же прогоне, у восстановленной из JSON кнопки появляется `style`,
-    # которого нет у собранной здесь. Файл был зелёным в одиночку и красным
-    # в наборе — это вопрос к изоляции теста, а не к продукту; нас же тут
-    # интересует ровно одно: прежние кнопки доехали без изменений.
-    kept = notify_outbox._markup_from_text(notify_outbox._markup_to_text(old))
-    assert markup.inline_keyboard[1:] == kept.inline_keyboard
+    # Сверяем по смыслу кнопок: model-equality у InlineKeyboardButton зависит
+    # от полей aiogram (style и др.) и краснеет на разных минорных версиях.
+    def _sig(keyboard):
+        return [[(b.text, b.callback_data, (b.web_app.url if b.web_app else None))
+                 for b in row] for row in keyboard]
+    assert _sig(markup.inline_keyboard[1:]) == _sig(old.inline_keyboard)
     assert len(old.inline_keyboard) == 1
 
 

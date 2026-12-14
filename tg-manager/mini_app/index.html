@@ -160,7 +160,14 @@
       return (v === 'light' || v === 'dark') ? v : '';
     } catch (_) { return ''; }
   }
+  // Тема «EVA» (пульт NERV, по мотивам EVA-UI) — отдельный выбор поверх
+  // тёмной схемы: хранится тем же ключом, цвета клиента к ней не
+  // примешиваются, палитра и шрифты — в theme_eva.css.
+  function savedSkin() {
+    try { return localStorage.getItem(THEME_KEY) === 'eva' ? 'eva' : ''; } catch (_) { return ''; }
+  }
   function scheme() {
+    if (savedSkin()) return 'dark';
     var own = savedScheme();
     if (own) return own;
     if (inTelegram() && (tg.colorScheme === 'light' || tg.colorScheme === 'dark')) return tg.colorScheme;
@@ -227,16 +234,25 @@
 
   function apply() {
     var sc = scheme();
+    var skin = savedSkin();
     root.setAttribute('data-theme', sc);
+    if (skin) root.setAttribute('data-skin', skin); else root.removeAttribute('data-skin');
     var page = null;
-    try { page = applyClientColors(sc); } catch (_) { page = null; }
+    if (skin) {
+      // Цвета клиента у темы EVA не участвуют: снимаем их с <html>, иначе
+      // инлайновые переменные перебили бы палитру из theme_eva.css.
+      try { THEME_VARS.forEach(function (k) { root.style.removeProperty(k); }); } catch (_) {}
+      page = '#060405';
+    } else {
+      try { page = applyClientColors(sc); } catch (_) { page = null; }
+    }
     if (!page) page = sc === 'dark' ? '#171e26' : '#f1f1f3';
     try {
       var m = document.querySelector('meta[name="theme-color"]');
       if (m) m.setAttribute('content', page);
     } catch (_) {}
     paintTelegramChrome(page);
-    try { window.dispatchEvent(new CustomEvent('ig:theme', { detail: { scheme: sc } })); } catch (_) {}
+    try { window.dispatchEvent(new CustomEvent('ig:theme', { detail: { scheme: sc, skin: skin || '' } })); } catch (_) {}
   }
 
   window.__applyTheme = apply;
@@ -244,12 +260,12 @@
   // 'auto' — снять свой выбор и снова слушать клиента.
   window.__setTheme = function (mode) {
     try {
-      if (mode === 'light' || mode === 'dark') localStorage.setItem(THEME_KEY, mode);
+      if (mode === 'light' || mode === 'dark' || mode === 'eva') localStorage.setItem(THEME_KEY, mode);
       else localStorage.removeItem(THEME_KEY);
     } catch (_) {}
     apply();
   };
-  window.__themeMode = function () { return savedScheme() || 'auto'; };
+  window.__themeMode = function () { return savedSkin() || savedScheme() || 'auto'; };
   apply();
   try { if (tg && tg.onEvent) tg.onEvent('themeChanged', apply); } catch (_) {}
   try {
@@ -413,6 +429,12 @@ html.tg-back .hdr > .back{display:none}
    печатал, поэтому их никто не видел. Там, где кнопок больше одной, запас
    снимается: подпись умещается в две строки, а экран — в экран. */
 .hdr-meta:has(> .btn + .btn) > .btn{min-width:0;padding-left:10px;padding-right:10px;white-space:normal}
+/* 360px: две текстовые кнопки в шапке («📚 Библиотека» + «+ Создать»)
+   вылезали за вьюпорт (right=376). Сжимаем padding/min-width, иначе
+   хаптическая зона и горизонтальный скролл на узком телефоне. */
+@media (max-width:400px){
+  .hdr-meta > .btn{min-width:0;padding-left:8px;padding-right:8px;font-size:12px}
+}
 /* Кнопка в шапке наезжала на заголовок. У .hdr-meta было min-width:0, поэтому
    флекс сжимал сам блок уже кнопки, а кнопка (flex:0 0 auto) из него вылезала
    влево — на 18 экранах подпись заголовка уходила под кнопку, местами на 37px.
@@ -462,7 +484,7 @@ html.tg-back .hdr > .back{display:none}
 .ni-pin:active{background:var(--sep)}
 .ux-netbar{position:fixed;left:0;right:0;bottom:calc(var(--tab-h) + var(--safe-b));z-index:70;padding:7px 12px;text-align:center;font-size:12px;font-weight:600;background:var(--orange,#e0b268);color:#1b1b1b;box-shadow:0 -6px 20px rgba(0,0,0,.18);animation:ux-netbar-in .22s var(--ease,ease)}
 @keyframes ux-netbar-in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}
-.ux-top{position:fixed;right:14px;bottom:calc(72px + env(safe-area-inset-bottom,0px));z-index:60;width:42px;height:42px;border:0;border-radius:50%;background:var(--bg3);color:var(--text);font-size:18px;line-height:42px;box-shadow:0 2px 10px rgba(0,0,0,.35);cursor:pointer}
+.ux-top{position:fixed;right:14px;bottom:calc(var(--tab-h) + var(--safe-b) + 14px);z-index:60;width:42px;height:42px;border:0;border-radius:50%;background:var(--bg3);color:var(--text);font-size:18px;line-height:42px;box-shadow:0 2px 10px rgba(0,0,0,.35);cursor:pointer}
 .ux-pullbar{position:fixed;left:50%;transform:translateX(-50%);top:calc(8px + env(safe-area-inset-top,0px));z-index:71;padding:6px 14px;border-radius:999px;font-size:12px;font-weight:600;background:var(--bg3);color:var(--text);box-shadow:0 2px 10px rgba(0,0,0,.35)}
 .ux-stale{padding:6px 16px;font-size:12px;color:var(--hint)}
 .fa-hit{background:rgba(var(--accent-rgb),.22);color:inherit;border-radius:3px;padding:0 1px}
@@ -472,7 +494,20 @@ html.tg-back .hdr > .back{display:none}
 .op-live-fill{position:absolute;left:0;bottom:0;height:2px;background:var(--accent);transition:width .4s var(--ease)}
 .tab{position:relative}
 .tab-badge{position:absolute;top:2px;left:50%;margin-left:6px;min-width:16px;height:16px;padding:0 4px;border-radius:999px;background:var(--red,#f87171);color:#fff;font-size:10px;font-weight:700;line-height:16px;text-align:center;box-shadow:0 0 0 2px var(--bg,#111)}
+/* Тон значка (screens/tab_badges.js): красный — только беда; непрочитанное и
+   идущая работа — спокойный акцент. */
+.tab-badge.is-info{background:var(--accent,#4a98ea)}
 .ux-top:active{opacity:.7}
+/* Кнопка «наверх» висит НАД содержимым, и в упоре прокрутки то, что под ней,
+   не достаётся НИКАК: прокрутить дальше некуда, а кнопка не уходит. Обход
+   13.12.2026 намерил это на трёх экранах — под кнопкой оказались «✕» в
+   промо, «1 ок» в админской сводке и «1,2М» в аналитике аудитории. Пока
+   кнопка показана, экран получает запас ровно на её высоту с отступом:
+   нижняя строка уезжает выше неё, а когда кнопка прячется, запас исчезает.
+   Сама кнопка теперь стоит от полосы вкладок, а не от жёстких 72px: в
+   широком режиме полосы нет, и прежняя кнопка висела посреди пустоты,
+   закрывая почти сто пикселей содержимого. */
+body.ux-fab-room .screen.show{padding-bottom:48px}
 .hdr-badge{position:absolute;top:-2px;right:-2px;min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--red);color:#fff;font-size:10px;font-weight:700;line-height:16px;text-align:center}
 .icon-tap{display:inline-flex;align-items:center;justify-content:center;min-width:36px;min-height:36px;flex-shrink:0;cursor:pointer;border-radius:10px;-webkit-tap-highlight-color:transparent}
 .icon-tap:active{background:var(--sep)}
@@ -673,7 +708,15 @@ div[style*="background:var(--bg2)"]{border:1px solid var(--border)}
    выглядела по-разному. Больше двух строк не даём — иначе строки списка
    перестают читаться как одинаковые. */
 .li-name{font-size:15px;font-weight:500;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere}
-.li-sub{font-size:13px;color:var(--hint);margin-top:1px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* `display:block` здесь не косметика, а условие работы многоточия: у
+   строчного элемента `overflow` не применяется вовсе, и обещанное
+   `text-overflow:ellipsis` не исполняется — текст просто вылезает за край
+   экрана. Обход 13.12.2026 показал это на списке ботов аккаунта: двадцать
+   пять подписей с правым краем 440 при окне 390, то есть «@имя · активен»
+   уходило за экран целиком. Из 219 мест класс стоял на `<div>` (там
+   многоточие работало) и на четырёх `<span>` (там нет) — одно свойство
+   делает все места одинаковыми. */
+.li-sub{display:block;font-size:13px;color:var(--hint);margin-top:1px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* Строка, которая несёт НЕСКОЛЬКО фактов сразу (тип · состояние · задержка ·
    аккаунты), в одну строку на телефоне не влезает: под неё остаётся ~120px при
    нужных 220, и многоточие съедает ровно то, ради чего на строку смотрят —
@@ -1390,9 +1433,8 @@ details[open] > summary:not([style*="display:flex"])::before{transform:rotate(90
 .copilot-x{position:absolute;top:2px;right:4px;font-size:12px;color:var(--hint);opacity:.55;line-height:1;border-radius:8px;min-width:32px;min-height:32px;display:inline-flex;align-items:center;justify-content:center}
 .copilot-x:active{opacity:1;background:var(--bg)}
 /* Часто используемые разделы */
-.freq-row{display:flex;flex-wrap:wrap;gap:8px;padding:2px 0 4px}
-.freq-row::-webkit-scrollbar{display:none}
-.freq-chip{flex-shrink:0;display:flex;flex-direction:column;align-items:center;gap:4px;min-width:74px;max-width:92px;background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius-lg);padding:9px 8px;cursor:pointer;box-shadow:var(--shadow);transition:transform .12s,opacity .12s}
+.freq-row{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;padding:2px 0 4px}
+.freq-chip{display:flex;flex-direction:column;align-items:center;gap:4px;min-width:0;background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius-lg);padding:9px 8px;cursor:pointer;box-shadow:var(--shadow);transition:transform .12s,opacity .12s}
 .freq-chip:active{transform:scale(.93);opacity:.75}
 .freq-chip-ico{font-size:19px;line-height:1;width:36px;height:36px;display:flex;align-items:center;justify-content:center;border-radius:11px;background:linear-gradient(145deg,var(--accent-soft),rgba(192,132,252,.08))}
 .freq-chip-lbl{font-size:10px;font-weight:600;color:var(--hint);line-height:1.2;text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
@@ -1431,11 +1473,6 @@ details[open] > summary:not([style*="display:flex"])::before{transform:rotate(90
 #s-home .home-primary .qa-tile{min-height:62px;min-width:0;padding:7px 2px}
 #s-home .home-primary .qa-tile-ico{width:32px;height:32px;font-size:17px}
 #s-home .home-primary .qa-tile-lbl{overflow-wrap:anywhere;text-align:center}
-#s-home .home-work-center{padding-top:5px;padding-bottom:5px}
-#s-home .home-work-center>.btn{display:grid;grid-template-columns:minmax(0,1fr) auto;
-  grid-template-rows:auto auto;gap:2px 8px;width:100%;min-height:48px;text-align:left}
-#s-home .home-work-center small{grid-row:2;color:var(--hint);font-size:11px;font-weight:400;white-space:normal}
-#s-home .home-work-center [aria-hidden]{grid-column:2;grid-row:1/3;align-self:center}
 #homeMetricsFold .home-data-status:empty{margin:0}
 
 /* ═══════════════ Advanced UI polish (Infragram) ═══════════════ */
@@ -1497,7 +1534,6 @@ details[open] > summary:not([style*="display:flex"])::before{transform:rotate(90
    Переводим в обычный регистр, крупнее и спокойнее (как метки-заголовки в
    Telegram/Raycast). Текст в разметке уже в нормальном регистре. */
 .sec{text-transform:none;letter-spacing:0;font-size:12px;font-weight:700;color:var(--hint-strong)}
-.card-head-t{font-weight:600;font-size:15px;color:var(--text);letter-spacing:-.01em}
 .hdr{background:var(--glass);backdrop-filter:saturate(150%) blur(16px);-webkit-backdrop-filter:saturate(150%) blur(16px);border-bottom:1px solid var(--glass-border)}
 .back{border-color:var(--border)}
 .back:active{background:var(--sep);transform:scale(.88)}
@@ -1566,19 +1602,13 @@ textarea.ff-control{resize:vertical}
   }
 </script>
 <link rel="stylesheet" href="ui_kit.css">
+<link rel="stylesheet" href="density.css">
+<link rel="stylesheet" href="theme_eva.css">
 <style>
   .fleet-registry{margin:12px 14px 0}
   .fleet-registry summary{min-height:44px;cursor:pointer;overflow-wrap:anywhere}
-  .fleet-registry-title{font-weight:700;font-size:17px}
-  .fleet-registry-subtitle{display:block;color:var(--hint);font-size:13px;margin-top:4px}
-  .fleet-registry-controls{display:flex;align-items:end;flex-wrap:wrap;gap:8px;margin:12px 0}
   .fleet-registry-field{display:grid;gap:4px;flex:1 1 125px;min-width:0;font-size:13px}
   .fleet-registry-field input,.fleet-registry-field select{width:100%;min-width:0;min-height:44px;padding:8px;border:1px solid var(--sep);border-radius:8px;background:var(--bg);color:var(--text);font-size:16px}
-  .fleet-registry-attention{display:flex;align-items:center;gap:6px;min-height:44px;font-size:13px}
-  .fleet-registry-attention input{width:18px;height:18px;accent-color:var(--accent)}
-  .fleet-registry-results{list-style:none;padding:0;margin:8px 0}
-  .fleet-registry-results li{padding:9px 0;border-top:1px solid var(--sep);overflow-wrap:anywhere}
-  .fleet-registry-results h3{font-size:14px;margin:0}
   .fleet-registry-pager{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
 </style>
 </head>
@@ -1636,13 +1666,6 @@ textarea.ff-control{resize:vertical}
       <button type="button" class="qa-tile" onclick="openChannels()"><span class="qa-tile-ico" aria-hidden="true">📡</span><span class="qa-tile-lbl">Каналы</span></button>
       <button type="button" class="qa-tile" onclick="openOps()"><span class="qa-tile-ico" aria-hidden="true">⚙️</span><span class="qa-tile-lbl">Операции</span></button>
     </div>
-    <div class="work-center-entry home-work-center">
-      <button class="btn btn-s" type="button" onclick="openWorkCenter()">
-        <span>Рабочий центр</span>
-        <small>Задачи и рабочие пространства</small>
-        <span aria-hidden="true">›</span>
-      </button>
-    </div>
     <!-- Operation Progress -->
     <div id="opProgressNotice" role="status" hidden style="margin:10px 16px;color:var(--hint);font-size:13px"></div>
     <div id="opProgress" style="display:none;margin:10px 16px;background:var(--bg);border-radius:14px;padding:12px 16px;border:1px solid var(--sep)">
@@ -1657,20 +1680,24 @@ textarea.ff-control{resize:vertical}
     <!-- Часто используемые (персонально, по реальным кликам) -->
     <div id="freqWrap" style="display:none">
       <div class="sec-row" style="margin-top:4px">
-        <div class="sec">⭐ Часто используемые</div>
+        <div class="sec">🕘 Часто используемые</div>
         <span class="sec-btn" onclick="clearFrequent()">🗑 Очистить</span>
       </div>
       <div class="freq-row" id="freqList"></div>
     </div>
-    <!-- Предложение подключить Хранилище — НА экране, а не внутри свёрнутой
-         секции: сложенный <details> означает, что «место на главной» видно
-         только тому, кто его раскроет, то есть предложения нет. -->
-    <div id="vaultPromo" style="display:none"></div>
+    <!-- Предложение подключить Хранилище живёт ВНУТРИ секции проектов, и
+         загружается оно при её раскрытии (`screens/home_screen.js`:
+         ['homeProjectsFold', … vaultPromoHome()]). Прежняя редакция держала
+         его снаружи, рассуждая, что в сложенной секции предложения нет вовсе;
+         рассуждение закрыто именно этой загрузкой по раскрытию, а место
+         рядом с «Хранилищем» в сетке разделов — то, где его ищут.
+         Сторож на обе половины: tests/test_vault_is_offered_where_it_is_seen.py. -->
     <details class="home-fold" id="homeProjectsFold">
       <summary><span class="home-fold-title">Проекты и другие разделы</span>
         <span class="home-fold-hint">Контакты, хранилище, рассылки и инструменты</span></summary>
       <div class="home-fold-body">
         <section id="homeProjects" hidden aria-label="Проекты"></section>
+        <div id="vaultPromo" style="display:none"></div>
         <div class="qa-grid" aria-label="Другие разделы">
         <button type="button" class="qa-tile" onclick="goTab('broadcasts')"><span class="qa-tile-ico" aria-hidden="true">📨</span><span class="qa-tile-lbl">Рассылки</span></button>
         <button type="button" class="qa-tile" onclick="openContacts()"><span class="qa-tile-ico" aria-hidden="true">📇</span><span class="qa-tile-lbl">Контакты</span></button>
@@ -1780,7 +1807,7 @@ textarea.ff-control{resize:vertical}
 <div class="screen" id="s-bots" data-reload="loadBots">
   <div class="hdr">
     <button class="hdr-burger" type="button" onclick="openDrawer(this)" aria-label="Меню" aria-controls="navDrawer" aria-expanded="false">☰</button>
-    <div class="hdr-title">🤖 Мои боты</div>
+    <div class="hdr-title" id="bots-title" tabindex="-1">🤖 Мои боты</div>
     <div class="hdr-meta" style="display:flex;align-items:center;gap:8px">
       <span class="hdr-user" id="bots-cnt"></span>
       <button class="btn btn-p" style="flex:0 0 auto;padding:7px 14px;font-size:13px" onclick="openBotAddModal()">+ Бот</button>
@@ -1903,6 +1930,18 @@ textarea.ff-control{resize:vertical}
   <div class="sub-sb" id="bd-body"><div class="spin-wrap"><div class="spin"></div></div></div>
 </div>
 
+<!-- ══════════════════════ BOT LOADTEST ══════════════════════ -->
+<div class="screen" id="s-bot-loadtest">
+  <div class="hdr">
+    <div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
+    <div class="hdr-title" id="ltTitle">⚡ Нагрузочный тест</div>
+  </div>
+  <div class="sub-sb">
+    <div class="hint" style="padding:0 16px 8px" id="ltBot"></div>
+    <div id="ltBody"></div>
+  </div>
+</div>
+
 <!-- ══════════════════════ AUTO-REPLIES ══════════════════════ -->
 <div class="screen" id="s-autoreplies">
   <div class="hdr">
@@ -1950,11 +1989,14 @@ textarea.ff-control{resize:vertical}
     </div>
     <!-- Откуда красная цифра на вкладке «Аккаунты» (screens/tab_badges.js). -->
     <div id="badgeSrc-accounts"></div>
-    <div class="card" id="accOwnerSessions" style="margin:0 0 12px;padding:12px">
-      <div class="card-head-t">Входы в Infragram</div>
-      <div id="accOwnerSessionsStatus" role="status" aria-live="polite" style="font-size:13px;margin:6px 0">Проверка входов…</div>
-      <div style="font-size:12px;color:var(--hint);margin-bottom:8px">Это входы владельца в приложение. Устройства Telegram-аккаунтов смотрите в карточке нужного аккаунта.</div>
-      <div class="actions" style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-o" onclick="openDevices()">Посмотреть входы</button><button class="btn btn-s" onclick="loadAccOwnerSessions()">Обновить</button></div>
+    <!-- Входы владельца: одна тихая строка, и только когда есть другие входы
+         (screens/accounts_list.js). Раньше это была постоянная карточка на
+         пол-экрана с абзацем пояснения и двумя кнопками. -->
+    <div class="badge-src is-info" id="accOwnerSessions" hidden title="Это входы владельца в приложение. Устройства Telegram-аккаунтов смотрите в карточке нужного аккаунта.">
+      <span class="badge-src-ico" aria-hidden="true">🔐</span>
+      <span class="badge-src-body"><b id="accOwnerSessionsStatus" role="status" aria-live="polite">Проверка входов…</b></span>
+      <button class="btn btn-s badge-src-btn" onclick="openDevices()">Посмотреть</button>
+      <button type="button" class="badge-src-x" aria-label="Скрыть, пока входов не станет больше" onclick="accOwnerSessionsHide()">×</button>
     </div>
     <div class="copilot-wrap" style="display:none;margin:0 0 10px">
       <div class="sec-row" style="margin:0 0 8px"><div class="sec" style="margin:0">🧭 Что делать дальше</div><span class="sec-btn" onclick="loadNextActions(true)">Обновить</span></div>
@@ -2064,7 +2106,7 @@ textarea.ff-control{resize:vertical}
   <div class="hdr">
     <div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
     <div class="hdr-title">💬 Диалоги</div>
-    <div class="hdr-meta"><span class="icon-btn" role="button" tabindex="0" onclick="openAccountContacts(ACC_CONSOLE_ID)" title="Контакты аккаунта" aria-label="Контакты аккаунта">📇</span></div>
+    <div class="hdr-meta"><span class="icon-btn" role="button" tabindex="0" onclick="openAccountContactsFromDialogs()" title="Контакты аккаунта" aria-label="Контакты аккаунта">📇</span></div>
   </div>
   <div class="sub-sb"><div class="lst" id="adlgList"><div class="spin-wrap"><div class="spin"></div></div></div></div>
 </div>
@@ -2080,7 +2122,7 @@ textarea.ff-control{resize:vertical}
     <div id="achatBody" style="flex:1;overflow-y:auto;padding:8px 12px"><div class="spin-wrap"><div class="spin"></div></div></div>
     <div style="display:flex;gap:8px;padding:8px 12px;border-top:1px solid var(--sep);background:var(--bg);align-items:center">
       <input id="achatFile" type="file" style="display:none" onchange="sendAccountFile(this)">
-      <button class="btn btn-s" style="padding:10px 12px;flex:0 0 auto" onclick="document.getElementById('achatFile').click()" title="Прикрепить файл (фото/документ)">📎</button>
+      <button class="btn btn-s" style="padding:10px 12px;flex:0 0 auto" onclick="pickAccountChatFile()" title="Прикрепить файл (фото/документ)">📎</button>
       <input id="achatInput" type="text" placeholder="Сообщение…" class="input-flex" onkeydown="if(event.key==='Enter')sendAccountChat()">
       <button class="btn btn-p" style="padding:10px 16px;flex:0 0 auto" onclick="sendAccountChat()" aria-label="Отправить">➤</button>
     </div>
@@ -2369,9 +2411,8 @@ textarea.ff-control{resize:vertical}
       <button class="btn btn-s" onclick="openVaPosts()" style="flex:1 1 auto;font-size:13px;padding:10px 6px" title="Что реально опубликовал виртуальный администратор — с переходом к посту в канале">📝 Посты</button>
     </div>
     <div id="channelCatalogShortcuts" class="collection-shortcuts" role="group" aria-label="Управление каталогом каналов">
-      <button type="button" class="btn btn-s" onclick="chooseChannelCatalogImport()">Импорт каналов и групп</button>
-      <button type="button" class="btn btn-s" onclick="refreshChannelsMeta()">Обновить данные</button>
-      <button type="button" class="btn btn-s" onclick="openRemovedChannels()">Удалённые и недоступные</button>
+      <!-- Редкие действия каталога — в «⋯ Ещё» (chMoreActions), чтобы список
+           не уезжал за экран под стеной кнопок. -->
     </div>
     <!-- Поиск и срезы. Список рисовался целиком и без фильтров: после «Фабрики
          каналов» это сотни строк, а роль (владелец / админ / просто участник)
@@ -2379,6 +2420,7 @@ textarea.ff-control{resize:vertical}
     <!-- Блокировки Telegram: сколько каналов закрыто сейчас и не было ли
          волны «упало N разом». Пусто, когда блокировок нет. -->
     <div id="chBlocks"></div>
+    <div id="chFarmPins" hidden></div>
     <input type="text" id="chSearch" class="inp lst-search" oninput="onChSearch(this.value)"
            placeholder="🔍 Поиск: название или @username" autocomplete="off" aria-label="Поиск по каналам">
     <div id="fx-channels"></div>
@@ -2898,6 +2940,14 @@ textarea.ff-control{resize:vertical}
       <div class="mgmt-tile" onclick="openVaAdmin()">
         <div class="mgmt-tile-ico">🧠</div>
         <div class="mgmt-tile-lbl">Виртуальный администратор</div>
+        <div class="mgmt-tile-val"></div>
+      </div>
+      <!-- Ферма отлёжки (screens/resource_farm.js, /api/miniapp/farm/*):
+           создание по кругу с флота, ежедневная отлёжка, выдача по заказу
+           с передачей владельца и автоматическим вводом 2FA. -->
+      <div class="mgmt-tile" onclick="openResourceFarm()">
+        <div class="mgmt-tile-ico">🌾</div>
+        <div class="mgmt-tile-lbl">Ферма отлёжки</div>
         <div class="mgmt-tile-val"></div>
       </div>
       <!-- Одна «Фабрика» с вкладками Боты / Каналы / Группы (SCREEN_MODULES.factory). -->
@@ -3714,16 +3764,24 @@ textarea.ff-control{resize:vertical}
       </div>
       <div id="gpNewFlow" hidden>
       <p id="gpCreateSummary" role="status" aria-live="polite" class="field-note"></p>
-      <label style="font-size:13px;color:var(--hint);display:block;margin-bottom:4px">Тип актива *</label>
-      <select id="gpAssetType" class="inp" onchange="document.getElementById('gpBotSuffixChoice').hidden=this.value!=='bot';gpUpdateCityCount()">
-        <option value="channel">📡 Канал</option>
-        <option value="group">👥 Группа</option>
-        <option value="bot">🤖 Бот (BotFather)</option>
-        <option value="package">📦 Пакет (Канал+Группа)</option>
-        <option value="full_package">🎁 Полный пакет (К+Г+Б)</option>
-      </select>
-      
-      <details style="border:1px solid var(--border-input);border-radius:10px;padding:10px;margin:12px 0">
+      <div style="display:flex;gap:10px;align-items:flex-end">
+        <div style="flex:1;min-width:0">
+          <label for="gpAssetType" style="font-size:13px;color:var(--hint);display:block;margin-bottom:4px">Тип актива *</label>
+          <select id="gpAssetType" class="inp" onchange="document.getElementById('gpBotSuffixChoice').hidden=this.value!=='bot';gpUpdateCityCount()">
+            <option value="channel">📡 Канал</option>
+            <option value="group">👥 Группа</option>
+            <option value="bot">🤖 Бот (BotFather)</option>
+            <option value="package">📦 Пакет (Канал+Группа)</option>
+            <option value="full_package">🎁 Полный пакет (К+Г+Б)</option>
+          </select>
+        </div>
+        <div style="flex:0 0 96px">
+          <label for="gpPerCity" style="font-size:13px;color:var(--hint);display:block;margin-bottom:4px">Ресурсов на город</label>
+          <input type="number" id="gpPerCity" class="inp" min="1" max="50" value="1" oninput="gpUpdateCityCount()">
+        </div>
+      </div>
+
+      <details style="border:1px solid var(--border-input);border-radius:10px;padding:10px;margin:10px 0">
         <summary style="min-height:32px;padding:4px 0;cursor:pointer">Собрать шаблон из образца</summary>
         <div style="font-size:11px;color:var(--hint);margin-bottom:8px">Введите название, @ и город-образец.</div>
         <input type="text" id="gpRefName" placeholder="Название-образец: Новости Москва" style="width:100%;padding:9px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:13px;margin-bottom:6px">
@@ -3732,16 +3790,22 @@ textarea.ff-control{resize:vertical}
         <button class="btn btn-s" style="width:100%;font-size:13px;padding:8px" onclick="gpApplyReference()">✨ Собрать паттерны из референса</button>
       </details>
 
-      <label style="font-size:13px;color:var(--hint);display:block;margin:12px 0 4px">Шаблон названия *</label>
+      <label style="font-size:13px;color:var(--hint);display:block;margin:10px 0 4px">Шаблон названия *</label>
       <input type="text" id="gpNamePattern" placeholder="Новости {{CITY_NAME}}" class="inp">
-      <div style="font-size:11px;color:var(--hint);margin-top:4px">Можно подставить: {{CITY_NAME}}, {{CITY}}, {{CITY_EN}}, {{COUNTRY}}, {{COUNTRY_CODE}}, {{INDEX}}.</div>
+      <div style="font-size:11px;color:var(--hint);margin-top:4px">Подстановки: {{CITY_NAME}}, {{CITY}}, {{CITY_EN}}, {{COUNTRY}}, {{COUNTRY_CODE}}, {{INDEX}}.</div>
 
       <details style="margin:10px 0;border:1px solid var(--border-input);border-radius:10px;padding:10px">
-        <summary style="min-height:32px;padding:4px 0;cursor:pointer">Адрес, аватар и описания</summary>
-      <label style="font-size:13px;color:var(--hint);display:block;margin:12px 0 4px">Шаблон username</label>
+        <summary style="min-height:32px;padding:4px 0;cursor:pointer">Адрес (@ или приватный), аватар и описания</summary>
+      <label style="font-size:13px;color:var(--hint);display:block;margin:12px 0 4px">Шаблон username (@) — необязательно</label>
       <input type="text" id="gpUsernamePattern" placeholder="novosti_{{CITY_SLUG}}" class="inp">
-      <label class="field-note"><input type="checkbox" id="gpExactUname"> Точный @ без замен: {{INDEX:02}} → 01</label>
+      <label class="field-note chk-row"><input type="checkbox" id="gpExactUname"> Точный @ без замен: {{INDEX:02}} → 01</label>
       <div style="font-size:11px;color:var(--hint);margin-top:4px">Плейсхолдеры: {{CITY_SLUG}}, {{COUNTRY_SLUG}}, {{INDEX}}</div>
+      <!-- Приватные каналы без @ поддерживались всегда (пустой шаблон → канал без
+           публичного адреса, посев и доступ по ссылке-приглашению), но экран это
+           не называл: поле лежало в свёрнутом блоке, а подтверждение писало
+           «(авто)», будто @ всё равно назначится. Жалоба владельца: «невозможно
+           создать гео-сеть приватных каналов без юзернеймов». -->
+      <div style="font-size:11px;color:var(--hint);margin-top:6px">🔒 Оставьте пустым — каналы будут <b>приватными</b>: без публичного @, доступ и посев по ссылке-приглашению.</div>
       <label id="gpBotSuffixChoice" hidden>Окончание @ бота
         <select id="gpBotSuffix" class="inp"><option value="bot">Слитно: …bot</option><option value="_bot">С подчёркиванием: …_bot</option></select>
       </label>
@@ -3768,10 +3832,7 @@ textarea.ff-control{resize:vertical}
       <input type="text" id="gpShortDesc" placeholder="{Помощник|Бот} {{CITY_NAME}}" class="inp">
       </details>
 
-      <label for="gpPerCity" class="field-note">Ресурсов на город</label>
-      <input type="number" id="gpPerCity" class="inp" min="1" max="50" value="1" oninput="gpUpdateCityCount()">
-
-      <details style="margin-top:12px;border:1px solid var(--border-input);border-radius:10px;padding:10px">
+      <details style="margin-top:10px;border:1px solid var(--border-input);border-radius:10px;padding:10px">
         <summary style="cursor:pointer;font-size:13px">🚀 Рост после создания (первый пост, подписчики, оживление)</summary>
         <label style="font-size:13px;color:var(--hint);display:block;margin:10px 0 4px">Первый пост (необязательно)</label>
         <textarea id="gpFirstPost" rows="2" placeholder="{Добро пожаловать|Привет}! Новости {{CITY_NAME}} — подпишитесь" class="ff-control" style="resize:none"></textarea>
@@ -3888,13 +3949,19 @@ textarea.ff-control{resize:vertical}
         <option value="spam">🗑 Спам</option>
         <option value="violence">⚔️ Насилие</option>
         <option value="porn">🔞 Порнография</option>
+        <option value="childabuse">🚨 Насилие над детьми</option>
         <option value="drugs">💊 Наркотики</option>
         <option value="fake">🎭 Фейк</option>
         <option value="personal">🔓 Личные данные</option>
         <option value="other">📋 Другое</option>
       </select>
+      <select id="mrMode" style="width:100%;background-color:var(--bg3);border:1px solid var(--border-input);border-radius:var(--radius);padding:9px 12px;font-size:15px;color:var(--text);outline:none;box-sizing:border-box;margin-bottom:8px">
+        <option value="peer">Профиль / канал целиком</option>
+        <option value="msg">Конкретные сообщения</option>
+      </select>
+      <input type="text" id="mrMsgIds" placeholder="ID сообщений: 12, 15 или 120-130 (для режима «сообщения»)" style="width:100%;background:var(--bg3);border:1px solid var(--border-input);border-radius:var(--radius);padding:9px 12px;font-size:15px;color:var(--text);outline:none;box-sizing:border-box;margin-bottom:8px">
       <input type="text" id="mrText" placeholder="Пояснение (необязательно)" style="width:100%;background:var(--bg3);border:1px solid var(--border-input);border-radius:var(--radius);padding:9px 12px;font-size:15px;color:var(--text);outline:none;box-sizing:border-box;margin-bottom:8px">
-      <div style="font-size:12px;color:var(--hint);margin-bottom:8px">⚠️ Жалобы идут с ваших реальных аккаунтов — самая рискованная операция после массовых жалоб. При перегрузке инфраструктуры запуск будет отклонён.</div>
+      <div style="font-size:12px;color:var(--hint);margin-bottom:8px">⚠️ Жалобы идут с ваших реальных аккаунтов — это риск ограничений. Решение о блокировке принимает Telegram.</div>
       <button class="btn btn-d" style="width:100%" onclick="submitMassReport()">🚨 Отправить жалобы</button>
       <div id="mrErr" style="color:var(--red);font-size:13px;margin-top:6px"></div>
     </div>
@@ -3971,7 +4038,7 @@ textarea.ff-control{resize:vertical}
         </select>
       </div>
       <input type="text" id="cfUname" placeholder="Шаблон @username, напр. Dostavka_Moskva" style="width:100%;background:var(--bg3);border:1px solid var(--border-input);border-radius:var(--radius);padding:9px 12px;font-size:15px;color:var(--text);outline:none;box-sizing:border-box;margin-bottom:6px">
-      <label class="field-note"><input type="checkbox" id="cfExactUname"> Точный @ без замен: {{INDEX:02}} → 01</label>
+      <label class="field-note chk-row"><input type="checkbox" id="cfExactUname"> Точный @ без замен: {{INDEX:02}} → 01</label>
       <div style="font-size:12px;color:var(--hint);margin:0 0 8px;line-height:1.45">
         Перестановка меняет порядок слов в названии и @. При занятом @ сначала пробуется другой порядок. Адрес можно не задавать.
       </div>
@@ -5581,7 +5648,7 @@ textarea.ff-control{resize:vertical}
   <div class="filter-chips mod-tabs" data-module="crm" data-tab="clients" role="tablist" aria-label="Вкладки модуля «CRM»"></div>
   <div class="sub-sb">
     <div class="work-center-entry">
-      <button class="btn btn-s" type="button" onclick="openWorkCenter()">Задачи на сегодня</button>
+      <button class="btn btn-s" type="button" onclick="openUchReminders()">Задачи на сегодня</button>
       <span>Просроченные и предстоящие напоминания</span>
     </div>
     <div style="padding:8px 16px 4px">
@@ -5591,87 +5658,6 @@ textarea.ff-control{resize:vertical}
     <div class="lst" id="crmList"><div class="spin-wrap"><div class="spin"></div></div></div>
     <div id="crm-more" style="padding:12px 16px;display:none">
       <button class="btn btn-s" id="crmMoreBtn" style="width:100%" onclick="loadMoreCRM()">Загрузить ещё</button>
-    </div>
-  </div>
-</div>
-
-<div class="screen" id="s-work-center" data-reload="loadWorkCenter">
-  <div class="hdr">
-    <div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
-    <div class="hdr-title">Рабочий центр</div>
-    <div class="hdr-meta">
-      <button class="btn btn-s" type="button" onclick="loadWorkCenter()">Обновить</button>
-    </div>
-  </div>
-  <div class="sub-sb">
-    <details class="work-center-panel fleet-registry" id="workCenterFleet" ontoggle="workCenterFleetOpened()">
-      <summary><span class="fleet-registry-title">Парк Telegram</span><span class="fleet-registry-subtitle">Аккаунты, каналы, группы и боты в вашем реестре</span></summary>
-      <p>Реестр Infragram. Запись не подтверждает права, доступность или текущее состояние в Telegram.</p>
-      <div class="fleet-registry-controls">
-        <label class="fleet-registry-field">Поиск
-          <input id="workCenterFleetQuery" type="search" maxlength="120" placeholder="Название или @username" oninput="setWorkCenterFleetFilters(true)">
-        </label>
-        <label class="fleet-registry-field">Тип ресурса
-          <select id="workCenterFleetKind" onchange="setWorkCenterFleetFilters()">
-            <option value="all">Все типы</option><option value="account">Аккаунты</option>
-            <option value="channel">Каналы</option><option value="group">Группы</option>
-            <option value="bot">Боты</option><option value="unknown">Нераспознанные</option>
-          </select>
-        </label>
-        <label class="fleet-registry-field">Роль в реестре
-          <select id="workCenterFleetRole" onchange="setWorkCenterFleetFilters()">
-            <option value="all">Любая</option><option value="owner">Владелец</option>
-            <option value="admin">Администратор</option><option value="member">Участник</option>
-            <option value="unknown">Неизвестно</option>
-          </select>
-        </label>
-        <label class="fleet-registry-attention">
-          <input id="workCenterFleetAttention" type="checkbox" onchange="setWorkCenterFleetFilters()"> Требуют внимания
-        </label>
-      </div>
-      <div class="fleet-registry-controls">
-        <label class="fleet-registry-field">Сохранённый вид
-          <select id="workCenterFleetViews" onchange="applyWorkCenterFleetView(this.value)">
-            <option value="">Выбрать вид</option>
-          </select>
-        </label>
-        <button type="button" class="btn btn-s" onclick="saveWorkCenterFleetView()">Сохранить фильтры</button>
-        <button type="button" class="btn btn-s" onclick="deleteWorkCenterFleetView()">Удалить вид</button>
-      </div>
-      <p id="workCenterFleetViewStatus" role="status"></p>
-      <button type="button" class="btn btn-s" onclick="openChannelDescriptionPlan()">План описаний каналов</button>
-      <p id="workCenterFleetCoverage"></p>
-      <p id="workCenterFleetStatus" role="status" aria-live="polite"></p>
-      <div id="workCenterFleetBody" aria-busy="false"></div>
-    </details>
-    <details class="work-center-panel fleet-registry" id="workCenterReceipts" ontoggle="workCenterReceiptsOpened()">
-      <summary><span class="fleet-registry-title">Массовые правки</span><span class="fleet-registry-subtitle">Последние подтверждённые результаты</span></summary>
-      <p>До 20 правок избранного, важности и оценок с момента появления истории. Здесь итог на момент правки, а не текущие значения контактов.</p>
-      <div id="workCenterReceiptList" aria-live="polite"></div>
-    </details>
-    <div class="work-center-layout">
-      <section class="work-center-panel" aria-labelledby="workCenterTasksTitle">
-        <div class="work-center-heading">
-          <div><h2 id="workCenterTasksTitle">Следующие действия</h2><p>Напоминания по вашим клиентам</p></div>
-          <button class="btn btn-s" type="button" onclick="openCrmHub('clients')">Клиенты</button>
-        </div>
-        <div id="workCenterBuckets" class="work-center-buckets" aria-label="Срок напоминания"></div>
-        <div id="workCenterTasks"></div>
-        <div id="workCenterNotice" class="work-center-notice" role="status" aria-live="polite"></div>
-      </section>
-      <aside class="work-center-sidebar" aria-label="Контекст работы">
-        <section class="work-center-panel" aria-labelledby="workCenterSpacesTitle">
-          <div class="work-center-heading">
-            <h2 id="workCenterSpacesTitle">Пространства</h2>
-            <button class="btn btn-s" type="button" onclick="openWorkspaces()">Все</button>
-          </div>
-          <div id="workCenterSpaces"></div>
-        </section>
-        <section class="work-center-panel" aria-labelledby="workCenterHealthTitle">
-          <h2 id="workCenterHealthTitle">Готовность сервиса</h2>
-          <div id="workCenterHealth" role="status" aria-live="polite"></div>
-        </section>
-      </aside>
     </div>
   </div>
 </div>
@@ -5862,6 +5848,16 @@ textarea.ff-control{resize:vertical}
         <textarea id="mpImagePrompt" rows="2" maxlength="1000" placeholder="Опишите картинку: «утренняя кофейня, тёплый свет, без текста»" oninput="renderMpImageNote()"></textarea>
         <label class="chk-row" id="mpImageReqRow" style="margin:8px 0 0;font-size:13px;display:none"><input type="checkbox" id="mpImageRequired"> Без картинки не публиковать</label>
         <div class="field-note" id="mpImageNote">ИИ нарисует картинку один раз, и она уйдёт во все каналы этого запуска.</div>
+      </div>
+      <!-- Своё медиа к посту. ИИ-картинка выше рисуется по описанию, а это —
+           готовое фото/видео/файл владельца по ссылке (или загруженное с
+           устройства). Несколько ссылок, по одной на строку, уходят альбомом.
+           Скачивается на исполнителе через SSRF-гард (как медиа ЛС-рассылки). -->
+      <div class="field" id="mpMediaWrap" style="margin-bottom:12px">
+        <label>📎 Своё медиа к посту (необязательно)</label>
+        <textarea id="mpMedia" rows="2" maxlength="4000" placeholder="https://example.com/photo.jpg&#10;По одной ссылке на строку — несколько уйдут альбомом" oninput="renderMpMediaNote()"></textarea>
+        <button type="button" class="btn btn-s" style="min-height:44px;margin-top:6px;width:100%;font-size:13px" onclick="pickMediaAppend('mpMedia', this, 'image/*,video/*')">📎 Загрузить с устройства</button>
+        <div class="field-note" id="mpMediaNote">Публичные https-ссылки на фото/видео/файл. Текст поста станет подписью. Своё медиа и ИИ-картинку одновременно задать нельзя — оставьте описание выше пустым.</div>
       </div>
       <div class="field" style="margin-bottom:12px">
         <label>Задержка между постами</label>
@@ -6405,9 +6401,9 @@ textarea.ff-control{resize:vertical}
           <option value="spam">Спам</option>
           <option value="violence">Насилие</option>
           <option value="porn">Неприемлемый контент</option>
-          <option value="child_abuse">Нарушения с детьми</option>
+          <option value="childabuse">Нарушения с детьми</option>
           <option value="copyright">Нарушение авторских прав</option>
-          <option value="fake_account">Фейковый аккаунт</option>
+          <option value="fake">Фейковый аккаунт</option>
           <option value="other">Другое</option>
         </select>
       </div>
@@ -6440,24 +6436,50 @@ textarea.ff-control{resize:vertical}
     <div class="hdr-title">🚨 Жалобы</div>
   </div>
   <div class="sub-sb">
-    <div style="padding:12px 16px">
-      <p class="field-note">Соберите одну жалобу на конкретное нарушение и подайте её вручную в Telegram. Infragram не отправляет черновик и не определяет решение модерации.</p>
-      <div class="field"><label for="cmpTarget">Ресурс или сообщение</label><input type="text" id="cmpTarget" maxlength="256" placeholder="@channel или https://t.me/channel/123" oninput="invalidateComplaintDraft()"></div>
-      <div class="field"><label for="cmpCategory">Категория нарушения</label><select id="cmpCategory" class="sel" onchange="invalidateComplaintDraft()"><option value="">Загрузка…</option></select></div>
-      <div class="field"><label for="cmpEvidence">Ссылки на сообщения, по одной в строке</label><textarea id="cmpEvidence" rows="3" maxlength="8000" oninput="invalidateComplaintDraft()" placeholder="Если сверху уже указано сообщение, повторять его не нужно"></textarea></div>
-      <div class="field"><label for="cmpContext">Что произошло и что проверить</label><textarea id="cmpContext" rows="3" maxlength="2000" oninput="invalidateComplaintDraft()" placeholder="Опишите наблюдаемые факты. Не вставляйте сам материал."></textarea></div>
+    <div style="padding:10px 16px 4px">
+      <p class="field-note" style="margin:0 0 8px">In-app и/или письмо с ваших ящиков. Решение — за модерацией.</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <div class="field" style="flex:2 1 180px;min-width:160px"><label for="cmpTarget">Цель</label>
+          <input type="text" id="cmpTarget" maxlength="256" placeholder="@channel или t.me/…" oninput="invalidateComplaintDraft()"></div>
+        <div class="field" style="flex:1 1 120px"><label for="cmpCategory">Категория</label>
+          <select id="cmpCategory" class="sel" onchange="invalidateComplaintDraft()"><option value="">Загрузка…</option></select></div>
+      </div>
+      <div id="cmpCardPreview" class="field-note" style="margin:0 0 6px"></div>
+      <div class="field"><label for="cmpEvidence">Ссылки на сообщения</label>
+        <textarea id="cmpEvidence" rows="2" maxlength="8000" oninput="invalidateComplaintDraft()" placeholder="По одной в строке"></textarea></div>
+      <div class="field"><label for="cmpContext">Что проверить</label>
+        <textarea id="cmpContext" rows="2" maxlength="2000" oninput="invalidateComplaintDraft()" placeholder="Факты, без самого материала"></textarea></div>
+      <div class="field"><label for="cmpRights">Почта правообладателя (необязательно)</label>
+        <input type="email" id="cmpRights" maxlength="120" placeholder="brand-safety@example.com"></div>
+      <details style="margin:8px 0"><summary style="cursor:pointer;font-size:13px;color:var(--hint)">Кто подаёт (аккаунты / ящики)</summary>
+        <div class="field-note" style="margin:6px 0">Без отметки отправить некуда.</div>
+        <div id="cmpFleetPick"></div>
+        <div id="cmpMailboxPick"></div>
+      </details>
       <div class="field-err" id="complaintErr" role="alert"></div>
-      <button class="btn btn-p" id="complaintBtn" onclick="submitComplaint()" style="width:100%">Подготовить черновик</button>
-      <div id="cmpResult" style="margin-top:10px" hidden>
-        <p class="field-note">Черновик · не отправлен. В Telegram откройте нужное сообщение и выберите «Пожаловаться».</p>
-        <div class="field"><label for="cmpDraft">Текст для проверки</label><textarea id="cmpDraft" readonly rows="6"></textarea></div>
-        <button class="btn btn-s" onclick="copyText(document.getElementById('cmpDraft').value)">Скопировать текст</button>
-        <button class="btn btn-s" id="cmpOpenEvidence" onclick="openComplaintEvidence()">Открыть сообщение в Telegram</button>
+      <button class="btn btn-p" id="complaintSendBtn" onclick="submitComplaintUnified()" style="width:100%">🚨 Отправить жалобу</button>
+      <button class="btn btn-s" id="complaintBtn" onclick="submitComplaint()" style="width:100%;margin-top:6px">Черновик для ручной жалобы</button>
+      <div id="cmpResult" style="margin-top:8px" hidden>
+        <p class="field-note" style="margin:0 0 6px">Черновик · не отправлен.</p>
+        <textarea id="cmpDraft" readonly rows="4"></textarea>
+        <div style="display:flex;gap:6px;margin-top:6px">
+          <button class="btn btn-s" onclick="copyText(document.getElementById('cmpDraft').value)">Копировать</button>
+          <button class="btn btn-s" id="cmpOpenEvidence" onclick="openComplaintEvidence()">Открыть в Telegram</button>
+        </div>
       </div>
     </div>
 
-    <div class="sec" style="margin-top:8px">История почтовых жалоб</div>
-    <p class="field-note" style="padding:0 16px">Записи отправки писем не подтверждают решение Telegram. Ручные черновики здесь не появляются.</p>
+    <div class="sec" style="margin-top:6px">История дел</div>
+    <div style="padding:6px 16px 0;display:flex;gap:6px;flex-wrap:wrap">
+      <input id="cmpHistQ" class="inp" placeholder="Поиск" style="flex:1 1 100px;min-width:90px" oninput="_loadComplaintHistory()">
+      <select id="cmpHistStatus" class="sel" style="flex:0 1 110px" onchange="_loadComplaintHistory()">
+        <option value="">Все</option>
+        <option value="submitted">Отправлено</option>
+        <option value="send_failed">Не ушло</option>
+        <option value="needs_review">Проверка</option>
+        <option value="no_mailbox">Нет ящика</option>
+      </select>
+    </div>
     <div class="lst" id="cmpHistory"></div>
   </div>
 </div>
@@ -6506,8 +6528,31 @@ textarea.ff-control{resize:vertical}
       </div>
       <div class="field" id="boostF-target"><label>Цель — чьи сторис смотреть (@username)</label><input type="text" id="boostTarget" placeholder="@username"></div>
       <div class="field" id="boostF-subtarget"><label>Канал/группа для вступления (@username или t.me/+hash)</label><input type="text" id="boostSubTarget" placeholder="@channel или t.me/+hash"></div>
-      <div class="field" id="boostF-botuser"><label>@username бота</label><input type="text" id="boostBotUsername" placeholder="@mybot"></div>
+      <div class="field" id="boostF-botuser"><label>Ссылка на бота</label><input type="text" id="boostBotUsername" placeholder="https://t.me/mybot или @mybot"></div>
       <div class="field" id="boostF-payload"><label>Что придёт в /start (необязательно)</label><input type="text" id="boostPayload" placeholder="ref_XXXX"></div>
+      <div class="field" id="boostF-rate">
+        <label>Ритм: /start в минуту с каждого аккаунта</label>
+        <input type="number" id="boostRate" class="inp" value="3" min="1" max="120000" step="1" oninput="boostRateNote()">
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0">
+          <button type="button" class="btn btn-s" onclick="boostSetRate(1)">1</button>
+          <button type="button" class="btn btn-s" onclick="boostSetRate(2)">2</button>
+          <button type="button" class="btn btn-s" onclick="boostSetRate(3)">3</button>
+          <button type="button" class="btn btn-s" onclick="boostSetRate(5)">5</button>
+          <button type="button" class="btn btn-s" onclick="boostSetRate(10)">10</button>
+          <button type="button" class="btn btn-s" onclick="boostSetRate(60)">60</button>
+        </div>
+        <div class="field-note">Частые: 1 / 2 / 3 / 5 в минуту. Можно любое число до 120000 — интервал в миллисекундах.</div>
+      </div>
+      <div class="field" id="boostF-starts">
+        <label>Всего /start с каждого аккаунта</label>
+        <input type="number" id="boostStartsPerAcc" class="inp" value="5" min="1" max="120000" oninput="boostRateNote()">
+        <div class="field-note" id="boostRateNote">5 стартов по 3/мин — около 1,5 минуты с аккаунта. Все выбранные аккаунты работают одновременно.</div>
+      </div>
+      <div class="field" id="boostF-accpick">
+        <label>Аккаунты флота (несколько — работают вместе)</label>
+        <div id="boostFleetPick" class="field-note">Загружаю аккаунты…</div>
+        <div class="field-note">Без отметки — все доступные аккаунты флота.</div>
+      </div>
       <div class="field" id="boostF-premium" style="display:none">
         <label>Фильтр аккаунтов</label>
         <select id="boostPremiumOnly" class="sel">
@@ -6515,9 +6560,9 @@ textarea.ff-control{resize:vertical}
           <option value="1">💎 Только Premium</option>
         </select>
       </div>
-      <div class="field"><label>Количество аккаунтов (0 = все доступные)</label><input type="number" id="boostAccCount" value="0" min="0" class="inp"></div>
+      <div class="field" id="boostF-acccnt"><label>Количество аккаунтов (0 = все доступные)</label><input type="number" id="boostAccCount" value="0" min="0" class="inp"></div>
       <div class="field-err" id="boostErr"></div>
-      <button class="btn btn-p" data-main id="boostBtn" onclick="submitBoost()" style="width:100%">🚀 Запустить</button>
+      <button type="button" class="btn btn-p" data-main id="boostBtn" onclick="submitBoost()" style="width:100%">🚀 Запустить</button>
     </div>
     <div class="sec" style="margin-top:8px">История накруток</div>
     <div class="lst" id="boostHistory"></div>
@@ -7969,6 +8014,7 @@ textarea.ff-control{resize:vertical}
          была доступна одна дата регистрации. -->
     <button class="btn btn-s" style="width:100%;margin-bottom:8px" onclick="openEntityAnalysisModal()">📋 Полный разбор объекта</button>
     <div class="lst" id="regCheckList"><div class="spin-wrap"><div class="spin"></div></div></div>
+    <div id="regCheckPager" aria-live="polite"></div>
   </div>
 </div>
 
@@ -8999,6 +9045,10 @@ textarea.ff-control{resize:vertical}
       <div style="font-size:12px;color:var(--hint);line-height:1.4;padding:2px 0 8px">⚡ — нужно действие: приходит сразу, даже в тихие часы.</div>
       <div onclick="openNotifyRoutes()" role="button" tabindex="0" style="display:flex;align-items:center;justify-content:space-between;cursor:pointer;padding:10px 0;border-top:1px solid var(--sep)">
         <span style="font-size:14px">📡 Каналы уведомлений о ботах<div style="font-size:12px;color:var(--hint);line-height:1.35">Запуски ботов и заявки — в свой канал на каждую сеть проектов</div></span>
+        <span class="chev">›</span>
+      </div>
+      <div onclick="openLeadDesk()" role="button" tabindex="0" style="display:flex;align-items:center;justify-content:space-between;cursor:pointer;padding:10px 0;border-top:1px solid var(--sep)">
+        <span style="font-size:14px">👥 Новые пользователи и менеджер<div style="font-size:12px;color:var(--hint);line-height:1.35">Кто пришёл, кто ответил менеджеру, свои шаблоны сообщений</div></span>
         <span class="chev">›</span>
       </div>
       <label style="display:flex;align-items:center;justify-content:space-between;cursor:pointer;padding:8px 0;border-top:1px solid var(--sep)">
@@ -10591,9 +10641,9 @@ try {
 try { tg.BackButton?.onClick(() => back()); } catch(_) {}
 
 // ── State ──────────────────────────────────────────────
-let TK = null;         // auth token
+let TK = null, _deviceProof; // false retires the current PWA document
 let CUR = 'home';      // current tab
-let STACK = [];        // sub-screen stack
+let STACK = [], STACK_REV=0;        // sub-screen stack
 let LOADED = {};       // which tabs loaded
 let SSE = null;
 let BOTS = [];         // cached bot list
@@ -10642,7 +10692,7 @@ function _mirrorId() {
   } catch(_) { return null; }
 }
 
-async function acquireSessionToken(accept = token => token, allows) {
+async function acquireSessionToken(accept=(token,proof)=>(_deviceProof=proof,token), allows) {
   if (tg.initData) {                       // обычный путь внутри Telegram
     const _body = {initData: tg.initData};
     const _m = _mirrorId(); if (_m) _body.mirror = _m;
@@ -10653,17 +10703,16 @@ async function acquireSessionToken(accept = token => token, allows) {
     if (!r.ok) throw new Error('Auth '+r.status);
     const _a = await r.json();
     if (typeof _a.is_admin === 'boolean') window._AUTH_IS_ADMIN = _a.is_admin;
-    return accept(_a.token);
+    return accept(_a.token,'tg:'+(_m||'')+':'+_body.initData);
   }
   // Вне Telegram: связывание устройства.
-  let dt = null;
-  try { dt = localStorage.getItem(DEVICE_TOKEN_KEY); } catch(_) {}
+  let dt = _editorProof();
   const current = () => !allows || allows(dt);
   if (dt) {
     const tok = await exchangeDeviceToken(dt);
     if (!current()) return;
     if (tok) return accept(tok, dt);
-    try { if(localStorage.getItem(DEVICE_TOKEN_KEY)===dt) localStorage.removeItem(DEVICE_TOKEN_KEY); } catch(_) {}
+    try { if(_editorProof()===dt) localStorage.removeItem(DEVICE_TOKEN_KEY); } catch(_) {}
     dt = null;
   }
   const owner = {};
@@ -10702,8 +10751,7 @@ async function exchangeDeviceToken(dt) {
       method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({device_token: dt}),
     });
-    if (!r.ok) return null;
-    return (await r.json()).token;
+    return r.ok ? (await r.json()).token : null;
   } catch(_) { return null; }
 }
 
@@ -10938,16 +10986,17 @@ function errHtml(msg, retryFn) {
   } else {
     btn = `<button class="err-retry" onclick="reloadView()">↺ Повторить</button>`;
   }
-  return errorBlockHtml(msg, btn);
+  return errorBlockHtml(`${esc(msg)}`, btn);
 }
 
 function errorBlockHtml(msg, button) {
-  return `<div class="err-msg"><div class="err-msg-ico">⚠️</div><div class="err-msg-txt">${esc(msg)}</div>${button}</div>`;
+  // `msg` приходит уже экранированным (`esc`); повторный esc удваивал сущности.
+  return `<div class="err-msg"><div class="err-msg-ico">⚠️</div><div class="err-msg-txt">${msg}</div>${button}</div>`;
 }
 
 // An unverifiable resource has no valid retry target.
 function invalidResourceNotice(msg) {
-  return errorBlockHtml(msg, '<button class="err-retry" data-resource-back onclick="back()">← Назад</button>');
+  return errorBlockHtml(esc(msg), '<button class="err-retry" data-resource-back onclick="back()">← Назад</button>');
 }
 
 // ── API ────────────────────────────────────────────────
@@ -10972,7 +11021,11 @@ function _editorProof() {
 }
 function _editorAuth() {
   const proof=_editorProof();
-  if(_editorScope?.token!==TK || _editorScope?.proof!==proof) _editorScope={token:TK,proof,pending:new Map()};
+  if(_editorScope?.token!==TK || _editorScope?.proof!==proof) {
+    _editorScope={token:TK,proof,pending:new Map()};
+    if(typeof farmScopeChanged==='function') farmScopeChanged(_editorScope);
+    if(typeof leadDeskScopeChanged==='function') leadDeskScopeChanged(_editorScope);
+  }
   return _editorScope;
 }
 function _reAuth() {
@@ -10980,9 +11033,16 @@ function _reAuth() {
   const scope=_editorAuth(), before=TK;
   const renew=(token,proof)=>{
     if(!token || TK!==before || proof!==_editorProof()) return;
+    if(!tg.initData && proof!==_deviceProof) {
+      TK=false; openSSE();
+      document.body.textContent='Обновите страницу.';
+      uxForgetLocal(true);
+      location.replace(location.pathname+'?'+Date.now()+(CUR==='bots'&&!STACK.length?'#bot-list':''));
+      return;
+    }
     // Only a successful exchange using the same credential may carry pending writes.
-    if(proof && proof===scope.proof && _editorScope===scope) scope.token=token;
-    TK=token; openSSE();
+    if(proof===scope.proof && _editorScope===scope) scope.token=token;
+    _deviceProof=proof; TK=token; openSSE();
   };
   _reAuthInFlight = (async () => {
     try {
@@ -10990,7 +11050,7 @@ function _reAuth() {
         await acquireSessionToken(renew, proof => TK===before && proof===_editorProof());
         return;
       }
-      const _rb = {initData: tg.initData || ''};
+      const _rb = {initData: tg.initData};
       const _rm = _mirrorId(); if (_rm) _rb.mirror = _rm;
       const r = await fetchT('/api/miniapp/auth', {
         method:'POST', headers:{'Content-Type':'application/json', 'Authorization':'Bearer '+TK},
@@ -10998,7 +11058,10 @@ function _reAuth() {
       });
       if (r.ok) renew((await r.json()).token,'tg:'+(_rm||'')+':'+_rb.initData);
     } catch(_) {}
-  })().finally(() => { _reAuthInFlight = null; });
+  })().finally(() => {
+    if (TK===false) throw new Error('Сеанс или форма изменились');
+    _reAuthInFlight=null;
+  });
   return _reAuthInFlight;
 }
 // Двойной тап по кнопке отправлял ДВА одинаковых запроса. Гасить это по кнопкам
@@ -11029,11 +11092,15 @@ async function api(path, opts={}) {
   const _isFormBody = (typeof FormData !== 'undefined' && opts.body instanceof FormData);
   if (_m === 'GET' || _isFormBody) return _apiRaw(path, opts);
   const _key = _m + ' ' + path + ' ' + (typeof opts.body === 'string' ? opts.body : '');
-  const _pending = opts.editorScope?.pending || _API_INFLIGHT;
-  const _running = _pending.get(_key);
+  const _running = _API_INFLIGHT.get(_key);
   if (_running) return _running;
-  const _p = _apiRaw(path, opts).finally(() => { _pending.delete(_key); });
-  _pending.set(_key, _p);
+  const _scopePending = opts.editorScope?.pending;
+  const _p = _apiRaw(path, opts).finally(() => {
+    _API_INFLIGHT.delete(_key);
+    if (_scopePending) _scopePending.delete(_key);
+  });
+  _API_INFLIGHT.set(_key, _p);
+  if (_scopePending) _scopePending.set(_key, _p);
   return _p;
 }
 
@@ -11043,7 +11110,7 @@ async function _apiRaw(path, opts={}) {
   // multipart с boundary. JSON — как раньше.
   const _isForm = (typeof FormData !== 'undefined' && opts.body instanceof FormData);
   const {editorScope,editorActive,..._req}=opts;
-  const _inactive=()=>editorScope && editorScope!==_editorAuth() || editorActive && !editorActive();
+  const _inactive=()=>TK===false || editorScope && editorScope!==_editorAuth() || editorActive && !editorActive();
   const _checkScope=()=>{ if (_inactive()) throw new Error('Сеанс или форма изменились'); };
   const _hdr = () => {
     _checkScope();
@@ -11228,13 +11295,24 @@ async function openSSE() {
   const previous = SSE;
   SSE = null;
   if (previous) { try { previous.close(); } catch (_) {} }
+  if (!TK) return;
   const paintConnection = (connected, text) => {
     const hLive = document.getElementById('hLive');
     const sseVal = document.getElementById('sseVal');
     if (hLive) hLive.style.display = connected ? 'flex' : 'none';
     if (sseVal) sseVal.textContent = text;
   };
+  const markProgressUnavailable = () => {
+    if (gen !== _sseGen) return;
+    const notice = document.getElementById('opProgressNotice');
+    if (!notice) return;
+    notice.textContent = _hadOpProgress
+      ? 'Прогресс не обновляется. Показаны последние известные данные.'
+      : 'Прогресс операций пока недоступен. Проверим снова автоматически.';
+    notice.hidden = false;
+  };
   paintConnection(false, '🟡 Подключение…');
+  if (_hadOpProgress) markProgressUnavailable();
   const reconnect = delay => {
     if (gen !== _sseGen || _sseTimer !== null) return;
     const timer = setTimeout(() => {
@@ -11246,7 +11324,7 @@ async function openSSE() {
   // путь (см. urlTicket). Не дали пропуск — пробуем позже, как при обрыве.
   let ticket;
   try { ticket = await urlTicket('/api/miniapp/events'); }
-  catch(_) { reconnect(15000); return; }
+  catch(_) { markProgressUnavailable(); reconnect(15000); return; }
   if (gen !== _sseGen) return;
   const stream = new EventSource('/api/miniapp/events?ticket='+encodeURIComponent(ticket));
   SSE = stream;
@@ -11255,6 +11333,7 @@ async function openSSE() {
     SSE = null;
     try { stream.close(); } catch (_) {}
     paintConnection(false, '🟡 Переподключение…');
+    markProgressUnavailable();
   };
   stream.addEventListener('stats', e => {
     if (!isCurrent()) return;
@@ -11266,21 +11345,24 @@ async function openSSE() {
   });
   stream.addEventListener('op_progress_unavailable', () => {
     if (!isCurrent()) return;
-    const notice = document.getElementById('opProgressNotice');
-    if (notice) {
-      notice.textContent = _hadOpProgress
-        ? 'Прогресс не обновляется. Показаны последние известные данные.'
-        : 'Прогресс операций пока недоступен. Проверим снова автоматически.';
-      notice.hidden = false;
-    }
+    markProgressUnavailable();
   });
   stream.addEventListener('op_progress', e => {
     if (!isCurrent()) return;
     try {
       const items = JSON.parse(e.data)?.items;
-      if (!Array.isArray(items)) return;
-      const notice = document.getElementById('opProgressNotice');
-      if (notice) notice.hidden = true;
+      // Reject the whole unverifiable snapshot rather than painting partial or
+      // phantom rows as current. Zero total is legitimate before counting.
+      const ids = new Set();
+      const count = n => Number.isSafeInteger(n) && n >= 0;
+      if (!Array.isArray(items) || !items.every(op => {
+        if (!op || !Number.isSafeInteger(op.id) || op.id <= 0 || ids.has(op.id)
+            || !count(op.total) || !count(op.done) || !count(op.pct)
+            || (op.label != null && typeof op.label !== 'string')
+            || (op.op_type != null && typeof op.op_type !== 'string')) return false;
+        ids.add(op.id);
+        return true;
+      })) { markProgressUnavailable(); return; }
       renderOpProgress(items);
       // Панель живого прогресса живёт только на Главной. Списки операций и
       // карточка операции показывали те же числа, но замирали на момент
@@ -11289,7 +11371,9 @@ async function openSSE() {
       // идёт запущенный инвайт, видел неподвижное «0/340» и уходил обновлять
       // экран руками.
       liveOpRows(items);
-    } catch(_) {}
+      const notice = document.getElementById('opProgressNotice');
+      if (notice) notice.hidden = true;
+    } catch(_) { markProgressUnavailable(); }
   });
   // Бэкенд слал op_complete с самого начала, а подписчика не было: событие
   // считалось, сериализовалось, уходило по проводу — и выбрасывалось. Для
@@ -11306,7 +11390,7 @@ async function openSSE() {
   stream.addEventListener('auth_expired', () => {
     if (!isCurrent()) return;
     disconnect();
-    _reAuth();          // получит новый токен и сам переоткроет поток
+    _reAuth().catch(()=>{}); // новый токен переоткроет поток в том же сеансе
     reconnect(15000);
   });
   stream.onopen = () => {
@@ -11323,7 +11407,7 @@ async function openSSE() {
     // переоткроет поток.
     // openSSE() гасит таймер первым делом, поэтому удачный _reAuth отменит
     // запасное переподключение сам, а неудачный — не оставит поток мёртвым.
-    if (_sseRetry === 2) _reAuth();
+    if (_sseRetry === 2) _reAuth().catch(()=>{});
     reconnect(Math.min(6000 * Math.pow(2, _sseRetry - 1), 60000));
   };
 }
@@ -12092,6 +12176,7 @@ function closeAllModals() {
   document.getElementById('gpEcoPicker')?.dismiss();
   document.getElementById('contactReview')?.close();
   closeModal('mo-factory-studio');
+  closeModal('ldMbg');
   document.querySelectorAll('.mbg.show').forEach(el => el.classList.remove('show'));
 }
 
@@ -12114,9 +12199,16 @@ function goTab(tab) {
   if (tab === 'more') { buildMoreCategories(); try { loadInboxBadge(); } catch(_) {}
     // Числа плиток: см. screens/catalog_counters.js.
     if (typeof loadCatalogCounters === 'function') loadCatalogCounters(); }
+  try { tabBadgeSeen(tab); } catch(_) {}
   try { refreshTabBadges(); } catch(_) {}
   tg.HapticFeedback?.impactOccurred('light');
-  if (!LOADED[tab]) { LOADED[tab]=true; loadTab(tab); }
+  // LOADED ставится ДО ответа. Если загрузка упала (сессия ещё не готова,
+  // сбой API), вкладка оставалась помеченной навсегда: повторный тап
+  // не перезапускал load*, и «Список недоступен» застревал без кнопки,
+  // если статус уже затёрли. Перезапускаем, пока на экране видна ошибка.
+  const _tabEl = document.getElementById('s-'+tab);
+  const _tabStuck = _tabEl && _tabEl.querySelector('.err-msg');
+  if (!LOADED[tab] || _tabStuck) { LOADED[tab]=true; loadTab(tab); }
   try { markDrawerActive(); } catch(_) {}
 }
 
@@ -12127,6 +12219,7 @@ function goTab(tab) {
 const MODULE_DESCS = {
   'Новые люди':'Кто запустил бота, вступил или подал заявку: отметить в CRM, в избранное или «не писать»',
   'Наблюдение':'Объекты, у которых следим за сменой имени и юзернейма, и что уже изменилось',
+  'Ферма отлёжки':'Создание каналов, групп и ботов, отлёжка с ежедневными публикациями и выдача готовых на ваши аккаунты',
   'Поиск по своему':'Один запрос по аккаунтам, ботам, каналам, контактам, рассылкам и операциям',
   'Уведомления':'История событий: итоги операций, ограничения аккаунтов, новые подписчики',
   
@@ -12486,6 +12579,7 @@ function push(sid) {
   }
   document.querySelectorAll('.screen.show').forEach(s=>s.classList.remove('show'));
   STACK.push(sid);
+  STACK_REV++;
   const el = document.getElementById(sid);
   // Новый экран открывается сверху — это переход, а не возврат.
   if (typeof uxForgetScroll === 'function') uxForgetScroll(sid);
@@ -12497,6 +12591,8 @@ function push(sid) {
 }
 
 function back() {
+  const journalRow = document.querySelector('dialog.oplog-review[open]');
+  if (journalRow) { journalRow.close(); return; }
   const review=document.getElementById('contactReview');
   if (review?.open) { review.close(); return; }
   const destinationPicker=document.getElementById('gpEcoPicker');
@@ -12512,15 +12608,19 @@ function back() {
   closeAllModals();
   if (!STACK.length) return;
   const id = STACK.pop();
+  if (id === 's-accchat') ACC_CHAT_TARGET = null;
+  else if (id === 's-accdialogs') ACC_DIALOG_ORIGIN = null;
+  else if (id === 's-acccontacts') ACC_CONTACT_ORIGIN = null;
   if (typeof uxRememberScroll === 'function') uxRememberScroll(id);
   document.getElementById(id)?.classList.remove('show');
   // Возвращаем предыдущий экран стека, либо экран текущей вкладки.
   const prev = STACK.length ? STACK[STACK.length - 1] : ('s-' + CUR);
   const pel = document.getElementById(prev);
   if (pel) pel.classList.add('show');
-  if (prev === 's-work-center' && typeof loadWorkCenter === 'function') loadWorkCenter();
+  if (prev === 's-accchat' || prev === 's-accdialogs' || prev === 's-acccontacts') resumeAccountConsole(prev);
   if (prev === 's-globalpresence' && gpRefresh) openGlobalPresence(false,true);
   if (prev === 's-gpdetail' && gpRefresh && _GPD_ARGS) openGpDetail(..._GPD_ARGS);
+  if (prev==='s-farm' && typeof _farmResume==='function') _farmResume();
   // …и ровно туда, где человек его оставил (screens/ux_kit.js).
   if (typeof uxRestoreScroll === 'function') uxRestoreScroll(prev);
   if (typeof uxSyncTopButton === 'function') uxSyncTopButton(pel);
@@ -12625,6 +12725,9 @@ const SCREEN_MODULES = {
       {key:'accounts',  label:'📱 Аккаунты',             sid:'s-shield',      open: () => openShield()},
       {key:'resources', label:'🕶 Каналы, чаты, боты',   sid:'s-shieldcheck', open: () => openShieldCheck()},
       {key:'habits',    label:'⚛️ Риск бана',             sid:'s-physics',     open: () => openPhysics()},
+      // Состояние каждого аккаунта прямо сейчас и предохранитель темпа
+      // (лимиты по видам действий) — screens/pace_guard.js.
+      {key:'pace',      label:'⏱ Темп и состояние',      sid:'s-pace',        open: () => openPaceGuard()},
     ],
   },
   // «CRM», «Сделки», «Воронка денег» и «Когорты и LTV» смотрели на одних и
@@ -13009,11 +13112,13 @@ async function loadOnboarding() {
     // У закрытого шага кнопки нет, кроме «Оформить» на идущем триале.
     const showCta = act && s.cta && (!s.done || s.id === 'plan');
     const cta = !showCta ? '' :
-      `<button class="btn ${s.done?'btn-s':'btn-p'}" style="flex:0 0 auto;padding:6px 12px;font-size:12px" onclick="onboardStep('${escJs(act.kind)}'${prmArg})">${esc(s.cta||'Открыть')} →</button>`;
+      `<button class="btn ${s.done?'btn-s':'btn-p'}" style="flex:0 0 auto;margin-left:auto;padding:6px 12px;font-size:12px" onclick="onboardStep('${escJs(act.kind)}'${prmArg})">${esc(s.cta||'Открыть')} →</button>`;
     const showHint = !s.done || s.id === 'plan';
-    return `<div style="display:flex;align-items:flex-start;gap:10px;padding:9px 0;border-top:1px solid var(--sep)">
+    // flex-wrap: на телефоне кнопка шага уходит под текст, а не сжимает его
+    // в узкую колонку по слову в строке (шаг выходил в пять строк).
+    return `<div style="display:flex;flex-wrap:wrap;align-items:flex-start;gap:6px 10px;padding:8px 0;border-top:1px solid var(--sep)">
       <div style="font-size:15px;line-height:1.4;width:16px;text-align:center;flex:0 0 auto">${mark}</div>
-      <div style="flex:1;min-width:0">
+      <div style="flex:1 1 200px;min-width:0">
         <div style="font-size:13px;font-weight:600;${s.done && s.id!=='plan'?'opacity:.6':''}">${esc(s.title)}${opt}</div>
         ${showHint && s.hint ? `<div style="font-size:12px;color:var(--hint);line-height:1.4;margin-top:2px">${esc(s.hint)}</div>` : ''}
       </div>
@@ -13693,8 +13798,9 @@ async function fleetDoctorLoad(){
       <div class="kpi-card tap-card" onclick="opsGo('pending')" role="button" tabindex="0">
         <div class="kpi-val">${num(st.pending_ops||0)}</div><div class="kpi-lbl">В очереди ›</div></div>
       <div class="kpi-card">
-        <div class="kpi-val">${num(f.in_operation||0)}</div><div class="kpi-lbl">Занято акк.</div></div>
+        <div class="kpi-val">${num(f.in_operation||0)}</div><div class="kpi-lbl">${f.stale_operation_flags===undefined?'Занято акк.':'Аренды в БД'}</div></div>
     </div>`;
+    if(f.stale_operation_flags)h+=`<div class="hint">Старые флаги без аренды: ${num(f.stale_operation_flags)}</div>`;
     // Последние реальные ошибки операций — тап открывает саму операцию.
     _FD_ERRS=d.recent_errors||[];
     if(_FD_ERRS.length){
@@ -13785,6 +13891,7 @@ function runPulseAction(a) {
   if (k==='geo') return openGlobalPresence();
   if (k==='growth') return openGrowthHub();
   if (k==='bots') return openNetwork();
+  if (k==='bot-list') return goTab('bots');
   if (k==='community') return openCommunity();
   if (k==='seo') return openSeo();
   if (k==='retention') return openRetention();
@@ -13800,7 +13907,6 @@ function runPulseAction(a) {
   if (k==='va_channel' && _n) return openVaChannel(_n);
   if (k==='va') return openVaAdmin();
   if (k==='channels') return openChannels();
-  if (k==='workcenter') return openWorkCenter();
   if (k==='crm_contact') {
     if (typeof prm !== 'string' || prm.length !== 36 || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(prm)) {
       toast('⚠️ Ссылка на CRM-карточку повреждена');
@@ -14069,27 +14175,40 @@ function replayAction(onclick) {
   try { window[fn].apply(window, args); }
   catch(e) { try { toast('⚠️ Не удалось открыть раздел'); } catch(_){} }
 }
+// «Часто используемые» дополняют видимые быстрые, закреплённые и последний экран.
+// Один и тот же вызов с завершающей точкой с запятой занимает только одно место;
+// разные аргументы (например, общий и проектный журнал) не смешиваем.
 function renderFrequent() {
   const wrap = document.getElementById('freqWrap');
   const list = document.getElementById('freqList');
   if (!wrap || !list) return;
-  const m = _freqLoad();
-  const items = Object.entries(m)
-    .map(([onclick, e]) => ({ onclick, ...e }))
-    .filter(x => x.count >= 2)                       // нужен реальный сигнал
-    .sort((a, b) => (b.count - a.count) || ((b.last||0) - (a.last||0)))
-    .slice(0, 8);
+  const key = value => value.trim().replace(/;+$/, '').trim();
+  const shown = new Set(Array.from(document.querySelectorAll(
+    '#s-home :is(.home-primary,#homeResume,#homePinned) [onclick]'),
+    node => key(node.getAttribute('onclick'))));
+  const ranked = Object.entries(_freqLoad())
+    .map(([onclick, e]) => ({ ...e, onclick }))
+    .filter(x => x.count >= 2)
+    .sort((a, b) => (b.count - a.count) || ((b.last||0) - (a.last||0)));
+  const items = [];
+  for (const item of ranked) {
+    const destination = key(item.onclick);
+    if (shown.has(destination)) continue;
+    shown.add(destination);
+    items.push(item);
+    if (items.length === 4) break;
+  }
+  _FREQ_ITEMS = items;
   if (items.length < 3) { wrap.style.display = 'none'; list.innerHTML = ''; return; }
   wrap.style.display = 'block';
   // Сохранённая строка вызова почти всегда содержит СВОИ апострофы
   // (`openAccountChat(5,'123')`), а атрибут обёрнут в апострофы — разметка
   // рвалась, и чип не работал. В атрибут кладём индекс, строку берём из кэша.
-  _FREQ_ITEMS = items;
   list.innerHTML = items.map((x, i) => `
-    <div class="freq-chip" onclick="replayFrequent(${i})">
-      <div class="freq-chip-ico">${x.icon || '⚡'}</div>
-      <div class="freq-chip-lbl">${esc(x.label)}</div>
-    </div>`).join('');
+    <button type="button" class="freq-chip" onclick="replayFrequent(${i})">
+      <span class="freq-chip-ico" aria-hidden="true">${esc(x.icon || '⚡')}</span>
+      <span class="freq-chip-lbl">${esc(x.label)}</span>
+    </button>`).join('');
   try { modernizeIcons(list); } catch(_) {}
 }
 // Отрисованные чипы: обработчик получает индекс, строку вызова берём отсюда.
@@ -14531,7 +14650,11 @@ async function loadAiStatus() {
       box.innerHTML = `<div class="li" style="cursor:default"><div class="ava ava-orange">⚠️</div><div class="li-body"><div class="li-name">ИИ не настроен</div><div class="li-sub">${esc(d.hint||'Авто-ответы с ИИ работать не будут.')}</div></div></div>`;
       return;
     }
-    box.innerHTML = (d.providers||[]).map(p=>`<div class="li" style="cursor:default"><div class="ava ava-blue">🧠</div><div class="li-body"><div class="li-name">${esc(p.name)}</div><div class="li-sub">${esc(p.model||'')}</div></div><span class="badge b-gy">настроен</span></div>`).join('');
+    // Claude — основной путь ИИ, но в списке providers его нет (он не
+    // OpenAI-совместимый): без отдельной строки владелец с одним ключом Claude
+    // видел пустой блок.
+    const rows = (d.claude ? [{name:'Claude', model:(d.claude_models||[]).join(', ')}] : []).concat(d.providers||[]);
+    box.innerHTML = rows.map(p=>`<div class="li" style="cursor:default"><div class="ava ava-blue">🧠</div><div class="li-body"><div class="li-name">${esc(p.name)}</div><div class="li-sub">${esc(p.model||'')}</div></div><span class="badge b-gy">ключ задан</span></div>`).join('');
   } catch(e) { box.innerHTML = errHtml(errRu(e),'loadAiStatus()'); }
 }
 async function testAi(btn) {
@@ -14540,7 +14663,7 @@ async function testAi(btn) {
   try {
     const d = await api('/api/miniapp/ai/test', {method:'POST'});
     const provs = d.providers||[];
-    box.innerHTML = provs.length ? provs.map(p=>`<div class="li" style="cursor:default"><div class="ava ${p.ok?'ava-green':'ava-red'}">${p.ok?'✅':'❌'}</div><div class="li-body"><div class="li-name">${esc(p.name)}</div><div class="li-sub">${p.ms} мс</div></div><span class="badge ${p.ok?'b-gr':'b-rd'}">${p.ok?'работает':'сбой'}</span></div>`).join('') : empty('🧠','ИИ не настроен','Задайте ключи провайдеров ИИ');
+    box.innerHTML = provs.length ? provs.map(p=>`<div class="li" style="cursor:default"><div class="ava ${p.ok?'ava-green':'ava-red'}">${p.ok?'✅':'❌'}</div><div class="li-body"><div class="li-name">${esc(p.name)}</div><div class="li-sub">${p.ok ? p.ms+' мс' : esc(p.reason||'сбой')}${(p.models||[p.model]).filter(Boolean).length ? ' · '+esc((p.models||[p.model]).filter(Boolean).join(', ')) : ''}</div></div><span class="badge ${p.ok?'b-gr':'b-rd'}">${p.ok?'работает':'сбой'}</span></div>`).join('') : empty('🧠','ИИ не настроен','Задайте ключи провайдеров ИИ');
     toast(d.any_ok ? '✅ ИИ отвечает' : '⚠️ ИИ не отвечает');
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
   finally { if (btn) btn.textContent = 'Проверить →'; }
@@ -15458,10 +15581,30 @@ function _massSel() {
 function _massSelCount() {
   return ACC_SEL_ALL_FILTERED ? Math.min(ACC_FILTERED_TOTAL||0, FLEET_MASS_CAP) : ACC_SEL.size;
 }
+let _accMassPending = null;
 async function runAccMass(op) {
   const selection = _massSel();
   const n = _massSelCount();
   if (!n) { toast('❗ Выберите хотя бы один аккаунт'); return; }
+  if (_accMassPending?.current()) return;
+  const view = _accListState, revision = STACK_REV, session = _editorAuth();
+  const expected = JSON.stringify(selection);
+  const whole = ACC_SEL_ALL_FILTERED, confirmedTotal = ACC_FILTERED_TOTAL;
+  const sameOrigin = () => CUR === 'accounts' && !STACK.length
+    && revision === STACK_REV && session === _editorAuth();
+  const ticket = {
+    current: () => _accMassPending === ticket && sameOrigin()
+      && ACC_SEL_MODE && _accListCurrent(view) && view.ready
+      && !view.pending && !view.firstFailed && _massSelCount() === n
+      && (!whole || ACC_FILTERED_TOTAL === confirmedTotal)
+      && JSON.stringify(_massSel()) === expected,
+  };
+  const confirmStillCurrent = () => {
+    if (ticket.current()) return true;
+    if (sameOrigin()) toast('Выбор изменился. Откройте действие и подтвердите снова.');
+    return false;
+  };
+  _accMassPending = ticket;
   const confirmMsg = op==='leave_all'
     ? `Выйти из всех чатов на ${n} аккаунтах? Действие необратимо.`
     : op==='scan' ? `Сканировать ресурсы на ${n} аккаунтах?`
@@ -15469,11 +15612,18 @@ async function runAccMass(op) {
     : op==='delete' ? `🗑 УДАЛИТЬ ${n} аккаунтов безвозвратно? Сессии и все связанные данные будут стёрты. Отменить нельзя.`
     : op==='detach_proxy' ? `Снять прокси с ${n} аккаунтов? Они будут работать напрямую (без прокси). Внимание: сессию, созданную через прокси, нельзя было использовать с двух IP одновременно.` : null;
   // Срез больше потолка — говорим ДО запуска, сколько не войдёт.
-  const over = ACC_SEL_ALL_FILTERED ? Math.max(0, (ACC_FILTERED_TOTAL||0) - FLEET_MASS_CAP) : 0;
-  if (over && !await askConfirm(`Под фильтром ${num(ACC_FILTERED_TOTAL)} аккаунтов, за раз берём ${num(FLEET_MASS_CAP)}. Не войдут ${num(over)} — запустите для них ещё раз. Продолжить?`)) return;
-  if (confirmMsg && !await askConfirm(confirmMsg)) return;
+  const over = whole ? Math.max(0, (confirmedTotal||0) - FLEET_MASS_CAP) : 0;
   try {
-    const r = await api('/api/miniapp/accounts/mass', {method:'POST', body:JSON.stringify({op, ...selection})});
+    if (!confirmStillCurrent()) return;
+    if (over && !await askConfirm(`Под фильтром ${num(confirmedTotal)} аккаунтов, за раз берём ${num(FLEET_MASS_CAP)}. Не войдут ${num(over)} — запустите для них ещё раз. Продолжить?`)) return;
+    if (!confirmStillCurrent()) return;
+    if (confirmMsg && !await askConfirm(confirmMsg)) return;
+    if (!confirmStillCurrent()) return;
+    const r = await api('/api/miniapp/accounts/mass', {
+      method:'POST', body:JSON.stringify({op, ...selection}),
+      editorScope:session, editorActive:ticket.current,
+    });
+    if (!ticket.current()) return;
     // Ноль — честный результат, а не отсутствие поля. `r.count || n` превращал
     // нулевой эффект в ложный успех для всех выбранных аккаунтов.
     const cnt = Number.isFinite(Number(r.count)) ? Number(r.count) : n;
@@ -15484,7 +15634,11 @@ async function runAccMass(op) {
     if (r.capped) toast(`Не вошло сверх ${num(FLEET_MASS_CAP)}: ${num(r.capped)} — запустите ещё раз`);
     toggleAccSelMode();
     if (op==='delete' || op==='detach_proxy') loadAccounts();
-  } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
+  } catch(e) {
+    if (ticket.current()) toast('⚠️ '+errRu(e,'Ошибка'));
+  } finally {
+    if (_accMassPending === ticket) _accMassPending = null;
+  }
 }
 
 function openMassProfile() {
@@ -15507,9 +15661,8 @@ function openMassProfile() {
 let ACC_CONSOLE_ID = null;   // аккаунт, чью консоль сейчас смотрим
 let ACC_SESS_ID = 0;         // аккаунт, чьи сеансы (устройства) сейчас открыты
 let ACC_SESS_FOREIGN = 0;   // сколько чужих сеансов в открытом списке (кнопка «все чужие» называет это число)
-let ACC_CHAT_PEER = null;    // id/@username открытого собеседника
-let ACC_CHAT_NAME = '';
-let ACC_CHAT_HASH = null;    // access_hash открытого собеседника (для резолва без общего чата)
+let ACC_CHAT_TARGET = null; // exact account, peer and auth scope of this composer
+let ACC_DIALOG_ORIGIN = null, ACC_CONTACT_ORIGIN = null;
 let ACC_DIALOGS = {};        // peer id → имя (чтобы не тащить имя через onclick)
 let ACC_DIALOG_HASH = {};    // peer id → access_hash
 let ACC_DIALOG_KIND = {};    // peer id → kind (user/bot/group/channel)
@@ -15519,11 +15672,17 @@ let ACC_CONTACTS = [];
 let ACC_CONT_SEL = null;     // Set выбранных user_id (режим множественного выбора) или null
 
 async function openAccountDialogs(accId) {
+  const origin = {accId:String(accId), sourceId:accId, scope:_editorAuth()};
+  ACC_DIALOG_ORIGIN = origin;
+  const active = () => ACC_DIALOG_ORIGIN === origin && accountConsoleOriginActive(origin,'s-accdialogs');
+  const settle = () => recordCoveredAccountRead(origin,'s-accdialogs',ACC_DIALOG_ORIGIN === origin);
   ACC_CONSOLE_ID = accId;
+  ACC_DIALOGS = {}; ACC_DIALOG_HASH = {}; ACC_DIALOG_KIND = {}; ACC_DIALOG_USER = {};
   push('s-accdialogs');
   txt('adlgList', '<div class="spin-wrap"><div class="spin"></div></div>');
   try {
-    const d = await api('/api/miniapp/account/'+accId+'/dialogs');
+    const d = await api('/api/miniapp/account/'+accId+'/dialogs', {editorScope:origin.scope, editorActive:active});
+    if (!active()) { settle(); return; }
     const list = d.dialogs || [];
     ACC_DIALOGS = {}; ACC_DIALOG_HASH = {};
     list.forEach(dg => {
@@ -15536,44 +15695,120 @@ async function openAccountDialogs(accId) {
       const last = dg.last_media ? esc(dg.last_media) : esc(dg.last_text || '');
       const pref = dg.last_out ? '<span style="opacity:.55">Вы: </span>' : '';
       const unread = dg.unread > 0 ? `<span class="badge b-bl">${dg.unread}</span>` : '';
-      return `<div class="li tap" onclick="openAccountChat(${accId},'${dg.id}')">
+      return `<div class="li tap" onclick="openAccountDialogFromList(${accId},'${dg.id}')">
         <div class="row-ico" style="background:var(--bg-blue-16)">${ico}</div>
         <div class="li-body"><div class="li-name">${esc(dg.name)}${dg.pinned?' 📌':''}</div>
           <div class="li-sub">${pref}${last}</div></div>
         <div class="li-right">${unread}<span class="chev">›</span></div>
       </div>`;
     }).join(''));
-  } catch(e) { txt('adlgList', errHtml(errRu(e),'openAccountDialogs('+accId+')')); }
+  } catch(e) { if (active()) txt('adlgList', errHtml(errRu(e),'openAccountDialogs('+accId+')')); else settle(); }
+}
+
+function accountConsoleOriginActive(origin, screen) {
+  return !!origin && !!TK && _editorAuth() === origin.scope
+    && document.getElementById(screen)?.classList.contains('show');
+}
+function recordCoveredAccountRead(origin, screen, current) {
+  if (!current) return;
+  if (document.getElementById(screen)?.classList.contains('show')) {
+    if (!accountConsoleOriginActive(origin, screen)) resetAccountConsoleOrigin(screen, origin);
+  } else if (STACK.includes(screen)) {
+    // Store no response from a covered view. Only record that its read ended.
+    origin.loadOnBack = true;
+  }
+}
+function resetAccountConsoleOrigin(screen, origin) {
+  if (screen === 's-accchat') {
+    dropAccountChatOnScopeChange(origin);
+  } else if (screen === 's-accdialogs' && origin === ACC_DIALOG_ORIGIN) {
+    ACC_DIALOG_ORIGIN = null;
+    ACC_DIALOGS = {}; ACC_DIALOG_HASH = {}; ACC_DIALOG_KIND = {}; ACC_DIALOG_USER = {};
+    txt('adlgList', errHtml('Сеанс изменился. Откройте диалоги заново.', null));
+  } else if (screen === 's-acccontacts' && origin === ACC_CONTACT_ORIGIN) {
+    ACC_CONTACT_ORIGIN = null; ACC_CONTACTS = []; ACC_CONT_SEL = null;
+    const bulk = document.getElementById('accContBulk'); if (bulk) bulk.style.display = 'none';
+    const search = document.getElementById('accContSearch'); if (search) search.value = '';
+    txt('accContList', errHtml('Сеанс изменился. Откройте контакты заново.', null));
+  }
+}
+function resumeAccountConsole(screen) {
+  const origin = screen === 's-accchat' ? ACC_CHAT_TARGET
+    : screen === 's-accdialogs' ? ACC_DIALOG_ORIGIN : ACC_CONTACT_ORIGIN;
+  if (!origin) return;
+  if (!accountConsoleOriginActive(origin,screen)) { resetAccountConsoleOrigin(screen, origin); return; }
+  ACC_CONSOLE_ID = origin.sourceId;
+  if (!origin.loadOnBack) return; // A read that is still pending gets to finish.
+  origin.loadOnBack = false;
+  if (screen === 's-accchat') reloadAccountChat();
+  else if (screen === 's-accdialogs') openAccountDialogs(origin.sourceId);
+  else openAccountContacts(origin.sourceId);
+}
+function accountChatActive(target) {
+  return ACC_CHAT_TARGET === target && accountConsoleOriginActive(target,'s-accchat');
+}
+function accountChatPath(target) {
+  return '/api/miniapp/account/'+encodeURIComponent(target.accId)+'/dialog/'+encodeURIComponent(target.peer);
+}
+function dropAccountChatOnScopeChange(target) {
+  if (ACC_CHAT_TARGET !== target || !target || _editorAuth() === target.scope) return;
+  ACC_CHAT_TARGET = null; ACC_CHAT_USER = '';
+  const warm = document.getElementById('achat-warm'); if (warm) warm.style.display = 'none';
+  const inp = document.getElementById('achatInput');
+  if (inp) { inp.value = ''; inp.disabled = true; }
+  txt('achat-title', 'Чат');
+  txt('achatBody', errHtml('Сеанс изменился. Откройте чат заново.', null));
+}
+
+function openAccountContactsFromDialogs() {
+  const origin = ACC_DIALOG_ORIGIN;
+  if (accountConsoleOriginActive(origin,'s-accdialogs')) return openAccountContacts(origin.sourceId);
+}
+
+function openAccountDialogFromList(accId, peer) {
+  const origin = ACC_DIALOG_ORIGIN;
+  if (!accountConsoleOriginActive(origin,'s-accdialogs') || origin.accId !== String(accId)
+      || !Object.hasOwn(ACC_DIALOGS, peer)) return;
+  return openAccountChat(origin.accId, peer);
 }
 
 async function openAccountChat(accId, peer, name, accessHash) {
+  const key = String(accId), scope = _editorAuth(), previous = ACC_CHAT_TARGET;
+  const usableDialogs = ACC_DIALOG_ORIGIN?.accId === key && ACC_DIALOG_ORIGIN.scope === scope;
+  const target = {accId:key, sourceId:accId, peer:String(peer), scope,
+    hash:(accessHash != null && accessHash !== '') ? accessHash
+      : (usableDialogs ? ACC_DIALOG_HASH[peer] ?? null : null),
+    history:0, sending:false};
+  ACC_CHAT_TARGET = target;
   ACC_CONSOLE_ID = accId;
-  ACC_CHAT_PEER = String(peer);
-  ACC_CHAT_NAME = name || ACC_DIALOGS[peer] || 'Чат';
-  // access_hash: явный (из контакта) → из карты диалогов → нет. Позволяет открыть
-  // и написать собеседнику даже без общей переписки (резолв по InputPeerUser).
-  ACC_CHAT_HASH = (accessHash != null && accessHash !== '') ? accessHash
-                  : (ACC_DIALOG_HASH[peer] != null ? ACC_DIALOG_HASH[peer] : null);
-  txt('achat-title', esc(ACC_CHAT_NAME));
-  // Разогрев предлагаем только там, где он возможен: группа или канал, а не
-  // личка и не бот. Кнопку прячем, а не показываем мёртвой.
-  ACC_CHAT_USER = ACC_DIALOG_USER[peer] || '';
+  const inp = document.getElementById('achatInput');
+  if (inp) {
+    if (previous?.accId !== target.accId || previous.peer !== target.peer
+        || previous.hash !== target.hash || previous.scope !== target.scope) inp.value = '';
+    inp.disabled = false;
+  }
+  txt('achat-title', esc(name || (usableDialogs ? ACC_DIALOGS[peer] : '') || 'Чат'));
+  // Keep the existing display rule, never borrow a peer from another account.
+  ACC_CHAT_USER = usableDialogs ? ACC_DIALOG_USER[peer] || '' : '';
   const _warmBtn = document.getElementById('achat-warm');
-  const _kind = ACC_DIALOG_KIND[peer] || '';
+  const _kind = usableDialogs ? ACC_DIALOG_KIND[peer] || '' : '';
   if (_warmBtn) _warmBtn.style.display = (_kind === 'group' || _kind === 'channel') ? '' : 'none';
   push('s-accchat');
   await reloadAccountChat();
 }
 
-function _chatQ() { return (ACC_CHAT_HASH != null && ACC_CHAT_HASH !== '') ? ('?access_hash=' + encodeURIComponent(ACC_CHAT_HASH)) : ''; }
-
 async function reloadAccountChat() {
-  const body = document.getElementById('achatBody');
-  if (!body || ACC_CHAT_PEER == null) return;
+  const body = document.getElementById('achatBody'), target = ACC_CHAT_TARGET;
+  if (!body || !accountChatActive(target)) { dropAccountChatOnScopeChange(target); return; }
+  const seq = ++target.history;
+  const active = () => accountChatActive(target) && seq === target.history;
+  const settle = () => recordCoveredAccountRead(target,'s-accchat',ACC_CHAT_TARGET === target && seq === target.history);
+  const hashQuery = target.hash != null && target.hash !== '' ? '?access_hash='+encodeURIComponent(target.hash) : '';
   body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
-    const d = await api('/api/miniapp/account/'+ACC_CONSOLE_ID+'/dialog/'+encodeURIComponent(ACC_CHAT_PEER)+'/history'+_chatQ());
-    if (d.peer_name) { ACC_CHAT_NAME = d.peer_name; txt('achat-title', esc(d.peer_name)); }
+    const d = await api(accountChatPath(target)+'/history'+hashQuery,{editorScope:target.scope,editorActive:active});
+    if (!active()) { settle(); return; }
+    if (d.peer_name) txt('achat-title', esc(d.peer_name));
     const msgs = d.messages || [];
     if (!msgs.length) { body.innerHTML = '<div class="empty-inline" style="padding:30px 12px">Нет сообщений — напишите первым</div>'; return; }
     body.innerHTML = msgs.map(m => {
@@ -15587,95 +15822,160 @@ async function reloadAccountChat() {
         </div></div>`;
     }).join('');
     body.scrollTop = body.scrollHeight;
-  } catch(e) { body.innerHTML = errHtml(errRu(e),'reloadAccountChat()'); }
+  } catch(e) {
+    if (active()) body.innerHTML = errHtml(errRu(e),'reloadAccountChat()');
+    else settle();
+  }
 }
 
 async function sendAccountChat() {
-  const inp = document.getElementById('achatInput');
-  if (!inp) return;
+  const inp = document.getElementById('achatInput'), target = ACC_CHAT_TARGET;
+  if (!inp || !accountChatActive(target)) { dropAccountChatOnScopeChange(target); return; }
   const text = inp.value.trim();
-  if (!text) return;
-  inp.disabled = true;
-  try {
-    const b = {text};
-    if (ACC_CHAT_HASH != null && ACC_CHAT_HASH !== '') b.access_hash = String(ACC_CHAT_HASH);
-    await api('/api/miniapp/account/'+ACC_CONSOLE_ID+'/dialog/'+encodeURIComponent(ACC_CHAT_PEER)+'/send',
-      {method:'POST', body: JSON.stringify(b)});
-    inp.value = '';
-    await reloadAccountChat();
-  } catch(e) { toast('⚠️ '+errRu(e,'Не отправлено')); }
-  finally { inp.disabled = false; inp.focus(); }
+  if (!text || target.sending) return;
+  const b = {text};
+  if (target.hash != null && target.hash !== '') b.access_hash = String(target.hash);
+  await submitAccountChat(target, '/send', JSON.stringify(b), inp.value, 'Не отправлено');
 }
 
-// Отправка файла: multipart (api() форсит JSON, поэтому свой fetch с Bearer, как
-// у импорта сессий). Текст из поля ввода уходит подписью к файлу.
+function pickAccountChatFile() {
+  const target = ACC_CHAT_TARGET, oldInput = document.getElementById('achatFile');
+  if (!oldInput || !accountChatActive(target)) { dropAccountChatOnScopeChange(target); return; }
+  if (target.sending) return;
+  // Each native picker owns a distinct input. An old onchange cannot
+  // consume the intent or caption of a replacement picker.
+  const input = oldInput.cloneNode(false);
+  input.chatPick = {target, caption:document.getElementById('achatInput')?.value || ''};
+  oldInput.replaceWith(input);
+  input.click();
+}
+
 async function sendAccountFile(input) {
-  const f = input.files && input.files[0];
-  if (!f) return;
-  input.value = '';  // позволить повторно выбрать тот же файл
+  const pick = input.chatPick;
+  input.chatPick = null;
+  const f = input.files?.[0];
+  input.value = '';
+  if (!f || !pick || input !== document.getElementById('achatFile')
+      || !accountChatActive(pick.target) || pick.target.sending) {
+    dropAccountChatOnScopeChange(pick?.target);
+    return;
+  }
   if (f.size > 20*1024*1024) { toast('⚠️ Файл больше 20 МБ'); return; }
-  toast('📎 Отправляю файл…');
   const fd = new FormData();
   fd.append('file', f, f.name);
-  const capEl = document.getElementById('achatInput');
-  const cap = (capEl.value || '').trim();
-  if (cap) fd.append('caption', cap);
-  if (ACC_CHAT_HASH != null && ACC_CHAT_HASH !== '') fd.append('access_hash', String(ACC_CHAT_HASH));
-  const path = '/api/miniapp/account/'+ACC_CONSOLE_ID+'/dialog/'+encodeURIComponent(ACC_CHAT_PEER)+'/send_file';
+  const caption = pick.caption.trim();
+  if (caption) fd.append('caption', caption);
+  const hash = pick.target.hash;
+  if (hash != null && hash !== '') fd.append('access_hash', String(hash));
+  await submitAccountChat(pick.target, '/send_file', fd, pick.caption, 'Файл не отправлен');
+}
+
+async function submitAccountChat(target, suffix, body, draft, errorText) {
+  const inp = document.getElementById('achatInput');
+  const active = () => accountChatActive(target);
+  if (!inp || !active() || target.sending) return;
+  target.sending = true;
+  inp.disabled = true;
   try {
-    let r = await fetch(path, {method:'POST', headers:{'Authorization':'Bearer '+TK}, body:fd});
-    if (r.status === 401) { await _reAuth(); r = await fetch(path, {method:'POST', headers:{'Authorization':'Bearer '+TK}, body:fd}); }
-    const j = await r.json().catch(()=>({}));
-    if (!r.ok || j.ok === false) throw new Error(_errText(r, j, 'Файл не отправлен'));
-    capEl.value = '';
+    const result = await api(accountChatPath(target)+suffix,{
+      method:'POST', body, editorScope:target.scope, editorActive:active,
+      // Upload itself can take a while; server processing starts afterwards.
+      ...(suffix === '/send_file' ? {timeoutMs:600000} : {})
+    });
+    if (!active()) { dropAccountChatOnScopeChange(target); return; }
+    if (result?.ok === false) throw new Error(errorText);
+    if (inp.value === draft) inp.value = '';
     await reloadAccountChat();
-  } catch(e) { toast('⚠️ '+errRu(e,'Файл не отправлен')); }
+  } catch(e) {
+    if (active()) {
+      const message = !Number.isInteger(e?.status)
+        ? 'Не удалось подтвердить отправку. Проверьте чат перед повтором.'
+        : errRu(e,errorText);
+      toast('⚠️ '+message);
+    } else dropAccountChatOnScopeChange(target);
+  } finally {
+    target.sending = false;
+    if (active()) { inp.disabled = false; inp.focus(); }
+  }
 }
 
 // Каналы/чаты, привязанные к ЭТОМУ аккаунту (managed_channels.acc_id), а не весь
 // портфель владельца — так «Разделы» больше не роняют в общий список. Выбор в
 // списке ведёт в карточку канала (openChannel) с управлением/историей/постингом.
+let _accChannelsSeq = 0;
 async function openAccountChannels(accId) {
+  const account = typeof accId === 'string' ? accId : Number.isSafeInteger(accId) ? String(accId) : '';
+  if (!/^[1-9]\d{0,9}$/.test(account) || Number(account) > 2147483647) return;
   ACC_CONSOLE_ID = accId;
+  const seq = ++_accChannelsSeq, session = _editorAuth();
   push('s-accchannels');
-  txt('acchanList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  const panel = document.getElementById('acchanList');
+  const visible = () => seq === _accChannelsSeq && ACC_CONSOLE_ID === accId
+    && document.getElementById('s-accchannels')?.classList.contains('show');
+  const current = () => visible() && session === _editorAuth() && TK !== false;
+  const retry = retryCall('openAccountChannels', account);
+  const unavailable = () => invalidResourceNotice('Сеанс изменился. Откройте список заново из карточки аккаунта.');
+  if (!panel) return;
+  panel.onclick = event => {
+    const btn = event.target.closest('button[data-account-channel]');
+    if (btn && panel.contains(btn) && current()) openChannel(btn.dataset.accountChannel);
+  };
+  txt('acchanList', '<div class="spin-wrap" role="status" aria-label="Загрузка каналов и чатов"><div class="spin"></div></div>');
   try {
-    const d = await api('/api/miniapp/account/'+accId+'/channels');
-    const list = d.channels || [];
+    const d = await api('/api/miniapp/account/'+account+'/channels',{editorScope:session,editorActive:visible});
+    if (!visible()) return;
+    if (!current()) { txt('acchanList', unavailable()); return; }
+    const list = d?.channels;
+    if (!Array.isArray(list) || !Number.isSafeInteger(d.total) || d.total < list.length
+        || (!list.length && d.total !== 0)) throw new Error('Не удалось прочитать список каналов и чатов');
     if (!list.length) {
       txt('acchanList', empty('📡','У аккаунта нет каналов/чатов',
         'Создайте новый или запустите «Скан ресурсов» — найдём, где состоит этот аккаунт'));
       return;
     }
-    txt('acchanList', list.map(c => {
-      const name = esc(chanName(c));
+    const rendered = list.map(c => {
+      if (!c || typeof c !== 'object') throw new Error('Не удалось прочитать список каналов и чатов');
+      const id = catalogResourceId(c, 'channel');
+      const negative = id.startsWith('-'), digits = negative ? id.slice(1) : id;
+      const exact = /^[1-9]\d{0,18}$/.test(digits) &&
+        (digits.length < 19 || digits <= (negative ? '9223372036854775808' : '9223372036854775807'));
+      const name = esc(c.title || (c.username ? '@'+c.username : exact ? 'Канал #'+id : 'Канал'));
       const isChan = c.type === 'channel';
       const type = isChan ? '📡 Канал' : '💬 Чат/группа';
-      return `<div class="li tap" onclick="openChannel(${c.channel_id})">
-        <div class="row-ico" style="background:var(--bg-blue-16)">${isChan?'📡':'💬'}</div>
-        <div class="li-body"><div class="li-name">${name}</div>
-          <div class="li-sub">${type} · ${num(c.member_count||0)} участников</div></div>
-        <div class="li-right"><span class="chev">›</span></div></div>`;
-    // Потолок выборки — 500; сервер присылает честное total, и если каналов больше,
-    // об этом надо сказать: иначе список молча обрывается и выглядит полным.
-    }).join('') + anCap(list.length, d.total, 'канал', 'канала', 'каналов'));
-  } catch(e) { txt('acchanList', errHtml(errRu(e),'openAccountChannels('+accId+')')); }
+      const body = '<span class="row-ico" aria-hidden="true" style="background:var(--bg-blue-16)">'+(isChan?'📡':'💬')+'</span>'
+        +'<span class="li-body"><span class="li-name">'+name+'</span><span class="li-sub" style="display:block">'+type+' · '+num(c.member_count||0)+' участников</span></span>';
+      return exact
+        ? '<button type="button" class="li tap" style="text-align:left;width:100%;color:inherit;" data-account-channel="'+id+'">'
+            +body+'<span class="li-right" aria-hidden="true"><span class="chev">›</span></span></button>'
+        : '<div class="li">'+body+'<span class="li-right">Нет точного ID</span></div>';
+    });
+    txt('acchanList', rendered.join('') + anCap(list.length, d.total, 'канал', 'канала', 'каналов'));
+  } catch(e) {
+    if (!visible()) return;
+    txt('acchanList', current()?errHtml(errRu(e,'Не удалось прочитать список каналов и чатов'),retry):unavailable());
+  }
 }
 
 
 
 async function openAccountContacts(accId) {
+  const origin = {accId:String(accId), sourceId:accId, scope:_editorAuth()};
+  ACC_CONTACT_ORIGIN = origin;
+  const active = () => ACC_CONTACT_ORIGIN === origin && accountConsoleOriginActive(origin,'s-acccontacts');
+  const settle = () => recordCoveredAccountRead(origin,'s-acccontacts',ACC_CONTACT_ORIGIN === origin);
   ACC_CONSOLE_ID = accId;
+  ACC_CONTACTS = [];
   ACC_CONT_SEL = null;  // выходим из режима выбора при каждом открытии
   push('s-acccontacts');
   txt('accContList', '<div class="spin-wrap"><div class="spin"></div></div>');
   const s = document.getElementById('accContSearch'); if (s) s.value = '';
   const bulk = document.getElementById('accContBulk'); if (bulk) bulk.style.display = 'none';
   try {
-    const d = await api('/api/miniapp/account/'+accId+'/contacts');
+    const d = await api('/api/miniapp/account/'+accId+'/contacts',{editorScope:origin.scope,editorActive:active});
+    if (!active()) { settle(); return; }
     ACC_CONTACTS = d.contacts || [];
     renderAccountContacts(ACC_CONTACTS);
-  } catch(e) { txt('accContList', errHtml(errRu(e),'openAccountContacts('+accId+')')); }
+  } catch(e) { if (active()) txt('accContList', errHtml(errRu(e),'openAccountContacts('+accId+')')); else settle(); }
 }
 
 function renderAccountContacts(list) {
@@ -15700,6 +16000,7 @@ function renderAccountContacts(list) {
 }
 
 function filterAccountContacts() {
+  if (!accountConsoleOriginActive(ACC_CONTACT_ORIGIN,'s-acccontacts')) return;
   const q = (document.getElementById('accContSearch').value || '').toLowerCase();
   renderAccountContacts(ACC_CONTACTS.filter(c =>
     (c.name||'').toLowerCase().includes(q) || (c.username||'').toLowerCase().includes(q)));
@@ -15708,11 +16009,12 @@ function filterAccountContacts() {
 // Открыть чат с контактом. Есть @username → резолв по нему; иначе по id+access_hash
 // (InputPeerUser) — так пишем и тем, с кем ещё не было общей переписки.
 function writeContact(id) {
+  const origin = ACC_CONTACT_ORIGIN;
+  if (!accountConsoleOriginActive(origin,'s-acccontacts')) return;
   const c = ACC_CONTACTS.find(x => String(x.id) === String(id));
   if (!c) return;
   const peer = c.username ? ('@'+c.username) : String(c.id);
-  ACC_DIALOGS[peer] = c.name;
-  openAccountChat(ACC_CONSOLE_ID, peer, c.name, c.username ? null : c.access_hash);
+  openAccountChat(origin.accId, peer, c.name, c.username ? null : c.access_hash);
 }
 
 function toggleAccContSelect() {
@@ -16155,6 +16457,8 @@ function _chInvalidate() {
   txt('chList', '<div class="spin-wrap" role="status" aria-label="Загрузка каталога"><div class="spin"></div></div>');
   txt('chLoadMore', '');
   renderChFilterChips();
+  const farm = document.getElementById('chFarmPins');
+  if (farm) { farm.hidden=true; farm.replaceChildren(); }
   if (typeof _fxMarkViews === 'function') _fxMarkViews('channels');
 }
 
@@ -16200,12 +16504,15 @@ async function loadMoreChannels() {
 // Срез и поиск применяет СЕРВЕР (см. _chQuery): фильтровать здесь ещё раз
 // значило бы отбрасывать строки, которые сервер уже отобрал, и снова показывать
 // только загруженное.
-function _chFiltered() { return CUR_CHANNELS; }
+function _chFiltered() {
+  return CUR_CHANNELS;
+}
 // Смена поиска или среза — это НОВЫЙ запрос с первой страницы, а не фильтр по
 // уже загруженному: иначе видно только то, что успело приехать.
 async function reloadChannels() {
   _chInvalidate();
   const generation = CH_GENERATION, scope = _chQuery(0);
+  if (typeof farmCatalogueLoad === 'function') void farmCatalogueLoad(generation,scope,CH_FILTER,CH_SEARCH);
   try {
     const d = await api(scope);
     if (!_chCurrent(generation, scope)) return;
@@ -16355,7 +16662,8 @@ function renderChannels() {
     const role = c.role==='owner'?' · 👑 владелец':c.role==='admin'?' · 🛡 админ':c.role==='member'?' · 👤 участник':'';
     const isGroup = (c.type==='supergroup'||c.type==='group'||c.type==='chat');
     const blk = c.tg_block;
-    const blkLine = blk ? `<div class="li-sub" style="color:var(--red,#e5484d)">⛔️ Заблокирован Telegram · ${esc(blk.reason)} · ${ago(blk.since)}</div>` : '';
+    const blkLine = (blk ? `<div class="li-sub" style="color:var(--red,#e5484d)">⛔️ Заблокирован Telegram · ${esc(blk.reason)} · ${ago(blk.since)}</div>` : '')
+      + (c.tg_limits||[]).map(l => `<div class="li-sub" style="color:var(--orange,#f5a524)">${esc(l.label)} · ${esc(l.reason)}</div>`).join('');
     const sel = CH_SEL.has(Number(c.channel_id));
     const id = catalogResourceId(c, 'channel');
     const onclick = CH_SEL_MODE ? `toggleChSel('${c.channel_id}',event)` : `openChannel('${escJs(id)}')`;
@@ -16608,9 +16916,10 @@ function _chNamesRender(state) {
   status.className = 'hint';
   status.setAttribute('role', 'status');
   status.tabIndex = -1;
+  status.dataset.historyAction = oldFocused || 'page';
   status.textContent = pending ? 'Загружается история названий…' : error
     ? 'Не удалось обновить историю. ' + error
-    : rows.length ? '' : 'Переименований пока нет.';
+    : rows.length ? 'Записей загружено: ' + rows.length + '.' : 'Переименований пока нет.';
   box.append(status);
   const more = state.total != null && state.offset < state.total;
   if (more || error) {
@@ -16627,8 +16936,8 @@ function _chNamesRender(state) {
     const btn = box.querySelector(`[data-history-action="revert-${i}"]`);
     if (btn) btn.onclick = () => revertChName(state, row, btn);
   });
-  if (oldFocused && state.isVisible()) {
-    const nextFocus = [...box.querySelectorAll('[data-history-action]')].find(
+  if (oldFocused && state.isVisible() && box.closest('details')?.open) {
+    const nextFocus = [...box.querySelectorAll('button[data-history-action]')].find(
       btn => btn.dataset.historyAction === oldFocused && !btn.disabled);
     (nextFocus || status).focus({preventScroll:true});
   }
@@ -16690,6 +16999,10 @@ function buildChDetail(d) {
       ${c.username?`<div class="profile-sub"><button type="button" class="btn btn-s ui-profile-external" onclick="openTgUser('${escJs(c.username)}')">↗ Открыть в Telegram · @${esc(c.username)}</button></div>`:''}
       <div class="profile-badges"><span class="badge b-bl">${type}</span>${c.tg_block?' <span class="badge b-rd">⛔️ Заблокирован Telegram</span>':''}</div>
     </div>
+    ${(c.tg_limits||[]).map(l => `<div class="card" style="border-left:3px solid var(--orange,#f5a524);margin:8px 0;padding:10px 12px">
+      <div style="font-weight:600">${esc(l.label)}</div>
+      <div class="li-sub" style="margin-top:4px">${esc(l.reason)}${l.since ? ' · замечено '+ago(l.since) : ''}. Канал работает и из автопостинга не выведен, но часть аудитории его не видит.</div>
+    </div>`).join('')}
     ${c.tg_block ? `<div class="card" style="border-left:3px solid var(--red,#e5484d);margin:8px 0;padding:10px 12px">
       <div style="font-weight:600">⛔️ Канал заблокирован Telegram</div>
       <div class="li-sub" style="margin-top:4px">Причина: ${esc(c.tg_block.reason)} · замечено ${ago(c.tg_block.since)}. Данные сохранены. Автопостинг и рассылки приостановлены.</div>
@@ -17120,9 +17433,14 @@ async function loadBcastTagOptions() {
   try {
     const d = await api('/api/miniapp/bot/'+encodeURIComponent(bot.value)+'/tags');
     for (const t of (d.tags || [])) {
+      // Пустой тег — пустая аудитория, а подпись «С тегом #undefined» ещё и
+      // предлагает её выбрать. Строка без имени тега пропускается целиком:
+      // выбирать в ней нечего (14.12.2026, найдено обходом экранов).
+      const _tag = oneOf(t.tag);
+      if (!_tag) continue;
       const o = document.createElement('option');
-      o.value = 'tag:' + t.tag;
-      o.textContent = 'С тегом #' + t.tag + ' (' + num(t.count) + ')';
+      o.value = 'tag:' + _tag;
+      o.textContent = 'С тегом #' + _tag + ' (' + num(t.count) + ')';
       o.setAttribute('data-tagopt', '1');
       sel.appendChild(o);
     }
@@ -17764,17 +18082,27 @@ async function retrySelectedOps() {
   toast(ok === ids.length ? `✅ Поставлено повторно: ${ok}` : `⚠️ Поставлено ${ok} из ${ids.length}${lastErr ? ': ' + errRu(lastErr, 'ошибка') : ''}`);
   OPS_SEL.clear(); loadOps();
 }
-let _opsSearchT = null;
+let _opsSearchT = null, OPS_SEARCH_UNVERIFIED = false;
 function onOpsSearch(v) {
-  OPS_SEARCH = (v || '').trim();
+  const next = (v || '').trim();
+  if (next === OPS_SEARCH) return;
+  OPS_SEARCH = next;
   clearTimeout(_opsSearchT);
+  // Устаревший срез нельзя догружать или использовать для действий даже
+  // в течение задержки перед поиском.
+  const revision = ++OPS_LOAD_REVISION;
+  OPS_SEARCH_UNVERIFIED = true;
+  OPS_LOADING = false;
+  OPS_LAST_COUNTS = null;
+  OPS_SEL.clear();
+  OPS_ROWS = []; OPS_OFFSET = 0; OPS_TOTAL = 0;
+  txt('opsLoadMore', '');
+  txt('opsSelBar', '');
+  txt('opsKpi', '');
+  txt('opsList', '<div class="spin-wrap"><div class="spin"></div></div>');
   _opsSearchT = setTimeout(() => {
-    // Новый срез — новая страница: смешивать «Загрузить ещё» от прошлого
-    // запроса с результатами нового нельзя, список пришёл бы вперемешку.
-    OPS_ROWS = []; OPS_OFFSET = 0; OPS_TOTAL = 0;
-    const box = document.getElementById('opsLoadMore'); if (box) box.innerHTML = '';
-    txt('opsList', '<div class="spin-wrap"><div class="spin"></div></div>');
-    loadOps();
+    _opsSearchT = null;
+    if (revision === OPS_LOAD_REVISION && STACK.at(-1) === 's-ops') loadOps();
   }, 350);
 }
 // Открыть очередь операций сразу на нужном срезе. Нужно, чтобы число в
@@ -17857,6 +18185,8 @@ async function loadMoreOps() {
 }
 
 async function loadOps() {
+  clearTimeout(_opsSearchT);
+  _opsSearchT = null;
   const revision = ++OPS_LOAD_REVISION;
   OPS_LOADING = false;
     // Обновление после действия (отмена, пауза, повтор) не должно съедать уже
@@ -17868,6 +18198,7 @@ async function loadOps() {
   try {
     const d = await api(query);
     if (revision !== OPS_LOAD_REVISION || query !== _opsQuery(0, want)) return;
+    OPS_SEARCH_UNVERIFIED = false;
     OPS_ROWS = d.operations||[];
     OPS_OFFSET = OPS_ROWS.length;
     OPS_TOTAL = (d.total != null ? d.total : OPS_ROWS.length);
@@ -17875,23 +18206,30 @@ async function loadOps() {
     // Счётчики — по всей очереди владельца. Если сервер их не прислал (старый
     // деплой), считаем по загруженному и НЕ выдаём это за общее число.
     // Пустой объект счётчиков = агрегат на сервере не отработал. Считать его
-    // за «всего 0» нельзя: на экране в этот момент лежат строки.
+    // за «всего 0» нельзя: на экране в этот момент лежат строки. Плитка тогда
+    // обязана называться «Показано», иначе размер страницы выдаётся за очередь.
     const c = (d.counts && Object.keys(d.counts).length) ? d.counts : null;
+    const kpiLabels = c ? {'Всего':'Всего'} : {'Всего':'Показано'};
     OPS_LAST_COUNTS = (c && !OPS_PROJECT_ID) ? c : null;
     const cnt = k => c ? (c[k]||0) : OPS_ROWS.filter(o=>o.status===k).length;
     const running = cnt('running'), pending = cnt('pending'), paused = cnt('paused');
     const failed  = cnt('failed'),  done    = cnt('done');
     const all = c ? Object.values(c).reduce((a,b)=>a+b,0) : OPS_ROWS.length;
     import('/miniapp/queue_notifications_view.js').then(({renderQueueCounters}) => {
-      if (revision === OPS_LOAD_REVISION) renderQueueCounters({all, done, running, pending, paused, failed, total:!!c}, txt, num);
+      if (revision === OPS_LOAD_REVISION) renderQueueCounters({all, done, running, pending, paused, failed, total:!!c, allLabel:kpiLabels['Всего']}, txt, num);
     }).catch(() => { if (revision === OPS_LOAD_REVISION) txt('opsKpi', ''); });
     renderOps();
   } catch(e) {
-    if (revision === OPS_LOAD_REVISION && query === _opsQuery(0, want)) txt('opsList', errHtml(errRu(e),'loadOps()'));
+    if (revision === OPS_LOAD_REVISION && query === _opsQuery(0, want)) {
+      // После ошибки прежние строки не возвращаем. Переключатель выбора
+      // не должен превращать непроверенный ответ в «Ничего не найдено».
+      txt('opsList', errHtml(errRu(e),'loadOps()'));
+    }
   }
 }
 
 function renderOps() {
+  if (OPS_SEARCH_UNVERIFIED) return;
   const ops = OPS_ROWS;
   if (!ops.length) {
     // «Нет операций» при активном поиске читается как «у вас их нет» — а их
@@ -18000,17 +18338,18 @@ function _opSnapshotTiming(o) {
   const terminal = !cancelled && ['done','partial','failed'].includes(state);
   const live = ['waiting','pending','scheduled','waiting_approval','running','pausing','paused','stopping','needs_review'].includes(state);
   const created = _opSnapshotStamp(o.created_at);
-  const finished = terminal ? _opSnapshotStamp(o.finished_at) : null;
+  const now = Date.now(), endStamp = terminal ? _opSnapshotStamp(o.finished_at) : null;
+  const finished = endStamp !== null && endStamp <= now ? endStamp : null;
   const mark = cancelled ? _opSnapshotStamp(o.finished_at) : null;
   const cancellation = mark !== null && (created === null || mark >= created) ? mark : null;
-  const end = terminal ? finished : live && (!cancelled || stopping) ? Date.now() : null;
-  if (created === null || end === null || end < created) return {wall:null,attempt:null,finished,cancellation,cancelled,stopping};
+  const end = terminal ? finished : live && (!cancelled || stopping) ? now : null;
+  if (created === null || end === null || end < created) return {wall:null,attempt:null,settledAttempt:null,finished,cancellation,cancelled,stopping};
   const wall = Math.floor((end-created)/1000);
   const started = _opSnapshotStamp(o.started_at);
-  const elapsed = started !== null && started > created && started <= end ? Math.floor((end-started)/1000) : null;
+  const elapsed = started !== null && started >= created && started <= end ? Math.floor((end-started)/1000) : null;
   const attempt = state==='running' && o.status==='running' && !o.active_wait && !_opDetTime(o.scheduled_for)
     && elapsed !== null && elapsed < wall ? {elapsed,started} : null;
-  return {wall,attempt,finished,cancellation,cancelled,stopping};
+  return {wall,attempt,settledAttempt:terminal?elapsed:null,finished,cancellation,cancelled,stopping};
 }
 function _opQueueScope(o) {
   return String(o.op_type||'').startsWith('global_presence_')
@@ -18060,19 +18399,37 @@ function _opNowLine(o) {
   if (lc === 'running') return 'По данным очереди операция в работе. Текущий шаг и время завершения не подтверждены.';
   return '';
 }
+function _opDetProgressStates(t) {
+  const rows = t?.states;
+  return Array.isArray(rows) && rows.every(x =>
+    x && typeof x.key === 'string' && typeof x.label === 'string' &&
+    Number.isSafeInteger(x.n) && x.n >= 0 && (x.filter == null || typeof x.filter === 'string')) &&
+    new Set(rows.map(x => x.key)).size === rows.length ? rows : null;
+}
 function _opDetLiveHtml(o) {
-  const t = o.targets;
-  const total = t ? (t.total || 0) : (o.total_items || 0);
-  const doneN = t ? ((t.states || []).find(x => x.key === 'done') || {n:0}).n
-                  : Math.min(o.done_items || 0, total || (o.done_items || 0));
-  const pct = total > 0 ? Math.min(99, Math.round(doneN / total * 100)) : 0;
+  const t = o.journal_unavailable === true ? null : o.targets;
+  const count = n => Number.isSafeInteger(n) && n >= 0 ? n : null;
+  const states = _opDetProgressStates(t);
+  const queueTotal = count(o.total_items);
+  // Journal totals can be only a count of observed rows when the queue
+  // has no admitted size. Those rows are evidence, not a denominator.
+  const total = queueTotal > 0 ? (t ? count(t.total) : queueTotal) : null;
+  const journalDone = states?.find(x => x?.key === 'done');
+  const rawDone = t ? (states ? (journalDone ? journalDone.n : 0) : null) : o.done_items;
+  const knownDone = count(rawDone);
+  const doneN = total > 0 && knownDone !== null ? Math.min(knownDone, total) : knownDone;
+  const hasRatio = total > 0 && doneN !== null;
+  const pct = hasRatio ? Math.min(99, Math.round(doneN / total * 100)) : 0;
   const now = _opNowLine(o);
   const timing = _opSnapshotTiming(o);
   let h = `<div class="lst" style="margin:12px 16px 0;padding:14px">
-    <div style="font-size:12px;color:var(--hint)">${t ? 'Выполнено' : 'Обработано'}</div>
-    <div style="font-size:24px;font-weight:700;line-height:1.2">${num(doneN)} <span style="font-size:15px;font-weight:500;color:var(--hint)">из ${num(total)}</span></div>`;
-  if (total > 0) h += `<div class="prog" style="margin:8px 0 2px" aria-hidden="true"><div class="prog-fill"${t ? '' : ' data-op-bar="' + o.id + '"'} style="width:${pct}%"></div></div>
+    <div style="font-size:12px;color:var(--hint)">${t ? 'Выполнено' : 'Обработано'}</div>`;
+  if (doneN !== null) h += `<div style="font-size:24px;font-weight:700;line-height:1.2"><span data-op-read-count>${num(doneN)}</span>${hasRatio ?
+    ` <span style="font-size:15px;font-weight:500;color:var(--hint)">из ${num(total)}</span>` : ''}</div>`;
+  else h += '<div class="field-note">Счётчик не подтверждён.</div>';
+  if (hasRatio) h += `<div class="prog" style="margin:8px 0 2px" aria-hidden="true"><div class="prog-fill"${t ? '' : ' data-op-bar="' + o.id + '"'} style="width:${pct}%"></div></div>
     <div class="field-note">${t ? 'По журналу целей' : 'По счётчику очереди'}, не доля исходного плана.</div>`;
+  else if (!(total > 0)) h += '<div class="field-note">Объём не подтверждён.</div>';
   if (now) h += `<div id="opdetNow" style="font-size:13px;margin-top:8px;white-space:pre-line">${esc(now)}</div>`;
   if (timing.cancellation !== null) h += `<div data-op-cancellation class="field-note">Отметка об отмене: ${esc(new Date(timing.cancellation).toLocaleString('ru-RU'))}</div>`;
   const wallLabel = timing.stopping ? 'Прошло с создания к обновлению' : 'Всего с создания';
@@ -18081,12 +18438,13 @@ function _opDetLiveHtml(o) {
   h += `<div data-op-wall class="field-note">${esc(wallText)}</div>`;
   if (timing.attempt) h += `<div data-op-attempt class="field-note">Текущая попытка: ${esc(_opDuration(timing.attempt.elapsed))}
     · с ${esc(_opClock(timing.attempt.started))}</div>`;
+  if (timing.settledAttempt !== null) h += `<div data-op-settled-attempt class="field-note">От последнего запуска до итога: ${esc(_opDuration(timing.settledAttempt))}</div>`;
   if (o.journal_unavailable === true) h += '<div class="field-note">Журнал временно недоступен. Показан счётчик очереди, без данных журнала.</div>';
   h += _opLastEventHtml(o);
   h += `<div id="opdetFresh" style="font-size:11px;color:var(--hint);margin-top:6px">Обновлено в ${esc(_opClock(new Date().toISOString()))}</div></div>`;
   // Честные счётчики по целям: каждая цель ровно в одном состоянии.
   // Нажатие открывает журнал этих целей, если журнал умеет их отобрать.
-  const st = (t && t.states) || [];
+  const st = states || [];
   if (st.length) {
     h += `<div class="lf-chips" style="padding:8px 16px 0;flex-wrap:wrap">` + st.map(x => {
       const dot = {done:'🟢', failed:'🔴', needs_check:'🟣', running:'🔵', waiting:'⏳',
@@ -18114,6 +18472,7 @@ function _opLastEventHtml(o) {
   return h;
 }
 function opDetShowTargets(filter) {
+  if (typeof opDetTab === 'function') opDetTab('targets');
   filterOpLog(filter);
   const sec = document.getElementById('oplogSec');
   if (sec && sec.scrollIntoView) { try { sec.scrollIntoView({behavior:'smooth', block:'start'}); } catch(_) {} }
@@ -18146,7 +18505,9 @@ function _opDetControlsHtml(o) {
 // чтобы человек сразу увидел, что изменилось («Приостанавливается»,
 // «Остановка запрошена»), а не возвращался в список гадать.
 async function opDetAct(kind, id) {
-  if (kind === 'cancel') await cancelOp(id, true);
+  // «Остановить» спрашивает с точными целями и последствиями (services/op_screen.stop_confirm).
+  const _sc = OPDET_SCREEN && String(OPDET_SCREEN.id) === String(id) && OPDET_SCREEN.screen && OPDET_SCREEN.screen.stop_confirm;
+  if (kind === 'cancel') { if (_sc) await cancelOp(id, _sc); else await cancelOp(id, true); }
   else if (kind === 'pause') await pauseOp(id);
   else if (kind === 'resume') await resumeOp(id);
   else if (kind === 'run_now') await runNowOp(id);
@@ -18207,6 +18568,9 @@ async function opDetStopAccounts(opId) {
 // Сменилось состояние (например, «Приостанавливается» → «Приостановлена») —
 // экран перерисовывается целиком, потому что меняются и кнопки.
 let OPDET_STOP = null, OPDET_OK_AT = 0, OPDET_RUN = 0;
+// Экран операции (screens/op_detail_kit.js): вкладка, текущая операция, меню.
+let OPDET_TAB = 'overview', OPDET_TAB_OP = null, OPDET_SCREEN = null, OPDET_MENU = null,
+    _odkSideRows = null, _odkSideAt = 0;
 function _opDetailCurrent(run) { return run === OPDET_RUN && STACK.at(-1) === 's-opdetail'; }
 function _opJournalRetained(run, panel) {
   // Requests started from this journal may finish under a child screen.
@@ -18333,6 +18697,8 @@ async function openOpDetail(opId) {
     if (!_opDetailCurrent(run)) return;
     if (!o || String(o.operation_id ?? o.id) !== String(opId)) { txt('opdetBody',empty('⚙️','Операция не найдена')); return; }
     o.id = String(o.operation_id ?? o.id);
+    // Tabs and their badges consume these same journal rows.
+    if (o.targets && !_opDetProgressStates(o.targets)) o.targets = {...o.targets, states: null};
     // Заголовок — что это за операция, а не только её номер.
     txt('opdetTitle', (o.label || opRu(o.op_type) || 'Операция') + ' · #' + o.id);
     const finished = _opSnapshotTiming(o).finished;
@@ -18346,9 +18712,18 @@ async function openOpDetail(opId) {
     if (!_sameOp) { OPLOG_FILTER = ''; OPLOG_Q = ''; OPLOG_ACC = 0; OPLOG_ACC_NAME = ''; }
     OPLOG_ROWS = []; OPLOG_TOTAL = 0; OPLOG_COUNTS = {}; OPLOG_LOADING = false;
     const geoCounters = _opGeoCountersAllowed(o);
-    let html = `<div id="opdetLive">${_opDetLiveHtml(o)}</div>
+    // Экран по ТЗ владельца (screens/op_detail_kit.js): шапка, «что
+    // происходит сейчас», управление — сверху; ниже вкладки Обзор / Цели /
+    // Исполнители / Параметры / История. Секции те же, что были, — они
+    // разложены по вкладкам, а не переписаны.
+    if (typeof opDetTabReset === 'function') opDetTabReset(o.id);
+    OPDET_SCREEN = o;
+    const top = (typeof opDetHeadHtml === 'function' ? opDetHeadHtml(o) : '')
+      + '<div id="opdetReview" hidden style="padding:8px 16px 0"></div>'
+      + `<div id="opdetLive">${_opDetLiveHtml(o)}</div>`;
+    let pr = '', ex = '';
+    let html = (typeof opDetOutcomeHtml === 'function' ? opDetOutcomeHtml(o) + opDetGuardHtml(o) : '') + `
       ${geoCounters?'<details class="card" id="opdetGeoCounters" style="margin:8px 16px"><summary style="display:list-item;min-height:44px;cursor:pointer">Сводка всего плана Геосети</summary><div></div></details>':''}
-      <div id="opdetReview" hidden style="padding:8px 16px 0"></div>
       <div class="lst" style="margin:12px 16px 0">
         <div class="row"><div class="row-body"><div class="row-name">Тип</div><div class="row-val">${esc(o.label || opRu(o.op_type) || '')}</div></div></div>
         <div class="row"><div class="row-body"><div class="row-name">Статус</div><div class="row-val"><span class="badge ${bc}" id="opdetBadge">${bl}</span></div></div></div>
@@ -18362,7 +18737,7 @@ async function openOpDetail(opId) {
     // С какими настройками запускали — текст, цели, аккаунты, пауза.
     const _pv = Array.isArray(o.params_view) ? o.params_view : [];
     if (_pv.length) {
-      html += `<div class="sec" style="margin-top:12px">🧾 Параметры запуска</div>
+      pr += `<div class="sec" style="margin-top:12px">🧾 Параметры запуска</div>
         <div class="lst" style="margin:0 16px">` + _pv.map(p =>
           `<div class="row"><div class="row-body"><div class="row-name">${esc(p.label)}</div>
            <div class="row-val" style="white-space:pre-line">${esc(p.value)}</div></div></div>`).join('') + `</div>`;
@@ -18392,8 +18767,8 @@ async function openOpDetail(opId) {
         OPDET_REPORT = _rep.export;
       }
     }
-    html += _opDetControlsHtml(o);
-    html += _opDetExecutorsHtml(o);
+    const ctl = _opDetControlsHtml(o);
+    ex += (typeof opDetAdmissionHtml === 'function' ? opDetAdmissionHtml(o) : '') + _opDetExecutorsHtml(o);
     // Повтор — по тому же правилу, что у строки списка (opCanRetry): кроме
     // проваленных это отменённые, недоведённые и завершённые с ошибками.
     // Раньше здесь стояло только status==='failed', и у недоведённой
@@ -18412,7 +18787,7 @@ async function openOpDetail(opId) {
           ? `<button type="button" class="btn btn-p" onclick="openNetworkBuilder(${project})" style="width:100%">Открыть проект</button>`
           : ''}
         </div>`;
-    } else if (['done','partial','failed'].includes(o.status) || (o.status === 'cancelled' && o.lifecycle === 'stopped')) {
+    } else if (!o.journal_unavailable && (['done','partial','failed'].includes(o.status) || (o.status === 'cancelled' && o.lifecycle === 'stopped'))) {
       html += `<div style="padding:8px 16px 0"><button class="btn btn-s" onclick="openOpClone(${Number(o.id)})" style="width:100%">✏️ Повторить с правками</button></div>`;
     }
     if (o.cleanup_available) {
@@ -18446,7 +18821,7 @@ async function openOpDetail(opId) {
     // «операция → её след на аккаунтах» (раньше приходилось смотреть каждый акк).
     const imp = o.accounts_impact||[];
     if (imp.length) {
-      html += `<div class="sec" style="margin-top:12px">📱 Влияние на аккаунты (FloodWait: ${imp.length})</div>
+      ex += `<div class="sec" style="margin-top:12px">📱 Влияние на аккаунты (FloodWait: ${imp.length})</div>
         <div class="lst" style="margin:0 16px">
           ${imp.map(a=>{
             const nm = esc(a.first_name||a.phone||('#'+a.id));
@@ -18458,7 +18833,20 @@ async function openOpDetail(opId) {
           }).join('')}
         </div>`;
     }
-    txt('opdetBody', html + '<section id="opdetJournal" aria-label="Журнал операции"></section>');
+    if (typeof opDetTabsHtml === 'function') {
+      if (!ex) ex = '<div class="field-note" style="padding:12px 16px">Аккаунты этой операции не назначались по одному — исполнителей подбирал флот.</div>';
+      pr = (pr || '<div class="field-note" style="padding:12px 16px">Параметров для показа нет.</div>') + opDetParamsPolicyHtml(o)
+        + (o.journal_unavailable || !['waiting','paused'].includes(String(o.lifecycle||'')) ? '' : `<div style="padding:8px 16px 0"><button class="btn btn-s" onclick="openOpClone(${Number(o.id)})" style="width:100%">✏️ Повторить с правками</button></div>`);
+      // Телефон: одна колонка, управление закреплено снизу. Широкий экран:
+      // список операций слева, операция справа (opDetSideMount).
+      txt('opdetBody', '<div class="odk-split"><aside class="odk-side" id="opdetSide" aria-label="Операции"></aside><div class="odk-layout">'
+        + top + (ctl ? '<div class="odk-ctl">' + ctl + '</div>' : '') + opDetTabsHtml(o)
+        + opDetPane('overview', html) + opDetPane('targets', '<section id="opdetJournal" aria-label="Журнал операции"></section>')
+        + opDetPane('executors', ex) + opDetPane('params', pr) + opDetPane('history', opDetHistoryHtml(o)) + '</div></div>');
+      opDetSideMount(o.id, run);
+    } else {
+      txt('opdetBody', top + ctl + html + ex + pr + '<section id="opdetJournal" aria-label="Журнал операции"></section>');
+    }
     if (geoCounters) _opGeoCountersMount(o.id,run);
     _opDetWatch(o);
     OPLOG_READ_INITIAL.set(document.getElementById('opdetJournal'), readJournal);
@@ -18473,7 +18861,7 @@ async function openOpDetail(opId) {
       let logs;
       try {
         logs = await api(_opLogQuery(0));
-        if (!Array.isArray(logs?.logs)) throw new Error();
+        _checkOpLogPacket(logs, 0);
       } catch (err) {
         if (!retained()) return;
         panel.innerHTML = errHtml(errRu(err, 'Не удалось загрузить журнал операции'), '');
@@ -18492,7 +18880,7 @@ async function openOpDetail(opId) {
         OPLOG_COUNTS = logs.counts || {};
         txt('opdetJournal', `<div class="sec" style="margin-top:12px" id="oplogSec"></div>
           <div style="padding:0 16px 8px"><input type="text" id="oplogSearch" class="inp" placeholder="🔍 Найти цель или причину" aria-label="Поиск по логу операции" autocomplete="off" value="${esc(OPLOG_Q)}" oninput="onOpLogSearch(this.value)"></div>
-          <div id="oplogChips" class="lf-chips"></div>
+          <div id="oplogChips" class="lf-chips"${/^global_presence_(channel|group)$/.test(o.op_type) ? ' data-geo-creation' : ''}></div>
           <div style="padding:0 16px 8px;display:flex;gap:8px;flex-wrap:wrap">
             <button class="btn btn-s" style="flex:1 1 auto" onclick="exportCSV('/api/miniapp/operation/${o.id}/log.csv')">⬇️ Журнал CSV</button>
             ${(OPLOG_COUNTS.error||OPLOG_COUNTS.failed||OPLOG_COUNTS.fail)?`<button class="btn btn-s" style="flex:1 1 auto" onclick="exportCSV('/api/miniapp/operation/${o.id}/log.csv?status=error')">⬇️ Только ошибки</button>`:''}
@@ -18523,6 +18911,7 @@ async function openOpDetail(opId) {
             heading.focus();
             heading.scrollIntoView({block:'start'});
           };
+          if (typeof opDetTab === 'function') opDetTab('targets');
           if (key === null) { focus(); return; }
           clearTimeout(OPLOG_T);
           OPLOG_Q = ''; OPLOG_ACC = 0; OPLOG_ACC_NAME = '';
@@ -18570,12 +18959,40 @@ function _opLogQuery(offset) {
 // restricted») — второй способ найти нужные строки. Счётчики и срезы сервер
 // пересчитывает по той же выборке, поэтому шапка и чипы не расходятся со
 // списком.
+function _checkOpLogPacket(packet, offset) {
+  const count = n => Number.isSafeInteger(n) && n >= 0;
+  const badRows = !Array.isArray(packet?.logs) || packet.logs.some(row =>
+    !row || typeof row !== 'object' || Array.isArray(row) ||
+    (row.message != null && typeof row.message !== 'string'));
+  const total = packet?.total, counts = packet?.counts, page = packet?.page;
+  const badCounts = counts != null && (typeof counts !== 'object' || Array.isArray(counts) ||
+    Object.entries(counts).some(([status,n]) => !Object.hasOwn(OPLOG_ST_RU,status) || !count(n)));
+  if (badRows || (total != null && (!count(total) || total < packet.logs.length)) || badCounts ||
+    (page != null && (page.offset !== offset || typeof page.has_more !== 'boolean'))) {
+    throw new Error('Не удалось подтвердить данные журнала');
+  }
+}
+function _opLogPendingSlice(el) {
+  OPLOG_ROWS = []; OPLOG_LOADING = true;
+  txt('oplogMore','');
+  const chips = document.getElementById('oplogChips');
+  if (chips) { chips.hidden = true; chips.style.display = 'none'; }
+  const sec = document.getElementById('oplogSec');
+  if (sec) sec.textContent = '📋 Журнал · ждём данные нового среза';
+  if (el) el.innerHTML = '<div class="spin-wrap" role="status" aria-label="Загружаем журнал"><div class="spin"></div></div>';
+}
 function onOpLogSearch(v) {
-  ++OPLOG_REV;
-  OPLOG_LOADING = false;
-  OPLOG_Q = (v || '').trim();
-  if (OPLOG_T) clearTimeout(OPLOG_T);
-  OPLOG_T = setTimeout(() => filterOpLog(OPLOG_FILTER), 350);
+  const run = OPDET_RUN, panel = document.getElementById('opdetJournal');
+  if (!_opJournalRetained(run, panel)) return;
+  const next = (v || '').trim();
+  if (OPLOG_Q === next) return;
+  const rev = ++OPLOG_REV;
+  OPLOG_Q = next;
+  clearTimeout(OPLOG_T);
+  _opLogPendingSlice(document.getElementById('oplogList'));
+  OPLOG_T = setTimeout(() => {
+    if (_opJournalRetained(run, panel) && rev === OPLOG_REV) filterOpLog(OPLOG_FILTER);
+  }, 350);
 }
 function _opLogShownTotal() {
   if (!OPLOG_FILTER) return OPLOG_TOTAL;
@@ -18624,7 +19041,7 @@ function renderOpLog() {
     el.innerHTML = OPLOG_ROWS.length
       ? OPLOG_ROWS.map((l,i)=>`<button class="row tap" style="width:100%;border-width:0 0 1px;background:none;text-align:left;color:inherit" onclick="openOpLogRow(${i})"><span class="row-body" style="display:block;overflow-wrap:anywhere">
           <span class="row-name" style="display:block">${esc(l.target)}</span>
-          <span class="row-val" style="display:block">${esc((l.message||'').replace(/\n/g,'; ')).substring(0,160)}${(l.message||'').length>160?'…':''} <span class="badge ${_opLogBadge(l.status)}">${esc(_opLogStRu(l.status))}</span></span>${(l.acc_name && !OPLOG_ACC) ? `<span class="row-val" style="display:block;color:var(--hint)">Аккаунт: ${esc(l.acc_name)}</span>` : ''}
+          <span class="row-val" style="display:block">${esc((l.message||'').replace(/\n/g,'; ')).substring(0,160)}${(l.message||'').length>160?'…':''} <span class="badge ${l.publication?'b-or':_opLogBadge(l.status)}">${esc(l.publication?.label||_opLogStRu(l.status))}</span></span>${(l.acc_name && !OPLOG_ACC) ? `<span class="row-val" style="display:block;color:var(--hint)">Аккаунт: ${esc(l.acc_name)}</span>` : ''}
         </span><span class="chev">›</span></button>`).join('')
       : `<div style="padding:14px;font-size:13px;color:var(--hint);text-align:center">${OPLOG_Q ? 'По этому поиску записей нет.' : 'По этому срезу записей нет.'}</div>`;
   }
@@ -18644,11 +19061,12 @@ async function openOpLogRow(i) {
 function renderOpLogChips() {
   const box = document.getElementById('oplogChips');
   if (!box) return;
+  box.hidden = false;
   const c = OPLOG_COUNTS || {};
   const bad = Object.keys(c).filter(k => k !== 'ok');
   // OPLOG_TOTAL приходит с сервера уже с учётом поиска — чип «Все» и список
   // считают один и тот же набор.
-  const defs = [['', 'Все', OPLOG_TOTAL], ['ok', '🟢 Успешно', c.ok || 0]];
+  const defs = [['', 'Все', OPLOG_TOTAL], ['ok', box.hasAttribute('data-geo-creation')?'Результат записан':'🟢 Успешно', c.ok || 0]];
   bad.forEach(k => defs.push([k, (k === 'started' ? '🔵 ' : (k === 'skipped' || k === 'skip') ? '⚪ ' : '🔴 ') + _opLogStRu(k), c[k] || 0]));
   // Срез, за которым никого нет, не показываем: обещание без содержания.
   const vis = defs.filter(([k,,n]) => k === '' || n > 0);
@@ -18679,6 +19097,7 @@ function filterOpLogAcc(id, name) {
 async function filterOpLog(status) {
   const run = OPDET_RUN, panel = document.getElementById('opdetJournal');
   if (!_opJournalRetained(run, panel)) return;
+  clearTimeout(OPLOG_T);
   OPLOG_FILTER = status || '';
   const el = document.getElementById('oplogList');
   // Target/executor shortcuts exist before the journal's first page.
@@ -18686,25 +19105,28 @@ async function filterOpLog(status) {
   if (!el) return OPLOG_READ_INITIAL.get(panel)?.();
   const rev = ++OPLOG_REV;
   const retained = () => _opJournalRetained(run, panel) && rev === OPLOG_REV;
-  OPLOG_LOADING = true;
+  // Срез — НОВЫЙ запрос с первой страницы: старые строки не остаются на экране.
   OPLOG_ROWS = [];
-  el.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  _opLogPendingSlice(el);
   try {
     const d = await api(_opLogQuery(0));
     if (!retained()) return;
-    OPLOG_ROWS = d.logs || [];
-    if (d.total != null) OPLOG_TOTAL = d.total;
-    if (d.counts) OPLOG_COUNTS = d.counts;
+    _checkOpLogPacket(d, 0);
+    OPLOG_ROWS = d.logs;
+    OPLOG_TOTAL = d.total ?? OPLOG_ROWS.length;
+    OPLOG_COUNTS = d.counts || {};
+    renderOpLog();
   } catch(e) {
-    if (retained() && el) el.innerHTML = errHtml(errRu(e), `filterOpLog('${OPLOG_FILTER}')`);
-    return;
+    if (retained()) {
+      txt('oplogSec','📋 Журнал · срез не подтверждён');
+      el.innerHTML = errHtml(errRu(e, 'Не удалось загрузить журнал'), 'filterOpLog(OPLOG_FILTER)');
+    }
   } finally {
     if (retained()) OPLOG_LOADING = false;
   }
-  renderOpLog();
 }
 async function loadMoreOpLog() {
-  if (OPLOG_LOADING) return;
+  if (OPLOG_LOADING || !OPLOG_ROWS.length || OPLOG_ROWS.length >= _opLogShownTotal()) return;
   const run = OPDET_RUN, rev = OPLOG_REV;
   const panel = document.getElementById('opdetJournal');
   const retained = () => _opJournalRetained(run, panel) && rev === OPLOG_REV;
@@ -18713,19 +19135,20 @@ async function loadMoreOpLog() {
   const box = document.getElementById('oplogMore');
   if (box) box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
-    const d = await api(_opLogQuery(OPLOG_ROWS.length));
+    const offset = OPLOG_ROWS.length;
+    const d = await api(_opLogQuery(offset));
     if (!retained()) return;
-    (d.logs||[]).forEach(r => OPLOG_ROWS.push(r));
+    _checkOpLogPacket(d, offset);
+    d.logs.forEach(r => OPLOG_ROWS.push(r));
     if (d.total != null) OPLOG_TOTAL = d.total;
     if (d.counts) OPLOG_COUNTS = d.counts;
+    renderOpLog();
   } catch(e) {
     if (!retained()) return;
-    txt('oplogMore','');
-    if (_opDetailCurrent(run)) toast('⚠️ '+errRu(e,'Не удалось догрузить лог'));
+    txt('oplogMore', '<div class="field-note" role="status">Не удалось загрузить страницу. Уже показанные записи сохранены.</div>'
+      + '<button class="btn btn-s" onclick="loadMoreOpLog()">Повторить загрузку страницы</button>');
   } finally {
-    if (retained()) {
-      OPLOG_LOADING = false; renderOpLog();
-    }
+    if (retained()) OPLOG_LOADING = false;
   }
 }
 
@@ -18751,7 +19174,12 @@ async function cancelOp(id, confirm = true) {
   // передавали: мелкая ссылка «Отмена» в строке списка операций (рядом с
   // «▶ Возобновить» — промах пальцем) и «отменить» у запланированной
   // публикации. Оба отменяли операцию с одного касания.
-  if (confirm !== false && !(await askConfirm('Отменить операцию? Вернуть её в очередь будет нельзя — только повторить заново.'))) return;
+  // confirm может быть описанием {title, targets, consequences, button} —
+  // тогда спрашиваем с целями и последствиями (экран операции).
+  const _ask = (confirm && typeof confirm === 'object' && typeof opDetConfirm === 'function')
+    ? () => opDetConfirm(confirm)
+    : () => askConfirm('Отменить операцию? Вернуть её в очередь будет нельзя — только повторить заново.');
+  if (confirm !== false && !(await _ask())) return;
   try {
     await api('/api/miniapp/operation/'+id+'/cancel', {method:'POST'});
     // Идущая операция останавливается после текущего действия — «отменена»
@@ -18829,7 +19257,7 @@ async function pollOpResult(opId, label, onDone){
 // Инвайт закрывался `done` на 203 целях из 380, и повторить его было нечем:
 // кнопка показывалась только для failed. Зеркалит services/operation_retry.py.
 function opCanRetry(o) {
-  if (o.project_review_required) return false;
+  if (o.project_review_required || o.journal_unavailable) return false;
   const st = String(o.status||'').toLowerCase();
   if (['pending','running','paused','scheduled'].includes(st)) return false;
   if (o.lifecycle === 'stopping') return false;
@@ -19889,7 +20317,7 @@ async function loadTemplates(more) {
         <div class="li-right">${icon('Применить шаблон','📤',`useTplById(${id})`)}
         ${icon('Изменить шаблон','✏️',`openTplEdit(${id})`)}
         ${icon('Копия шаблона','⧉',`openTplEdit(${id},true)`)}
-        <button class="icon-btn sm danger" aria-label="Удалить шаблон" onclick="deleteTpl(${id},this)">🗑</button></div></div>`;
+        <span class="icon-btn sm danger" role="button" tabindex="0" aria-label="Удалить шаблон" onclick="deleteTpl(${id}, this)">🗑</span></div></div>`;
     }).join('')+moreBtn(items.length,tplTotal,'loadTemplates(1)'));
   } catch(e) {
     txt('tplList', errHtml(errRu(e),'loadTemplates()'));
@@ -20242,6 +20670,10 @@ function openMassPub(projectId, channelId) {
   document.getElementById('mpLen').textContent='0';
   { const _c=document.getElementById('mpCanary'); if(_c) _c.value='0'; }
   { const _s=document.getElementById('mpSchedule'); if(_s) _s.value=''; }
+  { const _md=document.getElementById('mpMedia'); if(_md) _md.value=''; }
+  { const _ip=document.getElementById('mpImagePrompt'); if(_ip) _ip.value=''; }
+  { const _ir=document.getElementById('mpImageRequired'); if(_ir) _ir.checked=false; }
+  if (typeof renderMpImageNote === 'function') renderMpImageNote();
   { const _n=document.getElementById('mpCanaryNote'); if(_n) _n.style.display='none'; }
   { const _e=document.getElementById('mpEditorial'); if(_e) _e.innerHTML=''; }
   document.getElementById('mpErr').style.display='none';
@@ -20346,6 +20778,33 @@ function renderMpImageNote() {
   const has = !!(document.getElementById('mpImagePrompt')?.value || '').trim();
   const row = document.getElementById('mpImageReqRow');
   if (row) row.style.display = has ? '' : 'none';
+  renderMpMediaNote();
+}
+
+// Ссылки медиа: по одной на строку. Возвращает список непустых строк.
+function mpMediaUrls() {
+  return (document.getElementById('mpMedia')?.value || '')
+    .split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+}
+
+// Своё медиа и ИИ-картинка взаимоисключимы (у поста одно вложение). Когда задано
+// одно — показываем это в подписи второго и подсвечиваем конфликт.
+function renderMpMediaNote() {
+  const note = document.getElementById('mpMediaNote');
+  if (!note) return;
+  const urls = mpMediaUrls();
+  const imgOn = (document.getElementById('mpImageWrap')?.style.display !== 'none')
+    && !!(document.getElementById('mpImagePrompt')?.value || '').trim();
+  if (urls.length && imgOn) {
+    note.style.color = 'var(--orange)';
+    note.textContent = '⚠️ Задано и своё медиа, и описание ИИ-картинки. Оставьте что-то одно — очистите описание выше или это поле.';
+  } else if (urls.length > 1) {
+    note.style.color = '';
+    note.textContent = urls.length + ' ' + plural(urls.length, 'файл уйдёт', 'файла уйдут', 'файлов уйдут') + ' альбомом, текст поста станет подписью. До 10 в альбоме.';
+  } else {
+    note.style.color = '';
+    note.textContent = 'Публичные https-ссылки на фото/видео/файл. Текст поста станет подписью. Своё медиа и ИИ-картинку одновременно задать нельзя — оставьте описание выше пустым.';
+  }
 }
 
 // Подпись кнопки = то, что случится по нажатию. Раньше она обещала «во все
@@ -20449,17 +20908,18 @@ function mpScopeToggle() {
     if (canaryField) canaryField.style.display = scope === 'project' ? 'none' : '';
   }
 }
-let MP_CHAN_Q = '', MP_CHAN_LIMIT = 200, MP_CHAN_SHOWN = [], _mpChanT = null;
+let MP_CHAN_Q = '', MP_CHAN_OFFSET = 0, MP_CHAN_SHOWN = [], _mpChanT = null;
+const MP_CHAN_PAGE = 200;
 function mpChanSearch() {
   clearTimeout(_mpChanT);
   _mpChanT = setTimeout(() => {
     const el = document.getElementById('mpChanQ');
     MP_CHAN_Q = el ? el.value.trim() : '';
-    MP_CHAN_LIMIT = 200;
+    MP_CHAN_OFFSET = 0;
     loadMpChannelPicker(true);
   }, 350);
 }
-function mpChanMore() { MP_CHAN_LIMIT += 300; loadMpChannelPicker(true); }
+function mpChanMore() { MP_CHAN_OFFSET = MP_CHAN_SHOWN.length; loadMpChannelPicker(true); }
 function mpChanPickAll() {
   // Отметить всё, что в отборе: на сотне каналов это сто нажатий вручную.
   // Отметки по другим отборам НЕ снимаются — выбор копится, как и был.
@@ -20473,11 +20933,13 @@ async function loadMpChannelPicker(force) {
   if (!box || (!force && box.dataset.loaded === '1')) return;
   if (force) box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
-    const d = await api('/api/miniapp/channels?limit=' + MP_CHAN_LIMIT
+    const d = await api('/api/miniapp/channels?limit=' + MP_CHAN_PAGE
+                        + '&offset=' + MP_CHAN_OFFSET
                         + '&search=' + encodeURIComponent(MP_CHAN_Q));
     const chs = listOf(d,'channels');
     const chTotal = totalOf(d, chs);
-    MP_CHAN_SHOWN = chs.map(c => Number(c.id)).filter(Boolean);
+    MP_CHAN_SHOWN = (MP_CHAN_OFFSET ? MP_CHAN_SHOWN : []).concat(
+      chs.map(c => Number(c.id)).filter(Boolean));
     const note = document.getElementById('mpChanNote');
     if (note) {
       // min-height — не косметика: по ссылке в одну строку текста пальцем не
@@ -20489,7 +20951,7 @@ async function loadMpChannelPicker(force) {
           + act('mpChanPickAll()', 'отметить все') + act('mpChanPickNone()', 'снять')
         : '';
     }
-    if (!chs.length) {
+    if (!chs.length && !MP_CHAN_OFFSET) {
       // Пустой поиск и отсутствие каналов — разные ответы.
       box.innerHTML = MP_CHAN_Q
         ? empty('🔍','Ничего не нашлось','По запросу «' + esc(MP_CHAN_Q) + '» каналов нет')
@@ -20497,14 +20959,15 @@ async function loadMpChannelPicker(force) {
       box.dataset.loaded = '1';
       return;
     }
-    box.innerHTML = chs.map(function(c){ return '' +
+    const pageHtml = chs.map(function(c){ return '' +
       '<div class="row tap" onclick="toggleMpChannel('+c.id+')">' +
         '<div class="row-ico" id="mpc-'+c.id+'" style="background:rgba(96,165,250,.16)">📢</div>' +
         '<div class="row-body">' +
           '<div class="row-name">'+esc(c.title||c.username||c.id)+'</div>' +
           '<div class="row-val">'+(c.username?'@'+esc(c.username)+' · ':'')+((c.member_count||c.members_count||0).toLocaleString('ru-RU'))+' подп.</div>' +
-        '</div></div>'; }).join('')
-      + moreBtn(chs.length, chTotal, 'mpChanMore()');
+        '</div></div>'; }).join('');
+    const more = moreBtn(MP_CHAN_SHOWN.length, chTotal, 'mpChanMore()');
+    box.innerHTML = (MP_CHAN_OFFSET ? box.innerHTML.replace(/<div style="margin[^"]*">[\s\S]*$/, '') : '') + pageHtml + more;
     // Отметки переживают поиск и догрузку: MP_PICKED хранит id, а не строки.
     for (const id of MP_CHAN_SHOWN) {
       if (!MP_PICKED.has(id)) continue;
@@ -20569,9 +21032,30 @@ async function sendMassPublish() {
   const _repCount = _repMin > 0 ? (parseInt(document.getElementById('mpRepeatCount')?.value || '0') || 0) : 0;
   const _imgPrompt = ((document.getElementById('mpImageWrap')?.style.display !== 'none')
     && (document.getElementById('mpImagePrompt')?.value || '').trim()) || '';
+  // Своё медиа (фото/видео/файл) — по одной ссылке на строку; несколько = альбом.
+  // Сервер проверяет ссылки SSRF-гардом, здесь — только явные ошибки ввода, чтобы
+  // не ставить операцию, которая всё равно отобьётся.
+  const _mediaUrls = mpMediaUrls();
+  if (_mediaUrls.length && _imgPrompt) {
+    errEl.textContent = 'Нельзя задать и своё медиа, и описание ИИ-картинки. Оставьте что-то одно.';
+    errEl.style.display = 'block'; return;
+  }
+  if (_mediaUrls.length > 10) {
+    errEl.textContent = 'В альбом помещается до 10 файлов. Уберите лишние ссылки.';
+    errEl.style.display = 'block'; return;
+  }
+  const _badMedia = _mediaUrls.find(u => !/^https:\/\//i.test(u));
+  if (_badMedia) {
+    errEl.textContent = 'Ссылка на медиа должна начинаться с https:// — проверьте: ' + _badMedia.slice(0, 60);
+    errEl.style.display = 'block'; return;
+  }
+  const _mediaNote = _mediaUrls.length
+    ? '\n\nМедиа: ' + (_mediaUrls.length > 1 ? _mediaUrls.length + ' ' + plural(_mediaUrls.length, 'файл альбомом', 'файла альбомом', 'файлов альбомом') : '1 файл') + ', текст станет подписью.'
+    : '';
   const _repNote = (_repMin > 0 ? '\n\nПовтор: ' + _repLbl
       + (_repCount > 0 ? ', всего ' + _repCount + ' ' + plural(_repCount, 'раз', 'раза', 'раз') : '')
       + '. Останавливается в «Очереди операций».' : '')
+    + _mediaNote
     + (_imgPrompt ? '\n\nКартинка: нарисует ИИ по описанию' + (document.getElementById('mpImageRequired')?.checked ? ', без неё пост не уйдёт.' : '. Не получится — пост уйдёт текстом.') : '');
   // Совет редактора: повтор недавнего поста и правила канала. Это подсказка,
   // а не запрет — она дописывается в подтверждение, решает человек.
@@ -20661,9 +21145,11 @@ async function sendMassPublish() {
       payload.media_prompt = _imgPrompt;
       if (document.getElementById('mpImageRequired')?.checked) payload.require_media = true;
     }
+    if (_mediaUrls.length) payload.media_urls = _mediaUrls;
     const d = await api('/api/miniapp/mass_publish', {method:'POST', body: JSON.stringify(payload)});
     document.getElementById('mpText').value='';
     document.getElementById('mpLen').textContent='0';
+    { const _md=document.getElementById('mpMedia'); if(_md) _md.value=''; renderMpMediaNote(); }
     { const _s=document.getElementById('mpSchedule'); if(_s) _s.value=''; }
     { const _r=document.getElementById('mpRepeat'); if(_r) _r.value='0'; }
     { const _rc=document.getElementById('mpRepeatCount'); if(_rc) _rc.value=''; }
@@ -22921,6 +23407,7 @@ async function openComplaints(seed = '', category = '') {
     invalidateComplaintDraft();
   }
   push('s-complaints');
+  loadComplaintPickers();
   const generation = ++CMP_CATEGORY_LOAD;
   try {
     const d = await api('/api/miniapp/report_channels');
@@ -22942,18 +23429,40 @@ async function openComplaints(seed = '', category = '') {
 
 async function _loadComplaintHistory() {
   const box = document.getElementById('cmpHistory');
+  const q = (document.getElementById('cmpHistQ')?.value || '').trim();
+  const st = document.getElementById('cmpHistStatus')?.value || '';
   try {
-    const d = await api('/api/miniapp/complaint/history') || {};
-    const rows = Array.isArray(d.email) ? d.email : [];
+    const qs = new URLSearchParams();
+    if (q) qs.set('q', q);
+    if (st) qs.set('status', st);
+    const suffix = qs.toString() ? ('?' + qs.toString()) : '';
+    const d = await api('/api/miniapp/complaint/history' + suffix) || {};
+    let rows = Array.isArray(d.email) ? d.email : [];
     const note = (d.has_more && d.total > rows.length)
       ? `<div class="field-note" style="padding:6px 2px">Показаны ${rows.length} из ${num(d.total)} — остальные не поместились.</div>` : '';
+    const bySt = {};
+    rows.forEach(r => {
+      const s = r.status === 'sent' ? 'submitted' : (r.status || '?');
+      bySt[s] = (bySt[s] || 0) + 1;
+    });
+    const counts = Object.keys(bySt).length
+      ? `<div class="field-note" style="padding:6px 2px">${Object.entries(bySt)
+          .map(([k, n]) => `${n}× ${k}`).join(' · ')}</div>` : '';
     txt('cmpHistory', rows.length
-      ? note + rows.map(r=>{
-          const st = r.status==='sent' ? '✅ отправлено' : r.status==='send_failed' ? '⚠️ не ушло' : r.status==='no_mailbox' ? '📭 нет ящика' : esc(r.status||'');
-          return `<div class="row"><div class="row-name">📧 ${esc(r.target||'')} · ${esc(r.category||'')}</div>
-            <div class="row-val">${st}${r.recipient?(' → '+esc(r.recipient)):''} · ${ago(r.created_at)}</div></div>`;
+      ? note + counts + rows.map(r=>{
+          const stx = r.status_label
+            || (r.status==='sent' || r.status==='submitted' ? '📨 Запрос отправлен (решение за модерацией)'
+              : r.status==='send_failed' ? '⚠️ не ушло' : r.status==='no_mailbox' ? '📭 нет ящика'
+              : r.status==='needs_review' ? '🔍 нужна проверка' : esc(r.status||''));
+          const api = r.api_status ? ` · API: ${esc(String(r.api_status))}` : '';
+          const ev = (r.evidence || []).slice(0, 4).map(x =>
+            `<div class="row-val" style="padding-left:8px">🔗 ${esc(x)}</div>`).join('');
+          const ch = r.channel === 'mtproto' ? '🤖 in-app' : '📧 почта';
+          return `<div class="row"><div class="row-name">${esc(r.ref_id||'')} · ${esc(r.target||'')} · ${esc(r.category_label||r.category||'')}</div>
+            <div class="row-val">${ch} · ${stx}${api}${r.recipient?(' → '+esc(r.recipient)):''} · ${ago(r.created_at)}</div>
+            ${ev}</div>`;
         }).join('')
-      : empty('📧','Почтовых жалоб ещё не было','Здесь появятся отправленные письма в органы'));
+      : empty('📧','Ничего не найдено','Здесь появятся отправленные письма в органы. Запись «отправлено» не означает, что Telegram уже принял решение.'));
   } catch(e) { txt('cmpHistory', empty('📧','История недоступна','')); }
 }
 
@@ -23016,6 +23525,149 @@ function submitComplaint() {
     document.getElementById('cmpOpenEvidence').focus();
   } catch(e) {
     document.getElementById('complaintErr').textContent = errRu(e, 'Не удалось подготовить черновик. Проверьте поля.');
+  }
+}
+
+// ── Единая отправка: /api/miniapp/complaint/submit ──────────────────────────
+// Backend (services/mini_app_protection.complaint_submit) ставит in-app
+// жалобу флотом (mass_report, повод из abuse_report.tg_reason_for) и шлёт
+// письма с выбранных ящиков. Здесь только выбор и честный отчёт.
+async function loadComplaintPickers() {
+  const fEl = document.getElementById('cmpFleetPick');
+  const mEl = document.getElementById('cmpMailboxPick');
+  if (fEl) fEl.innerHTML = '<div class="field-note">Загружаю аккаунты…</div>';
+  if (mEl) mEl.innerHTML = '<div class="field-note">Загружаю ящики…</div>';
+  try {
+    const d = await api('/api/miniapp/strike/status');
+    const fleet = (d && d.fleet) || [];
+    const mbx = (d && d.mailboxes) || [];
+    if (fEl) {
+      fEl.innerHTML = fleet.length ? fleet.map(a =>
+        `<label class="chk-row" style="display:flex;align-items:center;gap:8px;padding:6px 0;cursor:pointer">
+          <input type="checkbox" class="cmpFleetCb" value="${esc(String(a.id))}">
+          <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(a.label||('#'+a.id))}</span>
+        </label>`
+      ).join('') + `<div style="display:flex;gap:8px;margin:4px 0 8px">
+          <button type="button" class="btn btn-s" onclick="complaintPickAll('fleet',true)">Выбрать все</button>
+          <button type="button" class="btn btn-s" onclick="complaintPickAll('fleet',false)">Снять все</button>
+        </div>` : '<div class="field-note">Нет активных аккаунтов флота. Оставьте только почтовый вектор.</div>';
+    }
+    if (mEl) {
+      mEl.innerHTML = mbx.length ? mbx.map(m =>
+        `<label class="chk-row" style="display:flex;align-items:center;gap:8px;padding:6px 0;cursor:pointer">
+          <input type="checkbox" class="cmpMbxCb" value="${esc(String(m.id))}">
+          <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(m.email||('#'+m.id))}</span>
+        </label>`
+      ).join('') + `<div style="display:flex;gap:8px;margin:4px 0 8px">
+          <button type="button" class="btn btn-s" onclick="complaintPickAll('mailbox',true)">Выбрать все</button>
+          <button type="button" class="btn btn-s" onclick="complaintPickAll('mailbox',false)">Снять все</button>
+        </div>` : '<div class="field-note">Нет подключённых ящиков. Подключите SMTP — иначе уйдёт только in-app жалоба.</div>';
+    }
+  } catch(e) {
+    if (fEl) fEl.innerHTML = empty('📇','Не удалось загрузить аккаунты','');
+    if (mEl) mEl.innerHTML = empty('📭','Не удалось загрузить ящики','');
+  }
+}
+
+function complaintPickAll(kind, on) {
+  const cls = kind === 'fleet' ? '.cmpFleetCb' : '.cmpMbxCb';
+  document.querySelectorAll(cls).forEach(cb => { cb.checked = !!on; });
+}
+
+function _complaintCollectPicks() {
+  const account_ids = [...document.querySelectorAll('.cmpFleetCb:checked')]
+    .map(cb => parseInt(cb.value)).filter(n => !isNaN(n));
+  const mailbox_ids = [...document.querySelectorAll('.cmpMbxCb:checked')]
+    .map(cb => parseInt(cb.value)).filter(n => !isNaN(n));
+  return {account_ids, mailbox_ids};
+}
+
+async function submitComplaintUnified() {
+  const errEl = document.getElementById('complaintErr');
+  errEl.textContent = '';
+  const target = (document.getElementById('cmpTarget')?.value || '').trim();
+  const category = document.getElementById('cmpCategory')?.value || '';
+  const categoryLabel = document.getElementById('cmpCategory')?.selectedOptions?.[0]?.textContent || category;
+  const reportText = (document.getElementById('cmpContext')?.value || '').trim();
+  const evidence = (document.getElementById('cmpEvidence')?.value || '').trim();
+  if (!target) { errEl.textContent = 'Укажите цель жалобы (@username или ссылку)'; return; }
+  if (!category) { errEl.textContent = 'Выберите категорию нарушения'; return; }
+  const picks = _complaintCollectPicks();
+  if (!picks.account_ids.length && !picks.mailbox_ids.length) {
+    errEl.textContent = 'Отметьте хотя бы один аккаунт флота или почтовый ящик';
+    return;
+  }
+  if (reportText.length < 20) {
+    errEl.textContent = 'Опишите, что проверить — минимум 20 символов';
+    return;
+  }
+  // Валидация как у backend (report_case.check_evidence): цель и ссылки/ID,
+  // не материал. ЧЕРНОВИК (makeComplaintDraft) строже — для ручной жалобы
+  // в Telegram; сюда пускаем и @цель без отдельной ссылки на пост.
+  const refs = evidence ? evidence.split(/\r?\n/).map(s => s.trim()).filter(Boolean) : [];
+  if (!refs.length && !parseComplaintReference(target)) {
+    errEl.textContent = 'Укажите @имя, t.me-ссылку или ID цели';
+    return;
+  }
+  // Peer без отдельных ссылок: доказательством считаем саму цель (как в
+  // черновике для сообщения). Email-вектор всё равно требует ссылки —
+  // backend отклонит письмо, in-app пойдёт.
+  const evidenceOut = refs.length ? refs : [target];
+  if (/data:|base64[,;]/i.test(refs.join(' ') + reportText)) {
+    errEl.textContent = 'Нельзя прикладывать сам материал — только ссылки и ID';
+    return;
+  }
+  const who = [
+    picks.account_ids.length ? `${picks.account_ids.length} акк.` : '',
+    picks.mailbox_ids.length ? `${picks.mailbox_ids.length} ящ.` : '',
+  ].filter(Boolean).join(' + ');
+  // Предпросмотр дела: что именно уйдёт. Подтверждение — отдельное действие.
+  const evPreview = evidenceOut.slice(0, 5).map(x => '• ' + x).join('\n')
+    + (evidenceOut.length > 5 ? `\n… ещё ${evidenceOut.length - 5}` : '');
+  if (!await askConfirm(
+    `Жалоба на ${target}\nКатегория: ${categoryLabel}\nКто: ${who}\n\n`
+    + (evPreview ? `Доказательства:\n${evPreview}\n\n` : 'Доказательства: только цель (без ссылок на сообщения)\n\n')
+    + `Что проверить:\n${reportText.slice(0, 280)}${reportText.length > 280 ? '…' : ''}\n\n`
+    + 'In-app жалобы пойдут с отмеченных аккаунтов, письма — с ваших ящиков. '
+    + 'Отменить отправленное нельзя. Решение о блокировке принимает Telegram.')) return;
+  const btn = document.getElementById('complaintSendBtn');
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ Отправляю…'; }
+  try {
+    const r = await api('/api/miniapp/complaint/submit', {
+      method: 'POST',
+      body: JSON.stringify({
+        target, category, account_ids: picks.account_ids, mailbox_ids: picks.mailbox_ids,
+        report_text: reportText, evidence: evidenceOut,
+        context: reportText,
+        user_confirmed: true,
+        rights_holder: (document.getElementById('cmpRights')?.value || '').trim(),
+      }),
+    });
+    const inApp = r && r.in_app;
+    const email = r && r.email;
+    const parts = [];
+    if (inApp && inApp.op_id) parts.push(`in-app: операция #${inApp.op_id}, аккаунтов ${inApp.accounts}`);
+    else if (inApp && inApp.error) parts.push('in-app: ' + inApp.error);
+    if (email && email.sent) parts.push(`письма: отправлено ${email.sent}`);
+    else if (email && email.error) parts.push('письма: ' + email.error);
+    else if (email && email.message) parts.push('письма: ' + email.message);
+    else if (email && email.status) parts.push('письма: ' + (email.status_label || email.status));
+    if (r && r.ok) {
+      const warn = (r.evidence_warnings || []).join(' · ');
+      toast('🚨 Запросы отправлены. ' + (parts.join(' · ') || '')
+        + (warn ? '\n⚠️ ' + warn : '')
+        + '\nРешение о блокировке принимает Telegram.');
+      invalidateComplaintDraft();
+      const t = document.getElementById('cmpTarget'); if (t) t.value = '';
+      _loadComplaintHistory();
+    } else {
+      errEl.textContent = parts.join(' · ') || 'Жалоба не отправлена';
+    }
+  } catch(e) {
+    // 409 — дубль уже уходил; это не сетевой сбой, а честный отказ.
+    errEl.textContent = errRu(e, 'Не удалось отправить жалобу');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '🚨 Отправить жалобу'; }
   }
 }
 
@@ -23089,13 +23741,69 @@ function boostSetType(t) {
   show('boostF-subtarget', t==='subscribers');
   show('boostF-botuser', t==='bot_starts');
   show('boostF-payload', t==='bot_starts');
+  show('boostF-rate', t==='bot_starts');
+  show('boostF-starts', t==='bot_starts');
+  show('boostF-accpick', t==='bot_starts');
   show('boostF-premium', t==='subscribers'||t==='bot_starts');
+  // При bot_starts состав задаёт пикер; «N лучших» рядом с ним врёт.
+  show('boostF-acccnt', t!=='bot_starts');
+  if (t==='bot_starts') {
+    loadBoostFleet();
+    boostRateNote();
+  }
+}
+function boostSetRate(n) {
+  const el = document.getElementById('boostRate');
+  if (el) el.value = String(n);
+  boostRateNote();
+}
+function boostRateNote() {
+  const note = document.getElementById('boostRateNote');
+  const rate = Math.max(1, Math.min(120000, parseInt(document.getElementById('boostRate')?.value) || 3));
+  const n = parseInt(document.getElementById('boostStartsPerAcc')?.value) || 5;
+  if (!note) return;
+  // Интервал между /start — в миллисекундах (не в секундах).
+  const gapMs = 60000 / rate;
+  const totalMs = n <= 1 ? 0 : (n - 1) * gapMs;
+  const fmtMs = (ms) => ms < 1 ? ms.toFixed(3) + ' мс'
+    : ms < 1000 ? Math.round(ms * 10) / 10 + ' мс'
+    : (Math.round(ms / 100) / 10) + ' с';
+  note.textContent = n <= 1
+    ? `1 /start сразу. Интервал ${fmtMs(gapMs)} между /start. Все аккаунты — одновременно.`
+    : `${n} стартов · интервал ${fmtMs(gapMs)} · около ${fmtMs(totalMs)} с аккаунта. Все выбранные аккаунты работают одновременно.`;
+}
+async function loadBoostFleet() {
+  const el = document.getElementById('boostFleetPick');
+  if (!el) return;
+  el.innerHTML = '<div class="field-note">Загружаю аккаунты…</div>';
+  try {
+    const d = await api('/api/miniapp/strike/status');
+    const fleet = (d && d.fleet) || [];
+    el.innerHTML = fleet.length ? fleet.map(a =>
+      `<label class="chk-row" style="display:flex;align-items:center;gap:8px;padding:5px 0;cursor:pointer">
+        <input type="checkbox" class="boostFleetCb" value="${esc(String(a.id))}">
+        <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(a.label||('#'+a.id))}</span>
+      </label>`
+    ).join('') + `<div style="display:flex;gap:8px;margin:4px 0">
+        <button type="button" class="btn btn-s" onclick="boostPickAllFleet(true)">Выбрать все</button>
+        <button type="button" class="btn btn-s" onclick="boostPickAllFleet(false)">Снять все</button>
+      </div>` : '<div class="field-note">Нет активных аккаунтов флота</div>';
+  } catch (e) {
+    el.innerHTML = empty('📇', 'Не удалось загрузить аккаунты', '');
+  }
+}
+function boostPickAllFleet(on) {
+  document.querySelectorAll('.boostFleetCb').forEach(cb => { cb.checked = !!on; });
+}
+function _boostPickedAccounts() {
+  return [...document.querySelectorAll('.boostFleetCb:checked')]
+    .map(cb => parseInt(cb.value)).filter(n => !isNaN(n));
 }
 // Наборы накрутки: тип и все поля формы под именем. Частая работа — одни и те
 // же каналы с тем же разбросом и числом аккаунтов; раньше всё вводилось заново.
 const BOOST_FIELDS = ['boostChannel','boostMsgIds','boostMsgId','boostEmojiMode','boostEmoji',
   'boostSpread','boostTarget','boostSubTarget','boostBotUsername','boostPayload',
-  'boostPremiumOnly','boostAccCount'];
+  'boostPremiumOnly','boostAccCount','boostRate','boostStartsPerAcc'];
 function _boostSnapshot() {
   const f = {};
   BOOST_FIELDS.forEach(id => { const el = document.getElementById(id); if (el) f[id] = el.value; });
@@ -23165,62 +23873,113 @@ async function openBoost() {
   }
 }
 async function submitBoost() {
-  const errEl=document.getElementById('boostErr'); errEl.textContent='';
-  const acc_count=parseInt(document.getElementById('boostAccCount').value)||0;
-  const payload={type:BOOST_TYPE, acc_count};
-  if (BOOST_TYPE==='views') {
-    payload.channel=document.getElementById('boostChannel').value.trim();
-    payload.msg_ids=document.getElementById('boostMsgIds').value.trim();
-    if(!payload.channel||!payload.msg_ids){ errEl.textContent='Укажите канал и ID сообщений'; return; }
-  } else if (BOOST_TYPE==='reactions') {
-    payload.channel=document.getElementById('boostChannel').value.trim();
-    payload.msg_id=parseInt(document.getElementById('boostMsgId').value)||0;
-    const _em = document.getElementById('boostEmojiMode').value;
-    if (_em === 'one') payload.emoji = document.getElementById('boostEmoji').value.trim() || '👍';
-    else if (_em === 'set') {
-      payload.emojis = [...BOOST_EMOJI_PICK];
-      if (!payload.emojis.length) { errEl.textContent='Отметьте хотя бы одну реакцию'; return; }
-    }
-    if(!payload.channel||!payload.msg_id){ errEl.textContent='Укажите канал и ID сообщения'; return; }
-  } else if (BOOST_TYPE==='stories') {
-    payload.target=document.getElementById('boostTarget').value.trim();
-    if(!payload.target){ errEl.textContent='Укажите цель'; return; }
-  } else if (BOOST_TYPE==='subscribers') {
-    payload.target=document.getElementById('boostSubTarget').value.trim();
-    payload.premium_only=document.getElementById('boostPremiumOnly').value==='1';
-    if(!payload.target){ errEl.textContent='Укажите канал/группу'; return; }
-  } else { // bot_starts
-    payload.bot_username=document.getElementById('boostBotUsername').value.trim();
-    payload.payload=document.getElementById('boostPayload').value.trim();
-    payload.premium_only=document.getElementById('boostPremiumOnly').value==='1';
-    if(!payload.bot_username){ errEl.textContent='Укажите @username бота'; return; }
-  }
-  if (BOOST_TYPE==='views' || BOOST_TYPE==='reactions') {
-    const _sp = parseInt(document.getElementById('boostSpread').value) || 0;
-    if (_sp > 0) payload.spread_minutes = _sp;
-  }
-  // Накрутка выполняется живыми аккаунтами и тратит их доверие: масштаб и
-  // цель называем до нажатия, как в остальных массовых операциях.
-  const _bLbl = {views:'Накрутить просмотры', reactions:'Поставить реакции',
-                 stories:'Накрутить просмотры сторис', subscribers:'Привести подписчиков',
-                 bot_starts:'Накрутить запуски бота'}[BOOST_TYPE] || 'Запустить накрутку';
-  const _bTgt = payload.channel || payload.target || payload.bot_username || '';
-  const _bN = acc_count > 0 ? acc_count : 0;
-  const _bScale = _bN
-    ? `${num(_bN)} ${plural(_bN,'аккаунтом','аккаунтами','аккаунтами')}`
-    : 'доступными аккаунтами';
-  if (!await askConfirm(
-      `${_bLbl}${_bTgt ? ' для «' + _bTgt + '»' : ''} ${_bScale}?\n\n`
-      + 'Действия выполнят живые аккаунты — это тратит их доверие и добавляет риск бана.')) return;
-  const btn=document.getElementById('boostBtn'); btn.disabled=true; btn.textContent='Запускаю…';
+  // Вся функция под try: раньше исключение вне try (errEl=null, num/plural,
+  // askConfirm) уходило молча — владелец жал «нет никакой реакции».
+  let errEl = document.getElementById('boostErr');
+  const _fail = (msg) => {
+    const t = String(msg || 'Ошибка');
+    try { if (errEl) errEl.textContent = t; } catch(_) {}
+    try { toast('⚠️ ' + t); } catch(_) {}
+    try { console.error('submitBoost:', t); } catch(_) {}
+  };
   try {
-    const r=await api('/api/miniapp/boost',{method:'POST',body:JSON.stringify(payload)});
-    saveFormPrefs('boostLast', {snap: _boostSnapshot()});
-    toast(`🚀 Поставлено в очередь (#${r.op_id}) · ${r.accounts} акк.`);
-    openBoost();
-  } catch(e) { errEl.textContent=errRu(e,'Ошибка'); }
-  finally { btn.disabled=false; btn.textContent='🚀 Запустить'; }
+    if (errEl) errEl.textContent = '';
+    const acc_count = parseInt(document.getElementById('boostAccCount').value)||0;
+    const payload = { type: BOOST_TYPE, acc_count };
+    if (BOOST_TYPE === 'views') {
+      payload.channel = document.getElementById('boostChannel').value.trim();
+      payload.msg_ids = document.getElementById('boostMsgIds').value.trim();
+      if (!payload.channel || !payload.msg_ids) return _fail('Укажите канал и ID сообщений');
+    } else if (BOOST_TYPE === 'reactions') {
+      payload.channel = document.getElementById('boostChannel').value.trim();
+      payload.msg_id = parseInt(document.getElementById('boostMsgId').value)||0;
+      const _em = document.getElementById('boostEmojiMode').value;
+      if (_em === 'one') payload.emoji = document.getElementById('boostEmoji').value.trim() || '👍';
+      else if (_em === 'set') {
+        payload.emojis = [...BOOST_EMOJI_PICK];
+        if (!payload.emojis.length) return _fail('Отметьте хотя бы одну реакцию');
+      }
+      if (!payload.channel || !payload.msg_id) return _fail('Укажите канал и ID сообщения');
+    } else if (BOOST_TYPE === 'stories') {
+      payload.target = document.getElementById('boostTarget').value.trim();
+      if (!payload.target) return _fail('Укажите цель');
+    } else if (BOOST_TYPE === 'subscribers') {
+      payload.target = document.getElementById('boostSubTarget').value.trim();
+      payload.premium_only = document.getElementById('boostPremiumOnly').value==='1';
+      if (!payload.target) return _fail('Укажите канал/группу');
+    } else if (BOOST_TYPE === 'bot_starts') {
+      payload.bot_username = document.getElementById('boostBotUsername').value.trim();
+      payload.payload = document.getElementById('boostPayload').value.trim();
+      payload.premium_only = document.getElementById('boostPremiumOnly').value==='1';
+      payload.starts_per_min = parseInt(document.getElementById('boostRate').value)||3;
+      payload.starts_per_account = parseInt(document.getElementById('boostStartsPerAcc').value)||5;
+      if (!(payload.starts_per_min >= 1 && payload.starts_per_min <= 120000))
+        return _fail('Ритм: любое число от 1 до 120000 в минуту');
+      if (payload.starts_per_account < 1 || payload.starts_per_account > 120000)
+        return _fail('Число /start на аккаунт: 1–120000');
+      const picked = _boostPickedAccounts();
+      if (picked.length) payload.account_ids = picked;
+      if (!payload.bot_username) return _fail('Укажите ссылку на бота или @username');
+    } else {
+      return _fail('Выберите тип накрутки');
+    }
+    if (BOOST_TYPE === 'views' || BOOST_TYPE === 'reactions') {
+      const _sp = parseInt(document.getElementById('boostSpread').value)||0;
+      if (_sp > 0) payload.spread_minutes = _sp;
+    }
+    const _bLbl = { views: 'Накрутить просмотры', reactions: 'Поставить реакции',
+                    stories: 'Накрутить просмотры сторис', subscribers: 'Привести подписчиков',
+                    bot_starts: 'Запустить тестовые /start в боте' }[BOOST_TYPE] || 'Запустить накрутку';
+    const _bTgt = payload.channel || payload.target || payload.bot_username || '';
+    const _bN = (payload.account_ids && payload.account_ids.length) || acc_count;
+    const _bScale = _bN
+      ? `${num(_bN)} ${plural(_bN, 'аккаунтом', 'аккаунтами', 'аккаунтами')}`
+      : 'доступными аккаунтами';
+    const _bExtra = BOOST_TYPE === 'bot_starts'
+      ? `\nРитм: ${payload.starts_per_min}/мин · стартов с аккаунта: ${payload.starts_per_account}`
+      : '';
+    if (!await askConfirm(
+      `${_bLbl}${_bTgt ? ' для «' + _bTgt + '»' : ''} ${_bScale}?${_bExtra}\n\n`
+      + 'Действия выполнят живые аккаунты — это тратит их доверие и добавляет риск бана.')) return;
+    const btn = document.getElementById('boostBtn');
+    if (btn) { btn.disabled = true; btn.textContent = 'Запускаю…'; }
+    try {
+      const r = await api('/api/miniapp/boost',{method:'POST',body:JSON.stringify(payload)});
+      toast(`🚀 Поставлено в очередь (#${r && r.op_id}) · ${r && r.accounts} акк.`);
+      try { saveFormPrefs('boostLast', {snap: _boostSnapshot()}); } catch (_) {}
+      openBoost();
+    } catch (e) {
+      _fail(errRu(e, 'Ошибка'));
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = '🚀 Запустить'; }
+    }
+  } catch (e) {
+    _fail(errRu(e, 'Ошибка запуска накрутки'));
+  }
 }
+
+// Привязка в обход inline-onclick: в некоторых WebView/CSP onclick не
+// срабатывает — владелец видел «ничего не происходит». Дублируем явно.
+(function bindBoostLaunch() {
+  const bind = () => {
+    const btn = document.getElementById('boostBtn');
+    if (!btn || btn.dataset.boostBound) return;
+    btn.dataset.boostBound = '1';
+    btn.addEventListener('click', function (ev) {
+      try { ev.preventDefault(); } catch (_) {}
+      if (btn.disabled) return;
+      submitBoost();
+    });
+  };
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', bind, { once: true });
+  } else {
+    bind();
+  }
+  // Кнопка появляется в разметке сразу; на случай пересборки слоя — повтор.
+  setTimeout(bind, 0);
+  setTimeout(bind, 500);
+})();
 
 // ── Новые пользователи ───────────────────────────────────
 // Экспорт CSV — открываем ссылку с токеном в внешнем браузере (надёжно в TMA)
@@ -26515,9 +27274,12 @@ async function loadDashboardSeries() {
       ? `Последний замер: ${last.value} · дней с замерами: ${num(pts.length)}`
       : `Всего за период: ${num(Math.round(sum))} · дней с записями: ${num(pts.length)}`);
   } catch(e) {
-    if (box) { box.textContent = ''; box.style.display = 'none'; }
+    // Ошибку — в слот пустого состояния, а не во всю обёртку: обёртка держит
+    // canvas, и после её перезаписи «Повторить» находило null и график
+    // пропадал до перезапуска приложения.
+    if (cv) cv.style.display = 'none';
+    if (box) { box.style.display = 'block'; box.innerHTML = errHtml(errRu(e), 'loadDashboardSeries()'); }
     txt('dashSeriesSum', '');
-    txt('dashChartWrap', errHtml(errRu(e), 'loadDashboardSeries()'));
   }
 }
 
@@ -27379,6 +28141,38 @@ function pickMediaInto(inputId, btn, accept) {
   picker.click();
 }
 
+// Как pickMediaInto, но ссылку ДОПИСЫВАЕТ новой строкой — для полей-альбомов
+// (несколько медиа по одной ссылке на строку), чтобы загрузка второго файла не
+// затирала первый.
+function pickMediaAppend(inputId, btn, accept) {
+  const picker = document.createElement('input');
+  picker.type = 'file';
+  picker.accept = accept || 'image/*';
+  picker.style.display = 'none';
+  picker.onchange = async () => {
+    const file = picker.files && picker.files[0];
+    picker.remove();
+    if (!file) return;
+    if (file.size > MEDIA_UPLOAD_MAX) { toast('⚠️ Файл больше 20 МБ'); return; }
+    const label = btn.textContent;
+    btn.disabled = true; btn.textContent = '⏳ Загружаю…';
+    try {
+      const budget = Math.min(10 * 60 * 1000, 60000 + (file.size / 1024 / 50) * 1000);
+      const d = await uploadInlineMedia(file, budget);
+      const inp = document.getElementById(inputId);
+      if (inp && d.url) {
+        const prev = inp.value.replace(/\s+$/, '');
+        inp.value = (prev ? prev + '\n' : '') + d.url;
+        inp.dispatchEvent(new Event('input'));
+      }
+      toast('✅ Файл загружен, ссылка добавлена');
+    } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось загрузить')); }
+    finally { btn.disabled = false; btn.textContent = label; }
+  };
+  document.body.appendChild(picker);
+  picker.click();
+}
+
 async function cloudUpload(input) {
   const file = input && input.files && input.files[0];
   if (!file) return;
@@ -27430,7 +28224,10 @@ async function cloudSave(fileId) {
   toast('⏳ Готовлю файл…');
   try {
     const r = await fetchT(path, { headers: { 'Authorization': 'Bearer ' + TK } });
-    if (!r.ok) { let m = 'Не удалось скачать'; try { const j = await r.json(); m = j.message || j.error || m; } catch (_) {} toast(m); return; }
+    if (!r.ok) {
+      const j = await r.json().catch(() => null);
+      throw new Error(_errText(r, j, 'Не удалось скачать файл — попробуйте позже'));
+    }
     const blob = await r.blob();
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -30244,13 +31041,13 @@ async function deleteGhost(id, _el) {
 // страницу и честно писал «остальные найдите поиском»: честно, но аккаунт за
 // двухсотым всё равно нельзя было ни отметить галочкой, ни выбрать «все»
 // осмысленно — отметка накрывала показанное, а не флот.
-const ACC_PICKER_PAGE = 200;
+const ACC_PICKER_PAGE = 200;  // серверный максимум страницы: limit=200
 const ACC_PICKER_MAX = 1000;   // пять запросов: дальше пикер сам становится хуже поиска
 async function accPickerLoad(filter, q) {
   const accs = [];
   let total = 0, more = false;
   for (let off = 0; off < ACC_PICKER_MAX; off += ACC_PICKER_PAGE) {
-    let u = '/api/miniapp/accounts?limit=' + ACC_PICKER_PAGE + '&offset=' + off;
+    let u = '/api/miniapp/accounts?limit=200&offset=' + off;
     if (filter) u += '&filter=' + encodeURIComponent(filter);
     if (q) u += '&q=' + encodeURIComponent(q);
     const d = await api(u);
@@ -30491,22 +31288,74 @@ async function submitRegCheck() {
 // Страницы по СМЕЩЕНИЮ, а не растущим потолком: у ручки свой предел, и на
 // нём растущий limit — стена, а кнопка «Показать ещё» при честном итоге
 // остаётся и перестаёт работать.
-let REGCHK_ROWS = [], REGCHK_OFFSET = 0;
-async function openRegCheckMore() { REGCHK_OFFSET = REGCHK_ROWS.length; await openRegCheck(true); }
-async function openRegCheck(keep) {
-  if (!keep) { REGCHK_ROWS = []; REGCHK_OFFSET = 0; push('s-regcheck'); }
-  if (!keep) txt('regCheckList','<div class="spin-wrap"><div class="spin"></div></div>');
+let REGCHK_HISTORY = null;
+function openRegCheckMore() {
+  const history = REGCHK_HISTORY;
+  if (!history || !history.hasMore || history.pending || !STACK.includes('s-regcheck') || history.session !== _editorAuth()) return;
+  return _loadRegCheckHistory(history, true);
+}
+async function openRegCheck() {
+  push('s-regcheck');
+  const history = REGCHK_HISTORY = {session:_editorAuth(), rows:[], pending:false, hasMore:false};
+  // Пустая история обязана вести к первому действию, а не только говорить «пусто».
+  const emptyHistory = () => empty('📅','История пуста','Нажмите Проверить',
+    {label:'📅 Проверить', fn:'openRegCheckModal()'});
+  // Пагинация истории: кнопка «Показать ещё» и смещение по уже показанным.
+  const pager = (n, total) => moreBtn(n, total, 'openRegCheckMore()');
+  const pageQS = 'limit=30'; // потолок страницы; догрузка — openRegCheckMore
+  txt('regCheckList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('regCheckPager','');
+  return _loadRegCheckHistory(history, false, emptyHistory, pager, pageQS);
+}
+async function _loadRegCheckHistory(history, more, emptyHistory, pager) {
+  const viewAttached = () => REGCHK_HISTORY === history && STACK.includes('s-regcheck');
+  const sessionCurrent = () => TK !== false && _editorAuth() === history.session;
+  const current = () => viewAttached() && sessionCurrent();
+  const focusPager = more && document.getElementById('regCheckPager').contains(document.activeElement);
+  const offset = more ? history.rows.length : 0;
+  history.pending = true;
+  if (more) {
+    const loading = document.querySelector('#regCheckPager button');
+    if (loading) { loading.disabled = true; loading.textContent = 'Загрузка…'; }
+  }
   try {
-    const d = await api('/api/miniapp/reg_check/history?limit=30&offset='+REGCHK_OFFSET);
-    const _page = listOf(d,'checks');
-    REGCHK_ROWS = REGCHK_OFFSET ? REGCHK_ROWS.concat(_page) : _page;
-    const checks = REGCHK_ROWS;
+    const d = await api('/api/miniapp/reg_check/history?limit=30&offset='+offset,
+      {editorScope:history.session, editorActive:viewAttached});
+    if (!current()) return;
+    const page = Array.isArray(d) ? d : (d?.checks ?? d?.items);
+    if (!Array.isArray(page) || page.some(c=>!c || typeof c !== 'object' || Array.isArray(c))
+        || (d?.total != null && (!Number.isSafeInteger(d.total) || d.total < 0))) {
+      throw new Error('Не удалось подтвердить данные истории');
+    }
+    const checks = more ? history.rows.concat(page) : page;
     const rcTotal = totalOf(d, checks);
-    if (!checks.length) { txt('regCheckList', empty('📅','История пуста','Нажмите Проверить', {label:'📅 Проверить', fn:'openRegCheckModal()'})); return; }
-    txt('regCheckList', checks.map(_regCheckRow).join('')
-      + moreBtn(checks.length, rcTotal, 'openRegCheckMore()'));
+    if (!page.length && rcTotal > checks.length) {
+      throw new Error('Не удалось подтвердить данные истории');
+    }
+    const rendered = checks.length ? checks.map(_regCheckRow).join('')
+      : (emptyHistory ? emptyHistory() : empty('📅','История пуста','Нажмите Проверить', {label:'📅 Проверить', fn:'openRegCheckModal()'}));
+    history.rows = checks;
+    history.hasMore = page.length > 0 && rcTotal > checks.length;
+    txt('regCheckList', rendered);
+    txt('regCheckPager',history.hasMore ? (pager ? pager(checks.length, rcTotal) : moreBtn(checks.length, rcTotal, 'openRegCheckMore()')) : '');
   } catch(e) {
-    txt('regCheckList', errHtml(errRu(e), 'openRegCheck()'));
+    if (!current()) return;
+    if (more) {
+      txt('regCheckPager','<div class="card">Не удалось загрузить следующую страницу. Уже загруженные проверки сохранены.'
+        + '<button class="btn btn-s" style="width:100%;margin-top:8px" onclick="openRegCheckMore()">Повторить загрузку</button></div>');
+    } else {
+      txt('regCheckList', errHtml(errRu(e), 'openRegCheck()'));
+    }
+  } finally {
+    history.pending = false;
+    if (viewAttached() && !sessionCurrent()) {
+      REGCHK_HISTORY = null;
+      txt('regCheckPager','');
+      txt('regCheckList',errHtml('Сеанс изменился. Загрузите историю снова.', 'openRegCheck()'));
+    } else if (current() && focusPager && STACK.at(-1) === 's-regcheck'
+               && document.activeElement === document.body) {
+      document.querySelector('#regCheckPager button')?.focus({preventScroll:true});
+    }
   }
 }
 
@@ -30524,9 +31373,9 @@ async function openRegCheck(keep) {
 // schema_v93/v94 и на экран не отдавались вовсе.
 function _regCheckRow(c) {
   const ico = {channel:'📢', supergroup:'👥', group:'👥', bot:'🤖'}[c.entity_type] || '👤';
-  const date = c.reg_date
-    ? (c.lower_bound_only ? 'не раньше ' : '')
-      + new Date(c.reg_date).toLocaleDateString('ru-RU')
+  const dateValue = typeof c.reg_date === 'string' ? Date.parse(c.reg_date) : NaN;
+  const date = Number.isFinite(dateValue)
+    ? (c.lower_bound_only ? 'не раньше ' : '') + new Date(dateValue).toLocaleDateString('ru-RU')
     : '❓ Дата не определена';
   const flags = (c.verified ? ' ✅' : '') + (c.premium ? ' ⭐' : '')
     + (c.scam ? ' ⛔' : '') + (c.fake ? ' ⛔' : '');
@@ -30542,7 +31391,7 @@ function _regCheckRow(c) {
   return '<div class="card" style="padding:10px 12px;margin:0 0 6px">'
     + '<div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline">'
     + '<div style="font-weight:600;font-size:14px">' + ico + ' '
-    + esc(c.entity_name || c.username || String(c.entity_id)) + flags + '</div>'
+    + esc(c.entity_name || c.username || (c.entity_id == null ? 'Объект без названия' : String(c.entity_id))) + flags + '</div>'
     + '<div style="font-size:12px;color:var(--hint)">' + esc(c.type_label || '') + '</div></div>'
     + '<div style="font-size:14px;margin-top:3px">📅 ' + esc(date) + '</div>'
     + '<div style="font-size:12px;color:var(--hint);margin-top:2px">'
@@ -36266,7 +37115,7 @@ async function openGpDetail(planId, planName, more = false) {
       : null;
     const status=inFlight?operationLabel:stb(p.status)[1];
     const facts=[['Тип',GP_TYPES[p.asset_type]||p.asset_type],['Тематики',rolesLine],
-      ['Статус',status],['Паттерн',p.name_pattern],['Шаблон имени',p.username_pattern],
+      ['Статус',status],['Паттерн',p.name_pattern],['Адрес',p.username_pattern||'приватные (без @)'],
       ['Экосистема',d.ecosystem_unavailable?null:d.ecosystem_name||'Без экосистемы'],['Оформление',dressLine]].filter(r=>r[1]);
     let html = `
       ${operationId ? `<div style="padding:12px 16px"><button class="btn btn-p" onclick="openOpDetail('${operationId}')" style="width:100%">Открыть запуск · ${esc(operationLabel)}</button></div>` : ''}
@@ -36613,13 +37462,32 @@ async function submitMassReport() {
   const target = (document.getElementById('mrTarget')?.value || '').trim();
   const reason = document.getElementById('mrReason')?.value || 'spam';
   const reportText = (document.getElementById('mrText')?.value || '').trim();
+  const mode = document.getElementById('mrMode')?.value === 'msg' ? 'msg' : 'peer';
+  const rawIds = (document.getElementById('mrMsgIds')?.value || '').trim();
   if (!target) { errEl.textContent = 'Укажите цель жалобы'; return; }
+  const msgIds = [];
+  if (mode === 'msg') {
+    rawIds.split(/[\s,;]+/).forEach(part => {
+      if (!part) return;
+      const range = /^(\d+)\s*-\s*(\d+)$/.exec(part);
+      if (range) {
+        const lo = Number(range[1]), hi = Number(range[2]);
+        if (lo > 0 && hi >= lo && hi - lo < 50) {
+          for (let i = lo; i <= hi; i++) msgIds.push(i);
+        }
+      } else if (/^\d+$/.test(part) && Number(part) > 0) {
+        msgIds.push(Number(part));
+      }
+    });
+    if (!msgIds.length) { errEl.textContent = 'Укажите ID сообщений (12, 15 или 120-130)'; return; }
+  }
   const accIds = [...document.querySelectorAll('.mj-acc-cb:checked')].map(cb=>+cb.value);
   const scope = accIds.length ? `${accIds.length} ${plural(accIds.length,'выбранному аккаунту','выбранным аккаунтам','выбранным аккаунтам')}` : 'ВСЕХ ваших активных аккаунтов';
-  if (!await askConfirm(`Отправить жалобы на ${target} с ${scope}?\n\nЭто рискованная операция: жалобы идут с реальных аккаунтов и могут привести к ограничениям. Отменить отправленные жалобы нельзя.`)) return;
+  if (!await askConfirm(`Отправить жалобы на ${target} с ${scope}?\n\nРежим: ${mode==='msg' ? 'сообщения ('+msgIds.length+' шт.)' : 'профиль/канал'}\n\nЭто рискованная операция: жалобы идут с реальных аккаунтов и могут привести к ограничениям. Отменить отправленные жалобы нельзя. Решение о блокировке принимает Telegram.`)) return;
   try {
     const r = await api('/api/miniapp/mass_report', {method:'POST', body:JSON.stringify({
-      target, reason, report_text: reportText, account_ids: accIds,
+      target, reason, report_text: reportText, account_ids: accIds, mode,
+      msg_ids: mode === 'msg' ? msgIds : [],
     })});
     toast(`🚨 Жалобы запущены · ${r.accounts} акк. · операция #${r.op_id}`);
     if (r.op_id) pollOpResult(r.op_id, 'Массовая жалоба');
@@ -36740,11 +37608,23 @@ async function chooseChannelCatalogImport() {
 
 async function chMoreActions() {
   const v = await askChoice('Ещё по каналам', [
+    {value: 'imp_ch', label: '📥 Импорт каналов с аккаунтов', sub: 'Найти каналы, где ваш аккаунт создатель или админ, и завести их сюда'},
+    {value: 'imp_gr', label: '📥 Импорт групп', sub: 'Найти группы, где состоят ваши аккаунты, и завести их сюда'},
+    {value: 'refresh', label: '🔄 Обновить данные из Telegram', sub: 'Имя, ссылка и число участников. Ничего не удаляет'},
     {value: 'mine', label: '🧹 Только мои (убрать чужие)', sub: 'Убрать карточки только при подтверждённой роли участника у всех проверенных аккаунтов'},
     {value: 'problems', label: '🛡 Убрать проблемные', sub: 'Открыть очистку каталога по результатам проверки'},
+    {value: 'removed', label: '🗑 Удалённые и недоступные', sub: 'Что вы удалили и что пропало в Telegram'},
+    {value: 'cat_imp', label: '📥 Импорт каталога', sub: 'Подтянуть каналы и группы из аккаунтов в каталог'},
+    {value: 'plan', label: '📝 План описаний', sub: 'Описания каналов по шаблону и нише'},
   ]);
+  if (v === 'imp_ch') return importAllResources('channels');
+  if (v === 'imp_gr') return importAllResources('groups');
+  if (v === 'refresh') return refreshChannelsMeta();
   if (v === 'mine') return reclassifyChannels();
   if (v === 'problems') return openRestrictionCleanup(0);
+  if (v === 'removed') return openRemovedChannels();
+  if (v === 'cat_imp') return chooseChannelCatalogImport();
+  if (v === 'plan') return openChannelDescriptionPlan();
 }
 async function reclassifyChannels() {
   if (!await askConfirm('Проверить роль во всех каналах/группах и убрать чужие (где аккаунт только подписчик)?\n\nУбираются только карточки без подтверждённых прав, когда все аккаунты подтвердили роль участника. При неполной проверке карточки сохраняются. В Telegram ничего не удаляется.')) return;
@@ -37544,7 +38424,9 @@ async function loadChannelRanks(offset=0,focus=false) {
   try {
     const d=await api('/api/miniapp/channel_rankings?'+new URLSearchParams({q,offset,limit:60}));
     if(!current()) return;
-    const rows=d.keywords,p=d.page;
+    // `page` без `total` печатался как «1–25 из undefined»: число в подписи
+    // берём, только если оно пришло числом, иначе говорим один диапазон.
+    const rows=d.keywords||[],p=d.page||{};
     if(offset && !rows.length) return loadChannelRanks();
     txt('crList',rows.map(k=>channelRankRow(k)).join('') || '<p>Нет совпадений</p>');
     const btn=(label,n)=>`<button class="btn btn-s" onclick="loadChannelRanks(${n},true)">${label}</button>`;
@@ -40299,6 +41181,32 @@ function empty(ico,txt2,sub,action) {
   // строка попадала в innerHTML как разметка — внешний контент это данные.
   return `<div class="empty"><div class="empty-ico">${ico}</div><div class="empty-txt">${esc(txt2)}</div>${sub?`<div class="empty-sub">${esc(sub)}</div>`:''}${btn}</div>`;
 }
+// Shared shell for screens with the existing keyboard refresh control.
+// Titles are text, and only the calling screen supplies a refresh function.
+function _mountClassicScreen(id, title, refresh, {titleId,tabs,burger}={}) {
+  const current = document.getElementById(id);
+  if (current) return current;
+  const screen = document.createElement('div');
+  screen.className = 'screen';
+  screen.id = id;
+  const key = esc(id);
+  const nav = burger ? '<button type="button" class="hdr-burger" onclick="back()" aria-label="Назад">‹</button>' :
+    '<div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>';
+  const reload = burger ? '<div class="hdr-burger"'+ (refresh ?
+    ' role="button" tabindex="0" aria-label="Обновить" title="Обновить">⟳' : '>') + '</div>' :
+    '<div class="icon-btn" role="button" tabindex="0" aria-label="Обновить" style="margin-left:auto">🔄</div>';
+  screen.innerHTML = '<div class="hdr">' + nav +
+    '<div class="hdr-title"' + (titleId ? ' id="' + key + '-title"' : '') + '>' + esc(title) + '</div>' + reload + '</div>' +
+    // Fixed module names, keys and labels only; nothing comes from API data.
+    (tabs ? '<div class="filter-chips mod-tabs" '+(tabs==='money' ?
+      'data-module="crm" data-tab="money" aria-label="Вкладки модуля «CRM»"' :
+      'data-module="integrations" data-tab="connect" aria-label="Вкладки модуля «Интеграции»"')+' role="tablist"></div>' : '') +
+    '<div class="sb"><div id="' + key + '-body"' + (burger?' class="sb-pass"':'') +
+    ' style="padding:6px 0"><div class="spin-wrap"><div class="spin"></div></div></div></div>';
+  if (refresh) screen.querySelector('.hdr').lastElementChild.onclick = refresh;
+  document.body.appendChild(screen);
+  return screen;
+}
 function txt(id, html) {
   const el=document.getElementById(id);
   if(el) el.innerHTML=html;
@@ -40406,6 +41314,7 @@ const OP_RU = {
   enable_bot_settings_b2b:'Включение режима bot-to-bot',
   gift_scan:'Сканирование подарков',
   gift_transfer:'Передача Telegram-подарков',
+  farm_create:'Ферма: создание', farm_tend:'Ферма: отлёжка', farm_transfer:'Ферма: передача',
   global_presence_bot:'Глобальное присутствие — бот',
   global_presence_channel:'Глобальное присутствие — каналы',
   global_presence_full_package:'Глобальное присутствие — полный пакет',
@@ -40499,10 +41408,19 @@ function toast(msg) {
 // во встроенном браузере Telegram → деструктивные действия молча ломались).
 function askConfirm(msg) {
   return new Promise(res => {
+    let done = false;
+    const finish = (ok) => { if (!done) { done = true; res(!!ok); } };
     try {
-      if (tg && tg.showConfirm) { tg.showConfirm(msg, ok => res(!!ok)); return; }
+      if (tg && typeof tg.showConfirm === 'function') {
+        const ret = tg.showConfirm(msg, finish);
+        // Новые клиенты могут вернуть Promise вместо callback.
+        if (ret && typeof ret.then === 'function') {
+          ret.then(finish, () => finish(false));
+        }
+        return;
+      }
     } catch(_) {}
-    res(window.confirm(msg));
+    try { finish(window.confirm(msg)); } catch(_) { finish(false); }
   });
 }
 
@@ -40610,6 +41528,7 @@ function showModal(id) {
 }
 function closeModal(id) {
   if(id==='mo-account-code') clearAccountLoginCode();
+  if(id==='ldMbg' && typeof closeLeadDesk==='function') closeLeadDesk();
   const el=document.getElementById(id);
   if(id==='mo-factory-studio' && el) {
     el.disposeFactoryStudio?.();
@@ -40700,7 +41619,7 @@ function renderThemeRow() {
   const mode = (typeof window.__themeMode === 'function') ? window.__themeMode() : 'auto';
   box.innerHTML = UI.segmented(
     [{ value: 'auto', label: 'Авто' }, { value: 'light', label: '☀️ Светлая' },
-     { value: 'dark', label: '🌙 Тёмная' }],
+     { value: 'dark', label: '🌙 Тёмная' }, { value: 'eva', label: '⚠️ Ева' }],
     mode, 'setAppTheme');
 }
 
@@ -41620,16 +42539,20 @@ async function openAdminUserDetail(userId) {
 // нет — ни токена бота, ни строки сессии; телефон приходит с сервера уже
 // хвостом. Решение о доступе не новое: админ-панель БОТА показывает все боты
 // системы с владельцами и умеет «Экспорт токенов», то есть строго больше.
+const ADM_UA_KINDS = ['bots', 'channels', 'accounts'];
 let ADM_UA_KIND = 'bots';
 async function openAdminUserAssets(kind) {
   if (!ADM_UD_ID) return;
-  ADM_UA_KIND = kind || 'bots';
+  // Вид проверяем по списку, а не по истинности: чужое значение делало
+  // `d[вид]` пустым, и экран показывал общий «Что-то пошло не так» вместо
+  // данных — ошибку, по которой не понять ничего.
+  ADM_UA_KIND = ADM_UA_KINDS.includes(kind) ? kind : 'bots';
   push('s-admin-user-assets');
   txt('adm-ua-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   loadAdminUserAssets();
 }
 
-async function admUaTab(kind) { ADM_UA_KIND = kind; loadAdminUserAssets(); }
+async function admUaTab(kind) { ADM_UA_KIND = ADM_UA_KINDS.includes(kind) ? kind : 'bots'; loadAdminUserAssets(); }
 
 async function loadAdminUserAssets() {
   if (!ADM_UD_ID) return;
@@ -43893,7 +44816,6 @@ function renderAudSegChart(segments) {
 <script src="screens/instagram.js"></script>
 <script src="screens/instagram_crm.js"></script>
 <script src="screens/crm_clients.js"></script>
-<script src="screens/work_center.js"></script>
 <script src="screens/instagram_campaigns.js"></script>
 <script src="screens/instagram_tools.js"></script>
 <script src="screens/instagram_sync.js"></script>
@@ -43907,6 +44829,7 @@ function renderAudSegChart(segments) {
 <script src="screens/contact_invite_link.js"></script>
 <script src="screens/sales_manager.js"></script>
 <script src="screens/flood_guard.js"></script>
+<script src="screens/resource_farm.js"></script>
 <script src="screens/eco_overlaps.js"></script>
 <script src="screens/retention.js"></script>
 <script src="screens/editorial.js"></script>
@@ -43917,13 +44840,17 @@ function renderAudSegChart(segments) {
 <script src="screens/notify_routes.js"></script>
 <script src="screens/follows.js"></script>
 <script src="screens/leads.js"></script>
+<script src="screens/lead_desk.js"></script>
 <script src="screens/shield_check.js"></script>
+<script src="screens/pace_guard.js"></script>
 <script src="screens/op_cleanup.js"></script>
+<script src="screens/op_detail_kit.js"></script>
 <script src="screens/ad_intel.js"></script>
 <script src="screens/account_login.js"></script>
 <script src="screens/integrations.js"></script>
 <script src="screens/mailboxes.js"></script>
 <script src="screens/account_picker.js"></script>
+<script src="screens/quiet_notices.js"></script>
 <script src="screens/accounts_list.js"></script>
 <script src="screens/owner_telegram.js"></script>
 <script src="screens/account_code.js"></script>
@@ -43931,6 +44858,7 @@ function renderAudSegChart(segments) {
 <script src="screens/bots_list.js"></script>
 <script src="screens/bot_detail.js"></script>
 <script src="screens/bot_serverless.js"></script>
+<script src="screens/bot_loadtest.js"></script>
 <script src="screens/bot_settings.js"></script>
 <script src="screens/bot_factory.js"></script>
 <script src="screens/bot_mesh.js"></script>
