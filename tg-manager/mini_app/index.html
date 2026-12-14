@@ -11118,8 +11118,15 @@ async function _apiRaw(path, opts={}) {
       r = await _send();
     } catch(e) { throw new Error((e && e.message) || 'Нет соединения с сервером'); }
     if (r.status === 401) {
-      const error = new Error('Сессия истекла, перезапустите приложение');
+      // init_data_stale: вход в Telegram старше часа — читать можно, а для
+      // изменений нужна свежая подпись, то есть повторное открытие приложения.
+      let _sj = null;
+      try { _sj = await r.clone().json(); } catch(_) {}
+      const error = new Error(_sj && _sj.code === 'init_data_stale'
+        ? 'Вход старше часа: чтобы вносить изменения, закройте и откройте приложение заново'
+        : 'Сессия истекла, перезапустите приложение');
       error.status = r.status;
+      if (_sj && _sj.code) error.code = _sj.code;
       throw error;
     }
   }

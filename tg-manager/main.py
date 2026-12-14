@@ -723,6 +723,17 @@ async def main() -> None:
     from services import observability as _observability
     _observability.init_error_tracking()
 
+    # Без отдельного ключа шифрования не стартуем вовсе (services/token_vault):
+    # ключ из токена бота делал утечку одного токена утечкой всех сессий.
+    # Падаем ДО health-сервера: Railway не примет такой деплой и оставит
+    # работать прежний, а в логе будет ровно одна понятная строка.
+    from services.token_vault import VaultKeyMissing, require_vault_key
+    try:
+        require_vault_key()
+    except VaultKeyMissing as exc:
+        log.critical("Запуск остановлен: %s", exc)
+        raise SystemExit(2) from None
+
     bot_session = AiohttpSession()
     # Проверка сертификата Telegram ВКЛЮЧЕНА: токен бота едет в каждом адресе
     # Bot API, и без проверки его забирает любой посредник на пути
