@@ -26,6 +26,7 @@ def setup_routes(app: web.Application, pool) -> None:
     from services import owner_currency as _oc
     from services import unified_inbox as _ui
     from services.mini_app_api import (
+        _cached_user,
         _INTERNAL_ERROR, _err, _get_uid, _json_resp, bad_body_response, log,
     )
 
@@ -136,6 +137,7 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("inbox_reply uid=%s", uid)
             return _err(_INTERNAL_ERROR, 500)
 
+    @_cached_user(ttl=30, stale=300)
     async def money_funnel_get(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
@@ -177,6 +179,7 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("money_funnel_spend uid=%s", uid)
             return _err(_INTERNAL_ERROR, 500)
 
+    @_cached_user(ttl=30, stale=300)
     async def cohorts_get(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
