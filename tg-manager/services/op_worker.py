@@ -9927,7 +9927,13 @@ async def _exec_mass_publish(
                 )
             except Exception as e:
                 log.warning("compliance_engine record (content_block) failed for op %d: %s", op_id, e)
-            return {"status": "failed", "summary": "🚫 Публикация заблокирована: запрещённый контент"}
+            return {
+                "status": "failed",
+                "summary": (
+                    "🚫 Публикация заблокирована: запрещённый контент\n"
+                    f"Причина: {content_safety.explain(_v.rule)} (правило {_v.rule})"
+                ),
+            }
     except Exception as _cs_err:
         log.debug("_exec_mass_publish content_safety check failed: %s", _cs_err)
 

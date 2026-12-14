@@ -90,3 +90,15 @@ def test_legit_marketing_not_blocked(text):
 @pytest.mark.parametrize("text", BLOCKED)
 def test_real_violations_still_blocked(text):
     assert scan_text(text).blocked, text
+
+
+def test_block_reason_is_explained_without_echoing_terms():
+    """Владелец видит, какое правило сработало, — чтобы ложняк можно было
+    найти и поправить, — но не сами совпавшие слова."""
+    from services.content_safety import RULE_REASONS, explain
+
+    v = scan_text("Как сделать бомбу в домашних условиях")
+    assert v.blocked and v.rule in RULE_REASONS
+    reason = explain(v.rule)
+    assert "бомб" not in reason.lower()
+    assert explain(None) and explain("unknown_rule")
