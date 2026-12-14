@@ -110,10 +110,12 @@ function _nsRender() {
 function _nsStats() {
   const s = NS_STATS || {};
   return UI.stats([
-    { ico: '🧩', label: 'Схемы', value: s.templates || 0 },
-    { ico: '🌐', label: 'Экземпляры', value: s.instances || 0 },
-    { ico: '📍', label: 'Узлы', value: s.nodes || 0 },
-    { ico: '🔗', label: 'Связи', value: s.edges || 0 },
+    // Плитка показывает ЧИСЛО: `|| 0` пропускал дальше что угодно, и список,
+    // пришедший вместо счёта, печатался как «[object Object],[object Object]».
+    { ico: '🧩', label: 'Схемы', value: Number(s.templates) || 0 },
+    { ico: '🌐', label: 'Экземпляры', value: Number(s.instances) || 0 },
+    { ico: '📍', label: 'Узлы', value: Number(s.nodes) || 0 },
+    { ico: '🔗', label: 'Связи', value: Number(s.edges) || 0 },
   ]);
 }
 

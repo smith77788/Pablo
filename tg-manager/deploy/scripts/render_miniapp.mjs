@@ -301,7 +301,21 @@ await page.addInitScript((mode) => {
     // запись нарисовала бы там «[object Object]» — выдуманную находку. Та же
     // причина, по которой `proxies` и `accounts` разведены по адресам выше.
     const ent = (extra) => ({ ...row(1), ...(extra || {}) });
+    // Id из адреса. Карточки сверяют, ЧТО им ответили: «ответ не совпал с
+    // выбранным каналом» — не находка о приложении, а заглушка, вернувшая
+    // чужую запись. Пока она отвечала единицей всегда, совпадение держалось
+    // случайно — на пробном вызове с id 1.
+    const uid = (String(url).match(/\/(\d+)(?=[/?]|$)/) || [])[1] || '1';
     if (url.indexOf('/uch/contacts/') >= 0) o.contact = ent({ tags: ['клиент'] });
+    // Карточка аккаунта сверяет `account.id` с запрошенным и без совпадения
+    // показывает «ответ не совпал с выбранным аккаунтом» — это её работа, а
+    // не беда. Заглушка обязана отвечать той записью, которую просили.
+    if (url.indexOf('/account/') >= 0) {
+      o.account = ent({ id: Number(uid), tg_user_id: 42000 + Number(uid),
+        phone_masked: '+7········21', username: 'рабочий_аккаунт',
+        first_name: 'Рабочий аккаунт', is_active: true });
+      o.account_id = Number(uid);
+    }
     // `virtual_admin` в плане — ОБЪЕКТ настроек (services/geo_va_link.py:
     // config_from_plan), и экран читает `va.enabled`, `va.topic`,
     // `va.publish_mode`. С `true` вместо объекта строка администратора и
@@ -392,7 +406,12 @@ await page.addInitScript((mode) => {
     // уже опровергли одиннадцать упавших экранов, среди которых нашёлся
     // s-aimemory, невидимый по числам в принципе.
     if (url.indexOf('/channel/') >= 0) {
-      o.channel = ent({ members: 123456, linked_account_id: 1, invite_link: 'https://t.me/+кодприглашения' });
+      // Карточка канала требует ЧИСЛОВОЙ id и его же строкой — без них она
+      // отказывается показывать данные («ответ не совпал с выбранным каналом
+      // или чатом»), и это правильно: иначе на экране смешались бы действия
+      // по одной записи с данными другой.
+      o.channel = ent({ id: Number(uid), channel_id: Number(uid), channel_id_text: uid,
+        members: 123456, linked_account_id: 1, invite_link: 'https://t.me/+кодприглашения' });
       o.linked_account = ent({});
       o.member_growth = ROWS.slice(0, 7).map((r, i) => ({ ...r, day: `2026-10-2${i}`, members: 1000 + i * 37 }));
       o.posts_published = 42;
@@ -603,6 +622,48 @@ await page.addInitScript((mode) => {
       o.profiles = ['', 'ru', 'en', 'de'].map((lang) => ({
         lang, name: LONG, description: LONG + ' ' + LONG, short_description: LONG }));
     }
+    // План роста читает `progress` БЕЗ проверки — и экран цели, и строка в
+    // списке, и форма правки. Своего ключа у заглушки не было, общий объект
+    // `progress` не содержал, и экран цели падал на `p.state` ещё до первой
+    // отрисовки: обход числил его «не накормленным», а правку цели —
+    // находкой «THREW: reading 'current'». Один ключ закрывает три места.
+    if (url.indexOf('/growth/goal') >= 0) {
+      const prog = { state: 'ok', verdict: 'Темп держится: к сроку выходите с запасом.',
+        current: 1200, baseline: 900, target: 2000, remaining: 800, pct: 60,
+        days_left: 24, need_per_day: 34, pace: 31, pace_is_recent: true };
+      Object.assign(o, {
+        id: 1, name: LONG, state_ru: 'Идём по плану', status: 'live',
+        asset_kind: 'channel', asset_id: 1,
+        deadline: '2027-01-07', deadline_ru: '7 января', started_on: '2026-12-01',
+        progress: prog,
+        series: ROWS.slice(0, 7).map((r, i) => [`2026-12-0${i + 1}`, 900 + i * 50]),
+        today: ROWS.slice(0, 3).map((r, i) => ({ text: LONG, action: { kind: ['invite', 'parser', 'self_promo'][i] } })),
+        levers: ROWS.slice(0, 3).map((r, i) => ({ title: LONG, ready: i === 0,
+          facts: ['аккаунтов 25', 'прокси 14'], estimate: [100 + i * 50, 300 + i * 50],
+          estimate_note: 'оценка по вашим прошлым запускам', missing: i === 2 ? 'не хватает прокси' : null,
+          action: { kind: 'accounts' } })),
+        log: ROWS.slice(0, 4).map((r, i) => ({ op_id: 500 + i, what: LONG,
+          day_ru: `${10 + i} декабря`, status: ['done', 'running', 'failed', 'done'][i],
+          done: 10 + i, total: 12 + i, after: i === 1 ? null : 120 - i * 10 })),
+        coverage: { text: 'Считаем по 25 аккаунтам из 25 — данных хватает.' },
+      });
+      o.goals = ROWS.slice(0, 4).map((r, i) => ({ ...r, name: LONG, status: 'live',
+        state_ru: 'Идём по плану', deadline_ru: '7 января',
+        progress: { ...prog, state: ['ok', 'behind', 'done', 'stalled'][i] } }));
+      o.assets = { channels: ROWS.slice(0, 3), bots: ROWS.slice(0, 3) };
+    }
+    // Настройки денег отказываются рисоваться, пока валюта не из списка
+    // доступных: без этих двух ключей экран уходил в «Нет данных о валюте».
+    if (url.indexOf('/money_settings') >= 0) {
+      o.currency = 'RUB';
+      o.choices = ['RUB', 'USD', 'EUR', 'KZT'];
+      o.manual_rates = { USD: 92.5, EUR: 100.1 };
+    }
+    // Магазин серверов читает ДОСТУП булевым: любое другое значение он честно
+    // называет «Статус доступа неизвестен» и дальше не идёт.
+    if (url.indexOf('/host_server/status') >= 0) {
+      o.has_access = true; o.plan_ru = 'Про'; o.servers_total = 3;
+    }
     if (url.indexOf('/chatwarmup/session/') >= 0) {
       // Разбивка по аккаунтам тут про ходы: «написал N · пропусков M».
       o.by_account = ROWS.slice(0, 5).map((r, i) => ({ account_id: 1000 + i,
@@ -737,6 +798,10 @@ const CLIPPED = () => {
     if (r.width < 2 || r.height < 2) continue;
     const st = getComputedStyle(el);
     if (st.visibility === 'hidden' || st.display === 'none' || st.opacity === '0') continue;
+    // Свёрнутая `<details>` прячет нутро через `content-visibility: hidden`:
+    // коробки и прямоугольники у него остаются, а нарисовано не будет ничего.
+    // Три строковых свойства этого не видят, `checkVisibility()` видит.
+    if (el.checkVisibility && !el.checkVisibility()) continue;
     let scrollable = false;
     for (let a = el.parentElement; a && a !== scr; a = a.parentElement) {
       const ox = getComputedStyle(a).overflowX;
@@ -801,6 +866,11 @@ const COVERED = () => {
     if (r.bottom <= 0 || r.top >= H || r.right <= 0 || r.left >= W) continue;
     const st = getComputedStyle(el);
     if (st.visibility === 'hidden' || st.display === 'none' || st.opacity === '0') continue;
+    // Ненарисованное не бывает «закрыто»: свёрнутая `<details>` держит нутро
+    // под `content-visibility: hidden`, прямоугольник у него настоящий, и
+    // `elementFromPoint` возвращает то, что лежит сверху, — отсюда брались
+    // находки на названиях дней недели в свёрнутой сводке главной.
+    if (el.checkVisibility && !el.checkVisibility()) continue;
     const x = Math.min(Math.max(r.left + r.width / 2, 1), W - 2);
     const y = Math.min(Math.max(r.top + r.height / 2, 1), H - 2);
     const top = document.elementFromPoint(x, y);
@@ -892,6 +962,9 @@ const ACTIONS = () => {
   for (const n of scr.querySelectorAll('*')) {
     const cs = getComputedStyle(n);
     if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+    // Кнопка в свёрнутой `<details>` не нажимается, пока не развернут, —
+    // в счёт действий экрана она не идёт (`content-visibility: hidden`).
+    if (n.checkVisibility && !n.checkVisibility()) continue;
     if (!isAct(n)) continue;
     let outer = true;
     for (let p = n.parentElement; p && p !== scr; p = p.parentElement) if (isAct(p)) { outer = false; break; }
@@ -1185,6 +1258,20 @@ const SEED = {
   // о КОМ речь, в ADM_UD_ID. Без затравки открывашка законно выходит сразу, и
   // обход числил бы экран непоказанным — не найдя в нём ни находки, ни данных.
   openAdminUserAssets: () => { ADM_UD_ID = 1001; },
+  // Правка цели живёт на экране цели и читает уже загруженную цель из GP.goal.
+  // Заглушка отдаёт на любой URL один и тот же общий объект, и `progress` в нём
+  // нет — без затравки обход сообщал «THREW: reading 'current'», то есть
+  // находку о себе, а не о приложении.
+  gpEditGoal: () => {
+    GP.goal = {
+      id: 1, name: 'Рост канала', state_ru: 'Идём по плану', status: 'live',
+      deadline_ru: '20 января',
+      progress: { current: 1200, baseline: 900, target: 2000, remaining: 800,
+                  days_left: 24, need_per_day: 34, pace: 31, pct: 60, state: 'ok',
+                  verdict: 'Темп держится.' },
+      today: [], history: [],
+    };
+  },
 };
 
 if (sweepMode) {
@@ -1508,6 +1595,7 @@ if (sweepMode) {
           if (!el.childNodes.length || ![...el.childNodes].some(n => n.nodeType === 3 && n.textContent.trim().length > 1)) continue;
           const r = el.getBoundingClientRect(); if (!r.width || !r.height || r.bottom < 0 || r.top > innerHeight) continue;
           const cs = getComputedStyle(el); if (cs.visibility === 'hidden' || +cs.opacity < 0.3) continue;
+          if (el.checkVisibility && !el.checkVisibility()) continue; // нутро свёрнутой `<details>` не нарисовано — контраст мерить не на чем
           const fg = P(cs.color), bg = bgOf(el); if (!fg || !bg) continue;
           const f = over(fg, bg); const a = L(f), b = L(bg); const k = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
           if (k < 3) out.push(k.toFixed(2) + ' ' + el.tagName.toLowerCase() + (el.className && typeof el.className === 'string' ? '.' + el.className.split(' ')[0] : '') + ' «' + el.textContent.trim().slice(0, 30) + '» ' + cs.color + ' на ' + `rgb(${bg.r|0},${bg.g|0},${bg.b|0})`);

@@ -63,7 +63,15 @@ def _params(raw: str) -> list[str]:
 #: открывать; обход тогда падал на запасной вызов без аргументов, и экран
 #: рисовался с пустым заголовком («← 💬 undefined»). Имя параметра — часть его
 #: смысла, и подстановка по типу молча меняет вызов на другой.
-_FLAGS = {"keep"}
+_FLAGS = {"keep", "more", "inPlace", "refreshOnly"}
+
+#: Параметр-ВАРИАНТ: он называет, ЧТО показать (вкладку, вид, срез), а не
+#: какую запись. Единица в нём — не «какой-нибудь id», а несуществующий
+#: вариант: `openAdminUserAssets(1)` ставил `ADM_UA_KIND = 1`, экран читал
+#: `d[1]`, получал `undefined.length` и уходил в отчёт как «ОТВЕТИЛ ОШИБКОЙ» —
+#: находка о заглушке, которой в приложении нет. Проверено прямо: тот же экран
+#: в одиночном прогоне без аргумента открывается без единой находки.
+_VARIANTS = {"kind", "tab", "status", "preset", "filter", "relType", "mode", "type"}
 
 
 def _required(params: list[str]) -> list[str]:
@@ -87,7 +95,7 @@ def openers() -> list[str]:
             if not want:
                 continue
             # Хвостовые флаги не подставляем вовсе: пусть придут undefined.
-            while need and need[-1] in _FLAGS:
+            while need and (need[-1] in _FLAGS or need[-1] in _VARIANTS):
                 need.pop()
             call = m.group(1) + "|1" * len(need)
             # Имя экрана, который открывашка показывает СВОИМ `push`. Обход без

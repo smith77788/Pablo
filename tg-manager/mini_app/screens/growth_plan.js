@@ -79,7 +79,10 @@ function _gpBar(p) {
 }
 
 function _gpGoalRow(g) {
-  const p = g.progress, color = _GP_STATE_COLOR[p.state] || 'var(--accent)';
+  // Сводка над списком давно читает `g.progress || {}`, а строка читала поле
+  // напрямую: одна цель без прогресса роняла ВЕСЬ список, и владелец видел
+  // «Не удалось загрузить цели» вместо девяти исправных целей.
+  const p = g.progress || {}, color = _GP_STATE_COLOR[p.state] || 'var(--accent)';
   return `<div class="row tap" onclick="gpOpenGoal(${Number(g.id)})" role="button" tabindex="0">
     <div class="row-ico" style="background:var(--bg-purple-16)">${g.asset_kind === 'bot' ? '🤖' : '📡'}</div>
     <div class="row-body">
@@ -284,7 +287,11 @@ async function gpOpenSelfPromo(kind, id) {
 // надеяться, что он остался в истории: план открывают и из уведомления.
 function gpEditGoal() {
   const g = GP.goal;
-  if (!g) return;
+  // Форма правки трогает ЧЕТЫРЕ поля прогресса. Цель без прогресса сюда
+  // доходить не должна, но если дойдёт, половина формы уже перерисована, и
+  // владелец останется на экране с пустыми полями и без объяснения. Поэтому
+  // неполную цель разворачиваем до того, как что-то менять.
+  if (!g || !g.progress) { toast('⚠️ Цель ещё не загрузилась, откройте её заново'); return; }
   if (typeof CUR !== 'undefined' && CUR === 'growthhub') back(); else push('s-growthhub');
   GP.edit = g.id;
   document.getElementById('gpAssetWrap').style.display = 'none';

@@ -30,9 +30,18 @@ def test_wrappers_are_transparent_for_edge_rules():
         m = re.search(r'<div id="%s"([^>]*)>' % w, HTML)
         assert m, w
         assert 'class="sb-pass"' in m.group(1), w
+    # Экраны, которые строит JS (интеграции, продажи, защита от накрутки),
+    # больше не пишут тело экрана руками: они монтируются общим каркасом
+    # `_mountClassicScreen(..., {burger:true})`, а он и ставит телу `sb-pass`.
+    # Поэтому проверка идёт по реальному пути: экран монтируется бургер-каркасом,
+    # а каркас для бургер-экрана делает тело прозрачным (`sb-pass`).
+    assert "(burger?' class=\"sb-pass\"':'')" in HTML, (
+        "каркас _mountClassicScreen больше не ставит sb-pass на тело "
+        "бургер-экрана — правила отступа от края перестанут его видеть")
     for f in JS_BODIES:
         src = (APP / "screens" / (f + ".js")).read_text(encoding="utf-8")
-        assert """-body" class="sb-pass\"""" in src, f
+        assert "_mountClassicScreen(" in src and re.search(r"burger:\s*true", src), (
+            f"{f}: тело экрана не монтируется бургер-каркасом, дающим sb-pass")
 
 
 def test_sb_pass_rules_pad_buttons_fields_and_blocks():

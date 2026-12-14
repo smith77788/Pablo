@@ -62,6 +62,10 @@ function uxSyncTopButton(el) {
   const active = el || uxActiveScreen();
   const show = !!active && active.scrollTop > UX_TOP_AT;
   btn.style.display = show ? '' : 'none';
+  // Запас под кнопкой ставим на `body`, а не на сам экран: правило в стилях
+  // выбирает показанный экран само, и снятая метка не остаётся висеть на том
+  // экране, с которого ушли.
+  document.body.classList.toggle('ux-fab-room', show);
 }
 
 // ── «Нет сети» ─────────────────────────────────────────────────────────────
