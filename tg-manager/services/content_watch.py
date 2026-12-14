@@ -73,6 +73,7 @@ def classify_texts(items: list[tuple[str, str]]) -> dict:
                 "category": cat,
                 "category_label": CATEGORY_LABELS.get(cat, cat),
                 "rule": v.rule,
+                "reason": content_safety.explain_safe(v.rule),
                 "excerpt": _excerpt(str(text)),
             })
     return {

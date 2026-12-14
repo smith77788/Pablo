@@ -355,7 +355,9 @@ async def run(
             _verdict.rule,
         )
         try:
-            await _update_progress(0, 0, "blocked")
+            # Причина в прогрессе: владелец видит, КАКОЕ правило сработало,
+            # а не голое «blocked» (паритет с mass_publish #585).
+            await _update_progress(0, 0, "blocked: " + content_safety.explain_safe(_verdict.rule))
         except Exception:
             try:
                 await _update_progress(0, 0, "failed")
