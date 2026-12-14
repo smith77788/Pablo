@@ -22,10 +22,9 @@ EVA = (MINI / "theme_eva.css").read_text(encoding="utf-8")
 def test_density_layer_is_linked_for_every_theme_in_the_right_place():
     i_kit = HTML.index('href="ui_kit.css"')
     i_den = HTML.index('<link rel="stylesheet" href="density.css">')
-    i_eva = HTML.index('href="theme_eva.css"')
-    # После основных стилей и ui_kit (иначе проигрывает при равной
-    # специфичности), но до «Евы» — у неё своя, более плотная раскладка.
-    assert HTML.rindex("</style>", 0, i_kit) < i_kit < i_den < i_eva
+    # После основных стилей и ui_kit — иначе проигрывает при равной
+    # специфичности. «Ева» подключается динамически и сильнее по специфичности.
+    assert HTML.rindex("</style>", 0, i_kit) < i_kit < i_den
     # Слой не привязан к теме: ни одного правила под data-theme / data-skin.
     assert "data-theme" not in DENSITY and "data-skin" not in DENSITY
 

@@ -190,10 +190,10 @@ function _udRenderAttention(d) {
     return '<div style="text-align:center;padding:44px 20px">' +
       '<div style="font-size:40px">✅</div>' +
       '<div style="font-weight:700;margin-top:10px">Всё в порядке</div>' +
-      '<div style="color:var(--hint);font-size:13px;margin-top:6px">' +
+      '<div style="color:var(--hint);font-size:var(--fs-md);margin-top:6px">' +
       'Упавших операций, мёртвых прокси и молчащих ботов нет.</div></div>';
   }
-  const head = '<div style="font-size:13px;color:var(--hint);margin-bottom:10px">' +
+  const head = '<div style="font-size:var(--fs-md);color:var(--hint);margin-bottom:10px">' +
     (d.high ? `Срочного: <b style="color:var(--red,#ef4444)">${d.high}</b> из ${d.total}`
             : `Пунктов: ${d.total} — срочного нет`) + '</div>';
 
@@ -202,15 +202,15 @@ function _udRenderAttention(d) {
     const a = it.action;
     const btn = a
       ? `<button id="udBtn${i}" class="btn btn-s" onclick="_udAct(${i})" ` +
-        'style="margin-top:10px;width:100%;font-size:13px;padding:9px 6px">' +
+        'style="margin-top:10px;width:100%;font-size:var(--fs-md);padding:9px 6px">' +
         `${esc(a.label || 'Действие')}</button>`
       : '';
     return '<div style="background:var(--card,var(--bg-input));border-radius:14px;' +
       `padding:13px;margin-bottom:10px;border-left:3px solid ${sev.color}">` +
       '<div style="display:flex;align-items:flex-start;gap:8px">' +
-      `<span style="font-size:14px">${sev.ico}</span>` +
-      `<div style="flex:1;min-width:0"><div style="font-weight:700;font-size:14px">${esc(it.title)}</div>` +
-      `<div style="color:var(--hint);font-size:12px;margin-top:4px;line-height:1.45">${esc(it.detail || '')}</div>` +
+      `<span style="font-size:var(--fs-base)">${sev.ico}</span>` +
+      `<div style="flex:1;min-width:0"><div style="font-weight:700;font-size:var(--fs-base)">${esc(it.title)}</div>` +
+      `<div style="color:var(--hint);font-size:var(--fs-sm);margin-top:4px;line-height:1.45">${esc(it.detail || '')}</div>` +
       '</div></div>' + btn + '</div>';
   }).join('');
 }
@@ -223,7 +223,7 @@ function _udChip(ico, val, lbl, color) {
   return '<div style="flex:0 0 auto;min-width:88px;background:var(--card,var(--bg-input));' +
     'border-radius:12px;padding:10px 12px;text-align:center">' +
     `<div style="font-size:19px;font-weight:800;color:${color||'var(--fg)'}">${esc(String(val))}</div>` +
-    `<div style="font-size:11px;color:var(--hint);margin-top:2px">${esc(ico+' '+lbl)}</div></div>`;
+    `<div style="font-size:var(--fs-xs);color:var(--hint);margin-top:2px">${esc(ico+' '+lbl)}</div></div>`;
 }
 // Мини-спарклайн из массива чисел / [{value}].
 function _udLine(series, color) {
@@ -258,20 +258,20 @@ function _udRenderAnalytics(d, rng) {
   const card = (title, inner) => (typeof _ccCard === 'function')
     ? _ccCard(title, inner)
     : `<div style="background:var(--card,var(--bg-input));border-radius:14px;padding:14px;margin-bottom:12px">` +
-      `<div style="font-weight:700;font-size:13px;margin-bottom:10px">${esc(title)}</div>${inner}</div>`;
+      `<div style="font-weight:700;font-size:var(--fs-md);margin-bottom:10px">${esc(title)}</div>${inner}</div>`;
 
   const charts = card('📈 Динамика (' + days + ' дней)',
-    '<div style="font-size:12px;color:var(--hint);margin-bottom:2px">Подписчики</div>' +
+    '<div style="font-size:var(--fs-sm);color:var(--hint);margin-bottom:2px">Подписчики</div>' +
     _udLine(d.subs_history, 'var(--blue,#38bdf8)') +
-    '<div style="font-size:12px;color:var(--hint);margin:8px 0 2px">Просмотры</div>' +
+    '<div style="font-size:var(--fs-sm);color:var(--hint);margin:8px 0 2px">Просмотры</div>' +
     _udLine(d.views_history, 'var(--orange,#f59e0b)') +
-    '<div style="font-size:12px;color:var(--hint);margin:8px 0 2px">Вовлечённость</div>' +
+    '<div style="font-size:var(--fs-sm);color:var(--hint);margin:8px 0 2px">Вовлечённость</div>' +
     _udLine(d.engagement_history, 'var(--green,#3bb6a6)'));
 
   const tc = d.top_channels || [];
   const topCard = card('🏆 Топ каналов', tc.length
     ? tc.slice(0, 5).map((c, i) =>
-        '<div style="display:flex;align-items:center;gap:8px;font-size:13px;margin:5px 0">' +
+        '<div style="display:flex;align-items:center;gap:8px;font-size:var(--fs-md);margin:5px 0">' +
         `<span style="color:var(--hint);width:16px">${i + 1}</span>` +
         `<span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">` +
         `${esc(c.name || c.username || c.title || '—')}</span>` +
@@ -283,11 +283,11 @@ function _udRenderAnalytics(d, rng) {
   const acts = d.recent_activity || [];
   const actCard = card('🕑 Последние события', acts.length
     ? acts.slice(0, 8).map(a =>
-        '<div style="display:flex;gap:8px;font-size:12px;margin:5px 0;color:var(--fg)">' +
+        '<div style="display:flex;gap:8px;font-size:var(--fs-sm);margin:5px 0;color:var(--fg)">' +
         `<span style="flex:1;min-width:0">${esc(a.text || a.type || '—')}</span>` +
         (a.value != null ? `<span style="font-weight:700;color:var(--hint)">${esc(String(a.value))}</span>` : '') +
         '</div>').join('')
-    : '<div style="color:var(--hint);font-size:12px">За период событий не было</div>');
+    : '<div style="color:var(--hint);font-size:var(--fs-sm)">За период событий не было</div>');
 
   // Пульс здоровья, SEO и гео сервер отдаёт в этом же ответе с самого начала,
   // но экран их не рисовал — данные приходили и выбрасывались.
@@ -380,8 +380,8 @@ function _udRenderMore() {
     `<button type="button" onclick="${t.fn}()" style="cursor:pointer;background:var(--card,var(--bg-input));` +
     'border:0;border-radius:12px;padding:14px 10px;text-align:center;font:inherit;min-width:0">' +
     `<span aria-hidden="true" style="display:block;font-size:24px">${t.ico}</span>` +
-    `<span style="display:block;font-size:12px;margin-top:6px;color:var(--fg);overflow-wrap:anywhere">${esc(t.lbl)}</span></button>`).join('');
-  return '<div style="font-size:12px;color:var(--hint);margin-bottom:10px">' +
+    `<span style="display:block;font-size:var(--fs-sm);margin-top:6px;color:var(--fg);overflow-wrap:anywhere">${esc(t.lbl)}</span></button>`).join('');
+  return '<div style="font-size:var(--fs-sm);color:var(--hint);margin-bottom:10px">' +
     'Все детальные дашборды и статистики — в одном месте:</div>' +
     `<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px">${tiles}</div>`;
 }
