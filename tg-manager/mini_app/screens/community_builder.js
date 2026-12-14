@@ -1,0 +1,1086 @@
+// ── Community Builder Workspace (screens/community_builder.js) ──────────────
+// Единое рабочее пространство сообществ: выбрать свою группу, применить
+// шаблон (Infragram Society и другие), настроить структуру, просмотреть и
+// развернуть инфраструктуру, а дальше — участники, маркетплейс, контент,
+// ИИ-менеджер, модерация, автоматизация и аналитика.
+//
+// Сервер: services/mini_app_community_builder.py (/api/miniapp/cb/*).
+// Всё, что трогает Telegram (развёртывание, публикации, приглашения), уходит
+// операцией в общую очередь — экран показывает её ход и итог.
+//
+// Текст из данных — только через esc(): названия групп и профили участников
+// приходят из Telegram.
+'use strict';
+
+const CB = {
+  overview: null, com: null, cfg: null, dirty: false, tab: 'dash',
+  preview: null, parts: [], force: [], wizard: null, opsTimer: null,
+  secOpen: -1, membersQ: '', listingsStatus: 'pending', contentTab: 'drafts',
+};
+
+// Справочники экрана строятся при первом обращении: так они уезжают в ленивый
+// кусок вместе с кодом экрана и не утяжеляют первое открытие мини-аппа.
+let _CBK = null;
+function _cbk() {
+  return _CBK || (_CBK = {
+    tabs: [
+  ['dash', '📊 Обзор'], ['deploy', '🚀 Развёртывание'], ['structure', '🧱 Структура'],
+  ['templates', '📐 Шаблоны'], ['content', '✍️ Контент'], ['ai', '🤖 ИИ-менеджер'],
+  ['members', '👥 Участники'], ['market', '🛒 Маркетплейс'], ['moderation', '🛡 Модерация'],
+  ['automation', '⚙️ Автоматизация'], ['analytics', '📈 Аналитика'], ['settings', '🔧 Настройки'],
+],
+    status: {
+  draft: '📝 Не развёрнуто', deploying: '⏳ Развёртывается', deployed: '✅ Развёрнуто',
+  partial: '⚠️ Развёрнуто частично', failed: '⛔ Ошибка развёртывания', archived: '🗄 В архиве',
+},
+    action: {
+  create: ['➕ Создать', 'var(--green)'], update: ['✏️ Обновить', 'var(--orange)'],
+  skip: ['· Без изменений', 'var(--hint)'], blocked: ['⛔ Прервано', 'var(--red)'],
+},
+    result: {create: '➕', update: '✏️', skip: '·', blocked: '⛔', failed: '❌'},
+    op_st: {pending: '⏳ В очереди', running: '⚙️ Выполняется', done: '✅ Готово', partial: '⚠️ Частично',
+                  failed: '⛔ Ошибка', cancelled: '✖️ Отменено', paused: '⏸ Пауза'},
+    colors: [0x6FB9F0, 0xFFD67E, 0xCB86DB, 0x8EEE98, 0xFF93B2, 0xFB6F5F],
+    lkinds: {'': 'обычный раздел', offer: 'предложения (/offer)', request: 'запросы (/request)',
+                   job: 'вакансии (/job, /cv)', project: 'проекты (/project)', partnership: 'партнёрства (/partner)'},
+  });
+}
+
+
+function _cbScreen(id, title) {
+  let el = document.getElementById(id);
+  if (el) return el;
+  el = document.createElement('div');
+  el.className = 'screen';
+  el.id = id;
+  el.innerHTML =
+    '<div class="hdr"><div class="back" onclick="cbBack()" role="button" tabindex="0" aria-label="Назад">←</div>' +
+    `<div class="hdr-title" id="${id}-title">${esc(title)}</div></div>` +
+    `<div class="sub-sb"><div id="${id}-body"><div class="spin-wrap"><div class="spin"></div></div></div></div>`;
+  document.body.appendChild(el);
+  return el;
+}
+
+function cbBack() {
+  if (CB.opsTimer) { clearInterval(CB.opsTimer); CB.opsTimer = null; }
+  back();
+}
+
+function _cbBody(id) { return document.getElementById(id + '-body'); }
+function _cbErr(e, fb) { return '<div class="empty">' + esc(errRu(e, fb || 'Не удалось загрузить')) + '</div>'; }
+function _cbBtn(label, onclick, kind) {
+  return `<button type="button" class="btn${kind === 'sec' ? ' btn-sec' : ''}" style="margin:4px 4px 4px 0" onclick="${onclick}">${esc(label)}</button>`;
+}
+function _cbCard(inner) { return `<div class="card" style="margin:8px 16px;padding:12px">${inner}</div>`; }
+function _cbHint(t) { return `<div style="font-size:var(--fs-sm);color:var(--hint);line-height:1.45;margin:4px 0">${esc(t)}</div>`; }
+function _cbDate(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  return d.toLocaleDateString('ru-RU', {day: 'numeric', month: 'short'}) + ' ' +
+    d.toLocaleTimeString('ru-RU', {hour: '2-digit', minute: '2-digit'});
+}
+function _cbVal(id) { const el = document.getElementById(id); return el ? el.value : ''; }
+function _cbChk(id) { const el = document.getElementById(id); return !!(el && el.checked); }
+
+// ═══ Главный экран: список сообществ и мастер создания ══════════════════════
+
+async function openCommunityBuilder() {
+  _cbScreen('s-cb', '🏛 Конструктор сообществ');
+  push('s-cb');
+  await cbLoadOverview();
+}
+
+async function cbLoadOverview() {
+  const body = _cbBody('s-cb');
+  try {
+    CB.overview = await api('/api/miniapp/cb/overview');
+  } catch (e) { body.innerHTML = _cbErr(e); return; }
+  const o = CB.overview;
+  const tile = document.getElementById('m-cb-val');
+  if (tile) tile.textContent = o.communities.length ? `${o.communities.length} ${plural(o.communities.length, 'сообщество', 'сообщества', 'сообществ')}` : '';
+  let h = _cbCard(
+    '<div style="font-weight:600;margin-bottom:6px">Community Builder</div>' +
+    _cbHint('Выберите свою группу, примените шаблон — например, Infragram Society — настройте разделы и запустите развёртывание. ' +
+            'Бот создаст темы, иконки, описания, стартовые материалы, правила, навигацию, закрепы, приветствие и модерацию. ' +
+            'Повторный запуск не создаёт дублей: он только обновляет изменённое.') +
+    _cbBtn('➕ Новое сообщество', 'cbWizardStart()'));
+  h += '<div class="sec">Ваши сообщества</div><div class="lst">';
+  if (!o.communities.length) h += '<div class="empty">Пока нет сообществ. Нажмите «Новое сообщество».</div>';
+  for (const c of o.communities) {
+    const pend = (c.pending_listings || 0) + (c.pending_drafts || 0);
+    h += `<div class="row tap" onclick="${UI.call('openCbCommunity', c.id)}"><div class="row-body">` +
+      `<div class="row-title">${esc(c.title)}</div>` +
+      `<div class="row-sub">${esc(_cbk().status[c.status] || c.status)} · разделов ${c.sections} · участников ${c.members}` +
+      (pend ? ` · <span style="color:var(--orange)">ждут решения: ${pend}</span>` : '') + '</div></div>' +
+      '<div class="row-arr">›</div></div>';
+  }
+  h += '</div>';
+  body.innerHTML = h;
+}
+
+function cbWizardStart() {
+  CB.wizard = {step: 1, chat: '', check: null, template: 'infragram_society'};
+  cbWizardRender();
+}
+
+function _cbAddBotLink() {
+  const u = (CB.overview || {}).bot_username;
+  if (!u) return '';
+  const rights = 'change_info+delete_messages+restrict_members+invite_users+pin_messages+manage_topics';
+  return `https://t.me/${encodeURIComponent(u)}?startgroup=cb&admin=${rights}`;
+}
+
+function cbWizardRender() {
+  const w = CB.wizard, o = CB.overview || {};
+  const body = _cbBody('s-cb');
+  let h = '';
+  if (w.step === 1) {
+    h += _cbCard('<div style="font-weight:600">Шаг 1 из 3 — группа</div>' +
+      _cbHint('Нужна ваша супергруппа с включёнными «Темами», где бот назначен администратором с правами: ' +
+              (o.required_rights || []).join(', ') + '.') +
+      (_cbAddBotLink() ? `<a class="btn btn-sec" style="display:inline-block;margin:6px 0" href="${esc(_cbAddBotLink())}" target="_blank" rel="noopener">➕ Добавить бота в группу с нужными правами</a>` : ''));
+    if ((o.candidates || []).length) {
+      h += '<div class="sec">Группы, где бот уже администратор</div><div class="lst">';
+      o.candidates.forEach((c, i) => {
+        h += `<div class="row tap" onclick="${UI.call('cbWizardPick', i)}"><div class="row-body">` +
+          `<div class="row-title">${esc(c.title || 'Группа')}</div><div class="row-sub">${c.username ? '@' + esc(c.username) : esc(String(c.chat_id))}</div></div><div class="row-arr">›</div></div>`;
+      });
+      h += '</div>';
+    }
+    h += _cbCard('<div style="font-weight:600;margin-bottom:6px">Или укажите группу</div>' +
+      `<input id="cbw-chat" class="inp" placeholder="@username, ссылка t.me/… или id -100…" value="${esc(w.chat)}">` +
+      _cbBtn('🔍 Проверить группу', 'cbWizardCheck()'));
+    if (w.check) h += _cbCheckHtml(w.check);
+    if (w.check && w.check.chat_id && w.check.owner_is_admin !== false) {
+      h += _cbCard(_cbBtn('Дальше → шаблон', 'cbWizardStep(2)') +
+        (w.check.ok ? '' : _cbHint('Можно продолжить и исправить права позже — перед развёртыванием группа проверяется ещё раз.')));
+    }
+  } else if (w.step === 2) {
+    h += _cbCard('<div style="font-weight:600">Шаг 2 из 3 — шаблон</div>' +
+      _cbHint('Шаблон — стартовая конфигурация: разделы, правила, приветствие и материалы. Всё можно изменить после.'));
+    h += '<div class="lst">';
+    (o.templates || []).forEach((t, i) => {
+      const on = t.key === w.template;
+      h += `<div class="row tap" onclick="${UI.call('cbWizardTpl', i)}" style="${on ? 'background:var(--sel,rgba(80,140,255,.12))' : ''}"><div class="row-body">` +
+        `<div class="row-title">${on ? '✅ ' : ''}${esc(t.title)}</div>` +
+        `<div class="row-sub">${esc(t.kind_label)} · разделов ${t.sections}${t.builtin ? '' : ' · ваш шаблон'}<br>${esc(t.description)}</div></div></div>`;
+    });
+    h += '</div>' + _cbCard(_cbBtn('← Назад', 'cbWizardStep(1)', 'sec') + _cbBtn('Дальше →', 'cbWizardStep(3)'));
+  } else {
+    const t = (o.templates || []).find(x => x.key === w.template) || {};
+    h += _cbCard('<div style="font-weight:600">Шаг 3 из 3 — параметры</div>' +
+      _cbHint('Название и описание группы можно оставить из шаблона.') +
+      `<div style="margin-top:8px">Название группы</div><input id="cbw-title" class="inp" maxlength="128" placeholder="${esc(t.title || '')}">` +
+      `<div style="margin-top:8px">Описание группы</div><textarea id="cbw-desc" class="inp" maxlength="255" rows="3" placeholder="из шаблона"></textarea>` +
+      '<div style="margin-top:10px">' + _cbBtn('← Назад', 'cbWizardStep(2)', 'sec') + _cbBtn('✅ Создать сообщество', 'cbWizardCreate()') + '</div>' +
+      _cbHint('После создания откроется рабочее пространство: проверьте структуру, посмотрите предпросмотр и запустите развёртывание.'));
+  }
+  body.innerHTML = h;
+}
+
+function cbWizardStep(n) { CB.wizard.step = n; cbWizardRender(); }
+function cbWizardTpl(i) { CB.wizard.template = CB.overview.templates[i].key; cbWizardRender(); }
+function cbWizardPick(i) {
+  const c = CB.overview.candidates[i];
+  CB.wizard.chat = String(c.chat_id);
+  cbWizardCheck();
+}
+
+function _cbCheckHtml(c) {
+  if (!c) return '';
+  let h = `<div style="font-weight:600">${c.ok ? '✅ Группа готова' : '⚠️ Нужно исправить'}</div>`;
+  if (c.title) h += `<div>${esc(c.title)}${c.username ? ' · @' + esc(c.username) : ''}</div>`;
+  if (c.chat_id) h += `<div style="font-size:var(--fs-sm);color:var(--hint)">Темы: ${c.is_forum ? 'включены' : 'выключены'}</div>`;
+  for (const p of c.problems || []) h += `<div style="color:var(--orange);margin-top:4px">• ${esc(p)}</div>`;
+  return _cbCard(h);
+}
+
+async function cbWizardCheck() {
+  const inp = document.getElementById('cbw-chat');
+  if (inp && inp.value.trim()) CB.wizard.chat = inp.value.trim();
+  if (!CB.wizard.chat) { toast('Укажите группу'); return; }
+  toast('Проверяю группу…');
+  try {
+    CB.wizard.check = await api('/api/miniapp/cb/inspect', {method: 'POST', body: JSON.stringify({chat: CB.wizard.chat})});
+  } catch (e) { CB.wizard.check = {ok: false, problems: [errRu(e, 'Проверка не удалась')]}; }
+  cbWizardRender();
+}
+
+async function cbWizardCreate() {
+  const w = CB.wizard;
+  try {
+    const r = await api('/api/miniapp/cb/community', {method: 'POST', body: JSON.stringify({
+      chat: w.check && w.check.chat_id ? String(w.check.chat_id) : w.chat, template_key: w.template,
+      title: _cbVal('cbw-title').trim(), description: _cbVal('cbw-desc').trim() || null})});
+    CB.wizard = null;
+    toast('✅ Сообщество создано');
+    await cbLoadOverview();
+    openCbCommunity(r.community.id, 'deploy');
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось создать')); }
+}
+
+// ═══ Рабочее пространство сообщества ═══════════════════════════════════════
+
+async function openCbCommunity(id, tab) {
+  _cbScreen('s-cbc', '🏛 Сообщество');
+  push('s-cbc');
+  CB.tab = tab || 'dash';
+  CB.preview = null; CB.force = []; CB.secOpen = -1;
+  await cbLoadCommunity(id);
+}
+
+async function cbLoadCommunity(id) {
+  const body = _cbBody('s-cbc');
+  try {
+    const d = await api('/api/miniapp/cb/community/' + Number(id));
+    CB.com = d.community; CB.permLabels = d.permission_labels; CB.ledger = d.ledger_stats;
+    CB.cfg = JSON.parse(JSON.stringify(CB.com.config)); CB.dirty = false;
+  } catch (e) { body.innerHTML = _cbErr(e); return; }
+  const t = document.getElementById('s-cbc-title');
+  if (t) t.textContent = '🏛 ' + CB.com.title;
+  cbRender();
+}
+
+function cbTab(k) { CB.tab = k; cbRender(); }
+
+function cbRender() {
+  const body = _cbBody('s-cbc');
+  const chips = '<div class="filter-chips" style="padding:8px 16px;flex-wrap:wrap">' +
+    _cbk().tabs.map(([k, l]) => `<div class="chip${CB.tab === k ? ' on' : ''}" onclick="${UI.call('cbTab', k)}">${esc(l)}</div>`).join('') + '</div>';
+  body.innerHTML = chips + '<div id="cb-pane"><div class="spin-wrap"><div class="spin"></div></div></div>';
+  if (CB.opsTimer && CB.tab !== 'deploy' && CB.tab !== 'automation') { clearInterval(CB.opsTimer); CB.opsTimer = null; }
+  switch (CB.tab) {
+    case 'deploy': return cbPaneDeploy();
+    case 'structure': return cbPaneStructure();
+    case 'templates': return cbPaneTemplates();
+    case 'content': return cbPaneContent();
+    case 'ai': return cbPaneAi();
+    case 'members': return cbPaneMembers();
+    case 'market': return cbPaneMarket();
+    case 'moderation': return cbPaneModeration();
+    case 'automation': return cbPaneAutomation();
+    case 'analytics': return cbPaneAnalytics();
+    case 'settings': return cbPaneSettings();
+    default: return cbPaneDash();
+  }
+}
+
+function _cbPane(h) { const p = document.getElementById('cb-pane'); if (p) p.innerHTML = h; }
+function _cbPath(p) { return '/api/miniapp/cb/community/' + Number(CB.com.id) + p; }
+function _cbSections() { return (CB.cfg.sections || []); }
+function _cbSecLabel(key) {
+  const s = _cbSections().find(x => x.key === key);
+  return s ? `${s.emoji || ''} ${s.title}`.trim() : (key || 'General');
+}
+function _cbSecOptions(sel, withEmpty) {
+  return (withEmpty ? `<option value="">— общий раздел —</option>` : '') +
+    _cbSections().filter(s => s.enabled !== false).map(s =>
+      `<option value="${esc(s.key)}"${s.key === sel ? ' selected' : ''}>${esc(_cbSecLabel(s.key))}</option>`).join('');
+}
+
+// ── Обзор ───────────────────────────────────────────────────────────────────
+async function cbPaneDash() {
+  const c = CB.com, r = c.last_result || {}, info = c.chat_info || {};
+  let st = null;
+  try { st = await api(_cbPath('/analytics?days=30')); } catch (e) { st = null; }
+  const m = (st && st.members) || {};
+  let h = UI.stats([
+    {ico: '👥', label: 'Участников', value: m.members ?? null, sub: m.new_7d ? `+${m.new_7d} за неделю` : ''},
+    {ico: '💬', label: 'Активных за 7 дней', value: m.active_7d ?? null},
+    {ico: '✅', label: 'Верифицировано', value: m.verified ?? null, sub: m.profiles ? `профилей: ${m.profiles}` : ''},
+    {ico: '🛒', label: 'Ждут проверки', value: (st && st.listings && st.listings.pending) ?? null, fn: 'cbTab', args: ['market']},
+  ]);
+  h += _cbCard(`<div style="font-weight:600">${esc(_cbk().status[c.status] || c.status)}</div>` +
+    `<div>${esc(info.title || c.title)}${info.username ? ' · @' + esc(info.username) : ''}</div>` +
+    (c.last_deploy_at ? `<div style="color:var(--hint);font-size:var(--fs-sm)">Последнее развёртывание: ${_cbDate(c.last_deploy_at)}</div>` : '') +
+    (r.summary ? `<div style="margin-top:6px">${esc(r.summary)}</div>` : '') +
+    ((info.problems || []).length ? (info.problems || []).map(p => `<div style="color:var(--orange)">• ${esc(p)}</div>`).join('') : '') +
+    '<div style="margin-top:8px">' + _cbBtn('🚀 Развёртывание', "cbTab('deploy')") + _cbBtn('🧱 Структура', "cbTab('structure')", 'sec') + '</div>');
+  if (st && (st.structure_tips || []).length) {
+    h += '<div class="sec">Подсказки ИИ-менеджера</div>' + st.structure_tips.map(s => _cbCard(esc(s))).join('');
+  }
+  if (st && (st.inactive_sections || []).length) {
+    h += '<div class="sec">Неактивные разделы (30 дней)</div><div class="lst">' +
+      st.inactive_sections.map(s => `<div class="row"><div class="row-body"><div class="row-title">${esc(s.title)}</div></div></div>`).join('') + '</div>';
+  }
+  _cbPane(h);
+}
+
+// ── Развёртывание ───────────────────────────────────────────────────────────
+function cbPaneDeploy() {
+  const parts = (CB.overview && CB.overview.parts) || {};
+  let h = _cbCard('<div style="font-weight:600;margin-bottom:6px">Что развернуть</div>' +
+    _cbHint('Без отметок — всё. Отметьте части для выборочного развёртывания или обновления.') +
+    Object.entries(parts).map(([k, l]) =>
+      `<label style="display:flex;gap:8px;align-items:center;padding:4px 0"><input type="checkbox" ${CB.parts.includes(k) ? 'checked' : ''} onchange="${UI.call('cbTogglePart', k)}"> ${esc(l)}</label>`).join('') +
+    '<div style="margin-top:8px">' + _cbBtn('👁 Предпросмотр', 'cbPreview()', 'sec') + _cbBtn('🚀 Развернуть', 'cbDeploy()') + _cbBtn('🔄 Проверить группу', 'cbRecheck()', 'sec') + '</div>' +
+    (CB.dirty ? '<div style="color:var(--orange);margin-top:6px">Есть несохранённые изменения структуры — сохраните их во вкладке «Структура».</div>' : ''));
+  if (CB.preview) {
+    const cnt = CB.preview.counts || {};
+    h += `<div class="sec">Предпросмотр: создать ${cnt.create || 0}, обновить ${cnt.update || 0}, без изменений ${cnt.skip || 0}${cnt.blocked ? ', прервано ' + cnt.blocked : ''}</div><div class="lst">`;
+    for (const it of CB.preview.items) {
+      if (it.action === 'skip' && CB.preview.items.length > 40 && !CB.showSkip) continue;
+      const [lbl, col] = _cbk().action[it.action] || [it.action, ''];
+      const forced = CB.force.includes(it.key);
+      h += `<div class="row"><div class="row-body"><div class="row-title">${esc(it.label)}</div>` +
+        `<div class="row-sub"><span style="color:${col}">${esc(lbl)}</span> · ${esc(it.reason)} · ${esc(it.part_label)}` +
+        (it.action === 'blocked' ? `<br><label><input type="checkbox" ${forced ? 'checked' : ''} onchange="cbToggleForce(${CB.preview.items.indexOf(it)})"> пересоздать (проверьте, что в группе нет такого элемента)</label>` : '') +
+        '</div></div></div>';
+    }
+    if (!CB.showSkip && CB.preview.items.length > 40 && cnt.skip) h += `<div class="row tap" onclick="cbShowSkip()"><div class="row-body"><div class="row-sub">Показать элементы без изменений (${cnt.skip})</div></div></div>`;
+    h += '</div>';
+  }
+  h += '<div class="sec">Операции сообщества</div><div class="lst" id="cb-ops"><div class="spin-wrap"><div class="spin"></div></div></div>';
+  const r = CB.com.last_result || {};
+  if ((r.items || []).length) {
+    h += '<div class="sec">Отчёт последнего прогона</div><div class="lst">' + r.items.filter(i => i.result !== 'skip').map(i =>
+      `<div class="row"><div class="row-body"><div class="row-title">${_cbk().result[i.result] || ''} ${esc(i.label)}</div><div class="row-sub">${esc(i.note || '')}</div></div></div>`).join('') + '</div>';
+  }
+  _cbPane(h);
+  cbLoadOps();
+  if (!CB.opsTimer) CB.opsTimer = setInterval(() => cbLoadOps(), 4000);
+}
+
+function cbShowSkip() { CB.showSkip = true; cbPaneDeploy(); }
+function cbTogglePart(k) {
+  CB.parts = CB.parts.includes(k) ? CB.parts.filter(x => x !== k) : CB.parts.concat([k]);
+  CB.preview = null;
+}
+function cbToggleForce(i) {
+  const k = CB.preview.items[i].key;
+  CB.force = CB.force.includes(k) ? CB.force.filter(x => x !== k) : CB.force.concat([k]);
+}
+
+async function cbPreview() {
+  try {
+    CB.preview = await api(_cbPath('/preview'), {method: 'POST', body: JSON.stringify({only: CB.parts, force_keys: CB.force})});
+    CB.showSkip = false;
+    cbPaneDeploy();
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Предпросмотр не удался')); }
+}
+
+async function cbDeploy() {
+  if (CB.dirty && !await askConfirm('Есть несохранённые изменения структуры. Развернуть последнюю сохранённую версию?')) return;
+  const what = CB.parts.length ? 'выбранные части' : 'всю инфраструктуру';
+  if (!await askConfirm(`Развернуть ${what} в группе «${(CB.com.chat_info || {}).title || CB.com.title}»? Существующие разделы и сообщения не дублируются — изменённые обновятся на месте.`)) return;
+  try {
+    const r = await api(_cbPath('/deploy'), {method: 'POST', body: JSON.stringify({only: CB.parts, force_keys: CB.force})});
+    toast(r.already ? 'Развёртывание уже идёт' : '🚀 Развёртывание запущено');
+    CB.force = []; CB.preview = null;
+    cbLoadOps();
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось запустить')); }
+}
+
+async function cbRecheck() {
+  try {
+    const c = await api(_cbPath('/recheck'), {method: 'POST', body: '{}'});
+    CB.com.chat_info = c;
+    toast(c.ok ? '✅ Группа готова к развёртыванию' : '⚠️ ' + (c.problems || []).join('; '));
+  } catch (e) { toast('⚠️ ' + errRu(e)); }
+}
+
+async function cbLoadOps() {
+  const el = document.getElementById('cb-ops');
+  if (!el) { if (CB.opsTimer) { clearInterval(CB.opsTimer); CB.opsTimer = null; } return; }
+  let d;
+  try { d = await api(_cbPath('/ops')); } catch (e) { el.innerHTML = _cbErr(e); return; }
+  const ops = d.ops || [];
+  if (!ops.length) { el.innerHTML = '<div class="empty">Операций ещё не было</div>'; return; }
+  const running = ops.some(o => o.status === 'pending' || o.status === 'running');
+  el.innerHTML = ops.slice(0, 15).map(o => {
+    const pct = o.total_items ? Math.round(100 * (o.done_items || 0) / o.total_items) : null;
+    const _lbl = (typeof OP_RU !== 'undefined') ? OP_RU : {};
+    const label = _lbl[o.op_type] || 'Операция';
+    return `<div class="row tap" onclick="openOpDetail(${Number(o.id)})"><div class="row-body"><div class="row-title">${esc(label)} №${Number(o.id)}</div>` +
+      `<div class="row-sub">${esc(_cbk().op_st[o.status] || o.status)}${pct !== null && o.status === 'running' ? ` · ${o.done_items}/${o.total_items} (${pct}%)` : ''} · ${_cbDate(o.created_at)}` +
+      (o.summary ? `<br>${esc(o.summary)}` : '') + '</div></div><div class="row-arr">›</div></div>';
+  }).join('');
+  // Прогон закончился — обновим статус и отчёт сообщества.
+  if (CB._wasRunning && !running) { CB._wasRunning = false; await cbLoadCommunity(CB.com.id); return; }
+  CB._wasRunning = running;
+}
+
+// ── Структура: визуальный редактор ─────────────────────────────────────────
+function _cbMark() { CB.dirty = true; const b = document.getElementById('cb-save-bar'); if (b) b.style.display = ''; }
+
+function cbPaneStructure() {
+  const c = CB.cfg, g = c.group || {}, w = c.welcome || {};
+  let h = `<div id="cb-save-bar" style="${CB.dirty ? '' : 'display:none;'}position:sticky;top:0;z-index:5;padding:8px 16px;background:var(--bg)">` +
+    _cbBtn('💾 Сохранить структуру', 'cbSaveConfig()') + _cbBtn('Отменить', 'cbDiscard()', 'sec') + '</div>';
+  h += '<div class="sec">Группа</div>' + _cbCard(
+    'Название<input class="inp" maxlength="128" value="' + esc(g.title || '') + '" oninput="cbSetGroup(\'title\', this.value)">' +
+    '<div style="margin-top:8px">Описание (до 255 символов)</div><textarea class="inp" rows="3" maxlength="255" oninput="cbSetGroup(\'description\', this.value)">' + esc(g.description || '') + '</textarea>' +
+    '<div style="margin-top:8px">Аватар</div><select class="inp" onchange="cbSetAvatar(this.value)">' +
+    [['keep', 'не менять'], ['generate', 'сгенерировать по названию'], ['upload', 'своя картинка']].map(([v, l]) =>
+      `<option value="${v}"${(g.avatar || {}).mode === v ? ' selected' : ''}>${l}</option>`).join('') + '</select>' +
+    ((g.avatar || {}).mode === 'upload' ? `<input type="file" accept="image/*" onchange="cbUploadAvatar(this)" style="margin-top:6px">` +
+      ((g.avatar || {}).url ? `<div style="font-size:var(--fs-sm);color:var(--hint)">Загружено ✅</div>` : '') : ''));
+  h += '<div class="sec">Разделы-темы</div>' + _cbHint('Порядок, названия, иконки, правила и стартовые материалы. Отключённый раздел не разворачивается.');
+  h += '<div class="lst">';
+  _cbSections().forEach((s, i) => {
+    const open = CB.secOpen === i;
+    h += `<div class="row" style="flex-wrap:wrap"><div class="row-body tap" onclick="cbSecToggle(${i})">` +
+      `<div class="row-title" style="${s.enabled === false ? 'opacity:.5' : ''}">${esc((s.emoji || '') + ' ' + s.title)}${s.general ? ' · General' : ''}${s.closed ? ' 🔒' : ''}</div>` +
+      `<div class="row-sub">${esc(s.description || s.purpose || '')}<br>материалов: ${(s.posts || []).length}${s.listing_kind ? ' · ' + esc(_cbk().lkinds[s.listing_kind]) : ''}</div></div>` +
+      `<div style="display:flex;gap:4px"><span class="ui-btn" onclick="cbSecMove(${i},-1)">↑</span><span class="ui-btn" onclick="cbSecMove(${i},1)">↓</span></div>`;
+    if (open) h += '<div style="width:100%">' + _cbSecEditor(s, i) + '</div>';
+    h += '</div>';
+  });
+  h += '</div>' + _cbCard(_cbBtn('➕ Добавить раздел', 'cbSecAdd()', 'sec'));
+  h += '<div class="sec">Правила сообщества</div>' + _cbCard(
+    `<textarea class="inp" rows="10" oninput="cbSetRoot('rules', this.value)">${esc(c.rules || '')}</textarea>` +
+    `<label style="display:block;margin-top:6px"><input type="checkbox" ${c.pin_rules !== false ? 'checked' : ''} onchange="cbSetRoot('pin_rules', this.checked)"> закрепить правила</label>`);
+  h += '<div class="sec">Приветствие новых участников</div>' + _cbCard(
+    `<label><input type="checkbox" ${w.enabled !== false ? 'checked' : ''} onchange="cbSetWelcome('enabled', this.checked)"> приветствовать</label>` +
+    `<textarea class="inp" rows="7" oninput="cbSetWelcome('text', this.value)">${esc(w.text || '')}</textarea>` +
+    _cbHint('{name} — имя участника. Приветствие отправляет бот «Охраны чатов».') +
+    'Удалять приветствие через, сек (0 — не удалять)<input class="inp" type="number" min="0" max="86400" value="' + Number(w.ttl || 0) + '" oninput="cbSetWelcome(\'ttl\', Number(this.value))">');
+  const nav = c.navigation || {};
+  h += '<div class="sec">Навигация и команды</div>' + _cbCard(
+    `<label style="display:block"><input type="checkbox" ${nav.enabled !== false ? 'checked' : ''} onchange="cbSetNav('enabled', this.checked)"> сообщение-навигация с кнопками на все разделы</label>` +
+    `<label style="display:block"><input type="checkbox" ${nav.pin !== false ? 'checked' : ''} onchange="cbSetNav('pin', this.checked)"> закрепить навигацию</label>` +
+    'Заголовок навигации<input class="inp" value="' + esc(nav.title || '') + '" oninput="cbSetNav(\'title\', this.value)">' +
+    `<label style="display:block;margin-top:6px"><input type="checkbox" ${c.commands !== false ? 'checked' : ''} onchange="cbSetRoot('commands', this.checked)"> показать участникам команды бота (/me, /find, /offer…)</label>`);
+  h += '<div class="sec">Права участников</div>' + _cbCard(Object.entries(CB.permLabels || {}).map(([k, l]) =>
+    `<label style="display:block;padding:3px 0"><input type="checkbox" ${(c.permissions || {})[k] ? 'checked' : ''} onchange="${UI.call('cbSetPerm', k)}"> ${esc(l)}</label>`).join(''));
+  _cbPane(h);
+}
+
+function _cbSecEditor(s, i) {
+  const posts = (s.posts || []).map((p, j) =>
+    _cbCard(`<div style="display:flex;justify-content:space-between"><b>Материал ${j + 1}</b><span class="ui-btn" onclick="cbPostDel(${i},${j})">🗑</span></div>` +
+      `Заголовок<input class="inp" value="${esc(p.title || '')}" oninput="cbSetPost(${i},${j},'title',this.value)">` +
+      `Текст<textarea class="inp" rows="8" maxlength="4096" oninput="cbSetPost(${i},${j},'body',this.value)">${esc(p.body || '')}</textarea>` +
+      `<label><input type="checkbox" ${p.pin ? 'checked' : ''} onchange="cbSetPost(${i},${j},'pin',this.checked)"> закрепить в разделе</label>`)).join('');
+  const intro = cbIntroPreview(s);
+  return `<div style="padding:8px 0">` +
+    `<div style="display:grid;grid-template-columns:70px 1fr;gap:6px">` +
+    `<input class="inp" maxlength="8" value="${esc(s.emoji || '')}" oninput="cbSetSec(${i},'emoji',this.value)" placeholder="эмодзи">` +
+    `<input class="inp" maxlength="120" value="${esc(s.title || '')}" oninput="cbSetSec(${i},'title',this.value)" placeholder="Название"></div>` +
+    `Описание<textarea class="inp" rows="2" oninput="cbSetSec(${i},'description',this.value)">${esc(s.description || '')}</textarea>` +
+    `Назначение<textarea class="inp" rows="2" oninput="cbSetSec(${i},'purpose',this.value)">${esc(s.purpose || '')}</textarea>` +
+    `Правила публикации (по одному в строке)<textarea class="inp" rows="3" oninput="cbSetSecRules(${i},this.value)">${esc((s.rules || []).join('\n'))}</textarea>` +
+    `Приветствие раздела<textarea class="inp" rows="2" oninput="cbSetSec(${i},'welcome',this.value)">${esc(s.welcome || '')}</textarea>` +
+    `Цвет иконки (если в Telegram нет иконки под эмодзи): ` + _cbk().colors.map(col =>
+      `<span onclick="cbSetSec(${i},'icon_color',${col});cbPaneStructure()" style="display:inline-block;width:22px;height:22px;border-radius:50%;margin:2px;cursor:pointer;background:#${col.toString(16).padStart(6, '0')};${s.icon_color === col ? 'outline:2px solid var(--text)' : ''}"></span>`).join('') +
+    `<div>Вид раздела <select class="inp" onchange="cbSetSec(${i},'listing_kind',this.value)">` +
+    Object.entries(_cbk().lkinds).map(([k, l]) => `<option value="${k}"${(s.listing_kind || '') === k ? ' selected' : ''}>${l}</option>`).join('') + '</select></div>' +
+    `<label style="display:block"><input type="checkbox" ${s.enabled !== false ? 'checked' : ''} onchange="cbSetSec(${i},'enabled',this.checked)"> раздел включён</label>` +
+    `<label style="display:block"><input type="checkbox" ${s.closed ? 'checked' : ''} onchange="cbSetSec(${i},'closed',this.checked)"> только администраторы пишут (тема закрыта)</label>` +
+    `<label style="display:block"><input type="checkbox" ${s.general ? 'checked' : ''} onchange="cbSetGeneral(${i},this.checked)"> это общий раздел General</label>` +
+    '<div class="sec">Как будет выглядеть описание раздела</div>' +
+    `<div style="white-space:pre-wrap;background:var(--card,rgba(127,127,127,.08));border-radius:12px;padding:10px;font-size:var(--fs-sm)">${esc(intro)}</div>` +
+    '<div class="sec">Стартовые материалы</div>' + posts +
+    _cbBtn('➕ Материал', `cbPostAdd(${i})`, 'sec') + _cbBtn('🗑 Удалить раздел', `cbSecDel(${i})`, 'sec') + '</div>';
+}
+
+function cbIntroPreview(s) {
+  const t = `${s.emoji ? s.emoji + ' ' : ''}${s.title || ''}`;
+  const parts = [t];
+  if (s.description) parts.push('', s.description);
+  if (s.purpose && s.purpose !== s.description) parts.push('', 'Назначение: ' + s.purpose);
+  if ((s.rules || []).length) parts.push('', 'Правила раздела:', ...(s.rules || []).map(r => '• ' + r));
+  if (s.welcome) parts.push('', s.welcome);
+  return parts.join('\n');
+}
+
+function cbSecToggle(i) { CB.secOpen = CB.secOpen === i ? -1 : i; cbPaneStructure(); }
+function cbSetGroup(k, v) { CB.cfg.group = CB.cfg.group || {}; CB.cfg.group[k] = v; _cbMark(); }
+function cbSetAvatar(v) { CB.cfg.group.avatar = {mode: v, url: (CB.cfg.group.avatar || {}).url || ''}; _cbMark(); cbPaneStructure(); }
+async function cbUploadAvatar(inp) {
+  const f = inp.files && inp.files[0];
+  if (!f) return;
+  try {
+    const r = await uploadInlineMedia(f, 60000);
+    CB.cfg.group.avatar = {mode: 'upload', url: r.url}; _cbMark(); cbPaneStructure();
+    toast('✅ Картинка загружена — сохраните структуру');
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось загрузить')); }
+}
+function cbSetRoot(k, v) { CB.cfg[k] = v; _cbMark(); }
+function cbSetWelcome(k, v) { CB.cfg.welcome = CB.cfg.welcome || {}; CB.cfg.welcome[k] = v; _cbMark(); }
+function cbSetNav(k, v) { CB.cfg.navigation = CB.cfg.navigation || {}; CB.cfg.navigation[k] = v; _cbMark(); }
+function cbSetPerm(k) { CB.cfg.permissions = CB.cfg.permissions || {}; CB.cfg.permissions[k] = !CB.cfg.permissions[k]; _cbMark(); }
+function cbSetSec(i, k, v) { CB.cfg.sections[i][k] = v; _cbMark(); }
+function cbSetSecRules(i, v) { CB.cfg.sections[i].rules = v.split('\n').map(x => x.trim()).filter(Boolean); _cbMark(); }
+function cbSetGeneral(i, v) {
+  CB.cfg.sections.forEach((s, j) => { s.general = v && j === i; });
+  _cbMark(); cbPaneStructure();
+}
+function cbSetPost(i, j, k, v) { CB.cfg.sections[i].posts[j][k] = v; _cbMark(); }
+function cbSecMove(i, d) {
+  const a = CB.cfg.sections, j = i + d;
+  if (j < 0 || j >= a.length) return;
+  [a[i], a[j]] = [a[j], a[i]];
+  CB.secOpen = CB.secOpen === i ? j : CB.secOpen;
+  _cbMark(); cbPaneStructure();
+}
+function cbSecAdd() {
+  let n = CB.cfg.sections.length + 1, key = 'section' + n;
+  while (CB.cfg.sections.some(s => s.key === key)) key = 'section' + (++n);
+  CB.cfg.sections.push({key, emoji: '💬', title: 'Новый раздел', description: '', purpose: '', rules: [], welcome: '',
+                        posts: [], closed: false, general: false, enabled: true, icon_color: _cbk().colors[n % 6], listing_kind: ''});
+  CB.secOpen = CB.cfg.sections.length - 1;
+  _cbMark(); cbPaneStructure();
+}
+async function cbSecDel(i) {
+  if (!await askConfirm('Удалить раздел из конфигурации? Уже созданная тема в Telegram останется — удалите её в группе вручную, если нужно.')) return;
+  CB.cfg.sections.splice(i, 1); CB.secOpen = -1; _cbMark(); cbPaneStructure();
+}
+function cbPostAdd(i) {
+  const s = CB.cfg.sections[i]; s.posts = s.posts || [];
+  let n = s.posts.length + 1, key = 'p' + n;
+  while (s.posts.some(p => p.key === key)) key = 'p' + (++n);
+  s.posts.push({key, title: '', body: '', pin: false}); _cbMark(); cbPaneStructure();
+}
+async function cbPostDel(i, j) {
+  if (!await askConfirm('Удалить материал из конфигурации? Опубликованное сообщение в группе останется.')) return;
+  CB.cfg.sections[i].posts.splice(j, 1); _cbMark(); cbPaneStructure();
+}
+async function cbSaveConfig() {
+  try {
+    const r = await api(_cbPath('/config'), {method: 'PUT', body: JSON.stringify({config: CB.cfg})});
+    CB.com.config = r.config; CB.cfg = JSON.parse(JSON.stringify(r.config)); CB.dirty = false;
+    toast('✅ Структура сохранена. Чтобы изменения появились в группе — «Развёртывание».');
+    cbPaneStructure();
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось сохранить')); }
+}
+function cbDiscard() { CB.cfg = JSON.parse(JSON.stringify(CB.com.config)); CB.dirty = false; cbPaneStructure(); }
+
+// ── Шаблоны ─────────────────────────────────────────────────────────────────
+function cbPaneTemplates() {
+  const ts = (CB.overview && CB.overview.templates) || [];
+  let h = _cbCard('<div style="font-weight:600">Шаблоны сообществ</div>' +
+    _cbHint('Применить шаблон — заменить конфигурацию этого сообщества. Разделы с теми же ключами останутся теми же темами в Telegram, новые — создадутся при развёртывании.') +
+    _cbBtn('💾 Сохранить текущую конфигурацию как шаблон', 'cbSaveAsTemplate()', 'sec'));
+  h += '<div class="lst">';
+  ts.forEach((t, i) => {
+    h += `<div class="row"><div class="row-body"><div class="row-title">${esc(t.title)}${t.key === CB.com.template_key ? ' · текущий' : ''}</div>` +
+      `<div class="row-sub">${esc(t.kind_label)} · разделов ${t.sections}${t.builtin ? ' · встроенный' : ' · ваш'}<br>${esc(t.description)}</div>` +
+      `<div>${UI.button('Применить', 'cbApplyTemplate', i)} ${UI.button('Экспорт', 'cbExportTemplate', i)}${t.builtin ? '' : ' ' + UI.button('Удалить', 'cbDeleteTemplate', i)}</div>` +
+      '</div></div>';
+  });
+  h += '</div>';
+  h += '<div class="sec">Импорт шаблона</div>' + _cbCard(
+    '<textarea id="cb-import" class="inp" rows="6" placeholder="Вставьте JSON шаблона (формат infragram.community.v1)"></textarea>' +
+    '<input type="file" accept=".json,application/json" onchange="cbImportFile(this)" style="margin:6px 0">' +
+    _cbBtn('📥 Импортировать', 'cbImportTemplate()'));
+  h += '<div id="cb-export"></div>';
+  _cbPane(h);
+}
+
+async function _cbReloadTemplates() {
+  try { CB.overview = await api('/api/miniapp/cb/overview'); } catch (e) { /* список шаблонов обновится при следующем входе */ }
+}
+async function cbApplyTemplate(i) {
+  const t = CB.overview.templates[i];
+  if (!await askConfirm(`Применить шаблон «${t.title}»? Текущая конфигурация этого сообщества будет заменена (несохранённые правки пропадут).`)) return;
+  try {
+    const r = await api(_cbPath('/apply_template'), {method: 'POST', body: JSON.stringify({template_key: t.key})});
+    CB.com.config = r.config; CB.com.template_key = t.key; CB.cfg = JSON.parse(JSON.stringify(r.config)); CB.dirty = false;
+    toast('✅ Шаблон применён. Проверьте структуру и запустите развёртывание.');
+    cbPaneTemplates();
+  } catch (e) { toast('⚠️ ' + errRu(e)); }
+}
+async function cbExportTemplate(i) {
+  const t = CB.overview.templates[i];
+  try {
+    const r = await api('/api/miniapp/cb/template/' + encodeURIComponent(t.key) + '/export');
+    const blob = new Blob([r.json], {type: 'application/json'});
+    const url = URL.createObjectURL(blob);
+    document.getElementById('cb-export').innerHTML = _cbCard(`<div style="font-weight:600">Экспорт «${esc(t.title)}»</div>` +
+      `<a class="btn btn-sec" href="${url}" download="${esc(r.filename)}">⬇️ Скачать файл</a>` +
+      `<textarea class="inp" rows="8" readonly>${esc(r.json)}</textarea>`);
+  } catch (e) { toast('⚠️ ' + errRu(e)); }
+}
+async function cbDeleteTemplate(i) {
+  const t = CB.overview.templates[i];
+  if (!await askConfirm(`Удалить ваш шаблон «${t.title}»? Сообщества, созданные из него, не изменятся.`)) return;
+  try { await api('/api/miniapp/cb/template/' + encodeURIComponent(t.key), {method: 'DELETE'}); await _cbReloadTemplates(); cbPaneTemplates(); }
+  catch (e) { toast('⚠️ ' + errRu(e)); }
+}
+async function cbSaveAsTemplate() {
+  const title = prompt('Название шаблона', CB.com.title + ' — шаблон');
+  if (!title) return;
+  try {
+    await api(_cbPath('/save_as_template'), {method: 'POST', body: JSON.stringify({title})});
+    toast('✅ Шаблон сохранён'); await _cbReloadTemplates(); cbPaneTemplates();
+  } catch (e) { toast('⚠️ ' + errRu(e)); }
+}
+function cbImportFile(inp) {
+  const f = inp.files && inp.files[0];
+  if (!f) return;
+  f.text().then(t => { document.getElementById('cb-import').value = t; });
+}
+async function cbImportTemplate() {
+  const raw = _cbVal('cb-import').trim();
+  if (!raw) { toast('Вставьте JSON шаблона'); return; }
+  try {
+    const r = await api('/api/miniapp/cb/template', {method: 'POST', body: JSON.stringify({json: raw})});
+    toast(`✅ Импортировано: ${r.title}`); await _cbReloadTemplates(); cbPaneTemplates();
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Шаблон не прошёл проверку')); }
+}
+
+// ── Контент: черновики, база знаний, опросы и мероприятия ───────────────────
+function cbContentTab(k) { CB.contentTab = k; cbPaneContent(); }
+
+async function cbPaneContent() {
+  const tabs = [['drafts', 'Публикации'], ['kb', 'База знаний'], ['events', 'Опросы и мероприятия']];
+  let h = '<div class="filter-chips" style="padding:0 16px 8px">' + tabs.map(([k, l]) =>
+    `<div class="chip${CB.contentTab === k ? ' on' : ''}" onclick="${UI.call('cbContentTab', k)}">${l}</div>`).join('') + '</div>';
+  try {
+    if (CB.contentTab === 'drafts') h += await _cbDraftsHtml();
+    else if (CB.contentTab === 'kb') h += await _cbKbHtml();
+    else h += await _cbEventsHtml();
+  } catch (e) { h += _cbErr(e); }
+  _cbPane(h);
+}
+
+async function _cbDraftsHtml() {
+  const d = await api(_cbPath('/ai'));
+  CB.ai = d;
+  let h = _cbCard('<div style="font-weight:600">Новая публикация</div>' +
+    `Раздел<select id="cb-np-sec" class="inp">${_cbSecOptions('', true)}</select>` +
+    'Заголовок<input id="cb-np-title" class="inp">Текст<textarea id="cb-np-body" class="inp" rows="6" maxlength="4000"></textarea>' +
+    _cbBtn('💾 В черновики', 'cbDraftCreate()'));
+  h += '<div class="sec">Публикации и черновики</div>';
+  h += (d.drafts || []).length ? d.drafts.map(x => _cbDraftCard(x)).join('') : '<div class="empty">Черновиков нет. Попросите ИИ-менеджера подготовить материал или напишите сами.</div>';
+  return h;
+}
+
+function _cbDraftCard(x) {
+  const fc = x.fact_check || {};
+  let facts = '';
+  if (fc.checked === false) facts = `<div style="color:var(--orange)">⚠️ ${esc(fc.note || 'проверка фактов не выполнена')}</div>`;
+  else if (fc.claims && fc.claims.length) {
+    facts = '<details><summary>Проверка фактов: ' + (fc.unverified ? `<span style="color:var(--orange)">не подтверждено ${fc.unverified}</span>` : '✅ всё подтверждено источниками') + '</summary>' +
+      fc.claims.map(c => `<div>• ${c.status === 'confirmed' ? '✅' : c.status === 'contradicted' ? '❌' : '❔'} ${esc(c.claim)}${c.note ? ' — ' + esc(c.note) : ''}</div>`).join('') + '</details>';
+  }
+  const src = (x.sources || []).length ? '<details><summary>Источники: ' + x.sources.length + '</summary>' +
+    x.sources.map(s => `<div>• ${esc(s.title)} <span style="color:var(--hint)">${esc(s.source || '')}</span></div>`).join('') + '</details>' : '';
+  const editable = ['draft', 'approved', 'failed'].includes(x.status);
+  return _cbCard(`<div style="display:flex;justify-content:space-between;gap:8px"><b>${esc(x.title || x.kind_label)}</b><span style="color:var(--hint);font-size:var(--fs-sm)">${esc(x.status_label)}</span></div>` +
+    `<div style="font-size:var(--fs-sm);color:var(--hint)">${esc(x.kind_label)} · ${esc(_cbSecLabel(x.section_key))} · ${_cbDate(x.created_at)}${x.scheduled_for ? ' · выйдет ' + _cbDate(x.scheduled_for) : ''}</div>` +
+    (editable ? `<input class="inp" id="cbd-t-${x.id}" value="${esc(x.title || '')}"><textarea class="inp" id="cbd-b-${x.id}" rows="8">${esc(x.body)}</textarea>` +
+      `Раздел<select class="inp" id="cbd-s-${x.id}">${_cbSecOptions(x.section_key, true)}</select>`
+      : `<div style="white-space:pre-wrap;margin-top:6px">${esc(x.body)}</div>`) +
+    facts + src + (x.error ? `<div style="color:var(--red)">${esc(x.error)}</div>` : '') +
+    (editable ? '<div style="margin-top:6px">' + UI.button('💾 Сохранить', 'cbDraftSave', x.id) + ' ' + UI.button('📣 Опубликовать', 'cbDraftPublish', x.id) + ' ' +
+      UI.button('🗓 Запланировать', 'cbDraftSchedule', x.id) + ' ' + UI.button('✖️ Отклонить', 'cbDraftReject', x.id) + '</div>' : ''));
+}
+
+async function cbDraftCreate() {
+  try {
+    await api(_cbPath('/ai/draft'), {method: 'POST', body: JSON.stringify({kind: 'post', section_key: _cbVal('cb-np-sec'),
+      title: _cbVal('cb-np-title'), body: _cbVal('cb-np-body')})});
+    toast('✅ Черновик создан'); cbPaneContent();
+  } catch (e) { toast('⚠️ ' + errRu(e)); }
+}
+async function cbDraftSave(id) {
+  try {
+    await api(_cbPath('/ai/draft/' + Number(id)), {method: 'PUT', body: JSON.stringify({title: _cbVal('cbd-t-' + id),
+      body: _cbVal('cbd-b-' + id), section_key: _cbVal('cbd-s-' + id)})});
+    toast('✅ Сохранено');
+  } catch (e) { toast('⚠️ ' + errRu(e)); }
+}
+async function cbDraftPublish(id, when) {
+  if (document.getElementById('cbd-b-' + id)) await cbDraftSave(id);
+  if (!when && !await askConfirm('Опубликовать материал в сообществе сейчас?')) return;
+  try {
+    await api(_cbPath('/ai/draft/' + Number(id) + '/publish'), {method: 'POST', body: JSON.stringify({scheduled_for: when || null})});
+    toast(when ? '🗓 Запланировано' : '📣 Публикуется'); cbRefreshPane();
+  } catch (e) { toast('⚠️ ' + errRu(e)); }
+}
+async function cbDraftSchedule(id) {
+  const v = prompt('Когда опубликовать? Формат: ГГГГ-ММ-ДД ЧЧ:ММ (ваше время)', new Date(Date.now() + 3600e3).toISOString().slice(0, 16).replace('T', ' '));
+  if (!v) return;
+  const d = new Date(v.replace(' ', 'T'));
+  if (isNaN(d)) { toast('Неверная дата'); return; }
+  cbDraftPublish(id, d.toISOString());
+}
+async function cbDraftReject(id) {
+  try { await api(_cbPath('/ai/draft/' + Number(id) + '/reject'), {method: 'POST', body: '{}'}); toast('Отклонено'); cbRefreshPane(); }
+  catch (e) { toast('⚠️ ' + errRu(e)); }
+}
+function cbRefreshPane() { if (CB.tab === 'ai') cbPaneAi(); else cbPaneContent(); }
+
+async function _cbKbHtml() {
+  const d = await api(_cbPath('/kb'));
+  CB.kb = d.items || [];
+  let h = _cbCard('<div style="font-weight:600">Материал базы знаний</div>' +
+    '<input type="hidden" id="cb-kb-id">Заголовок<input id="cb-kb-title" class="inp">Текст<textarea id="cb-kb-body" class="inp" rows="7"></textarea>' +
+    'Теги через запятую<input id="cb-kb-tags" class="inp">' + _cbBtn('💾 Сохранить', 'cbKbSave()') +
+    _cbHint('Участники ищут по базе командой /kb. Материалы старше 90 дней без проверки помечаются как требующие обновления.'));
+  h += '<div class="lst">' + (CB.kb.length ? CB.kb.map((a, i) =>
+    `<div class="row"><div class="row-body"><div class="row-title">${esc(a.title)}${a.stale ? ' <span style="color:var(--orange)">· проверить</span>' : ''}${a.status !== 'active' ? ' · ' + esc(a.status === 'outdated' ? 'устарел' : 'в архиве') : ''}</div>` +
+    `<div class="row-sub">${esc(a.body.slice(0, 160))}…</div><div>${UI.button('Править', 'cbKbEdit', i)} ${a.tg_message_id ? '' : UI.button('📣 В раздел', 'cbKbPublish', a.id)} ${UI.button('🤖 Актуализировать', 'cbKbRefresh', a.id)} ${UI.button('🗑', 'cbKbDelete', a.id)}</div></div></div>`).join('') : '<div class="empty">База пуста</div>') + '</div>';
+  return h;
+}
+function cbKbEdit(i) {
+  const a = CB.kb[i];
+  document.getElementById('cb-kb-id').value = a.id;
+  document.getElementById('cb-kb-title').value = a.title;
+  document.getElementById('cb-kb-body').value = a.body;
+  document.getElementById('cb-kb-tags').value = (a.tags || []).join(', ');
+  window.scrollTo(0, 0);
+}
+async function cbKbSave() {
+  try {
+    await api(_cbPath('/kb'), {method: 'POST', body: JSON.stringify({id: Number(_cbVal('cb-kb-id')) || null,
+      title: _cbVal('cb-kb-title'), body: _cbVal('cb-kb-body'), tags: _cbVal('cb-kb-tags').split(',').map(x => x.trim()).filter(Boolean),
+      section_key: 'kb'})});
+    toast('✅ Сохранено'); cbPaneContent();
+  } catch (e) { toast('⚠️ ' + errRu(e)); }
+}
+async function cbKbPublish(id) {
+  try { await api(_cbPath('/kb/' + Number(id) + '/publish'), {method: 'POST', body: '{}'}); toast('📣 Публикуется в базе знаний'); }
+  catch (e) { toast('⚠️ ' + errRu(e)); }
+}
+async function cbKbDelete(id) {
+  if (!await askConfirm('Удалить материал из базы знаний?')) return;
+  try { await api(_cbPath('/kb/' + Number(id)), {method: 'DELETE'}); cbPaneContent(); } catch (e) { toast('⚠️ ' + errRu(e)); }
+}
+async function cbKbRefresh(id) {
+  toast('🤖 ИИ проверяет материал…');
+  try {
+    await api(_cbPath('/ai/generate'), {method: 'POST', body: JSON.stringify({kind: 'kb_update', kb_article_id: Number(id), section_key: 'kb'})});
+    toast('✅ Черновик обновления готов — во вкладке «Публикации»'); CB.contentTab = 'drafts'; cbPaneContent();
+  } catch (e) { toast('⚠️ ' + errRu(e)); }
+}
+
+async function _cbEventsHtml() {
+  const d = await api(_cbPath('/events'));
+  let h = _cbCard('<div style="font-weight:600">Новый опрос или мероприятие</div>' +
+    '<select id="cb-ev-kind" class="inp"><option value="poll">📊 Опрос</option><option value="event">📅 Мероприятие</option></select>' +
+    `Раздел<select id="cb-ev-sec" class="inp">${_cbSecOptions('announcements', true)}</select>` +
+    'Вопрос или название<input id="cb-ev-title" class="inp" maxlength="300">' +
+    'Варианты опроса (по одному в строке)<textarea id="cb-ev-opts" class="inp" rows="4"></textarea>' +
+    'Детали мероприятия<textarea id="cb-ev-details" class="inp" rows="3"></textarea>' +
+    'Дата мероприятия<input id="cb-ev-when" class="inp" type="datetime-local">' + _cbBtn('💾 Создать', 'cbEventCreate()'));
+  h += '<div class="lst">' + ((d.items || []).length ? d.items.map(e =>
+    `<div class="row"><div class="row-body"><div class="row-title">${e.kind === 'poll' ? '📊' : '📅'} ${esc(e.title)}</div>` +
+    `<div class="row-sub">${esc({draft: 'черновик', scheduled: 'запланировано', published: 'опубликовано', failed: 'ошибка', cancelled: 'отменено'}[e.status] || e.status)} · ${esc(_cbSecLabel(e.section_key))}` +
+    (e.kind === 'poll' ? '<br>' + (e.options || []).map(esc).join(' / ') : '') + '</div>' +
+    (['draft', 'failed'].includes(e.status) ? `<div>${UI.button('📣 Опубликовать', 'cbEventPublish', e.id)}</div>` : '') + '</div></div>').join('') : '<div class="empty">Пока нет</div>') + '</div>';
+  return h;
+}
+async function cbEventCreate() {
+  const when = _cbVal('cb-ev-when');
+  try {
+    await api(_cbPath('/event'), {method: 'POST', body: JSON.stringify({kind: _cbVal('cb-ev-kind'), section_key: _cbVal('cb-ev-sec'),
+      title: _cbVal('cb-ev-title'), details: _cbVal('cb-ev-details'), options: _cbVal('cb-ev-opts').split('\n').map(x => x.trim()).filter(Boolean),
+      starts_at: when ? new Date(when).toISOString() : null})});
+    toast('✅ Создано'); cbPaneContent();
+  } catch (e) { toast('⚠️ ' + errRu(e)); }
+}
+async function cbEventPublish(id) {
+  try { await api(_cbPath('/event/' + Number(id) + '/publish'), {method: 'POST', body: '{}'}); toast('📣 Публикуется'); cbPaneContent(); }
+  catch (e) { toast('⚠️ ' + errRu(e)); }
+}
+
+// ── ИИ-менеджер ─────────────────────────────────────────────────────────────
+async function cbPaneAi() {
+  let ins, ai;
+  try { [ins, ai] = await Promise.all([api(_cbPath('/ai/insights')), api(_cbPath('/ai?status=draft'))]); }
+  catch (e) { _cbPane(_cbErr(e)); return; }
+  CB.ai = ai; CB.ins = ins;
+  let h = _cbCard('<div style="font-weight:600">Подготовить материал</div>' +
+    `Вид<select id="cb-ai-kind" class="inp">${['post', 'news', 'discussion', 'education'].map(k => `<option value="${k}">${esc(ai.kinds[k])}</option>`).join('')}</select>` +
+    `Раздел<select id="cb-ai-sec" class="inp">${_cbSecOptions('', true)}</select>` +
+    'Тема (необязательно)<input id="cb-ai-topic" class="inp" placeholder="например: как проверять канал перед посевом">' +
+    _cbBtn('🤖 Подготовить черновик', 'cbAiGenerate()') + _cbBtn('🗞 Дайджест дня', "cbAiDigest('daily')", 'sec') + _cbBtn('🗞 Дайджест недели', "cbAiDigest('weekly')", 'sec') +
+    _cbHint('Материалы появляются черновиками — публикуете вы. Новости берутся из источников во вкладке «Автоматизация» и проходят проверку фактов. ИИ не пишет от имени участников.'));
+  h += '<div class="sec">Черновики на проверке</div>' + ((ai.drafts || []).length ? ai.drafts.map(x => _cbDraftCard(x)).join('') : '<div class="empty">Нет черновиков</div>');
+  h += '<div class="sec">Контент-план</div>' + _cbCard(
+    ((ins.content_plan || []).length ? ins.content_plan.map((p, i) =>
+      `<div style="padding:4px 0">${esc(p.date)} · ${esc(p.section)} · ${esc(p.kind_label)}${p.topic ? '<br><b>' + esc(p.topic) + '</b>' : ''} ${UI.button('🤖 Черновик', 'cbPlanDraft', i)}</div>`).join('') : _cbHint('Плана нет')) +
+    _cbBtn('📅 Составить план на неделю', 'cbAiPlan()', 'sec'));
+  h += '<div class="sec">Интересы участников</div>' + _cbCard((ins.interests || []).length ? ins.interests.map(i => `${esc(i.label)} <span style="color:var(--hint)">${i.count}</span>`).join(' · ') : _cbHint('Появятся, когда участники заполнят профили (/me).'));
+  if ((ins.structure_tips || []).length) h += '<div class="sec">Улучшения структуры</div>' + ins.structure_tips.map(s => _cbCard(esc(s))).join('');
+  h += '<div class="sec">Деловые возможности для участников</div>' + _cbCard((ins.opportunities || []).length ? ins.opportunities.slice(0, 15).map(o =>
+    `<div>• <b>${esc(o.member)}</b> ← ${esc(o.kind)} «${esc(o.listing)}» <span style="color:var(--hint)">(${esc(o.why)})</span></div>`).join('') : _cbHint('Подбор появится, когда будут опубликованы предложения и заполнены профили.'));
+  h += '<div class="sec">Поиск партнёров</div>' + _cbCard((ins.partners || []).length ? ins.partners.slice(0, 15).map(p =>
+    `<div>• <b>${esc(p.seeker)}</b> ищет «${esc(p.seeks)}» → <b>${esc(p.partner)}</b> (${esc(p.offers)})</div>`).join('') : _cbHint('Пары появятся, когда участники укажут «Ищу» в профиле.'));
+  if ((ins.stale_kb || []).length) h += '<div class="sec">База знаний: пора проверить</div>' + _cbCard(ins.stale_kb.map(a => `<div>• ${esc(a.title)} ${UI.button('🤖 Актуализировать', 'cbKbRefresh', a.id)}</div>`).join(''));
+  h += '<div class="sec">Эффективность публикаций</div>' + _cbCard((ins.performance || []).length ? ins.performance.map(p =>
+    `<div>• ${esc(p.title)} — сообщений в разделе за 3 дня после: ${p.messages_after} (до: ${p.messages_before}) ${p.lift > 0 ? '▲' : p.lift < 0 ? '▼' : ''}</div>`).join('') +
+    _cbHint('Оценка грубая: активность раздела вокруг даты публикации.') : _cbHint('Появится после первых публикаций.'));
+  _cbPane(h);
+}
+async function cbAiGenerate() {
+  toast('🤖 Готовлю черновик… это может занять до минуты');
+  try {
+    await api(_cbPath('/ai/generate'), {method: 'POST', timeoutMs: 120000, body: JSON.stringify({kind: _cbVal('cb-ai-kind'),
+      section_key: _cbVal('cb-ai-sec'), topic: _cbVal('cb-ai-topic')})});
+    toast('✅ Черновик готов'); cbPaneAi();
+  } catch (e) { toast('⚠️ ' + errRu(e, 'ИИ не ответил')); }
+}
+async function cbAiDigest(period) {
+  try { await api(_cbPath('/ai/digest'), {method: 'POST', body: JSON.stringify({period})}); toast('✅ Дайджест готов'); cbPaneAi(); }
+  catch (e) { toast('⚠️ ' + errRu(e)); }
+}
+async function cbAiPlan() {
+  toast('📅 Составляю план…');
+  try { await api(_cbPath('/ai/plan'), {method: 'POST', timeoutMs: 90000, body: JSON.stringify({days: 7})}); cbPaneAi(); }
+  catch (e) { toast('⚠️ ' + errRu(e)); }
+}
+async function cbPlanDraft(i) {
+  const p = CB.ins.content_plan[i];
+  toast('🤖 Готовлю черновик…');
+  try {
+    await api(_cbPath('/ai/generate'), {method: 'POST', timeoutMs: 120000, body: JSON.stringify({kind: p.kind, section_key: p.section_key, topic: p.topic})});
+    toast('✅ Черновик готов'); cbPaneAi();
+  } catch (e) { toast('⚠️ ' + errRu(e)); }
+}
+
+// ── Участники и компании ────────────────────────────────────────────────────
+async function cbPaneMembers() {
+  let d, co;
+  const q = encodeURIComponent(CB.membersQ || '');
+  try { [d, co] = await Promise.all([api(_cbPath('/members?q=' + q + '&sort=' + (CB.membersSort || 'activity'))), api(_cbPath('/companies'))]); }
+  catch (e) { _cbPane(_cbErr(e)); return; }
+  CB.members = d.items || []; CB.roles = d.roles || {};
+  let h = '<div style="padding:0 16px"><input class="inp" placeholder="Поиск: имя, специализация, компания, интересы" value="' + esc(CB.membersQ || '') + '" onchange="cbMembersSearch(this.value)"></div>' +
+    '<div class="filter-chips" style="padding:6px 16px">' + [['activity', 'По активности'], ['reputation', 'По репутации'], ['recent', 'Новые']].map(([k, l]) =>
+      `<div class="chip${(CB.membersSort || 'activity') === k ? ' on' : ''}" onclick="${UI.call('cbMembersSort', k)}">${l}</div>`).join('') + '</div>';
+  h += `<div class="sec">Участники · ${d.total}</div><div class="lst">`;
+  if (!CB.members.length) h += '<div class="empty">Участники появятся, когда люди вступят или напишут в группе. Профиль они заполняют командой /me.</div>';
+  CB.members.forEach((m, i) => {
+    h += `<div class="row"><div class="row-body"><div class="row-title">${esc(m.full_name || m.username || m.tg_user_id)}${m.username ? ' · @' + esc(m.username) : ''} ${m.verified ? '✅' : ''}</div>` +
+      `<div class="row-sub">${esc(m.role_label)} · репутация ${m.reputation} · сообщений ${m.messages}${m.in_chat ? '' : ' · вышел'}` +
+      (m.specialization || m.company ? `<br>${esc([m.specialization, m.company].filter(Boolean).join(', '))}` : '') +
+      (m.looking_for ? `<br>Ищет: ${esc(m.looking_for)}` : '') + '</div>' +
+      `<div><select class="inp" style="width:auto;display:inline-block" onchange="cbMemberRole(${i}, this.value)">` +
+      Object.entries(CB.roles).map(([k, l]) => `<option value="${k}"${m.role === k ? ' selected' : ''}>${esc(l)}</option>`).join('') + '</select> ' +
+      UI.button(m.verified ? 'Снять верификацию' : '✅ Верифицировать', 'cbMemberVerify', i) + ' ' + UI.button('⛔ Скрыть из каталога', 'cbMemberBan', i) + '</div></div></div>';
+  });
+  h += '</div>';
+  h += '<div class="sec">Каталог компаний и сервисов</div>' + _cbCard(
+    'Название<input id="cb-co-name" class="inp">Категория<input id="cb-co-cat" class="inp" placeholder="SMM-панель, сетка каналов, разработка…">' +
+    'Описание<textarea id="cb-co-desc" class="inp" rows="3"></textarea>Сайт или канал<input id="cb-co-web" class="inp">' +
+    '<label><input type="checkbox" id="cb-co-ver"> проверенная компания</label><br>' + _cbBtn('💾 Сохранить компанию', 'cbCompanySave()'));
+  h += '<div class="lst">' + ((co.items || []).length ? co.items.map(c =>
+    `<div class="row"><div class="row-body"><div class="row-title">${esc(c.name)} ${c.verified ? '✅' : ''}</div><div class="row-sub">${esc(c.category)}${c.website ? ' · ' + esc(c.website) : ''}<br>${esc(c.description)}</div><div>${UI.button('🗑', 'cbCompanyDel', c.id)}</div></div></div>`).join('') : '<div class="empty">Компаний пока нет</div>') + '</div>';
+  _cbPane(h);
+}
+function cbMembersSearch(v) { CB.membersQ = v; cbPaneMembers(); }
+function cbMembersSort(k) { CB.membersSort = k; cbPaneMembers(); }
+async function _cbMemberSet(i, body) {
+  const m = CB.members[i];
+  try { await api(_cbPath('/member/' + Number(m.tg_user_id)), {method: 'POST', body: JSON.stringify(body)}); toast('✅ Сохранено'); cbPaneMembers(); }
+  catch (e) { toast('⚠️ ' + errRu(e)); }
+}
+function cbMemberRole(i, role) { _cbMemberSet(i, {role}); }
+function cbMemberVerify(i) { _cbMemberSet(i, {verified: !CB.members[i].verified}); }
+async function cbMemberBan(i) {
+  if (!await askConfirm('Скрыть участника из каталога и рейтинга? Это не блокирует его в группе — для этого есть модерация.')) return;
+  _cbMemberSet(i, {banned: true});
+}
+async function cbCompanySave() {
+  try {
+    await api(_cbPath('/company'), {method: 'POST', body: JSON.stringify({name: _cbVal('cb-co-name'), category: _cbVal('cb-co-cat'),
+      description: _cbVal('cb-co-desc'), website: _cbVal('cb-co-web'), verified: _cbChk('cb-co-ver')})});
+    toast('✅ Сохранено'); cbPaneMembers();
+  } catch (e) { toast('⚠️ ' + errRu(e)); }
+}
+async function cbCompanyDel(id) {
+  if (!await askConfirm('Удалить компанию из каталога сообщества?')) return;
+  try { await api(_cbPath('/company/' + Number(id)), {method: 'DELETE'}); cbPaneMembers(); } catch (e) { toast('⚠️ ' + errRu(e)); }
+}
+
+// ── Маркетплейс ─────────────────────────────────────────────────────────────
+async function cbPaneMarket() {
+  let d;
+  try { d = await api(_cbPath('/listings?status=' + encodeURIComponent(CB.listingsStatus || ''))); } catch (e) { _cbPane(_cbErr(e)); return; }
+  let h = '<div class="filter-chips" style="padding:0 16px 8px;flex-wrap:wrap">' + [['pending', 'На проверке'], ['published', 'Опубликовано'], ['rejected', 'Отклонено'], ['', 'Все']].map(([k, l]) =>
+    `<div class="chip${CB.listingsStatus === k ? ' on' : ''}" onclick="cbListingsFilter('${k}')">${l}</div>`).join('') + '</div>';
+  h += '<div class="lst">';
+  if (!(d.items || []).length) h += '<div class="empty">Пусто. Участники публикуют командами /offer, /request, /job, /cv, /project, /partner — публикации приходят сюда на проверку.</div>';
+  for (const l of d.items || []) {
+    h += `<div class="row"><div class="row-body"><div class="row-title">${esc(l.kind_label)}: ${esc(l.title)}</div>` +
+      `<div class="row-sub">${esc(l.status_label)} · ${esc(l.author_name || '—')}${l.author_verified ? ' ✅' : ''}${l.author_reputation ? ' · репутация ' + l.author_reputation : ''} · ${_cbDate(l.created_at)}` +
+      (l.body ? `<div style="white-space:pre-wrap;margin-top:4px">${esc(l.body)}</div>` : '') +
+      (l.reject_reason ? `<div style="color:var(--orange)">${esc(l.reject_reason)}</div>` : '') + '</div>' +
+      (['pending', 'approved'].includes(l.status) ? `<div>${UI.button('✅ Опубликовать', 'cbListingApprove', l.id)} ${UI.button('❌ Отклонить', 'cbListingReject', l.id)}</div>` : '') +
+      (l.status === 'published' ? `<div>${UI.button('Закрыть', 'cbListingClose', l.id)}</div>` : '') + '</div></div>';
+  }
+  h += '</div><div class="sec">Опубликовать от администрации</div>' + _cbCard(
+    `<select id="cb-ls-kind" class="inp">${Object.entries(d.kinds || {}).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('')}</select>` +
+    'Заголовок<input id="cb-ls-title" class="inp">Текст<textarea id="cb-ls-body" class="inp" rows="5"></textarea>' + _cbBtn('📣 Опубликовать', 'cbListingCreate()'));
+  _cbPane(h);
+}
+function cbListingsFilter(k) { CB.listingsStatus = k; cbPaneMarket(); }
+async function _cbListingDecision(id, decision, reason) {
+  try {
+    await api(_cbPath('/listing/' + Number(id) + '/decision'), {method: 'POST', body: JSON.stringify({decision, reason: reason || ''})});
+    toast(decision === 'approve' ? '📣 Одобрено — публикуется' : 'Готово'); cbPaneMarket();
+  } catch (e) { toast('⚠️ ' + errRu(e)); }
+}
+function cbListingApprove(id) { _cbListingDecision(id, 'approve'); }
+function cbListingReject(id) { const r = prompt('Причина отказа (увидите в журнале модерации)', ''); if (r !== null) _cbListingDecision(id, 'reject', r); }
+function cbListingClose(id) { _cbListingDecision(id, 'close'); }
+async function cbListingCreate() {
+  try {
+    await api(_cbPath('/listing'), {method: 'POST', body: JSON.stringify({kind: _cbVal('cb-ls-kind'), title: _cbVal('cb-ls-title'), body: _cbVal('cb-ls-body')})});
+    toast('📣 Публикуется'); cbPaneMarket();
+  } catch (e) { toast('⚠️ ' + errRu(e)); }
+}
+
+// ── Модерация и закрытые клубы ──────────────────────────────────────────────
+async function cbPaneModeration() {
+  let d, cl;
+  try { [d, cl] = await Promise.all([api(_cbPath('/moderation')), api(_cbPath('/clubs'))]); } catch (e) { _cbPane(_cbErr(e)); return; }
+  const m = CB.cfg.moderation || {};
+  const g = (d.guard || {}).settings || {};
+  const chk = (k, l) => `<label style="display:block;padding:3px 0"><input type="checkbox" id="cbm-${k}" ${(m[k] ?? g[k]) ? 'checked' : ''}> ${esc(l)}</label>`;
+  const num = (k, l) => `<div>${esc(l)} <input class="inp" style="width:90px;display:inline-block" type="number" id="cbm-${k}" value="${Number(m[k] ?? g[k] ?? 0)}"></div>`;
+  let h = _cbCard('<div style="font-weight:600">Модерация группы</div>' +
+    _cbHint(d.guard ? (d.guard.is_active ? '«Охрана чатов» активна в этой группе.' : 'Охрана выключена — бот не администратор или был удалён.') : 'Охрана включится при развёртывании.') +
+    chk('captcha', 'Капча новичку «Я не бот»') + num('captcha_timeout', 'Время на капчу, сек') +
+    chk('antiflood', 'Антифлуд') + num('flood_count', 'Сообщений…') + num('flood_window', '…за секунд') +
+    chk('antispam_links', 'Удалять ссылки от не-админов') + chk('antispam_forward', 'Удалять пересылки от не-админов') +
+    chk('newbie_restrict', 'Новичкам — без медиа и ссылок первые минуты') + num('newbie_minutes', 'Минут ограничения') +
+    num('max_warns', 'Предупреждений до наказания') +
+    `<div>Наказание <select id="cbm-warn_action" class="inp" style="width:auto;display:inline-block">${[['mute', 'ограничить'], ['kick', 'исключить'], ['ban', 'заблокировать']].map(([v, l]) => `<option value="${v}"${(m.warn_action || g.warn_action) === v ? ' selected' : ''}>${l}</option>`).join('')}</select></div>` +
+    'Стоп-слова (через запятую)<textarea id="cbm-stopwords" class="inp" rows="2">' + esc((m.stopwords || g.stopwords || []).join(', ')) + '</textarea>' +
+    _cbBtn('💾 Применить сейчас', 'cbModerationSave()') + _cbHint('Применяется сразу — без развёртывания.'));
+  h += `<div class="sec">Предупреждения · ${(d.warnings || []).length}</div><div class="lst">` + ((d.warnings || []).length ? d.warnings.slice(0, 30).map(w =>
+    `<div class="row"><div class="row-body"><div class="row-title">${esc(String(w.user_id))}</div><div class="row-sub">предупреждений: ${w.count}</div></div></div>`).join('') : '<div class="empty">Нет</div>') + '</div>';
+  h += '<div class="sec">Закрытые клубы</div>' + _cbCard('<div style="font-weight:600">Новый клуб — отдельная приватная группа</div>' +
+    _cbHint('Добавьте бота администратором в приватную группу клуба с правом «Пригласительные ссылки». Участники, подходящие под правило, получат персональные одноразовые ссылки.') +
+    'Группа клуба<input id="cb-club-chat" class="inp" placeholder="id -100… или @username">Название<input id="cb-club-title" class="inp">' +
+    '<label><input type="checkbox" id="cb-club-ver" checked> только верифицированные</label><br>Минимальная репутация<input id="cb-club-rep" class="inp" type="number" value="0">' +
+    _cbBtn('➕ Добавить клуб', 'cbClubSave()'));
+  h += '<div class="lst">' + ((cl.items || []).length ? cl.items.map(c =>
+    `<div class="row"><div class="row-body"><div class="row-title">🔐 ${esc(c.title)}</div><div class="row-sub">${c.access_rule.verified ? 'верифицированные' : 'все'}${c.access_rule.min_reputation ? ' · репутация от ' + c.access_rule.min_reputation : ''} · приглашено ${c.invited}</div>` +
+    `<div>${UI.button('Кто проходит', 'cbClubMembers', c.id)} ${UI.button('🔗 Разослать приглашения', 'cbClubInvite', c.id)}</div><div id="cb-club-m-${Number(c.id)}"></div></div></div>`).join('') : '<div class="empty">Клубов нет</div>') + '</div>';
+  h += '<div class="sec">Журнал модерации</div><div class="lst">' + ((d.mod_log || []).length ? d.mod_log.map(l =>
+    `<div class="row"><div class="row-body"><div class="row-title">${esc(l.action_label)}</div><div class="row-sub">${esc(l.details)} · ${esc(l.actor)} · ${_cbDate(l.created_at)}</div></div></div>`).join('') : '<div class="empty">Пусто</div>') + '</div>';
+  _cbPane(h);
+}
+async function cbModerationSave() {
+  const keys = ['captcha', 'antiflood', 'antispam_links', 'antispam_forward', 'newbie_restrict'];
+  const nums = ['captcha_timeout', 'flood_count', 'flood_window', 'newbie_minutes', 'max_warns'];
+  const mod = {};
+  keys.forEach(k => { mod[k] = _cbChk('cbm-' + k); });
+  nums.forEach(k => { mod[k] = Number(_cbVal('cbm-' + k)) || 1; });
+  mod.warn_action = _cbVal('cbm-warn_action');
+  mod.stopwords = _cbVal('cbm-stopwords').split(',').map(x => x.trim()).filter(Boolean);
+  try {
+    await api(_cbPath('/moderation'), {method: 'POST', body: JSON.stringify({moderation: mod})});
+    CB.cfg.moderation = Object.assign({}, CB.cfg.moderation, mod); CB.com.config.moderation = CB.cfg.moderation;
+    toast('✅ Модерация применена');
+  } catch (e) { toast('⚠️ ' + errRu(e)); }
+}
+async function cbClubSave() {
+  try {
+    await api(_cbPath('/club'), {method: 'POST', body: JSON.stringify({chat: _cbVal('cb-club-chat'), title: _cbVal('cb-club-title'),
+      rule: {verified: _cbChk('cb-club-ver'), min_reputation: Number(_cbVal('cb-club-rep')) || 0}})});
+    toast('✅ Клуб добавлен'); cbPaneModeration();
+  } catch (e) { toast('⚠️ ' + errRu(e)); }
+}
+async function cbClubMembers(id) {
+  const el = document.getElementById('cb-club-m-' + Number(id));
+  try {
+    const d = await api(_cbPath('/club/' + Number(id) + '/members'));
+    el.innerHTML = (d.items || []).length ? d.items.map(m => `<div>• ${esc(m.full_name || m.username || m.tg_user_id)}${esc(m.invite_link ? ' — ' + m.invite_link : ' — ещё не приглашён')}</div>`).join('') : _cbHint('Под правило пока никто не подходит.');
+  } catch (e) { el.innerHTML = _cbErr(e); }
+}
+async function cbClubInvite(id) {
+  if (!await askConfirm('Создать персональные одноразовые ссылки всем, кто проходит правило, и отправить их в личные сообщения (дойдёт тем, кто запускал бота)?')) return;
+  try { await api(_cbPath('/club/' + Number(id) + '/invite'), {method: 'POST', body: '{}'}); toast('🔐 Приглашения рассылаются — ход в «Развёртывании»'); }
+  catch (e) { toast('⚠️ ' + errRu(e)); }
+}
+
+// ── Автоматизация: ИИ-настройки, источники, операции ────────────────────────
+async function cbPaneAutomation() {
+  let ai;
+  try { ai = await api(_cbPath('/ai')); } catch (e) { _cbPane(_cbErr(e)); return; }
+  const s = ai.settings;
+  const days = ['понедельник', 'вторник', 'среда', 'четверг', 'пятница', 'суббота', 'воскресенье'];
+  let h = _cbCard('<div style="font-weight:600">Автономность ИИ-менеджера</div>' +
+    Object.entries(ai.autonomy).map(([k, l]) => `<label style="display:block;padding:4px 0"><input type="radio" name="cb-aut" value="${k}" ${s.autonomy === k ? 'checked' : ''}> ${esc(l)}</label>`).join(''));
+  h += _cbCard('<div style="font-weight:600">Расписание (время МСК)</div>' +
+    `<label style="display:block"><input type="checkbox" id="cba-daily" ${s.daily_digest ? 'checked' : ''}> ежедневный дайджест в</label><input id="cba-dh" class="inp" type="number" min="0" max="23" value="${Number(s.daily_hour)}">` +
+    `<label style="display:block;margin-top:6px"><input type="checkbox" id="cba-weekly" ${s.weekly_digest ? 'checked' : ''}> еженедельный дайджест</label>` +
+    `<select id="cba-wd" class="inp">${days.map((d, i) => `<option value="${i}"${Number(s.weekly_day) === i ? ' selected' : ''}>${d}</option>`).join('')}</select>` +
+    `<input id="cba-wh" class="inp" type="number" min="0" max="23" value="${Number(s.weekly_hour)}">` +
+    `Раздел для дайджестов<select id="cba-sec" class="inp">${_cbSecOptions(s.digest_section, true)}</select>`);
+  h += _cbCard('<div style="font-weight:600">Стиль и проверка</div>' +
+    `Тон<input id="cba-tone" class="inp" value="${esc(s.tone)}">Аудитория<input id="cba-aud" class="inp" value="${esc(s.audience)}">` +
+    `Объём<select id="cba-len" class="inp">${[['short', 'коротко'], ['medium', 'средне'], ['long', 'подробно']].map(([v, l]) => `<option value="${v}"${s.length === v ? ' selected' : ''}>${l}</option>`).join('')}</select>` +
+    `<label style="display:block"><input type="checkbox" id="cba-emoji" ${s.emoji ? 'checked' : ''}> эмодзи</label>` +
+    `<label style="display:block"><input type="checkbox" id="cba-fc" ${s.fact_check ? 'checked' : ''}> проверять факты по источникам</label>` +
+    `Приоритетные темы (через запятую)<input id="cba-focus" class="inp" value="${esc((s.focus_topics || []).join(', '))}">` +
+    `Запрещено<input id="cba-forb" class="inp" value="${esc(s.forbidden)}">` + _cbBtn('💾 Сохранить настройки', 'cbAiSettingsSave()'));
+  h += '<div class="sec">Источники новостей (RSS/Atom)</div>' + _cbCard(
+    ((ai.sources || []).length ? ai.sources.map(x => `<div>• ${esc(x.title || x.url)} <span style="color:var(--hint)">${x.last_error ? '⚠️ ' + esc(x.last_error) : x.last_fetch_at ? 'ок, ' + _cbDate(x.last_fetch_at) : 'ещё не читался'}</span> ${UI.button('🗑', 'cbSourceDel', x.id)}</div>`).join('') : _cbHint('Источников нет.')) +
+    'Ссылка на ленту<input id="cba-src-url" class="inp" placeholder="https://…/rss">Название<input id="cba-src-title" class="inp">' + _cbBtn('➕ Добавить источник', 'cbSourceAdd()', 'sec'));
+  h += '<div class="sec">Мониторинг операций</div><div class="lst" id="cb-ops"></div>';
+  _cbPane(h);
+  cbLoadOps();
+}
+async function cbAiSettingsSave() {
+  const aut = document.querySelector('input[name="cb-aut"]:checked');
+  const body = {autonomy: aut ? aut.value : 'review', daily_digest: _cbChk('cba-daily'), daily_hour: Number(_cbVal('cba-dh')),
+    weekly_digest: _cbChk('cba-weekly'), weekly_day: Number(_cbVal('cba-wd')), weekly_hour: Number(_cbVal('cba-wh')),
+    digest_section: _cbVal('cba-sec'), tone: _cbVal('cba-tone'), audience: _cbVal('cba-aud'), length: _cbVal('cba-len'),
+    emoji: _cbChk('cba-emoji'), fact_check: _cbChk('cba-fc'), forbidden: _cbVal('cba-forb'),
+    focus_topics: _cbVal('cba-focus').split(',').map(x => x.trim()).filter(Boolean)};
+  try { await api(_cbPath('/ai/settings'), {method: 'PUT', body: JSON.stringify(body)}); toast('✅ Настройки сохранены'); }
+  catch (e) { toast('⚠️ ' + errRu(e)); }
+}
+async function cbSourceAdd() {
+  try { await api(_cbPath('/ai/source'), {method: 'POST', body: JSON.stringify({url: _cbVal('cba-src-url'), title: _cbVal('cba-src-title')})}); cbPaneAutomation(); }
+  catch (e) { toast('⚠️ ' + errRu(e)); }
+}
+async function cbSourceDel(id) {
+  if (!await askConfirm('Удалить источник новостей? ИИ-менеджер перестанет его читать.')) return;
+  try { await api(_cbPath('/ai/source/' + Number(id)), {method: 'DELETE'}); cbPaneAutomation(); } catch (e) { toast('⚠️ ' + errRu(e)); }
+}
+
+// ── Аналитика ───────────────────────────────────────────────────────────────
+async function cbPaneAnalytics() {
+  const days = CB.days || 30;
+  let d;
+  try { d = await api(_cbPath('/analytics?days=' + days)); } catch (e) { _cbPane(_cbErr(e)); return; }
+  const m = d.members || {};
+  let h = '<div style="padding:0 16px 8px">' + UI.segmented([{value: 7, label: '7 дней'}, {value: 30, label: '30 дней'}, {value: 90, label: '90 дней'}], days, 'cbDays') + '</div>';
+  h += UI.stats([
+    {ico: '👥', label: 'Участников', value: m.members ?? null, sub: `+${m.new_7d || 0} за неделю`},
+    {ico: '💬', label: 'Активных за 7 дней', value: m.active_7d ?? null},
+    {ico: '🪪', label: 'Заполнили профиль', value: m.profiles ?? null},
+    {ico: '📣', label: 'Опубликовано предложений', value: (d.listings || {}).published ?? null},
+  ]);
+  const max = Math.max(1, ...(d.daily || []).map(x => x.messages));
+  h += '<div class="sec">Сообщения по дням</div>' + _cbCard((d.daily || []).length ? '<div style="display:flex;align-items:flex-end;gap:2px;height:110px">' +
+    d.daily.map(x => `<div title="${esc(x.day)}: ${x.messages} сообщ., +${x.joins} / −${x.leaves}" style="flex:1;background:var(--accent,#5b8cff);border-radius:3px 3px 0 0;min-height:2px;height:${Math.round(100 * x.messages / max)}%"></div>`).join('') + '</div>' +
+    `<div style="font-size:var(--fs-sm);color:var(--hint)">Вступили: ${d.daily.reduce((a, x) => a + x.joins, 0)} · вышли: ${d.daily.reduce((a, x) => a + x.leaves, 0)}</div>` : _cbHint('Данные появятся, когда в группе начнут писать.'));
+  h += '<div class="sec">Активность разделов</div><div class="lst">' + (d.sections || []).map(s =>
+    `<div class="row"><div class="row-body"><div class="row-title">${esc(s.title)}${s.closed ? ' 🔒' : ''}</div><div class="row-sub">сообщений: ${s.messages}</div></div></div>`).join('') + '</div>';
+  if ((d.structure_tips || []).length) h += '<div class="sec">Что улучшить</div>' + d.structure_tips.map(s => _cbCard(esc(s))).join('');
+  h += '<div class="sec">Лидеры репутации</div><div class="lst">' + ((d.top_members || []).filter(x => x.reputation > 0).map(x =>
+    `<div class="row"><div class="row-body"><div class="row-title">${esc(x.full_name || x.username || x.tg_user_id)} ${x.verified ? '✅' : ''}</div><div class="row-sub">репутация ${x.reputation} · сообщений ${x.messages}</div></div></div>`).join('') || '<div class="empty">Пока никого</div>') + '</div>';
+  h += '<div class="sec">Интересы участников</div>' + _cbCard((d.interests || []).map(i => `${esc(i.label)} (${i.count})`).join(' · ') || _cbHint('Нет данных'));
+  _cbPane(h);
+}
+function cbDays(v) { CB.days = Number(v); cbPaneAnalytics(); }
+
+// ── Настройки ───────────────────────────────────────────────────────────────
+function cbPaneSettings() {
+  const c = CB.com, info = c.chat_info || {};
+  let h = _cbCard('<div style="font-weight:600">Группа</div>' +
+    `<div>${esc(info.title || c.title)}${info.username ? ' · @' + esc(info.username) : ''}</div>` +
+    `<div style="color:var(--hint);font-size:var(--fs-sm)">id ${esc(String(c.tg_chat_id))} · темы ${info.is_forum ? 'включены' : 'выключены'}</div>` +
+    ((info.missing_rights || []).length ? `<div style="color:var(--orange)">Не хватает прав бота: ${esc(info.missing_rights.join(', '))}</div>` : '') +
+    _cbBtn('🔄 Проверить группу и права', 'cbRecheck()', 'sec') +
+    (_cbAddBotLink() ? `<a class="btn btn-sec" style="display:inline-block;margin:4px 0" href="${esc(_cbAddBotLink())}" target="_blank" rel="noopener">➕ Выдать боту права заново</a>` : ''));
+  h += _cbCard('<div style="font-weight:600">Шаблон</div>' + `<div>Создано из: ${esc(c.template_key || '—')}</div>` + _cbBtn('💾 Сохранить как шаблон', 'cbSaveAsTemplate()', 'sec'));
+  h += _cbCard('<div style="font-weight:600">Журнал развёртывания</div>' +
+    `<div>Элементов развёрнуто: ${(CB.ledger || {}).done || 0}${(CB.ledger || {}).failed ? ', с ошибкой: ' + CB.ledger.failed : ''}${(CB.ledger || {}).claimed ? ', прервано: ' + CB.ledger.claimed : ''}</div>`);
+  h += _cbCard('<div style="font-weight:600">Архив</div>' + _cbHint('Сообщество уйдёт из списка; группа и всё, что в ней создано, останутся в Telegram.') + _cbBtn('🗄 В архив', 'cbArchive()', 'sec'));
+  _cbPane(h);
+}
+async function cbArchive() {
+  if (!await askConfirm('Убрать сообщество в архив? В Telegram ничего не удаляется.')) return;
+  try { await api(_cbPath(''), {method: 'DELETE'}); cbBack(); cbLoadOverview(); } catch (e) { toast('⚠️ ' + errRu(e)); }
+}

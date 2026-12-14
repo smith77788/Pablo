@@ -11634,6 +11634,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     app.router.add_delete("/api/miniapp/editorial/policy", editorial_policy_reset)
     app.router.add_post("/api/miniapp/editorial/review", editorial_review_draft)
     # ── Прокси ───────────────────────────────────────────────────────────────
+    from services import mini_app_community_builder
+    mini_app_community_builder.setup_routes(app, pool)
     mini_app_proxies.setup_routes(app, pool)
     mini_app_uch.setup_routes(app, pool)
     from services import mini_app_contact_agent

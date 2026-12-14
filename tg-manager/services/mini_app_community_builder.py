@@ -1,0 +1,801 @@
+"""Маршруты Community Builder Workspace (экран screens/community_builder.js).
+
+Все ручки сообщества проверяют владельца ДО чтения (`_own`), id берётся из
+адреса. Изменения, которые трогают Telegram (развёртывание, публикация,
+приглашения в клуб), не выполняются здесь: они ставятся операциями в общую
+очередь (`operation_bus.submit`) и исполняются воркером с журналом,
+прогрессом и отменой.
+
+Слепок маршрутов — tests/test_miniapp_routes_are_not_lost.py.
+"""
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from typing import Any
+
+from aiohttp import web
+
+
+def setup_routes(app: web.Application, pool) -> None:
+    from services.mini_app_api import _INTERNAL_ERROR, _err, _get_uid, _json_resp, log
+    from services import community_ai as cai
+    from services import community_builder as cb
+    from services import community_society as soc
+    from services import community_templates as ct
+
+    # ── общие помощники ──────────────────────────────────────────────────
+    async def _body(request: web.Request) -> dict[str, Any]:
+        try:
+            data = await request.json()
+        except Exception:
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def _int(v: Any, default: int | None = None) -> int | None:
+        try:
+            return int(str(v).strip())
+        except (TypeError, ValueError):
+            return default
+
+    async def _own(request: web.Request) -> tuple[int | None, int | None, web.Response | None]:
+        uid = _get_uid(request)
+        if not uid:
+            return None, None, _err("Unauthorized", 401)
+        cid = _int(request.match_info.get("cid"))
+        if cid is None:
+            return uid, None, _err("Неверный идентификатор сообщества", 400)
+        if not await soc.own_community(pool, uid, cid):
+            return uid, None, _err("Сообщество не найдено", 404)
+        return uid, cid, None
+
+    def _dt(v: Any) -> datetime | None:
+        if not v:
+            return None
+        try:
+            d = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+        except ValueError:
+            raise ValueError("Неверная дата")
+        return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+
+    def _tg():
+        import aiohttp
+        from config import BOT_TOKEN
+        sess = aiohttp.ClientSession()
+        return sess, cb.BotApiTelegram(sess, BOT_TOKEN), int(str(BOT_TOKEN).split(":", 1)[0])
+
+    _BOT_ME: dict[str, Any] = {}
+
+    async def _bot_username(tg) -> str:
+        if "username" not in _BOT_ME:
+            try:
+                me = await tg.call("getMe")
+                _BOT_ME["username"] = me.get("username") or ""
+            except cb.TgError:
+                return ""
+        return _BOT_ME["username"]
+
+    async def _submit(uid: int, op_type: str, params: dict[str, Any], *, total: int = 0,
+                      scheduled_for: datetime | None = None) -> int:
+        from services import operation_bus
+        return await operation_bus.submit(pool, uid, op_type, params, total_items=total,
+                                          scheduled_for=scheduled_for)
+
+    # ── обзор, шаблоны ───────────────────────────────────────────────────
+    async def cb_overview(request: web.Request) -> web.Response:
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            communities = await cb.list_communities(pool, uid)
+            attached = {c["tg_chat_id"] for c in communities}
+            rows = await pool.fetch(
+                "SELECT chat_id, title, username FROM guard_chats WHERE owner_id=$1 AND is_active "
+                "ORDER BY updated_at DESC LIMIT 100", uid)
+            candidates = [dict(r) for r in rows if r["chat_id"] not in attached]
+            sess, tg, _ = _tg()
+            try:
+                bot_username = await _bot_username(tg)
+            finally:
+                await sess.close()
+            return _json_resp({"communities": communities, "candidates": candidates,
+                               "templates": await cb.list_templates(pool, uid),
+                               "bot_username": bot_username, "parts": cb.PARTS,
+                               "required_rights": list(cb.REQUIRED_BOT_RIGHTS.values()),
+                               "kinds": ct.TEMPLATE_KINDS})
+        except Exception:
+            log.exception("cb_overview uid=%s", uid)
+            return _err(_INTERNAL_ERROR, 500)
+
+    async def cb_template_get(request: web.Request) -> web.Response:
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        t = await cb.get_template(pool, uid, request.match_info["key"])
+        if not t:
+            return _err("Шаблон не найден", 404)
+        return _json_resp({"template": t, "permission_labels": ct.PERMISSION_LABELS})
+
+    async def cb_template_save(request: web.Request) -> web.Response:
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        data = await _body(request)
+        raw = data.get("config")
+        if isinstance(data.get("json"), str):
+            raw = data["json"]
+        try:
+            res = await cb.save_template(pool, uid, raw, key=str(data.get("key") or ""),
+                                         title=str(data.get("title") or ""))
+        except ct.ConfigError as e:
+            return _err(str(e), 400)
+        return _json_resp({"ok": True, **res})
+
+    async def cb_template_delete(request: web.Request) -> web.Response:
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        ok = await cb.delete_template(pool, uid, request.match_info["key"])
+        return _json_resp({"ok": ok}) if ok else _err("Шаблон не найден или встроенный", 404)
+
+    async def cb_template_export(request: web.Request) -> web.Response:
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        t = await cb.get_template(pool, uid, request.match_info["key"])
+        if not t:
+            return _err("Шаблон не найден", 404)
+        return _json_resp({"json": ct.export_json(t), "filename": f"{t['key']}.json"})
+
+    # ── группа: проверка и привязка ──────────────────────────────────────
+    async def _inspect_for(uid: int, chat: Any) -> dict[str, Any]:
+        sess, tg, bot_id = _tg()
+        try:
+            res = await cb.inspect_chat(tg, chat, bot_id)
+            if res.get("chat_id"):
+                try:
+                    me = await tg.call("getChatMember", chat_id=res["chat_id"], user_id=uid)
+                    res["owner_is_admin"] = me.get("status") in ("creator", "administrator")
+                except cb.TgError:
+                    res["owner_is_admin"] = False
+                if not res["owner_is_admin"]:
+                    res["ok"] = False
+                    res["problems"].insert(0, "Вы не администратор этой группы — привязать её может только админ.")
+            res["bot_username"] = await _bot_username(tg)
+            return res
+        finally:
+            await sess.close()
+
+    def _chat_ref(v: Any) -> Any:
+        s = str(v or "").strip()
+        if s.startswith("https://t.me/"):
+            s = "@" + s.split("/")[3]
+        if s.lstrip("-").isdigit():
+            return int(s)
+        return s if s.startswith("@") else ("@" + s if s else "")
+
+    async def cb_inspect(request: web.Request) -> web.Response:
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        ref = _chat_ref((await _body(request)).get("chat"))
+        if not ref:
+            return _err("Укажите группу: @username, ссылку или числовой id", 400)
+        try:
+            return _json_resp(await _inspect_for(uid, ref))
+        except Exception:
+            log.exception("cb_inspect uid=%s", uid)
+            return _err("Не удалось проверить группу — повторите через минуту", 409)
+
+    async def cb_create(request: web.Request) -> web.Response:
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        data = await _body(request)
+        ref = _chat_ref(data.get("chat"))
+        tkey = str(data.get("template_key") or "infragram_society")
+        if not ref:
+            return _err("Выберите группу", 400)
+        try:
+            info = await _inspect_for(uid, ref)
+        except Exception:
+            log.exception("cb_create inspect uid=%s", uid)
+            return _err("Не удалось проверить группу — повторите через минуту", 409)
+        if not info.get("chat_id"):
+            return _err("; ".join(info.get("problems") or ["Группа недоступна боту"]), 400)
+        if not info.get("owner_is_admin"):
+            return _err("Вы не администратор этой группы", 403)
+        try:
+            com = await cb.create_community(
+                pool, uid, int(info["chat_id"]), tkey,
+                chat_info={k: info.get(k) for k in ("title", "username", "description", "is_forum",
+                                                    "missing_rights", "problems")},
+                overrides={"title": data.get("title"), "description": data.get("description")})
+            await soc.kb_seed_from_config(pool, com["id"], com["config"])
+        except ct.ConfigError as e:
+            return _err(str(e), 400)
+        return _json_resp({"ok": True, "community": com, "check": info})
+
+    # ── сообщество ───────────────────────────────────────────────────────
+    async def cb_get(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        com = await cb.get_community(pool, uid, cid)
+        ledger = await cb.deploy_items(pool, cid)
+        com["ai_settings"] = cai.merge_settings(com.get("ai_settings"))
+        com["threads"] = await cb.section_threads(pool, cid)
+        username = (com.get("chat_info") or {}).get("username") or ""
+        com["links"] = {k: cb.topic_link(com["tg_chat_id"], v, username) for k, v in com["threads"].items()}
+        stats = {"done": sum(1 for r in ledger.values() if r["status"] == "done"),
+                 "failed": sum(1 for r in ledger.values() if r["status"] == "failed"),
+                 "claimed": sum(1 for r in ledger.values() if r["status"] == "claimed")}
+        return _json_resp({"community": com, "ledger_stats": stats,
+                           "permission_labels": ct.PERMISSION_LABELS})
+
+    async def cb_config_put(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        try:
+            cfg = await cb.save_config(pool, uid, cid, (await _body(request)).get("config"))
+        except ct.ConfigError as e:
+            return _err(str(e), 400)
+        return _json_resp({"ok": True, "config": cfg})
+
+    async def cb_apply_template(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        try:
+            cfg = await cb.apply_template(pool, uid, cid, str((await _body(request)).get("template_key") or ""))
+        except ct.ConfigError as e:
+            return _err(str(e), 400)
+        await soc.kb_seed_from_config(pool, cid, cfg)
+        return _json_resp({"ok": True, "config": cfg})
+
+    async def cb_save_as_template(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        com = await cb.get_community(pool, uid, cid)
+        data = await _body(request)
+        try:
+            res = await cb.save_template(pool, uid, com["config"], title=str(data.get("title") or com["title"]))
+        except ct.ConfigError as e:
+            return _err(str(e), 400)
+        return _json_resp({"ok": True, **res})
+
+    def _only_force(data: dict[str, Any]) -> tuple[list[str] | None, list[str] | None]:
+        only = [p for p in (data.get("only") or []) if p in cb.PARTS] or None
+        force = [str(k)[:120] for k in (data.get("force_keys") or [])][:50] or None
+        return only, force
+
+    async def cb_preview(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        only, force = _only_force(await _body(request))
+        com = await cb.get_community(pool, uid, cid)
+        try:
+            cfg = ct.validate_config(com["config"])
+        except ct.ConfigError as e:
+            return _err(str(e), 400)
+        items = cb.plan(cfg, await cb.deploy_items(pool, cid), chat_info=com.get("chat_info"),
+                        only=only, force_keys=force)
+        counts: dict[str, int] = {}
+        for it in items:
+            counts[it["action"]] = counts.get(it["action"], 0) + 1
+        return _json_resp({"items": items, "counts": counts})
+
+    async def cb_deploy(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        only, force = _only_force(await _body(request))
+        com = await cb.get_community(pool, uid, cid)
+        if com["status"] == "deploying" and com.get("last_op_id"):
+            st = await pool.fetchval("SELECT status FROM operation_queue WHERE id=$1 AND owner_id=$2",
+                                     com["last_op_id"], uid)
+            if st in ("pending", "running"):
+                return _json_resp({"ok": True, "op_id": com["last_op_id"], "already": True})
+        try:
+            ct.validate_config(com["config"])
+            op_id = await _submit(uid, "community_deploy",
+                                  {"community_id": cid, "only": only or [], "force_keys": force or []})
+        except ct.ConfigError as e:
+            return _err(str(e), 400)
+        except Exception as e:
+            log.exception("cb_deploy uid=%s cid=%s", uid, cid)
+            return _err(str(e) if isinstance(e, ValueError) else _INTERNAL_ERROR, 400 if isinstance(e, ValueError) else 500)
+        await pool.execute("UPDATE cb_communities SET last_op_id=$2, status='deploying', updated_at=now() "
+                           "WHERE id=$1", cid, op_id)
+        return _json_resp({"ok": True, "op_id": op_id})
+
+    async def cb_recheck(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        com = await cb.get_community(pool, uid, cid)
+        try:
+            info = await _inspect_for(uid, com["tg_chat_id"])
+        except Exception:
+            log.exception("cb_recheck uid=%s", uid)
+            return _err("Не удалось проверить группу — повторите через минуту", 409)
+        await pool.execute("UPDATE cb_communities SET chat_info=$2::jsonb, updated_at=now() WHERE id=$1",
+                           cid, json.dumps({k: info.get(k) for k in ("title", "username", "description", "is_forum",
+                                                                    "missing_rights", "problems")}, ensure_ascii=False))
+        return _json_resp(info)
+
+    async def cb_archive(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        await cb.archive_community(pool, uid, cid)
+        return _json_resp({"ok": True})
+
+    async def cb_ops(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        rows = await pool.fetch(
+            """SELECT id, op_type, status, done_items, total_items, created_at, finished_at, result
+               FROM operation_queue WHERE owner_id=$1 AND op_type LIKE 'community\\_%'
+                 AND params->>'community_id' = $2 ORDER BY id DESC LIMIT 40""", uid, str(cid))
+        out = []
+        for r in rows:
+            d = dict(r)
+            res = d.pop("result", None)
+            if isinstance(res, str):
+                try:
+                    res = json.loads(res)
+                except ValueError:
+                    res = {}
+            d["summary"] = (res or {}).get("summary") if isinstance(res, dict) else ""
+            out.append(d)
+        return _json_resp({"ops": out})
+
+    # ── участники, компании ──────────────────────────────────────────────
+    async def cb_members(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        q = request.query
+        ver = {"1": True, "0": False}.get(q.get("verified", ""))
+        res = await soc.list_members(pool, cid, q=q.get("q", ""), role=q.get("role", ""), verified=ver,
+                                     sort=q.get("sort", "activity"), limit=_int(q.get("limit"), 50) or 50,
+                                     offset=_int(q.get("offset"), 0) or 0)
+        res["roles"] = soc.ROLES
+        return _json_resp(res)
+
+    async def cb_member_set(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        mid = _int(request.match_info.get("mid"))
+        data = await _body(request)
+        try:
+            row = await soc.set_member(pool, cid, mid or 0, role=data.get("role"),
+                                       verified=data.get("verified"), verify_note=data.get("verify_note"),
+                                       banned=data.get("banned"), actor=f"владелец {uid}")
+        except ValueError as e:
+            return _err(str(e), 400)
+        return _json_resp({"ok": True, "member": row}) if row else _err("Участник не найден", 404)
+
+    async def cb_companies(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        return _json_resp({"items": await soc.list_companies(pool, cid, request.query.get("q", ""))})
+
+    async def cb_company_save(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        try:
+            return _json_resp({"ok": True, "company": await soc.save_company(pool, cid, await _body(request))})
+        except ValueError as e:
+            return _err(str(e), 400)
+
+    async def cb_company_delete(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        ok = await soc.delete_company(pool, cid, _int(request.match_info.get("oid"), 0) or 0)
+        return _json_resp({"ok": ok})
+
+    # ── маркетплейс ─────────────────────────────────────────────────────
+    async def cb_listings(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        q = request.query
+        return _json_resp({"items": await soc.list_listings(pool, cid, status=q.get("status", ""),
+                                                            kind=q.get("kind", ""), limit=100),
+                           "kinds": soc.LISTING_KINDS, "statuses": soc.LISTING_STATUSES})
+
+    async def cb_listing_create(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        data = await _body(request)
+        try:
+            row = await soc.create_listing(pool, cid, str(data.get("kind") or "offer"),
+                                           title=str(data.get("title") or ""), body=str(data.get("body") or ""),
+                                           author_name=str(data.get("author_name") or "Администрация"),
+                                           tags=data.get("tags") or [], source="owner", status="approved")
+        except ValueError as e:
+            return _err(str(e), 400)
+        op_id = await _submit(uid, "community_publish", {"community_id": cid, "target": "listing", "id": row["id"]},
+                              total=1)
+        return _json_resp({"ok": True, "listing": row, "op_id": op_id})
+
+    async def cb_listing_decision(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        lid = _int(request.match_info.get("lid"), 0) or 0
+        data = await _body(request)
+        decision = str(data.get("decision") or "")
+        try:
+            row = await soc.moderate_listing(pool, cid, lid, decision, str(data.get("reason") or ""),
+                                             actor=f"владелец {uid}")
+        except ValueError as e:
+            return _err(str(e), 400)
+        if not row:
+            return _err("Публикация не найдена или уже обработана", 404)
+        op_id = None
+        if decision == "approve":
+            op_id = await _submit(uid, "community_publish", {"community_id": cid, "target": "listing", "id": lid},
+                                  total=1)
+        return _json_resp({"ok": True, "listing": row, "op_id": op_id})
+
+    # ── база знаний ─────────────────────────────────────────────────────
+    async def cb_kb(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        return _json_resp({"items": await soc.kb_list(pool, cid, q=request.query.get("q", ""),
+                                                      status=request.query.get("status", ""))})
+
+    async def cb_kb_save(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        try:
+            return _json_resp({"ok": True, "article": await soc.kb_save(pool, cid, await _body(request))})
+        except ValueError as e:
+            return _err(str(e), 400)
+
+    async def cb_kb_delete(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        return _json_resp({"ok": await soc.kb_delete(pool, cid, _int(request.match_info.get("aid"), 0) or 0)})
+
+    async def cb_kb_publish(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        aid = _int(request.match_info.get("aid"), 0) or 0
+        if not await pool.fetchval("SELECT 1 FROM cb_kb_articles WHERE id=$1 AND community_id=$2", aid, cid):
+            return _err("Материал не найден", 404)
+        op_id = await _submit(uid, "community_publish", {"community_id": cid, "target": "kb", "id": aid}, total=1)
+        return _json_resp({"ok": True, "op_id": op_id})
+
+    # ── опросы и мероприятия ────────────────────────────────────────────
+    async def cb_events(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        return _json_resp({"items": await soc.event_list(pool, cid)})
+
+    async def cb_event_save(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        try:
+            return _json_resp({"ok": True, "event": await soc.event_save(pool, cid, await _body(request))})
+        except ValueError as e:
+            return _err(str(e), 400)
+
+    async def cb_event_publish(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        eid = _int(request.match_info.get("eid"), 0) or 0
+        try:
+            when = _dt((await _body(request)).get("scheduled_for"))
+        except ValueError as e:
+            return _err(str(e), 400)
+        res = await pool.execute(
+            "UPDATE cb_events SET status=$3 WHERE id=$1 AND community_id=$2 AND status IN ('draft','failed')",
+            eid, cid, "scheduled" if when else "draft")
+        if res != "UPDATE 1":
+            return _err("Событие не найдено или уже опубликовано", 404)
+        op_id = await _submit(uid, "community_publish", {"community_id": cid, "target": "event", "id": eid},
+                              total=1, scheduled_for=when)
+        await pool.execute("UPDATE cb_events SET op_id=$2 WHERE id=$1", eid, op_id)
+        return _json_resp({"ok": True, "op_id": op_id})
+
+    # ── закрытые клубы ──────────────────────────────────────────────────
+    async def cb_clubs(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        return _json_resp({"items": await soc.club_list(pool, cid), "roles": soc.ROLES})
+
+    async def cb_club_save(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        data = await _body(request)
+        ref = _chat_ref(data.get("chat"))
+        if not ref:
+            return _err("Укажите приватную группу клуба", 400)
+        try:
+            info = await _inspect_for(uid, ref)
+        except Exception:
+            log.exception("cb_club inspect uid=%s", uid)
+            return _err("Не удалось проверить группу — повторите через минуту", 409)
+        if not info.get("chat_id") or not info.get("owner_is_admin"):
+            return _err("; ".join(info.get("problems") or ["Группа недоступна"]), 400)
+        if "Пригласительные ссылки" in (info.get("missing_rights") or []):
+            return _err("Дайте боту в группе клуба право «Пригласительные ссылки»", 400)
+        row = await soc.club_save(pool, cid, int(info["chat_id"]),
+                                  str(data.get("title") or info.get("title") or "Клуб"), data.get("rule") or {})
+        return _json_resp({"ok": True, "club": row})
+
+    async def cb_club_members(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        return _json_resp({"items": await soc.club_eligible_members(
+            pool, cid, _int(request.match_info.get("club"), 0) or 0)})
+
+    async def cb_club_invite(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        club = _int(request.match_info.get("club"), 0) or 0
+        if not await pool.fetchval("SELECT 1 FROM cb_clubs WHERE id=$1 AND community_id=$2", club, cid):
+            return _err("Клуб не найден", 404)
+        op_id = await _submit(uid, "community_club_invites", {"community_id": cid, "club_id": club})
+        return _json_resp({"ok": True, "op_id": op_id})
+
+    # ── аналитика, модерация ────────────────────────────────────────────
+    async def cb_analytics(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        com = await cb.get_community(pool, uid, cid)
+        stats = await soc.analytics(pool, cid, com["config"], await cb.section_threads(pool, cid),
+                                    days=_int(request.query.get("days"), 30) or 30)
+        stats["interests"] = await cai.top_interests(pool, cid, limit=15)
+        stats["structure_tips"] = cai.structure_suggestions(stats, com["config"])
+        return _json_resp(stats)
+
+    async def cb_modlog(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        com = await cb.get_community(pool, uid, cid)
+        from services import chat_guard
+        guard = await chat_guard.get_chat(pool, com["tg_chat_id"])
+        warns = await chat_guard.list_warnings(pool, com["tg_chat_id"], limit=50) if guard else []
+        return _json_resp({"mod_log": await soc.mod_log_list(pool, cid, limit=100),
+                           "guard": guard, "warnings": warns,
+                           "pending_listings": len(await soc.list_listings(pool, cid, status="pending", limit=100))})
+
+    async def cb_moderation_save(request: web.Request) -> web.Response:
+        """Приветствие и модерация: правка в конфигурации + сразу в «Охрану чатов»."""
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        com = await cb.get_community(pool, uid, cid)
+        data = await _body(request)
+        cfg = dict(com["config"])
+        if isinstance(data.get("welcome"), dict):
+            cfg["welcome"] = data["welcome"]
+        if isinstance(data.get("moderation"), dict):
+            cfg["moderation"] = {**(cfg.get("moderation") or {}), **data["moderation"]}
+        try:
+            cfg = await cb.save_config(pool, uid, cid, cfg)
+            settings = await cb.apply_moderation(pool, uid, com["tg_chat_id"], cfg, title=com["title"])
+        except ct.ConfigError as e:
+            return _err(str(e), 400)
+        return _json_resp({"ok": True, "guard": settings})
+
+    # ── ИИ-менеджер ─────────────────────────────────────────────────────
+    async def cb_ai(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        com = await cb.get_community(pool, uid, cid)
+        return _json_resp({"settings": cai.merge_settings(com.get("ai_settings")),
+                           "autonomy": cai.AUTONOMY, "kinds": cai.DRAFT_KINDS,
+                           "statuses": cai.DRAFT_STATUSES,
+                           "drafts": await cai.list_drafts(pool, cid, request.query.get("status", "")),
+                           "sources": await cai.list_sources(pool, cid)})
+
+    async def cb_ai_settings(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        com = await cb.get_community(pool, uid, cid)
+        s = cai.clean_settings(await _body(request), com.get("ai_settings"))
+        await cai.save_settings(pool, cid, s)
+        return _json_resp({"ok": True, "settings": s})
+
+    async def cb_ai_generate(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        com = await cb.get_community(pool, uid, cid)
+        data = await _body(request)
+        try:
+            d = await cai.generate_draft(pool, com, str(data.get("kind") or "post"),
+                                         section_key=str(data.get("section_key") or ""),
+                                         topic=str(data.get("topic") or ""),
+                                         kb_article_id=_int(data.get("kb_article_id")))
+        except ValueError as e:
+            return _err(str(e), 400)
+        except Exception:
+            log.exception("cb_ai_generate uid=%s", uid)
+            return _err(_INTERNAL_ERROR, 500)
+        if d.get("error"):
+            return _err(d.get("error") or "Черновик не создан", 400)
+        return _json_resp({"ok": True, "draft": d})
+
+    async def cb_ai_digest(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        com = await cb.get_community(pool, uid, cid)
+        period = "daily" if (await _body(request)).get("period") == "daily" else "weekly"
+        d = await cai.build_digest(pool, com, period, manual=True)
+        if not d:
+            return _err("За этот период в сообществе не было событий — дайджест был бы пустым", 404)
+        return _json_resp({"ok": True, "draft": d})
+
+    async def cb_ai_draft_create(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        data = await _body(request)
+        try:
+            d = await cai.create_manual_draft(pool, cid, kind=str(data.get("kind") or "post"),
+                                              section_key=str(data.get("section_key") or ""),
+                                              title=str(data.get("title") or ""), body=str(data.get("body") or ""))
+        except ValueError as e:
+            return _err(str(e), 400)
+        return _json_resp({"ok": True, "draft": d})
+
+    async def cb_ai_draft_edit(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        data = await _body(request)
+        d = await cai.edit_draft(pool, cid, _int(request.match_info.get("did"), 0) or 0,
+                                 title=str(data.get("title") or ""), body=str(data.get("body") or ""),
+                                 section_key=str(data.get("section_key") or ""))
+        return _json_resp({"ok": True, "draft": d}) if d else _err("Черновик не найден или уже опубликован", 404)
+
+    async def cb_ai_draft_publish(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        com = await cb.get_community(pool, uid, cid)
+        try:
+            when = _dt((await _body(request)).get("scheduled_for"))
+            op_id = await cai.approve_and_publish(pool, com, _int(request.match_info.get("did"), 0) or 0,
+                                                  scheduled_for=when, actor=f"владелец {uid}")
+        except ValueError as e:
+            return _err(str(e), 400)
+        return _json_resp({"ok": True, "op_id": op_id})
+
+    async def cb_ai_draft_reject(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        did = _int(request.match_info.get("did"), 0) or 0
+        res = await pool.execute("UPDATE cb_ai_drafts SET status='rejected' WHERE id=$1 AND community_id=$2 "
+                                 "AND status IN ('draft','approved','failed')", did, cid)
+        if res != "UPDATE 1":
+            return _err("Черновик не найден или уже опубликован", 404)
+        await soc.mod_log(pool, cid, f"владелец {uid}", "draft_reject", None, f"черновик №{did}")
+        return _json_resp({"ok": True})
+
+    async def cb_ai_source_add(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        data = await _body(request)
+        try:
+            return _json_resp({"ok": True, "source": await cai.add_source(
+                pool, cid, str(data.get("url") or ""), str(data.get("title") or ""))})
+        except ValueError as e:
+            return _err(str(e), 400)
+
+    async def cb_ai_source_delete(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        return _json_resp({"ok": await cai.delete_source(pool, cid, _int(request.match_info.get("sid"), 0) or 0)})
+
+    async def cb_ai_insights(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        com = await cb.get_community(pool, uid, cid)
+        stats = await soc.analytics(pool, cid, com["config"], await cb.section_threads(pool, cid), days=14)
+        return _json_resp({
+            "interests": await cai.top_interests(pool, cid, limit=15),
+            "inactive_sections": stats["inactive_sections"],
+            "structure_tips": cai.structure_suggestions(stats, com["config"]),
+            "opportunities": await cai.match_opportunities(pool, cid, limit=30),
+            "partners": await cai.match_partners(pool, cid, limit=30),
+            "stale_kb": await cai.stale_kb(pool, cid),
+            "performance": await cai.draft_performance(pool, cid),
+            "content_plan": cai.merge_settings(com.get("ai_settings")).get("content_plan") or [],
+        })
+
+    async def cb_ai_plan(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        com = await cb.get_community(pool, uid, cid)
+        stats = await soc.analytics(pool, cid, com["config"], await cb.section_threads(pool, cid), days=14)
+        days = max(3, min(_int((await _body(request)).get("days"), 7) or 7, 30))
+        return _json_resp({"ok": True, "plan": await cai.content_plan(pool, com, stats, days)})
+
+    app.router.add_get("/api/miniapp/cb/overview", cb_overview)
+    app.router.add_get("/api/miniapp/cb/template/{key}", cb_template_get)
+    app.router.add_post("/api/miniapp/cb/template", cb_template_save)
+    app.router.add_delete("/api/miniapp/cb/template/{key}", cb_template_delete)
+    app.router.add_get("/api/miniapp/cb/template/{key}/export", cb_template_export)
+    app.router.add_post("/api/miniapp/cb/inspect", cb_inspect)
+    app.router.add_post("/api/miniapp/cb/community", cb_create)
+    app.router.add_get("/api/miniapp/cb/community/{cid}", cb_get)
+    app.router.add_put("/api/miniapp/cb/community/{cid}/config", cb_config_put)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/apply_template", cb_apply_template)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/save_as_template", cb_save_as_template)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/preview", cb_preview)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/deploy", cb_deploy)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/recheck", cb_recheck)
+    app.router.add_delete("/api/miniapp/cb/community/{cid}", cb_archive)
+    app.router.add_get("/api/miniapp/cb/community/{cid}/ops", cb_ops)
+    app.router.add_get("/api/miniapp/cb/community/{cid}/members", cb_members)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/member/{mid}", cb_member_set)
+    app.router.add_get("/api/miniapp/cb/community/{cid}/companies", cb_companies)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/company", cb_company_save)
+    app.router.add_delete("/api/miniapp/cb/community/{cid}/company/{oid}", cb_company_delete)
+    app.router.add_get("/api/miniapp/cb/community/{cid}/listings", cb_listings)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/listing", cb_listing_create)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/listing/{lid}/decision", cb_listing_decision)
+    app.router.add_get("/api/miniapp/cb/community/{cid}/kb", cb_kb)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/kb", cb_kb_save)
+    app.router.add_delete("/api/miniapp/cb/community/{cid}/kb/{aid}", cb_kb_delete)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/kb/{aid}/publish", cb_kb_publish)
+    app.router.add_get("/api/miniapp/cb/community/{cid}/events", cb_events)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/event", cb_event_save)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/event/{eid}/publish", cb_event_publish)
+    app.router.add_get("/api/miniapp/cb/community/{cid}/clubs", cb_clubs)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/club", cb_club_save)
+    app.router.add_get("/api/miniapp/cb/community/{cid}/club/{club}/members", cb_club_members)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/club/{club}/invite", cb_club_invite)
+    app.router.add_get("/api/miniapp/cb/community/{cid}/analytics", cb_analytics)
+    app.router.add_get("/api/miniapp/cb/community/{cid}/moderation", cb_modlog)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/moderation", cb_moderation_save)
+    app.router.add_get("/api/miniapp/cb/community/{cid}/ai", cb_ai)
+    app.router.add_put("/api/miniapp/cb/community/{cid}/ai/settings", cb_ai_settings)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/ai/generate", cb_ai_generate)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/ai/digest", cb_ai_digest)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/ai/draft", cb_ai_draft_create)
+    app.router.add_put("/api/miniapp/cb/community/{cid}/ai/draft/{did}", cb_ai_draft_edit)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/ai/draft/{did}/publish", cb_ai_draft_publish)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/ai/draft/{did}/reject", cb_ai_draft_reject)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/ai/source", cb_ai_source_add)
+    app.router.add_delete("/api/miniapp/cb/community/{cid}/ai/source/{sid}", cb_ai_source_delete)
+    app.router.add_get("/api/miniapp/cb/community/{cid}/ai/insights", cb_ai_insights)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/ai/plan", cb_ai_plan)
