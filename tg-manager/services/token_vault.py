@@ -96,14 +96,109 @@ def _key() -> bytes:
     return hashlib.sha256(raw.encode()).digest()
 
 
+# ── Envelope-шифрование через внешний KMS ────────────────────────────────────
+#
+# Когда KMS настроен (services/kms_provider), секреты шифрует не ключ из
+# окружения, а 32-байтный ключ данных (DEK). Сам DEK хранится ЗАВЁРНУТЫМ
+# (зашифрованным мастер-ключом KMS) в переменной VAULT_WRAPPED_DEK; развернуть
+# его может только KMS. При старте приложение один раз просит KMS развернуть
+# DEK и держит его в памяти — дальше шифрование идёт локально, без похода в KMS
+# на каждую строку. Дамп базы без доступа к KMS бесполезен: завёрнутый DEK в
+# окружении развернуть нечем.
+#
+# Прежние завёрнутые DEK (VAULT_WRAPPED_DEK_PREVIOUS, через запятую) остаются в
+# связке на ЧТЕНИЕ — так DEK ротируется без потери данных, как и env-ключ.
+#
+# ОТПЕЧАТКИ (keyed_fingerprint) НЕ переводятся на DEK: они считаются по
+# TOKEN_ENCRYPTION_KEY и обязаны быть стабильны, иначе дедуп параметров
+# операций сломается. KMS защищает секреты-на-диске (сессии/токены/прокси) —
+# именно их раскрывала утечка дампа. Поэтому TOKEN_ENCRYPTION_KEY остаётся
+# обязательным и при включённом KMS.
+_dek: bytes | None = None          # развёрнутый текущий ключ данных (в памяти)
+_dek_previous: list[bytes] = []    # прежние ключи данных — только на чтение
+_dek_loaded = False                # KMS уже опрошен в этом процессе
+
+
+class VaultDEKError(RuntimeError):
+    """KMS настроен, но развернуть ключ данных не удалось."""
+
+
+def _unwrap(provider, b64: str) -> bytes:
+    import base64 as _b64
+    try:
+        wrapped = _b64.b64decode(b64)
+    except Exception as exc:
+        raise VaultDEKError("VAULT_WRAPPED_DEK не является base64") from exc
+    try:
+        dek = provider.unwrap(wrapped)
+    except Exception as exc:
+        # Любой сбой разворота (неверные права/ключ/сеть KMS) — одна ясная
+        # ошибка: без DEK стартовать нельзя.
+        raise VaultDEKError(f"KMS не смог развернуть ключ данных: {exc}") from exc
+    if len(dek) != 32:
+        raise VaultDEKError(
+            f"KMS развернул ключ данных неверной длины ({len(dek)}, нужно 32)")
+    return dek
+
+
+def load_vault_dek(*, force: bool = False) -> bool:
+    """Развернуть ключ данных через KMS и закэшировать. → настроен ли KMS.
+
+    KMS выключен (KMS_PROVIDER пуст) → None-DEK, шифруем ключом из окружения,
+    как раньше: возвращает False и ничего не трогает. KMS настроен → требуется
+    VAULT_WRAPPED_DEK; развернуть обязаны успешно, иначе VaultDEKError (секреты
+    молча уходить под env-ключ при включённом KMS не должны).
+    """
+    global _dek, _dek_previous, _dek_loaded
+    if _dek_loaded and not force:
+        return _dek is not None
+    from services import kms_provider
+    provider = kms_provider.get_provider()  # бросает KMSError при кривой настройке
+    if provider is None:
+        _dek, _dek_previous, _dek_loaded = None, [], True
+        return False
+    wrapped = (os.environ.get("VAULT_WRAPPED_DEK") or "").strip()
+    if not wrapped:
+        raise VaultDEKError(
+            f"KMS_PROVIDER={provider.provider_id} задан, но VAULT_WRAPPED_DEK "
+            "пуст. Сгенерируйте ключ данных один раз: "
+            "python3 deploy/scripts/kms_init_dek.py — он завернёт его через KMS "
+            "и напечатает VAULT_WRAPPED_DEK для окружения.")
+    dek = _unwrap(provider, wrapped)
+    prev: list[bytes] = []
+    for b64 in (os.environ.get("VAULT_WRAPPED_DEK_PREVIOUS") or "").split(","):
+        b64 = b64.strip()
+        if b64:
+            prev.append(_unwrap(provider, b64))
+    _dek, _dek_previous, _dek_loaded = dek, prev, True
+    log.info("token_vault: ключ данных развёрнут через KMS=%s", provider.provider_id)
+    return True
+
+
+def _active_dek() -> bytes | None:
+    """Текущий DEK (развернув лениво при первом обращении). None — KMS выключен."""
+    if not _dek_loaded:
+        load_vault_dek()
+    return _dek
+
+
+def _data_key() -> bytes:
+    """Ключ, которым ШИФРУЕМ секреты: DEK при включённом KMS, иначе env-ключ."""
+    dek = _active_dek()
+    return dek if dek is not None else _key()
+
+
 def require_vault_key() -> None:
-    """Проверка на старте процесса: без TOKEN_ENCRYPTION_KEY не запускаемся.
+    """Проверка на старте процесса: без ключа шифрования не запускаемся.
 
     Падать на старте лучше, чем при первом обращении к секрету: иначе бот и
     мини-апп «работают», а импорт сессий, прокси и токенов отваливается по
-    одному. Бросает VaultKeyMissing с понятным текстом.
+    одному. Требует TOKEN_ENCRYPTION_KEY всегда (отпечатки + чтение legacy), а
+    при настроенном KMS — ещё и успешно развёрнутый ключ данных. Бросает
+    VaultKeyMissing / VaultDEKError с понятным текстом.
     """
     _key()
+    load_vault_dek(force=True)
 
 
 def _decrypt_keys() -> list[bytes]:
@@ -131,10 +226,21 @@ def _decrypt_keys() -> list[bytes]:
     rotate_vault_key.py --apply перешифровывает их текущим ключом. Шифровать
     ключом из токена бота нельзя (_key).
 
+    При включённом KMS связка начинается с ключа данных (DEK) и его прежних
+    версий, а затем идут env-ключи — так строки, зашифрованные до перехода на
+    KMS, читаются прежним ключом, а rotate_vault_key.py --apply перешифровывает
+    их на DEK. KMS выключен → DEK нет, связка начинается с env-ключа, как
+    раньше (полная совместимость).
+
     Перебор ключей безопасен: GCM проверяет тег, и чужой ключ даёт отказ, а не
     правдоподобный мусор.
     """
-    keys = [_key()]
+    keys: list[bytes] = []
+    dek = _active_dek()
+    if dek is not None:
+        keys.append(dek)
+        keys.extend(_dek_previous)
+    keys.append(_key())
     for raw in (os.environ.get("TOKEN_ENCRYPTION_KEYS_PREVIOUS") or "").split(","):
         raw = raw.strip()
         if raw:
@@ -174,7 +280,7 @@ def _encrypt_plaintext(token: str) -> str:
     from Crypto.Cipher import AES as _AES
 
     nonce = os.urandom(12)
-    cipher = _AES.new(_key(), _AES.MODE_GCM, nonce=nonce)
+    cipher = _AES.new(_data_key(), _AES.MODE_GCM, nonce=nonce)
     ct, tag = cipher.encrypt_and_digest(token.encode())
     return _MARKER + base64.b64encode(nonce + tag + ct).decode()
 
@@ -211,10 +317,10 @@ def decrypt_token(enc: str) -> str:
 
 def encrypt_bytes(data: bytes) -> bytes:
     """AES-256-GCM шифрование произвольных БАЙТ (для кусков файлов облака).
-    Возвращает nonce(12) + tag(16) + ciphertext. Ключ — тот же _key()."""
+    Возвращает nonce(12) + tag(16) + ciphertext. Ключ — тот же _data_key()."""
     from Crypto.Cipher import AES as _AES
     nonce = os.urandom(12)
-    cipher = _AES.new(_key(), _AES.MODE_GCM, nonce=nonce)
+    cipher = _AES.new(_data_key(), _AES.MODE_GCM, nonce=nonce)
     ct, tag = cipher.encrypt_and_digest(data or b"")
     return nonce + tag + ct
 
@@ -285,5 +391,8 @@ def keyed_fingerprint(value: str, *, namespace: str) -> str:
     пароль пользователя часто короткий. HMAC не позволяет проверить догадку о
     пароле без серверного ключа шифрования.
     """
+    # НЕ _data_key(): отпечаток обязан быть стабилен при включении/ротации
+    # KMS, иначе дедуп параметров операций перестанет совпадать. Он считается
+    # по TOKEN_ENCRYPTION_KEY всегда.
     payload = f"{namespace}\0{value}".encode()
     return hmac.new(_key(), payload, hashlib.sha256).hexdigest()
