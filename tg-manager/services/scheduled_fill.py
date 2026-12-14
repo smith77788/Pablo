@@ -53,13 +53,12 @@ def validate(body: Any) -> tuple[dict, list[str]]:
     """Тело запроса с экрана → params операции и ошибки по-русски."""
     body = body if isinstance(body, dict) else {}
     errors: list[str] = []
-    raw_ids = body.get("channel_ids") or []
-    ids: list[int] = []
-    for x in raw_ids if isinstance(raw_ids, list) else []:
-        n = _int(x, 0)
-        if n and n not in ids:
-            ids.append(n)
-    if not ids:
+    from services.security import selection_ids
+    wanted, sel_err = selection_ids(body, "channel_ids", what="канал")
+    ids: list[int] = [int(x) for x in (wanted or []) if int(x)]
+    if sel_err:
+        errors.append(sel_err)
+    if not ids and not sel_err:
         errors.append("Выберите хотя бы один канал")
     if len(ids) > MAX_CHANNELS:
         errors.append(f"Не больше {MAX_CHANNELS} каналов за одну операцию")
@@ -349,21 +348,25 @@ def _result(c: dict, issues: list[str], *, cancelled: bool, clear: bool) -> dict
             "notify_owner": bool(issues)}
 
 
-async def list_upcoming(pool, owner_id: int, channel_id: int | None = None,
-                        limit: int = 200) -> list[dict]:
-    """Что стоит в отложенных и когда выйдет (для экрана)."""
+async def list_upcoming(pool, owner_id: int, channel_id: int | None, *,
+                        limit: int) -> tuple[list[dict], int]:
+    """Что стоит в отложенных и когда выйдет (для экрана): (страница, всего)."""
     args: list[Any] = [owner_id]
     cond = ""
     if channel_id:
         args.append(int(channel_id))
         cond = " AND p.channel_id=$2"
-    args.append(max(1, min(500, int(limit))))
+    where = (f"FROM channel_scheduled_posts p WHERE p.owner_id=$1 AND p.status='scheduled' "
+             f"AND p.slot_at > now(){cond}")
+    total = int(await pool.fetchval(f"SELECT count(*) {where}", *args) or 0)
+    args.append(max(1, int(limit)))
     rows = await pool.fetch(
         "SELECT p.id, p.channel_id, p.slot_at, p.text_head, mc.title "
         "FROM channel_scheduled_posts p LEFT JOIN managed_channels mc "
         "ON mc.owner_id=p.owner_id AND mc.channel_id=p.channel_id "
         f"WHERE p.owner_id=$1 AND p.status='scheduled' AND p.slot_at > now(){cond} "
         f"ORDER BY p.slot_at LIMIT ${len(args)}", *args)
-    return [{"id": int(r["id"]), "channel_id": int(r["channel_id"]),
-             "title": r["title"] or str(r["channel_id"]),
-             "slot_at": r["slot_at"].isoformat(), "text": r["text_head"] or ""} for r in rows]
+    items = [{"id": int(r["id"]), "channel_id": int(r["channel_id"]),
+              "title": r["title"] or str(r["channel_id"]),
+              "slot_at": r["slot_at"].isoformat(), "text": r["text_head"] or ""} for r in rows]
+    return items, total

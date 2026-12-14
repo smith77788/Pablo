@@ -364,21 +364,22 @@ async function loadChScheduled(chId, boxId) {
   const box = document.getElementById(boxId); if (!box) return;
   let d;
   try {
-    d = await api('/api/miniapp/channels/scheduled_posts' + (chId ? '?channel_id=' + encodeURIComponent(chId) : ''));
+    d = await api('/api/miniapp/channels/scheduled_posts?limit=200' + (chId ? '&channel_id=' + encodeURIComponent(chId) : ''));
   } catch (e) {
     box.innerHTML = errHtml(errRu(e, 'Отложенные публикации не загрузились'),
                             retryCall('loadChScheduled', chId ? Number(chId) : null, boxId));
     return;
   }
   const rows = d.items || [];
-  const head = `<div class="sec" style="margin-top:8px">Стоит в отложенных${rows.length ? ' · ' + num(rows.length) : ''}</div>`;
+  const total = (d && d.total != null) ? Number(d.total) : rows.length;
+  const head = `<div class="sec" style="margin-top:8px">Стоит в отложенных${total ? ' · ' + num(total) : ''}</div>`;
   if (!rows.length) { box.innerHTML = head + '<div class="lst" style="padding:12px 14px;font-size:13px;color:var(--hint)">Пока ничего не стоит.</div>'; return; }
   const chs = [...new Set(rows.map(r => Number(r.channel_id)))];
   box.innerHTML = head + '<div class="lst">' + rows.slice(0, 30).map(r => `<div class="li">
       <div class="ava ava-purple">🗓</div>
       <div class="li-body"><div class="li-name">${esc((r.text || 'Пост').slice(0, 60))}</div>
       <div class="li-sub">${esc(_cmWhen(r.slot_at))}${chId ? '' : ' · ' + esc(r.title || '')}</div></div></div>`).join('') + '</div>'
-    + (rows.length > 30 ? `<div style="padding:2px 14px 6px;font-size:11px;color:var(--hint)">Показаны ближайшие 30 из ${num(rows.length)}</div>` : '')
+    + (total > 30 ? `<div style="padding:2px 14px 6px;font-size:11px;color:var(--hint)">Показаны ближайшие 30 из ${num(total)}</div>` : '')
     + `<button class="btn btn-s" style="width:100%;margin-top:8px" onclick="clearChScheduled([${chs.join(',')}])">✖ Снять ещё не вышедшие</button>`;
 }
 

@@ -899,11 +899,12 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Неверный идентификатор канала", 400)
         from services import scheduled_fill
         try:
-            items = await scheduled_fill.list_upcoming(pool, uid, int(ch_raw) if ch_raw else None)
+            items, total = await scheduled_fill.list_upcoming(
+                pool, uid, int(ch_raw) if ch_raw else None, limit=_list_limit(request, 200, 500))
         except Exception:
             log.exception("channels_scheduled_posts uid=%d", uid)
             return _err(_INTERNAL_ERROR, 500)
-        return _json_resp({"ok": True, "items": items})
+        return _json_resp({"ok": True, "items": items, "total": total})
 
     async def channel_description_plan_create(request: web.Request) -> web.Response:
         uid = _get_uid(request)

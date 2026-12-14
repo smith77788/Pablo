@@ -206,5 +206,5 @@ def test_scheduled_fill_rerun_of_same_op_does_not_add_posts(pool, monkeypatch):
     assert all(r["status"] == "scheduled" for r in rows)
     assert len(fake.pending) == 10
     assert r2["scheduled"] == 7  # три уже записаны, досланы только занятые
-    up = _run(sf.list_upcoming(pool, OWNER, 8200001))
-    assert len(up) == 10 and up[0]["title"] == "К"
+    up, total = _run(sf.list_upcoming(pool, OWNER, 8200001, limit=4))
+    assert total == 10 and len(up) == 4 and up[0]["title"] == "К"
