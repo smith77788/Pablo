@@ -30,12 +30,12 @@ export async function renderFactoryNamePreview(prefix, endpoint, api, esc, errRu
     const items = (r && r.items) || [];
     if (!items.length) { box.innerHTML = '<div class="empty-inline">Вариантов пока нет</div>'; return; }
     box.innerHTML =
-      '<div style="font-size:var(--ui-fs-sm);color:var(--hint);margin-bottom:4px">Так будут названы первые ресурсы:</div>'
+      '<div style="font-size:12px;color:var(--hint);margin-bottom:4px">Так будут названы первые ресурсы:</div>'
       + '<div style="background:var(--bg2);border:1px solid var(--sep);border-radius:10px;padding:8px 12px">'
-      + items.map((it,i)=>`<div style="display:flex;justify-content:space-between;gap:8px;font-size:var(--ui-fs-sm);padding:2px 0;${i?'border-top:1px solid var(--sep)':''}">`
+      + items.map((it,i)=>`<div style="display:flex;justify-content:space-between;gap:8px;font-size:13px;padding:2px 0;${i?'border-top:1px solid var(--sep)':''}">`
           + `<span style="color:var(--text)">${esc(it.title||'—')}</span>`
           + `<span style="color:var(--accent)">${esc(it.username||'')}</span></div>`).join('')
       + '</div>';
-  } catch(e) { if (fresh()) box.innerHTML = `<div style="font-size:var(--ui-fs-sm);color:var(--red)">${esc(errRu(e,'Ошибка'))}</div>`; }
+  } catch(e) { if (fresh()) box.innerHTML = `<div style="font-size:12px;color:var(--red)">${esc(errRu(e,'Ошибка'))}</div>`; }
 }
 

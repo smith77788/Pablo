@@ -55,7 +55,7 @@ function renderCrmClient() {
       <button class="btn btn-s" type="button" onclick="openContactCRM('${escJs(id)}')">Сделка и напоминания</button>
     </div>
     ${fields.length ? '<dl>'+fields.map(([label,value])=>`<dt>${esc(label)}</dt><dd>${esc(value)}</dd>`).join('')+'</dl>'
-      : '<p class="u-c-hint">Добавьте контакты, теги или заметки в настройках клиента.</p>'}
+      : '<p style="color:var(--hint)">Добавьте контакты, теги или заметки в настройках клиента.</p>'}
     <div id="crmClientStatus" role="status" aria-live="polite"></div>
     <details><summary style="min-height:44px;padding:10px 0">Другие действия</summary>
       <button type="button" class="btn btn-s" onclick="deleteCrmClient(this, this)">Удалить клиентскую карточку</button>

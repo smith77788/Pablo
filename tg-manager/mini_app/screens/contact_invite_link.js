@@ -17,7 +17,7 @@ function _cilEnsureBox() {
   const host = document.getElementById('cdBody');
   if (!host) return null;
   host.insertAdjacentHTML('beforeend',
-    '<div class="sec u-mt-8">📨 Инвайтинг</div>' +
+    '<div class="sec" style="margin-top:8px">📨 Инвайтинг</div>' +
     '<div id="cilBox" style="padding:4px 16px 12px"></div>');
   return document.getElementById('cilBox');
 }
@@ -39,13 +39,13 @@ function _cilRender(contactId, d) {
   const hist = d.history || [];
   const optedOut = !!d.opted_out;
   const histHtml = hist.length
-    ? '<div class="lst u-m-6-0">' + hist.slice(0, 10).map(h =>
+    ? '<div class="lst" style="margin:6px 0">' + hist.slice(0, 10).map(h =>
         '<div class="row"><div class="row-body">' +
         '<div class="row-name">' + esc(h.group_key || '—') + '</div>' +
         '<div class="row-val">' + esc(String(h.created_at || '').slice(0, 16).replace('T', ' ')) +
         '</div></div></div>'
       ).join('') + '</div>'
-    : '<div class="u-text-sm u-c-hint" style="padding:4px 0">Инвайтов не найдено</div>';
+    : '<div style="font-size:var(--fs-md);color:var(--hint);padding:4px 0">Инвайтов не найдено</div>';
   const badge = optedOut
     ? '<span class="badge b-rd">🚫 В реестре «не приглашать»</span>'
     : '<span class="badge b-gr">✅ Можно приглашать</span>';
@@ -54,8 +54,8 @@ function _cilRender(contactId, d) {
       '✅ Разрешить приглашать</button>'
     : '<button class="btn btn-s" onclick="_cilOptOut(\'' + contactId + '\')" style="flex:0 0 auto">' +
       '🚫 Не приглашать</button>';
-  return '<div class="u-mb-6">' + badge + '</div>' + histHtml +
-    '<div class="u-mt-6">' + btn + '</div>';
+  return '<div style="margin-bottom:6px">' + badge + '</div>' + histHtml +
+    '<div style="margin-top:6px">' + btn + '</div>';
 }
 
 async function _cilOptOut(contactId) {

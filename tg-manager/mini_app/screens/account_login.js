@@ -215,7 +215,7 @@ function _accQrError(gen, error){
   document.getElementById('accQrHint').style.display='none';
   document.getElementById('accQrStep-2fa').style.display='none';
   document.getElementById('accQrBox').innerHTML=
-    '<button class="btn btn-p u-w-100p" onclick="accQrStart()">↺ Получить новый QR</button>';
+    '<button class="btn btn-p" onclick="accQrStart()" style="width:100%">↺ Получить новый QR</button>';
   _accErr(errRu(error, 'Не удалось выполнить вход — попробуйте ещё раз'));
 }
 

@@ -104,7 +104,7 @@ function udSetRange(rng) {
   _udLoad();
 }
 function _udRangeRow(cur) {
-  return '<div class="seg u-m-0-0-10">' + _UD_RANGES.map(r =>
+  return '<div class="seg" style="margin:0 0 10px">' + _UD_RANGES.map(r =>
     '<div class="seg-opt' + (r[0] === cur ? ' on' : '') + '" role="button" tabindex="0" ' +
     'onclick="udSetRange(\'' + r[0] + '\')">' + r[1] + ' дней</div>').join('') + '</div>';
 }
@@ -125,7 +125,7 @@ async function _udLoad() {
       // переиспользуем рендер командного центра (cmdcenter.js)
       if (current()) body.innerHTML = (typeof _ccRender === 'function')
         ? _ccRender(d)
-        : '<div class="u-c-hint" style="padding:20px">Модуль инфраструктуры не загружен</div>';
+        : '<div style="color:var(--hint);padding:20px">Модуль инфраструктуры не загружен</div>';
     } else if (_udTabCur === 'analytics') {
       const rng = _udRange();
       const d = await api('/api/miniapp/dashboard_realtime?range=' + rng);
@@ -187,13 +187,13 @@ function _udRenderAttention(d) {
   d = d || {};
   _UD_ITEMS = d.items || [];
   if (!_UD_ITEMS.length) {
-    return '<div class="u-ta-center" style="padding:44px 20px">' +
+    return '<div style="text-align:center;padding:44px 20px">' +
       '<div style="font-size:40px">✅</div>' +
-      '<div class="u-mt-10" style="font-weight:700">Всё в порядке</div>' +
-      '<div class="u-c-hint u-text-sm u-mt-6">' +
+      '<div style="font-weight:700;margin-top:10px">Всё в порядке</div>' +
+      '<div style="color:var(--hint);font-size:var(--fs-md);margin-top:6px">' +
       'Упавших операций, мёртвых прокси и молчащих ботов нет.</div></div>';
   }
-  const head = '<div class="u-text-sm u-c-hint u-mb-10">' +
+  const head = '<div style="font-size:var(--fs-md);color:var(--hint);margin-bottom:10px">' +
     (d.high ? `Срочного: <b style="color:var(--red,#ef4444)">${d.high}</b> из ${d.total}`
             : `Пунктов: ${d.total} — срочного нет`) + '</div>';
 
@@ -202,15 +202,15 @@ function _udRenderAttention(d) {
     const a = it.action;
     const btn = a
       ? `<button id="udBtn${i}" class="btn btn-s" onclick="_udAct(${i})" ` +
-        'style="margin-top:10px;width:100%;font-size:var(--ui-fs-sm);padding:9px 6px">' +
+        'style="margin-top:10px;width:100%;font-size:var(--fs-md);padding:9px 6px">' +
         `${esc(a.label || 'Действие')}</button>`
       : '';
     return '<div style="background:var(--card,var(--bg-input));border-radius:14px;' +
       `padding:13px;margin-bottom:10px;border-left:3px solid ${sev.color}">` +
-      '<div class="u-ai-flex-start u-gap-8" style="display:flex">' +
-      `<span class="u-text">${sev.ico}</span>` +
-      `<div class="u-f-1 u-minw-0"><div style="font-weight:700;font-size:var(--ui-fs)">${esc(it.title)}</div>` +
-      `<div class="u-c-hint u-text-sm u-mt-4 u-lh-1_45">${esc(it.detail || '')}</div>` +
+      '<div style="display:flex;align-items:flex-start;gap:8px">' +
+      `<span style="font-size:var(--fs-base)">${sev.ico}</span>` +
+      `<div style="flex:1;min-width:0"><div style="font-weight:700;font-size:var(--fs-base)">${esc(it.title)}</div>` +
+      `<div style="color:var(--hint);font-size:var(--fs-sm);margin-top:4px;line-height:1.45">${esc(it.detail || '')}</div>` +
       '</div></div>' + btn + '</div>';
   }).join('');
 }
@@ -222,8 +222,8 @@ function _udNum(v) {
 function _udChip(ico, val, lbl, color) {
   return '<div style="flex:0 0 auto;min-width:88px;background:var(--card,var(--bg-input));' +
     'border-radius:12px;padding:10px 12px;text-align:center">' +
-    `<div style="font-size:var(--ui-fs-lg);font-weight:800;color:${color||'var(--fg)'}">${esc(String(val))}</div>` +
-    `<div class="u-text-xs u-c-hint u-mt-2">${esc(ico+' '+lbl)}</div></div>`;
+    `<div style="font-size:19px;font-weight:800;color:${color||'var(--fg)'}">${esc(String(val))}</div>` +
+    `<div style="font-size:var(--fs-xs);color:var(--hint);margin-top:2px">${esc(ico+' '+lbl)}</div></div>`;
 }
 // Мини-спарклайн из массива чисел / [{value}].
 function _udLine(series, color) {
@@ -257,44 +257,44 @@ function _udRenderAnalytics(d, rng) {
 
   const card = (title, inner) => (typeof _ccCard === 'function')
     ? _ccCard(title, inner)
-    : `<div class="u-mb-12" style="background:var(--card,var(--bg-input));border-radius:14px;padding:14px">` +
-      `<div style="font-weight:700;font-size:var(--ui-fs-sm);margin-bottom:10px">${esc(title)}</div>${inner}</div>`;
+    : `<div style="background:var(--card,var(--bg-input));border-radius:14px;padding:14px;margin-bottom:12px">` +
+      `<div style="font-weight:700;font-size:var(--fs-md);margin-bottom:10px">${esc(title)}</div>${inner}</div>`;
 
   const charts = card('📈 Динамика (' + days + ' дней)',
-    '<div class="u-text-sm u-c-hint u-mb-2">Подписчики</div>' +
+    '<div style="font-size:var(--fs-sm);color:var(--hint);margin-bottom:2px">Подписчики</div>' +
     _udLine(d.subs_history, 'var(--blue,#38bdf8)') +
-    '<div class="u-text-sm u-c-hint u-m-8-0-2">Просмотры</div>' +
+    '<div style="font-size:var(--fs-sm);color:var(--hint);margin:8px 0 2px">Просмотры</div>' +
     _udLine(d.views_history, 'var(--orange,#f59e0b)') +
-    '<div class="u-text-sm u-c-hint u-m-8-0-2">Вовлечённость</div>' +
+    '<div style="font-size:var(--fs-sm);color:var(--hint);margin:8px 0 2px">Вовлечённость</div>' +
     _udLine(d.engagement_history, 'var(--green,#3bb6a6)'));
 
   const tc = d.top_channels || [];
   const topCard = card('🏆 Топ каналов', tc.length
     ? tc.slice(0, 5).map((c, i) =>
-        '<div class="u-ai-center u-gap-8 u-text-sm u-m-5-0" style="display:flex">' +
-        `<span class="u-c-hint" style="width:16px">${i + 1}</span>` +
-        `<span class="u-f-1 u-minw-0 u-to-ellipsis u-ws-nowrap" style="overflow:hidden">` +
+        '<div style="display:flex;align-items:center;gap:8px;font-size:var(--fs-md);margin:5px 0">' +
+        `<span style="color:var(--hint);width:16px">${i + 1}</span>` +
+        `<span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">` +
         `${esc(c.name || c.username || c.title || '—')}</span>` +
         `<span style="font-weight:700">${_udNum(c.subscribers || c.value || 0)}</span></div>`).join('')
     : '<div class="empty-inline">Каналов пока нет. ' +
-      ((typeof openChannels === 'function') ? '<span class="u-c-accent" role="button" tabindex="0" style="cursor:pointer" onclick="openChannels()">Подключить канал ›</span>' : '') +
+      ((typeof openChannels === 'function') ? '<span role="button" tabindex="0" style="color:var(--accent);cursor:pointer" onclick="openChannels()">Подключить канал ›</span>' : '') +
       '</div>');
 
   const acts = d.recent_activity || [];
   const actCard = card('🕑 Последние события', acts.length
     ? acts.slice(0, 8).map(a =>
-        '<div class="u-gap-8 u-text-sm u-m-5-0 u-c-fg" style="display:flex">' +
-        `<span class="u-f-1 u-minw-0">${esc(a.text || a.type || '—')}</span>` +
-        (a.value != null ? `<span class="u-c-hint" style="font-weight:700">${esc(String(a.value))}</span>` : '') +
+        '<div style="display:flex;gap:8px;font-size:var(--fs-sm);margin:5px 0;color:var(--fg)">' +
+        `<span style="flex:1;min-width:0">${esc(a.text || a.type || '—')}</span>` +
+        (a.value != null ? `<span style="font-weight:700;color:var(--hint)">${esc(String(a.value))}</span>` : '') +
         '</div>').join('')
-    : '<div class="u-c-hint u-text-sm">За период событий не было</div>');
+    : '<div style="color:var(--hint);font-size:var(--fs-sm)">За период событий не было</div>');
 
   // Пульс здоровья, SEO и гео сервер отдаёт в этом же ответе с самого начала,
   // но экран их не рисовал — данные приходили и выбрасывались.
   const h = d.account_health || {};
   const hTotal = (h.healthy || 0) + (h.at_risk || 0) + (h.quarantine || 0);
   const pulseCard = hTotal ? card('❤️ Пульс аккаунтов',
-    '<div class="u-gap-8" style="display:flex">' +
+    '<div style="display:flex;gap:8px">' +
     _udChip('✅', _udNum(h.healthy), 'Здоровы', 'var(--green,#3bb6a6)') +
     _udChip('⚠️', _udNum(h.at_risk), 'Под риском', 'var(--orange,#f59e0b)') +
     _udChip('⛔', _udNum(h.quarantine), 'Карантин', 'var(--red,#ef4444)') +
@@ -305,14 +305,14 @@ function _udRenderAnalytics(d, rng) {
   const extra = [];
   if (seo.tracked_keywords || seo.pending_suggestions) {
     extra.push(card('🔍 SEO',
-      '<div class="u-gap-8" style="display:flex">' +
+      '<div style="display:flex;gap:8px">' +
       _udChip('🔑', _udNum(seo.tracked_keywords), 'Ключей', 'var(--blue,#38bdf8)') +
       _udChip('💡', _udNum(seo.pending_suggestions), 'Подсказок', 'var(--purple,#a78bfa)') +
       '</div>'));
   }
   if (geo.plans) {
     extra.push(card('🌍 География',
-      '<div class="u-gap-8" style="display:flex">' +
+      '<div style="display:flex;gap:8px">' +
       _udChip('🗺', _udNum(geo.plans), 'Планов', 'var(--fg)') +
       _udChip('▶️', _udNum(geo.running), 'В работе', 'var(--orange,#f59e0b)') +
       _udChip('✅', _udNum(geo.done), 'Готово', 'var(--green,#3bb6a6)') +
@@ -321,7 +321,7 @@ function _udRenderAnalytics(d, rng) {
 
   // «Скопировать сводку» — цифры аналитики текстом, чтобы вставить в отчёт
   // или чат, не переписывая вручную. Как «📋 Отчёт» в воронке сделок.
-  const copyBar = '<div class="u-m-0-0-10"><button class="btn btn-s" style="width:100%" ' +
+  const copyBar = '<div style="margin:0 0 10px"><button class="btn btn-s" style="width:100%" ' +
     'onclick="udCopyAnalytics()">📋 Скопировать сводку</button></div>';
 
   return chips + copyBar + pulseCard + charts + topCard + extra.join('') + actCard;
@@ -380,8 +380,8 @@ function _udRenderMore() {
     `<button type="button" onclick="${t.fn}()" style="cursor:pointer;background:var(--card,var(--bg-input));` +
     'border:0;border-radius:12px;padding:14px 10px;text-align:center;font:inherit;min-width:0">' +
     `<span aria-hidden="true" style="display:block;font-size:24px">${t.ico}</span>` +
-    `<span class="u-text-sm u-mt-6 u-c-fg u-ow-anywhere" style="display:block">${esc(t.lbl)}</span></button>`).join('');
-  return '<div class="u-text-sm u-c-hint u-mb-10">' +
+    `<span style="display:block;font-size:var(--fs-sm);margin-top:6px;color:var(--fg);overflow-wrap:anywhere">${esc(t.lbl)}</span></button>`).join('');
+  return '<div style="font-size:var(--fs-sm);color:var(--hint);margin-bottom:10px">' +
     'Все детальные дашборды и статистики — в одном месте:</div>' +
-    `<div class="u-gap-10" style="display:grid;grid-template-columns:repeat(3,1fr)">${tiles}</div>`;
+    `<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px">${tiles}</div>`;
 }

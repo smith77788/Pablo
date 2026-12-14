@@ -124,9 +124,9 @@ function buildBotDetail(d) {
     ? '<div class="field-note">Бот отключён по результатам проверки. История и настройки доступны. Для действий в Telegram верните бота в работу.</div>'
     : (bh.state && bh.state!=='ok' && bh.hint)
     ? `<div style="margin:8px 0;padding:11px 13px;background:var(--bg2);border-left:3px solid ${bh.attention?'var(--red,#ef4444)':'var(--orange,#f59e0b)'};border-radius:8px">
-         <div style="font-weight:600;font-size:var(--ui-fs)">${esc(bh.label)}</div>
-         <div class="u-text-sm u-c-hint u-mt-5 u-lh-1_45">${esc(bh.hint)}</div>
-         ${bh.kind==='unauthorized'?`<button class="btn btn-p u-w-100p u-text-sm" style="margin-top:9px;padding:9px" onclick="openBotTokenFix()">🔑 Вставить новый токен</button>`:''}
+         <div style="font-weight:600;font-size:var(--fs-base)">${esc(bh.label)}</div>
+         <div style="font-size:var(--fs-sm);color:var(--hint);margin-top:5px;line-height:1.45">${esc(bh.hint)}</div>
+         ${bh.kind==='unauthorized'?`<button class="btn btn-p" style="width:100%;margin-top:9px;font-size:var(--fs-md);padding:9px" onclick="openBotTokenFix()">🔑 Вставить новый токен</button>`:''}
        </div>`
     : '';
 
@@ -164,15 +164,15 @@ function buildBotDetail(d) {
 
   const bcasts = (d.recent_broadcasts||[]).length
     ? `<div class="bc-table">
-        <div class="bc-head"><span>Рассылка</span><span class="u-ta-center">✓</span><span class="u-ta-center">✕</span><span>Статус</span></div>
+        <div class="bc-head"><span>Рассылка</span><span style="text-align:center">✓</span><span style="text-align:center">✕</span><span>Статус</span></div>
         ${d.recent_broadcasts.slice(0,4).map(bc=>`<div class="bc-row">
-          <div class="u-minw-0" style="overflow:hidden"><div class="bc-cell">${esc((bc.message_text||'').substring(0,28))}${(bc.message_text||'').length>28?'…':''}</div>${bc.status_note?`<div class="bc-note">${esc(bc.status_note)}</div>`:''}</div>
-          <div class="bc-num u-c-green">${num(bc.sent_count)}</div>
-          <div class="bc-num u-c-red">${num(bc.failed_count)}</div>
+          <div style="overflow:hidden;min-width:0"><div class="bc-cell">${esc((bc.message_text||'').substring(0,28))}${(bc.message_text||'').length>28?'…':''}</div>${bc.status_note?`<div class="bc-note">${esc(bc.status_note)}</div>`:''}</div>
+          <div class="bc-num" style="color:var(--green)">${num(bc.sent_count)}</div>
+          <div class="bc-num" style="color:var(--red)">${num(bc.failed_count)}</div>
           <div class="bc-cell"><span class="badge ${stb(bc.status)[0]}">${stb(bc.status)[1]}</span></div>
         </div>`).join('')}
       </div>`
-    : `<div class="lst"><div class="u-text u-c-hint" style="padding:14px">Рассылок ещё не было</div></div>`;
+    : `<div class="lst"><div style="padding:14px;font-size:var(--fs-base);color:var(--hint)">Рассылок ещё не было</div></div>`;
 
   const subs = (d.recent_users||[]).length
     ? `<div class="lst">${d.recent_users.slice(0,5).map(u=>`<div class="li" style="cursor:default">
@@ -182,7 +182,7 @@ function buildBotDetail(d) {
           <div class="li-sub">${u.is_active?'🟢 Активен':'🔴 Неактивен'} · ${ago(u.last_seen)}</div>
         </div>
       </div>`).join('')}</div>`
-    : `<div class="lst"><div class="u-text u-c-hint" style="padding:14px">Подписчиков нет</div></div>`;
+    : `<div class="lst"><div style="padding:14px;font-size:var(--fs-base);color:var(--hint)">Подписчиков нет</div></div>`;
 
   return `
     <div class="bot-phdr">
@@ -197,10 +197,10 @@ function buildBotDetail(d) {
     </div>
     ${bhBanner}
     <div class="kpi-bar">
-      <div class="kpi-col"><div class="kpi-val u-c-green">${num(d.active_subscribers)}</div><div class="kpi-lbl">Активных</div></div>
+      <div class="kpi-col"><div class="kpi-val" style="color:var(--green)">${num(d.active_subscribers)}</div><div class="kpi-lbl">Активных</div></div>
       <div class="kpi-col"><div class="kpi-val">${num(d.total_subscribers)}</div><div class="kpi-lbl">Всего подп.</div></div>
-      <div class="kpi-col"><div class="kpi-val u-c-orange">${num(d.active_funnels)}</div><div class="kpi-lbl">Воронок</div></div>
-      <div class="kpi-col"><div class="kpi-val u-c-blue">${num(d.auto_replies)}</div><div class="kpi-lbl">Авто-отв.</div></div>
+      <div class="kpi-col"><div class="kpi-val" style="color:var(--orange)">${num(d.active_funnels)}</div><div class="kpi-lbl">Воронок</div></div>
+      <div class="kpi-col"><div class="kpi-val" style="color:var(--blue)">${num(d.auto_replies)}</div><div class="kpi-lbl">Авто-отв.</div></div>
     </div>
     <div class="ui-resource-actions" role="group" aria-label="Основные действия бота">
       ${b.is_active
@@ -293,7 +293,7 @@ async function openAccountBots(accId) {
       const title = b.first_name || (b.username ? '@'+b.username : 'Бот #'+exact);
       const sub = [b.username?'@'+esc(b.username):'', b.is_active?'🟢 активен':'⚪ выключен'].filter(Boolean).join(' · ');
       return `<button type="button" class="li tap" aria-label="${esc(title)}" style="width:100%;text-align:left" onclick="openBot('${exact}')">
-        <span class="row-ico u-bg-bg-green-16">🤖</span>
+        <span class="row-ico" style="background:var(--bg-green-16)">🤖</span>
         <span class="li-body"><span class="li-name">${esc(title)}</span><span class="li-sub">${sub}</span></span>
         <span class="li-right"><span class="chev">›</span></span></button>`;
     });
@@ -499,7 +499,7 @@ async function loadBotSubs(append) {
            role="button" tabindex="0" style="cursor:pointer">
         <div class="ava ava-teal">👤</div>
         <div class="li-body">
-          <div class="li-name">${esc(name)}${u.username?' <span class="u-c-hint">@'+esc(u.username)+'</span>':''}</div>
+          <div class="li-name">${esc(name)}${u.username?' <span style="color:var(--hint)">@'+esc(u.username)+'</span>':''}</div>
           <div class="li-sub">${u.is_active?'🟢 Активен':'🔴 Неактивен'} · ${ago(u.last_seen)}</div>
         </div>
         <span class="badge ${u.is_active?'b-gr':'b-gy'}">#${u.user_id}</span>
@@ -560,7 +560,7 @@ function _beuBase(v) {
 function _beuChips() {
   const base = _beuBase(document.getElementById('beuInput').value) || (CUR_BOT && CUR_BOT.name || '').replace('@','').replace(/_?bot$/i,'');
   document.getElementById('beuChips').innerHTML = BOT_EXTRA_SUFFIXES.map(s=>
-    `<button class="btn" style="padding:5px 10px;font-size:var(--ui-fs-sm)" onclick="document.getElementById('beuInput').value='${escJs(base)}'+'${s}';_beuChips()">…${s}</button>`).join('');
+    `<button class="btn" style="padding:5px 10px;font-size:var(--fs-sm)" onclick="document.getElementById('beuInput').value='${escJs(base)}'+'${s}';_beuChips()">…${s}</button>`).join('');
 }
 function openBotExtraUsername(botId) {
   BEU_BOT_ID = botId;
@@ -657,7 +657,7 @@ async function loadBotCommands() {
           <div class="row-name">/${esc(c.command)}</div>
           <div class="row-val">${esc(c.description)}</div>
         </div>
-        <div class="row-right"><button class="btn btn-d" style="padding:8px 14px;min-width:44px;min-height:44px;font-size:var(--ui-fs-sm)" data-bot-cmd-delete onclick="confirmBotCommandRemoval(${i})" aria-label="Удалить команду /${esc(c.command)}">✕</button></div>
+        <div class="row-right"><button class="btn btn-d" style="padding:8px 14px;min-width:44px;min-height:44px;font-size:var(--fs-sm)" data-bot-cmd-delete onclick="confirmBotCommandRemoval(${i})" aria-label="Удалить команду /${esc(c.command)}">✕</button></div>
       </div>
     `).join('') : empty('⌨️','Нет команд','Добавьте первую команду'));
     _botCommandControls(true);
@@ -725,7 +725,7 @@ async function openBotStats(botId, botName) {
       {v:num(d.relay_sessions),l:'Диалогов',go:'bstatsGo("relay")'},
       {v:num(d.funnel_users),l:'В воронках',go:'bstatsGo("funnels")'},
     ];
-    txt('bstatsGrid', kpis.map(k=>`<div class="card" style="text-align:center;cursor:pointer" onclick='${k.go}' role="button" tabindex="0"><div style="font-size:var(--ui-fs-xl);font-weight:700">${k.v}</div><div class="u-text-xs u-c-hint u-mt-2">${k.l} ›</div></div>`).join(''));
+    txt('bstatsGrid', kpis.map(k=>`<div class="card" style="text-align:center;cursor:pointer" onclick='${k.go}' role="button" tabindex="0"><div style="font-size:22px;font-weight:700">${k.v}</div><div style="font-size:var(--fs-xs);color:var(--hint);margin-top:2px">${k.l} ›</div></div>`).join(''));
     // Draw simple bar chart for daily growth
     const daily = d.daily_growth||[];
     if (daily.length) {
@@ -736,12 +736,12 @@ async function openBotStats(botId, botName) {
         // а выглядело как десятое мая. Переворачиваем в ДД.ММ.
         const date = d2.date.slice(8,10) + '.' + d2.date.slice(5,7);
         return `<div style="display:flex;flex-direction:column;align-items:center;gap:3px;flex:1">
-          <div class="u-text-xs u-c-hint">${num(d2.count)}</div>
+          <div style="font-size:var(--fs-xs);color:var(--hint)">${num(d2.count)}</div>
           <div style="width:100%;height:${h}px;background:#7c3aed;border-radius:3px"></div>
-          <div class="u-text-xs u-c-hint">${date}</div>
+          <div style="font-size:var(--fs-xs);color:var(--hint)">${date}</div>
         </div>`;
       }).join('');
-      txt('bstatsChart', `<div class="u-ai-flex-end u-gap-4" style="display:flex;height:80px">${bars}</div>`);
+      txt('bstatsChart', `<div style="display:flex;align-items:flex-end;gap:4px;height:80px">${bars}</div>`);
     } else {
       txt('bstatsChart', '<div class="empty-inline">Пока не из чего строить график: нужны хотя бы сутки с новыми подписчиками</div>');
     }
@@ -756,7 +756,7 @@ async function openBotStats(botId, botName) {
       + dRow('Завершили воронку', num(d.funnel_completed)+' ('+compl+'%)', 'bstatsGo("funnels")')
       + dRow('Покинули воронку', num(d.funnel_dropped||0), 'bstatsGo("funnels")')
       + dRow('Рост за 7 дней', '+'+num(d.aud_week), 'bstatsGo("subs")')
-      + '<div class="u-mt-10"><button class="btn btn-s u-w-100p" onclick="botStatsCopy()">📋 Скопировать сводку</button></div>');
+      + '<div style="margin-top:10px"><button class="btn btn-s" style="width:100%" onclick="botStatsCopy()">📋 Скопировать сводку</button></div>');
   } catch(e) {
     if (!_botShowsRead(screen, read)) return;
     txt('bstatsChart', ''); txt('bstatsDetails', '');

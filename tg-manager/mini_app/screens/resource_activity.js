@@ -56,19 +56,19 @@ function _ractRow(s) {
     acts = '<button class="btn btn-s" onclick="ractSetStatus(' + Number(s.id) + ",'active')\">▶️ Продолжить</button>"
       + '<button class="btn btn-s" onclick="ractCancel(' + Number(s.id) + ')">🚫 Отменить</button>';
   }
-  return '<div class="card u-m-0-0-8" style="padding:12px">'
-    + '<div class="u-jc-space-between u-gap-8 u-ai-baseline" style="display:flex">'
+  return '<div class="card" style="padding:12px;margin:0 0 8px">'
+    + '<div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline">'
     + '<div style="font-weight:600">' + esc(s.name || ('Сессия #' + s.id)) + '</div>'
-    + '<div class="u-text-sm">' + esc(s.status_label || '') + '</div></div>'
-    + '<div class="u-text-sm u-c-hint u-mt-3">' + esc(s.profile_label || '') + '</div>'
-    + '<div class="u-text-sm u-c-hint u-mt-3">День '
+    + '<div style="font-size:var(--fs-sm)">' + esc(s.status_label || '') + '</div></div>'
+    + '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:3px">' + esc(s.profile_label || '') + '</div>'
+    + '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:3px">День '
     + num(s.current_day) + ' из ' + num(s.target_days) + ' · '
     + num(s.daily_actions) + ' ' + plural(s.daily_actions, 'действие', 'действия', 'действий') + ' в день · '
     + num(s.accounts_count) + ' ' + plural(s.accounts_count, 'аккаунт', 'аккаунта', 'аккаунтов') + '</div>'
-    + '<div class="u-text-sm u-c-hint u-mt-3">Сделано: ' + num(done)
+    + '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:3px">Сделано: ' + num(done)
     + (fail ? ' · не вышло: ' + num(fail) : '')
     + (s.last_run_at ? ' · последний прогон ' + ago(s.last_run_at) : '') + '</div>'
-    + '<div class="u-gap-6 u-fw-wrap u-mt-8" style="display:flex">' + acts
+    + '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">' + acts
     + '<button class="btn btn-s" onclick="ractLog(' + Number(s.id) + ')">📜 Журнал</button></div>'
     + '<div id="ractLog' + Number(s.id) + '"></div>'
     + '</div>';
@@ -108,16 +108,16 @@ async function ractLog(id) {
   st.total = totalOf(d, st.rows);
   RACT_LOG[id] = st;
   if (!st.rows.length) {
-    box.innerHTML = '<div class="u-text-sm u-c-hint u-mt-8">Действий пока не было — первый прогон идёт раз в сутки.</div>';
+    box.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:8px">Действий пока не было — первый прогон идёт раз в сутки.</div>';
     return;
   }
-  box.innerHTML = '<div class="u-mt-8" style="border-top:1px solid var(--border);padding-top:8px">'
-    + st.rows.map(l => '<div class="u-text-sm u-mb-4">'
+  box.innerHTML = '<div style="margin-top:8px;border-top:1px solid var(--border);padding-top:8px">'
+    + st.rows.map(l => '<div style="font-size:var(--fs-sm);margin-bottom:4px">'
       + (l.success ? '✅ ' : '⚠️ ') + esc(l.action_label || '')
       + (l.resource_ref ? ' · ' + esc(l.resource_ref) : '')
       + (l.account_name ? ' · ' + esc(l.account_name) : '')
       + (l.performed_at ? ' · ' + ago(l.performed_at) : '')
-      + (!l.success && l.error ? '<div class="u-c-orange">' + esc(String(l.error).slice(0, 160)) + '</div>' : '')
+      + (!l.success && l.error ? '<div style="color:var(--orange)">' + esc(String(l.error).slice(0, 160)) + '</div>' : '')
       + '</div>').join('')
     + moreBtn(st.rows.length, st.total, 'ractLog(' + Number(id) + ')')
     + '</div>';
@@ -153,24 +153,24 @@ async function openRactModal() {
     ? '<input type="text" class="inp" id="ractAccQ" placeholder="🔍 Найти аккаунт"'
       + ' aria-label="Поиск по аккаунтам" autocomplete="off"'
       + ' oninput="ractFilterAccs(this.value)" style="margin:0 0 6px">'
-      + '<div id="ractAccNone" style="display:none;font-size:var(--ui-fs-sm);color:var(--hint);padding:4px 0">Ничего не найдено</div>'
+      + '<div id="ractAccNone" style="display:none;font-size:var(--fs-sm);color:var(--hint);padding:4px 0">Ничего не найдено</div>'
     : '';
   // Остаток называем вслух: обрезанный список выбора молча лишает владельца
   // аккаунтов, которых он в нём не видит.
   const accsTail = accsTotal > accs.length
-    ? '<div class="u-text-sm u-c-orange" style="padding:6px 0">Показаны первые '
+    ? '<div style="font-size:var(--fs-sm);color:var(--orange);padding:6px 0">Показаны первые '
       + num(accs.length) + ' из ' + num(accsTotal) + ' аккаунтов — уточните поиск.</div>'
     : '';
   document.getElementById('ractAccs').innerHTML = accs.length
-    ? accsHead + accs.map(a => '<label class="ract-acc-row" data-name="' + esc(String(a.name || ('Аккаунт ' + a.id)).toLowerCase()) + '" style="display:flex;gap:8px;align-items:center;font-size:var(--ui-fs-sm);padding:4px 0">'
+    ? accsHead + accs.map(a => '<label class="ract-acc-row" data-name="' + esc(String(a.name || ('Аккаунт ' + a.id)).toLowerCase()) + '" style="display:flex;gap:8px;align-items:center;font-size:var(--fs-md);padding:4px 0">'
         + '<input type="checkbox" class="ract-acc" value="' + Number(a.id) + '">'
         + '<span>' + esc(a.name || ('Аккаунт ' + a.id)) + '</span></label>').join('') + accsTail
-    : '<div class="u-text-sm u-c-orange">Нет аккаунтов с живой сессией — подключите аккаунт в разделе «Аккаунты».</div>';
+    : '<div style="font-size:var(--fs-sm);color:var(--orange)">Нет аккаунтов с живой сессией — подключите аккаунт в разделе «Аккаунты».</div>';
   document.getElementById('ractRes').innerHTML = res.length
-    ? res.map(r => '<label class="u-gap-8 u-ai-center u-text-sm" style="display:flex;padding:4px 0">'
+    ? res.map(r => '<label style="display:flex;gap:8px;align-items:center;font-size:var(--fs-md);padding:4px 0">'
         + '<input type="checkbox" class="ract-res" value="' + esc(r.ref) + '">'
         + '<span>' + esc(r.label || r.ref) + '</span></label>').join('')
-    : '<div class="u-text-sm u-c-hint">Своих каналов и ботов не найдено — оживлять пока нечего.</div>';
+    : '<div style="font-size:var(--fs-sm);color:var(--hint)">Своих каналов и ботов не найдено — оживлять пока нечего.</div>';
 }
 
 // Фильтр прячет строки, а НЕ снимает галочки: выбранный и отфильтрованный

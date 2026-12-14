@@ -43,7 +43,7 @@ function _plScreen() {
     '<div class="hdr">' +
       '<div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>' +
       '<div class="hdr-title">🗓 Запланировано</div>' +
-      '<div class="hdr-meta"><button class="btn btn-p u-text-sm" style="padding:7px 14px" onclick="plNew()">+ Запланировать</button></div>' +
+      '<div class="hdr-meta"><button class="btn btn-p" style="padding:7px 14px;font-size:var(--fs-md)" onclick="plNew()">+ Запланировать</button></div>' +
     '</div>' +
     '<div class="sb"><button class="btn btn-s" style="margin:8px 12px" id="plFindToggle" aria-expanded="false" onclick="plFindContent()">Поиск публикаций</button><div id="plBody" style="padding:6px 0">' +
       '<div class="spin-wrap"><div class="spin"></div></div>' +
@@ -141,10 +141,10 @@ function _plRepeatSelect(opts, cur) {
 function _plForm({title, sub, text, when, repeat, repeatOpts, btn}) {
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   return `<div class="modal-title">${esc(title)}</div>
-    ${sub ? `<div class="u-text-sm u-c-hint" style="margin:-4px 0 10px">${esc(sub)}</div>` : ''}
+    ${sub ? `<div style="font-size:var(--fs-md);color:var(--hint);margin:-4px 0 10px">${esc(sub)}</div>` : ''}
     ${text !== undefined ? `<div class="field"><label>Текст сообщения</label><textarea id="plText" rows="5" maxlength="4096">${esc(text)}</textarea></div>` : ''}
     <div class="field"><label for="plWhen">Дата и время (${esc(zone || 'по вашим часам')})</label><input type="datetime-local" id="plWhen" value="${esc(when)}" oninput="plWhenChanged()">
-      <div class="preset-row u-mt-6">
+      <div class="preset-row" style="margin-top:6px">
         <span class="chip" role="button" tabindex="0" onclick="plQuickWhen('h1')">Через час</span>
         <span class="chip" role="button" tabindex="0" onclick="plQuickWhen('eve')">Ближайшие 19:00</span>
         <span class="chip" role="button" tabindex="0" onclick="plQuickWhen('tom')">Завтра 10:00</span>
@@ -246,7 +246,7 @@ async function plPickBot() {
     if (!box) return;
     box.innerHTML = bots.length ? '<div class="lst">' + bots.map(b =>
       `<div class="li" role="button" tabindex="0" onclick="plNewBroadcast(${Number(b.bot_id)})"><div class="ava ava-orange">🤖</div><div class="li-body"><div class="li-name">@${esc(b.username || b.first_name || b.bot_id)}</div><div class="li-sub">${esc(num(b.subscriber_count || 0))} подп.</div></div><span class="chev">›</span></div>`
-    ).join('') + '</div>' : '<div class="u-text-sm u-c-hint" style="padding:6px 0">Нет активных ботов — добавьте бота во вкладке «Боты».</div>';
+    ).join('') + '</div>' : '<div style="font-size:var(--fs-md);color:var(--hint);padding:6px 0">Нет активных ботов — добавьте бота во вкладке «Боты».</div>';
   } catch (e) {
     const box = activeBox();
     if (box) box.innerHTML = errHtml(errRu(e, 'Не удалось загрузить ботов'), retryCall('plPickBot'));
@@ -280,7 +280,7 @@ async function plPickOp() {
     ).join('') + '</div>' + UI.more({shown: items.length, total: pg ? pg.total : null,
         maybeMore: !!(pg && pg.has_more), fn: 'plPickMore()',
         allLabel: 'Показано всё, что можно повторять'})
-      : '<div class="u-text-sm u-c-hint" style="padding:6px 0">Пока нечего повторять: здесь появятся завершённые публикации, рассылки и проверки флота.</div>';
+      : '<div style="font-size:var(--fs-md);color:var(--hint);padding:6px 0">Пока нечего повторять: здесь появятся завершённые публикации, рассылки и проверки флота.</div>';
   } catch (e) {
     const box = activeBox();
     if (box) box.innerHTML = errHtml(errRu(e, 'Не удалось загрузить операции'), retryCall('plPickOp'));

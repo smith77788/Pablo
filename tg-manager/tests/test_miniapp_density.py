@@ -22,10 +22,9 @@ EVA = (MINI / "theme_eva.css").read_text(encoding="utf-8")
 def test_density_layer_is_linked_for_every_theme_in_the_right_place():
     i_kit = HTML.index('href="ui_kit.css"')
     i_den = HTML.index('<link rel="stylesheet" href="density.css">')
-    i_eva = HTML.index('href="theme_eva.css"')
-    # После основных стилей и ui_kit (иначе проигрывает при равной
-    # специфичности), но до «Евы» — у неё своя, более плотная раскладка.
-    assert HTML.rindex("</style>", 0, i_kit) < i_kit < i_den < i_eva
+    # После основных стилей и ui_kit — иначе проигрывает при равной
+    # специфичности. «Ева» подключается динамически и сильнее по специфичности.
+    assert HTML.rindex("</style>", 0, i_kit) < i_kit < i_den
     # Слой не привязан к теме: ни одного правила под data-theme / data-skin.
     assert "data-theme" not in DENSITY and "data-skin" not in DENSITY
 
@@ -69,5 +68,4 @@ def test_onboarding_step_button_wraps_under_text_on_phones():
     """Кнопка шага «Быстрого старта» сжимала текст до слова в строке."""
     i = HTML.index("const rows = (d.steps||[]).map(s =>")
     chunk = HTML[i:i + 2500]
-    # Перенос — inline или классом-утилитой (ui_utils.css), вид тот же.
-    assert ("flex-wrap:wrap" in chunk or "u-fw-wrap" in chunk) and "flex:1 1 200px" in chunk
+    assert "flex-wrap:wrap" in chunk and "flex:1 1 200px" in chunk

@@ -91,9 +91,9 @@ async function _bfLoadAccounts(generation) {
       const reason = a.has_session===false ? 'Нет сессии' : dead ? accRu(state) :
         remaining<=0 ? 'Достигнут лимит @BotFather' : 'Мест по текущему списку: '+num(remaining);
       const name = [a.first_name,a.phone].filter(Boolean).join(' · ') || '#'+a.id;
-      return `<label class="chk-row u-ai-center u-gap-8" style="display:flex;padding:6px 0">
+      return `<label class="chk-row" style="display:flex;align-items:center;gap:8px;padding:6px 0">
         <input type="checkbox" class="ca-acc-cb" value="${esc(a.id)}" data-remaining="${esc(remaining)}" ${blocked?'disabled':''} ${!blocked&&_bfAccountSelection.has(String(a.id))?'checked':''}>
-        <span>${esc(name)}<small class="u-c-hint" style="display:block">${esc(reason)}</small></span></label>`;
+        <span>${esc(name)}<small style="display:block;color:var(--hint)">${esc(reason)}</small></span></label>`;
     }).join('');
   } catch(e) {
     if (generation===_bfReadGeneration) host.innerHTML=errHtml(errRu(e),'openBotFactory()');
@@ -188,7 +188,7 @@ async function _bfLoadRecent(generation) {
     // только что собранному боту шли через общий список ботов.
     txt('botFactoryRecent', recent.length ? recent.map(b=>`
       <div class="row tap" onclick="openBot(${Number(b.bot_id)})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}" role="button" tabindex="0">
-        <div class="row-ico u-bg-bg-green-16">${b.is_active?'🟢':'🔴'}</div>
+        <div class="row-ico" style="background:var(--bg-green-16)">${b.is_active?'🟢':'🔴'}</div>
         <div class="row-body">
           <div class="row-name">@${esc(b.username||b.first_name||b.bot_id)}</div>
           <div class="row-val">${(b.added_at||b.created_at)?new Date(b.added_at||b.created_at).toLocaleDateString('ru-RU'):''}</div>

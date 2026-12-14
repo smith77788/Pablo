@@ -86,16 +86,16 @@ function _edRender(p) {
     '</div>' +
     '<div class="sec">Голос канала</div>' +
     '<div class="lst" style="padding:14px">' +
-      '<div class="u-gap-10" style="display:flex">' +
-        '<div class="field u-f-1"><label for="edEmoji">Эмодзи, не больше</label>' +
+      '<div style="display:flex;gap:10px">' +
+        '<div class="field" style="flex:1"><label for="edEmoji">Эмодзи, не больше</label>' +
           '<input type="number" id="edEmoji" min="0" max="100" inputmode="numeric" placeholder="без лимита" value="' + esc(p.max_emoji) + '"></div>' +
-        '<div class="field u-f-1"><label for="edCta">Призывов, не больше</label>' +
+        '<div class="field" style="flex:1"><label for="edCta">Призывов, не больше</label>' +
           '<input type="number" id="edCta" min="0" max="20" inputmode="numeric" placeholder="без лимита" value="' + esc(p.max_cta) + '"></div>' +
       '</div>' +
-      '<div class="u-gap-10" style="display:flex">' +
-        '<div class="field u-f-1"><label for="edMin">Длина от</label>' +
+      '<div style="display:flex;gap:10px">' +
+        '<div class="field" style="flex:1"><label for="edMin">Длина от</label>' +
           '<input type="number" id="edMin" min="0" max="4096" inputmode="numeric" placeholder="0" value="' + esc(p.min_chars) + '"></div>' +
-        '<div class="field u-f-1"><label for="edMax">Длина до</label>' +
+        '<div class="field" style="flex:1"><label for="edMax">Длина до</label>' +
           '<input type="number" id="edMax" min="1" max="4096" inputmode="numeric" placeholder="4096" value="' + esc(maxChars) + '"></div>' +
       '</div>' +
       '<div class="field"><label for="edWords">Запрещённые слова</label>' +
@@ -112,7 +112,7 @@ function _edRender(p) {
           esc(pillars) +
         '</textarea>' +
         '<div class="field-note">По одной на строку: «Новости: 3». До 12 рубрик, вес 1–10.</div>' +
-        '<div id="edPillarsPrev" style="font-size:var(--ui-fs-sm);line-height:1.5;margin-top:6px">' +
+        '<div id="edPillarsPrev" style="font-size:var(--fs-sm);line-height:1.5;margin-top:6px">' +
           _edPillarsHtml(pillars) + '</div></div>' +
       '<div class="field-err" id="edErr" role="alert"></div>' +
       '<button class="btn btn-p" id="edSaveBtn" onclick="saveEditorialRules()" style="width:100%;min-height:44px">Сохранить правила</button>' +
@@ -121,7 +121,7 @@ function _edRender(p) {
     '<div class="lst" style="padding:14px">' +
       '<div class="field"><textarea id="edTry" rows="4" maxlength="4096" aria-label="Текст поста" placeholder="Текст поста"></textarea></div>' +
       '<button class="btn btn-s" id="edTryBtn" onclick="tryEditorialReview()" style="width:100%;min-height:44px">Проверить</button>' +
-      '<div id="edTryOut" role="status" style="font-size:var(--ui-fs-sm);line-height:1.5"></div>' +
+      '<div id="edTryOut" role="status" style="font-size:var(--fs-md);line-height:1.5"></div>' +
     '</div>';
 }
 
@@ -153,9 +153,9 @@ function _edPillarShares(text) {
 function _edPillarsHtml(text) {
   const r = _edPillarShares(text);
   if (!r.items.length && !r.errors.length) return '';
-  return (r.items.length ? '<div class="u-c-hint">Выйдет: ' +
+  return (r.items.length ? '<div style="color:var(--hint)">Выйдет: ' +
       r.items.map(function (x) { return esc(x.name) + ' ' + x.pct + '%'; }).join(' · ') + '</div>' : '') +
-    r.errors.map(function (e) { return '<div class="u-c-red">⚠️ ' + esc(e) + '</div>'; }).join('');
+    r.errors.map(function (e) { return '<div style="color:var(--red)">⚠️ ' + esc(e) + '</div>'; }).join('');
 }
 
 function edPillarsPreview() {
@@ -262,7 +262,7 @@ async function saveEditorialRules() {
 // Совет редактора в виде HTML-блока ('' — замечаний нет).
 function editorialAdviceHtml(r, preview) {
   if (!r || !r.needs_review || !(r.reasons || []).length) return '';
-  return '<div class="u-lh-1_5" style="padding:10px 12px;border-radius:10px;background:rgba(251,146,60,.10)">' +
+  return '<div style="padding:10px 12px;border-radius:10px;background:rgba(251,146,60,.10);line-height:1.5">' +
     '<b>✍️ Редактор советует проверить:</b><br>' +
     r.reasons.map(function (x) { return '• ' + esc(x); }).join('<br>') +
     (preview ? '' : '<br><span style="opacity:.7">Это подсказка — публиковать можно как есть.</span>') + '</div>';

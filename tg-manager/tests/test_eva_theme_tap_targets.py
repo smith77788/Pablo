@@ -1,24 +1,36 @@
-"""EVA-тема не имеет права резать зоны нажатия ниже 30px.
+"""Минимум зоны нажатия — 32px во всех слоях стилей.
 
-check_tap_targets.mjs меряет живой layout: min-height:26/30 в theme_eva
-давал 29.x px (округление в отчёте = 30) и падал live-тест.
+check_tap_targets.mjs меряет `getBoundingClientRect().height < 30`. При
+min-height:30px субпиксельная вёрстка (deviceScaleFactor=2) даёт 29.x и
+live-тест падает: «h=30» в отчёте — это округление 29.5–29.9.
 """
-from pathlib import Path
+from __future__ import annotations
+
 import re
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-THEME = ROOT / "mini_app" / "theme_eva.css"
+LAYERS = ("mini_app/density.css", "mini_app/theme_eva.css", "mini_app/index.html")
+WATCH = (".chip", ".lf-chip", ".btn-mini", ".row-ico", ".chk-row", ".seg-opt", ".ui-btn")
 
 
-def test_eva_theme_keeps_tap_targets_at_least_32px():
-    src = THEME.read_text("utf-8")
-    for sel in (".chip", ".lf-chip", ".btn-mini", ".row-ico", ".chk-row", ".seg-opt"):
-        for m in re.finditer(re.escape(sel) + r"\{[^}]+\}", src):
-            block = m.group(0)
-            hm = re.search(r"min-height:\s*(\d+)px", block)
-            wm = re.search(r"(?:^|[;\s{])width:\s*(\d+)px", block)
-            hm2 = re.search(r"(?:^|[;\s{])height:\s*(\d+)px", block)
-            for label, val in (("min-height", hm), ("width", wm), ("height", hm2)):
-                if val and int(val.group(1)) < 30:
-                    raise AssertionError(
-                        f"EVA {sel} {label}={val.group(1)}px < 30: {block}")
+def test_tap_layers_keep_min_32px():
+    offenders: list[str] = []
+    for rel in LAYERS:
+        src = (ROOT / rel).read_text("utf-8")
+        for sel in WATCH:
+            # Селектор класса без потомков: `.chip{...}` / `.chip.on{...}`,
+            # но не `.chip .ig-btn-ico{width:14px}`.
+            for m in re.finditer(
+                r"(?:^|[,\s])" + re.escape(sel)
+                + r"(?:[.:][\w-]+)*\s*\{([^}]*)\}", src, re.M
+            ):
+                body = m.group(1)
+                for prop in ("min-height", "min-width", "height", "width"):
+                    hm = re.search(r"(?:^|[;\s{])" + prop + r":\s*(\d+)px", body)
+                    if hm and int(hm.group(1)) < 32:
+                        offenders.append(f"{rel} {sel} {prop}={hm.group(1)}px")
+    assert not offenders, (
+        "зона нажатия ниже 32px (live-мерка даст 29.x и упадёт):\n  "
+        + "\n  ".join(offenders)
+    )

@@ -17,6 +17,40 @@ function safeError(value) {
     .replace(/https?:\/\/\S+/gi, '[адрес скрыт]')
     .replace(/\b\d{5,}:[\w-]{10,}\b/g, '[токен скрыт]') : '';
 }
+// Telegram называет причину последней неудачной доставки СВОИМИ словами и
+// только по-английски («Connection timed out», «Wrong response from the
+// webhook: 502 Bad Gateway»). Владелец по-английски не читает, а именно эта
+// строка объясняет, почему бот молчит, — то есть единственная строка на экране,
+// ради которой на него и заходят, была для него нечитаемой.
+//
+// Исходную строку мы НЕ прячем: перевод ставится над ней, а она остаётся
+// подписью. Причин у Telegram немного и они устойчивы, но список заведомо
+// неполный, поэтому незнакомая причина показывается как есть, а не подменяется
+// общими словами «что-то пошло не так» — это была бы потеря единственной
+// зацепки.
+const WEBHOOK_WHY = [
+  [/too many requests[^0-9]*(\d+)/i, (m) =>
+    `Telegram придержал доставку из-за частоты запросов: повтор примерно через ${m[1]} с. Это ограничение платформы, его надо переждать.`],
+  [/wrong response from the webhook:\s*(\d{3})/i, (m) =>
+    `Приёмник ответил кодом ${m[1]} вместо 200. Telegram считает доставку неудачной и повторяет её; проверьте журнал приёмника.`],
+  [/connection timed out|read timeout|timeout expired/i, () =>
+    'Приёмник не ответил за отведённое Telegram время. Проверьте, что сервер запущен и отвечает быстро, не дожидаясь обработки.'],
+  [/connection refused/i, () =>
+    'Приёмник отказал в соединении: по этому адресу и порту никто не слушает.'],
+  [/failed to resolve host|no address associated with hostname|name or service not known/i, () =>
+    'Адрес приёмника не находится в DNS. Проверьте домен и его записи.'],
+  [/ssl error|certificate|wrong version number|handshake/i, () =>
+    'Telegram не принял сертификат приёмника. Нужен действующий HTTPS с полной цепочкой сертификатов.'],
+  [/unauthorized|forbidden/i, () =>
+    'Приёмник ответил «доступ запрещён». Проверьте секрет вебхука и правила доступа.'],
+];
+function explainError(value) {
+  for (const [pattern, say] of WEBHOOK_WHY) {
+    const m = String(value).match(pattern);
+    if (m) return say(m);
+  }
+  return '';
+}
 function formatDate(seconds) {
   if (!Number.isSafeInteger(seconds) || seconds < 1) return '';
   const date = new Date(seconds * 1000);
@@ -66,7 +100,14 @@ export async function mountBotDelivery(root, ctx) {
       if (last || date) {
         const note = element('div', '', 'display:grid;gap:6px;overflow-wrap:anywhere');
         note.append(element('strong', 'Последняя ошибка Telegram' + (date ? ' · ' + date : '')));
-        if (last) note.append(element('div', last));
+        if (last) {
+          const why = explainError(last);
+          if (why) note.append(element('div', why));
+          // Исходные слова Telegram остаются на экране всегда: по ним ищут в
+          // поиске и их цитируют в поддержку.
+          note.append(element(why ? 'small' : 'div', last,
+            why ? 'color:var(--hint)' : ''));
+        }
         body.append(note);
       }
       try {

@@ -33,8 +33,8 @@ function _vcBody(st) {
     '</div>';
   if (connected) {
     return status + perks +
-      '<button class="btn btn-p u-w-100p u-mt-12" onclick="vcOpenArchive()">🗄 Открыть Хранилище</button>' +
-      '<button class="btn btn-s u-w-100p u-mt-8" onclick="closeVaultConnect()">Готово</button>';
+      '<button class="btn btn-p" style="width:100%;margin-top:12px" onclick="vcOpenArchive()">🗄 Открыть Хранилище</button>' +
+      '<button class="btn btn-s" style="width:100%;margin-top:8px" onclick="closeVaultConnect()">Готово</button>';
   }
   return status + perks +
     '<div class="vc-steps">' +
@@ -42,9 +42,9 @@ function _vcBody(st) {
       '<div><span class="vc-n">2</span> Настройки Telegram → <b>Telegram для бизнеса</b> → <b>Чат-боты</b></div>' +
       '<div><span class="vc-n">3</span> Вставьте <b>' + esc(bot) + '</b> и разрешите доступ к чатам</div>' +
     '</div>' +
-    (_VC_BOT ? '<button class="btn btn-p u-w-100p u-mt-12" onclick="vcCopyBot()">📋 Скопировать ' + esc(bot) + '</button>' : '') +
+    (_VC_BOT ? '<button class="btn btn-p" style="width:100%;margin-top:12px" onclick="vcCopyBot()">📋 Скопировать ' + esc(bot) + '</button>' : '') +
     '<button class="btn btn-s" id="vcCheckBtn" style="width:100%;margin-top:8px" onclick="vcCheck(true)">🔄 Я подключил — проверить</button>' +
-    '<button class="btn btn-d u-w-100p u-mt-8" onclick="closeVaultConnect()">Позже</button>' +
+    '<button class="btn btn-d" style="width:100%;margin-top:8px" onclick="closeVaultConnect()">Позже</button>' +
     '<div class="vc-hint">Вернитесь сюда после подключения — статус обновится сам.</div>';
 }
 
@@ -57,19 +57,19 @@ function _vcEl() {
   bg.style.zIndex = '9998';
   bg.innerHTML =
     '<style>' +
-      '#vcMbg .vc-status{font-size:var(--ui-fs-sm);font-weight:700;padding:8px 10px;border-radius:10px;margin-top:8px}' +
+      '#vcMbg .vc-status{font-size:var(--fs-md);font-weight:700;padding:8px 10px;border-radius:10px;margin-top:8px}' +
       '#vcMbg .vc-on{background:var(--bg-green-16,rgba(52,199,89,.16));color:var(--green)}' +
       '#vcMbg .vc-warn{background:rgba(251,191,36,.14);color:var(--orange)}' +
       '#vcMbg .vc-off{background:var(--bg2);color:var(--hint)}' +
-      '#vcMbg .vc-perks{display:flex;flex-direction:column;gap:6px;margin-top:10px;font-size:var(--ui-fs-sm);line-height:1.4}' +
-      '#vcMbg .vc-note{margin-top:10px;font-size:var(--ui-fs-sm);line-height:1.45;padding:8px 10px;border-radius:10px;background:rgba(251,191,36,.12)}' +
-      '#vcMbg .vc-steps{display:flex;flex-direction:column;gap:6px;margin-top:12px;font-size:var(--ui-fs-sm);line-height:1.4}' +
-      '#vcMbg .vc-n{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:50%;background:var(--accent);color:#fff;font-size:var(--ui-fs-xs);font-weight:700;margin-right:6px}' +
-      '#vcMbg .vc-hint{font-size:var(--ui-fs-xs);color:var(--hint);text-align:center;margin-top:8px}' +
+      '#vcMbg .vc-perks{display:flex;flex-direction:column;gap:6px;margin-top:10px;font-size:var(--fs-md);line-height:1.4}' +
+      '#vcMbg .vc-note{margin-top:10px;font-size:var(--fs-sm);line-height:1.45;padding:8px 10px;border-radius:10px;background:rgba(251,191,36,.12)}' +
+      '#vcMbg .vc-steps{display:flex;flex-direction:column;gap:6px;margin-top:12px;font-size:var(--fs-md);line-height:1.4}' +
+      '#vcMbg .vc-n{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:50%;background:var(--accent);color:#fff;font-size:var(--fs-xs);font-weight:700;margin-right:6px}' +
+      '#vcMbg .vc-hint{font-size:var(--fs-xs);color:var(--hint);text-align:center;margin-top:8px}' +
     '</style>' +
     '<div class="modal">' +
       '<div class="modal-title">🗄 Хранилище диалогов</div>' +
-      '<div class="u-text-sm u-c-hint u-mt-2">Ваша переписка не пропадёт — даже если её удалят.</div>' +
+      '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:2px">Ваша переписка не пропадёт — даже если её удалят.</div>' +
       '<div id="vcBody"><div class="spin-wrap"><div class="spin"></div></div></div>' +
     '</div>';
   bg.onclick = e => { if (e.target === bg) closeVaultConnect(); };

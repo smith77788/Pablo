@@ -43,7 +43,7 @@ export function createGeoAccountPicker({list, load, currentQuery, statusNote, sh
       const name = a.phone || a.first_name || ('#' + id);
       const label = document.createElement('label');
       label.className = 'chk-row';
-      label.style.cssText = 'display:flex;align-items:center;gap:8px;padding:6px 0;font-size:var(--ui-fs-sm)';
+      label.style.cssText = 'display:flex;align-items:center;gap:8px;padding:6px 0;font-size:13px';
       const choice = document.createElement('input');
       choice.type = 'checkbox';
       choice.value = id;

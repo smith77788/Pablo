@@ -463,7 +463,7 @@ function accRowHtml(a) {
       ? `<div class="acc-phone" style="color:var(--${a.verdict.level==='pause'?'orange':(a.verdict.level==='off'?'hint':'red')})">${esc(a.verdict.reason)}</div>`
       : '';
     const proxyNote = a.verdict ? '' : (a.has_proxy && a.proxy_alive === false)
-      ? `<div class="acc-phone u-c-red">🔌 прокси не отвечает${a.proxy_label?' · '+esc(a.proxy_label):''} — аккаунт цел, замените прокси</div>`
+      ? `<div class="acc-phone" style="color:var(--red)">🔌 прокси не отвечает${a.proxy_label?' · '+esc(a.proxy_label):''} — аккаунт цел, замените прокси</div>`
       : '';
     // «🛑 На паузе» без причины отправляло человека искать объяснение в
     // карточку аккаунта. Причину считает пульс — печатаем её здесь же.
@@ -492,13 +492,13 @@ function accRowHtml(a) {
     const checkbox = ACC_SEL_MODE ? `<div class="acc-check ${sel?'on':''}">${sel?'✓':''}</div>` : '';
     const right = ACC_SEL_MODE ? '' : `<div class="acc-right">
         <span class="badge ${cls}">${status}</span>
-        ${a.verdict ? '' : `<span class="u-text-xs u-c-hint">${trust}%</span>`}
+        ${a.verdict ? '' : `<span style="font-size:var(--fs-xs);color:var(--hint)">${trust}%</span>`}
         <span class="chev">›</span>
       </div>`;
     const menu = !ACC_SEL_MODE && catalogResourceMenus.account;
     return `<div class="acc-row ${ACC_SEL_MODE&&sel?'sel':''}" data-acc-id="${a.id}" ${menu ? `data-resource-node="${esc(a.id)}"` : ''} onclick="${onclick}">
       ${checkbox}
-      <div class="ava ${ava_cls}" style="font-size:var(--ui-fs)">${flag}</div>
+      <div class="ava ${ava_cls}" style="font-size:var(--fs-lg)">${flag}</div>
       <div class="acc-body">
         <div class="acc-name">${esc(name)} ${stageBadge(a.stage)}</div>
         <div class="acc-phone">${esc(phone)}</div>
@@ -647,34 +647,34 @@ async function loadAccBanRisk(accId, isCurrent, session) {
     el = document.getElementById('acdBanRisk');
   }
   if (!el) return;
-  el.innerHTML = '<div class="u-text-sm u-c-hint">Считаю риск бана…</div>';
+  el.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint)">Считаю риск бана…</div>';
   let d;
   try {
     d = await api('/api/miniapp/account/' + accId + '/ban_risk', {editorScope:session});
   } catch (e) {
     if (!el.isConnected || !isCurrent()) return;
-    el.innerHTML = '<div class="u-text-sm u-c-hint">'
+    el.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint)">'
       + esc(errRu(e, 'Риск бана не посчитался')) + '</div>';
     return;
   }
   if (!el.isConnected || !isCurrent()) return;
   if (d.failed || typeof d.risk_score !== 'number' || !Number.isFinite(d.risk_score)) {
     // Ноль баллов читается как «всё спокойно» — а посчитать не вышло.
-    el.innerHTML = '<div class="u-text-sm u-c-hint">Риск бана посчитать не вышло — это не «риск низкий».</div>';
+    el.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint)">Риск бана посчитать не вышло — это не «риск низкий».</div>';
     return;
   }
   const sc = d.risk_score;
   const col = sc >= 70 ? 'var(--red)' : sc >= 50 ? 'var(--orange)'
             : sc >= 25 ? 'var(--yellow,#eab308)' : 'var(--green)';
   el.innerHTML = '<div class="card" style="padding:10px 12px">'
-    + '<div class="u-jc-space-between u-ai-baseline u-gap-8" style="display:flex">'
-    + '<div style="font-weight:600;font-size:var(--ui-fs-sm)">⚠️ Риск бана за сутки</div>'
-    + '<div style="font-size:var(--ui-fs-sm);color:' + col + '">' + esc(d.risk_label || '') + ' · '
+    + '<div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px">'
+    + '<div style="font-weight:600;font-size:var(--fs-md)">⚠️ Риск бана за сутки</div>'
+    + '<div style="font-size:var(--fs-md);color:' + col + '">' + esc(d.risk_label || '') + ' · '
     + num(sc) + '/100</div></div>'
     + ((d.reasons || []).length
-        ? (d.reasons || []).map(r => '<div class="u-text-sm u-c-hint u-mt-3">• '
+        ? (d.reasons || []).map(r => '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:3px">• '
             + esc(r) + '</div>').join('')
-        : '<div class="u-text-sm u-c-hint u-mt-3">Поводов за сутки не нашлось.</div>')
+        : '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:3px">Поводов за сутки не нашлось.</div>')
     + '</div>';
 }
 
@@ -715,10 +715,10 @@ function buildAccSessions(d) {
   const list = d.sessions || [];
   const canClose = d.can_close !== false;
   const freshNote = canClose ? '' :
-    `<div class="u-text-sm u-lh-1_45 u-c-hint" style="margin:10px 14px;padding:11px;border-radius:12px;background:rgba(251,191,36,.12)">
+    `<div style="margin:10px 14px;padding:11px;border-radius:12px;background:rgba(251,191,36,.12);font-size:var(--fs-sm);line-height:1.45;color:var(--hint)">
       ⏳ Чужие сеансы можно закрывать только из сеанса старше суток. Этот аккаунт вошёл в Infragram недавно — закрытие станет доступно через 24 часа после входа. Пометить «это я» можно уже сейчас.
     </div>`;
-  const head = `<div class="u-text-sm u-lh-1_45 u-c-hint" style="margin:10px 14px 2px">
+  const head = `<div style="margin:10px 14px 2px;font-size:var(--fs-md);line-height:1.45;color:var(--hint)">
       Устройства, которые сейчас вошли в аккаунт (кроме нашего рабочего сеанса). Если сеанс ваш — пометьте <b>«это я»</b>, он перестанет считаться чужим и автозащита его не закроет. Чужой — <b>завершите</b>.
     </div>`;
   if (!list.length) {
@@ -732,24 +732,24 @@ function buildAccSessions(d) {
     const act = s.active ? _accSessWhen(s.active) : '';
     const trusted = !!s.trusted;
     const badge = trusted
-      ? '<span class="badge b-gr u-ml-6">✓ это я</span>'
-      : (s.official ? '' : '<span class="badge b-or u-ml-6">чужой</span>');
-    return `<div class="li u-ai-flex-start" style="cursor:default">
+      ? '<span class="badge b-gr" style="margin-left:6px">✓ это я</span>'
+      : (s.official ? '' : '<span class="badge b-or" style="margin-left:6px">чужой</span>');
+    return `<div class="li" style="cursor:default;align-items:flex-start">
       <div class="ava ${trusted?'ava-green':'ava-orange'}" style="flex:0 0 auto">${trusted?'🟢':'📱'}</div>
       <div class="li-body">
         <div class="li-name">${title}${badge}</div>
         ${where?`<div class="li-sub">${where}</div>`:''}
         <div class="li-sub">${when?('вход '+when):''}${act?(' · был '+act):''}</div>
-        <div class="u-gap-6 u-fw-wrap u-mt-7" style="display:flex">
-          <button class="btn btn-s" style="flex:0 0 auto;font-size:var(--ui-fs-sm);padding:7px 12px" onclick="accSessTrust('${h}', ${trusted?'false':'true'}, this)">${trusted?'↩️ Не я':'✅ Это я'}</button>
-          ${trusted?'':`<button class="btn btn-d" style="flex:0 0 auto;font-size:var(--ui-fs-sm);padding:7px 12px" ${canClose?'':'disabled title="Доступно через сутки после входа аккаунта"'} onclick="accSessClose('${h}', this)">🚪 Завершить</button>`}
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:7px">
+          <button class="btn btn-s" style="flex:0 0 auto;font-size:var(--fs-sm);padding:7px 12px" onclick="accSessTrust('${h}', ${trusted?'false':'true'}, this)">${trusted?'↩️ Не я':'✅ Это я'}</button>
+          ${trusted?'':`<button class="btn btn-d" style="flex:0 0 auto;font-size:var(--fs-sm);padding:7px 12px" ${canClose?'':'disabled title="Доступно через сутки после входа аккаунта"'} onclick="accSessClose('${h}', this)">🚪 Завершить</button>`}
         </div>
       </div>
     </div>`;
   }).join('');
   const closeAll = canClose ? `
     <div class="actions" style="padding:10px 14px 4px">
-      <button class="btn btn-o u-w-100p" onclick="accSessCloseAll()">🛡 Завершить все чужие сеансы</button>
+      <button class="btn btn-o" onclick="accSessCloseAll()" style="width:100%">🛡 Завершить все чужие сеансы</button>
     </div>` : '';
   return head + freshNote + `<div class="lst" style="margin:6px 14px 0">${rows}</div>` + closeAll;
 }
@@ -854,18 +854,18 @@ function accPoolBanner() {
   const el = document.createElement('div');
   el.id = 'accPoolBanner';
   el.style.cssText = 'display:flex;flex-direction:column;gap:6px;margin:0 16px 8px;padding:8px 12px;'
-    + 'border-radius:10px;background:var(--bg-blue-16);font-size:var(--ui-fs-sm)';
+    + 'border-radius:10px;background:var(--bg-blue-16);font-size:var(--fs-md)';
   let rows = '';
-  if (hidden) rows += '<div class="u-ai-center u-gap-8" style="display:flex">'
-    + '<span class="u-f-1">Срез: <b>' + esc(hidden) + '</b></span>'
+  if (hidden) rows += '<div style="display:flex;align-items:center;gap:8px">'
+    + '<span style="flex:1">Срез: <b>' + esc(hidden) + '</b></span>'
     + '<span class="icon-tap" onclick="accHiddenFilterClear()" role="button" tabindex="0">Снять \u2715</span></div>';
-  if (ACC_POOL_FILTER) rows += '<div class="u-ai-center u-gap-8" style="display:flex">'
-    + '<span class="u-f-1">Пул: <b>' + esc(typeof infraPoolLabel === 'function'
+  if (ACC_POOL_FILTER) rows += '<div style="display:flex;align-items:center;gap:8px">'
+    + '<span style="flex:1">Пул: <b>' + esc(typeof infraPoolLabel === 'function'
         ? (ACC_POOL_FILTER === '__none__' ? 'Без пула' : infraPoolLabel(ACC_POOL_FILTER))
         : ACC_POOL_FILTER) + '</b></span>'
     + '<span class="icon-tap" onclick="accPoolClear()" role="button" tabindex="0">Снять \u2715</span></div>';
-  if (ACC_GEO_FILTER) rows += '<div class="u-ai-center u-gap-8" style="display:flex">'
-    + '<span class="u-f-1">Страна: <b>' + esc(ACC_GEO_TITLE || ACC_GEO_FILTER) + '</b></span>'
+  if (ACC_GEO_FILTER) rows += '<div style="display:flex;align-items:center;gap:8px">'
+    + '<span style="flex:1">Страна: <b>' + esc(ACC_GEO_TITLE || ACC_GEO_FILTER) + '</b></span>'
     + '<span class="icon-tap" onclick="accGeoClear()" role="button" tabindex="0">Снять \u2715</span></div>';
   el.innerHTML = rows;
   host.parentNode.insertBefore(el, host);
@@ -951,25 +951,25 @@ function renderAccSurvival(d) {
   const lines = [
     '<div>Потеряно ' + w30.lost + ' из ' + w30.base + ' (' + w30.lost_pct + '%) · ограничено ' + w30.restricted +
       ' · вернулось в строй ' + w30.recovered + '</div>',
-    '<div class="u-c-hint">За 7 дней: потеряно ' + w7.lost + ', ' + trTxt + '</div>',
+    '<div style="color:var(--hint)">За 7 дней: потеряно ' + w7.lost + ', ' + trTxt + '</div>',
   ];
   if (w30.lost) {
     const causes = (d.causes || []).map(c => esc(c.label) + ' — ' + c.count).join(', ');
     const ages = (d.by_age || []).filter(a => a.count).map(a => esc(a.label) + ' — ' + a.count).join(', ');
     const px = d.by_proxy || {};
-    lines.push('<div class="u-c-hint">Причины: ' + causes + '</div>');
-    lines.push('<div class="u-c-hint">Возраст при потере: ' + ages + '</div>');
-    lines.push('<div class="u-c-hint">С прокси — ' + (px.with_proxy || 0) + ', без прокси — ' + (px.no_proxy || 0) +
+    lines.push('<div style="color:var(--hint)">Причины: ' + causes + '</div>');
+    lines.push('<div style="color:var(--hint)">Возраст при потере: ' + ages + '</div>');
+    lines.push('<div style="color:var(--hint)">С прокси — ' + (px.with_proxy || 0) + ', без прокси — ' + (px.no_proxy || 0) +
       (px.unknown ? ', неизвестно — ' + px.unknown : '') + '</div>');
   }
   const pd = d.proxy_downtime || {};
   if (pd.outages) {
-    lines.push('<div class="u-c-hint">Простой из-за прокси за 30 дней: ' + pd.account_hours +
+    lines.push('<div style="color:var(--hint)">Простой из-за прокси за 30 дней: ' + pd.account_hours +
       ' аккаунто-часов, отказов прокси — ' + pd.outages +
       (pd.open_now ? '. Сейчас стоят ' + pd.accounts_now + ' ' + plural(pd.accounts_now, 'аккаунт', 'аккаунта', 'аккаунтов') + ' на ' + pd.open_now + ' мёртвых прокси' : '') + '</div>');
   }
   if (v.text) lines.push('<div style="margin-top:4px;color:' + (quiet ? 'var(--hint)' : tone) + '">' + esc(v.text) + '</div>');
-  if (rank && !quiet) lines.push('<button type="button" class="btn btn-s" style="margin-top:6px;padding:6px 12px;font-size:var(--ui-fs-sm)"'
+  if (rank && !quiet) lines.push('<button type="button" class="btn btn-s" style="margin-top:6px;padding:6px 12px;font-size:var(--fs-md)"'
     + ' onclick="accSurvivalHide(' + rank + ')">Скрыть замечание</button>');
   return '<details class="acc-surv">' + head + '<div class="acc-surv-body">' + lines.join('') + '</div></details>';
 }
@@ -983,9 +983,9 @@ function _accSafetyEnsure() {
   if (!search || !search.parentNode) return null;
   const label = document.createElement('label');
   label.className = 'chk-row';
-  label.style.cssText = 'display:flex;align-items:flex-start;gap:10px;margin:0 0 8px;font-size:var(--ui-fs-sm);cursor:pointer';
+  label.style.cssText = 'display:flex;align-items:flex-start;gap:10px;margin:0 0 8px;font-size:var(--fs-md);cursor:pointer';
   label.innerHTML = '<input type="checkbox" id="fsCareful" onchange="fsSetCareful(this)" style="margin-top:2px">'
-    + '<span><b>🛡 Бережный режим флота</b><br><span class="u-c-hint">'
+    + '<span><b>🛡 Бережный режим флота</b><br><span style="color:var(--hint)">'
     + 'Паузы между действиями всех операций длиннее. Операции идут медленнее, '
     + 'аккаунты реже ловят ограничения. Автоматика при высоком риске тормозит сильнее и так.</span></span>';
   search.parentNode.insertBefore(label, search);
@@ -994,15 +994,15 @@ function _accSafetyEnsure() {
   const panel = document.createElement('div');
   panel.id = 'fsPanel';
   panel.style.cssText = 'display:none;margin:0 0 8px;padding:0 0 0 30px';
-  panel.innerHTML = '<div class="u-text-sm u-c-hint u-mb-4">Сила пауз</div>'
+  panel.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint);margin-bottom:4px">Сила пауз</div>'
     + '<div class="lf-chips" id="fsStrength" role="group" aria-label="Сила бережного режима" style="margin-bottom:10px"></div>'
-    + '<div class="u-text-sm u-c-hint u-mb-4">Суточный лимит ЛС на аккаунт</div>'
-    + '<div class="u-gap-8 u-ai-center" style="display:flex">'
+    + '<div style="font-size:var(--fs-sm);color:var(--hint);margin-bottom:4px">Суточный лимит ЛС на аккаунт</div>'
+    + '<div style="display:flex;gap:8px;align-items:center">'
     + '<input type="number" id="fsDmCap" class="inp" min="0" max="50" inputmode="numeric" '
     + 'placeholder="0 — без потолка" aria-label="Суточный лимит ЛС на аккаунт" '
     + 'style="flex:1;margin:0" onchange="fsSaveSafety()">'
-    + '<span class="u-text-sm u-c-hint">писем/сутки</span></div>'
-    + '<div class="u-text-sm u-c-hint u-mt-4">'
+    + '<span style="font-size:var(--fs-sm);color:var(--hint)">писем/сутки</span></div>'
+    + '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:4px">'
     + 'Потолок для всех операций: аккаунт, отправивший столько писем, до завтра '
     + 'выбывает из рассылок. 0 — без потолка, лимит считается сам по возрасту и истории.</div>';
   label.parentNode.insertBefore(panel, label.nextSibling);
@@ -1010,9 +1010,9 @@ function _accSafetyEnsure() {
   // по умолчанию. Опережает бан: гасит аккаунт по доле блоков за сутки.
   const radar = document.createElement('label');
   radar.className = 'chk-row';
-  radar.style.cssText = 'display:flex;align-items:flex-start;gap:10px;margin:0 0 8px;font-size:var(--ui-fs-sm);cursor:pointer';
+  radar.style.cssText = 'display:flex;align-items:flex-start;gap:10px;margin:0 0 8px;font-size:var(--fs-md);cursor:pointer';
   radar.innerHTML = '<input type="checkbox" id="fsRadar" onchange="fsSetRadar(this)" style="margin-top:2px">'
-    + '<span><b>📡 Радар жалоб</b><br><span class="u-c-hint">'
+    + '<span><b>📡 Радар жалоб</b><br><span style="color:var(--hint)">'
     + 'Считает долю блокировок на каждом аккаунте за сутки и отводит «горящий» '
     + 'до бана, не дожидаясь реакции Telegram. Бьёт по настоящей причине банов — '
     + 'жалобам получателей, а не по скорости.</span></span>';
@@ -1021,9 +1021,9 @@ function _accSafetyEnsure() {
   // отдаём аккаунту, у которого есть общий чат с целью.
   const warm = document.createElement('label');
   warm.className = 'chk-row';
-  warm.style.cssText = 'display:flex;align-items:flex-start;gap:10px;margin:0 0 8px;font-size:var(--ui-fs-sm);cursor:pointer';
+  warm.style.cssText = 'display:flex;align-items:flex-start;gap:10px;margin:0 0 8px;font-size:var(--fs-md);cursor:pointer';
   warm.innerHTML = '<input type="checkbox" id="fsWarm" onchange="fsSetWarm(this)" style="margin-top:2px">'
-    + '<span><b>🤝 Тёплые пути</b><br><span class="u-c-hint">'
+    + '<span><b>🤝 Тёплые пути</b><br><span style="color:var(--hint)">'
     + 'Первое сообщение цели шлёт аккаунт, у которого есть с ней общий чат '
     + '(он собрал её парсером). Холодное ЛС от незнакомца банится и собирает '
     + 'жалобы в разы чаще, чем сообщение от «своего».</span></span>';
@@ -1031,9 +1031,9 @@ function _accSafetyEnsure() {
   // Поведенческая маскировка — отдельная защита, включена по умолчанию.
   const camo = document.createElement('label');
   camo.className = 'chk-row';
-  camo.style.cssText = 'display:flex;align-items:flex-start;gap:10px;margin:0 0 8px;font-size:var(--ui-fs-sm);cursor:pointer';
+  camo.style.cssText = 'display:flex;align-items:flex-start;gap:10px;margin:0 0 8px;font-size:var(--fs-md);cursor:pointer';
   camo.innerHTML = '<input type="checkbox" id="fsCamo" onchange="fsSetCamo(this)" style="margin-top:2px">'
-    + '<span><b>🎭 Поведенческая маскировка</b><br><span class="u-c-hint">'
+    + '<span><b>🎭 Поведенческая маскировка</b><br><span style="color:var(--hint)">'
     + 'Аккаунт, который только рассылает и ничего больше, Telegram вычисляет как '
     + 'спам-бот. Такие «засвеченные» аккаунты уходят в конец очереди — рассылка '
     + 'идёт прежде всего с тех, у кого есть прогрев, а засвеченные успевают '

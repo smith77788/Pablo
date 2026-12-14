@@ -115,14 +115,14 @@ export function mountPlannerAgenda(body,data,view,ctx) {
   const css=`<style>
     #plBody{padding:8px 12px!important}
     #plBody .pl-agenda-nav{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px}
-    #plBody .pl-agenda-nav button{min-height:44px;padding:4px;font-size:var(--ui-fs-sm);white-space:normal}
+    #plBody .pl-agenda-nav button{min-height:44px;padding:4px;font-size:12px;white-space:normal}
     #plBody button[aria-pressed=true]{background:var(--accent-soft);border-color:var(--accent)}
     #plBody .pl-agenda-date{display:flex;align-items:end;gap:6px;margin:8px 0}
-    #plBody .pl-agenda-date label{flex:1;min-width:0;font-size:var(--ui-fs-sm)}
+    #plBody .pl-agenda-date label{flex:1;min-width:0;font-size:13px}
     #plBody .pl-agenda-date select,#plBody button{min-height:44px}
-    #plBody p{font-size:var(--ui-fs-sm);margin:4px 0;overflow-wrap:anywhere;color:var(--hint)}
-    #plBody h2{font-size:var(--ui-fs);margin:14px 0 6px}
-    #plBody h3{font-size:var(--ui-fs);margin:0;min-width:0;overflow-wrap:anywhere}
+    #plBody p{font-size:13px;margin:4px 0;overflow-wrap:anywhere;color:var(--hint)}
+    #plBody h2{font-size:14px;margin:14px 0 6px}
+    #plBody h3{font-size:15px;margin:0;min-width:0;overflow-wrap:anywhere}
     #plBody .pl-agenda-list{list-style:none;padding:0;margin:0}
     #plBody .pl-agenda-row{border-top:1px solid var(--sep);padding:7px 0}
     #plBody .pl-agenda-row-head,#plBody .pl-agenda-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
