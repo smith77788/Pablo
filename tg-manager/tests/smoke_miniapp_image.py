@@ -55,7 +55,9 @@ async def _verify() -> None:
                 assert res.status == 304 and not await res.read(), path
             if not path.endswith(".css"):
                 total += len(packed)
-    assert total < 994_304, f"full page and JS wire budget exceeded: {total}"
+    # Same 993 KB ceiling as the budget tests (owner decision 14.12.2026):
+    # 994 304 B predates Community OS (+33 KB) on the base.
+    assert total < 993 * 1024, f"full page and JS wire budget exceeded: {total}"
     print(f"Packaged static routes: {len(paths) + 1} assets, {total} gzip bytes (full page + JS)")
 
 
