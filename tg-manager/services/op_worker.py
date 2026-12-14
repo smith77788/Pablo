@@ -20946,10 +20946,12 @@ async def _exec_reclassify_channels(
         #
         # Досчитываем его прямым GetFullChannel по тем каналам, о которых обход
         # промолчал: одно подключение на аккаунт, с паузами и потолком.
-        counted = 0
+        counted = counts_unchanged = counts_missing_card = counts_unwritten = 0
+        count_read_failed = count_write_failed = False
         _crows = []
         _need_count = [cid for cid, m in meta_map.items() if not m.get("members")]
         if _need_count and accounts:
+            _count_requested = set(_need_count)
             _acc0 = accounts[0]
             try:
                 _full = await account_manager.get_channels_full_info(
@@ -20957,11 +20959,12 @@ async def _exec_reclassify_channels(
                     limit=_MEMBERS_REFRESH_CAP,
                 )
             except Exception as _fexc:
-                log.warning("_exec_reclassify_channels: счётчики не собраны: %s", _fexc)
+                count_read_failed = local_failures = True
+                log.warning("_exec_reclassify_channels: счётчики не собраны: %s", type(_fexc).__name__)
                 _full = {}
             _crows = [(int(cid), int(info.get("members_count") or 0))
                       for cid, info in (_full or {}).items()
-                      if cid in meta_map and int(info.get("members_count") or 0) > 0]
+                      if cid in _count_requested and int(info.get("members_count") or 0) > 0]
 
         if claimed_at is not None:
             try:
@@ -21028,16 +21031,33 @@ async def _exec_reclassify_channels(
 
         if _crows:
             try:
-                changes = await pool.execute(
-                    """UPDATE managed_channels AS c SET members_count=i.members_count
-                       FROM unnest($2::bigint[], $3::int[]) AS i(channel_id, members_count)
-                       WHERE c.owner_id=$1 AND c.channel_id=i.channel_id
-                         AND c.members_count IS DISTINCT FROM i.members_count""",
+                receipt = await pool.fetchrow(
+                    """WITH owned_counts AS MATERIALIZED (
+                           SELECT c.channel_id, c.members_count AS saved,
+                                  i.members_count AS observed
+                           FROM unnest($2::bigint[], $3::int[]) AS i(channel_id, members_count)
+                           JOIN managed_channels AS c ON c.owner_id=$1 AND c.channel_id=i.channel_id
+                           ORDER BY c.channel_id
+                           FOR NO KEY UPDATE OF c
+                       ), updated AS (
+                           UPDATE managed_channels AS c SET members_count=i.observed
+                           FROM owned_counts AS i
+                           WHERE c.owner_id=$1 AND c.channel_id=i.channel_id
+                             AND i.saved IS DISTINCT FROM i.observed
+                           RETURNING c.channel_id, c.members_count
+                       )
+                       SELECT count(*) AS matched,
+                              count(*) FILTER (WHERE i.saved=i.observed) AS unchanged,
+                              count(*) FILTER (WHERE u.members_count=i.observed) AS updated
+                       FROM owned_counts AS i LEFT JOIN updated AS u USING (channel_id)""",
                     owner_id, *zip(*_crows),
                 )
-                counted = int(changes.split()[-1])
+                counts_unchanged = receipt["unchanged"]
+                counted = receipt["updated"]
+                counts_missing_card = len(_crows) - receipt["matched"]
+                counts_unwritten = receipt["matched"] - counts_unchanged - counted
             except Exception as _cexc:
-                local_failures = True
+                count_write_failed = local_failures = True
                 log.warning("_exec_reclassify_channels: счётчики не записаны: %s", type(_cexc).__name__)
 
         # Проставляем роль по подтверждённым каналам.
@@ -21111,21 +21131,24 @@ async def _exec_reclassify_channels(
         kept = len(owned_ids)
         err_note = f"\n⚠️ Сессий с ошибкой: {errors}" if errors else ""
         upd_note = f"\n🔄 Обновлено карточек: {refreshed}" if refreshed else ""
-        # Счётчики называем отдельно: раньше «Обновлено карточек» включало и
-        # каналы, у которых число участников осталось старым, — отчёт обещал
-        # больше, чем было сделано.
-        cnt_note = f"\n👥 Пересчитано участников: {counted}" if counted else ""
-        if _need_count and not _crows:
-            cnt_note = "\n👥 Не получено подтверждённых чисел участников для каталога"
-        elif _need_count and not counted:
-            # Числа пришли, но ни одно не разошлось с сохранённым: запись идёт
-            # по `IS DISTINCT FROM`, то есть ноль здесь значит «всё и так
-            # совпадало». МОЛЧАТЬ об этом нельзя: отчёт без строки про
-            # участников читается как «пересчёт не делался», и владелец
-            # запускает проверку каталога второй раз ради числа, которое уже
-            # подтверждено.
-            cnt_note = ("\n👥 Число участников не обновилось: "
-                        "подтверждённые числа совпали с сохранёнными")
+        # Различаем исходы по числу участников: число не получено из
+        # Telegram, карточки владельца нет, подтверждённое число уже
+        # сохранено, запись в карточку подтверждена базой. Ноль строк в
+        # `UPDATE` больше не значит «всё совпало»: строка могла не найтись.
+        cnt_note = f"\n👥 Каналов и чатов с обновлённым числом участников: {counted}" if counted else ""
+        counts_unconfirmed = len(_need_count) - len(_crows)
+        if count_read_failed:
+            cnt_note += "\n👥 Проверка числа участников не завершена"
+        elif counts_unconfirmed:
+            cnt_note += f"\n👥 Каналов и чатов без подтверждённого числа участников: {counts_unconfirmed}"
+        if count_write_failed:
+            cnt_note += "\n⚠️ Запись числа участников не подтверждена"
+        if counts_unchanged:
+            cnt_note += f"\n👥 Подтверждённое число уже сохранено: {counts_unchanged}"
+        if counts_missing_card:
+            cnt_note += f"\n⚠️ Не найдены карточки для записи числа участников: {counts_missing_card}"
+        if counts_unwritten:
+            cnt_note += f"\n⚠️ Число участников не записано в карточки: {counts_unwritten}"
         skipped_roles = len(member_candidates) - len(foreign_ids)
         guard_note = (f"\n🛡 Недостаточно данных о ролях: {skipped_roles}; карточки сохранены"
                       if skipped_roles else "")
@@ -21137,7 +21160,9 @@ async def _exec_reclassify_channels(
             guard_note += "\n⚠️ Часть изменений каталога не подтверждена"
         primary = (f"🚫 Убрано карточек: {removed}" if prune
                    else f"🚫 Помечено карточек: {marked}")
-        partial = incomplete or bool(skipped_roles) or local_failures
+        partial = incomplete or bool(skipped_roles) or local_failures or bool(
+            counts_unconfirmed or counts_missing_card or counts_unwritten
+        )
         summary = (("⚠️ Каталог обновлён частично" if partial else "✅ Каталог проверен")
                    + f"\n👑 Подтверждены права: {kept}\n{primary}"
                    + upd_note + cnt_note + guard_note + err_note)
@@ -21150,6 +21175,9 @@ async def _exec_reclassify_channels(
             "foreign_removed": removed,
             "refreshed": refreshed,
             "members_refreshed": counted,
+            "members_unchanged": counts_unchanged,
+            "members_missing_card": counts_missing_card,
+            "members_unwritten": counts_unwritten,
             "summary": summary,
         }
     finally:
