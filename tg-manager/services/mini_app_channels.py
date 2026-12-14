@@ -17,12 +17,49 @@
 """
 from __future__ import annotations
 
+import asyncio
+import base64
+from collections import OrderedDict
 import re
+import time
 from uuid import UUID
 
 from aiohttp import web
 
 from services import tg_block as _tg_block
+
+
+def _channel_photo_peer(channel_id: int, kind: str) -> int | None:
+    """Canonicalize only known Telegram peer types; never resolve a username."""
+    if not -(2**52) < channel_id < 2**52 or not channel_id:
+        return None
+    marker = 10**12
+    if kind in ("channel", "supergroup"):
+        peer = -(marker + channel_id) if channel_id > 0 else channel_id
+        return peer if -(2**52) < peer < -marker else None
+    if kind in ("group", "chat"):
+        return -abs(channel_id) if 0 < abs(channel_id) < marker else None
+    return None
+
+
+async def _telegram_channel_thumbnail(token: str, peer: int) -> bytes | None:
+    import aiohttp
+    from services import bot_api
+    from services.mini_app_bots import _telegram_thumbnail_file
+
+    async with asyncio.timeout(6), aiohttp.ClientSession() as session:
+        reply = await bot_api._call(session, token, "getChat", chat_id=peer)
+        chat = reply.get("result") if reply.get("ok") is True else None
+        if not isinstance(chat, dict) or type(chat.get("id")) is not int or chat["id"] != peer:
+            return None
+        allowed = {"channel", "supergroup"} if peer < -(10**12) else {"group"}
+        if chat.get("type") not in allowed:
+            return None
+        photo = chat.get("photo")
+        file_id = photo.get("small_file_id") if isinstance(photo, dict) else None
+        if not isinstance(file_id, str) or not file_id:
+            return None
+        return await _telegram_thumbnail_file(session, token, file_id)
 
 
 def setup_routes(app: web.Application, pool) -> None:
@@ -367,6 +404,62 @@ def setup_routes(app: web.Application, pool) -> None:
             except Exception:
                 log.warning("channel_settings_set: username в каталоге не обновлён", exc_info=True)
         return _json_resp({"ok": True, "settings": snap})
+
+    avatar_cache: OrderedDict[tuple[int, int, int], tuple[float, str | None]] = OrderedDict()
+    avatar_slot = asyncio.Semaphore(1)
+
+    async def channel_avatar(request: web.Request) -> web.Response:
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Нужна авторизация", 401)
+        raw = request.match_info.get("ch_id", "")
+        if not re.fullmatch(r"-?[1-9][0-9]{0,15}", raw) or not -(2**52) < int(raw) < 2**52:
+            return _err("Неверный идентификатор канала или чата", 400)
+        ch_id = int(raw)
+
+        async def owner_row():
+            # Catalogue visibility can also come from a workspace; this read
+            # needs the direct tenant record with existing admin/owner access.
+            return await _safe_fetchrow(pool,
+                """SELECT type FROM managed_channels WHERE channel_id=$1 AND owner_id=$2
+                   AND (is_creator IS TRUE OR is_admin IS TRUE)""", ch_id, uid)
+
+        def thumbnail(value):
+            res = _json_resp({"avatar": value})
+            res.headers["Cache-Control"] = "private, no-store"
+            return res
+
+        row = await owner_row()
+        if not row:
+            return _err("Канал или чат не найден", 404)
+        peer = _channel_photo_peer(ch_id, row["type"])
+        if peer is None:
+            return thumbnail(None)
+        key = (uid, ch_id, peer)
+        cached = avatar_cache.get(key)
+        if cached and cached[0] > time.monotonic():
+            avatar_cache.move_to_end(key)
+            return thumbnail(cached[1])
+        if avatar_slot.locked():
+            return thumbnail(None)
+        from config import BOT_TOKEN
+
+        if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", BOT_TOKEN or ""):
+            return thumbnail(None)
+        async with avatar_slot:
+            try:
+                data = await _telegram_channel_thumbnail(BOT_TOKEN, peer)
+            except Exception:
+                data = None
+            same = await owner_row()
+            if not same or _channel_photo_peer(ch_id, same["type"]) != peer:
+                return _err("Канал или чат не найден", 404)
+            value = base64.b64encode(data).decode("ascii") if data else None
+            avatar_cache[key] = (time.monotonic() + (60 if value else 30), value)
+            avatar_cache.move_to_end(key)
+            if len(avatar_cache) > 64:
+                avatar_cache.popitem(last=False)
+            return thumbnail(value)
 
     async def channel_detail(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1662,6 +1755,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/channels/bulk_leave", channels_bulk_leave)
     app.router.add_get("/api/miniapp/channels", channels)
     app.router.add_get("/api/miniapp/channel/{ch_id}", channel_detail)
+    app.router.add_get("/api/miniapp/channel/{ch_id}/avatar", channel_avatar)
     app.router.add_post("/api/miniapp/channel/{ch_id}/post", post_to_channel)
     app.router.add_post("/api/miniapp/channel/{ch_id}/pin", pin_channel_last_post)
     app.router.add_get("/api/miniapp/channel/{ch_id}/invite_link", channel_invite_link)

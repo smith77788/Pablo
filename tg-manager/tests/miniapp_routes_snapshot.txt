@@ -159,6 +159,7 @@ GET /api/miniapp/campaigns
 GET /api/miniapp/catalog_counters
 GET /api/miniapp/cf/pool/status
 GET /api/miniapp/channel/{ch_id}
+GET /api/miniapp/channel/{ch_id}/avatar
 GET /api/miniapp/channel/{ch_id}/identity_history
 GET /api/miniapp/channel/{ch_id}/invite_link
 GET /api/miniapp/channel/{ch_id}/settings
@@ -614,6 +615,7 @@ HEAD /api/miniapp/campaigns
 HEAD /api/miniapp/catalog_counters
 HEAD /api/miniapp/cf/pool/status
 HEAD /api/miniapp/channel/{ch_id}
+HEAD /api/miniapp/channel/{ch_id}/avatar
 HEAD /api/miniapp/channel/{ch_id}/identity_history
 HEAD /api/miniapp/channel/{ch_id}/invite_link
 HEAD /api/miniapp/channel/{ch_id}/settings
