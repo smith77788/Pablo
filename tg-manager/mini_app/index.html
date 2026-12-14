@@ -12246,6 +12246,9 @@ const MODULE_DESCS = {
   
 };
 function buildDrawer() {
+  // quiet на ВСЁ чтение: getElementById('navBody'/'s-more') без него гидратировал
+  // отложенные экраны и тянул /api на pin/repaint.
+  const _build = () => {
   const body = document.getElementById('navBody');
   if (!body || body.dataset.built) return;
   let html = '';
@@ -12314,6 +12317,8 @@ function buildDrawer() {
   }
   body.innerHTML = html;
   body.dataset.built = '1';
+  };
+  if (typeof __lzQuiet === 'function') __lzQuiet(_build); else _build();
 }
 // Каталог — 82 раздела в 11 категориях, больше шести экранов прокрутки на
 // телефоне. Найти в нём «Прогрев» или «Нотариус» можно было только глазами.
