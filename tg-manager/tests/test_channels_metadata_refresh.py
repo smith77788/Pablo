@@ -54,19 +54,19 @@ def _dialog(cid, title, username, members, *, admin=False, creator=False):
     }
 
 
-def _run_reclassify(dialogs_by_acc, prune=False, *, full=None, count_write="UPDATE 1"):
+def _run_reclassify(dialogs_by_acc, prune=False, *, full=None, count_write=None):
     """Прогоняет _exec_reclassify_channels на заглушках и отдаёт записи в базу."""
     from services import op_worker as w
     from services import account_manager, resource_selector
 
     class CountPool(_RecordingPool):
-        async def execute(self, sql, *args):
-            if "UPDATE managed_channels AS c SET members_count=i.members_count" in sql:
+        async def fetchrow(self, sql, *args):
+            if "WITH owned_counts AS MATERIALIZED" in sql:
                 self.execute_calls.append((sql, args))
                 if isinstance(count_write, Exception):
                     raise count_write
-                return count_write
-            return await super().execute(sql, *args)
+                return count_write if count_write is not None else {"matched": 1, "unchanged": 0, "updated": 1}
+            return await super().fetchrow(sql, *args)
 
     pool = CountPool()
     accounts = [{"id": aid, "session_str": f"s{aid}", "owner_id": 1}
@@ -179,7 +179,7 @@ def test_metadata_update_never_wipes_with_null():
 
 
 @pytest.mark.parametrize(("count_write", "expected", "status"), [
-    ("UPDATE 0", "запись не изменила ни одной строки", "done"),
+    ({"matched": 1, "unchanged": 1, "updated": 0}, "Подтверждённое число уже сохранено: 1", "done"),
     (RuntimeError("fake database failure"), "Запись числа участников не подтверждена", "partial"),
 ])
 def test_member_count_report_does_not_invent_a_match(count_write, expected, status):
@@ -208,7 +208,7 @@ def test_member_count_report_separates_changed_and_unconfirmed():
     assert result["status"] == "partial"
     assert "Каналов и чатов без подтверждённого числа участников: 1" in result["summary"]
     writes = [(sql, args) for sql, args in pool.execute_calls
-              if "UPDATE managed_channels AS c SET members_count=i.members_count" in sql]
+              if "WITH owned_counts AS MATERIALIZED" in sql]
     assert len(writes) == 1
     assert "c.owner_id=$1" in writes[0][0]
     assert writes[0][1] == (1, (100,), (7,))

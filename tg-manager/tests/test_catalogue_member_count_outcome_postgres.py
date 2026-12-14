@@ -8,7 +8,7 @@ import pytest
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["changed", "unchanged", "absent", "write_rejected"])
+@pytest.mark.parametrize("case", ["changed", "unchanged", "absent", "write_rejected", "write_suppressed"])
 async def test_catalogue_count_receipt_uses_database_outcome(monkeypatch, case):
     dsn = os.environ.get("INFRAGRAM_TEST_DSN")
     if not dsn:
@@ -68,6 +68,20 @@ async def test_catalogue_count_receipt_uses_database_outcome(monkeypatch, case):
         if case != "absent":
             await conn.execute(insert, owner, peer, before)
         await conn.execute(insert, other_owner, peer, 222)
+        if case == "write_suppressed":
+            await conn.execute("""
+                CREATE FUNCTION pg_temp.ignore_count_write() RETURNS trigger
+                    LANGUAGE plpgsql AS $$
+                    BEGIN
+                        IF NEW.members_count IS DISTINCT FROM OLD.members_count THEN
+                            RETURN NULL;
+                        END IF;
+                        RETURN NEW;
+                    END
+                    $$;
+                CREATE TRIGGER ignore_count_write BEFORE UPDATE ON managed_channels
+                    FOR EACH ROW EXECUTE FUNCTION pg_temp.ignore_count_write();
+            """)
 
         result = await op_worker._exec_reclassify_channels(
             conn, None, op_id, owner, {"prune": False})
@@ -83,10 +97,19 @@ async def test_catalogue_count_receipt_uses_database_outcome(monkeypatch, case):
             assert result["members_refreshed"] == 0
             assert "Запись числа участников не подтверждена" in result["summary"]
             assert "совпали" not in result["summary"]
-        else:
-            assert counts.get(owner) == (before if case == "unchanged" else None)
+        elif case == "write_suppressed":
+            assert counts[owner] == before and result["status"] == "partial"
+            assert result["members_refreshed"] == 0 and result["members_unwritten"] == 1
+            assert "Число участников не записано в карточки: 1" in result["summary"]
+        elif case == "unchanged":
+            assert counts[owner] == before and result["status"] == "done"
             assert result["members_refreshed"] == 0
-            assert "запись не изменила ни одной строки" in result["summary"]
-            assert "совпали" not in result["summary"]
+            assert result["members_unchanged"] == 1 and result["members_missing_card"] == 0
+            assert "Подтверждённое число уже сохранено: 1" in result["summary"]
+        else:
+            assert owner not in counts and result["status"] == "partial"
+            assert result["members_refreshed"] == 0
+            assert result["members_unchanged"] == 0 and result["members_missing_card"] == 1
+            assert "Не найдены карточки для записи числа участников: 1" in result["summary"]
     finally:
         await conn.close()

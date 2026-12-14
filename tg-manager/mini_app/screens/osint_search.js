@@ -21,7 +21,7 @@ function _osScreen() {
         'style="margin-left:auto" onclick="openOsint()">🔄</div>' +
     '</div>' +
     '<div class="sb">' +
-      '<div style="margin:8px 16px 0;font-size:12px;color:var(--hint);line-height:1.45">' +
+      '<div style="margin:8px 16px 0;font-size:var(--fs-sm);color:var(--hint);line-height:1.45">' +
         'Ищет аккаунты по нику или почте примерно на 600 сайтах: соцсети, форумы, ' +
         'сервисы для разработчиков, игры. Проверяются только открытые страницы, ' +
         'аккаунты Telegram не используются.</div>' +
@@ -149,7 +149,7 @@ async function openOsintResult(opId) {
     const st = stb(o.status);
     let out = '<div style="margin:8px 16px"><span class="badge ' + st[0] + '">' + st[1] + '</span></div>';
     if (o.status === 'pending' || o.status === 'running') {
-      out += '<div style="margin:0 16px;font-size:13px;color:var(--hint);line-height:1.45">' +
+      out += '<div style="margin:0 16px;font-size:var(--fs-md);color:var(--hint);line-height:1.45">' +
         'Поиск ещё идёт. Обычно это до пары минут, итог придёт сообщением в боте.</div>' +
         '<div style="padding:12px 16px"><button class="btn btn-s" style="width:100%" ' +
         'onclick="back();openOsintResult(' + Number(opId) + ')">🔄 Проверить снова</button></div>';
@@ -157,7 +157,7 @@ async function openOsintResult(opId) {
       return;
     }
     if (o.error_msg) {
-      out += '<div style="margin:0 16px;color:var(--red);font-size:13px">' + esc(o.error_msg) + '</div>';
+      out += '<div style="margin:0 16px;color:var(--red);font-size:var(--fs-md)">' + esc(o.error_msg) + '</div>';
     }
     const lg = await api('/api/miniapp/operation/' + Number(opId) + '/log?status=ok&limit=1000');
     const rows = (lg.logs || []).filter(function (r) { return r.target; });

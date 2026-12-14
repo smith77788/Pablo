@@ -219,7 +219,7 @@ def test_report_does_not_promise_more_than_it_did():
     ow = _read("services/op_worker.py")
     assert "Каналов и чатов с обновлённым числом участников" in ow
     assert '"members_refreshed": counted' in ow
-    assert "Число участников не обновилось" in ow, (
+    assert "Подтверждённое число уже сохранено" in ow and "Не найдены карточки" in ow, (
         "при нулевом результате отчёт должен сказать об этом прямо"
     )
 

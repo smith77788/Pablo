@@ -40,13 +40,27 @@ def _run(src: str):
 
 _SCREENS = """
 const made = {};
+// Прямоугольники настоящие: запас под кнопкой «наверх» МЕРИТСЯ по ней и по
+// ящику (`b.bottom - r.top`), а не берётся числом. Стенд, не знающий о
+// `getBoundingClientRect`, ронял бы проверку на здоровом коде — и это уже
+// случалось: стенд связан с функцией знанием о её вызовах, а не импортом.
+const WIN_H = 844, FAB_TOP = 734, FAB_H = 42;
 function screen(id, top) {
-  return made[id] = {id, scrollTop: top || 0, classList: {
+  return made[id] = {id, scrollTop: top || 0,
+    getBoundingClientRect: () => ({ top: 0, bottom: WIN_H, height: WIN_H }),
+    classList: {
     _on: new Set(['screen']),
     add(c) { this._on.add(c); }, remove(c) { this._on.delete(c); },
     contains(c) { return this._on.has(c); } }};
 }
-const document = { getElementById: id => made[id] || null };
+const bodyClasses = new Set();
+const bodyVars = {};
+const document = { getElementById: id => made[id] || null,
+  body: {
+    classList: { toggle(c, on) { if (on) bodyClasses.add(c); else bodyClasses.delete(c); },
+                 contains: c => bodyClasses.has(c) },
+    style: { setProperty(k, v) { bodyVars[k] = v; } },
+  } };
 const requestAnimationFrame = fn => fn();
 """
 
@@ -87,7 +101,8 @@ console.log(JSON.stringify({fresh: made['s-fresh'].scrollTop, ops: 'ok'}));
 def test_top_button_appears_only_on_a_long_scroll():
     src = _SCREENS + "const UX_TOP_AT = 600;\n" \
         + _fn("uxActiveScreen") + _fn("uxSyncTopButton") + r"""
-const btn = {style: {display: 'none'}};
+const btn = {style: {display: 'none'},
+  getBoundingClientRect: () => ({ top: FAB_TOP, bottom: FAB_TOP + FAB_H, height: FAB_H })};
 made['uxTopBtn'] = btn;
 const s = screen('s-contacts', 100);
 s.classList.add('show');
@@ -98,6 +113,38 @@ uxSyncTopButton(s);
 console.log(JSON.stringify({atTop, deep: btn.style.display}));
 """
     assert _run(src) == {"atTop": "none", "deep": ""}
+
+
+def test_the_room_under_the_top_button_is_measured_not_guessed():
+    """Запас числом не держался там, где закрытая строка не последняя.
+
+    Кнопка «наверх» висит НАД содержимым, и в упоре прокрутки то, что под ней,
+    не достаётся ничем: прокрутить дальше некуда, а кнопка не уходит. Первая
+    правка давала экрану 48 пикселей — «высота кнопки плюс отступ». Обход
+    13.12.2026 намерил прямо: «низ 759, накрыт с 734, запас 48» на промо и на
+    датчике намерений, где под закрытой строкой есть ещё содержимое. Нужна
+    пустая полоса во всю высоту кнопки: от низа ящика до её верхнего края.
+    Поэтому проверяем ЧИСЛО, а не наличие метки.
+    """
+    src = _SCREENS + "const UX_TOP_AT = 600;\n" \
+        + _fn("uxActiveScreen") + _fn("uxSyncTopButton") + r"""
+const btn = {style: {display: 'none'},
+  getBoundingClientRect: () => ({ top: FAB_TOP, bottom: FAB_TOP + FAB_H, height: FAB_H })};
+made['uxTopBtn'] = btn;
+const s = screen('s-promo', 1500);
+s.classList.add('show');
+uxSyncTopButton(s);
+const deep = {room: bodyVars['--ux-fab-room'], marked: bodyClasses.has('ux-fab-room')};
+s.scrollTop = 0;
+uxSyncTopButton(s);
+console.log(JSON.stringify({deep, markedAtTop: bodyClasses.has('ux-fab-room')}));
+"""
+    out = _run(src)
+    # Низ ящика 844, верх кнопки 734, отступ 8 — полоса под кнопкой пуста.
+    assert out["deep"] == {"room": "118px", "marked": True}, (
+        f"запас под кнопкой снова не мерится по кнопке: {out['deep']}")
+    assert out["markedAtTop"] is False, (
+        "запас остаётся, когда кнопки нет: внизу экрана зияет пустота")
 
 
 def test_offline_bar_shows_and_reload_runs_only_on_a_tab():
