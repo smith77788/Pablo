@@ -357,7 +357,7 @@ async function loadMoreAccounts() {
     const listEl = document.getElementById('accList');
     if (hadRows && more.length && listEl && !fleetIsWide() && listEl.querySelector('.acc-row')) {
       listEl.insertAdjacentHTML('beforeend', more.map(accRowHtml).join(''));
-      _observeAccAvatars(listEl);
+      _observeAccAvatars(listEl, state.editorScope);
     } else if (!hadRows || more.length) {
       renderAccounts(CUR_ACCS);
     }
@@ -431,6 +431,20 @@ function accStatusOf(a) {
 
 // Avatar lookup is optional and separate from loading account rows.
 const _accAvatarScheduled = new WeakSet();
+const _accAvatarSource = new WeakMap(), _accAvatarPaint = new Map();
+
+function _accAvatarScopeCurrent(scope) {
+  return !!scope?.proof && !!TK && scope.proof === _deviceProof && scope === _editorAuth();
+}
+function _pruneAccAvatarPaint() {
+  for (const [node, record] of _accAvatarPaint) {
+    if (node.isConnected && _accAvatarScopeCurrent(record.scope) && _accAvatarPaint.size <= 64) continue;
+    if (node.isConnected && node.contains(record.img)) node.replaceChildren(...record.fallback);
+    _accAvatarPaint.delete(node);
+  }
+}
+for (const name of ['focus','pageshow','storage']) window.addEventListener(name,_pruneAccAvatarPaint);
+document.addEventListener('visibilitychange',_pruneAccAvatarPaint);
 const _accAvatarQueue = [];
 let _accAvatarRunning = false;
 async function _drainAccAvatars() {
@@ -440,7 +454,7 @@ async function _drainAccAvatars() {
     while (_accAvatarQueue.length) {
       const [node, id, scope] = _accAvatarQueue.shift();
       const current = () => node.isConnected && node.dataset.accAvatar === id &&
-        scope === _editorAuth() && node.closest('.screen.show') && !document.hidden;
+        _accAvatarScopeCurrent(scope) && node.closest('.screen.show') && !document.hidden;
       if (!current()) continue;
       try {
         const r = await api('/api/miniapp/account/'+id+'/avatar',
@@ -450,7 +464,12 @@ async function _drainAccAvatars() {
         const img = new Image();
         img.alt = '';
         img.style.cssText = 'width:100%;height:100%;object-fit:cover;border-radius:inherit;display:block';
-        img.onload = () => { if (current()) node.replaceChildren(img); };
+        img.onload = () => {
+          if (!current()) return;
+          _accAvatarPaint.set(node, {scope, img, fallback:[...node.childNodes]});
+          node.replaceChildren(img);
+          _pruneAccAvatarPaint();
+        };
         img.src = 'data:image/jpeg;base64,'+r.avatar;
       } catch (_) { /* No photo is preferable to a broken card. */ }
     }
@@ -459,15 +478,16 @@ async function _drainAccAvatars() {
   }
 }
 function _queueAccAvatar(node) {
-  const id = node.dataset.accAvatar;
-  if (_accAvatarScheduled.has(node) || _accAvatarQueue.length >= 24 || !/^[1-9][0-9]{0,9}$/.test(id || '')) return;
+  const id = node.dataset.accAvatar, scope = _accAvatarSource.get(node);
+  if (!_accAvatarScopeCurrent(scope) || _accAvatarScheduled.has(node) || _accAvatarQueue.length >= 24 || !/^[1-9][0-9]{0,9}$/.test(id || '')) return;
   _accAvatarScheduled.add(node);
-  _accAvatarQueue.push([node, id, _editorAuth()]);
+  _accAvatarQueue.push([node, id, scope]);
   void _drainAccAvatars();
 }
 let _accAvatarObserver;
-function _observeAccAvatars(host) {
-  if (typeof IntersectionObserver !== 'function') return;
+function _observeAccAvatars(host, scope) {
+  _pruneAccAvatarPaint();
+  if (!_accAvatarScopeCurrent(scope) || typeof IntersectionObserver !== 'function') return;
   if (!_accAvatarObserver) _accAvatarObserver = new IntersectionObserver(entries => {
     for (const e of entries) {
       if (!e.target.isConnected || e.isIntersecting) {
@@ -477,7 +497,10 @@ function _observeAccAvatars(host) {
     }
   });
   host.querySelectorAll('[data-acc-avatar]').forEach(node => {
-    if (!_accAvatarScheduled.has(node)) _accAvatarObserver.observe(node);
+    if (!_accAvatarScheduled.has(node) && !_accAvatarSource.has(node)) {
+      _accAvatarSource.set(node, scope);
+      _accAvatarObserver.observe(node);
+    }
   });
 }
 
@@ -485,6 +508,7 @@ function renderAccounts(list) {
   // Подсветка активного сохранённого вида идёт за фильтром и поиском.
   if (typeof _fxMarkViews === 'function') _fxMarkViews('accounts');
   const el = document.getElementById('accList');
+  _accAvatarObserver?.disconnect();
   if (catalogResourceMenus.account) bindCatalogResourceActions(el, 'account', () => CUR_ACCS);
   if (!list.length) {
     const filtered = ACC_SEARCH || ACC_STAGE_FILTER || ACC_POOL_FILTER || ACC_GEO_FILTER || ACC_TAG_FILTER || (ACC_FILTER && ACC_FILTER!=='all');
@@ -496,9 +520,8 @@ function renderAccounts(list) {
   _accToolsShown(true);
   // Широкий экран — плотная таблица с сортировкой по заголовкам (fleet_tools.js).
   if (fleetIsWide()) { el.innerHTML = accTableHtml(list); return; }
-  _accAvatarObserver?.disconnect();
   el.innerHTML = list.map(accRowHtml).join('');
-  _observeAccAvatars(el);
+  _observeAccAvatars(el, _accListState?.editorScope);
 }
 
 // Одна строка мобильного списка. Вынесена, чтобы подгрузка и выбор строки
@@ -678,7 +701,9 @@ async function openAccount(accId) {
     resourceMenu(d.account);
     loadAccBanRisk(accId, active, session);
     const photo = document.querySelector('#acd-body .profile-ava');
+    _pruneAccAvatarPaint();
     if (photo && d.avatar_eligible === true) {
+      _accAvatarSource.set(photo, session);
       photo.dataset.accAvatar = String(id);
       _queueAccAvatar(photo);
     }

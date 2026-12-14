@@ -33,7 +33,7 @@ try {
       if (p === '/api/miniapp/account/33') return r.fulfill({json:{account:b,avatar_eligible:true}});
       if (p.endsWith('/avatar')) {
         assert.equal(r.request().method(),'GET');
-        assert.equal(r.request().headers().authorization,'Bearer stub');
+        assert.ok(['Bearer stub','Bearer stub2'].includes(r.request().headers().authorization));
         photoReads.push(p);
         if (p.includes('/32/')) return r.fulfill({json:{avatar:jpeg}});
         if (held) { held(); await gate; }
@@ -53,6 +53,7 @@ try {
         onEvent:noop,offEvent:noop,setHeaderColor:noop,setBackgroundColor:noop,setBottomBarColor:noop,
         HapticFeedback:{impactOccurred:noop,notificationOccurred:noop},BackButton:{show:noop,hide:noop,onClick:noop}};
       window.__lzNoIdle=true;
+      window.avatarFixture = wa;
       Object.defineProperty(window,'Telegram',{get:()=>({WebApp:wa}),set:noop});
       localStorage.setItem('infragram_session_token','stub');
     },colorScheme);
@@ -80,6 +81,26 @@ try {
     assert.match(await profile.textContent(),/ТЕ/);
     assert.equal(await profile.locator('img').count(),0);
     assert.ok(photoReads.some(p=>p.endsWith('/32/avatar')) && photoReads.some(p=>p.endsWith('/33/avatar')));
+    await page.evaluate(()=>openAccount(32));
+    await profile.locator('img').waitFor();
+    await page.evaluate(()=>{
+      // Simulate the outcome of a normal same-proof bearer exchange.
+      _editorAuth().token = 'stub2'; TK = 'stub2';
+      window.dispatchEvent(new Event('focus'));
+    });
+    assert.equal(await profile.locator('img').count(),1);
+    const before = photoReads.length;
+    await page.evaluate(()=>{
+      window.avatarFixture.initData='new-unverified-proof';
+      window.dispatchEvent(new Event('focus'));
+    });
+    assert.equal(await profile.locator('img').count(),0);
+    assert.match(await profile.textContent(),/ТЕ/);
+    await page.evaluate(()=>openAccount(32));
+    await card.getByText('Тест A',{exact:true}).waitFor();
+    assert.equal(await profile.locator('img').count(),0);
+    assert.equal(photoReads.length,before);
+
     assert.deepEqual(errors,[]);
     console.log('OK:',width,colorScheme);
     await page.close();
