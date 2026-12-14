@@ -58,9 +58,41 @@ const browser = await chromium.launch(_LAUNCH);
 const VW = Number(process.env.MINIAPP_WIDTH) || 390;
 const ctx = await browser.newContext({ viewport: { width: VW, height: 844 }, deviceScaleFactor: sweepMode ? 1 : 2 });
 // Локальный eval не должен обращаться к внешним сервисам даже через img/script.
-const localOrigin = process.env.MINIAPP_LOCAL_ORIGIN || '';
+let localOrigin = process.env.MINIAPP_LOCAL_ORIGIN || '';
 if (localOrigin && !/^http:\/\/127\.0\.0\.1:[0-9]+$/.test(localOrigin)) {
   throw new Error('MINIAPP_LOCAL_ORIGIN должен быть loopback HTTP origin');
+}
+// Восемнадцать модулей приложение грузит ПО АБСОЛЮТНОМУ пути
+// (`import('/miniapp/planner_agenda.js')`), и под `file://` такой путь ведёт в
+// корень файловой системы: импорт отказывает, экран уходит в общую ошибку, а
+// обход сообщает «ОТВЕТИЛ ОШИБКОЙ» про приложение, которое в проде работает.
+// Так молчали планировщик, облако, строитель сетей и лента уведомлений. Поэтому
+// обход сам поднимает статику на loopback и открывает приложение по http —
+// ровно как его открывает Телеграм. Отдаём и `/`, и `/miniapp/`: первым грузится
+// страница, вторым — её модули.
+let autoServer = null;
+if (!localOrigin) {
+  const http = require('http');
+  const MIME = { '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
+    '.css': 'text/css; charset=utf-8', '.html': 'text/html; charset=utf-8',
+    '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml',
+    '.png': 'image/png', '.jpg': 'image/jpeg', '.ico': 'image/x-icon', '.woff2': 'font/woff2' };
+  const dir = path.resolve(process.cwd(), 'mini_app');
+  autoServer = http.createServer((req, res) => {
+    let p = decodeURIComponent(String(req.url || '/').split('?')[0]);
+    if (p === '/') p = '/index.html';
+    if (p.startsWith('/miniapp/')) p = p.slice('/miniapp'.length);
+    const f = path.resolve(dir, '.' + p);
+    // Наружу из `mini_app` не отдаём ничего: путь приходит из страницы.
+    if (f !== dir && !f.startsWith(dir + path.sep)) { res.writeHead(403); res.end(); return; }
+    fs.readFile(f, (e, b) => {
+      if (e) { res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' }); res.end('нет файла'); return; }
+      res.writeHead(200, { 'content-type': MIME[path.extname(f)] || 'application/octet-stream' });
+      res.end(b);
+    });
+  });
+  await new Promise((ok, bad) => { autoServer.once('error', bad); autoServer.listen(0, '127.0.0.1', ok); });
+  localOrigin = 'http://127.0.0.1:' + autoServer.address().port;
 }
 await ctx.route(/^https?:\/\//, route => {
   if (localOrigin && new URL(route.request().url()).origin === localOrigin) {
@@ -664,6 +696,69 @@ await page.addInitScript((mode) => {
     if (url.indexOf('/host_server/status') >= 0) {
       o.has_access = true; o.plan_ru = 'Про'; o.servers_total = 3;
     }
+    // СТРАНИЦА, А НЕ ПРОСТО СПИСОК. Эти три экрана сверяют страницу с тем,
+    // что просили: смещение из адреса, `shown` против длины списка, `has_more`
+    // против итога. Любое несовпадение они честно называют ошибкой и ничего не
+    // рисуют — и обход числил их «ОТВЕТИЛИ ОШИБКОЙ», то есть сообщал о
+    // заглушке, а не о приложении.
+    const qnum = (k, d) => {
+      const m = String(url).match(new RegExp('[?&]' + k + '=(\\d+)'));
+      return m ? Number(m[1]) : d;
+    };
+    if (url.indexOf('/farm/resources') >= 0) {
+      const off = qnum('offset', 0);
+      o.items = ROWS.slice(0, 12).map((r, i) => ({ ...r, kind: ['channel', 'bot', 'account'][i % 3],
+        state: ['ready', 'warming', 'given'][i % 3], label: LONG, given_to: i % 3 === 2 ? 'клиент_' + i : null }));
+      o.total = 12 + off; o.offset = off; o.limit = qnum('limit', 100);
+    }
+    if (url.indexOf('/host_server/market') >= 0) {
+      const off = qnum('offset', 0);
+      const rows = ROWS.slice(0, 12).map((r, i) => ({ ...r, id: 400 + i, title: LONG,
+        price_stars: 500 + i * 50, cpu: 2, ram_gb: 4, disk_gb: 80, geo_ru: 'Нидерланды',
+        owner_username: 'продавец_' + i, is_active: true }));
+      o.offerings = rows;
+      o.page = { offset: off, shown: rows.length, has_more: false, total: rows.length + off };
+    }
+    if (url.indexOf('/miniapp/audit') >= 0) {
+      const off = qnum('offset', 0), lim = qnum('limit', 50);
+      const rows = ROWS.slice(0, 12).map((r, i) => ({ ...r, entry_id: 900 + off + i,
+        what: LONG, verdict: ['ok', 'fail', 'skip'][i % 3], day_ru: `${10 + (i % 9)} декабря`,
+        who: 'владелец', at: '2026-12-1' + (i % 9) + 'T10:00:00Z' }));
+      o.entries = rows;
+      o.page = { offset: off, limit: lim, shown: rows.length, has_more: false,
+                 total: rows.length + off };
+    }
+    // Аудитория бота: показатели и сегменты грузятся двумя ручками, и обе
+    // требуют своего («число подписчиков» и «массив сегментов»). Без них экран
+    // рисовал выбор бота и две ошибки под ним — обход числил его «ОТВЕТИЛ
+    // ОШИБКОЙ», то есть сообщал о заглушке.
+    if (url.indexOf('/audience/analyze/') >= 0) {
+      o.total_subscribers = 12400; o.active_users = 3100; o.active_rate = 0.25;
+      o.avg_session_duration_min = 4.2; o.retention_7d = 0.44; o.retention_30d = 0.21;
+      o.peak_hour = 19; o.peak_day = 'вторник';
+    }
+    if (url.indexOf('/audience/segment/') >= 0) {
+      o.segments = ROWS.slice(0, 5).map((r, i) => ({
+        name: ['Ядро', 'Новички', 'Спящие', 'Покупатели', 'Наблюдатели'][i],
+        user_count: 3100 - i * 400, percentage: 0.25 - i * 0.03,
+        avg_engagement: 12 - i, description: LONG }));
+    }
+    // Instagram: переписка читает `thread` объектом, а синхронизация сверяет
+    // `account_id` с запрошенным и требует строковый (или пустой) статус.
+    if (url.indexOf('/instagram/messages') >= 0) {
+      o.thread = ent({ id: Number(uid) || 1, peer_name: LONG, peer_username: 'клиент_инстаграм',
+        peer_id: 9001, account_username: 'мой_магазин', can_reply: true, stage: 'new' });
+      o.messages = ROWS.slice(0, 8).map((r, i) => ({ ...r, text: LONG,
+        direction: i % 2 ? 'outgoing' : 'incoming', status: ['sent', 'delivered', 'failed'][i % 3],
+        created_at: '2026-12-1' + (i % 9) + 'T10:00:00Z', attachments: [] }));
+      o.total = 8; o.next_before_id = 0;
+    }
+    if (url.indexOf('/instagram/sync') >= 0) {
+      o.account_id = Number((String(url).match(/account_id=(\d+)/) || [])[1] || 1);
+      o.status = 'done'; o.active = false; o.finished_cycle = true; o.has_more = false;
+      o.op_id = 777; o.counts = { imported: 12, existing: 3, skipped: 1, errors: 0 };
+      o.last_sync_at = '2026-12-13T10:00:00Z';
+    }
     if (url.indexOf('/chatwarmup/session/') >= 0) {
       // Разбивка по аккаунтам тут про ходы: «написал N · пропусков M».
       o.by_account = ROWS.slice(0, 5).map((r, i) => ({ account_id: 1000 + i,
@@ -737,6 +832,15 @@ const failMode = !!process.env.MINIAPP_FAIL;
 // работает — поэтому приговор только для MINIAPP_FAIL. Английский в том
 // режиме ловит своя мерка.
 const FAIL_PHRASE = 'Внутренняя ошибка';
+// Слово о сбое — не только стандартная фраза `errRu` про пятисотку. Экран
+// вправе сказать своими словами, и два экрана так и говорят: вебхук — «Не
+// удалось узнать статус», жалобы — «Категории недоступны. Вернитесь и
+// откройте раздел заново». Пока признак искал одну фразу, оба попадали в
+// находки «СБОЙ СКРЫТ», хотя ничего не скрывали: мерка требовала не честности,
+// а определённой формулировки. Список — только про НЕУДАЧУ, и ни одно слово
+// из него не встречается в спокойном состоянии («нет данных», «пусто»).
+const FAIL_WORDS = /Не удалось|Не удаётся|не удалось|недоступн|Ошибка|ошибка загруз|Сбой|сбой|не отвечает|Попробуйте ещё раз|не подтвержд|Не подтвержд/;
+const saidFail = (t) => String(t || '').indexOf(FAIL_PHRASE) >= 0 || FAIL_WORDS.test(String(t || ''));
 // Текст всего экрана целиком — для поиска фразы. `ACTIONS.sample` обрезан до
 // 220 знаков, и фраза, сказанная ниже, в него не попадает.
 const SCREEN_TEXT = () => {
@@ -882,10 +986,17 @@ const COVERED = () => {
     // приходит на каждом экране с тостом, то есть сообщает о режиме обхода, а
     // не о вёрстке. Текст самого тоста читает мерка английского.
     if (top.closest && top.closest('#toast')) continue;
+    // Геометрия в самой находке: без неё каждый разбор начинается с щупа в
+    // браузере. «низ» — нижний край закрытого, «накрыт с» — верх накрывающего,
+    // «запас» — собственный нижний отступ прокручиваемого ящика.
+    const pb = Math.round(parseFloat(getComputedStyle(scr).paddingBottom) || 0);
+    const tr = top.getBoundingClientRect();
     out.push(el.tagName.toLowerCase() + '.' + String(el.className || '').split(' ')[0]
              + ' под ' + top.tagName.toLowerCase() + '.'
              + String(top.className || '').split(' ')[0]
-             + ' «' + txt.slice(0, 28) + '»');
+             + ' «' + txt.slice(0, 28) + '»'
+             + ` [низ ${Math.round(r.bottom)}, накрыт с ${Math.round(tr.top)},`
+             + ` запас ${pb}, положение ${getComputedStyle(el).position}]`);
   }
   return { n: out.length, worst: out.slice(0, 3), ran: true };
 };
@@ -1133,13 +1244,26 @@ async function selfCheck() {
 // Самопроверка мерки закрытого текста. Кладём на экран строку и прибиваем
 // поверх неё полосу, как это делает `.sel-bar`, — мерка обязана её найти.
 // Иначе «закрытого текста нет» ниже не значит ничего.
+// Прокрутка в упор — ДВАЖДЫ, с паузой. Упор меняет саму страницу: на конце
+// списка появляется кнопка «наверх», и обработчик прокрутки добавляет экрану
+// запас под неё. Обработчик вызывается не в том же такте, что присвоение
+// `scrollTop`, поэтому первый проход возвращал «доехали», а к моменту мерки
+// ящик уже снова был не в упоре — ровно на высоту нового запаса. Так появились
+// три находки «закрыто под кнопкой наверх» уже ПОСЛЕ того, как запас завели:
+// чинилось приложение, а врала мерка.
+async function scrollToEnd() {
+  await page.evaluate((src) => new Function('return (' + src + ')()')(), SCROLL_END.toString());
+  await page.waitForTimeout(120);
+  return page.evaluate((src) => new Function('return (' + src + ')()')(), SCROLL_END.toString());
+}
+
 async function coveredSelfCheck() {
   // Сначала в упор, как и всякий замер этой меркой. Иначе фон самопроверки
   // считается на непрокрученном экране и показывает находки, которых нет:
   // в режиме пустых данных он печатал «своих находок на экране: 3», тогда как
   // весь обход на тех же данных не нашёл ни одной. Число, которое ничего не
   // значит, стоит рядом с числами, которые значат, — и выглядит так же.
-  await page.evaluate((src) => new Function('return (' + src + ')()')(), SCROLL_END.toString());
+  await scrollToEnd();
   await page.waitForTimeout(80);
   return page.evaluate((src) => {
     const covered = new Function('return (' + src + ')()');
@@ -1212,7 +1336,7 @@ async function coveredWithSelection() {
   if (!shown) return null;
   selScreens++;
   await page.waitForTimeout(140);
-  const se = await page.evaluate((src) => new Function('return (' + src + ')()')(), SCROLL_END.toString());
+  const se = await scrollToEnd();
   await page.waitForTimeout(80);
   const sv = se.atEnd
     ? await page.evaluate((src) => new Function('return (' + src + ')()')(), COVERED.toString())
@@ -1424,9 +1548,17 @@ if (sweepMode) {
       d.remove();
       return fin({ ran: true, base, found, gone: txt().text.indexOf(phrase) < 0 });
     }, { tsrc: SCREEN_TEXT.toString(), phrase: FAIL_PHRASE });
+    // Список слов о сбое обязан ловить чужие формулировки и НЕ ловить
+    // спокойную пустоту: иначе он не смягчает приговор, а отменяет его.
+    const ownWords = ['Не удалось загрузить', 'Категории недоступны',
+                      'Список не подтверждён'].every(saidFail);
+    const calmQuiet = ['Пока ничего нет', 'Нет данных', 'Показывать нечего',
+                       'Проблемных ресурсов нет', 'Попыток не было'].every((t) => !saidFail(t));
     console.log(`самопроверка слов о сбое: фраза сервера найдена=${ps_.found}`
-      + ` | после снятия её нет=${ps_.gone} (своё состояние ${ps_.base})`);
-    if (!ps_.ran || !ps_.found || !ps_.gone || ps_.base) {
+      + ` | после снятия её нет=${ps_.gone} (своё состояние ${ps_.base})`
+      + ` | чужие слова о неудаче ловятся=${ownWords}`
+      + ` | спокойная пустота не ловится=${calmQuiet}`);
+    if (!ps_.ran || !ps_.found || !ps_.gone || ps_.base || !ownWords || !calmQuiet) {
       console.log('ПРИЗНАК СЛОВ О СБОЕ СЛЕП — «сбой нигде не скрыт» ничего не означает');
       process.exitCode = 2;
     }
@@ -1525,7 +1657,14 @@ if (sweepMode) {
     // `openOpDetail()` без него тоже «открывает» экран — с заголовком
     // «Операция #undefined» и телом «не найдена». Экран засчитан, а показали
     // мы пустышку. Поэтому сначала id, и только потом — без него.
-    if (failMode) await page.evaluate(() => { window.__failServed = 0; });
+    // Счётчик обнуляем ПОСЛЕ паузы: запрос, начатый прошлой открывашкой,
+    // доезжает уже на этом экране и приписывается ему. Так пришла находка
+    // «СБОЙ СКРЫТ» на форме нового получателя, которая к серверу не
+    // обращается вовсе — одна отданная пятисотка была чужой.
+    if (failMode) {
+      await page.waitForTimeout(150);
+      await page.evaluate(() => { window.__failServed = 0; });
+    }
     if (SEED[fn]) await page.evaluate(SEED[fn]);
     const attempts = probe ? [args, []] : [[]];
     let r = {};
@@ -1607,7 +1746,7 @@ if (sweepMode) {
     const m = await page.evaluate((src) => new Function('return (' + src + ')()')(), CLIPPED.toString());
     // В упоре прокрутки — и только там — имеет смысл спрашивать, не закрыт ли
     // хвост списка полосой, прибитой к низу окна.
-    const se = await page.evaluate((src) => new Function('return (' + src + ')()')(), SCROLL_END.toString());
+    const se = await scrollToEnd();
     await page.waitForTimeout(80);
     // Не дошли до упора — мерка закрытого текста не имеет смысла, и молчать об
     // этом нельзя: «находок нет» и «мерить было негде» выглядят одинаково.
@@ -1742,10 +1881,10 @@ if (sweepMode) {
           ...new Function('return (' + src + ')()')(),
           text: new Function('return (' + tsrc + ')()')().text,
         }), { src: ACTIONS.toString(), tsrc: SCREEN_TEXT.toString() });
-        if (fs.erred || String(fs.text || '').indexOf(FAIL_PHRASE) >= 0) break;
+        if (fs.erred || saidFail(fs.text)) break;
         await page.waitForTimeout(100);
       }
-      const said = fs.erred || String(fs.text || '').indexOf(FAIL_PHRASE) >= 0;
+      const said = fs.erred || saidFail(fs.text);
       if (process.env.MINIAPP_DUMP && loadsOnOpen && fs.served > 0 && !said) {
         const dump = await page.evaluate(() => {
           const scr = document.querySelector('.screen.show');
@@ -1827,7 +1966,7 @@ if (sweepMode) {
     // общий; равенство наборов теперь держит проверка
     // tests/test_the_layout_check_can_actually_fail.py.
     const m = await page.evaluate((src) => new Function('return (' + src + ')()')(), CLIPPED.toString());
-    const se = await page.evaluate((src) => new Function('return (' + src + ')()')(), SCROLL_END.toString());
+    const se = await scrollToEnd();
     await page.waitForTimeout(80);
     const cv = se.atEnd
       ? await page.evaluate((src) => new Function('return (' + src + ')()')(), COVERED.toString())
@@ -2057,3 +2196,4 @@ if (sweepMode) {
   live.slice(0, 15).forEach(e => console.log('  ' + e));
 }
 await browser.close();
+if (autoServer) await new Promise((ok) => autoServer.close(ok));

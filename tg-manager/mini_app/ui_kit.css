@@ -32,7 +32,11 @@
 /* Блок: заголовок + содержимое, отступ от краёв экрана как у .sec */
 .ui-block{margin:var(--ui-s2) var(--ui-s4) 0}
 .ui-block-hdr{display:flex;align-items:baseline;justify-content:space-between;gap:var(--ui-s2);margin:0 0 var(--ui-s2)}
-.ui-block-title{font-size:var(--ui-fs);font-weight:var(--ui-fw-b);color:var(--ui-text)}
+/* `min-width:0` и перенос — условие того, что длинное имя не вылезет из
+   шапки блока: `.ui-block-hdr` это flex, а его дети по умолчанию не
+   ужимаются ниже своего содержимого. На 320 обход намерил правый край 345
+   на «@очень_длинный_псевдоним…» — заголовок уезжал за экран целиком. */
+.ui-block-title{min-width:0;overflow-wrap:anywhere;font-size:var(--ui-fs);font-weight:var(--ui-fw-b);color:var(--ui-text)}
 /* Переключатель вариантов (UI.segmented) */
 .ui-seg{display:inline-flex;gap:2px;padding:2px;margin:0 0 var(--ui-s3);background:var(--ui-surface-2);border:1px solid var(--ui-line);border-radius:var(--ui-r-sm)}
 .ui-seg-btn{min-height:32px;padding:0 var(--ui-s3);border:0;border-radius:8px;background:transparent;color:var(--ui-muted);font:inherit;font-size:var(--ui-fs-sm);font-weight:var(--ui-fw-b);cursor:pointer}

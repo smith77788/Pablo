@@ -492,12 +492,12 @@ html.tg-back .hdr > .back{display:none}
    не достаётся НИКАК: прокрутить дальше некуда, а кнопка не уходит. Обход
    13.12.2026 намерил это на трёх экранах — под кнопкой оказались «✕» в
    промо, «1 ок» в админской сводке и «1,2М» в аналитике аудитории. Пока
-   кнопка показана, экран получает запас ровно на её высоту с отступом:
+   кнопка показана, экран получает запас, ПОМЕРЕННЫЙ по самой кнопке:
    нижняя строка уезжает выше неё, а когда кнопка прячется, запас исчезает.
    Сама кнопка теперь стоит от полосы вкладок, а не от жёстких 72px: в
    широком режиме полосы нет, и прежняя кнопка висела посреди пустоты,
    закрывая почти сто пикселей содержимого. */
-body.ux-fab-room .screen.show{padding-bottom:48px}
+body.ux-fab-room .screen.show{padding-bottom:var(--ux-fab-room,120px)}
 .hdr-badge{position:absolute;top:-2px;right:-2px;min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--red);color:#fff;font-size:10px;font-weight:700;line-height:16px;text-align:center}
 .icon-tap{display:inline-flex;align-items:center;justify-content:center;min-width:36px;min-height:36px;flex-shrink:0;cursor:pointer;border-radius:10px;-webkit-tap-highlight-color:transparent}
 .icon-tap:active{background:var(--sep)}
@@ -662,6 +662,13 @@ div[style*="background:var(--bg2)"]{border:1px solid var(--border)}
    Имени отдаём не меньше 45% ширины строки, а действиям разрешаем
    переноситься на вторую строку, когда они перестают помещаться. */
 .li-body{flex:1 1 auto;min-width:45%}
+/* Пол в 45% заведён, чтобы имя не ужималось до семи букв. На 320 он
+   обходится дороже, чем спасает: в строке слов рейтинга справа стоят
+   столбец с местом, значок истории и «🗑», все неужимаемые, и вместе с
+   полом выходит 343 при 292 доступных — «🗑» уезжает за край, нажать её
+   нечем. Имя и так переносится на вторую строку; действие на экране
+   дороже лишней буквы в имени. */
+@media (max-width:360px){.li-body{min-width:0}}
 /* `flex-shrink` здесь обязателен, иначе перенос выше — обещание, которое не
    может исполниться. `.li-right{flex-shrink:0}` ниже запрещает колонке
    действий ужиматься, а не ужимающаяся колонка никогда не становится узкой —
@@ -1127,6 +1134,12 @@ select:not([multiple]):not([size]){-webkit-appearance:none;appearance:none;backg
 
 /* ─── Profile header (Telegram-style) ───────────────────── */
 .profile-hdr{display:flex;flex-direction:column;align-items:center;padding:20px 16px 14px;text-align:center}
+/* В колоночном flex поперечная ось горизонтальная, и `align-items:center`
+   даёт детям ширину по содержимому, а не по контейнеру: кнопка «↗ Открыть
+   в Telegram · @очень_длинный_псевдоним…» на 320 получала правый край 333
+   и уезжала за экран вместе со своей строкой. Потолок в 100% возвращает
+   её в границы, а перенос внутри кнопки разрешён и так. */
+.profile-hdr > *{max-width:100%}
 .profile-ava{width:76px;height:76px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:32px;font-weight:700;color:var(--text);margin-bottom:10px;flex-shrink:0}
 .pava-blue{background:linear-gradient(135deg,#5bcbe3,#359ad4)}
 .pava-green{background:linear-gradient(135deg,#9ad164,#46ba43)}
@@ -30901,7 +30914,10 @@ function _regCheckRow(c) {
     .concat(c.checked_at ? [ago(c.checked_at)] : []);
   return '<div class="card" style="padding:10px 12px;margin:0 0 6px">'
     + '<div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline">'
-    + '<div style="font-weight:600;font-size:14px">' + ico + ' '
+    // `min-width:0` и перенос: без них длинный псевдоним не ужимался (дети
+    // flex по умолчанию не уже своего содержимого) и уезжал за экран — на
+    // 320 обход намерил правый край 342 на двадцати пяти строках подряд.
+    + '<div style="font-weight:600;font-size:14px;min-width:0;overflow-wrap:anywhere">' + ico + ' '
     + esc(c.entity_name || c.username || (c.entity_id == null ? 'Объект без названия' : String(c.entity_id))) + flags + '</div>'
     + '<div style="font-size:12px;color:var(--hint)">' + esc(c.type_label || '') + '</div></div>'
     + '<div style="font-size:14px;margin-top:3px">📅 ' + esc(date) + '</div>'

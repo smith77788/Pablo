@@ -582,6 +582,15 @@ def _pass_body(head: str) -> str:
 
 _MEASURES = ("CLIPPED", "COVERED", "SCROLL_END", "GIBBERISH", "ENGLISH", "MUTE")
 
+#: Мерка, которую проходы зовут ЧЕРЕЗ помощника, а не напрямую: в упор надо
+#: въезжать дважды, и обёртка на то и заведена. Искать её по имени мерки
+#: значит требовать от проходов именно прямого вызова.
+_VIA_HELPER = {"SCROLL_END": "scrollToEnd()"}
+
+
+def _calls(body: str, name: str) -> bool:
+    return f"{name}.toString()" in body or _VIA_HELPER.get(name, "\0") in body
+
 
 def test_the_screen_and_the_tab_pass_measure_the_same_things():
     """Вкладки — пять самых частых экранов, и мерок у них было три из шести.
@@ -595,12 +604,12 @@ def test_the_screen_and_the_tab_pass_measure_the_same_things():
     tabs = _pass_body("for (const t of ['home', 'accounts', 'bots', 'broadcasts', 'more']) {")
     # Знаменатель: если в проходе по экранам мерок не видно, значит сломан
     # разбор, а не код, — и «у вкладок всё есть» ничего не означает.
-    have = [n for n in _MEASURES if f"{n}.toString()" in opener]
+    have = [n for n in _MEASURES if _calls(opener, n)]
     assert len(have) == len(_MEASURES), (
         f"в проходе по экранам видно только {have} из {list(_MEASURES)} — "
         "сломан разбор тела прохода, а не обход"
     )
-    missing = [n for n in _MEASURES if f"{n}.toString()" not in tabs]
+    missing = [n for n in _MEASURES if not _calls(tabs, n)]
     assert not missing, (
         f"у вкладок снова нет мерок, которые есть у экранов: {missing}"
     )
@@ -740,7 +749,9 @@ def test_a_calm_empty_state_is_not_a_thin_screen():
     k = src.index("самопроверка признака ошибки")
     assert "спокойная пустота отличена от ошибки" in src[k:k + 400], (
         "самопроверка не проверяет третью форму — пустоту без значка ошибки")
-    assert "caughtBlank" in src[max(0, k - 2200):k], (
+    # Привязка к окну в байтах уже ломалась от вставки рядом: держим сам
+    # вывод признака, а не расстояние до него.
+    assert "const caughtBlank = r3.blank && !r3.erred;" in src, (
         "самопроверка не кладёт на экран спокойную пустоту")
 
 
@@ -1254,3 +1265,73 @@ def test_a_variant_parameter_is_never_fed_an_id():
         assert calls.get(fn) == want, (
             f"{fn}: id перестал подставляться ({calls.get(fn)}) — экран детали "
             "снова станет непокрытым")
+
+
+def test_the_sweep_scrolls_to_the_end_twice():
+    """Упор прокрутки меняет страницу — значит одного прохода мало.
+
+    На конце списка показывается кнопка «наверх», и обработчик прокрутки
+    добавляет экрану запас под неё. Обработчик вызывается не в том же такте,
+    что присвоение `scrollTop`: первый проход возвращал «доехали», а к моменту
+    мерки ящик был уже не в упоре — ровно на высоту нового запаса. Отсюда
+    пришли три находки «закрыто под кнопкой наверх» УЖЕ ПОСЛЕ того, как запас
+    в приложении завели: мерка мерила промежуточное состояние.
+    """
+    src = _src()
+    assert "async function scrollToEnd()" in src, (
+        "прокрутка в упор снова одним проходом — находки будут про "
+        "промежуточное состояние страницы")
+    i = src.index("async function scrollToEnd()")
+    body = src[i:src.index("\n}", i)]
+    assert body.count("SCROLL_END.toString()") == 2 and "waitForTimeout" in body, (
+        "в упор надо въехать дважды с паузой: между проходами страница "
+        "успевает дорисовать то, что появляется на конце")
+    assert src.count("SCROLL_END.toString()") == 2, (
+        "кто-то снова зовёт SCROLL_END напрямую в обход помощника")
+
+
+def test_the_app_is_opened_over_http_so_its_modules_load():
+    """Восемнадцать модулей грузятся по абсолютному пути — под file:// их нет.
+
+    `import('/miniapp/planner_agenda.js')` под `file://` уходит в корень
+    файловой системы, импорт отказывает, и экран показывает общую ошибку.
+    Обход сообщал «ОТВЕТИЛИ ОШИБКОЙ» про планировщик, облако, строителя сетей
+    и ленту уведомлений — четыре экрана, которые в проде работают. Проверено
+    прямо: те же семь экранов на loopback-origin дали ноль ошибок.
+    """
+    src = _src()
+    assert "autoServer" in src and "listen(0, '127.0.0.1'" in src, (
+        "обход снова открывает приложение файлом — модули по абсолютному пути "
+        "не загрузятся, и экраны уйдут в ошибку не по своей вине")
+    i = src.index("autoServer = http.createServer")
+    block = src[i:i + 1200]
+    assert "'/miniapp/'" in block, (
+        "статика обязана отдаваться и по `/miniapp/`: именно оттуда страница "
+        "просит свои модули")
+    assert "res.writeHead(403)" in block, (
+        "путь приходит из страницы — наружу из mini_app отдавать нельзя")
+
+
+def test_the_words_about_a_failure_are_not_one_phrase():
+    """Приговор «сбой скрыт» требовал не честности, а определённой формулировки.
+
+    Два экрана говорили о сбое своими словами — вебхук «Не удалось узнать
+    статус», жалобы «Категории недоступны. Вернитесь и откройте раздел заново»
+    — и оба попадали в находки, хотя ничего не скрывали. Но расширенный список
+    опасен обратным: если в него попадёт слово из СПОКОЙНОЙ пустоты, приговор
+    отменится молча и навсегда. Поэтому обход на каждом прогоне проверяет обе
+    стороны и без этой проверки объявляет себя слепым.
+    """
+    src = _src()
+    assert "const FAIL_WORDS" in src and "const saidFail" in src, (
+        "слово о сбое снова ищется одной фразой — экраны, сказавшие правду "
+        "своими словами, опять станут находками")
+    assert src.count("saidFail(fs.text)") == 2, (
+        "приговор и выход из ожидания должны судить об одном и том же")
+    i = src.index("const ownWords")
+    block = src[i:i + 900]
+    assert "every(saidFail)" in block and "every((t) => !saidFail(t))" in block, (
+        "список слов проверяется только на ловлю: без проверки на спокойную "
+        "пустоту он однажды отменит приговор вовсе")
+    assert "!ownWords || !calmQuiet" in src, (
+        "самопроверка без влияния на итог — это печатная строка, а не проверка")
