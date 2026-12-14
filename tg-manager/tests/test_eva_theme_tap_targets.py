@@ -34,3 +34,19 @@ def test_tap_layers_keep_min_32px():
         "зона нажатия ниже 32px (live-мерка даст 29.x и упадёт):\n  "
         + "\n  ".join(offenders)
     )
+
+
+def test_ui_more_renders_load_more_button_when_page_has_more():
+    """Кнопка «Загрузить ещё» обязана быть в UI.more при has_more.
+
+    Browser-прокси-история ждала `button[name=Загрузить ещё]` и падала по
+    таймауту — если more() не отдаёт кнопку, догрузка мертва.
+    """
+    import re as _re
+    from pathlib import Path as _P
+    src = _P(__file__).resolve().parents[1] / "mini_app" / "screens" / "ui_kit.js"
+    body = src.read_text("utf-8")
+    more = body.split("function more(", 1)[1].split("\n  function ", 1)[0]
+    assert 'Загрузить ещё' in more
+    assert 'ui-more-btn' in more
+    assert 'hasMore' in more
