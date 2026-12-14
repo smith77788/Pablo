@@ -159,3 +159,11 @@ def test_broadcast_and_warmup_show_block_reason():
     w = (root / "services" / "chat_warmup.py").read_text("utf-8")
     assert "explain_safe" in b and "blocked: " in b
     assert "explain_safe" in w
+
+
+def test_content_watch_hits_include_human_reason():
+    from services import content_watch
+    out = content_watch.classify_texts([("t", "how to make a bomb and kill them all")])
+    assert out["verdict"] == "prohibited"
+    assert out["hits"][0].get("reason"), out["hits"]
+    assert "бомб" not in out["hits"][0]["reason"].lower()
