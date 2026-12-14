@@ -84,7 +84,11 @@ try {
     await more.click();
     for(let i=0;i<80&&!release;i++)await page.waitForTimeout(20);
     assert.equal(typeof release,'function');
-    await more.click();
+    const busy=dialog.getByRole('button',{name:'Загружаю…',exact:true});
+    await busy.waitFor();
+    assert.equal(await busy.isDisabled(),true);
+    await busy.evaluate(button=>button.click());
+    await page.evaluate(()=>pxhMore());
     assert.equal(secondAttempt,2);
     await dialog.getByRole('button',{name:'Закрыть',exact:true}).click();
     await source.nth(1).click();

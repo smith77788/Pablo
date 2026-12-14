@@ -76,6 +76,9 @@ try {
         Object.defineProperty(window,'Telegram',{get:()=>({WebApp:wa}),set:noop});
         localStorage.setItem('infragram_session_token','stub');
       },color);
+      const startupNudgeResponse = frequent ? page.waitForResponse(response =>
+        new URL(response.url()).pathname === '/api/miniapp/organism/pending_open'
+        && response.request().method() === 'POST') : null;
       await page.goto('http://homeworkbench.test/miniapp/');
       await page.addStyleTag({content:'*,*::before,*::after{animation:none!important;transition:none!important}'});
       const summary = page.locator('#summaryWrap');
@@ -141,6 +144,8 @@ try {
           assert.equal(await usage.getByRole('button').count(),4);
           const sample=await usage.getByRole('button').evaluateAll(es=>es.map(el=>Math.round(el.getBoundingClientRect().top)));
           assert.equal(new Set(sample).size,1,'four shortcuts must fit one row');
+          // Summary can render before the independent scheduled boot read.
+          await startupNudgeResponse;
           const apiBefore=requests.length;
           await page.evaluate(()=>uxNavPin('Конкуренты','🗂','openCompetitors();'));
           assert.equal(await normal.count(),0);
