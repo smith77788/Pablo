@@ -64,8 +64,11 @@ def test_pin_repaint_queries_are_lazy_quiet():
         body = src.split("function " + fn, 1)[1].split("\nfunction ", 1)[0]
         assert "__lzQuiet" in body, f"{fn} не обёрнут в __lzQuiet"
     ux = (_P(__file__).resolve().parents[1] / "mini_app" / "screens" / "ux_kit.js").read_text("utf-8")
-    for fn in ("uxNavSave", "uxPinnedHome", "uxResumeHome"):
-        body = ux.split("function " + fn, 1)[1].split("\nfunction ", 1)[0]
+    import re as _re
+    for fn in ("uxNavPin", "uxNavSave", "uxPinnedHome", "uxResumeHome"):
+        m = _re.search(r"function " + fn + r"\(", ux)
+        assert m, fn
+        body = ux[m.start():].split("\nfunction ", 1)[0]
         assert "__lzQuiet" in body, f"{fn} не обёрнут в __lzQuiet"
 
 
