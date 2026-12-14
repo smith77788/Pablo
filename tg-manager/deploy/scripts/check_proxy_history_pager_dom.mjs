@@ -76,8 +76,9 @@ try {
     const source=page.locator('#proxyList').getByLabel('История проверок прокси');
     await source.first().click();
     const dialog=page.getByRole('dialog',{name:'История проверок прокси'});
-    // Класс UI.more — устойчивее доступного имени: exact name в some
-    // сборках не находил кнопку при уже видимой подписи «Показано 60 из 61».
+    // Локатор по классу UI.more, а не по имени: на время догрузки
+    // uxMoreGuard меняет подпись на «Загружаю…» и ставит disabled, и третий
+    // клик ниже должен попасть именно в эту, занятую кнопку.
     const more=dialog.locator('button.ui-more-btn');
     await dialog.getByText('Показано 60 из 61').waitFor();
     await more.waitFor();
