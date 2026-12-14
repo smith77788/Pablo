@@ -52,7 +52,7 @@ OUT_CSS = MINI / "ui_utils.css"
 MIN_USES = 3
 
 _STYLE = re.compile(r'(\s?)style="([^"]*)"')
-_SCRIPT = re.compile(r"<script\b[^>]*>.*?</script>", re.S)
+_SCRIPT = re.compile(r"<script\b[^>]*>.*?</script>", re.DOTALL)
 _SVG_TAGS = {"svg", "path", "circle", "rect", "line", "g", "text", "polyline",
              "polygon", "stop", "ellipse", "use", "defs", "lineargradient", "tspan"}
 _VAL_OK = re.compile(r"^(?:[a-z0-9.%-]+|var\(--[a-z0-9-]+\))(?: (?:[a-z0-9.%-]+|var\(--[a-z0-9-]+\)))*$")

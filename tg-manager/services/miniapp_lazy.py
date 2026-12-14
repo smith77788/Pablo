@@ -729,7 +729,11 @@ def _words(markup: str) -> tuple[set[str], set[str]]:
             if name == "id":
                 ids.add(val)
             elif name == "class":
-                words.update(val.split())
+                # Классы-утилиты (u-…, mini_app/ui_utils.css) — только вид, не
+                # крючки для JS: по ним элементы не ищут (сторож —
+                # tests/test_miniapp_utility_classes.py). В словаре первого
+                # открытия они стоили бы ~120 слов на каждом старте.
+                words.update(c for c in val.split() if not c.startswith("u-"))
             elif name == "name" or name.startswith("data-") or name in ("type", "role", "for"):
                 words.update(re.findall(r"[A-Za-z_][\w-]*", val))
     return words, ids

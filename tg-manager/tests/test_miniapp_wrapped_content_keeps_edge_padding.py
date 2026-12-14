@@ -46,7 +46,7 @@ def test_wrappers_are_transparent_for_edge_rules():
 
 def test_sb_pass_rules_pad_buttons_fields_and_blocks():
     for sel in (".sb-pass > button", ".sb-pass > select", ".sb-pass > textarea",
-                ".sb-pass > div:not([class]):not([id])", ".sb-pass > .row",
+                ".sb-pass > div:not([class]:where(:not([class^=\"u-\"]))):not([id])", ".sb-pass > .row",
                 ".sb-pass > .field"):
         assert sel in HTML, sel
     m = re.search(r"\.sb-pass > button,\.sb-pass > input[^{]*\{([^}]*)\}", HTML)

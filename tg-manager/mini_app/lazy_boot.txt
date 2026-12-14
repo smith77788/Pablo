@@ -51,5 +51,3 @@ updatePlan
 urlTicket
 uxForgetLocal
 _editorProof
-applyFocusState
-allSectionsShown

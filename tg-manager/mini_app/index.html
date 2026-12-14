@@ -2730,7 +2730,7 @@ textarea.ff-control{resize:vertical}
 </div>
 
 <!-- ══════════════════════ MORE ══════════════════════ -->
-<div class="screen" id="s-more">
+<div class="screen focus" id="s-more">
   <div class="hdr"><button class="hdr-burger" type="button" onclick="openDrawer(this)" aria-label="Меню" aria-controls="navDrawer" aria-expanded="false">☰</button><div class="hdr-title">🧭 Разделы</div></div>
   <div class="sb">
     <!-- Откуда красная цифра на этой вкладке. Без этой строки значок «1»
@@ -2763,34 +2763,7 @@ textarea.ff-control{resize:vertical}
 
     <!-- Пять главных сценариев: рост и заработок на своих ботах и каналах.
          Остальной каталог — за кнопкой «Все разделы» (CSS #s-more.focus). -->
-    <div id="moreFocus" class="ui-scn-list">
-      <div class="ui-sec-title">Главное</div>
-      <div class="ui-scn" role="button" tabindex="0" onclick="openFactory()">
-        <span class="ui-scn-ico">🚀</span>
-        <span class="ui-scn-body"><b>Запустить бота или канал</b><span>Создать, оформить и подключить</span></span>
-        <span class="ui-scn-go" aria-hidden="true">›</span>
-      </div>
-      <div class="ui-scn" role="button" tabindex="0" onclick="openParser()">
-        <span class="ui-scn-ico">👥</span>
-        <span class="ui-scn-body"><b>Собрать аудиторию</b><span>Парсер чатов и каналов, база контактов</span></span>
-        <span class="ui-scn-go" aria-hidden="true">›</span>
-      </div>
-      <div class="ui-scn" role="button" tabindex="0" onclick="goTab('broadcasts')">
-        <span class="ui-scn-ico">📨</span>
-        <span class="ui-scn-body"><b>Написать подписчикам</b><span>Рассылки ботов и публикации в каналы</span></span>
-        <span class="ui-scn-go" aria-hidden="true">›</span>
-      </div>
-      <div class="ui-scn" role="button" tabindex="0" onclick="openSalesManager()">
-        <span class="ui-scn-ico">💰</span>
-        <span class="ui-scn-body"><b>Продавать</b><span>ИИ-менеджер продаж, заказы и оплаты</span></span>
-        <span class="ui-scn-go" aria-hidden="true">›</span>
-      </div>
-      <div class="ui-scn" role="button" tabindex="0" onclick="openUnifiedDashboard()">
-        <span class="ui-scn-ico">📊</span>
-        <span class="ui-scn-body"><b>Смотреть результат</b><span>Деньги, лиды и охват за неделю</span></span>
-        <span class="ui-scn-go" aria-hidden="true">›</span>
-      </div>
-    </div>
+    <div id="moreFocus" class="ui-scn-list"></div>
     <div id="moreAllToggle" class="ui-scn-all" role="button" tabindex="0" onclick="toggleAllSections()">
       <span id="moreAllLbl">Все разделы</span><span id="moreAllCnt" class="ui-scn-cnt"></span>
     </div>
@@ -10835,7 +10808,6 @@ function hidePairingOverlay(owner){
       await new Promise(r => document.addEventListener('DOMContentLoaded', r, { once: true }));
     }
     applyLabState();
-    applyFocusState();
     loadHome();
     openSSE();
     loadSub();
@@ -11977,6 +11949,7 @@ document.addEventListener('lz:fill', e => { try { igModernize(e.target); } catch
 
 // ── Категории действий на экране «Ещё» ──────────────────
 function buildMoreCategories() {
+  buildMoreFocus();
   const more = document.getElementById('s-more');
   const bar = document.getElementById('moreCatBar');
   if (!more || !bar || bar.dataset.built) return;
@@ -12075,6 +12048,27 @@ function applyFocusState() {
       .filter(t => labOn || t.closest('.mgmt-grid').dataset.section !== 'lab').length;
     cnt.textContent = on ? '' : String(n);
   }
+}
+function buildMoreFocus() {
+  applyFocusState();
+  const box = document.getElementById('moreFocus');
+  if (!box || box.dataset.built) return;
+  // Пять главных сценариев: рост и заработок на своих ботах и каналах.
+  // [значок, заголовок, пояснение, обработчик без аргументов или goTab:<вкладка>]
+  const MORE_FOCUS = [
+    ['🚀', 'Запустить бота или канал', 'Создать, оформить и подключить', 'openFactory'],
+    ['👥', 'Собрать аудиторию', 'Парсер чатов и каналов, база контактов', 'openParser'],
+    ['📨', 'Написать подписчикам', 'Рассылки ботов и публикации в каналы', 'goTab:broadcasts'],
+    ['💰', 'Продавать', 'ИИ-менеджер продаж, заказы и оплаты', 'openSalesManager'],
+    ['📊', 'Смотреть результат', 'Деньги, лиды и охват за неделю', 'openUnifiedDashboard'],
+  ];
+  box.innerHTML = '<div class="ui-sec-title">Главное</div>' + MORE_FOCUS.map(([ico, t, d, fn]) => {
+    const call = fn.startsWith('goTab:') ? `goTab('${fn.slice(6)}')` : fn + '()';
+    return `<div class="ui-scn" role="button" tabindex="0" onclick="${call}"><span class="ui-scn-ico">${ico}</span>`
+      + `<span class="ui-scn-body"><b>${esc(t)}</b><span>${esc(d)}</span></span><span class="ui-scn-go" aria-hidden="true">›</span></div>`;
+  }).join('');
+  box.dataset.built = '1';
+  try { modernizeIcons(box); } catch (_) {}
 }
 function setAllSections(on) {
   try { localStorage.setItem('ig_all_sections', on ? '1' : '0'); } catch(_) {}
