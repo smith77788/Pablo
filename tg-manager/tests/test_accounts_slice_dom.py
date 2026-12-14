@@ -9,8 +9,10 @@ import pytest
 
 
 def test_account_slice_on_small_phones():
-    if not shutil.which("node") or not os.getenv("CHROME_BIN"):
-        pytest.skip("нужен локальный Chromium")
+    from tests.browser_env import browser_missing_reason
+    reason = browser_missing_reason()
+    if reason:
+        pytest.skip(reason)
     root = Path(__file__).resolve().parents[1]
     result = subprocess.run(
         ["node", "deploy/scripts/check_accounts_slice_dom.mjs"],

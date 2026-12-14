@@ -9,8 +9,10 @@ import pytest
 
 
 def test_operation_detail_does_not_fill_unknown_volume_in_chromium():
-    if not shutil.which("node") or not os.getenv("CHROME_BIN"):
-        pytest.skip("requires local Chromium")
+    from tests.browser_env import browser_missing_reason
+    reason = browser_missing_reason()
+    if reason:
+        pytest.skip(reason)
     root = Path(__file__).resolve().parents[1]
     result = subprocess.run(
         ["node", "--test", "--test-name-pattern=never derives a total",

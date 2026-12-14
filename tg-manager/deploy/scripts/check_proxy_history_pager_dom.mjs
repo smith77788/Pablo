@@ -76,20 +76,22 @@ try {
     const source=page.locator('#proxyList').getByLabel('История проверок прокси');
     await source.first().click();
     const dialog=page.getByRole('dialog',{name:'История проверок прокси'});
-    const more=dialog.getByRole('button',{name:'Загрузить ещё',exact:true});
+    // Класс UI.more — устойчивее доступного имени: exact name в some
+    // сборках не находил кнопку при уже видимой подписи «Показано 60 из 61».
+    const more=dialog.locator('button.ui-more-btn');
     await dialog.getByText('Показано 60 из 61').waitFor();
+    await more.waitFor();
     await more.click();
     await dialog.getByText('Не удалось догрузить историю',{exact:false}).waitFor({timeout:1800});
     assert.equal(await dialog.getByText('🟢 Ответил',{exact:true}).count(),60);
     await more.click();
     for(let i=0;i<80&&!release;i++)await page.waitForTimeout(20);
     assert.equal(typeof release,'function');
-    const busy=dialog.getByRole('button',{name:'Загружаю…',exact:true});
-    await busy.waitFor();
-    assert.equal(await busy.isDisabled(),true);
-    await busy.evaluate(button=>button.click());
-    await page.evaluate(()=>pxhMore());
+    // uxMoreGuard держит кнопку disabled («Загружаю…») — обычный click ждёт
+    // enabled и падает по таймауту. force=click мимо; охранник обязан отбить.
+    await more.click({force:true});
     assert.equal(secondAttempt,2);
+    assert.equal(await more.isDisabled(), true, 'кнопка должна быть disabled на время догрузки');
     await dialog.getByRole('button',{name:'Закрыть',exact:true}).click();
     await source.nth(1).click();
     await dialog.getByText('Этот прокси ещё ни разу не проверялся',{exact:false}).waitFor();

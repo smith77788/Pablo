@@ -24,6 +24,7 @@ from services import operation_bus as _obus
 from services import osint_search as _osint
 from services import op_status
 from services.mini_app_auth import (validate_init_data, make_token, parse_token, parse_token_sid,
+                                    token_write_expired, write_deadline,
                                     signing_secret_ok, make_url_ticket,
                                     parse_url_ticket, parse_url_ticket_sid, url_ticket_ttl)
 from services.secret_masking import redact_secrets, scrub_payload
@@ -760,13 +761,16 @@ def _cache_prune(now: float, max_ttl: float = _CACHE_TTL) -> None:
     бы неограниченно (по записи на каждого пользователя × каждый набор
     параметров) и удерживал тела ответов в памяти процесса навсегда.
     """
-    for k in [k for k, (ts, _) in _cache.items() if now - ts >= max_ttl]:
+    for k in [k for k, (ts, _) in _cache.items()
+              if now - ts >= max(max_ttl, _cache_life.get(k, 0.0))]:
         _cache.pop(k, None)
+        _cache_life.pop(k, None)
     if len(_cache) > _CACHE_MAX_ENTRIES:
         for k, _ in sorted(_cache.items(), key=lambda kv: kv[1][0])[
             : len(_cache) - _CACHE_MAX_ENTRIES
         ]:
             _cache.pop(k, None)
+            _cache_life.pop(k, None)
 
 
 def _cache_drop_user(uid) -> int:
@@ -780,6 +784,8 @@ def _cache_drop_user(uid) -> int:
     if not uid:
         return 0
     want = str(uid)
+    # Расчёты, начатые до этого сброса, в кэш уже не лягут (`_cache_compute`).
+    _cache_gen[want] = _cache_gen.get(want, 0) + 1
     # Сводка пульса здоровья кэшируется отдельно (infra_memory) — действие
     # владельца сносит и её, иначе «снял риск» и не увидел этого на главной.
     try:
@@ -817,12 +823,95 @@ def _cached(key: str, ttl: int = _CACHE_TTL):
     return wrapper
 
 
-def _cached_user(ttl: int = _CACHE_TTL):
+# Поколение кэша владельца: растёт на каждом сбросе (`_cache_drop_user`).
+# Обновление, начатое ДО изменения данных, сверяет поколение перед записью и
+# не кладёт в кэш ответ, снятый до действия владельца: иначе сброс после
+# мутации тут же перекрывался бы старым ответом, который дописался позже.
+_cache_gen: dict[str, int] = {}
+# Идущие прямо сейчас расчёты по ключу кэша (одиночный полёт): второй такой
+# же запрос ждёт первый, а не запускает тот же тяжёлый расчёт параллельно.
+_cache_inflight: dict[str, "asyncio.Future"] = {}
+# Фоновые обновления держим ссылкой — иначе сборщик мусора снимет задачу.
+_cache_refreshes: set = set()
+# Срок жизни записей с «запасом» (stale) по ключу: прунинг не должен
+# выбрасывать такую запись раньше, чем её ручка перестанет её отдавать.
+_cache_life: dict[str, float] = {}
+
+
+def _cache_uid_gen(uid) -> int:
+    return _cache_gen.get(str(uid), 0)
+
+
+async def _cache_compute(key: str, uid, fn, args, kwargs, life: float = _CACHE_TTL):
+    """Посчитать ответ одним полётом и положить в кэш, если владелец не успел
+    ничего изменить за время расчёта. Возвращает (ответ, снимок)."""
+    gen = _cache_uid_gen(uid)
+    flight_key = f"{key}#{gen}"
+    running = _cache_inflight.get(flight_key)
+    if running is not None:
+        snap = await asyncio.shield(running)
+        if snap is not None:
+            return _cache_replay(snap), snap
+        # Первый получил ошибку/не-200 — её не размножаем, считаем сами.
+        result = await fn(*args, **kwargs)
+        return result, _cache_snapshot(result)
+    fut = asyncio.get_running_loop().create_future()
+    _cache_inflight[flight_key] = fut
+    snap = None
+    try:
+        result = await fn(*args, **kwargs)
+        snap = _cache_snapshot(result)
+        if snap is not None and _cache_uid_gen(uid) == gen:
+            now = time.time()
+            _cache[key] = (now, snap)
+            if life > _CACHE_TTL:
+                _cache_life[key] = life
+            _cache_prune(now)
+        return result, snap
+    finally:
+        _cache_inflight.pop(flight_key, None)
+        if not fut.done():
+            fut.set_result(snap)
+
+
+def _cache_refresh_in_background(key: str, uid, fn, args, kwargs,
+                                 life: float = _CACHE_TTL) -> None:
+    """Обновить запись кэша, не задерживая ответ. Уже идёт — второй не нужен."""
+    if f"{key}#{_cache_uid_gen(uid)}" in _cache_inflight:
+        return
+
+    async def _run():
+        try:
+            await _cache_compute(key, uid, fn, args, kwargs, life)
+        except Exception:
+            log.debug("фоновое обновление кэша %s не удалось", key, exc_info=True)
+
+    task = asyncio.get_running_loop().create_task(_run())
+    _cache_refreshes.add(task)
+    task.add_done_callback(_cache_refreshes.discard)
+
+
+def _cached_user(ttl: int = _CACHE_TTL, stale: int = 0):
     """Кэш ответа по user id И параметрам запроса.
 
     В ключ обязательно входит query string: `bots`/`channels` принимают
     limit/offset, и без этого вторая страница отдавала бы закэшированную первую.
+
+    `stale` — сколько секунд ПОСЛЕ `ttl` запись ещё отдаётся сразу, а свежий
+    ответ считается в фоне (stale-while-revalidate). Это для тяжёлых сводок:
+    они считаются по всем подписчикам владельца секунды, и без запаса каждое
+    открытие экрана через полминуты снова ждало полный расчёт. Своё действие
+    владелец видит сразу всё равно: любая удачная мутация сносит его записи
+    (`cache_invalidate_middleware`), и после неё ответ считается заново.
+
+    Одинаковые запросы, пришедшие во время расчёта, ждут его, а не запускают
+    тот же расчёт параллельно: два-три одновременных открытия тяжёлого экрана
+    иначе удваивали и утраивали нагрузку на базу ровно в тот момент, когда
+    она и так медленная — так копились ответы до потолка запроса в 30 с.
     """
+    stale = max(0, int(stale))
+    life = float(ttl + stale)
+
     def wrapper(fn):
         @functools.wraps(fn)
         async def wrapped(*args, **kwargs):
@@ -834,16 +923,17 @@ def _cached_user(ttl: int = _CACHE_TTL):
                 qs = request.query_string or ""
             except Exception:
                 qs = ""
-            key = f"{fn.__name__}:{uid}:{qs}"
+            key = f"{fn.__module__}.{fn.__qualname__}:{uid}:{qs}"
             now = time.time()
             hit = _cache.get(key)
-            if hit and now - hit[0] < ttl:
-                return _cache_replay(hit[1])
-            result = await fn(*args, **kwargs)
-            snap = _cache_snapshot(result)
-            if snap is not None:
-                _cache[key] = (now, snap)
-                _cache_prune(now, ttl)
+            if hit:
+                age = now - hit[0]
+                if age < ttl:
+                    return _cache_replay(hit[1])
+                if age < ttl + stale:
+                    _cache_refresh_in_background(key, uid, fn, args, kwargs, life)
+                    return _cache_replay(hit[1])
+            result, _snap = await _cache_compute(key, uid, fn, args, kwargs, life)
             return result
         return wrapped
     return wrapper
@@ -2965,6 +3055,31 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
 
     app.middlewares.append(owner_revocation_middleware)
 
+    # Окно записи (mini_app_auth.WRITE_WINDOW): изменяющий запрос проходит,
+    # только если подпись Telegram, по которой выдан токен, моложе часа.
+    # Чтение работает весь срок токена. 401 с кодом init_data_stale: мини-апп
+    # сам перевойдёт по свежей initData, а если она тоже старая — попросит
+    # открыть приложение заново. Вход, обмен токена устройства и пропуск на
+    # GET-ссылку ничего не меняют и сами выдают учётные данные — их не режем.
+    _WRITE_WINDOW_EXEMPT = frozenset({
+        "/api/miniapp/auth", "/api/miniapp/pair/exchange", "/api/miniapp/url_ticket",
+    })
+
+    @web.middleware
+    async def write_window_middleware(request, handler):
+        if (request.method not in ("GET", "HEAD", "OPTIONS")
+                and request.path.startswith("/api/miniapp/")
+                and request.path not in _WRITE_WINDOW_EXEMPT):
+            header = request.headers.get("Authorization", "")
+            if header.startswith("Bearer ") and token_write_expired(header[7:], _bot_token()):
+                return _json_resp({
+                    "error": "Вход в приложение старше часа — для изменений "
+                             "закройте и откройте Infragram заново.",
+                    "code": "init_data_stale"}, status=401)
+        return await handler(request)
+
+    app.middlewares.append(write_window_middleware)
+
     # Журнал админ-действий мини-аппа: каждый изменяющий запрос к
     # /api/miniapp/admin/* — кто, что, по какому пути и с каким итогом. До этого
     # след оставляла только рассылка, а выдача тарифа, бан и разбан проходили
@@ -3132,7 +3247,10 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         sid = await _os.open_session(pool, user["user_id"], login_kind,
                                      _os.request_meta(request))
         # Сессия ВСЕГДА на основном токене: её проверяет _get_uid по основному.
-        token = make_token(user["user_id"], bot_token, sid=sid)
+        # Окно записи — час от подписи Telegram (mini_app_auth.WRITE_WINDOW):
+        # перехваченная initData сутки годится для входа, но не для изменений.
+        token = make_token(user["user_id"], bot_token, sid=sid,
+                           write_until=write_deadline(user.get("auth_date") or 0))
         # Признак админа — чтобы мини-апп не пробовал админские ручки вслепую:
         # раньше каждый вход обычного пользователя начинался с 403 на
         # /admin/stats (лишний запрос и шум в журнале). Доступ решают сами
@@ -3251,7 +3369,11 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         pairing_id = await device_pairing.pairing_id_by_fp(pool, fp)
         sid = await _os.open_session(pool, uid, "device", _os.request_meta(request),
                                      pairing_id=pairing_id)
-        return _json_resp({"token": make_token(uid, bot_token, sid=sid),
+        # Устройство обменивает свой токен на сессию само и без участия
+        # человека, поэтому окно записи — час от выдачи: истёк — приложение
+        # тихо обменяет токен устройства заново.
+        return _json_resp({"token": make_token(uid, bot_token, sid=sid,
+                                               write_until=write_deadline(int(time.time()))),
                            "user": {"user_id": uid}})
 
     async def devices_list(request: web.Request) -> web.Response:
@@ -3972,6 +4094,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
 
     # ── Reporter (Report users) ────────────────────────────────────────────────
 
+    @_cached_user(ttl=30, stale=300)
     async def new_users(request: web.Request) -> web.Response:
         """Лента новых подписчиков по всем ботам владельца (надёжный фид —
         не зависит от доставки push-уведомлений)."""
@@ -11921,6 +12044,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _err(_INTERNAL_ERROR, 500)
 
 
+    @_cached_user(ttl=15, stale=120)
     async def next_actions(request: web.Request) -> web.Response:
         """Copilot «Что делать дальше» — контекстные подсказки следующего шага
         на реальном состоянии владельца (аккаунты/прокси/операции/боты/аудитория)
@@ -12037,6 +12161,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _err(r.get("reason") or "Шаг не запустился", 409)
         return _json_resp(r)
 
+    @_cached_user(ttl=15, stale=120)
     async def dashboard_realtime(request: web.Request) -> web.Response:
         """Analytics Dashboard — операторская сводка на РЕАЛЬНЫХ данных, которые
         система собирает: аккаунты, каналы, аудитория ботов, операции + дневные
@@ -12218,6 +12343,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         return await account_health_summary(pool, uid)
 
 
+    @_cached_user(ttl=30, stale=300)
     async def audience_analytics(request: web.Request) -> web.Response:
         """Audience Analytics — owner-агрегат аудитории ботов в форме экрана
         s-audience-analytics. Сегменты — по активности пользователей ботов

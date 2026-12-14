@@ -248,6 +248,7 @@ PROCESS_LOCAL: dict[str, str] = {
     "services/bot_event_notify.py:_timers": "ссылки на таймеры сводок, чтобы их не собрал GC",
     "services/flood_guard.py:_windows": "скользящее окно скорости новых подписчиков по боту (детектор всплеска); process-local, потеря при рестарте безвредна",
     "services/flood_guard.py:_config_cache": "TTL-кэш конфига защиты по боту; расхождение реплик безвредно (кэш истекает за 30с, источник правды — БД)",
+    "services/restrict_bot_usage.py:_proven_cache": "кэш доказанных людей по боту (RBU); расхождение реплик безвредно — не нашёл в кэше, читает bot_users.proven_human, источник правды — БД",
     "services/bg_tasks.py:_bg_tasks": "ссылки на задачи, чтобы их не собрал GC",
     "services/bot_api.py:_semaphore": "asyncio.Semaphore",
     "services/broadcaster.py:_running": "asyncio.Task запущенных рассылок",
@@ -337,6 +338,9 @@ PROCESS_LOCAL: dict[str, str] = {
     "services/task_registry.py:_registry": "asyncio.Task этого процесса",
     "services/token_vault.py:_last_decrypt_warn": "троттл лога сбоя расшифровки; каждая реплика предупреждает независимо — расхождение безвредно",
     "services/token_vault.py:_key_warned": "флаг «уже предупредили о запасном ключе» — один раз на процесс; каждая реплика предупреждает сама, и это желаемое поведение: предупреждение должно быть в логе КАЖДОГО процесса",
+    "services/token_vault.py:_dek": "развёрнутый KMS ключ данных в памяти процесса; каждая реплика разворачивает его сама при старте — это ключ, а не общее состояние",
+    "services/token_vault.py:_dek_previous": "прежние ключи данных (только на чтение) этого процесса; разворачиваются при старте вместе с текущим",
+    "services/token_vault.py:_dek_loaded": "флаг «KMS уже опрошен в этом процессе» — кэш однократного разворота DEK, на процесс",
 }
 
 # Производное состояние: расхождение стоит лишней работы или устаревшего
@@ -460,6 +464,18 @@ CACHE: dict[str, str] = {
     "services/invite_engine.py:_link_cache": "инвайт-ссылки, перевыпускаются",
     "services/mini_app_api.py:_bot_username_cache": "имя бота, неизменно",
     "services/mini_app_api.py:_cache": "ответы API с TTL",
+    "services/mini_app_api.py:_cache_life": (
+        "срок жизни записей _cache с запасом (stale); живёт и умирает вместе "
+        "с ними в этом же процессе"),
+    "services/mini_app_api.py:_cache_gen": (
+        "поколение кэша владельца: не даёт расчёту, начатому до его действия, "
+        "лечь в _cache ЭТОГО процесса; другой процесс держит свой кэш и своё "
+        "поколение, расхождение стоит только лишнего расчёта"),
+    "services/mini_app_api.py:_cache_inflight": (
+        "идущие расчёты ответа (одиночный полёт); между процессами общий расчёт "
+        "не нужен — каждый просто посчитает свой"),
+    "services/mini_app_api.py:_cache_refreshes": (
+        "ссылки на фоновые обновления _cache, чтобы их не снял сборщик мусора"),
     "services/op_worker.py:_cancel_cache": "флаг отмены с коротким TTL; истина в БД",
     "services/op_worker.py:_cb_explained_until": (
         "троттлинг объяснения про открытый предохранитель по владельцу; сама "

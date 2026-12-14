@@ -421,14 +421,22 @@ async def transfer_bot(acc: dict, bot_username: str, recipient: str, password: s
 # ── Живость ──────────────────────────────────────────────────────────────────
 
 async def view_and_react(acc: dict, tg_id: int, access_hash: int, msg_ids: list[int],
-                         react: bool, emoji: str = "👍") -> dict:
-    """Просмотреть посты (+1 к счётчику) и, если react, поставить реакцию на последний."""
+                         react: bool, emoji: str = "👍", *, latest: int = 0) -> dict:
+    """Просмотреть посты (+1 к счётчику) и, если react, поставить реакцию на последний.
+
+    latest > 0 — id постов взять из ленты канала (последние `latest`): у
+    отложенного поста после выхода другой id, и журнал фермы его не знает.
+    """
     from telethon.tl.functions.messages import GetMessagesViewsRequest, SendReactionRequest
     from telethon.tl.types import ReactionEmoji
     client = None
     try:
         client = await _connect(acc, "farm_view")
         peer = await _channel_peer(client, tg_id, access_hash)
+        if not msg_ids and latest > 0:
+            got = await asyncio.wait_for(client.get_messages(peer, limit=int(latest)),
+                                         timeout=_REQ_TIMEOUT)
+            msg_ids = sorted(int(m.id) for m in (got or []) if getattr(m, "id", None))
         if msg_ids:
             await asyncio.wait_for(
                 client(GetMessagesViewsRequest(peer=peer, id=list(msg_ids)[-10:],

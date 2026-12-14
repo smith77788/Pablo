@@ -151,15 +151,13 @@ for(const width of [320,390]){
       return next();
     };
     await p.evaluate(()=>{
-      // Observe the real request without replacing a production lazy stub.
-      // The stub must stay installed until the genuine button loads its code.
-      const original=window.api;
-      window.api=function (url,...args) {
-        const result=original.call(this,url,...args);
-        if(url==='/api/miniapp/account/11/bots'&&!window.fixtureFirstAccountBotRead){
-          const afterContinuation=()=>new Promise(resolve=>setTimeout(resolve,0));
-          window.fixtureFirstAccountBotRead=result.then(afterContinuation,afterContinuation);
-        }
+      // A lazy stub calls window[name] after loading its chunk; wrapping the stub
+      // itself would recurse into the wrapper. Load the real code first.
+      if(window.__lazyLoadAll)window.__lazyLoadAll();
+      const original=openAccountBots;
+      window.openAccountBots=function (...args) {
+        const result=original(...args);
+        if(!window.fixtureFirstAccountBotRead)window.fixtureFirstAccountBotRead=result;
         return result;
       };
     });
@@ -171,7 +169,6 @@ for(const width of [320,390]){
     await b.reply({account_id:22,bots:[{bot_id:Number(wide),bot_id_text:wide,first_name:'Бот второго аккаунта'}],total:4});
     await list.getByText('Бот второго аккаунта',{exact:true}).waitFor();
     await a.reply({account_id:11,bots:[{bot_id:45,bot_id_text:'45',first_name:'Запоздавший первый бот'}],total:1});
-    await p.waitForFunction(()=>Boolean(window.fixtureFirstAccountBotRead));
     await p.evaluate(()=>window.fixtureFirstAccountBotRead);
     assert.equal(await list.getByText('Запоздавший первый бот',{exact:true}).count(),0);
     assert.equal(await list.getByText('Бот второго аккаунта',{exact:true}).count(),1);

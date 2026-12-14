@@ -12,6 +12,7 @@ from aiohttp import web
 def setup_routes(app: web.Application, pool) -> None:
     from services import self_promo as sp
     from services.mini_app_api import (
+        _cached_user,
         _INTERNAL_ERROR, _err, _get_uid, _json_resp, bad_body_response, log,
     )
 
@@ -31,6 +32,7 @@ def setup_routes(app: web.Application, pool) -> None:
     def _counts_ru(counts: dict, channel_posts: int) -> dict:
         return {**counts, "channel_posts": int(channel_posts)}
 
+    @_cached_user(ttl=30, stale=300)
     async def selfpromo_overview(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:

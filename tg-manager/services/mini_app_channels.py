@@ -961,6 +961,47 @@ def setup_routes(app: web.Application, pool) -> None:
             "page": _page_meta(offset, limit, len(out), total),
         })
 
+    async def channels_scheduled_fill(request: web.Request) -> web.Response:
+        """Автопостинг отложенными публикациями: срок × постов в день (или снять)."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            body = await request.json()
+        except Exception:
+            return _err("Не удалось разобрать запрос", 400)
+        from services import scheduled_fill
+        try:
+            res = await scheduled_fill.submit(pool, uid, body)
+        except PermissionError as exc:
+            # PlanRequiredError — наследник PermissionError: отказ по тарифу.
+            plan = getattr(exc, "required_plan", "")
+            return _err(f"Отложенные публикации доступны на тарифе «{plan}» и выше" if plan
+                        else (str(exc) or "Требуется подписка"), 403)
+        except Exception:
+            log.exception("channels_scheduled_fill uid=%d", uid)
+            return _err(_INTERNAL_ERROR, 500)
+        if not res.get("ok"):
+            return _err(res.get("error") or "Не поставлено", 400)
+        return _json_resp(res)
+
+    async def channels_scheduled_posts(request: web.Request) -> web.Response:
+        """Что стоит в отложенных публикациях и когда выйдет. ?channel_id= — один канал."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        ch_raw = request.query.get("channel_id") or ""
+        if ch_raw and not ch_raw.lstrip("-").isdigit():
+            return _err("Неверный идентификатор канала", 400)
+        from services import scheduled_fill
+        try:
+            items, total = await scheduled_fill.list_upcoming(
+                pool, uid, int(ch_raw) if ch_raw else None, limit=_list_limit(request, 200, 500))
+        except Exception:
+            log.exception("channels_scheduled_posts uid=%d", uid)
+            return _err(_INTERNAL_ERROR, 500)
+        return _json_resp({"ok": True, "items": items, "total": total})
+
     async def channel_description_plan_create(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
@@ -1777,6 +1818,8 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_delete("/api/miniapp/channel/{ch_id}", channel_remove)
     app.router.add_post("/api/miniapp/channel/{ch_id}/manage", channel_manage)
     app.router.add_get("/api/miniapp/channels/autoposts", channel_autoposts)
+    app.router.add_post("/api/miniapp/channels/scheduled_fill", channels_scheduled_fill)
+    app.router.add_get("/api/miniapp/channels/scheduled_posts", channels_scheduled_posts)
     app.router.add_get("/api/miniapp/channels/removed", channels_removed)
     app.router.add_post("/api/miniapp/channel/{ch_id}/restore", channel_restore)
     app.router.add_post("/api/miniapp/channel/{ch_id}/replace", channel_replace)

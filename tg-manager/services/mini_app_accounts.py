@@ -1624,22 +1624,50 @@ def setup_routes(app: web.Application, pool) -> None:
                 log.exception("reset_cooldown uid=%d acc=%d", uid, acc_id)
                 return _err(_INTERNAL_ERROR, 500)
         elif act == "export_session":
-            # СИНХРОННО (раньше фантомный op → r.session никогда не приходил).
-            # Владелец экспортирует СВОЮ сессию (owner-scoped), расшифровываем.
-            # Опасное действие: код Infragram (если стоит) + сигнал владельцу.
-            gate = await require_owner_pin(request, pool, uid)
+            # Готовая строка сессии = полный вход в чужой Telegram-аккаунт.
+            # Поэтому дверь одна (в боте экспорта больше нет) и закрыта
+            # трижды: обязательный код Infragram (без настроенного кода — отказ),
+            # запись в журнал КАЖДОЙ попытки, включая отказы, и сигнал владельцу.
+            # Журнал обязателен: не смогли записать — сессию не отдаём.
+            from database.db import record_manual_action
+            from services import owner_guard
+
+            async def _audit(result: str, error_msg: str | None = None,
+                             *, required: bool = False) -> None:
+                await record_manual_action(
+                    pool, uid, "session_export", target=str(acc_id),
+                    result=result, error_msg=error_msg, require_audit=required)
+
+            if not await owner_guard.has_pin(pool, uid):
+                await _audit("denied", "код Infragram не настроен")
+                return _json_resp({
+                    "error": "Экспорт сессии доступен только с кодом Infragram. "
+                             "Настройте код в разделе «Мои входы» и повторите.",
+                    "need_pin_setup": True}, status=403)
+            gate = await require_owner_pin(request, pool, uid, mandatory=True)
             if gate is not None:
+                await _audit("denied", "код Infragram не подтверждён")
                 return gate
             row = await _safe_fetchrow(pool,
                 "SELECT session_str, phone FROM tg_accounts WHERE id=$1 AND owner_id=$2",
                 acc_id, uid)
             if not row or not row["session_str"]:
                 return _err("Сессия недоступна", 404)
+            from services.token_vault import _MARKER, decrypt_token
+            sess = decrypt_token(row["session_str"])
+            if not sess or sess.startswith(_MARKER):
+                # Не расшифровалось — отдавать шифротекст под видом сессии
+                # бессмысленно и вводит в заблуждение.
+                await _audit("error", "сессия не расшифровалась")
+                return _err("Сессия недоступна: не удалось расшифровать", 409)
             try:
-                from services.token_vault import decrypt_token
-                sess = decrypt_token(row["session_str"])
+                await _audit("success", required=True)
             except Exception:
-                sess = row["session_str"]
+                log.exception("session_export audit uid=%d acc=%d", uid, acc_id)
+                return _err("Экспорт отклонён: не удалось записать его в журнал. "
+                            "Попробуйте позже.", 503)
+            log.warning("session_export: владелец %d выгрузил сессию аккаунта %d",
+                        uid, acc_id)
             alert_owner_drain(pool, uid, "export_session", row.get("phone") or f"#{acc_id}")
             return _json_resp({"ok": True, "session": sess})
         elif act == "reauth":

@@ -91,7 +91,7 @@ def test_alert_says_what_to_do_in_telegram():
 def test_every_login_path_records_the_session():
     api = _src("services/mini_app_api.py")
     a = api[api.index("async def auth("):api.index("async def mirror_get(")]
-    assert "_os.open_session(" in a and "make_token(user[\"user_id\"], bot_token, sid=sid)" in a
+    assert "_os.open_session(" in a and "make_token(user[\"user_id\"], bot_token, sid=sid," in a
     p = api[api.index("async def pair_exchange("):api.index("async def devices_list(")]
     assert "_os.open_session(" in p and "pairing_id=pairing_id" in p and "sid=sid" in p
     # Отзыв ключа устройства завершает и его живой сеанс.

@@ -213,6 +213,7 @@ function openChAutopost(ids) {
     </div>
     <div id="capErr" style="color:var(--red);font-size:var(--fs-md);margin-top:6px;min-height:16px"></div>
     <button class="btn btn-p" id="capBtn" onclick="submitChAutopost()" style="width:100%;margin-top:8px">🔁 Запустить автопостинг</button>
+    <button class="btn btn-s" onclick="closeModal('mo-ch-autopost');openChScheduled(_cmIds)" style="width:100%;margin-top:8px">🗓 Или сразу на период — отложенными публикациями</button>
     <div id="capActive" style="margin-top:12px"></div>`);
   showModal('mo-ch-autopost');
   // Ритм и черновик — с прошлого раза: обычно ставят одно и то же расписание,
@@ -284,6 +285,104 @@ async function submitChAutopost() {
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = '🔁 Запустить автопостинг'; }
   }
+}
+
+// ── Отложенные публикации Telegram ─────────────────────────────────────────
+// Владелец задаёт срок и число постов в день, сервер одним входом в аккаунт
+// ставит все посты периода в «Отправить позже» — дальше Telegram выпускает их
+// сам (POST /api/miniapp/channels/scheduled_fill, список —
+// GET /api/miniapp/channels/scheduled_posts).
+function _csF(lbl, inner, flex) {
+  return `<div class="field"${flex ? ' style="flex:1"' : ''}><label style="font-size:var(--fs-md);color:var(--hint)">${lbl}</label>${inner}</div>`;
+}
+function openChScheduled(ids) {
+  ids = _cmIdsNorm(ids);
+  if (!ids.length) { toast('Выберите хотя бы один канал'); return; }
+  _cmIds = ids;
+  const tz = -Math.round(new Date().getTimezoneOffset() / 60);
+  _cmModal('mo-ch-sched', `
+    <div class="modal-title">🗓 Отложенные публикации</div>
+    <div style="font-size:var(--fs-sm);color:var(--hint);margin-bottom:10px">Посты для ${esc(_cmWhat(ids))} встанут в «Отправить позже» Telegram на весь срок. Аккаунт заходит один раз, а выпускает посты сам Telegram. В одном канале может стоять не больше 100 отложенных, поэтому ставим не больше 90.</div>
+    <div style="display:flex;gap:8px">${_csF('На сколько дней', '<input id="csDays" type="number" min="1" max="60" value="14" class="inp" oninput="_csTotal()">', 1)}${_csF('Публикаций в день', '<input id="csPerDay" type="number" min="1" max="12" value="2" class="inp" oninput="_csTotal()">', 1)}</div>
+    <div style="display:flex;gap:8px">${_csF('Выходят с (час)', '<input id="csFrom" type="number" min="0" max="23" value="9" class="inp">', 1)}${_csF('до (час)', '<input id="csTo" type="number" min="1" max="24" value="21" class="inp">', 1)}</div>
+    <input type="hidden" id="csTz" value="${tz}">
+    ${_csF('Свои тексты через строку ---, варианты {а|б}. Пусто — посты напишет ИИ по теме.', '<textarea id="csTexts" rows="5" class="inp" style="width:100%;box-sizing:border-box" placeholder="Первый пост&#10;---&#10;Второй пост"></textarea>')}
+    ${_csF('Тема и тон для ИИ', '<input id="csTopic" class="inp" placeholder="Например: новости фитнеса, коротко">')}
+    <div id="csTotal" style="font-size:var(--fs-sm);color:var(--hint);margin-top:4px"></div>
+    <div id="csErr" style="color:var(--red);font-size:var(--fs-md);margin-top:6px;min-height:16px"></div>
+    <button class="btn btn-p" id="csBtn" onclick="submitChScheduled()" style="width:100%;margin-top:8px">🗓 Поставить в отложенные</button>
+    <div id="csUpcoming" style="margin-top:12px"></div>`);
+  showModal('mo-ch-sched');
+  _csTotal();
+  loadChScheduled(ids.length === 1 ? ids[0] : null, 'csUpcoming');
+}
+
+function _csNum(id, d) { const v = parseInt((document.getElementById(id) || {}).value || '', 10); return Number.isFinite(v) ? v : d; }
+
+function _csTotal() {
+  const el = document.getElementById('csTotal'); if (!el) return;
+  const per = _csNum('csDays', 0) * _csNum('csPerDay', 0);
+  const n = Math.min(per, 90);
+  el.textContent = per > 0
+    ? `В каждый канал: ${num(n)} ${plural(n, 'пост', 'поста', 'постов')}` + (per > 90 ? ` (из ${num(per)}: больше не позволит Telegram)` : '')
+    : '';
+}
+
+async function submitChScheduled() {
+  const errEl = document.getElementById('csErr'); if (errEl) errEl.textContent = '';
+  const texts = ((document.getElementById('csTexts') || {}).value || '').split(/\n-{3,}\n/).map(x => x.trim()).filter(Boolean);
+  const payload = {
+    channel_ids: _cmIds.slice(), days: _csNum('csDays', 0), per_day: _csNum('csPerDay', 0),
+    window: [_csNum('csFrom', 9), _csNum('csTo', 21)], tz_offset: _csNum('csTz', 3),
+    texts, topic: ((document.getElementById('csTopic') || {}).value || '').trim(),
+  };
+  const per = Math.min(payload.days * payload.per_day, 90);
+  if (!await askConfirm(`Поставить ${num(per)} ${plural(per, 'пост', 'поста', 'постов')} в отложенные в ${_cmWhat(payload.channel_ids)}?\nПосты выйдут сами, с ${payload.window[0]}:00 до ${payload.window[1]}:00. Снять ещё не вышедшие можно здесь же.`)) return;
+  const btn = document.getElementById('csBtn'); if (btn) { btn.disabled = true; btn.textContent = 'Ставлю…'; }
+  try {
+    const r = await api('/api/miniapp/channels/scheduled_fill', {method: 'POST', body: JSON.stringify(payload)});
+    toast('🗓 Операция поставлена' + (r && r.note ? '. ' + r.note : ''));
+    closeModal('mo-ch-sched');
+    _cmAfterBulk();
+  } catch (e) {
+    if (errEl) errEl.textContent = errRu(e, 'Ошибка');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '🗓 Поставить в отложенные'; }
+  }
+}
+
+async function loadChScheduled(chId, boxId) {
+  const box = document.getElementById(boxId); if (!box) return;
+  let d;
+  try {
+    d = await api('/api/miniapp/channels/scheduled_posts?limit=200' + (chId ? '&channel_id=' + encodeURIComponent(chId) : ''));
+  } catch (e) {
+    box.innerHTML = errHtml(errRu(e, 'Отложенные публикации не загрузились'),
+                            retryCall('loadChScheduled', chId ? Number(chId) : null, boxId));
+    return;
+  }
+  const rows = d.items || [];
+  const total = (d && d.total != null) ? Number(d.total) : rows.length;
+  const head = `<div class="sec" style="margin-top:8px">Стоит в отложенных${total ? ' · ' + num(total) : ''}</div>`;
+  if (!rows.length) { box.innerHTML = head + '<div class="lst" style="padding:12px 14px;font-size:var(--fs-md);color:var(--hint)">Пока ничего не стоит.</div>'; return; }
+  const chs = [...new Set(rows.map(r => Number(r.channel_id)))];
+  box.innerHTML = head + '<div class="lst">' + rows.slice(0, 30).map(r => `<div class="li">
+      <div class="ava ava-purple">🗓</div>
+      <div class="li-body"><div class="li-name">${esc((r.text || 'Пост').slice(0, 60))}</div>
+      <div class="li-sub">${esc(_cmWhen(r.slot_at))}${chId ? '' : ' · ' + esc(r.title || '')}</div></div></div>`).join('') + '</div>'
+    + (total > 30 ? `<div style="padding:2px 14px 6px;font-size:var(--fs-xs);color:var(--hint)">Показаны ближайшие 30 из ${num(total)}</div>` : '')
+    + `<button class="btn btn-s" style="width:100%;margin-top:8px" onclick="clearChScheduled([${chs.join(',')}])">✖ Снять ещё не вышедшие</button>`;
+}
+
+async function clearChScheduled(ids) {
+  ids = _cmIdsNorm(ids);
+  if (!ids.length) return;
+  if (!await askConfirm(`Снять все ещё не вышедшие отложенные посты в ${_cmWhat(ids)}? Уже вышедшие останутся.`)) return;
+  try {
+    await api('/api/miniapp/channels/scheduled_fill', {method: 'POST', body: JSON.stringify({action: 'clear', channel_ids: ids})});
+    toast('✖ Снятие поставлено в работу');
+    closeModal('mo-ch-sched');
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Ошибка')); }
 }
 
 function _cmEvery(min) {

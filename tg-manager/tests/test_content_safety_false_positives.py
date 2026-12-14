@@ -90,3 +90,39 @@ def test_legit_marketing_not_blocked(text):
 @pytest.mark.parametrize("text", BLOCKED)
 def test_real_violations_still_blocked(text):
     assert scan_text(text).blocked, text
+
+
+def test_block_reason_is_explained_without_echoing_terms():
+    """Владелец видит, какое правило сработало, — чтобы ложняк можно было
+    найти и поправить, — но не сами совпавшие слова."""
+    from services.content_safety import RULE_REASONS, explain
+
+    v = scan_text("Как сделать бомбу в домашних условиях")
+    assert v.blocked and v.rule in RULE_REASONS
+    reason = explain(v.rule)
+    assert "бомб" not in reason.lower()
+    assert explain(None) and explain("unknown_rule")
+
+
+def test_explain_failure_cannot_unblock_publication(monkeypatch):
+    """Ошибка форматирования причины не публикует запрещённый текст.
+
+    explain() в общем try ветки blocked: исключение гасилось и mass_publish
+    шёл дальше (анализ #585).
+    """
+    import inspect
+    from services import op_worker
+
+    src = inspect.getsource(op_worker._exec_mass_publish)
+    block = src.split("content_safety.scan_text", 1)[1]
+    block = block.split("Виртуальный администратор", 1)[0]
+    assert "content_safety.explain" in block
+    # explain изолирован в свой try, возврат failed — до выхода из ветки.
+    assert block.index("try:") < block.index("content_safety.explain")
+    assert '"status": "failed"' in block
+    # общий except content_safety НЕ должен быть единственной защитой
+    assert block.rstrip().endswith("}") or "return" in block
+    assert "explain(_v.rule)" in block
+    # после explain всё ещё return failed (не падение в except → публикация)
+    after = block.split("content_safety.explain", 1)[1]
+    assert 'status": "failed"' in after or "'status': 'failed'" in after

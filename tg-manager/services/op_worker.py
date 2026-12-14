@@ -7342,6 +7342,13 @@ async def _dispatch_farm_tend(pool, bot, op_id, owner_id, params) -> dict:
     return await exec_tend(pool, bot, op_id, owner_id, params)
 
 
+async def _dispatch_scheduled_fill(pool, bot, op_id, owner_id, params) -> dict:
+    """Отложенные публикации: слот поста занимается до отправки (channel_scheduled_posts)."""
+    from services.scheduled_fill import exec_scheduled_fill
+
+    return await exec_scheduled_fill(pool, bot, op_id, owner_id, params)
+
+
 async def _dispatch_farm_transfer(pool, bot, op_id, owner_id, params) -> dict:
     """Выдача фермы: позиция метится 'transferring' до запроса, повтор сверяет владельца."""
     from services.resource_farm_ops import exec_transfer
@@ -7514,6 +7521,7 @@ def _build_dispatch() -> dict:
         "farm_create": _dispatch_farm_create,
         "farm_tend": _dispatch_farm_tend,
         "farm_transfer": _dispatch_farm_transfer,
+        "scheduled_fill": _dispatch_scheduled_fill,
         # ── Прочее ────────────────────────────────────────────────────────────
         "contacts_sync": _dispatch_contacts_sync,
         "contacts_push": _dispatch_contacts_push,
@@ -9919,7 +9927,21 @@ async def _exec_mass_publish(
                 )
             except Exception as e:
                 log.warning("compliance_engine record (content_block) failed for op %d: %s", op_id, e)
-            return {"status": "failed", "summary": "🚫 Публикация заблокирована: запрещённый контент"}
+            # explain() — только оформление. Ошибка форматирования НЕ должна
+            # выкидывать из ветки blocked: общий except ниже гасил исключение
+            # и публикация запрещённого контента продолжалась.
+            reason = f"правило {_v.rule}"
+            try:
+                reason = f"{content_safety.explain(_v.rule)} (правило {_v.rule})"
+            except Exception:
+                pass
+            return {
+                "status": "failed",
+                "summary": (
+                    "🚫 Публикация заблокирована: запрещённый контент\n"
+                    f"Причина: {reason}"
+                ),
+            }
     except Exception as _cs_err:
         log.debug("_exec_mass_publish content_safety check failed: %s", _cs_err)
 

@@ -1324,7 +1324,14 @@ select:not([multiple]):not([size]){-webkit-appearance:none;appearance:none;backg
 .ffstep-line{display:flex;flex-direction:column;align-items:center;flex-shrink:0;width:22px}
 .ffstep-dot{width:22px;height:22px;border-radius:50%;background:var(--accent);display:flex;align-items:center;justify-content:center;font-size:var(--fs-xs);font-weight:700;color:var(--text);flex-shrink:0}
 .ffstep-tail{width:2px;flex:1;background:var(--sep);min-height:14px;margin:2px 0}
-.ffstep-body{background:var(--bg2);border-radius:var(--radius);padding:9px 10px;margin-bottom:6px;flex:1}
+/* `min-width:0` обязателен: ребёнок flex по умолчанию НЕ УЖЕ своего
+   содержимого, и `flex:1` этого не меняет. Внутри шага лежит строка с
+   названием типа и четырьмя кнопками — на ширине 320 она выпирала за
+   экран (правый край 321 при окне 320) двадцатью тремя элементами
+   сразу. Сам заголовок тоже обязан уметь переноситься, иначе ноль
+   здесь ничего не даст. */
+.ffstep-body{background:var(--bg2);border-radius:var(--radius);padding:9px 10px;margin-bottom:6px;flex:1;min-width:0}
+.ffstep-delay > span:first-child{min-width:0;overflow-wrap:anywhere}
 .ffstep-delay{font-size:var(--fs-xs);color:var(--hint);margin-bottom:3px;font-weight:500}
 .ffstep-text{font-size:var(--fs-sm);line-height:1.4;color:var(--text)}
 
@@ -11111,8 +11118,15 @@ async function _apiRaw(path, opts={}) {
       r = await _send();
     } catch(e) { throw new Error((e && e.message) || 'Нет соединения с сервером'); }
     if (r.status === 401) {
-      const error = new Error('Сессия истекла, перезапустите приложение');
+      // init_data_stale: вход в Telegram старше часа — читать можно, а для
+      // изменений нужна свежая подпись, то есть повторное открытие приложения.
+      let _sj = null;
+      try { _sj = await r.clone().json(); } catch(_) {}
+      const error = new Error(_sj && _sj.code === 'init_data_stale'
+        ? 'Вход старше часа: чтобы вносить изменения, закройте и откройте приложение заново'
+        : 'Сессия истекла, перезапустите приложение');
       error.status = r.status;
+      if (_sj && _sj.code) error.code = _sj.code;
       throw error;
     }
   }
@@ -12232,6 +12246,9 @@ const MODULE_DESCS = {
   
 };
 function buildDrawer() {
+  // quiet на ВСЁ чтение: getElementById('navBody'/'s-more') без него гидратировал
+  // отложенные экраны и тянул /api на pin/repaint.
+  const _build = () => {
   const body = document.getElementById('navBody');
   if (!body || body.dataset.built) return;
   let html = '';
@@ -12250,8 +12267,12 @@ function buildDrawer() {
   //    без дублей: верхние вкладки (Дашборд/Боты/Аккаунты/Рассылки/Все функции)
   //    и повторяющиеся ярлыки не выводятся повторно; секция «Быстрые действия»
   //    пропускается целиком (она дублирует навигацию и живёт на главном).
-  const more = document.getElementById('s-more');
-  if (more) {
+  const more = (typeof __lzQuiet === 'function')
+    ? __lzQuiet(() => document.getElementById('s-more'))
+    : document.getElementById('s-more');
+  // Отложенный каталог (#s-more) не наполняем ради звезды в меню: гидратация
+  // тянула chunk'и и /api на pin/repaint (test_home_workbench_dom).
+  if (more && !more.hasAttribute('data-lz')) {
     // «Рассылки» — та же вкладка, что «Сообщения» сверху: второй раз не выводим.
     const seen = new Set(['итоги','боты','аккаунты','рассылки','сообщения','разделы']);
     const labOn = labEnabled();
@@ -12296,6 +12317,8 @@ function buildDrawer() {
   }
   body.innerHTML = html;
   body.dataset.built = '1';
+  };
+  if (typeof __lzQuiet === 'function') __lzQuiet(_build); else _build();
 }
 // Каталог — 82 раздела в 11 категориях, больше шести экранов прокрутки на
 // телефоне. Найти в нём «Прогрев» или «Нотариус» можно было только глазами.
@@ -12348,12 +12371,15 @@ function clearNavSearch() {
 }
 
 function markDrawerActive() {
-  document.querySelectorAll('#navBody .nav-item[data-tab]').forEach(el=>{
+  // quiet: querySelectorAll на document с токенами 'tab'/'nav-item' ленивый
+  // слой понимал как «наполнить всё» и тянул /api на pin/repaint.
+  const paint = () => document.querySelectorAll('#navBody .nav-item[data-tab]').forEach(el=>{
     const current = el.dataset.tab === (typeof CUR!=='undefined'?CUR:'home');
     el.classList.toggle('on', current);
     if (current) el.setAttribute('aria-current', 'page');
     else el.removeAttribute('aria-current');
   });
+  if (typeof __lzQuiet === 'function') __lzQuiet(paint); else paint();
 }
 let navDrawerTrigger = null;
 function openDrawer(trigger) {
@@ -14126,9 +14152,12 @@ function renderFrequent() {
   // «нужна вся отложенная разметка» и на старте синхронно, по одному, тянула
   // восемь её кусков — главный экран ждал их ~3 секунды на мобильной сети.
   const home = document.getElementById('s-home');
-  const shown = new Set(Array.from(home ? home.querySelectorAll(
+  const readShown = () => Array.from(home ? home.querySelectorAll(
     ':is(.home-primary,#homeResume,#homePinned) [onclick]') : [],
-    node => key(node.getAttribute('onclick'))));
+    node => key(node.getAttribute('onclick')));
+  // quiet: токен 'onclick' в селекторе = «наполнить всю отложенную разметку».
+  const shown = new Set((typeof __lzQuiet === 'function')
+    ? __lzQuiet(readShown) : readShown());
   const ranked = Object.entries(_freqLoad())
     .map(([onclick, e]) => ({ ...e, onclick }))
     .filter(x => x.count >= 2)
@@ -16945,6 +16974,7 @@ function buildChDetail(d) {
         ${pinChannelId ? `<button class="btn btn-s" onclick="pinLastPost('${escJs(pinChannelId)}')">📌 Закрепить пост</button>` : ''}
         <button class="btn btn-s" onclick="openChanEdit(${c.channel_id})">✏️ Изменить</button>
         <button class="btn btn-s" onclick="openChAutopost([${c.channel_id}])">🔁 Автопостинг</button>
+        <button class="btn btn-s" onclick="openChScheduled([${c.channel_id}])">🗓 Отложенные посты</button>
       </div>
       <div id="chdAutoposts"></div>`)}` :
     '<p class="field-note">Действия в меню ⋯.</p>'}
@@ -40629,7 +40659,7 @@ const OP_RU = {
   enable_bot_settings_b2b:'Включение режима bot-to-bot',
   gift_scan:'Сканирование подарков',
   gift_transfer:'Передача Telegram-подарков',
-  farm_create:'Ферма: создание', farm_tend:'Ферма: отлёжка', farm_transfer:'Ферма: передача',
+  farm_create:'Ферма: создание', farm_tend:'Ферма: отлёжка', farm_transfer:'Ферма: передача', scheduled_fill:'Отложенные публикации',
   global_presence_bot:'Глобальное присутствие — бот',
   global_presence_channel:'Глобальное присутствие — каналы',
   global_presence_full_package:'Глобальное присутствие — полный пакет',
@@ -40677,12 +40707,17 @@ let _tt=null;
 const TOAST_MS = 3000, TOAST_ERR_MS = 5000, TOAST_REPEAT_MS = 15000;
 let _toastLast = {msg:'', at:0};
 function hideToast() {
-  const el=document.getElementById('toast');
+  // quiet: getElementById('toast') иначе гидратирует lazy на каждый тост.
+  const el = (typeof __lzQuiet === 'function')
+    ? __lzQuiet(() => document.getElementById('toast'))
+    : document.getElementById('toast');
   if (el) el.classList.remove('show');
   clearTimeout(_tt);
 }
 function toast(msg) {
-  const el=document.getElementById('toast');
+  const el = (typeof __lzQuiet === 'function')
+    ? __lzQuiet(() => document.getElementById('toast'))
+    : document.getElementById('toast');
   if (!el) return;
   msg = String(msg == null ? '' : msg);
   const isErr = /⚠️|ошибк|не удал|❌/i.test(msg);
