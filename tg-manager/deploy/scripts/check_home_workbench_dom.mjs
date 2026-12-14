@@ -16,6 +16,8 @@ const detailRoutes = [
   '/api/miniapp/organism/pulse',
   '/api/miniapp/vault/status',
 ];
+// Последний запрос старта приложения (без deep-link в адресе).
+const BOOT_TAIL = '/api/miniapp/organism/pending_open';
 let browser;
 try {
   execFileSync(process.env.PYTHON || 'python3', ['-c',
@@ -141,6 +143,13 @@ try {
           assert.equal(await usage.getByRole('button').count(),4);
           const sample=await usage.getByRole('button').evaluateAll(es=>es.map(el=>Math.round(el.getBoundingClientRect().top)));
           assert.equal(new Set(sample).size,1,'four shortcuts must fit one row');
+          // Хвост загрузки: boot() шлёт /organism/pending_open через
+          // setTimeout(recoverNudgeOpen,100). Тест доходит сюда за ~250–350 мс
+          // от goto, то есть вплотную к этому таймеру, и на медленном раннере
+          // запрос попадал в окно замера (12 !== 11) — хотя pin его не вызывал.
+          // Замер начинается только после того, как старт отработал.
+          for (let i=0;i<150&&!requests.includes(BOOT_TAIL);i++) await page.waitForTimeout(20);
+          assert.ok(requests.includes(BOOT_TAIL),'boot should finish with '+BOOT_TAIL);
           const apiBefore=requests.length;
           await page.evaluate(()=>uxNavPin('Конкуренты','🗂','openCompetitors();'));
           assert.equal(await normal.count(),0);
