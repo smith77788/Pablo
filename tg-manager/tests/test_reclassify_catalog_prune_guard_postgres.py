@@ -11,7 +11,7 @@ import pytest
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["incomplete", "cap", "known", "complete", "cancel", "successor", "member_counts"])
+@pytest.mark.parametrize("case", ["incomplete", "cap", "known", "complete", "cancel", "successor", "initial_successor", "member_counts"])
 async def test_catalog_never_prunes_on_ambiguous_or_stale_evidence(monkeypatch, case):
     dsn = os.getenv("INFRAGRAM_TEST_DSN")
     if not dsn:
@@ -60,13 +60,19 @@ async def test_catalog_never_prunes_on_ambiguous_or_stale_evidence(monkeypatch, 
                 return {"id":target,"title":title,"type":"channel","access_hash":1,
                         "members":members,"is_admin":False,"is_creator":False}
 
+            async def replace_attempt():
+                await pool.execute("""
+                    UPDATE operation_queue SET claimed_by='successor',started_at=clock_timestamp(),
+                        total_items=77,done_items=41 WHERE id=$1
+                """,op_id)
+
             async def fake_dialogs(*args, limit, _acc):
                 assert limit==300 and _acc["owner_id"]==owner
                 observed.append(_acc["id"])
                 if case=="cancel" and len(observed)==2:
                     assert await operation_bus.cancel(pool,op_id,owner)
                 if case=="successor" and len(observed)==2:
-                    await pool.execute("UPDATE operation_queue SET claimed_by='successor',started_at=clock_timestamp() WHERE id=$1",op_id)
+                    await replace_attempt()
                 if case=="incomplete" and _acc["id"]==accounts[1]:
                     return [dialog(entity+1,"unrelated catalogue card",4)]
                 rows=[dialog(entity,"fresh card",0 if case=="member_counts" else 12)]
@@ -95,6 +101,8 @@ async def test_catalog_never_prunes_on_ambiguous_or_stale_evidence(monkeypatch, 
                     return getattr(pool,key)
 
                 async def execute(self, sql, *args, **kw):
+                    if case=="initial_successor" and "SET total_items=$1 WHERE id=$2" in sql:
+                        await replace_attempt()
                     if "SET members_count=i.members_count" in sql:
                         self.members+=1
                     return await pool.execute(sql,*args,**kw)
@@ -113,14 +121,19 @@ async def test_catalog_never_prunes_on_ambiguous_or_stale_evidence(monkeypatch, 
                 assert resource is None, resource
             else:
                 assert resource is not None, "insufficient or stopped observation must not drop user's catalogue row"
-            if case=="successor":
+            if case in {"successor", "initial_successor"}:
                 assert resource["title"]=="fixture card"
                 assert tuple(record)==("running",None,"successor")
+                counts = await pool.fetchrow(
+                    "SELECT total_items,done_items FROM operation_queue WHERE id=$1", op_id)
+                assert tuple(counts)==(77,41), "the old attempt changed the successor's counters"
                 return
             result=json.loads(record["result"])
             assert record["status"]==({"incomplete":"partial","cap":"partial","cancel":"cancelled"}.get(case,"done")),result
             if case=="cancel":
                 assert resource["title"]=="fixture card"
+                assert await pool.fetchval(
+                    "SELECT done_items FROM operation_queue WHERE id=$1", op_id) == 1
                 return
             assert result["foreign_removed"]==(1 if case=="complete" else 0)
             if case=="known":
