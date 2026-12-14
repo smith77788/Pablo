@@ -1761,7 +1761,10 @@ if (sweepMode) {
     // каждую отданную пятисотку, и находка считает только свои. Общий счётчик
     // тоже обнуляем — он остаётся знаменателем «страница вообще получала
     // пятисотки».
-    if (failMode) {
+    // Пятисотки отдаёт и режим английской ошибки, поэтому метка нужна в обоих:
+    // привязка только к MINIAPP_FAIL оставляла мерку скрытого сбоя слепой в
+    // fail-en — и молча, потому что знаменатель там тоже не печатался.
+    if (failMode || failEnMode) {
       await page.waitForTimeout(150);
       await page.evaluate((f) => { window.__failServed = 0; window.__sweepFn = f; }, fn);
     }
@@ -2058,7 +2061,7 @@ if (sweepMode) {
     await page.evaluate(() => { try { while (typeof STACK !== 'undefined' && STACK.length) back(); } catch(_) {} });
     await page.waitForTimeout(60);
   }
-  if (failMode) {
+  if (failMode || failEnMode) {
     console.log(`открывашек, которым сервер ответил пятисоткой: ${gotFail}`
       + ` — из них скрыли сбой: ${hidFailTotal}`);
     if (!gotFail) {
