@@ -1384,6 +1384,28 @@ async def _process_bot(
                         "bot=%s user=%s rate=%s", bot_id, chat_id, _flood.get("rate"))
                     continue  # атакующий не получает ничего
 
+            # Restrict Bot Usage: во время всплеска /start подписчик, не
+            # доказанный как живой человек, замораживается — бот ему не
+            # отвечает (включая реакцию на /start) и не отдаёт ссылок. Обычное
+            # сообщение (не /start) доказывает человека и снимает заморозку
+            # навсегда. Чисто защитная мера: отказ обслуживать на своей
+            # стороне, без каких-либо действий против чужой инфраструктуры.
+            # Fail-open: любой сбой → не заморожен (поллер не роняем).
+            if bot_row and bot_row.get("added_by"):
+                try:
+                    from services import restrict_bot_usage as _rbu
+                    _human_action = (not is_start) and bool(text.strip())
+                    _rbu_decision = await _rbu.gate(
+                        pool, bot_id, chat_id, is_human_action=_human_action)
+                except Exception:
+                    log_exc_swallow(log, f"restrict_bot_usage bot={bot_id}")
+                    _rbu_decision = None
+                if _rbu_decision and _rbu_decision.get("frozen"):
+                    log.info(
+                        "restrict_bot_usage: заморожен неподтверждённый "
+                        "подписчик bot=%s user=%s", bot_id, chat_id)
+                    continue  # бот молчит — выгоды ноль
+
             # Deep link tracking: /start <param>
             if text.strip().lower().startswith("/start "):
                 parts = text.strip().split(None, 1)
