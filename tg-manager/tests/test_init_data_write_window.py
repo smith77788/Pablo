@@ -9,13 +9,12 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
-import os
 import time
 import urllib.parse
 
 from services import mini_app_auth as A
+from tests.miniapp_source import api_source
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 KEY = "1234567890:AAH-test-write-window-signing-key"
 
 
@@ -78,7 +77,7 @@ def test_token_without_window_keeps_old_behaviour():
 
 
 def test_session_issuers_set_the_window_and_middleware_checks_it():
-    src = open(os.path.join(ROOT, "services", "mini_app_api.py"), encoding="utf-8").read()
+    src = api_source()
     assert 'write_until=write_deadline(user.get("auth_date") or 0)' in src
     assert "write_until=write_deadline(int(time.time()))" in src, "обмен токена устройства"
     mw = src[src.index("async def write_window_middleware"):]

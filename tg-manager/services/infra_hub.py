@@ -274,6 +274,7 @@ ACTION_RU: dict[str, str] = {
     "peer_flood": "Спам-ограничение Telegram",
     "account_add": "Добавлен аккаунт",
     "account_delete": "Удалён аккаунт",
+    "session_export": "Выгрузка сессии аккаунта",
     "account_reimport": "Аккаунт загружен заново",
     "accounts_bulk_delete": "Массовое удаление аккаунтов",
     "appeal_sent": "Отправлена апелляция",
