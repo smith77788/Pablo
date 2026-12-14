@@ -377,7 +377,7 @@ Object.defineProperty(control('[data-cleanup-review]'), 'innerHTML', {set() {
 }});
   assert.equal(focused, control('[data-cleanup-summary]'));
   assert.match(body.innerHTML, /500 к применению · 500 пропущено/);
-  assert.equal((reviewList.innerHTML.match(/class="row-name"/g) || []).length, 40);
+  assert.equal((reviewList.innerHTML.match(/class="row-name(?: [^"]*)?"/g) || []).length, 40);
   assert.equal(reviewPage.textContent, 'Страница 1 из 25');
   control('[data-cleanup-review-next]').onclick();
   assert.equal(reviewPage.textContent, 'Страница 2 из 25');
@@ -391,7 +391,7 @@ Object.defineProperty(control('[data-cleanup-review]'), 'innerHTML', {set() {
   assert.equal(reviewList.textContent, 'В этом срезе нет ресурсов.');
   await control('[data-cleanup-apply]').onclick();
   assert.deepEqual(submissions[3], {action:'disable', targets:ids.map(id => ({id, kind:'channel'})), token:'test'});
-  assert.equal((reviewList.innerHTML.match(/class="row-name"/g) || []).length, 40);
+  assert.equal((reviewList.innerHTML.match(/class="row-name(?: [^"]*)?"/g) || []).length, 40);
   assert.match(reviewList.innerHTML, /Пропущено · Идёт публикация/);
   outcome.value = 'yes';
   outcome.onchange();
