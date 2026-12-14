@@ -46,50 +46,64 @@ def _warn_decrypt_failure() -> None:
 
 _key_warned = False
 
+# Ниже этой длины ключ не запрещаем (прод с коротким ключом не должен лечь
+# после выкатки), но громко говорим, что его пора сменить.
+_MIN_KEY_LEN = 32
+
 
 class VaultKeyMissing(RuntimeError):
-    """Ключа шифрования нет вовсе: ни TOKEN_ENCRYPTION_KEY, ни токена бота."""
+    """TOKEN_ENCRYPTION_KEY не задан — шифровать секреты нечем."""
+
+
+_MISSING_KEY_MESSAGE = (
+    "TOKEN_ENCRYPTION_KEY не задан. Это отдельный ключ шифрования строк "
+    "сессий, токенов ботов и прокси; выводить его из токена бота больше "
+    "нельзя: утечка одного токена бота открывала бы все сессии. Задайте "
+    "переменную (например: python -c \"import secrets; "
+    "print(secrets.token_urlsafe(48))\") и перезапустите. Если раньше ключ "
+    "выводился из токена бота, оставьте MANAGER_BOT_TOKEN как есть: старые "
+    "строки прочитаются, а deploy/scripts/rotate_vault_key.py --apply "
+    "перешифрует их новым ключом.")
 
 
 def _key() -> bytes:
-    """32-байтный ключ AES из окружения (запасной вариант — токен бота).
+    """32-байтный ключ AES из TOKEN_ENCRYPTION_KEY. Запасных вариантов нет.
 
-    Оба запасных варианта опасны молча, поэтому о них предупреждаем один раз
-    за процесс:
-
-    * без TOKEN_ENCRYPTION_KEY ключ выводится из токена бота — смена токена
-      превращает все зашифрованные сессии, токены и прокси в мусор, причём не
-      сразу, а при первом же обращении к ним;
-    * без обеих переменных ключа нет — бросаем VaultKeyMissing, а не
-      подставляем строку из исходников (так было раньше, и шифрование «на
-      диске» переставало быть шифрованием вовсе).
+    Раньше без переменной ключ выводился из токена бота. Это делало токен
+    бота ключом ко всему хранилищу: утёк токен (логи, переписка, чужой
+    сервер вебхуков) — вместе с дампом базы открываются ВСЕ сессии всех
+    клиентов. А обычная ротация токена бота превращала хранилище в мусор.
+    Теперь шифруем только отдельным ключом; ключ из токена бота остаётся в
+    связке на ЧТЕНИЕ (_decrypt_keys) — чтобы перейти на отдельный ключ без
+    потери данных.
     """
     global _key_warned
     raw = os.environ.get("TOKEN_ENCRYPTION_KEY", "")
     if not raw:
-        raw = os.environ.get("MANAGER_BOT_TOKEN", "")
-        if raw:
-            if not _key_warned:
-                _key_warned = True
-                log.warning(
-                    "token_vault: TOKEN_ENCRYPTION_KEY не задан — ключ выводится "
-                    "из токена бота. Смена токена бота сделает НЕЧИТАЕМЫМИ все "
-                    "сохранённые сессии, токены и прокси. Задайте "
-                    "TOKEN_ENCRYPTION_KEY отдельной переменной.")
-        else:
-            if not _key_warned:
-                _key_warned = True
-                log.error(
-                    "token_vault: ни TOKEN_ENCRYPTION_KEY, ни MANAGER_BOT_TOKEN не "
-                    "заданы — шифровать нечем, операции с секретами отклоняются. "
-                    "Задайте TOKEN_ENCRYPTION_KEY.")
-            # Раньше здесь подставлялась строка из исходников, и секреты в базе
-            # «шифровались» общеизвестным ключом: снаружи всё выглядело рабочим,
-            # а по факту сессии лежали открытыми для любого, у кого есть дамп и
-            # этот репозиторий. Отказ честнее: запись секрета падает громко.
-            raise VaultKeyMissing(
-                "нет ключа шифрования: задайте TOKEN_ENCRYPTION_KEY")
+        if not _key_warned:
+            _key_warned = True
+            log.error("token_vault: %s", _MISSING_KEY_MESSAGE)
+        # Раньше здесь подставлялся токен бота (а ещё раньше — строка из
+        # исходников). Отказ честнее: запись секрета падает громко.
+        raise VaultKeyMissing(_MISSING_KEY_MESSAGE)
+    if len(raw) < _MIN_KEY_LEN and not _key_warned:
+        _key_warned = True
+        log.warning(
+            "token_vault: TOKEN_ENCRYPTION_KEY короче %d символов — смените его "
+            "на длинный случайный (старый положите в "
+            "TOKEN_ENCRYPTION_KEYS_PREVIOUS и запустите "
+            "deploy/scripts/rotate_vault_key.py --apply).", _MIN_KEY_LEN)
     return hashlib.sha256(raw.encode()).digest()
+
+
+def require_vault_key() -> None:
+    """Проверка на старте процесса: без TOKEN_ENCRYPTION_KEY не запускаемся.
+
+    Падать на старте лучше, чем при первом обращении к секрету: иначе бот и
+    мини-апп «работают», а импорт сессий, прокси и токенов отваливается по
+    одному. Бросает VaultKeyMissing с понятным текстом.
+    """
+    _key()
 
 
 def _decrypt_keys() -> list[bytes]:
@@ -111,11 +125,11 @@ def _decrypt_keys() -> list[bytes]:
          (encrypt_bytes): они лежат вне базы, скрипт их не видит, и пока они
          нужны, прежний ключ должен оставаться в связке.
 
-    Отдельно: если TOKEN_ENCRYPTION_KEY задан, а MANAGER_BOT_TOKEN тоже есть,
-    ключ, выведенный из токена бота, остаётся в связке на чтение. Это путь
-    ухода с «ключа из токена бота» (о нём предупреждает _key) на отдельную
-    переменную: раньше её установка задним числом делала нечитаемым всё, что
-    успели зашифровать до неё.
+    Отдельно: если задан MANAGER_BOT_TOKEN, ключ, выведенный из него, остаётся
+    в связке ТОЛЬКО на чтение. Это путь ухода с «ключа из токена бота» на
+    отдельную переменную: строки, зашифрованные до неё, читаются, а
+    rotate_vault_key.py --apply перешифровывает их текущим ключом. Шифровать
+    ключом из токена бота нельзя (_key).
 
     Перебор ключей безопасен: GCM проверяет тег, и чужой ключ даёт отказ, а не
     правдоподобный мусор.
@@ -125,10 +139,9 @@ def _decrypt_keys() -> list[bytes]:
         raw = raw.strip()
         if raw:
             keys.append(hashlib.sha256(raw.encode()).digest())
-    if os.environ.get("TOKEN_ENCRYPTION_KEY", ""):
-        bot_raw = os.environ.get("MANAGER_BOT_TOKEN", "")
-        if bot_raw:
-            keys.append(hashlib.sha256(bot_raw.encode()).digest())
+    bot_raw = os.environ.get("MANAGER_BOT_TOKEN", "")
+    if bot_raw:
+        keys.append(hashlib.sha256(bot_raw.encode()).digest())
     seen: set[bytes] = set()
     out: list[bytes] = []
     for k in keys:

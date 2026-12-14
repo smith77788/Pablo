@@ -24,6 +24,7 @@ from services import operation_bus as _obus
 from services import osint_search as _osint
 from services import op_status
 from services.mini_app_auth import (validate_init_data, make_token, parse_token, parse_token_sid,
+                                    token_can_write, write_deadline,
                                     signing_secret_ok, make_url_ticket,
                                     parse_url_ticket, parse_url_ticket_sid, url_ticket_ttl)
 from services.secret_masking import redact_secrets, scrub_payload
@@ -3130,7 +3131,10 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         sid = await _os.open_session(pool, user["user_id"], login_kind,
                                      _os.request_meta(request))
         # Сессия ВСЕГДА на основном токене: её проверяет _get_uid по основному.
-        token = make_token(user["user_id"], bot_token, sid=sid)
+        # Окно записи — час от подписи Telegram (mini_app_auth.WRITE_WINDOW):
+        # перехваченная initData сутки годится для входа, но не для изменений.
+        token = make_token(user["user_id"], bot_token, sid=sid,
+                           write_until=write_deadline(user.get("auth_date") or 0))
         # Признак админа — чтобы мини-апп не пробовал админские ручки вслепую:
         # раньше каждый вход обычного пользователя начинался с 403 на
         # /admin/stats (лишний запрос и шум в журнале). Доступ решают сами
@@ -3249,7 +3253,11 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         pairing_id = await device_pairing.pairing_id_by_fp(pool, fp)
         sid = await _os.open_session(pool, uid, "device", _os.request_meta(request),
                                      pairing_id=pairing_id)
-        return _json_resp({"token": make_token(uid, bot_token, sid=sid),
+        # Устройство обменивает свой токен на сессию само и без участия
+        # человека, поэтому окно записи — час от выдачи: истёк — приложение
+        # тихо обменяет токен устройства заново.
+        return _json_resp({"token": make_token(uid, bot_token, sid=sid,
+                                               write_until=write_deadline(int(time.time()))),
                            "user": {"user_id": uid}})
 
     async def devices_list(request: web.Request) -> web.Response:
