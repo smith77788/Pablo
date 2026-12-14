@@ -79,9 +79,11 @@ GET /api/miniapp/account/{acc_id}/dialog/{peer}/history
 GET /api/miniapp/account/{acc_id}/dialogs
 GET /api/miniapp/account/{acc_id}/sessions
 GET /api/miniapp/accounts
+GET /api/miniapp/accounts/cooled
 GET /api/miniapp/accounts/export
 GET /api/miniapp/accounts/export_json
 GET /api/miniapp/accounts/health
+GET /api/miniapp/accounts/revive/preview
 GET /api/miniapp/accounts/survival
 GET /api/miniapp/accounts/tags
 GET /api/miniapp/ad_intel
@@ -536,9 +538,11 @@ HEAD /api/miniapp/account/{acc_id}/dialog/{peer}/history
 HEAD /api/miniapp/account/{acc_id}/dialogs
 HEAD /api/miniapp/account/{acc_id}/sessions
 HEAD /api/miniapp/accounts
+HEAD /api/miniapp/accounts/cooled
 HEAD /api/miniapp/accounts/export
 HEAD /api/miniapp/accounts/export_json
 HEAD /api/miniapp/accounts/health
+HEAD /api/miniapp/accounts/revive/preview
 HEAD /api/miniapp/accounts/survival
 HEAD /api/miniapp/accounts/tags
 HEAD /api/miniapp/ad_intel

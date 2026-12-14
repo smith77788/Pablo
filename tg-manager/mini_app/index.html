@@ -15133,7 +15133,24 @@ async function massCheckAccounts() {
 
 // ── Поднять флот: снять залипшие блокировки с переподключённого флота ──────
 async function reviveFleet() {
-  if (!await askConfirm('Поднять флот? Снимет залипшие блокировки (зависший «в работе», кулдаун, обнулённое доверие) со всех аккаунтов, у которых есть сессия — недавно переподключённый флот сразу заработает. Реально мёртвые сессии монитор пометит заново.')) return;
+  // Скольких поднимет — С СЕРВЕРА и тем же условием, которым работает сам
+  // подъём: текст перечислял, ЧТО снимется, но на флоте с одним залипшим и на
+  // флоте, где залипли все двести, он был одинаковым.
+  let _rv = null;
+  try { _rv = await api('/api/miniapp/accounts/revive/preview'); } catch(e) { _rv = null; }
+  if (_rv && !_rv.stuck) {
+    toast(_rv.busy_skipped
+      ? `🚀 Залипших нет · ${num(_rv.busy_skipped)} заняты операцией`
+      : '🚀 Залипших блокировок нет — флот и так свободен');
+    return;
+  }
+  const _rn = _rv ? Number(_rv.stuck||0) : null;
+  if (!await askConfirm((_rn!=null
+      ? `Поднять флот: снять залипшие блокировки с ${num(_rn)} ${plural(_rn,'аккаунта','аккаунтов','аккаунтов')}?`
+      : 'Поднять флот?')
+    + '\n\nСнимется зависший «в работе», кулдаун, обнулённое доверие — недавно переподключённый флот сразу заработает.'
+    + (_rv && _rv.busy_skipped ? `\nЗаняты операцией и не тронуты: ${num(_rv.busy_skipped)}.` : '')
+    + '\nРеально мёртвые сессии монитор пометит заново.')) return;
   try {
     const r = await api('/api/miniapp/accounts/revive', {method:'POST'});
     const _busy = r.busy_skipped || 0;
@@ -32078,6 +32095,8 @@ const REHAB_COLOR = {appeal:'var(--blue,#3b82f6)', warming:'var(--green)',
 // было ни поторопить, ни остановить, а плитка сверху при этом честно писала
 // «Восстанавливаются: 143» над списком из ста.
 let RHB_ROWS = [], RHB_OFFSET = 0, RHB_TOTAL = 0, RHB_VIEW = 'all', RHB_SET = null, RHB_PACES = {};
+// Сколько застрявших реально получат ещё попытку — число с сервера.
+let RHB_RESTARTABLE = 0;
 async function rehabLoadMore() {
   RHB_OFFSET = RHB_ROWS.length;
   await openRehab(true);
@@ -32138,8 +32157,13 @@ async function openRehab(keep) {
     txt('rehabBanner', paused ? `<div style="margin:0 16px 10px;background:var(--bg2);border-left:3px solid var(--orange,#f59e0b);border-radius:8px;padding:10px 12px;font-size:13px;line-height:1.4">
         ⏸ <b>Восстановление на паузе.</b> Автоматика ничего не делает с аккаунтами, пока вы не продолжите.
         <button class="btn btn-g" style="width:100%;margin-top:8px" onclick="rehabBulk('resume')">▶ Продолжить восстановление</button></div>` : '');
-    const stuckBtn = (d.stuck||0) > (d.frozen||0)
-      ? `<button class="btn btn-o" style="flex:1" onclick="rehabBulk('restart_stuck')">🔁 Ещё попытка всем застрявшим</button>` : '';
+    // Кнопка живёт по ЧЕСТНОМУ числу с сервера, а не по разнице двух плиток:
+    // заморозку отсекают два признака, и «застрявшие минус замороженные»
+    // показывало кнопку там, где перезапускать было некого.
+    RHB_RESTARTABLE = d.restartable != null ? Number(d.restartable)
+      : Math.max(0, (d.stuck||0) - (d.frozen||0));
+    const stuckBtn = RHB_RESTARTABLE > 0
+      ? `<button class="btn btn-o" style="flex:1" onclick="rehabBulk('restart_stuck')">🔁 Ещё попытка застрявшим (${num(RHB_RESTARTABLE)})</button>` : '';
     const pauseBtn = (!paused && (d.in_progress||0)) ? `<button class="btn btn-o" style="flex:1" onclick="rehabBulk('pause')">⏸ Пауза</button>` : '';
     txt('rehabBulk', (stuckBtn||pauseBtn) ? `<div style="display:flex;gap:8px;padding:0 16px 10px">${stuckBtn}${pauseBtn}</div>` : '');
     txt('m-rehab-val', (d.in_progress||0) ? `${d.in_progress} в работе${(d.stuck||0)?' · '+d.stuck+' ⚠️':''}` : ((d.stuck||0)?`${d.stuck} ждут разбора`:'нет ограниченных'));
@@ -32237,7 +32261,11 @@ async function rehabAct(accId, action) {
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка').substring(0,120)); }
 }
 async function rehabBulk(action) {
-  if (action==='restart_stuck' && !await askConfirm('Дать ещё одну попытку всем, кого автоматика отдала на разбор?\nЗамороженные аккаунты не затрагиваются — их обжалуете вы. Аккаунты стартуют вразнобой в течение часа.')) return;
+  if (action==='restart_stuck' && !await askConfirm(
+      (RHB_RESTARTABLE
+        ? `Дать ещё одну попытку ${num(RHB_RESTARTABLE)} ${plural(RHB_RESTARTABLE,'аккаунту','аккаунтам','аккаунтам')}, которых автоматика отдала на разбор?`
+        : 'Дать ещё одну попытку всем, кого автоматика отдала на разбор?')
+      + '\nЗамороженные аккаунты не затрагиваются — их обжалуете вы. Аккаунты стартуют вразнобой в течение часа.')) return;
   if (action==='pause' && !await askConfirm('Поставить всё восстановление на паузу?\nАккаунты останутся в списке, но автоматика ничего с ними не будет делать.')) return;
   try {
     const r = await api(`/api/miniapp/rehab_bulk/${action}`, {method:'POST'});

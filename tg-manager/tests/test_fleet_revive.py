@@ -40,7 +40,12 @@ def test_revive_endpoint_and_route_exist():
     assert "SET cf_relay_url=NULL" in body and "cf_worker_pool" in body
     # ...но НЕ у тех, которыми прямо сейчас работает операция: оба источника
     # правды о занятости (аренда в БД и память арбитра) обязаны спрашиваться.
-    assert "accounts_busy_now" in body, (
+    # 14.12.2026: проверка занятости вынесена в общую дверь `_revive_busy`,
+    # потому что её же спрашивает предпросмотр подъёма — иначе предпросмотр
+    # считал бы занятых, а подъём их пропускал. Поэтому признак ищем и в
+    # ручке, и в двери, которую она зовёт.
+    busy_door = api_function("_revive_busy") if "_revive_busy(" in body else ""
+    assert "accounts_busy_now" in (body + busy_door), (
         "ручка не спрашивает память арбитра — поднимет аккаунт под живым коннектом")
     assert "op_lease_until IS NULL OR op_lease_until < now()" in body, (
         "в UPDATE нет защиты по аренде: снимок занятости устаревает между "
