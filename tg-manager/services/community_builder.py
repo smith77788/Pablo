@@ -955,6 +955,43 @@ async def _publish_thread(pool, community_id: int, cfg: dict[str, Any], section_
     return False, None
 
 
+def intro_callback(action: str, intro_id: int, community_id: int) -> str:
+    """Та же строка, что упаковывает `CbIntroCb` в bot/handlers/community_society.py."""
+    return f"cbin:{action}:{int(intro_id)}:{int(community_id)}"
+
+
+async def _run_intro(pool: asyncpg.Pool, tg, com: dict[str, Any], intro_id: int) -> dict[str, Any]:
+    """Доставить адресату запрос знакомства с кнопками «Принять/Отклонить».
+
+    Отметка доставки — до отправки: обрыв между ними стоит потерянного
+    запроса, а не второго такого же сообщения человеку."""
+    from services import community_opportunities as opp
+    row = await pool.fetchrow(
+        """UPDATE cb_intros SET delivered_at=now() WHERE id=$1 AND community_id=$2
+           AND status='pending' AND delivered_at IS NULL RETURNING *""", intro_id, com["id"])
+    if not row:
+        return {"status": "done", "summary": "Запрос знакомства уже отправлен или закрыт", "ok": 0, "skipped": 1}
+    who = await pool.fetchrow("SELECT full_name, username, specialization FROM cb_members "
+                              "WHERE community_id=$1 AND tg_user_id=$2", com["id"], row["from_tg"])
+    from_name = ((who["full_name"] or "участник") + (f" (@{who['username']})" if who["username"] else "")
+                 + (f" — {who['specialization']}" if who["specialization"] else "")) if who else "участник"
+    if row["origin"] in ("owner", "engine"):
+        # Предлагает администрация: человек сам не просил, и это говорится прямо.
+        from_name = "администрация сообщества предлагает познакомиться с: " + from_name
+    text = opp.intro_request_text(com.get("title") or "", from_name, row["reason"])
+    markup = {"inline_keyboard": [[
+        {"text": "✅ Принять", "callback_data": intro_callback("ok", intro_id, com["id"])},
+        {"text": "✖️ Отклонить", "callback_data": intro_callback("no", intro_id, com["id"])}]]}
+    try:
+        await tg.call("sendMessage", chat_id=int(row["to_tg"]), text=text[:ct.MAX_MESSAGE], reply_markup=markup)
+    except TgError as e:
+        await opp.mark_undeliverable(pool, intro_id)
+        return {"status": "failed", "failed": 1,
+                "summary": "⚠️ Запрос знакомства не доставлен: адресат не открывал бота или запретил сообщения ("
+                           + describe_tg_error(e.description) + ")"}
+    return {"status": "done", "summary": "🤝 Запрос знакомства доставлен", "ok": 1}
+
+
 async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str, Any],
                       hooks: Hooks) -> dict[str, Any]:
     """Публикация одного материала в раздел сообщества.
@@ -976,6 +1013,8 @@ async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str
     chat_id = int(com["tg_chat_id"])
     await hooks.declare_total(1)
 
+    if target == "intro":
+        return await _run_intro(pool, tg, com, obj_id)
     if target == "draft":
         row = await pool.fetchrow(
             "UPDATE cb_ai_drafts SET status='published', published_at=now(), error='' WHERE id=$1 "

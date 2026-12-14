@@ -709,4 +709,23 @@ async def run_loop(pool: asyncpg.Pool, interval: float = 600.0) -> None:
             raise
         except Exception:  # noqa: BLE001
             log.exception("community_ai.run_loop")
+        try:
+            await graph_tick(pool)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            log.exception("community_ai.graph_tick")
         await asyncio.sleep(interval)
+
+
+async def graph_tick(pool: asyncpg.Pool) -> dict[str, int]:
+    """Граф догоняет заявки биржи и правки владельца; знакомства без ответа истекают.
+
+    Пересборка идемпотентна (upsert по ключу сущности), поэтому повтор на
+    двух репликах ничего не дублирует."""
+    from services import community_graph, community_opportunities
+    n = {"communities": 0, "expired": await community_opportunities.expire_intros(pool)}
+    for r in await pool.fetch("SELECT id FROM cb_communities WHERE status<>'archived' ORDER BY id"):
+        await community_graph.sync_community(pool, r["id"])
+        n["communities"] += 1
+    return n

@@ -21,6 +21,9 @@ def setup_routes(app: web.Application, pool) -> None:
     from services.mini_app_api import _INTERNAL_ERROR, _err, _get_uid, _json_resp, log
     from services import community_ai as cai
     from services import community_builder as cb
+    from services import community_designer as cdz
+    from services import community_graph as cg
+    from services import community_opportunities as opp
     from services import community_society as soc
     from services import community_templates as ct
 
@@ -137,6 +140,27 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Unauthorized", 401)
         ok = await cb.delete_template(pool, uid, request.match_info["key"])
         return _json_resp({"ok": ok}) if ok else _err("Шаблон не найден или встроенный", 404)
+
+    async def cb_design(request: web.Request) -> web.Response:
+        """Спроектировать конфигурацию по описанию словами. Ничего не сохраняет
+        и в Telegram не ходит: результат владелец смотрит, правит и только
+        потом применяет к сообществу или сохраняет шаблоном."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        data = await _body(request)
+        try:
+            cfg = await cdz.design(uid, str(data.get("text") or ""), base_key=str(data.get("base") or ""),
+                                   min_sections=_int(data.get("min_sections"), 5) or 5,
+                                   max_sections=_int(data.get("max_sections"), 14) or 14)
+        except ct.ConfigError as e:
+            return _err(str(e), 400)
+        except Exception:
+            log.exception("cb_design uid=%s", uid)
+            return _err(_INTERNAL_ERROR, 500)
+        return _json_resp({"ok": True, "config": cfg,
+                           "sections": len(cfg["sections"]),
+                           "posts": sum(len(x.get("posts") or []) for x in cfg["sections"])})
 
     async def cb_template_export(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -483,6 +507,152 @@ def setup_routes(app: web.Application, pool) -> None:
         op_id = await _submit(uid, "community_publish", {"community_id": cid, "target": "kb", "id": aid}, total=1)
         return _json_resp({"ok": True, "op_id": op_id})
 
+    # ── граф сообщества ─────────────────────────────────────────────────
+    def _kinds(q: Any) -> list[str]:
+        return [k for k in str(q.get("kinds") or "").split(",") if k in cg.KINDS]
+
+    async def cb_graph(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        q = request.rel_url.query
+        res = await cg.search(pool, cid, q=q.get("q", ""), kinds=_kinds(q), viewer="owner",
+                              provenance=q.get("provenance", ""), stale_only=q.get("stale") == "1",
+                              limit=_int(q.get("limit"), 60) or 60, offset=_int(q.get("offset"), 0) or 0)
+        return _json_resp({"items": res["items"], "total": res["total"],
+                           "stats": await cg.stats(pool, cid),
+                           "provenance": cg.PROVENANCE, "visibility": cg.VISIBILITY})
+
+    async def cb_graph_view(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        q = request.rel_url.query
+        center = _int(q.get("center"))
+        if center and not await pool.fetchval("SELECT 1 FROM cb_entities WHERE id=$1 AND community_id=$2",
+                                              center, cid):
+            return _err("Узел не найден", 404)
+        return _json_resp(await cg.subgraph(pool, cid, center_id=center, kinds=_kinds(q), viewer="owner",
+                                            limit=_int(q.get("limit"), 120) or 120))
+
+    async def cb_graph_entity(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        e = await cg.get_entity(pool, cid, _int(request.match_info.get("eid"), 0) or 0, viewer="owner")
+        return _json_resp({"entity": e}) if e else _err("Узел не найден", 404)
+
+    async def cb_graph_entity_add(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        data = await _body(request)
+        roles = [str(x).strip()[:80] for x in (data.get("roles") or []) if str(x).strip()][:12]
+        owner_tg = _int(data.get("owner_tg_user_id"))
+        if owner_tg and not await pool.fetchval(
+                "SELECT 1 FROM cb_members WHERE community_id=$1 AND tg_user_id=$2", cid, owner_tg):
+            return _err("Участник не найден в сообществе", 400)
+        try:
+            e = await cg.add_entity(pool, cid, kind=str(data.get("kind") or ""), title=str(data.get("title") or ""),
+                                    owner_tg_user_id=owner_tg, description=str(data.get("description") or ""),
+                                    attrs={"roles": roles} if roles else None,
+                                    visibility=str(data.get("visibility") or "members"))
+        except ValueError as e:
+            return _err(str(e), 400)
+        return _json_resp({"ok": True, "entity": e})
+
+    async def cb_graph_entity_verify(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        data = await _body(request)
+        ok = await cg.verify_entity(pool, cid, _int(request.match_info.get("eid"), 0) or 0,
+                                    verified=bool(data.get("verified", True)), note=str(data.get("note") or ""))
+        return _json_resp({"ok": True}) if ok else _err("Узел не найден", 404)
+
+    async def cb_graph_entity_confirm(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        ok = await cg.confirm_entity(pool, cid, _int(request.match_info.get("eid"), 0) or 0)
+        return _json_resp({"ok": True}) if ok else _err("Узел не найден", 404)
+
+    async def cb_graph_entity_archive(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        ok = await cg.archive_entity(pool, cid, _int(request.match_info.get("eid"), 0) or 0)
+        return _json_resp({"ok": True}) if ok else _err("Узел не найден или это участник", 404)
+
+    async def cb_graph_rebuild(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        try:
+            n = await cg.sync_community(pool, cid)
+        except Exception:
+            log.exception("cb_graph_rebuild uid=%s cid=%s", uid, cid)
+            return _err(_INTERNAL_ERROR, 500)
+        return _json_resp({"ok": True, **n})
+
+    async def cb_graph_team(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        try:
+            res = await opp.assemble_team(pool, cid, _int(request.match_info.get("eid"), 0) or 0)
+        except ValueError as e:
+            return _err(str(e), 404)
+        return _json_resp(res)
+
+    # ── возможности и знакомства ────────────────────────────────────────
+    async def cb_opportunities(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        q = request.rel_url.query
+        return _json_resp({
+            "matches": await opp.match_needs(pool, cid, viewer="owner", limit=80),
+            "mutual": await opp.mutual_pairs(pool, cid, limit=40),
+            "intros": await opp.list_intros(pool, cid, status=q.get("status", ""), limit=100),
+            "intro_stats": await opp.outcome_stats(pool, cid),
+            "statuses": opp.INTRO_STATUSES, "outcomes": opp.OUTCOMES,
+        })
+
+    async def cb_intro_create(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        data = await _body(request)
+        frm, to = _int(data.get("from_tg")), _int(data.get("to_tg"))
+        if not frm or not to:
+            return _err("Укажите обоих участников", 400)
+        if not await pool.fetchval("SELECT 1 FROM cb_members WHERE community_id=$1 AND tg_user_id=$2", cid, frm):
+            return _err("Участник не найден в сообществе", 400)
+        ent = _int(data.get("entity_id"))
+        if ent and not await pool.fetchval("SELECT 1 FROM cb_entities WHERE id=$1 AND community_id=$2", ent, cid):
+            ent = None
+        try:
+            intro = await opp.create_intro(pool, cid, from_tg=frm, to_tg=to, reason=str(data.get("reason") or ""),
+                                           origin="owner", entity_id=ent)
+        except ValueError as e:
+            return _err(str(e), 400)
+        op_id = await _submit(uid, "community_publish", {"community_id": cid, "target": "intro",
+                                                         "id": intro["id"]}, total=1)
+        return _json_resp({"ok": True, "intro": intro, "op_id": op_id})
+
+    async def cb_intro_outcome(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own(request)
+        if bad:
+            return bad
+        data = await _body(request)
+        try:
+            r = await opp.record_outcome(pool, cid, _int(request.match_info.get("iid"), 0) or 0,
+                                         outcome=str(data.get("outcome") or ""), note=str(data.get("note") or ""))
+        except ValueError as e:
+            return _err(str(e), 400)
+        return _json_resp({"ok": True, "intro": r}) if r else _err("Итог ставится только принятому знакомству", 409)
+
     # ── опросы и мероприятия ────────────────────────────────────────────
     async def cb_events(request: web.Request) -> web.Response:
         uid, cid, bad = await _own(request)
@@ -754,6 +924,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/cb/template", cb_template_save)
     app.router.add_delete("/api/miniapp/cb/template/{key}", cb_template_delete)
     app.router.add_get("/api/miniapp/cb/template/{key}/export", cb_template_export)
+    app.router.add_post("/api/miniapp/cb/design", cb_design)
     app.router.add_post("/api/miniapp/cb/inspect", cb_inspect)
     app.router.add_post("/api/miniapp/cb/community", cb_create)
     app.router.add_get("/api/miniapp/cb/community/{cid}", cb_get)
@@ -777,6 +948,18 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/cb/community/{cid}/kb", cb_kb_save)
     app.router.add_delete("/api/miniapp/cb/community/{cid}/kb/{aid}", cb_kb_delete)
     app.router.add_post("/api/miniapp/cb/community/{cid}/kb/{aid}/publish", cb_kb_publish)
+    app.router.add_get("/api/miniapp/cb/community/{cid}/graph", cb_graph)
+    app.router.add_get("/api/miniapp/cb/community/{cid}/graph/view", cb_graph_view)
+    app.router.add_get("/api/miniapp/cb/community/{cid}/graph/entity/{eid}", cb_graph_entity)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/graph/entity", cb_graph_entity_add)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/graph/entity/{eid}/verify", cb_graph_entity_verify)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/graph/entity/{eid}/confirm", cb_graph_entity_confirm)
+    app.router.add_delete("/api/miniapp/cb/community/{cid}/graph/entity/{eid}", cb_graph_entity_archive)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/graph/rebuild", cb_graph_rebuild)
+    app.router.add_get("/api/miniapp/cb/community/{cid}/graph/entity/{eid}/team", cb_graph_team)
+    app.router.add_get("/api/miniapp/cb/community/{cid}/opportunities", cb_opportunities)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/intro", cb_intro_create)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/intro/{iid}/outcome", cb_intro_outcome)
     app.router.add_get("/api/miniapp/cb/community/{cid}/events", cb_events)
     app.router.add_post("/api/miniapp/cb/community/{cid}/event", cb_event_save)
     app.router.add_post("/api/miniapp/cb/community/{cid}/event/{eid}/publish", cb_event_publish)

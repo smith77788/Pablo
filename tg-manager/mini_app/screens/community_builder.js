@@ -26,7 +26,8 @@ function _cbk() {
     tabs: [
   ['dash', '📊 Обзор'], ['deploy', '🚀 Развёртывание'], ['structure', '🧱 Структура'],
   ['templates', '📐 Шаблоны'], ['content', '✍️ Контент'], ['ai', '🤖 ИИ-менеджер'],
-  ['members', '👥 Участники'], ['market', '🛒 Маркетплейс'], ['moderation', '🛡 Модерация'],
+  ['members', '👥 Участники'], ['graph', '🕸 Граф'], ['opps', '🎯 Возможности'],
+  ['market', '🛒 Маркетплейс'], ['moderation', '🛡 Модерация'],
   ['automation', '⚙️ Автоматизация'], ['analytics', '📈 Аналитика'], ['settings', '🔧 Настройки'],
 ],
     status: {
@@ -256,6 +257,8 @@ function cbRender() {
     case 'content': return cbPaneContent();
     case 'ai': return cbPaneAi();
     case 'members': return cbPaneMembers();
+    case 'graph': return cbPaneGraph();
+    case 'opps': return cbPaneOpps();
     case 'market': return cbPaneMarket();
     case 'moderation': return cbPaneModeration();
     case 'automation': return cbPaneAutomation();
@@ -560,6 +563,10 @@ function cbPaneTemplates() {
       '</div></div>';
   });
   h += '</div>';
+  h += '<div class="sec">🪄 Спроектировать по описанию</div>' + _cbCard(
+    _cbHint('Опишите словами, каким должно быть сообщество: для кого, о чём, какие разделы и порядки нужны. ИИ спроектирует темы, правила, приветствие и стартовые материалы. Ничего не публикуется, пока вы не проверите план и не запустите развёртывание.') +
+    '<textarea id="cb-design-text" class="inp" rows="5" placeholder="Например: закрытый клуб владельцев Telegram-каналов о крипте, 200 человек. Нужны разделы для обмена рекламой, кейсов, вакансий и вопросов по монетизации. Без флуда, объявления только от админов."></textarea>' +
+    _cbBtn('🪄 Спроектировать', 'cbDesign()') + '<div id="cb-design-out"></div>');
   h += '<div class="sec">Импорт шаблона</div>' + _cbCard(
     '<textarea id="cb-import" class="inp" rows="6" placeholder="Вставьте JSON шаблона (формат infragram.community.v1)"></textarea>' +
     '<input type="file" accept=".json,application/json" onchange="cbImportFile(this)" style="margin:6px 0">' +
@@ -568,6 +575,42 @@ function cbPaneTemplates() {
   _cbPane(h);
 }
 
+async function cbDesign() {
+  const ta = document.getElementById('cb-design-text');
+  const out = document.getElementById('cb-design-out');
+  const text = (ta && ta.value || '').trim();
+  if (text.length < 20) { toast('Опишите сообщество подробнее — хотя бы пару предложений'); return; }
+  out.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>' + _cbHint('ИИ проектирует структуру — это занимает до двух минут.');
+  try {
+    const r = await api('/api/miniapp/cb/design', {method: 'POST', body: JSON.stringify({text})});
+    CB.designed = r.config;
+    const secs = (r.config.sections || []).map(x =>
+      `<div class="row"><div class="row-body"><div class="row-title">${esc((x.emoji || '') + ' ' + x.title)}${x.general ? ' · общий чат' : ''}${x.closed ? ' · только админы' : ''}</div>` +
+      `<div class="row-sub">${esc(x.purpose || x.description || '')}<br>правил: ${(x.rules || []).length} · материалов: ${(x.posts || []).length}</div></div></div>`).join('');
+    out.innerHTML = `<div style="font-weight:600;margin-top:10px">${esc(r.config.title || 'Проект сообщества')}</div>` +
+      _cbHint(`Разделов: ${r.sections}, стартовых материалов: ${r.posts}. Правила и приветствие — во вкладке «Структура» после применения.`) +
+      '<div class="lst">' + secs + '</div>' +
+      _cbBtn('✅ Применить к этому сообществу', 'cbDesignApply()') + ' ' + _cbBtn('💾 Сохранить как шаблон', 'cbDesignSave()', 'sec');
+  } catch (e) { out.innerHTML = errHtml(errRu(e, 'Не удалось спроектировать'), 'cbDesign()'); }
+}
+async function cbDesignApply() {
+  if (!CB.designed) return;
+  if (!await askConfirm('Заменить конфигурацию этого сообщества спроектированной? Разделы с теми же ключами останутся теми же темами в Telegram. В группе ничего не изменится до запуска развёртывания.')) return;
+  try {
+    const r = await api(_cbPath('/config'), {method: 'PUT', body: JSON.stringify({config: CB.designed})});
+    CB.com.config = r.config; CB.cfg = JSON.parse(JSON.stringify(r.config)); CB.dirty = false;
+    toast('✅ Конфигурация применена. Проверьте план развёртывания.');
+    cbTab('deploy');
+  } catch (e) { toast('⚠️ ' + errRu(e)); }
+}
+async function cbDesignSave() {
+  if (!CB.designed) return;
+  try {
+    const r = await api('/api/miniapp/cb/template', {method: 'POST', body: JSON.stringify({config: CB.designed, title: CB.designed.title || ''})});
+    toast('💾 Шаблон «' + (r.title || CB.designed.title || '') + '» сохранён');
+    await _cbReloadTemplates();
+  } catch (e) { toast('⚠️ ' + errRu(e)); }
+}
 async function _cbReloadTemplates() {
   try { CB.overview = await api('/api/miniapp/cb/overview'); } catch (e) { /* список шаблонов обновится при следующем входе */ }
 }
@@ -848,7 +891,9 @@ async function cbPaneMembers() {
     h += `<div class="row"><div class="row-body"><div class="row-title">${esc(m.full_name || m.username || m.tg_user_id)}${m.username ? ' · @' + esc(m.username) : ''} ${m.verified ? '✅' : ''}</div>` +
       `<div class="row-sub">${esc(m.role_label)} · репутация ${m.reputation} · сообщений ${m.messages}${m.in_chat ? '' : ' · вышел'}` +
       (m.specialization || m.company ? `<br>${esc([m.specialization, m.company].filter(Boolean).join(', '))}` : '') +
-      (m.looking_for ? `<br>Ищет: ${esc(m.looking_for)}` : '') + '</div>' +
+      (m.looking_for ? `<br>Ищет: ${esc(m.looking_for)}` : '') +
+      (m.offers ? `<br>Предлагает: ${esc(m.offers)}` : '') +
+      `<br>${m.open_to_intro ? '🤝 открыт к знакомствам' : '🔒 знакомства выключены'} · ${esc({public: 'видно всем', members: 'видно участникам', admins: 'только администрации'}[m.visibility] || 'видно участникам')}` + '</div>' +
       `<div><select class="inp" style="width:auto;display:inline-block" onchange="cbMemberRole(${i}, this.value)">` +
       Object.entries(CB.roles).map(([k, l]) => `<option value="${k}"${m.role === k ? ' selected' : ''}>${esc(l)}</option>`).join('') + '</select> ' +
       UI.button(m.verified ? 'Снять верификацию' : '✅ Верифицировать', 'cbMemberVerify', i) + ' ' + UI.button('⛔ Скрыть из каталога', 'cbMemberBan', i) + '</div></div></div>';
@@ -1083,4 +1128,233 @@ function cbPaneSettings() {
 async function cbArchive() {
   if (!await askConfirm('Убрать сообщество в архив? В Telegram ничего не удаляется.')) return;
   try { await api(_cbPath(''), {method: 'DELETE'}); cbBack(); cbLoadOverview(); } catch (e) { toast('⚠️ ' + errRu(e)); }
+}
+
+
+// ── Граф сообщества ─────────────────────────────────────────────────────────
+// Узлы — то, что участники сообщили сами (/me, заявки биржи) или завёл
+// владелец; у каждого видно происхождение: заявлено / подтверждено / вычислено.
+async function cbPaneGraph() {
+  const q = CB.graphQ || '', kinds = CB.graphKinds || '';
+  let d, v;
+  try {
+    [d, v] = await Promise.all([
+      api(_cbPath('/graph?q=' + encodeURIComponent(q) + '&kinds=' + encodeURIComponent(kinds) + (CB.graphStale ? '&stale=1' : ''))),
+      api(_cbPath('/graph/view?kinds=' + encodeURIComponent(kinds) + (CB.graphCenter ? '&center=' + Number(CB.graphCenter) : '')))]);
+  } catch (e) { _cbPane(_cbErr(e)); return; }
+  const st = d.stats;
+  CB.graphKindsMap = st.kinds;
+  let h = UI.stats([
+    {ico: '👤', label: 'Участников в графе', value: st.by_kind.member},
+    {ico: '🧩', label: 'Компетенций', value: st.by_kind.skill},
+    {ico: '🔎', label: 'Потребностей', value: st.by_kind.need},
+    {ico: '🔗', label: 'Связей', value: st.edges},
+  ]);
+  h += _cbCard(_cbHint('Граф строится только из того, что участники сообщили сами (/me, «Ищу», «Предлагаю», заявки биржи), и из карточек, которые вы завели. Переписка не читается. Подтверждённое вами отмечено отдельно от заявленного.') +
+    `<input id="cb-graph-q" class="inp" placeholder="Поиск: навык, компания, актив…" value="${esc(q)}" onkeydown="if(event.key==='Enter')cbGraphSearch()">` +
+    '<div class="filter-chips" style="flex-wrap:wrap;margin-top:6px">' +
+    [['', 'Все']].concat(Object.entries(st.kinds)).map(([k, l]) => `<div class="chip${kinds === k ? ' on' : ''}" onclick="${UI.call('cbGraphKind', k)}">${esc(l)}</div>`).join('') +
+    `<div class="chip${CB.graphStale ? ' on' : ''}" onclick="cbGraphStale()">⏳ Устаревшие · ${st.stale}</div></div>` +
+    _cbBtn('🔄 Пересобрать из профилей', 'cbGraphRebuild()', 'sec') + _cbBtn('➕ Добавить узел', 'cbGraphAddForm()', 'sec') +
+    '<div id="cb-graph-add"></div>');
+  h += '<div class="sec">Карта' + (CB.graphCenter ? ' · окрестность узла ' + _cbBtn('Показать всё', 'cbGraphCenter(0)', 'sec') : '') + '</div>';
+  h += _cbCard(_cbGraphSvg(v));
+  h += `<div class="sec">Узлы · ${d.total}</div><div class="lst">`;
+  if (!d.items.length) h += '<div class="empty">Ничего не нашлось. Граф наполняется, когда участники заполняют профиль командой /me в группе.</div>';
+  d.items.forEach(e => {
+    h += `<div class="row tap" onclick="cbGraphOpen(${Number(e.id)})"><div class="row-body"><div class="row-title">${esc(e.emoji + ' ' + e.title)}</div>` +
+      `<div class="row-sub">${esc(e.kind_label)} · связей ${Number(e.degree)} · ${esc(e.provenance_label)} · ${esc(e.visibility_label)}${e.stale ? ' · ⏳ давно не подтверждалось' : ''}</div></div></div>`;
+  });
+  h += '</div><div id="cb-graph-card"></div>';
+  if (st.top_skills.length) h += '<div class="sec">Компетенции сообщества</div>' + _cbCard(st.top_skills.map(x => `${esc(x.title)} · ${Number(x.members)}`).join('<br>'));
+  _cbPane(h);
+}
+
+function _cbGraphSvg(v) {
+  const nodes = v.nodes || [], edges = v.edges || [];
+  if (!nodes.length) return _cbHint('Пока пусто.');
+  const W = 340, H = 340, cx = W / 2, cy = H / 2;
+  const pos = {};
+  const center = CB.graphCenter ? nodes.find(n => n.id === Number(CB.graphCenter)) : null;
+  const ring = center ? nodes.filter(n => n !== center) : nodes;
+  if (center) pos[center.id] = [cx, cy];
+  const order = ring.slice().sort((a, b) => (a.kind > b.kind ? 1 : a.kind < b.kind ? -1 : a.id - b.id));
+  order.forEach((n, i) => {
+    const a = 2 * Math.PI * i / Math.max(1, order.length);
+    const r = center ? 130 : (i % 2 ? 150 : 115);
+    pos[n.id] = [cx + r * Math.cos(a), cy + r * Math.sin(a)];
+  });
+  const col = {member: 'var(--accent)', skill: 'var(--green)', need: 'var(--orange)', service: '#8e7cc3',
+               company: '#5b9bd5', project: '#e06666', asset: '#c27ba0', resource: '#999'};
+  let svg = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;max-width:420px;display:block;margin:auto">`;
+  edges.forEach(e => {
+    const a = pos[e.src_id], b = pos[e.dst_id];
+    if (!a || !b) return;
+    svg += `<line x1="${a[0].toFixed(1)}" y1="${a[1].toFixed(1)}" x2="${b[0].toFixed(1)}" y2="${b[1].toFixed(1)}" stroke="var(--hint)" stroke-opacity="0.35" stroke-width="${e.provenance === 'verified' ? 1.6 : 0.8}"${e.rel === 'needs' ? ' stroke-dasharray="3 2"' : ''}><title>${esc(e.rel_label)}</title></line>`;
+  });
+  nodes.forEach(n => {
+    const p = pos[n.id];
+    if (!p) return;
+    const big = center && n.id === center.id;
+    svg += `<g style="cursor:pointer" onclick="cbGraphCenter(${Number(n.id)})"><circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="${big ? 9 : 5}" fill="${col[n.kind] || 'var(--hint)'}"${n.provenance === 'verified' ? ' stroke="var(--text)" stroke-width="1.5"' : ''}><title>${esc(n.emoji + ' ' + n.title)}</title></circle>` +
+      (nodes.length <= 40 || big ? `<text x="${(p[0] + 7).toFixed(1)}" y="${(p[1] + 3).toFixed(1)}" font-size="8" fill="var(--text)">${esc(n.title.slice(0, 18))}</text>` : '') + '</g>';
+  });
+  return svg + '</svg>' + _cbHint('Цвет — вид узла, обводка — подтверждено, пунктир — «ищет». Нажмите на узел, чтобы увидеть его окрестность.');
+}
+
+function cbGraphSearch() { CB.graphQ = (document.getElementById('cb-graph-q') || {}).value || ''; cbPaneGraph(); }
+function cbGraphKind(k) { CB.graphKinds = k; cbPaneGraph(); }
+function cbGraphStale() { CB.graphStale = !CB.graphStale; cbPaneGraph(); }
+function cbGraphCenter(id) { CB.graphCenter = Number(id) || 0; cbPaneGraph().then(() => { if (id) cbGraphOpen(id); }); }
+
+async function cbGraphRebuild() {
+  try {
+    const r = await api(_cbPath('/graph/rebuild'), {method: 'POST', body: '{}'});
+    toast(`✅ Граф пересобран: участников ${r.members}, компаний ${r.companies}, заявок ${r.listings}`);
+    cbPaneGraph();
+  } catch (e) { toast('⚠️ ' + errRu(e)); }
+}
+
+async function cbGraphOpen(id) {
+  const el = document.getElementById('cb-graph-card');
+  if (!el) return;
+  el.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  let e;
+  try { e = (await api(_cbPath('/graph/entity/' + Number(id)))).entity; } catch (err) { el.innerHTML = errHtml(errRu(err, 'Не удалось загрузить узел'), 'cbGraphOpen(' + Number(id) + ')'); return; }
+  CB.graphOpen = e;
+  let h = `<div style="font-weight:600">${esc(e.emoji + ' ' + e.title)}</div>` +
+    _cbHint(`${e.kind_label} · ${e.provenance_label}${e.verify_note ? ' (' + e.verify_note + ')' : ''} · ${e.visibility_label}${e.stale ? ' · давно не подтверждалось' : ''}`) +
+    (e.description ? `<div style="margin:6px 0;white-space:pre-wrap">${esc(e.description)}</div>` : '');
+  if (e.links.length) {
+    h += '<div style="margin-top:6px">' + e.links.map(l => `<div>• ${esc(l.rel_label)} — <a href="#" onclick="cbGraphCenter(${Number(l.id)});return false">${esc(l.emoji + ' ' + l.title)}</a> <span style="color:var(--hint)">${esc(l.edge_provenance_label)}</span></div>`).join('') + '</div>';
+  } else h += _cbHint('Связей нет.');
+  h += '<div style="margin-top:8px">' +
+    _cbBtn(e.provenance === 'verified' ? 'Снять подтверждение' : '✅ Подтвердить', 'cbGraphVerify()', 'sec') +
+    _cbBtn('🕒 Данные актуальны', 'cbGraphFresh()', 'sec') +
+    (e.kind === 'project' ? _cbBtn('👥 Собрать команду', 'cbGraphTeam()') : '') +
+    (e.kind !== 'member' ? _cbBtn('🗄 В архив', 'cbGraphArchive()', 'sec') : '') + '</div><div id="cb-graph-team"></div>';
+  el.innerHTML = _cbCard(h);
+  el.scrollIntoView({behavior: 'smooth', block: 'start'});
+}
+
+async function cbGraphVerify() {
+  const e = CB.graphOpen;
+  if (!e) return;
+  let note = '';
+  if (e.provenance !== 'verified') {
+    note = prompt('Чем подтверждено? (например: «скрин статистики канала», «договор»)', '');
+    if (note === null) return;
+  }
+  try {
+    await api(_cbPath('/graph/entity/' + Number(e.id) + '/verify'), {method: 'POST', body: JSON.stringify({verified: e.provenance !== 'verified', note})});
+    toast('Сохранено'); cbGraphOpen(e.id);
+  } catch (err) { toast('⚠️ ' + errRu(err)); }
+}
+async function cbGraphFresh() {
+  const e = CB.graphOpen;
+  if (!e) return;
+  try { await api(_cbPath('/graph/entity/' + Number(e.id) + '/confirm'), {method: 'POST', body: '{}'}); toast('Отмечено как актуальное'); cbGraphOpen(e.id); }
+  catch (err) { toast('⚠️ ' + errRu(err)); }
+}
+async function cbGraphArchive() {
+  const e = CB.graphOpen;
+  if (!e || !await askConfirm(`Убрать «${e.title}» из графа в архив? Связи останутся в истории, в подборе узел участвовать перестанет.`)) return;
+  try { await api(_cbPath('/graph/entity/' + Number(e.id)), {method: 'DELETE'}); toast('В архиве'); CB.graphOpen = null; cbPaneGraph(); }
+  catch (err) { toast('⚠️ ' + errRu(err)); }
+}
+async function cbGraphTeam() {
+  const e = CB.graphOpen, el = document.getElementById('cb-graph-team');
+  if (!e || !el) return;
+  el.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  try {
+    const t = await api(_cbPath('/graph/entity/' + Number(e.id) + '/team'));
+    if (!t.roles) { el.innerHTML = _cbHint('У проекта не указаны роли. Добавьте проект заново с перечнем ролей.'); return; }
+    el.innerHTML = '<div style="margin-top:8px;font-weight:600">Команда</div>' +
+      t.team.map(m => `<div>• <b>${esc(m.role)}</b>: ${esc(m.member)} <span style="color:var(--hint)">— ${esc(m.why)}${m.alternatives.length ? '; ещё: ' + esc(m.alternatives.join(', ')) : ''}</span></div>`).join('') +
+      (t.missing.length ? `<div style="color:var(--orange);margin-top:4px">Не нашлось в сообществе: ${esc(t.missing.join(', '))}</div>` : '');
+  } catch (err) { el.innerHTML = errHtml(errRu(err, 'Не удалось собрать команду'), 'cbGraphTeam()'); }
+}
+
+async function cbGraphAddForm() {
+  const el = document.getElementById('cb-graph-add');
+  if (!el) return;
+  let ms = [];
+  try { ms = (await api(_cbPath('/members?limit=200'))).items || []; } catch (e) { /* без списка — узел сообщества */ }
+  const kinds = Object.entries(CB.graphKindsMap || {}).filter(([k]) => k !== 'member');
+  el.innerHTML = '<div style="margin-top:8px">' +
+    '<select id="cb-ga-kind" class="inp">' + kinds.map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('') + '</select>' +
+    '<input id="cb-ga-title" class="inp" placeholder="Название (например: «Канал о крипте 80К», «API парсинга чатов»)">' +
+    '<textarea id="cb-ga-desc" class="inp" rows="3" placeholder="Описание: цифры, условия, контакты для связи"></textarea>' +
+    '<input id="cb-ga-roles" class="inp" placeholder="Для проекта — нужные роли через запятую: разработчик ботов, дизайнер, юрист">' +
+    '<select id="cb-ga-owner" class="inp"><option value="">— узел сообщества, без владельца —</option>' +
+    ms.map(m => `<option value="${Number(m.tg_user_id)}">${esc(m.full_name || m.username || m.tg_user_id)}</option>`).join('') + '</select>' +
+    '<select id="cb-ga-vis" class="inp"><option value="members">Видно участникам</option><option value="public">Видно всем</option><option value="admins">Только администрации</option></select>' +
+    _cbBtn('💾 Добавить', 'cbGraphAdd()') + '</div>';
+}
+async function cbGraphAdd() {
+  const g = id => (document.getElementById(id) || {}).value || '';
+  const body = {kind: g('cb-ga-kind'), title: g('cb-ga-title').trim(), description: g('cb-ga-desc').trim(),
+                roles: g('cb-ga-roles').split(',').map(x => x.trim()).filter(Boolean),
+                owner_tg_user_id: g('cb-ga-owner') ? Number(g('cb-ga-owner')) : null, visibility: g('cb-ga-vis')};
+  if (!body.title) { toast('Укажите название'); return; }
+  try { const r = await api(_cbPath('/graph/entity'), {method: 'POST', body: JSON.stringify(body)}); toast('✅ Добавлено'); await cbPaneGraph(); cbGraphOpen(r.entity.id); }
+  catch (e) { toast('⚠️ ' + errRu(e)); }
+}
+
+// ── Возможности ─────────────────────────────────────────────────────────────
+async function cbPaneOpps() {
+  let d;
+  try { d = await api(_cbPath('/opportunities')); } catch (e) { _cbPane(_cbErr(e)); return; }
+  CB.opps = d;
+  const s = d.intro_stats || {};
+  let h = UI.stats([
+    {ico: '🎯', label: 'Совпадений', value: d.matches.length},
+    {ico: '🔁', label: 'Взаимных пар', value: d.mutual.length},
+    {ico: '🤝', label: 'Знакомств принято', value: s.accepted ?? 0, sub: s.accept_rate != null ? `${s.accept_rate}% от решённых` : ''},
+    {ico: '💼', label: 'С результатом', value: s.success ?? 0, sub: s.success_rate != null ? `${s.success_rate}% от принятых` : ''},
+  ]);
+  h += _cbCard(_cbHint('Подбор идёт по графу: потребность участника («Ищу», запросы биржи) ↔ компетенции, услуги и активы других. У каждой рекомендации — причина. Знакомство уходит адресату запросом, контакт откроется только после его согласия. Участники сами видят подбор командой /match — там только те, кто открыт к знакомствам.'));
+  h += '<div class="sec">Кто кому может помочь</div><div class="lst">';
+  if (!d.matches.length) h += '<div class="empty">Совпадений пока нет. Они появятся, когда участники заполнят «Ищу» и «Предлагаю» в профиле (/me) или опубликуют запросы на бирже.</div>';
+  d.matches.slice(0, 40).forEach((m, i) => {
+    h += `<div class="row"><div class="row-body"><div class="row-title">${esc(m.seeker || 'участник')} → ${esc(m.candidate)}${m.open_to_intro ? '' : ' · 🔒 не открыт к знакомствам'}</div>` +
+      `<div class="row-sub">${esc(m.why)} · оценка ${m.score}</div>` +
+      `<div>${UI.button('🤝 Предложить знакомство', 'cbIntroFromMatch', i)}</div></div></div>`;
+  });
+  h += '</div>';
+  if (d.mutual.length) {
+    h += '<div class="sec">Взаимовыгодные пары</div><div class="lst">' + d.mutual.map(p =>
+      `<div class="row"><div class="row-body"><div class="row-title">${esc(p.a)} ⇄ ${esc(p.b)}</div><div class="row-sub">${esc(p.why)}</div></div></div>`).join('') + '</div>';
+  }
+  h += '<div class="sec">Знакомства</div><div class="lst">';
+  if (!d.intros.length) h += '<div class="empty">Запросов знакомства ещё не было.</div>';
+  d.intros.forEach((x, i) => {
+    h += `<div class="row"><div class="row-body"><div class="row-title">${esc(x.from_name || x.from_tg)} → ${esc(x.to_name || x.to_tg)} · ${esc(x.status_label)}</div>` +
+      `<div class="row-sub">${esc(x.reason)} · ${_cbDate(x.created_at)}${x.origin !== 'member' ? ' · предложено администрацией' : ''}${x.outcome ? ' · итог: ' + esc(x.outcome_label) + (x.outcome_note ? ' — ' + esc(x.outcome_note) : '') : ''}</div>` +
+      (x.status === 'accepted' && !x.outcome ? '<div>' + Object.entries(d.outcomes).map(([k, l]) => UI.button(l, 'cbIntroOutcome', i, k)).join(' ') + '</div>' : '') +
+      '</div></div>';
+  });
+  h += '</div>';
+  _cbPane(h);
+}
+
+async function cbIntroFromMatch(i) {
+  const m = CB.opps && CB.opps.matches[i];
+  if (!m) return;
+  const reason = prompt(`Причина знакомства — её увидит ${m.candidate}:`, `${m.seeker || 'Участник'} ищет «${m.need}», а у вас есть «${m.via}».`);
+  if (reason === null) return;
+  try {
+    await api(_cbPath('/intro'), {method: 'POST', body: JSON.stringify({from_tg: m.seeker_id, to_tg: m.candidate_id, reason, entity_id: m.need_id})});
+    toast('📨 Запрос отправляется адресату в личные сообщения');
+    cbPaneOpps();
+  } catch (e) { toast('⚠️ ' + errRu(e)); }
+}
+async function cbIntroOutcome(i, outcome) {
+  const x = CB.opps && CB.opps.intros[i];
+  if (!x) return;
+  const note = outcome === 'no_result' ? '' : (prompt('Коротко: что получилось? (необязательно)', '') || '');
+  try {
+    await api(_cbPath('/intro/' + Number(x.id) + '/outcome'), {method: 'POST', body: JSON.stringify({outcome, note})});
+    toast('Итог записан'); cbPaneOpps();
+  } catch (e) { toast('⚠️ ' + errRu(e)); }
 }

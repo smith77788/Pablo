@@ -238,3 +238,95 @@ CREATE TABLE IF NOT EXISTS cb_mod_log (
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_cb_mod_log_comm ON cb_mod_log(community_id, created_at DESC);
+
+-- ═══════════════════════════════════════════════════════════════════════════
+-- Community Intelligence Graph и Opportunity Engine (services/community_graph,
+-- services/community_opportunities).
+--
+-- Граф — типизированные сущности сообщества (участник, компания, компетенция,
+-- проект, цифровой актив, услуга, ресурс, потребность) и связи между ними.
+-- Источник — только то, что участник сообщил сам (/me, /need, /offer, карточка
+-- в Mini App), что подтвердил владелец, или что вычислено из этих данных.
+-- Происхождение каждой сущности и связи хранится явно (declared / verified /
+-- computed): заявление участника не выдаётся за проверенный факт.
+--
+-- Знакомства (cb_intros) — только по согласию: адресат получает запрос и сам
+-- решает, открыть ли контакт. Результат сотрудничества записывается в ту же
+-- строку, по нему движок учится и считает отдачу.
+--
+
+ALTER TABLE cb_members ADD COLUMN IF NOT EXISTS offers TEXT NOT NULL DEFAULT '';
+ALTER TABLE cb_members ADD COLUMN IF NOT EXISTS visibility TEXT NOT NULL DEFAULT 'members';
+ALTER TABLE cb_members ADD COLUMN IF NOT EXISTS open_to_intro BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE cb_members ADD COLUMN IF NOT EXISTS profile_confirmed_at TIMESTAMPTZ;
+
+CREATE TABLE IF NOT EXISTS cb_entities (
+    id               BIGSERIAL PRIMARY KEY,
+    community_id     BIGINT NOT NULL REFERENCES cb_communities(id) ON DELETE CASCADE,
+    kind             TEXT NOT NULL CHECK (kind IN ('member', 'company', 'skill', 'project',
+                                                   'asset', 'service', 'resource', 'need')),
+    title            TEXT NOT NULL,
+    norm             TEXT NOT NULL,
+    description      TEXT NOT NULL DEFAULT '',
+    attrs            JSONB NOT NULL DEFAULT '{}'::jsonb,
+    -- Кто заявил сущность. NULL — общая сущность сообщества (компетенция,
+    -- которой владеют многие, или запись владельца).
+    owner_tg_user_id BIGINT,
+    member_id        BIGINT REFERENCES cb_members(id) ON DELETE CASCADE,
+    company_id       BIGINT REFERENCES cb_companies(id) ON DELETE CASCADE,
+    listing_id       BIGINT REFERENCES cb_listings(id) ON DELETE CASCADE,
+    visibility       TEXT NOT NULL DEFAULT 'members' CHECK (visibility IN ('public', 'members', 'admins')),
+    provenance       TEXT NOT NULL DEFAULT 'declared' CHECK (provenance IN ('declared', 'verified', 'computed')),
+    verified_at      TIMESTAMPTZ,
+    verify_note      TEXT NOT NULL DEFAULT '',
+    status           TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived')),
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    confirmed_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_cb_entities
+    ON cb_entities(community_id, kind, norm, COALESCE(owner_tg_user_id, 0));
+CREATE INDEX IF NOT EXISTS idx_cb_entities_kind ON cb_entities(community_id, kind, status);
+CREATE INDEX IF NOT EXISTS idx_cb_entities_owner ON cb_entities(community_id, owner_tg_user_id);
+
+CREATE TABLE IF NOT EXISTS cb_edges (
+    id           BIGSERIAL PRIMARY KEY,
+    community_id BIGINT NOT NULL REFERENCES cb_communities(id) ON DELETE CASCADE,
+    src_id       BIGINT NOT NULL REFERENCES cb_entities(id) ON DELETE CASCADE,
+    dst_id       BIGINT NOT NULL REFERENCES cb_entities(id) ON DELETE CASCADE,
+    rel          TEXT NOT NULL CHECK (rel IN ('has_skill', 'works_at', 'owns', 'offers', 'needs',
+                                              'participates', 'leads', 'collaborated',
+                                              'interested_in', 'related')),
+    provenance   TEXT NOT NULL DEFAULT 'declared' CHECK (provenance IN ('declared', 'verified', 'computed')),
+    weight       REAL NOT NULL DEFAULT 1,
+    note         TEXT NOT NULL DEFAULT '',
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (src_id, dst_id, rel)
+);
+CREATE INDEX IF NOT EXISTS idx_cb_edges_dst ON cb_edges(dst_id);
+CREATE INDEX IF NOT EXISTS idx_cb_edges_comm ON cb_edges(community_id, rel);
+
+CREATE TABLE IF NOT EXISTS cb_intros (
+    id            BIGSERIAL PRIMARY KEY,
+    community_id  BIGINT NOT NULL REFERENCES cb_communities(id) ON DELETE CASCADE,
+    from_tg       BIGINT NOT NULL,
+    to_tg         BIGINT NOT NULL,
+    entity_id     BIGINT REFERENCES cb_entities(id) ON DELETE SET NULL,
+    reason        TEXT NOT NULL DEFAULT '',
+    origin        TEXT NOT NULL DEFAULT 'member' CHECK (origin IN ('member', 'owner', 'engine')),
+    status        TEXT NOT NULL DEFAULT 'pending'
+                  CHECK (status IN ('pending', 'accepted', 'declined', 'expired', 'undeliverable')),
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    decided_at    TIMESTAMPTZ,
+    outcome       TEXT NOT NULL DEFAULT '' CHECK (outcome IN ('', 'deal', 'project', 'hire', 'no_result')),
+    outcome_note  TEXT NOT NULL DEFAULT '',
+    outcome_at    TIMESTAMPTZ,
+    -- Отметка доставки ставится ДО отправки запроса адресату: обрыв между
+    -- отправкой и записью не должен слать запрос второй раз.
+    delivered_at  TIMESTAMPTZ,
+    CHECK (from_tg <> to_tg)
+);
+-- Один открытый запрос на пару: повторное «познакомить» не шлёт второй.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_cb_intros_pending
+    ON cb_intros(community_id, from_tg, to_tg) WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS idx_cb_intros_to ON cb_intros(community_id, to_tg, status);

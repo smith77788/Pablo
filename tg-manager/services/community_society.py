@@ -85,7 +85,7 @@ async def record_activity(pool: asyncpg.Pool, community_id: int, thread_id: int 
         community_id, int(thread_id or 0), messages, joins, leaves)
 
 
-_PROFILE_FIELDS = ("specialization", "company", "about", "looking_for")
+_PROFILE_FIELDS = ("specialization", "company", "about", "looking_for", "offers")
 
 
 def parse_profile_text(text: str) -> dict[str, Any]:
@@ -96,7 +96,8 @@ def parse_profile_text(text: str) -> dict[str, Any]:
     text = (text or "").strip()
     out: dict[str, Any] = {}
     labels = {"специализация": "specialization", "компания": "company", "о себе": "about",
-              "ищу": "looking_for", "интересы": "interests"}
+              "ищу": "looking_for", "интересы": "interests", "предлагаю": "offers",
+              "видимость": "visibility", "знакомства": "open_to_intro"}
     labelled = False
     for line in text.splitlines():
         m = re.match(r"\s*([А-Яа-яЁё ]{2,20})\s*:\s*(.+)$", line)
@@ -113,6 +114,12 @@ def parse_profile_text(text: str) -> dict[str, Any]:
     for k in _PROFILE_FIELDS:
         if k in out:
             out[k] = str(out[k])[:300]
+    if "visibility" in out:
+        v = str(out["visibility"]).strip().lower()
+        out["visibility"] = ("public" if v.startswith(("все", "всем", "публ")) else
+                             "admins" if v.startswith(("адм", "только")) else "members")
+    if "open_to_intro" in out:
+        out["open_to_intro"] = str(out["open_to_intro"]).strip().lower().startswith(("да", "открыт", "+", "вкл"))
     return out
 
 
@@ -127,10 +134,23 @@ async def update_profile(pool: asyncpg.Pool, community_id: int, user_id: int,
     if "interests" in fields:
         args.append([str(x).lower()[:40] for x in (fields["interests"] or [])][:15])
         sets.append(f"interests=${len(args)}::text[]")
+    if fields.get("visibility") in ("public", "members", "admins"):
+        args.append(fields["visibility"])
+        sets.append(f"visibility=${len(args)}")
+    if "open_to_intro" in fields:
+        args.append(bool(fields["open_to_intro"]))
+        sets.append(f"open_to_intro=${len(args)}")
     if sets:
         await pool.execute(
             f"UPDATE cb_members SET {', '.join(sets)}, updated_at=now() "
             "WHERE community_id=$1 AND tg_user_id=$2", *args)
+    # Профиль — источник графа сообщества: перенос сразу, а не по расписанию,
+    # иначе /find и подбор партнёров видят вчерашнего участника.
+    try:
+        from services import community_graph
+        await community_graph.sync_member(pool, community_id, user_id)
+    except Exception:  # noqa: BLE001 — граф догонит пересборкой, профиль уже сохранён
+        log.warning("community graph: sync_member %s/%s", community_id, user_id, exc_info=True)
     r = await pool.fetchrow("SELECT * FROM cb_members WHERE community_id=$1 AND tg_user_id=$2",
                             community_id, user_id)
     return _row(r) if r else {}

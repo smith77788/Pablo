@@ -45,6 +45,14 @@ class CbListingCb(CallbackData, prefix="cbls"):
     cid: int
 
 
+class CbIntroCb(CallbackData, prefix="cbin"):
+    """Ответ адресата на запрос знакомства. Строку с теми же полями собирает
+    `community_builder.intro_callback` — запрос шлёт воркер, а не aiogram."""
+    action: str        # ok | no
+    iid: int
+    cid: int
+
+
 # ── Кэш «чат → сообщество» ───────────────────────────────────────────────────
 # Middleware смотрит каждое групповое сообщение всех групп бота; ходить в базу
 # на каждое — дорого. Короткий кэш на минуту; пропуск сообщества на минуту
@@ -131,7 +139,9 @@ HELP = (
     "/job — вакансия, /cv — резюме\n"
     "/project — совместный проект, /partner — партнёрство\n"
     "/rep — поблагодарить участника (ответом на его сообщение)\n"
-    "/kb &lt;запрос&gt; — поиск по базе знаний\n\n"
+    "/kb &lt;запрос&gt; — поиск по базе знаний\n"
+    "/match — кого вам стоит знать: по вашим «Ищу» и «Предлагаю»\n"
+    "/intro &lt;причина&gt; — попросить знакомства (ответом на сообщение участника)\n\n"
     "Публикации проверяет модератор и выкладывает в профильный раздел."
 )
 
@@ -141,7 +151,13 @@ PROFILE_HINT = (
     "Компания: Название\n"
     "О себе: коротко о проектах\n"
     "Ищу: партнёров по ботам\n"
-    "Интересы: трафик, боты, сетки</code>\n\n"
+    "Интересы: трафик, боты, сетки\n"
+    "Предлагаю: настройка ботов, аудит рекламы\n"
+    "Знакомства: да\n"
+    "Видимость: участники</code>\n\n"
+    "«Знакомства: да» — другие участники смогут попросить знакомства, "
+    "контакт откроется только после вашего согласия. "
+    "Видимость: все / участники / администрация.\n\n"
     "Или коротко: <code>/me специализация; компания; о себе; что ищу</code>"
 )
 
@@ -247,6 +263,56 @@ async def cmd_rep(message: Message, command: CommandObject, pool: asyncpg.Pool) 
         await message.reply(html.escape(res["reason"]))
 
 
+@router.message(Command("match"), F.chat.type.in_(_GROUP))
+async def cmd_match(message: Message, pool: asyncpg.Pool) -> None:
+    """Подбор из графа: для ваших потребностей — кто может помочь, и чьим
+    потребностям подходите вы. Показываются только открытые к знакомствам."""
+    com = await _need(message, pool)
+    u = message.from_user
+    if not u:
+        return
+    from services import community_opportunities as opp
+    rows = await opp.match_needs(pool, com["id"], viewer="member", limit=300)
+    mine = [r for r in rows if r["seeker_id"] == u.id][:5]
+    for_me = [r for r in rows if r["candidate_id"] == u.id][:5]
+    if not mine and not for_me:
+        await message.reply("Пока совпадений нет. Заполните в /me строки «Ищу» и «Предлагаю» — "
+                            "подбор идёт по ним и по специализации участников.")
+        return
+    parts = []
+    if mine:
+        parts.append("<b>Могут помочь вам</b>\n" + "\n".join(
+            f"• {html.escape(r['candidate'])} — {html.escape(r['why'])}" for r in mine))
+    if for_me:
+        parts.append("<b>Ваш опыт нужен</b>\n" + "\n".join(
+            f"• {html.escape(r['seeker'] or 'участнику')}: «{html.escape(r['need'])}»" for r in for_me))
+    parts.append("Познакомиться — ответьте на сообщение участника командой /intro и коротко напишите зачем.")
+    await message.reply("\n\n".join(parts))
+
+
+@router.message(Command("intro"), F.chat.type.in_(_GROUP))
+async def cmd_intro(message: Message, command: CommandObject, pool: asyncpg.Pool) -> None:
+    com = await _need(message, pool)
+    target = message.reply_to_message.from_user if message.reply_to_message else None
+    if not target or target.is_bot or not message.from_user:
+        await message.reply("Ответьте командой /intro на сообщение участника и коротко напишите причину.")
+        return
+    from services import community_opportunities as opp
+    from services import operation_bus
+    await soc.touch_member(pool, com["id"], message.from_user.id, username=message.from_user.username or "",
+                           full_name=_name(message.from_user))
+    try:
+        intro = await opp.create_intro(pool, com["id"], from_tg=message.from_user.id, to_tg=target.id,
+                                       reason=command.args or "", origin="member")
+    except ValueError as e:
+        await message.reply(owner_error(e))
+        return
+    await operation_bus.submit(pool, com["owner_id"], "community_publish",
+                               {"community_id": com["id"], "target": "intro", "id": intro["id"]}, total_items=1)
+    await message.reply("📨 Запрос знакомства отправлен в личные сообщения. "
+                        "Контакт откроется, только если участник согласится.")
+
+
 @router.message(Command("kb"), F.chat.type.in_(_GROUP))
 async def cmd_kb(message: Message, command: CommandObject, pool: asyncpg.Pool) -> None:
     com = await _need(message, pool)
@@ -336,3 +402,38 @@ async def cb_listing(callback: CallbackQuery, callback_data: CbListingCb, pool: 
             await callback.message.edit_reply_markup(reply_markup=None)
     except Exception:  # noqa: BLE001
         pass
+
+
+@router.callback_query(CbIntroCb.filter())
+async def cb_intro(callback: CallbackQuery, callback_data: CbIntroCb, bot: Bot, pool: asyncpg.Pool) -> None:
+    """Решает адресат. Принято — обоим приходят контакты друг друга."""
+    from services import community_opportunities as opp
+    row = await opp.decide_intro(pool, callback_data.cid, callback_data.iid, by_tg=callback.from_user.id,
+                                 accept=callback_data.action == "ok")
+    if not row:
+        await callback.answer("Запрос уже закрыт или адресован не вам", show_alert=True)
+        return
+    try:
+        if callback.message:
+            await callback.message.edit_reply_markup(reply_markup=None)
+    except Exception:  # noqa: BLE001 — кнопки просто останутся, решение уже записано
+        pass
+    if row["status"] != "accepted":
+        await callback.answer("Отклонено")
+        return
+    await callback.answer("Принято")
+
+    async def _card(tg_id: int) -> str:
+        m = await pool.fetchrow("SELECT full_name, username, specialization FROM cb_members "
+                                "WHERE community_id=$1 AND tg_user_id=$2", callback_data.cid, tg_id)
+        name = html.escape((m and m["full_name"]) or "участник")
+        link = f"@{html.escape(m['username'])}" if m and m["username"] else f'<a href="tg://user?id={int(tg_id)}">написать</a>'
+        spec = f" — {html.escape(m['specialization'])}" if m and m["specialization"] else ""
+        return f"{name}{spec}: {link}"
+
+    for to, other in ((row["from_tg"], row["to_tg"]), (row["to_tg"], row["from_tg"])):
+        try:
+            await bot.send_message(to, "🤝 Знакомство состоялось.\n" + await _card(other)
+                                   + "\n\nПо итогу сотрудничества администрация может отметить результат.")
+        except Exception:  # noqa: BLE001 — человек мог закрыть ЛС с ботом; согласие уже записано
+            log.info("community intro %s: не доставлено %s", callback_data.iid, to)
