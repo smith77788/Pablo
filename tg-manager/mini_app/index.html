@@ -40707,12 +40707,17 @@ let _tt=null;
 const TOAST_MS = 3000, TOAST_ERR_MS = 5000, TOAST_REPEAT_MS = 15000;
 let _toastLast = {msg:'', at:0};
 function hideToast() {
-  const el=document.getElementById('toast');
+  // quiet: getElementById('toast') иначе гидратирует lazy на каждый тост.
+  const el = (typeof __lzQuiet === 'function')
+    ? __lzQuiet(() => document.getElementById('toast'))
+    : document.getElementById('toast');
   if (el) el.classList.remove('show');
   clearTimeout(_tt);
 }
 function toast(msg) {
-  const el=document.getElementById('toast');
+  const el = (typeof __lzQuiet === 'function')
+    ? __lzQuiet(() => document.getElementById('toast'))
+    : document.getElementById('toast');
   if (!el) return;
   msg = String(msg == null ? '' : msg);
   const isErr = /⚠️|ошибк|не удал|❌/i.test(msg);

@@ -76,10 +76,11 @@ try {
     const source=page.locator('#proxyList').getByLabel('История проверок прокси');
     await source.first().click();
     const dialog=page.getByRole('dialog',{name:'История проверок прокси'});
-    // id — явный: getByRole('button', exact name) не находил кнопку в some
-    // сборках, хотя подпись «Показано 60 из 61» уже была на экране.
-    const more=dialog.locator('#pxhMore');
+    // Класс UI.more — устойчивее доступного имени: exact name в some
+    // сборках не находил кнопку при уже видимой подписи «Показано 60 из 61».
+    const more=dialog.locator('button.ui-more-btn');
     await dialog.getByText('Показано 60 из 61').waitFor();
+    await more.waitFor();
     await more.click();
     await dialog.getByText('Не удалось догрузить историю',{exact:false}).waitFor({timeout:1800});
     assert.equal(await dialog.getByText('🟢 Ответил',{exact:true}).count(),60);

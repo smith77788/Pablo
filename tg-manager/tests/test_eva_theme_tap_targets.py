@@ -60,15 +60,14 @@ def test_pin_repaint_queries_are_lazy_quiet():
     """
     from pathlib import Path as _P
     src = (_P(__file__).resolve().parents[1] / "mini_app" / "index.html").read_text("utf-8")
-    for fn in ("markDrawerActive", "renderFrequent", "buildDrawer"):
+    for fn in ("markDrawerActive", "renderFrequent", "buildDrawer", "toast", "hideToast"):
         body = src.split("function " + fn, 1)[1].split("\nfunction ", 1)[0]
         assert "__lzQuiet" in body, f"{fn} не обёрнут в __lzQuiet"
 
 
-def test_proxy_history_renders_explicit_load_more_button():
-    """Кнопка догрузки истории прокси — явный #pxhMore, не только UI.more."""
+def test_proxy_history_uses_one_door_ui_more():
+    """История прокси идёт через UI.more (one-door paging), не своей кнопкой."""
     from pathlib import Path as _P
     src = (_P(__file__).resolve().parents[1] / "mini_app" / "screens" / "proxy_history.js").read_text("utf-8")
-    assert 'id="pxhMore"' in src
-    assert "Загрузить ещё" in src
-    assert "pxhMore()" in src
+    assert "UI.more" in src and "fn: 'pxhMore'" in src
+    assert 'id="pxhMore"' not in src
