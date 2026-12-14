@@ -252,7 +252,7 @@ for(const width of [320,390]){
 
 for(const width of [320,390]){
   test(`${width}px: bot paging keeps keyboard focus through status, retry and final page`,async t=>{
-    const {p,next,writes}=await fixture(t,width,false);
+    const {p,next,reads,writes}=await fixture(t,width,false);
     const first=bots('Fixture kept bot',45,3);
     await (await next()).reply(first);
     await list(p).getByText('Fixture kept bot',{exact:true}).waitFor({state:'attached'});
@@ -265,6 +265,9 @@ for(const width of [320,390]){
     const loading=p.locator('#botLoadMore').getByRole('status');
     await loading.getByText('Загружаем ещё…',{exact:true}).waitFor();
     assert.ok(await loading.evaluate(el=>el===document.activeElement));
+    // The local lock still blocks re-entry while this page is pending.
+    await p.evaluate(()=>loadMoreBots());
+    assert.deepEqual(reads,[]);
     await fail.reply({error:'offline'},500);
     const retry=p.getByRole('button',{name:/Повторить загрузку/});
     await retry.waitFor();

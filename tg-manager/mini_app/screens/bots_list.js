@@ -25,20 +25,11 @@ async function loadBots() {
     document.getElementById('botSearch')?.insertAdjacentHTML('afterend',
       '<button class="btn btn-s" id="botCatalogGo" onclick="botCatalogGo(this)">Поиск по всем своим ботам</button>');
   }
-  // Keep current page rows on a transient refresh failure, but never reuse
-  // a bot list persisted by a different application launch.
-  try {
-    const cached = (typeof getCached === 'function') ? getCached('infragram_cache_bots') : null;
-    if (cached?.bots?.length) {
-      BOTS = cached.bots.slice();
-      BOT_TOTAL = cached.total != null ? Number(cached.total) : BOTS.length;
-      BOT_OFFSET = BOTS.length;
-      renderBots();
-      if (typeof uxStale === 'function') uxStale('botList', true);
-    } else {
-      try { localStorage.removeItem('infragram_cache_bots'); } catch (_) {}
-    }
-  } catch (_) {}
+  // The old unscoped disk snapshot may belong to a previous app launch.
+  // Keep the current in-memory pages during a refresh instead of replacing
+  // them with the old first-page cache or changing their paging offset.
+  try { localStorage.removeItem('infragram_cache_bots'); } catch (_) {}
+  if (BOTS.length && typeof uxStale === 'function') uxStale('botList', true);
   try {
     const d = await api('/api/miniapp/bots?limit=' + BOT_PAGE + '&offset=0' + sort);
     if (gen!==_botListGen) return;
@@ -51,7 +42,6 @@ async function loadBots() {
     if (cntEl) cntEl.textContent = _botsCountLabel(BOT_TOTAL);
     renderBotFilterChips();
     renderBots();
-    if (typeof setCache === 'function') setCache('infragram_cache_bots', {bots:BOTS.slice(0,60), total:BOT_TOTAL});
     if (typeof uxStale === 'function') uxStale('botList', false);
   } catch(e) {
     if (gen!==_botListGen) return;
@@ -70,13 +60,19 @@ async function loadBots() {
 // и кнопка перезапрашивала срез побольше: 500, потом 1000, потом 1500 — те же
 // строки заново, и всё это с потолком 5000, за которым боты были недостижимы.
 // Выбор хранится по bot_id, догрузка его не рвёт.
-async function loadMoreBots() {
+function loadMoreBotsFromButton(button) {
+  // The shared guard disables the button before running, which can blur it.
+  const wasFocused = document.activeElement === button;
+  return uxMoreGuard(button, () => loadMoreBots(wasFocused));
+}
+
+async function loadMoreBots(wasFocused = false) {
   if (_botListBusy || BOT_LOADING || BOTS.length >= BOT_TOTAL) return;
   const gen=_botListGen, sort=fleetSortQS('bots');
   if (sort!==_botListSort) return;
   BOT_LOADING = true;
   const box = document.getElementById('botLoadMore');
-  const hadFocus = box?.contains(document.activeElement);
+  const hadFocus = wasFocused || box?.contains(document.activeElement);
   if (box) box.innerHTML = '<p role="status" tabindex="-1" class="lst-more-note">Загружаем ещё…</p>';
   const status = box?.firstElementChild;
   if (hadFocus) status?.focus({preventScroll:true});
@@ -158,7 +154,7 @@ function renderBotLoadMore(shownCount) {
   if (!box) return;
   const loaded = BOTS.length;
   if (loaded && _botListSort!==fleetSortQS('bots')) {
-    box.innerHTML=`<div class="lst-more-note">${_botListSort===null?'Показан сохранённый список.':'Показан прежний порядок списка.'}</div>`
+    box.innerHTML='<div class="lst-more-note">Показан прежний порядок списка.</div>'
       + '<button class="btn btn-s" onclick="loadBots()" style="width:100%;font-size:var(--fs-md);padding:10px">↺ Повторить обновление</button>';
     return;
   }
@@ -175,7 +171,7 @@ function renderBotLoadMore(shownCount) {
     ? `Найдено ${shownCount!=null?shownCount:0} среди загруженных ${loaded} из ${BOT_TOTAL}.`
     : '';
   box.innerHTML = (note ? `<div class="lst-more-note">${esc(note)}</div>` : '')
-    + `<button class="btn btn-s" onclick="uxMoreGuard(this,()=>(loadMoreBots()))" style="width:100%;font-size:var(--fs-md);padding:10px">Загрузить ещё · показано ${loaded} из ${BOT_TOTAL}</button>`;
+    + `<button class="btn btn-s" onclick="loadMoreBotsFromButton(this)" style="width:100%;font-size:var(--fs-md);padding:10px">Загрузить ещё · показано ${loaded} из ${BOT_TOTAL}</button>`;
 }
 
 // Скан флота на ботов: спрашивает @BotFather от лица каждого аккаунта.
