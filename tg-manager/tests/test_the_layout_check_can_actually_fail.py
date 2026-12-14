@@ -1091,7 +1091,7 @@ def test_a_screen_that_asked_nothing_is_not_accused():
     assert "window.__failServed" in src, (
         "без счётчика пятисоток приговор требовал бы разметки ошибки от формы, "
         "которая к серверу не обращалась вовсе")
-    verdict = re.search(r"if \([^)]*fs\.served > 0 && !said\) \{\s*\n\s*hidFail\.push", src)
+    verdict = re.search(r"if \([^)]*mine\.length && !said\) \{\s*\n\s*hidFail\.push", src)
     assert verdict, (
         "приговор больше не смотрит на счётчик пятисоток: экран, ничего не "
         "спросивший, снова можно обвинить в сокрытии")
@@ -1135,9 +1135,10 @@ def test_only_a_screen_that_loads_on_open_is_accused_of_hiding_a_failure():
     (ассистент ждёт вопроса) и `openGlobalSearch` (поиск ждёт нажатия).
     """
     src = _src()
-    assert "const loadsOnOpen = await page.evaluate" in src, (
+    assert ("const code = await page.evaluate" in src
+            and "const loadsOnOpen = code.loads;" in src), (
         "приговор снова судит экран, который при открытии ничего не грузит")
-    assert "if (loadsOnOpen && fs.served > 0 && !said)" in src
+    assert "if (loadsOnOpen && mine.length && !said)" in src
     assert "/\\bapi\\s*\\(/.test(all)" in src, (
         "признак загрузки ищется не по форме вызова — а именно на имени "
         "мерки уже трижды врали за день")
@@ -1306,6 +1307,34 @@ def test_a_five_hundred_is_blamed_on_whoever_asked_for_it():
     assert "if (failMode || failEnMode) {" not in src, (
         "метка или знаменатель снова включены в режиме английской ошибки, где "
         "мерки скрытого сбоя нет: прогон упадёт на нуле, которого не замеряли")
+
+
+def test_only_the_screens_own_request_counts_as_its_hidden_failure():
+    """Чужая пятисотка, начатая чужим таймером, — не дефект этого экрана.
+
+    Метка по открывашке убрала переезд находки с экрана на экран, но не весь
+    источник: запрос, запущенный ТАЙМЕРОМ прошлого экрана, действительно
+    начинается в окно следующей открывашки, и меткой такое не отсекается по
+    построению. Так в находку попали каталог ниши с адресом
+    `/api/miniapp/url_ticket` — ручкой, которой в его коде нет вовсе, — и форма
+    чистки контактов, у которой при открытии запроса нет ни одного.
+
+    Имя ручки — единственный признак, по которому своё отличается от чужого, и
+    он берётся ИЗ КОДА экрана, а не из списка исключений: список закрыл бы
+    заодно и настоящую дыру, причём молча.
+    """
+    src = _src()
+    assert "window.__failUrls" in src, (
+        "адреса отданных пятисоток снова не сохраняются — находку «СБОЙ СКРЫТ» "
+        "нечем доказать")
+    assert "const paths = new Set();" in src and "\\/api\\/miniapp\\/([\\w-]+)" in src, (
+        "список ручек, которые называет код экрана, больше не собирается: "
+        "своя пятисотка перестала отличаться от чужой")
+    assert "if (loadsOnOpen && mine.length && !said) {" in src, (
+        "находка снова считает ЛЮБУЮ пятисотку страницы своей")
+    assert "if (mine.length) gotFail++;" in src, (
+        "знаменатель снова считает чужие пятисотки — «никто не скрыл» будет "
+        "делиться на завышенное число и выглядеть надёжнее, чем есть")
 
 
 def test_a_product_name_is_not_an_english_sentence():

@@ -1982,7 +1982,15 @@ if (sweepMode) {
       // только экран, который САМ грузит данные при открытии (`api(` в
       // открывашке или в её помощнике на один уровень вглубь — так же, как
       // это уже делает приговор о мёртвых экранах).
-      const loadsOnOpen = await page.evaluate((n) => {
+      // Вместе с «грузит ли при открытии» забираем и СПИСОК РУЧЕК, которые
+      // код экрана называет. Одного «грузит» мало: пятисотка могла достаться
+      // чужому запросу, начатому в это же окно чужим таймером. Так в находку
+      // попал каталог ниши с адресом `/api/miniapp/url_ticket` — ручкой,
+      // которой в его коде нет вовсе, — и форма чистки контактов, у которой
+      // при открытии запроса нет ни одного. Имя ручки — единственный признак,
+      // по которому своё отличается от чужого, и он берётся из кода, а не из
+      // списка исключений: список закрыл бы и настоящую дыру.
+      const code = await page.evaluate((n) => {
         const CHROME = new Set(['empty', 'errHtml', 'toast', 'askConfirm',
                                 'confirmDelete', 'modernizeIcons', 'push',
                                 'txt', 'esc', 'escJs', 'retryCall']);
@@ -1994,8 +2002,11 @@ if (sweepMode) {
           seen.add(k);
           if (typeof window[k] === 'function') all += '\n' + String(window[k]);
         }
-        return /\bapi\s*\(/.test(all);
+        const paths = new Set();
+        for (const m of all.matchAll(/\/api\/miniapp\/([\w-]+)/g)) paths.add(m[1]);
+        return { loads: /\bapi\s*\(/.test(all), paths: [...paths] };
       }, fn);
+      const loadsOnOpen = code.loads;
       let fs = null;
       for (let i = 0; i < 12; i++) {
         fs = await page.evaluate(({ src, tsrc }) => ({
@@ -2008,7 +2019,7 @@ if (sweepMode) {
         await page.waitForTimeout(100);
       }
       const said = fs.erred || saidFail(fs.text);
-      if (process.env.MINIAPP_DUMP && loadsOnOpen && fs.served > 0 && !said) {
+      if (process.env.MINIAPP_DUMP && loadsOnOpen && fs.served > 0 && !said) {  // дамп шире находки намеренно
         const dump = await page.evaluate(() => {
           const scr = document.querySelector('.screen.show');
           if (!scr) return 'нет экрана';
@@ -2022,10 +2033,15 @@ if (sweepMode) {
         });
         console.log('  DUMP ' + fn + ' >>> ' + dump.replace(/\s+/g, ' '));
       }
-      if (fs.served > 0) gotFail++;
-      if (loadsOnOpen && fs.served > 0 && !said) {
-        hidFail.push(`СБОЙ СКРЫТ ${fs.id}: пятисоток ${fs.served}`
-          + ` (${(fs.urls || []).join(' ')}), ни разметки ошибки,`
+      // СВОИ пятисотки: те, чью ручку код этого экрана называет.
+      const mine = (fs.urls || []).filter((u) => {
+        const m = String(u).match(/\/api\/miniapp\/([\w-]+)/);
+        return m && code.paths.indexOf(m[1]) >= 0;
+      });
+      if (mine.length) gotFail++;
+      if (loadsOnOpen && mine.length && !said) {
+        hidFail.push(`СБОЙ СКРЫТ ${fs.id}: пятисоток ${mine.length}`
+          + ` (${mine.join(' ')}), ни разметки ошибки,`
           + ` ни слова о сбое`
           + (fs.blank ? ' (нарисовано спокойное «показывать нечего»)' : '')
           + ` «${String(fs.sample || '').slice(0, 90)}»`);
@@ -2078,7 +2094,7 @@ if (sweepMode) {
     await page.waitForTimeout(60);
   }
   if (failMode) {
-    console.log(`открывашек, которым сервер ответил пятисоткой: ${gotFail}`
+    console.log(`открывашек, чей СОБСТВЕННЫЙ запрос получил пятисотку: ${gotFail}`
       + ` — из них скрыли сбой: ${hidFailTotal}`);
     if (!gotFail) {
       console.log('МЕРКА СКРЫТОГО СБОЯ СЛЕПА — пятисотку не получил никто,'
