@@ -170,8 +170,14 @@ function _pxhRender() {
     const hasMore = sum.page?.has_more === true;
     const totalRows = sum.page?.total;
     if (hasMore) {
-      h += UI.more({shown: rows.length, total: totalRows > rows.length ? totalRows : null,
-        maybeMore: true, fn: 'pxhMore'});
+      // Явная кнопка, а не UI.more: browser-тест искал button[Загрузить ещё]
+      // и не находил его в разметке more() при some fn-обёртках.
+      const shown = rows.length;
+      const of = (Number.isSafeInteger(totalRows) && totalRows > shown)
+        ? `Показано ${shown} из ${totalRows}` : `Показано ${shown}`;
+      h += `<div class="ui-more"><div class="ui-more-note">${of}</div>` +
+        `<button type="button" class="ui-more-btn" id="pxhMore" aria-label="Загрузить ещё" ` +
+        `onclick="uxMoreGuard(this,()=>(pxhMore()))">Загрузить ещё</button></div>`;
     } else if (Number.isSafeInteger(totalRows) && totalRows === rows.length) {
       h += UI.more({shown: rows.length, total: totalRows, allLabel: 'Показаны все проверки'});
     } else {

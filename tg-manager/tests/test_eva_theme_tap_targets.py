@@ -63,3 +63,12 @@ def test_pin_repaint_queries_are_lazy_quiet():
     for fn in ("markDrawerActive", "renderFrequent"):
         body = src.split("function " + fn, 1)[1].split("\nfunction ", 1)[0]
         assert "__lzQuiet" in body, f"{fn} не обёрнут в __lzQuiet"
+
+
+def test_proxy_history_renders_explicit_load_more_button():
+    """Кнопка догрузки истории прокси — явный #pxhMore, не только UI.more."""
+    from pathlib import Path as _P
+    src = (_P(__file__).resolve().parents[1] / "mini_app" / "screens" / "proxy_history.js").read_text("utf-8")
+    assert 'id="pxhMore"' in src
+    assert "Загрузить ещё" in src
+    assert "pxhMore()" in src

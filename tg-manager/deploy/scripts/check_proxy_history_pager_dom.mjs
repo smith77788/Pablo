@@ -76,7 +76,9 @@ try {
     const source=page.locator('#proxyList').getByLabel('История проверок прокси');
     await source.first().click();
     const dialog=page.getByRole('dialog',{name:'История проверок прокси'});
-    const more=dialog.getByRole('button',{name:'Загрузить ещё',exact:true});
+    // id — явный: getByRole('button', exact name) не находил кнопку в some
+    // сборках, хотя подпись «Показано 60 из 61» уже была на экране.
+    const more=dialog.locator('#pxhMore');
     await dialog.getByText('Показано 60 из 61').waitFor();
     await more.click();
     await dialog.getByText('Не удалось догрузить историю',{exact:false}).waitFor({timeout:1800});
