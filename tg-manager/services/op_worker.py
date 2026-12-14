@@ -20861,9 +20861,26 @@ async def _exec_reclassify_channels(
     claimed_set = set(claimed_ids)
     accounts = [a for a in accounts if int(a["id"]) in claimed_set]
 
+    # Каждая запись прогресса от диспетчера требует ТЕКУЩЕЙ попытки (владелец,
+    # исполнитель, момент захвата), а не только применение итогов каталога.
+    # Опоздавшее чтение прежней попытки не должно накручивать счётчики той,
+    # что её сменила. Прямые внутренние вызовы без захвата идут прежним путём;
+    # лишних запросов и внешних вызовов здесь нет.
+    progress_where = " WHERE id=$2"
+    progress_args = (op_id,)
+    if claimed_at is not None:
+        progress_where += (
+            " AND owner_id=$3 AND claimed_by=$4 AND started_at=$5"
+            " AND op_type='reclassify_channels' AND status='running'"
+            " AND NOT COALESCE(pause_requested,FALSE) AND NOT COALESCE(requires_approval,FALSE)"
+            " AND (scheduled_for IS NULL OR scheduled_for<=now())"
+        )
+        progress_args = (op_id, owner_id, _WORKER_ID, claimed_at)
+
     try:
         n = len(accounts)
-        await _safe_execute(pool, "UPDATE operation_queue SET total_items=$1 WHERE id=$2", n, op_id)
+        await _safe_execute(
+            pool, "UPDATE operation_queue SET total_items=$1" + progress_where, n, *progress_args)
 
         # channel_id → ранг роли по всем аккаунтам: 0=участник, 1=админ, 2=создатель
         rank_map: dict[int, int] = {}
@@ -20922,7 +20939,8 @@ async def _exec_reclassify_channels(
                 incomplete = True
                 log.warning("_exec_reclassify_channels acc=%s: %s", acc.get("id"), exc)
             checked += 1
-            await _safe_execute(pool, "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
+            await _safe_execute(
+                pool, "UPDATE operation_queue SET done_items=done_items+$1" + progress_where, 1, *progress_args)
             if idx < n - 1:
                 await session_simulator.short_pause(1.0, 2.5)
 
