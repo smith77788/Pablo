@@ -93,9 +93,9 @@ function _ccOnTop() {
 
 function _ccAutoRow() {
   const t = new Date().toLocaleTimeString('ru-RU', {hour: '2-digit', minute: '2-digit'});
-  return '<label style="display:flex;gap:8px;align-items:center;font-size:var(--fs-sm);color:var(--hint);margin:0 2px 10px">' +
+  return '<label class="u-gap-8 u-ai-center u-text-sm u-c-hint" style="display:flex;margin:0 2px 10px">' +
     '<input type="checkbox" id="ccAuto"' + (_ccAutoOn() ? ' checked' : '') + ' onchange="ccSetAuto(this.checked)">' +
-    '<span style="flex:1">Обновлять каждую минуту</span><span id="ccUpdated">обновлено в ' + t + '</span></label>';
+    '<span class="u-f-1">Обновлять каждую минуту</span><span id="ccUpdated">обновлено в ' + t + '</span></label>';
 }
 
 function ccSetAuto(on) {
@@ -166,9 +166,9 @@ function _ccBar(label, value, total, color, onclick) {
   // нажатия дорастает до 44.
   return `<div${tap} style="${onclick ? 'cursor:pointer;' : ''}margin:0;` +
     `${onclick ? 'padding:8px 0;min-height:44px;box-sizing:border-box' : 'padding:7px 0'}">` +
-    '<div style="display:flex;justify-content:space-between;font-size:var(--fs-sm);margin-bottom:3px">' +
-    `<span style="color:var(--hint)">${esc(label)}${onclick ? ' \u203a' : ''}</span>` +
-    `<span style="font-weight:700;color:var(--fg)">${Number(value) || 0}</span></div>` +
+    '<div class="u-jc-space-between u-text-sm u-mb-3" style="display:flex">' +
+    `<span class="u-c-hint">${esc(label)}${onclick ? ' \u203a' : ''}</span>` +
+    `<span class="u-c-fg" style="font-weight:700">${Number(value) || 0}</span></div>` +
     '<div style="height:8px;border-radius:6px;background:rgba(128,128,128,.15);overflow:hidden">' +
     `<div style="height:100%;width:${pct}%;background:${color};border-radius:6px"></div></div></div>`;
 }
@@ -218,19 +218,19 @@ function _ccRender(d) {
         // композера («Вставить шаблон» в кампании).
         return `<div${tap} style="${cur}display:flex;align-items:center;gap:6px;font-size:var(--fs-sm);margin:0;padding:9px 0;min-height:34px;box-sizing:border-box">` +
           `<span style="width:10px;height:10px;border-radius:3px;background:${st.c};flex:0 0 auto"></span>` +
-          `<span style="color:var(--hint);flex:1">${esc(st.label)}</span>` +
-          `<span style="font-weight:700;color:var(--fg)">${a.count}</span>` +
-          (st.go ? '<span style="color:var(--hint)">\u203a</span>' : '') + '</div>';
+          `<span class="u-c-hint u-f-1">${esc(st.label)}</span>` +
+          `<span class="u-c-fg" style="font-weight:700">${a.count}</span>` +
+          (st.go ? '<span class="u-c-hint">\u203a</span>' : '') + '</div>';
       }).join('')
-    : '<div style="color:var(--hint);font-size:var(--fs-sm)">Нет аккаунтов</div>';
+    : '<div class="u-c-hint u-text-sm">Нет аккаунтов</div>';
   // Запрос считает только is_active=TRUE — подпись «всего» обещала больше,
   // чем показывает: отключённые аккаунты в кольцо не попадают вовсе.
   const accCard = _ccCard('👤 Аккаунты по статусам',
-    '<div style="display:flex;align-items:center;gap:12px">' +
+    '<div class="u-ai-center u-gap-12" style="display:flex">' +
     `<div onclick="healthGoAccounts('all','')" role="button" tabindex="0" style="cursor:pointer">` +
     _ccDonut(donutParts, String(accTotal), 'в работе') + '</div>' +
-    `<div style="flex:1;min-width:0">${legend}</div></div>` +
-    '<div style="font-size:var(--fs-xs);color:var(--hint);margin-top:8px">Отключённые аккаунты в кольцо не входят. Нажмите на срез — откроется список.</div>');
+    `<div class="u-f-1 u-minw-0">${legend}</div></div>` +
+    '<div class="u-text-xs u-c-hint u-mt-8">Отключённые аккаунты в кольцо не входят. Нажмите на срез — откроется список.</div>');
 
   // ── Прокси-пул ──
   const pt = prx.total || 0;
@@ -239,7 +239,7 @@ function _ccRender(d) {
     _ccBar('Мёртвые', prx.dead || 0, pt, '#ef4444', _ccPool('dead')) +
     _ccBar('Назначены аккаунтам', prx.assigned || 0, pt, '#38bdf8', _ccPool('all')) +
     _ccBar('Резервные', prx.backup || 0, pt, '#f59e0b', _ccPool('backup')) +
-    '<div style="font-size:var(--fs-xs);color:var(--hint);margin-top:6px">Всего прокси: ' +
+    '<div class="u-text-xs u-c-hint u-mt-6">Всего прокси: ' +
     `<b>${pt}</b> · нажмите на строку, чтобы открыть пул</div>`);
 
   // ── Health-гейдж (trust_score 0–100) ──
@@ -249,9 +249,9 @@ function _ccRender(d) {
   const gauge = _ccDonut([{ value: avg, color: gcol }, { value: 100 - avg, color: 'rgba(0,0,0,0)' }],
                          String(avg), 'доверие');
   const healthCard = _ccCard('❤️ Здоровье сетки',
-    '<div style="display:flex;align-items:center;gap:12px">' +
+    '<div class="u-ai-center u-gap-12" style="display:flex">' +
     '<div onclick="openHealth()" role="button" tabindex="0" style="cursor:pointer">' + gauge + '</div>' +
-    '<div style="flex:1">' +
+    '<div class="u-f-1">' +
     _ccBar('Здоровы (≥70)', hl.good || 0, hTotal, '#3bb6a6', 'openHealth()') +
     _ccBar('Внимание (40–69)', hl.warn || 0, hTotal, '#f59e0b', 'openHealth()') +
     _ccBar('Риск (<40)', hl.bad || 0, hTotal, '#ef4444', 'openHealth()') +
@@ -264,22 +264,22 @@ function _ccRender(d) {
         const hDone = Math.round(_n(o.done) / maxOps * 60);
         const hFail = Math.round(_n(o.failed) / maxOps * 60);
         return '<div style="flex:1;display:flex;flex-direction:column;align-items:center;gap:3px">' +
-          '<div style="display:flex;flex-direction:column;justify-content:flex-end;height:64px;width:60%">' +
+          '<div class="u-fd-column u-jc-flex-end" style="display:flex;height:64px;width:60%">' +
           `<div style="background:#ef4444;height:${hFail}px;border-radius:3px 3px 0 0" title="ошибок ${_n(o.failed)}"></div>` +
           `<div style="background:#3bb6a6;height:${hDone}px;border-radius:${hFail?0:'3px 3px 0 0'}" title="успешно ${_n(o.done)}"></div>` +
           '</div>' +
-          `<div style="font-size:var(--fs-xs);color:var(--hint)">${esc(o.day)}</div></div>`;
+          `<div class="u-text-xs u-c-hint">${esc(o.day)}</div></div>`;
       }).join('')
-    : '<div style="color:var(--hint);font-size:var(--fs-sm)">Нет операций за 7 дней</div>';
+    : '<div class="u-c-hint u-text-sm">Нет операций за 7 дней</div>';
   const opsCard = _ccCard('⚙️ Операции за 7 дней',
     '<div onclick="openOps()" role="button" tabindex="0" ' +
     `style="cursor:pointer;display:flex;align-items:flex-end;gap:4px;min-height:76px">${bars}</div>` +
-    '<div style="display:flex;gap:14px;margin-top:8px;font-size:var(--fs-xs);color:var(--hint)">' +
+    '<div class="u-mt-8 u-text-xs u-c-hint" style="display:flex;gap:14px">' +
     '<span><span style="color:#3bb6a6">■</span> успешно</span>' +
     '<span><span style="color:#ef4444">■</span> ошибки</span>' +
-    '<span onclick="openOps()" role="button" tabindex="0" style="cursor:pointer;margin-left:auto;display:inline-flex;align-items:center;min-height:32px">' +
-    `▶ выполняется: <b style="color:var(--fg)">${now.running || 0}</b> · ` +
-    `⏳ в очереди: <b style="color:var(--fg)">${now.pending || 0}</b> \u203a</span></div>`);
+    '<span class="u-ml-auto u-ai-center" onclick="openOps()" role="button" tabindex="0" style="cursor:pointer;display:inline-flex;min-height:32px">' +
+    `▶ выполняется: <b class="u-c-fg">${now.running || 0}</b> · ` +
+    `⏳ в очереди: <b class="u-c-fg">${now.pending || 0}</b> \u203a</span></div>`);
 
   return accCard + healthCard + prxCard + opsCard;
 }

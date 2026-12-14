@@ -23,6 +23,13 @@ _THRESHOLD = 10  # класс, используемый чаще, обязан �
 def _load():
     html = open(_HTML, encoding="utf-8").read()
     styles = "".join(re.findall(r"<style[^>]*>(.*?)</style>", html, re.DOTALL))
+    # Подключённые таблицы (ui_kit.css — компоненты, ui_utils.css — классы-
+    # утилиты u-…): класс, определённый там, определён.
+    app = os.path.dirname(_HTML)
+    for href in re.findall(r'<link rel="stylesheet" href="([\w.-]+\.css)">', html):
+        path = os.path.join(app, href)
+        if os.path.exists(path):
+            styles += open(path, encoding="utf-8").read()
     defined = set(re.findall(r"\.([a-zA-Z_][\w-]*)", styles))
     body = re.sub(r"<style[^>]*>.*?</style>", "", html, flags=re.DOTALL)
     used = {}

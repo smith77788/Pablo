@@ -110,7 +110,7 @@ async function loadMoreBots() {
     toast('⚠️ '+(errRu(e,'Ошибка')));
     // Не оставляем застрявшую крутилку: у сценария всегда есть видимый выход.
     const focus = restore();
-    if (box) box.innerHTML = '<button class="btn btn-s" onclick="loadMoreBots()" style="width:100%;font-size:var(--fs-md);padding:10px">↺ Повторить загрузку</button>';
+    if (box) box.innerHTML = '<button class="btn btn-s u-w-100p u-text-md" onclick="loadMoreBots()" style="padding:10px">↺ Повторить загрузку</button>';
     focus();
   } finally { if (gen===_botListGen) BOT_LOADING = false; }
 }
@@ -159,7 +159,7 @@ function renderBotLoadMore(shownCount) {
   const loaded = BOTS.length;
   if (loaded && _botListSort!==fleetSortQS('bots')) {
     box.innerHTML=`<div class="lst-more-note">${_botListSort===null?'Показан сохранённый список.':'Показан прежний порядок списка.'}</div>`
-      + '<button class="btn btn-s" onclick="loadBots()" style="width:100%;font-size:var(--fs-md);padding:10px">↺ Повторить обновление</button>';
+      + '<button class="btn btn-s u-w-100p u-text-md" onclick="loadBots()" style="padding:10px">↺ Повторить обновление</button>';
     return;
   }
   if (!loaded || loaded >= BOT_TOTAL) { box.innerHTML=''; return; }
@@ -327,7 +327,7 @@ function renderBots() {
   // единственной кнопкой пустого экрана.
   const _tools = document.getElementById('botTools');
   if (_tools) _tools.style.display = BOTS.length ? '' : 'none';
-  if (!BOTS.length) { wrap.className=''; wrap.innerHTML = empty('🤖','Подключите первого бота','Вставьте токен от @BotFather — и бот сразу начнёт принимать подписчиков, отвечать клиентам и делать рассылки. Нет бота? Создайте его в «Фабрике ботов» или найдите уже созданные с ваших аккаунтов',{label:'🔑 Подключить по токену',fn:'openBotAddModal()'}) + '<div style="display:flex;gap:8px;justify-content:center;margin-top:10px"><button class="btn btn-s" style="font-size:var(--fs-md);padding:9px 14px" onclick="openBotFactory()">🏭 Фабрика ботов</button><button class="btn btn-s" style="font-size:var(--fs-md);padding:9px 14px" onclick="scanFleetBots()">🔍 Найти на флоте</button></div>'; renderBotLoadMore(0); return; }
+  if (!BOTS.length) { wrap.className=''; wrap.innerHTML = empty('🤖','Подключите первого бота','Вставьте токен от @BotFather — и бот сразу начнёт принимать подписчиков, отвечать клиентам и делать рассылки. Нет бота? Создайте его в «Фабрике ботов» или найдите уже созданные с ваших аккаунтов',{label:'🔑 Подключить по токену',fn:'openBotAddModal()'}) + '<div class="u-gap-8 u-jc-center u-mt-10" style="display:flex"><button class="btn btn-s u-text-md" style="padding:9px 14px" onclick="openBotFactory()">🏭 Фабрика ботов</button><button class="btn btn-s u-text-md" style="padding:9px 14px" onclick="scanFleetBots()">🔍 Найти на флоте</button></div>'; renderBotLoadMore(0); return; }
   const _list = _botsFiltered();
   // Пустой результат поиска ≠ «ботов нет»: разные причины, разный выход.
   if (!_list.length) {

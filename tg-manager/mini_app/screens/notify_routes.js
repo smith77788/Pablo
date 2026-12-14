@@ -46,8 +46,8 @@ async function _nrLoad() {
     if (!_nrCurrent(seq)) return;
     if (_nrEdit) { toast(errRu(e)); return; }
     _nrModal('<div class="modal-title">📡 Каналы уведомлений</div>' +
-      `<div style="color:var(--red);font-size:var(--fs-base);padding:8px 0">${esc(errRu(e, 'Не удалось загрузить'))}</div>` +
-      '<button class="btn btn-s" style="width:100%" onclick="_nrLoad()">Повторить</button>');
+      `<div class="u-c-red u-text-base" style="padding:8px 0">${esc(errRu(e, 'Не удалось загрузить'))}</div>` +
+      '<button class="btn btn-s u-w-100p" onclick="_nrLoad()">Повторить</button>');
   }
 }
 
@@ -66,7 +66,7 @@ function _nrBotName(id) {
 
 function _nrHowTo() {
   const d = _nrData || {};
-  return `<p class="li-sub" style="white-space:normal">
+  return `<p class="li-sub u-ws-normal">
     Дайте ${d.bot_username ? '@' + esc(d.bot_username) : 'главному боту'} право публикации в своём канале.
     ${d.add_url ? `<span><a href="${esc(d.add_url)}" onclick="try{tg.openTelegramLink('${escJs(d.add_url)}');return false}catch(_){return true}" style="color:var(--accent)">➕ Добавить бота в канал</a> · <button class="btn btn-s" onclick="_nrLoad()">Обновить</button></span>` : ''}
   </p>`;
@@ -84,14 +84,14 @@ function _nrRenderList() {
         <div class="li-name">${esc(r.name || r.chat_title || 'Канал #' + r.chat_id)}</div>
         <div class="li-sub">${r.enabled ? 'Включён' : 'На паузе'} · ${esc(r.chat_title || String(r.chat_id))} · ${esc(bots)}</div>
         <div class="li-sub">${esc(events)}${r.details === false ? ' · только счётчик' : ''}${r.mute_dm ? ' · без лички' : ''}</div>
-        ${r.last_error ? `<div class="li-sub" style="color:var(--red)">⚠️ ${esc(r.last_error)}</div>` : ''}
+        ${r.last_error ? `<div class="li-sub u-c-red">⚠️ ${esc(r.last_error)}</div>` : ''}
       </button>
       <button class="btn btn-s" style="min-height:44px;min-width:44px" aria-label="${r.enabled ? 'Поставить на паузу' : 'Включить'}" onclick="nrouteQuickToggle(${Number(r.id)}, this)">${r.enabled ? '⏸' : '▶'}</button></div>`;
   }).join('');
   _nrModal(`<div class="modal-title">📡 Каналы уведомлений</div>
     ${routes.length ? `<div class="lst">${rows}</div>` : '<p class="li-sub">Маршрутов пока нет.</p>'}
-    <button class="btn btn-p" style="width:100%;margin-top:10px" onclick="nrouteOpen(0)">Новый маршрут</button>
-    <button class="btn btn-s" style="width:100%;min-height:44px;margin-top:8px" onclick="_nrCrmAlerts()">Входящие CRM в личке бота</button>
+    <button class="btn btn-p u-w-100p u-mt-10" onclick="nrouteOpen(0)">Новый маршрут</button>
+    <button class="btn btn-s u-w-100p u-mt-8" style="min-height:44px" onclick="_nrCrmAlerts()">Входящие CRM в личке бота</button>
     ${_nrHowTo()}`);
 }
 
@@ -142,7 +142,7 @@ function _nrRenderEdit() {
   const chatOpts = (hasChat ? '' : '<option value="">Выберите доступный канал</option>') + chats.map(c => `<option value="${esc(String(c.chat_id))}" ${String(c.chat_id) === String(r.chat_id) ? 'selected' : ''}>${esc(c.title)}</option>`).join('');
   const all = r.bot_ids == null;
   const sel = new Set((r.bot_ids || []).map(Number));
-  const check = (label, on, fn) => `<label class="chk-row" style="display:flex;align-items:center;gap:8px;min-height:44px;border-bottom:1px solid var(--sep);overflow-wrap:anywhere">
+  const check = (label, on, fn) => `<label class="chk-row u-ai-center u-gap-8 u-ow-anywhere" style="display:flex;min-height:44px;border-bottom:1px solid var(--sep)">
     <input type="checkbox" ${on ? 'checked' : ''} onchange="${fn}">
     <span>${label}</span></label>`;
   const botRows = all ? '' : [{bot_id: 0, title: 'Главный бот'}].concat(d.bots || []).map(b =>
@@ -153,10 +153,10 @@ function _nrRenderEdit() {
   _nrModal(`<div class="modal-title">${r.id ? 'Настройка маршрута' : 'Новый маршрут'}</div>
     <fieldset id="nrFields" style="border:0;padding:0;margin:0;min-width:0">
     <input style="${field}" maxlength="60" aria-label="Название маршрута" placeholder="Название" value="${esc(r.name || '')}" oninput="_nrEdit.name=this.value">
-    <div class="sec" style="margin:10px 0 4px">Куда слать</div>
-    ${chats.length ? `<select aria-label="Канал назначения" style="${field}" onchange="_nrEdit.chat_id=Number(this.value)">${chatOpts}</select>` : '<div style="font-size:var(--fs-base);color:var(--red)">Нет подключённых каналов</div>'}
+    <div class="sec u-m-10-0-4">Куда слать</div>
+    ${chats.length ? `<select aria-label="Канал назначения" style="${field}" onchange="_nrEdit.chat_id=Number(this.value)">${chatOpts}</select>` : '<div class="u-text-base u-c-red">Нет подключённых каналов</div>'}
     ${_nrHowTo()}
-    <div class="sec" style="margin:10px 0 4px">Какие боты</div>
+    <div class="sec u-m-10-0-4">Какие боты</div>
     ${check('Все боты (включая новые)', all, 'nrouteAllBots(this.checked)')}
     <div style="max-height:220px;overflow:auto">${botRows}</div>
     <div class="sec">События</div>${evRows}
@@ -164,11 +164,11 @@ function _nrRenderEdit() {
     ${check('Без копии в личку, если доставлено в канал', r.mute_dm, '_nrEdit.mute_dm=this.checked')}
     ${check('Маршрут включён', r.enabled, '_nrEdit.enabled=this.checked')}
     <div role="status" id="nrErr" style="color:var(--red);font-size:var(--fs-md);min-height:16px"></div>
-    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">
-      <button class="btn btn-p" style="flex:1 1 100%" onclick="nrouteSave()">Сохранить</button>
+    <div class="u-gap-8 u-fw-wrap u-mt-6" style="display:flex">
+      <button class="btn btn-p u-f-1-1-100p" onclick="nrouteSave()">Сохранить</button>
       ${r.id ? `<button class="btn btn-s" id="nrTestButton" style="flex:1" ${_nrTests.has(Number(r.id)) ? 'disabled' : ''} onclick="nrouteTest(${Number(r.id)}, this)">Проверить сохранённый</button>
       <button class="btn btn-d" style="flex:1" onclick="nrouteDelete(${Number(r.id)})">🗑 Удалить</button>` : ''}
-      <button class="btn btn-s" style="flex:1 1 100%" onclick="nrouteList()">← К списку</button>
+      <button class="btn btn-s u-f-1-1-100p" onclick="nrouteList()">← К списку</button>
     </div></fieldset>`);
 }
 

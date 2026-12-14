@@ -26,9 +26,9 @@ function createTonWalletCore() {
     el.id = 's-tonwallet'; el.className = 'screen';
     el.innerHTML = `<div class="hdr"><button class="back" onclick="back()" aria-label="Назад">←</button><div class="hdr-title">Кошелёк TON</div></div>
       <div class="sub-sb">
-      <div class="card" style="overflow-wrap:anywhere">
+      <div class="card u-ow-anywhere">
         <p>Подключите свой кошелёк через TON Connect. Ключи и средства остаются в вашем кошельке.</p>
-        <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-p" id="tonConnect" onclick="tonWalletConnect()">Подключить кошелёк</button>
+        <div class="u-gap-8 u-fw-wrap" style="display:flex"><button class="btn btn-p" id="tonConnect" onclick="tonWalletConnect()">Подключить кошелёк</button>
         <button class="btn btn-s" id="tonDisconnect" onclick="tonWalletDisconnect()" hidden>Отключить</button></div>
         <p id="tonConnection" class="hint">Кошелёк не подключён</p>
         <form onsubmit="event.preventDefault();tonWalletWatch()">

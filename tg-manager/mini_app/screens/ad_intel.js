@@ -151,10 +151,10 @@ async function adIntelLoad(append) {
     }
     const shown = _adi.offset + items.length;
     const csv = adIntelLoad.items.length
-      ? `<button class="btn btn-s" style="width:100%;margin-top:8px" onclick="adIntelExportCsv()">⬇️ Выгрузить показанное в CSV · ${num(adIntelLoad.items.length)}</button>` : '';
+      ? `<button class="btn btn-s u-w-100p u-mt-8" onclick="adIntelExportCsv()">⬇️ Выгрузить показанное в CSV · ${num(adIntelLoad.items.length)}</button>` : '';
     txt('adIntelMore', (d.has_more
       ? `<button class="btn btn-s" style="width:100%" onclick="uxMoreGuard(this,()=>(adIntelMore()))">Показать ещё · ${num(shown)} из ${num(d.total||0)}</button>`
-      : (d.total ? `<div class="field-note" style="text-align:center">Всего: ${num(d.total)}</div>` : '')) + csv);
+      : (d.total ? `<div class="field-note u-ta-center">Всего: ${num(d.total)}</div>` : '')) + csv);
   } catch (e) {
     if (!append) el.innerHTML = errHtml(errRu(e), 'adIntelReload()');
     else toast('⚠️ ' + errRu(e));
@@ -256,12 +256,12 @@ function adIntelChannelRow(c) {
   const warn = c.last_error ? '⚠️ ' : (flags ? '🚩 ' : '');
   return `
     <div class="row tap" role="button" tabindex="0" onclick="openAdChannel('${escJs(c.username)}')">
-      <div class="row-ico" style="background:var(--bg-yellow-16)">📺</div>
+      <div class="row-ico u-bg-bg-yellow-16">📺</div>
       <div class="row-body">
         <div class="row-name">${warn}${esc(nm)}</div>
         <div class="row-val">${sub}</div>
       </div>
-      <div class="row-right" style="display:flex;align-items:center;gap:5px"><span style="color:var(--orange);font-size:var(--fs-md)" title="Качество для размещения">${(Number(c.quality_score)||0).toFixed(0)}/100</span><span class="chev">›</span></div>
+      <div class="row-right u-ai-center u-gap-5" style="display:flex"><span class="u-c-orange u-text-md" title="Качество для размещения">${(Number(c.quality_score)||0).toFixed(0)}/100</span><span class="chev">›</span></div>
     </div>`;
 }
 
@@ -270,30 +270,30 @@ function adIntelAdvRow(a) {
   const nm = a.kind === 'site' || a.kind === 'invite' ? a.username : '@' + a.username;
   return `
     <div class="row tap" role="button" tabindex="0" onclick="openAdAdvertiser('${escJs(a.username)}')">
-      <div class="row-ico" style="background:var(--bg-violet-16)">${ico}</div>
+      <div class="row-ico u-bg-bg-violet-16">${ico}</div>
       <div class="row-body">
         <div class="row-name">${esc(nm)}</div>
         <div class="row-val">${esc(a.kind_label || '')}${a.kind_label ? ' · ' : ''}${num(a.placements||0)} ${plural(a.placements||0,'размещение','размещения','размещений')} в ${num(a.channels||0)} ${plural(a.channels||0,'канале','каналах','каналах')} · ${num(a.views||0)} просмотров</div>
       </div>
-      <div class="row-right" style="display:flex;align-items:center;gap:5px"><span style="color:var(--hint);font-size:var(--fs-md)">${adiAgo(a.last_seen)}</span><span class="chev">›</span></div>
+      <div class="row-right u-ai-center u-gap-5" style="display:flex"><span class="u-c-hint u-text-md">${adiAgo(a.last_seen)}</span><span class="chev">›</span></div>
     </div>`;
 }
 
 function adIntelAdRow(a, showChannel) {
   const who = a.advertiser
     ? `<span class="tap" role="button" tabindex="0" style="color:var(--accent)" onclick="event.stopPropagation();openAdAdvertiser('${escJs(a.advertiser)}')">${esc(a.advertiser_kind === 'site' || a.advertiser_kind === 'invite' ? a.advertiser : '@' + a.advertiser)}</span>`
-    : '<span style="color:var(--hint)">рекламодатель не определён</span>';
+    : '<span class="u-c-hint">рекламодатель не определён</span>';
   const where = showChannel && a.channel
     ? `<span class="tap" role="button" tabindex="0" onclick="event.stopPropagation();openAdChannel('${escJs(a.channel)}')">в ${esc(a.channel_title || '@' + a.channel)}</span> · ` : '';
-  const badge = a.has_erid ? '<span style="color:var(--green)">erid</span> · ' : '';
+  const badge = a.has_erid ? '<span class="u-c-green">erid</span> · ' : '';
   const why = (a.reasons || []).slice(0, 3).join(', ');
   const open = a.channel && a.msg_id ? `openTgUser('${escJs(a.channel)}/${Number(a.msg_id)}')` : '';
   return `
     <div class="card${open ? ' tap' : ''}" ${open ? `role="button" tabindex="0" onclick="${open}"` : ''} style="margin:0 16px 8px">
-      <div style="font-size:var(--fs-sm);color:var(--hint);margin-bottom:4px">${where}${badge}${adiAgo(a.date)} · ${num(a.views||0)} просмотров · ER ${adiPct(a.er)}</div>
-      <div style="font-size:var(--fs-md);white-space:pre-wrap;max-height:7.5em;overflow:hidden">${esc(a.text || '')}</div>
-      <div style="font-size:var(--fs-sm);margin-top:6px">Рекламодатель: ${who}</div>
-      ${why ? `<div style="font-size:var(--fs-xs);color:var(--hint);margin-top:2px">Почему реклама: ${esc(why)} · уверенность ${Number(a.confidence)||0}%</div>` : ''}
+      <div class="u-text-sm u-c-hint u-mb-4">${where}${badge}${adiAgo(a.date)} · ${num(a.views||0)} просмотров · ER ${adiPct(a.er)}</div>
+      <div class="u-text-md u-ws-pre-wrap" style="max-height:7.5em;overflow:hidden">${esc(a.text || '')}</div>
+      <div class="u-text-sm u-mt-6">Рекламодатель: ${who}</div>
+      ${why ? `<div class="u-text-xs u-c-hint u-mt-2">Почему реклама: ${esc(why)} · уверенность ${Number(a.confidence)||0}%</div>` : ''}
     </div>`;
 }
 
@@ -310,9 +310,9 @@ async function openAdChannel(username) {
     txt('adChanTitle', '📺 ' + esc(c.title || '@' + (c.username || username)));
     const kpi = (v, l) => `<div class="kpi-card"><div class="kpi-val">${v}</div><div class="kpi-lbl">${l}</div></div>`;
     const flags = (c.fraud_flags || []);
-    const err = c.last_error ? `<div class="card" style="margin:0 16px 8px;font-size:var(--fs-md)">⚠️ Последнее обновление не удалось: ${esc(c.last_error)}</div>` : '';
+    const err = c.last_error ? `<div class="card u-m-0-16-8 u-text-md">⚠️ Последнее обновление не удалось: ${esc(c.last_error)}</div>` : '';
     const fraud = flags.length
-      ? `<div class="card" style="margin:0 16px 8px;font-size:var(--fs-md)">🚩 Признаки накрутки:<br>${flags.map(f => '• ' + esc(f)).join('<br>')}</div>`
+      ? `<div class="card u-m-0-16-8 u-text-md">🚩 Признаки накрутки:<br>${flags.map(f => '• ' + esc(f)).join('<br>')}</div>`
       : (c.posts_scanned ? '<div class="field-note" style="padding:0 16px 8px">✅ Признаков накрутки не найдено</div>' : '');
     const advs = (c.advertisers || []).map(a => adIntelAdvRow({
       username: a.username, kind: a.kind, kind_label: a.kind_label,
@@ -321,7 +321,7 @@ async function openAdChannel(username) {
     txt('adChanBody', `
       ${err}
       <div class="kpi-row" style="padding:8px 16px 10px">
-        ${kpi((Number(c.quality_score)||0).toFixed(0) + '<span style="font-size:var(--fs-sm);color:var(--hint)">/100</span>', 'Качество')}
+        ${kpi((Number(c.quality_score)||0).toFixed(0) + '<span class="u-text-sm u-c-hint">/100</span>', 'Качество')}
         ${kpi(num(c.subscribers||0), 'Подписчиков')}
         ${kpi(adiPct(c.reach_rate), 'Охват поста')}
         ${kpi(adiPct(c.engagement_rate), 'Вовлечённость')}
@@ -332,18 +332,18 @@ async function openAdChannel(username) {
         <div class="row"><div class="row-body"><div class="row-name">Реклама</div><div class="row-val">доля среди последних ${num(c.posts_scanned||0)} постов</div></div><div class="row-right">${String(c.ads_per_week||0).replace('.', ',')} в неделю · ${adiPct(c.ad_share, 0)}</div></div>
         <div class="row"><div class="row-body"><div class="row-name">Повторные закупки</div><div class="row-val">рекламодатель вернулся второй раз — значит, канал принёс ему результат</div></div><div class="row-right">${(c.advertisers||[]).length ? num(c.repeat_advertisers||0) + ' из ' + num((c.advertisers||[]).length) + ' · ' + adiPct(c.repeat_share, 0) : '—'}</div></div>
         <div class="row"><div class="row-body"><div class="row-name">Формат рекламы</div><div class="row-val">${c.ads_deleted ? 'удалено каналом: ' + num(c.ads_deleted) + (c.ad_life_median_h != null ? ', живёт ~' + String(c.ad_life_median_h).replace('.', ',') + ' ч' : '') : 'удалённой рекламы не замечено'}</div></div><div class="row-right">${esc(c.ad_format || '—')}</div></div>
-        <div class="row"><div class="row-body"><div class="row-name">Ниши</div></div><div class="row-right" style="max-width:60%;text-align:right">${esc((c.niches||[]).join(', ') || 'не определены')}</div></div>
+        <div class="row"><div class="row-body"><div class="row-name">Ниши</div></div><div class="row-right u-ta-right" style="max-width:60%">${esc((c.niches||[]).join(', ') || 'не определены')}</div></div>
         <div class="row"><div class="row-body"><div class="row-name">Обновлено</div></div><div class="row-right">${c.last_scanned ? adiAgo(c.last_scanned) : '—'}</div></div>
         <label class="row" style="cursor:pointer"><div class="row-body"><div class="row-name">Обновлять раз в сутки</div><div class="row-val">Аккаунт только читает последние посты</div></div><div class="row-right"><input type="checkbox" ${c.auto_rescan ? 'checked' : ''} onchange="adChannelAuto('${escJs(c.username)}', this.checked)"></div></label>
       </div>
       ${fraud}
-      <div style="display:flex;gap:8px;padding:8px 16px">
+      <div class="u-gap-8" style="display:flex;padding:8px 16px">
         <button class="btn btn-p" style="flex:1 1 auto" onclick="adChannelRescan('${escJs(c.username)}')">🔄 Обновить сейчас</button>
         <button class="btn btn-s" style="flex:1 1 auto" onclick="openTgUser('${escJs(c.username)}')">Открыть в Telegram</button>
       </div>
       <div class="sec">Рекламодатели в канале</div>
       <div class="lst">${advs || empty('🏢', 'Рекламодателей не найдено', 'В рекламе этого канала нет ссылок, по которым можно назвать рекламодателя')}</div>
-      <div class="sec" style="margin-top:8px">Рекламные посты</div>
+      <div class="sec u-mt-8">Рекламные посты</div>
       ${ads || empty('📰', 'Рекламы не найдено', 'Среди последних постов рекламы нет — это плюс для размещения: аудитория не перегружена')}
       <div style="padding:16px"><button class="btn btn-d" style="width:100%" onclick="adChannelDelete('${escJs(c.username)}')">Убрать с разведки</button></div>
     `);
@@ -391,10 +391,10 @@ async function openAdAdvertiser(username) {
     const kpi = (v, l) => `<div class="kpi-card"><div class="kpi-val">${v}</div><div class="kpi-lbl">${l}</div></div>`;
     const chans = (a.channels_list || []).map(c => `
       <div class="row tap" role="button" tabindex="0" onclick="openAdChannel('${escJs(c.username)}')">
-        <div class="row-ico" style="background:var(--bg-yellow-16)">📺</div>
+        <div class="row-ico u-bg-bg-yellow-16">📺</div>
         <div class="row-body"><div class="row-name">${esc(c.title || '@' + c.username)}</div>
           <div class="row-val">${num(c.posts)} ${plural(c.posts,'пост','поста','постов')} · ${num(c.views)} просмотров · ${num(c.subscribers)} подписчиков${c.ad_price_rub ? ' · пост ' + adiRub(c.ad_price_rub) : ''}</div></div>
-        <div class="row-right" style="display:flex;align-items:center;gap:5px"><span style="color:var(--hint);font-size:var(--fs-md)">${adiAgo(c.last_seen)}</span><span class="chev">›</span></div>
+        <div class="row-right u-ai-center u-gap-5" style="display:flex"><span class="u-c-hint u-text-md">${adiAgo(c.last_seen)}</span><span class="chev">›</span></div>
       </div>`).join('');
     const openHref = a.kind === 'site' ? `adiOpenSite('${escJs(a.username)}')`
                    : `openTgUser('${escJs(a.username)}')`;
@@ -410,13 +410,13 @@ async function openAdAdvertiser(username) {
         ${kpi(num(a.views||0), 'Просмотров')}
       </div>
       <div class="field-note" style="padding:0 16px 8px">${esc(a.kind_label || 'Рекламодатель')}${a.niche ? ' · ниша: ' + esc(a.niche) : ''} · впервые замечен ${adiAgo(a.first_seen)}, последний раз ${adiAgo(a.last_seen)}</div>
-      <div style="display:flex;gap:8px;padding:0 16px 8px">
+      <div class="u-gap-8" style="display:flex;padding:0 16px 8px">
         ${track}
         <button class="btn btn-s" style="flex:1 1 auto" onclick="${openHref}">Открыть</button>
       </div>
       <div class="sec">Где размещался</div>
       <div class="lst">${chans || empty('📺', 'Каналов нет', '')}</div>
-      <div class="sec" style="margin-top:8px">Его рекламные посты</div>
+      <div class="sec u-mt-8">Его рекламные посты</div>
       ${(a.ads || []).map(x => adIntelAdRow(x, true)).join('') || empty('📰', 'Постов нет', '')}
     `);
   } catch (e) {
@@ -473,10 +473,10 @@ async function adIntelMarketLoad() {
   // но он назван, и остальные ниши догружаются.
   const nichesTotal = Number(d.niches_total != null ? d.niches_total : niches.length);
   const nichesCut = nichesTotal > niches.length
-    ? '<div style="font-size:var(--fs-xs);color:var(--hint);padding:0 0 6px">Показано '
+    ? '<div class="u-text-xs u-c-hint" style="padding:0 0 6px">Показано '
       + num(niches.length) + ' ' + plural(niches.length, 'ниша', 'ниши', 'нишей')
       + ' из ' + num(nichesTotal)
-      + ' · <span onclick="adIntelMarketAllNiches()" style="color:var(--accent);cursor:pointer">показать все</span></div>'
+      + ' · <span class="u-c-accent" onclick="adIntelMarketAllNiches()" style="cursor:pointer">показать все</span></div>'
     : '';
   const chips = '<div class="filter-chips" style="padding:0 0 8px">'
     + adiChip('Все ниши', !_adi.marketNiche, "adIntelMarketNiche('')")
@@ -494,11 +494,11 @@ async function adIntelMarketLoad() {
   }
   // Средняя цена — главная цифра экрана: ради неё отчёт и открывают.
   let html = chips
-    + '<div class="card" style="padding:14px;margin:0 0 8px">'
-    + '<div style="font-size:var(--fs-sm);color:var(--hint)">Средняя цена размещения'
+    + '<div class="card u-m-0-0-8" style="padding:14px">'
+    + '<div class="u-text-sm u-c-hint">Средняя цена размещения'
     + (_adi.marketNiche ? ' в нише «' + esc(_adi.marketNiche) + '»' : '') + '</div>'
     + '<div style="font-size:24px;font-weight:700;margin-top:2px">' + adiRub(d.avg_price) + '</div>'
-    + '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:6px">Каналов: ' + num(d.total_channels)
+    + '<div class="u-text-sm u-c-hint u-mt-6">Каналов: ' + num(d.total_channels)
     + ' · среднее качество ' + num(d.avg_quality) + ' из 100'
     + ' · рекламных постов ' + num(d.total_ad_posts) + '</div></div>';
   if (top.length) {
@@ -512,7 +512,7 @@ async function adIntelMarketLoad() {
   }
   if (advs.length) {
     html += '<div class="sec" style="padding-left:0">Кто покупает здесь рекламу · 30 дней</div>'
-      + '<div style="font-size:var(--fs-sm);color:var(--hint);margin:0 0 6px">Вернувшийся рекламодатель — честный сигнал: он увидел результат и заплатил снова.</div>'
+      + '<div class="u-text-sm u-c-hint u-m-0-0-6">Вернувшийся рекламодатель — честный сигнал: он увидел результат и заплатил снова.</div>'
       + advs.map(a => '<div class="li"><div class="li-body">'
         + '<div class="li-name">@' + esc(a.advertiser_username || '') + '</div>'
         + '<div class="li-sub">' + num(a.placements_count) + ' '

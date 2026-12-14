@@ -68,4 +68,5 @@ def test_onboarding_step_button_wraps_under_text_on_phones():
     """Кнопка шага «Быстрого старта» сжимала текст до слова в строке."""
     i = HTML.index("const rows = (d.steps||[]).map(s =>")
     chunk = HTML[i:i + 2500]
-    assert "flex-wrap:wrap" in chunk and "flex:1 1 200px" in chunk
+    # Перенос — inline или классом-утилитой (ui_utils.css), вид тот же.
+    assert ("flex-wrap:wrap" in chunk or "u-fw-wrap" in chunk) and "flex:1 1 200px" in chunk

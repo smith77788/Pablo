@@ -24,7 +24,7 @@ function _igBox(inner, tone) {
 }
 
 function _igHint(t) {
-  return '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:4px;line-height:1.45">' + t + '</div>';
+  return '<div class="u-text-sm u-c-hint u-mt-4 u-lh-1_45">' + t + '</div>';
 }
 
 async function openIntegrations() {
@@ -47,26 +47,26 @@ async function openIntegrations() {
 function _igRender(d) {
   let h = '<div class="sec">Почтовые ящики</div>' + _igBox(
     '<div>Подключите свою почту для одиночных обращений с доказательствами.</div>' +
-    '<button class="btn btn-s" style="width:100%;margin-top:8px" onclick="openMailboxes()">📧 Подключить и управлять почтой</button>');
+    '<button class="btn btn-s u-w-100p u-mt-8" onclick="openMailboxes()">📧 Подключить и управлять почтой</button>');
   // ── API ──
   h += '<div class="sec">ИИ-агенты</div>' + _igBox(
     '<div>Подключите совместимый ИИ-клиент через MCP с ключом только для чтения.</div>' +
-    '<button class="btn btn-s" style="width:100%;margin-top:8px" onclick="openAgentBridge()">Настроить подключение ИИ-агента</button>');
+    '<button class="btn btn-s u-w-100p u-mt-8" onclick="openAgentBridge()">Настроить подключение ИИ-агента</button>');
   h += '<div class="sec">Голос и озвучка</div>' + _igBox(
     '<div>Озвучивайте тексты и черновики через свой сервер Mimvox. Результат можно прослушать и скачать.</div>' +
-    '<button class="btn btn-s" style="width:100%;min-height:44px;margin-top:8px" onclick="openMimvox()">🎙 Открыть озвучку Mimvox</button>');
+    '<button class="btn btn-s u-w-100p u-mt-8" style="min-height:44px" onclick="openMimvox()">🎙 Открыть озвучку Mimvox</button>');
   const keys = (d.keys || []).filter(k => k.is_active);
   h += '<div class="sec">🔑 Публичный API</div>';
   h += _igBox(
-    '<div><b>Адрес API:</b> <code style="word-break:break-all">' + esc(d.api_base || '') + '</code></div>' +
+    '<div><b>Адрес API:</b> <code class="u-wb-break-all">' + esc(d.api_base || '') + '</code></div>' +
     _igHint('Используйте <code>X-Api-Key</code>. Методы и примеры есть в документации.') +
-    '<div style="margin-top:8px">Активных ключей: <b>' + keys.length + '</b> из ' + (d.max_keys || 5) + '</div>' +
-    '<div style="display:flex;gap:8px;margin-top:8px">' +
-      '<button class="btn btn-p" style="flex:1" onclick="igCreateKey(false)">+ Ключ</button>' +
-      '<button class="btn btn-s" style="flex:1" onclick="igCreateKey(true)">+ Только чтение</button>' +
-      '<button class="btn btn-s" style="flex:1" onclick="openApiKeys()">Все ключи</button>' +
+    '<div class="u-mt-8">Активных ключей: <b>' + keys.length + '</b> из ' + (d.max_keys || 5) + '</div>' +
+    '<div class="u-gap-8 u-mt-8" style="display:flex">' +
+      '<button class="btn btn-p u-f-1" onclick="igCreateKey(false)">+ Ключ</button>' +
+      '<button class="btn btn-s u-f-1" onclick="igCreateKey(true)">+ Только чтение</button>' +
+      '<button class="btn btn-s u-f-1" onclick="openApiKeys()">Все ключи</button>' +
     '</div>' +
-    '<button class="btn btn-s" style="width:100%;margin-top:8px" onclick="igOpenDocs()">📖 Документация API и вебхуков</button>');
+    '<button class="btn btn-s u-w-100p u-mt-8" onclick="igOpenDocs()">📖 Документация API и вебхуков</button>');
 
   // ── Вебхуки ──
   h += '<div class="sec">📡 Вебхуки на события</div>';
@@ -75,7 +75,7 @@ function _igRender(d) {
     '(<code>X-Infragram-Signature</code>), неудачные доставки повторяются до 8 раз.');
   const eps = (d.endpoints || []).filter(ep => _IG_CRM_KINDS.indexOf(ep.kind) < 0);
   if (!eps.length) {
-    h += _igBox('<div style="color:var(--hint)">Получателей пока нет.</div>');
+    h += _igBox('<div class="u-c-hint">Получателей пока нет.</div>');
   }
   h += eps.map(ep => {
     const where = ep.kind === 'sheets'
@@ -88,13 +88,13 @@ function _igRender(d) {
     return '<div class="row" onclick="openWebhook(' + ep.id + ')" style="cursor:pointer">' +
       '<div class="row-body">' +
         '<div class="row-name">' + esc(ep.name || ('Получатель #' + ep.id)) + '</div>' +
-        '<div class="row-val" style="word-break:break-all">' + where + '</div>' +
-        '<div class="row-val" style="color:var(--hint)">' + state + ' · ' + evs +
+        '<div class="row-val u-wb-break-all">' + where + '</div>' +
+        '<div class="row-val u-c-hint">' + state + ' · ' + evs +
           (ep.last_success_at ? ' · доставлено ' + ago(ep.last_success_at) : '') + '</div>' +
-        (ep.disabled_reason ? '<div class="row-val" style="color:var(--red)">' + esc(ep.disabled_reason) + '</div>' : '') +
+        (ep.disabled_reason ? '<div class="row-val u-c-red">' + esc(ep.disabled_reason) + '</div>' : '') +
       '</div><div class="row-right">›</div></div>';
   }).join('');
-  h += '<div style="display:flex;gap:8px;margin:8px 0 4px">' +
+  h += '<div class="u-gap-8 u-m-8-0-4" style="display:flex">' +
     '<button class="btn btn-p" style="flex:1" onclick="igNewWebhook(\'http\')">+ Вебхук (URL)</button>' +
     '<button class="btn btn-s" style="flex:1" onclick="igNewWebhook(\'sheets\')">+ Лента в таблицу</button>' +
   '</div>';
@@ -109,14 +109,14 @@ function _igRender(d) {
     return '<div class="row" onclick="openCrm(' + c.id + ')" style="cursor:pointer">' +
       '<div class="row-body">' +
         '<div class="row-name">' + esc(c.label) + ' · ' + esc(c.account || c.url) + '</div>' +
-        '<div class="row-val" style="color:var(--hint)">' + state + ' · воронка «' + esc(c.pipeline_name) + '» · ' +
+        '<div class="row-val u-c-hint">' + state + ' · воронка «' + esc(c.pipeline_name) + '» · ' +
           'в CRM записей: ' + (c.synced_records || 0) + '</div>' +
       '</div><div class="row-right">›</div></div>';
   }).join('');
   const have = new Set(crms.map(c => c.kind));
   const free = (d.crm_kinds || []).filter(k => !have.has(k.id));
   if (free.length) {
-    h += '<div style="display:flex;gap:8px;margin:8px 0 4px">' + free.map(k =>
+    h += '<div class="u-gap-8 u-m-8-0-4" style="display:flex">' + free.map(k =>
       '<button class="btn btn-s" style="flex:1" onclick="igNewCrm(\'' + esc(k.id) + '\')">+ ' + esc(k.label) + '</button>').join('') +
     '</div>';
   }
@@ -124,19 +124,19 @@ function _igRender(d) {
   // ── Google Sheets ──
   h += '<div class="sec">📊 Google Sheets</div>';
   if (d.sheets) {
-    h += _igBox('<div><b>Подключено:</b> <code style="word-break:break-all">' + esc(d.sheets.client_email) + '</code></div>' +
+    h += _igBox('<div><b>Подключено:</b> <code class="u-wb-break-all">' + esc(d.sheets.client_email) + '</code></div>' +
       _igHint('Откройте свою таблицу на эту почту с правом <b>редактора</b> — иначе Google не даст в неё писать.') +
-      '<div style="display:flex;gap:8px;margin-top:8px">' +
-        '<button class="btn btn-s" style="flex:1" onclick="igCopySheetsEmail()">📋 Почта</button>' +
-        '<button class="btn btn-d" style="flex:1" onclick="igSheetsDisconnect()">Отключить</button>' +
+      '<div class="u-gap-8 u-mt-8" style="display:flex">' +
+        '<button class="btn btn-s u-f-1" onclick="igCopySheetsEmail()">📋 Почта</button>' +
+        '<button class="btn btn-d u-f-1" onclick="igSheetsDisconnect()">Отключить</button>' +
       '</div>', 'ok');
     h += '<div class="field"><label>Ссылка на таблицу</label>' +
       '<input id="ig-sheet" type="url" class="inp" placeholder="https://docs.google.com/spreadsheets/d/…"></div>';
     h += '<div class="field"><label>Что выгрузить</label><select id="ig-ds" class="inp">' +
       (d.datasets || []).map(x => '<option value="' + esc(x.id) + '">' + esc(x.label) + '</option>').join('') +
       '</select></div>';
-    h += '<div style="display:flex;gap:8px;margin-bottom:8px">' +
-      '<button class="btn btn-s" style="flex:1" onclick="igSheetsCheck()">Проверить доступ</button>' +
+    h += '<div class="u-gap-8 u-mb-8" style="display:flex">' +
+      '<button class="btn btn-s u-f-1" onclick="igSheetsCheck()">Проверить доступ</button>' +
       '<button class="btn btn-p" style="flex:2" id="ig-export-btn" onclick="igSheetsExport()">Выгрузить на новый лист</button>' +
     '</div><div id="ig-sheet-res"></div>';
   } else {
@@ -147,7 +147,7 @@ function _igRender(d) {
       '3. Откройте свою таблицу на почту сервисного аккаунта с правом редактора.<br>' +
       'Ключ хранится зашифрованным и никому не показывается.') +
       '<textarea id="ig-sa" class="input-bc" rows="4" style="width:100%;margin-top:8px" placeholder="{&quot;type&quot;: &quot;service_account&quot;, …}"></textarea>' +
-      '<button class="btn btn-p" style="width:100%;margin-top:8px" onclick="igSheetsConnect()">Подключить</button>');
+      '<button class="btn btn-p u-w-100p u-mt-8" onclick="igSheetsConnect()">Подключить</button>');
   }
   return h;
 }
@@ -176,9 +176,9 @@ function _igShowSecret(title, value, note) {
   bg.className = 'mbg show';
   bg.style.zIndex = '9999';
   bg.innerHTML = '<div class="modal"><div class="modal-title">' + esc(title) + '</div>' +
-    '<div style="font-size:var(--fs-md);color:var(--hint);margin-bottom:6px">⚠️ ' + esc(note) + '</div>' +
+    '<div class="u-text-md u-c-hint u-mb-6">⚠️ ' + esc(note) + '</div>' +
     '<div style="font-family:monospace;font-size:var(--fs-md);word-break:break-all;color:var(--green);user-select:all">' + esc(value) + '</div>' +
-    '<div style="display:flex;gap:8px;margin-top:12px">' +
+    '<div class="u-gap-8 u-mt-12" style="display:flex">' +
       '<button class="btn btn-s" style="flex:1" id="_igcp">📋 Скопировать</button>' +
       '<button class="btn btn-p" style="flex:1" id="_igok">Готово</button>' +
     '</div></div>';
@@ -191,9 +191,9 @@ function _igShowSecret(title, value, note) {
 function _igEventChecks(selected) {
   const sel = new Set(selected || []);
   return (_igData && _igData.events || []).map(ev =>
-    '<label style="display:flex;gap:8px;align-items:center;padding:6px 8px;border-radius:8px;background:var(--bg2);margin-bottom:4px">' +
+    '<label class="u-gap-8 u-ai-center u-mb-4" style="display:flex;padding:6px 8px;border-radius:8px;background:var(--bg2)">' +
     '<input type="checkbox" class="ig-ev" value="' + esc(ev.id) + '"' + (sel.has(ev.id) ? ' checked' : '') + '>' +
-    '<span>' + esc(ev.label) + ' <span style="color:var(--hint);font-size:var(--fs-xs)">' + esc(ev.id) + '</span></span></label>'
+    '<span>' + esc(ev.label) + ' <span class="u-c-hint u-text-xs">' + esc(ev.id) + '</span></span></label>'
   ).join('');
 }
 
@@ -220,7 +220,7 @@ function igNewWebhook(kind) {
       _igHint('Ответ 2xx — доставлено. Иначе повторим через 1, 5, 15 минут, час и дальше. Повтор несёт тот же X-Infragram-Event-Id.');
   }
   h += '<div class="sec">События</div>' + _igHint('Ничего не отмечено — придут все события.') +
-    '<div style="margin-top:6px">' + _igEventChecks([]) + '</div>' +
+    '<div class="u-mt-6">' + _igEventChecks([]) + '</div>' +
     '<div class="field-err" id="ig-wh-err"></div>' +
     '<button class="btn btn-p" style="width:100%;margin-top:8px" id="ig-wh-save" onclick="igSaveWebhook()">Сохранить</button>';
   body.innerHTML = h;
@@ -280,19 +280,19 @@ function _igRenderWebhook(ep, items, total, failedTotal) {
   let h = '';
   const where = ep.kind === 'sheets'
     ? '📊 Лист «' + esc(ep.sheet_name) + '»'
-    : '🌐 <span style="word-break:break-all">' + esc(ep.url) + '</span>';
-  h += _igBox('<div><b>' + esc(ep.name || ('Получатель #' + ep.id)) + '</b></div><div style="margin-top:4px">' + where + '</div>' +
-    (ep.disabled_reason ? '<div style="color:var(--red);margin-top:4px">' + esc(ep.disabled_reason) + '</div>' : '') +
+    : '🌐 <span class="u-wb-break-all">' + esc(ep.url) + '</span>';
+  h += _igBox('<div><b>' + esc(ep.name || ('Получатель #' + ep.id)) + '</b></div><div class="u-mt-4">' + where + '</div>' +
+    (ep.disabled_reason ? '<div class="u-c-red u-mt-4">' + esc(ep.disabled_reason) + '</div>' : '') +
     (ep.last_error && ep.consecutive_failures ? _igHint('Последняя ошибка: ' + esc(ep.last_error)) : ''),
     ep.is_active ? (ep.consecutive_failures ? '' : 'ok') : 'bad');
-  h += '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">' +
+  h += '<div class="u-gap-8 u-fw-wrap u-mb-10" style="display:flex">' +
     '<button class="btn btn-p" style="flex:1" onclick="igTestWebhook(' + ep.id + ')">Проверить</button>' +
     '<button class="btn btn-s" style="flex:1" onclick="igToggleWebhook(' + ep.id + ',' + (!ep.is_active) + ')">' + (ep.is_active ? 'Выключить' : 'Включить') + '</button>' +
     (ep.kind === 'http' ? '<button class="btn btn-s" style="flex:1" onclick="igRotateWebhook(' + ep.id + ')">Новый секрет</button>' : '') +
     '<button class="btn btn-d" style="flex:1" onclick="igDeleteWebhook(' + ep.id + ')">Удалить</button>' +
   '</div><div id="ig-test-res"></div>';
   h += '<div class="sec">События</div>' + _igHint('Ничего не отмечено — придут все события.') +
-    '<div style="margin-top:6px">' + _igEventChecks(ep.events) + '</div>' +
+    '<div class="u-mt-6">' + _igEventChecks(ep.events) + '</div>' +
     '<button class="btn btn-s" style="width:100%;margin:6px 0 10px" onclick="igSaveEvents(' + ep.id + ')">Сохранить события</button>';
   const only = !!_igRenderWebhook.failedOnly;
   const count = only ? failedTotal : total;
@@ -308,9 +308,9 @@ function _igRenderWebhook(ep, items, total, failedTotal) {
   h += items.map(it =>
     '<div class="row"><div class="row-body">' +
       '<div class="row-name">' + esc(it.summary || it.event_label) + '</div>' +
-      '<div class="row-val" style="color:var(--hint)">' + (_IG_STATUS[it.status] || esc(it.status)) +
+      '<div class="row-val u-c-hint">' + (_IG_STATUS[it.status] || esc(it.status)) +
         ' · попыток ' + it.attempts + (it.status_code ? ' · ответ ' + it.status_code : '') + ' · ' + ago(it.created_at) + '</div>' +
-      (it.error && it.status !== 'delivered' ? '<div class="row-val" style="color:var(--red)">' + esc(it.error) + '</div>' : '') +
+      (it.error && it.status !== 'delivered' ? '<div class="row-val u-c-red">' + esc(it.error) + '</div>' : '') +
     '</div>' +
     (it.status === 'failed' || it.status === 'skipped' || it.status === 'delivered'
       ? '<div class="row-right"><button class="btn btn-s" style="padding:5px 10px;min-width:0;font-size:var(--fs-sm)" onclick="igRedeliver(' + it.id + ')">Повторить</button></div>' : '') +
@@ -443,7 +443,7 @@ async function igSheetsCheck() {
     res.innerHTML = _igBox('✅ Доступ есть. Листы: ' + esc((r.sheets || []).join(', ') || '—'), 'ok');
   } catch (e) {
     res.innerHTML = _igBox('❌ ' + esc(errRu(e)) +
-      '<button class="btn btn-s" style="width:100%;margin-top:8px" onclick="igSheetsCheck()">Повторить</button>', 'bad');
+      '<button class="btn btn-s u-w-100p u-mt-8" onclick="igSheetsCheck()">Повторить</button>', 'bad');
   }
 }
 
@@ -458,7 +458,7 @@ async function igSheetsExport() {
       dataset: document.getElementById('ig-ds').value }) });
     res.innerHTML = _igBox('✅ Выгружено строк: <b>' + r.rows + '</b> на лист «' + esc(r.sheet) + '»' +
       (r.truncated ? _igHint('Выгрузка ограничена первыми 50 000 строк.') : '') +
-      '<div style="margin-top:6px"><a href="' + esc(r.url) + '" target="_blank" rel="noopener">Открыть таблицу</a></div>', 'ok');
+      '<div class="u-mt-6"><a href="' + esc(r.url) + '" target="_blank" rel="noopener">Открыть таблицу</a></div>', 'ok');
   } catch (e) {
     res.innerHTML = _igBox('❌ ' + esc(errRu(e)), 'bad');
   } finally {
@@ -558,10 +558,10 @@ function _igCrmPipeline(d, pid) {
 function _igRenderCrm(d) {
   const c = d.crm;
   let h = _igBox('<div><b>' + esc(c.label) + '</b> · ' + esc(c.account || '') + '</div>' +
-    '<div style="margin-top:4px;word-break:break-all">' + esc(c.url) + '</div>' +
-    '<div style="margin-top:4px">В CRM записей: <b>' + (c.synced_records || 0) + '</b></div>',
+    '<div class="u-mt-4 u-wb-break-all">' + esc(c.url) + '</div>' +
+    '<div class="u-mt-4">В CRM записей: <b>' + (c.synced_records || 0) + '</b></div>',
     c.is_active ? 'ok' : 'bad');
-  h += '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">' +
+  h += '<div class="u-gap-8 u-fw-wrap u-mb-10" style="display:flex">' +
     '<button class="btn btn-p" style="flex:1" onclick="igTestCrm(' + c.id + ')">Проверить</button>' +
     '<button class="btn btn-s" style="flex:1" onclick="openWebhook(' + c.id + ')">Журнал</button>' +
     '<button class="btn btn-s" style="flex:1" onclick="igToggleCrm(' + c.id + ',' + (!c.is_active) + ')">' + (c.is_active ? 'Выключить' : 'Включить') + '</button>' +
@@ -589,13 +589,13 @@ function _igRenderCrm(d) {
       ? _igBox('✅ Подписка оформлена в amoCRM автоматически. Перенесите сделку в другой этап — этап контакта в Infragram сменится.', 'ok')
       : _igBox('<div>amoCRM не дала подписаться автоматически. Добавьте вебхук вручную: Настройки → Интеграции → Веб-хуки, события «Сделка изменена» и «Смена этапа сделки».</div>' +
           _igHint('Адрес:') + '<div style="font-family:monospace;font-size:var(--fs-sm);word-break:break-all;user-select:all">' + esc(c.inbound_url) + '</div>' +
-          '<button class="btn btn-s" style="width:100%;margin-top:8px" onclick="igCopyCrmInbound()">📋 Скопировать адрес</button>');
+          '<button class="btn btn-s u-w-100p u-mt-8" onclick="igCopyCrmInbound()">📋 Скопировать адрес</button>');
   } else {
     h += _igBox('<div>В Bitrix24: Приложения → Разработчикам → Другое → «Исходящий вебхук», событие <b>«Обновление сделки» (ONCRMDEALUPDATE)</b>, адрес обработчика:</div>' +
       '<div style="font-family:monospace;font-size:var(--fs-sm);word-break:break-all;user-select:all;margin-top:6px">' + esc(c.inbound_url) + '</div>' +
-      '<button class="btn btn-s" style="width:100%;margin-top:8px" onclick="igCopyCrmInbound()">📋 Скопировать адрес</button>' +
+      '<button class="btn btn-s u-w-100p u-mt-8" onclick="igCopyCrmInbound()">📋 Скопировать адрес</button>' +
       _igHint('Bitrix24 покажет «Токен приложения» — вставьте его сюда, иначе входящие запросы не принимаются.') +
-      '<div class="field" style="margin-top:6px"><input id="ig-crm-apptoken" class="inp" placeholder="' + (c.inbound_secret_set ? 'токен сохранён — вставьте новый, чтобы заменить' : 'токен приложения') + '"></div>' +
+      '<div class="field u-mt-6"><input id="ig-crm-apptoken" class="inp" placeholder="' + (c.inbound_secret_set ? 'токен сохранён — вставьте новый, чтобы заменить' : 'токен приложения') + '"></div>' +
       '<button class="btn btn-p" style="width:100%" onclick="igCrmSaveToken(' + c.id + ')">Сохранить токен</button>',
       c.inbound_secret_set ? 'ok' : '');
   }

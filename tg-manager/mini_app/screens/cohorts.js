@@ -43,7 +43,7 @@ function _coPct(v) {
 }
 
 function _coCell(v, max) {
-  if (v == null) return '<td style="color:var(--hint);text-align:center">·</td>';
+  if (v == null) return '<td class="u-c-hint u-ta-center">·</td>';
   const sym = (_coData && _coData.money && _coData.money.symbol) || '';
   const txt = _coMetric === 'ltv' ? _coMoney(v, sym) : _coPct(v);
   const a = max > 0 ? Math.min(1, v / max) : 0;
@@ -63,19 +63,19 @@ function _coRender() {
   if (!body || !d) return;
   const sym = (d.money && d.money.symbol) || '';
   const t = d.totals || {};
-  let out = '<div style="margin:8px 16px">' + UI.segmented([
+  let out = '<div class="u-m-8-16">' + UI.segmented([
     {value:'month', label:'По месяцам'}, {value:'week', label:'По неделям'},
   ], _coGrain, 'openCohorts') + UI.stats([
     {label:'LTV на человека', value:_coMoney(t.ltv, sym)},
     {label:'Купили', value:_coPct(t.paying_share)},
     {label:'На покупателя', value:_coMoney(t.arppu, sym)},
   ]) + '</div>';
-  out += '<div style="margin:2px 16px 0;font-size:var(--fs-sm);color:var(--hint)">' +
+  out += '<div class="u-text-sm u-c-hint" style="margin:2px 16px 0">' +
     num(t.people || 0) + ' человек пришли за период · ' + num(t.buyers || 0) + ' купили · выручка ' +
     _coMoney(t.revenue, sym) + '</div>';
 
   (d.unconverted || []).forEach(function (u) {
-    out += '<div class="card" style="margin:8px 16px;font-size:var(--fs-sm);border-left:3px solid var(--orange,#f59e0b)">' +
+    out += '<div class="card u-m-8-16 u-text-sm" style="border-left:3px solid var(--orange,#f59e0b)">' +
       '⚠️ ' + num(Math.round(u.amount)) + ' ' + esc(u.currency) + ' не пересчитано: нет курса. ' +
       '<span style="color:var(--accent,#3b82f6);cursor:pointer" role="button" tabindex="0" ' +
       'onclick="openMoneySettings()">Указать курс</span></div>';
@@ -92,40 +92,40 @@ function _coRender() {
   // Кривая LTV: сколько в среднем приносит человек к N-му периоду.
   const curve = d.ltv_curve || [];
   const cmax = Math.max.apply(null, curve.map(function (v) { return v || 0; }).concat([0]));
-  out += '<div class="sec">Как растёт LTV</div><div style="margin:0 16px">';
+  out += '<div class="sec">Как растёт LTV</div><div class="u-m-0-16">';
   out += curve.map(function (v, k) {
     if (v == null) return '';
     const w = cmax ? Math.max(3, Math.round(v / cmax * 100)) : 3;
-    return '<div style="display:flex;align-items:center;gap:8px;margin-bottom:5px;font-size:var(--fs-sm)">' +
-      '<span style="width:64px;color:var(--hint)">' + (k === 0 ? 'приход' : '+' + k + (_coGrain === 'week' ? ' нед' : ' мес')) + '</span>' +
-      '<div style="flex:1;height:8px;background:var(--bg2);border-radius:4px">' +
+    return '<div class="u-ai-center u-gap-8 u-text-sm" style="display:flex;margin-bottom:5px">' +
+      '<span class="u-c-hint" style="width:64px">' + (k === 0 ? 'приход' : '+' + k + (_coGrain === 'week' ? ' нед' : ' мес')) + '</span>' +
+      '<div class="u-f-1" style="height:8px;background:var(--bg2);border-radius:4px">' +
         '<div style="height:8px;width:' + w + '%;background:var(--accent,#3b82f6);border-radius:4px"></div></div>' +
-      '<span style="width:76px;text-align:right"><b>' + _coMoney(v, sym) + '</b></span></div>';
+      '<span class="u-ta-right" style="width:76px"><b>' + _coMoney(v, sym) + '</b></span></div>';
   }).join('');
   out += '</div>';
 
   // Таблица когорт.
-  out += '<div class="sec">Когорты</div><div style="margin:0 16px 8px">'
+  out += '<div class="sec">Когорты</div><div class="u-m-0-16-8">'
     + UI.segmented(CO_METRICS.map(([value,label]) => ({value,label})), _coMetric, 'coSetMetric') + '</div>';
   const rows = d.cohorts || [];
   let max = 0;
   rows.forEach(function (c) {
     (c[_coMetric] || []).forEach(function (v) { if (v != null && v > max) max = v; });
   });
-  out += '<div style="margin:0 16px;overflow-x:auto;-webkit-overflow-scrolling:touch">' +
-    '<table style="border-collapse:collapse;font-size:var(--fs-sm);min-width:100%">' +
+  out += '<div class="u-m-0-16" style="overflow-x:auto;-webkit-overflow-scrolling:touch">' +
+    '<table class="u-text-sm" style="border-collapse:collapse;min-width:100%">' +
     '<thead><tr><th style="text-align:left;padding:4px 6px">Пришли</th><th style="padding:4px">Людей</th>';
   for (let k = 0; k < (d.periods || 0); k++) {
-    out += '<th style="padding:4px;color:var(--hint);font-weight:500">' + (k === 0 ? '0' : '+' + k) + '</th>';
+    out += '<th class="u-c-hint" style="padding:4px;font-weight:500">' + (k === 0 ? '0' : '+' + k) + '</th>';
   }
   out += '</tr></thead><tbody>';
   out += rows.map(function (c) {
-    return '<tr><td style="padding:6px;white-space:nowrap">' + esc(c.label) + '</td>' +
-      '<td style="text-align:center">' + num(c.size) + '</td>' +
+    return '<tr><td class="u-ws-nowrap" style="padding:6px">' + esc(c.label) + '</td>' +
+      '<td class="u-ta-center">' + num(c.size) + '</td>' +
       (c[_coMetric] || []).map(function (v) { return _coCell(v, max); }).join('') + '</tr>';
   }).join('');
   out += '</tbody></table></div>';
-  out += '<div style="margin:8px 16px 0"><button class="btn btn-s" style="width:100%" onclick="coExportCsv()">⬇️ Выгрузить таблицу (CSV)</button></div>';
+  out += '<div class="u-m-8-16-0"><button class="btn btn-s u-w-100p" onclick="coExportCsv()">⬇️ Выгрузить таблицу (CSV)</button></div>';
   out += '<div style="margin:6px 16px 0">' +
     (_coMetric === 'ltv' ? 'Накопленная выручка на одного человека когорты к этому периоду.'
       : _coMetric === 'active' ? 'Доля когорты, которая в этом периоде написала или купила.'
@@ -134,12 +134,12 @@ function _coRender() {
 
   // LTV по источникам.
   const src = d.sources || [];
-  out += '<div class="sec">LTV по источникам</div><div class="lst" style="margin:0 16px">';
+  out += '<div class="sec">LTV по источникам</div><div class="lst u-m-0-16">';
   out += src.map(function (s) {
     return '<div class="row" style="display:block">' +
       '<div class="row-body"><div class="row-name">' + esc(s.label) + '</div>' +
         '<div class="row-val">' + _coMoney(s.ltv, sym) + '</div></div>' +
-      '<div style="font-size:var(--fs-sm);margin-top:4px;color:var(--hint);line-height:1.5">' +
+      '<div class="u-text-sm u-mt-4 u-c-hint u-lh-1_5">' +
         num(s.people) + ' чел. · купили ' + _coPct(s.paying_share) +
         ' · выручка ' + _coMoney(s.revenue, sym) +
         (s.arppu != null ? ' · на покупателя ' + _coMoney(s.arppu, sym) : '') +
@@ -232,14 +232,14 @@ function _msRender() {
     <input class="inp ms-rate" data-cur="${esc(c)}" inputmode="decimal" style="width:60%;min-height:44px"
     aria-label="Курс ${esc(c)} в ${esc(main)}" placeholder="${esc(rates[c] ?? 'Авто')}"
     value="${esc(String(manual[c] ?? ''))}"></label>`).join('');
-  txt('s-moneyset-body', `<form style="margin:0 16px" onsubmit="event.preventDefault();msSave()">
+  txt('s-moneyset-body', `<form class="u-m-0-16" onsubmit="event.preventDefault();msSave()">
     <fieldset id="ms-fields" style="border:0;margin:0;padding:0;min-width:0">
       <label for="ms-cur">Валюта отчётов</label>
       <select id="ms-cur" class="inp" style="width:100%;min-height:44px" onchange="msChangeMain(this.value)">${opts}</select>
       <p class="hint">За единицу в ${esc(main)}. Пусто: авто, если курс есть.</p>
       ${main !== base.currency ? '<p class="hint">Сохранятся курсы только новой валюты.</p>' : ''}
       <div class="lst">${rows}</div>
-      <button class="btn btn-p" style="width:100%;margin-top:8px">Сохранить</button>
+      <button class="btn btn-p u-w-100p u-mt-8">Сохранить</button>
     </fieldset><div id="ms-status" role="status" class="hint"></div></form>`);
 }
 function _msInputs() {

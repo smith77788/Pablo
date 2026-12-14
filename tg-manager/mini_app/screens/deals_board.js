@@ -83,8 +83,8 @@ function _dkScreen() {
     '<div class="hdr">' +
       '<div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>' +
       '<div class="hdr-title">👤 CRM</div>' +
-      '<div class="hdr-meta" style="margin-left:auto;display:flex;gap:6px;align-items:center">' +
-        '<button class="btn btn-p" style="padding:7px 12px;font-size:var(--fs-md)" onclick="openDealModal()">➕ Сделка</button>' +
+      '<div class="hdr-meta u-ml-auto u-gap-6 u-ai-center" style="display:flex">' +
+        '<button class="btn btn-p u-text-md" style="padding:7px 12px" onclick="openDealModal()">➕ Сделка</button>' +
         '<div class="icon-btn" role="button" tabindex="0" aria-label="Обновить" onclick="loadDealsBoard()">🔄</div>' +
       '</div>' +
     '</div>' +
@@ -94,7 +94,7 @@ function _dkScreen() {
       // Быстрый отбор по доске: найти клиента по имени, компании, нику или
       // названию сделки и показать тех, кому пора напомнить. Поле живёт вне
       // dkTop, чтобы перерисовка доски не сбивала набор текста.
-      '<div class="dk-filter" style="display:flex;gap:6px;align-items:center;padding:0 16px 8px">' +
+      '<div class="dk-filter u-gap-6 u-ai-center" style="display:flex;padding:0 16px 8px">' +
         '<input type="search" id="dkQ" class="inp" style="flex:1 1 auto;min-width:0" ' +
           'placeholder="🔍 Имя, компания, @ник или сделка" oninput="dkSetQuery(this.value)">' +
         '<span class="chip" id="dkDueChip" role="button" tabindex="0" onclick="dkToggleDue()">⏰ Пора</span>' +
@@ -232,7 +232,7 @@ function _dkRender() {
     body.innerHTML = empty('💼', 'Сделок пока нет',
       'Заведите сделку кнопкой «➕ Сделка» или откройте контакт и задайте ему стадию — он появится в колонке этой стадии.',
       {label: '➕ Новая сделка', fn: 'openDealModal()'}) +
-      '<div style="padding:0 16px 16px"><button class="btn btn-s" style="width:100%" onclick="openContacts()">📇 Открыть контакты</button></div>';
+      '<div style="padding:0 16px 16px"><button class="btn btn-s u-w-100p" onclick="openContacts()">📇 Открыть контакты</button></div>';
     return;
   }
   const open = cols.filter(function (c) { return c.stage !== 'won' && c.stage !== 'lost'; })
@@ -279,9 +279,9 @@ function _dkRender() {
   // отчёт — когда владелец разбирается, где теряются сделки. Рядом — быстрый
   // текстовый отчёт в буфер (как в «Пересечениях» и «Плане роста»): переслать
   // партнёру или вставить в заметку, не открывая аналитику.
-  '<div style="display:flex;gap:8px;padding:0 16px 16px">' +
+  '<div class="u-gap-8" style="display:flex;padding:0 16px 16px">' +
     '<button class="btn btn-s" style="flex:2" onclick="dkAnalytics(' + (_DK_AN_DAYS) + ')">📈 Аналитика воронки</button>' +
-    '<button class="btn btn-s" style="flex:1" onclick="dkCopyReport()">📋 Отчёт</button>' +
+    '<button class="btn btn-s u-f-1" onclick="dkCopyReport()">📋 Отчёт</button>' +
   '</div><div id="dkAn"></div>';
 }
 
@@ -387,10 +387,10 @@ async function dkAnalytics(days) {
   h += '<div style="padding:0 16px 8px">';
   (a.stages || []).forEach(function (s) {
     const bar = a.cohort ? Math.round(100 * s.reached / a.cohort) : 0;
-    h += '<div class="li" style="margin-bottom:6px;display:block">' +
+    h += '<div class="li u-mb-6" style="display:block">' +
       '<div style="display:flex;justify-content:space-between;font-size:var(--fs-md);font-weight:600">' +
         '<span>' + esc(s.label) + '</span><span>' + num(s.reached) + '</span></div>' +
-      '<div style="height:6px;background:var(--bg-input);border-radius:3px;margin:5px 0">' +
+      '<div class="u-m-5-0" style="height:6px;background:var(--bg-input);border-radius:3px">' +
         '<div style="height:6px;width:' + bar + '%;background:var(--accent);border-radius:3px"></div></div>' +
       '<div class="li-sub">' +
         (s.to_next != null ? 'дальше проходит ' + _dkPct(s.to_next) : '') +
@@ -616,10 +616,10 @@ function dkOpenDeal(id) {
     d.contact ? '👤 ' + esc(d.contact) : '',
     d.value ? '💰 ' + _dkAmount(d.value) + ' ' + esc(d.currency) : '',
     d.notes ? '📝 ' + esc(d.notes) : '',
-  ].filter(Boolean).map(function (x) { return '<div style="font-size:var(--fs-md);margin:0 0 4px">' + x + '</div>'; }).join('');
+  ].filter(Boolean).map(function (x) { return '<div class="u-text-md u-m-0-0-4">' + x + '</div>'; }).join('');
   const stages = _dkStages(d.stage, 'dkMoveDeal(' + id + ',');
   document.getElementById('dkCardBody').innerHTML =
-    (facts ? '<div style="margin:0 0 12px">' + facts + '</div>' : '') +
+    (facts ? '<div class="u-m-0-0-12">' + facts + '</div>' : '') +
     '<div style="font-size:var(--fs-sm);font-weight:600;color:var(--hint);margin:0 0 6px">Перевести на стадию</div>' +
     stages +
     '<button class="btn btn-s" style="width:100%;margin-top:6px" onclick="dkEditDeal(' + id + ')">✏️ Изменить</button>' +

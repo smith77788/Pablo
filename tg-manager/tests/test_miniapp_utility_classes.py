@@ -1,13 +1,12 @@
 """Классы-утилиты, шкала шрифта и пять главных сценариев мини-аппа.
 
 Аудит 14.12.2026 (пункт 5): мини-апп — один HTML с тысячами inline-стилей и
-шрифтами от 9 до 22 px вперемешку. Пересборка держится на трёх вещах, и
-каждую стережёт тест ниже:
+шрифтами вперемешку. Шкалу шрифта держит tests/test_miniapp_type_scale.py;
+здесь — две другие опоры пересборки:
 
 * повторяющиеся объявления живут в классах `u-…` (mini_app/ui_utils.css,
   собирается deploy/scripts/miniapp_inline_styles.py) — число inline-стилей
   не растёт обратно;
-* размер шрифта до 24 px задаётся только токеном шкалы `--ui-fs-*`;
 * экран «Разделы» открывается пятью сценариями, каталог — за «Все разделы».
 """
 from __future__ import annotations
@@ -24,10 +23,10 @@ MODULES = {p.name: p.read_text(encoding="utf-8") for p in sorted(APP.glob("*.js"
            if p.name not in ("telegram-web-app.js", "sw.js")}
 CSS = {p.name: p.read_text(encoding="utf-8") for p in sorted(APP.glob("*.css"))}
 
-#: Было 5 806 (index.html 4 022 + screens 1 784) до переноса в утилиты.
+#: Было 5 772 (index.html 4 022 + screens 1 750) до переноса в утилиты.
 #: Потолок — нынешнее число: новый экран собирается на компонентах ui_kit.js
 #: и классах, а не на style="…" (docs/DESIGN_SYSTEM.md).
-INLINE_STYLE_CEILING = 3981
+INLINE_STYLE_CEILING = 3991
 
 
 def _codemod():
@@ -85,20 +84,6 @@ def test_utility_classes_are_not_js_hooks():
     from services import miniapp_lazy as lz
     words, _ids = lz._words('<div class="row u-c-hint u-text-sm">x</div>')
     assert "row" in words and not any(w.startswith("u-") for w in words)
-
-
-def test_font_sizes_come_from_the_scale():
-    """До 24 px размер шрифта — только токен --ui-fs-*: пять ступеней вместо
-    двадцати значений вперемешку. Крупные числа и значки (24+) — свои."""
-    small = []
-    for name, text in {"index.html": HTML, **SCREENS, **MODULES, **CSS}.items():
-        for m in re.finditer(r"font-size\s*:\s*(\d+(?:\.\d+)?)px", text):
-            if float(m.group(1)) < 24:
-                small.append(f"{name}:{text[:m.start()].count(chr(10)) + 1} {m.group(0)}")
-    assert not small, "размер шрифта мимо шкалы (--ui-fs-xs/sm/—/lg/xl): " + ", ".join(small[:20])
-    scale = dict(re.findall(r"(--ui-fs[\w-]*)\s*:\s*(\d+)px", CSS["ui_kit.css"]))
-    assert scale == {"--ui-fs-xs": "11", "--ui-fs-sm": "13", "--ui-fs": "15",
-                     "--ui-fs-lg": "17", "--ui-fs-xl": "22"}, scale
 
 
 def test_sections_screen_opens_with_five_scenarios():

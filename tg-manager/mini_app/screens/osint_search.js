@@ -21,7 +21,7 @@ function _osScreen() {
         'style="margin-left:auto" onclick="openOsint()">🔄</div>' +
     '</div>' +
     '<div class="sb">' +
-      '<div style="margin:8px 16px 0;font-size:var(--fs-sm);color:var(--hint);line-height:1.45">' +
+      '<div class="u-m-8-16-0 u-text-sm u-c-hint u-lh-1_45">' +
         'Ищет аккаунты по нику или почте примерно на 600 сайтах: соцсети, форумы, ' +
         'сервисы для разработчиков, игры. Проверяются только открытые страницы, ' +
         'аккаунты Telegram не используются.</div>' +
@@ -33,7 +33,7 @@ function _osScreen() {
         '<div class="field-err" id="osintErr"></div>' +
         '<button class="btn btn-p" data-main id="osintBtn" onclick="submitOsint()" style="width:100%">🔍 Найти</button>' +
       '</div>' +
-      '<div class="sec" style="margin-top:8px">История поиска</div>' +
+      '<div class="sec u-mt-8">История поиска</div>' +
       '<div class="lst" id="osintHistory" style="margin:0 16px"></div>' +
     '</div>';
   document.body.appendChild(el);
@@ -55,7 +55,7 @@ async function openOsint() {
     box.innerHTML = ops.map(function (o) {
       const st = stb(o.status);
       return '<div class="row tap" onclick="openOsintResult(' + Number(o.id) + ')" role="button" tabindex="0">' +
-        '<div class="row-ico" style="background:var(--bg-blue-16)">🕵️</div>' +
+        '<div class="row-ico u-bg-bg-blue-16">🕵️</div>' +
         '<div class="row-body">' +
           '<div class="row-name">' + esc(o.label || 'Поиск по нику') + '</div>' +
           '<div class="row-val"><span class="badge ' + st[0] + '">' + st[1] + '</span>' +
@@ -147,9 +147,9 @@ async function openOsintResult(opId) {
     const o = await api('/api/miniapp/operation/' + Number(opId));
     document.getElementById('osintResTitle').textContent = '🕵️ ' + (o.label || 'Результат');
     const st = stb(o.status);
-    let out = '<div style="margin:8px 16px"><span class="badge ' + st[0] + '">' + st[1] + '</span></div>';
+    let out = '<div class="u-m-8-16"><span class="badge ' + st[0] + '">' + st[1] + '</span></div>';
     if (o.status === 'pending' || o.status === 'running') {
-      out += '<div style="margin:0 16px;font-size:var(--fs-md);color:var(--hint);line-height:1.45">' +
+      out += '<div class="u-m-0-16 u-text-md u-c-hint u-lh-1_45">' +
         'Поиск ещё идёт. Обычно это до пары минут, итог придёт сообщением в боте.</div>' +
         '<div style="padding:12px 16px"><button class="btn btn-s" style="width:100%" ' +
         'onclick="back();openOsintResult(' + Number(opId) + ')">🔄 Проверить снова</button></div>';
@@ -157,7 +157,7 @@ async function openOsintResult(opId) {
       return;
     }
     if (o.error_msg) {
-      out += '<div style="margin:0 16px;color:var(--red);font-size:var(--fs-md)">' + esc(o.error_msg) + '</div>';
+      out += '<div class="u-m-0-16 u-c-red u-text-md">' + esc(o.error_msg) + '</div>';
     }
     const lg = await api('/api/miniapp/operation/' + Number(opId) + '/log?status=ok&limit=1000');
     const rows = (lg.logs || []).filter(function (r) { return r.target; });
@@ -165,20 +165,20 @@ async function openOsintResult(opId) {
     if (!rows.length) {
       out += o.error_msg ? '' : empty('🕵️', 'Аккаунтов не найдено', 'Попробуйте другой ник или почту');
     } else {
-      out += '<div class="sec">Найдено профилей: ' + num(rows.length) + '</div><div class="lst" style="margin:0 16px">';
+      out += '<div class="sec">Найдено профилей: ' + num(rows.length) + '</div><div class="lst u-m-0-16">';
       out += rows.map(function (r, i) {
         const url = _osLinks[i];
         return '<div class="row tap" role="button" tabindex="0" onclick="_osOpenLink(' + i + ')">' +
           '<div class="row-body"><div class="row-name">' + esc(r.message || 'Сайт') + '</div>' +
-          '<div class="row-val" style="word-break:break-all">' + esc(url) + '</div></div>' +
+          '<div class="row-val u-wb-break-all">' + esc(url) + '</div></div>' +
           '<span class="chev">↗</span></div>';
       }).join('');
       out += '</div>';
     }
     _osLastQuery = _osQueryOf(o.label);
-    out += '<div style="display:flex;flex-wrap:wrap;gap:8px;padding:12px 16px 20px">' +
-      (rows.length ? '<button class="btn btn-s" style="flex:1 1 45%" onclick="osintCopyLinks()">🔗 Скопировать ссылки</button>' : '') +
-      (_osLastQuery ? '<button class="btn btn-s" style="flex:1 1 45%" onclick="osintRepeat()">🔁 Искать снова</button>' : '') +
+    out += '<div class="u-fw-wrap u-gap-8" style="display:flex;padding:12px 16px 20px">' +
+      (rows.length ? '<button class="btn btn-s u-f-1-1-45p" onclick="osintCopyLinks()">🔗 Скопировать ссылки</button>' : '') +
+      (_osLastQuery ? '<button class="btn btn-s u-f-1-1-45p" onclick="osintRepeat()">🔁 Искать снова</button>' : '') +
       '<button class="btn btn-s" style="flex:1 1 45%" onclick="openOpDetail(' + Number(opId) + ')">📋 Детали операции</button>' +
       '</div>';
     body.innerHTML = out;

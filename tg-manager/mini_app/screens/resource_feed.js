@@ -10,7 +10,7 @@ function rfEnsureScreen() {
   el.innerHTML = `<div class="hdr"><button type="button" class="back" onclick="back()" aria-label="Назад">←</button><div class="hdr-title">Лента ресурсов</div></div>
     <div class="sub-sb">
     <div class="card"><p>Сохранённые материалы ваших источников. «Для работы» — ваши образцы и совпадения с рубриками редакции. Это внутренний отбор Infragram, а не Telegram For You. Чтение не подписывает на каналы и не запускает сбор.</p><p class="hint">Перевод запускается только кнопкой: первые 12 000 символов материала передаются настроенному ИИ-провайдеру Infragram. Результат может содержать ошибки; оригинал доступен рядом.</p>
-    <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-s" onclick="rfMode('added')" id="rfAdded">Добавленные</button><button class="btn btn-s" onclick="rfMode('work')" id="rfWork">Для работы</button></div>
+    <div class="u-gap-8 u-fw-wrap" style="display:flex"><button class="btn btn-s" onclick="rfMode('added')" id="rfAdded">Добавленные</button><button class="btn btn-s" onclick="rfMode('work')" id="rfWork">Для работы</button></div>
     <label>Источник<select id="rfSource" onchange="rfFilters()" style="width:100%"></select></label>
     <label>Тема редакции<select id="rfTopic" onchange="rfFilters()" style="width:100%"></select></label>
     <form onsubmit="event.preventDefault();rfFilters()"><label>Поиск<input id="rfSearch" maxlength="200" placeholder="Текст или источник" style="width:100%"></label><button class="btn btn-s" type="submit">Найти</button></form>
@@ -64,9 +64,9 @@ function rfRender() {
     const when=Number.isNaN(date.getTime())?'':date.toLocaleString('ru-RU');
     // URL заново ограничен публичными t.me ссылками; остальной контент — текст.
     const url=/^https:\/\/t\.me\/[A-Za-z][A-Za-z0-9_]{3,31}\/[0-9]+$/.test(r.url||'')?r.url:'';
-    return `<article class="card" style="overflow-wrap:anywhere"><strong>@${esc(r.source)}</strong><div class="hint">${esc(when)}</div><p class="hint">${esc(r.reason)}</p>
-      <div style="white-space:pre-wrap">${esc(r.showTranslation?r.translation:r.text)}</div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">${url?`<a class="btn btn-s" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Оригинал в Telegram</a>`:''}
+    return `<article class="card u-ow-anywhere"><strong>@${esc(r.source)}</strong><div class="hint">${esc(when)}</div><p class="hint">${esc(r.reason)}</p>
+      <div class="u-ws-pre-wrap">${esc(r.showTranslation?r.translation:r.text)}</div>
+      <div class="u-gap-8 u-fw-wrap u-mt-12" style="display:flex">${url?`<a class="btn btn-s" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Оригинал в Telegram</a>`:''}
       <button class="btn btn-s" onclick="rfTranslate(${i})" ${r.translating?'disabled':''}>${r.translating?'Переводим…':r.showTranslation?'Показать оригинал':r.translation?'Показать перевод':'Перевести на русский'}</button></div>
       ${r.truncated&&r.showTranslation?'<p class="hint">Переведены первые 12 000 символов.</p>':''}</article>`;
   }).join('')+(RF.page.has_more?'<button class="btn btn-s" onclick="uxMoreGuard(this,()=>(rfLoad(true)))">Показать ещё</button>':''));
