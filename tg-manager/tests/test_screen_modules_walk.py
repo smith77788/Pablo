@@ -52,4 +52,21 @@ def test_every_module_tab_opens_its_screen_and_does_not_stack():
     assert out, f"обход ничего не вернул: {proc.stderr[-800:]}"
     res = json.loads(out.splitlines()[-1])
     assert not res["errors"], f"сбои JS при переключении вкладок: {res['errors'][:5]}"
+    # Самопроверка сравнения подписей. Шапка экрана не равна подписи модуля
+    # побуквенно: modernizeChrome снимает ведущий эмодзи, и строгое сравнение
+    # объявляло сломанными 46 исправных вкладок из 48 (14.12.2026). Теперь
+    # сравнение идёт по тому же правилу, а правило проверяется на заведомо
+    # здоровой и заведомо чужой паре — иначе «находок нет» означало бы только,
+    # что сравнение всегда истинно.
+    check = res.get("self_check") or {}
+    assert check.get("same") and check.get("diff"), (
+        f"сравнение подписей слепо: {check}")
+    # Экраны, подгружающие свой ES-модуль из /miniapp/…, по file:// не
+    # открываются вовсе — это ограничение стенда, а не поведение вкладки.
+    # Держим его отдельным списком и под замком: новая недостижимая вкладка
+    # обязана быть замечена, а не растворена среди настоящих находок.
+    assert [(u["mod"], u["key"]) for u in res.get("unreachable", [])] == [
+        ("factory", "channels"), ("factory", "groups")], (
+        "список вкладок, недостижимых по file://, изменился: "
+        + json.dumps(res.get("unreachable"), ensure_ascii=False))
     assert not res["bad"], "вкладки ведут себя не так:\n" + json.dumps(res["bad"], ensure_ascii=False, indent=1)

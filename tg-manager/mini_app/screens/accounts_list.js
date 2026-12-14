@@ -727,9 +727,15 @@ function buildAccSessions(d) {
       </div>
     </div>`;
   }).join('');
-  const closeAll = canClose ? `
+  // Кнопка «все чужие» называет, сколько сеансов закроет, и исчезает, когда
+  // чужих нет: при полностью доверенном списке она запускала действие, которое
+  // закрывать нечего (сервер отвечал «Закрыто 0 из 0»), и выглядела как угроза
+  // для помеченных «это я».
+  const foreign = list.filter(s => !s.trusted).length;
+  ACC_SESS_FOREIGN = foreign;
+  const closeAll = (canClose && foreign) ? `
     <div class="actions" style="padding:10px 14px 4px">
-      <button class="btn btn-o" onclick="accSessCloseAll()" style="width:100%">🛡 Завершить все чужие сеансы</button>
+      <button class="btn btn-o" onclick="accSessCloseAll()" style="width:100%">🛡 Завершить все чужие сеансы (${num(foreign)})</button>
     </div>` : '';
   return head + freshNote + `<div class="lst" style="margin:6px 14px 0">${rows}</div>` + closeAll;
 }
@@ -792,11 +798,14 @@ async function accSecAction(accId, action, btn) {
 // Telegram закрывает все, кроме текущего, а помеченные своими после прохода
 // дозора снова не считаются чужими.
 async function accSessCloseAll() {
-  if (!await askConfirm('Завершить все чужие сеансы этого аккаунта? Сеансы, помеченные «это я», и наш запасной ключ останутся.')) return;
+  const n = Number(ACC_SESS_FOREIGN) || 0;
+  if (!n) { toast('✅ Чужих сеансов нет'); return; }
+  if (!await askConfirm(`Завершить ${num(n)} ${plural(n,'чужой сеанс','чужих сеанса','чужих сеансов')} этого аккаунта?`
+    + '\n\nСеансы, помеченные «это я», и наш запасной ключ останутся.')) return;
   try {
-    await api('/api/miniapp/account/'+ACC_SESS_ID+'/security/close_foreign', {method:'POST', body:'{}'});
+    const r = await api('/api/miniapp/account/'+ACC_SESS_ID+'/security/close_foreign', {method:'POST', body:'{}'});
     tg.HapticFeedback?.notificationOccurred('success');
-    toast('🛡 Чужие сеансы закрыты');
+    toast('🛡 Закрыто чужих сеансов: ' + num(r && r.closed != null ? r.closed : n));
     openAccSessions(ACC_SESS_ID);
   } catch(e) {
     toast('⚠️ '+errRu(e, 'Не удалось закрыть сеансы'));

@@ -93,7 +93,9 @@ function claGroupHtml(g) {
   if (s.langs === 'all') adapt.push('все языки'); else if ((s.langs || []).length) adapt.push('языки: ' + esc(s.langs.join(', ')));
   const btns = [];
   if (first.op_id && first.settings) btns.push(`<button class="btn btn-s" style="padding:6px 12px;font-size:12px" onclick="claRepeat(${Number(first.op_id)})">🔁 Повторить</button>`);
-  if (first.can_rollback) btns.push(`<button class="btn btn-d" style="padding:6px 12px;font-size:12px" onclick="claRollback(${Number(first.op_id)})">↩️ Вернуть как было</button>`);
+  // Кнопка называет, скольких ботов тронет: число откатываемых снимков сервер
+  // считал и выбрасывал, оставляя экрану только флаг «откат возможен».
+  if (first.can_rollback) btns.push(`<button class="btn btn-d" style="padding:6px 12px;font-size:12px" onclick="claRollback(${Number(first.op_id)},${Number(first.rollback_open) || 0})">↩️ Вернуть как было${Number(first.rollback_open) ? ' (' + num(first.rollback_open) + ')' : ''}</button>`);
   if (first.rolled_back) btns.push('<span class="badge b-gy">↩️ Откачено</span>');
   return `<div class="card" style="margin-bottom:10px">
     <div class="row-name">${esc(src)} → ${num(g.rows.length)} ${plural(g.rows.length, 'бот', 'бота', 'ботов')}</div>
@@ -127,8 +129,12 @@ function claToggleDet(id) {
   if (el) el.style.display = el.style.display === 'none' ? 'block' : 'none';
 }
 
-async function claRollback(opId) {
-  const ok = await askConfirm('Вернуть ботам из этого клона прежние имя, описания, команды, кнопку меню и права? Фото Telegram вернуть не позволяет — оно останется новым.');
+async function claRollback(opId, count) {
+  const n = Number(count) || 0;
+  const ok = await askConfirm((n
+      ? `Вернуть ${num(n)} ${plural(n, 'боту', 'ботам', 'ботам')} из этого клона прежние имя, описания, команды, кнопку меню и права?`
+      : 'Вернуть ботам из этого клона прежние имя, описания, команды, кнопку меню и права?')
+    + ' Фото Telegram вернуть не позволяет — оно останется новым.');
   if (!ok) return;
   try {
     const r = await api('/api/miniapp/clone_adapt/rollback', {method: 'POST', body: JSON.stringify({op_id: opId})});

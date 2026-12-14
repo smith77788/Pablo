@@ -406,6 +406,13 @@ html.tg-back .hdr > .back{display:none}
 /* На совсем узких экранах этот запас не по карману: заголовку остаётся меньше
    его минимума и шапка вылезает за край. Там кнопка ужимается как обычная. */
 @media (max-width:319px){.hdr-meta > .btn{min-width:88px}}
+/* ДВЕ кнопки в шапке — запас в 112px на каждую не влезает ни в какой телефон:
+   на экране «Шаблоны» («📚 Библиотека» + «+ Создать») правый край уезжал на
+   376px при ширине 360, то есть главное действие было обрезано. Поймано
+   измерителем зон нажатия 14.12.2026 — он эти переполнения СЧИТАЛ и не
+   печатал, поэтому их никто не видел. Там, где кнопок больше одной, запас
+   снимается: подпись умещается в две строки, а экран — в экран. */
+.hdr-meta:has(> .btn + .btn) > .btn{min-width:0;padding-left:10px;padding-right:10px;white-space:normal}
 /* Кнопка в шапке наезжала на заголовок. У .hdr-meta было min-width:0, поэтому
    флекс сжимал сам блок уже кнопки, а кнопка (flex:0 0 auto) из него вылезала
    влево — на 18 экранах подпись заголовка уходила под кнопку, местами на 37px.
@@ -14765,7 +14772,7 @@ async function openRemovedChannels(channelId = '', more) {
     }
     box.innerHTML = rows.map(c => {
       const id = String(c.channel_id_text ?? c.channel_id);
-      const name = c.title || (c.username ? '@'+c.username : 'Канал #'+c.channel_id);
+      const name = chanName(c);
       const why = c.reason === 'gone'
         ? '<span class="badge b-rd">⛔ Недоступен в Telegram</span>'
         : '<span class="badge b-gy">🗑 Удалён вами</span>';
@@ -15216,7 +15223,7 @@ function renderChPreview(list, total) {
   const preview = list.slice(0,3);
   const more = totalN - 3;
   el.innerHTML = preview.map(c=>{
-    const name = c.title||(c.username?'@'+c.username:'Канал #'+c.channel_id);
+    const name = chanName(c);
     const type = c.type==='supergroup'?'💬':c.type==='channel'?'📡':'💬';
     return `<div class="li tap" onclick="openChannel(${c.channel_id})">
       <div class="ava ava-purple">${type}</div>
@@ -15499,6 +15506,7 @@ function openMassProfile() {
 // увидеть историю, ответить. Тексты/имена — внешние данные, всегда через esc().
 let ACC_CONSOLE_ID = null;   // аккаунт, чью консоль сейчас смотрим
 let ACC_SESS_ID = 0;         // аккаунт, чьи сеансы (устройства) сейчас открыты
+let ACC_SESS_FOREIGN = 0;   // сколько чужих сеансов в открытом списке (кнопка «все чужие» называет это число)
 let ACC_CHAT_PEER = null;    // id/@username открытого собеседника
 let ACC_CHAT_NAME = '';
 let ACC_CHAT_HASH = null;    // access_hash открытого собеседника (для резолва без общего чата)
@@ -15640,7 +15648,7 @@ async function openAccountChannels(accId) {
       return;
     }
     txt('acchanList', list.map(c => {
-      const name = esc(c.title || (c.username ? '@'+c.username : 'Канал #'+c.channel_id));
+      const name = esc(chanName(c));
       const isChan = c.type === 'channel';
       const type = isChan ? '📡 Канал' : '💬 Чат/группа';
       return `<div class="li tap" onclick="openChannel(${c.channel_id})">
@@ -16342,7 +16350,7 @@ function renderChannels() {
   }
   renderChLoadMore();
   txt('chList', list.map(c=>{
-    const name = c.title||(c.username?'@'+c.username:'Канал #'+c.channel_id);
+    const name = chanName(c);
     const type = c.type==='supergroup'?'💬 Группа':c.type==='channel'?'📡 Канал':'💬 Чат';
     const role = c.role==='owner'?' · 👑 владелец':c.role==='admin'?' · 🛡 админ':c.role==='member'?' · 👤 участник':'';
     const isGroup = (c.type==='supergroup'||c.type==='group'||c.type==='chat');
@@ -16489,7 +16497,7 @@ async function openChannel(chId) {
     && (magnitude.length < 19 || magnitude <= (negative ? '9223372036854775808' : '9223372036854775807'));
   const resourceMenu = prepareResourceCardMenu('chd-resource-menu', 'channel', chId);
   const c = validId && CUR_CHANNELS.find(x => catalogResourceId(x, 'channel') === expected);
-  const name = c?(c.title||(c.username?'@'+c.username:'Канал #'+chId)):'Канал';
+  const name = c ? chanName(c, chId) : 'Канал';
   txt('chd-name', esc(name));
   txt('chd-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   push('s-chdetail');
@@ -16656,7 +16664,7 @@ function buildChDetail(d) {
   const acc = d.linked_account;
   const ops = d.recent_ops;
 
-  const name = c.title||(c.username?'@'+c.username:'Канал #'+pinChannelId);
+  const name = chanName(c, pinChannelId);
   const initials = name.slice(0,2).toUpperCase();
   const type = c.type==='supergroup'?'💬 Супергруппа':c.type==='channel'?'📡 Канал':'💬 Чат';
 
@@ -23515,7 +23523,7 @@ async function growthHubLoad() {
     }).join(''));
     const chs = d.channels||[];
     txt('growthHubChannels', chs.length ? chs.map(c=>{
-      const nm = esc(c.title||(c.username?'@'+c.username:'Канал #'+c.channel_id));
+      const nm = esc(chanName(c));
       const dl = c.delta==null ? '<span style="color:var(--hint)">нет данных</span>'
         : (c.delta>0?`<span style="color:var(--green)">+${num(c.delta)}</span>`
           : c.delta<0?`<span style="color:var(--red)">${num(c.delta)}</span>`:'0');
@@ -40098,6 +40106,35 @@ function esc(s) {
   // Пусто — только для null и undefined; ноль есть ноль.
   const t = (s === null || s === undefined) ? '' : String(s);
   return t.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}
+// Первое непустое значение, иначе пусто. Дверь против слова «undefined» на экране.
+//
+// esc() обезвреживает null и undefined, но СКЛЕЙКА делает это раньше неё:
+// `'@' + c.username` и `'🎯 ' + g.name` превращают отсутствующее поле в слово
+// «undefined» ещё до esc, и владелец читает его как название. Обход экранов
+// 14.12.2026 нашёл пять таких мест: «📺 @undefined» (канал рекламной разведки),
+// «🏢 @undefined» (рекламодатель), «Контакт #undefined» (отчёт кампании
+// Instagram) и дважды подпись цели роста. Отбрасываются и сами слова
+// «undefined»/«null»/«NaN»: с сервера они приезжают уже склеенными внутри
+// строки, и тогда виноват не фронт, но показывать это всё равно нельзя.
+function oneOf(...vals) {
+  for (const v of vals) {
+    if (v === null || v === undefined) continue;
+    if (typeof v === 'number' && !Number.isFinite(v)) continue;
+    const t = String(v).trim();
+    if (!t || t === 'undefined' || t === 'null' || t === 'NaN') continue;
+    return t;
+  }
+  return '';
+}
+// @ник — или ничего, если ника нет. Именно здесь рождалось «@undefined».
+function atName(u) { const v = oneOf(u); return v ? '@' + v : ''; }
+// Название канала одним правилом. Эта цепочка была переписана семь раз подряд
+// («заголовок, иначе @ник, иначе «Канал #id»»), и каждая копия расходится с
+// остальными на первой же правке — одна уже расходилась, печатая «@undefined».
+function chanName(c, id) {
+  return oneOf(c && c.title, atName(c && c.username),
+               'Канал #' + (id != null ? id : (c && c.channel_id) || ''));
 }
 // Строка для JS-литерала ВНУТРИ обработчика в разметке (атрибут on…="…('${escJs(x)}')").
 //

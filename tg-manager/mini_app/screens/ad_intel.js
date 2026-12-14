@@ -242,8 +242,28 @@ function adIntelExportCsv() {
 
 // ── Строки ───────────────────────────────────────────────────────────────
 
+// Подпись рекламодателя и канала: @ник только когда ник есть.
+//
+// Было `'@' + a.username` без запасного варианта, и у строки без ника экран
+// назывался «🏢 @undefined» — обход экранов 14.12.2026 поймал это и на канале
+// («📺 @undefined»). Ник здесь ещё и КЛЮЧ: карточка открывается только по нему,
+// поэтому строка без ника не должна выглядеть нажимаемой — иначе владелец
+// попадает на пустой экран с ошибкой вместо честного «ник неизвестен».
+function adiWho(kind, username, fallback) {
+  const site = kind === 'site' || kind === 'invite';
+  const v = oneOf(username);
+  return v ? (site ? v : '@' + v) : (fallback || 'без ника');
+}
+function adiChanName(c) {
+  return c.channel_id ? chanName(c) : oneOf(c.title, atName(c.username), 'Канал');
+}
+// Атрибуты нажимаемой строки — или ничего, если открывать нечего.
+function adiTapAttrs(username, call) {
+  return oneOf(username) ? ` tap" role="button" tabindex="0" onclick="${call}` : '"';
+}
+
 function adIntelChannelRow(c) {
-  const nm = c.title || (c.username ? '@' + c.username : 'Канал');
+  const nm = adiChanName(c);
   const flags = (c.fraud_flags || []).length;
   const sub = [
     c.username ? '@' + esc(c.username) : '',
@@ -255,7 +275,7 @@ function adIntelChannelRow(c) {
   ].filter(Boolean).join(' · ');
   const warn = c.last_error ? '⚠️ ' : (flags ? '🚩 ' : '');
   return `
-    <div class="row tap" role="button" tabindex="0" onclick="openAdChannel('${escJs(c.username)}')">
+    <div class="row${adiTapAttrs(c.username, `openAdChannel('${escJs(c.username)}')`)}>
       <div class="row-ico" style="background:var(--bg-yellow-16)">📺</div>
       <div class="row-body">
         <div class="row-name">${warn}${esc(nm)}</div>
@@ -267,9 +287,9 @@ function adIntelChannelRow(c) {
 
 function adIntelAdvRow(a) {
   const ico = {bot:'🤖', site:'🌐', invite:'🔒'}[a.kind] || '📣';
-  const nm = a.kind === 'site' || a.kind === 'invite' ? a.username : '@' + a.username;
+  const nm = adiWho(a.kind, a.username, 'Рекламодатель без ника');
   return `
-    <div class="row tap" role="button" tabindex="0" onclick="openAdAdvertiser('${escJs(a.username)}')">
+    <div class="row${adiTapAttrs(a.username, `openAdAdvertiser('${escJs(a.username)}')`)}>
       <div class="row-ico" style="background:var(--bg-violet-16)">${ico}</div>
       <div class="row-body">
         <div class="row-name">${esc(nm)}</div>
@@ -301,11 +321,11 @@ function adIntelAdRow(a, showChannel) {
 
 async function openAdChannel(username) {
   push('s-adchan');
-  txt('adChanTitle', '📺 @' + esc(username));
+  txt('adChanTitle', '📺 ' + esc(atName(username) || 'Канал'));
   txt('adChanBody', '<div class="spin-wrap"><div class="spin"></div></div>');
   try {
     const c = await api('/api/miniapp/ad_intel/channel/' + encodeURIComponent(username));
-    txt('adChanTitle', '📺 ' + esc(c.title || '@' + c.username));
+    txt('adChanTitle', '📺 ' + esc(adiChanName(c)));
     const kpi = (v, l) => `<div class="kpi-card"><div class="kpi-val">${v}</div><div class="kpi-lbl">${l}</div></div>`;
     const flags = (c.fraud_flags || []);
     const err = c.last_error ? `<div class="card" style="margin:0 16px 8px;font-size:13px">⚠️ Последнее обновление не удалось: ${esc(c.last_error)}</div>` : '';
@@ -379,17 +399,16 @@ async function adChannelDelete(username) {
 
 async function openAdAdvertiser(username) {
   push('s-adadv');
-  txt('adAdvTitle', '🏢 ' + esc(username));
+  txt('adAdvTitle', '🏢 ' + esc(oneOf(username, 'Рекламодатель')));
   txt('adAdvBody', '<div class="spin-wrap"><div class="spin"></div></div>');
   try {
     const a = await api('/api/miniapp/ad_intel/advertiser/' + encodeURIComponent(username));
-    const nm = a.kind === 'site' || a.kind === 'invite' ? a.username : '@' + a.username;
-    txt('adAdvTitle', '🏢 ' + esc(nm));
+    txt('adAdvTitle', '🏢 ' + esc(adiWho(a.kind, oneOf(a.username, username), 'Рекламодатель без ника')));
     const kpi = (v, l) => `<div class="kpi-card"><div class="kpi-val">${v}</div><div class="kpi-lbl">${l}</div></div>`;
     const chans = (a.channels_list || []).map(c => `
-      <div class="row tap" role="button" tabindex="0" onclick="openAdChannel('${escJs(c.username)}')">
+      <div class="row${adiTapAttrs(c.username, `openAdChannel('${escJs(c.username)}')`)}>
         <div class="row-ico" style="background:var(--bg-yellow-16)">📺</div>
-        <div class="row-body"><div class="row-name">${esc(c.title || '@' + c.username)}</div>
+        <div class="row-body"><div class="row-name">${esc(adiChanName(c))}</div>
           <div class="row-val">${num(c.posts)} ${plural(c.posts,'пост','поста','постов')} · ${num(c.views)} просмотров · ${num(c.subscribers)} подписчиков${c.ad_price_rub ? ' · пост ' + adiRub(c.ad_price_rub) : ''}</div></div>
         <div class="row-right" style="display:flex;align-items:center;gap:5px"><span style="color:var(--hint);font-size:13px">${adiAgo(c.last_seen)}</span><span class="chev">›</span></div>
       </div>`).join('');

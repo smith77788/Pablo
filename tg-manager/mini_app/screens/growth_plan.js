@@ -196,7 +196,11 @@ async function gpOpenGoal(id) {
   }
   GP.goal = g;
   const p = g.progress || {}, color = _GP_STATE_COLOR[p.state] || 'var(--accent)';
-  txt('gpGoalTitle', '🎯 ' + g.name);
+  // Название цели — это ЗАГОЛОВОК КАНАЛА ИЗ TELEGRAM (`growth_plan` берёт его
+  // из `title`), то есть внешний текст. Склейка клала его в innerHTML без esc:
+  // разметка в названии канала исполнялась бы на экране владельца, а пустое
+  // название печаталось словом «undefined» (поймано обходом 14.12.2026).
+  txt('gpGoalTitle', '🎯 ' + esc(oneOf(g.name, g.title, 'Цель роста')));
   const chip = (v, l) => `<div class="kpi-chip"><div class="kpi-chip-val">${esc(v)}</div><div class="kpi-chip-lbl">${esc(l)}</div></div>`;
   const pace = p.pace == null ? '—' : String(p.pace).replace('.', ',');
   document.getElementById('gpGoalHead').innerHTML = `
@@ -294,7 +298,7 @@ function gpEditGoal() {
   if (typeof CUR !== 'undefined' && CUR === 'growthhub') back(); else push('s-growthhub');
   GP.edit = g.id;
   document.getElementById('gpAssetWrap').style.display = 'none';
-  txt('gpNewSec', 'Изменить цель: ' + g.name);
+  txt('gpNewSec', 'Изменить цель: ' + esc(oneOf(g.name, g.title, 'без названия')));
   txt('gpNewBtn', '💾 Сохранить');
   txt('gpNowNote', pr.current != null
     ? `Сейчас: ${_gpNum(pr.current)} · старт был с ${_gpNum(pr.baseline)}`

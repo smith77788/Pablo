@@ -30,6 +30,12 @@ import asyncpg
 from aiohttp import web
 
 
+# Сколько найденных ботов подключается за ОДИН запуск. Кнопка говорила
+# «Подключить найденных ботов?» и подключала эту пачку, а не всех: число должно
+# быть одно и называться владельцу до запуска.
+_CONNECT_DISCOVERED_CAP = 20
+
+
 def auto_reply_hours(body: dict) -> tuple[int | None, int | None]:
     """Рабочее окно правила из тела запроса: (с, по) в часах 0–23 или (None, None).
 
@@ -1508,6 +1514,16 @@ def setup_routes(app: web.Application, pool) -> None:
         except Exception:
             body = {}
         acc_ids = [int(x) for x in (body.get("account_ids") or []) if str(x).isdigit()]
+        # Пустой флот означал операцию, которая уходит в очередь только ради
+        # ответа «⚠️ Нет аккаунтов с сессией для скана»: владелец видел «Скан
+        # запущен», ждал и получал отказ. Отказ дешевле и честнее здесь.
+        if not acc_ids:
+            ready = await _safe_count(pool,
+                "SELECT COUNT(*) FROM tg_accounts "
+                "WHERE owner_id=$1 AND is_active=TRUE AND session_str IS NOT NULL", uid)
+            if not ready:
+                return _err("Сканировать нечем: ни одного активного аккаунта с сессией. "
+                            "Добавьте аккаунт в разделе «Аккаунты».", 409)
         try:
             op_id = await _obus.submit(
                 pool, uid, "scan_owned_bots", {"account_ids": acc_ids},
@@ -1531,9 +1547,9 @@ def setup_routes(app: web.Application, pool) -> None:
             body = {}
         names = [u.lstrip("@") for u in _str_list(body.get("usernames"))]
         try:
-            limit = max(1, min(50, int(body.get("limit") or 20)))
+            limit = max(1, min(50, int(body.get("limit") or _CONNECT_DISCOVERED_CAP)))
         except (TypeError, ValueError):
-            limit = 20
+            limit = _CONNECT_DISCOVERED_CAP
         pending = await _safe_count(pool,
             "SELECT COUNT(*) FROM discovered_bots "
             "WHERE owner_id=$1 AND linked_bot_id IS NULL AND acc_id IS NOT NULL", uid)
@@ -2316,6 +2332,47 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("bots_bulk_delete uid=%d n=%d", uid, len(bot_ids))
             return _err(_INTERNAL_ERROR, 500)
 
+    async def bots_mass_preview(request: web.Request) -> web.Response:
+        """Сколько тронет каждое массовое действие вкладки «Боты» — ДО запуска.
+
+        Три кнопки обещали работу и молчали о её объёме: «Спросить @BotFather на
+        каждом аккаунте флота» не называла число аккаунтов и запускалась на
+        пустом флоте (операция уходила в очередь, чтобы вернуть «нет аккаунтов с
+        сессией»); «Подключить найденных ботов?» обещала всех, а подключает
+        пачку не больше `connect_cap` за раз; «Проверить ботов» молчала и о
+        числе ботов, и о том, что боты на паузе проверки не проверяются вовсе.
+        Один снимок на все три: экран один, и лишние запросы ему ни к чему.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            scan_accounts = await _safe_count(pool,
+                "SELECT COUNT(*) FROM tg_accounts "
+                "WHERE owner_id=$1 AND is_active=TRUE AND session_str IS NOT NULL", uid)
+            scan_busy = await _safe_count(pool,
+                "SELECT COUNT(*) FROM tg_accounts "
+                "WHERE owner_id=$1 AND is_active=TRUE AND session_str IS NOT NULL "
+                "AND COALESCE(in_operation, FALSE)", uid)
+            connect_pending = await _safe_count(pool,
+                "SELECT COUNT(*) FROM discovered_bots "
+                "WHERE owner_id=$1 AND linked_bot_id IS NULL AND acc_id IS NOT NULL", uid)
+            cleanup_checked = await _safe_count(pool,
+                "SELECT COUNT(*) FROM managed_bots WHERE added_by=$1 "
+                "AND deleted_at IS NULL AND NOT cleanup_paused", uid)
+            cleanup_paused = await _safe_count(pool,
+                "SELECT COUNT(*) FROM managed_bots WHERE added_by=$1 "
+                "AND deleted_at IS NULL AND cleanup_paused", uid)
+            return _json_resp({
+                "scan_accounts": int(scan_accounts or 0), "scan_busy": int(scan_busy or 0),
+                "connect_pending": int(connect_pending or 0), "connect_cap": _CONNECT_DISCOVERED_CAP,
+                "cleanup_checked": int(cleanup_checked or 0),
+                "cleanup_paused": int(cleanup_paused or 0),
+            })
+        except Exception:
+            log.exception("bots_mass_preview uid=%d", uid)
+            return _err(_INTERNAL_ERROR, 500)
+
     async def bots_cleanup_dead(request: web.Request) -> web.Response:
         """Скрыть ботов с подтверждённо отозванным токеном, сохранив данные."""
         uid = _get_uid(request)
@@ -2507,6 +2564,29 @@ def setup_routes(app: web.Application, pool) -> None:
         return _json_resp({"total": int(total), "shown": len(targets),
                            "after": after, "targets": list(targets)})
 
+    async def bots_bulk_profile_rollback_preview(request: web.Request) -> web.Response:
+        """Скольким ботам вернёт прежний профиль откат — ДО запуска.
+
+        Кнопка «Вернуть прежние имя/описание/приветствие у изменённых ботов?»
+        называла число ПОСЛЕ запуска, в тосте. До запуска владелец не знал,
+        тронет откат трёх ботов или триста, а откат профиля — действие по живым
+        ботам, видимое их подписчикам.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            src_op_id = int(request.query.get("op_id") or 0)
+        except (TypeError, ValueError):
+            return _err("Неверная операция", 400)
+        if not src_op_id:
+            return _err("Не указана операция для отката", 400)
+        cnt = await _safe_count(
+            pool, "SELECT COUNT(*) FROM bulk_edit_snapshots "
+            "WHERE owner_id=$1 AND op_id=$2 AND entity_type='bot' AND reverted_at IS NULL",
+            uid, src_op_id)
+        return _json_resp({"count": int(cnt or 0)})
+
     async def bots_bulk_profile_rollback(request: web.Request) -> web.Response:
         """Откатить массовое изменение профиля ботов (вернуть как было).
 
@@ -2551,6 +2631,9 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/bots/bulk_profile", bots_bulk_profile)
     app.router.add_post("/api/miniapp/bots/profile_preview", bots_profile_preview)
     app.router.add_post("/api/miniapp/bots/bulk_profile_rollback", bots_bulk_profile_rollback)
+    app.router.add_get("/api/miniapp/bots/bulk_profile_rollback/preview",
+                       bots_bulk_profile_rollback_preview)
+    app.router.add_get("/api/miniapp/bots/mass/preview", bots_mass_preview)
     app.router.add_post("/api/miniapp/bots/cleanup_dead", bots_cleanup_dead)
     app.router.add_post("/api/miniapp/bot/add", bot_add)
     app.router.add_delete("/api/miniapp/bot/{bot_id}", bot_remove)

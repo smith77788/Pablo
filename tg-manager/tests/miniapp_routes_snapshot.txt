@@ -152,7 +152,9 @@ GET /api/miniapp/bot/{bot_id}/tags
 GET /api/miniapp/bot/{bot_id}/webhook
 GET /api/miniapp/bot_factory
 GET /api/miniapp/bots
+GET /api/miniapp/bots/bulk_profile_rollback/preview
 GET /api/miniapp/bots/discovered
+GET /api/miniapp/bots/mass/preview
 GET /api/miniapp/broadcast/recipients
 GET /api/miniapp/broadcast/{bc_id}/analytics
 GET /api/miniapp/broadcasts
@@ -610,7 +612,9 @@ HEAD /api/miniapp/bot/{bot_id}/tags
 HEAD /api/miniapp/bot/{bot_id}/webhook
 HEAD /api/miniapp/bot_factory
 HEAD /api/miniapp/bots
+HEAD /api/miniapp/bots/bulk_profile_rollback/preview
 HEAD /api/miniapp/bots/discovered
+HEAD /api/miniapp/bots/mass/preview
 HEAD /api/miniapp/broadcast/recipients
 HEAD /api/miniapp/broadcast/{bc_id}/analytics
 HEAD /api/miniapp/broadcasts

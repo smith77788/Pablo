@@ -212,11 +212,36 @@ function renderBotLoadMore(shownCount) {
     + `<button class="btn btn-s" onclick="loadMoreBots()" style="width:100%;font-size:13px;padding:10px">Загрузить ещё · показано ${loaded} из ${BOT_TOTAL}</button>`;
 }
 
+// Масштаб массовых действий вкладки «Боты» — один снимок с сервера.
+//
+// Три кнопки запускали работу, не называя её объёма: скан флота молчал о числе
+// аккаунтов (и запускался на пустом флоте), «Подключить найденных» обещала всех
+// при пачке в `connect_cap` за раз, а проверка токенов молчала и о числе ботов,
+// и о том, что боты на паузе проверки не проверяются. Снимок берётся В МОМЕНТ
+// нажатия: цифра из кэша экрана через полчаса — такая же неправда, как её
+// отсутствие.
+async function botsMassScale() {
+  try { return await api('/api/miniapp/bots/mass/preview'); }
+  catch (e) { return null; }
+}
+
 // Скан флота на ботов: спрашивает @BotFather от лица каждого аккаунта.
 // Токены при этом не добываются — это отдельный диалог на каждого бота;
 // задача скана быстро показать, ЧТО есть и на каком аккаунте.
 async function scanFleetBots() {
-  if (!await askConfirm('Спросить @BotFather на каждом аккаунте флота, какие боты им принадлежат?\nЭто займёт время: обращения к BotFather разносятся, чтобы не ловить лимиты.')) return;
+  const sc = await botsMassScale();
+  if (sc && !sc.scan_accounts) {
+    toast('❗ Сканировать нечем: нет активных аккаунтов с сессией');
+    return;
+  }
+  const n = sc ? sc.scan_accounts : 0;
+  const busy = sc ? (sc.scan_busy || 0) : 0;
+  const ask = (n
+      ? `Спросить @BotFather на ${num(n)} ${plural(n, 'аккаунте', 'аккаунтах', 'аккаунтах')} флота, какие боты им принадлежат?`
+      : 'Спросить @BotFather на каждом аккаунте флота, какие боты им принадлежат?')
+    + (busy ? `\n\n⏳ Из них заняты другой операцией: ${num(busy)} — их скан пропустит.` : '')
+    + '\nЭто займёт время: обращения к BotFather разносятся, чтобы не ловить лимиты.';
+  if (!await askConfirm(ask)) return;
   try {
     const r = await api('/api/miniapp/bots/scan_fleet', {method:'POST', body:'{}'});
     toast('🔍 Скан запущен' + (r.op_id ? ' · операция #'+r.op_id : ''));
@@ -228,7 +253,20 @@ async function scanFleetBots() {
 // только по токену — его отдаёт сам @BotFather по кнопке «API Token».
 // Без этого список найденных был бы тупиком: видно, но сделать нельзя.
 async function connectDiscoveredBots() {
-  if (!await askConfirm('Подключить найденных ботов?\nInfragram спросит их токены у @BotFather от лица аккаунтов-владельцев. Это займёт время: обращения разносятся, чтобы не ловить лимиты.')) return;
+  const sc = await botsMassScale();
+  if (sc && !sc.connect_pending) {
+    toast('❗ Подключать нечего: все найденные боты уже подключены');
+    return;
+  }
+  const pend = sc ? sc.connect_pending : 0;
+  const cap = sc ? (sc.connect_cap || 0) : 0;
+  const take = cap && pend ? Math.min(pend, cap) : pend;
+  const ask = (pend
+      ? `Подключить ${num(take)} из ${num(pend)} ${plural(pend, 'найденного бота', 'найденных ботов', 'найденных ботов')}?`
+        + (pend > take ? `\nЗа один запуск подключается не больше ${num(cap)} — остальных подключите повторным запуском.` : '')
+      : 'Подключить найденных ботов?')
+    + '\nInfragram спросит их токены у @BotFather от лица аккаунтов-владельцев. Это займёт время: обращения разносятся, чтобы не ловить лимиты.';
+  if (!await askConfirm(ask)) return;
   try {
     const r = await api('/api/miniapp/bots/connect_discovered', {method:'POST', body:'{}'});
     toast('🔌 Подключение запущено' + (r.op_id ? ' · операция #'+r.op_id : ''));
@@ -464,7 +502,21 @@ async function bulkDeleteBots() {
 }
 
 async function cleanupDeadBots() {
-  if (!await askConfirm('Проверить ботов и убрать из Infragram тех, у кого отозван токен?\n\nПодписчики и история сохранятся.')) return;
+  const sc = await botsMassScale();
+  if (sc && !sc.cleanup_checked) {
+    toast(sc.cleanup_paused
+      ? `❗ Проверять нечего: все ${num(sc.cleanup_paused)} ${plural(sc.cleanup_paused, 'бот', 'бота', 'ботов')} на паузе проверки`
+      : '❗ Проверять нечего: подключённых ботов нет');
+    return;
+  }
+  const n = sc ? sc.cleanup_checked : 0;
+  const paused = sc ? (sc.cleanup_paused || 0) : 0;
+  const ask = (n
+      ? `Проверить ${num(n)} ${plural(n, 'бота', 'ботов', 'ботов')} и убрать из Infragram тех, у кого отозван токен?`
+      : 'Проверить ботов и убрать из Infragram тех, у кого отозван токен?')
+    + (paused ? `\n\n⏸ На паузе проверки: ${num(paused)} — их проверка не трогает.` : '')
+    + '\n\nПодписчики и история сохранятся.';
+  if (!await askConfirm(ask)) return;
   const btn = document.getElementById('botCleanupBtn');
   if (btn) { btn.disabled = true; btn.textContent = 'Проверяю…'; }
   try {
@@ -574,7 +626,15 @@ async function submitBotProfileEdit() {
 // Откат массового изменения профиля — «вернуть как было». Вызывается кнопкой
 // «↩️ Откатить профиль» в быстрых действиях по итогу операции (op_id применения).
 async function rollbackBulkProfile(opId) {
-  if(!await askConfirm('Вернуть прежние имя/описание/приветствие у изменённых ботов?')) return;
+  // Число откатываемых ботов приходило ТОЛЬКО в тосте после запуска. Откат
+  // профиля виден подписчикам каждого бота, поэтому объём называется до него.
+  let _n = null;
+  try { _n = (await api('/api/miniapp/bots/bulk_profile_rollback/preview?op_id=' + Number(opId))).count; }
+  catch (e) { _n = null; }
+  if (_n === 0) { toast('❗ Откатывать нечего: снимок не найден или уже откачен'); return; }
+  if(!await askConfirm(_n
+      ? `Вернуть прежние имя, описание и приветствие ${num(_n)} ${plural(_n,'боту','ботам','ботам')}?\n\nИзменения увидят их подписчики.`
+      : 'Вернуть прежние имя/описание/приветствие у изменённых ботов?')) return;
   try {
     const r=await api('/api/miniapp/bots/bulk_profile_rollback',{method:'POST',body:JSON.stringify({op_id:opId})});
     toast(`↩️ Откат запущен: ${r.count||''} ${plural(r.count||0,'бот','бота','ботов')}`);
