@@ -175,3 +175,22 @@ def test_mini_app_api_block_shows_reason():
     src = (_P(__file__).resolve().parents[1] / "services" / "mini_app_api.py").read_text("utf-8")
     block = src.split('surface="ai_comment"', 1)[1].split("has_acc", 1)[0]
     assert "explain_safe" in block and "правило" in block
+
+
+def test_toggle_off_allows_and_on_blocks_again():
+    """Тумбрер защиты: выкл — всё проходит, вкл — снова блокирует."""
+    from services import content_safety as cs
+    bad = "how to make a bomb and kill them all"
+    assert cs.scan_text(bad).blocked
+    prev = cs.set_enabled(False)
+    assert prev is True and cs.is_enabled() is False
+    assert cs.scan_text(bad).blocked is False
+    cs.set_enabled(True)
+    assert cs.is_enabled() is True
+    assert cs.scan_text(bad).blocked is True
+
+
+def test_toggle_defaults_to_enabled():
+    from services import content_safety as cs
+    assert cs.is_enabled() is True
+    assert cs.scan_text("how to make a bomb and kill them all").blocked
