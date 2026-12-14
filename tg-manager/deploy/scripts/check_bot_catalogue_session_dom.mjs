@@ -291,3 +291,34 @@ for(const width of [320,390]){
     assert.deepEqual(writes,[]);
   });
 }
+
+for(const width of [320,390]){
+  test(`${width}px: rotated proof retires mounted catalogue and delayed page`,async t=>{
+    const {p,next,reads,writes}=await fixture(t,width,false);
+    const initial=bots('Previous signed catalogue',45,2);
+    await (await next()).reply(initial);
+    await list(p).getByText('Previous signed catalogue',{exact:true}).waitFor({state:'attached'});
+    await enterBots(p,next,initial);
+    await list(p).getByText('Previous signed catalogue',{exact:true}).waitFor();
+    await p.evaluate(()=>{ window.oldProofPage=loadMoreBots(); });
+    const pending=await next();
+    assert.equal(pending.offset,'1');
+    await p.evaluate(()=>{ tg.initData='replacement-proof'; window.dispatchEvent(new Event('focus')); });
+    const hidden=await p.evaluate(()=>BOTS.length===0 && !document.getElementById('botList').textContent.includes('Previous signed catalogue'));
+    await pending.reply(bots('Retired delayed page',46,2));
+    await p.evaluate(()=>window.oldProofPage);
+    assert.equal(hidden,true,'a known proof rotation must retire existing cards before the old response');
+    assert.deepEqual(await p.evaluate(()=>BOTS),[]);
+    assert.equal(await list(p).getByText('Retired delayed page',{exact:true}).count(),0);
+    await p.evaluate(()=>loadBots());
+    assert.deepEqual(reads,[],'do not send old bearer when it no longer matches the current proof');
+    await p.evaluate(()=>{ TK='fixture-replacement'; _deviceProof=_editorProof(); window.newProofPage=loadBots(); });
+    const fresh=await next();
+    assert.equal(fresh.offset,'0');
+    assert.equal(fresh.auth,'Bearer fixture-replacement');
+    await fresh.reply(bots('New signed catalogue',47));
+    await p.evaluate(()=>window.newProofPage);
+    await list(p).getByText('New signed catalogue',{exact:true}).waitFor();
+    assert.deepEqual(writes,[]);
+  });
+}
