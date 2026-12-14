@@ -178,17 +178,26 @@ await page.addInitScript((mode) => {
     // не хватает: запрос живёт дольше любой разумной паузы. Метка ставится в
     // момент ВЫЗОВА fetch, то есть тем кодом, который и будет разбирать ответ.
     window.__failByFn = {};
-    const boom = () => {
+    // И адреса: без них находка «СБОЙ СКРЫТ» недоказуема. Экран
+    // `s-uchcleanup` — чистая форма, к серверу при открытии не обращается
+    // вовсе, а пятисотки ему приписывались: запрос запускал ЧУЖОЙ таймер,
+    // оставшийся от прошлого экрана, и метка по открывашке его не отсекает —
+    // он действительно НАЧАЛСЯ в это окно. Отличить своё от чужого можно
+    // только по адресу, поэтому он идёт в находку.
+    window.__failUrls = {};
+    const boom = (url) => {
       window.__failServed = (window.__failServed || 0) + 1;
       const who = window.__sweepFn || '(вне обхода)';
       window.__failByFn[who] = (window.__failByFn[who] || 0) + 1;
+      (window.__failUrls[who] = window.__failUrls[who] || []).push(
+        String(url).replace(/^https?:\/\/[^/]+/, '').slice(0, 120));
       return new Response(JSON.stringify(errBody),
         { status: 500, headers: { 'Content-Type': 'application/json' } });
     };
     window.fetch = async (u) => {
       const url = String(u || '');
       if (url.indexOf('/auth') >= 0 || url.indexOf('/config') >= 0) return ok(EMPTY);
-      return boom();
+      return boom(url);
     };
     return;
   }
@@ -1991,6 +2000,7 @@ if (sweepMode) {
       for (let i = 0; i < 12; i++) {
         fs = await page.evaluate(({ src, tsrc }) => ({
           served: (window.__failByFn || {})[window.__sweepFn] || 0,
+          urls: ((window.__failUrls || {})[window.__sweepFn] || []).slice(0, 4),
           ...new Function('return (' + src + ')()')(),
           text: new Function('return (' + tsrc + ')()')().text,
         }), { src: ACTIONS.toString(), tsrc: SCREEN_TEXT.toString() });
@@ -2014,7 +2024,8 @@ if (sweepMode) {
       }
       if (fs.served > 0) gotFail++;
       if (loadsOnOpen && fs.served > 0 && !said) {
-        hidFail.push(`СБОЙ СКРЫТ ${fs.id}: пятисоток ${fs.served}, ни разметки ошибки,`
+        hidFail.push(`СБОЙ СКРЫТ ${fs.id}: пятисоток ${fs.served}`
+          + ` (${(fs.urls || []).join(' ')}), ни разметки ошибки,`
           + ` ни слова о сбое`
           + (fs.blank ? ' (нарисовано спокойное «показывать нечего»)' : '')
           + ` «${String(fs.sample || '').slice(0, 90)}»`);
