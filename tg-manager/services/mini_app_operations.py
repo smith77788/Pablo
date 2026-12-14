@@ -262,7 +262,29 @@ def setup_routes(app: web.Application, pool) -> None:
                 types.append({"op_type": r["op_type"], "n": int(r["n"] or 0)})
         except Exception:
             log.debug("operations: список типов недоступен uid=%s", uid)
+        # The grouping receipt is optional. Missing migration columns are not
+        # evidence of an empty receipt and must never break the list snapshot.
+        # Inspect the row only for an otherwise qualifying scheduled Farm run.
+        farm_no_action_receipt = """CASE WHEN oq.op_type='farm_tend' AND oq.status='done'
+              AND oq.done_items=0
+              AND oq.params @> '{"scheduled":true}'::jsonb
+              AND NOT (oq.params ?| ARRAY['template_id','scenario_id','workflow_id','run_id',
+                                          'retry_of','retry_of_op','source_op_id'])
+              AND oq.result @> '{"status":"done","ok":0,"posts":0,"bot_posts":0,"joins":0,
+                                  "views":0,"chat":0,"backup":0,"checked":0,"post_fail":0,
+                                  "lost":0,"notify_owner":false}'::jsonb
+              -- Named skips are errors the owner must see, not a quiet run.
+              AND COALESCE(oq.result->'tend_issues', '[]'::jsonb) = '[]'::jsonb
+              AND CASE jsonb_typeof(oq.result->'tend_blockers')
+                    WHEN 'object' THEN NOT EXISTS (
+                        SELECT 1 FROM jsonb_each(oq.result->'tend_blockers') b
+                         WHERE b.value <> '0'::jsonb)
+                    ELSE oq.result->'tend_blockers' IS NULL END
+            THEN (to_jsonb(oq) @> '{"journal_pruned":false,"dead_letter_receipt_due_at":null}'::jsonb
+                  AND NOT EXISTS (SELECT 1 FROM operation_log l WHERE l.op_id=oq.id))
+            ELSE FALSE END AS farm_no_action_receipt"""
         _cols = f"""oq.id, oq.op_type, oq.status, oq.label, oq.total_items, oq.done_items,
+                          {farm_no_action_receipt},
                           {op_status.sql_lifecycle("oq.")} AS lifecycle,
                           {op_status.sql_error_reason("oq.")} AS error_msg,
                           oq.created_at, oq.started_at, oq.finished_at,

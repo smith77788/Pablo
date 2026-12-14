@@ -27,7 +27,7 @@ async function fixture(t,width,{fakeStream=false}={}) {
   t.after(()=>p.close());
   p.setDefaultTimeout(7000);
   const writes=[];
-  let response=base, tickets=0;
+  let response=base, tickets=0, listResponse=null;
   await p.route('**/*',async r=>{
     const req=r.request(),u=new URL(req.url()),route=u.pathname;
     if(route.endsWith('/telegram-web-app.js')) return r.fulfill({contentType:'application/javascript',body:''});
@@ -35,7 +35,7 @@ async function fixture(t,width,{fakeStream=false}={}) {
     if(route==='/api/miniapp/auth') return r.fulfill({json:{token:'synthetic-owner'}});
     if(fakeStream && route==='/api/miniapp/url_ticket') return r.fulfill({json:{ticket:'stream-'+(++tickets)}});
     if(route.startsWith('/api/miniapp/operation')&&req.method()!=='GET') writes.push(req.method());
-    if(route==='/api/miniapp/operations') return r.fulfill({json:{operations:[response],total:1}});
+    if(route==='/api/miniapp/operations') return r.fulfill({json:listResponse||{operations:[response],total:1}});
     if(route==='/api/miniapp/operation/987') return r.fulfill({json:response});
     if(route==='/api/miniapp/operation/987/log') return r.fulfill({json:{logs:[],total:0}});
     if(route.startsWith('/api/')) return r.fulfill({json:{ok:true,items:[],rows:[],stats:{}}});
@@ -70,7 +70,10 @@ async function fixture(t,width,{fakeStream=false}={}) {
   await p.locator('#op-row-987').waitFor();
   await p.locator('#op-row-987 .li-name').tap();
   await p.locator('#opdetBadge').waitFor();
-  return {p,writes,update:async row=>{
+  return {p,writes,updateList:async operations=>{
+    listResponse={operations,total:41};
+    await p.evaluate(()=>{window.fixtureBack();openOps();});
+  },update:async row=>{
     response=row;
     await p.evaluate(()=>openOpDetail('987'));
   }};
@@ -287,5 +290,26 @@ for(const width of [320,390]) test(width+'px: operation detail never derives a t
   assert.match(await live.innerText(),/7\s*из\s*25/);
   assert.equal(await bar.count(),1);
   assert.equal(await bar.getAttribute('style'),'width:28%');
+  assert.deepEqual(writes,[]);
+});
+
+if(!baseline) for(const width of [320,390]) test(width+'px: quiet scheduled Farm receipts fold without hiding errors or history',async t=>{
+  const {p,writes,update,updateList}=await fixture(t,width);
+  await update({...base,op_type:'farm_tend',status:'done',lifecycle:'done'});
+  await updateList([
+    {id:987,op_type:'farm_tend',label:'Ферма: первая',status:'done',lifecycle:'done',farm_no_action_receipt:true},
+    {id:990,op_type:'farm_tend',label:'Ферма: ошибка',status:'failed',lifecycle:'failed',farm_no_action_receipt:false},
+    {id:988,op_type:'farm_tend',label:'Ферма: вторая',status:'done',lifecycle:'done',farm_no_action_receipt:true},
+  ]);
+  const group=p.locator('#opsList details[data-farm-run-group]');
+  assert.match(await group.locator('summary').innerText(),/2 загруженных/);
+  assert.equal(await group.locator('#op-row-987').isVisible(),false);
+  await p.locator('#opsList > #op-row-990').waitFor({state:'visible'});
+  await group.locator('summary').tap();
+  assert.equal(await group.locator('#op-row-988').isVisible(),true);
+  await p.evaluate(()=>renderOps());
+  assert.equal(await group.locator('#op-row-987').isVisible(),true);
+  await group.locator('#op-row-987 .li-name').tap();
+  assert.match(await screen(p).locator('#opdetBadge').innerText(),/Завершена/);
   assert.deepEqual(writes,[]);
 });
