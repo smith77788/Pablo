@@ -25,10 +25,10 @@
 .btn{min-height:34px;padding:7px 12px;font-size:13.5px}
 .btn-mini{min-height:30px;padding:4px 10px}
 /* Ряды кнопок прямо в теле экрана: паддинг и кегль у них инлайном. */
-.sb > div:not([class]):not([id]) > .btn,
-.sb-pass > div:not([class]):not([id]) > .btn{padding:7px 8px !important;font-size:13px !important}
-.sb > div:not([class]):not([id]),
-.sb-pass > div:not([class]):not([id]){gap:6px !important;padding-bottom:6px !important}
+.sb > div:not([class]:where(:not([class^="u-"]))):not([id]) > .btn,
+.sb-pass > div:not([class]:where(:not([class^="u-"]))):not([id]) > .btn{padding:7px 8px !important;font-size:13px !important}
+.sb > div:not([class]:where(:not([class^="u-"]))):not([id]),
+.sb-pass > div:not([class]:where(:not([class^="u-"]))):not([id]){gap:6px !important;padding-bottom:6px !important}
 .collection-shortcuts{gap:6px;margin:0 16px 8px}
 /* Переходы раздела — в одну строку: на 390 px длинные подписи
    («Оформление профилей») переносились, и кнопка становилась вдвое выше. */

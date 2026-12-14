@@ -43,8 +43,8 @@ function createMimvoxCore() {
     el.id = 's-mimvox'; el.className = 'screen';
     el.innerHTML = '<div class="hdr"><button class="back" onclick="back()" aria-label="Назад">←</button>' +
       '<div class="hdr-title">Озвучка Mimvox</div><button class="back" onclick="openMimvox()" aria-label="Проверить подключение">⟳</button></div>' +
-      '<div class="sb" style="padding:12px 16px;overflow-wrap:anywhere;min-width:0">' +
-      '<div class="ui-block" style="margin:0 0 12px"><p>Озвучьте текст своим голосом или голосом, на использование которого получено разрешение. Аудио можно прослушать и скачать. Сообщения и публикации автоматически не отправляются.</p>' +
+      '<div class="sb u-ow-anywhere u-minw-0" style="padding:12px 16px">' +
+      '<div class="ui-block u-m-0-0-12"><p>Озвучьте текст своим голосом или голосом, на использование которого получено разрешение. Аудио можно прослушать и скачать. Сообщения и публикации автоматически не отправляются.</p>' +
       '<p class="hint">Текст передаётся настроенному серверу Mimvox. Голоса и модели хранятся на нём.</p></div>' +
       '<div id="mimvoxConnection" role="status" aria-live="polite"></div>' +
       '<form id="mimvoxForm" class="field" hidden oninput="mimvoxInvalidate()" onchange="mimvoxInvalidate()" onsubmit="event.preventDefault();mimvoxGenerate()">' +
@@ -53,8 +53,8 @@ function createMimvoxCore() {
       '<label for="mimvoxVoice">Доступный голос</label><select id="mimvoxVoice" style="width:100%;min-height:44px"></select>' +
       '<label for="mimvoxLanguage">Язык текста</label><input id="mimvoxLanguage" maxlength="8" placeholder="Автоматически, либо ru, en, uk…" pattern="[a-z]{2,3}(-[A-Za-z]{2,4})?" style="width:100%;box-sizing:border-box;min-height:44px">' +
       '<label for="mimvoxFormat">Формат файла</label><select id="mimvoxFormat" style="width:100%;min-height:44px"><option value="mp3">MP3</option><option value="wav">WAV</option><option value="opus">Opus</option></select>' +
-      '<label class="chk-row" style="min-height:44px;align-items:center;margin:12px 0"><input id="mimvoxConsent" type="checkbox" required> Подтверждаю право использовать выбранный голос</label>' +
-      '<button type="submit" class="btn btn-p" style="min-height:44px;width:100%">Создать аудио</button></form>' +
+      '<label class="chk-row u-ai-center u-m-12-0" style="min-height:44px"><input id="mimvoxConsent" type="checkbox" required> Подтверждаю право использовать выбранный голос</label>' +
+      '<button type="submit" class="btn btn-p u-w-100p" style="min-height:44px">Создать аудио</button></form>' +
       '<button id="mimvoxCancel" class="btn btn-s" hidden onclick="mimvoxCancel()" style="display:none;min-height:44px;width:100%;margin-top:8px">Отменить ожидание</button>' +
       '<p id="mimvoxStatus" role="status" aria-live="polite"></p><div id="mimvoxResult"></div></div>';
     document.body.appendChild(el);

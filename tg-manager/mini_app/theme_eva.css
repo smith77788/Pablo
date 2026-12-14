@@ -108,8 +108,8 @@ html[data-skin="eva"] .btn-mini{min-height:32px;padding:3px 8px !important;font-
 html[data-skin="eva"] .ui-btn{min-height:32px;padding:5px 10px;border-radius:0;clip-path:var(--eva-notch)}
 html[data-skin="eva"] .collection-shortcuts{gap:5px;margin:0 16px 8px}
 /* Ряды кнопок прямо в теле экрана — плотнее. */
-html[data-skin="eva"] .sb > div:not([class]):not([id]),
-html[data-skin="eva"] .sb-pass > div:not([class]):not([id]){gap:5px !important;padding-bottom:6px !important}
+html[data-skin="eva"] .sb > div:not([class]:where(:not([class^="u-"]))):not([id]),
+html[data-skin="eva"] .sb-pass > div:not([class]:where(:not([class^="u-"]))):not([id]){gap:5px !important;padding-bottom:6px !important}
 
 /* ── Поля, списки выбора, чипы, переключатели ─────────────────────────── */
 html[data-skin="eva"] .inp,

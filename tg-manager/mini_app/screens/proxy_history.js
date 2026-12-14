@@ -133,7 +133,7 @@ function _pxhRender() {
   const sum = PXH_SUM || {};
   let h = `<div class="modal-title">🕘 ${esc(PXH_LABEL || ('Прокси #' + PXH_ID))}</div>`;
   if (!rows.length) {
-    h += `<div style="font-size:13px;color:var(--hint);line-height:1.6">
+    h += `<div class="u-fs-13 u-c-hint u-lh-1_6">
       Этот прокси ещё ни разу не проверялся, поэтому истории нет. Нажмите 🔄
       в строке прокси — проверка запишется, и дальше здесь будет видно, как
       часто он отваливается и насколько медленный.
@@ -153,12 +153,12 @@ function _pxhRender() {
         value: sum.median_ms == null ? '—' : num(sum.median_ms) + ' мс' },
     ]);
     if (share != null && share >= 20) {
-      h += `<div class="li-sub" style="color:var(--red);margin-top:8px">
+      h += `<div class="li-sub u-c-red u-mt-8">
         🚨 Прокси отваливается на каждой пятой проверке — аккаунты на нём
         простаивают. Замените его или сделайте запасным.
       </div>`;
     }
-    h += '<div class="lst" style="margin-top:8px">' + rows.map(r => {
+    h += '<div class="lst u-mt-8">' + rows.map(r => {
       const ok = r.success === true;
       const lat = r.latency_ms == null ? '' : ' · ' + num(r.latency_ms) + ' мс';
       const why = (!ok && r.error) ? ' · ' + esc(r.error) : '';
@@ -179,9 +179,9 @@ function _pxhRender() {
     }
     if (PXH_VIEW?.error) h += '<div role="status" class="li-sub">' + esc(PXH_VIEW.error) + '</div>';
   }
-  h += `<div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">
-    <button class="btn btn-p" style="flex:1 1 auto" onclick="pxhCheckNow()">🔄 Проверить сейчас</button>
-    <button class="btn btn-s" style="flex:1 1 auto" onclick="pxhClose()">Закрыть</button>
+  h += `<div class="u-gap-8 u-mt-12 u-fw-wrap" style="display:flex">
+    <button class="btn btn-p u-f-1-1-auto" onclick="pxhCheckNow()">🔄 Проверить сейчас</button>
+    <button class="btn btn-s u-f-1-1-auto" onclick="pxhClose()">Закрыть</button>
   </div>`;
   txt('pxhBody', h);
 }

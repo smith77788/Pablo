@@ -64,8 +64,8 @@ async function _ldLoad(view = _ldView) {
     if (!editorActive()) return;
     if (view.data) { toast(errRu(e, 'Не удалось обновить список')); return; }
     _ldModal('<div class="modal-title">👥 Новые пользователи</div>' +
-      `<div style="color:var(--red);font-size:14px;padding:8px 0">${esc(errRu(e, 'Не удалось загрузить'))}</div>` +
-      '<button class="btn btn-s" style="width:100%" onclick="_ldLoad()">Повторить</button>');
+      `<div class="u-c-red u-fs-14" style="padding:8px 0">${esc(errRu(e, 'Не удалось загрузить'))}</div>` +
+      '<button class="btn btn-s u-w-100p" onclick="_ldLoad()">Повторить</button>');
   }
 }
 
@@ -86,24 +86,24 @@ function _ldRender(d) {
     const tail = [l.source + (l.source_title ? ' · ' + l.source_title : ''), l.status,
       l.replies ? `ответов: ${l.replies}` : '', l.in_crm ? 'в CRM' : ''].filter(Boolean).join(' · ');
     return `<div style="padding:8px 0;border-top:1px solid var(--sep)">
-      <div style="font-size:14px">${esc(who)} <span style="color:var(--hint);font-size:12px">${esc(_ldWhen(l.last_at))}</span></div>
-      <div class="li-sub" style="white-space:normal">${esc(tail)}</div></div>`;
+      <div class="u-fs-14">${esc(who)} <span class="u-c-hint u-fs-12">${esc(_ldWhen(l.last_at))}</span></div>
+      <div class="li-sub u-ws-normal">${esc(tail)}</div></div>`;
   }).join('') || '<div class="li-sub" style="padding:8px 0">Пока никого. Новые люди появятся здесь после первого уведомления.</div>';
-  const tpls = (d.templates || []).map(t => `<div class="row" style="padding:8px 0;border-top:1px solid var(--sep);display:flex;gap:8px;align-items:flex-start">
-      <div style="flex:1;min-width:0"><div class="row-name" style="font-size:14px">${esc(t.title)}${t.custom ? '' : ' <span style="color:var(--hint);font-size:12px">встроенный</span>'}</div>
-      <div class="li-sub" style="white-space:pre-wrap">${esc(t.body)}</div></div>
+  const tpls = (d.templates || []).map(t => `<div class="row u-gap-8 u-ai-flex-start" style="padding:8px 0;border-top:1px solid var(--sep);display:flex">
+      <div class="u-f-1 u-minw-0"><div class="row-name u-fs-14">${esc(t.title)}${t.custom ? '' : ' <span class="u-c-hint u-fs-12">встроенный</span>'}</div>
+      <div class="li-sub u-ws-pre-wrap">${esc(t.body)}</div></div>
       ${t.custom ? `<button class="btn btn-s" data-template-id="${Number(t.id)}" onclick="_ldDelTpl(${Number(t.id)},this)" aria-label="Удалить шаблон">🗑</button>` : ''}</div>`).join('');
   _ldModal(`<div class="modal-title">👥 Новые пользователи</div>
-    <p class="li-sub" style="white-space:normal">${mgr}</p>
-    <p class="li-sub" style="white-space:normal">${stats}</p>
-    <div style="font-weight:600;margin-top:10px">Шаблоны сообщений</div>
+    <p class="li-sub u-ws-normal">${mgr}</p>
+    <p class="li-sub u-ws-normal">${stats}</p>
+    <div class="u-mt-10" style="font-weight:600">Шаблоны сообщений</div>
     ${tpls}
     <div style="padding:8px 0;border-top:1px solid var(--sep)">
       <input id="ldTplTitle" maxlength="32" placeholder="Название кнопки (необязательно)" style="width:100%;margin-bottom:6px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:var(--radius);padding:8px">
       <textarea id="ldTplBody" maxlength="4000" rows="3" placeholder="Текст сообщения человеку" style="width:100%;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:var(--radius);padding:8px"></textarea>
-      <button class="btn btn-s" style="width:100%;margin-top:6px" onclick="_ldAddTpl()">➕ Добавить шаблон</button>
+      <button class="btn btn-s u-w-100p u-mt-6" onclick="_ldAddTpl()">➕ Добавить шаблон</button>
     </div>
-    <div style="font-weight:600;margin-top:10px">Последние люди</div>
+    <div class="u-mt-10" style="font-weight:600">Последние люди</div>
     ${leads}`);
 }
 

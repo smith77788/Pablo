@@ -49,7 +49,7 @@ function _cmWhat(ids) {
 function _cmNamesHtml(ids) {
   const shown = ids.slice(0, 6).map(id => '• ' + esc(_cmName(id))).join('<br>');
   const more = ids.length > 6 ? `<br>…и ещё ${num(ids.length - 6)}` : '';
-  return `<div style="font-size:13px;line-height:1.5;background:var(--bg3);border-radius:var(--radius);padding:8px 10px;margin-bottom:10px;max-height:140px;overflow:auto">${shown}${more}</div>`;
+  return `<div class="u-fs-13 u-lh-1_5 u-bg-bg3 u-mb-10" style="border-radius:var(--radius);padding:8px 10px;max-height:140px;overflow:auto">${shown}${more}</div>`;
 }
 
 function _cmAfterBulk() {
@@ -86,7 +86,7 @@ function openChDestructive(op, ids) {
     : `Посты в ${esc(_cmWhat(ids))} будут <b>удалены для всех подписчиков</b>. Восстановить нельзя. Сам канал и подписчики останутся. Аккаунту нужны права администратора на удаление сообщений.`;
   const clearOpts = isDel ? '' : `
     <div class="field">
-      <label style="font-size:13px;color:var(--hint)">Что удалить</label>
+      <label class="u-fs-13 u-c-hint">Что удалить</label>
       <select id="cmClearMode" class="sel" onchange="_cmClearModeChanged()">
         <option value="0">Все посты</option>
         <option value="10">Последние 10</option>
@@ -99,11 +99,11 @@ function openChDestructive(op, ids) {
     </div>`;
   _cmModal('mo-ch-destructive', `
     <div class="modal-title">${title}</div>
-    <div style="font-size:13px;line-height:1.5;color:var(--red);margin-bottom:10px">⚠️ ${warn}</div>
+    <div class="u-fs-13 u-lh-1_5 u-c-red u-mb-10">⚠️ ${warn}</div>
     ${_cmNamesHtml(ids)}
     ${clearOpts}
     <div class="field">
-      <label style="font-size:13px;color:var(--hint)">Для подтверждения введите слово <b>${CM_CONFIRM_WORD}</b></label>
+      <label class="u-fs-13 u-c-hint">Для подтверждения введите слово <b>${CM_CONFIRM_WORD}</b></label>
       <input id="cmConfirm" autocomplete="off" oninput="_cmWordInput()" placeholder="Слово подтверждения" style="width:100%;box-sizing:border-box;padding:10px;border-radius:var(--radius);background:var(--bg3);color:var(--text);border:1px solid var(--border-input);font-size:14px">
     </div>
     <div id="cmErr" style="color:var(--red);font-size:13px;margin-top:6px;min-height:16px"></div>
@@ -172,15 +172,15 @@ function openChAutopost(ids) {
   _cmIds = ids;
   _cmModal('mo-ch-autopost', `
     <div class="modal-title">🔁 Автопостинг</div>
-    <div style="font-size:12px;color:var(--hint);margin-bottom:10px">Пост будет публиковаться в ${esc(_cmWhat(ids))} по расписанию. Spintax {A|B} даёт каждому каналу и каждому кругу свой вариант текста.</div>
+    <div class="u-fs-12 u-c-hint u-mb-10">Пост будет публиковаться в ${esc(_cmWhat(ids))} по расписанию. Spintax {A|B} даёт каждому каналу и каждому кругу свой вариант текста.</div>
     <textarea id="capText" rows="5" oninput="_capOnInput()" placeholder="Текст поста… Spintax: {Привет|Здравствуйте}!" style="width:100%;box-sizing:border-box;padding:10px;border-radius:var(--radius);background:var(--bg3);color:var(--text);border:1px solid var(--border-input);font-size:14px;resize:vertical"></textarea>
-    <div style="font-size:12px;margin-top:2px;display:flex;justify-content:space-between;align-items:center;gap:8px">
-      <a href="#" onclick="_capSpinPreview();return false" style="color:var(--accent)">🎲 Показать вариант</a>
+    <div class="u-fs-12 u-mt-2 u-jc-space-between u-ai-center u-gap-8" style="display:flex">
+      <a class="u-c-accent" href="#" onclick="_capSpinPreview();return false">🎲 Показать вариант</a>
       <span id="capLen" style="color:var(--hint)"></span>
     </div>
     <div id="capSpinPreview" style="display:none;font-size:13px;line-height:1.4;background:var(--bg3);border-radius:var(--radius);padding:8px 10px;margin-top:6px;white-space:pre-wrap;word-break:break-word"></div>
     <div class="field">
-      <label style="font-size:13px;color:var(--hint)">Как часто</label>
+      <label class="u-fs-13 u-c-hint">Как часто</label>
       <select id="capEvery" class="sel">
         <option value="60">Каждый час</option>
         <option value="180">Каждые 3 часа</option>
@@ -192,7 +192,7 @@ function openChAutopost(ids) {
       </select>
     </div>
     <div class="field">
-      <label style="font-size:13px;color:var(--hint)">Первая публикация</label>
+      <label class="u-fs-13 u-c-hint">Первая публикация</label>
       <select id="capStart" class="sel">
         <option value="0">Сразу</option>
         <option value="60">Через 1 час</option>
@@ -202,7 +202,7 @@ function openChAutopost(ids) {
       </select>
     </div>
     <div class="field">
-      <label style="font-size:13px;color:var(--hint)">Сколько раз</label>
+      <label class="u-fs-13 u-c-hint">Сколько раз</label>
       <select id="capCount" class="sel">
         <option value="">Пока не остановлю</option>
         <option value="3">3 публикации</option>
@@ -321,12 +321,12 @@ async function loadChAutoposts(chId, boxId) {
   }
   const rows = d.autoposts || [];
   const total = (d && d.total != null) ? Number(d.total) : rows.length;
-  const head = `<div class="sec" style="margin-top:8px">Автопостинг${chId ? ' канала' : ''}${total ? ' · ' + num(total) : ''}</div>`
+  const head = `<div class="sec u-mt-8">Автопостинг${chId ? ' канала' : ''}${total ? ' · ' + num(total) : ''}</div>`
     + (total > rows.length
-        ? `<div style="padding:2px 14px 6px;font-size:11px;color:var(--hint)">Показано ${num(rows.length)} из ${num(total)} — остальные цепочки видно в «Операциях»</div>`
+        ? `<div class="u-fs-11 u-c-hint" style="padding:2px 14px 6px">Показано ${num(rows.length)} из ${num(total)} — остальные цепочки видно в «Операциях»</div>`
         : '');
   if (!rows.length) {
-    box.innerHTML = head + `<div class="lst" style="padding:12px 14px;font-size:13px;color:var(--hint)">Не настроен. ${boxId === 'chdAutoposts' ? `<a href="#" onclick="openChAutopost([${Number(chId)}]);return false" style="color:var(--accent)">Настроить за минуту →</a>` : ''}</div>`;
+    box.innerHTML = head + `<div class="lst u-fs-13 u-c-hint" style="padding:12px 14px">Не настроен. ${boxId === 'chdAutoposts' ? `<a href="#" onclick="openChAutopost([${Number(chId)}]);return false" style="color:var(--accent)">Настроить за минуту →</a>` : ''}</div>`;
     return;
   }
   box.innerHTML = head + '<div class="lst">' + rows.map(r => {
@@ -352,7 +352,7 @@ async function loadChAutoposts(chId, boxId) {
         <div class="li-name">${esc((r.text || r.label || 'Пост').slice(0, 60))}</div>
         <div class="li-sub">${_cmEvery(r.repeat_interval_min)} · след.: ${esc(_cmWhen(r.scheduled_for))}${chs > 1 ? ' · каналов: ' + num(chs) : ''}${left}${st}</div>
       </div>
-      <div style="display:flex;gap:6px;flex:0 0 auto">${nowBtn}${pauseBtn}
+      <div class="u-gap-6 u-f-0-0-auto" style="display:flex">${nowBtn}${pauseBtn}
       <button class="btn btn-s" style="${sb}" title="Остановить совсем" onclick="event.stopPropagation();stopChAutopost(${id}, ${ch}, '${boxId}')">⏹</button></div>
     </div>`;
   }).join('') + '</div>';

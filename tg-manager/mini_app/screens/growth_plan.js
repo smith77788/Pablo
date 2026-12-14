@@ -43,11 +43,11 @@ function _gpSummary(goals) {
     else n.ok++;
   }
   const parts = [`в работе: ${n.active}`];
-  if (n.ok) parts.push(`<span style="color:var(--green)">успеваете: ${n.ok}</span>`);
-  if (n.bad) parts.push(`<span style="color:var(--red)">отстают: ${n.bad}</span>`);
+  if (n.ok) parts.push(`<span class="u-c-green">успеваете: ${n.ok}</span>`);
+  if (n.bad) parts.push(`<span class="u-c-red">отстают: ${n.bad}</span>`);
   if (n.done) parts.push(`выполнено: ${n.done}`);
   return `<div class="field-note" id="gpSummary" style="padding:6px 4px 8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">` +
-    `<span style="flex:1;min-width:0">${parts.join(' · ')}</span>` +
+    `<span class="u-f-1 u-minw-0">${parts.join(' · ')}</span>` +
     `<span class="sec-btn" onclick="gpCopyReport()" role="button" tabindex="0">📋 Отчёт</span></div>`;
 }
 
@@ -74,7 +74,7 @@ function gpCopyReport() {
 
 function _gpBar(p) {
   const color = _GP_STATE_COLOR[p.state] || 'var(--accent)';
-  return `<div style="height:8px;border-radius:4px;background:var(--bg3);overflow:hidden;margin:6px 0 4px">
+  return `<div class="u-bg-bg3 u-m-6-0-4" style="height:8px;border-radius:4px;overflow:hidden">
     <div style="height:100%;width:${Number(p.pct) || 0}%;background:${color};border-radius:4px"></div></div>`;
 }
 
@@ -84,7 +84,7 @@ function _gpGoalRow(g) {
   // «Не удалось загрузить цели» вместо девяти исправных целей.
   const p = g.progress || {}, color = _GP_STATE_COLOR[p.state] || 'var(--accent)';
   return `<div class="row tap" onclick="gpOpenGoal(${Number(g.id)})" role="button" tabindex="0">
-    <div class="row-ico" style="background:var(--bg-purple-16)">${g.asset_kind === 'bot' ? '🤖' : '📡'}</div>
+    <div class="row-ico u-bg-bg-purple-16">${g.asset_kind === 'bot' ? '🤖' : '📡'}</div>
     <div class="row-body">
       <div class="row-name">${esc(g.name)} <span style="color:${color};font-weight:600;font-size:12px">${esc(g.state_ru)}</span></div>
       ${_gpBar(p)}
@@ -204,9 +204,9 @@ async function gpOpenGoal(id) {
   const pace = p.pace == null ? '—' : String(p.pace).replace('.', ',');
   document.getElementById('gpGoalHead').innerHTML = `
     <div style="font-size:15px;font-weight:600;color:${color}">${esc(g.state_ru)}</div>
-    <div style="font-size:13px;line-height:1.5;padding:4px 0 6px;white-space:normal">${esc(p.verdict)}</div>
+    <div class="u-fs-13 u-lh-1_5 u-ws-normal" style="padding:4px 0 6px">${esc(p.verdict)}</div>
     ${_gpBar(p)}
-    <div style="display:flex;gap:8px;padding:6px 0;flex-wrap:wrap">
+    <div class="u-gap-8 u-fw-wrap" style="display:flex;padding:6px 0">
       ${chip(_gpNum(p.current) + ' / ' + _gpNum(p.target), 'сейчас / цель')}
       ${chip(_gpNum(p.remaining), 'осталось')}
       ${chip(p.days_left > 0 ? _gpNum(p.days_left) : '0', 'дней до срока')}
@@ -216,20 +216,20 @@ async function gpOpenGoal(id) {
     ${_gpChart(g)}`;
   document.getElementById('gpToday').innerHTML = (g.today || []).map((t, i) => `
     <div class="row tap" onclick="gpAct(GP.goal.today[${i}].action)" role="button" tabindex="0">
-      <div class="row-ico" style="background:var(--bg-green-16)">${i + 1}</div>
-      <div class="row-body"><div class="row-name" style="white-space:normal">${esc(t.text)}</div></div>
+      <div class="row-ico u-bg-bg-green-16">${i + 1}</div>
+      <div class="row-body"><div class="row-name u-ws-normal">${esc(t.text)}</div></div>
       <span class="chev">›</span>
     </div>`).join('');
   txt('gpCoverage', (g.coverage || {}).text || '');
   document.getElementById('gpLevers').innerHTML = (g.levers || []).map((lv, i) => {
-    const est = lv.estimate ? `<span style="color:var(--green)">от +${esc(_gpNum(lv.estimate[0]))} до +${esc(_gpNum(lv.estimate[1]))}</span>` : '';
+    const est = lv.estimate ? `<span class="u-c-green">от +${esc(_gpNum(lv.estimate[0]))} до +${esc(_gpNum(lv.estimate[1]))}</span>` : '';
     return `<div class="row tap" onclick="gpAct(GP.goal.levers[${i}].action)" role="button" tabindex="0">
       <div class="row-ico" style="background:${lv.ready ? 'var(--bg-green-16)' : 'var(--bg3)'}">${lv.ready ? '✅' : '⚪'}</div>
       <div class="row-body">
-        <div class="row-name" style="white-space:normal">${esc(lv.title)} ${est}</div>
-        <div class="row-val" style="white-space:normal">${esc((lv.facts || []).join(' · '))}</div>
-        ${lv.missing ? `<div class="row-val" style="white-space:normal;color:var(--orange, #e6a23c)">${esc(lv.missing)}</div>` : ''}
-        <div class="row-val" style="white-space:normal;color:var(--hint);font-size:11px">${esc(lv.estimate_note || '')}</div>
+        <div class="row-name u-ws-normal">${esc(lv.title)} ${est}</div>
+        <div class="row-val u-ws-normal">${esc((lv.facts || []).join(' · '))}</div>
+        ${lv.missing ? `<div class="row-val u-ws-normal" style="color:var(--orange, #e6a23c)">${esc(lv.missing)}</div>` : ''}
+        <div class="row-val u-ws-normal u-c-hint u-fs-11">${esc(lv.estimate_note || '')}</div>
       </div><span class="chev">›</span>
     </div>`;
   }).join('');
@@ -237,10 +237,10 @@ async function gpOpenGoal(id) {
   document.getElementById('gpLog').innerHTML = log.length ? log.map(o => {
     const after = o.after == null ? '' : ` · за 3 дня после: ${o.after >= 0 ? '+' : ''}${_gpNum(o.after)}`;
     return `<div class="row tap" onclick="openOpDetail(${Number(o.op_id)})" role="button" tabindex="0">
-      <div class="row-ico" style="background:var(--bg-blue-16)">📌</div>
+      <div class="row-ico u-bg-bg-blue-16">📌</div>
       <div class="row-body">
-        <div class="row-name" style="white-space:normal">${esc(o.what)}</div>
-        <div class="row-val" style="white-space:normal">${esc(o.day_ru)} · <span class="badge ${stb(o.status)[0]}">${stb(o.status)[1]}</span> · ${esc(_gpNum(o.done))} из ${esc(_gpNum(o.total))}${esc(after)}</div>
+        <div class="row-name u-ws-normal">${esc(o.what)}</div>
+        <div class="row-val u-ws-normal">${esc(o.day_ru)} · <span class="badge ${stb(o.status)[0]}">${stb(o.status)[1]}</span> · ${esc(_gpNum(o.done))} из ${esc(_gpNum(o.total))}${esc(after)}</div>
       </div><span class="chev">›</span>
     </div>`;
   }).join('') + '<div class="field-note" style="padding:8px 4px">«За 3 дня после» — весь прирост за эти дни, а не только от этого действия.</div>'
@@ -363,7 +363,7 @@ async function buildIntentPlan() {
     + (p.goal ? ' · ' + esc(p.goal) : '') + '</div>';
   // Запас ресурсов — рядом с планом: план на двадцать объектов при трёх
   // живых аккаунтах читается иначе, чем сам по себе.
-  h += '<div style="font-size:12px;color:var(--hint);margin-top:3px">Есть: '
+  h += '<div class="u-fs-12 u-c-hint u-mt-3">Есть: '
     + num(r.accounts_available || 0) + ' '
     + plural(r.accounts_available || 0, 'аккаунт', 'аккаунта', 'аккаунтов')
     + ' · ' + num(r.proxies_available || 0) + ' '
@@ -371,14 +371,14 @@ async function buildIntentPlan() {
     + (r.active_operations ? ' · в работе ' + num(r.active_operations) + ' оп.' : '')
     + '</div>';
   if (!steps.length) {
-    h += '<div style="font-size:12px;margin-top:5px">Шагов план не предложил — опишите задачу конкретнее.</div>';
+    h += '<div class="u-fs-12 u-mt-5">Шагов план не предложил — опишите задачу конкретнее.</div>';
   } else {
-    h += '<div style="margin-top:6px">' + steps.map(st =>
-      '<div style="font-size:12px;margin-top:3px">' + esc(st) + '</div>').join('') + '</div>';
+    h += '<div class="u-mt-6">' + steps.map(st =>
+      '<div class="u-fs-12 u-mt-3">' + esc(st) + '</div>').join('') + '</div>';
   }
   if (p.n_accounts_selected != null && p.n_accounts_available != null
       && p.n_accounts_selected < p.n_accounts_available) {
-    h += '<div style="font-size:12px;color:var(--hint);margin-top:4px">Для плана берутся '
+    h += '<div class="u-fs-12 u-c-hint u-mt-4">Для плана берутся '
       + num(p.n_accounts_selected) + ' из ' + num(p.n_accounts_available)
       + ' — остальные не подходят по доверию или без сессии.</div>';
   }

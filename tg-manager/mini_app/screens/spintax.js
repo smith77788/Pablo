@@ -37,7 +37,7 @@ function _spinRender(variants) {
   }
   txt('spinResult', variants.map((v,i)=>{
     const warn = (v.warnings&&v.warnings.length)
-      ? `<div style="font-size:11px;color:var(--orange);margin-top:4px">⚠️ ${esc(v.warnings.join('; '))}</div>` : '';
+      ? `<div class="u-fs-11 u-c-orange u-mt-4">⚠️ ${esc(v.warnings.join('; '))}</div>` : '';
     // Сколько разных сообщений даёт шаблон — то, ради чего спинтакс и нужен:
     // одинаковый текст, разосланный сотне людей, Telegram ловит как спам.
     // Экран этого не показывал, и шаблон с двумя группами по два слова
@@ -49,18 +49,18 @@ function _spinRender(variants) {
         weak ? '⚠️ ' : ''}Даёт ${v.combos_capped?'более миллиарда':num(c)+' '+plural(c,'разное сообщение','разных сообщения','разных сообщений')}${
         v.groups?' · групп синонимов '+num(v.groups):''}${
         weak ? '. Для большой рассылки маловато — Telegram ловит повторы.' : ''}</div>`;
-    return `<div class="row" style="flex-direction:column;align-items:stretch;gap:6px">
+    return `<div class="row u-fd-column u-ai-stretch u-gap-6">
       <div style="font-weight:600">${i+1}. ${esc(v.sample||'')}</div>
       ${combo}
       <div onclick="copySpinTpl(${i})" role="button" tabindex="0"
            style="font-family:monospace;font-size:12px;background:var(--bg-input);border-radius:8px;padding:8px;white-space:pre-wrap;word-break:break-word;cursor:pointer">${esc(v.template)}</div>
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-        <div style="font-size:11px;color:var(--hint)">Нажмите на шаблон, чтобы скопировать его</div>
+      <div class="u-ai-center u-jc-space-between u-gap-8" style="display:flex">
+        <div class="u-fs-11 u-c-hint">Нажмите на шаблон, чтобы скопировать его</div>
         <button class="btn btn-s" style="padding:6px 10px;font-size:12px;flex:0 0 auto" onclick="saveSpinTpl(${i})">💾 В шаблоны</button>
       </div>
       ${warn}
     </div>`;
-  }).join('') + `<button class="btn btn-s" style="width:100%;margin-top:8px" onclick="copyAllSpinTpl()">📋 Скопировать все ${num(variants.length)} ${plural(variants.length,'шаблон','шаблона','шаблонов')}</button>`);
+  }).join('') + `<button class="btn btn-s u-w-100p u-mt-8" onclick="copyAllSpinTpl()">📋 Скопировать все ${num(variants.length)} ${plural(variants.length,'шаблон','шаблона','шаблонов')}</button>`);
   if (reroll) reroll.style.display = 'block';
 }
 function copySpinTpl(i) {

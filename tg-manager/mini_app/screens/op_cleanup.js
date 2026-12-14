@@ -37,7 +37,7 @@ async function openOperationCleanup(opId, context = null) {
   overlay.innerHTML = '<div class="modal" role="dialog" aria-modal="true" aria-label="Уборка по итогам проверки">'
     + '<div class="modal-title">Уборка по итогам проверки</div>'
     + '<div data-cleanup-body></div><div data-cleanup-notice role="status" class="field-note"></div>'
-    + '<button type="button" class="btn btn-s" style="width:100%;margin-top:12px" data-cleanup-close>Закрыть</button></div>';
+    + '<button type="button" class="btn btn-s u-w-100p u-mt-12" data-cleanup-close>Закрыть</button></div>';
   const body = overlay.querySelector('[data-cleanup-body]');
   const notice = overlay.querySelector('[data-cleanup-notice]');
   const close = overlay.querySelector('[data-cleanup-close]');
@@ -67,8 +67,8 @@ async function openOperationCleanup(opId, context = null) {
   const actionText = {detach:'Убрать из проекта', disable:'Отключить в Infragram'};
   const title = item => item.title || (labels[item.kind] || 'Ресурс') + ' #' + item.id;
   const row = (item, text, recovery) => `<div class="row"><div class="row-body">
-    <div class="row-name" style="overflow-wrap:anywhere">${esc(title(item))}</div>
-    <div class="row-val" style="white-space:normal">ID: ${esc(item.id)} · ${esc(text)}</div>
+    <div class="row-name u-ow-anywhere">${esc(title(item))}</div>
+    <div class="row-val u-ws-normal">ID: ${esc(item.id)} · ${esc(text)}</div>
     ${recovery}</div></div>`;
   const statusText = {unreachable:'Недоступен снаружи', restricted:'Ограничен Telegram',
     hidden:'Скрыт из глобального поиска', check_failed:'Не удалось проверить'};
@@ -227,17 +227,17 @@ async function openOperationCleanup(opId, context = null) {
         + Object.entries(statusText).map(([key, label]) => `<option value="${key}">${label}</option>`).join('')
         + '</select></div><div class="field"><label for="opCleanupSearch">Найти ресурс</label>'
         + '<input type="search" class="inp" id="opCleanupSearch" placeholder="Название или точный ID" autocomplete="off"></div>'
-        + '<div style="display:flex;gap:8px;margin-bottom:8px;flex-wrap:wrap">'
+        + '<div class="u-gap-8 u-mb-8 u-fw-wrap" style="display:flex">'
         + '<button type="button" class="btn btn-s" data-cleanup-select-all>Выбрать доступные</button>'
         + '<button type="button" class="btn btn-s" data-cleanup-clear>Снять выбор</button>'
         + '<button type="button" class="btn btn-s" data-cleanup-selected aria-pressed="false">Только выбранные</button></div>'
         + `<div class="lst" data-cleanup-findings style="${listStyle}"></div>`
-        + '<div data-cleanup-pages role="group" aria-label="Страницы результатов" hidden style="margin-top:8px">'
+        + '<div class="u-mt-8" data-cleanup-pages role="group" aria-label="Страницы результатов" hidden>'
         + '<button type="button" class="btn btn-s" data-cleanup-prev>Назад</button> '
         + '<span data-cleanup-page role="status"></span> '
         + '<button type="button" class="btn btn-s" data-cleanup-next>Вперёд</button></div>'
-        + '<button type="button" class="btn btn-p" data-cleanup-preview style="width:100%;margin-top:12px">Проверить план</button>'
-        + '<button type="button" class="btn btn-s" data-cleanup-recheck hidden style="width:100%;margin-top:8px">Обновить список и проверить выбор</button>';
+        + '<button type="button" class="btn btn-p u-w-100p u-mt-12" data-cleanup-preview>Проверить план</button>'
+        + '<button type="button" class="btn btn-s u-w-100p u-mt-8" data-cleanup-recheck hidden>Обновить список и проверить выбор</button>';
       const action = body.querySelector('[data-cleanup-action]');
       const project = body.querySelector('[data-cleanup-project]');
       const projectField = body.querySelector('[data-cleanup-project-field]');
@@ -322,8 +322,8 @@ async function openOperationCleanup(opId, context = null) {
               data-cleanup-conflict-item="${index}">Открыть проект · ${esc(p.name || '#' + p.id)}</button>`).join('');
           return `<label class="row chk-row" style="min-height:44px;cursor:${eligible ? 'pointer' : 'default'}">
             <input type="checkbox" data-cleanup-target value="${esc(index)}" ${eligible ? '' : 'disabled'} ${selected.has(index) ? 'checked' : ''}>
-            <span class="row-body"><span class="row-name" style="display:block;overflow-wrap:anywhere">${esc(title(item))}</span>
-            <span class="row-val" style="display:block;white-space:normal">${esc(details)}</span></span></label>${resume}${conflictingProjects}`;
+            <span class="row-body"><span class="row-name u-ow-anywhere" style="display:block">${esc(title(item))}</span>
+            <span class="row-val u-ws-normal" style="display:block">${esc(details)}</span></span></label>${resume}${conflictingProjects}`;
         }).join('');
         if (!filtered.length) list.textContent = 'В этом срезе нет ресурсов.';
         list.scrollTop = 0;
@@ -454,7 +454,7 @@ async function openOperationCleanup(opId, context = null) {
       appendRecovery(body, disabledChannels);
     } catch (e) {
       if (!overlay.isConnected) return;
-      body.innerHTML = '<button type="button" class="btn btn-s" style="width:100%">Повторить загрузку</button>';
+      body.innerHTML = '<button type="button" class="btn btn-s u-w-100p">Повторить загрузку</button>';
       const retry = body.querySelector('button');
       retry.onclick = () => loadCleanupFindings(selection, message);
       retry.focus();
@@ -536,7 +536,7 @@ async function openOperationCleanup(opId, context = null) {
       + (scope ? ' · ' + esc(scope) : '') + '</div>'
       + '<div data-cleanup-review></div>'
       + (!applied.length ? '<div class="field-note">Сервер не вернул результаты по ресурсам.</div>' : '')
-      + '<button type="button" class="btn btn-s" data-cleanup-refresh style="width:100%;margin-top:12px">Обновить список</button>';
+      + '<button type="button" class="btn btn-s u-w-100p u-mt-12" data-cleanup-refresh>Обновить список</button>';
     renderReview(applied, item => [successful(item) ? successLabel : outcomeText[item.outcome] || 'Нет подтверждения изменения',
       successful(item) ? '' : item.reason, statusText[item.status], item.finding_reason].filter(Boolean).join(' · '),
     successful,
@@ -561,8 +561,8 @@ async function openOperationCleanup(opId, context = null) {
     body.innerHTML = `<div class="field-note" data-cleanup-summary tabindex="-1">${esc(summary)}</div>`
       + '<div data-cleanup-review></div>'
       + (!items.length ? '<div class="field-note">Сейчас нет ресурсов для этого действия.</div>' : '')
-      + (readyCount && preview.token ? `<button type="button" class="btn btn-p" data-cleanup-apply style="width:100%;margin-top:12px">Подтвердить · ${readyCount}</button>` : '')
-      + '<button type="button" class="btn btn-s" data-cleanup-reload style="width:100%;margin-top:8px">Вернуться к выбору</button>';
+      + (readyCount && preview.token ? `<button type="button" class="btn btn-p u-w-100p u-mt-12" data-cleanup-apply>Подтвердить · ${readyCount}</button>` : '')
+      + '<button type="button" class="btn btn-s u-w-100p u-mt-8" data-cleanup-reload>Вернуться к выбору</button>';
     const reload = body.querySelector('[data-cleanup-reload]');
     reload.onclick = restoreSelection;
     const apply = body.querySelector('[data-cleanup-apply]');

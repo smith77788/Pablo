@@ -155,11 +155,11 @@ async function mpIssueKey(pid) {
                         { method: 'POST' });
     const key = (r && r.key && r.key.api_key) || '';
     if (!key) { toast('✅ Ключ выдан'); await mpOpenProvider(pid); return; }
-    txt('mpBody', `<div class="card" style="margin:12px 16px;padding:14px">
-      <div style="font-weight:600;margin-bottom:6px">🔑 Новый ключ доступа</div>
-      <div style="font-size:13px;color:var(--hint);line-height:1.6">Скопируйте его сейчас: сервер хранит только отпечаток, и показать ключ второй раз невозможно.</div>
-      <div style="display:flex;align-items:center;gap:8px;margin-top:10px">
-        <code style="word-break:break-all;font-size:12px;flex:1">${esc(String(key))}</code>
+    txt('mpBody', `<div class="card u-m-12-16" style="padding:14px">
+      <div class="u-mb-6" style="font-weight:600">🔑 Новый ключ доступа</div>
+      <div class="u-fs-13 u-c-hint u-lh-1_6">Скопируйте его сейчас: сервер хранит только отпечаток, и показать ключ второй раз невозможно.</div>
+      <div class="u-ai-center u-gap-8 u-mt-10" style="display:flex">
+        <code class="u-wb-break-all u-fs-12 u-f-1">${esc(String(key))}</code>
         <button class="btn btn-s" style="flex:0 0 auto" onclick="mpCopyKey('${escJs(String(key))}')">Копировать</button>
       </div>
       <button class="btn btn-p" style="width:100%;margin-top:12px" onclick="mpOpenProvider(${Number(pid)})">Я сохранил ключ</button>
@@ -211,7 +211,7 @@ function _mpRender() {
 
 function _mpCatalog() {
   const cats = Object.keys(MP_CAT_RU);
-  const filters = `<div style="margin:0 16px 10px">
+  const filters = `<div class="u-m-0-16-10">
       <input class="inp" type="search" value="${esc(MP_Q)}" placeholder="🔍 Что нужно: прокси, аккаунты, дизайн"
              onchange="mpSearch(this.value)" aria-label="Поиск по каталогу">
     </div>
@@ -234,9 +234,9 @@ function _mpCatalog() {
         <div class="li-name">${esc(String(s.title || 'Без названия'))}</div>
         <div class="li-sub">${esc(sub)}</div>
       </div>
-      ${s.description ? `<div style="font-size:12px;color:var(--hint);margin-top:6px">${esc(String(s.description))}</div>` : ''}
+      ${s.description ? `<div class="u-fs-12 u-c-hint u-mt-6">${esc(String(s.description))}</div>` : ''}
     </div>`;
-  }).join('') + '</div>' + '<div style="margin:10px 16px">' + UI.more({
+  }).join('') + '</div>' + '<div class="u-m-10-16">' + UI.more({
     shown: MP_ITEMS.length,
     total: MP_PAGE && MP_PAGE.total != null ? MP_PAGE.total : null,
     maybeMore: MP_MAYBE_MORE,
@@ -248,16 +248,16 @@ function mpResetFilters() { MP_CAT = ''; MP_Q = ''; loadMpMarket(); }
 
 function _mpMine() {
   const cats = Object.keys(MP_CAT_RU);
-  const form = `<details class="card" style="margin:12px 16px;padding:12px">
+  const form = `<details class="card u-m-12-16" style="padding:12px">
     <summary style="font-weight:600;cursor:pointer">➕ Стать поставщиком</summary>
-    <div style="margin-top:10px;display:flex;flex-direction:column;gap:8px">
+    <div class="u-mt-10 u-fd-column u-gap-8" style="display:flex">
       <input id="mpRegName" class="inp" placeholder="Название" maxlength="120">
       <select id="mpRegCat" class="inp">${cats.map(c => `<option value="${esc(c)}">${esc(mpCatRu(c))}</option>`).join('')}</select>
       <textarea id="mpRegDesc" class="inp" rows="2" placeholder="Чем занимаетесь" maxlength="600"></textarea>
       <input id="mpRegSite" class="inp" placeholder="Сайт (необязательно)" maxlength="200">
       <input id="mpRegContact" class="inp" placeholder="Связь: @ник или почта" maxlength="200">
       <button class="btn btn-p" onclick="mpRegister()">Отправить на проверку</button>
-      <div style="font-size:12px;color:var(--hint)">Услуги попадут в каталог после проверки платформой.</div>
+      <div class="u-fs-12 u-c-hint">Услуги попадут в каталог после проверки платформой.</div>
     </div>
   </details>`;
   if (!MP_MINE.length) {
@@ -278,30 +278,30 @@ function _mpProviderDetail() {
   const p = d.provider || {};
   const services = listOf(d, 'services'), keys = listOf(d, 'api_keys');
   const cats = Object.keys(MP_CAT_RU);
-  let h = `<div class="card" style="margin:12px 16px;padding:12px">
+  let h = `<div class="card u-m-12-16" style="padding:12px">
     <div style="font-weight:600">${esc(String(p.name || ''))}</div>
-    <div style="font-size:13px;color:var(--hint);margin-top:4px">${esc([mpStatusRu(p.status), mpCatRu(p.category)].filter(Boolean).join(' · '))}</div>
-    ${p.status === 'pending' ? '<div style="font-size:12px;color:var(--hint);margin-top:6px">Пока идёт проверка, услуги в каталоге не показываются.</div>' : ''}
+    <div class="u-fs-13 u-c-hint u-mt-4">${esc([mpStatusRu(p.status), mpCatRu(p.category)].filter(Boolean).join(' · '))}</div>
+    ${p.status === 'pending' ? '<div class="u-fs-12 u-c-hint u-mt-6">Пока идёт проверка, услуги в каталоге не показываются.</div>' : ''}
     <button class="btn btn-s" style="margin-top:10px" onclick="mpTab('mine')">◀️ К списку</button>
   </div>`;
   h += '<div class="sec">Услуги' + (services.length ? ' — ' + num(services.length) : '') + '</div>';
   h += services.length ? '<div class="lst">' + services.map(s =>
     `<div class="li" style="display:block;padding:11px 14px">
-      <div style="display:flex;align-items:center;gap:10px">
+      <div class="u-ai-center u-gap-10" style="display:flex">
         <div class="li-body">
-          <div class="li-name">${esc(String(s.title || ''))}${s.is_active ? '' : ' <span style="color:var(--hint);font-size:12px">(скрыта)</span>'}</div>
+          <div class="li-name">${esc(String(s.title || ''))}${s.is_active ? '' : ' <span class="u-c-hint u-fs-12">(скрыта)</span>'}</div>
           <div class="li-sub">${esc([mpCatRu(s.category), mpPrice(s.price_cents, s.currency, s.unit)].filter(Boolean).join(' · '))}</div>
         </div>
         <button class="btn btn-s" style="padding:6px 10px;font-size:12px" onclick="mpToggleService(${Number(s.id)},${s.is_active ? 'false' : 'true'},${Number(p.id)})">${s.is_active ? 'Скрыть' : 'Показать'}</button>
       </div>
     </div>`).join('') + '</div>'
     : empty('📦', 'Услуг пока нет', 'Добавьте первую — она попадёт в каталог после проверки поставщика.');
-  h += `<details class="card" style="margin:12px 16px;padding:12px">
+  h += `<details class="card u-m-12-16" style="padding:12px">
     <summary style="font-weight:600;cursor:pointer">➕ Добавить услугу</summary>
-    <div style="margin-top:10px;display:flex;flex-direction:column;gap:8px">
+    <div class="u-mt-10 u-fd-column u-gap-8" style="display:flex">
       <input id="mpSrvTitle" class="inp" placeholder="Название услуги" maxlength="120">
       <select id="mpSrvCat" class="inp">${cats.map(c => `<option value="${esc(c)}">${esc(mpCatRu(c))}</option>`).join('')}</select>
-      <div style="display:flex;gap:8px">
+      <div class="u-gap-8" style="display:flex">
         <input id="mpSrvPrice" class="inp" placeholder="Цена, напр. 9.90" style="flex:1">
         <input id="mpSrvUnit" class="inp" placeholder="за что: шт, 1000" style="flex:1">
       </div>
@@ -316,8 +316,8 @@ function _mpProviderDetail() {
       <div class="li-name">${esc(String(k.prefix || k.label || ('Ключ #' + k.id)))}</div>
       <div class="li-sub">${esc([k.created_at ? 'выдан ' + ago(k.created_at) : '', k.revoked_at ? 'отозван' : 'действует'].filter(Boolean).join(' · '))}</div>
     </div>${k.revoked_at ? '' : `<button class="btn btn-s" style="padding:6px 10px;font-size:12px" onclick="mpRevokeKey(${Number(p.id)},${Number(k.id)})">Отозвать</button>`}</div>`).join('') + '</div>'
-    : '<div style="font-size:13px;color:var(--hint);padding:0 16px">Ключи нужны, чтобы принимать заказы автоматически. Пока ни одного.</div>';
-  h += `<div style="margin:10px 16px"><button class="btn btn-s" style="width:100%" onclick="mpIssueKey(${Number(p.id)})">Выдать новый ключ</button></div>`;
+    : '<div class="u-fs-13 u-c-hint" style="padding:0 16px">Ключи нужны, чтобы принимать заказы автоматически. Пока ни одного.</div>';
+  h += `<div class="u-m-10-16"><button class="btn btn-s" style="width:100%" onclick="mpIssueKey(${Number(p.id)})">Выдать новый ключ</button></div>`;
   // История событий: до этого провайдер видел только текущий статус
   // («Отклонён») и не мог узнать ни когда это случилось, ни по какой
   // причине, хотя причина лежала в журнале с самого начала.
@@ -355,16 +355,16 @@ async function mpAuditLoad(pid, more) {
   MP_AUDIT = MP_AUDIT.concat(listOf(d, 'items'));
   MP_AUDIT_TOTAL = totalOf(d, MP_AUDIT);
   if (!MP_AUDIT.length) {
-    box.innerHTML = '<div style="font-size:13px;color:var(--hint)">Событий пока нет.</div>';
+    box.innerHTML = '<div class="u-fs-13 u-c-hint">Событий пока нет.</div>';
     return;
   }
   box.innerHTML = MP_AUDIT.map(e =>
     '<div style="padding:7px 0;border-bottom:1px solid var(--sep)">'
-    + '<div style="font-size:13px">' + esc(e.action_label || '') + '</div>'
-    + '<div style="font-size:12px;color:var(--hint)">' + esc(e.entity_label || '')
+    + '<div class="u-fs-13">' + esc(e.action_label || '') + '</div>'
+    + '<div class="u-fs-12 u-c-hint">' + esc(e.entity_label || '')
     + (e.created_at ? ' · ' + ago(e.created_at) : '') + '</div>'
     // Причина отказа — то, ради чего журнал и открывают.
-    + (e.reason ? '<div style="font-size:12px;color:var(--orange);margin-top:2px">'
+    + (e.reason ? '<div class="u-fs-12 u-c-orange u-mt-2">'
         + esc(String(e.reason).slice(0, 300)) + '</div>' : '')
     + '</div>').join('')
     + moreBtn(MP_AUDIT.length, MP_AUDIT_TOTAL,
@@ -381,7 +381,7 @@ function _mpAdmin() {
         <div class="li-name">${esc(String(p.name || ''))}</div>
         <div class="li-sub">${esc([mpStatusRu(p.status), mpCatRu(p.category), p.contact || ''].filter(Boolean).join(' · '))}</div>
       </div>
-      <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
+      <div class="u-gap-8 u-mt-8 u-fw-wrap" style="display:flex">
         ${p.status !== 'verified' ? `<button class="btn btn-p" style="padding:6px 10px;font-size:12px" onclick="mpAdminStatus(${Number(p.id)},'verified')">Проверен</button>` : ''}
         ${p.status !== 'rejected' ? `<button class="btn btn-s" style="padding:6px 10px;font-size:12px" onclick="mpAdminStatus(${Number(p.id)},'rejected')">Отклонить</button>` : ''}
         ${p.status !== 'suspended' ? `<button class="btn btn-s" style="padding:6px 10px;font-size:12px" onclick="mpAdminStatus(${Number(p.id)},'suspended')">Приостановить</button>` : ''}

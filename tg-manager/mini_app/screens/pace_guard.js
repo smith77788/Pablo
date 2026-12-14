@@ -68,7 +68,7 @@ function paceRender() {
   const card = (val, lbl, tone, f) =>
     `<div class="kpi-card tap-card" onclick="paceFilter('${f}')" role="button" tabindex="0">` +
     `<div class="kpi-val"${tone ? ` style="color:${tone}"` : ''}>${val}</div><div class="kpi-lbl">${lbl} ›</div></div>`;
-  let h = '<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding:8px 16px 12px">' +
+  let h = '<div class="u-gap-10" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));padding:8px 16px 12px">' +
     card(c.ok || 0, 'В строю', 'var(--green)', 'ok') +
     card(c.busy || 0, 'Работают в операции', '', 'busy') +
     card(pauses, 'На паузе', pauses ? 'var(--orange)' : '', 'pause') +
@@ -76,7 +76,7 @@ function paceRender() {
          (c.restricted || c.lost) ? 'var(--red)' : '', 'restricted') +
     '</div>';
 
-  h += '<div class="filter-chips" style="padding:0 16px 8px;flex-wrap:wrap">' +
+  h += '<div class="filter-chips u-fw-wrap" style="padding:0 16px 8px">' +
     _PACE_STATE_CHIPS.map(([k, l]) =>
       `<div class="chip${PACE_FILTER === k ? ' on' : ''}" onclick="paceFilter('${k}')">${l}</div>`).join('') +
     '</div>';
@@ -96,11 +96,11 @@ function paceRender() {
       const lim = (n, cap) => cap ? `${n}/${cap}` : `${n}`;
       return `<span style="color:${col}">${esc(u.label)}: ${lim(u.hour, u.per_hour)} в час, ${lim(u.day, u.per_day)} за сутки</span>`;
     }).join('<br>');
-    const floods = a.floods_7d ? `<br><span style="color:var(--hint)">Пауз Telegram за 7 дней: ${a.floods_7d}</span>` : '';
+    const floods = a.floods_7d ? `<br><span class="u-c-hint">Пауз Telegram за 7 дней: ${a.floods_7d}</span>` : '';
     h += `<div class="row"><div class="row-body">` +
       `<div class="row-title">${esc(a.name)}</div>` +
       `<div class="row-sub">${esc(a.label)}${esc(until)}` +
-      (a.reason ? `<br><span style="color:var(--hint)">${esc(a.reason)}</span>` : '') +
+      (a.reason ? `<br><span class="u-c-hint">${esc(a.reason)}</span>` : '') +
       (usage ? '<br>' + usage : '') + floods +
       `</div></div></div>`;
   }
@@ -108,35 +108,35 @@ function paceRender() {
 
   // ── Предохранитель темпа ──
   h += '<div class="sec">Предохранитель темпа</div>' +
-    '<div style="font-size:12px;color:var(--hint);padding:0 16px 8px;line-height:1.45">' +
+    '<div class="u-fs-12 u-c-hint u-lh-1_45" style="padding:0 16px 8px">' +
     'Лимиты на один аккаунт: не чаще одного действия в N секунд, не больше N в час и N в сутки. ' +
     'Действие сверх лимита не уходит в Telegram — аккаунт встаёт на паузу до конца окна, ' +
     'и это не засчитывается ему как флуд. Короткий интервал система выжидает сама. ' +
     'Лимиты снижают риск ограничений, но не гарантируют, что их не будет.</div>';
-  h += '<div class="filter-chips" style="padding:0 16px 8px;flex-wrap:wrap">' +
+  h += '<div class="filter-chips u-fw-wrap" style="padding:0 16px 8px">' +
     (d.presets || []).map(p =>
       `<div class="chip${d.preset === p.key ? ' on' : ''}" onclick="pacePreset('${p.key}')">${esc(p.label)}</div>`).join('') +
     '</div>';
   if (d.preset === 'off') {
-    h += '<div class="empty" style="color:var(--orange)">Предохранитель выключен: аккаунты действуют так быстро, как отвечает Telegram.</div>';
+    h += '<div class="empty u-c-orange">Предохранитель выключен: аккаунты действуют так быстро, как отвечает Telegram.</div>';
   }
   const ov = d.overrides || {};
   h += '<div class="lst">';
   for (const k of (d.kinds || [])) {
     const l = (d.limits || {})[k.key] || {};
-    const mine = ov[k.key] ? ' <span style="color:var(--accent)">· своё</span>' : '';
+    const mine = ov[k.key] ? ' <span class="u-c-accent">· своё</span>' : '';
     const inp = (f, v, w) =>
       `<input type="number" min="0" inputmode="numeric" id="pace-${k.key}-${f}" value="${v}" ` +
       `style="width:${w}px" aria-label="${esc(k.label)}">`;
     h += `<div class="row"><div class="row-body"><div class="row-title">${esc(k.label)}${mine}</div>` +
-      `<div class="row-sub" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">` +
+      `<div class="row-sub u-gap-6 u-fw-wrap u-ai-center" style="display:flex">` +
       `раз в ${inp('min_interval_s', l.min_interval_s || 0, 64)} с · ` +
       `${inp('per_hour', l.per_hour || 0, 64)} в час · ` +
       `${inp('per_day', l.per_day || 0, 72)} в сутки</div></div></div>`;
   }
-  h += '</div><div style="font-size:12px;color:var(--hint);padding:4px 16px">0 — без этого лимита.</div>' +
-    '<div style="display:flex;gap:8px;padding:8px 16px 16px">' +
-    '<button class="btn btn-p" style="flex:1 1 auto" onclick="paceSave()">💾 Сохранить лимиты</button>' +
+  h += '</div><div class="u-fs-12 u-c-hint" style="padding:4px 16px">0 — без этого лимита.</div>' +
+    '<div class="u-gap-8" style="display:flex;padding:8px 16px 16px">' +
+    '<button class="btn btn-p u-f-1-1-auto" onclick="paceSave()">💾 Сохранить лимиты</button>' +
     '<button class="btn btn-s" onclick="paceLoad()">🔄 Обновить</button></div>';
 
   const body = document.getElementById('s-pace-body');

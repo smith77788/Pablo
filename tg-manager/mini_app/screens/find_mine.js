@@ -107,7 +107,7 @@ function _fmQuery(value) {
 }
 function _fmMessage(box, value) {
   box.style.display = 'block';
-  box.innerHTML = '<div class="hint" role="status" style="padding:8px 2px;font-size:12px">' + esc(value) + '</div>';
+  box.innerHTML = '<div class="hint u-fs-12" role="status" style="padding:8px 2px">' + esc(value) + '</div>';
 }
 function findMine(q) {
   const seq = ++_fmSeq, session = _fmSession();
@@ -149,7 +149,7 @@ async function _fmRun(q, seq = ++_fmSeq, session = _fmSession()) {
     _fmMessage(box,'В ответе нет совпадений по «'+q+'».');
     return;
   }
-  box.innerHTML = '<div class="sec" style="margin-top:8px">Найдено у вас · ' + num(d.total || 0) + '</div>' +
+  box.innerHTML = '<div class="sec u-mt-8">Найдено у вас · ' + num(d.total || 0) + '</div>' +
     groups.map(g => {
       const rows = (g.items || []).map((it, i) =>
         '<div class="row tap" role="button" tabindex="0" style="min-height:44px" onclick="_fmOpen(\'' + esc(g.key) + '\',' + i + ')">' +
@@ -159,7 +159,7 @@ async function _fmRun(q, seq = ++_fmSeq, session = _fmSession()) {
         ? '<button class="btn btn-s" style="margin:4px 0 8px;font-size:12px;padding:6px 12px" onclick="' +
           ('fmOpenMore(\'' + esc(g.key) + '\')') + '">Ещё ' +
           num(g.total - g.items.length) + (_FM_MORE_Q[g.key] ? ' — открыть с поиском «' + esc(q) + '»' : ' — открыть раздел') + '</button>' : '';
-      return '<div style="font-size:12px;color:var(--hint);margin:8px 2px 2px">' + esc(g.label) + ' · ' + num(g.total) + '</div>' +
+      return '<div class="u-fs-12 u-c-hint" style="margin:8px 2px 2px">' + esc(g.label) + ' · ' + num(g.total) + '</div>' +
         '<div class="card" style="padding:0 12px">' + rows + '</div>' + more;
     }).join('');
   box._groups = groups;

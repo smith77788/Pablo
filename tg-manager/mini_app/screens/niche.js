@@ -59,14 +59,14 @@ function _nrRow(c) {
   ].filter(Boolean).join(' · ');
   const reach = s.reach ? `охват найденного: ${_nrNum(s.reach)} ${plural(s.reach, 'участник', 'участника', 'участников')}` : 'ресурсов пока нет';
   const id = Number(c.id);
-  return `<div class="row" style="flex-wrap:wrap">
-    <div class="row-ico" style="background:var(--bg-green-16)">🔭</div>
+  return `<div class="row u-fw-wrap">
+    <div class="row-ico u-bg-bg-green-16">🔭</div>
     <div class="row-body">
       <div class="row-name">${esc(c.title)}</div>
-      <div class="row-val" style="white-space:normal">${esc(line2)}</div>
-      <div class="row-val" style="color:var(--hint)">${esc(reach)}</div>
+      <div class="row-val u-ws-normal">${esc(line2)}</div>
+      <div class="row-val u-c-hint">${esc(reach)}</div>
     </div>
-    <div style="display:flex;gap:6px;width:100%;margin-top:8px;flex-wrap:wrap">
+    <div class="u-gap-6 u-w-100p u-mt-8 u-fw-wrap" style="display:flex">
       <button class="btn btn-p" style="flex:1;min-height:34px;font-size:13px;padding:6px" onclick="nrScan(${id}, this)">🔭 Искать ещё</button>
       <button class="btn btn-s" style="flex:1;min-height:34px;font-size:13px;padding:6px" onclick="nrOpenAssets(${id})">📋 Каталог (${esc(_nrNum(s.found))})</button>
       <button class="btn btn-s" style="flex:1;min-height:34px;font-size:13px;padding:6px" onclick="nrOpenForm(${id})">✏️</button>
@@ -214,14 +214,14 @@ async function nrOpenAssets(id, status) {
 function _nrAssetRow(a) {
   const manualSkip = a.status === 'skipped' && a.skip_reason === 'убрано вручную';
   return `
-    <div class="row" style="flex-wrap:wrap">
+    <div class="row u-fw-wrap">
       <div class="row-ico" style="background:${a.status === 'joined' ? 'var(--bg-green-16)' : 'var(--bg3)'}">${a.kind === 'channel' ? '📢' : '💬'}</div>
       <div class="row-body">
         <div class="row-name">${esc(a.title || '@' + a.username)}</div>
         <div class="row-val">@${esc(a.username)} · ${esc(_nrNum(a.members))} уч. · <span class="nr-st">${esc(a.status_ru)}</span></div>
-        <div class="row-val" style="color:var(--hint)">${esc(a.source_ru)}${a.keyword ? ' · «' + esc(a.keyword) + '»' : ''}${a.actions_done ? ' · действий: ' + esc(_nrNum(a.actions_done)) : ''}</div>
+        <div class="row-val u-c-hint">${esc(a.source_ru)}${a.keyword ? ' · «' + esc(a.keyword) + '»' : ''}${a.actions_done ? ' · действий: ' + esc(_nrNum(a.actions_done)) : ''}</div>
       </div>
-      <div style="display:flex;gap:6px;width:100%;margin-top:6px">
+      <div class="u-gap-6 u-w-100p u-mt-6" style="display:flex">
         <button class="btn btn-s" style="flex:1;min-height:32px;font-size:13px;padding:6px" onclick="openTgLink('https://t.me/${escJs(a.username)}')">Открыть</button>
         ${a.kind === 'group' ? `<button class="btn btn-s" style="flex:1;min-height:32px;font-size:13px;padding:6px" onclick="startChatWarmup('${escJs(a.username)}', this)">🔥 Прогрев флотом</button>` : ''}
         ${a.status !== 'skipped' ? `<button class="btn btn-s" style="flex:1;min-height:32px;font-size:13px;padding:6px" onclick="nrSkip(${Number(a.id)}, this)">Не наше</button>` : ''}
@@ -288,7 +288,7 @@ async function nrUnskip(assetId, el) {
 // Ссылки загруженной части каталога одним списком — чтобы отдать их в
 // рассылку, таблицу или другому сервису, а не открывать по одной.
 function _nrCopyBtn() {
-  return '<button class="btn btn-s" style="width:100%;margin-bottom:8px" onclick="nrCopyLinks()">📋 Скопировать ссылки показанных</button>';
+  return '<button class="btn btn-s u-w-100p u-mb-8" onclick="nrCopyLinks()">📋 Скопировать ссылки показанных</button>';
 }
 
 function nrLinksText(items) {
@@ -364,7 +364,7 @@ async function nrOpenLog(more) {
         <div class="row-ico" style="background:${a.status === 'ok' ? 'var(--bg-green-16)' : 'var(--bg-red-16)'}">${a.status === 'ok' ? '✓' : '!'}</div>
         <div class="row-body">
           <div class="row-name">${esc(kinds[a.kind] || a.kind)} · ${esc(a.title || '@' + a.username)}</div>
-          <div class="row-val" style="white-space:normal;color:var(--hint)">${esc((a.detail || '').slice(0, 160))}</div>
+          <div class="row-val u-ws-normal u-c-hint">${esc((a.detail || '').slice(0, 160))}</div>
         </div>
       </div>`).join('') + moreBtn(NR.log.length, NR.logTotal, 'nrOpenLog(1)')
       : empty('📝', 'Действий ещё не было', 'Запустите присутствие — здесь появится, что и где сделали.');

@@ -53,25 +53,25 @@ function infraAuditRowHtml(a) {
   const sub = [when, a.account_label, a.target].filter(Boolean).map(v => esc(short(String(v)))).join(' · ');
   return `<details><summary class="row tap" style="min-height:44px">
       <div class="row-ico" style="background:rgba(${tone.bg},.16)">${tone.ico}</div>
-      <div class="row-body" style="min-width:0;overflow-wrap:anywhere">
+      <div class="row-body u-minw-0 u-ow-anywhere">
         <div class="row-name">${esc(a.action_ru || auditRu(a.action))}</div>
         <div class="row-val wrap">${sub}</div>
         ${kind !== 'ok' && a.error_ru ? `<div class="row-val wrap">${esc(short(String(a.error_ru)))}</div>` : ''}
       </div></summary>${_infraAuditDetail(a)}</details>`;
 }
 function _infraAuditDetail(a) {
-  const line = (k, v) => v ? `<div style="font-size:12px;color:var(--hint);margin-top:4px"><b>${esc(k)}:</b> ${v}</div>` : '';
+  const line = (k, v) => v ? `<div class="u-fs-12 u-c-hint u-mt-4"><b>${esc(k)}:</b> ${v}</div>` : '';
   const btns = [];
   if (a.operation_id) btns.push(`<button class="mini-btn" onclick="openOpDetail(${Number(a.operation_id)})">📋 Операция #${Number(a.operation_id)}</button>`);
   if (a.account_id) btns.push(`<button class="mini-btn" onclick="openAccount(${Number(a.account_id)})">👤 Аккаунт</button>`);
-  return `<div style="margin-top:6px;padding:8px 10px;border-radius:10px;background:var(--bg)">`
+  return `<div class="u-mt-6 u-bg-bg" style="padding:8px 10px;border-radius:10px">`
     + line('Итог', esc(a.result_ru || a.result || ''))
-    + line('Объект', `<span style="overflow-wrap:anywhere">${esc(a.target || '')}</span>`)
+    + line('Объект', `<span class="u-ow-anywhere">${esc(a.target || '')}</span>`)
     + line('Аккаунт', esc(a.account_label || '') + (a.account_pool ? ` · пул «${esc(infraPoolLabel(a.account_pool))}»` : ''))
     + line('Пауза Telegram', a.flood_wait_s ? `${num(a.flood_wait_s)} с` : '')
     + line('Длительность', a.duration_ms ? `${num(a.duration_ms)} мс` : '')
-    + line('Технические подробности', a.error_raw ? `<code style="word-break:break-word">${esc(a.error_raw)}</code>` : '')
-    + (btns.length ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">${btns.join('')}</div>` : '')
+    + line('Технические подробности', a.error_raw ? `<code class="u-wb-break-word">${esc(a.error_raw)}</code>` : '')
+    + (btns.length ? `<div class="u-gap-6 u-fw-wrap u-mt-8" style="display:flex">${btns.join('')}</div>` : '')
     + `</div>`;
 }
 // ── Пулы ────────────────────────────────────────────────────────────────────
@@ -94,7 +94,7 @@ function _infraPoolRow(p, i) {
         <div class="row-name">${esc(p.label || infraPoolLabel(p.pool))}</div>
         <div class="row-val">${bits.join(' · ')}</div>
         ${p.hint ? `<div class="row-val" style="opacity:.7">${esc(p.hint)}</div>` : ''}
-        <div style="height:4px;border-radius:2px;background:var(--sep);margin-top:6px;overflow:hidden">
+        <div class="u-bg-sep u-mt-6" style="height:4px;border-radius:2px;overflow:hidden">
           <div style="height:100%;width:${Math.round(health * 100)}%;background:var(--${health >= .8 ? 'green' : health >= .5 ? 'orange' : 'red'})"></div>
         </div>
       </div>
@@ -125,7 +125,7 @@ async function openInfra() {
 
     INFRA_POOLS = d.pools_full || (d.pools || []).map(p => ({pool: p.pool, label: infraPoolLabel(p.pool), total: p.cnt, alive: p.cnt}));
     INFRA_UNPOOLED = d.unpooled || {total: 0, alive: 0};
-    const actions = `<div style="display:flex;gap:8px;flex-wrap:wrap;padding:4px 16px 10px">
+    const actions = `<div class="u-gap-8 u-fw-wrap" style="display:flex;padding:4px 16px 10px">
         <button class="mini-btn" onclick="infraPoolCreate()">➕ Новый пул</button>
         <button class="mini-btn" onclick="infraPoolRebalance()">⚖️ Разложить по здоровью</button>
       </div>`;
@@ -138,7 +138,7 @@ async function openInfra() {
     } else {
       txt('infraPools', actions + INFRA_POOLS.map(_infraPoolRow).join('')
         + (INFRA_UNPOOLED.total ? `<div class="row tap" onclick="healthGoAccounts('all','','__none__')" role="button" tabindex="0">
-            <div class="row-ico" style="background:var(--sep)">⚪</div>
+            <div class="row-ico u-bg-sep">⚪</div>
             <div class="row-body"><div class="row-name">Без пула</div>
               <div class="row-val">${num(INFRA_UNPOOLED.total)} ${plural(INFRA_UNPOOLED.total, 'аккаунт', 'аккаунта', 'аккаунтов')} не входят ни в один пул</div></div>
             <div class="row-right"><button class="mini-btn" onclick="event.stopPropagation();infraPoolCreate()">В пул</button></div>
@@ -147,7 +147,7 @@ async function openInfra() {
     const audit = d.audit || [];
     txt('infraAudit', audit.length
       ? audit.map(a => infraAuditRowHtml(a)).join('')
-        + `<div class="row tap" onclick="openInfraAudit()" role="button" tabindex="0"><div class="row-body"><div class="row-name" style="color:var(--blue)">Весь журнал с фильтрами ›</div></div></div>`
+        + `<div class="row tap" onclick="openInfraAudit()" role="button" tabindex="0"><div class="row-body"><div class="row-name u-c-blue">Весь журнал с фильтрами ›</div></div></div>`
       : empty('📋', 'Записей пока нет', 'Здесь появятся последние действия над аккаунтами и операциями'));
   } catch (e) {
     txt('infraStats', '');
@@ -191,21 +191,21 @@ function _infraCopilotRender() {
   if (!ICO_ROWS.length) {
     out += `<div class="lst"><div class="row"><div class="row-body">
       <div class="row-name">✅ Разбор не нашёл проблем</div>
-      <div class="row-val" style="white-space:normal">Доверие аккаунтов, прокси, очередь операций и запас мощности — в норме. Разбор идёт по шести направлениям и смотрит на последние сутки.</div>
+      <div class="row-val u-ws-normal">Доверие аккаунтов, прокси, очередь операций и запас мощности — в норме. Разбор идёт по шести направлениям и смотрит на последние сутки.</div>
     </div></div></div>`;
   } else {
     out += '<div class="lst">' + ICO_ROWS.map(r => `
       <div class="row">
         <div class="row-body">
           <div class="row-name">${esc(r.severity_label || '')} ${esc(r.title || '')}</div>
-          <div class="row-val" style="white-space:normal">${esc(r.explanation || '')}</div>
-          <div class="row-val" style="white-space:normal;color:var(--hint)">💡 ${esc(r.recommendation || '')}</div>
-          <div class="row-val" style="color:var(--hint)">${esc(r.category_label || '')}</div>
+          <div class="row-val u-ws-normal">${esc(r.explanation || '')}</div>
+          <div class="row-val u-ws-normal u-c-hint">💡 ${esc(r.recommendation || '')}</div>
+          <div class="row-val u-c-hint">${esc(r.category_label || '')}</div>
         </div>
       </div>`).join('') + '</div>'
       + moreBtn(ICO_ROWS.length, ICO_TOTAL, 'infraCopilot(1)');
   }
-  out += `<button class="btn btn-s" style="width:100%;margin-top:8px" onclick="infraCopilot()">↺ Разобрать заново</button>`;
+  out += `<button class="btn btn-s u-w-100p u-mt-8" onclick="infraCopilot()">↺ Разобрать заново</button>`;
   txt('infraCopilot', out);
 }
 
@@ -234,13 +234,13 @@ async function infraPressure() {
   const col = score >= 81 ? 'var(--red)' : score >= 61 ? 'var(--orange)'
             : score >= 31 ? 'var(--yellow,#eab308)' : 'var(--green)';
   const bd = d.breakdown || {};
-  let out = '<div class="card" style="padding:12px;margin:0 0 8px">'
-    + '<div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px">'
-    + '<div style="font-size:26px;font-weight:700;color:' + col + '">' + num(score) + '<span style="font-size:14px;color:var(--hint)">/100</span></div>'
+  let out = '<div class="card u-m-0-0-8" style="padding:12px">'
+    + '<div class="u-jc-space-between u-ai-baseline u-gap-8" style="display:flex">'
+    + '<div style="font-size:26px;font-weight:700;color:' + col + '">' + num(score) + '<span class="u-fs-14 u-c-hint">/100</span></div>'
     + '<div style="font-size:13px;color:' + col + '">' + esc((d.level_emoji || '') + ' ' + (d.level_label || '')) + '</div></div>'
-    + '<div style="height:8px;border-radius:5px;background:var(--bg2);margin:8px 0 2px;overflow:hidden">'
+    + '<div class="u-m-8-0-2" style="height:8px;border-radius:5px;background:var(--bg2);overflow:hidden">'
     + '<div style="height:100%;width:' + Math.max(2, Math.min(100, score)) + '%;background:' + col + '"></div></div>'
-    + '<div style="font-size:12px;color:var(--hint)">' + esc(infraPressureHint(score)) + '</div></div>';
+    + '<div class="u-fs-12 u-c-hint">' + esc(infraPressureHint(score)) + '</div></div>';
   const comp = listOf(d, 'components');
   if (comp.length) {
     out += '<div class="lst">' + comp.map(c =>
@@ -255,7 +255,7 @@ async function infraPressure() {
   ]);
   const pools = listOf(d, 'pools');
   if (pools.length > 1) {
-    out += '<div class="sec" style="margin:8px 0 4px;padding:0">По пулам</div><div class="lst">'
+    out += '<div class="sec u-m-8-0-4" style="padding:0">По пулам</div><div class="lst">'
       + pools.map(p =>
         '<div class="row"><div class="row-body"><div class="row-name">'
         + esc((p.pressure_emoji || '') + ' ' + (p.label || p.pool)) + '</div>'
@@ -305,20 +305,20 @@ function _infraAdviceRender() {
   if (!IAD_ROWS.length) {
     out += `<div class="lst"><div class="row"><div class="row-body">
       <div class="row-name">✅ Правила ничего не нашли</div>
-      <div class="row-val" style="white-space:normal">Долгих кулдаунов, тяжёлого флуда, мёртвых прокси и провалов доверия нет.</div>
+      <div class="row-val u-ws-normal">Долгих кулдаунов, тяжёлого флуда, мёртвых прокси и провалов доверия нет.</div>
     </div></div></div>`;
   } else {
     out += '<div class="lst">' + IAD_ROWS.map(r => `
       <div class="row">
         <div class="row-body">
           <div class="row-name">${esc((r.icon || '') + ' ' + (r.title || ''))}</div>
-          <div class="row-val" style="white-space:normal">${esc(r.text || '')}</div>
-          <div class="row-val" style="color:var(--hint)">${esc(r.severity_label || '')}</div>
+          <div class="row-val u-ws-normal">${esc(r.text || '')}</div>
+          <div class="row-val u-c-hint">${esc(r.severity_label || '')}</div>
         </div>
       </div>`).join('') + '</div>'
       + moreBtn(IAD_ROWS.length, IAD_TOTAL, 'infraAdvice(1)');
   }
-  out += `<button class="btn btn-s" style="width:100%;margin-top:8px" onclick="infraAdvice()">↺ Проверить заново</button>`;
+  out += `<button class="btn btn-s u-w-100p u-mt-8" onclick="infraAdvice()">↺ Проверить заново</button>`;
   txt('infraAdvice', out);
 }
 
@@ -456,9 +456,9 @@ async function runAccPool() {
 // сменить на карточке, хотя экран пулов отправлял именно туда.
 function accPoolRowHtml(a) {
   if (!a || !a.id) return '';
-  return `<div class="sec" style="margin-top:8px">Пул</div>
+  return `<div class="sec u-mt-8">Пул</div>
     <div class="lst"><div class="row tap" onclick="accSetPool(${Number(a.id)})" role="button" tabindex="0">
-      <div class="row-ico" style="background:var(--bg-blue-16)">🗂</div>
+      <div class="row-ico u-bg-bg-blue-16">🗂</div>
       <div class="row-body"><div class="row-name">${esc(infraPoolLabel(a.pool))}</div>
         <div class="row-val">Группа аккаунтов под одну задачу — по ней фильтруются массовые действия</div></div>
       <div class="row-right">Сменить ›</div></div></div>`;
@@ -556,7 +556,7 @@ function _iaSummaryHtml(s) {
     {label:'Всего', value:num(s.total)}, {label:'Успешно', value:num(s.ok)},
     {label:'Предупреждения', value:num(s.warn)}, {label:'Сбои', value:num(s.fail)},
   ]);
-  return `<details style="margin:8px 16px"><summary class="row tap" style="min-height:44px">
+  return `<details class="u-m-8-16"><summary class="row tap" style="min-height:44px">
     Сводка за период · без фильтров списка</summary>${stats}
     ${(s.top_errors || []).map(g => `<div class="sec">${esc(g.reason)} · ${num(g.count)}</div>`).join('')}
     <div class="filter-chips">${(s.actions || []).map(a =>
@@ -758,14 +758,14 @@ function _topoRender() {
     if (nGr) parts.push(`${num(nGr)} ${plural(nGr, 'группа', 'группы', 'групп')}`);
     if (!parts.length) parts.push('нет каналов');
     if (a.pool) parts.push(`пул «${esc(infraPoolLabel(a.pool))}»`);
-    const list = open && chs.length ? `<div style="display:flex;flex-direction:column;gap:4px;margin-top:8px">` + chs.map(c => `
+    const list = open && chs.length ? `<div class="u-fd-column u-gap-4 u-mt-8" style="display:flex">` + chs.map(c => `
         <div class="tap" onclick="event.stopPropagation();openChannel(${Number(c.channel_id)})" role="button" tabindex="0"
              style="display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:8px;background:var(--bg)">
           <span>${c.kind === 'group' ? '👥' : '📢'}</span>
-          <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(_chName(c))}</span>
-          ${c.members != null ? `<span style="font-size:12px;color:var(--hint)">${num(c.members)}</span>` : ''}
+          <span class="u-f-1 u-minw-0 u-to-ellipsis u-ws-nowrap" style="overflow:hidden">${esc(_chName(c))}</span>
+          ${c.members != null ? `<span class="u-fs-12 u-c-hint">${num(c.members)}</span>` : ''}
         </div>`).join('') + `</div>` : '';
-    return `<div class="row" style="align-items:flex-start">
+    return `<div class="row u-ai-flex-start">
         <div class="row-ico tap" style="background:var(--bg-blue-16)" onclick="openAccount(${Number(a.acc_id)})" role="button" tabindex="0" title="Карточка аккаунта">📱</div>
         <div class="row-body tap" onclick="topoToggle(${Number(a.acc_id)})" role="button" tabindex="0">
           <div class="row-name">${esc(a.label)}${a.is_active === false ? ' <span class="badge b-gy">выключен</span>' : ''}</div>

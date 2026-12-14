@@ -85,16 +85,16 @@ function createLiveDictationCore() {
     if (name !== 'vault' && name !== 'inbox') return '';
     const available = !!recognitionClass() && window.isSecureContext !== false;
     return `<div id="${name}Dictation" style="min-width:0;max-width:100%;margin-top:6px;overflow-wrap:anywhere">
-      <div style="font-size:11px;color:var(--hint)">${available
+      <div class="u-fs-11 u-c-hint">${available
         ? 'Диктовка браузера, не Telegram AI. Звук может обрабатывать внешняя служба браузера; доступ к микрофону запросит браузер. Текст остаётся черновиком.'
         : 'Диктовка недоступна в этом браузере. Введите текст или используйте голосовой ввод клавиатуры.'}</div>
-      ${available ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px">
+      ${available ? `<div class="u-gap-6 u-fw-wrap u-mt-4" style="display:flex">
       <button type="button" class="btn btn-s" data-dictation-start style="min-height:44px;min-width:44px;white-space:normal" onclick="liveDictationStart('${name}')">🎙 Диктовать</button>
       <button type="button" class="btn btn-s" data-dictation-session hidden style="min-height:44px;min-width:44px;white-space:normal" onclick="liveDictationStop()">Остановить</button>
       <button type="button" class="btn btn-s" data-dictation-session hidden style="min-height:44px;min-width:44px;white-space:normal" onclick="liveDictationCancel()">Отменить</button></div>` : ''}
-      <div data-dictation-status role="status" aria-live="polite" style="font-size:12px"></div>
+      <div class="u-fs-12" data-dictation-status role="status" aria-live="polite"></div>
       <button type="button" class="btn btn-s" style="min-height:44px;margin-top:4px" onclick="liveDictationSpeak('${name}')">🎙 Озвучить черновик</button>
-      <div data-dictation-interim aria-label="Промежуточный текст диктовки" style="font-size:12px;color:var(--hint);white-space:pre-wrap"></div></div>`;
+      <div class="u-fs-12 u-c-hint u-ws-pre-wrap" data-dictation-interim aria-label="Промежуточный текст диктовки"></div></div>`;
   };
   function start(name) {
     cancel();
