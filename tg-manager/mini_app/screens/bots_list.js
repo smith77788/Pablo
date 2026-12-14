@@ -386,6 +386,9 @@ function renderBots() {
       wrap.innerHTML = empty('⚠️', 'Не удалось показать ботов', 'Попробуйте ещё раз', {label:'Повторить',fn:'renderBots()'});
   });
   renderBotLoadMore(_list.length);
+  // Список перерисован — «Загрузить ещё» мог появиться или исчезнуть, а
+  // значит изменилась и высота содержимого под полосой выделения.
+  if (BOT_SEL_MODE && typeof syncSelBarGap === 'function') syncSelBarGap('botSelBar');
 }
 
 function toggleBotSelMode() {
@@ -394,9 +397,9 @@ function toggleBotSelMode() {
   const btn = document.getElementById('botSelToggle');
   if (btn) btn.textContent = BOT_SEL_MODE ? '✖️ Отмена' : '☑️ Выбрать';
   document.getElementById('botSelBar').style.display = BOT_SEL_MODE ? '' : 'none';
-  syncSelBarGap('botSelBar');
   renderBots();
-  updateBotSelBar();
+  updateBotSelBar();   // он же пересчитывает запас под полосу — уже по готовому виду
+  syncSelBarGap('botSelBar');
 }
 
 function toggleBotSel(id, ev) {
@@ -424,6 +427,11 @@ function botSelClear() { BOT_SEL.clear(); renderBots(); updateBotSelBar(); }
 function updateBotSelBar() {
   const el = document.getElementById('botSelCount');
   if (el) el.textContent = 'Выбрано: '+BOT_SEL.size;
+  // Запас под полосу пересчитывается ПОСЛЕ того, как полоса и список приняли
+  // свой окончательный вид: «Выбрать» → «Все» перерисовывает список и меняет
+  // подпись полосы, а запас был снят один раз, до этого. Обход экранов нашёл
+  // «Загрузить ещё · показано 25» под кнопками полосы именно в этом порядке.
+  if (typeof syncSelBarGap === 'function') syncSelBarGap('botSelBar');
 }
 
 // ── Проверка живости и удаление из списка ─────────────────────────────────

@@ -737,6 +737,20 @@ const CLIPPED = () => {
     if (r.width < 2 || r.height < 2) continue;
     const st = getComputedStyle(el);
     if (st.visibility === 'hidden' || st.display === 'none' || st.opacity === '0') continue;
+    // Содержимое свёрнутого `<details>` браузер не рисует, но прямоугольник у
+    // него есть, а `display`/`visibility` у самого элемента обычные — и обе
+    // мерки числили его «на экране». Так родились восемь находок подряд вида
+    // «span.sec-btn под span.tab-ico «Все →»»: все «Все →» лежат внутри
+    // свёрнутых блоков главной (`details.home-fold`), и владелец их не видит
+    // вовсе. Проверено 14.12.2026: у такой ссылки прямоугольник 855..889,
+    // `closest('details').open === false`, `checkVisibility()` → false.
+    //
+    // Спрашиваем ИМЕННО свёрнутый `details`, а не общий `checkVisibility()`:
+    // общий ответ оказался шире нужного и ослепил обе самопроверки — их
+    // подопытные элементы он тоже счёл невидимыми, а мерка, которая не умеет
+    // покраснеть, ничего не доказывает.
+    const _fold = el.closest && el.closest('details');
+    if (_fold && !_fold.open) continue;
     let scrollable = false;
     for (let a = el.parentElement; a && a !== scr; a = a.parentElement) {
       const ox = getComputedStyle(a).overflowX;
@@ -801,6 +815,20 @@ const COVERED = () => {
     if (r.bottom <= 0 || r.top >= H || r.right <= 0 || r.left >= W) continue;
     const st = getComputedStyle(el);
     if (st.visibility === 'hidden' || st.display === 'none' || st.opacity === '0') continue;
+    // Содержимое свёрнутого `<details>` браузер не рисует, но прямоугольник у
+    // него есть, а `display`/`visibility` у самого элемента обычные — и обе
+    // мерки числили его «на экране». Так родились восемь находок подряд вида
+    // «span.sec-btn под span.tab-ico «Все →»»: все «Все →» лежат внутри
+    // свёрнутых блоков главной (`details.home-fold`), и владелец их не видит
+    // вовсе. Проверено 14.12.2026: у такой ссылки прямоугольник 855..889,
+    // `closest('details').open === false`, `checkVisibility()` → false.
+    //
+    // Спрашиваем ИМЕННО свёрнутый `details`, а не общий `checkVisibility()`:
+    // общий ответ оказался шире нужного и ослепил обе самопроверки — их
+    // подопытные элементы он тоже счёл невидимыми, а мерка, которая не умеет
+    // покраснеть, ничего не доказывает.
+    const _fold = el.closest && el.closest('details');
+    if (_fold && !_fold.open) continue;
     const x = Math.min(Math.max(r.left + r.width / 2, 1), W - 2);
     const y = Math.min(Math.max(r.top + r.height / 2, 1), H - 2);
     const top = document.elementFromPoint(x, y);
@@ -1099,7 +1127,15 @@ async function coveredSelfCheck() {
     // и только потом строка под полосой.
     const base = covered().n;
     const line = document.createElement('div');
-    line.style.cssText = 'position:fixed;left:20px;bottom:200px;width:180px;height:24px';
+    // `position:fixed` внутри экрана НЕ привязан к окну: у `.screen` своё
+    // преобразование (слайд-анимация), и оно становится содержащим блоком —
+    // подопытная строка уезжала за край (замерено: прямоугольник −4484..−4460
+    // при окне 844), то есть никогда не попадала под полосу. Самопроверка при
+    // этом показывала «найдено=true», потому что полоса накрывала ДРУГОЕ, уже
+    // имевшееся на экране место. Считаем координату в системе самого экрана:
+    // 220 пикселей над нижним краем окна.
+    line.style.cssText = 'position:absolute;left:20px;width:180px;height:24px;z-index:1';
+    line.style.top = Math.round(scr.scrollTop + window.innerHeight - 220) + 'px';
     line.textContent = 'заведомо закрытая строка';
     scr.appendChild(line);
     const withLine = covered().n;
@@ -1114,6 +1150,46 @@ async function coveredSelfCheck() {
     const restored = covered().n === base;
     return { ran: true, caught, restored, base };
   }, COVERED.toString());
+}
+
+// Упор прокрутки берётся НЕ с одного прохода: содержимое экрана дорастает уже
+// после прокрутки (ленивые блоки главной, догрузка списков, запас снизу под
+// плавающую кнопку), и замер, снятый сразу, видит хвост, до которого просто
+// ещё не докрутили. Так родилась находка «span.sec-btn под span.tab-ico «Все
+// →»» на главной: в браузере на том же окне (390×844) при осевшем содержимом
+// `.sb` честно держит запас 74px, полоса начинается на 786, содержимое
+// кончается на 770 — закрытого нет ничего. Проверено руками 14.12.2026.
+//
+// Поэтому: крутим, ждём, крутим снова — пока высота содержимого растёт, и
+// находку засчитываем только если она пережила ВТОРОЙ замер на осевшем
+// макете. Один замер — это замер момента, а не вёрстки.
+async function scrollSettled(page) {
+  let se = null, prev = -1;
+  for (let round = 0; round < 4; round++) {
+    se = await page.evaluate((src) => new Function('return (' + src + ')()')(), SCROLL_END.toString());
+    await page.waitForTimeout(120);
+    const h = await page.evaluate(() => {
+      const scr = document.querySelector('.screen.show');
+      return scr ? scr.scrollHeight + (document.scrollingElement ? document.scrollingElement.scrollHeight : 0) : 0;
+    });
+    if (h === prev) break;
+    prev = h;
+  }
+  return se || { ran: false, atEnd: false, boxes: 0, stuck: [] };
+}
+
+// Замер закрытого текста на осевшем макете, подтверждённый повтором.
+async function measureCovered(page) {
+  const se = await scrollSettled(page);
+  if (!se.atEnd) return { cv: { n: 0, worst: [], stuck: true }, se };
+  const first = await page.evaluate((src) => new Function('return (' + src + ')()')(), COVERED.toString());
+  if (!first.n) return { cv: first, se };
+  await page.waitForTimeout(200);
+  await scrollSettled(page);
+  const second = await page.evaluate((src) => new Function('return (' + src + ')()')(), COVERED.toString());
+  // Пережившие оба замера — и есть находка; остальное было состоянием момента.
+  const stay = (second.worst || []).filter(w => (first.worst || []).includes(w));
+  return { cv: { n: Math.min(first.n, second.n), worst: stay.length ? stay : (second.worst || []) }, se };
 }
 
 let selScreens = 0;                // на скольких экранах удалось выделить строки
@@ -1539,13 +1615,9 @@ if (sweepMode) {
     const m = await page.evaluate((src) => new Function('return (' + src + ')()')(), CLIPPED.toString());
     // В упоре прокрутки — и только там — имеет смысл спрашивать, не закрыт ли
     // хвост списка полосой, прибитой к низу окна.
-    const se = await page.evaluate((src) => new Function('return (' + src + ')()')(), SCROLL_END.toString());
-    await page.waitForTimeout(80);
     // Не дошли до упора — мерка закрытого текста не имеет смысла, и молчать об
     // этом нельзя: «находок нет» и «мерить было негде» выглядят одинаково.
-    const cv = se.atEnd
-      ? await page.evaluate((src) => new Function('return (' + src + ')()')(), COVERED.toString())
-      : { n: 0, worst: [], stuck: true };
+    const { cv, se } = await measureCovered(page);
     if (cv.stuck) scrollStuck.push(fn + ' [' + (se.stuck || []).join(' ; ') + ']');
     const shownId = await page.evaluate(() => {
       const el = document.querySelector('.screen.show');
@@ -1759,11 +1831,7 @@ if (sweepMode) {
     // общий; равенство наборов теперь держит проверка
     // tests/test_the_layout_check_can_actually_fail.py.
     const m = await page.evaluate((src) => new Function('return (' + src + ')()')(), CLIPPED.toString());
-    const se = await page.evaluate((src) => new Function('return (' + src + ')()')(), SCROLL_END.toString());
-    await page.waitForTimeout(80);
-    const cv = se.atEnd
-      ? await page.evaluate((src) => new Function('return (' + src + ')()')(), COVERED.toString())
-      : { n: 0, worst: [], stuck: true };
+    const { cv, se } = await measureCovered(page);
     if (cv.stuck) scrollStuck.push('вкладка ' + t + ' [' + (se.stuck || []).join(' ; ') + ']');
     const problems = [];
     if (live.length) problems.push(...live.slice(0, 2));

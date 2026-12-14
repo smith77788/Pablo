@@ -595,12 +595,22 @@ def test_the_screen_and_the_tab_pass_measure_the_same_things():
     tabs = _pass_body("for (const t of ['home', 'accounts', 'bots', 'broadcasts', 'more']) {")
     # Знаменатель: если в проходе по экранам мерок не видно, значит сломан
     # разбор, а не код, — и «у вкладок всё есть» ничего не означает.
-    have = [n for n in _MEASURES if f"{n}.toString()" in opener]
+    # 14.12.2026: COVERED и SCROLL_END больше не зовутся из проходов напрямую —
+    # оба живут в общей двери `measureCovered`, которая крутит до оседания
+    # макета и требует, чтобы находка пережила второй замер. Дверь — это та же
+    # мерка, и равенство наборов она не ослабляет, а усиливает: разъехаться
+    # двум проходам теперь нечем.
+    def _calls(body: str, name: str) -> bool:
+        if f"{name}.toString()" in body:
+            return True
+        return name in ("COVERED", "SCROLL_END") and "measureCovered(page)" in body
+
+    have = [n for n in _MEASURES if _calls(opener, n)]
     assert len(have) == len(_MEASURES), (
         f"в проходе по экранам видно только {have} из {list(_MEASURES)} — "
         "сломан разбор тела прохода, а не обход"
     )
-    missing = [n for n in _MEASURES if f"{n}.toString()" not in tabs]
+    missing = [n for n in _MEASURES if not _calls(tabs, n)]
     assert not missing, (
         f"у вкладок снова нет мерок, которые есть у экранов: {missing}"
     )

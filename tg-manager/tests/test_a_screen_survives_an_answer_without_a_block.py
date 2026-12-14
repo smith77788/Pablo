@@ -1,0 +1,73 @@
+"""Экран не падает целиком из-за одного отсутствующего блока ответа.
+
+Обход экранов (14.12.2026) поймал `gpEditGoal` на
+`THREW: Cannot read properties of undefined (reading 'current')`: форма правки
+цели читала `g.progress.current`, `g.progress.target` и `g.progress.days_left`
+без единой проверки. Ответ без блока прогресса (старый кэш, частичный ответ,
+ответ версии без этого блока) ронял не поле, а ВСЮ форму: экран открывался и
+оставался без значений, без кнопки и без объяснения.
+
+Тот же класс, что падение вкладки «Аккаунты» на `last.query`: обращение к
+полю через точку — это утверждение, что объект есть, и на границе с ответом
+сервера такое утверждение проверяется, а не предполагается.
+
+И заодно — подтверждение массового выключения призрака: число стоит на
+кнопке, а текст говорил «на всех аккаунтах».
+"""
+import re
+from pathlib import Path
+
+_ROOT = Path(__file__).resolve().parents[1]
+_GP = (_ROOT / "mini_app" / "screens" / "growth_plan.js").read_text(encoding="utf-8")
+_HTML = (_ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+
+
+def _fn(src: str, name: str) -> str:
+    start = src.index("function " + name + "(")
+    depth, i, started = 0, start, False
+    while i < len(src):
+        if src[i] == "{":
+            depth += 1
+            started = True
+        elif src[i] == "}":
+            depth -= 1
+            if started and depth == 0:
+                return src[start:i + 1]
+        i += 1
+    raise AssertionError(name + ": не нашёл тело")
+
+
+def _nocomments(src: str) -> str:
+    """Без комментариев: разбор находки в них НАЗЫВАЕТ прежний код."""
+    return re.sub(r"//[^\n]*", "", src)
+
+
+def test_the_goal_form_does_not_trust_the_progress_block():
+    body = _nocomments(_fn(_GP, "gpEditGoal"))
+    assert "g.progress.current" not in body, "форма снова читает поле у блока, которого может не быть"
+    assert "g.progress.target" not in body
+    assert "g.progress.days_left" not in body
+    assert "g.progress || {}" in body, "нет запасного пустого блока"
+    assert "pr.current != null" in body, (
+        "отсутствие текущего значения снова выглядит как ноль, а не как «не пришло»")
+
+
+def test_the_goal_form_still_fills_what_it_can():
+    body = _fn(_GP, "gpEditGoal")
+    assert "gpTarget" in body and "gpDays" in body, "форма перестала заполнять поля"
+    assert "gpNewWrap" in body, "форма перестала показываться"
+
+
+def test_the_ghost_switch_off_names_how_many_it_switches():
+    body = _fn(_HTML, "ghostBulkToggle")
+    assert "GHOST_BULK_ON" in body, "подтверждение снова обещает «всех»"
+    assert "let GHOST_BULK_ON = 0;" in _HTML
+    assert "GHOST_BULK_ON = on;" in _HTML, "число берётся не с того же экрана, что кнопка"
+
+
+def test_no_screen_of_the_plan_reads_progress_unguarded():
+    """Та же форма обращения живёт ещё в трёх местах экрана цели."""
+    bad = [ln for ln in _nocomments(_GP).splitlines()
+           if "g.progress" in ln and "g.progress ||" not in ln
+           and "(g.progress || {})" not in ln]
+    assert not bad, "непроверенное чтение блока прогресса: " + "; ".join(bad)

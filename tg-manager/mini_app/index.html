@@ -12425,19 +12425,30 @@ function syncSelBarGap(wrapId) {
     const oy = getComputedStyle(el).overflowY;
     return oy === 'auto' || oy === 'scroll' || oy === 'overlay';
   };
-  const box = [scr, ...scr.querySelectorAll('*')]
-    .find(el => el.scrollHeight - el.clientHeight > 4 && scrolls(el))
-    || scr.querySelector('.sb') || scr;
+  const scrolled = [scr, ...scr.querySelectorAll('*')]
+    .find(el => el.scrollHeight - el.clientHeight > 4 && scrolls(el));
+  const holder = scr.querySelector('.sb') || scr;
+  // Запас нужен ОБОИМ, когда это разные элементы, и вот почему. На вкладке
+  // «Боты» прокручивается сам список, а «Загрузить ещё» лежит СЛЕДОМ за ним,
+  // внутри общего `.sb`: запас, выданный только прокручиваемому ящику,
+  // оказывался ВНУТРИ списка, а кнопка под полосой — обход экранов находил её
+  // там даже после того, как запас «уже выдали» (14.12.2026,
+  // «button.btn под button.mini-btn «Загрузить ещё · показано 25»»).
+  // Лишний отступ у непрокручиваемого контейнера ничего не портит: он просто
+  // кончается ниже последней строки.
+  const boxes = [scrolled, holder].filter((el, i, a) => el && a.indexOf(el) === i);
   // Свой запас сначала снимаем: иначе базовый отступ прочитается вместе с ним
   // и сложится сам с собой на каждом переключении.
-  box.style.paddingBottom = '';
+  for (const b of boxes) b.style.paddingBottom = '';
   if (!open) return;
-  const base = getComputedStyle(box).paddingBottom || '0px';
   // Высоту берём у самой полосы, а не числом: она зависит от того, сколько
   // кнопок действий и в сколько рядов они легли, и на 320 это не то же, что
   // на 390. Двенадцать пикселей — зазор между полосой и последней строкой.
   const h = Math.round(bar.getBoundingClientRect().height) + 12;
-  box.style.paddingBottom = `calc(${base} + ${h}px)`;
+  for (const b of boxes) {
+    const base = getComputedStyle(b).paddingBottom || '0px';
+    b.style.paddingBottom = `calc(${base} + ${h}px)`;
+  }
 }
 
 function push(sid) {
@@ -30304,18 +30315,28 @@ function accPickerSearchBox(anchorId, reload) {
   anchor.parentNode.insertBefore(inp, anchor);
 }
 
+// Сколько профилей призрака включено сейчас — число с того же экрана, что и
+// кнопка, чтобы подтверждение не обещало «всех».
+let GHOST_BULK_ON = 0;
 // Пауза и запуск всех профилей разом: остановить присутствие флота (например,
 // на волну банов) раньше можно было только «Выкл» на каждой строке.
 function _ghostBulkRender(profiles) {
   const box = document.getElementById('ghostBulk'); if (!box) return;
   const on = profiles.filter(p=>p.enabled).length, off = profiles.length - on;
+  GHOST_BULK_ON = on;
   if (profiles.length < 2) { box.style.display = 'none'; return; }
   box.style.display = 'flex';
   txt('ghostBulk', (on ? `<button class="btn btn-s" style="flex:1;font-size:13px" onclick="ghostBulkToggle(false)">⏸ Выключить всех (${on})</button>` : '')
     + (off ? `<button class="btn btn-s" style="flex:1;font-size:13px" onclick="ghostBulkToggle(true)">▶️ Включить всех (${off})</button>` : ''));
 }
 async function ghostBulkToggle(enabled) {
-  if (!enabled && !await askConfirm('Выключить призрака на всех аккаунтах? Настройки сохранятся, включить можно так же одной кнопкой.')) return;
+  // Число стоит на кнопке, а подтверждение говорило «на всех аккаунтах»: на
+  // флоте, где призрак включён у двух из сорока, это читается как «у сорока».
+  const _gn = Number(GHOST_BULK_ON || 0);
+  if (!enabled && !await askConfirm((_gn
+      ? `Выключить призрака на ${num(_gn)} ${plural(_gn,'аккаунте','аккаунтах','аккаунтах')}?`
+      : 'Выключить призрака на всех аккаунтах?')
+    + ' Настройки сохранятся, включить можно так же одной кнопкой.')) return;
   try {
     const r = await api('/api/miniapp/ghost/bulk_toggle', {method:'PUT', body:JSON.stringify({enabled})});
     toast((enabled ? '▶️ Включено: ' : '⏸ Выключено: ') + num(r.changed||0));
