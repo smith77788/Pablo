@@ -12366,12 +12366,15 @@ function clearNavSearch() {
 }
 
 function markDrawerActive() {
-  document.querySelectorAll('#navBody .nav-item[data-tab]').forEach(el=>{
+  // quiet: querySelectorAll на document с токенами 'tab'/'nav-item' ленивый
+  // слой понимал как «наполнить всё» и тянул /api на pin/repaint.
+  const paint = () => document.querySelectorAll('#navBody .nav-item[data-tab]').forEach(el=>{
     const current = el.dataset.tab === (typeof CUR!=='undefined'?CUR:'home');
     el.classList.toggle('on', current);
     if (current) el.setAttribute('aria-current', 'page');
     else el.removeAttribute('aria-current');
   });
+  if (typeof __lzQuiet === 'function') __lzQuiet(paint); else paint();
 }
 let navDrawerTrigger = null;
 function openDrawer(trigger) {
@@ -14144,9 +14147,12 @@ function renderFrequent() {
   // «нужна вся отложенная разметка» и на старте синхронно, по одному, тянула
   // восемь её кусков — главный экран ждал их ~3 секунды на мобильной сети.
   const home = document.getElementById('s-home');
-  const shown = new Set(Array.from(home ? home.querySelectorAll(
+  const readShown = () => Array.from(home ? home.querySelectorAll(
     ':is(.home-primary,#homeResume,#homePinned) [onclick]') : [],
-    node => key(node.getAttribute('onclick'))));
+    node => key(node.getAttribute('onclick')));
+  // quiet: токен 'onclick' в селекторе = «наполнить всю отложенную разметку».
+  const shown = new Set((typeof __lzQuiet === 'function')
+    ? __lzQuiet(readShown) : readShown());
   const ranked = Object.entries(_freqLoad())
     .map(([onclick, e]) => ({ ...e, onclick }))
     .filter(x => x.count >= 2)

@@ -50,3 +50,16 @@ def test_ui_more_renders_load_more_button_when_page_has_more():
     assert 'Загрузить ещё' in more
     assert 'ui-more-btn' in more
     assert 'hasMore' in more
+
+
+def test_pin_repaint_queries_are_lazy_quiet():
+    """pin/repaint не должен гидратировать lazy через querySelectorAll.
+
+    Селекторы с токенами 'onclick'/'tab'/'nav-item' у ленивого слоя означают
+    «наполнить всё» — и тянули /api на закреплении (home_workbench).
+    """
+    from pathlib import Path as _P
+    src = (_P(__file__).resolve().parents[1] / "mini_app" / "index.html").read_text("utf-8")
+    for fn in ("markDrawerActive", "renderFrequent"):
+        body = src.split("function " + fn, 1)[1].split("\nfunction ", 1)[0]
+        assert "__lzQuiet" in body, f"{fn} не обёрнут в __lzQuiet"
