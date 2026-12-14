@@ -41,8 +41,10 @@ def test_screen_defines_entrypoints_and_uses_sales_api():
 
 def test_screen_has_back_navigation_no_dead_end():
     js = _screen()
-    # каждый экран рисует hdr с кнопкой назад — не тупик
-    assert "onclick=\"back()\"" in js
+    # Шапку с кнопкой «назад» рисует общий каркас _mountClassicScreen (в
+    # index.html), поэтому литерала onclick="back()" в самом экране нет — экран
+    # не тупик ровно потому, что монтируется этим каркасом.
+    assert "_mountClassicScreen(" in js
     # сохранение и привязка бота реально вызываются
     assert "method: 'POST'" in js and "method: 'PATCH'" in js and "method: 'DELETE'" in js
 

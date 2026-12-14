@@ -865,19 +865,63 @@ async def run_backup_loop(pool, bot) -> None:
     log.info("db_backup: автобэкап запущен (каждые %dч)", _INTERVAL_SEC // 3600)
     # Первый бэкап — вскоре после старта, но не мгновенно (дать БД подняться).
     await asyncio.sleep(120)
+    # Расписание — от последнего УСПЕШНОГО бэкапа в базе, а не от старта
+    # процесса. Прод-лог 13.12.2026: деплоев было ~20 за день, и каждый старт
+    # снимал полный дамп с учением восстановления (~8 минут нагрузки на базу,
+    # 13 МБ в чат), то есть «каждые 6ч» на деле было «каждые 30 минут».
+    wait = await _seconds_until_due(pool)
+    if wait > 0:
+        log.info("db_backup: последний бэкап свежий, следующий через %d мин", wait // 60)
+        await asyncio.sleep(wait)
     every = _drill_every()
     n = 0
     while True:
+        ok = False
         try:
             # Учение на первом бэкапе после старта и далее раз в `every`.
-            await run_backup_once(pool, bot, note="автоматический",
-                                  drill=bool(every) and n % every == 0)
+            res = await run_backup_once(pool, bot, note="автоматический",
+                                        drill=bool(every) and n % every == 0)
             n += 1
+            ok = bool(res.get("ok"))
+            if ok:
+                await _mark_backup_done(pool)
         except asyncio.CancelledError:
             raise
         except Exception:
             log.warning("db_backup: цикл упал", exc_info=True)
-        await asyncio.sleep(_INTERVAL_SEC)
+        # Неудача (например, таймаут дампа) — повтор через полчаса, а не через
+        # шесть часов: иначе база остаётся без свежей копии на полдня.
+        await asyncio.sleep(_INTERVAL_SEC if ok else min(_RETRY_SEC, _INTERVAL_SEC))
+
+
+_RETRY_SEC = int(os.getenv("DB_BACKUP_RETRY_SEC", str(30 * 60)))
+_LAST_OK_KEY = "db_backup_last_ok"
+
+
+async def _seconds_until_due(pool) -> int:
+    """Сколько ждать до очередного бэкапа по отметке последнего успеха (0 — пора)."""
+    try:
+        age = await pool.fetchval(
+            "SELECT EXTRACT(EPOCH FROM (now() - updated_at)) FROM platform_settings WHERE key=$1",
+            _LAST_OK_KEY)
+    except Exception:
+        log.warning("db_backup: отметка последнего бэкапа не прочитана — снимаю сейчас",
+                    exc_info=True)
+        return 0
+    if age is None:
+        return 0
+    return max(0, int(_INTERVAL_SEC - float(age)))
+
+
+async def _mark_backup_done(pool) -> None:
+    try:
+        await pool.execute(
+            """INSERT INTO platform_settings (key, value, updated_at) VALUES ($1, 'ok', now())
+               ON CONFLICT (key) DO UPDATE SET value='ok', updated_at=now()""",
+            _LAST_OK_KEY)
+    except Exception:
+        # Без отметки следующий старт снимет лишний бэкап — это не потеря данных.
+        log.warning("db_backup: отметка успеха не записана", exc_info=True)
 
 
 def _cli(argv: list[str]) -> int:

@@ -1600,6 +1600,7 @@ textarea.ff-control{resize:vertical}
   }
 </script>
 <link rel="stylesheet" href="ui_kit.css">
+<link rel="stylesheet" href="density.css">
 <link rel="stylesheet" href="theme_eva.css">
 <style>
   .fleet-registry{margin:12px 14px 0}
@@ -13002,11 +13003,13 @@ async function loadOnboarding() {
     // У закрытого шага кнопки нет, кроме «Оформить» на идущем триале.
     const showCta = act && s.cta && (!s.done || s.id === 'plan');
     const cta = !showCta ? '' :
-      `<button class="btn ${s.done?'btn-s':'btn-p'}" style="flex:0 0 auto;padding:6px 12px;font-size:12px" onclick="onboardStep('${escJs(act.kind)}'${prmArg})">${esc(s.cta||'Открыть')} →</button>`;
+      `<button class="btn ${s.done?'btn-s':'btn-p'}" style="flex:0 0 auto;margin-left:auto;padding:6px 12px;font-size:12px" onclick="onboardStep('${escJs(act.kind)}'${prmArg})">${esc(s.cta||'Открыть')} →</button>`;
     const showHint = !s.done || s.id === 'plan';
-    return `<div style="display:flex;align-items:flex-start;gap:10px;padding:9px 0;border-top:1px solid var(--sep)">
+    // flex-wrap: на телефоне кнопка шага уходит под текст, а не сжимает его
+    // в узкую колонку по слову в строке (шаг выходил в пять строк).
+    return `<div style="display:flex;flex-wrap:wrap;align-items:flex-start;gap:6px 10px;padding:8px 0;border-top:1px solid var(--sep)">
       <div style="font-size:15px;line-height:1.4;width:16px;text-align:center;flex:0 0 auto">${mark}</div>
-      <div style="flex:1;min-width:0">
+      <div style="flex:1 1 200px;min-width:0">
         <div style="font-size:13px;font-weight:600;${s.done && s.id!=='plan'?'opacity:.6':''}">${esc(s.title)}${opt}</div>
         ${showHint && s.hint ? `<div style="font-size:12px;color:var(--hint);line-height:1.4;margin-top:2px">${esc(s.hint)}</div>` : ''}
       </div>
