@@ -517,7 +517,7 @@ async function _farmContent() {
   const d = await api('/api/miniapp/farm/profiles');
   const presets = (FARM_META && FARM_META.presets) || {};
   const act = (FARM_META && FARM_META.activity) || {};
-  const p = FARM_PROFILE_EDIT || { name: '', preset: 'medium', topic: '', ai_prompt: '', ai_share: 50, activity: 'normal', templates: [] };
+  const p = FARM_PROFILE_EDIT || { name: '', preset: 'medium', topic: '', ai_prompt: '', ai_share: 50, activity: 'normal', schedule_days: 0, templates: [] };
   const opt = (o, val) => Object.keys(o).map(k => '<option value="' + k + '"' + (k === val ? ' selected' : '') + '>' + UI.esc(o[k]) + '</option>').join('');
   let h = UI.block(p.id ? 'Профиль #' + p.id : 'Новый профиль',
     '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
@@ -528,14 +528,22 @@ async function _farmContent() {
     '<textarea id="farm-p-prompt" rows="2" placeholder="Тон, формат, рубрики" class="inp" style="flex:1 1 100%">' + UI.esc(p.ai_prompt) + '</textarea>' +
     '<label style="flex:1 1 100%;font-size:12px">Доля постов от ИИ: <b id="farm-p-share-v">' + (p.ai_share) + '%</b>' +
       '<input id="farm-p-share" type="range" min="0" max="100" step="10" value="' + p.ai_share + '" oninput="document.getElementById(\'farm-p-share-v\').textContent=this.value+\'%\'" style="width:100%"></label>' +
+    '<label style="flex:1 1 100%;font-size:12px">Отложенные публикации: <b id="farm-p-sched-v">' + _farmSchedLabel(p.schedule_days || 0) + '</b>' +
+      '<input id="farm-p-sched" type="range" min="0" max="60" step="1" value="' + (p.schedule_days || 0) + '" oninput="document.getElementById(\'farm-p-sched-v\').textContent=_farmSchedLabel(this.value)" style="width:100%">' +
+      '<span class="muted" style="display:block">Аккаунт заходит один раз и ставит посты в «Отправить позже» на этот срок — Telegram выпускает их сам. Сколько постов в день — по пресету. Не больше 90 отложенных в канале (предел Telegram — 100).</span></label>' +
     '<textarea id="farm-p-tpl" rows="6" placeholder="Заготовки через строку ---; варианты {а|б}." class="inp" style="flex:1 1 100%">' +
       UI.esc((p.templates || []).join('\n---\n')) + '</textarea>' +
     '</div>' + UI.button('💾 Сохранить профиль', 'farmSaveProfile') + (p.id ? UI.button('Новый', 'farmNewProfile') : ''));
   h += UI.block('Профили', (d.items || []).length ? d.items.map(x =>
     '<div class="row"><div class="row-body" onclick="farmEditProfile(' + x.id + ')" style="cursor:pointer"><div class="row-name">' + UI.esc(x.name) + '</div>' +
-    '<div class="row-val">' + UI.esc((presets[x.preset] || x.preset) + ' · ИИ ' + x.ai_share + '% · заготовок ' + x.templates_n + ' · ресурсов ' + x.resources_n) + '</div></div>' +
+    '<div class="row-val">' + UI.esc((presets[x.preset] || x.preset) + ' · ИИ ' + x.ai_share + '%' + (x.schedule_days ? ' · отложенные на ' + x.schedule_days + ' дн.' : '') + ' · заготовок ' + x.templates_n + ' · ресурсов ' + x.resources_n) + '</div></div>' +
     '<div class="row-right">' + UI.button('🗑', 'farmDeleteProfile', x.id) + '</div></div>').join('') : UI.empty('Профилей пока нет'));
   return h;
+}
+
+function _farmSchedLabel(n) {
+  n = parseInt(n, 10) || 0;
+  return n ? 'на ' + n + ' дн. вперёд' : 'выключены — пост в момент слота';
 }
 
 async function farmEditProfile(id) {
@@ -551,6 +559,7 @@ async function farmSaveProfile() {
     id: FARM_PROFILE_EDIT && FARM_PROFILE_EDIT.id || null,
     name: v('farm-p-name'), preset: v('farm-p-preset'), activity: v('farm-p-act'),
     topic: v('farm-p-topic'), ai_prompt: v('farm-p-prompt'), ai_share: parseInt(v('farm-p-share') || '50', 10),
+    schedule_days: parseInt(v('farm-p-sched') || '0', 10),
     templates: v('farm-p-tpl').split(/\n-{3,}\n/).map(s => s.trim()).filter(Boolean),
   };
   try {

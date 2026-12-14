@@ -16911,6 +16911,7 @@ function buildChDetail(d) {
         ${pinChannelId ? `<button class="btn btn-s" onclick="pinLastPost('${escJs(pinChannelId)}')">📌 Закрепить пост</button>` : ''}
         <button class="btn btn-s" onclick="openChanEdit(${c.channel_id})">✏️ Изменить</button>
         <button class="btn btn-s" onclick="openChAutopost([${c.channel_id}])">🔁 Автопостинг</button>
+        <button class="btn btn-s" onclick="openChScheduled([${c.channel_id}])">🗓 Отложенные посты</button>
       </div>
       <div id="chdAutoposts"></div>`)}` :
     '<p class="field-note">Действия в меню ⋯.</p>'}
@@ -40563,7 +40564,7 @@ const OP_RU = {
   enable_bot_settings_b2b:'Включение режима bot-to-bot',
   gift_scan:'Сканирование подарков',
   gift_transfer:'Передача Telegram-подарков',
-  farm_create:'Ферма: создание', farm_tend:'Ферма: отлёжка', farm_transfer:'Ферма: передача',
+  farm_create:'Ферма: создание', farm_tend:'Ферма: отлёжка', farm_transfer:'Ферма: передача', scheduled_fill:'Отложенные публикации',
   global_presence_bot:'Глобальное присутствие — бот',
   global_presence_channel:'Глобальное присутствие — каналы',
   global_presence_full_package:'Глобальное присутствие — полный пакет',

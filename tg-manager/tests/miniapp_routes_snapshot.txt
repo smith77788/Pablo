@@ -167,6 +167,7 @@ GET /api/miniapp/channel_rankings
 GET /api/miniapp/channels
 GET /api/miniapp/channels/autoposts
 GET /api/miniapp/channels/removed
+GET /api/miniapp/channels/scheduled_posts
 GET /api/miniapp/chatlist_folders
 GET /api/miniapp/chatwarmup/accounts
 GET /api/miniapp/chatwarmup/session/{sid}
@@ -622,6 +623,7 @@ HEAD /api/miniapp/channel_rankings
 HEAD /api/miniapp/channels
 HEAD /api/miniapp/channels/autoposts
 HEAD /api/miniapp/channels/removed
+HEAD /api/miniapp/channels/scheduled_posts
 HEAD /api/miniapp/chatlist_folders
 HEAD /api/miniapp/chatwarmup/accounts
 HEAD /api/miniapp/chatwarmup/session/{sid}
@@ -1112,6 +1114,7 @@ POST /api/miniapp/channels/description_plan/{plan_id}/save
 POST /api/miniapp/channels/import_all
 POST /api/miniapp/channels/mass
 POST /api/miniapp/channels/reclassify
+POST /api/miniapp/channels/scheduled_fill
 POST /api/miniapp/chatlist_folders
 POST /api/miniapp/chatwarmup/session
 POST /api/miniapp/chatwarmup/session/{sid}/settings
