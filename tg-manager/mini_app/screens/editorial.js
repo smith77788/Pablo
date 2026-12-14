@@ -112,7 +112,7 @@ function _edRender(p) {
           esc(pillars) +
         '</textarea>' +
         '<div class="field-note">По одной на строку: «Новости: 3». До 12 рубрик, вес 1–10.</div>' +
-        '<div id="edPillarsPrev" style="font-size:12px;line-height:1.5;margin-top:6px">' +
+        '<div id="edPillarsPrev" style="font-size:var(--fs-sm);line-height:1.5;margin-top:6px">' +
           _edPillarsHtml(pillars) + '</div></div>' +
       '<div class="field-err" id="edErr" role="alert"></div>' +
       '<button class="btn btn-p" id="edSaveBtn" onclick="saveEditorialRules()" style="width:100%;min-height:44px">Сохранить правила</button>' +
@@ -121,7 +121,7 @@ function _edRender(p) {
     '<div class="lst" style="padding:14px">' +
       '<div class="field"><textarea id="edTry" rows="4" maxlength="4096" aria-label="Текст поста" placeholder="Текст поста"></textarea></div>' +
       '<button class="btn btn-s" id="edTryBtn" onclick="tryEditorialReview()" style="width:100%;min-height:44px">Проверить</button>' +
-      '<div id="edTryOut" role="status" style="font-size:13px;line-height:1.5"></div>' +
+      '<div id="edTryOut" role="status" style="font-size:var(--fs-md);line-height:1.5"></div>' +
     '</div>';
 }
 
