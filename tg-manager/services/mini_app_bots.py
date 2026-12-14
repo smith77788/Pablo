@@ -139,13 +139,26 @@ def setup_routes(app: web.Application, pool) -> None:
         # просто не покажет второй username, а список останется.
         _BOT_HEALTH_COLS = ("mb.last_error, mb.fail_streak, mb.last_ok_at, mb.extra_username, "
                             "mb.tg_blocked_at, mb.tg_block_reason,")
+        # Подписчики всех видимых ботов — ОДНИМ проходом по индексу bot_id
+        # (подзапрос subs). Раньше LEFT JOIN строк bot_users и
+        # COUNT(DISTINCT user_id) сортировали ВСЕХ подписчиков владельца:
+        # 4,7 с на 1,5 млн. Пара (bot_id, user_id) уникальна, поэтому
+        # COUNT(*) по боту — то же число (services/audience_sql.py).
         _BOTS_SQL = """SELECT DISTINCT mb.bot_id, mb.username, mb.first_name, mb.is_active,
                       {health}
                       BOOL_OR(mb.added_by=$1) AS is_owned,
-                      COUNT(DISTINCT bu.user_id) FILTER (WHERE bu.is_active=true) AS subscriber_count,
-                      COUNT(DISTINCT bu.user_id) AS total_users
+                      COALESCE(MAX(subs.active), 0) AS subscriber_count,
+                      COALESCE(MAX(subs.total), 0) AS total_users
                FROM managed_bots mb
-               LEFT JOIN bot_users bu ON bu.bot_id=mb.bot_id
+               LEFT JOIN (
+                   SELECT bu.bot_id,
+                          COUNT(*) FILTER (WHERE bu.is_active=true) AS active,
+                          COUNT(*) AS total
+                   FROM bot_users bu
+                   WHERE bu.bot_id = ANY(ARRAY(
+                       SELECT mb.bot_id FROM managed_bots mb WHERE ({visible})))
+                   GROUP BY bu.bot_id
+               ) subs ON subs.bot_id=mb.bot_id
                WHERE ({visible})
                GROUP BY mb.bot_id, mb.username, mb.first_name, mb.is_active{group}
                ORDER BY {order}, mb.bot_id LIMIT $2 OFFSET $3"""

@@ -24,6 +24,7 @@ from aiohttp import web
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты виртуального администратора канала."""
     from services.mini_app_api import (
+        _cached_user,
         _err, _get_uid, _is_admin, _json_resp, _list_limit, _list_offset,
         _owner_ru, _page_meta, _safe_count, log, va_post_link,
     )
@@ -41,6 +42,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return None
         return body if isinstance(body, dict) else None
 
+    @_cached_user(ttl=30, stale=300)
     async def va_channels(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:

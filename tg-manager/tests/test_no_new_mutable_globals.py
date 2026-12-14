@@ -461,6 +461,18 @@ CACHE: dict[str, str] = {
     "services/invite_engine.py:_link_cache": "инвайт-ссылки, перевыпускаются",
     "services/mini_app_api.py:_bot_username_cache": "имя бота, неизменно",
     "services/mini_app_api.py:_cache": "ответы API с TTL",
+    "services/mini_app_api.py:_cache_life": (
+        "срок жизни записей _cache с запасом (stale); живёт и умирает вместе "
+        "с ними в этом же процессе"),
+    "services/mini_app_api.py:_cache_gen": (
+        "поколение кэша владельца: не даёт расчёту, начатому до его действия, "
+        "лечь в _cache ЭТОГО процесса; другой процесс держит свой кэш и своё "
+        "поколение, расхождение стоит только лишнего расчёта"),
+    "services/mini_app_api.py:_cache_inflight": (
+        "идущие расчёты ответа (одиночный полёт); между процессами общий расчёт "
+        "не нужен — каждый просто посчитает свой"),
+    "services/mini_app_api.py:_cache_refreshes": (
+        "ссылки на фоновые обновления _cache, чтобы их не снял сборщик мусора"),
     "services/op_worker.py:_cancel_cache": "флаг отмены с коротким TTL; истина в БД",
     "services/op_worker.py:_cb_explained_until": (
         "троттлинг объяснения про открытый предохранитель по владельцу; сама "
