@@ -122,11 +122,30 @@ def test_parallel_one_restores_strict_order():
 
 
 def test_wall_time_drops_with_distinct_proxies():
+    """Замер стены — без сборщика мусора внутри окна.
+
+    В CI этот тест падал с 0,76–0,80 с при 0,11 с на деле: в окно замера
+    попадала полная сборка мусора (поколение 2). В процессе части набора к
+    этому тесту живёт ~0,5 млн объектов, и одна такая сборка занимает
+    0,56 с локально и больше на раннере. Когда она случится — зависит от
+    числа выделений во ВСЕХ предыдущих тестах части, поэтому падение пришло
+    с переразбивкой частей (#587), а не с правкой проверки здоровья.
+    Сборщик к параллельности отношения не имеет: убираем его из окна, порог
+    не трогаем — последовательный прогон по-прежнему 0,80 с против 0,40.
+    """
+    import gc
     import time
     accs = [_acc(i, f"socks5://p{i}:1080") for i in range(16)]
-    t0 = time.perf_counter()
-    _run(accs, _Tracker(delay=0.05), env={"CHECK_HEALTH_PARALLEL": "8"})
-    wall = time.perf_counter() - t0
+    gc.collect()
+    was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        t0 = time.perf_counter()
+        _run(accs, _Tracker(delay=0.05), env={"CHECK_HEALTH_PARALLEL": "8"})
+        wall = time.perf_counter() - t0
+    finally:
+        if was_enabled:
+            gc.enable()
     assert wall < 16 * 0.05 / 2, f"16 проверок по 50 мс на 16 прокси шли {wall:.2f} с"
 
 
