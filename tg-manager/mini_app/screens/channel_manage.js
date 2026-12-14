@@ -292,7 +292,9 @@ async function submitChAutopost() {
 // ставит все посты периода в «Отправить позже» — дальше Telegram выпускает их
 // сам (POST /api/miniapp/channels/scheduled_fill, список —
 // GET /api/miniapp/channels/scheduled_posts).
-const _csF = (lbl, inner, flex) => `<div class="field"${flex ? ' style="flex:1"' : ''}><label style="font-size:var(--fs-md);color:var(--hint)">${lbl}</label>${inner}</div>`;
+function _csF(lbl, inner, flex) {
+  return `<div class="field"${flex ? ' style="flex:1"' : ''}><label style="font-size:var(--fs-md);color:var(--hint)">${lbl}</label>${inner}</div>`;
+}
 function openChScheduled(ids) {
   ids = _cmIdsNorm(ids);
   if (!ids.length) { toast('Выберите хотя бы один канал'); return; }
