@@ -12,8 +12,11 @@ from services.mini_app_auth import make_token
 async def test_signed_api_does_not_queue_a_missing_bot(monkeypatch, pilot):
     from services import mini_app_api
     token = "1:synthetic-local-network-preview"
+    # Токен один на весь тест: make_token кладёт в токен секунду выдачи, и
+    # второй вызов на границе секунды давал другую строку — ложный 401.
+    auth = {"Authorization": "Bearer " + make_token(38, token)}
     monkeypatch.setattr(mini_app_api, "_get_uid", lambda req: 38 if req.headers.get("Authorization") ==
-                        "Bearer " + make_token(38, token) else None)
+                        auth["Authorization"] else None)
     calls = []
 
     async def detail(pool, uid, nid):
@@ -31,7 +34,6 @@ async def test_signed_api_does_not_queue_a_missing_bot(monkeypatch, pilot):
     monkeypatch.setattr(operation_bus, "submit", submit)
     app = web.Application()
     mini_app_networks.setup_routes(app, None)
-    auth = {"Authorization":"Bearer "+make_token(38,token)}
     async with TestClient(TestServer(app)) as c:
         p=await c.get("/api/miniapp/networks/7/deploy_plan", headers=auth)
         assert p.status == 200
