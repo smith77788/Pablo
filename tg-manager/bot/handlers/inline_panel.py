@@ -45,7 +45,6 @@ from services import op_status
 router = Router(name="inline_operational_panel")
 log = logging.getLogger(__name__)
 
-BOT_URL = "https://t.me/MEXAHI3MBOT"
 _TIMEOUT = 4
 _PAGE = 6
 
@@ -108,8 +107,11 @@ class _Ctx:
             v=view, k=key, o=self.tag, d=int(self.discreet)).pack())
 
 
-def _url(text: str, start: str = "infragram_work") -> InlineKeyboardButton:
-    return InlineKeyboardButton(text=text, url=f"{BOT_URL}?start={start}")
+# Весь пульт работает кнопками-колбэками прямо в чате (правка inline-сообщения
+# на месте). Кнопок, уводящих в личку бота (t.me/<bot>?start=…), здесь нет
+# намеренно: владелец просил, чтобы действия шли в самом чате без перехода в
+# Infragram. Единственный выход в приложение — кнопка НАД списком результатов
+# (results_button), и то как оверлей поверх чата, а не переход в личку.
 
 
 def _markup(rows) -> InlineKeyboardMarkup:
@@ -244,7 +246,7 @@ def home_screen(c: _Ctx, counts, fleet: dict | None):
          c.btn("📋 Все операции", "l", "all")],
         [c.btn("🚀 Запустить операцию", "r", style="success")],
         [c.btn("💓 Флот", "f"), c.btn("⏯ Вся очередь", "q")],
-        [c.btn("🔄 Обновить", "h"), _url("🏠 Рабочий стол в боте")],
+        [c.btn("🔄 Обновить", "h")],
     ]
     return text, _markup(rows)
 
@@ -301,8 +303,7 @@ def detail_screen(c: _Ctx, row, group: str = "all", note: str = ""):
                      style="danger" if a == "cancel" else ("success" if a in {"approve", "resume"} else None))
                for a in acts]
     rows = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
-    rows.append([c.btn("🔄 Обновить", "o", f"{op_id};{group}"),
-                 _url("📄 Подробности", f"ws_op_{op_id}")])
+    rows.append([c.btn("🔄 Обновить", "o", f"{op_id};{group}")])
     rows.append(back)
     return "\n".join(lines), _markup(rows)
 
@@ -333,7 +334,7 @@ def fleet_screen(c: _Ctx, fleet: dict, busy: list[dict]):
                       "или в боте — здесь сообщение видят все участники чата."]
     lines += ["", f"<i>Обновлено {_now()}</i>"]
     return "\n".join(lines), _markup([
-        [c.btn("🔄 Обновить", "f"), _url("🩺 Пульс флота в боте", "infragram_work")],
+        [c.btn("🔄 Обновить", "f")],
         [c.btn("🎛 Пульт", "h")],
     ])
 
@@ -728,15 +729,16 @@ async def _launch_results(pool, uid: int, c: _Ctx, query: str):
 
 
 def results_button(query: str):
-    """Кнопка над списком: Mini App прямо поверх чата, без перехода в бота.
+    """Кнопка над списком результатов: Mini App оверлеем ПОВЕРХ чата.
 
-    Так же устроен каталог в velvet house concierge: кнопка над результатами
-    открывает приложение в том же чате. Нет адреса Mini App — ведём в рабочий
-    стол бота, как раньше.
+    Так же устроен каталог в velvet house concierge. Это единственный выход в
+    приложение из пульта, и он не уводит из чата в личку бота — Mini App
+    открывается оверлеем над тем же чатом. Если адреса Mini App нет, кнопки
+    нет вовсе: в личку бота пульт не переадресует (сам пульт целиком работает
+    колбэками в чате). Раньше тут стоял запасной переход в бота по
+    start_parameter — его убрали по просьбе владельца.
     """
     from aiogram.types import InlineQueryResultsButton, WebAppInfo
-
-    from services.inline_catalog import workspace_start
 
     try:
         from bot.handlers.start import _app_entry_url
@@ -748,5 +750,4 @@ def results_button(query: str):
     if url:
         return InlineQueryResultsButton(text="🎛 Открыть Infragram: операции · флот · разделы",
                                         web_app=WebAppInfo(url=f"{url}#workcenter"))
-    return InlineQueryResultsButton(text="🏠 Открыть рабочий стол в боте",
-                                    start_parameter=workspace_start(query))
+    return None

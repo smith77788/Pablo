@@ -306,5 +306,26 @@ def test_button_above_results_opens_the_app_over_the_chat(monkeypatch):
     monkeypatch.setattr(start, "_app_entry_url", lambda v: v)
     button = panel.results_button("")
     assert button.web_app and button.web_app.url == "https://app.example.org/mini#workcenter"
+    # Нет адреса Mini App — кнопки нет вовсе: пульт не переадресует в личку бота.
     monkeypatch.setattr(start, "_app_entry_url", lambda v: "")
-    assert panel.results_button("").start_parameter == "infragram_work"
+    assert panel.results_button("") is None
+
+
+def test_the_panel_never_redirects_to_the_bot_private_chat():
+    """Ни одна кнопка пульта не уводит из чата в личку бота (t.me/<bot>?start=…)."""
+    c = panel._Ctx(panel.owner_tag(1), True)
+    row = _op(status="waiting_approval", requires_approval=True)
+    screens = [
+        panel.home_screen(c, _counts(), {"total": 1, "ok": 1, "pause": 0, "action": 0, "lost": 0}),
+        panel.list_screen(c, [row], "all", None),
+        panel.detail_screen(c, row),
+        panel.confirm_screen(c, "approve", row, "all"),
+        panel.queue_screen(c, _counts()),
+        panel.fleet_screen(c, {"total": 1, "ok": 1, "pause": 0, "action": 0, "lost": 0}, []),
+        panel.launcher_screen(c, None),
+        panel.launcher_screen(c, quick.Target("chan", 7)),
+        panel.size_screen(c, quick.QUICK_OPS["vw"], quick.Target("chan", 7)),
+    ]
+    for _text, markup in screens:
+        for b in _buttons(markup):
+            assert not (b.url and "?start=" in b.url), f"кнопка уводит в бота: {b.text} → {b.url}"
