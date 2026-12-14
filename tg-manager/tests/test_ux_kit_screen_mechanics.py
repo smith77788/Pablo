@@ -44,9 +44,10 @@ function screen(id, top) {
   return made[id] = {id, scrollTop: top || 0, classList: {
     _on: new Set(['screen']),
     add(c) { this._on.add(c); }, remove(c) { this._on.delete(c); },
-    contains(c) { return this._on.has(c); } }};
+    contains(c) { return this._on.has(c); },
+    toggle(c, on) { if (on) this.add(c); else this.remove(c); return !!on; } }};
 }
-const document = { getElementById: id => made[id] || null };
+const document = { body: screen('body'), getElementById: id => made[id] || null };
 const requestAnimationFrame = fn => fn();
 """
 
@@ -92,12 +93,15 @@ made['uxTopBtn'] = btn;
 const s = screen('s-contacts', 100);
 s.classList.add('show');
 uxSyncTopButton(s);
-const atTop = btn.style.display;
+const snapshot = () => [btn.style.display, document.body.classList.contains('ux-fab-room')];
+const atTop = snapshot();
 s.scrollTop = 1500;
 uxSyncTopButton(s);
-console.log(JSON.stringify({atTop, deep: btn.style.display}));
+const deep = snapshot();
+uxSyncTopButton(screen('s-other', 0));
+console.log(JSON.stringify({atTop, deep, afterSwitch: snapshot()}));
 """
-    assert _run(src) == {"atTop": "none", "deep": ""}
+    assert _run(src) == {"atTop": ["none", False], "deep": ["", True], "afterSwitch": ["none", False]}
 
 
 def test_offline_bar_shows_and_reload_runs_only_on_a_tab():

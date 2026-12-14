@@ -72,23 +72,30 @@ async def _telegram_bot_thumbnail(token: str, bot_id: int) -> bytes | None:
         file_id = small.get("file_id")
         if not isinstance(file_id, str) or not file_id:
             return None
-        file = await bot_api._call(session, token, "getFile", file_id=file_id)
-        info = file.get("result") if file.get("ok") is True else None
-        if not isinstance(info, dict):
+        return await _telegram_thumbnail_file(session, token, file_id)
+
+
+async def _telegram_thumbnail_file(session, token: str, file_id: str) -> bytes | None:
+    """Fetch a bounded Telegram JPEG; never expose file paths or follow redirects."""
+    from services import bot_api
+
+    file = await bot_api._call(session, token, "getFile", file_id=file_id)
+    info = file.get("result") if file.get("ok") is True else None
+    if not isinstance(info, dict):
+        return None
+    path = info.get("file_path")
+    if not isinstance(path, str) or not re.fullmatch(r"(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.(?:jpg|jpeg)", path, re.I):
+        return None
+    async with session.get("https://api.telegram.org/file/bot" + token + "/" + path,
+                           allow_redirects=False) as resp:
+        if resp.status != 200 or (resp.content_length or 0) > _AVATAR_LIMIT:
             return None
-        path = info.get("file_path")
-        if not isinstance(path, str) or not re.fullmatch(r"(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.(?:jpg|jpeg)", path, re.I):
-            return None
-        async with session.get("https://api.telegram.org/file/bot" + token + "/" + path,
-                               allow_redirects=False) as resp:
-            if resp.status != 200 or (resp.content_length or 0) > _AVATAR_LIMIT:
+        data = bytearray()
+        async for chunk in resp.content.iter_chunked(8192):
+            data.extend(chunk)
+            if len(data) > _AVATAR_LIMIT:
                 return None
-            data = bytearray()
-            async for chunk in resp.content.iter_chunked(8192):
-                data.extend(chunk)
-                if len(data) > _AVATAR_LIMIT:
-                    return None
-            return bytes(data) if data[:3] == b"\xff\xd8\xff" else None
+        return bytes(data) if data[:3] == b"\xff\xd8\xff" else None
 
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты ботов на приложении мини-аппа."""
