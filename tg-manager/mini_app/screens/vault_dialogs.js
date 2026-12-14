@@ -209,12 +209,12 @@ async function openVaultDialogInfo(cid) {
                       ct.orders_paid ? 'оплаченных заказов: ' + ct.orders_paid : ''].filter(Boolean).join(' · ') : '';
     const ro = VAULT_READ_ONLY;
     const act = (on, t, ch) => ro ? '' :
-      `<button class="btn btn-s${on ? ' on' : ''}" style="font-size:12px;padding:8px 6px" onclick="vaultInfoAction(${cid},${ch})">${t}</button>`;
+      `<button class="btn btn-s${on ? ' on' : ''}" style="font-size:var(--fs-sm);padding:8px 6px" onclick="vaultInfoAction(${cid},${ch})">${t}</button>`;
     box.innerHTML = `
       <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px">
         ${vaultAvatar(i.peer_name, i.chat_id, 56)}
         <div><div style="font-size:17px;font-weight:700">${esc(i.peer_name)}</div>
-          <div style="font-size:13px;color:var(--hint)">${i.peer_username ? '@' + esc(i.peer_username) : 'id ' + i.chat_id}</div></div>
+          <div style="font-size:var(--fs-md);color:var(--hint)">${i.peer_username ? '@' + esc(i.peer_username) : 'id ' + i.chat_id}</div></div>
       </div>
       <div class="vinfo-grid">
         ${cell(num(i.total), 'сообщений')}${cell(num(i.incoming), 'от собеседника')}
@@ -238,13 +238,13 @@ async function openVaultDialogInfo(cid) {
         ${act(i.pinned, i.pinned ? '📌 Открепить' : '📌 Закрепить', `{pinned:${!i.pinned}}`)}
         ${act(i.muted, i.muted ? '🔔 Напоминать' : '🔕 Не напоминать', `{muted:${!i.muted}}`)}
         ${act(i.archived, i.archived ? '🗂 Из архива' : '🗄 В архив', `{archived:${!i.archived}}`)}
-        <button class="btn btn-s" style="font-size:12px;padding:8px 6px" onclick="downloadVaultExport('html', ${cid})">⬇️ Экспорт</button>
+        <button class="btn btn-s" style="font-size:var(--fs-sm);padding:8px 6px" onclick="downloadVaultExport('html', ${cid})">⬇️ Экспорт</button>
       </div>
-      <label style="display:block;font-size:12px;color:var(--hint);margin:12px 0 4px">📝 Заметка к диалогу</label>
+      <label style="display:block;font-size:var(--fs-sm);color:var(--hint);margin:12px 0 4px">📝 Заметка к диалогу</label>
       <textarea id="vaultNote" class="inp" rows="2" style="margin:0" placeholder="Что важно помнить про этого человека">${esc(i.note || '')}</textarea>
-      <button class="btn btn-s" style="width:100%;margin-top:6px;font-size:12px" onclick="saveVaultNote(${cid})">Сохранить заметку</button>`}
-      ${i.peer_username ? `<a class="btn btn-s" style="display:block;width:100%;margin-top:10px;font-size:12px;text-align:center;text-decoration:none" href="https://t.me/${esc(i.peer_username)}" target="_blank">✈️ Открыть в Telegram</a>` : ''}
-      <div style="font-size:11px;color:var(--hint);margin-top:10px">${i.awaiting_reply ? '⏳ Ждёт вашего ответа с ' + dt(i.waiting_since) : 'Ответа не ждёт'}</div>`;
+      <button class="btn btn-s" style="width:100%;margin-top:6px;font-size:var(--fs-sm)" onclick="saveVaultNote(${cid})">Сохранить заметку</button>`}
+      ${i.peer_username ? `<a class="btn btn-s" style="display:block;width:100%;margin-top:10px;font-size:var(--fs-sm);text-align:center;text-decoration:none" href="https://t.me/${esc(i.peer_username)}" target="_blank">✈️ Открыть в Telegram</a>` : ''}
+      <div style="font-size:var(--fs-xs);color:var(--hint);margin-top:10px">${i.awaiting_reply ? '⏳ Ждёт вашего ответа с ' + dt(i.waiting_since) : 'Ответа не ждёт'}</div>`;
     request.ready = true;
   } catch (e) { if (current()) box.innerHTML = errHtml(errRu(e), 'openVaultDialogInfo(' + cid + ')'); }
 }
@@ -351,7 +351,7 @@ function telegramAiOpen(context) {
   const host = context === 'vault' ? document.getElementById('vaultTgAi') : _ibEl('inboxTgAi');
   if (!host) return;
   const editor = context === 'vault' ? document.getElementById('vchatInput') : _ibEl('ibReplyText');
-  host.innerHTML = `<div style="font-size:11px;color:var(--hint);padding:6px">Текст отправляется в Telegram ИИ через ваш личный аккаунт из раздела «Аккаунты». Результат не отправляется собеседнику.</div>
+  host.innerHTML = `<div style="font-size:var(--fs-xs);color:var(--hint);padding:6px">Текст отправляется в Telegram ИИ через ваш личный аккаунт из раздела «Аккаунты». Результат не отправляется собеседнику.</div>
     ${editor && editor.offsetParent !== null ? '' : `<textarea id="${context}TgAiDraft" class="inp" rows="3" maxlength="4096" placeholder="Введите черновик для Telegram ИИ"></textarea>`}
     <div style="display:flex;gap:4px;flex-wrap:wrap">
     <button class="btn btn-s" onclick="telegramAiRun('${context}','proofread')">Исправить</button>
@@ -361,7 +361,7 @@ function telegramAiOpen(context) {
     <button class="btn btn-s" onclick="telegramAiRun('${context}','tones')">Тоны Telegram</button>
     <select id="${context}TgAiTone" class="inp" aria-label="Тон Telegram" style="max-width:100%;margin:0"><option value="">Сначала загрузите тоны</option></select>
     <button class="btn btn-s" onclick="telegramAiRun('${context}','tone')">Применить тон</button></div>
-    <div id="${context}TgAiStatus" style="font-size:12px;padding:6px" role="status"></div>
+    <div id="${context}TgAiStatus" style="font-size:var(--fs-sm);padding:6px" role="status"></div>
     <textarea id="${context}TgAiResult" class="inp" rows="3" readonly aria-label="Предпросмотр Telegram ИИ" style="display:none"></textarea>
     <button id="${context}TgAiApply" class="btn btn-s" style="display:none" onclick="telegramAiApply('${context}')">Вставить в черновик</button>`;
 }
@@ -522,7 +522,7 @@ async function reloadVaultChat() {
     }
     VAULT_CHAT_OFFSET = msgs.length;
     const older = d.has_more
-      ? `<div id="vchatMore" style="text-align:center;padding:8px"><button class="btn btn-s" style="font-size:12px" onclick="loadOlderVaultMessages()">↑ Показать более ранние</button></div>`
+      ? `<div id="vchatMore" style="text-align:center;padding:8px"><button class="btn btn-s" style="font-size:var(--fs-sm)" onclick="loadOlderVaultMessages()">↑ Показать более ранние</button></div>`
       : '';
     body.innerHTML = older + vaultBubblesHtml(msgs);
     body.scrollTop = body.scrollHeight;
@@ -546,8 +546,8 @@ async function loadOlderVaultMessages() {
     // Сохраняем позицию прокрутки: иначе дозагрузка «прыгает» под пальцем.
     const before = body.scrollHeight;
     const olderBtn = d.has_more
-      ? `<div id="vchatMore" style="text-align:center;padding:8px"><button class="btn btn-s" style="font-size:12px" onclick="loadOlderVaultMessages()">↑ Показать более ранние</button></div>`
-      : '<div style="text-align:center;padding:8px;font-size:12px;color:var(--hint)">Начало переписки</div>';
+      ? `<div id="vchatMore" style="text-align:center;padding:8px"><button class="btn btn-s" style="font-size:var(--fs-sm)" onclick="loadOlderVaultMessages()">↑ Показать более ранние</button></div>`
+      : '<div style="text-align:center;padding:8px;font-size:var(--fs-sm);color:var(--hint)">Начало переписки</div>';
     if (more) more.outerHTML = olderBtn + vaultBubblesHtml(msgs);
     body.scrollTop += body.scrollHeight - before;
   } catch(e) {
@@ -564,7 +564,7 @@ async function openVaultMedia(msgId) {
   const current = () => id === _vaultMediaRequest && vaultViewCurrent(view);
   ov.style.display = 'flex';
   ov.onclick = e => { if (e.target === ov) closeVaultMedia(); };
-  ov.innerHTML = '<div style="color:#fff;font-size:14px">⏳ Загружаю вложение…</div>';
+  ov.innerHTML = '<div style="color:#fff;font-size:var(--fs-base)">⏳ Загружаю вложение…</div>';
   try {
     const r = await fetchT(vaultPath('/api/miniapp/vault/media/' + VAULT_CHAT + '/' + msgId),
                            { headers: { 'Authorization': 'Bearer ' + TK } });
@@ -573,7 +573,7 @@ async function openVaultMedia(msgId) {
       let msg = 'Не удалось получить файл';
       try { const j = await r.json(); msg = j.message || j.error || msg; } catch(_) {}
       if (!current()) return;
-      ov.innerHTML = `<div style="color:#fff;font-size:14px;text-align:center;max-width:80%">
+      ov.innerHTML = `<div style="color:#fff;font-size:var(--fs-base);text-align:center;max-width:80%">
           ${esc(msg)}<div style="margin-top:14px"><button class="btn btn-s" onclick="closeVaultMedia()">Закрыть</button></div></div>`;
       return;
     }
@@ -590,17 +590,17 @@ async function openVaultMedia(msgId) {
     } else if (type.startsWith('audio/')) {
       view = `<audio src="${url}" controls autoplay style="width:100%"></audio>`;
     } else {
-      view = `<div style="color:#fff;font-size:14px;text-align:center">Файл готов к сохранению</div>`;
+      view = `<div style="color:#fff;font-size:var(--fs-base);text-align:center">Файл готов к сохранению</div>`;
     }
     ov.innerHTML = `<div style="max-width:100%;text-align:center">
         ${view}
         <div style="margin-top:12px;display:flex;gap:8px;justify-content:center">
-          <a class="btn btn-p" style="padding:8px 16px;font-size:13px;text-decoration:none" href="${url}" download>⬇️ Сохранить</a>
-          <button class="btn btn-s" style="padding:8px 16px;font-size:13px" onclick="closeVaultMedia()">Закрыть</button>
+          <a class="btn btn-p" style="padding:8px 16px;font-size:var(--fs-md);text-decoration:none" href="${url}" download>⬇️ Сохранить</a>
+          <button class="btn btn-s" style="padding:8px 16px;font-size:var(--fs-md)" onclick="closeVaultMedia()">Закрыть</button>
         </div></div>`;
   } catch(e) {
     if (!current()) return;
-    ov.innerHTML = `<div style="color:#fff;font-size:14px;text-align:center">${esc(errRu(e,'Ошибка загрузки'))}
+    ov.innerHTML = `<div style="color:#fff;font-size:var(--fs-base);text-align:center">${esc(errRu(e,'Ошибка загрузки'))}
         <div style="margin-top:14px"><button class="btn btn-s" onclick="closeVaultMedia()">Закрыть</button></div></div>`;
   }
 }

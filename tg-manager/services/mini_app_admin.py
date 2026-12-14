@@ -23,9 +23,15 @@ from __future__ import annotations
 
 import json
 import re
+import time as _time
 
 from aiohttp import web
 
+
+# Системная статистика админа — одна на платформу, 30 с свежести хватает:
+# экран открывают при каждом входе, а цифры за полминуты не меняются заметно.
+_ADMIN_STATS_TTL_SEC = 30.0
+_ADMIN_STATS_CACHE: dict[str, tuple[float, dict]] = {}
 
 _ACTION_RU = {
     "admin_session_granted": "вход в админку по секретной фразе",
@@ -158,20 +164,28 @@ def setup_routes(app: web.Application, pool) -> None:
         uid = _get_uid(request)
         if not uid or not _is_admin(uid):
             return _err("Раздел только для владельца платформы", 403)
+        hit = _ADMIN_STATS_CACHE.get("stats")
+        if hit and _time.monotonic() - hit[0] < _ADMIN_STATS_TTL_SEC:
+            return _json_resp(hit[1])
         try:
-            stats = {}
-            stats["total_users"] = int(await pool.fetchval("SELECT COUNT(*) FROM platform_users") or 0)
-            stats["active_subs"] = int(await pool.fetchval(
-                "SELECT COUNT(*) FROM subscriptions WHERE is_active=true AND expires_at > now()") or 0)
-            stats["total_bots"] = int(await pool.fetchval("SELECT COUNT(*) FROM managed_bots WHERE is_active=true") or 0)
-            stats["total_channels"] = int(await pool.fetchval("SELECT COUNT(*) FROM managed_channels") or 0)
-            stats["total_accounts"] = int(await pool.fetchval("SELECT COUNT(*) FROM tg_accounts WHERE is_active=true") or 0)
-            stats["ops_today"] = int(await pool.fetchval(
-                "SELECT COUNT(*) FROM operation_queue WHERE created_at > now() - INTERVAL '1 day'") or 0)
-            stats["ops_pending"] = int(await pool.fetchval(
-                "SELECT COUNT(*) FROM operation_queue WHERE status='pending'") or 0)
-            stats["ops_running"] = int(await pool.fetchval(
-                "SELECT COUNT(*) FROM operation_queue WHERE status='running'") or 0)
+            # Восемь счётчиков — одним запросом: по отдельности каждый ждал
+            # своё соединение пула, и при открытии мини-аппа (там же грузятся
+            # ещё десяток экранов) ручка отвечала 4–7 с (прод, 7 дней, 58 раз).
+            row = await pool.fetchrow(
+                """SELECT
+                     (SELECT COUNT(*) FROM platform_users) AS total_users,
+                     (SELECT COUNT(*) FROM subscriptions
+                       WHERE is_active=true AND expires_at > now()) AS active_subs,
+                     (SELECT COUNT(*) FROM managed_bots WHERE is_active=true) AS total_bots,
+                     (SELECT COUNT(*) FROM managed_channels) AS total_channels,
+                     (SELECT COUNT(*) FROM tg_accounts WHERE is_active=true) AS total_accounts,
+                     (SELECT COUNT(*) FROM operation_queue
+                       WHERE created_at > now() - INTERVAL '1 day') AS ops_today,
+                     (SELECT COUNT(*) FROM operation_queue WHERE status='pending') AS ops_pending,
+                     (SELECT COUNT(*) FROM operation_queue WHERE status='running') AS ops_running""")
+            stats = {k: int(row[k] or 0) for k in (
+                "total_users", "active_subs", "total_bots", "total_channels",
+                "total_accounts", "ops_today", "ops_pending", "ops_running")}
             # Воронка онбординга за 30 дней: доля дошедших по шагам и время до
             # первого результата. Сбой отчёта не прячет остальные цифры.
             try:
@@ -180,6 +194,7 @@ def setup_routes(app: web.Application, pool) -> None:
             except Exception:
                 log.warning("admin_stats: onboarding report failed", exc_info=True)
                 stats["onboarding"] = None
+            _ADMIN_STATS_CACHE["stats"] = (_time.monotonic(), stats)
             return _json_resp(stats)
         except Exception:
             log.exception("admin_stats uid=%d", uid)

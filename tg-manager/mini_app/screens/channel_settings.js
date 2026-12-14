@@ -105,18 +105,18 @@ function _csRender(state, message = '', failed = false, focusKey = '') {
       #csMbg .cs-tabs button {min-height:44px;padding:5px;white-space:normal}
       #csMbg .cs-tabs button[aria-pressed="true"] {border-color:var(--accent);color:var(--accent)}
       #csMbg .cs-fields {padding:0;margin:0;border:0;min-width:0}
-      #csMbg .cs-stats {display:flex;flex-wrap:wrap;gap:4px 10px;color:var(--hint);font-size:11px}
+      #csMbg .cs-stats {display:flex;flex-wrap:wrap;gap:4px 10px;color:var(--hint);font-size:var(--fs-xs)}
       #csMbg .cs-row {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,42%);align-items:center;
         gap:8px;min-height:48px;padding:6px 0;border-bottom:1px solid var(--sep)}
       #csMbg .cs-row input {justify-self:end;width:18px;height:18px;accent-color:var(--accent)}
       #csMbg .cs-row select,#csMbg .cs-address input {min-width:0;width:100%;box-sizing:border-box;min-height:44px;
         border:1px solid var(--border);border-radius:var(--radius);padding:6px 8px;background:var(--bg);color:var(--text)}
-      #csMbg .cs-label {display:block;font-size:14px;font-weight:600}
-      #csMbg .cs-hint {display:block;font-size:12px;color:var(--hint);line-height:1.35}
+      #csMbg .cs-label {display:block;font-size:var(--fs-base);font-weight:600}
+      #csMbg .cs-hint {display:block;font-size:var(--fs-sm);color:var(--hint);line-height:1.35}
       #csMbg .cs-address {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px;align-items:end}
       #csMbg .cs-address .btn {min-height:44px;padding-inline:10px}
       #csMbg .cs-open-public {min-height:44px;padding:0 4px;border:0;color:var(--accent);background:none}
-      #csMbg .cs-status {position:sticky;bottom:0;background:var(--bg);z-index:1;margin:4px 0 0;font-size:13px}
+      #csMbg .cs-status {position:sticky;bottom:0;background:var(--bg);z-index:1;margin:4px 0 0;font-size:var(--fs-md)}
       #csMbg .cs-status:not(:empty) {padding:8px 0}
       #csMbg .cs-status[data-failed] {color:var(--red)}
       #csMbg [hidden] {display:none!important}
