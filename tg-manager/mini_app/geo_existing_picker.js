@@ -46,28 +46,28 @@ const caption = channel => [channel.title || 'Без названия', channel.
 const PICKER_STYLE = `
 .gep{--line:var(--border-input,#6b7789);--panel:var(--bg2,#f0f4f8);--canvas:var(--bg,#fff);--ink:var(--text,#182231);--gep-accent:var(--accent,#2e72c8);display:grid;gap:12px;margin:12px 0;border:1px solid var(--line);border-radius:18px;padding:12px;background:var(--canvas);color:var(--ink);overflow-wrap:anywhere}
 .gep [hidden]{display:none!important}.gep :focus-visible{outline:2px solid var(--gep-accent);outline-offset:3px}
-.gep__head{display:grid;gap:6px}.gep__kicker{font-size:11px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:var(--gep-accent)}
+.gep__head{display:grid;gap:6px}.gep__kicker{font-size:var(--ui-fs-xs);font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:var(--gep-accent)}
 .gep__title{margin:0;font-size:clamp(18px,5vw,24px);line-height:1.16;letter-spacing:-.022em}
-.gep__desc,.gep__meta{font-size:12px;line-height:1.42;opacity:.84}
+.gep__desc,.gep__meta{font-size:var(--ui-fs-sm);line-height:1.42;opacity:.84}
 .gep__tabs,.gep__paging,.gep__row-actions,.gep__footer{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
-.gep .btn-sm{appearance:none;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:7px 10px;min-height:36px;color:var(--ink);font-family:inherit;line-height:1.2;font-size:12px;font-weight:650;cursor:pointer}
+.gep .btn-sm{appearance:none;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:7px 10px;min-height:36px;color:var(--ink);font-family:inherit;line-height:1.2;font-size:var(--ui-fs-sm);font-weight:650;cursor:pointer}
 .gep .btn-sm:disabled{opacity:.55;cursor:default}
 .gep__tabs>.btn-sm,.gep__footer>.btn,.gep__footer>.btn-sm{flex:1 1 110px;min-height:44px}
 .gep__tabs .btn-sm[aria-current="step"]{background:var(--canvas);color:var(--ink);border:1.5px solid var(--gep-accent);font-weight:750}
 .gep__progress{display:block;width:100%;height:6px;accent-color:var(--gep-accent)}
-.gep__form,.gep__review{display:grid;gap:9px;min-width:0}.gep__control{display:grid;gap:4px;min-width:0;font-weight:650;font-size:12px}
-.gep__control>.inp{font-size:16px;min-height:44px;min-width:0;width:100%;box-sizing:border-box}
+.gep__form,.gep__review{display:grid;gap:9px;min-width:0}.gep__control{display:grid;gap:4px;min-width:0;font-weight:650;font-size:var(--ui-fs-sm)}
+.gep__control>.inp{font-size:var(--ui-fs-lg);min-height:44px;min-width:0;width:100%;box-sizing:border-box}
 .gep__list,.gep__pairs{display:grid;gap:5px;max-height:248px;overflow:auto;overscroll-behavior:contain}
 .gep__card,.gep__pair{display:grid;grid-template-columns:24px minmax(0,1fr);gap:8px;align-items:center;padding:8px;border:1px solid var(--line);border-radius:12px;min-height:46px;background:var(--panel);cursor:pointer;box-sizing:border-box}
 .gep__card[data-picked="true"]{border-color:var(--gep-accent);box-shadow:inset 3px 0 var(--gep-accent)}
 .gep__card input{width:18px;height:18px;accent-color:var(--gep-accent)}
-.gep__card strong,.gep__pair strong{font-size:14px;line-height:1.25;display:block}
+.gep__card strong,.gep__pair strong{font-size:var(--ui-fs);line-height:1.25;display:block}
 .gep__pair{grid-template-columns:minmax(0,1fr);align-items:start;gap:4px;cursor:default}
 .gep__row-actions .btn-sm,.gep__paging .btn-sm{min-height:40px;white-space:normal}
-.gep__empty{padding:10px;border:1px dashed var(--line);border-radius:10px;font-size:13px;line-height:1.45}
-.gep__alert:not(:empty){border-inline-start:3px solid var(--red,#c73345);padding:7px 8px;background:var(--panel);font-size:13px}
+.gep__empty{padding:10px;border:1px dashed var(--line);border-radius:10px;font-size:var(--ui-fs-sm);line-height:1.45}
+.gep__alert:not(:empty){border-inline-start:3px solid var(--red,#c73345);padding:7px 8px;background:var(--panel);font-size:var(--ui-fs-sm)}
 .gep__footer{padding-top:5px;border-top:1px solid var(--line)}
-.gep__compact{font-size:13px;margin:0}
+.gep__compact{font-size:var(--ui-fs-sm);margin:0}
 @media (min-width:560px){.gep{padding:16px}.gep__filters{display:grid;grid-template-columns:minmax(0,2fr) minmax(116px,1fr);gap:8px}}
 `;
 

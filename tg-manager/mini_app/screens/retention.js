@@ -52,7 +52,7 @@ async function openRetention(days) {
       '<div class="kpi-card"><div class="kpi-val">' + (pct == null ? '—' : pct + '%') +
         '</div><div class="kpi-lbl">Осталось</div></div></div>';
     out += '<div style="margin:8px 16px 0;background:var(--bg2);border-radius:10px;padding:10px 12px;' +
-      'font-size:12px;line-height:1.45">' + h.e + ' ' + h.t + '</div>';
+      'font-size:var(--ui-fs-sm);line-height:1.45">' + h.e + ' ' + h.t + '</div>';
     const rows = d.by_chat || [];
     if (rows.length) {
       out += '<div class="sec">Откуда уходят</div><div class="lst u-m-0-16">';
@@ -69,16 +69,16 @@ async function openRetention(days) {
           '</div><div class="row-right">›</div></div>';
       }).join('');
       out += '</div>';
-      out += '<div class="u-m-8-16-0 u-fs-11 u-c-hint u-lh-1_4">' +
+      out += '<div class="u-m-8-16-0 u-text-xs u-c-hint u-lh-1_4">' +
         'Приветствие, правила и капчу для чата настраивает «Модератор чатов»: команда /guard в самом чате.</div>';
     } else if (d.joined) {
-      out += '<div class="u-m-8-16-0 u-fs-12 u-c-hint u-lh-1_45">' +
+      out += '<div class="u-m-8-16-0 u-text-sm u-c-hint u-lh-1_45">' +
         'Уходов за период не зафиксировано. Важно: отток виден только по чатам, где наш бот — ' +
         'администратор. Если бота в чате нет, Telegram об уходах не сообщает никому.</div>';
     }
     out += '<div class="u-gap-8" style="display:flex;padding:12px 16px 20px">' +
-      '<button class="btn btn-s u-f-1 u-fs-12" style="padding:10px 6px" onclick="openMassInvite()">👥 Масс-инвайт</button>' +
-      '<button class="btn btn-s u-f-1 u-fs-12" style="padding:10px 6px" onclick="openDigest()">📈 Пульс-отчёт</button>' +
+      '<button class="btn btn-s u-f-1 u-text-sm" style="padding:10px 6px" onclick="openMassInvite()">👥 Масс-инвайт</button>' +
+      '<button class="btn btn-s u-f-1 u-text-sm" style="padding:10px 6px" onclick="openDigest()">📈 Пульс-отчёт</button>' +
       '</div>';
     body.innerHTML = out;
   } catch (e) {

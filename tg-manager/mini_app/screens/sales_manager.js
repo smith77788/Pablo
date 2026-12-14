@@ -210,7 +210,7 @@ async function openSalesManager(botId) {
       _spPreselectBot = String(botId);
       openPersonaEditor(0); return;
     }
-    let h = '<div class="u-fs-12 u-c-hint" style="padding:0 4px 10px">' +
+    let h = '<div class="u-text-sm u-c-hint" style="padding:0 4px 10px">' +
       'Живой ИИ-менеджер для бота: консультирует, называет цены из вашего прайса, ' +
       'принимает заказы, переводит на оператора и делится каналами.</div>' +
       '<button class="btn btn-p" style="width:100%;margin-bottom:12px" ' +
@@ -257,7 +257,7 @@ async function openPurchaseForecast() {
     const d = await api('/api/miniapp/ai/forecast');
     const segs = d.segments || [];
     const any = segs.some(x => x.count);
-    let h = '<div class="u-fs-12 u-c-hint" style="padding:0 4px 10px">' +
+    let h = '<div class="u-text-sm u-c-hint" style="padding:0 4px 10px">' +
       'Считается по заказам и переписке ботов-продавцов и отметкам воронки контактов («Купил», «Готов купить»): давность и частота покупок, ' +
       'свой ритм клиента, тип последней реплики. Это правила по истории, а не обещание.</div>';
     if (!any) {
@@ -394,7 +394,7 @@ function _spRenderForm(persona, products) {
     '<button class="btn btn-s" style="flex:1" onclick="spApplyPreset(\'' + k + '\')">' +
     esc(SP_PRESETS[k].label) + '</button>').join('');
   h += '<div class="u-gap-8 u-fw-wrap u-mb-6" style="display:flex">' + presetBtns + '</div>' +
-    '<div class="u-fs-12 u-c-hint" style="padding:0 2px 10px">' +
+    '<div class="u-text-sm u-c-hint" style="padding:0 2px 10px">' +
     'Заполнит настройки под типовой бизнес — потом отредактируйте под себя.</div>';
   let curSec = '';
   for (const f of SP_FORM) {
@@ -420,11 +420,11 @@ function _spRenderForm(persona, products) {
       '<div class="u-gap-8 u-m-0-0-4" style="display:flex">' +
       '<input type="text" id="np_variants" placeholder="Варианты: S:5.00, M:6.00" class="inp" style="flex:1">' +
       '</div>' +
-      '<div class="u-fs-12 u-c-hint" style="padding:0 2px 12px">' +
+      '<div class="u-text-sm u-c-hint" style="padding:0 2px 12px">' +
       'Мин. заказ — минимум для заказа (напр. доставка от 2 г). Остаток пусто = ' +
       'неограниченно. Варианты — «название:цена» через запятую.</div>';
   } else {
-    h += '<div class="u-fs-12 u-c-hint" style="padding:0 2px 10px">' +
+    h += '<div class="u-text-sm u-c-hint" style="padding:0 2px 10px">' +
       'Сохраните менеджера — затем можно добавить товары.</div>';
   }
   // База знаний (FAQ)
@@ -437,7 +437,7 @@ function _spRenderForm(persona, products) {
       '<input type="text" id="nf_kw" placeholder="Ключевые слова (через запятую)" class="inp" style="flex:2">' +
       '<input type="number" id="nf_prio" placeholder="Приоритет" class="inp" style="flex:1">' +
       '<button class="btn btn-s" onclick="spAddFaq()">➕</button></div>' +
-      '<div class="u-fs-12 u-c-hint" style="padding:0 2px 12px">' +
+      '<div class="u-text-sm u-c-hint" style="padding:0 2px 12px">' +
       'Менеджер отвечает по базе знаний с приоритетом над догадками — меньше выдумывает.</div>';
 
     // Эталонные примеры (few-shot)
@@ -459,7 +459,7 @@ function _spRenderForm(persona, products) {
       '<input type="text" id="nd_eta" placeholder="Срок (1-2 дня)" class="inp" style="flex:1">' +
       '<input type="text" id="nd_zones" placeholder="Зоны (Москва, МО)" class="inp" style="flex:1">' +
       '<button class="btn btn-s" onclick="spAddDelivery()">➕</button></div>' +
-      '<div class="u-fs-12 u-c-hint" style="padding:0 2px 12px">' +
+      '<div class="u-text-sm u-c-hint" style="padding:0 2px 12px">' +
       'Менеджер называет только эти способы и цены — не выдумывает.</div>';
 
     // Промокоды
@@ -470,7 +470,7 @@ function _spRenderForm(persona, products) {
       '<input type="number" min="1" max="100" id="np_percent" placeholder="%" class="inp" style="flex:1">' +
       '<input type="number" step="0.01" min="0" id="np_mintotal" placeholder="От суммы" class="inp" style="flex:1">' +
       '<button class="btn btn-s" onclick="spAddPromo()">➕</button></div>' +
-      '<div class="u-fs-12 u-c-hint" style="padding:0 2px 12px">' +
+      '<div class="u-text-sm u-c-hint" style="padding:0 2px 12px">' +
       'Скидку по коду система применяет к заказу автоматически при совпадении.</div>';
   }
   // Привязка к боту
@@ -494,10 +494,10 @@ function _spRenderForm(persona, products) {
     h += '<div class="u-gap-8 u-mb-8" style="display:flex">' +
       '<button class="btn btn-s" style="flex:1" onclick="spChat(' + persona.id + ')">💬 Тест-чат</button>' +
       '<button class="btn btn-s" style="flex:1" onclick="spStats(' + persona.id + ')">📊 Статистика</button></div>';
-    h += '<div id="spStatsOut" style="font-size:13px;margin-bottom:10px"></div>';
+    h += '<div id="spStatsOut" style="font-size:var(--ui-fs-sm);margin-bottom:10px"></div>';
     h += '<button class="btn btn-s" style="width:100%;margin-bottom:8px" ' +
       'onclick="spTest(' + persona.id + ')">🧪 Проверить ИИ (почему молчит?)</button>' +
-      '<div id="spTestOut" style="font-size:13px;margin-bottom:10px"></div>';
+      '<div id="spTestOut" style="font-size:var(--ui-fs-sm);margin-bottom:10px"></div>';
   }
   if (persona.id) {
     h += '<button class="btn btn-s" style="width:100%;color:var(--red);margin-bottom:20px" ' +
@@ -508,7 +508,7 @@ function _spRenderForm(persona, products) {
 
 function _spRenderProducts(products) {
   if (!products || !products.length) {
-    return '<div class="u-fs-12 u-c-hint" style="padding:4px 2px">Товаров пока нет</div>';
+    return '<div class="u-text-sm u-c-hint" style="padding:4px 2px">Товаров пока нет</div>';
   }
   return products.map(pr => {
     const price = ((pr.price_cents || 0) / 100).toFixed(2) + ' ' + (pr.currency || 'USD');
@@ -899,7 +899,7 @@ let _spOrdersCache = [];
 // Теперь экспорт сам доходит до конца списка, а если не дошёл — говорит.
 async function spExportOrdersCsv() {
   const out = document.getElementById('spCsvOut');
-  if (out) out.innerHTML = '<div class="u-fs-12 u-c-hint">⏳ Собираю все заказы…</div>';
+  if (out) out.innerHTML = '<div class="u-text-sm u-c-hint">⏳ Собираю все заказы…</div>';
   let all = (_spOrdersCache || []).slice(), total = SP_ORD_TOTAL || all.length, cut = false;
   try {
     let guard = 0;
@@ -933,14 +933,14 @@ async function spExportOrdersCsv() {
   }).join(',')).join('\n');
   if (out) {
     const note = cut
-      ? '<div class="u-fs-12 u-c-orange u-mb-4">⚠️ В файле '
+      ? '<div class="u-text-sm u-c-orange u-mb-4">⚠️ В файле '
         + num(all.length) + ' из ' + num(total) + ' заказов: остальные не загрузились, '
         + 'попробуйте ещё раз</div>'
       : '';
     out.innerHTML = note +
-      '<div class="u-fs-12 u-c-hint u-mb-4">' +
+      '<div class="u-text-sm u-c-hint u-mb-4">' +
       'Скопируйте CSV · заказов: ' + num(all.length) +
-      '</div><textarea class="inp" rows="6" style="width:100%;font-family:monospace;font-size:11px" ' +
+      '</div><textarea class="inp" rows="6" style="width:100%;font-family:monospace;font-size:var(--ui-fs-xs)" ' +
       'onclick="this.select()">' + esc(csv) + '</textarea>';
   }
 }
@@ -969,8 +969,8 @@ async function spStats(pid) {
     if (!out) return;
     const cell = (label, val) =>
       '<div class="u-f-1" style="min-width:90px;padding:8px;background:var(--bg2);border-radius:8px">' +
-      '<div style="font-size:18px;font-weight:600">' + esc(String(val)) + '</div>' +
-      '<div class="u-fs-11 u-c-hint">' + esc(label) + '</div></div>';
+      '<div style="font-size:var(--ui-fs-lg);font-weight:600">' + esc(String(val)) + '</div>' +
+      '<div class="u-text-xs u-c-hint">' + esc(label) + '</div></div>';
     out.innerHTML = '<div class="u-gap-8 u-fw-wrap" style="display:flex">' +
       cell('Диалогов', s.dialogs_total || 0) +
       cell('Заказов', s.orders_confirmed || 0) +
@@ -994,7 +994,7 @@ function spChat(pid) {
   push('s-saleschat');
   const body = document.getElementById('s-saleschat-body');
   body.innerHTML =
-    '<div class="u-fs-12 u-c-hint" style="padding:0 2px 8px">' +
+    '<div class="u-text-sm u-c-hint" style="padding:0 2px 8px">' +
     'Тестовый диалог — как увидит клиент. Реальные заказы не создаются.</div>' +
     '<div id="spChatLog" style="min-height:200px;max-height:50vh;overflow-y:auto;' +
     'padding:8px;background:var(--bg2);border-radius:10px;margin-bottom:8px"></div>' +
@@ -1003,7 +1003,7 @@ function spChat(pid) {
     'onkeydown="if(event.key===\'Enter\')spChatSend()">' +
     '<button class="btn btn-p" onclick="spChatSend()">▶</button></div>' +
     '<div id="spChatEx"></div>' +
-    '<button class="btn btn-s u-w-100p u-mt-8 u-fs-12" onclick="spChatReset()">🔄 Начать диалог заново</button>';
+    '<button class="btn btn-s u-w-100p u-mt-8 u-text-sm" onclick="spChatReset()">🔄 Начать диалог заново</button>';
 }
 
 function spChatReset() {
@@ -1032,12 +1032,12 @@ function spChatToExample(i) {
   const box = document.getElementById('spChatEx');
   if (!pair || !box) return;
   box.innerHTML = '<div class="u-mt-8" style="padding:10px;background:var(--bg2);border-radius:10px">' +
-    '<div class="u-fs-12 u-c-hint u-mb-4">Пример для менеджера. Поправьте ответ, если нужно, — так он и будет отвечать.</div>' +
-    '<div class="u-fs-12 u-mb-6">👤 ' + esc(pair.user_msg) + '</div>' +
+    '<div class="u-text-sm u-c-hint u-mb-4">Пример для менеджера. Поправьте ответ, если нужно, — так он и будет отвечать.</div>' +
+    '<div class="u-text-sm u-mb-6">👤 ' + esc(pair.user_msg) + '</div>' +
     '<textarea id="spChatExA" rows="3" class="inp" style="width:100%;resize:vertical">' + esc(pair.assistant_msg) + '</textarea>' +
     '<div class="u-gap-6 u-mt-6" style="display:flex">' +
-    '<button class="btn btn-p" style="flex:1;font-size:12px" id="spChatExBtn" onclick="spChatSaveExample(' + Number(i) + ')">💾 Сохранить пример</button>' +
-    '<button class="btn btn-s" style="font-size:12px" onclick="txt(\'spChatEx\',\'\')">Отмена</button></div></div>';
+    '<button class="btn btn-p" style="flex:1;font-size:var(--ui-fs-sm)" id="spChatExBtn" onclick="spChatSaveExample(' + Number(i) + ')">💾 Сохранить пример</button>' +
+    '<button class="btn btn-s" style="font-size:var(--ui-fs-sm)" onclick="txt(\'spChatEx\',\'\')">Отмена</button></div></div>';
   box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
@@ -1064,7 +1064,7 @@ function _spChatRender() {
   log.innerHTML = _spChatHistory.map((m, i) => {
     const mine = m.role === 'user';
     const save = !mine && spChatPair(_spChatHistory, i)
-      ? '<div style="margin:2px 0 0 4px"><span class="sec-btn" style="font-size:11px" role="button" tabindex="0" onclick="spChatToExample(' + i + ')">📌 В примеры</span></div>' : '';
+      ? '<div style="margin:2px 0 0 4px"><span class="sec-btn" style="font-size:var(--ui-fs-xs)" role="button" tabindex="0" onclick="spChatToExample(' + i + ')">📌 В примеры</span></div>' : '';
     return '<div style="display:flex;flex-direction:column;align-items:' + (mine ? 'flex-end' : 'flex-start') + ';margin:4px 0">' +
       '<div style="max-width:80%;padding:7px 10px;border-radius:12px;white-space:pre-wrap;' +
       'background:' + (mine ? 'var(--btn-solid)' : 'var(--bg)') + ';color:' + (mine ? 'var(--btn-text)' : 'var(--fg)') + '">' +
@@ -1083,7 +1083,7 @@ async function spChatSend() {
   _spChatRender();
   const log = document.getElementById('spChatLog');
   const typing = document.createElement('div');
-  typing.style.cssText = 'color:var(--hint);font-size:12px;padding:4px';
+  typing.style.cssText = 'color:var(--hint);font-size:var(--ui-fs-sm);padding:4px';
   typing.textContent = 'печатает…';
   if (log) { log.appendChild(typing); log.scrollTop = log.scrollHeight; }
   try {
@@ -1131,7 +1131,7 @@ async function spOrders(pid, keep) {
     _spOrdersCache = orders;
     // Итог в заголовке — чтобы число было видно ДО прокрутки; «показано N из M»
     // говорит сама кнопка «Показать ещё» внизу списка.
-    body.innerHTML = '<div class="u-c-hint u-fs-12 u-mb-6">Заказов: '
+    body.innerHTML = '<div class="u-c-hint u-text-sm u-mb-6">Заказов: '
       + num(SP_ORD_TOTAL) + '</div>' +
       '<button class="btn btn-s" style="width:100%;margin-bottom:10px" ' +
       'onclick="spExportOrdersCsv()">⬇️ Экспорт CSV</button>' +
@@ -1204,8 +1204,8 @@ let _spAiSummary = '';
 function _spAiSummaryHtml(s, u) {
   const cell = (label, val) =>
     '<div class="u-f-1" style="min-width:90px;padding:8px;background:var(--bg2);border-radius:8px">' +
-    '<div style="font-size:18px;font-weight:600">' + esc(String(val)) + '</div>' +
-    '<div class="u-fs-11 u-c-hint">' + esc(label) + '</div></div>';
+    '<div style="font-size:var(--ui-fs-lg);font-weight:600">' + esc(String(val)) + '</div>' +
+    '<div class="u-text-xs u-c-hint">' + esc(label) + '</div></div>';
   const bad = (s.bad_share === null || s.bad_share === undefined) ? '—'
     : Math.round(s.bad_share * 100) + '%';
   const guards = (s.guard_price || 0) + (s.guard_discount || 0);
@@ -1214,7 +1214,7 @@ function _spAiSummaryHtml(s, u) {
   if (days.length) {
     const byTask = {};
     days.forEach(r => { byTask[r.task] = (byTask[r.task] || 0) + (r.calls || 0); });
-    usage = '<div class="u-fs-12 u-c-hint" style="margin:6px 2px 0">Обращений к ИИ за 7 дней: ' +
+    usage = '<div class="u-text-sm u-c-hint" style="margin:6px 2px 0">Обращений к ИИ за 7 дней: ' +
       Object.keys(byTask).map(t => esc(SP_AI_TASK[t] || t) + ' — ' + num(byTask[t])).join(', ') +
       '</div>';
   }
@@ -1228,20 +1228,20 @@ function _spAiSummaryHtml(s, u) {
   };
   const limits = lim(t.customer, 'Ответы клиентам сегодня') + lim(t.other, 'Помощник и фон сегодня');
   if (limits) {
-    usage += '<div class="u-fs-12 u-c-hint" style="margin:6px 2px 0">Лимит тарифа ' +
+    usage += '<div class="u-text-sm u-c-hint" style="margin:6px 2px 0">Лимит тарифа ' +
       esc(String(u.plan || '')) + ':' + limits + '</div>';
   }
   const f = s.funnel || {};
   const pct = v => (v === null || v === undefined) ? '—' : Math.round(v * 100) + '%';
   const funnel = f.dialogs ?
-    '<div class="u-fs-12 u-c-hint" style="padding:10px 2px 6px">Продажи за 7 дней</div>' +
+    '<div class="u-text-sm u-c-hint" style="padding:10px 2px 6px">Продажи за 7 дней</div>' +
     '<div class="u-gap-8 u-fw-wrap" style="display:flex">' +
     cell('Диалогов', f.dialogs) +
     cell('Без оператора', pct(f.resolved_without_operator)) +
     cell('Заказов подтверждено', (f.confirmed || 0) + (f.paid ? ' · оплачено ' + f.paid : '')) +
     cell('Диалог → заказ', pct(f.conversion)) +
     '</div>' : '';
-  return '<div class="u-fs-12 u-c-hint" style="padding:0 2px 6px">За 7 дней</div>' +
+  return '<div class="u-text-sm u-c-hint" style="padding:0 2px 6px">За 7 дней</div>' +
     '<div class="u-gap-8 u-fw-wrap" style="display:flex">' +
     cell('Ответов', s.replies || 0) +
     cell('Плохих из оценённых', bad) +

@@ -56,6 +56,8 @@ _SCRIPT = re.compile(r"<script\b[^>]*>.*?</script>", re.S)
 _SVG_TAGS = {"svg", "path", "circle", "rect", "line", "g", "text", "polyline",
              "polygon", "stop", "ellipse", "use", "defs", "lineargradient", "tspan"}
 _VAL_OK = re.compile(r"^(?:[a-z0-9.%-]+|var\(--[a-z0-9-]+\))(?: (?:[a-z0-9.%-]+|var\(--[a-z0-9-]+\)))*$")
+# Размер шрифта переносится только токеном шкалы (--ui-fs-*), а не пикселями.
+_FS_TOKEN = re.compile(r"^var\(--ui-fs(-[a-z]+)?\)$")
 _EXCLUDED_PAIRS = {("background", "var(--bg2)")}
 
 # Свойство → короткое имя в классе. Только эти свойства переносятся.
@@ -96,10 +98,16 @@ def pair_ok(p: str, v: str) -> bool:
         return False
     if p in _ONLY_VALUES and v not in _ONLY_VALUES[p]:
         return False
+    if p == "font-size" and not _FS_TOKEN.match(v):
+        return False
     return bool(_VAL_OK.match(v))
 
 
 def class_name(p: str, v: str) -> str:
+    # Размер шрифта — токен шкалы: var(--ui-fs-sm) → u-text-sm, var(--ui-fs) → u-text.
+    t = re.fullmatch(r"var\(--ui-fs(-[a-z]+)?\)", v) if p == "font-size" else None
+    if t:
+        return "u-text" + (t.group(1) or "")
     v = re.sub(r"var\(--([a-z0-9-]+)\)", r"\1", v)
     v = v.replace("%", "p").replace(".", "_").replace(" ", "-")
     v = re.sub(r"(\d)px\b", r"\1", v)

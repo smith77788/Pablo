@@ -128,18 +128,18 @@ async function openInbox(waiting) {
       return '<div class="row ib-row" data-i="' + i + '" role="button" tabindex="0" onclick="openInboxThread(' + i + ')">' +
         '<div class="row-body">' +
           '<div class="row-name">' + (t.waiting ? '⏳ ' : '') + esc(nm) +
-            (t.intent_label ? ' <span class="u-fs-11" style="padding:1px 6px;border-radius:8px;background:var(--sec-bg,rgba(127,127,127,.15))">' +
+            (t.intent_label ? ' <span class="u-text-xs" style="padding:1px 6px;border-radius:8px;background:var(--sec-bg,rgba(127,127,127,.15))">' +
               (IB_INTENT_ICON[t.intent] || '') + ' ' + esc(t.intent_label) + '</span>' : '') +
-            (t.unread ? ' <span class="u-c-accent u-fs-12">· ' + num(t.unread) + ' нов.</span>' : '') + '</div>' +
-          '<div class="row-val u-fs-12 u-c-hint">' + esc(_ibWhen(t.last_at)) + '</div>' +
+            (t.unread ? ' <span class="u-c-accent u-text-sm">· ' + num(t.unread) + ' нов.</span>' : '') + '</div>' +
+          '<div class="row-val u-text-sm u-c-hint">' + esc(_ibWhen(t.last_at)) + '</div>' +
         '</div>' +
-        '<div class="u-fs-13 u-mt-2 u-ws-normal">' + esc(String(t.last_text || '').substring(0, 120)) + '</div>' +
-        '<div class="u-fs-11 u-c-hint u-mt-2">' + ch + '</div>' +
+        '<div class="u-text-sm u-mt-2 u-ws-normal">' + esc(String(t.last_text || '').substring(0, 120)) + '</div>' +
+        '<div class="u-text-xs u-c-hint u-mt-2">' + ch + '</div>' +
       '</div>';
     }).join('');
     out += '</div></div>' +
       '<div class="ib-pane" id="s-inbox-pane">' +
-        '<div class="u-ta-center u-c-hint u-fs-13" style="padding:40px 16px">Выберите разговор слева</div>' +
+        '<div class="u-ta-center u-c-hint u-text-sm" style="padding:40px 16px">Выберите разговор слева</div>' +
       '</div></div>';
     body.innerHTML = out;
     if (_ibQuery) inboxFilter(_ibQuery);
@@ -210,27 +210,27 @@ async function openInboxThread(i) {
     api('/api/miniapp/inbox/' + t.peer_user_id + '/read', {method: 'POST'}).catch(function () {});
     const msgs = d.messages || [];
     let out = '<div style="padding:8px 16px">';
-    if (!msgs.length) out += '<div class="u-c-hint u-fs-13">Сообщений нет</div>';
+    if (!msgs.length) out += '<div class="u-c-hint u-text-sm">Сообщений нет</div>';
     out += msgs.map(function (m) {
       const mine = m.direction === 'out';
       return '<div style="display:flex;justify-content:' + (mine ? 'flex-end' : 'flex-start') + ';margin-bottom:8px">' +
         '<div style="max-width:82%;background:' + (mine ? 'rgba(59,130,246,.15)' : 'var(--bg2)') +
           ';border-radius:12px;padding:8px 10px">' +
-          '<div class="u-fs-14 u-ws-pre-wrap u-wb-break-word">' + esc(m.text || '') + '</div>' +
-          '<div class="u-fs-10 u-c-hint u-mt-4">' + esc(m.channel || '') +
+          '<div class="u-text u-ws-pre-wrap u-wb-break-word">' + esc(m.text || '') + '</div>' +
+          '<div class="u-text-xs u-c-hint u-mt-4">' + esc(m.channel || '') +
             (m.at ? ' · ' + esc(new Date(m.at).toLocaleString('ru-RU')) : '') + '</div>' +
         '</div></div>';
     }).join('');
     out += '</div>';
     if (d.truncated) {
-      out += '<div class="u-m-0-16-8 u-fs-11 u-c-hint">Показаны последние сообщения — более ранние сюда не вошли.</div>';
+      out += '<div class="u-m-0-16-8 u-text-xs u-c-hint">Показаны последние сообщения — более ранние сюда не вошли.</div>';
     }
     const canRelay = (t.channels || []).some(function (c) { return c.source === 'relay'; });
     // ИИ для оператора: черновик ответа и сводка — по кнопке, а не сами:
     // каждый вызов тратит обращение к ИИ из дневного лимита тарифа.
     out += '<div class="u-gap-8" style="display:flex;padding:0 16px 8px">' +
-      '<button class="btn btn-s u-f-1 u-fs-12" style="padding:10px 6px" onclick="inboxAiDraft()">✍️ Черновик ответа</button>' +
-      '<button class="btn btn-s u-f-1 u-fs-12" style="padding:10px 6px" onclick="inboxAiSummary()">📝 Сводка разговора</button>' +
+      '<button class="btn btn-s u-f-1 u-text-sm" style="padding:10px 6px" onclick="inboxAiDraft()">✍️ Черновик ответа</button>' +
+      '<button class="btn btn-s u-f-1 u-text-sm" style="padding:10px 6px" onclick="inboxAiSummary()">📝 Сводка разговора</button>' +
       '</div><div id="ibAiOut" style="padding:0 16px"></div>';
     if (canRelay) {
       out += '<div style="padding:0 16px 8px">' +
@@ -244,10 +244,10 @@ async function openInboxThread(i) {
     out += '<div style="padding:0 16px 8px">' + telegramAiControls('inbox') + '</div>';
     out += '<div class="u-gap-8" style="display:flex;padding:4px 16px 20px">';
     const link = t.username ? 'https://t.me/' + encodeURIComponent(t.username) : 'tg://user?id=' + t.peer_user_id;
-    out += '<a class="btn btn-s" style="flex:1;text-align:center;text-decoration:none;font-size:12px;padding:10px 6px" href="' + esc(link) + '" target="_blank">✈️ Открыть в Telegram</a>';
+    out += '<a class="btn btn-s" style="flex:1;text-align:center;text-decoration:none;font-size:var(--ui-fs-sm);padding:10px 6px" href="' + esc(link) + '" target="_blank">✈️ Открыть в Telegram</a>';
     const cid = d.contact_id || t.contact_id;
     if (cid) {
-      out += '<button class="btn btn-s" style="flex:1;font-size:12px;padding:10px 6px" onclick="openContactTimeline(\'' + esc(cid) + '\')">📇 Карточка клиента</button>';
+      out += '<button class="btn btn-s" style="flex:1;font-size:var(--ui-fs-sm);padding:10px 6px" onclick="openContactTimeline(\'' + esc(cid) + '\')">📇 Карточка клиента</button>';
     }
     out += '</div>';
     // Разбор очереди «ждут ответа» подряд: из разговора — сразу к следующему
@@ -258,7 +258,7 @@ async function openInboxThread(i) {
         '⏭ Следующий ждущий ответа</button></div>';
     }
     if (!canRelay) {
-      out += '<div class="u-fs-11 u-c-hint u-lh-1_4" style="margin:0 16px 16px">' +
+      out += '<div class="u-text-xs u-c-hint u-lh-1_4" style="margin:0 16px 16px">' +
         'Ответить отсюда можно, только если человек писал в релей бота. Аккаунт флота в это время держит слушатель, ' +
         'и второе подключение к той же сессии Telegram оборвёт её — поэтому ответ аккаунтом идёт из самого Telegram.</div>';
     }
@@ -277,7 +277,7 @@ function refreshInboxThread() {
 
 function _ibAiIntent(x) {
   if (!x || !x.label) return '';
-  return '<div class="u-fs-11 u-mb-6" style="display:inline-block;padding:2px 8px;border-radius:10px;background:var(--bg2)">' +
+  return '<div class="u-text-xs u-mb-6" style="display:inline-block;padding:2px 8px;border-radius:10px;background:var(--bg2)">' +
     esc(x.label) + (x.by === 'rules' ? ' · по фразам' : '') + '</div>';
 }
 
@@ -287,7 +287,7 @@ function _ibAiBasis(d) {
   const bits = [];
   if (d && d.persona) bits.push('🎭 голосом персоны «' + esc(d.persona) + '»');
   if (d && d.state) bits.push('🧠 клиент: ' + esc(d.state));
-  return bits.length ? '<div class="u-fs-11 u-c-hint" style="padding:2px 0 4px">' + bits.join(' · ') + '</div>' : '';
+  return bits.length ? '<div class="u-text-xs u-c-hint" style="padding:2px 0 4px">' + bits.join(' · ') + '</div>' : '';
 }
 
 async function inboxAiDraft() {
@@ -298,27 +298,27 @@ async function inboxAiDraft() {
   const current = () => _ibThreadIsCurrent(epoch) && aiEpoch === _ibAiEpoch
     && box === _ibEl('ibAiOut');
   const initialReply = _ibEl('ibReplyText')?.value;
-  box.innerHTML = '<div class="u-fs-12 u-c-hint" style="padding:6px 0">⏳ ИИ пишет черновик…</div>';
+  box.innerHTML = '<div class="u-text-sm u-c-hint" style="padding:6px 0">⏳ ИИ пишет черновик…</div>';
   try {
     const d = await api('/api/miniapp/inbox/' + t.peer_user_id + '/ai-draft', {method: 'POST'});
     if (!current()) return;
     if (!d.draft) {
-      box.innerHTML = _ibAiIntent(d.intent) + '<div class="u-fs-12 u-c-hint" style="padding:6px 0">' + esc(d.reason || 'Черновика нет') + '</div>';
+      box.innerHTML = _ibAiIntent(d.intent) + '<div class="u-text-sm u-c-hint" style="padding:6px 0">' + esc(d.reason || 'Черновика нет') + '</div>';
       return;
     }
     const ta = _ibEl('ibReplyText');
     if (ta && ta.value === initialReply && !initialReply.trim()) {
       ta.value = d.draft;
       _ibKeepDraft();
-      box.innerHTML = _ibAiIntent(d.intent) + _ibAiBasis(d) + '<div class="u-fs-12 u-c-hint" style="padding:6px 0">Черновик в поле ответа — проверьте и отправьте сами.</div>';
+      box.innerHTML = _ibAiIntent(d.intent) + _ibAiBasis(d) + '<div class="u-text-sm u-c-hint" style="padding:6px 0">Черновик в поле ответа — проверьте и отправьте сами.</div>';
     } else {
       box.innerHTML = _ibAiIntent(d.intent) + _ibAiBasis(d) +
-        '<div class="u-fs-13 u-ws-pre-wrap" style="background:var(--bg2);border-radius:10px;padding:8px 10px">' + esc(d.draft) + '</div>' +
-        '<div class="u-fs-11 u-c-hint" style="padding:6px 0">' + (ta ? 'Ваш текст не изменён. Предложение можно скопировать.' : 'Скопируйте и отправьте из Telegram.') + '</div>';
+        '<div class="u-text-sm u-ws-pre-wrap" style="background:var(--bg2);border-radius:10px;padding:8px 10px">' + esc(d.draft) + '</div>' +
+        '<div class="u-text-xs u-c-hint" style="padding:6px 0">' + (ta ? 'Ваш текст не изменён. Предложение можно скопировать.' : 'Скопируйте и отправьте из Telegram.') + '</div>';
     }
   } catch (e) {
     if (!current()) return;
-    box.innerHTML = '<div class="u-fs-12 u-c-hint" style="padding:6px 0">⚠️ ' + esc(errRu(e, 'Черновик не получился')) + '</div>';
+    box.innerHTML = '<div class="u-text-sm u-c-hint" style="padding:6px 0">⚠️ ' + esc(errRu(e, 'Черновик не получился')) + '</div>';
   }
 }
 
@@ -329,16 +329,16 @@ async function inboxAiSummary() {
   const epoch = _ibThreadEpoch, aiEpoch = ++_ibAiEpoch;
   const current = () => _ibThreadIsCurrent(epoch) && aiEpoch === _ibAiEpoch
     && box === _ibEl('ibAiOut');
-  box.innerHTML = '<div class="u-fs-12 u-c-hint" style="padding:6px 0">⏳ ИИ сводит разговор…</div>';
+  box.innerHTML = '<div class="u-text-sm u-c-hint" style="padding:6px 0">⏳ ИИ сводит разговор…</div>';
   try {
     const d = await api('/api/miniapp/inbox/' + t.peer_user_id + '/ai-summary', {method: 'POST'});
     if (!current()) return;
     box.innerHTML = _ibAiIntent(d.intent) + (d.summary
-      ? '<div class="u-fs-13 u-ws-pre-wrap" style="background:var(--bg2);border-radius:10px;padding:8px 10px">' + esc(d.summary) + '</div>'
-      : '<div class="u-fs-12 u-c-hint" style="padding:6px 0">' + esc(d.reason || 'Сводки нет') + '</div>');
+      ? '<div class="u-text-sm u-ws-pre-wrap" style="background:var(--bg2);border-radius:10px;padding:8px 10px">' + esc(d.summary) + '</div>'
+      : '<div class="u-text-sm u-c-hint" style="padding:6px 0">' + esc(d.reason || 'Сводки нет') + '</div>');
   } catch (e) {
     if (!current()) return;
-    box.innerHTML = '<div class="u-fs-12 u-c-hint" style="padding:6px 0">⚠️ ' + esc(errRu(e, 'Сводка не получилась')) + '</div>';
+    box.innerHTML = '<div class="u-text-sm u-c-hint" style="padding:6px 0">⚠️ ' + esc(errRu(e, 'Сводка не получилась')) + '</div>';
   }
 }
 
@@ -415,7 +415,7 @@ function inboxFilter(q) {
     if (!list) return shown;
     note = document.createElement('div');
     note.id = 'ibSearchNone';
-    note.style.cssText = 'padding:16px;text-align:center;color:var(--hint);font-size:13px';
+    note.style.cssText = 'padding:16px;text-align:center;color:var(--hint);font-size:var(--ui-fs-sm)';
     note.textContent = 'Ничего не найдено';
     list.appendChild(note);
   }

@@ -37,7 +37,7 @@ function _spinRender(variants) {
   }
   txt('spinResult', variants.map((v,i)=>{
     const warn = (v.warnings&&v.warnings.length)
-      ? `<div class="u-fs-11 u-c-orange u-mt-4">⚠️ ${esc(v.warnings.join('; '))}</div>` : '';
+      ? `<div class="u-text-xs u-c-orange u-mt-4">⚠️ ${esc(v.warnings.join('; '))}</div>` : '';
     // Сколько разных сообщений даёт шаблон — то, ради чего спинтакс и нужен:
     // одинаковый текст, разосланный сотне людей, Telegram ловит как спам.
     // Экран этого не показывал, и шаблон с двумя группами по два слова
@@ -45,7 +45,7 @@ function _spinRender(variants) {
     const c = v.combos;
     const weak = c != null && c < 50;
     const combo = c == null ? '' :
-      `<div style="font-size:12px;color:${weak?'var(--orange)':'var(--hint)'};margin-top:2px">${
+      `<div style="font-size:var(--ui-fs-sm);color:${weak?'var(--orange)':'var(--hint)'};margin-top:2px">${
         weak ? '⚠️ ' : ''}Даёт ${v.combos_capped?'более миллиарда':num(c)+' '+plural(c,'разное сообщение','разных сообщения','разных сообщений')}${
         v.groups?' · групп синонимов '+num(v.groups):''}${
         weak ? '. Для большой рассылки маловато — Telegram ловит повторы.' : ''}</div>`;
@@ -53,10 +53,10 @@ function _spinRender(variants) {
       <div style="font-weight:600">${i+1}. ${esc(v.sample||'')}</div>
       ${combo}
       <div onclick="copySpinTpl(${i})" role="button" tabindex="0"
-           style="font-family:monospace;font-size:12px;background:var(--bg-input);border-radius:8px;padding:8px;white-space:pre-wrap;word-break:break-word;cursor:pointer">${esc(v.template)}</div>
+           style="font-family:monospace;font-size:var(--ui-fs-sm);background:var(--bg-input);border-radius:8px;padding:8px;white-space:pre-wrap;word-break:break-word;cursor:pointer">${esc(v.template)}</div>
       <div class="u-ai-center u-jc-space-between u-gap-8" style="display:flex">
-        <div class="u-fs-11 u-c-hint">Нажмите на шаблон, чтобы скопировать его</div>
-        <button class="btn btn-s" style="padding:6px 10px;font-size:12px;flex:0 0 auto" onclick="saveSpinTpl(${i})">💾 В шаблоны</button>
+        <div class="u-text-xs u-c-hint">Нажмите на шаблон, чтобы скопировать его</div>
+        <button class="btn btn-s" style="padding:6px 10px;font-size:var(--ui-fs-sm);flex:0 0 auto" onclick="saveSpinTpl(${i})">💾 В шаблоны</button>
       </div>
       ${warn}
     </div>`;

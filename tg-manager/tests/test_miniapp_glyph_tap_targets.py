@@ -62,7 +62,18 @@ def _declared_height(decls: str) -> int:
         if p:
             pad = int(p.group(1))
     fs = re.search(r"(?:^|;)\s*font-size\s*:\s*(\d+)px", decls)
-    return 2 * pad + int((int(fs.group(1)) if fs else 16) * 1.35)
+    size = int(fs.group(1)) if fs else 16
+    tok = re.search(r"(?:^|;)\s*font-size\s*:\s*var\((--ui-fs[\w-]*)\)", decls)
+    if tok:
+        # Размер шрифта — токен шкалы (ui_kit.css): считать по его значению,
+        # а не молча по 16px.
+        size = _font_tokens().get(tok.group(1), 16)
+    return 2 * pad + int(size * 1.35)
+
+
+def _font_tokens() -> dict[str, int]:
+    kit = (pathlib.Path(__file__).resolve().parents[1] / "mini_app" / "ui_kit.css").read_text(encoding="utf-8")
+    return {k: int(v) for k, v in re.findall(r"(--ui-fs[\w-]*)\s*:\s*(\d+)px", kit)}
 
 
 def _class_heights() -> dict[str, int]:
@@ -115,6 +126,9 @@ def test_stylesheet_heights_are_read_correctly():
     assert heights.get("back", 0) >= 40, "высота .back (40px) не прочиталась"
     assert _declared_height("font-size:11px;color:var(--accent);cursor:pointer") < MIN_TAP_PX, \
         "блок без паддинга и высоты не должен считаться крупным"
+    assert _font_tokens().get("--ui-fs-sm"), "токены шкалы шрифта не прочитались из ui_kit.css"
+    assert _declared_height("padding:4px;font-size:var(--ui-fs-xs)") == 8 + int(_font_tokens()["--ui-fs-xs"] * 1.35), \
+        "размер шрифта токеном считается не по значению токена"
 
 
 @pytest.mark.parametrize("cls,least", sorted(HIT_CLASSES.items()))

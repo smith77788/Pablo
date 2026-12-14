@@ -18,21 +18,21 @@
 
 /* Шапка ниже: меньше отступы, кнопки 36 px. */
 .hdr{padding-top:calc(var(--safe-t) + 6px);padding-bottom:8px;gap:8px}
-.hdr-title{font-size:16px}
+.hdr-title{font-size:var(--ui-fs-lg)}
 .back,.icon-btn,.hdr-burger{width:36px;height:36px}
 
 /* Кнопки: 34 px вместо ~40, кегль 13.5. */
-.btn{min-height:34px;padding:7px 12px;font-size:13.5px}
+.btn{min-height:34px;padding:7px 12px;font-size:var(--ui-fs-sm)}
 .btn-mini{min-height:30px;padding:4px 10px}
 /* Ряды кнопок прямо в теле экрана: паддинг и кегль у них инлайном. */
 .sb > div:not([class]:where(:not([class^="u-"]))):not([id]) > .btn,
-.sb-pass > div:not([class]:where(:not([class^="u-"]))):not([id]) > .btn{padding:7px 8px !important;font-size:13px !important}
+.sb-pass > div:not([class]:where(:not([class^="u-"]))):not([id]) > .btn{padding:7px 8px !important;font-size:var(--ui-fs-sm) !important}
 .sb > div:not([class]:where(:not([class^="u-"]))):not([id]),
 .sb-pass > div:not([class]:where(:not([class^="u-"]))):not([id]){gap:6px !important;padding-bottom:6px !important}
 .collection-shortcuts{gap:6px;margin:0 16px 8px}
 /* Переходы раздела — в одну строку: на 390 px длинные подписи
    («Оформление профилей») переносились, и кнопка становилась вдвое выше. */
-.collection-shortcuts .btn{font-size:12.5px;padding:6px 8px;line-height:1.15}
+.collection-shortcuts .btn{font-size:var(--ui-fs-sm);padding:6px 8px;line-height:1.15}
 
 /* Поля ввода и выбора. */
 .inp,.sel{padding:8px 10px;min-height:36px}
@@ -47,17 +47,17 @@
 .sec{padding-top:10px}
 
 /* Переключатели с описанием: описание — подсказка, а не основной текст. */
-.chk-row{font-size:12.5px !important;line-height:1.3}
+.chk-row{font-size:var(--ui-fs-sm) !important;line-height:1.3}
 
 /* Строки списков. */
 .li,.row{padding-top:7px;padding-bottom:7px}
-.ava{width:36px;height:36px;font-size:16px}
+.ava{width:36px;height:36px;font-size:var(--ui-fs-lg)}
 .row-ico{width:30px;height:30px}
 
 /* Карточки и плитки. */
 .card{padding:10px;min-height:60px}
 .mgmt-tile{padding:9px 6px 8px;gap:5px}
-.mgmt-tile-ico{width:40px;height:40px;font-size:19px}
+.mgmt-tile-ico{width:40px;height:40px;font-size:var(--ui-fs-lg)}
 .kpi-card{padding:7px 10px}
 .acc-kpi-card{padding:7px 10px}
 
@@ -66,4 +66,4 @@
 .modal-title{margin-bottom:12px}
 
 /* Нижние вкладки. */
-.tab-ico{font-size:20px;padding:4px 14px}
+.tab-ico{font-size:var(--ui-fs-xl);padding:4px 14px}

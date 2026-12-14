@@ -60,7 +60,7 @@ function infraAuditRowHtml(a) {
       </div></summary>${_infraAuditDetail(a)}</details>`;
 }
 function _infraAuditDetail(a) {
-  const line = (k, v) => v ? `<div class="u-fs-12 u-c-hint u-mt-4"><b>${esc(k)}:</b> ${v}</div>` : '';
+  const line = (k, v) => v ? `<div class="u-text-sm u-c-hint u-mt-4"><b>${esc(k)}:</b> ${v}</div>` : '';
   const btns = [];
   if (a.operation_id) btns.push(`<button class="mini-btn" onclick="openOpDetail(${Number(a.operation_id)})">📋 Операция #${Number(a.operation_id)}</button>`);
   if (a.account_id) btns.push(`<button class="mini-btn" onclick="openAccount(${Number(a.account_id)})">👤 Аккаунт</button>`);
@@ -236,11 +236,11 @@ async function infraPressure() {
   const bd = d.breakdown || {};
   let out = '<div class="card u-m-0-0-8" style="padding:12px">'
     + '<div class="u-jc-space-between u-ai-baseline u-gap-8" style="display:flex">'
-    + '<div style="font-size:26px;font-weight:700;color:' + col + '">' + num(score) + '<span class="u-fs-14 u-c-hint">/100</span></div>'
-    + '<div style="font-size:13px;color:' + col + '">' + esc((d.level_emoji || '') + ' ' + (d.level_label || '')) + '</div></div>'
+    + '<div style="font-size:26px;font-weight:700;color:' + col + '">' + num(score) + '<span class="u-text u-c-hint">/100</span></div>'
+    + '<div style="font-size:var(--ui-fs-sm);color:' + col + '">' + esc((d.level_emoji || '') + ' ' + (d.level_label || '')) + '</div></div>'
     + '<div class="u-m-8-0-2" style="height:8px;border-radius:5px;background:var(--bg2);overflow:hidden">'
     + '<div style="height:100%;width:' + Math.max(2, Math.min(100, score)) + '%;background:' + col + '"></div></div>'
-    + '<div class="u-fs-12 u-c-hint">' + esc(infraPressureHint(score)) + '</div></div>';
+    + '<div class="u-text-sm u-c-hint">' + esc(infraPressureHint(score)) + '</div></div>';
   const comp = listOf(d, 'components');
   if (comp.length) {
     out += '<div class="lst">' + comp.map(c =>
@@ -763,7 +763,7 @@ function _topoRender() {
              style="display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:8px;background:var(--bg)">
           <span>${c.kind === 'group' ? '👥' : '📢'}</span>
           <span class="u-f-1 u-minw-0 u-to-ellipsis u-ws-nowrap" style="overflow:hidden">${esc(_chName(c))}</span>
-          ${c.members != null ? `<span class="u-fs-12 u-c-hint">${num(c.members)}</span>` : ''}
+          ${c.members != null ? `<span class="u-text-sm u-c-hint">${num(c.members)}</span>` : ''}
         </div>`).join('') + `</div>` : '';
     return `<div class="row u-ai-flex-start">
         <div class="row-ico tap" style="background:var(--bg-blue-16)" onclick="openAccount(${Number(a.acc_id)})" role="button" tabindex="0" title="Карточка аккаунта">📱</div>

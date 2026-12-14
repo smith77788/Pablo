@@ -71,21 +71,21 @@ async function openBotMeshTask(taskId, keep) {
     const [cls, lbl] = MESH_ST[d.status] || ['b-gy', 'другое'];
     const hops = d.hops||[];
     txt('botmeshStop', d.status === 'running'
-      ? '<button class="btn btn-d u-fs-13" style="padding:7px 14px" onclick="meshStopTask()">Прервать</button>'
+      ? '<button class="btn btn-d u-text-sm" style="padding:7px 14px" onclick="meshStopTask()">Прервать</button>'
       : '');
     const head = `<div class="card u-mb-10">
       <div class="u-ai-center u-gap-8 u-mb-6" style="display:flex">
         <span class="badge ${cls}">${lbl}</span>
-        <span class="u-fs-12 u-c-hint">${ago(d.created_at)}</span>
+        <span class="u-text-sm u-c-hint">${ago(d.created_at)}</span>
       </div>
-      <div class="u-fs-13">Запустил: ${d.origin_id
+      <div class="u-text-sm">Запустил: ${d.origin_id
         ? `<span onclick="openBot(${Number(d.origin_id)})" role="button" tabindex="0"
              style="color:var(--accent);cursor:pointer">${esc(d.origin_name || ('бот #'+d.origin_id))}</span>`
         : esc(d.origin_name || 'неизвестно')}</div>
-      <div class="u-fs-13">Передач: ${num(d.depth||0)}</div>
-      ${d.drop_reason?`<div class="u-fs-13 u-c-orange">Брошена: ${esc(meshDropText(d.drop_reason))}</div>`:''}
-      ${d.text?`<div class="u-fs-12 u-c-hint u-mt-4 u-ws-pre-wrap">«${esc(d.text)}»</div>`:''}
-      ${meshCanRepeat(d)?'<button class="btn btn-s u-mt-8 u-fs-13" onclick="meshRepeatTask()">🔁 Повторить цепочку</button>':''}
+      <div class="u-text-sm">Передач: ${num(d.depth||0)}</div>
+      ${d.drop_reason?`<div class="u-text-sm u-c-orange">Брошена: ${esc(meshDropText(d.drop_reason))}</div>`:''}
+      ${d.text?`<div class="u-text-sm u-c-hint u-mt-4 u-ws-pre-wrap">«${esc(d.text)}»</div>`:''}
+      ${meshCanRepeat(d)?'<button class="btn btn-s u-mt-8 u-text-sm" onclick="meshRepeatTask()">🔁 Повторить цепочку</button>':''}
     </div>`;
     if (!hops.length) {
       txt('botmeshDetail', head + empty('🔗','Передач ещё не было',

@@ -190,10 +190,10 @@ function _udRenderAttention(d) {
     return '<div class="u-ta-center" style="padding:44px 20px">' +
       '<div style="font-size:40px">✅</div>' +
       '<div class="u-mt-10" style="font-weight:700">Всё в порядке</div>' +
-      '<div class="u-c-hint u-fs-13 u-mt-6">' +
+      '<div class="u-c-hint u-text-sm u-mt-6">' +
       'Упавших операций, мёртвых прокси и молчащих ботов нет.</div></div>';
   }
-  const head = '<div class="u-fs-13 u-c-hint u-mb-10">' +
+  const head = '<div class="u-text-sm u-c-hint u-mb-10">' +
     (d.high ? `Срочного: <b style="color:var(--red,#ef4444)">${d.high}</b> из ${d.total}`
             : `Пунктов: ${d.total} — срочного нет`) + '</div>';
 
@@ -202,15 +202,15 @@ function _udRenderAttention(d) {
     const a = it.action;
     const btn = a
       ? `<button id="udBtn${i}" class="btn btn-s" onclick="_udAct(${i})" ` +
-        'style="margin-top:10px;width:100%;font-size:13px;padding:9px 6px">' +
+        'style="margin-top:10px;width:100%;font-size:var(--ui-fs-sm);padding:9px 6px">' +
         `${esc(a.label || 'Действие')}</button>`
       : '';
     return '<div style="background:var(--card,var(--bg-input));border-radius:14px;' +
       `padding:13px;margin-bottom:10px;border-left:3px solid ${sev.color}">` +
       '<div class="u-ai-flex-start u-gap-8" style="display:flex">' +
-      `<span class="u-fs-14">${sev.ico}</span>` +
-      `<div class="u-f-1 u-minw-0"><div style="font-weight:700;font-size:14px">${esc(it.title)}</div>` +
-      `<div class="u-c-hint u-fs-12 u-mt-4 u-lh-1_45">${esc(it.detail || '')}</div>` +
+      `<span class="u-text">${sev.ico}</span>` +
+      `<div class="u-f-1 u-minw-0"><div style="font-weight:700;font-size:var(--ui-fs)">${esc(it.title)}</div>` +
+      `<div class="u-c-hint u-text-sm u-mt-4 u-lh-1_45">${esc(it.detail || '')}</div>` +
       '</div></div>' + btn + '</div>';
   }).join('');
 }
@@ -222,8 +222,8 @@ function _udNum(v) {
 function _udChip(ico, val, lbl, color) {
   return '<div style="flex:0 0 auto;min-width:88px;background:var(--card,var(--bg-input));' +
     'border-radius:12px;padding:10px 12px;text-align:center">' +
-    `<div style="font-size:19px;font-weight:800;color:${color||'var(--fg)'}">${esc(String(val))}</div>` +
-    `<div class="u-fs-11 u-c-hint u-mt-2">${esc(ico+' '+lbl)}</div></div>`;
+    `<div style="font-size:var(--ui-fs-lg);font-weight:800;color:${color||'var(--fg)'}">${esc(String(val))}</div>` +
+    `<div class="u-text-xs u-c-hint u-mt-2">${esc(ico+' '+lbl)}</div></div>`;
 }
 // Мини-спарклайн из массива чисел / [{value}].
 function _udLine(series, color) {
@@ -258,20 +258,20 @@ function _udRenderAnalytics(d, rng) {
   const card = (title, inner) => (typeof _ccCard === 'function')
     ? _ccCard(title, inner)
     : `<div class="u-mb-12" style="background:var(--card,var(--bg-input));border-radius:14px;padding:14px">` +
-      `<div style="font-weight:700;font-size:13px;margin-bottom:10px">${esc(title)}</div>${inner}</div>`;
+      `<div style="font-weight:700;font-size:var(--ui-fs-sm);margin-bottom:10px">${esc(title)}</div>${inner}</div>`;
 
   const charts = card('📈 Динамика (' + days + ' дней)',
-    '<div class="u-fs-12 u-c-hint u-mb-2">Подписчики</div>' +
+    '<div class="u-text-sm u-c-hint u-mb-2">Подписчики</div>' +
     _udLine(d.subs_history, 'var(--blue,#38bdf8)') +
-    '<div class="u-fs-12 u-c-hint u-m-8-0-2">Просмотры</div>' +
+    '<div class="u-text-sm u-c-hint u-m-8-0-2">Просмотры</div>' +
     _udLine(d.views_history, 'var(--orange,#f59e0b)') +
-    '<div class="u-fs-12 u-c-hint u-m-8-0-2">Вовлечённость</div>' +
+    '<div class="u-text-sm u-c-hint u-m-8-0-2">Вовлечённость</div>' +
     _udLine(d.engagement_history, 'var(--green,#3bb6a6)'));
 
   const tc = d.top_channels || [];
   const topCard = card('🏆 Топ каналов', tc.length
     ? tc.slice(0, 5).map((c, i) =>
-        '<div class="u-ai-center u-gap-8 u-fs-13 u-m-5-0" style="display:flex">' +
+        '<div class="u-ai-center u-gap-8 u-text-sm u-m-5-0" style="display:flex">' +
         `<span class="u-c-hint" style="width:16px">${i + 1}</span>` +
         `<span class="u-f-1 u-minw-0 u-to-ellipsis u-ws-nowrap" style="overflow:hidden">` +
         `${esc(c.name || c.username || c.title || '—')}</span>` +
@@ -283,11 +283,11 @@ function _udRenderAnalytics(d, rng) {
   const acts = d.recent_activity || [];
   const actCard = card('🕑 Последние события', acts.length
     ? acts.slice(0, 8).map(a =>
-        '<div class="u-gap-8 u-fs-12 u-m-5-0 u-c-fg" style="display:flex">' +
+        '<div class="u-gap-8 u-text-sm u-m-5-0 u-c-fg" style="display:flex">' +
         `<span class="u-f-1 u-minw-0">${esc(a.text || a.type || '—')}</span>` +
         (a.value != null ? `<span class="u-c-hint" style="font-weight:700">${esc(String(a.value))}</span>` : '') +
         '</div>').join('')
-    : '<div class="u-c-hint u-fs-12">За период событий не было</div>');
+    : '<div class="u-c-hint u-text-sm">За период событий не было</div>');
 
   // Пульс здоровья, SEO и гео сервер отдаёт в этом же ответе с самого начала,
   // но экран их не рисовал — данные приходили и выбрасывались.
@@ -380,8 +380,8 @@ function _udRenderMore() {
     `<button type="button" onclick="${t.fn}()" style="cursor:pointer;background:var(--card,var(--bg-input));` +
     'border:0;border-radius:12px;padding:14px 10px;text-align:center;font:inherit;min-width:0">' +
     `<span aria-hidden="true" style="display:block;font-size:24px">${t.ico}</span>` +
-    `<span class="u-fs-12 u-mt-6 u-c-fg u-ow-anywhere" style="display:block">${esc(t.lbl)}</span></button>`).join('');
-  return '<div class="u-fs-12 u-c-hint u-mb-10">' +
+    `<span class="u-text-sm u-mt-6 u-c-fg u-ow-anywhere" style="display:block">${esc(t.lbl)}</span></button>`).join('');
+  return '<div class="u-text-sm u-c-hint u-mb-10">' +
     'Все детальные дашборды и статистики — в одном месте:</div>' +
     `<div class="u-gap-10" style="display:grid;grid-template-columns:repeat(3,1fr)">${tiles}</div>`;
 }

@@ -7,20 +7,20 @@ function personaPeersHtml(pid, d) {
   const peers = d.peers || [];
   const total = d.peers_total || 0;
   const rows = peers.map(p => {
-    const lines = (p.lines || []).map(l => `<div class="u-fs-12" style="color:var(--text-2)">${esc(l)}</div>`).join('');
+    const lines = (p.lines || []).map(l => `<div class="u-text-sm" style="color:var(--text-2)">${esc(l)}</div>`).join('');
     const key = [p.name, p.where, p.notes, p.peer_id].map(x => String(x || '')).join(' ').toLowerCase();
     return `<div class="row pm-peer" data-q="${esc(key)}" style="display:block">
       <div class="row-val">👤 ${esc(p.name || ('id ' + p.peer_id))} · ${num(p.exchanges || 0)} ${plural(p.exchanges || 0, 'обмен', 'обмена', 'обменов')}${p.where ? ' · ' + esc(p.where) : ''}${p.at ? ' · ' + esc(ago(p.at)) : ''}</div>
-      <textarea id="pmPeer${Number(p.peer_id)}" rows="2" maxlength="600" placeholder="Заметка появится после нескольких обменов" style="width:100%;margin:6px 0;padding:8px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:13px;resize:vertical">${esc(p.notes || '')}</textarea>
+      <textarea id="pmPeer${Number(p.peer_id)}" rows="2" maxlength="600" placeholder="Заметка появится после нескольких обменов" style="width:100%;margin:6px 0;padding:8px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:var(--ui-fs-sm);resize:vertical">${esc(p.notes || '')}</textarea>
       ${lines}
       <div class="u-gap-6 u-mt-6" style="display:flex">
-        <button class="btn btn-s" style="flex:1;font-size:12px;padding:6px" onclick="savePeerNotes(${Number(pid)}, ${Number(p.peer_id)}, this)">💾 Сохранить заметку</button>
-        <button class="btn btn-d" style="flex:1;font-size:12px;padding:6px" onclick="forgetPeer(${Number(pid)}, ${Number(p.peer_id)})">🧽 Забыть человека</button>
+        <button class="btn btn-s" style="flex:1;font-size:var(--ui-fs-sm);padding:6px" onclick="savePeerNotes(${Number(pid)}, ${Number(p.peer_id)}, this)">💾 Сохранить заметку</button>
+        <button class="btn btn-d" style="flex:1;font-size:var(--ui-fs-sm);padding:6px" onclick="forgetPeer(${Number(pid)}, ${Number(p.peer_id)})">🧽 Забыть человека</button>
       </div></div>`;
   }).join('');
   return `<div class="sec" style="padding:10px 0 6px">🤝 Знакомые: ${num(total)}</div>
     <div class="field-note">Люди, которым персона уже отвечала. При новой встрече она их узнаёт, а черновик ответа в личке знает, о чём с человеком уже говорили.</div>
-    ${peers.length > 5 ? `<input type="search" placeholder="🔎 Найти по имени, чату или заметке" oninput="ppFilter(this)" style="width:100%;margin:6px 0;padding:8px 10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:13px"><div class="field-note pp-none" style="display:none">Никого не нашлось</div>` : ''}
+    ${peers.length > 5 ? `<input type="search" placeholder="🔎 Найти по имени, чату или заметке" oninput="ppFilter(this)" style="width:100%;margin:6px 0;padding:8px 10px;border-radius:var(--radius);border:1.5px solid var(--border-input);background:var(--bg-input);color:var(--text);font-size:var(--ui-fs-sm)"><div class="field-note pp-none" style="display:none">Никого не нашлось</div>` : ''}
     <div class="lst">${rows || empty('🤝', 'Пока никого', 'Знакомые появятся, когда персона ответит людям в чатах прогрева')}</div>`;
 }
 

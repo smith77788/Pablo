@@ -88,7 +88,7 @@ export function mountCloudCatalog(root, initial, tools) {
         const title = el('span', tools.icon(file.name) + ' ' + (file.name || 'Файл'));
         const date = file.created_at ? ' · ' + new Date(file.created_at).toLocaleDateString('ru-RU') : '';
         const hint = el('span', tools.bytes(file.size_bytes) + date + ' · ' + health(file,target));
-        hint.style.cssText = 'display:block;color:var(--hint);font-size:12px';
+        hint.style.cssText = 'display:block;color:var(--hint);font-size:var(--ui-fs-sm)';
         row.append(title,hint); list.append(row);
       });
       const nav = el('div','');

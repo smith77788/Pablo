@@ -35,14 +35,6 @@
 :is(.u-f-1-1-auto,#_u#_u#_u){flex:1 1 auto}
 :is(.u-f-2,#_u#_u#_u){flex:2}
 :is(.u-fd-column,#_u#_u#_u){flex-direction:column}
-:is(.u-fs-10,#_u#_u#_u){font-size:10px}
-:is(.u-fs-11,#_u#_u#_u){font-size:11px}
-:is(.u-fs-12,#_u#_u#_u){font-size:12px}
-:is(.u-fs-13,#_u#_u#_u){font-size:13px}
-:is(.u-fs-14,#_u#_u#_u){font-size:14px}
-:is(.u-fs-15,#_u#_u#_u){font-size:15px}
-:is(.u-fs-18,#_u#_u#_u){font-size:18px}
-:is(.u-fs-20,#_u#_u#_u){font-size:20px}
 :is(.u-fs-28,#_u#_u#_u){font-size:28px}
 :is(.u-fw-wrap,#_u#_u#_u){flex-wrap:wrap}
 :is(.u-gap-10,#_u#_u#_u){gap:10px}
@@ -118,6 +110,11 @@
 :is(.u-ow-anywhere,#_u#_u#_u){overflow-wrap:anywhere}
 :is(.u-ta-center,#_u#_u#_u){text-align:center}
 :is(.u-ta-right,#_u#_u#_u){text-align:right}
+:is(.u-text,#_u#_u#_u){font-size:var(--ui-fs)}
+:is(.u-text-lg,#_u#_u#_u){font-size:var(--ui-fs-lg)}
+:is(.u-text-sm,#_u#_u#_u){font-size:var(--ui-fs-sm)}
+:is(.u-text-xl,#_u#_u#_u){font-size:var(--ui-fs-xl)}
+:is(.u-text-xs,#_u#_u#_u){font-size:var(--ui-fs-xs)}
 :is(.u-to-ellipsis,#_u#_u#_u){text-overflow:ellipsis}
 :is(.u-w-100p,#_u#_u#_u){width:100%}
 :is(.u-wb-break-all,#_u#_u#_u){word-break:break-all}

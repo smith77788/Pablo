@@ -133,7 +133,7 @@ function _pxhRender() {
   const sum = PXH_SUM || {};
   let h = `<div class="modal-title">🕘 ${esc(PXH_LABEL || ('Прокси #' + PXH_ID))}</div>`;
   if (!rows.length) {
-    h += `<div class="u-fs-13 u-c-hint u-lh-1_6">
+    h += `<div class="u-text-sm u-c-hint u-lh-1_6">
       Этот прокси ещё ни разу не проверялся, поэтому истории нет. Нажмите 🔄
       в строке прокси — проверка запишется, и дальше здесь будет видно, как
       часто он отваливается и насколько медленный.

@@ -86,7 +86,7 @@ function _gpGoalRow(g) {
   return `<div class="row tap" onclick="gpOpenGoal(${Number(g.id)})" role="button" tabindex="0">
     <div class="row-ico u-bg-bg-purple-16">${g.asset_kind === 'bot' ? '🤖' : '📡'}</div>
     <div class="row-body">
-      <div class="row-name">${esc(g.name)} <span style="color:${color};font-weight:600;font-size:12px">${esc(g.state_ru)}</span></div>
+      <div class="row-name">${esc(g.name)} <span style="color:${color};font-weight:600;font-size:var(--ui-fs-sm)">${esc(g.state_ru)}</span></div>
       ${_gpBar(p)}
       <div class="row-val">${esc(_gpNum(p.current))} из ${esc(_gpNum(p.target))} · ${esc(String(p.pct))}% · до ${esc(g.deadline_ru)}</div>
     </div><span class="chev">›</span>
@@ -203,8 +203,8 @@ async function gpOpenGoal(id) {
   const chip = (v, l) => `<div class="kpi-chip"><div class="kpi-chip-val">${esc(v)}</div><div class="kpi-chip-lbl">${esc(l)}</div></div>`;
   const pace = p.pace == null ? '—' : String(p.pace).replace('.', ',');
   document.getElementById('gpGoalHead').innerHTML = `
-    <div style="font-size:15px;font-weight:600;color:${color}">${esc(g.state_ru)}</div>
-    <div class="u-fs-13 u-lh-1_5 u-ws-normal" style="padding:4px 0 6px">${esc(p.verdict)}</div>
+    <div style="font-size:var(--ui-fs);font-weight:600;color:${color}">${esc(g.state_ru)}</div>
+    <div class="u-text-sm u-lh-1_5 u-ws-normal" style="padding:4px 0 6px">${esc(p.verdict)}</div>
     ${_gpBar(p)}
     <div class="u-gap-8 u-fw-wrap" style="display:flex;padding:6px 0">
       ${chip(_gpNum(p.current) + ' / ' + _gpNum(p.target), 'сейчас / цель')}
@@ -229,7 +229,7 @@ async function gpOpenGoal(id) {
         <div class="row-name u-ws-normal">${esc(lv.title)} ${est}</div>
         <div class="row-val u-ws-normal">${esc((lv.facts || []).join(' · '))}</div>
         ${lv.missing ? `<div class="row-val u-ws-normal" style="color:var(--orange, #e6a23c)">${esc(lv.missing)}</div>` : ''}
-        <div class="row-val u-ws-normal u-c-hint u-fs-11">${esc(lv.estimate_note || '')}</div>
+        <div class="row-val u-ws-normal u-c-hint u-text-xs">${esc(lv.estimate_note || '')}</div>
       </div><span class="chev">›</span>
     </div>`;
   }).join('');
@@ -358,12 +358,12 @@ async function buildIntentPlan() {
   const p = d.plan || {}, r = d.resources || {};
   const steps = listOf(d, 'steps');
   let h = '<div style="border-left:3px solid var(--accent,#7c3aed);background:var(--bg);border-radius:0 10px 10px 0;padding:10px 12px;line-height:1.55">'
-    + '<div style="font-size:13px;font-weight:600">'
+    + '<div style="font-size:var(--ui-fs-sm);font-weight:600">'
     + esc(INTENT_RU[d.intent_type] || INTENT_RU.custom)
     + (p.goal ? ' · ' + esc(p.goal) : '') + '</div>';
   // Запас ресурсов — рядом с планом: план на двадцать объектов при трёх
   // живых аккаунтах читается иначе, чем сам по себе.
-  h += '<div class="u-fs-12 u-c-hint u-mt-3">Есть: '
+  h += '<div class="u-text-sm u-c-hint u-mt-3">Есть: '
     + num(r.accounts_available || 0) + ' '
     + plural(r.accounts_available || 0, 'аккаунт', 'аккаунта', 'аккаунтов')
     + ' · ' + num(r.proxies_available || 0) + ' '
@@ -371,14 +371,14 @@ async function buildIntentPlan() {
     + (r.active_operations ? ' · в работе ' + num(r.active_operations) + ' оп.' : '')
     + '</div>';
   if (!steps.length) {
-    h += '<div class="u-fs-12 u-mt-5">Шагов план не предложил — опишите задачу конкретнее.</div>';
+    h += '<div class="u-text-sm u-mt-5">Шагов план не предложил — опишите задачу конкретнее.</div>';
   } else {
     h += '<div class="u-mt-6">' + steps.map(st =>
-      '<div class="u-fs-12 u-mt-3">' + esc(st) + '</div>').join('') + '</div>';
+      '<div class="u-text-sm u-mt-3">' + esc(st) + '</div>').join('') + '</div>';
   }
   if (p.n_accounts_selected != null && p.n_accounts_available != null
       && p.n_accounts_selected < p.n_accounts_available) {
-    h += '<div class="u-fs-12 u-c-hint u-mt-4">Для плана берутся '
+    h += '<div class="u-text-sm u-c-hint u-mt-4">Для плана берутся '
       + num(p.n_accounts_selected) + ' из ' + num(p.n_accounts_available)
       + ' — остальные не подходят по доверию или без сессии.</div>';
   }

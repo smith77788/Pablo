@@ -40,11 +40,11 @@ async function loadPresetLibrary() {
   box.innerHTML = PL_ROWS.map((p, i) => '<div class="card u-m-0-0-8" style="padding:12px">'
     + '<div class="u-jc-space-between u-gap-8 u-ai-baseline" style="display:flex">'
     + '<div style="font-weight:600">' + esc(p.name) + '</div>'
-    + '<div class="u-fs-12 u-c-hint">' + esc(p.asset_label || '') + '</div></div>'
-    + '<div class="u-fs-12 u-c-hint u-mt-3 u-lh-1_45">'
+    + '<div class="u-text-sm u-c-hint">' + esc(p.asset_label || '') + '</div></div>'
+    + '<div class="u-text-sm u-c-hint u-mt-3 u-lh-1_45">'
     + esc(p.description || '') + '</div>'
     + _plPreview(p)
-    + '<button class="btn btn-s" style="width:100%;margin-top:8px;font-size:13px" onclick="openPresetClone(' + i + ')">📋 Скопировать в мои шаблоны</button>'
+    + '<button class="btn btn-s" style="width:100%;margin-top:8px;font-size:var(--ui-fs-sm)" onclick="openPresetClone(' + i + ')">📋 Скопировать в мои шаблоны</button>'
     + '</div>').join('');
 }
 
@@ -69,23 +69,23 @@ function plSetType(key) {
 function _plPreview(p) {
   const v = p.preview || {};
   let h = '';
-  if (v.title) h += '<div class="u-fs-12 u-mt-6">📛 ' + esc(v.title) + '</div>';
-  if (v.short) h += '<div class="u-fs-12 u-c-hint u-mt-2">' + esc(v.short) + '</div>';
+  if (v.title) h += '<div class="u-text-sm u-mt-6">📛 ' + esc(v.title) + '</div>';
+  if (v.short) h += '<div class="u-text-sm u-c-hint u-mt-2">' + esc(v.short) + '</div>';
   if (v.description) {
-    h += '<div class="u-fs-12 u-c-hint u-mt-4 u-ws-pre-wrap">'
+    h += '<div class="u-text-sm u-c-hint u-mt-4 u-ws-pre-wrap">'
       + esc(v.description) + '</div>';
   }
   if (v.text) {
-    h += '<div class="u-fs-12 u-mt-6 u-ws-pre-wrap">' + esc(v.text) + '</div>';
+    h += '<div class="u-text-sm u-mt-6 u-ws-pre-wrap">' + esc(v.text) + '</div>';
   }
   if (v.welcome) {
-    h += '<div class="u-fs-12 u-mt-6 u-ws-pre-wrap">💬 ' + esc(v.welcome) + '</div>';
+    h += '<div class="u-text-sm u-mt-6 u-ws-pre-wrap">💬 ' + esc(v.welcome) + '</div>';
   }
   const cmds = v.commands || [];
   if (cmds.length) {
-    h += '<div class="u-fs-12 u-c-hint u-mt-6">🤖 Команд: '
+    h += '<div class="u-text-sm u-c-hint u-mt-6">🤖 Команд: '
       + num(cmds.length) + '</div>'
-      + cmds.map(c => '<div class="u-fs-12 u-c-hint">/' + esc(c.command)
+      + cmds.map(c => '<div class="u-text-sm u-c-hint">/' + esc(c.command)
         + ' — ' + esc(c.description) + '</div>').join('');
   }
   return h;
@@ -128,7 +128,7 @@ function openPresetClone(i) {
         ? fields.map(f => '<div class="field"><label>' + esc(f.label) + '</label>'
             + '<input class="inp" data-pl-key="' + esc(f.key) + '" value="'
             + esc(f.default || '') + '"></div>').join('')
-        : '<div class="u-fs-12 u-c-hint">У этого пресета нет настраиваемых полей — скопируется как есть.</div>'));
+        : '<div class="u-text-sm u-c-hint">У этого пресета нет настраиваемых полей — скопируется как есть.</div>'));
   txt('plErr', '');
   showModal('plMbg');
 }

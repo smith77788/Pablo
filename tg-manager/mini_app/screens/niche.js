@@ -67,9 +67,9 @@ function _nrRow(c) {
       <div class="row-val u-c-hint">${esc(reach)}</div>
     </div>
     <div class="u-gap-6 u-w-100p u-mt-8 u-fw-wrap" style="display:flex">
-      <button class="btn btn-p" style="flex:1;min-height:34px;font-size:13px;padding:6px" onclick="nrScan(${id}, this)">🔭 Искать ещё</button>
-      <button class="btn btn-s" style="flex:1;min-height:34px;font-size:13px;padding:6px" onclick="nrOpenAssets(${id})">📋 Каталог (${esc(_nrNum(s.found))})</button>
-      <button class="btn btn-s" style="flex:1;min-height:34px;font-size:13px;padding:6px" onclick="nrOpenForm(${id})">✏️</button>
+      <button class="btn btn-p" style="flex:1;min-height:34px;font-size:var(--ui-fs-sm);padding:6px" onclick="nrScan(${id}, this)">🔭 Искать ещё</button>
+      <button class="btn btn-s" style="flex:1;min-height:34px;font-size:var(--ui-fs-sm);padding:6px" onclick="nrOpenAssets(${id})">📋 Каталог (${esc(_nrNum(s.found))})</button>
+      <button class="btn btn-s" style="flex:1;min-height:34px;font-size:var(--ui-fs-sm);padding:6px" onclick="nrOpenForm(${id})">✏️</button>
       <button class="icon-btn sm danger" style="min-width:34px;min-height:34px" onclick="nrDelete(${id}, this)" aria-label="Удалить нишу" title="Удалить">🗑</button>
     </div>
   </div>`;
@@ -222,10 +222,10 @@ function _nrAssetRow(a) {
         <div class="row-val u-c-hint">${esc(a.source_ru)}${a.keyword ? ' · «' + esc(a.keyword) + '»' : ''}${a.actions_done ? ' · действий: ' + esc(_nrNum(a.actions_done)) : ''}</div>
       </div>
       <div class="u-gap-6 u-w-100p u-mt-6" style="display:flex">
-        <button class="btn btn-s" style="flex:1;min-height:32px;font-size:13px;padding:6px" onclick="openTgLink('https://t.me/${escJs(a.username)}')">Открыть</button>
-        ${a.kind === 'group' ? `<button class="btn btn-s" style="flex:1;min-height:32px;font-size:13px;padding:6px" onclick="startChatWarmup('${escJs(a.username)}', this)">🔥 Прогрев флотом</button>` : ''}
-        ${a.status !== 'skipped' ? `<button class="btn btn-s" style="flex:1;min-height:32px;font-size:13px;padding:6px" onclick="nrSkip(${Number(a.id)}, this)">Не наше</button>` : ''}
-        ${manualSkip ? `<button class="btn btn-s" style="flex:1;min-height:32px;font-size:13px;padding:6px" onclick="nrUnskip(${Number(a.id)}, this)">↩️ Вернуть</button>` : ''}
+        <button class="btn btn-s" style="flex:1;min-height:32px;font-size:var(--ui-fs-sm);padding:6px" onclick="openTgLink('https://t.me/${escJs(a.username)}')">Открыть</button>
+        ${a.kind === 'group' ? `<button class="btn btn-s" style="flex:1;min-height:32px;font-size:var(--ui-fs-sm);padding:6px" onclick="startChatWarmup('${escJs(a.username)}', this)">🔥 Прогрев флотом</button>` : ''}
+        ${a.status !== 'skipped' ? `<button class="btn btn-s" style="flex:1;min-height:32px;font-size:var(--ui-fs-sm);padding:6px" onclick="nrSkip(${Number(a.id)}, this)">Не наше</button>` : ''}
+        ${manualSkip ? `<button class="btn btn-s" style="flex:1;min-height:32px;font-size:var(--ui-fs-sm);padding:6px" onclick="nrUnskip(${Number(a.id)}, this)">↩️ Вернуть</button>` : ''}
       </div>
     </div>`;
 }
@@ -261,7 +261,7 @@ async function nrSkip(assetId, el) {
     await api(`/api/miniapp/niche/asset/${Number(assetId)}/skip`, {method: 'POST', body: '{}'});
     if (el && el.closest('.row')) el.closest('.row').style.opacity = '.4';
     // На месте кнопки — «Вернуть»: ошибка исправляется тем же касанием.
-    if (el) el.outerHTML = `<button class="btn btn-s" style="flex:1;min-height:32px;font-size:13px;padding:6px" onclick="nrUnskip(${Number(assetId)}, this)">↩️ Вернуть</button>`;
+    if (el) el.outerHTML = `<button class="btn btn-s" style="flex:1;min-height:32px;font-size:var(--ui-fs-sm);padding:6px" onclick="nrUnskip(${Number(assetId)}, this)">↩️ Вернуть</button>`;
     toast('Убрали из работы');
   } catch (e) {
     toast('⚠️ ' + errRu(e, 'Не удалось убрать'));

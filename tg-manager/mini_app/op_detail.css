@@ -7,7 +7,7 @@
 .odk-muted { font-size: var(--ui-fs-sm); color: var(--ui-muted); line-height: 1.45; }
 .odk-note { margin-top: var(--ui-s2); }
 .odk-pad { padding: var(--ui-s3) var(--ui-s4); }
-.odk-more { flex: 0 0 auto; min-width: 36px; min-height: 36px; border: 0; border-radius: 50%; background: transparent; color: var(--ui-muted); font-size: 20px; line-height: 1; cursor: pointer; }
+.odk-more { flex: 0 0 auto; min-width: 36px; min-height: 36px; border: 0; border-radius: 50%; background: transparent; color: var(--ui-muted); font-size: var(--ui-fs-xl); line-height: 1; cursor: pointer; }
 .odk-more:hover, .odk-more:focus-visible { background: var(--ui-surface-2); color: var(--ui-text); outline: none; }
 .odk-tabs { display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none; margin-top: var(--ui-s3); padding: 0 var(--ui-s4); border-bottom: 1px solid var(--ui-line); position: sticky; top: 0; z-index: 4; background: var(--bg, var(--ui-surface)); }
 .odk-tabs::-webkit-scrollbar { display: none; }

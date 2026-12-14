@@ -124,9 +124,9 @@ function buildBotDetail(d) {
     ? '<div class="field-note">Бот отключён по результатам проверки. История и настройки доступны. Для действий в Telegram верните бота в работу.</div>'
     : (bh.state && bh.state!=='ok' && bh.hint)
     ? `<div style="margin:8px 0;padding:11px 13px;background:var(--bg2);border-left:3px solid ${bh.attention?'var(--red,#ef4444)':'var(--orange,#f59e0b)'};border-radius:8px">
-         <div style="font-weight:600;font-size:14px">${esc(bh.label)}</div>
-         <div class="u-fs-12 u-c-hint u-mt-5 u-lh-1_45">${esc(bh.hint)}</div>
-         ${bh.kind==='unauthorized'?`<button class="btn btn-p u-w-100p u-fs-13" style="margin-top:9px;padding:9px" onclick="openBotTokenFix()">🔑 Вставить новый токен</button>`:''}
+         <div style="font-weight:600;font-size:var(--ui-fs)">${esc(bh.label)}</div>
+         <div class="u-text-sm u-c-hint u-mt-5 u-lh-1_45">${esc(bh.hint)}</div>
+         ${bh.kind==='unauthorized'?`<button class="btn btn-p u-w-100p u-text-sm" style="margin-top:9px;padding:9px" onclick="openBotTokenFix()">🔑 Вставить новый токен</button>`:''}
        </div>`
     : '';
 
@@ -172,7 +172,7 @@ function buildBotDetail(d) {
           <div class="bc-cell"><span class="badge ${stb(bc.status)[0]}">${stb(bc.status)[1]}</span></div>
         </div>`).join('')}
       </div>`
-    : `<div class="lst"><div class="u-fs-14 u-c-hint" style="padding:14px">Рассылок ещё не было</div></div>`;
+    : `<div class="lst"><div class="u-text u-c-hint" style="padding:14px">Рассылок ещё не было</div></div>`;
 
   const subs = (d.recent_users||[]).length
     ? `<div class="lst">${d.recent_users.slice(0,5).map(u=>`<div class="li" style="cursor:default">
@@ -182,7 +182,7 @@ function buildBotDetail(d) {
           <div class="li-sub">${u.is_active?'🟢 Активен':'🔴 Неактивен'} · ${ago(u.last_seen)}</div>
         </div>
       </div>`).join('')}</div>`
-    : `<div class="lst"><div class="u-fs-14 u-c-hint" style="padding:14px">Подписчиков нет</div></div>`;
+    : `<div class="lst"><div class="u-text u-c-hint" style="padding:14px">Подписчиков нет</div></div>`;
 
   return `
     <div class="bot-phdr">
@@ -560,7 +560,7 @@ function _beuBase(v) {
 function _beuChips() {
   const base = _beuBase(document.getElementById('beuInput').value) || (CUR_BOT && CUR_BOT.name || '').replace('@','').replace(/_?bot$/i,'');
   document.getElementById('beuChips').innerHTML = BOT_EXTRA_SUFFIXES.map(s=>
-    `<button class="btn" style="padding:5px 10px;font-size:12px" onclick="document.getElementById('beuInput').value='${escJs(base)}'+'${s}';_beuChips()">…${s}</button>`).join('');
+    `<button class="btn" style="padding:5px 10px;font-size:var(--ui-fs-sm)" onclick="document.getElementById('beuInput').value='${escJs(base)}'+'${s}';_beuChips()">…${s}</button>`).join('');
 }
 function openBotExtraUsername(botId) {
   BEU_BOT_ID = botId;
@@ -657,7 +657,7 @@ async function loadBotCommands() {
           <div class="row-name">/${esc(c.command)}</div>
           <div class="row-val">${esc(c.description)}</div>
         </div>
-        <div class="row-right"><button class="btn btn-d" style="padding:8px 14px;min-width:44px;min-height:44px;font-size:12px" data-bot-cmd-delete onclick="confirmBotCommandRemoval(${i})" aria-label="Удалить команду /${esc(c.command)}">✕</button></div>
+        <div class="row-right"><button class="btn btn-d" style="padding:8px 14px;min-width:44px;min-height:44px;font-size:var(--ui-fs-sm)" data-bot-cmd-delete onclick="confirmBotCommandRemoval(${i})" aria-label="Удалить команду /${esc(c.command)}">✕</button></div>
       </div>
     `).join('') : empty('⌨️','Нет команд','Добавьте первую команду'));
     _botCommandControls(true);
@@ -725,7 +725,7 @@ async function openBotStats(botId, botName) {
       {v:num(d.relay_sessions),l:'Диалогов',go:'bstatsGo("relay")'},
       {v:num(d.funnel_users),l:'В воронках',go:'bstatsGo("funnels")'},
     ];
-    txt('bstatsGrid', kpis.map(k=>`<div class="card" style="text-align:center;cursor:pointer" onclick='${k.go}' role="button" tabindex="0"><div style="font-size:22px;font-weight:700">${k.v}</div><div class="u-fs-11 u-c-hint u-mt-2">${k.l} ›</div></div>`).join(''));
+    txt('bstatsGrid', kpis.map(k=>`<div class="card" style="text-align:center;cursor:pointer" onclick='${k.go}' role="button" tabindex="0"><div style="font-size:var(--ui-fs-xl);font-weight:700">${k.v}</div><div class="u-text-xs u-c-hint u-mt-2">${k.l} ›</div></div>`).join(''));
     // Draw simple bar chart for daily growth
     const daily = d.daily_growth||[];
     if (daily.length) {
@@ -736,9 +736,9 @@ async function openBotStats(botId, botName) {
         // а выглядело как десятое мая. Переворачиваем в ДД.ММ.
         const date = d2.date.slice(8,10) + '.' + d2.date.slice(5,7);
         return `<div style="display:flex;flex-direction:column;align-items:center;gap:3px;flex:1">
-          <div class="u-fs-10 u-c-hint">${num(d2.count)}</div>
+          <div class="u-text-xs u-c-hint">${num(d2.count)}</div>
           <div style="width:100%;height:${h}px;background:#7c3aed;border-radius:3px"></div>
-          <div class="u-fs-10 u-c-hint">${date}</div>
+          <div class="u-text-xs u-c-hint">${date}</div>
         </div>`;
       }).join('');
       txt('bstatsChart', `<div class="u-ai-flex-end u-gap-4" style="display:flex;height:80px">${bars}</div>`);

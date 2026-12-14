@@ -20,7 +20,7 @@ export function showOperationLogRow(l, index, rows, badgeOf, statusOf) {
     return el;
   };
   create(d,'style','.oplog-review::backdrop{background:rgba(0,0,0,.58)}');
-  const heading = create(d,'h2','','margin:0 0 8px;font-size:18px;overflow-wrap:anywhere;outline:none');
+  const heading = create(d,'h2','','margin:0 0 8px;font-size:var(--ui-fs-lg);overflow-wrap:anywhere;outline:none');
   heading.id = 'oplog-review-title';
   heading.tabIndex = -1;
   const context = create(d,'p','','margin:0 0 12px;color:var(--hint);overflow-wrap:anywhere');
@@ -37,7 +37,7 @@ export function showOperationLogRow(l, index, rows, badgeOf, statusOf) {
     return b;
   };
   const toolbar = create(d,'div','','display:flex;flex-wrap:wrap;gap:6px;margin-top:12px');
-  const feedback = create(d,'p','','margin:6px 0 0;font-size:13px;min-height:18px;color:var(--hint)');
+  const feedback = create(d,'p','','margin:6px 0 0;font-size:var(--ui-fs-sm);min-height:18px;color:var(--hint)');
   feedback.setAttribute('role','status');
   const previous = action(toolbar,'Предыдущая',()=>move(-1));
   const next = action(toolbar,'Следующая',()=>move(1));

@@ -129,9 +129,9 @@ function _dgVerdict(failed, pending, subset, reasons) {
     <div class="u-gap-10 u-ai-flex-start" style="display:flex">
       <div class="u-fs-28" style="line-height:1">${ico}</div>
       <div><div style="font-weight:600">${esc(head)}</div>
-      <div class="u-fs-13 u-c-hint u-lh-1_5 u-mt-3">${esc(why)}${pending ? ' · Ждём: ' + pending : ''}${failed.length ? ' · Не ответили: ' + failed.length + ' (' + failed.map(c => c[1]).join(', ') + ')' : ''}${failed.length && _dgWhy(reasons) ? ' · Причина: ' + esc(_dgWhy(reasons)) : ''}</div></div>
+      <div class="u-text-sm u-c-hint u-lh-1_5 u-mt-3">${esc(why)}${pending ? ' · Ждём: ' + pending : ''}${failed.length ? ' · Не ответили: ' + failed.length + ' (' + failed.map(c => c[1]).join(', ') + ')' : ''}${failed.length && _dgWhy(reasons) ? ' · Причина: ' + esc(_dgWhy(reasons)) : ''}</div></div>
     </div>
-    ${subset ? '<p class="u-fs-13 u-c-hint">Повторены только недоступные проверки. Остальные данные из предыдущей проверки.</p>' : ''}
+    ${subset ? '<p class="u-text-sm u-c-hint">Повторены только недоступные проверки. Остальные данные из предыдущей проверки.</p>' : ''}
     ${!pending && failed.length ? '<button class="btn btn-s u-mt-8" onclick="_dgLoad(true)">Повторить недоступные</button>' : ''}
   </div>`;
 }
@@ -142,7 +142,7 @@ function _dgCircuit() {
   const open = c.status === 'open';
   return `<div class="sec">🛑 Предохранитель очереди</div>
     <div class="card u-m-0-16" style="padding:12px">
-      <div class="u-fs-13 u-lh-1_6">
+      <div class="u-text-sm u-lh-1_6">
         Состояние: <b>${open ? 'разомкнут' : 'закрыт'}</b><br>
         Отказов подряд: <b>${num(c.failures || 0)}</b>${open && c.cooldown_remaining_s ? `<br>Включится через: <b>${Math.ceil(Number(c.cooldown_remaining_s) / 60)} мин</b>` : ''}
       </div>
@@ -209,14 +209,14 @@ function _dgLive() {
           <span class="li-sub">${esc([o.status, o.at ? ago(o.at) : ''].filter(Boolean).join(' · '))}</span></span>
           <span class="chev">›</span>
         </button>`).join('') + '</div>'
-    : '<div class="u-fs-13 u-c-hint" style="padding:0 16px">В последнем ответе нет активных операций.</div>';
+    : '<div class="u-text-sm u-c-hint" style="padding:0 16px">В последнем ответе нет активных операций.</div>';
 
   if (queue.length) {
-    h += '<div class="sec">📥 В очереди по типам</div><div class="card u-m-0-16 u-fs-13 u-lh-1_7" style="padding:12px">' +
+    h += '<div class="sec">📥 В очереди по типам</div><div class="card u-m-0-16 u-text-sm u-lh-1_7" style="padding:12px">' +
       queue.map(row => `${esc(row.label)}: <b>${num(row.value)}</b>`).join('<br>') + '</div>';
   }
   if (accountStatus.length) {
-    h += '<div class="sec">📱 Флот по состояниям</div><div class="card u-m-0-16 u-fs-13 u-lh-1_7" style="padding:12px">' +
+    h += '<div class="sec">📱 Флот по состояниям</div><div class="card u-m-0-16 u-text-sm u-lh-1_7" style="padding:12px">' +
       accountStatus.map(row => `${esc(row.label)}: <b>${num(row.value)}</b>`).join('<br>') + '</div>';
   }
   if (events.length) {

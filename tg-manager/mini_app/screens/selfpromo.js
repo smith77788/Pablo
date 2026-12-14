@@ -91,10 +91,10 @@ function _spcRenderList() {
         <div class="row-val u-c-hint">${esc(c.segment_ru)} · ${esc(auto)}</div>
       </div>
       <div class="u-gap-6 u-w-100p u-mt-8" style="display:flex">
-        <button class="btn btn-p" style="flex:2;min-height:34px;font-size:13px;padding:6px" onclick="spcLaunch(${id}, this)">▶ Запустить</button>
-        <button class="btn btn-s" style="flex:1;min-height:34px;font-size:13px;padding:6px" onclick="spcOpenEditor(${id})">✏️ Изменить</button>
-        <button class="btn btn-s" style="flex:0 0 auto;min-height:34px;font-size:13px;padding:6px 10px" onclick="spcDuplicate(${id})" title="Сделать копию" aria-label="Сделать копию">📋</button>
-        ${Number(c.auto_days) > 0 ? `<button class="btn btn-s" style="flex:1;min-height:34px;font-size:13px;padding:6px" onclick="spcToggle(${id})">${c.status === 'active' ? '⏸ Пауза' : '▶ Авто'}</button>` : ''}
+        <button class="btn btn-p" style="flex:2;min-height:34px;font-size:var(--ui-fs-sm);padding:6px" onclick="spcLaunch(${id}, this)">▶ Запустить</button>
+        <button class="btn btn-s" style="flex:1;min-height:34px;font-size:var(--ui-fs-sm);padding:6px" onclick="spcOpenEditor(${id})">✏️ Изменить</button>
+        <button class="btn btn-s" style="flex:0 0 auto;min-height:34px;font-size:var(--ui-fs-sm);padding:6px 10px" onclick="spcDuplicate(${id})" title="Сделать копию" aria-label="Сделать копию">📋</button>
+        ${Number(c.auto_days) > 0 ? `<button class="btn btn-s" style="flex:1;min-height:34px;font-size:var(--ui-fs-sm);padding:6px" onclick="spcToggle(${id})">${c.status === 'active' ? '⏸ Пауза' : '▶ Авто'}</button>` : ''}
         <button class="icon-btn sm danger" style="min-width:34px;min-height:34px" onclick="spcDelete(${id}, this)" aria-label="Удалить кампанию" title="Удалить">🗑</button>
       </div>
     </div>`;
@@ -158,17 +158,17 @@ function spcOpenEditor(id, preset) {
   const botSel = v.bot_ids ? new Set(v.bot_ids.map(Number)) : null;
   const chSel = new Set((v.channel_ids || []).map(Number));
   document.getElementById('spcBots').innerHTML = (SPC.data.bots || []).length
-    ? SPC.data.bots.map(b => `<label class="chk-row u-ai-center u-gap-8 u-fs-14" style="display:flex;padding:6px 0">
+    ? SPC.data.bots.map(b => `<label class="chk-row u-ai-center u-gap-8 u-text" style="display:flex;padding:6px 0">
         <input type="checkbox" class="spc-bot" value="${esc(b.bot_id)}" ${(!botSel || botSel.has(Number(b.bot_id))) ? 'checked' : ''} onchange="spcPreviewSoon()">
         <span class="u-f-1 u-minw-0 u-to-ellipsis" style="overflow:hidden">@${esc(b.username || b.first_name || b.bot_id)}</span>
-        <span class="u-c-hint u-fs-12">${esc(_spcExact(b.subs))} подп.</span></label>`).join('')
-    : '<div class="u-fs-13 u-c-hint" style="padding:6px 0">Активных ботов нет</div>';
+        <span class="u-c-hint u-text-sm">${esc(_spcExact(b.subs))} подп.</span></label>`).join('')
+    : '<div class="u-text-sm u-c-hint" style="padding:6px 0">Активных ботов нет</div>';
   document.getElementById('spcChannels').innerHTML = (SPC.data.channels || []).length
-    ? SPC.data.channels.map(ch => `<label class="chk-row u-ai-center u-gap-8 u-fs-14" style="display:flex;padding:6px 0">
+    ? SPC.data.channels.map(ch => `<label class="chk-row u-ai-center u-gap-8 u-text" style="display:flex;padding:6px 0">
         <input type="checkbox" class="spc-ch" value="${esc(ch.channel_id)}" ${chSel.has(Number(ch.channel_id)) ? 'checked' : ''} onchange="spcPreviewSoon()">
         <span class="u-f-1 u-minw-0 u-to-ellipsis" style="overflow:hidden">${esc(ch.title || (ch.username ? '@' + ch.username : 'Канал'))}</span>
-        <span class="u-c-hint u-fs-12">${esc(_spcExact(ch.members))} уч.</span></label>`).join('')
-    : '<div class="u-fs-13 u-c-hint" style="padding:6px 0">Каналов нет</div>';
+        <span class="u-c-hint u-text-sm">${esc(_spcExact(ch.members))} уч.</span></label>`).join('')
+    : '<div class="u-text-sm u-c-hint" style="padding:6px 0">Каналов нет</div>';
   spcKindChanged(true);
 }
 

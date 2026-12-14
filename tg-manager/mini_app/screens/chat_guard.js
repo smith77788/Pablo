@@ -143,24 +143,24 @@ function _guardListRows() {
 
 function _guardNum(key, val) {
   return '<div class="u-ai-center u-gap-8" style="display:flex;padding:5px 0">'
-    + '<div class="u-f-1-1-auto u-fs-13">' + esc(GRD_LABELS[key] || key) + '</div>'
+    + '<div class="u-f-1-1-auto u-text-sm">' + esc(GRD_LABELS[key] || key) + '</div>'
     + '<input type="number" id="guard-' + key + '" value="' + esc(String(val == null ? '' : val))
     + '" onchange="guardSetNum(' + GRD_KEYS.indexOf(key) + ')" '
-    + 'style="width:84px;background:var(--bg3);border:1px solid var(--border-input);border-radius:8px;padding:6px 8px;font-size:13px;color:var(--text);outline:none">'
+    + 'style="width:84px;background:var(--bg3);border:1px solid var(--border-input);border-radius:8px;padding:6px 8px;font-size:var(--ui-fs-sm);color:var(--text);outline:none">'
     + '</div>';
 }
 
 function _guardBool(key, val) {
   return '<div onclick="guardToggle(' + GRD_KEYS.indexOf(key) + ')" style="display:flex;align-items:center;gap:8px;padding:7px 0;cursor:pointer">'
     + '<div class="u-ta-center" style="width:22px">' + (val ? '✅' : '⬜️') + '</div>'
-    + '<div class="u-f-1-1-auto u-fs-13">' + esc(GRD_LABELS[key] || key) + '</div></div>';
+    + '<div class="u-f-1-1-auto u-text-sm">' + esc(GRD_LABELS[key] || key) + '</div></div>';
 }
 
 function _guardChoice(key, val) {
   const opts = (GRD_CHOICES[key] || []).map(v =>
-    '<button class="btn ' + (String(val) === v ? 'btn-p' : 'btn-s') + '" style="flex:1 1 auto;font-size:12px;padding:7px 4px" '
+    '<button class="btn ' + (String(val) === v ? 'btn-p' : 'btn-s') + '" style="flex:1 1 auto;font-size:var(--ui-fs-sm);padding:7px 4px" '
     + 'onclick="guardSetChoice(' + GRD_KEYS.indexOf(key) + ',' + (GRD_CHOICES[key] || []).indexOf(v) + ')">' + esc(GRD_ACTION_RU[v] || v) + '</button>').join('');
-  return '<div style="padding:5px 0"><div class="u-fs-13 u-mb-4">' + esc(GRD_LABELS[key] || key) + '</div>'
+  return '<div style="padding:5px 0"><div class="u-text-sm u-mb-4">' + esc(GRD_LABELS[key] || key) + '</div>'
     + '<div class="u-gap-6" style="display:flex">' + opts + '</div></div>';
 }
 
@@ -168,32 +168,32 @@ function _guardDetail() {
   const c = _guardChat(GRD_OPEN);
   if (!c) return errHtml('Чат не найден', retryCall('loadChatGuard'));
   const st = c.settings || {};
-  let html = '<button class="btn btn-s u-w-100p u-fs-13 u-mb-8" style="padding:9px 6px" onclick="guardBackToList()">← Все чаты под охраной</button>'
-    + '<div style="font-size:15px;font-weight:600;margin-bottom:2px">' + esc(c.title || ('Чат ' + c.chat_id)) + '</div>'
-    + '<div class="u-fs-12 u-c-hint u-mb-10">'
+  let html = '<button class="btn btn-s u-w-100p u-text-sm u-mb-8" style="padding:9px 6px" onclick="guardBackToList()">← Все чаты под охраной</button>'
+    + '<div style="font-size:var(--ui-fs);font-weight:600;margin-bottom:2px">' + esc(c.title || ('Чат ' + c.chat_id)) + '</div>'
+    + '<div class="u-text-sm u-c-hint u-mb-10">'
     + (c.is_active ? 'Охрана активна' : '⚠️ Бот больше не администратор — правила не применяются')
     + (c.username ? ' · @' + esc(c.username) : '') + '</div>';
   for (const g of GRD_GROUPS) {
     html += '<div class="u-mt-10" style="padding:10px 12px;border-radius:var(--radius);background:var(--bg2)">'
-      + '<div style="font-size:13px;font-weight:600;margin-bottom:4px">' + esc(g.title) + '</div>';
+      + '<div style="font-size:var(--ui-fs-sm);font-weight:600;margin-bottom:4px">' + esc(g.title) + '</div>';
     for (const k of g.bools) html += _guardBool(k, st[k]);
     for (const k of g.nums) html += _guardNum(k, st[k]);
     for (const k of g.choices) html += _guardChoice(k, st[k]);
     if (g.welcome) {
-      html += '<div class="u-fs-13 u-m-6-0-4">Текст приветствия (пусто — не приветствовать)</div>'
+      html += '<div class="u-text-sm u-m-6-0-4">Текст приветствия (пусто — не приветствовать)</div>'
         + '<textarea id="guard-welcome_text" rows="3" onchange="guardSetText()" placeholder="Привет! Правила чата…" '
-        + 'style="width:100%;box-sizing:border-box;background:var(--bg3);border:1px solid var(--border-input);border-radius:8px;padding:8px;font-size:13px;color:var(--text);outline:none">'
+        + 'style="width:100%;box-sizing:border-box;background:var(--bg3);border:1px solid var(--border-input);border-radius:8px;padding:8px;font-size:var(--ui-fs-sm);color:var(--text);outline:none">'
         + esc(st.welcome_text || '') + '</textarea>';
     }
     if (g.stopwords) {
-      html += '<div class="u-fs-13 u-m-6-0-4">Слова, по одному в строке (' + num((st.stopwords || []).length) + ')</div>'
+      html += '<div class="u-text-sm u-m-6-0-4">Слова, по одному в строке (' + num((st.stopwords || []).length) + ')</div>'
         + '<textarea id="guard-stopwords" rows="4" onchange="guardSetStopwords()" placeholder="каждое слово с новой строки" '
-        + 'style="width:100%;box-sizing:border-box;background:var(--bg3);border:1px solid var(--border-input);border-radius:8px;padding:8px;font-size:13px;color:var(--text);outline:none">'
+        + 'style="width:100%;box-sizing:border-box;background:var(--bg3);border:1px solid var(--border-input);border-radius:8px;padding:8px;font-size:var(--ui-fs-sm);color:var(--text);outline:none">'
         + esc((st.stopwords || []).join('\n')) + '</textarea>';
     }
     html += '</div>';
   }
-  html += '<div class="u-mt-12"><button class="btn btn-s u-w-100p u-fs-13" style="padding:10px 6px" onclick="guardWarnings()">⚠️ Предупреждения в этом чате'
+  html += '<div class="u-mt-12"><button class="btn btn-s u-w-100p u-text-sm" style="padding:10px 6px" onclick="guardWarnings()">⚠️ Предупреждения в этом чате'
     + (c.warned ? ' (' + num(c.warned) + ')' : '') + '</button></div>'
     + '<div id="guardWarnBox" style="margin-top:8px">' + (GRD_WARNS ? _guardWarnList() : '') + '</div>';
   return html;
@@ -246,13 +246,13 @@ async function guardSetStopwords() {
 
 function _guardWarnList() {
   const rows = GRD_WARNS || [];
-  if (!rows.length) return '<div class="u-fs-13 u-c-hint">Предупреждений ни у кого нет.</div>';
-  return '<div class="u-fs-12 u-c-hint u-mb-4">Показано ' + num(rows.length) + ' из ' + num(GRD_WARNS_TOTAL) + '</div>'
+  if (!rows.length) return '<div class="u-text-sm u-c-hint">Предупреждений ни у кого нет.</div>';
+  return '<div class="u-text-sm u-c-hint u-mb-4">Показано ' + num(rows.length) + ' из ' + num(GRD_WARNS_TOTAL) + '</div>'
     + rows.map(w => '<div class="u-ai-center u-gap-8" style="display:flex;padding:6px 0;border-bottom:1px solid var(--border)">'
-      + '<div class="u-f-1-1-auto u-fs-13">ID ' + esc(String(w.user_id)) + ' · ' + num(w.warns) + ' '
+      + '<div class="u-f-1-1-auto u-text-sm">ID ' + esc(String(w.user_id)) + ' · ' + num(w.warns) + ' '
       + plural(w.warns, 'предупреждение', 'предупреждения', 'предупреждений')
-      + '<div class="u-fs-12 u-c-hint">' + esc(ago(w.updated_at)) + '</div></div>'
-      + '<button class="btn btn-s" style="flex:0 0 auto;font-size:12px;padding:6px 10px" onclick="guardResetWarns(' + Number(w.user_id) + ')">Снять</button></div>').join('')
+      + '<div class="u-text-sm u-c-hint">' + esc(ago(w.updated_at)) + '</div></div>'
+      + '<button class="btn btn-s" style="flex:0 0 auto;font-size:var(--ui-fs-sm);padding:6px 10px" onclick="guardResetWarns(' + Number(w.user_id) + ')">Снять</button></div>').join('')
     + moreBtn(rows.length, GRD_WARNS_TOTAL, 'guardWarnings(1)');
 }
 

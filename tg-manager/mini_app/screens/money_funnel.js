@@ -74,7 +74,7 @@ async function openMoneyFunnel(days) {
     out += steps.map(function (s) {
       const w = top ? Math.max(4, Math.round((s.count || 0) / top * 100)) : 4;
       return '<div class="u-mb-8">' +
-        '<div class="u-jc-space-between u-fs-13" style="display:flex">' +
+        '<div class="u-jc-space-between u-text-sm" style="display:flex">' +
           '<span>' + esc(s.label) + '</span>' +
           '<span><b>' + num(s.count || 0) + '</b>' + (s.rate != null ? ' · ' + _mfPct(s.rate) : '') + '</span></div>' +
         '<div class="u-mt-3" style="height:8px;background:var(--bg2);border-radius:4px">' +
@@ -111,22 +111,22 @@ async function openMoneyFunnel(days) {
       return '<div class="row" style="display:block">' +
         '<div class="row-body"><div class="row-name">' + esc(r.name) + '</div>' +
           '<div class="row-val">' + _mfMoney(r.revenue) + '</div></div>' +
-        '<div class="u-fs-12 u-mt-4 u-lh-1_5">' +
+        '<div class="u-text-sm u-mt-4 u-lh-1_5">' +
           (isReal ? '📨 ' + num(s.reached || 0) + ' → ' : '') +
           '🤖 ' + num(s.subscribed || 0) + ' → 💬 ' + num(s.replied || 0) + ' → 🛒 ' + num(s.bought || 0) +
           (isReal && r.rates ? ' · ответили ' + _mfPct(r.rates.replied) : '') + '</div>' +
-        (isReal ? '<div class="u-fs-12 u-c-hint u-mt-2">' +
+        (isReal ? '<div class="u-text-sm u-c-hint u-mt-2">' +
           'Расход: ' + (r.spend ? num(r.spend.amount) + ' ' + esc(r.spend.currency || '') : 'не указан') +
           (r.cost_per_lead != null ? ' · лид ' + num(Math.round(r.cost_per_lead)) : '') +
           (r.cost_per_buyer != null ? ' · покупатель ' + num(Math.round(r.cost_per_buyer)) : '') +
           (r.romi != null ? ' · окупаемость ' + Math.round(r.romi * 100) + '%' : '') +
           '</div>' +
-          '<button class="btn btn-s" style="margin-top:6px;font-size:12px" onclick="mfEditSpend(' + i + ')">✏️ Указать расход</button>' : '') +
-        (sig ? '<div class="u-fs-11 u-mt-2">' + sig + '</div>' : '') +
+          '<button class="btn btn-s" style="margin-top:6px;font-size:var(--ui-fs-sm)" onclick="mfEditSpend(' + i + ')">✏️ Указать расход</button>' : '') +
+        (sig ? '<div class="u-text-xs u-mt-2">' + sig + '</div>' : '') +
       '</div>';
     }).join('');
     out += '</div>';
-    out += '<div class="u-fs-11 u-c-hint u-lh-1_45" style="margin:8px 16px 20px">' +
+    out += '<div class="u-text-xs u-c-hint u-lh-1_45" style="margin:8px 16px 20px">' +
       'Событие засчитывается последней кампании, написавшей человеку не раньше чем за ' + num(d.window_days || 30) +
       ' дней до него. Лид — человек, который ответил. «Без рассылки» — подписки, ответы и покупки людей, которым кампании не писали.</div>';
     body.innerHTML = out;
