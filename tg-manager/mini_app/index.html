@@ -237,6 +237,17 @@
     var skin = savedSkin();
     root.setAttribute('data-theme', sc);
     if (skin) root.setAttribute('data-skin', skin); else root.removeAttribute('data-skin');
+    // Стили «Евы» качаются только тем, кто её выбрал: первое открытие у
+    // остальных не платит за них ни байта (бюджет — tests/test_miniapp_lazy.py).
+    // Порядок в каскаде не важен: каждое правило там под html[data-skin="eva"]
+    // и сильнее базового по специфичности.
+    if (skin === 'eva' && !document.getElementById('evaCss')) {
+      try {
+        var l = document.createElement('link');
+        l.id = 'evaCss'; l.rel = 'stylesheet'; l.href = 'theme_eva.css';
+        (document.head || root).appendChild(l);
+      } catch (_) {}
+    }
     var page = null;
     if (skin) {
       // Цвета клиента у темы EVA не участвуют: снимаем их с <html>, иначе
@@ -1632,7 +1643,6 @@ textarea.ff-control{resize:vertical}
 </script>
 <link rel="stylesheet" href="ui_kit.css">
 <link rel="stylesheet" href="density.css">
-<link rel="stylesheet" href="theme_eva.css">
 <style>
   .fleet-registry{margin:12px 14px 0}
   .fleet-registry summary{min-height:44px;cursor:pointer;overflow-wrap:anywhere}
@@ -14105,8 +14115,13 @@ function renderFrequent() {
   const list = document.getElementById('freqList');
   if (!wrap || !list) return;
   const key = value => value.trim().replace(/;+$/, '').trim();
-  const shown = new Set(Array.from(document.querySelectorAll(
-    '#s-home :is(.home-primary,#homeResume,#homePinned) [onclick]'),
+  // Ищем от самой главной, а не от document: запрос по всему документу со
+  // словом «onclick» ленивая страница (services/miniapp_lazy.py) понимала как
+  // «нужна вся отложенная разметка» и на старте синхронно, по одному, тянула
+  // восемь её кусков — главный экран ждал их ~3 секунды на мобильной сети.
+  const home = document.getElementById('s-home');
+  const shown = new Set(Array.from(home ? home.querySelectorAll(
+    ':is(.home-primary,#homeResume,#homePinned) [onclick]') : [],
     node => key(node.getAttribute('onclick'))));
   const ranked = Object.entries(_freqLoad())
     .map(([onclick, e]) => ({ ...e, onclick }))
