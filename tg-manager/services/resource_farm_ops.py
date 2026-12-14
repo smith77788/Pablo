@@ -764,7 +764,8 @@ async def _why_unusable(pool, owner_id: int, acc_ids: list[int]) -> dict[int, tu
     return out
 
 
-async def _defer_no_executor(pool, owner_id: int, resources: list[dict], reason_of, issues: list) -> None:
+async def _defer_no_executor(pool, owner_id: int, op_id: int, resources: list[dict], reason_of,
+                             issues: list) -> None:
     """Отложить ресурсы, которым некем публиковать, и записать причину.
 
     Без сдвига срока ресурс остаётся «просроченным», и фоновый цикл фермы
@@ -785,10 +786,12 @@ async def _defer_no_executor(pool, owner_id: int, resources: list[dict], reason_
                    AND kind = $7 AND status = $8 AND tg_id = $9
                    AND creator_acc_id IS NOT DISTINCT FROM $10
                    AND backup_acc_id IS NOT DISTINCT FROM $11
-                   AND last_error IS NOT DISTINCT FROM $12""",
+                   AND last_error IS NOT DISTINCT FROM $12
+                   AND EXISTS (SELECT 1 FROM operation_queue
+                                WHERE id = $13 AND owner_id = $4 AND status = 'running')""",
             r["id"], float(delay), ("Некем публиковать: " + reason)[:300], owner_id,
             r["next_post_at"], r["updated_at"], r["kind"], r["status"], r["tg_id"],
-            r["creator_acc_id"], r["backup_acc_id"], r["last_error"])
+            r["creator_acc_id"], r["backup_acc_id"], r["last_error"], op_id)
         if saved == "UPDATE 1":
             _issue(issues, r.get("title"), "некем публиковать — " + reason)
 
@@ -845,7 +848,7 @@ async def exec_tend(pool, bot, op_id: int, owner_id: int, params: dict) -> dict:
                 no_one = ("у ресурса нет аккаунта-создателя и резервного админа",
                           float(_NO_EXECUTOR_DEFER_S))
                 await _defer_no_executor(
-                    pool, owner_id, orphaned,
+                    pool, owner_id, op_id, orphaned,
                     lambda r: (why.get(acc_id, no_one)[0] + ", резервного админа нет",
                                why.get(acc_id, no_one)[1]) if acc_id else no_one,
                     issues)
@@ -903,6 +906,10 @@ async def exec_tend(pool, bot, op_id: int, owner_id: int, params: dict) -> dict:
     await asyncio.gather(*(run_acc(a, items) for a, items in by_acc.items()))
     if by_backup and not cancelled["v"]:
         backups = {int(a["id"]): a for a in await _accounts(pool, owner_id, list(by_backup), "post")}
+        # Остановка во время подбора резерва: не откладываем срок и не
+        # отчитываемся «готово» — операция отменена, ресурс остаётся как был.
+        if await _is_cancelled(pool, op_id):
+            return _tend_result(counters, cancelled=True)
         usable.update(backups)
         stranded = [r for a, items in by_backup.items() if a not in backups for r in items]
         if stranded:
@@ -921,7 +928,7 @@ async def exec_tend(pool, bot, op_id: int, owner_id: int, params: dict) -> dict:
                                             ("резервный админ недоступен", float(_NO_EXECUTOR_DEFER_S)))
                 return f"создатель: {c_reason}; резерв: {b_reason}", b_delay
 
-            await _defer_no_executor(pool, owner_id, stranded, stranded_reason, issues)
+            await _defer_no_executor(pool, owner_id, op_id, stranded, stranded_reason, issues)
         await asyncio.gather(*(run_acc(a, items) for a, items in by_backup.items() if a in backups))
     if cancelled["v"]:
         return _tend_result(counters, cancelled=True)

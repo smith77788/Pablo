@@ -41,7 +41,7 @@ def test_worker_records_existing_selection_without_another_read_or_rpc(monkeypat
             assert "next_post_at" in sql and "last_error" in sql and args[:2] == (9, 6 * 3600.0)
             assert "next_post_at <= now()" in sql and "удалён из флота" in args[2]
             self.steps.append("existing_defer")
-            assert args[3] == 5
+            assert args[3] == 5 and args[12] == 88
             return "UPDATE 1"
 
     pool = Pool()
@@ -114,7 +114,7 @@ def test_tend_saves_observed_skip_without_pretending_to_send(monkeypatch, reason
             else:
                 assert "next_post_at" in sql and "last_error" in sql and args[0] == 9
                 events.append("original defer")
-                assert args[3] == 5
+                assert args[3] == 5 and args[12] == 88
                 return "UPDATE 1"
 
     eligible = reason in {"lease_denied","notext","dup"}

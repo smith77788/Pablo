@@ -25,6 +25,9 @@ async def test_tend_defers_only_the_observed_schedule(monkeypatch, change):
                VALUES($1,'channel','ready',7,'offline fixture',71,now()-interval '1h','prior')
                RETURNING *""", owner)
         rid = original["id"]
+        op_id = await pool.fetchval(
+            "INSERT INTO operation_queue(owner_id,op_type,status,params) "
+            "VALUES($1,'farm_tend','running','{}') RETURNING id", owner)
         observed = original
 
         async def explain(_pool, uid, ids):
@@ -48,7 +51,7 @@ async def test_tend_defers_only_the_observed_schedule(monkeypatch, change):
         post = AsyncMock(side_effect=AssertionError("external effect not allowed"))
         monkeypatch.setattr(ops, "_post_one", post)
         try:
-            result = await ops.exec_tend(pool, None, 11, owner, {})
+            result = await ops.exec_tend(pool, None, op_id, owner, {})
             row = await pool.fetchrow("SELECT * FROM farm_resources WHERE id=$1", rid)
             assert result["status"] == "done" and result["ok"] == 0
             assert not result["notify_owner"]
@@ -66,3 +69,4 @@ async def test_tend_defers_only_the_observed_schedule(monkeypatch, change):
                 assert len(result["tend_issues"]) == 1
         finally:
             await pool.execute("DELETE FROM farm_resources WHERE id=$1", rid)
+            await pool.execute("DELETE FROM operation_queue WHERE id=$1", op_id)

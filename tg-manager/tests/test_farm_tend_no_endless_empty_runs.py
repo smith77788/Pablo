@@ -56,10 +56,12 @@ def test_resource_without_creator_and_backup_is_deferred_with_named_reason(monke
 
         async def execute(self, sql, *args):
             assert "next_post_at = now() + make_interval" in sql and "next_post_at <= now()" in sql
+            # Атомарная защита: перенос срока только пока операция ещё идёт.
+            assert "status = 'running'" in sql
             deferred.append(args)
             assert args[3:] == (5, datetime(2026, 12, 1, tzinfo=timezone.utc),
                                 datetime(2026, 12, 1, tzinfo=timezone.utc),
-                                'channel', 'ready', 100, 7, 8, None)
+                                'channel', 'ready', 100, 7, 8, None, 88)
             return "UPDATE 1"
 
     monkeypatch.setattr(ops, "_accounts", AsyncMock(return_value=[]))
