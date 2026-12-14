@@ -195,7 +195,10 @@ function uxNavSave(mem) {
   try { localStorage.setItem(UX_NAV_KEY, JSON.stringify(mem)); } catch (_) {}
   // Каталог собирается один раз и кэшируется — после правки памяти его надо
   // собрать заново, иначе изменения видно только после перезагрузки.
-  const body = document.getElementById('navBody');
+  // quiet: getElementById('navBody') без него гидратирует lazy на pin.
+  const body = (typeof __lzQuiet === 'function')
+    ? __lzQuiet(() => document.getElementById('navBody'))
+    : document.getElementById('navBody');
   if (body) body.dataset.built = '';
 }
 
@@ -520,7 +523,9 @@ function uxHoldCancel() {
 // на первом экране, а не за двумя нажатиями. Пусто — блока нет: пустая полка
 // занимает место и ничего не говорит.
 function uxPinnedHome() {
-  const box = document.getElementById('homePinned');
+  const box = (typeof __lzQuiet === 'function')
+    ? __lzQuiet(() => document.getElementById('homePinned'))
+    : document.getElementById('homePinned');
   if (!box) return;
   const pinned = uxNavMemory().pinned;
   if (!pinned.length) { box.innerHTML = ''; return; }
@@ -564,7 +569,9 @@ function uxLastScreen() {
 // Полоска на главном. Пусто — ничего не рисуем: «продолжить» без того, что
 // продолжать, — это строка, которая просит нажать на неё впустую.
 function uxResumeHome() {
-  const box = document.getElementById('homeResume');
+  const box = (typeof __lzQuiet === 'function')
+    ? __lzQuiet(() => document.getElementById('homeResume'))
+    : document.getElementById('homeResume');
   if (!box) return;
   const d = uxLastScreen();
   box.innerHTML = (d && d.title)

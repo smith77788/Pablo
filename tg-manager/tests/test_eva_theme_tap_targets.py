@@ -63,6 +63,10 @@ def test_pin_repaint_queries_are_lazy_quiet():
     for fn in ("markDrawerActive", "renderFrequent", "buildDrawer", "toast", "hideToast"):
         body = src.split("function " + fn, 1)[1].split("\nfunction ", 1)[0]
         assert "__lzQuiet" in body, f"{fn} не обёрнут в __lzQuiet"
+    ux = (_P(__file__).resolve().parents[1] / "mini_app" / "screens" / "ux_kit.js").read_text("utf-8")
+    for fn in ("uxNavSave", "uxPinnedHome", "uxResumeHome"):
+        body = ux.split("function " + fn, 1)[1].split("\nfunction ", 1)[0]
+        assert "__lzQuiet" in body, f"{fn} не обёрнут в __lzQuiet"
 
 
 def test_proxy_history_uses_one_door_ui_more():
