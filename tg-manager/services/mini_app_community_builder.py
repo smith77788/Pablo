@@ -389,7 +389,10 @@ def setup_routes(app: web.Application, pool) -> None:
                     pool, "SELECT 1 FROM tg_accounts WHERE id=$1 AND owner_id=$2 AND is_active", acc_id, uid):
                 return _err("Аккаунт не найден", 404)
             params["account_id"] = acc_id
-        op_id = await _submit(uid, "community_create_group", params)
+        try:
+            op_id = await _submit(uid, "community_create_group", params)
+        except PermissionError as exc:
+            return _err(str(exc), 403)
         return _json_resp({"ok": True, "op_id": op_id})
 
     def _only_force(data: dict[str, Any]) -> tuple[list[str] | None, list[str] | None]:

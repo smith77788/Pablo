@@ -21893,6 +21893,13 @@ async def _exec_community_create_group(
         # Отметка создания ДО необратимого вызова.
         if not await cb.claim_create(pool, op_id, owner_id, int(acc["id"]), title):
             return {"status": "failed", "failed": 1, "summary": "🏛 Создание уже выполняется"}
+        # Полоса из четырёх шагов: группа → форум и бот-админ → привязка →
+        # очередь развёртывания. Создание идёт через несколько RPC Telegram и
+        # занимает время — без движущейся полосы владелец не отличит работу от
+        # зависания (см. _mark_progress).
+        await _safe_execute(
+            pool, "UPDATE operation_queue SET total_items=$1 WHERE id=$2", 4, op_id,
+            log_ctx=f"[cb_create_group op={op_id}]")
         try:
             brand = await brand_injection.is_user_free_tier(pool, owner_id)
         except Exception:
@@ -21907,6 +21914,7 @@ async def _exec_community_create_group(
         # Супергруппа Telegram хранится как -100<channel_id> в Bot API.
         tg_chat_id = int(f"-100{chat_id}")
         await cb.settle_create(pool, op_id, tg_chat_id=tg_chat_id)
+        await _mark_progress(pool, op_id, 1)
 
         if not res.get("forum"):
             # Форум не включился — без тем развернуть сообщество нельзя.
@@ -21924,6 +21932,7 @@ async def _exec_community_create_group(
             return {"status": "partial", "ok": 1,
                     "summary": "🏛 Группа создана, но бот не получил права администратора "
                                f"({str(admin.get('error'))[:80]}). Выдайте их вручную и привяжите группу."}
+        await _mark_progress(pool, op_id, 2)
 
         chat_info = {"title": title, "description": about, "is_forum": True,
                      "created_by": "community_builder", "account_id": int(acc["id"])}
@@ -21933,7 +21942,9 @@ async def _exec_community_create_group(
                                         config=config)
         await soc.kb_seed_from_config(pool, com["id"], com["config"])
         await cb.settle_create(pool, op_id, tg_chat_id=tg_chat_id, community_id=int(com["id"]))
+        await _mark_progress(pool, op_id, 3)
         await operation_bus.submit(pool, owner_id, "community_deploy", {"community_id": int(com["id"])})
+        await _mark_progress(pool, op_id, 4)
         return {"status": "done", "ok": 1, "community_id": int(com["id"]),
                 "summary": f"🏛 Группа «{title}» создана, бот — администратор, развёртывание в очереди"}
     finally:
