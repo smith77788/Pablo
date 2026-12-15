@@ -5372,7 +5372,7 @@ CREATE TABLE public.crm_deals (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     currency text,
-    CONSTRAINT crm_deals_stage_check CHECK ((stage = ANY (ARRAY['lead'::text, 'contact'::text, 'proposal'::text, 'negotiation'::text, 'won'::text, 'lost'::text])))
+    CONSTRAINT crm_deals_stage_check CHECK ((stage = ANY (ARRAY['new'::text, 'contacted'::text, 'qualified'::text, 'won'::text, 'lost'::text])))
 );
 
 --
@@ -8567,8 +8567,7 @@ CREATE TABLE public.managed_channels (
     tg_block_reason text,
     tg_replaced_by bigint,
     tg_partial_reason text,
-    tg_search_hidden_at timestamp with time zone,
-    last_post_at timestamp with time zone
+    tg_search_hidden_at timestamp with time zone
 );
 
 --
@@ -10223,8 +10222,7 @@ CREATE TABLE public.platform_users (
     notes text,
     last_upsell_at timestamp with time zone,
     trial_started_at timestamp with time zone DEFAULT now(),
-    ai_autopilot boolean DEFAULT false,
-    settings_json text
+    ai_autopilot boolean DEFAULT false
 );
 
 --
@@ -11534,8 +11532,7 @@ CREATE TABLE public.self_promo_templates (
     add_referral boolean DEFAULT true,
     is_active boolean DEFAULT true,
     use_count integer DEFAULT 0,
-    created_at timestamp with time zone DEFAULT now(),
-    owner_id bigint
+    created_at timestamp with time zone DEFAULT now()
 );
 
 --
