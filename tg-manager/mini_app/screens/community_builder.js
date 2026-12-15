@@ -127,9 +127,10 @@ async function cbLoadOverview() {
 
 function cbWizardStart() {
   CB.wizard = {step: 1, chat: '', check: null, template: 'infragram_society',
-               lang: (CB.overview || {}).default_lang || 'ru'};
+               lang: (CB.overview || {}).default_lang || 'ru', mode: 'auto', account: ''};
   cbWizardRender();
 }
+function cbWizardMode(m) { CB.wizard.mode = m; CB.wizard.check = null; cbWizardRender(); }
 
 function _cbAddBotLink() {
   const u = (CB.overview || {}).bot_username;
@@ -144,24 +145,36 @@ function cbWizardRender() {
   let h = '';
   if (w.step === 1) {
     h += _cbCard('<div style="font-weight:600">Шаг 1 из 3 — группа</div>' +
-      _cbHint('Нужна ваша супергруппа с включёнными «Темами», где бот назначен администратором с правами: ' +
-              (o.required_rights || []).join(', ') + '.') +
-      (_cbAddBotLink() ? `<a class="btn btn-sec" style="display:inline-block;margin:6px 0" href="${esc(_cbAddBotLink())}" target="_blank" rel="noopener">➕ Добавить бота в группу с нужными правами</a>` : ''));
-    if ((o.candidates || []).length) {
-      h += '<div class="sec">Группы, где бот уже администратор</div><div class="lst">';
-      o.candidates.forEach((c, i) => {
-        h += `<div class="row tap" onclick="${UI.call('cbWizardPick', i)}"><div class="row-body">` +
-          `<div class="row-title">${esc(c.title || 'Группа')}</div><div class="row-sub">${c.username ? '@' + esc(c.username) : esc(String(c.chat_id))}</div></div><div class="row-arr">›</div></div>`;
-      });
-      h += '</div>';
-    }
-    h += _cbCard('<div style="font-weight:600;margin-bottom:6px">Или укажите группу</div>' +
-      `<input id="cbw-chat" class="inp" placeholder="@username, ссылка t.me/… или id -100…" value="${esc(w.chat)}">` +
-      _cbBtn('🔍 Проверить группу', 'cbWizardCheck()'));
-    if (w.check) h += _cbCheckHtml(w.check);
-    if (w.check && w.check.chat_id && w.check.owner_is_admin !== false) {
-      h += _cbCard(_cbBtn('Дальше → шаблон', 'cbWizardStep(2)') +
-        (w.check.ok ? '' : _cbHint('Можно продолжить и исправить права позже — перед развёртыванием группа проверяется ещё раз.')));
+      '<div class="filter-chips" style="flex-wrap:wrap;padding:6px 0">' +
+      `<div class="chip${w.mode === 'auto' ? ' on' : ''}" onclick="${UI.call('cbWizardMode', 'auto')}">✨ Создать за меня</div>` +
+      `<div class="chip${w.mode === 'existing' ? ' on' : ''}" onclick="${UI.call('cbWizardMode', 'existing')}">📎 Своя группа</div></div>` +
+      (w.mode === 'auto'
+        ? _cbHint('Бот создаст супергруппу вашим аккаунтом, включит «Темы» и сам станет администратором с нужными правами. '
+                  + 'Группу вы выберете на шаге 3. Создание запускается только по вашему подтверждению.')
+        : _cbHint('Нужна ваша супергруппа с включёнными «Темами», где бот назначен администратором с правами: '
+                  + (o.required_rights || []).join(', ') + '.')));
+    if (w.mode === 'auto') {
+      h += _cbCard(_cbBtn('Дальше → шаблон', 'cbWizardStep(2)'));
+    } else {
+      if (_cbAddBotLink()) {
+        h += _cbCard(`<a class="btn btn-sec" style="display:inline-block;margin:2px 0" href="${esc(_cbAddBotLink())}" target="_blank" rel="noopener">➕ Добавить бота в группу с нужными правами</a>`);
+      }
+      if ((o.candidates || []).length) {
+        h += '<div class="sec">Группы, где бот уже администратор</div><div class="lst">';
+        o.candidates.forEach((c, i) => {
+          h += `<div class="row tap" onclick="${UI.call('cbWizardPick', i)}"><div class="row-body">` +
+            `<div class="row-title">${esc(c.title || 'Группа')}</div><div class="row-sub">${c.username ? '@' + esc(c.username) : esc(String(c.chat_id))}</div></div><div class="row-arr">›</div></div>`;
+        });
+        h += '</div>';
+      }
+      h += _cbCard('<div style="font-weight:600;margin-bottom:6px">Или укажите группу</div>' +
+        `<input id="cbw-chat" class="inp" placeholder="@username, ссылка t.me/… или id -100…" value="${esc(w.chat)}">` +
+        _cbBtn('🔍 Проверить группу', 'cbWizardCheck()'));
+      if (w.check) h += _cbCheckHtml(w.check);
+      if (w.check && w.check.chat_id && w.check.owner_is_admin !== false) {
+        h += _cbCard(_cbBtn('Дальше → шаблон', 'cbWizardStep(2)') +
+          (w.check.ok ? '' : _cbHint('Можно продолжить и исправить права позже — перед развёртыванием группа проверяется ещё раз.')));
+      }
     }
   } else if (w.step === 2) {
     h += _cbCard('<div style="font-weight:600">Шаг 2 из 3 — шаблон</div>' +
@@ -184,12 +197,27 @@ function cbWizardRender() {
     h += _cbCard(_cbBtn('← Назад', 'cbWizardStep(1)', 'sec') + _cbBtn('Дальше →', 'cbWizardStep(3)'));
   } else {
     const t = (o.templates || []).find(x => x.key === w.template) || {};
-    h += _cbCard('<div style="font-weight:600">Шаг 3 из 3 — параметры</div>' +
+    let inner = '<div style="font-weight:600">Шаг 3 из 3 — параметры</div>' +
       _cbHint('Название и описание группы можно оставить из шаблона.') +
       `<div style="margin-top:8px">Название группы</div><input id="cbw-title" class="inp" maxlength="128" placeholder="${esc(t.title || '')}">` +
-      `<div style="margin-top:8px">Описание группы</div><textarea id="cbw-desc" class="inp" maxlength="255" rows="3" placeholder="из шаблона"></textarea>` +
-      '<div style="margin-top:10px">' + _cbBtn('← Назад', 'cbWizardStep(2)', 'sec') + _cbBtn('✅ Создать сообщество', 'cbWizardCreate()') + '</div>' +
-      _cbHint('После создания откроется рабочее пространство: проверьте структуру, посмотрите предпросмотр и запустите развёртывание.'));
+      `<div style="margin-top:8px">Описание группы</div><textarea id="cbw-desc" class="inp" maxlength="255" rows="3" placeholder="из шаблона"></textarea>`;
+    if (w.mode === 'auto') {
+      const accs = o.accounts || [];
+      inner += '<div style="margin-top:10px">Каким аккаунтом создать группу</div>';
+      if (!accs.length) {
+        inner += _cbHint('⚠️ Нет активного аккаунта. Добавьте аккаунт в разделе «Аккаунты» — им бот создаст группу.');
+      } else {
+        inner += `<select id="cbw-acc" class="inp"><option value="">авто — выберу здоровый аккаунт</option>` +
+          accs.map(a => `<option value="${a.id}"${String(w.account) === String(a.id) ? ' selected' : ''}>${esc(a.label)}</option>`).join('') + '</select>';
+      }
+      inner += '<div style="margin-top:10px">' + _cbBtn('← Назад', 'cbWizardStep(2)', 'sec') +
+        (accs.length ? _cbBtn('🚀 Создать группу и развернуть', 'cbWizardCreateAuto()') : '') + '</div>' +
+        _cbHint('Аккаунт создаст супергруппу, бот станет администратором, затем запустится развёртывание. Это необратимо и делается только сейчас, по этой кнопке.');
+    } else {
+      inner += '<div style="margin-top:10px">' + _cbBtn('← Назад', 'cbWizardStep(2)', 'sec') + _cbBtn('✅ Создать сообщество', 'cbWizardCreate()') + '</div>' +
+        _cbHint('После создания откроется рабочее пространство: проверьте структуру, посмотрите предпросмотр и запустите развёртывание.');
+    }
+    h += _cbCard(inner);
   }
   body.innerHTML = h;
 }
@@ -239,6 +267,27 @@ async function cbWizardCreate() {
     await cbLoadOverview();
     openCbCommunity(r.community.id, 'deploy');
   } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось создать')); }
+  finally { if (CB.wizard) CB.wizard.busy = false; }
+}
+
+async function cbWizardCreateAuto() {
+  const w = CB.wizard;
+  if (w.busy) return;
+  w.account = _cbVal('cbw-acc');
+  const title = _cbVal('cbw-title').trim();
+  if (!await askConfirm('Создать супергруппу вашим аккаунтом и ввести бота администратором? '
+      + 'Это реальное создание группы в Telegram, его нельзя отменить. Сразу после — развёртывание.')) return;
+  w.busy = true;
+  toast('🏛 Создаю группу — это займёт до пары минут…');
+  try {
+    await api('/api/miniapp/cb/create_group', {method: 'POST', body: JSON.stringify({
+      template_key: w.template, lang: w.lang || '',
+      title: title, description: _cbVal('cbw-desc').trim() || null,
+      account_id: w.account || null})});
+    CB.wizard = null;
+    toast('🚀 Запущено: создание группы и развёртывание. Прогресс — в списке операций.');
+    await cbLoadOverview();
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось запустить создание')); }
   finally { if (CB.wizard) CB.wizard.busy = false; }
 }
 

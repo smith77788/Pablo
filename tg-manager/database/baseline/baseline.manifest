@@ -404,3 +404,4 @@ schema_v435_scheduled_posts.sql
 schema_v436_community_builder.sql
 schema_v437_brain_import.sql
 schema_v438_community_i18n.sql
+schema_v439_community_create_group.sql

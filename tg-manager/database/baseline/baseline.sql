@@ -3261,6 +3261,24 @@ CREATE SEQUENCE public.cb_companies_id_seq
 ALTER SEQUENCE public.cb_companies_id_seq OWNED BY public.cb_companies.id;
 
 --
+-- Name: cb_create_receipts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.cb_create_receipts (
+    op_id bigint NOT NULL,
+    owner_id bigint NOT NULL,
+    account_id bigint,
+    title text DEFAULT ''::text NOT NULL,
+    status text DEFAULT 'creating'::text NOT NULL,
+    tg_chat_id bigint,
+    community_id bigint,
+    error text DEFAULT ''::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT cb_create_receipts_status_check CHECK ((status = ANY (ARRAY['creating'::text, 'created'::text, 'failed'::text])))
+);
+
+--
 -- Name: cb_deploy_items; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -16630,6 +16648,13 @@ ALTER TABLE ONLY public.cb_companies
     ADD CONSTRAINT cb_companies_pkey PRIMARY KEY (id);
 
 --
+-- Name: cb_create_receipts cb_create_receipts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_create_receipts
+    ADD CONSTRAINT cb_create_receipts_pkey PRIMARY KEY (op_id);
+
+--
 -- Name: cb_deploy_items cb_deploy_items_community_id_item_key_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -20557,6 +20582,12 @@ CREATE INDEX idx_cb_brain_pending ON public.cb_brain_messages USING btree (commu
 --
 
 CREATE INDEX idx_cb_communities_chat ON public.cb_communities USING btree (tg_chat_id);
+
+--
+-- Name: idx_cb_create_receipts_owner; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_cb_create_receipts_owner ON public.cb_create_receipts USING btree (owner_id, created_at DESC);
 
 --
 -- Name: idx_cb_edges_comm; Type: INDEX; Schema: public; Owner: -
