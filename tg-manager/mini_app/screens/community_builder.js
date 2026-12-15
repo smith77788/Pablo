@@ -443,7 +443,7 @@ async function cbLoadOps() {
 function _cbMark() { CB.dirty = true; CB.configRevision = (CB.configRevision || 0) + 1; CB.preview = null; CB.force = []; const b = document.getElementById('cb-save-bar'); if (b) b.style.display = ''; }
 
 async function cbReviewChanges() {
-  if (CB.reviewBusy) return;
+  if (CB.reviewBusy || CB.configSaveBusy) return;
   CB.reviewBusy = true;
   const cid = Number(CB.com.id), scope = _editorAuth(), revision = CB.configRevision || 0;
   const active = () => Number(CB.com?.id) === cid && scope === _editorAuth();
@@ -601,7 +601,7 @@ async function cbPostDel(i, j) {
   CB.cfg.sections[i].posts.splice(j, 1); _cbMark(); cbPaneStructure();
 }
 async function cbSaveConfig() {
-  if (CB.configSaveBusy) return;
+  if (CB.configSaveBusy || CB.reviewBusy) return;
   CB.configSaveBusy = true;
   const cid = Number(CB.com.id), scope = _editorAuth(), revision = CB.configRevision || 0;
   const active = () => Number(CB.com?.id) === cid && scope === _editorAuth();
@@ -617,7 +617,7 @@ async function cbSaveConfig() {
   finally { CB.configSaveBusy = false; }
 }
 
-function cbDiscard() { CB.cfg = JSON.parse(JSON.stringify(CB.com.config)); CB.dirty = false; CB.preview = null; CB.force = []; cbPaneStructure(); }
+function cbDiscard() { if(CB.configSaveBusy || CB.reviewBusy) { toast('Дождитесь завершения сохранения и проверки'); return; } CB.configRevision = (CB.configRevision || 0) + 1; CB.cfg = JSON.parse(JSON.stringify(CB.com.config)); CB.dirty = false; CB.preview = null; CB.force = []; cbPaneStructure(); }
 
 // ── Шаблоны ─────────────────────────────────────────────────────────────────
 function cbPaneTemplates() {
@@ -664,15 +664,28 @@ async function cbDesign() {
   } catch (e) { out.innerHTML = errHtml(errRu(e, 'Не удалось спроектировать'), 'cbDesign()'); }
 }
 async function cbDesignApply() {
-  if (!CB.designed) return;
-  if (!await askConfirm('Заменить конфигурацию этого сообщества спроектированной? Разделы с теми же ключами останутся теми же темами в Telegram. В группе ничего не изменится до запуска развёртывания.')) return;
+  if (!CB.designed || CB.configSaveBusy || CB.reviewBusy) return;
+  const cid = Number(CB.com.id), scope = _editorAuth(), revision = CB.configRevision || 0;
+  const config = JSON.parse(JSON.stringify(CB.designed));
+  const active = () => Number(CB.com?.id) === cid && scope === _editorAuth();
+  if (!await askConfirm('Заменить конфигурацию этого сообщества спроектированной? Темы с теми же ключами сохранятся. Изменения в Telegram потребуют отдельного применения.')) return;
+  if (!active() || (CB.configRevision || 0) !== revision || CB.configSaveBusy || CB.reviewBusy) return;
+  CB.configSaveBusy = true;
   try {
-    const r = await api(_cbPath('/config'), {method: 'PUT', body: JSON.stringify({config: CB.designed})});
-    CB.com.config = r.config; CB.cfg = JSON.parse(JSON.stringify(r.config)); CB.dirty = false; CB.preview = null; CB.force = [];
-    toast('✅ Конфигурация применена. Проверьте план развёртывания.');
-    cbTab('deploy');
-  } catch (e) { toast('⚠️ ' + errRu(e)); }
+    const r = await api('/api/miniapp/cb/community/' + cid + '/config',
+      {method:'PUT',body:JSON.stringify({config}),editorScope:scope,editorActive:active});
+    if (!active()) return;
+    CB.com.config = r.config; CB.preview = null; CB.force = [];
+    if ((CB.configRevision || 0) === revision) {
+      CB.cfg = JSON.parse(JSON.stringify(r.config)); CB.dirty = false;
+      CB.configRevision = revision + 1;
+      toast('✅ Конфигурация сохранена. Проверьте изменения.');
+      cbTab('structure');
+    } else toast('Новые правки сохранены в редакторе. Проверьте их перед применением.');
+  } catch(e) { if(active()) toast('⚠️ ' + errRu(e)); }
+  finally { CB.configSaveBusy = false; }
 }
+
 async function cbDesignSave() {
   if (!CB.designed) return;
   try {
@@ -685,15 +698,25 @@ async function _cbReloadTemplates() {
   try { CB.overview = await api('/api/miniapp/cb/overview'); } catch (e) { /* список шаблонов обновится при следующем входе */ }
 }
 async function cbApplyTemplate(i) {
-  const t = CB.overview.templates[i];
-  if (!await askConfirm(`Применить шаблон «${t.title}»? Текущая конфигурация этого сообщества будет заменена (несохранённые правки пропадут).`)) return;
+  if (CB.configSaveBusy || CB.reviewBusy) return;
+  const t = CB.overview.templates[i], cid = Number(CB.com.id), scope = _editorAuth(), revision = CB.configRevision || 0;
+  const active = () => Number(CB.com?.id) === cid && scope === _editorAuth();
+  if (!await askConfirm('Применить шаблон «' + t.title + '»? Конфигурация будет заменена; новый ключ раздела создаст новую тему при применении.')) return;
+  if (!active() || (CB.configRevision || 0) !== revision || CB.configSaveBusy || CB.reviewBusy) return;
+  CB.configSaveBusy = true;
   try {
-    const r = await api(_cbPath('/apply_template'), {method: 'POST', body: JSON.stringify({template_key: t.key})});
-    CB.com.config = r.config; CB.com.template_key = t.key; CB.cfg = JSON.parse(JSON.stringify(r.config)); CB.dirty = false; CB.preview = null; CB.force = [];
-    toast('✅ Шаблон применён. Проверьте структуру и запустите развёртывание.');
-    cbPaneTemplates();
-  } catch (e) { toast('⚠️ ' + errRu(e)); }
+    const r = await api('/api/miniapp/cb/community/' + cid + '/apply_template',
+      {method:'POST',body:JSON.stringify({template_key:t.key}),editorScope:scope,editorActive:active});
+    if (!active()) return;
+    CB.com.config = r.config; CB.com.template_key = t.key; CB.preview = null; CB.force = [];
+    if ((CB.configRevision || 0) === revision) {
+      CB.cfg = JSON.parse(JSON.stringify(r.config)); CB.dirty = false; CB.configRevision = revision + 1;
+      toast('✅ Шаблон сохранён. Проверьте изменения.'); cbTab('structure');
+    } else toast('Новые правки остались в редакторе. Проверьте их перед применением.');
+  } catch(e) { if(active()) toast('⚠️ ' + errRu(e)); }
+  finally { CB.configSaveBusy = false; }
 }
+
 async function cbExportTemplate(i) {
   const t = CB.overview.templates[i];
   try {
@@ -1805,36 +1828,40 @@ async function cbBrainScheduleArchive(button) {
   if (!context.active() || CB.brainWrite?.scope === context.scope) return;
   const calls = (CB.brainSources || []).reduce((n,s) => n + Number(s.calls_left || 0), 0);
   if (!await askConfirm('Разрешить передачу архива подключённой ИИ-модели и ежечасный разбор куратором? Оценка — до ' + calls + ' вызовов для оставшихся фрагментов. Материалы сначала попадут вам на проверку.')) return;
-  if (!context.active()) return;
+  if (!context.active() || CB.brainWrite?.scope === context.scope) return;
+  const task = {scope:context.scope}; CB.brainWrite = task;
   button.disabled = true;
   try {
     await api(context.path + '/brain/import/schedule',{method:'POST',body:JSON.stringify({consent:true}),
       editorScope:context.scope,editorActive:context.active});
     if(context.active()) { toast('✅ Фоновый разбор разрешён. Результаты — в «Администрации».'); await cbPaneBrain(); }
   } catch(e) { if(context.active()) toast('⚠️ ' + errRu(e)); }
-  finally { if(button.isConnected) button.disabled = false; }
+  finally { if(CB.brainWrite === task) CB.brainWrite = null; if(button.isConnected) button.disabled = false; }
 }
 
 async function cbBrainPauseArchive(button) {
   const context = cbBrainArchiveContext();
-  if(!context.active()) return;
+  if(!context.active() || CB.brainWrite?.scope === context.scope) return;
+  const task = {scope:context.scope}; CB.brainWrite = task;
   button.disabled = true;
   try {
     await api(context.path + '/brain/import/schedule',{method:'POST',body:JSON.stringify({pause:true}),
       editorScope:context.scope,editorActive:context.active});
     if(context.active()) { toast('Архивы приостановлены'); await cbPaneBrain(); }
   } catch(e) { if(context.active()) toast('⚠️ ' + errRu(e)); }
-  finally { if(button.isConnected) button.disabled = false; }
+  finally { if(CB.brainWrite === task) CB.brainWrite = null; if(button.isConnected) button.disabled = false; }
 }
 
 async function cbBrainRemoveArchive(index) {
   const context = cbBrainArchiveContext(), source = (CB.brainSources || [])[index];
-  if(!source || !context.active()) return;
+  if(!source || !context.active() || CB.brainWrite?.scope === context.scope) return;
   if(!await askConfirm('Удалить архив «' + source.title + '» и его предложения на проверке? Одобренные материалы и журнал решений останутся.')) return;
-  if(!context.active()) return;
+  if(!context.active() || CB.brainWrite?.scope === context.scope) return;
+  const task = {scope:context.scope}; CB.brainWrite = task;
   try {
     await api(context.path + '/brain/import/' + Number(source.id), {method:'DELETE',
       editorScope:context.scope,editorActive:context.active});
     if(context.active()) await cbPaneBrain();
   } catch(e) { if(context.active()) toast('⚠️ ' + errRu(e)); }
+  finally { if(CB.brainWrite === task) CB.brainWrite = null; }
 }
