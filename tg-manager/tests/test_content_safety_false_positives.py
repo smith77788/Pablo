@@ -171,9 +171,8 @@ def test_content_watch_hits_include_human_reason():
 
 def test_mini_app_api_block_shows_reason():
     """HTTP-отказ ai_comment называет правило, не голое «заблокировано»."""
-    from pathlib import Path as _P
-    src = (_P(__file__).resolve().parents[1] / "services" / "mini_app_api.py").read_text("utf-8")
-    block = src.split('surface="ai_comment"', 1)[1].split("has_acc", 1)[0]
+    from tests.miniapp_source import api_source
+    block = api_source().split('surface="ai_comment"', 1)[1].split("has_acc", 1)[0]
     assert "explain_safe" in block and "правило" in block
 
 
@@ -198,7 +197,7 @@ def test_toggle_defaults_to_enabled():
 
 def test_settings_api_exposes_content_safety_toggle():
     """Настройки Mini App читают и переключают тумбрер content_safety."""
-    from pathlib import Path as _P
-    src = (_P(__file__).resolve().parents[1] / "services" / "mini_app_api.py").read_text("utf-8")
+    from tests.miniapp_source import api_source
+    src = api_source()
     assert '"content_safety"' in src
     assert "set_enabled" in src and "is_enabled" in src
