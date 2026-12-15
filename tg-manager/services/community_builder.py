@@ -1183,3 +1183,33 @@ async def run_club_invites(pool: asyncpg.Pool, tg, *, owner_id: int, params: dic
     return {"status": status, "ok": made, "failed": failed,
             "summary": f"🔐 Клуб «{club['title']}»: ссылок {made}, доставлено в ЛС {delivered}"
                        + (f", ошибок {failed}" if failed else "")}
+
+
+# ── Автосоздание группы сообщества (операция community_create_group) ─────────
+# Отметка создания живёт в cb_create_receipts: одна строка на операцию. Нельзя
+# отметить ДО создания (id появляется с группой), поэтому окно сжато до «занять
+# строку 'creating' → создать → вписать chat_id». Строка 'creating' без chat_id
+# на повторе означает обрыв: группа могла быть создана, и второй раз мы её НЕ
+# создаём — потерянная группа дешевле второй, брошенной.
+
+async def create_receipt(pool, op_id: int) -> Optional[dict[str, Any]]:
+    r = await pool.fetchrow("SELECT * FROM cb_create_receipts WHERE op_id=$1", op_id)
+    return dict(r) if r else None
+
+
+async def claim_create(pool, op_id: int, owner_id: int, account_id: int, title: str) -> bool:
+    """Занять строку создания ДО вызова Telegram. False — строка уже есть
+    (повтор): создавать нельзя."""
+    res = await pool.execute(
+        "INSERT INTO cb_create_receipts(op_id, owner_id, account_id, title, status) "
+        "VALUES($1,$2,$3,$4,'creating') ON CONFLICT (op_id) DO NOTHING",
+        op_id, owner_id, account_id, (title or "")[:128])
+    return res == "INSERT 0 1"
+
+
+async def settle_create(pool, op_id: int, *, tg_chat_id: int | None = None,
+                        community_id: int | None = None, error: str = "") -> None:
+    await pool.execute(
+        "UPDATE cb_create_receipts SET status=$2, tg_chat_id=$3, community_id=$4, error=$5, updated_at=now() "
+        "WHERE op_id=$1",
+        op_id, "created" if tg_chat_id else "failed", tg_chat_id, community_id, (error or "")[:500])

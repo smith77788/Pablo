@@ -18,3 +18,4 @@ CREATE TABLE IF NOT EXISTS cb_translations (
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_cb_translations_created ON cb_translations(created_at);
+

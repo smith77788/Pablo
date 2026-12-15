@@ -114,12 +114,21 @@ def setup_routes(app: web.Application, pool) -> None:
                 bot_username = await _bot_username(tg)
             finally:
                 await sess.close()
+            acc_rows = await pool.fetch(
+                "SELECT id, phone, first_name, username FROM tg_accounts "
+                "WHERE owner_id=$1 AND is_active AND session_str IS NOT NULL "
+                "ORDER BY last_used DESC NULLS LAST LIMIT 100", uid)
+            accounts = [{"id": r["id"],
+                         "label": (r["first_name"] or "").strip()
+                                  or ("@" + r["username"] if r["username"] else "")
+                                  or r["phone"] or f"#{r['id']}"}
+                        for r in acc_rows]
             return _json_resp({"communities": communities, "candidates": candidates,
                                "templates": await cb.list_templates(pool, uid),
                                "bot_username": bot_username, "parts": cb.PARTS,
                                "required_rights": list(cb.REQUIRED_BOT_RIGHTS.values()),
                                "kinds": ct.TEMPLATE_KINDS, "langs": ci.catalog(),
-                               "default_lang": ci.DEFAULT_LANG})
+                               "default_lang": ci.DEFAULT_LANG, "accounts": accounts})
         except Exception:
             log.exception("cb_overview uid=%s", uid)
             return _err(_INTERNAL_ERROR, 500)
@@ -350,6 +359,35 @@ def setup_routes(app: web.Application, pool) -> None:
         except ct.ConfigError as e:
             return _err(str(e), 400)
         return _json_resp({"ok": True, **res})
+
+    async def cb_create_group(request: web.Request) -> web.Response:
+        """«Создать группу за меня»: ставит операцию, которая аккаунтом владельца
+        создаёт форум-супергруппу, вводит бота администратором и запускает
+        развёртывание. Само создание необратимо и выполняется воркером —
+        поэтому только по явному действию владельца (эта ручка) и с отметкой
+        идемпотентности внутри операции."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        data = await _body(request)
+        tkey = str(data.get("template_key") or "infragram_society")
+        if not await cb.get_template(pool, uid, tkey):
+            return _err("Шаблон не найден", 404)
+        has_acc = await _safe_fetchval(
+            pool, "SELECT 1 FROM tg_accounts WHERE owner_id=$1 AND is_active AND session_str IS NOT NULL LIMIT 1", uid)
+        if not has_acc:
+            return _err("Нет активного аккаунта: добавьте аккаунт, которым бот создаст группу", 400)
+        params = {"template_key": tkey, "lang": ci.norm_lang(data.get("lang")),
+                  "title": str(data.get("title") or "").strip()[:128],
+                  "description": str(data.get("description") or "").strip()[:255]}
+        acc_id = _int(data.get("account_id"))
+        if acc_id is not None:
+            if not await _safe_fetchval(
+                    pool, "SELECT 1 FROM tg_accounts WHERE id=$1 AND owner_id=$2 AND is_active", acc_id, uid):
+                return _err("Аккаунт не найден", 404)
+            params["account_id"] = acc_id
+        op_id = await _submit(uid, "community_create_group", params)
+        return _json_resp({"ok": True, "op_id": op_id})
 
     def _only_force(data: dict[str, Any]) -> tuple[list[str] | None, list[str] | None]:
         only = [p for p in (data.get("only") or []) if p in cb.PARTS] or None
@@ -1266,6 +1304,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/cb/design", cb_design)
     app.router.add_post("/api/miniapp/cb/inspect", cb_inspect)
     app.router.add_post("/api/miniapp/cb/community", cb_create)
+    app.router.add_post("/api/miniapp/cb/create_group", cb_create_group)
     app.router.add_get("/api/miniapp/cb/community/{cid}", cb_get)
     app.router.add_put("/api/miniapp/cb/community/{cid}/config", cb_config_put)
     app.router.add_post("/api/miniapp/cb/community/{cid}/apply_template", cb_apply_template)

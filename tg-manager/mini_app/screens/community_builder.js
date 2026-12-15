@@ -125,9 +125,10 @@ async function cbLoadOverview() {
 
 function cbWizardStart() {
   CB.wizard = {step: 1, chat: '', check: null, template: 'infragram_society',
-               lang: (CB.overview || {}).default_lang || 'ru'};
+               lang: (CB.overview || {}).default_lang || 'ru', mode: 'auto', account: ''};
   cbWizardRender();
 }
+function cbWizardMode(m) { CB.wizard.mode = m; CB.wizard.check = null; cbWizardRender(); }
 
 function _cbAddBotLink() {
   const u = (CB.overview || {}).bot_username;
