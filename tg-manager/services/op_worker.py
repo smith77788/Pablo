@@ -21920,7 +21920,7 @@ async def _exec_community_create_group(
             # Форум не включился — без тем развернуть сообщество нельзя.
             await cb.settle_create(pool, op_id, tg_chat_id=tg_chat_id,
                                    error="форум-режим не включился")
-            return {"status": "partial", "ok": 1,
+            return {"status": "partial", "ok": 1, "failed": 1,
                     "summary": "🏛 Группа создана, но «Темы» не включились. Включите их в настройках "
                                "группы вручную, затем привяжите группу через «Проверить группу»."}
 
@@ -21929,7 +21929,7 @@ async def _exec_community_create_group(
         if not admin.get("ok"):
             await cb.settle_create(pool, op_id, tg_chat_id=tg_chat_id,
                                    error="бот не стал админом: " + str(admin.get("error"))[:120])
-            return {"status": "partial", "ok": 1,
+            return {"status": "partial", "ok": 1, "failed": 1,
                     "summary": "🏛 Группа создана, но бот не получил права администратора "
                                f"({str(admin.get('error'))[:80]}). Выдайте их вручную и привяжите группу."}
         await _mark_progress(pool, op_id, 2)
