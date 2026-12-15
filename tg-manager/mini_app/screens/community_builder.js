@@ -366,12 +366,50 @@ function _cbSecOptions(sel, withEmpty) {
 }
 
 // ── Обзор ───────────────────────────────────────────────────────────────────
+// Единственный следующий шаг: чтобы владелец всегда знал, что делать дальше,
+// а не искал нужную вкладку среди восемнадцати. Чистая функция (состояние +
+// аналитика → один шаг) — её проверяет tests/test_community_builder_next_step.py.
+function _cbNextStep(c, st) {
+  const info = (c && c.chat_info) || {};
+  const m = (st && st.members) || {};
+  const problems = info.problems || [];
+  if (c && (c.status === 'draft' || !c.last_deploy_at)) {
+    return {icon: '🚀', title: 'Следующий шаг: развернуть сообщество',
+      text: 'Структура готова. Разверните её — в группе создадутся темы, правила и стартовые материалы.',
+      btn: '🚀 Развернуть', fn: "cbTab('deploy')"};
+  }
+  if (problems.length) {
+    return {icon: '⚠️', title: 'Следующий шаг: устранить проблемы группы',
+      text: problems[0], btn: '🔄 Проверить группу', fn: "cbTab('deploy')"};
+  }
+  if ((m.members ?? 0) <= 1) {
+    return {icon: '👥', title: 'Следующий шаг: пригласить участников',
+      text: 'Сообщество развёрнуто. Пригласите первых участников — без людей разделы и материалы не оживут.',
+      btn: '👥 Участники', fn: "cbTab('members')"};
+  }
+  if (st && (st.inactive_sections || []).length) {
+    return {icon: '✨', title: 'Следующий шаг: оживить разделы',
+      text: `${st.inactive_sections.length} раздел(ов) без активности за 30 дней. Добавьте материалы или запустите ИИ-контент.`,
+      btn: '✨ Контент', fn: "cbTab('ai')"};
+  }
+  return {icon: '✅', title: 'Всё идёт хорошо',
+    text: 'Сообщество развёрнуто и активно. Загляните в «Контент» и «Знания», чтобы поддерживать его живым.',
+    btn: null, fn: null};
+}
+
 async function cbPaneDash() {
   const c = CB.com, r = c.last_result || {}, info = c.chat_info || {};
   let st = null;
   try { st = await api(_cbPath('/analytics?days=30')); } catch (e) { st = null; }
   const m = (st && st.members) || {};
-  let h = UI.stats([
+  const ns = _cbNextStep(c, st);
+  let h = _cbCard(`<div style="display:flex;gap:10px;align-items:flex-start">` +
+    `<div style="font-size:22px;line-height:1">${ns.icon}</div><div style="flex:1">` +
+    `<div style="font-weight:600">${esc(ns.title)}</div>` +
+    `<div style="color:var(--hint);font-size:var(--fs-sm);margin-top:2px">${esc(ns.text)}</div>` +
+    (ns.btn ? `<div style="margin-top:8px">${_cbBtn(ns.btn, ns.fn)}</div>` : '') +
+    `</div></div>`);
+  h += UI.stats([
     {ico: '👥', label: 'Участников', value: m.members ?? null, sub: m.new_7d ? `+${m.new_7d} за неделю` : ''},
     {ico: '💬', label: 'Активных за 7 дней', value: m.active_7d ?? null},
     {ico: '✅', label: 'Верифицировано', value: m.verified ?? null, sub: m.profiles ? `профилей: ${m.profiles}` : ''},
