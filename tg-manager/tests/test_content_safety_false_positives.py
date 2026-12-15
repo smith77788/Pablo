@@ -194,3 +194,11 @@ def test_toggle_defaults_to_enabled():
     from services import content_safety as cs
     assert cs.is_enabled() is True
     assert cs.scan_text("how to make a bomb and kill them all").blocked
+
+
+def test_settings_api_exposes_content_safety_toggle():
+    """Настройки Mini App читают и переключают тумбрер content_safety."""
+    from pathlib import Path as _P
+    src = (_P(__file__).resolve().parents[1] / "services" / "mini_app_api.py").read_text("utf-8")
+    assert '"content_safety"' in src
+    assert "set_enabled" in src and "is_enabled" in src
