@@ -327,3 +327,21 @@ def test_concurrent_extractors_commit_once(pool, community, monkeypatch):
     assert sum(len(x) for x in results) == 1
     assert _run(pool.fetchval("SELECT count(*) FROM cb_agent_actions WHERE community_id=$1 AND kind='kb_candidate'",
                               community["id"])) == 1
+
+
+def test_archive_pass_is_bounded_and_resumes_all_remaining_chunks(pool, community, monkeypatch):
+    from services import community_brain_import as bi
+    text = "".join(("PART_%03d " % i).ljust(3000, str(i % 10)) for i in range(30))
+    source = _run(bi.import_export(pool, community["id"], dict(_export(), messages=[
+        dict(_export()["messages"][1], text=text)])))
+    calls = _fake_ai(monkeypatch, "[]")
+    remaining = lambda: _run(pool.fetchval(
+        "SELECT count(*) FROM cb_brain_imported WHERE source_id=$1 AND processed_at IS NULL", source["source_id"]))
+    rounds = 0
+    while remaining():
+        before = len(calls)
+        _run(bi.extract_imported(pool, community, max_batches=2))
+        assert 0 < len(calls) - before <= 2
+        rounds += 1
+        assert rounds < 20
+    assert rounds > 1 and len(calls) == len(set(calls))

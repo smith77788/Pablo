@@ -35,6 +35,7 @@ import hashlib
 import json
 import logging
 import re
+import time
 from datetime import datetime, timezone
 from contextlib import AsyncExitStack
 from typing import Any, Iterable, Optional
@@ -407,13 +408,15 @@ def _batch_key(source_id: int, batch) -> str:
     return f"import-progress:v2:{source_id}:{digest}"
 
 
-async def extract_imported(pool: asyncpg.Pool, com: dict[str, Any], *, max_threads: int = 30
+async def extract_imported(pool: asyncpg.Pool, com: dict[str, Any], *, max_threads: int = 30, max_batches: int = 12
                            ) -> list[dict[str, Any]]:
     """Persist review proposals and exact batch progress in one transaction."""
     from services import ai_gateway
     from services import community_brain as brain
     from services import community_agents as agents
     cid = com["id"]
+    calls_left = max(1, min(int(max_batches), 12))
+    deadline = time.monotonic() + 180
     if not await pool.fetchval("SELECT id FROM cb_communities WHERE id=$1 AND owner_id=$2", cid, com["owner_id"]):
         return []
     keys = await pool.fetch(
@@ -459,6 +462,9 @@ async def extract_imported(pool: asyncpg.Pool, com: dict[str, Any], *, max_threa
                 sid, cid, com["owner_id"], _PROGRESS_AGENT, f"import-hold:{sid}")
             if not allowed:
                 break
+            if calls_left <= 0 or time.monotonic() >= deadline:
+                return out
+            calls_left -= 1
             numbered, lines = {}, []
             for n_thread, (_, messages) in enumerate(batch, 1):
                 people = {}
