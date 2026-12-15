@@ -425,18 +425,20 @@ async def fetch_via_account(pool: asyncpg.Pool, owner_id: int, community_id: int
     Аккаунт берётся конкретный (тот, что в чате), под той же арендой, что у
     операций: живое подключение не должно пересечься с операцией на этой же
     сессии. Только чтение: ни вступлений, ни сообщений."""
+    from database import db as _db
     from services import account_manager
     from services import op_worker as _opw
     from services.parser import flood_seconds, explain_parse_error
 
-    acc = await pool.fetchrow("SELECT * FROM tg_accounts WHERE id=$1 AND owner_id=$2", int(account_id), owner_id)
-    if not acc:
+    # Через общую дверь: id/устройство/прокси, без которых клиент выходит
+    # в Telegram другим человеком (храповик test_no_new_adhoc_account_selects).
+    acc_d = await _db.get_account_for_telethon(pool, int(account_id), owner_id)
+    if not acc_d:
         return {"ok": False, "error": "Аккаунт не найден"}
     if not await _opw.try_claim_account(int(account_id)):
         return {"ok": False, "error": "Аккаунт сейчас занят операцией — повторите позже"}
     client = None
     try:
-        acc_d = dict(acc)
         client = account_manager._make_client(acc_d["session_str"], acc_d)
         await asyncio.wait_for(client.connect(), timeout=15)
         dialogs = await asyncio.wait_for(client.get_dialogs(limit=500), timeout=60)
