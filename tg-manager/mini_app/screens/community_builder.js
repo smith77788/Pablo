@@ -365,7 +365,7 @@ function cbPaneDeploy() {
 function cbShowSkip() { CB.showSkip = true; cbPaneDeploy(); }
 function cbTogglePart(k) {
   CB.parts = CB.parts.includes(k) ? CB.parts.filter(x => x !== k) : CB.parts.concat([k]);
-  CB.preview = null;
+  CB.preview = null; CB.force = [];
 }
 function cbToggleForce(i) {
   const k = CB.preview.items[i].key;
@@ -457,9 +457,10 @@ async function cbReviewChanges() {
       CB.cfg = JSON.parse(JSON.stringify(r.config)); CB.dirty = false; CB.preview = null; CB.force = [];
     }
     CB.preview = null; CB.force = [];
+    const parts = JSON.stringify(CB.parts);
     const preview = await api('/api/miniapp/cb/community/' + cid + '/preview',
       {method:'POST', body:JSON.stringify({only:CB.parts,force_keys:[]}), editorScope:scope,editorActive:active});
-    if (!active() || (CB.configRevision || 0) !== revision) return;
+    if (!active() || (CB.configRevision || 0) !== revision || parts !== JSON.stringify(CB.parts)) return;
     CB.preview = preview;
     cbTab('deploy');
   } catch (e) { if (active()) toast('⚠️ ' + errRu(e, 'Не удалось проверить изменения')); }
@@ -904,7 +905,7 @@ async function cbPaneAi() {
   h += '<div class="sec">Черновики на проверке</div>' + ((ai.drafts || []).length ? ai.drafts.map(x => _cbDraftCard(x)).join('') : '<div class="empty">Нет черновиков</div>');
   h += '<div class="sec">Контент-план</div>' + _cbCard(
     ((ins.content_plan || []).length ? ins.content_plan.map((p, i) =>
-      `<div style="padding:4px 0">${esc(p.date)} · ${esc(p.section)} · ${esc(p.kind_label)}${p.topic ? '<br><b>' + esc(p.topic) + '</b>' : ''} ${UI.button('🤖 Черновик', 'cbPlanDraft', i)}</div>`).join('') : _cbHint('Плана нет')) +
+      `<div style="padding:4px 0">${esc(p.date)} · ${esc(p.section)} · ${esc(p.kind_label)}${p.topic ? '<br><b>' + esc(p.topic) + '</b>' : ''}${p.kb_article_id ? '<br>📚 ' + esc(p.kb_title || ('Материал #' + p.kb_article_id)) : ''} ${UI.button('🤖 Черновик', 'cbPlanDraft', i)}</div>`).join('') : _cbHint('Плана нет')) +
     _cbBtn('📅 Составить план на неделю', 'cbAiPlan()', 'sec'));
   h += '<div class="sec">Интересы участников</div>' + _cbCard((ins.interests || []).length ? ins.interests.map(i => `${esc(i.label)} <span style="color:var(--hint)">${i.count}</span>`).join(' · ') : _cbHint('Появятся, когда участники заполнят профили (/me).'));
   if ((ins.structure_tips || []).length) h += '<div class="sec">Улучшения структуры</div>' + ins.structure_tips.map(s => _cbCard(esc(s))).join('');
@@ -1736,6 +1737,7 @@ async function cbBrainAsk() {
 // История чужого чата: отдельно от шаблонов и без автоматической публикации.
 function cbBrainImportHtml(d) {
   const sources = d.imports || [];
+  if (d.import_enabled === false) return _cbCard(_cbHint('Загрузка архивов появится после завершения обновления обработчиков. Существующая база знаний доступна.'));
   let h = '<div class="sec">📚 Архив переписки</div>' + _cbCard(
     _cbHint('Telegram Desktop → меню чата → Экспорт истории чата → JSON без медиа. Выберите result.json. До 25 МБ на файл; большую историю можно загрузить несколькими экспортами по датам. Повторные сообщения не дублируются.') +
     '<label class="chk-row" style="display:flex;min-height:44px"><input id="cb-brain-consent" type="checkbox"> Есть разрешение владельца чата на перенос знаний. Я проверил архив на чужие персональные данные.</label>' +

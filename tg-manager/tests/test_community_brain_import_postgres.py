@@ -280,3 +280,50 @@ def test_approved_knowledge_drives_plan_and_draft(pool, community, monkeypatch):
     assert article["body"] in calls[0]
     assert draft["status"] == "draft"
     assert any(s["source"] == "База знаний" and s["title"] == article["title"] for s in draft["sources"])
+
+
+def test_deletion_during_model_stops_remaining_batches(pool, community, monkeypatch):
+    from services import community_brain_import as bi, ai_gateway
+    source = _run(bi.import_export(pool, community["id"], dict(_export(), messages=[
+        dict(_export()["messages"][1], text="a" * 30000)])))
+    calls = []
+    async def delete_during_first(prompt, **kw):
+        calls.append(prompt)
+        await pool.execute("DELETE FROM cb_brain_sources WHERE id=$1", source["source_id"])
+        return "[]"
+    monkeypatch.setattr(ai_gateway, "complete", delete_during_first)
+    assert _run(bi.extract_imported(pool, community)) == []
+    assert len(calls) == 1
+    assert _run(pool.fetchval("SELECT count(*) FROM cb_agent_actions WHERE community_id=$1", community["id"])) == 0
+
+
+def test_same_heading_in_long_post_keeps_distinct_knowledge(pool, community, monkeypatch):
+    from services import community_brain_import as bi
+    _run(bi.import_export(pool, community["id"], dict(_export(), messages=[
+        dict(_export()["messages"][1], text="a" * 30000)])))
+    counter = [0]
+    def answer(prompt):
+        counter[0] += 1
+        return json.dumps([{"title": "Практические рекомендации",
+                            "body": ("Разное знание из части %d. " % counter[0]) * 8,
+                            "kind": "howto", "sources": [1]}])
+    _fake_ai(monkeypatch, answer)
+    candidates = _run(bi.extract_imported(pool, community))
+    assert counter[0] > 1 and len(candidates) == counter[0]
+    assert len({c["body"] for c in candidates}) == counter[0]
+    assert _run(pool.fetchval("SELECT count(*) FROM cb_agent_actions WHERE community_id=$1 AND kind='kb_candidate'",
+                              community["id"])) == counter[0]
+
+
+def test_concurrent_extractors_commit_once(pool, community, monkeypatch):
+    import asyncio
+    from services import community_brain_import as bi
+    _run(bi.import_export(pool, community["id"], _export()))
+    _fake_ai(monkeypatch, json.dumps([{"title": "Один кандидат",
+        "body": "Содержательный ответ с проверенным источником. " * 8, "kind": "howto", "sources": [1, 2]}]))
+    async def both():
+        return await asyncio.gather(bi.extract_imported(pool, community), bi.extract_imported(pool, community))
+    results = _run(both())
+    assert sum(len(x) for x in results) == 1
+    assert _run(pool.fetchval("SELECT count(*) FROM cb_agent_actions WHERE community_id=$1 AND kind='kb_candidate'",
+                              community["id"])) == 1

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import asyncio
+import os
 from datetime import datetime, timezone
 from typing import Any
 
@@ -863,12 +864,16 @@ def setup_routes(app: web.Application, pool) -> None:
         return _json_resp({"stats": await brain.stats(pool, com), "brain_sections": s.get("brain_sections") or [],
                            "experts": await brain.experts(pool, cid, limit=20),
                            "imports": await brain_import.list_sources(pool, cid),
-                           "import_max_bytes": brain_import.MAX_UPLOAD_BYTES})
+                           "import_max_bytes": brain_import.MAX_UPLOAD_BYTES,
+                           "import_enabled": os.getenv("CB_ARCHIVE_UPLOAD_ENABLED", "0") == "1"})
 
     async def cb_brain_upload(request: web.Request) -> web.Response:
         uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
+        # Enable only after all pre-import-consent workers have stopped.
+        if os.getenv("CB_ARCHIVE_UPLOAD_ENABLED", "0") != "1":
+            return _err("Импорт временно недоступен: обновление обработчиков ещё не завершено.", 503)
         if request.content_type != "multipart/form-data":
             return _err("Выберите JSON-файл экспорта Telegram Desktop.", 415)
         lock_key = f"cb-brain-import:{uid}"

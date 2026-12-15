@@ -450,10 +450,15 @@ async def extract_imported(pool: asyncpg.Pool, com: dict[str, Any], *, max_threa
         for marker, batch in zip(batch_keys, batches):
             if marker in done:
                 continue
-            if await pool.fetchval(
-                    """SELECT id FROM cb_agent_actions WHERE community_id=$1 AND agent_key=$2
-                       AND dedup_key=$3 AND status='proposed'""", cid, _PROGRESS_AGENT, f"import-hold:{sid}"):
-                return out
+            allowed = await pool.fetchval(
+                """SELECT s.id FROM cb_brain_sources s
+                   JOIN cb_communities c ON c.id=s.community_id
+                   WHERE s.id=$1 AND s.community_id=$2 AND c.owner_id=$3
+                   AND NOT EXISTS(SELECT 1 FROM cb_agent_actions h
+                     WHERE h.community_id=$2 AND h.agent_key=$4 AND h.dedup_key=$5 AND h.status='proposed')""",
+                sid, cid, com["owner_id"], _PROGRESS_AGENT, f"import-hold:{sid}")
+            if not allowed:
+                break
             numbered, lines = {}, []
             for n_thread, (_, messages) in enumerate(batch, 1):
                 people = {}
@@ -501,8 +506,8 @@ async def extract_imported(pool: asyncpg.Pool, com: dict[str, Any], *, max_threa
                     candidate.update(section_key="", origin="import", source_id=sid, contributors=[])
                     candidate["sources"] = [{"archive": titles[sid], "message_id": m["ext_message_id"],
                                               "link": "", "quote": m["text"][:200]} for m in sources]
-                    identity = [candidate["title"].strip().casefold(),
-                                sorted({m["ext_message_id"] for m in sources})]
+                    identity = [candidate["title"].strip().casefold(), candidate["body"].strip(),
+                                sorted({(m["ext_message_id"], m.get("_offset", 0)) for m in sources})]
                     digest = hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
                     proposed = await agents.propose(
                         conn, cid, "knowledge_curator", "kb_candidate", candidate["title"],
