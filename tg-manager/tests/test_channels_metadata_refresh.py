@@ -54,12 +54,21 @@ def _dialog(cid, title, username, members, *, admin=False, creator=False):
     }
 
 
-def _run_reclassify(dialogs_by_acc, prune=False):
+def _run_reclassify(dialogs_by_acc, prune=False, *, full=None, count_write=None):
     """Прогоняет _exec_reclassify_channels на заглушках и отдаёт записи в базу."""
     from services import op_worker as w
     from services import account_manager, resource_selector
 
-    pool = _RecordingPool()
+    class CountPool(_RecordingPool):
+        async def fetchrow(self, sql, *args):
+            if "WITH owned_counts AS MATERIALIZED" in sql:
+                self.execute_calls.append((sql, args))
+                if isinstance(count_write, Exception):
+                    raise count_write
+                return count_write if count_write is not None else {"matched": 1, "unchanged": 0, "updated": 1}
+            return await super().fetchrow(sql, *args)
+
+    pool = CountPool()
     accounts = [{"id": aid, "session_str": f"s{aid}", "owner_id": 1}
                 for aid in dialogs_by_acc]
 
@@ -75,6 +84,11 @@ def _run_reclassify(dialogs_by_acc, prune=False):
     async def fake_dialogs(session, limit=300, _acc=None):
         return dialogs_by_acc[int(_acc["id"])]
 
+    async def fake_full(*a, **k):
+        if isinstance(full, Exception):
+            raise full
+        return full or {}
+
     async def fake_cancelled(*a, **k):
         return False
 
@@ -82,12 +96,14 @@ def _run_reclassify(dialogs_by_acc, prune=False):
         return None
 
     orig = (resource_selector.select_all_active, w.try_claim_accounts,
-            w.release_accounts, account_manager.get_dialogs, w._is_cancelled)
+            w.release_accounts, account_manager.get_dialogs, w._is_cancelled,
+            account_manager.get_channels_full_info)
     resource_selector.select_all_active = fake_select
     w.try_claim_accounts = fake_claim
     w.release_accounts = fake_release
     account_manager.get_dialogs = fake_dialogs
     w._is_cancelled = fake_cancelled
+    account_manager.get_channels_full_info = fake_full
     from services import session_simulator
     orig_pause = session_simulator.short_pause
     session_simulator.short_pause = fake_pause
@@ -96,7 +112,8 @@ def _run_reclassify(dialogs_by_acc, prune=False):
             pool, None, 1, 1, {"prune": prune}))
     finally:
         (resource_selector.select_all_active, w.try_claim_accounts,
-         w.release_accounts, account_manager.get_dialogs, w._is_cancelled) = orig
+         w.release_accounts, account_manager.get_dialogs, w._is_cancelled,
+         account_manager.get_channels_full_info) = orig
         session_simulator.short_pause = orig_pause
     return res, pool
 
@@ -159,6 +176,42 @@ def test_metadata_update_never_wipes_with_null():
     for col in ("title", "members_count", "type", "access_hash"):
         assert f"{col}         = COALESCE(" in sql or f"{col} = COALESCE(" in sql \
             or f"{col}  = COALESCE(" in sql or "COALESCE" in sql
+
+
+@pytest.mark.parametrize(("count_write", "expected", "status"), [
+    ({"matched": 1, "unchanged": 1, "updated": 0}, "Подтверждённое число уже сохранено: 1", "done"),
+    (RuntimeError("fake database failure"), "Запись числа участников не подтверждена", "partial"),
+])
+def test_member_count_report_does_not_invent_a_match(count_write, expected, status):
+    result, _ = _run_reclassify({10: [_dialog(100, "К", "k", 0, admin=True)]},
+                               full={100: {"members_count": 7}}, count_write=count_write)
+    assert result["status"] == status
+    assert result["members_refreshed"] == 0
+    assert expected in result["summary"]
+    assert "совпали" not in result["summary"]
+
+
+def test_member_count_read_failure_is_not_success():
+    result, _ = _run_reclassify({10: [_dialog(100, "К", "k", 0, admin=True)]},
+                               full=TimeoutError("fake private provider detail"))
+    assert result["status"] == "partial"
+    assert "Проверка числа участников не завершена" in result["summary"]
+    assert "fake private provider detail" not in result["summary"]
+
+
+def test_member_count_report_separates_changed_and_unconfirmed():
+    result, pool = _run_reclassify({10: [_dialog(100, "К", "k", 0, admin=True),
+                                        _dialog(101, "Л", "l", 0, admin=True)]},
+                                  full={100: {"members_count": 7}})
+    assert result["members_refreshed"] == 1
+    assert "Каналов и чатов с обновлённым числом участников: 1" in result["summary"]
+    assert result["status"] == "partial"
+    assert "Каналов и чатов без подтверждённого числа участников: 1" in result["summary"]
+    writes = [(sql, args) for sql, args in pool.execute_calls
+              if "WITH owned_counts AS MATERIALIZED" in sql]
+    assert len(writes) == 1
+    assert "c.owner_id=$1" in writes[0][0]
+    assert writes[0][1] == (1, (100,), (7,))
 
 
 # ── фоновый обход: drift_detector ────────────────────────────────────────────

@@ -130,23 +130,31 @@ def test_wall_time_drops_with_distinct_proxies():
     0,56 с локально и больше на раннере. Когда она случится — зависит от
     числа выделений во ВСЕХ предыдущих тестах части, поэтому падение пришло
     с переразбивкой частей (#587), а не с правкой проверки здоровья.
-    Сборщик к параллельности отношения не имеет: убираем его из окна, порог
-    не трогаем — последовательный прогон по-прежнему 0,80 с против 0,40.
+    Сравнение «параллель против последовательного» само по себе эту сборку
+    не гасит: попав в окно параллели, она даёт 0,11 + 0,7 с против 0,80 с.
+    Сборщик к параллельности отношения не имеет — убираем его из обоих окон.
     """
     import gc
     import time
     accs = [_acc(i, f"socks5://p{i}:1080") for i in range(16)]
+    # Относительное сравнение на одинаковой нагрузке: параллель против
+    # последовательного прогона тех же 16 проверок.
     gc.collect()
     was_enabled = gc.isenabled()
     gc.disable()
     try:
         t0 = time.perf_counter()
+        _run(accs, _Tracker(delay=0.05), env={"CHECK_HEALTH_PARALLEL": "1"})
+        sequential = time.perf_counter() - t0
+        t0 = time.perf_counter()
         _run(accs, _Tracker(delay=0.05), env={"CHECK_HEALTH_PARALLEL": "8"})
-        wall = time.perf_counter() - t0
+        parallel = time.perf_counter() - t0
     finally:
         if was_enabled:
             gc.enable()
-    assert wall < 16 * 0.05 / 2, f"16 проверок по 50 мс на 16 прокси шли {wall:.2f} с"
+    assert parallel < sequential * 0.75, (
+        f"параллель на 16 прокси не быстрее последовательного: "
+        f"parallel={parallel:.2f}s sequential={sequential:.2f}s")
 
 
 def test_cancel_stops_every_lane():

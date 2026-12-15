@@ -4635,7 +4635,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         _v = await content_safety.enforce(
             pool, uid, niche or "comment", cfg["extra_instruction"], surface="ai_comment")
         if _v.blocked:
-            return _err("Контент заблокирован политикой платформы", 403)
+            return _err(
+                "Контент заблокирован политикой платформы: "
+                f"{content_safety.explain_safe(_v.rule)} (правило {_v.rule})", 403)
         has_acc = await _safe_count(pool,
             "SELECT COUNT(*) FROM tg_accounts WHERE owner_id=$1 AND is_active=TRUE AND session_str IS NOT NULL",
             uid)
@@ -10284,7 +10286,14 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             "notif_error": True,
             "utc_logs": False,
             "lang": "ru",
+            # Процессный тумбрер content_safety (для тестов/доработки).
+            "content_safety": True,
         }
+        try:
+            from services import content_safety as _cs
+            settings["content_safety"] = _cs.is_enabled()
+        except Exception:
+            pass
         try:
             row = await pool.fetchrow(
                 "SELECT settings_json FROM platform_users WHERE user_id=$1", uid)
@@ -10345,6 +10354,12 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             await pool.execute(
                 """UPDATE platform_users SET settings_json=$1 WHERE user_id=$2""",
                 settings_json, uid)
+            # Тумбрер content_safety — процессный (все пользователи), не в
+            # settings_json: иначе «выключить на время тестов» не работало бы
+            # для публикаций, которые идут через op_worker.
+            if "content_safety" in data:
+                from services import content_safety as _cs
+                _cs.set_enabled(bool(data["content_safety"]))
             # Немедленно применяем выбор политики прокси (не ждём старта операции).
             try:
                 from services import account_manager as _am

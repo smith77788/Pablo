@@ -158,7 +158,9 @@ try {
           await page.evaluate(()=>uxNavPin('Конкуренты','🗂','openCompetitors();'));
           assert.equal(await normal.count(),1);
           assert.equal(await usage.getByRole('button',{name:'Поиск'}).count(),0);
-          assert.equal(requests.length,apiBefore,'pin/repaint should not start a network request');
+          assert.equal(requests.length,apiBefore,
+            'pin/repaint should not start a network request: ' +
+            JSON.stringify(requests.slice(apiBefore)));
           await normal.focus();
           await normal.press('Enter');
           await page.locator('#s-competitors.show').waitFor();

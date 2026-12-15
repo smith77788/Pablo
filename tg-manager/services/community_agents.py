@@ -298,6 +298,14 @@ async def _knowledge_curator(pool, com) -> int:
         if await propose(pool, com["id"], "knowledge_curator", "kb_candidate", c["title"], body=c["body"],
                          payload=c, dedup_key="kb:" + ",".join(str(s["message_id"]) for s in src)[:200]):
             n += 1
+    # Архив чужого чата (импорт): тот же путь «кандидат → решение владельца».
+    from services import community_brain_import as bi
+    for c in await bi.extract_imported(pool, com):
+        src = c.get("sources") or []
+        if await propose(pool, com["id"], "knowledge_curator", "kb_candidate", c["title"], body=c["body"],
+                         payload=c, dedup_key=f"imp:{c['source_id']}:" +
+                         ",".join(str(s["message_id"]) for s in src)[:190]):
+            n += 1
     for a in await cai.stale_kb(pool, com["id"]):
         if await propose(pool, com["id"], "knowledge_curator", "kb_review", f"Обновить «{a['title']}»",
                          body="Материал не пересматривался больше 90 дней. При применении готовится черновик обновления.",
