@@ -543,9 +543,20 @@ async def reject_action(pool: asyncpg.Pool, community_id: int, action_id: int, *
 
 # ── Планировщик ──────────────────────────────────────────────────────────────
 
+# Пока есть неразобранное знание, куратор работает на каждом тике (цикл идёт
+# раз в ~10 минут), а не раз в every_hours: большой архив должен вычёрпываться
+# непрерывно, а не по одной пачке в полсуток.
+_DRAIN_MINUTES = 2
+
+
 async def tick(pool: asyncpg.Pool) -> dict[str, int]:
     """Запустить агентов, у кого подошёл срок. Агенты с автономностью
-    «только по кнопке» по расписанию не ходят. По одному, последовательно."""
+    «только по кнопке» по расписанию не ходят. По одному, последовательно.
+
+    Куратор знаний — особый: пока в архиве импорта или в живом разуме есть
+    неразобранные сообщения, он «в режиме вычёрпывания» и запускается каждый
+    тик, а не раз в every_hours. Разобрав всё, возвращается к штатному сроку
+    (пересмотр устаревшего и поиск противоречий — обычное самоулучшение базы)."""
     from services import community_builder as cb
     from services import community_brain as brain
     await brain.purge(pool)
@@ -558,21 +569,60 @@ async def tick(pool: asyncpg.Pool) -> dict[str, int]:
         com = await cb.get_community(pool, c["owner_id"], c["id"])
         if not com:
             continue
+        draining = await pool.fetchval(
+            """SELECT EXISTS(SELECT 1 FROM cb_brain_sources s JOIN cb_brain_imported i ON i.source_id=s.id
+                              WHERE s.community_id=$1 AND i.processed_at IS NULL)
+                   OR EXISTS(SELECT 1 FROM cb_brain_messages WHERE community_id=$1 AND processed_at IS NULL)""",
+            c["id"])
         states = {r["agent_key"]: r for r in await pool.fetch("SELECT * FROM cb_agents WHERE community_id=$1", c["id"])}
         for key, a in AGENTS.items():
             if com["status"] == "draft" and key != "knowledge_curator":
                 continue
             s = states.get(key)
-            if not s or not s["enabled"] or s["autonomy"] == "manual":
-                continue   # агент включается владельцем явно: без строки настроек не работает
-            due = s["last_run_at"] is None or s["last_run_at"] < datetime.now(timezone.utc) - timedelta(hours=s["every_hours"])
-            if due:
-                if key == "knowledge_curator" and not await pool.fetchval(
+
+            if key == "knowledge_curator":
+                # Куратору явная строка настроек не нужна: он только ПРЕДЛАГАЕТ
+                # (владелец решает, что войдёт в базу), поэтому работает всегда,
+                # когда есть что разбирать, — а не ждёт, пока его включат руками.
+                # Явный выбор владельца «выключен» или «только по кнопке»
+                # уважается.
+                if s is not None and (not s["enabled"] or s["autonomy"] == "manual"):
+                    continue
+                if s is None:
+                    if not draining:
+                        continue   # пусто и владелец не включал — не жжём токены вхолостую
+                    await pool.execute(
+                        """INSERT INTO cb_agents(community_id, agent_key, enabled, autonomy, every_hours)
+                           VALUES($1,'knowledge_curator',TRUE,'review',$2)
+                           ON CONFLICT (community_id, agent_key) DO NOTHING""",
+                        c["id"], a["every_hours"])
+                    s = await pool.fetchrow(
+                        "SELECT * FROM cb_agents WHERE community_id=$1 AND agent_key=$2", c["id"], key)
+                    if not s:
+                        continue
+                # В режиме вычёрпывания срок короткий (каждый тик), иначе —
+                # штатный every_hours для пересмотра устаревшего и противоречий.
+                claim_minutes = _DRAIN_MINUTES if draining else s["every_hours"] * 60
+                if s["last_run_at"] is not None and \
+                        s["last_run_at"] >= datetime.now(timezone.utc) - timedelta(minutes=claim_minutes):
+                    continue
+                # Срок занимается атомарно: два процесса-исполнителя не запустят
+                # разбор дважды.
+                if not await pool.fetchval(
                         """UPDATE cb_agents SET last_run_at=now(), last_result='Разбор запущен'
                            WHERE community_id=$1 AND agent_key=$2 AND enabled AND autonomy<>'manual'
-                             AND (last_run_at IS NULL OR last_run_at < now() - (every_hours * interval '1 hour'))
-                           RETURNING community_id""", c["id"], key):
+                             AND (last_run_at IS NULL OR last_run_at < now() - ($3 * interval '1 minute'))
+                           RETURNING community_id""", c["id"], key, claim_minutes):
                     continue
+                await run_agent(pool, com, key)
+                ran += 1
+                continue
+
+            if not s or not s["enabled"] or s["autonomy"] == "manual":
+                continue   # остальные агенты включаются владельцем явно
+            due = s["last_run_at"] is None or \
+                s["last_run_at"] < datetime.now(timezone.utc) - timedelta(hours=s["every_hours"])
+            if due:
                 await run_agent(pool, com, key)
                 ran += 1
     return {"ran": ran}
