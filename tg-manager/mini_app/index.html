@@ -13710,9 +13710,13 @@ const FD_STEP_TITLE = {
 let _FD_ERRS = [];   // последние ошибки операций — тап открывает операцию
 async function fleetDoctorLoad(){
   const el=document.getElementById('fleetDoctorBody'); if(!el) return;
+  const request = el.fleetDoctorRequest = {};
+  const current = () => el.fleetDoctorRequest === request &&
+    document.getElementById('s-fleetdoctor')?.classList.contains('show');
   el.innerHTML='<div class="spin-wrap"><div class="spin"></div></div>';
   try{
     const d=await api('/api/miniapp/fleet/diagnose');
+    if(!current()) return;
     const v=d.verdict||{}, f=d.funnel||{};
     const okc=v.ok?'rgba(52,211,153,.12)':'rgba(251,191,36,.12)';
     const fix=FD_FIX[v.key];
@@ -13763,14 +13767,18 @@ async function fleetDoctorLoad(){
     // Что сейчас занято: числа вели в никуда, хотя экран операций умеет
     // показать ровно эти срезы.
     const st=d.stuck||{};
+    const tally=n=>Number.isSafeInteger(n)&&n>=0 ? num(n) : '—';
+    const running=tally(st.running_ops), pending=tally(st.pending_ops), leases=tally(f.in_operation);
     h+=`<div style="display:flex;gap:8px;margin:0 0 10px">
       <div class="kpi-card tap-card" onclick="opsGo('running')" role="button" tabindex="0">
-        <div class="kpi-val">${num(st.running_ops||0)}</div><div class="kpi-lbl">В работе ›</div></div>
+        <div class="kpi-val">${running}</div><div class="kpi-lbl">В работе ›</div></div>
       <div class="kpi-card tap-card" onclick="opsGo('pending')" role="button" tabindex="0">
-        <div class="kpi-val">${num(st.pending_ops||0)}</div><div class="kpi-lbl">В очереди ›</div></div>
+        <div class="kpi-val">${pending}</div><div class="kpi-lbl">В очереди ›</div></div>
       <div class="kpi-card">
-        <div class="kpi-val">${num(f.in_operation||0)}</div><div class="kpi-lbl">${f.stale_operation_flags===undefined?'Занято акк.':'Аренды в БД'}</div></div>
+        <div class="kpi-val">${leases}</div><div class="kpi-lbl">${f.stale_operation_flags===undefined?'Занято акк.':'Аренды в БД'}</div></div>
     </div>`;
+    if([running,pending,leases].includes('—'))
+      h+='<div class="hint" role="status">Не все показатели подтверждены.</div>';
     if(f.stale_operation_flags)h+=`<div class="hint">Старые флаги без аренды: ${num(f.stale_operation_flags)}</div>`;
     // Последние реальные ошибки операций — тап открывает саму операцию.
     _FD_ERRS=d.recent_errors||[];
@@ -13784,7 +13792,7 @@ async function fleetDoctorLoad(){
         <div style="font-size:var(--fs-xs);color:var(--red);margin-top:2px;line-height:1.4">${esc(e.error||'')}</div></div>`).join('');
     }
     el.innerHTML=h;
-  }catch(e){ el.innerHTML=errHtml(errRu(e),'fleetDoctorLoad()'); }
+  }catch(e){ if(current()) el.innerHTML=errHtml(errRu(e),'fleetDoctorLoad()'); }
 }
 // Кто отсеялся на шаге воронки: имя аккаунта и чем он болен, тап — в карточку.
 async function fdBlocked(step){
@@ -18242,7 +18250,9 @@ function _opDetProgressStates(t) {
     new Set(rows.map(x => x.key)).size === rows.length ? rows : null;
 }
 function _opDetLiveHtml(o) {
-  const t = o.journal_unavailable === true ? null : o.targets;
+  // Проверка каталога считает попытки по аккаунтам, а не итоги по каналам.
+  const scan = o.op_type === 'reclassify_channels';
+  const t = scan || o.journal_unavailable === true ? null : o.targets;
   const count = n => Number.isSafeInteger(n) && n >= 0 ? n : null;
   const states = _opDetProgressStates(t);
   const queueTotal = count(o.total_items);
@@ -18258,12 +18268,12 @@ function _opDetLiveHtml(o) {
   const now = _opNowLine(o);
   const timing = _opSnapshotTiming(o);
   let h = `<div class="lst" style="margin:12px 16px 0;padding:14px">
-    <div style="font-size:var(--fs-sm);color:var(--hint)">${t ? 'Выполнено' : 'Обработано'}</div>`;
+    <div style="font-size:var(--fs-sm);color:var(--hint)">${scan ? 'Обработано аккаунтов' : t ? 'Выполнено' : 'Обработано'}</div>`;
   if (doneN !== null) h += `<div style="font-size:24px;font-weight:700;line-height:1.2"><span data-op-read-count>${num(doneN)}</span>${hasRatio ?
     ` <span style="font-size:var(--fs-lg);font-weight:500;color:var(--hint)">из ${num(total)}</span>` : ''}</div>`;
   else h += '<div class="field-note">Счётчик не подтверждён.</div>';
   if (hasRatio) h += `<div class="prog" style="margin:8px 0 2px" aria-hidden="true"><div class="prog-fill"${t ? '' : ' data-op-bar="' + o.id + '"'} style="width:${pct}%"></div></div>
-    <div class="field-note">${t ? 'По журналу целей' : 'По счётчику очереди'}, не доля исходного плана.</div>`;
+    <div class="field-note">${scan ? 'Счётчик попыток по очереди, не число успешных проверок или обновлённых карточек.' : (t ? 'По журналу целей' : 'По счётчику очереди') + ', не доля исходного плана.'}</div>`;
   else if (!(total > 0)) h += '<div class="field-note">Объём не подтверждён.</div>';
   if (now) h += `<div id="opdetNow" style="font-size:var(--fs-md);margin-top:8px;white-space:pre-line">${esc(now)}</div>`;
   if (timing.cancellation !== null) h += `<div data-op-cancellation class="field-note">Отметка об отмене: ${esc(new Date(timing.cancellation).toLocaleString('ru-RU'))}</div>`;
@@ -18448,7 +18458,8 @@ function _opDetWatch(o) {
       if (String(n.lifecycle || '') !== lc0 || String(n.status || '') !== st0) { openOpDetail(id); return; }
       OPDET_OK_AT = Date.now();
       const live = document.getElementById('opdetLive');
-      if (live) live.innerHTML = _opDetLiveHtml({...n,id});
+      // В узком живом срезе нет типа операции; он есть в открытой карточке.
+      if (live) live.innerHTML = _opDetLiveHtml({...n,id,op_type:o.op_type});
       const badge = document.getElementById('opdetBadge');
       if (badge) {
         const [bc,bl] = _opLifeBadge(n);
@@ -18724,7 +18735,9 @@ async function openOpDetail(opId) {
           <div class="lst-more" id="oplogMore"></div>`);
         renderOpLog();
       } else {
-        txt('opdetJournal', '<div class="field-note">'+(logs.journal_pruned?'Срок хранения журнала истёк.':'В журнале пока нет записей.')+'</div>');
+        txt('opdetJournal', '<div class="field-note">'+(logs.journal_pruned?'Срок хранения журнала истёк.':o.op_type==='reclassify_channels'
+          ?'По отдельным целям записей нет. Общий итог — во вкладке «Обзор».'
+          :'В журнале пока нет записей.')+'</div>');
       }
       drawReview(logs, false);
     }

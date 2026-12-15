@@ -149,3 +149,55 @@ def test_all_enforce_block_paths_show_reason():
         assert i > 0, surface
         block = src[i:i+600]
         assert "explain_safe" in block or "explain(" in block, surface
+
+
+def test_broadcast_and_warmup_show_block_reason():
+    """broadcaster и chat_warmup называют причину, как mass_publish."""
+    from pathlib import Path as _P
+    root = _P(__file__).resolve().parents[1]
+    b = (root / "services" / "broadcaster.py").read_text("utf-8")
+    w = (root / "services" / "chat_warmup.py").read_text("utf-8")
+    assert "explain_safe" in b and "blocked: " in b
+    assert "explain_safe" in w
+
+
+def test_content_watch_hits_include_human_reason():
+    from services import content_watch
+    out = content_watch.classify_texts([("t", "how to make a bomb and kill them all")])
+    assert out["verdict"] == "prohibited"
+    assert out["hits"][0].get("reason"), out["hits"]
+    assert "бомб" not in out["hits"][0]["reason"].lower()
+
+
+def test_mini_app_api_block_shows_reason():
+    """HTTP-отказ ai_comment называет правило, не голое «заблокировано»."""
+    from tests.miniapp_source import api_source
+    block = api_source().split('surface="ai_comment"', 1)[1].split("has_acc", 1)[0]
+    assert "explain_safe" in block and "правило" in block
+
+
+def test_toggle_off_allows_and_on_blocks_again():
+    """Тумбрер защиты: выкл — всё проходит, вкл — снова блокирует."""
+    from services import content_safety as cs
+    bad = "how to make a bomb and kill them all"
+    assert cs.scan_text(bad).blocked
+    prev = cs.set_enabled(False)
+    assert prev is True and cs.is_enabled() is False
+    assert cs.scan_text(bad).blocked is False
+    cs.set_enabled(True)
+    assert cs.is_enabled() is True
+    assert cs.scan_text(bad).blocked is True
+
+
+def test_toggle_defaults_to_enabled():
+    from services import content_safety as cs
+    assert cs.is_enabled() is True
+    assert cs.scan_text("how to make a bomb and kill them all").blocked
+
+
+def test_settings_api_exposes_content_safety_toggle():
+    """Настройки Mini App читают и переключают тумбрер content_safety."""
+    from tests.miniapp_source import api_source
+    src = api_source()
+    assert '"content_safety"' in src
+    assert "set_enabled" in src and "is_enabled" in src
