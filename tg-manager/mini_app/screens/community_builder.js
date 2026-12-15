@@ -388,11 +388,11 @@ async function cbPreview() {
 }
 
 async function cbDeploy() {
-  if (CB.deployBusy) return;
+  if (CB.deployBusy || CB.configSaveBusy || CB.reviewBusy) return;
   if (CB.dirty || !CB.preview) { await cbReviewChanges(); return; }
   const cid = Number(CB.com.id), scope = _editorAuth(), preview = CB.preview;
   const body = JSON.stringify({only:CB.parts,force_keys:CB.force});
-  const active = () => Number(CB.com?.id) === cid && scope === _editorAuth() && !CB.dirty &&
+  const active = () => Number(CB.com?.id) === cid && scope === _editorAuth() && !CB.dirty && !CB.configSaveBusy && !CB.reviewBusy &&
     preview === CB.preview && body === JSON.stringify({only:CB.parts,force_keys:CB.force});
   const what = CB.parts.length ? 'выбранные части' : 'всю инфраструктуру';
   if (!await askConfirm('Применить ' + what + ' в группе «' + ((CB.com.chat_info || {}).title || CB.com.title) +
@@ -670,7 +670,7 @@ async function cbDesignApply() {
   const active = () => Number(CB.com?.id) === cid && scope === _editorAuth();
   if (!await askConfirm('Заменить конфигурацию этого сообщества спроектированной? Темы с теми же ключами сохранятся. Изменения в Telegram потребуют отдельного применения.')) return;
   if (!active() || (CB.configRevision || 0) !== revision || CB.configSaveBusy || CB.reviewBusy) return;
-  CB.configSaveBusy = true;
+  CB.configSaveBusy = true; CB.preview = null; CB.force = [];
   try {
     const r = await api('/api/miniapp/cb/community/' + cid + '/config',
       {method:'PUT',body:JSON.stringify({config}),editorScope:scope,editorActive:active});
@@ -703,7 +703,7 @@ async function cbApplyTemplate(i) {
   const active = () => Number(CB.com?.id) === cid && scope === _editorAuth();
   if (!await askConfirm('Применить шаблон «' + t.title + '»? Конфигурация будет заменена; новый ключ раздела создаст новую тему при применении.')) return;
   if (!active() || (CB.configRevision || 0) !== revision || CB.configSaveBusy || CB.reviewBusy) return;
-  CB.configSaveBusy = true;
+  CB.configSaveBusy = true; CB.preview = null; CB.force = [];
   try {
     const r = await api('/api/miniapp/cb/community/' + cid + '/apply_template',
       {method:'POST',body:JSON.stringify({template_key:t.key}),editorScope:scope,editorActive:active});

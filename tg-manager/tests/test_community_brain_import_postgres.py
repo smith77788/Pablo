@@ -217,7 +217,7 @@ def test_full_text_survives_storage_and_bounded_pages(pool, community, monkeypat
 def test_model_failure_resumes_without_repeating_committed_batches(pool, community, monkeypatch):
     from services import community_brain_import as bi
     from services import ai_gateway
-    export = dict(_export(), messages=[dict(_export()["messages"][1], text="a" * 30000)])
+    export = dict(_export(), messages=[dict(_export()["messages"][1], text="".join(("SEGMENT_%03d " % i).ljust(3000, str(i % 10)) for i in range(10)))])
     result = _run(bi.import_export(pool, community["id"], export))
     calls = []
     async def fail_second(prompt, **kwargs):
