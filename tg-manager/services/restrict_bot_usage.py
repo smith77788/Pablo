@@ -149,6 +149,91 @@ def forget_proven(bot_id: int | None = None, user_id: int | None = None) -> None
         _proven_cache.discard((int(bot_id), int(user_id or 0)))
 
 
+# ── Обнуление описания бота на время всплеска (с восстановлением) ─────────────
+# Process-local память желаемого состояния описания по боту: гасить Telegram
+# лишний раз не нужно, переход делаем только когда состояние меняется. Истина —
+# bot_flood_config.rbu_description_blanked; это лишь кэш, чтобы не дёргать
+# Telegram и БД каждый цикл поллинга.
+_desc_state: dict[int, bool] = {}
+
+
+def forget_desc_state(bot_id: int | None = None) -> None:
+    """Сброс кэша состояния описания (тесты/ручной сброс)."""
+    if bot_id is None:
+        _desc_state.clear()
+    else:
+        _desc_state.pop(int(bot_id), None)
+
+
+async def reconcile_description(http, pool, bot_id: int, token: str) -> str | None:
+    """Привести описание бота в соответствие всплеску. Зовётся раз за цикл
+    поллинга бота. Возвращает выполненное действие ('blanked'/'restored') или
+    None. Best-effort: любой сбой проглатывается, поллер не роняем.
+
+    Гасит описание (setMyDescription '') при начале всплеска и восстанавливает
+    сохранённый оригинал при его конце — только если включены rbu_enabled и
+    rbu_blank_description. Переход делается лишь когда желаемое состояние
+    отличается от уже известного, поэтому Telegram и БД в тишине не трогаются.
+    """
+    try:
+        from services import bot_api
+        from services import flood_guard as fg
+        cfg = await fg.get_config(pool, bot_id)
+        want_feature = bool(cfg.get("rbu_enabled")) and bool(cfg.get("rbu_blank_description"))
+        desired = want_feature and fg.surge_active(bot_id, cfg.get("threshold_per_min") or 0)
+
+        known = _desc_state.get(bot_id)
+        if known is None:
+            # Инициализируемся из БД один раз на процесс.
+            known = bool(await pool.fetchval(
+                "SELECT COALESCE(rbu_description_blanked, FALSE) "
+                "FROM bot_flood_config WHERE bot_id=$1", bot_id))
+            _desc_state[bot_id] = known
+        if desired == known:
+            return None
+
+        if desired:
+            # Запоминаем текущее описание и гасим его.
+            saved = ""
+            try:
+                r = await bot_api._call(http, token, "getMyDescription")
+                if isinstance(r, dict) and r.get("ok"):
+                    saved = (r.get("result") or {}).get("description") or ""
+            except Exception:
+                saved = ""
+            res = await bot_api._call(http, token, "setMyDescription", description="")
+            if not (isinstance(res, dict) and res.get("ok")):
+                return None
+            await pool.execute(
+                "UPDATE bot_flood_config SET rbu_description_blanked=TRUE, "
+                "rbu_saved_description=$2, updated_at=now() WHERE bot_id=$1",
+                bot_id, saved)
+            _desc_state[bot_id] = True
+            metrics.inc("infragram_rbu_description_blanked_total", {"action": "blank"})
+            log.info("rbu: описание бота %s обнулено на время всплеска", bot_id)
+            return "blanked"
+        else:
+            # Восстанавливаем сохранённый оригинал.
+            saved = await pool.fetchval(
+                "SELECT rbu_saved_description FROM bot_flood_config WHERE bot_id=$1",
+                bot_id)
+            res = await bot_api._call(http, token, "setMyDescription",
+                                      description=(saved or ""))
+            if not (isinstance(res, dict) and res.get("ok")):
+                return None
+            await pool.execute(
+                "UPDATE bot_flood_config SET rbu_description_blanked=FALSE, "
+                "rbu_saved_description=NULL, updated_at=now() WHERE bot_id=$1",
+                bot_id)
+            _desc_state[bot_id] = False
+            metrics.inc("infragram_rbu_description_blanked_total", {"action": "restore"})
+            log.info("rbu: описание бота %s восстановлено после всплеска", bot_id)
+            return "restored"
+    except Exception:
+        log.debug("rbu.reconcile_description failed bot=%s", bot_id, exc_info=False)
+        return None
+
+
 # ── Высокоуровневый вход: заморозить ли этот апдейт ───────────────────────────
 async def gate(pool, bot_id: int, user_id: int, *, is_human_action: bool) -> dict:
     """Решение по входящему апдейту от подписчика. Возвращает решение `decide`.

@@ -109,12 +109,31 @@ function _fgRender(d) {
     'Слишком низкий порог → под подозрение попадёт живой рост; слишком высокий → ' +
     'часть накрутки проскочит. Начните с 30 и подстройте по факту.</div></div>';
 
+  // Restrict Bot Usage — жёсткая заморозка неподтверждённых при всплеске.
+  // Отдельно от режима выше: там метки для аудитории, здесь бот вообще не
+  // отвечает неподтверждённому человеку (включая реакцию на /start).
+  h += '<div class="sec">3. Жёсткая заморозка (Restrict Bot Usage)</div>';
+  h += '<label style="display:flex;gap:10px;align-items:flex-start;padding:9px;border-radius:8px;' +
+    'background:var(--bg2);margin-bottom:6px;cursor:pointer">' +
+    '<input type="checkbox" id="fg_rbu"' + (cfg.rbu_enabled ? ' checked' : '') + ' style="margin-top:3px">' +
+    '<div><div style="font-weight:500">⛔️ Замораживать неподтверждённых при всплеске</div>' +
+    '<div style="font-size:var(--fs-sm);color:var(--hint)">Пока идёт всплеск /start, человек, ещё не ' +
+    'доказавший, что он живой (обычное сообщение, не /start), не получает от бота ничего — ни ответа ' +
+    'на /start, ни ссылок. Доказал — размораживается навсегда.</div></div></label>';
+  h += '<label style="display:flex;gap:10px;align-items:flex-start;padding:9px;border-radius:8px;' +
+    'background:var(--bg2);margin-bottom:6px;cursor:pointer">' +
+    '<input type="checkbox" id="fg_rbu_blank"' + (cfg.rbu_blank_description ? ' checked' : '') + ' style="margin-top:3px">' +
+    '<div><div style="font-weight:500">🙈 Скрывать описание бота при всплеске</div>' +
+    '<div style="font-size:var(--fs-sm);color:var(--hint)">На время всплеска описание бота гасится и ' +
+    'возвращается после. Внимание: описание в Telegram общее, поэтому на время всплеска его не увидят ' +
+    'и живые новички.</div></div></label>';
+
   h += '<button class="btn btn-p" style="width:100%;margin:6px 0 6px" onclick="fgSave()">💾 Сохранить настройки</button>';
   h += '<button class="btn btn-s" style="width:100%;margin:0 0 4px" onclick="fgApplyAll()">📋 Применить эти настройки ко всем ботам</button>';
   h += '<div style="font-size:var(--fs-sm);color:var(--hint);padding:0 2px 18px">Тот же режим и порог встанут на каждого вашего бота — не нужно открывать их по одному.</div>';
 
   // Быстрые действия
-  h += '<div class="sec">3. Быстрая очистка и блок</div>';
+  h += '<div class="sec">4. Быстрая очистка и блок</div>';
   h += '<div style="font-size:var(--fs-sm);color:var(--hint);padding:0 2px 8px">' +
     'Если атака уже прошла или защита была выключена — пометьте и уберите накрученных вручную.</div>';
   h += '<div style="display:flex;gap:8px;margin-bottom:4px">' +
@@ -189,6 +208,8 @@ function _fgFormValues() {
   return {
     mode: modeEl ? modeEl.value : 'off',
     threshold_per_min: parseInt((document.getElementById('fg_threshold') || {}).value || '30', 10) || 30,
+    rbu_enabled: !!(document.getElementById('fg_rbu') || {}).checked,
+    rbu_blank_description: !!(document.getElementById('fg_rbu_blank') || {}).checked,
   };
 }
 
