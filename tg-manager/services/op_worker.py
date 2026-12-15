@@ -7342,6 +7342,13 @@ async def _dispatch_farm_tend(pool, bot, op_id, owner_id, params) -> dict:
     return await exec_tend(pool, bot, op_id, owner_id, params)
 
 
+async def _dispatch_scheduled_fill(pool, bot, op_id, owner_id, params) -> dict:
+    """Отложенные публикации: слот поста занимается до отправки (channel_scheduled_posts)."""
+    from services.scheduled_fill import exec_scheduled_fill
+
+    return await exec_scheduled_fill(pool, bot, op_id, owner_id, params)
+
+
 async def _dispatch_farm_transfer(pool, bot, op_id, owner_id, params) -> dict:
     """Выдача фермы: позиция метится 'transferring' до запроса, повтор сверяет владельца."""
     from services.resource_farm_ops import exec_transfer
@@ -7451,6 +7458,9 @@ def _build_dispatch() -> dict:
         "group_announce": _exec_group_announce,
         "community_add_channel": _exec_community_add_channel,
         "community_liven": _exec_community_liven,
+        "community_deploy": _exec_community_deploy,
+        "community_publish": _exec_community_publish,
+        "community_club_invites": _exec_community_club_invites,
         "community_set_staff": _exec_community_set_staff,
         # ── Аккаунты ──────────────────────────────────────────────────────────
         "bulk_update_profile": _exec_bulk_update_profile,
@@ -7514,6 +7524,7 @@ def _build_dispatch() -> dict:
         "farm_create": _dispatch_farm_create,
         "farm_tend": _dispatch_farm_tend,
         "farm_transfer": _dispatch_farm_transfer,
+        "scheduled_fill": _dispatch_scheduled_fill,
         # ── Прочее ────────────────────────────────────────────────────────────
         "contacts_sync": _dispatch_contacts_sync,
         "contacts_push": _dispatch_contacts_push,
@@ -9919,7 +9930,21 @@ async def _exec_mass_publish(
                 )
             except Exception as e:
                 log.warning("compliance_engine record (content_block) failed for op %d: %s", op_id, e)
-            return {"status": "failed", "summary": "🚫 Публикация заблокирована: запрещённый контент"}
+            # explain() — только оформление. Ошибка форматирования НЕ должна
+            # выкидывать из ветки blocked: общий except ниже гасил исключение
+            # и публикация запрещённого контента продолжалась.
+            reason = f"правило {_v.rule}"
+            try:
+                reason = f"{content_safety.explain(_v.rule)} (правило {_v.rule})"
+            except Exception:
+                pass
+            return {
+                "status": "failed",
+                "summary": (
+                    "🚫 Публикация заблокирована: запрещённый контент\n"
+                    f"Причина: {reason}"
+                ),
+            }
     except Exception as _cs_err:
         log.debug("_exec_mass_publish content_safety check failed: %s", _cs_err)
 
@@ -20836,9 +20861,26 @@ async def _exec_reclassify_channels(
     claimed_set = set(claimed_ids)
     accounts = [a for a in accounts if int(a["id"]) in claimed_set]
 
+    # Каждая запись прогресса от диспетчера требует ТЕКУЩЕЙ попытки (владелец,
+    # исполнитель, момент захвата), а не только применение итогов каталога.
+    # Опоздавшее чтение прежней попытки не должно накручивать счётчики той,
+    # что её сменила. Прямые внутренние вызовы без захвата идут прежним путём;
+    # лишних запросов и внешних вызовов здесь нет.
+    progress_where = " WHERE id=$2"
+    progress_args = (op_id,)
+    if claimed_at is not None:
+        progress_where += (
+            " AND owner_id=$3 AND claimed_by=$4 AND started_at=$5"
+            " AND op_type='reclassify_channels' AND status='running'"
+            " AND NOT COALESCE(pause_requested,FALSE) AND NOT COALESCE(requires_approval,FALSE)"
+            " AND (scheduled_for IS NULL OR scheduled_for<=now())"
+        )
+        progress_args = (op_id, owner_id, _WORKER_ID, claimed_at)
+
     try:
         n = len(accounts)
-        await _safe_execute(pool, "UPDATE operation_queue SET total_items=$1 WHERE id=$2", n, op_id)
+        await _safe_execute(
+            pool, "UPDATE operation_queue SET total_items=$1" + progress_where, n, *progress_args)
 
         # channel_id → ранг роли по всем аккаунтам: 0=участник, 1=админ, 2=создатель
         rank_map: dict[int, int] = {}
@@ -20897,7 +20939,8 @@ async def _exec_reclassify_channels(
                 incomplete = True
                 log.warning("_exec_reclassify_channels acc=%s: %s", acc.get("id"), exc)
             checked += 1
-            await _safe_execute(pool, "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
+            await _safe_execute(
+                pool, "UPDATE operation_queue SET done_items=done_items+$1" + progress_where, 1, *progress_args)
             if idx < n - 1:
                 await session_simulator.short_pause(1.0, 2.5)
 
@@ -20921,10 +20964,12 @@ async def _exec_reclassify_channels(
         #
         # Досчитываем его прямым GetFullChannel по тем каналам, о которых обход
         # промолчал: одно подключение на аккаунт, с паузами и потолком.
-        counted = 0
+        counted = counts_unchanged = counts_missing_card = counts_unwritten = 0
+        count_read_failed = count_write_failed = False
         _crows = []
         _need_count = [cid for cid, m in meta_map.items() if not m.get("members")]
         if _need_count and accounts:
+            _count_requested = set(_need_count)
             _acc0 = accounts[0]
             try:
                 _full = await account_manager.get_channels_full_info(
@@ -20932,11 +20977,12 @@ async def _exec_reclassify_channels(
                     limit=_MEMBERS_REFRESH_CAP,
                 )
             except Exception as _fexc:
-                log.warning("_exec_reclassify_channels: счётчики не собраны: %s", _fexc)
+                count_read_failed = local_failures = True
+                log.warning("_exec_reclassify_channels: счётчики не собраны: %s", type(_fexc).__name__)
                 _full = {}
             _crows = [(int(cid), int(info.get("members_count") or 0))
                       for cid, info in (_full or {}).items()
-                      if cid in meta_map and int(info.get("members_count") or 0) > 0]
+                      if cid in _count_requested and int(info.get("members_count") or 0) > 0]
 
         if claimed_at is not None:
             try:
@@ -21003,16 +21049,33 @@ async def _exec_reclassify_channels(
 
         if _crows:
             try:
-                changes = await pool.execute(
-                    """UPDATE managed_channels AS c SET members_count=i.members_count
-                       FROM unnest($2::bigint[], $3::int[]) AS i(channel_id, members_count)
-                       WHERE c.owner_id=$1 AND c.channel_id=i.channel_id
-                         AND c.members_count IS DISTINCT FROM i.members_count""",
+                receipt = await pool.fetchrow(
+                    """WITH owned_counts AS MATERIALIZED (
+                           SELECT c.channel_id, c.members_count AS saved,
+                                  i.members_count AS observed
+                           FROM unnest($2::bigint[], $3::int[]) AS i(channel_id, members_count)
+                           JOIN managed_channels AS c ON c.owner_id=$1 AND c.channel_id=i.channel_id
+                           ORDER BY c.channel_id
+                           FOR NO KEY UPDATE OF c
+                       ), updated AS (
+                           UPDATE managed_channels AS c SET members_count=i.observed
+                           FROM owned_counts AS i
+                           WHERE c.owner_id=$1 AND c.channel_id=i.channel_id
+                             AND i.saved IS DISTINCT FROM i.observed
+                           RETURNING c.channel_id, c.members_count
+                       )
+                       SELECT count(*) AS matched,
+                              count(*) FILTER (WHERE i.saved=i.observed) AS unchanged,
+                              count(*) FILTER (WHERE u.members_count=i.observed) AS updated
+                       FROM owned_counts AS i LEFT JOIN updated AS u USING (channel_id)""",
                     owner_id, *zip(*_crows),
                 )
-                counted = int(changes.split()[-1])
+                counts_unchanged = receipt["unchanged"]
+                counted = receipt["updated"]
+                counts_missing_card = len(_crows) - receipt["matched"]
+                counts_unwritten = receipt["matched"] - counts_unchanged - counted
             except Exception as _cexc:
-                local_failures = True
+                count_write_failed = local_failures = True
                 log.warning("_exec_reclassify_channels: счётчики не записаны: %s", type(_cexc).__name__)
 
         # Проставляем роль по подтверждённым каналам.
@@ -21086,21 +21149,24 @@ async def _exec_reclassify_channels(
         kept = len(owned_ids)
         err_note = f"\n⚠️ Сессий с ошибкой: {errors}" if errors else ""
         upd_note = f"\n🔄 Обновлено карточек: {refreshed}" if refreshed else ""
-        # Счётчики называем отдельно: раньше «Обновлено карточек» включало и
-        # каналы, у которых число участников осталось старым, — отчёт обещал
-        # больше, чем было сделано.
-        cnt_note = f"\n👥 Пересчитано участников: {counted}" if counted else ""
-        if _need_count and not _crows:
-            cnt_note = "\n👥 Не получено подтверждённых чисел участников для каталога"
-        elif _need_count and not counted:
-            # Числа пришли, но ни одно не разошлось с сохранённым: запись идёт
-            # по `IS DISTINCT FROM`, то есть ноль здесь значит «всё и так
-            # совпадало». МОЛЧАТЬ об этом нельзя: отчёт без строки про
-            # участников читается как «пересчёт не делался», и владелец
-            # запускает проверку каталога второй раз ради числа, которое уже
-            # подтверждено.
-            cnt_note = ("\n👥 Число участников не обновилось: "
-                        "подтверждённые числа совпали с сохранёнными")
+        # Различаем исходы по числу участников: число не получено из
+        # Telegram, карточки владельца нет, подтверждённое число уже
+        # сохранено, запись в карточку подтверждена базой. Ноль строк в
+        # `UPDATE` больше не значит «всё совпало»: строка могла не найтись.
+        cnt_note = f"\n👥 Каналов и чатов с обновлённым числом участников: {counted}" if counted else ""
+        counts_unconfirmed = len(_need_count) - len(_crows)
+        if count_read_failed:
+            cnt_note += "\n👥 Проверка числа участников не завершена"
+        elif counts_unconfirmed:
+            cnt_note += f"\n👥 Каналов и чатов без подтверждённого числа участников: {counts_unconfirmed}"
+        if count_write_failed:
+            cnt_note += "\n⚠️ Запись числа участников не подтверждена"
+        if counts_unchanged:
+            cnt_note += f"\n👥 Подтверждённое число уже сохранено: {counts_unchanged}"
+        if counts_missing_card:
+            cnt_note += f"\n⚠️ Не найдены карточки для записи числа участников: {counts_missing_card}"
+        if counts_unwritten:
+            cnt_note += f"\n⚠️ Число участников не записано в карточки: {counts_unwritten}"
         skipped_roles = len(member_candidates) - len(foreign_ids)
         guard_note = (f"\n🛡 Недостаточно данных о ролях: {skipped_roles}; карточки сохранены"
                       if skipped_roles else "")
@@ -21112,7 +21178,9 @@ async def _exec_reclassify_channels(
             guard_note += "\n⚠️ Часть изменений каталога не подтверждена"
         primary = (f"🚫 Убрано карточек: {removed}" if prune
                    else f"🚫 Помечено карточек: {marked}")
-        partial = incomplete or bool(skipped_roles) or local_failures
+        partial = incomplete or bool(skipped_roles) or local_failures or bool(
+            counts_unconfirmed or counts_missing_card or counts_unwritten
+        )
         summary = (("⚠️ Каталог обновлён частично" if partial else "✅ Каталог проверен")
                    + f"\n👑 Подтверждены права: {kept}\n{primary}"
                    + upd_note + cnt_note + guard_note + err_note)
@@ -21125,6 +21193,9 @@ async def _exec_reclassify_channels(
             "foreign_removed": removed,
             "refreshed": refreshed,
             "members_refreshed": counted,
+            "members_unchanged": counts_unchanged,
+            "members_missing_card": counts_missing_card,
+            "members_unwritten": counts_unwritten,
             "summary": summary,
         }
     finally:
@@ -21707,6 +21778,85 @@ async def _exec_community_add_channel(
                      f"второй раз; остальные имена запустите заново")
     return {"status": "done" if created else "failed", "created": created,
             "fail": failed_names, "unmarked": unmarked, "summary": _summary}
+
+
+def _community_hooks(pool: asyncpg.Pool, op_id: int):
+    """Связь движка Community Builder с очередью: отмена из БАЗЫ, прогресс,
+    общий счёт целей и пауза, которая замечает «Отменить»."""
+    from services import community_builder as cb
+
+    async def _progress(n: int) -> None:
+        await _mark_progress(pool, op_id, n)
+
+    async def _total(n: int) -> None:
+        await _declare_total_items(pool, op_id, n)
+
+    async def _cancelled() -> bool:
+        return await _is_cancelled(pool, op_id)
+
+    async def _pause(sec: float):
+        return await cancellable_pause(pool, op_id, sec, where="community")
+
+    return cb.Hooks(is_cancelled=_cancelled, progress=_progress,
+                    declare_total=_total, pause=_pause)
+
+
+async def _community_tg():
+    """Bot API основного бота — тот же, что держит «Охрану чатов» в группе."""
+    from config import BOT_TOKEN
+    from services import community_builder as cb
+    sess = aiohttp.ClientSession()
+    return sess, cb.BotApiTelegram(sess, BOT_TOKEN)
+
+
+async def _exec_community_deploy(
+    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
+) -> dict:
+    """Community Builder: развернуть/обновить инфраструктуру сообщества.
+
+    Идемпотентность держит журнал `cb_deploy_items` (ключ элемента + отпечаток
+    содержимого, занятие ключа ДО создания) — см. services/community_builder."""
+    from services import community_builder as cb
+    try:
+        community_id = int(params.get("community_id"))
+    except (TypeError, ValueError):
+        return {"status": "failed", "summary": "⚠️ Сообщество: не указан id"}
+    sess, tg = await _community_tg()
+    try:
+        from config import BOT_TOKEN
+        bot_id = int(str(BOT_TOKEN).split(":", 1)[0])
+        return await cb.run_deploy(
+            pool, tg, owner_id=owner_id, community_id=community_id, op_id=op_id,
+            bot_id=bot_id, hooks=_community_hooks(pool, op_id),
+            only=params.get("only") or None, force_keys=params.get("force_keys") or None)
+    finally:
+        await sess.close()
+
+
+async def _exec_community_publish(
+    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
+) -> dict:
+    """Публикация материала сообщества; отметка «опубликовано» — до отправки."""
+    from services import community_builder as cb
+    sess, tg = await _community_tg()
+    try:
+        return await cb.run_publish(pool, tg, owner_id=owner_id, params=params,
+                                    hooks=_community_hooks(pool, op_id))
+    finally:
+        await sess.close()
+
+
+async def _exec_community_club_invites(
+    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
+) -> dict:
+    """Персональные приглашения в закрытый клуб; строка приглашения — до ссылки."""
+    from services import community_builder as cb
+    sess, tg = await _community_tg()
+    try:
+        return await cb.run_club_invites(pool, tg, owner_id=owner_id, params=params,
+                                         hooks=_community_hooks(pool, op_id))
+    finally:
+        await sess.close()
 
 
 async def _node_members_already(pool, node_id: int) -> list[int]:
@@ -27651,7 +27801,9 @@ async def _exec_ai_comment(
     verdict = await content_safety.enforce(
         pool, owner_id, niche or "comment", cfg["extra_instruction"], surface="ai_comment")
     if verdict.blocked:
-        return {"status": "failed", "summary": "⚠️ Контент заблокирован политикой платформы"}
+        return {"status": "failed", "summary":
+                "⚠️ Контент заблокирован политикой платформы\n"
+                f"Причина: {content_safety.explain_safe(verdict.rule)} (правило {verdict.rule})"}
 
     accounts = await resource_selector.select_all_active(
         pool, owner_id, action_type="comment", respect_cooldown=True, op_class="group_message")
@@ -27892,7 +28044,9 @@ async def _exec_niche_presence(
     verdict = await content_safety.enforce(
         pool, owner_id, campaign["niche"], campaign["promo_text"] or "", surface="niche_presence")
     if verdict.blocked:
-        return {"status": "failed", "summary": "⚠️ Контент заблокирован политикой платформы"}
+        return {"status": "failed", "summary":
+                "⚠️ Контент заблокирован политикой платформы\n"
+                f"Причина: {content_safety.explain_safe(verdict.rule)} (правило {verdict.rule})"}
 
     accounts = await resource_selector.select_all_active(
         pool, owner_id, action_type="comment", respect_cooldown=True, op_class="group_message")
@@ -28341,7 +28495,9 @@ async def _exec_niche_growth_post(
         pool, owner_id, niche, promo_text, surface="growth_agent"
     )
     if _verdict.blocked:
-        return {"status": "failed", "reason": "Контент заблокирован политикой платформы"}
+        return {"status": "failed",
+                "reason": "Контент заблокирован политикой платформы: "
+                          f"{content_safety.explain_safe(_verdict.rule)} (правило {_verdict.rule})"}
 
     # Выбираем прогретые аккаунты для постинга (запрошенное количество, дефолт 3)
     accounts = await resource_selector.select_accounts(pool, owner_id, acc_count, action_type="post")

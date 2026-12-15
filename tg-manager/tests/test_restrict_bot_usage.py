@@ -233,8 +233,9 @@ def test_rbu_gate_full_postgres():
         try:
             await _cl()
             await pool.execute(
-                "INSERT INTO managed_bots(bot_id, added_by, is_active) "
-                "VALUES($1,$2,TRUE) ON CONFLICT DO NOTHING", BOT, OWN)
+                "INSERT INTO managed_bots(bot_id, added_by, is_active, token) "
+                "VALUES($1,$2,TRUE,$3) ON CONFLICT DO NOTHING", BOT, OWN,
+                f"{BOT}:fixture-rbu-token")
             for uid in (FAKE, HUMAN):
                 await pool.execute(
                     "INSERT INTO bot_users(bot_id, user_id) VALUES($1,$2) "

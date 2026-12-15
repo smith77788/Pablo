@@ -124,10 +124,17 @@ def test_parallel_one_restores_strict_order():
 def test_wall_time_drops_with_distinct_proxies():
     import time
     accs = [_acc(i, f"socks5://p{i}:1080") for i in range(16)]
+    # Относительное сравнение, а не абсолютный порог: под нагрузкой CI
+    # 50 мс sleep тянет дольше, и wall < 0.4s краснел без регрессии параллели.
+    t0 = time.perf_counter()
+    _run(accs, _Tracker(delay=0.05), env={"CHECK_HEALTH_PARALLEL": "1"})
+    sequential = time.perf_counter() - t0
     t0 = time.perf_counter()
     _run(accs, _Tracker(delay=0.05), env={"CHECK_HEALTH_PARALLEL": "8"})
-    wall = time.perf_counter() - t0
-    assert wall < 16 * 0.05 / 2, f"16 проверок по 50 мс на 16 прокси шли {wall:.2f} с"
+    parallel = time.perf_counter() - t0
+    assert parallel < sequential * 0.75, (
+        f"параллель на 16 прокси не быстрее последовательного: "
+        f"parallel={parallel:.2f}s sequential={sequential:.2f}s")
 
 
 def test_cancel_stops_every_lane():

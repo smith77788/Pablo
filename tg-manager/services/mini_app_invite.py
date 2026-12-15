@@ -25,6 +25,7 @@ def setup_routes(app: web.Application, pool) -> None:
     from services import account_status as _acc_status
     from services import operation_bus as _obus
     from services.mini_app_api import (
+        _cached_user,
         _INTERNAL_ERROR, _PREFLIGHT_CONCURRENCY, _err, _get_uid, _json_resp,
         _list_limit, _list_offset, _owner_ru, _page_meta,
         _safe_count, _safe_fetch, _safe_fetchrow, _scan_admin_status, log,
@@ -973,6 +974,7 @@ def setup_routes(app: web.Application, pool) -> None:
                            "no_consent": parsed["no_consent"], "unclear": parsed["unclear"],
                            "no_source": parsed["no_source"], "bad_target": parsed["bad_target"]})
 
+    @_cached_user(ttl=30, stale=300)
     async def invite_consent_summary(request: web.Request) -> web.Response:
         """Сводка базы согласий: кому ботом, кому флотом, кто отказался, и
         сколько дней флот будет добавлять остаток в безопасном темпе."""
@@ -1034,6 +1036,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err(_INTERNAL_ERROR, 500)
         return _json_resp({"ok": True, "items": items, "total": total})
 
+    @_cached_user(ttl=30, stale=300)
     async def invite_consent_fleet(request: web.Request) -> web.Response:
         """Цели базы, которых бот не достанет, — список для обычного инвайта."""
         uid = _get_uid(request)

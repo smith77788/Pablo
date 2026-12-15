@@ -33,6 +33,8 @@ import logging
 import re
 from datetime import datetime, timedelta, timezone
 
+from services.audience_sql import REAL_SUBS_BY_BOT_SQL
+
 log = logging.getLogger(__name__)
 
 TARGET_KINDS = ("bot", "channel", "link")
@@ -415,10 +417,9 @@ async def audience(pool, owner_id: int, c: dict) -> dict:
 
 _IDEAS_SQL = """
 WITH bots AS (
-    SELECT mb.bot_id, mb.username,
-           (SELECT COUNT(*) FROM bot_users bu WHERE bu.bot_id = mb.bot_id
-               AND bu.is_active AND NOT bu.is_blocked AND NOT bu.suspect) AS subs
+    SELECT mb.bot_id, mb.username, COALESCE(s.subs, 0) AS subs
       FROM managed_bots mb
+      LEFT JOIN ({subs}) s ON s.bot_id = mb.bot_id
      WHERE mb.added_by = $1 AND mb.is_active = TRUE AND mb.token IS NOT NULL
        AND mb.username IS NOT NULL
      ORDER BY subs DESC LIMIT 12
@@ -432,7 +433,7 @@ SELECT t.bot_id, t.username, t.subs,
            AND NOT EXISTS (SELECT 1 FROM u x
                             WHERE x.bot_id = t.bot_id AND x.user_id = u.user_id)) AS reach
   FROM bots t
-"""
+""".replace("{subs}", REAL_SUBS_BY_BOT_SQL)
 
 
 def rank_ideas(bot_rows, channels, unique_people: int) -> list[dict]:
@@ -468,10 +469,9 @@ async def overview(pool, owner_id: int) -> dict:
     """Что есть у владельца для самопиара: боты, каналы, аудитория, идеи."""
     oid = int(owner_id)
     bots = [dict(r) for r in await pool.fetch(
-        """SELECT mb.bot_id, mb.username, mb.first_name,
-                  (SELECT COUNT(*) FROM bot_users bu WHERE bu.bot_id = mb.bot_id
-                      AND bu.is_active AND NOT bu.is_blocked AND NOT bu.suspect) AS subs
+        f"""SELECT mb.bot_id, mb.username, mb.first_name, COALESCE(s.subs, 0) AS subs
              FROM managed_bots mb
+             LEFT JOIN ({REAL_SUBS_BY_BOT_SQL}) s ON s.bot_id = mb.bot_id
             WHERE mb.added_by = $1 AND mb.is_active = TRUE AND mb.token IS NOT NULL
             ORDER BY subs DESC, mb.bot_id LIMIT 200""", oid)]
     channels = [dict(r) for r in await pool.fetch(
@@ -482,8 +482,9 @@ async def overview(pool, owner_id: int) -> dict:
             ORDER BY members DESC LIMIT 200""", oid)]
     unique_people = int(await pool.fetchval(
         """SELECT COUNT(DISTINCT bu.user_id) FROM bot_users bu
-             JOIN managed_bots mb ON mb.bot_id = bu.bot_id
-            WHERE mb.added_by = $1 AND mb.is_active = TRUE AND mb.token IS NOT NULL
+            WHERE bu.bot_id = ANY(ARRAY(
+                      SELECT bot_id FROM managed_bots
+                       WHERE added_by = $1 AND is_active = TRUE AND token IS NOT NULL))
               AND bu.is_active AND NOT bu.is_blocked AND NOT bu.suspect""", oid) or 0)
     try:
         idea_rows = await pool.fetch(_IDEAS_SQL, oid)

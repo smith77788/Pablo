@@ -95,28 +95,59 @@ console.log(JSON.stringify({ checked: pairs.length, bad }));
 
 
 def _typescript() -> str | None:
-    if not shutil.which("node") or not shutil.which("npm"):
+    required = os.environ.get("INFRAGRAM_TEST_REQUIRE_TYPESCRIPT") == "1"
+
+    def unavailable():
+        if required:
+            pytest.fail("Required TypeScript parser unavailable; check INFRAGRAM_TEST_TYPESCRIPT")
         return None
-    try:
-        root = subprocess.run(["npm", "root", "-g"], capture_output=True, text=True,
-                              timeout=30).stdout.strip()
-    except Exception:
-        return None
-    p = os.path.join(root, "typescript")
-    if not os.path.isdir(p):
-        return None
-    # TypeScript 7 (tsgo) не отдаёт JS-API createSourceFile — прогон упал бы
-    # на MODULE_NOT_FOUND/undefined, а не на содержательной проверке.
+
+    if not shutil.which("node"):
+        return unavailable()
+    p = os.environ.get("INFRAGRAM_TEST_TYPESCRIPT")
+    if not p:
+        if not shutil.which("npm"):
+            return unavailable()
+        try:
+            root = subprocess.run(
+                ["npm", "root", "-g"], capture_output=True, text=True, timeout=30, check=True,
+            ).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            return unavailable()
+        p = os.path.join(root, "typescript")
+    if not os.path.isabs(p) or not os.path.isdir(p):
+        return unavailable()
+    # TypeScript 7 (tsgo) does not expose the parser used by these checks.
     try:
         probe = subprocess.run(
-            ["node", "-e", f"const t=require({p!r}); process.exit(t.createSourceFile?0:1)"],
+            ["node", "-e", "const t=require(process.argv[1]); process.exit(typeof t.createSourceFile === 'function'?0:1)", p],
             capture_output=True, timeout=20,
         )
-        if probe.returncode != 0:
-            return None
-    except Exception:
-        return None
-    return p
+    except (OSError, subprocess.SubprocessError):
+        return unavailable()
+    return p if probe.returncode == 0 else unavailable()
+
+
+def test_typescript_required_in_ci_is_not_a_silent_skip(monkeypatch, tmp_path):
+    monkeypatch.setenv("INFRAGRAM_TEST_REQUIRE_TYPESCRIPT", "1")
+    monkeypatch.setenv("INFRAGRAM_TEST_TYPESCRIPT", str(tmp_path / "missing"))
+    monkeypatch.setattr(shutil, "which", lambda _binary: "/local/node")
+    with pytest.raises(pytest.fail.Exception, match="TypeScript"):
+        _typescript()
+
+
+def test_typescript_uses_explicit_package_without_global_npm(monkeypatch, tmp_path):
+    monkeypatch.setenv("INFRAGRAM_TEST_REQUIRE_TYPESCRIPT", "1")
+    monkeypatch.setenv("INFRAGRAM_TEST_TYPESCRIPT", str(tmp_path))
+    monkeypatch.setattr(shutil, "which", lambda binary: "/local/node" if binary == "node" else None)
+
+    def probe(args, **_options):
+        assert args[0] == "node"
+        assert args[-1] == str(tmp_path)
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(subprocess, "run", probe)
+    assert _typescript() == str(tmp_path)
 
 
 def test_syntax_tree_is_unchanged(tmp_path):
@@ -416,9 +447,10 @@ def test_first_open_budget():
     # дни поднял потолок до 898 КБ сам, так что круг укладывается в него
     # без подъёма; живой замер после слияния — ниже в этом же круге.
     raw = open(INDEX, encoding="utf-8").read()
-    total = len(gzip.compress(mm.minify_html(raw).encode(), 6))
+    from services import miniapp_gzip
+    total = len(miniapp_gzip.compress(mm.minify_html(raw).encode(), full_html=True))
     for f in glob.glob(os.path.join(ROOT, "mini_app", "screens", "*.js")):
-        total += len(gzip.compress(mm.strip_js(open(f, encoding="utf-8").read()).encode(), 6))
+        total += len(miniapp_gzip.compress(mm.strip_js(open(f, encoding="utf-8").read()).encode(), static_js=True))
     # Интеграции: на 21273c5c весь код занимал 882583 байта. Пять модулей
     # (Serverless 2340, MCP 2054, TON 3738, лента 2780, диктовка 3217 gzip)
     # плюс 454 байта входов/обёрток дали 897166. Большие TON/voice ядра
@@ -608,7 +640,37 @@ def test_first_open_budget():
     # 12.12.2026 (тихий клик): 982 -> 985 КБ. bindBoostLaunch, устойчивый
     # submitBoost, MainButton re-query, sw shell-v2. Замер — 1 005 637
     # (982,1 КБ). Потолок 985 КБ = 1 008 640; запас ~3 КБ.
-    assert total < 985 * 1024, f"весь код мини-аппа {total // 1024} КБ — больше потолка 985 КБ"
+    # 14.12.2026 (отложенные публикации): 985 -> 988 КБ. Окно «Отложенные
+    # публикации» (срок × постов в день, список стоящих, «Снять») в
+    # screens/channel_manage.js и поле срока в профиле фермы. База канона
+    # 1a6d4e1 — 1 007 716 байт (984,1 КБ, запас 0,9 КБ); правка +1 852 байта,
+    # итог 1 009 568 (985,9 КБ). Перед подъёмом окно ужато (общий помощник
+    # поля вместо пяти копий разметки, −30 байт gzip). Экран ленивый: первое
+    # открытие не растёт. Потолок 988 КБ = 1 011 712; запас ~2,1 КБ.
+    # 14.12.2026 (Конструктор сообществ): 988 -> 1009 КБ. Новый раздел из 12
+    # вкладок (развёртывание форума по шаблону, структура, шаблоны, контент,
+    # ИИ-менеджер, участники, биржа, модерация, автоматизация, аналитика,
+    # настройки) — screens/community_builder.js. База канона 2f0056f —
+    # 1 009 780 байт; модуль +21 151, итог 1 030 931 (1006,8 КБ). Экран
+    # ленивый: первое открытие выросло лишь на 876 байт (см. test_miniapp_lazy).
+    # Потолок 1009 КБ = 1 033 216; запас ~2,2 КБ.
+    # Тот же день, цикл 2 Community OS: 1009 -> 1015 КБ. Вкладки «Граф»
+    # (поиск, SVG-карта окрестности, карточка узла, подтверждение, сборка
+    # команды) и «Возможности» (совпадения с причинами, взаимные пары,
+    # знакомства и их итоги) плюс проектирование по описанию — +5 486 байт,
+    # итог 1 036 417 (1012,1 КБ). Экран ленивый, первое открытие не растёт.
+    # Потолок 1015 КБ = 1 039 360; запас ~2,9 КБ.
+    # 14.12.2026, цикл 4 Community OS: 1015 -> 1025 КБ. Вкладки «Биржа и
+    # сделки» и «Доверие» (заказы, споры, отзывы, подтверждения) дали ~4,5 КБ
+    # сжатого кода; весь он в ленивом куске экрана сообществ, первое открытие
+    # мини-аппа не тяжелеет (его стережёт test_miniapp_lazy).
+    # 14.12.2026 (#574, карточка аккаунта и аватарки, перенос #588): без
+    # потерь перекодированный gzip (services/miniapp_gzip.py) снимает ~29,7 КБ.
+    # База канона afe64b0 — 1 043 580 байт; с #574 — 1 013 917 (990,2 КБ).
+    # Прежний строгий лимит релиза 994 304 Б (971 КБ) поставлен до Community OS
+    # (+33 КБ). По решению владельца потолок опущен с 1025 до 993 КБ =
+    # 1 016 832: строже базы на 32 КБ, запас ~2,8 КБ.
+    assert total < 993 * 1024, f"весь код мини-аппа {total // 1024} КБ — больше потолка 993 КБ"
 
 
 def test_service_worker_waits_for_the_first_minutes():
