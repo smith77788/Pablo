@@ -304,7 +304,8 @@ async def test_full_page_and_all_screens_fit_existing_wire_budget(client):
         total += len(wire)
     # Same ceiling as test_miniapp_minify.test_first_open_budget (owner's
     # decision): 994 304 B predates Community OS (+33 KB) on the base.
-    assert total < 993 * 1024, total
+    # 15.12.2026: raised 993 -> 995 KB by the owner after #598.
+    assert total < 995 * 1024, total
 
 
 def test_gzip_releases_native_state_and_preserves_embedded_nul_in_parallel():
