@@ -38,6 +38,7 @@ from typing import Any, Awaitable, Callable, Optional
 
 import asyncpg
 
+from services import community_i18n as ci
 from services import community_templates as ct
 
 log = logging.getLogger(__name__)
@@ -107,7 +108,7 @@ async def list_templates(pool: asyncpg.Pool, owner_id: int) -> list[dict[str, An
         out.append({"key": t["key"], "title": t["title"], "kind": t["kind"],
                     "kind_label": ct.TEMPLATE_KINDS.get(t["kind"], ""),
                     "description": t["description"], "builtin": True,
-                    "sections": len(t["sections"])})
+                    "sections": len(t["sections"]), "lang": ci.community_lang(t)})
     rows = await pool.fetch(
         "SELECT key, title, kind, description, config, updated_at FROM cb_templates "
         "WHERE owner_id=$1 ORDER BY updated_at DESC", owner_id)
@@ -116,7 +117,7 @@ async def list_templates(pool: asyncpg.Pool, owner_id: int) -> list[dict[str, An
         out.append({"key": r["key"], "title": r["title"], "kind": r["kind"],
                     "kind_label": ct.TEMPLATE_KINDS.get(r["kind"], ""),
                     "description": r["description"], "builtin": False,
-                    "sections": len(cfg.get("sections") or []),
+                    "sections": len(cfg.get("sections") or []), "lang": ci.community_lang(cfg),
                     "updated_at": r["updated_at"].isoformat() if r["updated_at"] else None})
     return out
 
@@ -203,6 +204,7 @@ async def list_communities(pool: asyncpg.Pool, owner_id: int) -> list[dict[str, 
     for r in rows:
         d = _community_out(r)
         d["sections"] = len((d.get("config") or {}).get("sections") or [])
+        d["langs"] = ci.used_langs(d.get("config"))
         d.pop("config", None)
         out.append(d)
     return out
@@ -210,15 +212,20 @@ async def list_communities(pool: asyncpg.Pool, owner_id: int) -> list[dict[str, 
 
 async def create_community(pool: asyncpg.Pool, owner_id: int, tg_chat_id: int,
                            template_key: str, chat_info: dict[str, Any] | None = None,
-                           overrides: dict[str, Any] | None = None) -> dict[str, Any]:
+                           overrides: dict[str, Any] | None = None,
+                           config: dict[str, Any] | None = None) -> dict[str, Any]:
     """Привязать группу и применить шаблон (копия конфигурации в сообщество).
+
+    `config` — уже готовая конфигурация по этому шаблону (например, шаблон,
+    переведённый на язык сообщества); без неё берётся сам шаблон.
 
     Повторная привязка той же группы не плодит второе сообщество: запись одна
     на (владелец, чат), шаблон применяется заново только явным действием."""
-    tpl = await get_template(pool, owner_id, template_key)
-    if not tpl:
-        raise ct.ConfigError("Шаблон не найден")
-    cfg = ct.validate_config(tpl)
+    if config is None:
+        config = await get_template(pool, owner_id, template_key)
+        if not config:
+            raise ct.ConfigError("Шаблон не найден")
+    cfg = ct.validate_config(config)
     info = chat_info or {}
     if overrides:
         g = cfg["group"]
@@ -355,7 +362,7 @@ def build_items(cfg: dict[str, Any], avatar_digest: str = "") -> list[Item]:
                           f"{title}: {'только админы пишут' if s.get('closed') else 'открыт для участников'}",
                           _hash(bool(s.get("closed"))), {"section": s}))
     for s in _sections(cfg):
-        intro = ct.section_intro(s)
+        intro = ct.section_intro(s, ci.section_lang(cfg, s))
         items.append(Item(f"intro:{s['key']}", "message", "content", f"Описание раздела {ct.topic_title(s)}",
                           _hash(intro), {"section": s, "text": intro, "pin": True}))
         for p in s.get("posts") or []:
@@ -371,30 +378,26 @@ def build_items(cfg: dict[str, Any], avatar_digest: str = "") -> list[Item]:
     if nav.get("enabled") and _sections(cfg):
         target = _general_section(cfg) or anchor
         items.append(Item("navigation", "navigation", "navigation", "Навигация по разделам",
-                          "", {"section": target, "title": nav.get("title") or "🧭 Навигация",
+                          "", {"section": target, "title": nav.get("title") or ci.t(ci.community_lang(cfg), "nav_title"),
                                "pin": bool(nav.get("pin", True))}))
     items.append(Item("moderation", "moderation", "moderation", "Приветствие и модерация",
                       _hash(cfg.get("welcome"), cfg.get("moderation")), {}))
     if cfg.get("commands", True):
+        langs = ci.used_langs(cfg)
         items.append(Item("commands", "commands", "commands", "Команды бота в группе",
-                          _hash(SOCIETY_COMMANDS), {}))
+                          _commands_hash(langs), {"langs": langs}))
     return items
 
 
-SOCIETY_COMMANDS = [
-    ("help", "Команды сообщества"),
-    ("me", "Мой профиль в каталоге"),
-    ("find", "Найти специалиста или компанию"),
-    ("offer", "Опубликовать предложение"),
-    ("request", "Опубликовать запрос"),
-    ("job", "Опубликовать вакансию"),
-    ("cv", "Опубликовать резюме"),
-    ("project", "Предложить совместный проект"),
-    ("partner", "Предложить партнёрство"),
-    ("rep", "Поблагодарить участника (ответом)"),
-    ("kb", "Поиск по базе знаний"),
-    ("top", "Рейтинг участников"),
-]
+# Русское меню команд — в прежнем виде: отпечаток русскоязычного сообщества
+# не меняется, и уже развёрнутые группы не получают «изменений» на пустом месте.
+SOCIETY_COMMANDS = [(c, d) for c, d in ci.commands(ci.DEFAULT_LANG)]
+
+
+def _commands_hash(langs: list[str]) -> str:
+    if langs == [ci.DEFAULT_LANG]:
+        return _hash(SOCIETY_COMMANDS)
+    return _hash([(lg, ci.commands(lg)) for lg in langs])
 
 
 def _nav_hash(cfg: dict[str, Any], threads: dict[str, Optional[int]]) -> str:
@@ -820,10 +823,16 @@ async def _apply_item(pool, tg, it: Item, *, com, cfg, chat_id: int, ledger, thr
         await _record(pool, cid, it.key, it.kind, h=it.hash, op_id=op_id)
         return "приветствие и модерация включены в «Охране чатов»"
     if it.kind == "commands":
-        await _tg(tg, hooks, "setMyCommands",
-                  commands=[{"command": c, "description": d} for c, d in SOCIETY_COMMANDS],
-                  scope={"type": "chat", "chat_id": chat_id}, language_code=None)
+        # Основной язык — меню по умолчанию; языки разделов — отдельные меню
+        # для участников, у которых Telegram на этом языке.
+        langs = it.data.get("langs") or [ci.DEFAULT_LANG]
+        for n, lg in enumerate(langs):
+            await _tg(tg, hooks, "setMyCommands",
+                      commands=[{"command": c, "description": d} for c, d in ci.commands(lg)],
+                      scope={"type": "chat", "chat_id": chat_id}, language_code=None if n == 0 else lg)
         await _record(pool, cid, it.key, it.kind, h=it.hash, op_id=op_id)
+        if len(langs) > 1:
+            return "команды бота показаны в группе на языках: " + ", ".join(ci.label(x) for x in langs)
         return "команды бота показаны в группе"
     raise TgError(f"неизвестный элемент {it.kind}")
 

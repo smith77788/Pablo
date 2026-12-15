@@ -114,7 +114,7 @@ async function cbLoadOverview() {
   for (const c of o.communities) {
     const pend = (c.pending_listings || 0) + (c.pending_drafts || 0);
     h += `<div class="row tap" onclick="${UI.call('openCbCommunity', c.id)}"><div class="row-body">` +
-      `<div class="row-title">${esc(c.title)}</div>` +
+      `<div class="row-title">${esc(c.title)}${(c.langs || []).length ? ' ' + esc((c.langs || []).map(_cbFlag).join('')) : ''}</div>` +
       `<div class="row-sub">${esc(_cbk().status[c.status] || c.status)} · разделов ${c.sections} · участников ${c.members}` +
       (pend ? ` · <span style="color:var(--orange)">ждут решения: ${pend}</span>` : '') + '</div></div>' +
       '<div class="row-arr">›</div></div>';
@@ -124,7 +124,8 @@ async function cbLoadOverview() {
 }
 
 function cbWizardStart() {
-  CB.wizard = {step: 1, chat: '', check: null, template: 'infragram_society'};
+  CB.wizard = {step: 1, chat: '', check: null, template: 'infragram_society',
+               lang: (CB.overview || {}).default_lang || 'ru'};
   cbWizardRender();
 }
 
@@ -170,7 +171,15 @@ function cbWizardRender() {
         `<div class="row-title">${on ? '✅ ' : ''}${esc(t.title)}</div>` +
         `<div class="row-sub">${esc(t.kind_label)} · разделов ${t.sections}${t.builtin ? '' : ' · ваш шаблон'}<br>${esc(t.description)}</div></div></div>`;
     });
-    h += '</div>' + _cbCard(_cbBtn('← Назад', 'cbWizardStep(1)', 'sec') + _cbBtn('Дальше →', 'cbWizardStep(3)'));
+    h += '</div>';
+    const tl = ((o.templates || []).find(x => x.key === w.template) || {}).lang || 'ru';
+    h += '<div class="sec">🌐 Язык сообщества</div>' + _cbCard(
+      _cbHint('На этом языке будут названия тем, описания, правила, навигация, команды бота и материалы ИИ. ' +
+              'Позже можно добавить темы на других языках — во вкладке «Структура».') +
+      '<div class="filter-chips" style="flex-wrap:wrap;padding:4px 0">' +
+      _cbLangs().map(l => `<div class="chip${w.lang === l.code ? ' on' : ''}" onclick="${UI.call('cbWizardLang', l.code)}">${esc(l.flag + ' ' + l.label)}</div>`).join('') + '</div>' +
+      (w.lang !== tl ? _cbHint(`Шаблон написан на языке «${_cbLangLabel(tl)}» — ИИ переведёт его при создании, это займёт до пары минут.`) : ''));
+    h += _cbCard(_cbBtn('← Назад', 'cbWizardStep(1)', 'sec') + _cbBtn('Дальше →', 'cbWizardStep(3)'));
   } else {
     const t = (o.templates || []).find(x => x.key === w.template) || {};
     h += _cbCard('<div style="font-weight:600">Шаг 3 из 3 — параметры</div>' +
@@ -184,6 +193,7 @@ function cbWizardRender() {
 }
 
 function cbWizardStep(n) { CB.wizard.step = n; cbWizardRender(); }
+function cbWizardLang(code) { CB.wizard.lang = code; cbWizardRender(); }
 function cbWizardTpl(i) { CB.wizard.template = CB.overview.templates[i].key; cbWizardRender(); }
 function cbWizardPick(i) {
   const c = CB.overview.candidates[i];
@@ -213,15 +223,21 @@ async function cbWizardCheck() {
 
 async function cbWizardCreate() {
   const w = CB.wizard;
+  if (w.busy) return;
+  const t = ((CB.overview || {}).templates || []).find(x => x.key === w.template) || {};
+  if (w.lang && w.lang !== (t.lang || 'ru')) toast('🌐 Перевожу шаблон на язык «' + _cbLangLabel(w.lang) + '» — до пары минут…');
+  w.busy = true;
   try {
     const r = await api('/api/miniapp/cb/community', {method: 'POST', body: JSON.stringify({
       chat: w.check && w.check.chat_id ? String(w.check.chat_id) : w.chat, template_key: w.template,
+      lang: w.lang || '',
       title: _cbVal('cbw-title').trim(), description: _cbVal('cbw-desc').trim() || null})});
     CB.wizard = null;
     toast('✅ Сообщество создано');
     await cbLoadOverview();
     openCbCommunity(r.community.id, 'deploy');
   } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось создать')); }
+  finally { if (CB.wizard) CB.wizard.busy = false; }
 }
 
 // ═══ Рабочее пространство сообщества ═══════════════════════════════════════
@@ -239,6 +255,7 @@ async function cbLoadCommunity(id) {
   try {
     const d = await api('/api/miniapp/cb/community/' + Number(id));
     CB.com = d.community; CB.permLabels = d.permission_labels; CB.ledger = d.ledger_stats;
+    if (d.langs) CB.langs = d.langs;
     CB.cfg = JSON.parse(JSON.stringify(CB.com.config)); CB.dirty = false;
   } catch (e) { body.innerHTML = _cbErr(e); return; }
   const t = document.getElementById('s-cbc-title');
@@ -413,12 +430,96 @@ async function cbLoadOps() {
 }
 
 // ── Структура: визуальный редактор ─────────────────────────────────────────
+// ── Языки ───────────────────────────────────────────────────────────────────
+function _cbLangs() { return CB.langs || (CB.overview && CB.overview.langs) || []; }
+function _cbLang(code) { return _cbLangs().find(l => l.code === code); }
+function _cbFlag(code) { const l = _cbLang(code); return l ? l.flag : ''; }
+function _cbLangLabel(code) { const l = _cbLang(code); return l ? `${l.flag} ${l.label}` : code; }
+function _cbLangSelect(id, exclude) {
+  return `<select id="${id}" class="inp">` + _cbLangs().filter(l => !(exclude || []).includes(l.code)).map(l =>
+    `<option value="${l.code}">${esc(l.flag + ' ' + l.label)}</option>`).join('') + '</select>';
+}
+
+function _cbLangBlock() {
+  const main = CB.cfg.lang || 'ru';
+  const used = [main, ...new Set(_cbSections().filter(s => s.lang && s.enabled !== false).map(s => s.lang))];
+  const secs = _cbSections().map((s, i) =>
+    `<label class="chk-row" style="display:block;padding:2px 0"><input type="checkbox" id="cbv-${i}"> ${esc((s.emoji || '') + ' ' + s.title)}${s.lang ? ' · ' + esc(_cbLangLabel(s.lang)) : ''}</label>`).join('');
+  return '<div class="sec">🌐 Языки</div>' + _cbCard(
+    `<div>Язык сообщества: <b>${esc(_cbLangLabel(main))}</b>` +
+    (used.length > 1 ? ` · темы на языках: ${esc(used.map(_cbLangLabel).join(', '))}` : '') + '</div>' +
+    _cbHint('На языке сообщества — названия тем, описания, правила, навигация, команды бота и материалы ИИ. ' +
+            'Перевод делает ИИ; ключи разделов не меняются, поэтому развёртывание обновит уже созданные темы и сообщения на месте, без дублей.') +
+    '<div style="margin-top:6px">Перевести всё сообщество на</div>' + _cbLangSelect('cb-lang-all', [main]) +
+    _cbBtn('🌐 Перевести сообщество', 'cbTranslateAll()', 'sec') +
+    '<div style="margin-top:12px;font-weight:600">Темы на других языках</div>' +
+    _cbHint('Копия выбранных разделов на другом языке — отдельная тема рядом с оригиналом, например «💬 General chat 🇬🇧». ' +
+            'Участники с Telegram на этом языке увидят меню команд бота на нём же.') +
+    _cbLangSelect('cb-lang-ver', [main]) +
+    '<div style="margin:6px 0">' + _cbBtn('Выбрать все', 'cbVerAll(true)', 'sec') + _cbBtn('Снять все', 'cbVerAll(false)', 'sec') + '</div>' +
+    secs + _cbBtn('➕ Добавить языковые версии', 'cbAddLangVersions()'));
+}
+
+function cbVerAll(on) { _cbSections().forEach((s, i) => { const el = document.getElementById('cbv-' + i); if (el) el.checked = on; }); }
+
+async function _cbTranslate(body, busyText) {
+  if (CB.translating) { toast('Перевод уже идёт…'); return null; }
+  CB.translating = true;
+  toast(busyText);
+  try {
+    return await api(_cbPath('/translate'), {method: 'POST', body: JSON.stringify(Object.assign({config: CB.cfg}, body))});
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось перевести')); return null; }
+  finally { CB.translating = false; }
+}
+
+function _cbTranslated(r, msg) {
+  if (!r) return;
+  CB.cfg = r.config; CB.secOpen = -1; _cbMark(); cbPaneStructure();
+  toast(msg + ' Проверьте тексты и нажмите «Сохранить структуру», затем «Развёртывание».');
+}
+
+async function cbTranslateAll() {
+  const lang = _cbVal('cb-lang-all');
+  if (!lang) return;
+  if (!await askConfirm(`Перевести всё сообщество на язык «${_cbLangLabel(lang)}» и сделать его основным? Разделы со своим языком останутся как есть. В группе ничего не изменится до развёртывания.`)) return;
+  const r = await _cbTranslate({mode: 'all', lang}, '🌐 ИИ переводит сообщество — до пары минут…');
+  _cbTranslated(r, `✅ Переведено: ${r ? r.lang_label : ''}.`);
+}
+
+async function cbAddLangVersions() {
+  const lang = _cbVal('cb-lang-ver');
+  const keys = _cbSections().filter((s, i) => _cbChk('cbv-' + i)).map(s => s.key);
+  if (!lang) return;
+  if (!keys.length) { toast('Отметьте разделы, для которых нужна языковая версия'); return; }
+  const r = await _cbTranslate({mode: 'versions', lang, keys}, `🌐 ИИ готовит ${keys.length} ${plural(keys.length, 'тему', 'темы', 'тем')} на языке «${_cbLangLabel(lang)}»…`);
+  _cbTranslated(r, `✅ Добавлено тем: ${r ? (r.added || []).length : 0}.`);
+}
+
+async function cbSetSecLang(i, lang) {
+  const s = CB.cfg.sections[i];
+  const before = s.lang || CB.cfg.lang || 'ru', after = lang || CB.cfg.lang || 'ru';
+  const hasText = !!(s.title || s.description || (s.posts || []).length);
+  if (before !== after && hasText &&
+      await askConfirm(`Перевести тексты раздела «${s.title}» на язык «${_cbLangLabel(after)}»? «Нет» — только сменить язык, тексты останутся как есть.`)) {
+    const r = await _cbTranslate({mode: 'section', key: s.key, lang: after}, '🌐 ИИ переводит раздел…');
+    if (r) {
+      const open = i;
+      _cbTranslated(r, '✅ Раздел переведён.');
+      if (!lang) { CB.cfg.sections[open].lang = ''; }
+      CB.secOpen = open; cbPaneStructure();
+      return;
+    }
+  }
+  s.lang = lang; _cbMark(); cbPaneStructure();
+}
+
 function _cbMark() { CB.dirty = true; const b = document.getElementById('cb-save-bar'); if (b) b.style.display = ''; }
 
 function cbPaneStructure() {
   const c = CB.cfg, g = c.group || {}, w = c.welcome || {};
   let h = `<div id="cb-save-bar" style="${CB.dirty ? '' : 'display:none;'}position:sticky;top:0;z-index:5;padding:8px 16px;background:var(--bg)">` +
     _cbBtn('💾 Сохранить структуру', 'cbSaveConfig()') + _cbBtn('Отменить', 'cbDiscard()', 'sec') + '</div>';
+  h += _cbLangBlock();
   h += '<div class="sec">Группа</div>' + _cbCard(
     'Название<input class="inp" maxlength="128" value="' + esc(g.title || '') + '" oninput="cbSetGroup(\'title\', this.value)">' +
     '<div style="margin-top:8px">Описание (до 255 символов)</div><textarea class="inp" rows="3" maxlength="255" oninput="cbSetGroup(\'description\', this.value)">' + esc(g.description || '') + '</textarea>' +
@@ -432,7 +533,7 @@ function cbPaneStructure() {
   _cbSections().forEach((s, i) => {
     const open = CB.secOpen === i;
     h += `<div class="row" style="flex-wrap:wrap"><div class="row-body tap" onclick="cbSecToggle(${i})">` +
-      `<div class="row-title" style="${s.enabled === false ? 'opacity:.5' : ''}">${esc((s.emoji || '') + ' ' + s.title)}${s.general ? ' · General' : ''}${s.closed ? ' 🔒' : ''}</div>` +
+      `<div class="row-title" style="${s.enabled === false ? 'opacity:.5' : ''}">${esc((s.emoji || '') + ' ' + s.title)}${s.general ? ' · General' : ''}${s.closed ? ' 🔒' : ''}${s.lang ? ' · ' + esc(_cbLangLabel(s.lang)) : ''}</div>` +
       `<div class="row-sub">${esc(s.description || s.purpose || '')}<br>материалов: ${(s.posts || []).length}${s.listing_kind ? ' · ' + esc(_cbk().lkinds[s.listing_kind]) : ''}</div></div>` +
       `<div style="display:flex;gap:4px"><span class="ui-btn" onclick="cbSecMove(${i},-1)">↑</span><span class="ui-btn" onclick="cbSecMove(${i},1)">↓</span></div>`;
     if (open) h += '<div style="width:100%">' + _cbSecEditor(s, i) + '</div>';
@@ -469,6 +570,10 @@ function _cbSecEditor(s, i) {
     `<div style="display:grid;grid-template-columns:70px 1fr;gap:6px">` +
     `<input class="inp" maxlength="8" value="${esc(s.emoji || '')}" oninput="cbSetSec(${i},'emoji',this.value)" placeholder="эмодзи">` +
     `<input class="inp" maxlength="120" value="${esc(s.title || '')}" oninput="cbSetSec(${i},'title',this.value)" placeholder="Название"></div>` +
+    `<div>Язык раздела <select class="inp" onchange="cbSetSecLang(${i},this.value)">` +
+    `<option value=""${s.lang ? '' : ' selected'}>как у сообщества (${esc(_cbLangLabel(CB.cfg.lang || 'ru'))})</option>` +
+    _cbLangs().filter(l => l.code !== (CB.cfg.lang || 'ru')).map(l =>
+      `<option value="${l.code}"${s.lang === l.code ? ' selected' : ''}>${esc(l.flag + ' ' + l.label)}</option>`).join('') + '</select></div>' +
     `Описание<textarea class="inp" rows="2" oninput="cbSetSec(${i},'description',this.value)">${esc(s.description || '')}</textarea>` +
     `Назначение<textarea class="inp" rows="2" oninput="cbSetSec(${i},'purpose',this.value)">${esc(s.purpose || '')}</textarea>` +
     `Правила публикации (по одному в строке)<textarea class="inp" rows="3" oninput="cbSetSecRules(${i},this.value)">${esc((s.rules || []).join('\n'))}</textarea>` +
@@ -490,8 +595,9 @@ function cbIntroPreview(s) {
   const t = `${s.emoji ? s.emoji + ' ' : ''}${s.title || ''}`;
   const parts = [t];
   if (s.description) parts.push('', s.description);
-  if (s.purpose && s.purpose !== s.description) parts.push('', 'Назначение: ' + s.purpose);
-  if ((s.rules || []).length) parts.push('', 'Правила раздела:', ...(s.rules || []).map(r => '• ' + r));
+  const L = _cbLang(s.lang || (CB.cfg && CB.cfg.lang) || 'ru') || {};
+  if (s.purpose && s.purpose !== s.description) parts.push('', (L.purpose || 'Назначение') + ': ' + s.purpose);
+  if ((s.rules || []).length) parts.push('', (L.section_rules || 'Правила раздела') + ':', ...(s.rules || []).map(r => '• ' + r));
   if (s.welcome) parts.push('', s.welcome);
   return parts.join('\n');
 }
@@ -530,7 +636,7 @@ function cbSecAdd() {
   let n = CB.cfg.sections.length + 1, key = 'section' + n;
   while (CB.cfg.sections.some(s => s.key === key)) key = 'section' + (++n);
   CB.cfg.sections.push({key, emoji: '💬', title: 'Новый раздел', description: '', purpose: '', rules: [], welcome: '',
-                        posts: [], closed: false, general: false, enabled: true, icon_color: _cbk().colors[n % 6], listing_kind: ''});
+                        posts: [], closed: false, general: false, enabled: true, icon_color: _cbk().colors[n % 6], listing_kind: '', lang: ''});
   CB.secOpen = CB.cfg.sections.length - 1;
   _cbMark(); cbPaneStructure();
 }
@@ -575,6 +681,9 @@ function cbPaneTemplates() {
   h += '<div class="sec">🪄 Спроектировать по описанию</div>' + _cbCard(
     _cbHint('Опишите словами, каким должно быть сообщество: для кого, о чём, какие разделы и порядки нужны. ИИ спроектирует темы, правила, приветствие и стартовые материалы. Ничего не публикуется, пока вы не проверите план и не запустите развёртывание.') +
     '<textarea id="cb-design-text" class="inp" rows="5" placeholder="Например: закрытый клуб владельцев Telegram-каналов о крипте, 200 человек. Нужны разделы для обмена рекламой, кейсов, вакансий и вопросов по монетизации. Без флуда, объявления только от админов."></textarea>' +
+    '<div style="margin:6px 0">Язык сообщества <select id="cb-design-lang" class="inp">' +
+    _cbLangs().map(l => `<option value="${l.code}"${l.code === ((CB.cfg && CB.cfg.lang) || 'ru') ? ' selected' : ''}>${esc(l.flag + ' ' + l.label)}</option>`).join('') +
+    '</select></div>' +
     _cbBtn('🪄 Спроектировать', 'cbDesign()') + '<div id="cb-design-out"></div>');
   h += '<div class="sec">Импорт шаблона</div>' + _cbCard(
     '<textarea id="cb-import" class="inp" rows="6" placeholder="Вставьте JSON шаблона (формат infragram.community.v1)"></textarea>' +
@@ -591,7 +700,7 @@ async function cbDesign() {
   if (text.length < 20) { toast('Опишите сообщество подробнее — хотя бы пару предложений'); return; }
   out.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>' + _cbHint('ИИ проектирует структуру — это занимает до двух минут.');
   try {
-    const r = await api('/api/miniapp/cb/design', {method: 'POST', body: JSON.stringify({text})});
+    const r = await api('/api/miniapp/cb/design', {method: 'POST', body: JSON.stringify({text, lang: _cbVal('cb-design-lang') || 'ru'})});
     CB.designed = r.config;
     const secs = (r.config.sections || []).map(x =>
       `<div class="row"><div class="row-body"><div class="row-title">${esc((x.emoji || '') + ' ' + x.title)}${x.general ? ' · общий чат' : ''}${x.closed ? ' · только админы' : ''}</div>` +
