@@ -435,8 +435,16 @@ async def cmd_start(message: Message, pool: asyncpg.Pool) -> None:
             referrer_id = await db.get_user_by_referral_code(pool, start_param)
             if referrer_id and referrer_id != uid:
                 recorded = await db.record_platform_referral(pool, referrer_id, uid)
-                if recorded:
+                # Анти-фрод: приветственный бонус (дни подписки) не выдаём
+                # свежему аккаунту — главный сигнал фермы, набивающей бонусы с
+                # пачки новых аккаунтов. Доступ к продукту (обычный триал) при
+                # этом не трогаем. Порог — REFERRAL_MIN_ACCOUNT_AGE_DAYS.
+                from services import referral_guard
+                if recorded and referral_guard.bonus_allowed(uid):
                     await db.give_welcome_bonus(pool, uid, message.bot)
+                elif recorded:
+                    log.info("referral: приветственный бонус пропущен — свежий "
+                             "аккаунт uid=%s", uid)
         except Exception as e:
             log.warning("Referral processing error: %s", e)
 
