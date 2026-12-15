@@ -345,3 +345,44 @@ def test_archive_pass_is_bounded_and_resumes_all_remaining_chunks(pool, communit
         rounds += 1
         assert rounds < 20
     assert rounds > 1 and len(calls) == len(set(calls))
+
+
+def test_curator_self_starts_and_drains_continuously(pool, community, monkeypatch):
+    """Куратор знаний работает постоянно, пока есть что разбирать: заводится
+    сам (без ручного включения), вычёрпывает архив на каждом тике (минуты, а
+    не раз в 12 часов), и уважает явный выбор владельца «только по кнопке»."""
+    from services import community_agents as cag
+    from services import community_brain_import as bi
+    cid = community["id"]
+    _run(pool.execute("UPDATE cb_communities SET status='deployed' WHERE id=$1", cid))
+
+    # Архив на удержании (hold) НЕ запускает разбор: ждёт разрешения владельца.
+    _run(bi.import_export(pool, cid, _export(), hold=True))
+    _fake_ai(monkeypatch, None)
+    assert _run(cag.tick(pool))["ran"] == 0
+    assert _run(pool.fetchrow("SELECT 1 FROM cb_agents WHERE community_id=$1 "
+                              "AND agent_key='knowledge_curator'", cid)) is None
+
+    # Разрешаем архив (как делает ручка resume) → куратор заводится сам и бежит.
+    _run(pool.execute("UPDATE cb_brain_imported SET processed_at=NULL WHERE processed_at='infinity'"))
+    assert _run(cag.tick(pool))["ran"] >= 1
+    row = _run(pool.fetchrow("SELECT enabled, autonomy FROM cb_agents WHERE community_id=$1 "
+                             "AND agent_key='knowledge_curator'", cid))
+    assert row and row["enabled"] and row["autonomy"] == "review"   # только предлагает
+
+    # Модель была недоступна — нити остались неразобранными, разбор продолжается.
+    pend = _run(pool.fetchval("SELECT COUNT(*) FROM cb_brain_imported i JOIN cb_brain_sources s "
+                              "ON s.id=i.source_id WHERE s.community_id=$1 AND processed_at IS NULL", cid))
+    assert pend >= 2
+    assert _run(cag.tick(pool))["ran"] == 0        # в пределах окна вычёрпывания — не дёргаем
+
+    # Через три минуты снова пора — срок минутами, а не 12 часов.
+    _run(pool.execute("UPDATE cb_agents SET last_run_at = now() - interval '3 minutes' "
+                      "WHERE community_id=$1 AND agent_key='knowledge_curator'", cid))
+    assert _run(cag.tick(pool))["ran"] >= 1
+
+    # Владелец перевёл «только по кнопке» — по расписанию не ходит даже при архиве.
+    _run(cag.configure(pool, cid, "knowledge_curator", {"enabled": True, "autonomy": "manual", "every_hours": 12}))
+    _run(pool.execute("UPDATE cb_agents SET last_run_at = now() - interval '1 day' "
+                      "WHERE community_id=$1 AND agent_key='knowledge_curator'", cid))
+    assert _run(cag.tick(pool))["ran"] == 0
