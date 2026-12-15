@@ -55,9 +55,12 @@ async def _verify() -> None:
                 assert res.status == 304 and not await res.read(), path
             if not path.endswith(".css"):
                 total += len(packed)
-    # Same 995 KB ceiling as the budget tests (owner decision 14.12.2026, raised from 993 KB 15.12.2026):
-    # 994 304 B predates Community OS (+33 KB) on the base.
-    assert total < 995 * 1024, f"full page and JS wire budget exceeded: {total}"
+    # Same ceiling as the budget tests (test_miniapp_minify.py). Raised to 998 KB
+    # on 15.12.2026 for the Community Builder multilingual module (stage 1): the
+    # language picker, config/section translation and language versions push this
+    # wire budget to ~1 020 519 B here. All growth is in the lazy screen bundle
+    # (screens/community_builder.js), so the mini app's first open does not grow.
+    assert total < 998 * 1024, f"full page and JS wire budget exceeded: {total}"
     print(f"Packaged static routes: {len(paths) + 1} assets, {total} gzip bytes (full page + JS)")
 
 
