@@ -60,7 +60,10 @@ async def _verify() -> None:
     # language picker, config/section translation and language versions push this
     # wire budget to ~1 020 519 B here. All growth is in the lazy screen bundle
     # (screens/community_builder.js), so the mini app's first open does not grow.
-    assert total < 998 * 1024, f"full page and JS wire budget exceeded: {total}"
+    # Raised to 999 KB on 15.12.2026 for stage 2 (the "create a group for me"
+    # wizard): auto-creating a forum supergroup with the bot as admin adds wire,
+    # this smoke measures ~1 021 254 B. Growth stays in the lazy screen bundle.
+    assert total < 999 * 1024, f"full page and JS wire budget exceeded: {total}"
     print(f"Packaged static routes: {len(paths) + 1} assets, {total} gzip bytes (full page + JS)")
 
 
