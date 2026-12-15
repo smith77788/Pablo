@@ -75,7 +75,7 @@ def test_full_account_export_is_rejected():
 def test_threads_do_not_glue_whole_topic():
     from services import community_brain_import as bi
     kept = {m["id"]: m for m in bi.build_threads(bi.parse_export(_export())["messages"])}
-    assert 5 not in kept                             # «спасибо» без ответов
+    assert 5 in kept                                 # короткие ответы тоже часть истории
     assert kept[2]["thread_key"] == kept[3]["thread_key"]       # вопрос и ответ — одна нить
     assert kept[4]["thread_key"] != kept[2]["thread_key"]       # другое сообщение темы — не та нить
     assert kept[2]["topic"] == 1 and kept[3]["topic"] == 1 and kept[4]["topic"] == 1
@@ -121,7 +121,7 @@ def test_import_is_idempotent(pool, community):
     from services import community_brain_import as bi
     cid = community["id"]
     r1 = _run(bi.import_export(pool, cid, json.dumps(_export(), ensure_ascii=False)))
-    assert r1["added"] == 5 and r1["messages_total"] == 5
+    assert r1["added"] == 6 and r1["messages_total"] == 6
     r2 = _run(bi.import_export(pool, cid, _export()))
     assert r2["added"] == 0 and r2["source_id"] == r1["source_id"]
     srcs = _run(bi.list_sources(pool, cid))
@@ -141,7 +141,7 @@ def test_extraction_anonymous_sourced_and_retry_safe(pool, community, monkeypatc
     pending = _run(pool.fetchval(
         "SELECT COUNT(*) FROM cb_brain_imported i JOIN cb_brain_sources s ON s.id=i.source_id "
         "WHERE s.community_id=$1 AND processed_at IS NULL", cid))
-    assert pending == 4                               # одиночный вопрос без ответа снят, остальное ждёт
+    assert pending == 6                               # при сбое ни одна реплика не теряется
 
     answer = json.dumps([
         {"title": "Прогрев аккаунта перед рекламой", "body": "Три дня обычной активности, затем бюджет "
@@ -181,3 +181,102 @@ def test_curator_proposes_once_and_apply_saves(pool, community, monkeypatch):
     art = _run(pool.fetchrow("SELECT source, sources FROM cb_kb_articles WHERE community_id=$1", cid))
     assert art["source"] == "import"
     assert json.loads(art["sources"])[0]["archive"] == "Клуб арбитражников"
+
+
+def test_export_validation_rejects_invalid_before_storage():
+    import pytest
+    from services import community_brain_import as bi
+    for bad in ({}, {"messages": []}, dict(_export(), id=True),
+                dict(_export(), messages=[_export()["messages"][1]] * 2),
+                dict(_export(), messages=[dict(_export()["messages"][1], text="bad\u0000text")]),
+                dict(_export(), messages=[dict(_export()["messages"][1], text="bad\ud800")])):
+        with pytest.raises(ValueError):
+            bi.prepare_export(bad)
+
+
+def test_full_text_survives_storage_and_bounded_pages(pool, community, monkeypatch):
+    from services import community_brain_import as bi
+    text = "Начало " + "длинный текст " * 4000 + " КОНЕЦ_АРХИВА"
+    export = dict(_export(), messages=[dict(_export()["messages"][1], reply_to_message_id=None, text=text)])
+    result = _run(bi.import_export(pool, community["id"], export))
+    saved = _run(pool.fetchval("SELECT text FROM cb_brain_imported WHERE source_id=$1", result["source_id"]))
+    assert saved == text
+    calls = _fake_ai(monkeypatch, "[]")
+    _run(bi.extract_imported(pool, community))
+    assert len(calls) > 1 and "КОНЕЦ_АРХИВА" in calls[-1]
+    assert _run(pool.fetchval("SELECT count(*) FROM cb_brain_imported WHERE source_id=$1 AND processed_at IS NULL",
+                              result["source_id"])) == 0
+    # Every original character is covered by non-context chunks, with bounded pages.
+    rows = [{"id": 1, "text": text, "ext_message_id": 2, "author_key": "u", "is_post": False}]
+    batches = bi._pack([("thread", rows)])
+    recovered = "".join(m["text"] for batch in batches for _, ms in batch for m in ms if not m.get("_context"))
+    assert recovered == text
+    assert all(sum(len(m["text"]) + 80 for _, ms in batch for m in ms) <= bi.BATCH_CHARS for batch in batches)
+
+
+def test_model_failure_resumes_without_repeating_committed_batches(pool, community, monkeypatch):
+    from services import community_brain_import as bi
+    from services import ai_gateway
+    export = dict(_export(), messages=[dict(_export()["messages"][1], text="a" * 30000)])
+    result = _run(bi.import_export(pool, community["id"], export))
+    calls = []
+    async def fail_second(prompt, **kwargs):
+        calls.append(prompt)
+        return "[]" if len(calls) == 1 else None
+    monkeypatch.setattr(ai_gateway, "complete", fail_second)
+    _run(bi.extract_imported(pool, community))
+    assert len(calls) == 2
+    assert _run(pool.fetchval("SELECT count(*) FROM cb_brain_imported WHERE source_id=$1 AND processed_at IS NULL",
+                              result["source_id"])) == 1
+    retry = _fake_ai(monkeypatch, "[]")
+    _run(bi.extract_imported(pool, community))
+    assert calls[0] not in retry and calls[1] in retry
+    assert _run(pool.fetchval("SELECT count(*) FROM cb_brain_imported WHERE source_id=$1 AND processed_at IS NULL",
+                              result["source_id"])) == 0
+
+
+def test_candidate_and_progress_rollback_together(pool, community, monkeypatch):
+    import pytest
+    from services import community_brain_import as bi, community_agents as ag
+    result = _run(bi.import_export(pool, community["id"], _export()))
+    _fake_ai(monkeypatch, json.dumps([{"title": "Подтверждённый материал", "body": "проверенные знания " * 12,
+                                     "kind": "howto", "sources": [1, 2]}]))
+    original = ag.propose
+    async def fail_marker(conn, cid, agent, *args, **kwargs):
+        if agent == bi._PROGRESS_AGENT:
+            raise RuntimeError("simulated transaction failure")
+        return await original(conn, cid, agent, *args, **kwargs)
+    monkeypatch.setattr(ag, "propose", fail_marker)
+    with pytest.raises(RuntimeError, match="simulated"):
+        _run(bi.extract_imported(pool, community))
+    assert _run(pool.fetchval("SELECT count(*) FROM cb_agent_actions WHERE community_id=$1", community["id"])) == 0
+    assert _run(pool.fetchval("SELECT count(*) FROM cb_brain_imported WHERE source_id=$1 AND processed_at IS NULL",
+                              result["source_id"])) == 6
+
+
+def test_held_archive_not_visible_to_old_or_new_worker(pool, community, monkeypatch):
+    from services import community_brain_import as bi
+    result = _run(bi.import_export(pool, community["id"], _export(), hold=True))
+    assert _run(pool.fetchval("SELECT count(*) FROM cb_brain_imported WHERE source_id=$1 AND processed_at IS NULL",
+                              result["source_id"])) == 0
+    assert _run(bi.list_sources(pool, community["id"]))[0]["messages_pending"] == 6
+    assert not _run(bi.list_sources(pool, community["id"]))[0]["ready"]
+    calls = _fake_ai(monkeypatch, "[]")
+    assert _run(bi.extract_imported(pool, community)) == [] and not calls
+
+
+def test_approved_knowledge_drives_plan_and_draft(pool, community, monkeypatch):
+    from services import community_society as soc, community_ai as cai
+    article = _run(soc.kb_save(pool, community["id"], {
+        "title": "Архив: настройка сообщества", "body": "Проверенный ответ из одобренного архива." * 10}))
+    _fake_ai(monkeypatch, None)
+    plan = _run(cai.content_plan(pool, community, {}, days=2))
+    assert len(plan) == 2
+    assert all(p["kb_article_id"] == article["id"] and p["topic"] == article["title"] for p in plan)
+    calls = _fake_ai(monkeypatch, "Материал для сообщества\nТекст ответа по одобренной базе знаний.")
+    draft = _run(cai.generate_draft(pool, community, "discussion",
+                                  section_key=plan[0]["section_key"], topic=plan[0]["topic"],
+                                  kb_article_id=plan[0]["kb_article_id"]))
+    assert article["body"] in calls[0]
+    assert draft["status"] == "draft"
+    assert any(s["source"] == "База знаний" and s["title"] == article["title"] for s in draft["sources"])

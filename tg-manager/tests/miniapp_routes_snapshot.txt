@@ -12,6 +12,7 @@ DELETE /api/miniapp/bot/{bot_id}/multigeo/{lang}
 DELETE /api/miniapp/bot/{bot_id}/webhook
 DELETE /api/miniapp/cb/community/{cid}
 DELETE /api/miniapp/cb/community/{cid}/ai/source/{sid}
+DELETE /api/miniapp/cb/community/{cid}/brain/import/{sid}
 DELETE /api/miniapp/cb/community/{cid}/company/{oid}
 DELETE /api/miniapp/cb/community/{cid}/graph/entity/{eid}
 DELETE /api/miniapp/cb/community/{cid}/kb/{aid}
@@ -1160,6 +1161,8 @@ POST /api/miniapp/cb/community/{cid}/ai/plan
 POST /api/miniapp/cb/community/{cid}/ai/source
 POST /api/miniapp/cb/community/{cid}/apply_template
 POST /api/miniapp/cb/community/{cid}/brain/ask
+POST /api/miniapp/cb/community/{cid}/brain/import
+POST /api/miniapp/cb/community/{cid}/brain/import/schedule
 POST /api/miniapp/cb/community/{cid}/brain/sections
 POST /api/miniapp/cb/community/{cid}/club
 POST /api/miniapp/cb/community/{cid}/club/{club}/invite

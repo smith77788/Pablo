@@ -181,7 +181,7 @@ def action_out(r: Any) -> dict[str, Any]:
 
 async def list_actions(pool: asyncpg.Pool, community_id: int, *, status: str = "", agent: str = "",
                        limit: int = 100) -> dict[str, Any]:
-    w, args = ["community_id=$1"], [community_id]
+    w, args = ["community_id=$1", "agent_key <> '_brain_import_progress'"], [community_id]
     if status in STATUSES:
         args.append(status)
         w.append(f"status=${len(args)}")
@@ -271,7 +271,7 @@ async def _chief_editor(pool, com) -> int:
                          f"{p['kind_label']} в «{p['section']}»" + (f": {p['topic']}" if p.get("topic") else ""),
                          body="Пункт контент-плана на " + p["date"] + ". При применении готовится черновик — "
                               "публикация только после вашего согласования.",
-                         payload={"draft_kind": p["kind"], "section_key": p["section_key"], "topic": p.get("topic", "")},
+                         payload={"draft_kind": p["kind"], "section_key": p["section_key"], "topic": p.get("topic", ""), "kb_article_id": p.get("kb_article_id")},
                          dedup_key=f"plan:{p['section_key']}:{_week()}"):
             n += 1
     return n
@@ -300,12 +300,7 @@ async def _knowledge_curator(pool, com) -> int:
             n += 1
     # Архив чужого чата (импорт): тот же путь «кандидат → решение владельца».
     from services import community_brain_import as bi
-    for c in await bi.extract_imported(pool, com):
-        src = c.get("sources") or []
-        if await propose(pool, com["id"], "knowledge_curator", "kb_candidate", c["title"], body=c["body"],
-                         payload=c, dedup_key=f"imp:{c['source_id']}:" +
-                         ",".join(str(s["message_id"]) for s in src)[:190]):
-            n += 1
+    n += len(await bi.extract_imported(pool, com))
     for a in await cai.stale_kb(pool, com["id"]):
         if await propose(pool, com["id"], "knowledge_curator", "kb_review", f"Обновить «{a['title']}»",
                          body="Материал не пересматривался больше 90 дней. При применении готовится черновик обновления.",
@@ -490,7 +485,7 @@ async def apply_action(pool: asyncpg.Pool, com: dict[str, Any], action_id: int, 
         if kind in ("draft", "news"):
             d = await cai.generate_draft(pool, com, p.get("draft_kind") or ("news" if kind == "news" else "post"),
                                          section_key=p.get("section_key") or "", topic=p.get("topic") or "",
-                                         created_by="agent:" + a["agent_key"])
+                                         kb_article_id=p.get("kb_article_id"), created_by="agent:" + a["agent_key"])
             if d.get("error"):
                 raise RuntimeError(d["error"])
             result = f"черновик №{d['id']} на согласовании"
@@ -555,17 +550,29 @@ async def tick(pool: asyncpg.Pool) -> dict[str, int]:
     from services import community_brain as brain
     await brain.purge(pool)
     ran = 0
-    for c in await pool.fetch("SELECT id, owner_id FROM cb_communities WHERE status IN ('deployed','partial')"):
+    for c in await pool.fetch(
+            """SELECT id, owner_id FROM cb_communities c WHERE status IN ('deployed','partial')
+               OR (status='draft' AND EXISTS (
+                 SELECT 1 FROM cb_brain_sources s JOIN cb_brain_imported i ON i.source_id=s.id
+                 WHERE s.community_id=c.id AND i.processed_at IS NULL))"""):
         com = await cb.get_community(pool, c["owner_id"], c["id"])
         if not com:
             continue
         states = {r["agent_key"]: r for r in await pool.fetch("SELECT * FROM cb_agents WHERE community_id=$1", c["id"])}
         for key, a in AGENTS.items():
+            if com["status"] == "draft" and key != "knowledge_curator":
+                continue
             s = states.get(key)
             if not s or not s["enabled"] or s["autonomy"] == "manual":
                 continue   # агент включается владельцем явно: без строки настроек не работает
             due = s["last_run_at"] is None or s["last_run_at"] < datetime.now(timezone.utc) - timedelta(hours=s["every_hours"])
             if due:
+                if key == "knowledge_curator" and not await pool.fetchval(
+                        """UPDATE cb_agents SET last_run_at=now(), last_result='Разбор запущен'
+                           WHERE community_id=$1 AND agent_key=$2 AND enabled AND autonomy<>'manual'
+                             AND (last_run_at IS NULL OR last_run_at < now() - (every_hours * interval '1 hour'))
+                           RETURNING community_id""", c["id"], key):
+                    continue
                 await run_agent(pool, com, key)
                 ran += 1
     return {"ran": ran}

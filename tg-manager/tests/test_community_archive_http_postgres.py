@@ -1,0 +1,54 @@
+"""Owner-scoped upload, consent, pause and deletion on real Postgres; no external actions."""
+import json
+from aiohttp import FormData, web
+from aiohttp.test_utils import TestClient, TestServer
+from tests.test_community_builder_deploy_postgres import _run, community, pool, OWNER
+
+
+def test_archive_http_workflow_and_foreign_access(pool, community, monkeypatch):
+    from services import mini_app_api, mini_app_community_builder as routes
+    from tests.test_community_brain_import_postgres import _export
+    monkeypatch.setattr(mini_app_api, "_get_uid", lambda req: int(req.headers.get("X-Test-Owner", 0)))
+    cid = community["id"]
+    root = f"/api/miniapp/cb/community/{cid}/brain/import"
+
+    async def scenario():
+        app = web.Application()
+        routes.setup_routes(app, pool)
+        async with TestClient(TestServer(app)) as client:
+            owner = {"X-Test-Owner": str(OWNER)}
+            foreign = {"X-Test-Owner": str(OWNER + 1)}
+            def form(consent=True, data=None):
+                f = FormData()
+                f.add_field("consent", "true" if consent else "false")
+                f.add_field("file", json.dumps(_export() if data is None else data).encode(),
+                            filename="result.json", content_type="application/json")
+                return f
+            assert (await client.post(root, data=form(), headers=foreign)).status == 404
+            assert (await client.post(root, data=form(), headers={})).status == 401
+            assert (await client.post(root, data=form(False), headers=owner)).status == 400
+            assert (await client.post(root, data=form(data={}), headers=owner)).status == 400
+            assert await pool.fetchval("SELECT count(*) FROM cb_brain_sources WHERE community_id=$1", cid) == 0
+            r = await client.post(root, data=form(), headers=owner)
+            assert r.status == 200, await r.text()
+            payload = await r.json()
+            sid = payload["import"]["source_id"]
+            assert payload["import"]["added"] == 6
+            assert await pool.fetchval("SELECT count(*) FROM cb_brain_imported WHERE source_id=$1 AND processed_at IS NULL", sid) == 0
+            r = await client.post(root, data=form(), headers=owner)
+            assert (await r.json())["import"]["added"] == 0
+            assert (await client.post(root + "/schedule", json={"consent": True}, headers=foreign)).status == 404
+            assert (await client.post(root + "/schedule", json={}, headers=owner)).status == 400
+            r = await client.post(root + "/schedule", json={"consent": True}, headers=owner)
+            assert r.status == 200, await r.text()
+            assert await pool.fetchval("SELECT count(*) FROM cb_brain_imported WHERE source_id=$1 AND processed_at IS NULL", sid) == 6
+            agent = await pool.fetchrow("SELECT enabled,autonomy,last_run_at FROM cb_agents WHERE community_id=$1 AND agent_key='knowledge_curator'", cid)
+            assert agent["enabled"] and agent["autonomy"] == "review" and agent["last_run_at"] is None
+            r = await client.post(root + "/schedule", json={"pause": True}, headers=owner)
+            assert r.status == 200
+            assert await pool.fetchval("SELECT count(*) FROM cb_brain_imported WHERE source_id=$1 AND processed_at IS NULL", sid) == 0
+            assert (await client.delete(root + "/" + str(sid), headers=foreign)).status == 404
+            assert (await client.delete(root + "/" + str(sid), headers=owner)).status == 200
+            assert not await pool.fetchval("SELECT id FROM cb_brain_sources WHERE id=$1", sid)
+            assert (await client.delete(root + "/" + str(sid), headers=owner)).status == 404
+    _run(scenario())
