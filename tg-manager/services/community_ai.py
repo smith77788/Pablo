@@ -28,6 +28,7 @@ from typing import Any, Optional
 
 import asyncpg
 
+from services import community_i18n as ci
 from services import community_society as soc
 
 log = logging.getLogger(__name__)
@@ -213,15 +214,20 @@ async def fetch_sources(pool: asyncpg.Pool, community_id: int, *, limit_per: int
 
 # ── Промпты ──────────────────────────────────────────────────────────────────
 
-def _style_block(com: dict[str, Any], s: dict[str, Any]) -> str:
+def _style_block(com: dict[str, Any], s: dict[str, Any], lang: str = "") -> str:
+    """Установки редактора. `lang` — язык раздела, для которого пишем; пусто —
+    язык сообщества."""
     cfg = com.get("config") or {}
+    lang = ci.norm_lang(lang) or ci.community_lang(cfg)
     name = (cfg.get("group") or {}).get("title") or com.get("title") or "сообщество"
     lines = [
         f"Ты — редактор Telegram-сообщества «{name}». {cfg.get('description') or ''}".strip(),
         f"Аудитория: {s.get('audience') or 'участники сообщества'}.",
         f"Тон: {s.get('tone')}. Объём: {_LENGTH.get(s.get('length'), _LENGTH['medium'])}.",
         "Эмодзи — умеренно, для структуры." if s.get("emoji") else "Без эмодзи.",
-        "Пиши по-русски, простым текстом без Markdown и HTML.",
+        ("Пиши по-русски, простым текстом без Markdown и HTML." if lang == ci.DEFAULT_LANG else
+         f"Пиши только на языке: {ci.model_name(lang)} — весь текст, включая заголовок. "
+         "Простым текстом без Markdown и HTML."),
         "Не выдавай себя за участника сообщества и не придумывай реплики, отзывы, цифры или кейсы людей.",
         "Если факт не подтверждён источником из блока ДАННЫЕ — не утверждай его как факт.",
         f"Запрещено: {s.get('forbidden')}.",
@@ -285,7 +291,8 @@ async def generate_draft(pool: asyncpg.Pool, com: dict[str, Any], kind: str, *, 
         data_parts.append("Интересы участников (по профилям): " + ", ".join(i["label"] for i in interests))
     prompt = (_KIND_TASK[kind] + "\n\nПервая строка ответа — заголовок, дальше — текст.\n\nДАННЫЕ:\n"
               + "\n\n".join(data_parts))
-    text = await ai_gateway.complete(prompt, system=_style_block(com, s), task=ai_gateway.TASK_ASSISTANT,
+    lang = ci.section_lang(com.get("config"), sec) if sec else ci.community_lang(com.get("config"))
+    text = await ai_gateway.complete(prompt, system=_style_block(com, s, lang), task=ai_gateway.TASK_ASSISTANT,
                                      owner_id=com["owner_id"], max_tokens=1400, temperature=0.6, timeout=60)
     if not text:
         return {"error": "ИИ не ответил: проверьте ключи моделей или дневной лимит"}
@@ -420,29 +427,32 @@ async def build_digest(pool: asyncpg.Pool, com: dict[str, Any], period: str, *,
     active_secs.sort(reverse=True)
     if not (new_members or listings or kb or active_secs):
         return None
-    head = "🗞 Дайджест дня" if period == "daily" else "🗞 Дайджест недели"
+    s = merge_settings(com.get("ai_settings"))
+    # Дайджест печатается на языке раздела, куда он уйдёт.
+    lg = ci.section_lang(com.get("config"), _section_by_key(com, s.get("digest_section") or ""))
+    head = ci.t(lg, "digest_daily" if period == "daily" else "digest_weekly")
     lines = [head, ""]
     if active_secs:
-        lines.append("💬 Где обсуждали больше всего:")
-        lines += [f"• {t} — {n} сообщ." for n, t in active_secs[:5]]
+        lines.append(ci.t(lg, "digest_active"))
+        lines += [f"• {t} — {n} {ci.t(lg, 'digest_msgs')}" for n, t in active_secs[:5]]
         lines.append("")
     if listings:
-        lines.append("🛒 Новые предложения и возможности:")
-        lines += [f"• {soc.LISTING_KINDS.get(r['kind'], '')}: {r['title']}" for r in listings]
+        lines.append(ci.t(lg, "digest_listings"))
+        lines += [f"• {ci.listing_kind(lg, r['kind']) or soc.LISTING_KINDS.get(r['kind'], '')}: {r['title']}"
+                  for r in listings]
         lines.append("")
     if new_members:
-        lines.append(f"👋 Новые участники ({joined} всего, с профилями — {len(new_members)}):")
+        lines.append(ci.t(lg, "digest_members", joined=joined, profiles=len(new_members)))
         for r in new_members:
-            who = r["full_name"] or ("@" + r["username"] if r["username"] else "участник")
+            who = r["full_name"] or ("@" + r["username"] if r["username"] else ci.t(lg, "digest_member"))
             what = ", ".join(x for x in (r["specialization"], r["company"]) if x)
             lines.append(f"• {who} — {what}")
         lines.append("")
     if kb:
-        lines.append("🧠 Обновлено в базе знаний:")
+        lines.append(ci.t(lg, "digest_kb"))
         lines += [f"• {r['title']}" for r in kb]
         lines.append("")
-    lines.append("Найти специалиста — /find, опубликовать предложение — /offer.")
-    s = merge_settings(com.get("ai_settings"))
+    lines.append(ci.t(lg, "digest_footer"))
     msk = datetime.now(_MSK)
     if period == "daily":
         key = f"daily:{msk.date().isoformat()}"

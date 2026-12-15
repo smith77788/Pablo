@@ -24,6 +24,8 @@ def setup_routes(app: web.Application, pool) -> None:
     from services import community_ai as cai
     from services import community_builder as cb
     from services import community_designer as cdz
+    from services import community_i18n as ci
+    from services import community_translate as ctr
     from services import community_exchange as ex
     from services import community_trust as trust
     from services import community_ventures as cv
@@ -119,7 +121,8 @@ def setup_routes(app: web.Application, pool) -> None:
                                "templates": await cb.list_templates(pool, uid),
                                "bot_username": bot_username, "parts": cb.PARTS,
                                "required_rights": list(cb.REQUIRED_BOT_RIGHTS.values()),
-                               "kinds": ct.TEMPLATE_KINDS})
+                               "kinds": ct.TEMPLATE_KINDS, "langs": ci.catalog(),
+                               "default_lang": ci.DEFAULT_LANG})
         except Exception:
             log.exception("cb_overview uid=%s", uid)
             return _err(_INTERNAL_ERROR, 500)
@@ -166,7 +169,8 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             cfg = await cdz.design(uid, str(data.get("text") or ""), base_key=str(data.get("base") or ""),
                                    min_sections=_int(data.get("min_sections"), 5) or 5,
-                                   max_sections=_int(data.get("max_sections"), 14) or 14)
+                                   max_sections=_int(data.get("max_sections"), 14) or 14,
+                                   lang=ci.norm_lang(data.get("lang"), ci.DEFAULT_LANG))
         except ct.ConfigError as e:
             return _err(str(e), 400)
         except Exception:
@@ -243,12 +247,23 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("; ".join(info.get("problems") or ["Группа недоступна боту"]), 400)
         if not info.get("owner_is_admin"):
             return _err("Вы не администратор этой группы", 403)
+        lang = ci.norm_lang(data.get("lang"))
         try:
+            config = None
+            if lang:
+                # Шаблон на другом языке переводится ДО записи: сообщество
+                # появляется сразу на нужном языке или не появляется вовсе.
+                tpl = await cb.get_template(pool, uid, tkey)
+                if not tpl:
+                    return _err("Шаблон не найден", 404)
+                if ci.community_lang(tpl) != lang:
+                    config = await ctr.translate_template(pool, uid, tpl, lang)
             com = await cb.create_community(
                 pool, uid, int(info["chat_id"]), tkey,
                 chat_info={k: info.get(k) for k in ("title", "username", "description", "is_forum",
                                                     "missing_rights", "problems")},
-                overrides={"title": data.get("title"), "description": data.get("description")})
+                overrides={"title": data.get("title"), "description": data.get("description")},
+                config=config)
             await soc.kb_seed_from_config(pool, com["id"], com["config"])
         except ct.ConfigError as e:
             return _err(str(e), 400)
@@ -269,7 +284,7 @@ def setup_routes(app: web.Application, pool) -> None:
                  "failed": sum(1 for r in ledger.values() if r["status"] == "failed"),
                  "claimed": sum(1 for r in ledger.values() if r["status"] == "claimed")}
         return _json_resp({"community": com, "ledger_stats": stats,
-                           "permission_labels": ct.PERMISSION_LABELS})
+                           "permission_labels": ct.PERMISSION_LABELS, "langs": ci.catalog()})
 
     async def cb_config_put(request: web.Request) -> web.Response:
         uid, cid, bad = await _own_cb_community(request)
@@ -280,6 +295,41 @@ def setup_routes(app: web.Application, pool) -> None:
         except ct.ConfigError as e:
             return _err(str(e), 400)
         return _json_resp({"ok": True, "config": cfg})
+
+    async def cb_translate(request: web.Request) -> web.Response:
+        """Перевод конфигурации из редактора: всё сообщество, один раздел или
+        языковые версии разделов. Ничего не сохраняет и в Telegram не ходит —
+        экран получает конфигурацию, показывает её и сохраняет как обычную
+        правку, а темы в группе меняет развёртывание (на месте, по ключам)."""
+        uid, cid, bad = await _own_cb_community(request)
+        if bad:
+            return bad
+        data = await _body(request)
+        lang = ci.norm_lang(data.get("lang"))
+        if not lang:
+            return _err("Выберите язык", 400)
+        raw = data.get("config")
+        if not isinstance(raw, dict):
+            raw = (await cb.get_community(pool, uid, cid) or {}).get("config") or {}
+        mode = str(data.get("mode") or "all")
+        try:
+            if mode == "all":
+                cfg = await ctr.translate_config(pool, uid, raw, lang)
+                added: list[str] = []
+            elif mode == "section":
+                cfg = await ctr.translate_section(pool, uid, raw, str(data.get("key") or ""), lang)
+                added = []
+            elif mode == "versions":
+                keys = [str(k) for k in (data.get("keys") or [])][:ct.MAX_SECTIONS]
+                cfg, added = await ctr.add_language_versions(pool, uid, raw, keys, lang)
+            else:
+                return _err("Неизвестное действие перевода", 400)
+        except ct.ConfigError as e:
+            return _err(str(e), 400)
+        except Exception:
+            log.exception("cb_translate uid=%s cid=%s", uid, cid)
+            return _err(_INTERNAL_ERROR, 500)
+        return _json_resp({"ok": True, "config": cfg, "added": added, "lang_label": ci.label(lang)})
 
     async def cb_apply_template(request: web.Request) -> web.Response:
         uid, cid, bad = await _own_cb_community(request)
@@ -1348,6 +1398,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/cb/community/{cid}", cb_get)
     app.router.add_put("/api/miniapp/cb/community/{cid}/config", cb_config_put)
     app.router.add_post("/api/miniapp/cb/community/{cid}/apply_template", cb_apply_template)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/translate", cb_translate)
     app.router.add_post("/api/miniapp/cb/community/{cid}/save_as_template", cb_save_as_template)
     app.router.add_post("/api/miniapp/cb/community/{cid}/preview", cb_preview)
     app.router.add_post("/api/miniapp/cb/community/{cid}/deploy", cb_deploy)

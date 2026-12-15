@@ -1933,7 +1933,9 @@ CREATE TABLE public.bot_flood_config (
     threshold_per_min integer DEFAULT 30 NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     rbu_enabled boolean DEFAULT false NOT NULL,
-    rbu_blank_description boolean DEFAULT false NOT NULL
+    rbu_blank_description boolean DEFAULT false NOT NULL,
+    rbu_description_blanked boolean DEFAULT false NOT NULL,
+    rbu_saved_description text
 );
 
 --
@@ -3825,6 +3827,17 @@ CREATE SEQUENCE public.cb_templates_id_seq
 --
 
 ALTER SEQUENCE public.cb_templates_id_seq OWNED BY public.cb_templates.id;
+
+--
+-- Name: cb_translations; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.cb_translations (
+    key text NOT NULL,
+    lang text NOT NULL,
+    payload jsonb NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
 
 --
 -- Name: cb_venture_applications; Type: TABLE; Schema: public; Owner: -
@@ -16778,6 +16791,13 @@ ALTER TABLE ONLY public.cb_templates
     ADD CONSTRAINT cb_templates_pkey PRIMARY KEY (id);
 
 --
+-- Name: cb_translations cb_translations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_translations
+    ADD CONSTRAINT cb_translations_pkey PRIMARY KEY (key);
+
+--
 -- Name: cb_venture_applications cb_venture_applications_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -20609,6 +20629,12 @@ CREATE INDEX idx_cb_orders_status ON public.cb_orders USING btree (community_id,
 --
 
 CREATE INDEX idx_cb_reviews_target ON public.cb_reviews USING btree (community_id, target_tg);
+
+--
+-- Name: idx_cb_translations_created; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_cb_translations_created ON public.cb_translations USING btree (created_at);
 
 --
 -- Name: idx_cb_venture_events; Type: INDEX; Schema: public; Owner: -

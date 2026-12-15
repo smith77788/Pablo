@@ -1192,6 +1192,7 @@ POST /api/miniapp/cb/community/{cid}/preview
 POST /api/miniapp/cb/community/{cid}/recheck
 POST /api/miniapp/cb/community/{cid}/review/{rid}/hide
 POST /api/miniapp/cb/community/{cid}/save_as_template
+POST /api/miniapp/cb/community/{cid}/translate
 POST /api/miniapp/cb/community/{cid}/trust/{tg}/verify
 POST /api/miniapp/cb/community/{cid}/venture/{vid}/milestone
 POST /api/miniapp/cb/community/{cid}/venture/{vid}/role
