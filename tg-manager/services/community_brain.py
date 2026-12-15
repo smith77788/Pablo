@@ -180,7 +180,8 @@ async def save_candidate(pool: asyncpg.Pool, community_id: int, cand: dict[str, 
     from services import community_society as soc
     art = await soc.kb_save(pool, community_id, {"title": cand["title"], "body": cand["body"],
                                                  "tags": cand.get("tags") or [], "section_key": cand.get("section_key") or "",
-                                                 "source": "brain", "status": "active"})
+                                                 "source": "import" if cand.get("origin") == "import" else "brain",
+                                                 "status": "active"})
     await pool.execute("UPDATE cb_kb_articles SET sources=$3::jsonb, contributors=$4::bigint[] "
                        "WHERE id=$1 AND community_id=$2", art["id"], community_id,
                        json.dumps(cand.get("sources") or [], ensure_ascii=False),

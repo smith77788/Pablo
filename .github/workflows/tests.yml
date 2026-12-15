@@ -210,15 +210,51 @@ jobs:
         run: |
           set -euo pipefail
           browser_tools="$RUNNER_TEMP/infragram-browser"
-          npm install --prefix "$browser_tools" --no-save --no-package-lock --ignore-scripts playwright@1.57.0
+          npm install --prefix "$browser_tools" --no-save --no-package-lock --ignore-scripts playwright@1.57.0 typescript@5.9.3
+          export INFRAGRAM_TEST_TYPESCRIPT="$browser_tools/node_modules/typescript"
+          node -e 'const t=require(process.env.INFRAGRAM_TEST_TYPESCRIPT); if (t.version !== "5.9.3" || typeof t.createSourceFile !== "function") process.exit(1)'
+          printf 'INFRAGRAM_TEST_TYPESCRIPT=%s\n' "$INFRAGRAM_TEST_TYPESCRIPT" >> "$GITHUB_ENV"
           export PLAYWRIGHT_BROWSERS_PATH="$browser_tools/browsers"
-          "$browser_tools/node_modules/.bin/playwright" install --with-deps chromium
+          browser_cli="$browser_tools/node_modules/.bin/playwright"
+          "$browser_cli" install chromium
           export PLAYWRIGHT_JS="$browser_tools/node_modules/playwright/index.mjs"
           CHROME_BIN="$(node --input-type=module -e 'const {chromium} = await import(process.env.PLAYWRIGHT_JS); process.stdout.write(chromium.executablePath());')"
           test -f "$PLAYWRIGHT_JS"
           test -x "$CHROME_BIN"
+          export CHROME_BIN
+          probe_chromium() {
+            node --input-type=module <<'JS'
+          const { chromium } = await import(process.env.PLAYWRIGHT_JS);
+          const browser = await chromium.launch({
+            executablePath: process.env.CHROME_BIN, headless: true, timeout: 15000,
+          });
+          try {
+            const page = await browser.newPage();
+            await page.setContent('<main>ready</main>', {timeout: 5000});
+            if ((await page.locator('main').textContent({timeout: 5000})) !== 'ready') {
+              throw new Error('Chromium DOM smoke check failed');
+            }
+          } finally {
+            await browser.close();
+          }
+          JS
+          }
+          # Image updates may break unrelated apt mirrors. Don't contact them
+          # if the pinned Chromium already works with the runner libraries.
+          if ! probe_chromium; then
+            "$browser_cli" install-deps chromium
+            probe_chromium
+          fi
           printf 'PLAYWRIGHT_BROWSERS_PATH=%s\nPLAYWRIGHT_JS=%s\nCHROME_BIN=%s\n' \
             "$PLAYWRIGHT_BROWSERS_PATH" "$PLAYWRIGHT_JS" "$CHROME_BIN" >> "$GITHUB_ENV"
+
+      - name: Install production Mini App gzip encoder
+        run: |
+          if ! ldconfig -p | grep -F 'libdeflate.so.0' >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends libdeflate0
+          fi
+          python -c "from services.miniapp_gzip import using_native; assert using_native()"
 
       - name: Run tests
         # Схему по базе раскатывают сами тесты (все schema*.sql по возрастанию
@@ -237,6 +273,7 @@ jobs:
         env:
           INFRAGRAM_TEST_DSN: postgresql://postgres:postgres@127.0.0.1:5432/infra
           INFRAGRAM_TEST_SHARD: ${{ matrix.shard }}/4
+          INFRAGRAM_TEST_REQUIRE_TYPESCRIPT: "1"
         run: |
           set -o pipefail
           python -m pytest tests/ -q -rf --durations=25 --junitxml=/tmp/junit-${{ matrix.shard }}.xml | tee /tmp/pytest-out.txt

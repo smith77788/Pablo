@@ -1027,8 +1027,8 @@ class LazyCache:
         if body is None:
             return None
         if h not in self.gz:
-            import gzip
-            self.gz[h] = gzip.compress(body.encode("utf-8"), 6)
+            from services import miniapp_gzip
+            self.gz[h] = miniapp_gzip.compress(body.encode("utf-8"))
         return self.gz[h]
 
 

@@ -1141,7 +1141,16 @@ async def add_bot(
         )
         or 0
     )
-    if existing_bots == 1:  # this was the first bot
+    # Анти-фрод: свежий приглашённый аккаунт не засчитываем «активным» для
+    # уровней реферальных наград — создать бота в BotFather бесплатно, и этим
+    # набивали пороги с пачки новых аккаунтов. Порог — тот же, что у бонуса.
+    _invited_fresh = False
+    try:
+        from services import referral_guard
+        _invited_fresh = referral_guard.is_fresh_account(added_by)
+    except Exception:
+        log_exc_swallow(log, "add_bot: referral_guard check failed")
+    if existing_bots == 1 and not _invited_fresh:  # this was the first bot
         referrer_id = await mark_referral_activated(pool, added_by)
         if referrer_id and bot is not None:
             # Check and grant tier rewards for the referrer
