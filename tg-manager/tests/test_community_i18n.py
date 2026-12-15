@@ -112,7 +112,7 @@ def _cfg():
 def test_translate_config_changes_language_but_not_keys():
     cfg = _cfg()
     keys_before = [s["key"] for s in cfg["sections"]]
-    out = asyncio.get_event_loop().run_until_complete(
+    out = asyncio.run(
         ctr.translate_config(None, 1, cfg, "en", complete=_echo_async))
     assert out["lang"] == "en"
     assert [s["key"] for s in out["sections"]] == keys_before
@@ -121,7 +121,7 @@ def test_translate_config_changes_language_but_not_keys():
 def test_add_language_versions_adds_sections_with_own_language_and_new_keys():
     cfg = _cfg()
     key = cfg["sections"][0]["key"]
-    out, added = asyncio.get_event_loop().run_until_complete(
+    out, added = asyncio.run(
         ctr.add_language_versions(None, 1, cfg, [key], "en", complete=_echo_async))
     assert len(added) == 1 and added[0] not in [s["key"] for s in cfg["sections"]]
     clone = next(s for s in out["sections"] if s["key"] == added[0])
@@ -133,7 +133,7 @@ def test_add_language_versions_adds_sections_with_own_language_and_new_keys():
 def test_translate_section_sets_only_that_section_language():
     cfg = _cfg()
     key = cfg["sections"][1]["key"]
-    out = asyncio.get_event_loop().run_until_complete(
+    out = asyncio.run(
         ctr.translate_section(None, 1, cfg, key, "fr", complete=_echo_async))
     langs = {s["key"]: s.get("lang", "") for s in out["sections"]}
     assert langs[key] == "fr"
@@ -147,7 +147,7 @@ def test_failed_translation_raises_and_changes_nothing():
         return "это не json"
     cfg = _cfg()
     with pytest.raises(ctr.TranslateError):
-        asyncio.get_event_loop().run_until_complete(
+        asyncio.run(
             ctr.translate_config(None, 1, cfg, "en", complete=broken))
 
 
@@ -169,13 +169,13 @@ def test_translation_rejects_lost_text():
         return json.dumps(blank(obj), ensure_ascii=False)
     cfg = _cfg()
     with pytest.raises(ctr.TranslateError):
-        asyncio.get_event_loop().run_until_complete(
+        asyncio.run(
             ctr.translate_config(None, 1, cfg, "en", complete=drops))
 
 
 def test_translated_config_passes_validation():
     cfg = _cfg()
-    out = asyncio.get_event_loop().run_until_complete(
+    out = asyncio.run(
         ctr.translate_config(None, 1, cfg, "de", complete=_echo_async))
     # повторная проверка не бросает и язык сохраняется
     again = ct.validate_config(out)
