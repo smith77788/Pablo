@@ -10,7 +10,8 @@ def test_owner_login_summary_handles_count_failure_paging_and_races():
 const fs=require('fs'),vm=require('vm'),assert=require('assert');
 const box={dataset:{}},status={textContent:''},pending=[];
 const fleet=[{id:1,foreign_sessions:0}];
-const ctx={document:{getElementById:id=>id==='accOwnerSessions'?box:status},CUR_ACCS:fleet,
+const document = Object.assign(new EventTarget(), {getElementById:id=>id==='accOwnerSessions'?box:status});
+const ctx={document,window:new EventTarget(),CUR_ACCS:fleet,
   api:path=>{assert.equal(path,'/api/miniapp/owner/sessions');return new Promise((resolve,reject)=>pending.push({resolve,reject}))}};
 vm.createContext(ctx);vm.runInContext(fs.readFileSync(process.argv[1],'utf8'),ctx);
 const run=()=>vm.runInContext('loadAccOwnerSessions()',ctx);

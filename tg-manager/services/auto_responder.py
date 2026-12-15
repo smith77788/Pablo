@@ -1070,6 +1070,15 @@ async def _process_bot(
         for k in keys_to_clear:
             del _cycle_rule_counts[k]
 
+        # RBU: если включено обнуление описания — привести его в соответствие
+        # всплеску (гасим при всплеске, восстанавливаем после). Переход делается
+        # только при смене состояния, поэтому в тишине Telegram не трогается.
+        try:
+            from services import restrict_bot_usage as _rbu
+            await _rbu.reconcile_description(http, pool, bot_id, token)
+        except Exception:
+            log_exc_swallow(log, f"rbu.reconcile_description bot={bot_id}")
+
         max_update_id = offset
 
         for upd in updates:

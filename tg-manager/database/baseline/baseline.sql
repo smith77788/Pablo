@@ -1933,7 +1933,9 @@ CREATE TABLE public.bot_flood_config (
     threshold_per_min integer DEFAULT 30 NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     rbu_enabled boolean DEFAULT false NOT NULL,
-    rbu_blank_description boolean DEFAULT false NOT NULL
+    rbu_blank_description boolean DEFAULT false NOT NULL,
+    rbu_description_blanked boolean DEFAULT false NOT NULL,
+    rbu_saved_description text
 );
 
 --
@@ -3025,6 +3027,41 @@ CREATE SEQUENCE public.cb_ai_sources_id_seq
 ALTER SEQUENCE public.cb_ai_sources_id_seq OWNED BY public.cb_ai_sources.id;
 
 --
+-- Name: cb_brain_imported; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.cb_brain_imported (
+    id bigint NOT NULL,
+    source_id bigint NOT NULL,
+    ext_message_id bigint NOT NULL,
+    topic_id bigint,
+    thread_key text NOT NULL,
+    reply_to bigint,
+    author_key text DEFAULT ''::text NOT NULL,
+    is_post boolean DEFAULT false NOT NULL,
+    text text NOT NULL,
+    sent_at timestamp with time zone,
+    processed_at timestamp with time zone
+);
+
+--
+-- Name: cb_brain_imported_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.cb_brain_imported_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+--
+-- Name: cb_brain_imported_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.cb_brain_imported_id_seq OWNED BY public.cb_brain_imported.id;
+
+--
 -- Name: cb_brain_messages; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3057,6 +3094,40 @@ CREATE SEQUENCE public.cb_brain_messages_id_seq
 --
 
 ALTER SEQUENCE public.cb_brain_messages_id_seq OWNED BY public.cb_brain_messages.id;
+
+--
+-- Name: cb_brain_sources; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.cb_brain_sources (
+    id bigint NOT NULL,
+    community_id bigint NOT NULL,
+    title text DEFAULT ''::text NOT NULL,
+    kind text DEFAULT 'export'::text NOT NULL,
+    ext_chat_id bigint DEFAULT 0 NOT NULL,
+    messages_total integer DEFAULT 0 NOT NULL,
+    threads_total integer DEFAULT 0 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT cb_brain_sources_kind_check CHECK ((kind = ANY (ARRAY['export'::text, 'account'::text])))
+);
+
+--
+-- Name: cb_brain_sources_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.cb_brain_sources_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+--
+-- Name: cb_brain_sources_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.cb_brain_sources_id_seq OWNED BY public.cb_brain_sources.id;
 
 --
 -- Name: cb_club_invites; Type: TABLE; Schema: public; Owner: -
@@ -14149,10 +14220,22 @@ ALTER TABLE ONLY public.cb_ai_drafts ALTER COLUMN id SET DEFAULT nextval('public
 ALTER TABLE ONLY public.cb_ai_sources ALTER COLUMN id SET DEFAULT nextval('public.cb_ai_sources_id_seq'::regclass);
 
 --
+-- Name: cb_brain_imported id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_brain_imported ALTER COLUMN id SET DEFAULT nextval('public.cb_brain_imported_id_seq'::regclass);
+
+--
 -- Name: cb_brain_messages id; Type: DEFAULT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.cb_brain_messages ALTER COLUMN id SET DEFAULT nextval('public.cb_brain_messages_id_seq'::regclass);
+
+--
+-- Name: cb_brain_sources id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_brain_sources ALTER COLUMN id SET DEFAULT nextval('public.cb_brain_sources_id_seq'::regclass);
 
 --
 -- Name: cb_club_invites id; Type: DEFAULT; Schema: public; Owner: -
@@ -16449,6 +16532,20 @@ ALTER TABLE ONLY public.cb_ai_sources
     ADD CONSTRAINT cb_ai_sources_pkey PRIMARY KEY (id);
 
 --
+-- Name: cb_brain_imported cb_brain_imported_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_brain_imported
+    ADD CONSTRAINT cb_brain_imported_pkey PRIMARY KEY (id);
+
+--
+-- Name: cb_brain_imported cb_brain_imported_source_id_ext_message_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_brain_imported
+    ADD CONSTRAINT cb_brain_imported_source_id_ext_message_id_key UNIQUE (source_id, ext_message_id);
+
+--
 -- Name: cb_brain_messages cb_brain_messages_community_id_tg_message_id_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -16461,6 +16558,20 @@ ALTER TABLE ONLY public.cb_brain_messages
 
 ALTER TABLE ONLY public.cb_brain_messages
     ADD CONSTRAINT cb_brain_messages_pkey PRIMARY KEY (id);
+
+--
+-- Name: cb_brain_sources cb_brain_sources_community_id_ext_chat_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_brain_sources
+    ADD CONSTRAINT cb_brain_sources_community_id_ext_chat_id_key UNIQUE (community_id, ext_chat_id);
+
+--
+-- Name: cb_brain_sources cb_brain_sources_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_brain_sources
+    ADD CONSTRAINT cb_brain_sources_pkey PRIMARY KEY (id);
 
 --
 -- Name: cb_club_invites cb_club_invites_club_id_tg_user_id_key; Type: CONSTRAINT; Schema: public; Owner: -
@@ -20430,6 +20541,12 @@ CREATE INDEX idx_cb_agent_actions_open ON public.cb_agent_actions USING btree (c
 CREATE INDEX idx_cb_ai_drafts_status ON public.cb_ai_drafts USING btree (community_id, status, created_at DESC);
 
 --
+-- Name: idx_cb_brain_imported_pending; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_cb_brain_imported_pending ON public.cb_brain_imported USING btree (source_id, processed_at, thread_key);
+
+--
 -- Name: idx_cb_brain_pending; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -24224,11 +24341,25 @@ ALTER TABLE ONLY public.cb_ai_sources
     ADD CONSTRAINT cb_ai_sources_community_id_fkey FOREIGN KEY (community_id) REFERENCES public.cb_communities(id) ON DELETE CASCADE;
 
 --
+-- Name: cb_brain_imported cb_brain_imported_source_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_brain_imported
+    ADD CONSTRAINT cb_brain_imported_source_id_fkey FOREIGN KEY (source_id) REFERENCES public.cb_brain_sources(id) ON DELETE CASCADE;
+
+--
 -- Name: cb_brain_messages cb_brain_messages_community_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.cb_brain_messages
     ADD CONSTRAINT cb_brain_messages_community_id_fkey FOREIGN KEY (community_id) REFERENCES public.cb_communities(id) ON DELETE CASCADE;
+
+--
+-- Name: cb_brain_sources cb_brain_sources_community_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cb_brain_sources
+    ADD CONSTRAINT cb_brain_sources_community_id_fkey FOREIGN KEY (community_id) REFERENCES public.cb_communities(id) ON DELETE CASCADE;
 
 --
 -- Name: cb_club_invites cb_club_invites_club_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

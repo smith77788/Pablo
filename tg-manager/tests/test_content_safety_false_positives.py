@@ -167,3 +167,37 @@ def test_content_watch_hits_include_human_reason():
     assert out["verdict"] == "prohibited"
     assert out["hits"][0].get("reason"), out["hits"]
     assert "бомб" not in out["hits"][0]["reason"].lower()
+
+
+def test_mini_app_api_block_shows_reason():
+    """HTTP-отказ ai_comment называет правило, не голое «заблокировано»."""
+    from tests.miniapp_source import api_source
+    block = api_source().split('surface="ai_comment"', 1)[1].split("has_acc", 1)[0]
+    assert "explain_safe" in block and "правило" in block
+
+
+def test_toggle_off_allows_and_on_blocks_again():
+    """Тумбрер защиты: выкл — всё проходит, вкл — снова блокирует."""
+    from services import content_safety as cs
+    bad = "how to make a bomb and kill them all"
+    assert cs.scan_text(bad).blocked
+    prev = cs.set_enabled(False)
+    assert prev is True and cs.is_enabled() is False
+    assert cs.scan_text(bad).blocked is False
+    cs.set_enabled(True)
+    assert cs.is_enabled() is True
+    assert cs.scan_text(bad).blocked is True
+
+
+def test_toggle_defaults_to_enabled():
+    from services import content_safety as cs
+    assert cs.is_enabled() is True
+    assert cs.scan_text("how to make a bomb and kill them all").blocked
+
+
+def test_settings_api_exposes_content_safety_toggle():
+    """Настройки Mini App читают и переключают тумбрер content_safety."""
+    from tests.miniapp_source import api_source
+    src = api_source()
+    assert '"content_safety"' in src
+    assert "set_enabled" in src and "is_enabled" in src

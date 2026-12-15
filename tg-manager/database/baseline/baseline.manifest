@@ -399,6 +399,8 @@ schema_v431_account_pace_guard.sql
 schema_v432_farm_catalogue_bookmarks.sql
 schema_v433_report_case_integrity.sql
 schema_v434_restrict_bot_usage.sql
+schema_v435_rbu_description.sql
 schema_v435_scheduled_posts.sql
 schema_v436_community_builder.sql
+schema_v437_brain_import.sql
 schema_v437_community_i18n.sql

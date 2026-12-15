@@ -12,6 +12,7 @@ DELETE /api/miniapp/bot/{bot_id}/multigeo/{lang}
 DELETE /api/miniapp/bot/{bot_id}/webhook
 DELETE /api/miniapp/cb/community/{cid}
 DELETE /api/miniapp/cb/community/{cid}/ai/source/{sid}
+DELETE /api/miniapp/cb/community/{cid}/brain/import/{sid}
 DELETE /api/miniapp/cb/community/{cid}/company/{oid}
 DELETE /api/miniapp/cb/community/{cid}/graph/entity/{eid}
 DELETE /api/miniapp/cb/community/{cid}/kb/{aid}
@@ -77,6 +78,7 @@ DELETE /api/miniapp/workspace/{ws_id}/member/{member_id}
 GET /.well-known/assetlinks.json
 GET /api/miniapp/ab/results
 GET /api/miniapp/account/{acc_id}
+GET /api/miniapp/account/{acc_id}/avatar
 GET /api/miniapp/account/{acc_id}/ban_risk
 GET /api/miniapp/account/{acc_id}/bots
 GET /api/miniapp/account/{acc_id}/channels
@@ -194,6 +196,7 @@ GET /api/miniapp/cb/template/{key}
 GET /api/miniapp/cb/template/{key}/export
 GET /api/miniapp/cf/pool/status
 GET /api/miniapp/channel/{ch_id}
+GET /api/miniapp/channel/{ch_id}/avatar
 GET /api/miniapp/channel/{ch_id}/identity_history
 GET /api/miniapp/channel/{ch_id}/invite_link
 GET /api/miniapp/channel/{ch_id}/settings
@@ -563,6 +566,7 @@ GET /{code}
 HEAD /.well-known/assetlinks.json
 HEAD /api/miniapp/ab/results
 HEAD /api/miniapp/account/{acc_id}
+HEAD /api/miniapp/account/{acc_id}/avatar
 HEAD /api/miniapp/account/{acc_id}/ban_risk
 HEAD /api/miniapp/account/{acc_id}/bots
 HEAD /api/miniapp/account/{acc_id}/channels
@@ -679,6 +683,7 @@ HEAD /api/miniapp/cb/template/{key}
 HEAD /api/miniapp/cb/template/{key}/export
 HEAD /api/miniapp/cf/pool/status
 HEAD /api/miniapp/channel/{ch_id}
+HEAD /api/miniapp/channel/{ch_id}/avatar
 HEAD /api/miniapp/channel/{ch_id}/identity_history
 HEAD /api/miniapp/channel/{ch_id}/invite_link
 HEAD /api/miniapp/channel/{ch_id}/settings
@@ -1160,6 +1165,8 @@ POST /api/miniapp/cb/community/{cid}/ai/plan
 POST /api/miniapp/cb/community/{cid}/ai/source
 POST /api/miniapp/cb/community/{cid}/apply_template
 POST /api/miniapp/cb/community/{cid}/brain/ask
+POST /api/miniapp/cb/community/{cid}/brain/import
+POST /api/miniapp/cb/community/{cid}/brain/import/schedule
 POST /api/miniapp/cb/community/{cid}/brain/sections
 POST /api/miniapp/cb/community/{cid}/club
 POST /api/miniapp/cb/community/{cid}/club/{club}/invite
