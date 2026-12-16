@@ -10904,6 +10904,7 @@ function _editorAuth() {
     if(typeof leadDeskScopeChanged==='function') leadDeskScopeChanged(_editorScope);
     if(typeof botSettingsScopeChanged==='function') botSettingsScopeChanged(_editorScope);
     if(typeof channelSettingsScopeChanged==='function') channelSettingsScopeChanged(_editorScope);
+    if(typeof botStatsScopeChanged==='function') botStatsScopeChanged(_editorScope);
   }
   return _editorScope;
 }
@@ -12026,6 +12027,7 @@ function goTab(tab) {
   closeAllModals();
   try { tg.BackButton?.hide(); } catch(_) {}
   if (STACK.length) {
+    if (STACK.includes('s-botstats') && typeof botStatsCloseView === 'function') botStatsCloseView();
     STACK=[];
     document.querySelectorAll('.screen').forEach(s=>{
       if (!TAB_SCREENS.includes(s.id)) s.classList.remove('show');
@@ -12257,6 +12259,7 @@ function back() {
   else if (id === 's-accdialogs') ACC_DIALOG_ORIGIN = null;
   else if (id === 's-acccontacts') ACC_CONTACT_ORIGIN = null;
   else if (id === 's-botnote' && typeof _botNoteClose==='function') _botNoteClose();
+  else if (id === 's-botstats' && typeof botStatsCloseView === 'function') botStatsCloseView();
   if (typeof uxRememberScroll === 'function') uxRememberScroll(id);
   document.getElementById(id)?.classList.remove('show');
   // Возвращаем предыдущий экран стека, либо экран текущей вкладки.
@@ -15506,33 +15509,9 @@ async function openProfileSetter() {
     }
   }
 }
-function selectSetterOp(op) {
-  SETTER_OP = op;
-  ['name','avatar','username','2fa','privacy','cleanup'].forEach(o=>{
-    const btn = document.getElementById('setterTab-'+o);
-    if (btn) btn.className = o===op ? 'btn btn-p' : 'btn btn-s';
-  });
-  const show = (id, on) => { const el = document.getElementById(id); if (el) el.style.display = on ? '' : 'none'; };
-  show('setterNameFields', op==='name');
-  show('setterAvatarFields', op==='avatar');
-  show('setterUsernameFields', op==='username');
-  show('setter2faFields', op==='2fa');
-  show('setterPrivacyFields', op==='privacy');
-  show('setterCleanupFields', op==='cleanup');
-  // Предпросмотр есть только у того, что раскрывается по шаблону.
-  show('setterPreviewWrap', op==='name' || op==='username');
-  txt('setterPreview', '');
-  if (op==='avatar') renderSetterAvatars();
-}
 function _setterAvatarList() {
   return ((document.getElementById('setterAvatarUrls')||{}).value||'')
     .split('\n').map(s=>s.trim()).filter(Boolean);
-}
-function renderSetterAvatars() {
-  const urls = _setterAvatarList();
-  txt('setterAvatarThumbs', urls.slice(0,50).map((u,i)=>
-    `<div style="position:relative"><img src="${esc(u)}" alt="" loading="lazy" style="width:52px;height:52px;border-radius:50%;object-fit:cover;background:var(--bg2)" onerror="this.style.opacity=.3"><span style="position:absolute;right:-2px;bottom:-2px;font-size:var(--fs-xs);background:var(--bg2);border-radius:8px;padding:0 4px">${i+1}</span></div>`
-  ).join('') + (urls.length ? `<div class="field-note" style="width:100%">${num(urls.length)} ${plural(urls.length,'фото','фото','фото')} в наборе</div>` : ''));
 }
 function setterPickMode(mode) {
   SETTER_PICK_MODE = mode;

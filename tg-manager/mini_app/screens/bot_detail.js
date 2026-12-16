@@ -811,8 +811,45 @@ async function confirmBotCommandRemoval(index) {
   }
 }
 
+let _botStatsView;
+function botStatsScopeChanged(scope) {
+  const view = _botStatsView;
+  if (!view || view.scope === scope && scope.proof === _deviceProof) return;
+  botStatsCloseView(true);
+}
+function botStatsCloseView(changed = false) {
+  const view = _botStatsView;
+  if (!view) return;
+  _botStatsView = null;
+  view.life.abort();
+  BSTATS_BOT_ID = null; BSTATS_BOT_NAME = ''; BSTATS_SUBS = 0;
+  window._bstatsLast = null;
+  txt('bstats-title', '📊 Статистика бота');
+  txt('bstatsChart', ''); txt('bstatsDetails', '');
+  txt('bstatsGrid', changed ? '<p>Сеанс изменился. Откройте статистику заново из карточки бота.</p>' : '');
+}
+function botStatsViewCurrent(view) {
+  const scope = _editorAuth();
+  botStatsScopeChanged(scope);
+  return !!view && _botStatsView === view && view.scope === scope && STACK.includes('s-botstats');
+}
+function botStatsViewActive() {
+  return botStatsViewCurrent(_botStatsView) &&
+    document.getElementById('s-botstats')?.classList.contains('show');
+}
+
 async function openBotStats(botId, botName) {
-  const screen = 's-botstats', read = _botStartRead(screen, botId);
+  const scope = _editorAuth();
+  botStatsScopeChanged(scope);
+  if (!scope?.proof || !scope.token || scope.proof !== _deviceProof) {
+    toast('Сеанс изменился. Откройте приложение заново.'); return;
+  }
+  _botStatsView?.life.abort();
+  const view = _botStatsView = {scope, life:new AbortController()};
+  const sync = () => botStatsScopeChanged(_editorAuth());
+  const opts = {signal:view.life.signal};
+  ['focus','pageshow','storage'].forEach(event => window.addEventListener(event, sync, opts));
+  document.addEventListener('visibilitychange', sync, opts);
   BSTATS_SUBS = 0;
   window._bstatsLast = null;
   BSTATS_BOT_ID = botId;
@@ -823,10 +860,8 @@ async function openBotStats(botId, botName) {
   txt('bstatsChart', '');
   txt('bstatsDetails', '');
   try {
-    const d = await api('/api/miniapp/bot/'+botId+'/stats');
-    if (!_botShowsRead(screen, read)) return;
-    BSTATS_SUBS = d.aud_total||0;
-    window._bstatsLast = d;  // для «Скопировать сводку» — те же числа, что на экране
+    const d = await api('/api/miniapp/bot/'+botId+'/stats', {editorScope:scope, editorActive:()=>botStatsViewCurrent(view)});
+    if (!botStatsViewCurrent(view)) return;
     // Четырнадцать чисел, из которых не нажималось ни одно: «Воронок 3» — а
     // каких, «Рассылок 12» — а чем кончились. Каждое число ведёт туда, где
     // стоит то, что оно посчитало.
@@ -872,8 +907,10 @@ async function openBotStats(botId, botName) {
       + dRow('Покинули воронку', num(d.funnel_dropped||0), 'bstatsGo("funnels")')
       + dRow('Рост за 7 дней', '+'+num(d.aud_week), 'bstatsGo("subs")')
       + '<div style="margin-top:10px"><button class="btn btn-s" style="width:100%" onclick="botStatsCopy()">📋 Скопировать сводку</button></div>');
+    BSTATS_SUBS = d.aud_total||0;
+    window._bstatsLast = d;
   } catch(e) {
-    if (!_botShowsRead(screen, read)) return;
+    if (!botStatsViewCurrent(view)) return;
     txt('bstatsChart', ''); txt('bstatsDetails', '');
     txt('bstatsGrid', `<div style="grid-column:1/-1">${errHtml(errRu(e), retryCall('openBotStats', botId, botName))}</div>`);
   }
@@ -900,7 +937,7 @@ function botStatsText(d, name) {
 
 function botStatsCopy() {
   const d = window._bstatsLast;
-  if (!d || !_botShowsRead('s-botstats', _botScreenReads.get('s-botstats'))) {
+  if (!botStatsViewActive() || !d) {
     toast('⚠️ Статистика ещё не загружена'); return;
   }
   copyToClipboard(botStatsText(d, BSTATS_BOT_NAME), '📋 Сводка статистики скопирована');

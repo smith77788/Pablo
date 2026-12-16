@@ -396,6 +396,7 @@ async function saveCmd() {
 // имя бота уходит вторым аргументом, и подставлять его в разметку опасно —
 // в именах ботов бывают кавычки.
 function bstatsGo(where) {
+  if (!botStatsViewActive() || !window._bstatsLast) return;
   const id = BSTATS_BOT_ID, name = BSTATS_BOT_NAME;
   if (!id) return;
   if (where === 'subs') return openBotSubs(id, name);
@@ -1567,4 +1568,30 @@ async function applySeoAll() {
   } catch(e) {
     toast('⚠️ '+errRu(e,'Ошибка'));
   }
+}
+
+function renderSetterAvatars() {
+  const urls = _setterAvatarList();
+  txt('setterAvatarThumbs', urls.slice(0,50).map((u,i)=>
+    `<div style="position:relative"><img src="${esc(u)}" alt="" loading="lazy" style="width:52px;height:52px;border-radius:50%;object-fit:cover;background:var(--bg2)" onerror="this.style.opacity=.3"><span style="position:absolute;right:-2px;bottom:-2px;font-size:var(--fs-xs);background:var(--bg2);border-radius:8px;padding:0 4px">${i+1}</span></div>`
+  ).join('') + (urls.length ? `<div class="field-note" style="width:100%">${num(urls.length)} ${plural(urls.length,'фото','фото','фото')} в наборе</div>` : ''));
+}
+
+function selectSetterOp(op) {
+  SETTER_OP = op;
+  ['name','avatar','username','2fa','privacy','cleanup'].forEach(o=>{
+    const btn = document.getElementById('setterTab-'+o);
+    if (btn) btn.className = o===op ? 'btn btn-p' : 'btn btn-s';
+  });
+  const show = (id, on) => { const el = document.getElementById(id); if (el) el.style.display = on ? '' : 'none'; };
+  show('setterNameFields', op==='name');
+  show('setterAvatarFields', op==='avatar');
+  show('setterUsernameFields', op==='username');
+  show('setter2faFields', op==='2fa');
+  show('setterPrivacyFields', op==='privacy');
+  show('setterCleanupFields', op==='cleanup');
+  // Предпросмотр есть только у того, что раскрывается по шаблону.
+  show('setterPreviewWrap', op==='name' || op==='username');
+  txt('setterPreview', '');
+  if (op==='avatar') renderSetterAvatars();
 }
