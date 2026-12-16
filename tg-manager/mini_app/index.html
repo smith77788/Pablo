@@ -4512,6 +4512,7 @@ textarea.ff-control{resize:vertical}
         <option value="remove_username">🗑 Снять username</option>
         <option value="remove_avatar">🗑 Удалить фото профиля</option>
         <option value="reset_2fa">🔓 Снять 2FA-пароль</option>
+        <option value="known_2fa">🔑 Записать известный пароль 2FA</option>
       </select>
     </div>
     <div id="apF-username">
@@ -5956,7 +5957,7 @@ textarea.ff-control{resize:vertical}
     <div id="proxyStatsBox" style="display:none;margin-bottom:8px;font-size:var(--fs-md)"></div>
     <div id="proxyIsolationBox" style="display:none;margin-bottom:8px;font-size:var(--fs-md)"></div>
     <div id="proxyImportBox" style="display:none;margin-bottom:8px">
-      <textarea id="proxyImport" rows="4" placeholder="socks5://user:pass@host:port&#10;http://host:port&#10;по одному на строку"></textarea>
+      <textarea id="proxyImport" rows="4" placeholder="socks5://user:pass@host:port&#10;host:port:login:pass&#10;по одному на строку"></textarea>
       <button class="btn btn-p" data-main style="width:100%;margin-top:6px" onclick="submitProxyImport()">Импортировать</button>
     </div>
     <div class="sec" style="margin-top:8px">🌐 Способ получения IP на аккаунт</div>
@@ -9493,7 +9494,7 @@ textarea.ff-control{resize:vertical}
     <div class="field">
       <label>URL прокси</label>
       <input type="text" id="proxyUrl" placeholder="socks5://user:pass@host:port">
-      <div class="field-note">Форматы: socks5://, socks4://, http://</div>
+      <div class="field-note">Форматы: socks5://, socks4://, http://, tg://proxy, host:port:login:pass</div>
     </div>
     <div class="field">
       <label>Метка (необязательно)</label>
@@ -9592,9 +9593,9 @@ textarea.ff-control{resize:vertical}
     <!-- Способ 4: файл .session -->
     <div id="accMethod-file" style="display:none">
       <div class="field">
-        <label>Файл .session (Telethon/Pyrogram)</label>
-        <input type="file" id="accFileInput" accept=".session" style="width:100%;font-size:var(--fs-md);color:var(--text)">
-        <div class="field-note">Файл проверяется подключением и шифруется при сохранении.</div>
+        <label>.session или ZIP с .session+.json</label>
+        <input type="file" id="accFileInput" accept=".session,.zip" style="width:100%;font-size:var(--fs-md);color:var(--text)">
+        <div class="field-note">Проверяется подключением и шифруется.</div>
         <button class="btn btn-p" id="accFileBtn" onclick="accFileUpload()" style="width:100%;margin-top:8px">📂 Загрузить и импортировать</button>
       </div>
     </div>
@@ -10995,6 +10996,7 @@ function _editorAuth() {
     _editorScope={token:TK,proof,pending:new Map()};
     if(typeof farmScopeChanged==='function') farmScopeChanged(_editorScope);
     if(typeof leadDeskScopeChanged==='function') leadDeskScopeChanged(_editorScope);
+    if(typeof channelSettingsScopeChanged==='function') channelSettingsScopeChanged(_editorScope);
   }
   return _editorScope;
 }
@@ -14917,11 +14919,11 @@ async function restoreRemovedChannel(chId, el) {
 let AP_ACC_ID = null;
 let AP_MASS = false;
 let AP_MASS_SCOPE = null;
-function openAccProfile(id) {
+function openAccProfile(id, op) {
   AP_ACC_ID = id;
   AP_MASS = false;
   const e=document.getElementById('apErr'); if(e) e.textContent='';
-  document.getElementById('apOp').value='name';
+  document.getElementById('apOp').value=op||'name';
   apToggle();
   showModal('mo-acc-profile');
 }
@@ -15059,13 +15061,14 @@ const AP_INFO = {
   remove_username: '🗑 Снимет публичный @username (аккаунт останется без @username).',
   remove_avatar: '🗑 Удалит ВСЕ фотографии профиля.',
   reset_2fa: '🔓 Снимет облачный пароль 2FA. Нужен действующий текущий пароль.',
+  known_2fa: '🔑 Сверит пароль с Telegram и сохранит у нас. На аккаунте он не меняется.',
 };
 function apToggle() {
   const op=document.getElementById('apOp').value;
   const show=(id,on)=>{const el=document.getElementById(id);if(el)el.style.display=on?'':'none';};
   show('apF-name', op==='name'); show('apF-avatar', op==='avatar'); show('apF-2fa', op==='2fa');
   show('apF-username', op==='username'); show('apF-privacy', op==='privacy');
-  show('apF-reset2fa', op==='reset_2fa');
+  show('apF-reset2fa', op==='reset_2fa'||op==='known_2fa');
   const info=document.getElementById('apF-info'); if(info){ info.textContent = AP_INFO[op]||''; info.style.display = AP_INFO[op]?'':'none'; }
 }
 async function submitAccProfile() {
@@ -15077,6 +15080,18 @@ async function submitAccProfile() {
     const btn=document.getElementById('apBtn'); btn.disabled=true; btn.textContent='Читаю…';
     try{
       await requestAccountLoginCode(AP_ACC_ID);
+    }catch(e){ errEl.textContent=errRu(e,'Ошибка'); }
+    finally{ btn.disabled=false; btn.textContent='Применить'; }
+    return;
+  }
+  if(op==='known_2fa'){
+    if(AP_MASS){ errEl.textContent='Только для одного аккаунта'; return; }
+    const pw=document.getElementById('apResetCurPass').value.trim();
+    if(!pw){ errEl.textContent='Укажите пароль 2FA'; return; }
+    const btn=document.getElementById('apBtn'); btn.disabled=true; btn.textContent='Сверяю…';
+    try{
+      await api(`/api/miniapp/account/${AP_ACC_ID}/twofa_known`,{method:'POST',body:JSON.stringify({password:pw})});
+      toast('✅ Пароль 2FA верный и сохранён'); closeModal('mo-acc-profile'); openAccount(AP_ACC_ID);
     }catch(e){ errEl.textContent=errRu(e,'Ошибка'); }
     finally{ btn.disabled=false; btn.textContent='Применить'; }
     return;
@@ -15297,6 +15312,27 @@ async function exportAccSession(id) {
       toast(errRu(r,'⚠️ Не удалось экспортировать'));
     }
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
+}
+
+// ── Export tdata (Telegram Desktop) ───────────────────────
+// Сессия → папка tdata: открыть аккаунт в Telegram Desktop у себя. Один ключ
+// с двух адресов Telegram отзывает, поэтому аккаунт по умолчанию ставится на
+// паузу в Infragram. Архив приходит документом в чат с ботом.
+async function exportAccTdata(id) {
+  if (!await askConfirm('Выгрузить tdata? Аккаунт встанет на паузу.')) return;
+  const pass = await askPrompt('Пароль tdata (можно пусто)');
+  if (pass === null) return;
+  try {
+    const r = await api(`/api/miniapp/account/${id}/action/export_tdata`,
+      {method:'POST', body: JSON.stringify({pause: true, passcode: pass || ''})});
+    if (r.zip_b64) {
+      const a = document.createElement('a');
+      a.href = 'data:application/zip;base64,' + r.zip_b64; a.download = r.filename;
+      document.body.appendChild(a); a.click(); a.remove();
+    }
+    toast('🗂 ' + r.filename + (r.sent ? ' в чате с ботом' : ''));
+    openAccount(id);
+  } catch(e) { if (!e || !e.cancelled) toast('⚠️ '+errRu(e,'Ошибка')); }
 }
 
 // ── Reset cooldown ────────────────────────────────────────
@@ -16165,7 +16201,7 @@ function buildAccDetail(d) {
     if (sec.has_2fa && sec.twofa_saved)
       rows.push(['🔑','var(--green)','2FA включён','Пароль сохранён у нас — аккаунт можно восстановить']);
     else if (sec.has_2fa && !sec.twofa_saved)
-      rows.push(['⚠️','var(--orange)','2FA включён, пароль НЕ сохранён','Если сессия умрёт, войти заново без пароля не выйдет. Нажмите, чтобы задать и сохранить пароль', `openAccProfile(${a.id})`]);
+      rows.push(['⚠️','var(--orange)','2FA включён, пароль НЕ сохранён','Если сессия умрёт, войти заново без пароля не выйдет. Нажмите, чтобы записать известный пароль', `openAccProfile(${a.id},'known_2fa')`]);
     else
       rows.push(['🔓', sec.guard && sec.guard.twofa ? 'var(--hint)' : 'var(--orange)','2FA не установлен', sec.guard && sec.guard.twofa ? 'Автозащита поставит свой пароль, когда сессия повзрослеет (сутки). Нажмите — поставить вручную' : 'Без 2FA угонщик с кодом входит и забирает аккаунт. Нажмите, чтобы поставить пароль', `openAccProfile(${a.id})`]);
     // Запасной ключ
@@ -16339,6 +16375,7 @@ function buildAccDetail(d) {
         <button class="btn btn-s" onclick="accAction(${a.id},'leave_all','Выйти из ВСЕХ чатов этого аккаунта?')" style="flex:1 1 auto;min-width:88px;font-size:var(--fs-md);padding:10px 6px">🚪 Выйти из всех</button>
         <button class="btn btn-s" onclick="accAction(${a.id},'delete_pm','Удалить ВСЕ личные диалоги этого аккаунта? История ЛС будет очищена.')" style="flex:1 1 auto;min-width:88px;font-size:var(--fs-md);padding:10px 6px">🗑 Удалить ЛС</button>
         <button class="btn btn-s" onclick="exportAccSession(${a.id})" style="flex:1 1 auto;min-width:88px;font-size:var(--fs-md);padding:10px 6px">💾 Экспорт сессии</button>
+        <button class="btn btn-s" onclick="exportAccTdata(${a.id})" style="flex:1 1 auto;min-width:88px;font-size:var(--fs-md);padding:10px 6px">🗂 Скачать tdata</button>
         <button class="btn btn-s" onclick="resetAccCooldown(${a.id})" style="flex:1 1 auto;min-width:88px;font-size:var(--fs-md);padding:10px 6px">⚡ Сброс кулдауна</button>
         <button type="button" class="btn btn-d" onclick="deleteAccount(${a.id}, this)">🗑 Удалить аккаунт</button>
       </div>`)}
@@ -18083,7 +18120,11 @@ function renderOps() {
   renderOpsLoadMore();
   _renderOpsSelBar();
   {
-    txt('opsList', ops.map(o=>{
+    const grouped = o => !OPS_SEL_MODE && o.op_type === 'farm_tend' &&
+      o.status === 'done' && o.farm_no_action_receipt === true;
+    const n = ops.filter(grouped).length;
+    const expanded = !!document.querySelector('#opsList details[data-farm-run-group][open]');
+    const renderRow = o => {
       const pct = o.total_items>0?Math.min(99,Math.round((o.done_items||0)/o.total_items*100)):0;
       // done не может превышать total — защита от «34/17» у старых операций.
       const dDone = o.total_items>0?Math.min(o.done_items||0,o.total_items):(o.done_items||0);
@@ -18117,7 +18158,15 @@ function renderOps() {
         ${o.status==='running'?`<div class="prog" style="margin-top:7px"><div class="prog-fill" data-op-bar="${o.id}" style="width:${pct}%"></div></div>`:''}
         ${o.error_msg?`<div style="font-size:var(--fs-sm);color:${reasonTone};margin-top:5px">${reasonPrefix}${esc(o.error_msg.substring(0,80))}</div>`:''}
       </div>`;
-    }).join(''));
+    };
+    const ordinary = ops.map(renderRow);
+    if (n < 2) { txt('opsList', ordinary.join('')); return; }
+    const inner = ordinary.filter((_, i) => grouped(ops[i])).join('');
+    const group = `<details data-farm-run-group${expanded?' open':''} class="lst">
+      <summary style="padding:11px 14px;cursor:pointer">Ферма: без действий по итогу · ${num(n)} загруженных</summary>
+      ${inner}</details>`;
+    const first = ops.findIndex(grouped);
+    txt('opsList', ordinary.map((row, i) => i === first ? group : grouped(ops[i]) ? '' : row).join(''));
   }
 }
 
@@ -21217,10 +21266,11 @@ async function saveProxy() {
   const btn = document.getElementById('proxyBtn');
   btn.disabled=true; btn.textContent='⏳ Добавление...';
   try {
-    await api('/api/miniapp/proxy', {method:'POST', body: JSON.stringify({proxy_url:url, label:label||null})});
+    const r = await api('/api/miniapp/proxy', {method:'POST', body: JSON.stringify({proxy_url:url, label:label||null})});
     closeProxyModal();
     tg.HapticFeedback?.notificationOccurred('success');
-    toast('✅ Прокси добавлен');
+    const d = r.detected;
+    toast('✅ Прокси добавлен' + (d ? ' · ' + (d.ok ? _pxProto(d.scheme) : 'не ответил') : ''));
     loadProxies();
   } catch(e) {
     errEl.textContent='Ошибка: '+errRu(e); errEl.style.display='block';
@@ -21282,7 +21332,9 @@ async function addAccImportProxy(){
   const inp=document.getElementById('accImportProxyNew');
   const url=(inp.value||'').trim();
   if(!url){ _accErr('Вставьте URL прокси'); return; }
-  if(!/^(socks5|socks4|http):\/\//i.test(url)){ _accErr('Прокси должен начинаться с socks5://, socks4:// или http://'); return; }
+  // Формат проверяет сервер (services/proxy_format): он принимает и строки
+  // поставщиков без схемы и называет причину отказа по-русски.
+  if(!/:\d|proxy\?/i.test(url)){ _accErr('Нужен порт: host:port:login:pass'); return; }
   const btn=document.getElementById('accImportProxyAddBtn'); btn.disabled=true; btn.textContent='…';
   try{
     const r=await api('/api/miniapp/proxy',{method:'POST',body:JSON.stringify({proxy_url:url})});
@@ -21294,7 +21346,7 @@ async function addAccImportProxy(){
     sel.value=String(r.id);
     inp.value=''; _accErr('');
     tg.HapticFeedback?.notificationOccurred?.('success');
-  }catch(e){ _accErr('Ошибка сети при добавлении прокси'); }
+  }catch(e){ _accErr(errRu(e,'Ошибка сети при добавлении прокси')); }
   finally{ btn.disabled=false; btn.textContent='+ Добавить'; }
 }
 
@@ -21656,7 +21708,8 @@ async function checkProxy(id, el) {
   if (el) { el.textContent='⏳'; el.style.pointerEvents='none'; }
   try {
     const r = await api('/api/miniapp/proxy/'+id+'/check', {method:'POST'});
-    toast(r.alive ? `🟢 Работает${r.latency_ms!=null?' · '+r.latency_ms+'мс':''}` : `🔴 Не отвечает${r.error?' · '+r.error:''}`);
+    const healed = r.healed ? ' · теперь ' + _pxProto(r.healed.to) : '';
+    toast(r.alive ? `🟢 Работает${r.latency_ms!=null?' · '+r.latency_ms+'мс':''}${healed}` : `🔴 Не отвечает${r.error?' · '+r.error:''}`);
     loadProxies();
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); if(el){el.textContent='🔄';el.style.pointerEvents='';} }
 }
@@ -21667,10 +21720,11 @@ async function checkAllProxies() {
     const pxTotal = Number(r.total || r.checked || 0);
     // Остаток называем вслух: «проверено 200» при трёхстах прокси читалось
     // как «проверены все», и мёртвая прокси за двухсотой не всплывала никогда.
-    toast(`✅ Проверено: ${r.checked}${pxTotal > Number(r.checked || 0) ? ' из ' + num(pxTotal) : ''} · 🟢 живых: ${r.alive}`);
+    toast(`✅ Проверено: ${r.checked}${pxTotal > Number(r.checked || 0) ? ' из ' + num(pxTotal) : ''} · 🟢 живых: ${r.alive}${r.healed.length ? ' · 🔧 ' + r.healed.length : ''}`);
     loadProxies();
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
 }
+function _pxProto(s) { return s == 'mtproto' ? 'MTProto' : String(s).toUpperCase(); }
 function toggleProxyImport() {
   const b = document.getElementById('proxyImportBox');
   b.style.display = b.style.display==='none' ? 'block' : 'none';
@@ -21720,13 +21774,14 @@ async function submitProxyImport() {
   const chunks = [];
   for (let i = 0; i < lines.length; i += PROXY_IMPORT_CHUNK)
     chunks.push(lines.slice(i, i + PROXY_IMPORT_CHUNK));
-  let added = 0, skipped = 0, dup = 0, done = 0, lost = 0;
+  let added = 0, skipped = 0, dup = 0, done = 0, lost = 0, silent = 0;
   try {
     for (let i = 0; i < chunks.length; i++) {
       if (chunks.length > 1) toast(`⏳ Пачка ${i + 1} из ${chunks.length} · прокси: ${num(lines.length)}`);
       const r = await api('/api/miniapp/proxies/import',
         {method:'POST', body:JSON.stringify({proxies: chunks[i].join('\n')})});
       added += r.added || 0; skipped += r.skipped || 0; dup += r.duplicates || 0;
+      silent += (r.unanswered || 0) + (r.unchecked || 0);
       done = i + 1;
       // Сервер снизил пачку ниже нашей — остаток этой пачки не ушёл, и дальше
       // идти нельзя: иначе снова потеряем строки молча.
@@ -21743,6 +21798,7 @@ async function submitProxyImport() {
     let msg = `✅ Добавлено: ${num(added)}`;
     if (dup) msg += ` · уже были: ${num(dup)}`;
     if (skipped) msg += ` · не прокси: ${num(skipped)}`;
+    if (silent) msg += ` · без ответа: ${num(silent)}`;
     if (left.length) msg += ` · осталось в поле: ${num(left.length)}`;
     toast(msg);
   }

@@ -46,10 +46,11 @@ log = logging.getLogger(__name__)
 _INTERVAL_SEC = int(os.getenv("DB_BACKUP_INTERVAL_SEC", str(6 * 3600)))  # каждые 6ч
 _PART_LIMIT = 49 * 1024 * 1024   # 49 МБ — под лимит Telegram Bot API (50 МБ)
 _ARCHIVE_VERSION = 1
-# Отправка файла в Telegram: щедрый таймаут (загрузка до 49 МБ) + повторы, чтобы
-# сетевой блип не ронял бэкап (инцидент «Request timeout error» при /backup).
+# Загрузка до 49 МБ требует щедрого таймаута. Повтор допустим только
+# после явного отказа Telegram с retry_after, а не при неизвестной доставке.
 _SEND_TIMEOUT_S = 300
 _SEND_ATTEMPTS = 3
+_SEND_RETRY_MAX_WAIT_S = 120
 
 # Таблицы-логи с высоким оборотом и без ценности для восстановления флота —
 # по умолчанию исключаем, чтобы бэкап был компактным и быстрым. Переопределяется
@@ -317,6 +318,7 @@ def _backup_document(payload: bytes) -> tuple[str, str]:
 async def send_backup(bot, chat_id: int, archive: bytes, *, caption_note: str = "",
                       backup_document: tuple[str, str] | None = None) -> int:
     """Отправить архив (с нарезкой на части) документами в чат. Возвращает число частей."""
+    from aiogram.exceptions import TelegramRetryAfter
     from aiogram.types import BufferedInputFile
 
     ts, filename = backup_document or _backup_document(archive)
@@ -333,26 +335,20 @@ async def send_backup(bot, chat_id: int, archive: bytes, *, caption_note: str = 
                    f"db_backup.restore_archive.")
             if caption_note:
                 cap += f"\n{caption_note}"
-        # Загрузка документа в Telegram может идти долго (файл до 49 МБ по
-        # небыстрой сети Railway↔Telegram), а дефолтный request-таймаут aiogram
-        # (~60с) её обрывает — отсюда «Request timeout error». Даём щедрый таймаут
-        # и пару повторов с backoff: разовый сетевой блип не должен ронять бэкап.
-        last_err: Exception | None = None
         for attempt in range(1, _SEND_ATTEMPTS + 1):
             try:
                 await bot.send_document(
                     chat_id, BufferedInputFile(part, filename=name), caption=cap,
                     request_timeout=_SEND_TIMEOUT_S)
-                last_err = None
                 break
-            except Exception as e:
-                last_err = e
-                if attempt < _SEND_ATTEMPTS:
-                    log.warning("db_backup: отправка части %d/%d, попытка %d не удалась (%s) — повтор",
-                                idx, total, attempt, e)
-                    await asyncio.sleep(2 * attempt)
-        if last_err is not None:
-            raise last_err
+            except TelegramRetryAfter as e:
+                delay = e.retry_after
+                if (attempt == _SEND_ATTEMPTS or type(delay) is not int
+                        or not 0 < delay <= _SEND_RETRY_MAX_WAIT_S):
+                    raise
+                log.warning("db_backup: Telegram отклонил часть %d/%d, повтор через %d с",
+                            idx, total, delay)
+                await asyncio.sleep(delay)
         await asyncio.sleep(0.5)  # не упереться в флуд-лимит при многих частях
     return total
 
@@ -788,9 +784,10 @@ async def run_backup_once(pool, bot, *, note: str = "", drill: bool = False) -> 
         except Exception as e:
             # Отправить открытым, раз шифрование сломалось, — ровно та утечка,
             # от которой оно защищает. Лучше пропустить бэкап и сказать об этом.
-            log.error("db_backup: шифрование архива упало, бэкап НЕ отправлен: %s", e,
-                      exc_info=True)
-            return {"ok": False, "error": f"шифрование: {e}", "size": len(archive)}
+            log.error("db_backup: шифрование архива упало, бэкап НЕ отправлен (тип=%s)",
+                      type(e).__name__)
+            return {"ok": False, "error": "шифрование: не удалось зашифровать резервную копию",
+                    "size": len(archive)}
         note = (note + "\n" if note else "") + (
             "🔒 Зашифрован ключом "
             + ("DB_BACKUP_KEY" if os.getenv("DB_BACKUP_KEY", "").strip()
@@ -798,9 +795,10 @@ async def run_backup_once(pool, bot, *, note: str = "", drill: bool = False) -> 
     try:
         verify_payload(payload, archive)
     except Exception as e:
-        log.error("db_backup: архив не прошёл проверку восстановимости, НЕ отправлен: %s",
-                  e, exc_info=True)
-        return {"ok": False, "error": f"проверка архива: {e}", "size": len(archive)}
+        log.error("db_backup: архив не прошёл проверку восстановимости, НЕ отправлен (тип=%s)",
+                  type(e).__name__)
+        return {"ok": False, "error": "проверка архива: архив не прошёл проверку восстановимости",
+                "size": len(archive)}
     result: dict = {"ok": True, "size": len(archive), "verified": True}
     if drill:
         if len(archive) > _drill_max_bytes():
@@ -855,8 +853,9 @@ async def run_backup_once(pool, bot, *, note: str = "", drill: bool = False) -> 
         parts = await send_backup(bot, chat_id, payload, caption_note=note,
                                   backup_document=backup_document)
     except Exception as e:
-        log.warning("db_backup: отправка упала: %s", e, exc_info=True)
-        return {**result, "ok": bool(result.get("s3")), "error": f"отправка: {e}"}
+        log.warning("db_backup: отправка в Telegram не подтверждена (тип=%s)", type(e).__name__)
+        return {**result, "ok": bool(result.get("s3")),
+                "error": "отправка: Telegram не подтвердил доставку резервной копии"}
     log.info("db_backup: бэкап отправлен (%.1f МБ, %d частей) в чат %s",
              len(archive) / (1024 * 1024), parts, chat_id)
     return {**result, "parts": parts}

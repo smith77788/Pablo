@@ -484,12 +484,119 @@ def _find_account_files(tdata_dir: str) -> list[str]:
     return result
 
 
+_DBI_MTP_AUTHORIZATION = 0x4B
+_WIDE_IDS_TAG = -1  # два int32 по 0xFFFFFFFF перед 64-битным id пользователя
+
+
+def _unwrap_qbytearray(content: bytes) -> bytes:
+    """Зашифрованный файл TDesktop пишет блоб как QByteArray: uint32 BE длина
+    ‖ байты. Без снятия этой обёртки длина не кратна 16, и расшифровка
+    настоящих файлов аккаунта не сходилась никогда (выручал только opentele,
+    которого нет на Windows и который падает на папке с несколькими
+    аккаунтами). Неупакованное содержимое возвращается как есть."""
+    if len(content) >= 4:
+        n = struct.unpack(">I", content[:4])[0]
+        if n == len(content) - 4:
+            return content[4:]
+    return content
+
+
+def _parse_mtp_authorization(payload: bytes) -> Optional[dict]:
+    """Блок ``dbiMtpAuthorization`` файла аккаунта → id, главный DC, ключ.
+
+    Формат: int32 id блока ‖ QByteArray(данные); данные: (int32 userId ‖
+    int32 mainDc) либо (тег широких id ‖ uint64 userId ‖ int32 mainDc), затем
+    список ключей: int32 n ‖ n × (int32 dc ‖ 256 сырых байт ключа)."""
+    try:
+        qs = _QS(payload)
+        if qs.i32() != _DBI_MTP_AUTHORIZATION:
+            return None
+        data = _QS(qs.ba())
+        legacy_user, legacy_dc = data.i32(), data.i32()
+        if legacy_user == _WIDE_IDS_TAG and legacy_dc == _WIDE_IDS_TAG:
+            hi, lo = data.u32(), data.u32()
+            user_id = (hi << 32) | lo
+            main_dc = data.i32()
+        else:
+            user_id, main_dc = legacy_user, legacy_dc
+        keys: dict[int, bytes] = {}
+        count = data.i32()
+        if not 0 <= count <= 16:
+            return None
+        for _ in range(count):
+            dc = data.i32()
+            key = data._b.read(_LOCAL_KEY_SIZE)
+            if len(key) != _LOCAL_KEY_SIZE:
+                return None
+            keys[dc] = key
+    except (EOFError, struct.error):
+        return None
+    key = keys.get(main_dc)
+    if key is None or not 1 <= main_dc <= 5:
+        return None
+    return {"user_id": int(user_id), "dc_id": int(main_dc), "auth_key": key}
+
+
+def _account_file_names(tdata_dir: str, local_key: bytes) -> list[str]:
+    """Имена файлов аккаунтов по списку в key_datas (третий QByteArray,
+    зашифрованный локальным ключом): ``data`` → D877F783D5D3EF8C, ``data#2``
+    → A7FDF864FBC10B77 и т.д. Пустой список — если списка нет/не читается."""
+    try:
+        qs = _QS(_tdf_read(tdata_dir, "key_datas"))
+        qs.ba(); qs.ba()
+        info_enc = qs.ba()
+    except Exception:
+        return []
+    dec = _decrypt_local_blob(local_key, info_enc) if info_enc else None
+    payload = _parse_encrypted_descriptor(dec) if dec else None
+    if not payload:
+        return []
+    from services.tdata_writer import data_name, file_part
+    try:
+        info = _QS(payload)
+        count = info.i32()
+        if not 0 < count <= 16:
+            return []
+        return [file_part(data_name(info.i32())) for _ in range(count)]
+    except (EOFError, struct.error):
+        return []
+
+
+def _read_account_exact(tdata_dir: str, name: str, local_key: bytes) -> Optional[dict]:
+    """Точное чтение файла аккаунта ``<name>s`` по формату TDesktop."""
+    try:
+        content = _tdf_read(tdata_dir, name)
+    except (OSError, ValueError):
+        return None
+    dec = _decrypt_local_blob(local_key, _unwrap_qbytearray(content))
+    payload = _parse_encrypted_descriptor(dec) if dec else None
+    return _parse_mtp_authorization(payload) if payload else None
+
+
 def convert_tdata(tdata_dir: str, passphrase: str = "") -> list[dict]:
     """Convert tdata directory contents to Telethon StringSession records."""
     pass_bytes = passphrase.encode("utf-8") if passphrase else b""
 
     local_key = _read_local_key(tdata_dir, pass_bytes)
     log.info("tdata: LocalKey parsed (%d bytes)", len(local_key))
+
+    # Точный путь: список аккаунтов из key_datas → файл каждого → блок
+    # авторизации. Эвристики ниже остаются запасными для нестандартных сборок.
+    exact: list[dict] = []
+    for name in _account_file_names(tdata_dir, local_key):
+        acc = _read_account_exact(tdata_dir, name, local_key)
+        if acc is None:
+            continue
+        exact.append({
+            "session_str": _build_string_session(
+                acc["dc_id"], _DC_IPS[acc["dc_id"]], _DC_PORT, acc["auth_key"]),
+            "dc_id": acc["dc_id"],
+            "user_id": acc["user_id"],
+            "source_file": name,
+        })
+    if exact:
+        log.info("tdata: точное чтение, аккаунтов: %d", len(exact))
+        return exact
 
     account_files = _find_account_files(tdata_dir)
     if not account_files:

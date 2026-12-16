@@ -11,7 +11,8 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from asyncpg import UndefinedColumnError
+from asyncpg import Connection, UndefinedColumnError
+from asyncpg.pool import PoolConnectionProxy
 
 from services.operation_timing_inventory import PhaseSummary, ReceiptTiming, TimingInventory, build_inventory
 
@@ -169,13 +170,22 @@ async def _read_owner_sample(
         raise ValueError("window must be nonempty, at most 31 days and end by the observation cutoff")
     if type(limit) is not int or not 1 <= limit <= MAX_SAMPLE:
         raise ValueError("invalid owner timing sample size")
+    async def fetch(query):
+        if isinstance(pool, (Connection, PoolConnectionProxy)) and pool.is_in_transaction():
+            # UndefinedColumn aborts the current PostgreSQL transaction. A
+            # nested transaction is a savepoint, so the old schema query can
+            # run without discarding the caller's transaction or snapshot.
+            async with pool.transaction():
+                return await pool.fetch(query, owner_id, start, end, limit + 1)
+        return await pool.fetch(query, owner_id, start, end, limit + 1)
+
     async with asyncio.timeout(_READ_TIMEOUT):
         try:
-            rows = await pool.fetch(_QUERY, owner_id, start, end, limit + 1)
+            rows = await fetch(_QUERY)
         except UndefinedColumnError:
             # A new API process may briefly serve with the preceding schema.
             # Only this field becomes unavailable; unrelated failures still surface.
-            rows = await pool.fetch(_PRE_RECEIPT_QUERY, owner_id, start, end, limit + 1)
+            rows = await fetch(_PRE_RECEIPT_QUERY)
     return _OwnerTimingSample(start, end, observed_at, limit, rows)
 
 

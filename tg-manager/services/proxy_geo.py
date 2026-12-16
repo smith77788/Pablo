@@ -20,6 +20,7 @@ from typing import Any, cast
 log = logging.getLogger(__name__)
 
 _IP_API_URL = "http://ip-api.com/json/?fields=country,countryCode,city,query"
+_IP_API_HOST_URL = "http://ip-api.com/json/{host}?fields=country,countryCode,city,query"
 
 
 async def detect_proxy_geo(proxy_url: str, *, timeout: float = 8.0) -> dict:
@@ -32,16 +33,25 @@ async def detect_proxy_geo(proxy_url: str, *, timeout: float = 8.0) -> dict:
     proxy_url = (proxy_url or "").strip()
     if not proxy_url:
         return {}
+    from services.proxy_format import try_parse_proxy
+    _parsed = try_parse_proxy(proxy_url)
+    _url = _IP_API_URL
+    _via_proxy = True
+    if _parsed is not None and _parsed.is_mtproto:
+        # MTProxy не пропускает HTTP. Выход в Telegram у него — сам сервер
+        # прокси, поэтому страна берётся по адресу сервера (без прокси).
+        _url = _IP_API_HOST_URL.format(host=_parsed.host)
+        _via_proxy = False
     try:
         import aiohttp
 
         socks_module = importlib.import_module("aiohttp_socks")
         ProxyConnector = cast(Any, getattr(socks_module, "ProxyConnector"))
 
-        connector = ProxyConnector.from_url(proxy_url)
+        connector = ProxyConnector.from_url(proxy_url) if _via_proxy else None
         async with aiohttp.ClientSession(connector=connector) as session:
             async with session.get(
-                _IP_API_URL, timeout=aiohttp.ClientTimeout(total=timeout)
+                _url, timeout=aiohttp.ClientTimeout(total=timeout)
             ) as resp:
                 if resp.status != 200:
                     return {}

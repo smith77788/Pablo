@@ -2881,18 +2881,8 @@ async def handle_admin_message(
             log.warning('handler error in handle_admin_message: %s', e)
             flood_del = 0
         try:
-            ops_del = (
-                await pool.fetchval(
-                    # partial/cancelled — те же терминальные статусы (op_status.py);
-                    # без них их строки не вычищались никогда.
-                    "WITH d AS (DELETE FROM operation_queue oq "
-                    "WHERE oq.status IN ('done','partial','failed','cancelled') "
-                    "AND oq.finished_at < now() - INTERVAL '7 days'"
-                    + db.BROADCAST_STOP_SOURCE_RETENTION_SQL
-                    + " RETURNING 1) SELECT COUNT(*) FROM d"
-                )
-                or 0
-            )
+            from services.operation_retention import purge_week_old_operations
+            ops_del = await purge_week_old_operations(pool)
         except Exception as e:
             log.warning('handler error in handle_admin_message: %s', e)
             ops_del = 0

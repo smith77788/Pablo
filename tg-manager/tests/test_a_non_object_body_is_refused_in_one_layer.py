@@ -137,3 +137,30 @@ def test_query_shape_rules():
     # channel — идентификатор ресурса: ручка (_editorial_key) отвечает 404
     # на id вне int64, слой строки запроса не должен подменять это на 400.
     assert q(MultiDict(channel="1" + "0" * 25)) is None
+
+
+def test_query_integer_conversion_refusal_is_a_validation_error():
+    class UnconvertibleDecimal(str):
+        def __int__(self):
+            raise ValueError("synthetic integer conversion limit")
+
+    number = UnconvertibleDecimal("1000000000000000000")
+    assert "число" in mini_app_api.query_shape_error({"id": number})
+    assert mini_app_api.query_shape_error({"search": number}) is None
+    assert mini_app_api.query_shape_error({"channel": number}) is None
+
+
+def test_parser_nesting_error_returns_json_400_before_handler(monkeypatch):
+    from types import SimpleNamespace
+    import json
+
+    def loads(value):
+        if value == b'{"fixture": true}':
+            raise RecursionError("synthetic decoder nesting limit")
+        return json.loads(value)
+
+    monkeypatch.setattr(mini_app_api, "json", SimpleNamespace(loads=loads, dumps=json.dumps))
+    status, data, seen = _run(monkeypatch, _post('{"fixture": true}'))
+    assert status == 400
+    assert "вложен" in data.get("error", "")
+    assert seen == []

@@ -73,10 +73,14 @@ def test_miniapp_clear_keeps_the_ancestor_of_a_live_retry():
 
 def test_bot_clear_keeps_the_ancestor_of_a_live_retry():
     import bot.handlers.mass_ops as mass_ops
+    from services import operation_retention
 
     src = inspect.getsource(mass_ops)
     start = src.index("async def cb_clear_completed")
-    body = src[start:src.index("async def ", start + 10)]
+    handler = src[start:src.index("async def ", start + 10)]
+    # Запрос вынесен из замороженного хендлера; кнопка обязана звать именно его.
+    assert "clear_owner_completed_operations(" in handler
+    body = inspect.getsource(operation_retention.clear_owner_completed_operations)
     assert "retry_of_op" in body, (
         "кнопка бота сносит предка живого повтора (после суток ожидания)"
     )

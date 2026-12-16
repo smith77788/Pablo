@@ -121,8 +121,17 @@ def pool():
             "INSERT INTO managed_channels(owner_id, acc_id, channel_id, title, username) "
             "VALUES($1,$2,$3,'Мебель Экспресс','mebel_express')", OWNER, acc, CID)
     _run(_seed())
-    yield p
-    _run(p.close())
+    try:
+        yield p
+    finally:
+        try:
+            # Не оставлять задания этого стенда следующему тесту реального воркера.
+            _run(p.execute(
+                "DELETE FROM operation_queue WHERE owner_id=$1 AND op_type='mass_publish'",
+                OWNER,
+            ))
+        finally:
+            _run(p.close())
 
 
 @pytest.fixture()
