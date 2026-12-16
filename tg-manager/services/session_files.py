@@ -91,7 +91,10 @@ def read_session_sqlite(data: bytes) -> SessionKey:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
         try:
-            conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+            # Схема чужой базы умеет вычислять (генерируемые столбцы):
+            # потолки длины и работы — services/sqlite_untrusted.py.
+            from services.sqlite_untrusted import open_untrusted
+            conn = open_untrusted(path)
         except sqlite3.Error as exc:
             raise SessionFileError(f"Файл .session не открывается: {exc}") from None
         try:
