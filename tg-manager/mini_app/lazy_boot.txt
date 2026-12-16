@@ -7,6 +7,7 @@
 #cmpMbg
 #netbcMbg
 #s-boost
+#s-channels
 #s-masspub
 #tplMbg
 _a11yTapRole
