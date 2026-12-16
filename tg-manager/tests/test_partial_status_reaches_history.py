@@ -56,21 +56,27 @@ def test_maintenance_prunes_partial_operations():
 
 
 def test_manual_cleanup_covers_every_terminal_status():
-    """Кнопки «очистить завершённые» обязаны видеть то же, что модель состояний."""
+    """Кнопки «очистить завершённые» обязаны видеть то же, что модель состояний.
+
+    Запросы уборки с 16.12.2026 живут в services/operation_retention.py
+    (хендлеры заморожены по размеру), поэтому статусы проверяются там, а у
+    хендлеров — что они зовут именно эти запросы, а не свой собственный.
+    """
     from services import op_status
 
-    # Запросы обеих кнопок (бот и админка) живут в services/operation_retention.py:
-    # хендлеры заморожены по размеру и зовут их тонким вызовом.
-    path = ("services", "operation_retention.py")
-    src = _read(*path)
-    starts = [i for i in range(len(src)) if src.startswith("DELETE FROM operation_queue", i)]
-    assert len(starts) == 2, "в модуле уборки должно быть ровно два запроса удаления"
+    src = _read("services", "operation_retention.py")
+    starts = [m.start() for m in re.finditer("DELETE FROM operation_queue", src)]
+    assert len(starts) >= 2, "уборка истории: ожидались запросы админки и кнопки бота"
     for idx in starts:
         seg = src[idx:idx + 400]
         for status in (op_status.DONE, op_status.PARTIAL, op_status.FAILED):
             assert f"'{status}'" in seg, (
-                f"{path[-1]}: уборка не знает статус {status!r} — такие строки "
-                f"копятся в очереди вечно"
+                f"operation_retention.py: уборка не знает статус {status!r} — "
+                f"такие строки копятся в очереди вечно"
             )
-    assert "purge_week_old_operations(" in _read("bot", "handlers", "admin.py")
-    assert "clear_owner_completed_operations(" in _read("bot", "handlers", "mass_ops.py")
+    for path, call in ((("bot", "handlers", "mass_ops.py"), "clear_owner_completed_operations("),
+                       (("bot", "handlers", "admin.py"), "purge_week_old_operations(")):
+        handler = _read(*path)
+        assert call in handler, f"{path[-1]}: уборка идёт мимо services/operation_retention.py"
+        assert "DELETE FROM operation_queue" not in handler, (
+            f"{path[-1]}: свой запрос уборки рядом с общим — статусы разойдутся")
