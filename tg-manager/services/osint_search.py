@@ -27,6 +27,7 @@ import json
 import logging
 import os
 import re
+import signal
 from collections.abc import Awaitable, Callable
 
 log = logging.getLogger(__name__)
@@ -64,6 +65,25 @@ def module_dir() -> str:
 def module_python() -> str:
     return os.environ.get("BLACKBIRD_PYTHON") or os.path.join(
         module_dir(), ".venv", "bin", "python")
+
+
+# Что из окружения продукта получает сторонний процесс поиска. Он ходит на
+# ~600 сайтов и сам скачивает список сайтов из интернета, поэтому секреты
+# (BOT_TOKEN, DATABASE_URL, TOKEN_ENCRYPTION_KEY, ключи ИИ) туда не идут:
+# только то, без чего не работают Python, сеть и сертификаты.
+_PASS_ENV = frozenset({
+    "PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR",
+    "BLACKBIRD_WORKDIR",
+    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE",
+})
+
+
+def search_env() -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if k in _PASS_ENV}
+    env.setdefault("BLACKBIRD_WORKDIR", "/tmp/blackbird")
+    env["PYTHONIOENCODING"] = "utf-8"
+    return env
 
 
 def is_available() -> bool:
@@ -113,15 +133,15 @@ async def run_search(
         raise SearchUnavailable(
             "Модуль поиска не установлен на сервере (нет "
             f"{module_python()})")
-    env = dict(os.environ)
-    env.setdefault("BLACKBIRD_WORKDIR", "/tmp/blackbird")
-    env["PYTHONIOENCODING"] = "utf-8"
     proc = await asyncio.create_subprocess_exec(
         module_python(), "-m", "pablo_blackbird", f"--{kind}", query,
-        cwd=module_dir(), env=env,
+        cwd=module_dir(), env=search_env(),
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
+        # Своя группа процессов: остановка гасит и обёртку, и blackbird.py,
+        # которого она запускает. Иначе внук жил до 600 с с блокировкой.
+        start_new_session=True,
     )
     comm = asyncio.ensure_future(proc.communicate())
     loop = asyncio.get_running_loop()
@@ -165,10 +185,14 @@ async def run_search(
 
 
 def _kill(proc) -> None:
+    """Убить всё дерево поиска: обёртку и запущенный ею blackbird.py."""
     try:
-        proc.kill()
-    except ProcessLookupError:
-        pass
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            pass
 
 
 def found_accounts(data: dict) -> list[dict]:
