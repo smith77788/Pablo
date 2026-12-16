@@ -94,3 +94,67 @@ def test_paused_badge_exists_in_ui():
     html = _index_html()
     # stb() рендерит бейдж «Пауза» для paused (иначе статус будет безымянным)
     assert re.search(r"paused:\[[^\]]*Пауза", html), "нет бейджа для статуса paused"
+
+
+def test_bulk_toast_never_calls_all_markers_running():
+    import shutil
+    import subprocess
+
+    import pytest
+
+    from tests.miniapp_source import js_function
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js required for the Mini App response test")
+    source = "\n".join(js_function(fn) for fn in ("pauseAllOps", "resumeAllOps"))
+    test = """
+const assert = require('node:assert/strict');
+let receipt, messages = [], loads = 0, calls = [];
+const api = async (path, options) => { calls.push([path, options.method]); return receipt; };
+const toast = t => messages.push(t);
+const loadOps = () => { loads++; };
+const errRu = error => String(error);
+async function run() {
+  receipt = {paused:1,pause_requested:2,running_pause_requested:1};
+  await pauseAllOps();
+  assert.match(messages.pop(), /в очереди: 1.*для идущих запрошена пауза: 1/i);
+  receipt = {paused:0,pause_requested:1,running_pause_requested:0};
+  await pauseAllOps();
+  assert.match(messages.pop(), /сохранены отметки паузы/i);
+  receipt = {resumed:0,unmarked:1,running_unmarked:0};
+  await resumeAllOps();
+  assert.match(messages.pop(), /сняты отметки паузы/i);
+  receipt = {resumed:2,unmarked:3,running_unmarked:1};
+  await resumeAllOps();
+  assert.match(messages.pop(), /возобновлено: 2.*идущих \\(1\\)/i);
+  receipt = {paused:0,pause_requested:2}; // older rolling server
+  await pauseAllOps();
+  assert.match(messages.pop(), /сохранены отметки паузы/i);
+  assert.equal(loads, 5);
+  assert.deepEqual(calls.map(([path,method])=>[path.split('/').at(-1),method]), [
+    ['pause','POST'], ['pause','POST'], ['resume','POST'], ['resume','POST'], ['pause','POST']
+  ]);
+}
+run().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+    subprocess.run([node, "-"], input=source + "\n" + test, text=True, check=True)
+
+
+def test_bulk_receipt_on_real_miniapp_phone_screen():
+    import os
+    import shutil
+    import subprocess
+    import sys
+
+    import pytest
+
+    if not shutil.which("node"):
+        pytest.skip("Node.js required for the Mini App browser test")
+    root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(
+        ["node", "deploy/scripts/check_bulk_pause_receipt_dom.mjs"],
+        cwd=root, env={**os.environ, "PYTHON": sys.executable},
+        capture_output=True, text=True, timeout=90,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

@@ -120,22 +120,37 @@ async def cancel(pool, op_id: int, owner_id: int) -> tuple[bool, str]:
     return False, f"Отменить нельзя: операция уже {op_status.label(cur)}."
 
 
+async def update_bulk_pause_intent(conn, owner_id: int, pause: bool) -> tuple[int, int]:
+    """Count all changed markers and the running subset from the same write."""
+    if pause:
+        update = ("UPDATE operation_queue SET pause_requested=TRUE "
+                  f"WHERE owner_id=$1 AND status IN {op_status.sql_in_flight_list()} "
+                  "AND NOT pause_requested")
+    else:
+        update = ("UPDATE operation_queue SET pause_requested=FALSE "
+                  "WHERE owner_id=$1 AND pause_requested")
+    counts = await conn.fetchrow(
+        f"WITH marked AS ({update} RETURNING status) "
+        "SELECT count(*) AS total, count(*) FILTER (WHERE status='running') AS running "
+        "FROM marked", owner_id)
+    return counts["total"], counts["running"]
+
+
 async def pause_all(pool, owner_id: int) -> tuple[bool, str]:
     async with pool.acquire() as conn, conn.transaction():
         paused = _count(await conn.execute(
             "UPDATE operation_queue SET status='paused', acct_wait_since=NULL "
             "WHERE owner_id=$1 AND status='pending'", owner_id))
-        marked = _count(await conn.execute(
-            "UPDATE operation_queue SET pause_requested=TRUE "
-            f"WHERE owner_id=$1 AND status IN {op_status.sql_in_flight_list()} "
-            "AND NOT pause_requested", owner_id))
+        marked, running = await update_bulk_pause_intent(conn, owner_id, True)
     if not paused and not marked:
         return False, "Приостанавливать нечего: в очереди нет живых операций."
     parts = []
     if paused:
         parts.append(f"приостановлено в очереди: {paused}")
-    if marked:
-        parts.append(f"идущих остановятся после текущего действия: {marked}")
+    if running:
+        parts.append(f"запросов на паузу для идущих: {running}")
+    if not parts:
+        parts.append("сохранены отметки паузы")
     return True, "Готово, " + "; ".join(parts) + "."
 
 
@@ -144,16 +159,16 @@ async def resume_all(pool, owner_id: int) -> tuple[bool, str]:
         resumed = _count(await conn.execute(
             "UPDATE operation_queue SET status='pending', acct_wait_since=NULL, "
             "pause_requested=FALSE WHERE owner_id=$1 AND status='paused'", owner_id))
-        unmarked = _count(await conn.execute(
-            "UPDATE operation_queue SET pause_requested=FALSE "
-            "WHERE owner_id=$1 AND pause_requested", owner_id))
+        unmarked, running = await update_bulk_pause_intent(conn, owner_id, False)
     if not resumed and not unmarked:
         return False, "Возобновлять нечего: приостановленных операций нет."
     parts = []
     if resumed:
         parts.append(f"возвращено в очередь: {resumed}")
-    if unmarked:
-        parts.append(f"идущих продолжат без паузы: {unmarked}")
+    if running:
+        parts.append(f"у идущих отменён запрос на паузу: {running}")
+    if not parts:
+        parts.append("сняты отметки паузы")
     return True, "Готово, " + "; ".join(parts) + "."
 
 

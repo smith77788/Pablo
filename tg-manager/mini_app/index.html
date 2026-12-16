@@ -18947,13 +18947,12 @@ async function pauseAllOps() {
   // доигрывают — паузить их без чекпоинта нельзя (пере-прогон = дубли/палево).
   try {
     const d = await api('/api/miniapp/operations/pause', {method:'POST'});
-    const n = d.paused||0, m = d.pause_requested||0;
-    // m — идущие: их не рвём, но пауза теперь переживает и деплой, то есть
-    // заново они не начнутся (schema_v249, pause_requested).
+    const n = d.paused||0, m = d.running_pause_requested||0;
     let t;
-    if (n && m) t = '⏸ Приостановлено: '+n+'; идущие ('+m+') встанут после текущего прохода';
+    if (n && m) t = '⏸ В очереди: '+n+' на паузе; для идущих запрошена пауза: '+m;
     else if (n) t = '⏸ Приостановлено в очереди: '+n;
-    else if (m) t = '⏸ Идущие операции ('+m+') встанут на паузу после текущего прохода';
+    else if (m) t = '⏸ Для идущих запрошена пауза: '+m;
+    else if (d.pause_requested) t = '⏸ Сохранены отметки паузы';
     else t = 'Нет операций, которые можно приостановить';
     toast(t);
     loadOps();
@@ -18964,11 +18963,12 @@ async function resumeAllOps() {
   // Возобновляем ИМЕННО приостановленные: paused → pending (паритет с «Пауза»).
   try {
     const d = await api('/api/miniapp/operations/resume', {method:'POST'});
-    const n = d.resumed||0, m = d.unmarked||0;
+    const n = d.resumed||0, m = d.running_unmarked||0;
     let t;
     if (n && m) t = '▶️ Возобновлено: '+n+'; с идущих ('+m+') снята заказанная пауза';
     else if (n) t = '▶️ Возобновлено: '+n;
     else if (m) t = '▶️ С идущих операций ('+m+') снята заказанная пауза';
+    else if (d.unmarked) t = '▶️ Сняты отметки паузы';
     else t = 'Нет приостановленных операций';
     toast(t);
     loadOps();

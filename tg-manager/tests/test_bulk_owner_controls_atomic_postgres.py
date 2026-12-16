@@ -86,9 +86,12 @@ async def test_rejected_intent_does_not_commit_half_the_bulk_transition(surface,
             assert reply.status == 200 and payload["ok"] is True
             assert payload["paused" if pausing else "resumed"] == 1
             assert payload["pause_requested" if pausing else "unmarked"] == (2 if pausing else 1)
+            assert payload["running_pause_requested" if pausing else "running_unmarked"] == 1
         else:
-            ok, _ = await invoke(pool, 1)
+            ok, message = await invoke(pool, 1)
             assert ok
+            assert ("запросов на паузу для идущих: 1" if pausing
+                    else "у идущих отменён запрос на паузу: 1") in message
         queued, running, stranger = await snapshot()
         assert (queued["status"], queued["acct_wait_since"]) == (ending, None)
         assert (running["status"], running["pause_requested"]) == ("running", pausing)
@@ -96,3 +99,25 @@ async def test_rejected_intent_does_not_commit_half_the_bulk_transition(surface,
         for current, old in zip((queued, running), before):
             for field in ("scheduled_for", "done_items", "result"):
                 assert current[field] == old[field]
+
+        # Only a waiting-for-approval flag changes; do not report a running operation.
+        await pool.execute("TRUNCATE operation_queue")
+        await pool.execute("""
+            INSERT INTO operation_queue VALUES
+            (4, 1, 'waiting_approval', $1, NULL, now(), 0, NULL),
+            (5, 2, 'running', $1, NULL, now(), 0, NULL)
+        """, not pausing)
+        if surface == "miniapp":
+            reply = await _request(pool, action, True, monkeypatch)
+            payload = json.loads(reply.body)
+            assert reply.status == 200 and payload["ok"] is True
+            assert payload["paused" if pausing else "resumed"] == 0
+            assert payload["pause_requested" if pausing else "unmarked"] == 1
+            assert payload["running_pause_requested" if pausing else "running_unmarked"] == 0
+        else:
+            ok, message = await invoke(pool, 1)
+            assert ok and "отметки паузы" in message
+            assert "идущ" not in message
+        waiting, foreign = await snapshot()
+        assert (waiting["status"], waiting["pause_requested"]) == ("waiting_approval", pausing)
+        assert (foreign["status"], foreign["pause_requested"]) == ("running", not pausing)
