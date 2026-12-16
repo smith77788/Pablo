@@ -1595,3 +1595,38 @@ function selectSetterOp(op) {
   txt('setterPreview', '');
   if (op==='avatar') renderSetterAvatars();
 }
+
+function boostRateNote() {
+  const note = document.getElementById('boostRateNote');
+  const rate = Math.max(1, Math.min(120000, parseInt(document.getElementById('boostRate')?.value) || 3));
+  const n = parseInt(document.getElementById('boostStartsPerAcc')?.value) || 5;
+  if (!note) return;
+  // Интервал между /start — в миллисекундах (не в секундах).
+  const gapMs = 60000 / rate;
+  const totalMs = n <= 1 ? 0 : (n - 1) * gapMs;
+  const fmtMs = (ms) => ms < 1 ? ms.toFixed(3) + ' мс'
+    : ms < 1000 ? Math.round(ms * 10) / 10 + ' мс'
+    : (Math.round(ms / 100) / 10) + ' с';
+  note.textContent = n <= 1
+    ? `1 /start сразу. Интервал ${fmtMs(gapMs)} между /start. Все аккаунты — одновременно.`
+    : `${n} стартов · интервал ${fmtMs(gapMs)} · около ${fmtMs(totalMs)} с аккаунта. Все выбранные аккаунты работают одновременно.`;
+}
+
+function renderBoostPresets() {
+  const row = document.getElementById('boostPresetRow'); if (!row) return;
+  const ICO = {views:'👁', reactions:'❤', stories:'📖', subscribers:'👥', bot_starts:'🚀'};
+  row.innerHTML = _boostPresets().map((p, i) =>
+    `<span class="preset-chip" role="button" tabindex="0" onclick="useBoostPreset(${i})">${ICO[p.type]||'🚀'} ${esc(p.name)}</span>`
+    + `<span class="preset-chip" role="button" tabindex="0" aria-label="Удалить набор" title="Удалить набор" onclick="delBoostPreset(${i}, this)">✕</span>`).join('')
+    + '<span class="preset-chip" role="button" tabindex="0" onclick="saveBoostPreset()">💾 Сохранить набор</span>';
+}
+
+function _boostApply(snap) {
+  if (!snap || !snap.type) return;
+  boostSetType(snap.type);
+  Object.entries(snap.fields || {}).forEach(([id, v]) => {
+    const el = document.getElementById(id); if (el && v != null) el.value = v;
+  });
+  if (Array.isArray(snap.emojis)) { BOOST_EMOJI_PICK.clear(); snap.emojis.forEach(e => BOOST_EMOJI_PICK.add(e)); }
+  if (snap.type === 'reactions') boostRenderEmoji();
+}

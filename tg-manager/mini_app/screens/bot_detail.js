@@ -280,12 +280,26 @@ function buildBotDetail(d) {
 
 // ── Bot Funnels ────────────────────────────────────────
 async function openBotFunnels(botId, botName) {
+  const screen = 's-botfunnels', read = _botStartRead(screen, botId);
+  const session = _editorAuth();
+  const visible = () => _botScreenReads.get(screen) === read &&
+    document.getElementById(screen)?.classList.contains('show');
+  const active = () => visible() && TK !== false && session === _editorAuth();
+  const view = BOT_FUNNEL_VIEW = {botId, botName, active, scope:session, ready:false};
+  document.getElementById('bfCreate').disabled=true;
   txt('bf-name', 'Воронки · '+esc(botName));
   txt('bfList', '<div class="spin-wrap"><div class="spin"></div></div>');
   push('s-botfunnels');
   try {
-    const d = await api('/api/miniapp/bot/'+botId+'/funnels');
-    const fns = d.funnels||[];
+    const d = await api('/api/miniapp/bot/'+botId+'/funnels', {editorScope:session, editorActive:active});
+    if (!visible()) return;
+    if (!active()) throw new Error('Сеанс изменился');
+    if (!Array.isArray(d?.funnels)) throw new Error('Не удалось подтвердить список воронок.');
+    const fns = d.funnels, ids=new Set(fns.map(f=>f?.id));
+    if(ids.size!==fns.length||[...ids].some(id=>!Number.isInteger(id)||id<1||id>2147483647))
+      throw new Error('Ответ не совпал со списком воронок.');
+    view.ready=true;
+    document.getElementById('bfCreate').disabled=false;
     if (!fns.length) { txt('bfList', empty('🔄','Нет воронок','Воронка ведёт подписчика по шагам автоматически',
       {label:'➕ Создать воронку', fn:'openFunnelModal()'})); return; }
     txt('bfList', fns.map(f=>`<div class="li tap" onclick="openFunnelDetail(${f.id},'${escJs(f.name||'Воронка')}')">
@@ -295,11 +309,26 @@ async function openBotFunnels(botId, botName) {
         <div class="li-sub">Активных: ${num(f.active_subs||0)} · Завершено: ${num(f.total_subs||0)}</div>
       </div>
       <div class="li-right">
-        <div class="toggle ${f.is_active?'on':'off'}" onclick="event.stopPropagation();toggleFunnel(${f.id},this)"></div>
+        <button type="button" data-funnel-switch="${f.id}" onclick="event.stopPropagation();toggleFunnel(${f.id},this)"></button>
         <span class="chev">›</span>
       </div>
     </div>`).join(''));
-  } catch(e) { txt('bfList', errHtml(errRu(e), retryCall('openBotFunnels', botId, botName))); }
+    view.switches=new Map([...document.querySelectorAll('#bfList [data-funnel-switch]')].map(el=>[Number(el.dataset.funnelSwitch),el]));
+    view.uncertain=id=>paintBotFunnelSwitch(view.switches.get(id),null);
+    for(const f of fns){
+      const key='funnel-check:'+f.id;
+      if(typeof f.is_active!=='boolean')session.pending.set(key,true);
+      paintBotFunnelSwitch(view.switches.get(f.id),session.pending.has(key)?null:f.is_active);
+    }
+  } catch(e) {
+    if (!visible()) return;
+    if (!active()) {
+      txt('bf-name', 'Воронки');
+      txt('bfList', errHtml('Сеанс изменился. Откройте воронки заново из карточки бота.', null));
+      return;
+    }
+    txt('bfList', errHtml(errRu(e), retryCall('openBotFunnels', botId, botName)));
+  }
 }
 
 // Боты, СОЗДАННЫЕ через этот аккаунт (managed_bots.acc_id). Боты, добавленные по

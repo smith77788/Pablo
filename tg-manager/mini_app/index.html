@@ -1959,7 +1959,7 @@ textarea.ff-control{resize:vertical}
   <div class="hdr">
     <div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
     <div class="hdr-title" id="bf-name">Воронки</div>
-    <div class="hdr-meta"><button class="btn btn-p" style="padding:7px 14px;font-size:var(--fs-md)" onclick="openFunnelModal()">+ Создать</button></div>
+    <div class="hdr-meta"><button class="btn btn-p" id="bfCreate" type="button" disabled style="padding:7px 14px;font-size:var(--fs-md)" onclick="openFunnelModal()">+ Создать</button></div>
   </div>
   <div class="sub-sb">
     <div class="sec">Воронки бота</div>
@@ -5564,7 +5564,7 @@ textarea.ff-control{resize:vertical}
   <div class="hdr">
     <div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
     <div class="hdr-title" id="fd-name">Воронка</div>
-    <div class="hdr-meta"><button class="btn btn-p" style="padding:7px 14px;font-size:var(--fs-md)" onclick="toggleFunnelFromDetail()">Вкл/Выкл</button></div>
+    <div class="hdr-meta"><button class="btn btn-p" id="fd-toggle-head" style="padding:7px 14px;font-size:var(--fs-md)" onclick="toggleFunnelFromDetail()" disabled>Вкл/Выкл</button></div>
   </div>
   <div class="sub-sb" id="fd-body"><div class="spin-wrap"><div class="spin"></div></div></div>
 </div>
@@ -12016,6 +12016,7 @@ function closeAllModals() {
   closeModal('mo-factory-studio');
   closeModal('ldMbg');
   if(document.getElementById('mo-bot-settings')?.classList.contains('show')) closeModal('mo-bot-settings');
+  if (document.getElementById('funnelMbg')?.classList.contains('show')) closeFunnelModal();
   document.querySelectorAll('.mbg.show').forEach(el => {
     if (typeof el.dismissChoiceOnNavigation === 'function') el.dismissChoiceOnNavigation();
     else el.classList.remove('show');
@@ -12028,6 +12029,7 @@ function goTab(tab) {
   try { tg.BackButton?.hide(); } catch(_) {}
   if (STACK.length) {
     if (STACK.includes('s-botstats') && typeof botStatsCloseView === 'function') botStatsCloseView();
+    if (STACK.includes('s-funneldetail')) closeFunnelDetailView();
     STACK=[];
     document.querySelectorAll('.screen').forEach(s=>{
       if (!TAB_SCREENS.includes(s.id)) s.classList.remove('show');
@@ -12259,6 +12261,7 @@ function back() {
   else if (id === 's-accdialogs') ACC_DIALOG_ORIGIN = null;
   else if (id === 's-acccontacts') ACC_CONTACT_ORIGIN = null;
   else if (id === 's-botnote' && typeof _botNoteClose==='function') _botNoteClose();
+  else if (id === 's-funneldetail') closeFunnelDetailView();
   else if (id === 's-botstats' && typeof botStatsCloseView === 'function') botStatsCloseView();
   if (typeof uxRememberScroll === 'function') uxRememberScroll(id);
   document.getElementById(id)?.classList.remove('show');
@@ -15050,7 +15053,7 @@ function opCanRetryTargets(o) {
 let BP_BOT_ID = null;
 
 // ── Funnel Detail ──────────────────────────────────────
-let CUR_FUNNEL_ID = null;
+let CUR_FUNNEL_ID = null, _funnelDetailRead, BOT_FUNNEL_VIEW, FUNNEL_EDITOR;
 
 // Правка шага переиспользует форму добавления. Раньше правки не было вовсе:
 // опечатку в третьем шаге из пяти чинили удалением и повторным добавлением, а
@@ -15598,21 +15601,6 @@ function boostSetType(t) {
     boostRateNote();
   }
 }
-function boostRateNote() {
-  const note = document.getElementById('boostRateNote');
-  const rate = Math.max(1, Math.min(120000, parseInt(document.getElementById('boostRate')?.value) || 3));
-  const n = parseInt(document.getElementById('boostStartsPerAcc')?.value) || 5;
-  if (!note) return;
-  // Интервал между /start — в миллисекундах (не в секундах).
-  const gapMs = 60000 / rate;
-  const totalMs = n <= 1 ? 0 : (n - 1) * gapMs;
-  const fmtMs = (ms) => ms < 1 ? ms.toFixed(3) + ' мс'
-    : ms < 1000 ? Math.round(ms * 10) / 10 + ' мс'
-    : (Math.round(ms / 100) / 10) + ' с';
-  note.textContent = n <= 1
-    ? `1 /start сразу. Интервал ${fmtMs(gapMs)} между /start. Все аккаунты — одновременно.`
-    : `${n} стартов · интервал ${fmtMs(gapMs)} · около ${fmtMs(totalMs)} с аккаунта. Все выбранные аккаунты работают одновременно.`;
-}
 async function loadBoostFleet() {
   const el = document.getElementById('boostFleetPick');
   if (!el) return;
@@ -15647,24 +15635,7 @@ function _boostSnapshot() {
   BOOST_FIELDS.forEach(id => { const el = document.getElementById(id); if (el) f[id] = el.value; });
   return {type: BOOST_TYPE, fields: f, emojis: [...BOOST_EMOJI_PICK]};
 }
-function _boostApply(snap) {
-  if (!snap || !snap.type) return;
-  boostSetType(snap.type);
-  Object.entries(snap.fields || {}).forEach(([id, v]) => {
-    const el = document.getElementById(id); if (el && v != null) el.value = v;
-  });
-  if (Array.isArray(snap.emojis)) { BOOST_EMOJI_PICK.clear(); snap.emojis.forEach(e => BOOST_EMOJI_PICK.add(e)); }
-  if (snap.type === 'reactions') boostRenderEmoji();
-}
 function _boostPresets() { const l = loadFormPrefs('boostPresets').list; return Array.isArray(l) ? l : []; }
-function renderBoostPresets() {
-  const row = document.getElementById('boostPresetRow'); if (!row) return;
-  const ICO = {views:'👁', reactions:'❤', stories:'📖', subscribers:'👥', bot_starts:'🚀'};
-  row.innerHTML = _boostPresets().map((p, i) =>
-    `<span class="preset-chip" role="button" tabindex="0" onclick="useBoostPreset(${i})">${ICO[p.type]||'🚀'} ${esc(p.name)}</span>`
-    + `<span class="preset-chip" role="button" tabindex="0" aria-label="Удалить набор" title="Удалить набор" onclick="delBoostPreset(${i}, this)">✕</span>`).join('')
-    + '<span class="preset-chip" role="button" tabindex="0" onclick="saveBoostPreset()">💾 Сохранить набор</span>';
-}
 async function openBoost() {
   push('s-boost');
   boostSetType('views');

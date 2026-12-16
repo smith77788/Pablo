@@ -698,15 +698,39 @@ async function loadAnalytics() {
 
 // ── Funnel Detail ───────────────────────────────────────────────
 async function openFunnelDetail(funnelId, funnelName) {
-  CUR_FUNNEL_ID = funnelId;
-  txt('fd-name', funnelName);
+  const id = typeof funnelId === 'string' && /^[1-9]\d{0,9}$/.test(funnelId) ? Number(funnelId) : funnelId;
+  const title = document.getElementById('fd-name');
+  const scope = _editorAuth(), read = _funnelDetailRead = {scope};
+  const current = () => _funnelDetailRead === read && STACK.includes('s-funneldetail');
+  const active = () => current() && TK !== false && scope === _editorAuth();
+  CUR_FUNNEL_ID = null;
+  CUR_FUNNEL_STEPS = [];
+  FS_EDIT_ID = null;
+  title.textContent = funnelName || 'Воронка';
+  document.getElementById('fd-toggle-head').disabled=true;
   txt('fd-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   push('s-funneldetail');
+  if (!Number.isInteger(id) || id < 1 || id > 2147483647) { closeFunnelDetailView(); return; }
   try {
-    const d = await api('/api/miniapp/funnel/'+funnelId+'/steps');
-    txt('fd-body', buildFunnelDetail(d));
+    const d = await api('/api/miniapp/funnel/'+id+'/steps', {editorScope:scope, editorActive:active});
+    if (!current()) return;
+    if (!active()) throw new Error('Сеанс изменился');
+    if (d?.funnel?.id !== id || !Array.isArray(d.steps))
+      throw new Error('Ответ не совпал с выбранной воронкой.');
+    const html = buildFunnelDetail(d);
+    title.textContent = d.funnel.name || funnelName || 'Воронка';
+    CUR_FUNNEL_ID = id;
+    txt('fd-body', html);
+    const unknown='funnel-check:'+id;
+    if(typeof d.funnel.is_active!=='boolean')scope.pending.set(unknown,true);
+    paintFunnelToggle(scope.pending.has(unknown)?null:d.funnel.is_active);
+    document.getElementById('fd-toggle-head').disabled=false;
   } catch(e) {
-    txt('fd-body', errHtml(errRu(e), retryCall('openFunnelDetail', funnelId, funnelName)));
+    if (!current()) return;
+    if (!active()) { closeFunnelDetailView('Сеанс изменился. '); return; }
+    CUR_FUNNEL_ID = null;
+    CUR_FUNNEL_STEPS = [];
+    txt('fd-body', errHtml(errRu(e), retryCall('openFunnelDetail', id, funnelName)));
   }
 }
 
@@ -786,8 +810,8 @@ function buildFunnelDetail(d) {
       </div>
       <div class="row">
         <div class="row-ico" style="background:var(--bg-blue-16)">📡</div>
-        <div class="row-body"><div class="row-name">Статус воронки</div></div>
-        <div class="row-right"><div class="toggle ${f.is_active?'on':'off'}" onclick="toggleFunnel(${f.id},this)"></div></div>
+        <div class="row-body"><div class="row-name">Статус воронки</div><div class="row-val" id="fd-toggle-state" aria-live="polite"></div></div>
+        <div class="row-right"><button type="button" class="toggle" id="fd-toggle" onclick="toggleFunnelFromDetail(this)"></button></div>
       </div>
     </div>
     <div class="sec" style="margin-top:8px">🔀 Цепочка сообщений</div>
@@ -801,37 +825,49 @@ function buildFunnelDetail(d) {
 // Копия приходит ВЫКЛЮЧЕННОЙ: на другом боте другая аудитория, и писать людям
 // она начнёт только после того, как владелец её посмотрит и включит.
 async function copyFunnelToBot() {
-  if (!CUR_FUNNEL_ID) return;
-  let bots = [];
-  try { const d = await api('/api/miniapp/bots'); bots = d.bots || d || []; }
-  catch(e) { toast('⚠️ ' + errRu(e, 'Боты не загрузились')); return; }
-  if (!bots.length) { toast('Нет ботов, куда копировать'); return; }
-  const botId = await askChoice('В какого бота скопировать воронку?', bots.map(b => ({
-    value: b.bot_id, label: '@' + (b.username || b.first_name || b.bot_id),
-    sub: String(b.bot_id) === String(CUR_BOT?.id) ? 'этот же бот' : ''})));
-  if (botId == null) return;
+  const ctx=funnelDetailAction();
+  if(!ctx||ctx.view.busy)return;
+  const {view,id,scope,active}=ctx;
+  const path='/api/miniapp/funnel/'+id+'/copy', key='funnel-step:'+id;
+  if(scope.pending.has(key)){toast('Копирование уже выполняется');return;}
+  if(FS_EDIT_ID!==null||document.getElementById('fsText').value.trim()) {
+    toast('Сначала сохраните или очистите черновик');return;
+  }
+  const unlock=lockFunnelEditor(view);
   try {
-    const r = await api('/api/miniapp/funnel/' + Number(CUR_FUNNEL_ID) + '/copy',
-      {method:'POST', body: JSON.stringify({bot_id: Number(botId)})});
-    toast(`📋 Скопировано шагов: ${num(r.steps||0)}. Копия выключена — проверьте и включите`);
-    back();
-    openFunnelDetail(r.funnel_id, 'Копия воронки');
-  } catch(e) { toast('⚠️ ' + errRu(e, 'Не удалось скопировать')); }
+    const d=await api('/api/miniapp/bots', {editorScope:scope,editorActive:active});
+    if(!active()||document.querySelector('.mbg.show,dialog[open]'))return;
+    const list=Array.isArray(d?.bots)?d.bots:[];
+    const options=list.flatMap(bot=>{
+      if(bot?.is_owned!==true)return [];
+      const value=bot.bot_id_text??(Number.isSafeInteger(bot.bot_id)?String(bot.bot_id):bot.bot_id);
+      if(typeof value!=='string'||!/^[1-9]\d{0,18}$/.test(value)||
+         value.length===19&&value>'9223372036854775807')return [];
+      return [{value,label:'@'+(bot.username||bot.first_name||value)}];
+    });
+    if(!options.length){toast('В загруженном списке нет ботов для копирования');return;}
+    const botId=await askChoice('В какого бота скопировать воронку?',options,{dismissOnNavigation:true});
+    if(!active()||!options.some(option=>option.value===botId)||scope.pending.has(key))return;
+    const pending=_apiRaw(path,{method:'POST',body:JSON.stringify({bot_id:botId}),
+      editorScope:scope,editorActive:active});
+    scope.pending.set(key,pending);
+    let receipt;
+    try{receipt=await pending;}finally{scope.pending.delete(key);}
+    if(!active()||document.querySelector('.mbg.show,dialog[open]'))return;
+    if(receipt?.ok!==true||!Number.isInteger(receipt.funnel_id)||receipt.funnel_id<1||
+       receipt.funnel_id>2147483647||receipt.funnel_id===id)
+      throw Error('Копирование не подтверждено. Обновите список.');
+    toast(`📋 Скопировано шагов: ${num(receipt.steps||0)}. Копия выключена — проверьте и включите`);
+    return openFunnelDetail(receipt.funnel_id,'Копия воронки');
+  }catch(e){if(active())toast('⚠️ '+errRu(e,'Не удалось скопировать'));}
+  finally{unlock();}
 }
 
-async function addFunnelStep() {
-  if (!CUR_FUNNEL_ID) return;
-  const text = document.getElementById('fsText').value.trim();
-  if (!text) { toast('❗ Введите текст шага'); return; }
-  const delay = parseInt(document.getElementById('fsDelay').value)||0;
-  try {
-    await api('/api/miniapp/funnel/'+CUR_FUNNEL_ID+'/step', {method:'POST', body:JSON.stringify({message_text:text, delay_minutes:delay})});
-    toast('✅ Шаг добавлен');
-    openFunnelDetail(CUR_FUNNEL_ID, document.getElementById('fd-name')?.textContent);
-  } catch(e){ toast('⚠️ '+errRu(e,'Ошибка')); }
-}
+function addFunnelStep() { return writeFunnelStep('POST'); }
 
 function editFunnelStep(stepId) {
+  const ctx=funnelDetailAction();
+  if(!ctx||ctx.view.busy)return;
   // Шаг берём из кэша: его текст почти наверняка содержит апострофы и кавычки,
   // а встроенный в onclick JSON рвал бы атрибут.
   const step = (CUR_FUNNEL_STEPS||[]).find(x=>String(x.id)===String(stepId));
@@ -856,6 +892,8 @@ function editFunnelStep(stepId) {
 }
 
 function cancelEditFunnelStep() {
+  const ctx=funnelDetailAction();
+  if(!ctx||ctx.view.busy)return;
   FS_EDIT_ID = null;
   const t = document.getElementById('fsText'); if (t) t.value = '';
   const ti = document.getElementById('fsTitle'); if (ti) ti.textContent = '➕ Добавить шаг';
@@ -864,49 +902,51 @@ function cancelEditFunnelStep() {
   const c = document.getElementById('fsCancel'); if (c) c.style.display = 'none';
 }
 
-async function saveFunnelStep() {
-  if (!FS_EDIT_ID) return;
-  const text = document.getElementById('fsText').value.trim();
-  if (!text) { toast('❗ Введите текст шага'); return; }
-  const delay = parseInt(document.getElementById('fsDelay').value)||0;
-  try {
-    await api('/api/miniapp/funnel/step/'+FS_EDIT_ID, {method:'PATCH',
-      body:JSON.stringify({message_text:text, delay_minutes:delay})});
-    toast('💾 Шаг изменён');
-    FS_EDIT_ID = null;
-    openFunnelDetail(CUR_FUNNEL_ID, document.getElementById('fd-name')?.textContent);
-  } catch(e){ toast('⚠️ '+errRu(e,'Ошибка')); }
-}
+function saveFunnelStep() { return writeFunnelStep('PATCH',FS_EDIT_ID); }
 
-async function deleteFunnelStep(stepId, _el) {
-  if (!await confirmDelete('Удалить шаг', _el)) return;
-  try {
-    await api('/api/miniapp/funnel/step/'+stepId, {method:'DELETE'});
-    toast('✅ Шаг удалён');
-    openFunnelDetail(CUR_FUNNEL_ID, document.getElementById('fd-name')?.textContent);
-  } catch(e){ toast('⚠️ '+errRu(e,'Ошибка')); }
-}
+function deleteFunnelStep(stepId, el) { return writeFunnelStep('DELETE',stepId,el); }
 
-function toggleFunnelFromDetail() {
-  if (!CUR_FUNNEL_ID) return;
-  const tog = document.querySelector('#fd-body .toggle');
-  if (tog) toggleFunnel(CUR_FUNNEL_ID, tog);
+async function toggleFunnelFromDetail(el=document.getElementById('fd-toggle')) {
+  const ctx=funnelDetailAction(), head=document.getElementById('fd-toggle-head');
+  if(!ctx||ctx.view.busy||!el||el!==document.getElementById('fd-toggle')||el.disabled)return;
+  const {view,id,scope,active}=ctx;
+  const retained=()=>_funnelDetailRead===view&&el.isConnected&&TK!==false&&scope===_editorAuth();
+  const list=BOT_FUNNEL_VIEW;
+  return changeFunnelStatus(id,scope,active,retained,paintFunnelToggle,
+    busy=>el.disabled=head.disabled=busy,false,
+    ()=>{if(list?.scope===scope&&list===BOT_FUNNEL_VIEW)list.uncertain?.(id);});
 }
 
 function openFunnelModal() {
-  FUNNEL_SAVE_BOT = CUR_BOT?.id;
+  const view = BOT_FUNNEL_VIEW;
+  if (!view?.ready || !view.active()) {
+    toast('Откройте список воронок бота заново.');
+    return;
+  }
+  const path = '/api/miniapp/bot/'+view.botId+'/funnel';
+  if (view.scope.pending.has('POST '+path)) {
+    toast('Создание уже выполняется. Дождитесь результата и обновите список.');
+    return;
+  }
+  FUNNEL_EDITOR = {view, path, saving:false};
   document.getElementById('fnName').value='';
   document.getElementById('fnTrigger').value='start';
   document.getElementById('fnKw').value='';
   document.getElementById('fnMsg').value='';
   document.getElementById('fnErr').style.display='none';
-  document.getElementById('fnBtn').disabled=false;
+  const btn = document.getElementById('fnBtn');
+  btn.disabled=false; btn.textContent='🔄 Создать';
   toggleFnKw();
   document.getElementById('funnelMbg').classList.add('show');
   tg.HapticFeedback?.impactOccurred('medium');
 }
 
-function closeFunnelModal() { document.getElementById('funnelMbg').classList.remove('show'); }
+function closeFunnelModal() {
+  FUNNEL_EDITOR = null;
+  document.getElementById('funnelMbg').classList.remove('show');
+  for (const field of ['fnName','fnKw','fnMsg']) document.getElementById(field).value='';
+  document.getElementById('fnErr').textContent='';
+}
 
 function toggleFnKw() {
   document.getElementById('fnKwField').style.display =
@@ -914,6 +954,12 @@ function toggleFnKw() {
 }
 
 async function saveFunnel() {
+  const editor = FUNNEL_EDITOR;
+  const modal = document.getElementById('funnelMbg');
+  const shown = () => FUNNEL_EDITOR === editor && modal.classList.contains('show');
+  const active = () => shown() && editor.view === BOT_FUNNEL_VIEW && editor.view.active();
+  if (!editor || editor.saving || !shown()) return;
+  if (!active()) { closeFunnelModal(); toast('Сеанс изменился. Откройте воронки заново.'); return; }
   const name = document.getElementById('fnName').value.trim();
   const trigger_type = document.getElementById('fnTrigger').value;
   const keyword = document.getElementById('fnKw').value.trim();
@@ -923,35 +969,34 @@ async function saveFunnel() {
   if (!name) { errEl.textContent='Введите название'; errEl.style.display='block'; return; }
   if (!first_message) { errEl.textContent='Введите первое сообщение'; errEl.style.display='block'; return; }
   if (trigger_type==='keyword' && !keyword) { errEl.textContent='Введите ключевое слово'; errEl.style.display='block'; return; }
-  if (!FUNNEL_SAVE_BOT) { errEl.textContent='Бот не выбран'; errEl.style.display='block'; return; }
   const btn = document.getElementById('fnBtn');
-  btn.disabled=true; btn.textContent='⏳ Создание...';
+  editor.saving=true; btn.disabled=true; btn.textContent='⏳ Создание...';
+  const {scope} = editor.view, key = 'POST '+editor.path;
+  if (scope.pending.has(key)) { editor.saving=false; btn.disabled=false; btn.textContent='🔄 Создать'; return; }
   try {
-    await api('/api/miniapp/bot/'+FUNNEL_SAVE_BOT+'/funnel', {
-      method:'POST', body: JSON.stringify({name, trigger_type, keyword:keyword||null, first_message})
+    // A response from a prior identity must never satisfy the new draft.
+    const pending = _apiRaw(editor.path, {
+      method:'POST', body: JSON.stringify({name, trigger_type, keyword:keyword||null, first_message}),
+      editorScope:scope, editorActive:active
     });
+    scope.pending.set(key,pending);
+    const saved = await pending;
+    if (!active()) return;
+    if (saved?.ok !== true || !Number.isSafeInteger(saved.funnel_id) || saved.funnel_id < 1)
+      throw new Error('Создание не подтверждено. Обновите список перед повтором.');
     closeFunnelModal();
-    tg.HapticFeedback?.notificationOccurred('success');
+    tg.HapticFeedback?.notificationOccurred?.('success');
     toast('✅ Воронка создана');
-    // Reload funnels list
-    const d = await api('/api/miniapp/bot/'+FUNNEL_SAVE_BOT+'/funnels');
-    const fns = d.funnels||[];
-    if (!fns.length) { txt('bfList', empty('🔄','Нет воронок')); return; }
-    document.getElementById('bfList').innerHTML = fns.map(f=>`<div class="li tap" onclick="openFunnelDetail(${f.id},'${escJs(f.name||'Воронка')}')">
-      <div class="ava ava-orange">🔄</div>
-      <div class="li-body">
-        <div class="li-name">${esc(f.name||'Воронка')}</div>
-        <div class="li-sub">Активных: ${num(f.active_subs||0)} · Завершено: ${num(f.total_subs||0)}</div>
-      </div>
-      <div class="li-right">
-        <div class="toggle ${f.is_active?'on':'off'}" onclick="event.stopPropagation();toggleFunnel(${f.id},this)"></div>
-        <span class="chev">›</span>
-      </div>
-    </div>`).join('');
+    await openBotFunnels(editor.view.botId, editor.view.botName);
   } catch(e) {
+    if (!shown()) return;
+    if (!active()) { closeFunnelModal(); toast('Сеанс изменился. Проверьте список воронок.'); return; }
     errEl.textContent='Ошибка: '+errRu(e); errEl.style.display='block';
-    tg.HapticFeedback?.notificationOccurred('error');
-  } finally { btn.disabled=false; btn.textContent='🔄 Создать'; }
+    tg.HapticFeedback?.notificationOccurred?.('error');
+  } finally {
+    scope.pending.delete(key);
+    if (shown()) { editor.saving=false; btn.disabled=false; btn.textContent='🔄 Создать'; }
+  }
 }
 
 // ── Competitors ─────────────────────────────────────────────────
@@ -1505,4 +1550,110 @@ async function saveTpl() {
       err.insertAdjacentHTML('beforeend',` <button class="btn btn-s" onclick="TPL_EDIT_ID=null;saveTpl()">Сохранить копию</button>`);
     }
   } finally {if(form===TPL_FORM)btn.disabled=false;}
+}
+
+function closeFunnelDetailView(prefix = '') {
+  _funnelDetailRead = null;
+  CUR_FUNNEL_ID = null;
+  CUR_FUNNEL_STEPS = [];
+  FS_EDIT_ID = null;
+  document.getElementById('fd-name').textContent = 'Воронка';
+  txt('fd-body', errHtml(prefix+'Откройте воронку заново из списка.', null));
+}
+
+function funnelDetailAction() {
+  const view=_funnelDetailRead, id=CUR_FUNNEL_ID, scope=view?.scope, nav=STACK_REV;
+  const active=()=>_funnelDetailRead===view&&CUR_FUNNEL_ID===id&&TK!==false&&
+    nav===STACK_REV&&STACK.at(-1)==='s-funneldetail'&&scope===_editorAuth();
+  return id&&view&&active()?{view,id,scope,active}:null;
+}
+
+function lockFunnelEditor(view) {
+  const input=document.getElementById('fsText'), delay=document.getElementById('fsDelay');
+  const btn=document.getElementById('fsBtn');
+  view.busy=input.readOnly=delay.disabled=btn.disabled=true;
+  return ()=>{view.busy=input.readOnly=delay.disabled=btn.disabled=false;};
+}
+
+async function writeFunnelStep(method, stepId, el) {
+  const ctx=funnelDetailAction();
+  if(!ctx||ctx.view.busy)return;
+  const {view,id,scope,active}=ctx, key='funnel-step:'+id;
+  if(scope.pending.has(key))return;
+  const input=document.getElementById('fsText'), delay=document.getElementById('fsDelay');
+  const title=document.getElementById('fd-name').textContent;
+  const add=method==='POST', remove=method==='DELETE', text=input.value.trim();
+  const step=CUR_FUNNEL_STEPS.find(s=>s.id===stepId);
+  if(!add&&!step||add&&FS_EDIT_ID!==null)return;
+  if(remove) {
+    if(step.step_order<=1||!document.getElementById('fd-body').contains(el))return;
+    if(text||FS_EDIT_ID!==null){toast('Сначала сохраните или очистите черновик');return;}
+  } else if(!text){toast('❗ Введите текст шага');return;}
+  const path=add?'/api/miniapp/funnel/'+id+'/step':'/api/miniapp/funnel/step/'+stepId;
+  const body=remove?undefined:JSON.stringify({message_text:text,delay_minutes:parseInt(delay.value)||0});
+  const unlock=lockFunnelEditor(view);
+  try {
+    if(remove&&!await confirmDelete('Удалить шаг',el))return;
+    if(!active()||scope.pending.has(key))return;
+    const request=_apiRaw(path,{method,body,editorScope:scope,editorActive:active});
+    scope.pending.set(key,request);
+    let r;
+    try{r=await request;}finally{scope.pending.delete(key);}
+    if(!active())return;
+    if(r?.ok!==true||add&&(!Number.isInteger(r.step_id)||r.step_id<1))
+      throw Error('Изменение не подтверждено. Проверьте список шагов.');
+    toast(add?'✅ Шаг добавлен':remove?'✅ Шаг удалён':'💾 Шаг изменён');
+    return openFunnelDetail(id,title);
+  } catch(e){if(active())toast('⚠️ '+errRu(e,'Ошибка'));}
+  finally{unlock();}
+}
+
+function paintFunnelToggle(on) {
+  const el=document.getElementById('fd-toggle'), head=document.getElementById('fd-toggle-head');
+  const known=typeof on==='boolean';
+  const label=known?(on?'Воронка включена':'Воронка выключена'):'Статус не подтверждён';
+  document.getElementById('fd-toggle-state').textContent=label;
+  el.classList.toggle('on',on===true);el.classList.toggle('off',on===false);
+  el.setAttribute('aria-label',known?'Статус воронки':'Проверить статус');
+  if(known){el.setAttribute('role','switch');el.setAttribute('aria-checked',String(on));}
+  else{el.removeAttribute('role');el.removeAttribute('aria-checked');}
+  head.textContent=known?'Вкл/Выкл':'Проверить статус';
+}
+
+async function changeFunnelStatus(id,scope,active,retained,paint,disable,checkFirst,invalidate) {
+  const key='funnel-step:'+id, unknown='funnel-check:'+id;
+  if(!active()||scope.pending.has(key))return;
+  const check=checkFirst||scope.pending.has(unknown);
+  scope.pending.set(unknown,true);
+  invalidate?.();
+  disable(true);
+  const request=_apiRaw('/api/miniapp/funnel/'+id+(check?'/steps':'/toggle'),
+    {method:check?'GET':'PUT',editorScope:scope,editorActive:active});
+  scope.pending.set(key,request);
+  try {
+    const r=await request;
+    if(!active())return;
+    const state=check?(r?.funnel?.id===id?r.funnel:null):(r?.ok===true?r:null);
+    if(typeof state?.is_active!=='boolean')throw Error('Статус не подтверждён');
+    scope.pending.delete(unknown);
+    paint(state.is_active);
+  } catch(e) {
+    if(active())paint(null);
+  } finally {
+    scope.pending.delete(key);
+    if(retained()){
+      if(!active())paint(null);
+      disable(false);
+    }
+  }
+}
+
+function paintBotFunnelSwitch(el,on) {
+  if(!el)return;
+  const known=typeof on==='boolean';
+  el.className=known?'toggle '+(on?'on':'off'):'btn btn-s';
+  el.textContent=known?'':'Проверить статус';
+  el.setAttribute('aria-label',known?'Статус воронки':'Проверить статус');
+  if(known){el.setAttribute('role','switch');el.setAttribute('aria-checked',String(on));}
+  else{el.removeAttribute('role');el.removeAttribute('aria-checked');}
 }
