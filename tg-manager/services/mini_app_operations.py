@@ -26,6 +26,7 @@ from services.operation_retention import PENDING_OPERATION_RECEIPT_RETENTION_SQL
 from services.op_owner_controls import resume_one_transition
 from services.op_publication_receipt import GEO_CHANNEL_OPERATIONS, publication_evidence
 from services.operation_evidence import safe_diagnostic_text
+from services import outcome_codes as _outcomes
 
 
 def setup_routes(app: web.Application, pool) -> None:
@@ -849,6 +850,12 @@ def setup_routes(app: web.Application, pool) -> None:
         if acc_f is None:
             return _err("Неверный идентификатор аккаунта", 400)
         needle = (request.query.get("q") or "").strip()[:64].lstrip("@").strip()
+        # Код итога по цели (R3): ?outcome=not_found,flood_wait. Неизвестный
+        # код — ошибка запроса, а не пустой список: опечатка в фильтре иначе
+        # выглядела бы как «таких целей нет».
+        outcome_f = _outcomes.parse_codes(request.query.get("outcome"))
+        if outcome_f is None:
+            return _err("Неизвестный код итога", 400)
 
         # Compose only fixed SQL fragments. Percent and underscore typed by
         # the owner are literal characters (for example in a @username).
@@ -861,6 +868,9 @@ def setup_routes(app: web.Application, pool) -> None:
         if acc_f:
             args.append(acc_f)
             predicates.append(f"acc_id=${len(args)}")
+        if outcome_f:
+            args.append(list(outcome_f))
+            predicates.append(f"{_outcomes.sql_outcome()} = ANY(${len(args)}::text[])")
         narrowed = "".join(f" AND {p}" for p in predicates)
         page_status = ""
         if status:
@@ -880,7 +890,8 @@ def setup_routes(app: web.Application, pool) -> None:
                 f"""WITH owned AS MATERIALIZED (
                         SELECT id, journal_pruned, op_type FROM operation_queue WHERE id=$1 AND owner_id=$2
                     ), matching AS NOT MATERIALIZED (
-                        SELECT id, step_num, status FROM operation_log
+                        SELECT id, step_num, status,
+                               {_outcomes.sql_outcome()} AS outcome FROM operation_log
                         WHERE op_id=(SELECT id FROM owned){narrowed}
                     ), matched_once AS MATERIALIZED (
                         SELECT * FROM matching
@@ -888,10 +899,16 @@ def setup_routes(app: web.Application, pool) -> None:
                         SELECT json_agg(grouped) AS counts FROM (
                             SELECT status, count(*) AS n FROM {scope} GROUP BY status
                         ) grouped
+                    ), outcome_tally AS (
+                        SELECT json_agg(grouped) AS counts FROM (
+                            SELECT outcome, count(*) AS n FROM {scope}
+                            WHERE outcome IS NOT NULL GROUP BY outcome
+                        ) grouped
                     )
                     , page AS MATERIALIZED (
                         SELECT log.id,log.step_num,log.target,log.status,log.message,
                                log.created_at,log.acc_id,
+                               {_outcomes.sql_outcome("log.")} AS outcome,
                                CASE WHEN btrim(log.target) ~ '^[0-9]{{1,10}}$'
                                     THEN btrim(log.target)::bigint END AS target_key
                         FROM (
@@ -904,12 +921,13 @@ def setup_routes(app: web.Application, pool) -> None:
                         SELECT target_key FROM page WHERE target_key BETWEEN 1 AND 2147483647
                     )
                     SELECT owned.journal_pruned, owned.op_type, tally.counts,
+                        outcome_tally.counts AS outcome_counts,
                         (SELECT json_agg(page ORDER BY step_num,id) FROM page) AS logs,
                         (SELECT json_agg(a) FROM (
                             SELECT a.id,a.first_name,a.username,a.phone FROM tg_accounts a
                               JOIN keys k ON k.id=a.id WHERE a.owner_id=$2
                         ) a) AS labels
-                    FROM owned CROSS JOIN tally""",
+                    FROM owned CROSS JOIN tally CROSS JOIN outcome_tally""",
                 *args,
             )
             if entry is None:
@@ -921,6 +939,8 @@ def setup_routes(app: web.Application, pool) -> None:
                 if bucket not in known:
                     bucket = "unknown"
                 counts[bucket] = counts.get(bucket, 0) + group["n"]
+            outcome_n = {g["outcome"]: g["n"]
+                         for g in _json.loads(entry.get("outcome_counts") or "[]")}
             rows = _json.loads(entry["logs"] or "[]")
             targets = ((row["target"] or "").strip() for row in rows)
             target_ids = [validate_integer(t, min_val=1) if t.isdigit() else None for t in targets]
@@ -959,6 +979,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 row["publication"] = receipt
             row["target"] = safe_diagnostic_text(row["target"])
             row["message"] = safe_diagnostic_text(row["message"])
+            row["outcome_label"] = _outcomes.label(row.get("outcome"))
         total = sum(counts.values())
         shown_total = counts.get(status, 0) if status else total
         return _json_resp({
@@ -968,6 +989,12 @@ def setup_routes(app: web.Application, pool) -> None:
             "status": status,
             "q": needle or None,
             "acc": acc_f or None,
+            "outcome": list(outcome_f) or None,
+            # Сводка по кодам итога в порядке справочника; коды без целей
+            # не перечисляются.
+            "outcomes": [{"code": o.code, "label": o.label, "n": outcome_n[o.code],
+                          "retryable": o.retryable}
+                         for o in _outcomes.CATALOGUE if outcome_n.get(o.code)],
             "journal_pruned": entry["journal_pruned"],
             "page": {"offset": offset, "limit": limit,
                      "has_more": offset + len(rows) < shown_total},
@@ -1628,19 +1655,26 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Операция не найдена", 404)
         only_errors = (request.query.get("status") or "").strip().lower() in (
             "error", "failed", "fail")
+        # ?outcome=not_found,flood_wait — только цели с этими кодами итога (R3).
+        outcome_f = _outcomes.parse_codes(request.query.get("outcome"))
+        if outcome_f is None:
+            return _err("Неизвестный код итога", 400)
         cap = 50000
         try:
             rows = await pool.fetch(
-                "SELECT step_num, target, status, message, created_at "
+                "SELECT step_num, target, status, message, created_at, "
+                f"{_outcomes.sql_outcome()} AS outcome "
                 "FROM operation_log WHERE op_id=$1"
                 + (" AND lower(status) IN ('error','failed','fail')" if only_errors else "")
-                + " ORDER BY step_num, id LIMIT $2", op_id, cap + 1)
+                + (f" AND {_outcomes.sql_outcome()} = ANY($3::text[])" if outcome_f else "")
+                + " ORDER BY step_num, id LIMIT $2", op_id, cap + 1,
+                *([list(outcome_f)] if outcome_f else []))
         except Exception:
             log.exception("operation_log_export op=%s", op_id)
             return _err(_INTERNAL_ERROR, 500)
         st_ru = {"ok": "Успешно", "error": "Ошибка", "failed": "Ошибка", "fail": "Ошибка",
                  "skip": "Пропущено", "skipped": "Пропущено", "started": "Запрос подготовлен"}
-        header = ["Шаг", "Цель", "Статус", "Причина / сообщение", "Время"]
+        header = ["Шаг", "Цель", "Статус", "Причина / сообщение", "Время", "Итог", "Код итога"]
         geo = owns.get("op_type") in GEO_CHANNEL_OPERATIONS
         if geo:
             header += ["ID созданного ресурса", "ID цели плана", "Публичный адрес"]
@@ -1652,13 +1686,14 @@ def setup_routes(app: web.Application, pool) -> None:
             if receipt:
                 status_label = ("Создание записано" if receipt["channel_id"] else "Запись без чека создания")
             cells = [row["step_num"], safe_diagnostic_text(row["target"]), status_label,
-                     safe_diagnostic_text(message), str(row["created_at"] or "")]
+                     safe_diagnostic_text(message), str(row["created_at"] or ""),
+                     _outcomes.label(row.get("outcome")), row.get("outcome") or ""]
             if geo:
                 cells += [receipt[key] or "" for key in ("channel_id", "target_id", "label")] if receipt else ["", "", ""]
             data.append(cells)
         if len(rows) > cap:
-            data.append(["", "", "", f"Журнал длиннее {cap} строк — в файл вошли первые {cap}.", ""]
-                        + (["", "", ""] if geo else []))
+            data.append(["", "", "", f"Журнал длиннее {cap} строк — в файл вошли первые {cap}.", "",
+                         "", ""] + (["", "", ""] if geo else []))
         name = f"operation_{op_id}_{'errors' if only_errors else 'log'}.csv"
         return _csv_resp(name, header, data)
 
