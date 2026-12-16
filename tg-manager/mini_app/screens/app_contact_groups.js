@@ -179,6 +179,17 @@ async function ownSafewordClear() {
   } catch(e) { toast('⚠️ '+errRu(e,'Не удалось')); }
 }
 
+// Опасная ручка требует код Infragram, а он ещё не задан (запись пароля
+// 2FA, выгрузка сессии и tdata, код входа). Раньше человек упирался в текст
+// ошибки и сам искал раздел; теперь api() предлагает сразу открыть «Мои
+// входы», где код ставится. Отказ оставляет ошибку на месте, как раньше.
+// Живёт рядом с openDevices, а не в index.html: монолит только худеет.
+async function pinSetupError(msg) {
+  const e = new Error(msg); e.need_pin_setup = true;
+  if (await askConfirm(msg + '\n\nОткрыть «Мои входы»?')) { e.cancelled = true; closeAllModals(); openDevices(); }
+  return e;
+}
+
 async function openDevices() {
   push('s-devices');
   txt('devBody', '<div style="padding:12px 16px" id="ownerTelegramGuard"></div><div id="devPanelBody"><div class="spin-wrap"><div class="spin"></div></div></div>');

@@ -497,7 +497,6 @@ html.tg-back .hdr > .back{display:none}
 .ux-resume{margin:10px 16px;padding:10px 14px;border-radius:12px;background:var(--bg2);border:1px solid var(--sep);font-size:var(--fs-md);color:var(--text);cursor:pointer}
 .op-live{position:fixed;left:12px;right:12px;bottom:calc(var(--tab-h) + var(--safe-b) + 8px);z-index:400;display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:12px;background:var(--bg3);color:var(--text);font-size:var(--fs-sm);cursor:pointer;overflow:hidden;box-shadow:0 6px 20px rgba(0,0,0,.35)}
 .op-live-txt{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.op-live-pct{flex:0 0 auto;font-weight:700;color:var(--accent)}
 .op-live-fill{position:absolute;left:0;bottom:0;height:2px;background:var(--accent);transition:width .4s var(--ease)}
 .tab{position:relative}
 .tab-badge{position:absolute;top:2px;left:50%;margin-left:6px;min-width:16px;height:16px;padding:0 4px;border-radius:999px;background:var(--red,#f87171);color:#fff;font-size:var(--fs-xs);font-weight:700;line-height:16px;text-align:center;box-shadow:0 0 0 2px var(--bg,#111)}
@@ -1144,7 +1143,6 @@ select:not([multiple]):not([size]){-webkit-appearance:none;appearance:none;backg
 .sel-bar-acts{display:flex;gap:6px;flex-wrap:wrap}
 .sel-bar-acts .mini-btn{flex:1;min-width:calc(50% - 3px);text-align:center;padding:8px 6px}
 .acc-row.sel{background:rgba(var(--accent-rgb),.08)}
-.bot-card.sel{outline:2px solid var(--accent);outline-offset:-2px;box-shadow:var(--shadow-glow)}
 .li.tap.sel{background:rgba(var(--accent-rgb),.08)}
 .acc-check{width:20px;height:20px;border-radius:6px;border:2px solid var(--hint);display:flex;align-items:center;justify-content:center;font-size:var(--fs-sm);color:var(--text);flex-shrink:0;margin-right:2px;transition:all .15s var(--spring)}
 .acc-check.on{background:var(--accent);border-color:var(--accent);box-shadow:0 0 8px rgba(var(--accent-rgb),.3)}
@@ -1290,17 +1288,6 @@ select:not([multiple]):not([size]){-webkit-appearance:none;appearance:none;backg
 .hint{color:var(--hint);font-size:var(--fs-md)}
 
 /* ─── Bot cards grid ─────────────────────────────────────── */
-.bot-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:10px 16px 0}
-.bot-card{background:var(--bg2);border-radius:var(--radius-lg);padding:12px;cursor:pointer;transition:transform .2s var(--spring),box-shadow .2s var(--ease);position:relative;overflow:hidden;border:1px solid var(--border);box-shadow:var(--shadow)}
-.bot-card:active{transform:translateY(1px) scale(.975);box-shadow:var(--shadow-lg)}
-.bot-card-ava{width:42px;height:42px;border-radius:12px;display:flex;align-items:center;justify-content:center;font-size:var(--fs-lg);font-weight:700;color:var(--text);margin-bottom:8px;letter-spacing:-.2px}
-/* Имя бота обрывалось на первой же строке: «Очень длинное назв…» — по такой
-   подписи боты не отличить друг от друга. Две строки, как в списках. */
-.bot-card-name{font-size:var(--fs-sm);font-weight:600;letter-spacing:-.1px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere;line-height:1.25;min-height:2.5em;margin-bottom:4px}
-.bot-card-subs{font-size:24px;font-weight:700;letter-spacing:-.5px;line-height:1;margin-bottom:2px}
-.bot-card-lbl{font-size:var(--fs-xs);color:var(--hint);margin-bottom:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bot-card-del{position:absolute;top:6px;right:6px;width:34px;height:34px;border-radius:8px;background:rgba(248,113,113,.1);display:flex;align-items:center;justify-content:center;font-size:var(--fs-xs);cursor:pointer;z-index:2;transition:transform .15s var(--spring)}
-.bot-card-del:active{opacity:.6;transform:scale(.85)}
 
 /* ─── Broadcast mini-table ───────────────────────────────── */
 .bc-table{margin:0 16px;border-radius:var(--radius);overflow:hidden;background:var(--bg2)}
@@ -1458,7 +1445,6 @@ details[open] > summary:not([style*="display:flex"])::before{transform:rotate(90
 .qa-tile-ico svg{width:23px;height:23px;display:block;position:relative;z-index:1;stroke-width:2}
 .qa-tile-ico>*:not(svg){position:relative;z-index:1}
 .qa-tile-lbl{font-size:var(--fs-xs);font-weight:600;color:var(--hint);line-height:1.2;max-width:100%;hyphens:auto;-webkit-hyphens:auto}
-.qa-tile-val{font-size:16px;font-weight:700;margin-top:1px}
 /* Copilot «Что делать дальше» */
 .copilot-card{display:flex;align-items:flex-start;gap:11px;background:var(--bg2);border:1px solid var(--border);border-left:3px solid var(--accent);border-radius:var(--radius-lg);padding:12px 12px 12px 13px;margin-bottom:8px;cursor:pointer;box-shadow:var(--shadow);transition:transform .12s,opacity .12s;position:relative}
 .copilot-card:active{transform:scale(.985);opacity:.85}
@@ -1617,7 +1603,6 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
 .resource-actions-quick .btn{text-align:center}
 .resource-actions-trigger{min-width:44px;flex-shrink:0}
 .resource-actions-trigger[hidden]{display:none}
-.bot-card .resource-actions-trigger{position:absolute;top:4px;left:4px}
 .resource-actions summary{display:list-item;align-content:center}
 @media(pointer:coarse){.resource-actions{margin:auto auto max(12px,env(safe-area-inset-bottom))}}
 .crm-client-row{width:100%;border:0;border-bottom:1px solid var(--sep);color:var(--text);font:inherit;text-align:left;cursor:pointer;min-height:60px;background:transparent}
@@ -1657,18 +1642,8 @@ textarea.ff-control{resize:vertical}
 <link rel="stylesheet" href="ui_kit.css">
 <link rel="stylesheet" href="density.css">
 <style>
-  .fleet-registry{margin:12px 14px 0}
-  .fleet-registry summary{min-height:44px;cursor:pointer;overflow-wrap:anywhere}
-  .fleet-registry-title{font-weight:700;font-size:17px}
-  .fleet-registry-subtitle{display:block;color:var(--hint);font-size:var(--fs-md);margin-top:4px}
-  .fleet-registry-controls{display:flex;align-items:end;flex-wrap:wrap;gap:8px;margin:12px 0}
   .fleet-registry-field{display:grid;gap:4px;flex:1 1 125px;min-width:0;font-size:var(--fs-md)}
   .fleet-registry-field input,.fleet-registry-field select{width:100%;min-width:0;min-height:44px;padding:8px;border:1px solid var(--sep);border-radius:8px;background:var(--bg);color:var(--text);font-size:16px}
-  .fleet-registry-attention{display:flex;align-items:center;gap:6px;min-height:44px;font-size:var(--fs-md)}
-  .fleet-registry-attention input{width:18px;height:18px;accent-color:var(--accent)}
-  .fleet-registry-results{list-style:none;padding:0;margin:8px 0}
-  .fleet-registry-results li{padding:9px 0;border-top:1px solid var(--sep);overflow-wrap:anywhere}
-  .fleet-registry-results h3{font-size:var(--fs-base);margin:0}
   .fleet-registry-pager{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
 </style>
 </head>
@@ -11131,15 +11106,8 @@ async function _apiRaw(path, opts={}) {
     // в доступе выглядел как поломка. Без русского текста говорим по коду.
     if (msg && !/[а-яёА-ЯЁ]/.test(String(msg))) msg = null;
     if (!msg) msg = _httpRu(r.status);
-    // Опасная ручка требует код Infragram, а он ещё не задан (запись пароля
-    // 2FA, выгрузка сессии и tdata, код входа). Раньше человек упирался в текст
-    // ошибки и сам искал раздел; теперь предлагаем сразу открыть «Мои входы»,
-    // где код ставится. Отказ оставляет ошибку на месте, как раньше.
-    if (r.status===403 && _j && _j.need_pin_setup) {
-      const e = new Error(msg); e.need_pin_setup = true;
-      if (await askConfirm(msg + '\n\nОткрыть «Мои входы»?')) { e.cancelled = true; closeAllModals(); openDevices(); }
-      throw e;
-    }
+    // Код Infragram ещё не задан — предложить «Мои входы» (screens/app_contact_groups.js).
+    if (r.status===403 && _j && _j.need_pin_setup) throw await pinSetupError(msg);
     // 500 = внутренняя ошибка: пользователю НЕ показываем сырой текст исключения
     // (нечитаемо и потенциальная утечка); деталь остаётся в серверных логах.
     if (r.status === 500) msg = 'Внутренняя ошибка сервиса — попробуйте позже';
