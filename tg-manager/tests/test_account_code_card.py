@@ -89,7 +89,7 @@ const fold=card.slice(foldStart,foldEnd);
 assert(foldStart>=0 && foldEnd>codeButton && fold.includes('Особые действия'));
 assert(!fold.split('>')[0].includes(' open'));
 vm.runInContext('const _API_INFLIGHT=new Map();'+html.slice(html.indexOf('async function api('),html.indexOf('async function _apiRaw(')),ctx);
-vm.runInContext(fs.readFileSync(process.argv[1],'utf8'),ctx);
+{const s=fs.readFileSync(process.argv[1],'utf8'),at=s.indexOf('// ── Код входа для уже подключённого аккаунта');assert(at>0);vm.runInContext(s.slice(at),ctx);}
 (async()=>{
 let pending=ctx.requestAccountLoginCode(7);assert(requests[0].path.endsWith('/7/login_code'));
 requests.shift().resolve({code:'12345'});await pending;
@@ -106,7 +106,7 @@ requests.shift().resolve({code:'67890'});await reopened;assert.equal(els.account
     # «от функции до заголовка раздела» читает тот же текст, что до разбора.
     page = tmp_path / 'index.html'
     page.write_text(html, encoding='utf-8')
-    result = subprocess.run(['node','-e',script,str(root/'mini_app/screens/account_code.js'),str(page),str(root/'mini_app/screens/ui_kit.js')], capture_output=True,text=True,check=False)
+    result = subprocess.run(['node','-e',script,str(root/'mini_app/screens/account_login.js'),str(page),str(root/'mini_app/screens/ui_kit.js')], capture_output=True,text=True,check=False)
     assert result.returncode == 0, result.stderr
 
 
