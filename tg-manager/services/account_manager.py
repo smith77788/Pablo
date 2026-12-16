@@ -2081,6 +2081,18 @@ def _make_client(session_string: str = "", device: dict | None = None, low_risk:
                       _client.session.dc_id, "IPv6" if use_ipv6 else "IPv4")
     except Exception as _e:
         log.warning("acc=%s: не удалось сохранить DC сессии: %s", d.get("id"), _e)
+    # Сторож связи (services/tg_link_watchdog): молчащее подключение
+    # замечается за секунды, Telethon переподключается тем же транспортом и
+    # отправляет висящий запрос заново — операция получает ответ, а не
+    # TimeoutError. Ставится первым, чтобы паузы темпа ниже не считались
+    # «тишиной» подключения.
+    try:
+        from services import tg_link_watchdog as _lw
+        _lw.install(_client, account_id=d.get("id"),
+                    on_dead=lambda: _record_proxy_fail(
+                        d, "link_dead", exc=ConnectionError("подключение молчит")))
+    except Exception as _e:
+        log.warning("acc=%s: сторож связи не установлен: %s", d.get("id"), _e)
     # Пауза Telegram замечается и соблюдается на каждом запросе этого клиента,
     # кто бы и зачем его ни открыл (см. _wrap_client_flood_floor).
     _wrap_client_flood_floor(_client, d.get("id"))
