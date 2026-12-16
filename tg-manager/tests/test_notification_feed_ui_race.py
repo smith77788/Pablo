@@ -12,17 +12,26 @@ def test_notification_count_and_read_state_follow_the_current_render():
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
+const scope = {token:"verified-fixture",proof:"fixture-proof"};
+const noop = () => {};
 const c = {
   URLSearchParams,
   labels: [],
   renderQueue: [],
   waiting: [],
-  document:{querySelectorAll:()=>[]},
+  window:{addEventListener:noop},
+  document:{querySelectorAll:()=>[],addEventListener:noop},
+  _editorAuth:()=>scope,
+  _deviceProof:scope.proof,
   txt:()=>{},
   errHtml:s=>s,
   errRu:String,
   toast:()=>{},
-  api:(url,opt)=>new Promise((res,rej)=>c.waiting.push({url,opt,res,rej})),
+  api:(url,opt)=>{
+    assert.equal(opt?.editorScope,scope,'real handler must bind every request to the fixture proof');
+    return new Promise((res,rej)=>c.waiting.push({url,opt,res,rej}));
+  },
+  _apiRaw:(url,opt)=>c.api(url,opt),
 };
 vm.createContext(c);
 vm.runInContext(fs.readFileSync('mini_app/screens/notifications_feed.js','utf8'), c);
