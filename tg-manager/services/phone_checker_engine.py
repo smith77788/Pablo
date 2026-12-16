@@ -61,10 +61,12 @@ async def check_phones_batch(
             InputPhoneContact(client_id=i, phone=p, first_name="chk", last_name="")
             for i, p in enumerate(phones)
         ]
-        imported = await asyncio.wait_for(
-            client(ImportContactsRequest(contacts=contacts)),
-            timeout=_ACTION_TIMEOUT,
-        )
+        _req = ImportContactsRequest(contacts=contacts)
+        # Очередь предохранителя темпа (контакты: 30 с) — до таймаута, иначе
+        # интервал выглядит как «Telegram не ответил».
+        from services.account_manager import pace_turn
+        await pace_turn(client, _req)
+        imported = await asyncio.wait_for(client(_req), timeout=_ACTION_TIMEOUT)
 
         # Строим map phone → user
         phone_to_user: dict[str, Any] = {}
