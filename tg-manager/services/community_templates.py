@@ -22,6 +22,8 @@ import json
 import re
 from typing import Any
 
+from services import community_i18n as ci
+
 # ── Ограничения Telegram и формата ───────────────────────────────────────────
 # Длины — из документации Bot API: название чата до 128 символов, описание до
 # 255, название топика до 128, текст сообщения до 4096.
@@ -1058,9 +1060,15 @@ def validate_config(raw: Any) -> dict[str, Any]:
             mod[k] = bool(v)
     cfg["moderation"] = mod
     nav = raw.get("navigation") if isinstance(raw.get("navigation"), dict) else {}
+    lang = ci.norm_lang(raw.get("lang"), ci.DEFAULT_LANG)
+    cfg["lang"] = lang
+    nav_title = _s(nav.get("title"), 200)
+    if not nav_title or ci.is_default_nav_title(nav_title):
+        # Системный заголовок следует за языком сообщества; свой — остаётся.
+        nav_title = ci.t(lang, "nav_title")
     cfg["navigation"] = {"enabled": bool(nav.get("enabled", True)),
                          "pin": bool(nav.get("pin", True)),
-                         "title": _s(nav.get("title") or "🧭 Навигация", 200)}
+                         "title": nav_title}
     secs = raw.get("sections")
     if not isinstance(secs, list) or not secs:
         raise ConfigError("Нужен хотя бы один раздел")
@@ -1119,6 +1127,9 @@ def validate_config(raw: Any) -> dict[str, Any]:
             "posts": posts, "closed": bool(s.get("closed")), "general": general,
             "icon_color": color, "enabled": bool(s.get("enabled", True)),
             "listing_kind": lk if lk in ("offer", "request", "service", "job", "project", "partnership") else "",
+            # Свой язык раздела; совпадающий с языком сообщества хранится пустым,
+            # чтобы смена языка сообщества переводила и такие разделы.
+            "lang": "" if ci.norm_lang(s.get("lang")) == lang else ci.norm_lang(s.get("lang")),
         })
     if generals > 1:
         raise ConfigError("Общим (General) может быть только один раздел")
@@ -1138,16 +1149,18 @@ def topic_title(section: dict[str, Any]) -> str:
     return (f"{em} {t}" if em else t)[:MAX_TOPIC_TITLE]
 
 
-def section_intro(section: dict[str, Any]) -> str:
-    """Первое сообщение раздела: назначение, правила публикации, приветствие."""
+def section_intro(section: dict[str, Any], lang: str = ci.DEFAULT_LANG) -> str:
+    """Первое сообщение раздела: назначение, правила публикации, приветствие.
+
+    Подписи — на языке раздела (`lang`); по-русски текст тот же, что до языков."""
     parts = [topic_title(section)]
     if section.get("description"):
         parts += ["", section["description"]]
     if section.get("purpose") and section.get("purpose") != section.get("description"):
-        parts += ["", "Назначение: " + section["purpose"]]
+        parts += ["", ci.t(lang, "purpose") + ": " + section["purpose"]]
     rules = section.get("rules") or []
     if rules:
-        parts += ["", "Правила раздела:"] + [f"• {r}" for r in rules]
+        parts += ["", ci.t(lang, "section_rules") + ":"] + [f"• {r}" for r in rules]
     if section.get("welcome"):
         parts += ["", section["welcome"]]
     return "\n".join(parts)[:MAX_MESSAGE]

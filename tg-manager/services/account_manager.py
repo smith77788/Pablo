@@ -8223,6 +8223,72 @@ async def create_forum_supergroup(
     return res
 
 
+async def add_bot_as_forum_admin(
+    session_string: str,
+    channel_id: int | str,
+    bot_username: str,
+    _acc: dict | None = None,
+    access_hash: int = 0,
+) -> dict:
+    """Добавить бота в супергруппу и выдать ему права админа форум-сообщества.
+
+    Для Community Builder: владелец создаёт группу своим аккаунтом, а
+    разворачивает её основной бот Infragram — значит бот должен стать
+    администратором с правами на профиль, темы, закрепы, удаление и блокировки
+    (ровно community_builder.REQUIRED_BOT_RIGHTS) и правом звать участников.
+
+    Бот резолвится ПО USERNAME: аккаунт-создатель бота ещё не видел, поэтому
+    get_input_entity(PeerUser(id)) на голом id не сработал бы (нет access_hash),
+    а username Telegram разрешает всегда. Вступление бота и выдача прав — один
+    клиент.
+
+    Возвращает {ok, bot_id?, error?}. Повторный вызов безопасен: бот уже в
+    группе — InviteToChannel это переживает, права переустанавливаются."""
+    if not session_string:
+        return {"ok": False, "error": "session_str отсутствует"}
+    uname = (bot_username or "").lstrip("@").strip()
+    if not uname:
+        return {"ok": False, "error": "не задан username бота"}
+    from telethon.tl.functions.channels import EditAdminRequest, InviteToChannelRequest
+    from telethon.tl.types import ChatAdminRights
+
+    client = _make_client(session_string, _acc)
+    try:
+        await asyncio.wait_for(client.connect(), timeout=_CONNECT_TIMEOUT)
+        channel = await _resolve_channel_peer(client, channel_id, access_hash)
+        bot = await asyncio.wait_for(client.get_input_entity(uname), timeout=_OP_TIMEOUT)
+        bot_id = int(getattr(bot, "user_id", 0) or 0)
+        try:
+            await asyncio.wait_for(
+                client(InviteToChannelRequest(channel=channel, users=[bot])), timeout=_OP_TIMEOUT)
+        except Exception as e:
+            # Уже участник — не ошибка; остальное пробрасываем.
+            if "USER_ALREADY_PARTICIPANT" not in str(e).upper().replace(" ", "_"):
+                raise
+        await asyncio.sleep(1.2)   # дать вступлению зарегистрироваться до выдачи прав
+        rights = ChatAdminRights(
+            post_messages=False, edit_messages=False, delete_messages=True,
+            ban_users=True, invite_users=True, pin_messages=True, add_admins=False,
+            manage_call=False, other=True, change_info=True, anonymous=False,
+            manage_topics=True,
+        )
+        await asyncio.wait_for(client(EditAdminRequest(
+            channel=channel, user_id=bot, admin_rights=rights, rank="")), timeout=_OP_TIMEOUT)
+        log.info("add_bot_as_forum_admin: бот @%s админ в %s", uname, channel_id)
+        return {"ok": True, "bot_id": bot_id}
+    except Exception as e:
+        from telethon.errors import FloodWaitError
+        if isinstance(e, FloodWaitError):
+            return {"ok": False, "error": f"FloodWait {e.seconds}с", "flood_wait": e.seconds}
+        log.warning("add_bot_as_forum_admin error bot=@%s chan=%s: %s", uname, channel_id, e)
+        return {"ok": False, "error": str(e)[:200]}
+    finally:
+        try:
+            await safe_disconnect(client)
+        except Exception:
+            log_exc_swallow(log, "Сбой в add_bot_as_forum_admin")
+
+
 async def forward_new_posts(
     session_string: str,
     source_channel_id: int | str,

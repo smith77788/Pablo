@@ -51,6 +51,11 @@ HELP_TEXT = """\
 """
 
 
+# Команды, меняющие доступ: только владелец (BotState.is_owner). Смена
+# модели (/model <id>) — тоже: это расходы владельца; просмотр — всем.
+_OWNER_COMMANDS = frozenset({"/grant", "/revoke"})
+
+
 class AssistantBot:
     def __init__(self) -> None:
         self.state = BotState()
@@ -258,6 +263,11 @@ class AssistantBot:
         parts = text.split()
         cmd = parts[0].split("@")[0].lower()
         args = parts[1:]
+
+        owner_only = cmd in _OWNER_COMMANDS or (cmd == "/model" and args)
+        if owner_only and not self.state.is_owner(user_id):
+            tg.send_message(chat_id, "⛔ Эта команда только для владельца бота.")
+            return
 
         if cmd == "/start":
             tg.send_message(chat_id, "Привет! Я Pablo — твой ассистент. 🤝\n\n" + HELP_TEXT)

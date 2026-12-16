@@ -6550,14 +6550,19 @@ async def shutdown(
             # done_items=0 — как на всех путях возврата в очередь: исполнитель
             # считает прогресс заново, пропуская уже взятые цели по
             # operation_log (иначе класс «done > total»).
+            # claimed_by=$3: только СВОИ. Операцию, которую уже перехватил
+            # другой исполнитель (наш пульс истёк), возврат в очередь отнял бы
+            # у живого хозяина — и её взял бы третий: двойное исполнение.
             """UPDATE operation_queue
                   SET status='pending', started_at=NULL, done_items=0,
                       -- остановка воркера: следующий подхватит с чистого листа
-                      acct_wait_since=NULL,
+                      acct_wait_since=NULL, claimed_by=NULL,
                       last_error=$2
-                WHERE id = ANY($1::bigint[]) AND status='running'""",
+                WHERE id = ANY($1::bigint[]) AND status='running'
+                  AND claimed_by IS NOT DISTINCT FROM $3""",
             [int(i) for i in op_ids],
             op_status.REQUEUE_ON_SHUTDOWN,
+            _WORKER_ID,
             log_ctx="[shutdown_requeue]",
         )
         try:
@@ -7458,6 +7463,7 @@ def _build_dispatch() -> dict:
         "group_announce": _exec_group_announce,
         "community_add_channel": _exec_community_add_channel,
         "community_liven": _exec_community_liven,
+        "community_create_group": _exec_community_create_group,
         "community_deploy": _exec_community_deploy,
         "community_publish": _exec_community_publish,
         "community_club_invites": _exec_community_club_invites,
@@ -21807,6 +21813,148 @@ async def _community_tg():
     from services import community_builder as cb
     sess = aiohttp.ClientSession()
     return sess, cb.BotApiTelegram(sess, BOT_TOKEN)
+
+
+async def _exec_community_create_group(
+    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
+) -> dict:
+    """Community Builder: создать супергруппу-форум аккаунтом владельца, ввести
+    основной бот администратором и привязать сообщество по шаблону.
+
+    Необратимое создание отмечается строкой cb_create_receipts ДО вызова
+    Telegram (см. services/community_builder); повтор после обрыва второй группы
+    не делает. После создания ставит в очередь развёртывание (community_deploy),
+    чей журнал cb_deploy_items уже держит идемпотентность тем и сообщений."""
+    from services import account_manager
+    from services import community_builder as cb
+    from services import community_templates as ct
+    from services import community_i18n as ci
+    from services import community_translate as ctr
+    from services import community_society as soc
+    from services import operation_bus
+    from services import brand_injection
+
+    template_key = str(params.get("template_key") or "infragram_society")
+    lang = ci.norm_lang(params.get("lang"))
+    title = str(params.get("title") or "").strip()[:ct.MAX_CHAT_TITLE]
+    about = str(params.get("description") or "").strip()[:ct.MAX_CHAT_DESCRIPTION]
+    want_acc = params.get("account_id")
+
+    receipt = await cb.create_receipt(pool, op_id)
+    if receipt and receipt.get("status") == "created" and receipt.get("community_id"):
+        # Повтор уже успешной операции: группа есть, добиваем только очередь
+        # развёртывания (её постановка идемпотентна по времени).
+        await operation_bus.submit(pool, owner_id, "community_deploy",
+                                   {"community_id": int(receipt["community_id"])})
+        return {"status": "done", "ok": 1,
+                "summary": "🏛 Группа уже создана, развёртывание в очереди"}
+    if receipt and not receipt.get("tg_chat_id"):
+        # Строка 'creating' без chat_id — обрыв между вызовом и записью. Была ли
+        # группа создана, неизвестно; второй раз не создаём.
+        return {"status": "failed", "failed": 1,
+                "summary": "🏛 Создание группы было прервано. Проверьте список групп в Telegram "
+                           "и запустите создание заново, если группы нет."}
+
+    # Шаблон (при необходимости переведённый на язык сообщества) готовим ДО
+    # создания группы: сбой перевода не должен оставить пустую группу.
+    tpl = await cb.get_template(pool, owner_id, template_key)
+    if not tpl:
+        return {"status": "failed", "failed": 1, "summary": "⚠️ Шаблон сообщества не найден"}
+    config = None
+    if lang and ci.community_lang(tpl) != lang:
+        try:
+            config = await ctr.translate_template(pool, owner_id, tpl, lang)
+        except ct.ConfigError as e:
+            return {"status": "failed", "failed": 1, "summary": f"⚠️ Перевод шаблона: {e}"}
+    cfg = ct.validate_config(config or tpl)
+    if not title:
+        title = cfg["group"]["title"] or "Сообщество"
+
+    # Аккаунт владельца: выбранный или здоровый из его пула (карантин уважаем).
+    accounts = await resource_selector.select_all_active(
+        pool, owner_id, include_ids=[int(want_acc)] if want_acc else None,
+        action_type="create_channel", respect_quarantine=True)
+    if not accounts:
+        return {"status": "failed", "failed": 1,
+                "summary": "⚠️ Нет доступного аккаунта для создания группы. "
+                           "Добавьте аккаунт или снимите карантин и повторите."}
+    claimed = await try_claim_accounts([int(a["id"]) for a in accounts])
+    acc = next((dict(a) for a in accounts if int(a["id"]) in set(claimed)), None)
+    if not acc:
+        return {"status": "requeue", "summary": "Аккаунт занят другой операцией — повторю позже"}
+
+    sess, tg = await _community_tg()
+    try:
+        from config import BOT_TOKEN
+        bot_id = int(str(BOT_TOKEN).split(":", 1)[0])
+        try:
+            me = await tg.call("getMe")
+            bot_username = me.get("username") or ""
+        except cb.TgError:
+            bot_username = ""
+        if not bot_username:
+            return {"status": "failed", "failed": 1, "summary": "⚠️ Не удалось определить бота Infragram"}
+
+        # Отметка создания ДО необратимого вызова.
+        if not await cb.claim_create(pool, op_id, owner_id, int(acc["id"]), title):
+            return {"status": "failed", "failed": 1, "summary": "🏛 Создание уже выполняется"}
+        # Полоса из четырёх шагов: группа → форум и бот-админ → привязка →
+        # очередь развёртывания. Создание идёт через несколько RPC Telegram и
+        # занимает время — без движущейся полосы владелец не отличит работу от
+        # зависания (см. _mark_progress).
+        await _safe_execute(
+            pool, "UPDATE operation_queue SET total_items=$1 WHERE id=$2", 4, op_id,
+            log_ctx=f"[cb_create_group op={op_id}]")
+        try:
+            brand = await brand_injection.is_user_free_tier(pool, owner_id)
+        except Exception:
+            brand = False
+        res = await account_manager.create_forum_supergroup(
+            acc["session_str"], title, about=about, _acc=acc, brand_promo=brand)
+        chat_id = res.get("channel_id") if isinstance(res, dict) else None
+        if not chat_id or res.get("error"):
+            await cb.settle_create(pool, op_id, error=str((res or {}).get("error") or "группа не создана"))
+            return {"status": "failed", "failed": 1,
+                    "summary": f"⚠️ Группа не создана: {str((res or {}).get('error') or 'ошибка Telegram')[:120]}"}
+        # Супергруппа Telegram хранится как -100<channel_id> в Bot API.
+        tg_chat_id = int(f"-100{chat_id}")
+        await cb.settle_create(pool, op_id, tg_chat_id=tg_chat_id)
+        await _mark_progress(pool, op_id, 1)
+
+        if not res.get("forum"):
+            # Форум не включился — без тем развернуть сообщество нельзя.
+            await cb.settle_create(pool, op_id, tg_chat_id=tg_chat_id,
+                                   error="форум-режим не включился")
+            return {"status": "partial", "ok": 1, "failed": 1,
+                    "summary": "🏛 Группа создана, но «Темы» не включились. Включите их в настройках "
+                               "группы вручную, затем привяжите группу через «Проверить группу»."}
+
+        admin = await account_manager.add_bot_as_forum_admin(
+            acc["session_str"], chat_id, bot_username, _acc=acc)
+        if not admin.get("ok"):
+            await cb.settle_create(pool, op_id, tg_chat_id=tg_chat_id,
+                                   error="бот не стал админом: " + str(admin.get("error"))[:120])
+            return {"status": "partial", "ok": 1, "failed": 1,
+                    "summary": "🏛 Группа создана, но бот не получил права администратора "
+                               f"({str(admin.get('error'))[:80]}). Выдайте их вручную и привяжите группу."}
+        await _mark_progress(pool, op_id, 2)
+
+        chat_info = {"title": title, "description": about, "is_forum": True,
+                     "created_by": "community_builder", "account_id": int(acc["id"])}
+        com = await cb.create_community(pool, owner_id, tg_chat_id, template_key,
+                                        chat_info=chat_info,
+                                        overrides={"title": title, "description": about or None},
+                                        config=config)
+        await soc.kb_seed_from_config(pool, com["id"], com["config"])
+        await cb.settle_create(pool, op_id, tg_chat_id=tg_chat_id, community_id=int(com["id"]))
+        await _mark_progress(pool, op_id, 3)
+        await operation_bus.submit(pool, owner_id, "community_deploy", {"community_id": int(com["id"])})
+        await _mark_progress(pool, op_id, 4)
+        return {"status": "done", "ok": 1, "community_id": int(com["id"]),
+                "summary": f"🏛 Группа «{title}» создана, бот — администратор, развёртывание в очереди"}
+    finally:
+        await sess.close()
+        await release_accounts([int(acc["id"])])
 
 
 async def _exec_community_deploy(

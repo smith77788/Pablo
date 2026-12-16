@@ -11,6 +11,8 @@
 from __future__ import annotations
 
 import json
+import asyncio
+import os
 from datetime import datetime, timezone
 from typing import Any
 
@@ -22,11 +24,14 @@ def setup_routes(app: web.Application, pool) -> None:
     from services import community_ai as cai
     from services import community_builder as cb
     from services import community_designer as cdz
+    from services import community_i18n as ci
+    from services import community_translate as ctr
     from services import community_exchange as ex
     from services import community_trust as trust
     from services import community_ventures as cv
     from services import community_agents as cag
     from services import community_brain as brain
+    from services import community_brain_import as brain_import
     from services import community_graph as cg
     from services import community_opportunities as opp
     from services import community_society as soc
@@ -112,11 +117,21 @@ def setup_routes(app: web.Application, pool) -> None:
                 bot_username = await _bot_username(tg)
             finally:
                 await sess.close()
+            acc_rows = await pool.fetch(
+                "SELECT id, phone, first_name, username FROM tg_accounts "
+                "WHERE owner_id=$1 AND is_active AND session_str IS NOT NULL "
+                "ORDER BY last_used DESC NULLS LAST LIMIT 100", uid)
+            accounts = [{"id": r["id"],
+                         "label": (r["first_name"] or "").strip()
+                                  or ("@" + r["username"] if r["username"] else "")
+                                  or r["phone"] or f"#{r['id']}"}
+                        for r in acc_rows]
             return _json_resp({"communities": communities, "candidates": candidates,
                                "templates": await cb.list_templates(pool, uid),
                                "bot_username": bot_username, "parts": cb.PARTS,
                                "required_rights": list(cb.REQUIRED_BOT_RIGHTS.values()),
-                               "kinds": ct.TEMPLATE_KINDS})
+                               "kinds": ct.TEMPLATE_KINDS, "langs": ci.catalog(),
+                               "default_lang": ci.DEFAULT_LANG, "accounts": accounts})
         except Exception:
             log.exception("cb_overview uid=%s", uid)
             return _err(_INTERNAL_ERROR, 500)
@@ -163,7 +178,8 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             cfg = await cdz.design(uid, str(data.get("text") or ""), base_key=str(data.get("base") or ""),
                                    min_sections=_int(data.get("min_sections"), 5) or 5,
-                                   max_sections=_int(data.get("max_sections"), 14) or 14)
+                                   max_sections=_int(data.get("max_sections"), 14) or 14,
+                                   lang=ci.norm_lang(data.get("lang"), ci.DEFAULT_LANG))
         except ct.ConfigError as e:
             return _err(str(e), 400)
         except Exception:
@@ -240,12 +256,23 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("; ".join(info.get("problems") or ["Группа недоступна боту"]), 400)
         if not info.get("owner_is_admin"):
             return _err("Вы не администратор этой группы", 403)
+        lang = ci.norm_lang(data.get("lang"))
         try:
+            config = None
+            if lang:
+                # Шаблон на другом языке переводится ДО записи: сообщество
+                # появляется сразу на нужном языке или не появляется вовсе.
+                tpl = await cb.get_template(pool, uid, tkey)
+                if not tpl:
+                    return _err("Шаблон не найден", 404)
+                if ci.community_lang(tpl) != lang:
+                    config = await ctr.translate_template(pool, uid, tpl, lang)
             com = await cb.create_community(
                 pool, uid, int(info["chat_id"]), tkey,
                 chat_info={k: info.get(k) for k in ("title", "username", "description", "is_forum",
                                                     "missing_rights", "problems")},
-                overrides={"title": data.get("title"), "description": data.get("description")})
+                overrides={"title": data.get("title"), "description": data.get("description")},
+                config=config)
             await soc.kb_seed_from_config(pool, com["id"], com["config"])
         except ct.ConfigError as e:
             return _err(str(e), 400)
@@ -266,7 +293,7 @@ def setup_routes(app: web.Application, pool) -> None:
                  "failed": sum(1 for r in ledger.values() if r["status"] == "failed"),
                  "claimed": sum(1 for r in ledger.values() if r["status"] == "claimed")}
         return _json_resp({"community": com, "ledger_stats": stats,
-                           "permission_labels": ct.PERMISSION_LABELS})
+                           "permission_labels": ct.PERMISSION_LABELS, "langs": ci.catalog()})
 
     async def cb_config_put(request: web.Request) -> web.Response:
         uid, cid, bad = await _own_cb_community(request)
@@ -277,6 +304,41 @@ def setup_routes(app: web.Application, pool) -> None:
         except ct.ConfigError as e:
             return _err(str(e), 400)
         return _json_resp({"ok": True, "config": cfg})
+
+    async def cb_translate(request: web.Request) -> web.Response:
+        """Перевод конфигурации из редактора: всё сообщество, один раздел или
+        языковые версии разделов. Ничего не сохраняет и в Telegram не ходит —
+        экран получает конфигурацию, показывает её и сохраняет как обычную
+        правку, а темы в группе меняет развёртывание (на месте, по ключам)."""
+        uid, cid, bad = await _own_cb_community(request)
+        if bad:
+            return bad
+        data = await _body(request)
+        lang = ci.norm_lang(data.get("lang"))
+        if not lang:
+            return _err("Выберите язык", 400)
+        raw = data.get("config")
+        if not isinstance(raw, dict):
+            raw = (await cb.get_community(pool, uid, cid) or {}).get("config") or {}
+        mode = str(data.get("mode") or "all")
+        try:
+            if mode == "all":
+                cfg = await ctr.translate_config(pool, uid, raw, lang)
+                added: list[str] = []
+            elif mode == "section":
+                cfg = await ctr.translate_section(pool, uid, raw, str(data.get("key") or ""), lang)
+                added = []
+            elif mode == "versions":
+                keys = [str(k) for k in (data.get("keys") or [])][:ct.MAX_SECTIONS]
+                cfg, added = await ctr.add_language_versions(pool, uid, raw, keys, lang)
+            else:
+                return _err("Неизвестное действие перевода", 400)
+        except ct.ConfigError as e:
+            return _err(str(e), 400)
+        except Exception:
+            log.exception("cb_translate uid=%s cid=%s", uid, cid)
+            return _err(_INTERNAL_ERROR, 500)
+        return _json_resp({"ok": True, "config": cfg, "added": added, "lang_label": ci.label(lang)})
 
     async def cb_apply_template(request: web.Request) -> web.Response:
         uid, cid, bad = await _own_cb_community(request)
@@ -300,6 +362,38 @@ def setup_routes(app: web.Application, pool) -> None:
         except ct.ConfigError as e:
             return _err(str(e), 400)
         return _json_resp({"ok": True, **res})
+
+    async def cb_create_group(request: web.Request) -> web.Response:
+        """«Создать группу за меня»: ставит операцию, которая аккаунтом владельца
+        создаёт форум-супергруппу, вводит бота администратором и запускает
+        развёртывание. Само создание необратимо и выполняется воркером —
+        поэтому только по явному действию владельца (эта ручка) и с отметкой
+        идемпотентности внутри операции."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        data = await _body(request)
+        tkey = str(data.get("template_key") or "infragram_society")
+        if not await cb.get_template(pool, uid, tkey):
+            return _err("Шаблон не найден", 404)
+        has_acc = await _safe_fetchval(
+            pool, "SELECT 1 FROM tg_accounts WHERE owner_id=$1 AND is_active AND session_str IS NOT NULL LIMIT 1", uid)
+        if not has_acc:
+            return _err("Нет активного аккаунта: добавьте аккаунт, которым бот создаст группу", 400)
+        params = {"template_key": tkey, "lang": ci.norm_lang(data.get("lang")),
+                  "title": str(data.get("title") or "").strip()[:128],
+                  "description": str(data.get("description") or "").strip()[:255]}
+        acc_id = _int(data.get("account_id"))
+        if acc_id is not None:
+            if not await _safe_fetchval(
+                    pool, "SELECT 1 FROM tg_accounts WHERE id=$1 AND owner_id=$2 AND is_active", acc_id, uid):
+                return _err("Аккаунт не найден", 404)
+            params["account_id"] = acc_id
+        try:
+            op_id = await _submit(uid, "community_create_group", params)
+        except PermissionError as exc:
+            return _err(str(exc), 403)
+        return _json_resp({"ok": True, "op_id": op_id})
 
     def _only_force(data: dict[str, Any]) -> tuple[list[str] | None, list[str] | None]:
         only = [p for p in (data.get("only") or []) if p in cb.PARTS] or None
@@ -859,7 +953,133 @@ def setup_routes(app: web.Application, pool) -> None:
         com = await cb.get_community(pool, uid, cid)
         s = cai.merge_settings(com.get("ai_settings"))
         return _json_resp({"stats": await brain.stats(pool, com), "brain_sections": s.get("brain_sections") or [],
-                           "experts": await brain.experts(pool, cid, limit=20)})
+                           "experts": await brain.experts(pool, cid, limit=20),
+                           "imports": await brain_import.list_sources(pool, cid),
+                           "import_max_bytes": brain_import.MAX_UPLOAD_BYTES,
+                           "import_enabled": os.getenv("CB_ARCHIVE_UPLOAD_ENABLED", "0") == "1"})
+
+    async def cb_brain_upload(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own_cb_community(request)
+        if bad:
+            return bad
+        # Enable only after all pre-import-consent workers have stopped.
+        if os.getenv("CB_ARCHIVE_UPLOAD_ENABLED", "0") != "1":
+            return _err("Импорт временно недоступен: обновление обработчиков ещё не завершено.", 503)
+        if request.content_type != "multipart/form-data":
+            return _err("Выберите JSON-файл экспорта Telegram Desktop.", 415)
+        lock_key = f"cb-brain-import:{uid}"
+        try:
+            async with pool.acquire(timeout=5) as conn:
+                locked = await conn.fetchval("SELECT pg_try_advisory_lock(hashtextextended($1::text,0))", lock_key)
+                if not locked:
+                    return _err("Загрузка архива уже идёт. Дождитесь её завершения.", 409)
+                try:
+                    async with asyncio.timeout(120):
+                        reader = await request.multipart()
+                        consent, payload, found, fields = False, bytearray(), False, set()
+                        while (part := await reader.next()) is not None:
+                            if part.name not in {"file", "consent"} or part.name in fields:
+                                return _err("Нужен один файл архива и подтверждение разрешения.", 400)
+                            fields.add(part.name)
+                            if part.name == "consent":
+                                value = await part.read_chunk(8192)
+                                if not part.at_eof():
+                                    return _err("Неверное подтверждение разрешения.", 400)
+                                consent = value == b"true"
+                            else:
+                                found = True
+                                while chunk := await part.read_chunk(65536):
+                                    if len(payload) + len(chunk) > brain_import.MAX_UPLOAD_BYTES:
+                                        return _err("Архив больше 25 МБ. Экспортируйте историю частями по датам.", 413)
+                                    payload.extend(chunk)
+                        if not consent:
+                            return _err("Подтвердите разрешение владельца на использование архива.", 400)
+                        if not found or not payload:
+                            return _err("Выберите непустой JSON-файл архива.", 400)
+                        try:
+                            async with conn.transaction():
+                                owned = await conn.fetchval(
+                                    "SELECT id FROM cb_communities WHERE id=$1 AND owner_id=$2 FOR SHARE", cid, uid)
+                                if not owned:
+                                    return _err("Сообщество не найдено.", 404)
+                                result = await brain_import.import_export(pool, cid, bytes(payload), connection=conn, hold=True)
+                        except ValueError as exc:
+                            return _err(str(exc), 400)
+                        finally:
+                            payload.clear()
+                    return _json_resp({"ok": True, "import": result})
+                finally:
+                    await conn.execute("SELECT pg_advisory_unlock(hashtextextended($1::text,0))", lock_key)
+        except (ValueError, AssertionError, UnicodeError):
+            return _err("Не удалось прочитать форму загрузки. Выберите JSON-файл заново.", 400)
+        except web.HTTPRequestEntityTooLarge:
+            return _err("Архив больше 25 МБ. Экспортируйте историю частями по датам.", 413)
+        except TimeoutError:
+            return _err("Загрузка заняла слишком много времени. Проверьте список архивов и повторите.", 408)
+        except Exception:
+            log.warning("cb_brain_upload: сохранить архив не удалось")
+            return _err(_INTERNAL_ERROR, 500)
+
+    async def cb_brain_import_schedule(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own_cb_community(request)
+        if bad:
+            return bad
+        data = await _body(request)
+        if data.get("pause") is True:
+            async with pool.acquire() as conn, conn.transaction():
+                if not await conn.fetchval("SELECT id FROM cb_communities WHERE id=$1 AND owner_id=$2 FOR SHARE", cid, uid):
+                    return _err("Сообщество не найдено.", 404)
+                sources = await conn.fetch("SELECT id FROM cb_brain_sources WHERE community_id=$1 FOR UPDATE", cid)
+                for source in sources:
+                    sid = source["id"]
+                    await conn.execute(
+                        """INSERT INTO cb_agent_actions(community_id,agent_key,kind,title,payload,dedup_key)
+                           VALUES($1,'_brain_import_progress','note','Архив приостановлен',$2::jsonb,$3)
+                           ON CONFLICT (community_id,agent_key,dedup_key) WHERE dedup_key IS NOT NULL
+                           DO UPDATE SET status='proposed'""", cid, json.dumps({"source_id": sid}), f"import-hold:{sid}")
+                    await conn.execute("UPDATE cb_brain_imported SET processed_at='infinity' WHERE source_id=$1 AND processed_at IS NULL", sid)
+            return _json_resp({"ok": True, "paused": True})
+        if data.get("consent") is not True:
+            return _err("Подтвердите передачу текста выбранной ИИ-модели для разбора.", 400)
+        if not await pool.fetchval(
+                """SELECT 1 FROM cb_brain_imported i JOIN cb_brain_sources s ON s.id=i.source_id
+                   WHERE s.community_id=$1 AND (i.processed_at IS NULL OR i.processed_at=\'infinity\') LIMIT 1""", cid):
+            return _err("Нет необработанных сообщений. Сначала загрузите архив.", 409)
+        async with pool.acquire() as conn, conn.transaction():
+            if not await conn.fetchval("SELECT id FROM cb_communities WHERE id=$1 AND owner_id=$2 FOR SHARE", cid, uid):
+                return _err("Сообщество не найдено.", 404)
+            await conn.fetch("SELECT id FROM cb_brain_sources WHERE community_id=$1 FOR UPDATE", cid)
+            await conn.execute(
+                """UPDATE cb_agent_actions SET status='applied' WHERE community_id=$1
+                   AND agent_key='_brain_import_progress' AND dedup_key LIKE 'import-hold:%'""", cid)
+            await conn.execute(
+                """UPDATE cb_brain_imported SET processed_at=NULL WHERE processed_at='infinity'
+                   AND source_id IN (SELECT id FROM cb_brain_sources WHERE community_id=$1)""", cid)
+            await cag.configure(conn, cid, "knowledge_curator",
+                                {"enabled": True, "autonomy": "review", "every_hours": 1})
+            await conn.execute(
+                "UPDATE cb_agents SET last_run_at=NULL WHERE community_id=$1 AND agent_key='knowledge_curator'", cid)
+        return _json_resp({"ok": True, "scheduled": True, "every_hours": 1, "max_threads": 30})
+
+    async def cb_brain_import_delete(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own_cb_community(request)
+        if bad:
+            return bad
+        sid = _int(request.match_info.get("sid"), 0) or 0
+        if sid <= 0 or sid >= 2**63:
+            return _err("Неверный идентификатор архива.", 400)
+        async with pool.acquire() as conn, conn.transaction():
+            if not await conn.fetchval("SELECT id FROM cb_communities WHERE id=$1 AND owner_id=$2 FOR SHARE", cid, uid):
+                return _err("Сообщество не найдено.", 404)
+            owned = await conn.fetchval(
+                "SELECT id FROM cb_brain_sources WHERE id=$1 AND community_id=$2 FOR UPDATE", sid, cid)
+            if not owned:
+                return _err("Архив не найден.", 404)
+            await conn.execute(
+                """DELETE FROM cb_agent_actions WHERE community_id=$1 AND payload->>'source_id'=$2
+                   AND (status='proposed' OR agent_key='_brain_import_progress')""", cid, str(sid))
+            await conn.execute("DELETE FROM cb_brain_sources WHERE id=$1 AND community_id=$2", sid, cid)
+        return _json_resp({"ok": True})
 
     async def cb_brain_ask(request: web.Request) -> web.Response:
         uid, cid, bad = await _own_cb_community(request)
@@ -1216,9 +1436,11 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/cb/design", cb_design)
     app.router.add_post("/api/miniapp/cb/inspect", cb_inspect)
     app.router.add_post("/api/miniapp/cb/community", cb_create)
+    app.router.add_post("/api/miniapp/cb/create_group", cb_create_group)
     app.router.add_get("/api/miniapp/cb/community/{cid}", cb_get)
     app.router.add_put("/api/miniapp/cb/community/{cid}/config", cb_config_put)
     app.router.add_post("/api/miniapp/cb/community/{cid}/apply_template", cb_apply_template)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/translate", cb_translate)
     app.router.add_post("/api/miniapp/cb/community/{cid}/save_as_template", cb_save_as_template)
     app.router.add_post("/api/miniapp/cb/community/{cid}/preview", cb_preview)
     app.router.add_post("/api/miniapp/cb/community/{cid}/deploy", cb_deploy)
@@ -1265,6 +1487,9 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/cb/community/{cid}/intro", cb_intro_create)
     app.router.add_post("/api/miniapp/cb/community/{cid}/intro/{iid}/outcome", cb_intro_outcome)
     app.router.add_get("/api/miniapp/cb/community/{cid}/brain", cb_brain)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/brain/import", cb_brain_upload)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/brain/import/schedule", cb_brain_import_schedule)
+    app.router.add_delete("/api/miniapp/cb/community/{cid}/brain/import/{sid}", cb_brain_import_delete)
     app.router.add_post("/api/miniapp/cb/community/{cid}/brain/ask", cb_brain_ask)
     app.router.add_post("/api/miniapp/cb/community/{cid}/brain/sections", cb_brain_sections)
     app.router.add_get("/api/miniapp/cb/community/{cid}/agents", cb_agents)

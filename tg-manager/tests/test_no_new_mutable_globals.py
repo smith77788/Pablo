@@ -256,6 +256,7 @@ PROCESS_LOCAL: dict[str, str] = {
     "services/flood_guard.py:_windows": "скользящее окно скорости новых подписчиков по боту (детектор всплеска); process-local, потеря при рестарте безвредна",
     "services/flood_guard.py:_config_cache": "TTL-кэш конфига защиты по боту; расхождение реплик безвредно (кэш истекает за 30с, источник правды — БД)",
     "services/restrict_bot_usage.py:_proven_cache": "кэш доказанных людей по боту (RBU); расхождение реплик безвредно — не нашёл в кэше, читает bot_users.proven_human, источник правды — БД",
+    "services/restrict_bot_usage.py:_desc_state": "кэш желаемого состояния описания бота (RBU); источник правды — bot_flood_config.rbu_description_blanked, при неизвестном читается из БД; расхождение реплик безвредно, описание всё равно гасит тот процесс, что поллит бота",
     "services/bg_tasks.py:_bg_tasks": "ссылки на задачи, чтобы их не собрал GC",
     "services/bot_api.py:_semaphore": "asyncio.Semaphore",
     "services/broadcaster.py:_running": "asyncio.Task запущенных рассылок",

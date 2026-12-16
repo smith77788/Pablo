@@ -58,6 +58,16 @@ public class MainActivity extends AppCompatActivity {
         s.setMediaPlaybackRequiresUserGesture(false);
         s.setLoadWithOverviewMode(true);
         s.setUseWideViewPort(true);
+        // Веб-приложение живёт только на сервере: доступ WebView к файлам и
+        // content:// не нужен, а на Android 8–10 он включён по умолчанию.
+        // Страница с XSS или подменённая ссылка читала бы через него файлы
+        // приложения, включая хранилище с токеном устройства.
+        s.setAllowFileAccess(false);
+        s.setAllowContentAccess(false);
+        s.setAllowFileAccessFromFileURLs(false);
+        s.setAllowUniversalAccessFromFileURLs(false);
+        s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        s.setSafeBrowsingEnabled(true);
 
         web.setWebViewClient(new WebViewClient() {
             @Override
@@ -67,8 +77,12 @@ public class MainActivity extends AppCompatActivity {
                 String scheme = u.getScheme();
                 // Свой сервер — открываем внутри; внешнее (t.me, чужие ссылки,
                 // tg://) — в системном браузере/приложении Telegram.
+                // Внутри WebView — только https и только хост своего сервера.
+                // Совпадения хоста мало: file://<хост>/… или intent://<хост>
+                // тоже «свои» по хосту.
                 String appHost = Uri.parse(currentUrl()).getHost();
-                if (host != null && appHost != null && host.equals(appHost)) {
+                if ("https".equals(scheme) && host != null && appHost != null
+                        && host.equalsIgnoreCase(appHost)) {
                     return false;   // грузим в WebView
                 }
                 if ("http".equals(scheme) || "https".equals(scheme)
@@ -81,7 +95,7 @@ public class MainActivity extends AppCompatActivity {
                     }
                     return true;
                 }
-                return false;
+                return true;        // file:, content:, intent:, javascript: — не открываем
             }
         });
 

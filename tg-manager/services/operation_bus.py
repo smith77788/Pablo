@@ -1005,6 +1005,16 @@ OP_REGISTRY: dict[str, dict] = {
         "max_retries": 1,
         "icon": "🖥",
     },
+    "community_create_group": {
+        "description": "Создание группы сообщества",
+        "min_plan": "starter",
+        "max_retries": 1,
+        "icon": "🏛",
+        # Создание супергруппы через аккаунт владельца необратимо: повтор после
+        # таймаута клиента создал бы вторую группу. Исполнитель держит отметку
+        # создания (cb_create_receipts) и второй группы не делает.
+        "dedup_window_sec": IRREVERSIBLE_DEDUP_WINDOW_SEC,
+    },
     "community_deploy": {
         "description": "Развёртывание сообщества",
         "min_plan": "starter",
