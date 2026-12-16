@@ -12,7 +12,9 @@ log = logging.getLogger(__name__)
 
 
 SESSION_FORMATS = {
-    "string_session": re.compile(r'^[A-Za-z0-9+/=]{100,}$'),
+    # Telethon кодирует StringSession URL-безопасным base64 («-» и «_»,
+    # telethon/sessions/string.py); обычный base64 («+» и «/») тоже принимаем.
+    "string_session": re.compile(r'^[A-Za-z0-9+/=_-]{100,}$'),
     "pyrogram_json": re.compile(r'^\{.*"dc_id".*"api_id".*"test_mode".*\}$', re.DOTALL),
     "tdata_dir": re.compile(r'^[a-f0-9]{32}$'),
 }
