@@ -13,6 +13,7 @@ Operation Bus — универсальный механизм постановк
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from datetime import datetime, timezone
 import logging
@@ -2525,10 +2526,14 @@ def parse_log_target(raw: str, meta: dict):
     return val
 
 
-async def collect_failed_targets(pool: asyncpg.Pool, op_id: int, op_type: str) -> list:
+async def collect_failed_targets(pool: asyncpg.Pool, op_id: int, op_type: str,
+                                 outcomes: tuple[str, ...] | None = None) -> list:
     """Упавшие цели операции, в формате элементов params. Порядок сохраняется.
 
-    Берутся ТОЛЬКО status='error'.
+    Без `outcomes` берутся ТОЛЬКО status='error'. С `outcomes` (коды итога из
+    services/outcome_codes, R3) — цели, чей итог входит в этот набор: так
+    владелец пускает в повтор, например, только паузы Telegram и не трогает
+    «не найден». Успешные цели в повтор не попадают ни в каком режиме.
 
     Что считать «уже сделанной» целью, зависит от того, КТО её отрабатывает.
 
@@ -2552,8 +2557,9 @@ async def collect_failed_targets(pool: asyncpg.Pool, op_id: int, op_type: str) -
     # retry_family_ids). Иначе второе нажатие «Повторить» на исходной операции
     # отдавало бы цели, которые первый повтор уже закрыл.
     try:
+        from services import outcome_codes as _outcomes
         rows = await pool.fetch(
-            "SELECT target, status FROM operation_log "
+            f"SELECT target, status, {_outcomes.sql_outcome()} AS outcome FROM operation_log "
             " WHERE op_id = ANY($1::bigint[]) AND target IS NOT NULL "
             + REAL_TARGET_SQL +
             " ORDER BY step_num, id",
@@ -2575,7 +2581,9 @@ async def collect_failed_targets(pool: asyncpg.Pool, op_id: int, op_type: str) -
         key = str(parsed)
         if r["status"] == "ok":
             succeeded.add(key)
-        elif r["status"] == "error" and key not in seen:
+        elif key in seen:
+            continue
+        elif (r.get("outcome") in outcomes if outcomes else r["status"] == "error"):
             seen.add(key)
             failed_ordered.append((key, parsed))
     if per_account:
@@ -2683,10 +2691,63 @@ def _retry_subset(original, failed, match_key: str) -> list:
     return out
 
 
+@contextlib.asynccontextmanager
+async def _retry_submit_lock(pool, owner_id: int, src_op_id: int):
+    """Два нажатия «Повторить» подряд не должны поставить два одинаковых повтора.
+
+    Проверка «такой повтор уже идёт» и постановка идут под одной сессионной
+    advisory-блокировкой на (владелец, исходная операция). У заглушки пула в
+    тестах соединений нет — тогда без блокировки.
+    """
+    if not hasattr(pool, "acquire"):
+        yield
+        return
+    key = f"retry-failed|{owner_id}|{src_op_id}"
+    async with pool.acquire() as conn:
+        await conn.execute("SELECT pg_advisory_lock(hashtextextended($1, 0))", key)
+        try:
+            yield
+        finally:
+            await conn.execute("SELECT pg_advisory_unlock(hashtextextended($1, 0))", key)
+
+
+async def _live_retry_duplicate(
+    pool, owner_id: int, op_type: str, src_op_id: int, outcomes: tuple[str, ...],
+) -> dict | None:
+    """Ответ «тот же повтор уже стоит», если он есть, иначе None.
+
+    Тот же — повтор этой исходной операции с тем же набором кодов итога,
+    ещё не завершённый. Ошибка чтения — None: проверку дальше держат
+    retry_blocker и окно двойного тапа в submit.
+    """
+    try:
+        existing = await pool.fetchrow(
+            "SELECT id, total_items FROM operation_queue WHERE owner_id=$1 AND op_type=$2 "
+            " AND params->>'retry_of_op' = $3 AND status = ANY($4::text[]) "
+            " AND COALESCE(params->'retry_outcomes', '[]'::jsonb) = $5::jsonb "
+            " ORDER BY id DESC LIMIT 1",
+            owner_id, op_type, str(src_op_id), sorted(op_status.IN_FLIGHT),
+            json.dumps(list(outcomes)))
+    except Exception as exc:
+        log.warning("operation_bus: не прочитан идущий повтор op=%s: %s", src_op_id, exc)
+        return None
+    if not existing or not existing.get("id"):
+        return None
+    return {"ok": True, "op_id": existing["id"], "count": int(existing.get("total_items") or 0),
+            "reason": "", "duplicate": True, "outcomes": list(outcomes)}
+
+
 async def submit_retry_failed(
-    pool: asyncpg.Pool, owner_id: int, src_op_id: int
+    pool: asyncpg.Pool, owner_id: int, src_op_id: int,
+    outcomes: tuple[str, ...] | None = None, *, reuse_live: bool = False,
 ) -> dict:
     """Поставить операцию-повтор только по упавшим целям исходной.
+
+    `outcomes` — коды итога (services/outcome_codes), цели с которыми идут в
+    повтор; без них — все цели с ошибкой, как раньше. С `reuse_live` (кнопка
+    мини-аппа) повторное нажатие, пока такой же повтор ещё не завершён,
+    возвращает его же с "duplicate": True; без него — отказ 409, как раньше
+    (бот и «повторить все» показывают «повтор уже идёт»).
 
     Возвращает {"ok": bool, "op_id": int|None, "count": int, "reason": str}.
     Причина отказа возвращается текстом, а не скрывается: «повторять нечего» и
@@ -2711,53 +2772,76 @@ async def submit_retry_failed(
             "reason": "Для этого типа операции точечный повтор не поддержан",
         }
 
-    blocked = await retry_blocker(pool, src_op_id, row)
-    if blocked:
-        return {"ok": False, "op_id": None, "count": 0, "code": 409, **blocked}
+    outcomes = tuple(outcomes or ())
+    if "ok" in outcomes:
+        return {"ok": False, "op_id": None, "count": 0,
+                "reason": "Успешные цели не повторяются"}
 
     try:
         params = row["params"] if isinstance(row["params"], dict) else json.loads(row["params"] or "{}")
     except (TypeError, ValueError):
         params = {}
 
-    failed = await collect_failed_targets(pool, src_op_id, op_type)
-    if not failed:
-        return {"ok": False, "op_id": None, "count": 0, "reason": "Неудавшихся целей не осталось"}
+    # Замок на (владелец, исходная операция): два одновременных нажатия
+    # проходят проверку ниже по очереди, и второе видит повтор первого.
+    async with _retry_submit_lock(pool, owner_id, src_op_id):
+        blocked = await retry_blocker(pool, src_op_id, row)
+        if blocked:
+            # Повторное нажатие той же кнопки, пока такой же повтор ещё в
+            # очереди или идёт, — не ошибка: отвечаем тем же op_id. Иной
+            # идущий повтор семьи — по-прежнему отказ 409 (две операции по
+            # одним целям параллельно).
+            if reuse_live and blocked.get("live_op_id"):
+                same = await _live_retry_duplicate(pool, owner_id, op_type, src_op_id, outcomes)
+                if same and same["op_id"] == blocked["live_op_id"]:
+                    return same
+            return {"ok": False, "op_id": None, "count": 0, "code": 409, **blocked}
 
-    # Поле целей заменяется, остальные параметры (текст, задержки, аккаунты)
-    # переносятся как есть — повтор обязан повторять ту же операцию.
-    new_params = params_for_retry(src_op_id, params)
-    if meta.get("match_key"):
-        failed = _retry_subset(params.get(meta["param"]), failed, meta["match_key"])
+        failed = await collect_failed_targets(pool, src_op_id, op_type, outcomes or None)
         if not failed:
-            # Журнал назвал упавшие цели, но в параметрах операции их уже нет
-            # (список целей перезаписан повтором целиком). Честный отказ лучше
-            # повтора по пустому списку, который отчитался бы об успехе.
-            return {"ok": False, "op_id": None, "count": 0,
-                    "reason": "Упавшие цели не найдены в параметрах операции"}
-    new_params[meta["param"]] = failed
-    for alt in meta.get("alt_params") or ():
-        # Исполнитель может читать альтернативное имя поля первым: если оставить
-        # старое значение, повтор пойдёт по ПОЛНОМУ списку целей.
-        new_params.pop(alt, None)
+            return {"ok": False, "op_id": None, "count": 0, "reason": (
+                "Целей с выбранными итогами не осталось" if outcomes
+                else "Неудавшихся целей не осталось")}
 
-    try:
-        op_id = await submit(pool, owner_id, op_type, new_params, total_items=len(failed))
-    except PlanRequiredError:
-        raise
-    except (ProjectPublishReviewRequired, DeadLetterReceiptPending) as exc:
-        return {"ok": False, "op_id": None, "count": 0, "code": 409, "reason": str(exc)}
-    except DeadLetterSourceBusy as exc:
-        return {"ok": False, "op_id": None, "count": 0, "code": 503, "reason": str(exc)}
-    except Exception as exc:
-        log.error("operation_bus: повтор op=%s не поставлен: %s", src_op_id, exc)
-        return {"ok": False, "op_id": None, "count": len(failed), "reason": "Не удалось поставить операцию"}
+        # Поле целей заменяется, остальные параметры (текст, задержки, аккаунты)
+        # переносятся как есть — повтор обязан повторять ту же операцию.
+        new_params = params_for_retry(src_op_id, params)
+        if meta.get("match_key"):
+            failed = _retry_subset(params.get(meta["param"]), failed, meta["match_key"])
+            if not failed:
+                # Журнал назвал упавшие цели, но в параметрах операции их уже нет
+                # (список целей перезаписан повтором целиком). Честный отказ лучше
+                # повтора по пустому списку, который отчитался бы об успехе.
+                return {"ok": False, "op_id": None, "count": 0,
+                        "reason": "Упавшие цели не найдены в параметрах операции"}
+        new_params[meta["param"]] = failed
+        if outcomes:
+            new_params["retry_outcomes"] = list(outcomes)
+        else:
+            new_params.pop("retry_outcomes", None)
+        for alt in meta.get("alt_params") or ():
+            # Исполнитель может читать альтернативное имя поля первым: если оставить
+            # старое значение, повтор пойдёт по ПОЛНОМУ списку целей.
+            new_params.pop(alt, None)
 
-    log.info(
-        "operation_bus: retry_failed src=%s → op=%s targets=%d type=%s",
-        src_op_id, op_id, len(failed), op_type,
-    )
-    return {"ok": True, "op_id": op_id, "count": len(failed), "reason": ""}
+        try:
+            op_id = await submit(pool, owner_id, op_type, new_params, total_items=len(failed))
+        except PlanRequiredError:
+            raise
+        except (ProjectPublishReviewRequired, DeadLetterReceiptPending) as exc:
+            return {"ok": False, "op_id": None, "count": 0, "code": 409, "reason": str(exc)}
+        except DeadLetterSourceBusy as exc:
+            return {"ok": False, "op_id": None, "count": 0, "code": 503, "reason": str(exc)}
+        except Exception as exc:
+            log.error("operation_bus: повтор op=%s не поставлен: %s", src_op_id, exc)
+            return {"ok": False, "op_id": None, "count": len(failed), "reason": "Не удалось поставить операцию"}
+
+        log.info(
+            "operation_bus: retry_failed src=%s → op=%s targets=%d type=%s",
+            src_op_id, op_id, len(failed), op_type,
+        )
+        return {"ok": True, "op_id": op_id, "count": len(failed), "reason": "",
+                "outcomes": list(outcomes)}
 
 
 async def closed_targets_count(pool: asyncpg.Pool, op_id: int) -> int:
