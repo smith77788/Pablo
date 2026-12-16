@@ -72,7 +72,7 @@ CREATE INDEX idx_audit_account ON operation_audit(account_id);
   превращает это в отказ старта.
 - До подключения к базе старт сверяет файлы `schema*.sql` сборки с
   `schema_checksums.txt` (`database/migration_manifest.check_shipped_migrations`,
-  вызов в `main._create_pool_resilient`). Изменённый, удалённый или не вписанный
+  вызов из `main._create_pool_resilient`). Изменённый, удалённый или не вписанный
   файл — отказ старта с перечнем файлов и тем, что делать; без повторов
   подключения. Такую сборку не пропускает CI (`tests/test_migrations_are_frozen.py`),
   так что отказ возможен лишь при сборке в обход CI; пока идёт старт,

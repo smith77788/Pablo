@@ -485,6 +485,17 @@ _POOL_ATTEMPTS = 6
 _POOL_BACKOFF = (2, 5, 10, 20, 30)      # паузы между попытками, сек
 
 
+def _check_migration_manifest() -> None:
+    """Сборка с изменёнными или невписанными миграциями не стартует.
+
+    До подключения к базе и без повторов подключения: ждать тут нечего,
+    ошибка в самой сборке (database/migration_manifest.py).
+    """
+    from config import SCHEMA_CHECKSUMS_CHECK
+    from database.migration_manifest import check_shipped_migrations
+    check_shipped_migrations(mode=SCHEMA_CHECKSUMS_CHECK)
+
+
 async def _create_pool_resilient():
     """Подключиться к БД, переживая КОРОТКУЮ её недоступность.
 
@@ -499,11 +510,7 @@ async def _create_pool_resilient():
     вернулась и за это время — падаем честно: обслуживать запросы всё равно
     нечем, и перезапуск процесса уместен.
     """
-    # Сборка с изменёнными или невписанными миграциями — отказ сразу, до
-    # подключения к базе и без повторов: ждать тут нечего, ошибка в сборке.
-    from config import SCHEMA_CHECKSUMS_CHECK
-    from database.migration_manifest import check_shipped_migrations
-    check_shipped_migrations(mode=SCHEMA_CHECKSUMS_CHECK)
+    _check_migration_manifest()  # ошибка сборки: отказ сразу, без повторов
     last: Exception | None = None
     for attempt in range(1, _POOL_ATTEMPTS + 1):
         try:
