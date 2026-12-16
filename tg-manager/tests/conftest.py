@@ -346,6 +346,37 @@ def _reset_session_mutex():
         pass
 
 
+def _clear_executor_lease_state() -> None:
+    try:
+        from services import replica_guard as _rg
+        _rg._local_lease_windows.clear()
+        _rg._lease_held_by = None
+        _rg._lease_confirmed_at = 0.0
+    except Exception:
+        pass
+
+
+@pytest.fixture(autouse=True)
+def _reset_executor_lease_state():
+    """Процессная память об аренде исполнителя не переходит из теста в тест.
+
+    `op_worker.shutdown` отпускает аренду с `retire=True`: в проде это значит
+    «этот процесс больше очередь не берёт до конца жизни», и окно аренды
+    своего `_WORKER_ID` остаётся закрытым. В прогоне тестов процесс один, и
+    тест, который после такого соседа поднимает настоящий `op_worker.run`,
+    навсегда получал отказ в аренде («аренда у неизвестно») и падал по
+    таймауту. Падение зависело только от того, какие файлы попали в одну часть
+    CI, поэтому всплывало после любого добавленного файла тестов
+    (test_owner_quick_health_start_notice_postgres, прод b116dff).
+
+    Само поведение аренды стерегут test_one_executor_at_a_time_postgres и
+    test_executor_retire_handoff_postgres.
+    """
+    _clear_executor_lease_state()
+    yield
+    _clear_executor_lease_state()
+
+
 def _clear_op_worker_claims() -> None:
     try:
         from services import op_worker as _ow
