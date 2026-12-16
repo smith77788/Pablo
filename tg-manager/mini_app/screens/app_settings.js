@@ -416,7 +416,7 @@ async function openSettings() {
     // Сохранять то, чего не видели, тем более нельзя: кнопка «Сохранить»
     // отправила бы кэш и значения по умолчанию поверх настроек, которых
     // владелец не видел. Тот же замок уже стоит на заметке о боте
-    // (`_botNoteLoad`: `ta.dataset.loaded`) и на выборе валюты ниже.
+    // (`_botNoteLoad`: `state.ready`) и на выборе валюты ниже.
     _fillTzSelect(null);
     const box = document.getElementById('set-err');
     if (box) {

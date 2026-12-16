@@ -361,39 +361,6 @@ function startCampaignFromCohort(key) {
   toast(`📨 Пишем группе «${seg.label}» — введите текст`);
 }
 
-// ── Bot Note ────────────────────────────────────────────────────
-// Повтор после сбоя вызывает ИМЕННО загрузку: открывашка заново сбрасывает
-// состояние экрана. (Прежде здесь стояло «push() положил бы экран в стек
-// дважды» — это больше не так: push() игнорирует повтор того же верхнего id.)
-async function _botNoteLoad(botId) {
-  NOTE_BOT_ID = botId;
-  const my = ++_noteReq;
-  const ta = document.getElementById('noteText');
-  const err = document.getElementById('noteErr');
-  err.textContent = '';
-  ta.value = '';
-  // Поле под замком, пока текст не пришёл, — печатать не во что затирать.
-  ta.readOnly = true;
-  ta.dataset.loaded = '';
-  ta.placeholder = 'Загрузка заметки…';
-  try {
-    const d = await api('/api/miniapp/bot/'+botId+'/note');
-    if (my !== _noteReq) return;   // поле уже про другого бота
-    ta.value = d.note||'';
-    ta.readOnly = false;
-    ta.dataset.loaded = '1';
-    ta.placeholder = 'Например: продажи, тест, клиент X...';
-  } catch(e) {
-    if (my !== _noteReq) return;
-    // Поле остаётся закрытым: сохранить сейчас — значит затереть заметку,
-    // которой мы так и не увидели.
-    ta.placeholder = 'Заметка не загрузилась';
-    err.innerHTML = esc(errRu(e,'Не удалось загрузить заметку'))
-      + ' <span style="color:var(--accent);cursor:pointer;text-decoration:underline" '
-      + `onclick="_botNoteLoad(${Number(botId)})">↺ Повторить</span>`;
-  }
-}
-
 // ── Bot Commands ────────────────────────────────────────────────
 function openCmdModal() {
   document.getElementById('cmdName').value='';
