@@ -1486,6 +1486,43 @@ def parse_proxy_type(proxy_url: str) -> str | None:
     return None
 
 
+def normalize_proxy_input(line: str | None) -> str:
+    """Строка прокси с экрана → каноническая ``scheme://[login:pass@]host:port``.
+
+    Принимает форматы поставщиков без схемы: ``host:port:login:password``,
+    ``login:password@host:port``, ``host:port@login:password``, ``host:port``
+    (схема по умолчанию — SOCKS5; протокол уточняет проверка, см.
+    ``services/proxy_format.detect_proxy_scheme``) и синонимы ``socks5h``/
+    ``socks4a``. Раньше всё, что не начиналось с ``socks5://``, ``socks4://``
+    или ``http://``, отбраковывалось целиком, а поставщики отдают списки именно
+    без схемы. Строку, которую разобрать нельзя, возвращает как есть (обрезав
+    пробелы) — причину отказа назовёт ``_reject_proxy_reason``.
+    """
+    raw = (line or "").strip()
+    if not raw:
+        return ""
+    from services.proxy_format import try_parse_proxy
+    parsed = try_parse_proxy(raw)
+    return parsed.url if parsed else raw
+
+
+def proxy_input_has_scheme(line: str | None) -> bool:
+    """Была ли схема указана владельцем явно (а не подставлена по умолчанию)."""
+    return "://" in (line or "")
+
+
+def _explicit_scheme_urls(raw: str | None) -> set[str]:
+    """Канонические записи тех строк вставки, где схема указана явно."""
+    import re as _re
+    out: set[str] = set()
+    for line in _re.split(r"[\n,;]+", raw or ""):
+        if proxy_input_has_scheme(line):
+            n = normalize_proxy_input(line)
+            if n:
+                out.add(n)
+    return out
+
+
 def _reject_proxy_reason(purl: str) -> str | None:
     """Единая проверка одного прокси-URL для add_proxy и import_proxies.
 
@@ -1533,7 +1570,7 @@ def _collect_valid_proxies(
     overflow = 0
     _parts = _re.split(r"[\n,;]+", raw or "")
     for _i, line in enumerate(_parts):
-        purl = line.strip()
+        purl = normalize_proxy_input(line)
         if not purl:
             continue
         if _reject_proxy_reason(purl) is not None:
@@ -2623,15 +2660,21 @@ async def _check_all_proxies_core(pool: asyncpg.Pool, uid: int) -> dict:
         "SELECT COUNT(*) FROM user_proxies WHERE owner_id=$1", uid) or 0
     if not rows:
         return {"ok": True, "checked": 0, "alive": 0, "total": int(total)}
-    from services.proxy_selector import probe_proxy
+    from services.proxy_autodetect import probe_and_heal
     sem = asyncio.Semaphore(10)
     verdicts: dict[int, bool] = {}
+    healed: list[dict] = []
 
     async def _one(r):
         async with sem:
-            res = await probe_proxy(r["proxy_url"])
+            # Быстрый отказ по записанной схеме — повод перепроверить протокол:
+            # HTTP-прокси, записанный как SOCKS5, иначе навсегда «мёртв».
+            res = await probe_and_heal(pool, uid, int(r["id"]), r["proxy_url"])
             alive = bool(res.get("ok"))
-            verdicts[int(r["id"])] = alive
+            if res.get("healed"):
+                healed.append({"id": int(r["id"]), **res["healed"]})
+            else:
+                verdicts[int(r["id"])] = alive
             return alive
 
     try:
@@ -2645,7 +2688,7 @@ async def _check_all_proxies_core(pool: asyncpg.Pool, uid: int) -> dict:
         await _persist_proxy_verdicts(pool, uid, verdicts)
     alive = sum(1 for x in results if x is True)
     return {"ok": True, "checked": len(rows), "alive": alive,
-            "total": int(total or len(rows))}
+            "healed": healed, "total": int(total or len(rows))}
 
 
 # Окно, внутри которого повторное нажатие «Отправить» с ТЕМ ЖЕ текстом — это

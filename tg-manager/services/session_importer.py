@@ -111,7 +111,11 @@ async def ensure_user_proxy(
     Возвращает None, если URL не похож на прокси или вставка не удалась (тогда
     импорт продолжится напрямую с host-IP, а не упадёт целиком).
     """
-    proxy_url = (proxy_url or "").strip()
+    # Строки поставщиков без схемы (host:port:login:password) — в
+    # каноническую запись, как в add_proxy/import_proxies.
+    from services.proxy_format import try_parse_proxy
+    _parsed = try_parse_proxy(proxy_url or "")
+    proxy_url = _parsed.url if _parsed else (proxy_url or "").strip()
     proxy_type = _proxy_type(proxy_url)
     if not proxy_type:
         return None

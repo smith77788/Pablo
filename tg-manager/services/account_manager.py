@@ -91,37 +91,32 @@ async def resolve_self_user_id(session_string: str, _acc: dict | None = None) ->
 
 
 def _parse_proxy(proxy_url: str):
-    """Parse socks5://user:pass@host:port → (socks.SOCKS5, host, port, True, user, pass).
-    Returns None if proxy_url is empty.
+    """Строка прокси → кортеж ``proxy=`` для Telethon в порядке PySocks:
+    (тип, хост, порт, rdns, логин, пароль). None — если строка пустая или не
+    разбирается.
+
+    Тип берётся из СХЕМЫ (socks5/socks4/http, плюс синонимы socks5h/socks4a).
+    Раньше здесь всегда стоял SOCKS5: экраны принимали http:// и socks4://,
+    проверка живости ходила нужным протоколом и показывала прокси живым, а
+    аккаунт подключался к HTTP-прокси SOCKS5-рукопожатием и не подключался
+    вовсе. Разбор общий с экранами — ``services/proxy_format``.
     """
     if not proxy_url:
         return None
     try:
-        import socks
+        from services.proxy_format import parse_proxy
         from services.token_vault import decrypt_token
 
         # proxy_url приходит зашифрованным из user_proxies; passthrough для legacy
         url = decrypt_token(proxy_url).strip()
-        if "://" in url:
-            url = url.split("://", 1)[1]
-        user, password = None, None
-        if "@" in url:
-            creds, hostpart = url.rsplit("@", 1)
-            if ":" in creds:
-                user, password = creds.split(":", 1)
-            else:
-                user = creds
-        else:
-            hostpart = url
-        host, port = hostpart.rsplit(":", 1)
-        return (socks.SOCKS5, host, int(port), True, user, password)
+        return parse_proxy(url).telethon_tuple()
     except Exception as e:
         report_error(
             e,
-            extra={"proxy_url": proxy_url[:20] + "...", "context": "proxy_parse"},
+            extra={"context": "proxy_parse"},
         )
         log.warning(
-            "Failed to parse TG_PROXY: %s — running without proxy", e
+            "Failed to parse TG_PROXY: %s — running without proxy", type(e).__name__
         )
         return None
 
@@ -1162,7 +1157,8 @@ async def test_proxy(proxy_url: str, timeout: float = 5.0) -> dict:
         
         # Create SOCKS proxy socket
         s = socks.socksocket()
-        s.set_proxy(parsed[0], parsed[1], parsed[2], rdns=True, 
+        # parsed[0] — номер типа PySocks из схемы (SOCKS4=1, SOCKS5=2, HTTP=3).
+        s.set_proxy(parsed[0], parsed[1], parsed[2], rdns=True,
                     username=parsed[4], password=parsed[5])
         s.settimeout(timeout)
         
