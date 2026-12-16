@@ -34,6 +34,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from bot.callbacks import GuardCb, BmCb
 from services import chat_guard as cg
+from bot.handlers import chat_service_cleanup as clean_routes
 from services.logger import log_exc_swallow
 
 log = logging.getLogger(__name__)
@@ -286,22 +287,9 @@ async def _lazy_activate_if_admin(bot: Bot, pool: asyncpg.Pool, chat) -> dict | 
 @router.message(F.chat.type.in_(_GROUP), F.content_type.in_(cg.ALL_SERVICE_TYPES))
 async def on_service_message(message: Message, bot: Bot, pool: asyncpg.Pool) -> None:
     """Системное сообщение в группе — удалить по настройкам + обработать новичков."""
-    guard = await cg.is_guarded(pool, message.chat.id)
-    if not guard:
-        # Строки нет, но бот мог быть повышён в обход события my_chat_member
-        # (программный промоут при инвайте / пропущенный при рестарте апдейт).
-        # Пробуем активировать по факту прав, иначе — выходим.
-        guard = await _lazy_activate_if_admin(bot, pool, message.chat)
-        if not guard:
-            return
-    settings = guard["settings"]
-    ct = message.content_type
-    if ct in cg.JOIN_TYPES:
-        await _on_newcomers(message, bot, pool, settings)
-    if ct in cg.LEAVE_TYPES:
-        await _record_leave(pool, guard, message)
-    if cg.should_delete_service(ct, settings):
-        await _safe_delete(message)
+    await clean_routes.handle_service_message(
+        message, bot, pool, _lazy_activate_if_admin, _on_newcomers, _record_leave, _safe_delete
+    )
 
 
 async def _record_leave(pool: asyncpg.Pool, guard: dict, message: Message) -> None:
@@ -484,6 +472,9 @@ async def _greet_newcomers(message: Message, bot: Bot, settings: dict) -> None:
 
 _ANY_MSG_FEATURE = ("antispam_links", "antispam_forward", "antiflood",
                     "night_mode")
+
+
+clean_routes.register(router)
 
 
 @router.message(F.chat.type.in_(_GROUP), F.from_user, ~F.from_user.is_bot)

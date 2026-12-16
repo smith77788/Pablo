@@ -20,34 +20,71 @@ function _csModal(inner) {
   return el;
 }
 
+function _csSessionChanged() {
+  _csModal('<div id="csTitle" class="modal-title">Настройки</div><p role="alert">Сеанс изменился. Откройте настройки заново.</p>');
+}
+
+function channelSettingsScopeChanged(scope) {
+  if (!_csActive || _csActive.scope === scope) return;
+  _csActive = null;
+  const modal = document.getElementById('csMbg');
+  if (modal?.classList.contains('show')) {
+    const restoreFocus = modal.contains(document.activeElement);
+    _csSessionChanged();
+    if (restoreFocus) modal.querySelector('.modal-x')?.focus();
+  } else {
+    modal?.replaceChildren();
+  }
+}
+
+function _csOwnsScope(scope) {
+  return typeof TK === 'string' && TK.length > 0 && scope?.token === TK &&
+    !!scope.proof && scope.proof === _deviceProof && scope === _editorAuth();
+}
+
 function _csCurrent(state) {
-  return _csActive === state && state.session === TK &&
+  return _csActive === state && _csOwnsScope(state.scope) &&
     document.getElementById('csMbg')?.classList.contains('show');
+}
+
+function _csRetry(state, message, label) {
+  const modal = _csModal('<div id="csTitle" class="modal-title">Настройки</div>' +
+    `<p role="alert" class="field-note">${esc(message)}</p><button type="button" class="btn btn-s" data-cs-retry>${label}</button>`);
+  const retry = modal.querySelector('[data-cs-retry]');
+  retry.onclick = () => { if (_csCurrent(state)) openChSettings(state.id); };
+  retry.focus({preventScroll:true});
 }
 
 async function openChSettings(chId) {
   const id = String(chId);
-  const state = {id, session:TK, pane:'main', data:null, draft:null, saving:false, confirming:false};
+  const scope = _editorAuth();
+  const state = {id, scope, pane:'main', data:null, draft:null, saving:false, confirming:false};
+  const visible = () => _csActive === state && document.getElementById('csMbg')?.classList.contains('show');
+  const active = () => visible() && _csOwnsScope(scope);
   _csActive = state;
   _csModal('<div id="csTitle" class="modal-title">Настройки</div><p role="status">Загружаем настройки…</p>');
   showModal('csMbg');
   try {
+    if (!active()) throw new Error('Сеанс изменился');
     // Если диалог этого же ресурса открыли, пока старый POST ещё в полёте,
     // читаем Telegram после записи, а не показываем снимок до записи.
     const oldWrite = _csWrites.get(id);
-    if (oldWrite?.session === state.session) await oldWrite.done;
-    if (!_csCurrent(state)) return;
-    const d = await api('/api/miniapp/channel/' + encodeURIComponent(id) + '/settings');
-    if (!_csCurrent(state)) return;
+    // The same signed owner can renew the bearer while that write is pending.
+    if (oldWrite?.scope === scope) await oldWrite.done;
+    if (!active()) throw new Error('Сеанс изменился');
+    const d = await api('/api/miniapp/channel/' + encodeURIComponent(id) + '/settings',
+      {editorScope:scope, editorActive:active});
+    if (!active()) throw new Error('Сеанс изменился');
     if (!d?.settings || typeof d.settings.is_group !== 'boolean') throw new Error('Нет снимка настроек');
     state.data = d;
     _csRender(state);
   } catch (e) {
-    if (!_csCurrent(state)) return;
-    const modal = _csModal('<div id="csTitle" class="modal-title">Настройки</div>' +
-      `<p role="alert" class="field-note">${esc(errRu(e, 'Не удалось прочитать настройки'))}</p>` +
-      '<button type="button" class="btn btn-s" data-cs-retry>Повторить</button>');
-    modal.querySelector('[data-cs-retry]').onclick = () => openChSettings(id);
+    if (!visible()) return;
+    if (!active()) {
+      _csSessionChanged();
+      return;
+    }
+    _csRetry(state, errRu(e, 'Не удалось прочитать настройки'), 'Повторить');
   }
 }
 
@@ -205,12 +242,17 @@ async function csSet(key, value, el, state = _csActive) {
   }
   if (key === 'reactions' && value === 'some') return;
   const focusKey = el?.dataset.csControl;
+  if (_csWrites.has(state.id)) {
+    _csRender(state,'Пока не удаётся сохранить. Откройте настройки заново.',true,focusKey);
+    return;
+  }
   state.saving = true;
   document.querySelector('#csMbg .cs-fields').disabled = true;
   _csStatus('Сохраняем…');
   const request = api('/api/miniapp/channel/' + encodeURIComponent(state.id) + '/settings', {
-    method:'POST', body:JSON.stringify({key,value,is_group:state.data.settings.is_group})});
-  const write = {session:state.session, done:request.then(()=>{},()=>{})};
+    method:'POST', body:JSON.stringify({key,value,is_group:state.data.settings.is_group}),
+    editorScope:state.scope, editorActive:()=>_csCurrent(state)});
+  const write = {scope:state.scope, done:request.then(()=>{},()=>{})};
   _csWrites.set(state.id, write);
   let message, failed = false;
   try {
@@ -222,6 +264,12 @@ async function csSet(key, value, el, state = _csActive) {
     message = 'Изменение применено';
   } catch (e) {
     if (!_csCurrent(state)) return;
+    if (!e?.cancelled && !e?.paywall &&
+        (!Number.isInteger(e?.status) || e.status >= 500 || e.status === 408)) {
+      state.data = null;
+      _csRetry(state, 'Результат изменения неизвестен. Сверьте текущие настройки перед правками.', 'Сверить настройки');
+      return;
+    }
     failed = true;
     message = errRu(e, 'Не удалось подтвердить изменение. Закройте и откройте настройки для сверки.');
   } finally {

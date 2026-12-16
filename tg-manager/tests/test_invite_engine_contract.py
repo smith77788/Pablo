@@ -169,6 +169,8 @@ RAW_ALLOWED = {
     ("services/account_manager.py", "invite_users_to_channel"),
     # выдача и снятие прав инвайтерам (не приглашение людей)
     ("services/account_manager.py", "promote_to_admin_ex"),
+    # повтор выдачи без анонимности при RIGHT_FORBIDDEN — та же выдача прав
+    ("services/account_manager.py", "promote_to_admin_ex._grant"),
     ("services/account_manager.py", "demote_from_admin"),
     ("services/account_manager.py", "demote_from_admin_batch"),
     # добавление СВОЕГО бота админом в свой канал — не люди

@@ -45,6 +45,12 @@ MASS_CAP = 20000
 # Значение среза «пул», означающее «аккаунты без пула».
 UNPOOLED = "__none__"
 
+# Запись известного пароля 2FA (account_twofa_known): неверных сверок в час на
+# аккаунт и журнальное имя действия, по которому они считаются.
+_TWOFA_KNOWN_MAX_WRONG = 3
+_TWOFA_KNOWN_ACTION = "twofa_known"
+_TWOFA_KNOWN_MAX_LEN = 256
+
 
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты аккаунтов на приложении мини-аппа."""
@@ -1328,6 +1334,92 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("account_check_restriction uid=%d acc=%d", uid, acc_id)
             return _err("Ошибка проверки аккаунта", 400)
 
+    async def account_twofa_known(request: web.Request) -> web.Response:
+        """Записать известный владельцу пароль 2FA, не меняя его в Telegram.
+
+        Аналог TeleRaptor «Изменение параметров аккаунтов → 2фа». Нужен, когда
+        на аккаунте пароль есть, а у нас его нет (пришёл с паролем продавца,
+        пароль сменили вне Infragram): без записи перелогин и запасной ключ
+        невозможны. Пароль сверяется с Telegram по SRP до записи — неверный
+        пароль в базе хуже пустого. Код Infragram обязателен: подмена записи
+        пароля так же опасна, как его выгрузка. Неверные попытки считаются по
+        журналу (переживают рестарт и вторую реплику) — Telegram сам режет
+        частые неверные проверки, и ловить его флуд на аккаунте незачем.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            acc_id = int(request.match_info["acc_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор аккаунта", 400)
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        password = body.get("password") if isinstance(body, dict) else None
+        if not isinstance(password, str) or not password.strip():
+            return _err("Укажите действующий пароль 2FA", 400)
+        password = password.strip()
+        if len(password) > _TWOFA_KNOWN_MAX_LEN:
+            return _err("Слишком длинный пароль", 400)
+        acc = await _safe_fetchrow(pool,
+            "SELECT id, session_str, device_model, system_version, app_version, "
+            "lang_code, system_lang_code, "
+            "(SELECT proxy_url FROM user_proxies up WHERE up.id=tg_accounts.proxy_id AND up.is_active=TRUE) AS proxy_url "
+            "FROM tg_accounts WHERE id=$1 AND owner_id=$2 AND is_active=TRUE", acc_id, uid)
+        if not acc or not acc.get("session_str"):
+            return _err("Аккаунт недоступен", 400)
+        from services import owner_guard
+        if not await owner_guard.has_pin(pool, uid):
+            return _json_resp({"error": "Сначала настройте код Infragram в разделе «Мои входы»", "need_pin_setup": True}, status=403)
+        denied = await require_owner_pin(request, pool, uid, mandatory=True)
+        if denied is not None:
+            return denied
+        target = f"account:{acc_id}"
+        try:
+            wrong = await pool.fetchval(
+                "SELECT count(*) FROM operation_audit WHERE owner_id=$1 AND action=$2 "
+                "AND target=$3 AND result='wrong_password' "
+                "AND occurred_at > now() - interval '1 hour'",
+                uid, _TWOFA_KNOWN_ACTION, target)
+        except Exception:
+            log.exception("account_twofa_known: счётчик попыток uid=%d acc=%d", uid, acc_id)
+            return _err("Не удалось проверить число попыток — повторите позже", 503)
+        if int(wrong or 0) >= _TWOFA_KNOWN_MAX_WRONG:
+            return _err("Три неверных пароля за час — следующая попытка через час, "
+                        "чтобы Telegram не ограничил проверку пароля", 429)
+        from database import db as _db
+        from services import profile_setter_engine as pse
+        try:
+            res = await asyncio.wait_for(
+                pse.verify_2fa_password(acc["session_str"], {**dict(acc), "_low_risk": True}, password),
+                timeout=45)
+        except asyncio.TimeoutError:
+            return _err("Аккаунт не ответил за 45с — проверьте прокси/сессию", 400)
+        if not res.get("ok"):
+            return _err(res.get("error") or "Не удалось сверить пароль", 400)
+        if not res.get("has_password"):
+            return _err("На аккаунте нет пароля 2FA — поставьте его через «2FA пароль»", 409)
+        if not res.get("valid"):
+            await _db.record_manual_action(
+                pool, uid, _TWOFA_KNOWN_ACTION, target=target, result="wrong_password")
+            left = max(0, _TWOFA_KNOWN_MAX_WRONG - int(wrong or 0) - 1)
+            return _err(f"Telegram не принял этот пароль. Осталось попыток в этот час: {left}", 400)
+        if not await _db.remember_account_twofa(pool, uid, acc_id, password):
+            return _err("Пароль верный, но не сохранился — повторите", 503)
+        try:
+            await pool.execute(
+                "UPDATE tg_accounts SET twofa_on=TRUE, twofa_mismatch_at=NULL "
+                "WHERE id=$1 AND owner_id=$2", acc_id, uid)
+        except Exception:
+            # Пароль уже записан — главное сделано; флаги поправит следующий обход.
+            log.exception("account_twofa_known: флаги 2FA uid=%d acc=%d", uid, acc_id)
+        await _db.record_manual_action(pool, uid, _TWOFA_KNOWN_ACTION, target=target)
+        response = _json_resp({"ok": True, "saved": True})
+        response.headers["Cache-Control"] = "no-store, private"
+        return response
+
     _SESS_COLS = (
         "SELECT id, session_str, device_model, system_version, app_version, "
         "lang_code, system_lang_code, trusted_session_hashes, "
@@ -1579,6 +1671,127 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("account_delete uid=%d acc=%d", uid, acc_id)
             return _err(_INTERNAL_ERROR, 500)
 
+    async def _export_tdata(request: web.Request, uid: int,
+                            acc_id: int) -> web.Response | dict:
+        """Сессия аккаунта → папка tdata Telegram Desktop (ZIP).
+
+        Это тот же полный вход в аккаунт, что и строка сессии, поэтому и дверь
+        та же: обязательный код Infragram, журнал КАЖДОЙ попытки (без записи в
+        журнал архив не отдаём) и сигнал владельцу. Архив уходит документом в
+        чат владельца с ботом — в мобильном Telegram скачивание из мини-аппа
+        ненадёжно; если бот отправить не смог, архив отдаётся в ответе.
+
+        Один ключ с двух адресов Telegram считает угоном и отзывает навсегда
+        (AUTH_KEY_DUPLICATED), поэтому по умолчанию аккаунт ставится на паузу
+        в Infragram до того, как архив попадёт к владельцу.
+        """
+        import base64 as _b64
+
+        from database.db import record_manual_action
+        from services import owner_guard
+        from services.tdata_writer import account_from_string_session, tdata_zip
+
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        pause = bool((body or {}).get("pause", True))
+        passcode = str((body or {}).get("passcode") or "")
+        if len(passcode) > 64:
+            return _err("Локальный пароль tdata — не длиннее 64 символов", 400)
+
+        async def _audit(result: str, error_msg: str | None = None,
+                         *, required: bool = False) -> None:
+            await record_manual_action(
+                pool, uid, "tdata_export", target=str(acc_id),
+                result=result, error_msg=error_msg, require_audit=required)
+
+        if not await owner_guard.has_pin(pool, uid):
+            await _audit("denied", "код Infragram не настроен")
+            return _json_resp({
+                "error": "Выгрузка tdata доступна только с кодом Infragram. "
+                         "Настройте код в разделе «Мои входы» и повторите.",
+                "need_pin_setup": True}, status=403)
+        gate = await require_owner_pin(request, pool, uid, mandatory=True)
+        if gate is not None:
+            await _audit("denied", "код Infragram не подтверждён")
+            return gate
+        from database import db as _db
+        row = await _safe_fetchrow(pool,
+            _db.telethon_accounts_query("a.id=$1 AND a.owner_id=$2",
+                                        "a.tg_user_id"), acc_id, uid)
+        if not row or not row["session_str"]:
+            return _err("Сессия недоступна", 404)
+        if not row["tg_user_id"]:
+            return _err("У аккаунта ещё не известен id в Telegram — запустите "
+                        "проверку аккаунта и повторите", 409)
+        from services.token_vault import _MARKER, decrypt_token
+        sess = decrypt_token(row["session_str"])
+        if not sess or sess.startswith(_MARKER):
+            await _audit("error", "сессия не расшифровалась")
+            return _err("Сессия недоступна: не удалось расшифровать", 409)
+        try:
+            archive = tdata_zip(
+                [account_from_string_session(sess, int(row["tg_user_id"]))], passcode)
+        except ValueError as exc:
+            await _audit("error", str(exc)[:200])
+            return _err(str(exc), 409)
+        try:
+            await _audit("success", required=True)
+        except Exception:
+            log.exception("tdata_export audit uid=%d acc=%d", uid, acc_id)
+            return _err("Выгрузка отклонена: не удалось записать её в журнал. "
+                        "Попробуйте позже.", 503)
+        paused = False
+        if pause:
+            try:
+                await pool.execute(
+                    "UPDATE tg_accounts SET is_active=FALSE WHERE id=$1 AND owner_id=$2",
+                    acc_id, uid)
+                paused = True
+            except Exception:
+                log.warning("tdata_export: пауза не поставлена acc=%d", acc_id,
+                            exc_info=True)
+        log.warning("tdata_export: владелец %d выгрузил tdata аккаунта %d", uid, acc_id)
+        phone = row.get("phone") or f"#{acc_id}"
+        alert_owner_drain(pool, uid, "export_session", phone)
+        digits = "".join(ch for ch in str(phone) if ch.isdigit()) or str(acc_id)
+        filename = f"tdata_{digits}.zip"
+        sent = await _send_owner_document(
+            uid, archive, filename,
+            "🗂 tdata аккаунта " + str(phone) + ". Распакуйте рядом с Telegram "
+            "Desktop (папка tdata). " + ("Аккаунт поставлен на паузу в Infragram — "
+            "не включайте его, пока он открыт в Telegram Desktop." if paused else
+            "Не держите аккаунт включённым в Infragram, пока он открыт в Telegram "
+            "Desktop: один ключ с двух адресов Telegram отзывает."))
+        # Тело ответа собирает account_action литералом: поля ответа видны
+        # проверкам «экран читает только то, что сервер отдаёт».
+        return {"sent": sent, "paused": paused, "filename": filename,
+                "zip_b64": None if sent else _b64.b64encode(archive).decode()}
+
+    async def _send_owner_document(uid: int, data: bytes, filename: str,
+                                   caption: str) -> bool:
+        """Документ владельцу в чат с ботом. False — не удалось (нет токена,
+        владелец не запускал бота, сеть)."""
+        try:
+            from aiogram import Bot
+            from aiogram.types import BufferedInputFile
+            from services import mini_app_api as _mapi
+            token = _mapi._bot_token()
+            if not token:
+                return False
+            bot = Bot(token)
+            try:
+                await bot.send_document(
+                    uid, BufferedInputFile(data, filename=filename),
+                    caption=caption[:1000], request_timeout=60)
+            finally:
+                await bot.session.close()
+            return True
+        except Exception:
+            log.warning("tdata_export: документ не отправлен uid=%d", uid, exc_info=True)
+            return False
+
     async def account_action(request: web.Request) -> web.Response:
         """Операция от имени одного аккаунта: scan | leave_all.
         Маппится на существующие op_type (scan_owned_resources / leave_all_chats)."""
@@ -1670,6 +1883,12 @@ def setup_routes(app: web.Application, pool) -> None:
                         uid, acc_id)
             alert_owner_drain(pool, uid, "export_session", row.get("phone") or f"#{acc_id}")
             return _json_resp({"ok": True, "session": sess})
+        elif act == "export_tdata":
+            res = await _export_tdata(request, uid, acc_id)
+            if isinstance(res, web.Response):
+                return res
+            return _json_resp({"ok": True, "sent": res["sent"], "paused": res["paused"],
+                               "filename": res["filename"], "zip_b64": res["zip_b64"]})
         elif act == "reauth":
             # Переавторизация требует ОДНОРАЗОВЫЙ КОД из Telegram (вводится вручную) —
             # фоновой операцией невозможно. Раньше ставился фантомный op reauth_account
@@ -2468,6 +2687,7 @@ def setup_routes(app: web.Application, pool) -> None:
             system_lang_code=info.get("system_lang_code"),
             proxy_id=pid, override_proxy=bool(pid), auto_proxy=True,
             twofa_password=info.get("twofa_password"),
+            api_id=info.get("api_id"),
         )
         return acc_id
 
@@ -2678,8 +2898,13 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("account_add_qr_2fa uid=%s", uid)
             return _err("Не удалось подтвердить 2FA", 400)
 
-    async def _multipart_file_and_proxy(request, max_bytes: int):
-        """Достать (file_bytes, filename, proxy_id) из multipart-запроса."""
+    async def _multipart_file_and_proxy(request, max_bytes: int,
+                                        extra: dict | None = None):
+        """Достать (file_bytes, filename, proxy_id) из multipart-запроса.
+
+        `extra` — сюда кладётся необязательная часть `json` (данные
+        подключения к `.session`), если вызывающий её ждёт.
+        """
         reader = await request.multipart()
         file_bytes = b""
         filename = ""
@@ -2690,18 +2915,27 @@ def setup_routes(app: web.Application, pool) -> None:
                 file_bytes = await read_upload(part, max_bytes)
             elif part.name == "proxy_id":
                 proxy_id = (await read_upload_text(part)).strip() or None
+            elif part.name == "json" and extra is not None:
+                extra["json"] = await read_upload(part, 64 * 1024)
         return file_bytes, filename, proxy_id
 
     async def account_add_session_file(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid: return _err("Unauthorized", 401)
         try:
-            file_bytes, filename, proxy_id = await _multipart_file_and_proxy(request, 20 * 1024 * 1024)
+            extra: dict = {}
+            file_bytes, filename, proxy_id = await _multipart_file_and_proxy(
+                request, 20 * 1024 * 1024, extra)
             if not file_bytes:
                 return _err("Файл сессии не получен", 400)
             from services import account_manager as am
+            if file_bytes[:4] == b"PK\x03\x04":
+                # ZIP пар `.session` + `.json` — как партия tdata.
+                return await _persist_batch(uid, proxy_id, await asyncio.wait_for(
+                    am.import_session_pairs_from_zip(file_bytes), timeout=240))
             session_str, info = await asyncio.wait_for(
-                am.import_from_session_file(file_bytes, filename), timeout=60)
+                am.import_from_session_file(file_bytes, filename,
+                                            extra.get("json")), timeout=60)
             pid, _ = await _resolve_proxy_url(uid, proxy_id)
             acc_id = await _persist_login(uid, session_str, info, pid)
             return _json_resp({"ok": True, "account_id": acc_id, "username": info.get("username")})
@@ -2712,6 +2946,36 @@ def setup_routes(app: web.Application, pool) -> None:
         except Exception:
             log.exception("account_add_session_file uid=%s", uid)
             return _err("Не удалось импортировать .session", 400)
+
+    async def _persist_batch(uid: int, proxy_id, res: dict) -> web.Response:
+        """Сохранить партию аккаунтов (tdata или пары .session+.json)."""
+        accounts = res.get("accounts") or []
+        conv_errors = res.get("errors") or []
+        if not accounts:
+            _why = "; ".join(conv_errors[:3]) or "аккаунты не найдены"
+            return _err(f"Не удалось импортировать ни одного аккаунта: {_why}", 400)
+        pid, _ = await _resolve_proxy_url(uid, proxy_id)
+        added: list[int] = []
+        add_errors: list[str] = []
+        for session_str, info in accounts:
+            try:
+                # pid=None → _persist_login сам разложит по живым прокси
+                # (один аккаунт на прокси) — это и есть «Авто» со скрина.
+                acc_id = await _persist_login(uid, session_str, info, pid)
+                added.append(acc_id)
+            except Exception as _pe:
+                # Причину отказа двери (лимит тарифа) не режем — это текст
+                # для человека; техническое исключение — коротко.
+                _why = str(_pe) if isinstance(_pe, ValueError) else str(_pe)[:80]
+                add_errors.append(f"{info.get('phone') or info.get('username') or '—'}: {_why}")
+        errors = (conv_errors + add_errors)[:8]
+        return _json_resp({
+            "ok": bool(added),
+            "added": len(added),
+            "found": res.get("found", len(accounts)),
+            "account_id": added[0] if added else None,
+            "errors": errors,
+        })
 
     async def account_add_tdata(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -2727,33 +2991,7 @@ def setup_routes(app: web.Application, pool) -> None:
             # каждый). Импортируем ВСЕ: битая папка/сессия не рушит партию.
             res = await asyncio.wait_for(
                 am.import_tdata_accounts_from_zip_bytes(file_bytes), timeout=240)
-            accounts = res.get("accounts") or []
-            conv_errors = res.get("errors") or []
-            if not accounts:
-                _why = "; ".join(conv_errors[:3]) or "аккаунты не найдены"
-                return _err(f"Не удалось импортировать ни одного аккаунта: {_why}", 400)
-            pid, _ = await _resolve_proxy_url(uid, proxy_id)
-            added: list[int] = []
-            add_errors: list[str] = []
-            for session_str, info in accounts:
-                try:
-                    # pid=None → _persist_login сам разложит по живым прокси
-                    # (один аккаунт на прокси) — это и есть «Авто» со скрина.
-                    acc_id = await _persist_login(uid, session_str, info, pid)
-                    added.append(acc_id)
-                except Exception as _pe:
-                    # Причину отказа двери (лимит тарифа) не режем — это текст
-                    # для человека; техническое исключение — коротко.
-                    _why = str(_pe) if isinstance(_pe, ValueError) else str(_pe)[:80]
-                    add_errors.append(f"{info.get('phone') or info.get('username') or '—'}: {_why}")
-            errors = (conv_errors + add_errors)[:8]
-            return _json_resp({
-                "ok": bool(added),
-                "added": len(added),
-                "found": res.get("found", len(accounts)),
-                "account_id": added[0] if added else None,
-                "errors": errors,
-            })
+            return await _persist_batch(uid, proxy_id, res)
         except ValueError as ve:
             return _err(str(ve), 400)
         except ImportError:
@@ -2787,8 +3025,7 @@ def setup_routes(app: web.Application, pool) -> None:
         было негде. Владелец узнавал о риске только из тревоги, то есть
         слишком поздно и только про критичные.
 
-        Владение проверяем ДО движка: он берёт аккаунт по одному id, без
-        владельца, и дверь обязана отсечь чужой аккаунт сама.
+        Текущий аккаунт и журнал читаются в одном запросе с проверкой владельца.
         """
         uid = _get_uid(request)
         if not uid:
@@ -2797,17 +3034,16 @@ def setup_routes(app: web.Application, pool) -> None:
             acc_id = int(request.match_info["acc_id"])
         except (KeyError, ValueError):
             return _err("Неверный идентификатор аккаунта", 400)
-        own = await _safe_fetchval(
-            pool, "SELECT 1 FROM tg_accounts WHERE id=$1 AND owner_id=$2",
-            acc_id, uid)
-        if not own:
+        if not 0 < acc_id <= 2147483647:
             return _err("Аккаунт не найден", 404)
         try:
             from services import behavioral_engine as _be
-            pred = await _be.predict_ban_risk(pool, acc_id)
+            pred = await _be.predict_owned_ban_risk(pool, acc_id, uid)
         except Exception:
             log.exception("account_ban_risk uid=%s acc=%s", uid, acc_id)
             return _err(_INTERNAL_ERROR, 500)
+        if pred is None:
+            return _err("Аккаунт не найден", 404)
         level = pred.get("risk_level") or "unknown"
         return _json_resp({
             "account_id": acc_id,
@@ -2875,6 +3111,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/account/{acc_id}/profile", account_profile)
     app.router.add_post("/api/miniapp/account/{acc_id}/login_code", account_login_code)
     app.router.add_post("/api/miniapp/account/{acc_id}/check_restriction", account_check_restriction)
+    app.router.add_post("/api/miniapp/account/{acc_id}/twofa_known", account_twofa_known)
     app.router.add_get("/api/miniapp/account/{acc_id}/sessions", account_sessions)
     app.router.add_get("/api/miniapp/account/{acc_id}/avatar", account_avatar)
     app.router.add_get("/api/miniapp/account/{acc_id}/ban_risk", account_ban_risk)

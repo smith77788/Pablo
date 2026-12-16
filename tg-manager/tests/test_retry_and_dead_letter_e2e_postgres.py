@@ -579,6 +579,79 @@ def test_owner_recovery_does_not_take_another_workers_claim(pool, monkeypatch, r
         _run(pool.execute("DELETE FROM process_heartbeats WHERE worker_id=$1", foreign))
 
 
+@pytest.mark.parametrize("retry", [1, 3], ids=["budget-left", "budget-exhausted"])
+def test_orphaned_owner_pause_keeps_progress_and_schedule(pool, monkeypatch, retry):
+    from unittest.mock import AsyncMock
+    from services import op_owner_controls, op_worker, recovery_engine
+
+    op_id = _run(_op(pool, op_type="check_accounts_health", retry=retry, age_min=600,
+                     total=2, done=1))
+    _run(_journal(pool, op_id, 1))
+    schedule = _run(pool.fetchval(
+        "UPDATE operation_queue SET scheduled_for=now()+interval '2 hours' "
+        "WHERE id=$1 RETURNING scheduled_for", op_id))
+    accepted, _ = _run(op_owner_controls.pause(pool, op_id, OWNER))
+    assert accepted and _run(pool.fetchval(
+        "SELECT pause_requested FROM operation_queue WHERE id=$1", op_id)) is True
+    announced, logged = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(op_worker, "_announce_op_outcome", announced)
+    monkeypatch.setattr(recovery_engine, "_log_recovery_event", logged)
+
+    # No worker is registered for this old attempt. The sweep must not replace
+    # the owner pause with a retry (or a terminal result) based on its budget.
+    actions = _run(recovery_engine._queue_recovery(pool, None, OWNER))
+    row = _run(pool.fetchrow(
+        "SELECT status,pause_requested,retry_count,done_items,total_items,scheduled_for,"
+        "started_at,finished_at,result,acct_wait_since FROM operation_queue WHERE id=$1", op_id))
+    assert dict(row) == {
+        "status": "paused", "pause_requested": False, "retry_count": retry,
+        "done_items": 1, "total_items": 2, "scheduled_for": schedule,
+        "started_at": None, "finished_at": None, "result": None, "acct_wait_since": None,
+    }
+    assert len(actions) == 1 and actions[0].action == "pause"
+    assert actions[0].outcome["new_status"] == "paused"
+    assert _run(recovery_engine._queue_recovery(pool, None, OWNER)) == []
+    assert _run(pool.fetchval("SELECT count(*) FROM operation_log WHERE op_id=$1", op_id)) == 1
+    announced.assert_not_awaited()
+    logged.assert_awaited_once()
+
+    assert _run(op_owner_controls.resume(pool, op_id, OWNER))[0]
+    resumed = _run(pool.fetchrow(
+        "SELECT status,retry_count,done_items,scheduled_for FROM operation_queue WHERE id=$1", op_id))
+    assert tuple(resumed) == ("pending", retry, 1, schedule)
+
+
+def test_orphaned_owner_pause_does_not_override_withdrawal_after_read(pool, monkeypatch):
+    from unittest.mock import AsyncMock
+    from services import op_owner_controls, op_worker, recovery_engine
+
+    op_id = _run(_op(pool, op_type="check_accounts_health", retry=3, age_min=600,
+                     total=2, done=1))
+    assert _run(op_owner_controls.pause(pool, op_id, OWNER))[0]
+
+    class WithdrawAfterObservation:
+        def __getattr__(self, name):
+            return getattr(pool, name)
+
+        async def fetch(self, sql, *args):
+            rows = await pool.fetch(sql, *args)
+            if "AS stuck_minutes" in sql:
+                assert [row["id"] for row in rows] == [op_id]
+                assert rows[0]["pause_requested"] is True
+                assert (await op_owner_controls.resume(pool, op_id, OWNER))[0]
+            return rows
+
+    announced, logged = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(op_worker, "_announce_op_outcome", announced)
+    monkeypatch.setattr(recovery_engine, "_log_recovery_event", logged)
+    assert _run(recovery_engine._queue_recovery(WithdrawAfterObservation(), None, OWNER)) == []
+    row = _run(pool.fetchrow(
+        "SELECT status,pause_requested,done_items FROM operation_queue WHERE id=$1", op_id))
+    assert tuple(row) == ("running", False, 1)
+    announced.assert_not_awaited()
+    logged.assert_not_awaited()
+
+
 @pytest.mark.parametrize("retry,expected", [(1, "pending"), (3, "failed")])
 def test_owner_recovery_retains_authority_over_its_own_orphan(pool, monkeypatch, retry, expected):
     from unittest.mock import AsyncMock
