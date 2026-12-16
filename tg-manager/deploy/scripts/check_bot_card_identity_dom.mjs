@@ -33,7 +33,7 @@ async function fixture(t,width) {
   t.after(()=>p.close());
   p.setDefaultTimeout(5500);
   const requests=[], writes=[];
-  let accountServiceDown=false, authCalls=0;
+  let accountServiceDown=false, authCalls=0, destinations;
   const next=async()=>{
     for(let i=0;i<150&&!requests.length;i++)await new Promise(r=>setTimeout(r,10));
     assert.ok(requests.length,'Expected a bot detail GET');
@@ -44,6 +44,14 @@ async function fixture(t,width) {
     if(route.endsWith('/telegram-web-app.js'))return r.fulfill({contentType:'application/javascript',body:''});
     if(u.hostname!=='identity.test')return r.abort();
     if(route==='/api/miniapp/auth')return r.fulfill({json:{token:++authCalls===1?'synthetic-owner':'synthetic-renewed'}});
+    if(route==='/api/miniapp/bots'&&destinations&&req.method()==='GET')return r.fulfill({json:{bots:destinations}});
+    if(/^\/api\/miniapp\/funnel\/(?:[^/]+\/(?:copy|step|toggle)|step\/[^/]+)$/.test(route)&&req.method()!=='GET'){
+      writes.push(route);
+      await new Promise(resolve=>requests.push({path:route,method:req.method(),body:req.postData()?req.postDataJSON():null,reply:async (body,status=200)=>{
+        await r.fulfill({status,json:body});resolve();
+      }}));
+      return;
+    }
     const account=route.match(/^\/api\/miniapp\/account\/(11|22)$/);
     if(account&&req.method()==='GET')return r.fulfill({json:{account:{id:Number(account[1]),first_name:'Аккаунт '+account[1],acc_status:'active'}}});
     const accountBots=/^\/api\/miniapp\/account\/[^/]+\/bots$/.test(route);
@@ -56,7 +64,7 @@ async function fixture(t,width) {
     }
     if(/^\/api\/miniapp\/bot\/[^/]+\/funnel$/.test(route)&&req.method()==='POST'){
       writes.push(route);
-      await new Promise(resolve=>requests.push({path:route,body:req.postDataJSON(),reply:async (body,status=200)=>{
+      await new Promise(resolve=>requests.push({path:route,body:req.postData()?req.postDataJSON():null,reply:async (body,status=200)=>{
         await r.fulfill({status,json:body});resolve();
       }}));
       return;
@@ -80,7 +88,7 @@ async function fixture(t,width) {
   },width);
   await p.goto('https://identity.test/miniapp/');
   await p.waitForFunction(()=>window.loadSummary?.request>0&&!window.loadSummary.pending);
-  return {p,next,requests,writes,authCalls:()=>authCalls,setAccountServiceDown:value=>{accountServiceDown=value;}};
+  return {p,next,requests,writes,authCalls:()=>authCalls,setDestinations:value=>{destinations=value;},setAccountServiceDown:value=>{accountServiceDown=value;}};
 }
 
 for(const width of [320,390]){
@@ -550,3 +558,327 @@ for(const width of [320,390]){
     assert.deepEqual(requests,[]);assert.deepEqual(writes,[]);
   });
 }
+
+for(const width of [320,390]){
+  test(`${width}px funnel-copy: a choice from an old detail cannot write against the newly selected funnel`,async t=>{
+    const {p,next,requests,writes,setDestinations}=await fixture(t,width);
+    setDestinations([{bot_id:46,bot_id_text:'46',is_owned:true,first_name:'Приёмник'}]);
+    async function detail(id){
+      await p.evaluate(id=>{window.detail=openFunnelDetail(id,'Воронка '+id);},id);
+      await(await next()).reply(funnelDetail(id,'Воронка '+id,'Тестовый шаг'));
+      await p.evaluate(()=>window.detail);
+    }
+    await detail(201);
+    await p.evaluate(()=>{window.copyPending=copyFunnelToBot();});
+    const choice=p.getByRole('dialog').getByRole('button',{name:'@Приёмник',exact:true});
+    await choice.waitFor();
+    const stale=await choice.elementHandle();
+    await detail(202);
+    await stale.evaluate(el=>el.click());
+    await p.waitForTimeout(100);
+    assert.deepEqual(writes,[]);
+    await p.evaluate(()=>window.copyPending);
+    assert.equal(await p.getByRole('dialog',{name:'В какого бота скопировать воронку?'}).count(),0);
+    assert.equal(await p.locator('#fd-name').innerText(),'Воронка 202');
+    assert.deepEqual(requests,[]);
+  });
+
+  test(`${width}px funnel-copy: a wide destination is copied as its exact decimal identifier once`,async t=>{
+    const {p,next,writes,setDestinations}=await fixture(t,width);
+    setDestinations([{bot_id:Number(wide),bot_id_text:wide,is_owned:true,first_name:'Точный бот'},{bot_id:47,bot_id_text:'47',is_owned:false,first_name:'Только просмотр'}]);
+    await p.evaluate(()=>{window.detail=openFunnelDetail(203,'Моя воронка');});
+    await(await next()).reply(funnelDetail(203,'Моя воронка','Тестовый шаг'));
+    await p.evaluate(()=>window.detail);
+    await p.evaluate(()=>{window.copyPending=copyFunnelToBot();void copyFunnelToBot();});
+    const chooser=p.getByRole('dialog',{name:'В какого бота скопировать воронку?'});
+    const exact=chooser.getByRole('button',{name:'@Точный бот',exact:true});
+    await exact.first().waitFor();
+    assert.equal(await chooser.getByRole('button',{name:'@Только просмотр',exact:true}).count(),0);
+    assert.equal(await exact.count(),1);
+    await exact.click();
+    const copy=await next();
+    assert.equal(copy.path,'/api/miniapp/funnel/203/copy');
+    assert.equal(String(copy.body.bot_id),wide);
+    await copy.reply({ok:true,funnel_id:299,steps:1});
+    const fresh=await next();
+    assert.equal(fresh.path,'/api/miniapp/funnel/299/steps');
+    await fresh.reply(funnelDetail(299,'Копия воронки','Сохранённый тестовый шаг'));
+    await p.locator('#fd-body').getByText('Сохранённый тестовый шаг',{exact:true}).waitFor();
+    assert.deepEqual(writes,[copy.path]);
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+  });
+}
+
+for(const width of [320,390]){
+  test(`${width}px funnel-copy: old credential rejects before the list and a settled receipt cannot reopen after departure`,async t=>{
+    const {p,next,requests,writes,setDestinations}=await fixture(t,width);
+    setDestinations([{bot_id:46,bot_id_text:'46',is_owned:true,first_name:'Приёмник'}]);
+    async function detail(id){
+      await p.evaluate(id=>{window.detail=openFunnelDetail(id,'Воронка '+id);},id);
+      await(await next()).reply(funnelDetail(id,'Воронка '+id,'Тестовый шаг'));
+      await p.evaluate(()=>window.detail);
+    }
+    await detail(201);
+    const reads=[],track=r=>{if(new URL(r.url()).pathname==='/api/miniapp/bots')reads.push(r.url());};
+    p.on('request',track);
+    await p.evaluate(async()=>{tg.initData='другая тестовая авторизация';await copyFunnelToBot();});
+    assert.deepEqual(reads,[]);
+    assert.equal(await p.getByRole('dialog',{name:'В какого бота скопировать воронку?'}).count(),0);
+    await detail(201);
+    await p.evaluate(()=>{window.pendingCopy=copyFunnelToBot();});
+    await p.getByRole('dialog',{name:'В какого бота скопировать воронку?'}).getByRole('button',{name:'@Приёмник'}).click();
+    const post=await next();
+    assert.equal(post.path,'/api/miniapp/funnel/201/copy');
+    await detail(202);
+    await post.reply({ok:true,funnel_id:999,steps:1});
+    await p.evaluate(()=>window.pendingCopy);
+    assert.equal(await p.locator('#fd-name').innerText(),'Воронка 202');
+    assert.deepEqual(requests,[]);
+    assert.deepEqual(writes,[post.path]);
+  });
+}
+
+for(const width of [320,390]){
+  async function stepDetail(p,next,id,name){
+    await p.evaluate(([i,n])=>{window.detail=openFunnelDetail(i,n);},[id,name]);
+    const d=funnelDetail(id,name,'Первый тестовый шаг');
+    d.steps.push({id:id+200,step_order:2,message_text:'Второй тестовый шаг',delay_minutes:17});
+    await(await next()).reply(d);
+    await p.evaluate(()=>window.detail);
+  }
+  test(`${width}px funnel-steps: a late mutation cannot replace another funnel's draft`,async t=>{
+    const {p,next,writes,requests}=await fixture(t,width);
+    await stepDetail(p,next,201,'Первая воронка');
+    await p.evaluate(()=>editFunnelStep(401));
+    await p.locator('#fsText').fill('Исправление первой воронки');
+    await p.evaluate(()=>{window.mutate=saveFunnelStep();});
+    const save=await next();
+    assert.equal(save.path,'/api/miniapp/funnel/step/401');
+    assert.equal(save.body.delay_minutes,17);
+    await stepDetail(p,next,202,'Вторая воронка');
+    await p.evaluate(()=>editFunnelStep(402));
+    await p.locator('#fsText').fill('Мой новый черновик');
+    await save.reply({ok:true});
+    await p.waitForTimeout(150);
+    assert.deepEqual(requests.map(x=>x.path),[]);
+    await p.evaluate(()=>window.mutate);
+    assert.equal(await p.locator('#fsText').inputValue(),'Мой новый черновик');
+    assert.equal(await p.evaluate(()=>FS_EDIT_ID),402);
+    assert.deepEqual(writes,[save.path]);
+  });
+
+  test(`${width}px funnel-steps: confirmation from a retired view cannot delete its step`,async t=>{
+    const {p,next,writes}=await fixture(t,width);
+    await stepDetail(p,next,201,'Первая воронка');
+    await p.evaluate(()=>{window.answerDelete=null;window.askConfirm=()=>new Promise(r=>{window.answerDelete=r;});});
+    await p.getByText('🗑 удалить',{exact:true}).click();
+    await p.waitForFunction(()=>!!window.answerDelete);
+    await stepDetail(p,next,202,'Вторая воронка');
+    await p.evaluate(()=>window.answerDelete(true));
+    await p.waitForTimeout(150);
+    assert.deepEqual(writes,[]);
+  });
+
+  test(`${width}px funnel-steps: add single-flight and a rejected receipt keeps the draft`,async t=>{
+    const {p,next,writes,requests}=await fixture(t,width);
+    await stepDetail(p,next,203,'Моя воронка');
+    await p.locator('#fsText').fill('Сохранить этот черновик');
+    await p.evaluate(()=>{window.mutate=addFunnelStep();document.getElementById('fsText').value='Сохранить этот черновик ещё раз';void addFunnelStep();});
+    const add=await next();
+    await p.waitForTimeout(100);
+    assert.deepEqual(writes,[add.path]);
+    assert.equal(add.path,'/api/miniapp/funnel/203/step');
+    await add.reply({ok:false});
+    await p.waitForTimeout(100);
+    assert.deepEqual(requests,[]);
+    await p.evaluate(()=>window.mutate);
+    assert.equal(await p.locator('#fsText').inputValue(),'Сохранить этот черновик ещё раз');
+    await p.evaluate(()=>{window.mutate=addFunnelStep();});
+    const retry=await next();
+    assert.equal(retry.body.message_text,'Сохранить этот черновик ещё раз');
+    await retry.reply({ok:true,step_id:555,step_order:3});
+    const reload=await next();
+    assert.equal(reload.path,'/api/miniapp/funnel/203/steps');
+    await reload.reply(funnelDetail(203,'Моя воронка','Сохранённый шаг'));
+    await p.locator('#fd-body').getByText('Сохранённый шаг',{exact:true}).waitFor();
+  });
+}
+
+for(const width of [320,390]){
+  test(`${width}px funnel-steps: a retired proof refuses writes, a current receipt reloads only its funnel`,async t=>{
+    const {p,next,writes}=await fixture(t,width);
+    async function show(){
+      await p.evaluate(()=>{window.detail=openFunnelDetail(207,'Открытая воронка');});
+      const d=funnelDetail(207,'Открытая воронка','Первый тестовый шаг');
+      d.steps.push({id:407,step_order:2,message_text:'Второй тестовый шаг',delay_minutes:0});
+      await(await next()).reply(d);
+      await p.evaluate(()=>window.detail);
+    }
+    await show();
+    await p.locator('#fsText').fill('Не записывать со старым сеансом');
+    await p.evaluate(async()=>{tg.initData='Тестовый новый сеанс';await addFunnelStep();});
+    assert.deepEqual(writes,[]);
+    await show();
+    await p.evaluate(()=>{window.askConfirm=async()=>true;});
+    await p.getByText('🗑 удалить',{exact:true}).click();
+    const req=await next();
+    assert.equal(req.path,'/api/miniapp/funnel/step/407');
+    await req.reply({ok:true});
+    const loaded=await next();
+    assert.equal(loaded.path,'/api/miniapp/funnel/207/steps');
+    await loaded.reply(funnelDetail(207,'Открытая воронка','Первый тестовый шаг'));
+    await p.locator('#fd-body').getByText('Первый тестовый шаг',{exact:true}).waitFor();
+    assert.equal(await p.getByText('🗑 удалить',{exact:true}).count(),0);
+    assert.deepEqual(writes,[req.path]);
+  });
+}
+
+test('390px funnel-steps: copy cannot compete with an unsettled step write',async t=>{
+  const {p,next,requests,writes,setDestinations}=await fixture(t,390);
+  setDestinations([{bot_id:46,bot_id_text:'46',is_owned:true,first_name:'Приёмник'}]);
+  await p.evaluate(()=>{window.detail=openFunnelDetail(208,'Общая воронка');});
+  await(await next()).reply(funnelDetail(208,'Общая воронка','Первый шаг'));
+  await p.evaluate(()=>window.detail);
+  await p.locator('#fsText').fill('Мой новый шаг');
+  await p.evaluate(()=>{window.saved=addFunnelStep();void copyFunnelToBot();});
+  const add=await next();
+  assert.equal(add.path,'/api/miniapp/funnel/208/step');
+  await p.waitForTimeout(150);
+  assert.equal(await p.getByRole('dialog',{name:'В какого бота скопировать воронку?'}).count(),0);
+  assert.deepEqual(requests,[]);
+  await add.reply({ok:true,step_id:556,step_order:2});
+  await(await next()).reply(funnelDetail(208,'Общая воронка','Сохранённый шаг'));
+  await p.locator('#fd-body').getByText('Сохранённый шаг').waitFor();
+  await p.evaluate(()=>{window.copied=copyFunnelToBot();});
+  await p.getByRole('dialog',{name:'В какого бота скопировать воронку?'}).waitFor();
+  assert.deepEqual(writes,[add.path]);
+});
+
+async function openToggleFixture(p,next,id=209){
+  await p.evaluate(i=>{window.detail=openFunnelDetail(i,'Тестовое состояние');},id);
+  const load=await next();
+  assert.equal(load.path,'/api/miniapp/funnel/'+id+'/steps');
+  const d=funnelDetail(id,'Тестовое состояние','Первый шаг');
+  d.funnel.is_active=false;
+  await load.reply(d);
+  await p.evaluate(()=>window.detail);
+}
+
+for(const width of [320,390]){
+  test(`${width}px funnel-toggle: detail awaits the confirmed Boolean and accepts one tap`,async t=>{
+    const {p,next,writes}=await fixture(t,width);
+    await openToggleFixture(p,next);
+    const btn=p.locator('#fd-body .toggle');
+    await p.locator('#fsText').fill('Черновик остаётся');
+    await btn.click();
+    const write=await next();
+    assert.deepEqual([write.method,write.path],['PUT','/api/miniapp/funnel/209/toggle']);
+    const guessed=await btn.evaluate(el=>el.classList.contains('on'));
+    await btn.evaluate(el=>el.click());
+    await write.reply({ok:true,is_active:false});
+    await p.waitForFunction(()=>!document.querySelector('#fd-body .toggle').disabled);
+    assert.equal(guessed,false,'the UI must not claim on before the receipt');
+    assert.ok(await btn.evaluate(el=>el.classList.contains('off')));
+    assert.equal(await p.locator('#fsText').inputValue(),'Черновик остаётся');
+    assert.deepEqual(writes,[write.path]);
+  });
+
+  test(`${width}px funnel-toggle: a control from a retired proof submits nothing`,async t=>{
+    const {p,next,writes}=await fixture(t,width);
+    await openToggleFixture(p,next);
+    await p.evaluate(()=>{tg.initData='Новая синтетическая авторизация';});
+    await p.locator('#fd-body .toggle').click();
+    await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+    assert.deepEqual(writes,[]);
+  });
+}
+
+for(const width of [320,390]){
+  test(`${width}px funnel-toggle: ambiguous receipt requires scoped read and preserves the form`,async t=>{
+    const {p,next,writes}=await fixture(t,width);
+    await openToggleFixture(p,next);
+    await p.locator('#fsText').fill('Черновик для проверки');
+    await p.locator('#fd-toggle-head').click();
+    const put=await next();
+    await put.reply({ok:true});
+    const status=p.locator('#fd-toggle-state');
+    await status.getByText('Статус не подтверждён',{exact:true}).waitFor();
+    await p.locator('#fd-toggle-head').click();
+    const recheck=await next();
+    assert.equal(recheck.path,'/api/miniapp/funnel/209/steps');
+    const wrong=funnelDetail(210,'Не та воронка','Не тот шаг');
+    await recheck.reply(wrong);
+    await p.waitForFunction(()=>!document.getElementById('fd-toggle-head').disabled);
+    assert.equal(await status.textContent(),'Статус не подтверждён');
+    await p.getByRole('button',{name:'Проверить статус',exact:true}).last().click();
+    const same=await next();
+    assert.equal(same.path,recheck.path);
+    const confirmed=funnelDetail(209,'Тот же ID','Первый шаг');
+    confirmed.funnel.is_active=true;
+    await same.reply(confirmed);
+    await status.getByText('Воронка включена',{exact:true}).waitFor();
+    assert.equal(await p.locator('#fsText').inputValue(),'Черновик для проверки');
+    assert.deepEqual(writes,[put.path]);
+  });
+
+  test(`${width}px funnel-toggle: late unauthorized reply cannot renew or replay an old mutation`,async t=>{
+    const {p,next,writes,authCalls}=await fixture(t,width);
+    await openToggleFixture(p,next);
+    await p.locator('#fd-body .toggle').click();
+    const put=await next(), auth=authCalls();
+    await p.evaluate(()=>{tg.initData='Вторая тестовая авторизация';});
+    await openToggleFixture(p,next,210);
+    await p.locator('#fsText').fill('Другой черновик');
+    await put.reply({error:'fixture old scope'},401);
+    await p.waitForTimeout(120);
+    assert.equal(authCalls(),auth);
+    assert.deepEqual(writes,[put.path]);
+    assert.equal(await p.locator('#fd-toggle-state').textContent(),'Воронка выключена');
+    assert.equal(await p.locator('#fsText').inputValue(),'Другой черновик');
+  });
+}
+
+test('390px funnel-toggle: reopened editor cannot send twice and can check by keyboard',async t=>{
+  const {p,next,writes}=await fixture(t,390);
+  await openToggleFixture(p,next);
+  await p.getByRole('switch',{name:'Статус воронки'}).press('Space');
+  const put=await next();
+  await openToggleFixture(p,next);
+  const recheck=p.locator('#fd-toggle');
+  assert.equal(await p.locator('#fd-toggle-state').textContent(),'Статус не подтверждён');
+  await recheck.press('Space');
+  await put.reply({ok:true,is_active:true});
+  await p.waitForFunction(()=>!_editorAuth().pending.has('funnel-step:209'));
+  assert.deepEqual(writes,[put.path]);
+  await recheck.press('Space');
+  const read=await next();
+  assert.equal(read.path,'/api/miniapp/funnel/209/steps');
+  const confirmed=funnelDetail(209,'Тот же ID','Первый шаг');
+  confirmed.funnel.is_active=true;
+  await read.reply(confirmed);
+  await p.getByRole('switch',{name:'Статус воронки',checked:true}).waitFor();
+  assert.deepEqual(writes,[put.path]);
+});
+
+for(const width of [320,390]) test(`${width}px funnel-toggle: returning to the same card restores scoped recovery`,async t=>{
+  const {p,next,writes}=await fixture(t,width);
+  await openToggleFixture(p,next);
+  await p.locator('#fsText').fill('Черновик под другим экраном');
+  await p.locator('#fd-toggle-head').click();
+  const put=await next();
+  await p.evaluate(()=>push('s-opdetail'));
+  await put.reply({ok:true,is_active:true});
+  await p.waitForFunction(()=>!_editorAuth().pending.has('funnel-step:209'));
+  await p.evaluate(()=>back());
+  assert.equal(await p.locator('#fd-toggle-head').isEnabled(),true);
+  assert.equal(await p.locator('#fd-toggle-state').textContent(),'Статус не подтверждён');
+  await p.locator('#fd-toggle-head').click();
+  const check=await next();
+  assert.equal(check.path,'/api/miniapp/funnel/209/steps');
+  const d=funnelDetail(209,'Тот же ID','Первый шаг');
+  d.funnel.is_active=true;
+  await check.reply(d);
+  await p.getByRole('switch',{name:'Статус воронки',checked:true}).waitFor();
+  assert.equal(await p.locator('#fsText').inputValue(),'Черновик под другим экраном');
+  assert.deepEqual(writes,[put.path]);
+});

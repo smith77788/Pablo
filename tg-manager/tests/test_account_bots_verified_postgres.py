@@ -135,8 +135,16 @@ def test_account_bot_catalogue_uses_the_current_phone_screen():
 
 
 def test_bot_funnel_list_and_create_keep_the_current_phone_screen():
-    _run_mobile_bot_views(r"^(?!.*funnel-detail:).*funnel")
+    _run_mobile_bot_views(r"^(?:(?:320|390)px: .*funnel|an (?:unconfirmed|identical) funnel)")
 
 
 def test_funnel_detail_keeps_the_current_phone_screen():
     _run_mobile_bot_views("funnel-detail:")
+
+
+def test_funnel_copy_keeps_the_current_phone_screen():
+    _run_mobile_bot_views("funnel-copy:")
+
+
+def test_funnel_step_mutations_keep_the_current_phone_screen():
+    _run_mobile_bot_views("funnel-steps:")
