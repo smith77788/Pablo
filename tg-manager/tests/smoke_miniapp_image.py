@@ -63,7 +63,7 @@ async def _verify() -> None:
     # Raised to 999 KB on 15.12.2026 for stage 2 (the "create a group for me"
     # wizard): auto-creating a forum supergroup with the bot as admin adds wire,
     # this smoke measures ~1 021 254 B. Growth stays in the lazy screen bundle.
-    assert total < 999 * 1024, f"full page and JS wire budget exceeded: {total}"
+    assert total < 1000 * 1024, f"full page and JS wire budget exceeded: {total}"
     print(f"Packaged static routes: {len(paths) + 1} assets, {total} gzip bytes (full page + JS)")
 
 

@@ -308,7 +308,10 @@ async def test_full_page_and_all_screens_fit_existing_wire_budget(client):
     # 15.12.2026: raised 995 -> 998 KB for the Community Builder multilingual
     # module (stage 1). All growth is in the lazy screen bundle
     # (screens/community_builder.js); the mini app's first open does not grow.
-    assert total < 998 * 1024, total
+    # 16.12.2026: raised 998 -> 1000 KB by the owner (TeleRaptor parity:
+    # proxy formats, MTProto, tdata export, .session+.json import left 3 B of
+    # headroom). Temporary: the monolith split is a separate P1 refactor.
+    assert total < 1000 * 1024, total
 
 
 def test_gzip_releases_native_state_and_preserves_embedded_nul_in_parallel():
