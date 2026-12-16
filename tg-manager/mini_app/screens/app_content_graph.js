@@ -619,6 +619,7 @@ function clonerRepeat(id) {
   if (typeof p === 'string') { try { p = JSON.parse(p); } catch(_) { p = {}; } }
   document.getElementById('clonerSrc').value = p.source || p.source_ref || '';
   if (p.msg_count) document.getElementById('clonerCount').value = p.msg_count;
+  clonerRulesFill(p.rules);
   const want = new Set((p.target_refs||[]).map(String));
   let hit = 0;
   document.querySelectorAll('.cloner-ch').forEach(b => {
@@ -629,6 +630,83 @@ function clonerRepeat(id) {
   toast(miss > 0 ? `↺ Подставлено. ${miss} ${plural(miss,'канала','каналов','каналов')} из прошлого запуска уже нет в списке`
                  : '↺ Подставлено — проверьте и нажмите «Клонировать»');
   document.getElementById('clonerSrc').scrollIntoView({behavior:'smooth', block:'center'});
+}
+
+// ── Правила копирования (R9) ──
+// Любое правило = копия поста без подписи «переслано из»: пересылка показывает
+// оригинал, менять в ней нечего. Сервер проверяет правила ещё раз.
+const CLONER_LANGS = [['','не переводить'],['en','английский'],['ru','русский'],['uk','украинский'],
+  ['de','немецкий'],['es','испанский'],['fr','французский'],['it','итальянский'],['pl','польский'],
+  ['pt','португальский'],['tr','турецкий'],['kk','казахский']];
+
+function clonerRulesMount() {
+  const targets = document.getElementById('clonerTargets');
+  if (!targets || document.getElementById('clonerRules')) return;
+  const inp = 'width:100%;background:var(--bg3);border:1px solid var(--border-input);border-radius:var(--radius);padding:8px 10px;font-size:var(--fs-base);color:var(--text);box-sizing:border-box';
+  const lbl = 'display:block;font-size:var(--fs-sm);color:var(--hint);margin:8px 0 3px';
+  const box = document.createElement('details');
+  box.id = 'clonerRules';
+  box.style.cssText = 'margin:10px 0 4px';
+  box.innerHTML = `<summary style="cursor:pointer;font-size:var(--fs-md);color:var(--text)">✏️ Правила копирования</summary>
+    <div class="field-note" style="margin:6px 0">С любым правилом посты уходят копией, без подписи «переслано из». Ничего не задано — обычная пересылка.</div>
+    <label for="clonerReplace" style="${lbl}">Замены, по одной в строке: старое = новое</label>
+    <textarea id="clonerReplace" rows="3" placeholder="Старое название = Новое название" style="${inp};resize:vertical"></textarea>
+    <label for="clonerLink" style="${lbl}">Все ссылки в постах заменить на</label>
+    <input id="clonerLink" type="url" placeholder="https://… или t.me/…" style="${inp}">
+    <label style="display:flex;align-items:center;gap:8px;margin-top:8px;font-size:var(--fs-md);color:var(--text)"><input type="checkbox" id="clonerSkipLinks" style="width:18px;height:18px"> Пропускать посты со ссылками</label>
+    <label for="clonerTopic" style="${lbl}">Тема форума (номер; только для одного канала-цели)</label>
+    <input id="clonerTopic" type="number" min="1" placeholder="не задана" style="${inp}">
+    <label for="clonerLang" style="${lbl}">Перевести на</label>
+    <select id="clonerLang" style="${inp}">${CLONER_LANGS.map(([v,t]) => `<option value="${v}">${t}</option>`).join('')}</select>`;
+  targets.parentNode.insertBefore(box, targets.previousElementSibling || targets);
+}
+
+// Правила из формы: {rules} (null — правил нет) или {err} с причиной для владельца.
+function clonerRules() {
+  const val = id => { const el = document.getElementById(id); return el ? el : {value:'', checked:false}; };
+  const r = {};
+  const pairs = [];
+  const lines = String(val('clonerReplace').value || '').split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line.trim()) continue;
+    const at = line.indexOf('=');
+    const old = at < 0 ? '' : line.slice(0, at).trim();
+    if (!old) return {err: `Замена в строке ${i + 1}: нужно «старое = новое»`};
+    pairs.push([old, line.slice(at + 1).trim()]);
+  }
+  if (pairs.length > 50) return {err: 'Замен больше 50'};
+  if (pairs.length) r.replace = pairs;
+  const link = String(val('clonerLink').value || '').trim();
+  if (link) {
+    if (!/^(https?:\/\/|(t|telegram)\.me\/)\S+$/i.test(link)) return {err: 'Своя ссылка должна начинаться с https:// или t.me/'};
+    r.link = link;
+  }
+  if (val('clonerSkipLinks').checked) {
+    if (link) return {err: 'Либо пропускать посты со ссылками, либо менять ссылки на свою'};
+    r.skip_links = true;
+  }
+  const topic = String(val('clonerTopic').value || '').trim();
+  if (topic) {
+    if (!/^[1-9]\d*$/.test(topic)) return {err: 'Номер темы — целое положительное число'};
+    r.topic_id = Number(topic);
+  }
+  const lang = String(val('clonerLang').value || '');
+  if (lang) r.translate_to = lang;
+  return {rules: Object.keys(r).length ? r : null};
+}
+
+function clonerRulesFill(rules) {
+  const set = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+  rules = rules || {};
+  set('clonerReplace', (rules.replace || []).map(p => `${p[0]} = ${p[1]}`).join('\n'));
+  set('clonerLink', rules.link || '');
+  set('clonerTopic', rules.topic_id || '');
+  set('clonerLang', rules.translate_to || '');
+  const skip = document.getElementById('clonerSkipLinks');
+  if (skip) skip.checked = !!rules.skip_links;
+  const box = document.getElementById('clonerRules');
+  if (box && Object.keys(rules).length) box.open = true;
 }
 
 async function submitCloner() {
@@ -642,9 +720,16 @@ async function submitCloner() {
   const toAll = !picked.length;
   if (toAll && !boxes.length) { errEl.textContent='Нет каналов, куда клонировать'; return; }
   const n = toAll ? boxes.length : picked.length;
+  const {rules, err: rulesErr} = clonerRules();
+  if (rulesErr) { errEl.textContent = rulesErr; return; }
+  if (rules && rules.topic_id && n !== 1) { errEl.textContent = 'Тему форума можно задать, только когда выбран один канал'; return; }
+  const what = rules ? [rules.replace ? `замен: ${rules.replace.length}` : '', rules.link ? 'свои ссылки' : '',
+    rules.skip_links ? 'без постов со ссылками' : '', rules.topic_id ? `в тему ${rules.topic_id}` : '',
+    rules.translate_to ? `перевод (${rules.translate_to})` : ''].filter(Boolean).join(', ') : '';
   // Публикация наружу необратима, а раньше это уходило в один тап без вопроса.
   const ok = await askConfirm(
-    `Переслать ${count} ${plural(count,'пост','поста','постов')} из ${src} в ${n} ${plural(n,'ваш канал','ваших канала','ваших каналов')}?`
+    `${rules ? 'Скопировать' : 'Переслать'} ${count} ${plural(count,'пост','поста','постов')} из ${src} в ${n} ${plural(n,'ваш канал','ваших канала','ваших каналов')}?`
+    + (rules ? ` Правила: ${what}.` : '')
     + (toAll ? ' Отмечено ничего не было, поэтому уйдёт во все.' : '')
     + ' Отменить публикацию в канале будет нельзя.');
   if (!ok) return;
@@ -653,6 +738,7 @@ async function submitCloner() {
     // пустой выбор, иначе любой сбой выбора становился бы публикацией во все.
     const _cl = {source:src, msg_count:count};
     if (!toAll) _cl.channel_ids = picked;
+    if (rules) { _cl.rules = rules; _cl.mode = 'copy'; }
     await api('/api/miniapp/content_cloner/submit',{method:'POST',body:JSON.stringify(_cl)});
     toast('✅ Операция клонирования запущена');
     document.getElementById('clonerSrc').value='';
@@ -660,6 +746,8 @@ async function submitCloner() {
     loadClonerHistory();
   } catch(e) { errEl.textContent=errRu(e,'Ошибка'); }
 }
+
+clonerRulesMount();
 
 // ── Content Mesh ────────────────────────────────────────────────
 // Для ждущего репоста время в БУДУЩЕМ, и ago() показывал «только что».
