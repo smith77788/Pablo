@@ -66,7 +66,7 @@ TIEBREAKER = {
 # место, где стоят LIMIT/OFFSET и ORDER BY, иначе сторож судит обёртку.
 QUERY_IN = {
     "vault_recent": ("services/vault_service.py", ("recent_activity", "recent_activity_total")),
-    "channels_removed": ("database/db.py", ("list_removed_channels", "count_removed_channels")),
+    "channels_removed": ("database/repos/channels.py", ("list_removed_channels", "count_removed_channels")),
 }
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]

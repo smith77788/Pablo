@@ -61,7 +61,7 @@ def test_make_client_wires_ipv6_priority_over_relay():
     # ровно в том случае, ради которого добор и делается.
     assert 'd.get("ipv6_subnet")' in seg and "_OWNER_IPV6_SUBNET.get" in seg and "_IPV6_SUBNET" in seg
     # per-owner конфиг реально доходит: get_account_for_telethon + db-функции
-    db = _read("database/db.py")
+    db = _read("database/repos/accounts.py")
     assert "async def set_ipv6_subnet" in db and "async def get_ipv6_subnet" in db
     assert 'd["ipv6_subnet"] = await get_ipv6_subnet' in db
 
