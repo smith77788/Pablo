@@ -80,7 +80,7 @@ def backup_chat_id() -> Optional[int]:
         try:
             return int(raw)
         except ValueError:
-            log.warning("db_backup: DB_BACKUP_CHAT_ID не число: %r", raw)
+            log.warning("db_backup: DB_BACKUP_CHAT_ID не число")
     try:
         from config import ADMIN_IDS
         if ADMIN_IDS:
@@ -123,8 +123,9 @@ def _backup_keys() -> list[bytes]:
     try:
         from services.token_vault import _decrypt_keys
         keys.extend(k for k in _decrypt_keys() if k not in keys)
-    except Exception:
-        log.warning("db_backup: связка ключей token_vault недоступна", exc_info=True)
+    except Exception as exc:
+        log.warning("db_backup: связка ключей token_vault недоступна (тип=%s)",
+                    type(exc).__name__)
     return keys
 
 
@@ -912,8 +913,10 @@ async def run_backup_loop(pool, bot) -> None:
                 await _mark_backup_done(pool)
         except asyncio.CancelledError:
             raise
-        except Exception:
-            log.warning("db_backup: цикл упал", exc_info=True)
+        except Exception as exc:
+            # Только тип: текст и трасса исключения могут нести DSN, путь или
+            # ответ хранилища (входные данные копирования).
+            log.warning("db_backup: цикл упал (тип=%s)", type(exc).__name__)
         # Неудача (например, таймаут дампа) — повтор через полчаса, а не через
         # шесть часов: иначе база остаётся без свежей копии на полдня.
         await asyncio.sleep(_INTERVAL_SEC if ok else min(_RETRY_SEC, _INTERVAL_SEC))
