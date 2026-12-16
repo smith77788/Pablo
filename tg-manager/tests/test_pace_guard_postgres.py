@@ -49,10 +49,14 @@ def pool():
         await p.execute("DELETE FROM tg_accounts WHERE owner_id=$1", OWNER)
         await p.execute("DELETE FROM account_pace_policy WHERE owner_id=$1", OWNER)
 
-    _run(_clean())
-    yield p
-    _run(_clean())
-    _run(p.close())
+    try:
+        _run(_clean())
+        yield p
+    finally:
+        try:
+            _run(_clean())
+        finally:
+            _run(p.close())
 
 
 _PHONE_SEQ = 0
