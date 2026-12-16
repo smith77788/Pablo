@@ -1,0 +1,1345 @@
+'use strict';
+/* Операции: лаунчер, экран и журнал операции, аналитика, воронки, конкуренты, сетевая рассылка, CRM, аудитория, разогрев, расписание и шаблоны.
+
+   Вынесено из главного <script> index.html (разбор монолита). Классический
+   скрипт: подключён сразу после главного и делит с ним глобальную область;
+   объявления глобальных переменных остаются в index.html. Здесь только функции,
+   которые не вызываются при загрузке страницы (их зовут обработчики и экраны),
+   поэтому порядок подключения им не важен. */
+
+// ── Создать операцию: категорийный лаунчер ──────────────────────
+function openOpCreate() {
+  push('s-opcreate');
+  const html = OP_CREATE_CATS.map(cat=>`
+    <div class="sec">${cat.title}</div>
+    <div class="lst">${cat.items.map(it=>`
+      <div class="row tap" onclick="closeOpCreateAnd('${it.fn}')">
+        <div class="row-ico" style="background:var(--bg-blue-16)">${it.ico}</div>
+        <div class="row-body">
+          <div class="row-name">${it.name}</div>
+          <div class="row-val" style="color:var(--hint)">${it.sub}</div>
+        </div>
+        <span class="chev">›</span>
+      </div>`).join('')}</div>
+  `).join('');
+  txt('opCreateList', html);
+}
+
+function closeOpCreateAnd(fn) {
+  // Уходим с экрана создания и открываем выбранный лаунчер
+  if (STACK[STACK.length-1]==='s-opcreate') back();
+  const f = window[fn];
+  if (typeof f === 'function') f();
+  else toast('⚠️ Модуль недоступен');
+}
+
+function _opsReload() {
+  OPS_ROWS = []; OPS_OFFSET = 0; OPS_TOTAL = 0;
+  const box = document.getElementById('opsLoadMore'); if (box) box.innerHTML = '';
+  txt('opsList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  loadOps();
+}
+
+function onOpsType(v) { OPS_TYPE = v || ''; _opsReload(); }
+
+function onOpsDays(v) { OPS_DAYS = v || ''; _opsReload(); }
+
+function toggleOpsSelect() {
+  OPS_SEL_MODE = !OPS_SEL_MODE;
+  OPS_SEL.clear();
+  const b = document.getElementById('opsSelBtn');
+  if (b) b.textContent = OPS_SEL_MODE ? '✖️ Готово' : '☑️ Выбрать';
+  renderOps();
+}
+
+function toggleOpSel(id) {
+  if (OPS_SEL.has(id)) OPS_SEL.delete(id); else OPS_SEL.add(id);
+  renderOps();
+}
+
+function selectAllOps() { OPS_ROWS.forEach(o => OPS_SEL.add(o.id)); renderOps(); }
+
+async function cancelSelectedOps() {
+  const ids = OPS_ROWS.filter(o => OPS_SEL.has(o.id) && ['pending','running','paused'].includes(o.status)).map(o => o.id);
+  if (!ids.length) return;
+  if (!(await askConfirm(`Отменить ${ids.length} ${plural(ids.length,'операцию','операции','операций')}? Вернуть их в очередь будет нельзя — только повторить заново.`))) return;
+  let ok = 0, lastErr = null;
+  for (const id of ids) {
+    try { await api('/api/miniapp/operation/'+id+'/cancel', {method:'POST'}); ok++; _opProgressMarkCancelled(id); } catch(e) { lastErr = e; }
+  }
+  // Недошедшие видны в итоге («N из M») вместе с причиной последнего отказа.
+  toast(ok === ids.length ? `⚠️ Отменено: ${ok}` : `⚠️ Отменено ${ok} из ${ids.length}${lastErr ? ': ' + errRu(lastErr, 'ошибка') : ''}`);
+  OPS_SEL.clear(); loadOps();
+}
+
+async function retrySelectedOps() {
+  const ids = OPS_ROWS.filter(o => OPS_SEL.has(o.id) && opCanRetry(o)).map(o => o.id);
+  if (!ids.length) return;
+  if (!(await askConfirm(`Повторить ${ids.length} ${plural(ids.length,'операцию','операции','операций')}? Уже обработанные цели заново не берутся.`))) return;
+  let ok = 0, lastErr = null;
+  for (const id of ids) {
+    try { await api('/api/miniapp/operation/'+id+'/retry', {method:'POST'}); ok++; } catch(e) { lastErr = e; }
+  }
+  toast(ok === ids.length ? `✅ Поставлено повторно: ${ok}` : `⚠️ Поставлено ${ok} из ${ids.length}${lastErr ? ': ' + errRu(lastErr, 'ошибка') : ''}`);
+  OPS_SEL.clear(); loadOps();
+}
+
+function onOpsSearch(v) {
+  const next = (v || '').trim();
+  if (next === OPS_SEARCH) return;
+  OPS_SEARCH = next;
+  clearTimeout(_opsSearchT);
+  // Устаревший срез нельзя догружать или использовать для действий даже
+  // в течение задержки перед поиском.
+  const revision = ++OPS_LOAD_REVISION;
+  OPS_SEARCH_UNVERIFIED = true;
+  OPS_LOADING = false;
+  OPS_LAST_COUNTS = null;
+  OPS_SEL.clear();
+  OPS_ROWS = []; OPS_OFFSET = 0; OPS_TOTAL = 0;
+  txt('opsLoadMore', '');
+  txt('opsSelBar', '');
+  txt('opsKpi', '');
+  txt('opsList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  _opsSearchT = setTimeout(() => {
+    _opsSearchT = null;
+    if (revision === OPS_LOAD_REVISION && STACK.at(-1) === 's-ops') loadOps();
+  }, 350);
+}
+
+// Открыть очередь операций сразу на нужном срезе. Нужно, чтобы число в
+// Пульс-отчёте («Ошибок за 24ч: 7») вело ровно к тем строкам, которые его дали,
+// а не на общий список, где этот срез надо искать руками.
+function opsGo(status) {
+  if (OPS_PROJECT_ID !== null) OPS_SEL.clear();
+  OPS_PROJECT_ID = null;
+  _resetOpsTiming();
+  document.getElementById('opsTitle').textContent = '⚙️ Операции';
+  OPS_SEARCH = ''; OPS_FILTER = status || null;
+  const i = document.getElementById('opsSearch'); if (i) i.value = '';
+  const want = status ? ("filterOps('" + status + "'") : 'filterOps(null';
+  document.querySelectorAll('#ops-seg .seg-opt').forEach(o => {
+    o.classList.toggle('on', (o.getAttribute('onclick') || '').indexOf(want) === 0);
+  });
+  OPS_ROWS = []; OPS_OFFSET = 0; OPS_TOTAL = 0;
+  const box = document.getElementById('opsLoadMore'); if (box) box.innerHTML = '';
+  push('s-ops');
+  txt('opsList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  loadOps();
+}
+
+function toggleOpsErrorsOnly() {
+  OPS_ERRORS_ONLY = !OPS_ERRORS_ONLY;
+  _opsErrBtnState();
+  OPS_ROWS = []; OPS_OFFSET = 0; OPS_TOTAL = 0;
+  const box = document.getElementById('opsLoadMore'); if (box) box.innerHTML = '';
+  txt('opsList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  loadOps();
+}
+
+async function loadMoreOps() {
+  if (OPS_LOADING || OPS_ROWS.length >= OPS_TOTAL) return;
+  OPS_LOADING = true;
+  const box = document.getElementById('opsLoadMore');
+  if (box) box.innerHTML = '<div class="spin-wrap" style="padding:8px"><div class="spin"></div></div>';
+  const revision = OPS_LOAD_REVISION;
+  const query = _opsQuery(OPS_OFFSET, OPS_PAGE);
+  try {
+    const d = await api(query);
+    if (revision !== OPS_LOAD_REVISION || query !== _opsQuery(OPS_OFFSET, OPS_PAGE)) return;
+    const more = d.operations||[];
+    if (!more.length) { OPS_TOTAL = OPS_ROWS.length; }
+    else {
+      const known = new Set(OPS_ROWS.map(o=>String(o.id)));
+      more.forEach(o => { if (!known.has(String(o.id))) OPS_ROWS.push(o); });
+      OPS_OFFSET += more.length;
+      if (d.total != null) OPS_TOTAL = d.total;
+    }
+    renderOps();
+  } catch(e) {
+    if (revision !== OPS_LOAD_REVISION || query !== _opsQuery(OPS_OFFSET, OPS_PAGE)) return;
+    toast('⚠️ '+(errRu(e,'Ошибка')));
+    if (box) box.innerHTML = '<button class="btn btn-s" onclick="loadMoreOps()" style="width:100%;font-size:var(--fs-md);padding:10px">↺ Повторить загрузку</button>';
+  } finally { if (revision === OPS_LOAD_REVISION) OPS_LOADING = false; }
+}
+
+function opCopyReport() {
+  if (!OPDET_REPORT) { toast('⚠️ Отчёт пуст'); return; }
+  copyToClipboard(OPDET_REPORT, 'Отчёт скопирован');
+}
+
+// ── Экран операции: честное состояние, управление, исполнители ───
+function opDetShowTargets(filter) {
+  if (typeof opDetTab === 'function') opDetTab('targets');
+  filterOpLog(filter);
+  const sec = document.getElementById('oplogSec');
+  if (sec && sec.scrollIntoView) { try { sec.scrollIntoView({behavior:'smooth', block:'start'}); } catch(_) {} }
+}
+
+// Действие с экрана операции: экран остаётся открытым и перечитывается,
+// чтобы человек сразу увидел, что изменилось («Приостанавливается»,
+// «Остановка запрошена»), а не возвращался в список гадать.
+async function opDetAct(kind, id) {
+  // «Остановить» спрашивает с точными целями и последствиями (services/op_screen.stop_confirm).
+  const _sc = OPDET_SCREEN && String(OPDET_SCREEN.id) === String(id) && OPDET_SCREEN.screen && OPDET_SCREEN.screen.stop_confirm;
+  if (kind === 'cancel') { if (_sc) await cancelOp(id, _sc); else await cancelOp(id, true); }
+  else if (kind === 'pause') await pauseOp(id);
+  else if (kind === 'resume') await resumeOp(id);
+  else if (kind === 'run_now') await runNowOp(id);
+  if (String(OPLOG_ID) === String(id)) { try { await openOpDetail(id); } catch(_) {} }
+}
+
+async function opDetStopAccounts(opId) {
+  const ids = Array.from(document.querySelectorAll('#opdetExec .opdet-ex:checked')).map(x => Number(x.value)).filter(Boolean);
+  if (!ids.length) { toast('Отметьте аккаунты, которые снять'); return; }
+  if (!(await askConfirm('Снять с операции аккаунтов: ' + ids.length + '? Они перестанут на неё работать, операция пойдёт дальше без них.'))) return;
+  try {
+    const d = await api('/api/miniapp/operation/' + opId + '/stop_accounts',
+                        {method:'POST', body: JSON.stringify({account_ids: ids})});
+    toast(d && d.message ? d.message : 'Аккаунты сняты с операции');
+  } catch(e) { toast('⚠️ ' + errRu(e, 'Не удалось снять аккаунты')); return; }
+  if (String(OPLOG_ID) === String(opId)) { try { await openOpDetail(opId); } catch(_) {} }
+}
+
+// ── Лог операции: кто именно и почему ───────────────────────────
+function onOpLogSearch(v) {
+  const run = OPDET_RUN, panel = document.getElementById('opdetJournal');
+  if (!_opJournalRetained(run, panel)) return;
+  const next = (v || '').trim();
+  if (OPLOG_Q === next) return;
+  const rev = ++OPLOG_REV;
+  OPLOG_Q = next;
+  clearTimeout(OPLOG_T);
+  _opLogPendingSlice(document.getElementById('oplogList'));
+  OPLOG_T = setTimeout(() => {
+    if (_opJournalRetained(run, panel) && rev === OPLOG_REV) filterOpLog(OPLOG_FILTER);
+  }, 350);
+}
+
+// Строка лога открывается целиком. Раньше строку нельзя было нажать, а текст
+// обрезался на 160 символах: «что именно поменялось у этого бота» (было →
+// стало) или полная причина ошибки оставались недоступны.
+async function openOpLogRow(i) {
+  const l = OPLOG_ROWS[i], run = OPDET_RUN;
+  if (!l) return;
+  try {
+    const {showOperationLogRow} = await import('/miniapp/operation_log_row.js');
+    if (_opDetailCurrent(run) && OPLOG_ROWS[i] === l) showOperationLogRow(l, i, OPLOG_ROWS, _opLogBadge, _opLogStRu);
+  } catch(e) { if (_opDetailCurrent(run)) toast(errRu(e)); }
+}
+
+// Строки одного аккаунта: из итога исполнителя («ошибок 40») к самим целям
+// и причинам. 0 снимает срез.
+function filterOpLogAcc(id, name) {
+  OPLOG_ACC = Number(id) || 0;
+  OPLOG_ACC_NAME = OPLOG_ACC ? String(name || '') : '';
+  const sec = document.getElementById('oplogSec');
+  if (sec && OPLOG_ACC) { try { sec.scrollIntoView({behavior:'smooth', block:'start'}); } catch(_) {} }
+  return filterOpLog(OPLOG_FILTER);
+}
+
+async function loadMoreOpLog() {
+  if (OPLOG_LOADING || !OPLOG_ROWS.length || OPLOG_ROWS.length >= _opLogShownTotal()) return;
+  const run = OPDET_RUN, rev = OPLOG_REV;
+  const panel = document.getElementById('opdetJournal');
+  const retained = () => _opJournalRetained(run, panel) && rev === OPLOG_REV;
+  if (!retained()) return;
+  OPLOG_LOADING = true;
+  const box = document.getElementById('oplogMore');
+  if (box) box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  try {
+    const offset = OPLOG_ROWS.length;
+    const d = await api(_opLogQuery(offset));
+    if (!retained()) return;
+    _checkOpLogPacket(d, offset);
+    d.logs.forEach(r => OPLOG_ROWS.push(r));
+    if (d.total != null) OPLOG_TOTAL = d.total;
+    if (d.counts) OPLOG_COUNTS = d.counts;
+    renderOpLog();
+  } catch(e) {
+    if (!retained()) return;
+    txt('oplogMore', '<div class="field-note" role="status">Не удалось загрузить страницу. Уже показанные записи сохранены.</div>'
+      + '<button class="btn btn-s" onclick="loadMoreOpLog()">Повторить загрузку страницы</button>');
+  } finally {
+    if (retained()) OPLOG_LOADING = false;
+  }
+}
+
+// Отмена необратима: возобновить отменённую операцию нечем, остаётся только
+// повтор с нуля. С экрана деталей спрашиваем подтверждение (confirm=true) —
+// в списке действие точечное и подпись уже говорит «Отмена».
+// Живой прогресс приходит по SSE раз в 15 секунд. Отменённая операция всё это
+// время оставалась в панели «⏳ Выполняется» с работающей кнопкой «Отмена»:
+// повторное нажатие приносило ошибку, а полоска продолжала идти, будто ничего
+// не случилось. Сервер отмену уже подтвердил — говорим об этом сразу, не
+// выдумывая состояния: следующее событие SSE строку всё равно уберёт.
+function _opProgressMarkCancelled(id) {
+  gpRefresh = true;
+  const row = document.getElementById('op-prog-' + Number(id));
+  if (!row) return;
+  row.style.opacity = '.55';
+  const stop = row.querySelector('.op-progress-stop');
+  if (stop) { stop.removeAttribute('onclick'); stop.style.color = 'var(--hint)'; stop.textContent = 'Остановка запрошена'; }
+}
+
+async function cancelOp(id, confirm = true) {
+  // Отмена необратима, поэтому спрашиваем ВСЕГДА, если вызывающий не сказал
+  // явно обратного. Раньше подтверждение было по флагу, и два входа его не
+  // передавали: мелкая ссылка «Отмена» в строке списка операций (рядом с
+  // «▶ Возобновить» — промах пальцем) и «отменить» у запланированной
+  // публикации. Оба отменяли операцию с одного касания.
+  // confirm может быть описанием {title, targets, consequences, button} —
+  // тогда спрашиваем с целями и последствиями (экран операции).
+  const _ask = (confirm && typeof confirm === 'object' && typeof opDetConfirm === 'function')
+    ? () => opDetConfirm(confirm)
+    : () => askConfirm('Отменить операцию? Вернуть её в очередь будет нельзя — только повторить заново.');
+  if (confirm !== false && !(await _ask())) return;
+  try {
+    await api('/api/miniapp/operation/'+id+'/cancel', {method:'POST'});
+    // Идущая операция останавливается после текущего действия — «отменена»
+    // здесь было бы обещанием, которого исполнитель ещё не подтвердил.
+    toast('⏹ Отмена принята. Если операция уже шла, она остановится после текущего действия');
+    _opProgressMarkCancelled(id);
+    loadOps();
+  } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
+}
+
+async function pauseOp(id) {
+  try {
+    // Идущую операцию сервер не рвёт (пере-прогон = дубли реальных действий):
+    // он запоминает намерение и говорит словами, что будет дальше. Свой текст
+    // в этом случае соврал бы «приостановлена», пока она ещё работает.
+    const d = await api('/api/miniapp/operation/'+id+'/pause', {method:'POST'});
+    toast(d && d.message ? ('⏸ '+d.message)
+                         : '⏸ Операция приостановлена — воркер её не возьмёт');
+    loadOps();
+  } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
+}
+
+async function resumeOp(id) {
+  try {
+    const d = await api('/api/miniapp/operation/'+id+'/resume', {method:'POST'});
+    toast(d && d.message ? ('▶ '+d.message) : '▶ Операция возвращена в очередь');
+    loadOps();
+  } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
+}
+
+async function runNowOp(id) {
+  try {
+    await api('/api/miniapp/operation/'+id+'/run_now', {method:'POST'});
+    toast('▶ Запущена — воркер подхватит в ближайшие секунды'); loadOps();
+  } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
+}
+
+// Опрос статуса операции после enqueue — показывает РЕАЛЬНЫЙ итог (успех/ошибка),
+// а не только «поставлено в очередь». Для единичных действий: устраняет ощущение
+// «ничего не происходит» при тихом фоновом провале (мёртвый аккаунт/прокси).
+async function pollOpResult(opId, label, onDone){
+  if ((typeof opId !== 'string' && !Number.isSafeInteger(opId))
+      || !/^[1-9][0-9]{0,9}$/.test(String(opId)) || Number(opId) > 2147483647) return;
+  opId = String(opId);
+  const waiting = {
+    pending:{waiting:'в очереди'}, scheduled:{waiting:'отложена'},
+    waiting_approval:{needs_review:'ждёт подтверждения'},
+    paused:{paused:'на паузе'}, running:{running:'выполнялась',pausing:'приостановка запрошена'},
+    cancelled:{stopping:'остановка запрошена'},
+  };
+  let lastKnown = '', lastReadConfirmed = false;
+  for(let i=0;i<24;i++){            // ~24 × 2.5с ≈ 60с, без времени запросов
+    await new Promise(r=>setTimeout(r,2500));
+    lastReadConfirmed = false;
+    let d;
+    try { d = await api('/api/miniapp/operation/'+opId, {cache:'no-store'}); } catch(_){ continue; }
+    if (!d || Array.isArray(d) || typeof d !== 'object'
+        || d.operation_id !== opId || (d.id != null && String(d.id) !== opId)
+        || typeof d.status !== 'string' || typeof d.lifecycle !== 'string') continue;
+    if(d.status==='done' && d.lifecycle==='done'){ toast('✅ '+(label||'Готово')+': '+(d.summary||'выполнено')); if(typeof onDone==='function'){ try{ onDone(); }catch(_){} } return; }
+    if(d.status==='partial' && d.lifecycle==='partial'){ toast('⚠️ '+(label||'Частично')+': '+(d.summary||'выполнено не полностью')); if(typeof onDone==='function'){ try{ onDone(); }catch(_){} } return; }
+    if(d.status==='failed' && d.lifecycle==='failed'){ toast('❌ '+(label||'Ошибка')+': '+(d.error_msg||d.summary||'не выполнено')); return; }
+    if(d.status==='cancelled' && d.lifecycle==='stopped'){ toast('⏹ '+(label||'Операция')+': остановлена'); return; }
+    const states = Object.hasOwn(waiting,d.status) ? waiting[d.status] : null;
+    if (!states || !Object.hasOwn(states,d.lifecycle)) continue;
+    lastKnown = states[d.lifecycle];
+    lastReadConfirmed = true;
+  }
+  const name = label || 'Операция';
+  if (!lastKnown) toast('⚠️ '+name+': не удалось проверить статус. См. «Очередь операций».');
+  else if (!lastReadConfirmed) toast('⚠️ '+name+': статус не обновился. Последний известный: '+lastKnown+'. См. «Очередь операций».');
+  else toast('⏳ '+name+': на последней проверке '+lastKnown+'. См. «Очередь операций».');
+}
+
+async function retryOpTargets(id, errCnt) {
+  const n = +errCnt || 0;
+  const what = n ? (num(n) + ' ' + plural(n, 'цель', 'цели', 'целей')) : 'упавшие цели';
+  if (!await askConfirm('Повторить только ' + what + '?\nУспешные цели заново не берутся — повтор целиком тратил бы лимиты аккаунтов и дал бы дубли.')) return;
+  try {
+    const d = await api('/api/miniapp/operation/' + id + '/retry_targets', {method:'POST'});
+    toast('↺ Повтор поставлен: ' + num(d.count||0) + ' '
+      + plural(d.count||0, 'цель', 'цели', 'целей'));
+    loadOps();
+  } catch(e) { toast('⚠️ ' + errRu(e, 'Не удалось поставить повтор').substring(0,120)); }
+}
+
+async function retryAllFailed() {
+  if (!await askConfirm('Перезапустить все недоведённые операции за последнюю неделю?\nПовтор уважает дедуп: уже обработанные цели заново не берутся.')) return;
+  try {
+    const d = await api('/api/miniapp/operations/retry_failed', {method:'POST'});
+    toast(d.retried ? ('↺ ' + (d.note||('Перезапущено: '+d.retried))) : (d.note||'Нечего перезапускать'));
+    loadOps();
+  } catch(e) { toast('⚠️ '+errRu(e,'Ошибка').substring(0,120)); }
+}
+
+async function retryOp(id) {
+  try {
+    const d = await api('/api/miniapp/operation/'+id+'/retry', {method:'POST'});
+    toast('✅ Операция поставлена в очередь повторно'); loadOps();
+  } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
+}
+
+async function pauseAllOps() {
+  // Честная пауза очереди: pending → paused (воркер их не подхватит). Запущенные
+  // доигрывают — паузить их без чекпоинта нельзя (пере-прогон = дубли/палево).
+  try {
+    const d = await api('/api/miniapp/operations/pause', {method:'POST'});
+    const n = d.paused||0, m = d.pause_requested||0;
+    // m — идущие: их не рвём, но пауза теперь переживает и деплой, то есть
+    // заново они не начнутся (schema_v249, pause_requested).
+    let t;
+    if (n && m) t = '⏸ Приостановлено: '+n+'; идущие ('+m+') встанут после текущего прохода';
+    else if (n) t = '⏸ Приостановлено в очереди: '+n;
+    else if (m) t = '⏸ Идущие операции ('+m+') встанут на паузу после текущего прохода';
+    else t = 'Нет операций, которые можно приостановить';
+    toast(t);
+    loadOps();
+  } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
+}
+
+async function resumeAllOps() {
+  // Возобновляем ИМЕННО приостановленные: paused → pending (паритет с «Пауза»).
+  try {
+    const d = await api('/api/miniapp/operations/resume', {method:'POST'});
+    const n = d.resumed||0, m = d.unmarked||0;
+    let t;
+    if (n && m) t = '▶️ Возобновлено: '+n+'; с идущих ('+m+') снята заказанная пауза';
+    else if (n) t = '▶️ Возобновлено: '+n;
+    else if (m) t = '▶️ С идущих операций ('+m+') снята заказанная пауза';
+    else t = 'Нет приостановленных операций';
+    toast(t);
+    loadOps();
+  } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
+}
+
+async function clearDoneOps() {
+  // Раньше слали cancel по каждой done-операции — cancel работает только для
+  // pending/running, поэтому завершённые НЕ удалялись, а тост врал числом
+  // выбранных. Теперь реальный DELETE терминальных (готово/ошибки/отменённые).
+  const c = OPS_LAST_COUNTS;
+  const fin = c ? ['done','failed','cancelled'].reduce((a,k)=>a+(Number(c[k])||0),0) : null;
+  const what = fin ? (num(fin)+' '+plural(fin,'завершённую операцию','завершённые операции','завершённых операций')) : 'все завершённые операции';
+  if (!(await askConfirm('Удалить из очереди '+what+' (готово, ошибки, отменённые)? Активные не тронем.'))) return;
+  try {
+    const d = await api('/api/miniapp/operations/clear', {method:'POST'});
+    const n = d.deleted||0;
+    toast(n ? ('🗑 Удалено: '+n) : 'Нет завершённых операций для удаления');
+    loadOps();
+  } catch(e) { toast('⚠️ '+errRu(e,'Не удалось очистить очередь')); }
+}
+
+function filterOps(status, btn) {
+  OPS_FILTER=status;
+  document.querySelectorAll('#ops-seg .seg-opt').forEach(x=>x.classList.remove('on'));
+  btn.classList.add('on');
+  // Новый срез — новая страница: иначе остаток считался бы от прошлого фильтра.
+  OPS_ROWS = []; OPS_OFFSET = 0; OPS_TOTAL = 0;
+  const box = document.getElementById('opsLoadMore'); if (box) box.innerHTML = '';
+  txt('opsList','<div class="spin-wrap"><div class="spin"></div></div>');
+  loadOps();
+}
+
+// ── Analytics ───────────────────────────────────────────────────
+function openAnalytics() { push('s-analytics'); loadAnalytics(); }
+
+// Сервер отдаёт «топ-5» ботов и последние 10 слов. Экран об этом молчал, и
+// подпись «N ключей отслеживается» показывала 10 при сотне слов.
+function anCap(shown, total, one, few, many) {
+  const t = Number(total || 0);
+  if (!t || t <= shown) return '';
+  return `<div style="font-size:var(--fs-sm);color:var(--hint);padding:8px 14px">Показаны ${num(shown)} из ${num(t)} ${plural(t, one, few, many)}.</div>`;
+}
+
+async function loadAnalytics() {
+  txt('topBots','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('kwList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('growthChart','');
+  try {
+    const d = await api('/api/miniapp/analytics');
+    // Growth chart
+    const growth = d.growth||[];
+    if (growth.length) {
+      const max = Math.max(...growth.map(g=>g.new_users||0), 1);
+      const total = growth.reduce((s,g)=>s+(g.new_users||0),0);
+      const labels = ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'];
+      document.getElementById('growthChart').innerHTML = growth.map((g,i)=>{
+        const h = Math.max(4, Math.round((g.new_users||0)/max*50));
+        const day = new Date(g.day);
+        const lbl = day.toLocaleDateString('ru-RU',{weekday:'short'});
+        return `<div class="bar-wrap"><div class="bar" style="height:${h}px" title="${g.new_users} за ${g.day}"></div><div class="bar-lbl">${lbl}</div></div>`;
+      }).join('');
+      document.getElementById('growthTotal').textContent = `+${total} новых за 7 дней`;
+    } else {
+      // «Нет данных» не отличало «ботов нет» от «за неделю никто не пришёл».
+      document.getElementById('growthChart').innerHTML =
+        `<div class="empty-txt" style="width:100%;text-align:center;color:var(--hint);align-self:center">${
+          (d.bots_total||0) ? 'За семь дней новых подписчиков не было' : 'Ботов пока нет — считать некого'}</div>`;
+      document.getElementById('growthTotal').textContent = '';
+    }
+    // Top bots
+    const tb = d.top_bots||[];
+    // Раньше строки были помечены cursor:default: экран честно сообщал, что
+    // это тупик. Бот открывается своей карточкой, слово — экраном позиций.
+    txt('topBots', tb.length ? tb.map(b=>{
+      const name = b.username?'@'+b.username:(b.first_name||'Бот #'+b.bot_id);
+      return `<div class="li tap" onclick="openBot(${Number(b.bot_id)})" role="button" tabindex="0">
+        <div class="ava ava-blue">🤖</div>
+        <div class="li-body"><div class="li-name">${esc(name)}</div><div class="li-sub">${num(b.active_subs||0)} активных подписчиков</div></div>
+        <span class="badge b-bl">${num(b.active_subs||0)}</span>
+      </div>`;
+    }).join('') + anCap(tb.length, d.bots_total, 'бот', 'бота', 'ботов')
+      : empty('🤖','Ботов пока нет','Подключите бота — и здесь появится, кто приводит подписчиков',
+              {label:'🤖 К ботам', fn:"goTab('bots')"}));
+    // Keywords
+    const kws = d.keywords||[];
+    txt('kwList', kws.length ? kws.map(k=>{
+      const pos = k.last_position;
+      const posStr = pos!=null?'#'+pos:'ещё не мерили';
+      const pc = pos!=null?(pos<=3?'b-gr':pos<=10?'b-bl':pos<=30?'b-or':'b-gy'):'b-gy';
+      return `<div class="li tap" onclick="openRanking()" role="button" tabindex="0">
+        <div class="ava ava-green">🔍</div>
+        <div class="li-body"><div class="li-name">${esc(k.keyword)}</div><div class="li-sub">${k.bot_username?'@'+esc(k.bot_username):''}</div></div>
+        <span class="badge ${pc}">${posStr}</span>
+      </div>`;
+    }).join('') + anCap(kws.length, d.keywords_total, 'слово', 'слова', 'слов')
+      : empty('🔍','Слова не отслеживаются','Добавьте слово — и увидите, на каком месте бот находится в поиске Telegram',
+              {label:'🔍 К позициям', fn:'openRanking()'}));
+    const kwTot = Number(d.keywords_total || kws.length);
+    txt('kw-val', kwTot ? kwTot+' '+plural(kwTot,'ключ','ключа','ключей')+' отслеживается' : '—');
+  } catch(e) {
+    // Экран ставит ДВА спиннера, а ошибка снимала один: список ключевых слов
+    // оставался крутиться навсегда. И повтор звал loadPromoData() — функции с
+    // таким именем в приложении нет, то есть кнопка бросала ReferenceError.
+    txt('topBots', errHtml(errRu(e),'loadAnalytics()'));
+    txt('kwList', empty('🔍','Не загрузилось',''));
+    txt('growthChart', '');
+  }
+}
+
+// ── Funnel Detail ───────────────────────────────────────────────
+async function openFunnelDetail(funnelId, funnelName) {
+  CUR_FUNNEL_ID = funnelId;
+  txt('fd-name', funnelName);
+  txt('fd-body', '<div class="spin-wrap"><div class="spin"></div></div>');
+  push('s-funneldetail');
+  try {
+    const d = await api('/api/miniapp/funnel/'+funnelId+'/steps');
+    txt('fd-body', buildFunnelDetail(d));
+  } catch(e) {
+    txt('fd-body', errHtml(errRu(e), retryCall('openFunnelDetail', funnelId, funnelName)));
+  }
+}
+
+function buildFunnelDetail(d) {
+  const f = d.funnel||{};
+  const steps = d.steps||[];
+  CUR_FUNNEL_STEPS = steps;   // кэш для правки шага (см. editFunnelStep)
+  const trig = f.trigger_type==='keyword'?`🔑 ${esc(f.keyword||'?')}`:'🚀 /start';
+
+  // Отвал по шагам: где именно люди уходят из цепочки — главный вопрос к любой
+  // воронке. Данные копились в current_step с самого начала, но не показывались.
+  const stats = d.step_stats||[];
+  // «Отвал дальше» на шаге i — это ровно те, у кого доставлено i шагов:
+  // current_step=i. Срез по шагу считает то же число, что здесь нарисовано.
+  const _fdId = Number((d.funnel||{}).id||0);
+  const statFor = i => stats[i] || null;
+
+  const stepsHtml = steps.length
+    ? `<div class="funnel-flow">${steps.map((s,i)=>{
+        const isLast = i===steps.length-1;
+        const delayLbl = s.delay_minutes
+          ? (s.delay_minutes>=60 ? Math.round(s.delay_minutes/60)+' ч' : s.delay_minutes+' мин')
+          : 'сразу';
+        const st = statFor(i);
+        const statLine = st
+          ? `<div class="ffstep-delay">📊 дошли: <b>${num(st.delivered)}</b> (${pctRu(st.conversion_pct)}%)${
+               st.lost_after ? ` · <span style="color:var(--red);cursor:pointer" role="button" tabindex="0" onclick="openFunnelPeople('classic',${_fdId},'Отвал после шага ${i+1}','step=${i+1}')">отвал дальше: ${num(st.lost_after)} ›</span>` : ''}</div>`
+          : '';
+        return `<div class="ffstep">
+          <div class="ffstep-line">
+            <div class="ffstep-dot">${i+1}</div>
+            ${isLast?'':'<div class="ffstep-tail"></div>'}
+          </div>
+          <div class="ffstep-body">
+            <div class="ffstep-delay">⏱ ${delayLbl}${i>0?' после предыдущего':''} <span style="color:var(--accent);cursor:pointer;margin-left:8px" onclick="editFunnelStep(${s.id})">✏️ изменить</span>${s.step_order>1?` <span style="color:var(--red);cursor:pointer;margin-left:8px" onclick="deleteFunnelStep(${s.id}, this)">🗑 удалить</span>`:''}</div>
+            ${statLine}
+            <div class="ffstep-text">${esc((s.message_text||'').substring(0,120))}${(s.message_text||'').length>120?'…':''}</div>
+            ${s.button_text?`<div style="margin-top:6px"><span class="badge b-bl">🔗 ${esc(s.button_text)}</span></div>`:''}
+          </div>
+        </div>`;
+      }).join('')}</div>`
+      + `<div class="lst" style="margin-top:8px"><div class="row"><div class="row-body">
+           <div class="row-name">Итог цепочки</div>
+           <div class="row-val">✅ прошли: ${num(d.completed_total||0)} · 🚪 ушли: ${num(d.dropped_total||0)} · ▶️ идут: ${num(d.subs_active||0)}</div>
+         </div></div></div>`
+    : `<div class="lst"><div class="empty-inline">Шагов пока нет</div></div>`;
+
+  const addStepForm = `
+    <div class="sec" style="margin-top:12px" id="fsTitle">➕ Добавить шаг</div>
+    <div class="lst" style="margin:0 16px">
+      <div class="field"><textarea id="fsText" rows="3" maxlength="4096" placeholder="Текст следующего сообщения…"></textarea></div>
+      <div class="field">
+        <label>Задержка после предыдущего шага</label>
+        <select id="fsDelay">
+          <option value="0">Сразу</option>
+          <option value="60">Через 1 час</option>
+          <option value="360">Через 6 часов</option>
+          <option value="1440" selected>Через 1 день</option>
+          <option value="4320">Через 3 дня</option>
+          <option value="10080">Через 7 дней</option>
+        </select>
+      </div>
+      <button class="btn btn-p" style="width:100%" id="fsBtn" onclick="addFunnelStep()">➕ Добавить шаг</button>
+      <div id="fsCancel" style="display:none;text-align:center;padding:8px;color:var(--hint);cursor:pointer;font-size:var(--fs-md)" onclick="cancelEditFunnelStep()">Отменить правку</div>
+    </div>`;
+
+  return `
+    <div class="kpi-bar" style="grid-template-columns:1fr 1fr 1fr">
+      <div class="kpi-col"><div class="kpi-val" style="color:var(--blue)">${steps.length}</div><div class="kpi-lbl">Шагов</div></div>
+      <div class="kpi-col"><div class="kpi-val" style="color:var(--green)">${num(d.subs_active||0)}</div><div class="kpi-lbl">В воронке</div></div>
+      <div class="kpi-col"><div class="kpi-val">${num(d.subs_total||0)}</div><div class="kpi-lbl">Прошло</div></div>
+    </div>
+    <div class="lst" style="margin:8px 16px 4px">
+      <div class="row">
+        <div class="row-ico" style="background:var(--bg-yellow-16)">🎯</div>
+        <div class="row-body"><div class="row-name">Триггер</div><div class="row-val">${trig}</div></div>
+      </div>
+      <div class="row">
+        <div class="row-ico" style="background:var(--bg-blue-16)">📡</div>
+        <div class="row-body"><div class="row-name">Статус воронки</div></div>
+        <div class="row-right"><div class="toggle ${f.is_active?'on':'off'}" onclick="toggleFunnel(${f.id},this)"></div></div>
+      </div>
+    </div>
+    <div class="sec" style="margin-top:8px">🔀 Цепочка сообщений</div>
+    ${stepsHtml}
+    ${addStepForm}
+    <div style="margin:12px 16px 0"><button class="btn btn-s" style="width:100%" onclick="copyFunnelToBot()">📋 Копировать воронку в бота…</button></div>
+    <div style="height:16px"></div>`;
+}
+
+// Одинаковую цепочку на нескольких ботах собирали руками, шаг за шагом.
+// Копия приходит ВЫКЛЮЧЕННОЙ: на другом боте другая аудитория, и писать людям
+// она начнёт только после того, как владелец её посмотрит и включит.
+async function copyFunnelToBot() {
+  if (!CUR_FUNNEL_ID) return;
+  let bots = [];
+  try { const d = await api('/api/miniapp/bots'); bots = d.bots || d || []; }
+  catch(e) { toast('⚠️ ' + errRu(e, 'Боты не загрузились')); return; }
+  if (!bots.length) { toast('Нет ботов, куда копировать'); return; }
+  const botId = await askChoice('В какого бота скопировать воронку?', bots.map(b => ({
+    value: b.bot_id, label: '@' + (b.username || b.first_name || b.bot_id),
+    sub: String(b.bot_id) === String(CUR_BOT?.id) ? 'этот же бот' : ''})));
+  if (botId == null) return;
+  try {
+    const r = await api('/api/miniapp/funnel/' + Number(CUR_FUNNEL_ID) + '/copy',
+      {method:'POST', body: JSON.stringify({bot_id: Number(botId)})});
+    toast(`📋 Скопировано шагов: ${num(r.steps||0)}. Копия выключена — проверьте и включите`);
+    back();
+    openFunnelDetail(r.funnel_id, 'Копия воронки');
+  } catch(e) { toast('⚠️ ' + errRu(e, 'Не удалось скопировать')); }
+}
+
+async function addFunnelStep() {
+  if (!CUR_FUNNEL_ID) return;
+  const text = document.getElementById('fsText').value.trim();
+  if (!text) { toast('❗ Введите текст шага'); return; }
+  const delay = parseInt(document.getElementById('fsDelay').value)||0;
+  try {
+    await api('/api/miniapp/funnel/'+CUR_FUNNEL_ID+'/step', {method:'POST', body:JSON.stringify({message_text:text, delay_minutes:delay})});
+    toast('✅ Шаг добавлен');
+    openFunnelDetail(CUR_FUNNEL_ID, document.getElementById('fd-name')?.textContent);
+  } catch(e){ toast('⚠️ '+errRu(e,'Ошибка')); }
+}
+
+function editFunnelStep(stepId) {
+  // Шаг берём из кэша: его текст почти наверняка содержит апострофы и кавычки,
+  // а встроенный в onclick JSON рвал бы атрибут.
+  const step = (CUR_FUNNEL_STEPS||[]).find(x=>String(x.id)===String(stepId));
+  if (!step) { toast('⚠️ Шаг не найден — обновите экран'); return; }
+  FS_EDIT_ID = step.id;
+  const t = document.getElementById('fsText');
+  if (t) { t.value = step.message_text || ''; t.focus(); }
+  const d = document.getElementById('fsDelay');
+  if (d) {
+    const v = String(step.delay_minutes ?? 0);
+    // Задержка могла быть выставлена из бота значением не из списка —
+    // добавляем его как вариант, иначе правка молча сменила бы задержку.
+    if (!Array.from(d.options).some(o=>o.value===v)) {
+      d.add(new Option(v+' мин', v));
+    }
+    d.value = v;
+  }
+  const ti = document.getElementById('fsTitle'); if (ti) ti.textContent = '✏️ Изменить шаг';
+  const b = document.getElementById('fsBtn');
+  if (b) { b.textContent = '💾 Сохранить шаг'; b.setAttribute('onclick','saveFunnelStep()'); }
+  const c = document.getElementById('fsCancel'); if (c) c.style.display = 'block';
+}
+
+function cancelEditFunnelStep() {
+  FS_EDIT_ID = null;
+  const t = document.getElementById('fsText'); if (t) t.value = '';
+  const ti = document.getElementById('fsTitle'); if (ti) ti.textContent = '➕ Добавить шаг';
+  const b = document.getElementById('fsBtn');
+  if (b) { b.textContent = '➕ Добавить шаг'; b.setAttribute('onclick','addFunnelStep()'); }
+  const c = document.getElementById('fsCancel'); if (c) c.style.display = 'none';
+}
+
+async function saveFunnelStep() {
+  if (!FS_EDIT_ID) return;
+  const text = document.getElementById('fsText').value.trim();
+  if (!text) { toast('❗ Введите текст шага'); return; }
+  const delay = parseInt(document.getElementById('fsDelay').value)||0;
+  try {
+    await api('/api/miniapp/funnel/step/'+FS_EDIT_ID, {method:'PATCH',
+      body:JSON.stringify({message_text:text, delay_minutes:delay})});
+    toast('💾 Шаг изменён');
+    FS_EDIT_ID = null;
+    openFunnelDetail(CUR_FUNNEL_ID, document.getElementById('fd-name')?.textContent);
+  } catch(e){ toast('⚠️ '+errRu(e,'Ошибка')); }
+}
+
+async function deleteFunnelStep(stepId, _el) {
+  if (!await confirmDelete('Удалить шаг', _el)) return;
+  try {
+    await api('/api/miniapp/funnel/step/'+stepId, {method:'DELETE'});
+    toast('✅ Шаг удалён');
+    openFunnelDetail(CUR_FUNNEL_ID, document.getElementById('fd-name')?.textContent);
+  } catch(e){ toast('⚠️ '+errRu(e,'Ошибка')); }
+}
+
+function toggleFunnelFromDetail() {
+  if (!CUR_FUNNEL_ID) return;
+  const tog = document.querySelector('#fd-body .toggle');
+  if (tog) toggleFunnel(CUR_FUNNEL_ID, tog);
+}
+
+function openFunnelModal() {
+  FUNNEL_SAVE_BOT = CUR_BOT?.id;
+  document.getElementById('fnName').value='';
+  document.getElementById('fnTrigger').value='start';
+  document.getElementById('fnKw').value='';
+  document.getElementById('fnMsg').value='';
+  document.getElementById('fnErr').style.display='none';
+  document.getElementById('fnBtn').disabled=false;
+  toggleFnKw();
+  document.getElementById('funnelMbg').classList.add('show');
+  tg.HapticFeedback?.impactOccurred('medium');
+}
+
+function closeFunnelModal() { document.getElementById('funnelMbg').classList.remove('show'); }
+
+function toggleFnKw() {
+  document.getElementById('fnKwField').style.display =
+    document.getElementById('fnTrigger').value==='keyword'?'block':'none';
+}
+
+async function saveFunnel() {
+  const name = document.getElementById('fnName').value.trim();
+  const trigger_type = document.getElementById('fnTrigger').value;
+  const keyword = document.getElementById('fnKw').value.trim();
+  const first_message = document.getElementById('fnMsg').value.trim();
+  const errEl = document.getElementById('fnErr');
+  errEl.style.display='none';
+  if (!name) { errEl.textContent='Введите название'; errEl.style.display='block'; return; }
+  if (!first_message) { errEl.textContent='Введите первое сообщение'; errEl.style.display='block'; return; }
+  if (trigger_type==='keyword' && !keyword) { errEl.textContent='Введите ключевое слово'; errEl.style.display='block'; return; }
+  if (!FUNNEL_SAVE_BOT) { errEl.textContent='Бот не выбран'; errEl.style.display='block'; return; }
+  const btn = document.getElementById('fnBtn');
+  btn.disabled=true; btn.textContent='⏳ Создание...';
+  try {
+    await api('/api/miniapp/bot/'+FUNNEL_SAVE_BOT+'/funnel', {
+      method:'POST', body: JSON.stringify({name, trigger_type, keyword:keyword||null, first_message})
+    });
+    closeFunnelModal();
+    tg.HapticFeedback?.notificationOccurred('success');
+    toast('✅ Воронка создана');
+    // Reload funnels list
+    const d = await api('/api/miniapp/bot/'+FUNNEL_SAVE_BOT+'/funnels');
+    const fns = d.funnels||[];
+    if (!fns.length) { txt('bfList', empty('🔄','Нет воронок')); return; }
+    document.getElementById('bfList').innerHTML = fns.map(f=>`<div class="li tap" onclick="openFunnelDetail(${f.id},'${escJs(f.name||'Воронка')}')">
+      <div class="ava ava-orange">🔄</div>
+      <div class="li-body">
+        <div class="li-name">${esc(f.name||'Воронка')}</div>
+        <div class="li-sub">Активных: ${num(f.active_subs||0)} · Завершено: ${num(f.total_subs||0)}</div>
+      </div>
+      <div class="li-right">
+        <div class="toggle ${f.is_active?'on':'off'}" onclick="event.stopPropagation();toggleFunnel(${f.id},this)"></div>
+        <span class="chev">›</span>
+      </div>
+    </div>`).join('');
+  } catch(e) {
+    errEl.textContent='Ошибка: '+errRu(e); errEl.style.display='block';
+    tg.HapticFeedback?.notificationOccurred('error');
+  } finally { btn.disabled=false; btn.textContent='🔄 Создать'; }
+}
+
+// ── Competitors ─────────────────────────────────────────────────
+function openCompetitors() {
+  push('s-competitors');
+  txt('compList','<div class="spin-wrap"><div class="spin"></div></div>');
+  loadCompetitors();
+}
+
+// Сортировку считает СЕРВЕР. Раньше выбор «по размеру / по росту»
+// переупорядочивал загруженную страницу (50 строк): «самый большой» был самым
+// большим среди первых пятидесяти, а не среди всех конкурентов, и при листании
+// порядок смешивался со следующей страницей. Ключ уходит в `?sort=`, и из
+// адреса в SQL попадает только ключ из белого списка (services/list_sort.py).
+async function loadCompetitors(more) {
+  const sort = (document.getElementById('compSort')||{}).value || 'new';
+  // Смена порядка — это новый список, а не продолжение прежнего: иначе в
+  // начале остались бы строки, отобранные прошлым порядком.
+  if (!more || sort !== CMPT_SORT) { CMPT_ROWS = []; CMPT_OFFSET = 0; }
+  else { CMPT_OFFSET = CMPT_ROWS.length; }
+  CMPT_SORT = sort;
+  try {
+    const d = await api('/api/miniapp/competitors?limit=50&offset='+CMPT_OFFSET
+                        + '&sort=' + encodeURIComponent(sort));
+    const page = listOf(d,'competitors');
+    CMPT_ROWS = CMPT_OFFSET ? CMPT_ROWS.concat(page) : page;
+    const items = CMPT_ROWS;
+    const total = totalOf(d, items);
+    // Плитка называет ВСЁ число, а не длину показанной страницы.
+    txt('m-comp-cnt', total ? total+' конкурентов' : 'Нет');
+    if (!items.length) { txt('compList', empty('📈','Нет конкурентов','Добавьте канал для мониторинга', {label:'➕ Добавить канал', fn:'openCompModal()'})); return; }
+    txt('compList', items.map(c=>{
+      const members = c.last_members!=null?num(c.last_members)+' участников':'не проверен — нажмите «Обновить»';
+      const dlt = (c.last_members!=null && c.prev_members!=null) ? c.last_members - c.prev_members : 0;
+      const trend = dlt ? `<span style="color:${dlt>0?'var(--green)':'var(--red)'}">${dlt>0?'↗ +':'↘ '}${num(dlt)}</span>` : '';
+      const checked = c.last_checked ? ago(c.last_checked) : 'никогда';
+      return `<div class="li">
+        <div class="ava ava-orange">📈</div>
+        <div class="li-body">
+          <div class="li-name">${c.label?esc(c.label):'@'+esc(c.username)}</div>
+          <div class="li-sub">@${esc(c.username)} · ${members} ${trend} · ${checked}</div>
+        </div>
+        <div class="li-right">
+          ${c.last_members!=null?`<span class="badge b-bl">${num(c.last_members)}</span>`:''}
+          <span class="icon-btn sm" role="button" tabindex="0" aria-label="Собрать аудиторию" title="Собрать аудиторию в Парсере" onclick="compToParser(${c.id})">🔭</span>
+          <span class="icon-btn sm" role="button" tabindex="0" aria-label="Изменить метку" title="Изменить метку" onclick="openCompEdit(${c.id})">✏️</span>
+          <span class="icon-btn sm danger" role="button" tabindex="0" aria-label="Удалить конкурента" onclick="deleteComp(${c.id}, this)">🗑</span>
+        </div>
+      </div>`;
+    }).join('') + moreBtn(items.length, total, 'loadCompetitors(1)'));
+  } catch(e) {
+    txt('compList', errHtml(errRu(e),'loadCompetitors()'));
+  }
+}
+
+// Правка метки — та же ручка добавления: она обновляет метку по @нику.
+function openCompEdit(id) {
+  const c = (CMPT_ROWS||[]).find(x => x.id===id); if (!c) return;
+  openCompModal();
+  const u = document.getElementById('compUsername');
+  u.value = '@'+c.username; u.readOnly = true;
+  document.getElementById('compLabel').value = c.label || '';
+  document.getElementById('compBtn').textContent='💾 Сохранить';
+}
+
+async function refreshComps() {
+  try {
+    const r = await api('/api/miniapp/competitors/refresh', {method:'POST', body:'{}'});
+    toast(`🔄 Обновляю подписчиков: ${r.queued}. Через минуту обновите список.`);
+    setTimeout(() => loadCompetitors(), Math.min(90000, 3000 + r.queued*1700));
+  } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
+}
+
+// Собрать аудиторию конкурента: форма парсера с этим источником.
+function compToParser(id) {
+  const c = (CMPT_ROWS||[]).find(x => x.id===id); if (!c) return;
+  openParser();
+  openParserModal();
+  document.getElementById('parserSrc').value = c.username;
+}
+
+function openCompModal() {
+  document.getElementById('compUsername').value='';
+  document.getElementById('compUsername').readOnly=false;
+  document.getElementById('compLabel').value='';
+  document.getElementById('compErr').style.display='none';
+  document.getElementById('compBtn').disabled=false;
+  document.getElementById('compBtn').textContent='➕ Добавить';
+  document.getElementById('compMbg').classList.add('show');
+  tg.HapticFeedback?.impactOccurred('medium');
+}
+
+function closeCompModal() { document.getElementById('compMbg').classList.remove('show'); }
+
+async function saveComp() {
+  const names = [...new Set(document.getElementById('compUsername').value.split(/[\s,;]+/)
+    .map(x => x.trim().replace(/^@/,'').replace(/.*t\.me\//,'').replace(/\/+$/,'')).filter(Boolean))].slice(0,50);
+  const label = document.getElementById('compLabel').value.trim();
+  const errEl = document.getElementById('compErr');
+  errEl.style.display='none';
+  if (!names.length) { errEl.textContent='Введите username'; errEl.style.display='block'; return; }
+  const btn = document.getElementById('compBtn');
+  const btnText = btn.textContent;
+  btn.disabled=true; btn.textContent='⏳ Сохраняю...';
+  let ok = 0; const fails = [];
+  try {
+    for (const username of names) {
+      try { await api('/api/miniapp/competitor', {method:'POST', body:JSON.stringify({username, label:label||null})}); ok++; }
+      catch(e) { fails.push('@'+username+': '+errRu(e)); }
+    }
+    if (!ok) { errEl.textContent='Ошибка: '+fails[0]; errEl.style.display='block'; tg.HapticFeedback?.notificationOccurred('error'); return; }
+    closeCompModal();
+    tg.HapticFeedback?.notificationOccurred('success');
+    toast(names.length===1 ? '✅ Сохранено' : `✅ Добавлено ${ok} из ${names.length}` + (fails.length?` · ${fails[0]}`:''));
+    loadCompetitors();
+  } finally { btn.disabled=false; btn.textContent=btnText; }
+}
+
+async function deleteComp(id, _el) {
+  if (!await confirmDelete('Убрать конкурента из наблюдения', _el, 'Собранная по нему история пропадёт.')) return;
+  try {
+    await api('/api/miniapp/competitor/'+id, {method:'DELETE'});
+    toast('✅ Удалено'); loadCompetitors();
+  } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
+}
+
+// ── Network Broadcast ───────────────────────────────────────────
+function openNetBcModal() {
+  document.getElementById('netbcText').value='';
+  document.getElementById('netbcLen').textContent='0';
+  document.getElementById('netbcErr').style.display='none';
+  document.getElementById('netbcBtn').disabled=false;
+  document.getElementById('netbcBtn').textContent='📣 Разослать';
+  document.getElementById('netbcMbg').classList.add('show');
+  _netbcLoadBots();
+  tg.HapticFeedback?.impactOccurred('medium');
+}
+
+function closeNetBc() { document.getElementById('netbcMbg').classList.remove('show'); }
+
+// Активные боты владельца — галочками, по умолчанию отмечены все: как и
+// раньше, одно касание «Разослать» уходит всем, но теперь это видно и
+// любого бота можно снять.
+async function _netbcLoadBots() {
+  const box = document.getElementById('netbcBots');
+  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  txt('netbcTotal', '0'); txt('netbcSelCount', '0');
+  try {
+    const d = await api('/api/miniapp/bots?limit=500');
+    const bots = (d.bots || []).filter(b => b.is_active);
+    box.innerHTML = bots.length
+      ? bots.map(b => `<label class="chk-row" style="display:flex;align-items:center;gap:8px;padding:6px 0;font-size:var(--fs-base)">
+          <input type="checkbox" class="netbc-cb" value="${esc(b.bot_id)}" checked onchange="netbcCount()">
+          <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis">@${esc(b.username || b.first_name || b.bot_id)}</span>
+          <span style="color:var(--hint);font-size:var(--fs-sm)">${esc(num(b.subscriber_count || 0))} подп.</span></label>`).join('')
+      : '<div style="font-size:var(--fs-md);color:var(--hint);padding:6px 0">Нет активных ботов</div>';
+    txt('netbcTotal', String(bots.length));
+  } catch(e) {
+    box.innerHTML = errHtml(errRu(e, 'Не удалось загрузить ботов'), '_netbcLoadBots()');
+  }
+  netbcCount();
+}
+
+function _netbcChecked() {
+  return [...document.querySelectorAll('#netbcBots .netbc-cb')];
+}
+
+function netbcCount() {
+  txt('netbcSelCount', String(_netbcChecked().filter(c => c.checked).length));
+}
+
+function netbcPickAll(on) {
+  for (const c of _netbcChecked()) c.checked = !!on;
+  netbcCount();
+}
+
+async function sendNetBc() {
+  const text = document.getElementById('netbcText').value.trim();
+  const errEl = document.getElementById('netbcErr');
+  errEl.style.display='none';
+  if (!text) { errEl.textContent='Введите текст'; errEl.style.display='block'; return; }
+  const boxes = _netbcChecked();
+  const picked = boxes.filter(c => c.checked).map(c => parseInt(c.value, 10));
+  if (!boxes.length) { errEl.textContent='Нет активных ботов для рассылки'; errEl.style.display='block'; return; }
+  if (!picked.length) { errEl.textContent='Отметьте хотя бы одного бота'; errEl.style.display='block'; return; }
+  const all = picked.length === boxes.length;
+  // Рассылка по сети — массовая операция, которую не отменить одной кнопкой:
+  // она создаёт по рассылке на каждого бота, и останавливать их пришлось бы
+  // по одной. Поэтому спрашиваем до запуска, а не после.
+  if (!await askConfirm((all
+        ? `Сообщение уйдёт подписчикам ВСЕХ ваших активных ботов (${picked.length}). `
+        : `Сообщение уйдёт подписчикам выбранных ботов: ${picked.length} из ${boxes.length}. `)
+      + 'Запустится по одной рассылке на каждого бота, останавливать их придётся '
+      + 'по отдельности. Запустить?')) return;
+  const btn = document.getElementById('netbcBtn');
+  btn.disabled=true; btn.textContent='⏳ Запуск...';
+  // Все отмечены — без списка: сервер возьмёт всех активных на момент запуска.
+  const body = all ? {text} : {text, bot_ids: picked};
+  try {
+    const d = await api('/api/miniapp/network_broadcast', {method:'POST', body:JSON.stringify(body)});
+    closeNetBc();
+    tg.HapticFeedback?.notificationOccurred('success');
+    toast(`✅ Запущено ${d.broadcasts_created} рассылок · ${num(d.total_recipients)} получателей`);
+    LOADED['broadcasts']=false; if (CUR==='broadcasts') { LOADED['broadcasts']=true; loadBroadcasts(); }
+  } catch(e) {
+    errEl.textContent='Ошибка: '+errRu(e); errEl.style.display='block';
+    tg.HapticFeedback?.notificationOccurred('error');
+  } finally { btn.disabled=false; btn.textContent='📣 Разослать'; }
+}
+
+// ── CRM ─────────────────────────────────────────────────────────
+async function loadMoreCRM() { await loadCRM(true); }
+
+function filterCRM(q) {
+  clearTimeout(_crmTimer);
+  ++CRM_LIST_SEQ;
+  CRM_QUERY = q.trim(); CRM_TAG='';
+  document.getElementById('crm-more').style.display = 'none';
+  _crmTimer = setTimeout(()=>loadCRM(false), 300);
+}
+
+function setCRMTag(t) {
+  clearTimeout(_crmTimer);
+  CRM_TAG=t; CRM_QUERY='';
+  document.getElementById('crmSearch').value='';
+  loadCRM(false);
+}
+
+// ── Audience ────────────────────────────────────────────────────
+function bcastFromAudience() {
+  if (!AUD_BOT) { toast('⚠️ Сначала откройте аудиторию бота'); return; }
+  openBcastForBot(AUD_BOT, AUD_NAME, AUD_ACTIVE);
+}
+
+async function openAudience(botId, botName) {
+  push('s-audience');
+  await loadAudience(botId, botName);
+}
+
+// Повтор после сбоя вызывает ЗАГРУЗКУ, а не открытие: push() ещё раз положил
+// бы тот же экран в стек, и «назад» пришлось бы жать дважды.
+async function loadAudience(botId, botName) {
+  AUD_BOT = botId; AUD_NAME = botName || ''; AUD_ACTIVE = 0;
+  txt('aud-name', 'Аудитория · '+esc(botName));
+  txt('aud-body', '<div class="spin-wrap"><div class="spin"></div></div>');
+  try {
+    const d = await api('/api/miniapp/bot/'+botId+'/audience');
+    AUD_ACTIVE = Number(d.total) || 0;
+    txt('aud-body', buildAudience(d, botId, botName));
+  } catch(e) {
+    txt('aud-body', errHtml(errRu(e), `loadAudience(${botId},'${escJs(botName)}')`));
+  }
+}
+
+function buildAudience(d, botId, botName) {
+  const growth = d.growth||[];
+  let chartHtml = '';
+  if (growth.length) {
+    const max = Math.max(...growth.map(g=>g.new_users||0), 1);
+    chartHtml = `<div class="sec">Рост за 14 дней</div>
+    <div class="lst" style="padding:14px 14px 10px;margin:0 16px">
+      <div class="chart" style="height:70px">${growth.map(g=>{
+        const h = Math.max(3, Math.round((g.new_users||0)/max*60));
+        const lbl = new Date(g.day).toLocaleDateString('ru-RU',{day:'2-digit',month:'2-digit'});
+        return `<div class="bar-wrap"><div class="bar" style="height:${h}px"></div><div class="bar-lbl">${lbl}</div></div>`;
+      }).join('')}</div>
+    </div>`;
+  }
+  // Экран был пятью числами, диаграммой и тегами с cursor:default: ни одной
+  // двери. Числа здесь — это люди, и каждое ведёт туда, где с этими людьми
+  // можно работать: список подписчиков, когорты по активности (оттуда уходит
+  // рассылка), срез по тегу.
+  const bnJs = escJs(botName);
+  const tags = d.tags||[];
+  const tagsHtml = tags.length ? `
+    <div class="sec" style="margin-top:8px">Теги подписчиков · нажмите, чтобы увидеть людей</div>
+    <div class="lst">${tags.map(t=>`<div class="li" style="cursor:pointer" role="button" tabindex="0"
+      onclick="openBotSubs(${botId},'${bnJs}','${escJs(t.tag||'')}')">
+      <div class="ava ava-orange">🏷</div>
+      <div class="li-body"><div class="li-name">#${esc(t.tag||'')}</div>
+        <div class="li-sub">показать подписчиков с этим тегом</div></div>
+      <span class="badge b-bl">${num(t.cnt||0)}</span>
+    </div>`).join('')}</div>` : '';
+  const tile = (val, lbl, fn, hint) => `<div class="s2col" role="button" tabindex="0"
+      style="cursor:pointer" onclick="${fn}">
+      <div class="s2val">${val}</div><div class="s2lbl">${lbl}</div>
+      <div class="s2lbl" style="opacity:.65">${hint}</div></div>`;
+  return `
+    <div class="stats2" style="grid-template-columns:1fr 1fr 1fr">
+      ${tile(num(d.total), 'Всего', `openBotSubs(${botId},'${bnJs}')`, 'список')}
+      ${tile(num(d.active), 'Активных', `openEngagement(${botId})`, 'когорты')}
+      ${tile(num(d.new_7d), 'За 7 дней', `openNewUsers()`, 'кто пришёл')}
+    </div>
+    <div class="stats2" style="grid-template-columns:1fr 1fr;margin-top:8px">
+      ${tile('+'+num(d.new_today), 'Сегодня', `openNewUsers()`, 'кто пришёл')}
+      ${tile('+'+num(d.new_30d), 'За 30 дней', `openNewUsers()`, 'кто пришёл')}
+    </div>
+    ${chartHtml}
+    ${tagsHtml}
+    <div style="height:16px"></div>`;
+}
+
+// ── Account Warmup control ──────────────────────────────────────
+async function startWarmup(accId, planType) {
+  try {
+    const d = await api('/api/miniapp/account/'+accId+'/warmup/start', {
+      method:'POST', body: JSON.stringify({plan_type: planType})
+    });
+    tg.HapticFeedback?.notificationOccurred('success');
+    toast('🔥 Прогрев запущен · '+d.target_days+' дней');
+    openAccount(accId);
+  } catch(e) { toast('⚠️ '+errRu(e,'Ошибка').substring(0,160)); }
+}
+
+async function pauseWarmup(accId) {
+  try {
+    await api('/api/miniapp/account/'+accId+'/warmup/pause', {method:'POST'});
+    tg.HapticFeedback?.notificationOccurred('success');
+    toast('⏸ Прогрев поставлен на паузу');
+    openAccount(accId);
+  } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
+}
+
+// Возобновить приостановленный план (не начинать заново с дня 0 — продолжить прогресс).
+async function resumeWarmup(accId, planId) {
+  try {
+    await api('/api/miniapp/warmup/'+planId+'/resume', {method:'POST'});
+    tg.HapticFeedback?.notificationOccurred('success');
+    toast('▶ Прогрев возобновлён');
+    openAccount(accId);
+  } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
+}
+
+// ── Schedule ────────────────────────────────────────────────────
+async function openSchedule(botId, botName) {
+  SCH_BOT_ID = botId;
+  SCH_BOT_NAME = botName;
+  txt('sch-name', 'Расписание · '+esc(botName));
+  txt('schList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  push('s-schedule');
+  await loadSchedules();
+}
+
+async function loadSchedules(more) {
+  // Расписание листается: было жёсткое LIMIT 20 по времени отправки, то есть у
+  // бота с регулярной рассылкой экран показывал последние двадцать строк как
+  // всё расписание — и отменить двадцать первую было нельзя.
+  if (!more) { SCH_ROWS = []; SCH_PAGE = null; }
+  try {
+    const d = await api('/api/miniapp/bot/'+SCH_BOT_ID+'/schedules?limit=20&offset=' + SCH_ROWS.length);
+    SCH_ROWS = SCH_ROWS.concat(d.schedules||[]);
+    SCH_PAGE = d.page||null;
+    schRender();
+  } catch(e) {
+    if (SCH_ROWS.length) { toast('⚠️ ' + errRu(e, 'Не удалось подгрузить')); return; }
+    txt('schList', errHtml(errRu(e), retryCall('loadSchedules')));
+  }
+}
+
+function schMore() { loadSchedules(true); }
+
+function schRender() {
+  if (!SCH_ROWS.length) {
+    txt('schList', empty('⏰','Нет запланированных рассылок','Нажмите + Запланировать'));
+    return;
+  }
+    const statIco = {pending:'⏳',done:'✅',cancelled:'❌',missed:'⚠️'};
+    // Время печатается в часовом поясе устройства (toLocaleString), а подпись
+    // рядом утверждала «UTC»: в Киеве рассылка на 12:00 выглядела как
+    // назначенная на 12:00 по Гринвичу, то есть на два часа позже.
+    txt('schList', SCH_ROWS.map(s=>{
+      // Пустое или битое время печаталось как «Invalid Date» — по-английски и
+      // без смысла. Без даты строка честно говорит «время не задано».
+      const _at = new Date(s.execute_at);
+      const dt = (s.execute_at && !isNaN(_at)) ? _at.toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'}) : 'Время не задано';
+      const [bc,bl] = stb(s.status);
+      const preview = (s.message_text||'').substring(0,60);
+      const canCancel = s.status==='pending';
+      return `<div class="li" style="display:block;cursor:default;padding:11px 14px">
+        <div style="display:flex;align-items:center;gap:10px">
+          <div class="ava ava-orange">${statIco[s.status]||'⏰'}</div>
+          <div class="li-body">
+            <div class="li-name">${dt}${schRepeatLabel(s.repeat_interval_min) ? ' · 🔁 ' + schRepeatLabel(s.repeat_interval_min) : ''}</div>
+            <div class="li-sub">${esc(preview)}${preview.length===60?'…':''}</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px">
+            <span class="badge ${bc}">${bl}</span>
+            ${canCancel?`<span style="font-size:var(--fs-md);color:var(--red);cursor:pointer;font-weight:500" onclick="cancelSchedule(${s.id})">Отмена</span>`:''}
+          </div>
+        </div>
+      </div>`;
+    }).join('')
+      + UI.more({shown: SCH_ROWS.length, total: SCH_PAGE ? SCH_PAGE.total : null,
+                 maybeMore: !!(SCH_PAGE && SCH_PAGE.has_more), fn: 'schMore',
+                 allLabel: 'Показано всё расписание'}));
+}
+
+function openSchModal() {
+  document.getElementById('schText').value='';
+  { const _r=document.getElementById('schRepeat'); if(_r) _r.value='none'; }
+  document.getElementById('schErr').style.display='none';
+  document.getElementById('schBtn').disabled=false;
+  document.getElementById('schBtn').textContent='⏰ Запланировать';
+  // Default: завтра 10:00 ЛОКАЛЬНОГО времени (поле datetime-local показывает локальное;
+  // submit конвертирует local→UTC). Раньше подставлялось UTC → рассинхрон с submit.
+  const d = new Date(); d.setDate(d.getDate()+1); d.setHours(10,0,0,0);
+  document.getElementById('schDate').value = toLocalInput(d);
+  document.getElementById('schMbg').classList.add('show');
+  tg.HapticFeedback?.impactOccurred('medium');
+}
+
+function closeSchModal() { document.getElementById('schMbg').classList.remove('show'); }
+
+async function saveSchedule() {
+  const text = document.getElementById('schText').value.trim();
+  const dateVal = document.getElementById('schDate').value;
+  const errEl = document.getElementById('schErr');
+  errEl.style.display='none';
+  if (!text) { errEl.textContent='Введите текст'; errEl.style.display='block'; return; }
+  if (!dateVal) { errEl.textContent='Выберите дату'; errEl.style.display='block'; return; }
+  const dt = new Date(dateVal);  // datetime-local — ЛОКАЛЬНОЕ время (без +'Z')
+  if (isNaN(dt.getTime()) || dt < new Date()) { errEl.textContent='Дата должна быть в будущем'; errEl.style.display='block'; return; }
+  const btn = document.getElementById('schBtn');
+  btn.disabled=true; btn.textContent='⏳ Сохранение...';
+  try {
+    const repeat = document.getElementById('schRepeat')?.value || 'none';
+    await api('/api/miniapp/bot/'+SCH_BOT_ID+'/schedule', {
+      method:'POST', body: JSON.stringify({text, execute_at: dt.toISOString(), repeat})
+    });
+    closeSchModal();
+    tg.HapticFeedback?.notificationOccurred('success');
+    toast(repeat==='none'?'✅ Рассылка запланирована':'✅ Повторяемая рассылка создана');
+    await loadSchedules();
+  } catch(e) {
+    errEl.textContent='Ошибка: '+errRu(e); errEl.style.display='block';
+    tg.HapticFeedback?.notificationOccurred('error');
+  } finally { btn.disabled=false; btn.textContent='⏰ Запланировать'; }
+}
+
+// Повтор виден в списке: повторяемая рассылка без пометки выглядела разовой,
+// и отмена «одной» снимала всю цепочку будущих отправок.
+function schRepeatLabel(min) {
+  const m = Number(min) || 0;
+  if (m <= 0) return '';
+  if (m === 1440) return 'ежедневно';
+  if (m === 10080) return 'еженедельно';
+  if (m % 1440 === 0) return 'каждые ' + (m / 1440) + ' дн.';
+  if (m % 60 === 0) return 'каждые ' + (m / 60) + ' ч';
+  return 'каждые ' + m + ' мин';
+}
+
+async function cancelSchedule(id) {
+  if (!await askConfirm('Отменить эту запланированную рассылку? Вернуть её нельзя — только запланировать заново.')) return;
+  try {
+    await api('/api/miniapp/schedule/'+id+'/cancel', {method:'POST'});
+    toast('⚠️ Отменено'); await loadSchedules();
+  } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
+}
+
+// ── Templates ───────────────────────────────────────────────────
+function _tplSearchDebounced() { clearTimeout(_TPL_T); _TPL_T=setTimeout(()=>loadTemplates(),350); }
+
+function useTplById(id) {
+  const t = TPL_ROWS.find(x => x.id===id); if (!t) return;
+  useTpl(t.id, t.name||'', t.template?.text||'');
+}
+
+function openTplEdit(id, copy) {
+  const t = TPL_ROWS.find(x => x.id===id); if (!t) return;
+  openTplModal();
+  TPL_EDIT_ID=copy?null:id; TPL_REV=t.revision;
+  document.getElementById('tplName').value = (t.name||'') + (copy ? ' (копия)' : '');
+  document.getElementById('tplText').value = t.template?.text || '';
+  document.getElementById('tplLen').textContent = (t.template?.text||'').length;
+  txt('tplModalTitle', copy ? '⧉ Копия шаблона' : '✏️ Изменить шаблон');
+}
+
+// Тот же разбор, что у предпросмотра рассылки: подстановки, затем варианты.
+function previewTpl() {
+  const raw = document.getElementById('tplText').value;
+  const el = document.getElementById('tplPreview');
+  if (!raw.trim()) { el.style.display='none'; return; }
+  const t = tplFill(raw, {name: 'Иван Петров', username: 'ivan'});
+  el.textContent=t+'\n(пример)';
+  el.style.display = 'block';
+}
+
+function useTpl(id, name, text) {
+  // Вставить шаблон в тот композер, откуда пришли (TPL_TARGET), а не только в рассылку.
+  const ta = document.getElementById(TPL_TARGET) || document.getElementById('bcastText');
+  if (ta) {
+    ta.value = text;
+    // Обновить счётчик длины: у mpText/cmpText/bcastText свои input-слушатели.
+    ta.dispatchEvent(new Event('input', {bubbles:true}));
+    const lenId = {bcastText:'bcastLen', mpText:'mpLen', cmpText:'cmpLen', netbcText:'netbcLen', chPostText:'chPostLen'}[TPL_TARGET];
+    const lenEl = lenId && document.getElementById(lenId);
+    if (lenEl) lenEl.textContent = text.length;
+  }
+  if (typeof tplNoteUse === 'function') tplNoteUse(id);
+  back();
+  toast('📝 Шаблон «'+name+'» вставлен');
+}
+
+async function deleteTpl(id, _el) {
+  if (!await confirmDelete('Удалить шаблон', _el, 'Его текст не восстановить.')) return;
+  try {
+    await api('/api/miniapp/template/'+id, {method:'DELETE'});
+    toast('✅ Удалено'); loadTemplates();
+    if (typeof tplCachesReset === 'function') tplCachesReset();
+  } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
+}
+
+function openTplModal() {
+  ++TPL_FORM; TPL_EDIT_ID=TPL_REV=null;
+  txt('tplModalTitle', '📝 Новый шаблон');
+  const pv = document.getElementById('tplPreview'); if (pv) pv.style.display='none';
+  document.getElementById('tplName').value='';
+  document.getElementById('tplText').value='';
+  document.getElementById('tplLen').textContent='0';
+  document.getElementById('tplErr').style.display='none';
+  document.getElementById('tplBtn').disabled=false;
+  document.getElementById('tplMbg').classList.add('show');
+  if (typeof tplRenderVarsBar === 'function') tplRenderVarsBar();
+  tg.HapticFeedback?.impactOccurred('medium');
+}
+
+function closeTplModal() { document.getElementById('tplMbg').classList.remove('show'); }
+
+async function saveTpl() {
+  const btn=document.getElementById('tplBtn'), err=document.getElementById('tplErr');
+  if(btn.disabled) return;
+  const name=document.getElementById('tplName').value.trim(),text=document.getElementById('tplText').value.trim();
+  if(!name||!text) {err.textContent='Введите название и текст';err.style.display='block';return;}
+  const id=TPL_EDIT_ID, form=TPL_FORM;
+  btn.disabled=true;
+  err.style.display='none';
+  try {
+    const body=JSON.stringify({name,text,expected_revision:TPL_REV});
+    if(id) await api('/api/miniapp/template/'+id,{method:'PUT',body});
+    else await api('/api/miniapp/template',{method:'POST',body});
+    if(form!==TPL_FORM) return;
+    closeTplModal();
+    toast('Шаблон сохранён');
+    tplCachesReset();
+    loadTemplates();
+  } catch(e) {
+    if(form!==TPL_FORM) return;
+    err.style.display='block';
+    err.textContent=errRu(e);
+    if(e.status===409) {
+      err.insertAdjacentHTML('beforeend',` <button class="btn btn-s" onclick="TPL_EDIT_ID=null;saveTpl()">Сохранить копию</button>`);
+    }
+  } finally {if(form===TPL_FORM)btn.disabled=false;}
+}

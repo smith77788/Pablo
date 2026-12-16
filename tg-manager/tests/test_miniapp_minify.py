@@ -446,11 +446,13 @@ def test_first_open_budget():
     # подтверждённые изменения позиций и история поставщика. Канон за эти
     # дни поднял потолок до 898 КБ сам, так что круг укладывается в него
     # без подъёма; живой замер после слияния — ниже в этом же круге.
-    raw = open(INDEX, encoding="utf-8").read()
-    from services import miniapp_gzip
-    total = len(miniapp_gzip.compress(mm.minify_html(raw).encode(), full_html=True))
-    for f in glob.glob(os.path.join(ROOT, "mini_app", "screens", "*.js")):
-        total += len(miniapp_gzip.compress(mm.strip_js(open(f, encoding="utf-8").read()).encode(), static_js=True))
+    # Замер — тем же кодом, что и раньше (minify_html + gzip страницы,
+    # strip_js + gzip каждого экрана), теперь по слоям: deploy/scripts/
+    # miniapp_layer_budget.measure. История общего потолка — ниже.
+    from deploy.scripts.miniapp_layer_budget import check, load, measure
+
+    sizes = measure()
+    total = sum(sizes.values())
     # Интеграции: на 21273c5c весь код занимал 882583 байта. Пять модулей
     # (Serverless 2340, MCP 2054, TON 3738, лента 2780, диктовка 3217 gzip)
     # плюс 454 байта входов/обёрток дали 897166. Большие TON/voice ядра
@@ -687,7 +689,17 @@ def test_first_open_budget():
     # импорт пар .session + .json): запас сжался до байт. По решению владельца
     # потолок поднят до 1000 КБ = 1 024 000 Б временно — разбор монолита идёт
     # отдельной задачей рефакторинга.
-    assert total < 1000 * 1024, f"весь код мини-аппа {total // 1024} КБ — больше потолка 1000 КБ"
+    # 16.12.2026, разбор монолита index.html (решение владельца): ОДИН общий
+    # потолок заменён бюджетом по слоям. Общий потолок наказывал за
+    # модульность: 1416 функций, вынесенные из главного скрипта страницы в
+    # шестнадцать модулей screens/app_*.js, сжимаются отдельными потоками и
+    # весят на ~28 КБ больше, хотя человек скачивает модуль только при
+    # открытии своего экрана (первое открытие стережёт test_miniapp_lazy).
+    # Теперь: index.html только худеет (храповик), у каждого модуля свой
+    # записанный потолок, сумма слоёв — под потолком `total`. Числа —
+    # deploy/miniapp_budget.json, правила — deploy/scripts/miniapp_layer_budget.py.
+    bad = check(sizes, load())
+    assert not bad, "бюджет мини-аппа по слоям превышен:\n" + "\n".join(bad)
 
 
 def test_service_worker_waits_for_the_first_minutes():
