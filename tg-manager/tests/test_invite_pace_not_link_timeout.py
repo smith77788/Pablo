@@ -127,6 +127,6 @@ def test_pace_turn_waits_outside_and_inner_guard_does_not_wait_again(paced):
 
 def test_pace_turn_is_noop_for_clients_without_account(paced):
     class _Bare:
-        pass
+        """Клиент без номера аккаунта: очередь спросить не у кого."""
 
     assert asyncio.run(am.pace_turn(_Bare(), InviteToChannelRequest())) == 0.0
