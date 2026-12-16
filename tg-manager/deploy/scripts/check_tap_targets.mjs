@@ -88,7 +88,12 @@ const res = await page.evaluate(async () => {
   let ran = 0;
   for (const fn of opens) {
     try { const r = window[fn](); if (r && r.then) await r; ran++; } catch(e) { continue; }
-    await sleep(120);
+    // Ждём ДОЛЬШЕ перехода: у `.chip` стоит `transition:all .2s`, и мерка
+    // через 120 мс ловила кнопку на полпути — высота выходила 29,6 px при
+    // объявленном `min-height:30px`. Отсюда «мелкие зоны нажатия», которых в
+    // вёрстке нет: их число гуляло от прогона к прогону (0, 6, 9) без единой
+    // правки в коде, то есть проверка отчитывалась о собственном тайминге.
+    await sleep(260);
     measure('fn:' + fn);
     try { while (typeof STACK !== 'undefined' && STACK.length) back(); } catch(e) {}
   }

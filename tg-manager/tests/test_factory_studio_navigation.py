@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.browser_env import browser_missing_reason
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -18,7 +20,7 @@ def test_studio_has_only_navigation_not_resource_writes():
     assert "type=\"submit\"" in studio and "event.preventDefault()" in studio
 
 
-@pytest.mark.skipif(not shutil.which("node") or not os.getenv("CHROME_BIN"), reason="нужен Chromium")
+@pytest.mark.skipif(browser_missing_reason() is not None, reason=browser_missing_reason() or "")
 def test_studio_keeps_complete_forms_for_all_choices_and_can_cancel():
     run = subprocess.run(
         ["node", "deploy/scripts/check_factory_studio_dom.mjs"],
@@ -30,7 +32,7 @@ def test_studio_keeps_complete_forms_for_all_choices_and_can_cancel():
     assert run.stdout.count("0 записей") == 3
 
 
-@pytest.mark.skipif(not shutil.which("node") or not os.getenv("CHROME_BIN"), reason="нужен Chromium")
+@pytest.mark.skipif(browser_missing_reason() is not None, reason=browser_missing_reason() or "")
 def test_channel_drafts_survive_type_switches_without_reusing_launch_approval():
     run = subprocess.run(
         ["node", "deploy/scripts/check_channel_factory_drafts.mjs"],
@@ -41,7 +43,7 @@ def test_channel_drafts_survive_type_switches_without_reusing_launch_approval():
     assert run.stdout.count("0 записей") == 3
 
 
-@pytest.mark.skipif(not shutil.which("node") or not os.getenv("CHROME_BIN"), reason="нужен Chromium")
+@pytest.mark.skipif(browser_missing_reason() is not None, reason=browser_missing_reason() or "")
 def test_compact_factory_forms_validate_mobile_drafts_without_writing():
     run = subprocess.run(
         ["node", "deploy/scripts/check_compact_factory_forms_dom.mjs"],

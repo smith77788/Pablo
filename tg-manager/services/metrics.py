@@ -60,6 +60,13 @@ _HELP = {
     "infragram_operation_seconds_sum": "Суммарная длительность операций, сек",
     "infragram_operation_seconds_count": "Число завершённых операций",
     "infragram_flood_events_total": "События FloodWait/PeerFlood",
+    "infragram_rbu_frozen_total": (
+        "Заморозки подписчиков механизмом Restrict Bot Usage "
+        "(services/restrict_bot_usage): неподтверждённый человек отсечён от "
+        "бота во время всплеска /start"),
+    "infragram_rbu_description_blanked_total": (
+        "Переключения описания бота механизмом Restrict Bot Usage по метке "
+        "action (blank — обнулено на время всплеска, restore — восстановлено)"),
     "infragram_pacing_sync_errors_total": (
         "Сбои обмена темпом флота с базой (services/pacing_store): пока они "
         "идут, процесс решает по своим исходам, а соседи его флудов не видят"),

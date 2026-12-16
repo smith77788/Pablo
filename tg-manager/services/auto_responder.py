@@ -1070,6 +1070,15 @@ async def _process_bot(
         for k in keys_to_clear:
             del _cycle_rule_counts[k]
 
+        # RBU: если включено обнуление описания — привести его в соответствие
+        # всплеску (гасим при всплеске, восстанавливаем после). Переход делается
+        # только при смене состояния, поэтому в тишине Telegram не трогается.
+        try:
+            from services import restrict_bot_usage as _rbu
+            await _rbu.reconcile_description(http, pool, bot_id, token)
+        except Exception:
+            log_exc_swallow(log, f"rbu.reconcile_description bot={bot_id}")
+
         max_update_id = offset
 
         for upd in updates:
@@ -1383,6 +1392,28 @@ async def _process_bot(
                         "flood_guard: заблокирован подозрительный подписчик "
                         "bot=%s user=%s rate=%s", bot_id, chat_id, _flood.get("rate"))
                     continue  # атакующий не получает ничего
+
+            # Restrict Bot Usage: во время всплеска /start подписчик, не
+            # доказанный как живой человек, замораживается — бот ему не
+            # отвечает (включая реакцию на /start) и не отдаёт ссылок. Обычное
+            # сообщение (не /start) доказывает человека и снимает заморозку
+            # навсегда. Чисто защитная мера: отказ обслуживать на своей
+            # стороне, без каких-либо действий против чужой инфраструктуры.
+            # Fail-open: любой сбой → не заморожен (поллер не роняем).
+            if bot_row and bot_row.get("added_by"):
+                try:
+                    from services import restrict_bot_usage as _rbu
+                    _human_action = (not is_start) and bool(text.strip())
+                    _rbu_decision = await _rbu.gate(
+                        pool, bot_id, chat_id, is_human_action=_human_action)
+                except Exception:
+                    log_exc_swallow(log, f"restrict_bot_usage bot={bot_id}")
+                    _rbu_decision = None
+                if _rbu_decision and _rbu_decision.get("frozen"):
+                    log.info(
+                        "restrict_bot_usage: заморожен неподтверждённый "
+                        "подписчик bot=%s user=%s", bot_id, chat_id)
+                    continue  # бот молчит — выгоды ноль
 
             # Deep link tracking: /start <param>
             if text.strip().lower().startswith("/start "):

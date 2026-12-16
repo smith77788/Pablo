@@ -27,8 +27,14 @@ jobs:
           distribution: "temurin"
           java-version: "17"
 
+      # По умолчанию setup-android@v3 ставит пакет 'tools', которого в
+      # репозитории SDK больше нет: sdkmanager падает «Failed to find package
+      # 'tools'», и APK не собирался ни разу с ноября 2026. Пакеты — явно,
+      # под compileSdk 34 из android/app/build.gradle.
       - name: Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-34 build-tools;34.0.0"
 
       - name: Собрать release APK (debug-подпись — для sideload)
         working-directory: android

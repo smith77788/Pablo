@@ -16,6 +16,7 @@ from aiohttp import web
 def setup_routes(app: web.Application, pool) -> None:
     from services import growth_plan as gp
     from services.mini_app_api import (
+        _cached_user,
         _INTERNAL_ERROR, _err, _get_uid, _json_resp, bad_body_response, log,
     )
     from services.security import validate_string
@@ -33,6 +34,7 @@ def setup_routes(app: web.Application, pool) -> None:
     async def _own_goal(uid: int, gid) -> dict | None:
         return await gp.get_goal(pool, uid, gid)
 
+    @_cached_user(ttl=30, stale=300)
     async def growth_goals(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
