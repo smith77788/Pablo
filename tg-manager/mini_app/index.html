@@ -10995,6 +10995,7 @@ function _editorAuth() {
     _editorScope={token:TK,proof,pending:new Map()};
     if(typeof farmScopeChanged==='function') farmScopeChanged(_editorScope);
     if(typeof leadDeskScopeChanged==='function') leadDeskScopeChanged(_editorScope);
+    if(typeof channelSettingsScopeChanged==='function') channelSettingsScopeChanged(_editorScope);
   }
   return _editorScope;
 }
