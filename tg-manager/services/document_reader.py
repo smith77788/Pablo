@@ -231,10 +231,24 @@ _ODS = {
 }
 
 
+def _odf_xml(raw: bytes):
+    """content.xml документа ODF без объявлений DTD.
+
+    В настоящем ODF их не бывает. Сущности DTD — путь «billion laughs»: защита
+    expat зависит от его версии (на CPython 3.12.16 в CI разбор успевал занять
+    34 МБ), поэтому такой документ отвергаем до разбора, сами."""
+    head = raw
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        head = raw.decode("utf-16", "replace").encode("utf-8", "replace")
+    if b"<!DOCTYPE" in head or b"<!ENTITY" in head:
+        raise ET.ParseError("DTD в content.xml документа ODF")
+    return ET.fromstring(raw)
+
+
 def _ods_tables(data: bytes) -> list[list[list[str]]]:
     """OpenOffice/LibreOffice-таблица без сторонней библиотеки: content.xml."""
     with zipfile.ZipFile(io.BytesIO(data)) as z:
-        root = ET.fromstring(_read_member(z, "content.xml"))
+        root = _odf_xml(_read_member(z, "content.xml"))
     t, tx, of = ("{%s}" % _ODS[k] for k in ("table", "text", "office"))
     out = []
     for table in root.iter(t + "table"):
@@ -445,7 +459,7 @@ def _docx(data: bytes) -> tuple[list[list[list[str]]], str]:
 
 def _odt_text(data: bytes) -> str:
     with zipfile.ZipFile(io.BytesIO(data)) as z:
-        root = ET.fromstring(_read_member(z, "content.xml"))
+        root = _odf_xml(_read_member(z, "content.xml"))
     tx = "{%s}" % _ODS["text"]
     return "\n".join("".join(p.itertext()) for p in root.iter()
                      if p.tag in (tx + "p", tx + "h"))
@@ -495,7 +509,7 @@ def read_document(filename: str, data: bytes) -> dict:
                 text = _odt_text(data)
         except ET.ParseError:
             # В том числе сущности DTD, раздувающие разметку («billion laughs»):
-            # expat их отвергает, владельцу — понятная причина, а не сбой.
+            # _odf_xml отвергает их до разбора, владельцу — понятная причина.
             raise Unsupported("документ повреждён или подменён: его разметка не читается") from None
     elif k == "xlsx":
         tables = _xlsx_tables(data)

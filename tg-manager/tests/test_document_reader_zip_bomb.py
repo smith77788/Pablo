@@ -162,3 +162,23 @@ def test_entity_expansion_bomb_is_a_clear_refusal(mimetype):
     finally:
         tracemalloc.stop()
     assert peak < 20 * 1024 * 1024
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16"])
+def test_dtd_is_refused_before_the_xml_parser_runs(monkeypatch, encoding):
+    """Защита expat от раздувания зависит от его версии: на CPython 3.12.16 в
+    CI тот же «billion laughs» успевал занять 34 МБ. Объявления DTD в content.xml
+    ODF не бывает, поэтому документ отвергается до разбора — парсер не зовётся."""
+    calls: list = []
+    real = dr.ET.fromstring
+
+    def _spy(raw, *a, **k):
+        calls.append(len(raw))
+        return real(raw, *a, **k)
+    monkeypatch.setattr(dr.ET, "fromstring", _spy)
+    xml = ('<?xml version="1.0"?><!DOCTYPE r [<!ENTITY a "x">]><r>&a;</r>')
+    raw = xml.encode(encoding)  # utf-16 — с меткой порядка байтов
+    data = _ods(raw, b"application/vnd.oasis.opendocument.text")
+    with pytest.raises(dr.Unsupported, match="разметка не читается"):
+        dr.read_document("dtd.odt", data)
+    assert calls == []

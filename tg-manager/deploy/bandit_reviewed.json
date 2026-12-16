@@ -37,7 +37,7 @@
  "services/contacts_hub/merge_engine.py|B608|f'UPDATE contact_crm SET {\", \".join(sets)}, updated_at = NOW() '": "имена колонок берутся из белого списка в коде, значения — параметрами $n",
  "services/contacts_hub/merge_engine.py|B608|f'UPDATE unified_contacts SET {\", \".join(sets)} '": "имена колонок берутся из белого списка в коде, значения — параметрами $n",
  "services/contacts_hub/versioning_engine.py|B608|f'UPDATE unified_contacts SET {\", \".join(sets)} WHERE id=${idx} AND owner_id=${idx+1}',": "имена колонок берутся из белого списка в коде, значения — параметрами $n",
- "services/document_reader.py|B314|root = ET.fromstring(_read_member(z, \"content.xml\"))": "ElementTree не загружает внешние сущности, а expat 2.4+ отвергает раздувание сущностей (проверено тестом test_entity_expansion_bomb_is_a_clear_refusal); ошибка разбора — понятный отказ",
+ "services/document_reader.py|B314|return ET.fromstring(raw)": "content.xml ODF: _odf_xml отвергает объявления DTD до разбора (сущности не раскрываются), размер ограничен _read_member",
  "services/document_reader.py|B608|cur.execute('SELECT * FROM \"%s\" LIMIT %d' % (": "имя таблицы из присланной SQLite экранировано кавычками (\" → \"\"), база открыта только на чтение (sqlite_untrusted)",
  "services/flood_engine.py|B608|\"\"\"UPDATE tg_accounts": "подставляется фрагмент SQL или число из констант кода, ввода в строке нет",
  "services/infra_hub.py|B608|f\"UPDATE tg_accounts SET pool=$2 WHERE {' AND '.join(where)}\", *args)": "имена колонок берутся из белого списка в коде, значения — параметрами $n",
