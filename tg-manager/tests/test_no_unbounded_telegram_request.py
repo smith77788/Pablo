@@ -188,7 +188,7 @@ def _takes_a_client(src: str) -> bool:
 def _modules_with_clients() -> dict[str, str]:
     """Модули, РАБОТАЮЩИЕ с клиентом: создают его или получают параметром."""
     out = {}
-    for path in sorted(glob.glob(os.path.join(ROOT, "services", "*.py"))):
+    for path in sorted(glob.glob(os.path.join(ROOT, "services", "*.py")) + glob.glob(os.path.join(ROOT, "services", "op_drivers", "*.py"))):
         with open(path, encoding="utf-8") as f:
             src = f.read()
         if "_make_client(" in src or "TelegramClient(" in src or _takes_a_client(src):

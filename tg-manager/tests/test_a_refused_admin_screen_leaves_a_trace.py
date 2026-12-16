@@ -43,7 +43,7 @@ live = pytest.mark.skipif(not DSN, reason="нужен живой Poststgres: INF
 def _service_sources() -> dict[str, str]:
     import glob
     out = {}
-    for f in sorted(glob.glob(os.path.join(ROOT, "services", "*.py"))):
+    for f in sorted(glob.glob(os.path.join(ROOT, "services", "*.py")) + glob.glob(os.path.join(ROOT, "services", "op_drivers", "*.py"))):
         out[os.path.basename(f)] = open(f, encoding="utf-8").read()
     return out
 

@@ -11,6 +11,7 @@ import os
 
 from services.parser import audience_to_txt, audience_to_json
 from tests.miniapp_source import api_source
+from tests.worker_source import worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -41,7 +42,7 @@ def test_json_roundtrips_and_is_list():
 
 
 def test_comments_wired_in_op_worker():
-    src = _read("services/op_worker.py")
+    src = worker_source()
     assert 'parse_type == "comments"' in src
     assert "parse_commenters(" in src, "comments не диспетчеризуется в op_worker"
 
