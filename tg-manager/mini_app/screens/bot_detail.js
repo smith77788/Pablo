@@ -452,7 +452,8 @@ async function submitBotProfile() {
 }
 
 async function openBotSubs(botId, botName, tag = '') {
-  _botStartRead('s-botsubs', botId);
+  _botStartRead('s-botsubs', botId).scope=_editorAuth();
+  subscriberListScopes.delete(document.getElementById('bsList'));
   BS_BOT_ID = botId;
   BS_OFFSET = 0;
   BS_TAG = (tag || '');
@@ -470,15 +471,18 @@ async function openBotSubs(botId, botName, tag = '') {
 
 async function loadBotSubs(append) {
   const screen = 's-botsubs', read = _botScreenReads.get(screen);
-  if (!_botShowsRead(screen, read) || read.loading) return;
+  const host=document.getElementById('bsList'), scope=read?.scope;
+  const attached=()=>!!read&&_botScreenReads.get(screen)===read&&read.scope===_editorAuth()&&scope?.token&&scope.proof&&scope.proof===_deviceProof;
+  const active=()=>attached()&&document.getElementById(screen)?.classList.contains('show');
+  if (!active() || read.loading) return;
   const moreBtn = document.querySelector('#bs-more button');
   const id = read.botId, offset = BS_OFFSET, tag = BS_TAG;
   read.loading = true;
   if (moreBtn) moreBtn.disabled = true;
   try {
     const d = await api('/api/miniapp/bot/'+id+'/subscribers?offset='+offset
-                       + (BS_TAG ? '&tag='+encodeURIComponent(BS_TAG) : ''));
-    if (!_botShowsRead(screen, read)) return;
+                       + (BS_TAG ? '&tag='+encodeURIComponent(BS_TAG) : ''),{editorScope:scope,editorActive:active});
+    if (!active()) return;
     const subs = d.subscribers||[];
     BS_TOTAL = d.total||0;
     txt('bs-cnt', num(BS_TOTAL)+' '+plural(BS_TOTAL,'подписчик','подписчика','подписчиков'));
@@ -494,7 +498,7 @@ async function loadBotSubs(append) {
       const name = u.first_name||(u.username?'@'+u.username:'Пользователь '+u.user_id);
       // Строка была тупиком (cursor:default): список людей, с которыми нельзя
       // ничего сделать. Дверь уже есть — карточка контакта по Telegram-id.
-      return `<div class="li" onclick="openSubscriberCard(${BS_BOT_ID}, ${u.user_id})"
+      return `<div class="li" onclick="openSubscriberCard(${Number(id)}, ${Number(u.user_id)},this)"
            role="button" tabindex="0" style="cursor:pointer">
         <div class="ava ava-teal">👤</div>
         <div class="li-body">
@@ -509,16 +513,17 @@ async function loadBotSubs(append) {
     } else {
       txt('bsList', html);
     }
+    subscriberListScopes.set(host,scope);
     BS_OFFSET += subs.length;
     const moreEl = document.getElementById('bs-more');
     moreEl.style.display = (subs.length > 0 && BS_OFFSET < BS_TOTAL) ? 'block' : 'none';
   } catch(e) {
-    if (!_botShowsRead(screen, read)) return;
+    if (!active()) return;
     if (!append) txt('bsList', errHtml(errRu(e), retryCall('loadBotSubs', append)));
     else toast('⚠️ '+errRu(e,'Не удалось догрузить подписчиков'));
   } finally {
     read.loading = false;
-    if (_botOwnsRead(screen, read) && moreBtn) moreBtn.disabled = false;
+    if (attached() && moreBtn) moreBtn.disabled = false;
   }
 }
 

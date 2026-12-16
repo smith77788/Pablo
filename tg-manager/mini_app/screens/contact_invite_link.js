@@ -22,16 +22,28 @@ function _cilEnsureBox() {
   return document.getElementById('cilBox');
 }
 
+let _cilRead;
 async function renderContactInviteLink(contactId) {
+  const origin = currentContactRefresh();
+  if (!origin || origin.id !== contactId) return;
   const box = _cilEnsureBox();
   if (!box) return;
+  const read = _cilRead = {};
+  const attached = () => _cilRead === read && box.isConnected &&
+    document.getElementById('cilBox') === box;
+  const active = () => attached() && origin.valid();
+  const settle = () => {
+    if (active()) return true;
+    if (attached() && box.closest('.screen')?.classList.contains('show')) box.innerHTML = errHtml('Карточка или сеанс изменились. Откройте контакт заново.', null);
+    return false;
+  };
   box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
-    const d = await api('/api/miniapp/uch/contacts/' + contactId + '/invite_history');
-    box.innerHTML = _cilRender(contactId, d);
+    const d = await api('/api/miniapp/uch/contacts/' + contactId + '/invite_history',
+      {editorScope:origin.scope,editorActive:active});
+    if (settle()) box.innerHTML = _cilRender(contactId, d);
   } catch (e) {
-    // Без повтора раздел оставался мёртвым до переоткрытия карточки контакта.
-    box.innerHTML = errHtml(errRu(e), `renderContactInviteLink(${Number(contactId)})`);
+    if (settle()) box.innerHTML = errHtml(errRu(e), retryCall('renderContactInviteLink', contactId));
   }
 }
 
