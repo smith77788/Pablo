@@ -1342,12 +1342,11 @@ async def main() -> None:
         # HTTP server starts FIRST — must bind to PORT immediately for Railway web services.
         # Если задан WEBHOOK_URL — передаём dp чтобы Telegram webhook работал на том же порту.
         # Это предотвращает конфликт двух серверов на одном PORT.
-        if _webhook_url:
-            _spawn(_web_resilient(
-                "payment_webhook", payment_webhook.run, pool, bot, dp, _webhook_path, http
-            ))
-        else:
-            _spawn(_web_resilient("payment_webhook", payment_webhook.run, pool, bot))
+        # Роль уходит в сервер: воркер отдаёт только здоровье (ROADMAP R2).
+        _spawn(_web_resilient(
+            "payment_webhook", payment_webhook.run, pool, bot,
+            dp if _webhook_url else None, _webhook_path, http, _ROLE,
+        ))
 
         _spawn(_register_bot_commands(), name="register_bot_commands")
         _spawn(share_cards.ensure_public_inline(bot), name="infragram_inline_settings")

@@ -150,7 +150,16 @@ async def readiness(pool) -> dict:
     }
 
 
-def make_app(pool: asyncpg.Pool, bot: Bot) -> web.Application:
+def make_app(pool: asyncpg.Pool, bot: Bot, role: str = "all") -> web.Application:
+    """HTTP-приложение процесса.
+
+    В роли `worker` (INFRAGRAM_ROLE=worker, ROADMAP R2) процесс исполняет
+    операции и не обслуживает людей: наружу только `/health` и
+    `/health/ready`, по которым платформа решает, жив ли сервис. Иначе
+    исполнитель поднимал бы весь API мини-аппа, вебхуки платежей и дочерних
+    ботов ещё раз: лишняя дверь к тем же данным и вторая точка приёма
+    вебхуков, о которой никто не знает.
+    """
     app = web.Application()
     readiness_probe = ReadinessProbe(pool)
     app.on_cleanup.append(readiness_probe.close)
@@ -281,6 +290,8 @@ def make_app(pool: asyncpg.Pool, bot: Bot) -> web.Application:
 
     app.router.add_get("/health", health)
     app.router.add_get("/health/ready", health_ready)
+    if role == "worker":
+        return app
     app.router.add_get("/", root_redirect)        # root → /miniapp/ redirect
     app.router.add_get("/webhook/deploy", deploy_health)
     app.router.add_post("/webhook/deploy", deploy_webhook)
@@ -325,15 +336,17 @@ async def run(
     dp=None,
     webhook_path: str = "/webhook",
     http=None,
+    role: str = "all",
 ) -> None:
     """Запустить HTTP-сервер (webhook + payment + mini_app_api).
 
     Если передан dp — регистрирует Telegram webhook на том же порту,
-    чтобы не занимать PORT дважды.
+    чтобы не занимать PORT дважды. В роли `worker` сервер отдаёт только
+    здоровье, и апдейты бота он не принимает (их принимает web).
     """
-    app = make_app(pool, bot)
+    app = make_app(pool, bot, role)
 
-    if dp is not None:
+    if dp is not None and role != "worker":
         try:
             register_telegram_webhook(app, dp, bot, webhook_path, pool=pool, http=http)
             log.info("Telegram webhook registered at %s on the shared server", webhook_path)
