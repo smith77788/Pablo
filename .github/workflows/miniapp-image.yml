@@ -27,6 +27,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      # Базовый образ Dockerfile (python:3.12-slim) берём из зеркала Google и
+      # кладём под тем же именем: 16.12 Docker Hub отказывал раннерам GitHub
+      # (toomanyrequests). Dockerfile прода не меняется, сборка находит образ
+      # локально и в Docker Hub не ходит.
+      - name: Base image from mirror.gcr.io
+        run: |
+          docker pull mirror.gcr.io/library/python:3.12-slim
+          docker tag mirror.gcr.io/library/python:3.12-slim python:3.12-slim
       - name: Build the Railway source image
         run: docker build --tag miniapp-ci --file tg-manager/Dockerfile tg-manager
       - name: Verify packaged Mini App without network access or production services

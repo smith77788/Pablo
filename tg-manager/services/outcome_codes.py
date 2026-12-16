@@ -51,6 +51,13 @@ CATALOGUE: tuple[Outcome, ...] = (
     Outcome(ERROR, "Ошибка", True),
 )
 
+# Цель, до которой операция не дошла (остановлена, отменена, оборвалась):
+# в журнале по ней нет ни одной строки с итогом. Это не итог строки журнала,
+# а разница «список целей минус журнал», поэтому кода нет в CATALOGUE и в
+# фильтре журнала; он есть только у повтора (operation_bus.collect_untouched_targets).
+UNTOUCHED = "untouched"
+UNTOUCHED_OUTCOME = Outcome(UNTOUCHED, "Без итога: до цели не дошли", True)
+
 BY_CODE: dict[str, Outcome] = {o.code: o for o in CATALOGUE}
 CODES: tuple[str, ...] = tuple(o.code for o in CATALOGUE)
 RETRYABLE: tuple[str, ...] = tuple(o.code for o in CATALOGUE if o.retryable)
@@ -150,7 +157,7 @@ def infer_from_status(status: str | None) -> str | None:
 
 
 def label(code: str | None) -> str:
-    o = BY_CODE.get(code or "")
+    o = BY_CODE.get(code or "") or (UNTOUCHED_OUTCOME if code == UNTOUCHED else None)
     return o.label if o else ""
 
 
@@ -159,7 +166,13 @@ def is_retryable(code: str | None) -> bool:
     return bool(o and o.retryable)
 
 
-def parse_codes(raw: str | list | tuple | None) -> tuple[str, ...] | None:
+def parse_retry_codes(raw: str | list | tuple | None) -> tuple[str, ...] | None:
+    """Коды для повтора: справочник плюс «без итога» (UNTOUCHED)."""
+    return parse_codes(raw, extra=(UNTOUCHED,))
+
+
+def parse_codes(raw: str | list | tuple | None,
+                extra: tuple[str, ...] = ()) -> tuple[str, ...] | None:
     """Разобрать список кодов из запроса. None — во входе есть неизвестный код.
 
     Пустой вход даёт пустой кортеж (фильтра нет)."""
@@ -171,7 +184,7 @@ def parse_codes(raw: str | list | tuple | None) -> tuple[str, ...] | None:
         code = str(item or "").strip().lower()
         if not code:
             continue
-        if code not in BY_CODE:
+        if code not in BY_CODE and code not in extra:
             return None
         if code not in out:
             out.append(code)

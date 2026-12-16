@@ -119,3 +119,25 @@ def test_successful_targets_are_refused(pool):
     res = _run(obus.submit_retry_failed(pool, OWNER, src, ("ok",)))
     assert not res["ok"] and res["reason"] == "Успешные цели не повторяются"
     assert _retries_of(pool, src) == []
+
+
+def test_untouched_targets_are_those_without_any_outcome_row(pool):
+    """«Без итога» на живой базе: выражение кода итога в WHERE, строка started не итог."""
+    from services import operation_bus as obus
+
+    op_id = _run(_op(pool, status="partial", op_type="bulk_join", done=2, total=5,
+                     params={"links": list(_LINKS), "delay": 3}))
+    for i, (target, status, outcome) in enumerate([
+        ("t.me/a", "ok", "ok"),
+        ("t.me/b", "error", None),        # старая строка: итог выводится из статуса
+        ("t.me/c", "started", None),      # начато, итога нет
+    ]):
+        _run(pool.execute(
+            "INSERT INTO operation_log(op_id, step_num, target, status, outcome) "
+            "VALUES($1,$2,$3,$4,$5)", op_id, i, target, status, outcome))
+
+    res = _run(obus.submit_retry_failed(pool, OWNER, op_id, ("untouched",)))
+    assert res["ok"] and res["count"] == 3, res
+    p = _params(pool, res["op_id"])
+    assert p["links"] == ["t.me/c", "t.me/d", "t.me/e"]
+    assert p["retry_outcomes"] == ["untouched"] and p["delay"] == 3
