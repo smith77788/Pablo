@@ -76,4 +76,6 @@ def test_list_rows_are_doors():
     assert "bu.bot_id" in api_function("new_users"), "в строке нет bot_id — дверь не построить"
     body = js_function("openNewUsers")
     assert "openSubscriberCard(" in body
-    assert "openContactDetail(r.contact_id)" in js_function("openSubscriberCard")
+    helper = js_function("openSubscriberCard")
+    assert "openContactDetail(r.contact_id)" in helper
+    assert "if (!live()) return" in helper
