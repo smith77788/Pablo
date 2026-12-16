@@ -14,7 +14,7 @@
 |---|---|---|---|---|
 | Прокси: форматы | `IP:port:login:pass`, `login:pass@IP:port` | Принимались только строки со схемой; теперь оба формата + `host:port@login:pass`, `host:port`, `socks5h`/`socks4a` | **new** | `services/proxy_format.py`; `tests/test_proxy_scheme_reaches_the_account.py` |
 | Прокси: типы | SOCKS, HTTP, MTProto | SOCKS5/SOCKS4/HTTP принимались, но транспорт аккаунта всегда подключал SOCKS5 → HTTP/SOCKS4 не работали | **fixed** | `account_manager._parse_proxy`; тот же тест (настоящие локальные прокси) |
-| Прокси: MTProto | Поддерживается | Нет | **planned** (этап 3) | — |
+| Прокси: MTProto | Поддерживается | Не было; теперь ссылки `tg://proxy`, `t.me/proxy`, `mtproto://`, секреты 16 байт и `dd`, аккаунт подключается MTProxy-транспортом Telethon, живость проверяется настоящим MTProto-обменом, секрет маскируется в логах. Секреты `ee` (fake-TLS) Telethon не умеет — отказ с объяснением | **new** | `services/proxy_format.py`, `services/mtproxy_probe.py`; `tests/test_mtproxy_support.py` (настоящий Telethon против локального MTProxy: проверены тег протокола и DC) |
 | Прокси: проверка определяет протокол | «Определяет HTTP/SOCKS и записывает в список» | При импорте без схемы — рукопожатие до DC; «Проверить» исправляет неверный тип | **new** | `services/proxy_autodetect.py`; `tests/test_proxy_import_detects_protocol_postgres.py` |
 | Конвертер tdata → session | Есть | Был, но нативный разбор не читал настоящие файлы (держался на opentele) | **fixed** | `services/tdata_converter.py`; `tests/test_tdata_export_roundtrip.py` |
 | Конвертер session → tdata | Есть | Не было | **new** | `services/tdata_writer.py`, кнопка «🗂 Скачать tdata»; `tests/test_tdata_export_route_postgres.py`, эталон opentele |
