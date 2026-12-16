@@ -88,18 +88,31 @@ def test_ipv6_falls_back_to_direct(monkeypatch):
     assert calls["connect"] == 2
 
 
+def _no_wait(monkeypatch):
+    async def _fast(_d):
+        return None
+    monkeypatch.setattr(am.asyncio, "sleep", _fast)
+
+
 def test_strict_does_not_fall_back(monkeypatch):
+    _no_wait(monkeypatch)
     calls = _install(monkeypatch, "strict", "pool")
     with pytest.raises(OSError):
         asyncio.run(am.connect_client("sess", {"id": 1}, "join"))
-    assert calls["make_no_pool"] == [False]              # прямого ретрая НЕ было
+    # Прямого ретрая НЕ было: все попытки (повторы после сетевого сбоя,
+    # см. test_telegram_link_stall_recovery) — тем же транспортом.
+    assert True not in calls["make_no_pool"]
+    assert len(calls["make_no_pool"]) == len(am._net_retry_backoff()) + 1
 
 
 def test_bound_proxy_does_not_fall_back(monkeypatch):
+    _no_wait(monkeypatch)
     calls = _install(monkeypatch, "allow_direct", "bound")
     with pytest.raises(OSError):
         asyncio.run(am.connect_client("sess", {"id": 1}, "join"))
-    assert calls["make_no_pool"] == [False]              # bound-прокси не переводим на host IP
+    # bound-прокси не переводим на host IP: повторы идут тем же прокси.
+    assert True not in calls["make_no_pool"]
+    assert len(calls["make_no_pool"]) == len(am._net_retry_backoff()) + 1
 
 
 def test_direct_first_time_succeeds_no_double_connect(monkeypatch):

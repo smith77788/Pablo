@@ -150,6 +150,79 @@ _CONNECT_TIMEOUT = 30
 # Оставляем ОДИН короткий ретрай на случай настоящего мгновенного пересечения.
 _AUTH_DUP_BACKOFF = (5.0,)
 
+
+def _net_retry_backoff() -> tuple[float, ...]:
+    """Паузы между повторами подключения после СЕТЕВОГО сбоя (таймаут, обрыв).
+
+    Почему повтор нужен. Внешний потолок коннекта (`_CONNECT_TIMEOUT`, 30с)
+    равен таймауту одной попытки Telethon (`timeout=_CONNECT_TIMEOUT`), поэтому
+    собственный повтор Telethon (`connection_retries`) не успевал начаться
+    никогда: одно медленное рукопожатие с прокси = TimeoutError, и операция
+    списывала аккаунт «связь оборвалась». Для назначенного прокси и для
+    прямого выхода других запасных путей не было вовсе.
+
+    Повтор идёт тем же транспортом (тот же прокси, тот же адрес), поэтому
+    сессия не меняет IP и риска AUTH_KEY_DUPLICATED он не несёт. Число
+    элементов = число повторов. Пусто (`TG_CONNECT_RETRY_BACKOFF=`) = без
+    повторов, как было до правки.
+    """
+    raw = _os.getenv("TG_CONNECT_RETRY_BACKOFF")
+    if raw is None:
+        return (2.0, 6.0)
+    out: list[float] = []
+    for part in str(raw).split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            out.append(max(0.0, min(60.0, float(part))))
+        except ValueError:
+            continue
+    return tuple(out[:5])
+
+
+def _proxy_endpoint(proxy: Any) -> str:
+    """«хост:порт» прокси клиента для логов — БЕЗ логина и пароля."""
+    if not proxy:
+        return ""
+    try:
+        if isinstance(proxy, dict):
+            host, port = proxy.get("addr") or proxy.get("host"), proxy.get("port")
+        elif type(proxy).__name__ == "MTProxyTuple":
+            host, port = proxy[0], proxy[1]
+        elif isinstance(proxy, (tuple, list)) and len(proxy) >= 3:
+            host, port = proxy[1], proxy[2]
+        else:
+            return "?"
+        return f"{host}:{port}" if host else "?"
+    except Exception:
+        return "?"
+
+
+def link_label(client: Any, device: dict | None, action_type: str | None = None) -> str:
+    """Кто и через что говорит с Telegram — одна строка для логов связи.
+
+    `acc=12 действие=invite транспорт=bound прокси=1.2.3.4:1080`. Без этого
+    в логах было только «TimeoutError», и по нему нельзя было понять, болен
+    ли один прокси, один аккаунт или весь выход разом.
+    """
+    parts = [f"acc={(device or {}).get('id')}"]
+    if action_type:
+        parts.append(f"действие={action_type}")
+    transport = getattr(client, "_infragram_transport", None)
+    if transport:
+        parts.append(f"транспорт={transport}")
+    ep = _proxy_endpoint(getattr(client, "_proxy", None))
+    if ep:
+        parts.append(f"прокси={ep}")
+    return " ".join(parts)
+
+
+def net_error_label(exc: BaseException) -> str:
+    """Имя и короткий текст сетевой ошибки (у TimeoutError текст пустой)."""
+    txt = str(exc).strip()
+    return f"{type(exc).__name__}: {txt[:80]}" if txt else type(exc).__name__
+
 # ── Процессный мьютекс на СЕССИЮ (защита от AUTH_KEY_DUPLICATED) ──────────────
 # Корень «навсегда мёртвых» аккаунтов: одна и та же сессия коннектится из ДВУХ
 # мест одновременно (операция + фоновый цикл/веб-валидация/другая операция) —
@@ -2024,6 +2097,17 @@ def _make_client(session_string: str = "", device: dict | None = None, low_risk:
     return _client
 
 
+def _connect_metric(result: str, client: Any) -> None:
+    """Счётчик исходов повторного подключения (retry | recovered | failed)."""
+    try:
+        from services import metrics as _m
+        _m.inc("infragram_tg_connect_retry_total",
+               {"result": result,
+                "transport": str(getattr(client, "_infragram_transport", None) or "?")})
+    except Exception:
+        pass
+
+
 def _direct_fallback_ok(transport: str | None, policy: str) -> bool:
     """Можно ли после сбоя коннекта переподключиться НАПРЯМУЮ (host IP).
 
@@ -2121,16 +2205,25 @@ async def connect_client(session_string: str = "", device: dict | None = None,
         _waited += 2.5
 
     _backoff = _AUTH_DUP_BACKOFF if retry_auth_dup else ()
-    last_dup: Exception | None = None
+    # Повторы после сетевого сбоя — только у боевых подключений: пассивные пробы
+    # (retry_auth_dup=False) обязаны падать быстро, их ждёт HTTP-запрос.
+    _net_backoff = _net_retry_backoff() if retry_auth_dup else ()
     _force_direct_retry = False  # после duplicated на безпроксёвом транспорте
+    _dup_attempt = 0
+    _net_attempt = 0
     try:
-      for _attempt in range(len(_backoff) + 1):
+      while True:
         client = _make_client(session_string, device, low_risk=low_risk,
                               _force_direct=_force_direct_retry, _mutex_managed=True)
         try:
             await _connect_and_track(client, device, action_type)
             _note_session_holder(_skey, client)
             _bind_session_release(client, _skey)
+            if _net_attempt:
+                log.info("Связь с Telegram восстановлена: %s, попытка %d/%d",
+                         link_label(client, device, action_type),
+                         _net_attempt + 1, len(_net_backoff) + 1)
+                _connect_metric("recovered", client)
             # Боевое (захватывающее аккаунт) подключение = аккаунт сейчас будет
             # действовать, значит обязан быть ОНЛАЙН: действие из оффлайна —
             # анти-спам-триггер. Пассивные пробы (retry_auth_dup=False:
@@ -2139,15 +2232,15 @@ async def connect_client(session_string: str = "", device: dict | None = None,
             if retry_auth_dup:
                 await mark_online(client)
             return client
-        except AuthKeyDuplicatedError as e:
-            last_dup = e
+        except AuthKeyDuplicatedError:
             _transport = getattr(client, "_infragram_transport", None)
             try:
                 await safe_disconnect(client)
             except Exception:
                 pass
-            if _attempt < len(_backoff):
-                _delay = _backoff[_attempt]
+            if _dup_attempt < len(_backoff):
+                _delay = _backoff[_dup_attempt]
+                _dup_attempt += 1
                 # Для БЕЗПРОКСЁВОГО транспорта (релей/пул/IPv6) частая причина
                 # duplicated — скачущий/общий exit-IP. На ретрае уходим на прямой
                 # стабильный host-IP. Bound-прокси/strict не трогаем.
@@ -2158,18 +2251,44 @@ async def connect_client(session_string: str = "", device: dict | None = None,
                     "авто-ретрай через %.0fс%s (попытка %d/%d)",
                     (device or {}).get("id"), _transport, _delay,
                     " на прямой host-IP" if _force_direct_retry else "",
-                    _attempt + 1, len(_backoff) + 1,
+                    _dup_attempt, len(_backoff) + 1,
                 )
                 await asyncio.sleep(_delay)
                 continue
             # Исчерпали ретраи — пробрасываем (слой операции покажет подсказку).
             raise
         except (OSError, ConnectionError, asyncio.TimeoutError) as e:
-            if isinstance(e, ProxyIsolationError):
+            if isinstance(e, (ProxyIsolationError, SessionBusyError)):
                 raise  # изоляция bound-прокси — прямой выход недопустим
             transport = getattr(client, "_infragram_transport", None)
             policy = _effective_proxy_policy(device or {})
             if not _direct_fallback_ok(transport, policy):
+                # Назначенный прокси, MTProxy, прямой выход или strict: другого
+                # пути нет, но сбой сети обычно разовый (медленное рукопожатие,
+                # моргнувший прокси). Повторяем ТЕМ ЖЕ транспортом с паузой —
+                # адрес сессии не меняется. Раньше первая же такая ошибка
+                # уходила в операцию как «связь с Telegram оборвалась».
+                _where = link_label(client, device, action_type)
+                try:
+                    await safe_disconnect(client)
+                except Exception:
+                    pass
+                if _net_attempt < len(_net_backoff):
+                    _delay = _net_backoff[_net_attempt] * random.uniform(1.0, 1.3)
+                    _net_attempt += 1
+                    _record_proxy_fail(device, action_type, e)
+                    _connect_metric("retry", client)
+                    log.warning(
+                        "Связь с Telegram: %s — %s при подключении, повтор %d/%d "
+                        "через %.1fс", _where, net_error_label(e),
+                        _net_attempt + 1, len(_net_backoff) + 1, _delay)
+                    await asyncio.sleep(_delay)
+                    continue
+                _connect_metric("failed", client)
+                log.warning(
+                    "Связь с Telegram: %s — %s, подключиться не удалось за %d "
+                    "попытк(и); ошибка уходит в операцию", _where,
+                    net_error_label(e), _net_attempt + 1)
                 raise
             try:
                 await safe_disconnect(client)
@@ -2191,10 +2310,6 @@ async def connect_client(session_string: str = "", device: dict | None = None,
             if retry_auth_dup:
                 await mark_online(client)
             return client
-      # Теоретически недостижимо (цикл либо возвращает, либо пробрасывает).
-      if last_dup:
-        raise last_dup
-      raise RuntimeError("connect_client: не удалось подключиться")
     except BaseException:
         # НИ ОДНОГО живого клиента не вернули → освобождаем сессию сейчас
         # (успешный возврат освобождает её через обёртку disconnect).
