@@ -578,6 +578,69 @@ async def reset_2fa(
             log.warning('profile_setter: reset_2fa disconnect failed: %s', e)
 
 
+def known_2fa_error_ru(exc: BaseException) -> str:
+    """Почему не удалось сверить пароль 2FA — по-русски, без сырого текста."""
+    name = type(exc).__name__
+    if name == "FloodWaitError":
+        secs = int(getattr(exc, "seconds", 0) or 0)
+        return (f"Telegram просит подождать {secs} с перед следующей проверкой пароля"
+                if secs else "Telegram просит подождать перед следующей проверкой пароля")
+    if name in ("SrpIdInvalidError", "PasswordEmptyError"):
+        return "Telegram сменил параметры пароля во время проверки — повторите"
+    if isinstance(exc, asyncio.TimeoutError):
+        return f"Telegram не ответил за {_ACTION_TIMEOUT:.0f}с — повторите позже"
+    return "Не удалось сверить пароль с Telegram"
+
+
+async def verify_2fa_password(
+    session_string: str, _acc: dict | None, password: str
+) -> dict[str, Any]:
+    """Сверить пароль 2FA с Telegram, НИЧЕГО не меняя на аккаунте.
+
+    Как «Изменение параметров аккаунтов → 2фа» у TeleRaptor: владелец знает
+    действующий пароль, а у нас он не записан (аккаунт пришёл с паролем
+    продавца, пароль сменили вне Infragram). TeleRaptor пишет значение в файл
+    вслепую; здесь пароль сначала проверяется по SRP (account.getPasswordSettings
+    отвечает только на верный пароль), иначе в базе окажется неверный пароль и
+    перелогин потеряет аккаунт.
+
+    → {"ok": True, "has_password": bool, "valid": bool}
+      или {"ok": False, "error": "<причина по-русски>"}.
+    """
+    from telethon.password import compute_check
+    from telethon.tl.functions.account import (
+        GetPasswordRequest, GetPasswordSettingsRequest,
+    )
+
+    if not password:
+        return {"ok": False, "error": "Укажите пароль 2FA"}
+    try:
+        client = await _connect(session_string, _acc)
+    except ConnectFailed as _cf:
+        return {"ok": False, "error": str(_cf)}
+    try:
+        info = await asyncio.wait_for(client(GetPasswordRequest()), timeout=_ACTION_TIMEOUT)
+        if not getattr(info, "has_password", False):
+            return {"ok": True, "has_password": False, "valid": False}
+        check = compute_check(info, password)
+        try:
+            await asyncio.wait_for(
+                client(GetPasswordSettingsRequest(password=check)), timeout=_ACTION_TIMEOUT)
+        except Exception as exc:
+            if type(exc).__name__ == "PasswordHashInvalidError":
+                return {"ok": True, "has_password": True, "valid": False}
+            raise
+        return {"ok": True, "has_password": True, "valid": True}
+    except Exception as exc:
+        log.warning("verify_2fa_password: %s", type(exc).__name__)
+        return {"ok": False, "error": known_2fa_error_ru(exc)}
+    finally:
+        try:
+            await _safe_disconnect(client)
+        except Exception:
+            log_exc_swallow(log, "verify_2fa_password: disconnect")
+
+
 # ── Держать онлайн (разовый пинг) ─────────────────────────────────────────────
 
 async def set_online(session_string: str, _acc: dict | None) -> dict[str, Any]:

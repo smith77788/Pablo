@@ -45,6 +45,12 @@ MASS_CAP = 20000
 # Значение среза «пул», означающее «аккаунты без пула».
 UNPOOLED = "__none__"
 
+# Запись известного пароля 2FA (account_twofa_known): неверных сверок в час на
+# аккаунт и журнальное имя действия, по которому они считаются.
+_TWOFA_KNOWN_MAX_WRONG = 3
+_TWOFA_KNOWN_ACTION = "twofa_known"
+_TWOFA_KNOWN_MAX_LEN = 256
+
 
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты аккаунтов на приложении мини-аппа."""
@@ -1327,6 +1333,92 @@ def setup_routes(app: web.Application, pool) -> None:
         except Exception:
             log.exception("account_check_restriction uid=%d acc=%d", uid, acc_id)
             return _err("Ошибка проверки аккаунта", 400)
+
+    async def account_twofa_known(request: web.Request) -> web.Response:
+        """Записать известный владельцу пароль 2FA, не меняя его в Telegram.
+
+        Аналог TeleRaptor «Изменение параметров аккаунтов → 2фа». Нужен, когда
+        на аккаунте пароль есть, а у нас его нет (пришёл с паролем продавца,
+        пароль сменили вне Infragram): без записи перелогин и запасной ключ
+        невозможны. Пароль сверяется с Telegram по SRP до записи — неверный
+        пароль в базе хуже пустого. Код Infragram обязателен: подмена записи
+        пароля так же опасна, как его выгрузка. Неверные попытки считаются по
+        журналу (переживают рестарт и вторую реплику) — Telegram сам режет
+        частые неверные проверки, и ловить его флуд на аккаунте незачем.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            acc_id = int(request.match_info["acc_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор аккаунта", 400)
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        password = body.get("password") if isinstance(body, dict) else None
+        if not isinstance(password, str) or not password.strip():
+            return _err("Укажите действующий пароль 2FA", 400)
+        password = password.strip()
+        if len(password) > _TWOFA_KNOWN_MAX_LEN:
+            return _err("Слишком длинный пароль", 400)
+        acc = await _safe_fetchrow(pool,
+            "SELECT id, session_str, device_model, system_version, app_version, "
+            "lang_code, system_lang_code, "
+            "(SELECT proxy_url FROM user_proxies up WHERE up.id=tg_accounts.proxy_id AND up.is_active=TRUE) AS proxy_url "
+            "FROM tg_accounts WHERE id=$1 AND owner_id=$2 AND is_active=TRUE", acc_id, uid)
+        if not acc or not acc.get("session_str"):
+            return _err("Аккаунт недоступен", 400)
+        from services import owner_guard
+        if not await owner_guard.has_pin(pool, uid):
+            return _json_resp({"error": "Сначала настройте код Infragram в разделе «Мои входы»", "need_pin_setup": True}, status=403)
+        denied = await require_owner_pin(request, pool, uid, mandatory=True)
+        if denied is not None:
+            return denied
+        target = f"account:{acc_id}"
+        try:
+            wrong = await pool.fetchval(
+                "SELECT count(*) FROM operation_audit WHERE owner_id=$1 AND action=$2 "
+                "AND target=$3 AND result='wrong_password' "
+                "AND occurred_at > now() - interval '1 hour'",
+                uid, _TWOFA_KNOWN_ACTION, target)
+        except Exception:
+            log.exception("account_twofa_known: счётчик попыток uid=%d acc=%d", uid, acc_id)
+            return _err("Не удалось проверить число попыток — повторите позже", 503)
+        if int(wrong or 0) >= _TWOFA_KNOWN_MAX_WRONG:
+            return _err("Три неверных пароля за час — следующая попытка через час, "
+                        "чтобы Telegram не ограничил проверку пароля", 429)
+        from database import db as _db
+        from services import profile_setter_engine as pse
+        try:
+            res = await asyncio.wait_for(
+                pse.verify_2fa_password(acc["session_str"], {**dict(acc), "_low_risk": True}, password),
+                timeout=45)
+        except asyncio.TimeoutError:
+            return _err("Аккаунт не ответил за 45с — проверьте прокси/сессию", 400)
+        if not res.get("ok"):
+            return _err(res.get("error") or "Не удалось сверить пароль", 400)
+        if not res.get("has_password"):
+            return _err("На аккаунте нет пароля 2FA — поставьте его через «2FA пароль»", 409)
+        if not res.get("valid"):
+            await _db.record_manual_action(
+                pool, uid, _TWOFA_KNOWN_ACTION, target=target, result="wrong_password")
+            left = max(0, _TWOFA_KNOWN_MAX_WRONG - int(wrong or 0) - 1)
+            return _err(f"Telegram не принял этот пароль. Осталось попыток в этот час: {left}", 400)
+        if not await _db.remember_account_twofa(pool, uid, acc_id, password):
+            return _err("Пароль верный, но не сохранился — повторите", 503)
+        try:
+            await pool.execute(
+                "UPDATE tg_accounts SET twofa_on=TRUE, twofa_mismatch_at=NULL "
+                "WHERE id=$1 AND owner_id=$2", acc_id, uid)
+        except Exception:
+            # Пароль уже записан — главное сделано; флаги поправит следующий обход.
+            log.exception("account_twofa_known: флаги 2FA uid=%d acc=%d", uid, acc_id)
+        await _db.record_manual_action(pool, uid, _TWOFA_KNOWN_ACTION, target=target)
+        response = _json_resp({"ok": True, "saved": True})
+        response.headers["Cache-Control"] = "no-store, private"
+        return response
 
     _SESS_COLS = (
         "SELECT id, session_str, device_model, system_version, app_version, "
@@ -3019,6 +3111,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/account/{acc_id}/profile", account_profile)
     app.router.add_post("/api/miniapp/account/{acc_id}/login_code", account_login_code)
     app.router.add_post("/api/miniapp/account/{acc_id}/check_restriction", account_check_restriction)
+    app.router.add_post("/api/miniapp/account/{acc_id}/twofa_known", account_twofa_known)
     app.router.add_get("/api/miniapp/account/{acc_id}/sessions", account_sessions)
     app.router.add_get("/api/miniapp/account/{acc_id}/avatar", account_avatar)
     app.router.add_get("/api/miniapp/account/{acc_id}/ban_risk", account_ban_risk)
