@@ -16,6 +16,7 @@ import os
 import pytest
 
 import services.op_worker as ow
+from tests.worker_source import worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -145,7 +146,7 @@ def test_background_connectors_claim_atomically_and_release():
 # без INFRAGRAM_TEST_DSN.
 
 def test_both_claim_paths_go_through_db_arbiter():
-    src = open(os.path.join(ROOT, "services", "op_worker.py"), encoding="utf-8").read()
+    src = worker_source()
     # Отказной захват живёт в _try_claim_accounts_now; try_claim_accounts
     # над ним только ждёт, пока фоновый прогрев уступит сессию операции.
     for fn in ("_try_claim_accounts_now", "_claim_available_accounts"):
@@ -306,7 +307,7 @@ def test_single_account_prologue_is_shared_not_copied():
     Он был скопирован в каждый, и во ВСЕХ копиях не хватало захвата: правка в
     одном месте не чинила остальные. Теперь общий _claim_single_account.
     """
-    src = open(os.path.join(ROOT, "services", "op_worker.py"), encoding="utf-8").read()
+    src = worker_source()
     assert "async def _claim_single_account(" in src
     # старый скопированный пролог «достать аккаунт и сразу открыть клиента» —
     # больше не повторяется по файлу

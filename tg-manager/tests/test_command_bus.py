@@ -205,7 +205,9 @@ async def test_receipts_are_scoped_by_owner():
 
 
 @pytest.mark.parametrize("raw", [
-    "not-a-uuid", str(uuid.uuid1()), str(uuid.uuid4()).upper(), 12345,
+    # Фиксированные значения: случайные id в параметрах ломают сбор тестов под pytest-xdist.
+    "not-a-uuid", "fffb49e5-f99b-11f1-bbc2-37b6a57f5330",  # uuid1
+    "D7870702-6B36-4965-BBD6-870419AF0665", 12345,  # uuid4 в верхнем регистре
 ])
 async def test_request_key_must_be_canonical_uuid4(raw):
     with pytest.raises(ValueError):

@@ -22,6 +22,7 @@ import ast
 import os
 
 import pytest
+from tests.worker_source import worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORKER = os.path.join(ROOT, "services", "op_worker.py")
@@ -95,8 +96,7 @@ def _surfaces():
 
 @pytest.fixture(scope="module")
 def worker_src() -> str:
-    with open(WORKER, encoding="utf-8") as f:
-        return f.read()
+    return worker_source()  # ядро и драйверы (R7)
 
 
 def test_the_detectors_see_a_sick_and_a_healthy_sample():

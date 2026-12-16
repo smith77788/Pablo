@@ -22,6 +22,7 @@ from pathlib import Path
 import pytest
 
 from services import operation_bus as ob
+from tests.worker_source import worker_source
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKER = ROOT / "services" / "op_worker.py"
@@ -237,7 +238,7 @@ async def test_retry_reports_distinct_refusal_reasons():
 # ── Гейт: декларации не должны разойтись с кодом исполнителей ───────────────
 
 def _executor_src(name: str) -> str:
-    src = WORKER.read_text(encoding="utf-8")
+    src = worker_source()  # ядро и драйверы (R7)
     tree = ast.parse(src)
     for node in ast.walk(tree):
         if isinstance(node, (ast.AsyncFunctionDef, ast.FunctionDef)) and node.name == name:
@@ -345,7 +346,7 @@ def test_handler_exists_for_retry_targets():
 
 
 def test_worker_offers_button_only_for_supported_types():
-    src = WORKER.read_text(encoding="utf-8")
+    src = worker_source()  # ядро и драйверы (R7)
     assert "operation_bus.supports_retry_failed(op_type)" in src, (
         "кнопка повтора обязана зависеть от декларации, а не от списка "
         "op_type в условии — иначе она появится там, где повтор неверен"

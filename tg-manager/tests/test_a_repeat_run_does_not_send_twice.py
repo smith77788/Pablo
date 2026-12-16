@@ -20,6 +20,7 @@ from __future__ import annotations
 import ast
 import os
 import re
+from tests.worker_source import worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -84,6 +85,8 @@ GUARDED_ELSEWHERE: dict[str, tuple[str, tuple[str, ...], str]] = {
 
 
 def _source(rel: str) -> str:
+    if rel == "services/op_worker.py":
+        return worker_source()  # ядро и драйверы (R7)
     with open(os.path.join(ROOT, rel), encoding="utf-8") as f:
         return f.read()
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 import pathlib
 
 from tests.miniapp_source import js_function, miniapp_source
+from tests.worker_source import worker_source
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -30,7 +31,7 @@ def test_search_and_presence_are_queued_as_operations():
     assert "/presence`" in f and "actions" in f
     srv = (ROOT / "services" / "mini_app_niche.py").read_text(encoding="utf-8")
     assert '"niche_scan"' in srv and '"niche_presence"' in srv
-    worker = (ROOT / "services" / "op_worker.py").read_text(encoding="utf-8")
+    worker = worker_source()
     assert '"niche_scan": _exec_niche_scan,' in worker
     assert '"niche_presence": _exec_niche_presence,' in worker
     bus = (ROOT / "services" / "operation_bus.py").read_text(encoding="utf-8")
@@ -68,7 +69,7 @@ def test_presence_can_comment_in_groups_not_only_channels():
     eng = (ROOT / "services" / "ai_comment_engine.py").read_text(encoding="utf-8")
     assert "async def post_ai_comment_anywhere(" in eng
     assert "reply_to=post.id" in eng, "в группе отвечают прямо в ней"
-    worker = (ROOT / "services" / "op_worker.py").read_text(encoding="utf-8")
+    worker = worker_source()
     i = worker.index("async def _exec_niche_presence(")
     body = worker[i:i + 9000]
     assert "post_ai_comment_anywhere(" in body
@@ -80,7 +81,7 @@ def test_a_repeat_run_does_not_act_in_the_same_chat_twice():
     Без журнала целей аккаунт вступил бы в тот же чат и написал бы туда второй
     комментарий — ровно та сигнатура, от которой защищают паузы.
     """
-    worker = (ROOT / "services" / "op_worker.py").read_text(encoding="utf-8")
+    worker = worker_source()
     i = worker.index("async def _exec_niche_presence(")
     body = worker[i:i + 11000]
     assert "settled_targets(pool, op_id)" in body, "нет двери идемпотентности"

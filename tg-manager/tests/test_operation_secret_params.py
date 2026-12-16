@@ -9,6 +9,7 @@ from services.operation_secrets import (
     seal_operation_params,
     unseal_operation_params,
 )
+from tests.worker_source import worker_source
 
 
 def test_sensitive_params_are_encrypted_and_roundtrip(monkeypatch):
@@ -64,9 +65,7 @@ def test_non_sensitive_params_keep_legacy_shape():
 
 
 def test_worker_unseals_params_before_executor_dispatch():
-    source = (Path(__file__).resolve().parents[1] / "services" / "op_worker.py").read_text(
-        encoding="utf-8"
-    )
+    source = worker_source()
     run_task = source[source.index("async def _run_op_task"):]
     parse_at = run_task.index('row["params"]')
     unseal_at = run_task.index("params = unseal_operation_params(params)")

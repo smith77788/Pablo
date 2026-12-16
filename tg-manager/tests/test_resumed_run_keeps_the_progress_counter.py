@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import ast
 import pathlib
+from tests.worker_source import worker_source
 
 _SRC = pathlib.Path(__file__).resolve().parents[1] / "services" / "op_worker.py"
 
@@ -58,8 +59,8 @@ def _door_sets(fn: ast.AST) -> set[str]:
 
 
 def _executors_with_a_journal():
-    tree = ast.parse(_SRC.read_text())
-    lines = _SRC.read_text().splitlines()
+    tree = ast.parse(worker_source())
+    lines = worker_source().splitlines()
     out = []
     for fn in ast.walk(tree):
         if not isinstance(fn, (ast.AsyncFunctionDef, ast.FunctionDef)):

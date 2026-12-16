@@ -23,6 +23,7 @@ import ast
 import os
 
 import pytest
+from tests.worker_source import worker_source
 
 
 @pytest.fixture(autouse=True)
@@ -42,8 +43,7 @@ SRC = os.path.join(ROOT, "services", "op_worker.py")
 
 
 def _executor(name: str) -> ast.AsyncFunctionDef:
-    with open(SRC, encoding="utf-8") as fh:
-        tree = ast.parse(fh.read())
+    tree = ast.parse(worker_source())  # ядро и драйверы (R7)
     for node in ast.walk(tree):
         if isinstance(node, ast.AsyncFunctionDef) and node.name == name:
             return node
@@ -77,8 +77,7 @@ def test_the_share_is_recomputed_before_the_account_is_picked():
 
 def test_the_period_has_one_source_of_truth():
     """Локальная копия периода разошлась бы с остальными молча."""
-    with open(SRC, encoding="utf-8") as fh:
-        tree = ast.parse(fh.read())
+    tree = ast.parse(worker_source())  # ядро и драйверы (R7)
     at_module = {t.id for node in tree.body if isinstance(node, ast.Assign)
                  for t in node.targets if isinstance(t, ast.Name)}
     assert "_REBALANCE_EVERY_S" in at_module, (

@@ -6,12 +6,13 @@ import os
 from services import op_worker
 from tests.miniapp_source import api_function, api_source
 from tests.miniapp_source import miniapp_source
+from tests.worker_source import worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def _ow():
-    return open(os.path.join(ROOT, "services", "op_worker.py"), encoding="utf-8").read()
+    return worker_source()
 
 
 def _func_src(path: str, name: str) -> str:

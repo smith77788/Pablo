@@ -26,9 +26,10 @@ import ast
 import pathlib
 
 import pytest
+from tests.worker_source import worker_source
 
 _SRC = pathlib.Path(__file__).resolve().parents[1] / "services" / "op_worker.py"
-_TEXT = _SRC.read_text(encoding="utf-8")
+_TEXT = worker_source()  # ядро и драйверы (R7)
 _TREE = ast.parse(_TEXT)
 
 
