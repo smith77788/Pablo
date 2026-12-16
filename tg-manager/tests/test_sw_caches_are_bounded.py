@@ -62,7 +62,7 @@ const self = {
   addEventListener(t, f) { handlers[t] = f; },
   skipWaiting() {}, clients: { claim: async () => {} },
 };
-vm.runInNewContext(src, { self, caches, fetch: fetchFake, URL, Promise, console });
+vm.runInNewContext(src, { self, caches, fetch: fetchFake, URL, Promise, console, Response });
 
 async function get(path, mode) {
   const req = { url: new URL(path, SCOPE).href, method: 'GET', mode: mode || 'no-cors',
