@@ -46,7 +46,7 @@ async function _nrLoad() {
     if (!_nrCurrent(seq)) return;
     if (_nrEdit) { toast(errRu(e)); return; }
     _nrModal('<div class="modal-title">📡 Каналы уведомлений</div>' +
-      `<div style="color:var(--red);font-size:14px;padding:8px 0">${esc(errRu(e, 'Не удалось загрузить'))}</div>` +
+      `<div style="color:var(--red);font-size:var(--fs-base);padding:8px 0">${esc(errRu(e, 'Не удалось загрузить'))}</div>` +
       '<button class="btn btn-s" style="width:100%" onclick="_nrLoad()">Повторить</button>');
   }
 }
@@ -149,12 +149,12 @@ function _nrRenderEdit() {
     check(esc(b.title), sel.has(Number(b.bot_id)), 'nrouteToggleBot(' + Number(b.bot_id) + ',this.checked)')).join('');
   const evRows = Object.entries(d.events || {}).map(([k, label]) =>
     check(esc(label), (r.events || []).includes(k), "nrouteToggleEvent('" + escJs(k) + "',this.checked)")).join('');
-  const field = 'width:100%;min-height:44px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:var(--radius);padding:6px 8px;font-size:14px;box-sizing:border-box';
+  const field = 'width:100%;min-height:44px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:var(--radius);padding:6px 8px;font-size:var(--fs-base);box-sizing:border-box';
   _nrModal(`<div class="modal-title">${r.id ? 'Настройка маршрута' : 'Новый маршрут'}</div>
     <fieldset id="nrFields" style="border:0;padding:0;margin:0;min-width:0">
     <input style="${field}" maxlength="60" aria-label="Название маршрута" placeholder="Название" value="${esc(r.name || '')}" oninput="_nrEdit.name=this.value">
     <div class="sec" style="margin:10px 0 4px">Куда слать</div>
-    ${chats.length ? `<select aria-label="Канал назначения" style="${field}" onchange="_nrEdit.chat_id=Number(this.value)">${chatOpts}</select>` : '<div style="font-size:14px;color:var(--red)">Нет подключённых каналов</div>'}
+    ${chats.length ? `<select aria-label="Канал назначения" style="${field}" onchange="_nrEdit.chat_id=Number(this.value)">${chatOpts}</select>` : '<div style="font-size:var(--fs-base);color:var(--red)">Нет подключённых каналов</div>'}
     ${_nrHowTo()}
     <div class="sec" style="margin:10px 0 4px">Какие боты</div>
     ${check('Все боты (включая новые)', all, 'nrouteAllBots(this.checked)')}
@@ -163,7 +163,7 @@ function _nrRenderEdit() {
     ${check('Подробная карточка с кнопками (имя, TG ID, @username, телефон). Выключите, если канал видят посторонние: придёт только счётчик', r.details !== false, '_nrEdit.details=this.checked')}
     ${check('Без копии в личку, если доставлено в канал', r.mute_dm, '_nrEdit.mute_dm=this.checked')}
     ${check('Маршрут включён', r.enabled, '_nrEdit.enabled=this.checked')}
-    <div role="status" id="nrErr" style="color:var(--red);font-size:13px;min-height:16px"></div>
+    <div role="status" id="nrErr" style="color:var(--red);font-size:var(--fs-md);min-height:16px"></div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">
       <button class="btn btn-p" style="flex:1 1 100%" onclick="nrouteSave()">Сохранить</button>
       ${r.id ? `<button class="btn btn-s" id="nrTestButton" style="flex:1" ${_nrTests.has(Number(r.id)) ? 'disabled' : ''} onclick="nrouteTest(${Number(r.id)}, this)">Проверить сохранённый</button>

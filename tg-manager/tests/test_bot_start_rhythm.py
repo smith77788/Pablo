@@ -46,15 +46,19 @@ def test_accounts_run_in_parallel_not_one_by_one():
 
 
 def test_skip_after_restart_counts_starts_not_accounts():
-    """Повтор: уже отработанный аккаунт двигает ok_count на starts_per_account.
+    """Повтор: уже отработанный аккаунт добирает остаток /start в ok_count.
 
-    total = accounts × starts_per_account; skip с `ok_count += 1` показывал
-    «1 из 10» на аккаунте, который честно выполнил 5 стартов.
+    total = accounts × starts_per_account; голый `ok_count += 1` показывал
+    «1 из 10» на аккаунте, который честно выполнил 5 стартов. Контракт
+    resume требует ровно `ok_count += 1` и `done_items=done_items+1` на skip —
+    остаток добираем отдельной строкой.
     """
     src = inspect.getsource(op_worker._exec_boost_bot_starts)
     skip = src.split("_already_done", 1)[1].split("_work.append", 1)[0]
-    assert "ok_count += starts_per_account" in skip, (
-        "skip начисляет не те /start, что live-путь:\n" + skip)
+    assert "ok_count += 1" in skip
+    assert "done_items=done_items+1" in skip
+    assert "ok_count += starts_per_account - 1" in skip, (
+        "skip не добирает остаток /start:\n" + skip)
     assert "done_items=done_items+$2" in skip
     assert "Параллельно всеми аккаунтами" in src or "залп" in src.lower() or "параллельно" in src.lower()
 
@@ -86,6 +90,8 @@ def test_rate_limit_is_120000_and_interval_is_milliseconds():
     rate_block = html[html.index('id="boostF-rate"'):html.index('id="boostF-starts"')]
     for n in (1, 2, 3, 5):
         assert f"boostSetRate({n})" in rate_block, f"нет пресета ритма {n}/мин"
+    # Пикер аккаунтов и «N лучших» не спорят: для bot_starts поле count скрыто.
+    assert "show('boostF-acccnt', t!=='bot_starts')" in html
 
 
 def test_boost_submit_uses_picked_accounts_before_generic_select():

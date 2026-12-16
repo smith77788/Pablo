@@ -5,7 +5,7 @@
  * Важно: запросы к API (/api/*) НЕ трогаем — они и так вне scope (/miniapp/),
  * но на всякий случай пропускаем их мимо кэша, чтобы данные всегда были живыми.
  */
-const CACHE = 'infragram-shell-v2';
+const CACHE = 'infragram-shell-v5';
 const SHELL = ['.', 'manifest.webmanifest', 'telegram-web-app.js',
                'icon.svg', 'icon-maskable.svg'];
 

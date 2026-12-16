@@ -428,8 +428,11 @@ async def compute_health(
                 if not in_cd and not restricted:
                     healthy += 1
             h.healthy_accounts = healthy
-            avg_trust = sum(r["trust_score"] or 0.5 for r in acc_rows) / len(acc_rows)
-            avg_health = sum(r["h_score"] or 0.7 for r in acc_rows) / len(acc_rows)
+            # numeric-колонки приходят из asyncpg как Decimal, а Decimal * float
+            # бросает TypeError: на проде (13.12.2026) это обрывало расчёт
+            # здоровья экосистемы целиком, и экран показывал умолчания.
+            avg_trust = sum(float(r["trust_score"] or 0.5) for r in acc_rows) / len(acc_rows)
+            avg_health = sum(float(r["h_score"] or 0.7) for r in acc_rows) / len(acc_rows)
             ready_ratio = healthy / len(acc_rows)
             h.health_score = round(
                 avg_trust * 0.4 + avg_health * 0.35 + ready_ratio * 0.25, 3
@@ -494,7 +497,7 @@ async def compute_health(
             ecosystem_id,
         )
         if mem_rows:
-            avg_mem_rate = sum(r["success_rate"] or 0 for r in mem_rows) / len(mem_rows)
+            avg_mem_rate = sum(float(r["success_rate"] or 0) for r in mem_rows) / len(mem_rows)
             h.reliability_score = round(avg_mem_rate, 3)
         else:
             h.reliability_score = h.health_score

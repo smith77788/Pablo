@@ -40,11 +40,11 @@ async function loadPresetLibrary() {
   box.innerHTML = PL_ROWS.map((p, i) => '<div class="card" style="padding:12px;margin:0 0 8px">'
     + '<div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline">'
     + '<div style="font-weight:600">' + esc(p.name) + '</div>'
-    + '<div style="font-size:12px;color:var(--hint)">' + esc(p.asset_label || '') + '</div></div>'
-    + '<div style="font-size:12px;color:var(--hint);margin-top:3px;line-height:1.45">'
+    + '<div style="font-size:var(--fs-sm);color:var(--hint)">' + esc(p.asset_label || '') + '</div></div>'
+    + '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:3px;line-height:1.45">'
     + esc(p.description || '') + '</div>'
     + _plPreview(p)
-    + '<button class="btn btn-s" style="width:100%;margin-top:8px;font-size:13px" onclick="openPresetClone(' + i + ')">📋 Скопировать в мои шаблоны</button>'
+    + '<button class="btn btn-s" style="width:100%;margin-top:8px;font-size:var(--fs-md)" onclick="openPresetClone(' + i + ')">📋 Скопировать в мои шаблоны</button>'
     + '</div>').join('');
 }
 
@@ -69,23 +69,23 @@ function plSetType(key) {
 function _plPreview(p) {
   const v = p.preview || {};
   let h = '';
-  if (v.title) h += '<div style="font-size:12px;margin-top:6px">📛 ' + esc(v.title) + '</div>';
-  if (v.short) h += '<div style="font-size:12px;color:var(--hint);margin-top:2px">' + esc(v.short) + '</div>';
+  if (v.title) h += '<div style="font-size:var(--fs-sm);margin-top:6px">📛 ' + esc(v.title) + '</div>';
+  if (v.short) h += '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:2px">' + esc(v.short) + '</div>';
   if (v.description) {
-    h += '<div style="font-size:12px;color:var(--hint);margin-top:4px;white-space:pre-wrap">'
+    h += '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:4px;white-space:pre-wrap">'
       + esc(v.description) + '</div>';
   }
   if (v.text) {
-    h += '<div style="font-size:12px;margin-top:6px;white-space:pre-wrap">' + esc(v.text) + '</div>';
+    h += '<div style="font-size:var(--fs-sm);margin-top:6px;white-space:pre-wrap">' + esc(v.text) + '</div>';
   }
   if (v.welcome) {
-    h += '<div style="font-size:12px;margin-top:6px;white-space:pre-wrap">💬 ' + esc(v.welcome) + '</div>';
+    h += '<div style="font-size:var(--fs-sm);margin-top:6px;white-space:pre-wrap">💬 ' + esc(v.welcome) + '</div>';
   }
   const cmds = v.commands || [];
   if (cmds.length) {
-    h += '<div style="font-size:12px;color:var(--hint);margin-top:6px">🤖 Команд: '
+    h += '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:6px">🤖 Команд: '
       + num(cmds.length) + '</div>'
-      + cmds.map(c => '<div style="font-size:12px;color:var(--hint)">/' + esc(c.command)
+      + cmds.map(c => '<div style="font-size:var(--fs-sm);color:var(--hint)">/' + esc(c.command)
         + ' — ' + esc(c.description) + '</div>').join('');
   }
   return h;
@@ -128,7 +128,7 @@ function openPresetClone(i) {
         ? fields.map(f => '<div class="field"><label>' + esc(f.label) + '</label>'
             + '<input class="inp" data-pl-key="' + esc(f.key) + '" value="'
             + esc(f.default || '') + '"></div>').join('')
-        : '<div style="font-size:12px;color:var(--hint)">У этого пресета нет настраиваемых полей — скопируется как есть.</div>'));
+        : '<div style="font-size:var(--fs-sm);color:var(--hint)">У этого пресета нет настраиваемых полей — скопируется как есть.</div>'));
   txt('plErr', '');
   showModal('plMbg');
 }
