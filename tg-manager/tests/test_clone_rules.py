@@ -27,19 +27,19 @@ class _Entity:
 
 
 class MessageEntityBold(_Entity):
-    pass
+    """Жирный."""
 
 
 class MessageEntityItalic(_Entity):
-    pass
+    """Курсив."""
 
 
 class MessageEntityTextUrl(_Entity):
-    pass
+    """Ссылка, скрытая за словом."""
 
 
 class MessageEntityUrl(_Entity):
-    pass
+    """Видимый адрес."""
 
 
 def run(coro):
