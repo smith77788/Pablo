@@ -499,6 +499,10 @@ async def _create_pool_resilient():
     вернулась и за это время — падаем честно: обслуживать запросы всё равно
     нечем, и перезапуск процесса уместен.
     """
+    # Сборка с изменёнными или невписанными миграциями — отказ сразу, до
+    # подключения к базе и без повторов: ждать тут нечего, ошибка в сборке.
+    from database.migration_manifest import check_shipped_migrations
+    check_shipped_migrations()
     last: Exception | None = None
     for attempt in range(1, _POOL_ATTEMPTS + 1):
         try:
