@@ -42,6 +42,65 @@ _ZIP_SKIP = (".css", ".js", ".mjs", ".map", ".png", ".jpg", ".jpeg", ".gif",
 MAX_TABLE_ROWS = 200_000
 
 
+_ZIP_CHUNK = 64 * 1024
+
+
+def _zip_container_guard(data: bytes) -> None:
+    """Офисный файл (xlsx/docx/ods/odt) — тоже zip, и тоже может быть «бомбой».
+
+    Предел ZIP_MAX_TOTAL раньше действовал только на архивы (iter_documents), а
+    content.xml таблицы ODS/ODT читался целиком без проверки, docx/xlsx
+    отдавались библиотекам как есть. Несколько сотен килобайт нулей, сжатых в
+    content.xml на гигабайты, раздували память процесса бота до падения — и
+    это файл, который присылает любой владелец.
+
+    ЗАГОЛОВКАМ НЕ ВЕРИМ. Сумма объявленных размеров проверяется первой, но
+    заниженный заголовок её обходит: zipfile.read() распаковывает член целиком
+    одним вызовом и только потом обрезает до объявленного размера (проверено:
+    заголовок «100 байт» — 22 МБ в памяти). Поэтому каждый член ещё и
+    распаковывается здесь кусками по 64 КБ — память ограничена куском, а
+    подменённый размер даёт ошибку контрольной суммы ДО того, как файл увидят
+    openpyxl/python-docx.
+    """
+    too_big = Unsupported(
+        f"документ в распакованном виде больше {ZIP_MAX_TOTAL // (1024 * 1024)} МБ — "
+        "разделите его на части или сохраните как .csv")
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        infos = z.infolist()
+        if len(infos) > ZIP_MAX_MEMBERS * 50:
+            raise Unsupported("в документе слишком много внутренних частей — "
+                              "похоже на повреждённый или подменённый файл")
+        if sum(i.file_size for i in infos) > ZIP_MAX_TOTAL:
+            raise too_big
+        total = 0
+        try:
+            for info in infos:
+                with z.open(info) as fh:
+                    while chunk := fh.read(_ZIP_CHUNK):
+                        total += len(chunk)
+                        if total > ZIP_MAX_TOTAL:
+                            raise too_big
+        except (zipfile.BadZipFile, EOFError, OSError, NotImplementedError, RuntimeError):
+            raise Unsupported("документ повреждён или подменён — "
+                              "откройте его и сохраните заново") from None
+
+
+def _read_member(z: zipfile.ZipFile, name: "str | zipfile.ZipInfo", limit: int | None = None) -> bytes:
+    """Член архива не больше limit байт — по факту распаковки, а не по заголовку."""
+    limit = ZIP_MAX_TOTAL if limit is None else limit
+    parts: list[bytes] = []
+    total = 0
+    with z.open(name) as fh:
+        while chunk := fh.read(_ZIP_CHUNK):
+            total += len(chunk)
+            if total > limit:
+                raise Unsupported(
+                    f"документ в распакованном виде больше {limit // (1024 * 1024)} МБ — "
+                    "разделите его на части или сохраните как .csv")
+            parts.append(chunk)
+    return b"".join(parts)
+
+
 def cell_text(v) -> str:
     """Значение ячейки → строка без артефактов типа.
 
@@ -107,7 +166,8 @@ def kind(filename: str, data: bytes) -> str:
                 if "word/document.xml" in names:
                     return "docx"
                 if "mimetype" in names:
-                    mt = z.read("mimetype")[:100]
+                    with z.open("mimetype") as fh:
+                        mt = fh.read(100)
                     if b"opendocument.spreadsheet" in mt:
                         return "ods"
                     if b"opendocument.text" in mt:
@@ -171,10 +231,24 @@ _ODS = {
 }
 
 
+def _odf_xml(raw: bytes):
+    """content.xml документа ODF без объявлений DTD.
+
+    В настоящем ODF их не бывает. Сущности DTD — путь «billion laughs»: защита
+    expat зависит от его версии (на CPython 3.12.16 в CI разбор успевал занять
+    34 МБ), поэтому такой документ отвергаем до разбора, сами."""
+    head = raw
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        head = raw.decode("utf-16", "replace").encode("utf-8", "replace")
+    if b"<!DOCTYPE" in head or b"<!ENTITY" in head:
+        raise ET.ParseError("DTD в content.xml документа ODF")
+    return ET.fromstring(raw)
+
+
 def _ods_tables(data: bytes) -> list[list[list[str]]]:
     """OpenOffice/LibreOffice-таблица без сторонней библиотеки: content.xml."""
     with zipfile.ZipFile(io.BytesIO(data)) as z:
-        root = ET.fromstring(z.read("content.xml"))
+        root = _odf_xml(_read_member(z, "content.xml"))
     t, tx, of = ("{%s}" % _ODS[k] for k in ("table", "text", "office"))
     out = []
     for table in root.iter(t + "table"):
@@ -337,17 +411,31 @@ def _sqlite_tables(data: bytes) -> list[list[list[str]]]:
     try:
         os.write(fd, data)
         os.close(fd)
-        con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        from services.sqlite_untrusted import open_untrusted
+        con = open_untrusted(path)
+        budget = ZIP_MAX_TOTAL
         try:
             cur = con.cursor()
             cur.execute("SELECT name FROM sqlite_master WHERE type='table' "
                         "AND name NOT LIKE 'sqlite_%'")
             for (t,) in cur.fetchall():
+                if budget <= 0:
+                    break
                 try:
                     cur.execute('SELECT * FROM "%s" LIMIT %d' % (
                         str(t).replace('"', '""'), MAX_TABLE_ROWS))
                     head = [d[0] for d in cur.description or []]
-                    rows = [head] + [[cell_text(v) for v in r] for r in cur.fetchall()]
+                    rows = [head]
+                    # Общий объём прочитанного — тот же предел, что у архива:
+                    # таблица-«бомба» из многих строк по мегабайту иначе
+                    # набирала бы гигабайты в памяти списком.
+                    for batch in iter(lambda: cur.fetchmany(1000), []):
+                        for raw in batch:
+                            budget -= sum(len(v) if isinstance(v, (str, bytes)) else 8
+                                          for v in raw)
+                            rows.append([cell_text(v) for v in raw])
+                        if budget <= 0:
+                            break
                     out.append(rows)
                 except sqlite3.Error:
                     continue
@@ -371,7 +459,7 @@ def _docx(data: bytes) -> tuple[list[list[list[str]]], str]:
 
 def _odt_text(data: bytes) -> str:
     with zipfile.ZipFile(io.BytesIO(data)) as z:
-        root = ET.fromstring(z.read("content.xml"))
+        root = _odf_xml(_read_member(z, "content.xml"))
     tx = "{%s}" % _ODS["text"]
     return "\n".join("".join(p.itertext()) for p in root.iter()
                      if p.tag in (tx + "p", tx + "h"))
@@ -411,18 +499,26 @@ def read_document(filename: str, data: bytes) -> dict:
     k = kind(filename, data)
     tables: list[list[list[str]]] = []
     text = ""
-    if k == "xlsx":
+    if k in ("xlsx", "docx", "ods", "odt"):
+        _zip_container_guard(data)
+    if k in ("ods", "odt"):
+        try:
+            if k == "ods":
+                tables = _ods_tables(data)
+            else:
+                text = _odt_text(data)
+        except ET.ParseError:
+            # В том числе сущности DTD, раздувающие разметку («billion laughs»):
+            # _odf_xml отвергает их до разбора, владельцу — понятная причина.
+            raise Unsupported("документ повреждён или подменён: его разметка не читается") from None
+    elif k == "xlsx":
         tables = _xlsx_tables(data)
-    elif k == "ods":
-        tables = _ods_tables(data)
     elif k == "xls":
         raise Unsupported(
             "старый формат Excel (.xls) пока не читается — сохраните таблицу "
             "как .xlsx или .csv и пришлите снова")
     elif k == "docx":
         tables, text = _docx(data)
-    elif k == "odt":
-        text = _odt_text(data)
     elif k == "pdf":
         text = _pdf_text(data)
     elif k == "sqlite":
@@ -461,8 +557,12 @@ def iter_documents(filename: str, data: bytes):
             if info.file_size > ZIP_MAX_TOTAL or total + info.file_size > ZIP_MAX_TOTAL:
                 continue
             try:
-                blob = z.read(info)
-            except (zipfile.BadZipFile, RuntimeError, OSError, NotImplementedError):
+                # Не z.read(): он распаковывает член целиком и лишь потом
+                # обрезает по заголовку, а заголовок может лгать.
+                blob = _read_member(z, info, ZIP_MAX_TOTAL - total)
+            except Unsupported:
+                continue  # распаковка больше оставшегося предела
+            except (zipfile.BadZipFile, RuntimeError, OSError, NotImplementedError, EOFError):
                 continue  # зашифрованный или битый член архива
             total += len(blob)
             if kind(info.filename, blob) == "zip":
