@@ -2040,10 +2040,26 @@ def setup_routes(app: web.Application, pool) -> None:
                 raise ValueError
         except (KeyError, ValueError):
             return _err("Неверный идентификатор операции", 400)
+        # Необязательное тело {"outcomes": ["flood_wait", "error"]} (R3): в
+        # повтор идут только цели с этими кодами итога. Без тела — все
+        # цели с ошибкой, как раньше.
+        outcomes: tuple[str, ...] = ()
+        if request.can_read_body:
+            try:
+                body = await request.json()
+            except (ValueError, UnicodeDecodeError):
+                return _err("Неверный JSON", 400)
+            raw = body.get("outcomes") if isinstance(body, dict) else None
+            if raw is not None and not isinstance(raw, list):
+                return _err("outcomes — список кодов итога", 400)
+            parsed = _outcomes.parse_codes(raw)
+            if parsed is None or len(parsed) > len(_outcomes.CODES):
+                return _err("Неизвестный код итога", 400)
+            outcomes = parsed
         try:
             # Скоуп держит сам движок: submit_retry_failed сверяет owner_id
             # исходной операции и отвечает «Операция не найдена» на чужую.
-            res = await _obus.submit_retry_failed(pool, uid, op_id)
+            res = await _obus.submit_retry_failed(pool, uid, op_id, outcomes or None)
         except Exception:
             log.exception("retry_operation_targets op_id=%d uid=%d", op_id, uid)
             return _err(_INTERNAL_ERROR, 500)
@@ -2053,8 +2069,11 @@ def setup_routes(app: web.Application, pool) -> None:
             # делу, и для экрана это разные случаи.
             status = 503 if res.get("code") == 503 else (404 if "не найдена" in reason.lower() else 409)
             return _err(reason, status)
-        return _json_resp({"ok": True, "op_id": res.get("op_id"),
-                           "count": int(res.get("count") or 0)})
+        out = {"ok": True, "op_id": res.get("op_id"),
+               "count": int(res.get("count") or 0), "outcomes": list(outcomes)}
+        if res.get("duplicate"):
+            out["duplicate"] = True
+        return _json_resp(out)
 
     app.router.add_get("/api/miniapp/operation/{op_id}/editable", operation_editable)
     app.router.add_post("/api/miniapp/operation/{op_id}/clone", clone_operation)
