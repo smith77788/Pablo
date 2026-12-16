@@ -43,6 +43,7 @@ try {
       return route.fulfill({ path: file, contentType: { '.html': 'text/html', '.js': 'application/javascript', '.css': 'text/css' }[path.extname(file)] });
     });
     await page.addInitScript(colorScheme => {
+      if (window.top !== window.self) return;
       const noop = () => {};
       window.__lzNoIdle = true;
       const wa = { initData: 'fixture-data', initDataUnsafe: { user: { id: 1, first_name: 'Test' } },
