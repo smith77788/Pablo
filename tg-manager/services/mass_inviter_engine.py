@@ -540,6 +540,21 @@ async def _attempt(on_attempt, refs) -> None:
         log.warning("invite: пометка перед действием не удалась (%s)", str(_e)[:80])
 
 
+def _is_stop_error(exc: BaseException) -> bool:
+    """Обрыв связи или бан самого инвайтера: дальше этим аккаунтом не идём."""
+    return is_link_failure(exc) or classify_invite_error(exc) == FAIL_SELF_BAN
+
+
+def _stop_flags(exc: BaseException) -> tuple[bool, str, str]:
+    """(account_dead, причина, текст ошибки) для `_is_stop_error`."""
+    _en = type(exc).__name__
+    if classify_invite_error(exc) == FAIL_SELF_BAN:
+        return True, ("session" if _en.startswith("AuthKey") or "Session" in _en
+                      else "channel_ban" if _en == "UserBannedInChannelError"
+                      else "banned"), f"account error: инвайтер заблокирован/отозван ({_en})"
+    return False, "", f"account error: связь с Telegram оборвалась ({_en})"
+
+
 async def _try_bulk_invite(client, group, user_refs: list, note,
                            on_attempt=None, *, resolved: list | None = None,
                            turn: "_BatchTurn | None" = None,
@@ -647,6 +662,15 @@ async def _try_bulk_invite(client, group, user_refs: list, note,
         _en = type(e).__name__
         if _own_turn:
             turn.close()
+        if _is_stop_error(e):
+            # Связь оборвалась или инвайтер забанен: принятые куски засчитаны,
+            # хвост — в очередь другому аккаунту, поштучно этим не идём.
+            return {"ok": _ok_part["ok"], "failed": failed + _ok_part["failed"],
+                    "errors": errors + _ok_part["errors"],
+                    "privacy_failed": privacy_failed + _ok_part["privacy_failed"],
+                    "peer_flood": False, "flood_wait": 0, "no_rights": False,
+                    "untried": _untried, "added": added + _ok_part["added"],
+                    "dead": dead, "short_floods": short_floods, "stop": e}
         if _en not in _BULK_FATAL_NAMES:
             # Ошибка про одну цель в непервом куске: принятые куски засчитаны,
             # неотправленный хвост вызывающий добирает поштучно (без пауз).
@@ -671,6 +695,14 @@ async def _try_bulk_invite(client, group, user_refs: list, note,
         name = type(e).__name__
         if _own_turn:
             turn.close()
+        if _is_stop_error(e):
+            # Как в поштучном пути: обрыв связи и бан инвайтера — не отказ
+            # целей. Весь батч — в очередь, по тому же аккаунту дальше не идём.
+            return {"ok": 0, "failed": failed, "errors": errors,
+                    "privacy_failed": privacy_failed, "peer_flood": False,
+                    "flood_wait": 0, "no_rights": False, "untried": _untried,
+                    "added": [], "dead": dead, "short_floods": short_floods,
+                    "stop": e}
         if name not in _BULK_FATAL_NAMES:
             # Ошибка относится к одной из целей — откатываемся на поштучный путь.
             log.info("bulk invite: %s — откат на поштучный путь", name)
@@ -891,13 +923,20 @@ async def invite_batch(
                 failed += _bulk["failed"]
                 errors.extend(_bulk["errors"])
                 privacy_failed.extend(_bulk["privacy_failed"])
+                if _bulk.get("stop") is not None:
+                    account_dead, account_dead_reason, _msg = _stop_flags(_bulk["stop"])
+                    if not account_dead:
+                        _log_link_lost(client, _acc, "invite", _bulk["stop"], 0,
+                                       len(user_refs))
+                    errors.append(_msg)
                 # Паузу между батчами держат исполнитель и предохранитель темпа;
                 # своя пауза движка после батча только задерживала итог.
                 return {"ok": ok, "failed": failed, "peer_flood": _bulk["peer_flood"],
                         "flood_wait": _bulk["flood_wait"], "errors": errors,
                         "privacy_failed": privacy_failed,
                         "no_rights": _bulk["no_rights"], "fail_kinds": fail_kinds,
-                        "account_dead": False, "account_dead_reason": "",
+                        "account_dead": account_dead,
+                        "account_dead_reason": account_dead_reason,
                         "added": list(_bulk.get("added") or []),
                         "dead": list(_bulk.get("dead") or []),
                         "already_in": 0,
@@ -1817,7 +1856,11 @@ async def invite_by_phones(
                 peer_flood = peer_flood or bool(_bk.get("peer_flood"))
                 flood_wait = flood_wait or int(_bk.get("flood_wait") or 0)
                 no_rights = no_rights or bool(_bk.get("no_rights"))
-                if (_bk.get("untried") and not (peer_flood or flood_wait or no_rights)):
+                if _bk.get("stop") is not None:
+                    account_dead, account_dead_reason, _msg = _stop_flags(_bk["stop"])
+                    link_lost = not account_dead
+                    errors.append(_msg)
+                elif (_bk.get("untried") and not (peer_flood or flood_wait or no_rights)):
                     group_broken = True
                 # Хвост после ошибки про одну цель — поштучно ниже.
                 _loop_users = [u for r, u, *_ in _pairs if r in _fb]

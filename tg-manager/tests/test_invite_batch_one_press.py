@@ -233,6 +233,27 @@ def test_flood_on_second_chunk_keeps_first_and_queues_tail(paced, monkeypatch):
     assert len(c.calls) == 2, "после флуда дальше не шлём"
 
 
+def test_link_loss_on_batch_queues_everyone_without_retrying_one_by_one(paced):
+    """Обрыв связи на батче — не повод слать поштучно по мёртвому соединению."""
+    c = paced["make"](fail_on_call={1: ConnectionError("disconnected")})
+    res = _invite(REFS30[:10])
+    assert res["ok"] == 0 and res["failed"] == 0
+    assert res["untried"] == REFS30[:10]
+    assert res["account_dead"] is False
+    assert any("связь с Telegram оборвалась" in e for e in res["errors"])
+    assert len(c.calls) == 1
+
+
+def test_banned_inviter_on_second_chunk_keeps_first_and_stops(paced, monkeypatch):
+    monkeypatch.setenv("INVITE_BULK_MAX_BATCH", "10")
+    c = paced["make"](fail_on_call={2: _err("AuthKeyUnregisteredError")})
+    res = _invite(REFS30[:25])
+    assert res["ok"] == 10 and res["added"] == REFS30[:10]
+    assert res["untried"] == REFS30[10:25]
+    assert res["account_dead"] is True and res["account_dead_reason"] == "session"
+    assert len(c.calls) == 2
+
+
 def test_single_target_error_on_second_chunk_finishes_tail_one_by_one(paced, monkeypatch):
     monkeypatch.setenv("INVITE_BULK_MAX_BATCH", "10")
     c = paced["make"](fail_on_call={2: _err("InputUserDeactivatedError")})
