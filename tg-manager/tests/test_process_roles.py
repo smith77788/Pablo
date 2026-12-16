@@ -15,6 +15,8 @@ import ast
 import importlib
 import os
 
+import pytest
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -133,5 +135,73 @@ def test_role_gate_is_in_one_place_not_scattered():
     # в самом файле роль упоминается считаное число раз: объявление, гейт, поллинг
     hits = [ln for ln in src.split("\n")
             if "_ROLE" in ln and not ln.strip().startswith("#")]
-    assert len(hits) <= 8, f"проверка роли расползлась по файлу ({len(hits)} мест)"
+    # 9 = объявление (4 строки), гейт фоновых циклов, страж реплик, поллинг и
+    # передача роли HTTP-серверу (воркер отдаёт только здоровье, ROADMAP R2).
+    assert len(hits) <= 9, f"проверка роли расползлась по файлу ({len(hits)} мест)"
     assert sum(1 for ln in hits if '_ROLE == "web"' in ln) == 1
+
+
+# ── HTTP-сервер по ролям (ROADMAP R2) ────────────────────────────────────────
+
+def _app_paths(role: str) -> set[str]:
+    from unittest.mock import MagicMock
+
+    os.environ.setdefault("MANAGER_BOT_TOKEN", "1:test-token")
+    os.environ.setdefault("DATABASE_URL", "postgresql://u:p@localhost:5432/test")
+    from services import payment_webhook
+
+    app = payment_webhook.make_app(MagicMock(), MagicMock(), role)
+    return {getattr(r.resource, "canonical", str(r.resource)) for r in app.router.routes()}
+
+
+def test_worker_http_serves_only_health():
+    """Исполнитель не обслуживает людей: ни мини-аппа, ни REST, ни вебхуков.
+
+    Иначе разделение ролей ничего не разделяет: тот же API поднят дважды, и
+    вебхук платежей может прийти в процесс, о котором никто не думает.
+    """
+    assert _app_paths("worker") == {"/health", "/health/ready"}
+
+
+def test_web_and_all_keep_the_whole_api():
+    """Роль web и прежняя all обслуживают всё, как раньше."""
+    for role in ("web", "all"):
+        paths = _app_paths(role)
+        assert {"/health", "/health/ready", "/webhook/deploy"} <= paths
+        assert any(p.startswith("/api/miniapp/") for p in paths), role
+        assert len(paths) > 500, role
+
+
+@pytest.mark.asyncio
+async def test_worker_server_takes_no_bot_updates(monkeypatch):
+    """Воркер с WEBHOOK_URL не вешает приём апдейтов бота на свой сервер."""
+    from unittest.mock import MagicMock
+
+    from services import payment_webhook
+
+    registered = []
+    monkeypatch.setattr(payment_webhook, "register_telegram_webhook",
+                        lambda *a, **k: registered.append(a))
+
+    class _Stop(Exception):
+        pass
+
+    class _Runner:
+        def __init__(self, app, **_k):
+            self.app = app
+
+        async def setup(self):
+            raise _Stop
+
+        async def cleanup(self):
+            return None
+
+    monkeypatch.setattr(payment_webhook.web, "AppRunner", _Runner)
+    for role, expect in (("worker", 0), ("web", 1)):
+        registered.clear()
+        try:
+            await payment_webhook.run(MagicMock(), MagicMock(), dp=object(), role=role)
+        except _Stop:
+            pass
+        assert len(registered) == expect, role
+
