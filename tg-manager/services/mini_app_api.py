@@ -1128,9 +1128,13 @@ def query_shape_error(query) -> str | None:
         if "\x00" in key or "\x00" in val:
             return "Недопустимый символ в запросе"
         if (key not in _FREE_TEXT_QUERY_KEYS and key not in _ID_QUERY_KEYS
-                and _DIGITS_RE.fullmatch(val.strip())
-                and not (-_INT64_MAX - 1 <= int(val) <= _INT64_MAX)):
-            return "Слишком большое число в запросе"
+                and _DIGITS_RE.fullmatch(val.strip())):
+            try:
+                number = int(val)
+            except ValueError:
+                return "Слишком большое число в запросе"
+            if not (-_INT64_MAX - 1 <= number <= _INT64_MAX):
+                return "Слишком большое число в запросе"
     return None
 
 
@@ -3198,6 +3202,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             if raw.strip():
                 try:
                     parsed = json.loads(raw)
+                except RecursionError:
+                    return _err("Слишком большая вложенность JSON", 400)
                 except ValueError:
                     parsed = {}
                 if not isinstance(parsed, dict):
