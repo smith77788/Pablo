@@ -65,7 +65,10 @@ def test_ooxml_bomb_is_refused_before_the_library_reads_it(marker):
 
 
 def test_lying_header_cannot_smuggle_more_than_declared():
-    """Заголовок занижает размер — zipfile не читает дальше объявленного."""
+    """Заголовок занижает размер — распаковки всё равно нет, файл отклонён.
+
+    zipfile.read() распаковывает член целиком и только потом обрезает до
+    объявленного размера, так что одной проверки заголовков мало."""
     data = bytearray(_ods(_bomb_xml()))
     with zipfile.ZipFile(io.BytesIO(bytes(data))) as z:
         info = z.getinfo("content.xml")
@@ -82,7 +85,7 @@ def test_lying_header_cannot_smuggle_more_than_declared():
     data[idx + 24:idx + 28] = (100).to_bytes(4, "little")
     tracemalloc.start()
     try:
-        with pytest.raises(zipfile.BadZipFile):
+        with pytest.raises(dr.Unsupported, match="повреждён"):
             dr.read_document("x.ods", bytes(data))
         _, peak = tracemalloc.get_traced_memory()
     finally:
@@ -115,3 +118,24 @@ def test_ordinary_ods_still_reads():
     doc = dr.read_document("x.ods", _ods(xml))
     assert doc["kind"] == "ods"
     assert doc["tables"] == [[["@alice", "Алиса"]]]
+
+
+def test_archive_member_with_lying_header_is_skipped_without_inflating():
+    """Тот же приём внутри обычного архива (iter_documents)."""
+    data = bytearray(_zip({"list.csv": b"@alice\n", "bomb.txt": b" " * _BOMB}))
+    idx = 0
+    while True:
+        idx = data.find(b"PK\x01\x02", idx)
+        name_len = int.from_bytes(data[idx + 28:idx + 30], "little")
+        if bytes(data[idx + 46:idx + 46 + name_len]) == b"bomb.txt":
+            break
+        idx += 4
+    data[idx + 24:idx + 28] = (100).to_bytes(4, "little")
+    tracemalloc.start()
+    try:
+        got = list(dr.iter_documents("x.zip", bytes(data)))
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert got == [("list.csv", b"@alice\n")]
+    assert peak < _BOMB // 2

@@ -42,6 +42,9 @@ _ZIP_SKIP = (".css", ".js", ".mjs", ".map", ".png", ".jpg", ".jpeg", ".gif",
 MAX_TABLE_ROWS = 200_000
 
 
+_ZIP_CHUNK = 64 * 1024
+
+
 def _zip_container_guard(data: bytes) -> None:
     """Офисный файл (xlsx/docx/ods/odt) — тоже zip, и тоже может быть «бомбой».
 
@@ -51,30 +54,51 @@ def _zip_container_guard(data: bytes) -> None:
     content.xml на гигабайты, раздували память процесса бота до падения — и
     это файл, который присылает любой владелец.
 
-    Опора — объявленные в заголовках размеры: zipfile читает член не дальше
-    объявленного file_size (заниженный заголовок даёт обрыв и ошибку CRC, а не
-    лишние байты), так что проверка заголовков ограничивает и фактическое
-    чтение — и наше, и openpyxl/python-docx, которые читают через zipfile.
+    ЗАГОЛОВКАМ НЕ ВЕРИМ. Сумма объявленных размеров проверяется первой, но
+    заниженный заголовок её обходит: zipfile.read() распаковывает член целиком
+    одним вызовом и только потом обрезает до объявленного размера (проверено:
+    заголовок «100 байт» — 22 МБ в памяти). Поэтому каждый член ещё и
+    распаковывается здесь кусками по 64 КБ — память ограничена куском, а
+    подменённый размер даёт ошибку контрольной суммы ДО того, как файл увидят
+    openpyxl/python-docx.
     """
+    too_big = Unsupported(
+        f"документ в распакованном виде больше {ZIP_MAX_TOTAL // (1024 * 1024)} МБ — "
+        "разделите его на части или сохраните как .csv")
     with zipfile.ZipFile(io.BytesIO(data)) as z:
         infos = z.infolist()
-    if len(infos) > ZIP_MAX_MEMBERS * 50:
-        raise Unsupported("в документе слишком много внутренних частей — "
-                          "похоже на повреждённый или подменённый файл")
-    if sum(i.file_size for i in infos) > ZIP_MAX_TOTAL:
-        raise Unsupported(
-            f"документ в распакованном виде больше {ZIP_MAX_TOTAL // (1024 * 1024)} МБ — "
-            "разделите его на части или сохраните как .csv")
+        if len(infos) > ZIP_MAX_MEMBERS * 50:
+            raise Unsupported("в документе слишком много внутренних частей — "
+                              "похоже на повреждённый или подменённый файл")
+        if sum(i.file_size for i in infos) > ZIP_MAX_TOTAL:
+            raise too_big
+        total = 0
+        try:
+            for info in infos:
+                with z.open(info) as fh:
+                    while chunk := fh.read(_ZIP_CHUNK):
+                        total += len(chunk)
+                        if total > ZIP_MAX_TOTAL:
+                            raise too_big
+        except (zipfile.BadZipFile, EOFError, OSError, NotImplementedError, RuntimeError):
+            raise Unsupported("документ повреждён или подменён — "
+                              "откройте его и сохраните заново") from None
 
 
-def _read_member(z: zipfile.ZipFile, name: str, limit: int = ZIP_MAX_TOTAL) -> bytes:
-    """Член архива не больше limit байт (см. _zip_container_guard)."""
-    info = z.getinfo(name)
-    if info.file_size > limit:
-        raise Unsupported(
-            f"документ в распакованном виде больше {limit // (1024 * 1024)} МБ — "
-            "разделите его на части или сохраните как .csv")
-    return z.read(info)
+def _read_member(z: zipfile.ZipFile, name: "str | zipfile.ZipInfo", limit: int | None = None) -> bytes:
+    """Член архива не больше limit байт — по факту распаковки, а не по заголовку."""
+    limit = ZIP_MAX_TOTAL if limit is None else limit
+    parts: list[bytes] = []
+    total = 0
+    with z.open(name) as fh:
+        while chunk := fh.read(_ZIP_CHUNK):
+            total += len(chunk)
+            if total > limit:
+                raise Unsupported(
+                    f"документ в распакованном виде больше {limit // (1024 * 1024)} МБ — "
+                    "разделите его на части или сохраните как .csv")
+            parts.append(chunk)
+    return b"".join(parts)
 
 
 def cell_text(v) -> str:
@@ -373,17 +397,31 @@ def _sqlite_tables(data: bytes) -> list[list[list[str]]]:
     try:
         os.write(fd, data)
         os.close(fd)
-        con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        from services.sqlite_untrusted import open_untrusted
+        con = open_untrusted(path)
+        budget = ZIP_MAX_TOTAL
         try:
             cur = con.cursor()
             cur.execute("SELECT name FROM sqlite_master WHERE type='table' "
                         "AND name NOT LIKE 'sqlite_%'")
             for (t,) in cur.fetchall():
+                if budget <= 0:
+                    break
                 try:
                     cur.execute('SELECT * FROM "%s" LIMIT %d' % (
                         str(t).replace('"', '""'), MAX_TABLE_ROWS))
                     head = [d[0] for d in cur.description or []]
-                    rows = [head] + [[cell_text(v) for v in r] for r in cur.fetchall()]
+                    rows = [head]
+                    # Общий объём прочитанного — тот же предел, что у архива:
+                    # таблица-«бомба» из многих строк по мегабайту иначе
+                    # набирала бы гигабайты в памяти списком.
+                    for batch in iter(lambda: cur.fetchmany(1000), []):
+                        for raw in batch:
+                            budget -= sum(len(v) if isinstance(v, (str, bytes)) else 8
+                                          for v in raw)
+                            rows.append([cell_text(v) for v in raw])
+                        if budget <= 0:
+                            break
                     out.append(rows)
                 except sqlite3.Error:
                     continue
@@ -499,8 +537,12 @@ def iter_documents(filename: str, data: bytes):
             if info.file_size > ZIP_MAX_TOTAL or total + info.file_size > ZIP_MAX_TOTAL:
                 continue
             try:
-                blob = z.read(info)
-            except (zipfile.BadZipFile, RuntimeError, OSError, NotImplementedError):
+                # Не z.read(): он распаковывает член целиком и лишь потом
+                # обрезает по заголовку, а заголовок может лгать.
+                blob = _read_member(z, info, ZIP_MAX_TOTAL - total)
+            except Unsupported:
+                continue  # распаковка больше оставшегося предела
+            except (zipfile.BadZipFile, RuntimeError, OSError, NotImplementedError, EOFError):
                 continue  # зашифрованный или битый член архива
             total += len(blob)
             if kind(info.filename, blob) == "zip":
