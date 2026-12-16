@@ -128,18 +128,18 @@ async function openInbox(waiting) {
       return '<div class="row ib-row" data-i="' + i + '" role="button" tabindex="0" onclick="openInboxThread(' + i + ')">' +
         '<div class="row-body">' +
           '<div class="row-name">' + (t.waiting ? '⏳ ' : '') + esc(nm) +
-            (t.intent_label ? ' <span style="font-size:11px;padding:1px 6px;border-radius:8px;background:var(--sec-bg,rgba(127,127,127,.15))">' +
+            (t.intent_label ? ' <span style="font-size:var(--fs-xs);padding:1px 6px;border-radius:8px;background:var(--sec-bg,rgba(127,127,127,.15))">' +
               (IB_INTENT_ICON[t.intent] || '') + ' ' + esc(t.intent_label) + '</span>' : '') +
-            (t.unread ? ' <span style="color:var(--accent);font-size:12px">· ' + num(t.unread) + ' нов.</span>' : '') + '</div>' +
-          '<div class="row-val" style="font-size:12px;color:var(--hint)">' + esc(_ibWhen(t.last_at)) + '</div>' +
+            (t.unread ? ' <span style="color:var(--accent);font-size:var(--fs-sm)">· ' + num(t.unread) + ' нов.</span>' : '') + '</div>' +
+          '<div class="row-val" style="font-size:var(--fs-sm);color:var(--hint)">' + esc(_ibWhen(t.last_at)) + '</div>' +
         '</div>' +
-        '<div style="font-size:13px;margin-top:2px;white-space:normal">' + esc(String(t.last_text || '').substring(0, 120)) + '</div>' +
-        '<div style="font-size:11px;color:var(--hint);margin-top:2px">' + ch + '</div>' +
+        '<div style="font-size:var(--fs-md);margin-top:2px;white-space:normal">' + esc(String(t.last_text || '').substring(0, 120)) + '</div>' +
+        '<div style="font-size:var(--fs-xs);color:var(--hint);margin-top:2px">' + ch + '</div>' +
       '</div>';
     }).join('');
     out += '</div></div>' +
       '<div class="ib-pane" id="s-inbox-pane">' +
-        '<div style="padding:40px 16px;text-align:center;color:var(--hint);font-size:13px">Выберите разговор слева</div>' +
+        '<div style="padding:40px 16px;text-align:center;color:var(--hint);font-size:var(--fs-md)">Выберите разговор слева</div>' +
       '</div></div>';
     body.innerHTML = out;
     if (_ibQuery) inboxFilter(_ibQuery);
@@ -210,27 +210,27 @@ async function openInboxThread(i) {
     api('/api/miniapp/inbox/' + t.peer_user_id + '/read', {method: 'POST'}).catch(function () {});
     const msgs = d.messages || [];
     let out = '<div style="padding:8px 16px">';
-    if (!msgs.length) out += '<div style="color:var(--hint);font-size:13px">Сообщений нет</div>';
+    if (!msgs.length) out += '<div style="color:var(--hint);font-size:var(--fs-md)">Сообщений нет</div>';
     out += msgs.map(function (m) {
       const mine = m.direction === 'out';
       return '<div style="display:flex;justify-content:' + (mine ? 'flex-end' : 'flex-start') + ';margin-bottom:8px">' +
         '<div style="max-width:82%;background:' + (mine ? 'rgba(59,130,246,.15)' : 'var(--bg2)') +
           ';border-radius:12px;padding:8px 10px">' +
-          '<div style="font-size:14px;white-space:pre-wrap;word-break:break-word">' + esc(m.text || '') + '</div>' +
-          '<div style="font-size:10px;color:var(--hint);margin-top:4px">' + esc(m.channel || '') +
+          '<div style="font-size:var(--fs-base);white-space:pre-wrap;word-break:break-word">' + esc(m.text || '') + '</div>' +
+          '<div style="font-size:var(--fs-xs);color:var(--hint);margin-top:4px">' + esc(m.channel || '') +
             (m.at ? ' · ' + esc(new Date(m.at).toLocaleString('ru-RU')) : '') + '</div>' +
         '</div></div>';
     }).join('');
     out += '</div>';
     if (d.truncated) {
-      out += '<div style="margin:0 16px 8px;font-size:11px;color:var(--hint)">Показаны последние сообщения — более ранние сюда не вошли.</div>';
+      out += '<div style="margin:0 16px 8px;font-size:var(--fs-xs);color:var(--hint)">Показаны последние сообщения — более ранние сюда не вошли.</div>';
     }
     const canRelay = (t.channels || []).some(function (c) { return c.source === 'relay'; });
     // ИИ для оператора: черновик ответа и сводка — по кнопке, а не сами:
     // каждый вызов тратит обращение к ИИ из дневного лимита тарифа.
     out += '<div style="display:flex;gap:8px;padding:0 16px 8px">' +
-      '<button class="btn btn-s" style="flex:1;font-size:12px;padding:10px 6px" onclick="inboxAiDraft()">✍️ Черновик ответа</button>' +
-      '<button class="btn btn-s" style="flex:1;font-size:12px;padding:10px 6px" onclick="inboxAiSummary()">📝 Сводка разговора</button>' +
+      '<button class="btn btn-s" style="flex:1;font-size:var(--fs-sm);padding:10px 6px" onclick="inboxAiDraft()">✍️ Черновик ответа</button>' +
+      '<button class="btn btn-s" style="flex:1;font-size:var(--fs-sm);padding:10px 6px" onclick="inboxAiSummary()">📝 Сводка разговора</button>' +
       '</div><div id="ibAiOut" style="padding:0 16px"></div>';
     if (canRelay) {
       out += '<div style="padding:0 16px 8px">' +
@@ -244,10 +244,10 @@ async function openInboxThread(i) {
     out += '<div style="padding:0 16px 8px">' + telegramAiControls('inbox') + '</div>';
     out += '<div style="display:flex;gap:8px;padding:4px 16px 20px">';
     const link = t.username ? 'https://t.me/' + encodeURIComponent(t.username) : 'tg://user?id=' + t.peer_user_id;
-    out += '<a class="btn btn-s" style="flex:1;text-align:center;text-decoration:none;font-size:12px;padding:10px 6px" href="' + esc(link) + '" target="_blank">✈️ Открыть в Telegram</a>';
+    out += '<a class="btn btn-s" style="flex:1;text-align:center;text-decoration:none;font-size:var(--fs-sm);padding:10px 6px" href="' + esc(link) + '" target="_blank">✈️ Открыть в Telegram</a>';
     const cid = d.contact_id || t.contact_id;
     if (cid) {
-      out += '<button class="btn btn-s" style="flex:1;font-size:12px;padding:10px 6px" onclick="openContactTimeline(\'' + esc(cid) + '\')">📇 Карточка клиента</button>';
+      out += '<button class="btn btn-s" style="flex:1;font-size:var(--fs-sm);padding:10px 6px" onclick="openContactTimeline(\'' + esc(cid) + '\')">📇 Карточка клиента</button>';
     }
     out += '</div>';
     // Разбор очереди «ждут ответа» подряд: из разговора — сразу к следующему
@@ -258,7 +258,7 @@ async function openInboxThread(i) {
         '⏭ Следующий ждущий ответа</button></div>';
     }
     if (!canRelay) {
-      out += '<div style="margin:0 16px 16px;font-size:11px;color:var(--hint);line-height:1.4">' +
+      out += '<div style="margin:0 16px 16px;font-size:var(--fs-xs);color:var(--hint);line-height:1.4">' +
         'Ответить отсюда можно, только если человек писал в релей бота. Аккаунт флота в это время держит слушатель, ' +
         'и второе подключение к той же сессии Telegram оборвёт её — поэтому ответ аккаунтом идёт из самого Telegram.</div>';
     }
@@ -277,7 +277,7 @@ function refreshInboxThread() {
 
 function _ibAiIntent(x) {
   if (!x || !x.label) return '';
-  return '<div style="display:inline-block;font-size:11px;padding:2px 8px;border-radius:10px;background:var(--bg2);margin-bottom:6px">' +
+  return '<div style="display:inline-block;font-size:var(--fs-xs);padding:2px 8px;border-radius:10px;background:var(--bg2);margin-bottom:6px">' +
     esc(x.label) + (x.by === 'rules' ? ' · по фразам' : '') + '</div>';
 }
 
@@ -287,7 +287,7 @@ function _ibAiBasis(d) {
   const bits = [];
   if (d && d.persona) bits.push('🎭 голосом персоны «' + esc(d.persona) + '»');
   if (d && d.state) bits.push('🧠 клиент: ' + esc(d.state));
-  return bits.length ? '<div style="font-size:11px;color:var(--hint);padding:2px 0 4px">' + bits.join(' · ') + '</div>' : '';
+  return bits.length ? '<div style="font-size:var(--fs-xs);color:var(--hint);padding:2px 0 4px">' + bits.join(' · ') + '</div>' : '';
 }
 
 async function inboxAiDraft() {
@@ -298,27 +298,27 @@ async function inboxAiDraft() {
   const current = () => _ibThreadIsCurrent(epoch) && aiEpoch === _ibAiEpoch
     && box === _ibEl('ibAiOut');
   const initialReply = _ibEl('ibReplyText')?.value;
-  box.innerHTML = '<div style="font-size:12px;color:var(--hint);padding:6px 0">⏳ ИИ пишет черновик…</div>';
+  box.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint);padding:6px 0">⏳ ИИ пишет черновик…</div>';
   try {
     const d = await api('/api/miniapp/inbox/' + t.peer_user_id + '/ai-draft', {method: 'POST'});
     if (!current()) return;
     if (!d.draft) {
-      box.innerHTML = _ibAiIntent(d.intent) + '<div style="font-size:12px;color:var(--hint);padding:6px 0">' + esc(d.reason || 'Черновика нет') + '</div>';
+      box.innerHTML = _ibAiIntent(d.intent) + '<div style="font-size:var(--fs-sm);color:var(--hint);padding:6px 0">' + esc(d.reason || 'Черновика нет') + '</div>';
       return;
     }
     const ta = _ibEl('ibReplyText');
     if (ta && ta.value === initialReply && !initialReply.trim()) {
       ta.value = d.draft;
       _ibKeepDraft();
-      box.innerHTML = _ibAiIntent(d.intent) + _ibAiBasis(d) + '<div style="font-size:12px;color:var(--hint);padding:6px 0">Черновик в поле ответа — проверьте и отправьте сами.</div>';
+      box.innerHTML = _ibAiIntent(d.intent) + _ibAiBasis(d) + '<div style="font-size:var(--fs-sm);color:var(--hint);padding:6px 0">Черновик в поле ответа — проверьте и отправьте сами.</div>';
     } else {
       box.innerHTML = _ibAiIntent(d.intent) + _ibAiBasis(d) +
-        '<div style="font-size:13px;white-space:pre-wrap;background:var(--bg2);border-radius:10px;padding:8px 10px">' + esc(d.draft) + '</div>' +
-        '<div style="font-size:11px;color:var(--hint);padding:6px 0">' + (ta ? 'Ваш текст не изменён. Предложение можно скопировать.' : 'Скопируйте и отправьте из Telegram.') + '</div>';
+        '<div style="font-size:var(--fs-md);white-space:pre-wrap;background:var(--bg2);border-radius:10px;padding:8px 10px">' + esc(d.draft) + '</div>' +
+        '<div style="font-size:var(--fs-xs);color:var(--hint);padding:6px 0">' + (ta ? 'Ваш текст не изменён. Предложение можно скопировать.' : 'Скопируйте и отправьте из Telegram.') + '</div>';
     }
   } catch (e) {
     if (!current()) return;
-    box.innerHTML = '<div style="font-size:12px;color:var(--hint);padding:6px 0">⚠️ ' + esc(errRu(e, 'Черновик не получился')) + '</div>';
+    box.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint);padding:6px 0">⚠️ ' + esc(errRu(e, 'Черновик не получился')) + '</div>';
   }
 }
 
@@ -329,16 +329,16 @@ async function inboxAiSummary() {
   const epoch = _ibThreadEpoch, aiEpoch = ++_ibAiEpoch;
   const current = () => _ibThreadIsCurrent(epoch) && aiEpoch === _ibAiEpoch
     && box === _ibEl('ibAiOut');
-  box.innerHTML = '<div style="font-size:12px;color:var(--hint);padding:6px 0">⏳ ИИ сводит разговор…</div>';
+  box.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint);padding:6px 0">⏳ ИИ сводит разговор…</div>';
   try {
     const d = await api('/api/miniapp/inbox/' + t.peer_user_id + '/ai-summary', {method: 'POST'});
     if (!current()) return;
     box.innerHTML = _ibAiIntent(d.intent) + (d.summary
-      ? '<div style="font-size:13px;white-space:pre-wrap;background:var(--bg2);border-radius:10px;padding:8px 10px">' + esc(d.summary) + '</div>'
-      : '<div style="font-size:12px;color:var(--hint);padding:6px 0">' + esc(d.reason || 'Сводки нет') + '</div>');
+      ? '<div style="font-size:var(--fs-md);white-space:pre-wrap;background:var(--bg2);border-radius:10px;padding:8px 10px">' + esc(d.summary) + '</div>'
+      : '<div style="font-size:var(--fs-sm);color:var(--hint);padding:6px 0">' + esc(d.reason || 'Сводки нет') + '</div>');
   } catch (e) {
     if (!current()) return;
-    box.innerHTML = '<div style="font-size:12px;color:var(--hint);padding:6px 0">⚠️ ' + esc(errRu(e, 'Сводка не получилась')) + '</div>';
+    box.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint);padding:6px 0">⚠️ ' + esc(errRu(e, 'Сводка не получилась')) + '</div>';
   }
 }
 
@@ -415,7 +415,7 @@ function inboxFilter(q) {
     if (!list) return shown;
     note = document.createElement('div');
     note.id = 'ibSearchNone';
-    note.style.cssText = 'padding:16px;text-align:center;color:var(--hint);font-size:13px';
+    note.style.cssText = 'padding:16px;text-align:center;color:var(--hint);font-size:var(--fs-md)';
     note.textContent = 'Ничего не найдено';
     list.appendChild(note);
   }

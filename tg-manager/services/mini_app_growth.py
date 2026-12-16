@@ -28,11 +28,13 @@ import re
 from aiohttp import web
 
 from services import operation_bus as _obus
+from services.audience_sql import SUBS_BY_BOT_SQL
 
 
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты роста, SEO, экспериментов и аналитики."""
     from services.mini_app_api import (
+        _cached_user,
         _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit, _list_offset,
         _page_meta, _safe_count, _safe_fetch, _safe_fetchrow, log,
     )
@@ -521,6 +523,7 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("experiment_create uid=%d", uid)
             return _err(_INTERNAL_ERROR, 500)
 
+    @_cached_user(ttl=30, stale=300)
     async def analytics(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
@@ -529,17 +532,16 @@ def setup_routes(app: web.Application, pool) -> None:
         growth = await _safe_fetch(pool,
             """SELECT DATE(bu.first_seen) AS day, COUNT(*) AS new_users
                FROM bot_users bu
-               JOIN managed_bots mb ON mb.bot_id=bu.bot_id
-               WHERE mb.added_by=$1 AND bu.first_seen >= now() - INTERVAL '7 days'
+               WHERE bu.bot_id = ANY(ARRAY(SELECT bot_id FROM managed_bots WHERE added_by=$1))
+                 AND bu.first_seen >= now() - INTERVAL '7 days'
                GROUP BY day ORDER BY day""", uid)
         # Top bots by subscribers
         top_bots = await _safe_fetch(pool,
-            """SELECT mb.bot_id, mb.username, mb.first_name,
-                      COUNT(DISTINCT bu.user_id) FILTER (WHERE bu.is_active=true) AS active_subs
+            f"""SELECT mb.bot_id, mb.username, mb.first_name,
+                      COALESCE(s.active, 0) AS active_subs
                FROM managed_bots mb
-               LEFT JOIN bot_users bu ON bu.bot_id=mb.bot_id
+               LEFT JOIN ({SUBS_BY_BOT_SQL}) s ON s.bot_id = mb.bot_id
                WHERE mb.added_by=$1 AND mb.deleted_at IS NULL
-               GROUP BY mb.bot_id, mb.username, mb.first_name
                ORDER BY active_subs DESC, mb.bot_id DESC LIMIT 5""", uid)
         # Search keywords and last positions
         keywords = await _safe_fetch(pool,
@@ -565,6 +567,7 @@ def setup_routes(app: web.Application, pool) -> None:
             "keywords_total": int(kw_total or 0),
         })
 
+    @_cached_user(ttl=30, stale=300)
     async def analytics_dashboard(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid: return _err("Unauthorized", 401)
@@ -587,6 +590,7 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("analytics_realtime uid=%d", uid)
             return _err(_INTERNAL_ERROR, 500)
 
+    @_cached_user(ttl=30, stale=300)
     async def analytics_historical(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid: return _err("Unauthorized", 401)

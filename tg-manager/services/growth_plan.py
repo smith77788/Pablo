@@ -28,6 +28,8 @@ import logging
 import math
 from datetime import date, timedelta
 
+from services.audience_sql import REAL_SUBS_BY_BOT_SQL
+
 log = logging.getLogger(__name__)
 
 ASSET_KINDS = ("channel", "bot")
@@ -406,10 +408,11 @@ async def assets(pool, owner_id: int) -> dict:
              FROM managed_channels WHERE owner_id=$1 ORDER BY channel_id, id) c
             ORDER BY current DESC LIMIT 200""", oid)
     bots = await pool.fetch(
-        """SELECT mb.bot_id AS id, mb.username, mb.first_name,
-                  (SELECT COUNT(*) FROM bot_users bu WHERE bu.bot_id = mb.bot_id
-                      AND bu.is_active AND NOT bu.is_blocked AND NOT bu.suspect) AS current
-             FROM managed_bots mb WHERE mb.added_by=$1 AND mb.is_active=TRUE
+        f"""SELECT mb.bot_id AS id, mb.username, mb.first_name,
+                  COALESCE(s.subs, 0) AS current
+             FROM managed_bots mb
+             LEFT JOIN ({REAL_SUBS_BY_BOT_SQL}) s ON s.bot_id = mb.bot_id
+            WHERE mb.added_by=$1 AND mb.is_active=TRUE
             ORDER BY current DESC LIMIT 200""", oid)
     return {
         "channels": [{"id": int(r["id"]), "current": int(r["current"]),

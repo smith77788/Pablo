@@ -62,6 +62,23 @@ function uxSyncTopButton(el) {
   const active = el || uxActiveScreen();
   const show = !!active && active.scrollTop > UX_TOP_AT;
   btn.style.display = show ? '' : 'none';
+  // Запас под кнопкой ставим на `body`, а не на сам экран: правило в стилях
+  // выбирает показанный экран само, и снятая метка не остаётся висеть на том
+  // экране, с которого ушли.
+  //
+  // Размер запаса МЕРИМ по самой кнопке, а не берём числом. Числом уже
+  // пробовал: 48 пикселей хватало там, где закрытая строка была последней, и
+  // не хватало там, где под ней ещё что-то есть, — обход намерил «низ 759 при
+  // накрытии с 734, запас 48» на промо и датчике намерений. Нужен не зазор
+  // под последней строкой, а пустая полоса во всю высоту кнопки: от низа
+  // прокручиваемого ящика до её верхнего края плюс отступ.
+  if (show) {
+    const r = btn.getBoundingClientRect();
+    const b = active.getBoundingClientRect();
+    const need = Math.max(0, Math.round(b.bottom - r.top)) + 8;
+    document.body.style.setProperty('--ux-fab-room', need + 'px');
+  }
+  document.body.classList.toggle('ux-fab-room', show);
 }
 
 // ── «Нет сети» ─────────────────────────────────────────────────────────────
@@ -178,7 +195,10 @@ function uxNavSave(mem) {
   try { localStorage.setItem(UX_NAV_KEY, JSON.stringify(mem)); } catch (_) {}
   // Каталог собирается один раз и кэшируется — после правки памяти его надо
   // собрать заново, иначе изменения видно только после перезагрузки.
-  const body = document.getElementById('navBody');
+  // quiet: getElementById('navBody') без него гидратирует lazy на pin.
+  const body = (typeof __lzQuiet === 'function')
+    ? __lzQuiet(() => document.getElementById('navBody'))
+    : document.getElementById('navBody');
   if (body) body.dataset.built = '';
 }
 
@@ -198,6 +218,10 @@ function uxNavPinned(lbl) {
 // Закрепить/открепить. Закрытый потолок намеренно: «закреплено всё» — это
 // снова каталог, только сверху.
 function uxNavPin(lbl, ico, handler) {
+  // Весь pin в quiet: любое getElementById/querySelector внутри (toast,
+  // navBody, freqWrap, s-home…) иначе гидратирует lazy и тянет /api —
+  // home_workbench ждал «pin/repaint should not start a network request».
+  const run = () => {
   const mem = uxNavMemory();
   if (mem.pinned.some(x => x && x.lbl === lbl)) {
     mem.pinned = mem.pinned.filter(x => x && x.lbl !== lbl);
@@ -216,6 +240,8 @@ function uxNavPin(lbl, ico, handler) {
   // обязана отразиться там сразу, а не после перезагрузки приложения.
   uxPinnedHome();
   if (typeof renderFrequent === 'function') renderFrequent();
+  };
+  if (typeof __lzQuiet === 'function') __lzQuiet(run); else run();
 }
 
 // Разметка блоков «Закреплённые» и «Недавние» для каталога. Отдаём строкой —
@@ -503,7 +529,9 @@ function uxHoldCancel() {
 // на первом экране, а не за двумя нажатиями. Пусто — блока нет: пустая полка
 // занимает место и ничего не говорит.
 function uxPinnedHome() {
-  const box = document.getElementById('homePinned');
+  const box = (typeof __lzQuiet === 'function')
+    ? __lzQuiet(() => document.getElementById('homePinned'))
+    : document.getElementById('homePinned');
   if (!box) return;
   const pinned = uxNavMemory().pinned;
   if (!pinned.length) { box.innerHTML = ''; return; }
@@ -547,7 +575,9 @@ function uxLastScreen() {
 // Полоска на главном. Пусто — ничего не рисуем: «продолжить» без того, что
 // продолжать, — это строка, которая просит нажать на неё впустую.
 function uxResumeHome() {
-  const box = document.getElementById('homeResume');
+  const box = (typeof __lzQuiet === 'function')
+    ? __lzQuiet(() => document.getElementById('homeResume'))
+    : document.getElementById('homeResume');
   if (!box) return;
   const d = uxLastScreen();
   box.innerHTML = (d && d.title)

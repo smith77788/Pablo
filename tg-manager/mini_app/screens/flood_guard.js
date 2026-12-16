@@ -47,7 +47,7 @@ function _fgRender(d) {
   h += '<div style="padding:10px 12px;border-radius:10px;margin-bottom:10px;background:' +
     (on ? 'rgba(52,211,153,.10)' : 'var(--bg2)') + '">' +
     '<b>' + (on ? '🛡 Защита включена' : '⚪️ Защита выключена') + '</b>' +
-    '<div style="font-size:12px;color:var(--hint);margin-top:3px">' +
+    '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:3px">' +
     (on ? 'Бот под наблюдением. Обычные подписчики не затрагиваются — реагируем только на резкий всплеск.'
         : 'Ничего не меняется. Если вы намеренно используете накрутку для продвижения — так и оставьте.') +
     '</div></div>';
@@ -55,7 +55,7 @@ function _fgRender(d) {
   // «Как это работает» — раскрывающийся блок, чтобы не пугать простыней текста
   h += '<details style="margin-bottom:12px;background:var(--bg2);border-radius:10px;padding:8px 12px">' +
     '<summary style="cursor:pointer;font-weight:500">❓ Как это работает и что выбрать</summary>' +
-    '<div style="font-size:13px;color:var(--hint);margin-top:8px;line-height:1.5">' +
+    '<div style="font-size:var(--fs-md);color:var(--hint);margin-top:8px;line-height:1.5">' +
     '<p>Защита ловит <b>накрутку по скорости</b>: если на бота вдруг подписывается ' +
     'намного больше людей в минуту, чем обычно, — это почти всегда боты. Такой всплеск ' +
     'нельзя «замаскировать под живого», поэтому обойти защиту, в отличие от проверки по ' +
@@ -78,25 +78,25 @@ function _fgRender(d) {
   if (ep) {
     h += '<div style="padding:10px 12px;background:rgba(248,113,113,.10);border-radius:10px;margin-bottom:10px">' +
       '<div style="color:var(--red);font-weight:600">⚠️ Прямо сейчас идёт всплеск</div>' +
-      '<div style="font-size:12px;color:var(--hint);margin-top:4px">Пик: ' +
+      '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:4px">Пик: ' +
       esc(String(ep.peak_per_min || 0)) + ' новых/мин · помечено в этой атаке: ' +
       esc(String(ep.suspected_count || 0)) + '. Можно «Заблокировать волну» и «Очистить» ниже.</div></div>';
   }
   h += '<div style="display:flex;gap:8px;margin-bottom:14px">' +
     '<div style="flex:1;padding:10px;background:var(--bg2);border-radius:10px">' +
     '<div style="font-size:20px;font-weight:600">' + suspects + '</div>' +
-    '<div style="font-size:11px;color:var(--hint)">помечено накрученными (вне рассылок)</div></div></div>';
+    '<div style="font-size:var(--fs-xs);color:var(--hint)">помечено накрученными (вне рассылок)</div></div></div>';
 
   // Режим
   h += '<div class="sec">1. Режим защиты</div>';
   h += FG_MODES.map(m => {
-    const rec = (m[0] === 'protect') ? ' <span style="color:var(--accent);font-size:11px">рекомендуем</span>' : '';
+    const rec = (m[0] === 'protect') ? ' <span style="color:var(--accent);font-size:var(--fs-xs)">рекомендуем</span>' : '';
     return '<label style="display:flex;gap:10px;align-items:flex-start;padding:9px;border-radius:8px;' +
       'background:var(--bg2);margin-bottom:6px;cursor:pointer">' +
       '<input type="radio" name="fg_mode" value="' + m[0] + '"' + (cfg.mode === m[0] ? ' checked' : '') +
       ' style="margin-top:3px">' +
       '<div><div style="font-weight:500">' + esc(m[1]) + rec + '</div>' +
-      '<div style="font-size:12px;color:var(--hint)">' + esc(m[2]) + '</div></div></label>';
+      '<div style="font-size:var(--fs-sm);color:var(--hint)">' + esc(m[2]) + '</div></div></label>';
   }).join('');
 
   // Порог
@@ -109,25 +109,44 @@ function _fgRender(d) {
     'Слишком низкий порог → под подозрение попадёт живой рост; слишком высокий → ' +
     'часть накрутки проскочит. Начните с 30 и подстройте по факту.</div></div>';
 
+  // Restrict Bot Usage — жёсткая заморозка неподтверждённых при всплеске.
+  // Отдельно от режима выше: там метки для аудитории, здесь бот вообще не
+  // отвечает неподтверждённому человеку (включая реакцию на /start).
+  h += '<div class="sec">3. Жёсткая заморозка (Restrict Bot Usage)</div>';
+  h += '<label style="display:flex;gap:10px;align-items:flex-start;padding:9px;border-radius:8px;' +
+    'background:var(--bg2);margin-bottom:6px;cursor:pointer">' +
+    '<input type="checkbox" id="fg_rbu"' + (cfg.rbu_enabled ? ' checked' : '') + ' style="margin-top:3px">' +
+    '<div><div style="font-weight:500">⛔️ Замораживать неподтверждённых при всплеске</div>' +
+    '<div style="font-size:var(--fs-sm);color:var(--hint)">Пока идёт всплеск /start, человек, ещё не ' +
+    'доказавший, что он живой (обычное сообщение, не /start), не получает от бота ничего — ни ответа ' +
+    'на /start, ни ссылок. Доказал — размораживается навсегда.</div></div></label>';
+  h += '<label style="display:flex;gap:10px;align-items:flex-start;padding:9px;border-radius:8px;' +
+    'background:var(--bg2);margin-bottom:6px;cursor:pointer">' +
+    '<input type="checkbox" id="fg_rbu_blank"' + (cfg.rbu_blank_description ? ' checked' : '') + ' style="margin-top:3px">' +
+    '<div><div style="font-weight:500">🙈 Скрывать описание бота при всплеске</div>' +
+    '<div style="font-size:var(--fs-sm);color:var(--hint)">На время всплеска описание бота гасится и ' +
+    'возвращается после. Внимание: описание в Telegram общее, поэтому на время всплеска его не увидят ' +
+    'и живые новички.</div></div></label>';
+
   h += '<button class="btn btn-p" style="width:100%;margin:6px 0 6px" onclick="fgSave()">💾 Сохранить настройки</button>';
   h += '<button class="btn btn-s" style="width:100%;margin:0 0 4px" onclick="fgApplyAll()">📋 Применить эти настройки ко всем ботам</button>';
-  h += '<div style="font-size:12px;color:var(--hint);padding:0 2px 18px">Тот же режим и порог встанут на каждого вашего бота — не нужно открывать их по одному.</div>';
+  h += '<div style="font-size:var(--fs-sm);color:var(--hint);padding:0 2px 18px">Тот же режим и порог встанут на каждого вашего бота — не нужно открывать их по одному.</div>';
 
   // Быстрые действия
-  h += '<div class="sec">3. Быстрая очистка и блок</div>';
-  h += '<div style="font-size:12px;color:var(--hint);padding:0 2px 8px">' +
+  h += '<div class="sec">4. Быстрая очистка и блок</div>';
+  h += '<div style="font-size:var(--fs-sm);color:var(--hint);padding:0 2px 8px">' +
     'Если атака уже прошла или защита была выключена — пометьте и уберите накрученных вручную.</div>';
   h += '<div style="display:flex;gap:8px;margin-bottom:4px">' +
     '<input type="number" id="fg_minutes" min="1" value="10" class="inp" style="flex:1" placeholder="минут">' +
     '<button class="btn btn-s" style="flex:2" onclick="fgFlagRecent()">🚫 Заблокировать волну</button></div>' +
-    '<div style="font-size:12px;color:var(--hint);padding:0 2px 12px">Пометит всех, кто подписался за указанное число минут ' +
+    '<div style="font-size:var(--fs-sm);color:var(--hint);padding:0 2px 12px">Пометит всех, кто подписался за указанное число минут ' +
     '(например, за время атаки). Их можно потом «Очистить».</div>';
   h += '<button class="btn btn-s" style="width:100%;margin-bottom:4px" onclick="fgPurge(false)">🧹 Очистить накрученных — мягко</button>';
-  h += '<div style="font-size:12px;color:var(--hint);padding:0 2px 10px">Убирает помеченных из аудитории рассылок. Строки остаются — можно вернуть кнопкой ниже.</div>';
+  h += '<div style="font-size:var(--fs-sm);color:var(--hint);padding:0 2px 10px">Убирает помеченных из аудитории рассылок. Строки остаются — можно вернуть кнопкой ниже.</div>';
   h += '<button class="btn btn-s" style="width:100%;color:var(--red);margin-bottom:4px" onclick="fgPurge(true)">🗑 Удалить накрученных — безвозвратно</button>';
-  h += '<div style="font-size:12px;color:var(--hint);padding:0 2px 10px">Полностью удаляет помеченных из базы бота. Отменить нельзя.</div>';
+  h += '<div style="font-size:var(--fs-sm);color:var(--hint);padding:0 2px 10px">Полностью удаляет помеченных из базы бота. Отменить нельзя.</div>';
   h += '<button class="btn btn-s" style="width:100%;margin-bottom:20px" onclick="fgUnflag()">↩️ Снять все флаги (вернуть в аудиторию)</button>';
-  h += '<div style="font-size:12px;color:var(--hint);padding:0 2px 24px">Используйте, если защита пометила живых людей — снимает флаг «накрутка» со всех и возвращает их в аудиторию.</div>';
+  h += '<div style="font-size:var(--fs-sm);color:var(--hint);padding:0 2px 24px">Используйте, если защита пометила живых людей — снимает флаг «накрутка» со всех и возвращает их в аудиторию.</div>';
   return h;
 }
 
@@ -189,6 +208,8 @@ function _fgFormValues() {
   return {
     mode: modeEl ? modeEl.value : 'off',
     threshold_per_min: parseInt((document.getElementById('fg_threshold') || {}).value || '30', 10) || 30,
+    rbu_enabled: !!(document.getElementById('fg_rbu') || {}).checked,
+    rbu_blank_description: !!(document.getElementById('fg_rbu_blank') || {}).checked,
   };
 }
 

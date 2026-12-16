@@ -173,6 +173,12 @@ RAW_ALLOWED = {
     ("services/account_manager.py", "demote_from_admin_batch"),
     # добавление СВОЕГО бота админом в свой канал — не люди
     ("services/brand_injection.py", "add_botmother_as_channel_admin"),
+    # Конструктор сообществ: ввод ОСНОВНОГО бота Infragram администратором в
+    # группу, которую владелец только что создал (InviteToChannelRequest +
+    # EditAdminRequest). Один адресат — свой же бот, а не аудитория: журнал
+    # приглашённых и лимиты инвайта неприменимы (тот же случай, что
+    # brand_injection выше).
+    ("services/account_manager.py", "add_bot_as_forum_admin"),
     # Ферма отлёжки: EditAdmin здесь не приглашает людей.
     #   • promote_bot — СВОЙ бот фермы становится админом СВОЕГО канала фермы,
     #     чтобы у бота была настоящая активность (это тот же случай, что

@@ -51,7 +51,8 @@ OPENROUTER_MODEL: str = os.getenv("OPENROUTER_MODEL", "anthropic/claude-sonnet-4
 # ── Security ───────────────────────────────────────────────────────────────────
 ADMIN_SECRET: str = os.getenv("ADMIN_SECRET", "")  # Secret token for admin API access
 # AES-256-GCM key for encrypting bot tokens and credentials at rest.
-# Must be set in env. If absent, falls back to MANAGER_BOT_TOKEN (deterministic).
+# Обязателен: без него процесс не стартует (services/token_vault.require_vault_key).
+# Из токена бота ключ больше не выводится — только читаются старые строки.
 TOKEN_ENCRYPTION_KEY: str = os.getenv("TOKEN_ENCRYPTION_KEY", "")
 
 # ── Telegram Client (Telethon) ────────────────────────────────────────────────

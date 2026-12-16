@@ -23,6 +23,7 @@ import asyncio
 import glob
 import os
 import re
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -44,6 +45,7 @@ def _run(coro):
 
 @pytest.fixture(scope="module")
 def pool():
+    assert urlsplit(DSN).hostname in {"127.0.0.1", "localhost", "::1"}
     import asyncpg
 
     async def _boot():
@@ -96,6 +98,31 @@ def _clean(pool, monkeypatch):
             await pool.execute("DELETE FROM account_rehab_state WHERE owner_id=$1", owner)
             await pool.execute("DELETE FROM tg_accounts WHERE owner_id=$1", owner)
     _run(_c())
+
+    async def queued_sync_ids():
+        return [
+            row["id"]
+            for row in await pool.fetch(
+                "SELECT id FROM operation_queue "
+                "WHERE owner_id=ANY($1::bigint[]) AND op_type='contacts_push'",
+                [OWNER, OTHER],
+            )
+        ]
+
+    before = set(_run(queued_sync_ids()))
+    try:
+        yield
+    finally:
+        # The actual account persistence path queues follow-up sync on import.
+        # Keep the assertion path real, but do not leave fixtures for a later
+        # test's general queue worker to claim.
+        new = sorted(set(_run(queued_sync_ids())) - before)
+        if new:
+            _run(pool.execute(
+                "DELETE FROM operation_queue WHERE id=ANY($1::bigint[]) "
+                "AND owner_id=ANY($2::bigint[]) AND op_type='contacts_push'",
+                new, [OWNER, OTHER],
+            ))
 
 
 def _acc(pool, owner=OWNER, status="active", active=True, session="sess", phone=None):

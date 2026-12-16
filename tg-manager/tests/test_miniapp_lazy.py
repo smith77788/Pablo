@@ -351,12 +351,13 @@ def test_first_open_budget(real):
     эмодзи без нужды снял. Запас после подъёма до 180 — 1 041 байт. Дальше —
     делить обвязку модернизации на ленивый кусок, а не поднимать потолок."""
     _html, sp = real
-    total = len(gzip.compress(sp.html.encode(), 6))
+    from services import miniapp_gzip
+    total = len(miniapp_gzip.compress(sp.html.encode()))
     # Match the gzip path in mini_app_api. Measuring raw asset source counted
     # comments and indentation already removed by the production asset handler.
     for rel, transform in (("telegram-web-app.js", mm.strip_js), ("ui_kit.css", mm.strip_css)):
         asset = mm.safe(transform, _read(rel), rel)
-        total += len(gzip.compress(asset.encode(), 6))
+        total += len(miniapp_gzip.compress(asset.encode(), static_js=rel.endswith(".js")))
     # Официальный SDK https://telegram.org/js/telegram-web-app.js обновлён:
     # Serverless.call и актуальный контракт Mini Apps. SDK gzip вырос с 18438
     # до 20951 байт (+2513). HTML: 158046 → 158087 (+41), прочие стили те же.
@@ -428,7 +429,29 @@ def test_first_open_budget(real):
     # Суммарный прирост boot — 210 байт (живой замер 194 562), и 208-байтного
     # запаса на него не хватило на 2 байта. Потолок 191 КБ = 195 584,
     # запас 1 022 байта.
-    assert total < 191 * 1024, f"первое открытие {total // 1024} КБ — больше бюджета 191 КБ"
+    #
+    # 14.12.2026: 191 -> 198 КБ, и это ПЕРЕНОС, а не рост. Список старта
+    # (mini_app/lazy_boot.txt) устарел на 33 функции, которые зовёт главная
+    # (значки вкладок, «Итоги», закреплённое и «продолжить»). Каждая из них
+    # уходила в ленивый кусок, и старт докачивал эти куски СИНХРОННО, по
+    # одному, по 12–40 КБ — плюс один запрос по всему документу в
+    # renderFrequent будил всю отложенную разметку (восемь кусков). Замер
+    # deploy/scripts/cold_start.mjs (Slow 4G, CPU ×4, gzip): главный экран
+    # 7,0 с и 583 КБ до него -> 2,0 с и 257 КБ. Цена — +5 КБ в странице
+    # (живой замер 201 717 байт): эти функции всё равно качались до главной,
+    # только теперь одним ответом, а не восемью последовательными. Бюджет
+    # сам по себе — не цель: мерить надо время до главного экрана.
+    # Потолок 198 КБ = 202 752, запас 1 035 байт.
+    #
+    # 14.12.2026, модуль «Конструктор сообществ»: 198 -> 199 КБ. Канон
+    # (2f0056f) замерен этим же кодом — 202 406 байт, запас под 202 752 был
+    # 346 байт. Модуль добавил 876 байт: плитка, описание модуля, имена трёх
+    # операций и регистрация ленивого куска `screens/community_builder.js`.
+    # Перед подъёмом ужато: справочники экрана собраны в функцию (уехали в
+    # кусок), ссылки-значения на функции заменены вызовами — без этого в
+    # boot оставалось 14 функций экрана (+11,6 КБ). Потолок 199 КБ = 203 776,
+    # запас 494 байта.
+    assert total < 199 * 1024, f"первое открытие {total // 1024} КБ — больше бюджета 199 КБ"
 
 
 # ── Сервер ────────────────────────────────────────────────────────────────
@@ -518,3 +541,12 @@ async def test_chunk_before_any_page_warms_up_instead_of_404(monkeypatch):
         assert "function " in gzip.decompress(await r.read()).decode()
     finally:
         await b.close()
+
+
+async def test_known_lazy_chunk_respects_explicit_gzip_refusal(client):
+    _, body = await _lazy_page(client)
+    path = "/miniapp/" + re.findall(r'"(lazy/[0-9a-f]{16}\.js)"', body)[0]
+    r = await client.get(path, headers={"Accept-Encoding": "gzip;q=0"})
+    assert r.status == 200
+    assert r.headers.get("Content-Encoding") is None
+    assert "function " in (await r.read()).decode("utf-8")

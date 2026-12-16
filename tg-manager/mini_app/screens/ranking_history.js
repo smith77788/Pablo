@@ -124,7 +124,7 @@ function _rkhRender() {
   const rows = RKH_ROWS;
   let h = `<div class="modal-title">📈 ${esc(RKH_WORD || 'История позиций')}</div>`;
   if (!rows.length) {
-    h += `<div style="font-size:13px;color:var(--hint);line-height:1.6">
+    h += `<div style="font-size:var(--fs-md);color:var(--hint);line-height:1.6">
       Замеров пока нет. Позиция в поиске Telegram не считается сама: откройте
       поиск, найдите своего бота по этому слову и запишите строку, на которой
       он стоит. Из этих замеров и собирается история с трендом.

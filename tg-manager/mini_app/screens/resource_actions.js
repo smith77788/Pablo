@@ -207,6 +207,7 @@ function openSelectedResourceActions(type, trigger) {
         ...(ids.length === 1 ? [['Изменить @имя', guarded(() => openChMass('username'))]] : []),
         ['Назначить администраторов', guarded(() => runChMass('promote'))],
         ['Настроить автопостинг', guarded(() => openChAutopost(ids))],
+        ['Отложенные публикации на период', guarded(() => openChScheduled(ids))],
       ]],
       ['Удаление и выход', [
         ['Очистить посты', guarded(() => openChDestructive('clear', ids)), danger],

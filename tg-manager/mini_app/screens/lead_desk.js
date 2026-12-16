@@ -64,7 +64,7 @@ async function _ldLoad(view = _ldView) {
     if (!editorActive()) return;
     if (view.data) { toast(errRu(e, 'Не удалось обновить список')); return; }
     _ldModal('<div class="modal-title">👥 Новые пользователи</div>' +
-      `<div style="color:var(--red);font-size:14px;padding:8px 0">${esc(errRu(e, 'Не удалось загрузить'))}</div>` +
+      `<div style="color:var(--red);font-size:var(--fs-base);padding:8px 0">${esc(errRu(e, 'Не удалось загрузить'))}</div>` +
       '<button class="btn btn-s" style="width:100%" onclick="_ldLoad()">Повторить</button>');
   }
 }
@@ -86,11 +86,11 @@ function _ldRender(d) {
     const tail = [l.source + (l.source_title ? ' · ' + l.source_title : ''), l.status,
       l.replies ? `ответов: ${l.replies}` : '', l.in_crm ? 'в CRM' : ''].filter(Boolean).join(' · ');
     return `<div style="padding:8px 0;border-top:1px solid var(--sep)">
-      <div style="font-size:14px">${esc(who)} <span style="color:var(--hint);font-size:12px">${esc(_ldWhen(l.last_at))}</span></div>
+      <div style="font-size:var(--fs-base)">${esc(who)} <span style="color:var(--hint);font-size:var(--fs-sm)">${esc(_ldWhen(l.last_at))}</span></div>
       <div class="li-sub" style="white-space:normal">${esc(tail)}</div></div>`;
   }).join('') || '<div class="li-sub" style="padding:8px 0">Пока никого. Новые люди появятся здесь после первого уведомления.</div>';
   const tpls = (d.templates || []).map(t => `<div class="row" style="padding:8px 0;border-top:1px solid var(--sep);display:flex;gap:8px;align-items:flex-start">
-      <div style="flex:1;min-width:0"><div class="row-name" style="font-size:14px">${esc(t.title)}${t.custom ? '' : ' <span style="color:var(--hint);font-size:12px">встроенный</span>'}</div>
+      <div style="flex:1;min-width:0"><div class="row-name" style="font-size:var(--fs-base)">${esc(t.title)}${t.custom ? '' : ' <span style="color:var(--hint);font-size:var(--fs-sm)">встроенный</span>'}</div>
       <div class="li-sub" style="white-space:pre-wrap">${esc(t.body)}</div></div>
       ${t.custom ? `<button class="btn btn-s" data-template-id="${Number(t.id)}" onclick="_ldDelTpl(${Number(t.id)},this)" aria-label="Удалить шаблон">🗑</button>` : ''}</div>`).join('');
   _ldModal(`<div class="modal-title">👥 Новые пользователи</div>

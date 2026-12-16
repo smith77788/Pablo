@@ -57,19 +57,19 @@ function _vcEl() {
   bg.style.zIndex = '9998';
   bg.innerHTML =
     '<style>' +
-      '#vcMbg .vc-status{font-size:13px;font-weight:700;padding:8px 10px;border-radius:10px;margin-top:8px}' +
+      '#vcMbg .vc-status{font-size:var(--fs-md);font-weight:700;padding:8px 10px;border-radius:10px;margin-top:8px}' +
       '#vcMbg .vc-on{background:var(--bg-green-16,rgba(52,199,89,.16));color:var(--green)}' +
       '#vcMbg .vc-warn{background:rgba(251,191,36,.14);color:var(--orange)}' +
       '#vcMbg .vc-off{background:var(--bg2);color:var(--hint)}' +
-      '#vcMbg .vc-perks{display:flex;flex-direction:column;gap:6px;margin-top:10px;font-size:13px;line-height:1.4}' +
-      '#vcMbg .vc-note{margin-top:10px;font-size:12px;line-height:1.45;padding:8px 10px;border-radius:10px;background:rgba(251,191,36,.12)}' +
-      '#vcMbg .vc-steps{display:flex;flex-direction:column;gap:6px;margin-top:12px;font-size:13px;line-height:1.4}' +
-      '#vcMbg .vc-n{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:50%;background:var(--accent);color:#fff;font-size:11px;font-weight:700;margin-right:6px}' +
-      '#vcMbg .vc-hint{font-size:11px;color:var(--hint);text-align:center;margin-top:8px}' +
+      '#vcMbg .vc-perks{display:flex;flex-direction:column;gap:6px;margin-top:10px;font-size:var(--fs-md);line-height:1.4}' +
+      '#vcMbg .vc-note{margin-top:10px;font-size:var(--fs-sm);line-height:1.45;padding:8px 10px;border-radius:10px;background:rgba(251,191,36,.12)}' +
+      '#vcMbg .vc-steps{display:flex;flex-direction:column;gap:6px;margin-top:12px;font-size:var(--fs-md);line-height:1.4}' +
+      '#vcMbg .vc-n{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:50%;background:var(--accent);color:#fff;font-size:var(--fs-xs);font-weight:700;margin-right:6px}' +
+      '#vcMbg .vc-hint{font-size:var(--fs-xs);color:var(--hint);text-align:center;margin-top:8px}' +
     '</style>' +
     '<div class="modal">' +
       '<div class="modal-title">🗄 Хранилище диалогов</div>' +
-      '<div style="font-size:12px;color:var(--hint);margin-top:2px">Ваша переписка не пропадёт — даже если её удалят.</div>' +
+      '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:2px">Ваша переписка не пропадёт — даже если её удалят.</div>' +
       '<div id="vcBody"><div class="spin-wrap"><div class="spin"></div></div></div>' +
     '</div>';
   bg.onclick = e => { if (e.target === bg) closeVaultConnect(); };
