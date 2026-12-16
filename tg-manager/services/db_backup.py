@@ -183,6 +183,35 @@ async def _list_tables(conn, exclude: set[str]) -> list[str]:
     return [r["tablename"] for r in rows if r["tablename"] not in exclude]
 
 
+def _quote_col(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+async def _generated_columns(conn, tables: list[str]) -> dict[str, set[str]]:
+    """Вычисляемые столбцы (GENERATED ALWAYS AS) таблиц public: {таблица: {столбцы}}.
+
+    В такой столбец нельзя писать, в том числе через COPY: PostgreSQL отвергает
+    весь COPY, если столбец есть в списке. `SELECT *` при снятии дампа их
+    включал, и восстановление на настоящую схему падало целиком, а учение
+    (временные таблицы `LIKE` без вычисляемых выражений) этого не видело.
+    """
+    if not tables:
+        return {}
+    rows = await conn.fetch("""
+        SELECT c.relname::text AS name, a.attname::text AS col
+          FROM pg_catalog.pg_class c
+          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+          JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
+         WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
+           AND a.attnum > 0 AND NOT a.attisdropped AND a.attgenerated <> ''
+           AND c.relname::text = ANY($1::text[])
+    """, list(tables))
+    out: dict[str, set[str]] = {}
+    for r in rows:
+        out.setdefault(r["name"], set()).add(r["col"])
+    return out
+
+
 async def _log_sequence_read_preflight(conn) -> None:
     """Report aggregate read ACLs on the same connection that takes the backup.
 
@@ -279,14 +308,25 @@ async def create_archive(pool, *, exclude: Optional[set[str]] = None) -> bytes:
         # Это согласованный снимок строк таблиц; счётчики не подчиняются MVCC.
         async with conn.transaction(isolation="repeatable_read"):
             tables = await _list_tables(conn, exclude)
+            generated = await _generated_columns(conn, tables)
             await _log_sequence_read_preflight(conn)
             manifest["sequences"], manifest["sequence_is_called"] = await _dump_sequences(conn)
             with tarfile.open(fileobj=buf, mode="w:gz") as tar:
                 for tbl in tables:
                     data = io.BytesIO()
                     # COPY на стороне сервера — версионно-независимо и потоково.
+                    if tbl in generated:
+                        cols = await conn.fetchval("""
+                            SELECT array_agg(a.attname::text ORDER BY a.attnum)
+                              FROM pg_catalog.pg_attribute a
+                             WHERE a.attrelid = $1::regclass AND a.attnum > 0
+                               AND NOT a.attisdropped AND a.attgenerated = ''
+                        """, _public_ident(tbl))
+                        select = ", ".join(_quote_col(c) for c in cols)
+                    else:
+                        select = "*"
                     status = await conn.copy_from_query(
-                        f"SELECT * FROM {_public_ident(tbl)}", output=data, format="csv", header=True)
+                        f"SELECT {select} FROM {_public_ident(tbl)}", output=data, format="csv", header=True)
                     raw = data.getvalue()
                     manifest["tables"].append(tbl)
                     # PostgreSQL already counts records, including multiline CSV fields.
@@ -436,9 +476,13 @@ async def _restore_shape(conn, columns: dict[str, list[str]]) -> tuple[list[str]
            AND c.relname::text = ANY($1::text[])
          GROUP BY c.relname
     """, list(columns))
-    actual = {r["name"]: set(r["columns"] or ()) for r in rows}
+    generated = await _generated_columns(conn, list(columns))
+    actual = {r["name"]: set(r["columns"] or ()) - generated.get(r["name"], set()) for r in rows}
     missing = [t for t in columns if t not in actual]
-    different = [t for t, header in columns.items() if t in actual and set(header) != actual[t]]
+    # Вычисляемый столбец в заголовке — архив, снятый до исправления
+    # create_archive: значение пересчитает база, сам столбец выкидываем.
+    different = [t for t, header in columns.items()
+                 if t in actual and set(header) - generated.get(t, set()) != actual[t]]
     return missing, different
 
 
@@ -522,6 +566,7 @@ async def restore_archive(pool, archive: bytes, *, truncate: bool = True) -> dic
             if different:
                 raise ValueError("состав столбцов отличается: " + ", ".join(different))
             report["skipped"] = missing
+            generated = await _generated_columns(conn, list(columns))
             present = [t for t in tables if t not in missing]
             hold_tables = [t for t in _RESTORE_HOLD_UPDATES if t in present]
             # Append has no way to distinguish restored rows from existing
@@ -534,12 +579,31 @@ async def restore_archive(pool, archive: bytes, *, truncate: bool = True) -> dic
             if truncate and present:
                 targets = ", ".join(_public_ident(t) for t in present)
                 await conn.execute(f"TRUNCATE TABLE {targets} CASCADE")
-            for tbl in present:
-                status = await conn.copy_to_table(
-                    tbl, schema_name="public", source=io.BytesIO(tables[tbl]),
-                    columns=columns[tbl], format="csv", header=True)
+            for n, tbl in enumerate(present):
+                skip = generated.get(tbl, set()) & set(columns[tbl])
+                if skip:
+                    # Архив, снятый до исправления create_archive, несёт
+                    # вычисляемый столбец. COPY в него запрещён, поэтому строки
+                    # идут через временную копию таблицы: так NULL и пустая
+                    # строка CSV не смешиваются, а значение пересчитает база.
+                    stage = f"_restore_stage_{n}"
+                    await conn.execute(
+                        f'CREATE TEMP TABLE "{stage}" (LIKE {_public_ident(tbl)}) ON COMMIT DROP')
+                    await conn.copy_to_table(
+                        stage, schema_name="pg_temp", source=io.BytesIO(tables[tbl]),
+                        columns=columns[tbl], format="csv", header=True)
+                    keep = ", ".join(_quote_col(c) for c in columns[tbl] if c not in skip)
+                    status = await conn.execute(
+                        f'INSERT INTO {_public_ident(tbl)} ({keep}) OVERRIDING SYSTEM VALUE '
+                        f'SELECT {keep} FROM pg_temp."{stage}"')
+                    rows = int(status.rsplit(" ", 1)[-1])
+                else:
+                    status = await conn.copy_to_table(
+                        tbl, schema_name="public", source=io.BytesIO(tables[tbl]),
+                        columns=columns[tbl], format="csv", header=True)
+                    rows = int(status.removeprefix("COPY "))
                 report["restored"].append(tbl)
-                report["rows"] += int(status.removeprefix("COPY "))
+                report["rows"] += rows
             if hold_tables:
                 held = report["execution_hold"] = {}
                 for table in hold_tables:
