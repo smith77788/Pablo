@@ -552,7 +552,8 @@ async def _try_bulk_invite(client, group, user_refs: list, note,
                     "flood_wait": _fw, "no_rights": False, "untried": _untried,
  "added": [], "dead": dead,
                     "short_floods": short_floods}
-        if name == "ChatAdminRequiredError":
+        if name in ("ChatAdminRequiredError", "ChatWriteForbiddenError"):
+            # Оба — про права ЭТОГО аккаунта (см. поштучный путь invite_batch).
             return {"ok": 0, "failed": failed, "errors": errors + [
                 "account error: у аккаунта нет прав добавлять участников"],
                 "privacy_failed": privacy_failed, "peer_flood": False,
@@ -812,16 +813,31 @@ async def invite_batch(
                 errors.append("account error: у аккаунта нет прав добавлять участников "
                               "(не админ / права ещё не применились)")
                 break
+            except ChatWriteForbiddenError:
+                # Тоже про ПРАВА ЭТОГО аккаунта, а не про чат. Так Telegram
+                # отвечает на InviteToChannel в канале аккаунту, который в нём
+                # не админ (или ещё не участник): ровно состояние инвайтера ДО
+                # выдачи ему админки. Раньше это шло «group error» — первый же
+                # инвайтер без прав объявлял весь канал закрытым, прогон вставал
+                # с ошибкой, а выдача прав «на лету» (ветка no_rights у
+                # исполнителя) так и не запускалась. Если чат закрыт по-настоящему,
+                # его поймает тот же детектор, что и для ChatAdminRequired:
+                # несколько аккаунтов без единого успеха (chat_looks_restricted).
+                no_rights = True
+                untried_from = _cur
+                errors.append("account error: аккаунт не может приглашать в этот чат "
+                              "(не админ / не участник / права ещё не применились)")
+                break
             except UsersTooMuchError:
                 # Беда чата, а не цели: она возвращается в очередь (её возьмёт
                 # следующая дочерняя группа, если включена ротация).
                 untried_from = _cur
                 errors.append("group error: в чате достигнут лимит участников Telegram")
                 break
-            except (ChatWriteForbiddenError, ChannelPrivateError) as e:
+            except ChannelPrivateError as e:
                 untried_from = _cur
                 errors.append(f"group error: нет доступа к чату ({type(e).__name__})")
-                break  # нет прав/группа закрыта
+                break  # группа закрыта/удалена
             except OSError as e:
                 # Связь, а не цель (см. is_link_failure): текущая и хвост — в
                 # очередь прогона, аккаунт попробует снова со свежим подключением.
@@ -1045,18 +1061,26 @@ async def add_via_promote(session_string: str, _acc: dict | None, group_ref: str
     from telethon.tl.types import ChatAdminRights
     from telethon.errors import (
         UserAlreadyParticipantError, PeerFloodError, FloodWaitError,
-        UserPrivacyRestrictedError, ChatAdminRequiredError,
+        UserPrivacyRestrictedError, ChatAdminRequiredError, RightForbiddenError,
     )
 
-    _grant = ChatAdminRights(
-        post_messages=False, edit_messages=False, delete_messages=False,
-        ban_users=False, invite_users=True, pin_messages=False, add_admins=False,
-        manage_call=False, other=False, change_info=False,
-        # Анонимно: цель на короткое время становится админом (промоут-трюк) —
-        # без anonymous её имя мелькнёт в списке админов чата даже на секунды,
-        # лишний след для владельца канала/детекта.
-        anonymous=True,
-        manage_topics=False)
+    def _grant_rights(anon: bool):
+        return ChatAdminRights(
+            post_messages=False, edit_messages=False, delete_messages=False,
+            ban_users=False, invite_users=True, pin_messages=False, add_admins=False,
+            manage_call=False, other=False, change_info=False,
+            # Анонимно: цель на короткое время становится админом (промоут-трюк) —
+            # без anonymous её имя мелькнёт в списке админов чата даже на секунды,
+            # лишний след для владельца канала/детекта.
+            anonymous=anon,
+            manage_topics=False)
+
+    _grant = _grant_rights(True)
+    # Анонимность передать может только тот, у кого она есть: инвайтеру права
+    # выдаёт промоутер-не-создатель, и анонимности у инвайтера часто нет.
+    # Тогда Telegram отвечает RIGHT_FORBIDDEN на КАЖДУЮ цель, и трюк списывал
+    # в провал весь батч. Один раз откатываемся на неанонимную выдачу.
+    _grant_anon = True
     _revoke = ChatAdminRights(
         post_messages=False, edit_messages=False, delete_messages=False,
         ban_users=False, invite_users=False, pin_messages=False, add_admins=False,
@@ -1159,6 +1183,19 @@ async def add_via_promote(session_string: str, _acc: dict | None, group_ref: str
                 # Даже трюк не всегда обходит приватность — честно считаем провалом.
                 failed += 1
                 errors.append(f"{ref}: privacy (промоут-трюк не помог)")
+            except RightForbiddenError:
+                if _grant_anon:
+                    # Повтор ЭТОЙ ЖЕ цели без анонимности — она не отклонена.
+                    _grant_anon = False
+                    _grant = _grant_rights(False)
+                    continue
+                # И без анонимности нельзя: у инвайтера нет права «Добавлять
+                # участников», которое трюк выдаёт цели. Беда аккаунта, не цели —
+                # как ChatAdminRequired: вызывающий выдаст ему права.
+                no_rights = True
+                untried_from = _cur
+                errors.append("account error: нет прав выдать цели «Добавлять участников»")
+                break
             except Exception as e:
                 # Канал физически полон (лимит участников Telegram) — это беда
                 # ЧАТА, а не цели: прекращаем трюк, текущую и остаток возвращаем
@@ -1487,6 +1524,7 @@ async def invite_by_phones(
         PeerFloodError,
         FloodWaitError,
         ChatAdminRequiredError,
+        ChatWriteForbiddenError,
     )
 
     client = None
@@ -1574,7 +1612,7 @@ async def invite_by_phones(
                     if _ph:
                         invited_phones.append(_ph)
                     invited_aliases.extend(_al)
-                except ChatAdminRequiredError:
+                except (ChatAdminRequiredError, ChatWriteForbiddenError):
                     # Права — проблема ЭТОГО аккаунта, не группы. no_rights → вызывающий
                     # выводит аккаунт из круга и продолжает аккаунтами с правами (как в
                     # invite_batch), а не рушит всю операцию.

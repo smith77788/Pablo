@@ -1086,6 +1086,7 @@ POST /api/miniapp/account/{acc_id}/session/close
 POST /api/miniapp/account/{acc_id}/session/trust
 POST /api/miniapp/account/{acc_id}/spamblock_appeal
 POST /api/miniapp/account/{acc_id}/toggle
+POST /api/miniapp/account/{acc_id}/twofa_known
 POST /api/miniapp/account/{acc_id}/warmup/pause
 POST /api/miniapp/account/{acc_id}/warmup/start
 POST /api/miniapp/accounts/bulk_profile

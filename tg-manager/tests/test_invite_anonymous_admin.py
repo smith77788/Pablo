@@ -61,14 +61,18 @@ def test_promote_to_admin_ex_accepts_anonymous_param():
 
 def test_promote_to_admin_ex_wires_anonymous_into_rights_not_hardcoded():
     body = _promote_to_admin_ex_body()
-    i = body.index("rights = ChatAdminRights(")
+    i = body.index("def _rights(anon: bool):")
     j = body.index(")", body.index("manage_topics=False", i))
     rights_block = body[i:j]
-    assert "anonymous=anonymous" in rights_block, (
-        "ChatAdminRights внутри promote_to_admin_ex обязан использовать "
-        "параметр anonymous, а не захардкоженное False — иначе флаг "
-        "принимается функцией, но никуда не идёт"
+    assert "anonymous=anon," in rights_block, (
+        "ChatAdminRights внутри promote_to_admin_ex обязан брать анонимность "
+        "из параметра, а не захардкоженное False — иначе флаг принимается "
+        "функцией, но никуда не идёт"
     )
+    # Первая попытка — ровно с тем, что попросил вызывающий; без анонимности
+    # повторяем ТОЛЬКО на RIGHT_FORBIDDEN (промоутеру нечего передать).
+    assert "_anon_now = [bool(anonymous)]" in body
+    assert "except RightForbiddenError:" in body
 
 
 # ── op_worker._exec_mass_invite: оба места выдачи прав просят анонимность ──
@@ -100,10 +104,12 @@ def test_on_demand_promote_requests_anonymous_admin():
 
 def test_promote_trick_grant_is_anonymous():
     body = _add_via_promote_body()
-    i = body.index("_grant = ChatAdminRights(")
+    i = body.index("def _grant_rights(anon: bool):")
     j = body.index("_revoke = ChatAdminRights(", i)
     grant_block = body[i:j]
-    assert "anonymous=True" in grant_block, (
+    assert "anonymous=anon," in grant_block
+    # Первая выдача — анонимная; без анонимности только после RIGHT_FORBIDDEN.
+    assert "_grant = _grant_rights(True)" in grant_block, (
         "промоут-трюк на доли секунды делает ЦЕЛЬ админом — без anonymous её "
         "имя мелькнёт в списке админов чата даже за это короткое время"
     )

@@ -213,14 +213,49 @@ async def test_page_etag_changes_when_only_a_screen_script_changes(client):
     r1 = await client.get("/miniapp", headers={"Accept-Encoding": "gzip"})
     e1 = r1.headers.get("ETag")
     st = os.stat(rel)
+    with open(rel, "rb") as f:
+        original = f.read()
     try:
-        os.utime(rel, (st.st_atime, st.st_mtime + 7))
+        with open(rel, "ab") as f:
+            f.write(b"\n;")   # правка содержимого, как у настоящего деплоя
         r2 = await client.get("/miniapp", headers={"Accept-Encoding": "gzip",
                                                     "If-None-Match": e1})
         assert r2.status == 200, "страница отдала 304 со старыми ссылками"
         assert r2.headers.get("ETag") != e1
     finally:
+        with open(rel, "wb") as f:
+            f.write(original)
         os.utime(rel, (st.st_atime, st.st_mtime))
+
+
+async def test_server_only_deploy_keeps_page_and_asset_versions(client):
+    """Серверный деплой пересобирает образ: у ВСЕХ файлов мини-аппа новое время
+    изменения, а содержимое то же. Раньше версия была mtime+размер, и каждый
+    такой деплой заставлял каждого человека заново качать страницу и стили.
+    Теперь версия — по содержимому: тот же файл с новым временем — тот же ETag
+    страницы, тот же `?v=` и 304 на перепроверку."""
+    from services import miniapp_assets as ma
+    files = [INDEX, os.path.join(ROOT, "mini_app", "screens", "ui_kit.js"),
+             os.path.join(ROOT, "mini_app", "ui_kit.css")]
+    r1 = await client.get("/miniapp", headers={"Accept-Encoding": "gzip"})
+    e1 = r1.headers.get("ETag")
+    v1 = ma.version_token(files[1])
+    a1 = await client.get("/miniapp/screens/ui_kit.js", headers={"Accept-Encoding": "gzip"})
+    ae1 = a1.headers.get("ETag")
+    stats = [os.stat(p) for p in files]
+    try:
+        for p, st in zip(files, stats):
+            os.utime(p, (st.st_atime, st.st_mtime + 3600))   # «пересборка образа»
+        r2 = await client.get("/miniapp", headers={"Accept-Encoding": "gzip",
+                                                    "If-None-Match": e1})
+        assert r2.status == 304, "серверный деплой заставил заново качать страницу"
+        assert ma.version_token(files[1]) == v1, "версия скрипта зависит от времени файла"
+        a2 = await client.get("/miniapp/screens/ui_kit.js",
+                              headers={"Accept-Encoding": "gzip", "If-None-Match": ae1})
+        assert a2.status == 304, "серверный деплой заставил заново качать скрипт"
+    finally:
+        for p, st in zip(files, stats):
+            os.utime(p, (st.st_atime, st.st_mtime))
 
 
 # ── Brotli ───────────────────────────────────────────────────────────────────
@@ -308,7 +343,10 @@ async def test_full_page_and_all_screens_fit_existing_wire_budget(client):
     # 15.12.2026: raised 995 -> 998 KB for the Community Builder multilingual
     # module (stage 1). All growth is in the lazy screen bundle
     # (screens/community_builder.js); the mini app's first open does not grow.
-    assert total < 998 * 1024, total
+    # 16.12.2026: raised 998 -> 1000 KB by the owner (TeleRaptor parity:
+    # proxy formats, MTProto, tdata export, .session+.json import left 3 B of
+    # headroom). Temporary: the monolith split is a separate P1 refactor.
+    assert total < 1000 * 1024, total
 
 
 def test_gzip_releases_native_state_and_preserves_embedded_nul_in_parallel():

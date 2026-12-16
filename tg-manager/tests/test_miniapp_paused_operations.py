@@ -52,14 +52,14 @@ class _Pool:
     дверь `operation_bus.cancel`, и там разрешённые статусы передаются
     ПАРАМЕТРОМ (`b.status = ANY($3::text[])`), а не вписаны в текст запроса, —
     заглушка, которая умела только текст, считала набор пустым, отказывала в
-    отмене и три теста падали на здоровом коде. Пауза и возобновление
-    по-прежнему ходят своим UPDATE с литералом `AND status='pending'`, поэтому
-    разбор текста остаётся.
+    отмене и три теста падали на здоровом коде. Пауза использует литерал `AND status='pending'`;
+    возобновление — условный UPDATE с возвратом нового статуса.
     """
 
-    def __init__(self, status: str = "pending", owner: int = 777):
+    def __init__(self, status: str = "pending", owner: int = 777, *, pause_requested: bool = False):
         self.status = status
         self.owner = owner
+        self.pause_requested = pause_requested
         self.queries: list[str] = []
 
     def _allowed(self, query: str, args: tuple = ()) -> list[str]:
@@ -83,6 +83,17 @@ class _Pool:
         if "UPDATE operation_queue" not in query:
             return {"status": self.status}
         was = self.status
+        if "SET status=CASE WHEN status='paused' THEN 'pending' ELSE status END" in query:
+            assert "AND (status='paused' OR (status='running' AND pause_requested IS TRUE))" in query
+            assert "AND owner_id=$2" in query and "RETURNING status" in query
+            if args[:2] != (1, self.owner):
+                return None
+            if was == "paused":
+                self.status = "pending"
+            elif was != "running" or not self.pause_requested:
+                return None
+            self.pause_requested = False
+            return {"status": self.status}
         if was in self._allowed(query, args):
             new = re.search(r"SET\s+status\s*=\s*'([a-z_]+)'", query)
             if new:
@@ -231,6 +242,16 @@ async def test_resume_single_operation(as_user):
     resp = await handler(_Req({"op_id": "1"}))
     assert resp.status == 200
     assert pool.status == "pending", "возобновление обязано вернуть в очередь"
+
+
+@pytest.mark.asyncio
+async def test_resume_withdraws_running_pause_request(as_user):
+    pool = _Pool(status="running", pause_requested=True)
+    handler = _handler(pool, "POST", "/api/miniapp/operation/{op_id}/resume")
+    resp = await handler(_Req({"op_id": "1"}))
+    assert resp.status == 200
+    assert pool.status == "running"
+    assert pool.pause_requested is False and _body(resp)["pause_requested"] is False
 
 
 @pytest.mark.asyncio

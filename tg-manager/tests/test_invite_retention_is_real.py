@@ -12,6 +12,10 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
 from tests.miniapp_source import api_function, api_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -26,18 +30,39 @@ def _src(rel: str) -> str:
 
 # ── Отток записывается ───────────────────────────────────────────────────────
 
-def test_leave_is_recorded_by_chat_guard():
+@pytest.mark.asyncio
+async def test_leave_is_recorded_by_chat_guard(monkeypatch):
+    from bot.handlers import chat_guard
+
+    guard = {"settings": {"clean_service": True, "clean_leave": True}}
+    message = SimpleNamespace(chat=SimpleNamespace(id=-7), content_type="left_chat_member")
+    pool, bot = object(), object()
+    actions = []
+
+    async def record_leave(*args):
+        assert args == (pool, guard, message)
+        actions.append("leave")
+
+    async def delete(candidate):
+        assert candidate is message
+        actions.append("delete")
+        return True
+
+    looked_up = AsyncMock(return_value=guard)
+    monkeypatch.setattr(chat_guard.cg, "is_guarded", looked_up)
+    monkeypatch.setattr(chat_guard, "_record_leave", record_leave)
+    monkeypatch.setattr(chat_guard, "_safe_delete", delete)
+    await chat_guard.on_service_message(message, bot, pool)
+    looked_up.assert_awaited_once_with(pool, -7)
+    assert actions == ["leave", "delete"]
+
+
+def test_leave_event_preserves_chat_and_bot_provenance():
     src = _src("bot/handlers/chat_guard.py")
-    assert "async def _record_leave" in src, "уход из чата по-прежнему никто не пишет"
-    assert "ct in cg.LEAVE_TYPES" in src, "обработчик системных сообщений не ловит уход"
     body = src[src.index("async def _record_leave"):]
     assert 'spine.emit(pool, owner_id, "left"' in body
     assert '"chat_id": message.chat.id' in body
-    assert 'is_bot' in body, "уход бота не отличается от ухода человека"
-    # Запись идёт ДО удаления системного сообщения.
-    handler = src[src.index("async def on_service_message"):src.index("async def _record_leave")]
-    assert handler.index("_record_leave") < handler.index("should_delete_service")
-
+    assert "is_bot" in body, "уход бота не отличается от ухода человека"
 
 def test_leave_event_is_attributed_to_the_owner():
     """Чат, подхваченный «по факту прав», владельца не имеет — приписывать некому."""

@@ -617,9 +617,13 @@ async def _queue_recovery(
             max_ret = (3 if op.get("max_retries") is None
                        else int(op.get("max_retries")))
 
-            # Если retries < max_retries → вернуть в pending с экспоненциальным backoff
-            # Если retries >= max_retries → пометить как failed (dead letter)
-            if retry < max_ret:
+            # Пауза владельца важнее бюджета повторов: для найденной
+            # осиротевшей попытки ни новый запуск, ни финал не нужны.
+            if op["pause_requested"]:
+                new_status = "paused"
+                new_msg = "Пауза владельца сохранена при восстановлении операции."
+                action_name = "pause"
+            elif retry < max_ret:
                 new_status = "pending"
                 # Exponential backoff: 60s, 120s, 240s, ... capped at 30min
                 backoff_s = min(60 * (2 ** retry), 1800)
@@ -638,7 +642,18 @@ async def _queue_recovery(
 
             observation = _queue_observation_args(op, owner_id, worker_id)
             try:
-                if new_status == "pending":
+                if new_status == "paused":
+                    result = await pool.execute(
+                        """UPDATE operation_queue
+                           SET status='paused', pause_requested=FALSE, started_at=NULL,
+                               acct_wait_since=NULL, error_msg=$11, last_error=$11
+                           WHERE status='running' AND pause_requested IS TRUE
+                             AND """ + _QUEUE_OBSERVATION_MATCH,
+                        *observation, new_msg,
+                    )
+                    if result != "UPDATE 1":
+                        continue
+                elif new_status == "pending":
                     result = await pool.execute(
                         """UPDATE operation_queue
                            SET status='pending', error_msg=$11,

@@ -1128,9 +1128,13 @@ def query_shape_error(query) -> str | None:
         if "\x00" in key or "\x00" in val:
             return "Недопустимый символ в запросе"
         if (key not in _FREE_TEXT_QUERY_KEYS and key not in _ID_QUERY_KEYS
-                and _DIGITS_RE.fullmatch(val.strip())
-                and not (-_INT64_MAX - 1 <= int(val) <= _INT64_MAX)):
-            return "Слишком большое число в запросе"
+                and _DIGITS_RE.fullmatch(val.strip())):
+            try:
+                number = int(val)
+            except ValueError:
+                return "Слишком большое число в запросе"
+            if not (-_INT64_MAX - 1 <= number <= _INT64_MAX):
+                return "Слишком большое число в запросе"
     return None
 
 
@@ -1474,7 +1478,9 @@ def parse_proxy_type(proxy_url: str) -> str | None:
     """Определяет тип прокси по схеме URL. None — если схема не поддержана.
 
     Единый источник истины для add_proxy и import_proxies. Поддержка:
-    socks5://, socks4://, http://. Чистая функция — тестируема.
+    socks5://, socks4://, http://, mtproto:// (каноническая запись MTProxy;
+    ссылки tg://proxy и t.me/proxy приводит к ней normalize_proxy_input).
+    Чистая функция — тестируема.
     """
     u = (proxy_url or "").strip().lower()
     if u.startswith("socks5://"):
@@ -1483,7 +1489,46 @@ def parse_proxy_type(proxy_url: str) -> str | None:
         return "socks4"
     if u.startswith("http://"):
         return "http"
+    if u.startswith("mtproto://"):
+        return "mtproto"
     return None
+
+
+def normalize_proxy_input(line: str | None) -> str:
+    """Строка прокси с экрана → каноническая ``scheme://[login:pass@]host:port``.
+
+    Принимает форматы поставщиков без схемы: ``host:port:login:password``,
+    ``login:password@host:port``, ``host:port@login:password``, ``host:port``
+    (схема по умолчанию — SOCKS5; протокол уточняет проверка, см.
+    ``services/proxy_format.detect_proxy_scheme``) и синонимы ``socks5h``/
+    ``socks4a``. Раньше всё, что не начиналось с ``socks5://``, ``socks4://``
+    или ``http://``, отбраковывалось целиком, а поставщики отдают списки именно
+    без схемы. Строку, которую разобрать нельзя, возвращает как есть (обрезав
+    пробелы) — причину отказа назовёт ``_reject_proxy_reason``.
+    """
+    raw = (line or "").strip()
+    if not raw:
+        return ""
+    from services.proxy_format import try_parse_proxy
+    parsed = try_parse_proxy(raw)
+    return parsed.url if parsed else raw
+
+
+def proxy_input_has_scheme(line: str | None) -> bool:
+    """Была ли схема указана владельцем явно (а не подставлена по умолчанию)."""
+    return "://" in (line or "")
+
+
+def _explicit_scheme_urls(raw: str | None) -> set[str]:
+    """Канонические записи тех строк вставки, где схема указана явно."""
+    import re as _re
+    out: set[str] = set()
+    for line in _re.split(r"[\n,;]+", raw or ""):
+        if proxy_input_has_scheme(line):
+            n = normalize_proxy_input(line)
+            if n:
+                out.add(n)
+    return out
 
 
 def _reject_proxy_reason(purl: str) -> str | None:
@@ -1533,7 +1578,7 @@ def _collect_valid_proxies(
     overflow = 0
     _parts = _re.split(r"[\n,;]+", raw or "")
     for _i, line in enumerate(_parts):
-        purl = line.strip()
+        purl = normalize_proxy_input(line)
         if not purl:
             continue
         if _reject_proxy_reason(purl) is not None:
@@ -2622,16 +2667,23 @@ async def _check_all_proxies_core(pool: asyncpg.Pool, uid: int) -> dict:
     total = await _safe_count(pool,
         "SELECT COUNT(*) FROM user_proxies WHERE owner_id=$1", uid) or 0
     if not rows:
-        return {"ok": True, "checked": 0, "alive": 0, "total": int(total)}
-    from services.proxy_selector import probe_proxy
+        return {"ok": True, "checked": 0, "alive": 0, "healed": [],
+                "total": int(total)}
+    from services.proxy_autodetect import probe_and_heal
     sem = asyncio.Semaphore(10)
     verdicts: dict[int, bool] = {}
+    healed: list[dict] = []
 
     async def _one(r):
         async with sem:
-            res = await probe_proxy(r["proxy_url"])
+            # Быстрый отказ по записанной схеме — повод перепроверить протокол:
+            # HTTP-прокси, записанный как SOCKS5, иначе навсегда «мёртв».
+            res = await probe_and_heal(pool, uid, int(r["id"]), r["proxy_url"])
             alive = bool(res.get("ok"))
-            verdicts[int(r["id"])] = alive
+            if res.get("healed"):
+                healed.append({"id": int(r["id"]), **res["healed"]})
+            else:
+                verdicts[int(r["id"])] = alive
             return alive
 
     try:
@@ -2645,7 +2697,7 @@ async def _check_all_proxies_core(pool: asyncpg.Pool, uid: int) -> dict:
         await _persist_proxy_verdicts(pool, uid, verdicts)
     alive = sum(1 for x in results if x is True)
     return {"ok": True, "checked": len(rows), "alive": alive,
-            "total": int(total or len(rows))}
+            "healed": healed, "total": int(total or len(rows))}
 
 
 # Окно, внутри которого повторное нажатие «Отправить» с ТЕМ ЖЕ текстом — это
@@ -3153,6 +3205,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             if raw.strip():
                 try:
                     parsed = json.loads(raw)
+                except RecursionError:
+                    return _err("Слишком большая вложенность JSON", 400)
                 except ValueError:
                     parsed = {}
                 if not isinstance(parsed, dict):
@@ -13320,7 +13374,11 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                     # Без комментариев и отступов: −25% сжатого размера на
                     # холодном старте (services/miniapp_minify.py).
                     html = _mm.safe(_mm.minify_html, _raw, "index.html")
-                    return {"key": key, "html": html, "refs": _ma.asset_refs(html), "bodies": {}}
+                    # ETag страницы — по содержимому, а не по времени файла:
+                    # серверный деплой пересобирает образ и меняет mtime, но
+                    # не страницу (services/miniapp_assets.py, version_token).
+                    return {"key": key, "html": html, "refs": _ma.asset_refs(html), "bodies": {},
+                            "digest": _ma.content_digest(_raw.encode("utf-8"))}
 
                 def _remember_page(entry: dict) -> None:
                     if _same_static_version(_index_path, key):
@@ -13346,7 +13404,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 _tok = _ma.version_token(_full) if _full else None
                 if _tok:
                     versions[_rel] = _tok
-            etag = _ma.page_etag(key, versions)
+            etag = _ma.page_etag(_entry["digest"], versions)
 
             # Ленивая страница (services/miniapp_lazy.py): код разделов — в
             # кусках по требованию, на старте только нужное старту. Пока
@@ -13435,15 +13493,17 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 raise web.HTTPNotFound()
             st = os.stat(full)
             key = (int(st.st_mtime), int(st.st_size))
-            etag = f'W/"{key[0]:x}-{key[1]:x}"'
             # Адрес с ТЕКУЩЕЙ версией файла (её вписывает serve_index) не
             # меняется никогда — его можно не перепроверять: повторное
             # открытие берёт файл из кэша браузера без запроса в сеть. Чужая
-            # или устаревшая версия — как раньше, с перепроверкой.
+            # или устаревшая версия — как раньше, с перепроверкой. Версия и
+            # ETag — по содержимому: деплой с тем же файлом даёт 304, а не
+            # повторную закачку (services/miniapp_assets.py, version_token).
             from services import miniapp_assets as _ma
+            _tok = _ma.version_token(full) or f"{key[0]:x}{key[1]:x}"
+            etag = f'W/"{_tok}"'
             _v = request.query.get("v")
-            _cc = (_ma.IMMUTABLE if _v and _v == f"{key[0]:x}{key[1]:x}"
-                   else "no-cache")
+            _cc = (_ma.IMMUTABLE if _v and _v == _tok else "no-cache")
             headers = {"ETag": etag, "Cache-Control": _cc, "Vary": "Accept-Encoding"}
             if request.headers.get("If-None-Match") == etag:
                 return web.Response(status=304, headers=headers)
