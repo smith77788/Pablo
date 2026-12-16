@@ -1043,28 +1043,14 @@ async function addAccImportProxy(){
 
 function _accDone(r){
   accStopQrPoll(); accPhoneAutoStop();
+  // Сюда приходят только входы по одному аккаунту (номер, QR, 2FA): файлы
+  // и архивы идут пачкой (screens/accounts_list.js) со своим итогом.
   const res=document.getElementById('accImportResult');
-  const batch = r && typeof r.added === 'number';   // пакетный импорт (tdata-архив)
-  let html, toastMsg;
-  if (batch) {
-    const found = r.found || r.added;
-    html = '<div style="color:var(--green)">✅ Добавлено аккаунтов: <b>' + r.added + '</b>' +
-           (found && found !== r.added ? (' из ' + found) : '') + '</div>';
-    if (r.errors && r.errors.length) {
-      html += '<div style="color:var(--hint);font-size:var(--fs-sm);margin-top:6px;line-height:1.4">Не добавлены:<br>' +
-              r.errors.map(e=>'• '+esc(e)).join('<br>') + '</div>';
-    }
-    toastMsg = '✅ Добавлено: ' + r.added;
-  } else {
-    html = '<div style="color:var(--green)">✅ Аккаунт добавлен'+(r&&r.username?(' @'+esc(r.username)):'')+'</div>';
-    toastMsg = '✅ Аккаунт добавлен';
-  }
-  res.innerHTML = html;
+  res.innerHTML = '<div style="color:var(--green)">✅ Аккаунт добавлен'+(r&&r.username?(' @'+esc(r.username)):'')+'</div>';
   res.style.display='block';
-  tg.HapticFeedback?.notificationOccurred('success'); toast(toastMsg);
+  tg.HapticFeedback?.notificationOccurred('success'); toast('✅ Аккаунт добавлен');
   if (typeof loadAccounts==='function') loadAccounts(); else if (typeof loadTab==='function') loadTab('accounts');
-  // Если часть не прошла — даём время прочитать причины, иначе закрываем быстро.
-  setTimeout(closeAccImportModal, (batch && r.errors && r.errors.length) ? 5000 : 1100);
+  setTimeout(closeAccImportModal, 1100);
 }
 
 // Вход по номеру ───────────────────────────────────────
@@ -1105,18 +1091,6 @@ function _accResendDelayMs(serverTimeout){
   const rpm=_accResendRpm();
   if(rpm>0) return Math.round(60000/rpm);
   return Math.max((serverTimeout||0),15)*1000;
-}
-
-// Загрузка файлов (.session / tdata) — multipart, а не JSON ───────────────
-async function _accUpload(path, file){
-  const fd=new FormData(); fd.append('file', file);
-  const pid=_accProxy().id; if(pid) fd.append('proxy_id', pid);
-  // Свой fetch: multipart Content-Type ставит браузер (api() форсит JSON).
-  let r=await fetch(path,{method:'POST',headers:{'Authorization':'Bearer '+TK},body:fd});
-  if(r.status===401){ await _reAuth(); r=await fetch(path,{method:'POST',headers:{'Authorization':'Bearer '+TK},body:fd}); }
-  const j=await r.json().catch(()=>({}));
-  if(!r.ok||j.ok===false) throw new Error(_errText(r, j, 'Не удалось загрузить файл — попробуйте ещё раз'));
-  return j;
 }
 
 async function submitAccImport() {
