@@ -7808,8 +7808,9 @@ textarea.ff-control{resize:vertical}
       <details style="margin-bottom:12px">
         <summary style="cursor:pointer;font-size:var(--fs-base);color:var(--hint);padding:6px 0">⚙️ Лимиты (защита от бана)</summary>
         <div class="field" style="margin-top:8px">
-          <label>Размер батча</label>
-          <input type="number" id="massInviteBatch" min="1" max="20" placeholder="5 (людей за один заход)">
+          <label for="massInviteBatch">Плановый размер батча</label>
+          <input type="number" id="massInviteBatch" min="1" max="20" placeholder="5">
+          <div class="field-note">Это настройка, не число отправленных или подтверждённых приглашений.</div>
         </div>
         <div class="field">
           <label>Максимум за прогон</label>
