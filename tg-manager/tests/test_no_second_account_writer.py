@@ -5,7 +5,7 @@
 Пути расходились в самом важном: дедупе по личности, пустом номере, снятии
 залипших блокировок, проверке, что аккаунт жив. Теперь:
 
-  • `tg_accounts` создаётся только в `database/db.py::upsert_tg_account`;
+  • `tg_accounts` создаётся только в `database/repos/accounts.py::upsert_tg_account` (реэкспорт `db.upsert_tg_account`);
   • `account_warmup_plans` создаётся только в `services/account_warmer.py`
     (`create_warmup_plan` и `create_warmup_plans_bulk`).
 
@@ -20,7 +20,7 @@ import re
 _ROOT = pathlib.Path(__file__).resolve().parent.parent
 _SCAN = ("services", "bot", "database", "mini_app")
 _ALLOWED = {
-    "tg_accounts": {"database/db.py"},
+    "tg_accounts": {"database/repos/accounts.py"},
     "account_warmup_plans": {"services/account_warmer.py"},
 }
 
@@ -48,6 +48,6 @@ def test_warmup_plans_are_created_in_one_place():
 
 
 def test_account_rows_have_a_single_insert_in_db():
-    src = (_ROOT / "database" / "db.py").read_text(encoding="utf-8")
+    src = (_ROOT / "database" / "repos" / "accounts.py").read_text(encoding="utf-8")
     n = len(re.findall(r"INSERT\s+INTO\s+tg_accounts\b", src))
-    assert n == 1, f"в db.py {n} INSERT INTO tg_accounts — должна остаться одна дверь"
+    assert n == 1, f"в repos/accounts.py {n} INSERT INTO tg_accounts — должна остаться одна дверь"

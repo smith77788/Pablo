@@ -24,8 +24,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # файл -> имена функций, которые обязаны писать в operation_audit
 _ОБЯЗАНЫ = {
+    "database/repos/accounts.py": [
+        "remove_tg_account",          # удаление аккаунта вместе с сессией (вынесено из db.py)
+    ],
     "database/db.py": [
-        "remove_tg_account",          # удаление аккаунта вместе с сессией
         "delete_bot",                 # удаление бота
         "use_workspace_invite",       # вход в чужое пространство — выдача прав
         "delete_workspace_member",    # выход/исключение — снятие прав

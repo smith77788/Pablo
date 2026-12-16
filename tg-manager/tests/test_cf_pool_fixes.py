@@ -34,7 +34,7 @@ def test_per_account_relay_used_in_make_client():
     assert 'd.get("cf_relay_url")' in seg
     assert 'acc_relay or (CF_RELAY_URL if _pol == "strict" else "")' in seg
     # колонка реально селектится в основных путях загрузки аккаунта
-    assert "a.cf_relay_url" in _read("database/db.py")
+    assert "a.cf_relay_url" in _read("database/repos/accounts.py")
     assert "a.cf_relay_url" in _read("services/op_worker.py")
 
 
@@ -72,7 +72,7 @@ def test_set_cf_credentials_no_jsonb_ops_on_text_column():
     """settings_json — text-колонка (JSON-строка). set_cf_credentials должен мержить
     в Python и писать строкой, НЕ jsonb-операторами (иначе 'COALESCE types text and
     jsonb cannot be matched' — реальный сбой сохранения доступов)."""
-    dbsrc = _read("database/db.py")
+    dbsrc = _read("database/repos/accounts.py")
     seg = dbsrc[dbsrc.index("async def set_cf_credentials"):dbsrc.index("async def get_cf_credentials")]
     # старый баг убран из САМОГО UPDATE (в поясняющем комментарии ::jsonb допустим)
     assert "jsonb_build_object" not in seg
@@ -85,7 +85,7 @@ def test_set_cf_credentials_no_jsonb_ops_on_text_column():
 
 def test_cf_credentials_in_app_no_railway():
     """Доступы CF можно вписать в приложении (шифр в БД), Railway не обязателен."""
-    dbsrc = _read("database/db.py")
+    dbsrc = _read("database/repos/accounts.py")
     assert "async def set_cf_credentials" in dbsrc and "async def get_cf_credentials" in dbsrc
     assert "encrypt_token" in dbsrc[dbsrc.index("async def set_cf_credentials"):dbsrc.index("async def get_cf_credentials")]
     api = api_source()
@@ -276,7 +276,7 @@ def test_cf_relay_not_auto_assigned_on_account_add():
     """CF-релей НЕ раздаётся автоматически при добавлении/импорте аккаунта — CF
     opt-in. Без прокси аккаунт идёт прямым host-IP; прокси задаёт пользователь.
     (Раньше авто-CF делала релей «основой» и запирала аккаунты на нерабочих воркерах.)"""
-    dbsrc = _read("database/db.py")
+    dbsrc = _read("database/repos/accounts.py")
     seg = dbsrc[dbsrc.index("async def add_tg_account"):]
     seg = seg[:seg.index("return acc_id")+20]
     assert "sync_relay_assignment" not in seg

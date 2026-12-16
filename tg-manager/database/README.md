@@ -7,8 +7,15 @@ PostgreSQL database management for Infragram.
 ```
 database/
 ├── __init__.py
-└── db.py              # Connection pool, queries, schema migration
+├── db.py              # Connection pool, queries, schema migration
+└── repos/             # Репозитории, вынесенные из db.py
+    └── accounts.py    # tg_accounts и сетевые настройки владельца
 ```
+
+`db.py` реэкспортирует каждое имя из `repos/`, поэтому `db.<имя>` и
+`from database.db import <имя>` работают как раньше. Новый код пишется в
+`repos/`, а не в `db.py`: размер `db.py` заморожен барьером
+`deploy/scripts/code_quality_gate.py` и может только уменьшаться.
 
 ## Key Features
 

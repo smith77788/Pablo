@@ -120,8 +120,8 @@ def test_hub_contacts_skip_excluded_and_dedup():
 
 
 @pytest.mark.parametrize("path,needle", [
-    ("database/db.py", "async def upsert_tg_account("),
-    ("database/db.py", "async def add_tg_account("),
+    ("database/repos/accounts.py", "async def upsert_tg_account("),
+    ("database/repos/accounts.py", "async def add_tg_account("),
     ("services/session_importer.py", "async def import_sessions("),
     ("bot/handlers/auto_registrar.py", "async def _save_account("),
 ])

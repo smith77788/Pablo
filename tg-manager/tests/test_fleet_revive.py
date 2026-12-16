@@ -15,7 +15,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def test_reimport_clears_operational_blockers():
-    src = open(os.path.join(ROOT, "database", "db.py"), encoding="utf-8").read()
+    src = open(os.path.join(ROOT, "database", "repos", "accounts.py"), encoding="utf-8").read()
     # Все входы пишут аккаунт через upsert_tg_account (add_tg_account — обёртка).
     i = src.index("async def upsert_tg_account")
     j = src.find("\nasync def ", i + 1)  # тело до конца функции, а не фикс-окно

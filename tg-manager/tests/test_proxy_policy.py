@@ -73,7 +73,7 @@ def test_resolve_client_proxy_takes_low_risk_and_policy():
     assert "def _resolve_client_proxy(device: dict[str, Any], low_risk: bool = False)" in src
     assert "device.get(\"proxy_policy\")" in src
     # owner-политика подкладывается в аккаунт-словарь
-    with open(os.path.join(ROOT, "database/db.py"), encoding="utf-8") as f:
+    with open(os.path.join(ROOT, "database/repos/accounts.py"), encoding="utf-8") as f:
         db = f.read()
     assert "async def get_proxy_policy" in db
     assert 'd["proxy_policy"] = await get_proxy_policy' in db
