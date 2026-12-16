@@ -25,6 +25,7 @@ AUTH_KEY_DUPLICATED — аккаунт теряется не на время, а
 
 import ast
 import pathlib
+from tests.worker_source import worker_source
 
 OW = pathlib.Path(__file__).resolve().parent.parent / "services" / "op_worker.py"
 
@@ -37,7 +38,7 @@ WRAPPED = {"_exec_bulk_join_inner": "_exec_bulk_join"}
 
 
 def _tree() -> tuple[str, ast.Module]:
-    src = OW.read_text(encoding="utf-8")
+    src = worker_source()
     return src, ast.parse(src)
 
 

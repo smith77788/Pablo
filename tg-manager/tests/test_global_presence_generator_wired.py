@@ -15,6 +15,7 @@ import ast
 import re
 from pathlib import Path
 from services import op_worker
+from tests.worker_source import worker_source
 
 ROOT = Path(__file__).resolve().parents[1]
 HANDLER = ROOT / "bot" / "handlers" / "global_presence.py"
@@ -24,6 +25,8 @@ SCHEMA = ROOT / "schema_v159.sql"
 
 
 def _src(path: Path) -> str:
+    if path == WORKER:
+        return worker_source()  # ядро и драйверы (R7)
     return path.read_text(encoding="utf-8")
 
 

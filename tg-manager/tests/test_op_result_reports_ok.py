@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
+from tests.worker_source import worker_source
 
 
 _SRC = Path(__file__).resolve().parents[1] / "services" / "op_worker.py"
@@ -43,7 +44,7 @@ def _dispatch_executor_names(tree: ast.AST) -> set[str]:
 
 
 def _violations():
-    src = _SRC.read_text(encoding="utf-8")
+    src = worker_source()
     tree = ast.parse(src)
     wanted = _dispatch_executor_names(tree)
     bad = []

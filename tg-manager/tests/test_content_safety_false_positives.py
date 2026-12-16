@@ -15,6 +15,7 @@ import pytest
 
 from services import content_safety
 from services.content_safety import scan_text
+from tests.worker_source import worker_source
 
 LEGIT = [
     "Скидки просто бомба! Успейте сделать заказ до пятницы",
@@ -141,9 +142,7 @@ def test_explain_safe_never_throws():
 
 def test_all_enforce_block_paths_show_reason():
     """ai_comment / niche_presence / growth_agent называют причину, не только mass_publish."""
-    import inspect
-    from services import op_worker
-    src = inspect.getsource(op_worker)
+    src = worker_source()  # ядро и драйверы (R7)
     for surface in ('surface="ai_comment"', 'surface="niche_presence"', 'surface="growth_agent"'):
         i = src.find(surface)
         assert i > 0, surface

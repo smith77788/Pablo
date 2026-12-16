@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 
 import tests.conftest  # noqa: F401 — стабы telethon/aiogram
+from tests.worker_source import worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -44,7 +45,7 @@ def test_applies_content_safety_gate():
 
 def test_op_registered_and_executor_exists():
     assert '"ai_comment":' in _read("services/operation_bus.py")
-    ow = _read("services/op_worker.py")
+    ow = worker_source()
     assert "async def _exec_ai_comment(" in ow
 
 

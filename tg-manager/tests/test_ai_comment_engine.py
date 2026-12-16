@@ -14,6 +14,7 @@ from services.ai_comment_engine import (
 from services import op_worker
 from tests.miniapp_source import api_source
 from tests.miniapp_source import miniapp_source
+from tests.worker_source import worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -54,7 +55,7 @@ def test_sanitize_strips_quotes_prefix_and_caps_length():
 
 
 def test_op_and_endpoint_and_ui_wired():
-    ow = _read("services/op_worker.py")
+    ow = worker_source()
     assert op_worker.handler_for("ai_comment") is not None and "_exec_ai_comment(" in ow
     # content-safety guard присутствует в исполнителе
     seg = ow[ow.index("async def _exec_ai_comment"):ow.index("async def _exec_niche_growth_post")]

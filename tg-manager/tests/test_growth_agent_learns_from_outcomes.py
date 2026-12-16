@@ -21,6 +21,7 @@ import re
 import pytest
 
 from services import growth_learning as gl
+from tests.worker_source import worker_source
 
 DSN = os.getenv("INFRAGRAM_TEST_DSN", "")
 OWNER = 990_781
@@ -136,9 +137,7 @@ def test_outcome_and_fate_are_recorded_postgres(pool, monkeypatch):
 
 def test_executor_learns_before_searching():
     import ast
-    import pathlib
-    src = (pathlib.Path(__file__).resolve().parents[1] / "services" / "op_worker.py"
-           ).read_text(encoding="utf-8")
+    src = worker_source()  # ядро и драйверы (R7)
     tree = ast.parse(src)
     body = next(ast.get_source_segment(src, n) for n in tree.body
                 if isinstance(n, ast.AsyncFunctionDef) and n.name == "_exec_niche_growth_post")

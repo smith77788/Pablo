@@ -16,6 +16,7 @@ import ast
 import os
 
 from services import clone_adapt_engine as ca
+from tests.worker_source import worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -191,7 +192,8 @@ def test_base_keys_stay_compatible_with_bulk_profile_snapshots():
 # ── Исполнитель и вход из бота ───────────────────────────────────────────────
 
 def _func_src(path, name):
-    src = open(os.path.join(ROOT, path), encoding="utf-8").read()
+    src = (worker_source() if path == "services/op_worker.py"
+           else open(os.path.join(ROOT, path), encoding="utf-8").read())
     for node in ast.walk(ast.parse(src)):
         if isinstance(node, ast.AsyncFunctionDef) and node.name == name:
             return ast.get_source_segment(src, node)
@@ -221,7 +223,7 @@ def test_rollback_executor_uses_engine_restore_and_clone_has_its_own_op_type():
     assert "restore_calls" in body
     from services.operation_bus import OP_REGISTRY
     assert OP_REGISTRY["clone_adapt_rollback"]["min_plan"] == OP_REGISTRY["clone_adapt"]["min_plan"]
-    src = open(os.path.join(ROOT, "services/op_worker.py"), encoding="utf-8").read()
+    src = worker_source()
     assert '"clone_adapt_rollback": _exec_bulk_bot_profile_rollback' in src
 
 

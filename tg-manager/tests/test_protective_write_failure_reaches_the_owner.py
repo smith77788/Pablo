@@ -26,6 +26,7 @@ import asyncio
 import os
 
 import pytest
+from tests.worker_source import worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "services", "op_worker.py")
@@ -143,7 +144,7 @@ def test_counters_with_labels_are_counted(ow):
 # ── Храповик: новая защитная запись обязана попадать в сообщение ─────────────
 
 def _declared_counters() -> set[str]:
-    src = open(SRC, encoding="utf-8").read()
+    src = worker_source()
     for node in ast.walk(ast.parse(src)):
         if not isinstance(node, ast.Assign):
             continue
@@ -272,7 +273,7 @@ def test_the_counter_detector_bites():
 
 def test_the_check_runs_in_the_watchdog_cycle():
     """Проверка, которая никогда не вызывается, ничего не защищает."""
-    src = open(SRC, encoding="utf-8").read()
+    src = worker_source()
     tree = ast.parse(src)
     run = next((n for n in tree.body
                 if isinstance(n, ast.AsyncFunctionDef) and n.name == "run"), None)
