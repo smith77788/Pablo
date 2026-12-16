@@ -1,0 +1,143 @@
+"""Барьеры качества: монолиты не растут, новый код без заглушек и os.getenv.
+
+Проверяется сам измеритель (`deploy/scripts/code_quality_gate.py`) на заведомо
+плохих и заведомо здоровых примерах, а затем — текущее дерево против
+замороженных размеров. Без пробников на здоровом коде детектор с ложными
+находками выглядел бы строгим и был бы выключен первым же, кому помешал.
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import pathlib
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+_spec = importlib.util.spec_from_file_location(
+    "code_quality_gate", ROOT / "deploy" / "scripts" / "code_quality_gate.py")
+gate = importlib.util.module_from_spec(_spec)
+sys.modules.setdefault("code_quality_gate", gate)
+_spec.loader.exec_module(gate)
+
+
+def _rules(found):
+    return [v.rule for v in found]
+
+
+# ── Монолиты ────────────────────────────────────────────────────────────────
+
+
+def test_frozen_file_may_not_grow():
+    found = gate.check_sizes({"database/db.py": 1001}, {"database/db.py": 1000})
+    assert _rules(found) == ["монолит растёт"]
+
+
+def test_frozen_file_may_shrink():
+    assert gate.check_sizes({"database/db.py": 900}, {"database/db.py": 1000}) == []
+
+
+def test_new_handler_over_threshold_is_refused():
+    rel = "bot/handlers/new_hub.py"
+    found = gate.check_sizes({rel: gate.HANDLER_LIMIT + 1}, {})
+    assert _rules(found) == ["новый монолит"]
+    assert gate.check_sizes({rel: gate.HANDLER_LIMIT}, {}) == []
+
+
+def test_baseline_only_ratchets_down():
+    base = {"a.py": 100, "b.py": 100, "gone.py": 50}
+    new = gate.shrink_baseline({"a.py": 80, "b.py": 150}, base)
+    assert new == {"a.py": 80, "b.py": 100}
+
+
+def test_current_tree_respects_frozen_sizes():
+    """Сам барьер: db.py и супер-хендлеры не выросли относительно baseline."""
+    found = gate.check_sizes(gate.tracked_sizes(ROOT), gate.load_baseline())
+    assert not found, "\n".join(v.render() for v in found)
+
+
+def test_baseline_covers_db_and_every_big_handler():
+    data = json.loads((ROOT / "deploy" / "monolith_sizes.json").read_text(encoding="utf-8"))
+    sizes = data["sizes"]
+    assert "database/db.py" in sizes
+    for rel in ("bot/handlers/channel_ops.py", "bot/handlers/accounts.py",
+                "bot/handlers/admin.py", "bot/handlers/mass_ops.py"):
+        assert rel in sizes, f"{rel} должен быть заморожен"
+
+
+# ── Новый код ───────────────────────────────────────────────────────────────
+
+
+_BAD = '''\
+import os
+
+def handler():
+    pass
+
+def other():
+    token = os.getenv("BOT_TOKEN")  # TODO: убрать
+    return os.environ["X"]
+'''
+
+_GOOD = '''\
+import abc
+import config
+
+class Boom(RuntimeError):
+    pass
+
+class Base(abc.ABC):
+    @abc.abstractmethod
+    def run(self):
+        pass
+
+def handler():
+    try:
+        return config.BOT_TOKEN
+    except KeyError:
+        pass
+'''
+
+
+def test_bad_new_code_is_caught():
+    lines = range(1, len(_BAD.splitlines()) + 1)
+    found = gate.check_new_code("services/x.py", _BAD, lines)
+    rules = _rules(found)
+    assert rules.count("pass-заглушка") == 1
+    assert rules.count("TODO/FIXME") == 1
+    assert rules.count("os.getenv вне config.py") == 2
+
+
+def test_healthy_new_code_is_not_flagged():
+    lines = range(1, len(_GOOD.splitlines()) + 1)
+    assert gate.check_new_code("services/x.py", _GOOD, lines) == []
+
+
+def test_only_added_lines_are_judged():
+    """Старый долг не блокирует правку соседней строки."""
+    assert gate.check_new_code("services/x.py", _BAD, {1}) == []
+
+
+def test_getenv_is_allowed_where_settings_live():
+    src = 'import os\nX = os.getenv("X")\n'
+    assert gate.check_new_code("config.py", src, {2}) == []
+    assert gate.check_new_code("tests/test_x.py", src, {2}) == []
+    assert gate.check_new_code("deploy/scripts/tool.py", src, {2}) == []
+    assert _rules(gate.check_new_code("services/x.py", src, {2})) == ["os.getenv вне config.py"]
+
+
+def test_diff_parser_reads_new_side_line_numbers():
+    diff = (
+        "diff --git a/services/x.py b/services/x.py\n"
+        "--- a/services/x.py\n+++ b/services/x.py\n"
+        "@@ -3,0 +4,2 @@\n+a\n+b\n"
+        "@@ -10 +12 @@\n-c\n+d\n"
+        "diff --git a/old.py b/old.py\n--- a/old.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n"
+    )
+    assert gate.parse_added_lines(diff) == {"services/x.py": {4, 5, 12}}
+
+
+def test_workspace_guard_runs_the_gate_on_commit_and_push():
+    """Барьер подключён к git-хукам, а не только к тестам."""
+    src = (ROOT / "deploy" / "scripts" / "agent_workspace_guard.py").read_text(encoding="utf-8")
+    assert "code_quality_gate" in src
+    assert "run_quality_gate(" in src

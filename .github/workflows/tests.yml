@@ -26,6 +26,35 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Архитектурные барьеры (deploy/scripts/code_quality_gate.py): db.py и
+  # хендлеры больше 25 КБ не растут, в добавленных строках нет TODO/FIXME,
+  # pass-заглушек и прямого os.getenv. Отдельная быстрая работа без базы и
+  # браузера: ответ приходит за секунды, а не после четырёх частей pytest.
+  quality-gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: tg-manager
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Барьеры качества
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          # Первый push ветки приходит с before=000…0: сравнивать не с чем,
+          # проверяются только замороженные размеры.
+          if [ -z "$BASE_REF" ] || ! git cat-file -e "$BASE_REF^{commit}" 2>/dev/null; then
+            python deploy/scripts/code_quality_gate.py --sizes-only
+          else
+            python deploy/scripts/code_quality_gate.py --base "$BASE_REF"
+          fi
+
   pytest:
     # Playwright 1.57 cannot install browser dependencies on Ubuntu 26.04.
     runs-on: ubuntu-24.04
