@@ -60,9 +60,16 @@ class _Pool:
 def rg():
     from services import replica_guard
     # Вера процесса в свою аренду — состояние модуля; тесты не должны
-    # протекать друг в друга.
+    # протекать друг в друга. Сохраняем прежнее значение И сбрасываем на
+    # ЧИСТОЕ перед тестом: holds_executor_lease() проверяет только, что
+    # _lease_held_by непустой и подтверждение свежее, БЕЗ сверки, что держатель
+    # — этот процесс. Поэтому любой предыдущий тест шарда, оставивший аренду
+    # занятой (в CI состав шарда плавает), делал бы «новичок не держит» ложно
+    # красным. Сброс на входе чинит изоляцию независимо от порядка прогона.
     saved = getattr(replica_guard, "_lease_held_by", None)
     saved_at = getattr(replica_guard, "_lease_confirmed_at", 0.0)
+    replica_guard._lease_held_by = None
+    replica_guard._lease_confirmed_at = 0.0
     yield replica_guard
     if hasattr(replica_guard, "_lease_held_by"):
         replica_guard._lease_held_by = saved

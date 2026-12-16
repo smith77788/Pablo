@@ -85,7 +85,9 @@ def test_reencrypt_never_touches_current_plain_or_unreadable(env):
 def test_setting_explicit_key_keeps_bot_token_key_readable(env):
     """Переход с «ключа из токена бота» на отдельный ключ не теряет данные."""
     bot = "1234567890:AAH" + "x" * 32
-    tv = env(MANAGER_BOT_TOKEN=bot)
+    # Шифровать ключом из токена бота больше нельзя, поэтому прежнюю строку
+    # собираем тем же ключом напрямую: sha256 от той же строки.
+    tv = env(TOKEN_ENCRYPTION_KEY=bot)
     enc = tv.encrypt_token("legacy-session")
     tv = env(MANAGER_BOT_TOKEN=bot, TOKEN_ENCRYPTION_KEY="separate-key-0123456789")
     assert tv.decrypt_token(enc) == "legacy-session"

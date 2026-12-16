@@ -159,16 +159,16 @@ async function hmBuy() {
     }
     txt('hmBody', `<div class="card" style="margin:12px 16px;padding:14px">
       <div style="font-weight:600;margin-bottom:8px">💳 Счёт на подключение</div>
-      <div style="font-size:13px;color:var(--hint);line-height:1.6">
+      <div style="font-size:var(--fs-md);color:var(--hint);line-height:1.6">
         Переведите <b>ровно</b> ${esc(String(r.amount_usdt))} USDT (TRC-20) на адрес ниже.
         Сумма с копейками закреплена за вашим счётом — по ней платёж и узнаётся,
         поэтому не округляйте её.
       </div>
       <div style="display:flex;align-items:center;gap:8px;margin-top:10px">
-        <code style="word-break:break-all;font-size:12px;flex:1">${esc(String(r.wallet))}</code>
+        <code style="word-break:break-all;font-size:var(--fs-sm);flex:1">${esc(String(r.wallet))}</code>
         <button class="btn btn-s" style="flex:0 0 auto" onclick="hmCopyWallet('${escJs(String(r.wallet))}')">Копировать</button>
       </div>
-      <div style="font-size:12px;color:var(--hint);margin-top:10px">Доступ включится сам, когда перевод подтвердится в сети. Счёт: ${esc(String(r.reference || ''))}</div>
+      <div style="font-size:var(--fs-sm);color:var(--hint);margin-top:10px">Доступ включится сам, когда перевод подтвердится в сети. Счёт: ${esc(String(r.reference || ''))}</div>
       <button class="btn btn-s" style="width:100%;margin-top:12px" onclick="loadHostMarket()">Проверить доступ</button>
     </div>`);
   } catch (e) {
@@ -265,12 +265,12 @@ function _hmLocked(st) {
   return `<div class="card" style="margin:12px 16px;padding:16px;text-align:center">
     <div style="font-size:34px">🖥</div>
     <div style="font-weight:600;margin:6px 0 4px">Серверы и прокси</div>
-    <div style="font-size:13px;color:var(--hint);line-height:1.6">
+    <div style="font-size:var(--fs-md);color:var(--hint);line-height:1.6">
       Отдельный модуль: берите в аренду сервер или прокси у других владельцев —
       или сдавайте свои и получайте за это оплату. Плата за модуль разовая.
     </div>
     <div style="font-weight:600;margin:12px 0 2px">${esc(hmPrice(st.price_usd))}</div>
-    <div style="font-size:12px;color:var(--hint)">один раз, без подписки</div>
+    <div style="font-size:var(--fs-sm);color:var(--hint)">один раз, без подписки</div>
     <button class="btn btn-p" id="hmBuyBtn" style="margin-top:12px" onclick="hmBuy()">Подключить модуль</button>
   </div>`;
 }
@@ -288,18 +288,18 @@ function _hmOfferRow(o, mine) {
   const sub = [hmKindRu(o.kind), hmPrice(o.price_usd, o.period), spec]
     .filter(Boolean).join(' · ');
   const act = mine
-    ? `<button class="btn btn-s" style="padding:6px 10px;font-size:12px" onclick="hmToggleOffering(${Number(o.id)},${o.is_active ? 'false' : 'true'})">${o.is_active ? 'Снять' : 'Показать'}</button>`
-    : `<button class="btn btn-p" style="padding:6px 10px;font-size:12px" onclick="hmRentWithUnits(${Number(o.id)},'${escJs(String(o.title || ''))}',1)">Арендовать</button>`;
+    ? `<button class="btn btn-s" style="padding:6px 10px;font-size:var(--fs-sm)" onclick="hmToggleOffering(${Number(o.id)},${o.is_active ? 'false' : 'true'})">${o.is_active ? 'Снять' : 'Показать'}</button>`
+    : `<button class="btn btn-p" style="padding:6px 10px;font-size:var(--fs-sm)" onclick="hmRentWithUnits(${Number(o.id)},'${escJs(String(o.title || ''))}',1)">Арендовать</button>`;
   return `<div class="li" style="display:block;padding:11px 14px">
     <div style="display:flex;align-items:center;gap:10px">
       <div class="ava">${esc(hmKindRu(o.kind).slice(0, 2))}</div>
       <div class="li-body">
-        <div class="li-name">${esc(String(o.title || 'Без названия'))}${mine && !o.is_active ? ' <span style="color:var(--hint);font-size:12px">(снято)</span>' : ''}</div>
+        <div class="li-name">${esc(String(o.title || 'Без названия'))}${mine && !o.is_active ? ' <span style="color:var(--hint);font-size:var(--fs-sm)">(снято)</span>' : ''}</div>
         <div class="li-sub">${esc(sub)}</div>
       </div>
       ${act}
     </div>
-    ${o.description ? `<div style="font-size:12px;color:var(--hint);margin-top:6px">${esc(String(o.description))}</div>` : ''}
+    ${o.description ? `<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:6px">${esc(String(o.description))}</div>` : ''}
   </div>`;
 }
 
@@ -333,12 +333,12 @@ function _hmRentalRow(r, asProvider) {
   // отвергнет, не рисуем: отказ на нажатие читается как поломка.
   let acts = '';
   if (asProvider && r.status === 'pending') {
-    acts = `<button class="btn btn-p" style="padding:6px 10px;font-size:12px" onclick="hmRentalStatus(${Number(r.id)},'active',true)">Подтвердить</button>
-            <button class="btn btn-s" style="padding:6px 10px;font-size:12px" onclick="hmRentalStatus(${Number(r.id)},'rejected',true)">Отклонить</button>`;
+    acts = `<button class="btn btn-p" style="padding:6px 10px;font-size:var(--fs-sm)" onclick="hmRentalStatus(${Number(r.id)},'active',true)">Подтвердить</button>
+            <button class="btn btn-s" style="padding:6px 10px;font-size:var(--fs-sm)" onclick="hmRentalStatus(${Number(r.id)},'rejected',true)">Отклонить</button>`;
   } else if (asProvider && r.status === 'active') {
-    acts = `<button class="btn btn-s" style="padding:6px 10px;font-size:12px" onclick="hmRentalStatus(${Number(r.id)},'ended',true)">Завершить</button>`;
+    acts = `<button class="btn btn-s" style="padding:6px 10px;font-size:var(--fs-sm)" onclick="hmRentalStatus(${Number(r.id)},'ended',true)">Завершить</button>`;
   } else if (!asProvider && r.status === 'pending') {
-    acts = `<button class="btn btn-s" style="padding:6px 10px;font-size:12px" onclick="hmRentalStatus(${Number(r.id)},'cancelled',false)">Отменить</button>`;
+    acts = `<button class="btn btn-s" style="padding:6px 10px;font-size:var(--fs-sm)" onclick="hmRentalStatus(${Number(r.id)},'cancelled',false)">Отменить</button>`;
   }
   return `<div class="li" style="display:block;padding:11px 14px">
     <div style="display:flex;align-items:center;gap:10px">
@@ -385,7 +385,7 @@ function _hmNewForm(st) {
       </div>
       <input id="hmNewRegion" class="inp" placeholder="Регион: Германия, Москва…" maxlength="60">
       <textarea id="hmNewDesc" class="inp" rows="2" placeholder="Что входит: диски, трафик, доступ" maxlength="600"></textarea>
-      ${st.device_exec_enabled ? `<label class="chk-row" style="display:flex;align-items:center;gap:8px;font-size:13px"><input type="checkbox" id="hmNewCompute"> Разрешить вычисления на моём устройстве</label>` : ''}
+      ${st.device_exec_enabled ? `<label class="chk-row" style="display:flex;align-items:center;gap:8px;font-size:var(--fs-md)"><input type="checkbox" id="hmNewCompute"> Разрешить вычисления на моём устройстве</label>` : ''}
       <button class="btn btn-p" onclick="hmCreateOffering()">Выставить на витрину</button>
     </div>
   </details>`;
@@ -399,6 +399,6 @@ function _hmAdmin(st) {
       <input id="hmPriceInp" class="inp" type="number" min="1" step="1" value="${esc(String(st.price_usd || ''))}" style="flex:1">
       <button class="btn btn-s" onclick="hmSetPrice()">Сохранить</button>
     </div>
-    <div style="font-size:12px;color:var(--hint);margin-top:6px">Цена в USD, разовая плата за доступ к модулю.</div>
+    <div style="font-size:var(--fs-sm);color:var(--hint);margin-top:6px">Цена в USD, разовая плата за доступ к модулю.</div>
   </div>`;
 }

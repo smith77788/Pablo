@@ -4,7 +4,7 @@
 «мы мобильное приложение в первую очередь». Отсюда два свойства, которые
 держит этот файл: слой плотности подключён для всех тем и стоит в каскаде
 там, где побеждает, а ужатые кнопки, чипы и поля не стали меньше пальца
-(кнопка и поле — от 34 px, чип и мини-кнопка — от 30 px), в том числе в теме
+(кнопка и поле — от 34 px, чип — от 32 px, мини-кнопка — от 30 px), в том числе в теме
 «Ева», которая ужимает сильнее.
 """
 from __future__ import annotations
@@ -22,10 +22,9 @@ EVA = (MINI / "theme_eva.css").read_text(encoding="utf-8")
 def test_density_layer_is_linked_for_every_theme_in_the_right_place():
     i_kit = HTML.index('href="ui_kit.css"')
     i_den = HTML.index('<link rel="stylesheet" href="density.css">')
-    i_eva = HTML.index('href="theme_eva.css"')
-    # После основных стилей и ui_kit (иначе проигрывает при равной
-    # специфичности), но до «Евы» — у неё своя, более плотная раскладка.
-    assert HTML.rindex("</style>", 0, i_kit) < i_kit < i_den < i_eva
+    # После основных стилей и ui_kit — иначе проигрывает при равной
+    # специфичности. «Ева» подключается динамически и сильнее по специфичности.
+    assert HTML.rindex("</style>", 0, i_kit) < i_kit < i_den
     # Слой не привязан к теме: ни одного правила под data-theme / data-skin.
     assert "data-theme" not in DENSITY and "data-skin" not in DENSITY
 
@@ -47,7 +46,7 @@ def _min_height(sel_tail: str, css: str):
 
 
 def test_tap_targets_are_not_smaller_than_a_finger():
-    floors = {"btn": 34, "inp": 34, "sel": 34, "chip": 30, "lf-chip": 30, "btn-mini": 30,
+    floors = {"btn": 34, "inp": 34, "sel": 34, "chip": 32, "lf-chip": 32, "btn-mini": 30,
               "seg-opt": 30}
     seen = 0
     for css in (DENSITY, EVA):
