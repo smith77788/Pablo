@@ -187,7 +187,7 @@ async function _vaLoadList() {
   _vaListTotal = Number(d.total) || 0;
   _vaListHasMore = !!d.has_more;
   _vaListPage = Number(d.page) || 0;
-  let h = '<div class="lst" style="padding:12px 14px;font-size:13px;line-height:1.5;color:var(--hint)">' +
+  let h = '<div class="lst" style="padding:12px 14px;font-size:var(--fs-md);line-height:1.5;color:var(--hint)">' +
     'Выберите канал и поставьте администратора. Он сам разберётся в нише канала, составит контент-план, ' +
     'будет писать и публиковать посты под рост аудитории и заявки, следить за статистикой и присылать ' +
     'вам отчёт раз в сутки. Степень самостоятельности выбираете вы.</div>';
@@ -198,7 +198,7 @@ async function _vaLoadList() {
   // №1 «тишины», и она общая для всех каналов: показываем заметным баннером.
   if (d.network && d.network.ai_ready === false && d.network.ai_note) {
     h += '<div class="lst" style="padding:12px 14px;margin-top:8px;border-left:3px solid var(--red,#ef4444);' +
-      'background:var(--bg2);font-size:13px;line-height:1.5">⚠️ ' + esc(d.network.ai_note) + '</div>';
+      'background:var(--bg2);font-size:var(--fs-md);line-height:1.5">⚠️ ' + esc(d.network.ai_note) + '</div>';
   }
   h += _vaNetworkHtml(d.network);
   h += _vaDraftsHtml(d.drafts || [], 'list');
@@ -320,19 +320,19 @@ function _vaNetworkHtml(n) {
   };
   let h = '<div class="sec">Сеть каналов</div><div class="lst" style="padding:2px 0 8px">' +
     '<div class="kpi-row">' +
-      kpi(_vaNum(n.admins_active) + '<span style="font-size:13px;color:var(--hint)">/' + _vaNum(n.admins_installed) + '</span>', 'ведут каналы') +
+      kpi(_vaNum(n.admins_active) + '<span style="font-size:var(--fs-md);color:var(--hint)">/' + _vaNum(n.admins_installed) + '</span>', 'ведут каналы') +
       kpi(_vaNum(n.posts_7d), 'постов за неделю') +
       kpi(n.avg_views_7d ? _vaNum(n.avg_views_7d) : '—', 'средний охват') +
       kpi(n.members_total ? _vaNum(n.members_total) : '—', 'подписчиков') +
     '</div>';
   if (n.pending_drafts) {
-    h += '<div style="padding:6px 14px;font-size:13px">📝 Ждут вашего решения: <b>' + _vaNum(n.pending_drafts) + '</b></div>';
+    h += '<div style="padding:6px 14px;font-size:var(--fs-md)">📝 Ждут вашего решения: <b>' + _vaNum(n.pending_drafts) + '</b></div>';
   }
   if (n.prewritten) {
-    h += '<div style="padding:6px 14px;font-size:13px">✍️ Готово постов впрок: <b>' + _vaNum(n.prewritten) + '</b></div>';
+    h += '<div style="padding:6px 14px;font-size:var(--fs-md)">✍️ Готово постов впрок: <b>' + _vaNum(n.prewritten) + '</b></div>';
   }
   if (n.ai_waiting) {
-    h += '<div style="padding:6px 14px;font-size:13px;color:var(--hint)">⏳ Ждут сброса лимита ИИ: <b>' +
+    h += '<div style="padding:6px 14px;font-size:var(--fs-md);color:var(--hint)">⏳ Ждут сброса лимита ИИ: <b>' +
       _vaNum(n.ai_waiting) + '</b> ' + plural(n.ai_waiting, 'канал', 'канала', 'каналов') +
       '. Это не сбой: продолжат сами, вмешиваться не нужно.</div>';
   }
@@ -341,7 +341,7 @@ function _vaNetworkHtml(n) {
   if (n.top_pillars && n.top_pillars.length) {
     h += '<div class="sec">Что заходит по сети</div><div class="lst" style="padding:10px 14px">' +
       n.top_pillars.map(function (p) {
-        return '<div style="display:flex;justify-content:space-between;font-size:13px;padding:4px 0;border-bottom:1px solid var(--sep)">' +
+        return '<div style="display:flex;justify-content:space-between;font-size:var(--fs-md);padding:4px 0;border-bottom:1px solid var(--sep)">' +
           '<span>' + esc(p.pillar) + '</span>' +
           '<span style="color:var(--hint)">' + _vaNum(p.avg_views) + ' просм. · ' + p.posts + ' ' + plural(p.posts, 'пост', 'поста', 'постов') + '</span></div>';
       }).join('') + '</div>';
@@ -406,9 +406,9 @@ function _vaDraftsHtml(drafts, ctx, firstPage = true) {
     const reasons = (x.reasons || []).length
       ? '<div style="margin-top:8px;color:var(--orange,#fb923c)">✍️ ' + x.reasons.map(esc).join('<br>✍️ ') + '</div>' : '';
     return '<div class="lst" style="padding:12px 14px">' +
-      '<div style="font-size:12px;color:var(--hint);margin-bottom:6px">' + esc(x.title || '') +
+      '<div style="font-size:var(--fs-sm);color:var(--hint);margin-bottom:6px">' + esc(x.title || '') +
         (x.pillar ? ' · ' + esc(x.pillar) : '') + '</div>' +
-      '<div id="vaBody' + ctx + '-' + x.id + '"' + (x.media_id ? ' data-media="1"' : '') + ' style="white-space:pre-wrap;font-size:14px;line-height:1.45">' + esc(x.body) + '</div>' + reasons +
+      '<div id="vaBody' + ctx + '-' + x.id + '"' + (x.media_id ? ' data-media="1"' : '') + ' style="white-space:pre-wrap;font-size:var(--fs-base);line-height:1.45">' + esc(x.body) + '</div>' + reasons +
       (x.media_id ? '<div style="margin-top:8px">Фото: ' + esc(x.media_description || '') +
         '<button class="btn btn-s" onclick="vaMediaPreview(\'' + esc(x.channel_id) + '\',' + Number(x.media_id) + ',this)">Показать фото</button></div>' : '') +
       // Три кнопки в один ряд при 360px не помещались: «Опубликовать» ломалось
@@ -453,7 +453,7 @@ function vaDraftEdit(id, ctx) {
   // постом оставляли полэкрана пустоты, а длинный всё равно приходилось крутить.
   const rows = Math.min(18, Math.max(5, was.split('\n').length + Math.ceil(was.length / 40)));
   box.innerHTML = '<textarea id="vaEd' + ctx + '-' + id + '" rows="' + rows + '" maxlength="4096" oninput="vaEdCount(' + id + ',\'' + ctx + '\')" style="width:100%;background:var(--bg3);' +
-    'border:1px solid var(--border-input);border-radius:var(--radius);padding:10px 12px;font-size:14px;line-height:1.45;' +
+    'border:1px solid var(--border-input);border-radius:var(--radius);padding:10px 12px;font-size:var(--fs-base);line-height:1.45;' +
     'color:var(--text);font-family:inherit;resize:vertical">' + esc(was) + '</textarea>' +
     '<div class="field-note" id="vaEdN' + ctx + '-' + id + '"></div>';
   acts.innerHTML = '<button class="btn btn-p" style="width:100%" onclick="_vaDraftCtx=\'' + ctx + '\';vaDraftAct(' + id + ',\'publish\')">✅ Опубликовать правку</button>' +
@@ -499,9 +499,9 @@ const _VA_WHY = [['offtopic', 'Не по теме'], ['ads', 'Слишком р�
 function vaDraftWhy(id, ctx) {
   const box = document.getElementById('vaWhy' + id);
   if (!box) return vaDraftAct(id, 'reject');
-  box.innerHTML = '<div style="font-size:12px;color:var(--hint);margin:10px 0 6px">Почему пропускаете? Администратор учтёт это в следующих постах.</div>' +
+  box.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint);margin:10px 0 6px">Почему пропускаете? Администратор учтёт это в следующих постах.</div>' +
     '<div style="display:flex;flex-wrap:wrap;gap:6px">' + _VA_WHY.map(function (w) {
-      return '<button class="btn btn-s" style="padding:6px 10px;font-size:12px" onclick="_vaDraftCtx=\'' + ctx + '\';vaDraftAct(' + id + ',\'reject\',\'' + w[0] + '\',\'' + ctx + '\')">' + w[1] + '</button>';
+      return '<button class="btn btn-s" style="padding:6px 10px;font-size:var(--fs-sm)" onclick="_vaDraftCtx=\'' + ctx + '\';vaDraftAct(' + id + ',\'reject\',\'' + w[0] + '\',\'' + ctx + '\')">' + w[1] + '</button>';
     }).join('') + '</div>';
 }
 
@@ -571,7 +571,7 @@ function _vaTz(cur) {
 }
 
 function _vaInstallHtml(ch, s) {
-  return '<div class="lst" style="padding:14px;font-size:13px;line-height:1.5">' +
+  return '<div class="lst" style="padding:14px;font-size:var(--fs-md);line-height:1.5">' +
       '<b>' + esc(ch.title || ch.username || '') + '</b><br><br>' +
       'Администратор сам изучит канал: название, описание, подписчиков и уже вышедшие посты. ' +
       'Если канал пустой — определит нишу по названию и начнёт с поста-знакомства. ' +
@@ -595,7 +595,7 @@ function _vaReportHtml(r, s) {
   const delta = (r.members_delta_7d === null || r.members_delta_7d === undefined) ? '' :
     ' <span style="color:' + (r.members_delta_7d >= 0 ? 'var(--green)' : 'var(--red,#ef4444)') + '">(' +
     (r.members_delta_7d >= 0 ? '+' : '') + r.members_delta_7d + ' за неделю)</span>';
-  let h = '<div class="sec">Статистика</div><div class="lst" style="padding:12px 14px;font-size:13px;line-height:1.7">' +
+  let h = '<div class="sec">Статистика</div><div class="lst" style="padding:12px 14px;font-size:var(--fs-md);line-height:1.7">' +
     'Подписчиков: <b>' + (r.members !== null && r.members !== undefined ? _vaNum(r.members) : (s.members_count ? _vaNum(s.members_count) : '—')) + '</b>' + delta + '<br>' +
     'Постов за неделю: <b>' + _vaNum(r.posts_7d) + '</b>' + (r.avg_views_7d ? ', в среднем <b>' + _vaNum(r.avg_views_7d) + '</b> ' + plural(r.avg_views_7d, 'просмотр', 'просмотра', 'просмотров') : '') + '<br>' +
     'Всего постов в памяти: ' + _vaNum(r.posts_total);
@@ -638,7 +638,7 @@ function _vaControlHtml(control) {
     '<div class="field-note" style="margin:0 0 8px">Знания, стратегия, источники, план, аккаунты, операции, редактор и обучение проверяются вместе.</div>' +
     (score === null ? '' : '<div class="lst" style="padding:12px 14px;margin-bottom:8px">' +
       '<b>Проверки без предупреждений: ' + score + ' %</b><br>' +
-      '<span style="font-size:12px;color:var(--hint)">Требуют внимания: ' + _vaNum(summary.warnings || 0) +
+      '<span style="font-size:var(--fs-sm);color:var(--hint)">Требуют внимания: ' + _vaNum(summary.warnings || 0) +
       ' из ' + _vaNum(summary.total || cards.length) + '.</span></div>') +
     '<div class="lst">';
   cards.slice(0, 4).forEach(function (card) {
@@ -685,7 +685,7 @@ function _vaBriefHtml(b) {
   if ((b.objections || []).length) rows.push('<b>Возражения:</b> ' + b.objections.map(esc).join('; '));
   if ((b.triggers || []).length) rows.push('<b>Что приводит к заявке:</b> ' + b.triggers.map(esc).join('; '));
   if (!rows.length) return '';
-  return '<div class="sec">Как администратор понял нишу</div><div class="lst" style="padding:12px 14px;font-size:13px;line-height:1.6">' +
+  return '<div class="sec">Как администратор понял нишу</div><div class="lst" style="padding:12px 14px;font-size:var(--fs-md);line-height:1.6">' +
     rows.join('<br>') + '</div>';
 }
 
@@ -709,9 +709,9 @@ function _vaBusinessHtml(b) {
   // посмотреть, как идут дела. В свёрнутом виде справа видно, сколько заполнено.
   const bizDone = _VA_BIZ_KEYS.filter(function (k) { return b[k[0]]; }).length;
   return '<details class="acc-actions" style="margin:0 0 12px;background:var(--bg3);border-radius:12px">' +
-    '<summary style="cursor:pointer;font-size:14px;font-weight:500;padding:12px 12px;display:flex;align-items:center;gap:8px">' +
+    '<summary style="cursor:pointer;font-size:var(--fs-base);font-weight:500;padding:12px 12px;display:flex;align-items:center;gap:8px">' +
       '<span style="flex:1;min-width:0">💼 Бизнес</span>' +
-      '<span style="font-size:12px;color:var(--hint);font-weight:400;white-space:nowrap">' +
+      '<span style="font-size:var(--fs-sm);color:var(--hint);font-weight:400;white-space:nowrap">' +
         (bizDone ? bizDone + ' из ' + _VA_BIZ_KEYS.length : 'не заполнено') + '</span>' +
       '<span class="acc-chev" style="color:var(--hint)">▾</span>' +
     '</summary>' +
@@ -815,9 +815,9 @@ function _vaRefHtml(r) {
     if (!le.summary && !le.style) rows.push('<span style="color:var(--hint)">Разбор подачи не получен — пока учитываю только цифры.</span>');
     body = rows.join('<br>');
   }
-  return '<div class="lst" style="padding:12px 14px;font-size:13px;line-height:1.55">' +
+  return '<div class="lst" style="padding:12px 14px;font-size:var(--fs-md);line-height:1.55">' +
     '<div style="display:flex;justify-content:space-between;gap:8px;align-items:center;margin-bottom:6px">' +
-      '<b>' + esc(r.label || ('@' + r.username)) + (r.private ? ' 🔒' : '') + '</b><span style="font-size:12px;color:var(--hint)">' + esc(r.kind_label) + '</span></div>' +
+      '<b>' + esc(r.label || ('@' + r.username)) + (r.private ? ' 🔒' : '') + '</b><span style="font-size:var(--fs-sm);color:var(--hint)">' + esc(r.kind_label) + '</span></div>' +
     (r.focus ? '<div style="margin-bottom:8px;color:var(--hint)">Ваш ориентир: ' + esc(r.focus) + '</div>' : '') + body +
     '<div style="display:flex;gap:8px;margin-top:10px">' +
       '<button class="btn btn-s" style="flex:1;padding:6px" onclick="vaRefAct(' + r.id + ',\'refresh\')">🔄 Изучить заново</button>' +
@@ -868,7 +868,7 @@ function _vaChannelHtml(d) {
     return '<div role="status" class="lst" style="padding:12px 14px;color:var(--orange,#fb923c)">' + esc(warning) +
       ' <button class="btn btn-s" onclick="_vaLoadChannel()">Повторить</button></div>';
   }).join('');
-  h += '<div class="lst" style="padding:14px;font-size:13px;line-height:1.6">' +
+  h += '<div class="lst" style="padding:14px;font-size:var(--fs-md);line-height:1.6">' +
     '<b>' + esc(ch.title || ch.username || '') + '</b><br>' + state +
     (s.enabled && s.setup_done ? '<br>Следующий пост: <b>' + _vaWhen(s.next_post_at) + '</b>' : '') +
     (s.last_post_at ? '<br>Последний пост: ' + _vaWhen(s.last_post_at) : '') +
@@ -882,7 +882,7 @@ function _vaChannelHtml(d) {
     [ch.title, s.topic].filter(Boolean).join(' '));
   const hasNewsSources = (d.references || []).some(function (ref) { return ref.kind === 'competitor'; });
   if (isNewsChannel && !hasNewsSources) {
-    h += '<div class="lst" role="status" style="padding:12px 14px;margin-top:8px;color:var(--orange,#fb923c);font-size:13px;line-height:1.5">' +
+    h += '<div class="lst" role="status" style="padding:12px 14px;margin-top:8px;color:var(--orange,#fb923c);font-size:var(--fs-md);line-height:1.5">' +
       'Для свежих новостных черновиков добавьте публичные каналы-источники во вкладке «Знания». Без свежего повода администратор пропустит публикацию, а не заменит её советами или выдуманными новостями. ' +
       '<button class="btn btn-s" onclick="vaSelectTab(\'knowledge\')">Добавить источник</button></div>';
   }
@@ -899,7 +899,7 @@ function _vaChannelHtml(d) {
   h += '<div class="sec">Контент-план</div><div class="lst">' + (plan.length ? plan.slice(0, 14).map(function (p) {
     return '<div class="li"><div class="li-body"><div class="li-name">' + esc(p.pillar || 'Пост') + '</div>' +
       '<div class="li-sub">' + _vaWhen(p.slot_at) + (p.topic ? ' · ' + esc(p.topic) : '') + '</div></div></div>';
-  }).join('') : '<div style="padding:14px;color:var(--hint);font-size:13px">План появится после того, как администратор изучит канал.</div>') + '</div>';
+  }).join('') : '<div style="padding:14px;color:var(--hint);font-size:var(--fs-md)">План появится после того, как администратор изучит канал.</div>') + '</div>';
   // Настройки шли одной простынёй из двадцати полей, и кнопка «Сохранить»
   // лежала в самом низу — на телефоне до неё четыре пролистывания. Сверху
   // оставили то, ради чего на экран заходят (о проекте, куда вести клиентов,
@@ -915,7 +915,7 @@ function _vaChannelHtml(d) {
     }).join('') + '</select><div class="field-note">Действует при включённой общей стратегии. Она задаёт единый ресурс для перехода; голос канала сохраняется.</div></div>' +
     '<div class="field"><label>О проекте своими словами</label><textarea id="vaProject" rows="3" maxlength="2000">' + esc(s.project_info) + '</textarea></div>' +
     '<div class="field"><label>Куда вести клиентов</label><input id="vaContact" maxlength="200" value="' + esc(s.lead_contact) + '" placeholder="@manager, сайт или номер">' +
-      '<div style="font-size:12px;color:var(--hint);margin-top:4px">Укажите @основной канал, заведённый в Infragram, и в каждом посте будет своя ссылка-приглашение: администратор посчитает, сколько людей пришло с какого поста.</div></div>' +
+      '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:4px">Укажите @основной канал, заведённый в Infragram, и в каждом посте будет своя ссылка-приглашение: администратор посчитает, сколько людей пришло с какого поста.</div></div>' +
     _vaBusinessHtml(s.business || {}) +
     '<details class="acc-actions" style="margin:0 0 12px"><summary style="padding:12px;cursor:pointer">Расписание и самостоятельность</summary>' +
     '<div style="display:flex;gap:10px">' +
@@ -938,9 +938,9 @@ function _vaChannelHtml(d) {
       _vaOpt('en', s.lang || '', 'Английский') + '</select>' +
       '<div class="field-note">Все посты будут писаться строго на выбранном языке.</div></div>' +
     '</details><details class="acc-actions" style="margin:0 0 12px;background:var(--bg3);border-radius:12px">' +
-      '<summary style="cursor:pointer;font-size:14px;font-weight:500;padding:12px 12px;display:flex;align-items:center;gap:8px">' +
+      '<summary style="cursor:pointer;font-size:var(--fs-base);font-weight:500;padding:12px 12px;display:flex;align-items:center;gap:8px">' +
         '<span style="flex:1;min-width:0">📝 Как писать</span>' +
-        '<span style="font-size:12px;color:var(--hint);font-weight:400;white-space:nowrap">заполнил сам</span>' +
+        '<span style="font-size:var(--fs-sm);color:var(--hint);font-weight:400;white-space:nowrap">заполнил сам</span>' +
         '<span class="acc-chev" style="color:var(--hint)">▾</span>' +
       '</summary>' +
       '<div style="padding:0 12px 2px">' +
@@ -952,7 +952,7 @@ function _vaChannelHtml(d) {
         '<div class="field"><label>Рубрики и доли</label><textarea id="vaPillars" rows="4">' +
           esc((d.pillars || []).map(function (p) { return p.name + ': ' + p.weight; }).join('\n')) + '</textarea>' +
           '<div class="field-note">Одна на строку, доля 1–10. Администратор сам подстраивает доли по просмотрам.</div></div>' +
-        '<label style="display:flex;gap:8px;align-items:center;font-size:13px;margin:4px 0 12px">' +
+        '<label style="display:flex;gap:8px;align-items:center;font-size:var(--fs-md);margin:4px 0 12px">' +
           '<input type="checkbox" id="vaTune"' + (s.auto_tune ? ' checked' : '') + '> Подстраивать рубрики по статистике</label>' +
       '</div>' +
     '</details>' +
@@ -965,7 +965,7 @@ function _vaChannelHtml(d) {
   h += '</section>';
   const ev = d.events || [];
   if (ev.length) {
-    h += '<details class="acc-actions"><summary style="padding:12px;cursor:pointer">Журнал администратора</summary><div class="lst" style="padding:10px 14px;font-size:12px;line-height:1.6">' +
+    h += '<details class="acc-actions"><summary style="padding:12px;cursor:pointer">Журнал администратора</summary><div class="lst" style="padding:10px 14px;font-size:var(--fs-sm);line-height:1.6">' +
       ev.map(function (e) { return '<div><span style="color:var(--hint)">' + _vaWhen(e.at) + '</span> · ' + esc(e.text) + '</div>'; }).join('') +
       '</div></details>';
   }
@@ -974,7 +974,7 @@ function _vaChannelHtml(d) {
 
 function _vaMediaHtml(cid) {
   return '<details class="acc-actions"><summary style="padding:14px;cursor:pointer">Изображения для постов</summary>' +
-    '<div class="lst" style="padding:14px;font-size:13px;line-height:1.5">' +
+    '<div class="lst" style="padding:14px;font-size:var(--fs-md);line-height:1.5">' +
     'Отправьте основному боту фотографию с подписью:<br><code style="overflow-wrap:anywhere">/va_photo ' + esc(cid) +
     ' описание изображения</code><br>Добавляйте только свои или разрешённые для публикации фото. ' +
     'Отправка разрешает использовать фото в этом канале. Описание должно точно отражать изображение. ' +
@@ -1111,7 +1111,7 @@ async function vaLoadStrategy() {
 function _vaStrategyHtml(s) {
   const b = s.business || {};
   return '<div class="lst" style="padding:16px;line-height:1.6;background:linear-gradient(135deg,var(--bg2),var(--bg3))">' +
-    '<b>Одна цель. Разные голоса.</b><br><span style="font-size:13px;color:var(--hint)">Каналы знакомят, объясняют и укрепляют доверие. ' +
+    '<b>Одна цель. Разные голоса.</b><br><span style="font-size:var(--fs-md);color:var(--hint)">Каналы знакомят, объясняют и укрепляют доверие. ' +
     'Переходы ведут в выбранный ресурс. Стратегия применяется к следующим планам и новым текстам; готовые черновики проверяйте отдельно.</span></div>' +
     '<div class="lst" style="padding:14px"><label style="display:flex;align-items:center;gap:10px">' +
     '<input type="checkbox" id="vaNetEnabled"' + (s.enabled ? ' checked' : '') + '> Единая стратегия включена</label>' +

@@ -1,0 +1,143 @@
+"""Коллективный разум и команда агентов на ЖИВОЙ базе.
+
+ИИ здесь подменён (`ai_gateway.complete`) — проверяется не модель, а то, что
+система делает вокруг неё: что сохраняется, что отбрасывается, что
+применяется и сколько раз.
+
+Доказываем:
+  1. Сообщения сохраняются только длинные и по одному разу; без отмеченных
+     разделов список разрешённых топиков пуст.
+  2. Знание без ссылки на исходное сообщение отбрасывается; принятое ложится
+     в базу с источниками и авторами, автор попадает в каталог опыта;
+     сообщения помечаются разобранными, только если модель ответила.
+  3. Ответ /ask: номера источников — только из выданных.
+  4. Агент не кладёт одно предложение дважды; применение — ровно один раз;
+     закрытие устаревшего объявления реально его закрывает.
+  5. «Авто» применяет само только безопасное; планировщик не трогает агента
+     без включённых настроек и агента «только по кнопке».
+"""
+from __future__ import annotations
+
+import json
+
+from tests.test_community_builder_deploy_postgres import (  # noqa: F401 — фикстуры
+    _run, community, pool,
+)
+
+
+def _fake_ai(monkeypatch, answer):
+    from services import ai_gateway
+    calls = []
+
+    async def fake(prompt, **kw):
+        calls.append(prompt)
+        return answer(prompt) if callable(answer) else answer
+
+    monkeypatch.setattr(ai_gateway, "complete", fake)
+    return calls
+
+
+def test_capture_is_selective_and_idempotent(pool, community):
+    from services import community_brain as brain
+    cid = community["id"]
+    assert _run(brain.brain_threads(pool, cid, {})) == set()
+    long = "Прогрев аккаунта перед рекламой: три дня активности, потом медленный старт бюджета."
+    assert _run(brain.capture(pool, cid, thread_id=5, message_id=1, author_tg=11, author_name="Анна", text=long))
+    assert not _run(brain.capture(pool, cid, thread_id=5, message_id=1, author_tg=11, author_name="Анна", text=long))
+    assert not _run(brain.capture(pool, cid, thread_id=5, message_id=2, author_tg=11, author_name="Анна", text="ок"))
+    assert not _run(brain.capture(pool, cid, thread_id=5, message_id=3, author_tg=11, author_name="Анна",
+                                  text="/find " + long))
+    assert _run(pool.fetchval("SELECT COUNT(*) FROM cb_brain_messages WHERE community_id=$1", cid)) == 1
+
+
+def test_extraction_requires_sources_and_feeds_experts(pool, community, monkeypatch):
+    from services import community_brain as brain
+    from services import community_society as soc
+    cid = community["id"]
+    _run(soc.touch_member(pool, cid, 11, username="anna", full_name="Анна", joined=True))
+    for i, t in enumerate([
+        "Как прогревать аккаунт перед запуском рекламы, чтобы не словить ограничение?",
+        "Прогрев: три дня обычной активности, потом бюджет с минимальной ставки и рост на 20% в сутки.",
+    ], start=10):
+        _run(brain.capture(pool, cid, thread_id=None, message_id=i, author_tg=11, author_name="Анна", text=t))
+    com = _run(__import__("services.community_builder", fromlist=["x"]).get_community(pool, community["owner_id"], cid))
+    _fake_ai(monkeypatch, None)
+    assert _run(brain.extract(pool, com)) == []
+    assert _run(pool.fetchval("SELECT COUNT(*) FROM cb_brain_messages WHERE community_id=$1 AND processed_at IS NULL",
+                              cid)) == 2, "модель молчала — сообщения остаются на разбор"
+    body = "Прогрев аккаунта: три дня обычной активности, затем запуск с минимальной ставкой и рост бюджета " \
+           "не больше чем на 20% в сутки. Резкий старт чаще всего приводит к ограничениям."
+    _fake_ai(monkeypatch, json.dumps([
+        {"title": "Прогрев аккаунта перед рекламой", "body": body, "tags": ["реклама"], "sources": [1, 2]},
+        {"title": "Выдумка без источника", "body": body, "tags": [], "sources": []},
+        {"title": "Источник вне выдачи", "body": body, "tags": [], "sources": [99]},
+    ], ensure_ascii=False))
+    cands = _run(brain.extract(pool, com))
+    assert [c["title"] for c in cands] == ["Прогрев аккаунта перед рекламой"]
+    assert len(cands[0]["sources"]) == 2 and cands[0]["contributors"] == [11]
+    assert cands[0]["sources"][0]["link"].startswith("https://t.me/c/")
+    art = _run(brain.save_candidate(pool, cid, cands[0]))
+    row = _run(pool.fetchrow("SELECT sources, contributors, source FROM cb_kb_articles WHERE id=$1", art["id"]))
+    assert row["source"] == "brain" and list(row["contributors"]) == [11]
+    assert len(json.loads(row["sources"])) == 2
+    ex = _run(brain.experts(pool, cid))
+    assert ex and ex[0]["tg_user_id"] == 11 and ex[0]["articles"] == 1
+
+
+def test_answer_keeps_only_real_citations(pool, community, monkeypatch):
+    from services import community_brain as brain
+    from services import community_builder as cb
+    from services import community_society as soc
+    cid = community["id"]
+    _run(soc.kb_save(pool, cid, {"title": "Лимиты рассылки ботом",
+                                 "body": "Бот отправляет не больше 30 сообщений в секунду всем пользователям."}))
+    com = _run(cb.get_community(pool, community["owner_id"], cid))
+    _fake_ai(monkeypatch, "Не больше 30 сообщений в секунду [1], а ещё что-то [7].")
+    r = _run(brain.answer(pool, com, "какие лимиты рассылки у бота"))
+    assert r["found"] and "[1]" in r["answer"] and "[7]" not in r["answer"]
+    assert r["used"] == [1]
+    assert _run(brain.answer(pool, com, "квантовая гравитация"))["found"] is False
+
+
+def test_agent_proposals_dedup_and_apply_once(pool, community):
+    from services import community_agents as cag
+    from services import community_builder as cb
+    cid = community["id"]
+    lid = _run(pool.fetchval(
+        """INSERT INTO cb_listings(community_id, kind, title, body, author_user_id, status, updated_at, created_at)
+           VALUES($1,'offer','Старое предложение','текст',5,'published', now()-interval '40 days', now()-interval '40 days')
+           RETURNING id""", cid))
+    com = _run(cb.get_community(pool, community["owner_id"], cid))
+    r1 = _run(cag.run_agent(pool, com, "marketplace_manager"))
+    r2 = _run(cag.run_agent(pool, com, "marketplace_manager"))
+    assert r1["new"] == 1 and r2["new"] == 0
+    act = _run(cag.list_actions(pool, cid, agent="marketplace_manager"))["items"][0]
+    assert act["kind"] == "listing_close" and act["can_apply"]
+    res = _run(cag.apply_action(pool, com, act["id"]))
+    assert res["status"] == "applied" and res["result"] == "объявление закрыто"
+    assert _run(cag.apply_action(pool, com, act["id"])) is None, "второе применение ничего не делает"
+    assert _run(pool.fetchval("SELECT status FROM cb_listings WHERE id=$1", lid)) == "closed"
+    assert _run(cag.reject_action(pool, cid, act["id"])) is False
+
+
+def test_auto_applies_only_safe_kinds_and_tick_respects_settings(pool, community, monkeypatch):
+    from services import community_agents as cag
+    from services import community_builder as cb
+    cid = community["id"]
+    _run(pool.execute(
+        """INSERT INTO cb_listings(community_id, kind, title, body, author_user_id, status, updated_at, created_at)
+           VALUES($1,'offer','Старое','текст',5,'published', now()-interval '40 days', now()-interval '40 days')""", cid))
+    _run(cag.configure(pool, cid, "marketplace_manager", {"enabled": True, "autonomy": "auto", "every_hours": 12}))
+    com = _run(cb.get_community(pool, community["owner_id"], cid))
+    r = _run(cag.run_agent(pool, com, "marketplace_manager"))
+    assert r["new"] == 1 and r["auto_applied"] == 0, "закрытие чужого объявления — не безопасный вид"
+    _run(pool.execute("UPDATE cb_communities SET status='deployed' WHERE id=$1", cid))
+    _run(pool.execute("UPDATE cb_agents SET last_run_at = now() - interval '2 days' WHERE community_id=$1", cid))
+    _fake_ai(monkeypatch, None)
+    ran = _run(cag.tick(pool))["ran"]
+    assert ran == 1, "запускается только агент с включёнными настройками"
+    _run(cag.configure(pool, cid, "marketplace_manager", {"enabled": True, "autonomy": "manual", "every_hours": 12}))
+    _run(pool.execute("UPDATE cb_agents SET last_run_at = now() - interval '2 days' WHERE community_id=$1", cid))
+    assert _run(cag.tick(pool))["ran"] == 0
+    states = {a["key"]: a for a in _run(cag.agents_state(pool, cid))}
+    assert len(states) == 9 and states["marketplace_manager"]["autonomy"] == "manual"

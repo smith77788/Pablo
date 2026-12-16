@@ -24,7 +24,7 @@ function _igBox(inner, tone) {
 }
 
 function _igHint(t) {
-  return '<div style="font-size:12px;color:var(--hint);margin-top:4px;line-height:1.45">' + t + '</div>';
+  return '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:4px;line-height:1.45">' + t + '</div>';
 }
 
 async function openIntegrations() {
@@ -176,8 +176,8 @@ function _igShowSecret(title, value, note) {
   bg.className = 'mbg show';
   bg.style.zIndex = '9999';
   bg.innerHTML = '<div class="modal"><div class="modal-title">' + esc(title) + '</div>' +
-    '<div style="font-size:13px;color:var(--hint);margin-bottom:6px">⚠️ ' + esc(note) + '</div>' +
-    '<div style="font-family:monospace;font-size:13px;word-break:break-all;color:var(--green);user-select:all">' + esc(value) + '</div>' +
+    '<div style="font-size:var(--fs-md);color:var(--hint);margin-bottom:6px">⚠️ ' + esc(note) + '</div>' +
+    '<div style="font-family:monospace;font-size:var(--fs-md);word-break:break-all;color:var(--green);user-select:all">' + esc(value) + '</div>' +
     '<div style="display:flex;gap:8px;margin-top:12px">' +
       '<button class="btn btn-s" style="flex:1" id="_igcp">📋 Скопировать</button>' +
       '<button class="btn btn-p" style="flex:1" id="_igok">Готово</button>' +
@@ -193,7 +193,7 @@ function _igEventChecks(selected) {
   return (_igData && _igData.events || []).map(ev =>
     '<label style="display:flex;gap:8px;align-items:center;padding:6px 8px;border-radius:8px;background:var(--bg2);margin-bottom:4px">' +
     '<input type="checkbox" class="ig-ev" value="' + esc(ev.id) + '"' + (sel.has(ev.id) ? ' checked' : '') + '>' +
-    '<span>' + esc(ev.label) + ' <span style="color:var(--hint);font-size:11px">' + esc(ev.id) + '</span></span></label>'
+    '<span>' + esc(ev.label) + ' <span style="color:var(--hint);font-size:var(--fs-xs)">' + esc(ev.id) + '</span></span></label>'
   ).join('');
 }
 
@@ -313,7 +313,7 @@ function _igRenderWebhook(ep, items, total, failedTotal) {
       (it.error && it.status !== 'delivered' ? '<div class="row-val" style="color:var(--red)">' + esc(it.error) + '</div>' : '') +
     '</div>' +
     (it.status === 'failed' || it.status === 'skipped' || it.status === 'delivered'
-      ? '<div class="row-right"><button class="btn btn-s" style="padding:5px 10px;min-width:0;font-size:12px" onclick="igRedeliver(' + it.id + ')">Повторить</button></div>' : '') +
+      ? '<div class="row-right"><button class="btn btn-s" style="padding:5px 10px;min-width:0;font-size:var(--fs-sm)" onclick="igRedeliver(' + it.id + ')">Повторить</button></div>' : '') +
     '</div>').join('');
   return h;
 }
@@ -588,11 +588,11 @@ function _igRenderCrm(d) {
     h += c.inbound_auto
       ? _igBox('✅ Подписка оформлена в amoCRM автоматически. Перенесите сделку в другой этап — этап контакта в Infragram сменится.', 'ok')
       : _igBox('<div>amoCRM не дала подписаться автоматически. Добавьте вебхук вручную: Настройки → Интеграции → Веб-хуки, события «Сделка изменена» и «Смена этапа сделки».</div>' +
-          _igHint('Адрес:') + '<div style="font-family:monospace;font-size:12px;word-break:break-all;user-select:all">' + esc(c.inbound_url) + '</div>' +
+          _igHint('Адрес:') + '<div style="font-family:monospace;font-size:var(--fs-sm);word-break:break-all;user-select:all">' + esc(c.inbound_url) + '</div>' +
           '<button class="btn btn-s" style="width:100%;margin-top:8px" onclick="igCopyCrmInbound()">📋 Скопировать адрес</button>');
   } else {
     h += _igBox('<div>В Bitrix24: Приложения → Разработчикам → Другое → «Исходящий вебхук», событие <b>«Обновление сделки» (ONCRMDEALUPDATE)</b>, адрес обработчика:</div>' +
-      '<div style="font-family:monospace;font-size:12px;word-break:break-all;user-select:all;margin-top:6px">' + esc(c.inbound_url) + '</div>' +
+      '<div style="font-family:monospace;font-size:var(--fs-sm);word-break:break-all;user-select:all;margin-top:6px">' + esc(c.inbound_url) + '</div>' +
       '<button class="btn btn-s" style="width:100%;margin-top:8px" onclick="igCopyCrmInbound()">📋 Скопировать адрес</button>' +
       _igHint('Bitrix24 покажет «Токен приложения» — вставьте его сюда, иначе входящие запросы не принимаются.') +
       '<div class="field" style="margin-top:6px"><input id="ig-crm-apptoken" class="inp" placeholder="' + (c.inbound_secret_set ? 'токен сохранён — вставьте новый, чтобы заменить' : 'токен приложения') + '"></div>' +
