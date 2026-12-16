@@ -635,13 +635,21 @@ function clonerRepeat(id) {
 // ── Правила копирования (R9) ──
 // Любое правило = копия поста без подписи «переслано из»: пересылка показывает
 // оригинал, менять в ней нечего. Сервер проверяет правила ещё раз.
-const CLONER_LANGS = [['','не переводить'],['en','английский'],['ru','русский'],['uk','украинский'],
-  ['de','немецкий'],['es','испанский'],['fr','французский'],['it','итальянский'],['pl','польский'],
-  ['pt','португальский'],['tr','турецкий'],['kk','казахский']];
+// В модуле только функции (tests/test_miniapp_app_modules_load_order.py):
+// блок ставит clonerReset при открытии экрана, а не код верхнего уровня.
+function clonerReset() {
+  document.getElementById('clonerSrc').value = '';
+  document.getElementById('clonerErr').textContent = '';
+  clonerRulesMount();
+  clonerRulesFill({});
+}
 
 function clonerRulesMount() {
   const targets = document.getElementById('clonerTargets');
   if (!targets || document.getElementById('clonerRules')) return;
+  const langs = [['','не переводить'],['en','английский'],['ru','русский'],['uk','украинский'],
+    ['de','немецкий'],['es','испанский'],['fr','французский'],['it','итальянский'],['pl','польский'],
+    ['pt','португальский'],['tr','турецкий'],['kk','казахский']];
   const inp = 'width:100%;background:var(--bg3);border:1px solid var(--border-input);border-radius:var(--radius);padding:8px 10px;font-size:var(--fs-base);color:var(--text);box-sizing:border-box';
   const lbl = 'display:block;font-size:var(--fs-sm);color:var(--hint);margin:8px 0 3px';
   const box = document.createElement('details');
@@ -657,7 +665,7 @@ function clonerRulesMount() {
     <label for="clonerTopic" style="${lbl}">Тема форума (номер; только для одного канала-цели)</label>
     <input id="clonerTopic" type="number" min="1" placeholder="не задана" style="${inp}">
     <label for="clonerLang" style="${lbl}">Перевести на</label>
-    <select id="clonerLang" style="${inp}">${CLONER_LANGS.map(([v,t]) => `<option value="${v}">${t}</option>`).join('')}</select>`;
+    <select id="clonerLang" style="${inp}">${langs.map(([v,t]) => `<option value="${v}">${t}</option>`).join('')}</select>`;
   targets.parentNode.insertBefore(box, targets.previousElementSibling || targets);
 }
 
@@ -706,7 +714,7 @@ function clonerRulesFill(rules) {
   const skip = document.getElementById('clonerSkipLinks');
   if (skip) skip.checked = !!rules.skip_links;
   const box = document.getElementById('clonerRules');
-  if (box && Object.keys(rules).length) box.open = true;
+  if (box) box.open = Object.keys(rules).length > 0;
 }
 
 async function submitCloner() {
@@ -746,8 +754,6 @@ async function submitCloner() {
     loadClonerHistory();
   } catch(e) { errEl.textContent=errRu(e,'Ошибка'); }
 }
-
-clonerRulesMount();
 
 // ── Content Mesh ────────────────────────────────────────────────
 // Для ждущего репоста время в БУДУЩЕМ, и ago() показывал «только что».

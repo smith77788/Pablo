@@ -19617,8 +19617,7 @@ function mgRender() {
 // ── Content Cloner ─────────────────────────────────────
 async function openContentCloner() {
   push('s-contentcloner');
-  document.getElementById('clonerSrc').value='';
-  document.getElementById('clonerErr').textContent='';
+  clonerReset();
   loadClonerTargets();
   loadClonerHistory();
 }

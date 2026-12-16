@@ -7,6 +7,7 @@ DOM, а связку с запуском — по исходнику модул�
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -92,7 +93,14 @@ def test_rules_go_out_with_copy_mode_and_are_named_in_the_question():
 
 
 def test_rules_block_is_built_by_the_module_and_repeat_restores_rules():
-    assert "clonerRulesMount();" in SRC, "блок правил не встаёт на экран"
+    # Модуль держит только функции: блок ставит clonerReset при открытии экрана.
+    assert "clonerRulesMount();" in _fn("clonerReset"), "блок правил не встаёт на экран"
+    assert "clonerRulesFill({});" in _fn("clonerReset"), "правила прошлого запуска остались в форме"
+    with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                           "mini_app", "index.html"), encoding="utf-8") as f:
+        page = f.read()
+    opener = re.search(r"\nasync function openContentCloner\(\)[\s\S]*?\n}\n", page)
+    assert opener and "clonerReset();" in opener.group(0)
     mount = _fn("clonerRulesMount")
     for el in ("clonerReplace", "clonerLink", "clonerSkipLinks", "clonerTopic", "clonerLang"):
         assert f'id="{el}"' in mount
