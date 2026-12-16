@@ -37,6 +37,7 @@ from services.audience_filters import parsed_audience_filters
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты парсинга, сетки, топологии и пульса."""
     from services.mini_app_api import (
+        _cached_user,
         _INTERNAL_ERROR, _csv_resp, _err, _get_uid, _json_resp, _list_limit,
         _list_offset, _owner_ru, _page_meta, _safe_count, _safe_fetch,
         _safe_fetchrow, log,
@@ -82,6 +83,7 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("topology_overview uid=%d", uid)
             return _err(_INTERNAL_ERROR, 500)
 
+    @_cached_user(ttl=30, stale=300)
     async def topology_links(request: web.Request) -> web.Response:
         """Drill-down for the Topology Map: which account owns which channels/groups,
         and per-bot subscriber counts — topology_overview only returns flat totals."""
@@ -167,6 +169,7 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("topology_links uid=%d", uid)
             return _err(_INTERNAL_ERROR, 500)
 
+    @_cached_user(ttl=15, stale=120)
     async def organism_pulse(request: web.Request) -> web.Response:
         """Живой пульс организма: единый контекст + цепочки следующих действий."""
         uid = _get_uid(request)
@@ -179,6 +182,7 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("organism_pulse uid=%s", uid)
             return _err(_INTERNAL_ERROR, 500)
 
+    @_cached_user(ttl=30, stale=300)
     async def organism_digest(request: web.Request) -> web.Response:
         """Пульс-Дайджест: единый отчёт организма (флот/аудитория/рост/сеть/риски)
         с трендами неделя-к-неделе и приоритетными действиями. Read-only."""

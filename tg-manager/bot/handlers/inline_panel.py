@@ -1,10 +1,15 @@
-"""Safe inline entries for Infragram.
+"""Операционный пульт Infragram из любого чата.
 
-Any shareable chat receives a neutral link to the private workspace; no owner
-queries run for that result. Telegram's explicit Saved Messages context can
-receive owner-scoped status snapshots with a private link, never command buttons.
-Old inline buttons are rejected before private reads or commands. Only a callback
-in the same actor's private bot chat can dispatch; queries still bind owner_id.
+Приватность держится по месту, где видно сообщение:
+  * В общем чате (и на инлайн-сообщении) доступны только действия «с этим
+    чатом» (вступить/покинуть/собрать и т.п.): в их экранах нет ни операций,
+    ни флота, ни названий — лишь цель и обобщённые действия, а итог запуска
+    (номер операции) уходит владельцу во всплывающем окне, невидимом другим.
+    Запуск идёт тут же, колбэками, без возврата в бот.
+  * Снимки рабочего стола (операции, флот, очередь) — только в личном чате
+    владельца с ботом и в «Избранном»; в общем чате они отбиваются окном.
+  * Любой колбэк проверяет владельца (HMAC-метка в кнопке, id не утекает),
+    а каждый запрос к базе скоупится по owner_id.
 """
 from __future__ import annotations
 
@@ -59,10 +64,17 @@ CONFIRM_TEXT = {
 
 
 class PanelCb(CallbackData, prefix="igp"):
-    v: str          # экран: h, l, o, a, f, q; запуск: r, s, c, x
+    v: str          # экран: h, l, o, a, f, q; запуск: t, r, s, c, x
     k: str = ""     # параметр экрана
     o: str = ""     # метка владельца
     d: int = 1      # 1 — сдержанный вид (общий чат), 0 — полный
+
+
+# Экраны запуска «с этим чатом»: в них нет приватных данных рабочего стола
+# (операций, флота, названий), поэтому они допустимы и в общем чате. Все
+# остальные экраны — снимки рабочего стола — работают только в личном чате
+# владельца.
+LAUNCH_VIEWS = {"t", "r", "s", "c", "x"}
 
 
 # ── Владелец ────────────────────────────────────────────────────────────────
@@ -355,7 +367,7 @@ async def _fleet_or_none(pool, uid):
 
 
 async def render(pool, uid: int, c: _Ctx, view: str, key: str, *, bot=None,
-                 inline_message_id: str = "") -> tuple[str, InlineKeyboardMarkup, str]:
+                 inline_message_id: str = "", shared: bool = False) -> tuple[str, InlineKeyboardMarkup, str]:
     """Экран по нажатию. Третье значение — текст всплывающего ответа (или пусто)."""
     if view == "l":
         group, before = _parse_list_key(key)
@@ -374,8 +386,9 @@ async def render(pool, uid: int, c: _Ctx, view: str, key: str, *, bot=None,
         return (*queue_screen(c, counts), "")
     if view == "a":
         return await _act(pool, uid, c, key)
-    if view in {"r", "s", "c", "x", "t"}:
-        return await _launch_view(pool, uid, c, view, key, bot=bot, inline_message_id=inline_message_id)
+    if view in LAUNCH_VIEWS:
+        return await _launch_view(pool, uid, c, view, key, bot=bot,
+                                  inline_message_id=inline_message_id, shared=shared)
     counts = await asyncio.wait_for(read_counts(pool, uid), _TIMEOUT)
     return (*home_screen(c, counts, await _fleet_or_none(pool, uid)), "")
 
@@ -415,25 +428,36 @@ async def panel_callback(callback: CallbackQuery, callback_data: PanelCb, bot: B
         return
     message = callback.message
     chat = getattr(message, "chat", None)
-    if callback.inline_message_id or getattr(chat, "type", None) != "private" or getattr(chat, "id", None) != uid:
-        # A callback on an old shared inline message has no trustworthy chat
-        # privacy context. Never read private data, edit the public text, or
-        # dispatch a command there, even when the sender owns the old card.
-        await callback.answer("Откройте личный рабочий стол Infragram в боте.", show_alert=True)
+    inline_id = callback.inline_message_id or ""
+    private_here = (not inline_id
+                    and getattr(chat, "type", None) == "private"
+                    and getattr(chat, "id", None) == uid)
+    if not private_here and callback_data.v not in LAUNCH_VIEWS:
+        # Сообщение вне личного чата владельца видят все участники. Снимки
+        # операций и флота туда не отдаём — только действия «с этим чатом»,
+        # у которых в сообщении нет приватных данных, а результат уходит во
+        # всплывающем окне, видном лишь владельцу.
+        await callback.answer("Список операций и флот — в личном рабочем столе Infragram, в боте.",
+                              show_alert=True)
         return
     c = _Ctx(callback_data.o, bool(callback_data.d))
     try:
         if pool is None:
             raise RuntimeError("no pool")
-        text, markup, note = await render(pool, uid, c, callback_data.v, callback_data.k, bot=bot)
+        text, markup, note = await render(pool, uid, c, callback_data.v, callback_data.k,
+                                          bot=bot, inline_message_id=inline_id, shared=not private_here)
     except Exception as exc:
         log.warning("inline panel %s failed: %s", callback_data.v, type(exc).__name__)
         await callback.answer("Не удалось загрузить экран. Ничего не изменено, попробуйте ещё раз.",
                               show_alert=True)
         return
-    await callback.answer(note[:190], show_alert=bool(note) and callback_data.v == "a")
+    await callback.answer(note[:190], show_alert=bool(note) and callback_data.v in {"a", "x"})
     try:
-        await message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+        if inline_id:
+            await bot.edit_message_text(text, inline_message_id=inline_id,
+                                        reply_markup=markup, parse_mode="HTML")
+        else:
+            await message.edit_text(text, reply_markup=markup, parse_mode="HTML")
     except TelegramBadRequest as exc:
         if "message is not modified" not in exc.message.lower():
             raise
@@ -441,12 +465,12 @@ async def panel_callback(callback: CallbackQuery, callback_data: PanelCb, bot: B
 
 # ── Список результатов в строке сообщения ──────────────────────────────────
 
-def _article(rid: str, title: str, description: str, text: str):
+def _article(rid: str, title: str, description: str, text: str, markup: InlineKeyboardMarkup | None = None):
     return InlineQueryResultArticle(
         id=rid[:64], title=title[:120], description=description[:200],
         input_message_content=InputTextMessageContent(
             message_text=text, parse_mode="HTML", link_preview_options=LinkPreviewOptions(is_disabled=True)),
-        reply_markup=_markup([[_url("Открыть личный рабочий стол")]]),
+        reply_markup=markup or _markup([[_url("Открыть личный рабочий стол")]]),
     )
 
 
@@ -477,14 +501,21 @@ def _intent(query: str) -> tuple[str, int | None]:
 async def build_results(pool, uid: int, query: str, chat_type: str | None):
     """Живой список для строки сообщения. Пустой список — запрос не про пульт."""
     if chat_type != "sender":
-        # is_personal scopes suggestion caching, not the message published by
-        # choosing a result. The shared card must not depend on query, uid,
-        # target references, or any database data from the owner's workspace.
-        return [_article(
-            "igp-private-workspace", "🎛 Открыть свой Infragram",
-            "Переход в личный рабочий стол без данных в этом чате",
-            "<b>Infragram</b>\n\nОперации, аккаунты и настройки доступны в личном рабочем столе.",
-        )]
+        # Сообщение в общем чате видят все участники, поэтому обе карточки не
+        # зависят ни от запроса, ни от данных рабочего стола и ничего не читают
+        # из базы. Первая запускает действия «с этим чатом» (в её тексте нет ни
+        # операций, ни флота, ни названий — только кнопки; результат виден лишь
+        # владельцу), вторая ведёт в личный рабочий стол за остальным.
+        c = _Ctx(owner_tag(uid), True)
+        launch_text, launch_markup = launcher_screen(c, None, here=True)
+        return [
+            _article("igp-launch-here", "🎯 Действия флотом с этим чатом",
+                     "Вступить, покинуть, собрать участников — прямо здесь, без данных в чате",
+                     launch_text, launch_markup),
+            _article("igp-private-workspace", "🎛 Открыть свой Infragram",
+                     "Операции, аккаунты и настройки — в личном рабочем столе",
+                     "<b>Infragram</b>\n\nОперации, аккаунты и настройки доступны в личном рабочем столе."),
+        ]
     c = _Ctx(owner_tag(uid), False)
     intent, ident = _intent(query)
     results = []
@@ -648,26 +679,39 @@ def launch_confirm_screen(c: _Ctx, op, idx: int, target):
     ])
 
 
+def launched_screen(c: _Ctx):
+    """Нейтральный итог запуска для общего чата: без номера и названия операции."""
+    text = (f"{_head(c.discreet)}\n\n<b>✅ Операция поставлена в очередь</b>\n\n"
+            "Номер и ход операции — в личном рабочем столе Infragram, в боте. "
+            "Там же её можно приостановить или отменить.")
+    return text, _markup([
+        [c.btn("🔄 Ещё действие с этим чатом", "t", style="primary")],
+        [c.btn("🎯 Другая цель", "r")],
+    ])
+
+
 async def _launch_view(pool, uid: int, c: _Ctx, view: str, key: str, *, bot=None,
-                       inline_message_id: str = ""):
+                       inline_message_id: str = "", shared: bool = False):
     from services import chat_quick_launch as quick
 
     if view == "t":
         bare = quick.chat_from_inline_message_id(inline_message_id)
         if not bare or bot is None:
-            return (*launcher_screen(c, None), "Здесь чат не определить: это личная переписка. "
+            return (*launcher_screen(c, None, here=shared), "Здесь чат не определить: это личная переписка. "
                     "Назовите цель в строке сообщения.")
         target = await asyncio.wait_for(quick.resolve_chat(bot, pool, uid, bare), _TIMEOUT)
         return (*launcher_screen(c, target), "")
     if view == "r":
         target = _parse_tkey(key) if key else None
         own = None
-        if not target:
+        # Список своих каналов — это приватные данные рабочего стола; в общий
+        # чат его кнопками не выводим, там цель задают «Этим чатом» или строкой.
+        if not target and not shared:
             try:
                 own = await asyncio.wait_for(quick.own_targets(pool, uid), _TIMEOUT)
             except Exception as exc:
                 log.info("inline panel own targets unavailable: %s", type(exc).__name__)
-        return (*launcher_screen(c, target, own), "")
+        return (*launcher_screen(c, target, own, here=shared and not target), "")
     # «s» несёт код без размера («vw.name.123»), остальные — с размером («vw1.name.123»).
     op, idx, target = _parse_op_key(key[:2] + "0" + key[2:] if view == "s" else key)
     if not op or not target or (op.needs_post and not target.post):
@@ -683,6 +727,11 @@ async def _launch_view(pool, uid: int, c: _Ctx, view: str, key: str, *, bot=None
     op_id, note = await asyncio.wait_for(quick.launch(pool, uid, op, target, idx), 10)
     if not op_id:
         return (*launcher_screen(c, target), note)
+    if shared:
+        # В общем чате карточку операции (её номер, название, прогресс) не
+        # показываем: номер уходит владельцу во всплывающем окне, а сообщение
+        # остаётся без приватных данных.
+        return (*launched_screen(c), note)
     row = await asyncio.wait_for(read_op(pool, uid, op_id), _TIMEOUT)
     return (*detail_screen(c, row, "active", note), note)
 

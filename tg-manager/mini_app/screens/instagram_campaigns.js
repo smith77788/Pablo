@@ -166,7 +166,7 @@ async function openInstagramCampaignReport(opId){
     if(version!==igGetCampaignsState().report)return;
     const campaign=data.campaign||{};
     igEl('s-instagram-report-body').innerHTML=UI.block('Рассылка №'+Number(opId),UI.alert({title:campaign.status_label||'Состояние неизвестно',detail:igCampaignCounts(data.counts)+' · Осталось: '+Number(campaign.remaining||0)+(campaign.scheduled_for?' · Отправка: '+igWhen(campaign.scheduled_for):''),buttonHtml:UI.button('Скачать CSV','igExportCampaignReport',Number(opId))+' '+igCampaignControls(campaign,'report')})+'<div id="igReportExportStatus" role="status"></div>')+
-      UI.block('Результат каждого получателя',(data.targets||[]).map(row=>UI.alert({title:'Контакт #'+row.thread_id+' · '+(igLabels('outcomes')[row.status]||'Результат неизвестен'),detail:(row.message||'')+' · '+igWhen(row.created_at),buttonHtml:UI.button('Открыть переписку','igOpenThread',Number(row.thread_id))})).join('')||UI.empty('Результатов пока нет: задача ещё не дошла до получателей.'));
+      UI.block('Результат каждого получателя',(data.targets||[]).map(row=>UI.alert({title:(row.thread_id?'Контакт #'+row.thread_id:'Получатель без номера переписки')+' · '+(igLabels('outcomes')[row.status]||'Результат неизвестен'),detail:(row.message||'')+' · '+igWhen(row.created_at),buttonHtml:UI.button('Открыть переписку','igOpenThread',Number(row.thread_id))})).join('')||UI.empty('Результатов пока нет: задача ещё не дошла до получателей.'));
   }catch(error){if(version===igGetCampaignsState().report)igError('s-instagram-report-body',error);}
 }
 function igRefreshCampaignReport(){if(igGetCampaignsState().op)return openInstagramCampaignReport(igGetCampaignsState().op);}

@@ -18,6 +18,14 @@ log = logging.getLogger(__name__)
 _MIN_SIGNING_SECRET = 16
 # Насколько auth_date может опережать наши часы (рассинхрон, секунды).
 _INIT_DATA_FUTURE_SKEW = 300
+# Сколько живут права на ЗАПИСЬ после подписи Telegram (auth_date в initData).
+# initData годится для входа сутки (INIT_DATA_MAX_AGE), но перехваченная строка
+# входа — из лога, истории браузера, чужого прокси — не должна сутки давать
+# право что-то менять: удалять аккаунты, выгружать сессии, запускать операции.
+# Через час после открытия мини-аппа чтение продолжает работать, а изменение
+# требует открыть приложение заново (свежая подпись Telegram).
+INIT_DATA_MAX_AGE = 86400
+WRITE_WINDOW = 3600
 
 
 @functools.lru_cache(maxsize=1)
@@ -75,7 +83,7 @@ def validate_init_data(init_data: str, bot_token: str) -> Optional[dict]:
         age = time.time() - auth_date
         # Дата из будущего — не «очень свежая подпись», а признак подделки или
         # сбитых часов: такая строка прожила бы сутки сверх положенного.
-        if age > 86400 or age < -_INIT_DATA_FUTURE_SKEW:
+        if age > INIT_DATA_MAX_AGE or age < -_INIT_DATA_FUTURE_SKEW:
             return None
         user = json.loads(parsed.get("user", "{}"))
         if not isinstance(user, dict):
@@ -89,17 +97,35 @@ def validate_init_data(init_data: str, bot_token: str) -> Optional[dict]:
             "user_id": uid,
             "username": user.get("username", ""),
             "first_name": user.get("first_name", ""),
+            "auth_date": auth_date,
         }
     except Exception:
         return None
 
 
-def make_token(user_id: int, bot_token: str, sid: str | None = None) -> str:
+def write_deadline(auth_date: int, now: float | None = None) -> int:
+    """До какого момента (unix) токен вправе менять данные.
+
+    auth_date — время подписи initData. Для входа без initData (привязанное
+    устройство) передаётся время выдачи токена. Нет даты (0) — окно уже
+    закрыто: молча выдать полный час по строке без даты нельзя.
+    """
+    now = int(now if now is not None else time.time())
+    # Подпись «из будущего» (рассинхрон часов в пределах допуска) не продлевает
+    # окно сверх часа от текущего момента.
+    return min(int(auth_date or 0), now) + WRITE_WINDOW
+
+
+def make_token(user_id: int, bot_token: str, sid: str | None = None,
+               write_until: int | None = None) -> str:
     """Generate a 2-hour session token.
 
     sid — номер сеанса владельца (services/owner_sessions): с ним токен
     становится отзывным — завершённый сеанс отбивается на каждом запросе.
-    Формат `uid:ts:sid:sig`; без sid — прежний `uid:ts:sig`.
+    write_until — до какого момента токен вправе менять данные (write_deadline);
+    подписан вместе с остальным, подменить нельзя.
+    Формат `uid:ts:sid:w<write_until>:sig`, без write_until — прежний
+    `uid:ts:sid:sig`, без sid — `uid:ts:sig`.
     """
     if not signing_secret_ok(bot_token):
         # Выдать токен, подписанный общеизвестным ключом, хуже чем не выдать
@@ -107,19 +133,23 @@ def make_token(user_id: int, bot_token: str, sid: str | None = None) -> str:
         raise ValueError("нет ключа подписи: BOT_TOKEN не задан")
     ts = int(time.time())
     sid = str(sid or "").replace(":", "")
-    payload = f"{user_id}:{ts}:{sid}" if sid else f"{user_id}:{ts}"
+    if write_until is not None:
+        payload = f"{user_id}:{ts}:{sid}:w{int(write_until)}"
+    else:
+        payload = f"{user_id}:{ts}:{sid}" if sid else f"{user_id}:{ts}"
     secret = hashlib.sha256(bot_token.encode()).digest()
     sig = hmac.new(secret, payload.encode(), hashlib.sha256).hexdigest()[:24]
     return f"{payload}:{sig}"
 
 
-def parse_token_sid(token: str, bot_token: str,
-                    max_age: int = 7200) -> tuple[Optional[int], Optional[str]]:
-    """Проверить токен → (uid, sid). sid None — токен без номера сеанса."""
+def _parse_token_full(token: str, bot_token: str, max_age: int = 7200
+                      ) -> tuple[Optional[int], Optional[str], Optional[int]]:
+    """Проверить токен → (uid, sid, write_until). None в полях — нет данных."""
     if not signing_secret_ok(bot_token):
-        return None, None
+        return None, None, None
     try:
         parts = token.split(":")
+        write_until = None
         if len(parts) == 3:
             uid, ts_s, sig = parts
             sid = None
@@ -127,19 +157,50 @@ def parse_token_sid(token: str, bot_token: str,
         elif len(parts) == 4:
             uid, ts_s, sid, sig = parts
             if not sid:
-                return None, None
+                return None, None, None
             payload = f"{uid}:{ts_s}:{sid}"
+        elif len(parts) == 5:
+            uid, ts_s, sid, wu, sig = parts
+            if not wu.startswith("w"):
+                return None, None, None
+            write_until = int(wu[1:])
+            payload = f"{uid}:{ts_s}:{sid}:{wu}"
+            sid = sid or None
         else:
-            return None, None
+            return None, None, None
         if not -_INIT_DATA_FUTURE_SKEW <= time.time() - int(ts_s) <= max_age:
-            return None, None
+            return None, None, None
         secret = hashlib.sha256(bot_token.encode()).digest()
         expected = hmac.new(secret, payload.encode(), hashlib.sha256).hexdigest()[:24]
         if not hmac.compare_digest(expected, sig):
-            return None, None
-        return (int(uid), sid) if int(uid) > 0 else (None, None)
+            return None, None, None
+        if int(uid) <= 0:
+            return None, None, None
+        return int(uid), sid, write_until
     except Exception:
-        return None, None
+        return None, None, None
+
+
+def parse_token_sid(token: str, bot_token: str,
+                    max_age: int = 7200) -> tuple[Optional[int], Optional[str]]:
+    """Проверить токен → (uid, sid). sid None — токен без номера сеанса."""
+    uid, sid, _wu = _parse_token_full(token, bot_token, max_age)
+    return uid, sid
+
+
+def token_write_expired(token: str, bot_token: str, now: float | None = None) -> bool:
+    """Истекло ли у токена окно записи (WRITE_WINDOW).
+
+    True только для настоящего (подписанного) токена с окном, которое уже
+    закрылось. Токен без окна (выдан до этой проверки или служебными
+    скриптами) доживает свои два часа как раньше; все новые входы получают
+    окно (mini_app_api.auth, pair_exchange). Невалидный токен — не наша забота:
+    его отбивает проверка входа в самой ручке.
+    """
+    uid, _sid, wu = _parse_token_full(token, bot_token)
+    if not uid or wu is None:
+        return False
+    return (now if now is not None else time.time()) > wu
 
 
 def parse_token(token: str, bot_token: str, max_age: int = 7200) -> Optional[int]:

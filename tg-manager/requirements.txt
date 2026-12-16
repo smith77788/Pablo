@@ -58,3 +58,9 @@ opentele-tg==1.15.3; platform_system != "Windows"
 
 # База IANA для локальных суток CRM, включая минимальные образы без системного TZDB.
 tzdata==2026.6
+
+# AWS KMS для envelope-шифрования секретов (services/kms_provider.py, провайдер
+# aws). Нужен только при KMS_PROVIDER=aws; импортируется лениво. Владелец выбрал
+# AWS KMS 14.12.2026, поэтому библиотека в образе. Другие провайдеры (gcp/vault)
+# ставятся отдельно при необходимости — см. docs/KMS_SETUP.md.
+boto3>=1.34.0
