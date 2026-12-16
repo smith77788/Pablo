@@ -167,15 +167,37 @@ await page.addInitScript((mode) => {
     // инструкция, локальный расчёт): требовать разметку ошибки от второго —
     // ложная находка, а ложная находка в такой мерке дороже пропущенной.
     window.__failServed = 0;
-    const boom = () => {
+    // И ОТДЕЛЬНО — по открывашке, при которой запрос НАЧАЛСЯ. Общий счётчик
+    // отвечает на вопрос «сколько пятисоток отдано странице», а находка
+    // спрашивает другое: «скрыл ли сбой ЭТОТ экран». Запрос, начатый прошлой
+    // открывашкой, доезжает уже на следующем экране, и общий счётчик вешал
+    // чужую пятисотку на него: находка «СБОЙ СКРЫТ» переезжала с экрана на
+    // экран от прогона к прогону (openComplaints, openBotWebhook,
+    // igNewWebhook, nrOpenAssets) без единой правки в приложении — верный
+    // признак, что мерка отчитывалась о своём тайминге. Паузы перед обнулением
+    // не хватает: запрос живёт дольше любой разумной паузы. Метка ставится в
+    // момент ВЫЗОВА fetch, то есть тем кодом, который и будет разбирать ответ.
+    window.__failByFn = {};
+    // И адреса: без них находка «СБОЙ СКРЫТ» недоказуема. Экран
+    // `s-uchcleanup` — чистая форма, к серверу при открытии не обращается
+    // вовсе, а пятисотки ему приписывались: запрос запускал ЧУЖОЙ таймер,
+    // оставшийся от прошлого экрана, и метка по открывашке его не отсекает —
+    // он действительно НАЧАЛСЯ в это окно. Отличить своё от чужого можно
+    // только по адресу, поэтому он идёт в находку.
+    window.__failUrls = {};
+    const boom = (url) => {
       window.__failServed = (window.__failServed || 0) + 1;
+      const who = window.__sweepFn || '(вне обхода)';
+      window.__failByFn[who] = (window.__failByFn[who] || 0) + 1;
+      (window.__failUrls[who] = window.__failUrls[who] || []).push(
+        String(url).replace(/^https?:\/\/[^/]+/, '').slice(0, 120));
       return new Response(JSON.stringify(errBody),
         { status: 500, headers: { 'Content-Type': 'application/json' } });
     };
     window.fetch = async (u) => {
       const url = String(u || '');
       if (url.indexOf('/auth') >= 0 || url.indexOf('/config') >= 0) return ok(EMPTY);
-      return boom();
+      return boom(url);
     };
     return;
   }
@@ -1232,13 +1254,25 @@ const ENGLISH = () => {
   const extra = [document.getElementById('toast')]
     .filter(el => el && el.classList.contains('show'));
   const MARK = /(?<![A-Za-z])(the|and|with|without|for|you|your|are|not|this|that|have|has|was|were|from|must|cannot|could|should|would|will|please|required|require|invalid|allowed|failed|unable|already|does|too|than|while|when|which|there|their|been|being|only|every|wait|seconds|minutes|retry|again|expired|unknown|missing|exists|denied|refused|closed|timeout|connect|connection|privileges|peer)(?![A-Za-z])/gi;
+  // Имена собственные — не английская фраза. «Это внутренний отбор Infragram, а
+  // не Telegram For You» и «Подключите свой кошелёк через TON Connect» уходили
+  // в находки целиком из-за названий: в «For You» два служебных слова разом, а
+  // «TON Connect» даёт слово-признак и три латинских слова. Вырезаем названия
+  // ДО разбора — из настоящей английской фразы они не выпадут: там признаки
+  // есть и помимо них.
+  const NAMES = /\b(Telegram For You|TON Connect|TON Space|Bitrix24|Infragram|Telegram|Instagram|WhatsApp|Bitrix|TON|SSL|DNS|API|CRM|SMS|URL|HTTPS?|IP|ID)\b/g;
   const t = [scr, ...extra].map(el => el.innerText || '').join('  ')
-    .replace(/\s+/g, ' ');
+    .replace(/\s+/g, ' ').replace(NAMES, ' ');
   const hits = [];
   for (const chunk of t.split(/(?<=[.!?·|])\s+|\s{2,}/)) {
     const marks = new Set((chunk.match(MARK) || []).map(w => w.toLowerCase()));
     const words = (chunk.match(/[A-Za-z]{2,}/g) || []).length;
-    if (marks.size >= 2 || (marks.size && words >= 3)) hits.push(chunk.trim().slice(0, 90));
+    // Слова-признаки печатаем рядом с куском: без них подсказка «АНГЛИЙСКИЙ 1»
+    // на строке без единого английского слова не поддаётся проверке — кусок
+    // режется по девяноста знакам, а зацепка может быть дальше.
+    if (marks.size >= 2 || (marks.size && words >= 3)) {
+      hits.push('[' + [...marks].join(',') + '] ' + chunk.trim().slice(0, 90));
+    }
   }
   // `toast` в ответе — это ЗНАМЕНАТЕЛЬ ветки тоста. Без него «английского нет»
   // не отличить от «во время замера тоста ни разу не было»: тост живёт 5
@@ -1702,6 +1736,12 @@ if (sweepMode) {
   const mute = [];                 // открывашки, не открывшие ничего
   const probeDead = [];            // то же, но у вызовов с подставленным id
   const hints = [];                // машинный текст: подсказка, не находка
+  // Знаменатель мерки скрытого сбоя: скольким открывашкам пятисотка вообще
+  // досталась, и скольким из них она досталась незамеченной. Без него «сбой
+  // никто не скрыл» не отличить от «пятисоток никому не отдали» — а после
+  // перехода на метку по открывашке ошибиться здесь стало куда легче:
+  // достаточно не поставить метку, и находок не будет никогда.
+  let gotFail = 0, hidFailTotal = 0;
   const seedDead = [];             // затравка есть, а экран всё равно не открылся
   const torn = [];                 // вызовы, на которых обход сорвался (перезагрузка страницы)
   let probesShown = 0, probesTotal = 0;
@@ -1726,13 +1766,21 @@ if (sweepMode) {
     // `openOpDetail()` без него тоже «открывает» экран — с заголовком
     // «Операция #undefined» и телом «не найдена». Экран засчитан, а показали
     // мы пустышку. Поэтому сначала id, и только потом — без него.
-    // Счётчик обнуляем ПОСЛЕ паузы: запрос, начатый прошлой открывашкой,
-    // доезжает уже на этом экране и приписывается ему. Так пришла находка
-    // «СБОЙ СКРЫТ» на форме нового получателя, которая к серверу не
-    // обращается вовсе — одна отданная пятисотка была чужой.
+    // Имя открывашки кладём В СТРАНИЦУ до вызова: подменённый fetch метит им
+    // каждую отданную пятисотку, и находка считает только свои. Общий счётчик
+    // тоже обнуляем — он остаётся знаменателем «страница вообще получала
+    // пятисотки».
+    // Только MINIAPP_FAIL: мерка скрытого сбоя живёт под `if (failMode &&
+    // opened)` и в режиме английской ошибки не работает НАМЕРЕННО. Там признак
+    // «сказал о сбое» ничего бы не значил: тело ошибки по-английски, слова
+    // `saidFail` русские, и любой экран, честно показавший английскую фразу,
+    // числился бы скрывшим сбой. Этот случай ловит мерка английского, и ловит
+    // как находку. Попытка включить метку «и там тоже» дала строку знаменателя
+    // с нулём и код возврата 2 на пустом месте — мерка отчитывалась о замере,
+    // которого в этом режиме нет.
     if (failMode) {
       await page.waitForTimeout(150);
-      await page.evaluate(() => { window.__failServed = 0; });
+      await page.evaluate((f) => { window.__failServed = 0; window.__sweepFn = f; }, fn);
     }
     if (SEED[fn]) await page.evaluate(SEED[fn]);
     const attempts = probe ? [args, []] : [[]];
@@ -1934,7 +1982,15 @@ if (sweepMode) {
       // только экран, который САМ грузит данные при открытии (`api(` в
       // открывашке или в её помощнике на один уровень вглубь — так же, как
       // это уже делает приговор о мёртвых экранах).
-      const loadsOnOpen = await page.evaluate((n) => {
+      // Вместе с «грузит ли при открытии» забираем и СПИСОК РУЧЕК, которые
+      // код экрана называет. Одного «грузит» мало: пятисотка могла достаться
+      // чужому запросу, начатому в это же окно чужим таймером. Так в находку
+      // попал каталог ниши с адресом `/api/miniapp/url_ticket` — ручкой,
+      // которой в его коде нет вовсе, — и форма чистки контактов, у которой
+      // при открытии запроса нет ни одного. Имя ручки — единственный признак,
+      // по которому своё отличается от чужого, и он берётся из кода, а не из
+      // списка исключений: список закрыл бы и настоящую дыру.
+      const code = await page.evaluate((n) => {
         const CHROME = new Set(['empty', 'errHtml', 'toast', 'askConfirm',
                                 'confirmDelete', 'modernizeIcons', 'push',
                                 'txt', 'esc', 'escJs', 'retryCall']);
@@ -1946,12 +2002,16 @@ if (sweepMode) {
           seen.add(k);
           if (typeof window[k] === 'function') all += '\n' + String(window[k]);
         }
-        return /\bapi\s*\(/.test(all);
+        const paths = new Set();
+        for (const m of all.matchAll(/\/api\/miniapp\/([\w-]+)/g)) paths.add(m[1]);
+        return { loads: /\bapi\s*\(/.test(all), paths: [...paths] };
       }, fn);
+      const loadsOnOpen = code.loads;
       let fs = null;
       for (let i = 0; i < 12; i++) {
         fs = await page.evaluate(({ src, tsrc }) => ({
-          served: window.__failServed || 0,
+          served: (window.__failByFn || {})[window.__sweepFn] || 0,
+          urls: ((window.__failUrls || {})[window.__sweepFn] || []).slice(0, 4),
           ...new Function('return (' + src + ')()')(),
           text: new Function('return (' + tsrc + ')()')().text,
         }), { src: ACTIONS.toString(), tsrc: SCREEN_TEXT.toString() });
@@ -1959,7 +2019,7 @@ if (sweepMode) {
         await page.waitForTimeout(100);
       }
       const said = fs.erred || saidFail(fs.text);
-      if (process.env.MINIAPP_DUMP && loadsOnOpen && fs.served > 0 && !said) {
+      if (process.env.MINIAPP_DUMP && loadsOnOpen && fs.served > 0 && !said) {  // дамп шире находки намеренно
         const dump = await page.evaluate(() => {
           const scr = document.querySelector('.screen.show');
           if (!scr) return 'нет экрана';
@@ -1973,8 +2033,15 @@ if (sweepMode) {
         });
         console.log('  DUMP ' + fn + ' >>> ' + dump.replace(/\s+/g, ' '));
       }
-      if (loadsOnOpen && fs.served > 0 && !said) {
-        hidFail.push(`СБОЙ СКРЫТ ${fs.id}: пятисоток ${fs.served}, ни разметки ошибки,`
+      // СВОИ пятисотки: те, чью ручку код этого экрана называет.
+      const mine = (fs.urls || []).filter((u) => {
+        const m = String(u).match(/\/api\/miniapp\/([\w-]+)/);
+        return m && code.paths.indexOf(m[1]) >= 0;
+      });
+      if (mine.length) gotFail++;
+      if (loadsOnOpen && mine.length && !said) {
+        hidFail.push(`СБОЙ СКРЫТ ${fs.id}: пятисоток ${mine.length}`
+          + ` (${mine.join(' ')}), ни разметки ошибки,`
           + ` ни слова о сбое`
           + (fs.blank ? ' (нарисовано спокойное «показывать нечего»)' : '')
           + ` «${String(fs.sample || '').slice(0, 90)}»`);
@@ -2020,10 +2087,20 @@ if (sweepMode) {
       // окажется там, где её не было. Ни одного знака — признак без толкований.
       if (mu.id && mu.len === 0) problems.push(`НЕМОЙ ЭКРАН ${mu.id}: ни одного знака`);
     }
+    hidFailTotal += hidFail.length;
     if (hidFail.length) problems.unshift(...hidFail);
     if (problems.length) report.push(fn + ' | ' + problems.join(' | '));
     await page.evaluate(() => { try { while (typeof STACK !== 'undefined' && STACK.length) back(); } catch(_) {} });
     await page.waitForTimeout(60);
+  }
+  if (failMode) {
+    console.log(`открывашек, чей СОБСТВЕННЫЙ запрос получил пятисотку: ${gotFail}`
+      + ` — из них скрыли сбой: ${hidFailTotal}`);
+    if (!gotFail) {
+      console.log('МЕРКА СКРЫТОГО СБОЯ СЛЕПА — пятисотку не получил никто,'
+        + ' «сбой никто не скрыл» ничего не означает');
+      process.exitCode = 2;
+    }
   }
   // ── Вкладки ────────────────────────────────────────────────────────────
   // Пять вкладок открываются не функцией-открывашкой, а навигацией, поэтому в

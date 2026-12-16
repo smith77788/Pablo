@@ -1324,7 +1324,14 @@ select:not([multiple]):not([size]){-webkit-appearance:none;appearance:none;backg
 .ffstep-line{display:flex;flex-direction:column;align-items:center;flex-shrink:0;width:22px}
 .ffstep-dot{width:22px;height:22px;border-radius:50%;background:var(--accent);display:flex;align-items:center;justify-content:center;font-size:var(--fs-xs);font-weight:700;color:var(--text);flex-shrink:0}
 .ffstep-tail{width:2px;flex:1;background:var(--sep);min-height:14px;margin:2px 0}
-.ffstep-body{background:var(--bg2);border-radius:var(--radius);padding:9px 10px;margin-bottom:6px;flex:1}
+/* `min-width:0` обязателен: ребёнок flex по умолчанию НЕ УЖЕ своего
+   содержимого, и `flex:1` этого не меняет. Внутри шага лежит строка с
+   названием типа и четырьмя кнопками — на ширине 320 она выпирала за
+   экран (правый край 321 при окне 320) двадцатью тремя элементами
+   сразу. Сам заголовок тоже обязан уметь переноситься, иначе ноль
+   здесь ничего не даст. */
+.ffstep-body{background:var(--bg2);border-radius:var(--radius);padding:9px 10px;margin-bottom:6px;flex:1;min-width:0}
+.ffstep-delay > span:first-child{min-width:0;overflow-wrap:anywhere}
 .ffstep-delay{font-size:var(--fs-xs);color:var(--hint);margin-bottom:3px;font-weight:500}
 .ffstep-text{font-size:var(--fs-sm);line-height:1.4;color:var(--text)}
 
@@ -2967,6 +2974,12 @@ textarea.ff-control{resize:vertical}
         <div class="mgmt-tile-ico">🛡</div>
         <div class="mgmt-tile-lbl">Охрана чатов</div>
         <div class="mgmt-tile-val" id="m-guard-cnt"></div>
+      </div>
+      <!-- Конструктор сообществ: screens/community_builder.js, /api/miniapp/cb/*. -->
+      <div class="mgmt-tile" onclick="openCommunityBuilder()">
+        <div class="mgmt-tile-ico">🏛</div>
+        <div class="mgmt-tile-lbl">Конструктор сообществ</div>
+        <div class="mgmt-tile-val" id="m-cb-val"></div>
       </div>
       <!-- Виртуальный администратор жил только кнопкой внутри «Каналов»:
            владелец, открывший «Ещё», его не находил. -->
@@ -11111,8 +11124,15 @@ async function _apiRaw(path, opts={}) {
       r = await _send();
     } catch(e) { throw new Error((e && e.message) || 'Нет соединения с сервером'); }
     if (r.status === 401) {
-      const error = new Error('Сессия истекла, перезапустите приложение');
+      // init_data_stale: вход в Telegram старше часа — читать можно, а для
+      // изменений нужна свежая подпись, то есть повторное открытие приложения.
+      let _sj = null;
+      try { _sj = await r.clone().json(); } catch(_) {}
+      const error = new Error(_sj && _sj.code === 'init_data_stale'
+        ? 'Вход старше часа: чтобы вносить изменения, закройте и откройте приложение заново'
+        : 'Сессия истекла, перезапустите приложение');
       error.status = r.status;
+      if (_sj && _sj.code) error.code = _sj.code;
       throw error;
     }
   }
@@ -12174,6 +12194,7 @@ function goTab(tab) {
 // Пер-модульные описания «что делает» (по названию плитки). Показываются
 // подписью в боковом меню и как tooltip на плитках каталога «Все функции».
 const MODULE_DESCS = {
+  'Конструктор сообществ':'Группа-форум по шаблону: темы, правила, участники, биржа и ИИ-менеджер',
   'Ферма отлёжки':'Создание каналов, групп и ботов, отлёжка с ежедневными публикациями и выдача готовых на ваши аккаунты',
   'Поиск по своему':'Один запрос по аккаунтам, ботам, каналам, контактам, рассылкам и операциям',
   'Уведомления':'История событий: итоги операций, ограничения аккаунтов, новые подписчики',
@@ -12232,6 +12253,9 @@ const MODULE_DESCS = {
   
 };
 function buildDrawer() {
+  // quiet на ВСЁ чтение: getElementById('navBody'/'s-more') без него гидратировал
+  // отложенные экраны и тянул /api на pin/repaint.
+  const _build = () => {
   const body = document.getElementById('navBody');
   if (!body || body.dataset.built) return;
   let html = '';
@@ -12250,8 +12274,12 @@ function buildDrawer() {
   //    без дублей: верхние вкладки (Дашборд/Боты/Аккаунты/Рассылки/Все функции)
   //    и повторяющиеся ярлыки не выводятся повторно; секция «Быстрые действия»
   //    пропускается целиком (она дублирует навигацию и живёт на главном).
-  const more = document.getElementById('s-more');
-  if (more) {
+  const more = (typeof __lzQuiet === 'function')
+    ? __lzQuiet(() => document.getElementById('s-more'))
+    : document.getElementById('s-more');
+  // Отложенный каталог (#s-more) не наполняем ради звезды в меню: гидратация
+  // тянула chunk'и и /api на pin/repaint (test_home_workbench_dom).
+  if (more && !more.hasAttribute('data-lz')) {
     // «Рассылки» — та же вкладка, что «Сообщения» сверху: второй раз не выводим.
     const seen = new Set(['итоги','боты','аккаунты','рассылки','сообщения','разделы']);
     const labOn = labEnabled();
@@ -12296,6 +12324,8 @@ function buildDrawer() {
   }
   body.innerHTML = html;
   body.dataset.built = '1';
+  };
+  if (typeof __lzQuiet === 'function') __lzQuiet(_build); else _build();
 }
 // Каталог — 82 раздела в 11 категориях, больше шести экранов прокрутки на
 // телефоне. Найти в нём «Прогрев» или «Нотариус» можно было только глазами.
@@ -12348,12 +12378,15 @@ function clearNavSearch() {
 }
 
 function markDrawerActive() {
-  document.querySelectorAll('#navBody .nav-item[data-tab]').forEach(el=>{
+  // quiet: querySelectorAll на document с токенами 'tab'/'nav-item' ленивый
+  // слой понимал как «наполнить всё» и тянул /api на pin/repaint.
+  const paint = () => document.querySelectorAll('#navBody .nav-item[data-tab]').forEach(el=>{
     const current = el.dataset.tab === (typeof CUR!=='undefined'?CUR:'home');
     el.classList.toggle('on', current);
     if (current) el.setAttribute('aria-current', 'page');
     else el.removeAttribute('aria-current');
   });
+  if (typeof __lzQuiet === 'function') __lzQuiet(paint); else paint();
 }
 let navDrawerTrigger = null;
 function openDrawer(trigger) {
@@ -13677,9 +13710,13 @@ const FD_STEP_TITLE = {
 let _FD_ERRS = [];   // последние ошибки операций — тап открывает операцию
 async function fleetDoctorLoad(){
   const el=document.getElementById('fleetDoctorBody'); if(!el) return;
+  const request = el.fleetDoctorRequest = {};
+  const current = () => el.fleetDoctorRequest === request &&
+    document.getElementById('s-fleetdoctor')?.classList.contains('show');
   el.innerHTML='<div class="spin-wrap"><div class="spin"></div></div>';
   try{
     const d=await api('/api/miniapp/fleet/diagnose');
+    if(!current()) return;
     const v=d.verdict||{}, f=d.funnel||{};
     const okc=v.ok?'rgba(52,211,153,.12)':'rgba(251,191,36,.12)';
     const fix=FD_FIX[v.key];
@@ -13730,14 +13767,18 @@ async function fleetDoctorLoad(){
     // Что сейчас занято: числа вели в никуда, хотя экран операций умеет
     // показать ровно эти срезы.
     const st=d.stuck||{};
+    const tally=n=>Number.isSafeInteger(n)&&n>=0 ? num(n) : '—';
+    const running=tally(st.running_ops), pending=tally(st.pending_ops), leases=tally(f.in_operation);
     h+=`<div style="display:flex;gap:8px;margin:0 0 10px">
       <div class="kpi-card tap-card" onclick="opsGo('running')" role="button" tabindex="0">
-        <div class="kpi-val">${num(st.running_ops||0)}</div><div class="kpi-lbl">В работе ›</div></div>
+        <div class="kpi-val">${running}</div><div class="kpi-lbl">В работе ›</div></div>
       <div class="kpi-card tap-card" onclick="opsGo('pending')" role="button" tabindex="0">
-        <div class="kpi-val">${num(st.pending_ops||0)}</div><div class="kpi-lbl">В очереди ›</div></div>
+        <div class="kpi-val">${pending}</div><div class="kpi-lbl">В очереди ›</div></div>
       <div class="kpi-card">
-        <div class="kpi-val">${num(f.in_operation||0)}</div><div class="kpi-lbl">${f.stale_operation_flags===undefined?'Занято акк.':'Аренды в БД'}</div></div>
+        <div class="kpi-val">${leases}</div><div class="kpi-lbl">${f.stale_operation_flags===undefined?'Занято акк.':'Аренды в БД'}</div></div>
     </div>`;
+    if([running,pending,leases].includes('—'))
+      h+='<div class="hint" role="status">Не все показатели подтверждены.</div>';
     if(f.stale_operation_flags)h+=`<div class="hint">Старые флаги без аренды: ${num(f.stale_operation_flags)}</div>`;
     // Последние реальные ошибки операций — тап открывает саму операцию.
     _FD_ERRS=d.recent_errors||[];
@@ -13751,7 +13792,7 @@ async function fleetDoctorLoad(){
         <div style="font-size:var(--fs-xs);color:var(--red);margin-top:2px;line-height:1.4">${esc(e.error||'')}</div></div>`).join('');
     }
     el.innerHTML=h;
-  }catch(e){ el.innerHTML=errHtml(errRu(e),'fleetDoctorLoad()'); }
+  }catch(e){ if(current()) el.innerHTML=errHtml(errRu(e),'fleetDoctorLoad()'); }
 }
 // Кто отсеялся на шаге воронки: имя аккаунта и чем он болен, тап — в карточку.
 async function fdBlocked(step){
@@ -14117,6 +14158,9 @@ function replayAction(onclick) {
 // Один и тот же вызов с завершающей точкой с запятой занимает только одно место;
 // разные аргументы (например, общий и проектный журнал) не смешиваем.
 function renderFrequent() {
+  // quiet на ВСЁ чтение: getElementById('freqWrap'/'freqList'/'s-home') и
+  // querySelectorAll('[onclick]') иначе гидратируют lazy на pin/repaint.
+  const _render = () => {
   const wrap = document.getElementById('freqWrap');
   const list = document.getElementById('freqList');
   if (!wrap || !list) return;
@@ -14126,9 +14170,10 @@ function renderFrequent() {
   // «нужна вся отложенная разметка» и на старте синхронно, по одному, тянула
   // восемь её кусков — главный экран ждал их ~3 секунды на мобильной сети.
   const home = document.getElementById('s-home');
-  const shown = new Set(Array.from(home ? home.querySelectorAll(
+  const readShown = () => Array.from(home ? home.querySelectorAll(
     ':is(.home-primary,#homeResume,#homePinned) [onclick]') : [],
-    node => key(node.getAttribute('onclick'))));
+    node => key(node.getAttribute('onclick')));
+  const shown = new Set(readShown());
   const ranked = Object.entries(_freqLoad())
     .map(([onclick, e]) => ({ ...e, onclick }))
     .filter(x => x.count >= 2)
@@ -14153,6 +14198,8 @@ function renderFrequent() {
       <span class="freq-chip-lbl">${esc(x.label)}</span>
     </button>`).join('');
   try { modernizeIcons(list); } catch(_) {}
+  };
+  if (typeof __lzQuiet === 'function') __lzQuiet(_render); else _render();
 }
 // Отрисованные чипы: обработчик получает индекс, строку вызова берём отсюда.
 let _FREQ_ITEMS = [];
@@ -16945,6 +16992,7 @@ function buildChDetail(d) {
         ${pinChannelId ? `<button class="btn btn-s" onclick="pinLastPost('${escJs(pinChannelId)}')">📌 Закрепить пост</button>` : ''}
         <button class="btn btn-s" onclick="openChanEdit(${c.channel_id})">✏️ Изменить</button>
         <button class="btn btn-s" onclick="openChAutopost([${c.channel_id}])">🔁 Автопостинг</button>
+        <button class="btn btn-s" onclick="openChScheduled([${c.channel_id}])">🗓 Отложенные посты</button>
       </div>
       <div id="chdAutoposts"></div>`)}` :
     '<p class="field-note">Действия в меню ⋯.</p>'}
@@ -18190,7 +18238,9 @@ function _opDetProgressStates(t) {
     new Set(rows.map(x => x.key)).size === rows.length ? rows : null;
 }
 function _opDetLiveHtml(o) {
-  const t = o.journal_unavailable === true ? null : o.targets;
+  // Проверка каталога считает попытки по аккаунтам, а не итоги по каналам.
+  const scan = o.op_type === 'reclassify_channels';
+  const t = scan || o.journal_unavailable === true ? null : o.targets;
   const count = n => Number.isSafeInteger(n) && n >= 0 ? n : null;
   const states = _opDetProgressStates(t);
   const queueTotal = count(o.total_items);
@@ -18206,12 +18256,12 @@ function _opDetLiveHtml(o) {
   const now = _opNowLine(o);
   const timing = _opSnapshotTiming(o);
   let h = `<div class="lst" style="margin:12px 16px 0;padding:14px">
-    <div style="font-size:var(--fs-sm);color:var(--hint)">${t ? 'Выполнено' : 'Обработано'}</div>`;
+    <div style="font-size:var(--fs-sm);color:var(--hint)">${scan ? 'Обработано аккаунтов' : t ? 'Выполнено' : 'Обработано'}</div>`;
   if (doneN !== null) h += `<div style="font-size:24px;font-weight:700;line-height:1.2"><span data-op-read-count>${num(doneN)}</span>${hasRatio ?
     ` <span style="font-size:var(--fs-lg);font-weight:500;color:var(--hint)">из ${num(total)}</span>` : ''}</div>`;
   else h += '<div class="field-note">Счётчик не подтверждён.</div>';
   if (hasRatio) h += `<div class="prog" style="margin:8px 0 2px" aria-hidden="true"><div class="prog-fill"${t ? '' : ' data-op-bar="' + o.id + '"'} style="width:${pct}%"></div></div>
-    <div class="field-note">${t ? 'По журналу целей' : 'По счётчику очереди'}, не доля исходного плана.</div>`;
+    <div class="field-note">${scan ? 'Счётчик попыток по очереди, не число успешных проверок или обновлённых карточек.' : (t ? 'По журналу целей' : 'По счётчику очереди') + ', не доля исходного плана.'}</div>`;
   else if (!(total > 0)) h += '<div class="field-note">Объём не подтверждён.</div>';
   if (now) h += `<div id="opdetNow" style="font-size:var(--fs-md);margin-top:8px;white-space:pre-line">${esc(now)}</div>`;
   if (timing.cancellation !== null) h += `<div data-op-cancellation class="field-note">Отметка об отмене: ${esc(new Date(timing.cancellation).toLocaleString('ru-RU'))}</div>`;
@@ -18396,7 +18446,8 @@ function _opDetWatch(o) {
       if (String(n.lifecycle || '') !== lc0 || String(n.status || '') !== st0) { openOpDetail(id); return; }
       OPDET_OK_AT = Date.now();
       const live = document.getElementById('opdetLive');
-      if (live) live.innerHTML = _opDetLiveHtml({...n,id});
+      // В узком живом срезе нет типа операции; он есть в открытой карточке.
+      if (live) live.innerHTML = _opDetLiveHtml({...n,id,op_type:o.op_type});
       const badge = document.getElementById('opdetBadge');
       if (badge) {
         const [bc,bl] = _opLifeBadge(n);
@@ -18672,7 +18723,9 @@ async function openOpDetail(opId) {
           <div class="lst-more" id="oplogMore"></div>`);
         renderOpLog();
       } else {
-        txt('opdetJournal', '<div class="field-note">'+(logs.journal_pruned?'Срок хранения журнала истёк.':'В журнале пока нет записей.')+'</div>');
+        txt('opdetJournal', '<div class="field-note">'+(logs.journal_pruned?'Срок хранения журнала истёк.':o.op_type==='reclassify_channels'
+          ?'По отдельным целям записей нет. Общий итог — во вкладке «Обзор».'
+          :'В журнале пока нет записей.')+'</div>');
       }
       drawReview(logs, false);
     }
@@ -40615,6 +40668,10 @@ const OP_RU = {
   channel_import_all:'Импорт каналов со всех аккаунтов',
   check_channel_rankings:'Замер позиций каналов/чатов в поиске по ключам',
   community_add_channel:'Канал ноды-сообщества',
+  community_create_group:'Создание группы сообщества',
+  community_deploy:'Развёртывание сообщества',
+  community_publish:'Публикация в сообщество',
+  community_club_invites:'Приглашения в закрытый клуб',
   community_liven:'Оживление ноды флотом',
   community_set_staff:'Роли ноды-сообщества',
   connect_discovered_bots:'Подключение найденных на флоте ботов',
@@ -40629,7 +40686,7 @@ const OP_RU = {
   enable_bot_settings_b2b:'Включение режима bot-to-bot',
   gift_scan:'Сканирование подарков',
   gift_transfer:'Передача Telegram-подарков',
-  farm_create:'Ферма: создание', farm_tend:'Ферма: отлёжка', farm_transfer:'Ферма: передача',
+  farm_create:'Ферма: создание', farm_tend:'Ферма: отлёжка', farm_transfer:'Ферма: передача', scheduled_fill:'Отложенные публикации',
   global_presence_bot:'Глобальное присутствие — бот',
   global_presence_channel:'Глобальное присутствие — каналы',
   global_presence_full_package:'Глобальное присутствие — полный пакет',
@@ -40677,12 +40734,17 @@ let _tt=null;
 const TOAST_MS = 3000, TOAST_ERR_MS = 5000, TOAST_REPEAT_MS = 15000;
 let _toastLast = {msg:'', at:0};
 function hideToast() {
-  const el=document.getElementById('toast');
+  // quiet: getElementById('toast') иначе гидратирует lazy на каждый тост.
+  const el = (typeof __lzQuiet === 'function')
+    ? __lzQuiet(() => document.getElementById('toast'))
+    : document.getElementById('toast');
   if (el) el.classList.remove('show');
   clearTimeout(_tt);
 }
 function toast(msg) {
-  const el=document.getElementById('toast');
+  const el = (typeof __lzQuiet === 'function')
+    ? __lzQuiet(() => document.getElementById('toast'))
+    : document.getElementById('toast');
   if (!el) return;
   msg = String(msg == null ? '' : msg);
   const isErr = /⚠️|ошибк|не удал|❌/i.test(msg);
@@ -44192,5 +44254,6 @@ function renderAudSegChart(segments) {
 <script src="screens/op_live_bar.js"></script>
 <script src="screens/planner.js"></script>
 <script src="screens/catalog_counters.js"></script>
+<script src="screens/community_builder.js"></script>
 </body>
 </html>

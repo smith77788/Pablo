@@ -49,7 +49,13 @@ fgApplyAll().then(() => console.log(JSON.stringify({ calls, toasts, reopened }))
     out = json.loads(subprocess.check_output(["node", "-e", src], text=True))
     patches = [c for c in out["calls"] if c[0] != "confirm"]
     assert [p[0] for p in patches] == ["/api/miniapp/flood/7", "/api/miniapp/flood/8", "/api/miniapp/flood/9"]
-    assert all(p[1] == "PATCH" and p[2] == {"mode": "protect", "threshold_per_min": 55} for p in patches)
+    # «Применить ко всем» шлёт ВСЕ значения формы (_fgFormValues), а не только
+    # режим и порог: вместе с ними — поля rbu (ограничение ботов и очистка
+    # описания, schema_v435_rbu_description). В моках document флажки не
+    # отмечены, поэтому оба rbu-поля приходят false.
+    assert all(p[1] == "PATCH" and p[2] == {
+        "mode": "protect", "threshold_per_min": 55,
+        "rbu_enabled": False, "rbu_blank_description": False} for p in patches)
     assert "3" in out["calls"][0][1]
     assert out["toasts"] == ["Готово: 2, не получилось: 1"]
     assert out["reopened"] == 1

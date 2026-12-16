@@ -36,6 +36,46 @@ log = logging.getLogger(__name__)
 CATEGORY_CSAM = "csam"
 CATEGORY_TERROR = "terrorism"
 
+# ── Тумблер защиты (для тестов и доработки) ─────────────────────────────────
+# По умолчанию ВКЛЮЧЁН. Выключение — явное действие (env или set_enabled),
+# в лог пишется один раз, чтобы «выключенный фильтр» не остался незамеченным.
+# Назначение: прогон тестов/ручная проверка фильтра без блокировки публикаций
+# в dev-окружении. В проде остаётся включённым.
+_ENABLED = True
+_disabled_logged = False
+
+
+def is_enabled() -> bool:
+    """Включён ли детект. False — scan_text всегда пропускает."""
+    return _ENABLED
+
+
+def set_enabled(on: bool) -> None:
+    """Явно включить/выключить защиту. Возвращает предыдущее состояние."""
+    global _ENABLED, _disabled_logged
+    prev = _ENABLED
+    _ENABLED = bool(on)
+    if not _ENABLED:
+        log.warning("content_safety: защита контента ВЫКЛЮЧЕНА (тесты/доработка)")
+        _disabled_logged = True
+    elif _disabled_logged:
+        log.warning("content_safety: защита контента включена обратно")
+        _disabled_logged = False
+    return prev
+
+
+# Один источник правды для env: 1/true/yes — защита выключена.
+def _env_disabled() -> bool:
+    import os
+    return str(os.getenv("CONTENT_SAFETY_DISABLED", "")).strip().lower() in (
+        "1", "true", "yes", "on",
+    )
+
+
+if _env_disabled():
+    _ENABLED = False
+    log.warning("content_safety: защита выключена переменной CONTENT_SAFETY_DISABLED")
+
 # Единый текст отказа для пользователя — без эха совпавших терминов.
 REFUSAL_TEXT = (
     "🚫 <b>Контент заблокирован</b>\n\n"
@@ -44,6 +84,31 @@ REFUSAL_TEXT = (
     "деятельностью. Операция отклонена и зафиксирована.\n\n"
     "Если вы считаете это ошибкой — переформулируйте текст."
 )
+
+
+# Понятное владельцу объяснение, КАКОЕ правило сработало, — без эха совпавших
+# слов. Нужно, чтобы ложное срабатывание можно было быстро найти и поправить.
+RULE_REASONS = {
+    "csam_strong": "известное кодовое обозначение материалов с детьми",
+    "csam_abbr": "аббревиатура (cp/цп/pedo) рядом со словом о распространении",
+    "csam_combo": "упоминание ребёнка или возраста рядом с сексуальной лексикой",
+    "terror_weapon": "инструкция по изготовлению оружия или взрывчатки",
+    "terror_call": "призыв к теракту или массовому насилию",
+    "terror_org_intent": "террористическая организация рядом с призывом примкнуть или славить",
+}
+
+
+def explain(rule: str | None) -> str:
+    """Короткая причина блокировки для владельца (без совпавших терминов)."""
+    return RULE_REASONS.get(rule or "", "сработал фильтр безопасности")
+
+
+def explain_safe(rule: str | None) -> str:
+    """explain() никогда не должен ронять ветку отказа (см. mass_publish)."""
+    try:
+        return explain(rule)
+    except Exception:
+        return f"правило {rule}" if rule else "сработал фильтр безопасности"
 
 
 @dataclass(frozen=True)
@@ -392,6 +457,9 @@ def scan_text(text: str | None) -> SafetyVerdict:
     слова из разных частей поста не должны складываться в «нарушение».
     """
     if not text or not text.strip():
+        return _ALLOW
+    if not _ENABLED:
+        # Тумбрер выключен — детект молча пропускает (тесты/доработка).
         return _ALLOW
     try:
         hays = _haystacks(text)

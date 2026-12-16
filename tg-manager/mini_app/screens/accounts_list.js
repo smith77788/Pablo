@@ -37,12 +37,38 @@ async function checkAccount(id) {
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
 }
 
-async function toggleAccount(id) {
+async function toggleAccount(id, button, cardActive, session) {
+  const revision = STACK_REV;
+  const current = () => revision === STACK_REV && button.isConnected && cardActive();
+  if (!current() || button.disabled) return;
+  if (button.dataset.accountOperationStale) {
+    await openAccount(id);
+    return;
+  }
+  button.disabled = true;
   try {
-    const r = await api(`/api/miniapp/account/${id}/toggle`, {method:'POST'});
-    toast(r.is_active ? '▶️ Аккаунт включён' : '⏸ Аккаунт выключен');
-    openAccount(id);  // обновить экран
-  } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
+    const r = await api(`/api/miniapp/account/${id}/toggle`,
+      {method:'POST', editorScope:session, editorActive:current});
+    if (!current()) return;
+    if (r?.ok !== true || typeof r.is_active !== 'boolean') throw new Error('Новый статус не подтверждён');
+    toast(r.is_active ? '▶️ Участие в операциях включено' : '⏸ Участие в операциях выключено');
+    await openAccount(id);
+  } catch(e) {
+    if (!current()) return;
+    toast('⚠️ '+errRu(e,'Не удалось подтвердить изменение'));
+    // Read the current state before allowing another toggle. Do not replay the POST.
+    await openAccount(id);
+  } finally {
+    if (button.isConnected) {
+      if (!current()) {
+        // Coming back to the same DOM does not revive the vanished action.
+        // Its write may have landed: offer a fresh read, not a second toggle.
+        button.dataset.accountOperationStale = '1';
+        button.textContent = 'Обновить статус';
+      }
+      button.disabled = false;
+    }
+  }
 }
 
 async function deleteAccount(id, _el) {
@@ -357,6 +383,7 @@ async function loadMoreAccounts() {
     const listEl = document.getElementById('accList');
     if (hadRows && more.length && listEl && !fleetIsWide() && listEl.querySelector('.acc-row')) {
       listEl.insertAdjacentHTML('beforeend', more.map(accRowHtml).join(''));
+      _observeAccAvatars(listEl, state.editorScope);
     } else if (!hadRows || more.length) {
       renderAccounts(CUR_ACCS);
     }
@@ -428,10 +455,86 @@ function accStatusOf(a) {
   return {status:'Активен', cls:'b-gr', ava_cls:'ava-teal'};
 }
 
+// Avatar lookup is optional and separate from loading account rows.
+const _accAvatarScheduled = new WeakSet();
+const _accAvatarSource = new WeakMap(), _accAvatarPaint = new Map();
+
+function _accAvatarScopeCurrent(scope) {
+  return !!scope?.proof && !!TK && scope.proof === _deviceProof && scope === _editorAuth();
+}
+function _pruneAccAvatarPaint() {
+  for (const [node, record] of _accAvatarPaint) {
+    if (node.isConnected && _accAvatarScopeCurrent(record.scope) && _accAvatarPaint.size <= 64) continue;
+    if (node.isConnected && node.contains(record.img)) node.replaceChildren(...record.fallback);
+    _accAvatarPaint.delete(node);
+  }
+}
+for (const name of ['focus','pageshow','storage']) window.addEventListener(name,_pruneAccAvatarPaint);
+document.addEventListener('visibilitychange',_pruneAccAvatarPaint);
+const _accAvatarQueue = [];
+let _accAvatarRunning = false;
+async function _drainAccAvatars() {
+  if (_accAvatarRunning) return;
+  _accAvatarRunning = true;
+  try {
+    while (_accAvatarQueue.length) {
+      const [node, id, scope] = _accAvatarQueue.shift();
+      const current = () => node.isConnected && node.dataset.accAvatar === id &&
+        _accAvatarScopeCurrent(scope) && node.closest('.screen.show') && !document.hidden;
+      if (!current()) continue;
+      try {
+        const r = await api('/api/miniapp/account/'+id+'/avatar',
+          {editorScope:scope, editorActive:current, timeoutMs:6500});
+        if (!current() || typeof r?.avatar !== 'string' || r.avatar.length > 87400 ||
+            !/^[A-Za-z0-9+/]+={0,2}$/.test(r.avatar)) continue;
+        const img = new Image();
+        img.alt = '';
+        img.style.cssText = 'width:100%;height:100%;object-fit:cover;border-radius:inherit;display:block';
+        img.onload = () => {
+          if (!current()) return;
+          _accAvatarPaint.set(node, {scope, img, fallback:[...node.childNodes]});
+          node.replaceChildren(img);
+          _pruneAccAvatarPaint();
+        };
+        img.src = 'data:image/jpeg;base64,'+r.avatar;
+      } catch (_) { /* No photo is preferable to a broken card. */ }
+    }
+  } finally {
+    _accAvatarRunning = false;
+  }
+}
+function _queueAccAvatar(node) {
+  const id = node.dataset.accAvatar, scope = _accAvatarSource.get(node);
+  if (!_accAvatarScopeCurrent(scope) || _accAvatarScheduled.has(node) || _accAvatarQueue.length >= 24 || !/^[1-9][0-9]{0,9}$/.test(id || '')) return;
+  _accAvatarScheduled.add(node);
+  _accAvatarQueue.push([node, id, scope]);
+  void _drainAccAvatars();
+}
+let _accAvatarObserver;
+function _observeAccAvatars(host, scope) {
+  _pruneAccAvatarPaint();
+  if (!_accAvatarScopeCurrent(scope) || typeof IntersectionObserver !== 'function') return;
+  if (!_accAvatarObserver) _accAvatarObserver = new IntersectionObserver(entries => {
+    for (const e of entries) {
+      if (!e.target.isConnected || e.isIntersecting) {
+        _accAvatarObserver.unobserve(e.target);
+        if (e.target.isConnected && e.isIntersecting) _queueAccAvatar(e.target);
+      }
+    }
+  });
+  host.querySelectorAll('[data-acc-avatar]').forEach(node => {
+    if (!_accAvatarScheduled.has(node) && !_accAvatarSource.has(node)) {
+      _accAvatarSource.set(node, scope);
+      _accAvatarObserver.observe(node);
+    }
+  });
+}
+
 function renderAccounts(list) {
   // Подсветка активного сохранённого вида идёт за фильтром и поиском.
   if (typeof _fxMarkViews === 'function') _fxMarkViews('accounts');
   const el = document.getElementById('accList');
+  _accAvatarObserver?.disconnect();
   if (catalogResourceMenus.account) bindCatalogResourceActions(el, 'account', () => CUR_ACCS);
   if (!list.length) {
     const filtered = ACC_SEARCH || ACC_STAGE_FILTER || ACC_POOL_FILTER || ACC_GEO_FILTER || ACC_TAG_FILTER || (ACC_FILTER && ACC_FILTER!=='all');
@@ -444,6 +547,7 @@ function renderAccounts(list) {
   // Широкий экран — плотная таблица с сортировкой по заголовкам (fleet_tools.js).
   if (fleetIsWide()) { el.innerHTML = accTableHtml(list); return; }
   el.innerHTML = list.map(accRowHtml).join('');
+  _observeAccAvatars(el, _accListState?.editorScope);
 }
 
 // Одна строка мобильного списка. Вынесена, чтобы подгрузка и выбор строки
@@ -498,7 +602,7 @@ function accRowHtml(a) {
     const menu = !ACC_SEL_MODE && catalogResourceMenus.account;
     return `<div class="acc-row ${ACC_SEL_MODE&&sel?'sel':''}" data-acc-id="${a.id}" ${menu ? `data-resource-node="${esc(a.id)}"` : ''} onclick="${onclick}">
       ${checkbox}
-      <div class="ava ${ava_cls}" style="font-size:var(--fs-lg)">${flag}</div>
+      <div class="ava ${ava_cls}" ${a.avatar_eligible === true && Number.isInteger(a.id) && a.id > 0 ? `data-acc-avatar="${a.id}"` : ''} style="font-size:var(--fs-lg)">${flag}</div>
       <div class="acc-body">
         <div class="acc-name">${esc(name)} ${stageBadge(a.stage)}</div>
         <div class="acc-phone">${esc(phone)}</div>
@@ -620,8 +724,29 @@ async function openAccount(accId) {
     txt('acd-body', buildAccDetail(d)
         + '<div id="acdBanRisk" style="padding:0 16px 10px"></div>');
     window._accDetail = d.account;
+    const body = document.getElementById('acd-body');
+    const toggle = body.querySelector(`button[onclick="toggleAccount(${id})"]`);
+    const badges = body.querySelector('.profile-badges');
+    if (toggle) {
+      // Move the existing owner control, rather than exposing another action.
+      toggle.removeAttribute('onclick');
+      if (badges && typeof d.account.is_active === 'boolean') {
+        toggle.dataset.accountOperationToggle = '';
+        toggle.style.marginTop = '6px';
+        toggle.textContent = d.account.is_active ? 'Выключить для операций' : 'Включить для операций';
+        badges.after(toggle);
+        toggle.addEventListener('click', () => toggleAccount(id, toggle, active, session));
+      } else toggle.remove();
+    }
     resourceMenu(d.account);
     loadAccBanRisk(accId, active, session);
+    const photo = document.querySelector('#acd-body .profile-ava');
+    _pruneAccAvatarPaint();
+    if (photo && d.avatar_eligible === true) {
+      _accAvatarSource.set(photo, session);
+      photo.dataset.accAvatar = String(id);
+      _queueAccAvatar(photo);
+    }
   } catch(e) {
     if (!visible()) return;
     if (!active()) {

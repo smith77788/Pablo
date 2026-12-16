@@ -263,15 +263,9 @@ async def fleet_remainder(pool, owner_id: int) -> list[str]:
     targets = [r["target"] for r in await pool.fetch(
         "SELECT target FROM consent_contacts WHERE owner_id=$1 ORDER BY imported_at, target",
         int(owner_id))]
-    bot_rows = await pool.fetch(
-        "SELECT bu.user_id, lower(bu.username) AS username FROM bot_users bu "
-        "JOIN managed_bots mb ON mb.bot_id=bu.bot_id "
-        "WHERE mb.added_by=$1 AND mb.is_active=TRUE AND bu.is_active=TRUE",
-        int(owner_id))
+    bot_ids, bot_unames = await consent_base.bot_reachable(pool, owner_id, targets)
     opted = await contact_opt_out.load_opted_out(pool, owner_id, strict=True)
-    split = consent_base.split_by_channel(
-        targets, {int(r["user_id"]) for r in bot_rows},
-        {"@" + r["username"] for r in bot_rows if r["username"]}, opted)
+    split = consent_base.split_by_channel(targets, bot_ids, bot_unames, opted)
     return split["via_fleet"]
 
 

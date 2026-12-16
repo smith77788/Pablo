@@ -81,7 +81,6 @@ _ASSEMBLED_TAILS = frozenset({
     #   api('/api/miniapp/va/drafts/' + id + '/' + action, …)
     # где action — publish | reject | regenerate, и все три кнопки на экране
     # есть (_vaDraftButtons, vaDraftWhy).
-    "/api/miniapp/va/drafts/{did}/reject",
     "/api/miniapp/va/drafts/{did}/regenerate",
 })
 

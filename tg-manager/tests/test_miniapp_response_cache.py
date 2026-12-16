@@ -206,7 +206,7 @@ def test_a_cached_handler_is_not_put_on_a_route_with_a_path_parameter():
 
     src = api_source()
     # Имена обработчиков, помеченных декоратором кэша.
-    cached = set(re.findall(r"@_cached_user\(\)\s*\n\s*async def (\w+)", src))
+    cached = set(re.findall(r"@_cached_user\([^)]*\)\s*\n\s*async def (\w+)", src))
     assert cached, "декоратор кэша перестал находиться — проверка измеряет не то"
 
     class _P:
@@ -253,7 +253,7 @@ def test_a_cached_handler_is_never_put_on_a_mutating_route():
     from services import mini_app_api as _M
     from tests.miniapp_source import api_source
 
-    cached = set(re.findall(r"@_cached_user\(\)\s*\n\s*async def (\w+)", api_source()))
+    cached = set(re.findall(r"@_cached_user\([^)]*\)\s*\n\s*async def (\w+)", api_source()))
     assert cached, "декоратор кэша перестал находиться — проверка измеряет не то"
 
     class _P:
@@ -274,3 +274,83 @@ def test_a_cached_handler_is_never_put_on_a_mutating_route():
         "кэшируемый обработчик стоит на мутирующем маршруте — повторный "
         "запрос вернётся из кэша и действие не выполнится:\n  "
         + "\n  ".join(offenders))
+
+
+# ── Тяжёлые сводки: прошлый ответ сразу, свежий — в фоне ────────────────────
+#
+# Экраны «Аналитика», «Самопиар», «Когорты», «Цели роста» считаются по всем
+# подписчикам владельца секундами (на стенде с 1,5 млн подписчиков — до 6 с),
+# и раньше каждое открытие через 30 секунд снова ждало полный расчёт. Плюс два
+# одновременных открытия считали одно и то же дважды — ровно когда база и так
+# медленная. Три свойства ниже держат обе стороны: скорость (запас и один
+# полёт) и правду (своё действие владелец видит сразу).
+
+
+async def test_stale_answer_is_served_at_once_and_refreshed_in_background(monkeypatch):
+    monkeypatch.setattr(m, "_get_uid", lambda request: 777)
+    calls = []
+
+    @m._cached_user(ttl=0, stale=60)
+    async def handler(request):
+        calls.append(1)
+        return m._json_resp({"n": len(calls)})
+
+    async with serve(handler) as get:
+        assert (await get())[:2] == (200, {"n": 1})
+        # Запись уже «несвежая» (ttl=0), но в запасе: ответ — прошлый, сразу.
+        assert (await get())[:2] == (200, {"n": 1})
+        for _ in range(50):
+            if len(calls) >= 2:
+                break
+            await asyncio.sleep(0.01)
+        assert len(calls) == 2, "в фоне не запустилось обновление записи"
+        await asyncio.sleep(0.05)
+        assert (await get())[:2] == (200, {"n": 2}), "фоновое обновление не легло в кэш"
+
+
+async def test_identical_requests_share_one_computation(monkeypatch):
+    monkeypatch.setattr(m, "_get_uid", lambda request: 777)
+    calls = []
+
+    @m._cached_user(ttl=30, stale=300)
+    async def handler(request):
+        calls.append(1)
+        await asyncio.sleep(0.2)
+        return m._json_resp({"n": len(calls)})
+
+    async with serve(handler) as get:
+        answers = await asyncio.gather(get(), get(), get())
+    assert [a[:2] for a in answers] == [(200, {"n": 1})] * 3
+    assert len(calls) == 1, (
+        f"три одновременных открытия посчитали сводку {len(calls)} раз(а) — "
+        "одинаковые тяжёлые запросы должны ждать первый")
+
+
+async def test_answer_computed_before_owners_change_is_not_cached(monkeypatch):
+    """Расчёт начался ДО действия владельца, закончился ПОСЛЕ сброса кэша.
+
+    Без поколения он дописывал в кэш снимок, снятый до действия, и владелец
+    ещё весь срок записи (до пяти минут с запасом) видел своё действие
+    невыполненным — ровно то, от чего сброс после мутации и защищает.
+    """
+    monkeypatch.setattr(m, "_get_uid", lambda request: 777)
+    release = asyncio.Event()
+    calls = []
+
+    @m._cached_user(ttl=30, stale=300)
+    async def handler(request):
+        calls.append(1)
+        await release.wait()
+        return m._json_resp({"n": len(calls)})
+
+    async with serve(handler) as get:
+        first = asyncio.ensure_future(get())
+        for _ in range(100):
+            if calls:
+                break
+            await asyncio.sleep(0.01)
+        m._cache_drop_user(777)          # владелец что-то изменил
+        release.set()
+        assert (await first)[:2] == (200, {"n": 1})
+        assert (await get())[:2] == (200, {"n": 2}), (
+            "в кэш лёг ответ, снятый до изменения данных")
