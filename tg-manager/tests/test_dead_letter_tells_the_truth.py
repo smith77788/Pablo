@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from contextlib import asynccontextmanager
 
 import pytest
 
@@ -47,6 +48,14 @@ class _StuckPool:
         }
         self.writes: list[tuple[str, tuple]] = []
 
+    @asynccontextmanager
+    async def acquire(self):
+        yield self
+
+    @asynccontextmanager
+    async def transaction(self):
+        yield
+
     async def fetch(self, query, *args):
         if "FROM operation_queue" in query and "status='running'" in query:
             return [dict(self.row)] if self.row["status"] == "running" else []
@@ -58,7 +67,7 @@ class _StuckPool:
         if query.strip().upper().startswith("UPDATE"):
             return await self._update(query, args)
         if "FROM operation_queue" in query:
-            return dict(self.row)
+            return dict(self.row, dur_s=25200.0)
         return None
 
     async def fetchval(self, query, *args):
