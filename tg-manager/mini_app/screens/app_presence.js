@@ -809,7 +809,6 @@ function _channelCatalogOrigin() {
     _chCurrent(generation, query);
 }
 
-let CH_IMPORT_CHOOSING = false;
 async function chooseChannelCatalogImport() {
   const current = _channelCatalogOrigin();
   if (CH_IMPORT_CHOOSING || !current()) return;
@@ -1414,34 +1413,6 @@ async function submitChannelFactory() {
 // ── Позиции каналов в поиске ────────────────────────────────────
 // Выпадашка каналов принадлежит одному посещению экрана: поздний ответ
 // прошлого открытия или другого сеанса не подменяет список (перенос #524).
-let crPickerSeq=0;
-async function openChannelRanks() {
-  push('s-chranks');
-  loadChannelRanks();
-  document.getElementById('crErr').textContent='';
-  document.getElementById('crKeyword').value='';
-  const view=document.getElementById('s-chranks'),sel=document.getElementById('crChannel');
-  if(!view||!sel)return;
-  const seq=++crPickerSeq,scope=_editorAuth(),nav=STACK_REV;
-  const visible=()=>seq===crPickerSeq&&nav===STACK_REV&&STACK.at(-1)==='s-chranks'&&
-    view.classList.contains('show')&&sel.isConnected&&document.getElementById('crChannel')===sel;
-  const current=()=>TK!==false&&scope===_editorAuth();
-  const placeholder=label=>{sel.replaceChildren(new Option(label,''));sel.disabled=true;};
-  placeholder('Загрузка каналов…');
-  try{
-    const r=await api('/api/miniapp/channels',{editorScope:scope,editorActive:visible});
-    if(!visible())return;
-    if(!current()){placeholder('Сеанс изменился. Откройте экран заново.');return;}
-    const list=Array.isArray(r)?r:r?.channels;
-    if(!Array.isArray(list))throw new Error('Ошибка загрузки каналов');
-    if(!list.length){placeholder('Нет каналов — создайте в Фабрике');return;}
-    sel.innerHTML=list.map(c=>`<option value="${esc(catalogResourceId(c,'channel'))}">${esc(c.title||('@'+(c.username||''))||c.channel_id)}</option>`).join('');
-    sel.disabled=false;
-  }catch(_){
-    if(visible())placeholder(current()?'Ошибка загрузки каналов':'Сеанс изменился. Откройте экран заново.');
-  }
-}
-let crSeq=0, crTimer;
 async function loadChannelRanks(offset=0,focus=false) {
   clearTimeout(crTimer);
   const seq=++crSeq,q=document.getElementById('crQuery').value.trim();

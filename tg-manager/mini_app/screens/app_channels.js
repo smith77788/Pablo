@@ -904,3 +904,117 @@ function renderChFilterChips() {
   box.innerHTML = vis.map(([k,lbl,n]) =>
     `<span class="lf-chip${CH_FILTER===k?' on':''}" role="button" tabindex="0" aria-pressed="${CH_FILTER===k}" onclick="filterChannels('${k}')">${lbl} ${n}</span>`).join('');
 }
+
+function updateChSelBar() {
+  const el = document.getElementById('chSelCount');
+  if (el) el.textContent = 'Выбрано: '+CH_SEL.size;
+}
+
+function _bcastShownTotal() {
+  // Под поиском «всего» — это найденное: сервер считает его тем же условием,
+  // что и выдачу. Иначе строка «показано 30 из 412» называла бы число, не
+  // имеющее отношения к тому, что на экране.
+  if (BCAST_FOUND != null) return BCAST_FOUND;
+  if (!BCAST_FILTER) return BCAST_TOTAL;
+  const c = BCAST_COUNTS || {};
+  return (c[BCAST_FILTER] != null) ? c[BCAST_FILTER] : BCAST_ROWS.length;
+}
+
+function renderBcastChips() {
+  const box = document.getElementById('bcastChips');
+  if (!box) return;
+  const c = BCAST_COUNTS || {};
+  const defs = [['', 'Все', BCAST_TOTAL]].concat(
+    Object.keys(c).sort().map(k => [k, stb(k)[1], c[k]]));
+  // Срез, за которым никого нет, не показываем: обещание без содержания.
+  const vis = defs.filter(([k,,n]) => k === '' || n > 0);
+  if (vis.length <= 2) { box.style.display='none'; box.innerHTML=''; return; }
+  box.style.display='flex';
+  box.innerHTML = vis.map(([k,lbl,n]) =>
+    `<span class="lf-chip${BCAST_FILTER===k?' on':''}" role="button" tabindex="0" aria-pressed="${BCAST_FILTER===k}" onclick="filterBcasts('${k}')">${esc(lbl)} ${String(Number(n||0))}</span>`).join('');
+}
+
+function renderBcastMore() {
+  const box = document.getElementById('bcastMore');
+  if (!box) return;
+  const t = _bcastShownTotal();
+  if (BCAST_ROWS.length >= t || !t) { box.innerHTML=''; return; }
+  box.innerHTML = `<button class="btn btn-s" style="width:100%;font-size:var(--fs-md);padding:10px" onclick="uxMoreGuard(this,()=>(loadMoreBcasts()))">Загрузить ещё · показано ${String(BCAST_ROWS.length)} из ${String(t)}</button>`;
+}
+
+async function loadBroadcasts() {
+  try {
+    // Действие в строке не должно схлопывать догруженную историю до страницы.
+    const want = Math.min(Math.max(BCAST_PAGE, BCAST_ROWS.length), 200);
+    const [bd, cd, fd] = await Promise.all([
+      api(_bcastQuery(0, want)),
+      api('/api/miniapp/campaigns'),
+      api('/api/miniapp/funnels?limit=30&offset=0'),
+    ]);
+    BCAST_ROWS = bd.broadcasts||[];
+    BCAST_TOTAL = (bd.total != null) ? bd.total : BCAST_ROWS.length;
+    BCAST_FOUND = (bd.q && bd.found != null) ? bd.found : null;
+    BCAST_COUNTS = bd.counts || {};
+    renderBcasts(BCAST_ROWS);
+    renderCmps(cd.campaigns||[]);
+    FUN_ROWS = fd.funnels||[];
+    FUN_PAGE = fd.page||null;
+    renderFuns();
+  } catch(e) {
+    txt('bcastList', errHtml(errRu(e),'loadBroadcasts()'));
+    txt('bcastChips',''); txt('bcastMore','');
+    txt('cmpList',''); txt('funList','');
+  }
+}
+
+function renderBcasts(items) {
+  const el = document.getElementById('bcastList');
+  const sec = document.getElementById('bcastSec');
+  if (sec) sec.textContent = BCAST_SEARCH
+    ? `Найдено · ${String(items.length)} из ${String(_bcastShownTotal())}`
+    : (BCAST_TOTAL
+        ? `Рассылки по ботам · ${String(items.length)} из ${String(_bcastShownTotal())}`
+        : 'Рассылки по ботам');
+  renderBcastChips();
+  if (!items.length) {
+    el.className='lst';
+    // Под активным срезом «рассылок нет» — неправда: они есть, просто не этого
+    // статуса, и предлагать создать новую здесь не то, что нужно человеку.
+    el.innerHTML = BCAST_SEARCH
+      ? empty('🔍','Ничего не найдено','По запросу «' + BCAST_SEARCH + '» рассылок нет' +
+              (BCAST_FILTER ? ' в этом срезе' : ''),
+              {label:'✖️ Сбросить поиск', fn:'resetBcastSearch()'})
+      : BCAST_FILTER
+      ? empty('🔍','По этому срезу пусто','Смените срез, чтобы увидеть остальные рассылки',
+              {label:'Показать все', fn:"filterBcasts('')"})
+      : empty('📢','Нет рассылок','Рассылка отправляет сообщение всем подписчикам бота',
+              {label:'➕ Создать рассылку', fn:'openBcastPick()'});
+    renderBcastMore(); return;
+  }
+  el.className = 'bc-table';
+  el.innerHTML = `<div class="bc-head"><span>Текст / Бот</span><span style="text-align:center">✓</span><span style="text-align:center">✕</span><span>Статус</span></div>`
+    + items.map(b=>{
+      const bn = b.bot_username?'@'+b.bot_username:'#'+b.bot_id;
+      const txt = (b.message_text||'').substring(0,26)+((b.message_text||'').length>26?'…':'');
+      const total = (b.sent_count||0)+(b.failed_count||0);
+      const pct = total>0?Math.round((b.sent_count||0)/total*100):0;
+      const [bc,bl]=stb(b.status);
+      return `<div class="bc-row">
+        <div style="overflow:hidden;min-width:0">
+          <div class="bc-cell" style="font-weight:500">${esc(txt)}</div>
+          <div style="font-size:var(--fs-xs);color:var(--hint);margin-top:1px">${esc(bn)}</div>
+          ${b.status_note?`<div class="bc-note">${esc(b.status_note)}</div>`:''}
+          ${b.status==='running'?`<div class="prog" style="width:80px;margin-top:3px"><div class="prog-fill" style="width:${pct}%"></div></div>`:''}
+        </div>
+        <div class="bc-num" style="color:var(--green)">${num(b.sent_count||0)}</div>
+        <div class="bc-num" style="color:var(--red)">${num(b.failed_count||0)}</div>
+        <div class="bc-cell" style="display:flex;align-items:center;gap:4px">
+          <span class="badge ${bc}">${bl}</span>
+          <span class="icon-btn sm" role="button" tabindex="0" aria-label="Повторить с правками" title="Повторить с правками" onclick="dupBcast(${b.id})">⧉</span>
+          ${(['done','failed','partial'].includes(b.status) && (b.failed_count||0)>0)
+            ? `<span class="icon-btn sm accent" role="button" tabindex="0" aria-label="Отправить недоставленным" title="Отправить недоставленным" onclick="resendBcast(${b.id})">↻</span>` : ''}
+        </div>
+      </div>`;
+    }).join('');
+  renderBcastMore();
+}
