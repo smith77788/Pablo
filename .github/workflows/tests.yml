@@ -177,7 +177,10 @@ jobs:
     # непроверенного слоя здесь — прод.
     services:
       postgres:
-        image: postgres:16
+        # Тот же официальный образ, но из зеркала Google: 16.12 Docker Hub
+        # отказывал раннерам GitHub в анонимной загрузке (toomanyrequests),
+        # и весь CI падал до тестов.
+        image: mirror.gcr.io/library/postgres:16
         env:
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: infra
