@@ -399,6 +399,28 @@ def _reset_account_claims():
 
 
 @pytest.fixture(autouse=True)
+def _no_leaked_operation_context():
+    """«Чья это операция» (`op_worker._current_op`, `shared_sessions._current_owner`)
+    — ContextVar. В проде её ставит только `_run_op_task` внутри своей задачи.
+    Если код теста поставил её вне задачи, значение остаётся в главном контексте
+    и наследуется всеми следующими тестами: фоновый захват аккаунта тогда идёт
+    как захват операции, и к нему присоединяется другая операция. Ровно так в CI
+    падал test_ghost_claim_blocks_operation_claim_same_account (`7 in [7, 8]`);
+    воспроизведено подсадкой `_current_op.set(5)` перед ним. Каждый тест
+    начинает «вне операции», а всё, что он поставил, откатывается."""
+    import sys as _sys
+    tokens = []
+    for name, attr in (("services.op_worker", "_current_op"),
+                       ("services.shared_sessions", "_current_owner")):
+        var = getattr(_sys.modules.get(name), attr, None)
+        if var is not None:
+            tokens.append((var, var.set(None)))
+    yield
+    for var, token in reversed(tokens):
+        var.reset(token)
+
+
+@pytest.fixture(autouse=True)
 def _clear_invite_entity_cache():
     """Кэш разрешённой сущности группы (mass_inviter_engine._ENTITY_CACHE) —
     process-local и живёт между вызовами invite_batch НАМЕРЕННО (чтобы уже

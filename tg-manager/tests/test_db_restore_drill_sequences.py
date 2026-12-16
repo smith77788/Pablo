@@ -139,10 +139,15 @@ async def test_catalog_only_drill_does_not_require_sequence_select_or_ownership(
     import asyncpg
     from tests.test_backup_drill_s3_and_owner_data import _create_test_login, _db
 
-    db, role = "drill_seq_role", "drill_metadata_fixture"
+    from uuid import uuid4
+
+    suffix = uuid4().hex
+    db, role = "fixture_bk_db_" + suffix, "fixture_bk_login_" + suffix
     pool = await _fresh(db)
+    role_created = False
     try:
         password = await _create_test_login(pool, role)
+        role_created = True
         await pool.execute(f"""
             CREATE TABLE public.drill_notes(id int, body text);
             CREATE SEQUENCE public.drill_owner_only;
@@ -161,8 +166,9 @@ async def test_catalog_only_drill_does_not_require_sequence_select_or_ownership(
     finally:
         await pool.close()
         await _drop(db)
-        admin = await asyncpg.connect(os.environ["INFRAGRAM_TEST_DSN"])
-        try:
-            await admin.execute(f"DROP ROLE IF EXISTS {role}")
-        finally:
-            await admin.close()
+        if role_created:
+            admin = await asyncpg.connect(os.environ["INFRAGRAM_TEST_DSN"])
+            try:
+                await admin.execute(f"DROP ROLE {role}")
+            finally:
+                await admin.close()

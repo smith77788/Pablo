@@ -1,20 +1,19 @@
 """A locked analytics snapshot must not delay the confirmed health result."""
 import asyncio
 import json
-import os
-from urllib.parse import urlsplit
 
 import asyncpg
 import pytest
 
+from tests.isolated_migrated_pg import migrated_local_dsn  # noqa: F401 (pytest fixture)
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("blocked", [None, "read", "write", "ack_loss", "combined_budget"])
-async def test_health_result_settles_during_real_snapshot_lock(monkeypatch, blocked):
-    dsn = os.getenv("INFRAGRAM_TEST_DSN")
-    if not dsn:
-        pytest.skip("disposable PostgreSQL required")
-    assert urlsplit(dsn).hostname in {"127.0.0.1", "localhost", "::1"}
+async def test_health_result_settles_during_real_snapshot_lock(monkeypatch, blocked, migrated_local_dsn):
+    # Own migrated database: a sibling fixture must not take this probe's only
+    # slot before the snapshot lock is exercised.
+    dsn = migrated_local_dsn
 
     from database import db
     from services import account_health, account_manager, op_worker
@@ -45,6 +44,8 @@ async def test_health_result_settles_during_real_snapshot_lock(monkeypatch, bloc
     monkeypatch.setattr(op_worker, "_MANUAL_HEALTH_SNAPSHOT_BUDGET_S", budget, raising=False)
 
     async with asyncpg.create_pool(dsn, min_size=1, max_size=5) as pool:
+        # Normally installed by the Mini App startup, not file migrations (see PR #514).
+        await pool.execute("ALTER TABLE platform_users ADD COLUMN IF NOT EXISTS settings_json TEXT")
 
         class Meter:
             def __getattr__(self, key):

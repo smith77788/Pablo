@@ -2193,6 +2193,32 @@ async def _single_account_parked(
     return None
 
 
+@contextlib.asynccontextmanager
+async def _receipt_snapshot(pool_or_conn):
+    """Соединение для чтения итога отменённой операции.
+
+    Из пула — отдельная транзакция REPEATABLE READ только на чтение: обход
+    семьи повторов и подсчёт журнала видят один снимок.
+
+    Если вызывающий передал СВОЁ соединение (отмена внутри его транзакции,
+    так делает services/instagram_campaign.control_campaign), читать надо на
+    нём же: отдельное соединение не увидит ещё не закоммиченный status=
+    'cancelled' и откажет. До 16.12.2026 здесь безусловно звался
+    pool.acquire(), у Connection его нет, и итог отмены рассылки Instagram
+    не записывался вовсе ('Connection' object has no attribute 'acquire').
+    Уровень изоляции чужой начатой транзакции поменять нельзя, поэтому на этом
+    пути чтение идёт в точке сохранения транзакции вызывающего: строку
+    операции он уже держит FOR UPDATE.
+    """
+    if hasattr(pool_or_conn, "acquire"):
+        async with pool_or_conn.acquire() as conn, conn.transaction(
+                isolation="repeatable_read", readonly=True):
+            yield conn
+    else:
+        async with pool_or_conn.transaction():
+            yield pool_or_conn
+
+
 async def _complete_receipt_counts(pool, op_id: int, owner_id: int) -> tuple[int, int]:
     """Read one complete, owner-scoped journal snapshot, or refuse to report."""
     fields = ("id, op_type, journal_pruned, "
@@ -2200,7 +2226,7 @@ async def _complete_receipt_counts(pool, op_id: int, owner_id: int) -> tuple[int
     budget = _obus_reg.RETRY_FAMILY_MAX
     depth_limit = _obus_reg.RETRY_CHAIN_MAX
     async with asyncio.timeout(3):
-        async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
+        async with _receipt_snapshot(pool) as conn:
             parents: set[int] = set()
             cursor = op_id
             op_type = None
@@ -4313,6 +4339,8 @@ _active_op_ids: set[int] = set()
 # → без этого набора GC мог бы собрать выполняющуюся операцию до завершения (тихая
 # смерть на самом критичном пути). done-callback снимает ссылку по завершении.
 _active_op_tasks: set[asyncio.Task] = set()
+# Exact positive pre-handler proof for planned handoff, tied to the Task object.
+_active_health_shutdown_claims: dict[asyncio.Task, tuple[tuple, asyncio.Event]] = {}
 _active_lock = asyncio.Lock()
 
 # Процесс получил SIGTERM и сворачивается (см. shutdown()). Поллер очереди
@@ -4676,7 +4704,10 @@ _PARK_STALE_HEALTH_SQL = (
     "UPDATE operation_queue SET "
     "status=CASE WHEN requires_approval THEN 'waiting_approval' ELSE 'paused' END, "
     "started_at=NULL, claimed_by=NULL, acct_wait_since=NULL "
-    "WHERE id IN (SELECT id FROM operation_queue WHERE status='running' AND " + _STALE_HEALTH_OWNER_INTENT
+    # status='running' и снаружи: строка, ставшая терминальной между отбором
+    # и записью, не воскресает (tests/test_op_cancel_and_shutdown.py).
+    "WHERE status='running' "
+    "AND id IN (SELECT id FROM operation_queue WHERE status='running' AND " + _STALE_HEALTH_OWNER_INTENT
 )
 _SKIP_HEALTH_OWNER_INTENT = " AND NOT (" + _STALE_HEALTH_OWNER_INTENT + ")"
 
@@ -6244,6 +6275,7 @@ async def run(pool: asyncpg.Pool, bot: Bot) -> None:
     except Exception:
         log_exc_swallow(log, "op_worker: проверка получателя защитных алертов")
     _role = (os.getenv("INFRAGRAM_ROLE") or "all").strip().lower()
+    from services import poller_pulse as _poller_pulse
     from services.factory_dispatch_hint import listen
     from services.owner_health_hint import listen as listen_owner_health
 
@@ -6265,6 +6297,9 @@ async def run(pool: asyncpg.Pool, bot: Bot) -> None:
         # Счётчик двигается ДО работы: иначе сбой в разборе очереди заодно
         # останавливал бы и сторожей, которые в этот момент нужнее всего.
         _watchdog_tick += 1
+        # Готовность процесса-исполнителя (/health/ready в роли worker)
+        # смотрит на этот пульс: круг идёт и без аренды — процесс ждёт её.
+        _poller_pulse.beat()
         if not await _rguard.acquire_executor_lease(pool, _WORKER_ID, _role):
             if sharded_mode():
                 # ГОРИЗОНТАЛЬНЫЙ ИСПОЛНИТЕЛЬ: без лидерства операции всё равно
@@ -6665,6 +6700,7 @@ async def shutdown(
     async with _active_lock:
         op_ids = sorted(_active_op_ids)
         tasks = [t for t in _active_op_tasks if not t.done()]
+        health_claims = tuple(_active_health_shutdown_claims.items())
 
     # Даём задачам короткий шанс закончиться самим (исполнители проверяют
     # отмену между целями). Дольше ждать нельзя: платформа убьёт контейнер
@@ -6713,8 +6749,13 @@ async def shutdown(
     # тронет. Возвращаем в очередь только те, что реально оборвались. Пауза
     # выше работает и на это: операция, успевшая записать свой исход, из
     # 'running' уже вышла, и запрос ниже её не поднимет.
+    # Even a completed wrapper does not prove that its child saved its
+    # receipt: child cleanup may time out. Only a task cancelled before
+    # entering the dispatch wrapper is safe to hand off here.
+    tracked_health_ids = {claim[0] for _, (claim, _) in health_claims}
+    legacy_ids = [int(i) for i in op_ids if i not in tracked_health_ids]
     requeued = 0
-    if op_ids:
+    if legacy_ids:
         res = await _safe_execute(
             pool,
             # revive_count НЕ трогаем: это плановая остановка, а не падение.
@@ -6730,8 +6771,9 @@ async def shutdown(
                       acct_wait_since=NULL, claimed_by=NULL,
                       last_error=$2
                 WHERE id = ANY($1::bigint[]) AND status='running'
-                  AND claimed_by IS NOT DISTINCT FROM $3""",
-            [int(i) for i in op_ids],
+                  AND claimed_by IS NOT DISTINCT FROM $3
+                  AND op_type IS DISTINCT FROM 'check_accounts_health'""",
+            legacy_ids,
             op_status.REQUEUE_ON_SHUTDOWN,
             _WORKER_ID,
             log_ctx="[shutdown_requeue]",
@@ -6740,6 +6782,23 @@ async def shutdown(
             requeued = int(str(res).rsplit(" ", 1)[-1])
         except (TypeError, ValueError):
             requeued = 0
+
+    from services.account_health_verdict import NO_DEFERRED_INTENT, NO_SAVED_RECEIPT
+    for task, (claim, entered) in health_claims:
+        if entered.is_set() or not task.cancelled() or claim[3] is None:
+            continue
+        res = await _safe_execute(
+            pool,
+            """UPDATE operation_queue
+                  SET status='pending', started_at=NULL, claimed_by=NULL,
+                      done_items=0, acct_wait_since=NULL, last_error=$5
+                WHERE id=$1 AND owner_id=$2 AND claimed_by=$3 AND started_at=$4
+                  AND status='running' AND op_type='check_accounts_health'"""
+            + NO_DEFERRED_INTENT + NO_SAVED_RECEIPT,
+            *claim, op_status.REQUEUE_ON_SHUTDOWN,
+            log_ctx="[shutdown_health_handoff]",
+        )
+        requeued += int(res == "UPDATE 1")
 
     # Общие подключения аккаунтов закрыть ДО снятия аренд: иначе следующий
     # держатель аренды подключится, пока наше ещё живо.
@@ -7458,12 +7517,25 @@ async def _process_pending(pool: asyncpg.Pool, bot: Bot,
     for row in rows:
         op_id = row["id"]
         async with _active_lock:
+            # The claim query may return after shutdown has taken its snapshot.
+            # Do not start a new health wrapper in that closing process.
+            if _shutting_down and row["op_type"] == "check_accounts_health":
+                continue
             _active_op_ids.add(op_id)
         _op_started_mono[int(op_id)] = time.monotonic()
         # Имя задачи — op:<id>: по нему `_fence_lost_ops` находит задачу
         # операции, которую забрал другой исполнитель.
-        _op_task = asyncio.create_task(
-            _run_op_task_guarded(pool, bot, dict(row)), name=f"op:{op_id}")
+        if row["op_type"] == "check_accounts_health":
+            entered = asyncio.Event()
+            _op_task = asyncio.create_task(
+                _run_health_dispatch(pool, bot, dict(row), entered), name=f"op:{op_id}")
+            _active_health_shutdown_claims[_op_task] = (
+                (op_id, row["owner_id"], _WORKER_ID, row["dispatch_claimed_at"]), entered,
+            )
+            _op_task.add_done_callback(_forget_health_shutdown_claim)
+        else:
+            _op_task = asyncio.create_task(
+                _run_op_task_guarded(pool, bot, dict(row)), name=f"op:{op_id}")
         _active_op_tasks.add(_op_task)
         _op_task.add_done_callback(_active_op_tasks.discard)
         # Слот реестра снимается по done, а не только в finally корутины:
@@ -7472,6 +7544,15 @@ async def _process_pending(pool: asyncpg.Pool, bot: Bot,
         # процесса теряется до перезапуска (available_slots = max - len).
         _op_task.add_done_callback(
             lambda _t, _oid=int(op_id): _active_op_ids.discard(_oid))
+
+
+async def _run_health_dispatch(pool, bot, row, entered: asyncio.Event) -> None:
+    entered.set()
+    await _run_op_task_guarded(pool, bot, row)
+
+
+def _forget_health_shutdown_claim(task: asyncio.Task) -> None:
+    _active_health_shutdown_claims.pop(task, None)
 
 
 # ── Таблица исполнителей операций ────────────────────────────────────────────

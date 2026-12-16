@@ -1257,7 +1257,7 @@ async def main() -> None:
     # Падение фонового сервиса уходит админу сообщением, а не только в лог (D27).
     _svc_alert = platform_alert.make_alerter(pool, bot)
 
-    async def _resilient(name: str, fn, *args):
+    async def _resilient(name: str, fn, *args, updates: bool = False):
         """Wrap a background service factory with auto-restart on crash.
         fn(*args) is called fresh each restart so the coroutine is never reused.
         Stagger startup so all services don't hit DB simultaneously.
@@ -1270,8 +1270,13 @@ async def main() -> None:
             web    — только HTTP и бот, без фоновых циклов;
             worker — только фоновые циклы, без обслуживания Telegram-апдейтов.
         Гейт стоит ЗДЕСЬ, в одной точке, а не в 49 местах создания задач.
+
+        `updates=True` — сервис сам обслуживает Telegram-апдейты (боты-зеркала):
+        ему место там, где принимают апдейты (web, all), а не в исполнителе.
+        В роль worker такие сервисы не попадают ветками ниже: воркер не
+        доходит ни до вебхука, ни до поллинга (ROADMAP R2).
         """
-        if _ROLE == "web":
+        if _ROLE == "web" and not updates:
             log.debug("ROLE=web: фоновый сервис %s не запускается", name)
             return
         nonlocal _svc_stagger_index
@@ -1342,12 +1347,11 @@ async def main() -> None:
         # HTTP server starts FIRST — must bind to PORT immediately for Railway web services.
         # Если задан WEBHOOK_URL — передаём dp чтобы Telegram webhook работал на том же порту.
         # Это предотвращает конфликт двух серверов на одном PORT.
-        if _webhook_url:
-            _spawn(_web_resilient(
-                "payment_webhook", payment_webhook.run, pool, bot, dp, _webhook_path, http
-            ))
-        else:
-            _spawn(_web_resilient("payment_webhook", payment_webhook.run, pool, bot))
+        # Роль уходит в сервер: воркер отдаёт только здоровье (ROADMAP R2).
+        _spawn(_web_resilient(
+            "payment_webhook", payment_webhook.run, pool, bot,
+            dp if _webhook_url else None, _webhook_path, http, _ROLE,
+        ))
 
         _spawn(_register_bot_commands(), name="register_bot_commands")
         _spawn(share_cards.ensure_public_inline(bot), name="infragram_inline_settings")
@@ -1639,7 +1643,16 @@ async def main() -> None:
         freeze_startup_heap()
 
         # ── Webhook or long-polling ───────────────────────────────────────────
-        if _webhook_url:
+        if _ROLE == "worker":
+            # Воркер НЕ забирает апдейты: два процесса на одном getUpdates
+            # отбирали бы их друг у друга (Telegram отдаёт апдейт ровно одному),
+            # и бот отвечал бы через раз. Держим процесс живым — работу делают
+            # фоновые циклы. Вебхук воркер тоже не ставит: апдейты принимает
+            # веб, и боты-зеркала живут там же (ROADMAP R2).
+            log.info("ROLE=worker: поллинг не запускаю, работают фоновые циклы")
+            while True:
+                await asyncio.sleep(3600)
+        elif _webhook_url:
             # Webhook handler уже зарегистрирован на payment_webhook сервере (выше).
             # Просто подключаемся к Telegram и ждём — никакого отдельного сервера.
             await bot.set_webhook(
@@ -1657,20 +1670,12 @@ async def main() -> None:
             # полностью идентичный бот, а не только кнопка «открыть панель».
             from services import mirror_runtime as _mirror_rt
             _spawn(_resilient("mirror_runtime", _mirror_rt.run,
-                              pool, dp, http, bot, _allowed_updates))
+                              pool, dp, http, bot, _allowed_updates, updates=True))
             # Вебхук на остановке НЕ снимаем. Деплой поднимает новый контейнер
             # раньше, чем гасит старый, и новый уже поставил вебхук на себя.
             # delete_webhook из старого снимал ЕГО — и бот глох до следующего
             # деплоя: апдейты копились у Telegram, забирать их было некому.
             await asyncio.Event().wait()
-        elif _ROLE == "worker":
-            # Воркер НЕ забирает апдейты: два процесса на одном getUpdates
-            # отбирали бы их друг у друга (Telegram отдаёт апдейт ровно одному),
-            # и бот отвечал бы через раз. Держим процесс живым — работу делают
-            # фоновые циклы.
-            log.info("ROLE=worker: поллинг не запускаю, работают фоновые циклы")
-            while True:
-                await asyncio.sleep(3600)
         else:
             # ПОЛЛИНГ ПЕРЕЗАПУСКАЕМ, А НЕ ПАДАЕМ ВМЕСТЕ С НИМ.
             #
@@ -1691,7 +1696,8 @@ async def main() -> None:
             async def _poll_owned_replica():
                 # Mirrors share the lifetime of the main polling lease.
                 mirror_task = _spawn(_resilient("mirror_runtime", _mirror_rt.run,
-                                               pool, dp, http, bot, _allowed_updates))
+                                               pool, dp, http, bot, _allowed_updates,
+                                               updates=True))
                 try:
                     await dp.start_polling(
                         bot,
