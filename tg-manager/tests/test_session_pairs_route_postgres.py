@@ -75,6 +75,12 @@ async def test_zip_of_pairs_lands_with_the_sellers_device_and_2fa(monkeypatch, t
                     body = await r.json()
                     assert r.status == 200, body
                 assert body["added"] == 2 and body["found"] == 2 and not body["errors"]
+                assert body["errors_total"] == 0
+            # Мастер добавления ставит метку и проверку по списку — в ответе
+            # должны быть ВСЕ добавленные, а не только первый.
+            ids = await pool.fetch("SELECT id FROM tg_accounts WHERE owner_id=$1", OWNER)
+            assert sorted(body["account_ids"]) == sorted(r["id"] for r in ids)
+            assert body["account_id"] == body["account_ids"][0]
             rows = await pool.fetch(
                 "SELECT device_model, system_version, app_version, lang_code, "
                 "system_lang_code, twofa_enc IS NOT NULL AS has_2fa, tg_user_id "
