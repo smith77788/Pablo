@@ -41,15 +41,19 @@ async def _exercise(monkeypatch, scenario):
     monkeypatch.setattr(_rguard, "_lease_held_by", None)
     monkeypatch.setattr(_rguard, "_local_lease_windows", {})
     called = []
+    owner = 68121300
 
     async def observe(_pool, _bot, row):
-        called.append(row["id"])
+        # Обычный опрос берёт ВСЮ очередь базы. Если тест той же части CI
+        # оставил свою ожидающую операцию, она тоже приходит сюда; в счёт
+        # идут только операции этого теста, остальные просто не запускаются.
+        if row.get("owner_id") in (owner, owner + 1):
+            called.append(row["id"])
         worker._active_op_ids.discard(row["id"])
 
     monkeypatch.setattr(worker, "_run_op_task_guarded", observe)
 
     async with asyncpg.create_pool(DSN, min_size=2, max_size=4) as pool:
-        owner = 68121300
         await pool.execute("DELETE FROM executor_lease")
         try:
 
