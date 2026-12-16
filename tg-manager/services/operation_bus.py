@@ -2739,13 +2739,15 @@ async def _live_retry_duplicate(
 
 async def submit_retry_failed(
     pool: asyncpg.Pool, owner_id: int, src_op_id: int,
-    outcomes: tuple[str, ...] | None = None,
+    outcomes: tuple[str, ...] | None = None, *, reuse_live: bool = False,
 ) -> dict:
     """Поставить операцию-повтор только по упавшим целям исходной.
 
     `outcomes` — коды итога (services/outcome_codes), цели с которыми идут в
-    повтор; без них — все цели с ошибкой, как раньше. Повторное нажатие, пока
-    такой же повтор ещё не завершён, возвращает его же с "duplicate": True.
+    повтор; без них — все цели с ошибкой, как раньше. С `reuse_live` (кнопка
+    мини-аппа) повторное нажатие, пока такой же повтор ещё не завершён,
+    возвращает его же с "duplicate": True; без него — отказ 409, как раньше
+    (бот и «повторить все» показывают «повтор уже идёт»).
 
     Возвращает {"ok": bool, "op_id": int|None, "count": int, "reason": str}.
     Причина отказа возвращается текстом, а не скрывается: «повторять нечего» и
@@ -2789,7 +2791,7 @@ async def submit_retry_failed(
             # очереди или идёт, — не ошибка: отвечаем тем же op_id. Иной
             # идущий повтор семьи — по-прежнему отказ 409 (две операции по
             # одним целям параллельно).
-            if blocked.get("live_op_id"):
+            if reuse_live and blocked.get("live_op_id"):
                 same = await _live_retry_duplicate(pool, owner_id, op_type, src_op_id, outcomes)
                 if same and same["op_id"] == blocked["live_op_id"]:
                     return same

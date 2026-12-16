@@ -116,17 +116,26 @@ async def test_no_targets_with_selected_outcomes(captured):
 @pytest.mark.asyncio
 async def test_second_press_returns_the_same_operation(captured):
     pool = _Pool(_ROWS, _src(), live=(55, 2, ["flood_wait", "error"]))
-    res = await ob.submit_retry_failed(pool, 7, 10, ("flood_wait", "error"))
+    res = await ob.submit_retry_failed(pool, 7, 10, ("flood_wait", "error"), reuse_live=True)
     assert res["ok"] and res["op_id"] == 55 and res["duplicate"] is True, res
     assert res["count"] == 2
     assert "params" not in captured, "второе нажатие поставило вторую операцию"
 
 
 @pytest.mark.asyncio
+async def test_without_reuse_live_a_second_press_is_refused_as_before(captured):
+    """Бот и «повторить все» по-прежнему получают 409 «повтор уже идёт»."""
+    pool = _Pool(_ROWS, _src(), live=(55, 2, []))
+    res = await ob.submit_retry_failed(pool, 7, 10)
+    assert not res["ok"] and res["code"] == 409 and res.get("live_op_id") == 55, res
+    assert "params" not in captured
+
+
+@pytest.mark.asyncio
 async def test_a_different_live_retry_is_still_refused(captured):
     """Идёт повтор с другим набором кодов — второй пошёл бы параллельно."""
     pool = _Pool(_ROWS, _src(), live=(55, 2, ["flood_wait"]))
-    res = await ob.submit_retry_failed(pool, 7, 10, ("error",))
+    res = await ob.submit_retry_failed(pool, 7, 10, ("error",), reuse_live=True)
     assert not res["ok"] and res["code"] == 409 and res.get("live_op_id") == 55, res
     assert "params" not in captured
 
@@ -174,8 +183,9 @@ def door(monkeypatch):
 
     calls: list = []
 
-    async def fake_retry(pool, uid, op_id, outcomes=None):
+    async def fake_retry(pool, uid, op_id, outcomes=None, *, reuse_live=False):
         calls.append((uid, op_id, outcomes))
+        assert reuse_live is True, "кнопка мини-аппа не просит вернуть идущий повтор"
         return {"ok": True, "op_id": 77, "count": 3, "reason": "",
                 "duplicate": bool(outcomes and "error" in outcomes)}
 

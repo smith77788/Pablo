@@ -2051,7 +2051,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 return _err("Неверный JSON", 400)
             raw = body.get("outcomes") if isinstance(body, dict) else None
             if raw is not None and not isinstance(raw, list):
-                return _err("outcomes — список кодов итога", 400)
+                return _err("Итоги для повтора переданы не списком", 400)
             parsed = _outcomes.parse_codes(raw)
             if parsed is None or len(parsed) > len(_outcomes.CODES):
                 return _err("Неизвестный код итога", 400)
@@ -2059,7 +2059,8 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             # Скоуп держит сам движок: submit_retry_failed сверяет owner_id
             # исходной операции и отвечает «Операция не найдена» на чужую.
-            res = await _obus.submit_retry_failed(pool, uid, op_id, outcomes or None)
+            res = await _obus.submit_retry_failed(
+                pool, uid, op_id, outcomes or None, reuse_live=True)
         except Exception:
             log.exception("retry_operation_targets op_id=%d uid=%d", op_id, uid)
             return _err(_INTERNAL_ERROR, 500)

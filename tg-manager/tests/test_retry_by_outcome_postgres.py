@@ -5,8 +5,8 @@
 jsonb набора кодов, ни замок на повтор. Здесь проверяем:
   * в повтор идут только цели с выбранными кодами; старые строки журнала без
     колонки outcome считаются по статусу;
-  * второе нажатие, пока повтор стоит в очереди, — тот же op_id и
-    "duplicate": True;
+  * второе нажатие с кнопки мини-аппа (reuse_live), пока повтор стоит в
+    очереди, — тот же op_id и "duplicate": True;
   * другой набор кодов при идущем повторе — отказ 409;
   * два одновременных нажатия дают одну операцию.
 
@@ -83,14 +83,14 @@ def test_second_press_returns_the_same_retry(pool):
     from services import operation_bus as obus
 
     src = _run(_source(pool))
-    first = _run(obus.submit_retry_failed(pool, OWNER, src, ("flood_wait",)))
+    first = _run(obus.submit_retry_failed(pool, OWNER, src, ("flood_wait",), reuse_live=True))
     assert first["ok"] and not first.get("duplicate"), first
-    second = _run(obus.submit_retry_failed(pool, OWNER, src, ("flood_wait",)))
+    second = _run(obus.submit_retry_failed(pool, OWNER, src, ("flood_wait",), reuse_live=True))
     assert second["ok"] and second["duplicate"] is True, second
     assert second["op_id"] == first["op_id"]
     assert _retries_of(pool, src) == [first["op_id"]]
 
-    other = _run(obus.submit_retry_failed(pool, OWNER, src, ("not_found",)))
+    other = _run(obus.submit_retry_failed(pool, OWNER, src, ("not_found",), reuse_live=True))
     assert not other["ok"] and other["code"] == 409, other
     assert _retries_of(pool, src) == [first["op_id"]], "второй повтор встал параллельно"
 
@@ -102,8 +102,8 @@ def test_simultaneous_presses_make_one_operation(pool):
 
     async def _both():
         return await asyncio.gather(
-            obus.submit_retry_failed(pool, OWNER, src, ("flood_wait", "error")),
-            obus.submit_retry_failed(pool, OWNER, src, ("flood_wait", "error")),
+            obus.submit_retry_failed(pool, OWNER, src, ("flood_wait", "error"), reuse_live=True),
+            obus.submit_retry_failed(pool, OWNER, src, ("flood_wait", "error"), reuse_live=True),
         )
 
     a, b = _run(_both())
