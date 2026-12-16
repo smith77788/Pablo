@@ -52,6 +52,9 @@ async function open(t,variant,width,dark) {
   const p=await browser.newPage({viewport:{width,height:800},isMobile:true,hasTouch:true,serviceWorkers:'block'});
   t.after(()=>p.close());
   p.setDefaultTimeout(7000);
+  // Both variants render an update timestamp. Keep it identical without
+  // freezing animation frames or the timers used by the lazy loader.
+  await p.clock.setFixedTime(new Date("2026-12-11T08:00:00Z"));
   const chunks=[],errors=[];
   p.on('pageerror',e=>errors.push(e.message));
   await p.route('**/*',async r=>{
