@@ -36,13 +36,18 @@ def using_native() -> bool:
 
 
 def _level(size: int, static_js: bool, *, full_html: bool = False) -> int:
-    # The full fallback shares one off-loop compression per version. The
+    # The full fallback shares one off-loop compression per version, then is
+    # served from cache, so it takes libdeflate's densest level (12): ~0.45 s
+    # of one-off CPU per version for ~0.5 KB less on every full download. The
     # default lazy document keeps its existing cheaper first-open policy.
     if full_html:
-        return 10
-    # Medium scripts save enough bytes to justify the extra off-loop work.
-    # Keep the existing ceiling, and leave HTML, CSS and lazy chunks alone.
-    return 10 if static_js and 8 * 1024 <= size <= 120 * 1024 else _LEVEL
+        return 12
+    # Static scripts are compressed once per version, off the event loop, and
+    # then served from cache, so every script takes the densest level. The old
+    # 8-120 KB window left the largest screen (community_builder, ~150 KB) and
+    # forty small ones at level 9: 2.1 KB more per full download for ~0.1 s of
+    # one-off CPU in total. HTML, CSS and lazy chunks keep their levels.
+    return 12 if static_js else _LEVEL
 
 
 def compress(data: bytes, *, static_js: bool = False, full_html: bool = False) -> bytes:
