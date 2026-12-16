@@ -105,7 +105,7 @@ log = logging.getLogger(__name__)
 # CRM-статусы жизненного цикла аккаунта (ручная воронка оператора, аналог
 # «ПЕРЕМЕСТИТЬ В СТАТУС» Telegram Expert). Отдельно от acc_status (техздоровье).
 # Ключ хранится в tg_accounts.stage; подпись/эмодзи — на клиенте.
-ACCOUNT_STAGES = {"new", "warming", "ready", "in_work", "resting", "frozen", "reserve"}
+from core.domain.accounts.model import ACCOUNT_STAGES  # noqa: E402  один список стадий с доменом
 
 # Срезы списка аккаунтов — ОДИН список на все входы.
 #
