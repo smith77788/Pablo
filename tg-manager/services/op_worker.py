@@ -6275,6 +6275,7 @@ async def run(pool: asyncpg.Pool, bot: Bot) -> None:
     except Exception:
         log_exc_swallow(log, "op_worker: проверка получателя защитных алертов")
     _role = (os.getenv("INFRAGRAM_ROLE") or "all").strip().lower()
+    from services import poller_pulse as _poller_pulse
     from services.factory_dispatch_hint import listen
     from services.owner_health_hint import listen as listen_owner_health
 
@@ -6296,6 +6297,9 @@ async def run(pool: asyncpg.Pool, bot: Bot) -> None:
         # Счётчик двигается ДО работы: иначе сбой в разборе очереди заодно
         # останавливал бы и сторожей, которые в этот момент нужнее всего.
         _watchdog_tick += 1
+        # Готовность процесса-исполнителя (/health/ready в роли worker)
+        # смотрит на этот пульс: круг идёт и без аренды — процесс ждёт её.
+        _poller_pulse.beat()
         if not await _rguard.acquire_executor_lease(pool, _WORKER_ID, _role):
             if sharded_mode():
                 # ГОРИЗОНТАЛЬНЫЙ ИСПОЛНИТЕЛЬ: без лидерства операции всё равно
