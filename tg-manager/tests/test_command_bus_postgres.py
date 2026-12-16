@@ -1,4 +1,4 @@
-"""Квитанции командной шины в живой базе (`action_receipts`, schema_v440).
+"""Квитанции командной шины в живой базе (`action_receipts`, schema_v441).
 
 Проверяется то, что заглушка не покажет: атомарный режим фиксирует изменение и
 квитанцию одной транзакцией (обрыв не оставляет ни того, ни другого), а
@@ -25,7 +25,7 @@ async def _pool():
 
     pool = await asyncpg.create_pool(DSN, min_size=1, max_size=6)
     await pool.execute(open(os.path.join(os.path.dirname(__file__), "..",
-                                         "schema_v440_action_receipts.sql")).read())
+                                         "schema_v441_action_receipts.sql")).read())
     await pool.execute("CREATE TABLE IF NOT EXISTS _bus_probe(owner_id BIGINT, v INT)")
     await pool.execute("DELETE FROM action_receipts WHERE owner_id=$1", OWNER)
     await pool.execute("DELETE FROM _bus_probe WHERE owner_id=$1", OWNER)

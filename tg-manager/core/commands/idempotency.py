@@ -154,7 +154,7 @@ _SELECT = (
 
 
 class PgReceiptStore:
-    """Квитанции в таблице ``action_receipts`` (schema_v440)."""
+    """Квитанции в таблице ``action_receipts`` (schema_v441)."""
 
     def __init__(self, pool: Any) -> None:
         self._pool = pool

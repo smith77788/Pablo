@@ -1128,9 +1128,13 @@ def query_shape_error(query) -> str | None:
         if "\x00" in key or "\x00" in val:
             return "Недопустимый символ в запросе"
         if (key not in _FREE_TEXT_QUERY_KEYS and key not in _ID_QUERY_KEYS
-                and _DIGITS_RE.fullmatch(val.strip())
-                and not (-_INT64_MAX - 1 <= int(val) <= _INT64_MAX)):
-            return "Слишком большое число в запросе"
+                and _DIGITS_RE.fullmatch(val.strip())):
+            try:
+                number = int(val)
+            except ValueError:
+                return "Слишком большое число в запросе"
+            if not (-_INT64_MAX - 1 <= number <= _INT64_MAX):
+                return "Слишком большое число в запросе"
     return None
 
 
@@ -3198,6 +3202,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             if raw.strip():
                 try:
                     parsed = json.loads(raw)
+                except RecursionError:
+                    return _err("Слишком большая вложенность JSON", 400)
                 except ValueError:
                     parsed = {}
                 if not isinstance(parsed, dict):
@@ -13365,7 +13371,11 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                     # Без комментариев и отступов: −25% сжатого размера на
                     # холодном старте (services/miniapp_minify.py).
                     html = _mm.safe(_mm.minify_html, _raw, "index.html")
-                    return {"key": key, "html": html, "refs": _ma.asset_refs(html), "bodies": {}}
+                    # ETag страницы — по содержимому, а не по времени файла:
+                    # серверный деплой пересобирает образ и меняет mtime, но
+                    # не страницу (services/miniapp_assets.py, version_token).
+                    return {"key": key, "html": html, "refs": _ma.asset_refs(html), "bodies": {},
+                            "digest": _ma.content_digest(_raw.encode("utf-8"))}
 
                 def _remember_page(entry: dict) -> None:
                     if _same_static_version(_index_path, key):
@@ -13391,7 +13401,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 _tok = _ma.version_token(_full) if _full else None
                 if _tok:
                     versions[_rel] = _tok
-            etag = _ma.page_etag(key, versions)
+            etag = _ma.page_etag(_entry["digest"], versions)
 
             # Ленивая страница (services/miniapp_lazy.py): код разделов — в
             # кусках по требованию, на старте только нужное старту. Пока
@@ -13480,15 +13490,17 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 raise web.HTTPNotFound()
             st = os.stat(full)
             key = (int(st.st_mtime), int(st.st_size))
-            etag = f'W/"{key[0]:x}-{key[1]:x}"'
             # Адрес с ТЕКУЩЕЙ версией файла (её вписывает serve_index) не
             # меняется никогда — его можно не перепроверять: повторное
             # открытие берёт файл из кэша браузера без запроса в сеть. Чужая
-            # или устаревшая версия — как раньше, с перепроверкой.
+            # или устаревшая версия — как раньше, с перепроверкой. Версия и
+            # ETag — по содержимому: деплой с тем же файлом даёт 304, а не
+            # повторную закачку (services/miniapp_assets.py, version_token).
             from services import miniapp_assets as _ma
+            _tok = _ma.version_token(full) or f"{key[0]:x}{key[1]:x}"
+            etag = f'W/"{_tok}"'
             _v = request.query.get("v")
-            _cc = (_ma.IMMUTABLE if _v and _v == f"{key[0]:x}{key[1]:x}"
-                   else "no-cache")
+            _cc = (_ma.IMMUTABLE if _v and _v == _tok else "no-cache")
             headers = {"ETag": etag, "Cache-Control": _cc, "Vary": "Accept-Encoding"}
             if request.headers.get("If-None-Match") == etag:
                 return web.Response(status=304, headers=headers)

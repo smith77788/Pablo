@@ -22,11 +22,14 @@ def _read(rel: str) -> str:
 
 
 def test_backend_stage_whitelist_exact():
-    src = api_source()
-    m = re.search(r"ACCOUNT_STAGES\s*=\s*\{([^}]*)\}", src)
+    # Список один — в домене аккаунтов; ручки мини-аппа берут тот же объект.
+    src = _read("core/domain/accounts/model.py")
+    m = re.search(r"ACCOUNT_STAGES\s*=\s*frozenset\(\{([^}]*)\}\)", src)
     assert m, "ACCOUNT_STAGES не найден"
     keys = set(re.findall(r'"([a-z_]+)"', m.group(1)))
     assert keys == EXPECTED, keys
+    assert "from core.domain.accounts.model import ACCOUNT_STAGES" in api_source(), (
+        "мини-апп завёл свой список стадий вместо доменного")
 
 
 def test_ui_stage_map_matches_backend():

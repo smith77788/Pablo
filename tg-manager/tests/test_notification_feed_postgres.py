@@ -314,3 +314,68 @@ def test_exact_bigint_feed_id_marks_only_that_notification():
         assert [row['id_text'] for row in (await response.json())['items']] == [str(smaller)]
 
     _run(body)
+
+
+@live
+@pytest.mark.parametrize("selection", ["string", "integer", "object", "null", "mixed"])
+def test_notification_mark_all_requires_unambiguous_signed_request(monkeypatch, selection):
+    import asyncpg
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from services import mini_app_api
+    from services.mini_app_auth import make_token
+
+    owner, foreign = 990871, 990872
+    secret = "123456:synthetic-notification-read"
+    endpoint = "/api/miniapp/notifications/read"
+    monkeypatch.setenv("BOT_TOKEN", secret)
+
+    async def run():
+        async with asyncpg.create_pool(DSN, min_size=1, max_size=3) as pool:
+            async def clean():
+                await pool.execute("DELETE FROM notification_feed WHERE owner_id=ANY($1::bigint[])",
+                                   [owner, foreign])
+
+            await clean()
+            try:
+                rows = await pool.fetch(
+                    "INSERT INTO notification_feed(owner_id,pref,text) "
+                    "VALUES($1,'notify_ops','first'),($1,'notify_ops','second'),"
+                    "($2,'notify_ops','foreign') RETURNING id", owner, foreign)
+                first, second, other = [r["id"] for r in rows]
+                app = web.Application()
+                mini_app_api.setup_routes(app, pool)
+                auth = {"Authorization": "Bearer " + make_token(owner, secret)}
+
+                async def unread():
+                    values = await pool.fetch(
+                        "SELECT id FROM notification_feed WHERE id=ANY($1::bigint[]) "
+                        "AND read_at IS NULL ORDER BY id", [first, second, other])
+                    return [r["id"] for r in values]
+
+                async with TestClient(TestServer(app)) as client:
+                    value = {"string": "false", "integer": 1, "object": {"enabled": False},
+                             "null": None, "mixed": True}[selection]
+                    request = {"all": value, "ids": [str(first)]}
+                    async with client.post(endpoint, headers=auth, json=request) as response:
+                        status, result = response.status, await response.json()
+                    actual = await unread()
+                    assert (status, actual) == (400, [first, second, other]), (status, result, actual)
+
+                    async with client.post(endpoint, json={"all": True}) as response:
+                        assert response.status == 401
+                    assert await unread() == [first, second, other]
+
+                    async with client.post(endpoint, headers=auth,
+                                           json={"all": False, "ids": [str(first), str(other)]}) as response:
+                        assert response.status == 200 and (await response.json())["unread"] == 1
+                    assert await unread() == [second, other]
+
+                    async with client.post(endpoint, headers=auth, json={"all": True}) as response:
+                        assert response.status == 200 and (await response.json())["unread"] == 0
+                    assert await unread() == [other]
+            finally:
+                await clean()
+
+    asyncio.run(run())
