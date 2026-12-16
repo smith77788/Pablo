@@ -375,10 +375,9 @@ def test_incomplete_account_dict_is_reported_loudly(caplog, monkeypatch):
     pytest.importorskip("telethon", reason="сборка клиента тянет telethon")
     from services import account_manager as am
 
-    # Карта транспорта — общая на процесс: если раньше в той же части CI
-    # Postgres-тест или код старта операции запомнил аккаунт 1, _make_client
-    # законно ДОБЕРЁТ поля из карты и ругаться не станет. Проверяем ровно
-    # случай «полей нет нигде», поэтому карта здесь своя, пустая.
+    # Своя пустая карта транспорта: если тест той же части CI уже записал в
+    # общую карту аккаунт с id 1, поля «добирались» из неё, и вместо ошибки
+    # было лишь предупреждение — тест краснел от соседей, а не от кода.
     monkeypatch.setattr(am, "_ACC_TRANSPORT", {})
 
     with caplog.at_level(logging.ERROR, logger="services.account_manager"):

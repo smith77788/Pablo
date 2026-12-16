@@ -27,9 +27,9 @@ def test_get_adaptive_delay():
     assert d1 > 0
 
 def test_get_adaptive_batch_delay(monkeypatch):
-    # Свой пустой движок темпа: общий синглтон копит исходы соседних тестов,
-    # и после серии успехов его множитель 0.8 опускал задержку ниже базы
-    # примерно в трети прогонов (разброс 0.85–1.15).
+    # Свой движок темпа, а не общий на процесс: другие тесты той же части CI
+    # оставляли в общем ≥10 удачных записей, множитель падал до 0.8, и задержка
+    # выходила 8.84–9.6 с вместо >10 — тест краснел от порядка запуска.
     from services import pacing_engine
     from services.op_worker import get_adaptive_batch_delay
     monkeypatch.setattr(pacing_engine, "_engine", pacing_engine.PacingEngine())
