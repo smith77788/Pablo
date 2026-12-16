@@ -192,7 +192,7 @@ async function pxhCheckNow() {
   if (!PXH_ID) return;
   try {
     const r = await api('/api/miniapp/proxy/' + PXH_ID + '/check', { method: 'POST' });
-    toast(r && r.alive ? '✅ Прокси ответил' + (r.healed ? ' · ' + r.healed.to : '') : '⚠️ Прокси не ответил');
+    toast(r && r.alive ? '✅ Прокси ответил' : '⚠️ Прокси не ответил');
     await pxHistory(PXH_ID, PXH_LABEL);
     // Список за окном держит «жив/мёртв» и время последней проверки.
     if (typeof loadProxies === 'function') loadProxies();

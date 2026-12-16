@@ -2510,10 +2510,18 @@ async def get_session_string(client) -> str:
 # ── Session Import Helpers ─────────────────────────────────────────────────────
 
 
-async def import_from_session_string(session_string: str) -> tuple[str, dict]:
+async def import_from_session_string(session_string: str, *,
+                                     device: dict | None = None,
+                                     api_pair: tuple[int, str] | None = None,
+                                     ) -> tuple[str, dict]:
     """Validate a Telethon StringSession and return (session_str, info).
     Raises ValueError if the session is invalid or unauthorized.
     Error messages are user-friendly and specific to the failure reason.
+
+    `device` — устройство, с которым сессия создавалась (из `.json` продавца):
+    проверочное подключение идёт уже с ним, и оно же сохраняется в аккаунт.
+    Недостающие поля добираются реалистичным отпечатком. `api_pair` —
+    приложение из того же `.json`, если оно есть в пуле `TG_API_POOL`.
     """
     session_string = session_string.strip()
     if not session_string or len(session_string) < 20:
@@ -2522,8 +2530,11 @@ async def import_from_session_string(session_string: str) -> tuple[str, dict]:
     # Use a realistic Android fingerprint during import validation.
     # Telethon's bare default ("PC 64bit" / version string) is a known
     # Telegram anti-abuse signal — it must never reach Telegram servers.
-    device = generate_device_fingerprint()
-    client = _make_client(session_string, device)
+    device = {**generate_device_fingerprint(), **(device or {})}
+    payload = dict(device)
+    if api_pair:
+        payload["api_id"], payload["api_hash"] = api_pair
+    client = _make_client(session_string, payload)
     try:
         try:
             await asyncio.wait_for(client.connect(), timeout=_CONNECT_TIMEOUT)
@@ -2573,6 +2584,8 @@ async def import_from_session_string(session_string: str) -> tuple[str, dict]:
             "username": getattr(me, "username", "") or "",
             **device,
         }
+        if api_pair:
+            info["api_id"] = int(api_pair[0])
         return session_string, info
     finally:
         try:
@@ -2628,72 +2641,84 @@ async def import_from_pyrogram_json(json_str: str) -> tuple[str, dict]:
 
 
 async def import_from_session_file(
-    session_bytes: bytes, filename: str = ""
+    session_bytes: bytes, filename: str = "", companion: bytes | None = None,
 ) -> tuple[str, dict]:
-    """Convert a Telethon .session SQLite file to StringSession.
+    """`.session` (Telethon или Pyrogram) + необязательный `.json` → (строка, info).
 
-    The .session file is a SQLite database with a 'sessions' table:
-    dc_id INTEGER, server_address TEXT, port INTEGER, auth_key BLOB
+    Разбор — `services.session_files`. Из `.json` берутся устройство и языки
+    (проверочное подключение идёт уже с ними), пароль 2FA и приложение, если
+    оно есть в пуле `TG_API_POOL`. Чего в `.json` нет — как раньше.
     """
-    import sqlite3
-    import struct
-    import base64
-    import tempfile
-    import os
-    from ipaddress import IPv4Address
+    from services import session_files as sf
+    from services import tg_apps
 
-    # Write bytes to temp file for sqlite3 to open
-    tmp = tempfile.NamedTemporaryFile(suffix=".session", delete=False)
+    key = sf.read_session_sqlite(session_bytes)
+    meta = sf.parse_session_json(companion) if companion else None
+    device = dict(meta.device) if meta else {}
+    want_api = (meta.api_id if meta else None) or key.api_id
+    api_pair = None
+    if want_api:
+        api_pair = next((p for p in tg_apps.pool() if p[0] == want_api), None)
+        if api_pair is None:
+            log.info("import_from_session_file: приложение %s не в пуле — "
+                     "используется приложение Infragram", want_api)
+    session_str, info = await import_from_session_string(
+        key.string_session(), device=device, api_pair=api_pair)
+    if meta and meta.twofa:
+        info["twofa_password"] = meta.twofa
+    if meta and meta.ignored:
+        info["json_ignored"] = list(meta.ignored)
+    return session_str, info
+
+
+async def import_session_pairs_from_zip(zip_bytes: bytes) -> dict:
+    """ZIP с парами `<имя>.session` + `<имя>.json` → все аккаунты.
+
+    Ответ как у `import_tdata_accounts_from_zip_bytes`: {"accounts",
+    "errors", "found"}. Битая пара не рушит остальные. Сессия без `.json`
+    импортируется со сгенерированным устройством, как одиночный `.session`.
+    """
+    import io
+    import zipfile
+
+    from services import session_files as sf
+
+    _MAX_UNCOMPRESSED = 200 * 1024 * 1024
+    _MAX_FILES = 5_000
     try:
-        tmp.write(session_bytes)
-        tmp.flush()
-        tmp.close()
+        zf = zipfile.ZipFile(io.BytesIO(zip_bytes))
+    except zipfile.BadZipFile:
+        raise ValueError("Файл повреждён или не является ZIP-архивом.")
+    with zf:
+        members = [m for m in zf.infolist() if not m.is_dir()]
+        if len(members) > _MAX_FILES:
+            raise ValueError(f"Слишком много файлов в архиве (>{_MAX_FILES}).")
+        if sum(m.file_size for m in members) > _MAX_UNCOMPRESSED:
+            raise ValueError("Архив слишком большой в распакованном виде (>200 МБ).")
+        files: dict[str, bytes] = {}
+        for m in members:
+            name = m.filename.replace("\\", "/")
+            if name.lower().endswith((".session", ".json")):
+                files[name] = zf.read(m)
+    pairs, orphans = sf.pair_session_files(files)
+    if not pairs:
+        raise ValueError("В архиве нет файлов .session.")
+    errors: list[str] = [f"{n}: нет файла .session с тем же именем" for n in orphans]
+    sem = asyncio.Semaphore(4)
 
-        try:
-            conn = sqlite3.connect(tmp.name)
-            cur = conn.execute(
-                "SELECT dc_id, server_address, port, auth_key FROM sessions LIMIT 1"
-            )
-            row = cur.fetchone()
-            conn.close()
-        except sqlite3.DatabaseError as e:
-            raise ValueError(f"Файл не является корректным .session файлом: {e}")
+    async def _one(pair):
+        async with sem:
+            try:
+                return await import_from_session_file(pair.session, pair.name,
+                                                      pair.companion)
+            except Exception as exc:
+                why = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
+                errors.append(f"{pair.name}: {why[:180]}")
+                return None
 
-        if not row:
-            raise ValueError("Таблица sessions пустая — сессия не авторизована.")
-
-        dc_id, server_address, port, auth_key_bytes = row
-        if not auth_key_bytes or len(auth_key_bytes) != 256:
-            raise ValueError(
-                f"Некорректный auth_key в сессии (длина: {len(auth_key_bytes) if auth_key_bytes else 0}, нужно 256)."
-            )
-
-        # Build StringSession in Telethon format (version 1)
-        try:
-            ip_bytes = IPv4Address(server_address).packed
-        except Exception as e:
-            log.warning("import_from_session_file: IPv4Address parse failed: %s", e)
-            DC_IPS = {
-                1: "149.154.175.53",
-                2: "149.154.167.51",
-                3: "149.154.175.100",
-                4: "149.154.167.91",
-                5: "91.108.56.130",
-            }
-            ip_bytes = IPv4Address(DC_IPS.get(dc_id, DC_IPS[2])).packed
-
-        packed = struct.pack(
-            ">B4sH256s", dc_id, ip_bytes, int(port or 443), bytes(auth_key_bytes)
-        )
-        session_string = "1" + base64.urlsafe_b64encode(packed).decode()
-
-    finally:
-        try:
-            os.unlink(tmp.name)
-        except Exception as e:
-            log.warning("import_from_session_file: cleanup tmp: %s", e)
-
-    return await import_from_session_string(session_string)
+    results = await asyncio.gather(*(_one(p) for p in pairs))
+    return {"accounts": [r for r in results if r], "errors": errors,
+            "found": len(pairs)}
 
 
 async def convert_session_file_to_string(session_bytes: bytes) -> str:

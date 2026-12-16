@@ -2595,6 +2595,7 @@ def setup_routes(app: web.Application, pool) -> None:
             system_lang_code=info.get("system_lang_code"),
             proxy_id=pid, override_proxy=bool(pid), auto_proxy=True,
             twofa_password=info.get("twofa_password"),
+            api_id=info.get("api_id"),
         )
         return acc_id
 
@@ -2805,8 +2806,13 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("account_add_qr_2fa uid=%s", uid)
             return _err("Не удалось подтвердить 2FA", 400)
 
-    async def _multipart_file_and_proxy(request, max_bytes: int):
-        """Достать (file_bytes, filename, proxy_id) из multipart-запроса."""
+    async def _multipart_file_and_proxy(request, max_bytes: int,
+                                        extra: dict | None = None):
+        """Достать (file_bytes, filename, proxy_id) из multipart-запроса.
+
+        `extra` — сюда кладётся необязательная часть `json` (данные
+        подключения к `.session`), если вызывающий её ждёт.
+        """
         reader = await request.multipart()
         file_bytes = b""
         filename = ""
@@ -2817,18 +2823,27 @@ def setup_routes(app: web.Application, pool) -> None:
                 file_bytes = await read_upload(part, max_bytes)
             elif part.name == "proxy_id":
                 proxy_id = (await read_upload_text(part)).strip() or None
+            elif part.name == "json" and extra is not None:
+                extra["json"] = await read_upload(part, 64 * 1024)
         return file_bytes, filename, proxy_id
 
     async def account_add_session_file(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid: return _err("Unauthorized", 401)
         try:
-            file_bytes, filename, proxy_id = await _multipart_file_and_proxy(request, 20 * 1024 * 1024)
+            extra: dict = {}
+            file_bytes, filename, proxy_id = await _multipart_file_and_proxy(
+                request, 20 * 1024 * 1024, extra)
             if not file_bytes:
                 return _err("Файл сессии не получен", 400)
             from services import account_manager as am
+            if file_bytes[:4] == b"PK\x03\x04":
+                # ZIP пар `.session` + `.json` — как партия tdata.
+                return await _persist_batch(uid, proxy_id, await asyncio.wait_for(
+                    am.import_session_pairs_from_zip(file_bytes), timeout=240))
             session_str, info = await asyncio.wait_for(
-                am.import_from_session_file(file_bytes, filename), timeout=60)
+                am.import_from_session_file(file_bytes, filename,
+                                            extra.get("json")), timeout=60)
             pid, _ = await _resolve_proxy_url(uid, proxy_id)
             acc_id = await _persist_login(uid, session_str, info, pid)
             return _json_resp({"ok": True, "account_id": acc_id, "username": info.get("username")})
@@ -2839,6 +2854,36 @@ def setup_routes(app: web.Application, pool) -> None:
         except Exception:
             log.exception("account_add_session_file uid=%s", uid)
             return _err("Не удалось импортировать .session", 400)
+
+    async def _persist_batch(uid: int, proxy_id, res: dict) -> web.Response:
+        """Сохранить партию аккаунтов (tdata или пары .session+.json)."""
+        accounts = res.get("accounts") or []
+        conv_errors = res.get("errors") or []
+        if not accounts:
+            _why = "; ".join(conv_errors[:3]) or "аккаунты не найдены"
+            return _err(f"Не удалось импортировать ни одного аккаунта: {_why}", 400)
+        pid, _ = await _resolve_proxy_url(uid, proxy_id)
+        added: list[int] = []
+        add_errors: list[str] = []
+        for session_str, info in accounts:
+            try:
+                # pid=None → _persist_login сам разложит по живым прокси
+                # (один аккаунт на прокси) — это и есть «Авто» со скрина.
+                acc_id = await _persist_login(uid, session_str, info, pid)
+                added.append(acc_id)
+            except Exception as _pe:
+                # Причину отказа двери (лимит тарифа) не режем — это текст
+                # для человека; техническое исключение — коротко.
+                _why = str(_pe) if isinstance(_pe, ValueError) else str(_pe)[:80]
+                add_errors.append(f"{info.get('phone') or info.get('username') or '—'}: {_why}")
+        errors = (conv_errors + add_errors)[:8]
+        return _json_resp({
+            "ok": bool(added),
+            "added": len(added),
+            "found": res.get("found", len(accounts)),
+            "account_id": added[0] if added else None,
+            "errors": errors,
+        })
 
     async def account_add_tdata(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -2854,33 +2899,7 @@ def setup_routes(app: web.Application, pool) -> None:
             # каждый). Импортируем ВСЕ: битая папка/сессия не рушит партию.
             res = await asyncio.wait_for(
                 am.import_tdata_accounts_from_zip_bytes(file_bytes), timeout=240)
-            accounts = res.get("accounts") or []
-            conv_errors = res.get("errors") or []
-            if not accounts:
-                _why = "; ".join(conv_errors[:3]) or "аккаунты не найдены"
-                return _err(f"Не удалось импортировать ни одного аккаунта: {_why}", 400)
-            pid, _ = await _resolve_proxy_url(uid, proxy_id)
-            added: list[int] = []
-            add_errors: list[str] = []
-            for session_str, info in accounts:
-                try:
-                    # pid=None → _persist_login сам разложит по живым прокси
-                    # (один аккаунт на прокси) — это и есть «Авто» со скрина.
-                    acc_id = await _persist_login(uid, session_str, info, pid)
-                    added.append(acc_id)
-                except Exception as _pe:
-                    # Причину отказа двери (лимит тарифа) не режем — это текст
-                    # для человека; техническое исключение — коротко.
-                    _why = str(_pe) if isinstance(_pe, ValueError) else str(_pe)[:80]
-                    add_errors.append(f"{info.get('phone') or info.get('username') or '—'}: {_why}")
-            errors = (conv_errors + add_errors)[:8]
-            return _json_resp({
-                "ok": bool(added),
-                "added": len(added),
-                "found": res.get("found", len(accounts)),
-                "account_id": added[0] if added else None,
-                "errors": errors,
-            })
+            return await _persist_batch(uid, proxy_id, res)
         except ValueError as ve:
             return _err(str(ve), 400)
         except ImportError:

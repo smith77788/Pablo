@@ -9592,9 +9592,9 @@ textarea.ff-control{resize:vertical}
     <!-- Способ 4: файл .session -->
     <div id="accMethod-file" style="display:none">
       <div class="field">
-        <label>Файл .session (Telethon/Pyrogram)</label>
-        <input type="file" id="accFileInput" accept=".session" style="width:100%;font-size:var(--fs-md);color:var(--text)">
-        <div class="field-note">Файл проверяется подключением и шифруется при сохранении.</div>
+        <label>.session или ZIP с .session+.json</label>
+        <input type="file" id="accFileInput" accept=".session,.zip" style="width:100%;font-size:var(--fs-md);color:var(--text)">
+        <div class="field-note">Проверяется подключением и шифруется.</div>
         <button class="btn btn-p" id="accFileBtn" onclick="accFileUpload()" style="width:100%;margin-top:8px">📂 Загрузить и импортировать</button>
       </div>
     </div>
