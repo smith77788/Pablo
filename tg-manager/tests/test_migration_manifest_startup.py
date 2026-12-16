@@ -51,8 +51,7 @@ def test_matching_build_passes(tmp_path):
     ({"schema.sql": A}, {"schema.sql": A, "schema_v2.sql": B}, "missing", "schema_v2.sql"),
     ({"schema.sql": A, "schema_v3.sql": B}, {"schema.sql": A}, "unlocked", "schema_v3.sql"),
 ])
-def test_mismatch_stops_the_start_and_says_what_to_do(tmp_path, monkeypatch, files, locked, key, name):
-    monkeypatch.delenv("SCHEMA_CHECKSUMS_CHECK", raising=False)
+def test_mismatch_stops_the_start_and_says_what_to_do(tmp_path, files, locked, key, name):
     root = _build(tmp_path, files, locked)
     assert mm.manifest_mismatch(root)[key] == [name]
     with pytest.raises(mm.MigrationManifestMismatch) as info:
@@ -67,11 +66,10 @@ def test_trailing_whitespace_is_not_a_change(tmp_path):
     assert mm.check_shipped_migrations(root)["changed"] == []
 
 
-def test_warn_mode_logs_and_lets_the_start_go_on(tmp_path, monkeypatch, caplog):
-    monkeypatch.setenv("SCHEMA_CHECKSUMS_CHECK", "warn")
+def test_warn_mode_logs_and_lets_the_start_go_on(tmp_path, caplog):
     root = _build(tmp_path, {"schema.sql": A + " -- правка"}, {"schema.sql": A})
     with caplog.at_level(logging.ERROR, logger=mm.__name__):
-        report = mm.check_shipped_migrations(root)
+        report = mm.check_shipped_migrations(root, mode="warn")
     assert report["changed"] == ["schema.sql"]
     assert any("schema.sql" in r.getMessage() for r in caplog.records)
 
@@ -91,12 +89,13 @@ def test_long_lists_are_cut_in_the_message():
 
 
 def test_startup_refuses_before_connecting_and_without_retries(tmp_path, monkeypatch):
+    import config
     import main
 
-    monkeypatch.delenv("SCHEMA_CHECKSUMS_CHECK", raising=False)
+    monkeypatch.setattr(config, "SCHEMA_CHECKSUMS_CHECK", "")
     root = _build(tmp_path, {"schema.sql": A + " -- правка"}, {"schema.sql": A})
     real = mm.check_shipped_migrations
-    monkeypatch.setattr(mm, "check_shipped_migrations", lambda: real(root))
+    monkeypatch.setattr(mm, "check_shipped_migrations", lambda mode="": real(root, mode=mode))
     calls = []
 
     async def _create_pool():

@@ -118,15 +118,15 @@ def describe_mismatch(report: dict) -> str:
     )
 
 
-def check_shipped_migrations(root: str = _ROOT) -> dict | None:
+def check_shipped_migrations(root: str = _ROOT, *, mode: str = "") -> dict | None:
     """Проверка при старте, до подключения к базе и наката миграций.
 
     Несовпадение — отказ старта (MigrationManifestMismatch) с понятным
     текстом, а не полузапуск на схеме, которая разойдётся с кодом. Такая
     сборка не проходит CI, так что на проде отказ возможен лишь при сборке
     в обход CI; во время старта /health/ready отвечает 503, и платформа
-    оставляет прежнюю версию. SCHEMA_CHECKSUMS_CHECK=warn — только запись
-    в журнал. Без манифеста в сборке — предупреждение и обычный старт.
+    оставляет прежнюю версию. mode="warn" (из SCHEMA_CHECKSUMS_CHECK в
+    config) — только запись в журнал. Без манифеста в сборке — предупреждение и обычный старт.
     """
     report = manifest_mismatch(root)
     if report is None:
@@ -137,7 +137,6 @@ def check_shipped_migrations(root: str = _ROOT) -> dict | None:
                  MANIFEST_NAME, report["checked"])
         return report
     message = describe_mismatch(report)
-    mode = os.getenv("SCHEMA_CHECKSUMS_CHECK", "").strip().lower()
     if mode == "warn":
         log.error("%s (SCHEMA_CHECKSUMS_CHECK=warn: стартую дальше)", message)
         return report

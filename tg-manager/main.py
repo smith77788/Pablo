@@ -501,8 +501,9 @@ async def _create_pool_resilient():
     """
     # Сборка с изменёнными или невписанными миграциями — отказ сразу, до
     # подключения к базе и без повторов: ждать тут нечего, ошибка в сборке.
+    from config import SCHEMA_CHECKSUMS_CHECK
     from database.migration_manifest import check_shipped_migrations
-    check_shipped_migrations()
+    check_shipped_migrations(mode=SCHEMA_CHECKSUMS_CHECK)
     last: Exception | None = None
     for attempt in range(1, _POOL_ATTEMPTS + 1):
         try:
