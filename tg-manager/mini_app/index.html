@@ -4512,6 +4512,7 @@ textarea.ff-control{resize:vertical}
         <option value="remove_username">🗑 Снять username</option>
         <option value="remove_avatar">🗑 Удалить фото профиля</option>
         <option value="reset_2fa">🔓 Снять 2FA-пароль</option>
+        <option value="known_2fa">🔑 Записать известный пароль 2FA</option>
       </select>
     </div>
     <div id="apF-username">
@@ -14918,11 +14919,11 @@ async function restoreRemovedChannel(chId, el) {
 let AP_ACC_ID = null;
 let AP_MASS = false;
 let AP_MASS_SCOPE = null;
-function openAccProfile(id) {
+function openAccProfile(id, op) {
   AP_ACC_ID = id;
   AP_MASS = false;
   const e=document.getElementById('apErr'); if(e) e.textContent='';
-  document.getElementById('apOp').value='name';
+  document.getElementById('apOp').value=op||'name';
   apToggle();
   showModal('mo-acc-profile');
 }
@@ -15060,13 +15061,14 @@ const AP_INFO = {
   remove_username: '🗑 Снимет публичный @username (аккаунт останется без @username).',
   remove_avatar: '🗑 Удалит ВСЕ фотографии профиля.',
   reset_2fa: '🔓 Снимет облачный пароль 2FA. Нужен действующий текущий пароль.',
+  known_2fa: '🔑 Сверит пароль с Telegram и сохранит у нас. На аккаунте он не меняется.',
 };
 function apToggle() {
   const op=document.getElementById('apOp').value;
   const show=(id,on)=>{const el=document.getElementById(id);if(el)el.style.display=on?'':'none';};
   show('apF-name', op==='name'); show('apF-avatar', op==='avatar'); show('apF-2fa', op==='2fa');
   show('apF-username', op==='username'); show('apF-privacy', op==='privacy');
-  show('apF-reset2fa', op==='reset_2fa');
+  show('apF-reset2fa', op==='reset_2fa'||op==='known_2fa');
   const info=document.getElementById('apF-info'); if(info){ info.textContent = AP_INFO[op]||''; info.style.display = AP_INFO[op]?'':'none'; }
 }
 async function submitAccProfile() {
@@ -15078,6 +15080,18 @@ async function submitAccProfile() {
     const btn=document.getElementById('apBtn'); btn.disabled=true; btn.textContent='Читаю…';
     try{
       await requestAccountLoginCode(AP_ACC_ID);
+    }catch(e){ errEl.textContent=errRu(e,'Ошибка'); }
+    finally{ btn.disabled=false; btn.textContent='Применить'; }
+    return;
+  }
+  if(op==='known_2fa'){
+    if(AP_MASS){ errEl.textContent='Только для одного аккаунта'; return; }
+    const pw=document.getElementById('apResetCurPass').value.trim();
+    if(!pw){ errEl.textContent='Укажите пароль 2FA'; return; }
+    const btn=document.getElementById('apBtn'); btn.disabled=true; btn.textContent='Сверяю…';
+    try{
+      await api(`/api/miniapp/account/${AP_ACC_ID}/twofa_known`,{method:'POST',body:JSON.stringify({password:pw})});
+      toast('✅ Пароль 2FA верный и сохранён'); closeModal('mo-acc-profile'); openAccount(AP_ACC_ID);
     }catch(e){ errEl.textContent=errRu(e,'Ошибка'); }
     finally{ btn.disabled=false; btn.textContent='Применить'; }
     return;
@@ -16187,7 +16201,7 @@ function buildAccDetail(d) {
     if (sec.has_2fa && sec.twofa_saved)
       rows.push(['🔑','var(--green)','2FA включён','Пароль сохранён у нас — аккаунт можно восстановить']);
     else if (sec.has_2fa && !sec.twofa_saved)
-      rows.push(['⚠️','var(--orange)','2FA включён, пароль НЕ сохранён','Если сессия умрёт, войти заново без пароля не выйдет. Нажмите, чтобы задать и сохранить пароль', `openAccProfile(${a.id})`]);
+      rows.push(['⚠️','var(--orange)','2FA включён, пароль НЕ сохранён','Если сессия умрёт, войти заново без пароля не выйдет. Нажмите, чтобы записать известный пароль', `openAccProfile(${a.id},'known_2fa')`]);
     else
       rows.push(['🔓', sec.guard && sec.guard.twofa ? 'var(--hint)' : 'var(--orange)','2FA не установлен', sec.guard && sec.guard.twofa ? 'Автозащита поставит свой пароль, когда сессия повзрослеет (сутки). Нажмите — поставить вручную' : 'Без 2FA угонщик с кодом входит и забирает аккаунт. Нажмите, чтобы поставить пароль', `openAccProfile(${a.id})`]);
     // Запасной ключ
