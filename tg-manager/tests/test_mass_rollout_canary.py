@@ -54,9 +54,15 @@ def _decide(pool, op_id=1, owner=10, explicit=None):
     return asyncio.run(mr.bulk_invite_decision(pool, op_id, owner, explicit))
 
 
-def test_nothing_is_enabled_by_default():
-    for op in range(200):
-        assert _decide(_Pool(), op_id=op) == (False, "off")
+def test_bulk_is_the_default_since_owner_asked_for_one_press_batches(monkeypatch):
+    """Владелец (16.12.2026): батч — сколько людей приглашается одним нажатием.
+    Без настроек каждая операция идёт пакетом; откат — без деплоя."""
+    monkeypatch.delenv("INVITE_BULK_API", raising=False)
+    for op in range(50):
+        assert _decide(_Pool(), op_id=op) == (True, "default")
+    for off in ("0", "false", "off"):
+        monkeypatch.setenv("INVITE_BULK_API", off)
+        assert _decide(_Pool()) == (False, "env_off")
 
 
 def test_kill_beats_explicit_and_global(monkeypatch):
@@ -67,28 +73,24 @@ def test_kill_beats_explicit_and_global(monkeypatch):
     assert _decide(_Pool(), explicit=True) == (False, "kill")
 
 
-def test_explicit_and_global_and_owner(monkeypatch):
+def test_explicit_flag_of_the_operation_wins_over_default(monkeypatch):
     assert _decide(_Pool(), explicit=True) == (True, "explicit")
     assert _decide(_Pool(), explicit=False) == (False, "explicit")
-    monkeypatch.setenv("INVITE_BULK_CANARY_OWNERS", "7, 10")
-    assert _decide(_Pool(), owner=10) == (True, "canary_owner")
-    assert _decide(_Pool(), owner=11) == (False, "off")
-    monkeypatch.setenv("INVITE_BULK_API", "1")
-    assert _decide(_Pool(), owner=11) == (True, "global")
+    monkeypatch.setenv("INVITE_BULK_API", "0")
+    assert _decide(_Pool(), explicit=True) == (True, "explicit")
 
 
-def test_pct_is_stable_and_close_to_share(monkeypatch):
-    monkeypatch.setenv("INVITE_BULK_CANARY_PCT", "10")
-    first = [_decide(_Pool(), op_id=i)[0] for i in range(2000)]
-    again = [_decide(_Pool(), op_id=i)[0] for i in range(2000)]
-    assert first == again, "одна операция не должна скакать между путями"
-    share = sum(first) / len(first)
-    assert 0.07 < share < 0.13, share
+def test_db_kill_switches_bulk_off_without_deploy():
+    assert _decide(_Pool({"invite_bulk_kill": "1"})) == (False, "kill")
 
 
-def test_db_pct_overrides_env_without_deploy(monkeypatch):
-    monkeypatch.setenv("INVITE_BULK_CANARY_PCT", "100")
-    assert _decide(_Pool({"invite_bulk_canary_pct": "0"}))[0] is False
+def test_request_size_is_telegram_client_size(monkeypatch):
+    """Сколько людей в одном запросе: 100 по умолчанию (как в клиенте Telegram),
+    крупнее батч идёт кусками подряд, а не поштучно."""
+    monkeypatch.delenv("INVITE_BULK_MAX_BATCH", raising=False)
+    assert mr.bulk_max_batch() == 100
+    monkeypatch.setenv("INVITE_BULK_MAX_BATCH", "50")
+    assert mr.bulk_max_batch() == 50
 
 
 def test_db_failure_keeps_last_known_kill():

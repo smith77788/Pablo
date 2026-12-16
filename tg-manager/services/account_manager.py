@@ -393,6 +393,10 @@ def _wrap_client_flood_floor(client, account_id):
             _pg.note_sent(aid, _kinds)
         try:
             _res = await _orig_call(sender, request, *a, **k)
+            try:  # боты из ответа: сообщение им — не личка человеку
+                _pg.note_bots(_res)
+            except Exception:
+                log.debug("pace_guard.note_bots: ответ не разобран", exc_info=True)
             if not _gate.in_operation():
                 _gate.note_direct_action(aid, request)
             return _res
