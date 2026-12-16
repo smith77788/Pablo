@@ -495,9 +495,8 @@ def setup_routes(app: web.Application, pool) -> None:
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
-        try:
-            op_id = int(request.match_info["op_id"])
-        except (KeyError, ValueError):
+        op_id = validate_integer(request.match_info.get("op_id"), min_val=1)
+        if op_id is None:
             return _err("Неверный идентификатор операции", 400)
         if request.query.get("view") == "live":
             return await _operation_live_snapshot(op_id, uid)
@@ -1617,9 +1616,8 @@ def setup_routes(app: web.Application, pool) -> None:
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
-        try:
-            op_id = int(request.match_info["op_id"])
-        except (KeyError, ValueError):
+        op_id = validate_integer(request.match_info.get("op_id"), min_val=1)
+        if op_id is None:
             return _err("Неверный идентификатор операции", 400)
         owns = await _safe_fetchrow(pool,
             "SELECT op_type, label FROM operation_queue WHERE id=$1 AND owner_id=$2",
