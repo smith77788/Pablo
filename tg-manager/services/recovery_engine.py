@@ -491,76 +491,67 @@ async def _dead_letter_op(pool, observation: tuple, stuck_min: int,
     from services import op_status as _ost
     from services import op_worker as _ow
 
-    op_id, owner_id, started_at, claimed_by = observation[:4]
-    worker_id = observation[-1]
-    ok_n, failed_n = await _ow._journal_counters(pool, op_id)
-    msg = (f"Остановлена автоматически: операция не отвечала {stuck_min} мин "
-           f"и исчерпала повторы ({retry} из {max_ret}).")
-    if ok_n:
-        msg += f" Успешно обработано целей: {ok_n}."
-    row = await pool.fetchrow(
-        """UPDATE operation_queue
-              SET status=$11, error_msg=$12, last_error=$12,
-                  finished_at=COALESCE(finished_at, now()),
-                  acct_wait_since=NULL
-            WHERE status='running' AND """ + _QUEUE_OBSERVATION_MATCH + """
-        RETURNING op_type, params, done_items, total_items, finished_at,
-                  EXTRACT(EPOCH FROM (now() - started_at)) AS dur_s""",
-        *observation, _ost.FAILED, msg)
-    if not row:
-        return None
-    info = dict(row)
-    op_type = info.get("op_type") or "unknown"
-    params = info.get("params")
-    if isinstance(params, str):
-        try:
-            import json as _json
-
-            params = _json.loads(params)
-        except (TypeError, ValueError):
-            params = None
-    if not isinstance(params, dict):
-        params = {}
-    status = _ost.classify_final(
-        _ost.FAILED, ok=ok_n, failed=failed_n,
-        done_items=info.get("done_items"), total_items=info.get("total_items"))
-    summary = (f"⚠️ Успело {ok_n}, остальные цели остались незакрытыми: "
-               f"операция не отвечала {stuck_min} мин"
-               if ok_n else
-               f"❌ Не запустилась: не отвечала {stuck_min} мин")
-    try:
-        dur_s = float(info.get("dur_s")) if info.get("dur_s") is not None else None
-    except (TypeError, ValueError):
-        dur_s = None
+    op_id, owner_id = observation[:2]
     try:
         import json as _json
 
         from services.op_errors import _normalize_result
 
-        result = _normalize_result(
-            {"status": status, "ok": ok_n, "failed": failed_n,
-             "reason": msg, "summary": summary},
-            op_type, dur_s or 0.0)
-        # The first write closed our exact row. Even the enrichment must
-        # not touch a newer attempt that happens to be failed again.
-        _res = await _ow._retrying_execute(
-            pool,
-            "UPDATE operation_queue SET status=$2, result=$3::jsonb "
-            "WHERE id=$1 AND status='failed' AND owner_id=$4 "
-            "AND started_at IS NOT DISTINCT FROM $5 "
-            "AND claimed_by IS NOT DISTINCT FROM $6 "
-            "AND finished_at IS NOT DISTINCT FROM $7 "
-            "AND (claimed_by IS NULL OR claimed_by=$8)",
-            op_id, status, _json.dumps(result, ensure_ascii=False),
-            owner_id, started_at, claimed_by, info.get("finished_at"), worker_id,
-            log_ctx=f"[recovery_finish op={op_id}]",
-            where="recovery_finish",
-            metric="infragram_op_close_write_failures_total",
-            lost="итог операции, уточнённый восстановлением, не сохранён")
-        if str(_res or "").strip() != "UPDATE 1":
-            return None  # No verified final receipt for this attempt to announce.
+        # A missing journal read is not evidence that no targets finished.
+        ok_n, failed_n = await _ow._journal_counters(pool, op_id, recovery_owner_id=owner_id)
+        msg = (f"Остановлена автоматически: операция не отвечала {stuck_min} мин "
+               f"и исчерпала повторы ({retry} из {max_ret}).")
+        if ok_n:
+            msg += f" Успешно обработано целей: {ok_n}."
+        summary = (f"⚠️ Успело {ok_n}, остальные цели остались незакрытыми: "
+                   f"операция не отвечала {stuck_min} мин"
+                   if ok_n else
+                   f"❌ Не запустилась: не отвечала {stuck_min} мин")
+        # Пока итог не готов, строка остаётся running. Другой читатель
+        # никогда не увидит промежуточное failed без сохранённого результата.
+        async with pool.acquire() as conn, conn.transaction():
+            info = await conn.fetchrow(
+                """SELECT op_type, params, done_items, total_items,
+                          EXTRACT(EPOCH FROM (COALESCE(finished_at, now()) - started_at)) AS dur_s
+                     FROM operation_queue
+                    WHERE status='running' AND """ + _QUEUE_OBSERVATION_MATCH + " FOR UPDATE",
+                *observation,
+            )
+            if not info:
+                return None
+            op_type = info["op_type"] or "unknown"
+            params = info["params"]
+            if isinstance(params, str):
+                try:
+                    params = _json.loads(params)
+                except (TypeError, ValueError):
+                    params = None
+            if not isinstance(params, dict):
+                params = {}
+            status = _ost.classify_final(
+                _ost.FAILED, ok=ok_n, failed=failed_n,
+                done_items=info["done_items"], total_items=info["total_items"])
+            try:
+                dur_s = float(info["dur_s"]) if info["dur_s"] is not None else None
+            except (TypeError, ValueError):
+                dur_s = None
+            result = _normalize_result(
+                {"status": status, "ok": ok_n, "failed": failed_n,
+                 "reason": msg, "summary": summary},
+                op_type, dur_s or 0.0)
+            write = await conn.execute(
+                """UPDATE operation_queue
+                      SET status=$11, error_msg=$12, last_error=$12,
+                          finished_at=COALESCE(finished_at, now()),
+                          acct_wait_since=NULL, result=$13::jsonb
+                    WHERE status='running' AND """ + _QUEUE_OBSERVATION_MATCH,
+                *observation, status, msg, _json.dumps(result, ensure_ascii=False),
+            )
+            if write != "UPDATE 1":
+                return None
     except Exception as e:
-        log.debug("recovery: итог операции op=%d не уточнён: %s", op_id, e)
+        # Не угадываем исход COMMIT и не объявляем результат без SQL-подтверждения.
+        log.warning("recovery: итог операции op=%d не подтверждён: %s", op_id, type(e).__name__)
         return None
     try:
         await _ow._announce_op_outcome(

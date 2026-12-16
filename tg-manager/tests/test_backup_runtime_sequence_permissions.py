@@ -14,10 +14,15 @@ needs_pg = pytest.mark.skipif(not os.getenv("INFRAGRAM_TEST_DSN"), reason="dispo
 @needs_pg
 @pytest.mark.asyncio
 async def test_archive_reports_missing_select_as_aggregate_without_disclosing_identifiers(caplog):
-    db, role = "backup_perm_fixture", "backup_same_pool_role_fixture"
+    from uuid import uuid4
+
+    suffix = uuid4().hex
+    db, role = "fixture_bk_db_" + suffix, "fixture_bk_login_" + suffix
     pool = await _fresh(db)
+    role_created = False
     try:
         password = await _create_test_login(pool, role)
+        role_created = True
         await pool.execute(f"""
             CREATE TABLE public.fixture_table(id int);
             INSERT INTO public.fixture_table VALUES(1);
@@ -60,11 +65,12 @@ async def test_archive_reports_missing_select_as_aggregate_without_disclosing_id
     finally:
         await pool.close()
         await _drop(db)
-        admin = await asyncpg.connect(os.environ["INFRAGRAM_TEST_DSN"])
-        try:
-            await admin.execute(f"DROP ROLE IF EXISTS {role}")
-        finally:
-            await admin.close()
+        if role_created:
+            admin = await asyncpg.connect(os.environ["INFRAGRAM_TEST_DSN"])
+            try:
+                await admin.execute(f"DROP ROLE {role}")
+            finally:
+                await admin.close()
 
 
 @needs_pg
