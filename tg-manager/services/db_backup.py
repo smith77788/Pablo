@@ -776,9 +776,10 @@ async def run_backup_once(pool, bot, *, note: str = "", drill: bool = False) -> 
         except Exception as e:
             # Отправить открытым, раз шифрование сломалось, — ровно та утечка,
             # от которой оно защищает. Лучше пропустить бэкап и сказать об этом.
-            log.error("db_backup: шифрование архива упало, бэкап НЕ отправлен: %s", e,
-                      exc_info=True)
-            return {"ok": False, "error": f"шифрование: {e}", "size": len(archive)}
+            log.error("db_backup: шифрование архива упало, бэкап НЕ отправлен (тип=%s)",
+                      type(e).__name__)
+            return {"ok": False, "error": "шифрование: не удалось зашифровать резервную копию",
+                    "size": len(archive)}
         note = (note + "\n" if note else "") + (
             "🔒 Зашифрован ключом "
             + ("DB_BACKUP_KEY" if os.getenv("DB_BACKUP_KEY", "").strip()
@@ -786,9 +787,10 @@ async def run_backup_once(pool, bot, *, note: str = "", drill: bool = False) -> 
     try:
         verify_payload(payload, archive)
     except Exception as e:
-        log.error("db_backup: архив не прошёл проверку восстановимости, НЕ отправлен: %s",
-                  e, exc_info=True)
-        return {"ok": False, "error": f"проверка архива: {e}", "size": len(archive)}
+        log.error("db_backup: архив не прошёл проверку восстановимости, НЕ отправлен (тип=%s)",
+                  type(e).__name__)
+        return {"ok": False, "error": "проверка архива: архив не прошёл проверку восстановимости",
+                "size": len(archive)}
     result: dict = {"ok": True, "size": len(archive), "verified": True}
     if drill:
         if len(archive) > _drill_max_bytes():
@@ -839,8 +841,9 @@ async def run_backup_once(pool, bot, *, note: str = "", drill: bool = False) -> 
         parts = await send_backup(bot, chat_id, payload, caption_note=note,
                                   backup_document=backup_document)
     except Exception as e:
-        log.warning("db_backup: отправка упала: %s", e, exc_info=True)
-        return {**result, "ok": bool(result.get("s3")), "error": f"отправка: {e}"}
+        log.warning("db_backup: отправка в Telegram не подтверждена (тип=%s)", type(e).__name__)
+        return {**result, "ok": bool(result.get("s3")),
+                "error": "отправка: Telegram не подтвердил доставку резервной копии"}
     log.info("db_backup: бэкап отправлен (%.1f МБ, %d частей) в чат %s",
              len(archive) / (1024 * 1024), parts, chat_id)
     return {**result, "parts": parts}
