@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any
+from typing import Any, Optional
 
 from telethon.errors import (
     ChatWriteForbiddenError,
@@ -16,6 +16,7 @@ from telethon.errors import (
 
 from services.account_manager import (_make_client, _CONNECT_TIMEOUT,
                                       _OP_TIMEOUT)
+from services import clone_rules
 from services.logger import log_exc_swallow
 
 log = logging.getLogger(__name__)
@@ -93,20 +94,35 @@ async def clone_to_channel(
     target_ref: str,
     msg_ids: list[int],
     mode: str,        # "copy" или "forward"
+    *,
+    rules: Optional[dict[str, Any]] = None,
+    translate: Optional[clone_rules.Translate] = None,
 ) -> dict[str, Any]:
     """
     Копирует/пересылает список сообщений msg_ids из source_ref в target_ref.
     mode="forward" — пересылает с сохранением подписи источника.
     mode="copy"    — скачивает медиа и постит заново без attribution.
-    Возвращает {"ok": int, "fail": int, "errors": [...]}.
+    rules — правила клонирования (services.clone_rules), только для copy:
+    пересылка показывает оригинал, менять в нём нечего. translate — переводчик
+    для правила перевода. Пост, пропущенный правилом, считается в "skipped".
+    Возвращает {"ok": int, "fail": int, "skipped": int, "errors": [...]}.
     """
+    rules = clone_rules.normalize_rules(rules)
+    if rules and mode == "forward":
+        return {
+            "ok": 0, "fail": len(msg_ids), "skipped": 0, "flood_wait": 0,
+            "peer_flood": False,
+            "errors": ["Правила клонирования работают только при копировании"],
+        }
+    topic_id = rules.get("topic_id")
     device = _build_device(acc)
 
     client = _make_client(session_string, device)
     # flood_wait/peer_flood — наверх, исполнителю: без них он не поставит аккаунт
     # на cooldown и пойдёт следующей целью тем же флудящим аккаунтом.
     result: dict[str, Any] = {
-        "ok": 0, "fail": 0, "errors": [], "flood_wait": 0, "peer_flood": False,
+        "ok": 0, "fail": 0, "skipped": 0, "errors": [], "flood_wait": 0,
+        "peer_flood": False,
     }
 
     try:
@@ -191,6 +207,19 @@ async def clone_to_channel(
                     fmt_entities = getattr(msg, "entities", None)
                     media = getattr(msg, "media", None)
 
+                    if rules:
+                        try:
+                            changed = await clone_rules.apply_rules(
+                                text, fmt_entities, rules, translate=translate)
+                        except clone_rules.CloneRulesError as exc:
+                            result["fail"] += 1
+                            result["errors"].append(f"msg {msg_id}: {exc}")
+                            continue
+                        if changed is None:
+                            result["skipped"] += 1
+                            continue
+                        text, fmt_entities = changed
+
                     if media is not None:
                         file_bytes = await asyncio.wait_for(
                             client.download_media(msg, file=bytes),
@@ -200,12 +229,14 @@ async def clone_to_channel(
                             file=file_bytes,
                             caption=text,
                             formatting_entities=fmt_entities,
+                            reply_to=topic_id,
                         ), timeout=_MEDIA_TIMEOUT)
                     elif text:
                         await asyncio.wait_for(client.send_message(
                             target_entity,
                             message=text,
                             formatting_entities=fmt_entities,
+                            reply_to=topic_id,
                         ), timeout=_OP_TIMEOUT)
                     else:
                         result["fail"] += 1
