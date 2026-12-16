@@ -118,3 +118,9 @@ PLAN_PRICES_USD: dict[str, int] = {
 
 # Discount percentages by subscription period (months: discount%)
 PERIOD_DISCOUNTS: dict[int, int] = {1: 0, 3: 10, 6: 15, 12: 20}
+
+
+def env_text(name: str, default: str = "") -> str:
+    """Переменная окружения на момент вызова: рубильники, которые меняют без
+    рестарта процесса и подменяют в тестах (читать при импорте нельзя)."""
+    return os.getenv(name, default)

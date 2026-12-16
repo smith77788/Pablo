@@ -698,14 +698,14 @@ def test_bulk_flag_defaults_to_environment_not_forced_off(stand, monkeypatch):
     mass_rollout._reset_for_tests()
     s = stand(lambda acc_id, refs, dry=False: _ok(len(refs)))
     _run(_Pool(), TARGETS[:5])
-    assert s.bulk_seen and all(b is False for b in s.bulk_seen), (
-        f"без настроек пакетный путь выключен: {s.bulk_seen}")
-    monkeypatch.setenv("INVITE_BULK_API", "1")
+    assert s.bulk_seen and all(b is True for b in s.bulk_seen), (
+        f"без настроек батч идёт одним запросом (16.12.2026): {s.bulk_seen}")
+    monkeypatch.setenv("INVITE_BULK_API", "0")
     mass_rollout._reset_for_tests()
     s.bulk_seen.clear()
     _run(_Pool(), TARGETS[:5])
-    assert s.bulk_seen and all(b is True for b in s.bulk_seen), (
-        f"глобальный INVITE_BULK_API обязан доходить до движка: {s.bulk_seen}")
+    assert s.bulk_seen and all(b is False for b in s.bulk_seen), (
+        f"INVITE_BULK_API=0 обязан доходить до движка: {s.bulk_seen}")
     mass_rollout._reset_for_tests()
 
 

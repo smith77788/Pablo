@@ -52,6 +52,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import logging
 import time
@@ -284,8 +285,58 @@ def kinds_of(request, *, to_a_person=None) -> list[str]:
                 "InputPeerUser", "InputUser", "PeerUser")
             kind = "dm" if person else "post"
         if kind:
-            out.append(kind)
+            # Пачка людей одним запросом (InviteToChannelRequest с N
+            # пользователями) — это N приглашённых для потолков часа и суток:
+            # Telegram считает людей, а не нажатия кнопки.
+            n = 1
+            if name == "InviteToChannelRequest":
+                n = max(1, len(getattr(r, "users", None) or ()))
+            out.extend([kind] * n)
     return out
+
+
+# ── Батч как одно действие ──────────────────────────────────────────────────
+#
+# Владелец (16.12.2026): «размер батча — сколько людей приглашается за один
+# раз, как в Telegram, где выбираешь 30 человек и жмёшь одну кнопку. Между
+# людьми одного батча задержки быть не должно». Интервал вида — это пауза
+# МЕЖДУ батчами: первый запрос батча выжидает его как обычно, а пока батч
+# открыт (`batch_slot`), остальные его запросы интервал не ждут. Потолки часа
+# и суток считаются по людям и действуют и внутри батча.
+_BATCH: contextvars.ContextVar[frozenset] = contextvars.ContextVar(
+    "pace_guard_batch", default=frozenset())
+
+
+class batch_slot:
+    """Пока открыт — интервал вида для этого аккаунта уже выдержан.
+
+    Работает по контексту asyncio: видят его запросы этой задачи и задач,
+    созданных из неё (`asyncio.wait_for` в том числе), и больше никто."""
+
+    def __init__(self, account_id, kind: str = "invite"):
+        try:
+            self._key = (int(account_id), kind)
+        except (TypeError, ValueError):
+            self._key = None
+        self._token = None
+
+    def __enter__(self):
+        if self._key is not None:
+            self._token = _BATCH.set(_BATCH.get() | {self._key})
+        return self
+
+    def __exit__(self, *exc):
+        if self._token is not None:
+            _BATCH.reset(self._token)
+            self._token = None
+        return False
+
+
+def in_batch(account_id, kind: str) -> bool:
+    try:
+        return (int(account_id), kind) in _BATCH.get()
+    except (TypeError, ValueError):
+        return False
 
 
 def _wait_for(aid: int, kind: str, lim: dict[str, int], now: float) -> tuple[float, str]:
@@ -307,7 +358,7 @@ def _wait_for(aid: int, kind: str, lim: dict[str, int], now: float) -> tuple[flo
             waits.append((in_hour[len(in_hour) - per_hour] + _HOUR_S - now,
                           f"лимит в час: {label} — {per_hour} в час"))
     nxt = _NEXT_AT.get(key, 0.0)
-    if nxt > now:
+    if nxt > now and key not in _BATCH.get():
         waits.append((nxt - now, f"интервал: {label} — не чаще раза в "
                                  f"{int(lim.get('min_interval_s') or 0)} с"))
     if not waits:
@@ -341,7 +392,11 @@ def check(account_id, request, *, in_operation: bool = True,
             dq = _WINDOWS.get((aid, kind)) or ()
             ph, pd = int(lim.get("per_hour") or 0), int(lim.get("per_day") or 0)
             in_hour = sum(1 for t in dq if t > now - _HOUR_S)
-            if (ph and in_hour + need > ph) or (pd and len(dq) + need > pd):
+            # Батч крупнее самого потолка не влез бы никогда: такой батч
+            # проходит, когда окно пустое, иначе ждёт, пока оно опустеет.
+            # Резать батч предохранитель не вправе — размер задал владелец.
+            if (ph and in_hour and in_hour + need > ph) or \
+                    (pd and dq and len(dq) + need > pd):
                 w, why = _HOUR_S, f"пачка из {need} не влезает в лимит: " \
                                   f"{KIND_LABELS.get(kind, kind).lower()}"
         if w > best[0]:
