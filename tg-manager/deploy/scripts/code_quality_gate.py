@@ -27,10 +27,12 @@ from __future__ import annotations
 
 import argparse
 import ast
+import io
 import json
 import re
 import subprocess
 import sys
+import tokenize
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,8 +43,12 @@ HANDLER_LIMIT = 25 * 1024
 FROZEN_FILES = ("database/db.py",)
 HANDLERS_DIR = "bot/handlers"
 
-_MARKER_RE = re.compile(r"#.*\b(TODO|FIXME|XXX)\b")
+_MARKER_RE = re.compile(r"\b(TODO|FIXME|XXX)\b")
 _ENV_RE = re.compile(r"\bos\s*\.\s*(getenv|environ)\b")
+# Явное разрешение на строке с причиной: `# quality-gate: allow-env — <почему>`.
+# Без причины не действует. Нужно там, где окружение не читают как настройку,
+# а фильтруют целиком (окружение дочернего процесса без секретов).
+_ENV_WAIVER_RE = re.compile(r"#\s*quality-gate:\s*allow-env\s*[—–-]\s*\S")
 _ENV_EXEMPT_PREFIXES = ("tests/", "deploy/scripts/")
 _ENV_EXEMPT_FILES = frozenset({"config.py"})
 
@@ -164,6 +170,32 @@ def forbidden_pass_lines(source: str) -> set[int]:
     return {n.lineno for n in ast.walk(tree) if isinstance(n, ast.Pass)} - allowed
 
 
+def comment_lines(source: str) -> dict[int, str]:
+    """{номер строки: текст комментария}. Строковые литералы — не комментарии."""
+    out: dict[int, str] = {}
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(source).readline):
+            if tok.type == tokenize.COMMENT:
+                out[tok.start[0]] = tok.string
+    except (tokenize.TokenError, SyntaxError):
+        return out
+    return out
+
+
+def code_without_strings(source: str) -> dict[int, str]:
+    """{номер строки: код без строковых литералов и комментариев}."""
+    out: dict[int, list[str]] = {}
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(source).readline):
+            if tok.type in (tokenize.STRING, tokenize.COMMENT) or tok.type == getattr(
+                    tokenize, "FSTRING_MIDDLE", -1):
+                continue
+            out.setdefault(tok.start[0], []).append(tok.string)
+    except (tokenize.TokenError, SyntaxError):
+        return {}
+    return {no: " ".join(parts) for no, parts in out.items()}
+
+
 def _env_exempt(rel: str) -> bool:
     return rel in _ENV_EXEMPT_FILES or rel.startswith(_ENV_EXEMPT_PREFIXES)
 
@@ -178,16 +210,19 @@ def check_new_code(rel: str, source: str, added: Iterable[int]) -> list[Violatio
         bad_pass = forbidden_pass_lines(source)
     except SyntaxError as exc:
         return [Violation(rel, exc.lineno or 0, "синтаксис", str(exc.msg))]
+    comments = comment_lines(source)
+    code = code_without_strings(source)
     for no in sorted(added):
         if not 1 <= no <= len(lines):
             continue
         text = lines[no - 1]
-        if _MARKER_RE.search(text):
+        comment = comments.get(no, "")
+        if _MARKER_RE.search(comment):
             found.append(Violation(rel, no, "TODO/FIXME", text.strip()))
         if no in bad_pass:
             found.append(Violation(rel, no, "pass-заглушка", text.strip()))
-        code = text.split("#", 1)[0]
-        if not _env_exempt(rel) and _ENV_RE.search(code):
+        if (not _env_exempt(rel) and _ENV_RE.search(code.get(no, ""))
+                and not _ENV_WAIVER_RE.search(comment)):
             found.append(Violation(rel, no, "os.getenv вне config.py", text.strip()))
     return found
 

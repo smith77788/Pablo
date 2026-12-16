@@ -80,7 +80,8 @@ _PASS_ENV = frozenset({
 
 
 def search_env() -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if k in _PASS_ENV}
+    env = {k: v for k, v in os.environ.items()  # quality-gate: allow-env — фильтр окружения ребёнка
+           if k in _PASS_ENV}
     env.setdefault("BLACKBIRD_WORKDIR", "/tmp/blackbird")
     env["PYTHONIOENCODING"] = "utf-8"
     return env

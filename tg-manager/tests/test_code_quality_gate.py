@@ -125,6 +125,18 @@ def test_getenv_is_allowed_where_settings_live():
     assert _rules(gate.check_new_code("services/x.py", src, {2})) == ["os.getenv вне config.py"]
 
 
+def test_markers_inside_strings_are_not_comments():
+    src = 'import re\nRX = re.compile(r"#.*TODO")\nMSG = "os.getenv is banned"\n'
+    assert gate.check_new_code("services/x.py", src, {2, 3}) == []
+
+
+def test_env_waiver_needs_a_reason():
+    ok = 'import os\nENV = dict(os.environ)  # quality-gate: allow-env — фильтр окружения ребёнка\n'
+    bare = 'import os\nENV = dict(os.environ)  # quality-gate: allow-env\n'
+    assert gate.check_new_code("services/x.py", ok, {2}) == []
+    assert _rules(gate.check_new_code("services/x.py", bare, {2})) == ["os.getenv вне config.py"]
+
+
 def test_diff_parser_reads_new_side_line_numbers():
     diff = (
         "diff --git a/services/x.py b/services/x.py\n"
