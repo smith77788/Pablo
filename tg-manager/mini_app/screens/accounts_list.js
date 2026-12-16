@@ -678,18 +678,29 @@ async function purgeDeadAccounts() {
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка удаления')); }
 }
 
-// Экспорт метаданных аккаунтов в JSON (без секретов) — скачивание файла
-async function exportAccountsJson() {
+// Список аккаунтов в Excel (без секретов) — скачивание файла. Эндпоинт под
+// Bearer-токеном, поэтому fetch+blob: переход по ссылке заголовок не шлёт.
+async function exportAccountsXlsx(_retry) {
+  const path = '/api/miniapp/accounts/export_xlsx';
   try {
-    const r = await api('/api/miniapp/accounts/export_json', {method:'GET'});
-    const blob = new Blob([JSON.stringify(r.accounts||[], null, 2)], {type:'application/json'});
-    const url = URL.createObjectURL(blob);
+    let r = await fetch(path, {headers:{'Authorization':'Bearer '+TK}});
+    if (r.status === 401) { await _reAuth(); r = await fetch(path, {headers:{'Authorization':'Bearer '+TK}}); }
+    if (!r.ok) {
+      const j = await r.json().catch(()=>null);
+      // Код Infragram: спросить один раз и повторить, как это делает api().
+      if (r.status === 403 && j && j.need_pin && !_retry) {
+        if (await askOwnerPin(!!j.locked)) return exportAccountsXlsx(true);
+        return;
+      }
+      throw new Error(_errText(r, j, 'Не удалось выгрузить список'));
+    }
+    const url = URL.createObjectURL(await r.blob());
     const a = document.createElement('a');
-    a.href = url; a.download = 'accounts_'+(new Date().toISOString().slice(0,10))+'.json';
+    a.href = url; a.download = 'accounts_'+(new Date().toISOString().slice(0,10))+'.xlsx';
     document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(()=>URL.revokeObjectURL(url), 1000);
-    toast('📤 Экспортировано аккаунтов: '+(r.count||0));
-  } catch(e) { toast('⚠️ '+errRu(e,'Ошибка экспорта')); }
+    setTimeout(()=>URL.revokeObjectURL(url), 4000);
+    toast('📤 Список аккаунтов выгружен в Excel');
+  } catch(e) { toast('⚠️ '+errRu(e,'Ошибка выгрузки')); }
 }
 
 // ── Account Detail ─────────────────────────────────────
