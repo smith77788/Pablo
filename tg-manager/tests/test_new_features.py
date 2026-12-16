@@ -26,8 +26,13 @@ def test_get_adaptive_delay():
     assert isinstance(d1, float)
     assert d1 > 0
 
-def test_get_adaptive_batch_delay():
+def test_get_adaptive_batch_delay(monkeypatch):
+    # Свой пустой движок темпа: общий синглтон копит исходы соседних тестов,
+    # и после серии успехов его множитель 0.8 опускал задержку ниже базы
+    # примерно в трети прогонов (разброс 0.85–1.15).
+    from services import pacing_engine
     from services.op_worker import get_adaptive_batch_delay
+    monkeypatch.setattr(pacing_engine, "_engine", pacing_engine.PacingEngine())
     d = get_adaptive_batch_delay(10.0, 100)
     assert d > 10.0
 
