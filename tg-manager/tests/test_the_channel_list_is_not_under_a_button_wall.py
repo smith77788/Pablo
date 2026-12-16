@@ -12,6 +12,8 @@
 from __future__ import annotations
 
 import json
+import os
+from pathlib import Path
 import re
 import shutil
 import subprocess
@@ -75,3 +77,16 @@ function openChannelDescriptionPlan() {{ called.push('openChannelDescriptionPlan
 def test_choice_rows_put_the_hint_under_the_label():
     # У .btn строка-flex: без display:block подпись вставала сбоку от названия.
     assert "display:block;width:100%" in js_function("askChoice")
+
+
+def test_direct_catalogue_actions_preserve_route_and_require_current_choice():
+    if not os.getenv("CI") and (not NODE or not os.getenv("CHROME_BIN")):
+        pytest.skip("нужен Chromium")
+    root = Path(__file__).resolve().parents[1]
+    run = subprocess.run(
+        ["node", "--test", "--test-reporter=tap", "--test-name-pattern=catalogue refresh",
+         "deploy/scripts/check_channel_catalog_race_dom.mjs"],
+        cwd=root, text=True, capture_output=True, check=False, timeout=50,
+    )
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "# pass 2" in run.stdout, run.stdout

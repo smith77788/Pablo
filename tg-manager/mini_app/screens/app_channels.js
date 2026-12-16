@@ -847,3 +847,30 @@ async function sendBcast() {
     tg.HapticFeedback?.notificationOccurred('error');
   } finally { btn.disabled=false; btn.textContent='📢 Отправить'; }
 }
+
+// Сводка блокировок Telegram над списком каналов. Блокировка — отдельное
+// состояние: её ставит сверка по ответу Telegram о самом канале, это не пауза
+// владельца и не временная ошибка сети. Волна — когда за час упало сразу
+// несколько ресурсов: скорее сбой или пачка банов, чем поломка одного канала.
+function renderChBlocks(b) {
+  const el = document.getElementById('chBlocks');
+  if (!el) return;
+  const n = (b && b.blocked) || 0;
+  const w = b && b.wave;
+  if (!n && !w) { el.innerHTML = ''; return; }
+  let html = '';
+  if (w) {
+    const parts = [];
+    if (w.blocked_channels) parts.push(`${num(w.blocked_channels)} заблок.`);
+    if (w.lost_channels) parts.push(`${num(w.lost_channels)} недоступно`);
+    if (w.dead_bots) parts.push(`${num(w.dead_bots)} ${plural(w.dead_bots,'бот','бота','ботов')}`);
+    html += `<div class="card" style="border-left:3px solid var(--red,#e5484d);margin-bottom:8px;padding:10px 12px">
+      <div style="font-weight:600">🚨 Упало ${num(w.total)} ${plural(w.total,'ресурс','ресурса','ресурсов')} разом · ${ago(w.detected_at)}</div>
+      <div class="li-sub" style="margin-top:4px">${parts.join(' · ')}. Похоже на волну блокировок или сбой Telegram. Заблокированные выведены из автопостинга и рассылок и вернутся в работу сами, если Telegram снимет блокировку.</div>
+    </div>`;
+  }
+  if (n) {
+    html += `<div class="li-sub" style="margin:0 2px 8px">⛔️ Заблокировано Telegram сейчас: <b>${num(n)}</b> ${plural(n,'канал','канала','каналов')} — не участвуют в автопостинге и рассылках</div>`;
+  }
+  el.innerHTML = html;
+}

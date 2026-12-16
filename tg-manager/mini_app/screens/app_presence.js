@@ -789,25 +789,38 @@ async function submitGroupAnnounce() {
 // Импорт каналов/групп со всех активных аккаунтов (операции channel_import_all /
 // group_import_all — те же, что в боте). Неразрушающая: только обнаруживает уже
 // существующие ресурсы и заводит их в БД, поэтому подтверждения не просим.
-async function importAllResources(kind) {
+async function importAllResources(kind, editorActive) {
   const isCh = kind === 'channels';
   const url = isCh ? '/api/miniapp/channels/import_all'
                    : '/api/miniapp/groups/import_all';
   try {
-    const r = await api(url, {method:'POST'});
+    const r = await api(url, {method:'POST', editorActive});
     toast(`📥 Импорт ${isCh?'каналов':'групп'} запущен · ${r.accounts} акк. · операция #${r.op_id}`);
     if (r.op_id) pollOpResult(r.op_id, isCh ? 'Импорт каналов' : 'Импорт групп');
-  } catch(e) { toast('⚠️ ' + errRu(e,'Ошибка')); }
+  } catch(e) {
+    if (!editorActive || editorActive()) toast('⚠️ ' + errRu(e,'Ошибка'));
+  }
 }
 
-// Переопределить «мою инфраструктуру»: сессии проверяют роль аккаунта в каждом
-// канале, чужие (только участник) удаляются из списка. Операция reclassify_channels.
+// Действие каталога живо, пока владелец на том же срезе списка каналов.
+function _channelCatalogOrigin() {
+  const token = TK, nav = STACK_REV, generation = CH_GENERATION, query = _chQuery(0);
+  return () => Boolean(token) && TK === token && nav === STACK_REV && STACK.at(-1) === 's-channels' &&
+    _chCurrent(generation, query);
+}
+
+let CH_IMPORT_CHOOSING = false;
 async function chooseChannelCatalogImport() {
-  const v = await askChoice('Импорт в каталог', [
-    {value:'channels', label:'📥 Каналы', sub:'Где ваш аккаунт владелец или администратор'},
-    {value:'groups', label:'💬 Группы', sub:'Где состоят ваши подключённые аккаунты'},
-  ]);
-  if (v === 'channels' || v === 'groups') await importAllResources(v);
+  const current = _channelCatalogOrigin();
+  if (CH_IMPORT_CHOOSING || !current()) return;
+  CH_IMPORT_CHOOSING = true;
+  try {
+    const v = await askChoice('Импорт в каталог', [
+      {value:'channels', label:'📥 Каналы', sub:'Где ваш аккаунт владелец или администратор'},
+      {value:'groups', label:'💬 Группы', sub:'Где состоят ваши подключённые аккаунты'},
+    ], {dismissOnNavigation:true});
+    if (current() && (v === 'channels' || v === 'groups')) await importAllResources(v,current);
+  } finally { CH_IMPORT_CHOOSING = false; }
 }
 
 async function chMoreActions() {
@@ -845,10 +858,16 @@ async function reclassifyChannels() {
 // когда канал переименовали/сменили ссылку не через Infragram: сам по себе список
 // обновляется фоновым обходом раз в несколько часов.
 async function refreshChannelsMeta() {
+  const current = _channelCatalogOrigin();
+  if (!current()) return;
   try {
     const r = await api('/api/miniapp/channels/reclassify', {method:'POST', body:JSON.stringify({prune:false})});
     toast(`🔄 Обновление запущено · ${r.accounts} акк. · операция #${r.op_id}`);
-    if (r.op_id) pollOpResult(r.op_id, 'Обновление списка каналов', ()=>openChannels());
+    if (r.op_id) pollOpResult(r.op_id, 'Обновление списка каналов', ()=>{
+      // Не возвращаем пользователя со страницы, куда он уже ушёл, и
+      // не сбрасываем новый срез или сделанный им выбор.
+      if (current() && !CH_SEL_MODE) void reloadChannels();
+    });
   } catch(e) { toast('⚠️ ' + errRu(e,'Ошибка')); }
 }
 
@@ -1393,6 +1412,69 @@ async function submitChannelFactory() {
 }
 
 // ── Позиции каналов в поиске ────────────────────────────────────
+// Выпадашка каналов принадлежит одному посещению экрана: поздний ответ
+// прошлого открытия или другого сеанса не подменяет список (перенос #524).
+let crPickerSeq=0;
+async function openChannelRanks() {
+  push('s-chranks');
+  loadChannelRanks();
+  document.getElementById('crErr').textContent='';
+  document.getElementById('crKeyword').value='';
+  const view=document.getElementById('s-chranks'),sel=document.getElementById('crChannel');
+  if(!view||!sel)return;
+  const seq=++crPickerSeq,scope=_editorAuth(),nav=STACK_REV;
+  const visible=()=>seq===crPickerSeq&&nav===STACK_REV&&STACK.at(-1)==='s-chranks'&&
+    view.classList.contains('show')&&sel.isConnected&&document.getElementById('crChannel')===sel;
+  const current=()=>TK!==false&&scope===_editorAuth();
+  const placeholder=label=>{sel.replaceChildren(new Option(label,''));sel.disabled=true;};
+  placeholder('Загрузка каналов…');
+  try{
+    const r=await api('/api/miniapp/channels',{editorScope:scope,editorActive:visible});
+    if(!visible())return;
+    if(!current()){placeholder('Сеанс изменился. Откройте экран заново.');return;}
+    const list=Array.isArray(r)?r:r?.channels;
+    if(!Array.isArray(list))throw new Error('Ошибка загрузки каналов');
+    if(!list.length){placeholder('Нет каналов — создайте в Фабрике');return;}
+    sel.innerHTML=list.map(c=>`<option value="${esc(catalogResourceId(c,'channel'))}">${esc(c.title||('@'+(c.username||''))||c.channel_id)}</option>`).join('');
+    sel.disabled=false;
+  }catch(_){
+    if(visible())placeholder(current()?'Ошибка загрузки каналов':'Сеанс изменился. Откройте экран заново.');
+  }
+}
+let crSeq=0, crTimer;
+async function loadChannelRanks(offset=0,focus=false) {
+  clearTimeout(crTimer);
+  const seq=++crSeq,q=document.getElementById('crQuery').value.trim();
+  const current=()=>seq===crSeq && document.getElementById('s-chranks').classList.contains('show');
+  txt('crPage','Загрузка…'); txt('crList','');
+  try {
+    const d=await api('/api/miniapp/channel_rankings?'+new URLSearchParams({q,offset,limit:60}));
+    if(!current()) return;
+    // `page` без `total` печатался как «1–25 из undefined»: число в подписи
+    // берём, только если оно пришло числом, иначе говорим один диапазон.
+    const rows=d.keywords||[],p=d.page||{};
+    if(offset && !rows.length) return loadChannelRanks();
+    txt('crList',rows.map(k=>channelRankRow(k)).join('') || '<p>Нет совпадений</p>');
+    const btn=(label,n)=>`<button class="btn btn-s" onclick="loadChannelRanks(${n},true)">${label}</button>`;
+    const crTotal=Number.isFinite(Number(p.total))?num(Number(p.total)):null;
+    txt('crPage',rows.length ? `${offset+1}–${offset+rows.length}`+(crTotal?` из ${crTotal}`:'')
+      +(offset?btn('Назад',offset-60):'')+(p.has_more?btn('Дальше',offset+rows.length):''):'');
+    if(focus) document.getElementById('crPage').focus();
+  } catch(e) {
+    if(!current()) return;
+    txt('crPage',''); txt('crList',errHtml(errRu(e),retryCall('loadChannelRanks',offset)));
+  }
+}
+function channelRankRow(k) {
+  const found=k.observation==='position_recorded';
+  const status=found?'#'+Number(k.position):k.checked_at?'Позиция не записана':'Нет замера';
+  const move=found && k.prev_position ? k.prev_position-k.position : 0;
+  return `<div class="row"><div class="row-body">
+    <div class="row-name">${esc(k.title)}</div><div class="row-val">${esc(k.keyword)}</div>
+    <p>${status}${move>0?' ▲':move<0?' ▼':''}${k.checked_at?' · '+new Date(k.checked_at).toLocaleString('ru-RU'):''}</p></div>
+    <button class="btn btn-s" onclick="removeChannelKeyword(${Number(k.id)},this)" aria-label="Удалить ключ">✕</button></div>`;
+}
+
 function filterChannelRanks() {
   ++crSeq;
   clearTimeout(crTimer);
