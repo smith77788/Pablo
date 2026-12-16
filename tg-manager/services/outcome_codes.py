@@ -10,8 +10,9 @@
 исключения, без импорта telethon (модуль нужен и веб-роли, и тестам без
 клиента).
 
-У старых строк `outcome` пустой; код для них выводится из `status`
-(`infer_from_status`, а в SQL — `sql_outcome`).
+У строк без `outcome` (старых и записанных исполнителями, которые код не
+пишут) код выводится из `status`, а у ошибки — из метки в тексте
+(`infer`, а в SQL — `sql_outcome`).
 """
 from __future__ import annotations
 
@@ -75,6 +76,28 @@ _ERROR_NAMES: dict[str, str] = {
     "FloodPremiumWaitError": FLOOD_WAIT,
 }
 
+# Текст ошибки → код, для строк с ошибкой без outcome. Исполнители пишут в
+# журнал человеческий текст, и в него почти всегда попадает имя ошибки
+# Telethon, RPC-код или её стандартная английская фраза. Здесь только такие
+# метки — однозначные, без догадок по русскому тексту; первое совпадение
+# решает. Одна таблица и для Python (`classify_message`), и для SQL
+# (`sql_outcome`): правда о коде строки одна. Шаблоны — общее подмножество
+# регулярных выражений Python и Postgres (без \d, \b и флагов).
+_MESSAGE_PATTERNS: tuple[tuple[str, str], ...] = (
+    ("USER_ALREADY_PARTICIPANT|UserAlreadyParticipant|already a participant", ALREADY_MEMBER),
+    ("PEER_FLOOD|PeerFlood", PEER_FLOOD),
+    ("FLOOD_WAIT|FloodWait|FLOOD_PREMIUM_WAIT|FloodPremiumWait|SLOWMODE_WAIT|SlowModeWait"
+     "|A wait of [0-9]+ seconds|Too Many Requests: retry after", FLOOD_WAIT),
+    ("USER_PRIVACY_RESTRICTED|UserPrivacyRestricted|privacy settings"
+     "|USER_NOT_MUTUAL_CONTACT|UserNotMutualContact"
+     "|USER_CHANNELS_TOO_MUCH|UserChannelsTooMuch", PRIVACY_RESTRICTED),
+    ("USER_BANNED_IN_CHANNEL|UserBannedInChannel|USER_KICKED|UserKicked", TARGET_BANNED),
+    ("USERNAME_NOT_OCCUPIED|UsernameNotOccupied|USERNAME_INVALID|UsernameInvalid"
+     "|PEER_ID_INVALID|PeerIdInvalid|USER_ID_INVALID|UserIdInvalid"
+     "|USER_DEACTIVATED|UserDeactivated|InputUserDeactivated"
+     "|No user has .* as username|Cannot find any entity", NOT_FOUND),
+)
+
 # Значения operation_log.status → код для строк без outcome. Строки-события
 # (started, info) — не итог по цели, кода у них нет.
 _STATUS_CODES: dict[str, str | None] = {
@@ -99,6 +122,23 @@ def classify_exception(exc: BaseException) -> str:
         if code:
             return code
     return ERROR
+
+
+def classify_message(message: str | None) -> str:
+    """Код ошибки по тексту строки журнала; без метки — общий «error»."""
+    import re
+
+    text = message or ""
+    for pattern, code in _MESSAGE_PATTERNS:
+        if re.search(pattern, text, re.IGNORECASE):
+            return code
+    return ERROR
+
+
+def infer(status: str | None, message: str | None = None) -> str | None:
+    """Код строки журнала без outcome: по статусу, у ошибки — и по тексту."""
+    code = infer_from_status(status)
+    return classify_message(message) if code == ERROR else code
 
 
 def infer_from_status(status: str | None) -> str | None:
@@ -146,9 +186,15 @@ def sql_outcome(prefix: str = "") -> str:
     """
     if prefix and not (prefix.endswith(".") and prefix[:-1].isidentifier()):
         raise ValueError("prefix должен быть алиасом таблицы с точкой")
+    by_text = " ".join(
+        f"WHEN {prefix}message ~* '{pattern}' THEN '{code}'"
+        for pattern, code in _MESSAGE_PATTERNS)
+    error = f"CASE {by_text} ELSE '{ERROR}' END"
+    # Статусы-ошибки и незнакомые статусы уходят в ELSE: там одна копия
+    # разбора текста, а не по копии на каждый статус ошибки.
     whens = []
     for status, code in _STATUS_CODES.items():
-        value = f"'{code}'" if code else "NULL"
-        whens.append(f"WHEN '{status}' THEN {value}")
+        if code != ERROR:
+            whens.append(f"WHEN '{status}' THEN {f"'{code}'" if code else 'NULL'}")
     return (f"COALESCE({prefix}outcome, CASE lower(btrim(coalesce({prefix}status,''))) "
-            f"{' '.join(whens)} WHEN '' THEN NULL ELSE '{ERROR}' END)")
+            f"{' '.join(whens)} WHEN '' THEN NULL ELSE {error} END)")

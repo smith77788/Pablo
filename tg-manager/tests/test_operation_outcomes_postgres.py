@@ -97,3 +97,45 @@ async def _scenario(monkeypatch):
 
 def test_outcome_summary_filter_and_csv(monkeypatch):
     asyncio.run(_scenario(monkeypatch))
+
+
+_AGREEMENT_CASES = [
+    ("error", "FloodWaitError: A wait of 30 seconds is required"),
+    ("error", "публикация не прошла — Too Many Requests: retry after 7"),
+    ("timeout", "не вышло: PEER_FLOOD"),
+    ("error", "The user's privacy settings do not allow you to do this"),
+    ("failed", "usernotmutualcontacterror"),
+    ("error", 'No user has "abc" as username'),
+    ("error", "UserDeactivatedError"),
+    ("error", "USER_ALREADY_PARTICIPANT"),
+    ("error", "UserKickedError"),
+    ("error", "сеть"),
+    ("error", None),
+    ("weird", "FloodWait"),
+    ("ok", "FloodWait"),
+    ("info", "PEER_FLOOD"),
+    ("", "PEER_FLOOD"),
+    ("flood", "что угодно"),
+]
+
+
+def test_sql_and_python_read_the_error_text_the_same_way():
+    """Регулярные выражения Postgres и Python — разные движки: одна таблица
+    шаблонов обязана давать на живой базе тот же код, что и classify_message."""
+    from services import outcome_codes as oc
+
+    async def run():
+        conn = await asyncpg.connect(DSN)
+        try:
+            out = []
+            for status, message in _AGREEMENT_CASES:
+                got = await conn.fetchval(
+                    f"SELECT {oc.sql_outcome()} FROM (SELECT NULL::text AS outcome, "
+                    "$1::text AS status, $2::text AS message) AS t", status, message)
+                out.append((status, message, got, oc.infer(status, message)))
+            return out
+        finally:
+            await conn.close()
+
+    for status, message, got, want in asyncio.run(run()):
+        assert got == want, (status, message, got, want)
