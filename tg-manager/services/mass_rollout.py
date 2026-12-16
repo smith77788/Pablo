@@ -1,28 +1,18 @@
-"""Канарейка для массовых возможностей, которые выключены флагами.
-
-Две возможности готовы в коде, но на проде не обкатаны:
+"""Канарейка для массовых возможностей и их быстрый откат.
 
 * **пакетный инвайт** (`INVITE_BULK_API`, mass_inviter_engine) — один
-  InviteToChannelRequest на весь батч вместо запроса на цель;
+  InviteToChannelRequest на весь батч вместо запроса на цель. С 16.12.2026 это
+  путь по умолчанию: владелец задаёт размер батча как «сколько людей за одно
+  нажатие», так работает и клиент Telegram. Выключатель
+  (`INVITE_BULK_KILL` или platform_settings.invite_bulk_kill) и
+  `INVITE_BULK_API=0` возвращают поштучный путь без деплоя; автоматический
+  предохранитель делает то же в процессе после серии флудов или откатов.
 * **горизонтальный исполнитель** (`OP_SHARDED_EXECUTOR`, op_worker) — операции
-  разбирают все процессы, а не один держатель аренды.
+  разбирают все процессы, а не один держатель аренды; у НЕ-лидера потолок
+  операций.
 
-Раньше у обеих был только рубильник «всем сразу». Для самого баноопасного пути
-продукта это неприемлемо: проблема видна только на живом Telegram, и узнавать
-о ней по всему флоту сразу — значит платить аккаунтами. Здесь — постепенное
-включение с тремя свойствами:
-
-1. **Безопасные значения по умолчанию.** Без настроек модуль ничего не
-   включает: поведение до этой правки сохраняется бит в бит.
-2. **Включение по доле/объёму.** Пакетный инвайт — на доле операций (стабильно
-   по op_id: одна операция не скачет между путями) или на списке владельцев.
-   Горизонтальный исполнитель — потолок операций у НЕ-лидера: лидер работает как
-   раньше, остальные берут по чуть-чуть.
-3. **Быстрый откат без деплоя.** Ключи в `platform_settings` читаются с кэшем
-   на `_SETTINGS_TTL_S` секунд, так что выключение доходит до всех процессов за
-   полминуты, а не за редеплой. Для пакетного инвайта есть ещё автоматический
-   предохранитель: серия флудов или откатов на поштучный путь выключает пакет в
-   этом процессе на время остывания.
+Ключи в `platform_settings` читаются с кэшем на `_SETTINGS_TTL_S` секунд, так
+что выключение доходит до всех процессов за полминуты, а не за редеплой.
 
 Каждое решение пишется в метрики (`/metrics`) и в лог — по ним видно, что
 обкатка идёт штатно. Шаги обкатки и отката — docs/MASS_OPS_CANARY.md.
@@ -30,7 +20,6 @@
 from __future__ import annotations
 
 import collections
-import hashlib
 import logging
 import os
 import threading
@@ -41,11 +30,11 @@ from services import metrics
 log = logging.getLogger(__name__)
 
 _TRUE = ("1", "true", "yes", "on")
+_FALSE = ("0", "false", "no", "off")
 
 # Ключи platform_settings (рантайм, без деплоя). Пустое/отсутствующее значение —
 # берём окружение.
 KEY_BULK_KILL = "invite_bulk_kill"
-KEY_BULK_PCT = "invite_bulk_canary_pct"
 KEY_FOLLOWER_CAP = "op_sharded_follower_max_parallel"
 
 _SETTINGS_TTL_S = 30.0
@@ -54,6 +43,11 @@ _settings_cache: dict[str, tuple[str | None, float]] = {}
 
 def _env_true(name: str) -> bool:
     return str(os.getenv(name, "")).strip().lower() in _TRUE
+
+
+def _env_text(name: str, default: str = "") -> str:
+    from config import env_text
+    return str(env_text(name, default) or "")
 
 
 def _clamp_int(raw, lo: int, hi: int) -> int | None:
@@ -86,21 +80,6 @@ async def _setting(pool, key: str) -> str | None:
     return val
 
 
-def _bucket(op_id) -> int:
-    """Стабильная корзина 0..99 по id операции (не hash(): тот солится на процесс)."""
-    digest = hashlib.sha256(f"bulk:{op_id}".encode()).digest()
-    return int.from_bytes(digest[:4], "big") % 100
-
-
-def _canary_owners() -> frozenset[int]:
-    out = set()
-    for part in str(os.getenv("INVITE_BULK_CANARY_OWNERS", "")).replace(";", ",").split(","):
-        part = part.strip()
-        if part.lstrip("-").isdigit():
-            out.add(int(part))
-    return frozenset(out)
-
-
 # ── Пакетный инвайт: решение на операцию ─────────────────────────────────────
 
 async def bulk_killed(pool) -> bool:
@@ -111,36 +90,35 @@ async def bulk_killed(pool) -> bool:
     return ((await _setting(pool, KEY_BULK_KILL)) or "").lower() in _TRUE
 
 
+def bulk_env_off() -> bool:
+    """INVITE_BULK_API явно выключен (0/false/no/off): поштучный путь."""
+    return _env_text("INVITE_BULK_API").strip().lower() in _FALSE
+
+
 async def bulk_invite_decision(pool, op_id, owner_id, explicit: bool | None
                                ) -> tuple[bool, str]:
     """Идти ли этой операции пакетным путём. Возвращает (решение, причина).
+
+    С 16.12.2026 пакет — путь ПО УМОЛЧАНИЮ. Владелец: «размер батча — сколько
+    людей приглашается за один раз, как в Telegram: выбрал 30 человек, нажал
+    одну кнопку». Один запрос на батч — ровно то, что делает клиент Telegram.
+    Откат остаётся быстрым и без деплоя.
 
     Порядок важен: выключатель сильнее всего, даже явного bulk_api=True у
     операции — иначе откат не откатывал бы то, что включили вручную.
       1. kill   — INVITE_BULK_KILL=1 или platform_settings.invite_bulk_kill=1;
       2. explicit — у операции явно задан bulk_api;
-      3. global — INVITE_BULK_API=1 (прежний рубильник «всем»);
-      4. canary_owner — владелец в INVITE_BULK_CANARY_OWNERS;
-      5. canary_pct — корзина op_id меньше доли (platform_settings
-         invite_bulk_canary_pct, иначе INVITE_BULK_CANARY_PCT; по умолчанию 0);
-      6. off.
+      3. env_off — INVITE_BULK_API явно выключен (0/false/no/off);
+      4. default — пакетом.
     """
     if await bulk_killed(pool):
         decision = (False, "kill")
     elif explicit is not None:
         decision = (bool(explicit), "explicit")
-    elif _env_true("INVITE_BULK_API"):
-        decision = (True, "global")
-    elif owner_id is not None and int(owner_id) in _canary_owners():
-        decision = (True, "canary_owner")
+    elif bulk_env_off():
+        decision = (False, "env_off")
     else:
-        pct_raw = await _setting(pool, KEY_BULK_PCT)
-        pct = _clamp_int(pct_raw if pct_raw is not None
-                         else os.getenv("INVITE_BULK_CANARY_PCT", "0"), 0, 100) or 0
-        if pct > 0 and _bucket(op_id) < pct:
-            decision = (True, "canary_pct")
-        else:
-            decision = (False, "off")
+        decision = (True, "default")
     metrics.inc("infragram_invite_bulk_decisions_total",
                 {"path": "bulk" if decision[0] else "single", "reason": decision[1]})
     if decision[0] or decision[1] == "kill":
@@ -150,10 +128,10 @@ async def bulk_invite_decision(pool, op_id, owner_id, explicit: bool | None
 
 
 def bulk_max_batch() -> int:
-    """Потолок целей в одном пакетном запросе. Батч крупнее идёт поштучно:
-    одна ошибка пакета роняет весь запрос, и на канарейке её цена должна быть
-    маленькой. По умолчанию 5 — это и дефолтный batch_size инвайта."""
-    return _clamp_int(os.getenv("INVITE_BULK_MAX_BATCH", "5"), 2, 200) or 5
+    """Сколько людей уходит в одном запросе Telegram. Батч крупнее делится на
+    такие куски, и куски идут подряд, без пауз между ними: для владельца это
+    по-прежнему один батч. 100 — столько за раз добавляют клиенты Telegram."""
+    return _clamp_int(_env_text("INVITE_BULK_MAX_BATCH", "100"), 2, 200) or 100
 
 
 # ── Пакетный инвайт: автоматический предохранитель (в памяти процесса) ───────
