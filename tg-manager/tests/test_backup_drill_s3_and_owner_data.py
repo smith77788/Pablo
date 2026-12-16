@@ -52,7 +52,49 @@ def test_s3_is_off_without_config(monkeypatch):
     assert _run(bk.upload_to_s3(b"x", "f")) is None
 
 
-def test_s3_failure_does_not_cancel_telegram_copy(monkeypatch):
+@pytest.mark.parametrize("status", [200, 307, 308, 403])
+def test_s3_only_puts_to_the_signed_endpoint(monkeypatch, status):
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    signed_url = "https://unused.invalid/test/test.gz"
+    signed_headers = {"x-amz-content-sha256": "synthetic"}
+    payload = b"synthetic backup"
+    calls = []
+
+    class Reply:
+        async def text(self):
+            pytest.fail("No provider error body should be read")
+
+    reply = Reply()
+    reply.status = status
+
+    @asynccontextmanager
+    async def put(url, *, data, headers, **options):
+        calls.append(url)
+        assert url == signed_url
+        assert data == payload and headers == signed_headers
+        assert options.get("allow_redirects") is False
+        yield reply
+
+    @asynccontextmanager
+    async def session(*args, **kwargs):
+        yield SimpleNamespace(put=put)
+
+    monkeypatch.setattr(bk, "_s3_config", lambda: {"prefix": "test/"})
+    monkeypatch.setattr(bk, "s3_sign_put", lambda *args: (signed_url, signed_headers))
+    monkeypatch.setattr("aiohttp.ClientSession", session)
+    if status < 300:
+        assert _run(bk.upload_to_s3(payload, "test.gz")) == "test/test.gz"
+    else:
+        with pytest.raises(bk._BackupS3Rejected, match=f"HTTP {status}") as caught:
+            _run(bk.upload_to_s3(payload, "test.gz"))
+        assert caught.value.status == status
+    assert calls == [signed_url]
+
+
+@pytest.mark.parametrize("status", [None, 403, 307])
+def test_s3_failure_does_not_cancel_telegram_copy(monkeypatch, caplog, status):
     import tarfile
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
@@ -70,7 +112,9 @@ def test_s3_failure_does_not_cancel_telegram_copy(monkeypatch):
         return arch
 
     async def _boom(payload, name):
-        raise RuntimeError("S3 ответил 403")
+        if status is not None:
+            raise bk._BackupS3Rejected(status)
+        raise RuntimeError("synthetic private transport diagnostic")
 
     sent = []
 
@@ -82,7 +126,15 @@ def test_s3_failure_does_not_cancel_telegram_copy(monkeypatch):
     monkeypatch.setattr(bk, "create_archive", _arch)
     monkeypatch.setattr(bk, "upload_to_s3", _boom)
     res = _run(bk.run_backup_once(object(), _Bot()))
-    assert res["ok"] is True and "403" in res["s3_error"] and sent
+    assert res["ok"] is True and sent
+    assert "synthetic private transport diagnostic" not in caplog.text
+    assert "synthetic private transport diagnostic" not in repr(res)
+    if status is not None:
+        assert f"HTTP {status}" in res["s3_error"]
+        assert f"HTTP {status}" in caplog.text
+    else:
+        assert res["s3_error"] == "не удалось сохранить копию в S3"
+        assert "RuntimeError" in caplog.text
 
 
 def test_csv_row_count_respects_quoted_newlines():

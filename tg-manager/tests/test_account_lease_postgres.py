@@ -29,6 +29,7 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import os
+import sys
 
 import pytest
 
@@ -51,7 +52,7 @@ def _run(coro):
     return _LOOP.run_until_complete(coro)
 
 
-def _fresh_op_worker(tag: str):
+def _fresh_op_worker(tag: str, module_patch: pytest.MonkeyPatch):
     """Независимый экземпляр op_worker — своя память, как отдельный процесс.
 
     Имя для аренд одно на ПРОЦЕСС и живёт в `replica_guard.WORKER_ID` (его же
@@ -64,6 +65,8 @@ def _fresh_op_worker(tag: str):
     path = os.path.join(ROOT, "services", "op_worker.py")
     spec = importlib.util.spec_from_file_location(f"_replica_{tag}", path)
     mod = importlib.util.module_from_spec(spec)
+    # Match a real import: dataclasses resolve annotations through sys.modules.
+    module_patch.setitem(sys.modules, spec.name, mod)
     spec.loader.exec_module(mod)
     mod._WORKER_ID = f"{mod._WORKER_ID}:{tag}"
     return mod
@@ -124,14 +127,17 @@ def stand():
         return pool
 
     pool = _run(_mk())
-    a = _fresh_op_worker("a")
-    b = _fresh_op_worker("b")
-    a.init_op_worker_pool(pool)
-    b.init_op_worker_pool(pool)
-    # Разные worker-id: это две разные реплики, а не один процесс дважды.
-    assert a._WORKER_ID != b._WORKER_ID, "реплики обязаны иметь разные id аренды"
-    yield pool, a, b
-    _run(pool.close())
+    try:
+        with pytest.MonkeyPatch.context() as module_patch:
+            a = _fresh_op_worker("a", module_patch)
+            b = _fresh_op_worker("b", module_patch)
+            a.init_op_worker_pool(pool)
+            b.init_op_worker_pool(pool)
+            # Разные worker-id: это две разные реплики, а не один процесс дважды.
+            assert a._WORKER_ID != b._WORKER_ID, "реплики обязаны иметь разные id аренды"
+            yield pool, a, b
+    finally:
+        _run(pool.close())
 
 
 def _reset(pool, *mods):
