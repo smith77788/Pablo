@@ -16,8 +16,55 @@ function _botsCountLabel(n) {
 }
 
 let _botListGen = 0, _botListBusy = false, _botListSort = null;
+let _botListScope = null;
+
+function _botListSession() {
+  const proof = _editorProof();
+  const scope = TK && proof && proof === _deviceProof ? _editorAuth() : null;
+  if (_botListScope && _botListScope !== scope) {
+    ++_botListGen;
+    _botListBusy = BOT_LOADING = false;
+    _botListSort = null;
+    BOTS = [];
+    BOT_TOTAL = BOT_OFFSET = 0;
+    BOT_CHECK = {};
+    BOT_SEL.clear();
+    BOT_SEL_MODE = false;
+    catalogResourceMenus.bot = false;
+    const wrap = document.getElementById('botList');
+    if (wrap) {
+      wrap.cardRevision = Symbol();
+      wrap.className = '';
+      wrap.innerHTML = errHtml('Сеанс изменился. Обновите список.', 'loadBots()');
+    }
+    for (const id of ['bots-cnt', 'botFilterChips', 'botLoadMore']) {
+      document.getElementById(id)?.replaceChildren();
+    }
+    for (const id of ['botTools', 'botSelBar']) {
+      const el = document.getElementById(id);
+      if (el) el.style.display = 'none';
+    }
+    const toggle = document.getElementById('botSelToggle');
+    if (toggle) toggle.textContent = '☑️ Выбрать';
+    updateBotSelBar();
+    syncSelBarGap('botSelBar');
+    if (typeof uxStale === 'function') uxStale('botList', false);
+  }
+  _botListScope = scope;
+  return scope;
+}
+
+window.addEventListener('focus', _botListSession);
+window.addEventListener('pageshow', _botListSession);
+document.addEventListener('visibilitychange', _botListSession);
+window.addEventListener('storage', e => {
+  if (e.key === DEVICE_TOKEN_KEY || e.key === null) _botListSession();
+});
+
 
 async function loadBots() {
+  const scope = _botListSession();
+  if (!scope) return;
   const gen=++_botListGen, sort=fleetSortQS('bots');
   _botListBusy=true; BOT_LOADING=false;
   fleetToolsInit('bots');
@@ -25,23 +72,14 @@ async function loadBots() {
     document.getElementById('botSearch')?.insertAdjacentHTML('afterend',
       '<button class="btn btn-s" id="botCatalogGo" onclick="botCatalogGo(this)">Поиск по всем своим ботам</button>');
   }
-  // Keep current page rows on a transient refresh failure, but never reuse
-  // a bot list persisted by a different application launch.
+  // The old unscoped disk snapshot may belong to a previous app launch.
+  // Keep the current in-memory pages during a refresh instead of replacing
+  // them with the old first-page cache or changing their paging offset.
+  try { localStorage.removeItem('infragram_cache_bots'); } catch (_) {}
+  if (BOTS.length && typeof uxStale === 'function') uxStale('botList', true);
   try {
-    const cached = (typeof getCached === 'function') ? getCached('infragram_cache_bots') : null;
-    if (cached?.bots?.length) {
-      BOTS = cached.bots.slice();
-      BOT_TOTAL = cached.total != null ? Number(cached.total) : BOTS.length;
-      BOT_OFFSET = BOTS.length;
-      renderBots();
-      if (typeof uxStale === 'function') uxStale('botList', true);
-    } else {
-      try { localStorage.removeItem('infragram_cache_bots'); } catch (_) {}
-    }
-  } catch (_) {}
-  try {
-    const d = await api('/api/miniapp/bots?limit=' + BOT_PAGE + '&offset=0' + sort);
-    if (gen!==_botListGen) return;
+    const d = await api('/api/miniapp/bots?limit=' + BOT_PAGE + '&offset=0' + sort, {editorScope:scope});
+    if (_botListSession() !== scope || gen!==_botListGen) return;
     _botListSort=sort;
     catalogResourceMenus.bot = d.resource_menu === true;
     BOTS = d.bots||[];
@@ -51,10 +89,9 @@ async function loadBots() {
     if (cntEl) cntEl.textContent = _botsCountLabel(BOT_TOTAL);
     renderBotFilterChips();
     renderBots();
-    if (typeof setCache === 'function') setCache('infragram_cache_bots', {bots:BOTS.slice(0,60), total:BOT_TOTAL});
     if (typeof uxStale === 'function') uxStale('botList', false);
   } catch(e) {
-    if (gen!==_botListGen) return;
+    if (_botListSession() !== scope || gen!==_botListGen) return;
     if (typeof uxStale === 'function') uxStale('botList', false);
     if (BOTS.length) {
       renderBotLoadMore(_botsFiltered().length);
@@ -70,13 +107,20 @@ async function loadBots() {
 // и кнопка перезапрашивала срез побольше: 500, потом 1000, потом 1500 — те же
 // строки заново, и всё это с потолком 5000, за которым боты были недостижимы.
 // Выбор хранится по bot_id, догрузка его не рвёт.
-async function loadMoreBots() {
-  if (_botListBusy || BOT_LOADING || BOTS.length >= BOT_TOTAL) return;
+function loadMoreBotsFromButton(button) {
+  // The shared guard disables the button before running, which can blur it.
+  const wasFocused = document.activeElement === button;
+  return uxMoreGuard(button, () => loadMoreBots(wasFocused));
+}
+
+async function loadMoreBots(wasFocused = false) {
+  const scope = _botListSession();
+  if (!scope || _botListBusy || BOT_LOADING || BOTS.length >= BOT_TOTAL) return;
   const gen=_botListGen, sort=fleetSortQS('bots');
   if (sort!==_botListSort) return;
   BOT_LOADING = true;
   const box = document.getElementById('botLoadMore');
-  const hadFocus = box?.contains(document.activeElement);
+  const hadFocus = wasFocused || box?.contains(document.activeElement);
   if (box) box.innerHTML = '<p role="status" tabindex="-1" class="lst-more-note">Загружаем ещё…</p>';
   const status = box?.firstElementChild;
   if (hadFocus) status?.focus({preventScroll:true});
@@ -86,8 +130,8 @@ async function loadMoreBots() {
     return () => {};
   };
   try {
-    const d = await api('/api/miniapp/bots?limit=' + BOT_PAGE + '&offset=' + BOT_OFFSET + sort);
-    if (gen!==_botListGen) return;
+    const d = await api('/api/miniapp/bots?limit=' + BOT_PAGE + '&offset=' + BOT_OFFSET + sort, {editorScope:scope});
+    if (_botListSession() !== scope || gen!==_botListGen) return;
     const more = d.bots||[];
     // Пустая страница (ботов удалили между запросами) — дальше идти некуда,
     // иначе кнопка «загрузить ещё» осталась бы вечной.
@@ -106,7 +150,7 @@ async function loadMoreBots() {
     focus();
     if (BOT_SEL_MODE) updateBotSelBar();
   } catch(e) {
-    if (gen!==_botListGen) return;
+    if (_botListSession() !== scope || gen!==_botListGen) return;
     toast('⚠️ '+(errRu(e,'Ошибка')));
     // Не оставляем застрявшую крутилку: у сценария всегда есть видимый выход.
     const focus = restore();
@@ -158,7 +202,7 @@ function renderBotLoadMore(shownCount) {
   if (!box) return;
   const loaded = BOTS.length;
   if (loaded && _botListSort!==fleetSortQS('bots')) {
-    box.innerHTML=`<div class="lst-more-note">${_botListSort===null?'Показан сохранённый список.':'Показан прежний порядок списка.'}</div>`
+    box.innerHTML='<div class="lst-more-note">Показан прежний порядок списка.</div>'
       + '<button class="btn btn-s" onclick="loadBots()" style="width:100%;font-size:var(--fs-md);padding:10px">↺ Повторить обновление</button>';
     return;
   }
@@ -175,7 +219,7 @@ function renderBotLoadMore(shownCount) {
     ? `Найдено ${shownCount!=null?shownCount:0} среди загруженных ${loaded} из ${BOT_TOTAL}.`
     : '';
   box.innerHTML = (note ? `<div class="lst-more-note">${esc(note)}</div>` : '')
-    + `<button class="btn btn-s" onclick="uxMoreGuard(this,()=>(loadMoreBots()))" style="width:100%;font-size:var(--fs-md);padding:10px">Загрузить ещё · показано ${loaded} из ${BOT_TOTAL}</button>`;
+    + `<button class="btn btn-s" onclick="loadMoreBotsFromButton(this)" style="width:100%;font-size:var(--fs-md);padding:10px">Загрузить ещё · показано ${loaded} из ${BOT_TOTAL}</button>`;
 }
 
 // Скан флота на ботов: спрашивает @BotFather от лица каждого аккаунта.
@@ -313,6 +357,8 @@ async function botCatalogGo(btn) {
 }
 
 function renderBots() {
+  const scope = _botListSession();
+  if (!scope) return;
   // Подсветка активного сохранённого вида идёт за фильтром и поиском.
   if (typeof _fxMarkViews === 'function') _fxMarkViews('bots');
   const wrap = document.getElementById('botList');
@@ -340,7 +386,7 @@ function renderBots() {
   }
   bindCatalogResourceActions(wrap, 'bot', () => BOTS);
   import('/miniapp/bot_cards.js').then(m => {
-    if (wrap.cardRevision !== revision) return;
+    if (_botListSession() !== scope || wrap.cardRevision !== revision) return;
     m.renderCompactBotCards(wrap, _list, {
       gradients: BOT_GRADS, selected: BOT_SEL, checked: BOT_CHECK,
       dead: BOT_STATUS_DEAD, unknown: BOT_STATUS_UNKNOWN, selecting: BOT_SEL_MODE,
@@ -348,7 +394,7 @@ function renderBots() {
       escape: esc, format: num, choose: toggleBotSel, open: id => openBot(id), api, getSession: () => TK,
     });
   }).catch(() => {
-    if (wrap.cardRevision === revision)
+    if (_botListSession() === scope && wrap.cardRevision === revision)
       wrap.innerHTML = empty('⚠️', 'Не удалось показать ботов', 'Попробуйте ещё раз', {label:'Повторить',fn:'renderBots()'});
   });
   renderBotLoadMore(_list.length);
