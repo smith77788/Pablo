@@ -22575,6 +22575,8 @@ async def _exec_promote_all_admins(
         _why_ru = {
             "not_participant": "аккаунт не состоит в канале — сначала вступление",
             "no_add_admins": "у аккаунта-владельца нет права «Назначать админов»",
+            "rights_forbidden": "аккаунт-владелец не может передать эти права — "
+                                "админ выдаёт только те права, что есть у него самого",
             "admins_too_much": "у канала закончились места админа (лимит Telegram)",
             "flood": "Telegram попросил паузу",
         }
@@ -22630,7 +22632,7 @@ async def _exec_promote_all_admins(
                     "VALUES($1,$2,$3,'error',$4)", op_id, idx + 1, _target, _txt)
                 # Дальше этот отказ повторится у всех остальных — не жжём
                 # запросы промоутера, а честно говорим, сколько не дошло.
-                if _why in ("no_add_admins", "admins_too_much", "flood"):
+                if _why in ("no_add_admins", "rights_forbidden", "admins_too_much", "flood"):
                     _stop_reason = _txt
 
             await _safe_execute(
@@ -24452,6 +24454,19 @@ def _select_reconcile_admin_targets(
     return out
 
 
+# Потолок на ОДИН вызов promote_to_admin_ex из инвайта. Внутри вызова идут
+# подключение промоутера (до 30с), резолв инвайтера, при промахе — прогрев кэша
+# участниками канала (до 60с) и сам EditAdmin (до 45с, с откатом анонимности —
+# ещё один). Прежние 45с снаружи обрывали выдачу на прогреве в любом крупном
+# канале: TimeoutError шёл как «error», три таких — и инвайтер выводился из
+# круга «без прав», хотя права ему выдавались штатно.
+_PROMOTE_CALL_TIMEOUT_S = 150
+
+# Окончательные отказы промоутера (promote_to_admin_ex): у следующего инвайтера
+# будет ровно тот же ответ.
+_PROMOTER_FINAL_REFUSALS = frozenset({"no_add_admins", "rights_forbidden"})
+
+
 async def _exec_mass_invite(
     pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
 ) -> dict:
@@ -25182,6 +25197,7 @@ async def _exec_mass_invite(
     _admin_seats_freed = 0
     _promote_failed = 0          # инвайтеры, кому промоут вернул False/ошибку (не участник/нет прав)
     _promote_no_uid = 0          # инвайтеры, чей user_id не удалось получить (промоут пропущен)
+    _promote_final_refusal = ""  # окончательный отказ промоутера на старте (no_add_admins/rights_forbidden)
     _promote_skipped_no_admin = False  # ни один аккаунт не админ чата → некому выдать право
     _acc_uid: dict = {}          # id аккаунта → tg_user_id (для промоута; наполняется ниже)
     # id аккаунта → его собственный словарь (session_str и т.п.) — нужен, чтобы
@@ -25485,7 +25501,7 @@ async def _exec_mass_invite(
                             # свежепромоутнутых видимых инвайтеров сам по себе заметный
                             # сигнал для участников/детекта чата.
                             anonymous=True, pool=pool),
-                        timeout=45)
+                        timeout=_PROMOTE_CALL_TIMEOUT_S)
                     if okp:
                         _promoted_n += 1
                         _promoted_upfront += 1
@@ -25499,6 +25515,12 @@ async def _exec_mass_invite(
                             # подряд — эскалация. Остальные получат их «на лету»,
                             # когда пауза пройдёт.
                             _promoter_flooded()
+                            break
+                        elif _pr_reason in _PROMOTER_FINAL_REFUSALS:
+                            # Окончательный отказ ПРОМОУТЕРА: у следующего
+                            # аккаунта будет ровно тот же ответ — не жжём его
+                            # запросы впустую.
+                            _promote_final_refusal = _pr_reason
                             break
                     await asyncio.sleep(random.uniform(1.5, 3.0))
                 except Exception as _pe:
@@ -25515,6 +25537,14 @@ async def _exec_mass_invite(
             if _promote_failed:
                 _promote_msg += (f"; {_promote_failed} не выдана — промоутер без права "
                                  "«Назначать администраторов» или аккаунт не вступил в чат")
+            if _promote_final_refusal == "rights_forbidden":
+                _promote_msg += (f"; аккаунт #{_promoter['id']} не может передать право "
+                                 "«Добавлять участников» — админ выдаёт только те права, "
+                                 "что есть у него самого: дайте ему это право или "
+                                 "сделайте промоутером создателя чата")
+            elif _promote_final_refusal == "no_add_admins":
+                _promote_msg += (f"; у аккаунта #{_promoter['id']} нет права "
+                                 "«Назначать администраторов» в этом чате")
             if _admin_cap_hit:
                 _promote_msg += (f"; у чата закончились места админа ({len(_admin_seats)}) — "
                                  "остальные аккаунты получат права по очереди, по мере того как "
@@ -26445,7 +26475,7 @@ async def _exec_mass_invite(
                                     _acc=dict(_promoter), invite_users=True, post_messages=False,
                                     add_admins=(_invite_method == "admin"),
                                     anonymous=True, pool=pool),
-                                timeout=45)
+                                timeout=_PROMOTE_CALL_TIMEOUT_S)
                             if _reason == "flood":
                                 _promoter_flooded()
                             if _okp:
