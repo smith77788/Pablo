@@ -65,7 +65,8 @@ const self = {
 vm.runInNewContext(src, { self, caches, fetch: fetchFake, URL, Promise, console });
 
 async function get(path, mode) {
-  const req = { url: new URL(path, SCOPE).href, method: 'GET', mode: mode || 'no-cors' };
+  const req = { url: new URL(path, SCOPE).href, method: 'GET', mode: mode || 'no-cors',
+                headers: { has() { return false; } } };
   let p = null; const waits = [];
   handlers.fetch({ request: req, respondWith(x) { p = x; }, waitUntil(x) { waits.push(x); } });
   if (!p) return { passed: true };
@@ -74,7 +75,7 @@ async function get(path, mode) {
     await Promise.all(waits);
     await new Promise(r => setTimeout(r, 0));
     await Promise.all(waits);
-    return { body: r && r.body };
+    return { body: r && r.body, status: r && r.status };
   } catch (e) { await Promise.all(waits); return { error: String(e) }; }
 }
 function total() { let t = 0; for (const m of stores.values()) t += m.size; return t; }
@@ -110,9 +111,10 @@ function total() { let t = 0; for (const m of stores.values()) t += m.size; retu
   await get('?startapp=b&x=1', 'navigate');
   out.shellGrowth = total() - shellBefore;
 
-  // 5. Офлайн: переход — страница из кэша; кусок, которого нет, — ошибка, не HTML.
+  // 5. Офлайн: переход — отдельная страница «Нет связи» (503), не старая
+  // оболочка; кусок, которого нет, — ошибка сети, не HTML.
   online = false;
-  out.offlineNav = (await get('?startapp=c', 'navigate')).body;
+  out.offlineNavStatus = (await get('?startapp=c', 'navigate')).status;
   out.offlineChunk = await get('lazy/ffffffffffffffff.js');
   out.offlineCachedChunk = (await get('lazy/' + (299).toString(16).padStart(16, '0') + '.js')).body;
 
@@ -149,16 +151,17 @@ def test_new_version_evicts_old_version_of_same_file(result):
 
 
 def test_asset_cache_is_capped(result):
-    # 240 неизменяемых + оболочка (страница, манифест, SDK, значки).
-    assert result["assetCount"] <= 240 + 10, result["assetCount"]
+    # Только неизменяемые файлы: оболочку воркер больше не кэширует (#559).
+    assert result["assetCount"] <= 240, result["assetCount"]
 
 
-def test_page_with_different_telegram_params_is_one_copy(result):
-    assert result["shellGrowth"] <= 1, result["shellGrowth"]
+def test_launch_page_never_enters_the_cache(result):
+    # Адрес запуска с параметрами Telegram в CacheStorage не попадает вовсе.
+    assert result["shellGrowth"] == 0, result["shellGrowth"]
 
 
-def test_offline_page_comes_from_cache_and_chunk_is_not_html(result):
-    assert result["offlineNav"], "офлайн переход не получил страницу из кэша"
+def test_offline_page_is_standalone_and_chunk_is_not_html(result):
+    assert result["offlineNavStatus"] == 503, "офлайн переход не получил страницу «Нет связи»"
     assert "error" in result["offlineChunk"], (
         f"офлайн кусок кода получил ответ вместо ошибки: {result['offlineChunk']}")
     assert result["offlineCachedChunk"], "взятый раньше кусок не отдан из кэша офлайн"
