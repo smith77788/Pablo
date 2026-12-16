@@ -88,6 +88,33 @@ def booted():
 
     yield pool, app
     _run(pool.close())
+    _close_loop()
+
+
+def _close_loop():
+    """Фон, который тесты этого файла запустили, не переживает файл.
+
+    GET /miniapp заводит в фоне нарезку ленивой страницы (miniapp_lazy, поток
+    исполнителя по умолчанию, секунды CPU). Цикл файла раньше не закрывался:
+    поток доделывал нарезку во время следующих файлов и отнимал у них GIL —
+    test_readiness_probe ждал свою проверку 2 с и падал примерно в 2 из 3
+    прогонов после этого файла. Отменяем задачи, ждём поток, закрываем цикл."""
+    global _LOOP
+    loop, _LOOP = _LOOP, None
+    if loop is None or loop.is_closed():
+        return
+    try:
+        pending = [t for t in asyncio.all_tasks(loop) if not t.done()]
+        for t in pending:
+            t.cancel()
+        if pending:
+            loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+        loop.run_until_complete(loop.shutdown_asyncgens())
+        loop.run_until_complete(loop.shutdown_default_executor())
+    finally:
+        loop.close()
+        # Следующие файлы, как и раньше, находят установленный открытый цикл.
+        asyncio.set_event_loop(asyncio.new_event_loop())
 
 
 def test_imports_of_entrypoint_succeed():
