@@ -40,9 +40,14 @@ def _isolate():
     saved_pool = ow._db_pool
     saved_in_use = set(ow._accounts_in_use)
     saved_locks = dict(ow._operation_account_locks)
+    # Доли совместной работы тоже часть арбитра: оставленная чужим тестом доля
+    # на аккаунте делает его «операционным», и фоновый захват перестаёт его
+    # защищать (в CI так упал test_ghost_claim_blocks_operation_claim_same_account).
+    saved_shares = dict(ow._op_shares)
     ow._db_pool = None  # без БД — чистая in-memory проверка арбитра
     ow._accounts_in_use.clear()
     ow._operation_account_locks.clear()
+    ow._op_shares.clear()
     try:
         yield
     finally:
@@ -51,6 +56,8 @@ def _isolate():
         ow._accounts_in_use.update(saved_in_use)
         ow._operation_account_locks.clear()
         ow._operation_account_locks.update(saved_locks)
+        ow._op_shares.clear()
+        ow._op_shares.update(saved_shares)
 
 
 def test_try_claim_account_true_when_free_false_when_held():
