@@ -1281,3 +1281,422 @@ async function resetAllCooled() {
     loadAccounts();
   } catch(e) { toast('⚠️ ' + errRu(e, 'Сброс не удался')); }
 }
+
+// Добавление аккаунтов пачкой: файлы → разбор → метка → проверка.
+//
+// РАЗРЫВ. Окно «Добавить аккаунт» умело по одному файлу за раз: вкладка
+// «.session» брала один файл (или ZIP пар), вкладка «tdata» — один архив, а
+// метку и проверку новым аккаунтам ставили потом, в списке, отдельными
+// действиями. Двадцать аккаунтов от поставщика — это двадцать загрузок, потом
+// поиск новых строк в списке, потом метка, потом «Проверить». И ни на одном шаге
+// не было видно, какой именно файл не прошёл и почему.
+//
+// Здесь всё за один проход и только существующими ручками сервера:
+//   * файлы выбираются сразу пачкой и РАЗБИРАЮТСЯ ДО ЗАГРУЗКИ: .session сам
+//     находит свой .json с тем же именем, у ZIP читается оглавление (без
+//     распаковки) — видно, tdata это или пары .session и сколько в нём
+//     аккаунтов; непригодный файл назван с причиной, а не уходит на сервер;
+//   * прокси — общий выбор вверху окна: «Авто» раскладывает по живым прокси,
+//     по одному аккаунту на прокси, а новый прокси добавляется там же. Список
+//     прокси пачкой вставляют на экране «Прокси» — второго поля для того же
+//     здесь нет;
+//   * метка (роль) всей пачке — общей дверью accounts/mass add_tag;
+//   * «Добавить и проверить»: файлы уходят по одному, у каждого своя строка
+//     состояния; затем проверка всей пачки одной операцией (accounts/mass check)
+//     с ходом выполнения, и итог по каждому аккаунту с переходом к проблемным.
+//
+// Подключается <script src> после главного блока index.html: здесь только
+// объявления, общие помощники (api, esc, errRu, toast) зовутся в момент клика.
+
+const AB_SESSION_MAX = 20 * 1024 * 1024;   // предел ручки account/add/session_file
+const AB_TDATA_MAX = 50 * 1024 * 1024;     // предел ручки account/add/tdata
+const AB_JSON_MAX = 64 * 1024;             // часть `json` ручка читает до 64 КБ
+const AB_ZIP_CD_MAX = 16 * 1024 * 1024;    // оглавление больше — разбор отдаём серверу
+const AB_MAX_FILES = 200;
+
+let _abItems = [];       // строки пачки, см. _abAdd
+let _abSeq = 0;          // id строк
+let _abBusy = false;     // идёт прогон — список не трогаем
+let _abPickGen = 0;      // поздний разбор ZIP старого выбора не пишет в новый
+
+function _abExt(name) {
+  const m = /\.([^./\\]+)$/.exec(String(name || ''));
+  return m ? m[1].toLowerCase() : '';
+}
+function _abBase(name) {
+  const s = String(name || '').replace(/\\/g, '/');
+  return s.slice(s.lastIndexOf('/') + 1).replace(/\.[^.]*$/, '').toLowerCase();
+}
+function _abSize(n) {
+  return n >= 1048576 ? (n / 1048576).toFixed(1) + ' МБ' : Math.max(1, Math.round(n / 1024)) + ' КБ';
+}
+
+// Имена файлов ZIP из центрального каталога — без распаковки и без библиотек.
+// null — файл не читается как ZIP (или каталог слишком велик для разбора на
+// телефоне); решение тогда за сервером, он назовёт причину сам.
+async function _abZipNames(file) {
+  const tailLen = Math.min(file.size, 65557);
+  if (tailLen < 22) return null;
+  const tail = new DataView(await file.slice(file.size - tailLen).arrayBuffer());
+  let eocd = -1;
+  for (let i = tailLen - 22; i >= 0; i--) {
+    if (tail.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) return null;
+  const count = tail.getUint16(eocd + 10, true);
+  const size = tail.getUint32(eocd + 12, true);
+  const off = tail.getUint32(eocd + 16, true);
+  // ZIP64 (больше 65535 файлов или 4 ГБ) сюда не доходит по размеру; такие
+  // числа читаем как «не разобрать» — решит сервер.
+  if (!(size > 0 && size <= AB_ZIP_CD_MAX && off + size <= file.size)) return null;
+  const cd = new DataView(await file.slice(off, off + size).arrayBuffer());
+  const dec = new TextDecoder();
+  const names = [];
+  let p = 0;
+  for (let k = 0; k < count && p + 46 <= cd.byteLength; k++) {
+    if (cd.getUint32(p, true) !== 0x02014b50) return null;
+    const nl = cd.getUint16(p + 28, true), xl = cd.getUint16(p + 30, true), cl = cd.getUint16(p + 32, true);
+    if (p + 46 + nl > cd.byteLength) return null;
+    names.push(dec.decode(new Uint8Array(cd.buffer, cd.byteOffset + p + 46, nl)));
+    p += 46 + nl + xl + cl;
+  }
+  return names;
+}
+
+// Что внутри ZIP — по тем же признакам, что ищет сервер: папка tdata — та, где
+// лежит key_datas (account_manager._find_all_tdata_roots), пара — `.session` и
+// необязательный `.json` с тем же именем (import_session_pairs_from_zip).
+function _abZipKind(names) {
+  const roots = new Set(), sessions = new Set(), jsons = new Set();
+  for (const raw of names) {
+    const n = String(raw).replace(/\\/g, '/');
+    if (n.endsWith('/')) continue;
+    const slash = n.lastIndexOf('/');
+    const f = n.slice(slash + 1);
+    if (f.startsWith('key_datas')) roots.add(n.slice(0, slash + 1));
+    else if (/\.session$/i.test(f)) sessions.add(n.slice(0, -8).toLowerCase());
+    else if (/\.json$/i.test(f)) jsons.add(n.slice(0, -5).toLowerCase());
+  }
+  if (roots.size) {
+    return {
+      kind: 'tdata', count: roots.size,
+      note: 'tdata: аккаунтов — ' + roots.size
+        + (sessions.size ? ' (файлы .session в этом архиве не загрузятся — упакуйте их отдельным ZIP)' : ''),
+    };
+  }
+  if (sessions.size) {
+    let noJson = 0;
+    sessions.forEach(s => { if (!jsons.has(s)) noJson++; });
+    return {
+      kind: 'pairs', count: sessions.size,
+      note: 'пары .session: аккаунтов — ' + sessions.size
+        + (noJson ? ' (без .json: ' + noJson + ' — устройство подставится)' : ''),
+    };
+  }
+  return { kind: 'bad', note: 'В архиве нет ни папки tdata (с файлом key_datas), ни файлов .session' };
+}
+
+function _abAdd(row) {
+  row.id = ++_abSeq;
+  row.state = row.kind === 'bad' ? 'skip' : 'wait';
+  row.ids = [];
+  row.msg = '';
+  _abItems.push(row);
+  return row;
+}
+
+async function abPick(input) {
+  if (_abBusy) return;
+  const gen = ++_abPickGen;
+  const files = Array.from((input && input.files) || []);
+  if (input) input.value = '';           // тот же файл можно выбрать снова
+  const known = new Set(_abItems.map(r => r.key));
+  const fresh = files.filter(f => !known.has(f.name + '|' + f.size));
+  const byBase = new Map();
+  for (const f of fresh) if (_abExt(f.name) === 'json') byBase.set(_abBase(f.name), f);
+  const used = new Set();
+  const room = AB_MAX_FILES - _abItems.length;
+  let over = 0;
+  for (const f of fresh) {
+    const ext = _abExt(f.name), key = f.name + '|' + f.size;
+    if (ext === 'json') continue;
+    if (_abItems.length >= AB_MAX_FILES) { over++; continue; }
+    if (ext === 'session') {
+      const j = byBase.get(_abBase(f.name)) || null;
+      if (j) used.add(j);
+      if (f.size > AB_SESSION_MAX) _abAdd({ key, file: f, kind: 'bad', note: 'больше 20 МБ — это не файл сессии' });
+      else if (j && j.size > AB_JSON_MAX) _abAdd({ key, file: f, kind: 'bad', note: j.name + ' больше 64 КБ — это не данные устройства' });
+      else _abAdd({ key, file: f, json: j, kind: 'session', count: 1,
+        note: j ? 'сессия + данные устройства (' + j.name + ')' : 'сессия без .json — устройство подставится' });
+    } else if (ext === 'zip') {
+      const row = _abAdd({ key, file: f, kind: 'scan', count: 0, note: 'читаю оглавление…' });
+      row.state = 'scan';
+    } else {
+      _abAdd({ key, file: f, kind: 'bad', note: 'не тот формат — нужны .session, .json или .zip' });
+    }
+  }
+  for (const f of fresh) {
+    if (_abExt(f.name) === 'json' && !used.has(f)) {
+      if (_abItems.length >= AB_MAX_FILES) { over++; continue; }
+      _abAdd({ key: f.name + '|' + f.size, file: f, kind: 'bad',
+        note: 'рядом нет .session с тем же именем — выберите их вместе' });
+    }
+  }
+  if (over) toast('⚠️ За один проход — до ' + AB_MAX_FILES + ' файлов; лишние ' + over + ' не взяты');
+  _abRender();
+  for (const row of _abItems.filter(r => r.kind === 'scan')) {
+    let kind;
+    try {
+      const names = await _abZipNames(row.file);
+      kind = names ? _abZipKind(names)
+        : { kind: 'zip', count: 0, note: 'оглавление не прочиталось — сервер разберёт архив сам' };
+    } catch (_) {
+      kind = { kind: 'zip', count: 0, note: 'оглавление не прочиталось — сервер разберёт архив сам' };
+    }
+    if (gen !== _abPickGen || !_abItems.includes(row)) return;
+    const max = kind.kind === 'tdata' ? AB_TDATA_MAX : AB_SESSION_MAX;
+    if (kind.kind !== 'bad' && row.file.size > max) {
+      kind = { kind: 'bad', note: 'больше ' + Math.round(max / 1048576) + ' МБ — разделите на несколько архивов' };
+    }
+    Object.assign(row, kind);
+    row.state = kind.kind === 'bad' ? 'skip' : 'wait';
+    _abRender();
+  }
+}
+
+function abRemove(id) {
+  if (_abBusy) return;
+  _abItems = _abItems.filter(r => r.id !== id);
+  _abRender();
+}
+
+const _AB_STATE = {
+  wait: ['○', 'var(--hint)'], scan: ['…', 'var(--hint)'], run: ['⏳', 'var(--text)'],
+  ok: ['✅', 'var(--green)'], part: ['⚠️', 'var(--orange, #e8a33d)'],
+  err: ['❌', 'var(--red)'], skip: ['⛔', 'var(--red)'],
+};
+
+function _abRender() {
+  const box = document.getElementById('abList');
+  if (!box) return;
+  const good = _abItems.filter(r => r.kind !== 'bad');
+  const accounts = good.reduce((s, r) => s + (r.count || 0), 0);
+  const unknownZip = good.some(r => r.kind === 'zip' || r.kind === 'scan');
+  const btn = document.getElementById('abStartBtn');
+  if (btn && !_abBusy) {
+    btn.disabled = !good.length || _abItems.some(r => r.state === 'scan');
+    btn.textContent = good.length
+      ? '➕ Добавить и проверить' + (accounts ? ' · аккаунтов: ' + accounts + (unknownZip ? '+' : '') : '')
+      : '➕ Добавить и проверить';
+  }
+  if (!_abItems.length) { box.innerHTML = ''; return; }
+  const head = '<div style="font-size:var(--fs-sm);color:var(--hint);margin:2px 0 6px">Файлов: ' + _abItems.length
+    + ' · к загрузке: ' + good.length
+    + (_abItems.length - good.length ? ' · не подходят: ' + (_abItems.length - good.length) : '') + '</div>';
+  box.innerHTML = head + _abItems.map(r => {
+    const st = _AB_STATE[r.state] || _AB_STATE.wait;
+    const del = _abBusy ? '' : '<button type="button" class="btn" onclick="abRemove(' + r.id
+      + ')" aria-label="Убрать файл" style="padding:2px 8px;flex:0 0 auto">✕</button>';
+    const line = r.msg ? r.msg : r.note;
+    return '<div data-ab-row="' + r.id + '" style="display:flex;gap:8px;align-items:flex-start;padding:6px 0;border-top:1px solid var(--border)">'
+      + '<span style="flex:0 0 1.4em;color:' + st[1] + '">' + st[0] + '</span>'
+      + '<div style="flex:1;min-width:0"><div style="word-break:break-all;font-size:var(--fs-md)">'
+      + esc(r.file.name) + ' <span style="color:var(--hint);font-size:var(--fs-xs)">' + _abSize(r.file.size) + '</span></div>'
+      + '<div style="color:' + (r.state === 'skip' || r.state === 'err' ? 'var(--red)' : 'var(--hint)')
+      + ';font-size:var(--fs-sm);line-height:1.35">' + esc(line || '') + '</div></div>' + del + '</div>';
+  }).join('');
+}
+
+// Открытие вкладки: подсказки меток из уже заведённых.
+async function abOpen() {
+  _abRender();
+  const dl = document.getElementById('abTagList');
+  if (!dl || dl.dataset.loaded) return;
+  try {
+    const d = await api('/api/miniapp/accounts/tags');
+    dl.innerHTML = (d && d.tags || []).map(t => '<option value="' + esc(t.tag) + '"></option>').join('');
+    dl.dataset.loaded = '1';
+  } catch (_) { /* подсказки необязательны: метку можно вписать руками */ }
+}
+
+function _abUploadPath(row) {
+  return row.kind === 'tdata' ? '/api/miniapp/account/add/tdata' : '/api/miniapp/account/add/session_file';
+}
+
+async function _abUploadOne(row, proxyId) {
+  const fd = new FormData();
+  fd.append('file', row.file, row.file.name);
+  if (row.json) fd.append('json', row.json, row.json.name);
+  if (proxyId) fd.append('proxy_id', proxyId);
+  // ZIP с неразобранным оглавлением: сервер сам смотрит сигнатуру ZIP и ведёт
+  // пары .session; tdata-архив по этой ручке не пройдёт — пробуем tdata-ручку.
+  // Сервер ждёт конвертацию до 240 с; обычные 30 с запроса оборвали бы
+  // крупный tdata на середине, хотя аккаунты уже добавляются.
+  const path = _abUploadPath(row), long = 300000;
+  try {
+    return await api(path, { method: 'POST', body: fd, timeoutMs: long });
+  } catch (e) {
+    if (row.kind !== 'zip') throw e;
+    const fd2 = new FormData();
+    fd2.append('file', row.file, row.file.name);
+    if (proxyId) fd2.append('proxy_id', proxyId);
+    return await api('/api/miniapp/account/add/tdata', { method: 'POST', body: fd2, timeoutMs: long });
+  }
+}
+
+// Состояние — той же одной меткой, что строка списка и карточка аккаунта
+// (accStatusOf, screens/accounts_list.js: серверный verdict, а без него —
+// запасная цепочка). Своя таблица ярлыков здесь называла бы аккаунт иначе,
+// чем список, куда человек перейдёт по «Открыть».
+function _abVerdict(a) {
+  const s = accStatusOf(a);
+  // «Пауза» вернётся сама (кулдаун, карантин) — это не проблема новой пачки.
+  const bad = a.verdict ? !['ok', 'pause'].includes(a.verdict.level) : s.cls !== 'b-gr';
+  return { bad, text: s.status, reason: accVerdictReason(a.verdict) || a.status_reason || '' };
+}
+
+async function _abWaitOp(opId, onTick) {
+  const id = String(opId);
+  for (let i = 0; i < 240; i++) {            // до ~12 минут по 3 с
+    await new Promise(r => setTimeout(r, 3000));
+    let d;
+    try { d = await api('/api/miniapp/operation/' + id, { cache: 'no-store' }); } catch (_) { continue; }
+    if (!d || d.operation_id !== id) continue;
+    onTick(d);
+    if (['done', 'partial', 'failed', 'stopped'].includes(d.lifecycle)) return d;
+  }
+  return null;
+}
+
+async function _abDetails(ids) {
+  const out = new Map();
+  let next = 0;
+  const worker = async () => {
+    while (next < ids.length) {
+      const id = ids[next++];
+      try { out.set(id, await api('/api/miniapp/account/' + id)); } catch (e) { out.set(id, { _err: errRu(e, 'не прочиталось') }); }
+    }
+  };
+  await Promise.all([worker(), worker(), worker(), worker()]);
+  return out;
+}
+
+function abOpenAccount(id) {
+  closeAccImportModal();
+  if (typeof openAccount === 'function') openAccount(id);
+}
+
+function _abRunLine(html) {
+  const run = document.getElementById('abRun');
+  if (!run) return;
+  run.style.display = 'block';
+  run.innerHTML = html;
+}
+
+async function abStart() {
+  if (_abBusy) return;
+  const rows = _abItems.filter(r => r.state === 'wait' || r.state === 'err');
+  if (!rows.length) { _accErr('Выберите файлы аккаунтов'); return; }
+  _accErr('');
+  const btn = document.getElementById('abStartBtn');
+  const tagInput = document.getElementById('abTag');
+  const tag = String(tagInput && tagInput.value || '').trim().replace(/^#+/, '').trim().slice(0, 32);
+  _abBusy = true;
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ Добавляю…'; }
+  const lines = [];
+  const show = extra => _abRunLine(lines.map(l => '<div style="margin:3px 0">' + l + '</div>').join('') + (extra || ''));
+  try {
+    const proxyId = (typeof _accProxy === 'function' ? _accProxy().id : null) || null;
+
+    // 1. Файлы — по одному: конвертация tdata тяжёлая, параллель только
+    //    растянула бы каждую загрузку и упёрлась в тайм-аут.
+    const ids = [];
+    let lost = 0;
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      row.state = 'run'; row.msg = 'загружаю…'; _abRender();
+      show('⏳ Файл ' + (i + 1) + ' из ' + rows.length);
+      try {
+        const r = await _abUploadOne(row, proxyId);
+        if (typeof r.added === 'number') {
+          const got = Array.isArray(r.account_ids) ? r.account_ids.filter(Number.isInteger)
+            : (Number.isInteger(r.account_id) ? [r.account_id] : []);
+          row.ids = got;
+          lost += Math.max(0, r.added - got.length);
+          const found = r.found || r.added;
+          row.state = r.added < found ? 'part' : 'ok';
+          row.msg = 'добавлено ' + r.added + (found !== r.added ? ' из ' + found : '')
+            + (r.errors && r.errors.length ? ' · не прошли: ' + r.errors.join('; ') : '');
+        } else {
+          row.ids = Number.isInteger(r.account_id) ? [r.account_id] : [];
+          row.state = 'ok';
+          row.msg = 'добавлен' + (r.username ? ' @' + r.username : '');
+        }
+        row.ids.forEach(id => { if (!ids.includes(id)) ids.push(id); });
+      } catch (e) {
+        row.state = 'err';
+        row.msg = errRu(e, 'не удалось загрузить');
+      }
+      _abRender();
+    }
+    const failed = rows.filter(r => r.state === 'err').length;
+    const added = ids.length + lost;
+    lines.push('📥 Добавлено аккаунтов: <b>' + added + '</b>' + (failed ? ' · файлов с ошибкой: ' + failed : ''));
+    if (lost) lines.push('ℹ️ Ещё ' + lost + ' добавлены без метки и проверки: сервер не назвал их номера. Они уже в списке аккаунтов.');
+    if (typeof loadAccounts === 'function') loadAccounts();
+    if (!ids.length) { show(); return; }
+
+    // 2. Метка всей пачке.
+    if (tag) {
+      try {
+        const t = await api('/api/miniapp/accounts/mass', { method: 'POST', body: JSON.stringify({ op: 'add_tag', account_ids: ids, value: tag }) });
+        lines.push('🏷 Метка «' + esc(t.tag || tag) + '»: ' + (t.count != null ? t.count : ids.length));
+      } catch (e) {
+        lines.push('⚠️ Метка не поставилась: ' + esc(errRu(e, 'ошибка')));
+      }
+    }
+
+    // 3. Проверка пачки одной операцией.
+    let op = null;
+    try {
+      const c = await api('/api/miniapp/accounts/mass', { method: 'POST', body: JSON.stringify({ op: 'check', account_ids: ids }) });
+      op = c && c.op_id;
+    } catch (e) {
+      lines.push('⚠️ Проверка не запустилась: ' + esc(errRu(e, 'ошибка')));
+    }
+    if (op) {
+      show('⏳ Проверка поставлена в очередь…');
+      const fin = await _abWaitOp(op, d => {
+        const total = +d.total_items || ids.length, done = +d.done_items || 0;
+        show('⏳ Проверка: ' + done + ' из ' + total
+          + '<div style="height:4px;background:var(--border);border-radius:2px;margin-top:4px"><div style="height:4px;width:'
+          + Math.min(100, Math.round(done * 100 / Math.max(1, total))) + '%;background:var(--accent, #3a8ee6);border-radius:2px"></div></div>');
+      });
+      lines.push(fin ? ('🔎 Проверка: ' + esc(fin.lifecycle_label || fin.status) + (fin.summary ? ' — ' + esc(fin.summary) : ''))
+        : '🔎 Проверка ещё идёт — итог будет в «Очереди операций»; ниже — что известно сейчас.');
+    }
+
+    // 4. Итог по каждому аккаунту: проблемные первыми, с переходом в карточку.
+    const det = await _abDetails(ids);
+    const res = ids.map(id => {
+      const a = det.get(id) || {};
+      const v = a._err ? { bad: true, text: 'Не прочитался: ' + a._err } : _abVerdict(a);
+      const name = a.username ? '@' + a.username : (a.first_name || a.phone || ('#' + id));
+      return { id, name, v, reason: v.reason || '' };
+    }).sort((x, y) => (y.v.bad ? 1 : 0) - (x.v.bad ? 1 : 0));
+    const bad = res.filter(x => x.v.bad).length;
+    lines.push('<b>' + (bad ? 'С проблемой: ' + bad + ' из ' + res.length : 'Все ' + res.length + ' работают') + '</b>');
+    show('<div style="margin-top:6px">' + res.map(x =>
+      '<div style="display:flex;gap:8px;align-items:center;padding:5px 0;border-top:1px solid var(--border)">'
+      + '<div style="flex:1;min-width:0"><div>' + esc(x.name) + '</div><div style="font-size:var(--fs-sm);color:'
+      + (x.v.bad ? 'var(--red)' : 'var(--hint)') + '">' + esc(x.v.text) + (x.reason && x.v.bad ? ' · ' + esc(x.reason) : '') + '</div></div>'
+      + (x.v.bad ? '<button type="button" class="btn" onclick="abOpenAccount(' + x.id + ')" style="flex:0 0 auto;padding:6px 10px">Открыть</button>' : '')
+      + '</div>').join('') + '</div>');
+    if (typeof loadAccounts === 'function') loadAccounts();
+    tg.HapticFeedback?.notificationOccurred(bad || failed ? 'warning' : 'success');
+  } finally {
+    _abBusy = false;
+    _abRender();
+    if (btn) btn.disabled = !_abItems.some(r => r.state === 'wait' || r.state === 'err');
+  }
+}

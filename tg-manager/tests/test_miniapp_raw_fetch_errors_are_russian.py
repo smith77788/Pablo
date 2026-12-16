@@ -86,7 +86,9 @@ def test_the_three_raw_paths_use_the_shared_rule():
     assert src.count("function _errText(") == 1
     # Считаем именно места выброса: сама подпись функции тоже содержит
     # "_errText(r," и давала лишнюю единицу.
-    assert src.count("new Error(_errText(") == 3, (
+    # Было три пути; импорт аккаунтов ушёл на общий api() (вкладка «Файлы»,
+    # screens/accounts_list.js, раздел пачкой) — там правило ещё строже: только русский текст.
+    assert src.count("new Error(_errText(") == 2, (
         "не все пути со своим fetch пользуются общим правилом")
     assert "throw new Error(j.message || j.error ||" not in src
     assert "throw new Error(j.message||j.error||" not in src
