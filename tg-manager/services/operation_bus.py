@@ -362,8 +362,10 @@ OP_REGISTRY: dict[str, dict] = {
         # per_account: вступают ВСЕ аккаунты операции, и в лог по одной ссылке
         # идёт строка на каждый. Успех одного аккаунта не означает, что вступили
         # остальные.
+        # untouched: журнал пишет ссылку ровно как в params, поэтому ссылка без
+        # единой строки итога — та, до которой операция не дошла (R3).
         "retry_targets": {"param": "links", "kind": "str", "alt_params": ["targets"],
-                          "per_account": True},
+                          "per_account": True, "untouched": True},
     },
     "bulk_leave": {
         "description": "Массовый выход из каналов",
@@ -776,7 +778,7 @@ OP_REGISTRY: dict[str, dict] = {
         # target = сама ссылка на канал-приёмник, как она пришла в params.
         # На цель приходится одно действие (аккаунт выбирается внутри), поэтому
         # успех закрывает её окончательно.
-        "retry_targets": {"param": "target_refs", "kind": "str"},
+        "retry_targets": {"param": "target_refs", "kind": "str", "untouched": True},
         # Повтор после таймаута клиента выполнил бы её второй раз: посты копируются в канал.
         "dedup_window_sec": IRREVERSIBLE_DEDUP_WINDOW_SEC,
     },
@@ -2609,6 +2611,60 @@ async def collect_failed_targets(pool: asyncpg.Pool, op_id: int, op_type: str,
     return [row_ids[channel_id] for channel_id in failed if channel_id in row_ids]
 
 
+def _param_targets(params: dict, meta: dict) -> list:
+    """Список целей операции из params — то поле, которое читает исполнитель."""
+    for name in (meta["param"], *(meta.get("alt_params") or ())):
+        val = params.get(name)
+        if isinstance(val, list) and val:
+            return val
+    return []
+
+
+async def collect_untouched_targets(pool: asyncpg.Pool, op_id: int, op_type: str,
+                                    params: dict) -> list:
+    """Цели из params, по которым в журнале семьи повторов нет ни одного итога.
+
+    Так выглядит остаток операции, которую остановили, отменили или оборвал
+    перезапуск: до этих целей дело не дошло, и «повтор упавших» их не видит —
+    упавшими они не были. Строка без итога (started, info) целью не считается
+    отработанной.
+
+    Только для типов с `untouched` в retry_targets: у них журнал пишет цель
+    ровно в том виде, в каком она стоит в params. У остальных формат разный
+    (Telegram ID против номера в каталоге), и сравнение объявило бы
+    «нетронутыми» уже опубликованные каналы — повтор дал бы дубль постов.
+    """
+    meta = retry_targets_meta(op_type)
+    if not meta or not meta.get("untouched"):
+        return []
+    from services import outcome_codes as _outcomes
+    rows = await pool.fetch(
+        "SELECT DISTINCT target FROM operation_log "
+        " WHERE op_id = ANY($1::bigint[]) AND target IS NOT NULL "
+        + REAL_TARGET_SQL +
+        f" AND {_outcomes.sql_outcome()} IS NOT NULL",
+        await retry_family_ids(pool, op_id),
+    )
+    touched = set()
+    for r in rows:
+        parsed = parse_log_target(r["target"], meta)
+        if parsed is not None:
+            touched.add(str(parsed))
+    plain = {**meta, "prefix": ""}
+    out: list = []
+    seen: set = set()
+    for item in _param_targets(params, meta):
+        parsed = parse_log_target(str(item), plain)
+        if parsed is None:
+            continue
+        key = str(parsed)
+        if key in touched or key in seen:
+            continue
+        seen.add(key)
+        out.append(item)
+    return out
+
+
 # Ключи params, которые делают операцию ПОВТОРЯЮЩЕЙСЯ: интервал круга, остаток
 # кругов и счётчик неудач подряд. Повтор обязан их выбрасывать — см.
 # params_for_retry.
@@ -2797,7 +2853,17 @@ async def submit_retry_failed(
                     return same
             return {"ok": False, "op_id": None, "count": 0, "code": 409, **blocked}
 
-        failed = await collect_failed_targets(pool, src_op_id, op_type, outcomes or None)
+        from services.outcome_codes import UNTOUCHED
+        logged = tuple(c for c in outcomes if c != UNTOUCHED)
+        failed = (await collect_failed_targets(pool, src_op_id, op_type, logged or None)
+                  if logged or not outcomes else [])
+        if UNTOUCHED in outcomes:
+            if not meta.get("untouched"):
+                return {"ok": False, "op_id": None, "count": 0, "reason": (
+                    "Для этого типа операции повтор целей без итога пока не поддержан")}
+            have = {str(t) for t in failed}
+            failed = failed + [t for t in await collect_untouched_targets(
+                pool, src_op_id, op_type, params) if str(t) not in have]
         if not failed:
             return {"ok": False, "op_id": None, "count": 0, "reason": (
                 "Целей с выбранными итогами не осталось" if outcomes

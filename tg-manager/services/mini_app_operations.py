@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 
 from aiohttp import web
@@ -27,6 +28,29 @@ from services.op_owner_controls import resume_one_transition
 from services.op_publication_receipt import GEO_CHANNEL_OPERATIONS, publication_evidence
 from services.operation_evidence import safe_diagnostic_text
 from services import outcome_codes as _outcomes
+
+
+async def _untouched_count(pool, op_id: int, op_type: str | None) -> int:
+    """Сколько целей операции без единого итога в журнале (R3, «без итога»).
+
+    Владелец уже проверен запросом журнала. Сбой подсчёта журнал не роняет:
+    строки «без итога» в сводке просто не будет.
+    """
+    from services import operation_bus as obus
+
+    meta = obus.retry_targets_meta(op_type or "")
+    if not meta or not meta.get("untouched"):
+        return 0
+    try:
+        raw = await pool.fetchval("SELECT params FROM operation_queue WHERE id=$1", op_id)
+        params = raw if isinstance(raw, dict) else json.loads(raw or "{}")
+        if not isinstance(params, dict):
+            return 0
+        return len(await obus.collect_untouched_targets(pool, op_id, op_type, params))
+    except Exception as exc:
+        logging.getLogger(__name__).warning(
+            "untouched targets op=%s: %s", op_id, type(exc).__name__)
+        return 0
 
 
 def setup_routes(app: web.Application, pool) -> None:
@@ -982,6 +1006,15 @@ def setup_routes(app: web.Application, pool) -> None:
             row["outcome_label"] = _outcomes.label(row.get("outcome"))
         total = sum(counts.values())
         shown_total = counts.get(status, 0) if status else total
+        outcomes_out = [{"code": o.code, "label": o.label, "n": outcome_n[o.code],
+                         "retryable": o.retryable}
+                        for o in _outcomes.CATALOGUE if outcome_n.get(o.code)]
+        if not (needle or acc_f or outcome_f):
+            untouched_n = await _untouched_count(pool, op_id, entry.get("op_type"))
+            if untouched_n:
+                o = _outcomes.UNTOUCHED_OUTCOME
+                outcomes_out.append({"code": o.code, "label": o.label, "n": untouched_n,
+                                     "retryable": o.retryable})
         return _json_resp({
             "logs": rows,
             "total": total,
@@ -991,10 +1024,9 @@ def setup_routes(app: web.Application, pool) -> None:
             "acc": acc_f or None,
             "outcome": list(outcome_f) or None,
             # Сводка по кодам итога в порядке справочника; коды без целей
-            # не перечисляются.
-            "outcomes": [{"code": o.code, "label": o.label, "n": outcome_n[o.code],
-                          "retryable": o.retryable}
-                         for o in _outcomes.CATALOGUE if outcome_n.get(o.code)],
+            # не перечисляются. Последним — «без итога»: цели из списка
+            # операции, до которых она не дошла (только без фильтров).
+            "outcomes": outcomes_out,
             "journal_pruned": entry["journal_pruned"],
             "page": {"offset": offset, "limit": limit,
                      "has_more": offset + len(rows) < shown_total},
@@ -2052,8 +2084,8 @@ def setup_routes(app: web.Application, pool) -> None:
             raw = body.get("outcomes") if isinstance(body, dict) else None
             if raw is not None and not isinstance(raw, list):
                 return _err("Итоги для повтора переданы не списком", 400)
-            parsed = _outcomes.parse_codes(raw)
-            if parsed is None or len(parsed) > len(_outcomes.CODES):
+            parsed = _outcomes.parse_retry_codes(raw)
+            if parsed is None or len(parsed) > len(_outcomes.CODES) + 1:
                 return _err("Неизвестный код итога", 400)
             outcomes = parsed
         try:
