@@ -22,15 +22,62 @@ on:
 # коммит рабочей ветки проверяется. У pull request группа по номеру, и там
 # отмена устаревших остаётся — новый push в PR делает прошлый прогон ненужным.
 concurrency:
-  group: tests-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # Деплойная ветка — группа по SHA: каждый её коммит проверяется, отменять
+  # нечем. Pull request — группа по номеру. Push любой другой ветки — группа по
+  # ветке: следующий push делает прошлый прогон ненужным (16.12.2026 в очереди
+  # стояли по 5–8 устаревших прогонов одной ветки, прогон деплойной ветки ждал
+  # раннера 83 минуты).
+  group: >-
+    tests-${{ github.event.pull_request.number
+    || (github.ref_name == github.event.repository.default_branch && github.sha)
+    || github.ref }}
+  cancel-in-progress: >-
+    ${{ github.event_name == 'pull_request'
+    || github.ref_name != github.event.repository.default_branch }}
+
+permissions:
+  contents: read
+  # Только чтение списка открытых PR в работе scope ниже.
+  pull-requests: read
 
 jobs:
-  # Архитектурные барьеры (deploy/scripts/code_quality_gate.py): db.py и
-  # хендлеры больше 25 КБ не растут, в добавленных строках нет TODO/FIXME,
-  # pass-заглушек и прямого os.getenv. Отдельная быстрая работа без базы и
-  # браузера: ответ приходит за секунды, а не после четырёх частей pytest.
+  # ОДИН КОММИТ — ОДИН ПРОГОН. Ветка с открытым PR получала два полных прогона
+  # на каждый push: по событию push и по событию pull_request (тот же код,
+  # PR-прогон ещё и на слиянии с базой). На 16.12.2026 из 247 прогонов тестов
+  # 91 был pull_request, и почти у каждого был push-двойник — при лимите
+  # параллельных работ аккаунта это вдвое длиннее очередь, в том числе для
+  # деплойной ветки. Теперь push ветки, у которой уже открыт PR, тесты не
+  # гоняет: их гоняет PR-прогон. Деплойная ветка и ветки без PR — как раньше.
+  # Сбой запроса к API — прогон идёт (лишний прогон дешевле пропущенного).
+  scope:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      - id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          if [ "$EVENT" != "push" ] || [ "$REF_NAME" = "$DEFAULT_BRANCH" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if open=$(gh api -X GET "repos/$REPO/pulls" -f state=open \
+                -f head="$OWNER:$REF_NAME" --jq length 2>/dev/null) && [ "${open:-0}" -gt 0 ]; then
+            echo "::notice::У ветки $REF_NAME открыт PR — тесты идут в его прогоне, push-двойник пропущен."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
   quality-gate:
+    needs: scope
+    if: needs.scope.outputs.run == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     defaults:
@@ -45,17 +92,41 @@ jobs:
           python-version: "3.12"
       - name: Барьеры качества
         env:
-          BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          BEFORE: ${{ github.event.before }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          # Первый push ветки приходит с before=000…0: сравнивать не с чем,
-          # проверяются только замороженные размеры.
-          if [ -z "$BASE_REF" ] || ! git cat-file -e "$BASE_REF^{commit}" 2>/dev/null; then
+          # С какими базами сравнивать «новые строки».
+          #
+          # pull request — с базой PR. Push — с прежней вершиной ветки (before)
+          # И, если это не деплойная ветка, ещё и с деплойной: новой считается
+          # строка, новая против обеих. Иначе push merge-коммита «влил
+          # деплойную ветку в свою» приписывал ветке весь влитый чужой код
+          # (16.12.2026: 19 ложных нарушений на 1a95765, против деплойной — 0).
+          # Первый push ветки приходит с before=000…0: тогда база одна —
+          # деплойная ветка, а не одни замороженные размеры, как было раньше.
+          bases=()
+          if [ -n "$PR_BASE" ]; then
+            bases+=(--base "$PR_BASE")
+          else
+            if [ -n "$BEFORE" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+              bases+=(--base "$BEFORE")
+            fi
+            if [ "$REF_NAME" != "$DEFAULT_BRANCH" ] \
+                && git cat-file -e "origin/$DEFAULT_BRANCH^{commit}" 2>/dev/null; then
+              bases+=(--base "origin/$DEFAULT_BRANCH")
+            fi
+          fi
+          if [ ${#bases[@]} -eq 0 ]; then
             python deploy/scripts/code_quality_gate.py --sizes-only
           else
-            python deploy/scripts/code_quality_gate.py --base "$BASE_REF"
+            python deploy/scripts/code_quality_gate.py "${bases[@]}"
           fi
 
   pytest:
+    needs: scope
+    if: needs.scope.outputs.run == 'true'
     # Playwright 1.57 cannot install browser dependencies on Ubuntu 26.04.
     runs-on: ubuntu-24.04
     # НАБОР ИДЁТ ЧЕТЫРЬМЯ ЧАСТЯМИ ПАРАЛЛЕЛЬНО (с 01.11.2026). Одним прогоном он
