@@ -411,9 +411,43 @@ def _wrap_client_flood_floor(client, account_id):
     try:
         client._call = _call
         client._infragram_floor = True
+        client._infragram_aid = aid
     except Exception:
         log.debug("flood floor: клиент не принял обёртку", exc_info=True)
     return client
+
+
+async def pace_turn(client, request) -> float:
+    """Выждать очередь предохранителя темпа ДО таймаута вызывающего.
+
+    Предохранитель (services/pace_guard) держит интервал между действиями
+    аккаунта (инвайт — 20 с на «Обычном», вступление — 30 с, импорт
+    контактов — 30 с) и короткий остаток выжидает прямо внутри запроса. А
+    запрос вызывающие оборачивают в `asyncio.wait_for` (инвайт — 15 с):
+    ожидание очереди съедало таймаут, и вызывающий получал TimeoutError —
+    в итоге операции «связь с Telegram оборвалась (TimeoutError)», хотя
+    связь была ни при чём, а пачка инвайта обрывалась на первой цели.
+
+    Вызывать прямо перед `asyncio.wait_for(client(request), …)`: после
+    ожидания предохранитель внутри запроса уже не ждёт. Отказ надолго
+    (больше `INLINE_WAIT_MAX_S`) остаётся за запросом — он вернёт
+    FloodWaitError с остатком, как раньше. Возвращает выжданные секунды.
+    """
+    try:
+        aid = getattr(client, "_infragram_aid", None)
+        if not isinstance(aid, int) or aid <= 0:
+            return 0.0
+        from services import account_gate as _gate
+        from services import pace_guard as _pg
+        wait, _why, kinds = _pg.check(aid, request, in_operation=_gate.in_operation(),
+                                      to_a_person=_gate._to_a_person)
+    except Exception:
+        log.debug("pace_turn: не удалось спросить предохранитель", exc_info=True)
+        return 0.0
+    if not kinds or wait <= 0 or wait > _pg.INLINE_WAIT_MAX_S:
+        return 0.0
+    await asyncio.sleep(wait)
+    return float(wait)
 
 
 def _wrap_client_session_mutex(client, session_key: str):
@@ -6293,8 +6327,9 @@ async def join_channel(
         # ложный таймаут на успешном вступлении хуже задержки — он уводит цель
         # в повтор, то есть в ЛИШНИЙ joinChannel, а это давление к PEER_FLOOD.
         if ref_kind == "invite":
-            result = await asyncio.wait_for(
-                client(ImportChatInviteRequest(hash=ref_value)), timeout=_OP_TIMEOUT)
+            _req = ImportChatInviteRequest(hash=ref_value)
+            await pace_turn(client, _req)
+            result = await asyncio.wait_for(client(_req), timeout=_OP_TIMEOUT)
         else:
             # Числовой id (напр. -100123…) через голый get_entity роняет «Invalid
             # channel object»: на свежей сессии Telethon не знает access_hash и не
@@ -6307,8 +6342,9 @@ async def join_channel(
             else:
                 entity = await asyncio.wait_for(
                     client.get_entity(ref_value), timeout=_OP_TIMEOUT)
-            result = await asyncio.wait_for(
-                client(JoinChannelRequest(channel=entity)), timeout=_OP_TIMEOUT)
+            _req = JoinChannelRequest(channel=entity)
+            await pace_turn(client, _req)
+            result = await asyncio.wait_for(client(_req), timeout=_OP_TIMEOUT)
         chats = getattr(result, "chats", None) or []
         if not chats and ref_kind != "invite":
             # Telegram отвечает пустым Updates, когда аккаунт УЖЕ в чате (или
@@ -7700,9 +7736,9 @@ async def join_channel_by_id(
                 ch_input = await asyncio.wait_for(
                     client.get_entity(channel_id), timeout=10.0
                 )
-            await asyncio.wait_for(
-                client(JoinChannelRequest(channel=ch_input)), timeout=20.0
-            )
+            _req = JoinChannelRequest(channel=ch_input)
+            await pace_turn(client, _req)
+            await asyncio.wait_for(client(_req), timeout=20.0)
             await asyncio.sleep(random.uniform(1.5, 3.0))
             return {"ok": True, "tg_user_id": tg_user_id, "already_member": False}
         except Exception as e:
@@ -8136,9 +8172,9 @@ async def promote_to_admin_ex(
         # участниками. Приватность/лимит обрабатываем честно ниже.
         try:
             from telethon.tl.functions.channels import InviteToChannelRequest
-            await asyncio.wait_for(
-                client(InviteToChannelRequest(channel=channel, users=[input_user])),
-                timeout=_OP_TIMEOUT)
+            _req = InviteToChannelRequest(channel=channel, users=[input_user])
+            await pace_turn(client, _req)
+            await asyncio.wait_for(client(_req), timeout=_OP_TIMEOUT)
             await asyncio.sleep(1.5)  # дать вступлению зарегистрироваться
             await _grant()
             log.info("promote_to_admin: user %s добавлен промоутером и повышен в %s",
@@ -8457,8 +8493,9 @@ async def add_bot_as_forum_admin(
         bot = await asyncio.wait_for(client.get_input_entity(uname), timeout=_OP_TIMEOUT)
         bot_id = int(getattr(bot, "user_id", 0) or 0)
         try:
-            await asyncio.wait_for(
-                client(InviteToChannelRequest(channel=channel, users=[bot])), timeout=_OP_TIMEOUT)
+            _req = InviteToChannelRequest(channel=channel, users=[bot])
+            await pace_turn(client, _req)
+            await asyncio.wait_for(client(_req), timeout=_OP_TIMEOUT)
         except Exception as e:
             # Уже участник — не ошибка; остальное пробрасываем.
             if "USER_ALREADY_PARTICIPANT" not in str(e).upper().replace(" ", "_"):
