@@ -131,7 +131,7 @@ def test_only_honest_actions_are_offered(status, extra, expected):
 @pytest.mark.asyncio
 async def test_every_control_is_scoped_by_owner_in_the_query_itself():
     pool = FakePool()
-    pool.fetchrow = AsyncMock(return_value={"id": 1})
+    pool.fetchrow = AsyncMock(return_value={"id": 1, "status": "paused", "op_type": "check_accounts_health"})
     for fn in (controls.pause, controls.resume, controls.run_now, controls.approve):
         await fn(pool, 1, 42)
         sql, op_id, owner = pool.fetchrow.await_args.args

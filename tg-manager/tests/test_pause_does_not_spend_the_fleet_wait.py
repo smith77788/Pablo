@@ -71,11 +71,20 @@ def test_resuming_clears_a_stale_mark():
 def test_both_scopes_are_covered():
     """Пауза есть и для одной операции, и для всей очереди — паритет обязателен."""
     src = api_source()
-    single = [q for q in _queries(src, "status='paused'") if "WHERE id=$1" in q]
-    whole = [q for q in _queries(src, "status='paused'")
-             if "WHERE owner_id=$1" in q]
-    assert single, "пауза одной операции потерялась"
+    route = src.split("async def pause_operation(", 1)[1].split("async def resume_operation(", 1)[0]
+    assert "await op_owner_controls.request_pause(pool, op_id, uid)" in route
+    controls = _read("services/op_owner_controls.py")
+    helper = controls.split("async def request_pause(", 1)[1].split("\nasync def ", 1)[0]
+    sql = " ".join(helper.split())
+    assert "UPDATE operation_queue" in sql
+    assert "status=CASE WHEN status='pending' THEN 'paused' ELSE status END" in sql
+    assert "acct_wait_since=CASE WHEN status='pending' THEN NULL ELSE acct_wait_since END" in sql
+    assert "WHERE id=$1 AND owner_id=$2 AND status IN ('pending','running')" in sql
+    assert "RETURNING status, op_type" in sql
+    bulk = src.split("async def pause_operations(", 1)[1].split("async def resume_operations(", 1)[0]
+    whole = [q for q in _queries(bulk, "status='paused'") if "WHERE owner_id=$1 AND status='pending'" in q]
     assert whole, "пауза всей очереди потерялась"
+    assert all("acct_wait_since=NULL" in q for q in whole)
 
 
 def test_the_limit_itself_still_exists():

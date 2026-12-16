@@ -52,15 +52,15 @@ class _Pool:
     дверь `operation_bus.cancel`, и там разрешённые статусы передаются
     ПАРАМЕТРОМ (`b.status = ANY($3::text[])`), а не вписаны в текст запроса, —
     заглушка, которая умела только текст, считала набор пустым, отказывала в
-    отмене и три теста падали на здоровом коде. Пауза и возобновление
-    по-прежнему ходят своим UPDATE с литералом `AND status='pending'`, поэтому
-    разбор текста остаётся.
+    отмене и три теста падали на здоровом коде. Пауза использует CASE по текущей строке, а у возобновления остаётся
+    отдельный литерал в условии WHERE.
     """
 
     def __init__(self, status: str = "pending", owner: int = 777):
         self.status = status
         self.owner = owner
         self.queries: list[str] = []
+        self.pause_requested = False
 
     def _allowed(self, query: str, args: tuple = ()) -> list[str]:
         m = re.search(r"status\s+IN\s*\(([^)]*)\)", query)
@@ -84,6 +84,12 @@ class _Pool:
             return {"status": self.status}
         was = self.status
         if was in self._allowed(query, args):
+            if "RETURNING status, op_type" in query:
+                assert "CASE WHEN status='pending' THEN 'paused' ELSE status END" in query
+                assert "CASE WHEN status='running' THEN TRUE ELSE pause_requested END" in query
+                self.status = "paused" if was == "pending" else was
+                self.pause_requested = (was == "running")
+                return {"status": self.status, "op_type": "mass_invite"}
             new = re.search(r"SET\s+status\s*=\s*'([a-z_]+)'", query)
             if new:
                 self.status = new.group(1)
@@ -216,7 +222,7 @@ async def test_pause_running_remembers_the_intent(as_user):
     assert resp.status == 200
     assert pool.status == "running", (
         "идущую операцию рвать нельзя: пере-прогон продублировал бы действия")
-    assert any("pause_requested=TRUE" in q for q in pool.queries), (
+    assert pool.pause_requested, (
         "намерение не записано — пауза снова отпустится на первом же деплое")
     body = _body(resp)
     assert body.get("pause_requested") is True

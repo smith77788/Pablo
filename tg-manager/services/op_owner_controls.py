@@ -37,28 +37,31 @@ async def _status(pool, op_id: int, owner_id: int):
         "SELECT status FROM operation_queue WHERE id=$1 AND owner_id=$2", op_id, owner_id)
 
 
+async def request_pause(pool, op_id: int, owner_id: int):
+    # Decide from the owner row the UPDATE actually obtained. A worker can
+    # recover a running row to pending or finish it while we wait for its lock.
+    return await pool.fetchrow(
+        """UPDATE operation_queue
+               SET status=CASE WHEN status='pending' THEN 'paused' ELSE status END,
+                   acct_wait_since=CASE WHEN status='pending' THEN NULL ELSE acct_wait_since END,
+                   pause_requested=CASE WHEN status='running' THEN TRUE ELSE pause_requested END
+             WHERE id=$1 AND owner_id=$2 AND status IN ('pending','running')
+             RETURNING status, op_type""", op_id, owner_id)
+
+
 async def pause(pool, op_id: int, owner_id: int) -> tuple[bool, str]:
-    row = await pool.fetchrow(
-        """UPDATE operation_queue SET status='paused', acct_wait_since=NULL
-           WHERE id=$1 AND owner_id=$2 AND status='pending'
-           RETURNING id""", op_id, owner_id)
+    row = await request_pause(pool, op_id, owner_id)
     if row:
-        return True, "Операция приостановлена."
-    cur = await _status(pool, op_id, owner_id)
-    if cur is None:
-        return False, "Операция не найдена."
-    if cur == op_status.RUNNING:
-        op_type = await pool.fetchval(
-            "UPDATE operation_queue SET pause_requested=TRUE "
-            "WHERE id=$1 AND owner_id=$2 AND status NOT IN "
-            f"{op_status.sql_terminal_list()} RETURNING op_type", op_id, owner_id)
-        if op_type is None:
-            return False, "Операция уже завершилась."
-        if op_type in op_status.PAUSE_AT_PASS_END_OPS:
+        if row["status"] == op_status.PAUSED:
+            return True, "Операция приостановлена."
+        if row["op_type"] in op_status.PAUSE_AT_PASS_END_OPS:
             return True, ("Рассылка уже идёт: текущий проход доиграет, "
                           "дальше она встанет на паузу.")
         return True, ("Пауза запрошена. Операция остановится, когда исполнитель "
                       "закончит текущее действие (обычно до минуты).")
+    cur = await _status(pool, op_id, owner_id)
+    if cur is None:
+        return False, "Операция не найдена."
     return False, f"Операцию нельзя приостановить: она {op_status.label(cur)}."
 
 

@@ -22,6 +22,7 @@ from aiohttp import web
 
 from database.db import BROADCAST_STOP_SOURCE_RETENTION_SQL
 
+from services import op_owner_controls
 from services.op_publication_receipt import GEO_CHANNEL_OPERATIONS, publication_evidence
 from services.operation_evidence import safe_diagnostic_text
 
@@ -1030,61 +1031,27 @@ def setup_routes(app: web.Application, pool) -> None:
         except (KeyError, ValueError):
             return _err("Неверный идентификатор операции", 400)
         try:
-            row = await pool.fetchrow(
-                # acct_wait_since=NULL: это отметка начала ожидания свободных
-                # аккаунтов, по которой op_worker проваливает операцию через
-                # _ACCT_WAIT_MAX_MIN. Пауза владельца — не ожидание флота, и
-                # время под паузой в этот предел идти не должно. Без сброса
-                # операция, постоявшая на паузе дольше двадцати минут,
-                # проваливалась на ПЕРВОЙ же встрече с занятым флотом после
-                # возобновления, не прождав ни секунды, — ровно тот класс,
-                # который однажды уже чинили для отложенного старта.
-                """UPDATE operation_queue SET status='paused', acct_wait_since=NULL
-                   WHERE id=$1 AND owner_id=$2 AND status='pending'
-                   RETURNING id""", op_id, uid)
-            if not row:
-                # Разделяем «нет такой» и «уже запущена»: пользователю важно
-                # понимать, почему кнопка не сработала.
-                cur = await _safe_fetchval(
-                    pool, "SELECT status FROM operation_queue "
-                          "WHERE id=$1 AND owner_id=$2", op_id, uid)
+            row = await op_owner_controls.request_pause(pool, op_id, uid)
+            if row is None:
+                cur = await pool.fetchval(
+                    "SELECT status FROM operation_queue WHERE id=$1 AND owner_id=$2",
+                    op_id, uid)
                 if cur is None:
                     return _err("Операция не найдена", 404)
-                if cur == "running":
-                    # ИДУЩУЮ ОПЕРАЦИЮ ПАУЗИМ НА ХОДУ. Раньше намерение только
-                    # запоминалось и применялось, когда проход кончался сам, —
-                    # то есть после всей работы, которую владелец и хотел
-                    # остановить. Теперь исполнитель снимает текущий проход
-                    # так же, как это делает деплой (op_worker.
-                    # _enforce_owner_stops), и строка уходит в 'paused'.
-                    # Повторный проход после «Продолжить» сделанное не
-                    # повторяет: цели отмечены до действия. Статус «paused»
-                    # ставит ИСПОЛНИТЕЛЬ, когда реально остановился, — до
-                    # этого экран показывает «Приостанавливается».
-                    #
-                    # Рассылки ботом — исключение (их работа живёт в своих
-                    # задачах): им пауза по-прежнему применяется на конце
-                    # прохода, и ответ это говорит.
-                    op_type = await _safe_fetchval(
-                        pool, "UPDATE operation_queue SET pause_requested=TRUE "
-                              "WHERE id=$1 AND owner_id=$2 AND status NOT IN "
-                              f"{op_status.sql_terminal_list()} "
-                              "RETURNING op_type", op_id, uid)
-                    if op_type is None:
-                        return _err("Операция уже завершилась", 409)
-                    return _json_resp({
-                        "ok": True, "status": "running", "pause_requested": True,
-                        "lifecycle": "pausing", "message": (
-                            "Рассылка уже идёт. Текущий проход доиграет, и "
-                            "дальше она встанет на паузу, а не начнётся заново."
-                            if op_type in op_status.PAUSE_AT_PASS_END_OPS else
-                            "Пауза запрошена. Останавливаем текущие действия — "
-                            "операция встанет на паузу, когда исполнитель "
-                            "остановится (обычно до минуты); до этого статус "
-                            "«Приостанавливается»."),
-                    })
                 return _err(f"Операцию нельзя приостановить в статусе «{cur}»", 409)
-            return _json_resp({"ok": True, "status": "paused"})
+            if row["status"] == op_status.PAUSED:
+                return _json_resp({"ok": True, "status": "paused"})
+            return _json_resp({
+                "ok": True, "status": "running", "pause_requested": True,
+                "lifecycle": "pausing", "message": (
+                    "Рассылка уже идёт. Текущий проход доиграет, и "
+                    "дальше она встанет на паузу, а не начнётся заново."
+                    if row["op_type"] in op_status.PAUSE_AT_PASS_END_OPS else
+                    "Пауза запрошена. Останавливаем текущие действия — "
+                    "операция встанет на паузу, когда исполнитель "
+                    "остановится (обычно до минуты); до этого статус "
+                    "«Приостанавливается»."),
+            })
         except Exception as e:
             log.warning("pause_operation op=%d uid=%d: %s", op_id, uid, e)
             return _err("Не удалось приостановить операцию", 500)
