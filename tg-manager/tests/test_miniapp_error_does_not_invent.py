@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import re
 
-from tests.miniapp_source import miniapp_html, screen_files
+from tests.miniapp_source import app_html, miniapp_html, screen_files
 
 #: Ветка ошибки без своего выхода допустима там, где загрузку запускает
 #: нажатие видимой кнопки: человек нажимает её ещё раз.
@@ -68,7 +68,7 @@ def _catches(body: str):
 
 
 def _billing_catch() -> str:
-    html = miniapp_html()
+    html = app_html()
     for name, _line, body, _end in _functions(html):
         if name == "openBilling":
             for cb, _after in _catches(body):
@@ -80,7 +80,7 @@ def _billing_catch() -> str:
 def test_detector_reads_the_functions():
     """Измеритель обязан видеть разбираемый код, иначе пустой список находок
     не значит ничего."""
-    html = miniapp_html()
+    html = app_html()
     names = {n for n, _l, _b, _e in _functions(html)}
     assert "openBilling" in names and "loadHome" in names
     assert len(names) > 500, f"функций разобрано всего {len(names)}"
