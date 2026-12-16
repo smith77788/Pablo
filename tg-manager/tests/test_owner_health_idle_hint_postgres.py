@@ -276,6 +276,13 @@ def test_quick_owner_health_submit_to_durable_receipt(monkeypatch, use_hint):
     monkeypatch.setattr(account_manager, "_OWNER_PROXY_POLICY", {})
     monkeypatch.setattr(account_manager, "_OWNER_IPV6_SUBNET", {})
     monkeypatch.setattr(account_manager, "_ACC_TRANSPORT", {})
+    # Как в _exercise: фоновые циклы прошлых тестов той же части CI держат
+    # окно аренды replica_guard, и без сброса acquire_executor_lease отвечает
+    # False («очередь разбирает другой процесс»), а исполнитель так и не
+    # доходит до ожидания подсказки.
+    from services import replica_guard as _rguard
+    monkeypatch.setattr(_rguard, "_lease_held_by", None)
+    monkeypatch.setattr(_rguard, "_local_lease_windows", {})
     probes = []
 
     async def noop(*_args, **_kwargs):
