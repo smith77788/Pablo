@@ -16,6 +16,7 @@ from services import content_safety
 from services import op_worker
 from tests.miniapp_source import api_function, api_source
 from tests.miniapp_source import miniapp_source
+from tests.worker_source import worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -60,10 +61,11 @@ def test_category_labels_cover_detector_categories():
 
 
 def test_op_endpoint_route_and_ui_wired():
-    ow = _read("services/op_worker.py")
+    ow = worker_source()
     assert op_worker.handler_for("compliance_scan") is not None and "_exec_compliance_scan(" in ow
     # исполнитель — детектор, НЕ авто-жалоба: не должен слать репорты/постить
-    seg = ow[ow.index("async def _exec_compliance_scan"):ow.index("async def _exec_niche_growth_post")]
+    start = ow.index("async def _exec_compliance_scan")
+    seg = ow[start:ow.index("\nasync def ", start + 1)]
     assert "content_watch.scan_resource" in seg
     assert "ReportPeerRequest" not in seg and "send_message" not in seg
     api = api_source()

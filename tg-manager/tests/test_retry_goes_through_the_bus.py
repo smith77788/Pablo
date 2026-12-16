@@ -33,6 +33,7 @@ import re
 import pytest
 
 from services import op_status, operation_bus
+from tests.worker_source import worker_paths
 
 
 class _Pool:
@@ -381,7 +382,7 @@ _RESET_RE = re.compile(
 
 # Исполнитель и шина возвращают операцию в очередь по своему праву: у воркера
 # это откладывание по флуду и подъём осиротевшей строки, у шины — сама дверь.
-_ALLOWED = {"services/op_worker.py", "services/operation_bus.py"}
+_ALLOWED = {*worker_paths(), "services/operation_bus.py"}  # воркер = ядро и драйверы (R7)
 
 
 def _sources():

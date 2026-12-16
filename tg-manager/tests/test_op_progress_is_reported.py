@@ -21,6 +21,7 @@ import os
 import re
 
 from tests.miniapp_source import api_function
+from tests.worker_source import worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OP_WORKER = os.path.join(ROOT, "services", "op_worker.py")
@@ -37,7 +38,7 @@ SCALE_MARKER = "SET total_items"
 
 @functools.lru_cache(maxsize=1)
 def _op_worker() -> tuple[str, list[str], ast.Module]:
-    src = open(OP_WORKER, encoding="utf-8").read()
+    src = worker_source()  # ядро и драйверы (R7)
     return src, src.splitlines(), ast.parse(src)
 
 

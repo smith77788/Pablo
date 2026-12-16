@@ -17,6 +17,7 @@ from __future__ import annotations
 import ast
 import pathlib
 import re
+from tests.worker_source import worker_source
 
 _ROOT = pathlib.Path(__file__).resolve().parent.parent
 _WORKER = _ROOT / "services" / "op_worker.py"
@@ -24,13 +25,13 @@ _WORKER = _ROOT / "services" / "op_worker.py"
 
 def _dispatch() -> dict[str, str]:
     """op_type → имя функции-исполнителя из карты диспетчера."""
-    src = _WORKER.read_text(encoding="utf-8")
+    src = worker_source()
     return dict(re.findall(r'"([a-z0-9_]+)":\s*(_exec_[a-z0-9_]+),', src))
 
 
 def _always_refuses(fn_name: str) -> bool:
     """Тело исполнителя — только возврат отказа (docstring не считается)."""
-    src = _WORKER.read_text(encoding="utf-8")
+    src = worker_source()
     tree = ast.parse(src)
     for node in ast.walk(tree):
         if not (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))

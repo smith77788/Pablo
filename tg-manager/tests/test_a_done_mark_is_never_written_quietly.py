@@ -28,6 +28,7 @@ import os
 import re
 
 import pytest
+from tests.worker_source import worker_paths
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "services", "op_worker.py")
@@ -258,7 +259,7 @@ _OWN_JOURNAL = {
 def test_the_journal_is_written_from_one_module_only():
     """Иначе перепись громкости выше сторожит лишь часть журнала."""
     writers = _modules_writing_the_journal()
-    expected = {os.path.join("services", "op_worker.py")}
+    expected = set(worker_paths())  # ядро и драйверы (R7)
     extra = writers - expected - set(_OWN_JOURNAL)
     for mod in sorted(writers & set(_OWN_JOURNAL)):
         with open(os.path.join(ROOT, mod), encoding="utf-8") as f:

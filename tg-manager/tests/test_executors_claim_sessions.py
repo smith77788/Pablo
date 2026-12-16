@@ -25,11 +25,10 @@ simultaneously». Одна auth-key сессия, подключённая из 
 from __future__ import annotations
 
 import ast
-import pathlib
 import re
+from tests.worker_source import worker_source
 
-_SRC = (pathlib.Path(__file__).resolve().parents[1]
-        / "services" / "op_worker.py").read_text(encoding="utf-8")
+_SRC = worker_source()  # ядро и драйверы (R7)
 _TREE = ast.parse(_SRC)
 
 _CLAIM = re.compile(

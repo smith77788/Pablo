@@ -5,6 +5,7 @@ import asyncio
 import os
 from services import op_worker
 from tests.miniapp_source import miniapp_source
+from tests.worker_source import worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -167,7 +168,7 @@ def test_forum_supergroup_helper():
 def test_liven_and_staff_ops_and_schema():
     sql = open(os.path.join(ROOT, "schema_v178.sql"), encoding="utf-8").read()
     assert "community_node_members" in sql and "role" in sql
-    ow = open(os.path.join(ROOT, "services", "op_worker.py"), encoding="utf-8").read()
+    ow = worker_source()
     for op in ("community_liven", "community_set_staff"):
         assert op_worker.handler_for(op) is not None
     assert "async def _exec_community_liven" in ow

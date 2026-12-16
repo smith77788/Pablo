@@ -22,6 +22,7 @@ import ast
 import os
 
 import pytest
+from tests.worker_source import worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "services", "op_worker.py")
@@ -77,8 +78,7 @@ def _calls_before(node: ast.AST, line: int) -> list[tuple[str, int]]:
 
 @pytest.fixture(scope="module")
 def src() -> str:
-    with open(SRC, encoding="utf-8") as f:
-        return f.read()
+    return worker_source()  # ядро и драйверы (R7)
 
 
 def test_lease_is_taken_before_anything_touches_the_queue(src):

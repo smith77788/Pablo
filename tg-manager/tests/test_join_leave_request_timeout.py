@@ -27,6 +27,7 @@ import ast
 import os
 
 import pytest
+from tests.worker_source import worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -241,8 +242,7 @@ def _modules_executors_delegate_to() -> set[str]:
     Именно они продолжают путь операции: зависание внутри них стоит слота
     параллельности и арендованного флота, а не одного HTTP-ответа.
     """
-    with open(os.path.join(ROOT, "services", "op_worker.py"), encoding="utf-8") as f:
-        tree = ast.parse(f.read())
+    tree = ast.parse(worker_source())  # ядро и драйверы (R7)
     mods: set[str] = set()
     for fn in ast.walk(tree):
         if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
