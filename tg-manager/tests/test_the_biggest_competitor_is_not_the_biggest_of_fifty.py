@@ -25,9 +25,9 @@ import re
 import pytest
 
 from services import list_sort
-from tests.miniapp_source import api_function, miniapp_html
+from tests.miniapp_source import api_function, miniapp_source
 
-HTML = miniapp_html()
+HTML = miniapp_source()
 HANDLER = api_function("competitors_list")
 
 DSN = os.getenv("INFRAGRAM_TEST_DSN", "")

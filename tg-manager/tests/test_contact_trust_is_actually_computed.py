@@ -26,11 +26,11 @@ from __future__ import annotations
 
 import re
 
-from tests.miniapp_source import js_function, miniapp_html, py_function
+from tests.miniapp_source import js_function, miniapp_source, py_function
 
 
 def test_the_score_can_be_recomputed_from_the_app():
-    assert "/api/miniapp/uch/trust/update" in miniapp_html(), (
+    assert "/api/miniapp/uch/trust/update" in miniapp_source(), (
         "доверие снова нельзя пересчитать: ручка есть, нажать негде, "
         "и поле trust_score останется пустым у всех контактов")
     body = js_function("recomputeContactTrust")
@@ -42,7 +42,7 @@ def test_the_score_can_be_recomputed_from_the_app():
 
 def test_the_tool_is_in_the_hub_toolbar():
     """Инструменты хаба — закрытый список со счётчиком в заголовке."""
-    html = miniapp_html()
+    html = miniapp_source()
     assert 'onclick="recomputeContactTrust()"' in html, "инструмента нет в панели"
     m = re.search(r"ещё (\d+)</span>", html)
     assert m, "счётчик инструментов не найден"

@@ -15,6 +15,7 @@ import pytest
 
 from services import account_manager, op_worker
 from services import campaign_hub as ch
+from tests.miniapp_source import miniapp_source
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -130,7 +131,7 @@ def test_announce_goes_only_to_picked_groups(posted):
 # ── Экран и маршрут ────────────────────────────────────────────────────────
 
 def test_uni_campaign_screen_can_pick_groups():
-    html = (ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+    html = miniapp_source()
     assert 'id="ucChatScope"' in html and '<option value="pick">Выбрать группы</option>' in html
     assert "api(`/api/miniapp/campaign/chats?q=" in html
     spec = html[html.index("function _ucSpec()"):html.index("function _ucSummary(")]

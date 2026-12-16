@@ -22,6 +22,7 @@ from pathlib import Path
 import pytest
 
 from services import list_sort
+from tests.miniapp_source import miniapp_source
 
 ROOT = Path(__file__).resolve().parent.parent
 JS = (ROOT / "mini_app" / "screens" / "fleet_tools.js").read_text(encoding="utf-8")
@@ -56,7 +57,7 @@ def test_screen_and_server_have_the_same_sort_keys():
         # поэтому требуется подмножество, а не равенство. Лишний ключ —
         # поломка: экран предложил бы порядок, которого сервер не знает.
         sel_id = where.split(":", 1)[1]
-        html = (ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+        html = miniapp_source()
         i = html.index(f'<select id="{sel_id}"')
         sel = html[i:html.index("</select>", i)]
         keys = set(re.findall(r'<option value="([^"]+)"', sel))
@@ -85,7 +86,7 @@ def test_mass_cap_matches_the_screen():
 
 
 def test_every_list_has_the_tools_and_range_select():
-    html = (ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+    html = miniapp_source()
     bots = (ROOT / "mini_app" / "screens" / "bots_list.js").read_text(encoding="utf-8")
     accs = (ROOT / "mini_app" / "screens" / "accounts_list.js").read_text(encoding="utf-8")
     for kind in ("accounts", "bots", "channels", "proxies"):

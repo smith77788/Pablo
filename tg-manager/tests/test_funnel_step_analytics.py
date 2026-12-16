@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import pathlib
 from tests.miniapp_source import api_function, api_source, js_function
+from tests.miniapp_source import miniapp_source
 
 _ROOT = pathlib.Path(__file__).resolve().parent.parent
 _API = api_source()
@@ -166,7 +167,7 @@ def test_step_edit_supports_partial_update():
 
 
 def test_ui_has_step_edit_and_can_cancel():
-    ui = (_ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+    ui = miniapp_source()
     assert "editFunnelStep(" in ui and "saveFunnelStep" in ui
     assert "cancelEditFunnelStep" in ui, "из режима правки нужен выход"
     assert "method:'PATCH'" in ui
@@ -175,5 +176,5 @@ def test_ui_has_step_edit_and_can_cancel():
 def test_ui_preserves_unlisted_delay_value():
     """Задержка могла быть выставлена из бота значением не из списка — правка
     не должна молча её менять."""
-    ui = (_ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+    ui = miniapp_source()
     assert "d.add(new Option(" in ui

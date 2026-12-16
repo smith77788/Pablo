@@ -325,6 +325,7 @@ async def test_full_page_and_all_screens_fit_existing_wire_budget(client):
     assert miniapp_gzip.using_native(), "production CI must install libdeflate0"
     headers = {"Accept-Encoding": "gzip"}
     total = 0
+    sizes: dict[str, int] = {}
     for path in ["/miniapp?full=1"] + ["/miniapp/" + rel for rel in _assets() if rel.endswith(".js")]:
         response = await client.get(path, headers=headers)
         assert response.status == 200 and response.headers["Content-Encoding"] == "gzip", path
@@ -337,16 +338,16 @@ async def test_full_page_and_all_screens_fit_existing_wire_budget(client):
         full_html = path.startswith("/miniapp?")
         assert wire == miniapp_gzip.compress(expected, static_js=not full_html, full_html=full_html), path
         total += len(wire)
-    # Same ceiling as test_miniapp_minify.test_first_open_budget (owner's
-    # decision): 994 304 B predates Community OS (+33 KB) on the base.
-    # 15.12.2026: raised 993 -> 995 KB by the owner after #598.
-    # 15.12.2026: raised 995 -> 998 KB for the Community Builder multilingual
-    # module (stage 1). All growth is in the lazy screen bundle
-    # (screens/community_builder.js); the mini app's first open does not grow.
-    # 16.12.2026: raised 998 -> 1000 KB by the owner (TeleRaptor parity:
-    # proxy formats, MTProto, tdata export, .session+.json import left 3 B of
-    # headroom). Temporary: the monolith split is a separate P1 refactor.
-    assert total < 1000 * 1024, total
+        sizes["index.html" if full_html else path.removeprefix("/miniapp/")] = len(wire)
+    # Бюджет по слоям (решение владельца 16.12.2026): прежний один потолок на
+    # «страницу + все скрипты» наказывал за вынос кода в модули и поднимался
+    # десятки раз. Теперь index.html только худеет, у модулей свои потолки,
+    # сумма — под потолком слоёв (deploy/scripts/miniapp_layer_budget.py).
+    from deploy.scripts.miniapp_layer_budget import STAMP_SLACK, check, load
+
+    bad = check(sizes, load(), index_slack=STAMP_SLACK)
+    assert not bad, "бюджет мини-аппа по слоям превышен:\n" + "\n".join(bad)
+    assert total == sum(sizes.values())
 
 
 def test_gzip_releases_native_state_and_preserves_embedded_nul_in_parallel():

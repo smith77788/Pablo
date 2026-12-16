@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from tests.miniapp_source import miniapp_source
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = (ROOT / "services" / "contacts_hub" / "repository.py").read_text(encoding="utf-8")
@@ -46,5 +47,5 @@ def test_read_paths_apply_parser():
 
 def test_frontend_guards_phones_array():
     """Фронт защищён от не-массива: Array.isArray перед .join (двойная защита)."""
-    html = (ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+    html = miniapp_source()
     assert "Array.isArray(c.phones)" in html, "нет защиты .join на карточке контакта"

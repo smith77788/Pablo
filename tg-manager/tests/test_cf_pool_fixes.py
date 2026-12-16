@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 from tests.miniapp_source import api_function, api_source
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -52,7 +53,7 @@ def test_worker_url_uses_subdomain_and_enables_route():
 
 def test_cf_pool_ui_button_wired():
     """Кнопка деплоя пула должна существовать и звать реальный роут (не только curl)."""
-    ui = _read("mini_app/index.html")
+    ui = miniapp_source()
     assert "deployCfPool" in ui and "loadCfPoolStatus" in ui
     assert "/api/miniapp/cf/pool/deploy" in ui and "/api/miniapp/cf/pool/status" in ui
     api = api_source()
@@ -100,7 +101,7 @@ def test_cf_credentials_in_app_no_railway():
     # статус не отдаёт токен наружу (только флаги)
     st = api_function("cf_pool_status")
     assert "has_token" in st and "api_token" not in st.split("credentials")[1][:200]
-    ui = _read("mini_app/index.html")
+    ui = miniapp_source()
     assert "saveCfCreds" in ui and "/api/miniapp/cf/credentials" in ui
     assert 'type="password" id="cfToken"' in ui  # токен вводится как пароль
 
@@ -163,7 +164,7 @@ def test_deploy_errors_are_surfaced_not_swallowed():
     assert '_cf_deploy_last' in dep and 'res.get("errors"' in dep
     st = api_function("cf_pool_status")
     assert "_cf_deploy_last" in st and '"last_deploy"' in st
-    ui = _read("mini_app/index.html")
+    ui = miniapp_source()
     assert "last_deploy" in ui and "Деплой не удался" in ui
 
 
@@ -177,7 +178,7 @@ def test_deploy_auto_count_by_active_accounts():
     dep = api_function("cf_pool_deploy")
     assert "count_relay_targets" in dep
     assert "'auto'" in dep and "relay_needed" in dep
-    ui = _read("mini_app/index.html")
+    ui = miniapp_source()
     assert "relay_needed" in ui and "cfAutoHint" in ui
 
 
@@ -200,7 +201,7 @@ def test_worker_health_and_check_pool():
     api = api_source()
     assert "async def cf_pool_check" in api
     assert 'add_post("/api/miniapp/cf/pool/check", cf_pool_check)' in api
-    ui = _read("mini_app/index.html")
+    ui = miniapp_source()
     assert "checkCfWorkers" in ui and "/api/miniapp/cf/pool/check" in ui
 
 
@@ -211,7 +212,7 @@ def test_worker_reports_real_egress_ip():
     assert "cdn-cgi/trace" in cf and "ip=" in cf
     seg = cf[cf.index("async def check_pool"):cf.index("async def get_pool_status")]
     assert '"unique_ips"' in seg and '"ips"' in seg
-    ui = _read("mini_app/index.html")
+    ui = miniapp_source()
     assert "unique_ips" in ui
 
 
@@ -228,7 +229,7 @@ def test_pool_lifecycle_ops_exist():
     for route in ('add_post("/api/miniapp/cf/pool/assign", cf_pool_assign)',
                   'add_post("/api/miniapp/cf/pool/clear", cf_pool_clear)'):
         assert route in api, route
-    ui = _read("mini_app/index.html")
+    ui = miniapp_source()
     assert "assignCfRelay" in ui and "clearCfPool" in ui
 
 
@@ -255,7 +256,7 @@ def test_isolation_audit_is_relay_aware():
     assert '"on_relay"' in seg and '"relay_shared_groups"' in seg
     # «голые» = ни прокси, ни релея
     assert "not a.get(\"proxy_url\") and not a.get(\"cf_relay_url\")" in seg
-    ui = _read("mini_app/index.html")
+    ui = miniapp_source()
     assert "on_relay" in ui and "relay_shared_groups" in ui
 
 

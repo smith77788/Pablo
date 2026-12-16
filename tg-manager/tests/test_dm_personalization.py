@@ -19,6 +19,7 @@ from services.dm_engine import (
     template_uses_personalization,
 )
 from tests.miniapp_source import api_source
+from tests.miniapp_source import miniapp_source
 
 _ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -130,7 +131,7 @@ def test_all_audience_queries_select_first_name():
 
 
 def test_ui_preview_matches_engine_order():
-    ui = (_ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+    ui = miniapp_source()
     assert "{name\\}/g, 'Иван'" in ui or "\\{name\\}/g" in ui, (
         "предпросмотр обязан подставлять имя до spintax, иначе показывает «name»"
     )
@@ -141,7 +142,7 @@ def test_ui_preview_matches_engine_order():
 def test_name_fallback_is_settable_end_to_end():
     """Движок читал params.name_fallback, но задать его было нечем — настройка
     без ввода. Проверяем весь путь: поле → создание → правка → движок."""
-    ui = (_ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+    ui = miniapp_source()
     api = api_source()
     src = (_ROOT / "services" / "dm_engine.py").read_text(encoding="utf-8")
     assert 'id="cmpNameFb"' in ui, "нет поля ввода"

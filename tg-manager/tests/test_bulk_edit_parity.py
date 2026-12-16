@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 from tests.miniapp_source import api_source
+from tests.miniapp_source import miniapp_source
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -109,7 +110,7 @@ def test_bots_not_enumerated_like_in_bot():
 
 def test_frontend_field_lists_match_backend():
     """UI не должен предлагать поле, которое бэкенд отвергнет."""
-    html = INDEX.read_text(encoding="utf-8")
+    html = miniapp_source()
     m = re.search(r"const BE_FIELDS\s*=\s*\{(.*?)\n\};", html, re.DOTALL)
     assert m, "BE_FIELDS не найден"
     block = m.group(1)
@@ -126,14 +127,14 @@ def test_frontend_field_lists_match_backend():
 def test_username_coordination_warning_shown():
     """username автонумеруется у всех аккаунтов — это координационная сигнатура,
     пользователь должен знать об этом до запуска."""
-    html = INDEX.read_text(encoding="utf-8")
+    html = miniapp_source()
     assert "'profile:username'" in html, "нет подсказки для username"
     m = re.search(r"'profile:username':\s*'([^']+)'", html)
     assert m and "сигнатура" in m.group(1), "предупреждение должно объяснять риск"
 
 
 def test_confirm_before_applying():
-    html = INDEX.read_text(encoding="utf-8")
+    html = miniapp_source()
     m = re.search(r"async function submitBulkEdit\(\)\s*\{.*?\n\}", html, re.DOTALL)
     assert m and "askConfirm" in m.group(0), "массовое изменение требует подтверждения"
     assert "pollOpResult" in m.group(0), "итог операции должен доводиться до пользователя"

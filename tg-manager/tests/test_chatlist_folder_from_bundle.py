@@ -11,10 +11,11 @@ from __future__ import annotations
 import ast
 import pathlib
 from tests.miniapp_source import api_source
+from tests.miniapp_source import miniapp_source
 
 _ROOT = pathlib.Path(__file__).resolve().parent.parent
 _API = api_source()
-_UI = (_ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+_UI = miniapp_source()
 
 
 def _func_src(src: str, name: str) -> str:

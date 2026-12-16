@@ -20,6 +20,7 @@ import pytest
 
 from database import db
 from services import tg_block
+from tests.miniapp_source import miniapp_source
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -365,7 +366,7 @@ def test_schema_adds_block_columns_and_waves():
 
 
 def test_channels_screen_shows_block_and_wave():
-    html = open(os.path.join(_ROOT, "mini_app", "index.html"), encoding="utf-8").read()
+    html = miniapp_source()
     assert 'id="chBlocks"' in html and "function renderChBlocks(" in html
     assert "renderChBlocks(d.blocks)" in html
     assert "Заблокирован Telegram" in html
@@ -466,7 +467,7 @@ def test_creation_hands_over_the_channel():
 
 
 def test_screen_offers_replacement_button():
-    html = open(os.path.join(_ROOT, "mini_app", "index.html"), encoding="utf-8").read()
+    html = miniapp_source()
     assert "async function replaceBlockedChannel(" in html
     assert "/replace'" in html and "confirm:true" in html
     assert "askConfirm(" in html.split("async function replaceBlockedChannel(")[1][:400]

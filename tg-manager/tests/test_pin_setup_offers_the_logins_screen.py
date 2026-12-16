@@ -5,7 +5,8 @@
 Раньше мини-апп показывал только текст ошибки, и раздел «Мои входы» человек
 искал сам. Теперь api() предлагает открыть его сразу.
 
-Проверка — настоящий текст api()/_apiRaw() из index.html в node с поддельным
+Проверка — настоящий текст api()/_apiRaw() из index.html и pinSetupError() из
+модуля экрана «Мои входы» в node с поддельным
 fetch: что спрашивается, куда ведёт согласие и что остаётся при отказе.
 """
 from __future__ import annotations
@@ -16,7 +17,7 @@ import subprocess
 
 import pytest
 
-from tests.miniapp_source import miniapp_html
+from tests.miniapp_source import miniapp_html, miniapp_source
 
 pytestmark = pytest.mark.skipif(not shutil.which("node"), reason="нет node")
 
@@ -61,7 +62,10 @@ _TEXT = "Сначала настройте код Infragram в разделе «
 
 def _run(status: int, body: dict, agree: bool) -> dict:
     html = miniapp_html()
-    code = _fn(html, "async function api(") + _fn(html, "async function _apiRaw(")
+    # Предложение «Мои входы» живёт в модуле рядом с openDevices (монолит
+    # index.html только худеет) — берём его из общего источника мини-аппа.
+    code = (_fn(html, "async function api(") + _fn(html, "async function _apiRaw(")
+            + _fn(miniapp_source(), "async function pinSetupError("))
     out = subprocess.run(["node", "-e", _HARNESS], input=json.dumps(
         {"code": code, "status": status, "body": body, "agree": agree}),
         capture_output=True, text=True, timeout=60, check=True)

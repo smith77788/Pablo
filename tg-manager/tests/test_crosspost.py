@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 from services import op_worker
 from tests.miniapp_source import api_function, api_source
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -86,7 +87,7 @@ def test_endpoints_through_bus_and_routes():
 
 
 def test_frontend_crosspost_ui():
-    html = open(os.path.join(ROOT, "mini_app", "index.html"), encoding="utf-8").read()
+    html = miniapp_source()
     assert "function loadCrosspost" in html
     assert "function runCrosspost" in html
     assert "/api/miniapp/crosspost/links" in html

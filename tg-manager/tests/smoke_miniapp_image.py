@@ -34,6 +34,7 @@ async def _verify() -> None:
     assert len(screens) > 10, "screen bundles missing from image"
     paths = ["/miniapp?full=1", *[f"/miniapp/screens/{p.name}" for p in screens]]
     total = 0
+    sizes: dict[str, int] = {}
     async with TestClient(TestServer(_static_app()), auto_decompress=False) as client:
         for path in [*paths, "/miniapp/ui_kit.css"]:
             async with client.get(path, headers={"Accept-Encoding": "gzip"}) as res:
@@ -55,15 +56,17 @@ async def _verify() -> None:
                 assert res.status == 304 and not await res.read(), path
             if not path.endswith(".css"):
                 total += len(packed)
-    # Same ceiling as the budget tests (test_miniapp_minify.py). Raised to 998 KB
-    # on 15.12.2026 for the Community Builder multilingual module (stage 1): the
-    # language picker, config/section translation and language versions push this
-    # wire budget to ~1 020 519 B here. All growth is in the lazy screen bundle
-    # (screens/community_builder.js), so the mini app's first open does not grow.
-    # Raised to 999 KB on 15.12.2026 for stage 2 (the "create a group for me"
-    # wizard): auto-creating a forum supergroup with the bot as admin adds wire,
-    # this smoke measures ~1 021 254 B. Growth stays in the lazy screen bundle.
-    assert total < 1000 * 1024, f"full page and JS wire budget exceeded: {total}"
+                sizes["index.html" if path.startswith("/miniapp?") else path.removeprefix("/miniapp/")] = len(packed)
+    # Бюджет по слоям (решение владельца 16.12.2026) вместо одного общего
+    # потолка «вся страница + все скрипты < N КБ», который поднимали десятки раз:
+    # index.html только худеет, у каждого модуля свой потолок, сумма — под
+    # общим потолком слоёв. Описание и числа — deploy/scripts/miniapp_layer_budget.py
+    # и deploy/miniapp_budget.json. Отдача страницы несёт отметки версий
+    # `?v=…`, которых нет в исходнике, — на них допуск STAMP_SLACK.
+    from deploy.scripts.miniapp_layer_budget import STAMP_SLACK, check, load
+
+    bad = check(sizes, load(), index_slack=STAMP_SLACK)
+    assert not bad, "бюджет мини-аппа по слоям превышен:\n" + "\n".join(bad)
     print(f"Packaged static routes: {len(paths) + 1} assets, {total} gzip bytes (full page + JS)")
 
 

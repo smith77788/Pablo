@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import pathlib
 import re
+from tests.miniapp_source import miniapp_source
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 _INDEX = ROOT / "mini_app" / "index.html"
@@ -41,7 +42,7 @@ _WITH_DASH = re.compile(r"\$\{([A-Z_]+)\[([a-z]+)\.([a-z_]+)\]\|\|\2\.\3\|\|")
 
 
 def _sources() -> list[tuple[str, str]]:
-    out = [(_INDEX.name, _INDEX.read_text(encoding="utf-8"))]
+    out = [(_INDEX.name, miniapp_source())]
     out += [(f.name, f.read_text(encoding="utf-8")) for f in sorted(_SCREENS.glob("*.js"))]
     return out
 
@@ -67,7 +68,7 @@ def test_the_measure_still_sees_the_shape_it_forbids():
 
 def test_the_fixed_shape_is_actually_in_the_app():
     """Исправление не должно быть «удалили оборот вместе с подписью»."""
-    src = _INDEX.read_text(encoding="utf-8")
+    src = miniapp_source()
     n = len(_WITH_DASH.findall(src))
     assert n >= 15, (
         f"оборотов с честным запасным вариантом осталось {n} — похоже, их не "

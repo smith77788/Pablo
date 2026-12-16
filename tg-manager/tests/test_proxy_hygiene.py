@@ -11,6 +11,7 @@ import os
 from services.proxy_hygiene import (
     proxy_is_dead, can_delete_safely, is_dead_removable, mask_proxy_url,
 )
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -76,7 +77,7 @@ def test_endpoints_routes_and_ui_wired():
     assert "is_alive IS FALSE" in cseg and "NOT EXISTS" in cseg
     assert 'add_post("/api/miniapp/proxy/cleanup_dead", proxy_cleanup_dead)' in api
     assert 'add_get("/api/miniapp/proxy/export", proxy_export)' in api
-    ui = _read("mini_app/index.html")
+    ui = miniapp_source()
     assert "exportProxies" in ui and "cleanupDeadProxies" in ui
     assert "/api/miniapp/proxy/cleanup_dead" in ui and "/api/miniapp/proxy/export" in ui
 
@@ -90,5 +91,5 @@ def test_proxy_stats_masks_and_enriches():
     assert 'r["proxy_url"][:30]' not in seg  # старый баг (показ шифротекста) устранён
     # durable-здоровье и назначение обогащены
     assert "is_alive" in seg and "last_check" in seg and "assigned" in seg
-    ui = _read("mini_app/index.html")
+    ui = miniapp_source()
     assert "toggleProxyStats" in ui and "/api/miniapp/proxy_stats" in ui

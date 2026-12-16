@@ -37,6 +37,7 @@ import sys  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from miniapp_source import api_function  # noqa: E402
+from tests.miniapp_source import miniapp_source
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
@@ -46,7 +47,7 @@ live = pytest.mark.skipif(not DSN, reason="нужен живой Postgres: INFRA
 # Монолит читаем через помощника слоя, а не по пути: храповик
 # tests/test_tests_do_not_pin_the_monolith.py запрещает прибивать путь.
 SAVE = api_function("user_settings_save")
-HTML = (ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+HTML = miniapp_source()
 
 
 def test_the_migration_exists():

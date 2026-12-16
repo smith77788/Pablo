@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import os
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -28,7 +29,7 @@ def test_detail_returns_security_block():
 
 
 def test_card_renders_security_signals():
-    html = _src("mini_app/index.html")
+    html = miniapp_source()
     card = html[html.index("function buildAccDetail("):]
     card = card[:card.index("\nfunction ", 1)]
     assert "UI.resourceFold('Безопасность аккаунта'" in card and "securityHtml, Boolean(" in card, (
@@ -41,7 +42,7 @@ def test_card_renders_security_signals():
 
 
 def test_security_warns_when_2fa_password_not_saved():
-    html = _src("mini_app/index.html")
+    html = miniapp_source()
     card = html[html.index("function buildAccDetail("):]
     card = card[:card.index("\nfunction ", 1)]
     # Опасное состояние: 2FA есть, но пароль у нас не сохранён — аккаунт не вернуть.

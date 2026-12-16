@@ -1,8 +1,9 @@
 """Массовая отмена и повтор операций и сбой сводки показывали сырой текст
 исключения (английский «Failed to fetch» и подобное). Теперь через errRu."""
 from pathlib import Path
+from tests.miniapp_source import miniapp_source
 
-SRC = (Path(__file__).resolve().parents[1] / "mini_app/index.html").read_text(encoding="utf-8")
+SRC = miniapp_source()
 
 
 def test_no_raw_error_text_left():

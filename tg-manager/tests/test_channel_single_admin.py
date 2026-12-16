@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -35,7 +36,7 @@ def test_username_resolver_exists():
 
 
 def test_frontend_offers_fleet_account_or_username():
-    html = _src("mini_app/index.html")
+    html = miniapp_source()
     fn = html[html.index("async function promoteChannel("):]
     fn = fn[:fn.index("async function promoteChannelAll(")]
     assert "Один аккаунт флота" in fn and "По @юзернейму" in fn and "Весь флот" in fn

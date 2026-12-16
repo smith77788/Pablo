@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 from types import SimpleNamespace as N
+from tests.miniapp_source import miniapp_source
 
 ROOT = Path(__file__).resolve().parents[1]
 MAIN = (ROOT / "main.py").read_text(encoding="utf-8")
@@ -17,7 +18,7 @@ MAIN = (ROOT / "main.py").read_text(encoding="utf-8")
 API = "\n".join(f.read_text(encoding="utf-8")
        for f in sorted((ROOT / "services").glob("mini_app*.py")))
 HANDLER = (ROOT / "bot" / "handlers" / "business_vault.py").read_text(encoding="utf-8")
-HTML = (ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+HTML = miniapp_source()
 VAULT_JS = (Path(__file__).resolve().parents[1] / "mini_app/screens/vault_dialogs.js").read_text(encoding="utf-8")
 
 

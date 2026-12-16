@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+from tests.miniapp_source import miniapp_source
 
 
 class _RecordingPool:
@@ -254,8 +255,7 @@ def test_screen_has_refresh_button():
     идёт раз в несколько часов, а список нужен свежим сейчас."""
     import pathlib
 
-    html = (pathlib.Path(__file__).resolve().parents[1]
-            / "mini_app" / "index.html").read_text(encoding="utf-8")
+    html = miniapp_source()
     assert "refreshChannelsMeta()" in html, "нет кнопки обновления списка каналов"
     assert "async function refreshChannelsMeta" in html, "кнопка ведёт в никуда"
     assert '"prune":false' in html.replace(" ", "") or "prune:false" in html.replace(" ", ""), \

@@ -11,6 +11,7 @@ import os
 from datetime import datetime, timedelta, timezone
 
 from services import owner_guard as og
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -100,7 +101,7 @@ def test_routes_and_frontend_are_wired():
     snap = _src("tests/miniapp_routes_snapshot.txt")
     assert "POST /api/miniapp/owner/guard/verify" in snap
 
-    html = _src("mini_app/index.html")
+    html = miniapp_source()
     assert "function ownGuardHtml" in html and "function askOwnerPin" in html
     # api() сам спрашивает код на need_pin и повторяет запрос — опасные ручки
     # не правятся поимённо.

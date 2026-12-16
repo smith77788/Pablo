@@ -25,6 +25,7 @@ import os
 import re
 
 import pytest
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -122,7 +123,7 @@ def test_publish_repeat_count_reaches_the_operation(monkeypatch):
 
 
 def test_publish_screen_sends_the_new_settings():
-    html = _read("mini_app/index.html")
+    html = miniapp_source()
     for key in ("payload.media_prompt", "payload.require_media", "payload.repeat_count"):
         assert key in html, key
     for el in ('id="mpImagePrompt"', 'id="mpImageRequired"', 'id="mpRepeatCount"'):
@@ -179,7 +180,7 @@ def test_spread_outside_the_list_is_ignored(monkeypatch):
 
 
 def test_boost_screen_sends_the_new_settings():
-    html = _read("mini_app/index.html")
+    html = miniapp_source()
     body = _js_fn(html, "submitBoost")
     assert "payload.emojis" in body and "payload.spread_minutes" in body
     # 👍 больше не подставляется молча, когда выбран разнобой.
@@ -234,7 +235,7 @@ def test_account_check_without_a_choice_stays_full(monkeypatch):
 
 
 def test_account_check_screen_offers_the_choice():
-    html = _read("mini_app/index.html")
+    html = miniapp_source()
     body = _js_fn(html, "massCheckAccounts")
     assert "askChoice(" in body and "spambot: mode === 'full'" in body
 

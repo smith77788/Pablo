@@ -12,6 +12,7 @@ import asyncio
 import os
 
 from services import virtual_layer as V
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -109,7 +110,7 @@ def test_entity_history_marks_expired_state():
 # ── экран: объяснение + прямые действия ───────────────────────────────────────
 
 def test_screen_is_self_explaining_and_actionable():
-    html = open(os.path.join(ROOT, "mini_app", "index.html"), encoding="utf-8").read()
+    html = miniapp_source()
     # пояснение «как читать»
     assert "Как читать этот экран" in html
     # полная лестница из d.ladder (а не только непустые ступени)

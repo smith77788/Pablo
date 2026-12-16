@@ -17,6 +17,7 @@ from pathlib import Path
 
 from services import mini_app_api
 from tests.miniapp_source import api_source
+from tests.miniapp_source import miniapp_source
 
 
 def _api_src() -> str:
@@ -24,7 +25,7 @@ def _api_src() -> str:
 
 
 def _index() -> str:
-    return (Path(__file__).resolve().parent.parent / "mini_app" / "index.html").read_text(encoding="utf-8")
+    return miniapp_source()
 
 
 def test_import_route_registered_and_wired():

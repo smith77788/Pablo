@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 
 from services import fleet_governor as fg
+from tests.miniapp_source import miniapp_source
 
 
 def test_multiplier_steps():
@@ -119,8 +120,7 @@ def test_governor_bar_prints_no_undefined():
     """
     import pathlib
     import re
-    html = (pathlib.Path(__file__).resolve().parents[1]
-            / "mini_app" / "index.html").read_text(encoding="utf-8")
+    html = miniapp_source()
     i = html.index("async function loadGovernorBar(")
     # искать следующее объявление надо ПОСЛЕ заголовка, иначе regex
     # совпадёт с ним же и срез окажется пустым (тест был бы вечно зелёным).

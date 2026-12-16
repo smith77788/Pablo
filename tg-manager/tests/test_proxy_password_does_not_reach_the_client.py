@@ -43,6 +43,7 @@ from aiohttp import web
 from services import mini_app_api as M
 from services import session_importer as SI
 from tests.miniapp_source import api_function, api_source
+from tests.miniapp_source import miniapp_source
 
 ROOT = Path(__file__).resolve().parents[1]
 INDEX = ROOT / "mini_app" / "index.html"
@@ -225,7 +226,7 @@ def test_the_api_ignores_a_client_address_when_an_id_is_given():
 # ── Экран ────────────────────────────────────────────────────────────────────
 
 def test_the_screen_keeps_no_proxy_address():
-    html = INDEX.read_text(encoding="utf-8")
+    html = miniapp_source()
     assert "dataset.url=p.proxy_url" not in html, (
         "выпадашка снова прячет полный адрес прокси в разметке страницы")
 
@@ -252,7 +253,7 @@ def _js_function(html: str, signature: str) -> str:
 
 
 def test_the_screen_sends_only_the_id_for_a_saved_proxy():
-    html = INDEX.read_text(encoding="utf-8")
+    html = miniapp_source()
     body = _js_function(html, "async function submitAccImport()")
     assert "dataset" not in body, (
         "адрес выбранного прокси снова уходит на сервер из разметки")
@@ -263,5 +264,5 @@ def test_the_screen_sends_only_the_id_for_a_saved_proxy():
 
 def test_the_screen_still_shows_the_host():
     """Маскировка не должна оставить список прокси без имён."""
-    html = INDEX.read_text(encoding="utf-8")
+    html = miniapp_source()
     assert html.count("(p.proxy_url||'').split('@').pop()") >= 3

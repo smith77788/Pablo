@@ -27,6 +27,7 @@ from services import op_quick_actions as qa  # noqa: E402
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 from tests.miniapp_source import js_function
+from tests.miniapp_source import miniapp_source
 
 
 def _src(rel: str) -> str:
@@ -214,7 +215,7 @@ def test_miniapp_quick_actions_carry_chain_steps():
 
 
 def test_miniapp_functions_and_screens_exist():
-    ui = _src("mini_app/index.html")
+    ui = miniapp_source()
     for fn in ("openChainStep", "launchChainStep"):
         assert re.search(r"function\s+" + fn + r"\s*\(", ui), fn
     assert "/api/miniapp/op_chain/launch" in _func_src(_src("services/mini_app_api.py"),

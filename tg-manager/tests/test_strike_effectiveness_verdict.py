@@ -28,10 +28,11 @@ from pathlib import Path
 from services import mini_app_api
 from services.strike_engine import StrikeResult, _strike_effectiveness_verdict, format_strike_summary
 from tests.miniapp_source import api_source
+from tests.miniapp_source import miniapp_source
 
 
 def _index_html() -> str:
-    return (Path(__file__).resolve().parent.parent / "mini_app" / "index.html").read_text(encoding="utf-8")
+    return miniapp_source()
 
 
 def test_verdict_warns_when_target_survives_and_no_legal_vector():

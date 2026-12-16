@@ -28,6 +28,7 @@ import os
 import pytest
 
 from services.security import selection_ids
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -134,8 +135,8 @@ def test_selected_bots_reach_the_operation(monkeypatch):
 
 
 def test_cloner_screen_sends_all_by_omitting_the_list():
-    with open(os.path.join(ROOT, "mini_app", "index.html"), encoding="utf-8") as f:
-        html = f.read()
+    if True:
+        html = miniapp_source()
     i = html.index("'/api/miniapp/content_cloner/submit'")
     near = html[i - 600:i + 200]
     assert "toAll ? [] : picked" not in near, "экран клонера снова шлёт [] как «во все»"

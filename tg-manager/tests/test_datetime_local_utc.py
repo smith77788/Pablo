@@ -18,12 +18,13 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from tests.miniapp_source import miniapp_source
 
 INDEX = Path(__file__).resolve().parents[1] / "mini_app" / "index.html"
 
 
 def _html() -> str:
-    return INDEX.read_text(encoding="utf-8")
+    return miniapp_source()
 
 
 def _fn(name: str) -> str:

@@ -164,9 +164,8 @@ def test_a_refusal_is_written_in_russian():
 
 def test_the_screen_has_the_door():
     """Движок без двери — это функция, о которой владелец не узнает."""
-    import pathlib
-    root = pathlib.Path(__file__).resolve().parents[1]
-    html = (root / "mini_app" / "index.html").read_text(encoding="utf-8")
+    from tests.miniapp_source import app_html
+    html = app_html()
     assert "/api/miniapp/broadcast/ab_test" in html, (
         "у A/B-рассылки снова нет двери на экране")
     assert "bcastTextB" in html, "нет поля второго варианта текста"

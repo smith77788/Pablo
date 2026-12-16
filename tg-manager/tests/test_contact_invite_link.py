@@ -17,6 +17,7 @@ import os
 from services.contact_invite_link import contact_target_candidates
 
 from tests.miniapp_source import api_function, py_function
+from tests.miniapp_source import miniapp_source
 
 
 # Весь API-слой мини-аппа: ручки контактов вынесены из 25-тысячестрочного
@@ -130,7 +131,7 @@ def test_mini_app_endpoints_registered_and_wired():
 def test_mini_app_ui_wired_into_contact_detail():
     """Ровно одна строка в openContactDetail подключает новую секцию — не
     трогает основной рендер карточки (минимальный отпечаток в index.html)."""
-    html = _read("mini_app/index.html")
+    html = miniapp_source()
     assert '<script src="screens/contact_invite_link.js"></script>' in html
     i_db = html.index('<script src="screens/dashboard.js">')
     i_cil = html.index('<script src="screens/contact_invite_link.js">')

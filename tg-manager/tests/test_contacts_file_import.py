@@ -18,6 +18,7 @@ import io
 import os
 
 from services.contacts_hub import file_import as fi
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -151,7 +152,7 @@ def test_worker_executor_parses_imports_and_chains_push():
 
 
 def test_frontend_import_is_background():
-    html = _src("mini_app/index.html")
+    html = miniapp_source()
     assert "importContactsFile()" in html
     assert "async function _doImportContacts(" in html
     assert "/api/miniapp/uch/import" in html

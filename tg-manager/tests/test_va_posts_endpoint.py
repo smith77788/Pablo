@@ -13,14 +13,14 @@ import pytest
 
 from services.mini_app_api import va_post_link
 from tests.miniapp_source import api_source
+from tests.miniapp_source import miniapp_source
 
 
 # ── Фронт: экран постов и переход в канал ─────────────────────────────────────
 
 def test_frontend_posts_screen_links_to_channel():
     import pathlib
-    html = (pathlib.Path(__file__).resolve().parent.parent
-            / "mini_app" / "index.html").read_text(encoding="utf-8")
+    html = miniapp_source()
     # экран, вход и функции на месте
     assert 'id="s-va-posts"' in html, "нет экрана постов вирт.админа"
     assert 'onclick="openVaPosts()"' in html, "нет кнопки входа в посты"
