@@ -31,7 +31,11 @@ async def pool(monkeypatch):
         await pool.execute((root / name).read_text())
     await pool.execute("ALTER TABLE operation_queue ADD COLUMN scheduled_for TIMESTAMPTZ, "
                        "ADD COLUMN pause_requested BOOLEAN NOT NULL DEFAULT FALSE, "
-                       "ADD COLUMN acct_wait_since TIMESTAMPTZ")
+                       "ADD COLUMN acct_wait_since TIMESTAMPTZ, "
+                       # Итог отмены читает эти колонки (op_worker._complete_receipt_counts):
+                       # в проде их добавляют schema_v247 и schema_v426.
+                       "ADD COLUMN journal_pruned BOOLEAN NOT NULL DEFAULT FALSE, "
+                       "ADD COLUMN dead_letter_receipt_due_at TIMESTAMPTZ")
     monkeypatch.setattr(op_worker, "_announce_op_outcome", AsyncMock())
     try:
         yield pool

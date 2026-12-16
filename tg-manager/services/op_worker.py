@@ -2193,6 +2193,30 @@ async def _single_account_parked(
     return None
 
 
+@contextlib.asynccontextmanager
+async def _receipt_snapshot(pool_or_conn):
+    """Соединение для чтения итога отменённой операции.
+
+    Из пула: отдельная транзакция REPEATABLE READ только на чтение, чтобы обход
+    семьи повторов и подсчёт журнала видели один снимок.
+
+    Если вызывающий передал СВОЁ соединение (отмена внутри его транзакции, так
+    делает services/instagram_campaign.control_campaign), читать надо на нём
+    же: отдельное соединение не увидит ещё не закоммиченный status='cancelled'.
+    До 16.12.2026 здесь безусловно звался pool.acquire(), у Connection его нет,
+    и итог отмены рассылки Instagram не записывался вовсе. Уровень изоляции
+    уже начатой чужой транзакции поменять нельзя, поэтому чтение идёт в её
+    точке сохранения: строку операции вызывающий уже держит FOR UPDATE.
+    """
+    if hasattr(pool_or_conn, "acquire"):
+        async with pool_or_conn.acquire() as conn, conn.transaction(
+                isolation="repeatable_read", readonly=True):
+            yield conn
+    else:
+        async with pool_or_conn.transaction():
+            yield pool_or_conn
+
+
 async def _complete_receipt_counts(pool, op_id: int, owner_id: int) -> tuple[int, int]:
     """Read one complete, owner-scoped journal snapshot, or refuse to report."""
     fields = ("id, op_type, journal_pruned, "
@@ -2200,7 +2224,7 @@ async def _complete_receipt_counts(pool, op_id: int, owner_id: int) -> tuple[int
     budget = _obus_reg.RETRY_FAMILY_MAX
     depth_limit = _obus_reg.RETRY_CHAIN_MAX
     async with asyncio.timeout(3):
-        async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
+        async with _receipt_snapshot(pool) as conn:
             parents: set[int] = set()
             cursor = op_id
             op_type = None
@@ -4676,7 +4700,10 @@ _PARK_STALE_HEALTH_SQL = (
     "UPDATE operation_queue SET "
     "status=CASE WHEN requires_approval THEN 'waiting_approval' ELSE 'paused' END, "
     "started_at=NULL, claimed_by=NULL, acct_wait_since=NULL "
-    "WHERE id IN (SELECT id FROM operation_queue WHERE status='running' AND " + _STALE_HEALTH_OWNER_INTENT
+    # status='running' и снаружи: строка, ставшая терминальной между отбором
+    # и записью, не воскресает (tests/test_op_cancel_and_shutdown.py).
+    "WHERE status='running' "
+    "AND id IN (SELECT id FROM operation_queue WHERE status='running' AND " + _STALE_HEALTH_OWNER_INTENT
 )
 _SKIP_HEALTH_OWNER_INTENT = " AND NOT (" + _STALE_HEALTH_OWNER_INTENT + ")"
 
