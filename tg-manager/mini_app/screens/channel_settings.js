@@ -212,7 +212,7 @@ function _csRender(state, message = '', failed = false, focusKey = '') {
   }
   const publicLink = modal.querySelector('.cs-open-public');
   if (publicLink) publicLink.onclick = () => { if (_csCurrent(state)) openTgUser(s.username); };
-  modal.querySelector('#csUsername').oninput = event => { state.draft = event.target.value; };
+  modal.querySelector('#csUsername').oninput = event => { if (_csCurrent(state)) state.draft = event.target.value; };
   modal.querySelector('[data-cs-control="save-address"]').onclick = event => csSaveUsername(event.currentTarget, state);
   if (focusKey) {
     const field = [...modal.querySelectorAll('[data-cs-control]')].find(el =>

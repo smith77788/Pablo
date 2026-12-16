@@ -4,7 +4,6 @@
 это кликабельная ссылка, зовущая общий помощник openTgUser(username): внутри
 Telegram через openTelegramLink, вне — новым окном или копией.
 """
-import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]

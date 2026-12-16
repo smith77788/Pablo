@@ -4285,14 +4285,14 @@ textarea.ff-control{resize:vertical}
     <div id="botSettingsIdentity" style="overflow-wrap:anywhere"></div>
     <div class="field-note">Неизменённые поля сохранятся. Telegram может не сообщать текущее значение некоторых настроек.</div>
     <div id="botSettingsInviteBlock" style="display:none">
-    <a id="botSettingsInvite" class="btn btn-o" target="_blank" rel="noopener noreferrer" style="display:block;margin-top:8px">Пригласить людей к боту</a>
+    <a id="botSettingsInvite" onclick="return botSettingsInviteCurrent()" class="btn btn-o" target="_blank" rel="noopener noreferrer" style="display:block;margin-top:8px">Пригласить людей к боту</a>
     <div class="field-note">Приглашение доступно владельцу бота в Telegram: до 10 человек за один раз.</div>
     <button class="btn btn-s" onclick="copyBotInvite()">Скопировать ссылку приглашения</button>
     </div>
     <div id="botSettingsFields"></div>
     <div id="botSettingsStatus" role="status" aria-live="polite" style="margin:8px 0"></div>
     <div class="actions" style="display:flex;gap:8px;flex-wrap:wrap">
-      <button class="btn btn-s" onclick="openBotSettings(BOT_SETTINGS.id)">Обновить</button>
+      <button class="btn btn-s" id="botSettingsRefresh" onclick="refreshBotSettings()">Обновить</button>
       <button class="btn btn-p" id="botSettingsSave" onclick="saveBotSettings()">Применить изменения</button>
     </div>
   </div>
@@ -10901,6 +10901,7 @@ function _editorAuth() {
     _editorScope={token:TK,proof,pending:new Map()};
     if(typeof farmScopeChanged==='function') farmScopeChanged(_editorScope);
     if(typeof leadDeskScopeChanged==='function') leadDeskScopeChanged(_editorScope);
+    if(typeof botSettingsScopeChanged==='function') botSettingsScopeChanged(_editorScope);
     if(typeof channelSettingsScopeChanged==='function') channelSettingsScopeChanged(_editorScope);
   }
   return _editorScope;
@@ -11085,7 +11086,11 @@ async function _apiRaw(path, opts={}) {
     error.status = r.status;
     throw error;
   }
-  try { return await r.json(); } catch(_) { throw new Error('Сервер прислал неожиданный ответ — обновите экран'); }
+  try { return await r.json(); } catch(_) {
+    const error=new Error('Сервер прислал неожиданный ответ — обновите экран');
+    error.invalidSuccessBody=true;
+    throw error;
+  }
 }
 
 // Через сколько мс повторить ЧТЕНИЕ, или null — не повторять.
@@ -12008,6 +12013,7 @@ function closeAllModals() {
   document.getElementById('contactReview')?.close();
   closeModal('mo-factory-studio');
   closeModal('ldMbg');
+  if(document.getElementById('mo-bot-settings')?.classList.contains('show')) closeModal('mo-bot-settings');
   document.querySelectorAll('.mbg.show').forEach(el => {
     if (typeof el.dismissChoiceOnNavigation === 'function') el.dismissChoiceOnNavigation();
     else el.classList.remove('show');
@@ -13807,35 +13813,6 @@ async function reloadChannels() {
     if (!_chCurrent(generation, scope)) return;
     txt('chList', errHtml(errRu(e), 'reloadChannels()'));
   }
-}
-function renderChFilterChips() {
-  const box = document.getElementById('chFilterChips');
-  if (!box) return;
-  // Счётчики приходят с сервера по ВСЕМ видимым каналам. Пока их нет (первый
-  // кадр), показываем загруженное — но как только приедут, цифра становится
-  // настоящей, а не «сколько успело загрузиться».
-  let by;
-  if (CH_COUNTS) {
-    by = {all:CH_COUNTS.all||0, channel:CH_COUNTS.channel||0, group:CH_COUNTS.group||0,
-          mine:CH_COUNTS.mine||0, foreign:CH_COUNTS.foreign||0};
-  } else {
-    by = {all:CUR_CHANNELS.length, channel:0, group:0, mine:0, foreign:0};
-    CUR_CHANNELS.forEach(c => {
-      if (c.type==='supergroup'||c.type==='group'||c.type==='chat') by.group++; else by.channel++;
-      if (c.role==='owner') by.mine++;
-      else if (c.role==='member') by.foreign++;
-    });
-  }
-  const defs = [['all','Все',by.all], ['mine','👑 Мои',by.mine],
-                ['channel','📡 Каналы',by.channel], ['group','💬 Группы',by.group],
-                ['foreign','👤 Чужие',by.foreign]];
-  // Активный срез показываем всегда, даже если в нём ноль: иначе чип, которым
-  // его снять, исчезает с экрана, и пустой список выглядит как «каналов нет».
-  const vis = defs.filter(([k,,n]) => k==='all' || n>0 || k===CH_FILTER);
-  if (vis.length <= 1) { box.style.display='none'; box.innerHTML=''; return; }
-  box.style.display='flex';
-  box.innerHTML = vis.map(([k,lbl,n]) =>
-    `<span class="lf-chip${CH_FILTER===k?' on':''}" role="button" tabindex="0" aria-pressed="${CH_FILTER===k}" onclick="filterChannels('${k}')">${lbl} ${n}</span>`).join('');
 }
 function renderChLoadMore() {
   const box = document.getElementById('chLoadMore');
@@ -20145,6 +20122,7 @@ function askPrompt(title, opts) {
 function closeModal(id) {
   if(id==='mo-account-code') clearAccountLoginCode();
   if(id==='ldMbg' && typeof closeLeadDesk==='function') closeLeadDesk();
+  if(id==='mo-bot-settings') clearBotSettings();
   const el=document.getElementById(id);
   if(id==='mo-factory-studio' && el) {
     el.disposeFactoryStudio?.();

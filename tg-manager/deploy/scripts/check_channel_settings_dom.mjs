@@ -105,6 +105,7 @@ try {
         setHeaderColor:noop,setBackgroundColor:noop,setBottomBarColor:noop,
         HapticFeedback:{impactOccurred:noop,notificationOccurred:noop},
         showConfirm:(msg,callback)=>{ window.fixtureCsConfirm=callback; },
+        openTelegramLink:url=>{window.fixtureCsOpened=url;},
         BackButton:{show:noop,hide:noop,onClick:noop}};
       Object.defineProperty(window,'Telegram',{get:()=>({WebApp:wa}),set:noop});
       localStorage.setItem('infragram_session_token','stub');
