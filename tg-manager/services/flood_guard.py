@@ -65,8 +65,31 @@ def reset_window(bot_id: int) -> None:
     _windows.pop(bot_id, None)
 
 
+def peek_rate(bot_id: int, now: float | None = None) -> int:
+    """Текущая скорость новых подписчиков за окно БЕЗ записи. ЧИСТАЯ по эффекту:
+    только подрезает протухшие метки, ничего не добавляет. Для внешних
+    потребителей (RBU), которым нужен признак всплеска, но не регистрация."""
+    dq = _windows.get(bot_id)
+    if not dq:
+        return 0
+    t = now if now is not None else time.monotonic()
+    cutoff = t - WINDOW_SEC
+    while dq and dq[0] < cutoff:
+        dq.popleft()
+    return len(dq)
+
+
+def surge_active(bot_id: int, threshold: int, now: float | None = None) -> bool:
+    """Идёт ли сейчас всплеск по боту (скорость ≥ порога). threshold<=0 → нет."""
+    return is_attack(peek_rate(bot_id, now), threshold)
+
+
 # ── Конфиг (БД + кэш) ─────────────────────────────────────────────────────────
-_DEFAULT_CONFIG = {"mode": "off", "threshold_per_min": 30}
+# rbu_enabled/rbu_blank_description — настройки Restrict Bot Usage
+# (services/restrict_bot_usage.py); живут на той же строке, т.к. RBU опирается
+# на тот же детектор всплеска.
+_DEFAULT_CONFIG = {"mode": "off", "threshold_per_min": 30,
+                   "rbu_enabled": False, "rbu_blank_description": False}
 
 
 async def get_config(pool, bot_id: int) -> dict:
@@ -77,23 +100,32 @@ async def get_config(pool, bot_id: int) -> dict:
         return cached[0]
     try:
         r = await pool.fetchrow(
-            "SELECT mode, threshold_per_min FROM bot_flood_config WHERE bot_id=$1",
+            "SELECT mode, threshold_per_min, rbu_enabled, rbu_blank_description "
+            "FROM bot_flood_config WHERE bot_id=$1",
             bot_id)
     except Exception:
         log.debug("flood_guard.get_config: read failed bot=%s", bot_id)
         return dict(_DEFAULT_CONFIG)
     cfg = (dict(_DEFAULT_CONFIG) if not r
            else {"mode": r["mode"] or "off",
-                 "threshold_per_min": int(r["threshold_per_min"] or 30)})
+                 "threshold_per_min": int(r["threshold_per_min"] or 30),
+                 "rbu_enabled": bool(r["rbu_enabled"]),
+                 "rbu_blank_description": bool(r["rbu_blank_description"])})
     _config_cache[bot_id] = (cfg, now)
     return cfg
 
 
 async def set_config(pool, bot_id: int, owner_id: int, *, mode: str | None = None,
-                     threshold_per_min: int | None = None) -> dict:
-    """Создаёт/обновляет конфиг защиты. Инвалидирует кэш."""
+                     threshold_per_min: int | None = None,
+                     rbu_enabled: bool | None = None,
+                     rbu_blank_description: bool | None = None) -> dict:
+    """Создаёт/обновляет конфиг защиты. Инвалидирует кэш.
+
+    Не переданные поля сохраняют текущее значение (или дефолт для новой строки).
+    """
     cur = await pool.fetchrow(
-        "SELECT mode, threshold_per_min FROM bot_flood_config WHERE bot_id=$1", bot_id)
+        "SELECT mode, threshold_per_min, rbu_enabled, rbu_blank_description "
+        "FROM bot_flood_config WHERE bot_id=$1", bot_id)
     new_mode = (mode if mode in _VALID_MODES else
                 (cur["mode"] if cur else _DEFAULT_CONFIG["mode"]))
     if threshold_per_min is None:
@@ -103,18 +135,31 @@ async def set_config(pool, bot_id: int, owner_id: int, *, mode: str | None = Non
             new_thr = max(1, int(threshold_per_min))
         except (TypeError, ValueError):
             new_thr = _DEFAULT_CONFIG["threshold_per_min"]
+
+    def _pick_bool(val, key):
+        if val is not None:
+            return bool(val)
+        return bool(cur[key]) if cur else _DEFAULT_CONFIG[key]
+
+    new_rbu = _pick_bool(rbu_enabled, "rbu_enabled")
+    new_blank = _pick_bool(rbu_blank_description, "rbu_blank_description")
     r = await pool.fetchrow(
-        """INSERT INTO bot_flood_config(bot_id, owner_id, mode, threshold_per_min)
-           VALUES($1,$2,$3,$4)
+        """INSERT INTO bot_flood_config(bot_id, owner_id, mode, threshold_per_min,
+                                        rbu_enabled, rbu_blank_description)
+           VALUES($1,$2,$3,$4,$5,$6)
            ON CONFLICT (bot_id) DO UPDATE
              SET mode=EXCLUDED.mode, threshold_per_min=EXCLUDED.threshold_per_min,
+                 rbu_enabled=EXCLUDED.rbu_enabled,
+                 rbu_blank_description=EXCLUDED.rbu_blank_description,
                  updated_at=now()
-           RETURNING mode, threshold_per_min""",
-        bot_id, owner_id, new_mode, new_thr)
+           RETURNING mode, threshold_per_min, rbu_enabled, rbu_blank_description""",
+        bot_id, owner_id, new_mode, new_thr, new_rbu, new_blank)
     _config_cache.pop(bot_id, None)
-    if new_mode == "off":
+    if new_mode == "off" and not new_rbu:
         reset_window(bot_id)
-    return {"mode": r["mode"], "threshold_per_min": int(r["threshold_per_min"])}
+    return {"mode": r["mode"], "threshold_per_min": int(r["threshold_per_min"]),
+            "rbu_enabled": bool(r["rbu_enabled"]),
+            "rbu_blank_description": bool(r["rbu_blank_description"])}
 
 
 # ── Эпизоды атак ──────────────────────────────────────────────────────────────
@@ -249,7 +294,11 @@ async def handle_new_user(pool, bot_id: int, owner_id: int, user_id: int) -> dic
     try:
         cfg = await get_config(pool, bot_id)
         mode = cfg.get("mode") or "off"
+        # Окно скорости наполняем и когда штатная защита выключена, но включён
+        # RBU: ему нужен тот же признак всплеска (services/restrict_bot_usage).
         if mode == "off":
+            if cfg.get("rbu_enabled"):
+                record_new_user(bot_id)
             return neutral
         rate = record_new_user(bot_id)
         attack = is_attack(rate, cfg.get("threshold_per_min") or 0)

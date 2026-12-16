@@ -50,11 +50,11 @@ function _eoPairRow(p) {
     '<div class="row-val" style="color:' + tone.c + '">' + pct.toFixed(1) + '% · общих ' + num(p.shared || 0) + '</div>' +
     '<div style="height:5px;background:var(--sep);border-radius:3px;overflow:hidden;margin:5px 0 3px">' +
       '<div style="height:100%;width:' + w + '%;background:' + tone.c + ';border-radius:3px"></div></div>' +
-    '<div style="font-size:11px;color:var(--hint);line-height:1.35">' + tone.t + '</div>' +
+    '<div style="font-size:var(--fs-xs);color:var(--hint);line-height:1.35">' + tone.t + '</div>' +
     '<div style="display:flex;gap:6px;margin-top:7px">' +
-      '<button class="btn btn-s" style="font-size:11px;padding:5px 9px" onclick="openChannel(' +
+      '<button class="btn btn-s" style="font-size:var(--fs-xs);padding:5px 9px" onclick="openChannel(' +
         Number(p.channel_a) + ')">' + _eoShort(p.name_a) + ' →</button>' +
-      '<button class="btn btn-s" style="font-size:11px;padding:5px 9px" onclick="openChannel(' +
+      '<button class="btn btn-s" style="font-size:var(--fs-xs);padding:5px 9px" onclick="openChannel(' +
         Number(p.channel_b) + ')">' + _eoShort(p.name_b) + ' →</button>' +
     '</div></div></div>';
 }
@@ -67,7 +67,7 @@ function _eoVisiblePairs() {
 function _eoPairsHtml() {
   const list = _eoVisiblePairs();
   if (!list.length) {
-    return '<div style="padding:12px 4px;font-size:13px;color:var(--hint)">Заметных пересечений нет: ' +
+    return '<div style="padding:12px 4px;font-size:var(--fs-md);color:var(--hint)">Заметных пересечений нет: ' +
       'ни одна пара не совпадает на ' + _EO_BIG + '% и больше.</div>';
   }
   return list.map(_eoPairRow).join('');
@@ -123,20 +123,20 @@ async function openEcoOverlaps(ecoId) {
         '</div><div class="kpi-lbl">Дублей в рассылке</div></div></div>';
     if (dup) {
       h += '<div style="margin:8px 16px 0;background:var(--bg2);border-left:3px solid var(--orange,#f59e0b);' +
-        'border-radius:8px;padding:10px 12px;font-size:12px;line-height:1.45">' +
+        'border-radius:8px;padding:10px 12px;font-size:var(--fs-sm);line-height:1.45">' +
         'Лишних подписок ' + num(dup) + ': столько раз люди повторяются в разных каналах экосистемы. ' +
         'Рассылка по всем каналам придёт им по нескольку раз — это главная причина жалоб и отписок.</div>';
     }
     _eoPairs = pairs;
     h += '<div class="sec-row"><div class="sec">Пары каналов</div>' +
       '<span class="sec-btn" onclick="eoCopyReport()" role="button" tabindex="0">📋 Отчёт</span></div>' +
-      '<label style="display:flex;gap:8px;align-items:center;margin:0 16px 8px;font-size:13px">' +
+      '<label style="display:flex;gap:8px;align-items:center;margin:0 16px 8px;font-size:var(--fs-md)">' +
         '<input type="checkbox" id="eoOnlyBig"' + (_eoOnlyBig() ? ' checked' : '') +
         ' onchange="eoSetOnlyBig(this.checked)"> Только заметные (от ' + _EO_BIG + '%)</label>' +
       '<div class="lst" id="eoPairs" style="margin:0 16px">' + _eoPairsHtml() + '</div>';
     h += '<div style="display:flex;gap:8px;padding:12px 16px 20px">' +
-      '<button class="btn btn-s" style="flex:1;font-size:12px;padding:10px 6px" onclick="openMassPub()">📤 Публикация без дублей</button>' +
-      '<button class="btn btn-s" style="flex:1;font-size:12px;padding:10px 6px" onclick="goTab(\'channels\')">📡 Мои каналы</button>' +
+      '<button class="btn btn-s" style="flex:1;font-size:var(--fs-sm);padding:10px 6px" onclick="openMassPub()">📤 Публикация без дублей</button>' +
+      '<button class="btn btn-s" style="flex:1;font-size:var(--fs-sm);padding:10px 6px" onclick="goTab(\'channels\')">📡 Мои каналы</button>' +
       '</div>';
     body.innerHTML = h;
   } catch (e) {

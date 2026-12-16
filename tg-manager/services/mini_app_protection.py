@@ -889,9 +889,13 @@ def setup_routes(app: web.Application, pool) -> None:
         if not await _fg_owns(uid, bot_id):
             return _err("Не найдено", 404)
         try:
+            _rbu_en = d.get("rbu_enabled")
+            _rbu_blank = d.get("rbu_blank_description")
             cfg = await _fg.set_config(
                 pool, bot_id, uid, mode=d.get("mode"),
-                threshold_per_min=d.get("threshold_per_min"))
+                threshold_per_min=d.get("threshold_per_min"),
+                rbu_enabled=(None if _rbu_en is None else bool(_rbu_en)),
+                rbu_blank_description=(None if _rbu_blank is None else bool(_rbu_blank)))
             return _json_resp({"ok": True, "config": cfg})
         except Exception:
             log.exception("fg_set uid=%s bot=%s", uid, bot_id)

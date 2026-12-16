@@ -292,10 +292,26 @@ def _farm_tend_outcome(result: object) -> list[str]:
             ("dup", "Слотов уже занято, повтор не запускался"),
             ("bot_no_token", "Ботов без токена для публикации"),
             ("check_unavailable", "Проверок живости отложено: создатель недоступен"),
+            ("check_failed", "Проверок живости без ответа Telegram, повтор позже"),
         ):
             count = blockers.get(key)
             if type(count) is int and 0 < count <= 2**31 - 1:
                 lines.append(f"{label}: {count}.")
+    issues = result.get("tend_issues")
+    if isinstance(issues, list):
+        shown = 0
+        for item in issues[:15]:
+            if not isinstance(item, dict):
+                continue
+            title, reason = item.get("title"), item.get("reason")
+            if not (isinstance(title, str) and isinstance(reason, str) and title and reason):
+                continue
+            lines.append(f"• «{title[:60]}»: {reason[:200]}.")
+            shown += 1
+        if shown and any(isinstance(i, dict) and "некем публиковать" in str(i.get("reason"))
+                         for i in issues[:15]):
+            lines.append("Такие ресурсы отложены до следующей попытки, пустые запуски "
+                         "по ним не повторяются. Проверьте аккаунты во «Флоте».")
 
     return lines
 

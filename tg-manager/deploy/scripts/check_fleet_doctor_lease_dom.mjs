@@ -8,6 +8,7 @@ import { chromiumOf, LAUNCH } from './_chrome.mjs';
 
 const output = fs.mkdtempSync(path.join(os.tmpdir(), 'infragram-fleet-lease-dom-'));
 let browser;
+const defects = [];
 try {
   execFileSync(process.env.PYTHON || 'python3', ['-c',
     'from services.miniapp_lazy import build_dir; import sys; build_dir("mini_app", sys.argv[1])', output]);
@@ -17,6 +18,10 @@ try {
     page.setDefaultTimeout(8000);
     const errors = [], fleetRequests = [];
     let modern = false;
+    let counts = { running_ops: 1, pending_ops: 4 };
+    let delay = null;
+    let fail = false;
+    let leases = 1;
     page.on('pageerror', err => errors.push(err.message));
     await page.route('**/*', async route => {
       const req = route.request(), url = new URL(req.url());
@@ -29,12 +34,23 @@ try {
         if (url.pathname.startsWith('/api/miniapp/fleet/')) {
           fleetRequests.push([req.method(), url.pathname, url.search, req.postData()]);
         }
-        if (url.pathname === '/api/miniapp/fleet/diagnose') return route.fulfill({ json: {
-          verdict: { ok: true, text: 'Синтетическая проверка' },
-          funnel: { total: width === 320 ? 6 : 7, in_operation: modern ? 1 : 2,
-            ...(modern ? { stale_operation_flags: width === 320 ? 3 : 4 } : {}) },
-          stuck: { running_ops: 1, pending_ops: 4 },
-        } });
+        if (url.pathname === '/api/miniapp/fleet/diagnose') {
+          const snapshot = counts;
+          const failure = fail;
+          const hold = delay;
+          if (hold) {
+            delay = null;
+            hold.started();
+            await hold.until;
+          }
+          if (failure) return route.fulfill({ status: 500, json: { error: 'synthetic outage' } });
+          return route.fulfill({ json: {
+            verdict: { ok: true, text: 'Синтетическая проверка' },
+            funnel: { total: width === 320 ? 6 : 7, in_operation: modern ? leases : 2,
+              ...(modern ? { stale_operation_flags: width === 320 ? 3 : 4 } : {}) },
+            stuck: snapshot,
+          } });
+        }
         return route.fulfill({ json: { ok: true } });
       }
       const name = url.pathname.replace(/^\/miniapp\//, '') || 'index.html';
@@ -71,11 +87,65 @@ try {
     assert.equal(await label.evaluate(el => el.parentElement.hasAttribute('onclick')), false);
     await body.getByText('Старые флаги без аренды: ' + (width === 320 ? 3 : 4), { exact: true }).waitFor();
     assert.ok(await body.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'horizontal overflow');
-    assert.deepEqual(fleetRequests, Array.from({ length: 2 }, () => ['GET', '/api/miniapp/fleet/diagnose', '', null]));
+    const values = body.locator('.kpi-val');
+    counts = { running_ops: 0 };
+    await page.evaluate(() => fleetDoctorLoad());
+    async function tally(expected, stage) {
+      const actual = await values.allTextContents();
+      if (actual.join('|') !== expected.join('|'))
+        defects.push(`${width} ${stage}: have [${actual}], expected [${expected}]`);
+    }
+    await tally(['0', '—', '1'], 'missing pending, confirmed zero running');
+    if (await body.getByText('Не все показатели подтверждены.', { exact: true }).count() !== 1)
+      defects.push(`${width} missing uncertainty note`);
+
+    counts = { running_ops: '0', pending_ops: -1 };
+    leases = null;
+    await page.evaluate(() => fleetDoctorLoad());
+    await tally(['—', '—', '—'], 'malformed counts');
+    leases = 1;
+
+    let started, release;
+    const begun = new Promise(resolve => { started = resolve; });
+    delay = { started, until: new Promise(resolve => { release = resolve; }) };
+    counts = { running_ops: 0, pending_ops: 0 };
+    await page.evaluate(() => { window.lateFleet = fleetDoctorLoad(); });
+    await begun;
+    counts = { running_ops: 3, pending_ops: 0 };
+    await page.evaluate(() => fleetDoctorLoad());
+    assert.deepEqual(await values.allTextContents(), ['3', '0', '1']);
+    release();
+    await page.evaluate(() => window.lateFleet);
+    await tally(['3', '0', '1'], 'older zero snapshot retired');
+    assert.equal(await body.getByText('Не все показатели подтверждены.', { exact: true }).count(), 0);
+
+    fail = true;
+    await page.evaluate(() => fleetDoctorLoad());
+    assert.equal(await values.count(), 0);
+    await body.getByText('Повторить', { exact: false }).first().waitFor();
+    fail = false;
+    await page.evaluate(() => fleetDoctorLoad());
+    assert.deepEqual(await values.allTextContents(), ['3', '0', '1']);
+    // A failed older refresh must not replace a confirmed current snapshot.
+    let errorStarted, sendError;
+    const errorInFlight = new Promise(resolve => { errorStarted = resolve; });
+    fail = true;
+    delay = { started: errorStarted, until: new Promise(resolve => { sendError = resolve; }) };
+    await page.evaluate(() => { window.lateFleet = fleetDoctorLoad(); });
+    await errorInFlight;
+    fail = false;
+    counts = { running_ops: 5, pending_ops: 2 };
+    await page.evaluate(() => fleetDoctorLoad());
+    sendError();
+    await page.evaluate(() => window.lateFleet);
+    await tally(['5', '2', '1'], 'older failed snapshot retired');
+    assert.deepEqual(fleetRequests, Array.from({ length: 10 }, () => ['GET', '/api/miniapp/fleet/diagnose', '', null]));
     assert.deepEqual(errors, []);
-    console.log(`PASS ${width}: legacy label then distinct lease/stale data, no writes or overflow`);
+    if (!defects.some(d => d.startsWith(String(width))))
+      console.log(`PASS ${width}: zero vs unknown, older snapshot retired, error and recovery; read-only`);
     await page.close();
   }
+  assert.deepEqual(defects, []);
 } finally {
   if (browser) await browser.close();
   fs.rmSync(output, { recursive: true, force: true });

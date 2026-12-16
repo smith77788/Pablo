@@ -8,6 +8,7 @@
     "restartPolicyType": "ALWAYS",
     "restartPolicyMaxRetries": 10,
     "healthcheckPath": "/health/ready",
-    "healthcheckTimeout": 600
+    "healthcheckTimeout": 600,
+    "drainingSeconds": 45
   }
 }

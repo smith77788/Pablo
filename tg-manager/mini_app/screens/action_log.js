@@ -193,9 +193,9 @@ function _alRender() {
           <div class="li-name">${esc(title)}</div>
           <div class="li-sub">${esc(sub)}</div>
         </div>
-        ${r.op_id ? `<button class="btn btn-s" style="padding:6px 10px;font-size:12px" onclick="openOpDetail(${Number(r.op_id)})">Операция →</button>` : ''}
+        ${r.op_id ? `<button class="btn btn-s" style="padding:6px 10px;font-size:var(--fs-sm)" onclick="openOpDetail(${Number(r.op_id)})">Операция →</button>` : ''}
       </div>
-      ${r.message ? `<div style="font-size:12px;color:var(--hint);margin-top:6px;white-space:pre-line">${esc(r.message)}</div>` : ''}
+      ${r.message ? `<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:6px;white-space:pre-line">${esc(r.message)}</div>` : ''}
     </div>`;
   }).join(''));
   txt('alMore', _alMoreHtml());
@@ -227,7 +227,7 @@ function _alRenderTeam() {
   // ответ, доступ сохраняет, а владелец его не видит. Потолок назван.
   const total = (AL_MEMBERS_TOTAL != null) ? AL_MEMBERS_TOTAL : m.length;
   const cut = total > m.length
-    ? `<div style="padding:2px 16px 8px;font-size:11px;color:var(--hint)">Показано ${num(m.length)} из ${num(total)} — остальных видно в настройках пространства</div>`
+    ? `<div style="padding:2px 16px 8px;font-size:var(--fs-xs);color:var(--hint)">Показано ${num(m.length)} из ${num(total)} — остальных видно в настройках пространства</div>`
     : '';
   box.innerHTML = `<div class="sec">👥 Кто работает в пространстве · ${num(total)}</div>` + cut + `<div class="lst">` +
     m.map(p => {
