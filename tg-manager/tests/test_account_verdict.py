@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from services import account_verdict as av
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -101,7 +102,7 @@ def test_detail_card_uses_the_same_verdict():
     api = open(os.path.join(ROOT, "services", "mini_app_accounts.py"), encoding="utf-8").read()
     assert "_verdict.for_account(pool, uid, dict(acc))" in api
     assert '"verdict": verdict,' in api
-    html = open(os.path.join(ROOT, "mini_app", "index.html"), encoding="utf-8").read()
+    html = miniapp_source()
     assert "const _v = d.verdict;" in html and "accVerdictLabel(_v)" in html
 
 

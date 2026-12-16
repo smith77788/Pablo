@@ -4339,6 +4339,8 @@ _active_op_ids: set[int] = set()
 # → без этого набора GC мог бы собрать выполняющуюся операцию до завершения (тихая
 # смерть на самом критичном пути). done-callback снимает ссылку по завершении.
 _active_op_tasks: set[asyncio.Task] = set()
+# Exact positive pre-handler proof for planned handoff, tied to the Task object.
+_active_health_shutdown_claims: dict[asyncio.Task, tuple[tuple, asyncio.Event]] = {}
 _active_lock = asyncio.Lock()
 
 # Процесс получил SIGTERM и сворачивается (см. shutdown()). Поллер очереди
@@ -6273,6 +6275,7 @@ async def run(pool: asyncpg.Pool, bot: Bot) -> None:
     except Exception:
         log_exc_swallow(log, "op_worker: проверка получателя защитных алертов")
     _role = (os.getenv("INFRAGRAM_ROLE") or "all").strip().lower()
+    from services import poller_pulse as _poller_pulse
     from services.factory_dispatch_hint import listen
     from services.owner_health_hint import listen as listen_owner_health
 
@@ -6294,6 +6297,9 @@ async def run(pool: asyncpg.Pool, bot: Bot) -> None:
         # Счётчик двигается ДО работы: иначе сбой в разборе очереди заодно
         # останавливал бы и сторожей, которые в этот момент нужнее всего.
         _watchdog_tick += 1
+        # Готовность процесса-исполнителя (/health/ready в роли worker)
+        # смотрит на этот пульс: круг идёт и без аренды — процесс ждёт её.
+        _poller_pulse.beat()
         if not await _rguard.acquire_executor_lease(pool, _WORKER_ID, _role):
             if sharded_mode():
                 # ГОРИЗОНТАЛЬНЫЙ ИСПОЛНИТЕЛЬ: без лидерства операции всё равно
@@ -6694,6 +6700,7 @@ async def shutdown(
     async with _active_lock:
         op_ids = sorted(_active_op_ids)
         tasks = [t for t in _active_op_tasks if not t.done()]
+        health_claims = tuple(_active_health_shutdown_claims.items())
 
     # Даём задачам короткий шанс закончиться самим (исполнители проверяют
     # отмену между целями). Дольше ждать нельзя: платформа убьёт контейнер
@@ -6742,8 +6749,13 @@ async def shutdown(
     # тронет. Возвращаем в очередь только те, что реально оборвались. Пауза
     # выше работает и на это: операция, успевшая записать свой исход, из
     # 'running' уже вышла, и запрос ниже её не поднимет.
+    # Even a completed wrapper does not prove that its child saved its
+    # receipt: child cleanup may time out. Only a task cancelled before
+    # entering the dispatch wrapper is safe to hand off here.
+    tracked_health_ids = {claim[0] for _, (claim, _) in health_claims}
+    legacy_ids = [int(i) for i in op_ids if i not in tracked_health_ids]
     requeued = 0
-    if op_ids:
+    if legacy_ids:
         res = await _safe_execute(
             pool,
             # revive_count НЕ трогаем: это плановая остановка, а не падение.
@@ -6759,8 +6771,9 @@ async def shutdown(
                       acct_wait_since=NULL, claimed_by=NULL,
                       last_error=$2
                 WHERE id = ANY($1::bigint[]) AND status='running'
-                  AND claimed_by IS NOT DISTINCT FROM $3""",
-            [int(i) for i in op_ids],
+                  AND claimed_by IS NOT DISTINCT FROM $3
+                  AND op_type IS DISTINCT FROM 'check_accounts_health'""",
+            legacy_ids,
             op_status.REQUEUE_ON_SHUTDOWN,
             _WORKER_ID,
             log_ctx="[shutdown_requeue]",
@@ -6769,6 +6782,23 @@ async def shutdown(
             requeued = int(str(res).rsplit(" ", 1)[-1])
         except (TypeError, ValueError):
             requeued = 0
+
+    from services.account_health_verdict import NO_DEFERRED_INTENT, NO_SAVED_RECEIPT
+    for task, (claim, entered) in health_claims:
+        if entered.is_set() or not task.cancelled() or claim[3] is None:
+            continue
+        res = await _safe_execute(
+            pool,
+            """UPDATE operation_queue
+                  SET status='pending', started_at=NULL, claimed_by=NULL,
+                      done_items=0, acct_wait_since=NULL, last_error=$5
+                WHERE id=$1 AND owner_id=$2 AND claimed_by=$3 AND started_at=$4
+                  AND status='running' AND op_type='check_accounts_health'"""
+            + NO_DEFERRED_INTENT + NO_SAVED_RECEIPT,
+            *claim, op_status.REQUEUE_ON_SHUTDOWN,
+            log_ctx="[shutdown_health_handoff]",
+        )
+        requeued += int(res == "UPDATE 1")
 
     # Общие подключения аккаунтов закрыть ДО снятия аренд: иначе следующий
     # держатель аренды подключится, пока наше ещё живо.
@@ -7487,12 +7517,25 @@ async def _process_pending(pool: asyncpg.Pool, bot: Bot,
     for row in rows:
         op_id = row["id"]
         async with _active_lock:
+            # The claim query may return after shutdown has taken its snapshot.
+            # Do not start a new health wrapper in that closing process.
+            if _shutting_down and row["op_type"] == "check_accounts_health":
+                continue
             _active_op_ids.add(op_id)
         _op_started_mono[int(op_id)] = time.monotonic()
         # Имя задачи — op:<id>: по нему `_fence_lost_ops` находит задачу
         # операции, которую забрал другой исполнитель.
-        _op_task = asyncio.create_task(
-            _run_op_task_guarded(pool, bot, dict(row)), name=f"op:{op_id}")
+        if row["op_type"] == "check_accounts_health":
+            entered = asyncio.Event()
+            _op_task = asyncio.create_task(
+                _run_health_dispatch(pool, bot, dict(row), entered), name=f"op:{op_id}")
+            _active_health_shutdown_claims[_op_task] = (
+                (op_id, row["owner_id"], _WORKER_ID, row["dispatch_claimed_at"]), entered,
+            )
+            _op_task.add_done_callback(_forget_health_shutdown_claim)
+        else:
+            _op_task = asyncio.create_task(
+                _run_op_task_guarded(pool, bot, dict(row)), name=f"op:{op_id}")
         _active_op_tasks.add(_op_task)
         _op_task.add_done_callback(_active_op_tasks.discard)
         # Слот реестра снимается по done, а не только в finally корутины:
@@ -7501,6 +7544,15 @@ async def _process_pending(pool: asyncpg.Pool, bot: Bot,
         # процесса теряется до перезапуска (available_slots = max - len).
         _op_task.add_done_callback(
             lambda _t, _oid=int(op_id): _active_op_ids.discard(_oid))
+
+
+async def _run_health_dispatch(pool, bot, row, entered: asyncio.Event) -> None:
+    entered.set()
+    await _run_op_task_guarded(pool, bot, row)
+
+
+def _forget_health_shutdown_claim(task: asyncio.Task) -> None:
+    _active_health_shutdown_claims.pop(task, None)
 
 
 # ── Таблица исполнителей операций ────────────────────────────────────────────
@@ -24516,6 +24568,9 @@ async def _exec_mass_invite(
     user_refs: list[str | int] = list(params.get("user_refs") or [])
     phones: list[str] = list(params.get("phones") or [])
     batch_size: int = int(params.get("batch_size") or 5)
+    # Размер батча задал владелец (поле на экране инвайта), а не подставили
+    # умолчание. Такой батч «авто» не уменьшает: см. ветку `_pace == "auto"`.
+    _batch_explicit = bool(params.get("batch_size_explicit"))
     # Темп: множитель паузы между батчами (инвайт — самая баноопасная операция).
     _pace = params.get("pace") or "normal"
     _pace_mult = {"slow": 2.5, "normal": 1.0, "fast": 0.5}.get(_pace, 1.0)
@@ -24625,9 +24680,21 @@ async def _exec_mass_invite(
             _st = await auto_strategy(pool, owner_id)
             _pace_mult = float(_st.get("pace_mult") or 1.0)
             _batch_delay = 3.0 * _pace_mult
-            if _st.get("batch_size"):
-                batch_size = min(batch_size, int(_st["batch_size"]))
             _auto_reason = str(_st.get("reason") or "")
+            if _st.get("batch_size"):
+                if not _batch_explicit:
+                    batch_size = min(batch_size, int(_st["batch_size"]))
+                elif int(_st["batch_size"]) < batch_size:
+                    # Владелец сам задал размер батча — он и действует. Раньше
+                    # «авто» молча резало его до 1 после трёх флудов по флоту
+                    # за день (то есть почти каждый день у большого флота), и
+                    # аккаунт приглашал по одному при батче 10 на экране.
+                    # Темп «авто» по-прежнему тормозит паузами, а живые флуды
+                    # по-прежнему уводят аккаунт в паузу.
+                    log.info("mass_invite op=%d: авто предлагает батч %s, оставлен "
+                             "заданный владельцем %d", op_id, _st["batch_size"],
+                             batch_size)
+                    _auto_reason += f"; размер батча — ваш ({batch_size})"
             log.info("mass_invite op=%d: авто-стратегия ×%.2f, батч %d (%s)",
                      op_id, _pace_mult, batch_size, _auto_reason)
         except Exception:
@@ -28014,6 +28081,7 @@ async def _exec_content_clone(
     params: dict,
 ) -> dict:
     """Клонирует сообщения из канала-источника в список каналов-целей."""
+    from services import clone_rules
     from services.content_cloner_engine import clone_to_channel, get_last_msg_ids
 
     source_ref: str = params.get("source_ref", "")
@@ -28025,6 +28093,17 @@ async def _exec_content_clone(
 
     if not source_ref or not target_refs:
         return {"status": "failed", "summary": "⚠️ Не указан источник или цели"}
+    # Правила клонирования (R9): замены, своя ссылка, пропуск, тема, перевод.
+    try:
+        rules = clone_rules.normalize_rules(params.get("rules"))
+    except clone_rules.CloneRulesError as exc:
+        return {"status": "failed", "summary": f"⚠️ {exc}"}
+    if rules and mode != "copy":
+        return {"status": "failed",
+                "summary": "⚠️ Правила клонирования работают только при копировании"}
+    translate = (clone_rules.make_translator(owner_id)
+                 if rules.get("translate_to") else None)
+    rule_skipped = 0
 
     accounts = await resource_selector.select_all_active(
         pool, owner_id, include_ids=[int(_i) for _i in account_ids], min_trust_score=0.0)
@@ -28100,8 +28179,11 @@ async def _exec_content_clone(
         try:
             res = await clone_to_channel(
                 acc["session_str"], acc, source_ref, target_ref, msg_ids, mode,
+                rules=rules, translate=translate,
             )
-            if res["ok"] > 0:
+            rule_skipped += int(res.get("skipped") or 0)
+            # Все посты пропущены правилом — цель не сломана, слать было нечего.
+            if res["ok"] > 0 or (res.get("skipped") and not res["fail"]):
                 ok_count += 1
                 cloned_to.append(target_ref)
                 await _log_tgt(idx, str(target_ref), True)
@@ -28164,6 +28246,8 @@ async def _exec_content_clone(
         # Пропущенные называем прямо: иначе повтор выглядит мгновенным успехом,
         # и непонятно, отправилось что-то заново или нет.
         + (f" (из них {skip_count} уже получили в прошлый раз)" if skip_count else "")
+        + (f"\n🚫 Постов пропущено по правилу (есть ссылка): {rule_skipped}"
+           if rule_skipped else "")
         + (f"\n⚠️ Ошибок: {fail_count}" if fail_count else "")
     )
     return {

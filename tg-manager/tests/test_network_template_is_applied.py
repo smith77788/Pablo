@@ -30,6 +30,7 @@ from aiohttp import web
 from services import mini_app_api as M
 from tests.miniapp_source import api_function, miniapp_everything
 from services import network_builder as NB
+from tests.miniapp_source import miniapp_source
 
 INDEX = Path(__file__).resolve().parents[1] / "mini_app" / "index.html"
 UID = 414141
@@ -119,7 +120,7 @@ def _auth(monkeypatch):
 def test_every_offered_template_exists():
     """Экран предлагает четыре шаблона — все четыре должны быть описаны."""
     offered = set(re.findall(r'<option value="(\w+)">[^<]*</option>',
-                             INDEX.read_text("utf-8")))
+                             miniapp_source()))
     for key in ("hub_spoke", "chain", "mesh", "tree"):
         assert key in offered, f"{key} исчез из выбора на экране"
         assert NB.topology_template(key), f"шаблон {key} не описан на сервере"
@@ -218,7 +219,7 @@ def test_the_list_returns_the_description_so_the_screen_can_show_it():
 
 def test_a_planned_node_does_not_print_id_null():
     """Узел шаблона ещё не привязан к объекту: «ID: null» читается как поломка."""
-    html = INDEX.read_text("utf-8")
+    html = miniapp_source()
     # Границы — по соседнему выражению, а не окном фиксированной длины: от окна
     # отрицательная проверка ниже молча выключилась бы, стоит коду сдвинуться
     # (это ловит храповик test_no_silently_disabled_guards).

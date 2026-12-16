@@ -20,7 +20,7 @@ from __future__ import annotations
 import pathlib
 import re
 
-from tests.miniapp_source import miniapp_html
+from tests.miniapp_source import miniapp_source
 from tests.miniapp_source import api_source
 
 
@@ -90,7 +90,7 @@ def test_delivery_is_summed_over_the_whole_history():
 
 
 def test_schedule_tiles_use_server_counts():
-    body = _js_fn(miniapp_html(), "loadBroadcastSchedule")
+    body = _js_fn(miniapp_source(), "loadBroadcastSchedule")
     assert "d.counts" in body and "d.totals" in body, (
         "плитки «Запланировано», «Отправлено» и «Доставка» считаются по "
         "странице и выдаются за всю историю")
@@ -100,7 +100,7 @@ def test_schedule_tiles_use_server_counts():
 
 
 def test_history_shows_how_much_of_it_is_on_screen():
-    html = miniapp_html()
+    html = miniapp_source()
     sec = _js_fn(html, "renderBcasts")
     assert "_bcastShownTotal()" in sec, "заголовок не называет всю историю"
     assert "function renderBcastMore" in html and "function loadMoreBcasts" in html
@@ -109,7 +109,7 @@ def test_history_shows_how_much_of_it_is_on_screen():
 
 
 def test_slice_goes_to_the_server_not_to_the_loaded_page():
-    html = miniapp_html()
+    html = miniapp_source()
     q = _js_fn(html, "_bcastQuery")
     assert "status=" in q, "срез фильтровал бы загруженную страницу, а не историю"
     f = _js_fn(html, "filterBcasts")
@@ -117,14 +117,14 @@ def test_slice_goes_to_the_server_not_to_the_loaded_page():
 
 
 def test_empty_under_a_slice_does_not_claim_there_are_no_broadcasts():
-    body = _js_fn(miniapp_html(), "renderBcasts")
+    body = _js_fn(miniapp_source(), "renderBcasts")
     assert "BCAST_FILTER" in body and "По этому срезу пусто" in body, (
         "под активным срезом пустой список говорит «Нет рассылок» — это "
         "неправда, они есть, просто другого статуса")
 
 
 def test_a_row_action_does_not_collapse_the_loaded_history():
-    body = _js_fn(miniapp_html(), "loadBroadcasts")
+    body = _js_fn(miniapp_source(), "loadBroadcasts")
     assert "Math.max(BCAST_PAGE, BCAST_ROWS.length)" in body, (
         "перезагрузка после действия в строке схлопывает догруженное до "
         "одной страницы")
@@ -135,7 +135,7 @@ def test_analytics_row_uses_server_totals_not_the_page():
     по странице. «Доставка 97%» и «Отправлено 1 240» сверху спорили с
     «Всего рассылок: 200 · Отправлено 310» снизу: второе — это последние
     двести строк, а не вся история."""
-    html = miniapp_html()
+    html = miniapp_source()
     call = _js_fn(html, "loadBroadcastSchedule")
     assert "renderBcAnalytics(all, d.total, t)" in call, (
         "в аналитику не передаются серверные итоги — строка снова будет "
@@ -151,9 +151,9 @@ def test_analytics_row_uses_server_totals_not_the_page():
 def test_analytics_bars_admit_they_are_a_page():
     """Столбцы по ботам строятся по загруженной странице — это нормально, но
     должно быть сказано, иначе срез читается как вся картина."""
-    body = _js_fn(miniapp_html(), "renderBcAnalytics")
+    body = _js_fn(miniapp_source(), "renderBcAnalytics")
     assert "bcAnalyticsNote" in body, "нет места для оговорки под столбцами"
     assert "serverTotal > items.length" in body, (
         "оговорка не привязана к тому, длиннее ли история загруженной страницы")
-    assert "bcAnalyticsNote" in miniapp_html().split("<script")[0] or 'id="bcAnalyticsNote"' in miniapp_html(), \
+    assert "bcAnalyticsNote" in miniapp_source().split("<script")[0] or 'id="bcAnalyticsNote"' in miniapp_source(), \
         "элемента для оговорки нет в разметке — текст некуда положить"

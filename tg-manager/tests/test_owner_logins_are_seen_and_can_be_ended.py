@@ -11,6 +11,7 @@ import os
 
 from services import mini_app_auth as auth
 from services import owner_sessions as osess
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 KEY = "1234567890:AAtesttesttesttesttesttesttesttestt"
@@ -105,7 +106,7 @@ def test_revocations_are_synced_in_every_role():
 
 
 def test_screen_and_bot_can_end_a_login():
-    html = _src("mini_app/index.html")
+    html = miniapp_source()
     assert "/api/miniapp/owner/sessions" in html and "function ownSessRevokeOthers" in html
     bot = _src("bot/handlers/account_shield_hub.py")
     assert "OwnSessCb.filter(" in bot and "owner_sessions.revoke(" in bot

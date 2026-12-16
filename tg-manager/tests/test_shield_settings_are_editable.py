@@ -22,6 +22,7 @@ import re
 
 import pytest
 from tests.miniapp_source import api_source
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HTML = os.path.join(ROOT, "mini_app", "index.html")
@@ -29,8 +30,7 @@ HTML = os.path.join(ROOT, "mini_app", "index.html")
 
 @functools.lru_cache(maxsize=1)
 def _html() -> str:
-    with open(HTML, encoding="utf-8") as f:
-        return f.read()
+    return miniapp_source()
 
 
 @functools.lru_cache(maxsize=1)

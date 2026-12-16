@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 import os
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -19,7 +20,7 @@ def _read(rel):
 
 
 def test_ui_copy_is_honest_about_shared_ip():
-    ui = _read("mini_app/index.html")
+    ui = miniapp_source()
     # старое ложное обещание убрано
     assert "свой Cloudflare Worker (свой edge-IP)" not in ui
     # честно про общий IP + указание на прокси для 1:1

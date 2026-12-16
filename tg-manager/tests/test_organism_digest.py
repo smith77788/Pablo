@@ -9,6 +9,7 @@ import os
 
 from services.organism.digest import compose_digest, _flat_metrics, _headline
 from tests.miniapp_source import api_source
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -76,7 +77,7 @@ def test_endpoint_route_and_ui_wired():
     assert "async def organism_digest" in api
     assert '"/api/miniapp/organism/digest"' in api
     assert "from services.organism import digest" in api
-    html = open(os.path.join(ROOT, "mini_app", "index.html"), encoding="utf-8").read()
+    html = miniapp_source()
     assert 'id="s-digest"' in html
     assert "async function openDigest" in html
     assert "/api/miniapp/organism/digest" in html

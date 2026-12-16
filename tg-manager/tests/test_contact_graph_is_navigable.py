@@ -18,9 +18,10 @@ import asyncio
 import json
 import os
 import re
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-HTML = open(os.path.join(ROOT, "mini_app", "index.html"), encoding="utf-8").read()
+HTML = miniapp_source()
 ENGINE = open(os.path.join(ROOT, "services", "contacts_hub", "relationship_engine.py"),
               encoding="utf-8").read()
 SNAPSHOT = open(os.path.join(ROOT, "tests", "miniapp_routes_snapshot.txt"),

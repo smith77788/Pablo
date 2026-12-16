@@ -5,6 +5,7 @@ import os
 
 from services import network_builder
 from tests.miniapp_source import api_source
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -58,7 +59,7 @@ def test_endpoint_and_ui_wired():
     assert "async def network_deploy_plan" in api
     assert '"/api/miniapp/networks/{net_id}/deploy_plan"' in api
     assert "plan_deployment" in api
-    html = open(os.path.join(ROOT, "mini_app", "index.html"), encoding="utf-8").read()
+    html = miniapp_source()
     assert "function showNetDeployPlan" in html
     assert "/deploy_plan" in html
 

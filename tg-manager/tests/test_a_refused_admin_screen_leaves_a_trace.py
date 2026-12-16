@@ -29,11 +29,11 @@ import re
 
 import pytest
 
-from tests.miniapp_source import api_source, miniapp_html
+from tests.miniapp_source import api_source, miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 API = api_source()
-HTML = miniapp_html()
+HTML = miniapp_source()
 DB = open(os.path.join(ROOT, "database", "db.py"), encoding="utf-8").read()
 
 DSN = os.getenv("INFRAGRAM_TEST_DSN", "")

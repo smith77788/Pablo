@@ -23,6 +23,7 @@ import pytest
 
 from services import op_worker
 from tests.test_bulk_bot_profile import _Pool, _patch_common
+from tests.miniapp_source import js_function
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -106,12 +107,13 @@ async def test_rollback_row_names_the_bot(monkeypatch):
 
 
 def test_log_rows_open_with_full_details():
-    with open(os.path.join(ROOT, "mini_app", "index.html"), encoding="utf-8") as f:
-        html = f.read()
-    render = html[html.index("function renderOpLog()"):html.index("function renderOpLogChips()")]
+    # Тела функций — по точным границам (js_function): после разбора
+    # монолита соседние функции живут в разных модулях, срез «от маркера до
+    # маркера» стал бы пустым или чужим.
+    render = js_function("renderOpLog")
     assert 'onclick="openOpLogRow(${i})"' in render, "строку лога по-прежнему нельзя нажать"
-    assert "function openOpLogRow(i)" in render
-    fn = render[render.index("function openOpLogRow(i)"):]
+    fn = js_function("openOpLogRow")
+    assert "function openOpLogRow(i)" in fn
     assert "/miniapp/operation_log_row.js" in fn and "showOperationLogRow(l," in fn
     dialog = Path(ROOT, "mini_app", "operation_log_row.js").read_text(encoding="utf-8")
     assert "l.message" in dialog and "created_at" in dialog

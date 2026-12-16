@@ -19,10 +19,11 @@ import shutil
 import subprocess
 
 import pytest
+from tests.miniapp_source import miniapp_source
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 KIT = (ROOT / "mini_app" / "screens" / "ux_kit.js").read_text(encoding="utf-8")
-HTML = (ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+HTML = miniapp_source()
 
 pytestmark = pytest.mark.skipif(not shutil.which("node"), reason="нужен node")
 

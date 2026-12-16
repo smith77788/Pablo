@@ -16,7 +16,7 @@ import re
 from pathlib import Path
 
 from services import mini_app_api
-from tests.miniapp_source import api_source
+from tests.miniapp_source import api_source, app_html
 
 
 def _api_src() -> str:
@@ -24,8 +24,9 @@ def _api_src() -> str:
 
 
 def _index_html() -> str:
-    p = Path(__file__).resolve().parent.parent / "mini_app" / "index.html"
-    return p.read_text(encoding="utf-8")
+    # Страница в прежнем виде: index.html + модули главного скрипта
+    # (screens/app_*.js, разбор монолита 16.12.2026).
+    return app_html()
 
 
 def _op_worker_src() -> str:

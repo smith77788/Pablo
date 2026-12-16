@@ -113,6 +113,13 @@ def detect() -> set[str]:
 
 # Делить нечего: объекты привязаны к процессу/циклу событий по своей природе.
 PROCESS_LOCAL: dict[str, str] = {
+    "services/poller_pulse.py:_born": (
+        "Время старта ЭТОГО процесса для отсрочки готовности исполнителя: "
+        "у каждой реплики своё, общим быть не должно (ROADMAP R2)."),
+    "services/poller_pulse.py:_last_round": (
+        "Последний круг цикла op_worker ЭТОГО процесса: /health/ready роли "
+        "worker спрашивает именно о своём цикле. Общий по флоту признак — "
+        "operation_bus.mark_poller_alive в БД."),
     "services/chat_service_cleanup.py:_previews": (
         "Одноразовый предпросмотр на 90 секунд: другая реплика или рестарт "
         "откажет в подтверждении, не удаляя сообщения; нужен новый предпросмотр."
@@ -287,6 +294,7 @@ PROCESS_LOCAL: dict[str, str] = {
     "services/op_worker.py:_op_awaiting_child_cleanup": (
         "свои задачи дочерней очистки, ждущие завершения; "
         "после рестарта процесса их нет и делить нечего"),
+    "services/op_worker.py:_active_health_shutdown_claims": "Журнал Task этого процесса; доступ к строке проверяет PostgreSQL.",
     "services/op_worker.py:_owner_interrupts": (
         "какие задачи ЭТОГО процесса сейчас снимаются по кнопке владельца; "
         "намерение (pause_requested/cancelled/restart_pass) живёт в БД"),

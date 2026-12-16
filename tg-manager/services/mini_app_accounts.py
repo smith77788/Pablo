@@ -2936,13 +2936,18 @@ def setup_routes(app: web.Application, pool) -> None:
                 # для человека; техническое исключение — коротко.
                 _why = str(_pe) if isinstance(_pe, ValueError) else str(_pe)[:80]
                 add_errors.append(f"{info.get('phone') or info.get('username') or '—'}: {_why}")
-        errors = (conv_errors + add_errors)[:8]
+        all_errors = conv_errors + add_errors
         return _json_resp({
             "ok": bool(added),
             "added": len(added),
             "found": res.get("found", len(accounts)),
             "account_id": added[0] if added else None,
-            "errors": errors,
+            # Весь список: мастер добавления ставит метку и проверку каждому
+            # добавленному, а не только первому (запрос потока мини-аппа, R12).
+            "account_ids": added,
+            "errors": all_errors[:8],
+            # Сколько отказов всего: на экране видно, что список ошибок урезан.
+            "errors_total": len(all_errors),
         })
 
     async def account_add_tdata(request: web.Request) -> web.Response:

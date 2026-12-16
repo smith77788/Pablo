@@ -9,6 +9,7 @@ mini_app_api не импортируется в песочнице — пров�
 from __future__ import annotations
 
 import os
+from tests.miniapp_source import miniapp_source
 
 
 # Весь API-слой мини-аппа: ручки контактов вынесены из 25-тысячестрочного
@@ -75,7 +76,7 @@ def test_target_resolver_prefers_username_then_id():
 
 
 def test_frontend_has_buttons_modals_and_submit():
-    ui = _read("mini_app/index.html")
+    ui = miniapp_source()
     # кнопки на карточке
     assert "openContactWrite()" in ui
     assert "openContactInvite()" in ui
@@ -91,7 +92,7 @@ def test_frontend_has_buttons_modals_and_submit():
 
 
 def test_frontend_picker_defaults_to_source_accounts():
-    ui = _read("mini_app/index.html")
+    ui = miniapp_source()
     # по умолчанию отмечаем аккаунты, где контакт найден (sources)
     assert "window._cdSources" in ui
     fn = js_function("openContactWrite")
@@ -116,7 +117,7 @@ def test_backend_media_endpoint_and_op_branch():
 
 
 def test_frontend_media_and_history():
-    ui = _read("mini_app/index.html")
+    ui = miniapp_source()
     # медиа-инпут + multipart-отправка
     assert 'id="ccwFile"' in ui
     assert "FormData()" in ui and "/media'" in ui

@@ -10,7 +10,6 @@
 from __future__ import annotations
 
 import asyncio
-import time
 
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
@@ -42,19 +41,28 @@ async def test_slow_update_is_answered_within_budget_and_still_processed(monkeyp
     monkeypatch.setattr(mbw, "_INLINE_BUDGET_S", 0.05)
     monkeypatch.setattr("services.token_vault.decrypt_token", lambda t: t)
     seen: list[int] = []
+    # «ИИ-ответ», который не кончится, пока тест его не отпустит. Раньше
+    # разбор спал 0,5 с, а ответ сравнивался с 0,4 с по часам: любая пауза
+    # цикла от соседей по процессу (сборка мусора после тяжёлых тестов,
+    # чужой поток) роняла тест, хотя ответ разбора не ждал. Теперь проверяем
+    # само свойство: ответ пришёл, а разбор ещё не закончен.
+    release = asyncio.Event()
 
     async def slow(pool, http, bot_id, token, main_bot=None, updates=None):
-        await asyncio.sleep(0.5)                     # «ИИ-ответ»
+        await release.wait()
         seen.extend(int(u["update_id"]) for u in updates)
 
     monkeypatch.setattr(auto_responder, "_process_bot", slow)
     c = await _client()
     try:
-        t0 = time.monotonic()
-        r = await c.post("/tgbot/hook/77", json={"update_id": 1}, headers=_hdr())
-        took = time.monotonic() - t0
+        try:
+            r = await asyncio.wait_for(
+                c.post("/tgbot/hook/77", json={"update_id": 1}, headers=_hdr()), timeout=10)
+        except TimeoutError:
+            raise AssertionError("ответ ждал весь разбор: за 10 с ответа нет") from None
         assert r.status == 200
-        assert took < 0.4, f"ответ ждал весь разбор: {took:.2f} с"
+        assert seen == [], "ответ пришёл только после разбора"
+        release.set()
         for _ in range(100):
             if seen:
                 break

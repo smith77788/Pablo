@@ -15,6 +15,7 @@ import re
 
 from services import mini_app_api
 from tests.miniapp_source import api_source
+from tests.miniapp_source import miniapp_source
 
 
 def _history_body() -> str:
@@ -53,7 +54,7 @@ def test_active_query_selects_params_and_schedule():
 
 def test_ui_renders_target_status_badges():
     from pathlib import Path
-    html = (Path(__file__).resolve().parent.parent / "mini_app" / "index.html").read_text(encoding="utf-8")
+    html = miniapp_source()
     assert "verified_status" in html, "UI должен читать трёхзначный статус"
     assert "цель не заблокирована" in html and "не проверено" in html, (
         "UI должен честно показывать активную/непроверенную цель, не только «снята»"

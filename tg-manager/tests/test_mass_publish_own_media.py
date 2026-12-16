@@ -23,6 +23,7 @@ import os
 import pytest
 
 from services import account_manager
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -177,8 +178,7 @@ def test_single_item_is_a_plain_attachment(monkeypatch):
 # ── экран: поле mpMedia и его проводка ──────────────────────────────────────────
 
 def _index() -> str:
-    with open(os.path.join(ROOT, "mini_app", "index.html"), encoding="utf-8") as f:
-        return f.read()
+    return miniapp_source()
 
 
 def test_screen_has_own_media_field():

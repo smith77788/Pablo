@@ -36,7 +36,7 @@ GET /uch/export/{fmt}: без параметров — весь хаб, с `ids=
 """
 from __future__ import annotations
 
-from tests.miniapp_source import js_function, miniapp_html, py_function
+from tests.miniapp_source import js_function, miniapp_source, py_function
 
 
 def test_the_server_parses_list_filters_in_one_place():
@@ -66,7 +66,7 @@ def test_the_export_screen_offers_the_slice_and_everything():
 
 
 def test_the_selection_and_the_card_can_be_exported():
-    html = miniapp_html()
+    html = miniapp_source()
     assert "bulkExportSelected" in html, "выгрузить отмеченных негде"
     assert "uchExportSelected" in js_function("bulkExportSelected")
     sel = js_function("uchExportSelected")

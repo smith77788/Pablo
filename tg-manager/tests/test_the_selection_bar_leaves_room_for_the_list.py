@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import re
 
-from tests.miniapp_source import miniapp_html, miniapp_source
+from tests.miniapp_source import miniapp_source
 
 _WRAPS = ("accSelBar", "chSelBar", "botSelBar")
 
@@ -46,7 +46,7 @@ def _block(src: str, head: str) -> str:
 
 
 def _helper() -> str:
-    src = miniapp_html()
+    src = miniapp_source()
     assert "function syncSelBarGap(" in src, (
         "помощник, выделяющий полосе место, пропал")
     return _block(src, "function syncSelBarGap(")

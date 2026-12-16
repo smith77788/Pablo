@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import os
 import re
-from tests.miniapp_source import api_function, api_source, miniapp_html, miniapp_source
+from tests.miniapp_source import api_function, api_source, miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -60,7 +60,7 @@ def test_ui_switched_to_server_side():
     # «Загрузить ещё» обязано существовать и звать серверную догрузку.
     assert "loadMoreAccounts()" in src, (
         "кнопка догрузки не зовёт loadMoreAccounts — страницы со второй не видно")
-    ui = miniapp_html()
+    ui = miniapp_source()
     # клиентский дофильтр убран: _accFiltered отдаёт CUR_ACCS как есть
     m = re.search(r"function _accFiltered\(\)\s*\{(.*?)\}", ui, re.DOTALL)
     assert m and "return CUR_ACCS" in m.group(1), "_accFiltered всё ещё фильтрует клиентом"

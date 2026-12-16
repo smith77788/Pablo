@@ -9,12 +9,11 @@ import pytest
 from aiohttp import web
 from services import mini_app_api as api
 from services import mini_app_vault
+from tests.miniapp_source import miniapp_source
 
 VIEWER = 71001
 OTHER = 72002
-HTML = (Path(__file__).resolve().parents[1] / "mini_app" / "index.html").read_text(
-    encoding="utf-8"
-)
+HTML = miniapp_source()
 DIALOGS_UI = (Path(__file__).resolve().parents[1] / "mini_app/screens/vault_dialogs.js").read_text(encoding="utf-8")
 
 

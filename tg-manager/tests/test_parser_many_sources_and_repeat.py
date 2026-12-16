@@ -15,9 +15,9 @@ import shutil
 import subprocess
 
 import pytest
+from tests.miniapp_source import miniapp_source
 
-HTML = open(os.path.join(os.path.dirname(__file__), "..", "mini_app", "index.html"),
-            encoding="utf-8").read()
+HTML = miniapp_source()
 
 
 def _fn(name: str) -> str:

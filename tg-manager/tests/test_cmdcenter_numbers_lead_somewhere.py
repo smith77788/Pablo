@@ -19,6 +19,7 @@ from __future__ import annotations
 import functools
 import os
 import re
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CC = os.path.join(ROOT, "mini_app", "screens", "cmdcenter.js")
@@ -33,8 +34,7 @@ def _cc() -> str:
 
 @functools.lru_cache(maxsize=1)
 def _html() -> str:
-    with open(HTML, encoding="utf-8") as f:
-        return f.read()
+    return miniapp_source()
 
 
 def _js_func(src: str, name: str) -> str:

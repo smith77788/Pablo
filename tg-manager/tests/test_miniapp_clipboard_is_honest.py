@@ -28,20 +28,21 @@ import tempfile
 from pathlib import Path
 
 import pytest
+from tests.miniapp_source import app_html
 
 MINI = Path(__file__).resolve().parents[1] / "mini_app"
 INDEX = MINI / "index.html"
 
 
 def _sources() -> dict[str, str]:
-    out = {"mini_app/index.html": INDEX.read_text("utf-8")}
+    out = {"mini_app/index.html": app_html()}
     for js in sorted((MINI / "screens").glob("*.js")):
         out[f"mini_app/screens/{js.name}"] = js.read_text("utf-8")
     return out
 
 
 def _fn_source(name: str) -> str:
-    src = INDEX.read_text("utf-8")
+    src = app_html()
     for prefix in (f"\nasync function {name}(", f"\nfunction {name}("):
         idx = src.find(prefix)
         if idx >= 0:
@@ -63,7 +64,7 @@ def test_no_optional_chain_then_on_clipboard():
 
 def test_clipboard_access_only_inside_the_helper():
     """Один источник правды: обращаться к буферу вправе только хелпер."""
-    src = INDEX.read_text("utf-8")
+    src = app_html()
     helper = _fn_source("copyToClipboard")
     outside = src.replace(helper, "")
     # Комментарии хелпера описывают прежние ошибки — из подсчёта их убираем.

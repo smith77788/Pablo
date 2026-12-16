@@ -13,6 +13,7 @@ from services.ai_comment_engine import (
 )
 from services import op_worker
 from tests.miniapp_source import api_source
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -64,5 +65,5 @@ def test_op_and_endpoint_and_ui_wired():
     # а не сырым INSERT в очередь
     assert '_obus.submit(' in api and '"ai_comment"' in api
     assert 'add_post("/api/miniapp/ai_comment", ai_comment_submit)' in api
-    ui = _read("mini_app/index.html")
+    ui = miniapp_source()
     assert "submitAiComment" in ui and "/api/miniapp/ai_comment" in ui

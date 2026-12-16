@@ -10,6 +10,7 @@ import os
 from services.geo_data import GEO_PRESETS, filter_preset_cities, preset_city_options
 
 from tests.miniapp_source import api_source
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _KEY = next(iter(GEO_PRESETS))
@@ -58,8 +59,8 @@ def test_endpoint_and_create_wired():
 
 
 def test_ui_sends_preset_cities():
-    with open(os.path.join(ROOT, "mini_app/index.html"), encoding="utf-8") as f:
-        ui = f.read()
+    if True:
+        ui = miniapp_source()
     with open(os.path.join(ROOT, "mini_app/screens/geo_picker.js"), encoding="utf-8") as f:
         picker = f.read()
     for fn in ("gpLoadPresetCities", "gpToggleAllCities", "gpUpdateCityCount"):

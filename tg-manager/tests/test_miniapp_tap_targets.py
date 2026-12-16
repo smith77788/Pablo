@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import re
 
-from tests.miniapp_source import miniapp_html
+from tests.miniapp_source import miniapp_source
 
 #: минимум по стороне для иконки в строке и минимальный зазор между ними;
 #: 36 + 8 даёт 44 между центрами — величину, которой и определяется промах
@@ -53,7 +53,7 @@ def _css_value(html: str, selector: str, prop: str) -> int:
 
 
 def test_row_icons_are_big_enough_for_a_finger():
-    html = miniapp_html()
+    html = miniapp_source()
     for sel in (".icon-btn", ".icon-btn.sm"):
         for prop in ("width", "height"):
             got = _css_value(html, sel, prop)
@@ -63,7 +63,7 @@ def test_row_icons_are_big_enough_for_a_finger():
 
 
 def test_neighbouring_row_actions_are_44px_apart():
-    gap = _css_value(miniapp_html(), ".li-right", "gap")
+    gap = _css_value(miniapp_source(), ".li-right", "gap")
     assert gap >= MIN_GAP, (
         f"зазор между действиями строки {gap}px: с иконкой {MIN_ICON}px это "
         f"{MIN_ICON + gap}px между центрами, а промах начинается раньше 44")
@@ -71,7 +71,7 @@ def test_neighbouring_row_actions_are_44px_apart():
 
 def test_no_hand_styled_delete_icons_left():
     """Голый span с cursor:pointer и padding:4px — это цель 26×33 без подписи."""
-    html = miniapp_html()
+    html = miniapp_source()
     bad = re.findall(r'<span style="[^"]*cursor:pointer[^"]*padding:4px[^"]*"[^>]*onclick', html)
     assert not bad, (
         f"осталось {len(bad)} действий, набранных вручную вместо .icon-btn — "
@@ -79,7 +79,7 @@ def test_no_hand_styled_delete_icons_left():
 
 
 def test_destructive_row_actions_say_what_they_do():
-    html = miniapp_html()
+    html = miniapp_source()
     for fn, label in (("deleteProxy", "Удалить прокси"),
                       ("deleteAr", "Удалить авто-ответ"),
                       ("deleteTpl", "Удалить шаблон")):
@@ -91,7 +91,7 @@ def test_destructive_row_actions_say_what_they_do():
 
 
 def test_the_proxy_row_shows_its_state_instead_of_an_ellipsis():
-    html = miniapp_html()
+    html = miniapp_source()
     assert ".li-sub.wrap{" in html, "нет варианта строки, которая переносится"
     # обе строки прокси (вкладка и пул) переносятся, а не обрезаются
     subs = re.findall(r'<div class="li-sub[^"]*"[^>]*>\$\{type\} · \$\{alive\}', html)

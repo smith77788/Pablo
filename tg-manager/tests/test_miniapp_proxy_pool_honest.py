@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import re
 
-from tests.miniapp_source import miniapp_html
+from tests.miniapp_source import miniapp_source
 
 # Обработчики прокси вынесены из 25-тысячестрочного services/mini_app_api.py
 # в services/mini_app_proxies.py: контракт API от переноса не менялся, поэтому
@@ -87,7 +87,7 @@ def test_endpoint_pages_and_counts_the_whole_pool():
 
 
 def test_screen_asks_for_a_page_and_shows_the_rest():
-    html = miniapp_html()
+    html = miniapp_source()
     load = _fn(html, "loadProxyPool")
     assert "limit=" in load and "offset=0" in load, "экран не запрашивает страницу"
     assert "renderPpLoadMore" in load, "остаток не показывается"
@@ -98,13 +98,13 @@ def test_screen_asks_for_a_page_and_shows_the_rest():
 
 def test_a_row_action_does_not_collapse_the_loaded_list():
     """После отметки резервным список из 340 не схлопывается до 200."""
-    load = _fn(miniapp_html(), "loadProxyPool")
+    load = _fn(miniapp_source(), "loadProxyPool")
     assert "Math.max(PP_PAGE, _proxyPoolData.length)" in load, (
         "перезагрузка просит одну страницу и теряет догруженное")
 
 
 def test_tiles_never_pass_a_page_number_off_as_the_whole_pool():
-    body = _fn(miniapp_html(), "_ppApplyCounts")
+    body = _fn(miniapp_source(), "_ppApplyCounts")
     assert "partial" in body, "нет случая «агрегата нет, парк догружен не весь»"
     assert "partial ? '—'" in body, (
         "при недоступном агрегате в плитки идёт цифра со страницы под подписью "
@@ -114,7 +114,7 @@ def test_tiles_never_pass_a_page_number_off_as_the_whole_pool():
 
 
 def test_pickers_take_the_whole_pool_and_admit_a_cut():
-    html = miniapp_html()
+    html = miniapp_source()
     assert "PROXY_PICK_LIMIT" in html
     # ни одна выпадашка не ходит за срезом по умолчанию
     assert "api('/api/miniapp/proxies')" not in html.replace(" ", ""), (
@@ -124,7 +124,7 @@ def test_pickers_take_the_whole_pool_and_admit_a_cut():
 
 
 def test_search_says_what_it_searched():
-    html = miniapp_html()
+    html = miniapp_source()
     assert 'id="ppSearch"' in html, "по пулу из сотен прокси нельзя искать"
     more = _fn(html, "renderPpLoadMore")
     assert "narrowed" in more and "из ${num(PP_TOTAL)}" in more, (

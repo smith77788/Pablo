@@ -2,10 +2,11 @@
 колонки (openDealModal(null, stage)), а не в «Лид» с последующим переносом."""
 import re
 from pathlib import Path
+from tests.miniapp_source import miniapp_source
 
 ROOT = Path(__file__).resolve().parents[1]
 DB = (ROOT / "mini_app/screens/deals_board.js").read_text(encoding="utf-8")
-HTML = (ROOT / "mini_app/index.html").read_text(encoding="utf-8")
+HTML = miniapp_source()
 
 
 def _html_fn(name):

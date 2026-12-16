@@ -30,9 +30,9 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 import sys  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from miniapp_source import api_function, miniapp_html  # noqa: E402
+from miniapp_source import api_function, miniapp_source  # noqa: E402
 
-HTML = miniapp_html()
+HTML = miniapp_source()
 BOT = (ROOT / "bot" / "handlers" / "proxy_manager.py").read_text(encoding="utf-8")
 
 

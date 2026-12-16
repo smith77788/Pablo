@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from tests.miniapp_source import miniapp_source
 
 ROOT = Path(__file__).resolve().parents[1]
 LAYERS = ("mini_app/density.css", "mini_app/theme_eva.css", "mini_app/index.html")
@@ -59,7 +60,7 @@ def test_pin_repaint_queries_are_lazy_quiet():
     «наполнить всё» — и тянули /api на закреплении (home_workbench).
     """
     from pathlib import Path as _P
-    src = (_P(__file__).resolve().parents[1] / "mini_app" / "index.html").read_text("utf-8")
+    src = miniapp_source()
     for fn in ("markDrawerActive", "renderFrequent", "buildDrawer", "toast", "hideToast"):
         body = src.split("function " + fn, 1)[1].split("\nfunction ", 1)[0]
         assert "__lzQuiet" in body, f"{fn} не обёрнут в __lzQuiet"

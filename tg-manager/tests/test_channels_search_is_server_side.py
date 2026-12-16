@@ -26,6 +26,7 @@ from aiohttp import web
 
 from services import mini_app_api as M
 from tests.miniapp_source import api_source
+from tests.miniapp_source import miniapp_source
 
 INDEX = Path(__file__).resolve().parents[1] / "mini_app" / "index.html"
 UID = 809505
@@ -187,7 +188,7 @@ def _fn(name: str) -> str:
     # функция (`function _chFiltered() { return CUR_CHANNELS; }`) своего «\n}»
     # не имеет, и поиск захватывал бы её вместе с кодом следующих функций —
     # детектор видел бы чужой CH_FILTER и краснел на здоровом коде.
-    src = INDEX.read_text("utf-8")
+    src = miniapp_source()
     for prefix in (f"\nasync function {name}(", f"\nfunction {name}("):
         i = src.find(prefix)
         if i < 0:

@@ -20,6 +20,7 @@ from pathlib import Path
 
 from services import mini_app_api, op_worker
 from tests.miniapp_source import api_source
+from tests.miniapp_source import miniapp_source
 
 
 def _api_src() -> str:
@@ -35,7 +36,7 @@ def _launch_body() -> str:
 
 def _index_html() -> str:
     p = Path(__file__).resolve().parent.parent / "mini_app" / "index.html"
-    return p.read_text(encoding="utf-8")
+    return miniapp_source()
 
 
 def test_launch_reads_restrike_and_force_from_body():

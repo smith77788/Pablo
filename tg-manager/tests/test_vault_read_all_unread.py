@@ -4,10 +4,11 @@ import json
 import re
 import subprocess
 from pathlib import Path
+from tests.miniapp_source import miniapp_source
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = (ROOT / "mini_app/screens/vault_dialogs.js").read_text(encoding="utf-8")
-HTML = (ROOT / "mini_app/index.html").read_text(encoding="utf-8")
+HTML = miniapp_source()
 
 
 def _fn(name):

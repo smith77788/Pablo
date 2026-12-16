@@ -226,8 +226,11 @@ async def post_ai_comment(
             except Exception as exc:
                 if join_discussion and not joined and _needs_join(exc):
                     joined = True
-                    await asyncio.wait_for(client(JoinChannelRequest(discussion)),
-                                           timeout=_ACTION_TIMEOUT)
+                    _req = JoinChannelRequest(discussion)
+                    # Интервал вступлений выжидаем до таймаута действия.
+                    from services.account_manager import pace_turn
+                    await pace_turn(client, _req)
+                    await asyncio.wait_for(client(_req), timeout=_ACTION_TIMEOUT)
                     await asyncio.sleep(random.uniform(4, 9))
                     await asyncio.wait_for(
                         client.send_message(discussion, comment, comment_to=post.id),

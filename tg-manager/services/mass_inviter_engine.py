@@ -217,9 +217,9 @@ async def _resolve_group_entity(client: Any, group_ref: str, acc_id=None) -> Any
     from telethon.errors import UserAlreadyParticipantError
 
     try:
-        result = await asyncio.wait_for(
-            client(ImportChatInviteRequest(hash=ref_value)), timeout=_ACTION_TIMEOUT
-        )
+        _req = ImportChatInviteRequest(hash=ref_value)
+        await _pace_turn(client, _req)
+        result = await asyncio.wait_for(client(_req), timeout=_ACTION_TIMEOUT)
         chats = getattr(result, "chats", None) or []
         if chats:
             _store_entity(acc_id, group_ref, chats[0])
@@ -386,6 +386,31 @@ def classify_invite_error(exc: BaseException) -> str:
     return FAIL_OTHER
 
 
+async def _pace_turn(client, request) -> None:
+    """Очередь предохранителя темпа выжидается ДО таймаута действия: иначе
+    интервал между инвайтами (20 с на «Обычном») съедал 15-секундный таймаут,
+    вторая цель пачки падала «связь с Telegram оборвалась (TimeoutError)», и
+    аккаунт приглашал по одному человеку (см. account_manager.pace_turn)."""
+    from services import account_manager as _am
+    await _am.pace_turn(client, request)
+
+
+def _log_link_lost(client, acc, action: str, exc: BaseException,
+                   at: int, total: int) -> None:
+    """Обрыв связи посреди батча — в лог с аккаунтом, прокси и местом.
+
+    В отчёт операции идёт короткое «связь с Telegram оборвалась (TimeoutError)»;
+    здесь — то, по чему видно, один это прокси или весь флот.
+    """
+    try:
+        from services.account_manager import link_label, net_error_label
+        log.warning("Связь с Telegram: %s — %s на цели %d из %d; цель и хвост "
+                    "батча возвращены в очередь", link_label(client, acc, action),
+                    net_error_label(exc), at + 1, total)
+    except Exception:
+        log.warning("invite: связь оборвалась (%s)", type(exc).__name__)
+
+
 def is_link_failure(exc: BaseException) -> bool:
     """Сбой СВЯЗИ аккаунта с Telegram, а не отказ по цели.
 
@@ -509,10 +534,9 @@ async def _try_bulk_invite(client, group, user_refs: list, note,
     _untried = [r for r, _ in resolved]
 
     async def _send():
-        return await asyncio.wait_for(
-            client(InviteToChannelRequest(channel=group,
-                                          users=[e for _, e in resolved])),
-            timeout=_ACTION_TIMEOUT * 2)
+        _req = InviteToChannelRequest(channel=group, users=[e for _, e in resolved])
+        await _pace_turn(client, _req)
+        return await asyncio.wait_for(client(_req), timeout=_ACTION_TIMEOUT * 2)
 
     try:
         try:
@@ -736,10 +760,9 @@ async def invite_batch(
                 user = await asyncio.wait_for(
                     client.get_entity(_coerce_user_ref(ref)), timeout=_ACTION_TIMEOUT)
                 await _attempt(on_attempt, [ref])
-                _res = await asyncio.wait_for(
-                    client(InviteToChannelRequest(channel=group, users=[user])),
-                    timeout=_ACTION_TIMEOUT,
-                )
+                _req = InviteToChannelRequest(channel=group, users=[user])
+                await _pace_turn(client, _req)
+                _res = await asyncio.wait_for(client(_req), timeout=_ACTION_TIMEOUT)
                 # ЧЕСТНЫЙ УСПЕХ: в современных слоях Telegram НЕ бросает
                 # UserPrivacyRestricted, а тихо возвращает пользователя в
                 # missing_invitees (не добавлен: приватность/премиум/лимит). Считать
@@ -842,6 +865,7 @@ async def invite_batch(
                 # Связь, а не цель (см. is_link_failure): текущая и хвост — в
                 # очередь прогона, аккаунт попробует снова со свежим подключением.
                 untried_from = _cur
+                _log_link_lost(client, _acc, "invite", e, _cur, len(user_refs))
                 errors.append(f"account error: связь с Telegram оборвалась "
                               f"({type(e).__name__})")
                 break
@@ -1210,6 +1234,8 @@ async def add_via_promote(session_string: str, _acc: dict | None, group_ref: str
                 if is_link_failure(e):
                     # Связь, а не цель: текущая и хвост — в очередь прогона.
                     untried_from = _cur
+                    _log_link_lost(client, _acc, "invite_promote", e, _cur,
+                                   len(user_refs))
                     errors.append(f"account error: связь с Telegram оборвалась "
                                   f"({type(e).__name__})")
                     break
@@ -1565,10 +1591,9 @@ async def invite_by_phones(
             InputPhoneContact(client_id=i, phone=p, first_name="u", last_name="")
             for i, p in enumerate(phones)
         ]
-        result = await asyncio.wait_for(
-            client(ImportContactsRequest(contacts=contacts)),
-            timeout=_ACTION_TIMEOUT,
-        )
+        _req = ImportContactsRequest(contacts=contacts)
+        await _pace_turn(client, _req)
+        result = await asyncio.wait_for(client(_req), timeout=_ACTION_TIMEOUT)
         imported_users = list(result.users)
         # client_id → номер: какие именно номера Telegram сопоставил юзеру (по нему
         # различаем «добавлен» и «не найден», а не только считаем разницу длин).
@@ -1598,10 +1623,9 @@ async def invite_by_phones(
             while True:
                 try:
                     await _attempt(on_attempt, [_ph] if _ph else _al)
-                    await asyncio.wait_for(
-                        client(InviteToChannelRequest(channel=group, users=[user])),
-                        timeout=_ACTION_TIMEOUT,
-                    )
+                    _req = InviteToChannelRequest(channel=group, users=[user])
+                    await _pace_turn(client, _req)
+                    await asyncio.wait_for(client(_req), timeout=_ACTION_TIMEOUT)
                     ok += 1
                     if _ph:
                         invited_phones.append(_ph)

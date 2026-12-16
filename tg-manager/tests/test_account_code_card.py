@@ -11,6 +11,7 @@ from aiohttp import web
 from services import mini_app_api as api
 from services import owner_guard
 from services import profile_setter_engine as engine
+from tests.miniapp_source import app_html
 
 
 def _handler(pool, monkeypatch):
@@ -60,9 +61,9 @@ def test_only_recent_incoming_official_messages_are_codes(monkeypatch, sender, o
     client.get_messages.assert_awaited_once_with(777000, limit=5)
 
 
-def test_card_code_is_explicit_temporary_and_race_safe():
+def test_card_code_is_explicit_temporary_and_race_safe(tmp_path):
     root = Path(__file__).resolve().parents[1]
-    html = (root/'mini_app/index.html').read_text()
+    html = app_html()
     detail = html[html.index('function buildAccDetail('):]
     button = 'onclick="requestAccountLoginCode(${a.id})"'
     special = detail.index("UI.resourceFold('Особые действия'")
@@ -88,7 +89,7 @@ const fold=card.slice(foldStart,foldEnd);
 assert(foldStart>=0 && foldEnd>codeButton && fold.includes('Особые действия'));
 assert(!fold.split('>')[0].includes(' open'));
 vm.runInContext('const _API_INFLIGHT=new Map();'+html.slice(html.indexOf('async function api('),html.indexOf('async function _apiRaw(')),ctx);
-vm.runInContext(fs.readFileSync(process.argv[1],'utf8'),ctx);
+{const s=fs.readFileSync(process.argv[1],'utf8'),at=s.indexOf('// ── Код входа для уже подключённого аккаунта');assert(at>0);vm.runInContext(s.slice(at),ctx);}
 (async()=>{
 let pending=ctx.requestAccountLoginCode(7);assert(requests[0].path.endsWith('/7/login_code'));
 requests.shift().resolve({code:'12345'});await pending;
@@ -101,7 +102,11 @@ requests.shift().resolve({code:'54321'});await pending;assert.equal(els.accountC
 requests.shift().resolve({code:'67890'});await reopened;assert.equal(els.accountCodeValue.value,'67890');
 })().catch(e=>{console.error(e);process.exitCode=1});
 '''
-    result = subprocess.run(['node','-e',script,str(root/'mini_app/screens/account_code.js'),str(root/'mini_app/index.html'),str(root/'mini_app/screens/ui_kit.js')], capture_output=True,text=True,check=False)
+    # Страница в прежнем виде (index.html + модули главного скрипта): срез
+    # «от функции до заголовка раздела» читает тот же текст, что до разбора.
+    page = tmp_path / 'index.html'
+    page.write_text(html, encoding='utf-8')
+    result = subprocess.run(['node','-e',script,str(root/'mini_app/screens/account_login.js'),str(page),str(root/'mini_app/screens/ui_kit.js')], capture_output=True,text=True,check=False)
     assert result.returncode == 0, result.stderr
 
 

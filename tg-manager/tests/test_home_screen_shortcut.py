@@ -13,14 +13,14 @@ import subprocess
 
 import pytest
 
-from tests.miniapp_source import miniapp_html
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 JS = os.path.join(ROOT, "mini_app", "screens", "home_screen.js")
 
 
 def test_wired_in_settings_and_loaded():
-    html = miniapp_html()
+    html = miniapp_source()
     assert '<script src="screens/home_screen.js"></script>' in html
     assert 'id="set-home-btn"' in html and 'onclick="addAppToHomeScreen()"' in html
     assert "loadHomeScreenStatus()" in html

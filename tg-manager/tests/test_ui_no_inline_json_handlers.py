@@ -13,9 +13,9 @@ from __future__ import annotations
 
 import pathlib
 import re
+from tests.miniapp_source import miniapp_source
 
-_UI = (pathlib.Path(__file__).resolve().parent.parent
-       / "mini_app" / "index.html").read_text(encoding="utf-8")
+_UI = miniapp_source()
 
 
 # Храповик. Тот же приём остался ещё в четырёх местах — в Пульсе (runPulseAction,

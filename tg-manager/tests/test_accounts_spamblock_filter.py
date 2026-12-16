@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 from tests.miniapp_source import api_function, api_source
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -74,7 +75,7 @@ def test_stats_counts_spamblock_separately():
 
 
 def test_frontend_has_spamblock_kpi_and_honest_active():
-    ui = _read("mini_app/index.html")
+    ui = miniapp_source()
     assert "filterAcc('spamblock'" in ui, "нет KPI-чипа спамблока"
     assert 'id="kpi-spam"' in ui
     # Честный active в клиентском фолбэке: спамблок в него не протекает. Форму

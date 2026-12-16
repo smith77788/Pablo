@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from tests.miniapp_source import miniapp_html
+from tests.miniapp_source import miniapp_source
 
 _EXPECT = {
     "loadCompetitors": "openCompModal()", "loadCRM": "openCrmContactModal()",
@@ -32,7 +32,7 @@ def _body(src: str, fn: str) -> str:
 
 
 def test_empty_lists_offer_the_first_action():
-    src = miniapp_html()
+    src = miniapp_source()
     for fn, call in _EXPECT.items():
         body = _body(src, fn)
         assert f"fn:'{call}'" in body, f"{fn}: у пустого списка нет кнопки {call}"
@@ -41,7 +41,7 @@ def test_empty_lists_offer_the_first_action():
 
 
 def test_cta_share_does_not_shrink():
-    src = miniapp_html()
+    src = miniapp_source()
     calls = re.findall(r"\bempty\((.{0,400}?)\)\s*[;)]", src)
     with_cta = sum(1 for c in calls if "label:" in c)
     assert with_cta >= 60, with_cta   # грубый счёт по регулярке; был 47 до этой правки

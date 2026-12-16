@@ -2880,6 +2880,8 @@ async def _apply_next_action(pool: asyncpg.Pool, uid: int, action_id: str) -> di
                 raise _obus.DeadLetterSourceBusy()
             if r.get("receipt_pending"):
                 raise _obus.DeadLetterReceiptPending()
+            if r.get("restore_review_required"):
+                return {"error": op_status.RESTORE_REVIEW_MESSAGE, "restore_review_required": True}
         msg = f"Перезапущено операций: {r.get('retried', 0)}"
         if r.get("skipped"):
             msg += f" (массовых публикаций пропущено: {r['skipped']} — повторите точечно из карточки)"
@@ -7322,6 +7324,10 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         try:
             label = f"Массовый инвайт → {group}"
             params = {"group": group, "source": source, "pace": pace, "batch_size": batch_size}
+            # Поле «размер батча» заполнено на экране — это выбор владельца, и
+            # режим «Авто» его не уменьшает (иначе батч молча становился 1).
+            if body.get("batch_size") is not None:
+                params["batch_size_explicit"] = True
             # Безопасный режим: governor уровня чата (частота/паузы/стоп на
             # мёртвом чате). Флаг независим от способа добавления.
             if str(body.get("safe_mode")).lower() in ("1", "true", "yes", "on"):
@@ -11277,16 +11283,31 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         if not target_refs:
             return _err("Нет управляемых каналов — добавьте канал, куда клонировать контент", 400)
         msg_count = validate_integer(body.get("msg_count", 10), min_val=1, max_val=100) or 10
+        # Правила клонирования (R9) — только копированием: пересылка показывает
+        # оригинал. Без правил и без mode — пересылка, как раньше.
+        from services import clone_rules
+        try:
+            rules = clone_rules.normalize_rules(body.get("rules"))
+        except clone_rules.CloneRulesError as exc:
+            return _err(str(exc), 400)
+        mode = body.get("mode") or ("copy" if rules else "forward")
+        if mode not in ("copy", "forward"):
+            return _err("Режим — copy или forward", 400)
+        if rules and mode != "copy":
+            return _err("Правила клонирования работают только при копировании", 400)
+        params = {
+            "source": source,          # kept for history display (JS reads payload.source)
+            "source_ref": source,      # read by _exec_content_clone
+            "target_refs": target_refs,
+            "account_ids": account_ids,
+            "mode": mode,
+            "msg_count": msg_count,
+        }
+        if rules:
+            params["rules"] = rules
         try:
             op_id = await _obus.submit(
-                pool, uid, "content_clone", {
-                    "source": source,          # kept for history display (JS reads payload.source)
-                    "source_ref": source,      # read by _exec_content_clone
-                    "target_refs": target_refs,
-                    "account_ids": account_ids,
-                    "mode": "forward",
-                    "msg_count": msg_count,
-                },
+                pool, uid, "content_clone", params,
                 total_items=len(target_refs),
                 label=f"Клонировать контент: {source} → {len(target_refs)} {plural(len(target_refs), 'канал', 'канала', 'каналов')}")
             return _json_resp({"ok": True, "op_id": op_id})
@@ -12158,7 +12179,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         try:
             result = await _apply_next_action(pool, uid, action_id)
             if result.get("error"):
-                return _err(result["error"], 400)
+                status = 409 if result.get("restore_review_required") else 400
+                return _err(result["error"], status)
             try:
                 from services import next_actions as _na
                 _na.forget_state(uid)

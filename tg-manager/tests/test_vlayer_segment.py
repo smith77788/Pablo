@@ -11,6 +11,7 @@ import asyncio
 import os
 
 from services import virtual_layer as V
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -98,7 +99,7 @@ def test_segment_route_validates_and_wired():
 
 
 def test_screen_rungs_open_the_segment():
-    html = open(os.path.join(ROOT, "mini_app", "index.html"), encoding="utf-8").read()
+    html = miniapp_source()
     assert "async function openVLayerSegment" in html
     assert "openVLayerSegment('" in html            # ступень кликабельна
     assert "/api/miniapp/vlayer/segment/" in html

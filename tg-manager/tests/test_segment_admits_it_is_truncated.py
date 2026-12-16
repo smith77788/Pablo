@@ -28,9 +28,10 @@ import uuid
 import pytest
 
 from services.contacts_hub import segments
+from tests.miniapp_source import miniapp_source
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-UI = (ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+UI = miniapp_source()
 
 CAP = 50          # потолок в тестах — маленький, чтобы не плодить 20000 строк
 TOTAL = 137       # сколько контактов в срезе ВСЕГО

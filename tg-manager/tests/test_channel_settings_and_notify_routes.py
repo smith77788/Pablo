@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from services import bot_event_notify as ben
 from services import bot_notify_routes as R
 from services import channel_settings as cs
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -78,7 +79,7 @@ def test_snapshot_of_group_and_channel():
 
 
 def test_settings_reachable_from_channel_card():
-    html = open(os.path.join(ROOT, "mini_app", "index.html"), encoding="utf-8").read()
+    html = miniapp_source()
     assert "openChSettings(" in html and 'src="screens/channel_settings.js"' in html
     js = open(os.path.join(ROOT, "mini_app", "screens", "channel_settings.js"),
               encoding="utf-8").read()
@@ -177,5 +178,5 @@ def test_notify_start_uses_channel_then_dm(monkeypatch):
 
 
 def test_notify_routes_ui_reachable():
-    html = open(os.path.join(ROOT, "mini_app", "index.html"), encoding="utf-8").read()
+    html = miniapp_source()
     assert "openNotifyRoutes()" in html and 'src="screens/notify_routes.js"' in html

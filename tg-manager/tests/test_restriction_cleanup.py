@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 
 from services import op_quick_actions as qa
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -76,7 +77,7 @@ def test_cleanup_screen_wired_in_frontend():
 
 
 def test_catalogs_offer_cleanup():
-    html = _src("mini_app/index.html")
+    html = miniapp_source()
     # Каталог каналов (меню «⋯ Ещё») и каталог ботов зовут уборку.
     assert html.count("openRestrictionCleanup(0)") >= 2, (
         "уборка проблемных должна быть и в каталоге каналов, и в каталоге ботов"

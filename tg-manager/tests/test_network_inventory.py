@@ -8,13 +8,14 @@ import subprocess
 import pytest
 
 from services.miniapp_minify import strip_js
+from tests.miniapp_source import miniapp_source
 
 ROOT = Path(__file__).resolve().parent.parent
 ASSET = ROOT / "mini_app/network_inventory.js"
 
 
 def test_inventory_is_on_demand_and_bounded():
-    html = (ASSET.parent / "index.html").read_text(encoding="utf-8")
+    html = miniapp_source()
     assert 'onclick="loadNetworkInventory(this)"' in html
     assert "await import('/miniapp/network_inventory.js'" in html
     assert not re.search(r"<(?:script|link)\b[^>]*network_inventory\.js", html)

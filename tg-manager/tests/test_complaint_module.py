@@ -11,6 +11,7 @@ import pytest
 
 from services import abuse_report as ar
 from tests.test_executors import FakePool
+from tests.miniapp_source import miniapp_source
 
 _MAILBOX = {"id": 1, "email": "me@example.com", "smtp_host": "smtp", "smtp_port": 587,
             "smtp_pass": "", "auth_type": "oauth", "oauth_provider": "gmail",
@@ -160,7 +161,7 @@ def test_complaint_screen_wires_unified_submit():
     время на «черновик», а жалоба не уходила."""
     from pathlib import Path
 
-    html = (Path(__file__).resolve().parents[1] / "mini_app" / "index.html").read_text()
+    html = miniapp_source()
     assert "/api/miniapp/complaint/submit" in html
     assert "submitComplaintUnified" in html
     assert 'id="cmpFleetPick"' in html and 'id="cmpMailboxPick"' in html
