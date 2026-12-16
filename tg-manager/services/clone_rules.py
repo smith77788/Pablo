@@ -266,3 +266,42 @@ async def apply_rules(text: str, entities: Optional[list], rules: dict, *,
             raise CloneRulesError(f"Перевод на {lang} не получен")
         text, ents = translated, []
     return _rewrite(text, ents, rules)
+
+
+_TRANSLATE_SYSTEM = (
+    "Ты переводчик постов Telegram-канала. Переведи текст пользователя на язык "
+    "с кодом {lang}. Сохрани ссылки, @упоминания, #хэштеги, эмодзи и переносы строк "
+    "как есть. Ответь только переводом, без пояснений и кавычек."
+)
+
+Complete = Callable[..., Awaitable[Optional[str]]]
+
+
+async def _default_complete(prompt: str, **kw: Any) -> Optional[str]:
+    from services import ai_gateway
+    return await ai_gateway.complete(prompt, task=ai_gateway.TASK_ASSISTANT, **kw)
+
+
+def make_translator(owner_id: int, *, complete: Optional[Complete] = None) -> Translate:
+    """Переводчик для правила перевода через ИИ владельца.
+
+    Один и тот же пост уходит в несколько каналов — переводим его один раз:
+    ответы запоминаются на время операции (по тексту и языку). Пустой ответ не
+    запоминается, чтобы следующая цель попробовала ещё раз.
+    """
+    call = complete or _default_complete
+    memo: dict[tuple[str, str], str] = {}
+
+    async def translate(text: str, lang: str) -> Optional[str]:
+        key = (text, lang)
+        if key in memo:
+            return memo[key]
+        out = await call(text, system=_TRANSLATE_SYSTEM.format(lang=lang), owner_id=owner_id,
+                         max_tokens=min(4000, 300 + len(text) * 2), temperature=0.2,
+                         timeout=60)
+        out = (out or "").strip()
+        if out:
+            memo[key] = out
+        return out or None
+
+    return translate
