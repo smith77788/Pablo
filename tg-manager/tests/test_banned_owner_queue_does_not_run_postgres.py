@@ -60,21 +60,29 @@ def pool():
 
 
 @pytest.fixture(autouse=True)
-def _clean(pool):
+def _clean(pool, monkeypatch):
     from services import op_worker
 
-    _run(pool.execute(
-        "DELETE FROM operation_queue WHERE owner_id >= 990000 "
-        "AND status IN ('pending','running')"))
-    _run(pool.execute(
-        "DELETE FROM platform_users WHERE user_id = ANY($1::bigint[])",
-        [OWNER, OTHER_OWNER]))
-    op_worker._active_op_ids.clear()
-    op_worker._shutting_down = False
-    yield
-    _run(pool.execute(
-        "DELETE FROM platform_users WHERE user_id = ANY($1::bigint[])",
-        [OWNER, OTHER_OWNER]))
+    owners = [OWNER, OTHER_OWNER]
+
+    async def cleanup():
+        await pool.execute(
+            "DELETE FROM operation_queue WHERE owner_id = ANY($1::bigint[])", owners)
+        await pool.execute(
+            "DELETE FROM platform_users WHERE user_id = ANY($1::bigint[])", owners)
+
+    # The test replaces the worker body, including its normal finalizer.
+    # Scope the registries to this fixture so its synthetic claims cannot
+    # consume the next test's dispatch slots.
+    monkeypatch.setattr(op_worker, "_active_op_ids", set())
+    monkeypatch.setattr(op_worker, "_active_op_tasks", set())
+    monkeypatch.setattr(op_worker, "_op_started_mono", {})
+    monkeypatch.setattr(op_worker, "_shutting_down", False)
+    _run(cleanup())
+    try:
+        yield
+    finally:
+        _run(cleanup())
 
 
 @pytest.fixture
