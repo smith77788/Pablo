@@ -1765,22 +1765,13 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    import signal
+    from core.runtime import shutdown
 
-    # Контейнеры (Railway, Docker, k8s) при рестарте/деплое шлют SIGTERM. По
-    # умолчанию Python завершает процесс без раскрутки стека — блок finally в
-    # main() (закрытие пула БД, снятие webhook, корректное завершение op_worker)
-    # НЕ выполняется. Превращаем SIGTERM в KeyboardInterrupt, чтобы asyncio.run
-    # отменил главную задачу и отработал graceful-shutdown, как при Ctrl+C.
-    def _graceful_sigterm(_signum, _frame):
-        raise KeyboardInterrupt
-
-    try:
-        signal.signal(signal.SIGTERM, _graceful_sigterm)
-    except (ValueError, OSError):
-        pass  # не главный поток / платформа без SIGTERM — не критично
-
-    try:
-        asyncio.run(main())
-    except KeyboardInterrupt:
-        logging.getLogger(__name__).info("Получен сигнал остановки — завершаемся штатно")
+    # Контейнеры (Railway, Docker, k8s) при рестарте/деплое шлют SIGTERM.
+    # Сигнал обрабатывает цикл событий и отменяет ТОЛЬКО главную задачу: её
+    # finally сворачивает воркер операций (op_worker.shutdown даёт текущим
+    # шагам доработать grace_s), фоновые циклы и пул по порядку. Прежний
+    # KeyboardInterrupt из обработчика сигнала заставлял asyncio.run отменить
+    # все задачи разом ещё до уборки — см. core/runtime/shutdown.py.
+    if shutdown.run(main):
+        logging.getLogger(__name__).info("Получен сигнал остановки — завершились штатно")

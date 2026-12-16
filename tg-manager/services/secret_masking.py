@@ -39,6 +39,18 @@ def _mask_url_creds(value: str) -> str:
     value = _MTPROXY_SECRET_RE.sub(lambda m: f"{m.group(1)}{_MASK}@", value)
     return _MTPROXY_LINK_SECRET_RE.sub(lambda m: f"{m.group(1)}{_MASK}", value)
 
+# Ключи ИИ-провайдеров: Anthropic (sk-ant-…), OpenRouter (sk-or-v1-…), OpenAI
+# (sk-…, sk-proj-…). Попадали в лог текстом ошибки SDK и в ответ владельцу.
+_API_KEY_RE = re.compile(r"\bsk-(?:ant-|or-|proj-|svcacct-)?[A-Za-z0-9_-]{20,}")
+
+# Заголовок авторизации целиком: что бы ни стояло после Bearer — это ключ.
+_BEARER_RE = re.compile(r"\b(Bearer)\s+[A-Za-z0-9._~+/:=-]{8,}")
+
+# Токен сессии мини-аппа (mini_app_auth.make_token): uid:ts[:sid][:wN]:подпись.
+# Двухчасовой ключ ко всем данным владельца.
+_MINIAPP_TOKEN_RE = re.compile(
+    r"\b\d{1,19}:\d{9,11}(?::[A-Za-z0-9_-]{0,128})?(?::w\d{9,11})?:[0-9a-f]{24}\b")
+
 
 def mask_bot_token(token: str | None) -> str:
     """Токен бота → «<id>:***». По id можно найти бота, секрет не раскрыт.
@@ -69,6 +81,9 @@ def redact_secrets(text: str | None, limit: int = 2000) -> str:
         return ""
     s = str(text)[:limit]
     s = _SESSION_RE.sub(_MASK, s)
+    s = _BEARER_RE.sub(lambda m: f"{m.group(1)} {_MASK}", s)
+    s = _API_KEY_RE.sub(_MASK, s)
+    s = _MINIAPP_TOKEN_RE.sub(_MASK, s)
     s = _BOT_TOKEN_RE.sub(lambda m: f"{m.group(1)}:{_MASK}", s)
     s = _mask_url_creds(s)
     return s

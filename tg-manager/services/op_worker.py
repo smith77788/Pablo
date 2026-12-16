@@ -6550,14 +6550,19 @@ async def shutdown(
             # done_items=0 — как на всех путях возврата в очередь: исполнитель
             # считает прогресс заново, пропуская уже взятые цели по
             # operation_log (иначе класс «done > total»).
+            # claimed_by=$3: только СВОИ. Операцию, которую уже перехватил
+            # другой исполнитель (наш пульс истёк), возврат в очередь отнял бы
+            # у живого хозяина — и её взял бы третий: двойное исполнение.
             """UPDATE operation_queue
                   SET status='pending', started_at=NULL, done_items=0,
                       -- остановка воркера: следующий подхватит с чистого листа
-                      acct_wait_since=NULL,
+                      acct_wait_since=NULL, claimed_by=NULL,
                       last_error=$2
-                WHERE id = ANY($1::bigint[]) AND status='running'""",
+                WHERE id = ANY($1::bigint[]) AND status='running'
+                  AND claimed_by IS NOT DISTINCT FROM $3""",
             [int(i) for i in op_ids],
             op_status.REQUEUE_ON_SHUTDOWN,
+            _WORKER_ID,
             log_ctx="[shutdown_requeue]",
         )
         try:
