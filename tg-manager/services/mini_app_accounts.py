@@ -1615,6 +1615,32 @@ def setup_routes(app: web.Application, pool) -> None:
             out.append(d)
         return _json_resp({"ok": True, "count": len(out), "accounts": out})
 
+    async def accounts_export_xlsx(request: web.Request) -> web.Response:
+        """Список аккаунтов владельца в Excel: русские колонки, без секретов.
+
+        Телефоны всего флота — данные, ради которых крадут доступ, поэтому
+        выгрузка идёт через код Infragram (если он настроен) и сигналит
+        владельцу, как прочие опасные действия (owner_guard.DANGEROUS)."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        gate = await require_owner_pin(request, pool, uid)
+        if gate is not None:
+            return gate
+        from services import account_export_xlsx as _ax
+        try:
+            rows = await _ax.export_rows(pool, uid)
+            data = await asyncio.to_thread(_ax.build_workbook, rows)
+        except Exception:
+            log.exception("accounts_export_xlsx uid=%s", uid)
+            return _err("Не удалось собрать файл — попробуйте позже", 500)
+        alert_owner_drain(pool, uid, "accounts_export", f"{len(rows)} акк., Excel")
+        return web.Response(
+            body=data,
+            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": 'attachment; filename="accounts.xlsx"',
+                     "Cache-Control": "no-store"})
+
     async def account_toggle(request: web.Request) -> web.Response:
         """Вкл/выкл аккаунта (is_active)."""
         uid = _get_uid(request)
@@ -3120,6 +3146,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/account/{acc_id}/security/{action}", account_security_action)
     app.router.add_post("/api/miniapp/account/{acc_id}/public_channel_capacity", account_public_channel_capacity)
     app.router.add_get("/api/miniapp/accounts/export_json", accounts_export_json)
+    app.router.add_get("/api/miniapp/accounts/export_xlsx", accounts_export_xlsx)
     app.router.add_post("/api/miniapp/account/{acc_id}/toggle", account_toggle)
     app.router.add_post("/api/miniapp/account/{acc_id}/check", account_check_one)
     app.router.add_post("/api/miniapp/account/{acc_id}/action/{act}", account_action)

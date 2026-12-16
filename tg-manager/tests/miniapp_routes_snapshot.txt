@@ -89,6 +89,7 @@ GET /api/miniapp/account/{acc_id}/sessions
 GET /api/miniapp/accounts
 GET /api/miniapp/accounts/export
 GET /api/miniapp/accounts/export_json
+GET /api/miniapp/accounts/export_xlsx
 GET /api/miniapp/accounts/health
 GET /api/miniapp/accounts/survival
 GET /api/miniapp/accounts/tags
@@ -577,6 +578,7 @@ HEAD /api/miniapp/account/{acc_id}/sessions
 HEAD /api/miniapp/accounts
 HEAD /api/miniapp/accounts/export
 HEAD /api/miniapp/accounts/export_json
+HEAD /api/miniapp/accounts/export_xlsx
 HEAD /api/miniapp/accounts/health
 HEAD /api/miniapp/accounts/survival
 HEAD /api/miniapp/accounts/tags
