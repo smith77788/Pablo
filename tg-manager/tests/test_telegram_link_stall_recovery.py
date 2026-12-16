@@ -39,7 +39,7 @@ from services import shared_sessions as ss
 # ── общее подключение: полуоткрытый сокет ───────────────────────────────────
 
 class GetHistoryRequest:
-    pass
+    """Обычный читающий запрос: по имени типа пейсер считает его не «exempt»."""
 
 
 class _Sender:
