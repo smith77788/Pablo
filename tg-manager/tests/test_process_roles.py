@@ -205,3 +205,31 @@ async def test_worker_server_takes_no_bot_updates(monkeypatch):
             pass
         assert len(registered) == expect, role
 
+
+
+# ── Боты-зеркала и вебхук по ролям (ROADMAP R2, шаг 2) ───────────────────────
+
+def test_mirror_bots_run_where_updates_are_received():
+    """Боты-зеркала отвечают людям, как главный бот: им место в web/all.
+
+    Раньше они шли через общий гейт фоновых циклов и в роли web не запускались
+    вовсе — после разделения процессов зеркала молча замолкали бы.
+    """
+    src = _src("main.py")
+    body = _func_src("main.py", "_resilient")
+    assert '_ROLE == "web" and not updates' in body
+    spawns = [i for i in range(len(src)) if src.startswith('_resilient("mirror_runtime"', i)]
+    assert len(spawns) == 2, "мест запуска зеркал стало не два — проверь, что все с updates=True"
+    for i in spawns:
+        call = src[i:src.index("))", i)]
+        assert "updates=True" in call, call
+
+
+def test_worker_branch_comes_before_webhook_and_polling():
+    """Воркер не ставит вебхук и не поднимает зеркала: ветка роли — первой."""
+    src = _src("main.py")
+    i_worker = src.index('if _ROLE == "worker":')
+    i_hook = src.index("await bot.set_webhook(")
+    i_mirror = src.index('_resilient("mirror_runtime"')
+    assert i_worker < i_hook and i_worker < i_mirror
+    assert "elif _webhook_url:" in src[i_worker:i_hook]
