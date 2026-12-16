@@ -365,7 +365,7 @@ def test_the_frequent_monitor_uses_the_same_source():
         "частая проверка сессий снова строит клиента по своей неполной выборке")
 
 
-def test_incomplete_account_dict_is_reported_loudly(caplog):
+def test_incomplete_account_dict_is_reported_loudly(caplog, monkeypatch):
     """Неполный словарь аккаунта обязан быть ЗАМЕТЕН, а не молча менять транспорт.
 
     Отличаем «поля нет в выборке» (ошибка вызывающего) от «поле пустое»
@@ -374,6 +374,12 @@ def test_incomplete_account_dict_is_reported_loudly(caplog):
     import logging
     pytest.importorskip("telethon", reason="сборка клиента тянет telethon")
     from services import account_manager as am
+
+    # Карта транспорта — общая на процесс: если раньше в той же части CI
+    # Postgres-тест или код старта операции запомнил аккаунт 1, _make_client
+    # законно ДОБЕРЁТ поля из карты и ругаться не станет. Проверяем ровно
+    # случай «полей нет нигде», поэтому карта здесь своя, пустая.
+    monkeypatch.setattr(am, "_ACC_TRANSPORT", {})
 
     with caplog.at_level(logging.ERROR, logger="services.account_manager"):
         am._make_client("", {"id": 1, "owner_id": 2})          # полей транспорта нет
