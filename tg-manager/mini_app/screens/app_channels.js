@@ -223,7 +223,7 @@ async function openChannel(chId) {
     if (returned.title) txt('chd-name', esc(returned.title));
     txt('chd-body', html);
     resourceMenu(returned);
-    loadChAutoposts(expected, 'chdAutoposts');  // screens/channel_manage.js
+    loadChAutoposts(expected, 'chdAutoposts', {session,matches,active});  // screens/channel_manage.js
     bindChNames(expected, matches, active);
   } catch(e) {
     if (!visible()) return;
