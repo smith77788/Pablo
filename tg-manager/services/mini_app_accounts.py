@@ -1579,7 +1579,8 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("account_delete uid=%d acc=%d", uid, acc_id)
             return _err(_INTERNAL_ERROR, 500)
 
-    async def _export_tdata(request: web.Request, uid: int, acc_id: int) -> web.Response:
+    async def _export_tdata(request: web.Request, uid: int,
+                            acc_id: int) -> web.Response | dict:
         """Сессия аккаунта → папка tdata Telegram Desktop (ZIP).
 
         Это тот же полный вход в аккаунт, что и строка сессии, поэтому и дверь
@@ -1623,9 +1624,10 @@ def setup_routes(app: web.Application, pool) -> None:
         if gate is not None:
             await _audit("denied", "код Infragram не подтверждён")
             return gate
+        from database import db as _db
         row = await _safe_fetchrow(pool,
-            "SELECT session_str, phone, tg_user_id FROM tg_accounts "
-            "WHERE id=$1 AND owner_id=$2", acc_id, uid)
+            _db.telethon_accounts_query("a.id=$1 AND a.owner_id=$2",
+                                        "a.tg_user_id"), acc_id, uid)
         if not row or not row["session_str"]:
             return _err("Сессия недоступна", 404)
         if not row["tg_user_id"]:
@@ -1670,10 +1672,10 @@ def setup_routes(app: web.Application, pool) -> None:
             "не включайте его, пока он открыт в Telegram Desktop." if paused else
             "Не держите аккаунт включённым в Infragram, пока он открыт в Telegram "
             "Desktop: один ключ с двух адресов Telegram отзывает."))
-        out = {"ok": True, "sent": sent, "paused": paused, "filename": filename}
-        if not sent:
-            out["zip_b64"] = _b64.b64encode(archive).decode()
-        return _json_resp(out)
+        # Тело ответа собирает account_action литералом: поля ответа видны
+        # проверкам «экран читает только то, что сервер отдаёт».
+        return {"sent": sent, "paused": paused, "filename": filename,
+                "zip_b64": None if sent else _b64.b64encode(archive).decode()}
 
     async def _send_owner_document(uid: int, data: bytes, filename: str,
                                    caption: str) -> bool:
@@ -1790,7 +1792,11 @@ def setup_routes(app: web.Application, pool) -> None:
             alert_owner_drain(pool, uid, "export_session", row.get("phone") or f"#{acc_id}")
             return _json_resp({"ok": True, "session": sess})
         elif act == "export_tdata":
-            return await _export_tdata(request, uid, acc_id)
+            res = await _export_tdata(request, uid, acc_id)
+            if isinstance(res, web.Response):
+                return res
+            return _json_resp({"ok": True, "sent": res["sent"], "paused": res["paused"],
+                               "filename": res["filename"], "zip_b64": res["zip_b64"]})
         elif act == "reauth":
             # Переавторизация требует ОДНОРАЗОВЫЙ КОД из Telegram (вводится вручную) —
             # фоновой операцией невозможно. Раньше ставился фантомный op reauth_account

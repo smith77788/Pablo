@@ -5956,8 +5956,7 @@ textarea.ff-control{resize:vertical}
     <div id="proxyStatsBox" style="display:none;margin-bottom:8px;font-size:var(--fs-md)"></div>
     <div id="proxyIsolationBox" style="display:none;margin-bottom:8px;font-size:var(--fs-md)"></div>
     <div id="proxyImportBox" style="display:none;margin-bottom:8px">
-      <textarea id="proxyImport" rows="4" placeholder="socks5://user:pass@host:port&#10;host:port:login:password&#10;tg://proxy?server=…&amp;port=…&amp;secret=…&#10;по одному на строку"></textarea>
-      <div class="field-note">Без схемы протокол (SOCKS5, HTTP или SOCKS4) определится проверкой.</div>
+      <textarea id="proxyImport" rows="4" placeholder="socks5://user:pass@host:port&#10;host:port:login:pass&#10;по одному на строку"></textarea>
       <button class="btn btn-p" data-main style="width:100%;margin-top:6px" onclick="submitProxyImport()">Импортировать</button>
     </div>
     <div class="sec" style="margin-top:8px">🌐 Способ получения IP на аккаунт</div>
@@ -9493,8 +9492,8 @@ textarea.ff-control{resize:vertical}
     <div class="modal-title">🌐 Добавить прокси</div>
     <div class="field">
       <label>URL прокси</label>
-      <input type="text" id="proxyUrl" placeholder="socks5://user:pass@host:port или host:port:login:password">
-      <div class="field-note">Форматы: socks5://, socks4://, http://, MTProto-ссылка tg://proxy или t.me/proxy, а также host:port:login:password и login:password@host:port — у них протокол определится проверкой</div>
+      <input type="text" id="proxyUrl" placeholder="socks5://user:pass@host:port">
+      <div class="field-note">Форматы: socks5://, socks4://, http://, tg://proxy, host:port:login:pass</div>
     </div>
     <div class="field">
       <label>Метка (необязательно)</label>
@@ -15305,27 +15304,18 @@ async function exportAccSession(id) {
 // с двух адресов Telegram отзывает, поэтому аккаунт по умолчанию ставится на
 // паузу в Infragram. Архив приходит документом в чат с ботом.
 async function exportAccTdata(id) {
-  if (!await askConfirm('Выгрузить аккаунт в tdata для Telegram Desktop?\n\n'
-      + 'Аккаунт будет поставлен на паузу в Infragram: если он одновременно работает здесь '
-      + 'и открыт в Telegram Desktop, Telegram отзовёт сессию. Архив придёт в чат с ботом.')) return;
-  const pass = await askPrompt('Локальный пароль для Telegram Desktop (необязательно — оставьте пустым)');
+  if (!await askConfirm('Выгрузить tdata? Аккаунт встанет на паузу.')) return;
+  const pass = await askPrompt('Пароль tdata (можно пусто)');
   if (pass === null) return;
   try {
     const r = await api(`/api/miniapp/account/${id}/action/export_tdata`,
       {method:'POST', body: JSON.stringify({pause: true, passcode: pass || ''})});
-    if (r && r.sent) {
-      toast(`🗂 Архив ${r.filename} отправлен вам в чат с ботом` + (r.paused ? ' · аккаунт на паузе' : ''));
-    } else if (r && r.zip_b64) {
-      const bin = atob(r.zip_b64); const buf = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
-      const url = URL.createObjectURL(new Blob([buf], {type:'application/zip'}));
-      const link = document.createElement('a'); link.href = url; link.download = r.filename || 'tdata.zip';
-      document.body.appendChild(link); link.click(); link.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 30000);
-      toast('🗂 Бот не смог отправить архив — скачивание начато здесь' + (r.paused ? ' · аккаунт на паузе' : ''));
-    } else {
-      toast(errRu(r, '⚠️ Не удалось выгрузить tdata'));
+    if (r.zip_b64) {
+      const a = document.createElement('a');
+      a.href = 'data:application/zip;base64,' + r.zip_b64; a.download = r.filename;
+      document.body.appendChild(a); a.click(); a.remove();
     }
+    toast('🗂 ' + r.filename + (r.sent ? ' в чате с ботом' : ''));
     openAccount(id);
   } catch(e) { if (!e || !e.cancelled) toast('⚠️ '+errRu(e,'Ошибка')); }
 }
@@ -21252,11 +21242,8 @@ async function saveProxy() {
     const r = await api('/api/miniapp/proxy', {method:'POST', body: JSON.stringify({proxy_url:url, label:label||null})});
     closeProxyModal();
     tg.HapticFeedback?.notificationOccurred('success');
-    // Строка без схемы: сервер определил протокол рукопожатием — называем итог.
-    const d = r && r.detected;
-    toast(!d ? '✅ Прокси добавлен'
-      : d.ok ? `✅ Прокси добавлен · ${_pxProto(d.scheme)}${d.latency_ms!=null?' · '+d.latency_ms+'мс':''}`
-      : `⚠️ Прокси добавлен, но не ответил${d.error?' · '+d.error:''}`);
+    const d = r.detected;
+    toast('✅ Прокси добавлен' + (d ? ' · ' + (d.ok ? _pxProto(d.scheme) : 'не ответил') : ''));
     loadProxies();
   } catch(e) {
     errEl.textContent='Ошибка: '+errRu(e); errEl.style.display='block';
@@ -21320,11 +21307,11 @@ async function addAccImportProxy(){
   if(!url){ _accErr('Вставьте URL прокси'); return; }
   // Формат проверяет сервер (services/proxy_format): он принимает и строки
   // поставщиков без схемы и называет причину отказа по-русски.
-  if(!/:\d/.test(url) && !/proxy\?/i.test(url)){ _accErr('Укажите прокси с портом: host:port:login:password или socks5://login:pass@host:port'); return; }
+  if(!/:\d|proxy\?/i.test(url)){ _accErr('Нужен порт: host:port:login:pass'); return; }
   const btn=document.getElementById('accImportProxyAddBtn'); btn.disabled=true; btn.textContent='…';
   try{
     const r=await api('/api/miniapp/proxy',{method:'POST',body:JSON.stringify({proxy_url:url})});
-    if(!r||!r.ok||!r.id){ _accErr((r&&r.error)||'Не удалось добавить прокси'); return; }
+    if(!r||!r.ok||!r.id){ _accErr('Не удалось добавить прокси'); return; }
     const sel=document.getElementById('accImportProxy');
     let o=Array.from(sel.options).find(x=>x.value===String(r.id));
     if(!o){ o=document.createElement('option'); o.value=String(r.id); o.dataset.url=url; o.textContent=(url.split('@').pop()); sel.appendChild(o); }
@@ -21694,7 +21681,7 @@ async function checkProxy(id, el) {
   if (el) { el.textContent='⏳'; el.style.pointerEvents='none'; }
   try {
     const r = await api('/api/miniapp/proxy/'+id+'/check', {method:'POST'});
-    const healed = r.healed ? ` · протокол исправлен: ${_pxProto(r.healed.from)} → ${_pxProto(r.healed.to)}` : '';
+    const healed = r.healed ? ' · теперь ' + _pxProto(r.healed.to) : '';
     toast(r.alive ? `🟢 Работает${r.latency_ms!=null?' · '+r.latency_ms+'мс':''}${healed}` : `🔴 Не отвечает${r.error?' · '+r.error:''}`);
     loadProxies();
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); if(el){el.textContent='🔄';el.style.pointerEvents='';} }
@@ -21706,12 +21693,11 @@ async function checkAllProxies() {
     const pxTotal = Number(r.total || r.checked || 0);
     // Остаток называем вслух: «проверено 200» при трёхстах прокси читалось
     // как «проверены все», и мёртвая прокси за двухсотой не всплывала никогда.
-    const pxHealed = (r.healed || []).length;
-    toast(`✅ Проверено: ${r.checked}${pxTotal > Number(r.checked || 0) ? ' из ' + num(pxTotal) : ''} · 🟢 живых: ${r.alive}${pxHealed ? ' · исправлен протокол: ' + num(pxHealed) : ''}`);
+    toast(`✅ Проверено: ${r.checked}${pxTotal > Number(r.checked || 0) ? ' из ' + num(pxTotal) : ''} · 🟢 живых: ${r.alive}${r.healed.length ? ' · 🔧 ' + r.healed.length : ''}`);
     loadProxies();
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
 }
-function _pxProto(s) { return ({socks5:'SOCKS5', socks4:'SOCKS4', http:'HTTP', mtproto:'MTProto'})[s] || String(s || '').toUpperCase(); }
+function _pxProto(s) { return s == 'mtproto' ? 'MTProto' : String(s).toUpperCase(); }
 function toggleProxyImport() {
   const b = document.getElementById('proxyImportBox');
   b.style.display = b.style.display==='none' ? 'block' : 'none';
@@ -21761,14 +21747,14 @@ async function submitProxyImport() {
   const chunks = [];
   for (let i = 0; i < lines.length; i += PROXY_IMPORT_CHUNK)
     chunks.push(lines.slice(i, i + PROXY_IMPORT_CHUNK));
-  let added = 0, skipped = 0, dup = 0, done = 0, lost = 0, detected = 0, silent = 0, unchecked = 0;
+  let added = 0, skipped = 0, dup = 0, done = 0, lost = 0, silent = 0;
   try {
     for (let i = 0; i < chunks.length; i++) {
       if (chunks.length > 1) toast(`⏳ Пачка ${i + 1} из ${chunks.length} · прокси: ${num(lines.length)}`);
       const r = await api('/api/miniapp/proxies/import',
         {method:'POST', body:JSON.stringify({proxies: chunks[i].join('\n')})});
       added += r.added || 0; skipped += r.skipped || 0; dup += r.duplicates || 0;
-      detected += r.detected || 0; silent += r.unanswered || 0; unchecked += r.unchecked || 0;
+      silent += (r.unanswered || 0) + (r.unchecked || 0);
       done = i + 1;
       // Сервер снизил пачку ниже нашей — остаток этой пачки не ушёл, и дальше
       // идти нельзя: иначе снова потеряем строки молча.
@@ -21785,9 +21771,7 @@ async function submitProxyImport() {
     let msg = `✅ Добавлено: ${num(added)}`;
     if (dup) msg += ` · уже были: ${num(dup)}`;
     if (skipped) msg += ` · не прокси: ${num(skipped)}`;
-    if (detected) msg += ` · протокол определён: ${num(detected)}`;
-    if (silent) msg += ` · не ответили: ${num(silent)}`;
-    if (unchecked) msg += ` · не успели проверить: ${num(unchecked)} (нажмите «Проверить все»)`;
+    if (silent) msg += ` · без ответа: ${num(silent)}`;
     if (left.length) msg += ` · осталось в поле: ${num(left.length)}`;
     toast(msg);
   }

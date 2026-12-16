@@ -2663,7 +2663,8 @@ async def _check_all_proxies_core(pool: asyncpg.Pool, uid: int) -> dict:
     total = await _safe_count(pool,
         "SELECT COUNT(*) FROM user_proxies WHERE owner_id=$1", uid) or 0
     if not rows:
-        return {"ok": True, "checked": 0, "alive": 0, "total": int(total)}
+        return {"ok": True, "checked": 0, "alive": 0, "healed": [],
+                "total": int(total)}
     from services.proxy_autodetect import probe_and_heal
     sem = asyncio.Semaphore(10)
     verdicts: dict[int, bool] = {}

@@ -313,7 +313,8 @@ def setup_routes(app: web.Application, pool) -> None:
                     "ok": bool(detected.get("ok")),
                     "scheme": detected.get("scheme"),
                     "latency_ms": detected.get("latency_ms"),
-                    "error": detected.get("error")}),
+                    "error": (_owner_ru(detected["error"])
+                              if detected.get("error") else None)}),
             })
         except Exception as e:
             log.exception("add_proxy uid=%d", uid)
