@@ -391,6 +391,25 @@ def handle_claude_pretool(repo: Repo, payload: dict[str, Any]) -> None:
         raise
 
 
+def run_quality_gate(repo: Repo, *, staged: bool) -> None:
+    """Архитектурные барьеры (code_quality_gate.py): монолиты не растут,
+    в новом коде нет TODO/FIXME, pass-заглушек и прямого os.getenv.
+
+    pre-commit проверяет индекс, pre-push — всё, что добавлено относительно
+    канонической ветки. Нарушение блокирует коммит или push так же, как
+    расхождение с канонической базой.
+    """
+    script = Path(__file__).resolve().with_name("code_quality_gate.py")
+    args = ["--staged"] if staged else ["--base", repo.canonical_ref]
+    result = subprocess.run(
+        [sys.executable, str(script), *args],
+        capture_output=True, check=False, encoding="utf-8", errors="replace", text=True,
+    )
+    if result.returncode:
+        detail = (result.stderr or result.stdout).strip()
+        raise GuardError(f"барьер качества не пройден:\n{detail}")
+
+
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--worktree", type=Path, default=Path.cwd())
@@ -429,9 +448,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"OK: workspace зарегистрирован на базе {state['base_sha'][:12]}")
         elif args.check or args.pre_commit:
             state = check_registered_workspace(repo)
+            if args.pre_commit:
+                run_quality_gate(repo, staged=True)
             print(f"OK: зарегистрированная база {state['base_sha'][:12]}")
         elif args.pre_push:
             require_current_canonical(repo, fetch=True)
+            run_quality_gate(repo, staged=False)
             print(f"OK: HEAD содержит свежий {repo.canonical_ref}")
         elif args.post_checkout:
             handle_post_checkout(repo)
