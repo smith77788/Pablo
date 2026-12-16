@@ -5956,7 +5956,7 @@ textarea.ff-control{resize:vertical}
     <div id="proxyStatsBox" style="display:none;margin-bottom:8px;font-size:var(--fs-md)"></div>
     <div id="proxyIsolationBox" style="display:none;margin-bottom:8px;font-size:var(--fs-md)"></div>
     <div id="proxyImportBox" style="display:none;margin-bottom:8px">
-      <textarea id="proxyImport" rows="4" placeholder="socks5://user:pass@host:port&#10;host:port:login:password&#10;login:password@host:port&#10;по одному на строку"></textarea>
+      <textarea id="proxyImport" rows="4" placeholder="socks5://user:pass@host:port&#10;host:port:login:password&#10;tg://proxy?server=…&amp;port=…&amp;secret=…&#10;по одному на строку"></textarea>
       <div class="field-note">Без схемы протокол (SOCKS5, HTTP или SOCKS4) определится проверкой.</div>
       <button class="btn btn-p" data-main style="width:100%;margin-top:6px" onclick="submitProxyImport()">Импортировать</button>
     </div>
@@ -9494,7 +9494,7 @@ textarea.ff-control{resize:vertical}
     <div class="field">
       <label>URL прокси</label>
       <input type="text" id="proxyUrl" placeholder="socks5://user:pass@host:port или host:port:login:password">
-      <div class="field-note">Форматы: socks5://, socks4://, http://, а также host:port:login:password и login:password@host:port — у них протокол определится проверкой</div>
+      <div class="field-note">Форматы: socks5://, socks4://, http://, MTProto-ссылка tg://proxy или t.me/proxy, а также host:port:login:password и login:password@host:port — у них протокол определится проверкой</div>
     </div>
     <div class="field">
       <label>Метка (необязательно)</label>
@@ -21320,7 +21320,7 @@ async function addAccImportProxy(){
   if(!url){ _accErr('Вставьте URL прокси'); return; }
   // Формат проверяет сервер (services/proxy_format): он принимает и строки
   // поставщиков без схемы и называет причину отказа по-русски.
-  if(!/:\d/.test(url)){ _accErr('Укажите прокси с портом: host:port:login:password или socks5://login:pass@host:port'); return; }
+  if(!/:\d/.test(url) && !/proxy\?/i.test(url)){ _accErr('Укажите прокси с портом: host:port:login:password или socks5://login:pass@host:port'); return; }
   const btn=document.getElementById('accImportProxyAddBtn'); btn.disabled=true; btn.textContent='…';
   try{
     const r=await api('/api/miniapp/proxy',{method:'POST',body:JSON.stringify({proxy_url:url})});
@@ -21711,7 +21711,7 @@ async function checkAllProxies() {
     loadProxies();
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
 }
-function _pxProto(s) { return ({socks5:'SOCKS5', socks4:'SOCKS4', http:'HTTP'})[s] || String(s || '').toUpperCase(); }
+function _pxProto(s) { return ({socks5:'SOCKS5', socks4:'SOCKS4', http:'HTTP', mtproto:'MTProto'})[s] || String(s || '').toUpperCase(); }
 function toggleProxyImport() {
   const b = document.getElementById('proxyImportBox');
   b.style.display = b.style.display==='none' ? 'block' : 'none';

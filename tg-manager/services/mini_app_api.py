@@ -1474,7 +1474,9 @@ def parse_proxy_type(proxy_url: str) -> str | None:
     """Определяет тип прокси по схеме URL. None — если схема не поддержана.
 
     Единый источник истины для add_proxy и import_proxies. Поддержка:
-    socks5://, socks4://, http://. Чистая функция — тестируема.
+    socks5://, socks4://, http://, mtproto:// (каноническая запись MTProxy;
+    ссылки tg://proxy и t.me/proxy приводит к ней normalize_proxy_input).
+    Чистая функция — тестируема.
     """
     u = (proxy_url or "").strip().lower()
     if u.startswith("socks5://"):
@@ -1483,6 +1485,8 @@ def parse_proxy_type(proxy_url: str) -> str | None:
         return "socks4"
     if u.startswith("http://"):
         return "http"
+    if u.startswith("mtproto://"):
+        return "mtproto"
     return None
 
 

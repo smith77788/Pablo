@@ -1155,6 +1155,16 @@ async def test_proxy(proxy_url: str, timeout: float = 5.0) -> dict:
         if not parsed:
             return {"ok": False, "error": "Invalid proxy URL format"}
         
+        from services.proxy_format import MTProxyTuple
+        if isinstance(parsed, MTProxyTuple):
+            # MTProxy туннелем не является — проверяем, что порт принимает TCP.
+            t0 = time.time()
+            with socket.create_connection((parsed[0], parsed[1]), timeout=timeout):
+                pass
+            latency_ms = int((time.time() - t0) * 1000)
+            _record_proxy_stat(proxy_url, True, latency_ms)
+            return {"ok": True, "latency_ms": latency_ms}
+
         # Create SOCKS proxy socket
         s = socks.socksocket()
         # parsed[0] — номер типа PySocks из схемы (SOCKS4=1, SOCKS5=2, HTTP=3).
@@ -1917,6 +1927,12 @@ def _make_client(session_string: str = "", device: dict | None = None, low_risk:
         _transport = "relay"
     else:
         connection_cls = ConnectionTcpObfuscated
+        from services.proxy_format import MTProxyTuple, mtproxy_connection_class
+        if isinstance(proxy, MTProxyTuple):
+            # MTProto-прокси — это не туннель, а свой класс соединения:
+            # Telethon сам подключается к прокси и шифрует обмен его секретом.
+            connection_cls = mtproxy_connection_class(proxy.secret)
+            _transport = "mtproxy"
         if not has_bound_proxy:
             # Нет назначенного прокси, релея, IPv6 → стабильный ПРЯМОЙ host-IP.
             # Публичный free-pool удалён (нестабильные IP блокировали работу).

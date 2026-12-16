@@ -53,6 +53,7 @@ _FORMATS_HINT = (
     "<code>http://1.2.3.4:8080</code>\n"
     "<code>1.2.3.4:1080:login:pass</code>\n"
     "<code>login:pass@1.2.3.4:1080</code>\n"
+    "<code>tg://proxy?server=…&amp;port=…&amp;secret=…</code> (MTProto)\n"
     "Без схемы протокол (SOCKS5, HTTP или SOCKS4) определится проверкой."
 )
 _PROXY_PLAN = "pro"
@@ -106,6 +107,12 @@ async def _require_proxy_manager(callback: CallbackQuery, pool: asyncpg.Pool) ->
 async def _check_proxy_alive(proxy_url: str) -> dict:
     """Check proxy reachability via api.telegram.org. Returns {alive, latency_ms}."""
     import time as _time
+
+    from services.mtproxy_probe import is_mtproto, probe_mtproxy
+    if is_mtproto(proxy_url):
+        # MTProxy не туннель — HTTP через него не пройдёт; настоящий обмен.
+        res = await probe_mtproxy(proxy_url)
+        return {"alive": bool(res.get("ok")), "latency_ms": res.get("latency_ms")}
 
     try:
         import aiohttp

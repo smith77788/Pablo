@@ -28,7 +28,12 @@ from dataclasses import dataclass
 
 # Схемы, которые реально умеет транспорт аккаунтов (Telethon через
 # python-socks/PySocks) и проверка живости (aiohttp_socks).
-SUPPORTED_SCHEMES = ("socks5", "socks4", "http")
+SUPPORTED_SCHEMES = ("socks5", "socks4", "http", "mtproto")
+# Схемы, через которые возможен обычный TCP-туннель (aiohttp_socks, PySocks).
+# MTProto-прокси (MTProxy) туннелем не является: он понимает только
+# обфусцированный MTProto до Telegram, поэтому HTTP-проверки и определение
+# страны по выходному IP через него невозможны.
+TUNNEL_SCHEMES = ("socks5", "socks4", "http")
 
 # Синонимы, которые встречаются в выгрузках поставщиков. socks5h/socks4a —
 # «резолвить имя на стороне прокси»; Telethon и так шлёт rdns=True, так что
@@ -42,6 +47,8 @@ _SCHEME_ALIASES = {
     "socks4": "socks4",
     "socks4a": "socks4",
     "http": "http",
+    "mtproto": "mtproto",
+    "mtproxy": "mtproto",
 }
 
 # Номера типов PySocks (socks.SOCKS4 == 1, socks.SOCKS5 == 2, socks.HTTP == 3).
@@ -69,6 +76,11 @@ class ParsedProxy:
     username: str | None
     password: str | None
     scheme_explicit: bool  # схема была в строке (а не подставлена по умолчанию)
+    secret: str | None = None  # MTProxy: секрет в hex (32 или dd + 32 символа)
+
+    @property
+    def is_mtproto(self) -> bool:
+        return self.scheme == "mtproto"
 
     @property
     def url(self) -> str:
@@ -80,6 +92,8 @@ class ParsedProxy:
         добавленные раньше.
         """
         host = f"[{self.host}]" if ":" in self.host else self.host
+        if self.is_mtproto:
+            return f"mtproto://{self.secret}@{host}:{self.port}"
         cred = ""
         if self.username is not None:
             cred = self.username
@@ -90,9 +104,82 @@ class ParsedProxy:
 
     def telethon_tuple(self) -> tuple:
         """Кортеж ``proxy=`` для ``TelegramClient`` в порядке PySocks:
-        (тип, хост, порт, rdns, логин, пароль)."""
+        (тип, хост, порт, rdns, логин, пароль). Для MTProxy — ``MTProxyTuple``
+        (хост, порт, секрет): его подключают не ``proxy=`` с обфускацией, а
+        своим классом соединения (см. ``mtproxy_connection_class``)."""
+        if self.is_mtproto:
+            return MTProxyTuple((self.host, self.port, self.secret))
         return (_PYSOCKS_TYPE[self.scheme], self.host, self.port, True,
                 self.username, self.password)
+
+
+class MTProxyTuple(tuple):
+    """(хост, порт, секрет) MTProto-прокси. Отдельный тип, чтобы транспорт
+    аккаунта отличал его от кортежа SOCKS/HTTP и выбирал класс соединения."""
+
+    @property
+    def secret(self) -> str:
+        return self[2]
+
+
+def mtproxy_connection_class(secret: str):
+    """Класс соединения Telethon под секрет MTProxy: ``dd``-секрет требует
+    RandomizedIntermediate (иначе Telethon отказывает), обычный —
+    Intermediate."""
+    from telethon.network.connection import (
+        ConnectionTcpMTProxyIntermediate,
+        ConnectionTcpMTProxyRandomizedIntermediate,
+    )
+    if str(secret).lower().startswith("dd"):
+        return ConnectionTcpMTProxyRandomizedIntermediate
+    return ConnectionTcpMTProxyIntermediate
+
+
+def _normalize_mtproxy_secret(raw: str) -> str:
+    """Секрет из ссылки → hex. Ссылки бывают и с base64-секретом."""
+    import base64
+    import binascii
+
+    sec = (raw or "").strip()
+    if not sec:
+        raise ProxyFormatError("secret", "У MTProto-прокси не указан секрет")
+    if re.fullmatch(r"[0-9a-fA-F]+", sec):
+        data = bytes.fromhex(sec) if len(sec) % 2 == 0 else b""
+    else:
+        try:
+            data = base64.urlsafe_b64decode(sec + "=" * (-len(sec) % 4))
+        except (binascii.Error, ValueError):
+            data = b""
+    if data[:1] == b"\xee" and len(data) > 17:
+        raise ProxyFormatError(
+            "secret", "MTProto-прокси с маскировкой под TLS (секрет ee…) не "
+            "поддерживается клиентом аккаунтов — возьмите у поставщика секрет "
+            "dd… или обычный")
+    if len(data) == 17 and data[0] == 0xDD:
+        return data.hex()
+    if len(data) == 16:
+        return data.hex()
+    raise ProxyFormatError("secret", "Секрет MTProto-прокси должен быть 16 байт "
+                           "(32 шестнадцатеричных символа) или dd + 32 символа")
+
+
+def _parse_mtproxy_link(raw: str) -> ParsedProxy | None:
+    """``tg://proxy?server=&port=&secret=`` и ``https://t.me/proxy?…``."""
+    from urllib.parse import parse_qs, urlsplit
+
+    low = raw.lower()
+    if not (low.startswith("tg://proxy") or re.match(
+            r"^(https?://)?(t\.me|telegram\.me|telegram\.dog)/proxy\?", low)):
+        return None
+    if not low.startswith(("tg://", "http://", "https://")):
+        raw = "https://" + raw
+    q = parse_qs(urlsplit(raw).query)
+    server = (q.get("server") or [""])[0]
+    host = _check_host(server)
+    port = _parse_port((q.get("port") or [""])[0])
+    secret = _normalize_mtproxy_secret((q.get("secret") or [""])[0])
+    return ParsedProxy(scheme="mtproto", host=host, port=port, username=None,
+                       password=None, scheme_explicit=True, secret=secret)
 
 
 def _parse_port(raw: str) -> int:
@@ -165,6 +252,10 @@ def parse_proxy(line: str, default_scheme: str = "socks5") -> ParsedProxy:
     if any(ch.isspace() for ch in raw):
         raise ProxyFormatError("format", "В строке прокси не должно быть пробелов")
 
+    link = _parse_mtproxy_link(raw)
+    if link is not None:
+        return link
+
     scheme = None
     if "://" in raw:
         sch, raw = raw.split("://", 1)
@@ -172,14 +263,23 @@ def parse_proxy(line: str, default_scheme: str = "socks5") -> ParsedProxy:
         if scheme is None:
             raise ProxyFormatError(
                 "scheme",
-                "Поддерживаются прокси SOCKS5, SOCKS4 и HTTP "
-                "(socks5://, socks4://, http://)")
+                "Поддерживаются прокси SOCKS5, SOCKS4, HTTP и MTProto "
+                "(socks5://, socks4://, http://, ссылка tg://proxy)")
         raw = raw.rstrip("/")
         if "/" in raw or "?" in raw or "#" in raw:
             raise ProxyFormatError("format", "Лишние символы после порта прокси")
 
     explicit = scheme is not None
     scheme = scheme or default_scheme
+    if scheme == "mtproto":
+        # Каноническая запись: mtproto://секрет@host:port
+        if "@" not in raw:
+            raise ProxyFormatError("format", "Ожидалось mtproto://секрет@адрес:порт")
+        sec, hostport = raw.rsplit("@", 1)
+        host, port = _split_hostport(hostport)
+        return ParsedProxy(scheme="mtproto", host=host, port=port, username=None,
+                           password=None, scheme_explicit=True,
+                           secret=_normalize_mtproxy_secret(sec))
     if scheme not in SUPPORTED_SCHEMES:
         raise ProxyFormatError("scheme", "Неподдерживаемый тип прокси")
 
@@ -283,6 +383,11 @@ async def detect_proxy_scheme(line: str, timeout: float = 6.0,
     except ProxyFormatError as exc:
         return {"ok": False, "scheme": None, "url": None, "latency_ms": None,
                 "error": str(exc)}
+    if parsed.is_mtproto:
+        # У MTProxy выбирать протокол не из чего; живость проверяет
+        # proxy_selector.probe_proxy настоящим MTProto-обменом.
+        return {"ok": False, "scheme": None, "url": None, "latency_ms": None,
+                "error": "Протокол MTProto-прокси не определяется рукопожатием SOCKS/HTTP"}
     if recheck_scheme:
         candidates = tuple(x for x in order if x != parsed.scheme) + (parsed.scheme,)
     elif parsed.scheme_explicit and not any_scheme:

@@ -34,6 +34,8 @@ def _proxy_type(proxy_url: str) -> str | None:
         return "socks4"
     if u.startswith("http://"):
         return "http"
+    if u.startswith("mtproto://"):
+        return "mtproto"
     return None
 
 
