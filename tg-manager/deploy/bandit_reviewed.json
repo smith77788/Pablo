@@ -37,6 +37,7 @@
  "services/contacts_hub/merge_engine.py|B608|f'UPDATE contact_crm SET {\", \".join(sets)}, updated_at = NOW() '": "имена колонок берутся из белого списка в коде, значения — параметрами $n",
  "services/contacts_hub/merge_engine.py|B608|f'UPDATE unified_contacts SET {\", \".join(sets)} '": "имена колонок берутся из белого списка в коде, значения — параметрами $n",
  "services/contacts_hub/versioning_engine.py|B608|f'UPDATE unified_contacts SET {\", \".join(sets)} WHERE id=${idx} AND owner_id=${idx+1}',": "имена колонок берутся из белого списка в коде, значения — параметрами $n",
+ "services/db_backup.py|B608|f'INSERT INTO {_public_ident(tbl)} ({keep}) OVERRIDING SYSTEM VALUE '": "таблица и столбцы взяты из архива, но сверены с каталогом целевой базы (_restore_shape: таблица есть в public, набор столбцов совпадает) и экранированы как идентификаторы; значений в строке нет",
  "services/document_reader.py|B314|return ET.fromstring(raw)": "content.xml ODF: _odf_xml отвергает объявления DTD до разбора (сущности не раскрываются), размер ограничен _read_member",
  "services/document_reader.py|B608|cur.execute('SELECT * FROM \"%s\" LIMIT %d' % (": "имя таблицы из присланной SQLite экранировано кавычками (\" → \"\"), база открыта только на чтение (sqlite_untrusted)",
  "services/flood_engine.py|B608|\"\"\"UPDATE tg_accounts": "подставляется фрагмент SQL или число из констант кода, ввода в строке нет",
