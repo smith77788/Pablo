@@ -91,13 +91,23 @@ async def test_clear_retains_source_until_linked_stop_commits(monkeypatch, rollb
 
 def test_all_existing_history_clear_surfaces_keep_cancel_authority():
     root = Path(__file__).resolve().parents[1]
+    # Запросы админки и кнопки бота вынесены из замороженных хендлеров в
+    # services/operation_retention.py; хендлеры обязаны звать их, а не писать
+    # свой DELETE без оговорки.
     scopes = {
-        "bot/handlers/admin.py": "WITH d AS (DELETE FROM operation_queue oq",
-        "bot/handlers/mass_ops.py": "DELETE FROM operation_queue oq",
-        "services/mini_app_operations.py": "DELETE FROM operation_queue oq",
+        "services/operation_retention.py": ("DELETE FROM operation_queue oq", 2),
+        "services/mini_app_operations.py": ("DELETE FROM operation_queue oq", 1),
+        "bot/handlers/admin.py": ("DELETE FROM operation_queue oq", 0),
+        "bot/handlers/mass_ops.py": ("DELETE FROM operation_queue oq", 0),
     }
-    for relative, marker in scopes.items():
+    for relative, (marker, expected) in scopes.items():
         source = (root / relative).read_text(encoding="utf-8")
-        assert source.count(marker) == 1
-        i = source.index(marker)
-        assert "BROADCAST_STOP_SOURCE_RETENTION_SQL" in source[i:i+800], relative
+        assert source.count(marker) == expected, relative
+        i = -1
+        for _ in range(expected):
+            i = source.index(marker, i + 1)
+            assert "BROADCAST_STOP_SOURCE_RETENTION_SQL" in source[i:i+800], relative
+    admin = (root / "bot/handlers/admin.py").read_text(encoding="utf-8")
+    assert "purge_week_old_operations(pool)" in admin
+    mass_ops = (root / "bot/handlers/mass_ops.py").read_text(encoding="utf-8")
+    assert "clear_owner_completed_operations(pool, " in mass_ops

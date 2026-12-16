@@ -91,37 +91,32 @@ async def resolve_self_user_id(session_string: str, _acc: dict | None = None) ->
 
 
 def _parse_proxy(proxy_url: str):
-    """Parse socks5://user:pass@host:port → (socks.SOCKS5, host, port, True, user, pass).
-    Returns None if proxy_url is empty.
+    """Строка прокси → кортеж ``proxy=`` для Telethon в порядке PySocks:
+    (тип, хост, порт, rdns, логин, пароль). None — если строка пустая или не
+    разбирается.
+
+    Тип берётся из СХЕМЫ (socks5/socks4/http, плюс синонимы socks5h/socks4a).
+    Раньше здесь всегда стоял SOCKS5: экраны принимали http:// и socks4://,
+    проверка живости ходила нужным протоколом и показывала прокси живым, а
+    аккаунт подключался к HTTP-прокси SOCKS5-рукопожатием и не подключался
+    вовсе. Разбор общий с экранами — ``services/proxy_format``.
     """
     if not proxy_url:
         return None
     try:
-        import socks
+        from services.proxy_format import parse_proxy
         from services.token_vault import decrypt_token
 
         # proxy_url приходит зашифрованным из user_proxies; passthrough для legacy
         url = decrypt_token(proxy_url).strip()
-        if "://" in url:
-            url = url.split("://", 1)[1]
-        user, password = None, None
-        if "@" in url:
-            creds, hostpart = url.rsplit("@", 1)
-            if ":" in creds:
-                user, password = creds.split(":", 1)
-            else:
-                user = creds
-        else:
-            hostpart = url
-        host, port = hostpart.rsplit(":", 1)
-        return (socks.SOCKS5, host, int(port), True, user, password)
+        return parse_proxy(url).telethon_tuple()
     except Exception as e:
         report_error(
             e,
-            extra={"proxy_url": proxy_url[:20] + "...", "context": "proxy_parse"},
+            extra={"context": "proxy_parse"},
         )
         log.warning(
-            "Failed to parse TG_PROXY: %s — running without proxy", e
+            "Failed to parse TG_PROXY: %s — running without proxy", type(e).__name__
         )
         return None
 
@@ -1160,9 +1155,19 @@ async def test_proxy(proxy_url: str, timeout: float = 5.0) -> dict:
         if not parsed:
             return {"ok": False, "error": "Invalid proxy URL format"}
         
+        from services.proxy_format import MTProxyTuple
+        if isinstance(parsed, MTProxyTuple):
+            # MTProxy туннелем не является — проверяем, что порт принимает TCP.
+            t0 = time.time()
+            socket.create_connection((parsed[0], parsed[1]), timeout=timeout).close()
+            latency_ms = int((time.time() - t0) * 1000)
+            _record_proxy_stat(proxy_url, True, latency_ms)
+            return {"ok": True, "latency_ms": latency_ms}
+
         # Create SOCKS proxy socket
         s = socks.socksocket()
-        s.set_proxy(parsed[0], parsed[1], parsed[2], rdns=True, 
+        # parsed[0] — номер типа PySocks из схемы (SOCKS4=1, SOCKS5=2, HTTP=3).
+        s.set_proxy(parsed[0], parsed[1], parsed[2], rdns=True,
                     username=parsed[4], password=parsed[5])
         s.settimeout(timeout)
         
@@ -1921,6 +1926,12 @@ def _make_client(session_string: str = "", device: dict | None = None, low_risk:
         _transport = "relay"
     else:
         connection_cls = ConnectionTcpObfuscated
+        from services.proxy_format import MTProxyTuple, mtproxy_connection_class
+        if isinstance(proxy, MTProxyTuple):
+            # MTProto-прокси — это не туннель, а свой класс соединения:
+            # Telethon сам подключается к прокси и шифрует обмен его секретом.
+            connection_cls = mtproxy_connection_class(proxy.secret)
+            _transport = "mtproxy"
         if not has_bound_proxy:
             # Нет назначенного прокси, релея, IPv6 → стабильный ПРЯМОЙ host-IP.
             # Публичный free-pool удалён (нестабильные IP блокировали работу).
@@ -2498,10 +2509,18 @@ async def get_session_string(client) -> str:
 # ── Session Import Helpers ─────────────────────────────────────────────────────
 
 
-async def import_from_session_string(session_string: str) -> tuple[str, dict]:
+async def import_from_session_string(session_string: str, *,
+                                     device: dict | None = None,
+                                     api_pair: tuple[int, str] | None = None,
+                                     ) -> tuple[str, dict]:
     """Validate a Telethon StringSession and return (session_str, info).
     Raises ValueError if the session is invalid or unauthorized.
     Error messages are user-friendly and specific to the failure reason.
+
+    `device` — устройство, с которым сессия создавалась (из `.json` продавца):
+    проверочное подключение идёт уже с ним, и оно же сохраняется в аккаунт.
+    Недостающие поля добираются реалистичным отпечатком. `api_pair` —
+    приложение из того же `.json`, если оно есть в пуле `TG_API_POOL`.
     """
     session_string = session_string.strip()
     if not session_string or len(session_string) < 20:
@@ -2510,8 +2529,11 @@ async def import_from_session_string(session_string: str) -> tuple[str, dict]:
     # Use a realistic Android fingerprint during import validation.
     # Telethon's bare default ("PC 64bit" / version string) is a known
     # Telegram anti-abuse signal — it must never reach Telegram servers.
-    device = generate_device_fingerprint()
-    client = _make_client(session_string, device)
+    device = {**generate_device_fingerprint(), **(device or {})}
+    payload = dict(device)
+    if api_pair:
+        payload["api_id"], payload["api_hash"] = api_pair
+    client = _make_client(session_string, payload)
     try:
         try:
             await asyncio.wait_for(client.connect(), timeout=_CONNECT_TIMEOUT)
@@ -2561,6 +2583,8 @@ async def import_from_session_string(session_string: str) -> tuple[str, dict]:
             "username": getattr(me, "username", "") or "",
             **device,
         }
+        if api_pair:
+            info["api_id"] = int(api_pair[0])
         return session_string, info
     finally:
         try:
@@ -2616,72 +2640,84 @@ async def import_from_pyrogram_json(json_str: str) -> tuple[str, dict]:
 
 
 async def import_from_session_file(
-    session_bytes: bytes, filename: str = ""
+    session_bytes: bytes, filename: str = "", companion: bytes | None = None,
 ) -> tuple[str, dict]:
-    """Convert a Telethon .session SQLite file to StringSession.
+    """`.session` (Telethon или Pyrogram) + необязательный `.json` → (строка, info).
 
-    The .session file is a SQLite database with a 'sessions' table:
-    dc_id INTEGER, server_address TEXT, port INTEGER, auth_key BLOB
+    Разбор — `services.session_files`. Из `.json` берутся устройство и языки
+    (проверочное подключение идёт уже с ними), пароль 2FA и приложение, если
+    оно есть в пуле `TG_API_POOL`. Чего в `.json` нет — как раньше.
     """
-    import sqlite3
-    import struct
-    import base64
-    import tempfile
-    import os
-    from ipaddress import IPv4Address
+    from services import session_files as sf
+    from services import tg_apps
 
-    # Write bytes to temp file for sqlite3 to open
-    tmp = tempfile.NamedTemporaryFile(suffix=".session", delete=False)
+    key = sf.read_session_sqlite(session_bytes)
+    meta = sf.parse_session_json(companion) if companion else None
+    device = dict(meta.device) if meta else {}
+    want_api = (meta.api_id if meta else None) or key.api_id
+    api_pair = None
+    if want_api:
+        api_pair = next((p for p in tg_apps.pool() if p[0] == want_api), None)
+        if api_pair is None:
+            log.info("import_from_session_file: приложение %s не в пуле — "
+                     "используется приложение Infragram", want_api)
+    session_str, info = await import_from_session_string(
+        key.string_session(), device=device, api_pair=api_pair)
+    if meta and meta.twofa:
+        info["twofa_password"] = meta.twofa
+    if meta and meta.ignored:
+        info["json_ignored"] = list(meta.ignored)
+    return session_str, info
+
+
+async def import_session_pairs_from_zip(zip_bytes: bytes) -> dict:
+    """ZIP с парами `<имя>.session` + `<имя>.json` → все аккаунты.
+
+    Ответ как у `import_tdata_accounts_from_zip_bytes`: {"accounts",
+    "errors", "found"}. Битая пара не рушит остальные. Сессия без `.json`
+    импортируется со сгенерированным устройством, как одиночный `.session`.
+    """
+    import io
+    import zipfile
+
+    from services import session_files as sf
+
+    _MAX_UNCOMPRESSED = 200 * 1024 * 1024
+    _MAX_FILES = 5_000
     try:
-        tmp.write(session_bytes)
-        tmp.flush()
-        tmp.close()
+        zf = zipfile.ZipFile(io.BytesIO(zip_bytes))
+    except zipfile.BadZipFile:
+        raise ValueError("Файл повреждён или не является ZIP-архивом.")
+    with zf:
+        members = [m for m in zf.infolist() if not m.is_dir()]
+        if len(members) > _MAX_FILES:
+            raise ValueError(f"Слишком много файлов в архиве (>{_MAX_FILES}).")
+        if sum(m.file_size for m in members) > _MAX_UNCOMPRESSED:
+            raise ValueError("Архив слишком большой в распакованном виде (>200 МБ).")
+        files: dict[str, bytes] = {}
+        for m in members:
+            name = m.filename.replace("\\", "/")
+            if name.lower().endswith((".session", ".json")):
+                files[name] = zf.read(m)
+    pairs, orphans = sf.pair_session_files(files)
+    if not pairs:
+        raise ValueError("В архиве нет файлов .session.")
+    errors: list[str] = [f"{n}: нет файла .session с тем же именем" for n in orphans]
+    sem = asyncio.Semaphore(4)
 
-        try:
-            conn = sqlite3.connect(tmp.name)
-            cur = conn.execute(
-                "SELECT dc_id, server_address, port, auth_key FROM sessions LIMIT 1"
-            )
-            row = cur.fetchone()
-            conn.close()
-        except sqlite3.DatabaseError as e:
-            raise ValueError(f"Файл не является корректным .session файлом: {e}")
+    async def _one(pair):
+        async with sem:
+            try:
+                return await import_from_session_file(pair.session, pair.name,
+                                                      pair.companion)
+            except Exception as exc:
+                why = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
+                errors.append(f"{pair.name}: {why[:180]}")
+                return None
 
-        if not row:
-            raise ValueError("Таблица sessions пустая — сессия не авторизована.")
-
-        dc_id, server_address, port, auth_key_bytes = row
-        if not auth_key_bytes or len(auth_key_bytes) != 256:
-            raise ValueError(
-                f"Некорректный auth_key в сессии (длина: {len(auth_key_bytes) if auth_key_bytes else 0}, нужно 256)."
-            )
-
-        # Build StringSession in Telethon format (version 1)
-        try:
-            ip_bytes = IPv4Address(server_address).packed
-        except Exception as e:
-            log.warning("import_from_session_file: IPv4Address parse failed: %s", e)
-            DC_IPS = {
-                1: "149.154.175.53",
-                2: "149.154.167.51",
-                3: "149.154.175.100",
-                4: "149.154.167.91",
-                5: "91.108.56.130",
-            }
-            ip_bytes = IPv4Address(DC_IPS.get(dc_id, DC_IPS[2])).packed
-
-        packed = struct.pack(
-            ">B4sH256s", dc_id, ip_bytes, int(port or 443), bytes(auth_key_bytes)
-        )
-        session_string = "1" + base64.urlsafe_b64encode(packed).decode()
-
-    finally:
-        try:
-            os.unlink(tmp.name)
-        except Exception as e:
-            log.warning("import_from_session_file: cleanup tmp: %s", e)
-
-    return await import_from_session_string(session_string)
+    results = await asyncio.gather(*(_one(p) for p in pairs))
+    return {"accounts": [r for r in results if r], "errors": errors,
+            "found": len(pairs)}
 
 
 async def convert_session_file_to_string(session_bytes: bytes) -> str:
@@ -7877,6 +7913,8 @@ async def promote_to_admin_ex(
                           (op_worker._exec_mass_invite ротирует места: у
                           отработавшего свой батч аккаунта права снимаются,
                           следующий в очереди получает их взамен);
+      "rights_forbidden"— у выдающего нет самих выдаваемых прав (RIGHT_FORBIDDEN
+                          и без анонимности). ОКОНЧАТЕЛЬНО для этого промоутера;
       "flood"           — Telegram просит подождать. ВРЕМЕННО;
       "error"           — прочее, считаем временным.
 
@@ -7887,7 +7925,9 @@ async def promote_to_admin_ex(
     """
     from telethon.tl.functions.channels import EditAdminRequest
     from telethon.tl.types import ChatAdminRights, PeerUser
-    from telethon.errors import ChatAdminRequiredError, UserNotParticipantError
+    from telethon.errors import (
+        ChatAdminRequiredError, RightForbiddenError, UserNotParticipantError,
+    )
 
     client = _make_client(session_string, _acc)
     try:
@@ -7911,28 +7951,52 @@ async def promote_to_admin_ex(
                 log_exc_swallow(log, "promote_to_admin: participant warm failed")
             input_user = await asyncio.wait_for(client.get_input_entity(PeerUser(user_id=user_id)), timeout=_OP_TIMEOUT)
 
-        rights = ChatAdminRights(
-            post_messages=post_messages,
-            edit_messages=False,
-            delete_messages=delete_messages,
-            ban_users=ban_users,
-            invite_users=invite_users,
-            pin_messages=pin_messages,
-            add_admins=add_admins,
-            manage_call=manage_call,
-            other=False,
-            change_info=change_info,
-            anonymous=anonymous,
-            manage_topics=False,
-        )
-        await asyncio.wait_for(client(
-            EditAdminRequest(
-                channel=channel,
-                user_id=input_user,
-                admin_rights=rights,
-                rank="",
+        def _rights(anon: bool):
+            return ChatAdminRights(
+                post_messages=post_messages,
+                edit_messages=False,
+                delete_messages=delete_messages,
+                ban_users=ban_users,
+                invite_users=invite_users,
+                pin_messages=pin_messages,
+                add_admins=add_admins,
+                manage_call=manage_call,
+                other=False,
+                change_info=change_info,
+                anonymous=anon,
+                manage_topics=False,
             )
-        ), timeout=_OP_TIMEOUT)
+
+        _anon_now = [bool(anonymous)]
+
+        async def _grant():
+            """EditAdmin с откатом анонимности при RIGHT_FORBIDDEN.
+
+            Админ передаёт только те права, что есть у него самого. Промоутер —
+            не создатель, а админ с «Назначать админов» — анонимности обычно не
+            имеет (в канале её в клиенте не включить вовсе), и Telegram отвечает
+            RIGHT_FORBIDDEN на КАЖДУЮ выдачу с anonymous=True. Раньше это
+            уходило в «error» → три одинаковых отказа → инвайтер выводился из
+            круга «без прав», и весь флот, кроме промоутера, пропускал ход.
+            Анонимность — пожелание, а не условие работы: без неё права
+            выдаются, инвайт идёт. Отказ и без неё — окончательный
+            (rights_forbidden): у промоутера нет самих выдаваемых прав.
+            """
+            try:
+                await asyncio.wait_for(client(EditAdminRequest(
+                    channel=channel, user_id=input_user,
+                    admin_rights=_rights(_anon_now[0]), rank="")), timeout=_OP_TIMEOUT)
+            except RightForbiddenError:
+                if not _anon_now[0]:
+                    raise
+                log.info("promote_to_admin: промоутер не может выдать анонимность "
+                         "в %s — выдаём права без неё", channel_id)
+                _anon_now[0] = False
+                await asyncio.wait_for(client(EditAdminRequest(
+                    channel=channel, user_id=input_user,
+                    admin_rights=_rights(False), rank="")), timeout=_OP_TIMEOUT)
+
+        await _grant()
         log.info(
             "promote_to_admin: user %s promoted in channel %s", user_id, channel_id
         )
@@ -7949,9 +8013,7 @@ async def promote_to_admin_ex(
                 client(InviteToChannelRequest(channel=channel, users=[input_user])),
                 timeout=_OP_TIMEOUT)
             await asyncio.sleep(1.5)  # дать вступлению зарегистрироваться
-            await asyncio.wait_for(client(
-                EditAdminRequest(channel=channel, user_id=input_user,
-                                 admin_rights=rights, rank="")), timeout=_OP_TIMEOUT)
+            await _grant()
             log.info("promote_to_admin: user %s добавлен промоутером и повышен в %s",
                      user_id, channel_id)
             return True, ""
@@ -7959,6 +8021,8 @@ async def promote_to_admin_ex(
             return False, "not_participant"
         except ChatAdminRequiredError:
             return False, "no_add_admins"
+        except RightForbiddenError:
+            return False, "rights_forbidden"
         except Exception as _ie:
             _in = type(_ie).__name__
             if "AdminsTooMuch" in _in:
@@ -7978,6 +8042,13 @@ async def promote_to_admin_ex(
             "promote_to_admin: calling account lacks add_admins right in %s", channel_id
         )
         return False, "no_add_admins"
+    except RightForbiddenError:
+        # Даже без анонимности: у промоутера нет самих выдаваемых прав
+        # (например, «Добавлять подписчиков»). Повтор с ним бессмысленен.
+        log.warning(
+            "promote_to_admin: промоутер не владеет выдаваемыми правами в %s", channel_id
+        )
+        return False, "rights_forbidden"
     except Exception as e:
         _name = type(e).__name__
         log.warning(
