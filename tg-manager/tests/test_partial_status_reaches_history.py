@@ -59,15 +59,18 @@ def test_manual_cleanup_covers_every_terminal_status():
     """Кнопки «очистить завершённые» обязаны видеть то же, что модель состояний."""
     from services import op_status
 
-    for path in (
-        ("bot", "handlers", "mass_ops.py"),
-        ("bot", "handlers", "admin.py"),
-    ):
-        src = _read(*path)
-        idx = src.index("DELETE FROM operation_queue")
+    # Запросы обеих кнопок (бот и админка) живут в services/operation_retention.py:
+    # хендлеры заморожены по размеру и зовут их тонким вызовом.
+    path = ("services", "operation_retention.py")
+    src = _read(*path)
+    starts = [i for i in range(len(src)) if src.startswith("DELETE FROM operation_queue", i)]
+    assert len(starts) == 2, "в модуле уборки должно быть ровно два запроса удаления"
+    for idx in starts:
         seg = src[idx:idx + 400]
         for status in (op_status.DONE, op_status.PARTIAL, op_status.FAILED):
             assert f"'{status}'" in seg, (
                 f"{path[-1]}: уборка не знает статус {status!r} — такие строки "
                 f"копятся в очереди вечно"
             )
+    assert "purge_week_old_operations(" in _read("bot", "handlers", "admin.py")
+    assert "clear_owner_completed_operations(" in _read("bot", "handlers", "mass_ops.py")
