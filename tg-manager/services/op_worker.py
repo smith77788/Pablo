@@ -24568,6 +24568,9 @@ async def _exec_mass_invite(
     user_refs: list[str | int] = list(params.get("user_refs") or [])
     phones: list[str] = list(params.get("phones") or [])
     batch_size: int = int(params.get("batch_size") or 5)
+    # Размер батча задал владелец (поле на экране инвайта), а не подставили
+    # умолчание. Такой батч «авто» не уменьшает: см. ветку `_pace == "auto"`.
+    _batch_explicit = bool(params.get("batch_size_explicit"))
     # Темп: множитель паузы между батчами (инвайт — самая баноопасная операция).
     _pace = params.get("pace") or "normal"
     _pace_mult = {"slow": 2.5, "normal": 1.0, "fast": 0.5}.get(_pace, 1.0)
@@ -24677,9 +24680,21 @@ async def _exec_mass_invite(
             _st = await auto_strategy(pool, owner_id)
             _pace_mult = float(_st.get("pace_mult") or 1.0)
             _batch_delay = 3.0 * _pace_mult
-            if _st.get("batch_size"):
-                batch_size = min(batch_size, int(_st["batch_size"]))
             _auto_reason = str(_st.get("reason") or "")
+            if _st.get("batch_size"):
+                if not _batch_explicit:
+                    batch_size = min(batch_size, int(_st["batch_size"]))
+                elif int(_st["batch_size"]) < batch_size:
+                    # Владелец сам задал размер батча — он и действует. Раньше
+                    # «авто» молча резало его до 1 после трёх флудов по флоту
+                    # за день (то есть почти каждый день у большого флота), и
+                    # аккаунт приглашал по одному при батче 10 на экране.
+                    # Темп «авто» по-прежнему тормозит паузами, а живые флуды
+                    # по-прежнему уводят аккаунт в паузу.
+                    log.info("mass_invite op=%d: авто предлагает батч %s, оставлен "
+                             "заданный владельцем %d", op_id, _st["batch_size"],
+                             batch_size)
+                    _auto_reason += f"; размер батча — ваш ({batch_size})"
             log.info("mass_invite op=%d: авто-стратегия ×%.2f, батч %d (%s)",
                      op_id, _pace_mult, batch_size, _auto_reason)
         except Exception:

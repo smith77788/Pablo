@@ -386,6 +386,22 @@ def classify_invite_error(exc: BaseException) -> str:
     return FAIL_OTHER
 
 
+def _log_link_lost(client, acc, action: str, exc: BaseException,
+                   at: int, total: int) -> None:
+    """Обрыв связи посреди батча — в лог с аккаунтом, прокси и местом.
+
+    В отчёт операции идёт короткое «связь с Telegram оборвалась (TimeoutError)»;
+    здесь — то, по чему видно, один это прокси или весь флот.
+    """
+    try:
+        from services.account_manager import link_label, net_error_label
+        log.warning("Связь с Telegram: %s — %s на цели %d из %d; цель и хвост "
+                    "батча возвращены в очередь", link_label(client, acc, action),
+                    net_error_label(exc), at + 1, total)
+    except Exception:
+        log.warning("invite: связь оборвалась (%s)", type(exc).__name__)
+
+
 def is_link_failure(exc: BaseException) -> bool:
     """Сбой СВЯЗИ аккаунта с Telegram, а не отказ по цели.
 
@@ -842,6 +858,7 @@ async def invite_batch(
                 # Связь, а не цель (см. is_link_failure): текущая и хвост — в
                 # очередь прогона, аккаунт попробует снова со свежим подключением.
                 untried_from = _cur
+                _log_link_lost(client, _acc, "invite", e, _cur, len(user_refs))
                 errors.append(f"account error: связь с Telegram оборвалась "
                               f"({type(e).__name__})")
                 break
@@ -1210,6 +1227,8 @@ async def add_via_promote(session_string: str, _acc: dict | None, group_ref: str
                 if is_link_failure(e):
                     # Связь, а не цель: текущая и хвост — в очередь прогона.
                     untried_from = _cur
+                    _log_link_lost(client, _acc, "invite_promote", e, _cur,
+                                   len(user_refs))
                     errors.append(f"account error: связь с Telegram оборвалась "
                                   f"({type(e).__name__})")
                     break

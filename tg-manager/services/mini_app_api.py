@@ -7324,6 +7324,10 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         try:
             label = f"Массовый инвайт → {group}"
             params = {"group": group, "source": source, "pace": pace, "batch_size": batch_size}
+            # Поле «размер батча» заполнено на экране — это выбор владельца, и
+            # режим «Авто» его не уменьшает (иначе батч молча становился 1).
+            if body.get("batch_size") is not None:
+                params["batch_size_explicit"] = True
             # Безопасный режим: governor уровня чата (частота/паузы/стоп на
             # мёртвом чате). Флаг независим от способа добавления.
             if str(body.get("safe_mode")).lower() in ("1", "true", "yes", "on"):
