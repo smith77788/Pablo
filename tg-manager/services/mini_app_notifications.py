@@ -260,9 +260,13 @@ def setup_routes(app: web.Application, pool) -> None:
             data = {}
         if not isinstance(data, dict):
             return _err("Некорректный запрос", 400)
+        # Only an explicit, unambiguous request may change the entire feed.
+        read_all = data.get("all", False)
+        if not isinstance(read_all, bool) or (read_all and "ids" in data):
+            return _err("Выберите уведомления или отметьте всю ленту, но не оба варианта", 400)
         ids = data.get("ids")
         try:
-            if data.get("all"):
+            if read_all:
                 await pool.execute(
                     "UPDATE notification_feed SET read_at = now() "
                     "WHERE owner_id=$1 AND read_at IS NULL", uid)

@@ -638,6 +638,24 @@ _REVIVE_AFTER_DEATH = (
 )
 
 
+async def _queue_has_columns(pool, *names: str) -> bool:
+    """Check the same unqualified queue without taking a lock on the queue."""
+    try:
+        present = await pool.fetchval(
+            """SELECT count(*) FROM pg_catalog.pg_attribute a
+                 JOIN pg_catalog.pg_class c ON c.oid=a.attrelid
+                WHERE a.attrelid=pg_catalog.to_regclass('operation_queue')
+                  AND c.relkind IN ('r','p')
+                  AND a.attnum>0 AND NOT a.attisdropped
+                  AND a.attname = ANY($1::text[])""",
+            list(names), timeout=2.0,
+        )
+        return present == len(names)
+    except Exception as exc:
+        log.debug("op_worker: startup catalog check unavailable (%s)", type(exc).__name__)
+        return False
+
+
 async def _ensure_acct_wait_column(pool: "asyncpg.Pool") -> None:
     """Досоздать operation_queue.acct_wait_since, если миграция ещё не доехала.
 
@@ -705,6 +723,8 @@ async def _ensure_claimed_by_column(pool: "asyncpg.Pool") -> None:
     операций, и без неё `_safe_fetch` вернул бы пустой список — очередь
     молча встала бы целиком.
     """
+    if await _queue_has_columns(pool, "claimed_by"):
+        return
     try:
         await pool.execute(
             "ALTER TABLE operation_queue ADD COLUMN IF NOT EXISTS claimed_by TEXT")
@@ -2173,8 +2193,87 @@ async def _single_account_parked(
     return None
 
 
+async def _complete_receipt_counts(pool, op_id: int, owner_id: int) -> tuple[int, int]:
+    """Read one complete, owner-scoped journal snapshot, or refuse to report."""
+    fields = ("id, op_type, journal_pruned, "
+              "(dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending")
+    budget = _obus_reg.RETRY_FAMILY_MAX
+    depth_limit = _obus_reg.RETRY_CHAIN_MAX
+    async with asyncio.timeout(3):
+        async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
+            parents: set[int] = set()
+            cursor = op_id
+            op_type = None
+            # Walk parents by PK. A non-canonical pointer must not turn a
+            # broken lineage into a plausible empty root.
+            for _ in range(depth_limit + 1):
+                row = await conn.fetchrow(
+                    "SELECT " + fields + ", params ? 'retry_of_op' AS linked, "
+                    "params->>'retry_of_op' AS parent "
+                    "FROM operation_queue WHERE id=$1 AND owner_id=$2 "
+                    "AND ($3::boolean IS FALSE OR status='cancelled')",
+                    cursor, owner_id, cursor == op_id,
+                )
+                if (not row or row["journal_pruned"] or row["receipt_pending"]
+                        or (op_type is not None and op_type != row["op_type"])):
+                    raise JournalUnreadable("Operation receipt ancestry unavailable")
+                op_type = row["op_type"]
+                parents.add(cursor)
+                if not row["linked"]:
+                    break
+                raw = row["parent"]
+                if (not isinstance(raw, str) or not raw.isascii() or not raw.isdecimal()
+                        or len(raw) > 10 or raw.startswith("0") or int(raw) > 2147483647
+                        or int(raw) in parents):
+                    raise JournalUnreadable("Operation receipt ancestry invalid")
+                cursor = int(raw)
+            else:
+                raise JournalUnreadable("Operation receipt ancestry too deep")
+
+            # Explore only owned descendants, including same-owner siblings.
+            # Every transfer has an overflow sentinel; never count a truncated
+            # family. The deadline covers connection acquisition and all reads.
+            family = {cursor}
+            frontier = [str(cursor)]
+            for depth in range(depth_limit + 1):
+                left = budget - len(family)
+                rows = await conn.fetch(
+                    "SELECT " + fields + " FROM operation_queue WHERE owner_id=$1 "
+                    "AND params->>'retry_of_op'=ANY($2::text[]) LIMIT $3::int",
+                    owner_id, frontier, left + 1,
+                )
+                if not rows:
+                    break
+                if depth == depth_limit or len(rows) > left:
+                    raise JournalUnreadable("Operation receipt family exceeds bounds")
+                frontier = []
+                for row in rows:
+                    child = int(row["id"])
+                    if (row["op_type"] != op_type or row["journal_pruned"]
+                            or row["receipt_pending"] or child in family):
+                        raise JournalUnreadable("Operation receipt family incomplete")
+                    family.add(child)
+                    frontier.append(str(child))
+            if not parents <= family:
+                raise JournalUnreadable("Operation receipt family inconsistent")
+            counts = await _retrying_fetchrow(
+                conn,
+                "SELECT count(*) FILTER (WHERE ok) AS ok_n, "
+                "       count(*) FILTER (WHERE NOT ok) AS failed_n "
+                "  FROM (SELECT target,bool_or(status='ok') AS ok FROM operation_log "
+                "         WHERE op_id=ANY($1::bigint[]) AND target IS NOT NULL "
+                + _obus_reg.REAL_TARGET_SQL +
+                "           AND status IN ('ok','error') GROUP BY target) t",
+                sorted(family), log_ctx=f"[journal_counters op={op_id}]",
+            )
+            if counts is None:
+                raise JournalUnreadable("Operation receipt totals not confirmed")
+            return int(counts["ok_n"]), int(counts["failed_n"])
+
+
 async def _journal_counters(
     pool: "asyncpg.Pool", op_id: int, *, recovery_owner_id: int | None = None,
+    terminal_cancelled: bool = False,
 ) -> "tuple[int, int]":
     """Сколько ЦЕЛЕЙ закрыто успехом и сколько ошибкой — по журналу операции.
 
@@ -2196,6 +2295,10 @@ async def _journal_counters(
     читаемого журнала и не сохранять ложный ноль навсегда. На этом пути
     проверяем принадлежность строк журнала владельцу.
     """
+    if terminal_cancelled:
+        if recovery_owner_id is None:
+            raise JournalUnreadable("Cancelled receipt owner not established")
+        return await _complete_receipt_counts(pool, op_id, recovery_owner_id)
     strict = recovery_owner_id is not None
     owner_scope = (
         " AND op_id IN (SELECT id FROM operation_queue WHERE owner_id=$2 "
@@ -4563,6 +4666,31 @@ async def _finish_poisoned_op(pool: "asyncpg.Pool", row, *, source: str,
     )
 
 
+# This is not a retry: retire the abandoned claim into its requested owner
+# state, without treating the existing verdict/partial work as a new attempt.
+_STALE_HEALTH_OWNER_INTENT = (
+    "op_type IS NOT DISTINCT FROM 'check_accounts_health' "
+    "AND (pause_requested IS TRUE OR requires_approval IS TRUE)"
+)
+_PARK_STALE_HEALTH_SQL = (
+    "UPDATE operation_queue SET "
+    "status=CASE WHEN requires_approval THEN 'waiting_approval' ELSE 'paused' END, "
+    "started_at=NULL, claimed_by=NULL, acct_wait_since=NULL "
+    "WHERE id IN (SELECT id FROM operation_queue WHERE status='running' AND " + _STALE_HEALTH_OWNER_INTENT
+)
+_SKIP_HEALTH_OWNER_INTENT = " AND NOT (" + _STALE_HEALTH_OWNER_INTENT + ")"
+
+
+async def _park_stale_health_owner_intent(pool, filter_sql: str, *args) -> None:
+    # Scoped literals only. A locked request can wait, but must not stall
+    # unrelated repairs. A failed parking pass never licenses legacy requeue.
+    sql = _PARK_STALE_HEALTH_SQL + " AND " + filter_sql + " FOR UPDATE SKIP LOCKED)"
+    await _maintenance_step(
+        "park_stale_health_owner_intent",
+        lambda: asyncio.wait_for(pool.execute(sql, *args), timeout=3.0),
+    )
+
+
 async def _reset_stale_running(pool: asyncpg.Pool, bot=None) -> None:
     """При старте воркера сбрасывает операции в статусе 'running' обратно в 'pending'.
 
@@ -4573,9 +4701,15 @@ async def _reset_stale_running(pool: asyncpg.Pool, bot=None) -> None:
     Воскрешение ОГРАНИЧЕНО _MAX_REVIVES: операция, которая роняет сам воркер,
     иначе поднималась бы после каждого рестарта вечно (см. _MAX_REVIVES).
     """
-    await _ensure_revive_column(pool)
-    await _ensure_acct_wait_column(pool)
-    await _ensure_pause_requested_column(pool)
+    # ALTER TABLE ... IF NOT EXISTS still waits for ACCESS EXCLUSIVE
+    # before deciding it has no work. Do not queue that lock on every start
+    # when the normal migration has already installed all recovery columns.
+    if not await _queue_has_columns(
+        pool, "revive_count", "revive_mark", "revive_total", "acct_wait_since", "pause_requested",
+    ):
+        await _ensure_revive_column(pool)
+        await _ensure_acct_wait_column(pool)
+        await _ensure_pause_requested_column(pool)
     # Сначала — исчерпавшие бюджет: честный терминальный статус вместо ещё
     # одного круга. Порядок важен: иначе тот же UPDATE ниже снова поднял бы их.
     # RETURNING: гашение атомарно одним UPDATE, но закрыть операцию до конца
@@ -4588,6 +4722,11 @@ async def _reset_stale_running(pool: asyncpg.Pool, bot=None) -> None:
     _scope_args: tuple = ()
     if scope is not None:
         _scope_args = (_WORKER_ID, float(_EXECUTOR_DEAD_S))
+    await _park_stale_health_owner_intent(
+        pool, _repair_scope_sql(scope, "$1", "$2"), *_scope_args,
+    )
+    # Recheck owner intent in both legacy writes: it may have changed after
+    # the parking statement. A newly parked request can wait for the next sweep.
     poisoned_rows = await _safe_fetch(
         pool,
         """UPDATE operation_queue
@@ -4597,7 +4736,7 @@ async def _reset_stale_running(pool: asyncpg.Pool, bot=None) -> None:
                error_msg = COALESCE(error_msg,
                    CASE WHEN COALESCE(revive_count, 0) >= $1 THEN $2 ELSE $4 END)
            WHERE status = 'running'
-             AND """ + _repair_scope_sql(scope, "$5", "$6") + """
+             AND """ + _repair_scope_sql(scope, "$5", "$6") + _SKIP_HEALTH_OWNER_INTENT + """
              AND (COALESCE(revive_count, 0) >= $1
                   OR (COALESCE(revive_total, 0) >= $3
                       AND COALESCE(revive_mark, 0)
@@ -4655,7 +4794,7 @@ async def _reset_stale_running(pool: asyncpg.Pool, bot=None) -> None:
                done_items = 0,
                last_error = $1
            WHERE status = 'running'
-             AND """ + _repair_scope_sql(scope, "$2", "$3"),
+             AND """ + _repair_scope_sql(scope, "$2", "$3") + _SKIP_HEALTH_OWNER_INTENT,
         _REVIVE_AFTER_RESTART,
         *_scope_args,
         log_ctx="[reset_stale_revive]",
@@ -4735,6 +4874,14 @@ async def _watchdog_stale(pool: asyncpg.Pool, bot=None) -> None:
 
         active_ids_list = list(active_now) if active_now else None
 
+        await _park_stale_health_owner_intent(
+            pool,
+            "started_at < now() - make_interval(mins => $1)"
+            + " AND ($2::bigint[] IS NULL OR id != ALL($2::bigint[])) AND "
+            + _repair_scope_sql(scope, "$3", "$4"),
+            _age, active_ids_list, *_scope_args,
+        )
+
         # Исчерпавшие бюджет живучести — в failed, а не на очередной круг.
         # Без этого операция, которая ВЕШАЕТ исполнителя (а не роняет его),
         # раз в 60 минут бесконечно забирала слот и аккаунты флота: сторож
@@ -4753,7 +4900,7 @@ async def _watchdog_stale(pool: asyncpg.Pool, bot=None) -> None:
                 WHERE status = 'running'
                   AND started_at < now() - make_interval(mins => $1)
                   AND ($2::bigint[] IS NULL OR id != ALL($2::bigint[]))
-                  AND """ + _repair_scope_sql(scope, "$7", "$8") + """
+                  AND """ + _repair_scope_sql(scope, "$7", "$8") + _SKIP_HEALTH_OWNER_INTENT + """
                   AND (COALESCE(revive_count, 0) >= $3
                        OR (COALESCE(revive_total, 0) >= $5
                            AND COALESCE(revive_mark, 0)
@@ -4806,7 +4953,7 @@ async def _watchdog_stale(pool: asyncpg.Pool, bot=None) -> None:
                 WHERE status = 'running'
                   AND started_at < now() - make_interval(mins => $1)
                   AND ($2::bigint[] IS NULL OR id != ALL($2::bigint[]))
-                  AND """ + _repair_scope_sql(scope, "$4", "$5"),
+                  AND """ + _repair_scope_sql(scope, "$4", "$5") + _SKIP_HEALTH_OWNER_INTENT,
             _age,
             active_ids_list,
             (_REVIVE_AFTER_DEATH if source == "dead_executor"
@@ -5107,9 +5254,17 @@ _CANCEL_ORPHAN_GRACE_MIN = 2
 # Потолок на круг: уборка — не главное дело цикла, а после долгого простоя
 # таких операций может накопиться сколько угодно.
 _CANCEL_ORPHAN_BATCH = 50
+_CANCEL_ORPHAN_PASS_S = 4.0
 
 
-async def _watchdog_cancelled_orphans(pool: asyncpg.Pool, bot=None) -> int:
+@dataclass
+class _CancelOrphanScan:
+    after_id: int = 0
+
+
+async def _watchdog_cancelled_orphans(
+    pool: asyncpg.Pool, bot=None, *, scan: _CancelOrphanScan | None = None,
+) -> int:
     """Дописать итог отменённым операциям, которых больше никто не закроет.
 
     ПОЧЕМУ ТАКИЕ ВООБЩЕ ЕСТЬ. Отмена ходит одной дверью (`operation_bus.cancel`),
@@ -5154,19 +5309,30 @@ async def _watchdog_cancelled_orphans(pool: asyncpg.Pool, bot=None) -> int:
                   AND result IS NULL
                   AND finished_at < now() - make_interval(mins => $1::int)
                   AND ($2::bigint[] IS NULL OR id != ALL($2::bigint[]))
+                  AND id > $4
                   -- горизонтальный исполнитель: отмену, которую сворачивает
                   -- живой сосед, закроет он сам
-                  AND """ + _repair_scope_sql(scope, "$4", "$5") + """
+                  AND """ + _repair_scope_sql(scope, "$5", "$6") + """
                 ORDER BY id
                 LIMIT $3::int""",
             _CANCEL_ORPHAN_GRACE_MIN,
             (list(active_now) or None),
             _CANCEL_ORPHAN_BATCH,
+            scan.after_id if scan is not None else 0,
             *((_WORKER_ID, float(_EXECUTOR_DEAD_S)) if scope is not None else ()),
             log_ctx="[watchdog_cancel_orphans]",
         )
+        # Advance even past unavailable proof so one old damaged batch
+        # cannot prevent later valid receipts from ever being examined.
+        visited = 0
+        deadline = time.monotonic() + _CANCEL_ORPHAN_PASS_S
         for row in rows:
+            if scan is not None and visited and time.monotonic() >= deadline:
+                break
             op_id = int(row["id"])
+            visited += 1
+            if scan is not None:
+                scan.after_id = op_id
             try:
                 params = row["params"]
                 if isinstance(params, str):
@@ -5177,7 +5343,9 @@ async def _watchdog_cancelled_orphans(pool: asyncpg.Pool, bot=None) -> int:
                 if not isinstance(params, dict):
                     params = {}
                 owner_id = int(row["owner_id"])
-                ok_n, failed_n = await _journal_counters(pool, op_id, recovery_owner_id=owner_id)
+                ok_n, failed_n = await _journal_counters(
+                    pool, op_id, recovery_owner_id=owner_id, terminal_cancelled=True,
+                )
                 # Длительность по отметкам очереди: своих счётчиков у брошенной
                 # операции нет вовсе — её исполнителя уже нет в живых.
                 started, finished = row["started_at"], row["finished_at"]
@@ -5203,6 +5371,8 @@ async def _watchdog_cancelled_orphans(pool: asyncpg.Pool, bot=None) -> int:
             except Exception:
                 log_exc_swallow(
                     log, f"op_worker: итог брошенной отмены op={op_id}")
+        if scan is not None and visited == len(rows) < _CANCEL_ORPHAN_BATCH:
+            scan.after_id = 0
         if closed:
             log.warning(
                 "op_worker watchdog: дописан итог %d отменённым операциям, "
@@ -6084,6 +6254,7 @@ async def run(pool: asyncpg.Pool, bot: Bot) -> None:
     # хартбита, выглядела бы брошенной.
     await _rguard.beat(pool, _WORKER_ID, _role)
     await _maintenance_step("private_factory_lease_restore", factory_wake.restore_waits)
+    cancel_orphan_scan = _CancelOrphanScan()
     _did_startup_reset = False
     _lease_denied_log_at = 0.0
     # База отсчёта для счётчиков защитных записей — локальная, не модульная.
@@ -6194,7 +6365,7 @@ async def run(pool: asyncpg.Pool, bot: Bot) -> None:
                 # терминальна и не чинится ни рестартом, ни временем.
                 await _maintenance_step(
                     "watchdog_cancelled_orphans",
-                    lambda: _watchdog_cancelled_orphans(pool, bot))
+                    lambda: _watchdog_cancelled_orphans(pool, bot, scan=cancel_orphan_scan))
             if _watchdog_tick % 3 == 0:
                 async def advance_geo_series():
                     from services.geo_channel_series import advance_due
@@ -8740,13 +8911,21 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                 _dur_ms = int(duration_seconds * 1000)
                 _outcome = result.get("status", "success")
                 _comp_outcome = "success" if _outcome == "done" else _outcome
-                if _acc_ids_done:
+                if _acc_ids_done and _audit_outcome == "success":
                     for _tid in _acc_ids_done:
                         spawn(
                             _pe.record_telemetry(
                                 pool, int(_tid), owner_id, op_type, _audit_outcome, 0, _dur_ms
                             )
                         )
+                elif _acc_ids_done:
+                    # Partial/failed describe this operation's audit receipt,
+                    # not the selected accounts. Physics has never accepted
+                    # these values. Don't turn a local outcome into risk evidence.
+                    _reliability_metric(
+                        "infragram_op_physics_samples_omitted_total",
+                        len(_acc_ids_done), audit_outcome=_audit_outcome,
+                    )
                 spawn(
                     _ce.record(pool, owner_id, None, op_type, _comp_outcome, op_id)
                 )
@@ -19206,7 +19385,10 @@ async def _exec_check_accounts_health(
     # которые в этот момент ведут другую операцию или прогрев — две сессии
     # на одном auth-key дают AUTH_KEY_DUPLICATED и убивают сессию.
     # Освобождение — централизованно в finally _run_op_task по op_id.
+    candidate_accounts = len(accounts)
     accounts = await _claim_available_accounts(op_id, accounts, owner_id)
+    not_claimed = candidate_accounts - len(accounts)
+    lease_receipt = {"candidate_accounts": candidate_accounts, "not_claimed": not_claimed}
     if not accounts:
         return {"status": "requeue",
                 "summary": "⏳ Все аккаунты заняты другими операциями — попробуйте позже"}
@@ -19242,7 +19424,8 @@ async def _exec_check_accounts_health(
     reactivated = 0
     errors = 0
     # Несостоявшиеся проверки не меняют состояние плиток.
-    unchanged = superseded = n_rejected
+    superseded = n_rejected
+    unchanged = n_rejected + not_claimed
     save_unavailable = 0
     # Разбивка спам-блока на временный/вечный (из spambot-ответа), чтобы
     # результат проверки показывал их раздельно — как отдельные счётчики/папки
@@ -19287,11 +19470,16 @@ async def _exec_check_accounts_health(
     attempt_ended = False
     admission_unavailable = False
     probed = 0
+    confirmed_ok = 0
     confirmed_probe_journal_entries = 0
+    # A known restriction/authorization finding is a completed observation.
+    # Keep the vocabulary canonical; do not reinterpret it as eligibility.
+    observed_statuses = _acc_status.DEAD_STATUSES | {"active", "cooldown"}
 
     async def _check_one(idx: int, acc: dict, current_account: bool) -> None:
         nonlocal errors, deactivated, reactivated, unchanged, superseded, save_unavailable
-        nonlocal spamblock_temp, spamblock_perm, attempt_ended, probed, confirmed_probe_journal_entries
+        nonlocal spamblock_temp, spamblock_perm, attempt_ended, probed
+        nonlocal confirmed_ok, confirmed_probe_journal_entries
         if not current_account:
             # No connection was made. Advance the settled-step counter and
             # record an explicit skip, but never persist a verdict for it.
@@ -19385,6 +19573,11 @@ async def _exec_check_accounts_health(
             # not a probe, and a missing acknowledgement is not confirmation.
             if written.outcome == "current" and not busy:
                 confirmed_probe_journal_entries += 1
+                # A successful check is a confirmed observation, not a claim
+                # that the account is healthy. Unknown/no-session results still
+                # belong in the journal but cannot inflate the success count.
+                if status in observed_statuses:
+                    confirmed_ok += 1
             reactivated += written.reactivated
             deactivated += mode == "auth"
             unchanged += mode == "observe" or (mode == "weak" and not written.reactivated)
@@ -19434,18 +19627,21 @@ async def _exec_check_accounts_health(
                 ready.append(lane)
 
     await asyncio.gather(*(_lane_worker() for _ in range(parallel)))
+    omitted_note = (f"\n⏸ Не допущены к проверке: {not_claimed} из {candidate_accounts} — не получили аренду в этой попытке."
+                    if not_claimed else "")
     if cancelled:
         return {
             "status": "cancelled",
             "checked": probed,
-            "summary": f"Отменено. Проверено: {probed}/{n}",
+            "summary": f"Отменено. Проверено: {probed}/{n}" + omitted_note,
+            **lease_receipt,
         }
 
     if attempt_ended:
         await _verdict_store.settle_deferred_intent(pool, op_id, owner_id, _WORKER_ID, claimed_at)
-        return {"status": "partial", "checked": probed, "ok": probed, "failed": 0,
+        return {"status": "partial", "checked": probed, "ok": confirmed_ok, "failed": 0,
                 "summary": "Попытка проверки перестала быть текущей",
-                "reason": "Попытка проверки перестала быть текущей"}
+                "reason": "Попытка проверки перестала быть текущей", **lease_receipt}
 
     if admission_unavailable:
         reason = "Не удалось подтвердить допуск; новые подключения остановлены"
@@ -19455,11 +19651,11 @@ async def _exec_check_accounts_health(
         )
         if save_unavailable:
             summary += f"\nПодтверждение сохранения не получено: {save_unavailable}."
-        return {"status": "partial", "checked": probed, "ok": probed, "failed": 0,
+        return {"status": "partial", "checked": probed, "ok": confirmed_ok, "failed": 0,
                 "superseded": superseded,
                 "save_unavailable": save_unavailable, "status_counts": status_counts,
                 "confirmed_probe_journal_entries": confirmed_probe_journal_entries,
-                "reason": reason, "summary": summary}
+                "reason": reason, "summary": summary, **lease_receipt}
 
     # Вся раскладка — ОДНОЙ строкой и в порядке важности, а не по алфавиту
     # кодов. Плашка исхода показывает первые строки итога; при раскладке
@@ -19484,7 +19680,7 @@ async def _exec_check_accounts_health(
     deact_note = f"\n🔒 Деактивировано: {deactivated}" if deactivated else ""
     react_note = f"\n🔄 Восстановлено: {reactivated}" if reactivated else ""
     summary = (f"🔍 Проверено {probed} аккаунтов\n" + " · ".join(parts)
-               + unchanged_note + deact_note + react_note)
+               + omitted_note + unchanged_note + deact_note + react_note)
 
     # Preserve the whole current active owner cohort: its history is used
     # for fleet-wide charts, even when this check selected only one account.
@@ -19510,9 +19706,12 @@ async def _exec_check_accounts_health(
             summary += "\nℹ️ Обновление истории здоровья не подтверждено."
 
     return {
-        "status": "partial" if superseded or save_unavailable or status_counts.get("session_busy") else "done",
+        "status": "partial" if (not_claimed or superseded or save_unavailable
+                                or status_counts.get("session_busy")
+                                or confirmed_ok + errors < probed) else "done",
+        **lease_receipt,
         "checked": probed,
-        "ok": probed - errors - superseded if probed else probed,
+        "ok": confirmed_ok,
         "failed": errors,
         "superseded": superseded,
         "save_unavailable": save_unavailable,

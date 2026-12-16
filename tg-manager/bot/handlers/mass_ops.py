@@ -1407,24 +1407,9 @@ async def cb_clear_completed(callback: CallbackQuery, pool: asyncpg.Pool) -> Non
     память о сделанном: повтор рассылки, вставшей на 203 адресатах из 380, ушёл
     бы по всем 380 заново. Та же оговорка в мини-аппе (clear_operations).
     """
-    from database.db import BROADCAST_STOP_SOURCE_RETENTION_SQL
-    from services import op_status as _ost
+    from services.operation_retention import clear_owner_completed_operations
     try:
-        result = await pool.execute(
-            "DELETE FROM operation_queue oq "
-            "WHERE oq.owner_id=$1 AND oq.status IN ('done', 'partial', 'failed', 'cancelled') "
-            "AND oq.finished_at < now() - interval '24 hours' "
-            "AND NOT EXISTS (SELECT 1 FROM operation_queue r "
-            "                 WHERE r.owner_id = oq.owner_id "
-            f"                  AND r.status IN {_ost.sql_in_flight_list()} "
-            "                   AND r.params->>'retry_of_op' = oq.id::text)"
-            + BROADCAST_STOP_SOURCE_RETENTION_SQL,
-            callback.from_user.id,
-        )
-        try:
-            deleted = int(str(result).split()[-1])
-        except (ValueError, IndexError):
-            deleted = 0
+        deleted = await clear_owner_completed_operations(pool, callback.from_user.id)
     except Exception as e:
         log.warning("clear_completed error: %s", e)
         await callback.answer("⚠️ Не удалось очистить завершённые. Попробуйте ещё раз через минуту.", show_alert=True)

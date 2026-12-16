@@ -224,6 +224,7 @@ async def test_actual_health_worker_persists_only_current_verdict(monkeypatch, c
                 return
             assert observed.writes == 1
             if case in {"toggle", "toggle_back", "replace_session", "newer_verdict", "stop_account", "lost_lease", "owner_move"}:
+                assert result["ok"] == 0
                 assert tuple(receipt)[:2] == ("partial",1), result
                 assert result["superseded"]==result["unchanged"]==1 and result["status_counts"]=={"superseded":1}
                 assert journal[0]["status"]=="skipped" and "fixture verdict" not in journal[0]["message"]
@@ -235,10 +236,14 @@ async def test_actual_health_worker_persists_only_current_verdict(monkeypatch, c
                 assert result["save_unavailable"]==1 and result["status_counts"]=={"save_unavailable":1}
                 assert not journal and not local["is_premium"] and local["acc_status"]==initial_status
             elif case == "db_lost_ack":
+                # A durable journal entry does not make a lost worker ACK a
+                # confirmed observation in that attempt's saved receipt.
+                assert result["ok"] == 0
                 assert tuple(receipt)[:2] == ("partial",1), result
                 assert result["save_unavailable"] == 1
                 assert len(journal)==1 and journal[0]["status"]=="ok" and local["is_premium"] is True
             else:
+                assert result["ok"] == 1
                 assert tuple(receipt)[:2] == ("done",1), result
                 assert result["superseded"]==result["save_unavailable"]==0
                 assert local["acc_status"] == (
