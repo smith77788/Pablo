@@ -20,6 +20,8 @@
 
 Запуск:
     python deploy/scripts/code_quality_gate.py --base origin/<ветка>   # CI, pre-push
+    python deploy/scripts/code_quality_gate.py --base <before> --base origin/<деплойная>
+                                                                     # CI, push ветки
     python deploy/scripts/code_quality_gate.py --staged                # pre-commit
     python deploy/scripts/code_quality_gate.py --sizes-only            # только монолиты
 """
@@ -241,17 +243,46 @@ def collect_diff(base: str | None, staged: bool) -> str:
                 merge_base, *scope)
 
 
+def added_lines_against(bases: Iterable[str | None], staged: bool) -> dict[str, set[int]]:
+    """Строки, новые относительно КАЖДОЙ базы.
+
+    ЗАЧЕМ НЕСКОЛЬКО БАЗ. Push ветки, в которую только что влили деплойную
+    ветку (merge-коммит «Merge branch '<деплойная>' into …»), сравнивался с
+    `github.event.before` — прежней вершиной этой же ветки. В такой diff
+    попадает всё, что пришло из деплойной ветки, то есть чужой код: 16.12.2026
+    на merge-коммите 1a95765 гейт насчитал 19 «нарушений», и ни одно не было
+    написано в этой ветке (проверено: против вершины деплойной ветки — 0).
+    Красный гейт без своей вины приучает его игнорировать.
+
+    Строка считается новой, только если её нет ни в одной базе: против
+    `before` отсекается старое своей ветки, против деплойной — чужое влитое.
+    Номера строк в обоих diff относятся к одной и той же рабочей копии,
+    поэтому пересечение множеств корректно.
+    """
+    result: dict[str, set[int]] | None = None
+    for base in bases:
+        added = parse_added_lines(collect_diff(base, staged))
+        if result is None:
+            result = added
+            continue
+        result = {rel: lines & added.get(rel, set()) for rel, lines in result.items()}
+        result = {rel: lines for rel, lines in result.items() if lines}
+    return result or {}
+
+
 def _read_new_side(rel: str, staged: bool) -> str:
     if staged:
         return _git("show", f":{rel}")
     return (PROJECT / rel).read_text(encoding="utf-8")
 
 
-def run(base: str | None, staged: bool, sizes_only: bool) -> list[Violation]:
+def run(base: str | list[str] | None, staged: bool, sizes_only: bool) -> list[Violation]:
     found = check_sizes(tracked_sizes(PROJECT), load_baseline())
     if sizes_only:
         return found
-    for rel, added in sorted(parse_added_lines(collect_diff(base, staged)).items()):
+    bases: list[str | None] = list(base) if isinstance(base, list) and base else [
+        base if isinstance(base, str) else None]
+    for rel, added in sorted(added_lines_against(bases, staged).items()):
         if rel.endswith(".py"):
             found.extend(check_new_code(rel, _read_new_side(rel, staged), added))
     return found
@@ -260,7 +291,9 @@ def run(base: str | None, staged: bool, sizes_only: bool) -> list[Violation]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--base", help="git-ссылка, против которой считать новые строки")
+    mode.add_argument("--base", action="append",
+                      help="git-ссылка, против которой считать новые строки; можно "
+                           "несколько раз — тогда новая строка та, что новая против всех")
     mode.add_argument("--staged", action="store_true", help="проверять индекс (pre-commit)")
     mode.add_argument("--sizes-only", action="store_true")
     mode.add_argument("--shrink-baseline", action="store_true")
