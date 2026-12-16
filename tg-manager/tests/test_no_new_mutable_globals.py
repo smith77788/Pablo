@@ -294,6 +294,7 @@ PROCESS_LOCAL: dict[str, str] = {
     "services/op_worker.py:_op_awaiting_child_cleanup": (
         "свои задачи дочерней очистки, ждущие завершения; "
         "после рестарта процесса их нет и делить нечего"),
+    "services/op_worker.py:_active_health_shutdown_claims": "Журнал Task этого процесса; доступ к строке проверяет PostgreSQL.",
     "services/op_worker.py:_owner_interrupts": (
         "какие задачи ЭТОГО процесса сейчас снимаются по кнопке владельца; "
         "намерение (pause_requested/cancelled/restart_pass) живёт в БД"),

@@ -523,14 +523,9 @@ async def cmd_backup(message: Message, pool: asyncpg.Pool, bot) -> None:
         return
     await message.answer("🗄 Снимаю бэкап БД…")
     res = await db_backup.run_backup_once(pool, bot, note="ручной запуск")
-    if res.get("ok"):
-        await message.answer(
-            f"✅ Бэкап готов: {res['size'] / (1024*1024):.1f} МБ, "
-            f"частей: {res['parts']}. Отправлен в чат <code>{dest}</code>.",
-            parse_mode="HTML", reply_markup=terminal_kb())
-    else:
-        await message.answer(f"❌ Бэкап не удался: {res.get('error')}",
-                             reply_markup=terminal_kb())
+    from services.backup_report import backup_report_text
+    text = backup_report_text(res)
+    await message.answer(text, reply_markup=terminal_kb())
 
 
 @router.message(Command("reconcile_payments"))
