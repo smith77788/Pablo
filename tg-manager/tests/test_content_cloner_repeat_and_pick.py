@@ -48,13 +48,28 @@ def _node(js):
 def test_repeat_fills_source_count_and_same_channels():
     hist = [{"id": 7, "params": json.dumps({"source": "@donor", "msg_count": 25,
                                             "target_refs": ["@news", 22, "@gone"]})}]
-    out = _node(_DOM + "let CLONER_HIST = " + json.dumps(hist) + ";\n" + _fn("clonerRepeat")
-                + "\nclonerRepeat(7);\nconsole.log(JSON.stringify({src: els.clonerSrc.value,"
+    out = _node(_DOM + "let CLONER_HIST = " + json.dumps(hist) + ";\n" + _fn("clonerRulesFill")
+                + _fn("clonerRepeat") + "\nclonerRepeat(7);\nconsole.log(JSON.stringify({src: els.clonerSrc.value,"
                   " n: els.clonerCount.value, on: boxes.map(b => b.checked), t: toasted}));")
     assert out["src"] == "@donor" and out["n"] == 25
     assert out["on"] == [True, True, False]
     # Канал, которого больше нет, назван, а не потерян молча.
     assert "1" in out["t"] and "нет" in out["t"]
+
+
+def test_repeat_restores_copy_rules_of_that_run():
+    rules = {"replace": [["старое", "новое"]], "skip_links": True, "translate_to": "en"}
+    hist = [{"id": 9, "params": json.dumps({"source": "@donor", "target_refs": [],
+                                            "rules": rules})}]
+    js = (_DOM + "els.clonerReplace = {value:''}; els.clonerLink = {value:'x'};"
+          " els.clonerTopic = {value:''}; els.clonerLang = {value:''};"
+          " els.clonerSkipLinks = {checked:false}; els.clonerRules = {open:false};\n"
+          "let CLONER_HIST = " + json.dumps(hist) + ";\n" + _fn("clonerRulesFill")
+          + _fn("clonerRepeat") + "\nclonerRepeat(9);\nconsole.log(JSON.stringify({"
+          "rep: els.clonerReplace.value, link: els.clonerLink.value, skip: els.clonerSkipLinks.checked,"
+          " lang: els.clonerLang.value, open: els.clonerRules.open}));")
+    out = _node(js)
+    assert out == {"rep": "старое = новое", "link": "", "skip": True, "lang": "en", "open": True}
 
 
 def test_mark_all_respects_search():
