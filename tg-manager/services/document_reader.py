@@ -487,18 +487,24 @@ def read_document(filename: str, data: bytes) -> dict:
     text = ""
     if k in ("xlsx", "docx", "ods", "odt"):
         _zip_container_guard(data)
-    if k == "xlsx":
+    if k in ("ods", "odt"):
+        try:
+            if k == "ods":
+                tables = _ods_tables(data)
+            else:
+                text = _odt_text(data)
+        except ET.ParseError:
+            # В том числе сущности DTD, раздувающие разметку («billion laughs»):
+            # expat их отвергает, владельцу — понятная причина, а не сбой.
+            raise Unsupported("документ повреждён или подменён: его разметка не читается") from None
+    elif k == "xlsx":
         tables = _xlsx_tables(data)
-    elif k == "ods":
-        tables = _ods_tables(data)
     elif k == "xls":
         raise Unsupported(
             "старый формат Excel (.xls) пока не читается — сохраните таблицу "
             "как .xlsx или .csv и пришлите снова")
     elif k == "docx":
         tables, text = _docx(data)
-    elif k == "odt":
-        text = _odt_text(data)
     elif k == "pdf":
         text = _pdf_text(data)
     elif k == "sqlite":

@@ -139,3 +139,26 @@ def test_archive_member_with_lying_header_is_skipped_without_inflating():
         tracemalloc.stop()
     assert got == [("list.csv", b"@alice\n")]
     assert peak < _BOMB // 2
+
+
+@pytest.mark.parametrize("mimetype", [
+    b"application/vnd.oasis.opendocument.spreadsheet",
+    b"application/vnd.oasis.opendocument.text",
+])
+def test_entity_expansion_bomb_is_a_clear_refusal(mimetype):
+    """«Billion laughs»: 9 уровней сущностей DTD по 10 — миллиард символов из
+    полукилобайта. Разбор обязан отказать сразу и понятной причиной, а не
+    сбоем ParseError наверх и не гигабайтами памяти."""
+    ents = '<!ENTITY a0 "xxxxxxxxxx">' + "".join(
+        f'<!ENTITY a{i} "{("&a%d;" % (i - 1)) * 10}">' for i in range(1, 9))
+    content = f'<?xml version="1.0"?><!DOCTYPE r [{ents}]><r>&a8;</r>'.encode()
+    data = _ods(content, mimetype)
+    name = "bomb.ods" if b"spreadsheet" in mimetype else "bomb.odt"
+    tracemalloc.start()
+    try:
+        with pytest.raises(dr.Unsupported, match="разметка не читается"):
+            dr.read_document(name, data)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 20 * 1024 * 1024
