@@ -1159,8 +1159,7 @@ async def test_proxy(proxy_url: str, timeout: float = 5.0) -> dict:
         if isinstance(parsed, MTProxyTuple):
             # MTProxy туннелем не является — проверяем, что порт принимает TCP.
             t0 = time.time()
-            with socket.create_connection((parsed[0], parsed[1]), timeout=timeout):
-                pass
+            socket.create_connection((parsed[0], parsed[1]), timeout=timeout).close()
             latency_ms = int((time.time() - t0) * 1000)
             _record_proxy_stat(proxy_url, True, latency_ms)
             return {"ok": True, "latency_ms": latency_ms}

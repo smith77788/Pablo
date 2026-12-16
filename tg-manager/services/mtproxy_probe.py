@@ -69,3 +69,14 @@ async def probe_mtproxy(plain_url: str, timeout: float = 10.0) -> dict:
             await asyncio.wait_for(client.disconnect(), 5.0)
         except Exception:
             pass
+
+
+async def alive_if_mtproto(plain: str) -> dict | None:
+    """Для MTProto-прокси — {alive, latency_ms} настоящим обменом; иначе None.
+
+    MTProxy не туннель: проверка «HTTP через прокси» к нему неприменима.
+    """
+    if not is_mtproto(plain):
+        return None
+    res = await probe_mtproxy(plain)
+    return {"alive": bool(res.get("ok")), "latency_ms": res.get("latency_ms")}

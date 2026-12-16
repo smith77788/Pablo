@@ -136,3 +136,64 @@ async def probe_and_heal(pool, owner_id: int, proxy_id: int, stored_url: str,
         res.update({"ok": True, "error": None, "healed": healed,
                     "latency_ms": healed.get("latency_ms")})
     return res
+
+
+# ── Ввод прокси в боте ───────────────────────────────────────────────────────
+# Тот же разбор и то же определение протокола, что в мини-аппе. Живёт здесь, а
+# не в обработчике бота: обработчик держит только диалог.
+BOT_FORMATS_HINT = (
+    "<code>socks5://login:pass@1.2.3.4:1080</code>\n"
+    "<code>http://1.2.3.4:8080</code>\n"
+    "<code>1.2.3.4:1080:login:pass</code>\n"
+    "<code>login:pass@1.2.3.4:1080</code>\n"
+    "<code>tg://proxy?server=…&amp;port=…&amp;secret=…</code> (MTProto)\n"
+    "Без схемы протокол (SOCKS5, HTTP или SOCKS4) определится проверкой."
+)
+
+
+def normalize_proxy_line(url: str) -> str | None:
+    """Строка прокси (со схемой или в формате поставщика) → каноническая
+    запись; None — если не разбирается. Разбор — services/proxy_format."""
+    from services.proxy_format import try_parse_proxy
+    parsed = try_parse_proxy(url)
+    return parsed.url if parsed else None
+
+
+async def resolve_proxy_input(raw: str) -> str | None:
+    """Одна строка из чата → URL для сохранения. Без схемы — протокол
+    рукопожатием; не ответил — остаётся SOCKS5 (уточнит «Проверить»)."""
+    url = normalize_proxy_line(raw)
+    if url and "://" not in raw:
+        from services.proxy_format import detect_proxy_scheme
+        res = await detect_proxy_scheme(url, timeout=6.0, any_scheme=True)
+        if res.get("ok"):
+            url = res["url"]
+    return url
+
+
+def parse_bulk_proxy_lines(lines: list[str]) -> tuple[list[tuple[str, str | None]], set[str], int]:
+    """Строки «прокси|метка» → (записи, строки без схемы, число неразобранных)."""
+    entries: list[tuple[str, str | None]] = []
+    schemeless: set[str] = set()
+    invalid = 0
+    for line in lines:
+        url, _, label = line.partition("|")
+        url, label = url.strip(), (label.strip() or None)
+        norm = normalize_proxy_line(url)
+        if norm:
+            entries.append((norm, label))
+            if "://" not in url:
+                schemeless.add(norm)
+        else:
+            invalid += 1
+    return entries, schemeless, invalid
+
+
+async def detect_bulk_schemes(entries: list[tuple[str, str | None]],
+                              schemeless: set[str]) -> list[tuple[str, str | None]]:
+    """Протокол строк без схемы — рукопожатием (тот же бюджет, что в мини-аппе)."""
+    if not schemeless:
+        return entries
+    found = await detect_schemes(sorted(schemeless))
+    return [((found[u]["url"] if found.get(u, {}).get("ok") else u), lb)
+            for u, lb in entries]

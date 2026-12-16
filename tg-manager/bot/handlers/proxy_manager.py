@@ -39,23 +39,7 @@ from bot.utils.fmt import plural  # noqa: E402
 
 router = Router()
 
-def _normalize_proxy(url: str) -> str | None:
-    """Строка прокси (со схемой или в формате поставщика host:port:login:pass,
-    login:pass@host:port) → каноническая запись; None — если не разбирается.
-    Разбор общий с мини-аппом и транспортом аккаунтов — services/proxy_format."""
-    from services.proxy_format import try_parse_proxy
-    parsed = try_parse_proxy(url)
-    return parsed.url if parsed else None
-
-
-_FORMATS_HINT = (
-    "<code>socks5://login:pass@1.2.3.4:1080</code>\n"
-    "<code>http://1.2.3.4:8080</code>\n"
-    "<code>1.2.3.4:1080:login:pass</code>\n"
-    "<code>login:pass@1.2.3.4:1080</code>\n"
-    "<code>tg://proxy?server=…&amp;port=…&amp;secret=…</code> (MTProto)\n"
-    "Без схемы протокол (SOCKS5, HTTP или SOCKS4) определится проверкой."
-)
+from services.proxy_autodetect import BOT_FORMATS_HINT as _FORMATS_HINT  # noqa: E402
 _PROXY_PLAN = "pro"
 
 
@@ -108,11 +92,9 @@ async def _check_proxy_alive(proxy_url: str) -> dict:
     """Check proxy reachability via api.telegram.org. Returns {alive, latency_ms}."""
     import time as _time
 
-    from services.mtproxy_probe import is_mtproto, probe_mtproxy
-    if is_mtproto(proxy_url):
-        # MTProxy не туннель — HTTP через него не пройдёт; настоящий обмен.
-        res = await probe_mtproxy(proxy_url)
-        return {"alive": bool(res.get("ok")), "latency_ms": res.get("latency_ms")}
+    from services.mtproxy_probe import alive_if_mtproto
+    if (mt := await alive_if_mtproto(proxy_url)) is not None:
+        return mt
 
     try:
         import aiohttp
@@ -281,8 +263,9 @@ async def cb_proxy_add(
 async def fsm_proxy_url(
     message: Message, state: FSMContext, pool: asyncpg.Pool
 ) -> None:
+    from services.proxy_autodetect import normalize_proxy_line, resolve_proxy_input
     raw = (message.text or "").strip()
-    url = _normalize_proxy(raw)
+    url = normalize_proxy_line(raw)
     if not url:
         await message.answer(
             "⚠️ Не удалось разобрать прокси. Подходят форматы:\n" + _FORMATS_HINT,
@@ -298,11 +281,7 @@ async def fsm_proxy_url(
         )
         return
 
-    if "://" not in raw:
-        from services.proxy_format import detect_proxy_scheme
-        res = await detect_proxy_scheme(url, timeout=6.0, any_scheme=True)
-        if res.get("ok"):
-            url = res["url"]
+    url = await resolve_proxy_input(raw) or url
     await state.update_data(proxy_url=url)
     await state.set_state(AddProxyFSM.waiting_label)
 
@@ -380,7 +359,7 @@ async def _save_proxy(
                 "VALUES ($1, $2, $3, $4)",
                 owner_id, label, _enc, proxy_type,
             )
-        # Пароль прокси в чат не печатаем — только метку или хост.
+        # Без пароля: метка или хост.
         display = html.escape(label or _extract_proxy_host(proxy_url))
         # "INSERT 0 1" — реально добавлено; "INSERT 0 0" — дубликат (ON CONFLICT).
         # Раньше при дубликате показывался ложный «✅ добавлен».
@@ -433,22 +412,8 @@ async def fsm_proxy_bulk(message: Message, state: FSMContext, pool: asyncpg.Pool
         await message.answer("⚠️ Пустой список.", reply_markup=_back_kb().as_markup())
         return
 
-    entries: list[tuple[str, str | None]] = []
-    schemeless: set[str] = set()
-    invalid = 0
-    for line in lines:
-        if "|" in line:
-            url, label = line.split("|", 1)
-            url, label = url.strip(), label.strip() or None
-        else:
-            url, label = line, None
-        norm = _normalize_proxy(url)
-        if norm:
-            entries.append((norm, label))
-            if "://" not in url:
-                schemeless.add(norm)
-        else:
-            invalid += 1
+    from services.proxy_autodetect import detect_bulk_schemes, parse_bulk_proxy_lines
+    entries, schemeless, invalid = parse_bulk_proxy_lines(lines)
     if entries:
         # Внутренние адреса (по записи и по DNS) — тоже невалидные строки.
         from services.security import public_proxy_flags
@@ -465,12 +430,7 @@ async def fsm_proxy_bulk(message: Message, state: FSMContext, pool: asyncpg.Pool
         )
         return
 
-    if schemeless:
-        # Протокол строк без схемы — рукопожатием (тот же бюджет, что в мини-аппе).
-        from services.proxy_autodetect import detect_schemes
-        found = await detect_schemes(sorted(schemeless))
-        entries = [((found[u]["url"] if found.get(u, {}).get("ok") else u), lb)
-                   for u, lb in entries]
+    entries = await detect_bulk_schemes(entries, schemeless)
 
     from services.token_vault import encrypt_token, proxy_fingerprint
 
