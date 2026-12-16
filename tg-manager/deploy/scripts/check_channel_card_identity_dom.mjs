@@ -287,3 +287,62 @@ for (const width of [320,390]) {
     assert.deepEqual(writes,[]);
   });
 }
+
+for (const width of [320,390]) for (const scenario of ['rival after queued result','rival before queued result','same card reopened','new catalogue selection','same catalogue','same origin','another dialog','new session']) {
+  test(`${width}px: deferred channel reply only refreshes its own view (${scenario})`,async t=>{
+    const {p,next,writes,requests}=await fixture(t,width);
+    async function openList(){
+      await p.evaluate(()=>{window.testList=openChannels();});
+      await (await next()).reply([row(-7,'Первый ресурс'),row(-8,'Второй ресурс')]);
+      await p.evaluate(()=>window.testList);
+    }
+    async function card(id,title){
+      await p.evaluate(id=>{window.testCard=openChannel(id);},id);
+      await (await next()).reply({channel:row(Number(id),title)});
+      await p.evaluate(()=>window.testCard);
+      assert.equal(await detail(p).locator('#chd-name').textContent(),title);
+    }
+    await openList();
+    const isList=['new catalogue selection','same catalogue'].includes(scenario);
+    if(!isList)await card('-7','Первый ресурс');
+    await p.evaluate(()=>{
+      askConfirm=async()=>true;
+      _cmSubmit=()=>new Promise(resolve=>{window.resolveTestReceipt=resolve;});
+      pollOpResult=(id,label,done)=>{window.testDone=done;};
+      window.testLeave=runChLeave([-7]);
+    });
+    await p.waitForFunction(()=>typeof window.resolveTestReceipt==='function');
+    const resolve=()=>p.evaluate(()=>{window.resolveTestReceipt({op_id:31});return window.testLeave;});
+    if(scenario!=='rival before queued result')await resolve();
+    if(scenario.startsWith('rival')){
+      await p.evaluate(()=>back());
+      await card('-8','Второй ресурс');
+    }else if(scenario==='same card reopened'){
+      await p.evaluate(()=>back());
+      await card('-7','Первый ресурс');
+    }else if(scenario==='new catalogue selection'){
+      await p.evaluate(()=>{toggleChSelMode();toggleChSel(-8,{stopPropagation(){}});});
+      assert.ok(await p.evaluate(()=>CH_SEL.has(-8)));
+    }else if(scenario==='another dialog'){
+      await p.evaluate(()=>{
+        const d=document.createElement('dialog');d.id='testLaterDialog';document.body.append(d);d.showModal();
+      });
+    }
+    if(scenario==='new session')await p.evaluate(()=>{TK='different-offline-session';});
+    if(scenario==='rival before queued result')await resolve();
+    await p.evaluate(()=>window.testDone());
+    if(scenario==='same origin'||scenario==='same catalogue'){
+      await (await next()).reply([row(-8,'Второй ресурс')]);
+      assert.ok(await p.locator('#s-channels').isVisible());
+      assert.equal(await detail(p).isVisible(),false);
+    }else{
+      await flush(p);
+      if(isList)assert.ok(await p.evaluate(()=>CH_SEL.has(-8)));
+      else assert.ok(await detail(p).isVisible());
+      if(scenario.startsWith('rival'))assert.equal(await detail(p).locator('#chd-name').textContent(),'Второй ресурс');
+      if(scenario==='another dialog')assert.ok(await p.locator('#testLaterDialog').isVisible());
+      assert.deepEqual(requests,[]);
+    }
+    assert.deepEqual(writes,[]);
+  });
+}
