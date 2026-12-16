@@ -7318,7 +7318,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 return max(lo, min(hi, int(v)))
             except (TypeError, ValueError):
                 return d
-        batch_size = _clamp(body.get("batch_size"), 1, 20, 5) if body.get("batch_size") is not None else 5
+        # Батч — сколько людей приглашается одним нажатием (одним запросом
+        # Telegram, до 100 за раз, как в его клиенте).
+        batch_size = _clamp(body.get("batch_size"), 1, 100, 5) if body.get("batch_size") is not None else 5
         max_invites = _clamp(body.get("max_invites"), 0, 100000, 0) if body.get("max_invites") is not None else 0
         per_account_limit = _clamp(body.get("per_account_limit"), 0, 10000, 0) if body.get("per_account_limit") is not None else 0
         try:

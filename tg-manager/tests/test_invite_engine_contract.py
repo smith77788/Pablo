@@ -162,6 +162,8 @@ _ENGINE_FUNCS = {"invite_batch", "add_via_promote", "invite_by_phones",
 
 RAW_ALLOWED = {
     ("services/mass_inviter_engine.py", "_try_bulk_invite._send"),
+    # запрос «добавить одного» под тип чата для поштучного пути движков
+    ("services/mass_inviter_engine.py", "_invite_request"),
     ("services/mass_inviter_engine.py", "invite_batch"),
     ("services/mass_inviter_engine.py", "add_via_promote"),
     ("services/mass_inviter_engine.py", "_revoke_admin"),
@@ -269,6 +271,7 @@ def test_invite_journal_has_one_writer():
 def test_detectors_see_known_sites():
     """Самопроверка: детектор находит то, что точно есть (иначе он молчит зря)."""
     raw = {(f, fn) for f, fn, _ in _calls(_RAW)}
-    assert ("services/mass_inviter_engine.py", "invite_batch") in raw
+    assert ("services/mass_inviter_engine.py", "_try_bulk_invite._send") in raw
+    assert ("services/mass_inviter_engine.py", "_invite_request") in raw
     callers = {(f, fn) for f, fn, _ in _calls(_ENGINE_FUNCS)}
     assert ("bot/handlers/channel_ops.py", "_cinv_bg_inner._invite_one") in callers

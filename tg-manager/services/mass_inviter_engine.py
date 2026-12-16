@@ -395,6 +395,56 @@ async def _pace_turn(client, request) -> None:
     await _am.pace_turn(client, request)
 
 
+class _BatchTurn:
+    """Батч — одно действие: интервал темпа выжидается перед ПЕРВЫМ запросом
+    батча, остальные запросы того же батча идут сразу (pace_guard.batch_slot).
+
+    Окно открывается только после того, как первый запрос ушёл: если
+    предохранитель отказал (интервал длиннее, чем дверь ждёт на месте),
+    отказ получает первый же запрос, и батч честно уходит в паузу, а не
+    проскакивает интервал. Потолки часа и суток действуют и внутри батча."""
+
+    def __init__(self, client):
+        self._client = client
+        self._first = True
+        self._slot = None
+
+    async def before(self, request) -> None:
+        if self._first:
+            await _pace_turn(self._client, request)
+
+    def after(self) -> None:
+        if not self._first:
+            return
+        self._first = False
+        from services import pace_guard as _pg
+        self._slot = _pg.batch_slot(getattr(self._client, "_infragram_aid", None),
+                                    "invite")
+        self._slot.__enter__()
+
+    def close(self) -> None:
+        if self._slot is not None:
+            self._slot.__exit__(None, None, None)
+            self._slot = None
+
+
+def _is_basic_chat(group) -> bool:
+    """Обычный (не супер-) чат: туда Telegram добавляет только по одному."""
+    return type(group).__name__ in ("Chat", "InputPeerChat", "ChatForbidden")
+
+
+def _invite_request(group, user):
+    """Запрос «добавить одного» под тип чата: канал/супергруппа или обычный чат."""
+    if _is_basic_chat(group):
+        from telethon.tl.functions.messages import AddChatUserRequest
+        # 100 последних сообщений истории — как у клиентов Telegram.
+        return AddChatUserRequest(chat_id=int(getattr(group, "chat_id", None)
+                                              or getattr(group, "id")),
+                                  user_id=user, fwd_limit=100)
+    from telethon.tl.functions.channels import InviteToChannelRequest
+    return InviteToChannelRequest(channel=group, users=[user])
+
+
 def _log_link_lost(client, acc, action: str, exc: BaseException,
                    at: int, total: int) -> None:
     """Обрыв связи посреди батча — в лог с аккаунтом, прокси и местом.
@@ -461,8 +511,11 @@ def chat_looks_restricted(blocked_accounts_since_success: int,
 # роняет весь запрос. Поэтому при такой ошибке мы автоматически откатываемся на
 # поштучный путь для этого же батча — пакет не имеет права стоить целей.
 #
-# Включение: INVITE_BULK_API=1 в окружении либо bulk=True у вызывающего.
-_BULK_DEFAULT = (os.getenv("INVITE_BULK_API") or "").strip().lower() in ("1", "true", "yes", "on")
+# С 16.12.2026 пакет — путь по умолчанию (владелец: «батч — сколько людей
+# приглашается за один раз, одной кнопкой, как в Telegram»). Поштучный путь
+# остаётся откатом: INVITE_BULK_API=0, выключатель канарейки, предохранитель
+# серии флудов, ошибка про одну цель и обычные чаты (там Telegram пачку не
+# принимает). И в нём между людьми одного батча пауз нет.
 
 # Ошибки, которые относятся к чату или аккаунту целиком: их пакет не «чинит»,
 # и откатываться на поштучный путь бессмысленно — результат будет тот же.
@@ -487,8 +540,25 @@ async def _attempt(on_attempt, refs) -> None:
         log.warning("invite: пометка перед действием не удалась (%s)", str(_e)[:80])
 
 
+def _is_stop_error(exc: BaseException) -> bool:
+    """Обрыв связи или бан самого инвайтера: дальше этим аккаунтом не идём."""
+    return is_link_failure(exc) or classify_invite_error(exc) == FAIL_SELF_BAN
+
+
+def _stop_flags(exc: BaseException) -> tuple[bool, str, str]:
+    """(account_dead, причина, текст ошибки) для `_is_stop_error`."""
+    _en = type(exc).__name__
+    if classify_invite_error(exc) == FAIL_SELF_BAN:
+        return True, ("session" if _en.startswith("AuthKey") or "Session" in _en
+                      else "channel_ban" if _en == "UserBannedInChannelError"
+                      else "banned"), f"account error: инвайтер заблокирован/отозван ({_en})"
+    return False, "", f"account error: связь с Telegram оборвалась ({_en})"
+
+
 async def _try_bulk_invite(client, group, user_refs: list, note,
-                           on_attempt=None) -> dict | None:
+                           on_attempt=None, *, resolved: list | None = None,
+                           turn: "_BatchTurn | None" = None,
+                           chunk: int | None = None) -> dict | None:
     """Одним запросом добавить весь батч. None — пакет не подошёл, нужен поштучный.
 
     Возвращает None ТОЛЬКО когда ошибка относится к одной цели: тогда вызывающий
@@ -498,13 +568,14 @@ async def _try_bulk_invite(client, group, user_refs: list, note,
     """
     from telethon.tl.functions.channels import InviteToChannelRequest
 
-    resolved: list = []
+    _pre = resolved is not None
+    resolved = list(resolved or [])
     errors: list[str] = []
     privacy_failed: list = []
     added: list = []     # реально добавленные — для дедупа у вызывающего
     dead: list = []      # перманентно мёртвые (username не существует)
     failed = 0
-    for ref in user_refs:
+    for ref in ([] if _pre else user_refs):
         try:
             ent = await asyncio.wait_for(
                 client.get_entity(_coerce_user_ref(ref)), timeout=_ACTION_TIMEOUT)
@@ -533,30 +604,105 @@ async def _try_bulk_invite(client, group, user_refs: list, note,
     # всех в дедуп и не возвращал в очередь — один флуд пакетом стоил пятерых.
     _untried = [r for r, _ in resolved]
 
-    async def _send():
-        _req = InviteToChannelRequest(channel=group, users=[e for _, e in resolved])
-        await _pace_turn(client, _req)
-        return await asyncio.wait_for(client(_req), timeout=_ACTION_TIMEOUT * 2)
+    # Telegram принимает в одном запросе до сотни человек (столько добавляет за
+    # раз и его клиент). Батч крупнее уходит кусками подряд, без пауз: для
+    # владельца это по-прежнему одно нажатие.
+    if chunk is None:
+        from services import mass_rollout as _rollout
+        chunk = _rollout.bulk_max_batch()
+    chunk = max(1, int(chunk))
+    _own_turn = turn is None
+    turn = turn or _BatchTurn(client)
+    _missing_raw: list = []
+    _sent_ok: list = []   # куски, которые Telegram принял
+
+    async def _send(part):
+        _req = InviteToChannelRequest(channel=group, users=[e for _, e in part])
+        await turn.before(_req)
+        try:
+            return await asyncio.wait_for(client(_req), timeout=_ACTION_TIMEOUT * 2)
+        finally:
+            turn.after()
 
     try:
-        try:
-            # Один запрос на всех — значит в риске все разом.
-            await _attempt(on_attempt, [r for r, _ in resolved])
-            res = await _send()
-        except Exception as first:
-            # Короткий флуд поштучный путь просто пережидает и продолжает.
-            # Пакет обязан вести себя так же: иначе 20-секундная пауза вернулась
-            # бы как flood_wait, исполнитель отправил бы аккаунт в cooldown и
-            # вывел из круга — режим «быстрее» превращался бы в «теряем аккаунты».
-            if (type(first).__name__ == "FloodWaitError"
-                    and int(getattr(first, "seconds", 0) or 0) <= _MAX_FLOOD_INLINE):
-                short_floods.append(int(getattr(first, "seconds", 0) or 0))
-                await asyncio.sleep(min(int(getattr(first, "seconds", 0) or 0), 60))
-                res = await _send()
-            else:
-                raise
+        for _ci in range(0, len(resolved), chunk):
+            part = resolved[_ci:_ci + chunk]
+            # Не дошедшие куски — в очередь, если Telegram откажет аккаунту.
+            _untried = [r for r, _ in resolved[_ci:]]
+            try:
+                # Один запрос на всех — значит в риске все разом.
+                await _attempt(on_attempt, [r for r, _ in part])
+                res = await _send(part)
+            except Exception as first:
+                # Короткий флуд поштучный путь просто пережидает и продолжает.
+                # Пакет обязан вести себя так же: иначе 20-секундная пауза
+                # вернулась бы как flood_wait, исполнитель отправил бы аккаунт
+                # в cooldown и вывел из круга.
+                if (type(first).__name__ == "FloodWaitError"
+                        and not getattr(first, "infragram_pace_guard", False)
+                        and int(getattr(first, "seconds", 0) or 0) <= _MAX_FLOOD_INLINE):
+                    short_floods.append(int(getattr(first, "seconds", 0) or 0))
+                    await asyncio.sleep(min(int(getattr(first, "seconds", 0) or 0), 60))
+                    res = await _send(part)
+                else:
+                    if _sent_ok:
+                        # Часть батча уже добавлена: откат на поштучный путь
+                        # позвал бы их второй раз. Хвост — честно в очередь.
+                        raise _PartialBulk(first) from first
+                    raise
+            _sent_ok.extend(part)
+            _missing_raw.extend(list(getattr(res, "missing_invitees", None) or []))
+    except _PartialBulk as pb:
+        e = pb.cause
+        _fw = int(getattr(e, "seconds", 0) or 0)
+        _ok_part = _bulk_outcome(_sent_ok, _missing_raw, note)
+        if _ok_part is None:
+            _ok_part = {"ok": len(_sent_ok), "added": [r for r, _ in _sent_ok],
+                        "privacy_failed": [], "errors": [], "failed": 0}
+        _en = type(e).__name__
+        if _own_turn:
+            turn.close()
+        if _is_stop_error(e):
+            # Связь оборвалась или инвайтер забанен: принятые куски засчитаны,
+            # хвост — в очередь другому аккаунту, поштучно этим не идём.
+            return {"ok": _ok_part["ok"], "failed": failed + _ok_part["failed"],
+                    "errors": errors + _ok_part["errors"],
+                    "privacy_failed": privacy_failed + _ok_part["privacy_failed"],
+                    "peer_flood": False, "flood_wait": 0, "no_rights": False,
+                    "untried": _untried, "added": added + _ok_part["added"],
+                    "dead": dead, "short_floods": short_floods, "stop": e}
+        if _en not in _BULK_FATAL_NAMES:
+            # Ошибка про одну цель в непервом куске: принятые куски засчитаны,
+            # неотправленный хвост вызывающий добирает поштучно (без пауз).
+            log.info("bulk invite: %s на куске — хвост поштучно", _en)
+            return {"ok": _ok_part["ok"], "failed": failed + _ok_part["failed"],
+                    "errors": errors + _ok_part["errors"],
+                    "privacy_failed": privacy_failed + _ok_part["privacy_failed"],
+                    "peer_flood": False, "flood_wait": 0, "no_rights": False,
+                    "untried": [], "added": added + _ok_part["added"],
+                    "dead": dead, "short_floods": short_floods,
+                    "fallback": _untried}
+        return {"ok": _ok_part["ok"], "failed": failed + _ok_part["failed"],
+                "errors": errors + _ok_part["errors"] + [
+                    f"account error: {_en} на части батча — остальные в очереди"],
+                "privacy_failed": privacy_failed + _ok_part["privacy_failed"],
+                "peer_flood": _en == "PeerFloodError",
+                "flood_wait": _fw if _en == "FloodWaitError" else 0,
+                "no_rights": _en in ("ChatAdminRequiredError", "ChatWriteForbiddenError"),
+                "untried": _untried, "added": added + _ok_part["added"],
+                "dead": dead, "short_floods": short_floods}
     except Exception as e:
         name = type(e).__name__
+        if _own_turn:
+            turn.close()
+        if _is_stop_error(e):
+            # Как в поштучном пути: обрыв связи и бан инвайтера — не отказ
+            # целей. Весь батч — в очередь, по тому же аккаунту дальше не идём.
+            return {"ok": 0, "failed": failed, "errors": errors,
+                    "privacy_failed": privacy_failed, "peer_flood": False,
+                    "flood_wait": 0, "no_rights": False, "untried": _untried,
+                    "added": [], "dead": dead, "short_floods": short_floods,
+                    "stop": e}
         if name not in _BULK_FATAL_NAMES:
             # Ошибка относится к одной из целей — откатываемся на поштучный путь.
             log.info("bulk invite: %s — откат на поштучный путь", name)
@@ -591,9 +737,36 @@ async def _try_bulk_invite(client, group, user_refs: list, note,
  "added": [], "dead": dead,
                 "short_floods": short_floods}
 
+    if _own_turn:
+        turn.close()
+    out = _bulk_outcome(resolved, _missing_raw, note)
+    if out is None:
+        return None
+    return {"ok": out["ok"], "failed": failed + out["failed"],
+            "errors": errors + out["errors"],
+            "privacy_failed": privacy_failed + out["privacy_failed"],
+            "peer_flood": False, "flood_wait": 0, "no_rights": False, "untried": [],
+            "added": added + out["added"], "dead": dead,
+            "short_floods": short_floods}
+
+
+class _PartialBulk(Exception):
+    """Отказ Telegram на куске батча, когда предыдущие куски уже добавлены."""
+
+    def __init__(self, cause: BaseException):
+        super().__init__(str(cause))
+        self.cause = cause
+
+
+def _bulk_outcome(resolved: list, _raw_missing: list, note) -> dict | None:
+    """Исход пакета по каждой цели из missing_invitees. None — ответ не
+    сопоставить с целями (тогда безопаснее поштучный путь)."""
+    errors: list[str] = []
+    privacy_failed: list = []
+    added: list = []
+    failed = 0
     # Кого Telegram не добавил — говорит поимённо. Это ТОЧНЕЕ поштучного обхода:
     # там «не добавлен» приходилось выводить из отсутствия исключения.
-    _raw_missing = list(getattr(res, "missing_invitees", None) or [])
     missing = set()
     for m in _raw_missing:
         # user_id — форма Telethon; на всякий случай принимаем и вложенного user.
@@ -622,10 +795,7 @@ async def _try_bulk_invite(client, group, user_refs: list, note,
             ok += 1
             added.append(ref)
     return {"ok": ok, "failed": failed, "errors": errors,
-            "privacy_failed": privacy_failed, "peer_flood": False,
-            "flood_wait": 0, "no_rights": False, "untried": [],
-            "added": added, "dead": dead,
-            "short_floods": short_floods}
+            "privacy_failed": privacy_failed, "added": added}
 
 
 async def invite_batch(
@@ -640,12 +810,14 @@ async def invite_batch(
 ) -> dict[str, Any]:
     """Добавить список пользователей (ID или @username) в группу.
 
-    pace_mult — множитель пауз ВНУТРИ батча. Раньше здесь стояла жёсткая пауза
-    2–4с на цель, не зависящая ни от режима темпа, ни от состояния аккаунта.
-    Она же и была основной задержкой прогона: исполнитель аккуратно считал
-    адаптивную паузу МЕЖДУ батчами, а внутри батча всё равно спалось 10–20с на
-    пятёрку целей. Пользователь выбирал «быстро» и не видел разницы — настройка
-    существовала, но ни на что не влияла.
+    Батч — одно нажатие, как в клиенте Telegram (владелец, 16.12.2026): весь
+    список уходит одним InviteToChannelRequest (до `bulk_max_batch()` человек
+    в запросе, крупнее — кусками подряд). Поштучный путь — откат (ошибка про
+    одну цель, обычный чат, выключатель) и тоже без пауз между людьми.
+    Интервал предохранителя темпа выжидается только перед первым запросом
+    батча (`_BatchTurn`); паузы между батчами держит исполнитель.
+
+    pace_mult — оставлен ради совместимости вызова: пауз внутри батча нет.
 
     Возвращает:
       {"ok", "failed", "peer_flood", "flood_wait", "errors", "privacy_failed",
@@ -669,9 +841,6 @@ async def invite_batch(
     except Exception:  # имя может отличаться между версиями telethon
         UsersTooMuchError = ()
 
-    # Множитель темпа: ограничиваем снизу, чтобы «быстро» не превращалось в
-    # безпаузный долбёж — самый верный способ поймать PeerFlood на первом батче.
-    _pm = max(0.35, float(pace_mult or 1.0))
     client = None
     ok, failed = 0, 0
     errors: list[str] = []
@@ -706,42 +875,68 @@ async def invite_batch(
     # пульс аккаунта (flood_engine), иначе темп аккаунта не учится на них.
     short_floods: list[int] = []
 
+    _turn = None
     try:
         client = await connect_client(session_string, _acc, "invite")
         group = await _resolve_group_entity(client, group_ref, acc_id=(_acc or {}).get("id"))
+        # Батч — одно действие: интервал темпа только перед первым запросом.
+        _turn = _BatchTurn(client)
 
-        _use_bulk = _BULK_DEFAULT if bulk is None else bool(bulk)
+        from services import mass_rollout as _rollout
+        from services import metrics as _metrics
+        _use_bulk = (not _rollout.bulk_env_off()) if bulk is None else bool(bulk)
         if _use_bulk and len(user_refs) > 1:
-            # Канарейка (services/mass_rollout): крупный батч и сработавший
-            # предохранитель идут поштучно — как до флага, цели не теряются.
-            from services import mass_rollout as _rollout
-            from services import metrics as _metrics
+            # Сработавший предохранитель и обычный чат (там Telegram добавляет
+            # только по одному) идут поштучно — цели не теряются, и пауз между
+            # людьми батча нет и там. Крупный батч НЕ режется: он уходит кусками
+            # по `bulk_max_batch()` подряд (см. _try_bulk_invite).
             if _rollout.bulk_breaker_open():
                 _use_bulk = False
                 _metrics.inc("infragram_invite_bulk_skipped_total", {"reason": "breaker"})
-            elif len(user_refs) > _rollout.bulk_max_batch():
+            elif _is_basic_chat(group):
                 _use_bulk = False
-                _metrics.inc("infragram_invite_bulk_skipped_total", {"reason": "batch_too_big"})
+                _metrics.inc("infragram_invite_bulk_skipped_total", {"reason": "basic_chat"})
         if _use_bulk and len(user_refs) > 1:
             _bulk = await _try_bulk_invite(client, group, user_refs, _note,
-                                           on_attempt=on_attempt)
+                                           on_attempt=on_attempt, turn=_turn,
+                                           chunk=_rollout.bulk_max_batch())
             _rollout.record_bulk_batch(
-                "fallback" if _bulk is None
+                "fallback" if _bulk is None or _bulk.get("fallback")
                 else "peer_flood" if _bulk.get("peer_flood")
                 else "flood_wait" if _bulk.get("flood_wait")
                 else "fatal" if _bulk.get("no_rights")
                 else "ok")
-            if _bulk is not None:
+            if _bulk is not None and _bulk.get("fallback"):
+                # Часть батча принята пакетом; хвост после ошибки про одну цель
+                # добираем поштучно ниже — в том же батче, без пауз.
                 ok += _bulk["ok"]
                 failed += _bulk["failed"]
                 errors.extend(_bulk["errors"])
                 privacy_failed.extend(_bulk["privacy_failed"])
-                await asyncio.sleep(random.uniform(2.0, 4.0) * _pm)
+                added_refs.extend(_bulk.get("added") or [])
+                dead_refs.extend(_bulk.get("dead") or [])
+                short_floods.extend(_bulk.get("short_floods") or [])
+                user_refs = list(_bulk["fallback"])
+                untried_from = len(user_refs)
+            elif _bulk is not None:
+                ok += _bulk["ok"]
+                failed += _bulk["failed"]
+                errors.extend(_bulk["errors"])
+                privacy_failed.extend(_bulk["privacy_failed"])
+                if _bulk.get("stop") is not None:
+                    account_dead, account_dead_reason, _msg = _stop_flags(_bulk["stop"])
+                    if not account_dead:
+                        _log_link_lost(client, _acc, "invite", _bulk["stop"], 0,
+                                       len(user_refs))
+                    errors.append(_msg)
+                # Паузу между батчами держат исполнитель и предохранитель темпа;
+                # своя пауза движка после батча только задерживала итог.
                 return {"ok": ok, "failed": failed, "peer_flood": _bulk["peer_flood"],
                         "flood_wait": _bulk["flood_wait"], "errors": errors,
                         "privacy_failed": privacy_failed,
                         "no_rights": _bulk["no_rights"], "fail_kinds": fail_kinds,
-                        "account_dead": False, "account_dead_reason": "",
+                        "account_dead": account_dead,
+                        "account_dead_reason": account_dead_reason,
                         "added": list(_bulk.get("added") or []),
                         "dead": list(_bulk.get("dead") or []),
                         "already_in": 0,
@@ -760,9 +955,12 @@ async def invite_batch(
                 user = await asyncio.wait_for(
                     client.get_entity(_coerce_user_ref(ref)), timeout=_ACTION_TIMEOUT)
                 await _attempt(on_attempt, [ref])
-                _req = InviteToChannelRequest(channel=group, users=[user])
-                await _pace_turn(client, _req)
-                _res = await asyncio.wait_for(client(_req), timeout=_ACTION_TIMEOUT)
+                _req = _invite_request(group, user)
+                await _turn.before(_req)
+                try:
+                    _res = await asyncio.wait_for(client(_req), timeout=_ACTION_TIMEOUT)
+                finally:
+                    _turn.after()
                 # ЧЕСТНЫЙ УСПЕХ: в современных слоях Telegram НЕ бросает
                 # UserPrivacyRestricted, а тихо возвращает пользователя в
                 # missing_invitees (не добавлен: приватность/премиум/лимит). Считать
@@ -777,7 +975,8 @@ async def invite_batch(
                 else:
                     ok += 1
                     added_refs.append(ref)
-                await asyncio.sleep(random.uniform(2.0, 4.0) * _pm)
+                # Пауз между людьми одного батча нет: батч — одно нажатие
+                # (владелец, 16.12.2026). Темп держится паузой между батчами.
             except UserAlreadyParticipantError:
                 # УЖЕ в чате — это не новый инвайт: добавления не было, дневной
                 # лимит аккаунта на инвайты тратить на него нельзя, и в «приглашено
@@ -929,6 +1128,8 @@ async def invite_batch(
         log.warning("invite_batch connect/group error: %s", exc)
         errors.append(f"connect: {str(exc)[:100]}")
     finally:
+        if _turn is not None:
+            _turn.close()
         # client остаётся None, если упал сам connect_client — тогда disconnect
         # звать не на чем, и попытка давала лишний AttributeError в логе поверх
         # настоящей причины сбоя.
@@ -1172,7 +1373,8 @@ async def add_via_promote(session_string: str, _acc: dict | None, group_ref: str
                         untried_from = _cur + 1
                         errors.append(f"account error: flood wait {flood_wait}s")
                         break
-                await asyncio.sleep(random.uniform(2.5, 5.0))
+                # Между людьми одного батча пауз нет (владелец, 16.12.2026):
+                # темп держится паузой между батчами.
             except UserAlreadyParticipantError:
                 ok += 1
                 succeeded.append(ref)
@@ -1573,6 +1775,7 @@ async def invite_by_phones(
     invited_aliases: list[str] = []   # @username и id приглашённых по номеру
     already_phones: list[str] = []    # номер новый, а человек уже приглашён иначе
     _skip = {str(k).lower() for k in (skip_keys or ())}
+    _turn = None
 
     def _aliases(u) -> list[str]:
         out = []
@@ -1605,13 +1808,70 @@ async def invite_by_phones(
         log.info("invite_by_phones: imported %d/%d users", len(imported_users), len(phones))
         _connected_ok = True
 
-        for _ui, user in enumerate(imported_users):
+        # Батч — одно действие (владелец, 16.12.2026): все найденные по номерам
+        # люди уходят ОДНИМ запросом, как в клиенте Telegram. Поштучно — только
+        # откат (ошибка про одну цель, обычный чат, выключатель), и тоже без
+        # пауз между людьми.
+        _turn = _BatchTurn(client)
+        _loop_users = imported_users
+        from services import mass_rollout as _rollout
+        _pairs = []
+        for user in imported_users:
+            _ph = _uid_to_phone.get(getattr(user, "id", None))
+            _al = _aliases(user)
+            if _skip and any(a.lower() in _skip for a in _al):
+                continue
+            _pairs.append(((_ph or (_al[0] if _al else str(getattr(user, "id", "")))),
+                           user, _ph, _al))
+        if (len(_pairs) > 1 and not _is_basic_chat(group)
+                and not _rollout.bulk_env_off() and not _rollout.bulk_breaker_open()):
+            _bk = await _try_bulk_invite(
+                client, group, [r for r, *_ in _pairs], lambda _k: None,
+                on_attempt=on_attempt, resolved=[(r, u) for r, u, *_ in _pairs],
+                turn=_turn, chunk=_rollout.bulk_max_batch())
+            _rollout.record_bulk_batch(
+                "fallback" if _bk is None or _bk.get("fallback")
+                else "peer_flood" if _bk.get("peer_flood")
+                else "flood_wait" if _bk.get("flood_wait")
+                else "fatal" if _bk.get("no_rights") else "ok")
+            if _bk is not None:
+                _added = {str(x) for x in (_bk.get("added") or [])}
+                _priv = {str(x) for x in (_bk.get("privacy_failed") or [])}
+                _untr = {str(x) for x in (_bk.get("untried") or [])}
+                _fb = {str(x) for x in (_bk.get("fallback") or [])}
+                for r, u, _ph, _al in _pairs:
+                    if r in _added:
+                        ok += 1
+                        if _ph:
+                            invited_phones.append(_ph)
+                        invited_aliases.extend(_al)
+                    elif r in _priv:
+                        failed += 1
+                    elif r in _untr and _ph:
+                        untried_phones.append(_ph)
+                for _e in _bk.get("errors") or []:
+                    if str(_e).startswith(("account error", "group error")):
+                        errors.append(str(_e))
+                short_floods.extend(_bk.get("short_floods") or [])
+                peer_flood = peer_flood or bool(_bk.get("peer_flood"))
+                flood_wait = flood_wait or int(_bk.get("flood_wait") or 0)
+                no_rights = no_rights or bool(_bk.get("no_rights"))
+                if _bk.get("stop") is not None:
+                    account_dead, account_dead_reason, _msg = _stop_flags(_bk["stop"])
+                    link_lost = not account_dead
+                    errors.append(_msg)
+                elif (_bk.get("untried") and not (peer_flood or flood_wait or no_rights)):
+                    group_broken = True
+                # Хвост после ошибки про одну цель — поштучно ниже.
+                _loop_users = [u for r, u, *_ in _pairs if r in _fb]
+
+        for _ui, user in enumerate(_loop_users):
             if peer_flood or flood_wait or group_broken or no_rights:
                 # Номера, до которых не дошло: флуд/права — беда аккаунта, а не
                 # человека. Исполнитель вернёт их в очередь другому аккаунту.
                 untried_phones.extend(
                     _p for _p in (_uid_to_phone.get(getattr(_u, "id", None))
-                                  for _u in imported_users[_ui:]) if _p)
+                                  for _u in _loop_users[_ui:]) if _p)
                 break
             _ph = _uid_to_phone.get(getattr(user, "id", None))
             _al = _aliases(user)
@@ -1623,14 +1883,16 @@ async def invite_by_phones(
             while True:
                 try:
                     await _attempt(on_attempt, [_ph] if _ph else _al)
-                    _req = InviteToChannelRequest(channel=group, users=[user])
-                    await _pace_turn(client, _req)
-                    await asyncio.wait_for(client(_req), timeout=_ACTION_TIMEOUT)
+                    _req = _invite_request(group, user)
+                    await _turn.before(_req)
+                    try:
+                        await asyncio.wait_for(client(_req), timeout=_ACTION_TIMEOUT)
+                    finally:
+                        _turn.after()
                     ok += 1
                     if _ph:
                         invited_phones.append(_ph)
                     invited_aliases.extend(_al)
-                    await asyncio.sleep(random.uniform(2.5, 5.0))
                 except UserAlreadyParticipantError:
                     ok += 1
                     if _ph:
@@ -1643,7 +1905,7 @@ async def invite_by_phones(
                     no_rights = True
                     untried_phones.extend(
                         _p for _p in (_uid_to_phone.get(getattr(_u, "id", None))
-                                      for _u in imported_users[_ui:]) if _p)
+                                      for _u in _loop_users[_ui:]) if _p)
                     errors.append("account error: у аккаунта нет прав добавлять участников "
                                   "(не админ / права ещё не применились)")
                 except UserPrivacyRestrictedError:
@@ -1652,7 +1914,7 @@ async def invite_by_phones(
                     peer_flood = True
                     untried_phones.extend(
                         _p for _p in (_uid_to_phone.get(getattr(_u, "id", None))
-                                      for _u in imported_users[_ui:]) if _p)
+                                      for _u in _loop_users[_ui:]) if _p)
                     errors.append("account error: peer flood — аккаунт ограничен")
                 except FloodWaitError as e:
                     _fw = int(getattr(e, "seconds", 60) or 60)
@@ -1660,7 +1922,7 @@ async def invite_by_phones(
                         flood_wait = _fw  # длинный флуд → стоп, не инвайтим во время флуда
                         untried_phones.extend(
                             _p for _p in (_uid_to_phone.get(getattr(_u, "id", None))
-                                          for _u in imported_users[_ui:]) if _p)
+                                          for _u in _loop_users[_ui:]) if _p)
                         errors.append(f"account error: flood wait {_fw}s")
                     else:
                         short_floods.append(_fw)
@@ -1681,7 +1943,7 @@ async def invite_by_phones(
                         # очередь прогона другому аккаунту.
                         untried_phones.extend(
                             _p for _p in (_uid_to_phone.get(getattr(_u, "id", None))
-                                          for _u in imported_users[_ui:]) if _p)
+                                          for _u in _loop_users[_ui:]) if _p)
                         _en = type(e).__name__
                         if _kind == FAIL_SELF_BAN:
                             account_dead = True
@@ -1736,6 +1998,8 @@ async def invite_by_phones(
             # Не подключились / флуд на импорте контактов — ни один номер не тронут.
             untried_phones = list(phones)
     finally:
+        if _turn is not None:
+            _turn.close()
         # client остаётся None, если упал сам connect_client —
         # тогда disconnect звать не на чем, и попытка добавляла лишний
         # AttributeError в лог поверх настоящей причины сбоя.
