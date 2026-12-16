@@ -176,3 +176,83 @@ def test_workspace_guard_runs_the_gate_on_commit_and_push():
     src = (ROOT / "deploy" / "scripts" / "agent_workspace_guard.py").read_text(encoding="utf-8")
     assert "code_quality_gate" in src
     assert "run_quality_gate(" in src
+
+
+# ── Push merge-коммита: влитый чужой код — не своё нарушение ────────────────
+
+
+def _git_repo(tmp_path):
+    import subprocess
+
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=tmp_path, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    git("init", "-q", "-b", "deploy")
+    git("config", "user.email", "gate@example.invalid")
+    git("config", "user.name", "gate")
+    (tmp_path / "deploy").mkdir()
+    (tmp_path / "deploy" / "monolith_sizes.json").write_text('{"sizes": {}}', encoding="utf-8")
+    (tmp_path / "services").mkdir()
+    (tmp_path / "services" / "a.py").write_text("X = 1\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-qm", "start")
+    return git
+
+
+def _push_violations(monkeypatch, tmp_path, bases):
+    monkeypatch.setattr(gate, "PROJECT", tmp_path)
+    monkeypatch.setattr(gate, "BASELINE", tmp_path / "deploy" / "monolith_sizes.json")
+    return gate.run(bases, staged=False, sizes_only=False)
+
+
+def test_merged_upstream_code_is_not_blamed_on_the_branch(tmp_path, monkeypatch):
+    """Воспроизводит ложное красное 16.12.2026 (1a95765, 19 «нарушений»).
+
+    Ветка вливает в себя деплойную ветку, в которой уже есть чужой долг.
+    Против одной `before` весь влитый код считается новым; против before И
+    деплойной ветки — нет. А собственная плохая строка ветки ловится по-прежнему.
+    """
+    git = _git_repo(tmp_path)
+    git("checkout", "-qb", "feature")
+    (tmp_path / "services" / "own.py").write_text("Y = 2\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-qm", "own work")
+    before = git("rev-parse", "HEAD")
+
+    git("checkout", "-q", "deploy")
+    (tmp_path / "services" / "upstream.py").write_text(
+        'import os\nZ = os.getenv("Z")  # TODO: чужой долг\n', encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-qm", "upstream debt")
+    git("checkout", "-q", "feature")
+    git("merge", "-q", "--no-edit", "deploy")
+
+    only_before = _push_violations(monkeypatch, tmp_path, [before])
+    assert {v.path for v in only_before} == {"services/upstream.py"}, (
+        "воспроизведение сломалось: старое поведение должно было ошибиться")
+    assert _push_violations(monkeypatch, tmp_path, [before, "deploy"]) == []
+
+    (tmp_path / "services" / "own.py").write_text(
+        'import os\nY = os.getenv("Y")  # FIXME\n', encoding="utf-8")
+    git("commit", "-qam", "own debt")
+    found = _push_violations(monkeypatch, tmp_path, [before, "deploy"])
+    assert {(v.path, v.rule) for v in found} == {
+        ("services/own.py", "TODO/FIXME"), ("services/own.py", "os.getenv вне config.py")}
+
+
+def test_ci_push_compares_against_the_deploy_branch_too():
+    """Шаг CI передаёт обе базы; одна `before` снова дала бы ложное красное."""
+    wf = (ROOT.parent / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
+    step = wf[wf.index("- name: Барьеры качества"):wf.index("  pytest:")]
+    assert 'bases+=(--base "$BEFORE")' in step
+    assert 'bases+=(--base "origin/$DEFAULT_BRANCH")' in step
+    assert 'code_quality_gate.py "${bases[@]}"' in step
+    assert "fetch-depth: 0" in wf[wf.index("quality-gate:"):wf.index("- name: Барьеры качества")]
+
+
+def test_cli_accepts_repeated_base(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(gate, "run", lambda base, staged, sizes_only: seen.update(base=base) or [])
+    assert gate.main(["--base", "a", "--base", "b"]) == 0
+    assert seen["base"] == ["a", "b"]

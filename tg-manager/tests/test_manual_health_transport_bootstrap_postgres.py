@@ -1,20 +1,19 @@
 """Regression for fleet-health transport bootstrap through the actual queue worker."""
 import asyncio
 import json
-import os
-from urllib.parse import urlsplit
 
 import asyncpg
 import pytest
 
+from tests.isolated_migrated_pg import migrated_local_dsn  # noqa: F401 (pytest fixture)
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["healthy", "settings_unavailable", "malformed", "map_unavailable", "platform"])
-async def test_manual_health_uses_confirmed_owner_transport(monkeypatch, case):
-    dsn = os.getenv("INFRAGRAM_TEST_DSN")
-    if not dsn:
-        pytest.skip("disposable PostgreSQL required")
-    assert urlsplit(dsn).hostname in {"127.0.0.1", "localhost", "::1"}
+async def test_manual_health_uses_confirmed_owner_transport(monkeypatch, case, migrated_local_dsn):
+    # Own migrated database: a sibling test's leftover queue row must not take
+    # this probe's only worker slot (21 CI failures in two days on the shared DB).
+    dsn = migrated_local_dsn
 
     from database import db
     from services import account_health, account_manager, op_worker
