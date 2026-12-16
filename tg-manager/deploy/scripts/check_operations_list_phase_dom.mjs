@@ -209,3 +209,68 @@ for(const width of [320,390]) test(width+'px: search invalidates old operation r
   assert.equal(queries.length,6);
   assert.deepEqual(writes,[]);
 });
+
+for(const width of [320,390]) test(width+'px project export requests bounded target evidence from the current view',async t=>{
+  const {p,writes}=await fixture(t,width,async r=>r.fulfill({json:{operations:[],total:0,counts:{}}}));
+  const tickets=[];
+  await p.route('**/api/miniapp/url_ticket',async r=>{
+    tickets.push(r.request().postDataJSON());
+    return r.fulfill({json:{ticket:'fixture-export-ticket'}});
+  });
+  await p.evaluate(()=>{
+    window.fixtureExported=[];
+    tg.openLink=url=>window.fixtureExported.push(url);
+  });
+  const click=async ()=>{
+    await p.getByRole('button',{name:'Экспорт CSV'}).tap();
+  };
+  // First tap loads the real lazy export function before observing its promise.
+  await click();
+  await p.waitForFunction(()=>window.fixtureExported.length===1);
+  await p.evaluate(()=>{
+    const run=exportOpsCSV;
+    exportOpsCSV=()=>window.fixtureExportPromise=run();
+  });
+  let result=await p.evaluate(()=>window.fixtureExported.map(value=>new URL(value).search));
+  assert.deepEqual(result,['?ticket=fixture-export-ticket']);
+  await p.evaluate(()=>openOps(17,'Fixture project'));
+  await click();
+  await p.evaluate(()=>window.fixtureExportPromise);
+  result=await p.evaluate(()=>window.fixtureExported.map(value=>new URL(value).search));
+  assert.deepEqual(result,['?ticket=fixture-export-ticket','?project_id=17&target_counts=1&ticket=fixture-export-ticket']);
+  await p.evaluate(()=>{
+    OPS_TOTAL=50001;
+    askConfirm=()=>new Promise(resolve=>{window.fixtureExportDecision=resolve;});
+  });
+  await click();
+  await p.waitForFunction(()=>typeof window.fixtureExportDecision==='function');
+  await p.evaluate(()=>{openOps(19,'Replacement project');window.fixtureExportDecision(true);});
+  await p.evaluate(()=>window.fixtureExportPromise);
+  assert.equal(await p.evaluate(()=>window.fixtureExported.length),2);
+  assert.deepEqual(tickets,[{path:'/api/miniapp/operations/export'},{path:'/api/miniapp/operations/export'}]);
+  const pending=defer(), complete=defer(), proofPending=defer(), proofComplete=defer();
+  let delayedReads=0;
+  await p.route('**/api/miniapp/url_ticket',async r=>{
+    const n=++delayedReads;
+    if(n===1){pending.resolve();await complete.promise;}
+    if(n===2){proofPending.resolve();await proofComplete.promise;}
+    return r.fulfill({json:{ticket:'fixture-late-ticket'}});
+  });
+  await p.evaluate(()=>{OPS_TOTAL=20;});
+  await click();
+  await pending.promise;
+  await p.evaluate(()=>{openOps(20,'Different project');openOps(19,'Original project again');});
+  complete.resolve();
+  await p.evaluate(()=>window.fixtureExportPromise);
+  assert.equal(await p.evaluate(()=>window.fixtureExported.length),2,'retired project visit stays retired after A-B-A');
+  await click();
+  await proofPending.promise;
+  await p.evaluate(()=>{tg.initData='changed-proof';});
+  proofComplete.resolve();
+  await p.evaluate(()=>window.fixtureExportPromise);
+  assert.equal(await p.evaluate(()=>window.fixtureExported.length),2,'old ticket cannot open under changed proof');
+  await click();
+  await p.evaluate(()=>window.fixtureExportPromise);
+  assert.equal(delayedReads,2,'unproved old bearer cannot request a new export');
+  assert.deepEqual(writes,[]);
+});
