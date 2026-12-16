@@ -2880,6 +2880,8 @@ async def _apply_next_action(pool: asyncpg.Pool, uid: int, action_id: str) -> di
                 raise _obus.DeadLetterSourceBusy()
             if r.get("receipt_pending"):
                 raise _obus.DeadLetterReceiptPending()
+            if r.get("restore_review_required"):
+                return {"error": op_status.RESTORE_REVIEW_MESSAGE, "restore_review_required": True}
         msg = f"Перезапущено операций: {r.get('retried', 0)}"
         if r.get("skipped"):
             msg += f" (массовых публикаций пропущено: {r['skipped']} — повторите точечно из карточки)"
@@ -12158,7 +12160,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         try:
             result = await _apply_next_action(pool, uid, action_id)
             if result.get("error"):
-                return _err(result["error"], 400)
+                status = 409 if result.get("restore_review_required") else 400
+                return _err(result["error"], status)
             try:
                 from services import next_actions as _na
                 _na.forget_state(uid)

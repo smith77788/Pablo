@@ -182,3 +182,84 @@ async def test_late_health_fleet_wait_respects_attempt_and_owner_intent(monkeypa
                 else:
                     assert after == dict(concurrent), "old health attempt mutated the replacement state"
                 assert not recorded
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replaced", [False, True])
+async def test_only_a_committed_health_partial_reaches_its_owner(monkeypatch, replaced):
+    from database import db
+    from services import account_manager, flood_engine, health_transport_settings, op_worker as worker
+
+    owner = 9740541
+    reason = "Не удалось подтвердить условия проверки аккаунтов"
+    notify = AsyncMock()
+    announced = AsyncMock()
+    transport = AsyncMock(side_effect=AssertionError("health transport must not open"))
+    monkeypatch.setattr(db, "notify_if_enabled", notify)
+    monkeypatch.setattr(worker, "_announce_op_outcome", announced)
+    monkeypatch.setattr(account_manager, "check_account_status_full", transport)
+    monkeypatch.setattr(worker, "circuit_breaker_status", AsyncMock(return_value={}))
+    monkeypatch.setattr(worker, "_notify_operation_accepted", AsyncMock())
+    monkeypatch.setattr(worker, "_active_lock", asyncio.Lock())
+    monkeypatch.setattr(worker, "_active_op_ids", set())
+    monkeypatch.setattr(worker, "_active_op_tasks", set())
+    monkeypatch.setattr(worker, "_owner_semaphores", {})
+    monkeypatch.setattr(health_transport_settings, "prime", AsyncMock())
+    monkeypatch.setattr(flood_engine, "hydrate_states", AsyncMock())
+
+    async def keep_selected(_op_id, accounts, _owner_id):
+        return accounts
+
+    monkeypatch.setattr(worker, "_claim_available_accounts", keep_selected)
+
+    async with _isolated_migrated(monkeypatch) as (_, pool):
+        account_id = await pool.fetchval(
+            """INSERT INTO tg_accounts (owner_id,phone,session_str,is_active)
+               VALUES ($1,'fixture-partial-receipt','synthetic',TRUE) RETURNING id""", owner)
+        row = await pool.fetchrow(
+            """INSERT INTO operation_queue(owner_id,op_type,params,status,claimed_by,started_at)
+               VALUES($1,'check_accounts_health',$2::jsonb,'running',$3,NOW()-interval '1 second')
+               RETURNING *, started_at AS dispatch_claimed_at""",
+            owner, json.dumps({"account_ids": [account_id], "check_spambot": False}),
+            worker._WORKER_ID,
+        )
+        oid = row["id"]
+        blocked = 0
+
+        class AdmissionFault:
+            def __getattr__(self, attr):
+                return getattr(pool, attr)
+
+            async def fetchrow(self, query, *args, **kwargs):
+                nonlocal blocked
+                if query == worker._HEALTH_PROBE_ADMISSION:
+                    blocked += 1
+                    if replaced:
+                        await pool.execute(
+                            "UPDATE operation_queue SET claimed_by='fixture-successor',"
+                            "started_at=clock_timestamp() WHERE id=$1", oid)
+                    raise TimeoutError("synthetic admission check")
+                return await pool.fetchrow(query, *args, **kwargs)
+
+        await worker._run_op_task(AdmissionFault(), None, dict(row))
+        after = await pool.fetchrow(
+            "SELECT status, result, error_msg, claimed_by FROM operation_queue WHERE id=$1", oid)
+        assert blocked == 1
+        transport.assert_not_awaited()
+        if replaced:
+            assert after["status"] == "running" and after["claimed_by"] == "fixture-successor"
+            assert after["result"] is None
+            announced.assert_not_awaited()
+            notify.assert_not_awaited()
+        else:
+            assert after["status"] == "partial" and after["error_msg"] == reason
+            receipt = json.loads(after["result"])
+            assert receipt["status"] == "partial" and receipt.get("summary") == reason
+            assert not receipt.get("ok") and not receipt.get("failed")
+            announced.assert_awaited_once()
+            assert announced.await_args.args[1:6] == (oid, owner, "check_accounts_health", json.loads(row["params"]), "partial")
+            assert announced.await_args.args[8] == reason
+            notify.assert_awaited_once()
+            assert notify.await_args.args[2:4] == (owner, "op_complete")
+            assert reason in notify.await_args.args[4]
+            assert notify.await_args.kwargs["dedup_key"] == f"done:{oid}"
