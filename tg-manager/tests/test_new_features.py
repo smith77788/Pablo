@@ -26,8 +26,13 @@ def test_get_adaptive_delay():
     assert isinstance(d1, float)
     assert d1 > 0
 
-def test_get_adaptive_batch_delay():
+def test_get_adaptive_batch_delay(monkeypatch):
+    # Свой движок темпа, а не общий на процесс: другие тесты той же части CI
+    # оставляли в общем ≥10 удачных записей, множитель падал до 0.8, и задержка
+    # выходила 8.84–9.6 с вместо >10 — тест краснел от порядка запуска.
+    from services import pacing_engine
     from services.op_worker import get_adaptive_batch_delay
+    monkeypatch.setattr(pacing_engine, "_engine", pacing_engine.PacingEngine())
     d = get_adaptive_batch_delay(10.0, 100)
     assert d > 10.0
 

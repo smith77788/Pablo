@@ -46,6 +46,9 @@ log = logging.getLogger(__name__)
 _INTERVAL_SEC = int(os.getenv("DB_BACKUP_INTERVAL_SEC", str(6 * 3600)))  # каждые 6ч
 _PART_LIMIT = 49 * 1024 * 1024   # 49 МБ — под лимит Telegram Bot API (50 МБ)
 _ARCHIVE_VERSION = 1
+# Although named logs, these are the durable inputs to the fleet/day budgets.
+# A drill can identify omitted inputs, not prove completeness of present rows.
+_FLEET_BUDGET_LEDGERS = frozenset({"operation_audit", "dm_campaign_log"})
 # Загрузка до 49 МБ требует щедрого таймаута. Повтор допустим только
 # после явного отказа Telegram с retry_after, а не при неизвестной доставке.
 _SEND_TIMEOUT_S = 300
@@ -80,7 +83,7 @@ def backup_chat_id() -> Optional[int]:
         try:
             return int(raw)
         except ValueError:
-            log.warning("db_backup: DB_BACKUP_CHAT_ID не число: %r", raw)
+            log.warning("db_backup: DB_BACKUP_CHAT_ID не число")
     try:
         from config import ADMIN_IDS
         if ADMIN_IDS:
@@ -123,8 +126,9 @@ def _backup_keys() -> list[bytes]:
     try:
         from services.token_vault import _decrypt_keys
         keys.extend(k for k in _decrypt_keys() if k not in keys)
-    except Exception:
-        log.warning("db_backup: связка ключей token_vault недоступна", exc_info=True)
+    except Exception as exc:
+        log.warning("db_backup: связка ключей token_vault недоступна (тип=%s)",
+                    type(exc).__name__)
     return keys
 
 
@@ -413,6 +417,13 @@ def _archive_columns(tables: dict[str, bytes]) -> dict[str, list[str]]:
     return {name: _csv_columns(raw) for name, raw in tables.items()}
 
 
+def _check_operation_restore_tables(tables) -> None:
+    # Queue identities and receipts must come from the same snapshot. A
+    # journal-only import can replace or mix the evidence of untouched jobs.
+    if "operation_log" in tables and "operation_queue" not in tables:
+        raise ValueError("operation_log можно восстанавливать только вместе с operation_queue")
+
+
 async def _restore_shape(conn, columns: dict[str, list[str]]) -> tuple[list[str], list[str]]:
     rows = await conn.fetch("""
         SELECT c.relname::text AS name,
@@ -482,6 +493,8 @@ async def restore_archive(pool, archive: bytes, *, truncate: bool = True) -> dic
     писателей. Роль восстановления должна владеть последовательностями или
     иметь полномочия их владельца. Незавершённые строки очереди, рассылок
     и их расписания не возобновляются автоматически; их число — в execution_hold.
+    Если журнал целей не восстановлен, строки очереди помечаются как
+    утратившие журнал, а повтор прежних незавершённых исходов блокируется.
     Любая ошибка восстановления счётчика
     откатывает транзакцию вместе с таблицами.
     """
@@ -489,6 +502,7 @@ async def restore_archive(pool, archive: bytes, *, truncate: bool = True) -> dic
 
     manifest, tables = parse_archive(archive)
     columns = _archive_columns(tables)
+    _check_operation_restore_tables(columns)
     sequences = _archive_sequence_values(manifest)
     called = manifest.get("sequence_is_called", {})
     report = {"restored": [], "skipped": [], "rows": 0}
@@ -504,6 +518,7 @@ async def restore_archive(pool, archive: bytes, *, truncate: bool = True) -> dic
             """, list(sequences)):
                 raise ValueError("слишком длинное имя последовательности в манифесте")
             missing, different = await _restore_shape(conn, columns)
+            _check_operation_restore_tables(columns.keys() - set(missing))
             if different:
                 raise ValueError("состав столбцов отличается: " + ", ".join(different))
             report["skipped"] = missing
@@ -531,6 +546,22 @@ async def restore_archive(pool, archive: bytes, *, truncate: bool = True) -> dic
                     args = () if table == "scheduled_broadcasts" else (RESTORE_REVIEW_MESSAGE,)
                     status = await conn.execute(_RESTORE_HOLD_UPDATES[table], *args)
                     held[table] = int(status.removeprefix("UPDATE "))
+            if "operation_queue" in hold_tables and "operation_log" not in present:
+                # The FK cascade removes target receipts even though the
+                # snapshot may contain ordinary terminal results. An empty
+                # history is not evidence that any target is safe to retry.
+                # Preserve the archived fields and use the existing durable
+                # history flag and restore reason understood by older readers.
+                status = await conn.execute("""
+                    UPDATE public.operation_queue
+                       SET journal_pruned=TRUE,
+                           error_msg=CASE
+                               WHEN status IN ('failed', 'partial', 'cancelled')
+                                AND NOT starts_with(COALESCE(error_msg, ''), $1::text)
+                               THEN concat_ws(E'\n', $1::text, NULLIF(error_msg, ''))
+                               ELSE error_msg END
+                """, RESTORE_REVIEW_MESSAGE)
+                report["operation_journal_missing"] = int(status.removeprefix("UPDATE "))
             for name, value in sorted(sequences.items()):
                 ident = _public_ident(name)
                 # RESTART rewrites the sequence into transaction-owned storage.
@@ -621,14 +652,19 @@ async def restore_drill(pool, archive: bytes) -> dict:
     """
     manifest, tables = parse_archive(archive)
     columns = _archive_columns(tables)
+    _check_operation_restore_tables(columns)
     sequences = _archive_sequence_values(manifest)
     report = {"ok": False, "tables": 0, "rows": 0, "mismatched": [], "skipped": []}
+    absent_ledgers = sorted(_FLEET_BUDGET_LEDGERS.difference(tables)) if "tg_accounts" in tables else []
+    if "tg_accounts" in tables:
+        report["missing_fleet_budget_ledgers"] = absent_ledgers
     schema = "pg_temp"
     async with pool.acquire() as conn:
         tr = conn.transaction()
         await tr.start()
         try:
             missing, different = await _restore_shape(conn, columns)
+            _check_operation_restore_tables(columns.keys() - set(missing))
             report["skipped"] = missing
             report["mismatched"] = [f"{t}: состав столбцов отличается" for t in different]
             rejected = set(missing) | set(different)
@@ -648,7 +684,8 @@ async def restore_drill(pool, archive: bytes) -> dict:
                     report["mismatched"].append(f"{tbl}: {got} из {want}")
             counters = report["sequence_checks"] = await _drill_sequence_checks(conn, sequences)
             report["ok"] = bool(report["tables"]) and not (
-                report["mismatched"] or report["skipped"] or counters["missing"] or counters["out_of_range"])
+                report["mismatched"] or report["skipped"] or counters["missing"] or counters["out_of_range"]
+                or absent_ledgers)
         finally:
             await tr.rollback()
     return report
@@ -817,14 +854,19 @@ async def run_backup_once(pool, bot, *, note: str = "", drill: bool = False) -> 
                 else:
                     mismatched = len(rep["mismatched"])
                     skipped = len(rep["skipped"])
+                    missing_budgets = len(rep.get("missing_fleet_budget_ledgers", ()))
                     missing = len(counters["missing"])
                     out_of_range = len(counters["out_of_range"])
                     log.error("db_backup: учение восстановления не пройдено: расхождения=%d, "
-                              "отсутствуют таблицы=%d, отсутствуют счётчики=%d, вне границ=%d",
-                              mismatched, skipped, missing, out_of_range)
+                              "отсутствуют таблицы=%d, отсутствуют счётчики=%d, вне границ=%d, "
+                              "отсутствуют журналы лимитов флота=%d",
+                              mismatched, skipped, missing, out_of_range, missing_budgets)
                     note = (note + "\n" if note else "") + (
                         f"⚠️ Учение не пройдено. Таблицы: расхождения {mismatched}, отсутствуют {skipped}. "
                         f"Счётчики: отсутствуют {missing}, вне границ {out_of_range}.")
+                    if missing_budgets:
+                        note += ("\n⚠️ Резервная копия не содержит все журналы дневных лимитов флота. "
+                                 "Не запускайте операции после восстановления до проверки лимитов.")
             except Exception as e:
                 # PostgreSQL COPY errors can include a literal field value or a
                 # complete source row. Keep the SQLSTATE, not the raw exception.
@@ -895,8 +937,10 @@ async def run_backup_loop(pool, bot) -> None:
                 await _mark_backup_done(pool)
         except asyncio.CancelledError:
             raise
-        except Exception:
-            log.warning("db_backup: цикл упал", exc_info=True)
+        except Exception as exc:
+            # Только тип: текст и трасса исключения могут нести DSN, путь или
+            # ответ хранилища (входные данные копирования).
+            log.warning("db_backup: цикл упал (тип=%s)", type(exc).__name__)
         # Неудача (например, таймаут дампа) — повтор через полчаса, а не через
         # шесть часов: иначе база остаётся без свежей копии на полдня.
         await asyncio.sleep(_INTERVAL_SEC if ok else min(_RETRY_SEC, _INTERVAL_SEC))
