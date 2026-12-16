@@ -15300,6 +15300,36 @@ async function exportAccSession(id) {
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
 }
 
+// ── Export tdata (Telegram Desktop) ───────────────────────
+// Сессия → папка tdata: открыть аккаунт в Telegram Desktop у себя. Один ключ
+// с двух адресов Telegram отзывает, поэтому аккаунт по умолчанию ставится на
+// паузу в Infragram. Архив приходит документом в чат с ботом.
+async function exportAccTdata(id) {
+  if (!await askConfirm('Выгрузить аккаунт в tdata для Telegram Desktop?\n\n'
+      + 'Аккаунт будет поставлен на паузу в Infragram: если он одновременно работает здесь '
+      + 'и открыт в Telegram Desktop, Telegram отзовёт сессию. Архив придёт в чат с ботом.')) return;
+  const pass = await askPrompt('Локальный пароль для Telegram Desktop (необязательно — оставьте пустым)');
+  if (pass === null) return;
+  try {
+    const r = await api(`/api/miniapp/account/${id}/action/export_tdata`,
+      {method:'POST', body: JSON.stringify({pause: true, passcode: pass || ''})});
+    if (r && r.sent) {
+      toast(`🗂 Архив ${r.filename} отправлен вам в чат с ботом` + (r.paused ? ' · аккаунт на паузе' : ''));
+    } else if (r && r.zip_b64) {
+      const bin = atob(r.zip_b64); const buf = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+      const url = URL.createObjectURL(new Blob([buf], {type:'application/zip'}));
+      const link = document.createElement('a'); link.href = url; link.download = r.filename || 'tdata.zip';
+      document.body.appendChild(link); link.click(); link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
+      toast('🗂 Бот не смог отправить архив — скачивание начато здесь' + (r.paused ? ' · аккаунт на паузе' : ''));
+    } else {
+      toast(errRu(r, '⚠️ Не удалось выгрузить tdata'));
+    }
+    openAccount(id);
+  } catch(e) { if (!e || !e.cancelled) toast('⚠️ '+errRu(e,'Ошибка')); }
+}
+
 // ── Reset cooldown ────────────────────────────────────────
 async function resetAccCooldown(id) {
   if (!await askConfirm('Сбросить кулдаун этого аккаунта? Аккаунт станет доступен немедленно.')) return;
@@ -16340,6 +16370,7 @@ function buildAccDetail(d) {
         <button class="btn btn-s" onclick="accAction(${a.id},'leave_all','Выйти из ВСЕХ чатов этого аккаунта?')" style="flex:1 1 auto;min-width:88px;font-size:var(--fs-md);padding:10px 6px">🚪 Выйти из всех</button>
         <button class="btn btn-s" onclick="accAction(${a.id},'delete_pm','Удалить ВСЕ личные диалоги этого аккаунта? История ЛС будет очищена.')" style="flex:1 1 auto;min-width:88px;font-size:var(--fs-md);padding:10px 6px">🗑 Удалить ЛС</button>
         <button class="btn btn-s" onclick="exportAccSession(${a.id})" style="flex:1 1 auto;min-width:88px;font-size:var(--fs-md);padding:10px 6px">💾 Экспорт сессии</button>
+        <button class="btn btn-s" onclick="exportAccTdata(${a.id})" style="flex:1 1 auto;min-width:88px;font-size:var(--fs-md);padding:10px 6px">🗂 Скачать tdata</button>
         <button class="btn btn-s" onclick="resetAccCooldown(${a.id})" style="flex:1 1 auto;min-width:88px;font-size:var(--fs-md);padding:10px 6px">⚡ Сброс кулдауна</button>
         <button type="button" class="btn btn-d" onclick="deleteAccount(${a.id}, this)">🗑 Удалить аккаунт</button>
       </div>`)}

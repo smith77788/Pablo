@@ -1579,6 +1579,125 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("account_delete uid=%d acc=%d", uid, acc_id)
             return _err(_INTERNAL_ERROR, 500)
 
+    async def _export_tdata(request: web.Request, uid: int, acc_id: int) -> web.Response:
+        """Сессия аккаунта → папка tdata Telegram Desktop (ZIP).
+
+        Это тот же полный вход в аккаунт, что и строка сессии, поэтому и дверь
+        та же: обязательный код Infragram, журнал КАЖДОЙ попытки (без записи в
+        журнал архив не отдаём) и сигнал владельцу. Архив уходит документом в
+        чат владельца с ботом — в мобильном Telegram скачивание из мини-аппа
+        ненадёжно; если бот отправить не смог, архив отдаётся в ответе.
+
+        Один ключ с двух адресов Telegram считает угоном и отзывает навсегда
+        (AUTH_KEY_DUPLICATED), поэтому по умолчанию аккаунт ставится на паузу
+        в Infragram до того, как архив попадёт к владельцу.
+        """
+        import base64 as _b64
+
+        from database.db import record_manual_action
+        from services import owner_guard
+        from services.tdata_writer import account_from_string_session, tdata_zip
+
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        pause = bool((body or {}).get("pause", True))
+        passcode = str((body or {}).get("passcode") or "")
+        if len(passcode) > 64:
+            return _err("Локальный пароль tdata — не длиннее 64 символов", 400)
+
+        async def _audit(result: str, error_msg: str | None = None,
+                         *, required: bool = False) -> None:
+            await record_manual_action(
+                pool, uid, "tdata_export", target=str(acc_id),
+                result=result, error_msg=error_msg, require_audit=required)
+
+        if not await owner_guard.has_pin(pool, uid):
+            await _audit("denied", "код Infragram не настроен")
+            return _json_resp({
+                "error": "Выгрузка tdata доступна только с кодом Infragram. "
+                         "Настройте код в разделе «Мои входы» и повторите.",
+                "need_pin_setup": True}, status=403)
+        gate = await require_owner_pin(request, pool, uid, mandatory=True)
+        if gate is not None:
+            await _audit("denied", "код Infragram не подтверждён")
+            return gate
+        row = await _safe_fetchrow(pool,
+            "SELECT session_str, phone, tg_user_id FROM tg_accounts "
+            "WHERE id=$1 AND owner_id=$2", acc_id, uid)
+        if not row or not row["session_str"]:
+            return _err("Сессия недоступна", 404)
+        if not row["tg_user_id"]:
+            return _err("У аккаунта ещё не известен id в Telegram — запустите "
+                        "проверку аккаунта и повторите", 409)
+        from services.token_vault import _MARKER, decrypt_token
+        sess = decrypt_token(row["session_str"])
+        if not sess or sess.startswith(_MARKER):
+            await _audit("error", "сессия не расшифровалась")
+            return _err("Сессия недоступна: не удалось расшифровать", 409)
+        try:
+            archive = tdata_zip(
+                [account_from_string_session(sess, int(row["tg_user_id"]))], passcode)
+        except ValueError as exc:
+            await _audit("error", str(exc)[:200])
+            return _err(str(exc), 409)
+        try:
+            await _audit("success", required=True)
+        except Exception:
+            log.exception("tdata_export audit uid=%d acc=%d", uid, acc_id)
+            return _err("Выгрузка отклонена: не удалось записать её в журнал. "
+                        "Попробуйте позже.", 503)
+        paused = False
+        if pause:
+            try:
+                await pool.execute(
+                    "UPDATE tg_accounts SET is_active=FALSE WHERE id=$1 AND owner_id=$2",
+                    acc_id, uid)
+                paused = True
+            except Exception:
+                log.warning("tdata_export: пауза не поставлена acc=%d", acc_id,
+                            exc_info=True)
+        log.warning("tdata_export: владелец %d выгрузил tdata аккаунта %d", uid, acc_id)
+        phone = row.get("phone") or f"#{acc_id}"
+        alert_owner_drain(pool, uid, "export_session", phone)
+        digits = "".join(ch for ch in str(phone) if ch.isdigit()) or str(acc_id)
+        filename = f"tdata_{digits}.zip"
+        sent = await _send_owner_document(
+            uid, archive, filename,
+            "🗂 tdata аккаунта " + str(phone) + ". Распакуйте рядом с Telegram "
+            "Desktop (папка tdata). " + ("Аккаунт поставлен на паузу в Infragram — "
+            "не включайте его, пока он открыт в Telegram Desktop." if paused else
+            "Не держите аккаунт включённым в Infragram, пока он открыт в Telegram "
+            "Desktop: один ключ с двух адресов Telegram отзывает."))
+        out = {"ok": True, "sent": sent, "paused": paused, "filename": filename}
+        if not sent:
+            out["zip_b64"] = _b64.b64encode(archive).decode()
+        return _json_resp(out)
+
+    async def _send_owner_document(uid: int, data: bytes, filename: str,
+                                   caption: str) -> bool:
+        """Документ владельцу в чат с ботом. False — не удалось (нет токена,
+        владелец не запускал бота, сеть)."""
+        try:
+            from aiogram import Bot
+            from aiogram.types import BufferedInputFile
+            from services import mini_app_api as _mapi
+            token = _mapi._bot_token()
+            if not token:
+                return False
+            bot = Bot(token)
+            try:
+                await bot.send_document(
+                    uid, BufferedInputFile(data, filename=filename),
+                    caption=caption[:1000], request_timeout=60)
+            finally:
+                await bot.session.close()
+            return True
+        except Exception:
+            log.warning("tdata_export: документ не отправлен uid=%d", uid, exc_info=True)
+            return False
+
     async def account_action(request: web.Request) -> web.Response:
         """Операция от имени одного аккаунта: scan | leave_all.
         Маппится на существующие op_type (scan_owned_resources / leave_all_chats)."""
@@ -1670,6 +1789,8 @@ def setup_routes(app: web.Application, pool) -> None:
                         uid, acc_id)
             alert_owner_drain(pool, uid, "export_session", row.get("phone") or f"#{acc_id}")
             return _json_resp({"ok": True, "session": sess})
+        elif act == "export_tdata":
+            return await _export_tdata(request, uid, acc_id)
         elif act == "reauth":
             # Переавторизация требует ОДНОРАЗОВЫЙ КОД из Telegram (вводится вручную) —
             # фоновой операцией невозможно. Раньше ставился фантомный op reauth_account
