@@ -7730,45 +7730,28 @@ async def create_workspace(
     pool: asyncpg.Pool, owner_id: int, name: str, description: str | None = "",
     *, request_id: "uuid.UUID | None" = None,
 ) -> int:
-    """Создать пространство и владельца с опциональным ключом повтора."""
-    async with pool.acquire() as conn:
-        async with conn.transaction():
-            if request_id is not None:
-                import hashlib
-                fingerprint = hashlib.sha256(
-                    json.dumps([name, description], ensure_ascii=False).encode("utf-8")
-                ).hexdigest()
-                claimed = await conn.fetchval(
-                    "INSERT INTO workspace_create_receipts(owner_id, request_id, payload_sha256) "
-                    "VALUES($1,$2,$3) ON CONFLICT(owner_id, request_id) DO NOTHING "
-                    "RETURNING request_id",
-                    owner_id, request_id, fingerprint,
-                )
-                if claimed is None:
-                    receipt = await conn.fetchrow(
-                        "SELECT payload_sha256, workspace_id FROM workspace_create_receipts "
-                        "WHERE owner_id=$1 AND request_id=$2 FOR UPDATE",
-                        owner_id, request_id,
-                    )
-                    if (not receipt or receipt["payload_sha256"] != fingerprint
-                            or receipt["workspace_id"] is None):
-                        raise WorkspaceCreateConflict
-                    return receipt["workspace_id"]
-            row = await conn.fetchrow(
-                "INSERT INTO workspaces (owner_id, name, description) VALUES ($1,$2,$3) RETURNING id",
-                owner_id, name, description,
-            )
-            ws_id = row["id"]
-            await conn.execute(
-                "INSERT INTO workspace_members (workspace_id, user_id, role, invited_by) VALUES ($1,$2,'owner',$2)",
-                ws_id, owner_id,
-            )
-            if request_id is not None:
-                await conn.execute(
-                    "UPDATE workspace_create_receipts SET workspace_id=$3 WHERE owner_id=$1 AND request_id=$2",
-                    owner_id, request_id, ws_id,
-                )
-    return ws_id
+    """Тонкий вход: создание идёт командой шины (`core/domain/workspaces.py`).
+
+    Контракт прежний: id пространства; повтор по тому же ключу — тот же id;
+    другой ключ/удалённое пространство — `WorkspaceCreateConflict`; сбой базы —
+    исходное исключение (экран отличает «таблицы нет» от прочего).
+    """
+    from core.commands import CommandContext, bus_for
+    from core.commands.receipt import Stage
+    from core.domain import workspaces as ws_domain
+
+    receipt = await bus_for(pool).dispatch(
+        ws_domain.CREATE, {"name": name, "description": description},
+        CommandContext(owner_id=owner_id, actor_id=owner_id, source="db", db=pool,
+                       extra={"request_id": request_id}),
+    )
+    if receipt.ok:
+        return receipt.result["workspace_id"]
+    if receipt.failure() is not None:
+        raise receipt.failure()
+    if receipt.stage is Stage.IDEMPOTENCY:
+        raise WorkspaceCreateConflict
+    raise ValueError(receipt.message)
 
 
 async def get_user_workspaces(pool: asyncpg.Pool, user_id: int) -> list:

@@ -58,6 +58,9 @@ def setup_routes(app: web.Application, pool) -> None:
         require_owner_pin,
     )
     from services.security import validate_string
+    from core.commands import CommandContext, bus_for
+    from core.commands.http import http_status
+    from core.domain.accounts import commands as account_commands
 
     def _mass_cap() -> int:
         # Читаем при каждом вызове: тест подменяет потолок на маленький.
@@ -2127,8 +2130,13 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("account_set_proxy uid=%d acc=%d", uid, acc_id)
             return _err(_INTERNAL_ERROR, 500)
 
-    async def account_set_note(request: web.Request) -> web.Response:
-        """Заметка к аккаунту (account_notes)."""
+    async def _account_command(request: web.Request, name: str) -> web.Response:
+        """Ручка-транспорт: разбор запроса → команда шины → прежняя форма ответа.
+
+        Проверка владельца, разбор полей и запись живут в
+        `core/domain/accounts/commands.py`; номер запроса (`request_id`), если
+        экран его прислал, делает повтор безопасным.
+        """
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
@@ -2137,65 +2145,25 @@ def setup_routes(app: web.Application, pool) -> None:
             body = await request.json()
         except Exception:
             return _err("Неверный запрос", 400)
-        note = validate_string(body.get("note"), max_len=500, required=False)
-        try:
-            res = await pool.execute(
-                "UPDATE tg_accounts SET account_notes=$1 WHERE id=$2 AND owner_id=$3",
-                note or None, acc_id, uid)
-            if str(res).endswith(" 0"):
-                return _err("Аккаунт не найден", 404)
-            return _json_resp({"ok": True})
-        except Exception:
-            log.exception("account_set_note uid=%d acc=%d", uid, acc_id)
+        if not isinstance(body, dict):
+            return _err("Неверный запрос", 400)
+        ctx = CommandContext(owner_id=uid, actor_id=uid, source="miniapp", db=pool)
+        receipt = await bus_for(pool).dispatch(name, {**body, "acc_id": acc_id}, ctx)
+        code = http_status(receipt)
+        if code == 500:
+            log.error("%s uid=%d acc=%d: %s", name, uid, acc_id, receipt.message)
             return _err(_INTERNAL_ERROR, 500)
+        if not receipt.ok:
+            return _err(receipt.message, code)
+        return _json_resp(receipt.legacy_response())
+
+    async def account_set_note(request: web.Request) -> web.Response:
+        """Заметка к аккаунту (account_notes)."""
+        return await _account_command(request, account_commands.SET_NOTE)
 
     async def account_set_meta(request: web.Request) -> web.Response:
         """Привязка аккаунта к кластеру и/или переименование метки (first_name)."""
-        uid = _get_uid(request)
-        if not uid:
-            return _err("Unauthorized", 401)
-        try:
-            acc_id = int(request.match_info["acc_id"])
-            body = await request.json()
-        except Exception:
-            return _err("Неверный запрос", 400)
-        owns = await _safe_count(pool,
-            "SELECT COUNT(*) FROM tg_accounts WHERE id=$1 AND owner_id=$2", acc_id, uid)
-        if not owns:
-            return _err("Аккаунт не найден", 404)
-        sets: list = []
-        args: list = []
-        idx = 1
-        if "cluster" in body:
-            raw = body.get("cluster")
-            cluster = validate_string(raw, max_len=64, required=False)
-            sets.append(f"cluster=${idx}"); args.append(cluster); idx += 1
-        if "label" in body:
-            label = validate_string(body.get("label"), max_len=128)
-            if not label:
-                return _err("Метка не может быть пустой", 400)
-            sets.append(f"first_name=${idx}"); args.append(label); idx += 1
-        if "stage" in body:
-            raw = body.get("stage")
-            stage = validate_string(raw, max_len=20, required=False)
-            if stage:
-                stage = stage.lower()
-            if stage is not None and stage not in ACCOUNT_STAGES:
-                return _err("Неизвестный статус", 400)
-            sets.append(f"stage=${idx}"); args.append(stage); idx += 1
-        if not sets:
-            return _err("Нечего обновлять", 400)
-        args.extend([acc_id, uid])
-        sql = (f"UPDATE tg_accounts SET {', '.join(sets)} "
-               f"WHERE id=${idx} AND owner_id=${idx+1}")
-        try:
-            res = await pool.execute(sql, *args)
-            if str(res).endswith(" 0"):
-                return _err("Аккаунт не найден", 404)
-            return _json_resp({"ok": True})
-        except Exception:
-            log.exception("account_set_meta uid=%d acc=%d", uid, acc_id)
-            return _err(_INTERNAL_ERROR, 500)
+        return await _account_command(request, account_commands.SET_META)
 
     async def account_check_one(request: web.Request) -> web.Response:
         """Проверить один аккаунт (с реактивацией если рабочий)."""
