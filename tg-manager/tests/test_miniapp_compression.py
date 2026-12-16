@@ -379,16 +379,17 @@ def test_gzip_unsupported_system_keeps_working(monkeypatch):
 def test_dense_gzip_keeps_lazy_pages_and_other_assets_at_existing_level():
     from services import miniapp_gzip
 
-    assert miniapp_gzip._level(8 * 1024, False, full_html=True) == 10
+    # Полная страница сжимается один раз на версию вне цикла событий и дальше
+    # отдаётся из кэша — ей самый плотный уровень libdeflate (12).
+    assert miniapp_gzip._level(8 * 1024, False, full_html=True) == 12
     assert miniapp_gzip._level(8 * 1024, False) == 9
     assert miniapp_gzip._level(24 * 1024, False) == 9
     assert miniapp_gzip._level(120 * 1024, False) == 9
-    assert miniapp_gzip._level(8 * 1024 - 1, True) == 9
-    assert miniapp_gzip._level(8 * 1024, True) == 10
-    assert miniapp_gzip._level(24 * 1024 - 1, True) == 10
-    assert miniapp_gzip._level(24 * 1024, True) == 10
-    assert miniapp_gzip._level(120 * 1024, True) == 10
-    assert miniapp_gzip._level(120 * 1024 + 1, True) == 9
+    # Static scripts: one level at every size, the densest (12). They are
+    # compressed once per version off the event loop; the old 8-120 KB window
+    # cost 2.1 KB of wire, and 10 -> 12 saves ~0.1-0.4 KB more.
+    for size in (1, 8 * 1024 - 1, 8 * 1024, 24 * 1024, 120 * 1024, 120 * 1024 + 1, 400 * 1024):
+        assert miniapp_gzip._level(size, True) == 12, size
 
 @pytest.mark.parametrize("path", [
     "/miniapp?full=1", "/miniapp/screens/accounts_list.js", "/miniapp/ui_kit.css",

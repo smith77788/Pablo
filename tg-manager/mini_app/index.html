@@ -1057,8 +1057,6 @@ div[style*="background:var(--bg2)"]{border:1px solid var(--border)}
 .lf-chip.on{border-color:var(--accent);background:var(--accent-soft-2)}
 .lst-more{padding:2px 16px 10px}
 .lst-more-note{font-size:var(--fs-sm);color:var(--hint);text-align:center;padding:6px 8px 8px;line-height:1.45}
-.inp-s{padding:9px;border-radius:var(--radius);border:1px solid var(--border-input);background:var(--bg3);color:var(--text);font-size:var(--fs-md)}
-.inp-s:focus{border-color:var(--accent)}
 .inp-sm{width:100%;min-width:0;padding:10px;border-radius:var(--radius);border:1px solid var(--border-input);background:var(--bg3);color:var(--text);font-size:var(--fs-md);font-family:monospace}
 .inp-sm:focus{border-color:var(--accent)}
 /* Шрифт полей. У <textarea> и <input> он по умолчанию системный
@@ -1074,18 +1072,8 @@ input,select,textarea{font-family:inherit}
 select:not([multiple]):not([size]){-webkit-appearance:none;appearance:none;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5 6 6.5 11 1.5' fill='none' stroke='%237a8ba1' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 12px center;background-size:12px 8px;padding-right:32px}
 .sel{width:100%;padding:10px;border-radius:var(--radius);border:1px solid var(--border-input);background:var(--bg3);color:var(--text);font-size:var(--fs-base);-webkit-appearance:none;appearance:none}
 .sel:focus{border-color:var(--accent)}
-.err-txt{color:var(--red);font-size:var(--fs-md);margin-top:6px}
-.err-txt-v{color:var(--red);font-size:var(--fs-md);margin:6px 0}
-.note-txt{font-size:var(--fs-md);color:var(--hint);margin-bottom:10px}
 .btn-mini{padding:5px 10px;font-size:var(--fs-sm);min-width:0}
 .btn-mini-s{padding:5px 8px;font-size:var(--fs-sm)}
-.btn-act{flex:1;min-width:88px;font-size:var(--fs-md);padding:10px 6px}
-.act-ico-bg{background:var(--bg-green-16)}
-.act-ico-blue{background:var(--bg-blue-16)}
-.act-ico-purple{background:var(--bg-purple-16)}
-.act-ico-yellow{background:var(--bg-yellow-16)}
-.act-ico-red{background:var(--bg-red-16)}
-.note-bg{background:var(--bg);border-radius:12px;padding:14px;min-height:60px}
 /* Один вид поля на всё приложение: var(--radius), рамка 1px --border-input,
    заливка --bg3. Раньше видов было пять (.field input, .inp, .sel, .input-bc,
    .inp-s) — разный радиус, разная толщина рамки и три разные заливки.
@@ -1161,7 +1149,6 @@ select:not([multiple]):not([size]){-webkit-appearance:none;appearance:none;backg
 .pava-orange{background:linear-gradient(135deg,#febb5b,#f68136)}
 .pava-purple{background:linear-gradient(135deg,#b694f9,#6c61df)}
 .pava-teal{background:linear-gradient(135deg,#53edd6,#28c9b7)}
-.pava-red{background:linear-gradient(135deg,#ff845e,#d45246)}
 .profile-name{font-size:20px;font-weight:700;letter-spacing:-.2px;margin-bottom:2px}
 .profile-sub{font-size:var(--fs-md);color:var(--hint);margin-bottom:6px}
 .profile-badges{display:flex;gap:5px;flex-wrap:wrap;justify-content:center;margin-bottom:4px}
@@ -1173,7 +1160,7 @@ select:not([multiple]):not([size]){-webkit-appearance:none;appearance:none;backg
 .cap-body{flex:1;min-width:0}
 .cap-name{font-size:var(--fs-xs);font-weight:600;color:var(--hint);text-transform:uppercase;letter-spacing:.03em}
 .cap-val{font-size:var(--fs-sm);font-weight:600;margin-top:2px}
-.cap-yes{color:var(--green)}.cap-no{color:var(--hint)}.cap-prem{color:var(--orange)}
+.cap-yes{color:var(--green)}.cap-no{color:var(--hint)}
 
 /* ─── Trust meter ─────────────────────────────────────────── */
 .trust-bar{height:5px;border-radius:3px;background:var(--sep);overflow:hidden;margin-top:5px}
@@ -1203,7 +1190,7 @@ select:not([multiple]):not([size]){-webkit-appearance:none;appearance:none;backg
    из-за этого плитки выглядели наполовину пустыми. :empty убирает слот
    ровно тогда, когда показывать нечего, и возвращает его, как только
    счётчик проставлен. */
-.mgmt-tile-val:empty,.qa-tile-val:empty,.dash-card-badge:empty,.kpi-chip-lbl:empty{display:none}
+.mgmt-tile-val:empty,.kpi-chip-lbl:empty{display:none}
 /* Оттенки иконок модулей */
 .ico-teal{color:var(--c-teal)}.ico-blue{color:var(--c-blue)}.ico-violet{color:var(--c-violet)}
 .ico-amber{color:var(--c-amber)}.ico-rose{color:var(--c-rose)}.ico-emerald{color:var(--c-emerald)}
@@ -1323,13 +1310,6 @@ select:not([multiple]):not([size]){-webkit-appearance:none;appearance:none;backg
 .ffstep-text{font-size:var(--fs-sm);line-height:1.4;color:var(--text)}
 
 /* ─── Home dashboard ─────────────────────────────────────── */
-.dash-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:10px 16px 0}
-.dash-card{background:var(--bg2);border-radius:var(--radius-lg);padding:12px;cursor:pointer;transition:transform .2s var(--spring),box-shadow .2s var(--ease);min-height:90px;position:relative;overflow:hidden;border:1px solid var(--border);box-shadow:var(--shadow)}
-.dash-card:active{transform:translateY(1px) scale(.975);box-shadow:var(--shadow-lg)}
-.dash-card-ico{font-size:18px;margin-bottom:5px}
-.dash-card-val{font-size:26px;font-weight:700;letter-spacing:-.5px;line-height:1}
-.dash-card-lbl{font-size:var(--fs-xs);color:var(--hint);margin-top:3px}
-.dash-card-badge{display:inline-flex;font-size:var(--fs-xs);font-weight:600;padding:2px 6px;border-radius:16px;margin-top:3px}
 
 /* ─── Account status KPI bar ─────────────────────────────── */
 .acc-kpi{display:flex;gap:6px;padding:8px 16px 4px;overflow-x:auto;scrollbar-width:none;-ms-overflow-style:none}
@@ -1390,7 +1370,6 @@ details[open] > summary:not([style*="display:flex"])::before{transform:rotate(90
 .acc-row{padding:9px 12px;display:flex;align-items:center;gap:9px;border-bottom:1px solid var(--sep);cursor:pointer}
 .acc-row:last-child{border-bottom:none}
 .acc-row:active{background:rgba(var(--fg-rgb),.03)}
-.acc-ava{width:36px;height:36px;border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:17px;flex-shrink:0}
 .acc-body{flex:1;min-width:0}
 /* Имя аккаунта обрывалось на первой строке — длинные имена у аккаунтов
    обычное дело, и по обрывку их не отличить. Две строки, как у ботов. */
@@ -1506,11 +1485,6 @@ details[open] > summary:not([style*="display:flex"])::before{transform:rotate(90
 #s-home .home-primary .qa-tile{min-height:62px;min-width:0;padding:7px 2px}
 #s-home .home-primary .qa-tile-ico{width:32px;height:32px;font-size:17px}
 #s-home .home-primary .qa-tile-lbl{overflow-wrap:anywhere;text-align:center}
-#s-home .home-work-center{padding-top:5px;padding-bottom:5px}
-#s-home .home-work-center>.btn{display:grid;grid-template-columns:minmax(0,1fr) auto;
-  grid-template-rows:auto auto;gap:2px 8px;width:100%;min-height:48px;text-align:left}
-#s-home .home-work-center small{grid-row:2;color:var(--hint);font-size:var(--fs-xs);font-weight:400;white-space:normal}
-#s-home .home-work-center [aria-hidden]{grid-column:2;grid-row:1/3;align-self:center}
 #homeMetricsFold .home-data-status:empty{margin:0}
 
 /* ═══════════════ Advanced UI polish (Infragram) ═══════════════ */
@@ -1572,7 +1546,6 @@ details[open] > summary:not([style*="display:flex"])::before{transform:rotate(90
    Переводим в обычный регистр, крупнее и спокойнее (как метки-заголовки в
    Telegram/Raycast). Текст в разметке уже в нормальном регистре. */
 .sec{text-transform:none;letter-spacing:0;font-size:var(--fs-sm);font-weight:700;color:var(--hint-strong)}
-.card-head-t{font-weight:600;font-size:var(--fs-lg);color:var(--text);letter-spacing:-.01em}
 .hdr{background:var(--glass);backdrop-filter:saturate(150%) blur(16px);-webkit-backdrop-filter:saturate(150%) blur(16px);border-bottom:1px solid var(--glass-border)}
 .back{border-color:var(--border)}
 .back:active{background:var(--sep);transform:scale(.88)}
@@ -9489,8 +9462,7 @@ textarea.ff-control{resize:vertical}
       <button type="button" id="accTab-string" class="btn" onclick="accSetLoginMethod('string')" style="flex:1 1 28%;padding:8px 4px;font-size:var(--fs-sm)">🔑 Строка</button>
       <button type="button" id="accTab-phone" class="btn" onclick="accSetLoginMethod('phone')" style="flex:1 1 28%;padding:8px 4px;font-size:var(--fs-sm)">☎️ Номер</button>
       <button type="button" id="accTab-qr" class="btn" onclick="accSetLoginMethod('qr')" style="flex:1 1 28%;padding:8px 4px;font-size:var(--fs-sm)">🔲 QR</button>
-      <button type="button" id="accTab-file" class="btn" onclick="accSetLoginMethod('file')" style="flex:1 1 45%;padding:8px 4px;font-size:var(--fs-sm)">📂 .session</button>
-      <button type="button" id="accTab-tdata" class="btn" onclick="accSetLoginMethod('tdata')" style="flex:1 1 45%;padding:8px 4px;font-size:var(--fs-sm)">📦 tdata</button>
+      <button type="button" id="accTab-batch" class="btn" onclick="accSetLoginMethod('batch')" style="flex:1 1 100%;padding:8px 4px;font-size:var(--fs-sm)">📂 Файлы: .session, .json, ZIP, tdata — сразу много</button>
     </div>
 
     <!-- Общий выбор прокси (для всех способов) -->
@@ -9565,24 +9537,22 @@ textarea.ff-control{resize:vertical}
       </div>
     </div>
 
-    <!-- Способ 4: файл .session -->
-    <div id="accMethod-file" style="display:none">
+    <!-- Способ 4: файлы пачкой (screens/accounts_list.js, раздел «пачкой») — заменил вкладки «.session» и «tdata»:
+         один файл — частный случай пачки, а метка и проверка теперь в том же проходе. -->
+    <div id="accMethod-batch" style="display:none">
       <div class="field">
-        <label>.session или ZIP с .session+.json</label>
-        <input type="file" id="accFileInput" accept=".session,.zip" style="width:100%;font-size:var(--fs-md);color:var(--text)">
-        <div class="field-note">Проверяется подключением и шифруется.</div>
-        <button class="btn btn-p" id="accFileBtn" onclick="accFileUpload()" style="width:100%;margin-top:8px">📂 Загрузить и импортировать</button>
+        <label>Файлы аккаунтов</label>
+        <input type="file" id="abFiles" multiple accept=".session,.json,.zip" onchange="abPick(this)" style="width:100%;font-size:var(--fs-md);color:var(--text)">
+        <div class="field-note">Можно сразу много: .session (с .json того же имени, если есть), ZIP с парами .session+.json, ZIP с папками tdata. Каждый файл разбирается до загрузки.</div>
+        <div id="abList" style="margin-top:6px"></div>
       </div>
-    </div>
-
-    <!-- Способ 5: tdata (Telegram Desktop) -->
-    <div id="accMethod-tdata" style="display:none">
       <div class="field">
-        <label>ZIP-архив папки tdata</label>
-        <input type="file" id="accTdataInput" accept=".zip" style="width:100%;font-size:var(--fs-md);color:var(--text)">
-        <div class="field-note">Упакуйте папку <b>tdata</b> из Telegram Desktop в ZIP целиком. Макс 50 МБ. Конвертируется в сессию на сервере.</div>
-        <button class="btn btn-p" id="accTdataBtn" onclick="accTdataUpload()" style="width:100%;margin-top:8px">📦 Загрузить и конвертировать</button>
+        <label>Метка (роль) всей пачке — необязательно</label>
+        <input type="text" id="abTag" maxlength="32" list="abTagList" placeholder="например: инвайт" class="ff-control" style="box-sizing:border-box">
+        <datalist id="abTagList"></datalist>
       </div>
+      <button class="btn btn-p" id="abStartBtn" onclick="abStart()" disabled style="width:100%">➕ Добавить и проверить</button>
+      <div id="abRun" style="display:none;margin-top:10px;font-size:var(--fs-md);line-height:1.45"></div>
     </div>
 
     <div class="field-err" id="accImportErr" style="margin-top:10px"></div>
@@ -21044,7 +21014,6 @@ function renderAudSegChart(segments) {
 <script src="screens/quiet_notices.js"></script>
 <script src="screens/accounts_list.js"></script>
 <script src="screens/owner_telegram.js"></script>
-<script src="screens/account_code.js"></script>
 <script src="screens/geo_picker.js"></script>
 <script src="screens/bots_list.js"></script>
 <script src="screens/bot_detail.js"></script>

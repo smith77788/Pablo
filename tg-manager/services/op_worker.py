@@ -28081,6 +28081,7 @@ async def _exec_content_clone(
     params: dict,
 ) -> dict:
     """Клонирует сообщения из канала-источника в список каналов-целей."""
+    from services import clone_rules
     from services.content_cloner_engine import clone_to_channel, get_last_msg_ids
 
     source_ref: str = params.get("source_ref", "")
@@ -28092,6 +28093,17 @@ async def _exec_content_clone(
 
     if not source_ref or not target_refs:
         return {"status": "failed", "summary": "⚠️ Не указан источник или цели"}
+    # Правила клонирования (R9): замены, своя ссылка, пропуск, тема, перевод.
+    try:
+        rules = clone_rules.normalize_rules(params.get("rules"))
+    except clone_rules.CloneRulesError as exc:
+        return {"status": "failed", "summary": f"⚠️ {exc}"}
+    if rules and mode != "copy":
+        return {"status": "failed",
+                "summary": "⚠️ Правила клонирования работают только при копировании"}
+    translate = (clone_rules.make_translator(owner_id)
+                 if rules.get("translate_to") else None)
+    rule_skipped = 0
 
     accounts = await resource_selector.select_all_active(
         pool, owner_id, include_ids=[int(_i) for _i in account_ids], min_trust_score=0.0)
@@ -28167,8 +28179,11 @@ async def _exec_content_clone(
         try:
             res = await clone_to_channel(
                 acc["session_str"], acc, source_ref, target_ref, msg_ids, mode,
+                rules=rules, translate=translate,
             )
-            if res["ok"] > 0:
+            rule_skipped += int(res.get("skipped") or 0)
+            # Все посты пропущены правилом — цель не сломана, слать было нечего.
+            if res["ok"] > 0 or (res.get("skipped") and not res["fail"]):
                 ok_count += 1
                 cloned_to.append(target_ref)
                 await _log_tgt(idx, str(target_ref), True)
@@ -28231,6 +28246,8 @@ async def _exec_content_clone(
         # Пропущенные называем прямо: иначе повтор выглядит мгновенным успехом,
         # и непонятно, отправилось что-то заново или нет.
         + (f" (из них {skip_count} уже получили в прошлый раз)" if skip_count else "")
+        + (f"\n🚫 Постов пропущено по правилу (есть ссылка): {rule_skipped}"
+           if rule_skipped else "")
         + (f"\n⚠️ Ошибок: {fail_count}" if fail_count else "")
     )
     return {
