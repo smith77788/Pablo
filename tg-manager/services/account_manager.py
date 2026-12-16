@@ -7877,6 +7877,8 @@ async def promote_to_admin_ex(
                           (op_worker._exec_mass_invite ротирует места: у
                           отработавшего свой батч аккаунта права снимаются,
                           следующий в очереди получает их взамен);
+      "rights_forbidden"— у выдающего нет самих выдаваемых прав (RIGHT_FORBIDDEN
+                          и без анонимности). ОКОНЧАТЕЛЬНО для этого промоутера;
       "flood"           — Telegram просит подождать. ВРЕМЕННО;
       "error"           — прочее, считаем временным.
 
@@ -7887,7 +7889,9 @@ async def promote_to_admin_ex(
     """
     from telethon.tl.functions.channels import EditAdminRequest
     from telethon.tl.types import ChatAdminRights, PeerUser
-    from telethon.errors import ChatAdminRequiredError, UserNotParticipantError
+    from telethon.errors import (
+        ChatAdminRequiredError, RightForbiddenError, UserNotParticipantError,
+    )
 
     client = _make_client(session_string, _acc)
     try:
@@ -7911,28 +7915,52 @@ async def promote_to_admin_ex(
                 log_exc_swallow(log, "promote_to_admin: participant warm failed")
             input_user = await asyncio.wait_for(client.get_input_entity(PeerUser(user_id=user_id)), timeout=_OP_TIMEOUT)
 
-        rights = ChatAdminRights(
-            post_messages=post_messages,
-            edit_messages=False,
-            delete_messages=delete_messages,
-            ban_users=ban_users,
-            invite_users=invite_users,
-            pin_messages=pin_messages,
-            add_admins=add_admins,
-            manage_call=manage_call,
-            other=False,
-            change_info=change_info,
-            anonymous=anonymous,
-            manage_topics=False,
-        )
-        await asyncio.wait_for(client(
-            EditAdminRequest(
-                channel=channel,
-                user_id=input_user,
-                admin_rights=rights,
-                rank="",
+        def _rights(anon: bool):
+            return ChatAdminRights(
+                post_messages=post_messages,
+                edit_messages=False,
+                delete_messages=delete_messages,
+                ban_users=ban_users,
+                invite_users=invite_users,
+                pin_messages=pin_messages,
+                add_admins=add_admins,
+                manage_call=manage_call,
+                other=False,
+                change_info=change_info,
+                anonymous=anon,
+                manage_topics=False,
             )
-        ), timeout=_OP_TIMEOUT)
+
+        _anon_now = [bool(anonymous)]
+
+        async def _grant():
+            """EditAdmin с откатом анонимности при RIGHT_FORBIDDEN.
+
+            Админ передаёт только те права, что есть у него самого. Промоутер —
+            не создатель, а админ с «Назначать админов» — анонимности обычно не
+            имеет (в канале её в клиенте не включить вовсе), и Telegram отвечает
+            RIGHT_FORBIDDEN на КАЖДУЮ выдачу с anonymous=True. Раньше это
+            уходило в «error» → три одинаковых отказа → инвайтер выводился из
+            круга «без прав», и весь флот, кроме промоутера, пропускал ход.
+            Анонимность — пожелание, а не условие работы: без неё права
+            выдаются, инвайт идёт. Отказ и без неё — окончательный
+            (rights_forbidden): у промоутера нет самих выдаваемых прав.
+            """
+            try:
+                await asyncio.wait_for(client(EditAdminRequest(
+                    channel=channel, user_id=input_user,
+                    admin_rights=_rights(_anon_now[0]), rank="")), timeout=_OP_TIMEOUT)
+            except RightForbiddenError:
+                if not _anon_now[0]:
+                    raise
+                log.info("promote_to_admin: промоутер не может выдать анонимность "
+                         "в %s — выдаём права без неё", channel_id)
+                _anon_now[0] = False
+                await asyncio.wait_for(client(EditAdminRequest(
+                    channel=channel, user_id=input_user,
+                    admin_rights=_rights(False), rank="")), timeout=_OP_TIMEOUT)
+
+        await _grant()
         log.info(
             "promote_to_admin: user %s promoted in channel %s", user_id, channel_id
         )
@@ -7949,9 +7977,7 @@ async def promote_to_admin_ex(
                 client(InviteToChannelRequest(channel=channel, users=[input_user])),
                 timeout=_OP_TIMEOUT)
             await asyncio.sleep(1.5)  # дать вступлению зарегистрироваться
-            await asyncio.wait_for(client(
-                EditAdminRequest(channel=channel, user_id=input_user,
-                                 admin_rights=rights, rank="")), timeout=_OP_TIMEOUT)
+            await _grant()
             log.info("promote_to_admin: user %s добавлен промоутером и повышен в %s",
                      user_id, channel_id)
             return True, ""
@@ -7959,6 +7985,8 @@ async def promote_to_admin_ex(
             return False, "not_participant"
         except ChatAdminRequiredError:
             return False, "no_add_admins"
+        except RightForbiddenError:
+            return False, "rights_forbidden"
         except Exception as _ie:
             _in = type(_ie).__name__
             if "AdminsTooMuch" in _in:
@@ -7978,6 +8006,13 @@ async def promote_to_admin_ex(
             "promote_to_admin: calling account lacks add_admins right in %s", channel_id
         )
         return False, "no_add_admins"
+    except RightForbiddenError:
+        # Даже без анонимности: у промоутера нет самих выдаваемых прав
+        # (например, «Добавлять подписчиков»). Повтор с ним бессмысленен.
+        log.warning(
+            "promote_to_admin: промоутер не владеет выдаваемыми правами в %s", channel_id
+        )
+        return False, "rights_forbidden"
     except Exception as e:
         _name = type(e).__name__
         log.warning(

@@ -23,7 +23,7 @@ def test_promote_auto_invites_non_members():
     assert "InviteToChannelRequest" in seg, (
         "promote_to_admin_ex не добавляет не-участника перед выдачей прав — "
         "массовое назначение падает not_participant")
-    assert "EditAdminRequest" in seg, "после вступления права не выдаются повторно"
+    assert "await _grant()" in seg, "после вступления права не выдаются повторно"
 
 
 def _run(coro):
