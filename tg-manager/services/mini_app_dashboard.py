@@ -49,7 +49,7 @@ def setup_routes(app: web.Application, pool) -> None:
         """Прежнее имя внутри перенесённых тел — делегат к модульной функции."""
         return await account_health_summary(pool, uid)
 
-    @_cached_user()
+    @_cached_user(ttl=30, stale=120)
     async def dashboard(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
@@ -186,6 +186,7 @@ def setup_routes(app: web.Application, pool) -> None:
         stats["ops_failed"] = int(r["ops_failed"] or 0)
         return _json_resp(stats)
 
+    @_cached_user(ttl=30, stale=300)
     async def dashboard_visual(request: web.Request) -> web.Response:
         """Данные визуального дашборда (командный центр): аккаунты по статусам,
         здоровье прокси-пула, поток операций за 7 дней, распределение health.
@@ -268,6 +269,7 @@ def setup_routes(app: web.Application, pool) -> None:
                        "warn": int(hl.get("warn") or 0), "bad": int(hl.get("bad") or 0)},
         })
 
+    @_cached_user(ttl=15, stale=120)
     async def dashboard_attention(request: web.Request) -> web.Response:
         """«Что требует внимания» — единственный экран, который отвечает на вопрос
         оператора «что сейчас не так и что с этим сделать».
@@ -303,6 +305,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Unauthorized", 401)
         return _json_resp(await live_snapshot(pool, uid))
 
+    @_cached_user(ttl=30, stale=300)
     async def results_summary(request: web.Request) -> web.Response:
         """«Итоги»: деньги, лиды, ответы и охват за период плюс до трёх
         карточек «требует внимания». Тот же расчёт показывает бот

@@ -297,18 +297,37 @@ async def fleet_daily_caps(pool, owner_id: int) -> list[int]:
     return caps
 
 
+async def bot_reachable(pool, owner_id: int, targets: list[str]) -> tuple[set[int], set[str]]:
+    """Кому из `targets` может написать бот владельца: (id, «@ник»).
+
+    Для `split_by_channel` важно только, есть ли цель среди подписчиков, —
+    поэтому из базы берутся ТОЛЬКО совпавшие строки. Раньше в процесс ехали
+    все подписчики всех ботов владельца (на 1,5 млн подписчиков — секунда
+    запроса и столько же разбора на каждом открытии сводки согласий), чтобы
+    сверить с ними базу в сотни строк.
+    """
+    ids = sorted({int(t) for t in targets
+                  if t.isdigit() and len(t) <= 18})          # в bigint влезает
+    names = sorted({t[1:].lower() for t in targets if t.startswith("@") and len(t) > 1})
+    if not ids and not names:
+        return set(), set()
+    rows = await pool.fetch(
+        "SELECT bu.user_id, lower(bu.username) AS username FROM bot_users bu "
+        "WHERE bu.bot_id = ANY(ARRAY(SELECT bot_id FROM managed_bots "
+        "                            WHERE added_by=$1 AND is_active=TRUE)) "
+        "AND bu.is_active=TRUE "
+        "AND (bu.user_id = ANY($2::bigint[]) OR lower(bu.username) = ANY($3::text[]))",
+        int(owner_id), ids, names)
+    return ({int(r["user_id"]) for r in rows},
+            {"@" + r["username"] for r in rows if r["username"]})
+
+
 async def reconcile(pool, owner_id: int, target_kind: str = "group") -> dict:
     """Сводка по базе владельца: бот / флот / отказ + прогноз флота по дням."""
     from services import contact_opt_out
     targets = [r["target"] for r in await pool.fetch(
         "SELECT target FROM consent_contacts WHERE owner_id=$1", int(owner_id))]
-    bot_rows = await pool.fetch(
-        "SELECT bu.user_id, lower(bu.username) AS username FROM bot_users bu "
-        "JOIN managed_bots mb ON mb.bot_id=bu.bot_id "
-        "WHERE mb.added_by=$1 AND mb.is_active=TRUE AND bu.is_active=TRUE",
-        int(owner_id))
-    bot_ids = {int(r["user_id"]) for r in bot_rows}
-    bot_unames = {"@" + r["username"] for r in bot_rows if r["username"]}
+    bot_ids, bot_unames = await bot_reachable(pool, owner_id, targets)
     opted = await contact_opt_out.load_opted_out(pool, owner_id)
     split = split_by_channel(targets, bot_ids, bot_unames, opted)
     caps = await fleet_daily_caps(pool, owner_id)

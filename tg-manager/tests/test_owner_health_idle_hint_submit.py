@@ -195,3 +195,19 @@ async def test_committed_submit_visible_and_savepoint_rollback_is_silent(offers)
                 await transaction.rollback()
         assert await pool.fetchval("SELECT id FROM operation_queue WHERE id=$1", rolled_back) is None
         await pool.execute("DELETE FROM operation_queue WHERE id=$1", committed)
+
+
+def test_unconfirmed_health_claim_ticket_is_always_a_triple():
+    """Контракт T11: ticket — (op_id, owner_id, claimed_at), не пара.
+
+    `_restore_unconfirmed_health_claim` делает `op_id, owner_id, claimed_at = ticket`.
+    Обрыв на паре давал «not enough values to unpack (expected 3, got 2)».
+    """
+    import inspect
+    from services import op_worker as w
+
+    src = inspect.getsource(w._process_pending)
+    # Единственный return «билета» — ровно три поля.
+    assert 'return row["id"], row["owner_id"], row["dispatch_claimed_at"]' in src
+    restore = inspect.getsource(w._restore_unconfirmed_health_claim)
+    assert "op_id, owner_id, claimed_at = ticket" in restore

@@ -12,6 +12,7 @@ from aiohttp import web
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты модуля «Инфраструктура»."""
     from services.mini_app_api import (
+        _cached_user,
         _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit, _list_offset,
         _page_meta, log,
     )
@@ -48,6 +49,7 @@ def setup_routes(app: web.Application, pool) -> None:
         "prediction": "Прогноз",
     }
 
+    @_cached_user(ttl=30, stale=300)
     async def infra_copilot_report(request: web.Request) -> web.Response:
         """ИИ-аналитик инфраструктуры: что не так и что с этим делать.
 
@@ -355,6 +357,7 @@ def setup_routes(app: web.Application, pool) -> None:
             "failed": bool(data.get("error")),
         })
 
+    @_cached_user(ttl=30, stale=300)
     async def infra_advice(request: web.Request) -> web.Response:
         """Советник инфраструктуры: детерминированные рекомендации по флоту.
 

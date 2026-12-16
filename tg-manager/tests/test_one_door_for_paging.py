@@ -106,4 +106,12 @@ def test_proxy_history_pager_emits_its_callable_handler():
     assert len(handlers) == 1
     fixture = json.dumps(handlers[0])
     html = _run(f"console.log(JSON.stringify(UI.more({{shown:60,total:61,fn:{fixture}}})))")
-    assert 'onclick="pxhMore()"' in html
+    # Проверяется ВЫЗЫВАЕМОСТЬ обработчика: экран передаёт имя (`fn:'pxhMore'`),
+    # и кнопка обязана звать его со скобками, а не вставлять голое имя. Сам
+    # вызов теперь завёрнут в общий охранник `uxMoreGuard` — он отключает
+    # кнопку на время загрузки, потому что второе нажатие до ответа просило ту
+    # же страницу с тем же смещением и дописывало её второй раз.
+    assert "pxhMore()" in html, html
+    assert 'onclick="uxMoreGuard(this,()=>(pxhMore()))"' in html, (
+        "кнопка «Загрузить ещё» зовёт загрузчик в обход охранника — вернулись "
+        f"дубли страницы: {html}")

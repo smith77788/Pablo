@@ -21,7 +21,7 @@ def get_pool_config() -> dict:
 
     Environment variables (all optional):
         DB_POOL_MIN:        Minimum pool connections (default: 5)
-        DB_POOL_MAX:        Maximum pool connections (default: 20)
+        DB_POOL_MAX:        Maximum pool connections (default: 40)
         DB_POOL_MAX_IDLE:   Max inactive connection lifetime in seconds (default: 300)
         DB_CMD_TIMEOUT:     Query command timeout in seconds (default: 30)
         DB_STATEMENT_CACHE_SIZE: Prepared statement cache size (default: 100)
@@ -29,7 +29,12 @@ def get_pool_config() -> dict:
     """
     return {
         "min_size": _int_env("DB_POOL_MIN", 5),
-        "max_size": _int_env("DB_POOL_MAX", 20),
+        # 40, а не 20: в одном процессе живут бот, мини-апп, исполнитель
+        # операций и десятки фоновых циклов. Прод (7–13.12.2026): pool_monitor
+        # почти каждый день писал «high utilization 100% (active=20,
+        # total=20)», и экраны мини-аппа по 4–14 с ждали соединение при CPU
+        # ~1%. Postgres по умолчанию держит 100 соединений — запас остаётся.
+        "max_size": _int_env("DB_POOL_MAX", 40),
         "max_inactive_connection_lifetime": _float_env("DB_POOL_MAX_IDLE", 300),
         # ЗАЖИМ, А НЕ ПРОСТО ЧТЕНИЕ. Это единственный потолок на ВСЕ обращения
         # к БД, и снять его значит включить неизлечимый класс потери операции:

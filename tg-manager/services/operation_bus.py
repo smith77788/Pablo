@@ -428,6 +428,17 @@ OP_REGISTRY: dict[str, dict] = {
         "icon": "🎁",
         "timeout_sec": 2 * 3600,
     },
+    # Автопостинг отложенными публикациями Telegram (services/scheduled_fill):
+    # один вход в сессию на канал ставит посты на весь срок. Повтор не плодит
+    # дублей: слоты операции заняты в channel_scheduled_posts до отправки.
+    "scheduled_fill": {
+        "description": "Отложенные публикации в каналы",
+        "min_plan": "pro",
+        "max_retries": 1,
+        "icon": "🗓",
+        "timeout_sec": 2 * 3600,
+        "dedup_window_sec": IRREVERSIBLE_DEDUP_WINDOW_SEC,
+    },
     "bulk_create_channels": {
         "description": "Массовое создание каналов",
         "min_plan": "pro",
@@ -993,6 +1004,40 @@ OP_REGISTRY: dict[str, dict] = {
         "min_plan": "starter",
         "max_retries": 1,
         "icon": "🖥",
+    },
+    "community_create_group": {
+        "description": "Создание группы сообщества",
+        "min_plan": "starter",
+        "max_retries": 1,
+        "icon": "🏛",
+        # Создание супергруппы через аккаунт владельца необратимо: повтор после
+        # таймаута клиента создал бы вторую группу. Исполнитель держит отметку
+        # создания (cb_create_receipts) и второй группы не делает.
+        "dedup_window_sec": IRREVERSIBLE_DEDUP_WINDOW_SEC,
+    },
+    "community_deploy": {
+        "description": "Развёртывание сообщества",
+        "min_plan": "starter",
+        "max_retries": 1,
+        "icon": "🏛",
+        # Повтор после таймаута клиента запустил бы второй прогон по той же
+        # группе; журнал cb_deploy_items не даст дублей, но второй прогон — лишние
+        # вызовы Telegram и путаница в отчёте.
+        "dedup_window_sec": IRREVERSIBLE_DEDUP_WINDOW_SEC,
+    },
+    "community_publish": {
+        "description": "Публикация в сообщество",
+        "min_plan": "starter",
+        "max_retries": 1,
+        "icon": "📣",
+        "dedup_window_sec": IRREVERSIBLE_DEDUP_WINDOW_SEC,
+    },
+    "community_club_invites": {
+        "description": "Приглашения в закрытый клуб",
+        "min_plan": "starter",
+        "max_retries": 1,
+        "icon": "🔐",
+        "dedup_window_sec": IRREVERSIBLE_DEDUP_WINDOW_SEC,
     },
     "community_liven": {
         "description": "Оживление ноды флотом",

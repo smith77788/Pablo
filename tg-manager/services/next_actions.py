@@ -62,165 +62,113 @@ async def _fr(pool: asyncpg.Pool, q: str, *args):
 _UNKNOWN_IS_NONE = frozenset({"vault_conn", "vault_conn_off"})
 
 
+# Счётчики состояния владельца: ключ → запрос. $1 — владелец, $2 — порог доверия.
+_COUNTERS: tuple[tuple[str, str], ...] = (
+    ("acc_active",
+     "SELECT COUNT(*) FROM tg_accounts WHERE owner_id=$1 AND is_active=true"),
+    ("acc_low_trust",
+     "SELECT COUNT(*) FROM tg_accounts WHERE owner_id=$1 AND is_active=true AND COALESCE(trust_score, 1.0) < $2"),
+    ("acc_no_proxy",
+     "SELECT COUNT(*) FROM tg_accounts WHERE owner_id=$1 AND is_active=true AND proxy_id IS NULL"),
+    ("acc_expired",
+     "SELECT COUNT(*) FROM tg_accounts WHERE owner_id=$1 AND is_active=true AND acc_status='session_expired'"),
+    ("proxies_total",
+     "SELECT COUNT(*) FROM user_proxies WHERE owner_id=$1"),
+    ("proxies_dead",
+     "SELECT COUNT(*) FROM user_proxies WHERE owner_id=$1 AND is_alive=false AND last_check IS NOT NULL"),
+    ("ops_failed_24h",
+     "SELECT COUNT(*) FROM operation_queue WHERE owner_id=$1 AND status='failed' AND created_at > NOW() - INTERVAL '24 hours'"),
+    ("ops_pending",
+     "SELECT COUNT(*) FROM operation_queue WHERE owner_id=$1 AND status='pending'"),
+    ("bots",
+     "SELECT COUNT(*) FROM managed_bots WHERE added_by=$1"),
+    # Найденные на флоте, но ещё не подключённые боты. Без этого «0 ботов»
+    # при живом флоте вело только в парсер, хотя боты могли уже существовать
+    # на самих аккаунтах и их достаточно подключить.
+    ("bots_discovered_pending",
+     "SELECT COUNT(*) FROM discovered_bots WHERE owner_id=$1 AND linked_bot_id IS NULL"),
+    # Массив ботов владельца, а не JOIN managed_bots: с JOIN Postgres
+    # шёл полным проходом по bot_users всей платформы.
+    ("subscribers",
+     "SELECT COUNT(DISTINCT bu.user_id) FROM bot_users bu WHERE bu.bot_id = ANY(ARRAY(SELECT bot_id FROM managed_bots WHERE added_by=$1)) AND bu.is_active=true"),
+    ("dm_running",
+     "SELECT COUNT(*) FROM dm_campaigns WHERE owner_id=$1 AND status='running'"),
+    ("funnels",
+     "SELECT COUNT(*) FROM funnels f JOIN managed_bots mb ON mb.bot_id=f.bot_id WHERE mb.added_by=$1"),
+    ("auto_rules",
+     "SELECT COUNT(*) FROM automation_rules ar JOIN managed_bots mb ON mb.bot_id=ar.bot_id WHERE mb.added_by=$1 AND ar.is_active=true"),
+    ("channels",
+     "SELECT COUNT(*) FROM managed_channels WHERE owner_id=$1"),
+    ("channels_silent",
+     "SELECT COUNT(*) FROM managed_channels WHERE owner_id=$1 AND last_post_at IS NOT NULL AND last_post_at < NOW() - INTERVAL '7 days'"),
+    ("ecosystems",
+     "SELECT COUNT(*) FROM ecosystems WHERE owner_id=$1"),
+    ("parsed_recent",
+     "SELECT COUNT(*) FROM parsed_audiences WHERE owner_id=$1 AND parsed_at > NOW() - INTERVAL '7 days'"),
+    # ── Общие папки (chatlist_folders) ────────────────────────────────
+    ("folders_total",
+     "SELECT COUNT(*) FROM chatlist_folders WHERE owner_id=$1"),
+    # Папка без ссылки — мёртвый артефакт: экспорт сессией не удался или
+    # завис в draft. Окно в 10 минут отсекает те, что создаются прямо сейчас.
+    ("folders_no_link",
+     "SELECT COUNT(*) FROM chatlist_folders WHERE owner_id=$1 AND invite_link IS NULL AND created_at < NOW() - INTERVAL '10 minutes'"),
+    # ── Связки (network_builder) ──────────────────────────────────────
+    ("nets_total",
+     "SELECT COUNT(*) FROM network_instances WHERE owner_id=$1"),
+    ("nets_empty",
+     "SELECT COUNT(*) FROM network_instances i WHERE i.owner_id=$1 AND NOT EXISTS (SELECT 1 FROM network_nodes n WHERE n.instance_id=i.id)"),
+    # Узлы в 'pending' = связка нарисована, но не развёрнута: каналы/чаты
+    # ещё не созданы и админки не назначены.
+    ("net_nodes_pending",
+     "SELECT COUNT(*) FROM network_nodes n JOIN network_instances i ON i.id=n.instance_id WHERE i.owner_id=$1 AND COALESCE(n.status,'pending')='pending'"),
+    # ── Хранилище (Vault) ─────────────────────────────────────────────
+    ("vault_conn",
+     "SELECT COUNT(*) FROM business_connections WHERE owner_id=$1 AND is_enabled=true"),
+    ("vault_conn_off",
+     "SELECT COUNT(*) FROM business_connections WHERE owner_id=$1 AND is_enabled=false"),
+    ("vault_rules",
+     "SELECT COUNT(*) FROM vault_intent_rules WHERE owner_id=$1 AND is_active=true"),
+    ("vault_intents_7d",
+     "SELECT COUNT(*) FROM vault_intent_hits WHERE owner_id=$1 AND created_at > NOW() - INTERVAL '7 days'"),
+)
+
+
+async def _counters_in_one_query(pool: asyncpg.Pool, uid: int) -> dict | None:
+    """Все счётчики _COUNTERS одним SELECT; None — если общий запрос не прошёл."""
+    sql = "SELECT " + ", ".join(f"({q}) AS {k}" for k, q in _COUNTERS)
+    try:
+        row = await pool.fetchrow(sql, uid, _LOW_TRUST)
+    except Exception as e:
+        log.warning("next_actions: общий запрос счётчиков не прошёл (%s) — по одному",
+                    type(e).__name__)
+        return None
+    if row is None:
+        return None
+    return {k: row[k] for k, _ in _COUNTERS}
+
+
+async def _counters_one_by_one(pool: asyncpg.Pool, uid: int) -> dict:
+    """Запасной путь: по запросу на счётчик, битая таблица гасит только свой."""
+    out = {}
+    for k, q in _COUNTERS:
+        args = (uid, _LOW_TRUST) if "$2" in q else (uid,)
+        out[k] = await _fv(pool, q, *args)
+    return out
+
+
 async def _gather_state(pool: asyncpg.Pool, uid: int) -> dict:
-    """Собирает состояние владельца одним параллельным раундом запросов."""
+    """Собирает состояние владельца: счётчики одним запросом, плюс последние операции."""
+    # Счётчики — ОДНИМ запросом на одном соединении. Раньше это были 27
+    # отдельных запросов через gather: при пуле в 20 соединений одна ручка
+    # занимала его целиком, и остальные экраны, которые мини-апп грузит
+    # одновременно при открытии, стояли в очереди за соединением (прод-лог
+    # 13.12.2026: next_actions 5–14 с, соседние ручки по 4–10 с).
+    # Сбой общего запроса (рассинхрон схемы) — старый путь по одному запросу,
+    # где битая таблица гасит только свой счётчик.
+    counts = await _counters_in_one_query(pool, uid)
+    if counts is None:
+        counts = await _counters_one_by_one(pool, uid)
     q = {
-        "acc_active": _fv(
-            pool,
-            "SELECT COUNT(*) FROM tg_accounts WHERE owner_id=$1 AND is_active=true",
-            uid,
-        ),
-        "acc_low_trust": _fv(
-            pool,
-            "SELECT COUNT(*) FROM tg_accounts WHERE owner_id=$1 AND is_active=true "
-            "AND COALESCE(trust_score, 1.0) < $2",
-            uid,
-            _LOW_TRUST,
-        ),
-        "acc_no_proxy": _fv(
-            pool,
-            "SELECT COUNT(*) FROM tg_accounts WHERE owner_id=$1 AND is_active=true "
-            "AND proxy_id IS NULL",
-            uid,
-        ),
-        "acc_expired": _fv(
-            pool,
-            "SELECT COUNT(*) FROM tg_accounts WHERE owner_id=$1 AND is_active=true "
-            "AND acc_status='session_expired'",
-            uid,
-        ),
-        "proxies_total": _fv(
-            pool, "SELECT COUNT(*) FROM user_proxies WHERE owner_id=$1", uid
-        ),
-        "proxies_dead": _fv(
-            pool,
-            "SELECT COUNT(*) FROM user_proxies WHERE owner_id=$1 "
-            "AND is_alive=false AND last_check IS NOT NULL",
-            uid,
-        ),
-        "ops_failed_24h": _fv(
-            pool,
-            "SELECT COUNT(*) FROM operation_queue WHERE owner_id=$1 "
-            "AND status='failed' AND created_at > NOW() - INTERVAL '24 hours'",
-            uid,
-        ),
-        "ops_pending": _fv(
-            pool,
-            "SELECT COUNT(*) FROM operation_queue WHERE owner_id=$1 AND status='pending'",
-            uid,
-        ),
-        "bots": _fv(
-            pool, "SELECT COUNT(*) FROM managed_bots WHERE added_by=$1", uid
-        ),
-        # Найденные на флоте, но ещё не подключённые боты. Без этого «0 ботов»
-        # при живом флоте вело только в парсер, хотя боты могли уже существовать
-        # на самих аккаунтах и их достаточно подключить.
-        "bots_discovered_pending": _fv(
-            pool,
-            "SELECT COUNT(*) FROM discovered_bots "
-            "WHERE owner_id=$1 AND linked_bot_id IS NULL",
-            uid,
-        ),
-        "subscribers": _fv(
-            pool,
-            # Массив ботов владельца, а не JOIN managed_bots: с JOIN Postgres
-            # шёл полным проходом по bot_users всей платформы.
-            "SELECT COUNT(DISTINCT bu.user_id) FROM bot_users bu "
-            "WHERE bu.bot_id = ANY(ARRAY(SELECT bot_id FROM managed_bots WHERE added_by=$1)) "
-            "AND bu.is_active=true",
-            uid,
-        ),
-        "dm_running": _fv(
-            pool,
-            "SELECT COUNT(*) FROM dm_campaigns WHERE owner_id=$1 AND status='running'",
-            uid,
-        ),
-        "funnels": _fv(
-            pool,
-            "SELECT COUNT(*) FROM funnels f JOIN managed_bots mb ON mb.bot_id=f.bot_id "
-            "WHERE mb.added_by=$1",
-            uid,
-        ),
-        "auto_rules": _fv(
-            pool,
-            "SELECT COUNT(*) FROM automation_rules ar "
-            "JOIN managed_bots mb ON mb.bot_id=ar.bot_id "
-            "WHERE mb.added_by=$1 AND ar.is_active=true",
-            uid,
-        ),
-        "channels": _fv(
-            pool, "SELECT COUNT(*) FROM managed_channels WHERE owner_id=$1", uid
-        ),
-        "channels_silent": _fv(
-            pool,
-            "SELECT COUNT(*) FROM managed_channels WHERE owner_id=$1 "
-            "AND last_post_at IS NOT NULL AND last_post_at < NOW() - INTERVAL '7 days'",
-            uid,
-        ),
-        "ecosystems": _fv(
-            pool, "SELECT COUNT(*) FROM ecosystems WHERE owner_id=$1", uid
-        ),
-        "parsed_recent": _fv(
-            pool,
-            "SELECT COUNT(*) FROM parsed_audiences WHERE owner_id=$1 "
-            "AND parsed_at > NOW() - INTERVAL '7 days'",
-            uid,
-        ),
-        # ── Общие папки (chatlist_folders) ────────────────────────────────
-        "folders_total": _fv(
-            pool, "SELECT COUNT(*) FROM chatlist_folders WHERE owner_id=$1", uid
-        ),
-        # Папка без ссылки — мёртвый артефакт: экспорт сессией не удался или
-        # завис в draft. Окно в 10 минут отсекает те, что создаются прямо сейчас.
-        "folders_no_link": _fv(
-            pool,
-            "SELECT COUNT(*) FROM chatlist_folders WHERE owner_id=$1 "
-            "AND invite_link IS NULL AND created_at < NOW() - INTERVAL '10 minutes'",
-            uid,
-        ),
-        # ── Связки (network_builder) ──────────────────────────────────────
-        "nets_total": _fv(
-            pool, "SELECT COUNT(*) FROM network_instances WHERE owner_id=$1", uid
-        ),
-        "nets_empty": _fv(
-            pool,
-            "SELECT COUNT(*) FROM network_instances i WHERE i.owner_id=$1 "
-            "AND NOT EXISTS (SELECT 1 FROM network_nodes n WHERE n.instance_id=i.id)",
-            uid,
-        ),
-        # Узлы в 'pending' = связка нарисована, но не развёрнута: каналы/чаты
-        # ещё не созданы и админки не назначены.
-        "net_nodes_pending": _fv(
-            pool,
-            "SELECT COUNT(*) FROM network_nodes n "
-            "JOIN network_instances i ON i.id=n.instance_id "
-            "WHERE i.owner_id=$1 AND COALESCE(n.status,'pending')='pending'",
-            uid,
-        ),
-        # ── Хранилище (Vault) ─────────────────────────────────────────────
-        "vault_conn": _fv(
-            pool,
-            "SELECT COUNT(*) FROM business_connections WHERE owner_id=$1 "
-            "AND is_enabled=true",
-            uid,
-        ),
-        "vault_conn_off": _fv(
-            pool,
-            "SELECT COUNT(*) FROM business_connections WHERE owner_id=$1 "
-            "AND is_enabled=false",
-            uid,
-        ),
-        "vault_rules": _fv(
-            pool,
-            "SELECT COUNT(*) FROM vault_intent_rules WHERE owner_id=$1 AND is_active=true",
-            uid,
-        ),
-        "vault_intents_7d": _fv(
-            pool,
-            "SELECT COUNT(*) FROM vault_intent_hits WHERE owner_id=$1 "
-            "AND created_at > NOW() - INTERVAL '7 days'",
-            uid,
-        ),
         "recent_ops": _fr(
             pool,
             "SELECT op_type, status FROM operation_queue WHERE owner_id=$1 "
@@ -228,8 +176,8 @@ async def _gather_state(pool: asyncpg.Pool, uid: int) -> dict:
             uid,
         ),
     }
-    keys = list(q.keys())
-    res = await asyncio.gather(*q.values(), return_exceptions=True)
+    keys = list(counts.keys()) + list(q.keys())
+    res = list(counts.values()) + list(await asyncio.gather(*q.values(), return_exceptions=True))
     out: dict = {}
     for k, v in zip(keys, res):
         if k in _UNKNOWN_IS_NONE and (v is None or isinstance(v, Exception)):
@@ -969,17 +917,57 @@ async def _contact_state(pool: asyncpg.Pool, uid: int) -> dict:
     return out
 
 
+# Состояние владельца — с коротким кэшем и одним расчётом на владельца.
+# Прод-лог 13.12.2026: экран звал next_actions по три раза за 20 секунд, и
+# каждый вызов заново читал ВСЕ разговоры владельца (unified_inbox) и всю базу
+# клиентов (ai_predict) — 5–14 секунд на ответ. Подсказкам не нужна точность
+# до секунды; после «Применить» кэш сбрасывается (forget_state).
+_STATE_TTL_SEC = 45.0
+# Ключ — (пул, владелец): в проде пул один, а тесты с разными заглушками
+# пула не видят чужое состояние.
+_state_cache: dict[tuple[int, int], tuple[float, tuple[dict, dict]]] = {}
+_state_locks: dict[tuple[int, int], asyncio.Lock] = {}
+
+
+def forget_state(uid: int) -> None:
+    """Сбросить кэш состояния владельца: после действия подсказки устарели."""
+    for key in [k for k in _state_cache if k[1] == int(uid)]:
+        _state_cache.pop(key, None)
+
+
+async def _cached_state(pool: asyncpg.Pool, uid: int) -> tuple[dict, dict]:
+    import time
+
+    key = (id(pool), int(uid))
+    hit = _state_cache.get(key)
+    if hit and time.monotonic() - hit[0] < _STATE_TTL_SEC:
+        return hit[1]
+    lock = _state_locks.setdefault(key, asyncio.Lock())
+    async with lock:
+        # Пока ждали замок, соседний запрос мог уже посчитать.
+        hit = _state_cache.get(key)
+        if hit and time.monotonic() - hit[0] < _STATE_TTL_SEC:
+            return hit[1]
+        state = await _gather_state(pool, uid)
+        contacts = await _contact_state(pool, uid)
+        if len(_state_cache) > 5000:  # память не растёт без предела
+            _state_cache.clear()
+            _state_locks.clear()
+        _state_cache[key] = (time.monotonic(), (state, contacts))
+        return state, contacts
+
+
 async def compute_next_actions(
     pool: asyncpg.Pool, uid: int, limit: int = 5
 ) -> list[dict]:
     """Точка входа для API: состояние владельца → до `limit` подсказок."""
     try:
-        state = await _gather_state(pool, uid)
+        state, contacts = await _cached_state(pool, uid)
     except Exception as e:  # pragma: no cover
         log.warning("next_actions state gather failed for uid=%s: %s", uid, e)
         return []
     items = build_suggestions(state)
-    people = contact_suggestions(await _contact_state(pool, uid))
+    people = contact_suggestions(contacts)
     if people:
         # «Проверьте здоровье» — запасная подсказка на случай, когда делать
         # нечего; при людях, которые ждут, она лишняя.

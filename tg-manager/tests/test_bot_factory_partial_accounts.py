@@ -6,10 +6,12 @@ from pathlib import Path
 
 import pytest
 
+from tests.browser_env import browser_missing_reason
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
-@pytest.mark.skipif(not shutil.which("node") or not os.getenv("CHROME_BIN"), reason="нужен Chromium")
+@pytest.mark.skipif(browser_missing_reason() is not None, reason=browser_missing_reason() or "")
 def test_bot_factory_reports_a_partial_or_unconfirmed_account_page():
     result = subprocess.run(
         ["node", "deploy/scripts/check_bot_factory_partial_accounts_dom.mjs"],
