@@ -49,6 +49,29 @@ def test_baseline_only_ratchets_down():
     assert new == {"a.py": 80, "b.py": 100}
 
 
+def test_code_moved_out_of_db_py_is_watched_too(tmp_path):
+    """Вынос из db.py в database/repos/ или core/ не уводит код из-под порога."""
+    for rel in ("database/repos/big.py", "core/domain/big.py"):
+        found = gate.check_sizes({rel: gate.HANDLER_LIMIT + 1}, {})
+        assert _rules(found) == ["новый монолит"], rel
+    (tmp_path / "database" / "repos").mkdir(parents=True)
+    (tmp_path / "database" / "repos" / "x.py").write_text("a = 1\n", encoding="utf-8")
+    assert "database/repos/x.py" in gate.tracked_sizes(tmp_path)
+
+
+def test_freeze_new_records_a_moved_file_once():
+    sizes = {"database/repos/accounts.py": 30000, "database/db.py": 900}
+    frozen = gate.freeze_new(sizes, {"database/db.py": 900}, ["database/repos/accounts.py"])
+    assert frozen == {"database/db.py": 900, "database/repos/accounts.py": 30000}
+    try:
+        gate.freeze_new(sizes, frozen, ["database/repos/accounts.py"])
+    except SystemExit:
+        pass
+    else:
+        raise AssertionError("повторная заморозка подняла бы порог")
+    assert gate.check_sizes({**sizes, "database/repos/accounts.py": 30001}, frozen)
+
+
 def test_current_tree_respects_frozen_sizes():
     """Сам барьер: db.py и супер-хендлеры не выросли относительно baseline."""
     found = gate.check_sizes(gate.tracked_sizes(ROOT), gate.load_baseline())

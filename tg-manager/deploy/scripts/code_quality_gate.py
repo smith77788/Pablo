@@ -44,6 +44,10 @@ BASELINE = PROJECT / "deploy" / "monolith_sizes.json"
 HANDLER_LIMIT = 25 * 1024
 FROZEN_FILES = ("database/db.py",)
 HANDLERS_DIR = "bot/handlers"
+# Куда выносится код из db.py: тот же порог, иначе вынос просто переносит
+# монолит в новый файл. Файл, перенесённый целиком из замороженного, вписывается
+# в baseline своим размером (`--freeze-new`) и дальше тоже только уменьшается.
+WATCHED_DIRS = (HANDLERS_DIR, "database/repos", "core")
 
 _MARKER_RE = re.compile(r"\b(TODO|FIXME|XXX)\b")
 _ENV_RE = re.compile(r"\bos\s*\.\s*(getenv|environ)\b")
@@ -77,10 +81,11 @@ def tracked_sizes(root: Path) -> dict[str, int]:
         path = root / rel
         if path.is_file():
             out[rel] = path.stat().st_size
-    handlers = root / HANDLERS_DIR
-    if handlers.is_dir():
-        for path in sorted(handlers.rglob("*.py")):
-            out[path.relative_to(root).as_posix()] = path.stat().st_size
+    for watched in WATCHED_DIRS:
+        top = root / watched
+        if top.is_dir():
+            for path in sorted(top.rglob("*.py")):
+                out[path.relative_to(root).as_posix()] = path.stat().st_size
     return out
 
 
@@ -109,6 +114,19 @@ def check_sizes(sizes: Mapping[str, int], baseline: Mapping[str, int]) -> list[V
 def shrink_baseline(sizes: Mapping[str, int], baseline: Mapping[str, int]) -> dict[str, int]:
     """Новый baseline: размеры только уменьшаются, удалённые файлы выпадают."""
     return {rel: min(limit, sizes[rel]) for rel, limit in baseline.items() if rel in sizes}
+
+
+def freeze_new(sizes: Mapping[str, int], baseline: Mapping[str, int],
+               paths: list[str]) -> dict[str, int]:
+    """Вписать в baseline новые файлы (вынос из монолита) их текущим размером."""
+    out = dict(baseline)
+    for rel in paths:
+        if rel in out:
+            raise SystemExit(f"{rel} уже заморожен: размер можно только уменьшать")
+        if rel not in sizes:
+            raise SystemExit(f"{rel}: файла нет среди отслеживаемых ({', '.join(WATCHED_DIRS)})")
+        out[rel] = sizes[rel]
+    return out
 
 
 def write_baseline(sizes: Mapping[str, int], path: Path = BASELINE) -> None:
@@ -297,7 +315,12 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--staged", action="store_true", help="проверять индекс (pre-commit)")
     mode.add_argument("--sizes-only", action="store_true")
     mode.add_argument("--shrink-baseline", action="store_true")
+    mode.add_argument("--freeze-new", nargs="+", metavar="PATH",
+                      help="вписать файлы, вынесенные из монолита, их текущим размером")
     args = parser.parse_args(argv)
+    if args.freeze_new:
+        write_baseline(freeze_new(tracked_sizes(PROJECT), load_baseline(), args.freeze_new))
+        return 0
     if args.shrink_baseline:
         write_baseline(shrink_baseline(tracked_sizes(PROJECT), load_baseline()))
         print("OK: baseline монолитов уменьшен до текущих размеров")

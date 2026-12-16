@@ -46,7 +46,7 @@ def _fn_body(src: str, name: str) -> str:
 
 def test_canonical_loader_provides_every_transport_field():
     """Канонический загрузчик — единственное место, где транспорт полон."""
-    body = _fn_body(_read("database/db.py"), "get_account_for_telethon")
+    body = _fn_body(_read("database/repos/accounts.py"), "get_account_for_telethon")
     for field in _TRANSPORT_FIELDS:
         assert field in body, (
             f"канонический загрузчик не отдаёт {field} — выбор выхода сломан в корне"
