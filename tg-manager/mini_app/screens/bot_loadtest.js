@@ -7,6 +7,12 @@
 let _ltBotId = 0, _ltBotName = '', _ltRunning = false, _ltSteps = [];
 
 async function openBotLoadtest(botId, botName) {
+  // Новый вход — гасим прошлый поток. Иначе «назад» и снова «Запустить»
+  // открывал ВТОРОЙ SSE на тот же бот, пока первый ещё лил ступени.
+  if (_ltAbort) {
+    try { _ltAbort.abort(); } catch (_) {}
+    _ltAbort = null;
+  }
   _ltBotId = botId;
   _ltBotName = botName || 'бот';
   _ltRunning = false;
@@ -22,9 +28,9 @@ function _ltIdleHtml() {
     <div class="card" style="margin-top:12px">
       <div class="card-body" style="text-align:center;padding:20px 16px">
         <div style="font-size:40px;margin-bottom:12px">🚀</div>
-        <div style="font-size:15px;font-weight:600;margin-bottom:8px">Проверьте, сколько выдержит ваш бот</div>
+        <div style="font-size:var(--fs-lg);font-weight:600;margin-bottom:8px">Проверьте, сколько выдержит ваш бот</div>
         <div class="hint" style="margin-bottom:16px">Нагрузка растёт ступенями (1→2→5→10→20→50 в секунду), пока бот не начнёт тормозить.</div>
-        <button class="btn btn-p" style="width:100%;font-size:15px;padding:12px" onclick="_ltStart()">Запустить тест</button>
+        <button class="btn btn-p" style="width:100%;font-size:var(--fs-lg);padding:12px" onclick="_ltStart()">Запустить тест</button>
       </div>
     </div>
     <div class="card" style="margin-top:8px">
@@ -40,6 +46,10 @@ function _ltIdleHtml() {
 
 function _ltStart() {
   if (_ltRunning) return;
+  if (_ltAbort) {
+    try { _ltAbort.abort(); } catch (_) {}
+    _ltAbort = null;
+  }
   _ltRunning = true;
   _ltSteps = [];
   txt('ltBody', '<div class="spin-wrap"><div class="spin"></div></div><div id="ltLog" style="padding:12px 16px"></div>');
@@ -125,7 +135,7 @@ function _ltEvent(ev) {
       el.innerHTML = `<div class="card" style="margin-top:12px">
         <div class="card-body" style="padding:16px;text-align:center">
           <div style="font-size:28px;margin-bottom:8px">${ev.max_rps > 0 ? '✅' : '⚠️'}</div>
-          <div style="font-size:15px;font-weight:600">${esc(ev.verdict)}</div>
+          <div style="font-size:var(--fs-lg);font-weight:600">${esc(ev.verdict)}</div>
         </div></div>
         <button class="btn btn-s" style="width:100%;margin-top:12px" onclick="openBotLoadtest(${_ltBotId},'${escJs(_ltBotName)}')">Повторить</button>`;
     }
@@ -146,7 +156,7 @@ function _ltDone(msg) {
   const log = document.getElementById('ltLog');
   if (log && !document.getElementById('ltVerdict')?.innerHTML) {
     log.innerHTML += `<div class="card" style="margin-top:12px"><div class="card-body" style="padding:16px;text-align:center">
-      <div style="font-size:15px">${esc(msg)}</div></div></div>
+      <div style="font-size:var(--fs-lg)">${esc(msg)}</div></div></div>
       <button class="btn btn-s" style="width:100%;margin-top:12px" onclick="openBotLoadtest(${_ltBotId},'${escJs(_ltBotName)}')">Повторить</button>`;
   }
 }

@@ -12,7 +12,9 @@
 """
 from __future__ import annotations
 
+import json
 import logging
+import urllib.parse
 
 from config import MINI_APP_URL
 from services import bot_api
@@ -137,12 +139,22 @@ async def validate_mirror_user(pool, mirror_id: int, init_data: str, validate) -
 async def find_user_by_init_data(pool, init_data: str, validate) -> dict | None:
     """Найти зеркало, чьим токеном подтверждается initData, и вернуть его
     пользователя. Нужен для web-app кнопок, которые хендлеры шлют из зеркала БЕЗ
-    ?m=<id> в адресе: там узнать зеркало можно только перебором. Запускается
-    только когда основной токен подпись НЕ подтвердил, то есть редко.
+    ?m=<id> в адресе. Запускается только когда основной токен подпись НЕ
+    подтвердил.
+
+    Зеркало подтверждает только СВОЕГО владельца (`_validated_owner`), а
+    владелец у зеркала один (uq_mirror_bots_owner). Поэтому кандидат ровно
+    один — зеркало пользователя, названного в initData; подпись всё равно
+    проверяется его токеном. Раньше здесь перебирались токены до 500 зеркал:
+    500 расшифровок и HMAC в цикле событий на каждый поддельный вход, а
+    зеркала после 500-го не входили вовсе.
     """
+    claimed = _claimed_user_id(init_data)
+    if claimed is None:
+        return None
     try:
         rows = await pool.fetch(
-            "SELECT owner_id, token_enc FROM mirror_bots ORDER BY id LIMIT 500")
+            "SELECT owner_id, token_enc FROM mirror_bots WHERE owner_id=$1", claimed)
     except Exception as exc:
         log.debug("mirror_bot.find_user_by_init_data: %s", exc)
         return None
@@ -151,6 +163,16 @@ async def find_user_by_init_data(pool, init_data: str, validate) -> dict | None:
         if user:
             return user
     return None
+
+
+def _claimed_user_id(init_data: str) -> int | None:
+    """id пользователя, НАЗВАННЫЙ в initData (ещё не проверенный подписью)."""
+    try:
+        parsed = dict(urllib.parse.parse_qsl(init_data or "", keep_blank_values=True))
+        uid = int(json.loads(parsed.get("user") or "{}").get("id") or 0)
+    except (TypeError, ValueError, AttributeError):
+        return None
+    return uid if uid > 0 else None
 
 
 async def get_for(pool, owner_id: int) -> dict | None:

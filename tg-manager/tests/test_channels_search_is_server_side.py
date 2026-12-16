@@ -183,11 +183,24 @@ def test_visibility_condition_has_one_source():
 # ── Мини-апп ─────────────────────────────────────────────────────────────────
 
 def _fn(name: str) -> str:
+    # Границы берём по БАЛАНСУ скобок, а не по первому «\n}»: однострочная
+    # функция (`function _chFiltered() { return CUR_CHANNELS; }`) своего «\n}»
+    # не имеет, и поиск захватывал бы её вместе с кодом следующих функций —
+    # детектор видел бы чужой CH_FILTER и краснел на здоровом коде.
     src = INDEX.read_text("utf-8")
     for prefix in (f"\nasync function {name}(", f"\nfunction {name}("):
         i = src.find(prefix)
-        if i >= 0:
-            return src[i:src.index("\n}", i) + 2]
+        if i < 0:
+            continue
+        brace = src.index("{", i)
+        depth = 0
+        for j in range(brace, len(src)):
+            if src[j] == "{":
+                depth += 1
+            elif src[j] == "}":
+                depth -= 1
+                if depth == 0:
+                    return src[i:j + 1]
     raise AssertionError(f"функция {name} не найдена")
 
 

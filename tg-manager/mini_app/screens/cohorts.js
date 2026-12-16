@@ -70,12 +70,12 @@ function _coRender() {
     {label:'Купили', value:_coPct(t.paying_share)},
     {label:'На покупателя', value:_coMoney(t.arppu, sym)},
   ]) + '</div>';
-  out += '<div style="margin:2px 16px 0;font-size:12px;color:var(--hint)">' +
+  out += '<div style="margin:2px 16px 0;font-size:var(--fs-sm);color:var(--hint)">' +
     num(t.people || 0) + ' человек пришли за период · ' + num(t.buyers || 0) + ' купили · выручка ' +
     _coMoney(t.revenue, sym) + '</div>';
 
   (d.unconverted || []).forEach(function (u) {
-    out += '<div class="card" style="margin:8px 16px;font-size:12px;border-left:3px solid var(--orange,#f59e0b)">' +
+    out += '<div class="card" style="margin:8px 16px;font-size:var(--fs-sm);border-left:3px solid var(--orange,#f59e0b)">' +
       '⚠️ ' + num(Math.round(u.amount)) + ' ' + esc(u.currency) + ' не пересчитано: нет курса. ' +
       '<span style="color:var(--accent,#3b82f6);cursor:pointer" role="button" tabindex="0" ' +
       'onclick="openMoneySettings()">Указать курс</span></div>';
@@ -96,7 +96,7 @@ function _coRender() {
   out += curve.map(function (v, k) {
     if (v == null) return '';
     const w = cmax ? Math.max(3, Math.round(v / cmax * 100)) : 3;
-    return '<div style="display:flex;align-items:center;gap:8px;margin-bottom:5px;font-size:12px">' +
+    return '<div style="display:flex;align-items:center;gap:8px;margin-bottom:5px;font-size:var(--fs-sm)">' +
       '<span style="width:64px;color:var(--hint)">' + (k === 0 ? 'приход' : '+' + k + (_coGrain === 'week' ? ' нед' : ' мес')) + '</span>' +
       '<div style="flex:1;height:8px;background:var(--bg2);border-radius:4px">' +
         '<div style="height:8px;width:' + w + '%;background:var(--accent,#3b82f6);border-radius:4px"></div></div>' +
@@ -113,7 +113,7 @@ function _coRender() {
     (c[_coMetric] || []).forEach(function (v) { if (v != null && v > max) max = v; });
   });
   out += '<div style="margin:0 16px;overflow-x:auto;-webkit-overflow-scrolling:touch">' +
-    '<table style="border-collapse:collapse;font-size:12px;min-width:100%">' +
+    '<table style="border-collapse:collapse;font-size:var(--fs-sm);min-width:100%">' +
     '<thead><tr><th style="text-align:left;padding:4px 6px">Пришли</th><th style="padding:4px">Людей</th>';
   for (let k = 0; k < (d.periods || 0); k++) {
     out += '<th style="padding:4px;color:var(--hint);font-weight:500">' + (k === 0 ? '0' : '+' + k) + '</th>';
@@ -139,7 +139,7 @@ function _coRender() {
     return '<div class="row" style="display:block">' +
       '<div class="row-body"><div class="row-name">' + esc(s.label) + '</div>' +
         '<div class="row-val">' + _coMoney(s.ltv, sym) + '</div></div>' +
-      '<div style="font-size:12px;margin-top:4px;color:var(--hint);line-height:1.5">' +
+      '<div style="font-size:var(--fs-sm);margin-top:4px;color:var(--hint);line-height:1.5">' +
         num(s.people) + ' чел. · купили ' + _coPct(s.paying_share) +
         ' · выручка ' + _coMoney(s.revenue, sym) +
         (s.arppu != null ? ' · на покупателя ' + _coMoney(s.arppu, sym) : '') +

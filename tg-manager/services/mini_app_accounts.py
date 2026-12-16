@@ -27,8 +27,11 @@ tdata).
 from __future__ import annotations
 
 import asyncio
+import base64
+from collections import OrderedDict
 from datetime import datetime, timezone
 import re
+import time
 
 from aiohttp import web
 
@@ -240,6 +243,7 @@ def setup_routes(app: web.Application, pool) -> None:
                       -- двери выбора). Строке это тоже нужно: иначе экран
                       -- показывает «Активен» там, где работать нечем.
                       (session_str IS NOT NULL) AS has_session,
+                      (COALESCE(tg_user_id,0) > 0) AS avatar_eligible,
                       -- Живость прокси СКАЛЯРНЫМ подзапросом, а не JOIN: у
                       -- tg_accounts и user_proxies совпадают id/owner_id/
                       -- is_active, и после JOIN условия из _accounts_where
@@ -279,6 +283,8 @@ def setup_routes(app: web.Application, pool) -> None:
         # метки, которых дверь выбора аккаунтов не видела (schema_v424).
         for r in rows:
             r["tags"] = sorted(str(t) for t in (r.get("tags") or []) if t)
+            if admin:
+                r.pop("avatar_eligible", None)
         if not admin and rows:
             try:
                 from services.infra_memory import get_account_health
@@ -622,6 +628,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return denial
         response = _json_resp({
             "account": acc,
+            "avatar_eligible": not admin and bool(acc.get("tg_user_id")),
             "public_channel_capacity_available": not admin and bool(acc["is_active"]) and project_pilot_enabled(uid),
             "capabilities": caps,
             "warmup": warmup,
@@ -636,6 +643,61 @@ def setup_routes(app: web.Application, pool) -> None:
         if admin:
             response.headers["Cache-Control"] = "no-store"
         return response
+
+    avatar_cache: OrderedDict[tuple[int, int, int], tuple[float, str | None]] = OrderedDict()
+    avatar_slot = asyncio.Semaphore(1)
+
+    async def account_avatar(request: web.Request) -> web.Response:
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Нужна авторизация", 401)
+        raw = request.match_info.get("acc_id", "")
+        if not re.fullmatch(r"[1-9][0-9]{0,9}", raw) or int(raw) > 2147483647:
+            return _err("Неверный идентификатор аккаунта", 400)
+        acc_id = int(raw)
+
+        async def owner_row():
+            return await _safe_fetchrow(pool,
+                "SELECT tg_user_id FROM tg_accounts WHERE id=$1 AND owner_id=$2", acc_id, uid)
+
+        def thumbnail(value):
+            res = _json_resp({"avatar": value})
+            res.headers["Cache-Control"] = "private, no-store"
+            return res
+
+        row = await owner_row()
+        if not row:
+            return _err("Аккаунт не найден", 404)
+        target = row["tg_user_id"]
+        if type(target) is not int or not 0 < target < 2**52:
+            return thumbnail(None)
+        key = (uid, acc_id, target)
+        cached = avatar_cache.get(key)
+        if cached and cached[0] > time.monotonic():
+            avatar_cache.move_to_end(key)
+            return thumbnail(cached[1])
+        if avatar_slot.locked():
+            return thumbnail(None)
+        from config import BOT_TOKEN
+        from services.mini_app_bots import _telegram_bot_thumbnail
+
+        if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", BOT_TOKEN or ""):
+            return thumbnail(None)
+        async with avatar_slot:
+            try:
+                data = await _telegram_bot_thumbnail(BOT_TOKEN, target)
+            except Exception:
+                # The underlying URL can contain a bot credential.
+                data = None
+            same = await owner_row()
+            if not same or same["tg_user_id"] != target:
+                return _err("Аккаунт не найден", 404)
+            value = base64.b64encode(data).decode("ascii") if data else None
+            avatar_cache[key] = (time.monotonic() + (60 if value else 30), value)
+            avatar_cache.move_to_end(key)
+            if len(avatar_cache) > 64:
+                avatar_cache.popitem(last=False)
+            return thumbnail(value)
 
     async def accounts_export(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1562,22 +1624,50 @@ def setup_routes(app: web.Application, pool) -> None:
                 log.exception("reset_cooldown uid=%d acc=%d", uid, acc_id)
                 return _err(_INTERNAL_ERROR, 500)
         elif act == "export_session":
-            # СИНХРОННО (раньше фантомный op → r.session никогда не приходил).
-            # Владелец экспортирует СВОЮ сессию (owner-scoped), расшифровываем.
-            # Опасное действие: код Infragram (если стоит) + сигнал владельцу.
-            gate = await require_owner_pin(request, pool, uid)
+            # Готовая строка сессии = полный вход в чужой Telegram-аккаунт.
+            # Поэтому дверь одна (в боте экспорта больше нет) и закрыта
+            # трижды: обязательный код Infragram (без настроенного кода — отказ),
+            # запись в журнал КАЖДОЙ попытки, включая отказы, и сигнал владельцу.
+            # Журнал обязателен: не смогли записать — сессию не отдаём.
+            from database.db import record_manual_action
+            from services import owner_guard
+
+            async def _audit(result: str, error_msg: str | None = None,
+                             *, required: bool = False) -> None:
+                await record_manual_action(
+                    pool, uid, "session_export", target=str(acc_id),
+                    result=result, error_msg=error_msg, require_audit=required)
+
+            if not await owner_guard.has_pin(pool, uid):
+                await _audit("denied", "код Infragram не настроен")
+                return _json_resp({
+                    "error": "Экспорт сессии доступен только с кодом Infragram. "
+                             "Настройте код в разделе «Мои входы» и повторите.",
+                    "need_pin_setup": True}, status=403)
+            gate = await require_owner_pin(request, pool, uid, mandatory=True)
             if gate is not None:
+                await _audit("denied", "код Infragram не подтверждён")
                 return gate
             row = await _safe_fetchrow(pool,
                 "SELECT session_str, phone FROM tg_accounts WHERE id=$1 AND owner_id=$2",
                 acc_id, uid)
             if not row or not row["session_str"]:
                 return _err("Сессия недоступна", 404)
+            from services.token_vault import _MARKER, decrypt_token
+            sess = decrypt_token(row["session_str"])
+            if not sess or sess.startswith(_MARKER):
+                # Не расшифровалось — отдавать шифротекст под видом сессии
+                # бессмысленно и вводит в заблуждение.
+                await _audit("error", "сессия не расшифровалась")
+                return _err("Сессия недоступна: не удалось расшифровать", 409)
             try:
-                from services.token_vault import decrypt_token
-                sess = decrypt_token(row["session_str"])
+                await _audit("success", required=True)
             except Exception:
-                sess = row["session_str"]
+                log.exception("session_export audit uid=%d acc=%d", uid, acc_id)
+                return _err("Экспорт отклонён: не удалось записать его в журнал. "
+                            "Попробуйте позже.", 503)
+            log.warning("session_export: владелец %d выгрузил сессию аккаунта %d",
+                        uid, acc_id)
             alert_owner_drain(pool, uid, "export_session", row.get("phone") or f"#{acc_id}")
             return _json_resp({"ok": True, "session": sess})
         elif act == "reauth":
@@ -2529,7 +2619,6 @@ def setup_routes(app: web.Application, pool) -> None:
         uid = _get_uid(request)
         if not uid: return _err("Unauthorized", 401)
         try:
-            import base64
             from services import account_manager as am
             png = await asyncio.wait_for(am.start_qr_login(uid), timeout=40)
             b64 = base64.b64encode(png).decode("ascii")
@@ -2787,6 +2876,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/account/{acc_id}/login_code", account_login_code)
     app.router.add_post("/api/miniapp/account/{acc_id}/check_restriction", account_check_restriction)
     app.router.add_get("/api/miniapp/account/{acc_id}/sessions", account_sessions)
+    app.router.add_get("/api/miniapp/account/{acc_id}/avatar", account_avatar)
     app.router.add_get("/api/miniapp/account/{acc_id}/ban_risk", account_ban_risk)
     app.router.add_post("/api/miniapp/account/{acc_id}/session/close", account_session_close)
     app.router.add_post("/api/miniapp/account/{acc_id}/session/trust", account_session_trust)

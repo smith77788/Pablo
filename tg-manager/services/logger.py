@@ -127,10 +127,48 @@ class _StructuredFormatter(logging.Formatter):
         ts = self.formatTime(record, "%Y-%m-%d %H:%M:%S")
         cid = _correlation_id.get()
         cid_part = f"  cid={cid}" if cid else ""
-        return (
+        line = (
             f"{ts} [{record.name}] {record.levelname}: "
             f"{self._safe(record.getMessage())}{cid_part}"
         )
+        trace = self._trace(record)
+        return f"{line}\n{trace}" if trace else line
+
+    def _trace(self, record: logging.LogRecord) -> str:
+        """Трассировка исключения и стек (stack_info), вычищенные от секретов.
+
+        Без неё `log.exception(...)` оставлял в логе одну строку: ни места
+        падения, ни цепочки вызовов. Текст трассировки содержит сообщение
+        исключения — туда и попадают токены и строки подключения, поэтому
+        он идёт через ту же маскировку, без порога длины.
+        """
+        parts = []
+        if record.exc_info and record.exc_info[0] is not None:
+            parts.append(self.formatException(record.exc_info))
+        if record.stack_info:
+            parts.append(self.formatStack(record.stack_info))
+        if not parts:
+            return ""
+        text = "\n".join(parts)
+        try:
+            return redact_secrets(text, limit=len(text))
+        except Exception:
+            return "трассировка скрыта: маскировка секретов не отработала"
+
+    @classmethod
+    def _scrub_extra(cls, value: Any, depth: int = 0) -> Any:
+        """Поля extra: строки — через маскировку, контейнеры — рекурсивно."""
+        if depth > 8:
+            return "…"
+        if isinstance(value, str):
+            return cls._safe(value)
+        if isinstance(value, dict):
+            return {k: cls._scrub_extra(v, depth + 1) for k, v in value.items()}
+        if isinstance(value, (list, tuple, set)):
+            return [cls._scrub_extra(v, depth + 1) for v in value]
+        if isinstance(value, (int, float, bool)) or value is None:
+            return value
+        return cls._safe(str(value))
 
     def _format_json(self, record: logging.LogRecord) -> str:
         base: dict[str, Any] = {
@@ -150,6 +188,9 @@ class _StructuredFormatter(logging.Formatter):
         if record.exc_info and record.exc_info[1]:
             base["exc"] = self._safe(str(record.exc_info[1]))
             base["exc_type"] = type(record.exc_info[1]).__name__
+        trace = self._trace(record)
+        if trace:
+            base["trace"] = trace
 
         # Merge extra fields from record.__dict__
         extra: dict[str, Any] = {
@@ -158,7 +199,7 @@ class _StructuredFormatter(logging.Formatter):
             if k not in self._reserved and not k.startswith("_")
         }
         if extra:
-            base["extra"] = extra
+            base["extra"] = self._scrub_extra(extra)
 
         return json.dumps(base, default=str, ensure_ascii=False)
 

@@ -47,7 +47,9 @@ def pool():
 
 @pytest.fixture(autouse=True)
 def _clean(pool):
-    _run(pool.execute("DELETE FROM notification_outbox WHERE user_id = ANY($1::bigint[])", [UID, UID + 1]))
+    # Вся таблица, не только свои uid: deliver_once ходит по ВСЕМ созревшим
+    # строкам, и хвосты соседних тестов делали «свежая строка не созрела» ложью.
+    _run(pool.execute("DELETE FROM notification_outbox"))
     yield
 
 

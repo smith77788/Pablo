@@ -889,9 +889,13 @@ def setup_routes(app: web.Application, pool) -> None:
         if not await _fg_owns(uid, bot_id):
             return _err("Не найдено", 404)
         try:
+            _rbu_en = d.get("rbu_enabled")
+            _rbu_blank = d.get("rbu_blank_description")
             cfg = await _fg.set_config(
                 pool, bot_id, uid, mode=d.get("mode"),
-                threshold_per_min=d.get("threshold_per_min"))
+                threshold_per_min=d.get("threshold_per_min"),
+                rbu_enabled=(None if _rbu_en is None else bool(_rbu_en)),
+                rbu_blank_description=(None if _rbu_blank is None else bool(_rbu_blank)))
             return _json_resp({"ok": True, "config": cfg})
         except Exception:
             log.exception("fg_set uid=%s bot=%s", uid, bot_id)
@@ -1126,7 +1130,11 @@ def setup_routes(app: web.Application, pool) -> None:
                     "rights_holder": data.get("rights_holder") or data.get("rights_holder_email"),
                     "sender_name": data.get("sender_name"),
                     "card": data.get("card")}
-            res = await abuse_report.send_report_multi(pool, uid, base, mailbox_ids)
+            # check_duplicate=False: повтор уже проверен выше, а in-app ветка
+            # (если была) только что положила журнал с тем же fingerprint —
+            # без флага письма молча отвечали needs_review и не уходили.
+            res = await abuse_report.send_report_multi(
+                pool, uid, base, mailbox_ids, check_duplicate=False)
             if res.get("status") == "invalid":
                 # Неполные данные письма. Если in-app ветка уже поставлена — не
                 # рушим весь запрос 400-кой, а честно возвращаем причину.

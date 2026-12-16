@@ -320,6 +320,30 @@ async def _default_send(pool, mailbox: dict, recipients: list[str], subject: str
         return False, str(e)[:160]
 
 
+async def _ensure_card(target: str, card: dict | None) -> dict:
+    """Публичная карточка t.me для письма (имя, описание, аватар-иллюстрация).
+
+    Mini App не присылает `card` — раньше письмо уходило без аватара и с
+    «карточка не получена». Тянем сами, fail-soft: жалоба без карточки валидна.
+    """
+    if isinstance(card, dict) and card.get("fetched"):
+        return card
+    t = (target or "").strip()
+    if not t:
+        return card if isinstance(card, dict) else {}
+    try:
+        from services.tg_card import fetch_tg_card
+        url = t if t.startswith("http") else f"https://t.me/{t.lstrip('@')}"
+        fetched = await fetch_tg_card(url)
+        if isinstance(card, dict) and card:
+            merged = dict(fetched)
+            merged.update({k: v for k, v in card.items() if v})
+            return merged
+        return fetched
+    except Exception:
+        return card if isinstance(card, dict) else {}
+
+
 def compose_legal_letters(
     report: dict,
     card: dict | None = None,
@@ -388,7 +412,10 @@ def compose_legal_letters(
     ])
 
     letters: list[tuple[list[str], str, str]] = [(
-        ["abuse@telegram.org"],
+        # abuse@ — общая дверь Trust & Safety; dsa.telegram@edsr.eu —
+        # представитель ЕС по DSA (Article 16). Оба адреса из рабочего
+        # сценария оператора: одно письмо, два компетентных получателя.
+        ["abuse@telegram.org", "dsa.telegram@edsr.eu"],
         tg_subject,
         tg_body,
     )]
@@ -451,6 +478,22 @@ async def _send_mail_with_image(
         return False, str(e)[:160]
 
 
+def _image_subtype(image: bytes) -> str:
+    """MIME-подтип картинки по магии байтов.
+
+    `MIMEImage` без `_subtype` зовёт `imghdr` и на многих JPEG/PNG (и на всех
+    «обрубленных» байтах аватара) бросает `Could not guess image MIME subtype` —
+    вложение тихо не прикреплялось.
+    """
+    if image.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if image.startswith(b"GIF8"):
+        return "gif"
+    if image.startswith(b"RIFF") and image[8:12] == b"WEBP":
+        return "webp"
+    return "jpeg"
+
+
 def _smtp_send_image_sync(
     host, port, user, secret, from_addr, to_addr, subject, body, auth_type,
     image: bytes | None, filename: str,
@@ -467,17 +510,19 @@ def _smtp_send_image_sync(
     msg.attach(MIMEText(body, "plain", "utf-8"))
     if image:
         try:
-            img = MIMEImage(image)
+            img = MIMEImage(image, _subtype=_image_subtype(image))
             img.add_header("Content-Disposition", "attachment", filename=filename)
             msg.attach(img)
         except Exception:
+            # Иллюстрация: письмо без неё уходит, отказ SMTP — нет.
             pass
     port = int(port or 465)
-    if auth_type == "oauth":
-        from services.strike_engine import _smtp_send_sync
-        _smtp_send_sync(host, port, user, secret, from_addr, to_addr, subject, body,
-                        auth_type)
-        return True, ""
+    # ОДИН конверт на оба auth_type. Раньше oauth уходил в `_smtp_send_sync`
+    # с голым body: MIME с аватаром собирался и выбрасывался, и правообладатель
+    # получал письмо без иллюстрации профиля (та же болезнь, что и у password-
+    # ветки с mail.login вместо общего `_smtp_auth`).
+    from services.strike_engine import _smtp_auth
+    recipients = [to_addr] if isinstance(to_addr, str) else list(to_addr)
     if port == 465:
         srv = smtplib.SMTP_SSL(host, port)
     else:
@@ -487,10 +532,8 @@ def _smtp_send_image_sync(
         except Exception:
             pass
     with srv:
-        srv.login(user, secret)
-        srv.sendmail(from_addr,
-                     [to_addr] if isinstance(to_addr, str) else list(to_addr),
-                     msg.as_string())
+        _smtp_auth(srv, user, secret, auth_type)
+        srv.sendmail(from_addr, recipients, msg.as_string())
     return True, ""
 
 
@@ -559,7 +602,8 @@ async def send_report(pool, owner_id: int, data: Any, *,
                 "message": "Почтовый ящик не подключён. Подключите свою почту "
                            "(раздел почты), и жалоба уйдёт с неё."})
 
-    card = data.get("card") if isinstance(data.get("card"), dict) else {}
+    card = await _ensure_card(clean.get("target") or "",
+                              data.get("card") if isinstance(data.get("card"), dict) else None)
     rights_holder = str(data.get("rights_holder") or data.get("rights_holder_email") or "").strip()
     sender_email = (mailbox.get("email") or "")
     sender_name = str(data.get("sender_name") or "").strip()
@@ -609,7 +653,8 @@ async def send_report(pool, owner_id: int, data: Any, *,
 
 async def send_report_multi(pool, owner_id: int, data: Any, mailbox_ids: list[int], *,
                             send_fn: Optional[SendFn] = None,
-                            now: Optional[datetime] = None) -> dict:
+                            now: Optional[datetime] = None,
+                            check_duplicate: bool = True) -> dict:
     """Отправить жалобу с НЕСКОЛЬКИХ ящиков оператора (по одному письму с каждого).
 
     Единый модуль Жалоб: оператор выбирает один или несколько своих подключённых
@@ -619,6 +664,10 @@ async def send_report_multi(pool, owner_id: int, data: Any, mailbox_ids: list[in
 
     Валидация обращения — ОДИН раз: если ссылки/контекст неполны, не шлём ни
     одного письма и возвращаем ошибку (иначе каждый ящик вернул бы тот же список).
+
+    `check_duplicate=False` — когда вызывающий уже проверил повтор (или это
+    второй вектор ТОГО ЖЕ запроса: in-app только что положил свой журнал с тем
+    же fingerprint, и письма молча считались бы его дублем).
     """
     ids: list[int] = []
     for raw in (mailbox_ids or []):
@@ -640,22 +689,28 @@ async def send_report_multi(pool, owner_id: int, data: Any, mailbox_ids: list[in
     # Дедуп — один на пакет. Раньше send_report проверял его на КАЖДОМ ящике:
     # после успеха первого остальные отвечали needs_review и не уходили —
     # «выбор ящиков» сводился к одному письму.
-    dup = await find_recent_duplicate(pool, owner_id, clean)
-    if dup:
-        return _with_label({"status": "needs_review", "ref_id": dup.get("ref_id"),
-                "requested": len(ids), "sent": 0, "failed": 0, "no_mailbox": 0,
-                "results": [], "duplicate_of": dup,
-                "message": "Похожее обращение уже отправлялось "
-                           f"({dup.get('ref_id')}, {dup.get('created_at')}). "
-                           "Повторная отправка не увеличит шанс рассмотрения — "
-                           "откройте историю или уточните доказательства."})
+    if check_duplicate:
+        dup = await find_recent_duplicate(pool, owner_id, clean)
+        if dup:
+            return _with_label({"status": "needs_review", "ref_id": dup.get("ref_id"),
+                    "requested": len(ids), "sent": 0, "failed": 0, "no_mailbox": 0,
+                    "results": [], "duplicate_of": dup,
+                    "message": "Похожее обращение уже отправлялось "
+                               f"({dup.get('ref_id')}, {dup.get('created_at')}). "
+                               "Повторная отправка не увеличит шанс рассмотрения — "
+                               "откройте историю или уточните доказательства."})
 
     results: list[dict] = []
     sent = failed = no_mailbox = 0
     recipients: list[str] = []
     escalation: list[str] = escalation_for(clean["category"])
+    # Карточку тянем ОДИН раз на пакет: иначе N ящиков = N походов на t.me.
+    shared_card = await _ensure_card(
+        clean.get("target") or "",
+        data.get("card") if isinstance(data.get("card"), dict) else None)
     for mid in ids:
-        res = await send_report(pool, owner_id, {**clean, "mailbox_id": mid},
+        res = await send_report(pool, owner_id,
+                                {**clean, "mailbox_id": mid, "card": shared_card},
                                 send_fn=send_fn, now=now, check_duplicate=False)
         status = res.get("status")
         recipients = res.get("recipients") or recipients

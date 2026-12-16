@@ -70,6 +70,69 @@ def test_compose_email_has_links_not_material():
     assert "not attached" in body.lower()  # явно сказано: материал не приложен
 
 
+def test_legal_letter_goes_to_abuse_and_eu_dsa_representative():
+    clean, _ = ar.validate_report(_ok_data())
+    letters = ar.compose_legal_letters(clean, None, ref_id="AR-X",
+                                       sender_email="me@example.com")
+    assert letters and letters[0][0] == ["abuse@telegram.org", "dsa.telegram@edsr.eu"]
+
+
+@pytest.mark.asyncio
+async def test_card_is_fetched_when_the_client_does_not_send_it():
+    """Mini App не шлёт card — письмо обязано само подтянуть карточку t.me."""
+    fetched = {"username": "baduser", "display_name": "Bad", "avatar": b"\xff\xd8",
+               "fetched": True}
+    calls = []
+
+    async def fake_fetch(url):
+        calls.append(url)
+        return dict(fetched)
+
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr("services.tg_card.fetch_tg_card", fake_fetch)
+    try:
+        card = await ar._ensure_card("@baduser", None)
+        assert card["fetched"] and card["avatar"] == b"\xff\xd8"
+        again = await ar._ensure_card("@baduser", card)
+        assert again == card
+    finally:
+        monkeypatch.undo()
+    assert calls == ["https://t.me/baduser"]
+
+
+@pytest.mark.asyncio
+async def test_multi_mailbox_fetches_the_card_once(monkeypatch):
+    calls = []
+
+    async def fake_fetch(url):
+        calls.append(url)
+        return {"username": "baduser", "fetched": True, "avatar": None}
+
+    async def fake_mailbox(_pool, _owner, mailbox_id=None):
+        return {"id": int(mailbox_id), "email": f"m{mailbox_id}@e.c",
+                "smtp_host": "s", "smtp_port": 465, "smtp_pass": "",
+                "auth_type": "oauth", "oauth_provider": "gmail",
+                "oauth_refresh_token": "", "oauth_access_token": "",
+                "oauth_expires_at": None}
+
+    async def fake_send(mb, rcpts, subj, body):
+        return True, ""
+
+    async def fake_store(*a, **k):
+        return None
+
+    async def no_dup(*a, **k):
+        return None
+
+    monkeypatch.setattr("services.tg_card.fetch_tg_card", fake_fetch)
+    monkeypatch.setattr(ar, "_primary_mailbox", fake_mailbox)
+    monkeypatch.setattr(ar, "_store", fake_store)
+    monkeypatch.setattr(ar, "find_recent_duplicate", no_dup)
+    res = await ar.send_report_multi(FakePool(), 42, _ok_data(), [1, 2], send_fn=fake_send)
+    assert res["sent"] == 2
+    assert len(calls) == 1, f"карточку тянули {len(calls)} раз вместо одного"
+
+
 def test_compose_csam_mentions_authorities():
     clean, _ = ar.validate_report(_ok_data(category="csam"))
     _, body = ar.compose_email(clean, ref_id="AR-X")
@@ -104,7 +167,8 @@ async def test_send_sent_is_not_a_block_confirmation():
     assert res["status"] == "sent"
     assert res["status"] not in ("blocked", "removed", "banned")
     assert "не подтверждение удаления" in res["note"].lower()
-    assert calls["to"] == ["abuse@telegram.org"]  # одно письмо, один адрес-деск
+    # Одно письмо — abuse@ и представитель ЕС по DSA (Art. 16).
+    assert calls["to"] == ["abuse@telegram.org", "dsa.telegram@edsr.eu"]
 
 
 @pytest.mark.asyncio
@@ -199,6 +263,135 @@ async def test_multi_mailbox_still_blocks_an_actual_repeat():
         monkeypatch.undo()
     assert res["status"] == "needs_review"
     assert seen == [] and res["sent"] == 0
+
+
+@pytest.mark.asyncio
+async def test_multi_mailbox_sends_after_in_app_journal_in_the_same_request():
+    """Аккаунты + ящики в одном запросе: письма не дублируют in-app журнал.
+
+    in-app ветка кладёт abuse_reports с тем же evidence_fingerprint. Без
+    `check_duplicate=False` send_report_multi считал письма повтором только
+    что созданного in-app дела и не отправлял ни одного.
+    """
+    sent: list[str] = []
+
+    async def fake_mailbox(_pool, _owner, mailbox_id=None):
+        return {"id": int(mailbox_id), "email": f"m{mailbox_id}@example.com",
+                "smtp_host": "smtp", "smtp_port": 465, "smtp_pass": "",
+                "auth_type": "oauth", "oauth_provider": "gmail",
+                "oauth_refresh_token": "", "oauth_access_token": "",
+                "oauth_expires_at": None}
+
+    async def fake_send(mb, rcpts, subj, body):
+        sent.append(mb["email"])
+        return True, ""
+
+    async def fake_store(*a, **k):
+        return None
+
+    async def dup_after_in_app(_pool, _owner, clean, **k):
+        # Журнал in-app уже лежит — fingerprint совпадает.
+        return {"ref_id": "AR-INAPP", "status": "submitted",
+                "created_at": "2026-01-01T00:00:00"}
+
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr(ar, "_primary_mailbox", fake_mailbox)
+    monkeypatch.setattr(ar, "_store", fake_store)
+    monkeypatch.setattr(ar, "find_recent_duplicate", dup_after_in_app)
+    try:
+        res = await ar.send_report_multi(
+            FakePool(), 42, _ok_data(), [11, 22], send_fn=fake_send,
+            check_duplicate=False)
+    finally:
+        monkeypatch.undo()
+    assert res["status"] == "sent" and res["sent"] == 2
+    assert sent == ["m11@example.com", "m22@example.com"]
+
+
+def test_complaint_submit_skips_duplicate_recheck_for_mailboxes():
+    """Ручка жалобы обязана слать письма без повторного дедупа (in-app уже лёг)."""
+    import ast
+    from pathlib import Path
+    src = Path(ar.__file__).with_name("mini_app_protection.py").read_text("utf-8")
+    tree = ast.parse(src)
+    calls = [n for n in ast.walk(tree)
+             if isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "send_report_multi"]
+    assert calls, "send_report_multi не найден в mini_app_protection"
+    for call in calls:
+        keys = {kw.arg for kw in call.keywords}
+        assert "check_duplicate" in keys, (
+            "complaint_submit зовёт send_report_multi без check_duplicate=False — "
+            "письма после in-app снова станут «дублем»")
+        assert any(kw.arg == "check_duplicate" and getattr(kw.value, "value", None) is False
+                   for kw in call.keywords), "check_duplicate должен быть False"
+
+
+def test_complaint_ui_shows_the_server_message_not_a_blank_refusal():
+    """needs_review / no_mailbox обязаны донести message сервера, а не «не отправлено»."""
+    from pathlib import Path
+    html = Path(ar.__file__).resolve().parents[1] / "mini_app" / "index.html"
+    src = html.read_text("utf-8")
+    block = src.split("const email = r && r.email;", 1)[1].split("if (r && r.ok)", 1)[0]
+    assert "email.message" in block and "email.status" in block, (
+        "UI жалоб теряет message/status писем:\n" + block)
+
+
+def test_image_subtype_detects_real_magic():
+    assert ar._image_subtype(b"\x89PNG\r\n\x1a\nxxxx") == "png"
+    assert ar._image_subtype(b"GIF89a") == "gif"
+    assert ar._image_subtype(b"\xff\xd8\xff\xd9") == "jpeg"
+
+
+def test_oauth_smtp_still_attaches_the_avatar():
+    """OAuth-ящик не должен терять вложение: раньше MIME с аватаром выбрасывался.
+
+    `_smtp_send_image_sync` собирал MIMEMultipart с картинкой, а ветка oauth
+    уходила в `_smtp_send_sync` с голым body — правообладатель получал письмо
+    без иллюстрации профиля.
+    """
+    import smtplib as _smtplib
+
+    sent: list[str] = []
+
+    class _FakeSMTP:
+        def __init__(self, *a, **k):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def starttls(self):
+            return None
+
+        def login(self, *a, **k):
+            raise AssertionError("oauth не должен уходить в login")
+
+        def docmd(self, *a, **k):
+            return 235, "ok"
+
+        def sendmail(self, from_addr, to_addr, raw):
+            sent.append(raw)
+
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr(_smtplib, "SMTP", _FakeSMTP)
+    monkeypatch.setattr(_smtplib, "SMTP_SSL", _FakeSMTP)
+    try:
+        ok, err = ar._smtp_send_image_sync(
+            "smtp.example.com", 587, "me@example.com", "token",
+            "me@example.com", "brand@example.com",
+            "Subject", "Body", "oauth",
+            image=b"\xff\xd8\xff\xd9", filename="ava.jpg")
+    finally:
+        monkeypatch.undo()
+    assert ok and not err
+    assert sent, "письмо не ушло"
+    raw = sent[0]
+    assert "ava.jpg" in raw or "image/jpeg" in raw or "image/" in raw, (
+        f"аватар не приложен к oauth-письму:\n{raw[:400]}")
+    assert "Body" in raw or "Qm9keQ==" in raw  # plain или base64 «Body»
 
 
 def test_migration_registered():

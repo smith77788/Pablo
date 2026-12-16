@@ -261,10 +261,15 @@ async def gather(pool, owner_id: int, since: datetime) -> tuple[list, list, list
     uid = int(owner_id)
     sources = []
     for r in await _safe(pool,
-            """SELECT bu.user_id, MIN(bu.first_seen) AS at, b.username
+            # Только ПЕРВЫЙ бот человека: acquisition() всё равно берёт самое
+            # раннее касание, а строка на каждую пару «человек × бот» везла в
+            # процесс всех подписчиков владельца (1,5 млн строк — 2,5 с запроса
+            # и ещё столько же разбора).
+            """SELECT DISTINCT ON (bu.user_id) bu.user_id, bu.first_seen AS at, b.username
                  FROM bot_users bu JOIN managed_bots b ON b.bot_id = bu.bot_id
-                WHERE b.added_by=$1 AND bu.first_seen IS NOT NULL
-                GROUP BY bu.user_id, b.bot_id, b.username""", uid):
+                WHERE bu.bot_id = ANY(ARRAY(SELECT bot_id FROM managed_bots WHERE added_by=$1))
+                  AND b.added_by=$1 AND bu.first_seen IS NOT NULL
+                ORDER BY bu.user_id, bu.first_seen, bu.bot_id""", uid):
         sources.append((r["user_id"], r["at"],
                         f"бот @{r['username']}" if r["username"] else "бот"))
     for r in await _safe(pool,

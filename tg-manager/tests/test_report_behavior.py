@@ -538,7 +538,8 @@ def test_compose_legal_letters_two_packages_and_rights_holder():
                                     sender_email="me@x.test", sender_name="Op")
     assert len(letters) == 2
     (tg_rc, tg_sub, tg_body), (rh_rc, rh_sub, rh_body) = letters
-    assert tg_rc == ["abuse@telegram.org"]
+    # abuse@ + представитель ЕС по DSA (Article 16) — одно письмо, два адреса.
+    assert tg_rc == ["abuse@telegram.org", "dsa.telegram@edsr.eu"]
     assert "DSA" in tg_sub or "Illegal" in tg_sub
     assert "@abcdef" in tg_body or "abcdef" in tg_body
     assert rh_rc == ["brand@example.com"]

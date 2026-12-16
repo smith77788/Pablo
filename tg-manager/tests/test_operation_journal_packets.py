@@ -12,8 +12,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_unverified_journal_packets_never_show_empty_or_advance_page():
-    if not os.getenv("CI") and (not shutil.which("node") or not os.getenv("CHROME_BIN")):
-        pytest.skip("Chromium is not configured locally")
+    from tests.browser_env import browser_missing_reason
+    reason = browser_missing_reason()
+    if not os.getenv("CI") and reason:
+        pytest.skip(reason)
     run = subprocess.run(["node", "deploy/scripts/check_operation_journal_dom.mjs"],
                          cwd=ROOT, text=True, capture_output=True, check=False, timeout=50,
                          env={**os.environ, "OP_JOURNAL_PACKETS_ONLY": "both",
