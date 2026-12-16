@@ -661,7 +661,7 @@ function clonerRulesMount() {
     <textarea id="clonerReplace" rows="3" placeholder="Старое название = Новое название" style="${inp};resize:vertical"></textarea>
     <label for="clonerLink" style="${lbl}">Все ссылки в постах заменить на</label>
     <input id="clonerLink" type="url" placeholder="https://… или t.me/…" style="${inp}">
-    <label style="display:flex;align-items:center;gap:8px;margin-top:8px;font-size:var(--fs-md);color:var(--text)"><input type="checkbox" id="clonerSkipLinks" style="width:18px;height:18px"> Пропускать посты со ссылками</label>
+    <label class="chk-row" style="display:flex;align-items:center;gap:8px;margin-top:8px;font-size:var(--fs-md);color:var(--text)"><input type="checkbox" id="clonerSkipLinks" style="width:18px;height:18px"> Пропускать посты со ссылками</label>
     <label for="clonerTopic" style="${lbl}">Тема форума (номер; только для одного канала-цели)</label>
     <input id="clonerTopic" type="number" min="1" placeholder="не задана" style="${inp}">
     <label for="clonerLang" style="${lbl}">Перевести на</label>
