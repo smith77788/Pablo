@@ -1,0 +1,117 @@
+"""Офисный документ-«бомба» не раздувает память процесса.
+
+Владелец присылает таблицу или документ (контакты, списки для инвайта,
+согласия). xlsx/docx/ods/odt — это zip. До 16.12.2026 предел распакованного
+объёма (ZIP_MAX_TOTAL) действовал только для архивов, а content.xml ODS/ODT
+читался целиком: файл в сотни килобайт распаковывался в гигабайты прямо в
+памяти бота. Здесь — настоящие сжатые файлы с огромным распакованным
+содержимым (предел для скорости уменьшен), а не заглушки чтения.
+"""
+from __future__ import annotations
+
+import io
+import tracemalloc
+import zipfile
+
+import pytest
+
+from services import document_reader as dr
+
+_LIMIT = 1024 * 1024  # 1 МБ вместо 60 МБ — тот же код, быстрый тест
+_BOMB = 8 * _LIMIT
+
+
+def _zip(members: dict[str, bytes]) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, payload in members.items():
+            z.writestr(name, payload)
+    return buf.getvalue()
+
+
+def _ods(content: bytes, mimetype: bytes = b"application/vnd.oasis.opendocument.spreadsheet") -> bytes:
+    return _zip({"mimetype": mimetype, "content.xml": content})
+
+
+@pytest.fixture(autouse=True)
+def small_limit(monkeypatch):
+    monkeypatch.setattr(dr, "ZIP_MAX_TOTAL", _LIMIT)
+
+
+def _bomb_xml() -> bytes:
+    return b'<?xml version="1.0"?><a>' + b" " * _BOMB + b"</a>"
+
+
+@pytest.mark.parametrize("mimetype", [b"application/vnd.oasis.opendocument.spreadsheet",
+                                      b"application/vnd.oasis.opendocument.text"])
+def test_opendocument_bomb_is_refused_without_inflating(mimetype):
+    data = _ods(_bomb_xml(), mimetype)
+    assert len(data) < _LIMIT // 10, "сжатый файл должен быть маленьким, иначе это не бомба"
+    tracemalloc.start()
+    try:
+        with pytest.raises(dr.Unsupported, match="МБ"):
+            dr.read_document("x.ods", data)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < _BOMB // 2, f"распаковано в память {peak} байт — предел не сработал"
+
+
+@pytest.mark.parametrize("marker", ["xl/workbook.xml", "word/document.xml"])
+def test_ooxml_bomb_is_refused_before_the_library_reads_it(marker):
+    data = _zip({marker: b"<x/>", "huge.xml": b"\0" * _BOMB})
+    with pytest.raises(dr.Unsupported, match="МБ"):
+        dr.read_document("x.bin", data)
+
+
+def test_lying_header_cannot_smuggle_more_than_declared():
+    """Заголовок занижает размер — zipfile не читает дальше объявленного."""
+    data = bytearray(_ods(_bomb_xml()))
+    with zipfile.ZipFile(io.BytesIO(bytes(data))) as z:
+        info = z.getinfo("content.xml")
+    # Поправить file_size в центральном каталоге: занизить до 100 байт.
+    idx = 0
+    while True:
+        idx = data.find(b"PK\x01\x02", idx)
+        assert idx >= 0
+        name_len = int.from_bytes(data[idx + 28:idx + 30], "little")
+        if bytes(data[idx + 46:idx + 46 + name_len]) == b"content.xml":
+            break
+        idx += 4
+    assert int.from_bytes(data[idx + 24:idx + 28], "little") == info.file_size
+    data[idx + 24:idx + 28] = (100).to_bytes(4, "little")
+    tracemalloc.start()
+    try:
+        with pytest.raises(zipfile.BadZipFile):
+            dr.read_document("x.ods", bytes(data))
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < _BOMB // 2
+
+
+def test_mimetype_bomb_does_not_inflate_on_detection():
+    data = _zip({"mimetype": b"application/vnd.oasis.opendocument.spreadsheet" + b" " * _BOMB,
+                 "content.xml": b"<a/>"})
+    tracemalloc.start()
+    try:
+        dr.kind("x.ods", data)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < _BOMB // 2
+
+
+def test_ordinary_ods_still_reads():
+    ns = ('xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" '
+          'xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" '
+          'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"')
+    xml = (f'<office:document-content {ns}><office:body><office:spreadsheet>'
+           '<table:table><table:table-row>'
+           '<table:table-cell><text:p>@alice</text:p></table:table-cell>'
+           '<table:table-cell><text:p>Алиса</text:p></table:table-cell>'
+           '</table:table-row></table:table></office:spreadsheet></office:body>'
+           '</office:document-content>').encode()
+    doc = dr.read_document("x.ods", _ods(xml))
+    assert doc["kind"] == "ods"
+    assert doc["tables"] == [[["@alice", "Алиса"]]]

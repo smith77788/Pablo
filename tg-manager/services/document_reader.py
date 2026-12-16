@@ -42,6 +42,41 @@ _ZIP_SKIP = (".css", ".js", ".mjs", ".map", ".png", ".jpg", ".jpeg", ".gif",
 MAX_TABLE_ROWS = 200_000
 
 
+def _zip_container_guard(data: bytes) -> None:
+    """Офисный файл (xlsx/docx/ods/odt) — тоже zip, и тоже может быть «бомбой».
+
+    Предел ZIP_MAX_TOTAL раньше действовал только на архивы (iter_documents), а
+    content.xml таблицы ODS/ODT читался целиком без проверки, docx/xlsx
+    отдавались библиотекам как есть. Несколько сотен килобайт нулей, сжатых в
+    content.xml на гигабайты, раздували память процесса бота до падения — и
+    это файл, который присылает любой владелец.
+
+    Опора — объявленные в заголовках размеры: zipfile читает член не дальше
+    объявленного file_size (заниженный заголовок даёт обрыв и ошибку CRC, а не
+    лишние байты), так что проверка заголовков ограничивает и фактическое
+    чтение — и наше, и openpyxl/python-docx, которые читают через zipfile.
+    """
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        infos = z.infolist()
+    if len(infos) > ZIP_MAX_MEMBERS * 50:
+        raise Unsupported("в документе слишком много внутренних частей — "
+                          "похоже на повреждённый или подменённый файл")
+    if sum(i.file_size for i in infos) > ZIP_MAX_TOTAL:
+        raise Unsupported(
+            f"документ в распакованном виде больше {ZIP_MAX_TOTAL // (1024 * 1024)} МБ — "
+            "разделите его на части или сохраните как .csv")
+
+
+def _read_member(z: zipfile.ZipFile, name: str, limit: int = ZIP_MAX_TOTAL) -> bytes:
+    """Член архива не больше limit байт (см. _zip_container_guard)."""
+    info = z.getinfo(name)
+    if info.file_size > limit:
+        raise Unsupported(
+            f"документ в распакованном виде больше {limit // (1024 * 1024)} МБ — "
+            "разделите его на части или сохраните как .csv")
+    return z.read(info)
+
+
 def cell_text(v) -> str:
     """Значение ячейки → строка без артефактов типа.
 
@@ -107,7 +142,8 @@ def kind(filename: str, data: bytes) -> str:
                 if "word/document.xml" in names:
                     return "docx"
                 if "mimetype" in names:
-                    mt = z.read("mimetype")[:100]
+                    with z.open("mimetype") as fh:
+                        mt = fh.read(100)
                     if b"opendocument.spreadsheet" in mt:
                         return "ods"
                     if b"opendocument.text" in mt:
@@ -174,7 +210,7 @@ _ODS = {
 def _ods_tables(data: bytes) -> list[list[list[str]]]:
     """OpenOffice/LibreOffice-таблица без сторонней библиотеки: content.xml."""
     with zipfile.ZipFile(io.BytesIO(data)) as z:
-        root = ET.fromstring(z.read("content.xml"))
+        root = ET.fromstring(_read_member(z, "content.xml"))
     t, tx, of = ("{%s}" % _ODS[k] for k in ("table", "text", "office"))
     out = []
     for table in root.iter(t + "table"):
@@ -371,7 +407,7 @@ def _docx(data: bytes) -> tuple[list[list[list[str]]], str]:
 
 def _odt_text(data: bytes) -> str:
     with zipfile.ZipFile(io.BytesIO(data)) as z:
-        root = ET.fromstring(z.read("content.xml"))
+        root = ET.fromstring(_read_member(z, "content.xml"))
     tx = "{%s}" % _ODS["text"]
     return "\n".join("".join(p.itertext()) for p in root.iter()
                      if p.tag in (tx + "p", tx + "h"))
@@ -411,6 +447,8 @@ def read_document(filename: str, data: bytes) -> dict:
     k = kind(filename, data)
     tables: list[list[list[str]]] = []
     text = ""
+    if k in ("xlsx", "docx", "ods", "odt"):
+        _zip_container_guard(data)
     if k == "xlsx":
         tables = _xlsx_tables(data)
     elif k == "ods":
