@@ -561,6 +561,9 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     dp.message.outer_middleware(gate_middleware)
     dp.callback_query.outer_middleware(gate_middleware)
     dp.message.outer_middleware(activity_log_middleware)
+    # Учёт участников и активности разделов сообществ Community Builder.
+    from bot.handlers.community_society import CommunityActivityMiddleware
+    dp.message.outer_middleware(CommunityActivityMiddleware())
     dp.callback_query.outer_middleware(activity_log_middleware)
     dp.message.middleware(latency_middleware)
     dp.callback_query.middleware(latency_middleware)
@@ -635,6 +638,10 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # чтобы системные сообщения/команды модерации обрабатывались первыми; когда
     # чат не под охраной, хендлер поднимает SkipHandler и апдейт идёт дальше.
     dp.include_router(chat_guard_handler.router)
+    # Community Builder: команды участников в сообществах (/me /find /offer /rep /kb …).
+    # После охраны: её групповой обработчик отдаёт апдейт дальше (SkipHandler).
+    from bot.handlers import community_society as community_society_handler
+    dp.include_router(community_society_handler.router)
     # Заявки на вступление: уведомление владельцу и кнопки «Одобрить/Отклонить»
     # (в том числе для заявок, пришедших подключённым ботам).
     from bot.handlers import join_requests as join_requests_handler
@@ -722,6 +729,17 @@ async def main() -> None:
     # (миграции, пул) тоже должно до него доехать. Без переменной — ничего.
     from services import observability as _observability
     _observability.init_error_tracking()
+
+    # Без отдельного ключа шифрования не стартуем вовсе (services/token_vault):
+    # ключ из токена бота делал утечку одного токена утечкой всех сессий.
+    # Падаем ДО health-сервера: Railway не примет такой деплой и оставит
+    # работать прежний, а в логе будет ровно одна понятная строка.
+    from services.token_vault import VaultKeyMissing, require_vault_key
+    try:
+        require_vault_key()
+    except VaultKeyMissing as exc:
+        log.critical("Запуск остановлен: %s", exc)
+        raise SystemExit(2) from None
 
     bot_session = AiohttpSession()
     # Проверка сертификата Telegram ВКЛЮЧЕНА: токен бота едет в каждом адресе
@@ -1394,6 +1412,9 @@ async def main() -> None:
         # Сметатель капчи «Модератора чатов»: кикает новичков, не прошедших
         # проверку «Я не бот» к дедлайну.
         _spawn(_resilient("chat_guard_runner", chat_guard_runner.run, pool, bot))
+        # Расписание ИИ-менеджера сообществ: дайджесты из данных сообщества.
+        from services import community_ai
+        _spawn(_resilient("community_ai", community_ai.run_loop, pool))
         # Сторож «Хранилища»: замечает, что бизнес-подключение тихо отвалилось,
         # и один раз предупреждает владельца в ЛС (иначе узнаёт, только зайдя в архив).
         from services import vault_watchdog
@@ -1744,22 +1765,13 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    import signal
+    from core.runtime import shutdown
 
-    # Контейнеры (Railway, Docker, k8s) при рестарте/деплое шлют SIGTERM. По
-    # умолчанию Python завершает процесс без раскрутки стека — блок finally в
-    # main() (закрытие пула БД, снятие webhook, корректное завершение op_worker)
-    # НЕ выполняется. Превращаем SIGTERM в KeyboardInterrupt, чтобы asyncio.run
-    # отменил главную задачу и отработал graceful-shutdown, как при Ctrl+C.
-    def _graceful_sigterm(_signum, _frame):
-        raise KeyboardInterrupt
-
-    try:
-        signal.signal(signal.SIGTERM, _graceful_sigterm)
-    except (ValueError, OSError):
-        pass  # не главный поток / платформа без SIGTERM — не критично
-
-    try:
-        asyncio.run(main())
-    except KeyboardInterrupt:
-        logging.getLogger(__name__).info("Получен сигнал остановки — завершаемся штатно")
+    # Контейнеры (Railway, Docker, k8s) при рестарте/деплое шлют SIGTERM.
+    # Сигнал обрабатывает цикл событий и отменяет ТОЛЬКО главную задачу: её
+    # finally сворачивает воркер операций (op_worker.shutdown даёт текущим
+    # шагам доработать grace_s), фоновые циклы и пул по порядку. Прежний
+    # KeyboardInterrupt из обработчика сигнала заставлял asyncio.run отменить
+    # все задачи разом ещё до уборки — см. core/runtime/shutdown.py.
+    if shutdown.run(main):
+        logging.getLogger(__name__).info("Получен сигнал остановки — завершились штатно")

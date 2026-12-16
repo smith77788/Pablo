@@ -151,6 +151,9 @@ for(const width of [320,390]){
       return next();
     };
     await p.evaluate(()=>{
+      // A lazy stub calls window[name] after loading its chunk; wrapping the stub
+      // itself would recurse into the wrapper. Load the real code first.
+      if(window.__lazyLoadAll)window.__lazyLoadAll();
       const original=openAccountBots;
       window.openAccountBots=function (...args) {
         const result=original(...args);

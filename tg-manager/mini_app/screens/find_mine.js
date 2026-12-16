@@ -107,7 +107,7 @@ function _fmQuery(value) {
 }
 function _fmMessage(box, value) {
   box.style.display = 'block';
-  box.innerHTML = '<div class="hint" role="status" style="padding:8px 2px;font-size:12px">' + esc(value) + '</div>';
+  box.innerHTML = '<div class="hint" role="status" style="padding:8px 2px;font-size:var(--fs-sm)">' + esc(value) + '</div>';
 }
 function findMine(q) {
   const seq = ++_fmSeq, session = _fmSession();
@@ -156,10 +156,10 @@ async function _fmRun(q, seq = ++_fmSeq, session = _fmSession()) {
           '<div class="row-body"><div class="row-name">' + esc(it.title) + '</div>' +
           (it.sub ? '<div class="row-val">' + esc(it.sub) + '</div>' : '') + '</div></div>').join('');
       const more = g.has_more && _FM_MORE[g.key]
-        ? '<button class="btn btn-s" style="margin:4px 0 8px;font-size:12px;padding:6px 12px" onclick="' +
+        ? '<button class="btn btn-s" style="margin:4px 0 8px;font-size:var(--fs-sm);padding:6px 12px" onclick="' +
           ('fmOpenMore(\'' + esc(g.key) + '\')') + '">Ещё ' +
           num(g.total - g.items.length) + (_FM_MORE_Q[g.key] ? ' — открыть с поиском «' + esc(q) + '»' : ' — открыть раздел') + '</button>' : '';
-      return '<div style="font-size:12px;color:var(--hint);margin:8px 2px 2px">' + esc(g.label) + ' · ' + num(g.total) + '</div>' +
+      return '<div style="font-size:var(--fs-sm);color:var(--hint);margin:8px 2px 2px">' + esc(g.label) + ' · ' + num(g.total) + '</div>' +
         '<div class="card" style="padding:0 12px">' + rows + '</div>' + more;
     }).join('');
   box._groups = groups;

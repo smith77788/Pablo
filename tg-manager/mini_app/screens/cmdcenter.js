@@ -93,7 +93,7 @@ function _ccOnTop() {
 
 function _ccAutoRow() {
   const t = new Date().toLocaleTimeString('ru-RU', {hour: '2-digit', minute: '2-digit'});
-  return '<label style="display:flex;gap:8px;align-items:center;font-size:12px;color:var(--hint);margin:0 2px 10px">' +
+  return '<label style="display:flex;gap:8px;align-items:center;font-size:var(--fs-sm);color:var(--hint);margin:0 2px 10px">' +
     '<input type="checkbox" id="ccAuto"' + (_ccAutoOn() ? ' checked' : '') + ' onchange="ccSetAuto(this.checked)">' +
     '<span style="flex:1">Обновлять каждую минуту</span><span id="ccUpdated">обновлено в ' + t + '</span></label>';
 }
@@ -130,7 +130,7 @@ async function _ccTick() {
 function _ccCard(title, inner) {
   return '<div style="background:var(--card,var(--bg-input));border-radius:14px;' +
     'padding:14px;margin-bottom:12px;box-shadow:0 1px 4px rgba(0,0,0,.06)">' +
-    '<div style="font-weight:700;font-size:13px;margin-bottom:10px;color:var(--fg)">' +
+    '<div style="font-weight:700;font-size:var(--fs-md);margin-bottom:10px;color:var(--fg)">' +
     esc(title) + '</div>' + inner + '</div>';
 }
 
@@ -166,7 +166,7 @@ function _ccBar(label, value, total, color, onclick) {
   // нажатия дорастает до 44.
   return `<div${tap} style="${onclick ? 'cursor:pointer;' : ''}margin:0;` +
     `${onclick ? 'padding:8px 0;min-height:44px;box-sizing:border-box' : 'padding:7px 0'}">` +
-    '<div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:3px">' +
+    '<div style="display:flex;justify-content:space-between;font-size:var(--fs-sm);margin-bottom:3px">' +
     `<span style="color:var(--hint)">${esc(label)}${onclick ? ' \u203a' : ''}</span>` +
     `<span style="font-weight:700;color:var(--fg)">${Number(value) || 0}</span></div>` +
     '<div style="height:8px;border-radius:6px;background:rgba(128,128,128,.15);overflow:hidden">' +
@@ -216,13 +216,13 @@ function _ccRender(d) {
         // такую не попасть. Отступ снаружи переносим внутрь, чтобы шаг между
         // строками не изменился, и ставим min-height как у соседнего
         // композера («Вставить шаблон» в кампании).
-        return `<div${tap} style="${cur}display:flex;align-items:center;gap:6px;font-size:12px;margin:0;padding:9px 0;min-height:34px;box-sizing:border-box">` +
+        return `<div${tap} style="${cur}display:flex;align-items:center;gap:6px;font-size:var(--fs-sm);margin:0;padding:9px 0;min-height:34px;box-sizing:border-box">` +
           `<span style="width:10px;height:10px;border-radius:3px;background:${st.c};flex:0 0 auto"></span>` +
           `<span style="color:var(--hint);flex:1">${esc(st.label)}</span>` +
           `<span style="font-weight:700;color:var(--fg)">${a.count}</span>` +
           (st.go ? '<span style="color:var(--hint)">\u203a</span>' : '') + '</div>';
       }).join('')
-    : '<div style="color:var(--hint);font-size:12px">Нет аккаунтов</div>';
+    : '<div style="color:var(--hint);font-size:var(--fs-sm)">Нет аккаунтов</div>';
   // Запрос считает только is_active=TRUE — подпись «всего» обещала больше,
   // чем показывает: отключённые аккаунты в кольцо не попадают вовсе.
   const accCard = _ccCard('👤 Аккаунты по статусам',
@@ -230,7 +230,7 @@ function _ccRender(d) {
     `<div onclick="healthGoAccounts('all','')" role="button" tabindex="0" style="cursor:pointer">` +
     _ccDonut(donutParts, String(accTotal), 'в работе') + '</div>' +
     `<div style="flex:1;min-width:0">${legend}</div></div>` +
-    '<div style="font-size:11px;color:var(--hint);margin-top:8px">Отключённые аккаунты в кольцо не входят. Нажмите на срез — откроется список.</div>');
+    '<div style="font-size:var(--fs-xs);color:var(--hint);margin-top:8px">Отключённые аккаунты в кольцо не входят. Нажмите на срез — откроется список.</div>');
 
   // ── Прокси-пул ──
   const pt = prx.total || 0;
@@ -239,7 +239,7 @@ function _ccRender(d) {
     _ccBar('Мёртвые', prx.dead || 0, pt, '#ef4444', _ccPool('dead')) +
     _ccBar('Назначены аккаунтам', prx.assigned || 0, pt, '#38bdf8', _ccPool('all')) +
     _ccBar('Резервные', prx.backup || 0, pt, '#f59e0b', _ccPool('backup')) +
-    '<div style="font-size:11px;color:var(--hint);margin-top:6px">Всего прокси: ' +
+    '<div style="font-size:var(--fs-xs);color:var(--hint);margin-top:6px">Всего прокси: ' +
     `<b>${pt}</b> · нажмите на строку, чтобы открыть пул</div>`);
 
   // ── Health-гейдж (trust_score 0–100) ──
@@ -268,13 +268,13 @@ function _ccRender(d) {
           `<div style="background:#ef4444;height:${hFail}px;border-radius:3px 3px 0 0" title="ошибок ${_n(o.failed)}"></div>` +
           `<div style="background:#3bb6a6;height:${hDone}px;border-radius:${hFail?0:'3px 3px 0 0'}" title="успешно ${_n(o.done)}"></div>` +
           '</div>' +
-          `<div style="font-size:10px;color:var(--hint)">${esc(o.day)}</div></div>`;
+          `<div style="font-size:var(--fs-xs);color:var(--hint)">${esc(o.day)}</div></div>`;
       }).join('')
-    : '<div style="color:var(--hint);font-size:12px">Нет операций за 7 дней</div>';
+    : '<div style="color:var(--hint);font-size:var(--fs-sm)">Нет операций за 7 дней</div>';
   const opsCard = _ccCard('⚙️ Операции за 7 дней',
     '<div onclick="openOps()" role="button" tabindex="0" ' +
     `style="cursor:pointer;display:flex;align-items:flex-end;gap:4px;min-height:76px">${bars}</div>` +
-    '<div style="display:flex;gap:14px;margin-top:8px;font-size:11px;color:var(--hint)">' +
+    '<div style="display:flex;gap:14px;margin-top:8px;font-size:var(--fs-xs);color:var(--hint)">' +
     '<span><span style="color:#3bb6a6">■</span> успешно</span>' +
     '<span><span style="color:#ef4444">■</span> ошибки</span>' +
     '<span onclick="openOps()" role="button" tabindex="0" style="cursor:pointer;margin-left:auto;display:inline-flex;align-items:center;min-height:32px">' +

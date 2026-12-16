@@ -79,11 +79,14 @@ function _gpBar(p) {
 }
 
 function _gpGoalRow(g) {
-  const p = g.progress, color = _GP_STATE_COLOR[p.state] || 'var(--accent)';
+  // Сводка над списком давно читает `g.progress || {}`, а строка читала поле
+  // напрямую: одна цель без прогресса роняла ВЕСЬ список, и владелец видел
+  // «Не удалось загрузить цели» вместо девяти исправных целей.
+  const p = g.progress || {}, color = _GP_STATE_COLOR[p.state] || 'var(--accent)';
   return `<div class="row tap" onclick="gpOpenGoal(${Number(g.id)})" role="button" tabindex="0">
     <div class="row-ico" style="background:var(--bg-purple-16)">${g.asset_kind === 'bot' ? '🤖' : '📡'}</div>
     <div class="row-body">
-      <div class="row-name">${esc(g.name)} <span style="color:${color};font-weight:600;font-size:12px">${esc(g.state_ru)}</span></div>
+      <div class="row-name">${esc(g.name)} <span style="color:${color};font-weight:600;font-size:var(--fs-sm)">${esc(g.state_ru)}</span></div>
       ${_gpBar(p)}
       <div class="row-val">${esc(_gpNum(p.current))} из ${esc(_gpNum(p.target))} · ${esc(String(p.pct))}% · до ${esc(g.deadline_ru)}</div>
     </div><span class="chev">›</span>
@@ -200,8 +203,8 @@ async function gpOpenGoal(id) {
   const chip = (v, l) => `<div class="kpi-chip"><div class="kpi-chip-val">${esc(v)}</div><div class="kpi-chip-lbl">${esc(l)}</div></div>`;
   const pace = p.pace == null ? '—' : String(p.pace).replace('.', ',');
   document.getElementById('gpGoalHead').innerHTML = `
-    <div style="font-size:15px;font-weight:600;color:${color}">${esc(g.state_ru)}</div>
-    <div style="font-size:13px;line-height:1.5;padding:4px 0 6px;white-space:normal">${esc(p.verdict)}</div>
+    <div style="font-size:var(--fs-lg);font-weight:600;color:${color}">${esc(g.state_ru)}</div>
+    <div style="font-size:var(--fs-md);line-height:1.5;padding:4px 0 6px;white-space:normal">${esc(p.verdict)}</div>
     ${_gpBar(p)}
     <div style="display:flex;gap:8px;padding:6px 0;flex-wrap:wrap">
       ${chip(_gpNum(p.current) + ' / ' + _gpNum(p.target), 'сейчас / цель')}
@@ -226,7 +229,7 @@ async function gpOpenGoal(id) {
         <div class="row-name" style="white-space:normal">${esc(lv.title)} ${est}</div>
         <div class="row-val" style="white-space:normal">${esc((lv.facts || []).join(' · '))}</div>
         ${lv.missing ? `<div class="row-val" style="white-space:normal;color:var(--orange, #e6a23c)">${esc(lv.missing)}</div>` : ''}
-        <div class="row-val" style="white-space:normal;color:var(--hint);font-size:11px">${esc(lv.estimate_note || '')}</div>
+        <div class="row-val" style="white-space:normal;color:var(--hint);font-size:var(--fs-xs)">${esc(lv.estimate_note || '')}</div>
       </div><span class="chev">›</span>
     </div>`;
   }).join('');
@@ -284,7 +287,11 @@ async function gpOpenSelfPromo(kind, id) {
 // надеяться, что он остался в истории: план открывают и из уведомления.
 function gpEditGoal() {
   const g = GP.goal;
-  if (!g) return;
+  // Форма правки трогает ЧЕТЫРЕ поля прогресса. Цель без прогресса сюда
+  // доходить не должна, но если дойдёт, половина формы уже перерисована, и
+  // владелец останется на экране с пустыми полями и без объяснения. Поэтому
+  // неполную цель разворачиваем до того, как что-то менять.
+  if (!g || !g.progress) { toast('⚠️ Цель ещё не загрузилась, откройте её заново'); return; }
   if (typeof CUR !== 'undefined' && CUR === 'growthhub') back(); else push('s-growthhub');
   GP.edit = g.id;
   document.getElementById('gpAssetWrap').style.display = 'none';
@@ -351,12 +358,12 @@ async function buildIntentPlan() {
   const p = d.plan || {}, r = d.resources || {};
   const steps = listOf(d, 'steps');
   let h = '<div style="border-left:3px solid var(--accent,#7c3aed);background:var(--bg);border-radius:0 10px 10px 0;padding:10px 12px;line-height:1.55">'
-    + '<div style="font-size:13px;font-weight:600">'
+    + '<div style="font-size:var(--fs-md);font-weight:600">'
     + esc(INTENT_RU[d.intent_type] || INTENT_RU.custom)
     + (p.goal ? ' · ' + esc(p.goal) : '') + '</div>';
   // Запас ресурсов — рядом с планом: план на двадцать объектов при трёх
   // живых аккаунтах читается иначе, чем сам по себе.
-  h += '<div style="font-size:12px;color:var(--hint);margin-top:3px">Есть: '
+  h += '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:3px">Есть: '
     + num(r.accounts_available || 0) + ' '
     + plural(r.accounts_available || 0, 'аккаунт', 'аккаунта', 'аккаунтов')
     + ' · ' + num(r.proxies_available || 0) + ' '
@@ -364,14 +371,14 @@ async function buildIntentPlan() {
     + (r.active_operations ? ' · в работе ' + num(r.active_operations) + ' оп.' : '')
     + '</div>';
   if (!steps.length) {
-    h += '<div style="font-size:12px;margin-top:5px">Шагов план не предложил — опишите задачу конкретнее.</div>';
+    h += '<div style="font-size:var(--fs-sm);margin-top:5px">Шагов план не предложил — опишите задачу конкретнее.</div>';
   } else {
     h += '<div style="margin-top:6px">' + steps.map(st =>
-      '<div style="font-size:12px;margin-top:3px">' + esc(st) + '</div>').join('') + '</div>';
+      '<div style="font-size:var(--fs-sm);margin-top:3px">' + esc(st) + '</div>').join('') + '</div>';
   }
   if (p.n_accounts_selected != null && p.n_accounts_available != null
       && p.n_accounts_selected < p.n_accounts_available) {
-    h += '<div style="font-size:12px;color:var(--hint);margin-top:4px">Для плана берутся '
+    h += '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:4px">Для плана берутся '
       + num(p.n_accounts_selected) + ' из ' + num(p.n_accounts_available)
       + ' — остальные не подходят по доверию или без сессии.</div>';
   }

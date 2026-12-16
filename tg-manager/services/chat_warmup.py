@@ -1756,10 +1756,12 @@ async def _process_session(pool, session: dict) -> None:
                     use_judge=len(_cands) > 1)
             if reply:
                 from services import content_safety
-                if content_safety.scan_text(reply).blocked:
+                _v = content_safety.scan_text(reply)
+                if _v.blocked:
                     log.info("chat_warmup s=%d: реплика отклонена content_safety", sid)
                     await _log(pool, session, "skipped",
-                               "Ответ отклонён проверкой контента — ход пропущен",
+                               "Ответ отклонён проверкой контента: "
+                               + content_safety.explain_safe(_v.rule),
                                account_id=speaker, kind=plan["kind"])
                 else:
                     reply_to = plan["reply_to_id"] if plan["kind"] == "reply" else None

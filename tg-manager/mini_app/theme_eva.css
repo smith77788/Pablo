@@ -1,0 +1,194 @@
+/* Тема «EVA» — по мотивам EVA-UI (ff.bio/ui/evangelion, вариант Original):
+   пульт управления NERV. Почти чёрный фон с тёплым оттенком, янтарные линии
+   и свечение, «аварийный» красный, мятный «норма», узкий шрифт с крупными
+   заглавными подписями и моноширинные цифры телеметрии.
+
+   Включается только явным выбором в настройках (data-skin="eva" на <html>,
+   ставит бутстрап темы в <head>). Всегда тёмная: data-theme="dark" остаётся,
+   поэтому всё, что завязано на тёмную схему, работает как раньше; здесь
+   только переопределения палитры и типографики поверх неё.
+
+   Шрифты лежат у нас (vendor/fonts, OFL): CSP пускает шрифты только с
+   своего адреса. Браузер скачивает их лишь когда тема включена — без неё
+   эти семейства нигде не используются. Кириллица есть у Roboto Condensed и
+   Oswald; у Share Tech Mono её нет, поэтому моно берёт только цифры и знаки
+   при них (unicode-range), а пробелы и буквы идут узким основным. */
+@font-face{font-family:'EVA Body';font-style:normal;font-weight:400;font-display:swap;src:url(vendor/fonts/roboto-condensed-cyrillic-400-normal.woff2) format('woff2');unicode-range:U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116}
+@font-face{font-family:'EVA Body';font-style:normal;font-weight:400;font-display:swap;src:url(vendor/fonts/roboto-condensed-latin-400-normal.woff2) format('woff2');unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:'EVA Body';font-style:normal;font-weight:500 900;font-display:swap;src:url(vendor/fonts/roboto-condensed-cyrillic-700-normal.woff2) format('woff2');unicode-range:U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116}
+@font-face{font-family:'EVA Body';font-style:normal;font-weight:500 900;font-display:swap;src:url(vendor/fonts/roboto-condensed-latin-700-normal.woff2) format('woff2');unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:'EVA Display';font-style:normal;font-weight:400 900;font-display:swap;src:url(vendor/fonts/oswald-cyrillic-600-normal.woff2) format('woff2');unicode-range:U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116}
+@font-face{font-family:'EVA Display';font-style:normal;font-weight:400 900;font-display:swap;src:url(vendor/fonts/oswald-latin-600-normal.woff2) format('woff2');unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:'EVA Mono';font-style:normal;font-weight:400;font-display:swap;src:url(vendor/fonts/share-tech-mono-latin-400-normal.woff2) format('woff2');unicode-range:U+0025,U+002B-003A,U+2212}
+
+:root[data-skin="eva"]{
+  color-scheme:dark;
+  --fg-rgb:244,232,220;
+  --accent-rgb:240,135,36;
+  --bg:#060405;
+  --bg2:#0b0607;
+  --bg3:#12090a;
+  --text:#f4e8dc;
+  /* Подписи: тёплый серо-янтарный, контраст с фоном ≥ 6:1. */
+  --hint:#a8927f;--hint-strong:#cdb8a4;
+  --accent:#f08724;
+  --accent-2:#cf6f15;
+  --accent-3:#a9570c;
+  --btn-solid:#f08724;
+  --btn-text:#060405;
+  --sep:rgba(240,135,36,.14);
+  --border:rgba(240,135,36,.24);
+  --border-strong:rgba(240,135,36,.50);
+  --shadow:none;
+  --shadow-lg:0 0 0 1px rgba(240,135,36,.24),0 10px 30px rgba(0,0,0,.6);
+  --shadow-glow:0 0 12px rgba(240,135,36,.42);
+  --glow:0 0 12px rgba(240,135,36,.42);
+  --bg-input:rgba(240,135,36,.05);--border-input:rgba(240,135,36,.30);--bg-select:rgba(11,6,7,.98);
+  --glass:rgba(6,4,5,.92);--glass-border:rgba(240,135,36,.30);
+  --toast-bg:rgba(18,9,10,.98);
+  --bubble-in:var(--bg3);--bubble-out:#3a1f08;
+  --overlay:rgba(0,0,0,.65);--overlay-modal:rgba(0,0,0,.75);
+  --bg-blue-16:rgba(76,150,255,.14);--bg-green-16:rgba(94,227,155,.12);--bg-purple-16:rgba(167,121,232,.14);--bg-yellow-16:rgba(240,135,36,.14);--bg-red-16:rgba(227,28,24,.16);--bg-violet-16:rgba(124,108,232,.14);--bg-red-18:rgba(227,28,24,.20);
+  /* Смысловые цвета EVA: норма — мята, тревога — киноварь, второй ряд — синий. */
+  --green:#5ee39b;--orange:#f08724;--purple:#a779e8;--red:#ff3b30;--blue:#4c96ff;--teal:#4fd1c5;--purple-light:#a779e8;
+  --c-teal:#4fd1c5;--c-blue:#4c96ff;--c-violet:#a779e8;--c-amber:#f08724;
+  --c-rose:#ff3b30;--c-emerald:#5ee39b;--c-cyan:#4fd1c5;--c-indigo:#7c6ce8;--c-pink:#ff4d6d;
+  /* Углы почти прямые: пульт, а не пузыри. */
+  --radius:3px;--radius-lg:4px;--radius-xl:6px;
+  --spring:cubic-bezier(.23,1,.32,1);--ease:cubic-bezier(.23,1,.32,1);
+  --eva-alert:#e31c18;
+  --eva-font:'EVA Body','Roboto Condensed','Arial Narrow',sans-serif-condensed,-apple-system,sans-serif;
+  --eva-display:'EVA Display','Oswald','EVA Body','Arial Narrow',sans-serif-condensed,sans-serif;
+  --eva-mono:'EVA Mono','EVA Body',ui-monospace,'SF Mono',Menlo,monospace;
+}
+/* Плотность «приборной панели» поверх общей (density.css). Места нажатия
+   не меньше общих: кнопки 34 px, чипы 32 px — приложение мобильное. */
+:root[data-skin="eva"]{
+  --ui-s2:6px;--ui-s3:8px;--ui-s4:12px;--ui-s5:14px;--ui-s6:16px;
+  --ui-r-sm:2px;--ui-fs:13px;--ui-fs-sm:11.5px;--ui-fs-xs:10.5px;--ui-fs-lg:15px;--ui-fs-xl:19px;
+  --eva-notch:polygon(0 0,calc(100% - 7px) 0,100% 7px,100% 100%,7px 100%,0 calc(100% - 7px));
+  --eva-hex:polygon(25% 3%,75% 3%,100% 50%,75% 97%,25% 97%,0 50%);
+  --eva-stripe:repeating-linear-gradient(-45deg,var(--accent) 0 6px,transparent 6px 12px);
+}
+
+/* ── База ─────────────────────────────────────────────────────────────── */
+html[data-skin="eva"],html[data-skin="eva"] body{font-family:var(--eva-font);font-size:14px;line-height:1.3;letter-spacing:.01em}
+/* Фон — едва заметная развёртка ЭЛТ и янтарная виньетка сверху. */
+html[data-skin="eva"] body{background:radial-gradient(120% 60% at 50% -10%,rgba(240,135,36,.07),transparent 60%),repeating-linear-gradient(0deg,rgba(240,135,36,.025) 0 1px,transparent 1px 3px),var(--bg)}
+html[data-skin="eva"] .screen{background:transparent}
+/* Кнопки и поля сами шрифт не наследуют — без этого они оставались широким
+   системным шрифтом и занимали вдвое больше места. */
+html[data-skin="eva"] button,html[data-skin="eva"] input,html[data-skin="eva"] select,html[data-skin="eva"] textarea{font-family:inherit}
+
+/* ── Шапка: плашка с полосой «внимание» снизу ─────────────────────────── */
+html[data-skin="eva"] .hdr{padding:calc(var(--safe-t) + 5px) 10px 9px;gap:8px;border-bottom:1px solid var(--border-strong);background:var(--eva-stripe) left bottom/100% 3px no-repeat,var(--glass)}
+html[data-skin="eva"] .hdr-title{font-family:var(--eva-display);font-size:16px;font-weight:600;text-transform:uppercase;letter-spacing:.07em;color:var(--accent);text-shadow:0 0 12px rgba(240,135,36,.35)}
+html[data-skin="eva"] .back,
+html[data-skin="eva"] .icon-btn,
+html[data-skin="eva"] .hdr-burger{width:36px;height:36px;font-size:15px;border-radius:2px;border:1px solid var(--border)}
+html[data-skin="eva"] .hdr-meta{gap:6px;font-size:12px}
+
+/* ── Заголовки разделов: табличка с янтарной гранью и линией до края ─── */
+html[data-skin="eva"] .sec{font-family:var(--eva-display);font-size:11.5px;font-weight:600;text-transform:uppercase;letter-spacing:.14em;color:var(--accent);margin:10px 12px 5px;padding:3px 8px;border-left:3px solid var(--accent);background:linear-gradient(90deg,rgba(240,135,36,.13),transparent 70%);gap:8px}
+html[data-skin="eva"] .sec::after{content:'';flex:1 1 auto;height:1px;min-width:12px;background:linear-gradient(90deg,var(--border-strong),transparent)}
+html[data-skin="eva"] .ui-section-title,
+html[data-skin="eva"] .ui-group-title,
+html[data-skin="eva"] .ui-block-title,
+html[data-skin="eva"] .modal-title,
+html[data-skin="eva"] .ui-alert-title{font-family:var(--eva-display);font-weight:600;text-transform:uppercase;letter-spacing:.1em;color:var(--accent)}
+html[data-skin="eva"] .ui-section-title::before{content:'■';margin-right:6px;font-size:.8em}
+html[data-skin="eva"] .modal-title{font-size:15px;margin-bottom:10px}
+
+/* ── Кнопки: ниже, уже, со скошенным углом ────────────────────────────── */
+html[data-skin="eva"] .btn{min-height:34px;padding:6px 10px !important;font-size:12px !important;font-weight:600;letter-spacing:.03em;gap:5px;border-radius:0;border:1px solid var(--border);clip-path:var(--eva-notch);box-shadow:none}
+html[data-skin="eva"] .btn-s{background:linear-gradient(180deg,rgba(240,135,36,.06),transparent),var(--bg3);border-color:var(--border-strong)}
+html[data-skin="eva"] .btn-p{border-color:var(--accent);text-transform:uppercase;letter-spacing:.03em;box-shadow:none;filter:drop-shadow(0 0 6px rgba(240,135,36,.35))}
+html[data-skin="eva"] .btn-r,html[data-skin="eva"] .btn-d{border-color:rgba(255,59,48,.6)}
+html[data-skin="eva"] .btn-mini{min-height:32px;padding:3px 8px !important;font-size:11.5px !important}
+html[data-skin="eva"] .ui-btn{min-height:32px;padding:5px 10px;border-radius:0;clip-path:var(--eva-notch)}
+html[data-skin="eva"] .collection-shortcuts{gap:5px;margin:0 16px 8px}
+/* Ряды кнопок прямо в теле экрана — плотнее. */
+html[data-skin="eva"] .sb > div:not([class]):not([id]),
+html[data-skin="eva"] .sb-pass > div:not([class]):not([id]){gap:5px !important;padding-bottom:6px !important}
+
+/* ── Поля, списки выбора, чипы, переключатели ─────────────────────────── */
+html[data-skin="eva"] .inp,
+html[data-skin="eva"] .sel,
+html[data-skin="eva"] .sb select{padding:7px 9px;min-height:34px;height:auto;font-size:13px;border-radius:0;background:var(--bg-input)}
+html[data-skin="eva"] .inp:focus,
+html[data-skin="eva"] .sel:focus{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent),0 0 10px rgba(240,135,36,.25)}
+html[data-skin="eva"] .field{margin-bottom:9px}
+html[data-skin="eva"] .chip,
+html[data-skin="eva"] .lf-chip{min-height:32px;padding:4px 10px;font-size:11.5px;border-radius:0;border:1px solid var(--border);background:transparent;text-transform:uppercase;letter-spacing:.05em}
+html[data-skin="eva"] .chip.on,
+html[data-skin="eva"] .lf-chip.on{background:var(--accent);color:var(--btn-text);border-color:var(--accent)}
+html[data-skin="eva"] .filter-chips,
+html[data-skin="eva"] .lf-chips{gap:4px}
+html[data-skin="eva"] .seg-opt{min-height:32px;padding:4px 5px;font-size:11.5px;border-radius:0;text-transform:uppercase;letter-spacing:.05em}
+html[data-skin="eva"] .seg-opt.on{background:var(--accent);color:var(--btn-text)}
+html[data-skin="eva"] .ui-seg{border-radius:0}
+
+/* ── Списки: строки ниже, аватар — шестигранник ───────────────────────── */
+html[data-skin="eva"] .lst{border-radius:0;border-color:var(--border);box-shadow:none;background:linear-gradient(var(--accent),var(--accent)) top left/8px 2px no-repeat,linear-gradient(var(--accent),var(--accent)) top left/2px 8px no-repeat,linear-gradient(var(--accent),var(--accent)) bottom right/8px 2px no-repeat,linear-gradient(var(--accent),var(--accent)) bottom right/2px 8px no-repeat,var(--bg2)}
+html[data-skin="eva"] .li,
+html[data-skin="eva"] .row{padding:6px 10px;gap:8px}
+html[data-skin="eva"] .li-name{font-size:14px}
+html[data-skin="eva"] .li-sub{font-size:12px}
+html[data-skin="eva"] .row-name{font-size:13.5px}
+html[data-skin="eva"] .row-val{font-size:11.5px}
+html[data-skin="eva"] .ava{width:32px;height:32px;font-size:13px;border-radius:0;clip-path:var(--eva-hex)}
+html[data-skin="eva"] .row-ico{width:32px;height:32px;font-size:13px;border-radius:0;clip-path:var(--eva-hex)}
+html[data-skin="eva"] .row-ico.tap{clip-path:none}
+
+/* ── Карточки и плитки: панели пульта с уголками-скобами ──────────────── */
+html[data-skin="eva"] .card{padding:8px 10px;min-height:0;border-radius:0;border-color:var(--border);box-shadow:none;background:linear-gradient(var(--accent),var(--accent)) top left/10px 2px no-repeat,linear-gradient(var(--accent),var(--accent)) top left/2px 10px no-repeat,linear-gradient(var(--accent),var(--accent)) bottom right/10px 2px no-repeat,linear-gradient(var(--accent),var(--accent)) bottom right/2px 10px no-repeat,var(--bg2)}
+html[data-skin="eva"] .card:active{border-color:var(--border-strong);box-shadow:var(--glow)}
+html[data-skin="eva"] .mgmt-tile{padding:7px 5px 6px;gap:4px;border-radius:0;background:linear-gradient(var(--accent),var(--accent)) top left/8px 2px no-repeat,linear-gradient(var(--accent),var(--accent)) top left/2px 8px no-repeat,var(--bg2)}
+html[data-skin="eva"] .mgmt-tile-ico{width:34px;height:34px;font-size:17px;border-radius:0;clip-path:var(--eva-hex);box-shadow:none}
+html[data-skin="eva"] .mgmt-tile-lbl{font-size:10.5px;letter-spacing:.02em}
+html[data-skin="eva"] .kpi-row{gap:5px}
+html[data-skin="eva"] .kpi-card{padding:6px 8px;border-radius:0;border:1px solid var(--border);border-top:2px solid var(--accent)}
+html[data-skin="eva"] .fl-hero{border-radius:0}
+
+/* Плашки-счётчики флота (Все / Активных / Кулдаун …) — компактные индикаторы. */
+html[data-skin="eva"] .acc-kpi{gap:4px}
+html[data-skin="eva"] .acc-kpi-card{padding:4px 8px;min-width:0;border-radius:0;border:1px solid var(--border);background:var(--bg2)}
+html[data-skin="eva"] .acc-kpi-card.on{border-color:var(--accent);background:rgba(240,135,36,.12);box-shadow:inset 0 -2px 0 var(--accent)}
+html[data-skin="eva"] .acc-kpi-num{font-family:var(--eva-mono);font-size:16px;text-shadow:0 0 8px currentColor}
+html[data-skin="eva"] .acc-kpi-lbl{font-size:9.5px;text-transform:uppercase;letter-spacing:.07em}
+/* Переключатели-описания: мельче и плотнее, галочки — янтарные квадраты. */
+html[data-skin="eva"] .chk-row{min-height:32px;font-size:12px !important;line-height:1.3;gap:8px !important}
+html[data-skin="eva"] input[type="checkbox"],
+html[data-skin="eva"] input[type="radio"]{accent-color:var(--accent)}
+
+/* ── Цифры телеметрии — моноширинные со свечением ─────────────────────── */
+html[data-skin="eva"] .ui-stat-val,
+html[data-skin="eva"] .card-val,
+html[data-skin="eva"] .kpi-val,
+html[data-skin="eva"] .mgmt-tile-val,
+html[data-skin="eva"] .op-live-pct{font-family:var(--eva-mono);letter-spacing:.02em;font-variant-numeric:tabular-nums;color:var(--accent);text-shadow:0 0 10px rgba(240,135,36,.35)}
+html[data-skin="eva"] .kpi-val{font-size:16px}
+html[data-skin="eva"] .ui-stat-lbl,
+html[data-skin="eva"] .card-lbl,
+html[data-skin="eva"] .kpi-lbl,
+html[data-skin="eva"] .tab-lbl{text-transform:uppercase;letter-spacing:.08em}
+
+/* ── Метки состояния — прямоугольные таблички ─────────────────────────── */
+html[data-skin="eva"] .badge{border-radius:0;padding:1px 6px;font-size:10.5px;text-transform:uppercase;letter-spacing:.06em;border:1px solid currentColor}
+
+/* ── Нижняя панель вкладок ────────────────────────────────────────────── */
+html[data-skin="eva"] #tabbar{border-top:1px solid var(--border-strong)}
+html[data-skin="eva"] .tab-ico{font-size:19px;padding:3px 12px;border-radius:0}
+html[data-skin="eva"] .tab.on .tab-ico{background:rgba(240,135,36,.14);box-shadow:inset 0 -2px 0 var(--accent)}
+html[data-skin="eva"] .tab-lbl{font-size:9px}
+
+/* ── Модалки: полоса «внимание» сверху, прямые углы ───────────────────── */
+html[data-skin="eva"] .modal{border-radius:0;padding:14px 12px calc(var(--safe-b) + 14px);border-top:3px solid transparent;border-image:repeating-linear-gradient(-45deg,var(--accent) 0 8px,#060405 8px 16px) 3;box-shadow:0 -8px 40px rgba(0,0,0,.7)}
+
+html[data-skin="eva"] :focus-visible{outline-color:var(--accent)}
+html[data-skin="eva"] ::selection{background:rgba(240,135,36,.35);color:var(--text)}
+
+/* Кто попросил меньше движения — без свечения и развёртки. */
+@media (prefers-reduced-motion:reduce){
+  html[data-skin="eva"] body{background:var(--bg)}
+}

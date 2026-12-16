@@ -114,7 +114,9 @@ const UI = (() => {
     }
     const note = t === null ? `Показано ${uiNum(s)}` : `Показано ${uiNum(s)} из ${uiNum(t)}`;
     return `<div class="ui-more"><div class="ui-more-note">${note}</div>` +
-      (fn ? `<button type="button" class="ui-more-btn" onclick="${call(fn)}">Загрузить ещё</button>` : '') +
+      // Через общий охранник: второе нажатие до ответа просило ту же страницу
+      // с тем же смещением и дописывало её второй раз (разбор — у uxMoreGuard).
+      (fn ? `<button type="button" class="ui-more-btn" onclick="uxMoreGuard(this,()=>(${call(fn)}))">Загрузить ещё</button>` : '') +
       `</div>`;
   }
   function skeleton(n) { return `<div class="ui-stats">${'<div class="ui-skel"></div>'.repeat(n || 4)}</div>`; }

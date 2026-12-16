@@ -91,10 +91,10 @@ function _spcRenderList() {
         <div class="row-val" style="color:var(--hint)">${esc(c.segment_ru)} · ${esc(auto)}</div>
       </div>
       <div style="display:flex;gap:6px;width:100%;margin-top:8px">
-        <button class="btn btn-p" style="flex:2;min-height:34px;font-size:13px;padding:6px" onclick="spcLaunch(${id}, this)">▶ Запустить</button>
-        <button class="btn btn-s" style="flex:1;min-height:34px;font-size:13px;padding:6px" onclick="spcOpenEditor(${id})">✏️ Изменить</button>
-        <button class="btn btn-s" style="flex:0 0 auto;min-height:34px;font-size:13px;padding:6px 10px" onclick="spcDuplicate(${id})" title="Сделать копию" aria-label="Сделать копию">📋</button>
-        ${Number(c.auto_days) > 0 ? `<button class="btn btn-s" style="flex:1;min-height:34px;font-size:13px;padding:6px" onclick="spcToggle(${id})">${c.status === 'active' ? '⏸ Пауза' : '▶ Авто'}</button>` : ''}
+        <button class="btn btn-p" style="flex:2;min-height:34px;font-size:var(--fs-md);padding:6px" onclick="spcLaunch(${id}, this)">▶ Запустить</button>
+        <button class="btn btn-s" style="flex:1;min-height:34px;font-size:var(--fs-md);padding:6px" onclick="spcOpenEditor(${id})">✏️ Изменить</button>
+        <button class="btn btn-s" style="flex:0 0 auto;min-height:34px;font-size:var(--fs-md);padding:6px 10px" onclick="spcDuplicate(${id})" title="Сделать копию" aria-label="Сделать копию">📋</button>
+        ${Number(c.auto_days) > 0 ? `<button class="btn btn-s" style="flex:1;min-height:34px;font-size:var(--fs-md);padding:6px" onclick="spcToggle(${id})">${c.status === 'active' ? '⏸ Пауза' : '▶ Авто'}</button>` : ''}
         <button class="icon-btn sm danger" style="min-width:34px;min-height:34px" onclick="spcDelete(${id}, this)" aria-label="Удалить кампанию" title="Удалить">🗑</button>
       </div>
     </div>`;
@@ -158,17 +158,17 @@ function spcOpenEditor(id, preset) {
   const botSel = v.bot_ids ? new Set(v.bot_ids.map(Number)) : null;
   const chSel = new Set((v.channel_ids || []).map(Number));
   document.getElementById('spcBots').innerHTML = (SPC.data.bots || []).length
-    ? SPC.data.bots.map(b => `<label class="chk-row" style="display:flex;align-items:center;gap:8px;padding:6px 0;font-size:14px">
+    ? SPC.data.bots.map(b => `<label class="chk-row" style="display:flex;align-items:center;gap:8px;padding:6px 0;font-size:var(--fs-base)">
         <input type="checkbox" class="spc-bot" value="${esc(b.bot_id)}" ${(!botSel || botSel.has(Number(b.bot_id))) ? 'checked' : ''} onchange="spcPreviewSoon()">
         <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis">@${esc(b.username || b.first_name || b.bot_id)}</span>
-        <span style="color:var(--hint);font-size:12px">${esc(_spcExact(b.subs))} подп.</span></label>`).join('')
-    : '<div style="font-size:13px;color:var(--hint);padding:6px 0">Активных ботов нет</div>';
+        <span style="color:var(--hint);font-size:var(--fs-sm)">${esc(_spcExact(b.subs))} подп.</span></label>`).join('')
+    : '<div style="font-size:var(--fs-md);color:var(--hint);padding:6px 0">Активных ботов нет</div>';
   document.getElementById('spcChannels').innerHTML = (SPC.data.channels || []).length
-    ? SPC.data.channels.map(ch => `<label class="chk-row" style="display:flex;align-items:center;gap:8px;padding:6px 0;font-size:14px">
+    ? SPC.data.channels.map(ch => `<label class="chk-row" style="display:flex;align-items:center;gap:8px;padding:6px 0;font-size:var(--fs-base)">
         <input type="checkbox" class="spc-ch" value="${esc(ch.channel_id)}" ${chSel.has(Number(ch.channel_id)) ? 'checked' : ''} onchange="spcPreviewSoon()">
         <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis">${esc(ch.title || (ch.username ? '@' + ch.username : 'Канал'))}</span>
-        <span style="color:var(--hint);font-size:12px">${esc(_spcExact(ch.members))} уч.</span></label>`).join('')
-    : '<div style="font-size:13px;color:var(--hint);padding:6px 0">Каналов нет</div>';
+        <span style="color:var(--hint);font-size:var(--fs-sm)">${esc(_spcExact(ch.members))} уч.</span></label>`).join('')
+    : '<div style="font-size:var(--fs-md);color:var(--hint);padding:6px 0">Каналов нет</div>';
   spcKindChanged(true);
 }
 

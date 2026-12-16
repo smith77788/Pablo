@@ -261,6 +261,18 @@ def _live_schema():
         import asyncpg
         conn = await asyncpg.connect(dsn)
         try:
+            # Журнал наката миграций — тот же, что поднимает прод-раннер
+            # (database/db.py). Без него тестовая база отличается от продовой
+            # ОТСУТСТВИЕМ schema_migrations, и тесты, читающие статус наката
+            # файла (status='ok'), краснеют с UndefinedTableError по причине,
+            # которой в проде нет. Создаём ровно той же константой и помечаем
+            # каждый чисто применённый файл применённым — как это делает раннер.
+            try:
+                from database.db import SCHEMA_MIGRATIONS_DDL
+                await conn.execute(SCHEMA_MIGRATIONS_DDL)
+            except Exception:
+                SCHEMA_MIGRATIONS_DDL = None
+
             files = [os.path.join(_ROOT, "schema.sql")] + sorted(
                 glob.glob(os.path.join(_ROOT, "schema_v*.sql")),
                 key=lambda f: int(re.search(r"schema_v(\d+)", f).group(1)))
@@ -271,7 +283,16 @@ def _live_schema():
                     with open(f, encoding="utf-8") as fh:
                         await conn.execute(fh.read())
                 except Exception:
-                    pass
+                    continue
+                if SCHEMA_MIGRATIONS_DDL is not None:
+                    try:
+                        await conn.execute(
+                            """INSERT INTO schema_migrations(filename, status, error_count, applied_at)
+                               VALUES($1, 'ok', 0, now())
+                               ON CONFLICT (filename) DO NOTHING""",
+                            os.path.basename(f))
+                    except Exception:
+                        pass
             # Инлайн-миграции — часть продовой схемы: в проде их накатывает
             # mini_app на старте, а schema_v*.sql их НЕ содержат. Без них
             # тестовая база отличается от продовой, и тест краснеет (или
@@ -331,6 +352,11 @@ def _clear_op_worker_claims() -> None:
         _ow._accounts_in_use.clear()
         _ow._operation_account_locks.clear()
         _ow._claim_ledger.clear()
+        # Кэш `_is_cancelled` (op_id → «отменена?», TTL 5с) — процессный.
+        # Тест, зовущий исполнителя с op_id=1, после соседа, который кэшировал
+        # для этой же единицы «отменена», получал `status=cancelled` вместо
+        # работы: CI краснел раз в несколько прогонов (`contacts_device_sync`).
+        _ow._cancel_cache.clear()
     except Exception:
         pass
 
