@@ -21,6 +21,7 @@ import re
 from aiohttp import web
 
 from database.db import BROADCAST_STOP_SOURCE_RETENTION_SQL
+from services.operation_retention import PENDING_OPERATION_RECEIPT_RETENTION_SQL
 
 from services.op_owner_controls import resume_one_transition
 from services.op_publication_receipt import GEO_CHANNEL_OPERATIONS, publication_evidence
@@ -1214,7 +1215,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 "                   WHERE r.owner_id = oq.owner_id "
                 f"                    AND r.status IN {op_status.sql_in_flight_list()} "
                 "                     AND r.params->>'retry_of_op' = oq.id::text)"
-                + BROADCAST_STOP_SOURCE_RETENTION_SQL, uid)
+                + BROADCAST_STOP_SOURCE_RETENTION_SQL + PENDING_OPERATION_RECEIPT_RETENTION_SQL, uid)
             tail = str(res).rsplit(" ", 1)[-1]
             deleted = int(tail) if tail.isdigit() else 0
             return _json_resp({"ok": True, "deleted": deleted})
