@@ -29,9 +29,9 @@ from __future__ import annotations
 import ast
 import re
 
-from tests.miniapp_source import api_function, miniapp_html
+from tests.miniapp_source import api_function, miniapp_source
 
-HTML = miniapp_html()
+HTML = miniapp_source()
 
 
 def _js_fn(name: str) -> str:

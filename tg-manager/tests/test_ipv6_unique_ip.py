@@ -11,6 +11,7 @@ from __future__ import annotations
 import ipaddress
 import os
 from tests.miniapp_source import api_source
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -71,7 +72,7 @@ def test_ipv6_configurable_in_app():
     assert "async def transport_get" in api and "async def transport_ipv6_save" in api
     assert 'add_get("/api/miniapp/transport", transport_get)' in api
     assert 'add_post("/api/miniapp/transport/ipv6", transport_ipv6_save)' in api
-    ui = _read("mini_app/index.html")
+    ui = miniapp_source()
     assert "saveIpv6Subnet" in ui and "loadTransport" in ui
     assert "ipv6Subnet" in ui and "Способ получения IP" in ui
     # zero-risk: kwargs добавляются только когда IPv6 активен

@@ -21,7 +21,7 @@ import re
 
 import pytest
 
-from tests.miniapp_source import api_function
+from tests.miniapp_source import api_function, miniapp_source
 
 DSN = os.getenv("INFRAGRAM_TEST_DSN", "")
 live = pytest.mark.skipif(not DSN, reason="нужен живой Postgres: INFRAGRAM_TEST_DSN")
@@ -60,9 +60,8 @@ def test_the_report_says_how_many_accounts_it_hid():
 
 def test_the_screen_says_it_too():
     """Итог в ответе, который никто не рисует, — та же ложь в два шага."""
-    from tests.miniapp_source import miniapp_html
 
-    html = miniapp_html()
+    html = miniapp_source()
     i = html.index("async function openDmReport(")
     body = html[i:html.index("\nasync function", i + 10)]
     assert "accounts_total" in body, "экран не читает итог по аккаунтам"

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import os
+from tests.miniapp_source import js_function
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -32,7 +33,5 @@ def test_new_users_query_dedups_and_excludes_fleet():
 
 
 def test_frontend_shows_bot_count():
-    html = _src("mini_app/index.html")
-    fn = html[html.index("async function openNewUsers("):]
-    fn = fn[:fn.index("async function openNewUsersMore(") if "async function openNewUsersMore(" in fn else fn.index("\nlet _platUsersCache")]
+    fn = js_function("openNewUsers")
     assert "bot_count" in fn and "через" in fn

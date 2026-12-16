@@ -23,9 +23,10 @@ from services.dm_engine import (
 
 _ROOT = pathlib.Path(__file__).resolve().parent.parent
 from tests.miniapp_source import api_function, api_source
+from tests.miniapp_source import miniapp_source
 
 _API = api_source()
-_UI = (_ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+_UI = miniapp_source()
 
 
 # ── Оценка срока ──────────────────────────────────────────────────────────────

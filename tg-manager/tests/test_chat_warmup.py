@@ -10,6 +10,7 @@ import os
 
 from services import chat_warmup as cw
 from tests.miniapp_source import api_function, api_source
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -189,7 +190,7 @@ def test_api_endpoints_and_routes():
 
 
 def test_frontend_screen_and_functions():
-    html = open(os.path.join(ROOT, "mini_app", "index.html"), encoding="utf-8").read()
+    html = miniapp_source()
     assert 'id="s-chatwarmup"' in html
     assert "function openChatWarmup" in html and "async function cwStart" in html
     assert 'onclick="openChatWarmup()"' in html
@@ -218,7 +219,7 @@ def test_account_selection_endpoint_and_ui():
     api = api_source()
     assert "async def chatwarmup_accounts" in api
     assert '"/api/miniapp/chatwarmup/accounts"' in api
-    html = open(os.path.join(ROOT, "mini_app", "index.html"), encoding="utf-8").read()
+    html = miniapp_source()
     assert "cwLoadAccounts" in html and "cwToggleAcc" in html
     assert "account_ids:[...CW_ACCS]" in html   # выбранные аккаунты уходят на бэкенд
 
@@ -237,7 +238,7 @@ def test_pulse_suggestion_when_chats_quiet():
     # Секции снимка собираются параллельно таблицей (name, fn), а не построчным
     # await — проводку проверяем по этой таблице (cf554b2b).
     assert "async def _chat_warmup" in world and '("chat_warmup", _chat_warmup)' in world
-    html = open(os.path.join(ROOT, "mini_app", "index.html"), encoding="utf-8").read()
+    html = miniapp_source()
     assert "if (k==='chatwarmup') return openChatWarmup();" in html
 
 
@@ -267,7 +268,7 @@ def test_ai_status_reports_claude_and_warmup_model():
     body = api_function("ai_status")
     assert '"claude": claude_on' in body                # статус Claude
     assert "warmup_groq_model" in body                  # какая Groq-модель у разогрева
-    html = open(os.path.join(ROOT, "mini_app", "index.html"), encoding="utf-8").read()
+    html = miniapp_source()
     assert 'id="cwAiStatus"' in html
     assert "async function cwAiStatus" in html and "/api/miniapp/ai/status" in html
 

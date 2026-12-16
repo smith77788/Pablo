@@ -5,6 +5,7 @@ import os
 
 from services import presence_map
 from tests.miniapp_source import api_source
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -51,7 +52,7 @@ def test_endpoint_and_ui_wired():
     assert '"/api/miniapp/presence/map"' in api
     assert "presence_map.summarize_targets" in api
     assert "geo_router.summarize_distribution" in api
-    html = open(os.path.join(ROOT, "mini_app", "index.html"), encoding="utf-8").read()
+    html = miniapp_source()
     assert 'id="s-presencemap"' in html
     assert "function openPresenceMap" in html
     assert "/api/miniapp/presence/map" in html

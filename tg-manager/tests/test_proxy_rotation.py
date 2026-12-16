@@ -11,6 +11,7 @@ import os
 import pytest
 
 from services.proxy_rotation import plan_rotation
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -122,7 +123,7 @@ def test_endpoint_transaction_guard_route_and_ui_wired():
     api = _read("services/mini_app_proxies.py")
     assert "proxy_rotation.apply_rotation(pool, uid" in api
     assert 'add_post("/api/miniapp/proxy/rotate", rotate_proxies)' in api
-    ui = _read("mini_app/index.html")
+    ui = miniapp_source()
     assert "rotateProxies" in ui and "/api/miniapp/proxy/rotate" in ui
 
 

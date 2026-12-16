@@ -15,10 +15,11 @@
 """
 import pathlib
 import re
+from tests.miniapp_source import miniapp_source
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 APP = ROOT / "mini_app"
-HTML = (APP / "index.html").read_text(encoding="utf-8")
+HTML = miniapp_source()
 
 WRAPPERS = ["accTools", "botTools", "fpplBody", "audsegBody", "notaryCert",
             "webhookBody", "dmrBody", "expdetailBody"]

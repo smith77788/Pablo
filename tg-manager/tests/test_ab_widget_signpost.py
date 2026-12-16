@@ -11,12 +11,13 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from tests.miniapp_source import miniapp_source
 
 INDEX = Path(__file__).resolve().parents[1] / "mini_app" / "index.html"
 
 
 def _render_src() -> str:
-    html = INDEX.read_text(encoding="utf-8")
+    html = miniapp_source()
     m = re.search(r"function renderBcAbList\(items\)\s*\{.*?\n\}", html, re.DOTALL)
     assert m, "renderBcAbList не найдена"
     return m.group(0)

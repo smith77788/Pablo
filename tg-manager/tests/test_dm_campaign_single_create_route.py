@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import ast
 import pathlib
+from tests.miniapp_source import miniapp_source
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 _LAYER = sorted((ROOT / "services").glob("mini_app*.py"))
@@ -70,5 +71,5 @@ def test_probe_sees_a_second_creator():
 
 
 def test_screen_creates_through_the_live_route():
-    html = (ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+    html = miniapp_source()
     assert "api('/api/miniapp/dm_campaigns', {\n      method:'POST'" in html

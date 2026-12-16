@@ -13,9 +13,10 @@ import os
 import re
 
 from services.organism.digest import compose_digest
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-HTML = open(os.path.join(ROOT, "mini_app", "index.html"), encoding="utf-8").read()
+HTML = miniapp_source()
 # Часть экранов вынесена в mini_app/screens/*.js — цель перехода может жить там.
 import glob
 ALL_JS = HTML + "\n".join(

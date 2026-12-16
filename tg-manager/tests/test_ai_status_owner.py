@@ -14,6 +14,7 @@ import re
 
 from services import ai_providers, mini_app_api
 from tests.miniapp_source import api_source
+from tests.miniapp_source import miniapp_source
 
 _HTML = os.path.join(os.path.dirname(__file__), "..", "mini_app", "index.html")
 
@@ -46,7 +47,7 @@ def test_owner_endpoints_registered_and_scoped():
 
 
 def test_ui_ai_status_block_wired():
-    html = open(_HTML, encoding="utf-8").read()
+    html = miniapp_source()
     assert 'id="aiStatusBox"' in html, "нет контейнера статуса AI на экране авто-ответов"
     for fn in ("function loadAiStatus", "async function testAi"):
         assert fn in html, f"нет JS {fn}"

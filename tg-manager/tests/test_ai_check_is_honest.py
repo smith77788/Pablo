@@ -21,6 +21,7 @@ import anthropic
 
 import services.ai_claude as ai_claude
 import services.ai_providers as ai_providers
+from tests.miniapp_source import miniapp_source
 
 _HTML = os.path.join(os.path.dirname(__file__), "..", "mini_app", "index.html")
 
@@ -118,7 +119,7 @@ def test_admin_screen_uses_the_shared_check():
 
 
 def test_status_box_shows_claude_row():
-    html = open(_HTML, encoding="utf-8").read()
+    html = miniapp_source()
     m = re.search(r"async function loadAiStatus\(\)\s*\{(.*?)\n\}", html, re.DOTALL)
     assert m and "d.claude" in m.group(1), (
         "при одном ключе Claude блок статуса пустой — нужна строка Claude")

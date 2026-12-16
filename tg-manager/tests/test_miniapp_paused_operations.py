@@ -32,6 +32,7 @@ from aiohttp import web
 
 from services import mini_app_api
 from tests.miniapp_source import api_source
+from tests.miniapp_source import miniapp_source
 
 
 def _api_src() -> str:
@@ -39,7 +40,7 @@ def _api_src() -> str:
 
 
 def _index_html() -> str:
-    return (Path(__file__).resolve().parents[1] / "mini_app" / "index.html").read_text("utf-8")
+    return miniapp_source()
 
 
 # ── Фиктивный пул и запрос ───────────────────────────────────────────────────

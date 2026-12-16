@@ -5,6 +5,7 @@ import ast
 import os
 from services import op_worker
 from tests.miniapp_source import api_function, api_source
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -85,7 +86,7 @@ def test_deploy_endpoint_goes_through_bus():
 
 
 def test_frontend_deploy_button():
-    html = open(os.path.join(ROOT, "mini_app", "index.html"), encoding="utf-8").read()
+    html = miniapp_source()
     assert "function deployNet" in html
     assert "/deploy'" in html or '/deploy"' in html
     assert "import('/miniapp/network_deploy_plan.js')" in html

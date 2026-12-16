@@ -7,9 +7,9 @@ Telegram по @username (openTgUser → tg.openTelegramLink).
 from __future__ import annotations
 
 import pathlib
+from tests.miniapp_source import miniapp_source
 
-HTML = (pathlib.Path(__file__).resolve().parent.parent
-        / "mini_app" / "index.html").read_text(encoding="utf-8")
+HTML = miniapp_source()
 
 
 def _window(marker_start: str, size: int = 16000) -> str:

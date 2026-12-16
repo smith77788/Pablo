@@ -11,10 +11,11 @@ import os
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 from tests.miniapp_source import js_function
+from tests.miniapp_source import miniapp_source
 
 
 def test_stats_tiles_are_clickable():
-    html = open(os.path.join(ROOT, "mini_app", "index.html"), encoding="utf-8").read()
+    html = miniapp_source()
     body = js_function("openAdminStats")
     # Юзеры/Подписки → список пользователей; операции → экран операций
     assert "openAdminUsers()" in body, "плитки юзеров/подписок не кликабельны"

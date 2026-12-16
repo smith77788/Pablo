@@ -30,6 +30,7 @@ os.environ.setdefault("MINIAPP_SIGNING_KEY", "x" * 40)
 from aiohttp import web                                    # noqa: E402
 
 from services import mini_app_api                          # noqa: E402
+from tests.miniapp_source import miniapp_source
 
 
 class _Pool:
@@ -232,8 +233,7 @@ def test_chat_warmup_is_silent_when_nothing_was_dropped(monkeypatch):
 def test_both_screens_print_the_remainder():
     import pathlib
 
-    ui = (pathlib.Path(__file__).resolve().parents[1]
-          / "mini_app" / "index.html").read_text(encoding="utf-8")
+    ui = miniapp_source()
     i = ui.index("Запущена проверка")
     assert "r.truncated" in ui[i - 600:i + 300], "экран молчит про непроверенные номера"
     j = ui.index("Разогрев запущен")

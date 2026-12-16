@@ -6,8 +6,9 @@
 """
 import re
 from pathlib import Path
+from tests.miniapp_source import miniapp_source
 
-INDEX = (Path(__file__).resolve().parents[1] / "mini_app/index.html").read_text(encoding="utf-8")
+INDEX = miniapp_source()
 
 
 def _fn(name):

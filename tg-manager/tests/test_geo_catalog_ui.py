@@ -1,6 +1,7 @@
 """Exercise the real paginated picker JavaScript with a minimal browser adapter."""
 import subprocess
 from pathlib import Path
+from tests.miniapp_source import miniapp_source
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -72,7 +73,7 @@ assert.equal(element('gpCreateSummary').textContent,'Городов: 2 · на �
 
 
 def test_creation_always_sends_explicit_catalog_selection():
-    html = (ROOT / 'mini_app/index.html').read_text()
+    html = miniapp_source()
     guard = (ROOT / 'mini_app/factory_confirm.js').read_text()
     assert 'cities:()=>gpSelectedCitySlugs()' in html
     assert 'payload.preset_cities = chosen;' in guard

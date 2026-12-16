@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import os
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -38,7 +39,7 @@ def test_push_endpoint_submits_contacts_push_for_whole_fleet():
 
 
 def test_frontend_has_push_button_and_function():
-    html = _src("mini_app/index.html")
+    html = miniapp_source()
     assert "pushContactsToFleet()" in html
     assert "async function pushContactsToFleet(" in html
     assert "/api/miniapp/uch/push" in html

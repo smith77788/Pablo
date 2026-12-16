@@ -6,6 +6,7 @@ import json
 import os
 
 from services.contacts_hub import repository as repo
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -79,7 +80,7 @@ def test_backend_endpoints_and_saved_id_wired():
 
 
 def test_frontend_saved_segments_ui():
-    ui = open(os.path.join(ROOT, "mini_app", "index.html"), encoding="utf-8").read()
+    ui = miniapp_source()
     assert "function saveCurrentSegment" in ui and "function openSavedSegments" in ui
     assert "segmentActFromSaved" in ui and 'id="s-segments"' in ui
     # действие из сохранённого сегмента шлёт saved_segment_id

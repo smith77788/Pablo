@@ -22,10 +22,11 @@ import inspect
 from pathlib import Path
 
 from services import op_worker, strike_engine
+from tests.miniapp_source import miniapp_source
 
 _SVC = Path(__file__).resolve().parent.parent / "services"
 _PROT = (_SVC / "mini_app_protection.py").read_text(encoding="utf-8")
-_HTML = (Path(__file__).resolve().parent.parent / "mini_app" / "index.html").read_text(encoding="utf-8")
+_HTML = miniapp_source()
 
 
 def test_status_exposes_fleet_and_mailboxes():

@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import pathlib
 import re
+from tests.miniapp_source import miniapp_source
 
-HTML = (pathlib.Path(__file__).resolve().parents[1] / "mini_app" / "index.html").read_text("utf-8")
+HTML = miniapp_source()
 
 
 def test_bot_factory_has_geo_bridge_button():

@@ -16,10 +16,11 @@ from __future__ import annotations
 from pathlib import Path
 
 from services.mini_app_protection import strike_metrics, strike_why
+from tests.miniapp_source import miniapp_source
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC = (ROOT / "services" / "mini_app_protection.py").read_text(encoding="utf-8")
-HTML = (ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+HTML = miniapp_source()
 
 
 def test_skipped_spambot_escalation_is_not_reported_as_done():

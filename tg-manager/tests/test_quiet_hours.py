@@ -16,7 +16,7 @@ import os
 from database import db
 from services import quiet_hours as qh
 
-from tests.miniapp_source import api_source, miniapp_html
+from tests.miniapp_source import api_source, miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UTC = dt.timezone.utc
@@ -193,7 +193,7 @@ def test_wired_everywhere():
     assert '_resilient("quiet_hours", _quiet_hours.run, pool, bot)' in main
     src = api_source()
     assert '"quiet_enabled" in data' in src and "notification_held" in src
-    html = miniapp_html()
+    html = miniapp_source()
     assert 'id="set-quiet"' in html and 'id="set-quiet-window"' in html
     assert "resolvedOptions().timeZone" in html
     bm = open(os.path.join(ROOT, "bot", "handlers", "botmother_menu.py"), encoding="utf-8").read()

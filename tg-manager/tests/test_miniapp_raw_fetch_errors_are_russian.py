@@ -21,12 +21,13 @@ import tempfile
 from pathlib import Path
 
 import pytest
+from tests.miniapp_source import app_html
 
 INDEX = Path(__file__).resolve().parents[1] / "mini_app" / "index.html"
 
 
 def _fn(name: str) -> str:
-    src = INDEX.read_text("utf-8")
+    src = app_html()
     m = re.search(r"^(?:async )?function " + re.escape(name) + r"\s*\(", src, re.M)
     assert m, f"функция {name} не найдена"
     pd, k = 0, m.end() - 1
@@ -81,7 +82,7 @@ console.log(JSON.stringify(cases));
 
 def test_the_three_raw_paths_use_the_shared_rule():
     """Иначе правило снова разойдётся по местам и где-то отстанет."""
-    src = INDEX.read_text("utf-8")
+    src = app_html()
     assert src.count("function _errText(") == 1
     # Считаем именно места выброса: сама подпись функции тоже содержит
     # "_errText(r," и давала лишнюю единицу.

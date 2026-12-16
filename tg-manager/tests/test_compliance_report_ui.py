@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 from tests.miniapp_source import api_function, api_source
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -12,7 +13,7 @@ def _api():
 
 
 def _html():
-    return open(os.path.join(ROOT, "mini_app", "index.html"), encoding="utf-8").read()
+    return miniapp_source()
 
 
 def test_overview_includes_signed_report():

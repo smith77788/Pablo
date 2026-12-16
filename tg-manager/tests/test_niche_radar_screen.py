@@ -10,13 +10,13 @@ from __future__ import annotations
 
 import pathlib
 
-from tests.miniapp_source import js_function, miniapp_html
+from tests.miniapp_source import js_function, miniapp_source
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 
 def test_the_screen_exists_and_is_a_tab_of_the_growth_module():
-    html = miniapp_html()
+    html = miniapp_source()
     for el in ('id="s-niche"', 'id="s-niche-assets"', 'id="nrList"', 'id="nrAssets"',
                'id="nrPresenceBtn"', 'id="nrKeywords"', 'id="nrTone"'):
         assert el in html, el
@@ -107,7 +107,7 @@ def test_chat_warmup_has_a_tile_in_the_catalogue():
     Каталог «Все функции» и боковое меню строятся из ПЛИТОК экрана «Разделы»:
     без плитки экран не показывается нигде (CLAUDE.md).
     """
-    html = miniapp_html()
+    html = miniapp_source()
     assert '<div class="mgmt-tile-lbl">Разогрев чата</div>' in html
     i = html.index('<div class="mgmt-tile-lbl">Разогрев чата</div>')
     assert 'onclick="openChatWarmup()"' in html[i - 300:i]
@@ -121,7 +121,7 @@ def test_any_own_chat_can_be_warmed_up_in_one_tap():
     чата, не только у находок радара. Запуск один на все места — иначе второй
     экран рано или поздно разойдётся с первым.
     """
-    html = miniapp_html()
+    html = miniapp_source()
     assert "🔥 Разогрев флотом" in html, "в карточке чата нет кнопки разогрева"
     assert "startChatWarmup(" in html
     # Каналу разогрев не предлагается: флоту там писать негде.
@@ -158,7 +158,7 @@ def test_chat_opened_from_account_dialogs_can_be_warmed_up_too():
     канала: в личке и у бота разогревать нечего, а мёртвая кнопка хуже её
     отсутствия.
     """
-    html = miniapp_html()
+    html = miniapp_source()
     hdr = html[html.index('id="s-accchat"'):]
     hdr = hdr[:hdr.index('class="sub-sb"')]   # вся шапка экрана консоли чата
     assert 'id="achat-warm"' in hdr, "в шапке консоли чата нет кнопки разогрева"

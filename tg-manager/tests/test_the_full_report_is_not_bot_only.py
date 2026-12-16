@@ -34,9 +34,9 @@ import sys  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from miniapp_source import (  # noqa: E402
-    api_function, api_source, miniapp_html)
+    api_function, api_source, miniapp_source)
 
-HTML = miniapp_html()
+HTML = miniapp_source()
 WORKER = open(os.path.join(ROOT, "services", "op_worker.py"),
               encoding="utf-8").read()
 OPS = open(os.path.join(ROOT, "services", "mini_app_operations.py"),

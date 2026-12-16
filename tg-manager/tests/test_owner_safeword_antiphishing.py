@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 
 from services import owner_safeword as sw
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -55,6 +56,6 @@ def test_routes_and_frontend_are_wired():
     snap = _src("tests/miniapp_routes_snapshot.txt")
     assert "POST /api/miniapp/owner/safeword" in snap
 
-    html = _src("mini_app/index.html")
+    html = miniapp_source()
     assert "function ownSafewordHtml" in html and "ownSafewordSet" in html
     assert "shieldSafewordNudge" in html and "safeword_suggested" in html

@@ -20,10 +20,10 @@ import re
 import subprocess
 from pathlib import Path
 
-from tests.miniapp_source import api_function, miniapp_html
+from tests.miniapp_source import api_function, app_html, js_function
 
 ROOT = Path(__file__).resolve().parent.parent
-HTML = miniapp_html()
+HTML = app_html()
 
 
 def _fn(name: str) -> str:
@@ -57,7 +57,10 @@ def test_the_button_is_in_the_expanded_row():
 
 
 def test_outcomes_are_russian_and_unknown_is_not_hidden():
-    js = (HTML[HTML.index("const PHYS_OUTCOME_RU"):HTML.index("function _physOutcomeColor")]
+    # Словарь живёт в странице, функция — в модуле главного скрипта
+    # (screens/app_content_graph.js): берём каждый по его границам.
+    start = HTML.index("const PHYS_OUTCOME_RU")
+    js = (HTML[start:HTML.index("};", start) + 2] + "\n" + js_function("_physOutcomeRu")
           + "\nconsole.log(JSON.stringify([_physOutcomeRu('flood_wait'),"
             "_physOutcomeRu('done'), _physOutcomeRu('failed'),"
             "_physOutcomeRu('whatever'), _physOutcomeRu('')]));")

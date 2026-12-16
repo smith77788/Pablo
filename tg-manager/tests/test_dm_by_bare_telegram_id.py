@@ -24,6 +24,7 @@ import pytest
 
 from services import account_manager, op_worker
 from services.dm_engine import classify_send_result
+from tests.miniapp_source import miniapp_source
 
 _ROOT = pathlib.Path(__file__).resolve().parent.parent
 _TG_ID = 5422366449
@@ -390,7 +391,7 @@ def test_zero_hash_answer_is_used(_client):
 # ── Мини-апп ────────────────────────────────────────────────────────────────
 
 def test_profile_button_is_not_a_dead_tg_link():
-    html = (_ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+    html = miniapp_source()
     assert 'href="tg://user?id=' not in html, (
         "ссылка tg://user?id= из мини-аппа не открывается — профиль по ID "
         "должен идти через /tg_profile")

@@ -19,6 +19,7 @@ import pathlib
 
 from services.dm_engine import classify_send_result
 from tests.miniapp_source import api_function, api_source, js_function
+from tests.miniapp_source import miniapp_source
 
 _ROOT = pathlib.Path(__file__).resolve().parent.parent
 _OP_WORKER = _ROOT / "services" / "op_worker.py"
@@ -208,6 +209,6 @@ def test_api_validates_and_forwards_cap():
 
 
 def test_ui_exposes_cap():
-    ui = (_ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+    ui = miniapp_source()
     assert 'id="daPerAcc"' in ui
     assert "per_account_cap" in ui

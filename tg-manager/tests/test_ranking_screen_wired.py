@@ -14,6 +14,7 @@ from pathlib import Path
 
 from services import mini_app_ranking
 from tests.miniapp_routes import registered_routes
+from tests.miniapp_source import miniapp_source
 
 _HTML = os.path.join(os.path.dirname(__file__), "..", "mini_app", "index.html")
 
@@ -27,7 +28,7 @@ def _defined(html: str, name: str) -> bool:
 
 
 def test_ranking_screen_functions_defined():
-    html = open(_HTML, encoding="utf-8").read()
+    html = miniapp_source()
     for fn in ("openRanking", "filterRanking", "openRankingAddModal",
                "submitRankingAdd"):
         assert _defined(html, fn), f"JS-функция {fn} экрана Рейтинг должна быть определена"

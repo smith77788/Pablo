@@ -16,6 +16,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from services import account_warmer as aw
+from tests.miniapp_source import app_html, js_function
 
 
 class _Ctx:
@@ -159,11 +160,10 @@ def test_chat_warmup_takes_several_chats_at_once():
 
     import pytest
 
-    html = open(os.path.join(os.path.dirname(__file__), "..", "mini_app", "index.html"),
-                encoding="utf-8").read()
+    html = app_html()
     m = re.search(r"function _cwChats\(raw\)\{.*?\n\}", html, re.S)
     assert m, "нет разбора нескольких чатов"
-    body = html[html.index("async function cwStart(){"):html.index("let CW_DETAIL_ID = 0;")]
+    body = js_function("cwStart")
     assert "for (const chat of chats)" in body and "/api/miniapp/chatwarmup/session" in body
     if not shutil.which("node"):
         pytest.skip("нет node")

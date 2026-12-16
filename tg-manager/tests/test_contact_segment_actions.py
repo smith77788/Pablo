@@ -6,6 +6,7 @@ mini_app_api не импортируется в песочнице — пров�
 from __future__ import annotations
 
 import os
+from tests.miniapp_source import miniapp_source
 
 
 # Весь API-слой мини-аппа: ручки контактов вынесены из 25-тысячестрочного
@@ -79,7 +80,7 @@ def test_conservative_defaults():
 
 
 def test_frontend_segment_controls():
-    ui = _read("mini_app/index.html")
+    ui = miniapp_source()
     # оси фильтра: пол + CRM-стадия
     assert "toggleGenderFilter" in ui and 'class="chip contact-gender"' in ui
     assert "toggleStageFilter" in ui and 'class="chip contact-stage"' in ui
