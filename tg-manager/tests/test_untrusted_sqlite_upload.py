@@ -43,12 +43,17 @@ def test_generated_column_bomb_does_not_inflate_the_process(tmp_path):
     assert len(data) < 64 * 1024
     blob = tmp_path / "blob.db"
     blob.write_bytes(data)
+    # Пик памяти — VmHWM своего адресного пространства из /proc. Не ru_maxrss:
+    # он переживает fork/exec, и ребёнок большого процесса pytest в CI сообщал
+    # пик родителя (2771 МБ при честных ~60 МБ своих).
     probe = textwrap.dedent("""
-        import resource, sys
+        import sys
         from services import document_reader as dr
         doc = dr.read_document("upload.db", open(sys.argv[1], "rb").read())
         print(doc["kind"], doc["tables"])
-        print(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024)
+        with open("/proc/self/status") as fh:
+            hwm = next(l for l in fh if l.startswith("VmHWM:"))
+        print(int(hwm.split()[1]) // 1024)
     """)
     out = subprocess.run([sys.executable, "-c", probe, str(blob)], cwd=ROOT,
                          capture_output=True, text=True, timeout=120)
