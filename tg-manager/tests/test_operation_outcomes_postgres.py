@@ -81,7 +81,8 @@ async def _scenario(monkeypatch):
                 status, res = await get("/log.csv", outcome="not_found,privacy_restricted")
                 rows = list(csv.DictReader(io.StringIO((await res.text()).lstrip("﻿"))))
                 assert status == 200
-                assert [(r["Цель"], r["Код итога"]) for r in rows] == [
+                # CSV защищает ячейки, начинающиеся с @, апострофом.
+                assert [(r["Цель"].lstrip("'"), r["Код итога"]) for r in rows] == [
                     ("@gone", "not_found"), ("@closed", "privacy_restricted")]
                 assert rows[0]["Итог"]
                 assert (await get("/log.csv", outcome="bogus"))[0] == 400
