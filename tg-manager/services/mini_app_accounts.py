@@ -1579,6 +1579,127 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("account_delete uid=%d acc=%d", uid, acc_id)
             return _err(_INTERNAL_ERROR, 500)
 
+    async def _export_tdata(request: web.Request, uid: int,
+                            acc_id: int) -> web.Response | dict:
+        """Сессия аккаунта → папка tdata Telegram Desktop (ZIP).
+
+        Это тот же полный вход в аккаунт, что и строка сессии, поэтому и дверь
+        та же: обязательный код Infragram, журнал КАЖДОЙ попытки (без записи в
+        журнал архив не отдаём) и сигнал владельцу. Архив уходит документом в
+        чат владельца с ботом — в мобильном Telegram скачивание из мини-аппа
+        ненадёжно; если бот отправить не смог, архив отдаётся в ответе.
+
+        Один ключ с двух адресов Telegram считает угоном и отзывает навсегда
+        (AUTH_KEY_DUPLICATED), поэтому по умолчанию аккаунт ставится на паузу
+        в Infragram до того, как архив попадёт к владельцу.
+        """
+        import base64 as _b64
+
+        from database.db import record_manual_action
+        from services import owner_guard
+        from services.tdata_writer import account_from_string_session, tdata_zip
+
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        pause = bool((body or {}).get("pause", True))
+        passcode = str((body or {}).get("passcode") or "")
+        if len(passcode) > 64:
+            return _err("Локальный пароль tdata — не длиннее 64 символов", 400)
+
+        async def _audit(result: str, error_msg: str | None = None,
+                         *, required: bool = False) -> None:
+            await record_manual_action(
+                pool, uid, "tdata_export", target=str(acc_id),
+                result=result, error_msg=error_msg, require_audit=required)
+
+        if not await owner_guard.has_pin(pool, uid):
+            await _audit("denied", "код Infragram не настроен")
+            return _json_resp({
+                "error": "Выгрузка tdata доступна только с кодом Infragram. "
+                         "Настройте код в разделе «Мои входы» и повторите.",
+                "need_pin_setup": True}, status=403)
+        gate = await require_owner_pin(request, pool, uid, mandatory=True)
+        if gate is not None:
+            await _audit("denied", "код Infragram не подтверждён")
+            return gate
+        from database import db as _db
+        row = await _safe_fetchrow(pool,
+            _db.telethon_accounts_query("a.id=$1 AND a.owner_id=$2",
+                                        "a.tg_user_id"), acc_id, uid)
+        if not row or not row["session_str"]:
+            return _err("Сессия недоступна", 404)
+        if not row["tg_user_id"]:
+            return _err("У аккаунта ещё не известен id в Telegram — запустите "
+                        "проверку аккаунта и повторите", 409)
+        from services.token_vault import _MARKER, decrypt_token
+        sess = decrypt_token(row["session_str"])
+        if not sess or sess.startswith(_MARKER):
+            await _audit("error", "сессия не расшифровалась")
+            return _err("Сессия недоступна: не удалось расшифровать", 409)
+        try:
+            archive = tdata_zip(
+                [account_from_string_session(sess, int(row["tg_user_id"]))], passcode)
+        except ValueError as exc:
+            await _audit("error", str(exc)[:200])
+            return _err(str(exc), 409)
+        try:
+            await _audit("success", required=True)
+        except Exception:
+            log.exception("tdata_export audit uid=%d acc=%d", uid, acc_id)
+            return _err("Выгрузка отклонена: не удалось записать её в журнал. "
+                        "Попробуйте позже.", 503)
+        paused = False
+        if pause:
+            try:
+                await pool.execute(
+                    "UPDATE tg_accounts SET is_active=FALSE WHERE id=$1 AND owner_id=$2",
+                    acc_id, uid)
+                paused = True
+            except Exception:
+                log.warning("tdata_export: пауза не поставлена acc=%d", acc_id,
+                            exc_info=True)
+        log.warning("tdata_export: владелец %d выгрузил tdata аккаунта %d", uid, acc_id)
+        phone = row.get("phone") or f"#{acc_id}"
+        alert_owner_drain(pool, uid, "export_session", phone)
+        digits = "".join(ch for ch in str(phone) if ch.isdigit()) or str(acc_id)
+        filename = f"tdata_{digits}.zip"
+        sent = await _send_owner_document(
+            uid, archive, filename,
+            "🗂 tdata аккаунта " + str(phone) + ". Распакуйте рядом с Telegram "
+            "Desktop (папка tdata). " + ("Аккаунт поставлен на паузу в Infragram — "
+            "не включайте его, пока он открыт в Telegram Desktop." if paused else
+            "Не держите аккаунт включённым в Infragram, пока он открыт в Telegram "
+            "Desktop: один ключ с двух адресов Telegram отзывает."))
+        # Тело ответа собирает account_action литералом: поля ответа видны
+        # проверкам «экран читает только то, что сервер отдаёт».
+        return {"sent": sent, "paused": paused, "filename": filename,
+                "zip_b64": None if sent else _b64.b64encode(archive).decode()}
+
+    async def _send_owner_document(uid: int, data: bytes, filename: str,
+                                   caption: str) -> bool:
+        """Документ владельцу в чат с ботом. False — не удалось (нет токена,
+        владелец не запускал бота, сеть)."""
+        try:
+            from aiogram import Bot
+            from aiogram.types import BufferedInputFile
+            from services import mini_app_api as _mapi
+            token = _mapi._bot_token()
+            if not token:
+                return False
+            bot = Bot(token)
+            try:
+                await bot.send_document(
+                    uid, BufferedInputFile(data, filename=filename),
+                    caption=caption[:1000], request_timeout=60)
+            finally:
+                await bot.session.close()
+            return True
+        except Exception:
+            log.warning("tdata_export: документ не отправлен uid=%d", uid, exc_info=True)
+            return False
+
     async def account_action(request: web.Request) -> web.Response:
         """Операция от имени одного аккаунта: scan | leave_all.
         Маппится на существующие op_type (scan_owned_resources / leave_all_chats)."""
@@ -1670,6 +1791,12 @@ def setup_routes(app: web.Application, pool) -> None:
                         uid, acc_id)
             alert_owner_drain(pool, uid, "export_session", row.get("phone") or f"#{acc_id}")
             return _json_resp({"ok": True, "session": sess})
+        elif act == "export_tdata":
+            res = await _export_tdata(request, uid, acc_id)
+            if isinstance(res, web.Response):
+                return res
+            return _json_resp({"ok": True, "sent": res["sent"], "paused": res["paused"],
+                               "filename": res["filename"], "zip_b64": res["zip_b64"]})
         elif act == "reauth":
             # Переавторизация требует ОДНОРАЗОВЫЙ КОД из Telegram (вводится вручную) —
             # фоновой операцией невозможно. Раньше ставился фантомный op reauth_account
@@ -2468,6 +2595,7 @@ def setup_routes(app: web.Application, pool) -> None:
             system_lang_code=info.get("system_lang_code"),
             proxy_id=pid, override_proxy=bool(pid), auto_proxy=True,
             twofa_password=info.get("twofa_password"),
+            api_id=info.get("api_id"),
         )
         return acc_id
 
@@ -2678,8 +2806,13 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("account_add_qr_2fa uid=%s", uid)
             return _err("Не удалось подтвердить 2FA", 400)
 
-    async def _multipart_file_and_proxy(request, max_bytes: int):
-        """Достать (file_bytes, filename, proxy_id) из multipart-запроса."""
+    async def _multipart_file_and_proxy(request, max_bytes: int,
+                                        extra: dict | None = None):
+        """Достать (file_bytes, filename, proxy_id) из multipart-запроса.
+
+        `extra` — сюда кладётся необязательная часть `json` (данные
+        подключения к `.session`), если вызывающий её ждёт.
+        """
         reader = await request.multipart()
         file_bytes = b""
         filename = ""
@@ -2690,18 +2823,27 @@ def setup_routes(app: web.Application, pool) -> None:
                 file_bytes = await read_upload(part, max_bytes)
             elif part.name == "proxy_id":
                 proxy_id = (await read_upload_text(part)).strip() or None
+            elif part.name == "json" and extra is not None:
+                extra["json"] = await read_upload(part, 64 * 1024)
         return file_bytes, filename, proxy_id
 
     async def account_add_session_file(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid: return _err("Unauthorized", 401)
         try:
-            file_bytes, filename, proxy_id = await _multipart_file_and_proxy(request, 20 * 1024 * 1024)
+            extra: dict = {}
+            file_bytes, filename, proxy_id = await _multipart_file_and_proxy(
+                request, 20 * 1024 * 1024, extra)
             if not file_bytes:
                 return _err("Файл сессии не получен", 400)
             from services import account_manager as am
+            if file_bytes[:4] == b"PK\x03\x04":
+                # ZIP пар `.session` + `.json` — как партия tdata.
+                return await _persist_batch(uid, proxy_id, await asyncio.wait_for(
+                    am.import_session_pairs_from_zip(file_bytes), timeout=240))
             session_str, info = await asyncio.wait_for(
-                am.import_from_session_file(file_bytes, filename), timeout=60)
+                am.import_from_session_file(file_bytes, filename,
+                                            extra.get("json")), timeout=60)
             pid, _ = await _resolve_proxy_url(uid, proxy_id)
             acc_id = await _persist_login(uid, session_str, info, pid)
             return _json_resp({"ok": True, "account_id": acc_id, "username": info.get("username")})
@@ -2712,6 +2854,36 @@ def setup_routes(app: web.Application, pool) -> None:
         except Exception:
             log.exception("account_add_session_file uid=%s", uid)
             return _err("Не удалось импортировать .session", 400)
+
+    async def _persist_batch(uid: int, proxy_id, res: dict) -> web.Response:
+        """Сохранить партию аккаунтов (tdata или пары .session+.json)."""
+        accounts = res.get("accounts") or []
+        conv_errors = res.get("errors") or []
+        if not accounts:
+            _why = "; ".join(conv_errors[:3]) or "аккаунты не найдены"
+            return _err(f"Не удалось импортировать ни одного аккаунта: {_why}", 400)
+        pid, _ = await _resolve_proxy_url(uid, proxy_id)
+        added: list[int] = []
+        add_errors: list[str] = []
+        for session_str, info in accounts:
+            try:
+                # pid=None → _persist_login сам разложит по живым прокси
+                # (один аккаунт на прокси) — это и есть «Авто» со скрина.
+                acc_id = await _persist_login(uid, session_str, info, pid)
+                added.append(acc_id)
+            except Exception as _pe:
+                # Причину отказа двери (лимит тарифа) не режем — это текст
+                # для человека; техническое исключение — коротко.
+                _why = str(_pe) if isinstance(_pe, ValueError) else str(_pe)[:80]
+                add_errors.append(f"{info.get('phone') or info.get('username') or '—'}: {_why}")
+        errors = (conv_errors + add_errors)[:8]
+        return _json_resp({
+            "ok": bool(added),
+            "added": len(added),
+            "found": res.get("found", len(accounts)),
+            "account_id": added[0] if added else None,
+            "errors": errors,
+        })
 
     async def account_add_tdata(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -2727,33 +2899,7 @@ def setup_routes(app: web.Application, pool) -> None:
             # каждый). Импортируем ВСЕ: битая папка/сессия не рушит партию.
             res = await asyncio.wait_for(
                 am.import_tdata_accounts_from_zip_bytes(file_bytes), timeout=240)
-            accounts = res.get("accounts") or []
-            conv_errors = res.get("errors") or []
-            if not accounts:
-                _why = "; ".join(conv_errors[:3]) or "аккаунты не найдены"
-                return _err(f"Не удалось импортировать ни одного аккаунта: {_why}", 400)
-            pid, _ = await _resolve_proxy_url(uid, proxy_id)
-            added: list[int] = []
-            add_errors: list[str] = []
-            for session_str, info in accounts:
-                try:
-                    # pid=None → _persist_login сам разложит по живым прокси
-                    # (один аккаунт на прокси) — это и есть «Авто» со скрина.
-                    acc_id = await _persist_login(uid, session_str, info, pid)
-                    added.append(acc_id)
-                except Exception as _pe:
-                    # Причину отказа двери (лимит тарифа) не режем — это текст
-                    # для человека; техническое исключение — коротко.
-                    _why = str(_pe) if isinstance(_pe, ValueError) else str(_pe)[:80]
-                    add_errors.append(f"{info.get('phone') or info.get('username') or '—'}: {_why}")
-            errors = (conv_errors + add_errors)[:8]
-            return _json_resp({
-                "ok": bool(added),
-                "added": len(added),
-                "found": res.get("found", len(accounts)),
-                "account_id": added[0] if added else None,
-                "errors": errors,
-            })
+            return await _persist_batch(uid, proxy_id, res)
         except ValueError as ve:
             return _err(str(ve), 400)
         except ImportError:

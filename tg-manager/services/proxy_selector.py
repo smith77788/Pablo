@@ -594,18 +594,27 @@ async def check_proxy_health(proxy_url: str, action_type: str = "default") -> di
             # from_url падает и прокси всегда «мёртв»). Passthrough для plaintext.
             from services.token_vault import decrypt_token
 
-            socks_module = _il.import_module("aiohttp_socks")
-            ProxyConnector = getattr(socks_module, "ProxyConnector")
-            connector = ProxyConnector.from_url(decrypt_token(proxy_url))
-            t0 = _time.monotonic()
-            async with aiohttp.ClientSession(connector=connector) as _sess:
-                async with _sess.get(
-                    "https://api.telegram.org",
-                    timeout=aiohttp.ClientTimeout(total=10),
-                    ssl=False,  # ssl=False намеренно: проверяем ЗАВЕДОМО недоверенный публичный прокси (не боевой API)
-                ) as resp:
-                    latency_ms = int((_time.monotonic() - t0) * 1000)
-                    alive = resp.status < 500
+            _plain = decrypt_token(proxy_url)
+            from services.mtproxy_probe import is_mtproto
+            if is_mtproto(_plain):
+                # MTProxy проверяется своим обменом (probe_proxy пишет итог в
+                # infra_memory сам), HTTP через него не пройдёт.
+                _res = await probe_proxy(proxy_url)
+                alive = bool(_res.get("ok"))
+                latency_ms = int(_res.get("latency_ms") or 0)
+            else:
+                socks_module = _il.import_module("aiohttp_socks")
+                ProxyConnector = getattr(socks_module, "ProxyConnector")
+                connector = ProxyConnector.from_url(_plain)
+                t0 = _time.monotonic()
+                async with aiohttp.ClientSession(connector=connector) as _sess:
+                    async with _sess.get(
+                        "https://api.telegram.org",
+                        timeout=aiohttp.ClientTimeout(total=10),
+                        ssl=False,  # ssl=False намеренно: проверяем ЗАВЕДОМО недоверенный публичный прокси (не боевой API)
+                    ) as resp:
+                        latency_ms = int((_time.monotonic() - t0) * 1000)
+                        alive = resp.status < 500
             # Record real result in infra_memory so future calls use it
             record_proxy_result(proxy_url, action_type, alive, latency_ms=float(latency_ms))
             score = get_proxy_score(proxy_url, action_type)
@@ -665,6 +674,14 @@ async def probe_proxy(proxy_url: str, timeout: float = 10.0) -> dict:
         from services.token_vault import decrypt_token
 
         plain_url = decrypt_token(proxy_url)
+        from services.mtproxy_probe import is_mtproto, probe_mtproxy
+        if is_mtproto(plain_url):
+            # MTProxy не туннель: HTTP через него не пройдёт — проверяем
+            # настоящим MTProto-обменом, как подключится аккаунт.
+            res = await probe_mtproxy(plain_url, timeout=timeout)
+            record_proxy_result(proxy_url, "default", bool(res.get("ok")),
+                                latency_ms=float(res.get("latency_ms") or 0))
+            return res
         ProxyConnector = getattr(_il.import_module("aiohttp_socks"), "ProxyConnector")
         connector = ProxyConnector.from_url(plain_url)
         t0 = _t.monotonic()
