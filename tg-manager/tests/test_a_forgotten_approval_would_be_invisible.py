@@ -1,6 +1,6 @@
 """Гейт подтверждения не подключён — и подключать его придётся вместе с глазами.
 
-ЧТО ЕСТЬ СЕЙЧАС. `database/db.py::enqueue_op_with_approval` ставит операцию в
+ЧТО ЕСТЬ СЕЙЧАС. `database/repos/operations.py::enqueue_op_with_approval` (реэкспорт `db.`) ставит операцию в
 `waiting_approval` при `total_items > threshold`; `bot/handlers/approval_flow.py`
 принимает нажатия «Подтвердить» и «Отмена», и его роутер подключён в `main.py`.
 Принимающий конец живой, ставящего — нет: у `enqueue_op_with_approval` нет
@@ -17,7 +17,7 @@
   'running' и то, что откладываем МЫ (есть `scheduled_for` в будущем и
   причина). У `waiting_approval` нет ни срока, ни причины, и ни под один класс
   он не попадает;
-* `database/db.py::get_pending_approvals` — ровно та функция, которая показала
+* `database/repos/operations.py::get_pending_approvals` — ровно та функция, которая показала
   бы владельцу список ожидающих, — не вызывается ниоткуда;
 * карточка с кнопками уходит один раз (и пока вообще не уходит): не нажал —
   напомнить нечему.

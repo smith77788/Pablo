@@ -60,7 +60,7 @@
   "bot/handlers/subscription.py": 106621,
   "bot/handlers/templates.py": 30725,
   "bot/handlers/topology.py": 28603,
-  "database/db.py": 393335,
+  "database/db.py": 384656,
   "database/repos/accounts.py": 39927,
   "database/repos/channels.py": 27810
  }

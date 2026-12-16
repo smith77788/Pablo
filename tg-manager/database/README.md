@@ -10,7 +10,8 @@ database/
 ├── db.py              # Connection pool, queries, schema migration
 └── repos/             # Репозитории, вынесенные из db.py
     ├── accounts.py    # tg_accounts и сетевые настройки владельца
-    └── channels.py    # managed_channels и removed_channels
+    ├── channels.py    # managed_channels и removed_channels
+    └── operations.py  # статистика операций, постановка с подтверждением
 ```
 
 `db.py` реэкспортирует каждое имя из `repos/`, поэтому `db.<имя>` и
