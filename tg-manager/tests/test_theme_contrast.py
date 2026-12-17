@@ -59,6 +59,8 @@ def _resolve(value: str, table, depth: int = 0):
     m = re.fullmatch(r"var\(--([a-z0-9-]+)\)", value)
     if m:
         return _resolve(table.get(m.group(1), ""), table, depth + 1)
+    if value == "transparent":
+        return (0.0, 0.0, 0.0, 0.0)
     m = re.fullmatch(r"#([0-9a-fA-F]{6})", value)
     if m:
         h = m.group(1)
@@ -89,19 +91,41 @@ def _table(css: str, theme: str):
 
 
 def _pairs(theme: str):
-    """[(селектор, цвет текста, цвет фона)] — правила, задающие оба цвета."""
+    """[(селектор, цвет текста, цвет фона)] — по КАЖДОМУ селектору, а не по
+    каждому правилу.
+
+    Цвет и фон одного и того же элемента сплошь и рядом объявлены в РАЗНЫХ
+    правилах: у плитки модуля `color` стоит в её основном правиле, а
+    `background:transparent` — строк на триста ниже. Пока пары собирались по
+    одному правилу, такая плитка в мерку не попадала вовсе, и обход нашёл её
+    первым: значок 📜 цвета `--c-amber` давал на белом 2,28:1.
+    """
     css = _styles()
     table = _table(css, theme)
-    out = []
+    decl = {}
     for sel, body in re.findall(r"([^{}]+)\{([^{}]+)\}", css):
         fg = re.search(r"(?<![-\w])color\s*:\s*([^;!]+)", body)
         bg = re.search(r"background(?:-color)?\s*:\s*([^;!]+)", body)
-        if not fg or not bg:
+        if not fg and not bg:
             continue
-        f = _resolve(fg.group(1), table)
-        b = _resolve(bg.group(1).split(" ")[0], table)
+        for one in sel.split(","):
+            one = one.strip()
+            if not one or one.startswith("@") or one.startswith("--"):
+                continue
+            # Позже по файлу — сильнее при равной силе: так и в браузере.
+            cur = decl.setdefault(one, {})
+            if fg:
+                cur["color"] = fg.group(1)
+            if bg:
+                cur["background"] = bg.group(1).split(" ")[0]
+    out = []
+    for sel, cur in decl.items():
+        if "color" not in cur or "background" not in cur:
+            continue
+        f = _resolve(cur["color"], table)
+        b = _resolve(cur["background"], table)
         if f and b:
-            out.append((sel.strip(), f, b))
+            out.append((sel, f, b))
     return out
 
 
@@ -119,7 +143,7 @@ def test_the_pairs_are_actually_found(theme):
     pairs = _pairs(theme)
     assert len(pairs) >= 50, len(pairs)
     sels = {s for s, _, _ in pairs}
-    for need in (".b-gr", ".b-or", ".b-gy", ".btn-p"):
+    for need in (".b-gr", ".b-or", ".b-gy", ".btn-p", ".mgmt-tile-ico"):
         assert need in sels, (need, sorted(sels)[:20])
 
 
@@ -133,6 +157,43 @@ def test_text_reads_on_the_background_it_stands_on(theme):
         if k < BAR:
             bad.append(f"{sel}: {k:.2f}:1 (нужно {BAR}:1)")
     assert not bad, f"Нечитаемый текст темы {theme}:\n" + "\n".join(sorted(set(bad)))
+
+
+@pytest.mark.parametrize("theme", ["dark", "light"])
+def test_a_module_icon_reads_on_the_backdrop_it_draws_itself(theme):
+    """Значок плитки модуля сам рисует себе подложку — своим же цветом.
+
+    `.mgmt-tile-ico` держит фон прозрачным, а подложку кладёт `::after`:
+    `background:currentColor` с прозрачностью 15%. Значит цвет несёт САМ значок,
+    и порог надо брать против этой подложки, а не против карточки.
+
+    Мерка по правилам CSS сюда не достаёт: цвет приходит отдельным классом
+    (`.ico-amber{color:var(--c-amber)}`), фон — классом плитки, и в одном
+    правиле они не встречаются никогда. Поэтому правило здесь — на токенах, и
+    оно держится на одном устройстве, а не на перечне: каждый `--c-*` стоит на
+    подложке ровно того же цвета.
+    """
+    css = _styles()
+    table = _table(css, theme)
+    i = css.index(".mgmt-tile-ico::after{")
+    rule = css[i:css.index("}", i)]
+    assert "background:currentColor" in rule, (
+        "плитка больше не рисует подложку своим цветом — правило ниже "
+        "считает не то")
+    alpha = float(re.search(r"opacity:([\d.]+)", rule).group(1))
+    card = _resolve(table["bg2"], table)
+    icons = {k: v for k, v in table.items() if k.startswith("c-")}
+    assert len(icons) >= 8, sorted(icons)
+    bad = []
+    for name, raw in sorted(icons.items()):
+        c = _resolve(raw, table)
+        if not c:
+            continue
+        back = _over(c[:3], alpha, card[:3])
+        k = _contrast(c[:3], back)
+        if k < BAR:
+            bad.append(f"--{name}: {k:.2f}:1 (нужно {BAR}:1)")
+    assert not bad, f"Незаметный значок модуля в теме {theme}:\n" + "\n".join(bad)
 
 
 def test_the_check_can_actually_fail():

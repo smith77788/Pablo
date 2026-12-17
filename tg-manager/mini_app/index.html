@@ -397,9 +397,15 @@
      #3f9a32 и #c2751f давали там 2,84:1, то есть надпись плашки «🟢 Активен»
      не читалась. Порог тот же, что у обхода (3:1), и считается по настоящим
      парам «фон + текст» из этого же CSS: tests/test_theme_contrast.py. */
-  --green:#37862c;--orange:#a9661b;--purple:#956ac3;--red:#d14a59;--blue:#387dca;--teal:#3f8fa6;--purple-light:#b16de8;
-  --c-teal:#5db5c9;--c-blue:#4b9ee4;--c-violet:#b16de8;--c-amber:#e19f3e;
-  --c-rose:#df595a;--c-emerald:#6fc256;--c-cyan:#5db5c9;--c-indigo:#557eea;--c-pink:#d14a59;
+  --green:#37862c;--orange:#a9661b;--purple:#956ac3;--red:#d14a59;--blue:#387dca;--teal:#3f8fa6;--purple-light:#a666da;
+  /* Значок плитки модуля — не заливка, а обводка: `.mgmt-tile-ico` держит
+     фон прозрачным, а подложку рисует `::after` тем же цветом в 15%. То
+     есть цвет несёт САМ значок, и пастель Telegram (её значки — белый
+     глиф на залитом квадрате) на белом не читается: 📜 и 💸 давали 2,28:1,
+     изумрудный 2,20:1, бирюзовый 2,35:1. Тона затемнены до 3:1 на своей
+     подложке — порог WCAG для значка, а не для текста. */
+  --c-teal:#498d9d;--c-blue:#4088c4;--c-violet:#a666da;--c-amber:#ad7a30;
+  --c-rose:#db5758;--c-emerald:#539240;--c-cyan:#498d9d;--c-indigo:#557eea;--c-pink:#d14a59;
 }
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
 html,body{height:100%;overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI','Helvetica Neue',sans-serif;background:var(--bg);color:var(--text);font-size:var(--fs-lg);line-height:1.4;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}

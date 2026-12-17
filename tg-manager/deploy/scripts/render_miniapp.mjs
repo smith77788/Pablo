@@ -1457,7 +1457,13 @@ function LOW_CONTRAST() {
       const L = (c) => { const f = (x) => { x /= 255; return x <= 0.03928 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4); }; return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b); };
       const over = (top, bot) => ({ r: top.r * top.a + bot.r * (1 - top.a), g: top.g * top.a + bot.g * (1 - top.a), b: top.b * top.a + bot.b * (1 - top.a), a: 1 });
       const bgOf = (el) => { const st = []; for (let e = el; e; e = e.parentElement) { const cs = getComputedStyle(e); if (cs.backgroundImage && cs.backgroundImage !== 'none' && !cs.backgroundImage.startsWith('radial')) return null; const c = P(cs.backgroundColor); if (c && c.a > 0) { st.push(c); if (c.a >= 0.99) break; } } let base = P(getComputedStyle(document.body).backgroundColor) || { r: 255, g: 255, b: 255, a: 1 }; for (let i = st.length - 1; i >= 0; i--) base = over(st[i], base); return base; };
-      const scr = document.querySelector('.screen.show'); if (!scr) return [];
+      // Тот же корень, что у остальных мерок: при открытом окне мерить надо
+      // его, а не экран под ним. С корнем `.screen.show` все 82 окна обхода
+      // оставались непромеренными, и выглядело это как «нечитаемого нет».
+      const _mb = document.querySelector('.mbg.show');
+      const scr = _mb ? (_mb.querySelector('.modal') || _mb)
+                      : document.querySelector('.screen.show');
+      if (!scr) return [];
       const out = [];
       for (const el of scr.querySelectorAll('*')) {
         if (!el.childNodes.length || ![...el.childNodes].some(n => n.nodeType === 3 && n.textContent.trim().length > 1)) continue;
@@ -2414,6 +2420,11 @@ if (sweepMode) {
     if (live.length) problems.push(...live.slice(0, 2));
     if (m.n) problems.push(`ОБРЕЗАНО ${m.n}: ` + m.worst.join(' ; '));
     if (cv.n) problems.push(`ЗАКРЫТО ${cv.n}: ` + cv.worst.join(' ; '));
+    if (process.env.MINIAPP_CONTRAST) {
+      const lc = await page.evaluate((src) => new Function('return (' + src + ')()')(),
+        LOW_CONTRAST.toString());
+      if (lc.length) problems.push(`КОНТРАСТ ${lc.length}: ` + lc.slice(0, 3).join(' ; '));
+    }
     const sel = await coveredWithSelection();
     if (sel) problems.push(sel);
     const dht = await page.evaluate((src) => new Function('return (' + src + ')()')(), DEAD_HANDLERS.toString());
@@ -2568,6 +2579,12 @@ if (sweepMode) {
     }
     const m = await page.evaluate((src) => new Function('return (' + src + ')()')(), CLIPPED.toString());
     if (m.n) report.push('окно ' + id + ' | ' + `ОБРЕЗАНО ${m.n}: ` + m.worst.join(' ; '));
+    if (process.env.MINIAPP_CONTRAST) {
+      const lc = await page.evaluate((src) => new Function('return (' + src + ')()')(),
+        LOW_CONTRAST.toString());
+      if (lc.length) report.push('окно ' + id + ' | ' + `КОНТРАСТ ${lc.length}: `
+        + lc.slice(0, 3).join(' ; '));
+    }
     const mdh = await page.evaluate((src) => new Function('return (' + src + ')()')(), DEAD_HANDLERS.toString());
     if (mdh.hits && mdh.hits.length) {
       report.push('окно ' + id + ' | ' + `МЁРТВАЯ КНОПКА ${mdh.hits.length}: `
