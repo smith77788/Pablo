@@ -487,6 +487,31 @@ def _reset_llm_gate():
 
 
 @pytest.fixture(autouse=True)
+def _reset_flood_engine_state():
+    """Локальная память flood_engine (паузы после FloodWait/PeerFlood, полы
+    частоты запросов) — процессное состояние, ключ — id аккаунта. В свежей
+    базе каждого теста id снова начинаются с 1, поэтому пауза, которую тест
+    честно поставил «своему» аккаунту 1, доставалась соседу: дверь выбора
+    (select_all_active) молча убирала аккаунт 1 у тестов, которые шли после
+    сквозного сценария с PeerFlood. По отдельности всё зелёное, в общем
+    прогоне части 1 — четыре красных. Чистим до и после каждого теста."""
+    import sys as _sys
+
+    def _clear():
+        m = _sys.modules.get("services.flood_engine")
+        if m is None:
+            return
+        for name in ("_flood_state", "_hydrated", "_hydrated_at", "_dirty",
+                     "_request_floor", "_floor_unsaved"):
+            obj = getattr(m, name, None)
+            if hasattr(obj, "clear"):
+                obj.clear()
+    _clear()
+    yield
+    _clear()
+
+
+@pytest.fixture(autouse=True)
 def _reset_rate_limiter():
     """Лимитер частоты запросов (services/security) — процессное состояние,
     общее на весь прогон. Ключ незалогиненного запроса — адрес клиента, а у
