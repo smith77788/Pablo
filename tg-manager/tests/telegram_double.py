@@ -405,6 +405,17 @@ class TelegramDouble:
         return tl_type("InvitedUsers")(updates=tl_type("Updates")(updates=[], users=[], chats=[ch]),
                                        missing_invitees=missing)
 
+    def _on_JoinChannelRequest(self, acc: FakeAccount, p: dict):
+        """Вступление: аккаунт становится участником, в ответе — сам чат.
+        Повторное вступление идемпотентно (участником второй раз не станет),
+        но сам повторный запрос остаётся в calls: его считают тесты."""
+        ch = p.get("channel")
+        ch_id = int(getattr(ch, "id", None) or getattr(ch, "channel_id", None) or 0)
+        members = self.members.setdefault(ch_id, [])
+        if acc.user_id not in members:
+            members.append(acc.user_id)
+        return tl_type("Updates")(updates=[], users=[], chats=[self.entities.get(ch_id, ch)])
+
     def _on_UpdateUsernameRequest(self, acc: FakeAccount, p: dict):
         acc.username = p.get("username") or (p.get("_args") or [None])[0]
         return acc.user()
