@@ -107,7 +107,7 @@ function _plModalEnsure() {
     + '<div class="modal-x" onclick="closePresetClone()" role="button" tabindex="0" aria-label="Закрыть">✕</div>'
     + '<div class="modal-title" id="plMoTitle">Скопировать пресет</div>'
     + '<div id="plFields"></div>'
-    + '<div class="field-err" id="plErr"></div>'
+    + '<div class="field-err" id="prlErr"></div>'
     + '<button class="btn btn-p" data-main style="width:100%;margin-top:8px" onclick="submitPresetClone()">📋 Скопировать</button>'
     + '</div>';
   document.body.appendChild(m);
@@ -129,7 +129,7 @@ function openPresetClone(i) {
             + '<input class="inp" data-pl-key="' + esc(f.key) + '" value="'
             + esc(f.default || '') + '"></div>').join('')
         : '<div style="font-size:var(--fs-sm);color:var(--hint)">У этого пресета нет настраиваемых полей — скопируется как есть.</div>'));
-  txt('plErr', '');
+  txt('prlErr', '');
   showModal('plMbg');
 }
 
@@ -153,6 +153,6 @@ async function submitPresetClone() {
     if (typeof openAssetTemplates === 'function') openAssetTemplates();
     else if (r && r.id) back();
   } catch (e) {
-    txt('plErr', esc(errRu(e, 'Не удалось скопировать')));
+    txt('prlErr', esc(errRu(e, 'Не удалось скопировать')));
   }
 }
