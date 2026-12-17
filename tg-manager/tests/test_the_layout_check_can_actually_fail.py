@@ -1245,7 +1245,7 @@ def test_a_collapsed_fold_is_not_measured_as_if_it_were_drawn():
         ("const CLIPPED = () => {", "\nconst COVERED"),
         ("const COVERED = () => {", "\nconst SCROLL_END"),
         ("const ACTIONS = () => {", "\nconst MUTE"),
-        ("const low = await page.evaluate(() => {", "return out.slice(0, 6);"),
+        ("function LOW_CONTRAST() {", "return out.slice(0, 6);"),
     ):
         body = _measure(src, head, tail)
         assert "checkVisibility" in body, (
@@ -1390,6 +1390,43 @@ def test_a_dead_button_is_a_finding_with_its_own_self_check():
     i = src.index("const dh = await page.evaluate")
     assert "problems.push" in src[i:i + 400], (
         "мёртвая кнопка снова записана в подсказки — её перестанут читать")
+
+
+def test_unreadable_text_is_a_finding_and_is_measured_below_the_fold():
+    """Нечитаемый текст — находка, а не строчка в логе.
+
+    Мерка контраста была написана давно и всё это время только печатала: её
+    вывод не попадал ни в счёт находок, ни в код возврата, и прогон с
+    нечитаемым текстом выглядел чистым. Первый же прогон как находки дал семь
+    экранов в тёмной теме (строка-кнопка на сером фоне браузера — 1,38:1) и
+    пять в светлой (надпись плашки на подложке своего оттенка — 2,84:1).
+
+    Мерка смотрит только то, что сейчас в видимой части окна, поэтому замер
+    делается дважды: до прокрутки и в упоре. Без второго надпись ниже сгиба
+    не попадала в мерку вовсе — и это ровно то, на чём споткнулась её
+    собственная самопроверка: подвешенный в конец экрана элемент уезжал под
+    нижний край, и мерка объявила себя слепой.
+    """
+    src = _src()
+    assert "function LOW_CONTRAST() {" in src, (
+        "мерка контраста снова стала телом вызова на месте — её нечем "
+        "проверить на себе")
+    assert "problems.push(`КОНТРАСТ" in src, (
+        "нечитаемый текст снова не находка, а печать в лог")
+    assert "contrastSelfCheck" in src and "МЕРКА КОНТРАСТА СЛЕПА" in src, (
+        "«нечитаемого текста нет» снова ничего не означает")
+    body = src[src.index("async function contrastSelfCheck"):
+               src.index("async function selfCheck")]
+    assert "position:fixed" in body, (
+        "пробная надпись снова висит в конце экрана, где мерка её не видит")
+    assert "#8a8a8a" in body and "#ffffff" in body, (
+        "самопроверка проверяет одно направление: мерка, находящая ВСЁ, тоже "
+        "выглядела бы рабочей")
+    # Второй замер — после прокрутки, иначе мерится только первый экран.
+    i = src.index("const se = await scrollToEnd();", src.index("const problems = []") - 20000)
+    tail = src[i:i + 900]
+    assert "LOW_CONTRAST.toString()" in tail, (
+        "замер контраста снова только до прокрутки — ниже сгиба не смотрит")
 
 
 def test_a_stub_that_crashes_does_not_pass_for_a_broken_app():

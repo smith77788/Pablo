@@ -384,3 +384,16 @@ async function buildIntentPlan() {
   }
   out.innerHTML = h + '</div>';
 }
+
+// Карточка «Ресурсы в экосистеме» открытой цели. Жила в монолите, хотя
+// рисует кусок ЭТОГО экрана и зовётся только отсюда.
+function gpMembershipCard(m) {
+  if (!m) return '';
+  const state = m.unavailable_check ? 'Не удалось проверить связи. Откройте план заново.' :
+    `В экосистеме: ${num(m.linked)} · Без связи: ${num(m.missing)}` +
+    (m.unavailable ? ` · Недоступно в каталоге: ${num(m.unavailable)}` : '');
+  return '<div class="card"><strong>Ресурсы в экосистеме</strong><p role="status">' + state + '</p>' +
+    (m.shared ? '<p class="hint">Связи общей экосистемы проверяются вручную.</p>' :
+      m.missing && /^[a-f0-9]{64}$/.test(m.revision) ?
+      `<button class="btn btn-s" style="min-height:44px" onclick="gpRestoreMembership(this,'${m.revision}',${Number(m.missing)})">Связать готовые ресурсы</button>` : '') + '</div>';
+}
