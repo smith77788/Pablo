@@ -1,14 +1,26 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {execFileSync} from 'node:child_process';
 import {LAUNCH, chromiumOf} from './_chrome.mjs';
 import {serveSyntheticMiniApp} from './_synthetic_miniapp.mjs';
 
-const browser=await(await chromiumOf()).launch(LAUNCH);
+const output=mkdtempSync(join(tmpdir(),'infr-factory-lazy-'));
+let browser;
 try{
+execFileSync(process.env.PYTHON || 'python3',['-c',
+  'from services.miniapp_lazy import build_dir; import sys; build_dir("mini_app", sys.argv[1])',output]);
+browser=await(await chromiumOf()).launch(LAUNCH);
 for(const width of [320,390])for(const mode of ['stay','rival','reentry']){
-  const p=await browser.newPage({viewport:{width,height:800}});
-  const base=await serveSyntheticMiniApp(p,'mini_app',url=>url.pathname==='/api/miniapp/auth'
-    ?{ok:true,token:'synthetic-factory-read'}:{ok:true,accounts:[],bots:[],channels:[],items:[],stats:{}});
+  const p=await browser.newPage({viewport:{width,height:800},isMobile:true,hasTouch:true});
+  const writes=[];
+  const base=await serveSyntheticMiniApp(p,output,(url,request)=>{
+    if(url.pathname==='/api/miniapp/auth')return {ok:true,token:'synthetic-factory-read'};
+    const bootstrap=['/api/miniapp/url_ticket','/api/miniapp/organism/pending_open'];
+    if(request.method()!=='GET'&&!bootstrap.includes(url.pathname))writes.push(url.pathname);
+    return {ok:true,accounts:[],bots:[],channels:[],items:[],stats:{}};
+  });
   await p.addInitScript(()=>{
     const noop=()=>{};
     Object.defineProperty(window,'Telegram',{get:()=>({WebApp:{
@@ -29,7 +41,7 @@ for(const width of [320,390])for(const mode of ['stay','rival','reentry']){
     markRequested();
     await retryGate;
     return route.fulfill({contentType:'application/javascript',
-      body:readFileSync('mini_app/channel_factory_draft.js')});
+      body:readFileSync(join(output,'channel_factory_draft.js'))});
   });
   const failed=p.waitForResponse(res=>res.url().endsWith('/channel_factory_draft.js')&&res.status()===503);
   const chip=key=>p.locator('#s-botfactory.show .mod-tabs .chip[data-key="'+key+'"]');
@@ -58,7 +70,8 @@ for(const width of [320,390])for(const mode of ['stay','rival','reentry']){
   }
   assert.deepEqual(await p.evaluate(()=>STACK),['s-chanfactory']);
   assert.deepEqual(attempts,['','?retry=1'],'one cache-busted retry, then a warm switch');
+  assert.deepEqual(writes,[],'switching factory tabs must not call mutation routes beyond synthetic app bootstrap');
   console.log('OK',width,mode);
   await p.close();
 }
-}finally{await browser.close();}
+}finally{await browser?.close();rmSync(output,{recursive:true,force:true});}
