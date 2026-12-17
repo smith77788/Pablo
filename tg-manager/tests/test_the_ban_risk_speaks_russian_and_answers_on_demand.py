@@ -116,12 +116,11 @@ def test_a_failed_score_is_not_shown_as_calm():
     assert "d.failed" in SCREEN, "экран показал бы ноль баллов как спокойствие"
 
 
-def test_the_card_loads_with_the_account():
-    start = SCREEN.index("async function openAccount(")
-    body = SCREEN[start:SCREEN.index("\nasync function", start + 10)]
-    # Риск грузится в карточке, но НЕ до подтверждения ответа API
-    # (check_resource_workspace_dom: отклонённый id не должен дёргать ban_risk).
-    assert "loadAccBanRisk(accId" in body, (
-        "риск бана не грузится в карточке аккаунта"
+def test_the_card_loads_risk_once_after_the_exact_account_response():
+    card = SCREEN.split("async function openAccount(", 1)[1].split("async function loadAccBanRisk(", 1)[0]
+    assert card.count("loadAccBanRisk(") == 1
+    assert card.index("d?.account?.id !== id") < card.index('id="acdBanRisk"') < card.index(
+        "loadAccBanRisk(id, active, session)"
     )
-    assert 'id="acdBanRisk"' in SCREEN, "карточке риска негде показаться"
+    loader = SCREEN.split("async function loadAccBanRisk(", 1)[1].split("function openAccountSessions(", 1)[0]
+    assert "editorActive:()=>el.isConnected && isCurrent()" in loader

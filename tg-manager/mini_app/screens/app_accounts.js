@@ -1470,3 +1470,37 @@ async function reloadAccountChat() {
     else settle();
   }
 }
+
+async function openAccountDialogs(accId) {
+  const origin = {accId:String(accId), sourceId:accId, scope:_editorAuth()};
+  ACC_DIALOG_ORIGIN = origin;
+  const active = () => ACC_DIALOG_ORIGIN === origin && accountConsoleOriginActive(origin,'s-accdialogs');
+  const settle = () => recordCoveredAccountRead(origin,'s-accdialogs',ACC_DIALOG_ORIGIN === origin);
+  ACC_CONSOLE_ID = accId;
+  ACC_DIALOGS = {}; ACC_DIALOG_HASH = {}; ACC_DIALOG_KIND = {}; ACC_DIALOG_USER = {};
+  push('s-accdialogs');
+  txt('adlgList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  try {
+    const d = await api('/api/miniapp/account/'+accId+'/dialogs', {editorScope:origin.scope, editorActive:active});
+    if (!active()) { settle(); return; }
+    const list = d.dialogs || [];
+    ACC_DIALOGS = {}; ACC_DIALOG_HASH = {};
+    list.forEach(dg => {
+      ACC_DIALOGS[dg.id] = dg.name; ACC_DIALOG_HASH[dg.id] = dg.access_hash;
+      ACC_DIALOG_KIND[dg.id] = dg.kind || ''; ACC_DIALOG_USER[dg.id] = dg.username || '';
+    });
+    if (!list.length) { txt('adlgList', empty('💬','Нет диалогов','У аккаунта пока нет переписок')); return; }
+    txt('adlgList', list.map(dg => {
+      const ico = {user:'👤',bot:'🤖',group:'👥',channel:'📡'}[dg.kind] || '💬';
+      const last = dg.last_media ? esc(dg.last_media) : esc(dg.last_text || '');
+      const pref = dg.last_out ? '<span style="opacity:.55">Вы: </span>' : '';
+      const unread = dg.unread > 0 ? `<span class="badge b-bl">${dg.unread}</span>` : '';
+      return `<div class="li tap" onclick="openAccountDialogFromList(${accId},'${dg.id}')">
+        <div class="row-ico" style="background:var(--bg-blue-16)">${ico}</div>
+        <div class="li-body"><div class="li-name">${esc(dg.name)}${dg.pinned?' 📌':''}</div>
+          <div class="li-sub">${pref}${last}</div></div>
+        <div class="li-right">${unread}<span class="chev">›</span></div>
+      </div>`;
+    }).join(''));
+  } catch(e) { if (active()) txt('adlgList', errHtml(errRu(e),'openAccountDialogs('+accId+')')); else settle(); }
+}

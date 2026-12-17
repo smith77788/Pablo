@@ -2092,7 +2092,7 @@ textarea.ff-control{resize:vertical}
   <div class="hdr">
     <div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
     <div class="hdr-title">🔐 Сеансы аккаунта</div>
-    <div class="hdr-meta"><span class="icon-btn" role="button" tabindex="0" onclick="openAccSessions(ACC_SESS_ID)" title="Обновить" aria-label="Обновить">🔄</span></div>
+    <div class="hdr-meta"><span class="icon-btn" role="button" tabindex="0" onclick="refreshAccountSessions()" title="Обновить" aria-label="Обновить">🔄</span></div>
   </div>
   <div class="sub-sb" id="accsess-body"><div class="spin-wrap"><div class="spin"></div></div></div>
 </div>
@@ -10978,7 +10978,7 @@ async function _apiRaw(path, opts={}) {
   // FormData (загрузка файла) — НЕ ставим Content-Type: браузер сам выставит
   // multipart с boundary. JSON — как раньше.
   const _isForm = (typeof FormData !== 'undefined' && opts.body instanceof FormData);
-  const {editorScope,editorActive,..._req}=opts;
+  const {editorScope,editorActive,noAuthReplay,..._req}=opts;
   const _inactive=()=>TK===false || editorScope && editorScope!==_editorAuth() || editorActive && !editorActive();
   const _checkScope=()=>{ if (_inactive()) throw new Error('Сеанс или форма изменились'); };
   const _hdr = () => {
@@ -11007,6 +11007,7 @@ async function _apiRaw(path, opts={}) {
     try {
       r = await _send();
     } catch(e) { _netErr = e; }
+    if (editorScope || editorActive) _checkScope();
     const _wait = _canRetry ? await _readRetryDelay(r, _netErr, _try) : null;
     if (_wait == null) {
       if (_netErr) throw new Error((_netErr && _netErr.message) || 'Нет соединения с сервером');
@@ -11016,6 +11017,11 @@ async function _apiRaw(path, opts={}) {
   }
   if (r.status === 401) {
     _checkScope();
+    if (noAuthReplay) {
+      const error = new Error('Вход истёк. Обновите экран и проверьте результат действия.');
+      error.status=401;
+      throw error;
+    }
     // Auto re-auth: token may have expired (2h lifetime)
     await _reAuth();
     // Retry once with new token
@@ -12034,6 +12040,7 @@ function goTab(tab) {
   if (STACK.length) {
     if (STACK.includes('s-botstats') && typeof botStatsCloseView === 'function') botStatsCloseView();
     if (STACK.includes('s-funneldetail')) closeFunnelDetailView();
+    if (STACK.includes('s-accsessions') && typeof retireAccountSessionsRead==='function') retireAccountSessionsRead();
     STACK=[];
     document.querySelectorAll('.screen').forEach(s=>{
       if (!TAB_SCREENS.includes(s.id)) s.classList.remove('show');
@@ -12261,6 +12268,7 @@ function back() {
   closeAllModals();
   if (!STACK.length) return;
   const id = STACK.pop();
+  if (id === 's-accsessions' && typeof retireAccountSessionsRead==='function') retireAccountSessionsRead();
   if (id === 's-accchat') ACC_CHAT_TARGET = null;
   else if (id === 's-accdialogs') ACC_DIALOG_ORIGIN = null;
   else if (id === 's-acccontacts') ACC_CONTACT_ORIGIN = null;
@@ -13569,40 +13577,6 @@ let ACC_DIALOG_USER = {};    // peer id → @ник чата (разогрев �
 let ACC_CHAT_USER = '';      // @ник открытого чата, '' у лички и приватных групп
 let ACC_CONTACTS = [];
 let ACC_CONT_SEL = null;     // Set выбранных user_id (режим множественного выбора) или null
-
-async function openAccountDialogs(accId) {
-  const origin = {accId:String(accId), sourceId:accId, scope:_editorAuth()};
-  ACC_DIALOG_ORIGIN = origin;
-  const active = () => ACC_DIALOG_ORIGIN === origin && accountConsoleOriginActive(origin,'s-accdialogs');
-  const settle = () => recordCoveredAccountRead(origin,'s-accdialogs',ACC_DIALOG_ORIGIN === origin);
-  ACC_CONSOLE_ID = accId;
-  ACC_DIALOGS = {}; ACC_DIALOG_HASH = {}; ACC_DIALOG_KIND = {}; ACC_DIALOG_USER = {};
-  push('s-accdialogs');
-  txt('adlgList', '<div class="spin-wrap"><div class="spin"></div></div>');
-  try {
-    const d = await api('/api/miniapp/account/'+accId+'/dialogs', {editorScope:origin.scope, editorActive:active});
-    if (!active()) { settle(); return; }
-    const list = d.dialogs || [];
-    ACC_DIALOGS = {}; ACC_DIALOG_HASH = {};
-    list.forEach(dg => {
-      ACC_DIALOGS[dg.id] = dg.name; ACC_DIALOG_HASH[dg.id] = dg.access_hash;
-      ACC_DIALOG_KIND[dg.id] = dg.kind || ''; ACC_DIALOG_USER[dg.id] = dg.username || '';
-    });
-    if (!list.length) { txt('adlgList', empty('💬','Нет диалогов','У аккаунта пока нет переписок')); return; }
-    txt('adlgList', list.map(dg => {
-      const ico = {user:'👤',bot:'🤖',group:'👥',channel:'📡'}[dg.kind] || '💬';
-      const last = dg.last_media ? esc(dg.last_media) : esc(dg.last_text || '');
-      const pref = dg.last_out ? '<span style="opacity:.55">Вы: </span>' : '';
-      const unread = dg.unread > 0 ? `<span class="badge b-bl">${dg.unread}</span>` : '';
-      return `<div class="li tap" onclick="openAccountDialogFromList(${accId},'${dg.id}')">
-        <div class="row-ico" style="background:var(--bg-blue-16)">${ico}</div>
-        <div class="li-body"><div class="li-name">${esc(dg.name)}${dg.pinned?' 📌':''}</div>
-          <div class="li-sub">${pref}${last}</div></div>
-        <div class="li-right">${unread}<span class="chev">›</span></div>
-      </div>`;
-    }).join(''));
-  } catch(e) { if (active()) txt('adlgList', errHtml(errRu(e),'openAccountDialogs('+accId+')')); else settle(); }
-}
 
 function accountConsoleOriginActive(origin, screen) {
   return !!origin && !!TK && _editorAuth() === origin.scope
