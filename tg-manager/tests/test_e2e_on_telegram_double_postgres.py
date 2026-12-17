@@ -396,3 +396,156 @@ async def test_scenario_5_tdata_export_pauses_the_account(
             assert double.unknown == [], double.unknown
     finally:
         await pool.close()
+
+
+
+async def _invite(http, owner, account_id, targets):
+    """Инвайт в чат так, как его запускает Mini App: свой список целей, один
+    аккаунт, батч одним запросом. Режимы в обход ограничений Telegram
+    (промоут-трюк, ссылка в личку, автоадминка) выключены."""
+    r = await http.post("/api/miniapp/mass_invite", headers=_auth(owner), json={
+        "group": "@e2e_invite_chat", "source": "import_list",
+        "import_list": "\n".join(targets), "account_ids": [account_id],
+        "batch_size": 3, "invite_method": "direct", "link_fallback": False,
+        "auto_promote": False, "promote_trick": False, "bulk_api": True,
+    })
+    body = await r.json()
+    assert r.status == 200 and body.get("op_id"), body
+    return body["op_id"]
+
+
+async def _journal(http, owner, op_id) -> dict:
+    r = await http.get(f"/api/miniapp/operation/{op_id}/log", headers=_auth(owner))
+    body = await r.json()
+    assert r.status == 200, body
+    return body
+
+
+def _invited(acc) -> list[int]:
+    """Кого аккаунт звал в запросах InviteToChannelRequest, по порядку."""
+    return [int(u.id) for p in _calls(acc, "InviteToChannelRequest") for u in p["users"]]
+
+
+async def _scenario_3(migrated_local_dsn, monkeypatch, double, owner) -> dict:
+    first = double.account("+79990003001", first_name="Инвайтер")
+    second = double.account("+79990003002", first_name="Запасной")
+    chat = double.channel("e2e_invite_chat", title="Чат района", megagroup=True)
+    p = [double.person(f"e2e_p{i}") for i in range(6)]
+    shy = double.person("e2e_shy", privacy=True)
+    refused = double.person("e2e_refused")
+    # @e2e_ghost в Telegram нет: username свободен.
+    targets = ["@e2e_p0", "@e2e_ghost", "@e2e_shy", "@e2e_p1", "@e2e_p2", "@e2e_p3",
+               "@e2e_refused", "@e2e_p4", "@e2e_p5"]
+    # Первый батч Telegram принимает, на втором ограничивает аккаунт (PeerFlood).
+    first.fail("InviteToChannelRequest", "PeerFloodError", after=1)
+    pool, app = await _api(migrated_local_dsn, monkeypatch)
+    st: dict = {"first": first, "second": second, "chat": chat, "p": p, "shy": shy,
+                "refused": refused}
+    try:
+        async with TestClient(TestServer(app)) as http:
+            ids = await _import(http, pool, owner, [first, second])
+            st["ids"] = ids
+            # Человек просил его не приглашать — владелец внёс его в реестр.
+            r = await http.post("/api/miniapp/invite/optout/add", headers=_auth(owner),
+                                json={"targets": ["@e2e_refused"], "reason": "просил не звать"})
+            assert r.status == 200 and (await r.json())["added_count"] == 1
+
+            # Шаг 1: инвайт первым аккаунтом, посреди — PeerFlood.
+            op1 = await _invite(http, owner, ids[0], targets)
+            await _run_queue(pool)
+            st["op1"] = dict(await pool.fetchrow(
+                "SELECT status, result FROM operation_queue WHERE id=$1", op1))
+            st["j1"] = await _journal(http, owner, op1)
+            st["rest"] = [dict(r) for r in await pool.fetch(
+                "SELECT id, status, params, scheduled_for, scheduled_for - now() AS wait "
+                "FROM operation_queue WHERE owner_id=$1 AND op_type='mass_invite' AND id<>$2",
+                owner, op1)]
+
+            # Шаг 2: владелец не ждёт продолжения и повторяет тот же список
+            # вторым аккаунтом — уйти должен только остаток.
+            op2 = await _invite(http, owner, ids[1], targets)
+            await _run_queue(pool)
+            st["op2"] = dict(await pool.fetchrow(
+                "SELECT status, result FROM operation_queue WHERE id=$1", op2))
+            st["j2"] = await _journal(http, owner, op2)
+
+            # Шаг 3: наступил срок автоматического продолжения первой операции.
+            st["calls_before_rest"] = len(_invited(first)) + len(_invited(second))
+            if st["rest"]:
+                await pool.execute("UPDATE operation_queue SET scheduled_for=now() WHERE id=$1",
+                                   st["rest"][0]["id"])
+                await _run_queue(pool)
+                st["rest_after"] = dict(await pool.fetchrow(
+                    "SELECT status, result FROM operation_queue WHERE id=$1", st["rest"][0]["id"]))
+            st["calls_after_rest"] = len(_invited(first)) + len(_invited(second))
+    finally:
+        await pool.close()
+    return st
+
+
+def _rows(journal) -> dict[str, dict]:
+    return {r["target"]: r for r in journal["logs"]}
+
+
+@pytest.mark.asyncio
+async def test_scenario_3_invite_per_row_results_then_retry_only_the_remainder(
+        migrated_local_dsn, monkeypatch, double, owner):
+    st = await _scenario_3(migrated_local_dsn, monkeypatch, double, owner)
+    first, second, chat, p, shy, refused = (st[k] for k in
+                                            ("first", "second", "chat", "p", "shy", "refused"))
+
+    # Итог первой операции честный: один добавлен, двое не добавлены,
+    # пятеро не тронуты и не записаны ни в успех, ни в ошибку.
+    res1 = json.loads(st["op1"]["result"])
+    assert st["op1"]["status"] == "partial", st["op1"]
+    assert (res1["ok"], res1["failed"], res1["left"]) == (1, 2, 5), res1
+    assert "реестра «не приглашать»: 1" in res1["summary"], res1["summary"]
+
+    # Построчно: по каждой тронутой цели своя строка со своим исходом.
+    rows = _rows(st["j1"])
+    assert rows["@e2e_p0"]["status"] == "ok", rows
+    assert rows["@e2e_ghost"]["status"] == "error" and "нет в Telegram" in rows["@e2e_ghost"]["message"]
+    assert rows["@e2e_shy"]["status"] == "error" and "privacy" in rows["@e2e_shy"]["message"]
+    assert any("peer flood" in r["message"] for r in st["j1"]["logs"]), st["j1"]["logs"]
+    untouched = {"@e2e_p1", "@e2e_p2", "@e2e_p3", "@e2e_p4", "@e2e_p5", "@e2e_refused"}
+    assert not untouched & set(rows), rows
+
+    # Остаток ушёл в продолжение, а не потерян: ровно пятеро нетронутых, на
+    # тот же аккаунт и не раньше, чем закончится его ограничение по дням.
+    assert len(st["rest"]) == 1, st["rest"]
+    rest = st["rest"][0]
+    rest_params = json.loads(rest["params"])
+    assert rest["status"] == "pending" and rest["wait"].total_seconds() > 12 * 3600, rest
+    assert rest_params["user_refs"] == ["@e2e_p1", "@e2e_p2", "@e2e_p3", "@e2e_p4", "@e2e_p5"]
+    assert rest_params["account_ids"] == [st["ids"][0]]
+
+    # Повтор тем же списком другим аккаунтом зовёт только остаток: p0 уже в
+    # чате, @e2e_ghost в Telegram нет, отказавшийся — в реестре.
+    res2 = json.loads(st["op2"]["result"])
+    assert res2["ok"] == 5, res2
+    assert [r["target"] for r in st["j2"]["logs"] if r["status"] == "ok"] == \
+        ["@e2e_p1", "@e2e_p2", "@e2e_p3", "@e2e_p4", "@e2e_p5"], st["j2"]["logs"]
+    assert p[0].id not in _invited(second), _invited(second)
+
+    # Чат: каждый добавлен ровно один раз; закрытый приватностью и
+    # отказавшийся — нет. Отказавшегося ни разу даже не пытались звать.
+    assert double.members[chat.id] == [x.id for x in p], double.members[chat.id]
+    assert shy.id not in double.members[chat.id]
+    assert refused.id not in _invited(first) + _invited(second)
+
+    # Продолжение в свой срок никого не зовёт второй раз.
+    assert st["calls_after_rest"] == st["calls_before_rest"], st.get("rest_after")
+    assert st["rest_after"]["status"] == "done", st["rest_after"]
+    assert double.unknown == [], double.unknown
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    "Дефект для B (R3): у массового инвайта журнал пишет причину своими словами "
+    "(«нет в Telegram», «missing_invitee», «peer flood»), а outcome_codes их не узнаёт — "
+    "все три читаются как «Ошибка», фильтр и повтор по коду не отличают их"))
+@pytest.mark.asyncio
+async def test_scenario_3_journal_gives_each_failed_target_its_reason_code(
+        migrated_local_dsn, monkeypatch, double, owner):
+    st = await _scenario_3(migrated_local_dsn, monkeypatch, double, owner)
+    codes = {o["code"]: o["n"] for o in st["j1"]["outcomes"]}
+    assert codes == {"ok": 1, "not_found": 1, "privacy_restricted": 1, "peer_flood": 1}, codes
