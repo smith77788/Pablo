@@ -893,12 +893,19 @@ await page.addInitScript((mode) => {
     // состояние, оставленное прошлым экраном.
     if (url.indexOf('/instagram/accounts') >= 0) {
       o.accounts = ROWS.slice(0, 3).map((r, i) => ({ ...r, id: i + 1,
-        username: ['мой_магазин', 'второй_профиль', 'личный'][i], kind: i === 2 ? 'personal' : 'professional',
+        // Имя в Instagram по правилам площадки латиницей и до 30 знаков;
+        // кириллическое отбрасывалось проверкой `igProfileLink`, и кнопка
+        // «Открыть в Instagram ↗» не появлялась в обходе ни разу. Первое имя
+        // ровно в 30 знаков — заодно нагрузка на ширину.
+        username: ['my_shop_with_a_very_long_name1', 'second_profile', 'personal.one'][i],
+        kind: i === 2 ? 'personal' : 'professional',
         status: 'active', followers: 12400 - i * 3000, token_expires_at: '2027-03-01T10:00:00Z' }));
     }
     if (url.indexOf('/instagram/messages') >= 0) {
-      o.thread = ent({ id: Number(uid) || 1, peer_name: LONG, peer_username: 'клиент_инстаграм',
-        peer_id: 9001, account_username: 'мой_магазин', can_reply: true, stage: 'new' });
+      o.thread = ent({ id: Number(uid) || 1, peer_name: LONG,
+        peer_username: 'client.from.instagram_00001',
+        peer_id: 9001, account_username: 'my_shop_with_a_very_long_name1',
+        can_reply: true, stage: 'new' });
       o.messages = ROWS.slice(0, 8).map((r, i) => ({ ...r, text: LONG,
         direction: i % 2 ? 'outgoing' : 'incoming', status: ['sent', 'delivered', 'failed'][i % 3],
         created_at: '2026-12-1' + (i % 9) + 'T10:00:00Z', attachments: [] }));

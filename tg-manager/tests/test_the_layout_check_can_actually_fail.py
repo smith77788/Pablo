@@ -780,15 +780,32 @@ def _fat_stub_body() -> str:
 
 
 def _stub_route_blocks() -> dict[str, str]:
-    """Блоки заглушки по адресам: `if (url.indexOf('…')…)` → тело блока.
+    """Блоки заглушки по адресам → тело блока.
+
+    Форм ветки ДВЕ: `if (url.indexOf('…')…)` и `if (/\\/…(\\?|$)/.test(url))`.
+    Вторая появилась, когда выяснилось, что `/referral` и `/referral/detail` —
+    разные двери с разными именами полей, а ветка по подстроке отвечала обеим
+    формой второй. Пока сборщик знал одну форму, ключи из веток второй формы
+    выглядели как раздаваемые ВСЕМ ответам, и проверка ниже краснела на
+    здоровом коде.
 
     Границы блока считаются по скобкам, а не окном: иначе проверка ниже
     промахнулась бы от любой правки рядом и стала бы непадающей.
     """
     body = _fat_stub_body()
     out: dict[str, str] = {}
-    for m in re.finditer(r"if \(url\.indexOf\('([^']+)'\)[^)]*\)\s*", body):
-        route, k = m.group(1), m.end()
+    forms = re.finditer(
+        r"if \(url\.indexOf\('([^']+)'\)[^)]*\)\s*"
+        r"|if \(/((?:[^/\\]|\\.)+)/\.test\(url\)\)\s*",
+        body)
+    for m in forms:
+        if m.group(1):
+            route = m.group(1)
+        else:
+            # Из регулярки берём её буквальное начало: `\/inbox\/\d+$` → `/inbox/`.
+            lit = m.group(2).replace("\\/", "/")
+            route = re.split(r"[(\\\[$?+*]", lit)[0] or "/"
+        k = m.end()
         if k < len(body) and body[k] == "{":
             depth, j = 0, k
             while j < len(body):
