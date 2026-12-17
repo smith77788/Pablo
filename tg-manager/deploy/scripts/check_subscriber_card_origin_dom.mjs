@@ -360,3 +360,35 @@ for(const width of [320,390]){
     assert.deepEqual(writes,[]);
   });
 }
+
+for(const width of [320,390]){
+  for(const variant of ['focus','back','same-proof']) test(width+' settled subscriber proof '+variant, async t=>{
+    const {p,requests,writes}=await fixture(t,width,'more-error');
+    await p.evaluate(()=>openBotSubs(101,'Fixture Private Bot'));
+    const scr=p.locator('#s-botsubs');
+    assert.equal(await scr.getByText('Fixture Alpha',{exact:true}).count(),1);
+    const old=await scr.getByText('Fixture Alpha',{exact:true}).elementHandle();
+    if(variant==='back') await p.evaluate(()=>push('s-settings'));
+    await p.evaluate(async variant=>{
+      if(variant==='same-proof') await _reAuth(); else tg.initData='fixture-replacement';
+      if(variant==='back') back(); else window.dispatchEvent(new Event('focus'));
+    },variant);
+    assert.equal(await p.locator('#s-botsubs.show').count(),1);
+    if(variant==='same-proof') {
+      assert.equal(await scr.getByText('Fixture Alpha',{exact:true}).count(),1);
+      assert.match(await p.locator('#bs-name').textContent(),/Fixture Private Bot/);
+      return;
+    }
+    assert.equal(await scr.getByText('Fixture Alpha',{exact:true}).count(),0,'settled subscriber names must be removed');
+    assert.equal(await p.locator('#bs-name').textContent(),'Подписчики');
+    assert.equal(await p.locator('#bs-cnt').textContent(),'');
+    assert.equal(await p.locator('#bs-more').isHidden(),true);
+    assert.match(await p.locator('#bsList').textContent(),/Сеанс изменился/);
+    await old.evaluate(el=>el.click());
+    assert.deepEqual(requests,[]);
+    assert.deepEqual(writes,[]);
+    await p.evaluate(async()=>{await _reAuth();back();await openBotSubs(101,'Fresh fixture bot');});
+    assert.equal(await scr.getByText('Fixture Alpha',{exact:true}).count(),1);
+    assert.match(await p.locator('#bs-name').textContent(),/Fresh fixture bot/);
+  });
+}

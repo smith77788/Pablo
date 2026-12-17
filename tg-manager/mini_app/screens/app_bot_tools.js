@@ -1010,6 +1010,34 @@ function nuSwitch(which) {
   if (!onBots) loadPlatformUsers();
 }
 
+let botSubscriberRead, botSubscriberWatching;
+function checkBotSubscriberProof(scope) {
+  const read = botSubscriberRead;
+  if (!read || (read.scope === scope && scope.token && scope.proof && scope.proof === _deviceProof)) return;
+  botSubscriberRead = null;
+  if (_botScreenReads.get('s-botsubs') !== read) return;
+  _botScreenReads.delete('s-botsubs');
+  const host = document.getElementById('bsList');
+  subscriberListScopes.delete(host);
+  BS_NAME = BS_TAG = '';
+  BS_BOT_ID = BS_OFFSET = BS_TOTAL = 0;
+  txt('bs-name','Подписчики');
+  txt('bs-cnt','');
+  txt('bsList',invalidResourceNotice('Сеанс изменился. Откройте список заново.'));
+  document.getElementById('bs-more').style.display = 'none';
+}
+function watchBotSubscriberProof(read) {
+  botSubscriberRead = read;
+  if (!botSubscriberWatching) {
+    botSubscriberWatching = true;
+    const sync = () => { if (botSubscriberRead) checkBotSubscriberProof(_editorAuth()); };
+    for (const event of ['focus','pageshow','storage']) window.addEventListener(event,sync);
+    document.addEventListener('visibilitychange',sync);
+    new MutationObserver(sync).observe(document.getElementById('s-botsubs'),{attributeFilter:['class']});
+  }
+  checkBotSubscriberProof(read.scope);
+}
+
 // «Показать ещё» на ленте подписчиков: экран уже открыт, поэтому повторно
 // push() делать нельзя — иначе в стеке появится второй такой же экран.
 async function openSubscriberCard(botId, userId, origin) {
