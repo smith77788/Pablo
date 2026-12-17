@@ -242,7 +242,7 @@ await page.addInitScript((mode) => {
     // кампании по аккаунтам и верхние ошибки (mini_app_dm.py) — везде
     // списки записей.
     'schedules','broadcasts','reports','commands','by_account','top_errors'];
-  window.fetch = async (u) => {
+  const __respond = async (u) => {
     const url = String(u || '');
     const o = { ok:true, token:'stub-token', total: 1234567, count: 1234567, stats: {}, page: { limit: 25, offset: 0, has_more: true } };
     for (const k of ARRAY_KEYS) o[k] = ROWS;
@@ -298,6 +298,46 @@ await page.addInitScript((mode) => {
     // находила его и писала «Получить реферальный код», а окно по нажатию
     // не открывалось вовсе — проверять там было нечего, и мерки окон молча
     // осматривали пустую коробку.
+    // Сообщество (конструктор): экран читает `d.community.config.sections`
+    // и сразу же `CB.com.title`, поэтому без своей ветки он падал в «не
+    // накормлен заглушкой» — действия в коде есть, на экране ни одного.
+    // Адрес ровно `/cb/community/<id>`: у того же экрана десятки вложенных
+    // путей (`/analytics`, `/ai`, `/brain`), и они сюда попадать не должны.
+    if (/\/cb\/community\/\d+$/.test(url)) {
+      // Свой разбор id, а не общий `uid`: тот объявлен НИЖЕ по файлу, и
+      // обращение к нему отсюда даёт ReferenceError во временной мёртвой
+      // зоне. Заглушка при этом не отвечает ошибкой, а падает целиком —
+      // экран показывает «Нет соединения с сервером», и выглядит это как
+      // беда приложения, а не как опечатка в заглушке.
+      const cbId = Number((String(url).match(/\/(\d+)$/) || [])[1] || 1);
+      const sec = (k, emoji, title) => ({ key: k, emoji, title, enabled: true,
+        kind: 'forum', purpose: LONG, rules: LONG, lang: 'ru' });
+      o.community = {
+        id: cbId, key: 'club', title: LONG, status: 'live',
+        tg_chat_id: -1001234567890, kind: 'club',
+        chat_info: { title: LONG, username: 'my_community_chat', members: 1240,
+                     problems: [] },
+        last_result: { done: 7, failed: 0, claimed: 1 },
+        last_deploy_at: '2026-12-10T10:00:00Z',
+        created_at: '2026-10-01T10:00:00Z', updated_at: '2026-12-10T10:00:00Z',
+        ai_settings: { enabled: true, tone: 'friendly', autopost: false },
+        threads: { welcome: 2, rules: 3, market: 4 },
+        links: { welcome: 'https://t.me/my_community_chat/2' },
+        config: { lang: 'ru', title: LONG, kind: 'club', sections: [
+          sec('welcome', '👋', 'Знакомство'), sec('rules', '📜', LONG),
+          sec('market', '🛒', 'Барахолка'), sec('help', '🆘', 'Помощь'),
+        ] },
+      };
+      o.ledger_stats = { done: 7, failed: 0, claimed: 1 };
+      o.permission_labels = { can_send_messages: 'Писать сообщения',
+        can_send_photos: 'Отправлять фото', can_invite_users: 'Приглашать' };
+      o.langs = [
+        { code: 'ru', flag: '🇷🇺', label: 'Русский', native: 'Русский',
+          purpose: LONG, section_rules: LONG },
+        { code: 'en', flag: '🇬🇧', label: 'Английский', native: 'English',
+          purpose: LONG, section_rules: LONG },
+      ];
+    }
     // Доска сделок: карточка с `contact_id` НЕ в форме uuid отбрасывается
     // молча (`_dkCard`: `if (!DK_UUID.test(c.contact_id)) return '';`).
     // Заглушка отвечала строками с `id: 1`, поэтому колонки рисовались, а
@@ -952,7 +992,20 @@ await page.addInitScript((mode) => {
     }
     return ok(o);
   };
-}, !sweepMode ? 'empty'
+  // Заглушка, упавшая исключением, НЕ отвечает ошибкой — она падает целиком,
+  // и приложение показывает «Нет соединения с сервером». Выглядит это как
+  // беда приложения, хотя беда в заглушке: живой случай — обращение к `uid`
+  // из ветки, которая стоит выше его объявления (временная мёртвая зона).
+  // Поэтому каждое падение запоминается и называется вслух в конце прогона.
+  window.__stubThrew = [];
+  window.fetch = async (u) => {
+    try {
+      return await __respond(u);
+    } catch (e) {
+      window.__stubThrew.push(String(u || '') + ' :: ' + ((e && e.message) || e));
+      throw e;
+    }
+  };}, !sweepMode ? 'empty'
    : process.env.MINIAPP_FAIL_EN ? 'fail-en'
    : process.env.MINIAPP_FAIL ? 'fail'
    : process.env.MINIAPP_EMPTY ? 'empty' : 'fat');
@@ -2388,6 +2441,14 @@ if (sweepMode) {
   if (filled.length) {
     console.log(`окон, дозаполненных пробным вызовом: ${filled.length}`
       + ` — ${filled.slice(0, 14).join(' ')}`);
+  }
+  // Падение самой заглушки приложение показывает как «Нет соединения с
+  // сервером»: находка выглядит бедой приложения, а беда в заглушке.
+  const stubThrew = await page.evaluate(() => (window.__stubThrew || []).slice(0, 6));
+  if (stubThrew.length) {
+    console.log(`ЗАГЛУШКА УПАЛА на ${stubThrew.length} запросах — `
+      + stubThrew.join(' | '));
+    process.exitCode = 2;
   }
   if (modalThin.length) {
     console.log(`окон, осмотренных ПУСТЫМИ (тело вставляет JS, мерки их не`
