@@ -35,6 +35,7 @@ async function openBot(botId) {
   txt('bd-name', esc(name));
   txt('bd-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   push('s-botdetail');
+  watchBotCardScope();
   if (!valid) {
     txt('bd-body', invalidResourceNotice('Не удалось определить точный ID бота. Откройте карточку из списка.'));
     return;
@@ -849,15 +850,17 @@ function retireBotCard() {
   txt('bd-name', 'Бот');
   txt('bd-body', errHtml('Сеанс изменился. Откройте карточку заново из списка.', null));
 }
-{
+let _botCardScopeWatching = false;
+function watchBotCardScope() {
+  if (_botCardScopeWatching) return;
   const screen = document.getElementById('s-botdetail');
-  if (screen) {
-    const sync = () => { if (CUR_BOT) _editorAuth(); };
-    for (const event of ['focus','pageshow','storage']) window.addEventListener(event, sync);
-    document.addEventListener('visibilitychange', sync);
-    // Back may reveal a covered card without changing browser focus.
-    new MutationObserver(sync).observe(screen, {attributeFilter:['class']});
-  }
+  if (!screen) return;
+  _botCardScopeWatching = true;
+  const sync = () => { if (CUR_BOT) _editorAuth(); };
+  for (const event of ['focus','pageshow','storage']) window.addEventListener(event, sync);
+  document.addEventListener('visibilitychange', sync);
+  // Back may reveal a covered card without changing browser focus.
+  new MutationObserver(sync).observe(screen, {attributeFilter:['class']});
 }
 
 let _botStatsView;

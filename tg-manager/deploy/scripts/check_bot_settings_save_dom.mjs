@@ -193,6 +193,7 @@ try {
       assert.equal(await dialog.locator('#botSettingsInvite').getAttribute('href'),null);
 
     }
+    const oldEntry=await page.getByRole('button',{name:/Настройки Telegram/}).elementHandle();
     await clickEntry(); await text.waitFor();
     assert.equal(await dialog.locator('#botSettingsInvite').getAttribute('href'),'https://t.me/botinvite/own_test');
     await text.fill('Черновик прежнего сеанса');
@@ -206,7 +207,8 @@ try {
     await page.waitForFunction(()=>!BOT_SETTINGS.saving.size);
     assert.equal(posts.length,oldCalls);
     const pastReads=reads;
-    await clickEntry();
+    assert.equal(await page.getByRole('button',{name:/Настройки Telegram/}).count(),0,'old card must be retired');
+    await oldEntry.evaluate(button=>button.click());
     assert.equal(await dialog.isVisible(),false,'stale card may not reopen settings');
     assert.equal(reads,pastReads);
     await page.evaluate(()=>openBot(77));
