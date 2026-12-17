@@ -92,7 +92,7 @@ function catalogResourceId(item, type) {
   return typeof exact === 'string' ? exact : Number.isSafeInteger(item[key]) ? String(item[key]) : '';
 }
 
-function openCatalogResourceActions(item, type, id, trigger, fromCard = false) {
+function openCatalogResourceActions(item, type, id, trigger, fromCard = false, stillCurrent) {
   const kind = type === 'channel' && item.type && item.type !== 'channel' ? 'group' : type;
   const label = item.title || item.first_name || (item.username ? '@' + item.username : objRu(kind));
   const actions = resourceActionsFor({
@@ -147,7 +147,7 @@ function openCatalogResourceActions(item, type, id, trigger, fromCard = false) {
     removal.push(['Убрать из Infragram', () => removeChannel(id, trigger, label), {danger: true}]);
   }
   actions.groups = [['Ссылки', links], ['Управление', management], ['Удаление и выход', removal]];
-  showResourceActions(label, actions, trigger);
+  showResourceActions(label, actions, trigger, stillCurrent);
 }
 
 function openSelectedResourceActions(type, trigger) {
@@ -237,9 +237,25 @@ function prepareResourceCardMenu(buttonId, type, id) {
   button.resourceMenuRequest = request;
   return item => {
     if (!item || button.resourceMenuRequest !== request || !/^-?[1-9]\d*$/.test(String(id))) return;
-    button.onclick = () => openCatalogResourceActions(item, type, String(id), button, true);
+    const scope = buttonId === 'bd-resource-menu' ? _editorAuth() : null;
+    const stillCurrent = scope && (() => scope === _editorAuth() && button.resourceMenuRequest === request);
+    button.onclick = () => {
+      if (!stillCurrent || stillCurrent()) openCatalogResourceActions(item, type, String(id), button, true, stillCurrent);
+    };
     button.hidden = false;
   };
+}
+
+function retireBotCardMenu() {
+  const dialog = document.getElementById('resourceActions');
+  prepareResourceCardMenu('bd-resource-menu', 'bot', '');
+  if (!dialog?.botCardMenu) return;
+  if (dialog.open) dialog.close();
+  dialog.botCardMenu = false;
+  for (const id of ['Title','Primary','Secondary']) document.getElementById('resourceActions'+id).replaceChildren();
+  const search = document.getElementById('resourceActionsSearch');
+  search.oninput = null;
+  search.value = '';
 }
 
 async function addCatalogResourceToProject(type, id, label) {
@@ -262,11 +278,12 @@ async function addCatalogResourceToProject(type, id, label) {
   }
 }
 
-function showResourceActions(title, actions, trigger) {
+function showResourceActions(title, actions, trigger, stillCurrent) {
   const dialog = document.getElementById('resourceActions');
   const groups = [['Инструменты', actions.secondary], ...(actions.groups || [])]
     .filter(([, items]) => items.length);
   if (!dialog || dialog.open || !(actions.primary.length || groups.length)) return;
+  dialog.botCardMenu = trigger?.id === 'bd-resource-menu';
   document.getElementById('resourceActionsTitle').textContent = title;
   let restoreFocus = true;
   const more = document.getElementById('resourceActionsMore');
@@ -285,10 +302,11 @@ function showResourceActions(title, actions, trigger) {
     button.classList.toggle('resource-action-danger', options?.danger === true);
     button.textContent = label;
     button.addEventListener('click', () => {
+      if (stillCurrent && !stillCurrent()) return;
       restoreFocus = false;
       dialog.close();
       if (trigger?.isConnected) trigger.focus();
-      run();
+      if (!stillCurrent || stillCurrent()) run();
     });
     return button;
   }

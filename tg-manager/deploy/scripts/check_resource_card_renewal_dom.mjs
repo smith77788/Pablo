@@ -416,3 +416,100 @@ test('scoped account scan never joins an older pending receipt',async()=>{
   await run(22,'scan','Synthetic confirmation',ctx);
   assert.deepEqual(calls,[scanPath]);assert.deepEqual(polls,[902]);
 });
+
+for (const width of [320,390]) {
+  for (const covered of [false,true]) test(width+' settled bot card retires private display and payload '+(covered?'under Back':'while visible'),{timeout:15000},async t=>{
+    const {p,next,writes,requests}=await fixture(t,width,'normal');
+    const body=p.locator('#bd-body');
+    const button=p.locator('#bd-resource-menu');
+    const old='Private fixture bot';
+    const details=(id,title)=>({bot:{bot_id:id,bot_id_text:String(id),first_name:title,is_active:true,is_owned:true},
+      total_subscribers:1,active_subscribers:1,recent_users:[]});
+    await p.evaluate(()=>{window.opening=openBot('45');});
+    await (await next()).reply(details(45,old));
+    await p.evaluate(()=>window.opening);
+    assert.equal(await body.getByText(old,{exact:true}).count(),1);
+    if (covered) await p.evaluate(()=>push('s-settings'));
+    else {
+      await button.click();
+      assert.equal(await p.locator('dialog#resourceActions[open] #resourceActionsTitle').textContent(),old);
+    }
+    await p.evaluate(covered=>{
+      tg.initData='new-fixture-proof';
+      if (covered) back();
+      else window.dispatchEvent(new Event('focus'));
+    },covered);
+    assert.equal(await p.locator('#s-botdetail.show').count(),1);
+    assert.equal(await body.getByText(old,{exact:true}).count(),0);
+    assert.equal(await body.getByText('Сеанс изменился. Откройте карточку заново из списка.').count(),1);
+    assert.equal(await p.evaluate(()=>CUR_BOT),null);
+    assert.equal(await button.isHidden(),true);
+    assert.equal(await p.locator('#resourceActionsTitle').textContent(),'');
+    assert.equal(await p.locator('dialog#resourceActions[open]').count(),0);
+    assert.deepEqual(requests,[]);
+    await p.evaluate(async()=>{await _reAuth(); back(); window.opening=openBot('46');});
+    const fresh=await next();
+    assert.equal(fresh.u.pathname,'/api/miniapp/bot/46');
+    assert.equal(fresh.auth,'Bearer offline-renewed');
+    await fresh.reply(details(46,'Fresh fixture bot'));
+    await p.evaluate(()=>window.opening);
+    assert.equal(await body.getByText('Fresh fixture bot',{exact:true}).count(),1);
+    assert.deepEqual(requests,[]);
+    assert.deepEqual(writes,[]);
+  });
+
+  test(width+' settled bot card preserves same-proof renewal and Back',{timeout:15000},async t=>{
+    const {p,next,writes,requests,authPaths}=await fixture(t,width,'normal');
+    const title='Unchanged fixture bot';
+    const body=p.locator('#bd-body');
+    await p.evaluate(()=>{window.opening=openBot('45');});
+    await (await next()).reply({bot:{bot_id:45,bot_id_text:'45',first_name:title,is_active:true},
+      total_subscribers:1,active_subscribers:1,recent_users:[]});
+    await p.evaluate(()=>window.opening);
+    await p.evaluate(async()=>{
+      push('s-settings');
+      await _reAuth();
+      window.dispatchEvent(new Event('focus'));
+      back();
+    });
+    assert.equal(await p.locator('#s-botdetail.show').count(),1);
+    assert.equal(await body.getByText(title,{exact:true}).count(),1);
+    assert.equal(await p.evaluate(()=>CUR_BOT.d.bot.bot_id),45);
+    assert.deepEqual(authPaths,['/api/miniapp/auth','/api/miniapp/auth']);
+    assert.deepEqual(requests,[]);
+    assert.deepEqual(writes,[]);
+  });
+}
+
+for (const width of [320,390]) {
+  for (const opened of [false,true]) test(width+' settled bot card fences stale menu '+(opened?'action':'trigger')+' before focus',{timeout:15000},async t=>{
+    const {p,next,writes,requests}=await fixture(t,width,'normal');
+    await p.evaluate(()=>{
+      window.copiedIds=[];
+      window.copyText=value=>copiedIds.push(value);
+      window.opening=openBot('45');
+    });
+    await (await next()).reply({bot:{bot_id:45,bot_id_text:'45',first_name:'Private fixture bot',is_active:true,is_owned:true},
+      total_subscribers:1,active_subscribers:1,recent_users:[]});
+    await p.evaluate(()=>window.opening);
+    const result=await p.evaluate(opened=>{
+      const trigger=document.getElementById('bd-resource-menu');
+      const dialog=document.getElementById('resourceActions');
+      const copy=()=>[...dialog.querySelectorAll('button')].find(x=>x.textContent==='Копировать ID');
+      trigger.click();
+      copy().click(); // An ordinary current action still works.
+      let action;
+      if (opened) {
+        trigger.click();
+        action=copy();
+      } else action=trigger;
+      // Deliberately replace credentials and tap in the same turn without a lifecycle event.
+      tg.initData='new-fixture-proof';
+      action.click();
+      return {copied:copiedIds,open:dialog.open,retired:CUR_BOT===null};
+    },opened);
+    assert.deepEqual(result,{copied:['45'],open:false,retired:true});
+    assert.deepEqual(requests,[]);
+    assert.deepEqual(writes,[]);
+  });
+}

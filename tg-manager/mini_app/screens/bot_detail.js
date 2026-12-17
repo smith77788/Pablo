@@ -23,7 +23,7 @@ function _botShowsRead(screen, read) {
   return _botOwnsRead(screen, read) && document.getElementById(screen)?.classList.contains('show');
 }
 async function openBot(botId) {
-  const seq = ++_botCardSequence, session = _editorAuth();
+  const session = _editorAuth(), seq = ++_botCardSequence;
   const visible = () => seq === _botCardSequence && document.getElementById('s-botdetail')?.classList.contains('show');
   const active = () => visible() && session === _editorAuth();
   const expected = typeof botId === 'string' ? botId : Number.isSafeInteger(botId) ? String(botId) : '';
@@ -67,10 +67,7 @@ async function openBot(botId) {
   } catch(e) {
     if (!visible()) return;
     if (!active()) {
-      CUR_BOT = null;
-      txt('bd-name', 'Бот');
-      // Do not retry an old resource automatically after authorization changed.
-      txt('bd-body', errHtml('Сеанс изменился. Откройте карточку заново из списка.', null));
+      retireBotCard();
       return;
     }
     txt('bd-body', errHtml(errRu(e), retryCall('openBot', botId)));
@@ -845,8 +842,28 @@ async function confirmBotCommandRemoval(index) {
   }
 }
 
+function retireBotCard() {
+  ++_botCardSequence;
+  CUR_BOT = null;
+  retireBotCardMenu();
+  txt('bd-name', 'Бот');
+  txt('bd-body', errHtml('Сеанс изменился. Откройте карточку заново из списка.', null));
+}
+{
+  const screen = document.getElementById('s-botdetail');
+  if (screen) {
+    const sync = () => { if (CUR_BOT) _editorAuth(); };
+    for (const event of ['focus','pageshow','storage']) window.addEventListener(event, sync);
+    document.addEventListener('visibilitychange', sync);
+    // Back may reveal a covered card without changing browser focus.
+    new MutationObserver(sync).observe(screen, {attributeFilter:['class']});
+  }
+}
+
 let _botStatsView;
 function botStatsScopeChanged(scope) {
+  // Both bot surfaces share the existing notification from _editorAuth.
+  if (typeof CUR_BOT !== 'undefined' && CUR_BOT && CUR_BOT.scope !== scope) retireBotCard();
   const view = _botStatsView;
   if (!view || view.scope === scope && scope.proof === _deviceProof) return;
   botStatsCloseView(true);
