@@ -1683,4 +1683,3 @@ function _boostApply(snap) {
   if (Array.isArray(snap.emojis)) { BOOST_EMOJI_PICK.clear(); snap.emojis.forEach(e => BOOST_EMOJI_PICK.add(e)); }
   if (snap.type === 'reactions') boostRenderEmoji();
 }
-

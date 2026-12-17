@@ -184,6 +184,7 @@ function resetBotFilters() {
 function renderBotFilterChips() {
   const box = document.getElementById('botFilterChips');
   if (!box) return;
+  const focused = box.contains(document.activeElement) ? document.activeElement.dataset.botFilter : null;
   const by = {ok:0, problem:0, off:0};
   BOTS.forEach(b => { const st=_botState(b); if (st==='ok') by.ok++; else if (st==='off') by.off++; else by.problem++; });
   // Пустой срез не показываем: чип, за которым никого нет, — обещание без содержания.
@@ -193,10 +194,19 @@ function renderBotFilterChips() {
   // Активный срез мог опустеть после перезагрузки — иначе список остался бы
   // пустым, а чипа, которым это снять, на экране уже нет.
   if (!vis.some(([k]) => k === BOT_FILTER)) BOT_FILTER = 'all';
-  if (vis.length <= 1) { box.style.display='none'; box.innerHTML=''; return; }
+  if (vis.length <= 1) {
+    box.style.display='none'; box.innerHTML='';
+    if (focused) document.getElementById('bots-title')?.focus({preventScroll:true});
+    return;
+  }
   box.style.display='flex';
   box.innerHTML = vis.map(([k,lbl,n]) =>
-    `<span class="lf-chip${BOT_FILTER===k?' on':''}" role="button" tabindex="0" aria-pressed="${BOT_FILTER===k}" onclick="filterBots('${k}')">${lbl} ${n}</span>`).join('');
+    `<span class="lf-chip${BOT_FILTER===k?' on':''}" data-bot-filter="${k}" role="button" tabindex="0" aria-pressed="${BOT_FILTER===k}" onclick="filterBots('${k}')">${lbl} ${n}</span>`).join('');
+  if (focused) {
+    // The list was redrawn; hand keyboard focus back only if it was in the filter group.
+    const chips = [...box.children];
+    (chips.find(chip => chip.dataset.botFilter === focused) || chips[0])?.focus({preventScroll:true});
+  }
 }
 
 // Остаток списка — честной строкой, а не молчанием.
@@ -384,7 +394,7 @@ function renderBots() {
   // единственной кнопкой пустого экрана.
   const _tools = document.getElementById('botTools');
   if (_tools) _tools.style.display = BOTS.length ? '' : 'none';
-  if (!BOTS.length) { wrap.className=''; wrap.innerHTML = empty('🤖','Подключите первого бота','Вставьте токен от @BotFather — и бот сразу начнёт принимать подписчиков, отвечать клиентам и делать рассылки. Нет бота? Создайте его в «Фабрике ботов» или найдите уже созданные с ваших аккаунтов',{label:'🔑 Подключить по токену',fn:'openBotAddModal()'}) + '<div style="display:flex;gap:8px;justify-content:center;margin-top:10px"><button class="btn btn-s" style="font-size:var(--fs-md);padding:9px 14px" onclick="openBotFactory()">🏭 Фабрика ботов</button><button class="btn btn-s" style="font-size:var(--fs-md);padding:9px 14px" onclick="scanFleetBots()">🔍 Найти на флоте</button></div>'; renderBotLoadMore(0); return; }
+  if (!BOTS.length) { wrap.className=''; wrap.innerHTML = empty('🤖','Подключите первого бота','Подключите бота по токену @BotFather, создайте в «Фабрике ботов» или найдите среди своих аккаунтов.',{label:'🔑 Подключить по токену',fn:'openBotAddModal()'}) + '<div style="display:flex;gap:8px;justify-content:center;margin-top:10px"><button class="btn btn-s" style="font-size:var(--fs-md);padding:9px 14px" onclick="openBotFactory()">🏭 Фабрика ботов</button><button class="btn btn-s" style="font-size:var(--fs-md);padding:9px 14px" onclick="scanFleetBots()">🔍 Найти на флоте</button></div>'; renderBotLoadMore(0); return; }
   const _list = _botsFiltered();
   // Пустой результат поиска ≠ «ботов нет»: разные причины, разный выход.
   if (!_list.length) {

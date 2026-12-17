@@ -92,18 +92,60 @@ _ERROR_NAMES: dict[str, str] = {
 # регулярных выражений Python и Postgres (без \d, \b и флагов).
 _MESSAGE_PATTERNS: tuple[tuple[str, str], ...] = (
     ("USER_ALREADY_PARTICIPANT|UserAlreadyParticipant|already a participant", ALREADY_MEMBER),
-    ("PEER_FLOOD|PeerFlood", PEER_FLOOD),
+    # «peer flood», «flood wait 30s», «privacy restricted», «not mutual
+    # contact», «missing_invitee» — метки самого инвайтера
+    # (mass_inviter_engine), а не догадки по тексту: без них отказы массового
+    # инвайта читались как общая «Ошибка».
+    ("PEER_FLOOD|PeerFlood|peer flood", PEER_FLOOD),
     ("FLOOD_WAIT|FloodWait|FLOOD_PREMIUM_WAIT|FloodPremiumWait|SLOWMODE_WAIT|SlowModeWait"
-     "|A wait of [0-9]+ seconds|Too Many Requests: retry after", FLOOD_WAIT),
-    ("USER_PRIVACY_RESTRICTED|UserPrivacyRestricted|privacy settings"
-     "|USER_NOT_MUTUAL_CONTACT|UserNotMutualContact"
-     "|USER_CHANNELS_TOO_MUCH|UserChannelsTooMuch", PRIVACY_RESTRICTED),
+     "|A wait of [0-9]+ seconds|Too Many Requests: retry after|flood wait [0-9]+", FLOOD_WAIT),
+    ("USER_PRIVACY_RESTRICTED|UserPrivacyRestricted|privacy settings|privacy restricted"
+     "|USER_NOT_MUTUAL_CONTACT|UserNotMutualContact|not mutual contact"
+     "|USER_CHANNELS_TOO_MUCH|UserChannelsTooMuch|missing_invitee", PRIVACY_RESTRICTED),
     ("USER_BANNED_IN_CHANNEL|UserBannedInChannel|USER_KICKED|UserKicked", TARGET_BANNED),
     ("USERNAME_NOT_OCCUPIED|UsernameNotOccupied|USERNAME_INVALID|UsernameInvalid"
      "|PEER_ID_INVALID|PeerIdInvalid|USER_ID_INVALID|UserIdInvalid"
      "|USER_DEACTIVATED|UserDeactivated|InputUserDeactivated"
      "|No user has .* as username|Cannot find any entity", NOT_FOUND),
 )
+
+# Корзина отказа массового инвайта (mass_inviter_engine.FAIL_*) → код итога.
+# Инвайтер пишет в журнал подпись корзины (FAIL_LABELS) — русский текст с
+# эмодзи, который `classify_message` намеренно не разбирает. Поэтому код такой
+# строки исполнитель пишет сам, по корзине (`invite_kind_code`). Корзины,
+# которым нет точного кода (права чата, бан самого инвайтера, «прочее»),
+# остаются «Ошибкой»: их стоит повторить другим аккаунтом или после правки.
+# Новая корзина без решения здесь роняет tests/test_invite_outcome_codes.py.
+INVITE_KIND_CODES: dict[str, str] = {
+    "privacy": PRIVACY_RESTRICTED,
+    "not_mutual": PRIVACY_RESTRICTED,
+    "too_many_chats": PRIVACY_RESTRICTED,
+    "dead": NOT_FOUND,
+    "banned_in_chat": TARGET_BANNED,
+    "blocked": ERROR,
+    "flood": FLOOD_WAIT,
+    "perm": ERROR,
+    "already_in": ALREADY_MEMBER,
+    "chat_full": ERROR,
+    "restricted": ERROR,
+    "is_bot": ERROR,
+    "self_ban": ERROR,
+    "other": ERROR,
+}
+
+
+def invite_kind_code(message: str | None, labels: dict[str, str]) -> str:
+    """Код строки-отказа инвайта: по подписи корзины, иначе по метке в тексте.
+
+    `labels` — mass_inviter_engine.FAIL_LABELS (корзина → подпись); модуль
+    инвайтера сюда не импортируется, справочник нужен и веб-роли.
+    """
+    text = (message or "").strip()
+    for kind, label in labels.items():
+        if text == label:
+            return INVITE_KIND_CODES.get(kind, ERROR)
+    return classify_message(text)
+
 
 # Значения operation_log.status → код для строк без outcome. Строки-события
 # (started, info) — не итог по цели, кода у них нет.

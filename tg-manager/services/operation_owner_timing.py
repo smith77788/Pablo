@@ -32,6 +32,7 @@ SELECT op_type, status, created_at, scheduled_for, started_at, finished_at, tota
            WHEN requires_approval IS TRUE OR approved_at IS NOT NULL OR status='waiting_approval' THEN 'approval'
            WHEN pause_requested IS TRUE OR status='paused' THEN 'paused'
            WHEN requires_approval IS NULL THEN 'approval_metadata_ambiguous'
+           WHEN params ? 'retry_of_op' THEN 'retry_or_revive'
            WHEN retry_count IS NULL OR retry_count < 0 OR revive_count IS NULL OR revive_count < 0
                 OR revive_total IS NULL OR revive_total < 0 OR revive_mark IS NULL
                 OR revive_mark < 0 THEN 'retry_metadata_ambiguous'

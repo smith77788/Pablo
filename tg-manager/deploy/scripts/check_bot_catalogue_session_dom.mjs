@@ -324,6 +324,60 @@ for(const width of [320,390]){
 }
 
 for (const width of [320,390]) {
+  test(`${width}px: keyboard bot filters keep focus through selection and refresh`,async t=>{
+    const {p,next,writes}=await fixture(t,width,false);
+    const active={bot_id:81,bot_id_text:'81',first_name:'Working fixture',is_active:true};
+    const inactive={bot_id:82,bot_id_text:'82',first_name:'Disabled fixture',is_active:false};
+    const initial={bots:[active,inactive],total:2};
+    await (await next()).reply(initial);
+    await list(p).getByText('Working fixture',{exact:true}).waitFor({state:'attached'});
+    await enterBots(p,next,initial);
+    const filters=p.locator('#botFilterChips');
+    const off=filters.getByRole('button',{name:/Выключены/});
+    const all=filters.getByRole('button',{name:/^Все/});
+    const search=p.locator('#botSearch');
+    await off.focus();
+    await p.keyboard.press('Enter');
+    await list(p).getByText('Disabled fixture',{exact:true}).waitFor();
+    await list(p).getByText('Working fixture',{exact:true}).waitFor({state:'detached'});
+    assert.equal(await off.getAttribute('aria-pressed'),'true');
+    assert.ok(await off.evaluate(el=>el===document.activeElement),'activating a filter must retain keyboard focus');
+    await p.keyboard.press('Shift+Tab');
+    await p.keyboard.press('Space');
+    await list(p).getByText('Working fixture',{exact:true}).waitFor();
+    await off.focus();
+    await p.keyboard.press('Enter');
+    assert.equal(await off.getAttribute('aria-pressed'),'true');
+
+    await p.evaluate(()=>{window.refreshCatalogue=loadBots();});
+    await (await next()).reply(initial);
+    await p.evaluate(()=>window.refreshCatalogue);
+    assert.ok(await off.evaluate(el=>el===document.activeElement));
+    await p.evaluate(()=>{window.refreshCatalogue=loadBots();});
+    await (await next()).reply({bots:[active],total:1});
+    await p.evaluate(()=>window.refreshCatalogue);
+    await list(p).getByText('Working fixture',{exact:true}).waitFor();
+    assert.equal(await off.count(),0);
+    assert.ok(await all.evaluate(el=>el===document.activeElement),'when one filter vanishes, focus returns to All');
+    await p.evaluate(()=>{window.refreshCatalogue=loadBots();});
+    await (await next()).reply({bots:[],total:0});
+    await p.evaluate(()=>window.refreshCatalogue);
+    assert.equal(await all.count(),0);
+    assert.equal(await p.evaluate(()=>document.activeElement.id),'bots-title','when all filters vanish, focus returns to the heading');
+
+    await p.evaluate(()=>{window.refreshCatalogue=loadBots();});
+    await (await next()).reply(initial);
+    await p.evaluate(()=>window.refreshCatalogue);
+    await search.focus();
+    await p.evaluate(()=>{window.refreshCatalogue=loadBots();});
+    await (await next()).reply(initial);
+    await p.evaluate(()=>window.refreshCatalogue);
+    assert.ok(await search.evaluate(el=>el===document.activeElement),'a refresh must not steal focus from search');
+    assert.deepEqual(writes,[]);
+  });
+}
+
+for (const width of [320,390]) {
   test(`${width}px: search keeps the in-flight bot page visible and does not steal focus`,async t=>{
     const {p,next,reads,writes}=await fixture(t,width,false);
     const initial=bots('Fixture Alpha',45,3);

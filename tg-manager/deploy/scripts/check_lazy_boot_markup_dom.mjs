@@ -153,35 +153,27 @@ for(const [width,dark] of [[320,true],[390,false]]) {
 
 test('lz:fill synchronously decorates new keyboard controls without hydrating unrelated markup',async t=>{
   const {p,chunks}=await open(t,'after',320,true);
-  // A chunk the boot itself asked for can still be in flight here (CI on
-  // 498eee6 saw 4 against 3). Measure only what lz:fill adds on top of a
-  // settled page, not what the cold start was still finishing.
-  // networkidle alone was not enough (6 against 5 on #647): a timer of the
-  // boot asked for one more chunk later. Wait until no new chunk arrives for
-  // a full second, then measure.
-  await p.waitForLoadState('networkidle');
-  for(let seen=-1,quiet=0;quiet<10&&seen!==-2;){
-    await new Promise(r=>setTimeout(r,100));
-    if(chunks.length===seen) quiet++; else {seen=chunks.length;quiet=0;}
-  }
-  const count=chunks.length;
+  const initialChunks=[...chunks];
+  const initialScroll=await p.locator('#s-home').evaluate(el=>el.scrollTop);
   await p.evaluate(()=>{
     window.keyboardTaps=0;
     const fixture=document.createElement('section');
     fixture.innerHTML='<span id="fixture-tap" onclick="window.keyboardTaps++">Действие стенда</span>'+
       '<label for="fixture-named">Точная подпись</label><input id="fixture-named" placeholder="Не имя">'+
       '<input id="fixture-placeholder" placeholder="Подпись из подсказки">';
-    document.getElementById('s-home').append(fixture);
+    // Put the synthetic controls next to the current viewport. Scrolling a real
+    // screen can legitimately load uxSyncTopButton; that is not an lz:fill side effect.
+    document.getElementById('s-home').prepend(fixture);
     fixture.dispatchEvent(new CustomEvent('lz:fill',{bubbles:true}));
     const action=fixture.firstElementChild;
     if(action.getAttribute('role')!=='button'||action.tabIndex!==0) throw Error('not accessible during fill');
     if(fixture.querySelector('#fixture-named').hasAttribute('aria-label')) throw Error('real label replaced');
     if(fixture.querySelector('#fixture-placeholder').getAttribute('aria-label')!=='Подпись из подсказки') throw Error('lost fallback label');
-    action.focus();
+    action.focus({preventScroll:true});
   });
   await p.keyboard.press('Enter');
   await p.keyboard.press('Space');
   assert.equal(await p.evaluate(()=>window.keyboardTaps),2);
-  await new Promise(r=>setTimeout(r,300));
-  assert.deepEqual(chunks.slice(count),[]);
+  assert.equal(await p.locator('#s-home').evaluate(el=>el.scrollTop),initialScroll);
+  assert.deepEqual(chunks,initialChunks);
 });
