@@ -623,6 +623,11 @@ body.wide .sel-bar{left:var(--nav-w);bottom:16px}
    рвалось на две строки, время уходило в столбик. */
 .row.ib-row{flex-direction:column;align-items:stretch;gap:0;text-align:left}
 .row.ib-row .row-body{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+/* Нажимаемое тело строки — настоящая цель пальца и мыши: вокруг него
+   кликов нет. На широком окне текст умещается в одну строку, и высота
+   цели падала до 21px — ниже порога WCAG 2.2 §2.5.8 (24px). Обход на
+   окне 1280×800 нашёл это на двух экранах. */
+.row-body[onclick],.row-body[role="button"]{min-height:24px}
 .row.ib-row .row-val{flex-shrink:0;margin-top:0}
 body.wide #s-inbox,body.wide #s-deals{padding-left:max(0px,calc((100% - 1240px) / 2));padding-right:max(0px,calc((100% - 1240px) / 2))}
 body.wide .ib-split{display:flex;align-items:flex-start;gap:12px;padding-right:16px}
