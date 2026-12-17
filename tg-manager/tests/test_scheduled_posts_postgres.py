@@ -169,8 +169,8 @@ def test_readiness_picks_up_scheduled_post_once_it_is_out(pool):
 
 @pytest.mark.parametrize(
     "hour, minute, capacity, planned_count, filtered_count",
-    [(5, 0, 90, 10, 0), (17, 23, 90, 9, 1), (5, 0, 8, 8, 0)],
-    ids=["whole-day", "too-near", "capacity"],
+    [(5, 0, 90, 10, 0), (17, 23, 90, 9, 1), (5, 0, 8, 8, 0), (17, 23, 8, 8, 1)],
+    ids=["whole-day", "too-near", "capacity", "time-and-capacity"],
 )
 def test_scheduled_fill_rerun_of_same_op_does_not_add_posts(
     pool, monkeypatch, hour, minute, capacity, planned_count, filtered_count,
@@ -228,8 +228,8 @@ def test_scheduled_fill_rerun_of_same_op_does_not_add_posts(
     first = _run(pool.fetch(query, OWNER))
     assert len(first) == planned_count
     assert sum(row["status"] == "scheduled" for row in first) == 3
-    assert r1["time_filtered"] == filtered_count
     assert r1["no_room"] == 10 - planned_count - filtered_count
+    assert r1["time_filtered"] == filtered_count
     assert ("окну времени" in r1["summary"]) is bool(filtered_count)
     assert ("не влезло под предел Telegram" in r1["summary"]) is bool(r1["no_room"])
     fake.break_after = None

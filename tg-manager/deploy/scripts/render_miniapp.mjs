@@ -1137,9 +1137,11 @@ const CLIPPED = () => {
   // во весь экран, и всё, что в неё положить, она ужимает по своей ширине:
   // самопроверка показала это прямо — заведомо широкий элемент, подставленный
   // в подложку, мерка не находила. Внутри `.modal` он находится.
+  // Корень можно назначить снаружи — см. TAP_TARGETS (меню слева).
+  const _f = window.__MEASURE_ROOT && document.querySelector(window.__MEASURE_ROOT);
   const _mb = document.querySelector('.mbg.show');
-  const scr = _mb ? (_mb.querySelector('.modal') || _mb)
-                  : document.querySelector('.screen.show');
+  const scr = _f || (_mb ? (_mb.querySelector('.modal') || _mb)
+                  : document.querySelector('.screen.show'));
   const W = window.innerWidth;
   const out = [];
   if (!scr) return { n: 0, worst: [] };
@@ -1505,9 +1507,13 @@ const DEAD_HANDLERS = () => {
 // признак не находка, а шум. По 24 ловится ровно то, во что действительно
 // нельзя попасть.
 function TAP_TARGETS() {
+  // Корень можно назначить снаружи: меню слева (`#navDrawer`) — не экран и не
+  // окно, значит ни одна мерка его не видела, а в широкой раскладке оно стоит
+  // на экране всегда и именно им владелец ходит по разделам.
+  const _f = window.__MEASURE_ROOT && document.querySelector(window.__MEASURE_ROOT);
   const _mb = document.querySelector('.mbg.show');
-  const scr = _mb ? (_mb.querySelector('.modal') || _mb)
-                  : document.querySelector('.screen.show');
+  const scr = _f || (_mb ? (_mb.querySelector('.modal') || _mb)
+                  : document.querySelector('.screen.show'));
   if (!scr) return [];
   const SEL = 'button,a[href],input,select,textarea,summary,[onclick],[role="button"],[role="tab"]';
   const out = [];
@@ -1588,9 +1594,11 @@ function LOW_CONTRAST() {
       // Тот же корень, что у остальных мерок: при открытом окне мерить надо
       // его, а не экран под ним. С корнем `.screen.show` все 82 окна обхода
       // оставались непромеренными, и выглядело это как «нечитаемого нет».
+      // Корень можно назначить снаружи — см. TAP_TARGETS.
+      const _f = window.__MEASURE_ROOT && document.querySelector(window.__MEASURE_ROOT);
       const _mb = document.querySelector('.mbg.show');
-      const scr = _mb ? (_mb.querySelector('.modal') || _mb)
-                      : document.querySelector('.screen.show');
+      const scr = _f || (_mb ? (_mb.querySelector('.modal') || _mb)
+                      : document.querySelector('.screen.show'));
       if (!scr) return [];
       const out = [];
       for (const el of scr.querySelectorAll('*')) {
@@ -2690,6 +2698,69 @@ if (sweepMode) {
     if (problems.length) report.push('вкладка ' + t + ' | ' + problems.join(' | '));
   }
 
+  // ── Меню слева ─────────────────────────────────────────────────────────
+  // Меню разделов (`#navDrawer`) — не экран и не окно, и мерки его не видели
+  // ни разу: корнем у них всегда был `.screen.show` либо `.modal`. А ходит
+  // владелец по разделам именно им, и в широкой раскладке оно стоит на экране
+  // постоянно. Меряем его отдельным корнем — на телефоне открыв по ☰, на
+  // широком окне оно уже открыто.
+  let drawerSeen = false;
+  {
+    await page.evaluate(() => {
+      try { buildDrawer(); markDrawerActive(); } catch (_) {}
+      try { openDrawer(); } catch (_) {}
+    }).catch(() => {});
+    await page.waitForTimeout(250);
+    const vis = await page.evaluate(() => {
+      const d = document.getElementById('navDrawer');
+      if (!d) return false;
+      const r = d.getBoundingClientRect();
+      return r.width > 40 && r.height > 40 && getComputedStyle(d).visibility !== 'hidden';
+    });
+    if (!vis) {
+      report.push('МЕНЮ НЕ ОТКРЫЛОСЬ — мерки его не видели');
+    } else {
+      drawerSeen = true;
+      await page.evaluate(() => { window.__MEASURE_ROOT = '#navDrawer'; });
+      if (process.env.MINIAPP_CONTRAST) {
+        // Самопроверка ровно того корня, которым сейчас меряем.
+        const chk = await page.evaluate((src) => {
+          const low = new Function('return (' + src + ')()');
+          const d = document.getElementById('navDrawer');
+          const bad = document.createElement('div');
+          bad.style.cssText = 'background:#808080;color:#8a8a8a;padding:4px';
+          bad.textContent = 'menuProba заведомо нечитаемая';
+          d.insertBefore(bad, d.firstChild);
+          const caught = low().some((h) => h.indexOf('menuProba') >= 0);
+          bad.remove();
+          return { caught };
+        }, LOW_CONTRAST.toString());
+        console.log('самопроверка мерки контраста в меню: заведомо нечитаемая найдена='
+          + chk.caught);
+        if (!chk.caught) {
+          console.log('МЕРКА КОНТРАСТА НЕ ВИДИТ МЕНЮ — «нечитаемого нет» ничего не означает');
+          process.exitCode = 2;
+        }
+        const lc = await page.evaluate((src) => new Function('return (' + src + ')()')(),
+          LOW_CONTRAST.toString());
+        if (lc.length) report.push(`меню | КОНТРАСТ ${lc.length}: ` + lc.slice(0, 4).join(' ; '));
+      }
+      if (process.env.MINIAPP_TAP) {
+        const tt = await page.evaluate((src) => new Function('return (' + src + ')()')(),
+          TAP_TARGETS.toString());
+        if (tt.length) report.push(`меню | МЕЛКО ${tt.length}: ` + tt.slice(0, 4).join(' ; '));
+      }
+      const mc = await page.evaluate((src) => new Function('return (' + src + ')()')(),
+        CLIPPED.toString());
+      if (mc.n) report.push(`меню | ОБРЕЗАНО ${mc.n}: ` + mc.worst.join(' ; '));
+      await page.evaluate(() => {
+        window.__MEASURE_ROOT = null;
+        try { closeDrawer(false); } catch (_) {}
+      });
+      await page.waitForTimeout(150);
+    }
+  }
+
   // ── Окна ───────────────────────────────────────────────────────────────
   // Окно открывается добавлением класса `show` его подложке — JS для этого не
   // нужен. Поэтому мерится каждое, а не те, до которых удалось бы доковырять
@@ -2920,10 +2991,19 @@ if (sweepMode) {
   console.log(`экранов проверено: ${seen.size} из ${total.length} в разметке `
     // Высоту окна строка называет наравне с шириной: прогон на низком окне
     // и на обычном иначе выглядят в логе совершенно одинаково.
-    + `(окно ${VW}×${VH}); окон проверено: ${modalIds.length}`
+    // Ось прогона называется ВСЯ: окно, тема и режим данных. Два прогона по
+    // разным осям иначе выглядят в логе одинаково, и «находок нет» нельзя
+    // отнести к тому, что гоняли.
+    + `(окно ${VW}×${VH}, тема ${process.env.MINIAPP_THEME === 'light' ? 'светлая' : 'тёмная'}`
+    + `, данные ${process.env.MINIAPP_FAIL || process.env.MINIAPP_FAIL_EN ? 'сбой'
+        : process.env.MINIAPP_EMPTY ? 'пустые' : 'толстые'}`
+    + `, мерки ${[process.env.MINIAPP_CONTRAST ? 'контраст' : null,
+                  process.env.MINIAPP_TAP ? 'цели' : null].filter(Boolean).join('+') || 'базовые'}`
+    + `); окон проверено: ${modalIds.length}`
     // Сколько окон не помещаются в окно экрана: ровно их хвосты до появления
     // прокрутки не мерились никогда.
-    + `, из них с хвостом ниже сгиба: ${modalLong.length}`);
+    + `, из них с хвостом ниже сгиба: ${modalLong.length}`
+    + `; меню слева: ${drawerSeen ? 'проверено' : 'НЕ ПРОВЕРЕНО'}`);
   if (modalCheck) {
     console.log('самопроверка мерки контраста в хвосте окна:'
       + ` ниже сгиба не видна=${modalCheck.below}, в упоре найдена=${modalCheck.caught}`);
