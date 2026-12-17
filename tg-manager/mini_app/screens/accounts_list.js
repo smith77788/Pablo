@@ -563,11 +563,17 @@ function renderAccounts(list) {
 // не перерисовывали весь список: при 3 000 загруженных аккаунтов каждая
 // подгрузка строила HTML всех строк заново и занимала до 4,5 с на слабом
 // телефоне (замер 08.11.2026), а каждое касание в режиме выбора — столько же.
+// Доверие 0–100 или null: без оценки строка говорит «Нет оценки», а не 100%.
+function accountTrustPercent(account) {
+  const n = account?.trust_score;
+  return Number.isFinite(n) && n >= 0 && n <= 100 ? Math.round(n) : null;
+}
+
 function accRowHtml(a) {
     const name = a.first_name||(a.username?'@'+a.username:'#'+a.id);
     const phone = a.phone || '';
     const flag = phoneFlag(phone);
-    const trust = a.trust_score!=null?Math.round(a.trust_score):100;
+    const trust = accountTrustPercent(a);
     const trustColor = trust>=80?'var(--green)':trust>=50?'var(--orange)':'var(--red)';
     const {status, cls, ava_cls} = accStatusOf(a);
     // С серверной меткой причина одна — её и печатаем; старые заметки ниже
@@ -605,7 +611,7 @@ function accRowHtml(a) {
     const checkbox = ACC_SEL_MODE ? `<div class="acc-check ${sel?'on':''}">${sel?'✓':''}</div>` : '';
     const right = ACC_SEL_MODE ? '' : `<div class="acc-right">
         <span class="badge ${cls}">${status}</span>
-        ${a.verdict ? '' : `<span style="font-size:var(--fs-xs);color:var(--hint)">${trust}%</span>`}
+        ${a.verdict || trust === null ? '' : `<span style="font-size:var(--fs-xs);color:var(--hint)">${trust}%</span>`}
         <span class="chev">›</span>
       </div>`;
     const menu = !ACC_SEL_MODE && catalogResourceMenus.account;
@@ -620,7 +626,9 @@ function accRowHtml(a) {
         ${proxyNote}
         ${pulseNote}
         ${budgetNote}
-        <div class="acc-trust"><div class="acc-trust-fill" style="width:${trust}%;background:${trustColor}"></div></div>
+        ${trust === null
+          ? '<div class="acc-phone">Нет оценки доверия</div>'
+          : `<div class="acc-trust"><div class="acc-trust-fill" style="width:${trust}%;background:${trustColor}"></div></div>`}
         ${ACC_SEL_MODE ? '' : _fixBtn(a.fix)}
       </div>
       ${right}

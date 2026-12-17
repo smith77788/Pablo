@@ -7,7 +7,13 @@
 """
 from __future__ import annotations
 
+import json
 import os
+import re
+import shutil
+import subprocess
+
+import pytest
 from tests.miniapp_source import api_source, miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -44,4 +50,19 @@ def test_frontend_zero_trust_not_treated_as_100():
     html = miniapp_source()
     # trust=0 (нулевой траст) не должен становиться 100 из-за `||100` (0 — falsy)
     assert "Math.round(a.trust_score||100)" not in html
-    assert html.count("a.trust_score!=null?Math.round(a.trust_score):100") >= 2
+    # Нет оценки — нет и процентов: null больше не рисуется как 100%.
+    assert "Math.round(a.trust_score):100" not in html
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js needed to exercise the renderer helper")
+    match = re.search(r"function accountTrustPercent\(account\) \{[^}]+\}", html)
+    assert match
+    assert html.count("accountTrustPercent(a)") >= 3  # список, карточка, таблица флота
+    script = match.group() + """
+        const shown = [0, 30.2, null, -1, 101, NaN, ''].map(
+            trust_score => accountTrustPercent({trust_score}));
+        console.log(JSON.stringify(shown));
+    """
+    assert json.loads(subprocess.check_output([node, "-e", script], text=True)) == [
+        0, 30, None, None, None, None, None,
+    ]
