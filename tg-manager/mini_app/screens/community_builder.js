@@ -1941,8 +1941,14 @@ async function cbPaneAgents() {
           if (!active()) return;
           try {
             const r = await api('/api/miniapp/cb/community/' + cid + '/agent_action/' + id,
-              {method:'POST', body:JSON.stringify({decision:'apply_knowledge'}), editorScope:scope, editorActive:active});
-            if (r?.ok === true) applied++; else failed++;
+              {method:'POST', body:JSON.stringify({decision:'apply_knowledge'}), editorScope:scope, editorActive:active, noAuthReplay:true});
+            const a = r?.action;
+            if (a?.id !== id || a.community_id !== cid || a.agent_key !== 'knowledge_curator' || a.kind !== 'kb_candidate') {
+              uncertain = true; break;
+            }
+            if (r.ok === true && a.status === 'applied') applied++;
+            else if (r.ok === false && a.status === 'failed') failed++;
+            else { uncertain = true; break; }
           } catch (_) {
             uncertain = true;
             break; // Do not continue after a request with an unconfirmed outcome.
