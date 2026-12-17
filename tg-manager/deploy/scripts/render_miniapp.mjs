@@ -1487,6 +1487,35 @@ const DEAD_HANDLERS = () => {
 // непрозрачный фон вверх по дереву) ниже 3:1. Отдельной функцией, а не
 // телом вызова на месте: иначе её нечем проверить на себе, а мерка,
 // которую нельзя проверить, молчит одинаково и когда чисто, и когда слепа.
+// Два узла с одним id: `getElementById` отдаёт ПЕРВЫЙ, и экран, нарисовавший
+// свой узел вторым, пишет в чужой — ошибка уходит в скрытый экран, кнопка
+// гаснет не та. Разметка этого не показывает: экраны мини-аппа все лежат в
+// документе сразу, а дубли приходят из разных модулей и из JS.
+//
+// Мерка смотрит НАСТОЯЩИЙ документ в конце обхода, когда все экраны уже
+// нарисованы: так отпадает догадка «это две ветки одного экрана, вместе они
+// не бывают» — если узлы в документе вместе, значит бывают.
+function DOUBLE_IDS() {
+  const byId = new Map();
+  for (const el of document.querySelectorAll('[id]')) {
+    const k = el.id;
+    if (!k) continue;
+    if (!byId.has(k)) byId.set(k, []);
+    byId.get(k).push(el);
+  }
+  const out = [];
+  for (const [k, els] of byId) {
+    if (els.length < 2) continue;
+    // Где лежит каждый: по имени экрана или окна видно, чьи узлы столкнулись.
+    const where = els.map((e) => {
+      const host = e.closest('.screen, .mbg');
+      return (host && host.id) || e.parentElement && e.parentElement.tagName.toLowerCase() || '?';
+    });
+    out.push(k + ' ×' + els.length + ' (' + [...new Set(where)].slice(0, 4).join(', ') + ')');
+  }
+  return out;
+}
+
 function LOW_CONTRAST() {
       const P = (c) => { const m = String(c).match(/rgba?\(([^)]+)\)/); if (!m) return null; const v = m[1].split(',').map(Number); return { r: v[0], g: v[1], b: v[2], a: v.length > 3 ? v[3] : 1 }; };
       const L = (c) => { const f = (x) => { x /= 255; return x <= 0.03928 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4); }; return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b); };
@@ -2620,6 +2649,17 @@ if (sweepMode) {
       if (lc.length) report.push('окно ' + id + ' | ' + `КОНТРАСТ ${lc.length}: `
         + lc.slice(0, 3).join(' ; '));
     }
+    // Окно лежит В ДОКУМЕНТЕ поверх экрана, то есть именно здесь узлы окна и
+    // узлы экрана под ним встречаются. Замер в конце обхода этого не ловит:
+    // к тому времени окна закрыты и тела их очищены.
+    {
+      const md = await page.evaluate((src) => new Function('return (' + src + ')()')(),
+        DOUBLE_IDS.toString());
+      if (md.length) {
+        report.push('окно ' + id + ' | ' + `ДВА УЗЛА С ОДНИМ id ${md.length}: `
+          + md.slice(0, 4).join(' ; '));
+      }
+    }
     const mdh = await page.evaluate((src) => new Function('return (' + src + ')()')(), DEAD_HANDLERS.toString());
     if (mdh.hits && mdh.hits.length) {
       report.push('окно ' + id + ' | ' + `МЁРТВАЯ КНОПКА ${mdh.hits.length}: `
@@ -2649,6 +2689,35 @@ if (sweepMode) {
   const total = await page.evaluate(() =>
     [...document.querySelectorAll('.screen')].map(e => e.id).filter(Boolean));
   const missed = total.filter(i => !seen.has(i));
+  // Дубли id считаются в конце, когда все экраны и окна уже нарисованы.
+  const dblSelf = await page.evaluate((src) => {
+    const dbl = new Function('return (' + src + ')()');
+    const base = dbl().length;
+    const host = document.querySelector('.screen') || document.body;
+    const a = document.createElement('div'), b = document.createElement('div');
+    a.id = b.id = 'zavedomoDvojnojId7';
+    host.append(a, b);
+    const caught = dbl().length > base;
+    a.remove(); b.remove();
+    const lone = document.createElement('div');
+    lone.id = 'zavedomoOdinokijId7';
+    host.append(lone);
+    const quiet = dbl().length === base;
+    lone.remove();
+    return { base, caught, quiet, restored: dbl().length === base };
+  }, DOUBLE_IDS.toString());
+  console.log(`самопроверка мерки двойных id: заведомо двойной найден=${dblSelf.caught}`
+    + ` | одиночный не найден=${dblSelf.quiet}`
+    + ` | после снятия столько же=${dblSelf.restored} (своё состояние ${dblSelf.base})`);
+  if (!dblSelf.caught || !dblSelf.quiet || !dblSelf.restored) {
+    console.log('МЕРКА ДВОЙНЫХ ID СЛЕПА — «двойных id нет» ничего не означает');
+    process.exitCode = 2;
+  }
+  const dbl = await page.evaluate((src) => new Function('return (' + src + ')()')(),
+    DOUBLE_IDS.toString());
+  if (dbl.length) {
+    report.push(`ДВА УЗЛА С ОДНИМ id ${dbl.length}: ` + dbl.slice(0, 8).join(' ; '));
+  }
   console.log(`экранов проверено: ${seen.size} из ${total.length} в разметке `
     // Высоту окна строка называет наравне с шириной: прогон на низком окне
     // и на обычном иначе выглядят в логе совершенно одинаково.
