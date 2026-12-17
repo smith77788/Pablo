@@ -47,8 +47,8 @@ async function renderContactInviteLink(contactId) {
     const button = box.querySelector('button[data-invite-choice]');
     if (button) {
       const live = () => active() && origin.live() && box.contains(button);
-      const action = d.opted_out ? _cilAllow : _cilOptOut;
-      button.onclick = () => action(origin, live, button);
+      const optedOut = d.opted_out;
+      button.onclick = () => optedOut ? _cilAllow(origin, live, button) : _cilOptOut(origin, live, button);
     }
   } catch (e) {
     if (settle()) box.innerHTML = errHtml(errRu(e), retryCall('renderContactInviteLink', contactId));
