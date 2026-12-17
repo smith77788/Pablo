@@ -7107,6 +7107,12 @@ async def settled_targets(pool: asyncpg.Pool, op_id: int) -> dict[str, str]:
     return out
 
 
+# Отметка успеха в operation_log у действий, где единица работы — пара
+# (аккаунт, цель): её пишет исполнитель (bulk_join — «joined», bulk_leave —
+# «left»). Действие без отметки читается только по operation_audit.
+_ACCOUNT_TARGET_OK_MARK: dict[str, str] = {"join": "joined", "leave": "left"}
+
+
 async def completed_account_targets(
     pool: asyncpg.Pool, op_id: int, action: str
 ) -> set[tuple[int, str]]:
@@ -7127,10 +7133,14 @@ async def completed_account_targets(
     повтор после сетевого блипа сам по себе поднимал риск бана — ровно то, от
     чего защищает весь пейсинг вокруг.
 
-    Источник — `operation_audit`: там у каждого успешного действия есть и
-    operation_id, и account_id, и target, причём пишутся они в той же строке
-    кода, что выполняет действие. `operation_log` для этого не годится: в нём
-    нет account_id.
+    Источников два, и пара считается сделанной, если она есть хотя бы в одном.
+    `operation_audit` хранит operation_id, account_id и target каждого
+    успешного действия. `operation_log` тоже хранит acc_id, и исполнитель пишет
+    в него отметку успеха («joined», «left») раньше, чем строку аудита: между
+    ними ещё счётчик операции. Падение процесса в этом промежутке оставляло
+    отметку в журнале без строки аудита, и повтор снова звал joinChannel по
+    уже сделанной паре (найдено нагрузочным прогоном R6). Поэтому журнал
+    читается тоже — по отметке успеха этого действия (`_ACCOUNT_TARGET_OK_MARK`).
 
     Пустое множество на первом прогоне, поэтому вызов безопасен и там, где
     повтора не было. А вот на СБОЕ чтения пустого множества больше нет: оно
@@ -7141,11 +7151,17 @@ async def completed_account_targets(
     """
     rows = await _journal_fetch(
         pool,
-        "SELECT DISTINCT account_id, target FROM operation_audit "
+        "SELECT account_id, target FROM operation_audit "
         " WHERE operation_id=$1 AND action=$2 AND result='success' "
-        "   AND account_id IS NOT NULL AND target IS NOT NULL",
+        "   AND account_id IS NOT NULL AND target IS NOT NULL "
+        "UNION "
+        "SELECT acc_id, target FROM operation_log "
+        " WHERE op_id=$1 AND status='ok' AND message=$3 "
+        "   AND acc_id IS NOT NULL AND target IS NOT NULL"
+        + _obus_reg.REAL_TARGET_SQL,
         op_id,
         action,
+        _ACCOUNT_TARGET_OK_MARK.get(action, ""),
         log_ctx=f"[completed_account_targets op={op_id}]", where="completed_account_targets",
     )
     return {(int(r["account_id"]), str(r["target"])) for r in (rows or [])}
