@@ -290,7 +290,42 @@ await page.addInitScript((mode) => {
         link: 'https://t.me/c/1234567890/' + (i + 1), is_private: false,
       }));
     }
-    if (url.indexOf('/referral') >= 0) {
+    // Двери ДВЕ, и формы у них разные: `/referral` отдаёт `code` и
+    // `total_referrals` (mini_app_api.referral), `/referral/detail` —
+    // `ref_code`, `ref_link`, `referral_count` и прочее
+    // (referral_overview_detail). Пока ветка искала подстроку '/referral',
+    // обе получали форму второй: строка настроек читала `d.code`, не
+    // находила его и писала «Получить реферальный код», а окно по нажатию
+    // не открывалось вовсе — проверять там было нечего, и мерки окон молча
+    // осматривали пустую коробку.
+    // «Входящие» не было у заглушки вовсе: список получал объект без
+    // `threads`, рисовал «Входящих пока нет», а переписка не открывалась
+    // НИКОГДА — `openInboxThread(i)` берёт i-ю строку из `_ibRows` и молча
+    // возвращается, если её нет. Экран переписки числился в непроверенных
+    // пробным вызовом, и мерки его не видели ни разу.
+    if (/\/inbox(\?|$)/.test(url)) {
+      o.threads = ROWS.slice(0, 6).map((r, i) => ({
+        ...r, peer_user_id: 5000 + i, name: i === 2 ? '' : r.first_name,
+        username: i === 2 ? '' : r.username,
+        waiting: i % 2 === 0, unread: i % 3, last_text: LONG + ' ' + LONG,
+        last_at: '2026-10-30T04:00:00Z',
+        intent: 'buy', intent_label: 'хочет купить',
+        channels: [{ source: i === 1 ? 'relay' : 'listener', label: LONG }],
+      }));
+      o.waiting = 3; o.total = 6;
+    } else if (/\/inbox\/\d+$/.test(url)) {
+      o.messages = ROWS.slice(0, 8).map((r, i) => ({
+        direction: i % 2 ? 'out' : 'in', text: LONG + ' ' + LONG,
+        channel: 'Релей бота', at: '2026-10-30T04:00:00Z',
+      }));
+      o.truncated = true;
+      o.contact_id = '00000000-0000-4000-8000-000000000001';
+    }
+    if (/\/referral(\?|$)/.test(url)) {
+      o.code = 'REF123456';
+      o.total_clicks = 42;
+      o.total_referrals = 3;
+    } else if (url.indexOf('/referral') >= 0) {
       o.ref_code = 'REF123456';
       o.ref_link = 'https://t.me/infragram_bot?start=REF123456';
       o.tier = 'bronze'; o.commission_rate = 20;
@@ -2160,8 +2195,11 @@ if (sweepMode) {
 
   // ── Окна ───────────────────────────────────────────────────────────────
   // Окно открывается добавлением класса `show` его подложке — JS для этого не
-  // нужен, и содержимое окон в разметке статично. Поэтому мерится каждое, а
-  // не те, до которых удалось бы доковырять открывающей функцией.
+  // нужен. Поэтому мерится каждое, а не те, до которых удалось бы доковырять
+  // открывающей функцией. Но содержимое в разметке статично НЕ у всех: часть
+  // окон тело получает от JS, и у них мерки осматривают пустую коробку —
+  // такие названы отдельным знаменателем ниже, иначе их молчание читается
+  // как «проверено и чисто».
   const modalIds = await page.evaluate(() =>
     [...document.querySelectorAll('.mbg')].map(e => e.id).filter(Boolean));
   // Самопроверка отдельно для окон: у них свой корень, и «в окнах обрезки
@@ -2202,10 +2240,72 @@ if (sweepMode) {
       process.exitCode = 2;
     }
   }
+  // Окно, чьё тело заполняет JS, в разметке ПУСТО, и все мерки осматривают
+  // пустую коробку. Находок там не будет никогда — и это неотличимо от
+  // «проверено и чисто». Поэтому такие окна называются вслух отдельным
+  // знаменателем: «мерки их не видели» должно быть написано, а не
+  // подразумеваться.
+  const modalThin = [];
+  const filled = [];
   for (const id of modalIds) {
     live = [];
     await page.evaluate((i) => document.getElementById(i).classList.add('show'), id);
     await page.waitForTimeout(120);
+    {
+      const body = await page.evaluate((i) => {
+        const mb = document.getElementById(i);
+        const root = (mb && mb.querySelector('.modal')) || mb;
+        if (!root) return { len: 0, holes: [] };
+        // Пустые контейнеры с собственным id — это те самые места, куда
+        // пишет JS: по ним видно, что окно не статично, а недозаполнено.
+        const holes = [...root.querySelectorAll('[id]')]
+          .filter((e) => !e.children.length && !e.textContent.trim()
+            && !/^(INPUT|TEXTAREA|SELECT|BR|IMG|HR)$/.test(e.tagName))
+          .map((e) => e.id);
+        return { len: root.innerText.replace(/\s+/g, ' ').trim().length, holes,
+          ctrl: root.querySelectorAll('input, textarea, select').length };
+      }, id);
+      // Форма с полем ввода и парой слов подписи тонка законно: мерки видят
+      // всё, что там есть. Недозаполнено то, где нет ни текста, ни полей.
+      if (body.len < 40 && !body.ctrl) {
+        // Прежде чем записать окно в непроверенные, пробуем его ЗАПОЛНИТЬ —
+        // тем же приёмом, что и экраны: найти заполняющую функцию ПО КОДУ
+        // (та, что зовёт `showModal('<id>')` или сама вешает `show` этой
+        // подложке) и вызвать её с подставленным id. Функция берётся из
+        // кода, а не из списка пар «окно — функция»: список устаревает молча
+        // и ровно в ту сторону, где перестают мерить.
+        const filler = await page.evaluate((i) => {
+          const byShow = "showModal('" + i + "')";
+          const byId = "getElementById('" + i + "')";
+          for (const k of Object.keys(window)) {
+            if (typeof window[k] !== 'function') continue;
+            const s = String(window[k]);
+            if (s.indexOf(byShow) >= 0) return k;
+            if (s.indexOf(byId) >= 0 && /classList\s*\.\s*add\(\s*'show'/.test(s)) return k;
+          }
+          return '';
+        }, id);
+        if (filler) {
+          filled.push(filler);
+          await page.evaluate(async (k) => {
+            try { await window[k](1); } catch (e) { /* заглушке хватает попытки */ }
+          }, filler).catch(() => {});
+          await page.evaluate((i) => document.getElementById(i).classList.add('show'), id);
+          await page.waitForTimeout(400);
+        }
+        const again = await page.evaluate((i) => {
+          const mb = document.getElementById(i);
+          const root = (mb && mb.querySelector('.modal')) || mb;
+          return root ? root.innerText.replace(/\s+/g, ' ').trim().length : 0;
+        }, id);
+        if (again < 40) {
+          modalThin.push(id + (filler ? ' (' + filler + ' не заполнил)'
+            : body.holes.length
+              ? ' (JS пишет в ' + body.holes.slice(0, 3).join(', ') + ', заполняющая функция не найдена)'
+              : ' (знаков ' + body.len + ', заполняющая функция не найдена)'));
+        }
+      }
+    }
     if (process.env.MINIAPP_SHOT_DIR) {
       await page.screenshot({ path: path.join(process.env.MINIAPP_SHOT_DIR, `modal_${id}.png`) });
     }
@@ -2237,6 +2337,16 @@ if (sweepMode) {
   const missed = total.filter(i => !seen.has(i));
   console.log(`экранов проверено: ${seen.size} из ${total.length} в разметке `
     + `(ширина окна ${VW}); окон проверено: ${modalIds.length}`);
+  if (filled.length) {
+    console.log(`окон, дозаполненных пробным вызовом: ${filled.length}`
+      + ` — ${filled.slice(0, 14).join(' ')}`);
+  }
+  if (modalThin.length) {
+    console.log(`окон, осмотренных ПУСТЫМИ (тело вставляет JS, мерки их не`
+      + ` видели): ${modalThin.length} из ${modalIds.length}`
+      + ` — ${modalThin.slice(0, 14).join(' ')}`
+      + (modalThin.length > 14 ? ' …' : ''));
+  }
   console.log(`из них пробными вызовами с подставленным id: ${probesShown} `
     + `из ${probesTotal} попыток`);
   if (probeDead.length) {
