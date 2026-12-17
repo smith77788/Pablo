@@ -633,6 +633,11 @@ async def load_state(pool, uid: int) -> dict:
     user_ops = user_ops or 0
 
     first_result = inflight = last_failed = None
+    # План/пробный период нужен только «жив ли аккаунт» — считаем его
+    # одновременно с операциями, а не после (база в другом регионе: каждый
+    # круг ~145 мс, прод 17.12.2026).
+    plan_task = asyncio.ensure_future(
+        _plan_state(pool, uid, alive=bool(acc and acc["alive"])))
     if user_ops:
         # Три выборки по операциям владельца — одной пачкой. «В работе» и
         # «последняя завершённая» нужны только без первого результата; их
@@ -673,7 +678,7 @@ async def load_state(pool, uid: int) -> dict:
         "accounts_alive": acc["alive"] if acc else 0,
         "accounts_with_proxy": acc["with_proxy"] if acc else 0,
         "proxies": proxies,
-        **(await _plan_state(pool, uid, alive=bool(acc and acc["alive"]))),
+        **(await plan_task),
         "user_ops": user_ops,
         "inflight_op": inflight,
         "last_failed_op": last_failed,
@@ -709,6 +714,10 @@ async def record_activation(pool, uid: int, state: dict) -> None:
         state["activated_at"] = inserted
 
 
+# Последний записанный в onboarding_step_log набор шагов владельца (в процессе).
+_recorded_steps: dict[tuple[int, int], tuple[str, ...]] = {}
+
+
 async def load_checklist(pool, uid: int) -> dict:
     """Снимок + чеклист; при первом результате фиксирует активацию."""
     state = await load_state(pool, uid)
@@ -721,7 +730,14 @@ async def load_checklist(pool, uid: int) -> dict:
             log.warning("onboarding: record_activation failed uid=%s", uid, exc_info=True)
     checklist = build_checklist(**state)
     try:
-        await record_steps(pool, uid, checklist)
+        steps = tuple(steps_to_record(checklist))
+        # Журнал пишет только первое время шага: тот же набор шагов повторно
+        # ничего не меняет, а стоит круга до базы на каждое открытие экрана.
+        if _recorded_steps.get((id(pool), int(uid))) != steps:
+            await record_steps(pool, uid, checklist)
+            if len(_recorded_steps) > 20000:
+                _recorded_steps.clear()
+            _recorded_steps[(id(pool), int(uid))] = steps
     except Exception:
         # Замер — для нас, не для человека: его сбой не мешает чеклисту.
         log.warning("onboarding: record_steps failed uid=%s", uid, exc_info=True)
