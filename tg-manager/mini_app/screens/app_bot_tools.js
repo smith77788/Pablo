@@ -1010,10 +1010,13 @@ function nuSwitch(which) {
   if (!onBots) loadPlatformUsers();
 }
 
+function botSubscriberWatchState() {
+  return (botSubscriberWatchState.value ||= {});
+}
 function checkBotSubscriberProof(scope) {
-  const read = watchBotSubscriberProof.read;
+  const state = botSubscriberWatchState(), read = state.read;
   if (!read || (read.scope === scope && scope.token && scope.proof && scope.proof === _deviceProof)) return;
-  watchBotSubscriberProof.read = null;
+  state.read = null;
   if (_botScreenReads.get('s-botsubs') !== read) return;
   _botScreenReads.delete('s-botsubs');
   const host = document.getElementById('bsList');
@@ -1026,10 +1029,11 @@ function checkBotSubscriberProof(scope) {
   document.getElementById('bs-more').style.display = 'none';
 }
 function watchBotSubscriberProof(read) {
-  watchBotSubscriberProof.read = read;
-  if (!watchBotSubscriberProof.watching) {
-    watchBotSubscriberProof.watching = true;
-    const sync = () => { if (watchBotSubscriberProof.read) checkBotSubscriberProof(_editorAuth()); };
+  const state = botSubscriberWatchState();
+  state.read = read;
+  if (!state.watching) {
+    state.watching = true;
+    const sync = () => { if (state.read) checkBotSubscriberProof(_editorAuth()); };
     for (const event of ['focus','pageshow','storage']) window.addEventListener(event,sync);
     document.addEventListener('visibilitychange',sync);
     new MutationObserver(sync).observe(document.getElementById('s-botsubs'),{attributeFilter:['class']});
