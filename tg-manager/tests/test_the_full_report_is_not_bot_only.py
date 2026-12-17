@@ -35,10 +35,10 @@ import sys  # noqa: E402
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from miniapp_source import (  # noqa: E402
     api_function, api_source, miniapp_source)
+from tests.worker_source import worker_source
 
 HTML = miniapp_source()
-WORKER = open(os.path.join(ROOT, "services", "op_worker.py"),
-              encoding="utf-8").read()
+WORKER = worker_source()
 OPS = open(os.path.join(ROOT, "services", "mini_app_operations.py"),
            encoding="utf-8").read()
 SUBMIT = api_function("entity_analysis_submit")

@@ -145,7 +145,7 @@ def _sources() -> dict[tuple[str, str], str]:
     такой подменой.
     """
     out: dict[tuple[str, str], str] = {}
-    for f in sorted((ROOT / "services").glob("*.py")):
+    for f in sorted([*(ROOT / "services").glob("*.py"), *(ROOT / "services" / "op_drivers").glob("*.py")]):
         src = f.read_text(encoding="utf-8")
         lines = src.split("\n")
         try:
