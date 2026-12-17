@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 
 from services.contacts_hub import enrich
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -48,6 +49,6 @@ def test_endpoint_and_ui_wired():
     api = api_source()
     assert "enrich as _enr" in api
     assert '"enriched"' in api
-    html = open(os.path.join(ROOT, "mini_app", "index.html"), encoding="utf-8").read()
+    html = miniapp_source()
     assert "d.enriched" in html
     assert "enr.activity" in html and "enr.language" in html

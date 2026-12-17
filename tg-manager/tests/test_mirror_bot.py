@@ -22,6 +22,7 @@ import pytest
 
 from services import mirror_bot as mb
 from services.mini_app_auth import make_token, parse_token, validate_init_data
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -95,7 +96,7 @@ def test_auth_handler_validates_against_mirror_then_issues_main_session():
     assert "validate_mirror_user(pool, _mid, init_data, validate_init_data)" in a
     assert 'login_kind = "mirror"' in a
     assert "validate_init_data(init_data, bot_token)" in a
-    assert "make_token(user[\"user_id\"], bot_token, sid=sid)" in a, "сессия должна быть на основном токене"
+    assert "make_token(user[\"user_id\"], bot_token, sid=sid," in a, "сессия должна быть на основном токене"
 
 
 def test_routes_registered():
@@ -106,7 +107,7 @@ def test_routes_registered():
 
 
 def test_frontend_passes_mirror_id_and_has_screen():
-    html = _src("mini_app/index.html")
+    html = miniapp_source()
     assert "function _mirrorId(" in html and "_body.mirror" in html
     assert "async function mirrorConnect(" in html and "async function loadMirror(" in html
     assert "/api/miniapp/mirror" in html

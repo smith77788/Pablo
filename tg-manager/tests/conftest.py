@@ -346,6 +346,37 @@ def _reset_session_mutex():
         pass
 
 
+def _clear_executor_lease_state() -> None:
+    try:
+        from services import replica_guard as _rg
+        _rg._local_lease_windows.clear()
+        _rg._lease_held_by = None
+        _rg._lease_confirmed_at = 0.0
+    except Exception:
+        pass
+
+
+@pytest.fixture(autouse=True)
+def _reset_executor_lease_state():
+    """Процессная память об аренде исполнителя не переходит из теста в тест.
+
+    `op_worker.shutdown` отпускает аренду с `retire=True`: в проде это значит
+    «этот процесс больше очередь не берёт до конца жизни», и окно аренды
+    своего `_WORKER_ID` остаётся закрытым. В прогоне тестов процесс один, и
+    тест, который после такого соседа поднимает настоящий `op_worker.run`,
+    навсегда получал отказ в аренде («аренда у неизвестно») и падал по
+    таймауту. Падение зависело только от того, какие файлы попали в одну часть
+    CI, поэтому всплывало после любого добавленного файла тестов
+    (test_owner_quick_health_start_notice_postgres, прод b116dff).
+
+    Само поведение аренды стерегут test_one_executor_at_a_time_postgres и
+    test_executor_retire_handoff_postgres.
+    """
+    _clear_executor_lease_state()
+    yield
+    _clear_executor_lease_state()
+
+
 def _clear_op_worker_claims() -> None:
     try:
         from services import op_worker as _ow
@@ -399,6 +430,28 @@ def _reset_account_claims():
 
 
 @pytest.fixture(autouse=True)
+def _no_leaked_operation_context():
+    """«Чья это операция» (`op_worker._current_op`, `shared_sessions._current_owner`)
+    — ContextVar. В проде её ставит только `_run_op_task` внутри своей задачи.
+    Если код теста поставил её вне задачи, значение остаётся в главном контексте
+    и наследуется всеми следующими тестами: фоновый захват аккаунта тогда идёт
+    как захват операции, и к нему присоединяется другая операция. Ровно так в CI
+    падал test_ghost_claim_blocks_operation_claim_same_account (`7 in [7, 8]`);
+    воспроизведено подсадкой `_current_op.set(5)` перед ним. Каждый тест
+    начинает «вне операции», а всё, что он поставил, откатывается."""
+    import sys as _sys
+    tokens = []
+    for name, attr in (("services.op_worker", "_current_op"),
+                       ("services.shared_sessions", "_current_owner")):
+        var = getattr(_sys.modules.get(name), attr, None)
+        if var is not None:
+            tokens.append((var, var.set(None)))
+    yield
+    for var, token in reversed(tokens):
+        var.reset(token)
+
+
+@pytest.fixture(autouse=True)
 def _clear_invite_entity_cache():
     """Кэш разрешённой сущности группы (mass_inviter_engine._ENTITY_CACHE) —
     process-local и живёт между вызовами invite_batch НАМЕРЕННО (чтобы уже
@@ -431,6 +484,31 @@ def _reset_llm_gate():
     _lg._STATE.update(pool=None, cool={}, loaded_at=0.0)
     yield
     _lg._STATE.update(pool=None, cool={}, loaded_at=0.0)
+
+
+@pytest.fixture(autouse=True)
+def _reset_flood_engine_state():
+    """Локальная память flood_engine (паузы после FloodWait/PeerFlood, полы
+    частоты запросов) — процессное состояние, ключ — id аккаунта. В свежей
+    базе каждого теста id снова начинаются с 1, поэтому пауза, которую тест
+    честно поставил «своему» аккаунту 1, доставалась соседу: дверь выбора
+    (select_all_active) молча убирала аккаунт 1 у тестов, которые шли после
+    сквозного сценария с PeerFlood. По отдельности всё зелёное, в общем
+    прогоне части 1 — четыре красных. Чистим до и после каждого теста."""
+    import sys as _sys
+
+    def _clear():
+        m = _sys.modules.get("services.flood_engine")
+        if m is None:
+            return
+        for name in ("_flood_state", "_hydrated", "_hydrated_at", "_dirty",
+                     "_request_floor", "_floor_unsaved"):
+            obj = getattr(m, name, None)
+            if hasattr(obj, "clear"):
+                obj.clear()
+    _clear()
+    yield
+    _clear()
 
 
 @pytest.fixture(autouse=True)

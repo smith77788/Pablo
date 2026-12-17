@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from services import virtual_layer as VL
+from tests.miniapp_source import miniapp_source
 
 INDEX = Path(__file__).resolve().parents[1] / "mini_app" / "index.html"
 
@@ -102,7 +103,7 @@ def test_overview_hot_carries_a_human_name():
 # ── Мини-апп ─────────────────────────────────────────────────────────────────
 
 def _fn(name: str) -> str:
-    src = INDEX.read_text("utf-8")
+    src = miniapp_source()
     for prefix in (f"\nasync function {name}(", f"\nfunction {name}("):
         i = src.find(prefix)
         if i >= 0:

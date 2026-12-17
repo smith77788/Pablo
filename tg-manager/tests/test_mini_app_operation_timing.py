@@ -129,7 +129,8 @@ def test_http_kpi_separates_success_failure_and_cancelled_by_type_size_status(mo
                     revive_total integer DEFAULT 0, revive_mark integer DEFAULT 0,
                     requires_approval boolean DEFAULT false, approved_at timestamptz,
                     pause_requested boolean DEFAULT false,
-                    params text DEFAULT 'fixture-payload-must-not-leak', result jsonb
+                    params jsonb DEFAULT '{"private":"fixture-payload-must-not-leak"}'::jsonb,
+                    result jsonb
                 );
                 CREATE INDEX ON operation_queue(owner_id, created_at DESC);
             """)
@@ -210,6 +211,26 @@ def test_http_kpi_separates_success_failure_and_cancelled_by_type_size_status(mo
                 assert [o["type"] for o in (await other.json())["cohorts"]] == ["contacts_sync"]
                 tiny = await client.get(_PATH, headers=auth(), params=_WINDOW | {"limit": "3"})
                 assert (await tiny.json())["sample"]["truncated"]
+
+                await pool.execute("""
+                    INSERT INTO operation_queue(id,owner_id,op_type,status,created_at,
+                       started_at,finished_at,total_items,params)
+                    VALUES(100019,71,'deploy_network','done',$1,$2,$3,1,
+                           '{"retry_of_op":20016,"private":"fixture-retry-evidence"}'::jsonb)
+                """, _START, ts(600), ts(631))
+                retry = await client.get(_PATH, headers=auth(), params=_WINDOW)
+                assert retry.status == 200
+                data = await retry.json()
+                done = next(o for o in data["cohorts"] if
+                            (o["type"], o["size"], o["status"]) == ("deploy_network", "single_or_empty", "done"))
+                assert done["count"] == 2
+                assert done["successful_elapsed"]["p95_ms"] == 631000
+                assert done["queue_proxy"]["p95_ms"] == 2000
+                assert done["queue_proxy_excluded"] == 1
+                assert done["queue_exclusions"] == {"retry_or_revive": 1}
+                assert "fixture-retry-evidence" not in await retry.text()
+                assert "20016" not in await retry.text()
+
         finally:
             await pool.close()
 
@@ -302,7 +323,7 @@ def test_adjacent_signed_windows_assign_boundary_receipt_once(monkeypatch):
                         cancel_receipt_confirmed_at timestamptz, retry_count integer DEFAULT 0,
                         revive_count integer DEFAULT 0, revive_total integer DEFAULT 0,
                         revive_mark integer DEFAULT 0, requires_approval boolean DEFAULT false,
-                        approved_at timestamptz, pause_requested boolean DEFAULT false
+                        approved_at timestamptz, pause_requested boolean DEFAULT false, params jsonb DEFAULT '{}'::jsonb
                     )
                 """)
                 await conn.executemany("""

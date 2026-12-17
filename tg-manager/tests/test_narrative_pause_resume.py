@@ -11,9 +11,10 @@ from pathlib import Path
 
 from services import mini_app_api, narrative_engine
 from tests.miniapp_source import api_source
+from tests.miniapp_source import miniapp_source
 
 SRC = api_source()
-HTML = (Path(__file__).resolve().parent.parent / "mini_app" / "index.html").read_text(encoding="utf-8")
+HTML = miniapp_source()
 
 
 def test_engine_has_pause_resume():

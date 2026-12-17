@@ -4,6 +4,8 @@ from __future__ import annotations
 import os
 from services import op_worker
 from tests.miniapp_source import api_function, api_source
+from tests.miniapp_source import miniapp_source
+from tests.worker_source import worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -52,14 +54,14 @@ def test_forward_new_link_seeds_cursor_no_backlog_dump():
 
 
 def test_deploy_creates_crosspost_rule():
-    ow = open(os.path.join(ROOT, "services", "op_worker.py"), encoding="utf-8").read()
+    ow = worker_source()
     fn = _func_src(os.path.join(ROOT, "services", "op_worker.py"), "_exec_deploy_network")
     assert 'etype == "crosspost"' in fn
     assert "INSERT INTO crosspost_links" in fn
 
 
 def test_crosspost_run_op_and_dispatch():
-    ow = open(os.path.join(ROOT, "services", "op_worker.py"), encoding="utf-8").read()
+    ow = worker_source()
     assert op_worker.handler_for("crosspost_run") is not None
     assert "async def _exec_crosspost_run" in ow
     fn = _func_src(os.path.join(ROOT, "services", "op_worker.py"), "_exec_crosspost_run")
@@ -86,7 +88,7 @@ def test_endpoints_through_bus_and_routes():
 
 
 def test_frontend_crosspost_ui():
-    html = open(os.path.join(ROOT, "mini_app", "index.html"), encoding="utf-8").read()
+    html = miniapp_source()
     assert "function loadCrosspost" in html
     assert "function runCrosspost" in html
     assert "/api/miniapp/crosspost/links" in html

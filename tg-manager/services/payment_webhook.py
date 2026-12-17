@@ -81,14 +81,15 @@ READY_HTTP_REUSE_SEC = 0.5
 class ReadinessProbe:
     """Одна HTTP-проверка за раз на экземпляр приложения."""
 
-    def __init__(self, pool):
+    def __init__(self, pool, role: str = "all"):
         self._pool = pool
+        self._role = role
         self._pending: asyncio.Task | None = None
         self._last: dict | None = None
         self._expires = 0.0
 
     async def _measure(self) -> dict:
-        result = await readiness(self._pool)
+        result = await readiness(self._pool, role=self._role)
         self._last = result
         # Отсчёт с момента результата, а не с начала медленного SELECT.
         self._expires = asyncio.get_running_loop().time() + READY_HTTP_REUSE_SEC
@@ -117,11 +118,15 @@ async def readiness_response(pool, *, probe: ReadinessProbe | None = None) -> we
                              headers={"Cache-Control": "no-store"})
 
 
-async def readiness(pool) -> dict:
+async def readiness(pool, role: str = "all") -> dict:
     """Признаки готовности экземпляра: база отвечает и цикл событий не стоит.
 
     Одна проверка на двоих: её отдаёт `/health/ready` внешнему монитору и по ней
     же решает пульс `uptime_heartbeat`, слать ли «жив» или «сбой».
+
+    В роли `worker` к ним добавляется цикл исполнителя этого процесса
+    (`poller_pulse`): исполнитель, который не разбирает очередь, не готов,
+    даже если база и цикл событий в порядке.
     """
     import time
 
@@ -142,17 +147,33 @@ async def readiness(pool) -> dict:
     loop = loop_lag.snapshot()
     loop_ok = (not loop["running"]) or loop["max_lag_sec_1m"] < READY_MAX_LOOP_LAG_SEC
     ok = db_ok and loop_ok
-    return {
+    body = {
         "ok": ok,
         "db": {"ok": db_ok, "ms": db_ms},
         "loop": {"ok": loop_ok, "lag_sec": loop["lag_sec"],
                  "max_lag_sec_1m": loop["max_lag_sec_1m"]},
     }
+    if role == "worker":
+        from services import poller_pulse
+
+        poller = poller_pulse.snapshot()
+        body["poller"] = poller
+        body["ok"] = ok and poller["ok"]
+    return body
 
 
-def make_app(pool: asyncpg.Pool, bot: Bot) -> web.Application:
+def make_app(pool: asyncpg.Pool, bot: Bot, role: str = "all") -> web.Application:
+    """HTTP-приложение процесса.
+
+    В роли `worker` (INFRAGRAM_ROLE=worker, ROADMAP R2) процесс исполняет
+    операции и не обслуживает людей: наружу только `/health` и
+    `/health/ready`, по которым платформа решает, жив ли сервис. Иначе
+    исполнитель поднимал бы весь API мини-аппа, вебхуки платежей и дочерних
+    ботов ещё раз: лишняя дверь к тем же данным и вторая точка приёма
+    вебхуков, о которой никто не знает.
+    """
     app = web.Application()
-    readiness_probe = ReadinessProbe(pool)
+    readiness_probe = ReadinessProbe(pool, role)
     app.on_cleanup.append(readiness_probe.close)
     # Apply security middleware (rate limiting + security headers)
     from services.security import security_middleware
@@ -281,6 +302,8 @@ def make_app(pool: asyncpg.Pool, bot: Bot) -> web.Application:
 
     app.router.add_get("/health", health)
     app.router.add_get("/health/ready", health_ready)
+    if role == "worker":
+        return app
     app.router.add_get("/", root_redirect)        # root → /miniapp/ redirect
     app.router.add_get("/webhook/deploy", deploy_health)
     app.router.add_post("/webhook/deploy", deploy_webhook)
@@ -325,15 +348,17 @@ async def run(
     dp=None,
     webhook_path: str = "/webhook",
     http=None,
+    role: str = "all",
 ) -> None:
     """Запустить HTTP-сервер (webhook + payment + mini_app_api).
 
     Если передан dp — регистрирует Telegram webhook на том же порту,
-    чтобы не занимать PORT дважды.
+    чтобы не занимать PORT дважды. В роли `worker` сервер отдаёт только
+    здоровье, и апдейты бота он не принимает (их принимает web).
     """
-    app = make_app(pool, bot)
+    app = make_app(pool, bot, role)
 
-    if dp is not None:
+    if dp is not None and role != "worker":
         try:
             register_telegram_webhook(app, dp, bot, webhook_path, pool=pool, http=http)
             log.info("Telegram webhook registered at %s on the shared server", webhook_path)

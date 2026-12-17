@@ -85,7 +85,8 @@ def test_rate_limit_is_120000_and_interval_is_milliseconds():
     # UI: max=120000, подсказка в мс
     html = miniapp_html()
     assert 'id="boostRate"' in html and "120000" in html
-    assert "мс" in html[html.index("function boostRateNote"):html.index("function boostRateNote") + 800]
+    from tests.miniapp_source import js_function
+    assert "мс" in js_function("boostRateNote")
     # Пресеты из рабочего сценария оператора: 1 / 2 / 3 / 5 в минуту.
     rate_block = html[html.index('id="boostF-rate"'):html.index('id="boostF-starts"')]
     for n in (1, 2, 3, 5):

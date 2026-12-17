@@ -7,12 +7,14 @@
 закрывает ВСЁ приложение, а не шаг назад, поэтому привычного жеста не хватало
 ровно там, где он нужен чаще всего.
 
-Второе: список аккаунтов и ботов открывался спиннером. Ответ по сотне
+Второе: список аккаунтов открывался спиннером. Ответ по сотне
 аккаунтов со статистикой идёт секунды, а в метро и в лифте — дольше, и всё
 это время экран был пуст: приложение выглядело сломанным там, где оно просто
 ждало сеть. Теперь сразу показываются последние данные — и НАЗЫВАЮТ СЕБЯ
 полоской «показаны последние данные»: молча показать вчерашний список хуже,
 чем пустой экран, потому что по нему принимают решения.
+У ботов прогрев из прежнего общего дискового кэша запрещён. Поведение
+живого списка при ошибке обновления проверяет test_bot_catalogue_session_dom.
 """
 from __future__ import annotations
 
@@ -118,19 +120,25 @@ console.log(JSON.stringify({on, text, off: kids.length}));
     assert "последние данные" in out["text"]
 
 
-def test_lists_warm_up_from_the_cache_and_say_so():
+def test_account_list_warms_up_from_the_owner_cache_and_says_so():
     assert "getCached(cacheKey)" in ACC
     assert "setCache(cacheKey" in ACC
     assert "'infragram_cache_accounts:' + owner" in ACC
-    assert "getCached('infragram_cache_bots')" in BOTS
-    assert "setCache('infragram_cache_bots'" in BOTS
-    assert "uxStale('accList', true)" in ACC and "uxStale('botList', true)" in BOTS
+    assert "uxStale('accList', true)" in ACC
     # Срез в кэш не кладём: показанный из кэша фильтр — это не то, что выбрано.
     assert "_accUnfiltered()" in ACC
     assert ACC.count("_accUnfiltered()") >= 3
     # Ошибка обновления не затирает уже показанные строки.
-    assert "Не удалось обновить список" in ACC and "Не удалось обновить список" in BOTS
+    assert "Не удалось обновить список" in ACC
     assert ".ux-stale{" in HTML
+
+
+def test_bot_list_does_not_reuse_legacy_disk_cache():
+    assert "localStorage.removeItem('infragram_cache_bots')" in BOTS
+    assert "getCached('infragram_cache_bots')" not in BOTS
+    assert "setCache('infragram_cache_bots'" not in BOTS
+    assert "uxStale('botList', true)" in BOTS
+    assert "Не удалось обновить список" in BOTS
 
 
 def test_the_gesture_is_wired():

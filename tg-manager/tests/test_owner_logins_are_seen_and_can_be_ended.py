@@ -11,6 +11,7 @@ import os
 
 from services import mini_app_auth as auth
 from services import owner_sessions as osess
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 KEY = "1234567890:AAtesttesttesttesttesttesttesttestt"
@@ -91,7 +92,7 @@ def test_alert_says_what_to_do_in_telegram():
 def test_every_login_path_records_the_session():
     api = _src("services/mini_app_api.py")
     a = api[api.index("async def auth("):api.index("async def mirror_get(")]
-    assert "_os.open_session(" in a and "make_token(user[\"user_id\"], bot_token, sid=sid)" in a
+    assert "_os.open_session(" in a and "make_token(user[\"user_id\"], bot_token, sid=sid," in a
     p = api[api.index("async def pair_exchange("):api.index("async def devices_list(")]
     assert "_os.open_session(" in p and "pairing_id=pairing_id" in p and "sid=sid" in p
     # Отзыв ключа устройства завершает и его живой сеанс.
@@ -105,7 +106,7 @@ def test_revocations_are_synced_in_every_role():
 
 
 def test_screen_and_bot_can_end_a_login():
-    html = _src("mini_app/index.html")
+    html = miniapp_source()
     assert "/api/miniapp/owner/sessions" in html and "function ownSessRevokeOthers" in html
     bot = _src("bot/handlers/account_shield_hub.py")
     assert "OwnSessCb.filter(" in bot and "owner_sessions.revoke(" in bot

@@ -130,10 +130,12 @@ def _run() -> dict:
                     + "\nconst READ_RETRY_MAX = 2, READ_RETRY_BASE_MS = [1, 1];\n"
                     + _fn_source("_readRetryDelay"))
            .replace("__APIRAW__", _fn_source("_apiRaw")))
-    # `_reAuth` опирается на переменную-ссылку рядом с собой; в вырезанном куске
-    # её нет, поэтому объявляем сами — так же, как объявлены подставные fetchT и tg.
+    # Preserve the exact browser declaration, including the view state read by
+    # editor auth. A hand-written subset can silently skew one of five retries.
     if "_reAuthInFlight" in src:
-        src = "let _reAuthInFlight = null, _editorScope;\n" + src
+        declaration = re.search(r"^let _reAuthInFlight\s*=.*;$", INDEX.read_text(encoding="utf-8"), re.MULTILINE)
+        assert declaration is not None, "shared auth state declaration not found"
+        src = declaration.group(0) + "\n" + src
     if "_reAuthPending" in src:
         src = "let _reAuthPending = false;\n" + src
     with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False,

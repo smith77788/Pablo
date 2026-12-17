@@ -29,6 +29,10 @@ import ast
 import os
 import pathlib
 import re
+import shutil
+import subprocess
+
+import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
@@ -203,3 +207,20 @@ def test_every_counter_runs_on_a_real_database_and_counts_only_mine():
     # уехало бы на экран строкой.
     assert isinstance(values["links"]["clicks"], int)
     assert isinstance(values["cloud"]["bytes"], int)
+
+
+
+def test_catalog_counter_refresh_on_mobile():
+    if not shutil.which("node") or not os.getenv("CHROME_BIN"):
+        pytest.skip("нужен локальный Chromium")
+    result = subprocess.run(
+        ["node", "--test", "--test-name-pattern=catalog counters",
+         "deploy/scripts/check_resource_card_renewal_dom.mjs"],
+        cwd=ROOT,
+        env={**os.environ, "PYTHON": sys.executable},
+        capture_output=True,
+        text=True,
+        timeout=80,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

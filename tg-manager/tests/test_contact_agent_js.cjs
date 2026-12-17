@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const {test} = require('node:test');
-const {readFileSync} = require('node:fs');
-const {resolve} = require('node:path');
+const {readFileSync, readdirSync} = require('node:fs');
+const {resolve, dirname} = require('node:path');
 const vm = require('node:vm');
 const A = require('../mini_app/screens/contact_agent.js');
 const ids = {threadId:'t', runId:'r'};
@@ -58,8 +58,18 @@ function ui() {
    });}};
  context._reAuth=async()=>{renewals++;context.TK='renewed-token';};
  const indexPath=process.env.CONTACT_AGENT_INDEX || resolve(__dirname,'../mini_app/index.html');
- const html=readFileSync(indexPath,'utf8');
- const code=html.slice(html.indexOf('function appendAiContacts(contacts) {'),html.indexOf('// Экран был страницей чисел',html.indexOf('function appendAiContacts(contacts) {')));
+ const page=readFileSync(indexPath,'utf8');
+ // Главный скрипт разобран на модули screens/app_*.js: функции экрана живут
+ // там, а состояние (`let AI_…`) осталось в странице — берём и то и другое.
+ const appDir=resolve(dirname(indexPath),'screens');
+ const html=page+'\n'+readdirSync(appDir).filter(f=>/^app_.*\.js$/.test(f)).sort()
+   .map(f=>readFileSync(resolve(appDir,f),'utf8')).join('\n');
+ const state=['AI_ACTIVE_RUN','AI_LAST_QUERY'].map(n=>{
+   const m=html.match(new RegExp('^let '+n+' = [^;\\n]*;$','m'));
+   assert.ok(m,'не нашлось состояние '+n); return m[0];}).join('\n');
+ const from=html.indexOf('function appendAiContacts(contacts) {');
+ assert.ok(from>=0,'не нашлась appendAiContacts');
+ const code=state+'\n'+html.slice(from,html.indexOf('// Экран был страницей чисел',from));
  vm.createContext(context); vm.runInContext(code,context);
  return {context,nodes,calls:()=>calls,resolve:r=>resolveFetch(r),records,renewals:()=>renewals};
 }

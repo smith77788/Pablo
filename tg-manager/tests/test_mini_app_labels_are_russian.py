@@ -20,6 +20,7 @@ import glob
 import os
 import re
 from tests.miniapp_source import api_source
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -135,7 +136,7 @@ def test_mini_app_has_no_english_labels():
 
 def test_labels_that_were_fixed_stay_fixed():
     """Точечно по тем подписям, которые уже просачивались."""
-    html = open(os.path.join(ROOT, "mini_app", "index.html"), encoding="utf-8").read()
+    html = miniapp_source()
     for gone in ("🌱 Gentle", "🌿 Standard", "🔥 Intensive", "😊 Casual",
                  "⛔ PeerFlood", "🀄 CJK", "🚪 Entry", "💰 Conversion",
                  ">Username<", "Настроить welcome"):

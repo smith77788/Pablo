@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import os
 import re
+from tests.miniapp_source import miniapp_source
 
 
 # Весь API-слой мини-аппа: ручки контактов вынесены из 25-тысячестрочного
@@ -85,7 +86,7 @@ function other() {}
 
 
 def test_probe_reads_the_filters_the_front_can_send():
-    live = _filter_params(_read("mini_app/index.html"))
+    live = _filter_params(miniapp_source())
     assert live, "детектор не видит НИ ОДНОГО фильтра — проверка была бы пустой"
     assert live.get("favorite") == "favorite", live
     bad = _filter_params(_BAD_JS)
@@ -103,7 +104,7 @@ def test_probe_cuts_the_function_by_the_next_definition():
 def test_every_filter_the_front_sends_is_read_by_the_list_handler():
     api = _api_src()
     handler = _handler(api, "_contact_filters")
-    for param, filt in sorted(_filter_params(_read("mini_app/index.html")).items()):
+    for param, filt in sorted(_filter_params(miniapp_source()).items()):
         assert f"request.query.get('{param}')" in handler, (
             f"фронт отправляет {param}=1 (плитка/чип «{filt}»), а обработчик "
             f"списка его не читает — экран покажет ВЕСЬ справочник вместо среза")
@@ -159,7 +160,7 @@ def test_new_slices_survive_a_saved_segment():
 
 
 def test_each_tile_points_at_a_filter_the_list_has_a_chip_for():
-    html = _read("mini_app/index.html")
+    html = miniapp_source()
     body = _js_function(html, "loadContactStats")
     tiles = re.findall(r"contactsKpiCard\([^,]+,[^,]+,[^,]+,\s*(null|'(\w+)')", body)
     assert len(tiles) >= 6, f"плиток стало меньше шести: {tiles}"
@@ -172,7 +173,7 @@ def test_each_tile_points_at_a_filter_the_list_has_a_chip_for():
 
 
 def test_tiles_are_tappable_and_say_so():
-    body = _js_function(_read("mini_app/index.html"), "contactsKpiCard")
+    body = _js_function(miniapp_source(), "contactsKpiCard")
     assert "tap-card" in body, "плитка не выглядит нажимаемой"
     assert "onclick=" in body and "contactsSlice(" in body, (
         "число снова ни во что не ведёт")

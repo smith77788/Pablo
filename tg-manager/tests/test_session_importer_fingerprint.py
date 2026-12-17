@@ -41,7 +41,7 @@ def test_importer_assigns_device_fields_on_insert():
     assert "generate_device_fingerprint" in src
     assert "country_code_from_phone" in src
     # все device-поля уходят в общую запись аккаунта, а она пишет их в INSERT
-    with open(os.path.join(ROOT, "database/db.py"), encoding="utf-8") as f:
+    with open(os.path.join(ROOT, "database/repos/accounts.py"), encoding="utf-8") as f:
         dbsrc = f.read()
     up = dbsrc[dbsrc.index("async def upsert_tg_account("):]
     ins = up[up.index("INSERT INTO tg_accounts"):]

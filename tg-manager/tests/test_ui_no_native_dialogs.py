@@ -7,12 +7,13 @@ from __future__ import annotations
 
 import os
 import re
+from tests.miniapp_source import app_html
 
 _HTML = os.path.join(os.path.dirname(__file__), "..", "mini_app", "index.html")
 
 
 def _body_without_helpers() -> str:
-    html = open(_HTML, encoding="utf-8").read()
+    html = app_html()
     body = re.sub(r"<style[^>]*>.*?</style>", "", html, flags=re.DOTALL)
     # вырезаем тела хелперов askConfirm/showInfo/askPrompt (там легитимный fallback)
     for fn in ("askConfirm", "showInfo", "askPrompt"):
@@ -38,6 +39,6 @@ def test_no_native_dialogs_outside_helpers():
 
 
 def test_prompt_and_info_helpers_exist():
-    html = open(_HTML, encoding="utf-8").read()
+    html = app_html()
     assert "function askPrompt(" in html, "askPrompt (стилизованный ввод) должен существовать"
     assert "function showInfo(" in html, "showInfo (стилизованный alert) должен существовать"

@@ -20,9 +20,10 @@ import re
 from pathlib import Path
 
 from services import op_status
+from tests.miniapp_source import miniapp_source
 
 ROOT = Path(__file__).resolve().parent.parent
-HTML = (ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+HTML = miniapp_source()
 OPS = (ROOT / "services" / "mini_app_operations.py").read_text(encoding="utf-8")
 
 

@@ -23,9 +23,9 @@ from __future__ import annotations
 import os
 import re
 
-from tests.miniapp_source import api_function, api_routes, miniapp_html
+from tests.miniapp_source import api_function, api_routes, miniapp_source
 
-HTML = miniapp_html()
+HTML = miniapp_source()
 CREATE = api_function("referral_payout_create")
 LIST = api_function("referral_payouts")
 ADMIN_LIST = api_function("admin_payouts")

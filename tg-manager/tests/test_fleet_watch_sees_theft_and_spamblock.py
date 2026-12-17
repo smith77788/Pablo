@@ -29,6 +29,7 @@ import pytest
 from services import account_health as ah
 from services import account_manager as am
 from services import session_watch as sw
+from tests.worker_source import worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -208,7 +209,7 @@ def test_the_six_hour_sweep_collects_foreign_sessions():
 
 
 def test_closing_sessions_resets_the_watch():
-    ow = _src("services/op_worker.py")
+    ow = worker_source()
     assert 'elif op == "close_sessions":' in ow and "_sw.forget(" in ow
     inline = _src("services/mini_app_accounts.py")
     assert "_sw.forget(pool, uid, acc_id)" in inline

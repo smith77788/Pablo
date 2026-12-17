@@ -14,6 +14,7 @@ import pathlib
 
 from services.dm_engine import _QUIET_MAX_WAIT_S, accounts_awake
 from tests.miniapp_source import api_source
+from tests.miniapp_source import miniapp_source
 
 _ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -115,7 +116,7 @@ def test_night_wait_has_safety_cap():
 
 
 def test_ui_exposes_the_setting():
-    ui = (_ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+    ui = miniapp_source()
     assert 'id="cmpQuiet"' in ui, "скрытая настройка — не настройка"
     assert "quiet_hours" in ui, "переключатель обязан доезжать до бэкенда"
 

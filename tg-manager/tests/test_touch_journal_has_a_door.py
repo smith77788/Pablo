@@ -26,13 +26,13 @@ from __future__ import annotations
 import os
 import re
 
-from tests.miniapp_source import js_function, miniapp_html, py_function
+from tests.miniapp_source import js_function, miniapp_source, py_function
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def test_the_screen_can_add_a_touch():
-    assert "addCrmTouch(" in miniapp_html(), "в CRM контакта нечем отметить касание"
+    assert "addCrmTouch(" in miniapp_source(), "в CRM контакта нечем отметить касание"
     body = js_function("addCrmTouch")
     assert "/crm/activity" in body, "кнопка не зовёт ручку журнала"
     assert "method:'POST'" in body.replace(" ", ""), "журнал только читается"

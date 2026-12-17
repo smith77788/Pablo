@@ -4,13 +4,14 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from tests.miniapp_source import miniapp_source
 
 
 def test_inline_media_recovery_never_reuploads_bytes_or_recovers_explicit_refusals():
     node = shutil.which("node")
     if not node:
         pytest.skip("requires Node")
-    source = (Path(__file__).resolve().parents[1] / "mini_app/index.html").read_text()
+    source = miniapp_source()
     start = source.index("async function uploadInlineMedia(")
     end = source.index("\nfunction pickMediaInto", start)
     helper = source[start:end]

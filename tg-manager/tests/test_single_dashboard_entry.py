@@ -12,13 +12,14 @@ from __future__ import annotations
 
 import os
 import re
+from tests.miniapp_source import miniapp_source
 
 _HTML = os.path.join(os.path.dirname(__file__), "..", "mini_app", "index.html")
 _DASHJS = os.path.join(os.path.dirname(__file__), "..", "mini_app", "screens", "dashboard.js")
 
 
 def _html() -> str:
-    return open(_HTML, encoding="utf-8").read()
+    return miniapp_source()
 
 
 def test_no_toplevel_entry_to_old_separate_dashboards():

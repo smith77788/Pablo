@@ -133,6 +133,8 @@ def test_ui_has_all_login_methods():
     html = miniapp_source()
     # вкладки способов входа
     assert "accSetLoginMethod" in html, "нет переключателя способов входа"
+    # Файлы (.session, .json, ZIP пар, tdata) — одной вкладкой пачкой
+    # (screens/accounts_list.js): abPick разбирает, abStart загружает.
     for fn in ("accPhoneStart", "accPhoneCode", "accQrStart", "accQrPoll",
-               "accFileUpload", "accTdataUpload"):
+               "abPick", "abStart"):
         assert fn in html, f"нет JS-функции {fn}"

@@ -13,9 +13,9 @@ from __future__ import annotations
 
 import ast
 import datetime as dt
-import pathlib
 
 from services import geo_tempo
+from tests.worker_source import worker_source
 
 
 def test_seconds_until_local_morning():
@@ -29,8 +29,7 @@ def test_seconds_until_local_morning():
 
 
 def test_executor_skips_night_accounts():
-    src = (pathlib.Path(__file__).resolve().parents[1] / "services" / "op_worker.py"
-           ).read_text(encoding="utf-8")
+    src = worker_source()
     tree = ast.parse(src)
     body = next(ast.get_source_segment(src, n) for n in tree.body
                 if isinstance(n, ast.AsyncFunctionDef) and n.name == "_exec_niche_growth_post")

@@ -88,8 +88,11 @@ _OWNER = re.compile(r"\b(owner_id|added_by|created_by|user_id|uid)\b", re.I)
 #                      (у experiments своей колонки владельца нет).
 #   get_workspace_role — роль участника из workspace_members; при сбое базы
 #                      бросает, хендлер ловит и отдаёт 500, то есть не пускает.
+#   _own_cb_community — cb_communities.owner_id=$2 (Конструктор сообществ: все
+#                      таблицы cb_* висят на сообществе и своего владельца не
+#                      имеют, поэтому скоуп держит калитка с ранним возвратом).
 _ACCESS_GATES = ("_user_can_use_bot", "_own_funnel", "_own_mesh",
-                 "_own_experiment", "get_workspace_role")
+                 "_own_experiment", "get_workspace_role", "_own_cb_community")
 
 # Чем проверка признаётся настоящей: условием по владельцу или по участию.
 _GATE_PROOF = {
@@ -100,6 +103,7 @@ _GATE_PROOF = {
     "_own_mesh": ("owner_id",),
     "_own_experiment": ("added_by",),
     "get_workspace_role": ("workspace_members",),
+    "_own_cb_community": ("owner_id=$2",),
 }
 
 

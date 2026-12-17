@@ -25,6 +25,7 @@ import asyncio
 import json
 import os
 import pathlib
+from contextlib import asynccontextmanager
 
 import pytest
 
@@ -58,7 +59,21 @@ class _Pool:
         self.ok_n, self.failed_n = ok_n, failed_n
         self.executed: list[tuple] = []
 
+    @asynccontextmanager
+    async def acquire(self):
+        yield self
+
+    @asynccontextmanager
+    async def transaction(self, *, isolation, readonly):
+        assert isolation == "repeatable_read" and readonly is True
+        yield
+
     async def fetchrow(self, query, *args):
+        if "AS parent" in query:
+            assert "owner_id=$2" in query and "status='cancelled'" in query
+            assert args == (77, 555, True)
+            return {"id": 77, "op_type": "mass_invite", "journal_pruned": False,
+                    "receipt_pending": False, "linked": False, "parent": None}
         if "operation_log" in query:
             return {"ok_n": self.ok_n, "failed_n": self.failed_n}
         if "SELECT params" in query:
@@ -159,8 +174,11 @@ def test_a_missing_operation_is_not_cancelled(spies):
 
 def test_the_door_always_sets_the_finish_time():
     src = _read("services/operation_bus.py")
-    door = src[src.index("async def cancel("):]
+    door = src[src.index("async def transition_cancel("):]
     door = door[:door.index("\nasync def ", 10)]
+    shared = src[src.index("async def cancel("):src.index("async def transition_cancel(")]
+    assert "transition_cancel(pool, op_id, owner_id, allow)" in shared
+    assert "finalize_committed_cancel(pool, op_id, owner_id, row)" in shared
     assert "finished_at = NOW()" in door, (
         "у отменённой операции не будет времени завершения — «когда "
         "закончилась» и «сколько шла» не ответит никто"

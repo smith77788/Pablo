@@ -22,10 +22,25 @@ const fs = require('fs');
 // видит пакет через NODE_PATH, а import('playwright') — нет (ESM NODE_PATH не
 // читает). В контейнере с глобальным NODE_PATH проверка падала на
 // ERR_MODULE_NOT_FOUND, хотя Playwright установлен.
-export const PLAYWRIGHT = process.env.PLAYWRIGHT_JS
-  || (p => { try { return require.resolve(p); } catch { return p; } })(
-       ['playwright', '/opt/node22/lib/node_modules/playwright/index.mjs'].find(p => {
-         try { require.resolve(p); return true; } catch { return p.startsWith('/'); } }));
+// Абсолютный путь — ТОЛЬКО если файл есть: find() раньше возвращал
+// /opt/node22/... даже при отсутствии пакета, и import падал вместо skip.
+function resolvePlaywright() {
+  if (process.env.PLAYWRIGHT_JS) return process.env.PLAYWRIGHT_JS;
+  const candidates = [
+    'playwright',
+    '/opt/node22/lib/node_modules/playwright/index.mjs',
+    '/opt/node22/lib/node_modules/playwright/index.js',
+    '/usr/lib/node_modules/playwright/index.mjs',
+    '/usr/local/lib/node_modules/playwright/index.mjs',
+  ];
+  for (const p of candidates) {
+    try { return require.resolve(p); } catch {}
+    if (p.startsWith('/') && fs.existsSync(p)) return p;
+  }
+  return 'playwright';
+}
+
+export const PLAYWRIGHT = resolvePlaywright();
 
 // Готовый chromium: Playwright отдаёт его то из `chromium`, то из
 // `default.chromium` — в зависимости от того, как разрешился путь.

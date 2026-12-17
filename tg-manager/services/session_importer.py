@@ -12,7 +12,9 @@ log = logging.getLogger(__name__)
 
 
 SESSION_FORMATS = {
-    "string_session": re.compile(r'^[A-Za-z0-9+/=]{100,}$'),
+    # Telethon кодирует StringSession URL-безопасным base64 («-» и «_»,
+    # telethon/sessions/string.py); обычный base64 («+» и «/») тоже принимаем.
+    "string_session": re.compile(r'^[A-Za-z0-9+/=_-]{100,}$'),
     "pyrogram_json": re.compile(r'^\{.*"dc_id".*"api_id".*"test_mode".*\}$', re.DOTALL),
     "tdata_dir": re.compile(r'^[a-f0-9]{32}$'),
 }
@@ -34,6 +36,8 @@ def _proxy_type(proxy_url: str) -> str | None:
         return "socks4"
     if u.startswith("http://"):
         return "http"
+    if u.startswith("mtproto://"):
+        return "mtproto"
     return None
 
 
@@ -111,7 +115,11 @@ async def ensure_user_proxy(
     Возвращает None, если URL не похож на прокси или вставка не удалась (тогда
     импорт продолжится напрямую с host-IP, а не упадёт целиком).
     """
-    proxy_url = (proxy_url or "").strip()
+    # Строки поставщиков без схемы (host:port:login:password) — в
+    # каноническую запись, как в add_proxy/import_proxies.
+    from services.proxy_format import try_parse_proxy
+    _parsed = try_parse_proxy(proxy_url or "")
+    proxy_url = _parsed.url if _parsed else (proxy_url or "").strip()
     proxy_type = _proxy_type(proxy_url)
     if not proxy_type:
         return None

@@ -6,6 +6,7 @@ import path from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {test,before,after} from 'node:test';
+import {runInNewContext} from 'node:vm';
 import {LAUNCH,chromiumOf} from './_chrome.mjs';
 const root=fileURLToPath(new URL('../../',import.meta.url));
 let temp,browser;
@@ -36,7 +37,7 @@ async function fixture(t,width,variant) {
     if(u.hostname!=='fixture.invalid') return r.abort();
     if(['/api/miniapp/auth','/api/miniapp/pair/exchange'].includes(route)) {
       authPaths.push(route);
-      const token=++authCount===1?'offline-owner':'offline-renewed';
+      const token=++authCount===1?'offline-owner':authCount===2?'offline-renewed':'offline-renewed-'+authCount;
       if(authCount===2 && variant==='during-renewal-replacement'){
         await new Promise(resolve=>{renewReply=async ()=>{
           await r.fulfill({json:{token}});
@@ -45,7 +46,7 @@ async function fixture(t,width,variant) {
       } else await r.fulfill({json:{token}});
       return;
     }
-    if(/^\/api\/miniapp\/(?:channel|bot|account)\/-?[0-9]+(?:\/channels)?$/.test(route)) {
+    if(route==='/api/miniapp/catalog_counters'||/^\/api\/miniapp\/(?:channel|bot|account)\/-?[0-9]+(?:\/channels)?$/.test(route)) {
       assert.equal(req.method(),'GET');
       await new Promise(resolve=>requests.push({u,auth:req.headers().authorization,reply:async (json,status=200)=>{
         await r.fulfill({status,json});
@@ -206,3 +207,212 @@ for(const width of [320,390]) {
     assert.deepEqual(writes,[]);assert.deepEqual(requests,[]);
   });
 }
+
+
+for (const width of [320,390]) {
+  test(width+' catalog counters retire an unconfirmed number',{timeout:20000},async t=>{
+    const {p,next,writes}=await fixture(t,width,'normal');
+    await p.locator('#t-more').click();
+    const tile=p.locator('#m-bots-cnt');
+    const notices=p.locator('#m-notif-cnt');
+    const seed=await next();
+    await seed.reply({counters:{bots:{total:5},notif:{unread:3}}});
+    await p.waitForFunction(()=>document.querySelector('#m-bots-cnt').textContent==='5 ботов');
+    await p.evaluate(()=>{window.beforePartial=loadCatalogCounters(true);});
+    const old=await next();
+    await p.evaluate(()=>{window.partial=loadCatalogCounters(true);});
+    const partial=await next();
+    await partial.reply({counters:{notif:{unread:0}}});
+    await p.evaluate(()=>window.partial);
+    assert.equal(await tile.textContent(),'');
+    assert.equal(await notices.textContent(),'всё прочитано');
+    await old.reply({counters:{bots:{total:9},notif:{unread:6}}});
+    await p.evaluate(()=>window.beforePartial);
+    assert.equal(await tile.textContent(),'');
+    assert.equal(await notices.textContent(),'всё прочитано');
+    await p.evaluate(()=>{window.zero=loadCatalogCounters(true);});
+    const zero=await next();
+    await zero.reply({counters:{bots:{total:0}}});
+    await p.evaluate(()=>window.zero);
+    assert.equal(await tile.textContent(),'ботов нет');
+    assert.deepEqual(writes,[]);
+  });
+}
+
+for (const width of [320,390]) {
+  test(width+' account channel list retires rendered rows after proof replacement',{timeout:15000},async t=>{
+    const {p,next,writes,requests}=await fixture(t,width,'normal');
+    await p.evaluate(()=>{window.opening=openAccountChannels(22);});
+    const current=await next();
+    await current.reply({channels:[{channel_id_text:'551',title:'Private fixture channel',type:'channel'}],total:1});
+    await p.evaluate(()=>window.opening);
+    const list=p.locator('#acchanList');
+    const row=list.getByRole('button',{name:/Private fixture channel/});
+    assert.equal(await row.count(),1);
+    await p.evaluate(()=>{window.retiredChannelRow=document.querySelector('#acchanList [data-account-channel]');window.dispatchEvent(new Event('focus'));});
+    assert.equal(await row.count(),1,'same scope must preserve a visible list');
+    await p.evaluate(()=>{Telegram.WebApp.initData='different-proof';window.dispatchEvent(new Event('focus'));});
+    assert.equal(await row.count(),0,'older private rows must leave the DOM on a scope change');
+    assert.equal(await list.getByText(/Сеанс изменился/).count(),1);
+    await p.evaluate(()=>window.retiredChannelRow.click());
+    assert.deepEqual(requests,[]); assert.deepEqual(writes,[]);
+  });
+}
+
+for (const width of [320,390]) {
+  test(width+' account channel list refuses an obsolete toolbar confirmation',{timeout:15000},async t=>{
+    const {p,next,writes}=await fixture(t,width,'normal');
+    await p.evaluate(()=>{window.opening=openAccountChannels(22);});
+    await (await next()).reply({channels:[],total:0});
+    await p.evaluate(()=>window.opening);
+    await p.evaluate(()=>{askConfirm=()=>new Promise(resolve=>{window.resolveChannelConfirmation=resolve;});});
+    const scan=p.locator('#s-accchannels').getByRole('button',{name:/Скан ресурсов/});
+    await scan.click();
+    await p.waitForFunction(()=>typeof window.resolveChannelConfirmation==='function');
+    await p.evaluate(async()=>{
+      Telegram.WebApp.initData='other-fixture';
+      _editorAuth();
+      window.resolveChannelConfirmation(true);
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    });
+    assert.deepEqual(writes,[],'confirmation from a retired view cannot admit a request');
+    assert.equal(await scan.count(),0,'actions from a replaced account session must not be visible');
+  });
+}
+
+
+test('account channel list does not use an obsolete operation receipt',{timeout:5000},async()=>{
+  const actions=fs.readFileSync(path.join(root,'mini_app/screens/accounts_list.js'),'utf8');
+  const action=actions.slice(actions.indexOf('async function accAction'),actions.indexOf('async function checkAccount'));
+  const editorScope={}, messages=[], polls=[], apiCalls=[];
+  let active=true, complete, notifyEntry;
+  const entered=new Promise(resolve=>notifyEntry=resolve);
+  const scope={editorScope,editorActive:()=>active};
+  const accAction=runInNewContext(action+'\naccAction',{
+    askConfirm:async()=>true, _editorAuth:()=>editorScope, _API_INFLIGHT:new Map(),
+    api:(url,opts)=>{apiCalls.push([url,opts.editorScope]);return new Promise(resolve=>{complete=resolve;notifyEntry();});},
+    toast:value=>messages.push(value), pollOpResult:(...args)=>polls.push(args),
+  });
+  const pending=accAction(22,'scan','Synthetic confirmation',scope);
+  await entered;
+  assert.deepEqual(apiCalls,[['/api/miniapp/account/22/action/scan',editorScope]]);
+  active=false;
+  complete({op_id:771});
+  await pending;
+  assert.deepEqual(messages,[]); assert.deepEqual(polls,[]);
+});
+
+test('account channel list stops reading an operation after scope retirement',async()=>{
+  // pollOpResult lives in screens/app_operations.js; take the whole
+  // top-level function (it ends at the first line that is just `}`).
+  const html=fs.readFileSync(path.join(root,'mini_app/screens/app_operations.js'),'utf8');
+  const i=html.indexOf('async function pollOpResult(');
+  assert.ok(i>=0,'pollOpResult not found');
+  const source=html.slice(i,html.indexOf('\n}\n',i)+2);
+  const editorScope={}, messages=[], requests=[];
+  let active=true;
+  const scope={editorScope,editorActive:()=>active};
+  const poll=runInNewContext(source+'\npollOpResult',{
+    setTimeout:fn=>fn(), _editorAuth:()=>editorScope, toast:msg=>messages.push(msg),
+    api:async(url,opts)=>{
+      requests.push([url,opts.editorScope]);
+      active=false;
+      return {operation_id:'771',status:'done',lifecycle:'done',summary:'Older synthetic result'};
+    },
+  });
+  await poll('771','Synthetic',undefined,scope);
+  assert.deepEqual(requests,[['/api/miniapp/operation/771',editorScope]]);
+  assert.deepEqual(messages,[]);
+  await poll('771','Synthetic',undefined,scope);
+  assert.equal(requests.length,1);
+});
+
+for (const width of [320,390]) {
+  test(width+' account channel actions wait for an authorized readable catalogue',{timeout:15000},async t=>{
+    const {p,next,writes,requests}=await fixture(t,width,'normal');
+    const screen=p.locator('#s-accchannels'), tools=p.locator('#acchanTools');
+    const channelList=p.locator('#acchanList');
+    await p.evaluate(()=>{window.fixtureAccountConfirms=0;askConfirm=async()=>{window.fixtureAccountConfirms++;return false;};});
+    const open=async id=>{
+      await p.evaluate(id=>{window.opening=openAccountChannels(id);},id);
+      const req=await next();
+      assert.equal(req.u.pathname,`/api/miniapp/account/${id}/channels`);
+      await tools.waitFor({state:'hidden',timeout:1200});
+      const confirmations=await p.evaluate(()=>window.fixtureAccountConfirms);
+      await tools.evaluate(node=>node.querySelector('[data-account-channel-scan]').click());
+      assert.equal(await p.evaluate(()=>window.fixtureAccountConfirms),confirmations);
+      assert.equal(await channelList.getByRole('status',{name:'Загрузка каналов и чатов'}).count(),1);
+      return req;
+    };
+    await (await open(22)).reply({error:'Доступ недоступен'},403);
+    await p.evaluate(()=>window.opening);
+    assert.equal(await tools.isVisible(),false);
+    const retry=channelList.getByRole('button',{name:/Повторить/});
+    await retry.click();
+    const invalid=await next();
+    assert.equal(invalid.u.pathname,'/api/miniapp/account/22/channels');
+    await invalid.reply({channels:[],total:1});
+    await retry.waitFor();
+    assert.equal(await tools.isVisible(),false);
+    await retry.click();
+    await (await next()).reply({channels:[],total:0});
+    await screen.getByText('У аккаунта нет каналов/чатов',{exact:true}).waitFor();
+    await tools.waitFor();
+    await tools.getByRole('button',{name:/Скан ресурсов/}).click();
+    assert.equal(await p.evaluate(()=>window.fixtureAccountConfirms),1);
+    const different=await open(23);
+    await different.reply({channels:[{channel_id_text:'950',title:'Other synthetic resource',type:'channel'}],total:1});
+    await p.evaluate(()=>window.opening);
+    await tools.waitFor();
+    assert.equal(await channelList.getByRole('button',{name:/Other synthetic resource/}).count(),1);
+    assert.deepEqual(writes,[]);assert.deepEqual(requests,[]);
+  });
+}
+
+
+for (const width of [320,390]) {
+  test(width+' account channel list requires an attested credential then accepts renewal',{timeout:15000},async t=>{
+    const {p,next,writes,requests,authPaths}=await fixture(t,width,'normal');
+    const list=p.locator('#acchanList'),tools=p.locator('#acchanTools');
+    await p.evaluate(async()=>{
+      Telegram.WebApp.initData='replacement-fixture';
+      await openAccountChannels(22);
+    });
+    assert.equal(await list.getByText(/Сеанс изменился/).count(),1);
+    assert.equal(await tools.isVisible(),false);
+    assert.deepEqual(requests,[],'a stale bearer must not make a protected request');
+    await p.evaluate(async()=>{await _reAuth();window.opening=openAccountChannels(22);});
+    const current=await next();
+    assert.equal(current.auth,'Bearer offline-renewed');
+    await current.reply({error:'Expired'},401);
+    const renewed=await next();
+    assert.equal(renewed.u.pathname,current.u.pathname);
+    assert.equal(renewed.auth,'Bearer offline-renewed-3');
+    await renewed.reply({channels:[],total:0});
+    await p.evaluate(()=>window.opening);
+    assert.equal(authPaths.length,3);
+    assert.equal(await list.getByText('У аккаунта нет каналов/чатов',{exact:true}).count(),1);
+    assert.equal(await tools.isVisible(),true);
+    assert.deepEqual(writes,[]);
+  });
+}
+
+test('scoped account scan never joins an older pending receipt',async()=>{
+  const actions=fs.readFileSync(path.join(root,'mini_app/screens/accounts_list.js'),'utf8');
+  const action=actions.slice(actions.indexOf('async function accAction'),actions.indexOf('async function checkAccount'));
+  const scope={},messages=[],calls=[],polls=[];
+  const scanPath='/api/miniapp/account/22/action/scan';
+  const previous=new Map([['POST '+scanPath+' ',Promise.resolve({op_id:901})]]);
+  const run=runInNewContext(action+'\naccAction',{
+    askConfirm:async()=>true,_editorAuth:()=>scope,_API_INFLIGHT:previous,
+    api:async url=>{calls.push(url);return {op_id:902};},
+    toast:v=>messages.push(v),pollOpResult:id=>polls.push(id),
+  });
+  const ctx={editorScope:scope,editorActive:()=>true};
+  await run(22,'scan','Synthetic confirmation',ctx);
+  assert.deepEqual(calls,[]);assert.deepEqual(polls,[]);
+  assert.ok(messages.every(m=>!m.includes('901')));
+  previous.clear();
+  await run(22,'scan','Synthetic confirmation',ctx);
+  assert.deepEqual(calls,[scanPath]);assert.deepEqual(polls,[902]);
+});

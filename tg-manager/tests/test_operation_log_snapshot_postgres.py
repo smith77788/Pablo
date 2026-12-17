@@ -222,3 +222,45 @@ def test_benchmark_journal_on_120000_rows(monkeypatch):
                 await pool.execute("DELETE FROM operation_queue WHERE id=$1 AND owner_id=$2", op, owner)
 
     asyncio.run(run())
+
+
+def test_operation_read_routes_reject_ids_the_queue_cannot_hold(monkeypatch):
+    from services.mini_app_api import setup_routes
+    from services.mini_app_auth import make_token
+
+    async def check():
+        monkeypatch.setenv("BOT_TOKEN", SECRET)
+        headers = {"Authorization": f"Bearer {make_token(OWNER, SECRET)}"}
+        other = {"Authorization": f"Bearer {make_token(OTHER, SECRET)}"}
+        last = 2**31 - 1
+        async with asyncpg.create_pool(DSN, min_size=1, max_size=4) as pool:
+            await pool.execute(
+                "INSERT INTO operation_queue(id,owner_id,op_type,status) VALUES($1,$2,'check_accounts','done')",
+                last, OWNER)
+            await pool.execute(INSERT, last, 1, "Fixture data", "ok", "", None)
+            try:
+                wrapped = Boundary(pool)
+                app = web.Application()
+                setup_routes(app, wrapped)
+                app.on_startup.clear()
+                paths = ("", "?view=live", "/log", "/log.csv")
+                async with TestClient(TestServer(app)) as client:
+                    seen = {}
+                    before = wrapped.queries
+                    for raw in (str(2**31), str(2**63), "-1", "0"):
+                        for suffix in paths:
+                            res = await client.get(f"/api/miniapp/operation/{raw}{suffix}", headers=headers)
+                            seen[(raw, suffix)] = res.status
+                    assert set(seen.values()) == {400}, seen
+                    assert wrapped.queries == before
+
+                    for suffix in paths:
+                        root = f"/api/miniapp/operation/{last}{suffix}"
+                        owner = await client.get(root, headers=headers)
+                        assert owner.status == 200
+                        assert (await client.get(root, headers=other)).status == 404
+            finally:
+                await pool.execute("DELETE FROM operation_log WHERE op_id=$1", last)
+                await pool.execute("DELETE FROM operation_queue WHERE id=$1", last)
+
+    asyncio.run(check())

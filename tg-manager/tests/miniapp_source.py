@@ -19,7 +19,9 @@
 from __future__ import annotations
 
 import functools
+import os as _os
 import pathlib
+import re as _re
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 MINI_APP = ROOT / "mini_app"
@@ -381,3 +383,61 @@ def api_function(name: str) -> str:
         raise AssertionError(
             f"функция {name} не найдена ни в одном модуле API-слоя")
     return body
+
+
+# ── Страница в прежнем виде: index.html + модули главного скрипта ───────────
+#
+# Разбор монолита (16.12.2026) вынес функции главного `<script>` index.html в
+# модули `mini_app/screens/app_*.js`: страница подключает их сразу после
+# главного скрипта, и в браузере они делят с ним одну глобальную область.
+# `miniapp_source()` склеивает index.html со ВСЕМИ экранами — для вопроса
+# «есть ли это в мини-аппе». Но сторож, который до выноса судил ровно
+# index.html (запрет, подсчёт, вычленение главного скрипта и прогон его в
+# node), от склейки со всеми экранами меняет смысл: начинает судить чужие
+# экраны. `app_html()` отдаёт ровно прежний текст страницы: тела модулей
+# вклеены в конец главного скрипта, теги модулей убраны.
+
+
+_APP_DIR = str(MINI_APP)
+_INDEX = _os.path.join(_APP_DIR, "index.html")
+_APP_TAG = _re.compile(r'\n?<script src="(screens/app_[A-Za-z0-9_\-]+\.js)"></script>')
+_MAIN = _re.compile(r"<script>(.*?)</script>", _re.S)
+
+
+def app_modules(html: str | None = None) -> list[str]:
+    """Модули главного скрипта в порядке подключения (пути от mini_app/)."""
+    if html is None:
+        html = _read(_INDEX)
+    return _APP_TAG.findall(html)
+
+
+def _read(path: str) -> str:
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+def _module_body(rel: str) -> str:
+    text = _read(_os.path.join(_APP_DIR, rel))
+    # Директива строгого режима модуля — та же, что у главного скрипта.
+    text = _re.sub(r"^'use strict';\n", "", text, count=1)
+    # Шапка модуля (что в нём и почему он отдельный) — не код страницы.
+    return _re.sub(r"^/\*.*?\*/\n+", "", text, count=1, flags=_re.S)
+
+
+@functools.lru_cache(maxsize=4)
+def _assemble(stamp: tuple) -> str:
+    html = _read(_INDEX)
+    mods = app_modules(html)
+    if not mods:
+        return html
+    html = _APP_TAG.sub("", html)
+    main = max(_MAIN.finditer(html), key=lambda m: len(m.group(1)))
+    glued = main.group(1).rstrip("\n") + "\n" + "\n".join(_module_body(r) for r in mods)
+    return html[:main.start(1)] + glued + "\n" + html[main.end(1):]
+
+
+def app_html() -> str:
+    """index.html с модулями главного скрипта на их прежнем месте."""
+    paths = [_INDEX] + [_os.path.join(_APP_DIR, r) for r in app_modules()]
+    stamp = tuple((p, _os.path.getmtime(p), _os.path.getsize(p)) for p in paths)
+    return _assemble(stamp)

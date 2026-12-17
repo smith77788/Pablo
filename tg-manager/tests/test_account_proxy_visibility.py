@@ -16,6 +16,7 @@ from pathlib import Path
 
 from services import mini_app_api
 from tests.miniapp_source import api_source
+from tests.miniapp_source import miniapp_source
 
 
 def _api_src() -> str:
@@ -23,7 +24,7 @@ def _api_src() -> str:
 
 
 def _index() -> str:
-    return (Path(__file__).resolve().parent.parent / "mini_app" / "index.html").read_text(encoding="utf-8")
+    return miniapp_source()
 
 
 def test_account_detail_returns_transport_owner_scoped():
@@ -50,8 +51,9 @@ def test_card_shows_proxy_ip_row():
     body = m.group(1)
     assert "d.transport" in body, "карточка должна читать transport"
     assert "Прокси / IP" in body, "должна быть строка «Прокси / IP»"
-    # тап по строке ведёт в смену прокси с текущим id
-    assert "openAccProxy(${a.id}, ${tp.proxy_id" in body
+    # Сохранённое назначение берём из аккаунта, не из fallback транспорта.
+    assert "openAccProxy(${a.id}, ${a.proxy_id" in body
+    assert "openAccProxy(${a.id}, ${tp.proxy_id" not in body
 
 
 def test_proxy_modal_preselects_current():

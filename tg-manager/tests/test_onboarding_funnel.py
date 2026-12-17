@@ -13,7 +13,7 @@ import os
 import pytest
 
 from services import onboarding as onb
-from tests.miniapp_source import miniapp_html
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DSN = os.getenv("INFRAGRAM_TEST_DSN")
@@ -48,7 +48,7 @@ def test_wired_in_checklist_bot_and_admin_screen():
     assert 'Command("admin_onboarding")' in adm and "activation_report(pool, days)" in adm
     api = open(os.path.join(ROOT, "services", "mini_app_admin.py"), encoding="utf-8").read()
     assert 'stats["onboarding"] = await _onb.activation_report(pool, 30)' in api
-    assert "html += _admOnboardingHtml(s.onboarding);" in miniapp_html()
+    assert "html += _admOnboardingHtml(s.onboarding);" in miniapp_source()
     assert "schema_v311_onboarding_step_log.sql" in open(
         os.path.join(ROOT, "schema_checksums.txt"), encoding="utf-8").read()
 

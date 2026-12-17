@@ -67,7 +67,7 @@ def test_next_market_layer_on_live_db():
 
 
 def test_overview_and_screen_carry_the_layer():
-    from tests.miniapp_source import api_function, miniapp_html
+    from tests.miniapp_source import api_function, miniapp_source
     assert '"discover": discover' in api_function("ad_intel_overview")
-    ui = miniapp_html()
+    ui = miniapp_source()
     assert "d.discover" in ui and "Разведать все" in ui

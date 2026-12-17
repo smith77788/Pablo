@@ -106,12 +106,22 @@ class BotState:
     def is_admin(self, user_id: int) -> bool:
         return user_id in self.admins
 
+    def is_owner(self, user_id: int) -> bool:
+        """Владелец бота: встроенный id и ASSISTANT_ADMIN_IDS из окружения.
+
+        Только владельцы раздают и забирают доступ и меняют модель (это
+        деньги). Выданный через /grant админ пользуется ботом, но выдать
+        доступ дальше не может: иначе любой приглашённый раздавал бы его
+        по цепочке и забирал у других приглашённых.
+        """
+        return user_id == DEFAULT_ADMIN_ID or user_id in _env_admin_ids()
+
     def grant(self, user_id: int) -> None:
         self.admins.add(user_id)
         self.save()
 
     def revoke(self, user_id: int) -> bool:
-        if user_id == DEFAULT_ADMIN_ID:
+        if self.is_owner(user_id):
             return False
         self.admins.discard(user_id)
         self.save()

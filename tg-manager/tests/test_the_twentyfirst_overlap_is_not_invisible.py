@@ -34,9 +34,9 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 import sys  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from miniapp_source import api_source, miniapp_html  # noqa: E402
+from miniapp_source import api_source, app_html, js_function  # noqa: E402
 
-HTML = miniapp_html()
+HTML = app_html()
 
 
 def _area() -> str:
@@ -74,13 +74,14 @@ def test_a_broken_count_does_not_print_a_smaller_total():
 
 
 def test_the_screen_asks_for_the_next_page():
-    i = HTML.index("async function openGraph(")
-    body = HTML[i:HTML.index("\n// ── Compliance Hub", i)]
+    # Экран графа — три функции подряд (открытие, отрисовка пересечений,
+    # «ещё»); после разбора монолита они живут в модуле главного скрипта,
+    # поэтому каждая берётся по своим точным границам.
+    body = js_function("openGraph") + "\n" + js_function("_graphOverlapsRender")
     assert "openGraphOverlapsMore()" in body, "кнопки «ещё» нет"
     assert "listOf(ov, 'items')" in body, (
         "экран читает только новый вид ответа — закэшированный остался бы пустым")
-    assert "GRAPH_OV.length" in HTML[HTML.index("async function openGraphOverlapsMore("):
-                                     HTML.index("async function openGraph(")], (
+    assert "GRAPH_OV.length" in js_function("openGraphOverlapsMore"), (
         "следующая страница просится не от числа показанных строк")
 
 

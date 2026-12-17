@@ -8,9 +8,10 @@ insTok(elId, token); arInsertToken стал его обёрткой, чтобы 
 """
 import re
 from pathlib import Path
+from tests.miniapp_source import miniapp_source
 
 ROOT = Path(__file__).resolve().parents[1]
-HTML = (ROOT / "mini_app/index.html").read_text(encoding="utf-8")
+HTML = miniapp_source()
 
 
 def test_broadcast_form_offers_placeholder_chips():

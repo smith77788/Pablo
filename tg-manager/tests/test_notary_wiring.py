@@ -15,10 +15,11 @@ import asyncio
 import pathlib
 import re
 from tests.miniapp_source import api_source
+from tests.miniapp_source import miniapp_source
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 API = api_source()
-UI = (ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+UI = miniapp_source()
 MAIN = (ROOT / "main.py").read_text(encoding="utf-8")
 OBS = (ROOT / "services" / "notary_observer.py").read_text(encoding="utf-8")
 

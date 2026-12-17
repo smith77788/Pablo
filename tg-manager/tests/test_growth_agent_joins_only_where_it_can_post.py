@@ -31,6 +31,7 @@ import random
 from types import SimpleNamespace
 
 from services import niche_searcher as ns
+from tests.worker_source import worker_source
 
 _ROOT = pathlib.Path(__file__).resolve().parents[1]
 
@@ -128,7 +129,7 @@ def test_ranking_is_stable_for_equal_relevance_by_size():
 
 
 def _growth_executor_source() -> str:
-    src = (_ROOT / "services" / "op_worker.py").read_text(encoding="utf-8")
+    src = worker_source()
     tree = ast.parse(src)
     for node in tree.body:
         if isinstance(node, ast.AsyncFunctionDef) and node.name == "_exec_niche_growth_post":

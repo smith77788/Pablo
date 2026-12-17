@@ -130,7 +130,7 @@ def _cap_arg(fn: ast.AST, consts: dict[str, int] | None = None):
 
 def _capped_functions() -> dict[tuple[str, str], tuple[str, int, int | None]]:
     out: dict[tuple[str, str], tuple[str, int, int | None]] = {}
-    for path in sorted((ROOT / "services").glob("*.py")):
+    for path in sorted([*(ROOT / "services").glob("*.py"), *(ROOT / "services" / "op_drivers").glob("*.py")]):
         try:
             tree = ast.parse(path.read_text(encoding="utf-8"))
         except SyntaxError:

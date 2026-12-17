@@ -10,11 +10,11 @@ from __future__ import annotations
 
 import re
 
-from tests.miniapp_source import miniapp_html
+from tests.miniapp_source import miniapp_source
 
 
 def _rule(sel: str) -> str:
-    m = re.search(r"(?:^|\})\s*" + re.escape(sel) + r"\{([^}]*)\}", miniapp_html(), re.MULTILINE)
+    m = re.search(r"(?:^|\})\s*" + re.escape(sel) + r"\{([^}]*)\}", miniapp_source(), re.MULTILINE)
     assert m, f"правило {sel} не найдено"
     return m.group(1)
 
@@ -25,7 +25,7 @@ def test_plain_button_takes_theme_colors():
 
 
 def test_ban_button_is_destructive_variant():
-    assert '<button class="btn btn-d" onclick="admUserBan()">' in miniapp_html()
+    assert '<button class="btn btn-d" onclick="admUserBan()">' in miniapp_source()
 
 
 def test_home_fold_has_no_second_marker():

@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from services import virtual_layer as V
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NOW = datetime(2026, 11, 10, 12, 0, tzinfo=timezone.utc)
@@ -225,7 +226,7 @@ def test_routes_and_screen_wired():
     for route in ("/api/miniapp/vlayer/rules", "/api/miniapp/vlayer/rules/reset",
                   "/api/miniapp/vlayer/entity/{entity_type}/{entity_id}/stage"):
         assert route in routes
-    html = _read("mini_app", "index.html")
+    html = miniapp_source()
     for frag in ("async function openVLayerRules", "async function openVLayerAnalytics",
                  "async function vlSetStage", 'id="vlTabs"',
                  "/api/miniapp/vlayer/rules", "/stage'"):

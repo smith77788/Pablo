@@ -1,6 +1,7 @@
 """Входы владельца видны в списке аккаунтов без ложных тревог по флоту."""
 import subprocess
 from pathlib import Path
+from tests.miniapp_source import app_html
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -10,7 +11,8 @@ def test_owner_login_summary_handles_count_failure_paging_and_races():
 const fs=require('fs'),vm=require('vm'),assert=require('assert');
 const box={dataset:{}},status={textContent:''},pending=[];
 const fleet=[{id:1,foreign_sessions:0}];
-const ctx={document:{getElementById:id=>id==='accOwnerSessions'?box:status},CUR_ACCS:fleet,
+const document = Object.assign(new EventTarget(), {getElementById:id=>id==='accOwnerSessions'?box:status});
+const ctx={document,window:new EventTarget(),CUR_ACCS:fleet,
   api:path=>{assert.equal(path,'/api/miniapp/owner/sessions');return new Promise((resolve,reject)=>pending.push({resolve,reject}))}};
 vm.createContext(ctx);vm.runInContext(fs.readFileSync(process.argv[1],'utf8'),ctx);
 const run=()=>vm.runInContext('loadAccOwnerSessions()',ctx);
@@ -41,7 +43,7 @@ assert(status.textContent.includes(': 2.'));
 
 
 def test_accounts_entry_and_existing_owner_screen_have_honest_failure():
-    html = (ROOT / 'mini_app/index.html').read_text()
+    html = app_html()
     accounts = html[html.index('id="s-accounts"'):html.index('id="accTools"')]
     assert 'id="accOwnerSessions"' in accounts
     assert 'onclick="openDevices()"' in accounts
@@ -54,7 +56,11 @@ def test_accounts_entry_and_existing_owner_screen_have_honest_failure():
     assert 'async function reloadAccounts() {\n  loadAccOwnerSessions();' in source
 
 
-def test_successful_revocation_refreshes_accounts_summary_but_failure_does_not():
+def test_successful_revocation_refreshes_accounts_summary_but_failure_does_not(tmp_path):
+    # Страница в прежнем виде (index.html + модули главного скрипта): срез
+    # «от функции до заголовка раздела» читает тот же текст, что до разбора.
+    page = tmp_path / 'index.html'
+    page.write_text(app_html(), encoding='utf-8')
     script = r'''
 const fs=require('fs'),vm=require('vm'),assert=require('assert');
 const html=fs.readFileSync(process.argv[1],'utf8');
@@ -86,7 +92,7 @@ assert.equal(refreshed,3);
 })().catch(error=>{console.error(error);process.exitCode=1});
 '''
     result = subprocess.run(
-        ['node', '-e', script, str(ROOT / 'mini_app/index.html')],
+        ['node', '-e', script, str(page)],
         capture_output=True, text=True, check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr

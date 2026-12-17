@@ -153,7 +153,8 @@ def test_card_opens_sessions_and_offers_mine_and_close():
     html = _src("mini_app/index.html")
     js = _src("mini_app/screens/accounts_list.js")
     assert 'id="s-accsessions"' in html, "нет экрана сеансов"
-    assert "openAccSessions(" in html, "из карточки не открыть сеансы"
+    card = _src("mini_app/screens/app_accounts.js")
+    assert "openAccSessions(" in card, "из карточки не открыть сеансы"
     assert "async function openAccSessions(" in js
     for fn in ("accSessTrust(", "accSessClose(", "accSessCloseAll("):
         assert fn in js, f"нет действия {fn}"

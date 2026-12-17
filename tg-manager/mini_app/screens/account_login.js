@@ -1,4 +1,4 @@
-// Подключение аккаунта: телефон, QR и tdata.
+// Подключение аккаунта: телефон и QR; файлы пачкой — в screens/accounts_list.js.
 //
 // Вынесено из инлайн-скрипта mini_app/index.html (он вырос до 29895 строк, из
 // них 22452 — один <script>; CLAUDE.md держит это как техдолг и просит
@@ -9,7 +9,7 @@
 //   * телефон — старт, код, двухфакторный пароль, повтор кода и
 //     авто-подтягивание кода из другого аккаунта;
 //   * QR — старт, опрос состояния, двухфакторный пароль, остановка опроса;
-//   * tdata и файл сессии — загрузка.
+//   * файлы (.session, .json, ZIP, tdata) — пачкой, в screens/accounts_list.js.
 //
 // Файл подключается <script src> в конце index.html, то есть ПОСЛЕ
 // инлайн-скрипта. Это важно и безопасно: внутри только объявления функций
@@ -43,7 +43,7 @@ async function _accQrRequest(path, body){
 function accSetLoginMethod(m){
   accStopQrPoll(); accPhoneAutoStop(); _accErr('');
   document.getElementById('accImportResult').style.display='none';
-  ['string','phone','qr','file','tdata'].forEach(k=>{
+  ['string','phone','qr','batch'].forEach(k=>{
     const sec=document.getElementById('accMethod-'+k); if(sec) sec.style.display = (k===m)?'block':'none';
     const tab=document.getElementById('accTab-'+k); if(tab) tab.classList.toggle('btn-p', k===m);
   });
@@ -62,6 +62,7 @@ function accSetLoginMethod(m){
   const qb=document.getElementById('accQrBox'); if(qb) qb.innerHTML='<button class="btn btn-p" id="accQrStartBtn" onclick="accQrStart()" style="width:100%">🔲 Показать QR-код</button>';
   const qh=document.getElementById('accQrHint'); if(qh) qh.style.display='none';
   _accLoginPhone=''; _accLoginHash=''; _accShowPull(null);
+  if(m==='batch' && typeof abOpen==='function') abOpen();
 }
 
 async function accPhoneStart(){
@@ -292,21 +293,37 @@ async function accQr2fa(){
   }finally{ b.disabled=false; b.textContent='🔓 Подтвердить 2FA'; }
 }
 
-async function accFileUpload(){
-  _accErr(''); const f=document.getElementById('accFileInput').files[0];
-  if(!f){ _accErr('Выберите файл .session'); return; }
-  const b=document.getElementById('accFileBtn'); b.disabled=true; b.textContent='⏳ Импортирую…';
-  try{ _accDone(await _accUpload('/api/miniapp/account/add/session_file', f)); }
-  catch(e){ _accErr(errRu(e, 'Не удалось выполнить вход — попробуйте ещё раз')); }
-  finally{ b.disabled=false; b.textContent='📂 Загрузить и импортировать'; }
+// ── Код входа для уже подключённого аккаунта ────────────────────────────
+// (раньше отдельный screens/account_code.js: тот же вход в аккаунт, а
+// отдельный файл стоил отдельного запроса и своего словаря сжатия).
+// Коды остаются только в краткоживущем поле; не попадают в URL и уведомления.
+function clearAccountLoginCode() {
+  const box=document.getElementById('mo-account-code'); if(!box)return;
+  box.dataset.request=String((Number(box.dataset.request)||0)+1);
+  clearTimeout(box._codeTimer);
+  const field=document.getElementById('accountCodeValue'); if(field){field.value='';field.type='password';}
 }
-
-async function accTdataUpload(){
-  _accErr(''); const f=document.getElementById('accTdataInput').files[0];
-  if(!f){ _accErr('Выберите ZIP-архив tdata'); return; }
-  if(f.size>50*1024*1024){ _accErr('Архив больше 50 МБ'); return; }
-  const b=document.getElementById('accTdataBtn'); b.disabled=true; b.textContent='⏳ Конвертирую…';
-  try{ _accDone(await _accUpload('/api/miniapp/account/add/tdata', f)); }
-  catch(e){ _accErr(errRu(e, 'Не удалось выполнить вход — попробуйте ещё раз')); }
-  finally{ b.disabled=false; b.textContent='📦 Загрузить и конвертировать'; }
+async function requestAccountLoginCode(id) {
+  if(!Number.isSafeInteger(Number(id))||Number(id)<=0)return;
+  let box=document.getElementById('mo-account-code');
+  if(!box){
+    box=document.createElement('div');box.id='mo-account-code';box.className='mbg';
+    box.onclick=e=>{if(e.target===box)closeModal('mo-account-code')};
+    box.innerHTML='<div class="modal"><button class="modal-x" onclick="closeModal(\'mo-account-code\')">✕</button><div class="modal-title">Код авторизации Telegram</div><p>Сначала запросите вход на нужном устройстве. Здесь появится свежий код из служебного диалога Telegram.</p><input id="accountCodeValue" class="inp" type="password" readonly autocomplete="off" aria-label="Код входа"><div class="actions"><button class="btn btn-s" onclick="toggleAccountLoginCode()">Показать / скрыть</button><button class="btn btn-s" onclick="copyAccountLoginCode()">Скопировать</button></div><div id="accountCodeStatus" role="status"></div><button class="btn btn-s" onclick="closeModal(\'mo-account-code\');openDevices()">Настроить код Infragram</button></div>';
+    document.body.appendChild(box);
+  }
+  clearAccountLoginCode();
+  const sequence=box.dataset.request;
+  const status=document.getElementById('accountCodeStatus');status.textContent='Проверка доступа и чтение кода…';
+  showModal('mo-account-code');
+  try{
+    const result=await api('/api/miniapp/account/'+Number(id)+'/login_code',{method:'POST',body:JSON.stringify({request:sequence})});
+    if(box.dataset.request!==sequence)return;
+    if(!/^\d{5,6}$/.test(String(result.code||'')))throw Error('Свежий код не найден');
+    document.getElementById('accountCodeValue').value=String(result.code);
+    status.textContent='Код автоматически исчезнет из этого окна через минуту.';
+    box._codeTimer=setTimeout(()=>{clearAccountLoginCode();status.textContent='Код очищен. При необходимости запросите его снова.'},60000);
+  }catch(error){if(box.dataset.request===sequence)status.textContent=errRu(error,'Не удалось получить код');}
 }
+function toggleAccountLoginCode(){const field=document.getElementById('accountCodeValue');if(field)field.type=field.type==='password'?'text':'password';}
+function copyAccountLoginCode(){const field=document.getElementById('accountCodeValue');if(field?.value)copyToClipboard(field.value,'Код скопирован');}

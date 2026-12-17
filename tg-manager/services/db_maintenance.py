@@ -31,6 +31,8 @@ import os
 
 import asyncpg
 
+from services.operation_retention import PENDING_OPERATION_RECEIPT_RETENTION_SQL
+
 log = logging.getLogger(__name__)
 
 _RETENTION: list[tuple[str, str, str]] = [
@@ -243,6 +245,12 @@ async def _prune_operation_log(pool: asyncpg.Pool) -> tuple[int, Exception | Non
          повторённой владельцем, доживает до уборки журнала своего предка.
          Дальше она пишет людям, которым предок уже написал. `resubmit_one`
          проверяет всю семью повторов — уборка обязана смотреть так же;
+      4. операцию с отметкой, у которой строки журнала ещё остались, уборка
+         добирает следующим проходом. Остаток бывает, если удаление прервалось
+         после отметки или упёрлось в потолок строк за проход (_MAX_PER_TABLE);
+         раньше выборка брала только `journal_pruned = FALSE`, и к такому
+         журналу уборка больше не возвращалась. Отметка уже стоит, повтор по
+         этой операции уже запрещён, поэтому добирать остаток безопасно.
     Строк-сирот тут не бывает: `operation_log.op_id` ссылается на
     `operation_queue` с ON DELETE CASCADE, то есть удаление операции уносит её
     журнал само. Отдельного прохода по сиротам поэтому нет — он был бы мёртвым
@@ -276,6 +284,7 @@ async def _prune_operation_log(pool: asyncpg.Pool) -> tuple[int, Exception | Non
                 SELECT q.id FROM operation_queue q
                  WHERE q.journal_pruned = FALSE
                    AND q.status IN {op_status.sql_terminal_list()}
+                   {PENDING_OPERATION_RECEIPT_RETENTION_SQL}
                    AND COALESCE(q.finished_at, q.created_at)
                        < NOW() - INTERVAL '{_OPERATION_LOG_RETENTION}'
                    AND EXISTS (SELECT 1 FROM operation_log ol WHERE ol.op_id = q.id)
@@ -286,13 +295,45 @@ async def _prune_operation_log(pool: asyncpg.Pool) -> tuple[int, Exception | Non
         )]
     except Exception as e:  # noqa: BLE001 — причину отдаём вызывающему
         return 0, e
-    if not ids:
-        return 0, None
     try:
-        await pool.execute(
-            "UPDATE operation_queue SET journal_pruned = TRUE WHERE id = ANY($1::bigint[])",
+        # Помеченные раньше операции с остатком журнала (прерванное удаление
+        # или потолок строк за проход): отметка уже стоит, повтор по ним уже
+        # запрещён. Условия те же, что у новой отметки, кроме живой цепочки:
+        # отметку ставит и восстановление из копии (db_backup), а журнал идущей
+        # или удержанной операции не трогаем ни в каком случае.
+        leftover = [r["id"] for r in await pool.fetch(
+            f"""SELECT q.id FROM operation_queue q
+                 WHERE q.journal_pruned = TRUE
+                   AND q.status IN {op_status.sql_terminal_list()}
+                   {PENDING_OPERATION_RECEIPT_RETENTION_SQL}
+                   AND COALESCE(q.finished_at, q.created_at)
+                       < NOW() - INTERVAL '{_OPERATION_LOG_RETENTION}'
+                   AND EXISTS (SELECT 1 FROM operation_log ol WHERE ol.op_id = q.id)
+                 ORDER BY q.id
+                 LIMIT {_OPERATION_LOG_BATCH}""",
+        )]
+    except Exception as e:  # noqa: BLE001 — причину отдаём вызывающему
+        return 0, e
+    if not ids:
+        if not leftover:
+            return 0, None
+        return await _prune_batched(
+            pool, "operation_log", "op_id = ANY($1::bigint[])", leftover,
+        )
+    try:
+        # The scan is only a shortlist. Recheck the receipt hold in the
+        # write and prune only acknowledged rows, not the stale shortlist.
+        marked = await pool.fetch(
+            "UPDATE operation_queue SET journal_pruned = TRUE WHERE id = ANY($1::bigint[])"
+            " AND journal_pruned IS FALSE"
+            + f" AND status IN {op_status.sql_terminal_list()}"
+            + PENDING_OPERATION_RECEIPT_RETENTION_SQL
+            + " RETURNING id",
             ids,
         )
+        ids = [row["id"] for row in marked] + leftover
+        if not ids:
+            return 0, None
     except Exception as e:  # noqa: BLE001
         return 0, e
     return await _prune_batched(
@@ -485,7 +526,7 @@ async def run_once(pool: asyncpg.Pool) -> dict[str, int]:
         f"  AND created_at < NOW() - INTERVAL '{_OPERATION_QUEUE_RETENTION}' "
         "  AND NOT EXISTS ("
         "      SELECT 1 FROM operation_log WHERE op_id = operation_queue.id"
-        "  )",
+        "  )" + PENDING_OPERATION_RECEIPT_RETENTION_SQL,
         list(_DONE_STATUSES),
     )
     _record(results, "operation_queue(done)", deleted, err)

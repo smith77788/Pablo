@@ -28,6 +28,9 @@ def test_op_worker_and_op_helpers_do_not_import_aiogram_at_module_level():
     for rel in ("services/op_worker.py", "bot/utils/op_helpers.py"):
         mods = _top_level_imports(ROOT / rel)
         assert "aiogram" not in mods, f"{rel} тянет aiogram на импорт"
+    # Драйверы R7 (services/op_drivers/) грузятся вместе с ядром — им тоже нельзя.
+    for path in sorted((ROOT / "services" / "op_drivers").glob("*.py")):
+        assert "aiogram" not in _top_level_imports(path), f"{path.name} тянет aiogram на импорт"
     # Аннотации Bot/CallbackQuery остаются, но только под TYPE_CHECKING.
     for rel in ("services/op_worker.py", "bot/utils/op_helpers.py"):
         src = (ROOT / rel).read_text("utf-8")

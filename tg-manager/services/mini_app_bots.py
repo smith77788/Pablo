@@ -72,23 +72,30 @@ async def _telegram_bot_thumbnail(token: str, bot_id: int) -> bytes | None:
         file_id = small.get("file_id")
         if not isinstance(file_id, str) or not file_id:
             return None
-        file = await bot_api._call(session, token, "getFile", file_id=file_id)
-        info = file.get("result") if file.get("ok") is True else None
-        if not isinstance(info, dict):
+        return await _telegram_thumbnail_file(session, token, file_id)
+
+
+async def _telegram_thumbnail_file(session, token: str, file_id: str) -> bytes | None:
+    """Fetch a bounded Telegram JPEG; never expose file paths or follow redirects."""
+    from services import bot_api
+
+    file = await bot_api._call(session, token, "getFile", file_id=file_id)
+    info = file.get("result") if file.get("ok") is True else None
+    if not isinstance(info, dict):
+        return None
+    path = info.get("file_path")
+    if not isinstance(path, str) or not re.fullmatch(r"(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.(?:jpg|jpeg)", path, re.I):
+        return None
+    async with session.get("https://api.telegram.org/file/bot" + token + "/" + path,
+                           allow_redirects=False) as resp:
+        if resp.status != 200 or (resp.content_length or 0) > _AVATAR_LIMIT:
             return None
-        path = info.get("file_path")
-        if not isinstance(path, str) or not re.fullmatch(r"(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.(?:jpg|jpeg)", path, re.I):
-            return None
-        async with session.get("https://api.telegram.org/file/bot" + token + "/" + path,
-                               allow_redirects=False) as resp:
-            if resp.status != 200 or (resp.content_length or 0) > _AVATAR_LIMIT:
+        data = bytearray()
+        async for chunk in resp.content.iter_chunked(8192):
+            data.extend(chunk)
+            if len(data) > _AVATAR_LIMIT:
                 return None
-            data = bytearray()
-            async for chunk in resp.content.iter_chunked(8192):
-                data.extend(chunk)
-                if len(data) > _AVATAR_LIMIT:
-                    return None
-            return bytes(data) if data[:3] == b"\xff\xd8\xff" else None
+        return bytes(data) if data[:3] == b"\xff\xd8\xff" else None
 
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты ботов на приложении мини-аппа."""
@@ -139,13 +146,26 @@ def setup_routes(app: web.Application, pool) -> None:
         # просто не покажет второй username, а список останется.
         _BOT_HEALTH_COLS = ("mb.last_error, mb.fail_streak, mb.last_ok_at, mb.extra_username, "
                             "mb.tg_blocked_at, mb.tg_block_reason,")
+        # Подписчики всех видимых ботов — ОДНИМ проходом по индексу bot_id
+        # (подзапрос subs). Раньше LEFT JOIN строк bot_users и
+        # COUNT(DISTINCT user_id) сортировали ВСЕХ подписчиков владельца:
+        # 4,7 с на 1,5 млн. Пара (bot_id, user_id) уникальна, поэтому
+        # COUNT(*) по боту — то же число (services/audience_sql.py).
         _BOTS_SQL = """SELECT DISTINCT mb.bot_id, mb.username, mb.first_name, mb.is_active,
                       {health}
                       BOOL_OR(mb.added_by=$1) AS is_owned,
-                      COUNT(DISTINCT bu.user_id) FILTER (WHERE bu.is_active=true) AS subscriber_count,
-                      COUNT(DISTINCT bu.user_id) AS total_users
+                      COALESCE(MAX(subs.active), 0) AS subscriber_count,
+                      COALESCE(MAX(subs.total), 0) AS total_users
                FROM managed_bots mb
-               LEFT JOIN bot_users bu ON bu.bot_id=mb.bot_id
+               LEFT JOIN (
+                   SELECT bu.bot_id,
+                          COUNT(*) FILTER (WHERE bu.is_active=true) AS active,
+                          COUNT(*) AS total
+                   FROM bot_users bu
+                   WHERE bu.bot_id = ANY(ARRAY(
+                       SELECT mb.bot_id FROM managed_bots mb WHERE ({visible})))
+                   GROUP BY bu.bot_id
+               ) subs ON subs.bot_id=mb.bot_id
                WHERE ({visible})
                GROUP BY mb.bot_id, mb.username, mb.first_name, mb.is_active{group}
                ORDER BY {order}, mb.bot_id LIMIT $2 OFFSET $3"""
@@ -1078,7 +1098,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Неверный идентификатор бота", 400)
         try:
             row = await pool.fetchrow(
-                "SELECT token, username, first_name FROM managed_bots WHERE bot_id=$1 AND added_by=$2 AND deleted_at IS NULL AND is_active",
+                "SELECT id, token FROM managed_bots WHERE bot_id=$1 AND added_by=$2 AND deleted_at IS NULL AND is_active",
                 bot_id, uid,
             )
         except Exception:
@@ -1091,11 +1111,30 @@ def setup_routes(app: web.Application, pool) -> None:
             async with _ahttp.ClientSession() as sess:
                 from services import bot_api as _bapi
                 info = await _bapi.get_webhook_info(sess, row["token"])
+            if _get_uid(request) != uid:
+                return _err("Сеанс завершён", 401)
             if not isinstance(info, dict) or not isinstance(info.get("url"), str):
                 return _err("Telegram не подтвердил статус вебхука", 503)
             pending = info.get("pending_update_count")
             if type(pending) is not int or pending < 0:
                 return _err("Telegram не подтвердил очередь обновлений", 503)
+            # Telegram may have responded after a pause, token change or
+            # reconnect. Render only diagnostics from the current owned row.
+            try:
+                current = await pool.fetchrow(
+                    """SELECT username FROM managed_bots
+                       WHERE id=$1 AND bot_id=$2 AND added_by=$3 AND token=$4
+                         AND deleted_at IS NULL AND is_active""",
+                    row["id"], bot_id, uid, row["token"], timeout=3,
+                )
+            except Exception as exc:
+                log.warning("bot_webhook_info: current configuration read failed (%s)",
+                            type(exc).__name__)
+                return _err("Не удалось подтвердить текущие настройки бота", 503)
+            if _get_uid(request) != uid:
+                return _err("Сеанс завершён", 401)
+            if current is None:
+                return _err("Бот не найден", 404)
             return _json_resp({
                 "url": info["url"],
                 "pending_update_count": pending,
@@ -1103,7 +1142,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 "last_error_message": info.get("last_error_message", ""),
                 "max_connections": info.get("max_connections", 0),
                 "allowed_updates": info.get("allowed_updates", []),
-                "bot_username": row["username"],
+                "bot_username": current["username"],
             })
         except Exception:
             log.exception("bot_webhook_info uid=%d bot=%d", uid, bot_id)

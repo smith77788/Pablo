@@ -4,6 +4,8 @@ from __future__ import annotations
 import asyncio
 import os
 from services import op_worker
+from tests.miniapp_source import miniapp_source
+from tests.worker_source import worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -128,7 +130,7 @@ def test_endpoints_and_routes():
 
 
 def test_frontend_community_ui():
-    html = open(os.path.join(ROOT, "mini_app", "index.html"), encoding="utf-8").read()
+    html = miniapp_source()
     assert 'id="s-community"' in html and 'id="s-communitynode"' in html
     assert "function openCommunity" in html
     assert "function addCommunityChannel" in html
@@ -141,7 +143,7 @@ def test_community_organism_and_invite_wiring():
     assert "community_nodes" in world and "community_empty" in world
     brain = open(os.path.join(ROOT, "services", "organism", "brain.py"), encoding="utf-8").read()
     assert "community_empty" in brain and '"kind": "community"' in brain
-    html = open(os.path.join(ROOT, "mini_app", "index.html"), encoding="utf-8").read()
+    html = miniapp_source()
     # инвайт в ноду подставляет её группу
     assert "function inviteToCommunity" in html and "massInviteGroup" in html
     # действие мозга community маршрутизируется
@@ -166,7 +168,7 @@ def test_forum_supergroup_helper():
 def test_liven_and_staff_ops_and_schema():
     sql = open(os.path.join(ROOT, "schema_v178.sql"), encoding="utf-8").read()
     assert "community_node_members" in sql and "role" in sql
-    ow = open(os.path.join(ROOT, "services", "op_worker.py"), encoding="utf-8").read()
+    ow = worker_source()
     for op in ("community_liven", "community_set_staff"):
         assert op_worker.handler_for(op) is not None
     assert "async def _exec_community_liven" in ow
@@ -190,6 +192,6 @@ def test_members_endpoints_and_ui():
               "/api/miniapp/community/node/{node_id}/liven",
               "/api/miniapp/community/node/{node_id}/staff"):
         assert r in live, f"роут не зарегистрирован: {r}"
-    html = open(os.path.join(ROOT, "mini_app", "index.html"), encoding="utf-8").read()
+    html = miniapp_source()
     assert "function livenCommunity" in html and "function setCommunityStaff" in html
     assert 'id="s-communitymembers"' in html

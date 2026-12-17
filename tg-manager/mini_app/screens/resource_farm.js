@@ -190,7 +190,7 @@ function _farmRow(r) {
   const publicLink = _farmPublicLink(r.username || r.bot_username) || 'Публичный адрес не записан.';
   const id = r.resource_id_text;
   const choice = _farmValidId(id) && ['channel','group'].includes(r.kind) && ['warming','ready'].includes(r.status)
-    ? '<label class="chk-row"><input type="checkbox" name="farm-pick" value="'+id+'"> Выбрать для каталога</label>' : '';
+    ? '<label class="chk-row tap-label"><input type="checkbox" name="farm-pick" value="'+id+'"> Выбрать для каталога</label>' : '';
   return '<details class="farm-resource"><summary class="row" style="align-items:flex-start">'  +
     '<div class="row-ico">' + (FARM_KIND_ICO[r.kind] || '•') + '</div>' +
     '<div class="row-body"><div class="row-name">' + UI.esc(r.title || ('#' + r.id)) + (link ? ' <span style="color:var(--hint)">' + UI.esc(link) + '</span>' : '') + '</div>' +
@@ -350,13 +350,13 @@ async function _farmCreate(editorScope,editorActive) {
       (profs.items || []).map(p => '<option value="' + p.id + '">' + UI.esc(p.name) + '</option>').join('') + '</select>' +
     '</div>' +
     '<div style="margin:8px 0;font-size:var(--fs-md)">' +
-      '<label class="chk-row" style="display:block;padding:4px 0"><input type="checkbox" id="farm-c-ava" checked> Аватар</label>' +
-      '<label class="chk-row" style="display:block;padding:4px 0"><input type="checkbox" id="farm-c-pub"> Публичный @username (лимит владельца)</label>' +
-      '<label class="chk-row" style="display:block;padding:4px 0"><input type="checkbox" id="farm-c-disc"> Группа обсуждения к каналу</label>' +
+      '<label class="chk-row tap-label" style="padding:4px 0"><input type="checkbox" id="farm-c-ava" checked> Аватар</label>' +
+      '<label class="chk-row tap-label" style="padding:4px 0"><input type="checkbox" id="farm-c-pub"> Публичный @username (лимит владельца)</label>' +
+      '<label class="chk-row tap-label" style="padding:4px 0"><input type="checkbox" id="farm-c-disc"> Группа обсуждения к каналу</label>' +
     '</div>' +
     '<div style="font-size:var(--fs-sm);color:var(--hint);margin-bottom:6px">Аккаунты: ' + UI.num(accs.length) + ' (Premium: ' + UI.num(prem) + '). Без выбора — все.</div>' +
     '<div style="max-height:180px;overflow:auto;margin-bottom:8px">' +
-      accs.map(a => '<label class="chk-row" style="display:block;font-size:var(--fs-sm);padding:3px 0"><input type="checkbox" class="farm-c-acc" value="' + a.id + '"> ' +
+      accs.map(a => '<label class="chk-row tap-label" style="font-size:var(--fs-sm);padding:3px 0"><input type="checkbox" class="farm-c-acc" value="' + a.id + '"> ' +
         UI.esc(a.username ? '@' + a.username : (a.phone || ('#' + a.id))) + (a.is_premium ? ' ⭐' : '') + (a.twofa_saved ? ' 🔐' : '') + '</label>').join('') +
     '</div>' +
     UI.button('🚀 Запустить создание', 'farmCreateJob'));
@@ -416,7 +416,7 @@ async function _farmOrders() {
     '<div style="font-size:var(--fs-xs);color:var(--hint);flex:1 1 100%">Возраст от 21 дня: 30 — месяц, 365 — год</div>' +
     '<textarea id="farm-o-rcp" rows="4" placeholder="@ники или t.me, по одному в строке" class="inp" style="flex:1 1 100%"></textarea>' +
     '<input id="farm-o-cap" type="number" min="1" value="450" title="Лимит на получателя" class="inp" style="flex:1 1 45%">' +
-    '<label class="chk-row" style="flex:1 1 45%;font-size:var(--fs-sm);padding:8px 0"><input type="checkbox" id="farm-o-fill" checked> Дособирать по готовности</label>' +
+    '<label class="chk-row tap-label" style="flex:1 1 45%;font-size:var(--fs-sm);padding:8px 0"><input type="checkbox" id="farm-o-fill" checked> Дособирать по готовности</label>' +
     '</div>' + UI.button('📦 Создать заказ', 'farmCreateOrder'));
   const items = d.items || [];
   h += UI.block('Заказы', items.length ? items.map(o =>
@@ -517,7 +517,7 @@ async function _farmContent() {
   const d = await api('/api/miniapp/farm/profiles');
   const presets = (FARM_META && FARM_META.presets) || {};
   const act = (FARM_META && FARM_META.activity) || {};
-  const p = FARM_PROFILE_EDIT || { name: '', preset: 'medium', topic: '', ai_prompt: '', ai_share: 50, activity: 'normal', templates: [] };
+  const p = FARM_PROFILE_EDIT || { name: '', preset: 'medium', topic: '', ai_prompt: '', ai_share: 50, activity: 'normal', schedule_days: 0, templates: [] };
   const opt = (o, val) => Object.keys(o).map(k => '<option value="' + k + '"' + (k === val ? ' selected' : '') + '>' + UI.esc(o[k]) + '</option>').join('');
   let h = UI.block(p.id ? 'Профиль #' + p.id : 'Новый профиль',
     '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
@@ -528,14 +528,22 @@ async function _farmContent() {
     '<textarea id="farm-p-prompt" rows="2" placeholder="Тон, формат, рубрики" class="inp" style="flex:1 1 100%">' + UI.esc(p.ai_prompt) + '</textarea>' +
     '<label style="flex:1 1 100%;font-size:var(--fs-sm)">Доля постов от ИИ: <b id="farm-p-share-v">' + (p.ai_share) + '%</b>' +
       '<input id="farm-p-share" type="range" min="0" max="100" step="10" value="' + p.ai_share + '" oninput="document.getElementById(\'farm-p-share-v\').textContent=this.value+\'%\'" style="width:100%"></label>' +
+    '<label style="flex:1 1 100%;font-size:var(--fs-sm)">Отложенные публикации: <b id="farm-p-sched-v">' + _farmSchedLabel(p.schedule_days || 0) + '</b>' +
+      '<input id="farm-p-sched" type="range" min="0" max="60" step="1" value="' + (p.schedule_days || 0) + '" oninput="document.getElementById(\'farm-p-sched-v\').textContent=_farmSchedLabel(this.value)" style="width:100%">' +
+      '<span class="muted" style="display:block">Аккаунт заходит один раз и ставит посты в «Отправить позже» на этот срок — Telegram выпускает их сам. Сколько постов в день — по пресету. Не больше 90 отложенных в канале (предел Telegram — 100).</span></label>' +
     '<textarea id="farm-p-tpl" rows="6" placeholder="Заготовки через строку ---; варианты {а|б}." class="inp" style="flex:1 1 100%">' +
       UI.esc((p.templates || []).join('\n---\n')) + '</textarea>' +
     '</div>' + UI.button('💾 Сохранить профиль', 'farmSaveProfile') + (p.id ? UI.button('Новый', 'farmNewProfile') : ''));
   h += UI.block('Профили', (d.items || []).length ? d.items.map(x =>
     '<div class="row"><div class="row-body" onclick="farmEditProfile(' + x.id + ')" style="cursor:pointer"><div class="row-name">' + UI.esc(x.name) + '</div>' +
-    '<div class="row-val">' + UI.esc((presets[x.preset] || x.preset) + ' · ИИ ' + x.ai_share + '% · заготовок ' + x.templates_n + ' · ресурсов ' + x.resources_n) + '</div></div>' +
+    '<div class="row-val">' + UI.esc((presets[x.preset] || x.preset) + ' · ИИ ' + x.ai_share + '%' + (x.schedule_days ? ' · отложенные на ' + x.schedule_days + ' дн.' : '') + ' · заготовок ' + x.templates_n + ' · ресурсов ' + x.resources_n) + '</div></div>' +
     '<div class="row-right">' + UI.button('🗑', 'farmDeleteProfile', x.id) + '</div></div>').join('') : UI.empty('Профилей пока нет'));
   return h;
+}
+
+function _farmSchedLabel(n) {
+  n = parseInt(n, 10) || 0;
+  return n ? 'на ' + n + ' дн. вперёд' : 'выключены — пост в момент слота';
 }
 
 async function farmEditProfile(id) {
@@ -551,6 +559,7 @@ async function farmSaveProfile() {
     id: FARM_PROFILE_EDIT && FARM_PROFILE_EDIT.id || null,
     name: v('farm-p-name'), preset: v('farm-p-preset'), activity: v('farm-p-act'),
     topic: v('farm-p-topic'), ai_prompt: v('farm-p-prompt'), ai_share: parseInt(v('farm-p-share') || '50', 10),
+    schedule_days: parseInt(v('farm-p-sched') || '0', 10),
     templates: v('farm-p-tpl').split(/\n-{3,}\n/).map(s => s.trim()).filter(Boolean),
   };
   try {

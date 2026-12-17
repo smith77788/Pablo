@@ -108,10 +108,18 @@ async def main() -> int:
     if not dsn:
         print("ERROR: DATABASE_URL не задан.", file=sys.stderr)
         return 1
-    if not os.environ.get("TOKEN_ENCRYPTION_KEYS_PREVIOUS") and not (
-            os.environ.get("TOKEN_ENCRYPTION_KEY") and os.environ.get("MANAGER_BOT_TOKEN")):
-        print("Прежних ключей в связке нет (TOKEN_ENCRYPTION_KEYS_PREVIOUS пуст): "
-              "перешифровывать нечего.")
+    # При включённом KMS текущий ключ — DEK, а env-ключ (TOKEN_ENCRYPTION_KEY)
+    # лежит в связке на чтение: строки под ним надо перешифровать на DEK, даже
+    # если TOKEN_ENCRYPTION_KEYS_PREVIOUS пуст. Поэтому «нечего делать» — только
+    # когда KMS выключен И прежних ключей в связке нет.
+    from services import kms_provider
+    kms_on = kms_provider.is_configured()
+    if (not kms_on
+            and not os.environ.get("TOKEN_ENCRYPTION_KEYS_PREVIOUS")
+            and not (os.environ.get("TOKEN_ENCRYPTION_KEY")
+                     and os.environ.get("MANAGER_BOT_TOKEN"))):
+        print("Прежних ключей в связке нет (TOKEN_ENCRYPTION_KEYS_PREVIOUS пуст) "
+              "и KMS выключен: перешифровывать нечего.")
         return 0
 
     only = {x.strip() for x in args.only.split(",") if x.strip()}

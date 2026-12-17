@@ -29,11 +29,11 @@ import re
 
 import pytest
 
-from tests.miniapp_source import api_source, miniapp_html
+from tests.miniapp_source import api_source, miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 API = api_source()
-HTML = miniapp_html()
+HTML = miniapp_source()
 DB = open(os.path.join(ROOT, "database", "db.py"), encoding="utf-8").read()
 
 DSN = os.getenv("INFRAGRAM_TEST_DSN", "")
@@ -43,7 +43,7 @@ live = pytest.mark.skipif(not DSN, reason="нужен живой Poststgres: INF
 def _service_sources() -> dict[str, str]:
     import glob
     out = {}
-    for f in sorted(glob.glob(os.path.join(ROOT, "services", "*.py"))):
+    for f in sorted(glob.glob(os.path.join(ROOT, "services", "*.py")) + glob.glob(os.path.join(ROOT, "services", "op_drivers", "*.py"))):
         out[os.path.basename(f)] = open(f, encoding="utf-8").read()
     return out
 

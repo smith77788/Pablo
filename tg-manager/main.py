@@ -485,6 +485,17 @@ _POOL_ATTEMPTS = 6
 _POOL_BACKOFF = (2, 5, 10, 20, 30)      # паузы между попытками, сек
 
 
+def _check_migration_manifest() -> None:
+    """Сборка с изменёнными или невписанными миграциями не стартует.
+
+    До подключения к базе и без повторов подключения: ждать тут нечего,
+    ошибка в самой сборке (database/migration_manifest.py).
+    """
+    from config import SCHEMA_CHECKSUMS_CHECK
+    from database.migration_manifest import check_shipped_migrations
+    check_shipped_migrations(mode=SCHEMA_CHECKSUMS_CHECK)
+
+
 async def _create_pool_resilient():
     """Подключиться к БД, переживая КОРОТКУЮ её недоступность.
 
@@ -499,6 +510,7 @@ async def _create_pool_resilient():
     вернулась и за это время — падаем честно: обслуживать запросы всё равно
     нечем, и перезапуск процесса уместен.
     """
+    _check_migration_manifest()  # ошибка сборки: отказ сразу, без повторов
     last: Exception | None = None
     for attempt in range(1, _POOL_ATTEMPTS + 1):
         try:
@@ -561,6 +573,9 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     dp.message.outer_middleware(gate_middleware)
     dp.callback_query.outer_middleware(gate_middleware)
     dp.message.outer_middleware(activity_log_middleware)
+    # Учёт участников и активности разделов сообществ Community Builder.
+    from bot.handlers.community_society import CommunityActivityMiddleware
+    dp.message.outer_middleware(CommunityActivityMiddleware())
     dp.callback_query.outer_middleware(activity_log_middleware)
     dp.message.middleware(latency_middleware)
     dp.callback_query.middleware(latency_middleware)
@@ -635,6 +650,10 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # чтобы системные сообщения/команды модерации обрабатывались первыми; когда
     # чат не под охраной, хендлер поднимает SkipHandler и апдейт идёт дальше.
     dp.include_router(chat_guard_handler.router)
+    # Community Builder: команды участников в сообществах (/me /find /offer /rep /kb …).
+    # После охраны: её групповой обработчик отдаёт апдейт дальше (SkipHandler).
+    from bot.handlers import community_society as community_society_handler
+    dp.include_router(community_society_handler.router)
     # Заявки на вступление: уведомление владельцу и кнопки «Одобрить/Отклонить»
     # (в том числе для заявок, пришедших подключённым ботам).
     from bot.handlers import join_requests as join_requests_handler
@@ -722,6 +741,17 @@ async def main() -> None:
     # (миграции, пул) тоже должно до него доехать. Без переменной — ничего.
     from services import observability as _observability
     _observability.init_error_tracking()
+
+    # Без отдельного ключа шифрования не стартуем вовсе (services/token_vault):
+    # ключ из токена бота делал утечку одного токена утечкой всех сессий.
+    # Падаем ДО health-сервера: Railway не примет такой деплой и оставит
+    # работать прежний, а в логе будет ровно одна понятная строка.
+    from services.token_vault import VaultKeyMissing, require_vault_key
+    try:
+        require_vault_key()
+    except VaultKeyMissing as exc:
+        log.critical("Запуск остановлен: %s", exc)
+        raise SystemExit(2) from None
 
     bot_session = AiohttpSession()
     # Проверка сертификата Telegram ВКЛЮЧЕНА: токен бота едет в каждом адресе
@@ -1001,13 +1031,6 @@ async def main() -> None:
         "max_rechecks INTEGER NOT NULL DEFAULT 8, rest_hours INTEGER NOT NULL DEFAULT 24, "
         "notify_freed BOOLEAN NOT NULL DEFAULT TRUE, notify_stuck BOOLEAN NOT NULL DEFAULT TRUE, "
         "updated_at TIMESTAMPTZ NOT NULL DEFAULT now())",
-        # Починка CHECK плана подписки (schema_v189): код перешёл на тариф 'paid',
-        # а базовая схема разрешала только старые 'starter'/'pro'/'enterprise' —
-        # из-за чего ВСЯ выдача 'paid' (мини-апп, billing, восстановление подписок)
-        # падала с CheckViolationError. Разрешаем free/paid + старые имена.
-        "ALTER TABLE subscriptions DROP CONSTRAINT IF EXISTS subscriptions_plan_check",
-        "ALTER TABLE subscriptions ADD CONSTRAINT subscriptions_plan_check "
-        "CHECK (plan = ANY (ARRAY['free', 'paid', 'starter', 'pro', 'enterprise']))",
         # Профильные факты для риск-движка инвайтинга (schema_v160). Их читает
         # flood_engine.account_risk_factors в КАЖДОМ расчёте суточного лимита —
         # при лаге миграции запрос падал бы на каждом батче инвайта.
@@ -1151,9 +1174,10 @@ async def main() -> None:
         "CREATE INDEX IF NOT EXISTS idx_tg_cloud_storekeepers_owner ON tg_cloud_storekeepers(owner_id)",
     )
     try:
-        from database.startup_repairs import apply_startup_repairs
+        from database.startup_repairs import apply_startup_repairs, repair_subscription_plan_constraint
 
         await apply_startup_repairs(pool, startup_ddl, log)
+        await repair_subscription_plan_constraint(pool, log)
     except Exception:
         log.warning("startup: column repair pass did not finish", exc_info=True)
 
@@ -1245,7 +1269,7 @@ async def main() -> None:
     # Падение фонового сервиса уходит админу сообщением, а не только в лог (D27).
     _svc_alert = platform_alert.make_alerter(pool, bot)
 
-    async def _resilient(name: str, fn, *args):
+    async def _resilient(name: str, fn, *args, updates: bool = False):
         """Wrap a background service factory with auto-restart on crash.
         fn(*args) is called fresh each restart so the coroutine is never reused.
         Stagger startup so all services don't hit DB simultaneously.
@@ -1258,8 +1282,13 @@ async def main() -> None:
             web    — только HTTP и бот, без фоновых циклов;
             worker — только фоновые циклы, без обслуживания Telegram-апдейтов.
         Гейт стоит ЗДЕСЬ, в одной точке, а не в 49 местах создания задач.
+
+        `updates=True` — сервис сам обслуживает Telegram-апдейты (боты-зеркала):
+        ему место там, где принимают апдейты (web, all), а не в исполнителе.
+        В роль worker такие сервисы не попадают ветками ниже: воркер не
+        доходит ни до вебхука, ни до поллинга (ROADMAP R2).
         """
-        if _ROLE == "web":
+        if _ROLE == "web" and not updates:
             log.debug("ROLE=web: фоновый сервис %s не запускается", name)
             return
         nonlocal _svc_stagger_index
@@ -1330,12 +1359,11 @@ async def main() -> None:
         # HTTP server starts FIRST — must bind to PORT immediately for Railway web services.
         # Если задан WEBHOOK_URL — передаём dp чтобы Telegram webhook работал на том же порту.
         # Это предотвращает конфликт двух серверов на одном PORT.
-        if _webhook_url:
-            _spawn(_web_resilient(
-                "payment_webhook", payment_webhook.run, pool, bot, dp, _webhook_path, http
-            ))
-        else:
-            _spawn(_web_resilient("payment_webhook", payment_webhook.run, pool, bot))
+        # Роль уходит в сервер: воркер отдаёт только здоровье (ROADMAP R2).
+        _spawn(_web_resilient(
+            "payment_webhook", payment_webhook.run, pool, bot,
+            dp if _webhook_url else None, _webhook_path, http, _ROLE,
+        ))
 
         _spawn(_register_bot_commands(), name="register_bot_commands")
         _spawn(share_cards.ensure_public_inline(bot), name="infragram_inline_settings")
@@ -1364,6 +1392,10 @@ async def main() -> None:
         # (метрики) и, если цикл встал, снимает стек того, кто его держит.
         from services import loop_lag as _loop_lag
         _spawn(_web_resilient("loop_lag", _loop_lag.run))
+        # Тяжёлые ленивые импорты (SDK ИИ) — заранее и в потоке: первый запрос
+        # к ИИ иначе грузил их в цикле событий и ставил процесс на 2 с.
+        from services import import_warmup as _import_warmup
+        _spawn(_import_warmup.warm(), name="import_warmup")
         # Пульс внешнему монитору (MONITOR_HEARTBEAT_URL) — во ВСЕХ ролях: он
         # единственный сигнал, который ловит смерть процесса целиком. Без
         # переменной не запускается (services/observability.py).
@@ -1394,6 +1426,9 @@ async def main() -> None:
         # Сметатель капчи «Модератора чатов»: кикает новичков, не прошедших
         # проверку «Я не бот» к дедлайну.
         _spawn(_resilient("chat_guard_runner", chat_guard_runner.run, pool, bot))
+        # Расписание ИИ-менеджера сообществ: дайджесты из данных сообщества.
+        from services import community_ai
+        _spawn(_resilient("community_ai", community_ai.run_loop, pool))
         # Сторож «Хранилища»: замечает, что бизнес-подключение тихо отвалилось,
         # и один раз предупреждает владельца в ЛС (иначе узнаёт, только зайдя в архив).
         from services import vault_watchdog
@@ -1624,7 +1659,16 @@ async def main() -> None:
         freeze_startup_heap()
 
         # ── Webhook or long-polling ───────────────────────────────────────────
-        if _webhook_url:
+        if _ROLE == "worker":
+            # Воркер НЕ забирает апдейты: два процесса на одном getUpdates
+            # отбирали бы их друг у друга (Telegram отдаёт апдейт ровно одному),
+            # и бот отвечал бы через раз. Держим процесс живым — работу делают
+            # фоновые циклы. Вебхук воркер тоже не ставит: апдейты принимает
+            # веб, и боты-зеркала живут там же (ROADMAP R2).
+            log.info("ROLE=worker: поллинг не запускаю, работают фоновые циклы")
+            while True:
+                await asyncio.sleep(3600)
+        elif _webhook_url:
             # Webhook handler уже зарегистрирован на payment_webhook сервере (выше).
             # Просто подключаемся к Telegram и ждём — никакого отдельного сервера.
             await bot.set_webhook(
@@ -1642,20 +1686,12 @@ async def main() -> None:
             # полностью идентичный бот, а не только кнопка «открыть панель».
             from services import mirror_runtime as _mirror_rt
             _spawn(_resilient("mirror_runtime", _mirror_rt.run,
-                              pool, dp, http, bot, _allowed_updates))
+                              pool, dp, http, bot, _allowed_updates, updates=True))
             # Вебхук на остановке НЕ снимаем. Деплой поднимает новый контейнер
             # раньше, чем гасит старый, и новый уже поставил вебхук на себя.
             # delete_webhook из старого снимал ЕГО — и бот глох до следующего
             # деплоя: апдейты копились у Telegram, забирать их было некому.
             await asyncio.Event().wait()
-        elif _ROLE == "worker":
-            # Воркер НЕ забирает апдейты: два процесса на одном getUpdates
-            # отбирали бы их друг у друга (Telegram отдаёт апдейт ровно одному),
-            # и бот отвечал бы через раз. Держим процесс живым — работу делают
-            # фоновые циклы.
-            log.info("ROLE=worker: поллинг не запускаю, работают фоновые циклы")
-            while True:
-                await asyncio.sleep(3600)
         else:
             # ПОЛЛИНГ ПЕРЕЗАПУСКАЕМ, А НЕ ПАДАЕМ ВМЕСТЕ С НИМ.
             #
@@ -1676,7 +1712,8 @@ async def main() -> None:
             async def _poll_owned_replica():
                 # Mirrors share the lifetime of the main polling lease.
                 mirror_task = _spawn(_resilient("mirror_runtime", _mirror_rt.run,
-                                               pool, dp, http, bot, _allowed_updates))
+                                               pool, dp, http, bot, _allowed_updates,
+                                               updates=True))
                 try:
                     await dp.start_polling(
                         bot,
@@ -1744,22 +1781,13 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    import signal
+    from core.runtime import shutdown
 
-    # Контейнеры (Railway, Docker, k8s) при рестарте/деплое шлют SIGTERM. По
-    # умолчанию Python завершает процесс без раскрутки стека — блок finally в
-    # main() (закрытие пула БД, снятие webhook, корректное завершение op_worker)
-    # НЕ выполняется. Превращаем SIGTERM в KeyboardInterrupt, чтобы asyncio.run
-    # отменил главную задачу и отработал graceful-shutdown, как при Ctrl+C.
-    def _graceful_sigterm(_signum, _frame):
-        raise KeyboardInterrupt
-
-    try:
-        signal.signal(signal.SIGTERM, _graceful_sigterm)
-    except (ValueError, OSError):
-        pass  # не главный поток / платформа без SIGTERM — не критично
-
-    try:
-        asyncio.run(main())
-    except KeyboardInterrupt:
-        logging.getLogger(__name__).info("Получен сигнал остановки — завершаемся штатно")
+    # Контейнеры (Railway, Docker, k8s) при рестарте/деплое шлют SIGTERM.
+    # Сигнал обрабатывает цикл событий и отменяет ТОЛЬКО главную задачу: её
+    # finally сворачивает воркер операций (op_worker.shutdown даёт текущим
+    # шагам доработать grace_s), фоновые циклы и пул по порядку. Прежний
+    # KeyboardInterrupt из обработчика сигнала заставлял asyncio.run отменить
+    # все задачи разом ещё до уборки — см. core/runtime/shutdown.py.
+    if shutdown.run(main):
+        logging.getLogger(__name__).info("Получен сигнал остановки — завершились штатно")

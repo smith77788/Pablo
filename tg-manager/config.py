@@ -51,7 +51,8 @@ OPENROUTER_MODEL: str = os.getenv("OPENROUTER_MODEL", "anthropic/claude-sonnet-4
 # ── Security ───────────────────────────────────────────────────────────────────
 ADMIN_SECRET: str = os.getenv("ADMIN_SECRET", "")  # Secret token for admin API access
 # AES-256-GCM key for encrypting bot tokens and credentials at rest.
-# Must be set in env. If absent, falls back to MANAGER_BOT_TOKEN (deterministic).
+# Обязателен: без него процесс не стартует (services/token_vault.require_vault_key).
+# Из токена бота ключ больше не выводится — только читаются старые строки.
 TOKEN_ENCRYPTION_KEY: str = os.getenv("TOKEN_ENCRYPTION_KEY", "")
 
 # ── Telegram Client (Telethon) ────────────────────────────────────────────────
@@ -81,6 +82,11 @@ PUBLIC_BASE_URL: str = os.getenv("PUBLIC_BASE_URL", "")  # Public URL for webhoo
 # URL of the deployed Mini App (e.g. https://app.railway.app/miniapp/)
 # Set this in Railway env vars after first deploy to enable the Mini App button in Telegram.
 MINI_APP_URL: str = os.getenv("MINI_APP_URL", "")
+
+# ── Startup checks ─────────────────────────────────────────────────────────────
+# Сборка с миграциями, не совпадающими с schema_checksums.txt, по умолчанию не
+# стартует; "warn" — только ERROR в журнал (database/migration_manifest.py).
+SCHEMA_CHECKSUMS_CHECK: str = os.getenv("SCHEMA_CHECKSUMS_CHECK", "").strip().lower()
 
 # ── OAuth (Email Integration) ─────────────────────────────────────────────────
 EMAIL_OAUTH_REDIRECT_URI: str = os.getenv("EMAIL_OAUTH_REDIRECT_URI", "")  # OAuth callback URL
@@ -112,3 +118,9 @@ PLAN_PRICES_USD: dict[str, int] = {
 
 # Discount percentages by subscription period (months: discount%)
 PERIOD_DISCOUNTS: dict[int, int] = {1: 0, 3: 10, 6: 15, 12: 20}
+
+
+def env_text(name: str, default: str = "") -> str:
+    """Переменная окружения на момент вызова: рубильники, которые меняют без
+    рестарта процесса и подменяют в тестах (читать при импорте нельзя)."""
+    return os.getenv(name, default)

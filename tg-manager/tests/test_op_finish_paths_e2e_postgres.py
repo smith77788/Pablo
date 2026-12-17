@@ -30,6 +30,7 @@ import os
 import re
 
 import pytest
+from tests.worker_source import worker_source
 
 DSN = os.getenv("INFRAGRAM_TEST_DSN", "")
 pytestmark = pytest.mark.skipif(
@@ -244,9 +245,7 @@ def _crash_update_sql() -> str:
         "UPDATE operation_queue SET status=$3, finished_at=now(), error_msg=$1, ",
         "result=$4::jsonb, acct_wait_since=NULL ",
     ]
-    src = open(os.path.join(os.path.dirname(os.path.dirname(
-        os.path.abspath(__file__))), "services", "op_worker.py"),
-        encoding="utf-8").read()
+    src = worker_source()  # ядро и драйверы (R7)
     for p in parts:
         assert p in src, (
             f"запрос пути исключения изменился, кусок не найден: {p!r} — "

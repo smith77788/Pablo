@@ -503,7 +503,7 @@ def test_the_loop_census_spares_a_short_loop():
 def test_no_loop_waits_out_the_cancel_in_small_steps():
     import glob
     offenders = {}
-    for path in sorted(glob.glob(os.path.join(ROOT, "services", "*.py"))):
+    for path in sorted(glob.glob(os.path.join(ROOT, "services", "*.py")) + glob.glob(os.path.join(ROOT, "services", "op_drivers", "*.py"))):
         with open(path, encoding="utf-8") as f:
             found = _sleepy_loops(f.read())
         if found:

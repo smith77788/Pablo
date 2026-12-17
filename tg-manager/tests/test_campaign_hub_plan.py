@@ -11,6 +11,7 @@ from __future__ import annotations
 import pytest
 
 from services import campaign_hub as ch
+from tests.worker_source import worker_source
 
 
 def _full_spec() -> dict:
@@ -152,8 +153,7 @@ def test_op_types_are_registered_in_op_worker():
     иначе дочерняя операция уйдёт в очередь и не найдёт исполнителя."""
     from pathlib import Path
 
-    src = (Path(__file__).resolve().parents[1] / "services" / "op_worker.py").read_text(
-        encoding="utf-8")
+    src = worker_source()
     i = src.index("def _build_dispatch(")
     j = src.index("def dispatch_table(", i)
     body = src[i:j]

@@ -39,10 +39,7 @@ from bot.utils.fmt import plural  # noqa: E402
 
 router = Router()
 
-_PROXY_RE = re.compile(
-    r"^(socks5|socks4|http)://([^@/]+:[^@/]+@)?[A-Za-z0-9.\-]+:\d+$",
-    re.IGNORECASE,
-)
+from services.proxy_autodetect import BOT_FORMATS_HINT as _FORMATS_HINT  # noqa: E402
 _PROXY_PLAN = "pro"
 
 
@@ -94,6 +91,10 @@ async def _require_proxy_manager(callback: CallbackQuery, pool: asyncpg.Pool) ->
 async def _check_proxy_alive(proxy_url: str) -> dict:
     """Check proxy reachability via api.telegram.org. Returns {alive, latency_ms}."""
     import time as _time
+
+    from services.mtproxy_probe import alive_if_mtproto
+    if (mt := await alive_if_mtproto(proxy_url)) is not None:
+        return mt
 
     try:
         import aiohttp
@@ -252,10 +253,7 @@ async def cb_proxy_add(
     await state.set_state(AddProxyFSM.waiting_url)
     await callback.message.edit_text(
         "🌐 <b>Добавить прокси</b>\n\n"
-        "Введите URL прокси в формате:\n"
-        "<code>socks5://user:pass@host:port</code>\n"
-        "или\n"
-        "<code>socks5://host:port</code>",
+        "Введите прокси в одном из форматов:\n" + _FORMATS_HINT,
         parse_mode="HTML",
         reply_markup=_cancel_kb().as_markup(),
     )
@@ -265,11 +263,12 @@ async def cb_proxy_add(
 async def fsm_proxy_url(
     message: Message, state: FSMContext, pool: asyncpg.Pool
 ) -> None:
-    url = (message.text or "").strip()
-    if not _PROXY_RE.match(url):
+    from services.proxy_autodetect import normalize_proxy_line, resolve_proxy_input
+    raw = (message.text or "").strip()
+    url = normalize_proxy_line(raw)
+    if not url:
         await message.answer(
-            "⚠️ Неверный формат URL.\n"
-            "Пример: <code>socks5://user:pass@1.2.3.4:1080</code>",
+            "⚠️ Не удалось разобрать прокси. Подходят форматы:\n" + _FORMATS_HINT,
             parse_mode="HTML",
             reply_markup=_cancel_kb().as_markup(),
         )
@@ -282,6 +281,7 @@ async def fsm_proxy_url(
         )
         return
 
+    url = await resolve_proxy_input(raw) or url
     await state.update_data(proxy_url=url)
     await state.set_state(AddProxyFSM.waiting_label)
 
@@ -334,12 +334,8 @@ async def _save_proxy(
     proxy_url: str,
     label: str | None,
 ) -> None:
-    # detect type from URL prefix
-    proxy_type = "socks5"
-    if proxy_url.lower().startswith("http://"):
-        proxy_type = "http"
-    elif proxy_url.lower().startswith("socks4://"):
-        proxy_type = "socks4"
+    from services.proxy_format import proxy_scheme
+    proxy_type = proxy_scheme(proxy_url) or "socks5"
 
     try:
         # шифруем at-rest; дедуп по детерминированному proxy_fp (шифр недетерминирован)
@@ -363,7 +359,8 @@ async def _save_proxy(
                 "VALUES ($1, $2, $3, $4)",
                 owner_id, label, _enc, proxy_type,
             )
-        display = html.escape(label or proxy_url)
+        # Без пароля: метка или хост.
+        display = html.escape(label or _extract_proxy_host(proxy_url))
         # "INSERT 0 1" — реально добавлено; "INSERT 0 0" — дубликат (ON CONFLICT).
         # Раньше при дубликате показывался ложный «✅ добавлен».
         inserted = str(result).split()[-1] != "0"
@@ -398,8 +395,8 @@ async def cb_proxy_add_bulk(
     await state.set_state(AddProxyFSM.waiting_bulk)
     await callback.message.edit_text(
         "📥 <b>Массовый импорт прокси</b>\n\n"
-        "Отправьте список прокси, по одному в строке:\n"
-        "<code>socks5://user:pass@host:port</code>\n"
+        "Отправьте список прокси, по одному в строке, в любом из форматов:\n"
+        + _FORMATS_HINT + "\n"
         "<code>socks5://host:port|Моя метка</code>\n\n"
         "Метка после <code>|</code> необязательна.",
         parse_mode="HTML",
@@ -415,18 +412,8 @@ async def fsm_proxy_bulk(message: Message, state: FSMContext, pool: asyncpg.Pool
         await message.answer("⚠️ Пустой список.", reply_markup=_back_kb().as_markup())
         return
 
-    entries: list[tuple[str, str | None]] = []
-    invalid = 0
-    for line in lines:
-        if "|" in line:
-            url, label = line.split("|", 1)
-            url, label = url.strip(), label.strip() or None
-        else:
-            url, label = line, None
-        if _PROXY_RE.match(url):
-            entries.append((url, label))
-        else:
-            invalid += 1
+    from services.proxy_autodetect import detect_bulk_schemes, parse_bulk_proxy_lines
+    entries, schemeless, invalid = parse_bulk_proxy_lines(lines)
     if entries:
         # Внутренние адреса (по записи и по DNS) — тоже невалидные строки.
         from services.security import public_proxy_flags
@@ -437,11 +424,13 @@ async def fsm_proxy_bulk(message: Message, state: FSMContext, pool: asyncpg.Pool
     if not entries:
         await message.answer(
             f"⚠️ Ни одной валидной строки из {len(lines)}.\n"
-            "Формат: <code>socks5://user:pass@host:port</code>",
+            "Подходят форматы:\n" + _FORMATS_HINT,
             parse_mode="HTML",
             reply_markup=_back_kb().as_markup(),
         )
         return
+
+    entries = await detect_bulk_schemes(entries, schemeless)
 
     from services.token_vault import encrypt_token, proxy_fingerprint
 

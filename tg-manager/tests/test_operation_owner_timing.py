@@ -61,7 +61,7 @@ def test_real_owner_scope_queue_exclusions_bounded_windows_and_no_ids_returned()
                     revive_total integer NOT NULL DEFAULT 0, revive_mark integer NOT NULL DEFAULT 0,
                     requires_approval boolean DEFAULT false, approved_at timestamptz,
                     pause_requested boolean NOT NULL DEFAULT false,
-                    params text DEFAULT 'fixture-content-never-read'
+                    params jsonb DEFAULT '{"private":"fixture-content-never-read"}'::jsonb
                 );
                 CREATE INDEX ON operation_queue(owner_id, created_at DESC);
             """)
@@ -151,7 +151,81 @@ def test_real_owner_scope_queue_exclusions_bounded_windows_and_no_ids_returned()
                               if item.op_type == "deploy_network")
                 assert family.phases["enqueue_to_terminal"].observed == 12
                 assert family.phases["claim_to_terminal"].reasons["timestamps_reversed"] == 1
+
+            # Manual retry creates a fresh receipt with zero counters but explicit
+            # lineage. It still contributes to launch-to-terminal, not to first-claim ranking.
+            await conn.execute("""
+                INSERT INTO operation_queue(id,owner_id,op_type,status,created_at,
+                    started_at,finished_at,total_items,params)
+                VALUES(10016,71,'deploy_network','done',$1,
+                       $1::timestamptz + interval '30 minutes',
+                       $1::timestamptz + interval '31 minutes',17,
+                       '{"retry_of_op":20016,"private":"fixture-content-never-read"}'::jsonb)
+            """, START)
+            async with conn.transaction(readonly=True):
+                result = await _read(conn)
+                deploy = next(item for item in result.queue_by_type if item.op_type == "deploy_network")
+                assert deploy.unscheduled_claim_proxy.observed == 5
+                assert deploy.excluded["retry_or_revive"] == 3
+                assert deploy.unscheduled_claim_proxy.p95_ms == 50_000
+                family = next(item for item in result.inventory.operation_types
+                              if item.op_type == "deploy_network")
+                assert family.phases["enqueue_to_terminal"].observed == 13
+                assert "20016" not in json.dumps(asdict(result), default=str)
+
         finally:
             await conn.close()
+
+    asyncio.run(go())
+
+
+@pytest.mark.skipif(not os.getenv("OP_OWNER_TIMING_TEST_DSN"), reason="disposable PostgreSQL required")
+@pytest.mark.parametrize("via_pool", [False, True])
+def test_pre_receipt_schema_preserves_owner_timing_in_existing_transaction(via_pool):
+    """Legacy schema yields unknown cancellation receipt rather than aborting the reader."""
+    from urllib.parse import urlsplit
+
+    dsn = os.environ["OP_OWNER_TIMING_TEST_DSN"]
+    assert urlsplit(dsn).hostname in {"127.0.0.1", "localhost", "::1"}
+
+    async def go():
+        pool = await asyncpg.create_pool(dsn, min_size=1, max_size=1) if via_pool else None
+        conn = await pool.acquire() if pool else await asyncpg.connect(dsn)
+        try:
+            await conn.execute("""
+                CREATE TEMP TABLE operation_queue (
+                    id bigint PRIMARY KEY, owner_id bigint, op_type text,
+                    status text, created_at timestamptz, scheduled_for timestamptz,
+                    started_at timestamptz, finished_at timestamptz, total_items integer,
+                    retry_count integer DEFAULT 0, revive_count integer DEFAULT 0,
+                    revive_total integer DEFAULT 0, revive_mark integer DEFAULT 0,
+                    requires_approval boolean DEFAULT false, approved_at timestamptz,
+                    pause_requested boolean DEFAULT false, params jsonb DEFAULT '{}'::jsonb
+                );
+            """)
+            await conn.execute("""
+                INSERT INTO operation_queue(id,owner_id,op_type,status,created_at,started_at,finished_at,total_items)
+                VALUES (7101,71,'contacts_sync','cancelled',$1,$1,$1,1),
+                       (7201,72,'contacts_sync','cancelled',$1,$1,$1,1)
+            """, START)
+            async with conn.transaction(readonly=True):
+                report = await _read(conn)
+                assert report.inventory.inspected_rows == 1
+                observed = next(x for x in report.inventory.operation_types if x.op_type == "contacts_sync")
+                assert observed.phases["enqueue_to_cancel_receipt"].observed == 0
+                assert observed.phases["enqueue_to_cancel_receipt"].unobserved == 1
+                assert await _read(conn, owner=72, actor=71) is None
+                assert await conn.fetchval("SELECT 1") == 1
+            await conn.execute("ALTER TABLE operation_queue DROP COLUMN total_items")
+            async with conn.transaction(readonly=True):
+                with pytest.raises(asyncpg.UndefinedColumnError):
+                    await _read(conn)
+                assert await conn.fetchval("SELECT 1") == 1
+        finally:
+            if pool:
+                await pool.release(conn)
+                await pool.close()
+            else:
+                await conn.close()
 
     asyncio.run(go())

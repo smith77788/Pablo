@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+from tests.worker_source import worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OWNER = 991879
@@ -133,7 +134,7 @@ _ERROR_TRACE = ("_journal_error(", "'error'", '"error"', "'skip'")
 
 
 def _executors() -> dict[str, str]:
-    text = open(os.path.join(ROOT, "services", "op_worker.py"), encoding="utf-8").read()
+    text = worker_source()  # ядро и драйверы (R7)
     out: dict[str, str] = {}
     for m in re.finditer(r"async def (_exec_[a-z0-9_]+)\(.*?(?=\nasync def |\Z)", text, re.S):
         # Комментарии вырезаем: разбор «почему не журнал» сам содержит нужные

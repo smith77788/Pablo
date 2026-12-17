@@ -162,6 +162,8 @@ _ENGINE_FUNCS = {"invite_batch", "add_via_promote", "invite_by_phones",
 
 RAW_ALLOWED = {
     ("services/mass_inviter_engine.py", "_try_bulk_invite._send"),
+    # запрос «добавить одного» под тип чата для поштучного пути движков
+    ("services/mass_inviter_engine.py", "_invite_request"),
     ("services/mass_inviter_engine.py", "invite_batch"),
     ("services/mass_inviter_engine.py", "add_via_promote"),
     ("services/mass_inviter_engine.py", "_revoke_admin"),
@@ -169,10 +171,18 @@ RAW_ALLOWED = {
     ("services/account_manager.py", "invite_users_to_channel"),
     # выдача и снятие прав инвайтерам (не приглашение людей)
     ("services/account_manager.py", "promote_to_admin_ex"),
+    # повтор выдачи без анонимности при RIGHT_FORBIDDEN — та же выдача прав
+    ("services/account_manager.py", "promote_to_admin_ex._grant"),
     ("services/account_manager.py", "demote_from_admin"),
     ("services/account_manager.py", "demote_from_admin_batch"),
     # добавление СВОЕГО бота админом в свой канал — не люди
     ("services/brand_injection.py", "add_botmother_as_channel_admin"),
+    # Конструктор сообществ: ввод ОСНОВНОГО бота Infragram администратором в
+    # группу, которую владелец только что создал (InviteToChannelRequest +
+    # EditAdminRequest). Один адресат — свой же бот, а не аудитория: журнал
+    # приглашённых и лимиты инвайта неприменимы (тот же случай, что
+    # brand_injection выше).
+    ("services/account_manager.py", "add_bot_as_forum_admin"),
     # Ферма отлёжки: EditAdmin здесь не приглашает людей.
     #   • promote_bot — СВОЙ бот фермы становится админом СВОЕГО канала фермы,
     #     чтобы у бота была настоящая активность (это тот же случай, что
@@ -261,6 +271,7 @@ def test_invite_journal_has_one_writer():
 def test_detectors_see_known_sites():
     """Самопроверка: детектор находит то, что точно есть (иначе он молчит зря)."""
     raw = {(f, fn) for f, fn, _ in _calls(_RAW)}
-    assert ("services/mass_inviter_engine.py", "invite_batch") in raw
+    assert ("services/mass_inviter_engine.py", "_try_bulk_invite._send") in raw
+    assert ("services/mass_inviter_engine.py", "_invite_request") in raw
     callers = {(f, fn) for f, fn, _ in _calls(_ENGINE_FUNCS)}
     assert ("bot/handlers/channel_ops.py", "_cinv_bg_inner._invite_one") in callers

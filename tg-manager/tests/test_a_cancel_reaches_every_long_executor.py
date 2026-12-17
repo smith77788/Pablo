@@ -20,6 +20,7 @@ from __future__ import annotations
 import ast
 import pathlib
 import re
+from tests.worker_source import worker_source
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 # Исполнители живут не только в op_worker: передача подарков, например, вынесена
@@ -178,7 +179,7 @@ def test_the_pause_intent_is_separate_from_cancellation():
     намерение хранится отдельно от отмены: если `pause_requested` исчезнет,
     пауза на идущей операции снова начнёт молча отпускаться.
     """
-    src = _source("services/op_worker.py")
+    src = worker_source()
     assert "pause_requested" in src
     assert re.search(r"status='paused'[^\n]*\n[^\n]*pending'\s*AND\s*pause_requested",
                      src) or "AND pause_requested" in src, (

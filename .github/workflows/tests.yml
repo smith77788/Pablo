@@ -22,11 +22,111 @@ on:
 # коммит рабочей ветки проверяется. У pull request группа по номеру, и там
 # отмена устаревших остаётся — новый push в PR делает прошлый прогон ненужным.
 concurrency:
-  group: tests-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # Деплойная ветка — группа по SHA: каждый её коммит проверяется, отменять
+  # нечем. Pull request — группа по номеру. Push любой другой ветки — группа по
+  # ветке: следующий push делает прошлый прогон ненужным (16.12.2026 в очереди
+  # стояли по 5–8 устаревших прогонов одной ветки, прогон деплойной ветки ждал
+  # раннера 83 минуты).
+  group: >-
+    tests-${{ github.event.pull_request.number
+    || (github.ref_name == github.event.repository.default_branch && github.sha)
+    || github.ref }}
+  cancel-in-progress: >-
+    ${{ github.event_name == 'pull_request'
+    || github.ref_name != github.event.repository.default_branch }}
+
+permissions:
+  contents: read
+  # Только чтение списка открытых PR в работе scope ниже.
+  pull-requests: read
 
 jobs:
+  # ОДИН КОММИТ — ОДИН ПРОГОН. Ветка с открытым PR получала два полных прогона
+  # на каждый push: по событию push и по событию pull_request (тот же код,
+  # PR-прогон ещё и на слиянии с базой). На 16.12.2026 из 247 прогонов тестов
+  # 91 был pull_request, и почти у каждого был push-двойник — при лимите
+  # параллельных работ аккаунта это вдвое длиннее очередь, в том числе для
+  # деплойной ветки. Теперь push ветки, у которой уже открыт PR, тесты не
+  # гоняет: их гоняет PR-прогон. Деплойная ветка и ветки без PR — как раньше.
+  # Сбой запроса к API — прогон идёт (лишний прогон дешевле пропущенного).
+  scope:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      - id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          if [ "$EVENT" != "push" ] || [ "$REF_NAME" = "$DEFAULT_BRANCH" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if open=$(gh api -X GET "repos/$REPO/pulls" -f state=open \
+                -f head="$OWNER:$REF_NAME" --jq length 2>/dev/null) && [ "${open:-0}" -gt 0 ]; then
+            echo "::notice::У ветки $REF_NAME открыт PR — тесты идут в его прогоне, push-двойник пропущен."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  quality-gate:
+    needs: scope
+    if: needs.scope.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: tg-manager
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Барьеры качества
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          BEFORE: ${{ github.event.before }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          # С какими базами сравнивать «новые строки».
+          #
+          # pull request — с базой PR. Push — с прежней вершиной ветки (before)
+          # И, если это не деплойная ветка, ещё и с деплойной: новой считается
+          # строка, новая против обеих. Иначе push merge-коммита «влил
+          # деплойную ветку в свою» приписывал ветке весь влитый чужой код
+          # (16.12.2026: 19 ложных нарушений на 1a95765, против деплойной — 0).
+          # Первый push ветки приходит с before=000…0: тогда база одна —
+          # деплойная ветка, а не одни замороженные размеры, как было раньше.
+          bases=()
+          if [ -n "$PR_BASE" ]; then
+            bases+=(--base "$PR_BASE")
+          else
+            if [ -n "$BEFORE" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+              bases+=(--base "$BEFORE")
+            fi
+            if [ "$REF_NAME" != "$DEFAULT_BRANCH" ] \
+                && git cat-file -e "origin/$DEFAULT_BRANCH^{commit}" 2>/dev/null; then
+              bases+=(--base "origin/$DEFAULT_BRANCH")
+            fi
+          fi
+          if [ ${#bases[@]} -eq 0 ]; then
+            python deploy/scripts/code_quality_gate.py --sizes-only
+          else
+            python deploy/scripts/code_quality_gate.py "${bases[@]}"
+          fi
+
   pytest:
+    needs: scope
+    if: needs.scope.outputs.run == 'true'
     # Playwright 1.57 cannot install browser dependencies on Ubuntu 26.04.
     runs-on: ubuntu-24.04
     # НАБОР ИДЁТ ЧЕТЫРЬМЯ ЧАСТЯМИ ПАРАЛЛЕЛЬНО (с 01.11.2026). Одним прогоном он
@@ -77,7 +177,10 @@ jobs:
     # непроверенного слоя здесь — прод.
     services:
       postgres:
-        image: postgres:16
+        # Тот же официальный образ, но из зеркала Google: 16.12 Docker Hub
+        # отказывал раннерам GitHub в анонимной загрузке (toomanyrequests),
+        # и весь CI падал до тестов.
+        image: mirror.gcr.io/library/postgres:16
         env:
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: infra
@@ -165,6 +268,10 @@ jobs:
         run: |
           pip install bandit
           bandit -q -r . -x ./tests -lll -iii -s B413
+          # Сторож R10: SQL строкой (B608), XML (B314…) и привязки/временные пути
+          # средней важности. Каждая разобранная находка — в
+          # deploy/bandit_reviewed.json с причиной; новая без разбора валит шаг.
+          python deploy/scripts/bandit_guard.py
 
       # Обращение к несуществующему имени — это падение при исполнении строки,
       # и синтаксис его не ловит. Набор правил и обоснование, почему сюда не
@@ -210,15 +317,51 @@ jobs:
         run: |
           set -euo pipefail
           browser_tools="$RUNNER_TEMP/infragram-browser"
-          npm install --prefix "$browser_tools" --no-save --no-package-lock --ignore-scripts playwright@1.57.0
+          npm install --prefix "$browser_tools" --no-save --no-package-lock --ignore-scripts playwright@1.57.0 typescript@5.9.3
+          export INFRAGRAM_TEST_TYPESCRIPT="$browser_tools/node_modules/typescript"
+          node -e 'const t=require(process.env.INFRAGRAM_TEST_TYPESCRIPT); if (t.version !== "5.9.3" || typeof t.createSourceFile !== "function") process.exit(1)'
+          printf 'INFRAGRAM_TEST_TYPESCRIPT=%s\n' "$INFRAGRAM_TEST_TYPESCRIPT" >> "$GITHUB_ENV"
           export PLAYWRIGHT_BROWSERS_PATH="$browser_tools/browsers"
-          "$browser_tools/node_modules/.bin/playwright" install --with-deps chromium
+          browser_cli="$browser_tools/node_modules/.bin/playwright"
+          "$browser_cli" install chromium
           export PLAYWRIGHT_JS="$browser_tools/node_modules/playwright/index.mjs"
           CHROME_BIN="$(node --input-type=module -e 'const {chromium} = await import(process.env.PLAYWRIGHT_JS); process.stdout.write(chromium.executablePath());')"
           test -f "$PLAYWRIGHT_JS"
           test -x "$CHROME_BIN"
+          export CHROME_BIN
+          probe_chromium() {
+            node --input-type=module <<'JS'
+          const { chromium } = await import(process.env.PLAYWRIGHT_JS);
+          const browser = await chromium.launch({
+            executablePath: process.env.CHROME_BIN, headless: true, timeout: 15000,
+          });
+          try {
+            const page = await browser.newPage();
+            await page.setContent('<main>ready</main>', {timeout: 5000});
+            if ((await page.locator('main').textContent({timeout: 5000})) !== 'ready') {
+              throw new Error('Chromium DOM smoke check failed');
+            }
+          } finally {
+            await browser.close();
+          }
+          JS
+          }
+          # Image updates may break unrelated apt mirrors. Don't contact them
+          # if the pinned Chromium already works with the runner libraries.
+          if ! probe_chromium; then
+            "$browser_cli" install-deps chromium
+            probe_chromium
+          fi
           printf 'PLAYWRIGHT_BROWSERS_PATH=%s\nPLAYWRIGHT_JS=%s\nCHROME_BIN=%s\n' \
             "$PLAYWRIGHT_BROWSERS_PATH" "$PLAYWRIGHT_JS" "$CHROME_BIN" >> "$GITHUB_ENV"
+
+      - name: Install production Mini App gzip encoder
+        run: |
+          if ! ldconfig -p | grep -F 'libdeflate.so.0' >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends libdeflate0
+          fi
+          python -c "from services.miniapp_gzip import using_native; assert using_native()"
 
       - name: Run tests
         # Схему по базе раскатывают сами тесты (все schema*.sql по возрастанию
@@ -237,6 +380,7 @@ jobs:
         env:
           INFRAGRAM_TEST_DSN: postgresql://postgres:postgres@127.0.0.1:5432/infra
           INFRAGRAM_TEST_SHARD: ${{ matrix.shard }}/4
+          INFRAGRAM_TEST_REQUIRE_TYPESCRIPT: "1"
         run: |
           set -o pipefail
           python -m pytest tests/ -q -rf --durations=25 --junitxml=/tmp/junit-${{ matrix.shard }}.xml | tee /tmp/pytest-out.txt

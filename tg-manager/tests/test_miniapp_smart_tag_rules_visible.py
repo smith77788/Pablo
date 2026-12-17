@@ -19,6 +19,7 @@ import re
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HTML = os.path.join(ROOT, "mini_app", "index.html")
 from tests.miniapp_source import api_source
+from tests.miniapp_source import miniapp_source
 
 # Весь API-слой мини-аппа: ручки переезжают из 25-тысячестрочного
 # mini_app_api.py в соседние services/mini_app_*.py, и проверка не должна
@@ -28,8 +29,7 @@ _API_SRC = api_source()
 
 @functools.lru_cache(maxsize=1)
 def _html() -> str:
-    with open(HTML, encoding="utf-8") as f:
-        return f.read()
+    return miniapp_source()
 
 
 def _js_func(name: str) -> str:

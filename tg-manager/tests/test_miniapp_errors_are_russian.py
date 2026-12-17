@@ -24,12 +24,13 @@ import tempfile
 from pathlib import Path
 
 import pytest
+from tests.miniapp_source import miniapp_source
 
 INDEX = Path(__file__).resolve().parents[1] / "mini_app" / "index.html"
 
 
 def _fn_source(name: str) -> str:
-    src = INDEX.read_text("utf-8")
+    src = miniapp_source()
     m = re.search(r"^(?:async )?function " + re.escape(name) + r"\s*\(", src, re.M)
     assert m, f"функция {name} не найдена"
     i = src.index("{", m.end() - 1)
@@ -84,7 +85,7 @@ def test_errru_keeps_the_server_message_and_hides_the_js_one():
 
 def test_no_screen_shows_a_raw_exception_text():
     """Иначе один забытый `catch` возвращает английский текст на экран."""
-    src = INDEX.read_text("utf-8")
+    src = miniapp_source()
     raw = []
     for m in re.finditer(r"(toast|errHtml|empty|textContent\s*=|innerHTML\s*=)"
                          r"[^;\n]{0,80}?\b(e|err|ex|exc)\.message", src):
@@ -99,7 +100,7 @@ def test_no_screen_shows_a_raw_exception_text():
 
 
 def test_the_helper_exists_in_one_place():
-    src = INDEX.read_text("utf-8")
+    src = miniapp_source()
     assert src.count("function errRu(") == 1
     assert src.count("errRu(") > 300, (
         "показ ошибок перестал ходить через errRu — проверка выше ослепнет")

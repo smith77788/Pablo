@@ -24,6 +24,7 @@ from services import operation_bus as _obus
 from services import osint_search as _osint
 from services import op_status
 from services.mini_app_auth import (validate_init_data, make_token, parse_token, parse_token_sid,
+                                    token_write_expired, write_deadline,
                                     signing_secret_ok, make_url_ticket,
                                     parse_url_ticket, parse_url_ticket_sid, url_ticket_ttl)
 from services.secret_masking import redact_secrets, scrub_payload
@@ -104,7 +105,7 @@ log = logging.getLogger(__name__)
 # CRM-статусы жизненного цикла аккаунта (ручная воронка оператора, аналог
 # «ПЕРЕМЕСТИТЬ В СТАТУС» Telegram Expert). Отдельно от acc_status (техздоровье).
 # Ключ хранится в tg_accounts.stage; подпись/эмодзи — на клиенте.
-ACCOUNT_STAGES = {"new", "warming", "ready", "in_work", "resting", "frozen", "reserve"}
+from core.domain.accounts.model import ACCOUNT_STAGES  # noqa: E402  один список стадий с доменом
 
 # Срезы списка аккаунтов — ОДИН список на все входы.
 #
@@ -760,13 +761,16 @@ def _cache_prune(now: float, max_ttl: float = _CACHE_TTL) -> None:
     бы неограниченно (по записи на каждого пользователя × каждый набор
     параметров) и удерживал тела ответов в памяти процесса навсегда.
     """
-    for k in [k for k, (ts, _) in _cache.items() if now - ts >= max_ttl]:
+    for k in [k for k, (ts, _) in _cache.items()
+              if now - ts >= max(max_ttl, _cache_life.get(k, 0.0))]:
         _cache.pop(k, None)
+        _cache_life.pop(k, None)
     if len(_cache) > _CACHE_MAX_ENTRIES:
         for k, _ in sorted(_cache.items(), key=lambda kv: kv[1][0])[
             : len(_cache) - _CACHE_MAX_ENTRIES
         ]:
             _cache.pop(k, None)
+            _cache_life.pop(k, None)
 
 
 def _cache_drop_user(uid) -> int:
@@ -780,6 +784,8 @@ def _cache_drop_user(uid) -> int:
     if not uid:
         return 0
     want = str(uid)
+    # Расчёты, начатые до этого сброса, в кэш уже не лягут (`_cache_compute`).
+    _cache_gen[want] = _cache_gen.get(want, 0) + 1
     # Сводка пульса здоровья кэшируется отдельно (infra_memory) — действие
     # владельца сносит и её, иначе «снял риск» и не увидел этого на главной.
     try:
@@ -817,12 +823,95 @@ def _cached(key: str, ttl: int = _CACHE_TTL):
     return wrapper
 
 
-def _cached_user(ttl: int = _CACHE_TTL):
+# Поколение кэша владельца: растёт на каждом сбросе (`_cache_drop_user`).
+# Обновление, начатое ДО изменения данных, сверяет поколение перед записью и
+# не кладёт в кэш ответ, снятый до действия владельца: иначе сброс после
+# мутации тут же перекрывался бы старым ответом, который дописался позже.
+_cache_gen: dict[str, int] = {}
+# Идущие прямо сейчас расчёты по ключу кэша (одиночный полёт): второй такой
+# же запрос ждёт первый, а не запускает тот же тяжёлый расчёт параллельно.
+_cache_inflight: dict[str, "asyncio.Future"] = {}
+# Фоновые обновления держим ссылкой — иначе сборщик мусора снимет задачу.
+_cache_refreshes: set = set()
+# Срок жизни записей с «запасом» (stale) по ключу: прунинг не должен
+# выбрасывать такую запись раньше, чем её ручка перестанет её отдавать.
+_cache_life: dict[str, float] = {}
+
+
+def _cache_uid_gen(uid) -> int:
+    return _cache_gen.get(str(uid), 0)
+
+
+async def _cache_compute(key: str, uid, fn, args, kwargs, life: float = _CACHE_TTL):
+    """Посчитать ответ одним полётом и положить в кэш, если владелец не успел
+    ничего изменить за время расчёта. Возвращает (ответ, снимок)."""
+    gen = _cache_uid_gen(uid)
+    flight_key = f"{key}#{gen}"
+    running = _cache_inflight.get(flight_key)
+    if running is not None:
+        snap = await asyncio.shield(running)
+        if snap is not None:
+            return _cache_replay(snap), snap
+        # Первый получил ошибку/не-200 — её не размножаем, считаем сами.
+        result = await fn(*args, **kwargs)
+        return result, _cache_snapshot(result)
+    fut = asyncio.get_running_loop().create_future()
+    _cache_inflight[flight_key] = fut
+    snap = None
+    try:
+        result = await fn(*args, **kwargs)
+        snap = _cache_snapshot(result)
+        if snap is not None and _cache_uid_gen(uid) == gen:
+            now = time.time()
+            _cache[key] = (now, snap)
+            if life > _CACHE_TTL:
+                _cache_life[key] = life
+            _cache_prune(now)
+        return result, snap
+    finally:
+        _cache_inflight.pop(flight_key, None)
+        if not fut.done():
+            fut.set_result(snap)
+
+
+def _cache_refresh_in_background(key: str, uid, fn, args, kwargs,
+                                 life: float = _CACHE_TTL) -> None:
+    """Обновить запись кэша, не задерживая ответ. Уже идёт — второй не нужен."""
+    if f"{key}#{_cache_uid_gen(uid)}" in _cache_inflight:
+        return
+
+    async def _run():
+        try:
+            await _cache_compute(key, uid, fn, args, kwargs, life)
+        except Exception:
+            log.debug("фоновое обновление кэша %s не удалось", key, exc_info=True)
+
+    task = asyncio.get_running_loop().create_task(_run())
+    _cache_refreshes.add(task)
+    task.add_done_callback(_cache_refreshes.discard)
+
+
+def _cached_user(ttl: int = _CACHE_TTL, stale: int = 0):
     """Кэш ответа по user id И параметрам запроса.
 
     В ключ обязательно входит query string: `bots`/`channels` принимают
     limit/offset, и без этого вторая страница отдавала бы закэшированную первую.
+
+    `stale` — сколько секунд ПОСЛЕ `ttl` запись ещё отдаётся сразу, а свежий
+    ответ считается в фоне (stale-while-revalidate). Это для тяжёлых сводок:
+    они считаются по всем подписчикам владельца секунды, и без запаса каждое
+    открытие экрана через полминуты снова ждало полный расчёт. Своё действие
+    владелец видит сразу всё равно: любая удачная мутация сносит его записи
+    (`cache_invalidate_middleware`), и после неё ответ считается заново.
+
+    Одинаковые запросы, пришедшие во время расчёта, ждут его, а не запускают
+    тот же расчёт параллельно: два-три одновременных открытия тяжёлого экрана
+    иначе удваивали и утраивали нагрузку на базу ровно в тот момент, когда
+    она и так медленная — так копились ответы до потолка запроса в 30 с.
     """
+    stale = max(0, int(stale))
+    life = float(ttl + stale)
+
     def wrapper(fn):
         @functools.wraps(fn)
         async def wrapped(*args, **kwargs):
@@ -834,16 +923,17 @@ def _cached_user(ttl: int = _CACHE_TTL):
                 qs = request.query_string or ""
             except Exception:
                 qs = ""
-            key = f"{fn.__name__}:{uid}:{qs}"
+            key = f"{fn.__module__}.{fn.__qualname__}:{uid}:{qs}"
             now = time.time()
             hit = _cache.get(key)
-            if hit and now - hit[0] < ttl:
-                return _cache_replay(hit[1])
-            result = await fn(*args, **kwargs)
-            snap = _cache_snapshot(result)
-            if snap is not None:
-                _cache[key] = (now, snap)
-                _cache_prune(now, ttl)
+            if hit:
+                age = now - hit[0]
+                if age < ttl:
+                    return _cache_replay(hit[1])
+                if age < ttl + stale:
+                    _cache_refresh_in_background(key, uid, fn, args, kwargs, life)
+                    return _cache_replay(hit[1])
+            result, _snap = await _cache_compute(key, uid, fn, args, kwargs, life)
             return result
         return wrapped
     return wrapper
@@ -1038,9 +1128,13 @@ def query_shape_error(query) -> str | None:
         if "\x00" in key or "\x00" in val:
             return "Недопустимый символ в запросе"
         if (key not in _FREE_TEXT_QUERY_KEYS and key not in _ID_QUERY_KEYS
-                and _DIGITS_RE.fullmatch(val.strip())
-                and not (-_INT64_MAX - 1 <= int(val) <= _INT64_MAX)):
-            return "Слишком большое число в запросе"
+                and _DIGITS_RE.fullmatch(val.strip())):
+            try:
+                number = int(val)
+            except ValueError:
+                return "Слишком большое число в запросе"
+            if not (-_INT64_MAX - 1 <= number <= _INT64_MAX):
+                return "Слишком большое число в запросе"
     return None
 
 
@@ -1384,7 +1478,9 @@ def parse_proxy_type(proxy_url: str) -> str | None:
     """Определяет тип прокси по схеме URL. None — если схема не поддержана.
 
     Единый источник истины для add_proxy и import_proxies. Поддержка:
-    socks5://, socks4://, http://. Чистая функция — тестируема.
+    socks5://, socks4://, http://, mtproto:// (каноническая запись MTProxy;
+    ссылки tg://proxy и t.me/proxy приводит к ней normalize_proxy_input).
+    Чистая функция — тестируема.
     """
     u = (proxy_url or "").strip().lower()
     if u.startswith("socks5://"):
@@ -1393,7 +1489,46 @@ def parse_proxy_type(proxy_url: str) -> str | None:
         return "socks4"
     if u.startswith("http://"):
         return "http"
+    if u.startswith("mtproto://"):
+        return "mtproto"
     return None
+
+
+def normalize_proxy_input(line: str | None) -> str:
+    """Строка прокси с экрана → каноническая ``scheme://[login:pass@]host:port``.
+
+    Принимает форматы поставщиков без схемы: ``host:port:login:password``,
+    ``login:password@host:port``, ``host:port@login:password``, ``host:port``
+    (схема по умолчанию — SOCKS5; протокол уточняет проверка, см.
+    ``services/proxy_format.detect_proxy_scheme``) и синонимы ``socks5h``/
+    ``socks4a``. Раньше всё, что не начиналось с ``socks5://``, ``socks4://``
+    или ``http://``, отбраковывалось целиком, а поставщики отдают списки именно
+    без схемы. Строку, которую разобрать нельзя, возвращает как есть (обрезав
+    пробелы) — причину отказа назовёт ``_reject_proxy_reason``.
+    """
+    raw = (line or "").strip()
+    if not raw:
+        return ""
+    from services.proxy_format import try_parse_proxy
+    parsed = try_parse_proxy(raw)
+    return parsed.url if parsed else raw
+
+
+def proxy_input_has_scheme(line: str | None) -> bool:
+    """Была ли схема указана владельцем явно (а не подставлена по умолчанию)."""
+    return "://" in (line or "")
+
+
+def _explicit_scheme_urls(raw: str | None) -> set[str]:
+    """Канонические записи тех строк вставки, где схема указана явно."""
+    import re as _re
+    out: set[str] = set()
+    for line in _re.split(r"[\n,;]+", raw or ""):
+        if proxy_input_has_scheme(line):
+            n = normalize_proxy_input(line)
+            if n:
+                out.add(n)
+    return out
 
 
 def _reject_proxy_reason(purl: str) -> str | None:
@@ -1443,7 +1578,7 @@ def _collect_valid_proxies(
     overflow = 0
     _parts = _re.split(r"[\n,;]+", raw or "")
     for _i, line in enumerate(_parts):
-        purl = line.strip()
+        purl = normalize_proxy_input(line)
         if not purl:
             continue
         if _reject_proxy_reason(purl) is not None:
@@ -2532,16 +2667,23 @@ async def _check_all_proxies_core(pool: asyncpg.Pool, uid: int) -> dict:
     total = await _safe_count(pool,
         "SELECT COUNT(*) FROM user_proxies WHERE owner_id=$1", uid) or 0
     if not rows:
-        return {"ok": True, "checked": 0, "alive": 0, "total": int(total)}
-    from services.proxy_selector import probe_proxy
+        return {"ok": True, "checked": 0, "alive": 0, "healed": [],
+                "total": int(total)}
+    from services.proxy_autodetect import probe_and_heal
     sem = asyncio.Semaphore(10)
     verdicts: dict[int, bool] = {}
+    healed: list[dict] = []
 
     async def _one(r):
         async with sem:
-            res = await probe_proxy(r["proxy_url"])
+            # Быстрый отказ по записанной схеме — повод перепроверить протокол:
+            # HTTP-прокси, записанный как SOCKS5, иначе навсегда «мёртв».
+            res = await probe_and_heal(pool, uid, int(r["id"]), r["proxy_url"])
             alive = bool(res.get("ok"))
-            verdicts[int(r["id"])] = alive
+            if res.get("healed"):
+                healed.append({"id": int(r["id"]), **res["healed"]})
+            else:
+                verdicts[int(r["id"])] = alive
             return alive
 
     try:
@@ -2555,7 +2697,7 @@ async def _check_all_proxies_core(pool: asyncpg.Pool, uid: int) -> dict:
         await _persist_proxy_verdicts(pool, uid, verdicts)
     alive = sum(1 for x in results if x is True)
     return {"ok": True, "checked": len(rows), "alive": alive,
-            "total": int(total or len(rows))}
+            "healed": healed, "total": int(total or len(rows))}
 
 
 # Окно, внутри которого повторное нажатие «Отправить» с ТЕМ ЖЕ текстом — это
@@ -2738,6 +2880,8 @@ async def _apply_next_action(pool: asyncpg.Pool, uid: int, action_id: str) -> di
                 raise _obus.DeadLetterSourceBusy()
             if r.get("receipt_pending"):
                 raise _obus.DeadLetterReceiptPending()
+            if r.get("restore_review_required"):
+                return {"error": op_status.RESTORE_REVIEW_MESSAGE, "restore_review_required": True}
         msg = f"Перезапущено операций: {r.get('retried', 0)}"
         if r.get("skipped"):
             msg += f" (массовых публикаций пропущено: {r['skipped']} — повторите точечно из карточки)"
@@ -2828,13 +2972,15 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         накапливаться в буфере компрессора. Мелочь тоже не трогаем: на коротком
         теле сжатие стоит дороже, чем экономит.
         """
+        from services.miniapp_brotli import accepts_coding
+
         response = await handler(request)
         try:
             if (isinstance(response, web.Response)
                     and isinstance(response.body, (bytes, bytearray))
                     and len(response.body) >= _COMPRESS_MIN_BYTES
                     and not response.headers.get("Content-Encoding")
-                    and "gzip" in request.headers.get("Accept-Encoding", "").lower()):
+                    and accepts_coding(",".join(request.headers.getall("Accept-Encoding", ())), "gzip")):
                 # ЯВНО gzip. `enable_compression()` без аргумента выбирает
                 # кодирование сам, и выбирает по порядку своего словаря —
                 # первым там стоит deflate. То есть условие выше пускало
@@ -2963,6 +3109,31 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
 
     app.middlewares.append(owner_revocation_middleware)
 
+    # Окно записи (mini_app_auth.WRITE_WINDOW): изменяющий запрос проходит,
+    # только если подпись Telegram, по которой выдан токен, моложе часа.
+    # Чтение работает весь срок токена. 401 с кодом init_data_stale: мини-апп
+    # сам перевойдёт по свежей initData, а если она тоже старая — попросит
+    # открыть приложение заново. Вход, обмен токена устройства и пропуск на
+    # GET-ссылку ничего не меняют и сами выдают учётные данные — их не режем.
+    _WRITE_WINDOW_EXEMPT = frozenset({
+        "/api/miniapp/auth", "/api/miniapp/pair/exchange", "/api/miniapp/url_ticket",
+    })
+
+    @web.middleware
+    async def write_window_middleware(request, handler):
+        if (request.method not in ("GET", "HEAD", "OPTIONS")
+                and request.path.startswith("/api/miniapp/")
+                and request.path not in _WRITE_WINDOW_EXEMPT):
+            header = request.headers.get("Authorization", "")
+            if header.startswith("Bearer ") and token_write_expired(header[7:], _bot_token()):
+                return _json_resp({
+                    "error": "Вход в приложение старше часа — для изменений "
+                             "закройте и откройте Infragram заново.",
+                    "code": "init_data_stale"}, status=401)
+        return await handler(request)
+
+    app.middlewares.append(write_window_middleware)
+
     # Журнал админ-действий мини-аппа: каждый изменяющий запрос к
     # /api/miniapp/admin/* — кто, что, по какому пути и с каким итогом. До этого
     # след оставляла только рассылка, а выдача тарифа, бан и разбан проходили
@@ -3029,10 +3200,15 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 and request.content_type == "application/json"):
             # can_read_body не участвует: при False живое тело есть, и слой
             # обязан его проверить (объект / int64 / NUL), а не пропустить.
-            raw = await request.read()  # aiohttp кэширует тело: ручка прочтёт его снова
+            try:
+                raw = await request.read()  # aiohttp кэширует тело: ручка прочтёт его снова
+            except web.HTTPRequestEntityTooLarge:
+                return _err("Размер запроса превышает допустимый предел", 413)
             if raw.strip():
                 try:
                     parsed = json.loads(raw)
+                except RecursionError:
+                    return _err("Слишком большая вложенность JSON", 400)
                 except ValueError:
                     parsed = {}
                 if not isinstance(parsed, dict):
@@ -3130,7 +3306,10 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         sid = await _os.open_session(pool, user["user_id"], login_kind,
                                      _os.request_meta(request))
         # Сессия ВСЕГДА на основном токене: её проверяет _get_uid по основному.
-        token = make_token(user["user_id"], bot_token, sid=sid)
+        # Окно записи — час от подписи Telegram (mini_app_auth.WRITE_WINDOW):
+        # перехваченная initData сутки годится для входа, но не для изменений.
+        token = make_token(user["user_id"], bot_token, sid=sid,
+                           write_until=write_deadline(user.get("auth_date") or 0))
         # Признак админа — чтобы мини-апп не пробовал админские ручки вслепую:
         # раньше каждый вход обычного пользователя начинался с 403 на
         # /admin/stats (лишний запрос и шум в журнале). Доступ решают сами
@@ -3249,7 +3428,11 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         pairing_id = await device_pairing.pairing_id_by_fp(pool, fp)
         sid = await _os.open_session(pool, uid, "device", _os.request_meta(request),
                                      pairing_id=pairing_id)
-        return _json_resp({"token": make_token(uid, bot_token, sid=sid),
+        # Устройство обменивает свой токен на сессию само и без участия
+        # человека, поэтому окно записи — час от выдачи: истёк — приложение
+        # тихо обменяет токен устройства заново.
+        return _json_resp({"token": make_token(uid, bot_token, sid=sid,
+                                               write_until=write_deadline(int(time.time()))),
                            "user": {"user_id": uid}})
 
     async def devices_list(request: web.Request) -> web.Response:
@@ -3970,6 +4153,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
 
     # ── Reporter (Report users) ────────────────────────────────────────────────
 
+    @_cached_user(ttl=30, stale=300)
     async def new_users(request: web.Request) -> web.Response:
         """Лента новых подписчиков по всем ботам владельца (надёжный фид —
         не зависит от доставки push-уведомлений)."""
@@ -4512,7 +4696,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         _v = await content_safety.enforce(
             pool, uid, niche or "comment", cfg["extra_instruction"], surface="ai_comment")
         if _v.blocked:
-            return _err("Контент заблокирован политикой платформы", 403)
+            return _err(
+                "Контент заблокирован политикой платформы: "
+                f"{content_safety.explain_safe(_v.rule)} (правило {_v.rule})", 403)
         has_acc = await _safe_count(pool,
             "SELECT COUNT(*) FROM tg_accounts WHERE owner_id=$1 AND is_active=TRUE AND session_str IS NOT NULL",
             uid)
@@ -7135,12 +7321,18 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 return max(lo, min(hi, int(v)))
             except (TypeError, ValueError):
                 return d
-        batch_size = _clamp(body.get("batch_size"), 1, 20, 5) if body.get("batch_size") is not None else 5
+        # Батч — сколько людей приглашается одним нажатием (одним запросом
+        # Telegram, до 100 за раз, как в его клиенте).
+        batch_size = _clamp(body.get("batch_size"), 1, 100, 5) if body.get("batch_size") is not None else 5
         max_invites = _clamp(body.get("max_invites"), 0, 100000, 0) if body.get("max_invites") is not None else 0
         per_account_limit = _clamp(body.get("per_account_limit"), 0, 10000, 0) if body.get("per_account_limit") is not None else 0
         try:
             label = f"Массовый инвайт → {group}"
             params = {"group": group, "source": source, "pace": pace, "batch_size": batch_size}
+            # Поле «размер батча» заполнено на экране — это выбор владельца, и
+            # режим «Авто» его не уменьшает (иначе батч молча становился 1).
+            if body.get("batch_size") is not None:
+                params["batch_size_explicit"] = True
             # Безопасный режим: governor уровня чата (частота/паузы/стоп на
             # мёртвом чате). Флаг независим от способа добавления.
             if str(body.get("safe_mode")).lower() in ("1", "true", "yes", "on"):
@@ -10161,7 +10353,14 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             "notif_error": True,
             "utc_logs": False,
             "lang": "ru",
+            # Процессный тумбрер content_safety (для тестов/доработки).
+            "content_safety": True,
         }
+        try:
+            from services import content_safety as _cs
+            settings["content_safety"] = _cs.is_enabled()
+        except Exception:
+            pass
         try:
             row = await pool.fetchrow(
                 "SELECT settings_json FROM platform_users WHERE user_id=$1", uid)
@@ -10222,6 +10421,12 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             await pool.execute(
                 """UPDATE platform_users SET settings_json=$1 WHERE user_id=$2""",
                 settings_json, uid)
+            # Тумбрер content_safety — процессный (все пользователи), не в
+            # settings_json: иначе «выключить на время тестов» не работало бы
+            # для публикаций, которые идут через op_worker.
+            if "content_safety" in data:
+                from services import content_safety as _cs
+                _cs.set_enabled(bool(data["content_safety"]))
             # Немедленно применяем выбор политики прокси (не ждём старта операции).
             try:
                 from services import account_manager as _am
@@ -11083,16 +11288,31 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         if not target_refs:
             return _err("Нет управляемых каналов — добавьте канал, куда клонировать контент", 400)
         msg_count = validate_integer(body.get("msg_count", 10), min_val=1, max_val=100) or 10
+        # Правила клонирования (R9) — только копированием: пересылка показывает
+        # оригинал. Без правил и без mode — пересылка, как раньше.
+        from services import clone_rules
+        try:
+            rules = clone_rules.normalize_rules(body.get("rules"))
+        except clone_rules.CloneRulesError as exc:
+            return _err(str(exc), 400)
+        mode = body.get("mode") or ("copy" if rules else "forward")
+        if mode not in ("copy", "forward"):
+            return _err("Режим — copy или forward", 400)
+        if rules and mode != "copy":
+            return _err("Правила клонирования работают только при копировании", 400)
+        params = {
+            "source": source,          # kept for history display (JS reads payload.source)
+            "source_ref": source,      # read by _exec_content_clone
+            "target_refs": target_refs,
+            "account_ids": account_ids,
+            "mode": mode,
+            "msg_count": msg_count,
+        }
+        if rules:
+            params["rules"] = rules
         try:
             op_id = await _obus.submit(
-                pool, uid, "content_clone", {
-                    "source": source,          # kept for history display (JS reads payload.source)
-                    "source_ref": source,      # read by _exec_content_clone
-                    "target_refs": target_refs,
-                    "account_ids": account_ids,
-                    "mode": "forward",
-                    "msg_count": msg_count,
-                },
+                pool, uid, "content_clone", params,
                 total_items=len(target_refs),
                 label=f"Клонировать контент: {source} → {len(target_refs)} {plural(len(target_refs), 'канал', 'канала', 'каналов')}")
             return _json_resp({"ok": True, "op_id": op_id})
@@ -11511,6 +11731,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     app.router.add_delete("/api/miniapp/editorial/policy", editorial_policy_reset)
     app.router.add_post("/api/miniapp/editorial/review", editorial_review_draft)
     # ── Прокси ───────────────────────────────────────────────────────────────
+    from services import mini_app_community_builder
+    mini_app_community_builder.setup_routes(app, pool)
     mini_app_proxies.setup_routes(app, pool)
     mini_app_uch.setup_routes(app, pool)
     from services import mini_app_contact_agent
@@ -11919,6 +12141,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _err(_INTERNAL_ERROR, 500)
 
 
+    @_cached_user(ttl=15, stale=120)
     async def next_actions(request: web.Request) -> web.Response:
         """Copilot «Что делать дальше» — контекстные подсказки следующего шага
         на реальном состоянии владельца (аккаунты/прокси/операции/боты/аудитория)
@@ -11961,7 +12184,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         try:
             result = await _apply_next_action(pool, uid, action_id)
             if result.get("error"):
-                return _err(result["error"], 400)
+                status = 409 if result.get("restore_review_required") else 400
+                return _err(result["error"], status)
             try:
                 from services import next_actions as _na
                 _na.forget_state(uid)
@@ -12035,6 +12259,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _err(r.get("reason") or "Шаг не запустился", 409)
         return _json_resp(r)
 
+    @_cached_user(ttl=15, stale=120)
     async def dashboard_realtime(request: web.Request) -> web.Response:
         """Analytics Dashboard — операторская сводка на РЕАЛЬНЫХ данных, которые
         система собирает: аккаунты, каналы, аудитория ботов, операции + дневные
@@ -12216,6 +12441,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         return await account_health_summary(pool, uid)
 
 
+    @_cached_user(ttl=30, stale=300)
     async def audience_analytics(request: web.Request) -> web.Response:
         """Audience Analytics — owner-агрегат аудитории ботов в форме экрана
         s-audience-analytics. Сегменты — по активности пользователей ботов
@@ -13134,8 +13360,18 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     # Сжатый мини-апп в памяти: {"key": (mtime, size), "body": bytes}.
     # Пересобирается сам, когда файл меняется (деплой) — ключ перестаёт совпадать.
     _MINIAPP_GZ: dict = {}
+    from services.miniapp_static_flight import StaticFlight as _StaticFlight
+    _STATIC_FLIGHT = _StaticFlight()
     from services.miniapp_lazy import LazyCache as _LazyCache
     _LAZY = _LazyCache()
+
+    def _same_static_version(path: str, key: tuple[int, int]) -> bool:
+        try:
+            current = os.stat(path)
+        except OSError:
+            return False
+        return (int(current.st_mtime), int(current.st_size)) == key
+
     if os.path.isdir(_static_dir):
         async def serve_index(request: web.Request) -> web.Response:
             """Отдать мини-апп сжатым, с ETag на повторное открытие.
@@ -13154,36 +13390,45 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             from services import miniapp_assets as _ma
             key = (int(st.st_mtime), int(st.st_size))
             from services import miniapp_minify as _mm
-            if _MINIAPP_GZ.get("key") != key or not _MINIAPP_GZ.get("html"):
-                def _read_and_minify() -> str:
+            _entry = _MINIAPP_GZ.get("entry")
+            if not _entry or _entry["key"] != key:
+                def _read_and_minify() -> dict:
                     with open(_index_path, "rb") as _f:
                         _raw = _f.read().decode("utf-8")
                     # Без комментариев и отступов: −25% сжатого размера на
                     # холодном старте (services/miniapp_minify.py).
-                    return _mm.safe(_mm.minify_html, _raw, "index.html")
+                    html = _mm.safe(_mm.minify_html, _raw, "index.html")
+                    # ETag страницы — по содержимому, а не по времени файла:
+                    # серверный деплой пересобирает образ и меняет mtime, но
+                    # не страницу (services/miniapp_assets.py, version_token).
+                    return {"key": key, "html": html, "refs": _ma.asset_refs(html), "bodies": {},
+                            "digest": _ma.content_digest(_raw.encode("utf-8"))}
+
+                def _remember_page(entry: dict) -> None:
+                    if _same_static_version(_index_path, key):
+                        _MINIAPP_GZ["entry"] = entry
+
                 try:
                     # В ПОТОКЕ: минификация 2 МБ страницы — ~0,4 с чистого
                     # CPU, и на цикле событий она останавливала весь процесс
                     # (бот, операции, другие ответы) при первом открытии
                     # после каждой выкладки. Тест:
                     # tests/test_first_open_after_deploy_does_not_freeze.py.
-                    import asyncio as _aio_mini  # блок исполняют и стенды без asyncio
-                    _html = await _aio_mini.to_thread(_read_and_minify)
+                    _entry = await _STATIC_FLIGHT.run(
+                        ("html", key), _read_and_minify, publish=_remember_page)
                 except OSError:
                     return web.FileResponse(_index_path)
-                _MINIAPP_GZ.clear()
-                _MINIAPP_GZ.update(key=key, html=_html, refs=_ma.asset_refs(_html))
             # Версии файлов в ссылках: их ответы кэшируются навсегда, поэтому
             # ETag страницы обязан меняться вместе с ЛЮБЫМ из них — иначе
             # деплой, поменявший один скрипт экрана, получал бы 304 на старую
             # страницу со старыми ссылками (services/miniapp_assets.py).
             versions = {}
-            for _rel in _MINIAPP_GZ["refs"]:
+            for _rel in _entry["refs"]:
                 _full = _ma.resolve(_static_dir, _rel)
                 _tok = _ma.version_token(_full) if _full else None
                 if _tok:
                     versions[_rel] = _tok
-            etag = _ma.page_etag(key, versions)
+            etag = _ma.page_etag(_entry["digest"], versions)
 
             # Ленивая страница (services/miniapp_lazy.py): код разделов — в
             # кусках по требованию, на старте только нужное старту. Пока
@@ -13191,9 +13436,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             # `?full=1` — полная всегда: ею страница лечит себя, если кусок
             # не загрузился.
             from services import miniapp_lazy as _ml
-            _page_html, _variant = _MINIAPP_GZ["html"], "full"
+            _page_html, _variant = _entry["html"], "full"
             if _ml.enabled() and request.query.get("full") != "1":
-                _sp = _LAZY.page(etag, _MINIAPP_GZ["html"], _static_dir,
+                _sp = _LAZY.page(etag, _entry["html"], _static_dir,
                                  lambda _t, _l: _mm.safe(_mm.strip_js, _t, _l))
                 if _sp is not None:
                     _page_html, _variant = _sp.html, "lazy"
@@ -13202,18 +13447,26 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             # Повторное открытие: браузер прислал тот же ETag — тело не гоним.
             if request.headers.get("If-None-Match") == etag:
                 return web.Response(status=304, headers={"ETag": etag,
-                                                         "Cache-Control": "no-cache"})
+                                                         "Cache-Control": "no-cache",
+                                                         "Vary": "Accept-Encoding"})
 
-            _bodies = _MINIAPP_GZ.setdefault("bodies", {})
-            if etag not in _bodies:
-                import gzip as _gzip
-                import asyncio as _aio_gz
-                _bodies[etag] = await _aio_gz.to_thread(
-                    _gzip.compress,
-                    _ma.stamp_versions(_page_html, versions).encode("utf-8"), 6)
-                while len(_bodies) > 4:
-                    del _bodies[next(iter(_bodies))]
-            _page_gz = _bodies[etag]
+            _bodies = _entry["bodies"]
+            _page_gz = _bodies.get(etag)
+            if _page_gz is None:
+                from services import miniapp_gzip as _mgz
+
+                def _stamp_and_gzip() -> bytes:
+                    return _mgz.compress(
+                        _ma.stamp_versions(_page_html, versions).encode("utf-8"),
+                        full_html=(_variant == "full"))
+
+                def _remember_body(body: bytes) -> None:
+                    _bodies[etag] = body
+                    while len(_bodies) > 4:
+                        del _bodies[next(iter(_bodies))]
+
+                _page_gz = await _STATIC_FLIGHT.run(
+                    ("page-gzip", etag), _stamp_and_gzip, publish=_remember_body)
 
             headers = {
                 "ETag": etag,
@@ -13225,7 +13478,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             # Brotli на четверть легче gzip (services/miniapp_brotli.py). Пока
             # фоновое сжатие этой версии не готово — отдаём gzip, как раньше.
             from services import miniapp_brotli as _mb
-            if _mb.accepts(request.headers.get("Accept-Encoding")):
+            ae = ",".join(request.headers.getall("Accept-Encoding", ()))
+            if _mb.accepts(ae):
                 import gzip as _gz_br
                 _br = _mb.get_or_schedule(
                     "index.html#" + _variant, etag, lambda: _gz_br.decompress(_page_gz))
@@ -13233,7 +13487,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                     headers["Content-Encoding"] = "br"
                     return web.Response(body=_br, headers=headers,
                                         content_type="text/html", charset="utf-8")
-            if "gzip" in (request.headers.get("Accept-Encoding") or ""):
+            if _mb.accepts_coding(ae, "gzip"):
                 headers["Content-Encoding"] = "gzip"
                 return web.Response(body=_page_gz, headers=headers,
                                     content_type="text/html", charset="utf-8")
@@ -13263,38 +13517,47 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 raise web.HTTPNotFound()
             st = os.stat(full)
             key = (int(st.st_mtime), int(st.st_size))
-            etag = f'W/"{key[0]:x}-{key[1]:x}"'
             # Адрес с ТЕКУЩЕЙ версией файла (её вписывает serve_index) не
             # меняется никогда — его можно не перепроверять: повторное
             # открытие берёт файл из кэша браузера без запроса в сеть. Чужая
-            # или устаревшая версия — как раньше, с перепроверкой.
+            # или устаревшая версия — как раньше, с перепроверкой. Версия и
+            # ETag — по содержимому: деплой с тем же файлом даёт 304, а не
+            # повторную закачку (services/miniapp_assets.py, version_token).
             from services import miniapp_assets as _ma
+            _tok = _ma.version_token(full) or f"{key[0]:x}{key[1]:x}"
+            etag = f'W/"{_tok}"'
             _v = request.query.get("v")
-            _cc = (_ma.IMMUTABLE if _v and _v == f"{key[0]:x}{key[1]:x}"
-                   else "no-cache")
+            _cc = (_ma.IMMUTABLE if _v and _v == _tok else "no-cache")
             headers = {"ETag": etag, "Cache-Control": _cc, "Vary": "Accept-Encoding"}
             if request.headers.get("If-None-Match") == etag:
                 return web.Response(status=304, headers=headers)
             from services import miniapp_brotli as _mb
-            _accepts_br = _mb.accepts(request.headers.get("Accept-Encoding"))
-            if "gzip" not in (request.headers.get("Accept-Encoding") or "") and not _accepts_br:
+            ae = ",".join(request.headers.getall("Accept-Encoding", ()))
+            _accepts_br = _mb.accepts(ae)
+            _accepts_gzip = _mb.accepts_coding(ae, "gzip")
+            if not _accepts_gzip and not _accepts_br:
                 return web.FileResponse(full, headers=headers)
             hit = _ASSET_GZ.get(full)
             if not hit or hit[0] != key:
-                import gzip as _gzip
+                from services import miniapp_gzip as _mgz
                 from services import miniapp_minify as _mm
                 _fn = _mm.strip_js if full.endswith(".js") else _mm.strip_css
 
                 def _minify_and_gzip() -> bytes:
                     with open(full, "rb") as _f:
                         _src = _f.read().decode("utf-8")
-                    return _gzip.compress(
-                        _mm.safe(_fn, _src, os.path.basename(full)).encode("utf-8"), 6)
+                    return _mgz.compress(
+                        _mm.safe(_fn, _src, os.path.basename(full)).encode("utf-8"),
+                        static_js=full.endswith(".js"),
+                    )
                 # В потоке, как и страница: девяносто скриптов экранов при
                 # первом открытии после выкладки — ещё ~0,4 с CPU подряд.
-                import asyncio as _aio_asset
-                hit = (key, await _aio_asset.to_thread(_minify_and_gzip))
-                _ASSET_GZ[full] = hit
+                def _remember_asset(body: bytes) -> None:
+                    if _same_static_version(full, key):
+                        _ASSET_GZ[full] = (key, body)
+
+                hit = (key, await _STATIC_FLIGHT.run(
+                    ("asset", full, key), _minify_and_gzip, publish=_remember_asset))
             if _accepts_br:
                 import gzip as _gz_br
                 _br = _mb.get_or_schedule(full, key, lambda: _gz_br.decompress(hit[1]))
@@ -13302,7 +13565,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                     headers["Content-Encoding"] = "br"
                     return web.Response(body=_br, headers=headers, content_type=ctype,
                                         charset="utf-8")
-            if "gzip" not in (request.headers.get("Accept-Encoding") or ""):
+            if not _accepts_gzip:
                 import gzip as _gz_plain
                 return web.Response(body=_gz_plain.decompress(hit[1]), headers=headers,
                                     content_type=ctype, charset="utf-8")
@@ -13335,14 +13598,14 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             headers = {"ETag": etag, "Cache-Control": _ma.IMMUTABLE, "Vary": "Accept-Encoding"}
             if request.headers.get("If-None-Match") == etag:
                 return web.Response(status=304, headers=headers)
-            ae = request.headers.get("Accept-Encoding")
+            ae = ",".join(request.headers.getall("Accept-Encoding", ()))
             if _mb.accepts(ae):
                 _br = _mb.get_or_schedule("lazy/" + h, h, lambda: _LAZY.chunks[h].encode("utf-8"))
                 if _br is not None:
                     headers["Content-Encoding"] = "br"
                     return web.Response(body=_br, headers=headers,
                                         content_type="application/javascript", charset="utf-8")
-            if "gzip" in (ae or ""):
+            if _mb.accepts_coding(ae, "gzip"):
                 headers["Content-Encoding"] = "gzip"
                 return web.Response(body=gz, headers=headers,
                                     content_type="application/javascript", charset="utf-8")

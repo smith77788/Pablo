@@ -120,8 +120,8 @@ def test_hub_contacts_skip_excluded_and_dedup():
 
 
 @pytest.mark.parametrize("path,needle", [
-    ("database/db.py", "async def upsert_tg_account("),
-    ("database/db.py", "async def add_tg_account("),
+    ("database/repos/accounts.py", "async def upsert_tg_account("),
+    ("database/repos/accounts.py", "async def add_tg_account("),
     ("services/session_importer.py", "async def import_sessions("),
     ("bot/handlers/auto_registrar.py", "async def _save_account("),
 ])
@@ -156,12 +156,22 @@ def test_schedule_failure_never_breaks_connect(monkeypatch):
     assert asyncio.run(device_sync.schedule_for_new_account(None, 5, 7)) is None
 
 
-def test_executor_pushes_hub_and_reads_book_back(monkeypatch):
+@pytest.mark.parametrize("queue_status", ["running", "cancelled", "missing"])
+def test_executor_pushes_hub_and_reads_book_back(monkeypatch, queue_status):
     from database import db
     from services import op_worker
     from services.contacts_hub import sync_service
 
     pulled: list = []
+    pushed: list = []
+    queue_reads: list = []
+
+    class QueueWitness:
+        async def fetchrow(self, sql, op_id):
+            assert "SELECT status FROM operation_queue WHERE id=$1" in sql
+            assert op_id == 1
+            queue_reads.append(op_id)
+            return None if queue_status == "missing" else {"status": queue_status}
 
     async def _acc(pool, acc_id, owner):
         return {"id": acc_id, "phone": "+7999", "session_str": "s"}
@@ -170,6 +180,7 @@ def test_executor_pushes_hub_and_reads_book_back(monkeypatch):
         return _contacts(3)
 
     async def _push(sess, acc, contacts):
+        pushed.append(acc["id"])
         return {"already": 1, "sent": 2, "imported": 2, "left": 0, "flood_wait": 0}
 
     async def _pull(pool, owner, acc_id):
@@ -192,11 +203,74 @@ def test_executor_pushes_hub_and_reads_book_back(monkeypatch):
     monkeypatch.setattr(op_worker, "release_accounts", _none)
     monkeypatch.setattr(op_worker, "_safe_execute", _none)
     monkeypatch.setattr(op_worker._infra_mem, "is_account_quarantined", _no)
-    # Счастливый путь не «отменена». Без этого кэш `_is_cancelled(op_id=1)`
-    # от соседнего теста в том же процессе уводил исполнитель в cancelled.
-    monkeypatch.setattr(op_worker, "_is_cancelled", _no)
-    op_worker._cancel_cache.pop(1, None)
-    res = asyncio.run(op_worker._exec_contacts_push(None, 1, 5, {"account_ids": [7]}))
+    monkeypatch.setattr(op_worker, "_cancel_cache", {})
+    res = asyncio.run(op_worker._exec_contacts_push(QueueWitness(), 1, 5, {"account_ids": [7]}))
+    assert queue_reads == [1]
+    if queue_status != "running":
+        assert res["status"] == "cancelled"
+        assert not pushed and not pulled
+        return
+    assert pushed == [7]
     assert res["status"] == "done" and res["ok"] == 2
     assert "добавлено 2" in res["summary"]
     assert pulled == [7], "хранилище должно узнать, что контакты теперь у аккаунта"
+
+
+@pytest.mark.parametrize("queue_status", ["cancelled", "missing"])
+def test_executor_stops_before_push_when_operation_is_cancelled_or_deleted(
+        monkeypatch, queue_status):
+    """Перенос из #556: настоящая проверка отмены через operation_queue.
+
+    Владелец отменил или удалил операцию — исполнитель не трогает книгу
+    контактов аккаунта и не тянет её обратно в хранилище."""
+    from database import db
+    from services import op_worker
+    from services.contacts_hub import sync_service
+
+    pushed: list = []
+    pulled: list = []
+    queue_reads: list = []
+
+    class QueueWitness:
+        async def fetchrow(self, sql, op_id):
+            assert "SELECT status FROM operation_queue WHERE id=$1" in sql
+            queue_reads.append(op_id)
+            return None if queue_status == "missing" else {"status": queue_status}
+
+    async def _acc(pool, acc_id, owner):
+        return {"id": acc_id, "phone": "+7999", "session_str": "s"}
+
+    async def _hub(pool, owner):
+        return _contacts(3)
+
+    async def _push(sess, acc, contacts):
+        pushed.append(acc["id"])
+        return {"already": 0, "sent": 3, "imported": 3, "left": 0, "flood_wait": 0}
+
+    async def _pull(pool, owner, acc_id):
+        pulled.append(acc_id)
+        return {}
+
+    async def _yes(*a, **k):
+        return True
+
+    async def _no(*a, **k):
+        return False
+
+    async def _none(*a, **k):
+        return None
+    monkeypatch.setattr(db, "get_account_for_telethon", _acc)
+    monkeypatch.setattr(device_sync, "hub_contacts", _hub)
+    monkeypatch.setattr(device_sync, "push_contacts", _push)
+    monkeypatch.setattr(sync_service, "sync_account", _pull)
+    monkeypatch.setattr(op_worker, "try_claim_account", _yes)
+    monkeypatch.setattr(op_worker, "release_accounts", _none)
+    monkeypatch.setattr(op_worker, "_safe_execute", _none)
+    monkeypatch.setattr(op_worker._infra_mem, "is_account_quarantined", _no)
+    # Свой пустой кэш отмены: ответ соседнего теста про op_id=1 не подсказывает.
+    monkeypatch.setattr(op_worker, "_cancel_cache", {})
+    res = asyncio.run(op_worker._exec_contacts_push(
+        QueueWitness(), 1, 5, {"account_ids": [7]}))
+    assert queue_reads and set(queue_reads) == {1}
+    assert res["status"] == "cancelled"
+    assert pushed == [] and pulled == []

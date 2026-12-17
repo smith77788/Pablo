@@ -27,6 +27,29 @@ _SESSION_RE = re.compile(r"\b1[A-Za-z0-9+/=_-]{80,}")
 
 # Строка подключения/прокси с логином и паролем: scheme://user:pass@host
 _URL_CRED_RE = re.compile(r"\b([a-zA-Z][a-zA-Z0-9+.-]*://)([^\s:/@]+):([^\s@]+)@")
+# MTProto-прокси: секрет — это и есть доступ, и стоит он ДО «@» без двоеточия
+# (mtproto://секрет@host:port), то есть шаблон логина-пароля его не видит.
+_MTPROXY_SECRET_RE = re.compile(r"\b(mtproto://)([^\s/@]+)@", re.IGNORECASE)
+# То же в ссылке tg://proxy / t.me/proxy: секрет в параметре secret=.
+_MTPROXY_LINK_SECRET_RE = re.compile(r"([?&]secret=)[^\s&#]+", re.IGNORECASE)
+
+
+def _mask_url_creds(value: str) -> str:
+    value = _URL_CRED_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}:{_MASK}@", value)
+    value = _MTPROXY_SECRET_RE.sub(lambda m: f"{m.group(1)}{_MASK}@", value)
+    return _MTPROXY_LINK_SECRET_RE.sub(lambda m: f"{m.group(1)}{_MASK}", value)
+
+# Ключи ИИ-провайдеров: Anthropic (sk-ant-…), OpenRouter (sk-or-v1-…), OpenAI
+# (sk-…, sk-proj-…). Попадали в лог текстом ошибки SDK и в ответ владельцу.
+_API_KEY_RE = re.compile(r"\bsk-(?:ant-|or-|proj-|svcacct-)?[A-Za-z0-9_-]{20,}")
+
+# Заголовок авторизации целиком: что бы ни стояло после Bearer — это ключ.
+_BEARER_RE = re.compile(r"\b(Bearer)\s+[A-Za-z0-9._~+/:=-]{8,}")
+
+# Токен сессии мини-аппа (mini_app_auth.make_token): uid:ts[:sid][:wN]:подпись.
+# Двухчасовой ключ ко всем данным владельца.
+_MINIAPP_TOKEN_RE = re.compile(
+    r"\b\d{1,19}:\d{9,11}(?::[A-Za-z0-9_-]{0,128})?(?::w\d{9,11})?:[0-9a-f]{24}\b")
 
 
 def mask_bot_token(token: str | None) -> str:
@@ -58,8 +81,11 @@ def redact_secrets(text: str | None, limit: int = 2000) -> str:
         return ""
     s = str(text)[:limit]
     s = _SESSION_RE.sub(_MASK, s)
+    s = _BEARER_RE.sub(lambda m: f"{m.group(1)} {_MASK}", s)
+    s = _API_KEY_RE.sub(_MASK, s)
+    s = _MINIAPP_TOKEN_RE.sub(_MASK, s)
     s = _BOT_TOKEN_RE.sub(lambda m: f"{m.group(1)}:{_MASK}", s)
-    s = _URL_CRED_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}:{_MASK}@", s)
+    s = _mask_url_creds(s)
     return s
 
 
@@ -175,9 +201,10 @@ def scrub_payload(data, _depth: int = 0):
             kind = _key_kind(key) if isinstance(key, str) else 0
             if kind == 1:
                 new = _MASK if val not in (None, "", b"") else val
-            elif kind == 2 and isinstance(val, str) and "@" in val:
-                new = _URL_CRED_RE.sub(
-                    lambda m: f"{m.group(1)}{m.group(2)}:{_MASK}@", val)
+            elif kind == 2 and isinstance(val, str) and ("@" in val or "secret=" in val):
+                new = _mask_url_creds(val)
+                if new == val:
+                    new = val  # без изменений — тот же объект
             elif type(val) in _PLAIN_TYPES:
                 continue
             elif type(val) is str:

@@ -44,6 +44,7 @@ def setup_routes(app: web.Application, pool) -> None:
     # дошло, и неразрешённое имя превратило бы любую раннюю ошибку в NameError.
     from services.contacts_hub.repository import BadDate
     from services.mini_app_api import (
+        _cached_user,
         _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit, _safe_count,
         _safe_fetch, _safe_fetchrow, _safe_fetchval, alive_accounts, log,
         read_upload, read_upload_text, UploadTooLarge,
@@ -864,6 +865,7 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("uch_segment_invite uid=%s", uid)
             return _err(_INTERNAL_ERROR, 500)
 
+    @_cached_user(ttl=30, stale=300)
     async def uch_segments_list(request: web.Request) -> web.Response:
         """Сохранённые сегменты владельца (+ актуальный размер каждого)."""
         uid = _get_uid(request)

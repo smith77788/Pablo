@@ -29,6 +29,7 @@ import os
 import re
 
 import pytest
+from tests.worker_source import worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # Слова статуса, которые читатели журнала действительно разбирают:
@@ -79,7 +80,7 @@ def _sql_of_call(node: ast.Call) -> list[str]:
 
 def _sources() -> dict[str, str]:
     out = {}
-    for path in (sorted(glob.glob(os.path.join(ROOT, "services", "*.py")))
+    for path in (sorted(glob.glob(os.path.join(ROOT, "services", "*.py")) + glob.glob(os.path.join(ROOT, "services", "op_drivers", "*.py")))
                  + sorted(glob.glob(os.path.join(ROOT, "bot", "**", "*.py"),
                                     recursive=True))):
         with open(path, encoding="utf-8") as f:
@@ -220,7 +221,7 @@ def test_the_journal_status_is_a_word_the_readers_know():
 def test_the_status_census_sees_the_words_at_all():
     """Перепись, не нашедшая ни одного слова, зелена и бесполезна."""
     from_worker = journal_status_words(
-        open(os.path.join(ROOT, "services", "op_worker.py"), encoding="utf-8").read())
+        worker_source())
     assert {"ok", "error"} <= from_worker, (
         f"разбор вставок сломан: нашлось {sorted(from_worker)}")
 

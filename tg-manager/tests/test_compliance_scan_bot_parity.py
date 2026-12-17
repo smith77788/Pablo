@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 
 import tests.conftest  # noqa: F401 — стабы telethon/aiogram
+from tests.worker_source import worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -35,7 +36,7 @@ def test_submits_compliance_scan_op():
 
 def test_op_registered_and_executor_exists():
     assert '"compliance_scan":' in _read("services/operation_bus.py")
-    assert "async def _exec_compliance_scan(" in _read("services/op_worker.py")
+    assert "async def _exec_compliance_scan(" in worker_source()
 
 
 def test_router_registered_in_main():

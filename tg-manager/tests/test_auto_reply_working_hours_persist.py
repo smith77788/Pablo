@@ -11,8 +11,9 @@ from services import mini_app_api as M
 from services.mini_app_bots import auto_reply_hours
 
 from tests.miniapp_source import api_function
+from tests.miniapp_source import miniapp_source
 
-HTML = (Path(__file__).resolve().parents[1] / "mini_app/index.html").read_text(encoding="utf-8")
+HTML = miniapp_source()
 
 
 def test_hours_parse_whole_window_only():

@@ -1295,6 +1295,9 @@ async def cb_ops_retry_all_failed(
                        else _obus.DEAD_LETTER_RECEIPT_PENDING_MESSAGE)
             await callback.answer(message, show_alert=True)
             return
+        if res.get("restore_review_required"):
+            await callback.answer(_ost.RESTORE_REVIEW_MESSAGE, show_alert=True)
+            return
         await callback.answer("Нет неудачных операций для повторного запуска.", show_alert=True)
         return
     await callback.answer(
@@ -2389,15 +2392,6 @@ async def cb_plan_confirm(
     )
 
 
-def _obus_cancellable() -> tuple:
-    """Из каких состояний дверь отмены гасит операцию — для предпроверки
-    карточки. Раньше карточка знала свой список и отказывала приостановленной
-    операции, хотя дверь её отменила бы."""
-    from services import operation_bus as _obus
-
-    return tuple(_obus.CANCELLABLE)
-
-
 @router.callback_query(BmCb.filter(F.action == "plan_cancel"))
 async def cb_plan_cancel(
     callback: CallbackQuery,
@@ -3091,34 +3085,11 @@ async def cb_op_cancel(
     pool: asyncpg.Pool,
 ) -> None:
     op_id = callback_data.op_id
-    user_id = callback.from_user.id
+    from services.op_owner_cancel import cancel_owned_operation
 
-    try:
-        row = await pool.fetchrow(
-            "SELECT id, status FROM operation_queue WHERE id=$1 AND owner_id=$2",
-            op_id,
-            user_id,
-        )
-    except Exception:
-        row = None
-    if not row:
-        await callback.answer("Операция не найдена.", show_alert=True)
-        return
-    if row["status"] not in _obus_cancellable():
-        await callback.answer(
-            f"Нельзя отменить операцию: она {status_label(row['status'])}", show_alert=True
-        )
-        return
-
-    try:
-        from services import operation_bus as _obus
-
-        # Набор состояний теперь в запросе, а не только в прочитанной выше
-        # карточке: между чтением статуса и этой записью операция успевает
-        # стартовать или завершиться, и запрос без фильтра переписывал её итог.
-        await _obus.cancel(pool, op_id, user_id)
-    except Exception:
-        await callback.answer("⚠️ Не удалось отменить операцию. Попробуйте ещё раз через минуту.", show_alert=True)
+    refusal = await cancel_owned_operation(pool, op_id, callback.from_user.id)
+    if refusal:
+        await callback.answer(refusal, show_alert=True)
         return
     await callback.answer("🛑 Операция отменена", show_alert=False)
     kb = InlineKeyboardBuilder()

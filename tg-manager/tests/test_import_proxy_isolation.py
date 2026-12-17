@@ -23,6 +23,7 @@ from services.proxy_balancer import (
     isolation_note, isolation_summary, plan_distribution,
 )
 from tests.miniapp_source import api_source
+from tests.miniapp_source import miniapp_source
 
 _ROOT = pathlib.Path(__file__).resolve().parent.parent
 _IMPORTER = (_ROOT / "services" / "session_importer.py").read_text(encoding="utf-8")
@@ -30,7 +31,7 @@ _API = api_source()
 # Обработчики прокси вынесены из 25-тысячестрочного mini_app_api.py в
 # services/mini_app_proxies.py; логин аккаунта (_persist_login) остался там.
 _PROXIES = (_ROOT / "services" / "mini_app_proxies.py").read_text(encoding="utf-8")
-_UI = (_ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+_UI = miniapp_source()
 
 
 def _func_src(src: str, name: str) -> str:

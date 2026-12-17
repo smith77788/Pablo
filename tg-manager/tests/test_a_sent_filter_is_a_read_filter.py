@@ -114,7 +114,7 @@ def _service_functions() -> dict[str, str]:
 
     root = pathlib.Path(__file__).resolve().parents[1] / "services"
     out: dict[str, str] = {}
-    for path in sorted(root.glob("*.py")):
+    for path in sorted([*root.glob("*.py"), *(root / "op_drivers").glob("*.py")]):
         text = path.read_text(encoding="utf-8")
         try:
             tree = ast.parse(text)

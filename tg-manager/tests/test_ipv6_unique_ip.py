@@ -11,6 +11,7 @@ from __future__ import annotations
 import ipaddress
 import os
 from tests.miniapp_source import api_source
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -60,7 +61,7 @@ def test_make_client_wires_ipv6_priority_over_relay():
     # ровно в том случае, ради которого добор и делается.
     assert 'd.get("ipv6_subnet")' in seg and "_OWNER_IPV6_SUBNET.get" in seg and "_IPV6_SUBNET" in seg
     # per-owner конфиг реально доходит: get_account_for_telethon + db-функции
-    db = _read("database/db.py")
+    db = _read("database/repos/accounts.py")
     assert "async def set_ipv6_subnet" in db and "async def get_ipv6_subnet" in db
     assert 'd["ipv6_subnet"] = await get_ipv6_subnet' in db
 
@@ -71,7 +72,7 @@ def test_ipv6_configurable_in_app():
     assert "async def transport_get" in api and "async def transport_ipv6_save" in api
     assert 'add_get("/api/miniapp/transport", transport_get)' in api
     assert 'add_post("/api/miniapp/transport/ipv6", transport_ipv6_save)' in api
-    ui = _read("mini_app/index.html")
+    ui = miniapp_source()
     assert "saveIpv6Subnet" in ui and "loadTransport" in ui
     assert "ipv6Subnet" in ui and "Способ получения IP" in ui
     # zero-risk: kwargs добавляются только когда IPv6 активен

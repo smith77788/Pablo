@@ -10,6 +10,8 @@
 // Ноль — это другое утверждение, и он печатается словами.
 
 let CAT_CNT_AT = 0;          // когда считали в последний раз
+let CAT_CNT_REQUEST = 0;
+const CAT_CNT_RENDERED = new WeakMap();
 const CAT_CNT_TTL = 60000;   // минута: каталог открывают часто, числа меняются редко
 
 function _catPlural(n, one, few, many) {
@@ -63,18 +65,28 @@ const CAT_CNT_IDS = {
 
 async function loadCatalogCounters(force) {
   if (!force && CAT_CNT_AT && Date.now() - CAT_CNT_AT < CAT_CNT_TTL) return;
+  const request = ++CAT_CNT_REQUEST;
   let d;
   try { d = await api('/api/miniapp/catalog_counters'); }
   catch (_) { return; }  // числа — добавка к каталогу, а не каталог
-  const c = (d && d.counters) || {};
+  const c = d && d.counters;
+  if (request !== CAT_CNT_REQUEST || !c || typeof c !== 'object' || Array.isArray(c)) return;
   CAT_CNT_AT = Date.now();
   for (const key in CAT_CNT_IDS) {
-    if (!Object.prototype.hasOwnProperty.call(c, key)) continue;  // «не знаю»
     const el = document.getElementById(CAT_CNT_IDS[key]);
     if (!el) continue;
     let text = '';
-    try { text = CAT_CNT_VIEW[key](c[key]) || ''; } catch (_) { continue; }
-    el.textContent = text;
+    if (Object.prototype.hasOwnProperty.call(c, key)) {
+      try { text = CAT_CNT_VIEW[key](c[key]) || ''; } catch (_) {}
+    }
+    if (text) {
+      el.textContent = text;
+      CAT_CNT_RENDERED.set(el, text);
+    } else {
+      // Снимаем только устаревшее значение этого запроса, не запись самого экрана.
+      if (CAT_CNT_RENDERED.get(el) === el.textContent) el.textContent = '';
+      CAT_CNT_RENDERED.delete(el);
+    }
   }
   // Боковое меню строится из плиток каталога (buildDrawer), поэтому после
   // наполнения его стоит пересобрать — иначе числа видны только в каталоге.

@@ -6,6 +6,7 @@ import os
 from services.fleet_doctor import (compute_funnel, verdict, classify_errors,
                                    _transport_verdict)
 from tests.miniapp_source import api_source
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -85,7 +86,7 @@ def test_diagnose_override_wired():
     src = open(os.path.join(ROOT, "services", "fleet_doctor.py"), encoding="utf-8").read()
     assert "_transport_verdict(out[\"error_class\"][\"class\"]" in src
     assert "async def _transport_summary" in src
-    html = open(os.path.join(ROOT, "mini_app", "index.html"), encoding="utf-8").read()
+    html = miniapp_source()
     assert "Транспорт (выход в сеть)" in html
 
 
@@ -93,7 +94,7 @@ def test_endpoint_route_and_ui_wired():
     api = api_source()
     assert "async def fleet_diagnose" in api
     assert '"/api/miniapp/fleet/diagnose"' in api
-    html = open(os.path.join(ROOT, "mini_app", "index.html"), encoding="utf-8").read()
+    html = miniapp_source()
     assert 'id="s-fleetdoctor"' in html
     assert "function openFleetDoctor" in html and "/api/miniapp/fleet/diagnose" in html
     assert 'onclick="openFleetDoctor()"' in html

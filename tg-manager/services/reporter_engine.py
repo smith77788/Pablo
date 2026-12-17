@@ -326,8 +326,11 @@ async def _open_resource(client, entity: Any, kind: str, R: dict) -> Any:
             return entity
         from telethon.tl.functions.channels import JoinChannelRequest
         try:
-            resp = await asyncio.wait_for(
-                client(JoinChannelRequest(channel=entity)), timeout=_ACTION_TIMEOUT)
+            _req = JoinChannelRequest(channel=entity)
+            # Интервал вступлений (30 с) выжидаем до таймаута действия (12 с).
+            from services.account_manager import pace_turn
+            await pace_turn(client, _req)
+            resp = await asyncio.wait_for(client(_req), timeout=_ACTION_TIMEOUT)
             R["opened"] = True
             R["joined"] = True
             fresh = getattr(resp, "chats", None) or []

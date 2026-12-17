@@ -41,10 +41,10 @@ def setup_routes(app: web.Application, pool) -> None:
         PROXY_IMPORT_BATCH, _INTERNAL_ERROR, _apply_proxy_moves,
         _check_all_proxies_core, _collect_valid_proxies, _csv_resp, _err,
         _get_uid, _json_resp, _owner_ru, _proxy_display_host,
-        _reject_proxy_reason,
+        _explicit_scheme_urls, _reject_proxy_reason,
         _list_limit, _list_offset, _page_meta,
         _safe_count, _safe_fetch, _safe_fetchrow, _safe_fetchval, log,
-        parse_proxy_type,
+        normalize_proxy_input, parse_proxy_type, proxy_input_has_scheme,
     )
     from services.security import validate_integer, validate_string
 
@@ -228,10 +228,14 @@ def setup_routes(app: web.Application, pool) -> None:
             body = await request.json()
         except Exception:
             return _err("Не удалось разобрать запрос")
-        proxy_url = (body.get("proxy_url") or "").strip()
+        raw_proxy = (body.get("proxy_url") or "").strip()
         label = (body.get("label") or "").strip() or None
-        if not proxy_url:
+        if not raw_proxy:
             return _err("Нужен адрес прокси")
+        # Форматы поставщиков без схемы (host:port:login:password и др.) —
+        # в каноническую запись; протокол такой строки определяем рукопожатием.
+        proxy_url = normalize_proxy_input(raw_proxy)
+        detected = None
         # Единая валидация (паритет с import_proxies): длина, loopback, схема.
         _reason = _reject_proxy_reason(proxy_url)
         if _reason == "too_long":
@@ -239,10 +243,21 @@ def setup_routes(app: web.Application, pool) -> None:
         if _reason == "internal":
             return _err("Внутренние/loopback-адреса недопустимы")
         if _reason == "scheme":
-            return _err("Адрес прокси должен начинаться с socks5://, socks4:// или http://")
+            from services.proxy_format import ProxyFormatError, parse_proxy
+            try:
+                parse_proxy(raw_proxy)
+            except ProxyFormatError as exc:
+                return _err(f"{exc}. Примеры: socks5://login:pass@1.2.3.4:1080 "
+                            "или 1.2.3.4:1080:login:pass")
+            return _err("Поддерживаются прокси SOCKS5, SOCKS4 и HTTP")
         from services.security import proxy_url_is_public
         if not await proxy_url_is_public(proxy_url):
             return _err("Адрес прокси не найден или ведёт во внутреннюю сеть")
+        if not proxy_input_has_scheme(raw_proxy):
+            from services.proxy_format import detect_proxy_scheme
+            detected = await detect_proxy_scheme(proxy_url, timeout=6.0, any_scheme=True)
+            if detected.get("ok"):
+                proxy_url = detected["url"]
         proxy_type = parse_proxy_type(proxy_url)
         try:
             # шифруем at-rest; дедуп по детерминированному proxy_fp (шифр недетерминирован)
@@ -282,7 +297,25 @@ def setup_routes(app: web.Application, pool) -> None:
                         geo_country, _geo.get("geo_city"), row["id"], uid)
             except Exception:
                 log.debug("add_proxy: авто-гео не удалось (не критично)")
-            return _json_resp({"ok": True, "id": row["id"], "geo_country": geo_country})
+            if detected is not None:
+                # Результат рукопожатия — это и есть проверка живости.
+                try:
+                    await pool.execute(
+                        "UPDATE user_proxies SET is_alive=$1, last_check=now() "
+                        "WHERE id=$2 AND owner_id=$3",
+                        bool(detected.get("ok")), row["id"], uid)
+                except Exception:
+                    log.warning("add_proxy: не записан итог проверки", exc_info=True)
+            return _json_resp({
+                "ok": True, "id": row["id"], "geo_country": geo_country,
+                "proxy_type": proxy_type,
+                "detected": (None if detected is None else {
+                    "ok": bool(detected.get("ok")),
+                    "scheme": detected.get("scheme"),
+                    "latency_ms": detected.get("latency_ms"),
+                    "error": (_owner_ru(detected["error"])
+                              if detected.get("error") else None)}),
+            })
         except Exception as e:
             log.exception("add_proxy uid=%d", uid)
             return _err(f"Не удалось добавить прокси: {str(e)[:120]}", 400)
@@ -527,8 +560,22 @@ def setup_routes(app: web.Application, pool) -> None:
             "SELECT id, proxy_url FROM user_proxies WHERE id=$1 AND owner_id=$2", proxy_id, uid)
         if not row:
             return _err("Прокси не найден", 404)
+        import time as _time
+        from services.proxy_autodetect import (
+            PROBE_TIMEOUT_S, heal_proxy_scheme, worth_rechecking)
         from services.proxy_selector import probe_proxy
+        _t0 = _time.monotonic()
         res = await probe_proxy(row["proxy_url"])
+        healed = None
+        # Быстрый отказ по записанной схеме — повод перепроверить протокол:
+        # HTTP-прокси, записанный как SOCKS5, иначе навсегда «мёртв».
+        if not res.get("ok") and worth_rechecking(_time.monotonic() - _t0, PROBE_TIMEOUT_S):
+            healed = await heal_proxy_scheme(pool, uid, proxy_id, row["proxy_url"])
+            if healed:
+                # heal_proxy_scheme уже записал is_alive=TRUE и новый протокол.
+                return _json_resp({"ok": True, "alive": True,
+                                   "latency_ms": healed.get("latency_ms"),
+                                   "healed": healed, "error": ""})
         try:
             await pool.execute(
                 "UPDATE user_proxies SET is_alive=$1, last_check=now() WHERE id=$2 AND owner_id=$3",
@@ -540,6 +587,7 @@ def setup_routes(app: web.Application, pool) -> None:
             log.warning("check_proxy persist failed proxy=%s", proxy_id, exc_info=True)
         return _json_resp({"ok": True, "alive": bool(res.get("ok")),
                            "latency_ms": res.get("latency_ms"),
+                           "healed": None,
                            "error": _owner_ru(res.get("error") or "")})
 
     async def proxy_toggle_backup(request: web.Request) -> web.Response:
@@ -677,11 +725,35 @@ def setup_routes(app: web.Application, pool) -> None:
         # по детерминированному proxy_fp — иначе bulk-импорт клал креды прокси в
         # БД ПЛЕЙНТЕКСТОМ и не отсекал дубли, добавленные одиночно.
         purls, skipped, overflow = _collect_valid_proxies(raw)
+        # Какие строки пришли со схемой. Канонизация её подставляет, поэтому
+        # судим по исходной вставке: строка «host:port:…» без схемы в ней
+        # встречается только в канонизированном виде.
+        _explicit = _explicit_scheme_urls(raw)
+        schemes = [p in _explicit for p in purls]
         if purls:
             from services.security import public_proxy_flags
             _ok = await public_proxy_flags(purls)
             skipped += _ok.count(False)
+            schemes = [h for h, good in zip(schemes, _ok) if good]
             purls = [p for p, good in zip(purls, _ok) if good]
+        # Строки без схемы: протокол — рукопожатием, в пределах бюджета ответа.
+        # Не успевшие остаются SOCKS5 «не проверен» (is_alive NULL) — их
+        # доведёт «Проверить» (она же исправит протокол, см. proxy_autodetect).
+        schemeless = [p for p, had in zip(purls, schemes) if not had] if purls else []
+        verdict: dict[str, bool] = {}
+        detected_n = 0
+        if schemeless:
+            from services.proxy_autodetect import detect_schemes
+            found = await detect_schemes(schemeless)
+            remap = {}
+            for src, res in found.items():
+                if res.get("ok"):
+                    remap[src] = res["url"]
+                    verdict[res["url"]] = True
+                    detected_n += 1
+                else:
+                    verdict[src] = False
+            purls = [remap.get(p, p) for p in purls]
         encs = [encrypt_token(p) for p in purls]
         ptypes = [parse_proxy_type(p) for p in purls]
         fps = [proxy_fingerprint(p) for p in purls]
@@ -710,6 +782,20 @@ def setup_routes(app: web.Application, pool) -> None:
                     uid, encs, ptypes)
                 added = len(rows)
 
+        if verdict and added:
+            # Итог рукопожатия записываем только новым строкам (RETURNING id),
+            # не трогая прокси, которые у владельца уже были.
+            try:
+                new_ids = [int(r["id"]) for r in rows]
+                await pool.execute(
+                    """UPDATE user_proxies up SET is_alive=v.alive, last_check=now()
+                         FROM unnest($2::text[], $3::bool[]) AS v(fp, alive)
+                        WHERE up.owner_id=$1 AND up.proxy_fp=v.fp
+                          AND up.id = ANY($4::bigint[])""",
+                    uid, [proxy_fingerprint(u) for u in verdict],
+                    list(verdict.values()), new_ids)
+            except Exception:
+                log.warning("import_proxies: итог проверки не записан", exc_info=True)
         duplicates = len(encs) - added   # прошли валидацию, но уже были в пуле
         # `overflow` — строки за потолком пачки, `cut_chars` — хвост, который
         # отрезал validate_string. Раньше ни то, ни другое не называлось, а
@@ -717,6 +803,9 @@ def setup_routes(app: web.Application, pool) -> None:
         return _json_resp({"ok": True, "added": added, "skipped": skipped,
                            "duplicates": duplicates, "overflow": overflow,
                            "cut_chars": cut_chars,
+                           "detected": detected_n,
+                           "unanswered": sum(1 for v in verdict.values() if not v),
+                           "unchecked": max(0, len(schemeless) - len(verdict)),
                            "batch": PROXY_IMPORT_BATCH})
 
     async def proxy_stats(request: web.Request) -> web.Response:

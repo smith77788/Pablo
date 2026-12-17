@@ -29,6 +29,7 @@ from services import account_status as _acc_status
 from services import session_simulator
 from services import geo_tempo
 from services import replica_guard as _rguard
+from services import outcome_codes as _outcomes
 from services.pacing_engine import get_pacing_engine
 from services.secret_masking import mask_bot_token, redact_secrets
 from bot.utils.fmt import plural
@@ -638,6 +639,24 @@ _REVIVE_AFTER_DEATH = (
 )
 
 
+async def _queue_has_columns(pool, *names: str) -> bool:
+    """Check the same unqualified queue without taking a lock on the queue."""
+    try:
+        present = await pool.fetchval(
+            """SELECT count(*) FROM pg_catalog.pg_attribute a
+                 JOIN pg_catalog.pg_class c ON c.oid=a.attrelid
+                WHERE a.attrelid=pg_catalog.to_regclass('operation_queue')
+                  AND c.relkind IN ('r','p')
+                  AND a.attnum>0 AND NOT a.attisdropped
+                  AND a.attname = ANY($1::text[])""",
+            list(names), timeout=2.0,
+        )
+        return present == len(names)
+    except Exception as exc:
+        log.debug("op_worker: startup catalog check unavailable (%s)", type(exc).__name__)
+        return False
+
+
 async def _ensure_acct_wait_column(pool: "asyncpg.Pool") -> None:
     """Досоздать operation_queue.acct_wait_since, если миграция ещё не доехала.
 
@@ -705,12 +724,13 @@ async def _ensure_claimed_by_column(pool: "asyncpg.Pool") -> None:
     операций, и без неё `_safe_fetch` вернул бы пустой список — очередь
     молча встала бы целиком.
     """
+    if await _queue_has_columns(pool, "claimed_by"):
+        return
     try:
         await pool.execute(
             "ALTER TABLE operation_queue ADD COLUMN IF NOT EXISTS claimed_by TEXT")
     except Exception as e:
         log_exc_swallow(log, f"op_worker: ensure claimed_by column failed: {e}")
-
 
 
 # Реестр аккаунтов, занятых активными операциями op_worker.
@@ -1623,7 +1643,6 @@ async def _notify_owner_about_op(
                 log, f"op_worker: отметка анти-повтора {dedup_key} не снята")
 
 
-
 _PRIVATE_FACTORY_RUNNING_ADMISSION = (
     " AND op_type='bulk_create_channels' "
     "AND params->'_confirmed_private_roster_v1'='true'::jsonb"
@@ -1885,7 +1904,6 @@ _OP_REQUEST_TIMEOUT = 45
 # разнос поднимается до этого безопасного минимума (плюс джиттер в цикле), а сама
 # форма ссылки варьируется на канал (services/link_vary). Настраивается env.
 _LINK_SAFE_MIN_DELAY_S = _int_env("PUBLISH_LINK_MIN_DELAY_SEC", 90, 15, 3600)
-
 
 
 def _reliability_metric(name: str, value: float = 1.0, **labels) -> None:
@@ -2173,8 +2191,113 @@ async def _single_account_parked(
     return None
 
 
+@contextlib.asynccontextmanager
+async def _receipt_snapshot(pool_or_conn):
+    """Соединение для чтения итога отменённой операции.
+
+    Из пула — отдельная транзакция REPEATABLE READ только на чтение: обход
+    семьи повторов и подсчёт журнала видят один снимок.
+
+    Если вызывающий передал СВОЁ соединение (отмена внутри его транзакции,
+    так делает services/instagram_campaign.control_campaign), читать надо на
+    нём же: отдельное соединение не увидит ещё не закоммиченный status=
+    'cancelled' и откажет. До 16.12.2026 здесь безусловно звался
+    pool.acquire(), у Connection его нет, и итог отмены рассылки Instagram
+    не записывался вовсе ('Connection' object has no attribute 'acquire').
+    Уровень изоляции чужой начатой транзакции поменять нельзя, поэтому на этом
+    пути чтение идёт в точке сохранения транзакции вызывающего: строку
+    операции он уже держит FOR UPDATE.
+    """
+    if hasattr(pool_or_conn, "acquire"):
+        async with pool_or_conn.acquire() as conn, conn.transaction(
+                isolation="repeatable_read", readonly=True):
+            yield conn
+    else:
+        async with pool_or_conn.transaction():
+            yield pool_or_conn
+
+
+async def _complete_receipt_counts(pool, op_id: int, owner_id: int) -> tuple[int, int]:
+    """Read one complete, owner-scoped journal snapshot, or refuse to report."""
+    fields = ("id, op_type, journal_pruned, "
+              "(dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending")
+    budget = _obus_reg.RETRY_FAMILY_MAX
+    depth_limit = _obus_reg.RETRY_CHAIN_MAX
+    async with asyncio.timeout(3):
+        async with _receipt_snapshot(pool) as conn:
+            parents: set[int] = set()
+            cursor = op_id
+            op_type = None
+            # Walk parents by PK. A non-canonical pointer must not turn a
+            # broken lineage into a plausible empty root.
+            for _ in range(depth_limit + 1):
+                row = await conn.fetchrow(
+                    "SELECT " + fields + ", params ? 'retry_of_op' AS linked, "
+                    "params->>'retry_of_op' AS parent "
+                    "FROM operation_queue WHERE id=$1 AND owner_id=$2 "
+                    "AND ($3::boolean IS FALSE OR status='cancelled')",
+                    cursor, owner_id, cursor == op_id,
+                )
+                if (not row or row["journal_pruned"] or row["receipt_pending"]
+                        or (op_type is not None and op_type != row["op_type"])):
+                    raise JournalUnreadable("Operation receipt ancestry unavailable")
+                op_type = row["op_type"]
+                parents.add(cursor)
+                if not row["linked"]:
+                    break
+                raw = row["parent"]
+                if (not isinstance(raw, str) or not raw.isascii() or not raw.isdecimal()
+                        or len(raw) > 10 or raw.startswith("0") or int(raw) > 2147483647
+                        or int(raw) in parents):
+                    raise JournalUnreadable("Operation receipt ancestry invalid")
+                cursor = int(raw)
+            else:
+                raise JournalUnreadable("Operation receipt ancestry too deep")
+
+            # Explore only owned descendants, including same-owner siblings.
+            # Every transfer has an overflow sentinel; never count a truncated
+            # family. The deadline covers connection acquisition and all reads.
+            family = {cursor}
+            frontier = [str(cursor)]
+            for depth in range(depth_limit + 1):
+                left = budget - len(family)
+                rows = await conn.fetch(
+                    "SELECT " + fields + " FROM operation_queue WHERE owner_id=$1 "
+                    "AND params->>'retry_of_op'=ANY($2::text[]) LIMIT $3::int",
+                    owner_id, frontier, left + 1,
+                )
+                if not rows:
+                    break
+                if depth == depth_limit or len(rows) > left:
+                    raise JournalUnreadable("Operation receipt family exceeds bounds")
+                frontier = []
+                for row in rows:
+                    child = int(row["id"])
+                    if (row["op_type"] != op_type or row["journal_pruned"]
+                            or row["receipt_pending"] or child in family):
+                        raise JournalUnreadable("Operation receipt family incomplete")
+                    family.add(child)
+                    frontier.append(str(child))
+            if not parents <= family:
+                raise JournalUnreadable("Operation receipt family inconsistent")
+            counts = await _retrying_fetchrow(
+                conn,
+                "SELECT count(*) FILTER (WHERE ok) AS ok_n, "
+                "       count(*) FILTER (WHERE NOT ok) AS failed_n "
+                "  FROM (SELECT target,bool_or(status='ok') AS ok FROM operation_log "
+                "         WHERE op_id=ANY($1::bigint[]) AND target IS NOT NULL "
+                + _obus_reg.REAL_TARGET_SQL +
+                "           AND status IN ('ok','error') GROUP BY target) t",
+                sorted(family), log_ctx=f"[journal_counters op={op_id}]",
+            )
+            if counts is None:
+                raise JournalUnreadable("Operation receipt totals not confirmed")
+            return int(counts["ok_n"]), int(counts["failed_n"])
+
+
 async def _journal_counters(
     pool: "asyncpg.Pool", op_id: int, *, recovery_owner_id: int | None = None,
+    terminal_cancelled: bool = False,
 ) -> "tuple[int, int]":
     """Сколько ЦЕЛЕЙ закрыто успехом и сколько ошибкой — по журналу операции.
 
@@ -2196,6 +2319,10 @@ async def _journal_counters(
     читаемого журнала и не сохранять ложный ноль навсегда. На этом пути
     проверяем принадлежность строк журнала владельцу.
     """
+    if terminal_cancelled:
+        if recovery_owner_id is None:
+            raise JournalUnreadable("Cancelled receipt owner not established")
+        return await _complete_receipt_counts(pool, op_id, recovery_owner_id)
     strict = recovery_owner_id is not None
     owner_scope = (
         " AND op_id IN (SELECT id FROM operation_queue WHERE owner_id=$2 "
@@ -2887,7 +3014,6 @@ def account_wanted_by_operation(acc_id: int) -> bool:
         _op_account_demand.pop(aid, None)
         return False
     return True
-
 
 
 async def _confirm_waited_account_lease(pool, op_id, ids, *, joining=()):
@@ -4210,6 +4336,8 @@ _active_op_ids: set[int] = set()
 # → без этого набора GC мог бы собрать выполняющуюся операцию до завершения (тихая
 # смерть на самом критичном пути). done-callback снимает ссылку по завершении.
 _active_op_tasks: set[asyncio.Task] = set()
+# Exact positive pre-handler proof for planned handoff, tied to the Task object.
+_active_health_shutdown_claims: dict[asyncio.Task, tuple[tuple, asyncio.Event]] = {}
 _active_lock = asyncio.Lock()
 
 # Процесс получил SIGTERM и сворачивается (см. shutdown()). Поллер очереди
@@ -4563,6 +4691,34 @@ async def _finish_poisoned_op(pool: "asyncpg.Pool", row, *, source: str,
     )
 
 
+# This is not a retry: retire the abandoned claim into its requested owner
+# state, without treating the existing verdict/partial work as a new attempt.
+_STALE_HEALTH_OWNER_INTENT = (
+    "op_type IS NOT DISTINCT FROM 'check_accounts_health' "
+    "AND (pause_requested IS TRUE OR requires_approval IS TRUE)"
+)
+_PARK_STALE_HEALTH_SQL = (
+    "UPDATE operation_queue SET "
+    "status=CASE WHEN requires_approval THEN 'waiting_approval' ELSE 'paused' END, "
+    "started_at=NULL, claimed_by=NULL, acct_wait_since=NULL "
+    # status='running' и снаружи: строка, ставшая терминальной между отбором
+    # и записью, не воскресает (tests/test_op_cancel_and_shutdown.py).
+    "WHERE status='running' "
+    "AND id IN (SELECT id FROM operation_queue WHERE status='running' AND " + _STALE_HEALTH_OWNER_INTENT
+)
+_SKIP_HEALTH_OWNER_INTENT = " AND NOT (" + _STALE_HEALTH_OWNER_INTENT + ")"
+
+
+async def _park_stale_health_owner_intent(pool, filter_sql: str, *args) -> None:
+    # Scoped literals only. A locked request can wait, but must not stall
+    # unrelated repairs. A failed parking pass never licenses legacy requeue.
+    sql = _PARK_STALE_HEALTH_SQL + " AND " + filter_sql + " FOR UPDATE SKIP LOCKED)"
+    await _maintenance_step(
+        "park_stale_health_owner_intent",
+        lambda: asyncio.wait_for(pool.execute(sql, *args), timeout=3.0),
+    )
+
+
 async def _reset_stale_running(pool: asyncpg.Pool, bot=None) -> None:
     """При старте воркера сбрасывает операции в статусе 'running' обратно в 'pending'.
 
@@ -4573,9 +4729,15 @@ async def _reset_stale_running(pool: asyncpg.Pool, bot=None) -> None:
     Воскрешение ОГРАНИЧЕНО _MAX_REVIVES: операция, которая роняет сам воркер,
     иначе поднималась бы после каждого рестарта вечно (см. _MAX_REVIVES).
     """
-    await _ensure_revive_column(pool)
-    await _ensure_acct_wait_column(pool)
-    await _ensure_pause_requested_column(pool)
+    # ALTER TABLE ... IF NOT EXISTS still waits for ACCESS EXCLUSIVE
+    # before deciding it has no work. Do not queue that lock on every start
+    # when the normal migration has already installed all recovery columns.
+    if not await _queue_has_columns(
+        pool, "revive_count", "revive_mark", "revive_total", "acct_wait_since", "pause_requested",
+    ):
+        await _ensure_revive_column(pool)
+        await _ensure_acct_wait_column(pool)
+        await _ensure_pause_requested_column(pool)
     # Сначала — исчерпавшие бюджет: честный терминальный статус вместо ещё
     # одного круга. Порядок важен: иначе тот же UPDATE ниже снова поднял бы их.
     # RETURNING: гашение атомарно одним UPDATE, но закрыть операцию до конца
@@ -4588,6 +4750,11 @@ async def _reset_stale_running(pool: asyncpg.Pool, bot=None) -> None:
     _scope_args: tuple = ()
     if scope is not None:
         _scope_args = (_WORKER_ID, float(_EXECUTOR_DEAD_S))
+    await _park_stale_health_owner_intent(
+        pool, _repair_scope_sql(scope, "$1", "$2"), *_scope_args,
+    )
+    # Recheck owner intent in both legacy writes: it may have changed after
+    # the parking statement. A newly parked request can wait for the next sweep.
     poisoned_rows = await _safe_fetch(
         pool,
         """UPDATE operation_queue
@@ -4597,7 +4764,7 @@ async def _reset_stale_running(pool: asyncpg.Pool, bot=None) -> None:
                error_msg = COALESCE(error_msg,
                    CASE WHEN COALESCE(revive_count, 0) >= $1 THEN $2 ELSE $4 END)
            WHERE status = 'running'
-             AND """ + _repair_scope_sql(scope, "$5", "$6") + """
+             AND """ + _repair_scope_sql(scope, "$5", "$6") + _SKIP_HEALTH_OWNER_INTENT + """
              AND (COALESCE(revive_count, 0) >= $1
                   OR (COALESCE(revive_total, 0) >= $3
                       AND COALESCE(revive_mark, 0)
@@ -4655,7 +4822,7 @@ async def _reset_stale_running(pool: asyncpg.Pool, bot=None) -> None:
                done_items = 0,
                last_error = $1
            WHERE status = 'running'
-             AND """ + _repair_scope_sql(scope, "$2", "$3"),
+             AND """ + _repair_scope_sql(scope, "$2", "$3") + _SKIP_HEALTH_OWNER_INTENT,
         _REVIVE_AFTER_RESTART,
         *_scope_args,
         log_ctx="[reset_stale_revive]",
@@ -4735,6 +4902,14 @@ async def _watchdog_stale(pool: asyncpg.Pool, bot=None) -> None:
 
         active_ids_list = list(active_now) if active_now else None
 
+        await _park_stale_health_owner_intent(
+            pool,
+            "started_at < now() - make_interval(mins => $1)"
+            + " AND ($2::bigint[] IS NULL OR id != ALL($2::bigint[])) AND "
+            + _repair_scope_sql(scope, "$3", "$4"),
+            _age, active_ids_list, *_scope_args,
+        )
+
         # Исчерпавшие бюджет живучести — в failed, а не на очередной круг.
         # Без этого операция, которая ВЕШАЕТ исполнителя (а не роняет его),
         # раз в 60 минут бесконечно забирала слот и аккаунты флота: сторож
@@ -4753,7 +4928,7 @@ async def _watchdog_stale(pool: asyncpg.Pool, bot=None) -> None:
                 WHERE status = 'running'
                   AND started_at < now() - make_interval(mins => $1)
                   AND ($2::bigint[] IS NULL OR id != ALL($2::bigint[]))
-                  AND """ + _repair_scope_sql(scope, "$7", "$8") + """
+                  AND """ + _repair_scope_sql(scope, "$7", "$8") + _SKIP_HEALTH_OWNER_INTENT + """
                   AND (COALESCE(revive_count, 0) >= $3
                        OR (COALESCE(revive_total, 0) >= $5
                            AND COALESCE(revive_mark, 0)
@@ -4806,7 +4981,7 @@ async def _watchdog_stale(pool: asyncpg.Pool, bot=None) -> None:
                 WHERE status = 'running'
                   AND started_at < now() - make_interval(mins => $1)
                   AND ($2::bigint[] IS NULL OR id != ALL($2::bigint[]))
-                  AND """ + _repair_scope_sql(scope, "$4", "$5"),
+                  AND """ + _repair_scope_sql(scope, "$4", "$5") + _SKIP_HEALTH_OWNER_INTENT,
             _age,
             active_ids_list,
             (_REVIVE_AFTER_DEATH if source == "dead_executor"
@@ -5107,9 +5282,17 @@ _CANCEL_ORPHAN_GRACE_MIN = 2
 # Потолок на круг: уборка — не главное дело цикла, а после долгого простоя
 # таких операций может накопиться сколько угодно.
 _CANCEL_ORPHAN_BATCH = 50
+_CANCEL_ORPHAN_PASS_S = 4.0
 
 
-async def _watchdog_cancelled_orphans(pool: asyncpg.Pool, bot=None) -> int:
+@dataclass
+class _CancelOrphanScan:
+    after_id: int = 0
+
+
+async def _watchdog_cancelled_orphans(
+    pool: asyncpg.Pool, bot=None, *, scan: _CancelOrphanScan | None = None,
+) -> int:
     """Дописать итог отменённым операциям, которых больше никто не закроет.
 
     ПОЧЕМУ ТАКИЕ ВООБЩЕ ЕСТЬ. Отмена ходит одной дверью (`operation_bus.cancel`),
@@ -5154,19 +5337,30 @@ async def _watchdog_cancelled_orphans(pool: asyncpg.Pool, bot=None) -> int:
                   AND result IS NULL
                   AND finished_at < now() - make_interval(mins => $1::int)
                   AND ($2::bigint[] IS NULL OR id != ALL($2::bigint[]))
+                  AND id > $4
                   -- горизонтальный исполнитель: отмену, которую сворачивает
                   -- живой сосед, закроет он сам
-                  AND """ + _repair_scope_sql(scope, "$4", "$5") + """
+                  AND """ + _repair_scope_sql(scope, "$5", "$6") + """
                 ORDER BY id
                 LIMIT $3::int""",
             _CANCEL_ORPHAN_GRACE_MIN,
             (list(active_now) or None),
             _CANCEL_ORPHAN_BATCH,
+            scan.after_id if scan is not None else 0,
             *((_WORKER_ID, float(_EXECUTOR_DEAD_S)) if scope is not None else ()),
             log_ctx="[watchdog_cancel_orphans]",
         )
+        # Advance even past unavailable proof so one old damaged batch
+        # cannot prevent later valid receipts from ever being examined.
+        visited = 0
+        deadline = time.monotonic() + _CANCEL_ORPHAN_PASS_S
         for row in rows:
+            if scan is not None and visited and time.monotonic() >= deadline:
+                break
             op_id = int(row["id"])
+            visited += 1
+            if scan is not None:
+                scan.after_id = op_id
             try:
                 params = row["params"]
                 if isinstance(params, str):
@@ -5177,7 +5371,9 @@ async def _watchdog_cancelled_orphans(pool: asyncpg.Pool, bot=None) -> int:
                 if not isinstance(params, dict):
                     params = {}
                 owner_id = int(row["owner_id"])
-                ok_n, failed_n = await _journal_counters(pool, op_id, recovery_owner_id=owner_id)
+                ok_n, failed_n = await _journal_counters(
+                    pool, op_id, recovery_owner_id=owner_id, terminal_cancelled=True,
+                )
                 # Длительность по отметкам очереди: своих счётчиков у брошенной
                 # операции нет вовсе — её исполнителя уже нет в живых.
                 started, finished = row["started_at"], row["finished_at"]
@@ -5203,6 +5399,8 @@ async def _watchdog_cancelled_orphans(pool: asyncpg.Pool, bot=None) -> int:
             except Exception:
                 log_exc_swallow(
                     log, f"op_worker: итог брошенной отмены op={op_id}")
+        if scan is not None and visited == len(rows) < _CANCEL_ORPHAN_BATCH:
+            scan.after_id = 0
         if closed:
             log.warning(
                 "op_worker watchdog: дописан итог %d отменённым операциям, "
@@ -6074,6 +6272,7 @@ async def run(pool: asyncpg.Pool, bot: Bot) -> None:
     except Exception:
         log_exc_swallow(log, "op_worker: проверка получателя защитных алертов")
     _role = (os.getenv("INFRAGRAM_ROLE") or "all").strip().lower()
+    from services import poller_pulse as _poller_pulse
     from services.factory_dispatch_hint import listen
     from services.owner_health_hint import listen as listen_owner_health
 
@@ -6084,6 +6283,7 @@ async def run(pool: asyncpg.Pool, bot: Bot) -> None:
     # хартбита, выглядела бы брошенной.
     await _rguard.beat(pool, _WORKER_ID, _role)
     await _maintenance_step("private_factory_lease_restore", factory_wake.restore_waits)
+    cancel_orphan_scan = _CancelOrphanScan()
     _did_startup_reset = False
     _lease_denied_log_at = 0.0
     # База отсчёта для счётчиков защитных записей — локальная, не модульная.
@@ -6094,6 +6294,9 @@ async def run(pool: asyncpg.Pool, bot: Bot) -> None:
         # Счётчик двигается ДО работы: иначе сбой в разборе очереди заодно
         # останавливал бы и сторожей, которые в этот момент нужнее всего.
         _watchdog_tick += 1
+        # Готовность процесса-исполнителя (/health/ready в роли worker)
+        # смотрит на этот пульс: круг идёт и без аренды — процесс ждёт её.
+        _poller_pulse.beat()
         if not await _rguard.acquire_executor_lease(pool, _WORKER_ID, _role):
             if sharded_mode():
                 # ГОРИЗОНТАЛЬНЫЙ ИСПОЛНИТЕЛЬ: без лидерства операции всё равно
@@ -6194,7 +6397,7 @@ async def run(pool: asyncpg.Pool, bot: Bot) -> None:
                 # терминальна и не чинится ни рестартом, ни временем.
                 await _maintenance_step(
                     "watchdog_cancelled_orphans",
-                    lambda: _watchdog_cancelled_orphans(pool, bot))
+                    lambda: _watchdog_cancelled_orphans(pool, bot, scan=cancel_orphan_scan))
             if _watchdog_tick % 3 == 0:
                 async def advance_geo_series():
                     from services.geo_channel_series import advance_due
@@ -6494,6 +6697,7 @@ async def shutdown(
     async with _active_lock:
         op_ids = sorted(_active_op_ids)
         tasks = [t for t in _active_op_tasks if not t.done()]
+        health_claims = tuple(_active_health_shutdown_claims.items())
 
     # Даём задачам короткий шанс закончиться самим (исполнители проверяют
     # отмену между целями). Дольше ждать нельзя: платформа убьёт контейнер
@@ -6542,28 +6746,56 @@ async def shutdown(
     # тронет. Возвращаем в очередь только те, что реально оборвались. Пауза
     # выше работает и на это: операция, успевшая записать свой исход, из
     # 'running' уже вышла, и запрос ниже её не поднимет.
+    # Even a completed wrapper does not prove that its child saved its
+    # receipt: child cleanup may time out. Only a task cancelled before
+    # entering the dispatch wrapper is safe to hand off here.
+    tracked_health_ids = {claim[0] for _, (claim, _) in health_claims}
+    legacy_ids = [int(i) for i in op_ids if i not in tracked_health_ids]
     requeued = 0
-    if op_ids:
+    if legacy_ids:
         res = await _safe_execute(
             pool,
             # revive_count НЕ трогаем: это плановая остановка, а не падение.
             # done_items=0 — как на всех путях возврата в очередь: исполнитель
             # считает прогресс заново, пропуская уже взятые цели по
             # operation_log (иначе класс «done > total»).
+            # claimed_by=$3: только СВОИ. Операцию, которую уже перехватил
+            # другой исполнитель (наш пульс истёк), возврат в очередь отнял бы
+            # у живого хозяина — и её взял бы третий: двойное исполнение.
             """UPDATE operation_queue
                   SET status='pending', started_at=NULL, done_items=0,
                       -- остановка воркера: следующий подхватит с чистого листа
-                      acct_wait_since=NULL,
+                      acct_wait_since=NULL, claimed_by=NULL,
                       last_error=$2
-                WHERE id = ANY($1::bigint[]) AND status='running'""",
-            [int(i) for i in op_ids],
+                WHERE id = ANY($1::bigint[]) AND status='running'
+                  AND claimed_by IS NOT DISTINCT FROM $3
+                  AND op_type IS DISTINCT FROM 'check_accounts_health'""",
+            legacy_ids,
             op_status.REQUEUE_ON_SHUTDOWN,
+            _WORKER_ID,
             log_ctx="[shutdown_requeue]",
         )
         try:
             requeued = int(str(res).rsplit(" ", 1)[-1])
         except (TypeError, ValueError):
             requeued = 0
+
+    from services.account_health_verdict import NO_DEFERRED_INTENT, NO_SAVED_RECEIPT
+    for task, (claim, entered) in health_claims:
+        if entered.is_set() or not task.cancelled() or claim[3] is None:
+            continue
+        res = await _safe_execute(
+            pool,
+            """UPDATE operation_queue
+                  SET status='pending', started_at=NULL, claimed_by=NULL,
+                      done_items=0, acct_wait_since=NULL, last_error=$5
+                WHERE id=$1 AND owner_id=$2 AND claimed_by=$3 AND started_at=$4
+                  AND status='running' AND op_type='check_accounts_health'"""
+            + NO_DEFERRED_INTENT + NO_SAVED_RECEIPT,
+            *claim, op_status.REQUEUE_ON_SHUTDOWN,
+            log_ctx="[shutdown_health_handoff]",
+        )
+        requeued += int(res == "UPDATE 1")
 
     # Общие подключения аккаунтов закрыть ДО снятия аренд: иначе следующий
     # держатель аренды подключится, пока наше ещё живо.
@@ -6876,6 +7108,12 @@ async def settled_targets(pool: asyncpg.Pool, op_id: int) -> dict[str, str]:
     return out
 
 
+# Отметка успеха в operation_log у действий, где единица работы — пара
+# (аккаунт, цель): её пишет исполнитель (bulk_join — «joined», bulk_leave —
+# «left»). Действие без отметки читается только по operation_audit.
+_ACCOUNT_TARGET_OK_MARK: dict[str, str] = {"join": "joined", "leave": "left"}
+
+
 async def completed_account_targets(
     pool: asyncpg.Pool, op_id: int, action: str
 ) -> set[tuple[int, str]]:
@@ -6896,10 +7134,14 @@ async def completed_account_targets(
     повтор после сетевого блипа сам по себе поднимал риск бана — ровно то, от
     чего защищает весь пейсинг вокруг.
 
-    Источник — `operation_audit`: там у каждого успешного действия есть и
-    operation_id, и account_id, и target, причём пишутся они в той же строке
-    кода, что выполняет действие. `operation_log` для этого не годится: в нём
-    нет account_id.
+    Источников два, и пара считается сделанной, если она есть хотя бы в одном.
+    `operation_audit` хранит operation_id, account_id и target каждого
+    успешного действия. `operation_log` тоже хранит acc_id, и исполнитель пишет
+    в него отметку успеха («joined», «left») раньше, чем строку аудита: между
+    ними ещё счётчик операции. Падение процесса в этом промежутке оставляло
+    отметку в журнале без строки аудита, и повтор снова звал joinChannel по
+    уже сделанной паре (найдено нагрузочным прогоном R6). Поэтому журнал
+    читается тоже — по отметке успеха этого действия (`_ACCOUNT_TARGET_OK_MARK`).
 
     Пустое множество на первом прогоне, поэтому вызов безопасен и там, где
     повтора не было. А вот на СБОЕ чтения пустого множества больше нет: оно
@@ -6910,11 +7152,17 @@ async def completed_account_targets(
     """
     rows = await _journal_fetch(
         pool,
-        "SELECT DISTINCT account_id, target FROM operation_audit "
+        "SELECT account_id, target FROM operation_audit "
         " WHERE operation_id=$1 AND action=$2 AND result='success' "
-        "   AND account_id IS NOT NULL AND target IS NOT NULL",
+        "   AND account_id IS NOT NULL AND target IS NOT NULL "
+        "UNION "
+        "SELECT acc_id, target FROM operation_log "
+        " WHERE op_id=$1 AND status='ok' AND message=$3 "
+        "   AND acc_id IS NOT NULL AND target IS NOT NULL"
+        + _obus_reg.REAL_TARGET_SQL,
         op_id,
         action,
+        _ACCOUNT_TARGET_OK_MARK.get(action, ""),
         log_ctx=f"[completed_account_targets op={op_id}]", where="completed_account_targets",
     )
     return {(int(r["account_id"]), str(r["target"])) for r in (rows or [])}
@@ -7282,12 +7530,25 @@ async def _process_pending(pool: asyncpg.Pool, bot: Bot,
     for row in rows:
         op_id = row["id"]
         async with _active_lock:
+            # The claim query may return after shutdown has taken its snapshot.
+            # Do not start a new health wrapper in that closing process.
+            if _shutting_down and row["op_type"] == "check_accounts_health":
+                continue
             _active_op_ids.add(op_id)
         _op_started_mono[int(op_id)] = time.monotonic()
         # Имя задачи — op:<id>: по нему `_fence_lost_ops` находит задачу
         # операции, которую забрал другой исполнитель.
-        _op_task = asyncio.create_task(
-            _run_op_task_guarded(pool, bot, dict(row)), name=f"op:{op_id}")
+        if row["op_type"] == "check_accounts_health":
+            entered = asyncio.Event()
+            _op_task = asyncio.create_task(
+                _run_health_dispatch(pool, bot, dict(row), entered), name=f"op:{op_id}")
+            _active_health_shutdown_claims[_op_task] = (
+                (op_id, row["owner_id"], _WORKER_ID, row["dispatch_claimed_at"]), entered,
+            )
+            _op_task.add_done_callback(_forget_health_shutdown_claim)
+        else:
+            _op_task = asyncio.create_task(
+                _run_op_task_guarded(pool, bot, dict(row)), name=f"op:{op_id}")
         _active_op_tasks.add(_op_task)
         _op_task.add_done_callback(_active_op_tasks.discard)
         # Слот реестра снимается по done, а не только в finally корутины:
@@ -7296,6 +7557,15 @@ async def _process_pending(pool: asyncpg.Pool, bot: Bot,
         # процесса теряется до перезапуска (available_slots = max - len).
         _op_task.add_done_callback(
             lambda _t, _oid=int(op_id): _active_op_ids.discard(_oid))
+
+
+async def _run_health_dispatch(pool, bot, row, entered: asyncio.Event) -> None:
+    entered.set()
+    await _run_op_task_guarded(pool, bot, row)
+
+
+def _forget_health_shutdown_claim(task: asyncio.Task) -> None:
+    _active_health_shutdown_claims.pop(task, None)
 
 
 # ── Таблица исполнителей операций ────────────────────────────────────────────
@@ -7340,6 +7610,13 @@ async def _dispatch_farm_tend(pool, bot, op_id, owner_id, params) -> dict:
     from services.resource_farm_ops import exec_tend
 
     return await exec_tend(pool, bot, op_id, owner_id, params)
+
+
+async def _dispatch_scheduled_fill(pool, bot, op_id, owner_id, params) -> dict:
+    """Отложенные публикации: слот поста занимается до отправки (channel_scheduled_posts)."""
+    from services.scheduled_fill import exec_scheduled_fill
+
+    return await exec_scheduled_fill(pool, bot, op_id, owner_id, params)
 
 
 async def _dispatch_farm_transfer(pool, bot, op_id, owner_id, params) -> dict:
@@ -7451,6 +7728,10 @@ def _build_dispatch() -> dict:
         "group_announce": _exec_group_announce,
         "community_add_channel": _exec_community_add_channel,
         "community_liven": _exec_community_liven,
+        "community_create_group": _exec_community_create_group,
+        "community_deploy": _exec_community_deploy,
+        "community_publish": _exec_community_publish,
+        "community_club_invites": _exec_community_club_invites,
         "community_set_staff": _exec_community_set_staff,
         # ── Аккаунты ──────────────────────────────────────────────────────────
         "bulk_update_profile": _exec_bulk_update_profile,
@@ -7514,6 +7795,7 @@ def _build_dispatch() -> dict:
         "farm_create": _dispatch_farm_create,
         "farm_tend": _dispatch_farm_tend,
         "farm_transfer": _dispatch_farm_transfer,
+        "scheduled_fill": _dispatch_scheduled_fill,
         # ── Прочее ────────────────────────────────────────────────────────────
         "contacts_sync": _dispatch_contacts_sync,
         "contacts_push": _dispatch_contacts_push,
@@ -8723,13 +9005,21 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                 _dur_ms = int(duration_seconds * 1000)
                 _outcome = result.get("status", "success")
                 _comp_outcome = "success" if _outcome == "done" else _outcome
-                if _acc_ids_done:
+                if _acc_ids_done and _audit_outcome == "success":
                     for _tid in _acc_ids_done:
                         spawn(
                             _pe.record_telemetry(
                                 pool, int(_tid), owner_id, op_type, _audit_outcome, 0, _dur_ms
                             )
                         )
+                elif _acc_ids_done:
+                    # Partial/failed describe this operation's audit receipt,
+                    # not the selected accounts. Physics has never accepted
+                    # these values. Don't turn a local outcome into risk evidence.
+                    _reliability_metric(
+                        "infragram_op_physics_samples_omitted_total",
+                        len(_acc_ids_done), audit_outcome=_audit_outcome,
+                    )
                 spawn(
                     _ce.record(pool, owner_id, None, op_type, _comp_outcome, op_id)
                 )
@@ -9919,7 +10209,21 @@ async def _exec_mass_publish(
                 )
             except Exception as e:
                 log.warning("compliance_engine record (content_block) failed for op %d: %s", op_id, e)
-            return {"status": "failed", "summary": "🚫 Публикация заблокирована: запрещённый контент"}
+            # explain() — только оформление. Ошибка форматирования НЕ должна
+            # выкидывать из ветки blocked: общий except ниже гасил исключение
+            # и публикация запрещённого контента продолжалась.
+            reason = f"правило {_v.rule}"
+            try:
+                reason = f"{content_safety.explain(_v.rule)} (правило {_v.rule})"
+            except Exception:
+                pass
+            return {
+                "status": "failed",
+                "summary": (
+                    "🚫 Публикация заблокирована: запрещённый контент\n"
+                    f"Причина: {reason}"
+                ),
+            }
     except Exception as _cs_err:
         log.debug("_exec_mass_publish content_safety check failed: %s", _cs_err)
 
@@ -13303,7 +13607,6 @@ async def _exec_gp_bulk_apply(
         await release_accounts(claimed_ids)
 
 
-
 async def _exec_global_presence_bot(
     pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
 ) -> dict:
@@ -15483,359 +15786,6 @@ async def _write_strike_history(
     return False
 
 
-async def _exec_strike(
-    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
-) -> dict:
-    """Выполнить Strike-операцию через staggered_strike() из strike_engine.
-
-    Параметры params:
-      target        — username или ссылка (@channel или t.me/channel)
-      reason        — причина жалобы (spam/violence/fraud/csam/...)
-      preset        — пресет (content_spam/threat_real/fake_docs/...)
-      num_waves     — количество волн для plan_waves() (default 3)
-      account_ids   — конкретные id аккаунтов (опционально, если не указаны — авто)
-      label         — метка операции (опционально)
-    """
-    from services.strike_engine import (
-        StrikePlan,
-        staggered_strike,
-        format_strike_summary,
-        preflight_accounts,
-        plan_waves,
-    )
-    import time as _time
-
-    target = (params.get("target") or "").strip()
-    reason = params.get("reason", "spam")
-    preset = params.get("preset") or None
-    label = params.get("label") or f"queued_strike_{op_id}"
-    # mode: сначала из params (явно), потом из strike_access (настройки пользователя)
-    mode_from_params = params.get("mode", "")
-    # Настойчивая эскалация: давить по расписанию, пока цель не снята или пока не
-    # исчерпан лимит заходов. strike_chain — текущий номер захода (0 = первый).
-    persist = bool(params.get("persist"))
-    try:
-        strike_chain = max(0, int(params.get("strike_chain") or 0))
-    except (TypeError, ValueError):
-        strike_chain = 0
-
-    try:
-        num_waves = max(1, int(params.get("num_waves", 3)))
-    except (ValueError, TypeError):
-        num_waves = 3
-
-    account_ids: list[int] = []
-    for _x in params.get("account_ids") or []:
-        try:
-            account_ids.append(int(_x))
-        except (ValueError, TypeError):
-            log.warning("_exec_strike op=%d: invalid account_id=%r, skipped", op_id, _x)
-
-    # Явно выбранные владельцем SMTP-ящики (пусто = все активные). Решает, с каких
-    # ящиков уйдёт юридический вектор; owner_id в запросе ящиков скоупит, чужой id
-    # просто не выберется.
-    mailbox_ids: list[int] = []
-    for _m in params.get("mailbox_ids") or []:
-        try:
-            mailbox_ids.append(int(_m))
-        except (ValueError, TypeError):
-            log.warning("_exec_strike op=%d: invalid mailbox_id=%r, skipped", op_id, _m)
-
-    if not target:
-        return {"status": "failed", "summary": "⚠️ Жалобы: не указана цель"}
-
-    # ── Anti-detection (3A): не бить одну цель повторно в короткий интервал ────
-    # Повторные удары по одной цели за короткое время — детекшн-паттерн и лишний
-    # износ аккаунтов. is_strike_allowed матчит strike_history.target по тому же
-    # значению, что пишется после удара (r.target == сырой target). Настраивается
-    # min_restrike_hours (default 4ч), сознательный повтор — params.force=True.
-    if not params.get("force"):
-        try:
-            _min_restrike_h = int(params.get("min_restrike_hours", 4))
-        except (ValueError, TypeError):
-            _min_restrike_h = 4
-        if _min_restrike_h > 0:
-            from services.strike_engine import is_strike_allowed
-
-            if not await is_strike_allowed(pool, target, _min_restrike_h):
-                log.info(
-                    "_exec_strike op=%d: target=%s атакована в последние %dч — пропуск (anti-detect)",
-                    op_id, target, _min_restrike_h,
-                )
-                return {
-                    "status": "done",
-                    "ok": 0,
-                    "failed": 0,
-                    "skipped": True,
-                    "summary": (
-                        f"⏳ Цель <code>{target}</code> уже атакована в последние "
-                        f"{_min_restrike_h}ч — повтор пропущен для анти-детекции "
-                        f"и защиты аккаунтов. Для сознательного повтора включите force."
-                    ),
-                }
-
-    # ── Загрузить аккаунты через resource_selector (flood-aware + cooldown) ───
-    raw_accounts = await resource_selector.select_all_active(
-        pool,
-        owner_id,
-        include_ids=account_ids or None,
-        respect_cooldown=False,  # preflight_accounts делает свою cooldown проверку
-        action_type="strike",
-    )
-
-    # ВАЖНО (подход): отсутствие/недоступность TG-аккаунтов НЕ должно убивать
-    # операцию. Массовые in-app жалобы — самый слабый вектор; реально удаляет канал
-    # юридический вектор (письма abuse@/dmca@ Telegram, CSAM→NCMEC), а ему TG-
-    # аккаунты не нужны — только SMTP. Раньше три ранних `return failed` (нет
-    # аккаунтов / все в cooldown / все на прогреве) глушили операцию ДО юр-вектора,
-    # т.е. единственный работающий вектор не запускался. Теперь пустой viable
-    # допустим — ниже уйдём в legal-only, если настроен SMTP.
-    accounts_dicts = [dict(a) for a in (raw_accounts or [])]
-
-    # ── Pre-flight: фильтр cooldown + flood-state + сортировка ────────────────
-    viable = preflight_accounts(accounts_dicts)
-
-    # ── Warmup overlap guard: exclude accounts with active warmup plans ───────
-    try:
-        warming_ids: set[int] = set()
-        _warmup_rows = await pool.fetch(
-            "SELECT account_id FROM account_warmup_plans WHERE owner_id=$1 AND status='active'",
-            owner_id,
-        )
-        warming_ids = {r["account_id"] for r in _warmup_rows}
-        if warming_ids:
-            before_count = len(viable)
-            viable = [a for a in viable if a.get("id") not in warming_ids]
-            excluded = before_count - len(viable)
-            if excluded:
-                log.warning(
-                    "_exec_strike op=%d: excluded %d warmup accounts from strike",
-                    op_id,
-                    excluded,
-                )
-    except Exception:
-        log_exc_swallow(log, f"_exec_strike op={op_id}: warmup overlap check failed")
-
-    # ── Anti-detection (класс 7): риск-пульс ──────────────────────────────────
-    # Strike — самая баноопасная операция (жалоба через реальный аккаунт). Бить с
-    # аккаунта под недавним СЕРЬЁЗНЫМ ограничением (restriction_events) = быстрый
-    # хард-бан. preflight выше ловит cooldown/flood, но НЕ критические restriction-
-    # события с истёкшим cooldown. Общий гейт fail-open: все в карантине → НЕ
-    # обнуляем (лучше рискнуть, чем no-op). Тот же гейт, что уже в mass_report.
-    viable, _quar_skipped = await _filter_quarantined_accounts(pool, op_id, viable)
-    if _quar_skipped:
-        log.info(
-            "_exec_strike op=%d: пропущено %d аккаунтов под риск-пульсом",
-            op_id, _quar_skipped,
-        )
-
-    # ── Нет пригодных TG-аккаунтов → legal-only (не глушим операцию) ───────────
-    # Юридический вектор (письма abuse@/dmca@ Telegram, CSAM→NCMEC) аккаунтов не
-    # требует — и это ЕДИНСТВЕННЫЙ вектор, реально удаляющий канал. Запускаем его,
-    # если настроен хотя бы один SMTP-ящик; иначе честно сообщаем, что запускать
-    # нечего (ни аккаунтов, ни SMTP), а не тихо «готово, 0».
-    if not viable:
-        try:
-            if mailbox_ids:
-                _smtp_cnt = int(await pool.fetchval(
-                    "SELECT COUNT(*) FROM strike_email_accounts "
-                    "WHERE owner_id=$1 AND is_active=TRUE AND id = ANY($2::bigint[])",
-                    owner_id, mailbox_ids) or 0)
-            else:
-                _smtp_cnt = int(await pool.fetchval(
-                    "SELECT COUNT(*) FROM strike_email_accounts "
-                    "WHERE owner_id=$1 AND is_active=TRUE", owner_id) or 0)
-        except Exception:
-            _smtp_cnt = 0
-        if not _smtp_cnt:
-            return {
-                "status": "failed",
-                "summary": (
-                    "⚠️ Жалобы: нет ни пригодных аккаунтов, ни SMTP-ящиков. "
-                    "Подключите SMTP в настройках жалоб — юридические письма "
-                    "(abuse@/dmca@ Telegram) не требуют аккаунтов и это единственный "
-                    "вектор, который реально удаляет канал."
-                ),
-            }
-        log.info(
-            "_exec_strike op=%d: нет TG-аккаунтов для in-app вектора — legal-only (SMTP=%d)",
-            op_id, _smtp_cnt,
-        )
-
-    # ── Повтор этой же операции не бьёт второй жалобой с того же аккаунта ────
-    # Страйк идёт волнами с паузами 2–5 минут, то есть минутами десятками. За
-    # это окно операция легко возвращается в очередь: деплой (shutdown) или
-    # автоматический повтор по флуд-ошибке (max_retries=1 у этого типа). Без
-    # журнала исполнитель начинал с первой волны, и аккаунты, уже отправившие
-    # жалобу, отправляли её снова — а повторная жалоба с одного аккаунта по
-    # одной цели это злоупотребление репортом, то есть риск для аккаунта.
-    _struck = await completed_steps(pool, op_id)
-    if _struck:
-        _before = len(viable)
-        viable = [a for a in viable if int(a["id"]) not in _struck]
-        log.info(
-            "_exec_strike op=%d: повтор — %d аккаунтов уже отработали, в волны "
-            "идут %d из %d", op_id, len(_struck), len(viable), _before,
-        )
-
-    async def _journal_struck(acc_id: int) -> None:
-        """Отметить аккаунт, который реально отправил жалобу."""
-        await _journal_done(pool, op_id, int(acc_id), str(acc_id), "strike")
-
-    # ── Волны ─────────────────────────────────────────────────────────────────
-    waves = plan_waves(viable, num_waves=num_waves)
-
-    await _safe_execute(
-            pool,
-        "UPDATE operation_queue SET total_items=$1 WHERE id=$2",
-        len(viable),
-        op_id,
-    )
-
-    # Определяем режим: явный из params > настройки пользователя > "normal"
-    strike_mode = (
-        mode_from_params if mode_from_params in ("fast", "normal", "maximum") else None
-    )
-    if not strike_mode:
-        try:
-            _mode_row = await pool.fetchrow(
-                "SELECT mode FROM strike_access WHERE user_id=$1", owner_id
-            )
-            strike_mode = (_mode_row.get("mode") or "normal") if _mode_row else "normal"
-        except Exception as e:
-            log.warning('get_strike_plan_params: strike_mode lookup failed: %s', e)
-            strike_mode = "normal"
-
-    plan = StrikePlan(
-        targets=[target],
-        accounts=viable,
-        reason=reason,
-        preset=preset,
-        label=label,
-        # intel пустой: queued Strike не делает pre-recon.
-        # staggered_strike безопасно обрабатывает intel={} — каждый аккаунт
-        # самостоятельно вызывает GetFullChannel/GetHistory при выполнении.
-        intel={},
-        waves=waves,
-        started_at=_time.time(),
-        phase="recon",  # начальная фаза: strike_engine начнёт со сбора данных
-        mode=strike_mode,
-        owner_id=owner_id,
-        mailbox_ids=mailbox_ids,
-    )
-
-    # Progress callback: обновляет done_items в БД при переходе между волнами
-    # чтобы _progress_monitor мог отправлять уведомления 25/50/75%
-    _wave_done = 0
-
-    async def _strike_progress(phase: str, detail: str) -> None:
-        nonlocal _wave_done
-        if "wave" in phase.lower():
-            _wave_done += 1
-            pct_items = min(_wave_done * len(viable) // max(1, num_waves), len(viable))
-            try:
-                await pool.execute(
-                    "UPDATE operation_queue SET done_items=$1 WHERE id=$2",
-                    pct_items,
-                    op_id,
-                )
-            except Exception as e:
-                log.warning("strike progress update failed for op %d: %s", op_id, e)
-
-    try:
-        results = await staggered_strike(
-            plan, progress_cb=_strike_progress, pool=pool, op_id=op_id,
-            journal_cb=_journal_struck)
-    except Exception as e:
-        log.exception("op_worker _exec_strike #%d failed: %s", op_id, e)
-        return {
-            "status": "failed",
-            "summary": f"❌ Жалобы завершились с ошибкой: {str(e)[:200]}",
-        }
-
-    await _safe_execute(
-            pool,
-        "UPDATE operation_queue SET done_items=$1 WHERE id=$2",
-        len(viable),
-        op_id,
-    )
-
-    # ── Сохранение результатов в strike_history ───────────────────────────────
-    # Queued strike (_exec_strike) не использует _strike_bg_v2, поэтому история
-    # должна быть записана здесь — иначе результаты не видны в UI (History tab).
-    for r in results:
-        await _write_strike_history(pool, op_id, owner_id, reason, preset, r)
-
-    summary_text = format_strike_summary(results)
-    total_reported = sum(getattr(r, "peer_reported", 0) for r in results)
-    total_emails = sum(getattr(r, "emails_sent", 0) for r in results)
-    # Исход по ФАКТУ: не ушло НИ ОДНОЙ жалобы и НИ ОДНОГО письма = провал, а не
-    # «выполнено». (Крах staggered_strike уже отдаёт failed выше по except.)
-    # Письма учитываем отдельно: legal-only заход (без флота) шлёт только их.
-    _strike_did_anything = bool(total_reported or total_emails)
-
-    # ── Настойчивая эскалация: переповтор, пока цель не снята ──────────────────
-    # Реальные тейкдауны идут во времени: площадка/модерация реагирует не мгновенно.
-    # Логика зависит от того, был ли флот в этом заходе:
-    #   • с аккаунтами (можем верифицировать): продолжаем, только пока цель
-    #     ПОДТВЕРЖДЁННО жива (verified_down False); None не гоним — не жжём флот вслепую;
-    #   • legal-only (без аккаунтов): верификация невозможна, но это чистые письма —
-    #     давление продолжается до лимита заходов даже без подтверждения.
-    # Стоп всегда при подтверждённом снятии (verified_down True) или исчерпании лимита.
-    if persist:
-        _still_up = any(getattr(r, "verified_down", None) is False for r in results)
-        _confirmed_down = results and all(
-            getattr(r, "verified_down", None) is True for r in results)
-        # Legal-only заход (без аккаунтов) НЕ может верифицировать цель — там некому
-        # спросить у Telegram, жив ли канал (verified_down всегда None). Но это ЧИСТЫЕ
-        # письма: флот не жжётся, риска нет. Поэтому в legal-only режиме продолжаем
-        # давление до лимита заходов даже без подтверждения — юр-письма уходят каждый
-        # заход. С флотом же (можем верифицировать) сохраняем строгую логику: гоним
-        # только пока цель ПОДТВЕРЖДЁННО жива, не вслепую.
-        _legal_only = not viable
-        _keep_pressing = _still_up or (
-            _legal_only and not _confirmed_down)
-        if _confirmed_down:
-            summary_text += "\n\n🎯 <b>Цель снята — эскалация остановлена.</b>"
-        elif _keep_pressing and strike_chain + 1 < _MAX_STRIKE_CHAIN:
-            _cont_id = await _schedule_strike_continuation(
-                pool, owner_id, params, strike_chain + 1)
-            if _cont_id:
-                _how = ("юр-письма" if _legal_only else "давление")
-                summary_text += (
-                    f"\n\n🔁 <b>Настойчивая эскалация:</b> "
-                    f"{'цель не подтверждена снятой' if _legal_only else 'цель ещё жива'} — "
-                    f"следующий заход ({_how}) через ~{_STRIKE_CONTINUATION_HOURS}ч "
-                    f"(попытка {strike_chain + 2}/{_MAX_STRIKE_CHAIN})."
-                    + (" Проверить снятие без аккаунтов нельзя — письма идут до лимита."
-                       if _legal_only else "")
-                )
-        elif _keep_pressing:
-            summary_text += (
-                f"\n\n🔁 <b>Настойчивая эскалация исчерпана</b> "
-                f"({_MAX_STRIKE_CHAIN} заходов). "
-                + ("Юр-письма отправлены во всех заходах; проверьте цель и усильте "
-                   "пакетом жалобы (App Store/Google Play) вручную."
-                   if _legal_only else
-                   "Цель пока не заблокирована — усильте пакетом жалобы вручную.")
-            )
-
-    return {
-        "status": "done" if _strike_did_anything else "failed",
-        "target": target,
-        "waves_planned": num_waves,
-        "accounts_used": len(viable),
-        "total_reported": total_reported,
-        "emails_sent": total_emails,
-        "summary": (
-            (summary_text or f"⚡ Жалобы на {target} отправлены. Аккаунтов: {len(viable)}")
-            if _strike_did_anything else
-            f"⚠️ Жалобы на {target}: не отправлено ни одной жалобы и ни одного письма (0). "
-            "Операция не выполнена."
-        ),
-    }
-
-
 # Разбег между стартами ботов сетевой рассылки: одновременный залп по Telegram
 # с десятков токенов — верный способ собрать 429 на всех сразу.
 _NB_BOT_START_DELAY_S = 2.0
@@ -17977,166 +17927,6 @@ async def _exec_bulk_post_to_channel(
         await release_accounts(claimed_ids)
 
 
-async def _exec_bulk_update_profile(
-    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
-) -> dict:
-    """Обновление поля профиля на нескольких аккаунтах."""
-    import html as _html
-    from services import account_manager
-    from database import db as _db
-    from bot.utils.op_helpers import backoff, _progress_text
-
-    account_ids = [int(i) for i in (params.get("account_ids") or [])]
-    field = params.get("field", "")
-    value = params.get("value", "")
-    # Старые имена читаются тоже: операции, поставленные до переименования,
-    # уже лежат в очереди, и прогресс-бар им дописывать всё равно нужно.
-    chat_id = params.get("_progress_chat_id") or params.get("chat_id")
-    message_id = params.get("_progress_message_id") or params.get("message_id")
-
-    if not account_ids or not field or value == "":
-        return {"status": "failed", "reason": "Не указано field, value или account_ids"}
-
-    rows = await resource_selector.select_all_active(
-        pool, owner_id, include_ids=[int(_i) for _i in account_ids], min_trust_score=0.0, op_class="profile")
-    accounts = [dict(r) for r in rows]
-    if not accounts:
-        return {"status": "failed", "reason": "Аккаунты не найдены или неактивны"}
-
-    # Отказной захват: каждый аккаунт работает своей живой сессией.
-    claimed_ids = await try_claim_accounts([int(a["id"]) for a in accounts])
-    if not claimed_ids:
-        return {"status": "requeue",
-                "reason": "Все аккаунты заняты другой операцией — попробуйте позже"}
-    _busy = len(accounts) - len(claimed_ids)
-    accounts = [a for a in accounts if int(a["id"]) in set(claimed_ids)]
-
-    try:
-
-        total = len(accounts)
-        await _safe_execute(
-                pool,"UPDATE operation_queue SET total_items=$1 WHERE id=$2", total, op_id)
-
-        ok_list: list[str] = []
-        err_list: list[str] = []
-        attempt = 0
-
-        for i, acc in enumerate(accounts):
-            if await _is_cancelled(pool, op_id):
-                return {
-                    "status": "cancelled",
-                    "ok": len(ok_list),
-                    "failed": len(err_list),
-                    "summary": f"Отменено. Обновлено: {len(ok_list)}, ошибок: {len(err_list)}",
-                }
-
-            # str() ОБЯЗАТЕЛЕН: phone (а иногда и first_name) может прийти из БД
-            # ЧИСЛОМ, и html.escape(int) роняет «'int' object has no attribute
-            # 'replace'» — операция «оборвалась» на втором же аккаунте, хотя посты
-            # уже уходили (жалоба владельца: публикация/«Каналы (about)» падали).
-            label = _html.escape(str(acc.get("first_name") or acc.get("phone") or acc["id"]))
-            actual_value = f"{value}{i + 1}" if field == "username" else value
-
-            try:
-                if field == "username":
-                    result = await account_manager.update_account_username(
-                        acc["session_str"], actual_value, _acc=acc
-                    )
-                    if isinstance(result, dict) and result.get("banned"):
-                        await _db.deactivate_account(pool, acc["id"], "banned detected in bulk op")
-                        err_list.append(f"❌ {label}: забанен")
-                    elif isinstance(result, dict) and result.get("flood_wait"):
-                        err_list.append(f"⏳ {label}: flood_wait, пропущен")
-                        # Пауза Telegram за смену имени — самая длинная из
-                        # бытовых (часы, иногда сутки). Без записи аккаунт
-                        # выглядел отдохнувшим: следующая операция брала его
-                        # сразу и шла за новым штрафом.
-                        await _note_flood_penalty(
-                            pool, int(acc["id"]),
-                            result.get("flood_wait") or 0, "username", op_id)
-                    elif result and not isinstance(result, dict):
-                        err_list.append(f"❌ {label}: {_html.escape(str(result)[:50])}")
-                    else:
-                        ok_list.append(f"✅ {label}: @{_html.escape(actual_value)}")
-                else:
-                    result = await account_manager.update_profile(
-                        acc["session_str"], **{field: value}, _acc=acc
-                    )
-                    if isinstance(result, dict) and result.get("banned"):
-                        await _db.deactivate_account(pool, acc["id"], "banned detected in bulk op")
-                        err_list.append(f"❌ {label}: забанен")
-                    elif isinstance(result, dict) and result.get("flood_wait"):
-                        err_list.append(f"⏳ {label}: flood_wait, пропущен")
-                        # То же, что и у username: пауза назначена АККАУНТУ,
-                        # а не полю, и о ней должен знать весь флот.
-                        await _note_flood_penalty(
-                            pool, int(acc["id"]),
-                            result.get("flood_wait") or 0, "profile", op_id)
-                    elif result:
-                        ok_list.append(f"✅ {label}")
-                    else:
-                        err_list.append(f"❌ {label}: ошибка")
-            except asyncio.CancelledError:
-                raise
-            except Exception as e:
-                err_list.append(f"❌ {label}: {str(e)[:50]}")
-
-            await _safe_execute(
-                    pool,"UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
-
-            if chat_id and message_id:
-                try:
-                    await bot.edit_message_text(
-                        _progress_text(
-                            "Обновляю профили...",
-                            i + 1, total, len(ok_list), len(err_list),
-                        ),
-                        chat_id=chat_id,
-                        message_id=message_id,
-                        parse_mode="HTML",
-                    )
-                except Exception as e:
-                    log_exc_swallow(log, f"bulk_update_profile progress message edit failed: {e}")
-
-            if attempt >= 4:
-                attempt = 0
-            else:
-                attempt += 1
-            await asyncio.sleep(backoff(attempt, base=2.0, cap=30.0))
-
-        lines = [f"✏️ <b>Обновление {field}</b>\n"] + ok_list + err_list
-        final_text = "\n".join(lines)
-
-        if chat_id and message_id:
-            try:
-                from aiogram.utils.keyboard import InlineKeyboardBuilder
-                from bot.callbacks import BmCb
-
-                kb = InlineKeyboardBuilder()
-                kb.button(
-                    text="\U0001f4cb Детали операции",
-                    callback_data=BmCb(action="op_detail", op_id=op_id),
-                )
-                await bot.edit_message_text(
-                    final_text,
-                    chat_id=chat_id,
-                    message_id=message_id,
-                    parse_mode="HTML",
-                    reply_markup=kb.as_markup(),
-                )
-            except Exception as e:
-                log_exc_swallow(log, f"bulk_update_profile final message edit failed: {e}")
-
-        return {
-            "status": "done",
-            "ok": len(ok_list),
-            "failed": len(err_list),
-            "summary": final_text[:500],
-        }
-    finally:
-        await release_accounts(claimed_ids)
-
-
 # op воркера bulk_chan_exec → подпись в итоге. Единый список допустимых op.
 _CHAN_EXEC_OPS = {
     "chan_uname": "🔤 Username",
@@ -19175,7 +18965,10 @@ async def _exec_check_accounts_health(
     # которые в этот момент ведут другую операцию или прогрев — две сессии
     # на одном auth-key дают AUTH_KEY_DUPLICATED и убивают сессию.
     # Освобождение — централизованно в finally _run_op_task по op_id.
+    candidate_accounts = len(accounts)
     accounts = await _claim_available_accounts(op_id, accounts, owner_id)
+    not_claimed = candidate_accounts - len(accounts)
+    lease_receipt = {"candidate_accounts": candidate_accounts, "not_claimed": not_claimed}
     if not accounts:
         return {"status": "requeue",
                 "summary": "⏳ Все аккаунты заняты другими операциями — попробуйте позже"}
@@ -19211,7 +19004,8 @@ async def _exec_check_accounts_health(
     reactivated = 0
     errors = 0
     # Несостоявшиеся проверки не меняют состояние плиток.
-    unchanged = superseded = n_rejected
+    superseded = n_rejected
+    unchanged = n_rejected + not_claimed
     save_unavailable = 0
     # Разбивка спам-блока на временный/вечный (из spambot-ответа), чтобы
     # результат проверки показывал их раздельно — как отдельные счётчики/папки
@@ -19256,11 +19050,16 @@ async def _exec_check_accounts_health(
     attempt_ended = False
     admission_unavailable = False
     probed = 0
+    confirmed_ok = 0
     confirmed_probe_journal_entries = 0
+    # A known restriction/authorization finding is a completed observation.
+    # Keep the vocabulary canonical; do not reinterpret it as eligibility.
+    observed_statuses = _acc_status.DEAD_STATUSES | {"active", "cooldown"}
 
     async def _check_one(idx: int, acc: dict, current_account: bool) -> None:
         nonlocal errors, deactivated, reactivated, unchanged, superseded, save_unavailable
-        nonlocal spamblock_temp, spamblock_perm, attempt_ended, probed, confirmed_probe_journal_entries
+        nonlocal spamblock_temp, spamblock_perm, attempt_ended, probed
+        nonlocal confirmed_ok, confirmed_probe_journal_entries
         if not current_account:
             # No connection was made. Advance the settled-step counter and
             # record an explicit skip, but never persist a verdict for it.
@@ -19354,6 +19153,11 @@ async def _exec_check_accounts_health(
             # not a probe, and a missing acknowledgement is not confirmation.
             if written.outcome == "current" and not busy:
                 confirmed_probe_journal_entries += 1
+                # A successful check is a confirmed observation, not a claim
+                # that the account is healthy. Unknown/no-session results still
+                # belong in the journal but cannot inflate the success count.
+                if status in observed_statuses:
+                    confirmed_ok += 1
             reactivated += written.reactivated
             deactivated += mode == "auth"
             unchanged += mode == "observe" or (mode == "weak" and not written.reactivated)
@@ -19403,18 +19207,21 @@ async def _exec_check_accounts_health(
                 ready.append(lane)
 
     await asyncio.gather(*(_lane_worker() for _ in range(parallel)))
+    omitted_note = (f"\n⏸ Не допущены к проверке: {not_claimed} из {candidate_accounts} — не получили аренду в этой попытке."
+                    if not_claimed else "")
     if cancelled:
         return {
             "status": "cancelled",
             "checked": probed,
-            "summary": f"Отменено. Проверено: {probed}/{n}",
+            "summary": f"Отменено. Проверено: {probed}/{n}" + omitted_note,
+            **lease_receipt,
         }
 
     if attempt_ended:
         await _verdict_store.settle_deferred_intent(pool, op_id, owner_id, _WORKER_ID, claimed_at)
-        return {"status": "partial", "checked": probed, "ok": probed, "failed": 0,
+        return {"status": "partial", "checked": probed, "ok": confirmed_ok, "failed": 0,
                 "summary": "Попытка проверки перестала быть текущей",
-                "reason": "Попытка проверки перестала быть текущей"}
+                "reason": "Попытка проверки перестала быть текущей", **lease_receipt}
 
     if admission_unavailable:
         reason = "Не удалось подтвердить допуск; новые подключения остановлены"
@@ -19424,11 +19231,11 @@ async def _exec_check_accounts_health(
         )
         if save_unavailable:
             summary += f"\nПодтверждение сохранения не получено: {save_unavailable}."
-        return {"status": "partial", "checked": probed, "ok": probed, "failed": 0,
+        return {"status": "partial", "checked": probed, "ok": confirmed_ok, "failed": 0,
                 "superseded": superseded,
                 "save_unavailable": save_unavailable, "status_counts": status_counts,
                 "confirmed_probe_journal_entries": confirmed_probe_journal_entries,
-                "reason": reason, "summary": summary}
+                "reason": reason, "summary": summary, **lease_receipt}
 
     # Вся раскладка — ОДНОЙ строкой и в порядке важности, а не по алфавиту
     # кодов. Плашка исхода показывает первые строки итога; при раскладке
@@ -19453,7 +19260,7 @@ async def _exec_check_accounts_health(
     deact_note = f"\n🔒 Деактивировано: {deactivated}" if deactivated else ""
     react_note = f"\n🔄 Восстановлено: {reactivated}" if reactivated else ""
     summary = (f"🔍 Проверено {probed} аккаунтов\n" + " · ".join(parts)
-               + unchanged_note + deact_note + react_note)
+               + omitted_note + unchanged_note + deact_note + react_note)
 
     # Preserve the whole current active owner cohort: its history is used
     # for fleet-wide charts, even when this check selected only one account.
@@ -19479,9 +19286,12 @@ async def _exec_check_accounts_health(
             summary += "\nℹ️ Обновление истории здоровья не подтверждено."
 
     return {
-        "status": "partial" if superseded or save_unavailable or status_counts.get("session_busy") else "done",
+        "status": "partial" if (not_claimed or superseded or save_unavailable
+                                or status_counts.get("session_busy")
+                                or confirmed_ok + errors < probed) else "done",
+        **lease_receipt,
         "checked": probed,
-        "ok": probed - errors - superseded if probed else probed,
+        "ok": confirmed_ok,
         "failed": errors,
         "superseded": superseded,
         "save_unavailable": save_unavailable,
@@ -20836,9 +20646,26 @@ async def _exec_reclassify_channels(
     claimed_set = set(claimed_ids)
     accounts = [a for a in accounts if int(a["id"]) in claimed_set]
 
+    # Каждая запись прогресса от диспетчера требует ТЕКУЩЕЙ попытки (владелец,
+    # исполнитель, момент захвата), а не только применение итогов каталога.
+    # Опоздавшее чтение прежней попытки не должно накручивать счётчики той,
+    # что её сменила. Прямые внутренние вызовы без захвата идут прежним путём;
+    # лишних запросов и внешних вызовов здесь нет.
+    progress_where = " WHERE id=$2"
+    progress_args = (op_id,)
+    if claimed_at is not None:
+        progress_where += (
+            " AND owner_id=$3 AND claimed_by=$4 AND started_at=$5"
+            " AND op_type='reclassify_channels' AND status='running'"
+            " AND NOT COALESCE(pause_requested,FALSE) AND NOT COALESCE(requires_approval,FALSE)"
+            " AND (scheduled_for IS NULL OR scheduled_for<=now())"
+        )
+        progress_args = (op_id, owner_id, _WORKER_ID, claimed_at)
+
     try:
         n = len(accounts)
-        await _safe_execute(pool, "UPDATE operation_queue SET total_items=$1 WHERE id=$2", n, op_id)
+        await _safe_execute(
+            pool, "UPDATE operation_queue SET total_items=$1" + progress_where, n, *progress_args)
 
         # channel_id → ранг роли по всем аккаунтам: 0=участник, 1=админ, 2=создатель
         rank_map: dict[int, int] = {}
@@ -20897,7 +20724,8 @@ async def _exec_reclassify_channels(
                 incomplete = True
                 log.warning("_exec_reclassify_channels acc=%s: %s", acc.get("id"), exc)
             checked += 1
-            await _safe_execute(pool, "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
+            await _safe_execute(
+                pool, "UPDATE operation_queue SET done_items=done_items+$1" + progress_where, 1, *progress_args)
             if idx < n - 1:
                 await session_simulator.short_pause(1.0, 2.5)
 
@@ -20921,10 +20749,12 @@ async def _exec_reclassify_channels(
         #
         # Досчитываем его прямым GetFullChannel по тем каналам, о которых обход
         # промолчал: одно подключение на аккаунт, с паузами и потолком.
-        counted = 0
+        counted = counts_unchanged = counts_missing_card = counts_unwritten = 0
+        count_read_failed = count_write_failed = False
         _crows = []
         _need_count = [cid for cid, m in meta_map.items() if not m.get("members")]
         if _need_count and accounts:
+            _count_requested = set(_need_count)
             _acc0 = accounts[0]
             try:
                 _full = await account_manager.get_channels_full_info(
@@ -20932,11 +20762,12 @@ async def _exec_reclassify_channels(
                     limit=_MEMBERS_REFRESH_CAP,
                 )
             except Exception as _fexc:
-                log.warning("_exec_reclassify_channels: счётчики не собраны: %s", _fexc)
+                count_read_failed = local_failures = True
+                log.warning("_exec_reclassify_channels: счётчики не собраны: %s", type(_fexc).__name__)
                 _full = {}
             _crows = [(int(cid), int(info.get("members_count") or 0))
                       for cid, info in (_full or {}).items()
-                      if cid in meta_map and int(info.get("members_count") or 0) > 0]
+                      if cid in _count_requested and int(info.get("members_count") or 0) > 0]
 
         if claimed_at is not None:
             try:
@@ -21003,16 +20834,33 @@ async def _exec_reclassify_channels(
 
         if _crows:
             try:
-                changes = await pool.execute(
-                    """UPDATE managed_channels AS c SET members_count=i.members_count
-                       FROM unnest($2::bigint[], $3::int[]) AS i(channel_id, members_count)
-                       WHERE c.owner_id=$1 AND c.channel_id=i.channel_id
-                         AND c.members_count IS DISTINCT FROM i.members_count""",
+                receipt = await pool.fetchrow(
+                    """WITH owned_counts AS MATERIALIZED (
+                           SELECT c.channel_id, c.members_count AS saved,
+                                  i.members_count AS observed
+                           FROM unnest($2::bigint[], $3::int[]) AS i(channel_id, members_count)
+                           JOIN managed_channels AS c ON c.owner_id=$1 AND c.channel_id=i.channel_id
+                           ORDER BY c.channel_id
+                           FOR NO KEY UPDATE OF c
+                       ), updated AS (
+                           UPDATE managed_channels AS c SET members_count=i.observed
+                           FROM owned_counts AS i
+                           WHERE c.owner_id=$1 AND c.channel_id=i.channel_id
+                             AND i.saved IS DISTINCT FROM i.observed
+                           RETURNING c.channel_id, c.members_count
+                       )
+                       SELECT count(*) AS matched,
+                              count(*) FILTER (WHERE i.saved=i.observed) AS unchanged,
+                              count(*) FILTER (WHERE u.members_count=i.observed) AS updated
+                       FROM owned_counts AS i LEFT JOIN updated AS u USING (channel_id)""",
                     owner_id, *zip(*_crows),
                 )
-                counted = int(changes.split()[-1])
+                counts_unchanged = receipt["unchanged"]
+                counted = receipt["updated"]
+                counts_missing_card = len(_crows) - receipt["matched"]
+                counts_unwritten = receipt["matched"] - counts_unchanged - counted
             except Exception as _cexc:
-                local_failures = True
+                count_write_failed = local_failures = True
                 log.warning("_exec_reclassify_channels: счётчики не записаны: %s", type(_cexc).__name__)
 
         # Проставляем роль по подтверждённым каналам.
@@ -21086,21 +20934,24 @@ async def _exec_reclassify_channels(
         kept = len(owned_ids)
         err_note = f"\n⚠️ Сессий с ошибкой: {errors}" if errors else ""
         upd_note = f"\n🔄 Обновлено карточек: {refreshed}" if refreshed else ""
-        # Счётчики называем отдельно: раньше «Обновлено карточек» включало и
-        # каналы, у которых число участников осталось старым, — отчёт обещал
-        # больше, чем было сделано.
-        cnt_note = f"\n👥 Пересчитано участников: {counted}" if counted else ""
-        if _need_count and not _crows:
-            cnt_note = "\n👥 Не получено подтверждённых чисел участников для каталога"
-        elif _need_count and not counted:
-            # Числа пришли, но ни одно не разошлось с сохранённым: запись идёт
-            # по `IS DISTINCT FROM`, то есть ноль здесь значит «всё и так
-            # совпадало». МОЛЧАТЬ об этом нельзя: отчёт без строки про
-            # участников читается как «пересчёт не делался», и владелец
-            # запускает проверку каталога второй раз ради числа, которое уже
-            # подтверждено.
-            cnt_note = ("\n👥 Число участников не обновилось: "
-                        "подтверждённые числа совпали с сохранёнными")
+        # Различаем исходы по числу участников: число не получено из
+        # Telegram, карточки владельца нет, подтверждённое число уже
+        # сохранено, запись в карточку подтверждена базой. Ноль строк в
+        # `UPDATE` больше не значит «всё совпало»: строка могла не найтись.
+        cnt_note = f"\n👥 Каналов и чатов с обновлённым числом участников: {counted}" if counted else ""
+        counts_unconfirmed = len(_need_count) - len(_crows)
+        if count_read_failed:
+            cnt_note += "\n👥 Проверка числа участников не завершена"
+        elif counts_unconfirmed:
+            cnt_note += f"\n👥 Каналов и чатов без подтверждённого числа участников: {counts_unconfirmed}"
+        if count_write_failed:
+            cnt_note += "\n⚠️ Запись числа участников не подтверждена"
+        if counts_unchanged:
+            cnt_note += f"\n👥 Подтверждённое число уже сохранено: {counts_unchanged}"
+        if counts_missing_card:
+            cnt_note += f"\n⚠️ Не найдены карточки для записи числа участников: {counts_missing_card}"
+        if counts_unwritten:
+            cnt_note += f"\n⚠️ Число участников не записано в карточки: {counts_unwritten}"
         skipped_roles = len(member_candidates) - len(foreign_ids)
         guard_note = (f"\n🛡 Недостаточно данных о ролях: {skipped_roles}; карточки сохранены"
                       if skipped_roles else "")
@@ -21112,7 +20963,9 @@ async def _exec_reclassify_channels(
             guard_note += "\n⚠️ Часть изменений каталога не подтверждена"
         primary = (f"🚫 Убрано карточек: {removed}" if prune
                    else f"🚫 Помечено карточек: {marked}")
-        partial = incomplete or bool(skipped_roles) or local_failures
+        partial = incomplete or bool(skipped_roles) or local_failures or bool(
+            counts_unconfirmed or counts_missing_card or counts_unwritten
+        )
         summary = (("⚠️ Каталог обновлён частично" if partial else "✅ Каталог проверен")
                    + f"\n👑 Подтверждены права: {kept}\n{primary}"
                    + upd_note + cnt_note + guard_note + err_note)
@@ -21125,6 +20978,9 @@ async def _exec_reclassify_channels(
             "foreign_removed": removed,
             "refreshed": refreshed,
             "members_refreshed": counted,
+            "members_unchanged": counts_unchanged,
+            "members_missing_card": counts_missing_card,
+            "members_unwritten": counts_unwritten,
             "summary": summary,
         }
     finally:
@@ -21709,6 +21565,227 @@ async def _exec_community_add_channel(
             "fail": failed_names, "unmarked": unmarked, "summary": _summary}
 
 
+def _community_hooks(pool: asyncpg.Pool, op_id: int):
+    """Связь движка Community Builder с очередью: отмена из БАЗЫ, прогресс,
+    общий счёт целей и пауза, которая замечает «Отменить»."""
+    from services import community_builder as cb
+
+    async def _progress(n: int) -> None:
+        await _mark_progress(pool, op_id, n)
+
+    async def _total(n: int) -> None:
+        await _declare_total_items(pool, op_id, n)
+
+    async def _cancelled() -> bool:
+        return await _is_cancelled(pool, op_id)
+
+    async def _pause(sec: float):
+        return await cancellable_pause(pool, op_id, sec, where="community")
+
+    return cb.Hooks(is_cancelled=_cancelled, progress=_progress,
+                    declare_total=_total, pause=_pause)
+
+
+async def _community_tg():
+    """Bot API основного бота — тот же, что держит «Охрану чатов» в группе."""
+    from config import BOT_TOKEN
+    from services import community_builder as cb
+    sess = aiohttp.ClientSession()
+    return sess, cb.BotApiTelegram(sess, BOT_TOKEN)
+
+
+async def _exec_community_create_group(
+    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
+) -> dict:
+    """Community Builder: создать супергруппу-форум аккаунтом владельца, ввести
+    основной бот администратором и привязать сообщество по шаблону.
+
+    Необратимое создание отмечается строкой cb_create_receipts ДО вызова
+    Telegram (см. services/community_builder); повтор после обрыва второй группы
+    не делает. После создания ставит в очередь развёртывание (community_deploy),
+    чей журнал cb_deploy_items уже держит идемпотентность тем и сообщений."""
+    from services import account_manager
+    from services import community_builder as cb
+    from services import community_templates as ct
+    from services import community_i18n as ci
+    from services import community_translate as ctr
+    from services import community_society as soc
+    from services import operation_bus
+    from services import brand_injection
+
+    template_key = str(params.get("template_key") or "infragram_society")
+    lang = ci.norm_lang(params.get("lang"))
+    title = str(params.get("title") or "").strip()[:ct.MAX_CHAT_TITLE]
+    about = str(params.get("description") or "").strip()[:ct.MAX_CHAT_DESCRIPTION]
+    want_acc = params.get("account_id")
+
+    receipt = await cb.create_receipt(pool, op_id)
+    if receipt and receipt.get("status") == "created" and receipt.get("community_id"):
+        # Повтор уже успешной операции: группа есть, добиваем только очередь
+        # развёртывания (её постановка идемпотентна по времени).
+        await operation_bus.submit(pool, owner_id, "community_deploy",
+                                   {"community_id": int(receipt["community_id"])})
+        return {"status": "done", "ok": 1,
+                "summary": "🏛 Группа уже создана, развёртывание в очереди"}
+    if receipt and not receipt.get("tg_chat_id"):
+        # Строка 'creating' без chat_id — обрыв между вызовом и записью. Была ли
+        # группа создана, неизвестно; второй раз не создаём.
+        return {"status": "failed", "failed": 1,
+                "summary": "🏛 Создание группы было прервано. Проверьте список групп в Telegram "
+                           "и запустите создание заново, если группы нет."}
+
+    # Шаблон (при необходимости переведённый на язык сообщества) готовим ДО
+    # создания группы: сбой перевода не должен оставить пустую группу.
+    tpl = await cb.get_template(pool, owner_id, template_key)
+    if not tpl:
+        return {"status": "failed", "failed": 1, "summary": "⚠️ Шаблон сообщества не найден"}
+    config = None
+    if lang and ci.community_lang(tpl) != lang:
+        try:
+            config = await ctr.translate_template(pool, owner_id, tpl, lang)
+        except ct.ConfigError as e:
+            return {"status": "failed", "failed": 1, "summary": f"⚠️ Перевод шаблона: {e}"}
+    cfg = ct.validate_config(config or tpl)
+    if not title:
+        title = cfg["group"]["title"] or "Сообщество"
+
+    # Аккаунт владельца: выбранный или здоровый из его пула (карантин уважаем).
+    accounts = await resource_selector.select_all_active(
+        pool, owner_id, include_ids=[int(want_acc)] if want_acc else None,
+        action_type="create_channel", respect_quarantine=True)
+    if not accounts:
+        return {"status": "failed", "failed": 1,
+                "summary": "⚠️ Нет доступного аккаунта для создания группы. "
+                           "Добавьте аккаунт или снимите карантин и повторите."}
+    claimed = await try_claim_accounts([int(a["id"]) for a in accounts])
+    acc = next((dict(a) for a in accounts if int(a["id"]) in set(claimed)), None)
+    if not acc:
+        return {"status": "requeue", "summary": "Аккаунт занят другой операцией — повторю позже"}
+
+    sess, tg = await _community_tg()
+    try:
+        from config import BOT_TOKEN
+        bot_id = int(str(BOT_TOKEN).split(":", 1)[0])
+        try:
+            me = await tg.call("getMe")
+            bot_username = me.get("username") or ""
+        except cb.TgError:
+            bot_username = ""
+        if not bot_username:
+            return {"status": "failed", "failed": 1, "summary": "⚠️ Не удалось определить бота Infragram"}
+
+        # Отметка создания ДО необратимого вызова.
+        if not await cb.claim_create(pool, op_id, owner_id, int(acc["id"]), title):
+            return {"status": "failed", "failed": 1, "summary": "🏛 Создание уже выполняется"}
+        # Полоса из четырёх шагов: группа → форум и бот-админ → привязка →
+        # очередь развёртывания. Создание идёт через несколько RPC Telegram и
+        # занимает время — без движущейся полосы владелец не отличит работу от
+        # зависания (см. _mark_progress).
+        await _safe_execute(
+            pool, "UPDATE operation_queue SET total_items=$1 WHERE id=$2", 4, op_id,
+            log_ctx=f"[cb_create_group op={op_id}]")
+        try:
+            brand = await brand_injection.is_user_free_tier(pool, owner_id)
+        except Exception:
+            brand = False
+        res = await account_manager.create_forum_supergroup(
+            acc["session_str"], title, about=about, _acc=acc, brand_promo=brand)
+        chat_id = res.get("channel_id") if isinstance(res, dict) else None
+        if not chat_id or res.get("error"):
+            await cb.settle_create(pool, op_id, error=str((res or {}).get("error") or "группа не создана"))
+            return {"status": "failed", "failed": 1,
+                    "summary": f"⚠️ Группа не создана: {str((res or {}).get('error') or 'ошибка Telegram')[:120]}"}
+        # Супергруппа Telegram хранится как -100<channel_id> в Bot API.
+        tg_chat_id = int(f"-100{chat_id}")
+        await cb.settle_create(pool, op_id, tg_chat_id=tg_chat_id)
+        await _mark_progress(pool, op_id, 1)
+
+        if not res.get("forum"):
+            # Форум не включился — без тем развернуть сообщество нельзя.
+            await cb.settle_create(pool, op_id, tg_chat_id=tg_chat_id,
+                                   error="форум-режим не включился")
+            return {"status": "partial", "ok": 1, "failed": 1,
+                    "summary": "🏛 Группа создана, но «Темы» не включились. Включите их в настройках "
+                               "группы вручную, затем привяжите группу через «Проверить группу»."}
+
+        admin = await account_manager.add_bot_as_forum_admin(
+            acc["session_str"], chat_id, bot_username, _acc=acc)
+        if not admin.get("ok"):
+            await cb.settle_create(pool, op_id, tg_chat_id=tg_chat_id,
+                                   error="бот не стал админом: " + str(admin.get("error"))[:120])
+            return {"status": "partial", "ok": 1, "failed": 1,
+                    "summary": "🏛 Группа создана, но бот не получил права администратора "
+                               f"({str(admin.get('error'))[:80]}). Выдайте их вручную и привяжите группу."}
+        await _mark_progress(pool, op_id, 2)
+
+        chat_info = {"title": title, "description": about, "is_forum": True,
+                     "created_by": "community_builder", "account_id": int(acc["id"])}
+        com = await cb.create_community(pool, owner_id, tg_chat_id, template_key,
+                                        chat_info=chat_info,
+                                        overrides={"title": title, "description": about or None},
+                                        config=config)
+        await soc.kb_seed_from_config(pool, com["id"], com["config"])
+        await cb.settle_create(pool, op_id, tg_chat_id=tg_chat_id, community_id=int(com["id"]))
+        await _mark_progress(pool, op_id, 3)
+        await operation_bus.submit(pool, owner_id, "community_deploy", {"community_id": int(com["id"])})
+        await _mark_progress(pool, op_id, 4)
+        return {"status": "done", "ok": 1, "community_id": int(com["id"]),
+                "summary": f"🏛 Группа «{title}» создана, бот — администратор, развёртывание в очереди"}
+    finally:
+        await sess.close()
+        await release_accounts([int(acc["id"])])
+
+
+async def _exec_community_deploy(
+    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
+) -> dict:
+    """Community Builder: развернуть/обновить инфраструктуру сообщества.
+
+    Идемпотентность держит журнал `cb_deploy_items` (ключ элемента + отпечаток
+    содержимого, занятие ключа ДО создания) — см. services/community_builder."""
+    from services import community_builder as cb
+    try:
+        community_id = int(params.get("community_id"))
+    except (TypeError, ValueError):
+        return {"status": "failed", "summary": "⚠️ Сообщество: не указан id"}
+    sess, tg = await _community_tg()
+    try:
+        from config import BOT_TOKEN
+        bot_id = int(str(BOT_TOKEN).split(":", 1)[0])
+        return await cb.run_deploy(
+            pool, tg, owner_id=owner_id, community_id=community_id, op_id=op_id,
+            bot_id=bot_id, hooks=_community_hooks(pool, op_id),
+            only=params.get("only") or None, force_keys=params.get("force_keys") or None)
+    finally:
+        await sess.close()
+
+
+async def _exec_community_publish(
+    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
+) -> dict:
+    """Публикация материала сообщества; отметка «опубликовано» — до отправки."""
+    from services import community_builder as cb
+    sess, tg = await _community_tg()
+    try:
+        return await cb.run_publish(pool, tg, owner_id=owner_id, params=params,
+                                    hooks=_community_hooks(pool, op_id))
+    finally:
+        await sess.close()
+
+
+async def _exec_community_club_invites(
+    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
+) -> dict:
+    """Персональные приглашения в закрытый клуб; строка приглашения — до ссылки."""
+    from services import community_builder as cb
+    sess, tg = await _community_tg()
+    try:
+        return await cb.run_club_invites(pool, tg, owner_id=owner_id, params=params,
+                                         hooks=_community_hooks(pool, op_id))
+    finally:
+        await sess.close()
+
+
 async def _node_members_already(pool, node_id: int) -> list[int]:
     """Кто в ноде УЖЕ состоит. Дверь идемпотентности оживления ноды.
 
@@ -22078,6 +22155,8 @@ async def _exec_promote_all_admins(
         _why_ru = {
             "not_participant": "аккаунт не состоит в канале — сначала вступление",
             "no_add_admins": "у аккаунта-владельца нет права «Назначать админов»",
+            "rights_forbidden": "аккаунт-владелец не может передать эти права — "
+                                "админ выдаёт только те права, что есть у него самого",
             "admins_too_much": "у канала закончились места админа (лимит Telegram)",
             "flood": "Telegram попросил паузу",
         }
@@ -22133,7 +22212,7 @@ async def _exec_promote_all_admins(
                     "VALUES($1,$2,$3,'error',$4)", op_id, idx + 1, _target, _txt)
                 # Дальше этот отказ повторится у всех остальных — не жжём
                 # запросы промоутера, а честно говорим, сколько не дошло.
-                if _why in ("no_add_admins", "admins_too_much", "flood"):
+                if _why in ("no_add_admins", "rights_forbidden", "admins_too_much", "flood"):
                     _stop_reason = _txt
 
             await _safe_execute(
@@ -22159,418 +22238,6 @@ async def _exec_promote_all_admins(
 
 
 # ── Накрутка: просмотры, реакции, сторис ─────────────────────────────────────
-
-async def _record_boost_flood(pool: asyncpg.Pool, acc_id: int, err: str, op_id: int) -> None:
-    """Если ошибка аккаунта — FloodWait, выставить cooldown через flood_engine.
-
-    Без этого аккаунт остаётся с cooldown_until=NULL и будет выбран следующей
-    накруткой повторно → повторный флуд → риск бана. Записываем штраф один раз
-    на аккаунт при флуде.
-    """
-    if "flood" not in (err or "").lower():
-        return
-    try:
-        from services import boost_engine, flood_engine
-        wait = boost_engine.extract_flood_wait(None, err) or 60
-        await flood_engine.record_flood(
-            pool, int(acc_id), wait, action_type="boost", operation_id=op_id
-        )
-    except Exception:
-        log.debug("boost flood record failed acc=%s", acc_id)
-
-
-# Растянуть накрутку по времени (настройка экрана «Накрутка»): N аккаунтов,
-# отработавших пост за пару минут, — залп, по которому накрутку и видно;
-# живая аудитория приходит рассеянно. Допустимые окна — как на экране.
-BOOST_SPREAD_MINUTES = (0, 30, 60, 180, 360)
-
-
-def boost_spread_minutes(params: dict) -> int:
-    try:
-        m = int(params.get("spread_minutes") or 0)
-    except (TypeError, ValueError):
-        return 0
-    return m if m in BOOST_SPREAD_MINUTES else 0
-
-
-async def _boost_gap_pause(
-    pool, op_id: int, delay: float, spread_min: int, total: int, where: str,
-) -> None:
-    """Пауза между аккаунтами накрутки.
-
-    `delay` — обычная пауза, уже растянутая губернатором (считает вызывающий).
-    Без растяжки — она и есть пауза. С растяжкой — окно делится
-    на промежутки между аккаунтами с разбросом ±40%, но не короче обычной
-    паузы. Длинная пауза обязана слышать «Отменить», поэтому только через
-    cancellable_pause: следом идёт виток цикла, он начинается с проверки отмены.
-    """
-    if spread_min > 0 and total > 1:
-        gap = spread_min * 60.0 / (total - 1) * random.uniform(0.6, 1.4)
-        delay = max(delay, gap)
-        await cancellable_pause(pool, op_id, delay, where)
-        return
-    await asyncio.sleep(delay)
-
-
-async def _exec_boost_views(
-    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
-) -> dict:
-    """Накрутка просмотров: каждый аккаунт вызывает GetMessagesViewsRequest."""
-    from services import boost_engine
-
-    channel = params.get("channel", "")
-    msg_ids = [int(i) for i in (params.get("msg_ids") or [])]
-    account_ids = [int(i) for i in (params.get("account_ids") or [])]
-
-    if not channel or not msg_ids or not account_ids:
-        return {"status": "failed", "summary": "⚠️ Неполные параметры boost_views"}
-
-    accounts = await resource_selector.select_all_active(
-        pool, owner_id, include_ids=[int(_i) for _i in account_ids], min_trust_score=0.0, op_class="read")
-    if not accounts:
-        return {"status": "failed", "summary": await _no_accounts_summary(
-            pool, owner_id, "read", account_ids)}
-
-    # Захват под живые сессии: без него операция подключала бы аккаунты,
-    # которые в этот момент ведут другую операцию или прогрев — две сессии
-    # на одном auth-key дают AUTH_KEY_DUPLICATED и убивают сессию.
-    # Освобождение — централизованно в finally _run_op_task по op_id.
-    accounts = await _claim_available_accounts(op_id, accounts, owner_id)
-    if not accounts:
-        return {"status": "requeue",
-                "summary": "⏳ Все аккаунты заняты другими операциями — попробуйте позже"}
-
-    # Anti-detection (#7): отсеять аккаунты в карантине ПЕРЕД действием — действие
-    # с флагнутого (флуд/ограничение) аккаунта = быстрый бан. Общий гейт, fail-open.
-    accounts, _ = await _filter_quarantined_accounts(
-        pool, op_id, accounts, op_class="read")
-    # Суточный лимит: просмотр — риск-действие; исчерпавшие бюджет не участвуют.
-    accounts, _skip_fresh = await _filter_unwarmed_fresh_accounts(pool, op_id, accounts)
-    accounts, _skip_budget = await _filter_over_budget_accounts(pool, op_id, accounts)
-    if _skip_budget or _skip_fresh:
-        await _safe_execute(
-            pool, "UPDATE operation_queue SET total_items=$1 WHERE id=$2", len(accounts), op_id)
-    if not accounts:
-        return {"status": "requeue",
-                "summary": "⏳ Аккаунты исчерпали суточный лимит или ещё не прогреты — попробуйте позже"}
-
-    # Идемпотентность повтора. Повтор запускает исполнителя заново с
-    # done_items=0 — после сетевого сбоя (_maybe_requeue), после сброса
-    # зависшей операции сторожем, после перезапуска контейнера. Тогда
-    # аккаунты, уже отработавшие цель, отрабатывают её второй раз, а это
-    # повторный просмотр того же поста тем же аккаунтом. Просмотр Telegram
-    # засчитывает один раз, так что накрутка от этого не растёт — тратятся
-    # только вызовы и лимит аккаунта, то есть чистый риск без результата.
-    #
-    # Единица работы здесь — аккаунт (цель у операции одна), поэтому ключ
-    # журнала acc#<id> устойчив к любому порядку и составу отбора.
-    _already_done = await completed_targets(pool, op_id)
-    if _already_done:
-        log.info("boost_views op=%d: повтор — %d аккаунтов уже отработали, пропускаем",
-                 op_id, len(_already_done))
-
-    ok_count, fail_count = 0, 0
-    total = len(accounts)
-
-    for idx, acc in enumerate(accounts, 1):
-        if await _is_cancelled(pool, op_id):
-            break
-        _acc_key = f"acc#{acc['id']}"
-        if _acc_key in _already_done:
-            # Работа сделана прошлым прогоном: засчитываем, иначе владелец
-            # увидит «2 из 40» на отработавшей операции и запустит её руками.
-            ok_count += 1
-            await _safe_execute(
-                pool,
-                "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
-            continue
-        try:
-            res = await boost_engine.boost_views(
-                acc["session_str"],
-                dict(acc),
-                channel,
-                msg_ids,
-            )
-            if res["ok"]:
-                ok_count += 1
-                await _journal_done(
-                    pool,
-                    op_id,
-                    idx,
-                    _acc_key, acc_id=acc["id"])
-                await _audit(pool, owner_id, "view", "ok",
-                             operation_id=op_id, account_id=acc["id"], target=str(channel)[:120])
-            else:
-                fail_count += 1
-                await _record_boost_flood(pool, acc["id"], res.get("error") or "", op_id)
-                await _journal_write(
-                    pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) VALUES($1,$2,$3,'error',$4,$5)",
-                    op_id, idx, _acc_key, (res.get("error") or "")[:200], int(acc["id"]),
-                )
-        except Exception as exc:
-            log.warning("boost_views op=%d acc=%s: %s", op_id, acc.get("id"), exc)
-            fail_count += 1
-
-        await _safe_execute(
-                pool,"UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
-        if idx < total:
-            # Межцелевой темп под губернатором. Плоские 1.5с днём и ночью — след
-            # автоматизации; разносим шире и по времени суток, как реальные
-            # просмотры (приходят рассеянно).
-            _vd = random.uniform(2.0, 6.0)
-            try:
-                from services import session_simulator as _sim_v
-                _vd *= _sim_v.time_of_day_factor()
-            except Exception:
-                pass
-            await _boost_gap_pause(pool, op_id, await _governed_delay(pool, owner_id, _vd),
-                                   boost_spread_minutes(params), total, "boost_views")
-
-    summary = (
-        f"👁 Просмотры: {channel} × {len(msg_ids)} сообщений\n"
-        f"✅ Аккаунтов: {ok_count}/{total}"
-        + (f"\n⚠️ Ошибок: {fail_count}" if fail_count else "")
-    )
-    return {"status": "done", "ok": ok_count, "failed": fail_count, "summary": summary}
-
-
-async def _exec_boost_reactions(
-    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
-) -> dict:
-    """Накрутка реакций: каждый аккаунт ставит реакцию emoji на msg_id."""
-    from services import boost_engine
-
-    channel = params.get("channel", "")
-    msg_id = int(params.get("msg_id") or 0)
-    account_ids = [int(i) for i in (params.get("account_ids") or [])]
-    # Разнобой реакций. N аккаунтов, ставящих ОДИН и тот же ❤ на пост, — сигнатура
-    # накрутки: реальная аудитория даёт разные реакции. Явно заданный пользователем
-    # emoji уважаем (он мог хотеть один), иначе раздаём из набора случайно на
-    # аккаунт. params["emojis"] (список) имеет приоритет над одиночным emoji.
-    _emoji_set = params.get("emojis")
-    if isinstance(_emoji_set, (list, tuple)) and _emoji_set:
-        _emojis = [str(e) for e in _emoji_set if e]
-    elif params.get("emoji"):
-        _emojis = [str(params["emoji"])]
-    else:
-        _emojis = ["❤", "🔥", "👍", "😍", "👏", "⚡", "🎉", "💯"]
-
-    if not channel or not msg_id or not account_ids:
-        return {"status": "failed", "summary": "⚠️ Неполные параметры boost_reactions"}
-
-    accounts = await resource_selector.select_all_active(
-        pool, owner_id, include_ids=[int(_i) for _i in account_ids], min_trust_score=0.0, op_class="react")
-    if not accounts:
-        return {"status": "failed", "summary": await _no_accounts_summary(
-            pool, owner_id, "react", account_ids)}
-
-    # Захват под живые сессии: без него операция подключала бы аккаунты,
-    # которые в этот момент ведут другую операцию или прогрев — две сессии
-    # на одном auth-key дают AUTH_KEY_DUPLICATED и убивают сессию.
-    # Освобождение — централизованно в finally _run_op_task по op_id.
-    accounts = await _claim_available_accounts(op_id, accounts, owner_id)
-    if not accounts:
-        return {"status": "requeue",
-                "summary": "⏳ Все аккаунты заняты другими операциями — попробуйте позже"}
-
-    # Anti-detection (#7): отсеять аккаунты в карантине ПЕРЕД действием — действие
-    # с флагнутого (флуд/ограничение) аккаунта = быстрый бан. Общий гейт, fail-open.
-    accounts, _ = await _filter_quarantined_accounts(
-        pool, op_id, accounts, op_class="react")
-    # Суточный лимит: реакция — риск-действие; исчерпавшие бюджет не участвуют.
-    accounts, _skip_fresh = await _filter_unwarmed_fresh_accounts(pool, op_id, accounts)
-    accounts, _skip_budget = await _filter_over_budget_accounts(pool, op_id, accounts)
-    if _skip_budget or _skip_fresh:
-        await _safe_execute(
-            pool, "UPDATE operation_queue SET total_items=$1 WHERE id=$2", len(accounts), op_id)
-    if not accounts:
-        return {"status": "requeue",
-                "summary": "⏳ Аккаунты исчерпали суточный лимит или ещё не прогреты — попробуйте позже"}
-
-    # Идемпотентность повтора. Повтор запускает исполнителя заново с
-    # done_items=0 — после сетевого сбоя (_maybe_requeue), после сброса
-    # зависшей операции сторожем, после перезапуска контейнера. Тогда
-    # аккаунты, уже отработавшие цель, отрабатывают её второй раз, а это
-    # повторная отправка ТОЙ ЖЕ реакции тем же аккаунтом. Реакция при этом
-    # остаётся ровно одна: boost_engine.boost_reaction шлёт SendReactionRequest
-    # со списком из одного эмодзи, а он ЗАДАЁТ набор реакций аккаунта, а не
-    # переключает его (снятие — это пустой список). Значит накрутка от повтора
-    # не растёт, тратятся только вызовы и лимит аккаунта.
-    #
-    # Единица работы здесь — аккаунт (цель у операции одна), поэтому ключ
-    # журнала acc#<id> устойчив к любому порядку и составу отбора.
-    _already_done = await completed_targets(pool, op_id)
-    if _already_done:
-        log.info("boost_reactions op=%d: повтор — %d аккаунтов уже отработали, пропускаем",
-                 op_id, len(_already_done))
-
-    ok_count, fail_count = 0, 0
-    total = len(accounts)
-
-    for idx, acc in enumerate(accounts, 1):
-        if await _is_cancelled(pool, op_id):
-            break
-        _acc_key = f"acc#{acc['id']}"
-        if _acc_key in _already_done:
-            # Работа сделана прошлым прогоном: засчитываем, иначе владелец
-            # увидит «2 из 40» на отработавшей операции и запустит её руками.
-            ok_count += 1
-            await _safe_execute(
-                pool,
-                "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
-            continue
-        try:
-            res = await boost_engine.boost_reaction(
-                acc["session_str"],
-                dict(acc),
-                channel,
-                msg_id,
-                random.choice(_emojis),   # разнобой реакций на аккаунт
-            )
-            if res["ok"]:
-                ok_count += 1
-                await _journal_done(
-                    pool,
-                    op_id,
-                    idx,
-                    _acc_key, acc_id=acc["id"])
-                await _audit(pool, owner_id, "reaction", "ok",
-                             operation_id=op_id, account_id=acc["id"], target=str(channel)[:120])
-            else:
-                fail_count += 1
-                await _record_boost_flood(pool, acc["id"], res.get("error") or "", op_id)
-                await _journal_write(
-                    pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) VALUES($1,$2,$3,'error',$4,$5)",
-                    op_id, idx, _acc_key, (res.get("error") or "")[:200], int(acc["id"]),
-                )
-        except Exception as exc:
-            log.warning("boost_reactions op=%d acc=%s: %s", op_id, acc.get("id"), exc)
-            fail_count += 1
-
-        await _safe_execute(
-                pool,"UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
-        if idx < total:
-            # Межцелевой темп под губернатором. Плоские 2с днём и ночью — след
-            # автоматизации; разносим шире и по времени суток, как реальные
-            # реакции (приходят рассеянно, а не залпом за 2с на аккаунт).
-            _rd = random.uniform(3.0, 9.0)
-            try:
-                from services import session_simulator as _sim_r
-                _rd *= _sim_r.time_of_day_factor()
-            except Exception:
-                pass
-            await _boost_gap_pause(pool, op_id, await _governed_delay(pool, owner_id, _rd),
-                                   boost_spread_minutes(params), total, "boost_reactions")
-
-    summary = (
-        f"💫 Реакции: {channel} сообщение #{msg_id}\n"
-        f"✅ Аккаунтов: {ok_count}/{total}"
-        + (f"\n⚠️ Ошибок: {fail_count}" if fail_count else "")
-    )
-    return {"status": "done", "ok": ok_count, "failed": fail_count, "summary": summary}
-
-
-async def _exec_boost_stories(
-    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
-) -> dict:
-    """Просмотр сторис: каждый аккаунт просматривает все активные сторис target."""
-    from services import boost_engine
-
-    target = params.get("target", "")
-    account_ids = [int(i) for i in (params.get("account_ids") or [])]
-
-    if not target or not account_ids:
-        return {"status": "failed", "summary": "⚠️ Неполные параметры boost_stories"}
-
-    accounts = await resource_selector.select_all_active(
-        pool, owner_id, include_ids=[int(_i) for _i in account_ids], min_trust_score=0.0, op_class="read")
-    if not accounts:
-        return {"status": "failed", "summary": await _no_accounts_summary(
-            pool, owner_id, "read", account_ids)}
-
-    # Захват под живые сессии: без него операция подключала бы аккаунты,
-    # которые в этот момент ведут другую операцию или прогрев — две сессии
-    # на одном auth-key дают AUTH_KEY_DUPLICATED и убивают сессию.
-    # Освобождение — централизованно в finally _run_op_task по op_id.
-    accounts = await _claim_available_accounts(op_id, accounts, owner_id)
-    if not accounts:
-        return {"status": "requeue",
-                "summary": "⏳ Все аккаунты заняты другими операциями — попробуйте позже"}
-
-    # Anti-detection (#7): отсеять аккаунты в карантине ПЕРЕД действием, fail-open.
-    accounts, _ = await _filter_quarantined_accounts(
-        pool, op_id, accounts, op_class="read")
-
-    # Идемпотентность повтора. Повтор запускает исполнителя заново с
-    # done_items=0 — после сетевого сбоя (_maybe_requeue), после сброса
-    # зависшей операции сторожем, после перезапуска контейнера. Тогда
-    # аккаунты, уже отработавшие цель, отрабатывают её второй раз, а это
-    # повторный просмотр тех же историй тем же аккаунтом. Просмотр
-    # засчитывается один раз, растёт только расход лимита аккаунта.
-    #
-    # Единица работы здесь — аккаунт (цель у операции одна), поэтому ключ
-    # журнала acc#<id> устойчив к любому порядку и составу отбора.
-    _already_done = await completed_targets(pool, op_id)
-    if _already_done:
-        log.info("boost_stories op=%d: повтор — %d аккаунтов уже отработали, пропускаем",
-                 op_id, len(_already_done))
-
-    ok_count, fail_count, stories_seen = 0, 0, 0
-    total = len(accounts)
-
-    for idx, acc in enumerate(accounts, 1):
-        if await _is_cancelled(pool, op_id):
-            break
-        _acc_key = f"acc#{acc['id']}"
-        if _acc_key in _already_done:
-            # Работа сделана прошлым прогоном: засчитываем, иначе владелец
-            # увидит «2 из 40» на отработавшей операции и запустит её руками.
-            ok_count += 1
-            await _safe_execute(
-                pool,
-                "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
-            continue
-        try:
-            res = await boost_engine.boost_stories(
-                acc["session_str"],
-                dict(acc),
-                target,
-            )
-            if res["ok"]:
-                ok_count += 1
-                stories_seen = max(stories_seen, res.get("stories_count", 0))
-                await _journal_done(
-                    pool,
-                    op_id,
-                    idx,
-                    _acc_key, acc_id=acc["id"])
-            else:
-                fail_count += 1
-                await _record_boost_flood(pool, acc["id"], res.get("error") or "", op_id)
-                await _journal_write(
-                    pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) VALUES($1,$2,$3,'error',$4,$5)",
-                    op_id, idx, _acc_key, (res.get("error") or "")[:200], int(acc["id"]),
-                )
-        except Exception as exc:
-            log.warning("boost_stories op=%d acc=%s: %s", op_id, acc.get("id"), exc)
-            fail_count += 1
-
-        await _safe_execute(
-                pool,"UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
-        if idx < total:
-            # межцелевой темп под губернатором (давление флота тормозит)
-            await asyncio.sleep(await _governed_delay(pool, owner_id, 1.0))
-
-    summary = (
-        f"📖 Сторис: {target}"
-        + (f" ({stories_seen} шт.)" if stories_seen else "")
-        + f"\n✅ Аккаунтов: {ok_count}/{total}"
-        + (f"\n⚠️ Ошибок: {fail_count}" if fail_count else "")
-    )
-    return {"status": "done", "ok": ok_count, "failed": fail_count, "summary": summary}
 
 
 async def _no_accounts_summary(pool, owner_id: int, op_class: str | None,
@@ -22876,348 +22543,6 @@ async def _premium_filter_accounts(
         else:
             skipped += 1
     return filtered, skipped
-
-
-async def _exec_boost_subscribers(
-    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
-) -> dict:
-    """Накрутка подписчиков/участников: каждый аккаунт вступает в канал/группу.
-
-    Переиспользует account_manager.join_channel — уже умеет и публичные
-    @username, и приватные t.me/+hash инвайт-ссылки.
-    """
-    from services import account_manager
-
-    target = params.get("target", "")
-    account_ids = [int(i) for i in (params.get("account_ids") or [])]
-    premium_only = bool(params.get("premium_only"))
-
-    if not target or not account_ids:
-        return {"status": "failed", "summary": "⚠️ Неполные параметры boost_subscribers"}
-
-    accounts = await resource_selector.select_all_active(
-        pool, owner_id, include_ids=[int(_i) for _i in account_ids], min_trust_score=0.0, op_class="join")
-    if not accounts:
-        return {"status": "failed", "summary": await _no_accounts_summary(
-            pool, owner_id, "join", account_ids)}
-
-    # Отказной захват: каждый аккаунт работает своей живой сессией. Без захвата
-    # он мог параллельно вести другую операцию → две сессии на одном auth-key.
-    claimed_ids = await try_claim_accounts([int(a["id"]) for a in accounts])
-    if not claimed_ids:
-        return {"status": "requeue",
-                "summary": "⏳ Все аккаунты заняты другой операцией — попробуйте позже"}
-    _busy = len(accounts) - len(claimed_ids)
-    accounts = [a for a in accounts if int(a["id"]) in set(claimed_ids)]
-
-    try:
-
-        accounts, skipped_premium = await _premium_filter_accounts(pool, op_id, accounts, premium_only)
-        if not accounts:
-            return {
-                "status": "failed",
-                "summary": f"⚠️ Нет Premium-аккаунтов среди выбранных ({skipped_premium} пропущено)",
-            }
-        # Риск-пульс: вступление с флагнутого аккаунта = быстрый бан. Отсеиваем (fail-open).
-        accounts, skipped_quar = await _filter_quarantined_accounts(
-        pool, op_id, accounts, op_class="join")
-        if skipped_premium or skipped_quar:
-            # total_items учитывало все выбранные аккаунты; часть отсеяна фильтрами
-            # (Premium/риск-пульс) — подгоняем, иначе прогресс-бар не дойдёт до 100%.
-            await _safe_execute(
-                    pool,
-                "UPDATE operation_queue SET total_items=$1 WHERE id=$2", len(accounts), op_id
-            )
-
-        # Суточный лимит: аккаунт, уже исчерпавший бюджет риск-действий, в накрутку
-        # не идёт (вступление — риск-действие; один аккаунт не должен вступать в
-        # десятки каналов за сутки — сигнатура фермы).
-        accounts, _skip_fresh = await _filter_unwarmed_fresh_accounts(pool, op_id, accounts)
-        accounts, _skip_budget = await _filter_over_budget_accounts(pool, op_id, accounts)
-        if _skip_budget or _skip_fresh:
-            await _safe_execute(
-                pool, "UPDATE operation_queue SET total_items=$1 WHERE id=$2",
-                len(accounts), op_id)
-        if not accounts:
-            return {"status": "requeue",
-                    "summary": "⏳ Выбранные аккаунты исчерпали суточный лимит или ещё не прогреты — попробуйте позже"}
-
-        # Идемпотентность повтора. Повтор запускает исполнителя заново с
-        # done_items=0 — после сетевого сбоя (_maybe_requeue), после сброса
-        # зависшей операции сторожем, после перезапуска контейнера. Тогда
-        # аккаунты, уже отработавшие цель, отрабатывают её второй раз, а это
-        # вступление в канал с аккаунта, который уже в нём состоит. Telegram
-        # считает такой joinChannel в лимит вступлений и в давление, ведущее к
-        # PEER_FLOOD: повтор после сетевого блипа сам по себе поднимал риск бана —
-        # ровно то, от чего защищает весь пейсинг вокруг. От того же класса уже
-        # защищён bulk_join (см. completed_account_targets).
-        #
-        # Единица работы здесь — аккаунт (цель у операции одна), поэтому ключ
-        # журнала acc#<id> устойчив к любому порядку и составу отбора.
-        _already_done = await completed_targets(pool, op_id)
-        if _already_done:
-            log.info("boost_subscribers op=%d: повтор — %d аккаунтов уже отработали, пропускаем",
-                     op_id, len(_already_done))
-
-        ok_count, fail_count = 0, 0
-        total = len(accounts)
-
-        for idx, acc in enumerate(accounts, 1):
-            if await _is_cancelled(pool, op_id):
-                break
-            _acc_key = f"acc#{acc['id']}"
-            if _acc_key in _already_done:
-                # Работа сделана прошлым прогоном: засчитываем, иначе владелец
-                # увидит «2 из 40» на отработавшей операции и запустит её руками.
-                ok_count += 1
-                await _safe_execute(
-                    pool,
-                    "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
-                continue
-            try:
-                res = await account_manager.join_channel(acc["session_str"], target, _acc=dict(acc))
-                # «Уже в чате» (already_member) — НЕ провал: аккаунт уже подписчик,
-                # цель накрутки достигнута. join_channel возвращает already_member с
-                # заполненным error, поэтому проверять только error нельзя — иначе
-                # уже-подписчики раздували «ошибок» (как в bulk_join, стр. ~5679).
-                if res.get("error") and not res.get("already_member"):
-                    fail_count += 1
-                    await _record_boost_flood(pool, acc["id"], res.get("error") or "", op_id)
-                    await _journal_write(
-                        pool,
-                        "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) VALUES($1,$2,$3,'error',$4,$5)",
-                        op_id, idx, _acc_key, (res.get("error") or "")[:200], int(acc["id"]),
-                    )
-                else:
-                    ok_count += 1
-                    await _journal_done(
-                        pool,
-                        op_id,
-                        idx,
-                        _acc_key, acc_id=acc["id"])
-                    # Учёт в суточный бюджет: вступление — риск-действие. Без этой
-                    # записи накрутка невидима для лимита, и один аккаунт вступал
-                    # бы в неограниченно много каналов за день.
-                    await _audit(pool, owner_id, "join", "ok",
-                                 operation_id=op_id, account_id=acc["id"], target=str(target)[:120])
-            except Exception as exc:
-                log.warning("boost_subscribers op=%d acc=%s: %s", op_id, acc.get("id"), exc)
-                fail_count += 1
-
-            await _safe_execute(
-                    pool,"UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
-            if idx < total:
-                # Межцелевой темп накрутки под губернатором. Реальные подписки на
-                # канал приходят рассеянно, а не «0→N за N·5с» — иначе сигнатура
-                # накрутки. Разброс шире и масштабируется временем суток (ночью
-                # медленнее): свежий канал не набирает флот залпом.
-                _seed_delay = random.uniform(8.0, 25.0)
-                try:
-                    from services import session_simulator as _sim_seed
-                    _seed_delay *= _sim_seed.time_of_day_factor()
-                except Exception:
-                    pass
-                await asyncio.sleep(await _governed_delay(pool, owner_id, _seed_delay))
-
-        summary = (
-            f"👥 Подписчики/участники: {target}\n"
-            f"✅ Вступили: {ok_count}/{total}"
-            + (f"\n⚠️ Ошибок: {fail_count}" if fail_count else "")
-            + (f"\n💎 Пропущено не-Premium: {skipped_premium}" if skipped_premium else "")
-            + (f"\n🛡 Пропущено (риск-пульс): {skipped_quar}" if skipped_quar else "")
-        )
-        return {"status": "done", "ok": ok_count, "failed": fail_count, "summary": summary}
-    finally:
-        await release_accounts(claimed_ids)
-
-
-async def _exec_boost_bot_starts(
-    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
-) -> dict:
-    """Накрутка стартов в ботах: каждый аккаунт отправляет /start (с payload) боту."""
-    from services import account_manager
-
-    bot_username = (params.get("bot_username") or "").strip().lstrip("@")
-    if bot_username and ("t.me/" in bot_username.lower() or "/" in bot_username):
-        try:
-            from services.boost_engine import parse_bot_username as _pbn
-            bot_username = _pbn(bot_username) or bot_username.lstrip("@")
-        except Exception:
-            pass
-    payload = (params.get("payload") or "").strip() or None
-    account_ids = [int(i) for i in (params.get("account_ids") or [])]
-    premium_only = bool(params.get("premium_only"))
-    # Ритм теста своего бота: N /start с аккаунта, пауза 60/rate между ними.
-    try:
-        starts_per_min = int(params.get("starts_per_min") or 1)
-    except (TypeError, ValueError):
-        starts_per_min = 1
-    # Любое значение 1–120000 (не только 1/2/3/5 и не «потолок 120»).
-    if not 1 <= starts_per_min <= 120000:
-        starts_per_min = 1
-    try:
-        starts_per_account = int(params.get("starts_per_account") or 1)
-    except (TypeError, ValueError):
-        starts_per_account = 1
-    starts_per_account = max(1, min(120000, starts_per_account))
-    # Интервал в миллисекундах: 60000 / rate. 120000/мин → 0.5 мс.
-    gap_ms = 60000.0 / starts_per_min
-
-    if not bot_username or not account_ids:
-        return {"status": "failed", "summary": "⚠️ Неполные параметры boost_bot_starts"}
-
-    accounts = await resource_selector.select_all_active(
-        pool, owner_id, include_ids=[int(_i) for _i in account_ids], min_trust_score=0.0, op_class="bot_start")
-    if not accounts:
-        return {"status": "failed", "summary": await _no_accounts_summary(
-            pool, owner_id, "bot_start", account_ids)}
-
-    # Захват с коротким ожиданием фона (не 45 с): тест своего бота стартует
-    # сразу. Полный requeue при полной занятости — ниже, это не «очередь claim».
-    claimed_ids = await try_claim_accounts(
-        [int(a["id"]) for a in accounts], bg_wait_s=1.0)
-    if not claimed_ids:
-        return {"status": "requeue",
-                "summary": "⏳ Все аккаунты заняты другой операцией — попробуйте позже"}
-    _busy = len(accounts) - len(claimed_ids)
-    accounts = [a for a in accounts if int(a["id"]) in set(claimed_ids)]
-
-    try:
-
-        accounts, skipped_premium = await _premium_filter_accounts(pool, op_id, accounts, premium_only)
-        if not accounts:
-            return {
-                "status": "failed",
-                "summary": f"⚠️ Нет Premium-аккаунтов среди выбранных ({skipped_premium} пропущено)",
-            }
-        # Риск-пульс: /start с флагнутого аккаунта = риск бана. Отсеиваем (fail-open).
-        accounts, skipped_quar = await _filter_quarantined_accounts(pool, op_id, accounts)
-        if skipped_premium or skipped_quar:
-            await _safe_execute(
-                    pool,
-                "UPDATE operation_queue SET total_items=$1 WHERE id=$2",
-                len(accounts) * starts_per_account, op_id
-            )
-
-        # Идемпотентность повтора. Повтор запускает исполнителя заново с
-        # done_items=0 — после сетевого сбоя (_maybe_requeue), после сброса
-        # зависшей операции сторожем, после перезапуска контейнера. Тогда
-        # аккаунты, уже отработавшие цель, отрабатывают её второй раз, а это
-        # повторный /start в того же бота с того же аккаунта. Нового запуска у
-        # бота не появляется (пользователь уже знаком), тратится только лимит.
-        #
-        # Единица работы здесь — аккаунт (цель у операции одна), поэтому ключ
-        # журнала acc#<id> устойчив к любому порядку и составу отбора.
-        _already_done = await completed_targets(pool, op_id)
-        if _already_done:
-            log.info("boost_bot_starts op=%d: повтор — %d аккаунтов уже отработали, пропускаем",
-                     op_id, len(_already_done))
-
-        ok_count, fail_count = 0, 0
-        flood_count = 0
-        banned_count = 0
-        total = len(accounts) * starts_per_account
-        _counts_lock = asyncio.Lock()
-        _work: list[tuple[int, dict, str]] = []
-        for idx, acc in enumerate(accounts, 1):
-            if await _is_cancelled(pool, op_id):
-                break
-            _acc_key = f"acc#{acc['id']}"
-            if _acc_key in _already_done:
-                # Единица skip-журнала — аккаунт (`acc#`), поэтому счётчик
-                # успеха ровно +1 (контракт test_op_resume_no_duplicate_actions).
-                # Прогресс — в /start: total = accounts × starts_per_account.
-                ok_count += 1
-                await _safe_execute(
-                    pool,
-                    "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1",
-                    op_id)
-                if starts_per_account > 1:
-                    ok_count += starts_per_account - 1
-                    await _safe_execute(
-                        pool,
-                        "UPDATE operation_queue SET done_items=done_items+$2 WHERE id=$1",
-                        op_id, starts_per_account - 1)
-                continue
-            _work.append((idx, acc, _acc_key))
-
-        async def _run_one_account(idx: int, acc: dict, _acc_key: str) -> None:
-            """Один аккаунт ведёт СВОЙ ритм /start; аккаунты идут параллельно."""
-            nonlocal ok_count, fail_count, flood_count, banned_count
-            if await _is_cancelled(pool, op_id):
-                return
-            acc_ok = 0
-            try:
-                # Залп: все аккаунты стартуют сразу (без сдвига по idx).
-                # Пауза — только заданный ритм /start, без губернатора в burst.
-                gap_s = await _governed_delay(pool, owner_id, gap_ms / 1000.0)
-                if gap_ms <= 5:
-                    gap_s = min(gap_s, 0.005)
-                res = await account_manager.send_bot_start_rhythm(
-                    acc["session_str"], bot_username, payload,
-                    count=starts_per_account, gap_s=gap_s,
-                    _acc=dict(acc),
-                )
-                n_ok = int(res.get("ok") or 0)
-                n_fail = int(res.get("failed") or 0)
-                acc_ok += n_ok
-                async with _counts_lock:
-                    ok_count += n_ok
-                    fail_count += n_fail
-                    if res.get("flood_wait"):
-                        flood_count += 1
-                    if res.get("banned"):
-                        banned_count += 1
-                if n_ok:
-                    await _safe_execute(
-                        pool,
-                        "UPDATE operation_queue SET done_items=done_items+$2 WHERE id=$1",
-                        op_id, n_ok)
-                if res.get("error"):
-                    await _record_boost_flood(pool, acc["id"], res.get("error") or "", op_id)
-                    if res.get("flood_wait"):
-                        await _note_flood_penalty(
-                            pool, acc["id"], res.get("flood_wait"), "bot_start", op_id)
-                    await _journal_write(
-                        pool,
-                        "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) "
-                        "VALUES($1,$2,$3,'error',$4,$5)",
-                        op_id, idx, _acc_key,
-                        (res.get("error") or "")[:200], int(acc["id"]),
-                    )
-                if acc_ok:
-                    await _journal_done(
-                        pool, op_id, idx, _acc_key, acc_id=acc["id"])
-            except Exception as exc:
-                log.warning("boost_bot_starts op=%d acc=%s: %s", op_id, acc.get("id"), exc)
-                async with _counts_lock:
-                    fail_count += 1
-
-        # Параллельно всеми аккаунтами (не по очереди): каждый держит свой
-        # интервал 60/rate, счётчики под замком.
-        await asyncio.gather(*(
-            _run_one_account(i, a, k) for i, a, k in _work
-        ))
-
-        summary = (
-            f"🚀 Тест бота: @{bot_username}"
-            + (f" (payload: {payload})" if payload else "")
-            + f"\n✅ /start: {ok_count}/{total}"
-            + f"\n⏱ Ритм: {starts_per_min}/мин · интервал {gap_ms:.3g} мс · стартов с аккаунта: {starts_per_account}"
-            + f"\n👥 Аккаунтов: {len(accounts)} — работали одновременно"
-            + (f"\n⚠️ Ошибок: {fail_count}" if fail_count else "")
-            + (f"\n🛑 FloodWait Telegram: {flood_count} — нагрузка упёрлась в лимит"
-               if flood_count else "")
-            + (f"\n🚫 Заблокировано аккаунтов: {banned_count}" if banned_count else "")
-            + (f"\n💎 Пропущено не-Premium: {skipped_premium}" if skipped_premium else "")
-            + (f"\n🛡 Пропущено (риск-пульс): {skipped_quar}" if skipped_quar else "")
-            + ("\nℹ️ Бот может ограничить Telegram при высокой нагрузке — "
-               "это ожидаемый исход стресс-теста, а не сбой модуля."
-               if flood_count or ok_count > 50 else "")
-        )
-        return {"status": "done", "ok": ok_count, "failed": fail_count, "summary": summary}
-    finally:
-        await release_accounts(claimed_ids)
 
 
 # ── Инвайтер ──────────────────────────────────────────────────────────────────
@@ -23955,6 +23280,19 @@ def _select_reconcile_admin_targets(
     return out
 
 
+# Потолок на ОДИН вызов promote_to_admin_ex из инвайта. Внутри вызова идут
+# подключение промоутера (до 30с), резолв инвайтера, при промахе — прогрев кэша
+# участниками канала (до 60с) и сам EditAdmin (до 45с, с откатом анонимности —
+# ещё один). Прежние 45с снаружи обрывали выдачу на прогреве в любом крупном
+# канале: TimeoutError шёл как «error», три таких — и инвайтер выводился из
+# круга «без прав», хотя права ему выдавались штатно.
+_PROMOTE_CALL_TIMEOUT_S = 150
+
+# Окончательные отказы промоутера (promote_to_admin_ex): у следующего инвайтера
+# будет ровно тот же ответ.
+_PROMOTER_FINAL_REFUSALS = frozenset({"no_add_admins", "rights_forbidden"})
+
+
 async def _exec_mass_invite(
     pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
 ) -> dict:
@@ -23975,6 +23313,9 @@ async def _exec_mass_invite(
     user_refs: list[str | int] = list(params.get("user_refs") or [])
     phones: list[str] = list(params.get("phones") or [])
     batch_size: int = int(params.get("batch_size") or 5)
+    # Размер батча задал владелец (поле на экране инвайта), а не подставили
+    # умолчание. Такой батч «авто» не уменьшает: см. ветку `_pace == "auto"`.
+    _batch_explicit = bool(params.get("batch_size_explicit"))
     # Темп: множитель паузы между батчами (инвайт — самая баноопасная операция).
     _pace = params.get("pace") or "normal"
     _pace_mult = {"slow": 2.5, "normal": 1.0, "fast": 0.5}.get(_pace, 1.0)
@@ -24084,9 +23425,21 @@ async def _exec_mass_invite(
             _st = await auto_strategy(pool, owner_id)
             _pace_mult = float(_st.get("pace_mult") or 1.0)
             _batch_delay = 3.0 * _pace_mult
-            if _st.get("batch_size"):
-                batch_size = min(batch_size, int(_st["batch_size"]))
             _auto_reason = str(_st.get("reason") or "")
+            if _st.get("batch_size"):
+                if not _batch_explicit:
+                    batch_size = min(batch_size, int(_st["batch_size"]))
+                elif int(_st["batch_size"]) < batch_size:
+                    # Владелец сам задал размер батча — он и действует. Раньше
+                    # «авто» молча резало его до 1 после трёх флудов по флоту
+                    # за день (то есть почти каждый день у большого флота), и
+                    # аккаунт приглашал по одному при батче 10 на экране.
+                    # Темп «авто» по-прежнему тормозит паузами, а живые флуды
+                    # по-прежнему уводят аккаунт в паузу.
+                    log.info("mass_invite op=%d: авто предлагает батч %s, оставлен "
+                             "заданный владельцем %d", op_id, _st["batch_size"],
+                             batch_size)
+                    _auto_reason += f"; размер батча — ваш ({batch_size})"
             log.info("mass_invite op=%d: авто-стратегия ×%.2f, батч %d (%s)",
                      op_id, _pace_mult, batch_size, _auto_reason)
         except Exception:
@@ -24685,6 +24038,7 @@ async def _exec_mass_invite(
     _admin_seats_freed = 0
     _promote_failed = 0          # инвайтеры, кому промоут вернул False/ошибку (не участник/нет прав)
     _promote_no_uid = 0          # инвайтеры, чей user_id не удалось получить (промоут пропущен)
+    _promote_final_refusal = ""  # окончательный отказ промоутера на старте (no_add_admins/rights_forbidden)
     _promote_skipped_no_admin = False  # ни один аккаунт не админ чата → некому выдать право
     _acc_uid: dict = {}          # id аккаунта → tg_user_id (для промоута; наполняется ниже)
     # id аккаунта → его собственный словарь (session_str и т.п.) — нужен, чтобы
@@ -24988,7 +24342,7 @@ async def _exec_mass_invite(
                             # свежепромоутнутых видимых инвайтеров сам по себе заметный
                             # сигнал для участников/детекта чата.
                             anonymous=True, pool=pool),
-                        timeout=45)
+                        timeout=_PROMOTE_CALL_TIMEOUT_S)
                     if okp:
                         _promoted_n += 1
                         _promoted_upfront += 1
@@ -25002,6 +24356,12 @@ async def _exec_mass_invite(
                             # подряд — эскалация. Остальные получат их «на лету»,
                             # когда пауза пройдёт.
                             _promoter_flooded()
+                            break
+                        elif _pr_reason in _PROMOTER_FINAL_REFUSALS:
+                            # Окончательный отказ ПРОМОУТЕРА: у следующего
+                            # аккаунта будет ровно тот же ответ — не жжём его
+                            # запросы впустую.
+                            _promote_final_refusal = _pr_reason
                             break
                     await asyncio.sleep(random.uniform(1.5, 3.0))
                 except Exception as _pe:
@@ -25018,6 +24378,14 @@ async def _exec_mass_invite(
             if _promote_failed:
                 _promote_msg += (f"; {_promote_failed} не выдана — промоутер без права "
                                  "«Назначать администраторов» или аккаунт не вступил в чат")
+            if _promote_final_refusal == "rights_forbidden":
+                _promote_msg += (f"; аккаунт #{_promoter['id']} не может передать право "
+                                 "«Добавлять участников» — админ выдаёт только те права, "
+                                 "что есть у него самого: дайте ему это право или "
+                                 "сделайте промоутером создателя чата")
+            elif _promote_final_refusal == "no_add_admins":
+                _promote_msg += (f"; у аккаунта #{_promoter['id']} нет права "
+                                 "«Назначать администраторов» в этом чате")
             if _admin_cap_hit:
                 _promote_msg += (f"; у чата закончились места админа ({len(_admin_seats)}) — "
                                  "остальные аккаунты получат права по очереди, по мере того как "
@@ -25948,7 +25316,7 @@ async def _exec_mass_invite(
                                     _acc=dict(_promoter), invite_users=True, post_messages=False,
                                     add_admins=(_invite_method == "admin"),
                                     anonymous=True, pool=pool),
-                                timeout=45)
+                                timeout=_PROMOTE_CALL_TIMEOUT_S)
                             if _reason == "flood":
                                 _promoter_flooded()
                             if _okp:
@@ -26196,9 +25564,12 @@ async def _exec_mass_invite(
                     # строки инвайта из счётчиков исключаются по ИМЕНИ цели
                     # (operation_bus.REAL_TARGET_SQL), а не по слову статуса,
                     # поэтому честное 'error' здесь ничего не раздувает.
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) "
-                    "VALUES($1,$2,$3,'error',$4,$5)", op_id, step, _tgt[:120], _msg[:200],
-                    int(acc_id))
+                    # Код итога пишется здесь, по корзине отказа (R3): подпись
+                    # корзины — русский текст, и по нему справочник код не
+                    # выводит — фильтр журнала видел у инвайта одну «Ошибку».
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id, outcome) "
+                    "VALUES($1,$2,$3,'error',$4,$5,$6)", op_id, step, _tgt[:120], _msg[:200],
+                    int(acc_id), _outcomes.invite_kind_code(_msg, inv.FAIL_LABELS))
 
             # Успешно добавленные цели — тоже в лог (для полного CSV-отчёта: КОГО
             # добавили, а не только кого нет). Успех = попробованные минус явные
@@ -27001,191 +26372,6 @@ async def _exec_mass_invite(
 
 # ── Сеттер профилей ───────────────────────────────────────────────────────────
 
-async def _exec_bulk_set_profile(
-    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
-) -> dict:
-    """Массовое оформление аккаунтов: имя/описание, аватар (набор), юзернейм,
-    2FA, приватность, закрытие чужих сеансов, очистка."""
-    from services import profile_setter_engine as pse
-
-    op = params.get("op", "")
-    account_ids = [int(i) for i in (params.get("account_ids") or [])]
-
-    accounts = await resource_selector.select_all_active(
-        pool, owner_id, include_ids=[int(_i) for _i in account_ids], min_trust_score=0.0, op_class="profile")
-    if not accounts:
-        return {"status": "failed", "summary": await _no_accounts_summary(
-            pool, owner_id, "profile", account_ids)}
-    # Порядок прогона — порядок выбора на экране: по нему раздаются аватары из
-    # набора и номера {n} в юзернейме, и повтор раздаёт их так же.
-    _order = {aid: i for i, aid in enumerate(account_ids)}
-    accounts = sorted(accounts, key=lambda a: _order.get(int(a["id"]), len(_order)))
-
-    # Захват под живые сессии: без него операция подключала бы аккаунты,
-    # которые в этот момент ведут другую операцию или прогрев — две сессии
-    # на одном auth-key дают AUTH_KEY_DUPLICATED и убивают сессию.
-    # Освобождение — централизованно в finally _run_op_task по op_id.
-    accounts = await _claim_available_accounts(op_id, accounts, owner_id)
-    if not accounts:
-        return {"status": "requeue",
-                "summary": "⏳ Все аккаунты заняты другими операциями — попробуйте позже"}
-
-    # Anti-detection (#7): отсеять аккаунты в карантине ПЕРЕД действием — действие
-    # с флагнутого (флуд/ограничение) аккаунта = быстрый бан. Общий гейт, fail-open.
-    accounts, _skipped_quar = await _filter_quarantined_accounts(pool, op_id, accounts)
-
-    # Идемпотентность повтора. Аватар ДОБАВЛЯЕТ фото в историю профиля, а не
-    # заменяет его: повтор прогона (после сетевого сбоя, на деплое) давал
-    # аккаунту второе и третье фото. Смена 2FA на повторе падала с «неверный
-    # пароль» — текущий пароль уже новый — и честно отработанный аккаунт
-    # попадал в ошибки. Ключ журнала — acc#<id>.
-    _already = await completed_targets(pool, op_id)
-
-    ok_count, fail_count, skipped_done = 0, 0, 0
-    total = len(accounts)
-
-    for idx, acc in enumerate(accounts, 1):
-        if await _is_cancelled(pool, op_id):
-            break
-        _key = f"acc#{acc['id']}"
-        if _key in _already:
-            ok_count += 1
-            skipped_done += 1
-            await _safe_execute(
-                pool, "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
-            continue
-        try:
-            _p = params
-            if op in ("2fa", "reset_2fa") and not (params.get("current_password") or ""):
-                # Пароль, который ставили мы сами, известен: без него смена и
-                # снятие 2FA на уже защищённом аккаунте невозможны, а владелец
-                # не обязан помнить пароль каждого из сотни аккаунтов.
-                _stored = await _stored_twofa(pool, owner_id, int(acc["id"]))
-                if _stored:
-                    _p = {**params, "current_password": _stored}
-            _restore_enc: list = []
-            if op == "2fa" and params.get("random_password"):
-                # Свой случайный пароль каждому аккаунту: один утёкший пароль
-                # больше не открывает весь флот. Пароль, который знает только
-                # система, записывается ДО того, как ставится, — обрыв между
-                # «поставили» и «записали» оставил бы аккаунт под паролем,
-                # которого не знает никто. Не записался — не ставим вовсе.
-                import secrets as _secrets
-                _gen = _secrets.token_urlsafe(12)
-                try:
-                    _restore_enc.append(await pool.fetchval(
-                        "SELECT twofa_enc FROM tg_accounts WHERE id=$1 AND owner_id=$2",
-                        int(acc["id"]), owner_id))
-                except Exception:
-                    _restore_enc.clear()
-                if not _restore_enc or not await db.remember_account_twofa(
-                        pool, owner_id, int(acc["id"]), _gen):
-                    fail_count += 1
-                    await _journal_write(
-                        pool,
-                        "INSERT INTO operation_log(op_id, step_num, target, status, message) VALUES($1,$2,$3,'error',$4)",
-                        op_id, idx, _key, "Пароль не удалось сохранить — ставить его не стали",
-                        log_ctx=f" op={op_id}", where="bulk_set_profile",
-                    )
-                    await _safe_execute(
-                        pool, "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
-                    continue
-                _p = {**_p, "new_password": _gen}
-            # Единый диспетчер op→движок (та же реализация, что инлайн-путь). Спинтакс
-            # раскрывается внутри apply_op — для каждого аккаунта отдельно.
-            try:
-                res = await pse.apply_op(acc["session_str"], dict(acc), op, _p, slot=idx - 1)
-            except Exception:
-                if _restore_enc:
-                    await _restore_twofa_enc(pool, owner_id, int(acc["id"]), _restore_enc[0])
-                raise
-            if not res["ok"] and _restore_enc:
-                # Пароль не встал — у аккаунта остался прежний: его и вернуть.
-                await _restore_twofa_enc(pool, owner_id, int(acc["id"]), _restore_enc[0])
-
-            if res["ok"]:
-                ok_count += 1
-                if op == "2fa":
-                    await _remember_twofa(pool, owner_id, int(acc["id"]),
-                                          _p.get("new_password") or "")
-                elif op == "reset_2fa":
-                    await _remember_twofa(pool, owner_id, int(acc["id"]), "")
-                elif op == "close_sessions":
-                    from services import session_watch as _sw
-                    await _sw.forget(pool, owner_id, int(acc["id"]))
-                # «Проверка» — фиксируем сам вердикт в лог, чтобы был виден результат
-                _msg = (pse.format_restriction_verdict(res)[:200]
-                        if op == "check_restriction" else None)
-                await _journal_done(pool, op_id, idx, _key, _msg)
-            else:
-                fail_count += 1
-                await _journal_write(
-                    pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message) VALUES($1,$2,$3,'error',$4)",
-                    op_id, idx, _key, (res.get("error") or "")[:200],
-                    log_ctx=f" op={op_id}", where="bulk_set_profile",
-                )
-        except Exception as exc:
-            log.warning("bulk_set_profile op=%d acc=%s: %s", op_id, acc.get("id"), exc)
-            fail_count += 1
-
-        await _safe_execute(
-                pool,"UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
-        if idx < total:
-            # межцелевой темп под губернатором (давление флота тормозит)
-            await asyncio.sleep(await _governed_delay(pool, owner_id, 2.0))
-
-    op_labels = {**pse.SETTER_OPS, "bio": "Описание", "remove_username": "Снять юзернейм",
-                 "set_online": "В сети", "check_restriction": "Проверка ограничений"}
-    summary = (
-        f"🎨 Оформление: {op_labels.get(op, op)}\n"
-        f"✅ Успешно: {ok_count}/{total}"
-        + (f"\n⚠️ Ошибок: {fail_count}" if fail_count else "")
-        + (f"\n↩️ Уже сделано прошлым прогоном: {skipped_done}" if skipped_done else "")
-        + (f"\n🛡 Пропущено (риск-пульс): {_skipped_quar}" if _skipped_quar else "")
-        + ("\n🔐 Пароль сохранён у аккаунтов — смотрите «Пароли 2FA» на экране оформления"
-           if op == "2fa" and ok_count else "")
-    )
-    return {"status": "done", "ok": ok_count, "failed": fail_count, "summary": summary}
-
-
-async def _restore_twofa_enc(pool, owner_id: int, account_id: int, enc) -> None:
-    """Вернуть прежнюю запись пароля 2FA как есть (зашифрованную или NULL)."""
-    for _attempt in (1, 2):
-        try:
-            await pool.execute(
-                "UPDATE tg_accounts SET twofa_enc=$1 WHERE id=$2 AND owner_id=$3",
-                enc, account_id, owner_id)
-            return
-        except Exception:
-            log_exc_swallow(log, f"_restore_twofa_enc acc={account_id} attempt={_attempt}")
-
-
-async def _stored_twofa(pool, owner_id: int, account_id: int) -> str:
-    """Сохранённый пароль 2FA аккаунта (расшифрованный) или ''. Сбой чтения —
-    '' : тогда Telegram честно ответит «нужен пароль», а не операция упадёт."""
-    try:
-        enc = await pool.fetchval(
-            "SELECT twofa_enc FROM tg_accounts WHERE id=$1 AND owner_id=$2",
-            account_id, owner_id)
-    except Exception:
-        log_exc_swallow(log, f"_stored_twofa acc={account_id}")
-        return ""
-    if not enc:
-        return ""
-    from services.token_vault import decrypt_token
-    return decrypt_token(enc) or ""
-
-
-async def _remember_twofa(pool, owner_id: int, account_id: int, password: str) -> None:
-    """Запомнить пароль 2FA аккаунта зашифрованным (пустой — забыть).
-
-    Пароль, поставленный массово и нигде не сохранённый, — это флот, который
-    владелец потеряет при первом же перелогине. Пишем повторно: потеря этой
-    записи стоит доступа к аккаунту.
-    """
-    await db.remember_account_twofa(pool, owner_id, account_id, password)
-
 
 # ── Репортер ──────────────────────────────────────────────────────────────────
 
@@ -27261,2670 +26447,10 @@ async def _diagnose_unused_accounts(
     return frag, counts
 
 
-async def _exec_mass_report(
-    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
-) -> dict:
-    """Массовые жалобы на профиль/канал или сообщения."""
-    from services import reporter_engine as rep
-
-    mode = params.get("mode", "peer")
-    target = params.get("target", "")
-    reason = params.get("reason", "spam")
-    report_text = params.get("report_text", "")
-    msg_ids = [int(i) for i in (params.get("msg_ids") or [])]
-    account_ids = [int(i) for i in (params.get("account_ids") or [])]
-
-    if not target or not account_ids:
-        return {"status": "failed", "summary": "⚠️ Неполные параметры mass_report"}
-
-    # force: владелец осознанно шлёт СО ВСЕХ выбранных, игнорируя защиту (кулдаун
-    # после FloodWait и риск-пульс). Мёртвые (бан/деактивация/отозванная сессия)
-    # не включаем даже так — они физически не отправят. Дефолт — защита (force=off).
-    _force = bool(params.get("force"))
-    accounts = await resource_selector.select_all_active(
-        pool, owner_id, include_ids=[int(_i) for _i in account_ids], min_trust_score=0.0,
-        respect_cooldown=not _force, respect_quarantine=not _force, op_class="report")
-    if not accounts:
-        return {"status": "failed", "summary": await _no_accounts_summary(
-            pool, owner_id, "report", account_ids)}
-
-    # Захват под живые сессии: без него операция подключала бы аккаунты,
-    # которые в этот момент ведут другую операцию или прогрев — две сессии
-    # на одном auth-key дают AUTH_KEY_DUPLICATED и убивают сессию.
-    # Освобождение — централизованно в finally _run_op_task по op_id.
-    # Сколько доступных было ДО захвата: если захват вернёт меньше, часть
-    # выбранных аккаунтов занята другой операцией/прогревом. Владелец видел
-    # «Аккаунтов: 1» без объяснения — теперь скажем это прямо в сводке, а не
-    # оставим его гадать, почему из выбранного среза пошёл один.
-    _available_cnt = len(accounts)
-    accounts = await _claim_available_accounts(op_id, accounts, owner_id)
-    if not accounts:
-        return {"status": "requeue",
-                "summary": "⏳ Все аккаунты заняты другими операциями — попробуйте позже"}
-    _busy_cnt = _available_cnt - len(accounts)
-
-    # Риск-пульс: жалоба с аккаунта под недавним серьёзным ограничением = быстрый бан
-    # именно этого аккаунта. Отсеиваем (fail-open: все в карантине → работаем всеми).
-    # В force-режиме НЕ отсеиваем — владелец осознанно принял риск.
-    if _force:
-        _skipped_quar = 0
-    else:
-        accounts, _skipped_quar = await _filter_quarantined_accounts(pool, op_id, accounts)
-
-    # Идемпотентность повтора. Повтор — и автоматический (_maybe_requeue после
-    # сетевой ошибки, сброс зависшей операции, воскрешение после перезапуска
-    # воркера), и ручной — запускает исполнителя заново с done_items=0, и тот
-    # проходит ВЕСЬ список аккаунтов сначала. Для жалобы это вторая жалоба с
-    # того же аккаунта на ту же цель: Telegram считает повторные жалобы от
-    # одного отправителя шумом, а для аккаунта это лишнее действие в том же
-    # направлении — ровно то давление, от которого страйк отдельно защищается
-    # правилом «не бить одну цель повторно в короткий интервал».
-    #
-    # Единица работы здесь — аккаунт (цель у операции одна), поэтому ключ
-    # журнала — acc#<id>, и он устойчив к любому порядку отбора аккаунтов.
-    _already_reported = await completed_targets(pool, op_id)
-    if _already_reported:
-        log.info("mass_report op=%d: повтор — %d аккаунтов уже подали жалобу, пропускаем",
-                 op_id, len(_already_reported))
-
-    ok_count, fail_count = 0, 0
-    msgs_total = peer_total = opened_total = left_total = blocked_total = 0
-    total = len(accounts)
-
-    for idx, acc in enumerate(accounts, 1):
-        if await _is_cancelled(pool, op_id):
-            break
-        _acc_key = f"acc#{acc['id']}"
-        if _acc_key in _already_reported:
-            # Работа сделана прошлым прогоном — счётчик не должен проседать
-            # только потому, что сделал её не этот прогон.
-            ok_count += 1
-            await _safe_execute(
-                pool, "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
-            continue
-        try:
-            # Полный путь человека: открыть ресурс (вступить / «Старт» боту) →
-            # выбрать сообщения ресурса → «Пожаловаться» → заблокировать
-            # (бот/пользователь) или покинуть (канал/чат). Явные msg_ids
-            # владельца приоритетнее автоподбора.
-            res = await rep.report_resource(
-                acc["session_str"], dict(acc), target, reason, report_text,
-                msg_ids=(msg_ids if mode == "msg" else None),
-            )
-            msgs_total += int(res.get("msgs_reported") or 0)
-            if res.get("peer_reported"):
-                peer_total += 1
-            if res.get("joined") or res.get("started_bot"):
-                opened_total += 1
-            if res.get("left"):
-                left_total += 1
-            if res.get("blocked"):
-                blocked_total += 1
-            if res["ok"]:
-                ok_count += 1
-                # _safe_execute, а не pool.execute: жалоба уже отправлена, и
-                # ронять операцию из-за сбоя записи в журнал нельзя. Ценой
-                # служит возможный повтор с этого аккаунта при возобновлении —
-                # это дешевле сорванной операции.
-                await _journal_done(
-                    pool,
-                    op_id,
-                    idx,
-                    _acc_key, acc_id=acc["id"])
-            else:
-                fail_count += 1
-                await _journal_write(
-                    pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) VALUES($1,$2,$3,'error',$4,$5)",
-                    op_id, idx, _acc_key, (res.get("error") or "")[:200], int(acc["id"]),
-                )
-        except Exception as exc:
-            log.warning("mass_report op=%d acc=%s: %s", op_id, acc.get("id"), exc)
-            fail_count += 1
-
-        await _safe_execute(
-                pool,"UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
-        if idx < total:
-            # межцелевой темп под губернатором (давление флота тормозит)
-            await asyncio.sleep(await _governed_delay(pool, owner_id, 2.5))
-
-    from services.reporter_engine import REPORT_REASONS
-    reason_label = REPORT_REASONS.get(reason, ("?", ""))[0]
-    # Исход — по ФАКТУ (счётчикам), а не по намерению. Ни одной отправленной
-    # жалобы = провал; часть не прошла = partial. Иначе операция, не отправившая
-    # ничего, показывала бы «выполнено» (ложный успех).
-    if ok_count == 0 and total > 0:
-        status = "failed"
-    elif fail_count > 0:
-        status = "partial"
-    else:
-        status = "done"
-    # Явный выбор владельца = account_ids; реально отработавшие = used_ids. Из
-    # выбора часть молча выкидывали защитные гейты (кулдаун/спамблок/риск-пульс/
-    # занятость) — раскладываем ПОЧЕМУ, чтобы «1 из 10» перестало быть загадкой.
-    used_ids = {int(a["id"]) for a in accounts}
-    _why_frag, _why_counts = await _diagnose_unused_accounts(
-        pool, owner_id, account_ids, used_ids)
-    head = (f"✅ Запросы ушли: {ok_count}/{total}" if ok_count
-            else f"⚠️ Не отправлено ни одной жалобы: 0/{total}")
-    # Напоминаем исходный размер выбора, если из него дошли не все.
-    scope = (f" (выбрано {len(account_ids)})"
-             if len(account_ids) > total else "")
-    summary = (
-        f"🚨 Жалобы на {target} [{reason_label}]\n"
-        f"{head}{scope}"
-        + (f"\n🚪 Открыли ресурс: {opened_total}" if opened_total else "")
-        + (f"\n📝 Жалоб на сообщения: {msgs_total}, на ресурс: {peer_total}"
-           if (msgs_total or peer_total) else "")
-        + (f"\n🚫 Заблокировали: {blocked_total}" if blocked_total else "")
-        + (f"\n👋 Покинули: {left_total}" if left_total else "")
-        + (f"\n⚠️ Ошибок: {fail_count}" if fail_count else "")
-        + (f"\n{_why_frag}" if _why_frag else "")
-        + "\nЗапрос отправлен в Telegram — это не подтверждение рассмотрения "
-          "и не блокировка. Решение за модерацией."
-    )
-    # Дело в общем журнале (abuse_reports): иначе in-app путь из «Массовых
-    # операций» не попадал в историю дел единого модуля Жалоб.
-    if ok_count:
-        try:
-            from services import abuse_report as _ar
-            from services import report_case as _rc
-            await _ar._store(
-                pool, owner_id,
-                {"target": target, "category": _ar.category_for_tg_reason(reason),
-                 "evidence": [target] if target else [],
-                 "context": report_text or ""},
-                f"MR-{op_id:08x}".upper()[-12:],
-                status=_rc.SUBMITTED, recipient="Telegram MTProto",
-                sent_at=None, channel="mtproto", api_status="queued",
-                op_id=int(op_id))
-        except Exception:
-            log.debug("mass_report case store failed op=%s", op_id, exc_info=True)
-    return {"status": status, "ok": ok_count, "failed": fail_count,
-            "msgs_reported": msgs_total, "peer_reported": peer_total,
-            "opened": opened_total, "left": left_total, "blocked": blocked_total,
-            "busy": _busy_cnt, "skipped_quarantine": _skipped_quar,
-            "unused_reasons": _why_counts, "summary": summary}
-
-
 # ── Content Clone executor ──────────────────────────────────────────────────
 
 
-async def _exec_content_clone(
-    pool: asyncpg.Pool,
-    bot,
-    op_id: int,
-    owner_id: int,
-    params: dict,
-) -> dict:
-    """Клонирует сообщения из канала-источника в список каналов-целей."""
-    from services.content_cloner_engine import clone_to_channel, get_last_msg_ids
-
-    source_ref: str = params.get("source_ref", "")
-    target_refs: list[str] = params.get("target_refs", [])
-    mode: str = params.get("mode", "forward")       # forward | copy
-    msg_ids: list[int] = params.get("msg_ids", [])
-    msg_count: int = int(params.get("msg_count", 10))
-    account_ids: list[int] = params.get("account_ids", [])
-
-    if not source_ref or not target_refs:
-        return {"status": "failed", "summary": "⚠️ Не указан источник или цели"}
-
-    accounts = await resource_selector.select_all_active(
-        pool, owner_id, include_ids=[int(_i) for _i in account_ids], min_trust_score=0.0)
-    if not accounts:
-        return {"status": "failed", "summary": "⚠️ Нет доступных аккаунтов"}
-
-    # Захват под живые сессии: без него операция подключала бы аккаунты,
-    # которые в этот момент ведут другую операцию или прогрев — две сессии
-    # на одном auth-key дают AUTH_KEY_DUPLICATED и убивают сессию.
-    # Освобождение — централизованно в finally _run_op_task по op_id.
-    accounts = await _claim_available_accounts(op_id, accounts, owner_id)
-    if not accounts:
-        return {"status": "requeue",
-                "summary": "⏳ Все аккаунты заняты другими операциями — попробуйте позже"}
-
-    # Anti-detection (#7): отсеять аккаунты в карантине ПЕРЕД клонированием —
-    # действие с флагнутого (флуд/ограничение) аккаунта = быстрый бан. Общий
-    # гейт, fail-open (все в карантине → не обнуляем op, берём исходный список).
-    accounts, _ = await _filter_quarantined_accounts(pool, op_id, accounts)
-
-    acc = dict(accounts[0])
-
-    # Если msg_ids не переданы — получаем последние msg_count сообщений
-    if not msg_ids:
-        msg_ids = await get_last_msg_ids(acc["session_str"], acc, source_ref, msg_count)
-    if not msg_ids:
-        return {"status": "failed", "summary": "⚠️ Не удалось получить сообщения источника"}
-
-    total = len(target_refs)
-    await _safe_execute(
-            pool,
-        "UPDATE operation_queue SET total_items=$1, done_items=0 WHERE id=$2",
-        total, op_id,
-    )
-
-    ok_count = 0
-    fail_count = 0
-    skip_count = 0
-    cloned_to: list[str] = []
-
-    # Журнал по целям. Без него повтор клонировал содержимое ВТОРОЙ раз в
-    # каналы, которые его уже получили. Причём повтор здесь не редкость, а
-    # штатный ход: на FloodWait исполнитель сам возвращает 'requeue' с задержкой
-    # (см. ниже), и следующий прогон начинал список сначала — половина каналов
-    # получала дубль постов.
-    async def _log_tgt(step: int, key: str, ok: bool, msg: str = "") -> None:
-        await _journal_write(
-            pool,
-            "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-            "VALUES($1,$2,$3,$4,$5)",
-            op_id, step, key, "ok" if ok else "error", (msg or None),
-            log_ctx=f"[content_clone_log op={op_id}]",
-        )
-
-    _already = await completed_targets(pool, op_id)
-    if _already:
-        log.info("content_clone op=%d: повтор — %d целей уже получили содержимое",
-                 op_id, len(_already))
-
-    for idx, target_ref in enumerate(target_refs, 1):
-        if await _is_cancelled(pool, op_id):
-            return {"status": "cancelled", "summary": f"Отменено на {idx - 1}/{total}"}
-        if str(target_ref) in _already:
-            # Работа сделана прошлым прогоном: счётчик не должен проседать
-            # только потому, что сделал её не этот прогон.
-            ok_count += 1
-            skip_count += 1
-            cloned_to.append(target_ref)
-            await _safe_execute(
-                pool, "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1",
-                op_id)
-            continue
-        try:
-            res = await clone_to_channel(
-                acc["session_str"], acc, source_ref, target_ref, msg_ids, mode,
-            )
-            if res["ok"] > 0:
-                ok_count += 1
-                cloned_to.append(target_ref)
-                await _log_tgt(idx, str(target_ref), True)
-            else:
-                fail_count += 1
-                await _log_tgt(idx, str(target_ref), False,
-                               "; ".join(str(e) for e in (res.get("errors") or [])[:2]))
-                log.warning(
-                    "content_clone op=%d target=%s: ok=0 errors=%s",
-                    op_id, target_ref, res["errors"][:2],
-                )
-            # Аккаунт упёрся во флуд — идти следующей целью ТЕМ ЖЕ аккаунтом
-            # значит гарантированно получить флуд снова и приблизить бан.
-            # Ставим cooldown и либо откладываем операцию, либо останавливаемся.
-            _fw = int(res.get("flood_wait") or 0)
-            if _fw or res.get("peer_flood"):
-                try:
-                    from services.flood_engine import record_flood
-
-                    await record_flood(
-                        pool, acc["id"], _fw or 3600, "content_clone", op_id)
-                except Exception:
-                    log_exc_swallow(log, "content_clone: record_flood failed")
-                if res.get("peer_flood"):
-                    return {
-                        "status": "failed",
-                        "ok": ok_count,
-                        "failed": fail_count + (total - idx),
-                        "summary": (
-                            f"🚫 Аккаунт ограничен Telegram (флуд-ограничение) на {idx}/{total}.\n"
-                            f"✅ Успели: {ok_count}"
-                        ),
-                    }
-                if _fw > _FLOOD_INLINE_MAX_S:
-                    # Тот же контракт, что у остальных исполнителей: откладывает
-                    # операцию сам _run_op_task по defer_s, освобождая слот и флот.
-                    return {
-                        "status": "requeue",
-                        "defer_s": _fw,
-                        "reason": f"content_clone: FloodWait {_fw}s на {idx}/{total}",
-                    }
-                await bounded_flood_sleep(_fw, "content_clone",
-                                          pool=pool, op_id=op_id)
-        except Exception as exc:
-            log.warning("content_clone op=%d target=%s: %s", op_id, target_ref, exc)
-            fail_count += 1
-            await _log_tgt(idx, str(target_ref), False, str(exc)[:200])
-
-        await _safe_execute(
-                pool,"UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
-        if idx < total:
-            # межцелевой темп под губернатором (давление флота тормозит)
-            await asyncio.sleep(await _governed_delay(pool, owner_id, 1.5))
-
-    mode_label = "Пересылка" if mode == "forward" else "Копирование"
-    summary = (
-        f"📋 {mode_label} из {source_ref}\n"
-        f"📨 Сообщений: {len(msg_ids)} → {total} {plural(total, 'канал', 'канала', 'каналов')}\n"
-        f"✅ Успешно: {ok_count}"
-        # Пропущенные называем прямо: иначе повтор выглядит мгновенным успехом,
-        # и непонятно, отправилось что-то заново или нет.
-        + (f" (из них {skip_count} уже получили в прошлый раз)" if skip_count else "")
-        + (f"\n⚠️ Ошибок: {fail_count}" if fail_count else "")
-    )
-    return {
-        "status": "done",
-        "ok": ok_count,
-        "failed": fail_count,
-        "cloned_to": cloned_to[:50],
-        "summary": summary,
-    }
-
-
-async def _exec_ai_comment(
-    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
-) -> dict:
-    """AI Commenting: под каждым целевым каналом (его группой обсуждений) постит
-    контекстный AI-комментарий к недавнему посту. Round-robin по аккаунтам,
-    задержки, обработка FloodWait, content_safety-гард на нишу.
-    params: {channels: [ref...], niche, tone, acc_count} + настройки
-    `growth_agent_settings.comment_settings` (posts_per_channel, post_pick,
-    max_post_age_hours, length, extra_instruction, join_discussion,
-    skip_commented). Отсутствующее = прежнее поведение.
-
-    Повтор под тем же ПОСТОМ закрыт таблицей `ai_comment_posts`: отметка
-    ставится до отправки и переживает операцию, то есть второй запуск по тем
-    же каналам не пишет второй комментарий под тот же пост.
-    """
-    from services import ai_comment_engine, account_manager, content_safety, persona_voice
-    from services.growth_agent_settings import comment_settings
-    from services import account_clearance as _clear
-
-    channels = [str(c).strip() for c in (params.get("channels") or []) if str(c).strip()]
-    niche = (params.get("niche") or "").strip()
-    tone = (params.get("tone") or "neutral").strip()
-    cfg = comment_settings(params)
-    acc_count = cfg["acc_count"]
-    if not channels:
-        return {"status": "failed", "summary": "⚠️ Не указаны каналы"}
-
-    # Гард безопасности контента (ниша — единственный пользовательский текст;
-    # сам коммент генерит LLM под постом, но нишу проверяем как контекст-инструкцию).
-    verdict = await content_safety.enforce(
-        pool, owner_id, niche or "comment", cfg["extra_instruction"], surface="ai_comment")
-    if verdict.blocked:
-        return {"status": "failed", "summary": "⚠️ Контент заблокирован политикой платформы"}
-
-    accounts = await resource_selector.select_all_active(
-        pool, owner_id, action_type="comment", respect_cooldown=True, op_class="group_message")
-    if not accounts:
-        return {"status": "failed", "summary": await _no_accounts_summary(
-            pool, owner_id, "group_message", None)}
-
-    # Захват под живые сессии: без него операция подключала бы аккаунты,
-    # которые в этот момент ведут другую операцию или прогрев — две сессии
-    # на одном auth-key дают AUTH_KEY_DUPLICATED и убивают сессию.
-    # Освобождение — централизованно в finally _run_op_task по op_id.
-    accounts = await _claim_available_accounts(op_id, accounts, owner_id)
-    if not accounts:
-        return {"status": "requeue",
-                "summary": "⏳ Все аккаунты заняты другими операциями — попробуйте позже"}
-    # Риск-пульс: коммент в канал с флагнутого аккаунта = быстрый бан (fail-open).
-    accounts, _ = await _filter_quarantined_accounts(pool, op_id, accounts)
-    accounts = accounts[:acc_count]
-
-    channels = channels[:50]  # потолок против гигантских прогонов
-
-    # Идемпотентность повтора. Повтор — и автоматический (_maybe_requeue после
-    # сетевой ошибки, сброс зависшей операции, воскрешение после перезапуска
-    # воркера), и ручной — запускает исполнителя заново с done_items=0, и тот
-    # проходит ВЕСЬ список каналов сначала. Для комментинга это второй
-    # AI-комментарий под тем же каналом: в обсуждении появляется пара похожих
-    # реплик от аккаунтов одного владельца — самая заметная подпись накрутки,
-    # а для аккаунта это лишнее действие в канале, где он уже отметился.
-    _already_commented = await completed_targets(pool, op_id)
-    if _already_commented:
-        log.info("ai_comment op=%d: повтор — под %d каналами комментарий уже есть, пропускаем",
-                 op_id, len(_already_commented))
-
-    async def _mark_post(channel_id: int, post_id: int) -> bool:
-        """Отметка поста — цена комментария. Не легла — комментария нет."""
-        res = await _safe_execute(
-            pool,
-            "INSERT INTO ai_comment_posts(owner_id, channel_id, post_id, op_id) "
-            "VALUES($1,$2,$3,$4) ON CONFLICT (owner_id, channel_id, post_id) DO NOTHING",
-            owner_id, channel_id, post_id, op_id,
-            log_ctx=f"[ai_comment_mark op={op_id}]")
-        if res == "ERROR":
-            return False  # отметка не легла — комментария не будет
-        inserted = str(res or "").endswith(" 1")
-        return inserted or not cfg["skip_commented"]
-
-    ok_count, fail_count, comments_total = 0, 0, 0
-    total = len(channels)
-    for idx, ref in enumerate(channels, 1):
-        if await _is_cancelled(pool, op_id):
-            break
-        if ref in _already_commented:
-            # Работа сделана прошлым прогоном — счётчик не должен проседать
-            # только потому, что сделал её не этот прогон.
-            ok_count += 1
-            await _safe_execute(
-                pool, "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
-            continue
-        acc = accounts[idx % len(accounts)]
-        try:
-            # Персона аккаунта (экран «Профили → Персоны») задаёт голос
-            # комментария: без неё весь флот пишет одним голосом. Голос несёт
-            # и память персоны — что она уже говорила о себе — и после модели
-            # доводит её манеру, а повтор сказанного не отправляет.
-            _voice = await persona_voice.load(pool, int(acc["id"]))
-            _persona = _voice.prompt
-            res = await ai_comment_engine.post_ai_comment(
-                acc["session_str"], dict(acc), ref, niche=niche, tone=tone,
-                posts=cfg["posts_per_channel"], pick=cfg["post_pick"],
-                max_age_hours=cfg["max_post_age_hours"], length=cfg["length"],
-                extra_instruction=cfg["extra_instruction"],
-                join_discussion=cfg["join_discussion"], mark=_mark_post,
-                persona=_persona,
-                polish=lambda t, _v=_voice: persona_voice.polish(t, _v))
-            for _c in res.get("comments") or []:
-                await persona_voice.remember(pool, _voice, "comment", _c.get("text") or "",
-                                             entity=str(ref), owner_id=owner_id)
-            if res.get("ok"):
-                ok_count += 1
-                comments_total += len(res.get("comments") or []) or 1
-                # _safe_execute, а не pool.execute: комментарий уже опубликован,
-                # и ронять операцию из-за сбоя записи в журнал нельзя. Ценой
-                # служит возможный повтор по этому каналу при возобновлении —
-                # это дешевле сорванной операции.
-                await _journal_done(
-                    pool,
-                    op_id,
-                    idx,
-                    ref,
-                    (res.get("comment") or "")[:200], acc_id=acc["id"])
-            else:
-                fail_count += 1
-                err = (res.get("error") or "")
-                await _journal_write(
-                    pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) "
-                    "VALUES($1,$2,$3,'error',$4,$5)", op_id, idx, ref, err[:200], int(acc["id"]))
-                if "FloodWait" in err or "flood" in err.lower():
-                    await _pause_watching_for_cancel(pool, op_id, 30, "ai_comment_flood")
-                # Спам-блок, которому Telegram закрыл ещё и публичные группы:
-                # запоминаем признак (допуск больше не пустит аккаунт писать в
-                # группы) и убираем его из ротации этого прогона — каждая
-                # следующая попытка была бы тем же отказом.
-                if (str(acc.get("acc_status") or "") == "spamblock"
-                        and _clear.is_public_groups_ban_error(err)):
-                    await _clear.record_groups_limited(
-                        pool, owner_id, int(acc["id"]), source="ai_comment")
-                    if len(accounts) > 1:
-                        accounts = [a for a in accounts if int(a["id"]) != int(acc["id"])]
-        except Exception as exc:
-            fail_count += 1
-            log.warning("ai_comment op=%d ref=%s: %s", op_id, ref, exc)
-        await _safe_execute(pool, "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
-        if idx < total:
-            await _pause_watching_for_cancel(
-                pool, op_id, random.uniform(20, 45),
-                "ai_comment_pace")  # органическая пауза между каналами
-
-    summary = (f"💬 ИИ-комментинг\n✅ Каналов с комментарием: {ok_count}/{total}"
-               f"\n💬 Комментариев: {comments_total}"
-               + (f"\n⚠️ Без комментария: {fail_count} (причины — в журнале)"
-                  if fail_count else ""))
-    return {"status": "done", "ok": ok_count, "failed": fail_count,
-            "comments": comments_total, "summary": summary}
-
-
-async def _exec_niche_scan(
-    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
-) -> dict:
-    """Радар ниши: найти в Telegram МАКСИМУМ ресурсов по нише и пополнить каталог.
-
-    Пять источников (services/niche_radar.py): поиск по словам, поиск по
-    сообщениям, похожие каналы, чаты обсуждений каналов. Ищет ОДИН аккаунт:
-    поиск расходует его лимиты, а каталог всё равно общий для владельца.
-    params: {campaign_id, deep}
-    """
-    from services import niche_radar
-
-    campaign = await niche_radar.get_campaign(pool, owner_id, params.get("campaign_id"))
-    if not campaign:
-        return {"status": "failed", "summary": "⚠️ Кампания ниши не найдена"}
-
-    accounts = await resource_selector.select_accounts(
-        pool, owner_id, 1, action_type="parse")
-    if not accounts:
-        return {"status": "failed",
-                "summary": "⚠️ Нет свободного аккаунта для поиска — добавьте или разгрузите флот"}
-    accounts, _ = await _filter_quarantined_accounts(
-        pool, op_id, accounts, op_class="read")
-    if not accounts:
-        return {"status": "requeue", "summary": "⏳ Аккаунты на карантине — повторим позже"}
-    # Захват через _claim_available_accounts: он привязывает аккаунт к op_id,
-    # и освобождение идёт в finally _run_op_task. Прежний голый низкоуровневый захват
-    # держал аккаунт «занятым» до перезапуска процесса — и после удачного
-    # поиска тоже (освобождения не было ни на одном пути).
-    claimed = await _claim_available_accounts(op_id, accounts, owner_id)
-    if not claimed:
-        return {"status": "requeue", "summary": "⏳ Аккаунт занят другой операцией"}
-    acc = claimed[0]
-    if not acc.get("session_str"):
-        return {"status": "failed", "summary": "⚠️ У аккаунта нет сессии"}
-
-    keywords = list(campaign["keywords"] or [])
-    ai_words = await niche_radar.ai_keywords(campaign["niche"], campaign["geo"])
-    keywords = niche_radar.expand_keywords(campaign["niche"], campaign["geo"],
-                                           keywords + ai_words)
-    known = await niche_radar.known_ids(pool, owner_id)
-    await _safe_execute(
-        pool, "UPDATE operation_queue SET total_items=$1 WHERE id=$2", len(keywords), op_id)
-
-    async def _progress(found: int, spent: int) -> None:
-        await _safe_execute(
-            pool, "UPDATE operation_queue SET done_items=$1 WHERE id=$2",
-            min(spent, len(keywords)), op_id)
-
-    async def _stop() -> bool:
-        return await _is_cancelled(pool, op_id)
-
-    try:
-        assets = await niche_radar.scan(
-            acc["session_str"], dict(acc), keywords,
-            min_members=int(campaign["min_members"] or 0), known=known,
-            deep=params.get("deep") is not False,
-            on_progress=_progress, should_stop=_stop)
-    except Exception as exc:
-        log.warning("niche_scan op=%d: поиск не удался: %s", op_id, exc)
-        return {"status": "failed", "summary": f"⚠️ Поиск не удался: {str(exc)[:120]}"}
-
-    saved = await niche_radar.save_assets(pool, owner_id, int(campaign["id"]), assets)
-    await _safe_execute(
-        pool, "UPDATE niche_campaigns SET last_scan_at=NOW() WHERE id=$1", int(campaign["id"]))
-    stats = await niche_radar.campaign_stats(pool, owner_id, int(campaign["id"]))
-    if await _is_cancelled(pool, op_id):
-        return {"status": "cancelled",
-                "summary": f"🛑 Поиск остановлен, успели найти {saved}"}
-    groups = sum(1 for a in assets if a["kind"] == "group")
-    return {
-        "status": "done", "ok": saved,
-        "summary": (f"🔭 Радар ниши: найдено {saved} новых "
-                    f"({groups} чатов, {len(assets) - groups} каналов). "
-                    f"Всего в каталоге: {stats.get('found', 0)}."),
-    }
-
-
-# Сколько действий за один проход присутствия делает ОДИН аккаунт. Выше —
-# сигнатура: живой человек не комментирует десять чужих чатов подряд.
-_NICHE_PER_ACCOUNT = 4
-_NICHE_COOLDOWN_H = 48
-_NICHE_REACTIONS = ("👍", "🔥", "❤️", "👏", "🤔", "⚡")
-
-
-async def _exec_niche_presence(
-    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
-) -> dict:
-    """Присутствие в нише: флот вступает в найденные ресурсы и действует в них.
-
-    Действия: вступление, контекстный ИИ-комментарий под свежим постом (в чате
-    обсуждений канала или в самой группе) и реакция. Очередь считает чистая
-    `niche_radar.plan_round`: ресурс не трогаем чаще раза в двое суток, у
-    аккаунта не больше нескольких действий за проход, аккаунты идут по кругу.
-    params: {campaign_id, acc_count, actions: [join|comment|reaction], limit}
-    """
-    import random as _random
-    from datetime import datetime, timezone
-
-    from services import ai_comment_engine, account_manager, boost_engine, content_safety
-    from services import niche_radar
-
-    campaign = await niche_radar.get_campaign(pool, owner_id, params.get("campaign_id"))
-    if not campaign:
-        return {"status": "failed", "summary": "⚠️ Кампания ниши не найдена"}
-    wanted = [a for a in (params.get("actions") or ["join", "comment", "reaction"])
-              if a in ("join", "comment", "reaction")]
-    if not wanted:
-        return {"status": "failed", "summary": "⚠️ Не выбрано ни одного действия"}
-    acc_count = max(1, min(int(params.get("acc_count") or 3), 10))
-
-    verdict = await content_safety.enforce(
-        pool, owner_id, campaign["niche"], campaign["promo_text"] or "", surface="niche_presence")
-    if verdict.blocked:
-        return {"status": "failed", "summary": "⚠️ Контент заблокирован политикой платформы"}
-
-    accounts = await resource_selector.select_all_active(
-        pool, owner_id, action_type="comment", respect_cooldown=True, op_class="group_message")
-    if not accounts:
-        return {"status": "failed", "summary": await _no_accounts_summary(
-            pool, owner_id, "group_message", None)}
-    accounts = await _claim_available_accounts(op_id, accounts, owner_id)
-    if not accounts:
-        return {"status": "requeue", "summary": "⏳ Все аккаунты заняты — повторим позже"}
-    accounts, _ = await _filter_quarantined_accounts(pool, op_id, accounts)
-    accounts = accounts[:acc_count]
-    if not accounts:
-        return {"status": "requeue", "summary": "⏳ Аккаунты на карантине — повторим позже"}
-    by_id = {int(a["id"]): a for a in accounts}
-
-    # Вступление идёт первым: без него комментировать негде.
-    rows = await pool.fetch(
-        """SELECT * FROM niche_assets
-            WHERE owner_id=$1 AND campaign_id=$2 AND status IN ('found', 'joined')
-            ORDER BY (status='found') DESC, score DESC, members DESC LIMIT 200""",
-        owner_id, int(campaign["id"]))
-    assets = [dict(r) for r in rows]
-    if not assets:
-        return {"status": "done",
-                "summary": "🔭 В каталоге нет ресурсов — сначала запустите поиск"}
-
-    # Повтор операции (сетевой сбой, воскрешение после рестарта, ручной) ведёт
-    # по тому же списку сначала. Без журнала целей аккаунт вступил бы в тот же
-    # чат и написал бы туда второй комментарий — а это та самая сигнатура, от
-    # которой защищают паузы. Цель — id ресурса; вопрос по ней закрыт и
-    # успехом, и окончательным отказом (забанен, приватный).
-    _settled = await settled_targets(pool, op_id)
-    if _settled:
-        log.info("niche_presence op=%d: повтор — по %d ресурсам вопрос уже закрыт",
-                 op_id, len(_settled))
-
-    limit = max(1, min(int(params.get("limit") or _NICHE_PER_ACCOUNT * len(accounts)), 60))
-    plan = niche_radar.plan_round(
-        assets, accounts=list(by_id), per_account=max(1, limit // max(1, len(accounts))),
-        cooldown_hours=_NICHE_COOLDOWN_H, now=datetime.now(timezone.utc))
-    if not plan:
-        return {"status": "done",
-                "summary": "🕒 Все ресурсы трогали недавно — присутствие вернётся позже"}
-    await _safe_execute(
-        pool, "UPDATE operation_queue SET total_items=$1 WHERE id=$2", len(plan), op_id)
-
-    joined = comments = reactions = failed = 0
-    cancelled = False
-    for idx, (acc_id, asset) in enumerate(plan, 1):
-        if await _is_cancelled(pool, op_id):
-            cancelled = True
-            break
-        acc = by_id[acc_id]
-        ref = "@" + asset["username"]
-        aid = int(asset["id"])
-        if str(aid) in _settled:
-            await _safe_execute(
-                pool, "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
-            continue
-        try:
-            if asset["status"] == "found":
-                if "join" not in wanted:
-                    continue
-                res = await account_manager.join_channel(acc["session_str"], ref, dict(acc))
-                if res.get("error"):
-                    err = str(res["error"])
-                    bad = any(w in err.lower() for w in
-                              ("banned", "private", "invalid", "not found", "forbidden"))
-                    await pool.execute(
-                        "UPDATE niche_assets SET status=$2, skip_reason=$3 WHERE id=$1",
-                        aid, "banned" if bad else "failed", err[:200])
-                    await niche_radar.log_action(pool, owner_id, aid, op_id=op_id, acc_id=acc_id,
-                                                 kind="join", status="error", detail=err)
-                    if bad:
-                        # Забанен или приватный — повтор ничего не изменит.
-                        await _journal_write(
-                            pool,
-                            "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                            "VALUES($1,$2,$3,'skip',$4)", op_id, idx, str(aid), err[:200])
-                    failed += 1
-                    if "flood" in err.lower():
-                        await _pause_watching_for_cancel(pool, op_id, 60, "niche_join_flood")
-                else:
-                    await pool.execute(
-                        "UPDATE niche_assets SET status='joined', joined_acc_id=$2, joined_at=NOW()"
-                        " WHERE id=$1", aid, acc_id)
-                    await niche_radar.log_action(pool, owner_id, aid, op_id=op_id, acc_id=acc_id,
-                                                 kind="join")
-                    await _journal_done(pool, op_id, idx, str(aid), ref)
-                    joined += 1
-            else:
-                kind = "comment" if "comment" in wanted else "reaction"
-                if kind == "reaction" and "reaction" not in wanted:
-                    continue
-                if kind == "comment":
-                    # Один вход и для канала (чат обсуждений), и для группы
-                    # (ответ в ней самой): в нише групп больше, чем каналов.
-                    # Голос персоны аккаунта и здесь: без него радар ниши
-                    # писал безликим «живым участником», хотя тот же аккаунт
-                    # в прогреве и в комментинге говорит своим характером.
-                    from services import persona_voice
-                    _voice = await persona_voice.load(pool, int(acc_id))
-                    res = await ai_comment_engine.post_ai_comment_anywhere(
-                        acc["session_str"], dict(acc), ref,
-                        niche=campaign["niche"], tone=campaign["tone"],
-                        persona=_voice.prompt,
-                        polish=lambda t, _v=_voice: persona_voice.polish(t, _v))
-                    if res.get("ok"):
-                        comments += 1
-                        await persona_voice.remember(
-                            pool, _voice, "comment", res.get("comment") or "",
-                            entity=str(ref), owner_id=owner_id)
-                        await niche_radar.log_action(
-                            pool, owner_id, aid, op_id=op_id, acc_id=acc_id, kind="comment",
-                            detail=(res.get("comment") or "")[:200])
-                        await _journal_done(pool, op_id, idx, str(aid),
-                                            (res.get("comment") or "")[:200])
-                    else:
-                        failed += 1
-                        err = str(res.get("error") or "")
-                        await niche_radar.log_action(pool, owner_id, aid, op_id=op_id,
-                                                     acc_id=acc_id, kind="comment",
-                                                     status="error", detail=err)
-                        if "flood" in err.lower():
-                            await _pause_watching_for_cancel(pool, op_id, 60, "niche_comment_flood")
-                elif "reaction" in wanted:
-                    msg_id = await _niche_recent_msg(acc, ref)
-                    if msg_id:
-                        rr = await boost_engine.boost_reaction(
-                            acc["session_str"], dict(acc), ref, msg_id,
-                            _random.choice(_NICHE_REACTIONS))
-                        if rr.get("ok"):
-                            reactions += 1
-                            await niche_radar.log_action(pool, owner_id, aid, op_id=op_id,
-                                                         acc_id=acc_id, kind="reaction")
-                            await _journal_done(pool, op_id, idx, str(aid), "реакция")
-                        else:
-                            failed += 1
-                            await niche_radar.log_action(
-                                pool, owner_id, aid, op_id=op_id, acc_id=acc_id, kind="reaction",
-                                status="error", detail=str(rr.get("error") or ""))
-        except Exception as exc:
-            failed += 1
-            log.warning("niche_presence op=%d asset=%s: %s", op_id, aid, exc)
-            await niche_radar.log_action(pool, owner_id, aid, op_id=op_id, acc_id=acc_id,
-                                         kind="error", status="error", detail=str(exc)[:200])
-        await _safe_execute(
-            pool, "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
-        if idx < len(plan):
-            # Органическая пауза: ровный темп по чужим чатам — та же сигнатура.
-            await _pause_watching_for_cancel(
-                pool, op_id, _random.uniform(45, 110), "niche_presence_pace")
-
-    done = joined + comments + reactions
-    parts = []
-    if joined:
-        parts.append(f"вступили в {joined}")
-    if comments:
-        parts.append(f"комментариев {comments}")
-    if reactions:
-        parts.append(f"реакций {reactions}")
-    summary = "🤝 Присутствие в нише: " + (", ".join(parts) if parts else "действий не вышло")
-    if failed:
-        summary += f"\n⚠️ Не удалось: {failed}"
-    if cancelled:
-        return {"status": "cancelled", "ok": done, "failed": failed,
-                "summary": "🛑 Остановлено. " + summary}
-    if done == 0 and failed:
-        return {"status": "failed", "ok": 0, "failed": failed, "summary": summary}
-    return {"status": "done", "ok": done, "failed": failed, "summary": summary}
-
-
-async def _niche_recent_msg(acc: dict, ref: str) -> int | None:
-    """id свежего сообщения ресурса — цель для реакции. None — не достали."""
-    from services.account_manager import _make_client
-
-    client = _make_client(acc.get("session_str") or "", dict(acc))
-    try:
-        await asyncio.wait_for(client.connect(), timeout=15.0)
-        msgs = await asyncio.wait_for(client.get_messages(ref, limit=5), timeout=20.0)
-        ids = [int(m.id) for m in (msgs or []) if getattr(m, "id", None)]
-        return ids[0] if ids else None
-    except Exception as exc:
-        log.debug("niche_recent_msg %s: %s", ref, str(exc)[:120])
-        return None
-    finally:
-        try:
-            await client.disconnect()
-        except Exception:
-            log.debug("niche_recent_msg: disconnect", exc_info=True)
-
-
-async def _exec_compliance_scan(
-    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
-) -> dict:
-    """Resource Compliance Scan: read-only проверка списка ресурсов на запрещённую
-    тематику (CSAM/террор) через content_safety. Собирает доказательное досье —
-    НЕ постит, НЕ жалуется, НЕ сносит (адресное действие оператор делает вручную,
-    в т.ч. через strike_engine). Round-robin по аккаунтам, паузы между ресурсами.
-    params: {resources: [ref...], per_resource_limit, acc_count}
-    """
-    from services import content_watch
-
-    resources = [str(c).strip() for c in (params.get("resources") or []) if str(c).strip()]
-    per_limit = max(1, min(int(params.get("per_resource_limit") or 50), 200))
-    acc_count = max(1, min(int(params.get("acc_count") or 2), 10))
-    if not resources:
-        return {"status": "failed", "summary": "⚠️ Не указаны ресурсы для проверки"}
-
-    accounts = await resource_selector.select_all_active(
-        pool, owner_id, action_type="parse", respect_cooldown=True)
-    if not accounts:
-        return {"status": "failed", "summary": "⚠️ Нет доступных аккаунтов"}
-
-    # Захват под живые сессии: без него операция подключала бы аккаунты,
-    # которые в этот момент ведут другую операцию или прогрев — две сессии
-    # на одном auth-key дают AUTH_KEY_DUPLICATED и убивают сессию.
-    # Освобождение — централизованно в finally _run_op_task по op_id.
-    accounts = await _claim_available_accounts(op_id, accounts, owner_id)
-    if not accounts:
-        return {"status": "requeue",
-                "summary": "⏳ Все аккаунты заняты другими операциями — попробуйте позже"}
-    accounts = accounts[:acc_count]
-
-    resources = resources[:100]  # потолок против гигантских прогонов
-    total = len(resources)
-    await _safe_execute(pool, "UPDATE operation_queue SET total_items=$1 WHERE id=$2", total, op_id)
-
-    flagged, clean_count, err_count = 0, 0, 0
-    flagged_lines: list[str] = []
-    for idx, ref in enumerate(resources, 1):
-        if await _is_cancelled(pool, op_id):
-            break
-        acc = accounts[idx % len(accounts)]
-        try:
-            dossier = await content_watch.scan_resource(
-                acc["session_str"], dict(acc), ref, limit=per_limit, low_risk=True)
-            if not dossier.get("ok"):
-                err_count += 1
-                await _journal_write(
-                    pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                    "VALUES($1,$2,$3,'error',$4)", op_id, idx, ref,
-                    (dossier.get("error") or "")[:200],
-                    log_ctx=f" op={op_id}", where="compliance_scan")
-            elif dossier.get("verdict") == "prohibited":
-                flagged += 1
-                cats = ", ".join(dossier.get("categories") or [])
-                first_hit = (dossier.get("hits") or [{}])[0]
-                evidence = f"{first_hit.get('category_label','')}: «{first_hit.get('excerpt','')}»"
-                flagged_lines.append(f"🚫 {dossier.get('resource', ref)} — {cats}")
-                await _journal_write(
-                    pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                    "VALUES($1,$2,$3,'flagged',$4)", op_id, idx,
-                    dossier.get("resource", ref), (f"[{cats}] {evidence}")[:200],
-                    log_ctx=f" op={op_id}", where="compliance_scan")
-            else:
-                clean_count += 1
-                await _journal_write(
-                    pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                    "VALUES($1,$2,$3,'ok',$4)", op_id, idx,
-                    dossier.get("resource", ref),
-                    f"чисто ({dossier.get('scanned',0)} текстов)",
-                    log_ctx=f" op={op_id}", where="compliance_scan")
-        except Exception as exc:
-            err_count += 1
-            log.warning("compliance_scan op=%d ref=%s: %s", op_id, ref, exc)
-        await _safe_execute(pool, "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
-        if idx < total:
-            await asyncio.sleep(random.uniform(3, 8))  # мягкая пауза между read-only проверками
-
-    head = (f"🛡️ Проверка на запрещёнку\n🚫 Найдено нарушений: {flagged}/{total}"
-            f"\n✅ Чисто: {clean_count}" + (f"\n⚠️ Ошибок: {err_count}" if err_count else ""))
-    if flagged_lines:
-        head += "\n\n" + "\n".join(flagged_lines[:20])
-        head += "\n\nℹ️ Досье в журнале операции. Жалобу подавайте адресно (раздел «Массовые жалобы»)."
-    # Успешная единица здесь — ПРОВЕРЕННАЯ цель, и найденное нарушение тоже
-    # проверка: досье собрано, работа сделана. Без `ok` скан, наткнувшийся на
-    # пару недоступных целей, закрывался полным провалом вместе со всеми
-    # собранными досье и вдобавок шёл в предохранитель как сбой.
-    return {"status": "done", "ok": flagged + clean_count,
-            "flagged": flagged, "clean": clean_count,
-            "failed": err_count, "summary": head}
-
-
-async def _growth_record_outcome(pool, owner_id: int, group_id, outcome: str,
-                                 *, msg_id=None, note: str = "") -> None:
-    """Исход публикации Агента роста — в журнал обучения. Fail-soft: строка
-    дедупа уже стоит (её поставили ДО поста), здесь только знание об исходе."""
-    if not group_id:
-        return
-    await _safe_execute(
-        pool,
-        "UPDATE niche_growth_targets SET outcome=$3, msg_id=$4, outcome_note=$5, "
-        "posted_at = CASE WHEN $3='posted' THEN now() ELSE posted_at END "
-        "WHERE owner_id=$1 AND group_id=$2",
-        owner_id, int(group_id), outcome,
-        int(msg_id) if msg_id else None, (note or "")[:300] or None,
-        log_ctx=f"[niche_growth_outcome owner={owner_id}]")
-
-
-async def _growth_check_posts_due(pool, owner_id: int, accounts: list) -> int:
-    """Узнать судьбу прошлых постов Агента роста: жив ли, просмотры.
-
-    Пост, удалённый админами через пару часов, — самый честный сигнал, что
-    здесь (и по этому запросу) промо считают спамом; раньше система о нём не
-    узнавала никогда. Спрашиваем тем аккаунтом, который публиковал, и только
-    если он сейчас в руках этого запуска (захвачен им): чужую сессию не
-    трогаем. «Не смогли спросить» — не «удалён»: строку оставляем на потом.
-    Возвращает, сколько постов проверено."""
-    from services import account_manager
-    from services.growth_learning import CHECK_AFTER_HOURS, CHECK_BATCH
-
-    by_id = {int(a["id"]): a for a in accounts or []}
-    if not by_id:
-        return 0
-    rows = await _safe_fetch(
-        pool,
-        "SELECT group_id, username, msg_id, acc_id FROM niche_growth_targets "
-        "WHERE owner_id=$1 AND outcome='posted' AND msg_id IS NOT NULL "
-        "AND checked_at IS NULL AND acc_id = ANY($2::bigint[]) "
-        "AND posted_at < now() - make_interval(hours => $3) "
-        "ORDER BY posted_at LIMIT $4",
-        owner_id, list(by_id), CHECK_AFTER_HOURS, CHECK_BATCH)
-    checked = 0
-    for r in rows or []:
-        acc = by_id.get(int(r["acc_id"]))
-        ref = f"@{r['username']}" if r["username"] else int(r["group_id"])
-        if not acc or not acc.get("session_str"):
-            continue
-        st = await account_manager.get_message_status(
-            acc["session_str"], ref, [int(r["msg_id"])], _acc=acc)
-        if st is None:
-            continue
-        info = st.get(int(r["msg_id"])) or {"alive": False, "views": 0}
-        await _safe_execute(
-            pool,
-            "UPDATE niche_growth_targets SET checked_at=now(), alive=$3, views=$4 "
-            "WHERE owner_id=$1 AND group_id=$2",
-            owner_id, int(r["group_id"]), bool(info["alive"]), int(info["views"] or 0),
-            log_ctx=f"[niche_growth_check owner={owner_id}]")
-        checked += 1
-        await asyncio.sleep(random.uniform(1.5, 3.0))
-    return checked
-
-
-async def _growth_proven_groups(pool, owner_id: int, niche: str, keywords: list,
-                                limit: int) -> list[dict]:
-    """Доказанные группы, куда пора повторить пост (growth_learning).
-
-    Пост прошёл, проверка нашла его живым и с просмотрами, прошло не меньше
-    REPOST_AFTER_DAYS. Та же ниша или тот же запрос — чужая тема не годится.
-    Только с публичным ником: пост идёт по нику, access_hash не хранится.
-    Fail-soft: сбой чтения = без повторов, то есть прежнее поведение (новых
-    групп это не касается — их дедуп читается строго выше)."""
-    from services.growth_learning import REPOST_AFTER_DAYS
-
-    if limit <= 0:
-        return []
-    rows = await _safe_fetch(
-        pool,
-        "SELECT group_id, title, username, members, keyword FROM niche_growth_targets "
-        "WHERE owner_id=$1 AND outcome='posted' AND alive AND COALESCE(views,0) > 0 "
-        "AND username IS NOT NULL AND username <> '' "
-        "AND posted_at < now() - make_interval(days => $2) "
-        "AND (lower(niche) = lower($3) OR lower(keyword) = ANY($4::text[])) "
-        "ORDER BY views DESC, posted_at LIMIT $5",
-        owner_id, REPOST_AFTER_DAYS, niche or "",
-        [str(k or "").lower() for k in keywords or []], int(limit),
-        log_ctx=f"[niche_growth_proven owner={owner_id}]")
-    return [{"id": int(r["group_id"]), "title": r["title"] or "",
-             "username": r["username"], "join_ref": f"@{r['username']}",
-             "members": int(r["members"] or 0), "keyword": r["keyword"],
-             "access_hash": 0, "proven": True} for r in rows or []]
-
-
-async def _growth_claim_proven(pool, owner_id: int, group_id: int, acc_id: int) -> bool:
-    """Занять доказанную группу под повтор — атомарно и ДО поста.
-
-    Условный UPDATE проходит ровно у одного запуска: строка уходит из
-    'posted' в 'marked', и второй (параллельный или повтор после обрыва) её
-    уже не видит доказанной. Сбой записи = поста нет, как и у новой группы."""
-    from services.growth_learning import REPOST_AFTER_DAYS
-
-    res = await _safe_execute(
-        pool,
-        "UPDATE niche_growth_targets SET outcome='marked', acc_id=$3, msg_id=NULL, "
-        "posted_at=NULL, checked_at=NULL, alive=NULL, views=NULL, outcome_note=NULL "
-        "WHERE owner_id=$1 AND group_id=$2 AND outcome='posted' AND alive "
-        "AND posted_at < now() - make_interval(days => $4)",
-        owner_id, int(group_id), int(acc_id), REPOST_AFTER_DAYS,
-        log_ctx=f"[niche_growth_claim_proven owner={owner_id}]")
-    return res == "UPDATE 1"
-
-
-async def _exec_niche_growth_post(
-    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
-) -> dict:
-    """Growth Agent: ищет группы в нише → вступает → постит рекламный текст.
-
-    Безопасный режим:
-    - Не более 10 групп за один запуск (по умолчанию 5)
-    - Темп «стандартный»: 3-8 минут между вступлением и постом, 10-20 минут
-      между группами; «бережный» — вдвое дольше. Быстрее стандартного нельзя.
-    - Round-robin по аккаунтам с обработкой FloodWait
-
-    Настройки (все необязательны, отсутствующее = прежнее поведение) —
-    `growth_agent_settings.growth_settings`: max_groups, min_members,
-    max_members, keywords (свои запросы вместо подбора), exclude_words
-    (стоп-слова в названии), pace, dry_run («только найти группы»: без
-    вступления и постов, найденное ложится в журнал операции).
-    """
-    from services import niche_searcher, account_manager
-    from services.growth_agent_settings import GROWTH_PACES, growth_settings
-    # Anti-detection: свой вариант рекламного текста в каждую группу (spintax; no-op
-    # без него) — иначе один и тот же promo_text в 5 групп = сигнатура координации.
-    from services.dm_engine import expand_spintax as _expand_spintax
-
-    niche: str = params.get("niche", "")
-    geo: str = (params.get("geo") or "").strip()
-    promo_text: str = params.get("promo_text", "")
-    cfg = growth_settings(params)
-    # Безопасный лимит групп за запуск (по умолчанию 5, потолок 10)
-    max_groups: int = cfg["max_groups"]
-    # Сколько аккаунтов задействовать (0/не задано → безопасный дефолт 3)
-    acc_count: int = cfg["acc_count"]
-    dry_run: bool = cfg["dry_run"]
-    pace = GROWTH_PACES[cfg["pace"]]
-    # Гео дописывается к нише как доп. контекст для генерации ключевых слов —
-    # search_niche_groups сам не умеет фильтровать по гео (Telegram SearchRequest
-    # глобальный), но "фитнес Москва" вместо "фитнес" даёт более локальные ключи.
-    search_description = f"{niche} {geo}".strip() if geo else niche
-
-    if not niche or (not promo_text and not dry_run):
-        return {"status": "failed", "reason": "Нет ниши или рекламного текста",
-                "summary": "⚠️ Не указана ниша или рекламный текст"}
-
-    # Universal content-safety backstop — Growth Agent searches for and joins
-    # groups matching `niche`, then posts `promo_text` into them, so both fields
-    # need the same CSAM/terrorism guard every other text-distribution surface has.
-    from services import content_safety
-
-    _verdict = await content_safety.enforce(
-        pool, owner_id, niche, promo_text, surface="growth_agent"
-    )
-    if _verdict.blocked:
-        return {"status": "failed", "reason": "Контент заблокирован политикой платформы"}
-
-    # Выбираем прогретые аккаунты для постинга (запрошенное количество, дефолт 3)
-    accounts = await resource_selector.select_accounts(pool, owner_id, acc_count, action_type="post")
-    if not accounts:
-        return {
-            "status": "failed",
-            "reason": "Нет активных аккаунтов",
-            "summary": "❌ Нет активных аккаунтов для Growth Agent",
-        }
-    # Риск-пульс: не постим с аккаунтов под недавним серьёзным ограничением
-    # (select_accounts учитывает flood/trust, но не единый is_account_quarantined).
-    # fail-open: все в карантине → работаем всеми, чтобы не сорвать операцию.
-    accounts, _ = await _filter_quarantined_accounts(pool, op_id, accounts)
-
-    # Берём лучший аккаунт для поиска групп
-    search_acc = accounts[0]
-    session_str = search_acc.get("session_str", "")
-    if not session_str:
-        return {"status": "failed", "reason": "Аккаунт без сессии"}
-
-    # Отказной захват всего пула: дальше аккаунты выбираются из него по ходу
-    # (в т.ч. запасной при карантине), поэтому захватываем пул целиком.
-    claimed_ids = await try_claim_accounts([int(a["id"]) for a in accounts])
-    if not claimed_ids:
-        return {"status": "requeue",
-                "reason": "Все аккаунты заняты другой операцией — попробуйте позже"}
-    _busy = len(accounts) - len(claimed_ids)
-    accounts = [a for a in accounts if int(a["id"]) in set(claimed_ids)]
-
-    try:
-
-        # Ключевые слова: свои запросы владельца — как есть; иначе подбор ИИ
-        # с учётом гео (раньше ИИ не включался никогда, а гео шло отдельным
-        # запросом и находило все чаты города подряд).
-        if cfg["keywords"]:
-            keywords = list(cfg["keywords"])
-        else:
-            try:
-                keywords = await niche_searcher.generate_keywords(
-                    niche, geo=geo, use_ai=True)
-            except Exception as exc:
-                log.warning("niche_growth_post: keyword gen failed: %s", exc)
-                keywords = []
-            if not keywords:
-                keywords = [search_description]
-        log.info("niche_growth_post op_id=%d: keywords=%s", op_id, keywords)
-
-        # Группы, в которые этот владелец уже заходил через Growth Agent раньше —
-        # исключаем, чтобы повторные запуски не заходили и не постили повторно в
-        # те же группы (лишний риск спам-флага без дополнительного охвата).
-        # ПОЧЕМУ ЭТО ЧТЕНИЕ ФЕЙЛИТСЯ ЗАКРЫТО. Пустой набор на сбое означает
-        # «владелец не был нигде»: поиск отдаст те же группы, вступление пройдёт
-        # как already_member, и промо уйдёт в группу ВТОРОЙ раз с того же
-        # аккаунта — ровно та сигнатура спама, против которой написан весь
-        # безопасный режим этой операции (5 групп за запуск, паузы в десятки
-        # минут, свой spintax-вариант на группу). Повтор — штатное событие:
-        # операция идёт часами, а деплой и сторож зависших поднимают её с
-        # done_items=0. Отложенный повтор дешевле второго поста; тот же выбор
-        # уже сделан для реестра «не писать» и для журнала сделанного.
-        try:
-            prior_rows = await pool.fetch(
-                "SELECT group_id FROM niche_growth_targets WHERE owner_id=$1", owner_id
-            )
-            exclude_ids = {int(r["group_id"]) for r in prior_rows}
-        except Exception as e:
-            log.error(
-                "niche_growth_post op=%d: список уже отработанных групп не "
-                "прочитался (%s) — операция отложена, иначе промо ушло бы в них "
-                "второй раз", op_id, e,
-            )
-            _reliability_metric("infragram_growth_dedup_read_failures_total",
-                                op_type="niche_growth_post")
-            return {
-                "status": "requeue",
-                "reason": "Не удалось прочитать список уже обработанных групп — "
-                          "повторим позже, чтобы не отправить промо дважды",
-            }
-
-        # ОБУЧЕНИЕ НА ИСХОДАХ (services/growth_learning). Сначала — судьба
-        # прошлых постов: жив ли, сколько просмотров (аккаунтом, который
-        # публиковал, если он в этом запуске). Потом — порядок запросов по их
-        # отдаче: запрос, по которому трижды не вышло ни одной живой
-        # публикации, больше не пробуется (кроме своих запросов владельца —
-        # их только переупорядочиваем). Всё fail-soft: обучение — надстройка,
-        # сбой не должен отменять запуск.
-        _dropped_kws: list[str] = []
-        _checked_posts = 0
-        try:
-            _checked_posts = await _growth_check_posts_due(pool, owner_id, accounts)
-            from services import growth_learning as _gl
-            _hist = await pool.fetch(
-                "SELECT keyword, outcome, alive FROM niche_growth_targets "
-                "WHERE owner_id=$1 AND keyword IS NOT NULL", owner_id)
-            _stats = _gl.keyword_stats([dict(r) for r in _hist])
-            if _stats:
-                _ordered, _dead = _gl.order_keywords(keywords, _stats)
-                if cfg["keywords"]:
-                    keywords = _ordered + _dead
-                else:
-                    keywords, _dropped_kws = _ordered, _dead
-                if _dropped_kws:
-                    log.info("niche_growth_post op=%d: по опыту отсеяны запросы %s",
-                             op_id, _dropped_kws)
-        except Exception:
-            log_exc_swallow(log, f"niche_growth_post op={op_id}: обучение недоступно")
-
-        # Ищем группы
-        try:
-            groups = await niche_searcher.search_niche_groups(
-                session_str,
-                keywords,
-                min_members=cfg["min_members"],
-                max_per_keyword=5 if not dry_run else 10,
-                exclude_ids=exclude_ids,
-                _acc=search_acc,
-            )
-        except Exception as exc:
-            log.warning("niche_growth_post: group search failed: %s", exc)
-            return {
-                "status": "failed",
-                "reason": f"Поиск групп не удался: {exc}",
-                "summary": "❌ Не удалось найти группы в нише",
-            }
-
-        # Группы, где писать нельзя (закрытый чат, заявка, запрет ссылок при
-        # ссылке в промо), отсеиваются ДО вступления: см. posting_rights.
-        _has_links = niche_searcher.text_has_links(promo_text)
-        _found_n = len(groups or [])
-        _closed_n = sum(1 for g in (groups or [])
-                        if niche_searcher.postable(g, promo_has_links=_has_links))
-        groups = niche_searcher.filter_groups(
-            groups or [], max_members=cfg["max_members"],
-            exclude_words=cfg["exclude_words"], promo_has_links=_has_links)
-        # Сперва самые тематичные — и для превью, и для настоящего запуска.
-        groups = niche_searcher.rank_groups(groups, keywords, geo=geo)
-
-        # Повтор в ДОКАЗАННЫХ группах (пост жил и читался) — впереди новых, но
-        # не больше доли запуска: охват растёт там, где он уже подтверждён, а
-        # разведка новых групп не останавливается.
-        _proven: list[dict] = []
-        if not dry_run:
-            from services.growth_learning import repost_slots
-            _proven = await _growth_proven_groups(
-                pool, owner_id, niche, keywords, repost_slots(max_groups))
-            _pids = {g["id"] for g in _proven}
-            groups = _proven + [g for g in groups if int(g.get("id") or 0) not in _pids]
-
-        if not groups:
-            # Correct total_items down from the submitted placeholder (bot handler
-            # submits total_items=50 regardless of the real 5-group cap) so the
-            # progress bar doesn't show a misleading "0/50" when nothing was found.
-            await _safe_execute(
-                    pool,
-                "UPDATE operation_queue SET total_items=0 WHERE id=$1", op_id
-            )
-            return {
-                "status": "done",
-                "ok": 0,
-                "fail": 0,
-                "summary": (f"⚠️ Найдено {_found_n} групп, но писать участникам "
-                            "нельзя ни в одной (закрытый чат, вступление по заявке "
-                            "или запрет ссылок). Попробуйте другие запросы или "
-                            "текст без ссылки." if _closed_n and _closed_n == _found_n else
-                            "⚠️ Групп по нише не найдено. Попробуйте уточнить нишу, "
-                            "свои запросы или снизить порог участников."),
-                "keywords": keywords[:15],
-            }
-
-        if dry_run:
-            # «Только найти группы»: ни вступления, ни поста. Список ложится
-            # в журнал операции, чтобы владелец увидел, куда пошёл бы текст,
-            # и поправил настройки ДО настоящего запуска.
-            groups = groups[:30]
-            await _safe_execute(
-                pool, "UPDATE operation_queue SET total_items=$1, done_items=$1 "
-                      "WHERE id=$2", len(groups), op_id)
-            for i, g in enumerate(groups, 1):
-                await _journal_write(
-                    pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                    "VALUES($1,$2,$3,'ok',$4)", op_id, i,
-                    g.get("join_ref") or str(g.get("id") or ""),
-                    (f"найдена: {g.get('title') or ''} · участников: {int(g.get('members') or 0)}")[:200],
-                    log_ctx=f" op={op_id}", where="niche_growth_preview")
-            lines = [f"• {g.get('title') or g.get('join_ref')} ({g.get('join_ref')}, "
-                     f"{int(g.get('members') or 0)} уч.)" for g in groups[:15]]
-            return {
-                "status": "done",
-                "ok": len(groups),
-                "fail": 0,
-                "groups_found": len(groups),
-                "keywords": keywords[:15],
-                "closed_skipped": _closed_n,
-                "summary": (f"🔍 Найдено групп: {len(groups)} (публикаций не было)\n"
-                            + (f"Отсеяно, где писать нельзя: {_closed_n}\n"
-                               if _closed_n else "")
-                            + f"Запросы: {', '.join(keywords[:8])}\n\n"
-                            + "\n".join(lines)),
-            }
-
-        # Самые тематичные в пределах безопасного лимита (порядок — rank_groups).
-        groups = groups[:max_groups]
-        total = len(groups)
-        await _safe_execute(
-                pool,"UPDATE operation_queue SET total_items=$1 WHERE id=$2", total, op_id)
-
-        ok_count = 0
-        err_count = 0
-        acc_idx = 0
-        posted_titles: list[str] = []
-        _reposted = 0
-
-        for idx, grp in enumerate(groups):
-            if await _is_cancelled(pool, op_id):
-                return {
-                    "status": "cancelled",
-                    "ok": ok_count,
-                    "fail": err_count,
-                    "summary": f"Отменено. Опубликовано: {ok_count}/{total}",
-                }
-
-            # Round-robin по аккаунтам — среди тех, у кого сейчас НЕ местная
-            # ночь. Вступление и промо в 3 часа ночи по времени аккаунта —
-            # бот-сигнал, а пост в спящей группе к утру уйдёт под десятки
-            # новых сообщений: охвата нет, риск есть. Ночь у всех — операция
-            # откладывается до местного утра и продолжит с того же места
-            # (отработанные группы уже в niche_growth_targets).
-            from services import geo_tempo as _gt
-            acc = None
-            for _k in range(len(accounts)):
-                _cand = accounts[(acc_idx + _k) % len(accounts)]
-                if not _gt.is_local_night(_cand.get("geo_country")):
-                    acc = _cand
-                    acc_idx += _k + 1
-                    break
-            if acc is None:
-                _waits = [w for w in (_gt.seconds_until_local_morning(a.get("geo_country"))
-                                      for a in accounts) if w]
-                _wait = int(min(_waits) if _waits else 6 * 3600) + random.randint(300, 2400)
-                _why = (f"У всех аккаунтов сейчас местная ночь — Агент роста "
-                        f"продолжит утром. Опубликовано в этот заход: {ok_count}")
-                return {"status": "requeue", "defer_s": _wait,
-                        "defer_cause": "local_night", "reason": _why, "summary": _why}
-
-            join_ref = grp.get("join_ref", "")
-            grp_id = grp.get("id", 0)
-            grp_title = grp.get("title", "")
-            username = grp.get("username", "")
-            access_hash = grp.get("access_hash", 0)
-
-            # Шаг 1: Вступить в группу
-            try:
-                join_result = await account_manager.join_channel(
-                    acc["session_str"], join_ref, _acc=acc
-                )
-                if join_result.get("flood_wait"):
-                    # Флуд — ответ Telegram АККАУНТУ, а не группе: следующая
-                    # попытка вступить сразу же продлевает его. Раньше это
-                    # считалось «не удалось вступить» и цикл шёл к следующей
-                    # группе без паузы. Группа ещё не отмечена — повтор её найдёт.
-                    await _note_flood_penalty(pool, int(acc["id"]),
-                                              int(join_result["flood_wait"]), "join", op_id)
-                    _why = (f"Telegram попросил паузу на вступления — Агент роста "
-                            f"продолжит позже. Опубликовано в этот заход: {ok_count}")
-                    return {"status": "requeue",
-                            "defer_s": int(join_result["flood_wait"]) + random.randint(60, 300),
-                            "defer_cause": "flood", "reason": _why, "summary": _why}
-                if "error" in join_result and not join_result.get("already_member"):
-                    log.info(
-                        "niche_growth_post: join failed grp=%s: %s",
-                        join_ref, join_result.get("error"),
-                    )
-                    err_count += 1
-                    await _journal_write(
-                        pool,
-                        "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                        "VALUES($1,$2,$3,'error',$4)", op_id, idx + 1, join_ref,
-                        (f"не удалось вступить: {join_result.get('error')}")[:200],
-                        log_ctx=f" op={op_id}", where="niche_growth_join")
-                    await _safe_execute(
-                        pool,
-                        "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id
-                    )
-                    continue
-            except Exception as exc:
-                exc_str = str(exc).lower()
-                if "floodwait" in exc_str or "flood" in exc_str:
-                    # При FloodWait останавливаем текущий аккаунт
-                    log.warning("niche_growth_post: FloodWait on join grp=%s: %s", join_ref, exc)
-                    err_count += 1
-                    await _safe_execute(
-                            pool,
-                        "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id
-                    )
-                    # Большая пауза при флуде — переключиться на следующий аккаунт
-                    await _pause_watching_for_cancel(
-                        pool, op_id, random.uniform(300, 600),
-                        "niche_growth_flood_join")
-                    continue
-                log.warning("niche_growth_post: join exc grp=%s: %s", join_ref, exc)
-                err_count += 1
-                await _safe_execute(
-                        pool,
-                    "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id
-                )
-                continue
-
-            # НЕОБРАТИМОЕ ДЕЙСТВИЕ ОТМЕЧАЕТСЯ ДО НЕГО, И ЦЕНОЙ ЭТОГО ДЕЙСТВИЯ.
-            # Пометка стоит между вступлением и постом: не записалась — поста
-            # нет. Иначе пост уходит, а следующий запуск (или повтор этого же)
-            # видит группу неотработанной и постит в неё второй раз. Группа без
-            # id неотметима в принципе, поэтому поста для неё тоже нет:
-            # вступление обратимо и дёшево, второй промо-пост — нет.
-            _marked = False
-            if grp_id and grp.get("proven"):
-                _marked = await _growth_claim_proven(pool, owner_id, grp_id, int(acc["id"]))
-            elif grp_id:
-                # «INSERT 0 0» — строку уже поставил другой запуск: группа
-                # занята им, второй пост отсюда был бы тем самым дублем.
-                _marked = await _safe_execute(
-                    pool,
-                    "INSERT INTO niche_growth_targets(owner_id, group_id, title, "
-                    "keyword, niche, username, members, acc_id, outcome) "
-                    "VALUES($1,$2,$3,$4,$5,$6,$7,$8,'marked') "
-                    "ON CONFLICT (owner_id, group_id) DO NOTHING",
-                    owner_id, grp_id, grp_title,
-                    (grp.get("keyword") or None), (niche or None)[:200] if niche else None,
-                    (username or None), int(grp.get("members") or 0),
-                    int(acc["id"]),
-                    log_ctx=f"[niche_growth_mark op={op_id}]",
-                ) == "INSERT 0 1"
-            if not _marked:
-                log.error(
-                    "niche_growth_post op=%d: группа %s (%r) не записалась в "
-                    "отработанные — поста не будет, иначе повтор отправит промо "
-                    "сюда второй раз", op_id, grp_id or join_ref, grp_title,
-                )
-                _reliability_metric("infragram_growth_dedup_write_failures_total",
-                                    op_type="niche_growth_post")
-                err_count += 1
-                await _safe_execute(
-                    pool,
-                    "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1",
-                    op_id,
-                )
-                continue
-
-            # Пауза после вступления перед постом: 3-8 минут (имитирует органичное поведение)
-            join_to_post_delay = random.uniform(*pace["join_to_post"])
-            log.debug("niche_growth_post: waiting %.0fs before posting to grp=%s", join_to_post_delay, join_ref)
-            await _pause_watching_for_cancel(
-                pool, op_id, join_to_post_delay,
-                "niche_growth_join_to_post")
-
-            if await _is_cancelled(pool, op_id):
-                return {
-                    "status": "cancelled",
-                    "ok": ok_count,
-                    "fail": err_count,
-                    "summary": f"Отменено. Опубликовано: {ok_count}/{total}",
-                }
-
-            # Шаг 2: Опубликовать текст (свой spintax-вариант на эту группу)
-            try:
-                _promo = _expand_spintax(promo_text)
-                post_result = await account_manager.post_to_channel(
-                    acc["session_str"],
-                    grp_id,
-                    _promo,
-                    access_hash=access_hash,
-                    username=username,
-                    _acc=acc,
-                )
-                if post_result.get("flood_wait"):
-                    # Telegram пост не рассматривал: метка снимается (иначе
-                    # группа сгорела бы навсегда без поста, а флуд записался бы
-                    # в обучение как «здесь не публикуют» и отсеял бы запрос).
-                    await _safe_execute(
-                        pool, "DELETE FROM niche_growth_targets WHERE owner_id=$1 "
-                              "AND group_id=$2 AND outcome='marked'",
-                        owner_id, int(grp_id),
-                        log_ctx=f"[niche_growth_unmark op={op_id}]")
-                    await _note_flood_penalty(pool, int(acc["id"]),
-                                              int(post_result["flood_wait"]), "post", op_id)
-                    _why = (f"Telegram попросил паузу на публикации — Агент роста "
-                            f"продолжит позже. Опубликовано в этот заход: {ok_count}")
-                    return {"status": "requeue",
-                            "defer_s": int(post_result["flood_wait"]) + random.randint(60, 300),
-                            "defer_cause": "flood", "reason": _why, "summary": _why}
-                if "error" in post_result:
-                    log.info(
-                        "niche_growth_post: post failed grp=%s title=%r: %s",
-                        join_ref, grp_title, post_result.get("error"),
-                    )
-                    await _growth_record_outcome(
-                        pool, owner_id, grp_id, "post_failed",
-                        note=str(post_result.get("error") or ""))
-                    err_count += 1
-                    await _journal_write(
-                        pool,
-                        "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                        "VALUES($1,$2,$3,'error',$4)", op_id, idx + 1, join_ref,
-                        (f"{grp_title}: публикация не прошла — "
-                         f"{post_result.get('error')}")[:200],
-                        log_ctx=f" op={op_id}", where="niche_growth_post")
-                else:
-                    ok_count += 1
-                    posted_titles.append(grp_title or join_ref)
-                    if grp.get("proven"):
-                        _reposted += 1
-                    await _growth_record_outcome(
-                        pool, owner_id, grp_id, "posted",
-                        msg_id=post_result.get("msg_id"))
-                    log.info(
-                        "niche_growth_post: posted to grp=%s title=%r msg_id=%s",
-                        join_ref, grp_title, post_result.get("msg_id"),
-                    )
-                    await _journal_done(
-                        pool, op_id, idx + 1, join_ref,
-                        (f"{grp_title}: опубликовано "
-                         f"(аккаунт {acc.get('phone') or acc.get('id')})")[:200])
-            except Exception as exc:
-                exc_str = str(exc).lower()
-                if "floodwait" in exc_str or "flood" in exc_str:
-                    log.warning("niche_growth_post: FloodWait on post grp=%s: %s", join_ref, exc)
-                    await _pause_watching_for_cancel(
-                        pool, op_id, random.uniform(300, 600),
-                        "niche_growth_flood_post")
-                else:
-                    log.warning("niche_growth_post: post exc grp=%s: %s", join_ref, exc)
-                err_count += 1
-
-            await _safe_execute(
-                    pool,
-                "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id
-            )
-
-            # Пауза между группами: 10-20 минут (критично для безопасности).
-            # Под глобальным губернатором: при давлении флота темп замедляется
-            # (множитель ≥1 — спокойный флот не ускоряем, рисковый — тормозим).
-            if idx < total - 1:
-                between_groups_delay = await _governed_delay(
-                    pool, owner_id, random.uniform(*pace["between"]))
-                log.debug(
-                    "niche_growth_post: waiting %.0fs before next group (%d/%d done)",
-                    between_groups_delay, idx + 1, total,
-                )
-                await _pause_watching_for_cancel(
-                    pool, op_id, between_groups_delay,
-                    "niche_growth_between_groups")
-
-        summary = (f"🌿 Агент роста: опубликовано {ok_count} из {total}"
-                   + (f", ошибок {err_count}" if err_count else ""))
-        if _dropped_kws:
-            summary += (f"\nПо опыту прошлых запусков не пробовались запросы без "
-                        f"отдачи: {', '.join(_dropped_kws[:5])}")
-        if _checked_posts:
-            summary += f"\nПроверена судьба прошлых постов: {_checked_posts}"
-        if _reposted:
-            summary += (f"\nПовтор в группах, где прошлый пост жил и читался: "
-                        f"{_reposted}")
-        if posted_titles:
-            summary += "\n" + "\n".join(f"• {t}" for t in posted_titles[:10])
-        return {
-            "status": "done",
-            "ok": ok_count,
-            "fail": err_count,
-            "groups_found": total,
-            "summary": summary,
-        }
-    finally:
-        await release_accounts(claimed_ids)
-
-
 # ── Mini App handlers ─────────────────────────────────────────────────────────
-
-async def _warmup_day_now(pool: asyncpg.Pool, owner_id: int, plan_id: int, name: str) -> dict:
-    """Прогнать день прогрева сразу — «▶️ Запустить сейчас» в боте.
-
-    Раньше кнопка звала `run_daily_warmup` через `asyncio.create_task` мимо
-    шины: у запуска не было ни операции, ни истории, ни итога, а процесс,
-    упавший посреди дня, молча терял его. Теперь это операция
-    `account_warmup` с `run_now`, и итог честный: день, который движок
-    пропустил (нет подписки, аккаунт занят, мёртв, ночь по гео), — это отказ
-    с причиной, а не «выполнено, 0 действий».
-    """
-    from services import account_warmer, warmup_status
-
-    row = await _safe_fetchrow(
-        pool, "SELECT * FROM account_warmup_plans WHERE id=$1 AND owner_id=$2 "
-              "AND status='active'", plan_id, owner_id)
-    if not row:
-        return {"status": "failed", "summary": f"⚠️ У {name} нет активного плана прогрева"}
-    # Причину пропуска берём только ЭТОГО запуска: старая метка от прошлого
-    # круга назвала бы не ту причину. Часы — базы, как у самой метки.
-    started = await pool.fetchval("SELECT now()")
-    res = await account_warmer.run_daily_warmup(pool, dict(row))
-    done = int(res.get("actions_done") or 0)
-    if not done:
-        why = await pool.fetchval(
-            "SELECT last_skip_reason FROM account_warmup_plans "
-            "WHERE id=$1 AND last_skip_at >= $2", plan_id, started)
-        return {"status": "failed", "plan_id": plan_id,
-                "summary": f"⏸ День прогрева {name} не выполнен: "
-                           f"{warmup_status.skip_label(why) if why else 'план уже выполняется'}"}
-    return {"status": "done", "plan_id": plan_id,
-            "summary": f"🌡️ День прогрева {name}: действий {int(res.get('actions_ok') or 0)} "
-                       f"из {done}" + (" · прогрев завершён" if res.get("completed") else "")}
-
-
-async def _exec_account_warmup(
-    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
-) -> dict:
-    """Запустить/обновить план прогрева аккаунта.
-    params: {account_id, plan_type}
-    """
-    from services import account_warmer
-
-    account_id = params.get("account_id")
-    plan_type = params.get("plan_type", "standard")
-
-    if not account_id:
-        return {"status": "failed", "summary": "⚠️ account_id не указан"}
-
-    try:
-        account_id = int(account_id)
-    except (ValueError, TypeError):
-        return {"status": "failed", "summary": "⚠️ Неверный account_id"}
-
-    # Verify account belongs to owner
-    acc = await _safe_fetchrow(
-            pool,
-        "SELECT id, phone, first_name FROM tg_accounts WHERE id=$1 AND owner_id=$2",
-        account_id, owner_id,
-    )
-    if not acc:
-        return {"status": "failed", "summary": "⚠️ Аккаунт не найден или не принадлежит вам"}
-
-    name = acc.get("first_name") or acc.get("phone") or str(account_id)
-
-    try:
-        # If a plan already exists (created by the API before enqueuing this op),
-        # do NOT reset current_day/started_at — just confirm and return.
-        existing = await pool.fetchrow(
-            "SELECT id, status FROM account_warmup_plans WHERE account_id=$1 AND owner_id=$2",
-            account_id, owner_id,
-        )
-        if existing:
-            # Раньше здесь рапортовалось «Прогрев активен» ЛЮБОМУ существующему
-            # плану — включая отменённый и остановленный движком. Операция
-            # сообщала об успехе, а прогрев не шёл: классический ложный успех.
-            if (existing["status"] or "") == "active":
-                if params.get("run_now"):
-                    return await _warmup_day_now(pool, owner_id, existing["id"], name)
-                return {
-                    "status": "done",
-                    "plan_id": existing["id"],
-                    "summary": f"🌡️ Прогрев активен для {name} (план: {plan_type})",
-                }
-            if params.get("run_now"):
-                # «Запустить сейчас» по плану, который уже не идёт, не должно
-                # молча заводить новый: человек просил прогнать день, а не
-                # перезапустить прогрев с нуля.
-                return {"status": "failed",
-                        "summary": f"⚠️ У {name} нет активного плана прогрева"}
-        # Плана нет или он не идёт (отменён, завершён, остановлен движком) —
-        # заводим через общую дверь. Раньше неактивный план поднимался здесь
-        # своим UPDATE без проверки аккаунта, и операция «возобновляла»
-        # прогрев на забаненном аккаунте.
-        plan_id = await account_warmer.create_warmup_plan(pool, owner_id, account_id, plan_type)
-        verb = "возобновлён" if existing else "запущен"
-        return {
-            "status": "done",
-            "plan_id": plan_id,
-            "summary": f"🌡️ Прогрев {verb} для {name} (план: {plan_type})",
-        }
-    except PermissionError as exc:
-        # Отказ по делу (аккаунт мёртв, нет подписки, Ban Weather) — причина
-        # человеку, а не «ошибка запуска» с внутренним текстом.
-        return {"status": "failed", "summary": f"⚠️ Прогрев не запущен: {exc}"}
-    except Exception:
-        log.exception("_exec_account_warmup op=%d acc=%d", op_id, account_id)
-        return {"status": "failed", "summary": "⚠️ Не удалось запустить прогрев — попробуйте ещё раз"}
-
-
-async def _exec_parse_audience(
-    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
-) -> dict:
-    """Парсинг аудитории канала/группы — единственный исполнитель разбора.
-
-    params: {source_ref, parse_type, limit, days_back}
-
-    Сюда ведут и мини-апп, и бот: у разбора одна дверь с тарифом, отменой,
-    историей операции и передачей базы в инвайт/рассылку. Итог честный:
-    пустой источник — «выполнено, 0», обрыв без результата — провал с
-    причиной, обрыв с частью базы — частичный итог с причиной.
-    """
-    import html as _html
-
-    from services import parser as _parser
-
-    source_ref = (params.get("source_ref") or "").strip()
-    parse_type = params.get("parse_type", "members")
-    try:
-        limit = int(params.get("limit") or 500)
-    except (TypeError, ValueError):
-        limit = 500
-    try:
-        days_back = max(1, min(365, int(params.get("days_back") or 30)))
-    except (TypeError, ValueError):
-        days_back = 30
-
-    if not source_ref:
-        return {"status": "failed", "summary": "⚠️ Не указан источник для разбора"}
-
-    if limit < 1 or limit > 50000:
-        limit = 500
-
-    src = _html.escape(source_ref)
-    kind = _parser.PARSE_TYPE_LABELS.get(parse_type, _parser.PARSE_TYPE_LABELS["members"])
-
-    async def _progress(current: int, total: int) -> None:
-        await _safe_execute(
-            pool, "UPDATE operation_queue SET done_items=$1 WHERE id=$2",
-            int(current), op_id, log_ctx=f"[parse_progress op={op_id}]")
-
-    async def _stop() -> bool:
-        return await _is_cancelled(pool, op_id)
-
-    kw = {"limit": limit, "progress_cb": _progress, "should_stop": _stop}
-    try:
-        if parse_type == "active":
-            result = await _parser.parse_active_users(
-                pool, owner_id, source_ref, days_back=days_back, **kw)
-        elif parse_type == "comments":
-            result = await _parser.parse_commenters(
-                pool, owner_id, source_ref, days_back=days_back, **kw)
-        else:
-            result = await _parser.parse_members(pool, owner_id, source_ref, **kw)
-    except Exception as exc:
-        log.exception("_exec_parse_audience op=%d source=%s", op_id, source_ref)
-        return {"status": "failed",
-                "summary": f"⚠️ Разбор {src} не удался: "
-                           f"{_html.escape(_parser.explain_parse_error(exc))}"}
-
-    total_found = int(result.get("total_found", 0) or 0)
-    total_saved = int(result.get("total_saved", 0) or 0)
-    status = result.get("status", "done")
-    note = result.get("note") or ""
-    note_line = f"\n{_html.escape(note)}" if note else ""
-
-    if status == "error":
-        return {
-            "status": "failed",
-            "summary": f"⚠️ Разбор {src} не удался: "
-                       f"{_html.escape(result.get('error') or 'причина неизвестна')}",
-            "reason": result.get("error") or "",
-        }
-
-    # Цель операции — то, что источник реально отдал, а не потолок из формы:
-    # 300 человек в группе при лимите 500 — это полный, а не частичный разбор.
-    await _safe_execute(
-        pool, "UPDATE operation_queue SET total_items=$1, done_items=$1 WHERE id=$2",
-        total_found, op_id, log_ctx=f"[parse_done op={op_id}]")
-    found_line = (f"найдено {total_found}, из них новых {total_saved}"
-                  if total_found else "найдено 0")
-    out = {
-        "total_found": total_found,
-        "total_saved": total_saved,
-        # База этого запуска — все найденные (повторно найденные тоже
-        # переходят в неё), поэтому передаём её целиком.
-        "handoff": {"parse_run_id": result.get("run_id")},
-    }
-    if status == "cancelled":
-        out.update(status="cancelled",
-                   summary=f"🚫 Разбор {kind} {src} остановлен: {found_line}.{note_line}")
-        return out
-    if result.get("partial"):
-        # ok>0 при status=failed → classify_final даёт «частично»: работа была,
-        # но не доведена, и причина уходит владельцу.
-        out.update(status="failed", ok=total_found, reason=note,
-                   summary=f"⚠️ Разбор {kind} {src} оборван: {found_line}.{note_line}")
-        return out
-    if total_found == 0:
-        out.update(status="done", ok=0,
-                   summary=f"∅ Разбор {kind} {src}: источник открыт, но людей в "
-                           f"нём не нашлось.{note_line}")
-        return out
-    out.update(status="done", ok=total_found,
-               summary=f"👥 Разбор {kind} {src}: {found_line}.{note_line}")
-    return out
-
-
-async def _exec_reg_check(
-    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
-) -> dict:
-    """Проверка даты регистрации пользователя / создания канала / группы.
-    params: {target: "@username или ссылка"}
-    """
-    from services import registration_checker as _rc
-
-    target = (params.get("target") or "").strip()
-    if not target:
-        return {"status": "failed", "summary": "⚠️ target не указан"}
-
-    try:
-        info = await _rc.get_entity_full_info(pool, owner_id, target)
-        if not info:
-            return {"status": "failed", "summary": f"⚠️ Не удалось получить данные для {target} (нет аккаунтов или объект не найден)"}
-
-        await _rc.cache_result(pool, owner_id, info, info.get("name") or info.get("title"), info.get("username"))
-
-        entity_type = info.get("entity_type", "unknown")
-        name = info.get("name") or info.get("title") or target
-        reg_date = info.get("exact_date") or info.get("date")
-        method = info.get("method", "id_interpolation")
-
-        date_str = reg_date.strftime("%d.%m.%Y") if reg_date else "неизвестно"
-        return {
-            "status": "done",
-            "entity_type": entity_type,
-            "name": name,
-            "reg_date": reg_date.isoformat() if reg_date else None,
-            "method": method,
-            "summary": f"📅 {name} ({entity_type}): дата регистрации {date_str} [метод: {method}]",
-        }
-    except Exception as exc:
-        log.exception("_exec_reg_check op=%d target=%s", op_id, target)
-        return {"status": "failed", "summary": f"⚠️ Ошибка проверки: {exc}"}
-
-
-async def _exec_entity_analysis(
-    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
-) -> dict:
-    """Полный разбор объекта Telegram: шесть страниц отчёта для мини-аппа.
-
-    РАЗРЫВ, который это закрывает. `services/entity_analyzer.py` — полтора
-    тысячи строк разбора канала и пользователя (обзор, статистика, контент,
-    сеть, SEO, администраторы), и единственной дверью к нему был БОТ
-    (`bot/handlers/reg_checker.py`). В мини-аппе из всего модуля была доступна
-    одна дата регистрации (`reg_check`), то есть владелец, работающий с
-    телефона в мини-аппе, остальных пяти страниц не видел вовсе.
-
-    params: {target: "@username, ссылка или числовой id"}
-
-    Почему текст страниц приводится к ПЛОСКОМУ виду. Форматтеры писались для
-    Telegram и отдают его HTML (`<b>`, `<code>`, `<a href>`), а внутри —
-    название канала и имена администраторов, то есть текст из Telegram. Такой
-    текст — ДАННЫЕ, и вставлять его в разметку мини-аппа как HTML нельзя;
-    экран печатает его через `esc()`. Поэтому теги снимаются здесь, на
-    сервере, одним помощником, а не каждым экраном по-своему.
-    """
-    from services import entity_analyzer as _ea
-
-    target_raw = str(params.get("target") or "").strip()
-    if not target_raw:
-        return {"status": "failed", "summary": "⚠️ Не указан объект для разбора"}
-    # Числовой id приходит с экрана строкой, а разбор различает их: по строке
-    # он ищет @имя, по числу — считает дату по интерполяции id.
-    target: object = target_raw
-    cleaned = target_raw.lstrip("-")
-    if cleaned.isdigit():
-        try:
-            target = int(target_raw)
-        except (TypeError, ValueError):
-            target = target_raw
-
-    try:
-        data = await _ea.analyze_telegram_object(pool, owner_id, target)
-    except Exception as exc:
-        log.exception("_exec_entity_analysis op=%d target=%s", op_id, target_raw)
-        return {"status": "failed",
-                "summary": f"⚠️ Не удалось разобрать объект: {exc}"}
-
-    if not isinstance(data, dict) or not data.get("entity_id"):
-        # Разбор без свободного доверенного аккаунта отдаёт `_partial` без id:
-        # честно говорим, чего не хватает, вместо пустого отчёта.
-        return {"status": "failed", "summary": (
-            "⚠️ Разбор не удался: нужен свободный доверенный аккаунт, а объект "
-            "должен быть публичным. Проверьте флот и адрес объекта.")}
-
-    # Сборка страниц — отдельной функцией, и не для красоты: сторож глухих
-    # исполнителей (tests/test_stop_reaches_every_executor_loop.py) читает
-    # ЛЮБОЙ цикл в теле исполнителя как цикл по целям и требует внутри него
-    # проверку отмены. Здесь цикл был по шести форматтерам в памяти, то есть
-    # находка ложная, — но прятать её записью в реестр исключений хуже, чем
-    # убрать цикл из исполнителя вовсе.
-    pages = _entity_report_pages(_ea, data)
-
-    try:
-        export = _plain_text(_ea.format_export(data))[:8000]
-    except Exception:
-        log_exc_swallow(log, "выгрузка отчёта не собралась")
-        export = ""
-
-    # Название — тоже текст из Telegram, и оно уезжает в `summary`, который
-    # карточка операции печатает своим помощником разметки. Поэтому теги
-    # снимаются и здесь, а не только со страниц.
-    name = _plain_text(data.get("title") or data.get("name") or target_raw)[:120]
-    etype = data.get("entity_type") or "объект"
-    partial = bool(data.get("_partial"))
-    head = "📋 Разбор" + (" (частичный)" if partial else "")
-    return {
-        "status": "done",
-        "entity_id": data.get("entity_id"),
-        "entity_type": etype,
-        "name": name,
-        "partial": partial,
-        "pages": pages,
-        "export": export,
-        "summary": f"{head}: {name} ({etype}) — {len(pages)} страниц отчёта",
-    }
-
-
-def _entity_report_pages(_ea, data: dict) -> list[dict]:
-    """Шесть страниц отчёта о объекте: заголовок и плоский текст.
-
-    Одна сломанная страница не обязана ронять отчёт: остальные пять владелец
-    прочитает, а про эту скажем прямо.
-    """
-    pages: list[dict] = []
-    for idx, title in sorted(_ea.PAGE_TITLES.items()):
-        fmt = _ea.PAGE_FORMATTERS.get(idx)
-        if not fmt:
-            continue
-        try:
-            text = _plain_text(fmt(data))
-        except Exception:
-            log_exc_swallow(log, f"страница отчёта {idx} не собралась")
-            text = "Эта часть отчёта не собралась."
-        pages.append({"title": title, "text": text[:4000]})
-    return pages
-
-
-def _plain_text(text: str) -> str:
-    """Telegram-HTML → плоский текст: экран печатает его как данные.
-
-    Порядок важен: сначала снимаем теги, потом разворачиваем сущности. В
-    обратном порядке `&lt;b&gt;` превратилось бы в `<b>` и было бы снято как
-    настоящий тег, то есть текст, который Telegram показывал бы буквально,
-    молча исчез бы из отчёта.
-    """
-    import re as _re
-
-    out = _re.sub(r"<[^>]+>", "", str(text or ""))
-    for ent, ch in (("&lt;", "<"), ("&gt;", ">"), ("&quot;", '"'),
-                    ("&#39;", "'"), ("&amp;", "&")):
-        out = out.replace(ent, ch)
-    return out.strip()
-
-
-async def _exec_ad_intel_scan(
-    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
-) -> dict:
-    """Сканирование канала на рекламные посты.
-    params: {channel: "username"}
-    """
-    from services import ad_intelligence as _ai
-
-    _given = str(params.get("channel") or "").strip()
-    channel = _ai.channel_username_from(_given)
-    if not channel:
-        return {"status": "failed", "summary": (
-            "⚠️ Укажите публичный канал: @имя или ссылку t.me/имя"
-            if _given else "⚠️ Канал не указан")}
-
-    # Одна дверь: сырой `ORDER BY last_used` брал аккаунт, не спрашивая ни о
-    # кулдауне, ни о статусе, ни о живости прокси — скан уходил забаненным или
-    # обесточенным аккаунтом и падал. select_account_rotated идёт через
-    # select_all_active (статусы, кулдаун, мёртвый прокси) и при этом сохраняет
-    # смысл прежней сортировки — размазать нагрузку, а не долбить один аккаунт.
-    try:
-        from services import resource_selector as _rsel
-        # action_type оставлен "default" СОЗНАТЕЛЬНО: у порога доверия внутри
-        # стоит COALESCE(trust_score, 0), поэтому любой положительный порог
-        # выкинул бы аккаунты с ещё не измеренным доверием (NULL) — на свежем
-        # флоте операция стала бы «нет аккаунтов». Миграция добавляет только
-        # защиту, а не новый способ отказать.
-        acc = await _rsel.select_account_rotated(pool, owner_id, action_type="default")
-        account_id = int(acc["id"]) if acc else 0
-    except Exception as e:
-        log.warning('resolve account_id failed: %s', e)
-        account_id = 0
-
-    if not account_id:
-        return {"status": "failed", "summary": "⚠️ Нет активных аккаунтов для сканирования"}
-
-    # Захват под живую сессию. Сессию поднимает не этот код, а
-    # ad_intelligence.scan_channel_ads — по account_id, внутри себя. Косвенность
-    # ничего не меняет: две сессии на одном auth-key дают AUTH_KEY_DUPLICATED.
-    # Освобождение — централизованно в finally _run_op_task по op_id.
-    if not await _claim_available_accounts(op_id, [{"id": account_id}], owner_id):
-        return {"status": "requeue",
-                "summary": "⏳ Аккаунт занят другой операцией — попробуйте позже"}
-
-    try:
-        result = await _ai.scan_channel_ads(pool, channel, account_id, owner_id)
-        if result.get("status") == "error":
-            return {"status": "failed",
-                    "summary": f"⚠️ {result.get('error') or 'Сканирование не удалось'}"}
-
-        ad_posts = result.get("ad_posts_found", 0)
-        new_posts = result.get("new_ad_posts", 0)
-        advs = result.get("advertisers_found", 0)
-        flags = result.get("fraud_flags") or []
-        summary = (f"📡 Разведка рекламы @{channel}: рекламных постов {ad_posts}"
-                   f" (новых {new_posts}), рекламодателей {advs}, "
-                   f"качество {float(result.get('quality_score') or 0):.0f}/100")
-        if flags:
-            summary += f". ⚠️ {flags[0]}"
-        return {
-            "status": "done",
-            "channel": channel,
-            "ad_posts_found": ad_posts,
-            "new_ad_posts": new_posts,
-            "summary": summary,
-        }
-    except Exception as exc:
-        log.exception("_exec_ad_intel_scan op=%d channel=%s", op_id, channel)
-        return {"status": "failed",
-                "summary": f"⚠️ {_ai.channel_open_error(channel, exc)}"}
-
-
-def _blast_final_status(ok_count: int, total: int, cancelled: bool) -> str:
-    """Честный статус рассылки: «выполнено» только если хоть кто-то её получил.
-
-    Получатели, заблокировавшие бота или удалённые, идут в «пропущено», а не в
-    «ошибки» — это верно: они недостижимы НАВСЕГДА, повтор бессмысленен, и на
-    предохранитель флота это не тянет. Но из-за этого рассылка, которую не
-    получил НИКТО, возвращала зелёное «done»: в счётчиках честное «✅ 0/3», а
-    бейдж операции — «выполнено». Ровно тот молчаливый итог, который продукт
-    ловит в других местах. Пустая рассылка (целей не было) остаётся «done» —
-    делать было нечего.
-    """
-    if cancelled:
-        return "cancelled"
-    if total > 0 and ok_count == 0:
-        return "failed"
-    return "done"
-
-
-async def _exec_self_promo_blast(
-    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
-) -> dict:
-    """Рассылка self-promo шаблона подписчикам управляемых ботов.
-    params: {template_id: int}
-    """
-    import html as _html
-
-    template_id = params.get("template_id")
-    if not template_id:
-        return {"status": "failed", "summary": "⚠️ template_id не указан"}
-
-    try:
-        tpl = await pool.fetchrow(
-            "SELECT id, title, content, cta_text, cta_url FROM self_promo_templates "
-            "WHERE id=$1 AND is_active=TRUE AND (owner_id=$2 OR owner_id IS NULL)",
-            int(template_id), owner_id,
-        )
-    except Exception as exc:
-        return {"status": "failed", "summary": f"⚠️ Ошибка получения шаблона: {exc}"}
-
-    if not tpl:
-        return {"status": "failed", "summary": "⚠️ Шаблон не найден или неактивен"}
-
-    # Правильная реф-ссылка на системного бота (а не хардкод @BotMotherBot из сидов).
-    correct_link = None
-    try:
-        from database import db as _db
-        me = await bot.get_me()
-        code = await _db.get_or_create_referral_code(pool, owner_id)
-        if me and me.username:
-            correct_link = f"https://t.me/{me.username}?start={code}"
-    except Exception as exc:
-        log.warning("self_promo_blast: не удалось построить реф-ссылку: %s", exc)
-
-    def _fix_link(s):
-        """Заменить хардкод-ссылки на BotMother на реальную реф-ссылку бота."""
-        if not s or not correct_link:
-            return s
-        import re as _re
-        return _re.sub(
-            r"https?://t\.me/(?:BotMotherBot|botmother_bot|BotMother)\b[^\s\"<]*",
-            correct_link, s, flags=_re.IGNORECASE,
-        )
-
-    content = _fix_link(tpl["content"])
-    cta_url = _fix_link(tpl["cta_url"])
-    # Если в шаблоне вообще нет ссылки — добавим реальную реф-ссылку как CTA
-    if not cta_url and correct_link:
-        cta_url = correct_link
-
-    # Build message text
-    text_parts = []
-    if content:
-        text_parts.append(content)
-    if tpl["cta_text"] and cta_url:
-        text_parts.append(f'\n<a href="{_html.escape(cta_url)}">{_html.escape(tpl["cta_text"])}</a>')
-    elif tpl["cta_text"]:
-        text_parts.append(f"\n{_html.escape(tpl['cta_text'])}")
-    elif cta_url:
-        text_parts.append(f"\n{_html.escape(cta_url)}")
-    message_text = "\n".join(text_parts) or tpl["title"] or "Promo"
-
-    # Get all active bot_users across owner's bots
-    try:
-        users = await pool.fetch(
-            """SELECT bu.user_id, bu.bot_id, mb.token
-               FROM bot_users bu
-               JOIN managed_bots mb ON mb.bot_id = bu.bot_id
-               WHERE mb.added_by = $1 AND bu.is_active = TRUE AND mb.is_active = TRUE
-               AND mb.token IS NOT NULL
-               ORDER BY bu.user_id
-               LIMIT 1000""",
-            owner_id,
-        )
-    except Exception as exc:
-        return {"status": "failed", "summary": f"⚠️ Ошибка получения подписчиков: {exc}"}
-
-    if not users:
-        return {"status": "done", "summary": "📢 Нет активных подписчиков для рассылки"}
-
-    total = len(users)
-    await _safe_execute(
-            pool,"UPDATE operation_queue SET total_items=$1 WHERE id=$2", total, op_id)
-
-    ok_count = 0
-    fail_count = 0
-    skip_count = 0
-    cancelled = False
-    # Group by bot_token to use the correct bot for each user
-    token_cache: dict[int, Bot] = {}
-
-    # Повтор операции (автоматический после сбоя, сброс зависшей, ручной)
-    # поднимает исполнителя заново с done_items=0 и ведёт по ВСЕМУ списку
-    # подписчиков сначала. Без журнала целей человек получал промо-сообщение
-    # второй раз — при том что оно и с первого раза на грани терпения, а
-    # повторная отправка тому, кто уже заблокировал бота, вдобавок копит отказы.
-    async def _log_user(step: int, key: str, status: str, msg: str = "") -> None:
-        await _journal_write(
-            pool,
-            "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-            "VALUES($1,$2,$3,$4,$5)",
-            op_id, step, key, status, (msg or None),
-            log_ctx=f"[self_promo_log op={op_id}]",
-        )
-
-    _settled = await settled_targets(pool, op_id)
-    if _settled:
-        log.info("self_promo_blast op=%d: повтор — по %d подписчикам вопрос уже закрыт",
-                 op_id, len(_settled))
-
-    for idx, row in enumerate(users):
-        if await _is_cancelled(pool, op_id):
-            cancelled = True
-            break
-        user_id = row["user_id"]
-        bot_id = row["bot_id"]
-        token = row["token"]
-        _key = f"{bot_id}:{user_id}"
-
-        _prev = _settled.get(_key)
-        if _prev:
-            if _prev == "ok":
-                ok_count += 1
-            else:
-                skip_count += 1
-            await _safe_execute(
-                    pool,"UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
-            continue
-
-        try:
-            if bot_id not in token_cache:
-                from aiogram import Bot as _Bot
-
-                # managed_bots.token хранится зашифрованным, а запрос выше —
-                # сырой (JOIN с bot_users, мимо db.fetch_bots, которая
-                # расшифровывает). aiogram на шифротексте бросает
-                # TokenValidationError, и вся рассылка падала на первом боте.
-                # Passthrough для старых незашифрованных строк.
-                from services.token_vault import decrypt_token as _dt_tok
-
-                token_cache[bot_id] = _Bot(token=_dt_tok(token or ""))
-            _b = token_cache[bot_id]
-            await _b.send_message(user_id, message_text, parse_mode="HTML")
-            ok_count += 1
-            await _log_user(idx, _key, "ok")
-        except Exception as exc:
-            exc_s = str(exc).lower()
-            if "blocked" in exc_s or "deactivated" in exc_s or "not found" in exc_s:
-                try:
-                    await pool.execute(
-                        "UPDATE bot_users SET is_active=FALSE WHERE user_id=$1 AND bot_id=$2",
-                        user_id, bot_id,
-                    )
-                except Exception as e:
-                    log_exc_swallow(log, f"self_promo_blast: deactivate bot_user failed for user={user_id} bot={bot_id}: {e}")
-                # Получатель недостижим НАВСЕГДА (заблокировал бота, удалён).
-                # Это не наш сбой и не повод пытаться снова на повторе.
-                skip_count += 1
-                await _log_user(idx, _key, "skip", str(exc)[:200])
-            else:
-                fail_count += 1
-                await _log_user(idx, _key, "error", str(exc)[:200])
-
-        await _safe_execute(
-                pool,"UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
-        if idx % 20 == 0 and idx > 0:
-            await asyncio.sleep(1)  # rate limit
-
-    # Close bot instances
-    for _b in token_cache.values():
-        try:
-            await _b.session.close()
-        except Exception as e:
-            log_exc_swallow(log, f"self_promo_blast: close bot session failed: {e}")
-
-    await _safe_execute(
-            pool,
-        "UPDATE self_promo_templates SET use_count = COALESCE(use_count,0)+1 "
-        "WHERE id=$1 AND (owner_id=$2 OR owner_id IS NULL)",
-        int(template_id), owner_id,
-    )
-    # Отмена возвращалась как «done»: операция выходила из цикла по break и
-    # рапортовала успех, хотя владелец её остановил.
-    _skip_note = f" 🔒 {skip_count}" if skip_count else ""
-    _status = _blast_final_status(ok_count, total, cancelled)
-    _why = ""
-    if _status == "failed":
-        _why = " — сообщение не получил никто"
-        if skip_count:
-            _why += f": {skip_count} заблокировали бота или удалены (исключены из рассылки)"
-    return {
-        "status": _status,
-        "ok": ok_count,
-        "fail": fail_count,
-        "skipped": skip_count,
-        "total": total,
-        "summary": (("🛑 Остановлено. " if cancelled else "📢 Self-promo рассылка: ")
-                    + f"✅ {ok_count}/{total}"
-                    + (f" ❌ {fail_count}" if fail_count else "") + _skip_note + _why),
-    }
-
-
-def _phone_target(phone) -> str:
-    """Номер в том виде, в котором он лежит в `operation_log.target`.
-
-    Одна дверь на запись и на чтение: разойдись они, возобновление считало бы
-    закрытые номера неизвестными и проверяло бы их второй раз. Голые цифры
-    журнал пытается опознать как id аккаунта владельца, поэтому «+».
-    """
-    p = str(phone or "").strip()
-    return ("+" + p) if p.isdigit() else p
-
-
-async def _exec_phone_check(
-    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
-) -> dict:
-    """Проверка номеров телефонов через Telegram ImportContacts.
-    params: {phones: list[str]}
-    """
-    from services import phone_checker_engine as _pce
-
-    phones = params.get("phones") or []
-    if not phones:
-        return {"status": "failed", "summary": "⚠️ Список номеров пуст"}
-
-    # Одна дверь. ImportContacts — одна из самых баноопасных операций Telegram,
-    # а прежний сырой выбор брал аккаунт в кулдауне после флуда, в спамблоке или
-    # на мёртвом прокси: проверка либо падала, либо загоняла аккаунт глубже.
-    # action_type="default" — см. пояснение про COALESCE(trust_score, 0) в
-    # _exec_ad_intel_scan: порог доверия выкинул бы аккаунты с NULL-доверием.
-    try:
-        from services import resource_selector as _rsel
-        acc_row = await _rsel.select_account_rotated(pool, owner_id, action_type="default")
-    except Exception as exc:
-        return {"status": "failed", "summary": f"⚠️ Ошибка получения аккаунта: {exc}"}
-
-    if not acc_row:
-        return {"status": "failed", "summary": "⚠️ Нет активных аккаунтов для проверки"}
-
-    # Захват под живую сессию: без него операция подключала бы аккаунт,
-    # который в этот момент ведёт другую операцию или прогрев — две сессии
-    # на одном auth-key дают AUTH_KEY_DUPLICATED и убивают сессию.
-    # Освобождение — централизованно в finally _run_op_task по op_id.
-    _claimed = await _claim_available_accounts(op_id, [acc_row], owner_id)
-    if not _claimed:
-        return {"status": "requeue",
-                "summary": "⏳ Аккаунт занят другой операцией — попробуйте позже"}
-    acc_row = _claimed[0]
-
-    acc = dict(acc_row)
-    # Повтор операции (авто после FloodWait или ручной) запускает исполнителя
-    # заново со всем списком. Для ImportContacts это не «лишняя работа», а
-    # вторая самая баноопасная серия запросов тем же аккаунтом по номерам, про
-    # которые ответ уже получен. Закрытые вопросы берём общей дверью:
-    # `settled_targets` отбирает 'ok' (есть в Telegram) и 'skip' (нет) — и
-    # фейлится ЗАКРЫТО, то есть сбой чтения уводит операцию на обычный повтор,
-    # а не выдаёт «ничего не проверено».
-    _closed = await settled_targets(pool, op_id)
-    _all = list(phones)
-    phones = [p for p in _all if _phone_target(p) not in _closed]
-    already = len(_all) - len(phones)
-    if already:
-        await _safe_execute(
-            pool,
-            "UPDATE operation_queue SET done_items=LEAST($2, total_items) "
-            "WHERE id=$1", op_id, already)
-    if not phones:
-        return {"status": "done", "total": len(_all), "registered": 0,
-                "not_registered": 0, "errors": 0,
-                "summary": (f"📱 Все {len(_all)} номеров уже проверены в прошлый "
-                            "прогон · поимённый список — в логе операции")}
-    total = len(phones)
-    registered = 0
-    not_registered = 0
-    errors = 0
-
-    # Process in batches of 25 (Telegram limit)
-    batch_size = 25
-    _JQ = ("INSERT INTO operation_log(op_id, step_num, target, status, message) "
-           "VALUES($1,$2,$3,$4,$5)")
-    for i in range(0, total, batch_size):
-        if await _is_cancelled(pool, op_id):
-            break
-        batch = phones[i:i + batch_size]
-        # Поимённый результат, а не только счётчик. Смысл проверки — УЗНАТЬ
-        # НОМЕРА, а операция отдавала «✅ 120 зарегистрированы» и ничего
-        # больше: какие именно сто двадцать — владелец не мог выяснить нигде.
-        # В боте список есть (там чекер зовут напрямую и отдают CSV), а через
-        # операцию доезжало одно число, то есть мини-апп терял сам ответ.
-        # Пишем в тот же журнал, который читают «Журнал действий» и карточка
-        # операции, одной пачкой на партию (построчно — двадцать пять обходов
-        # базы на каждую партию).
-        rows: list[tuple] = []
-        try:
-            results = await _pce.check_phones_batch(acc["session_str"], acc, batch)
-            for r in results:
-                _ph = _phone_target(r.get("phone"))
-                if r.get("registered") is True:
-                    registered += 1
-                    _who = " · ".join(x for x in (
-                        ("@" + str(r["username"])) if r.get("username") else "",
-                        str(r.get("first_name") or ""),
-                        "Premium" if r.get("premium") else "",
-                    ) if x)
-                    rows.append((
-                        op_id, registered + not_registered + errors, _ph, "ok",
-                        ("Есть в Telegram" + (" — " + _who if _who else ""))[:500]))
-                elif r.get("registered") is False:
-                    not_registered += 1
-                    # 'skipped', а не 'error': «номера нет в Telegram» — это
-                    # ОТВЕТ проверки, а не её сбой, и отбор по исходу в журнале
-                    # не должен считать такие строки неудачами.
-                    # 'skip', а не 'error' и не своё слово: это тот же
-                    # исход, который читает общая дверь возобновления
-                    # (`settled_targets` отбирает 'ok' и 'skip').
-                    rows.append((
-                        op_id, registered + not_registered + errors, _ph,
-                        "skip", "В Telegram не найден"))
-                else:
-                    errors += 1
-                    rows.append((
-                        op_id, registered + not_registered + errors, _ph,
-                        "error", "Telegram не ответил по этому номеру"))
-        except Exception as exc:
-            log.warning("_exec_phone_check batch error: %s", exc)
-            errors += len(batch)
-            # Партия не состоялась — но номера в ней есть, и без строк журнала
-            # они выглядели бы как непроверенные без всякой причины. Текст
-            # владельцу — только русский: `exc` уходит в лог выше.
-            for _ph in batch:
-                rows.append((
-                    op_id, registered + not_registered + errors,
-                    _phone_target(_ph),
-                    "error", "Партию не удалось проверить — повторите позже"))
-        if rows:
-            await _journal_writemany(
-                pool, _JQ, rows,
-                log_ctx=f" op={op_id}", where="phone_check")
-
-        # Прогресс считается НОМЕРАМИ, а не партиями. total_items — это число
-        # номеров (`phone_check_submit`: total_items=len(phones)), а здесь
-        # прибавлялась единица за партию из двадцати пяти: двести номеров
-        # доходили до «8 из 200», и завершённая операция показывала 4 %.
-        await _safe_execute(
-            pool,
-            "UPDATE operation_queue SET done_items=LEAST(done_items+$2, total_items) "
-            "WHERE id=$1", op_id, len(batch)
-        )
-        if i + batch_size < total:
-            await asyncio.sleep(3)  # Anti-flood
-
-    return {
-        "status": "done",
-        "total": total,
-        "registered": registered,
-        "not_registered": not_registered,
-        "errors": errors,
-        "already": already,
-        "summary": (f"📱 Проверено {total} номеров: ✅ {registered} зарегистрированы, "
-                    f"❌ {not_registered} нет"
-                    + (f", ⚠️ {errors} ошибок" if errors else "")
-                    + (f" · ещё {already} были проверены раньше" if already else "")
-                    + " · поимённый список — в логе операции"),
-    }
-
-
-async def _exec_osint_search(
-    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
-) -> dict:
-    """Поиск аккаунтов по нику или почте на ~600 сайтах (модуль blackbird).
-    params: {kind: 'username'|'email', query: str}
-
-    Наружу ничего не пишет: читает публичные страницы сайтов с сервера,
-    аккаунты Telegram не берёт. Найденные профили — строки журнала операции
-    (target = ссылка на профиль), итог — в summary уведомления.
-    """
-    from services import osint_search as _osint
-
-    try:
-        kind, query = _osint.parse_query(str(params.get("query") or ""))
-    except ValueError as exc:
-        return {"status": "failed", "summary": f"⚠️ {exc}"}
-    if params.get("kind") in ("username", "email") and params["kind"] != kind:
-        return {"status": "failed", "summary": "⚠️ Вид поиска не совпадает с запросом"}
-
-    async def _stop() -> bool:
-        return await _is_cancelled(pool, op_id)
-
-    try:
-        data = await _osint.run_search(kind, query, should_stop=_stop)
-    except _osint.SearchUnavailable as exc:
-        return {"status": "failed", "summary": f"⚠️ {exc}"}
-    except _osint.SearchFailed as exc:
-        return {"status": "failed", "summary": f"⚠️ {exc}"}
-    if data is None:
-        return {"status": "cancelled", "summary": "🛑 Поиск остановлен"}
-
-    found = _osint.found_accounts(data)
-    # Журнал целиком переписывается при повторе: поиск — чтение, и прошлый
-    # прогон того же запроса не должен оставлять дублей строк.
-    await _safe_execute(pool, "DELETE FROM operation_log WHERE op_id=$1", op_id)
-    if found:
-        await _journal_writemany(
-            pool,
-            "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-            "VALUES($1,$2,$3,'ok',$4)",
-            [(op_id, i, str(a.get("url"))[:1000], _osint.log_message(a)[:300])
-             for i, a in enumerate(found, 1)],
-            log_ctx=f"[osint_search op={op_id}]",
-        )
-    await _safe_execute(
-        pool, "UPDATE operation_queue SET done_items=1 WHERE id=$1", op_id)
-    return {
-        "status": "done",
-        "kind": kind,
-        "query": query,
-        "found": len(found),
-        "summary": _osint.summary_text(kind, query, data),
-    }
-
-
-async def _exec_gift_scan(
-    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
-) -> dict:
-    """Сканирование подарков во всех аккаунтах владельца.
-    params: {}
-    """
-    from services import gift_inventory as _gi
-
-    # Одна дверь: скан подарков поднимает сессию КАЖДОГО аккаунта, поэтому
-    # забаненные и сидящие на мёртвом прокси давали гарантированную ошибку на
-    # каждом — и портили счётчик исхода. action_type="default" — порог доверия
-    # выкинул бы аккаунты с NULL-доверием (см. _exec_ad_intel_scan).
-    try:
-        from services import resource_selector as _rsel
-        accounts = await _rsel.select_all_active(pool, owner_id, action_type="default",
-                                              op_class="read")
-    except Exception as exc:
-        return {"status": "failed", "summary": f"⚠️ Ошибка получения аккаунтов: {exc}"}
-
-    if not accounts:
-        return {"status": "done", "summary": "📦 Нет активных аккаунтов для сканирования"}
-
-    # Захват под живые сессии. Сессию каждого аккаунта поднимает
-    # GiftInventoryService.scan_account_gifts по account_id — косвенно, но это
-    # такая же живая сессия: без захвата аккаунт мог одновременно вести другую
-    # операцию или прогрев (AUTH_KEY_DUPLICATED).
-    # Освобождение — централизованно в finally _run_op_task по op_id.
-    accounts = await _claim_available_accounts(op_id, accounts, owner_id)
-    if not accounts:
-        return {"status": "requeue",
-                "summary": "⏳ Все аккаунты заняты другими операциями — попробуйте позже"}
-
-    total_accounts = len(accounts)
-    await _safe_execute(
-            pool,"UPDATE operation_queue SET total_items=$1 WHERE id=$2", total_accounts, op_id)
-
-    all_gifts: list[dict] = []
-    accounts_ok = 0
-
-    for idx, row in enumerate(accounts):
-        if await _is_cancelled(pool, op_id):
-            break
-        account_id = row["id"]
-        try:
-            gifts = await _gi.GiftInventoryService.scan_account_gifts(pool, account_id, owner_id)
-            all_gifts.extend(gifts)
-            accounts_ok += 1
-        except Exception as exc:
-            log.warning("_exec_gift_scan account=%d: %s", account_id, exc)
-
-        await _safe_execute(
-                pool,"UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
-        if idx + 1 < total_accounts:
-            await asyncio.sleep(2)
-
-    saved = 0
-    if all_gifts:
-        try:
-            saved = await _gi.GiftInventoryService.sync_inventory_to_db(pool, owner_id, all_gifts)
-        except Exception as exc:
-            log.warning("_exec_gift_scan sync error: %s", exc)
-
-    failed_accounts = total_accounts - accounts_ok
-    return {
-        "status": "done" if accounts_ok else "failed",
-        "ok": accounts_ok,
-        "failed": failed_accounts,
-        "accounts_scanned": accounts_ok,
-        "gifts_found": len(all_gifts),
-        "gifts_saved": saved,
-        "summary": f"🎁 Сканирование подарков: {accounts_ok}/{total_accounts} аккаунтов, найдено {len(all_gifts)} подарков",
-    }
-
-
-async def _exec_report_peer(
-    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
-) -> dict:
-    """Репортинг пользователя/канала через несколько аккаунтов.
-    params: {target: str, reason: str}
-    total_items в operation_queue = acc_count (сколько аккаунтов использовать)
-    """
-    from services import reporter_engine as rep
-
-    target = (params.get("target") or "").strip()
-    reason = params.get("reason", "spam")
-    if not target:
-        return {"status": "failed", "summary": "⚠️ target не указан"}
-
-    # acc_count from total_items
-    try:
-        total_items = await pool.fetchval(
-            "SELECT total_items FROM operation_queue WHERE id=$1", op_id
-        )
-        acc_count = int(total_items or 5)
-    except Exception as e:
-        log.warning('account count query failed: %s', e)
-        acc_count = 5
-
-    # Одна дверь: репорт — действие, за которое аккаунт получает ограничения,
-    # поэтому вести в него аккаунт в кулдауне или в спамблоке особенно дорого.
-    # Срез до acc_count делаем ПОСЛЕ фильтров, иначе лимит выбирался бы из
-    # непригодных. action_type="default" — см. пояснение в _exec_ad_intel_scan.
-    try:
-        from services import resource_selector as _rsel
-        accounts = (await _rsel.select_all_active(
-            pool, owner_id, action_type="default",
-            op_class="report"))[:acc_count]
-    except Exception as exc:
-        return {"status": "failed", "summary": f"⚠️ Ошибка получения аккаунтов: {exc}"}
-
-    if not accounts:
-        return {"status": "failed", "summary": "⚠️ Нет активных аккаунтов для репортинга"}
-
-    # Захват под живые сессии: без него операция подключала бы аккаунты,
-    # которые в этот момент ведут другую операцию или прогрев — две сессии
-    # на одном auth-key дают AUTH_KEY_DUPLICATED и убивают сессию.
-    # Освобождение — централизованно в finally _run_op_task по op_id.
-    accounts = await _claim_available_accounts(op_id, accounts, owner_id)
-    if not accounts:
-        return {"status": "requeue",
-                "summary": "⏳ Все аккаунты заняты другими операциями — попробуйте позже"}
-
-    # Риск-пульс: репорт с флагнутого аккаунта = быстрый бан этого аккаунта (fail-open).
-    accounts, _ = await _filter_quarantined_accounts(pool, op_id, accounts)
-
-    ok_count = 0
-    fail_count = 0
-    skip_count = 0
-
-    # Журнал по аккаунтам. Повтор операции (сеть, таймаут, сброс зависшей) без
-    # него заставлял УЖЕ отрепортивший аккаунт жаловаться на ту же цель второй
-    # раз. Охвата это не добавляет — Telegram считает повторный репорт с того же
-    # аккаунта тем же голосом, — зато это ровно то поведение, за которое аккаунт
-    # получает ограничения, а репорт и так самое рискованное действие в списке.
-    async def _log_acc_rep(step: int, key: str, ok: bool, msg: str = "") -> None:
-        await _journal_write(
-            pool,
-            "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-            "VALUES($1,$2,$3,$4,$5)",
-            op_id, step, key, "ok" if ok else "error", (msg or None),
-            log_ctx=f"[report_peer_log op={op_id}]",
-        )
-
-    _already = await completed_targets(pool, op_id)
-    if _already:
-        log.info("report_peer op=%d: повтор — %d аккаунтов уже отправили жалобу",
-                 op_id, len(_already))
-
-    for idx, acc in enumerate(accounts):
-        if await _is_cancelled(pool, op_id):
-            break
-        _key = str(acc["id"])
-        if _key in _already:
-            ok_count += 1
-            skip_count += 1
-            await _safe_execute(
-                pool, "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1",
-                op_id)
-            continue
-        try:
-            res = await rep.report_peer(dict(acc)["session_str"], dict(acc), target, reason)
-            if res["ok"]:
-                ok_count += 1
-                await _log_acc_rep(idx + 1, _key, True)
-            else:
-                fail_count += 1
-                await _log_acc_rep(idx + 1, _key, False, str(res.get("error") or "")[:200])
-                log.debug("report_peer acc=%d: %s", acc["id"], res.get("error"))
-        except Exception as exc:
-            log.warning("_exec_report_peer acc=%d: %s", acc["id"], exc)
-            fail_count += 1
-            await _log_acc_rep(idx + 1, _key, False, str(exc)[:200])
-
-        await _safe_execute(
-                pool,"UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
-        if idx + 1 < len(accounts):
-            await asyncio.sleep(2.5)
-
-    # Запрошено acc_count аккаунтов, в работу пошло len(accounts). Если меньше —
-    # раскладываем ПОЧЕМУ по всему флоту владельца (кулдаун/спамблок/риск-пульс/
-    # занятость), чтобы «1 вместо 10» перестало быть загадкой. Весь флот берёт
-    # сам помощник (requested_ids=None): чтение tg_accounts — не в исполнителе.
-    _why_frag = ""
-    if len(accounts) < acc_count:
-        try:
-            _used = {int(a["id"]) for a in accounts}
-            _why_frag, _ = await _diagnose_unused_accounts(
-                pool, owner_id, None, _used)
-        except Exception:
-            log_exc_swallow(log, f"report_peer diagnose op={op_id}")
-    summary = (f"🚩 Репорт {target}: ✅ {ok_count}/{len(accounts)} успешно"
-                    + (f" из {acc_count} запрошенных" if len(accounts) < acc_count else "")
-                    + (f" (из них {skip_count} отправили в прошлый раз)" if skip_count else "")
-                    + (f" ❌ {fail_count}" if fail_count else "")
-                    + (f"\n{_why_frag}" if _why_frag else "")
-                    + "\nЗапрос отправлен в Telegram — это не подтверждение "
-                      "рассмотрения и не блокировка.")
-    if ok_count:
-        try:
-            from services import abuse_report as _ar
-            from services import report_case as _rc
-            await _ar._store(
-                pool, owner_id,
-                {"target": target, "category": _ar.category_for_tg_reason(reason),
-                 "evidence": [target] if target else [], "context": ""},
-                f"RP-{op_id:08x}".upper()[-12:],
-                status=_rc.SUBMITTED, recipient="Telegram MTProto",
-                sent_at=None, channel="mtproto", api_status="queued",
-                op_id=int(op_id))
-        except Exception:
-            log.debug("report_peer case store failed op=%s", op_id, exc_info=True)
-    return {
-        "status": "done" if ok_count else "failed",
-        "ok": ok_count,
-        "failed": fail_count,
-        "total": len(accounts),
-        # Пропущенные называем прямо: иначе повтор выглядит мгновенным успехом,
-        # и непонятно, ушла жалоба заново или нет.
-        "summary": summary,
-    }
 
 
 async def _exec_auto_register(
@@ -29983,310 +26509,6 @@ async def _exec_auto_register(
                        else (f"\nПервая причина: {first_fail}" if fail_n and first_fail else ""))),
         # Связка модулей: новые аккаунты сразу в прогрев/проверку (services/op_chain).
         "handoff": {"account_ids": list(res.get("account_ids") or [])},
-    }
-
-
-def _cleaner_opts(params: dict) -> dict:
-    """Настройки очистки из params операции, с безопасными значениями.
-
-    Старые операции и массовое «выйти из всех» из списка аккаунтов приходят
-    только с account_id — для них действуют умолчания: свои каналы и чаты,
-    где аккаунт админ, НЕ трогаются.
-    """
-    from services import account_cleaner as _ac
-
-    kinds = str(params.get("kinds") or "all")
-    try:
-        inactive = max(0, min(3650, int(params.get("inactive_days") or 0)))
-    except (TypeError, ValueError):
-        inactive = 0
-    mode = str(params.get("contacts_mode") or "all")
-    return {
-        "kinds": kinds if kinds in _ac.CLEANER_KINDS else "all",
-        "keep_own": params.get("keep_own", True) is not False,
-        "whitelist": _ac.parse_whitelist(params.get("whitelist") or []),
-        "inactive_days": inactive,
-        "keep_bots": bool(params.get("keep_bots")),
-        "contacts_mode": mode if mode in _ac.CONTACT_MODES else "all",
-        "dry_run": bool(params.get("dry_run")),
-    }
-
-
-def _cleaner_dry_summary(head: str, picked: list, note: str) -> str:
-    names = [str(getattr(d, "name", "") or getattr(d, "first_name", "") or "")
-             for d in picked[:10]]
-    names = [n for n in names if n]
-    out = f"🧪 Пробный прогон, ничего не удалено. {head}: {len(picked)}"
-    if note:
-        out += f"\n{note}"
-    if names:
-        out += "\nНапример: " + ", ".join(names) + (" и др." if len(picked) > 10 else "")
-    return out
-
-
-async def _own_channel_ids(pool: asyncpg.Pool, owner_id: int, account_id: int) -> list:
-    """Каналы и группы, которые этот аккаунт ведёт в системе (каталог)."""
-    try:
-        rows = await pool.fetch(
-            "SELECT channel_id FROM managed_channels WHERE owner_id=$1 AND acc_id=$2",
-            owner_id, account_id)
-    except Exception as exc:
-        # Отказ чтения — не «своих нет»: без каталога остаются признаки
-        # создателя и админа на самой сущности, они защищают своё и так.
-        log_exc_swallow(log, f"cleaner: managed_channels read failed acc {account_id}: {exc}")
-        return []
-    return [r["channel_id"] for r in rows]
-
-
-async def _exec_leave_all_chats(
-    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
-) -> dict:
-    """Выход из групп и каналов аккаунта с отбором.
-
-    params: {account_id, kinds?, keep_own?, whitelist?, inactive_days?, dry_run?}
-    Отбор — `account_cleaner.pick_chats_to_leave`, один с ботом.
-    """
-    from services import account_manager
-    from services import account_cleaner as _ac
-
-    opts = _cleaner_opts(params)
-    acc, err = await _claim_single_account(pool, owner_id, params, op_class="leave")
-    if err:
-        return err
-    account_id = int(acc["id"])
-
-    client = account_manager._make_client(acc["session_str"], dict(acc))
-    left = 0
-    failed = 0
-    note = ""
-    try:
-        await asyncio.wait_for(client.connect(), timeout=15)
-        # wait_for: мёртвый прокси/half-open сокет иначе подвешивает операцию навсегда.
-        dialogs = await asyncio.wait_for(client.get_dialogs(limit=500), timeout=90)
-        own_ids = await _own_channel_ids(pool, owner_id, account_id) if opts["keep_own"] else []
-        chats, skipped = _ac.pick_chats_to_leave(
-            dialogs, kinds=opts["kinds"], keep_own=opts["keep_own"], own_ids=own_ids,
-            whitelist=opts["whitelist"], inactive_days=opts["inactive_days"])
-        note = _ac.skipped_note(skipped)
-        if opts["dry_run"]:
-            return {"status": "done", "ok": 1, "would_leave": len(chats), "skipped": skipped,
-                    "summary": _cleaner_dry_summary("Вышел бы из чатов", chats, note)}
-        total = len(chats)
-        await pool.execute("UPDATE operation_queue SET total_items=$1 WHERE id=$2", total, op_id)
-        for d in chats:
-            if await _is_cancelled(pool, op_id):
-                break
-            try:
-                await asyncio.wait_for(client.delete_dialog(d.entity), timeout=30)
-                left += 1
-            except Exception as exc:
-                log.debug("leave_all_chats: skip %s: %s", getattr(d.entity, "id", "?"), exc)
-                failed += 1
-            await pool.execute("UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
-            await cancellable_pause(pool, op_id, 1.5, "leave_all_chats")
-    finally:
-        try:
-            await client.disconnect()
-        except Exception as e:
-            log_exc_swallow(log, f"leave_all_chats: client disconnect failed for acc {account_id}: {e}")
-        await release_accounts([account_id])
-
-    return {
-        # `ok` обязателен: итог операции считается по СЧЁТЧИКАМ
-        # (op_status.classify_final), а не по слову исполнителя.
-        "status": "done",
-        "ok": left,
-        "left": left,
-        "failed": failed,
-        "summary": f"🚪 Выход из чатов: ✅ {left} успешно" + (f" ❌ {failed}" if failed else "")
-                   + (f"\n{note}" if note else ""),
-    }
-
-
-async def _exec_read_all_dialogs(
-    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
-) -> dict:
-    """Пометить все диалоги аккаунта прочитанными (send_read_acknowledge).
-    Естественное «дочитывание» непрочитанного — снижает риск-сигналы у аккаунта.
-    params: {account_id: int}
-    """
-    from services import account_manager
-
-    acc, err = await _claim_single_account(pool, owner_id, params, op_class="read")
-    if err:
-        return err
-    account_id = int(acc["id"])
-
-    client = account_manager._make_client(acc["session_str"], dict(acc))
-    read = 0
-    failed = 0
-    try:
-        await asyncio.wait_for(client.connect(), timeout=15)
-        # wait_for: мёртвый прокси/half-open сокет иначе подвешивает операцию навсегда.
-        dialogs = await asyncio.wait_for(client.get_dialogs(limit=300), timeout=60)
-        # Только непрочитанные — не трогаем то, что уже прочитано.
-        unread = [d for d in dialogs if getattr(d, "unread_count", 0)]
-        total = len(unread)
-        await pool.execute("UPDATE operation_queue SET total_items=$1 WHERE id=$2", total, op_id)
-        for d in unread:
-            if await _is_cancelled(pool, op_id):
-                break
-            try:
-                await asyncio.wait_for(client.send_read_acknowledge(d.entity), timeout=30)
-                read += 1
-            except Exception as exc:
-                log.debug("read_all_dialogs: skip %s: %s", getattr(d, "id", "?"), exc)
-                failed += 1
-            await pool.execute("UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
-            await asyncio.sleep(0.8)
-    finally:
-        try:
-            await client.disconnect()
-        except Exception as e:
-            log_exc_swallow(log, f"read_all_dialogs: client disconnect failed for acc {account_id}: {e}")
-        await release_accounts([account_id])
-
-    return {
-        # `ok` обязателен: итог операции считается по СЧЁТЧИКАМ
-        # (op_status.classify_final), а не по слову исполнителя. Без него
-        # прогон, где часть целей взята, а часть нет, приходил как
-        # ok=0 / failed>0 и закрывался ПОЛНЫМ провалом, да ещё и шёл в
-        # предохранитель как сбой.
-        "status": "done",
-        "ok": read,
-        "read": read,
-        "failed": failed,
-        "summary": f"📖 Прочитано диалогов: ✅ {read}" + (f" ❌ {failed}" if failed else ""),
-    }
-
-
-async def _exec_delete_private_dialogs(
-    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
-) -> dict:
-    """Удалить личные диалоги аккаунта — очистка списка ЛС.
-    Комплемент к leave_all_chats (тот уходит из групп/каналов). «Избранное» и
-    служебный чат Telegram с кодами входа не трогаются никогда.
-    params: {account_id, inactive_days?, keep_bots?, dry_run?}
-    """
-    from services import account_manager
-    from services import account_cleaner as _ac
-
-    opts = _cleaner_opts(params)
-    acc, err = await _claim_single_account(pool, owner_id, params, op_class="cleanup")
-    if err:
-        return err
-    account_id = int(acc["id"])
-
-    client = account_manager._make_client(acc["session_str"], dict(acc))
-    deleted = 0
-    failed = 0
-    note = ""
-    try:
-        await asyncio.wait_for(client.connect(), timeout=15)
-        dialogs = await asyncio.wait_for(client.get_dialogs(limit=500), timeout=90)
-        private, skipped = _ac.pick_private_dialogs(
-            dialogs, inactive_days=opts["inactive_days"], keep_bots=opts["keep_bots"])
-        note = _ac.skipped_note(skipped)
-        if opts["dry_run"]:
-            return {"status": "done", "ok": 1, "would_delete": len(private), "skipped": skipped,
-                    "summary": _cleaner_dry_summary("Удалил бы личных диалогов", private, note)}
-        total = len(private)
-        await pool.execute("UPDATE operation_queue SET total_items=$1 WHERE id=$2", total, op_id)
-        for d in private:
-            if await _is_cancelled(pool, op_id):
-                break
-            try:
-                await asyncio.wait_for(client.delete_dialog(d.entity), timeout=30)
-                deleted += 1
-            except Exception as exc:
-                log.debug("delete_private_dialogs: skip %s: %s", getattr(d, "id", "?"), exc)
-                failed += 1
-            await pool.execute("UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
-            await cancellable_pause(pool, op_id, 1.0, "delete_private_dialogs")
-    finally:
-        try:
-            await client.disconnect()
-        except Exception as e:
-            log_exc_swallow(log, f"delete_private_dialogs: client disconnect failed for acc {account_id}: {e}")
-        await release_accounts([account_id])
-
-    return {
-        # `ok` обязателен: итог операции считается по СЧЁТЧИКАМ
-        # (op_status.classify_final), а не по слову исполнителя.
-        "status": "done",
-        "ok": deleted,
-        "deleted": deleted,
-        "failed": failed,
-        "summary": f"🗑 Удалено личных диалогов: ✅ {deleted}" + (f" ❌ {failed}" if failed else "")
-                   + (f"\n{note}" if note else ""),
-    }
-
-
-async def _exec_delete_contacts(
-    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
-) -> dict:
-    """Удаление контактов аккаунта: всех или только невзаимных.
-    params: {account_id, contacts_mode?: all|non_mutual, dry_run?}
-    """
-    from services import account_manager
-    from telethon.tl.functions.contacts import GetContactsRequest, DeleteContactsRequest
-    from services import account_cleaner as _ac
-
-    opts = _cleaner_opts(params)
-
-    acc, err = await _claim_single_account(pool, owner_id, params, op_class="cleanup")
-    if err:
-        return err
-    account_id = int(acc["id"])
-
-    client = account_manager._make_client(acc["session_str"], dict(acc))
-    deleted = 0
-    total = 0
-    try:
-        await asyncio.wait_for(client.connect(), timeout=15)
-        contacts = await asyncio.wait_for(client(GetContactsRequest(hash=0)), timeout=30)
-        all_users = list(getattr(contacts, "users", []) or [])
-        users = _ac.pick_contacts(all_users, opts["contacts_mode"])
-        total = len(users)
-        if opts["dry_run"]:
-            kept = len(all_users) - total
-            return {"status": "done", "ok": 1, "would_delete": total,
-                    "summary": _cleaner_dry_summary(
-                        "Удалил бы контактов", users,
-                        f"оставлено взаимных {kept}" if kept else "")}
-        await pool.execute("UPDATE operation_queue SET total_items=$1 WHERE id=$2", total, op_id)
-        if users:
-            try:
-                await asyncio.wait_for(client(DeleteContactsRequest(id=users)), timeout=60)
-                deleted = total
-            except Exception as exc:
-                log.warning("delete_contacts bulk failed: %s — trying one by one", exc)
-                for u in users:
-                    if await _is_cancelled(pool, op_id):
-                        break
-                    try:
-                        await asyncio.wait_for(client(DeleteContactsRequest(id=[u])), timeout=_OP_REQUEST_TIMEOUT)
-                        deleted += 1
-                    except Exception as e:
-                        log_exc_swallow(log, f"delete_contacts: single contact delete failed for user {getattr(u, 'id', '?')}: {e}")
-                    await pool.execute("UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
-                    await cancellable_pause(pool, op_id, 0.5, "delete_contacts")
-        await pool.execute("UPDATE operation_queue SET done_items=$1 WHERE id=$2", deleted, op_id)
-    finally:
-        try:
-            await client.disconnect()
-        except Exception as e:
-            log_exc_swallow(log, f"delete_contacts: client disconnect failed for acc {account_id}: {e}")
-        await release_accounts([account_id])
-
-    return {
-        # `ok`/`failed` — счётчики, по которым итог судит
-        # op_status.classify_final; без них он судил только по слову «done».
-        "status": "done",
-        "ok": deleted,
-        "deleted": deleted,
-        "failed": max(0, total - deleted),
-        "summary": f"🗑 Удаление контактов: ✅ {deleted} из {total} удалено",
     }
 
 
@@ -30700,211 +26922,96 @@ async def _exec_run_broadcast(
                                   bot_row["token"], text, user_ids, buttons, silent)
 
 
-async def _exec_clone_adapt(
-    pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
-) -> dict:
-    """«Клон и адаптация»: профиль бота-источника → на один или много ботов.
+# R7: исполнители семейства «контент» живут в services/op_drivers/content.py;
+# имена остаются доступны отсюда (реестр _DISPATCH, тесты, другие модули).
+from services.op_drivers.content import (  # noqa: E402,F401  (после всех определений — циклический импорт)
+    _NICHE_COOLDOWN_H,
+    _NICHE_PER_ACCOUNT,
+    _NICHE_REACTIONS,
+    _exec_ai_comment,
+    _exec_clone_adapt,
+    _exec_content_clone,
+    _exec_niche_growth_post,
+    _exec_niche_presence,
+    _exec_niche_scan,
+    _growth_check_posts_due,
+    _growth_claim_proven,
+    _growth_proven_groups,
+    _growth_record_outcome,
+    _niche_recent_msg,
+)
 
-    params: source_bot_id, target_bot_ids (список; старый формат —
-    target_bot_id), fields (список или строка через запятую), settings
-    (шаблон имени, замены, подмена упоминаний, языки, «только разница») —
-    см. `services/clone_adapt_engine.py`.
 
-    Раньше исполнитель читал токены из базы КАК ЕСТЬ, а они зашифрованы
-    (token_vault): каждый вызов Telegram уходил с мусорным токеном, и клон из
-    мини-аппа не срабатывал никогда. Теперь токены — через `fetch_bots`.
+# R7: исполнители семейства «накрутка» живут в services/op_drivers/boost.py;
+# имена остаются доступны отсюда (реестр _DISPATCH, тесты, другие модули).
+from services.op_drivers.boost import (  # noqa: E402,F401  (после всех определений — циклический импорт)
+    BOOST_SPREAD_MINUTES,
+    _boost_gap_pause,
+    _exec_boost_bot_starts,
+    _exec_boost_reactions,
+    _exec_boost_stories,
+    _exec_boost_subscribers,
+    _exec_boost_views,
+    _record_boost_flood,
+    boost_spread_minutes,
+)
 
-    По каждой цели: снимок «как было» (только тех полей, что изменятся) в
-    bulk_edit_snapshots ДО изменения — на нём работает откат; затем поле за
-    полем; итог — строка журнала операции (по ней повтор пропускает
-    сделанных) и строка истории с «было → стало» по каждому полю.
-    """
-    from services import bot_api, bot_health
-    from services import clone_adapt_engine as _ca
-    from database.db import fetch_bots as _fetch_bots_ca
 
-    try:
-        source_bot_id = int(params.get("source_bot_id") or 0)
-    except (TypeError, ValueError):
-        source_bot_id = 0
-    raw_targets = params.get("target_bot_ids")
-    if raw_targets is None and params.get("target_bot_id"):
-        raw_targets = [params.get("target_bot_id")]
-    target_ids: list[int] = []
-    for x in raw_targets or []:
-        try:
-            tid = int(x)
-        except (TypeError, ValueError):
-            continue
-        if tid and tid != source_bot_id and tid not in target_ids:
-            target_ids.append(tid)
-    fields = _ca.normalize_fields(params.get("fields", "name,desc"))
-    settings = _ca.normalize_settings(params.get("settings"))
-    # Бот ставил суффикс к имени отдельным параметром — это шаблон «{name}…».
-    if params.get("name_suffix") and settings["name_template"] == _ca.DEFAULT_NAME_TEMPLATE:
-        settings["name_template"] = "{name}" + str(params["name_suffix"])[:32]
+# R7: исполнители семейства «чистка аккаунта» живут в services/op_drivers/account_cleanup.py;
+# имена остаются доступны отсюда (реестр _DISPATCH, тесты, другие модули).
+from services.op_drivers.account_cleanup import (  # noqa: E402,F401  (после всех определений — циклический импорт)
+    _cleaner_dry_summary,
+    _cleaner_opts,
+    _exec_delete_contacts,
+    _exec_delete_private_dialogs,
+    _exec_leave_all_chats,
+    _exec_read_all_dialogs,
+    _own_channel_ids,
+)
 
-    if not source_bot_id or not target_ids or not fields:
-        return {"status": "failed",
-                "summary": "⚠️ Клон: не выбран источник, цели или поля"}
 
-    src_rows = await _fetch_bots_ca(
-        pool,
-        "SELECT bot_id, token, username, first_name FROM managed_bots "
-        "WHERE bot_id=$1 AND added_by=$2 AND is_active=TRUE",
-        source_bot_id, owner_id,
-    )
-    if not src_rows:
-        return {"status": "failed", "summary": "⚠️ Клон: бот-источник не найден"}
-    src = src_rows[0]
-    tgt_rows = await _fetch_bots_ca(
-        pool,
-        "SELECT bot_id, token, username, first_name FROM managed_bots "
-        "WHERE added_by=$1 AND is_active=TRUE AND bot_id = ANY($2::bigint[])",
-        owner_id, target_ids,
-    )
-    by_id = {int(r["bot_id"]): r for r in tgt_rows}
-    targets = [by_id[t] for t in target_ids if t in by_id]
-    if not targets:
-        return {"status": "failed", "summary": "⚠️ Клон: боты-цели не найдены"}
+# R7: исполнители семейства «разведка» живут в services/op_drivers/intel.py;
+# имена остаются доступны отсюда (реестр _DISPATCH, тесты, другие модули).
+from services.op_drivers.intel import (  # noqa: E402,F401  (после всех определений — циклический импорт)
+    _entity_report_pages,
+    _exec_ad_intel_scan,
+    _exec_compliance_scan,
+    _exec_entity_analysis,
+    _exec_gift_scan,
+    _exec_osint_search,
+    _exec_parse_audience,
+    _exec_phone_check,
+    _exec_reg_check,
+    _phone_target,
+    _plain_text,
+)
 
-    await _safe_execute(
-        pool, "UPDATE operation_queue SET total_items=$1 WHERE id=$2", len(targets), op_id)
-    already = await completed_targets(pool, op_id)
-    src_label = _bp_bot_label(src)
-    settings_json = json.dumps({"fields": fields, **settings}, ensure_ascii=False)
 
-    ok_count = fail_count = same_count = prev_ok = 0
-    async with aiohttp.ClientSession() as sess:
-        source = await _ca.read_profile(sess, src["token"], fields, settings["langs"],
-                                        username=src.get("username") or "")
-        photo = None
-        if "photo" in fields:
-            photo = await _ca.read_photo(sess, src["token"])
-            source["has_photo"] = bool(photo)
-        # Языки цели читаем ровно те, что переносим.
-        langs = [lc for lc in _ca.effective_langs(settings, source) if lc]
+# R7: исполнители семейства «профиль и прогрев» живут в services/op_drivers/profile.py;
+# имена остаются доступны отсюда (реестр _DISPATCH, тесты, другие модули).
+from services.op_drivers.profile import (  # noqa: E402,F401  (после всех определений — циклический импорт)
+    _exec_account_warmup,
+    _exec_bulk_set_profile,
+    _exec_bulk_update_profile,
+    _remember_twofa,
+    _restore_twofa_enc,
+    _stored_twofa,
+    _warmup_day_now,
+)
 
-        for step_no, t in enumerate(targets, start=1):
-            if await _is_cancelled(pool, op_id):
-                return {"status": "cancelled", "ok": prev_ok + ok_count, "failed": fail_count,
-                        "summary": f"Отменено. Готово: {prev_ok + ok_count}, "
-                                   f"ошибок: {fail_count}"}
-            label = _bp_bot_label(t)
-            if label in already:
-                prev_ok += 1
-                await _mark_progress(pool, op_id, step_no)
-                continue
 
-            target = await _ca.read_profile(sess, t["token"], fields, langs,
-                                            username=t.get("username") or "")
-            plan = _ca.build_plan(source, target, fields, settings, index=step_no)
+# R7: исполнители семейства «жалобы» живут в services/op_drivers/reports.py;
+# имена остаются доступны отсюда (реестр _DISPATCH, тесты, другие модули).
+from services.op_drivers.reports import (  # noqa: E402,F401  (после всех определений — циклический импорт)
+    _exec_mass_report,
+    _exec_report_peer,
+    _exec_strike,
+)
 
-            before = _ca.snapshot_before(plan)
-            if before:
-                try:
-                    await pool.execute(
-                        "INSERT INTO bulk_edit_snapshots(owner_id, op_id, entity_type, "
-                        "target_id, before) VALUES($1,$2,'bot',$3,$4::jsonb)",
-                        owner_id, op_id, int(t["bot_id"]),
-                        json.dumps(before, ensure_ascii=False))
-                except Exception as _se:  # noqa: BLE001 — снимок best-effort
-                    log.warning("clone_adapt: снимок для отката не снят bot=%s: %s",
-                                t.get("bot_id"), _se)
 
-            changes: list[dict] = []
-            errors = 0
-            applied = 0
-            for st in plan:
-                row = _ca.public_step(st)
-                if st["same"]:
-                    row["result"] = "same"
-                    changes.append(row)
-                    continue
-                try:
-                    data = await _ca.apply_step(sess, t["token"], st, photo)
-                    # setMy* лимитированы сильнее прочих методов: короткий флуд
-                    # отсыпаем и пробуем поле ещё раз.
-                    if not data.get("ok") and bot_health.classify_error(
-                            data.get("description", ""),
-                            data.get("error_code")) == bot_health.FLOOD:
-                        _ra = bot_api.retry_after_of(data) or 5
-                        if _ra <= 30:
-                            await cancellable_pause(pool, op_id, _ra + 1, where="clone_adapt")
-                            data = await _ca.apply_step(sess, t["token"], st, photo)
-                except Exception as e:  # noqa: BLE001 — провал поля, не всей операции
-                    data = None
-                    row["result"] = "error"
-                    row["reason"] = _bp_reason(st["label"], exc=e)
-                    errors += 1
-                if data is not None:
-                    if data.get("ok"):
-                        row["result"] = "ok"
-                        applied += 1
-                    else:
-                        row["result"] = "error"
-                        row["reason"] = _bp_reason(st["label"], data)
-                        errors += 1
-                changes.append(row)
-
-            if errors and not applied:
-                status = "error"
-            elif errors:
-                status = "partial"
-            elif applied:
-                status = "ok"
-            else:
-                status = "same"
-            summary_line = (
-                f"{src_label} → {label}: изменено {applied}, совпадало "
-                f"{sum(1 for c in changes if c['result'] == 'same')}"
-                + (f", ошибок {errors}" if errors else ""))
-
-            try:
-                await pool.execute(
-                    "INSERT INTO clone_adapt_history (owner_id, source_bot_id, target_bot_id, "
-                    "fields, status, details, op_id, changes, settings) "
-                    "VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb)",
-                    owner_id, source_bot_id, int(t["bot_id"]), ",".join(fields), status,
-                    summary_line[:500], op_id, json.dumps(changes, ensure_ascii=False),
-                    settings_json)
-            except Exception as _he:  # noqa: BLE001 — история не стоит клона
-                log.warning("clone_adapt: история не записана bot=%s: %s",
-                            t.get("bot_id"), _he)
-
-            if status in ("ok", "same"):
-                if status == "ok":
-                    ok_count += 1
-                else:
-                    same_count += 1
-                await _journal_done(pool, op_id, step_no, label, summary_line[:900])
-            else:
-                fail_count += 1
-                reasons = "; ".join(c.get("reason", "") for c in changes if c.get("reason"))
-                # Ошибка прошлого прогона по этой же цели устарела.
-                await _safe_execute(
-                    pool, "DELETE FROM operation_log WHERE op_id=$1 AND target=$2 "
-                    "AND status='error'", op_id, label, log_ctx=f" clone_adapt op={op_id}")
-                await _journal_write(
-                    pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                    "VALUES($1,$2,$3,'error',$4)",
-                    op_id, step_no, label, f"{summary_line}. {reasons}"[:900],
-                    log_ctx=f" clone_adapt op={op_id}")
-            await _mark_progress(pool, op_id, step_no)
-            # Пауза между ботами бережёт лимиты Bot API на setMy*; отмену
-            # замечает и посреди паузы.
-            if step_no < len(targets):
-                await cancellable_pause(pool, op_id, 1, where="clone_adapt")
-
-    done = prev_ok + ok_count + same_count
-    _prev = f" (из них {prev_ok} — в прошлых прогонах)" if prev_ok else ""
-    _same = f", уже совпадало у {same_count}" if same_count else ""
-    if fail_count:
-        summary = (f"🔄 Клон {src_label}: готово {done} из {len(targets)}{_prev}{_same}, "
-                   f"с ошибками: {fail_count} — причины в истории модуля")
-    else:
-        summary = f"🔄 Клон {src_label}: готово {done} из {len(targets)}{_prev}{_same}"
-    return {"status": "done" if done else "failed",
-            "ok": prev_ok + ok_count + same_count, "failed": fail_count,
-            "summary": summary}
+# R7: исполнители семейства «самопиар» живут в services/op_drivers/promo.py;
+# имена остаются доступны отсюда (реестр _DISPATCH, тесты, другие модули).
+from services.op_drivers.promo import (  # noqa: E402,F401  (после всех определений — циклический импорт)
+    _blast_final_status,
+    _exec_self_promo_blast,
+)

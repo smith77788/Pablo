@@ -36,7 +36,7 @@ def test_service_texts_for_the_owner_use_space_too():
     итоги сетевой рассылки), — та же запятая между разрядами."""
     services = BOT.parent / "services"
     bad = []
-    for p in sorted(services.glob("*.py")):
+    for p in sorted([*services.glob("*.py"), *(services / "op_drivers").glob("*.py")]):
         for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
             if re.search(r"[А-Яа-яЁё]", line) and re.search(r"\{[^{}]+:,(\.\d+f)?\}", line) \
                     and '.replace(",", " ")' not in line:

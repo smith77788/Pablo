@@ -49,6 +49,14 @@ async function fixture(t,width) {
       }}));
       return;
     }
+    if(route==='/api/miniapp/channels/autoposts' && p._autopostHandoff) {
+      secondary.push(u.href);
+      assert.equal(req.method(),'GET');
+      await new Promise(resolve=>requests.push({u,reply:async (json,status=200)=>{
+        await r.fulfill({status,json}); resolve();
+      }}));
+      return;
+    }
     if(route.startsWith('/api/')) {
       if(route==='/api/miniapp/channels/autoposts' || route.endsWith('/identity_history')) secondary.push(u.href);
       if(req.method()!=='GET' && !['/api/miniapp/url_ticket','/api/miniapp/organism/pending_open'].includes(route)) writes.push(route);
@@ -287,3 +295,203 @@ for (const width of [320,390]) {
     assert.deepEqual(writes,[]);
   });
 }
+
+for (const width of [320,390]) {
+  test(`${width}px: channel autopost never applies results or retries from another proof`,async t=>{
+    const {p,next,writes,secondary}=await fixture(t,width);
+    p._autopostHandoff=true;
+    const open=async()=>{
+      await p.evaluate(()=>{window.cardLoad=openChannel('-10012');});
+      const card=await next();
+      assert.equal(card.u.pathname,'/api/miniapp/channel/-10012');
+      await card.reply({channel:row(-10012,'Тестовый канал')});
+      await p.evaluate(()=>window.cardLoad);
+      const load=await next();
+      assert.equal(load.u.searchParams.get('channel_id'),'-10012');
+      await p.getByText('Публикации и оформление',{exact:true}).click();
+      return load;
+    };
+    const first=await open();
+    await p.evaluate(()=>{tg.initData='another-synthetic-proof';});
+    await first.reply({autoposts:[{id:7,text:'Старая цепочка',repeat_interval_min:60,status:'paused'}]});
+    await flush(p);
+    const oldReceipt=await p.locator('#chdAutoposts').getByText('Старая цепочка',{exact:true}).count();
+    const fresh=await open();
+    await fresh.reply({error:'Синтетическая ошибка загрузки'},409);
+    const retry=p.locator('#chdAutoposts').getByRole('button',{name:/Повторить/});
+    await retry.waitFor({state:'visible'});
+    const sent=secondary.length;
+    await p.evaluate(()=>{tg.initData='yet-another-synthetic-proof';});
+    await retry.click();
+    await flush(p);
+    assert.deepEqual([oldReceipt,secondary.length-sent,writes],[0,0,[]]);
+    const retryable=await open();
+    await retryable.reply({error:'Временная ошибка'},409);
+    await retry.click();
+    const live=await next();
+    assert.equal(live.u.searchParams.get('channel_id'),'-10012');
+    await live.reply({autoposts:[{id:8,text:'Текущая цепочка',repeat_interval_min:60,status:'paused'}]});
+    await p.locator('#chdAutoposts').getByText('Текущая цепочка',{exact:true}).waitFor();
+    const covered=await open();
+    await p.evaluate(()=>push('s-opdetail'));
+    await covered.reply({autoposts:[{id:9,text:'Цепочка под соседним экраном',repeat_interval_min:60,status:'paused'}]});
+    await flush(p);
+    await p.evaluate(()=>back());
+    await p.locator('#chdAutoposts').getByText('Цепочка под соседним экраном',{exact:true}).waitFor();
+    const unauthorized=await open(), auth=[];
+    p.on('request', r=>{if (new URL(r.url()).pathname==='/api/miniapp/auth') auth.push(r.method());});
+    await p.evaluate(()=>{tg.initData='fourth-synthetic-proof';});
+    await unauthorized.reply({},401);
+    await flush(p);
+    assert.deepEqual(auth,[]);
+    assert.deepEqual(writes,[]);
+  });
+}
+for (const width of [320,390]) for (const scenario of ['rival after queued result','rival before queued result','same card reopened','new catalogue selection','same catalogue','same origin','another dialog','new session']) {
+  test(`${width}px: deferred channel reply only refreshes its own view (${scenario})`,async t=>{
+    const {p,next,writes,requests}=await fixture(t,width);
+    async function openList(){
+      await p.evaluate(()=>{window.testList=openChannels();});
+      await (await next()).reply([row(-7,'Первый ресурс'),row(-8,'Второй ресурс')]);
+      await p.evaluate(()=>window.testList);
+    }
+    async function card(id,title){
+      await p.evaluate(id=>{window.testCard=openChannel(id);},id);
+      await (await next()).reply({channel:row(Number(id),title)});
+      await p.evaluate(()=>window.testCard);
+      assert.equal(await detail(p).locator('#chd-name').textContent(),title);
+    }
+    await openList();
+    const isList=['new catalogue selection','same catalogue'].includes(scenario);
+    if(!isList)await card('-7','Первый ресурс');
+    await p.evaluate(()=>{
+      askConfirm=async()=>true;
+      _cmSubmit=()=>new Promise(resolve=>{window.resolveTestReceipt=resolve;});
+      pollOpResult=(id,label,done)=>{window.testDone=done;};
+      window.testLeave=runChLeave([-7]);
+    });
+    await p.waitForFunction(()=>typeof window.resolveTestReceipt==='function');
+    const resolve=()=>p.evaluate(()=>{window.resolveTestReceipt({op_id:31});return window.testLeave;});
+    if(scenario!=='rival before queued result')await resolve();
+    if(scenario.startsWith('rival')){
+      await p.evaluate(()=>back());
+      await card('-8','Второй ресурс');
+    }else if(scenario==='same card reopened'){
+      await p.evaluate(()=>back());
+      await card('-7','Первый ресурс');
+    }else if(scenario==='new catalogue selection'){
+      await p.evaluate(()=>{toggleChSelMode();toggleChSel(-8,{stopPropagation(){}});});
+      assert.ok(await p.evaluate(()=>CH_SEL.has(-8)));
+    }else if(scenario==='another dialog'){
+      await p.evaluate(()=>{
+        const d=document.createElement('dialog');d.id='testLaterDialog';document.body.append(d);d.showModal();
+      });
+    }
+    if(scenario==='new session')await p.evaluate(()=>{TK='different-offline-session';});
+    if(scenario==='rival before queued result')await resolve();
+    await p.evaluate(()=>window.testDone());
+    if(scenario==='same origin'||scenario==='same catalogue'){
+      await (await next()).reply([row(-8,'Второй ресурс')]);
+      assert.ok(await p.locator('#s-channels').isVisible());
+      assert.equal(await detail(p).isVisible(),false);
+    }else{
+      await flush(p);
+      if(isList)assert.ok(await p.evaluate(()=>CH_SEL.has(-8)));
+      else assert.ok(await detail(p).isVisible());
+      if(scenario.startsWith('rival'))assert.equal(await detail(p).locator('#chd-name').textContent(),'Второй ресурс');
+      if(scenario==='another dialog')assert.ok(await p.locator('#testLaterDialog').isVisible());
+      assert.deepEqual(requests,[]);
+    }
+    assert.deepEqual(writes,[]);
+  });
+}
+for(const width of [320,390])test(`${width}px: recovery catalogue retries the failed page without losing loaded rows`,async t=>{
+  const {p,writes}=await fixture(t,width);
+  const held=[];
+  await p.route('**/api/miniapp/channels/removed?**',async r=>{
+    assert.equal(r.request().method(),'GET');
+    const q=new URL(r.request().url()).searchParams;
+    await new Promise(resolve=>held.push({q,reply:async (status,json)=>{
+      await r.fulfill({status,json});resolve();
+    }}));
+  });
+  const next=async()=>{
+    for(let i=0;i<150&&!held.length;i++)await new Promise(r=>setTimeout(r,10));
+    assert.ok(held.length);
+    return held.shift();
+  };
+  async function open(scope=''){
+    await p.evaluate(id=>{window.removedFinish=openRemovedChannels(id);},scope);
+    return next();
+  }
+  const dialog=p.locator('#mo-removed-channels'), list=dialog.locator('#rmChList');
+  const alpha=list.getByText('Сохранённый канал',{exact:true});
+  const more=list.getByRole('button',{name:/Показать ещё/});
+  const first=await open();
+  assert.equal(first.q.get('offset'),'0');
+  await first.reply(500,{error:'Временный отказ'});
+  const retry=list.getByRole('button',{name:/Повторить/});
+  await retry.click();
+  const again=await next();
+  assert.equal(again.q.get('offset'),'0');
+  await again.reply(200,{channels:[{channel_id_text:'-10000000000001',title:'Сохранённый канал'}],total:3});
+  await alpha.waitFor();
+  const restore=list.locator('[data-restore-channel="-10000000000001"]');
+  const original=await restore.elementHandle();
+  await more.focus();
+  await more.press('Enter');
+  const failedNext=await next();
+  assert.equal(failedNext.q.get('offset'),'1');
+  // Pending request keeps keyboard focus without allowing repeat activation.
+  const busy = list.locator('[data-rmch-footer] button');
+  assert.equal(await busy.getAttribute('aria-disabled'),'true');
+  assert.equal(await busy.evaluate(e=>e===document.activeElement),true);
+  await busy.press('Enter');
+  await busy.evaluate(e=>e.click());
+  await flush(p);
+  assert.deepEqual(held,[]);
+  await failedNext.reply(500,{error:'Следующая страница недоступна'});
+  await retry.waitFor();
+  assert.ok(await alpha.isVisible());
+  assert.equal(await original.evaluate(e=>e.isConnected),true);
+  assert.equal(await retry.evaluate(e=>e===document.activeElement),true);
+  const previousRetry=await retry.elementHandle();
+  await retry.press('Enter');
+  const malformed=await next();
+  assert.equal(malformed.q.get('offset'),'1');
+  await restore.focus();
+  await malformed.reply(200,{ok:true});
+  await p.waitForFunction(e=>!e.isConnected,previousRetry);
+  assert.ok(await alpha.isVisible());
+  assert.equal(await restore.evaluate(e=>e===document.activeElement),true);
+  await retry.focus();
+  await retry.press('Enter');
+  const retried=await next();
+  assert.equal(retried.q.get('offset'),'1');
+  await retried.reply(200,{channels:[{channel_id_text:'-2',title:'Следующий канал'}],total:3});
+  await list.getByText('Следующий канал',{exact:true}).waitFor();
+  assert.ok(await alpha.isVisible());
+  assert.equal(await original.evaluate(e=>e.isConnected),true);
+  assert.equal(await more.evaluate(e=>e===document.activeElement),true);
+
+  await more.click();const old=await next();
+  assert.equal(old.q.get('offset'),'2');
+  await dialog.getByRole('button',{name:'Закрыть',exact:true}).click();
+  const scope='9007199254740993';
+  const current=await open(scope);
+  assert.equal(current.q.get('channel_id'),scope);
+  assert.equal(current.q.get('offset'),'0');
+  await current.reply(200,{channels:[{channel_id_text:scope,title:'Карточка восстановления'}],total:1});
+  await list.getByText('Карточка восстановления',{exact:true}).waitFor();
+  await old.reply(500,{error:'Запоздалый сбой'});
+  await flush(p);
+  assert.equal(await list.getByText(/Запоздалый сбой/).count(),0);
+  assert.ok(await list.locator('[data-restore-channel="'+scope+'"]').isVisible());
+  assert.equal(await alpha.count(),0);
+  const staleAuth=await open();
+  await p.evaluate(()=>{tg.initData='fixture-rotated-owner-proof';});
+  await staleAuth.reply(200,{channels:[{channel_id_text:'-99',title:'Запоздалый старый сеанс'}],total:1});
+  await list.getByText(/Сеанс изменился/).waitFor();
+  assert.equal(await list.getByText(/Запоздалый старый сеанс/).count(),0);
+  assert.deepEqual(writes,[]);
+});

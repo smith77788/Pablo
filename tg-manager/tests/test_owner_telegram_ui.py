@@ -1,6 +1,7 @@
 """Личный Telegram: честное подключение, точные int64 и явные действия."""
 import subprocess
 from pathlib import Path
+from tests.miniapp_source import miniapp_source
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -55,7 +56,7 @@ assert(el('ownerTelegramGuard').innerHTML.includes('не подключён'));
 
 
 def test_primary_telegram_is_loaded_independently_of_panel_sessions():
-    html = (ROOT/'mini_app/index.html').read_text()
+    html = miniapp_source()
     start = html.index('async function openDevices() {')
     body = html[start:html.index('async function revokeDevice(', start)]
     assert 'id="ownerTelegramGuard"' in body

@@ -25,7 +25,7 @@ import ast
 import pathlib
 import re
 
-from tests.miniapp_source import miniapp_html
+from tests.miniapp_source import miniapp_source
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 from tests.miniapp_source import api_source
@@ -95,7 +95,7 @@ def test_status_stays_the_second_parameter():
 
 
 def test_screen_has_a_search_box_wired_to_the_server():
-    ui = miniapp_html()
+    ui = miniapp_source()
     assert 'id="opsSearch"' in ui, "на экране операций нет поля поиска"
     assert 'oninput="onOpsSearch(' in ui, "поле поиска ни к чему не подключено"
     assert "p.set('q', OPS_SEARCH)" in ui, (
@@ -105,7 +105,7 @@ def test_screen_has_a_search_box_wired_to_the_server():
 
 def test_new_search_starts_a_new_page():
     """Иначе «Загрузить ещё» от прошлого запроса домешивал бы чужие строки."""
-    ui = miniapp_html()
+    ui = miniapp_source()
     m = re.search(r"function onOpsSearch\(v\)\s*\{(.*?)\n\}", ui, re.DOTALL)
     assert m, "onOpsSearch не найден"
     body = m.group(1)
@@ -115,7 +115,7 @@ def test_new_search_starts_a_new_page():
 
 def test_empty_result_names_the_reason_and_offers_a_way_out():
     """«Нет операций» при активном поиске читается как «у вас их нет»."""
-    ui = miniapp_html()
+    ui = miniapp_source()
     assert "Ничего не найдено" in ui
     assert "по запросу «" in ui, "пустой результат не называет запрос"
     assert "resetOpsFilters()" in ui, "из пустого результата нет выхода одним тапом"

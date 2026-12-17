@@ -24,7 +24,7 @@ _ROOT = pathlib.Path(__file__).resolve().parent.parent
 import sys  # noqa: E402
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from miniapp_source import api_function, api_source, miniapp_html  # noqa: E402
+from miniapp_source import api_function, api_source, miniapp_source  # noqa: E402
 
 # Обработчики прокси вынесены из монолита в services/mini_app_proxies.py, и
 # перечислять файлы руками больше не нужно: `api_source()` склеивает ВЕСЬ
@@ -33,7 +33,7 @@ from miniapp_source import api_function, api_source, miniapp_html  # noqa: E402
 # test_tests_do_not_pin_the_monolith), а срез хендлера брался окном в 4000
 # символов, то есть мог молча захватить соседа или оборваться на середине.
 _API = api_source()
-_UI = miniapp_html()
+_UI = miniapp_source()
 
 
 def _proxies_handler() -> str:

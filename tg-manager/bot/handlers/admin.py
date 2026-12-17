@@ -523,14 +523,9 @@ async def cmd_backup(message: Message, pool: asyncpg.Pool, bot) -> None:
         return
     await message.answer("🗄 Снимаю бэкап БД…")
     res = await db_backup.run_backup_once(pool, bot, note="ручной запуск")
-    if res.get("ok"):
-        await message.answer(
-            f"✅ Бэкап готов: {res['size'] / (1024*1024):.1f} МБ, "
-            f"частей: {res['parts']}. Отправлен в чат <code>{dest}</code>.",
-            parse_mode="HTML", reply_markup=terminal_kb())
-    else:
-        await message.answer(f"❌ Бэкап не удался: {res.get('error')}",
-                             reply_markup=terminal_kb())
+    from services.backup_report import backup_report_text
+    text = backup_report_text(res)
+    await message.answer(text, reply_markup=terminal_kb())
 
 
 @router.message(Command("reconcile_payments"))
@@ -2881,18 +2876,8 @@ async def handle_admin_message(
             log.warning('handler error in handle_admin_message: %s', e)
             flood_del = 0
         try:
-            ops_del = (
-                await pool.fetchval(
-                    # partial/cancelled — те же терминальные статусы (op_status.py);
-                    # без них их строки не вычищались никогда.
-                    "WITH d AS (DELETE FROM operation_queue oq "
-                    "WHERE oq.status IN ('done','partial','failed','cancelled') "
-                    "AND oq.finished_at < now() - INTERVAL '7 days'"
-                    + db.BROADCAST_STOP_SOURCE_RETENTION_SQL
-                    + " RETURNING 1) SELECT COUNT(*) FROM d"
-                )
-                or 0
-            )
+            from services.operation_retention import purge_week_old_operations
+            ops_del = await purge_week_old_operations(pool)
         except Exception as e:
             log.warning('handler error in handle_admin_message: %s', e)
             ops_del = 0

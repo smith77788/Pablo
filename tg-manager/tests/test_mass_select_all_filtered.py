@@ -12,6 +12,7 @@ import os
 import re
 import pytest
 from tests.miniapp_source import api_function, api_source
+from tests.miniapp_source import miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -39,7 +40,7 @@ def test_backend_resolves_whole_filter_scoped():
 
 
 def test_ui_sends_select_all_filtered():
-    ui = _read("mini_app/index.html")
+    ui = miniapp_source()
     m = re.search(r"function _massSel\(\)\s*\{(.*?)\n\}", ui, re.DOTALL)
     assert m, "_massSel не найден"
     body = m.group(1)

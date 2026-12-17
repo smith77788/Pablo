@@ -23,7 +23,7 @@
 
 /* Кнопки: 34 px вместо ~40, кегль 13.5. */
 .btn{min-height:34px;padding:7px 12px;font-size:13.5px}
-.btn-mini{min-height:30px;padding:4px 10px}
+.btn-mini{min-height:32px;padding:4px 10px}
 /* Ряды кнопок прямо в теле экрана: паддинг и кегль у них инлайном. */
 .sb > div:not([class]):not([id]) > .btn,
 .sb-pass > div:not([class]):not([id]) > .btn{padding:7px 8px !important;font-size:13px !important}
@@ -39,7 +39,7 @@
 .field{margin-bottom:10px}
 
 /* Чипы фильтров. */
-.chip,.lf-chip{min-height:30px;padding:5px 11px}
+.chip,.lf-chip{min-height:32px;padding:5px 11px}
 .lf-chips{gap:5px;padding-bottom:6px}
 .filter-chips{gap:5px}
 
@@ -52,7 +52,7 @@
 /* Строки списков. */
 .li,.row{padding-top:7px;padding-bottom:7px}
 .ava{width:36px;height:36px;font-size:16px}
-.row-ico{width:30px;height:30px}
+.row-ico{width:32px;height:32px}
 
 /* Карточки и плитки. */
 .card{padding:10px;min-height:60px}

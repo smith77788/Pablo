@@ -9,6 +9,7 @@ import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from tests.worker_source import worker_source
 
 
 # ── FakePool helper ───────────────────────────────────────────────────────────
@@ -393,7 +394,7 @@ def test_niche_growth_between_groups_is_governed():
     глобальный губернатор — при давлении флота темп рекламного постинга в группы
     замедляется. Гейт против регресса на голый sleep."""
     import re
-    src = open("services/op_worker.py", encoding="utf-8").read()
+    src = worker_source()  # ядро и драйверы (R7)
     i = src.find("async def _exec_niche_growth_post(")
     assert i != -1
     j = src.find("\nasync def ", i + 1)
@@ -406,7 +407,7 @@ def test_niche_growth_between_groups_is_governed():
 def test_boost_flph_paces_are_governed():
     """Межцелевые паузы накрутки участников и стартов в ботах (расход аккаунтов
     флота) идут через губернатор — при давлении темп замедляется."""
-    src = open("services/op_worker.py", encoding="utf-8").read()
+    src = worker_source()  # ядро и драйверы (R7)
     for fn in ("_exec_boost_subscribers", "_exec_boost_bot_starts"):
         i = src.find(f"async def {fn}(")
         assert i != -1, fn
@@ -417,7 +418,7 @@ def test_boost_flph_paces_are_governed():
 
 def test_promote_all_admins_is_governed():
     """Назначение аккаунтов админами — межаккаунтный расход флота под губернатором."""
-    src = open("services/op_worker.py", encoding="utf-8").read()
+    src = worker_source()  # ядро и драйверы (R7)
     i = src.find("async def _exec_promote_all_admins(")
     assert i != -1
     j = src.find("\nasync def ", i + 1)
@@ -428,7 +429,7 @@ def test_promote_all_admins_is_governed():
 def test_risky_fleet_ops_pace_under_governor():
     """Все накрутки/массовые действия флота с межцелевым темпом уважают губернатор
     (при давлении темп замедляется). Гейт против регресса на голый sleep."""
-    src = open("services/op_worker.py", encoding="utf-8").read()
+    src = worker_source()  # ядро и драйверы (R7)
     fns = ("_exec_boost_views", "_exec_boost_reactions", "_exec_boost_stories",
            "_exec_boost_subscribers", "_exec_boost_bot_starts", "_exec_bulk_set_profile",
            "_exec_mass_report", "_exec_content_clone", "_exec_promote_all_admins",

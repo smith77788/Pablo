@@ -27,7 +27,7 @@ async function fixture(t,width,{fakeStream=false}={}) {
   t.after(()=>p.close());
   p.setDefaultTimeout(7000);
   const writes=[];
-  let response=base, tickets=0;
+  let response=base, liveResponse=null, tickets=0, listResponse=null;
   await p.route('**/*',async r=>{
     const req=r.request(),u=new URL(req.url()),route=u.pathname;
     if(route.endsWith('/telegram-web-app.js')) return r.fulfill({contentType:'application/javascript',body:''});
@@ -35,8 +35,8 @@ async function fixture(t,width,{fakeStream=false}={}) {
     if(route==='/api/miniapp/auth') return r.fulfill({json:{token:'synthetic-owner'}});
     if(fakeStream && route==='/api/miniapp/url_ticket') return r.fulfill({json:{ticket:'stream-'+(++tickets)}});
     if(route.startsWith('/api/miniapp/operation')&&req.method()!=='GET') writes.push(req.method());
-    if(route==='/api/miniapp/operations') return r.fulfill({json:{operations:[response],total:1}});
-    if(route==='/api/miniapp/operation/987') return r.fulfill({json:response});
+    if(route==='/api/miniapp/operations') return r.fulfill({json:listResponse||{operations:[response],total:1}});
+    if(route==='/api/miniapp/operation/987') return r.fulfill({json:u.searchParams.get('view')==='live' && liveResponse || response});
     if(route==='/api/miniapp/operation/987/log') return r.fulfill({json:{logs:[],total:0}});
     if(route.startsWith('/api/')) return r.fulfill({json:{ok:true,items:[],rows:[],stats:{}}});
     const f=path.resolve(temp,route.replace(/^\/miniapp\//,'')||'index.html');
@@ -70,7 +70,10 @@ async function fixture(t,width,{fakeStream=false}={}) {
   await p.locator('#op-row-987').waitFor();
   await p.locator('#op-row-987 .li-name').tap();
   await p.locator('#opdetBadge').waitFor();
-  return {p,writes,update:async row=>{
+  return {p,writes,setLive:row=>{liveResponse=row;},updateList:async operations=>{
+    listResponse={operations,total:41};
+    await p.evaluate(()=>{window.fixtureBack();openOps();});
+  },update:async row=>{
     response=row;
     await p.evaluate(()=>openOpDetail('987'));
   }};
@@ -282,10 +285,79 @@ for(const width of [320,390]) test(width+'px: operation detail never derives a t
     {key:'done',n:2,label:'Выполнены'},{key:'done',n:8,label:'Выполнены'}]}});
   assert.match(await live.innerText(),/Счётчик не подтверждён/);
   assert.equal(await bar.count(),0);
+  // A queue count and a deduplicated journal count are not one funnel.
+  await update({...base,op_type:'check_accounts_health',total_items:31,done_items:10,
+    targets:{total:31,seen:1,states:[{key:'waiting',label:'Ожидают',n:21},
+      {key:'done',label:'Выполнены',n:1,filter:'ok'},
+      {key:'unlogged',label:'Обработаны без записи по цели',n:9}]}});
+  assert.equal(await live.locator('[data-op-read-count]').innerText(),'1');
+  assert.match(await live.locator('[data-op-evidence-gap]').innerText(),/Счётчик очереди выше на 9/);
+  assert.match(await live.innerText(),/Нет подтверждения в журнале 9/);
+  assert.doesNotMatch(await live.innerText(),/1\s*из\s*31|Обработаны без записи по цели/);
+  assert.equal(await bar.count(),0);
   // A complete next snapshot restores the normal count and queue bar.
   await update({...base,total_items:25,done_items:7,targets:null});
   assert.match(await live.innerText(),/7\s*из\s*25/);
   assert.equal(await bar.count(),1);
   assert.equal(await bar.getAttribute('style'),'width:28%');
+  assert.deepEqual(writes,[]);
+});
+
+for(const width of [320,390]) {
+  test(width+'px: catalogue scan counts account attempts rather than target outcomes',async t=>{
+    const {p,writes,update}=await fixture(t,width);
+    await update({...base,op_type:'reclassify_channels',status:'partial',lifecycle:'partial',
+      total_items:31,done_items:31,summary:'Частичный результат',
+      targets:{total:31,states:[{key:'unlogged',label:'Обработаны без записи по цели',n:31}]}});
+    const card=screen(p);
+    await card.locator('#opdetLive').getByText('Обработано аккаунтов',{exact:true}).waitFor({timeout:3500});
+    assert.equal(await card.locator('[data-op-read-count]').textContent(),'31');
+    assert.doesNotMatch(await card.locator('#opdetLive').textContent(),/Выполнено|Обработаны без записи по цели/);
+    await p.evaluate(()=>opDetTab('targets'));
+    await card.locator('#opdetJournal').getByText(/По отдельным целям записей нет/).waitFor();
+    await p.evaluate(()=>opDetTab('overview'));
+    await card.getByText('Частичный результат',{exact:true}).first().waitFor();
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    assert.deepEqual(writes,[]);
+  });
+}
+
+for(const width of [320,390]) {
+  test(width+'px: catalogue scan keeps its count units on the narrow live response',async t=>{
+    const {p,writes,update,setLive}=await fixture(t,width);
+    const states=[{key:'unlogged',label:'Обработаны без записи по цели',n:11}];
+    const live={...base,total_items:31,done_items:11,targets:{total:31,states}};
+    delete live.op_type; // The production live projection intentionally omits the immutable type.
+    const ready=p.waitForResponse(r=>r.url().endsWith('/operation/987?view=live'),{timeout:12000});
+    setLive(live);
+    await update({...live,op_type:'reclassify_channels',done_items:10});
+    const panel=screen(p).locator('#opdetLive');
+    assert.match(await panel.innerText(),/10\s*из\s*31/);
+    await ready;
+    await panel.getByText('11',{exact:true}).waitFor({timeout:3500});
+    assert.match(await panel.innerText(),/Обработано аккаунтов/);
+    assert.doesNotMatch(await panel.innerText(),/Выполнено|Обработаны без записи по цели/);
+    assert.deepEqual(writes,[]);
+  });
+}
+
+if(!baseline) for(const width of [320,390]) test(width+'px: quiet scheduled Farm receipts fold without hiding errors or history',async t=>{
+  const {p,writes,update,updateList}=await fixture(t,width);
+  await update({...base,op_type:'farm_tend',status:'done',lifecycle:'done'});
+  await updateList([
+    {id:987,op_type:'farm_tend',label:'Ферма: первая',status:'done',lifecycle:'done',farm_no_action_receipt:true},
+    {id:990,op_type:'farm_tend',label:'Ферма: ошибка',status:'failed',lifecycle:'failed',farm_no_action_receipt:false},
+    {id:988,op_type:'farm_tend',label:'Ферма: вторая',status:'done',lifecycle:'done',farm_no_action_receipt:true},
+  ]);
+  const group=p.locator('#opsList details[data-farm-run-group]');
+  assert.match(await group.locator('summary').innerText(),/2 загруженных/);
+  assert.equal(await group.locator('#op-row-987').isVisible(),false);
+  await p.locator('#opsList > #op-row-990').waitFor({state:'visible'});
+  await group.locator('summary').tap();
+  assert.equal(await group.locator('#op-row-988').isVisible(),true);
+  await p.evaluate(()=>renderOps());
+  assert.equal(await group.locator('#op-row-987').isVisible(),true);
+  await group.locator('#op-row-987 .li-name').tap();
+  assert.match(await screen(p).locator('#opdetBadge').innerText(),/Завершена/);
   assert.deepEqual(writes,[]);
 });

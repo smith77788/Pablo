@@ -29,10 +29,12 @@ from services import warmup_status as WS
 
 _ROOT = pathlib.Path(__file__).resolve().parent.parent
 from tests.miniapp_source import api_source
+from tests.miniapp_source import miniapp_source
+from tests.worker_source import worker_source
 
 _API_SRC = api_source()
 _WARMER_SRC = (_ROOT / "services" / "account_warmer.py").read_text(encoding="utf-8")
-_UI = (_ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
+_UI = miniapp_source()
 
 _NOW = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
 
@@ -390,7 +392,7 @@ def test_warmup_op_does_not_report_success_for_a_stopped_plan():
     """Операция прогрева рапортовала «Прогрев активен» ЛЮБОМУ существующему
     плану — включая отменённый и остановленный движком."""
     src = _func_src(
-        (_ROOT / "services" / "op_worker.py").read_text(encoding="utf-8"),
+        worker_source(),
         "_exec_account_warmup")
     assert 'existing["status"]' in src
     # Неактивный план поднимается общей дверью (с проверкой аккаунта), а не
