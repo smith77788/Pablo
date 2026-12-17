@@ -21,6 +21,7 @@ import re
 import pytest
 
 from services import account_manager as am
+from tests.worker_source import worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -82,7 +83,7 @@ def test_every_login_writer_passes_the_password(rel, count):
 
 
 def test_shared_door_is_used_by_the_bulk_2fa_setter_too():
-    src = _src("services/op_worker.py")
+    src = worker_source()
     body = src.split("async def _remember_twofa(", 1)[1].split("\nasync def ", 1)[0]
     assert "db.remember_account_twofa(" in body
 
