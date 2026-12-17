@@ -442,7 +442,9 @@ for(const width of [320,390])test(`${width}px: recovery catalogue retries the fa
   await more.press('Enter');
   const failedNext=await next();
   assert.equal(failedNext.q.get('offset'),'1');
-  await more.evaluate(e=>e.click());
+  // Пока страница грузится, кнопка подписана «Загружаю…» (uxMoreGuard),
+  // поэтому повторное нажатие ищем по месту в подвале, а не по подписи.
+  await list.locator('[data-rmch-footer] button').evaluate(e=>e.click());
   await flush(p);
   assert.deepEqual(held,[]);
   await failedNext.reply(500,{error:'Следующая страница недоступна'});

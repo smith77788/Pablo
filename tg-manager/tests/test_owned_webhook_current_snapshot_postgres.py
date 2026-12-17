@@ -1,5 +1,6 @@
 """Delayed diagnostics from a synthetic owned bot use its current settings."""
 import asyncio
+import os
 from urllib.parse import urlsplit
 
 import asyncpg
@@ -9,6 +10,16 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from services import bot_api, mini_app_api, mini_app_bots, owner_sessions
 from services.mini_app_auth import make_token
+
+
+@pytest.fixture()
+def migrated_test_dsn():
+    # Схему этой базы CI поднимает миграциями до тестов, как и для
+    # остальных *_postgres тестов; без живой базы тест пропускается.
+    dsn = os.getenv("INFRAGRAM_TEST_DSN", "")
+    if not dsn:
+        pytest.skip("нужен живой Postgres: задайте INFRAGRAM_TEST_DSN")
+    return dsn
 
 
 @pytest.mark.asyncio

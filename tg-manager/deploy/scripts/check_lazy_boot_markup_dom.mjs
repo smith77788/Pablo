@@ -156,7 +156,14 @@ test('lz:fill synchronously decorates new keyboard controls without hydrating un
   // A chunk the boot itself asked for can still be in flight here (CI on
   // 498eee6 saw 4 against 3). Measure only what lz:fill adds on top of a
   // settled page, not what the cold start was still finishing.
+  // networkidle alone was not enough (6 against 5 on #647): a timer of the
+  // boot asked for one more chunk later. Wait until no new chunk arrives for
+  // a full second, then measure.
   await p.waitForLoadState('networkidle');
+  for(let seen=-1,quiet=0;quiet<10&&seen!==-2;){
+    await new Promise(r=>setTimeout(r,100));
+    if(chunks.length===seen) quiet++; else {seen=chunks.length;quiet=0;}
+  }
   const count=chunks.length;
   await p.evaluate(()=>{
     window.keyboardTaps=0;
@@ -175,5 +182,6 @@ test('lz:fill synchronously decorates new keyboard controls without hydrating un
   await p.keyboard.press('Enter');
   await p.keyboard.press('Space');
   assert.equal(await p.evaluate(()=>window.keyboardTaps),2);
-  assert.equal(chunks.length,count);
+  await new Promise(r=>setTimeout(r,300));
+  assert.deepEqual(chunks.slice(count),[]);
 });

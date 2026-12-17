@@ -22,6 +22,8 @@ function _cilEnsureBox() {
   return document.getElementById('cilBox');
 }
 
+let _cilRead;
+
 async function renderContactInviteLink(contactId) {
   const origin = currentContactRefresh();
   if (!origin || origin.id !== contactId) return;
