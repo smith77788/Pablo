@@ -13959,10 +13959,9 @@ const OPS_STATUS_LABELS = {pending:'ожидают', running:'работают',
                            // Без подписи пустой список объяснялся бы сырым
                            // ключом «по фильтру «active»».
                            active:'в работе'};
-async function urlTicket(path, origin) {
-  const request = origin ? _apiRaw : api;
-  const d = await request('/api/miniapp/url_ticket', {method:'POST',
-    body: JSON.stringify({path: path.split('?')[0]}), ...origin});
+async function urlTicket(path) {
+  const d = await api('/api/miniapp/url_ticket', {method:'POST',
+    body: JSON.stringify({path: path.split('?')[0]})});
   if (!d || !d.ticket) throw new Error('Не удалось получить ссылку');
   return d.ticket;
 }

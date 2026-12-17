@@ -959,11 +959,19 @@ function _withTicket(path, ticket) {
 // Открыть ссылку с пропуском во внешнем браузере. Telegram разрешает openLink
 // только в ответ на касание, а пропуск приходит запросом — касание к этому
 // моменту может «остыть». Тогда спрашиваем ещё раз: нажатие «Да» — новое касание.
+// Пропуск для выгрузки из конкретного экрана: запрос привязан к сеансу этого
+// экрана и не переигрывает вход после смены сеанса.
+async function _originTicket(path, origin) {
+  const d = await _apiRaw('/api/miniapp/url_ticket', {method:'POST',
+    body: JSON.stringify({path: path.split('?')[0]}), ...origin});
+  if (!d || !d.ticket) throw new Error('Не удалось получить ссылку');
+  return d.ticket;
+}
 async function openTicketLink(path, okMsg, origin) {
   const active=origin?.editorActive || (()=>true);
   if(!active())return;
   let url;
-  try { url = location.origin + _withTicket(path, await urlTicket(path,origin)); }
+  try { url = location.origin + _withTicket(path, await (origin ? _originTicket(path, origin) : urlTicket(path))); }
   catch(e) { if(active())toast('⚠️ ' + errRu(e, 'Не удалось подготовить файл')); return; }
   const open = () => {
     if(!active())return;
