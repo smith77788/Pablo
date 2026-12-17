@@ -17,7 +17,8 @@ def test_curator_selection_uses_exact_reviewed_ids_and_scope():
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_curator_journal_retires_after_a_proof_change():
+@pytest.mark.parametrize('script', ['journal_scope', 'single_action'])
+def test_curator_scope_in_lazy_mobile_ui(script):
     import os
     import sys
 
@@ -26,7 +27,7 @@ def test_curator_journal_retires_after_a_proof_change():
     ):
         pytest.skip("requires Node.js, PLAYWRIGHT_JS and CHROME_BIN")
     result = subprocess.run(
-        ["node", "deploy/scripts/check_curator_journal_scope_dom.mjs"],
+        ["node", f"deploy/scripts/check_curator_{script}_dom.mjs"],
         cwd=Path(__file__).resolve().parents[1], env={**os.environ, "PYTHON": sys.executable},
         capture_output=True, text=True, timeout=55, check=False,
     )

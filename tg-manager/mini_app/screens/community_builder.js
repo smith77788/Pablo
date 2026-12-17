@@ -1884,7 +1884,7 @@ async function cbPaneAgents() {
       (_cbKnowledgeCanSelect(x) ? '<label style="display:flex;align-items:center;gap:8px;min-height:44px">' +
         '<input type="checkbox" data-cb-knowledge-id="' + Number(x.id) + '">' +
         '<span>Выбрать материал</span></label>' : '') +
-      (x.status === 'proposed' ? '<div>' + (x.can_apply ? UI.button('✅ Применить', 'cbAgentAct', i, 'apply') + ' ' : '') + UI.button(x.can_apply ? 'Отклонить' : 'Понятно', 'cbAgentAct', i, 'reject') + '</div>' : '') +
+      (x.status === 'proposed' ? '<div>' + (x.can_apply ? UI.button('✅ Применить', 'cbAgentAct', i, 'apply', view) + ' ' : '') + UI.button(x.can_apply ? 'Отклонить' : 'Понятно', 'cbAgentAct', i, 'reject', view) + '</div>' : '') +
       '</div></div>';
   });
   h += '</div>' + (d.actions_total > d.actions.length ? _cbHint(`Показаны последние ${d.actions.length} из ${d.actions_total}.`) : '');
@@ -1998,15 +1998,21 @@ async function cbAgentRun(i) {
   try { const r = await api(_cbPath('/agent/' + encodeURIComponent(a.key) + '/run'), {method: 'POST', body: '{}'}); toast(`${a.title}: ${r.result}${r.auto_applied ? ', применено само: ' + r.auto_applied : ''}`); cbPaneAgents(); }
   catch (e) { toast('⚠️ ' + errRu(e)); }
 }
-async function cbAgentAct(i, decision) {
-  const x = CB.agents.actions[i];
-  if (!x) return;
+async function cbAgentAct(i, decision, view) {
+  const pane = document.getElementById('cb-pane'), scope = _editorAuth(), revision = STACK_REV;
+  const cid = Number(CB.com?.id), journal = CB.agents, x = journal?.actions?.[i], root = pane?.firstElementChild;
+  const active = () => view === CB.agentsView && journal === CB.agents &&
+    revision === STACK_REV && scope === _editorAuth() && pane?.firstElementChild === root && pane?.cbKnowledgeView?.();
+  if (!x || !active()) return;
   if (decision === 'apply' && x.kind === 'intro' && !await askConfirm('Отправить адресату запрос знакомства в личные сообщения? Контакт откроется, только если он согласится.')) return;
+  if (!active()) return;
   try {
-    const r = await api(_cbPath('/agent_action/' + Number(x.id)), {method: 'POST', body: JSON.stringify({decision})});
+    const r = await api('/api/miniapp/cb/community/' + cid + '/agent_action/' + Number(x.id),
+      {method:'POST', body:JSON.stringify({decision}), editorScope:scope, editorActive:active, noAuthReplay:true});
+    if (!active()) return;
     toast(decision === 'reject' ? 'Отклонено' : (r.ok ? '✅ ' + (r.action.result || 'Применено') : '⚠️ ' + (r.action.result || 'Не получилось')));
     cbPaneAgents();
-  } catch (e) { toast('⚠️ ' + errRu(e)); }
+  } catch (e) { if (active()) toast('⚠️ ' + errRu(e)); }
 }
 
 // ── Коллективный разум ─────────────────────────────────────────────────────
