@@ -33,7 +33,7 @@ function createTonWalletCore() {
         <p id="tonConnection" class="hint">Кошелёк не подключён</p>
         <form onsubmit="event.preventDefault();tonWalletWatch()">
           <label for="tonAddress">Публичный адрес для наблюдения</label>
-          <input id="tonAddress" maxlength="80" autocomplete="off" spellcheck="false" placeholder="EQ… или 0:…" style="width:100%;box-sizing:border-box">
+          <input id="tonAddress" class="inp" maxlength="80" autocomplete="off" spellcheck="false" placeholder="EQ… или 0:…" style="width:100%;box-sizing:border-box">
           <label for="tonNetwork">Сеть</label><select id="tonNetwork" style="width:100%;min-height:44px"><option value="mainnet">Основная сеть</option><option value="testnet">Тестовая сеть</option></select>
           <button class="btn btn-s" type="submit">Показать портфель</button>
         </form>
