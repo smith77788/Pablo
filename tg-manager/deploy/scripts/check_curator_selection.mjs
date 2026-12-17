@@ -16,6 +16,8 @@ function fixture(ids=[11,12,13], rows=[knowledge(11),knowledge(12),{...knowledge
     document:{getElementById:()=>pane},_editorAuth:()=>scope,askConfirm:(...args)=>confirm(...args),
     api:async (url,opts)=>{calls.push([url,JSON.parse(opts.body)]);return await send();},
     toast:x=>notices.push(x),cbPaneAgents:async()=>{reads++;}};
+  const proofAtRender=scope;
+  pane.cbKnowledgeView=()=>scope===proofAtRender&&currentPane&&ctx.CB.agentsView===1;
   runInNewContext(helper,ctx);
   return {ctx,nodes,apply,count,calls,notices,reads:()=>reads,retire:()=>{scope={};},
     changeView:()=>{ctx.STACK_REV++;}, confirm:fn=>{confirm=fn;}, response:fn=>{send=fn;}};
@@ -63,4 +65,15 @@ test('unknown outcome stops the remaining rows without automatic replay',async()
   assert.deepEqual(f.calls,[['/api/miniapp/cb/community/27/agent_action/11',{decision:'apply_knowledge'}]]);
   assert.match(f.notices[0],/результат последнего запроса не подтверждён/);
   assert.equal(f.reads(),1);
+});
+
+test('a replacement proof cannot confirm a selection rendered by the old proof',async()=>{
+  const f=fixture();
+  f.nodes[0].checked=true;
+  f.retire();
+  let asked=0;
+  f.confirm(async()=>{asked++;return true;});
+  await f.ctx.cbKnowledgeApplySelected();
+  assert.equal(asked,0);
+  assert.deepEqual(f.calls,[]);
 });

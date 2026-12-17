@@ -1889,6 +1889,7 @@ async function cbPaneAgents() {
   });
   h += '</div>' + (d.actions_total > d.actions.length ? _cbHint(`Показаны последние ${d.actions.length} из ${d.actions_total}.`) : '');
   _cbPane(h);
+  pane.cbKnowledgeView = active;
 }
 function _cbKnowledgeCanSelect(x) {
   return x?.agent_key === 'knowledge_curator' && x.kind === 'kb_candidate' &&
@@ -1900,20 +1901,19 @@ function cbKnowledgeUpdateSelection() {
   const label = pane?.querySelector('[data-cb-knowledge-count]');
   const apply = pane?.querySelector('[data-cb-knowledge-apply]');
   if (label) label.textContent = 'Выбрано: ' + count + (count > 20 ? ' · максимум 20' : '');
-  if (apply) apply.disabled = !!pane.cbKnowledgePending || count === 0 || count > 20;
+  if (apply) apply.disabled = !pane.cbKnowledgeView?.() || !!pane.cbKnowledgePending || count === 0 || count > 20;
 }
 function cbKnowledgeSelectVisible() {
   const pane = document.getElementById('cb-pane');
-  if (!pane || pane.cbKnowledgePending) return;
+  if (!pane?.cbKnowledgeView?.() || pane.cbKnowledgePending) return;
   [...pane.querySelectorAll('[data-cb-knowledge-id]')].forEach((box,i) => { box.checked = i < 20; });
   cbKnowledgeUpdateSelection();
 }
 async function cbKnowledgeApplySelected() {
   const pane = document.getElementById('cb-pane'), cid = Number(CB.com?.id), scope = _editorAuth();
-  const view = CB.agentsView, revision = STACK_REV;
-  const active = () => !!scope && scope === _editorAuth() && Number(CB.com?.id) === cid &&
-    CB.tab === 'agents' && CB.agentsView === view && revision === STACK_REV &&
-    pane?.isConnected && pane.closest('.screen.show');
+  const rendered = pane?.cbKnowledgeView, revision = STACK_REV;
+  const active = () => rendered?.() && pane.cbKnowledgeView === rendered && scope === _editorAuth() &&
+    Number(CB.com?.id) === cid && revision === STACK_REV;
   if (!active() || pane.cbKnowledgePending) return;
   const visibleIds = new Set((CB.agents?.actions || []).filter(_cbKnowledgeCanSelect).map(x=>Number(x.id)));
   const ids = [...new Set([...pane.querySelectorAll('[data-cb-knowledge-id]:checked')]
