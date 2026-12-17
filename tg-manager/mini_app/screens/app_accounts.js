@@ -1063,7 +1063,7 @@ async function openAccountChannels(accId) {
       const body = '<span class="row-ico" aria-hidden="true" style="background:var(--bg-blue-16)">'+(isChan?'📡':'💬')+'</span>'
         +'<span class="li-body"><span class="li-name">'+name+'</span><span class="li-sub" style="display:block">'+type+' · '+num(c.member_count||0)+' участников</span></span>';
       return exact
-        ? '<button type="button" class="li tap" style="text-align:left;width:100%;color:inherit;" data-account-channel="'+id+'">'
+        ? '<button type="button" class="li tap" style="width:100%" data-account-channel="'+id+'">'
             +body+'<span class="li-right" aria-hidden="true"><span class="chev">›</span></span></button>'
         : '<div class="li">'+body+'<span class="li-right">Нет точного ID</span></div>';
     });

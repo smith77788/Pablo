@@ -364,7 +364,9 @@ for(const width of [320,390]){
 for(const width of [320,390]){
   for(const variant of ['focus','back','same-proof']) test(width+' settled subscriber proof '+variant, async t=>{
     const {p,requests,writes}=await fixture(t,width,'more-error');
+    assert.equal(await p.evaluate(()=>typeof globalThis.checkBotSubscriberProof),'undefined');
     await p.evaluate(()=>openBotSubs(101,'Fixture Private Bot'));
+    await p.evaluate(()=>{window.firstSubscriberWatcher=globalThis.checkBotSubscriberProof;});
     const scr=p.locator('#s-botsubs');
     assert.equal(await scr.getByText('Fixture Alpha',{exact:true}).count(),1);
     const old=await scr.getByText('Fixture Alpha',{exact:true}).elementHandle();
@@ -388,6 +390,7 @@ for(const width of [320,390]){
     assert.deepEqual(requests,[]);
     assert.deepEqual(writes,[]);
     await p.evaluate(async()=>{await _reAuth();back();await openBotSubs(101,'Fresh fixture bot');});
+    assert.equal(await p.evaluate(()=>window.firstSubscriberWatcher===globalThis.checkBotSubscriberProof),true);
     assert.equal(await scr.getByText('Fixture Alpha',{exact:true}).count(),1);
     assert.match(await p.locator('#bs-name').textContent(),/Fresh fixture bot/);
   });

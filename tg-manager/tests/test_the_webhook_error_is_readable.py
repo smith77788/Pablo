@@ -98,3 +98,59 @@ def test_the_address_and_the_token_never_reach_the_screen():
     assert "[адрес скрыт]" in shown[0] and "[токен скрыт]" in shown[1], (
         "вырезанное место ничем не отмечено: владелец не поймёт, что строка "
         "неполная")
+
+
+def _host(pairs: list[list[str]]) -> list[str]:
+    """`typedHost` на парах «что ввели, что отдал URL.host»."""
+    js = (_piece("function typedHost(raw, host) {")
+          + "\nconst pairs = " + json.dumps(pairs) + ";"
+          + "\nprocess.stdout.write(JSON.stringify("
+            "pairs.map(p => typedHost(p[0], p[1]))));")
+    out = subprocess.run(["node", "-e", js], capture_output=True, text=True,
+                         timeout=60)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+def test_the_owner_reads_his_own_domain_and_not_its_punycode():
+    """«Приёмник: xn--e1afmkfd.xn--p1ai» — это не адрес, это шифр.
+
+    Строку «Приёмник» на экране доставки читают ровно затем, чтобы убедиться,
+    что обновления уходят туда, куда задумано. `URL.host` отдаёт домен в
+    punycode, и владелец, вписавший «пример.рф», своего сервера в этой строке
+    не узнаёт. Живой случай нашёл обход мини-аппа: экран вебхука показывал
+    `xn--e1afmkfd.xn--p1ai` при адресе `https://пример.рф/telegram/вебхук`.
+
+    Разбирать punycode в браузере нечем, поэтому юникодное написание берётся
+    из самого адреса — оттуда, где владелец его и ввёл. Латинский домен так
+    остаётся нормализованным: его отдаёт `URL.host`, и подменять его сырой
+    строкой (с большими буквами, с хвостом) незачем.
+    """
+    said = _host([
+        ["https://пример.рф/telegram/вебхук", "xn--e1afmkfd.xn--p1ai"],
+        ["https://пример.рф:8443/hook", "xn--e1afmkfd.xn--p1ai:8443"],
+        ["https://example.com/hook", "example.com"],
+        ["https://EXAMPLE.com/hook", "example.com"],
+    ])
+    assert said == ["пример.рф", "пример.рф:8443", "example.com", "example.com"], said
+
+
+def test_the_login_and_a_fake_domain_never_pass_for_the_receiver():
+    """Юникод в логине настоящим доменом не делает.
+
+    В authority логин и пароль стоят ДО «@», и в них бывает секрет: на экран
+    они не идут никогда. Из того же устройства следует и защита от подмены —
+    `https://пример.рф@evil.com/` отдаёт «evil.com», то есть тот самый хост,
+    куда запрос и уйдёт.
+
+    Невидимые знаки и переключатели направления письма отбрасываются вместе со
+    всем юникодным написанием: ими домен маскируют под чужой, а пользы от них
+    на этом экране нет.
+    """
+    said = _host([
+        ["https://логин:пароль@пример.рф/hook", "xn--e1afmkfd.xn--p1ai"],
+        ["https://пример.рф@evil.com/hook", "evil.com"],
+        ["https://при\u202eмер.рф/hook", "xn--ascii-form"],
+        ["https://при мер.рф/hook", "xn--ascii-form"],
+    ])
+    assert said == ["пример.рф", "evil.com", "xn--ascii-form", "xn--ascii-form"], said

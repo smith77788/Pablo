@@ -1245,7 +1245,7 @@ def test_a_collapsed_fold_is_not_measured_as_if_it_were_drawn():
         ("const CLIPPED = () => {", "\nconst COVERED"),
         ("const COVERED = () => {", "\nconst SCROLL_END"),
         ("const ACTIONS = () => {", "\nconst MUTE"),
-        ("const low = await page.evaluate(() => {", "return out.slice(0, 6);"),
+        ("function LOW_CONTRAST() {", "return out.slice(0, 6);"),
     ):
         body = _measure(src, head, tail)
         assert "checkVisibility" in body, (
@@ -1365,7 +1365,7 @@ def test_only_the_screens_own_request_counts_as_its_hidden_failure():
 
 
 def test_a_dead_button_is_a_finding_with_its_own_self_check():
-    """Кнопка, чей обработчик не существует, — находка, а не подсказка.
+    r"""Кнопка, чей обработчик не существует, — находка, а не подсказка.
 
     Вёрстка цела, текст правильный, нажатие не делает ничего. Ни одна прежняя
     мерка такого не видела. Заглушка тут ни при чём: имя функции написано в
@@ -1390,6 +1390,88 @@ def test_a_dead_button_is_a_finding_with_its_own_self_check():
     i = src.index("const dh = await page.evaluate")
     assert "problems.push" in src[i:i + 400], (
         "мёртвая кнопка снова записана в подсказки — её перестанут читать")
+
+
+def test_unreadable_text_is_a_finding_and_is_measured_below_the_fold():
+    """Нечитаемый текст — находка, а не строчка в логе.
+
+    Мерка контраста была написана давно и всё это время только печатала: её
+    вывод не попадал ни в счёт находок, ни в код возврата, и прогон с
+    нечитаемым текстом выглядел чистым. Первый же прогон как находки дал семь
+    экранов в тёмной теме (строка-кнопка на сером фоне браузера — 1,38:1) и
+    пять в светлой (надпись плашки на подложке своего оттенка — 2,84:1).
+
+    Мерка смотрит только то, что сейчас в видимой части окна, поэтому замер
+    делается дважды: до прокрутки и в упоре. Без второго надпись ниже сгиба
+    не попадала в мерку вовсе — и это ровно то, на чём споткнулась её
+    собственная самопроверка: подвешенный в конец экрана элемент уезжал под
+    нижний край, и мерка объявила себя слепой.
+    """
+    src = _src()
+    assert "function LOW_CONTRAST() {" in src, (
+        "мерка контраста снова стала телом вызова на месте — её нечем "
+        "проверить на себе")
+    assert "problems.push(`КОНТРАСТ" in src, (
+        "нечитаемый текст снова не находка, а печать в лог")
+    assert "contrastSelfCheck" in src and "МЕРКА КОНТРАСТА СЛЕПА" in src, (
+        "«нечитаемого текста нет» снова ничего не означает")
+    body = src[src.index("async function contrastSelfCheck"):
+               src.index("async function selfCheck")]
+    assert "position:fixed" in body, (
+        "пробная надпись снова висит в конце экрана, где мерка её не видит")
+    assert "#8a8a8a" in body and "#ffffff" in body, (
+        "самопроверка проверяет одно направление: мерка, находящая ВСЁ, тоже "
+        "выглядела бы рабочей")
+    # Второй замер — после прокрутки, иначе мерится только первый экран.
+    i = src.index("const se = await scrollToEnd();", src.index("const problems = []") - 20000)
+    tail = src[i:i + 900]
+    assert "LOW_CONTRAST.toString()" in tail, (
+        "замер контраста снова только до прокрутки — ниже сгиба не смотрит")
+
+
+def test_the_run_says_which_window_it_measured():
+    """Прогон на низком окне и на обычном не должны выглядеть одинаково.
+
+    У мини-аппа Telegram окно ужимается примерно вдвое, когда открыта
+    клавиатура, и прибитая к низу полоса закрывает ровно то поле, в которое
+    печатают. Высота окна теперь задаётся (MINIAPP_HEIGHT), а мерки для этого
+    менять не нужно — обрезку и закрытый текст они меряют по геометрии.
+
+    Раз высота стала переменной, итоговая строка обязана её называть: иначе
+    «258 из 258, находок нет» одинаково звучит и для обычного окна, и для
+    низкого, а это разные прогоны.
+    """
+    src = _src()
+    assert "process.env.MINIAPP_HEIGHT" in src, "высота окна снова прибита гвоздём"
+    assert "viewport: { width: VW, height: VH }" in src, (
+        "высота задаётся, но окну не передаётся")
+    assert "(окно ${VW}×${VH})" in src, (
+        "итоговая строка не называет высоту — два разных прогона в логе "
+        "неотличимы")
+
+
+def test_a_screen_that_answers_with_an_error_is_fed_until_it_does_not():
+    """«ОТВЕТИЛ ОШИБКОЙ» — это приговор мерке, а не экрану.
+
+    Экран чужих сеансов проверяет КАЖДЫЙ hash на целое число Telegram и
+    отказывается от списка целиком, если хоть один не такой; карточка воронки
+    сверяет `funnel.id` с запрошенным. Общий список `ROWS` ни того, ни другого
+    не давал, и два экрана из 258 отвечали ошибкой в каждом прогоне — то есть
+    любая мерка по ним ничего не означала, а выглядело это как две строки в
+    отчёте, на которые привыкли не смотреть.
+    """
+    src = _src()
+    blocks = _stub_route_blocks()
+    sess = blocks.get("/sessions")
+    assert sess, sorted(blocks)
+    assert "hash:" in sess and "7000000000000000001" in sess, (
+        "список сеансов снова без целых hash — экран откажется от него целиком")
+    assert "can_close" in sess, "без `can_close` экран не знает про завершение"
+    funnel = blocks.get("/funnel/")
+    assert funnel, sorted(blocks)
+    assert "id: Number(uid)" in funnel, (
+        "воронка отвечает чужим id — экран скажет «ответ не совпал»")
+    assert "o.steps" in funnel, "без шагов карточка воронки пуста"
 
 
 def test_a_stub_that_crashes_does_not_pass_for_a_broken_app():
