@@ -101,7 +101,9 @@ def test_slow_contacts_do_not_hold_the_screen(monkeypatch):
         t0 = time.monotonic()
         _, first = await na._cached_state(pool, 77)
         took = time.monotonic() - t0
-        await asyncio.sleep(0.4)
+        job = na._contacts_jobs.get((id(pool), 77))
+        if job is not None:
+            await job
         na._state_cache.clear()
         _, second = await na._cached_state(pool, 77)
         return took, first, second
@@ -130,9 +132,13 @@ def test_stale_contacts_are_served_while_refreshing(monkeypatch):
     key = (id(pool), 78)
 
     async def _go():
-        na._contacts_cache[key] = (0.0, {"at_risk": 0})  # давно устарело
+        # monotonic() на свежей машине бывает меньше TTL — «давно» считаем от него.
+        import time
+        na._contacts_cache[key] = (time.monotonic() - 10 * na._CONTACTS_TTL_SEC, {"at_risk": 0})
         _, got = await na._cached_state(pool, 78)
-        await asyncio.sleep(0.3)
+        job = na._contacts_jobs.get(key)
+        assert job is not None
+        await job  # дождаться фонового пересчёта без гонки по времени
         return got
 
     assert _run(_go()) == {"at_risk": 0}
