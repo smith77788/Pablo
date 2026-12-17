@@ -23,6 +23,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 HTML = (ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
 
@@ -38,11 +40,44 @@ def test_checkbox_override_exists():
         "нет правила, возвращающего чекбоксам нативный вид: правило для текстовых "
         "полей делает их невидимыми"
     )
-    body = m.group(1)
-    assert "appearance:auto" in body, (
-        "appearance:none оставляет пустой прямоугольник — галочки не будет никогда"
+    _assert_compact_native_checkbox(m.group(1))
+
+
+def _assert_compact_native_checkbox(body: str) -> None:
+    declarations = {}
+    for declaration in body.split(";"):
+        name, sep, value = declaration.partition(":")
+        if sep:
+            declarations[name.strip().lower()] = value.strip().lower()
+    assert declarations.get("appearance") == "auto", (
+        "appearance:none скрывает нативную галочку даже с -webkit-appearance:auto"
     )
-    assert "width:auto" in body, "width:100% растягивает чекбокс на всю строку"
+    width = declarations.get("width")
+    height = declarations.get("height", "auto")
+    assert width in {"auto", "24px"}, "чекбокс должен оставаться компактным"
+    assert height in {"auto", "24px"}, "чекбокс не должен схлопываться"
+    if width == "24px":
+        assert height == "24px", "фиксированный нативный контрол должен быть квадратным"
+
+
+@pytest.mark.parametrize("body", [
+    "width:100%;height:24px;appearance:auto",
+    "width:0;height:24px;appearance:auto",
+    "width:auto;height:0;appearance:auto",
+    "width:24px;height:24px;-webkit-appearance:auto;appearance:none",
+    "width:24px;height:24px;-webkit-appearance:auto",
+])
+def test_gate_rejects_stretched_collapsed_or_invisible_checkboxes(body):
+    with pytest.raises(AssertionError):
+        _assert_compact_native_checkbox(body)
+
+
+@pytest.mark.parametrize("body", [
+    "width:auto;appearance:auto",
+    "width:24px; height:24px; -webkit-appearance:auto; appearance:auto",
+])
+def test_gate_accepts_compact_native_checkbox_sizes(body):
+    _assert_compact_native_checkbox(body)
 
 
 def test_override_covers_radio_too():
