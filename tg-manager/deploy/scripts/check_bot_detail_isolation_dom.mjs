@@ -24,8 +24,8 @@ async function fixture(t) {
       <button onclick="deleteBotAvatar()">Удалить аватар</button>
     </div>`);
   await p.evaluate(() => {
-    const scope = {proof:'fixture', token:'fixture'};
-    Object.assign(window,{TK:'fixture', _deviceProof:'fixture', _editorAuth:()=>scope, BS_BOT_ID:null,BS_TAG:'',BS_OFFSET:0,BS_NAME:'',BS_TOTAL:0,
+    const scope={token:'fixture',proof:'fixture'};
+    Object.assign(window,{TK:'fixture',_editorAuth:()=>scope,_deviceProof:'fixture',subscriberListScopes:new WeakMap(),BS_BOT_ID:null,BS_TAG:'',BS_OFFSET:0,BS_NAME:'',BS_TOTAL:0,
       BP_BOT_ID:null, CMD_LIST:[],CMD_BOT_ID:null, BSTATS_BOT_ID:null,BSTATS_BOT_NAME:'',BSTATS_SUBS:0, requests:[], notices:[], clipboard:[],
       STACK:[],
       push:id=>{

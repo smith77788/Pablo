@@ -10563,6 +10563,7 @@ try { tg.BackButton?.onClick(() => back()); } catch(_) {}
 let TK = null, _deviceProof; // false retires the current PWA document
 let CUR = 'home';      // current tab
 let STACK = [], STACK_REV=0;        // sub-screen stack
+let _moduleTabVisit=0, _cfDraftLoad=null, _cfDraftRetry=0;
 let LOADED = {};       // which tabs loaded
 let SSE = null;
 let BOTS = [];         // cached bot list
@@ -12272,6 +12273,7 @@ function back() {
   if (id === 's-accchat') ACC_CHAT_TARGET = null;
   else if (id === 's-accdialogs') ACC_DIALOG_ORIGIN = null;
   else if (id === 's-acccontacts') ACC_CONTACT_ORIGIN = null;
+  else if (id === 's-contactdetail' && typeof clearContactDetailContext==='function') clearContactDetailContext();
   else if (id === 's-accchannels') _clearAccountChannelView(false);
   else if (id === 's-botnote' && typeof _botNoteClose==='function') _botNoteClose();
   else if (id === 's-funneldetail') closeFunnelDetailView();
@@ -12284,6 +12286,7 @@ function back() {
   if (pel) pel.classList.add('show');
   if (prev === 's-accchat' || prev === 's-accdialogs' || prev === 's-acccontacts') resumeAccountConsole(prev);
   if (prev === 's-accchannels') _checkAccountChannelView();
+  if (prev === 's-contactdetail' && typeof resumeContactDetail==='function') resumeContactDetail();
   if (prev === 's-globalpresence' && gpRefresh) openGlobalPresence(false,true);
   if (prev === 's-gpdetail' && gpRefresh && _GPD_ARGS) openGpDetail(..._GPD_ARGS);
   if (prev==='s-farm' && typeof _farmResume==='function') _farmResume();
@@ -15719,6 +15722,8 @@ const OPS_EXPORT_CAP = 50000;
 // нём растущий limit — стена, а кнопка «Показать ещё» при честном итоге
 // остаётся и перестаёт работать.
 let NU_ROWS = [], NU_OFFSET = 0, NU_DAYS = 0;
+let subscriberFeedRevision=0, subscriberFeedLoad=0, subscriberOpen;
+const subscriberListScopes=new WeakMap();
 
 let _platUsersCache = null;
 
@@ -16096,77 +16101,6 @@ function contactFilterParams() {
 const CONTACT_PAGE = 200;
 let CONTACT_SLICE_TOTAL = null;   // размер последнего загруженного среза
 let CONTACT_OFFSET = 0;      // сколько уже загружено (для «Показать ещё»)
-async function loadContacts(append=false) {
-  cgRenderBanner();           // фильтр по группе виден всегда, пока он включён
-  if (!append) refreshStageCounts();   // числа на чипах стадий, не блокируя список
-  if (!append) CONTACT_OFFSET = 0;
-  // Единый путь: поиск КОМБИНИРУЕТСЯ с фильтрами (пол/стадия/…) и совпадает с
-  // резолвером сегмента — «вижу одно, действую по тому же». Одна пагинация.
-  const params = contactFilterParams();
-  params.set('limit', CONTACT_PAGE);
-  params.set('offset', CONTACT_OFFSET);
-  const url = '/api/miniapp/uch/contacts?' + params.toString();
-  const paged = true;
-  try {
-    const d = await api(url);
-    const contacts = d.results||d.contacts||[];
-    const total = (d.total!=null) ? d.total : contacts.length;
-    CONTACT_SLICE_TOTAL = total;   // для выгрузки: «сколько выгружу» = «сколько вижу»
-    if (!append && !contacts.length) {
-      // Пустой список врал: на любом пустом ответе он предлагал
-      // «Синхронизируйте аккаунты» — в том числе владельцу с тысячами
-      // контактов, который просто набрал запрос с опечаткой или сузил фильтр.
-      // Теперь причина называется та, которая есть.
-      const q = (document.getElementById('contactSearch')?.value||'').trim();
-      const other = contactFilterParams(); other.delete('search');
-      if (q) {
-        txt('contactsList', empty('🔍','Ничего не найдено',
-          'Поиск понимает @ник, #тег, company: и phone:'));
-        contactSuggest(q);
-      } else if ([...other.keys()].length) {
-        txt('contactsList', empty('🔍','В этом срезе нет контактов',
-          'Снимите фильтр или выберите другой'));
-      } else {
-        txt('contactsList', empty('📇','Нет контактов','Синхронизируйте аккаунты для загрузки'));
-      }
-      return;
-    }
-    const rowsHtml = contacts.map(c=>{
-      const name = [c.first_name,c.last_name].filter(Boolean).join(' ')||c.username||'#'+c.telegram_user_id;
-      const sub = [c.username?'@'+c.username:'', c.phones&&c.phones.length?c.phones[0]:'', c.company||''].filter(Boolean).join(' · ');
-      const meta = [
-        c.registered_estimate ? '📅 ≈'+String(c.registered_estimate).slice(0,7) : '',
-        c.is_verified ? '✅ verified' : '',
-        c.is_mutual ? '↔ взаимный' : '',
-        lastSeenLabel(c.last_seen_type, c.last_seen_at),
-      ].filter(Boolean).join(' · ');
-      const sel = CONTACT_SELECT_MODE ? `onclick="event.stopPropagation();toggleContactCheck('${escJs(c.id)}',this)" style="border:2px solid transparent;border-radius:14px"` : '';
-      return `<div class="li tap" ${sel} onclick="${CONTACT_SELECT_MODE?'':'openContactDetail(\''+esc(c.id)+'\')'}">
-        <div class="ava" style="background:${c.color_label||'rgba(96,165,250,.16)'};color:var(--text)">${c.is_premium?'💎':'👤'}</div>
-        <div class="li-body">
-          <div class="li-name">${esc(name)} ${c.is_favorite?'⭐':''}</div>
-          <div class="li-sub">${esc(sub)}</div>
-          ${meta?`<div class="li-sub" style="opacity:.7;font-size:var(--fs-xs)">${esc(meta)}</div>`:''}
-        </div>
-        ${CONTACT_SELECT_MODE?'':`<div class="li-right"><span class="chev">›</span></div>`}
-      </div>`;
-    }).join('');
-    const listEl = document.getElementById('contactsList');
-    document.getElementById('contactsMore')?.remove();
-    if (append) { listEl.insertAdjacentHTML('beforeend', rowsHtml); }
-    else { listEl.innerHTML = rowsHtml; }
-    if (paged) {
-      CONTACT_OFFSET += contacts.length;
-      // «Показать ещё» — иначе список молча обрывался на первой странице (видно
-      // «лишь десятки» при тысячах контактов).
-      if (CONTACT_OFFSET < total) {
-        listEl.insertAdjacentHTML('beforeend',
-          `<button id="contactsMore" class="btn btn-s" style="width:100%;margin:8px 0" onclick="uxMoreGuard(this,()=>(loadContacts(true)))">Показать ещё · ${num(CONTACT_OFFSET)} из ${num(total)}</button>`);
-      }
-    }
-  } catch(e) { if(!append) txt('contactsList', errHtml(errRu(e),'loadContacts()')); else toast('⚠️ '+errRu(e,'Ошибка')); }
-}
-
 // Подсказки по опечатке. Движок (uch/spotlight) считает fuzzy-близость по
 // имени, нику и компании и ранжирует попадания — больше такого в продукте нет
 // нигде, и до этого экрана он не был подключён НИ К ЧЕМУ: набрав «Птеров»,
@@ -16211,7 +16145,7 @@ const CONTACT_FILTER_HINTS = {
 let CONTACT_SELECT_MODE = false;
 let CONTACT_SELECTED = new Set();
 
-let CURRENT_CONTACT_ID = null;
+let CURRENT_CONTACT_ID = null, contactDetailRead;
 
 // ── Действия по контакту: написать в ЛС / пригласить в чат ──────────────────
 // Аргументы последнего вызова: кнопка «Повторить» живёт в атрибуте onclick,
@@ -18876,10 +18810,12 @@ const ECO_DNA_PAGE = 50;
 // ── Channel Factory ─────────────────────────────────────
 async function openChannelFactory(asGroup, gate) {
   const at=STACK.at(-1), tab=CUR;
+  const current=()=>at===STACK.at(-1) && tab===CUR && (!gate || gate.current());
   try {
-    window._cfDraft ||= await import('/miniapp/channel_factory_draft.js');
-    if (at!==STACK.at(-1) || tab!==CUR || (gate && !gate.current())) return;
-  } catch(e) { toast(errRu(e)); return; }
+    if (!window._cfDraft) await _loadChannelFactoryDraft();
+    if (!current()) return;
+  } catch(e) { if (current()) toast(errRu(e)); return; }
+  gate?.beforeOpen?.();
   push('s-chanfactory');
   _cfTab(asGroup ?? (at==='s-chanfactory' && document.getElementById('cfIsGroup').checked), true);
   initFactoryReceipt('cfReceipt',body=>api('/api/miniapp/channels/bulk_create',{method:'POST',body:JSON.stringify(body)}));
