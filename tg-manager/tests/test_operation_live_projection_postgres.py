@@ -99,7 +99,7 @@ async def test_live_card_projection_is_owned_and_exact(monkeypatch):
                     assert narrow[0]==full[0]==200 and narrow[3]==1
                     assert narrow[4]["Cache-Control"] == "no-store"
                     assert set(narrow[1]) <= {"id","operation_id","lifecycle","status","total_items",
-                        "done_items","created_at","started_at","finished_at","scheduled_for",
+                        "done_items","created_at","started_at","finished_at","scheduled_for","journal_pruned",
                         "targets","last_event","stall_min"}
                     n, f = narrow[1], full[1]
                     for field in n.keys() - {"last_event"}:
