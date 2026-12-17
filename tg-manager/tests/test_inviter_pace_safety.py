@@ -8,6 +8,7 @@ per_account_limit, а бот ставил mass_invite ТОЛЬКО с batch_size
 from __future__ import annotations
 
 import os
+from tests.worker_source import worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -43,13 +44,13 @@ def test_params_include_pace_and_per_account_limit():
 
 
 def test_safety_ceiling_enforced_in_executor():
-    ow = _read("services/op_worker.py")
+    ow = worker_source()
     # даже при ручном/прогрессивном объёме потолок 50 держится в _acc_budget
     assert "_INVITE_LIMIT_CEILING" in ow
 
 
 def test_executor_honors_pace_and_per_account_limit():
-    ow = _read("services/op_worker.py")
+    ow = worker_source()
     seg = ow[ow.index("async def _exec_mass_invite"):ow.index("async def _exec_bulk_set_profile")]
     # темп реально влияет на паузу между батчами
     assert 'params.get("pace")' in seg
@@ -60,7 +61,7 @@ def test_executor_honors_pace_and_per_account_limit():
 
 
 def test_pace_multiplier_values_sane():
-    ow = _read("services/op_worker.py")
+    ow = worker_source()
     # slow медленнее normal, fast быстрее — иначе выбор темпа бессмыслен
     seg = ow[ow.index("async def _exec_mass_invite"):ow.index("async def _exec_bulk_set_profile")]
     assert '"slow": 2.5' in seg and '"normal": 1.0' in seg and '"fast": 0.5' in seg

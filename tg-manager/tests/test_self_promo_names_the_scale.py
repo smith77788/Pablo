@@ -21,11 +21,12 @@ import os
 import re
 from tests.miniapp_source import api_source
 from tests.miniapp_source import miniapp_source
+from tests.worker_source import worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HTML = miniapp_source()
 API = api_source()
-WORKER = open(os.path.join(ROOT, "services", "op_worker.py"), encoding="utf-8").read()
+WORKER = worker_source()
 SNAPSHOT = open(os.path.join(ROOT, "tests", "miniapp_routes_snapshot.txt"),
                 encoding="utf-8").read()
 
