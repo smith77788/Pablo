@@ -13,10 +13,10 @@ missing_invitee)», «peer flood — аккаунт ограничен». Спр
 from __future__ import annotations
 
 import pytest
-
 from services import mass_inviter_engine as inv
 from services import op_worker
 from services import outcome_codes as oc
+
 from tests.test_invite_retention_marker import _mk_stand, _run
 from tests.worker_source import worker_source
 
