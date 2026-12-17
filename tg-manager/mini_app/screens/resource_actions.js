@@ -237,11 +237,15 @@ function prepareResourceCardMenu(buttonId, type, id) {
   button.resourceMenuRequest = request;
   return item => {
     if (!item || button.resourceMenuRequest !== request || !/^-?[1-9]\d*$/.test(String(id))) return;
-    const scope = buttonId === 'bd-resource-menu' ? _editorAuth() : null;
-    const stillCurrent = scope && (() => scope === _editorAuth() && button.resourceMenuRequest === request);
-    button.onclick = () => {
-      if (!stillCurrent || stillCurrent()) openCatalogResourceActions(item, type, String(id), button, true, stillCurrent);
-    };
+    if (buttonId === 'bd-resource-menu') {
+      const scope = _editorAuth();
+      const stillCurrent = () => scope === _editorAuth() && button.resourceMenuRequest === request;
+      button.onclick = () => {
+        if (stillCurrent()) openCatalogResourceActions(item, type, String(id), button, true, stillCurrent);
+      };
+    } else {
+      button.onclick = () => openCatalogResourceActions(item, type, String(id), button, true);
+    }
     button.hidden = false;
   };
 }

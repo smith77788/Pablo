@@ -59,7 +59,13 @@ async function openRemovedChannels(channelId = '', more) {
   view.loading = true;
   if (footer) {
     footer.setAttribute('aria-busy', 'true');
-    footer.querySelector('button')?.setAttribute('aria-disabled', 'true');
+    const button = footer.querySelector('button');
+    if (button) {
+      // Native disabled drops keyboard focus in Chromium. view.loading already
+      // blocks repeat activation, so keep focus until the response is rendered.
+      button.setAttribute('aria-disabled', 'true');
+      button.textContent = 'Загружаю…';
+    }
   }
   const renderFooter = html => {
     const focus = footer.contains(document.activeElement);

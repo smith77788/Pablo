@@ -952,9 +952,13 @@ def setup_routes(app: web.Application, pool) -> None:
             return bad
         com = await cb.get_community(pool, uid, cid)
         s = cai.merge_settings(com.get("ai_settings"))
-        return _json_resp({"stats": await brain.stats(pool, com), "brain_sections": s.get("brain_sections") or [],
-                           "experts": await brain.experts(pool, cid, limit=20),
-                           "imports": await brain_import.list_sources(pool, cid),
+        # Три независимые выборки — одним кругом (база в другом регионе).
+        b_stats, b_experts, b_imports = await asyncio.gather(
+            brain.stats(pool, com), brain.experts(pool, cid, limit=20),
+            brain_import.list_sources(pool, cid))
+        return _json_resp({"stats": b_stats, "brain_sections": s.get("brain_sections") or [],
+                           "experts": b_experts,
+                           "imports": b_imports,
                            "import_max_bytes": brain_import.MAX_UPLOAD_BYTES,
                            "import_enabled": os.getenv("CB_ARCHIVE_UPLOAD_ENABLED", "0") == "1"})
 
@@ -1112,8 +1116,11 @@ def setup_routes(app: web.Application, pool) -> None:
         if bad:
             return bad
         q = request.rel_url.query
-        acts = await cag.list_actions(pool, cid, status=q.get("status", ""), agent=q.get("agent", ""), limit=100)
-        return _json_resp({"agents": await cag.agents_state(pool, cid), "actions": acts["items"],
+        # Список действий и состояние агентов независимы — одним кругом.
+        acts, agents = await asyncio.gather(
+            cag.list_actions(pool, cid, status=q.get("status", ""), agent=q.get("agent", ""), limit=100),
+            cag.agents_state(pool, cid))
+        return _json_resp({"agents": agents, "actions": acts["items"],
                            "actions_total": acts["total"], "autonomy": cag.AUTONOMY,
                            "statuses": cag.STATUSES, "kinds": cag.KIND_LABELS})
 
@@ -1247,10 +1254,13 @@ def setup_routes(app: web.Application, pool) -> None:
         uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
-        com = await cb.get_community(pool, uid, cid)
-        stats = await soc.analytics(pool, cid, com["config"], await cb.section_threads(pool, cid),
-                                    days=_int(request.query.get("days"), 30) or 30)
-        stats["interests"] = await cai.top_interests(pool, cid, limit=15)
+        com, threads = await asyncio.gather(
+            cb.get_community(pool, uid, cid), cb.section_threads(pool, cid))
+        stats, interests = await asyncio.gather(
+            soc.analytics(pool, cid, com["config"], threads,
+                          days=_int(request.query.get("days"), 30) or 30),
+            cai.top_interests(pool, cid, limit=15))
+        stats["interests"] = interests
         stats["structure_tips"] = cai.structure_suggestions(stats, com["config"])
         return _json_resp(stats)
 

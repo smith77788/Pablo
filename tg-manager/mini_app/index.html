@@ -1439,7 +1439,8 @@ details[open] > summary:not([style*="display:flex"])::before{transform:rotate(90
 /* Пресеты в формах ввода (шаблоны в один тап) */
 .preset-row{display:flex;flex-wrap:wrap;gap:6px;padding:0 0 8px}
 .preset-row::-webkit-scrollbar{display:none}
-.preset-chip{flex-shrink:0;min-height:32px;display:inline-flex;align-items:center;background:var(--bg2);border:1px solid var(--border);border-radius:999px;padding:6px 12px;font-size:var(--fs-sm);font-weight:600;color:var(--text);cursor:pointer;white-space:nowrap;transition:transform .1s,border-color .12s}
+.preset-chip{flex-shrink:0;min-width:0;max-width:100%;min-height:32px;display:inline-flex;align-items:center;background:var(--bg2);border:1px solid var(--border);border-radius:999px;padding:6px 12px;font-size:var(--fs-sm);font-weight:600;color:var(--text);cursor:pointer;white-space:normal;overflow-wrap:anywhere;transition:transform .1s,border-color .12s}
+/* Быстрый ответ — текст оператора, и он бывает длиной во фразу. С `white-space:nowrap` и `flex-shrink:0` такая плашка не сжималась и не переносилась: на экране переписки шесть плашек уезжали за правый край (right=445 при ширине 390). Переносится внутри, как это уже сделано для кнопок-ярлыков и строк списка. */
 .preset-chip:active{transform:scale(.94)}
 .preset-chip:hover{border-color:var(--accent)}
 .copilot-x{position:absolute;top:2px;right:4px;font-size:var(--fs-sm);color:var(--hint);opacity:.55;line-height:1;border-radius:8px;min-width:32px;min-height:32px;display:inline-flex;align-items:center;justify-content:center}
@@ -2718,7 +2719,7 @@ textarea.ff-control{resize:vertical}
     <div class="acc-status-bar">
       <div class="asb-item">💳 <span id="planVal">—</span></div>
       <div class="asb-item" title="Живые обновления экрана">📡 <span id="sseVal">Подключение…</span></div>
-      <div class="asb-item tap" onclick="goRef()">🎁 <span id="refVal">Реферал</span> ›</div>
+      <div class="asb-item tap" onclick="openReferral()">🎁 <span id="refVal">Реферал</span> ›</div>
     </div>
 
     <!-- Поиск по функциям -->
@@ -9934,17 +9935,6 @@ textarea.ff-control{resize:vertical}
 </div>
 
 <!-- ══════════════════════ MODAL: REFERRAL ══════════════════════ -->
-<div class="mbg" id="refMbg" onclick="if(event.target===this)closeRef()">
-  <div class="modal">
-    <div class="modal-x" onclick="closeRef()" role="button" tabindex="0" aria-label="Закрыть">✕</div>
-    <div class="modal-title">🎁 Реферальная программа</div>
-    <div id="refBody" style="text-align:center;padding:8px 0 16px">
-      <div class="spin-wrap"><div class="spin"></div></div>
-    </div>
-    <button class="btn btn-p" id="refCopyBtn" onclick="copyRef()" style="width:100%;display:none">📋 Скопировать ссылку</button>
-  </div>
-</div>
-
 <!-- ══════════════════════ SCREEN: RANKING ENGINE ══════════════════════ -->
 <div class="screen" id="s-ranking" data-reload="loadRanking">
   <div class="hdr">
@@ -10571,6 +10561,7 @@ let CUR_BOT = null;    // bot for sub-screens
 let CUR_ACCS = [];     // cached accounts
 let CUR_CHANNELS = []; // cached channels
 let REF_CODE = null;
+let REF_LINK = '';   // ставит loadRef и экран s-referral
 
 // ── Offline cache ──────────────────────────────────────
 const CACHE_TTL = 300000;
@@ -15299,22 +15290,23 @@ function updatePlan(plan, exp) {
 
 async function loadRef() {
   try {
+    // Две РАЗНЫЕ двери: `/api/miniapp/referral` отдаёт `code`/`total_referrals`
+    // (mini_app_api.referral), а `/api/miniapp/referral/detail` — `ref_code`,
+    // `ref_link`, `referral_count` и остальное (referral_overview_detail).
+    // Имена не взаимозаменяемы, и заглушка обхода путала их годами, потому что
+    // искала подстроку '/referral' и обеим дверям отвечала формой второй.
     const d = await api('/api/miniapp/referral');
     REF_CODE = d.code;
     txt('refVal', d.code ? `Код: ${d.code} · ${num(d.total_referrals)} чел.` : 'Получить реферальный код');
   } catch(e) { txt('refVal','Недоступно'); }
 }
 
-function refLink() {
-  // Сервер теперь отдаёт готовую ссылку (/referral/detail). Раньше её строили
-  // только из window._botUsername, и если он не определился — «Скопировать»
-  // отвечало отказом, хотя код есть.
-  if (REF_LINK) return REF_LINK;
-  const u = (window._botUsername||'').replace(/^@/,'');
-  if (!u || !REF_CODE) return null;
-  return `https://t.me/${u}?start=${REF_CODE}`;
-}
-
+// Окна «🎁 Реферальная программа» больше нет. Оно показывало код и обещало
+// «ссылка будет скопирована», а ссылку строило из window._botUsername, то
+// есть по случаю. Экран s-referral даёт то же и больше: код, готовую ссылку
+// с сервера, кнопки копирования и «Поделиться», комиссию, начисления днями и
+// список приглашённых. Строка настроек вела в худшую из двух дверей — теперь
+// она ведёт на экран, и дверь одна.
 // ── Deep Links ─────────────────────────────────────────
 let DL_BOT_ID = null;
 let _DL_ROWS = [], _DL_OFFSET = 0;
@@ -16593,9 +16585,6 @@ function fillPersonaModels(selected) {
 
 // ── Referral Dashboard ───────────────────────────────────
 const REFERRAL_TIER = {basic:'🥉 Базовый',silver:'🥈 Серебро',gold:'🥇 Золото',diamond:'💎 Платина'};
-// REF_CODE уже объявлен выше (его ставит loadRef из /api/miniapp/referral) —
-// здесь только ссылка, которую теперь отдаёт сервер.
-let REF_LINK = '';
 
 // Рефералы: срез по состоянию и страницы — считает сервер.
 let REF_ROWS = [], REF_SHOWN = 0, REF_ST_FILTER = '', REF_COUNTS = {};

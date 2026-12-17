@@ -291,7 +291,7 @@ async def list_threads(pool, owner_id: int, *, only_waiting: bool = False,
                        limit: int = 100) -> dict:
     """Разговоры владельца из всех источников + счётчики для шапки."""
     uid = int(owner_id)
-    fleet = await _safe(pool,
+    fleet_q = _safe(pool,
         """SELECT DISTINCT ON (peer_user_id, account_id)
                   peer_user_id, account_id, peer_name, peer_username,
                   msg_date AS last_at, text_enc,
@@ -306,9 +306,7 @@ async def list_threads(pool, owner_id: int, *, only_waiting: bool = False,
     # десятки микросекунд на строку, и на 30 000 разговоров Хранилища экран
     # «Входящие» открывался ~5 с только из-за неё. Шифр едет через слияние и
     # раскрывается у тех, кого покажем.
-    for r in fleet:
-        r["last_text_enc"] = r.pop("text_enc", None)
-    vault = await _safe(pool,
+    vault_q = _safe(pool,
         """SELECT DISTINCT ON (chat_id)
                   chat_id AS peer_user_id, peer_name, peer_username,
                   COALESCE(msg_date, created_at) AS last_at, text_enc,
@@ -317,9 +315,7 @@ async def list_threads(pool, owner_id: int, *, only_waiting: bool = False,
              FROM vault_messages
             WHERE owner_id=$1 AND chat_id > 0 AND NOT is_deleted
             ORDER BY chat_id, COALESCE(msg_date, created_at) DESC""", uid)
-    for r in vault:
-        r["last_text_enc"] = r.pop("text_enc", None)
-    bots = await _safe(pool,
+    bots_q = _safe(pool,
         """SELECT d.customer_chat_id AS peer_user_id, d.bot_id, b.username AS bot_username,
                   d.last_at, d.history, d.handed_off, d.msg_count AS total,
                   bu.first_name AS peer_name, bu.username AS peer_username
@@ -328,12 +324,7 @@ async def list_threads(pool, owner_id: int, *, only_waiting: bool = False,
              LEFT JOIN bot_users bu ON bu.bot_id = d.bot_id AND bu.user_id = d.customer_chat_id
             WHERE d.owner_id=$1
             ORDER BY d.last_at DESC LIMIT 500""", uid)
-    for r in bots:
-        hist = _as_list(r.pop("history", None))
-        last = hist[-1] if hist else {}
-        r["last_text"] = str(last.get("content") or "")
-        r["last_role"] = last.get("role")
-    relay = await _safe(pool,
+    relay_q = _safe(pool,
         """SELECT DISTINCT ON (s.id)
                   s.id AS session_id, s.user_id AS peer_user_id, s.bot_id,
                   b.username AS bot_username, s.first_name AS peer_name,
@@ -345,6 +336,18 @@ async def list_threads(pool, owner_id: int, *, only_waiting: bool = False,
              JOIN relay_messages m ON m.session_id = s.id
             WHERE b.added_by=$1
             ORDER BY s.id, m.created_at DESC""", uid)
+    # Четыре источника независимы — одним кругом до базы (база в другом
+    # регионе: по очереди они стоили ~0,6 с, прод 17.12.2026).
+    fleet, vault, bots, relay = await asyncio.gather(fleet_q, vault_q, bots_q, relay_q)
+    for r in fleet:
+        r["last_text_enc"] = r.pop("text_enc", None)
+    for r in vault:
+        r["last_text_enc"] = r.pop("text_enc", None)
+    for r in bots:
+        hist = _as_list(r.pop("history", None))
+        last = hist[-1] if hist else {}
+        r["last_text"] = str(last.get("content") or "")
+        r["last_role"] = last.get("role")
     pids = sorted({r["peer_user_id"] for r in fleet + vault + bots + relay
                    if r.get("peer_user_id")})
     contacts = {}

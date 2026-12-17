@@ -1,9 +1,9 @@
 """Ensure settled cards never retain the previous bot scope's data."""
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
