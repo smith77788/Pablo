@@ -40,3 +40,12 @@ def test_onboarding_does_not_rewrite_the_same_steps(monkeypatch):
 
     asyncio.run(_go())
     assert calls == [31337]
+
+
+def test_channels_list_runs_independent_queries_together():
+    from services import mini_app_channels
+
+    src = inspect.getsource(mini_app_channels)
+    body = src[src.index("    async def channels(request"):src.index("    async def post_to_channel(")]
+    assert "await asyncio.gather(\n            rows_coro, total_coro, counts_coro," in body
+    assert "await tg_block_watch.block_summary" not in body
