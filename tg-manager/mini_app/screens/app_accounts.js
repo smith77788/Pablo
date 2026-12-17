@@ -922,29 +922,43 @@ async function submitAccountChat(target, suffix, body, draft, errorText) {
 async function openAccountChannels(accId) {
   const account = typeof accId === 'string' ? accId : Number.isSafeInteger(accId) ? String(accId) : '';
   if (!/^[1-9]\d{0,9}$/.test(account) || Number(account) > 2147483647) return;
+  const session = _editorAuth();
+  if (!TK) return;
+  const view = _accChannelsView = {};
   ACC_CONSOLE_ID = accId;
-  const seq = ++_accChannelsSeq, session = _editorAuth();
   push('s-accchannels');
-  const panel = document.getElementById('acchanList');
-  const visible = () => seq === _accChannelsSeq && ACC_CONSOLE_ID === accId
+  const panel = document.getElementById('acchanList'), tools = document.getElementById('acchanTools');
+  const visible = () => _accChannelsView === view && ACC_CONSOLE_ID === accId
     && document.getElementById('s-accchannels')?.classList.contains('show');
-  const current = () => visible() && session === _editorAuth() && TK !== false;
+  const current = () => visible() && session === _editorAuth() && _accChannelProofBound(session);
   const retry = retryCall('openAccountChannels', account);
   const unavailable = () => invalidResourceNotice('Сеанс изменился. Откройте список заново из карточки аккаунта.');
-  if (!panel) return;
+  if (!panel || !tools) return;
+  if (!current()) { _clearAccountChannelView(true); return; }
+  tools.hidden = true; tools.style.display = '';
+  const showTools = () => { tools.hidden = false; tools.style.display = 'flex'; };
+  tools.onclick = event => {
+    const btn = event.target.closest('button');
+    if (!btn || tools.hidden || !current()) return;
+    if (btn.hasAttribute('data-account-channel-scan'))
+      accAction(accId,'scan','Сканировать каналы/группы этого аккаунта и завести их сюда?',
+        {editorScope:session,editorActive:current});
+    if (btn.hasAttribute('data-account-channel-create')) openChannelFactory(undefined,{current});
+  };
   panel.onclick = event => {
     const btn = event.target.closest('button[data-account-channel]');
     if (btn && panel.contains(btn) && current()) openChannel(btn.dataset.accountChannel);
   };
   txt('acchanList', '<div class="spin-wrap" role="status" aria-label="Загрузка каналов и чатов"><div class="spin"></div></div>');
   try {
-    const d = await api('/api/miniapp/account/'+account+'/channels',{editorScope:session,editorActive:visible});
+    const d = await api('/api/miniapp/account/'+account+'/channels',{editorScope:session,editorActive:current});
     if (!visible()) return;
     if (!current()) { txt('acchanList', unavailable()); return; }
     const list = d?.channels;
     if (!Array.isArray(list) || !Number.isSafeInteger(d.total) || d.total < list.length
         || (!list.length && d.total !== 0)) throw new Error('Не удалось прочитать список каналов и чатов');
     if (!list.length) {
+      showTools();
       txt('acchanList', empty('📡','У аккаунта нет каналов/чатов',
         'Создайте новый или запустите «Скан ресурсов» — найдём, где состоит этот аккаунт'));
       return;
@@ -965,6 +979,7 @@ async function openAccountChannels(accId) {
             +body+'<span class="li-right" aria-hidden="true"><span class="chev">›</span></span></button>'
         : '<div class="li">'+body+'<span class="li-right">Нет точного ID</span></div>';
     });
+    showTools();
     txt('acchanList', rendered.join('') + anCap(list.length, d.total, 'канал', 'канала', 'каналов'));
   } catch(e) {
     if (!visible()) return;
@@ -1403,4 +1418,55 @@ function renderAccountContacts(list) {
       <div class="li-body"><div class="li-name">${esc(c.name)}${c.premium?' ⭐':''}</div><div class="li-sub">${sub}</div></div>
       <div class="li-right"><button class="btn btn-s" style="padding:5px 12px;font-size:var(--fs-sm)" onclick="event.stopPropagation();writeContact(${c.id})" aria-label="Написать">✍️</button></div></div>`;
   }).join(''));
+}
+
+async function openAccountContacts(accId) {
+  const origin = {accId:String(accId), sourceId:accId, scope:_editorAuth()};
+  ACC_CONTACT_ORIGIN = origin;
+  const active = () => ACC_CONTACT_ORIGIN === origin && accountConsoleOriginActive(origin,'s-acccontacts');
+  const settle = () => recordCoveredAccountRead(origin,'s-acccontacts',ACC_CONTACT_ORIGIN === origin);
+  ACC_CONSOLE_ID = accId;
+  ACC_CONTACTS = [];
+  ACC_CONT_SEL = null;  // выходим из режима выбора при каждом открытии
+  push('s-acccontacts');
+  txt('accContList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  const s = document.getElementById('accContSearch'); if (s) s.value = '';
+  const bulk = document.getElementById('accContBulk'); if (bulk) bulk.style.display = 'none';
+  try {
+    const d = await api('/api/miniapp/account/'+accId+'/contacts',{editorScope:origin.scope,editorActive:active});
+    if (!active()) { settle(); return; }
+    ACC_CONTACTS = d.contacts || [];
+    renderAccountContacts(ACC_CONTACTS);
+  } catch(e) { if (active()) txt('accContList', errHtml(errRu(e),'openAccountContacts('+accId+')')); else settle(); }
+}
+
+async function reloadAccountChat() {
+  const body = document.getElementById('achatBody'), target = ACC_CHAT_TARGET;
+  if (!body || !accountChatActive(target)) { dropAccountChatOnScopeChange(target); return; }
+  const seq = ++target.history;
+  const active = () => accountChatActive(target) && seq === target.history;
+  const settle = () => recordCoveredAccountRead(target,'s-accchat',ACC_CHAT_TARGET === target && seq === target.history);
+  const hashQuery = target.hash != null && target.hash !== '' ? '?access_hash='+encodeURIComponent(target.hash) : '';
+  body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  try {
+    const d = await api(accountChatPath(target)+'/history'+hashQuery,{editorScope:target.scope,editorActive:active});
+    if (!active()) { settle(); return; }
+    if (d.peer_name) txt('achat-title', esc(d.peer_name));
+    const msgs = d.messages || [];
+    if (!msgs.length) { body.innerHTML = '<div class="empty-inline" style="padding:30px 12px">Нет сообщений — напишите первым</div>'; return; }
+    body.innerHTML = msgs.map(m => {
+      const out = m.out;
+      const media = m.media ? `<div style="opacity:.85;font-size:var(--fs-sm);margin-bottom:2px">${esc(m.media)}</div>` : '';
+      const text = m.text ? `<div style="white-space:pre-wrap;word-break:break-word">${esc(m.text)}</div>` : '';
+      const time = m.date ? new Date(m.date).toLocaleString('ru-RU') : '';
+      return `<div style="display:flex;${out?'justify-content:flex-end':''};margin-bottom:8px">
+        <div style="max-width:82%;padding:8px 12px;border-radius:14px;font-size:var(--fs-base);${out?'background:var(--bubble-out);color:var(--text);border-bottom-right-radius:4px':'background:var(--bubble-in);color:var(--text);border-bottom-left-radius:4px'}">
+          ${media}${text}<div style="font-size:var(--fs-xs);opacity:.5;margin-top:3px;text-align:right">${time}</div>
+        </div></div>`;
+    }).join('');
+    body.scrollTop = body.scrollHeight;
+  } catch(e) {
+    if (active()) body.innerHTML = errHtml(errRu(e),'reloadAccountChat()');
+    else settle();
+  }
 }

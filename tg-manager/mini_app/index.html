@@ -2132,9 +2132,9 @@ textarea.ff-control{resize:vertical}
     <div class="hdr-title">📡 Каналы и чаты аккаунта</div>
   </div>
   <div class="sub-sb">
-    <div style="display:flex;gap:8px;padding:4px 0 8px">
-      <button class="btn btn-p" onclick="openChannelFactory()" style="flex:1 1 auto;font-size:var(--fs-md);padding:10px 6px">🏭 Создать</button>
-      <button class="btn btn-s" onclick="accAction(ACC_CONSOLE_ID,'scan','Сканировать каналы/группы этого аккаунта и завести их сюда?')" style="flex:1 1 auto;font-size:var(--fs-md);padding:10px 6px" title="Найти каналы/группы, где состоит аккаунт">🔎 Скан ресурсов</button>
+    <div id="acchanTools" hidden style="gap:8px;padding:4px 0 8px">
+      <button class="btn btn-p" type="button" data-account-channel-create style="flex:1 1 auto;font-size:var(--fs-md);padding:10px 6px">🏭 Создать</button>
+      <button class="btn btn-s" type="button" data-account-channel-scan style="flex:1 1 auto;font-size:var(--fs-md);padding:10px 6px" title="Найти каналы/группы, где состоит аккаунт">🔎 Скан ресурсов</button>
     </div>
     <div class="lst" id="acchanList"><div class="spin-wrap"><div class="spin"></div></div></div>
   </div>
@@ -10890,7 +10890,7 @@ function errorBlockHtml(msg, button) {
 // Теперь обновление одно, а его результат общий: все ждут одно и то же обещание
 // и повторяют запрос уже с новым токеном. Ссылка обнуляется по завершении, так
 // что следующий 401 (и неудачная попытка) обновит токен заново.
-let _reAuthInFlight = null, _editorScope;
+let _reAuthInFlight = null, _editorScope, _accChannelsView;
 function _editorProof() {
   if(tg.initData) return 'tg:'+(_mirrorId()||'')+':'+tg.initData;
   try { return localStorage.getItem(DEVICE_TOKEN_KEY); } catch(_) { return null; }
@@ -10899,6 +10899,7 @@ function _editorAuth() {
   const proof=_editorProof();
   if(_editorScope?.token!==TK || _editorScope?.proof!==proof) {
     _editorScope={token:TK,proof,pending:new Map()};
+    if(_accChannelsView) _clearAccountChannelView(true);
     if(typeof _botNoteClose==='function') _botNoteClose();
     if(typeof farmScopeChanged==='function') farmScopeChanged(_editorScope);
     if(typeof accProxyScopeChanged==='function') accProxyScopeChanged(_editorScope);
@@ -12026,6 +12027,7 @@ function closeAllModals() {
 }
 
 function goTab(tab) {
+  if (_accChannelsView) _clearAccountChannelView(false);
   if (typeof _botNoteClose==='function') _botNoteClose();
   closeAllModals();
   try { tg.BackButton?.hide(); } catch(_) {}
@@ -12262,6 +12264,7 @@ function back() {
   if (id === 's-accchat') ACC_CHAT_TARGET = null;
   else if (id === 's-accdialogs') ACC_DIALOG_ORIGIN = null;
   else if (id === 's-acccontacts') ACC_CONTACT_ORIGIN = null;
+  else if (id === 's-accchannels') _clearAccountChannelView(false);
   else if (id === 's-botnote' && typeof _botNoteClose==='function') _botNoteClose();
   else if (id === 's-funneldetail') closeFunnelDetailView();
   else if (id === 's-botstats' && typeof botStatsCloseView === 'function') botStatsCloseView();
@@ -12272,6 +12275,7 @@ function back() {
   const pel = document.getElementById(prev);
   if (pel) pel.classList.add('show');
   if (prev === 's-accchat' || prev === 's-accdialogs' || prev === 's-acccontacts') resumeAccountConsole(prev);
+  if (prev === 's-accchannels') _checkAccountChannelView();
   if (prev === 's-globalpresence' && gpRefresh) openGlobalPresence(false,true);
   if (prev === 's-gpdetail' && gpRefresh && _GPD_ARGS) openGpDetail(..._GPD_ARGS);
   if (prev==='s-farm' && typeof _farmResume==='function') _farmResume();
@@ -13655,61 +13659,24 @@ function dropAccountChatOnScopeChange(target) {
   txt('achatBody', errHtml('Сеанс изменился. Откройте чат заново.', null));
 }
 
-async function reloadAccountChat() {
-  const body = document.getElementById('achatBody'), target = ACC_CHAT_TARGET;
-  if (!body || !accountChatActive(target)) { dropAccountChatOnScopeChange(target); return; }
-  const seq = ++target.history;
-  const active = () => accountChatActive(target) && seq === target.history;
-  const settle = () => recordCoveredAccountRead(target,'s-accchat',ACC_CHAT_TARGET === target && seq === target.history);
-  const hashQuery = target.hash != null && target.hash !== '' ? '?access_hash='+encodeURIComponent(target.hash) : '';
-  body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
-  try {
-    const d = await api(accountChatPath(target)+'/history'+hashQuery,{editorScope:target.scope,editorActive:active});
-    if (!active()) { settle(); return; }
-    if (d.peer_name) txt('achat-title', esc(d.peer_name));
-    const msgs = d.messages || [];
-    if (!msgs.length) { body.innerHTML = '<div class="empty-inline" style="padding:30px 12px">Нет сообщений — напишите первым</div>'; return; }
-    body.innerHTML = msgs.map(m => {
-      const out = m.out;
-      const media = m.media ? `<div style="opacity:.85;font-size:var(--fs-sm);margin-bottom:2px">${esc(m.media)}</div>` : '';
-      const text = m.text ? `<div style="white-space:pre-wrap;word-break:break-word">${esc(m.text)}</div>` : '';
-      const time = m.date ? new Date(m.date).toLocaleString('ru-RU') : '';
-      return `<div style="display:flex;${out?'justify-content:flex-end':''};margin-bottom:8px">
-        <div style="max-width:82%;padding:8px 12px;border-radius:14px;font-size:var(--fs-base);${out?'background:var(--bubble-out);color:var(--text);border-bottom-right-radius:4px':'background:var(--bubble-in);color:var(--text);border-bottom-left-radius:4px'}">
-          ${media}${text}<div style="font-size:var(--fs-xs);opacity:.5;margin-top:3px;text-align:right">${time}</div>
-        </div></div>`;
-    }).join('');
-    body.scrollTop = body.scrollHeight;
-  } catch(e) {
-    if (active()) body.innerHTML = errHtml(errRu(e),'reloadAccountChat()');
-    else settle();
-  }
-}
-
 // Каналы/чаты, привязанные к ЭТОМУ аккаунту (managed_channels.acc_id), а не весь
 // портфель владельца — так «Разделы» больше не роняют в общий список. Выбор в
 // списке ведёт в карточку канала (openChannel) с управлением/историей/постингом.
-let _accChannelsSeq = 0;
-
-async function openAccountContacts(accId) {
-  const origin = {accId:String(accId), sourceId:accId, scope:_editorAuth()};
-  ACC_CONTACT_ORIGIN = origin;
-  const active = () => ACC_CONTACT_ORIGIN === origin && accountConsoleOriginActive(origin,'s-acccontacts');
-  const settle = () => recordCoveredAccountRead(origin,'s-acccontacts',ACC_CONTACT_ORIGIN === origin);
-  ACC_CONSOLE_ID = accId;
-  ACC_CONTACTS = [];
-  ACC_CONT_SEL = null;  // выходим из режима выбора при каждом открытии
-  push('s-acccontacts');
-  txt('accContList', '<div class="spin-wrap"><div class="spin"></div></div>');
-  const s = document.getElementById('accContSearch'); if (s) s.value = '';
-  const bulk = document.getElementById('accContBulk'); if (bulk) bulk.style.display = 'none';
-  try {
-    const d = await api('/api/miniapp/account/'+accId+'/contacts',{editorScope:origin.scope,editorActive:active});
-    if (!active()) { settle(); return; }
-    ACC_CONTACTS = d.contacts || [];
-    renderAccountContacts(ACC_CONTACTS);
-  } catch(e) { if (active()) txt('accContList', errHtml(errRu(e),'openAccountContacts('+accId+')')); else settle(); }
+function _clearAccountChannelView(notice) {
+  _accChannelsView = null;
+  const panel = document.getElementById('acchanList'), tools = document.getElementById('acchanTools');
+  if (panel) {
+    panel.onclick = null;
+    panel.innerHTML = notice ? invalidResourceNotice('Сеанс изменился. Откройте список заново из карточки аккаунта.') : '';
+  }
+  if (tools) { tools.onclick = null; tools.hidden = true; tools.style.display = ''; }
 }
+function _accChannelProofBound(scope) { return !!TK && !!scope?.proof && scope.proof === _deviceProof; }
+function _checkAccountChannelView() {
+  if (_accChannelsView && !_accChannelProofBound(_editorAuth())) _clearAccountChannelView(true);
+}
+for (const event of ['focus','pageshow','storage']) window.addEventListener(event,_checkAccountChannelView);
+document.addEventListener('visibilitychange',_checkAccountChannelView);
 
 // ── Channels ───────────────────────────────────────────
 // Список каналов: страница с сервера + поиск и срезы на клиенте.

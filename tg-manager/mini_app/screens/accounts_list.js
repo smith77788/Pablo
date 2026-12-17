@@ -20,13 +20,22 @@
 // общие помощники — api, toast, esc, errRu, ago, empty, anCap — вызываются
 // в момент клика или загрузки экрана, когда оба скрипта уже отработали.
 
-async function accAction(id, act, confirmMsg) {
+async function accAction(id, act, confirmMsg, scope) {
+  const active = () => !scope || (scope.editorActive() && scope.editorScope === _editorAuth());
   if (confirmMsg && !await askConfirm(confirmMsg)) return;
+  if (!active()) return;
   try {
-    const r = await api(`/api/miniapp/account/${id}/action/${act}`, {method:'POST'});
+    const path = `/api/miniapp/account/${id}/action/${act}`;
+    // Do not consume another view's receipt or start a competing scan.
+    if (scope && act === 'scan' && _API_INFLIGHT.has('POST '+path+' ')) {
+      toast('Сканирование уже запрошено. Проверьте результат в операциях.');
+      return;
+    }
+    const r = await api(path, {method:'POST',...scope});
+    if (!active()) return;
     toast(`✅ Поставлено в очередь (#${r.op_id})`);
-    if(r.op_id) pollOpResult(r.op_id, `Действие: ${act}`);
-  } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
+    if(r.op_id) pollOpResult(r.op_id, `Действие: ${act}`, undefined, scope);
+  } catch(e) { if (active()) toast('⚠️ '+errRu(e,'Ошибка')); }
 }
 
 async function checkAccount(id) {

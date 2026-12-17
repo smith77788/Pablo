@@ -497,7 +497,8 @@ async function runNowOp(id) {
 // Опрос статуса операции после enqueue — показывает РЕАЛЬНЫЙ итог (успех/ошибка),
 // а не только «поставлено в очередь». Для единичных действий: устраняет ощущение
 // «ничего не происходит» при тихом фоновом провале (мёртвый аккаунт/прокси).
-async function pollOpResult(opId, label, onDone){
+async function pollOpResult(opId, label, onDone, scope){
+  const active = () => !scope || (scope.editorActive() && scope.editorScope === _editorAuth());
   if ((typeof opId !== 'string' && !Number.isSafeInteger(opId))
       || !/^[1-9][0-9]{0,9}$/.test(String(opId)) || Number(opId) > 2147483647) return;
   opId = String(opId);
@@ -510,9 +511,11 @@ async function pollOpResult(opId, label, onDone){
   let lastKnown = '', lastReadConfirmed = false;
   for(let i=0;i<24;i++){            // ~24 × 2.5с ≈ 60с, без времени запросов
     await new Promise(r=>setTimeout(r,2500));
+    if (!active()) return;
     lastReadConfirmed = false;
     let d;
-    try { d = await api('/api/miniapp/operation/'+opId, {cache:'no-store'}); } catch(_){ continue; }
+    try { d = await api('/api/miniapp/operation/'+opId, {cache:'no-store',...scope}); } catch(_){ continue; }
+    if (!active()) return;
     if (!d || Array.isArray(d) || typeof d !== 'object'
         || d.operation_id !== opId || (d.id != null && String(d.id) !== opId)
         || typeof d.status !== 'string' || typeof d.lifecycle !== 'string') continue;
@@ -525,6 +528,7 @@ async function pollOpResult(opId, label, onDone){
     lastKnown = states[d.lifecycle];
     lastReadConfirmed = true;
   }
+  if (!active()) return;
   const name = label || 'Операция';
   if (!lastKnown) toast('⚠️ '+name+': не удалось проверить статус. См. «Очередь операций».');
   else if (!lastReadConfirmed) toast('⚠️ '+name+': статус не обновился. Последний известный: '+lastKnown+'. См. «Очередь операций».');
