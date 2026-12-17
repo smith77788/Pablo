@@ -7157,7 +7157,8 @@ async def completed_account_targets(
         "UNION "
         "SELECT acc_id, target FROM operation_log "
         " WHERE op_id=$1 AND status='ok' AND message=$3 "
-        "   AND acc_id IS NOT NULL AND target IS NOT NULL",
+        "   AND acc_id IS NOT NULL AND target IS NOT NULL"
+        + _obus_reg.REAL_TARGET_SQL,
         op_id,
         action,
         _ACCOUNT_TARGET_OK_MARK.get(action, ""),
