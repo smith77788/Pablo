@@ -78,13 +78,16 @@ def test_reset_only_when_needed_on_a_live_base():
         try:
             async with pool.acquire() as c:
                 raw = c._con if hasattr(c, "_con") else c
-                orig = type(raw)._get_reset_query
+                # asyncpg >= 0.30 зовёт get_reset_query, старые — _get_reset_query.
+                name = ("get_reset_query" if hasattr(asyncpg.Connection, "get_reset_query")
+                        else "_get_reset_query")
+                orig = getattr(type(raw), name)
 
                 def spy(self):
                     q = orig(self)
                     resets.append(q)
                     return q
-                type(raw)._get_reset_query = spy
+                setattr(type(raw), name, spy)
             try:
                 # Обычные запросы — без сброса.
                 resets.clear()
@@ -122,7 +125,7 @@ def test_reset_only_when_needed_on_a_live_base():
                 assert await pool.fetchval("SELECT count(*) FROM lean_reset_probe") == 0
                 await pool.execute("DROP TABLE lean_reset_probe")
             finally:
-                type(raw)._get_reset_query = orig
+                setattr(type(raw), name, orig)
         finally:
             await pool.close()
 
