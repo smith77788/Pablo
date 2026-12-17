@@ -212,9 +212,10 @@ async function openVaultDialogInfo(cid) {
       `<button class="btn btn-s${on ? ' on' : ''}" style="font-size:var(--fs-sm);padding:8px 6px" onclick="vaultInfoAction(${cid},${ch})">${t}</button>`;
     box.innerHTML = `
       <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px">
-        ${vaultAvatar(i.peer_name, i.chat_id, 56)}
-        <div><div style="font-size:17px;font-weight:700">${esc(i.peer_name)}</div>
-          <div style="font-size:var(--fs-md);color:var(--hint)">${i.peer_username ? '@' + esc(i.peer_username) : 'id ' + i.chat_id}</div></div>
+        ${vaultAvatar(i.peer_name, i.chat_id || cid, 56)}
+        <div><div style="font-size:17px;font-weight:700">${esc(i.peer_name || 'Диалог')}</div>
+          <div style="font-size:var(--fs-md);color:var(--hint)">${i.peer_username ? '@' + esc(i.peer_username)
+            : 'id ' + (i.chat_id || cid)}</div></div>
       </div>
       <div class="vinfo-grid">
         ${cell(num(i.total), 'сообщений')}${cell(num(i.incoming), 'от собеседника')}

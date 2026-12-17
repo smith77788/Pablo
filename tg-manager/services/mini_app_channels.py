@@ -111,7 +111,10 @@ def setup_routes(app: web.Application, pool) -> None:
         cond, extra = _channel_filter_sql(kind, role, search, next_param=4)
         from services import list_sort
         order = list_sort.order_by("channels", q.get("sort"), q.get("dir"))
-        rows = await _safe_fetch(pool,
+        # Страница, итог, счётчики чипов и сводка блокировок независимы —
+        # одним кругом (база в другом регионе, ~145 мс на запрос; 17.12.2026).
+        from services import tg_block_watch
+        rows_coro = _safe_fetch(pool,
             f"""WITH visible AS ({_CHANNELS_ONE_ROW_SQL})
                SELECT channel_id AS id, channel_id, username, title, member_count,
                       type, added_at, is_admin, is_creator,
@@ -139,14 +142,14 @@ def setup_routes(app: web.Application, pool) -> None:
         # Сколько каналов отвечает ТЕКУЩЕМУ срезу: по нему считается «загрузить
         # ещё», и он обязан совпадать с тем, что реально отдаётся страницами.
         cond_total, extra_total = _channel_filter_sql(kind, role, search, next_param=2)
-        total = await _safe_count(pool,
+        total_coro = _safe_count(pool,
             f"""WITH visible AS ({_CHANNELS_ONE_ROW_SQL})
                 SELECT COUNT(*) FROM visible WHERE TRUE{cond_total}""",
             uid, *extra_total)
         # Счётчики чипов — по ВСЕМ видимым каналам (и с учётом поиска, если он
         # есть), одним запросом вместо подсчёта загруженного на клиенте.
         cond_counts, extra_counts = _channel_filter_sql(None, None, search, next_param=2)
-        crow = await _safe_fetchrow(pool,
+        counts_coro = _safe_fetchrow(pool,
             f"""WITH visible AS ({_CHANNELS_ONE_ROW_SQL})
                 SELECT COUNT(*) AS all_n,
                        COUNT(*) FILTER (WHERE {_CHANNEL_IS_GROUP_SQL}) AS group_n,
@@ -155,6 +158,8 @@ def setup_routes(app: web.Application, pool) -> None:
                        COUNT(*) FILTER (WHERE is_admin IS FALSE) AS foreign_n
                   FROM visible
                  WHERE TRUE{cond_counts}""", uid, *extra_counts)
+        rows, total, crow, blocks = await asyncio.gather(
+            rows_coro, total_coro, counts_coro, tg_block_watch.block_summary(pool, uid))
         counts = {"all": 0, "channel": 0, "group": 0, "mine": 0, "foreign": 0}
         if crow:
             counts = {"all": int(crow["all_n"] or 0),
@@ -165,12 +170,10 @@ def setup_routes(app: web.Application, pool) -> None:
         # Блокировка Telegram — отдельное состояние канала (не пауза и не сбой
         # сети): метка, причина и с какого времени. И сводка для шапки: сколько
         # заблокировано и не было ли недавно волны «упало N разом».
-        from services import tg_block_watch
         rows = [{**dict(row), "channel_id_text": str(row["channel_id"]),
                  "tg_block": _tg_block.describe_block(dict(row)),
                  "tg_limits": _tg_block.describe_limits(dict(row))}
                 for row in (rows or [])]
-        blocks = await tg_block_watch.block_summary(pool, uid)
         return _json_resp({"channels": rows, "total": int(total or 0),
                            "resource_menu": True, "blocks": blocks,
                            "counts": counts, "offset": offset, "limit": limit})

@@ -174,25 +174,10 @@ async function sendChPost() {
   } finally { btn.disabled=false; btn.textContent='📤 Опубликовать'; }
 }
 
-// ── Subscription & Referral ─────────────────────────────────────
-function goRef() {
-  if (!REF_CODE) { toast('⚠️ Реферальный код не найден'); return; }
-  txt('refBody', `
-    <div style="font-size:28px;margin-bottom:10px">🎁</div>
-    <div style="font-size:22px;font-weight:700;letter-spacing:2px;margin-bottom:8px">${esc(REF_CODE)}</div>
-    <div style="font-size:var(--fs-base);color:var(--hint)">Пригласите друзей и получите бонусы</div>
-    <div style="margin-top:14px;font-size:var(--fs-md);color:var(--hint)">Ваша реферальная ссылка будет скопирована в буфер обмена</div>`);
-  document.getElementById('refCopyBtn').style.display='block';
-  document.getElementById('refMbg').classList.add('show');
-}
-
-function closeRef() { document.getElementById('refMbg').classList.remove('show'); }
-
-function copyRef() {
-  const url = refLink();
-  if (!url) { toast('⚠️ Username бота не определён'); return; }
-  copyToClipboard(url, '✅ Ссылка скопирована!');
-}
+// Окно «🎁 Реферальная программа» (goRef/closeRef/copyRef) убрано: строка
+// настроек ведёт на экран s-referral, который даёт то же и больше — код,
+// готовую ссылку с сервера, копирование, «Поделиться», комиссию, начисления
+// днями и список приглашённых. Разметки окна в index.html уже нет.
 
 // ── Deep Links ──────────────────────────────────────────────────
 async function openDeeplinks(botId) {

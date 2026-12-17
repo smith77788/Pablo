@@ -239,7 +239,44 @@ def setup_routes(app: web.Application, pool) -> None:
         where, args = _accounts_where(uid, flt, stage, q, admin=admin,
                                       acc_pool=acc_pool, geo=acc_geo, tag=acc_tag)
         page_args = args + [limit, offset]
-        rows = await _safe_fetch(pool,
+        # Прод 17.12.2026: база в другом регионе, каждый запрос ~145 мс, а
+        # экран делал 12 запросов строго по очереди (1,8 с). Независимые
+        # запросы — страница, итог под фильтром, KPI и стадии — идут разом,
+        # добавки к строкам страницы (пульс+вердикт, бюджет) — тоже разом.
+        if admin:
+            st_coro = _safe_fetchrow(pool,
+                """SELECT COUNT(*) AS total,
+                          COUNT(*) FILTER (WHERE COALESCE(acc_status,'ok')='banned') AS banned,
+                          COUNT(*) FILTER (WHERE COALESCE(acc_status,'ok')='spamblock') AS spamblock,
+                          COUNT(*) FILTER (WHERE cooldown_until IS NOT NULL AND cooldown_until > now()) AS cooldown,
+                          COUNT(*) FILTER (WHERE COALESCE(acc_status,'ok') IN ('banned','deactivated','session_expired')) AS dead,
+                          COUNT(*) FILTER (WHERE """ + ACTIVE_ACC_SQL + """) AS active
+                   FROM tg_accounts""")
+        else:
+            st_coro = _safe_fetchrow(pool,
+                """SELECT COUNT(*) AS total,
+                          COUNT(*) FILTER (WHERE COALESCE(acc_status,'ok')='banned') AS banned,
+                          COUNT(*) FILTER (WHERE COALESCE(acc_status,'ok')='spamblock') AS spamblock,
+                          COUNT(*) FILTER (WHERE cooldown_until IS NOT NULL AND cooldown_until > now()) AS cooldown,
+                          COUNT(*) FILTER (WHERE COALESCE(acc_status,'ok') IN ('banned','deactivated','session_expired')) AS dead,
+                          COUNT(*) FILTER (WHERE """ + ACTIVE_ACC_SQL + """) AS active,
+                          -- Простаивают из-за прокси: аккаунт цел, чинить надо
+                          -- прокси. Строго IS FALSE — непроверенный не считаем.
+                          COUNT(*) FILTER (
+                              WHERE proxy_id IS NOT NULL AND EXISTS (
+                                  SELECT 1 FROM user_proxies p
+                                   WHERE p.id = tg_accounts.proxy_id AND p.is_alive IS FALSE)
+                          ) AS proxy_down
+                   FROM tg_accounts WHERE owner_id=$1""", uid)
+        if admin:
+            stages_coro = _safe_fetch(pool,
+                "SELECT COALESCE(stage,'new') AS stage, COUNT(*) AS c FROM tg_accounts "
+                "GROUP BY COALESCE(stage,'new')")
+        else:
+            stages_coro = _safe_fetch(pool,
+                "SELECT COALESCE(stage,'new') AS stage, COUNT(*) AS c FROM tg_accounts "
+                "WHERE owner_id=$1 GROUP BY COALESCE(stage,'new')", uid)
+        rows_coro = _safe_fetch(pool,
             f"""SELECT id, phone, first_name, username, is_active, last_used, added_at,
                       -- trust_score хранится 0..1 → отдаём как проценты 0..100
                       -- (фронт рендерит как «${{trust}}%»). Без *100 всё было ~1%.
@@ -275,8 +312,10 @@ def setup_routes(app: web.Application, pool) -> None:
                ORDER BY {order}, id
                LIMIT ${len(args)+1} OFFSET ${len(args)+2}""", *page_args)
         # Сколько всего под текущим фильтром — для пагинации «Загрузить ещё».
-        filtered_total = await _safe_count(pool,
+        count_coro = _safe_count(pool,
             f"SELECT COUNT(*) FROM tg_accounts WHERE {where}", *args)
+        rows, filtered_total, st, stage_rows = await asyncio.gather(
+            rows_coro, count_coro, st_coro, stages_coro)
         filtered_total = int(filtered_total or 0)
 
         # Единый риск-пульс поверх сырого acc_status: аккаунт может быть is_active
@@ -294,68 +333,72 @@ def setup_routes(app: web.Application, pool) -> None:
             r["tags"] = sorted(str(t) for t in (r.get("tags") or []) if t)
             if admin:
                 r.pop("avatar_eligible", None)
-        if not admin and rows:
-            try:
-                from services.infra_memory import get_account_health
-                # Пульс только для строк этой страницы: вердикт тот же, а
-                # считать весь флот ради ста строк стоило ~200 мс на каждую
-                # страницу и подгрузку при 10 000 аккаунтов (замер 08.11.2026).
-                _hp = await get_account_health(
-                    pool, uid, account_ids=[r["id"] for r in rows])
-                _hmap = {a["account_id"]: a for a in _hp.get("accounts", [])}
-                for r in rows:
-                    h = _hmap.get(r["id"])
-                    if h:
-                        r["health_status"] = h["status"]          # quarantine|at_risk|healthy
-                        r["health_score"] = h["score"]
-                        r["restrictions"] = h.get("restrictions", 0)
-                        r["floods"] = h.get("floods", 0)
-                        # Причина — рядом со статусом: список показывал «🛑 На
-                        # паузе» без неё, и владелец шёл искать объяснение в
-                        # карточку аккаунта.
-                        r["health_reason"] = h.get("reason") or ""
-                        r["health_needs_owner"] = bool(h.get("needs_owner"))
-            except Exception as _e:  # fail-soft: пульс не должен ронять список
-                log.debug("accounts health merge owner=%s: %s", uid, _e)
+        async def _health_and_verdict() -> None:
+            if not admin and rows:
+                try:
+                    from services.infra_memory import get_account_health
+                    # Пульс только для строк этой страницы: вердикт тот же, а
+                    # считать весь флот ради ста строк стоило ~200 мс на каждую
+                    # страницу и подгрузку при 10 000 аккаунтов (замер 08.11.2026).
+                    _hp = await get_account_health(
+                        pool, uid, account_ids=[r["id"] for r in rows])
+                    _hmap = {a["account_id"]: a for a in _hp.get("accounts", [])}
+                    for r in rows:
+                        h = _hmap.get(r["id"])
+                        if h:
+                            r["health_status"] = h["status"]          # quarantine|at_risk|healthy
+                            r["health_score"] = h["score"]
+                            r["restrictions"] = h.get("restrictions", 0)
+                            r["floods"] = h.get("floods", 0)
+                            # Причина — рядом со статусом: список показывал «🛑 На
+                            # паузе» без неё, и владелец шёл искать объяснение в
+                            # карточку аккаунта.
+                            r["health_reason"] = h.get("reason") or ""
+                            r["health_needs_owner"] = bool(h.get("needs_owner"))
+                except Exception as _e:  # fail-soft: пульс не должен ронять список
+                    log.debug("accounts health merge owner=%s: %s", uid, _e)
 
-        # Одна метка здоровья на строку (Работает / Пауза / Нужно действие /
-        # Потерян) — из пульса флота, тем же предикатом, что дверь выбора.
-        # Фронт рисует значок по ней, а не собирает его сам из шести оценок.
-        if not admin and rows:
-            try:
-                from services import account_verdict as _verdict
-                await _verdict.annotate(pool, uid, rows)
-            except Exception as _e:  # fail-soft: метка не должна ронять список
-                log.debug("accounts verdict owner=%s: %s", uid, _e)
+            # Одна метка здоровья на строку (Работает / Пауза / Нужно действие /
+            # Потерян) — из пульса флота, тем же предикатом, что дверь выбора.
+            # Фронт рисует значок по ней, а не собирает его сам из шести оценок.
+            if not admin and rows:
+                try:
+                    from services import account_verdict as _verdict
+                    await _verdict.annotate(pool, uid, rows)
+                except Exception as _e:  # fail-soft: метка не должна ронять список
+                    log.debug("accounts verdict owner=%s: %s", uid, _e)
 
-        # Остаток дневного бюджета действий на аккаунт. Список говорил
-        # «дневной лимит исчерпан», но не говорил, СКОЛЬКО осталось у
-        # остальных: человек не мог понять, хватит ли флота на задуманную
-        # операцию, пока она не останавливалась на середине. Считаем только
-        # по ПОКАЗАННОЙ странице — это запрос к operation_audit, и по всему
-        # парку он стоил бы заметно дороже ради цифры, которой не видно.
-        if not admin and rows:
-            try:
-                from services import account_budget as _ab
-                _lim = await _ab.get_daily_budget(pool)
-                _left = await _ab.remaining_bulk(
-                    pool, [r["id"] for r in rows], limit=_lim)
-                for r in rows:
-                    r["budget_left"] = _left.get(r["id"])
-                    r["budget_limit"] = _lim or None
-            except Exception as _e:
-                # Fail-soft: остаток — добавка к строке, а не её суть. Но
-                # молча подставлять ноль нельзя: ноль здесь значит «больше
-                # ничего нельзя», а это другое утверждение. Собственный сбой
-                # счёта движок закрывает сам — `remaining_bulk` на
-                # нечитаемом счёте отдаёт НОЛЬ, ровно как отбор перед
-                # операцией, то есть ноль на экране совпадает с тем, что
-                # сделает исполнитель. Здесь ловится только отказ уровнем
-                # выше (нет модуля, нет колонки) — там остатка не существует.
-                log.debug("accounts budget owner=%s: %s", uid, _e)
-                for r in rows:
-                    r.setdefault("budget_left", None)
-                    r.setdefault("budget_limit", None)
+        async def _budget() -> None:
+            # Остаток дневного бюджета действий на аккаунт. Список говорил
+            # «дневной лимит исчерпан», но не говорил, СКОЛЬКО осталось у
+            # остальных: человек не мог понять, хватит ли флота на задуманную
+            # операцию, пока она не останавливалась на середине. Считаем только
+            # по ПОКАЗАННОЙ странице — это запрос к operation_audit, и по всему
+            # парку он стоил бы заметно дороже ради цифры, которой не видно.
+            if not admin and rows:
+                try:
+                    from services import account_budget as _ab
+                    _lim = await _ab.get_daily_budget(pool)
+                    _left = await _ab.remaining_bulk(
+                        pool, [r["id"] for r in rows], limit=_lim)
+                    for r in rows:
+                        r["budget_left"] = _left.get(r["id"])
+                        r["budget_limit"] = _lim or None
+                except Exception as _e:
+                    # Fail-soft: остаток — добавка к строке, а не её суть. Но
+                    # молча подставлять ноль нельзя: ноль здесь значит «больше
+                    # ничего нельзя», а это другое утверждение. Собственный сбой
+                    # счёта движок закрывает сам — `remaining_bulk` на
+                    # нечитаемом счёте отдаёт НОЛЬ, ровно как отбор перед
+                    # операцией, то есть ноль на экране совпадает с тем, что
+                    # сделает исполнитель. Здесь ловится только отказ уровнем
+                    # выше (нет модуля, нет колонки) — там остатка не существует.
+                    log.debug("accounts budget owner=%s: %s", uid, _e)
+                    for r in rows:
+                        r.setdefault("budget_left", None)
+                        r.setdefault("budget_limit", None)
+
+        await asyncio.gather(_health_and_verdict(), _budget())
 
         # Одно действие-лечение на строку. Считается ПОСЛЕ мержа пульса —
         # карантин/риск видны только оттуда. Список важнее подсказки: любая
@@ -368,31 +411,6 @@ def setup_routes(app: web.Application, pool) -> None:
 
         # Серверная агрегация KPI (глобальные счётчики, не срез). Админ — по всей
         # платформе, обычный пользователь — по своим аккаунтам.
-        if admin:
-            st = await _safe_fetchrow(pool,
-                """SELECT COUNT(*) AS total,
-                          COUNT(*) FILTER (WHERE COALESCE(acc_status,'ok')='banned') AS banned,
-                          COUNT(*) FILTER (WHERE COALESCE(acc_status,'ok')='spamblock') AS spamblock,
-                          COUNT(*) FILTER (WHERE cooldown_until IS NOT NULL AND cooldown_until > now()) AS cooldown,
-                          COUNT(*) FILTER (WHERE COALESCE(acc_status,'ok') IN ('banned','deactivated','session_expired')) AS dead,
-                          COUNT(*) FILTER (WHERE """ + ACTIVE_ACC_SQL + """) AS active
-                   FROM tg_accounts""")
-        else:
-            st = await _safe_fetchrow(pool,
-                """SELECT COUNT(*) AS total,
-                          COUNT(*) FILTER (WHERE COALESCE(acc_status,'ok')='banned') AS banned,
-                          COUNT(*) FILTER (WHERE COALESCE(acc_status,'ok')='spamblock') AS spamblock,
-                          COUNT(*) FILTER (WHERE cooldown_until IS NOT NULL AND cooldown_until > now()) AS cooldown,
-                          COUNT(*) FILTER (WHERE COALESCE(acc_status,'ok') IN ('banned','deactivated','session_expired')) AS dead,
-                          COUNT(*) FILTER (WHERE """ + ACTIVE_ACC_SQL + """) AS active,
-                          -- Простаивают из-за прокси: аккаунт цел, чинить надо
-                          -- прокси. Строго IS FALSE — непроверенный не считаем.
-                          COUNT(*) FILTER (
-                              WHERE proxy_id IS NOT NULL AND EXISTS (
-                                  SELECT 1 FROM user_proxies p
-                                   WHERE p.id = tg_accounts.proxy_id AND p.is_alive IS FALSE)
-                          ) AS proxy_down
-                   FROM tg_accounts WHERE owner_id=$1""", uid)
         stats = {k: int((st[k] if st and k in st.keys() else 0) or 0)
                  for k in ("total", "banned", "spamblock", "cooldown", "dead",
                            "active", "proxy_down")} if st else {}
@@ -405,14 +423,6 @@ def setup_routes(app: web.Application, pool) -> None:
         # аккаунтов». Теперь COALESCE(stage,'new') покрывает ВЕСЬ флот, и сумма
         # чипов сходится с «Все 52» сверху (жалоба: «количество аккаунтов и
         # готовых не верное»).
-        if admin:
-            stage_rows = await _safe_fetch(pool,
-                "SELECT COALESCE(stage,'new') AS stage, COUNT(*) AS c FROM tg_accounts "
-                "GROUP BY COALESCE(stage,'new')")
-        else:
-            stage_rows = await _safe_fetch(pool,
-                "SELECT COALESCE(stage,'new') AS stage, COUNT(*) AS c FROM tg_accounts "
-                "WHERE owner_id=$1 GROUP BY COALESCE(stage,'new')", uid)
         by_stage = {r["stage"]: int(r["c"] or 0) for r in (stage_rows or [])
                     if r.get("stage") in ACCOUNT_STAGES}
         stats["by_stage"] = by_stage

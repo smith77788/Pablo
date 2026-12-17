@@ -303,6 +303,15 @@ async function submitPhoneCheck() {
 }
 
 // ── Referral Dashboard ──────────────────────────────────────────
+function refLink() {
+  // Сервер отдаёт готовую ссылку (`ref_link`). Раньше её строили только из
+  // window._botUsername, и если он не определился — «Скопировать» отвечало
+  // отказом, хотя код есть. Ссылку читает ещё и экран самопиара.
+  if (REF_LINK) return REF_LINK;
+  const u = (window._botUsername||'').replace(/^@/,'');
+  if (!u || !REF_CODE) return null;
+  return `https://t.me/${u}?start=${REF_CODE}`;
+}
 function refCopyCode() { if (REF_CODE) copyToClipboard(REF_CODE, 'Код скопирован'); }
 
 function refCopyLink() { if (REF_LINK) copyToClipboard(REF_LINK, 'Ссылка скопирована'); }
