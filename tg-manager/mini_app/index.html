@@ -13492,8 +13492,6 @@ let AP_MASS = false;
 let AP_MASS_SCOPE = null;
 // ── Прокси аккаунта ─────────────────────────────────────
 let APX_EDIT;
-for(const event of ['focus','storage','pageshow']) window.addEventListener(event,()=>{ if(APX_EDIT) _editorAuth(); });
-document.addEventListener('visibilitychange',()=>{ if(APX_EDIT) _editorAuth(); });
 // ── Заметка аккаунта ────────────────────────────────────
 let accEditor;
 // ── CRM-статусы аккаунта (жизненный цикл) ────────
@@ -13649,6 +13647,7 @@ function _clearAccountChannelView(notice) {
 }
 function _accChannelProofBound(scope) { return !!TK && !!scope?.proof && scope.proof === _deviceProof; }
 function _checkAccountChannelView() {
+  if (APX_EDIT && !_accChannelsView) _editorAuth();
   if (_accChannelsView && !_accChannelProofBound(_editorAuth())) _clearAccountChannelView(true);
 }
 for (const event of ['focus','pageshow','storage']) window.addEventListener(event,_checkAccountChannelView);

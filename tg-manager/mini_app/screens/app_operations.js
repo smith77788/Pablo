@@ -916,7 +916,7 @@ async function toggleFunnelFromDetail(el=document.getElementById('fd-toggle')) {
   const {view,id,scope,active}=ctx;
   const retained=()=>_funnelDetailRead===view&&el.isConnected&&TK!==false&&scope===_editorAuth();
   const list=BOT_FUNNEL_VIEW;
-  return changeFunnelStatus(id,scope,active,retained,paintFunnelToggle,
+  return changeFunnelStatus(id,scope,active,retained,on=>paintFunnelToggle(on),
     busy=>el.disabled=head.disabled=busy,false,
     ()=>{if(list?.scope===scope&&list===BOT_FUNNEL_VIEW)list.uncertain?.(id);});
 }
