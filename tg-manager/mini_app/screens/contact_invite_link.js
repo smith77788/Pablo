@@ -42,15 +42,22 @@ async function renderContactInviteLink(contactId) {
   try {
     const d = await api('/api/miniapp/uch/contacts/' + contactId + '/invite_history',
       {editorScope:origin.scope,editorActive:active});
-    if (settle()) box.innerHTML = _cilRender(contactId, d);
+    if (!settle()) return;
+    box.innerHTML = _cilRender(d);
+    const button = box.querySelector('button[data-invite-choice]');
+    if (button) {
+      const live = () => active() && origin.live() && box.contains(button);
+      const action = d.opted_out ? _cilAllow : _cilOptOut;
+      button.onclick = () => action(origin, live, button);
+    }
   } catch (e) {
     if (settle()) box.innerHTML = errHtml(errRu(e), retryCall('renderContactInviteLink', contactId));
   }
 }
 
-function _cilRender(contactId, d) {
+function _cilRender(d) {
   const hist = d.history || [];
-  const optedOut = !!d.opted_out;
+  const optedOut = d.opted_out;
   const histHtml = hist.length
     ? '<div class="lst" style="margin:6px 0">' + hist.slice(0, 10).map(h =>
         '<div class="row"><div class="row-body">' +
@@ -59,37 +66,43 @@ function _cilRender(contactId, d) {
         '</div></div></div>'
       ).join('') + '</div>'
     : '<div style="font-size:var(--fs-md);color:var(--hint);padding:4px 0">Инвайтов не найдено</div>';
-  const badge = optedOut
+  const badge = typeof optedOut !== 'boolean' ? '<span class="badge">Статус ограничения не подтверждён</span>' : optedOut
     ? '<span class="badge b-rd">🚫 В реестре «не приглашать»</span>'
     : '<span class="badge b-gr">✅ Можно приглашать</span>';
-  const btn = optedOut
-    ? '<button class="btn btn-s" onclick="_cilAllow(\'' + contactId + '\')" style="flex:0 0 auto">' +
+  const btn = typeof optedOut !== 'boolean' ? '' : optedOut
+    ? '<button class="btn btn-s" data-invite-choice style="flex:0 0 auto">' +
       '✅ Разрешить приглашать</button>'
-    : '<button class="btn btn-s" onclick="_cilOptOut(\'' + contactId + '\')" style="flex:0 0 auto">' +
+    : '<button class="btn btn-s" data-invite-choice style="flex:0 0 auto">' +
       '🚫 Не приглашать</button>';
   return '<div style="margin-bottom:6px">' + badge + '</div>' + histHtml +
     '<div style="margin-top:6px">' + btn + '</div>';
 }
 
-async function _cilOptOut(contactId) {
-  try {
-    // Бэкенд регистрирует ВСЕ формы контакта разом (id/username/телефон) —
-    // достаточно вызова без выбора конкретной формы (см. contact_invite_link.py).
-    await api('/api/miniapp/uch/contacts/' + contactId + '/opt_out',
-      { method: 'POST', body: JSON.stringify({}) });
-    toast('🚫 Добавлено в реестр «не приглашать»');
-    await renderContactInviteLink(contactId);
-  } catch (e) {
-    toast('Не удалось: ' + errRu(e, 'ошибка'));
-  }
+function _cilOptOut(origin, live, button) {
+  return _cilChange(origin, live, button, '/opt_out', '🚫 Добавлено в реестр «не приглашать»');
 }
 
-async function _cilAllow(contactId) {
+function _cilAllow(origin, live, button) {
+  return _cilChange(origin, live, button, '/allow_invite', '✅ Ограничение снято');
+}
+
+async function _cilChange(origin, live, button, path, success) {
+  if (typeof live !== 'function' || !live()) return;
+  const key = 'cil:' + origin.id, pending = origin.scope.pending;
+  if (pending.has(key)) return;
+  pending.set(key, true);
+  button.disabled = true;
   try {
-    await api('/api/miniapp/uch/contacts/' + contactId + '/allow_invite', { method: 'POST' });
-    toast('✅ Ограничение снято');
-    await renderContactInviteLink(contactId);
+    const result = await api('/api/miniapp/uch/contacts/' + origin.id + path,
+      {method:'POST', body:'{}', editorScope:origin.scope, editorActive:live, noAuthReplay:true});
+    if (!live()) return;
+    if (result?.ok !== true) { toast('Изменение не подтверждено. Проверьте статус.'); return; }
+    toast(success);
+    await renderContactInviteLink(origin.id);
   } catch (e) {
-    toast('Не удалось: ' + errRu(e, 'ошибка'));
+    if (live()) toast('Не удалось подтвердить изменение: ' + errRu(e, 'ошибка'));
+  } finally {
+    pending.delete(key);
+    if (live()) button.disabled = false;
   }
 }
