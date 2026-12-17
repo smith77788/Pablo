@@ -1474,7 +1474,8 @@ details[open] > summary:not([style*="display:flex"])::before{transform:rotate(90
 /* Пресеты в формах ввода (шаблоны в один тап) */
 .preset-row{display:flex;flex-wrap:wrap;gap:6px;padding:0 0 8px}
 .preset-row::-webkit-scrollbar{display:none}
-.preset-chip{flex-shrink:0;min-height:32px;display:inline-flex;align-items:center;background:var(--bg2);border:1px solid var(--border);border-radius:999px;padding:6px 12px;font-size:var(--fs-sm);font-weight:600;color:var(--text);cursor:pointer;white-space:nowrap;transition:transform .1s,border-color .12s}
+.preset-chip{flex-shrink:0;min-width:0;max-width:100%;min-height:32px;display:inline-flex;align-items:center;background:var(--bg2);border:1px solid var(--border);border-radius:999px;padding:6px 12px;font-size:var(--fs-sm);font-weight:600;color:var(--text);cursor:pointer;white-space:normal;overflow-wrap:anywhere;transition:transform .1s,border-color .12s}
+/* Быстрый ответ — текст оператора, и он бывает длиной во фразу. С `white-space:nowrap` и `flex-shrink:0` такая плашка не сжималась и не переносилась: на экране переписки шесть плашек уезжали за правый край (right=445 при ширине 390). Переносится внутри, как это уже сделано для кнопок-ярлыков и строк списка. */
 .preset-chip:active{transform:scale(.94)}
 .preset-chip:hover{border-color:var(--accent)}
 .copilot-x{position:absolute;top:2px;right:4px;font-size:var(--fs-sm);color:var(--hint);opacity:.55;line-height:1;border-radius:8px;min-width:32px;min-height:32px;display:inline-flex;align-items:center;justify-content:center}
