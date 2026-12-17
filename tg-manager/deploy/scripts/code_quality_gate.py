@@ -290,7 +290,7 @@ def added_lines_against(bases: Iterable[str | None], staged: bool) -> dict[str, 
 
 def _read_new_side(rel: str, staged: bool) -> str:
     if staged:
-        return _git("show", f":{rel}")
+        return _git("show", f":./{rel}")
     return (PROJECT / rel).read_text(encoding="utf-8")
 
 

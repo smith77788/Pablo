@@ -256,3 +256,26 @@ def test_cli_accepts_repeated_base(monkeypatch):
     monkeypatch.setattr(gate, "run", lambda base, staged, sizes_only: seen.update(base=base) or [])
     assert gate.main(["--base", "a", "--base", "b"]) == 0
     assert seen["base"] == ["a", "b"]
+
+
+def test_staged_python_in_git_subdirectory_reads_the_index(tmp_path, monkeypatch):
+    git = _git_repo(tmp_path)
+    project = tmp_path / "tg-manager"
+    (project / "services").mkdir(parents=True)
+    (project / "deploy").mkdir()
+    baseline = project / "deploy" / "monolith_sizes.json"
+    baseline.write_text('{"sizes": {}}', encoding="utf-8")
+    source = project / "services" / "nested.py"
+    healthy = "X = 1\n"
+    violation = 'import os\nX = os.getenv("X")\n'
+
+    monkeypatch.setattr(gate, "PROJECT", project)
+    monkeypatch.setattr(gate, "BASELINE", baseline)
+    source.write_text(healthy, encoding="utf-8")
+    git("add", "tg-manager/services/nested.py")
+    source.write_text(violation, encoding="utf-8")
+    assert gate.run(None, staged=True, sizes_only=False) == []
+
+    git("add", "tg-manager/services/nested.py")
+    source.write_text(healthy, encoding="utf-8")
+    assert _rules(gate.run(None, staged=True, sizes_only=False)) == ["os.getenv вне config.py"]
