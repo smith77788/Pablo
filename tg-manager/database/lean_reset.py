@@ -93,9 +93,17 @@ class LeanResetConnection(asyncpg.Connection):
         self._session_dirty = True
         return await super().add_listener(channel, callback)
 
-    def _get_reset_query(self):
+    def _get_reset_query(self):  # asyncpg < 0.30
         if self._session_dirty:
             return super()._get_reset_query()
+        return ""
+
+    def get_reset_query(self):  # asyncpg >= 0.30 переименовал метод
+        # Без этого переопределения обновление asyncpg молча вернуло бы
+        # сброс на каждый возврат — второй круг до базы на любой запрос
+        # (замер через задержку 145 мс: 295 мс вместо 147).
+        if self._session_dirty:
+            return super().get_reset_query()
         return ""
 
     async def reset(self, *, timeout=None):

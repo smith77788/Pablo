@@ -22,6 +22,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from datetime import datetime, timedelta, timezone
@@ -106,11 +107,13 @@ STATUSES = {"proposed": "Предложено", "applied": "Применено",
 # ── Хранение ─────────────────────────────────────────────────────────────────
 
 async def agents_state(pool: asyncpg.Pool, community_id: int) -> list[dict[str, Any]]:
-    rows = {r["agent_key"]: dict(r) for r in await pool.fetch(
-        "SELECT * FROM cb_agents WHERE community_id=$1", community_id)}
-    counts = {(r["agent_key"], r["status"]): int(r["n"]) for r in await pool.fetch(
-        "SELECT agent_key, status, COUNT(*) AS n FROM cb_agent_actions WHERE community_id=$1 GROUP BY 1, 2",
-        community_id)}
+    agent_rows, count_rows = await asyncio.gather(
+        pool.fetch("SELECT * FROM cb_agents WHERE community_id=$1", community_id),
+        pool.fetch(
+            "SELECT agent_key, status, COUNT(*) AS n FROM cb_agent_actions "
+            "WHERE community_id=$1 GROUP BY 1, 2", community_id))
+    rows = {r["agent_key"]: dict(r) for r in agent_rows}
+    counts = {(r["agent_key"], r["status"]): int(r["n"]) for r in count_rows}
     out = []
     for key, a in AGENTS.items():
         r = rows.get(key) or {}
@@ -189,10 +192,12 @@ async def list_actions(pool: asyncpg.Pool, community_id: int, *, status: str = "
         args.append(agent)
         w.append(f"agent_key=${len(args)}")
     where = " AND ".join(w)
-    total = int(await pool.fetchval(f"SELECT COUNT(*) FROM cb_agent_actions WHERE {where}", *args) or 0)
-    args.append(max(1, min(int(limit), 300)))
-    rows = await pool.fetch(f"SELECT * FROM cb_agent_actions WHERE {where} "
-                            f"ORDER BY created_at DESC, id DESC LIMIT ${len(args)}", *args)
+    page_args = [*args, max(1, min(int(limit), 300))]
+    total, rows = await asyncio.gather(
+        pool.fetchval(f"SELECT COUNT(*) FROM cb_agent_actions WHERE {where}", *args),
+        pool.fetch(f"SELECT * FROM cb_agent_actions WHERE {where} "
+                   f"ORDER BY created_at DESC, id DESC LIMIT ${len(page_args)}", *page_args))
+    total = int(total or 0)
     return {"items": [action_out(r) for r in rows], "total": total}
 
 

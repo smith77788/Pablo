@@ -195,7 +195,13 @@
     st.setProperty('--text', txt);
     var hint = hex(tp.hint_color) || hex(tp.subtitle_text_color);
     if (hint) {
-      hint = ensure(hint, page, 3.8, txt);
+      // Запас брался по фону ЭКРАНА, а подсказки стоят на карточках: в тёмной
+      // теме они светлее экрана, и запас на них таял. На теме Telegram
+      // «#708499 на #17212b» — 4,2:1 по экрану, 3,6:1 на карточке и 2,99:1 на
+      // приподнятой карточке, то есть ниже порога нечитаемости. Проходим все
+      // три фона подряд: каждый шаг тянет цвет к тексту, значит уже взятый
+      // запас по предыдущему фону не теряется.
+      [page, card, card2].forEach(function (b) { hint = ensure(hint, b, 3.8, txt); });
       st.setProperty('--hint', hint);
       st.setProperty('--hint-strong', mix(hint, txt, 0.35));
     }
@@ -335,7 +341,7 @@
   --amber:var(--orange);--bg-orange-16:var(--bg-yellow-16);--danger:var(--red);
   --bg-blue-16:rgba(74,152,234,.14);--bg-green-16:rgba(118,196,94,.14);--bg-purple-16:rgba(177,109,232,.14);--bg-yellow-16:rgba(232,173,81,.14);--bg-red-16:rgba(228,114,114,.14);--bg-violet-16:rgba(94,132,233,.14);--bg-red-18:rgba(228,114,114,.16);
   /* Смысловые цвета и иконки — цвета значков настроек Telegram (тёмная тема). */
-  --green:#76c45e;--orange:#e8ad51;--purple:#b16de8;--red:#e47272;--blue:#4a98ea;--teal:#5fb6ca;--purple-light:#9a69d2;
+  --green:#76c45e;--orange:#e8ad51;--purple:#ba7fea;--red:#e47272;--blue:#4a98ea;--teal:#5fb6ca;--purple-light:#9a69d2;
   --c-teal:#5fb6ca;--c-blue:#4a98ea;--c-violet:#b16de8;--c-amber:#e8ad51;
   --c-rose:#e47272;--c-emerald:#76c45e;--c-cyan:#5fb6ca;--c-indigo:#5e84e9;--c-pink:#d45664;
   --tab-h:58px;--safe-b:max(env(safe-area-inset-bottom,0px),calc(var(--tg-safe-area-inset-bottom,0px) + var(--tg-content-safe-area-inset-bottom,0px)));--safe-t:max(env(safe-area-inset-top,0px),calc(var(--tg-safe-area-inset-top,0px) + var(--tg-content-safe-area-inset-top,0px)));
@@ -384,10 +390,22 @@
   --bg-blue-16:rgba(56,125,202,.10);--bg-green-16:rgba(91,179,75,.12);--bg-purple-16:rgba(149,106,195,.10);--bg-yellow-16:rgba(215,146,55,.12);--bg-red-16:rgba(209,74,89,.09);--bg-violet-16:rgba(71,107,221,.10);--bg-red-18:rgba(209,74,89,.12);
   /* Смысловые цвета — нижние (тёмные) тона значков настроек Telegram: на белом
      верхние пастельные тона как текст не читаются. Значки модулей (--c-*) —
-     ровно цвета значков Telegram. */
-  --green:#3f9a32;--orange:#c2751f;--purple:#956ac3;--red:#d14a59;--blue:#387dca;--teal:#3f8fa6;--purple-light:#b16de8;
-  --c-teal:#5db5c9;--c-blue:#4b9ee4;--c-violet:#b16de8;--c-amber:#e19f3e;
-  --c-rose:#df595a;--c-emerald:#6fc256;--c-cyan:#5db5c9;--c-indigo:#557eea;--c-pink:#d14a59;
+     ровно цвета значков Telegram.
+     Зелёный и оранжевый здесь темнее своих тонов у Telegram, и не на глаз:
+     смысловой цвет стоит не на белом, а на подложке своего же оттенка
+     (`--bg-*-16`), а внутри подкрашенной строки — на ней же дважды. Прежние
+     #3f9a32 и #c2751f давали там 2,84:1, то есть надпись плашки «🟢 Активен»
+     не читалась. Порог тот же, что у обхода (3:1), и считается по настоящим
+     парам «фон + текст» из этого же CSS: tests/test_theme_contrast.py. */
+  --green:#37862c;--orange:#a9661b;--purple:#956ac3;--red:#d14a59;--blue:#387dca;--teal:#3f8fa6;--purple-light:#a666da;
+  /* Значок плитки модуля — не заливка, а обводка: `.mgmt-tile-ico` держит
+     фон прозрачным, а подложку рисует `::after` тем же цветом в 15%. То
+     есть цвет несёт САМ значок, и пастель Telegram (её значки — белый
+     глиф на залитом квадрате) на белом не читается: 📜 и 💸 давали 2,28:1,
+     изумрудный 2,20:1, бирюзовый 2,35:1. Тона затемнены до 3:1 на своей
+     подложке — порог WCAG для значка, а не для текста. */
+  --c-teal:#498d9d;--c-blue:#4088c4;--c-violet:#a666da;--c-amber:#ad7a30;
+  --c-rose:#db5758;--c-emerald:#539240;--c-cyan:#498d9d;--c-indigo:#557eea;--c-pink:#d14a59;
 }
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
 html,body{height:100%;overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI','Helvetica Neue',sans-serif;background:var(--bg);color:var(--text);font-size:var(--fs-lg);line-height:1.4;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}
@@ -661,7 +679,12 @@ div[style*="background:var(--bg2)"]{border:1px solid var(--border)}
 /* Заголовок раздела, под которым ничего нет, — висячая строка. Пока в
    следующем за ним блоке пусто, заголовок не показываем. */
 .sec:has(+ *:empty){display:none}
-.li{padding:9px 14px;display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--sep);transition:background .12s}
+/* Строка списка бывает не `div`, а `button` (строка-открывашка должна
+   жаться с клавиатуры). У `button` свой фон от браузера: в тёмной теме
+   это серый #6b6b6b, и вся строка выезжала серой плашкой, а подпись на
+   ней давала 1,38:1. Сброс живёт здесь, у самой `.li`, а не в разметке
+   каждой открывашки: иначе он забывается ровно там, где не смотрят. */
+.li{padding:9px 14px;display:flex;align-items:center;gap:10px;background:transparent;color:inherit;font:inherit;text-align:start;border:0;border-bottom:1px solid var(--sep);transition:background .12s}
 .li:last-child{border-bottom:none}
 .li.tap{cursor:pointer}
 .li.tap:active{background:rgba(var(--fg-rgb),.04)}
@@ -775,18 +798,17 @@ div[style*="background:var(--bg2)"]{border:1px solid var(--border)}
 .btn-p:active{box-shadow:0 1px 5px rgba(0,0,0,.24),inset 0 1px 0 rgba(255,255,255,.10)}
 .btn-s{background:var(--bg3);color:var(--text);border:1px solid var(--border-strong)}
 .btn-s:active{background:rgba(var(--fg-rgb),.06)}
-.btn-g{background:rgba(52,211,153,.12);color:var(--green)}
-.btn-r{background:rgba(248,113,113,.12);color:var(--red)}
-.btn-o{background:rgba(251,191,36,.12);color:var(--orange)}
-.btn-t{background:var(--accent-soft);color:var(--accent)}
-.btn-d{background:rgba(248,113,113,.12);color:var(--red)}
+/* Смысловые кнопки объявлены ниже, через `--bg-*-16`. Те же пять правил с
+   вручную вписанными rgba стояли и здесь, выше по файлу, то есть были мертвы
+   целиком: при равной силе побеждает последнее. Мёртвое правило опаснее
+   отсутствующего — по нему сверяют цвет, а на экране другой. */
 
 /* ─── Badge ──────────────────────────────────────────────────── */
 .badge{display:inline-block;font-size:var(--fs-xs);font-weight:600;padding:2px 7px;border-radius:16px;white-space:nowrap;max-width:44vw;overflow:hidden;text-overflow:ellipsis;vertical-align:middle;line-height:1.45}
 .b-gr{background:var(--bg-green-16);color:var(--green)}
 .b-bl{background:var(--bg-blue-16);color:var(--blue)}
 .b-or{background:var(--bg-yellow-16);color:var(--orange)}
-.b-gy{background:rgba(107,125,148,.14);color:var(--hint)}
+.b-gy{background:rgba(107,125,148,.14);color:var(--hint-strong)}
 .b-rd{background:var(--bg-red-16);color:var(--red)}
 .b-pu{background:var(--bg-purple-16);color:var(--purple)}
 
@@ -1439,7 +1461,8 @@ details[open] > summary:not([style*="display:flex"])::before{transform:rotate(90
 /* Пресеты в формах ввода (шаблоны в один тап) */
 .preset-row{display:flex;flex-wrap:wrap;gap:6px;padding:0 0 8px}
 .preset-row::-webkit-scrollbar{display:none}
-.preset-chip{flex-shrink:0;min-height:32px;display:inline-flex;align-items:center;background:var(--bg2);border:1px solid var(--border);border-radius:999px;padding:6px 12px;font-size:var(--fs-sm);font-weight:600;color:var(--text);cursor:pointer;white-space:nowrap;transition:transform .1s,border-color .12s}
+.preset-chip{flex-shrink:0;min-width:0;max-width:100%;min-height:32px;display:inline-flex;align-items:center;background:var(--bg2);border:1px solid var(--border);border-radius:999px;padding:6px 12px;font-size:var(--fs-sm);font-weight:600;color:var(--text);cursor:pointer;white-space:normal;overflow-wrap:anywhere;transition:transform .1s,border-color .12s}
+/* Быстрый ответ — текст оператора, и он бывает длиной во фразу. С `white-space:nowrap` и `flex-shrink:0` такая плашка не сжималась и не переносилась: на экране переписки шесть плашек уезжали за правый край (right=445 при ширине 390). Переносится внутри, как это уже сделано для кнопок-ярлыков и строк списка. */
 .preset-chip:active{transform:scale(.94)}
 .preset-chip:hover{border-color:var(--accent)}
 .copilot-x{position:absolute;top:2px;right:4px;font-size:var(--fs-sm);color:var(--hint);opacity:.55;line-height:1;border-radius:8px;min-width:32px;min-height:32px;display:inline-flex;align-items:center;justify-content:center}
@@ -1578,7 +1601,10 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
 .resource-actions-trigger[hidden]{display:none}
 .resource-actions summary{display:list-item;align-content:center}
 @media(pointer:coarse){.resource-actions{margin:auto auto max(12px,env(safe-area-inset-bottom))}}
-.crm-client-row{width:100%;border:0;border-bottom:1px solid var(--sep);color:var(--text);font:inherit;text-align:left;cursor:pointer;min-height:60px;background:transparent}
+/* Сброс кнопочного вида и нижняя черта приходят из `.li`: эта строка —
+   `<button class="li crm-client-row">`, и повтор здесь только расходился
+   бы с ней. Своё у строки клиента — высота и курсор (класса `tap` нет). */
+.crm-client-row{width:100%;cursor:pointer;min-height:60px}
 .crm-client-row:last-child{border-bottom:0}
 .crm-client-row:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .crm-client-card{padding:12px 16px 22px}
@@ -2718,7 +2744,7 @@ textarea.ff-control{resize:vertical}
     <div class="acc-status-bar">
       <div class="asb-item">💳 <span id="planVal">—</span></div>
       <div class="asb-item" title="Живые обновления экрана">📡 <span id="sseVal">Подключение…</span></div>
-      <div class="asb-item tap" onclick="goRef()">🎁 <span id="refVal">Реферал</span> ›</div>
+      <div class="asb-item tap" onclick="openReferral()">🎁 <span id="refVal">Реферал</span> ›</div>
     </div>
 
     <!-- Поиск по функциям -->
@@ -9934,17 +9960,6 @@ textarea.ff-control{resize:vertical}
 </div>
 
 <!-- ══════════════════════ MODAL: REFERRAL ══════════════════════ -->
-<div class="mbg" id="refMbg" onclick="if(event.target===this)closeRef()">
-  <div class="modal">
-    <div class="modal-x" onclick="closeRef()" role="button" tabindex="0" aria-label="Закрыть">✕</div>
-    <div class="modal-title">🎁 Реферальная программа</div>
-    <div id="refBody" style="text-align:center;padding:8px 0 16px">
-      <div class="spin-wrap"><div class="spin"></div></div>
-    </div>
-    <button class="btn btn-p" id="refCopyBtn" onclick="copyRef()" style="width:100%;display:none">📋 Скопировать ссылку</button>
-  </div>
-</div>
-
 <!-- ══════════════════════ SCREEN: RANKING ENGINE ══════════════════════ -->
 <div class="screen" id="s-ranking" data-reload="loadRanking">
   <div class="hdr">
@@ -10571,6 +10586,7 @@ let CUR_BOT = null;    // bot for sub-screens
 let CUR_ACCS = [];     // cached accounts
 let CUR_CHANNELS = []; // cached channels
 let REF_CODE = null;
+let REF_LINK = '';   // ставит loadRef и экран s-referral
 
 // ── Offline cache ──────────────────────────────────────
 const CACHE_TTL = 300000;
@@ -15299,22 +15315,23 @@ function updatePlan(plan, exp) {
 
 async function loadRef() {
   try {
+    // Две РАЗНЫЕ двери: `/api/miniapp/referral` отдаёт `code`/`total_referrals`
+    // (mini_app_api.referral), а `/api/miniapp/referral/detail` — `ref_code`,
+    // `ref_link`, `referral_count` и остальное (referral_overview_detail).
+    // Имена не взаимозаменяемы, и заглушка обхода путала их годами, потому что
+    // искала подстроку '/referral' и обеим дверям отвечала формой второй.
     const d = await api('/api/miniapp/referral');
     REF_CODE = d.code;
     txt('refVal', d.code ? `Код: ${d.code} · ${num(d.total_referrals)} чел.` : 'Получить реферальный код');
   } catch(e) { txt('refVal','Недоступно'); }
 }
 
-function refLink() {
-  // Сервер теперь отдаёт готовую ссылку (/referral/detail). Раньше её строили
-  // только из window._botUsername, и если он не определился — «Скопировать»
-  // отвечало отказом, хотя код есть.
-  if (REF_LINK) return REF_LINK;
-  const u = (window._botUsername||'').replace(/^@/,'');
-  if (!u || !REF_CODE) return null;
-  return `https://t.me/${u}?start=${REF_CODE}`;
-}
-
+// Окна «🎁 Реферальная программа» больше нет. Оно показывало код и обещало
+// «ссылка будет скопирована», а ссылку строило из window._botUsername, то
+// есть по случаю. Экран s-referral даёт то же и больше: код, готовую ссылку
+// с сервера, кнопки копирования и «Поделиться», комиссию, начисления днями и
+// список приглашённых. Строка настроек вела в худшую из двух дверей — теперь
+// она ведёт на экран, и дверь одна.
 // ── Deep Links ─────────────────────────────────────────
 let DL_BOT_ID = null;
 let _DL_ROWS = [], _DL_OFFSET = 0;
@@ -16593,9 +16610,6 @@ function fillPersonaModels(selected) {
 
 // ── Referral Dashboard ───────────────────────────────────
 const REFERRAL_TIER = {basic:'🥉 Базовый',silver:'🥈 Серебро',gold:'🥇 Золото',diamond:'💎 Платина'};
-// REF_CODE уже объявлен выше (его ставит loadRef из /api/miniapp/referral) —
-// здесь только ссылка, которую теперь отдаёт сервер.
-let REF_LINK = '';
 
 // Рефералы: срез по состоянию и страницы — считает сервер.
 let REF_ROWS = [], REF_SHOWN = 0, REF_ST_FILTER = '', REF_COUNTS = {};
@@ -18557,16 +18571,6 @@ async function openGpDetail(planId, planName, more = false) {
   }
 }
 
-function gpMembershipCard(m) {
-  if (!m) return '';
-  const state = m.unavailable_check ? 'Не удалось проверить связи. Откройте план заново.' :
-    `В экосистеме: ${num(m.linked)} · Без связи: ${num(m.missing)}` +
-    (m.unavailable ? ` · Недоступно в каталоге: ${num(m.unavailable)}` : '');
-  return '<div class="card"><strong>Ресурсы в экосистеме</strong><p role="status">' + state + '</p>' +
-    (m.shared ? '<p class="hint">Связи общей экосистемы проверяются вручную.</p>' :
-      m.missing && /^[a-f0-9]{64}$/.test(m.revision) ?
-      `<button class="btn btn-s" style="min-height:44px" onclick="gpRestoreMembership(this,'${m.revision}',${Number(m.missing)})">Связать готовые ресурсы</button>` : '') + '</div>';
-}
 
 const GP_ROLE_LABELS = {
   news:'📰 Новости', chat:'💬 Чат', jobs:'💼 Работа', afisha:'🎭 Афиша',

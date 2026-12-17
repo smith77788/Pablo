@@ -20,22 +20,29 @@ def get_pool_config() -> dict:
     """Build asyncpg pool configuration from environment variables with sensible defaults.
 
     Environment variables (all optional):
-        DB_POOL_MIN:        Minimum pool connections (default: 5)
+        DB_POOL_MIN:        Minimum pool connections (default: 10)
         DB_POOL_MAX:        Maximum pool connections (default: 40)
-        DB_POOL_MAX_IDLE:   Max inactive connection lifetime in seconds (default: 300)
+        DB_POOL_MAX_IDLE:   Max inactive connection lifetime in seconds (default: 3600)
         DB_CMD_TIMEOUT:     Query command timeout in seconds (default: 30)
-        DB_STATEMENT_CACHE_SIZE: Prepared statement cache size (default: 100)
+        DB_STATEMENT_CACHE_SIZE: Prepared statement cache size (default: 250)
         DB_JIT:             JIT Postgres для соединений пула (default: off)
     """
     return {
-        "min_size": _int_env("DB_POOL_MIN", 5),
+        # ТЁПЛЫЕ СОЕДИНЕНИЯ. База в проде в другом регионе (sfo, приложение
+        # в ams): круг до неё ~145 мс, а новое соединение (TCP+TLS+вход) —
+        # несколько кругов, и на нём ещё не подготовлен ни один запрос, так
+        # что первый вызов стоит два круга вместо одного. Прод 17.12.2026:
+        # /health/ready с одним SELECT 1 отвечал то за 146, то за 291 мс —
+        # соединения закрывались через 5 минут простоя и открывались заново.
+        # Держим больше соединений и дольше, кэш подготовленных запросов шире.
+        "min_size": _int_env("DB_POOL_MIN", 10),
         # 40, а не 20: в одном процессе живут бот, мини-апп, исполнитель
         # операций и десятки фоновых циклов. Прод (7–13.12.2026): pool_monitor
         # почти каждый день писал «high utilization 100% (active=20,
         # total=20)», и экраны мини-аппа по 4–14 с ждали соединение при CPU
         # ~1%. Postgres по умолчанию держит 100 соединений — запас остаётся.
         "max_size": _int_env("DB_POOL_MAX", 40),
-        "max_inactive_connection_lifetime": _float_env("DB_POOL_MAX_IDLE", 300),
+        "max_inactive_connection_lifetime": _float_env("DB_POOL_MAX_IDLE", 3600),
         # ЗАЖИМ, А НЕ ПРОСТО ЧТЕНИЕ. Это единственный потолок на ВСЕ обращения
         # к БД, и снять его значит включить неизлечимый класс потери операции:
         # повисший запрос (обычно — ожидание блокировки) не вернётся в цикл
@@ -49,7 +56,7 @@ def get_pool_config() -> dict:
         "command_timeout": _float_env(
             "DB_CMD_TIMEOUT", 30, minimum=_CMD_TIMEOUT_MIN,
             maximum=_CMD_TIMEOUT_MAX),
-        "statement_cache_size": _int_env("DB_STATEMENT_CACHE_SIZE", 100),
+        "statement_cache_size": _int_env("DB_STATEMENT_CACHE_SIZE", 250),
         "server_settings": _server_settings(),
     }
 

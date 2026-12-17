@@ -26,7 +26,7 @@ function fixture(ids=[11,12,13], rows=[knowledge(11),knowledge(12),{...knowledge
 test('selection applies only explicit curator material in its originating community',async()=>{
   const f=fixture();
   f.nodes[1].checked=true; f.nodes[2].checked=true;
-  await f.ctx.cbKnowledgeApplySelected();
+  await f.ctx.cbKnowledgeSelect(2);
   assert.deepEqual(f.calls,[['/api/miniapp/cb/community/27/agent_action/12',{decision:'apply_knowledge'}]]);
   assert.equal(f.reads(),1);
   assert.match(f.notices[0],/Добавлено: 1/);
@@ -35,13 +35,13 @@ test('selection applies only explicit curator material in its originating commun
 test('select visible has a hard limit, and a second click does not duplicate consent',async()=>{
   const ids=Array.from({length:23},(_,i)=>i+1);
   const f=fixture(ids,ids.map(knowledge));
-  f.ctx.cbKnowledgeSelectVisible();
+  f.ctx.cbKnowledgeSelect(1);
   assert.equal(f.nodes.filter(n=>n.checked).length,20);
   assert.equal(f.count.textContent,'Выбрано: 20');
   let confirm, count=0;
   f.confirm(()=>{count++;return new Promise(r=>{confirm=r;});});
-  const pending=f.ctx.cbKnowledgeApplySelected();
-  await f.ctx.cbKnowledgeApplySelected();
+  const pending=f.ctx.cbKnowledgeSelect(2);
+  await f.ctx.cbKnowledgeSelect(2);
   assert.equal(count,1);
   confirm(false); await pending;
   assert.deepEqual(f.calls,[]);
@@ -51,7 +51,7 @@ for(const why of ['proof','navigation'])test('stale '+why+' confirmation cannot 
   const f=fixture();f.nodes[0].checked=true;
   let approve;
   f.confirm(()=>new Promise(r=>{approve=r;}));
-  const pending=f.ctx.cbKnowledgeApplySelected();
+  const pending=f.ctx.cbKnowledgeSelect(2);
   if(why==='proof')f.retire();else f.changeView();
   approve(true);await pending;
   assert.deepEqual(f.calls,[]);
@@ -61,7 +61,7 @@ for(const why of ['proof','navigation'])test('stale '+why+' confirmation cannot 
 test('unknown outcome stops the remaining rows without automatic replay',async()=>{
   const f=fixture();f.nodes[0].checked=f.nodes[1].checked=true;
   f.response(async()=>{throw Error('connection was lost');});
-  await f.ctx.cbKnowledgeApplySelected();
+  await f.ctx.cbKnowledgeSelect(2);
   assert.deepEqual(f.calls,[['/api/miniapp/cb/community/27/agent_action/11',{decision:'apply_knowledge'}]]);
   assert.match(f.notices[0],/результат последнего запроса не подтверждён/);
   assert.equal(f.reads(),1);
@@ -73,7 +73,7 @@ test('a replacement proof cannot confirm a selection rendered by the old proof',
   f.retire();
   let asked=0;
   f.confirm(async()=>{asked++;return true;});
-  await f.ctx.cbKnowledgeApplySelected();
+  await f.ctx.cbKnowledgeSelect(2);
   assert.equal(asked,0);
   assert.deepEqual(f.calls,[]);
 });
