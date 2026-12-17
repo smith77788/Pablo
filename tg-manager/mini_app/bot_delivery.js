@@ -51,6 +51,24 @@ function explainError(value) {
   }
   return '';
 }
+// `URL.host` отдаёт домен в punycode: «пример.рф» превращается в
+// «xn--e1afmkfd.xn--p1ai», и владелец не узнаёт собственный сервер — а строку
+// «Приёмник» читают ровно затем, чтобы убедиться, что обновления уходят туда,
+// куда задумано. Разбирать punycode в браузере нечем, зато юникодное написание
+// лежит там, где владелец его и ввёл: в самом адресе.
+//
+// Логин и пароль вырезаются всегда: в authority они стоят до «@», и в них
+// бывает секрет. Поэтому же `https://пример.рф@evil.com/` даёт «evil.com» —
+// юникод в логине настоящего домена не делает.
+function typedHost(raw, host) {
+  const authority = (String(raw).match(/^[A-Za-z][A-Za-z0-9+.-]*:\/\/([^/?#]*)/) || [])[1] || '';
+  const typed = authority.slice(authority.lastIndexOf('@') + 1);
+  // Невидимые знаки и переключатели направления письма на экран не идут: ими
+  // домен маскируют под чужой, а польза от них нулевая.
+  if (/[\s\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/.test(typed)) return host;
+  return /[^\u0000-\u007f]/.test(typed) ? typed : host;
+}
+
 function formatDate(seconds) {
   if (!Number.isSafeInteger(seconds) || seconds < 1) return '';
   const date = new Date(seconds * 1000);
@@ -113,7 +131,14 @@ export async function mountBotDelivery(root, ctx) {
       try {
         const url = new URL(d.url);
         if (url.protocol === 'https:' || url.protocol === 'http:') {
-          body.append(element('div', 'Приёмник: ' + url.host, 'overflow-wrap:anywhere'));
+          const shown = typedHost(d.url, url.host);
+          body.append(element('div', 'Приёмник: ' + shown, 'overflow-wrap:anywhere'));
+          // Показали не то, что в адресе на самом деле, — говорим и настоящее:
+          // по нему ищут в DNS и его цитируют в поддержку.
+          if (shown !== url.host) {
+            body.append(element('small', url.host,
+              'color:var(--hint);overflow-wrap:anywhere'));
+          }
         }
       } catch (_) { /* The raw URL is only shown on explicit request. */ }
       const details = element('details');
