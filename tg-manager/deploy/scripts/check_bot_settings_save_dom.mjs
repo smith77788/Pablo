@@ -234,6 +234,7 @@ try {
     receipt=null;
     const start=posts.length;
     await save.click(); await ready(); await reply(true); await awaitPosts(start+1);
+    await page.waitForFunction(()=>!BOT_SETTINGS.saving.size);
     await page.waitForFunction(()=>document.querySelector('#botSetting_0')?.value==='Валидная правка'&&document.querySelector('#botSettingsSave').disabled);
     const readsBeforeNav=reads, writesBeforeNav=posts.length;
     await page.evaluate(()=>goTab('home'));
