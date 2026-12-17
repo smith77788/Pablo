@@ -10,12 +10,13 @@ import sys
 import pytest
 
 
-def test_account_channel_list_on_mobile():
+@pytest.mark.parametrize("pattern", ["account channel list", "account risk accepts"])
+def test_account_channel_list_on_mobile(pattern):
     if not shutil.which("node") or not os.getenv("CHROME_BIN"):
         pytest.skip("нужен локальный Chromium")
     app = Path(__file__).resolve().parents[1]
     result = subprocess.run(
-        ["node", "--test", "--test-name-pattern=account channel list",
+        ["node", "--test", f"--test-name-pattern={pattern}",
          "deploy/scripts/check_resource_card_renewal_dom.mjs"],
         cwd=app,
         env={**os.environ, "PYTHON": sys.executable},
