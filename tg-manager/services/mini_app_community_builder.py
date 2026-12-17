@@ -1112,8 +1112,11 @@ def setup_routes(app: web.Application, pool) -> None:
         if bad:
             return bad
         q = request.rel_url.query
-        acts = await cag.list_actions(pool, cid, status=q.get("status", ""), agent=q.get("agent", ""), limit=100)
-        return _json_resp({"agents": await cag.agents_state(pool, cid), "actions": acts["items"],
+        # Список действий и состояние агентов независимы — одним кругом.
+        acts, agents = await asyncio.gather(
+            cag.list_actions(pool, cid, status=q.get("status", ""), agent=q.get("agent", ""), limit=100),
+            cag.agents_state(pool, cid))
+        return _json_resp({"agents": agents, "actions": acts["items"],
                            "actions_total": acts["total"], "autonomy": cag.AUTONOMY,
                            "statuses": cag.STATUSES, "kinds": cag.KIND_LABELS})
 
