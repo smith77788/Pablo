@@ -8149,6 +8149,10 @@ async def _run_with_stall_guard(pool: asyncpg.Pool, coro, op_id: int, op_type: s
             row = await _safe_fetchrow(
                 pool, "SELECT done_items FROM operation_queue WHERE id=$1", op_id,
                 log_ctx=f"[stall_guard op={op_id}]")
+            # The progress read can outlast a successful child. Its stale
+            # counter cannot turn that completed outcome into a retryable stall.
+            if task.done() and not task.cancelled() and task.exception() is None:
+                return task.result()
             try:
                 done = int((row or {})["done_items"] or 0)
             except (KeyError, TypeError, ValueError, IndexError):
