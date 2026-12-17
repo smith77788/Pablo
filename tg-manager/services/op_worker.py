@@ -29,6 +29,7 @@ from services import account_status as _acc_status
 from services import session_simulator
 from services import geo_tempo
 from services import replica_guard as _rguard
+from services import outcome_codes as _outcomes
 from services.pacing_engine import get_pacing_engine
 from services.secret_masking import mask_bot_token, redact_secrets
 from bot.utils.fmt import plural
@@ -26060,9 +26061,12 @@ async def _exec_mass_invite(
                     # строки инвайта из счётчиков исключаются по ИМЕНИ цели
                     # (operation_bus.REAL_TARGET_SQL), а не по слову статуса,
                     # поэтому честное 'error' здесь ничего не раздувает.
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) "
-                    "VALUES($1,$2,$3,'error',$4,$5)", op_id, step, _tgt[:120], _msg[:200],
-                    int(acc_id))
+                    # Код итога пишется здесь, по корзине отказа (R3): подпись
+                    # корзины — русский текст, и по нему справочник код не
+                    # выводит — фильтр журнала видел у инвайта одну «Ошибку».
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id, outcome) "
+                    "VALUES($1,$2,$3,'error',$4,$5,$6)", op_id, step, _tgt[:120], _msg[:200],
+                    int(acc_id), _outcomes.invite_kind_code(_msg, inv.FAIL_LABELS))
 
             # Успешно добавленные цели — тоже в лог (для полного CSV-отчёта: КОГО
             # добавили, а не только кого нет). Успех = попробованные минус явные
