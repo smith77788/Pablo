@@ -272,9 +272,12 @@ test('account channel list does not use an obsolete operation receipt',{timeout:
 });
 
 test('account channel list stops reading an operation after scope retirement',async()=>{
-  const html=fs.readFileSync(path.join(root,'mini_app/index.html'),'utf8');
+  // pollOpResult lives in screens/app_operations.js; take the whole
+  // top-level function (it ends at the first line that is just `}`).
+  const html=fs.readFileSync(path.join(root,'mini_app/screens/app_operations.js'),'utf8');
   const i=html.indexOf('async function pollOpResult(');
-  const source=html.slice(i,html.indexOf('// «Упавшая»',i));
+  assert.ok(i>=0,'pollOpResult not found');
+  const source=html.slice(i,html.indexOf('\n}\n',i)+2);
   const editorScope={}, messages=[], requests=[];
   let active=true;
   const scope={editorScope,editorActive:()=>active};

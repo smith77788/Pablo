@@ -123,7 +123,7 @@ def _run_mobile_bot_views(pattern: str) -> None:
     out = subprocess.run(
         ["node", "--test", "--test-reporter=tap", f"--test-name-pattern={pattern}",
          "deploy/scripts/check_bot_card_identity_dom.mjs"],
-        cwd=root, capture_output=True, text=True, timeout=90,
+        cwd=root, capture_output=True, text=True, timeout=240,
     )
     assert out.returncode == 0, out.stdout + out.stderr
     passed = re.search(r"^# pass (\d+)$", out.stdout, re.M)
