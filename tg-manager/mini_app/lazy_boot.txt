@@ -7,8 +7,8 @@
 #cmpMbg
 #netbcMbg
 #s-boost
+#s-channels
 #s-masspub
-#s-ops
 #tplMbg
 _a11yTapRole
 _a11yTapRolePresent
@@ -37,7 +37,6 @@ _tierList
 acquireSessionToken
 api
 applyLabState
-elOpsTiming
 fetchT
 fleetSortQS
 fleetToolsInit
