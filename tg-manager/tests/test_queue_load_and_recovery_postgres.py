@@ -329,10 +329,6 @@ async def test_queue_survives_a_killed_executor_under_load(migrated_local_dsn, m
 
 
 @pytest.mark.asyncio
-@pytest.mark.xfail(strict=True, reason=(
-    "дефект для потока B (COORDINATION, Q → B 17.12): completed_account_targets "
-    "читает только operation_audit, а журнал operation_log пишется раньше аудита "
-    "и уже несёт acc_id; падение между двумя записями даёт повторный joinChannel"))
 async def test_resume_skips_a_join_already_journaled_ok(migrated_local_dsn, monkeypatch, double):
     """Окно падения из нагрузочного прогона, воспроизведённое точно: строка
     журнала «ok, joined» с аккаунтом уже записана, строки аудита ещё нет
