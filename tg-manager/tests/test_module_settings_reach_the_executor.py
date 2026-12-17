@@ -26,6 +26,7 @@ import re
 
 import pytest
 from tests.miniapp_source import miniapp_source
+from tests.worker_source import worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -131,7 +132,7 @@ def test_publish_screen_sends_the_new_settings():
 
 
 def test_publish_executor_reads_the_image_prompt():
-    src = _read("services/op_worker.py")
+    src = worker_source()
     body = src[src.index("async def _exec_mass_publish("):]
     body = body[:body.index("\nasync def ", 10)]
     assert 'params.get("media_prompt")' in body
@@ -214,7 +215,7 @@ def test_spread_pause_is_long_and_hears_cancel(monkeypatch):
 
 @pytest.mark.parametrize("fn", ["_exec_boost_views", "_exec_boost_reactions"])
 def test_boost_executors_use_the_spread(fn):
-    src = _read("services/op_worker.py")
+    src = worker_source()
     body = src[src.index(f"async def {fn}("):]
     body = body[:body.index("\nasync def ", 10)]
     assert "boost_spread_minutes(params)" in body and "_boost_gap_pause(" in body
