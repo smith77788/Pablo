@@ -27,8 +27,21 @@ async function openRemovedChannels(channelId = '', more) {
   const box = document.getElementById('rmChList');
   if (!modal || !box) return;
   if (!more) {
+    if (TK === false) return;
+    box.removalView?.watch.abort();
+    const opened = box.removalView = {channelId, auth:_editorAuth(), rows:[], loading:false, watch:new AbortController()};
+    // Вернулись в приложение под другим входом: список и кнопки «Вернуть»
+    // прежнего входа закрываются, а не ждут нажатия.
+    const check = () => {
+      if (box.removalView !== opened) return opened.watch.abort();
+      if (opened.auth === _editorAuth() && TK !== false) return;
+      _clearRemovedChannelView(opened);
+      closeModal('mo-removed-channels');
+    };
+    const signal = {signal:opened.watch.signal};
+    for (const event of ['focus', 'pageshow', 'storage']) window.addEventListener(event, check, signal);
+    document.addEventListener('visibilitychange', check, signal);
     showModal('mo-removed-channels');
-    box.removalView = {channelId, auth:_editorAuth(), rows:[], loading:false};
     box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   }
   const view = box.removalView;
@@ -100,15 +113,44 @@ async function openRemovedChannels(channelId = '', more) {
   }
 }
 
+function _clearRemovedChannelView(view) {
+  const box = document.getElementById('rmChList');
+  if (!box || box.removalView !== view) return;
+  view.watch.abort();
+  box.removalView = null;
+  box.replaceChildren();
+}
+
+function _removedChannelViewActive(view) {
+  const modal = document.getElementById('mo-removed-channels'), box = document.getElementById('rmChList');
+  return !!view && box?.removalView === view && box.isConnected && !!modal?.classList.contains('show')
+    && TK !== false && _editorAuth() === view.auth;
+}
+
 async function restoreRemovedChannel(chId, el) {
-  if (el) el.disabled = true;
+  const box = document.getElementById('rmChList'), view = box?.removalView;
+  const active = () => _removedChannelViewActive(view);
+  if (!active() || !el || !el.isConnected || !box.contains(el) || el.disabled
+      || el.dataset.restoreChannel !== String(chId)) return;
+  const path = '/api/miniapp/channel/' + encodeURIComponent(chId) + '/restore';
+  const key = 'POST ' + path + ' ';
+  // Запись не делится с другим входом и не повторяется после перевхода;
+  // принятая запись может завершиться после закрытия, но окно не откроет.
+  const pending = view.auth.pending;
+  if (pending.has(key)) return;
+  el.disabled = true;
+  const task = _apiRaw(path, {method:'POST', editorScope:view.auth, editorActive:active, noAuthReplay:true});
+  pending.set(key, task);
   try {
-    await api(`/api/miniapp/channel/${chId}/restore`, {method:'POST'});
+    await task;
+    if (!active()) return;
     toast('↩️ Канал возвращён в систему — он снова в списке каналов');
-    if (!el || el.isConnected) openRemovedChannels(el?.dataset.restoreScope || '');
+    await openRemovedChannels(view.channelId);
   } catch(e) {
-    toast('⚠️ '+errRu(e,'Ошибка'));
-    if (!el || el.isConnected) openRemovedChannels(el?.dataset.restoreScope || '');
+    if (active()) toast('⚠️ '+errRu(e,'Ошибка'));
+  } finally {
+    if (pending.get(key) === task) pending.delete(key);
+    if (active() && el.isConnected) el.disabled = false;
   }
 }
 
