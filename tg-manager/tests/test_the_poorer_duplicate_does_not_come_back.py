@@ -79,7 +79,7 @@ def test_no_handler_body_is_left_behind():
     import glob
 
     srcs = {os.path.basename(f): open(f, encoding="utf-8").read()
-            for f in glob.glob(os.path.join(ROOT, "services", "*.py"))}
+            for f in glob.glob(os.path.join(ROOT, "services", "*.py")) + glob.glob(os.path.join(ROOT, "services", "op_drivers", "*.py"))}
     for name in ("async def user_activity_log(", "async def workflow_create(",
                  "async def ranking_positions(", "async def ranking_alerts(",
                  "async def ranking_stats("):

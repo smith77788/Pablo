@@ -148,7 +148,7 @@ def _own_audit_actions() -> set[str]:
         out |= set(re.findall(r'"([a-z_]+)"', m.group(1)))
     warmer = (ROOT / "services" / "account_warmer.py").read_text(encoding="utf-8")
     out |= set(re.findall(r'_write_op_audit\([^)]*?action="([a-z_]+)"', warmer, re.S))
-    for path in list((ROOT / "services").glob("*.py")) + list((ROOT / "bot").rglob("*.py")) \
+    for path in list([*(ROOT / "services").glob("*.py"), *(ROOT / "services" / "op_drivers").glob("*.py")]) + list((ROOT / "bot").rglob("*.py")) \
             + [ROOT / "database" / "db.py"]:
         text = path.read_text(encoding="utf-8")
         out |= set(re.findall(r'record_manual_action\(\s*[^,]+,\s*[^,]+,\s*"([a-z_]+)"', text))

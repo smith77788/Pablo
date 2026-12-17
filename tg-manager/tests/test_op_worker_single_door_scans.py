@@ -27,9 +27,9 @@ from __future__ import annotations
 import ast
 import pathlib
 import re
+from tests.worker_source import worker_source
 
-_SRC = (pathlib.Path(__file__).resolve().parent.parent
-        / "services" / "op_worker.py").read_text(encoding="utf-8")
+_SRC = worker_source()  # ядро и драйверы (R7)
 _TREE = ast.parse(_SRC)
 
 _MIGRATED = ("_exec_ad_intel_scan", "_exec_phone_check",
