@@ -2771,7 +2771,7 @@ textarea.ff-control{resize:vertical}
     <div class="acc-status-bar">
       <div class="asb-item">💳 <span id="planVal">—</span></div>
       <div class="asb-item" title="Живые обновления экрана">📡 <span id="sseVal">Подключение…</span></div>
-      <div class="asb-item tap" onclick="goRef()">🎁 <span id="refVal">Реферал</span> ›</div>
+      <div class="asb-item tap" onclick="openReferral()">🎁 <span id="refVal">Реферал</span> ›</div>
     </div>
 
     <!-- Поиск по функциям -->
@@ -9983,17 +9983,6 @@ textarea.ff-control{resize:vertical}
 </div>
 
 <!-- ══════════════════════ MODAL: REFERRAL ══════════════════════ -->
-<div class="mbg" id="refMbg" onclick="if(event.target===this)closeRef()">
-  <div class="modal">
-    <div class="modal-x" onclick="closeRef()" role="button" tabindex="0" aria-label="Закрыть">✕</div>
-    <div class="modal-title">🎁 Реферальная программа</div>
-    <div id="refBody" style="text-align:center;padding:8px 0 16px">
-      <div class="spin-wrap"><div class="spin"></div></div>
-    </div>
-    <button class="btn btn-p" id="refCopyBtn" onclick="copyRef()" style="width:100%;display:none">📋 Скопировать ссылку</button>
-  </div>
-</div>
-
 <!-- ══════════════════════ SCREEN: RANKING ENGINE ══════════════════════ -->
 <div class="screen" id="s-ranking" data-reload="loadRanking">
   <div class="hdr">
@@ -10619,6 +10608,7 @@ let CUR_BOT = null;    // bot for sub-screens
 let CUR_ACCS = [];     // cached accounts
 let CUR_CHANNELS = []; // cached channels
 let REF_CODE = null;
+let REF_LINK = '';   // ставит loadRef и экран s-referral
 
 // ── Offline cache ──────────────────────────────────────
 const CACHE_TTL = 300000;
@@ -22503,38 +22493,32 @@ function updatePlan(plan, exp) {
 
 async function loadRef() {
   try {
+    // Две РАЗНЫЕ двери: `/api/miniapp/referral` отдаёт `code`/`total_referrals`
+    // (mini_app_api.referral), а `/api/miniapp/referral/detail` — `ref_code`,
+    // `ref_link`, `referral_count` и остальное (referral_overview_detail).
+    // Имена не взаимозаменяемы, и заглушка обхода путала их годами, потому что
+    // искала подстроку '/referral' и обеим дверям отвечала формой второй.
     const d = await api('/api/miniapp/referral');
     REF_CODE = d.code;
     txt('refVal', d.code ? `Код: ${d.code} · ${num(d.total_referrals)} чел.` : 'Получить реферальный код');
   } catch(e) { txt('refVal','Недоступно'); }
 }
 
-function goRef() {
-  if (!REF_CODE) { toast('⚠️ Реферальный код не найден'); return; }
-  txt('refBody', `
-    <div style="font-size:28px;margin-bottom:10px">🎁</div>
-    <div style="font-size:22px;font-weight:700;letter-spacing:2px;margin-bottom:8px">${esc(REF_CODE)}</div>
-    <div style="font-size:var(--fs-base);color:var(--hint)">Пригласите друзей и получите бонусы</div>
-    <div style="margin-top:14px;font-size:var(--fs-md);color:var(--hint)">Ваша реферальная ссылка будет скопирована в буфер обмена</div>`);
-  document.getElementById('refCopyBtn').style.display='block';
-  document.getElementById('refMbg').classList.add('show');
-}
-function closeRef() { document.getElementById('refMbg').classList.remove('show'); }
 function refLink() {
-  // Сервер теперь отдаёт готовую ссылку (/referral/detail). Раньше её строили
-  // только из window._botUsername, и если он не определился — «Скопировать»
-  // отвечало отказом, хотя код есть.
+  // Сервер отдаёт готовую ссылку (`ref_link`). Раньше её строили только из
+  // window._botUsername, и если он не определился — «Скопировать» отвечало
+  // отказом, хотя код есть. Ссылку читает ещё и экран самопиара.
   if (REF_LINK) return REF_LINK;
   const u = (window._botUsername||'').replace(/^@/,'');
   if (!u || !REF_CODE) return null;
   return `https://t.me/${u}?start=${REF_CODE}`;
 }
-function copyRef() {
-  const url = refLink();
-  if (!url) { toast('⚠️ Username бота не определён'); return; }
-  copyToClipboard(url, '✅ Ссылка скопирована!');
-}
-
+// Окна «🎁 Реферальная программа» больше нет. Оно показывало код и обещало
+// «ссылка будет скопирована», а ссылку строило из window._botUsername, то
+// есть по случаю. Экран s-referral даёт то же и больше: код, готовую ссылку
+// с сервера, кнопки копирования и «Поделиться», комиссию, начисления днями и
+// список приглашённых. Строка настроек вела в худшую из двух дверей — теперь
+// она ведёт на экран, и дверь одна.
 // ── Deep Links ─────────────────────────────────────────
 let DL_BOT_ID = null;
 async function openDeeplinks(botId) {
@@ -28702,9 +28686,8 @@ async function submitPhoneCheck() {
 
 // ── Referral Dashboard ───────────────────────────────────
 const REFERRAL_TIER = {basic:'🥉 Базовый',silver:'🥈 Серебро',gold:'🥇 Золото',diamond:'💎 Платина'};
-// REF_CODE уже объявлен выше (его ставит loadRef из /api/miniapp/referral) —
-// здесь только ссылка, которую теперь отдаёт сервер.
-let REF_LINK = '';
+// REF_CODE и REF_LINK объявлены выше: их ставит и loadRef из
+// /api/miniapp/referral, и этот экран.
 function refCopyCode() { if (REF_CODE) copyToClipboard(REF_CODE, 'Код скопирован'); }
 function refCopyLink() { if (REF_LINK) copyToClipboard(REF_LINK, 'Ссылка скопирована'); }
 function refShare() {
