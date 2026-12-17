@@ -153,6 +153,10 @@ for(const [width,dark] of [[320,true],[390,false]]) {
 
 test('lz:fill synchronously decorates new keyboard controls without hydrating unrelated markup',async t=>{
   const {p,chunks}=await open(t,'after',320,true);
+  // A chunk the boot itself asked for can still be in flight here (CI on
+  // 498eee6 saw 4 against 3). Measure only what lz:fill adds on top of a
+  // settled page, not what the cold start was still finishing.
+  await p.waitForLoadState('networkidle');
   const count=chunks.length;
   await p.evaluate(()=>{
     window.keyboardTaps=0;
