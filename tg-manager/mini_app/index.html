@@ -195,7 +195,13 @@
     st.setProperty('--text', txt);
     var hint = hex(tp.hint_color) || hex(tp.subtitle_text_color);
     if (hint) {
-      hint = ensure(hint, page, 3.8, txt);
+      // Запас брался по фону ЭКРАНА, а подсказки стоят на карточках: в тёмной
+      // теме они светлее экрана, и запас на них таял. На теме Telegram
+      // «#708499 на #17212b» — 4,2:1 по экрану, 3,6:1 на карточке и 2,99:1 на
+      // приподнятой карточке, то есть ниже порога нечитаемости. Проходим все
+      // три фона подряд: каждый шаг тянет цвет к тексту, значит уже взятый
+      // запас по предыдущему фону не теряется.
+      [page, card, card2].forEach(function (b) { hint = ensure(hint, b, 3.8, txt); });
       st.setProperty('--hint', hint);
       st.setProperty('--hint-strong', mix(hint, txt, 0.35));
     }
@@ -335,7 +341,7 @@
   --amber:var(--orange);--bg-orange-16:var(--bg-yellow-16);--danger:var(--red);
   --bg-blue-16:rgba(74,152,234,.14);--bg-green-16:rgba(118,196,94,.14);--bg-purple-16:rgba(177,109,232,.14);--bg-yellow-16:rgba(232,173,81,.14);--bg-red-16:rgba(228,114,114,.14);--bg-violet-16:rgba(94,132,233,.14);--bg-red-18:rgba(228,114,114,.16);
   /* Смысловые цвета и иконки — цвета значков настроек Telegram (тёмная тема). */
-  --green:#76c45e;--orange:#e8ad51;--purple:#b16de8;--red:#e47272;--blue:#4a98ea;--teal:#5fb6ca;--purple-light:#9a69d2;
+  --green:#76c45e;--orange:#e8ad51;--purple:#ba7fea;--red:#e47272;--blue:#4a98ea;--teal:#5fb6ca;--purple-light:#9a69d2;
   --c-teal:#5fb6ca;--c-blue:#4a98ea;--c-violet:#b16de8;--c-amber:#e8ad51;
   --c-rose:#e47272;--c-emerald:#76c45e;--c-cyan:#5fb6ca;--c-indigo:#5e84e9;--c-pink:#d45664;
   --tab-h:58px;--safe-b:max(env(safe-area-inset-bottom,0px),calc(var(--tg-safe-area-inset-bottom,0px) + var(--tg-content-safe-area-inset-bottom,0px)));--safe-t:max(env(safe-area-inset-top,0px),calc(var(--tg-safe-area-inset-top,0px) + var(--tg-content-safe-area-inset-top,0px)));
@@ -384,8 +390,14 @@
   --bg-blue-16:rgba(56,125,202,.10);--bg-green-16:rgba(91,179,75,.12);--bg-purple-16:rgba(149,106,195,.10);--bg-yellow-16:rgba(215,146,55,.12);--bg-red-16:rgba(209,74,89,.09);--bg-violet-16:rgba(71,107,221,.10);--bg-red-18:rgba(209,74,89,.12);
   /* Смысловые цвета — нижние (тёмные) тона значков настроек Telegram: на белом
      верхние пастельные тона как текст не читаются. Значки модулей (--c-*) —
-     ровно цвета значков Telegram. */
-  --green:#3f9a32;--orange:#c2751f;--purple:#956ac3;--red:#d14a59;--blue:#387dca;--teal:#3f8fa6;--purple-light:#b16de8;
+     ровно цвета значков Telegram.
+     Зелёный и оранжевый здесь темнее своих тонов у Telegram, и не на глаз:
+     смысловой цвет стоит не на белом, а на подложке своего же оттенка
+     (`--bg-*-16`), а внутри подкрашенной строки — на ней же дважды. Прежние
+     #3f9a32 и #c2751f давали там 2,84:1, то есть надпись плашки «🟢 Активен»
+     не читалась. Порог тот же, что у обхода (3:1), и считается по настоящим
+     парам «фон + текст» из этого же CSS: tests/test_theme_contrast.py. */
+  --green:#37862c;--orange:#a9661b;--purple:#956ac3;--red:#d14a59;--blue:#387dca;--teal:#3f8fa6;--purple-light:#b16de8;
   --c-teal:#5db5c9;--c-blue:#4b9ee4;--c-violet:#b16de8;--c-amber:#e19f3e;
   --c-rose:#df595a;--c-emerald:#6fc256;--c-cyan:#5db5c9;--c-indigo:#557eea;--c-pink:#d14a59;
 }
@@ -661,7 +673,12 @@ div[style*="background:var(--bg2)"]{border:1px solid var(--border)}
 /* Заголовок раздела, под которым ничего нет, — висячая строка. Пока в
    следующем за ним блоке пусто, заголовок не показываем. */
 .sec:has(+ *:empty){display:none}
-.li{padding:9px 14px;display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--sep);transition:background .12s}
+/* Строка списка бывает не `div`, а `button` (строка-открывашка должна
+   жаться с клавиатуры). У `button` свой фон от браузера: в тёмной теме
+   это серый #6b6b6b, и вся строка выезжала серой плашкой, а подпись на
+   ней давала 1,38:1. Сброс живёт здесь, у самой `.li`, а не в разметке
+   каждой открывашки: иначе он забывается ровно там, где не смотрят. */
+.li{padding:9px 14px;display:flex;align-items:center;gap:10px;background:transparent;color:inherit;font:inherit;text-align:start;border:0;border-bottom:1px solid var(--sep);transition:background .12s}
 .li:last-child{border-bottom:none}
 .li.tap{cursor:pointer}
 .li.tap:active{background:rgba(var(--fg-rgb),.04)}
@@ -775,18 +792,17 @@ div[style*="background:var(--bg2)"]{border:1px solid var(--border)}
 .btn-p:active{box-shadow:0 1px 5px rgba(0,0,0,.24),inset 0 1px 0 rgba(255,255,255,.10)}
 .btn-s{background:var(--bg3);color:var(--text);border:1px solid var(--border-strong)}
 .btn-s:active{background:rgba(var(--fg-rgb),.06)}
-.btn-g{background:rgba(52,211,153,.12);color:var(--green)}
-.btn-r{background:rgba(248,113,113,.12);color:var(--red)}
-.btn-o{background:rgba(251,191,36,.12);color:var(--orange)}
-.btn-t{background:var(--accent-soft);color:var(--accent)}
-.btn-d{background:rgba(248,113,113,.12);color:var(--red)}
+/* Смысловые кнопки объявлены ниже, через `--bg-*-16`. Те же пять правил с
+   вручную вписанными rgba стояли и здесь, выше по файлу, то есть были мертвы
+   целиком: при равной силе побеждает последнее. Мёртвое правило опаснее
+   отсутствующего — по нему сверяют цвет, а на экране другой. */
 
 /* ─── Badge ──────────────────────────────────────────────────── */
 .badge{display:inline-block;font-size:var(--fs-xs);font-weight:600;padding:2px 7px;border-radius:16px;white-space:nowrap;max-width:44vw;overflow:hidden;text-overflow:ellipsis;vertical-align:middle;line-height:1.45}
 .b-gr{background:var(--bg-green-16);color:var(--green)}
 .b-bl{background:var(--bg-blue-16);color:var(--blue)}
 .b-or{background:var(--bg-yellow-16);color:var(--orange)}
-.b-gy{background:rgba(107,125,148,.14);color:var(--hint)}
+.b-gy{background:rgba(107,125,148,.14);color:var(--hint-strong)}
 .b-rd{background:var(--bg-red-16);color:var(--red)}
 .b-pu{background:var(--bg-purple-16);color:var(--purple)}
 
@@ -1579,7 +1595,10 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
 .resource-actions-trigger[hidden]{display:none}
 .resource-actions summary{display:list-item;align-content:center}
 @media(pointer:coarse){.resource-actions{margin:auto auto max(12px,env(safe-area-inset-bottom))}}
-.crm-client-row{width:100%;border:0;border-bottom:1px solid var(--sep);color:var(--text);font:inherit;text-align:left;cursor:pointer;min-height:60px;background:transparent}
+/* Сброс кнопочного вида и нижняя черта приходят из `.li`: эта строка —
+   `<button class="li crm-client-row">`, и повтор здесь только расходился
+   бы с ней. Своё у строки клиента — высота и курсор (класса `tap` нет). */
+.crm-client-row{width:100%;cursor:pointer;min-height:60px}
 .crm-client-row:last-child{border-bottom:0}
 .crm-client-row:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .crm-client-card{padding:12px 16px 22px}
@@ -18546,16 +18565,6 @@ async function openGpDetail(planId, planName, more = false) {
   }
 }
 
-function gpMembershipCard(m) {
-  if (!m) return '';
-  const state = m.unavailable_check ? 'Не удалось проверить связи. Откройте план заново.' :
-    `В экосистеме: ${num(m.linked)} · Без связи: ${num(m.missing)}` +
-    (m.unavailable ? ` · Недоступно в каталоге: ${num(m.unavailable)}` : '');
-  return '<div class="card"><strong>Ресурсы в экосистеме</strong><p role="status">' + state + '</p>' +
-    (m.shared ? '<p class="hint">Связи общей экосистемы проверяются вручную.</p>' :
-      m.missing && /^[a-f0-9]{64}$/.test(m.revision) ?
-      `<button class="btn btn-s" style="min-height:44px" onclick="gpRestoreMembership(this,'${m.revision}',${Number(m.missing)})">Связать готовые ресурсы</button>` : '') + '</div>';
-}
 
 const GP_ROLE_LABELS = {
   news:'📰 Новости', chat:'💬 Чат', jobs:'💼 Работа', afisha:'🎭 Афиша',
