@@ -9,13 +9,15 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from services.mini_app_auth import make_token
+from tests.isolated_migrated_pg import migrated_local_dsn as migrated_local_dsn
 
 DSN = os.getenv("INFRAGRAM_TEST_DSN")
 OWNER, OTHER = 82639001, 82639002
 pytestmark = pytest.mark.skipif(not DSN, reason="нужен PostgreSQL")
 
 
-def test_repair_preserves_targets_and_is_serialized_with_first_launch(monkeypatch):
+@pytest.mark.asyncio
+async def test_repair_preserves_targets_and_is_serialized_with_first_launch(monkeypatch, migrated_local_dsn):
     from services import mini_app_api, operation_bus
 
     secret = "123456:synthetic-geo-repair"
@@ -24,7 +26,9 @@ def test_repair_preserves_targets_and_is_serialized_with_first_launch(monkeypatc
     monkeypatch.setattr(operation_bus, "_enforce_immunity", AsyncMock())
 
     async def scenario():
-        async with asyncpg.create_pool(DSN, min_size=3, max_size=12) as pool:
+        # This scenario deliberately leaves its accepted operation pending. A
+        # disposable database keeps it out of other tests' global worker claims.
+        async with asyncpg.create_pool(migrated_local_dsn, min_size=3, max_size=12) as pool:
             async def eco(name, owner=OWNER, state="active"):
                 return await pool.fetchval(
                     "INSERT INTO ecosystems(owner_id,name,status) VALUES($1,$2,$3) RETURNING id",
@@ -100,7 +104,7 @@ def test_repair_preserves_targets_and_is_serialized_with_first_launch(monkeypatc
                 assert state["ecosystem_destination"] is None and not state["ecosystem_unavailable"]
                 assert await pool.fetchval("SELECT count(*) FROM operation_queue WHERE owner_id=$1", OWNER) == 1
                 print("retained_targets=500 repair_requests_after_loss=6 launch_before_confirm=0 launch_after_confirm=1")
-    asyncio.run(scenario())
+    await scenario()
 
 
 def test_geo_destination_search_reaches_old_exact_id_and_never_returns_foreign_or_archived(monkeypatch):

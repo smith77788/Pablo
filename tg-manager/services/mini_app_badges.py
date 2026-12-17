@@ -102,10 +102,32 @@ async def running_op(pool, uid: int) -> tuple[dict | None, bool]:
     }, False
 
 
+# Все счётчики одним запросом. Прод 14–17.12.2026: значки отвечали с p50
+# 1,4 с — пять последовательных COUNT по отдельности, каждый ждёт соединение
+# из пула в момент открытия приложения. Один круг вместо пяти; если запрос
+# целиком упал (нет таблицы на старом стенде), считаем по одному, как раньше,
+# чтобы упавший счётчик оставался нулём, а не ронял остальные.
+_ALL_COUNTS_SQL = "SELECT " + ", ".join(
+    f"({sql.strip()}) AS {key}" for key, sql in _COUNTS.items())
+
+
+async def _counts_at_once(pool, uid: int) -> dict | None:
+    try:
+        row = await pool.fetchrow(_ALL_COUNTS_SQL, uid)
+    except Exception as exc:
+        log.debug("badges: общий запрос не прошёл uid=%s: %s", uid, str(exc)[:120])
+        return None
+    if row is None:
+        return None
+    return {key: int(row[key] or 0) for key in _COUNTS}
+
+
 async def collect(pool, uid: int) -> dict:
     """Счётчики для таббара. Упавший счётчик — ноль, а не упавший ответ."""
-    out: dict = {}
+    out: dict = await _counts_at_once(pool, uid) or {}
     for key, sql in _COUNTS.items():
+        if key in out:
+            continue
         try:
             out[key] = int(await pool.fetchval(sql, uid) or 0)
         except Exception as exc:
