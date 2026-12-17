@@ -54,6 +54,14 @@ async def _exec_bulk_update_profile(
         err_list: list[str] = []
         attempt = 0
 
+        # Идемпотентность продолжения. Пауза, мягкая остановка и подхват
+        # другим процессом запускают исполнителя заново, и без журнала целей он
+        # снова менял профиль аккаунтам, которые уже изменил: лишние вызовы в
+        # счёт лимитов Telegram, а у username ещё и риск FloodWait на часы
+        # (сценарий 4 на двойнике Telegram: вызовов [3, 2, 1, 1] вместо
+        # [1, 1, 1, 1]). Ключ журнала тот же, что у bulk_set_profile: acc#<id>.
+        _already = await _w.completed_targets(pool, op_id)
+
         for i, acc in enumerate(accounts):
             if await _w._is_cancelled(pool, op_id):
                 return {
@@ -69,6 +77,13 @@ async def _exec_bulk_update_profile(
             # уже уходили (жалоба владельца: публикация/«Каналы (about)» падали).
             label = _html.escape(str(acc.get("first_name") or acc.get("phone") or acc["id"]))
             actual_value = f"{value}{i + 1}" if field == "username" else value
+            _key = f"acc#{acc['id']}"
+            if _key in _already:
+                ok_list.append(f"✅ {label}: уже обновлён")
+                await _w._safe_execute(
+                    pool, "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
+                continue
+            _errors_before = len(err_list)
 
             try:
                 if field == "username":
@@ -114,6 +129,16 @@ async def _exec_bulk_update_profile(
             except Exception as e:
                 err_list.append(f"❌ {label}: {str(e)[:50]}")
 
+            if len(err_list) == _errors_before:
+                await _w._journal_done(pool, op_id, i + 1, _key, None, int(acc["id"]))
+            else:
+                await _w._journal_write(
+                    pool,
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) "
+                    "VALUES($1,$2,$3,'error',$4,$5)",
+                    op_id, i + 1, _key, err_list[-1][:200], int(acc["id"]),
+                    log_ctx=f" op={op_id}", where="bulk_update_profile",
+                )
             await _w._safe_execute(
                     pool,"UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
 

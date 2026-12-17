@@ -309,11 +309,6 @@ async def test_scenario_4_pause_resume_and_executor_restart_mid_operation(
     assert (st["revive_count"] or 0) == 0, st
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "Дефект (передан B, COORDINATION.md Q → B): bulk_update_profile не ведёт журнал "
-    "целей — после паузы и после перезапуска исполнителя проход начинается заново и "
-    "повторно шлёт изменение уже изменённым аккаунтам. Когда починят — тест станет "
-    "XPASS и упадёт: снимите отметку xfail."))
 @pytest.mark.asyncio
 async def test_scenario_4_no_account_is_changed_twice(
         migrated_local_dsn, monkeypatch, double, owner):
