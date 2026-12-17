@@ -106,6 +106,7 @@ class _Failure:
     error: str | None
     attrs: dict
     times: int | None  # None — всегда
+    after: int = 0     # сколько вызовов пропустить успешными до первого отказа
 
 
 @dataclass
@@ -123,10 +124,12 @@ class FakeAccount:
     connects: int = 0
     holds: dict[str, list["Hold"]] = field(default_factory=dict)
 
-    def fail(self, what: str, error: str | None, *, times: int | None = None, **attrs) -> "FakeAccount":
+    def fail(self, what: str, error: str | None, *, times: int | None = None, after: int = 0,
+             **attrs) -> "FakeAccount":
         """`what` — метод клиента (connect, get_me, send_message…) или имя запроса.
-        error=None и what='connect' — подвисание до тайм-аута вызывающего."""
-        self.failures.setdefault(what, []).append(_Failure(error, attrs, times))
+        error=None и what='connect' — подвисание до тайм-аута вызывающего.
+        after=N — первые N таких вызовов проходят, отказ начинается с N+1-го."""
+        self.failures.setdefault(what, []).append(_Failure(error, attrs, times, after))
         return self
 
     def hold(self, what: str) -> "Hold":
@@ -139,6 +142,9 @@ class FakeAccount:
     def _maybe_fail(self, what: str):
         for f in self.failures.get(what, []):
             if f.times is not None and f.times <= 0:
+                continue
+            if f.after > 0:
+                f.after -= 1
                 continue
             if f.times is not None:
                 f.times -= 1
@@ -277,6 +283,11 @@ class FakeTelegramClient:
     async def get_input_entity(self, entity):
         return await self.get_entity(entity)
 
+    async def get_dialogs(self, *a, **k):
+        acc = await self._gate("get_dialogs")
+        acc.calls.append(("get_dialogs", dict(k)))
+        return []
+
     async def send_message(self, entity, message="", **kwargs):
         acc = await self._gate("send_message")
         acc.calls.append(("send_message", {"entity": entity, "message": message, **kwargs}))
@@ -310,6 +321,10 @@ class TelegramDouble:
         self._user_ids = itertools.count(7_700_000_001)
         self._saved: list[tuple[Any, str, Any]] = []
         self._finder = None
+        # Приглашения: кто в каком чате (по порядку добавления) и кого
+        # Telegram не добавляет из-за приватности.
+        self.members: dict[int, list[int]] = {}
+        self.privacy: set[int] = set()
 
     # ── аккаунты и сущности ───────────────────────────────────────────────
     def account(self, phone: str, **kw) -> FakeAccount:
@@ -327,12 +342,25 @@ class TelegramDouble:
     def by_phone(self, phone: str) -> FakeAccount:
         return next(a for a in self.accounts.values() if a.phone == phone)
 
-    def channel(self, username: str, *, title: str = "Канал") -> Any:
+    def channel(self, username: str, *, title: str = "Канал", megagroup: bool = False) -> Any:
         ch = tl_type("Channel")(id=next(self._ids), username=username.lstrip("@"),
-                                title=title, broadcast=True, megagroup=False, access_hash=1)
+                                title=title, broadcast=not megagroup, megagroup=megagroup,
+                                access_hash=1)
         self.entities[username.lstrip("@").lower()] = ch
         self.entities[ch.id] = ch
+        self.members.setdefault(ch.id, [])
         return ch
+
+    def person(self, username: str, *, privacy: bool = False) -> Any:
+        """Синтетический человек, которого можно пригласить. privacy=True —
+        Telegram не добавит его (настройки приватности): придёт в missing_invitees."""
+        u = tl_type("User")(id=next(self._user_ids), username=username.lstrip("@"),
+                            first_name=username.lstrip("@"), bot=False, access_hash=1)
+        self.entities[username.lstrip("@").lower()] = u
+        self.entities[u.id] = u
+        if privacy:
+            self.privacy.add(u.id)
+        return u
 
     def resolve(self, entity):
         if isinstance(entity, TLObject):
@@ -357,6 +385,25 @@ class TelegramDouble:
         self.entities[ch.id] = ch
         self.created_channels.append(ch)
         return tl_type("Updates")(updates=[], users=[], chats=[ch])
+
+    def _on_InviteToChannelRequest(self, acc: FakeAccount, p: dict):
+        """Как Telegram с 2024 года: один запрос на весь батч; кого добавить
+        нельзя (приватность) — в missing_invitees, остальные добавлены. Уже
+        состоящий в чате не добавляется второй раз и не считается отказом."""
+        ch = p.get("channel")
+        # Продукт может передать и сам канал, и его InputChannel из кэша.
+        ch_id = getattr(ch, "id", None) or getattr(ch, "channel_id", None)
+        members = self.members.setdefault(int(ch_id or 0), [])
+        missing = []
+        for u in p.get("users") or []:
+            uid = int(getattr(u, "id", 0) or 0)
+            if uid in self.privacy:
+                missing.append(tl_type("MissingInvitee")(user_id=uid, premium_would_allow_invite=False,
+                                                         premium_required_for_pm=False))
+            elif uid not in members:
+                members.append(uid)
+        return tl_type("InvitedUsers")(updates=tl_type("Updates")(updates=[], users=[], chats=[ch]),
+                                       missing_invitees=missing)
 
     def _on_UpdateUsernameRequest(self, acc: FakeAccount, p: dict):
         acc.username = p.get("username") or (p.get("_args") or [None])[0]
