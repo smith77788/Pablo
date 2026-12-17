@@ -539,10 +539,6 @@ async def test_scenario_3_invite_per_row_results_then_retry_only_the_remainder(
     assert double.unknown == [], double.unknown
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "Дефект для B (R3): у массового инвайта журнал пишет причину своими словами "
-    "(«нет в Telegram», «missing_invitee», «peer flood»), а outcome_codes их не узнаёт — "
-    "все три читаются как «Ошибка», фильтр и повтор по коду не отличают их"))
 @pytest.mark.asyncio
 async def test_scenario_3_journal_gives_each_failed_target_its_reason_code(
         migrated_local_dsn, monkeypatch, double, owner):
