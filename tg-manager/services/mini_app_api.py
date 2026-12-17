@@ -10560,10 +10560,11 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
-        row = await _safe_fetchrow(pool,
-            "SELECT code, total_clicks FROM platform_referral_codes WHERE user_id=$1", uid)
-        count = await _safe_count(pool,
-            "SELECT COUNT(*) FROM platform_referrals WHERE referrer_id=$1", uid)
+        row, count = await asyncio.gather(
+            _safe_fetchrow(pool,
+                "SELECT code, total_clicks FROM platform_referral_codes WHERE user_id=$1", uid),
+            _safe_count(pool,
+                "SELECT COUNT(*) FROM platform_referrals WHERE referrer_id=$1", uid))
         return _json_resp({
             "code": row["code"] if row else None,
             "total_clicks": row["total_clicks"] if row else 0,
