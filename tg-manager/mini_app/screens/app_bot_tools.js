@@ -361,39 +361,6 @@ function startCampaignFromCohort(key) {
   toast(`📨 Пишем группе «${seg.label}» — введите текст`);
 }
 
-// ── Bot Note ────────────────────────────────────────────────────
-// Повтор после сбоя вызывает ИМЕННО загрузку: открывашка заново сбрасывает
-// состояние экрана. (Прежде здесь стояло «push() положил бы экран в стек
-// дважды» — это больше не так: push() игнорирует повтор того же верхнего id.)
-async function _botNoteLoad(botId) {
-  NOTE_BOT_ID = botId;
-  const my = ++_noteReq;
-  const ta = document.getElementById('noteText');
-  const err = document.getElementById('noteErr');
-  err.textContent = '';
-  ta.value = '';
-  // Поле под замком, пока текст не пришёл, — печатать не во что затирать.
-  ta.readOnly = true;
-  ta.dataset.loaded = '';
-  ta.placeholder = 'Загрузка заметки…';
-  try {
-    const d = await api('/api/miniapp/bot/'+botId+'/note');
-    if (my !== _noteReq) return;   // поле уже про другого бота
-    ta.value = d.note||'';
-    ta.readOnly = false;
-    ta.dataset.loaded = '1';
-    ta.placeholder = 'Например: продажи, тест, клиент X...';
-  } catch(e) {
-    if (my !== _noteReq) return;
-    // Поле остаётся закрытым: сохранить сейчас — значит затереть заметку,
-    // которой мы так и не увидели.
-    ta.placeholder = 'Заметка не загрузилась';
-    err.innerHTML = esc(errRu(e,'Не удалось загрузить заметку'))
-      + ' <span style="color:var(--accent);cursor:pointer;text-decoration:underline" '
-      + `onclick="_botNoteLoad(${Number(botId)})">↺ Повторить</span>`;
-  }
-}
-
 // ── Bot Commands ────────────────────────────────────────────────
 function openCmdModal() {
   document.getElementById('cmdName').value='';
@@ -429,6 +396,7 @@ async function saveCmd() {
 // имя бота уходит вторым аргументом, и подставлять его в разметку опасно —
 // в именах ботов бывают кавычки.
 function bstatsGo(where) {
+  if (!botStatsViewActive() || !window._bstatsLast) return;
   const id = BSTATS_BOT_ID, name = BSTATS_BOT_NAME;
   if (!id) return;
   if (where === 'subs') return openBotSubs(id, name);
@@ -980,8 +948,8 @@ async function delBoostPreset(i, _el) {
 
 // ── Новые пользователи ──────────────────────────────────────────
 // Экспорт CSV — открываем ссылку с токеном в внешнем браузере (надёжно в TMA)
-async function exportCSV(path) {
-  await openTicketLink(path, '✅ Файл открывается для скачивания…');
+async function exportCSV(path, origin) {
+  await openTicketLink(path, '✅ Файл открывается для скачивания…', origin);
 }
 
 function _withTicket(path, ticket) {
@@ -991,45 +959,64 @@ function _withTicket(path, ticket) {
 // Открыть ссылку с пропуском во внешнем браузере. Telegram разрешает openLink
 // только в ответ на касание, а пропуск приходит запросом — касание к этому
 // моменту может «остыть». Тогда спрашиваем ещё раз: нажатие «Да» — новое касание.
-async function openTicketLink(path, okMsg) {
+// Пропуск для выгрузки из конкретного экрана: запрос привязан к сеансу этого
+// экрана и не переигрывает вход после смены сеанса.
+async function _originTicket(path, origin) {
+  const d = await _apiRaw('/api/miniapp/url_ticket', {method:'POST',
+    body: JSON.stringify({path: path.split('?')[0]}), ...origin});
+  if (!d || !d.ticket) throw new Error('Не удалось получить ссылку');
+  return d.ticket;
+}
+async function openTicketLink(path, okMsg, origin) {
+  const active=origin?.editorActive || (()=>true);
+  if(!active())return;
   let url;
-  try { url = location.origin + _withTicket(path, await urlTicket(path)); }
-  catch(e) { toast('⚠️ ' + errRu(e, 'Не удалось подготовить файл')); return; }
+  try { url = location.origin + _withTicket(path, await (origin ? _originTicket(path, origin) : urlTicket(path))); }
+  catch(e) { if(active())toast('⚠️ ' + errRu(e, 'Не удалось подготовить файл')); return; }
   const open = () => {
+    if(!active())return;
     try { tg.openLink(url, {try_instant_view:false}); }
     catch(_) { window.open(url, '_blank'); }
   };
   try { open(); }
   catch(_) {
-    if (!await askConfirm('Файл готов. Открыть?')) return;
+    if (!active() || !await askConfirm('Файл готов. Открыть?')) return;
     open();
   }
-  if (okMsg) toast(okMsg);
+  if (okMsg&&active()) toast(okMsg);
 }
 
 async function exportOpsCSV() {
-  if (OPS_TOTAL > OPS_EXPORT_CAP) {
-    const ok = await askConfirm(`В истории ${num(OPS_TOTAL)} операций, а в файл `
-      + `уйдут последние ${num(OPS_EXPORT_CAP)}. Остальные в выгрузку не попадут. `
-      + `Скачать?`);
-    if (!ok) return;
+  const project=OPS_PROJECT_ID, scope=_editorAuth(), revision=STACK_REV, epoch=OPS_EXPORT_EPOCH;
+  const active=()=>!!scope?.token&&!!scope.proof&&scope.proof===_deviceProof&&
+    scope===_editorAuth()&&revision===STACK_REV&&epoch===OPS_EXPORT_EPOCH&&
+    STACK.at(-1)==='s-ops'&&project===OPS_PROJECT_ID;
+  if(!active())return;
+  const key='operation-export:'+revision+':'+epoch;
+  if(scope.pending.has(key))return;
+  // Keep only one request for this view. The generic POST deduper keys
+  // tickets by path, so it cannot distinguish old from new project views.
+  const claim={};
+  scope.pending.set(key,claim);
+  try {
+    if (OPS_TOTAL > OPS_EXPORT_CAP) {
+      const ok = await askConfirm(`В истории ${num(OPS_TOTAL)} операций, а в файл `
+        + `уйдут последние ${num(OPS_EXPORT_CAP)}. Остальные в выгрузку не попадут. `
+        + `Скачать?`);
+      if (!ok) return;
+    }
+    if(!active())return;
+    // Download the whole owned history slice, not the rendered list page.
+    // Only a current owned project can request bounded latest-target evidence.
+    await exportCSV('/api/miniapp/operations/export' + (project ? '?project_id='+encodeURIComponent(project)+'&target_counts=1' : ''),
+              {editorScope:scope,editorActive:active});
+  } finally {
+    if(scope.pending.get(key)===claim)scope.pending.delete(key);
   }
-  // Выгрузку делает БЭКЕНД (/api/miniapp/operations/export): он отдаёт до
-  // 50 000 последних операций владельца со всеми полями.
-  //
-  // Раньше эта кнопка собирала CSV из РАЗМЕТКИ экрана: querySelectorAll по
-  // #opsList. Отсюда три беды, и ни одна не выглядела как ошибка. Первая: в
-  // файл попадало только то, что уже дорисовано на экране, то есть одна
-  // страница списка, а не история. Вторая: три колонки из шести — ID,
-  // «Создана» и «Прогресс» — писались пустыми строками ВСЕГДА, а в «Канал»
-  // уезжал подзаголовок строки. Третья: ни всего/сделано, ни числа ошибок, ни
-  // времени завершения в разметке нет вовсе, хотя бэкенд их отдаёт. Владелец
-  // получал файл с правильной шапкой и почти пустым телом — это хуже отказа,
-  // потому что по такому отчёту принимают решения.
-  exportCSV('/api/miniapp/operations/export' + (OPS_PROJECT_ID ? '?project_id='+OPS_PROJECT_ID : ''));
 }
 
 function nuSwitch(which) {
+  subscriberFeedRevision++;
   const onBots = which==='bots';
   document.getElementById('nuTabBots').classList.toggle('on', onBots);
   document.getElementById('nuTabPlat').classList.toggle('on', !onBots);
@@ -1040,12 +1027,32 @@ function nuSwitch(which) {
 
 // «Показать ещё» на ленте подписчиков: экран уже открыт, поэтому повторно
 // push() делать нельзя — иначе в стеке появится второй такой же экран.
-async function openSubscriberCard(botId, userId) {
+async function openSubscriberCard(botId, userId, origin) {
+  const host=origin?.closest('#bsList,#newUsersList'), screen=host?.closest('.screen');
+  const scope=_editorAuth(), nav=STACK_REV, feed=subscriberFeedRevision;
+  const valid=id=>Number.isSafeInteger(id)&&id>0;
+  if(!host||!valid(botId)||!valid(userId)||!scope?.token||!scope.proof||scope.proof!==_deviceProof||
+     subscriberListScopes.get(host)!==scope) return;
+  const attached=()=>origin.isConnected&&host.contains(origin)&&screen?.classList.contains('show')&&
+    nav===STACK_REV&&subscriberListScopes.get(host)===scope&&_editorAuth()===scope&&scope.proof===_deviceProof&&
+    (host.id==='bsList'?Number(BS_BOT_ID)===botId:feed===subscriberFeedRevision&&document.getElementById('nuTabBots')?.classList.contains('on'));
+  if(!attached()) return;
+  const key=botId+':'+userId;
+  if(subscriberOpen?.key===key&&subscriberOpen.active()) return;
+  const ticket={key}, active=()=>subscriberOpen===ticket&&attached();
+  ticket.active=active; subscriberOpen=ticket;
   try {
-    const r = await api('/api/miniapp/bot_user/contact', {method:'POST',
-      body: JSON.stringify({bot_id: botId, user_id: userId})});
-    if (r && r.contact_id) openContactDetail(r.contact_id);
-  } catch(e) { toast('⚠️ ' + errRu(e, 'Не удалось открыть карточку')); }
+    const r=await api('/api/miniapp/bot_user/contact',{method:'POST',editorScope:scope,editorActive:attached,
+      body:JSON.stringify({bot_id:botId,user_id:userId})});
+    if(!active()) return;
+    if(r?.ok===true&&typeof r.contact_id==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(r.contact_id))
+      openContactDetail(r.contact_id);
+    else toast('⚠️ Не удалось подтвердить карточку');
+  } catch(e) {
+    if(active()) toast('⚠️ '+errRu(e,'Не удалось открыть карточку'));
+  } finally {
+    if(subscriberOpen===ticket) subscriberOpen=null;
+  }
 }
 
 async function openNewUsersMore() { NU_OFFSET = NU_ROWS.length; await openNewUsers(true); }
@@ -1063,11 +1070,19 @@ async function openNewUsers(keep, days) {
       ? ('Люди, написавшие вашим ботам за ' + NU_DAYS + ' дней. Обновляется сам.')
       : 'Пользователи, написавшие вашим ботам. Список обновляется сам.';
   }
-  if (!keep) txt('newUsersList','<div class="spin-wrap"><div class="spin"></div></div>');
+  const host=document.getElementById('newUsersList'), scope=_editorAuth(), nav=STACK_REV, load=++subscriberFeedLoad;
+  if (!keep) { subscriberListScopes.delete(host); txt('newUsersList','<div class="spin-wrap"><div class="spin"></div></div>'); }
+  const active=()=>nav===STACK_REV&&load===subscriberFeedLoad&&_editorAuth()===scope&&
+    scope?.token&&scope.proof&&scope.proof===_deviceProof&&document.getElementById('s-newusers')?.classList.contains('show');
+  if(!active()||(keep&&subscriberListScopes.get(host)!==scope)) {
+    if(!keep) txt('newUsersList',invalidResourceNotice('Сеанс изменился. Откройте список заново.'));
+    return;
+  }
   // Подписчики ботов
   try {
     const d = await api('/api/miniapp/new_users?limit=100&offset='+NU_OFFSET
-                        + (NU_DAYS > 0 ? '&days='+NU_DAYS : ''));
+                        + (NU_DAYS > 0 ? '&days='+NU_DAYS : ''),{editorScope:scope,editorActive:active});
+    if(!active()) return;
     const _page = listOf(d,'users');
     NU_ROWS = NU_OFFSET ? NU_ROWS.concat(_page) : _page;
     const us = NU_ROWS;
@@ -1077,7 +1092,7 @@ async function openNewUsers(keep, days) {
       const nm = u.first_name || (u.username?'@'+u.username:'Пользователь '+u.user_id);
       // Строка — дверь к человеку: карточка контакта (CRM, сделка, история).
       // Раньше подписчик был тупиком — нажать было нечего.
-      const tap = u.bot_id ? ` style="cursor:pointer" role="button" tabindex="0" onclick="openSubscriberCard(${Number(u.bot_id)},${Number(u.user_id)})"` : '';
+      const tap = u.bot_id ? ` style="cursor:pointer" role="button" tabindex="0" onclick="openSubscriberCard(${Number(u.bot_id)},${Number(u.user_id)},this)"` : '';
       // Один человек — одна строка; если он писал нескольким ботам, показываем
       // «через N ботов» вместо повтора его же в списке.
       const via = (u.bot_count && u.bot_count > 1)
@@ -1092,10 +1107,16 @@ async function openNewUsers(keep, days) {
         ${u.bot_id?'<div class="row-right"><span class="chev">›</span></div>':''}
       </div>`;
     }).join('') + moreBtn(us.length, nuTotal, 'openNewUsersMore()'));
-  } catch(e) { txt('newUsersList', empty('⚠️','Ошибка',errRu(e), {label:'↺ Повторить',fn:retryCall('openNewUsers', keep, NU_DAYS)})); }
+    subscriberListScopes.set(host,scope);
+  } catch(e) {
+    if(!active()) return;
+    if(keep) { toast('⚠️ '+errRu(e,'Не удалось догрузить подписчиков')); return; }
+    txt('newUsersList', empty('⚠️','Ошибка',errRu(e), {label:'↺ Повторить',fn:retryCall('openNewUsers', false, NU_DAYS)}));
+  }
   // Проверяем доступ к ленте платформы (только админ) — показываем вкладку, если есть
   try {
-    const p = await api('/api/miniapp/platform_users');
+    const p = await api('/api/miniapp/platform_users',{editorScope:scope,editorActive:active});
+    if(!active()) return;
     _platUsersCache = p;
     document.getElementById('nuTabPlat').style.display='';
   } catch(_) { /* не админ — вкладка скрыта */ }
@@ -1600,4 +1621,65 @@ async function applySeoAll() {
   } catch(e) {
     toast('⚠️ '+errRu(e,'Ошибка'));
   }
+}
+
+function renderSetterAvatars() {
+  const urls = _setterAvatarList();
+  txt('setterAvatarThumbs', urls.slice(0,50).map((u,i)=>
+    `<div style="position:relative"><img src="${esc(u)}" alt="" loading="lazy" style="width:52px;height:52px;border-radius:50%;object-fit:cover;background:var(--bg2)" onerror="this.style.opacity=.3"><span style="position:absolute;right:-2px;bottom:-2px;font-size:var(--fs-xs);background:var(--bg2);border-radius:8px;padding:0 4px">${i+1}</span></div>`
+  ).join('') + (urls.length ? `<div class="field-note" style="width:100%">${num(urls.length)} ${plural(urls.length,'фото','фото','фото')} в наборе</div>` : ''));
+}
+
+function selectSetterOp(op) {
+  SETTER_OP = op;
+  ['name','avatar','username','2fa','privacy','cleanup'].forEach(o=>{
+    const btn = document.getElementById('setterTab-'+o);
+    if (btn) btn.className = o===op ? 'btn btn-p' : 'btn btn-s';
+  });
+  const show = (id, on) => { const el = document.getElementById(id); if (el) el.style.display = on ? '' : 'none'; };
+  show('setterNameFields', op==='name');
+  show('setterAvatarFields', op==='avatar');
+  show('setterUsernameFields', op==='username');
+  show('setter2faFields', op==='2fa');
+  show('setterPrivacyFields', op==='privacy');
+  show('setterCleanupFields', op==='cleanup');
+  // Предпросмотр есть только у того, что раскрывается по шаблону.
+  show('setterPreviewWrap', op==='name' || op==='username');
+  txt('setterPreview', '');
+  if (op==='avatar') renderSetterAvatars();
+}
+
+function boostRateNote() {
+  const note = document.getElementById('boostRateNote');
+  const rate = Math.max(1, Math.min(120000, parseInt(document.getElementById('boostRate')?.value) || 3));
+  const n = parseInt(document.getElementById('boostStartsPerAcc')?.value) || 5;
+  if (!note) return;
+  // Интервал между /start — в миллисекундах (не в секундах).
+  const gapMs = 60000 / rate;
+  const totalMs = n <= 1 ? 0 : (n - 1) * gapMs;
+  const fmtMs = (ms) => ms < 1 ? ms.toFixed(3) + ' мс'
+    : ms < 1000 ? Math.round(ms * 10) / 10 + ' мс'
+    : (Math.round(ms / 100) / 10) + ' с';
+  note.textContent = n <= 1
+    ? `1 /start сразу. Интервал ${fmtMs(gapMs)} между /start. Все аккаунты — одновременно.`
+    : `${n} стартов · интервал ${fmtMs(gapMs)} · около ${fmtMs(totalMs)} с аккаунта. Все выбранные аккаунты работают одновременно.`;
+}
+
+function renderBoostPresets() {
+  const row = document.getElementById('boostPresetRow'); if (!row) return;
+  const ICO = {views:'👁', reactions:'❤', stories:'📖', subscribers:'👥', bot_starts:'🚀'};
+  row.innerHTML = _boostPresets().map((p, i) =>
+    `<span class="preset-chip" role="button" tabindex="0" onclick="useBoostPreset(${i})">${ICO[p.type]||'🚀'} ${esc(p.name)}</span>`
+    + `<span class="preset-chip" role="button" tabindex="0" aria-label="Удалить набор" title="Удалить набор" onclick="delBoostPreset(${i}, this)">✕</span>`).join('')
+    + '<span class="preset-chip" role="button" tabindex="0" onclick="saveBoostPreset()">💾 Сохранить набор</span>';
+}
+
+function _boostApply(snap) {
+  if (!snap || !snap.type) return;
+  boostSetType(snap.type);
+  Object.entries(snap.fields || {}).forEach(([id, v]) => {
+    const el = document.getElementById(id); if (el && v != null) el.value = v;
+  });
+  if (Array.isArray(snap.emojis)) { BOOST_EMOJI_PICK.clear(); snap.emojis.forEach(e => BOOST_EMOJI_PICK.add(e)); }
+  if (snap.type === 'reactions') boostRenderEmoji();
 }

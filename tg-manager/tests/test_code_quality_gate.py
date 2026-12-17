@@ -147,6 +147,12 @@ def test_getenv_is_allowed_where_settings_live():
     assert gate.check_new_code("deploy/scripts/tool.py", src, {2}) == []
     assert _rules(gate.check_new_code("services/x.py", src, {2})) == ["os.getenv вне config.py"]
 
+    # Real merge hooks may emit repo-qualified paths even for identical staged blobs.
+    assert gate.check_new_code("tg-manager/tests/test_x.py", src, {2}) == []
+    assert gate.check_new_code("tg-manager/config.py", src, {2}) == []
+    assert _rules(gate.check_new_code("tg-manager/services/x.py", src, {2})) == ["os.getenv вне config.py"]
+    assert _rules(gate.check_new_code("other/tests/test_x.py", src, {2})) == ["os.getenv вне config.py"]
+
 
 def test_markers_inside_strings_are_not_comments():
     src = 'import re\nRX = re.compile(r"#.*TODO")\nMSG = "os.getenv is banned"\n'

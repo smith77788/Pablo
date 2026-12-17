@@ -376,3 +376,333 @@ for (const width of [320,390]) {
     assert.deepEqual(writes,[]);
   });
 }
+
+for (const width of [320,390]) {
+  test(`${width}px: search keeps the in-flight bot page visible and does not steal focus`,async t=>{
+    const {p,next,reads,writes}=await fixture(t,width,false);
+    const initial=bots('Fixture Alpha',45,3);
+    await (await next()).reply(initial);
+    await list(p).getByText('Fixture Alpha',{exact:true}).waitFor({state:'attached'});
+    await enterBots(p,next,initial);
+    const query=p.locator('#botSearch'), pager=p.locator('#botLoadMore');
+    await pager.getByRole('button',{name:/Загрузить ещё/}).click();
+    const delayed=await next();
+    assert.equal(delayed.offset,'1');
+    await query.fill('Beta');
+    await list(p).getByText('Ничего не найдено',{exact:true}).waitFor();
+    const status=pager.getByRole('status');
+    assert.equal(await status.count(),1,'search replaced active page status with an inert button');
+    assert.equal(await pager.getByRole('button').count(),0);
+    await p.evaluate(()=>loadMoreBots());
+    assert.deepEqual(reads,[]);
+    await delayed.reply(bots('Fixture Beta',46,3));
+    await list(p).getByText('Fixture Beta',{exact:true}).waitFor();
+    assert.equal(await query.evaluate(el=>el===document.activeElement),true);
+    assert.equal(await status.count(),0);
+    await pager.getByRole('button',{name:/Загрузить ещё/}).click();
+    const failing=await next();
+    assert.equal(failing.offset,'2');
+    await query.fill('Gamma');
+    await list(p).getByText('Ничего не найдено',{exact:true}).waitFor();
+    assert.equal(await status.count(),1);
+    await failing.reply({error:'Fixture outage'},503);
+    // The shared GET helper already makes two bounded transport retries.
+    // Keep the same busy state through both, then require an explicit retry.
+    for (let attempt=0;attempt<2;attempt++) {
+      const transportRetry=await next();
+      assert.equal(transportRetry.offset,'2');
+      assert.equal(await status.count(),1);
+      assert.equal(await pager.getByRole('button').count(),0);
+      await transportRetry.reply({error:'Fixture outage'},503);
+    }
+    const retry=pager.getByRole('button',{name:/Повторить загрузку/});
+    await retry.waitFor();
+    assert.equal(await query.evaluate(el=>el===document.activeElement),true);
+    const notice=p.locator('#toast.show .toast-x');
+    if(await notice.isVisible()) await notice.click();
+    await retry.click();
+    const sameOffset=await next();
+    assert.equal(sameOffset.offset,'2');
+    await sameOffset.reply(bots('Fixture Gamma',47,3));
+    await list(p).getByText('Fixture Gamma',{exact:true}).waitFor();
+    assert.equal(await pager.getByRole('button').count(),0);
+    assert.deepEqual(writes,[]);
+  });
+}
+
+
+for (const width of [320,390]) for (const retirement of ['proof','navigation','left-and-returned','none']) {
+  test(`${width}px explicit bot removal confirm is bound to its originating view (${retirement})`,async t=>{
+    const {p,next}=await fixture(t,width,false);
+    const initial={...bots('Fixture selected bot',45),resource_menu:true};
+    await(await next()).reply(initial);
+    await list(p).getByText('Fixture selected bot',{exact:true}).waitFor({state:'attached'});
+    await enterBots(p,next,initial);
+    const blocked=[];
+    await p.route('**/api/miniapp/bots/bulk_delete', async route=>{
+      blocked.push(route.request().postDataJSON());
+      await route.fulfill({status:409,json:{error:'Synthetic test: no mutation'}});
+    });
+    await p.evaluate(()=>{tg.showConfirm=(_text,answer)=>{window.fixtureAnswerRemoval=answer;};});
+    await p.locator('#botSelToggle').click();
+    await list(p).getByText('Fixture selected bot',{exact:true}).click();
+    const sel=p.locator('#botSelBar');
+    await sel.getByRole('button',{name:/Действия/}).click();
+    await p.locator('#resourceActionsMore summary').click();
+    await p.locator('#resourceActions').getByRole('button',{name:'Убрать ботов из Infragram'}).click();
+    await p.waitForFunction(()=>typeof window.fixtureAnswerRemoval==='function');
+    const boundary=retirement==='none'?p.waitForResponse(r=>r.url().endsWith('/bulk_delete')&&r.status()===409):null;
+    await p.evaluate(retirement=>{
+      if(retirement==='proof'){tg.initData='fixture-new-proof';TK='fixture-bound-b';_deviceProof=_editorProof();}
+      if(retirement==='navigation')goTab('home');
+      if(retirement==='left-and-returned'){goTab('home');goTab('bots');}
+      window.fixtureAnswerRemoval(true);
+    },retirement);
+    if(retirement==='none'){
+      await boundary;
+      assert.deepEqual(blocked,[{bot_ids:[45]}]);
+    } else {
+      await p.waitForTimeout(150);
+      assert.deepEqual(blocked,[],'retired confirmation must never reach even the stopped synthetic call');
+    }
+  });
+}
+
+for (const width of [320,390]) test(`${width}px distinct proved views never share the same synthetic removal response`,async t=>{
+  const {p,next}=await fixture(t,width,false);
+  const first={...bots('Fixture old view',45),resource_menu:true};
+  await(await next()).reply(first);
+  await enterBots(p,next,first);
+  const requests=[];
+  await p.route('**/api/miniapp/bots/bulk_delete', route=>new Promise(resolve=>{
+    requests.push({auth:route.request().headers().authorization, body:route.request().postDataJSON(),
+      reply:async json=>{await route.fulfill({status:200,json});resolve();}});
+  }));
+  const select=async label=>{
+    await p.locator('#botSelToggle').click();
+    await list(p).getByText(label,{exact:true}).click();
+  };
+  const ask=async()=>{
+    await p.evaluate(()=>{window.fixtureAnswerRemoval=null;tg.showConfirm=(_text,answer)=>{window.fixtureAnswerRemoval=answer;};});
+    await p.locator('#botSelBar').getByRole('button',{name:/Действия/}).click();
+    await p.locator('#resourceActionsMore summary').click();
+    await p.locator('#resourceActions').getByRole('button',{name:'Убрать ботов из Infragram'}).click();
+    await p.waitForFunction(()=>typeof window.fixtureAnswerRemoval==='function');
+  };
+  const waitCount=async n=>{
+    for(let i=0;i<150&&requests.length<n;i++)await new Promise(r=>setTimeout(r,10));
+    assert.equal(requests.length,n);
+  };
+  await select('Fixture old view');
+  await ask();
+  await p.evaluate(()=>{window.fixtureAnswerRemoval(true);window.fixtureAnswerRemoval(true);});
+  await waitCount(1);
+  await p.evaluate(()=>{
+    tg.initData='fixture-new-proof';
+    TK='fixture-bound-b'; _deviceProof=_editorProof();window.verifiedCatalogue=loadBots();
+  });
+  await (await next()).reply({...bots('Fixture new view',45),resource_menu:true});
+  await p.evaluate(()=>window.verifiedCatalogue);
+  await select('Fixture new view');
+  await ask();
+  await p.evaluate(()=>window.fixtureAnswerRemoval(true));
+  try {
+    await waitCount(2);
+    assert.deepEqual(requests.map(r=>[r.auth,r.body]),[
+      ['Bearer fixture-initial',{bot_ids:[45]}],['Bearer fixture-bound-b',{bot_ids:[45]}],
+    ]);
+  } finally {
+    for(const [i,request] of requests.entries())await request.reply(i===0?{deleted:7,requested:7}:{deleted:1,requested:1});
+  }
+  await p.getByText(/Удалено: 1 из 1/).waitFor();
+  assert.equal(await p.getByText(/Удалено: 7 из 7/).count(),0);
+  await (await next()).reply(bots('Fixture refreshed view',46));
+});
+
+for (const width of [320,390]) for (const retirement of ['proof','left-and-returned','none']) {
+  test(`${width}px catalogue cleanup confirmation cannot authorize a retired view (${retirement})`,async t=>{
+    const {p,next}=await fixture(t,width,false);
+    const initial=bots('Fixture cleanup catalogue',45);
+    await(await next()).reply(initial);
+    await list(p).getByText('Fixture cleanup catalogue',{exact:true}).waitFor({state:'attached'});
+    await enterBots(p,next,initial);
+    const seen=[];
+    await p.route('**/api/miniapp/bots/cleanup_dead', async route=>{
+      seen.push({body:route.request().postDataJSON(),auth:route.request().headers().authorization});
+      await route.fulfill({status:409,json:{error:'Synthetic cleanup: no mutation'}});
+    });
+    await p.evaluate(()=>{tg.showConfirm=(_text,answer)=>{window.fixtureAnswerCleanup=answer;};});
+    await p.locator('#botCleanupBtn').click();
+    await p.waitForFunction(()=>typeof window.fixtureAnswerCleanup==='function');
+    const boundary=retirement==='none'?
+      p.waitForResponse(r=>r.url().endsWith('/cleanup_dead')&&r.status()===409):null;
+    await p.evaluate(retirement=>{
+      if(retirement==='proof'){tg.initData='fixture-proof-next';TK='fixture-b-bound';_deviceProof=_editorProof();}
+      if(retirement==='left-and-returned'){goTab('home');goTab('bots');}
+      window.fixtureAnswerCleanup(true);
+    },retirement);
+    if(boundary){
+      await boundary;
+      assert.deepEqual(seen,[{auth:'Bearer fixture-initial',body:{}}]);
+    } else {
+      await p.waitForTimeout(150);
+      assert.deepEqual(seen,[]);
+    }
+  });
+}
+
+for (const width of [320,390]) test(`${width}px late cleanup receipt neither reuses nor unlocks a new proved view`,async t=>{
+  const {p,next}=await fixture(t,width,false);
+  const first=bots('Fixture cleanup A',45);
+  await(await next()).reply(first);
+  await enterBots(p,next,first);
+  const requests=[];
+  await p.route('**/api/miniapp/bots/cleanup_dead',route=>new Promise(resolve=>{
+    requests.push({auth:route.request().headers().authorization,reply:async json=>{
+      await route.fulfill({status:200,json});resolve();
+    }});
+  }));
+  const button=p.locator('#botCleanupBtn');
+  const confirm=async()=>{
+    await p.evaluate(()=>{window.fixtureAnswerCleanup=null;tg.showConfirm=(_t,answer)=>{window.fixtureAnswerCleanup=answer;};});
+    await button.click();
+    await p.waitForFunction(()=>typeof window.fixtureAnswerCleanup==='function');
+    await p.evaluate(()=>{window.fixtureAnswerCleanup(true);window.fixtureAnswerCleanup(true);});
+  };
+  const count=async n=>{
+    for(let i=0;i<150&&requests.length<n;i++)await new Promise(r=>setTimeout(r,10));
+    assert.equal(requests.length,n);
+  };
+  await confirm();
+  await count(1);
+  assert.ok(await button.isDisabled());
+  await p.evaluate(()=>{
+    tg.initData='fixture-proof-next';TK='fixture-b-bound';_deviceProof=_editorProof();
+    window.fixtureCatalogueB=loadBots();
+  });
+  await (await next()).reply(bots('Fixture cleanup B',45));
+  await p.evaluate(()=>window.fixtureCatalogueB);
+  assert.ok(await button.isEnabled(),'old loader must not disable the new proved view');
+  await confirm();
+  await count(2);
+  assert.deepEqual(requests.map(x=>x.auth),['Bearer fixture-initial','Bearer fixture-b-bound']);
+  await requests[0].reply({checked:7,deleted:7});
+  await p.waitForTimeout(100);
+  assert.ok(await button.isDisabled(),'late receipt must not unlock the second request');
+  assert.equal(await p.getByText(/удалено мёртвых: 7/).count(),0);
+  await requests[1].reply({checked:3,deleted:2,unknown:1,changed_since_check:1});
+  await p.getByText(/удалено мёртвых: 2 · не ответили: 1 · изменились за время проверки: 1/).waitFor();
+  await (await next()).reply(bots('Fixture cleanup updated',46));
+  await list(p).getByText('Fixture cleanup updated',{exact:true}).waitFor();
+  assert.ok(await button.isEnabled());
+});
+
+for (const width of [320,390]) test(`${width}px catalogue cleanup cannot duplicate its admitted same-view request after navigation`,async t=>{
+  const {p,next}=await fixture(t,width,false);
+  const ready=bots('Fixture same scope cleanup',45);
+  await(await next()).reply(ready);
+  await enterBots(p,next,ready);
+  const requests=[];
+  await p.route('**/api/miniapp/bots/cleanup_dead',route=>new Promise(resolve=>{
+    requests.push(async json=>{await route.fulfill({status:200,json});resolve();});
+  }));
+  const button=p.locator('#botCleanupBtn');
+  await p.evaluate(()=>{tg.showConfirm=(_t,answer)=>{window.fixtureAnswerCleanup=answer;};});
+  const confirm=async()=>{
+    await p.waitForFunction(()=>typeof window.fixtureAnswerCleanup==='function');
+    await p.evaluate(()=>{const cb=window.fixtureAnswerCleanup;window.fixtureAnswerCleanup=null;cb(true);});
+  };
+  const count=async n=>{
+    for(let i=0;i<150&&requests.length<n;i++)await new Promise(r=>setTimeout(r,10));
+    assert.equal(requests.length,n);
+  };
+  await button.click();
+  await confirm();await count(1);
+  await p.evaluate(()=>{goTab('home');goTab('bots');});
+  await button.click();
+  // In this offline fixture a broken implementation can offer a second
+  // native callback. Accept it only to prove exact denied transport count.
+  await p.evaluate(()=>{if(window.fixtureAnswerCleanup){
+    const cb=window.fixtureAnswerCleanup;window.fixtureAnswerCleanup=null;cb(true);
+  }});
+  await p.waitForTimeout(100);
+  await p.getByText('Дождитесь результата предыдущего действия с ботами.').waitFor();
+  assert.equal(requests.length,1,'retiring the visible prompt must not retire the admitted-request latch');
+  const arrived=p.waitForResponse(r=>r.url().endsWith('/cleanup_dead'));
+  await requests[0]({checked:4});
+  await arrived;
+  await p.waitForTimeout(40);
+  assert.equal(await p.getByText(/Проверено: 4/).count(),0);
+  await button.click();
+  await confirm(); await count(2);
+  await requests[1]({checked:2,deleted:1});
+  await p.getByText(/Проверено: 2 · удалено мёртвых: 1/).waitFor();
+  await (await next()).reply(ready);
+  await p.waitForFunction(()=>!document.getElementById('botCleanupBtn')?.disabled);
+});
+
+for(const width of [320,390])test(`${width}px discovered bot management follows its exact visible origin`,async t=>{
+  const {p,next,writes}=await fixture(t,width,false);
+  const ready=bots('Owned fixture bot',45);
+  await(await next()).reply(ready);
+  await enterBots(p,next,ready);
+  const finds=[];
+  await p.route('**/api/miniapp/bots/discovered?*',route=>route.fulfill({json:{
+    bots:[{username:'fixture_owned_bot',connected:true}],total:1,connected:1,
+  }}));
+  await p.route('**/api/miniapp/find?*',route=>new Promise(resolve=>{
+    const req=route.request(),q=new URL(req.url()).searchParams;
+    assert.equal(req.method(),'GET');
+    assert.equal(q.get('scope'),'own_bots');assert.equal(q.get('q'),'fixture_owned_bot');assert.equal(q.get('exact'),'1');
+    finds.push(async(json,status=200)=>{await route.fulfill({status,json});resolve();});
+  }));
+  const open=async()=>{
+    await p.evaluate(()=>showDiscoveredBots());
+    await p.getByRole('button',{name:/Управление/}).waitFor();
+  };
+  await open();
+  await p.evaluate(()=>{
+    window.fixtureCards=[];window.fixtureToasts=[];
+    openBot=id=>window.fixtureCards.push(String(id));
+    toast=content=>window.fixtureToasts.push(String(content));
+    const lookup=openBotByUsername;
+    openBotByUsername=(...args)=>(window.fixtureFindFinished=lookup(...args));
+  });
+  const click=async n=>{
+    await p.getByRole('button',{name:/Управление/}).click();
+    for(let i=0;i<200&&finds.length<n;i++)await new Promise(r=>setTimeout(r,10));
+    assert.equal(finds.length,n);
+    return finds[n-1];
+  };
+  const response={items:[{id:'45'}],page:{total:1}};
+  const late=await click(1);
+  await p.evaluate(()=>back());
+  await late(response);
+  await p.evaluate(()=>window.fixtureFindFinished);
+  assert.deepEqual(await p.evaluate(()=>window.fixtureCards),[],'Back must not open late bot');
+  assert.deepEqual(await p.evaluate(()=>window.fixtureToasts),[]);
+  await open();
+  const staleFailure=await click(2);
+  await p.evaluate(()=>back());
+  await open();
+  await staleFailure({error:'Fixture source unavailable'},500);
+  await p.evaluate(()=>window.fixtureFindFinished);
+  assert.deepEqual(await p.evaluate(()=>window.fixtureToasts),[],'reopened list must not show stale error');
+  const replaced=await click(3);
+  await p.evaluate(()=>{const button=document.querySelector('#foundBotsList button');button.replaceWith(button.cloneNode(true));});
+  await replaced(response);
+  await p.evaluate(()=>window.fixtureFindFinished);
+  assert.deepEqual(await p.evaluate(()=>window.fixtureCards),[],'repainted button cannot open late bot');
+  const current=await click(4);
+  await current(response);
+  await p.evaluate(()=>window.fixtureFindFinished);
+  assert.deepEqual(await p.evaluate(()=>window.fixtureCards),['45'],'active owned exact match opens same bot');
+  const proofChanged=await click(5);
+  const before=await p.evaluate(()=>TK);
+  await p.evaluate(()=>{tg.initData='fixture-new-proof';});
+  await proofChanged(response);
+  await p.evaluate(()=>window.fixtureFindFinished);
+  assert.equal(await p.evaluate(()=>TK),before,'fixture changed the proof, not the bearer');
+  assert.deepEqual(await p.evaluate(()=>window.fixtureCards),['45'],'same bearer with different proof cannot open late result');
+  assert.deepEqual(writes,[]);
+});

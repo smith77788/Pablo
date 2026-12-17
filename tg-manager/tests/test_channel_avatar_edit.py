@@ -47,4 +47,7 @@ def test_ui_offers_avatar_with_picker():
     assert "id=\"ceAvatarPick\"" in _HTML
     assert "pickMediaInto('ceValue'" in _HTML
     # ceToggle ведёт себя по-особому для avatar (показывает загрузчик).
-    assert "op==='avatar'" in _HTML
+    # Функция живёт в screens/app_accounts.js, а не в index.html.
+    from tests.miniapp_source import js_function
+    toggle = js_function("ceToggle")
+    assert "op==='avatar'" in toggle and "ceAvatarPick" in toggle

@@ -10,7 +10,7 @@
 // ── Channels ────────────────────────────────────────────────────
 async function loadMoreChannels() {
   const generation = CH_GENERATION, scope = _chQuery(0), offset = CH_OFFSET;
-  if (CH_LOADED_SCOPE !== scope || CH_LOADING || offset >= CH_TOTAL) return;
+  if (CH_LOADED_SCOPE !== scope || CH_LOADING || CH_PAGING_INCOMPLETE || offset >= CH_TOTAL) return;
   CH_LOADING = true;
   const box = document.getElementById('chLoadMore');
   if (box) box.innerHTML = '<div class="spin-wrap" style="padding:8px"><div class="spin"></div></div>';
@@ -28,9 +28,17 @@ async function loadMoreChannels() {
     }
     else {
       const known = new Set(CUR_CHANNELS.map(c=>String(c.channel_id)));
-      more.forEach(c => { if (!known.has(String(c.channel_id))) CUR_CHANNELS.push(c); });
+      for (const c of more) {
+        const id = String(c.channel_id);
+        if (known.has(id)) CH_PAGING_INCOMPLETE = true;
+        else { known.add(id); CUR_CHANNELS.push(c); }
+      }
       CH_OFFSET += more.length;
-      if (d.total!=null) CH_TOTAL = d.total;
+      if (d.total!=null) {
+        // A changed count proves drift even when the next offset never overlaps.
+        if (d.total!==CH_TOTAL) CH_PAGING_INCOMPLETE = true;
+        CH_TOTAL = d.total;
+      }
     }
     txt('ch-cnt', 'Найдено: '+CH_TOTAL);
     renderChFilterChips();
@@ -846,4 +854,196 @@ async function sendBcast() {
     errEl.textContent='Ошибка: '+errRu(e); errEl.style.display='block';
     tg.HapticFeedback?.notificationOccurred('error');
   } finally { btn.disabled=false; btn.textContent='📢 Отправить'; }
+}
+
+// Сводка блокировок Telegram над списком каналов. Блокировка — отдельное
+// состояние: её ставит сверка по ответу Telegram о самом канале, это не пауза
+// владельца и не временная ошибка сети. Волна — когда за час упало сразу
+// несколько ресурсов: скорее сбой или пачка банов, чем поломка одного канала.
+function renderChBlocks(b) {
+  const el = document.getElementById('chBlocks');
+  if (!el) return;
+  const n = (b && b.blocked) || 0;
+  const w = b && b.wave;
+  if (!n && !w) { el.innerHTML = ''; return; }
+  let html = '';
+  if (w) {
+    const parts = [];
+    if (w.blocked_channels) parts.push(`${num(w.blocked_channels)} заблок.`);
+    if (w.lost_channels) parts.push(`${num(w.lost_channels)} недоступно`);
+    if (w.dead_bots) parts.push(`${num(w.dead_bots)} ${plural(w.dead_bots,'бот','бота','ботов')}`);
+    html += `<div class="card" style="border-left:3px solid var(--red,#e5484d);margin-bottom:8px;padding:10px 12px">
+      <div style="font-weight:600">🚨 Упало ${num(w.total)} ${plural(w.total,'ресурс','ресурса','ресурсов')} разом · ${ago(w.detected_at)}</div>
+      <div class="li-sub" style="margin-top:4px">${parts.join(' · ')}. Похоже на волну блокировок или сбой Telegram. Заблокированные выведены из автопостинга и рассылок и вернутся в работу сами, если Telegram снимет блокировку.</div>
+    </div>`;
+  }
+  if (n) {
+    html += `<div class="li-sub" style="margin:0 2px 8px">⛔️ Заблокировано Telegram сейчас: <b>${num(n)}</b> ${plural(n,'канал','канала','каналов')} — не участвуют в автопостинге и рассылках</div>`;
+  }
+  el.innerHTML = html;
+}
+
+function renderChFilterChips() {
+  const box = document.getElementById('chFilterChips');
+  if (!box) return;
+  // Счётчики приходят с сервера по ВСЕМ видимым каналам. Пока их нет (первый
+  // кадр), показываем загруженное — но как только приедут, цифра становится
+  // настоящей, а не «сколько успело загрузиться».
+  let by;
+  if (CH_COUNTS) {
+    by = {all:CH_COUNTS.all||0, channel:CH_COUNTS.channel||0, group:CH_COUNTS.group||0,
+          mine:CH_COUNTS.mine||0, foreign:CH_COUNTS.foreign||0};
+  } else {
+    by = {all:CUR_CHANNELS.length, channel:0, group:0, mine:0, foreign:0};
+    CUR_CHANNELS.forEach(c => {
+      if (c.type==='supergroup'||c.type==='group'||c.type==='chat') by.group++; else by.channel++;
+      if (c.role==='owner') by.mine++;
+      else if (c.role==='member') by.foreign++;
+    });
+  }
+  const defs = [['all','Все',by.all], ['mine','👑 Мои',by.mine],
+                ['channel','📡 Каналы',by.channel], ['group','💬 Группы',by.group],
+                ['foreign','👤 Чужие',by.foreign]];
+  // Активный срез показываем всегда, даже если в нём ноль: иначе чип, которым
+  // его снять, исчезает с экрана, и пустой список выглядит как «каналов нет».
+  const vis = defs.filter(([k,,n]) => k==='all' || n>0 || k===CH_FILTER);
+  if (vis.length <= 1) { box.style.display='none'; box.innerHTML=''; return; }
+  box.style.display='flex';
+  box.innerHTML = vis.map(([k,lbl,n]) =>
+    `<span class="lf-chip${CH_FILTER===k?' on':''}" role="button" tabindex="0" aria-pressed="${CH_FILTER===k}" onclick="filterChannels('${k}')">${lbl} ${n}</span>`).join('');
+}
+
+function updateChSelBar() {
+  const el = document.getElementById('chSelCount');
+  if (el) el.textContent = 'Выбрано: '+CH_SEL.size;
+}
+
+function _bcastShownTotal() {
+  // Под поиском «всего» — это найденное: сервер считает его тем же условием,
+  // что и выдачу. Иначе строка «показано 30 из 412» называла бы число, не
+  // имеющее отношения к тому, что на экране.
+  if (BCAST_FOUND != null) return BCAST_FOUND;
+  if (!BCAST_FILTER) return BCAST_TOTAL;
+  const c = BCAST_COUNTS || {};
+  return (c[BCAST_FILTER] != null) ? c[BCAST_FILTER] : BCAST_ROWS.length;
+}
+
+function renderBcastChips() {
+  const box = document.getElementById('bcastChips');
+  if (!box) return;
+  const c = BCAST_COUNTS || {};
+  const defs = [['', 'Все', BCAST_TOTAL]].concat(
+    Object.keys(c).sort().map(k => [k, stb(k)[1], c[k]]));
+  // Срез, за которым никого нет, не показываем: обещание без содержания.
+  const vis = defs.filter(([k,,n]) => k === '' || n > 0);
+  if (vis.length <= 2) { box.style.display='none'; box.innerHTML=''; return; }
+  box.style.display='flex';
+  box.innerHTML = vis.map(([k,lbl,n]) =>
+    `<span class="lf-chip${BCAST_FILTER===k?' on':''}" role="button" tabindex="0" aria-pressed="${BCAST_FILTER===k}" onclick="filterBcasts('${k}')">${esc(lbl)} ${String(Number(n||0))}</span>`).join('');
+}
+
+function renderBcastMore() {
+  const box = document.getElementById('bcastMore');
+  if (!box) return;
+  const t = _bcastShownTotal();
+  if (BCAST_ROWS.length >= t || !t) { box.innerHTML=''; return; }
+  box.innerHTML = `<button class="btn btn-s" style="width:100%;font-size:var(--fs-md);padding:10px" onclick="uxMoreGuard(this,()=>(loadMoreBcasts()))">Загрузить ещё · показано ${String(BCAST_ROWS.length)} из ${String(t)}</button>`;
+}
+
+async function loadBroadcasts() {
+  try {
+    // Действие в строке не должно схлопывать догруженную историю до страницы.
+    const want = Math.min(Math.max(BCAST_PAGE, BCAST_ROWS.length), 200);
+    const [bd, cd, fd] = await Promise.all([
+      api(_bcastQuery(0, want)),
+      api('/api/miniapp/campaigns'),
+      api('/api/miniapp/funnels?limit=30&offset=0'),
+    ]);
+    BCAST_ROWS = bd.broadcasts||[];
+    BCAST_TOTAL = (bd.total != null) ? bd.total : BCAST_ROWS.length;
+    BCAST_FOUND = (bd.q && bd.found != null) ? bd.found : null;
+    BCAST_COUNTS = bd.counts || {};
+    renderBcasts(BCAST_ROWS);
+    renderCmps(cd.campaigns||[]);
+    FUN_ROWS = fd.funnels||[];
+    FUN_PAGE = fd.page||null;
+    renderFuns();
+  } catch(e) {
+    txt('bcastList', errHtml(errRu(e),'loadBroadcasts()'));
+    txt('bcastChips',''); txt('bcastMore','');
+    txt('cmpList',''); txt('funList','');
+  }
+}
+
+function renderBcasts(items) {
+  const el = document.getElementById('bcastList');
+  const sec = document.getElementById('bcastSec');
+  if (sec) sec.textContent = BCAST_SEARCH
+    ? `Найдено · ${String(items.length)} из ${String(_bcastShownTotal())}`
+    : (BCAST_TOTAL
+        ? `Рассылки по ботам · ${String(items.length)} из ${String(_bcastShownTotal())}`
+        : 'Рассылки по ботам');
+  renderBcastChips();
+  if (!items.length) {
+    el.className='lst';
+    // Под активным срезом «рассылок нет» — неправда: они есть, просто не этого
+    // статуса, и предлагать создать новую здесь не то, что нужно человеку.
+    el.innerHTML = BCAST_SEARCH
+      ? empty('🔍','Ничего не найдено','По запросу «' + BCAST_SEARCH + '» рассылок нет' +
+              (BCAST_FILTER ? ' в этом срезе' : ''),
+              {label:'✖️ Сбросить поиск', fn:'resetBcastSearch()'})
+      : BCAST_FILTER
+      ? empty('🔍','По этому срезу пусто','Смените срез, чтобы увидеть остальные рассылки',
+              {label:'Показать все', fn:"filterBcasts('')"})
+      : empty('📢','Нет рассылок','Рассылка отправляет сообщение всем подписчикам бота',
+              {label:'➕ Создать рассылку', fn:'openBcastPick()'});
+    renderBcastMore(); return;
+  }
+  el.className = 'bc-table';
+  el.innerHTML = `<div class="bc-head"><span>Текст / Бот</span><span style="text-align:center">✓</span><span style="text-align:center">✕</span><span>Статус</span></div>`
+    + items.map(b=>{
+      const bn = b.bot_username?'@'+b.bot_username:'#'+b.bot_id;
+      const txt = (b.message_text||'').substring(0,26)+((b.message_text||'').length>26?'…':'');
+      const total = (b.sent_count||0)+(b.failed_count||0);
+      const pct = total>0?Math.round((b.sent_count||0)/total*100):0;
+      const [bc,bl]=stb(b.status);
+      return `<div class="bc-row">
+        <div style="overflow:hidden;min-width:0">
+          <div class="bc-cell" style="font-weight:500">${esc(txt)}</div>
+          <div style="font-size:var(--fs-xs);color:var(--hint);margin-top:1px">${esc(bn)}</div>
+          ${b.status_note?`<div class="bc-note">${esc(b.status_note)}</div>`:''}
+          ${b.status==='running'?`<div class="prog" style="width:80px;margin-top:3px"><div class="prog-fill" style="width:${pct}%"></div></div>`:''}
+        </div>
+        <div class="bc-num" style="color:var(--green)">${num(b.sent_count||0)}</div>
+        <div class="bc-num" style="color:var(--red)">${num(b.failed_count||0)}</div>
+        <div class="bc-cell" style="display:flex;align-items:center;gap:4px">
+          <span class="badge ${bc}">${bl}</span>
+          <span class="icon-btn sm" role="button" tabindex="0" aria-label="Повторить с правками" title="Повторить с правками" onclick="dupBcast(${b.id})">⧉</span>
+          ${(['done','failed','partial'].includes(b.status) && (b.failed_count||0)>0)
+            ? `<span class="icon-btn sm accent" role="button" tabindex="0" aria-label="Отправить недоставленным" title="Отправить недоставленным" onclick="resendBcast(${b.id})">↻</span>` : ''}
+        </div>
+      </div>`;
+    }).join('');
+  renderBcastMore();
+}
+
+function renderChLoadMore() {
+  const box = document.getElementById('chLoadMore');
+  if (!box) return;
+  if (CH_PAGING_INCOMPLETE) {
+    box.innerHTML = '<button class="btn btn-s" onclick="reloadChannels()">Список изменился · обновить</button>';
+    return;
+  }
+  const loaded = CUR_CHANNELS.length;
+  if (!loaded || CH_OFFSET >= CH_TOTAL) { box.innerHTML=''; return; }
+  const filtering = !!(CH_SEARCH || CH_FILTER !== 'all');
+  // Поиск и срез применяет сервер (_chQuery), и CH_TOTAL — это уже число
+  // НАЙДЕННЫХ по всем каналам. Прежняя подпись про поиск «по загруженным»
+  // осталась от поиска по загруженной странице и говорила неправду: будто
+  // остальные каналы не просмотрены и искать надо, догружая страницы.
+  const note = filtering
+    ? `Найдено ${CH_TOTAL} по всем каналам.`
+    : '';
+  box.innerHTML = (note ? `<div class="lst-more-note">${esc(note)}</div>` : '')
+    + `<button class="btn btn-s" onclick="uxMoreGuard(this,()=>(loadMoreChannels()))" style="width:100%;font-size:var(--fs-md);padding:10px">Загрузить ещё · показано ${loaded} из ${CH_TOTAL}</button>`;
 }

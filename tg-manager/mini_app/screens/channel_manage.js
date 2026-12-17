@@ -56,12 +56,29 @@ function _cmAfterBulk() {
   if (typeof CH_SEL_MODE !== 'undefined' && CH_SEL_MODE) toggleChSelMode();
 }
 
-// После завершения операции на сервере обновляем список и, если действие шло
-// из карточки удалённого канала, уходим из неё.
-function _cmRefreshAfter(ids, leaveCard) {
-  return () => {
-    if (leaveCard && typeof STACK !== 'undefined' && STACK[STACK.length - 1] === 's-chdetail') back();
-    if (typeof STACK !== 'undefined' && STACK[STACK.length - 1] === 's-channels') openChannels();
+// Запоздалый итог не должен закрыть другую карточку или сбросить новый выбор.
+function _cmCaptureView() {
+  const sid = STACK[STACK.length - 1], nav = STACK_REV, auth = _editorAuth();
+  const card = _chCardSeq, generation = CH_GENERATION;
+  let selection = CH_SELECTION_REV;
+  const current = () => auth === _editorAuth() && nav === STACK_REV
+    && STACK[STACK.length - 1] === sid && document.getElementById(sid)?.classList.contains('show')
+    && (sid === 's-chdetail' ? card === _chCardSeq :
+      sid === 's-channels' && generation === CH_GENERATION && selection === CH_SELECTION_REV);
+  return {
+    current,
+    clearSelection() {
+      if (sid !== 's-channels' || !current()) return;
+      _cmAfterBulk();
+      selection = CH_SELECTION_REV;
+    },
+    refresh(leaveCard) {
+      return () => {
+        if (!current() || document.querySelector('dialog[open], .mbg.show')) return;
+        if (leaveCard && sid === 's-chdetail') back();
+        if (STACK[STACK.length - 1] === 's-channels') openChannels();
+      };
+    },
   };
 }
 
@@ -137,15 +154,15 @@ async function submitChDestructive() {
     if (mode === 'custom' && !(n > 0)) { if (errEl) errEl.textContent = 'Укажите, сколько последних постов удалить'; return; }
     extra.clear_limit = n || 0;
   }
-  const ids = _cmIds.slice(), op = _cmOp;
+  const ids = _cmIds.slice(), op = _cmOp, view = _cmCaptureView();
   const btn = document.getElementById('cmBtn'); if (btn) { btn.disabled = true; btn.textContent = 'Ставлю в очередь…'; }
   try {
     const r = await _cmSubmit(op, ids, extra);
-    closeModal('mo-ch-destructive');
+    if (view.current() && document.getElementById('cmBtn') === btn) closeModal('mo-ch-destructive');
     const label = op === 'delete' ? 'Удаление в Telegram' : 'Очистка постов';
     toast(`⏳ ${label}: ${_cmWhat(ids)} — в очереди`);
-    _cmAfterBulk();
-    if (r && r.op_id) pollOpResult(r.op_id, label, _cmRefreshAfter(ids, op === 'delete'));
+    view.clearSelection();
+    if (r && r.op_id) pollOpResult(r.op_id, label, view.refresh(op === 'delete'));
   } catch (e) {
     if (errEl) errEl.textContent = errRu(e, 'Ошибка');
     if (btn) { btn.disabled = false; btn.textContent = op === 'delete' ? '💥 Удалить навсегда' : '🧹 Удалить посты'; }
@@ -156,12 +173,13 @@ async function submitChDestructive() {
 async function runChLeave(ids) {
   ids = _cmIdsNorm(ids);
   if (!ids.length) { toast('Выберите хотя бы один канал'); return; }
+  const view = _cmCaptureView();
   if (!await askConfirm(`Выйти аккаунтом из ${_cmWhat(ids)}?\n\nСам канал в Telegram продолжит жить, но управлять им отсюда будет нельзя — из Infragram он тоже уйдёт. Если аккаунт — создатель, канал останется без владельца в списке; чтобы удалить его совсем, используйте «💥 Удалить в Telegram».`)) return;
   try {
     const r = await _cmSubmit('leave', ids, {});
     toast(`⏳ Выход из ${_cmWhat(ids)} — в очереди`);
-    _cmAfterBulk();
-    if (r && r.op_id) pollOpResult(r.op_id, 'Выход из каналов', _cmRefreshAfter(ids, true));
+    view.clearSelection();
+    if (r && r.op_id) pollOpResult(r.op_id, 'Выход из каналов', view.refresh(true));
   } catch (e) { toast('⚠️ ' + (errRu(e, 'Ошибка'))); }
 }
 
@@ -591,7 +609,7 @@ function openChannelDescriptionPlan() {
   function syncSelection() {
     find('selected-count').textContent = `Выбрано ${chosen.size} из 50`;
     selection.innerHTML = chosen.size ? [...chosen].map(([id, title]) =>
-      `<li><label class="chk-row"><input type="checkbox" checked value="${id}"><span>${esc(title)} · ${id}</span></label></li>`).join('')
+      `<li><label class="chk-row tap-label"><input type="checkbox" checked value="${id}"><span>${esc(title)} · ${id}</span></label></li>`).join('')
       : '<li>Ничего не выбрано.</li>';
     for (const input of list.querySelectorAll('input')) {
       input.checked = chosen.has(input.value);
@@ -624,7 +642,7 @@ function openChannelDescriptionPlan() {
       }
       pageLength = data.items.length;
       list.innerHTML = [...rows].map(([id,title]) =>
-        `<li><label class="chk-row"><input type="checkbox" value="${id}"><span>${esc(title)} · ${id}</span></label></li>`).join('');
+        `<li><label class="chk-row tap-label"><input type="checkbox" value="${id}"><span>${esc(title)} · ${id}</span></label></li>`).join('');
       syncSelection();
       sourceStatus.textContent = rows.size ? `На странице: ${rows.size}. Выбор сохраняется при поиске.` : 'Каналы по этому запросу не найдены.';
       prev.hidden = offset === 0;
@@ -766,7 +784,7 @@ function openChannelDescriptionPlan() {
     area.innerHTML = `
       <h3>Сохранить цель отдельно от Telegram</h3>
       <p data-plan-save="scope"></p>
-      <label class="chk-row"><input type="checkbox" data-plan-save="confirm"> Подтверждаю сохранение только в Infragram</label>
+      <label class="chk-row tap-label"><input type="checkbox" data-plan-save="confirm"> Подтверждаю сохранение только в Infragram</label>
       <button type="button" class="btn btn-s" data-plan-save="button" disabled>Сохранить цель в Infragram (не менять Telegram)</button>
       <p data-plan-save="receipt" role="status" tabindex="-1"></p>`;
     result.append(area);

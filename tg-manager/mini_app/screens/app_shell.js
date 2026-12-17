@@ -320,7 +320,16 @@ function modTab(mod, key) {
   const m = SCREEN_MODULES[mod];
   const t = m && m.tabs.find(x => x.key === key);
   if (!t) return;
-  const top = STACK[STACK.length - 1];
+  const visit=++_moduleTabVisit, top = STACK[STACK.length - 1];
+  if (mod==='factory' && top==='s-botfactory' && t.sid==='s-chanfactory') {
+    const origin=document.getElementById(top), rev=STACK_REV, tab=CUR, auth=_editorAuth();
+    const current=()=>visit===_moduleTabVisit && STACK.at(-1)===top && STACK_REV===rev &&
+      CUR===tab && auth===_editorAuth() && origin?.classList.contains('show');
+    // Only replace the previous tab once the destination code is loaded.
+    return openChannelFactory(key==='groups', {current, beforeOpen:()=>{
+      STACK.pop();origin.classList.remove('show');
+    }});
+  }
   if (top !== t.sid && m.tabs.some(x => x.sid === top)) {
     STACK.pop();
     document.getElementById(top)?.classList.remove('show');
@@ -1405,13 +1414,23 @@ async function saveAutoReply() {
   } finally { btn.disabled=false; btn.textContent='💾 Сохранить'; }
 }
 
-async function toggleFunnel(id, el) {
-  const wasOn = el.classList.contains('on');
-  el.classList.toggle('on',!wasOn); el.classList.toggle('off',wasOn);
-  try {
-    await api('/api/miniapp/funnel/'+id+'/toggle', {method:'PUT'});
-    toast(wasOn?'Воронка остановлена':'Воронка запущена');
-  } catch(e) {
-    el.classList.toggle('on',wasOn); el.classList.toggle('off',!wasOn); toast('⚠️ '+errRu(e,'Ошибка'));
+function toggleFunnel(id,el) {
+  const view=BOT_FUNNEL_VIEW, nav=STACK_REV;
+  const retained=()=>view?.ready&&view===BOT_FUNNEL_VIEW&&view.switches?.get(id)===el&&
+    el.isConnected&&STACK.includes('s-botfunnels')&&TK!==false&&view.scope===_editorAuth();
+  const active=()=>retained()&&nav===STACK_REV&&STACK.at(-1)==='s-botfunnels';
+  if(!el||el.disabled||!active())return;
+  return changeFunnelStatus(id,view.scope,active,retained,on=>paintBotFunnelSwitch(el,on),busy=>el.disabled=busy,el.getAttribute('role')!=='switch');
+}
+
+function _loadChannelFactoryDraft() {
+  if (window._cfDraft) return window._cfDraft;
+  if (!_cfDraftLoad) {
+    const path='/miniapp/channel_factory_draft.js';
+    // A failed module fetch can stay cached for its URL. Retrying is explicit.
+    _cfDraftLoad=import(_cfDraftRetry ? path+'?retry='+_cfDraftRetry : path).then(
+      module=>window._cfDraft=module, error=>{++_cfDraftRetry;throw error;}
+    ).finally(()=>{_cfDraftLoad=null;});
   }
+  return _cfDraftLoad;
 }

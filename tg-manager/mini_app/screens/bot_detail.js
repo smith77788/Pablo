@@ -31,7 +31,7 @@ async function openBot(botId) {
   const resourceMenu = prepareResourceCardMenu('bd-resource-menu', 'bot', expected);
   const b = valid && BOTS.find(x => catalogResourceId(x, 'bot') === expected);
   const name = b?(b.username?'@'+b.username:(b.first_name||'Бот #'+expected)):'Бот';
-  CUR_BOT = valid ? {id:botId, name} : null;
+  CUR_BOT = valid ? {id:botId, name, scope:session} : null;
   txt('bd-name', esc(name));
   txt('bd-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   push('s-botdetail');
@@ -59,8 +59,9 @@ async function openBot(botId) {
         <p>Подписчики: ${num(d.total_subscribers||0)}</p></div>`);
       return;
     }
-    txt('bd-body', buildBotDetail(d));
+    CUR_BOT.name = actual.username ? '@'+actual.username : (actual.first_name || 'Бот #'+expected);
     CUR_BOT.d = d;
+    txt('bd-body', buildBotDetail(d));
     resourceMenu(actual);
     modernizeIcons(document.getElementById('s-botdetail'));
   } catch(e) {
@@ -81,28 +82,75 @@ async function openBot(botId) {
 // Удаление (🗑) убирает бота из системы: из всех списков и из работы.
 // Раньше «убрать» и «выключить» писали один флаг, поэтому удалить бота было
 // нельзя вовсе — он всегда оставался в списке с кнопкой «Вернуть в работу».
-async function botPowerConfirm(botId, name, isActive) {
-  if (isActive) {
-    if (!await askConfirm(`Поставить бота ${name} на паузу?\n\nОн перестанет забирать обновления и не будет браться в работу. Подписчики, воронки и история сохранятся — вернуть можно здесь же кнопкой «Вернуть в работу».`)) return;
-  }
+const _botActionPending = new Set();
+
+function botActionOrigin(botId, trigger) {
+  const id = String(botId);
+  const screen = trigger?.closest('.screen');
+  const scope = _editorAuth(), revision = STACK_REV;
+  const here = STACK.at(-1) || 's-' + CUR;
+  const card = screen?.id === 's-botdetail' ? CUR_BOT : null;
+  const data = card?.d;
+  const active = () => Boolean(trigger?.isConnected && screen?.id === here &&
+    screen.classList.contains('show') && STACK_REV === revision && (STACK.at(-1) || 's-' + CUR) === here &&
+    _editorAuth() === scope && TK !== false &&
+    (here !== 's-botdetail' || (CUR_BOT === card && card?.scope === scope && card?.d === data && String(data?.bot?.bot_id) === id)));
+  if (!/^[1-9]\d{0,18}$/.test(id) || (id.length === 19 && id > '9223372036854775807') || !active()) return null;
+  return {id, screen, scope, active};
+}
+
+function _startBotAction(botId, origin) {
+  const id = String(botId);
+  if (origin?.id !== id || !origin.active() || _botActionPending.has(id)) return null;
+  _botActionPending.add(id);
+  let departed = false;
+  const changes = records => {
+    if (records.length && (!origin.screen.classList.contains('show') ||
+      records.some(row => !(row.oldValue || '').split(/\s+/).includes('show')))) departed = true;
+  };
+  const observer = new MutationObserver(changes);
+  observer.observe(origin.screen, {attributes:true, attributeFilter:['class'], attributeOldValue:true});
+  const active = () => {
+    changes(observer.takeRecords());
+    return !departed && origin.active();
+  };
+  return {scope:origin.scope, active, finish:() => {observer.disconnect(); _botActionPending.delete(id);}};
+}
+
+async function botPowerConfirm(botId, name, isActive, trigger, origin = botActionOrigin(botId, trigger)) {
+  const action = _startBotAction(botId, origin);
+  if (!action) return;
   try {
-    await api('/api/miniapp/bot/'+botId+'/toggle', {method:'PUT', body:JSON.stringify({active:!isActive})});
+    if (isActive) {
+      if (!await askConfirm(`Поставить бота ${name} на паузу?\n\nОн перестанет забирать обновления и не будет браться в работу. Подписчики, воронки и история сохранятся — вернуть можно здесь же кнопкой «Вернуть в работу».`)) return;
+    }
+    if (!action.active()) return;
+    await api('/api/miniapp/bot/'+botId+'/toggle', {method:'PUT', body:JSON.stringify({active:!isActive}),
+      editorScope:action.scope, editorActive:action.active});
+    if (!action.active()) return;
     toast(isActive ? '⏸ Бот на паузе — данные сохранены' : '🟢 Бот вернулся в работу');
     loadBots();
     if (document.getElementById('s-botdetail')?.classList.contains('show') &&
         String(CUR_BOT?.id) === String(botId)) openBot(botId);
-  } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
+  } catch(e) {
+    if (action.active()) toast('⚠️ '+errRu(e,'Ошибка'));
+  } finally {action.finish();}
 }
 
-async function botDeleteConfirm(botId, name) {
-  if (!await askConfirm(`Удалить бота ${name} из системы?\n\nОн пропадёт из всех списков и больше не будет браться в работу. Подписчики и история сохраняются в базе: чтобы вернуть бота, добавьте тот же токен заново.`)) return;
+async function botDeleteConfirm(botId, name, trigger, origin = botActionOrigin(botId, trigger)) {
+  const action = _startBotAction(botId, origin);
+  if (!action) return;
   try {
-    await api('/api/miniapp/bot/'+botId, {method:'DELETE'});
+    if (!await askConfirm(`Удалить бота ${name} из системы?\n\nОн пропадёт из всех списков и больше не будет браться в работу. Подписчики и история сохраняются в базе: чтобы вернуть бота, добавьте тот же токен заново.`) || !action.active()) return;
+    await api('/api/miniapp/bot/'+botId, {method:'DELETE', editorScope:action.scope, editorActive:action.active});
+    if (!action.active()) return;
     toast('🗑 Бот удалён из системы');
     if (document.getElementById('s-botdetail')?.classList.contains('show') &&
         String(CUR_BOT?.id) === String(botId)) back();
     loadBots();
-  } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
+  } catch(e) {
+    if (action.active()) toast('⚠️ '+errRu(e,'Ошибка'));
+  } finally {action.finish();}
 }
 
 function buildBotDetail(d) {
@@ -205,11 +253,11 @@ function buildBotDetail(d) {
     <div class="ui-resource-actions" role="group" aria-label="Основные действия бота">
       ${b.is_active
         ? `<button type="button" class="btn btn-p" onclick="openRelay(${bid},'${bnJs}')">💬 Входящие</button>`
-        : `<button type="button" class="btn btn-p" onclick="botPowerConfirm(${bid},'${bnJs}',false)">▶ Вернуть в работу</button>`}
+        : `<button type="button" class="btn btn-p" onclick="botPowerConfirm(${bid},'${bnJs}',false,this)">▶ Вернуть в работу</button>`}
       <button type="button" class="btn btn-s" onclick="openBotStats(${bid},'${bnJs}')">📊 Статистика</button>
       ${b.is_owned === true && b.is_active === true ? `
         <button type="button" class="btn btn-s" onclick="openBotProfile(${bid})">🎨 Профиль бота</button>
-        <button type="button" class="btn btn-s" onclick="openBotSettings(${Number(bid)})">⚙️ Настройки Telegram</button>` : ''}
+        <button type="button" class="btn btn-s" onclick="openBotCardSettings(${Number(bid)})">⚙️ Настройки Telegram</button>` : ''}
     </div>
     ${mgmtSections.map(section => {
       const tiles = section.tiles.filter(tile => !tile.requiresActive || b.is_active);
@@ -224,20 +272,34 @@ function buildBotDetail(d) {
     ${UI.resourceFold('Управление ботом', 'Пауза и удаление из системы', `
       <div class="ui-resource-grid">
         ${!b.is_active?`<button type="button" class="btn btn-s" onclick="openRelay(${bid},'${bnJs}')">💬 История входящих</button>`:''}
-        ${b.is_active?`<button type="button" class="btn btn-s" onclick="botPowerConfirm(${bid},'${bnJs}',true)">⏸ На паузу</button>`:''}
-        <button type="button" class="btn btn-d" onclick="botDeleteConfirm(${bid},'${bnJs}')" aria-label="Удалить бота">🗑 Удалить из системы</button>
+        ${b.is_active?`<button type="button" class="btn btn-s" onclick="botPowerConfirm(${bid},'${bnJs}',true,this)">⏸ На паузу</button>`:''}
+        <button type="button" class="btn btn-d" onclick="botDeleteConfirm(${bid},'${bnJs}',this)" aria-label="Удалить бота">🗑 Удалить из системы</button>
       </div>`)}
     <div style="height:16px"></div>`;
 }
 
 // ── Bot Funnels ────────────────────────────────────────
 async function openBotFunnels(botId, botName) {
+  const screen = 's-botfunnels', read = _botStartRead(screen, botId);
+  const session = _editorAuth();
+  const visible = () => _botScreenReads.get(screen) === read &&
+    document.getElementById(screen)?.classList.contains('show');
+  const active = () => visible() && TK !== false && session === _editorAuth();
+  const view = BOT_FUNNEL_VIEW = {botId, botName, active, scope:session, ready:false};
+  document.getElementById('bfCreate').disabled=true;
   txt('bf-name', 'Воронки · '+esc(botName));
   txt('bfList', '<div class="spin-wrap"><div class="spin"></div></div>');
   push('s-botfunnels');
   try {
-    const d = await api('/api/miniapp/bot/'+botId+'/funnels');
-    const fns = d.funnels||[];
+    const d = await api('/api/miniapp/bot/'+botId+'/funnels', {editorScope:session, editorActive:active});
+    if (!visible()) return;
+    if (!active()) throw new Error('Сеанс изменился');
+    if (!Array.isArray(d?.funnels)) throw new Error('Не удалось подтвердить список воронок.');
+    const fns = d.funnels, ids=new Set(fns.map(f=>f?.id));
+    if(ids.size!==fns.length||[...ids].some(id=>!Number.isInteger(id)||id<1||id>2147483647))
+      throw new Error('Ответ не совпал со списком воронок.');
+    view.ready=true;
+    document.getElementById('bfCreate').disabled=false;
     if (!fns.length) { txt('bfList', empty('🔄','Нет воронок','Воронка ведёт подписчика по шагам автоматически',
       {label:'➕ Создать воронку', fn:'openFunnelModal()'})); return; }
     txt('bfList', fns.map(f=>`<div class="li tap" onclick="openFunnelDetail(${f.id},'${escJs(f.name||'Воронка')}')">
@@ -247,11 +309,26 @@ async function openBotFunnels(botId, botName) {
         <div class="li-sub">Активных: ${num(f.active_subs||0)} · Завершено: ${num(f.total_subs||0)}</div>
       </div>
       <div class="li-right">
-        <div class="toggle ${f.is_active?'on':'off'}" onclick="event.stopPropagation();toggleFunnel(${f.id},this)"></div>
+        <button type="button" data-funnel-switch="${f.id}" onclick="event.stopPropagation();toggleFunnel(${f.id},this)"></button>
         <span class="chev">›</span>
       </div>
     </div>`).join(''));
-  } catch(e) { txt('bfList', errHtml(errRu(e), retryCall('openBotFunnels', botId, botName))); }
+    view.switches=new Map([...document.querySelectorAll('#bfList [data-funnel-switch]')].map(el=>[Number(el.dataset.funnelSwitch),el]));
+    view.uncertain=id=>paintBotFunnelSwitch(view.switches.get(id),null);
+    for(const f of fns){
+      const key='funnel-check:'+f.id;
+      if(typeof f.is_active!=='boolean')session.pending.set(key,true);
+      paintBotFunnelSwitch(view.switches.get(f.id),session.pending.has(key)?null:f.is_active);
+    }
+  } catch(e) {
+    if (!visible()) return;
+    if (!active()) {
+      txt('bf-name', 'Воронки');
+      txt('bfList', errHtml('Сеанс изменился. Откройте воронки заново из карточки бота.', null));
+      return;
+    }
+    txt('bfList', errHtml(errRu(e), retryCall('openBotFunnels', botId, botName)));
+  }
 }
 
 // Боты, СОЗДАННЫЕ через этот аккаунт (managed_bots.acc_id). Боты, добавленные по
@@ -453,7 +530,8 @@ async function submitBotProfile() {
 }
 
 async function openBotSubs(botId, botName, tag = '') {
-  _botStartRead('s-botsubs', botId);
+  _botStartRead('s-botsubs', botId).scope=_editorAuth();
+  subscriberListScopes.delete(document.getElementById('bsList'));
   BS_BOT_ID = botId;
   BS_OFFSET = 0;
   BS_TAG = (tag || '');
@@ -471,15 +549,18 @@ async function openBotSubs(botId, botName, tag = '') {
 
 async function loadBotSubs(append) {
   const screen = 's-botsubs', read = _botScreenReads.get(screen);
-  if (!_botShowsRead(screen, read) || read.loading) return;
+  const host=document.getElementById('bsList'), scope=read?.scope;
+  const attached=()=>!!read&&_botScreenReads.get(screen)===read&&read.scope===_editorAuth()&&scope?.token&&scope.proof&&scope.proof===_deviceProof;
+  const active=()=>attached()&&document.getElementById(screen)?.classList.contains('show');
+  if (!active() || read.loading) return;
   const moreBtn = document.querySelector('#bs-more button');
   const id = read.botId, offset = BS_OFFSET, tag = BS_TAG;
   read.loading = true;
   if (moreBtn) moreBtn.disabled = true;
   try {
     const d = await api('/api/miniapp/bot/'+id+'/subscribers?offset='+offset
-                       + (BS_TAG ? '&tag='+encodeURIComponent(BS_TAG) : ''));
-    if (!_botShowsRead(screen, read)) return;
+                       + (BS_TAG ? '&tag='+encodeURIComponent(BS_TAG) : ''),{editorScope:scope,editorActive:active});
+    if (!active()) return;
     const subs = d.subscribers||[];
     BS_TOTAL = d.total||0;
     txt('bs-cnt', num(BS_TOTAL)+' '+plural(BS_TOTAL,'подписчик','подписчика','подписчиков'));
@@ -495,7 +576,7 @@ async function loadBotSubs(append) {
       const name = u.first_name||(u.username?'@'+u.username:'Пользователь '+u.user_id);
       // Строка была тупиком (cursor:default): список людей, с которыми нельзя
       // ничего сделать. Дверь уже есть — карточка контакта по Telegram-id.
-      return `<div class="li" onclick="openSubscriberCard(${BS_BOT_ID}, ${u.user_id})"
+      return `<div class="li" onclick="openSubscriberCard(${Number(id)}, ${Number(u.user_id)},this)"
            role="button" tabindex="0" style="cursor:pointer">
         <div class="ava ava-teal">👤</div>
         <div class="li-body">
@@ -510,16 +591,17 @@ async function loadBotSubs(append) {
     } else {
       txt('bsList', html);
     }
+    subscriberListScopes.set(host,scope);
     BS_OFFSET += subs.length;
     const moreEl = document.getElementById('bs-more');
     moreEl.style.display = (subs.length > 0 && BS_OFFSET < BS_TOTAL) ? 'block' : 'none';
   } catch(e) {
-    if (!_botShowsRead(screen, read)) return;
+    if (!active()) return;
     if (!append) txt('bsList', errHtml(errRu(e), retryCall('loadBotSubs', append)));
     else toast('⚠️ '+errRu(e,'Не удалось догрузить подписчиков'));
   } finally {
     read.loading = false;
-    if (_botOwnsRead(screen, read) && moreBtn) moreBtn.disabled = false;
+    if (attached() && moreBtn) moreBtn.disabled = false;
   }
 }
 
@@ -601,26 +683,93 @@ async function saveBotExtraUsername(clear) {
   finally { btn.disabled = false; }
 }
 
+let _botNote;
+function _botNoteClose() {
+  if (!_botNote) return;
+  _botNote = null;
+  const ta = document.getElementById('noteText');
+  ta.value = '';
+  ta.readOnly = document.getElementById('noteSave').disabled = true;
+  ta.placeholder = 'Откройте заметку из карточки бота';
+  document.getElementById('noteErr').textContent = '';
+}
+
+function _botNoteCurrent(state) {
+  return !!state && state === _botNote && state.scope === _editorAuth() &&
+    document.getElementById('s-botnote').classList.contains('show');
+}
+
+function _syncBotNoteScope() { if (_botNote) _editorAuth(); }
+for (const event of ['focus','pageshow','storage']) window.addEventListener(event,_syncBotNoteScope);
+document.addEventListener('visibilitychange',_syncBotNoteScope);
+
+// A reopened note must read after a pending local write, not beside it.
+async function _botNoteLoad(botId) {
+  if (!Number.isSafeInteger(botId) || botId < 1) return;
+  const state = _botNote = {botId, scope:_editorAuth()};
+  const active = () => _botNoteCurrent(state);
+  const ta = document.getElementById('noteText');
+  const err = document.getElementById('noteErr');
+  const save = document.getElementById('noteSave');
+  err.textContent = ta.value = '';
+  ta.readOnly = save.disabled = true;
+  ta.placeholder = 'Загрузка заметки…';
+  try {
+    await state.scope.noteWrites?.get(botId)?.catch(()=>{});
+    if (!active()) return;
+    const d = await api('/api/miniapp/bot/'+botId+'/note', {editorScope:state.scope,editorActive:active});
+    if (!active()) return;
+    if (typeof d?.note !== 'string') throw Error('Заметка не подтверждена');
+    ta.value = d.note;
+    ta.readOnly = save.disabled = false;
+    state.ready = true;
+    ta.placeholder = 'Например: продажи, тест, клиент X…';
+  } catch(e) {
+    if (!active()) return;
+    ta.placeholder = 'Заметка не загрузилась';
+    err.textContent = errRu(e, 'Не удалось загрузить заметку') + ' ';
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.className = 'btn btn-s';
+    retry.textContent = 'Повторить';
+    retry.onclick = () => active() && _botNoteLoad(botId);
+    err.append(retry);
+  }
+}
+
+
 async function openBotNote(botId) {
+  const id = Number(botId);
+  if (!Number.isSafeInteger(id) || id < 1 || String(id) !== String(botId)) return;
   push('s-botnote');
-  _botNoteLoad(botId);
+  await _botNoteLoad(id);
 }
 
 async function saveBotNote() {
-  const ta = document.getElementById('noteText');
-  const errEl = document.getElementById('noteErr');
-  // Сохранять то, чего не видели, нельзя: прошлая заметка ушла бы под запись.
-  if (!ta.dataset.loaded) {
-    errEl.textContent = 'Заметка ещё не загрузилась — сохранение затёрло бы прошлую.';
-    return;
-  }
+  const state = _botNote, active = () => _botNoteCurrent(state);
+  if (!active() || !state.ready || state.saving) return;
+  const ta = document.getElementById('noteText'), save = document.getElementById('noteSave');
+  const err = document.getElementById('noteErr');
   const note = ta.value.trim();
-  errEl.textContent='';
+  state.saving = ta.readOnly = save.disabled = true;
+  err.textContent = '';
+  const writes = state.scope.noteWrites ??= new Map();
+  const write = api('/api/miniapp/bot/'+state.botId+'/note', {
+    method:'PUT', body:JSON.stringify({note}), editorScope:state.scope, editorActive:active
+  });
+  writes.set(state.botId, write);
   try {
-    await api('/api/miniapp/bot/'+NOTE_BOT_ID+'/note', {method:'PUT', body:JSON.stringify({note})});
+    const r = await write;
+    if (!active()) return;
+    if (r?.ok !== true) throw Error('Не удалось подтвердить сохранение');
     toast(note ? '✅ Заметка сохранена' : '🗑 Заметка удалена');
     back();
-  } catch(e) { errEl.textContent=errRu(e,'Ошибка'); }
+  } catch(e) {
+    if (active()) err.textContent = errRu(e, 'Не удалось сохранить заметку');
+  } finally {
+    writes.delete(state.botId);
+    if (active()) state.saving = ta.readOnly = save.disabled = false;
+  }
 }
 
 async function openBotCommands(botId) {
@@ -696,8 +845,45 @@ async function confirmBotCommandRemoval(index) {
   }
 }
 
+let _botStatsView;
+function botStatsScopeChanged(scope) {
+  const view = _botStatsView;
+  if (!view || view.scope === scope && scope.proof === _deviceProof) return;
+  botStatsCloseView(true);
+}
+function botStatsCloseView(changed = false) {
+  const view = _botStatsView;
+  if (!view) return;
+  _botStatsView = null;
+  view.life.abort();
+  BSTATS_BOT_ID = null; BSTATS_BOT_NAME = ''; BSTATS_SUBS = 0;
+  window._bstatsLast = null;
+  txt('bstats-title', '📊 Статистика бота');
+  txt('bstatsChart', ''); txt('bstatsDetails', '');
+  txt('bstatsGrid', changed ? '<p>Сеанс изменился. Откройте статистику заново из карточки бота.</p>' : '');
+}
+function botStatsViewCurrent(view) {
+  const scope = _editorAuth();
+  botStatsScopeChanged(scope);
+  return !!view && _botStatsView === view && view.scope === scope && STACK.includes('s-botstats');
+}
+function botStatsViewActive() {
+  return botStatsViewCurrent(_botStatsView) &&
+    document.getElementById('s-botstats')?.classList.contains('show');
+}
+
 async function openBotStats(botId, botName) {
-  const screen = 's-botstats', read = _botStartRead(screen, botId);
+  const scope = _editorAuth();
+  botStatsScopeChanged(scope);
+  if (!scope?.proof || !scope.token || scope.proof !== _deviceProof) {
+    toast('Сеанс изменился. Откройте приложение заново.'); return;
+  }
+  _botStatsView?.life.abort();
+  const view = _botStatsView = {scope, life:new AbortController()};
+  const sync = () => botStatsScopeChanged(_editorAuth());
+  const opts = {signal:view.life.signal};
+  ['focus','pageshow','storage'].forEach(event => window.addEventListener(event, sync, opts));
+  document.addEventListener('visibilitychange', sync, opts);
   BSTATS_SUBS = 0;
   window._bstatsLast = null;
   BSTATS_BOT_ID = botId;
@@ -708,10 +894,8 @@ async function openBotStats(botId, botName) {
   txt('bstatsChart', '');
   txt('bstatsDetails', '');
   try {
-    const d = await api('/api/miniapp/bot/'+botId+'/stats');
-    if (!_botShowsRead(screen, read)) return;
-    BSTATS_SUBS = d.aud_total||0;
-    window._bstatsLast = d;  // для «Скопировать сводку» — те же числа, что на экране
+    const d = await api('/api/miniapp/bot/'+botId+'/stats', {editorScope:scope, editorActive:()=>botStatsViewCurrent(view)});
+    if (!botStatsViewCurrent(view)) return;
     // Четырнадцать чисел, из которых не нажималось ни одно: «Воронок 3» — а
     // каких, «Рассылок 12» — а чем кончились. Каждое число ведёт туда, где
     // стоит то, что оно посчитало.
@@ -757,8 +941,10 @@ async function openBotStats(botId, botName) {
       + dRow('Покинули воронку', num(d.funnel_dropped||0), 'bstatsGo("funnels")')
       + dRow('Рост за 7 дней', '+'+num(d.aud_week), 'bstatsGo("subs")')
       + '<div style="margin-top:10px"><button class="btn btn-s" style="width:100%" onclick="botStatsCopy()">📋 Скопировать сводку</button></div>');
+    BSTATS_SUBS = d.aud_total||0;
+    window._bstatsLast = d;
   } catch(e) {
-    if (!_botShowsRead(screen, read)) return;
+    if (!botStatsViewCurrent(view)) return;
     txt('bstatsChart', ''); txt('bstatsDetails', '');
     txt('bstatsGrid', `<div style="grid-column:1/-1">${errHtml(errRu(e), retryCall('openBotStats', botId, botName))}</div>`);
   }
@@ -785,7 +971,7 @@ function botStatsText(d, name) {
 
 function botStatsCopy() {
   const d = window._bstatsLast;
-  if (!d || !_botShowsRead('s-botstats', _botScreenReads.get('s-botstats'))) {
+  if (!botStatsViewActive() || !d) {
     toast('⚠️ Статистика ещё не загружена'); return;
   }
   copyToClipboard(botStatsText(d, BSTATS_BOT_NAME), '📋 Сводка статистики скопирована');

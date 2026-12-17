@@ -77,7 +77,7 @@ const requests=[],copies=[],timers=[];
 const ctx={document:{getElementById:id=>els[id]},showModal:()=>{},clearTimeout:()=>{},setTimeout:fn=>{timers.push(fn);return 1},errRu:e=>e.message,copyToClipboard:(value,label)=>copies.push([value,label]),_apiRaw:(path)=>new Promise(resolve=>requests.push({path,resolve}))};
 vm.createContext(ctx);
 const html=fs.readFileSync(process.argv[2],'utf8');
-ctx.esc=x=>String(x??'');ctx.accReasonHuman=()=>'';ctx.accClearanceHtml=()=>'';
+ctx.esc=x=>String(x??'');ctx.accReasonHuman=()=>'';ctx.accClearanceHtml=()=>'';ctx.accountTrustPercent=()=>null;
 vm.runInContext(fs.readFileSync(process.argv[3],'utf8'),ctx);
 vm.runInContext(html.slice(html.indexOf('function buildAccDetail('),html.indexOf('// ── Channels',html.indexOf('function buildAccDetail('))),ctx);
 const card=ctx.buildAccDetail({account:{id:7,is_active:true}});

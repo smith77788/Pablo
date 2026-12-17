@@ -205,7 +205,7 @@ function showInfo(msg) {
 // Выбор одного варианта из списка. Родного диалога с вариантами у Telegram
 // нет, а подставлять номер в askPrompt — заставлять владельца считать строки.
 // options: [{value, label, sub}]. Возвращает value или null.
-function askChoice(title, options) {
+function askChoice(title, options, lifecycle) {
   options = options || [];
   return new Promise(res => {
     const bg = document.createElement('div');
@@ -222,7 +222,16 @@ function askChoice(title, options) {
       + '<div style="max-height:52vh;overflow-y:auto;margin-top:8px">' + rows + '</div>'
       + '<button class="btn btn-d" id="_acc" style="width:100%;margin-top:8px">Отмена</button></div>';
     document.body.appendChild(bg);
-    const done = v => { try { document.body.removeChild(bg); } catch(_) {} res(v); };
+    let completed = false;
+    const done = v => {
+      if (completed) return;
+      completed = true;
+      bg.remove(); res(v);
+    };
+    if (lifecycle?.dismissOnNavigation) {
+      bg.setAttribute('data-dismiss-choice-on-back','');
+      bg.dismissChoiceOnNavigation = () => done(null);
+    }
     bg.querySelectorAll('._acr').forEach(b => {
       b.onclick = () => done(options[Number(b.dataset.i)].value);
     });
@@ -407,7 +416,7 @@ async function openSettings() {
     // Сохранять то, чего не видели, тем более нельзя: кнопка «Сохранить»
     // отправила бы кэш и значения по умолчанию поверх настроек, которых
     // владелец не видел. Тот же замок уже стоит на заметке о боте
-    // (`_botNoteLoad`: `ta.dataset.loaded`) и на выборе валюты ниже.
+    // (`_botNoteLoad`: `state.ready`) и на выборе валюты ниже.
     _fillTzSelect(null);
     const box = document.getElementById('set-err');
     if (box) {

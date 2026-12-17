@@ -16,12 +16,14 @@ function _botsCountLabel(n) {
 }
 
 let _botListGen = 0, _botListBusy = false, _botListSort = null;
-let _botListScope = null;
+let _botListScope = null, _botCataloguePrompt;
+const _botCatalogueWrites = new WeakSet();
 
 function _botListSession() {
   const proof = _editorProof();
   const scope = TK && proof && proof === _deviceProof ? _editorAuth() : null;
   if (_botListScope && _botListScope !== scope) {
+    _botCataloguePrompt?.release();
     ++_botListGen;
     _botListBusy = BOT_LOADING = false;
     _botListSort = null;
@@ -146,6 +148,7 @@ async function loadMoreBots(wasFocused = false) {
     if (cntEl) cntEl.textContent = _botsCountLabel(BOT_TOTAL);
     renderBotFilterChips();
     const focus = restore();
+    BOT_LOADING = false;
     renderBots();
     focus();
     if (BOT_SEL_MODE) updateBotSelBar();
@@ -209,7 +212,8 @@ function renderBotFilterChips() {
 // Остаток списка — честной строкой, а не молчанием.
 function renderBotLoadMore(shownCount) {
   const box = document.getElementById('botLoadMore');
-  if (!box) return;
+  // A local search or filter may repaint rows while this page is still in flight.
+  if (!box || BOT_LOADING) return;
   const loaded = BOTS.length;
   if (loaded && _botListSort!==fleetSortQS('bots')) {
     box.innerHTML='<div class="lst-more-note">Показан прежний порядок списка.</div>'
@@ -314,7 +318,7 @@ async function showDiscoveredBots(more) {
         </div>
         <div class="row-right">
           ${b.connected
-            ? `<button class="btn btn-s" style="padding:5px 10px;font-size:var(--fs-sm);min-width:0" onclick="openBotByUsername('${escJs(b.username)}')">⚙️ Управление</button>`
+            ? `<button class="btn btn-s" style="padding:5px 10px;font-size:var(--fs-sm);min-width:0" onclick="openBotByUsername('${escJs(b.username)}',this)">⚙️ Управление</button>`
             : `<button class="btn btn-p" style="padding:5px 10px;font-size:var(--fs-sm);min-width:0" onclick="connectOneBot('${escJs(b.username)}')">🔌 Подключить</button>`}
         </div>
       </div>`).join('') + moreBtn(bots.length, _FB_TOTAL, 'showDiscoveredBots(1)'));
@@ -336,19 +340,26 @@ async function connectOneBot(uname) {
 
 // Server-backed navigation must not depend on the first page or a cached alias.
 let _botByNameSeq = 0;
-async function openBotByUsername(uname) {
-  const seq = ++_botByNameSeq, token = TK;
+async function openBotByUsername(uname, btn) {
+  const scope=_botListSession();
+  if(!scope)return;
+  const seq=++_botByNameSeq, revision=STACK_REV;
+  // Только кнопка, видимая сейчас в этом списке и в этом сеансе, может открыть бота.
+  const active=()=>seq===_botByNameSeq&&revision===STACK_REV&&
+    STACK.at(-1)==='s-foundbots'&&btn?.isConnected===true&&
+    !!btn.closest('#s-foundbots.show #foundBotsList')&&scope===_botListSession();
+  if(!active())return;
   const qs = new URLSearchParams({scope:'own_bots',q:uname,exact:'1'});
   try {
-    const d = await api('/api/miniapp/find?'+qs);
-    if (seq !== _botByNameSeq || token !== TK) return;
+    const d = await api('/api/miniapp/find?'+qs,{editorScope:scope,editorActive:active});
+    if(!active())return;
     const id = d.items?.[0]?.id;
     if(d.page?.total!==1 || !/^[1-9][0-9]*$/.test(id)) {
       toast(d.page?.total>1?'Псевдоним неоднозначен. Найдите бота по ID.':'Бот не найден среди своих подключений');
       return;
     }
     openBot(id);
-  } catch(e) { if(seq===_botByNameSeq && token===TK) toast(errRu(e,'Каталог недоступен')); }
+  } catch(e) { if(active())toast(errRu(e,'Каталог недоступен')); }
 }
 
 async function botCatalogGo(btn) {
@@ -383,7 +394,7 @@ function renderBots() {
   // единственной кнопкой пустого экрана.
   const _tools = document.getElementById('botTools');
   if (_tools) _tools.style.display = BOTS.length ? '' : 'none';
-  if (!BOTS.length) { wrap.className=''; wrap.innerHTML = empty('🤖','Подключите первого бота','Вставьте токен от @BotFather — и бот сразу начнёт принимать подписчиков, отвечать клиентам и делать рассылки. Нет бота? Создайте его в «Фабрике ботов» или найдите уже созданные с ваших аккаунтов',{label:'🔑 Подключить по токену',fn:'openBotAddModal()'}) + '<div style="display:flex;gap:8px;justify-content:center;margin-top:10px"><button class="btn btn-s" style="font-size:var(--fs-md);padding:9px 14px" onclick="openBotFactory()">🏭 Фабрика ботов</button><button class="btn btn-s" style="font-size:var(--fs-md);padding:9px 14px" onclick="scanFleetBots()">🔍 Найти на флоте</button></div>'; renderBotLoadMore(0); return; }
+  if (!BOTS.length) { wrap.className=''; wrap.innerHTML = empty('🤖','Подключите первого бота','Подключите бота по токену @BotFather, создайте в «Фабрике ботов» или найдите среди своих аккаунтов.',{label:'🔑 Подключить по токену',fn:'openBotAddModal()'}) + '<div style="display:flex;gap:8px;justify-content:center;margin-top:10px"><button class="btn btn-s" style="font-size:var(--fs-md);padding:9px 14px" onclick="openBotFactory()">🏭 Фабрика ботов</button><button class="btn btn-s" style="font-size:var(--fs-md);padding:9px 14px" onclick="scanFleetBots()">🔍 Найти на флоте</button></div>'; renderBotLoadMore(0); return; }
   const _list = _botsFiltered();
   // Пустой результат поиска ≠ «ботов нет»: разные причины, разный выход.
   if (!_list.length) {
@@ -465,29 +476,88 @@ async function checkAllBots() {
   finally { if (btn) { btn.disabled = false; btn.textContent = '🩺 Проверить все'; } }
 }
 
+function _botConfirmInCatalogue(eligible, onRetire) {
+  const scope=_botListSession(), generation=_botListGen;
+  const view=document.getElementById('s-bots');
+  if(!scope||!view?.classList.contains('show')||!eligible()||
+     _botCataloguePrompt?.scope===scope)return null;
+  if(_botCatalogueWrites.has(scope)){
+    toast('Дождитесь результата предыдущего действия с ботами.');
+    return null;
+  }
+  // A native confirmation may survive navigation, including leave-and-return
+  // in the same task. Remember a hidden state rather than the current tab alone.
+  const release=()=>{
+    observer.disconnect();
+    if(_botCataloguePrompt===prompt){
+      _botCataloguePrompt=null;
+      onRetire?.();
+    }
+  };
+  const sentAway=records=>{
+    if(!view.classList.contains('show')||
+       records.some(record=>!/(^|\s)show(\s|$)/.test(record.oldValue||'')))release();
+  };
+  const observer=new MutationObserver(sentAway);
+  const active=()=>{
+    sentAway(observer.takeRecords());
+    return _botCataloguePrompt===prompt&&_botListSession()===scope&&
+      view.isConnected&&CUR==='bots'&&!STACK.length&&generation===_botListGen&&eligible();
+  };
+  const send=async(path,body)=>{
+    // Retire the UI separately: only transport settlement releases the write
+    // latch. Returning to the same session does not make its request disappear.
+    _botCatalogueWrites.add(scope);
+    try { return await _apiRaw(path,{method:'POST',body,editorScope:scope,editorActive:active}); }
+    finally { _botCatalogueWrites.delete(scope); }
+  };
+  const prompt={scope,active,release,send};
+  observer.observe(view,{attributes:true,attributeFilter:['class'],attributeOldValue:true});
+  _botCataloguePrompt=prompt;
+  return prompt;
+}
+
 async function bulkDeleteBots() {
-  const ids = [...BOT_SEL];
-  if (!ids.length) { toast('❗ Выберите хотя бы одного бота'); return; }
-  if (!await askConfirm(`Убрать из Infragram ${ids.length} ${plural(ids.length,'бота','ботов','ботов')}?\n\nПодписчики и история сохранятся. Чтобы вернуть бота, добавьте его действующий токен.`)) return;
+  if(!_botListSession()||!BOT_SEL_MODE)return;
+  const ids=[...BOT_SEL], list=document.getElementById('botList'), revision=list?.cardRevision;
+  if(!ids.length){toast('❗ Выберите хотя бы одного бота');return;}
+  const prompt=_botConfirmInCatalogue(()=>list?.cardRevision===revision&&BOT_SEL_MODE&&
+    BOT_SEL.size===ids.length&&ids.every(id=>BOT_SEL.has(id)));
+  if(!prompt)return;
+  const {active,release,send}=prompt;
   try {
-    const r = await api('/api/miniapp/bots/bulk_delete', {method:'POST', body:JSON.stringify({bot_ids:ids})});
+    if(!active()||!await askConfirm(`Убрать из Infragram ${ids.length} ${plural(ids.length,'бота','ботов','ботов')}?\n\nПодписчики и история сохранятся. Чтобы вернуть бота, добавьте его действующий токен.`)||!active())return;
+    // Each confirmed action has its own latch; never reuse a result from
+    // another proved session that happened to submit an identical body.
+    const r=await send('/api/miniapp/bots/bulk_delete',JSON.stringify({bot_ids:ids}));
+    if(!active())return;
     toast(`🗑 Удалено: ${r.deleted||0} из ${r.requested||ids.length}`);
     toggleBotSelMode();
     await loadBots();
-  } catch(e) { toast('⚠️ '+errRu(e,'Не удалось удалить')); }
+  } catch(e) { if(active())toast('⚠️ '+errRu(e,'Не удалось удалить')); }
+  finally { release(); }
 }
 
 async function cleanupDeadBots() {
-  if (!await askConfirm('Проверить ботов и убрать из Infragram тех, у кого отозван токен?\n\nПодписчики и история сохранятся.')) return;
-  const btn = document.getElementById('botCleanupBtn');
-  if (btn) { btn.disabled = true; btn.textContent = 'Проверяю…'; }
+  const btn=document.getElementById('botCleanupBtn'), label=btn?.textContent;
+  let busy=false;
+  const prompt=_botConfirmInCatalogue(()=>btn?.isConnected,()=>{
+    if(busy){
+      btn.disabled=false; btn.textContent=label; busy=false;
+    }
+  });
+  if(!prompt)return;
+  const {active,release,send}=prompt;
   try {
-    const r = await api('/api/miniapp/bots/cleanup_dead', {method:'POST', body:'{}'});
+    if(!active()||!await askConfirm('Проверить ботов и убрать из Infragram тех, у кого отозван токен?\n\nПодписчики и история сохранятся.')||!active())return;
+    btn.disabled=true; btn.textContent='Проверяю…'; busy=true;
+    const r=await send('/api/miniapp/bots/cleanup_dead','{}');
+    if(!active())return;
     toast(`🧹 Проверено: ${r.checked||0} · удалено мёртвых: ${r.deleted||0} · не ответили: ${r.unknown||0}` + (r.changed_since_check ? ` · изменились за время проверки: ${r.changed_since_check}` : ''));
     BOT_CHECK = {};
     await loadBots();
-  } catch(e) { toast('⚠️ '+errRu(e,'Не удалось очистить')); }
-  finally { if (btn) { btn.disabled = false; btn.textContent = '🧹 Удалить мёртвых'; } }
+  } catch(e) { if(active())toast('⚠️ '+errRu(e,'Не удалось очистить')); }
+  finally { release(); }
 }
 
 let botBroadcastTargets = [];

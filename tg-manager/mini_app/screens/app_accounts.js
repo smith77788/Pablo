@@ -22,26 +22,67 @@ async function removeChannel(chId, _el, label) {
 }
 
 async function openRemovedChannels(channelId = '', more) {
-  if (!more) { showModal('mo-removed-channels'); RMCH_ROWS = []; RMCH_TOTAL = 0; }
+  channelId = String(channelId || '');
+  const modal = document.getElementById('mo-removed-channels');
   const box = document.getElementById('rmChList');
-  if (!box) return;
-  const request = Symbol();
-  box.removalRequest = request;
-  if (!more) box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  if (!modal || !box) return;
+  if (!more) {
+    if (TK === false) return;
+    box.removalView?.watch.abort();
+    const opened = box.removalView = {channelId, auth:_editorAuth(), rows:[], loading:false, watch:new AbortController()};
+    // Вернулись в приложение под другим входом: список и кнопки «Вернуть»
+    // прежнего входа закрываются, а не ждут нажатия.
+    const check = () => {
+      if (box.removalView !== opened) return opened.watch.abort();
+      if (opened.auth === _editorAuth() && TK !== false) return;
+      _clearRemovedChannelView(opened);
+      closeModal('mo-removed-channels');
+    };
+    const signal = {signal:opened.watch.signal};
+    for (const event of ['focus', 'pageshow', 'storage']) window.addEventListener(event, check, signal);
+    document.addEventListener('visibilitychange', check, signal);
+    showModal('mo-removed-channels');
+    box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  }
+  const view = box.removalView;
+  const current = () => {
+    if (view !== box.removalView || !box.isConnected || !modal.classList.contains('show')) return false;
+    if (view.auth === _editorAuth()) return true;
+    box.innerHTML = errHtml('Сеанс изменился. Откройте список заново.', retryCall('openRemovedChannels', channelId));
+    return false;
+  };
+  if (!view || view.channelId !== channelId || view.loading || !current()) return;
+  const footer = more ? box.querySelector('[data-rmch-footer]') : null;
+  if (more && !footer) return;
+  const retry = retryCall('openRemovedChannels', channelId, 1);
+  const off = more ? view.rows.length : 0;
+  view.loading = true;
+  if (footer) {
+    footer.setAttribute('aria-busy', 'true');
+    footer.querySelector('button')?.setAttribute('aria-disabled', 'true');
+  }
+  const renderFooter = html => {
+    const focus = footer.contains(document.activeElement);
+    footer.removeAttribute('aria-busy');
+    footer.innerHTML = html;
+    if (focus) (footer.querySelector('button') || footer).focus({preventScroll:true});
+  };
   try {
-    const _off = more ? RMCH_ROWS.length : 0;
-    const d = await api('/api/miniapp/channels/removed?limit=200&offset=' + _off +
+    const d = await api('/api/miniapp/channels/removed?limit=200&offset=' + off +
       (channelId ? '&channel_id=' + encodeURIComponent(channelId) : ''));
-    if (box.removalRequest !== request) return;
-    const rows = _off ? RMCH_ROWS.concat(listOf(d, 'channels')) : listOf(d, 'channels');
-    RMCH_ROWS = rows; RMCH_TOTAL = totalOf(d, rows);
+    if (!current()) return;
+    if (!Array.isArray(d) && !Array.isArray(d?.channels))
+      throw new Error('Получен некорректный список ресурсов');
+    const page = listOf(d, 'channels');
+    const rows = off ? view.rows.concat(page) : page;
+    const total = totalOf(d, rows);
     if (!rows.length) {
       box.innerHTML = empty('✅', 'Пусто', channelId
         ? 'Этот ресурс уже отсутствует в списке восстановления'
         : 'Удалённых и недоступных каналов нет');
       return;
     }
-    box.innerHTML = rows.map(c => {
+    const html = page.map(c => {
       const id = String(c.channel_id_text ?? c.channel_id);
       const name = c.title || (c.username ? '@'+c.username : 'Канал #'+c.channel_id);
       const why = c.reason === 'gone'
@@ -53,22 +94,63 @@ async function openRemovedChannels(channelId = '', more) {
       const restore = unavailable ? '' :
         `<button class="btn btn-s" style="padding:6px 10px;min-width:0;font-size:var(--fs-sm)" data-restore-channel="${esc(id)}" data-restore-scope="${esc(channelId)}" onclick="restoreRemovedChannel(this.dataset.restoreChannel, this)">↩️ Вернуть</button>`;
       return `<div class="li" style="cursor:default"><div class="li-body"><div class="li-name">${esc(name)}</div>${why}${hint}${unavailable}</div>${restore}</div>`;
-    }).join('') + moreBtn(rows.length, RMCH_TOTAL,
-      "openRemovedChannels('" + escJs(channelId) + "', 1)");
+    }).join('');
+    const next = moreBtn(rows.length, total, retry);
+    if (footer) {
+      footer.insertAdjacentHTML('beforebegin', html);
+      renderFooter(page.length || !next ? next :
+        errHtml('Список изменился. Обновите его.', retryCall('openRemovedChannels', channelId)));
+    } else {
+      box.innerHTML = html + '<div data-rmch-footer aria-live="polite" tabindex="-1">' + next + '</div>';
+    }
+    view.rows = rows;
   } catch(e) {
-    if (box.removalRequest === request) box.innerHTML = errHtml(errRu(e), retryCall('openRemovedChannels', channelId));
+    if (!current()) return;
+    if (footer) renderFooter(errHtml(errRu(e, 'Не удалось загрузить следующую страницу'), retry));
+    else box.innerHTML = errHtml(errRu(e), retryCall('openRemovedChannels', channelId));
+  } finally {
+    view.loading = false;
   }
 }
 
+function _clearRemovedChannelView(view) {
+  const box = document.getElementById('rmChList');
+  if (!box || box.removalView !== view) return;
+  view.watch.abort();
+  box.removalView = null;
+  box.replaceChildren();
+}
+
+function _removedChannelViewActive(view) {
+  const modal = document.getElementById('mo-removed-channels'), box = document.getElementById('rmChList');
+  return !!view && box?.removalView === view && box.isConnected && !!modal?.classList.contains('show')
+    && TK !== false && _editorAuth() === view.auth;
+}
+
 async function restoreRemovedChannel(chId, el) {
-  if (el) el.disabled = true;
+  const box = document.getElementById('rmChList'), view = box?.removalView;
+  const active = () => _removedChannelViewActive(view);
+  if (!active() || !el || !el.isConnected || !box.contains(el) || el.disabled
+      || el.dataset.restoreChannel !== String(chId)) return;
+  const path = '/api/miniapp/channel/' + encodeURIComponent(chId) + '/restore';
+  const key = 'POST ' + path + ' ';
+  // Запись не делится с другим входом и не повторяется после перевхода;
+  // принятая запись может завершиться после закрытия, но окно не откроет.
+  const pending = view.auth.pending;
+  if (pending.has(key)) return;
+  el.disabled = true;
+  const task = _apiRaw(path, {method:'POST', editorScope:view.auth, editorActive:active, noAuthReplay:true});
+  pending.set(key, task);
   try {
-    await api(`/api/miniapp/channel/${chId}/restore`, {method:'POST'});
+    await task;
+    if (!active()) return;
     toast('↩️ Канал возвращён в систему — он снова в списке каналов');
-    if (!el || el.isConnected) openRemovedChannels(el?.dataset.restoreScope || '');
+    await openRemovedChannels(view.channelId);
   } catch(e) {
-    toast('⚠️ '+errRu(e,'Ошибка'));
-    if (!el || el.isConnected) openRemovedChannels(el?.dataset.restoreScope || '');
+    if (active()) toast('⚠️ '+errRu(e,'Ошибка'));
+  } finally {
+    if (pending.get(key) === task) pending.delete(key);
+    if (active() && el.isConnected) el.disabled = false;
   }
 }
 
@@ -84,35 +166,67 @@ function openAccProfile(id, op) {
 
 // ── Прокси аккаунта ─────────────────────────────────────────────
 async function openAccProxy(id, currentPid) {
-  APX_ACC_ID = id;
-  const sel = document.getElementById('apxSel');
-  const err = document.getElementById('apxErr'); if(err) err.textContent='';
-  sel.innerHTML = '<option value="">Загрузка…</option>';
+  const scope=_editorAuth();
+  if(!scope?.token || !Number.isSafeInteger(Number(id)) || Number(id)<=0) return;
+  const modal=document.getElementById('mo-acc-proxy');
+  const sel=document.getElementById('apxSel'), btn=document.getElementById('apxBtn'), err=document.getElementById('apxErr');
+  const original=String(currentPid??'');
+  const message=value=>{ err.textContent=value; err.style.display=value?'block':'none'; };
+  const edit=APX_EDIT={id,scope,sel,btn,message,ready:false,busy:false,changed:false};
+  const current=edit.current=()=>APX_EDIT===edit && scope===_editorAuth() && modal.classList.contains('show');
+  const valid=edit.valid=()=>edit.ready && edit.changed && sel.value!==original && !sel.selectedOptions[0]?.disabled && sel.selectedIndex>=0;
+  message(''); btn.disabled=true; btn.textContent='Сохранить'; sel.disabled=true;
+  sel.replaceChildren(new Option('Загрузка…',''));
+  sel.onchange=()=>{ if(current() && !edit.busy){edit.changed=true;btn.disabled=!valid();} };
   showModal('mo-acc-proxy');
   try {
-    const d = await api('/api/miniapp/proxies?limit='+PROXY_PICK_LIMIT+'&offset=0');
-    const list = Array.isArray(d) ? d : (d.proxies||[]);
-    // Текущий прокси предвыбираем — иначе сохранение случайно снимет назначенный.
-    const cur = (currentPid===null||currentPid===undefined) ? '' : String(currentPid);
-    const selAttr = v => (String(v)===cur ? ' selected' : '');
-    let html = `<option value=""${cur===''?' selected':''}>🚫 Без прокси (напрямую / CF relay)</option>`;
-    html += list.map(p=>`<option value="${p.id}"${selAttr(p.id)}>${esc(p.label||p.proxy_url||('Прокси #'+p.id))}${p.geo_country?(' · '+esc(p.geo_country)):''}</option>`).join('');
-    html += _proxyTruncOption(d, list.length);
-    sel.innerHTML = html;
-  } catch(e) { sel.innerHTML='<option value="">Ошибка загрузки</option>'; }
+    const d=await api('/api/miniapp/proxies?limit='+PROXY_PICK_LIMIT+'&offset=0',{editorScope:scope,editorActive:current});
+    if(!current()) return;
+    const list=Array.isArray(d)?d:d?.proxies;
+    if(!Array.isArray(list)) throw Error('Не удалось загрузить список прокси');
+    const options=[new Option('🚫 Без прокси (напрямую / CF relay)','')];
+    const seen=new Set();
+    for(const p of list){
+      const pid=String(p?.id??'');
+      if(!/^[1-9][0-9]{0,15}$/.test(pid)||seen.has(pid)||typeof p.id==='number'&&!Number.isSafeInteger(p.id)) throw Error('Не удалось загрузить список прокси');
+      seen.add(pid);
+      options.push(new Option((p.label||p.proxy_url||'Прокси #'+pid)+(p.geo_country?' · '+p.geo_country:''),pid));
+    }
+    if(!options.some(o=>o.value===original)){
+      const retained=new Option('Текущий прокси остаётся','__retain');
+      retained.disabled=true; options.unshift(retained);
+      message('Текущий прокси остаётся: его нет в загруженном списке.');
+    }
+    sel.replaceChildren(...options);
+    sel.insertAdjacentHTML('beforeend',_proxyTruncOption(d,list.length));
+    sel.value=options[0].value==='__retain'?'__retain':original;
+    edit.ready=true; sel.disabled=false;
+  } catch(e) {
+    if(!current()) return;
+    sel.replaceChildren(new Option('Ошибка загрузки',''));
+    message(errRu(e,'Не удалось загрузить список прокси'));
+  }
 }
 
 async function submitAccProxy() {
-  const err=document.getElementById('apxErr'); err.textContent='';
-  const proxy_id = document.getElementById('apxSel').value || null;
-  const btn=document.getElementById('apxBtn'); btn.disabled=true; btn.textContent='Сохраняю…';
+  const edit=APX_EDIT;
+  if(!edit?.current() || edit.busy || !edit.valid()) return;
+  const {sel,btn,message,id,scope,current}=edit;
+  const proxy_id=sel.value||null;
+  edit.busy=true; sel.disabled=true; btn.disabled=true; btn.textContent='Сохраняю…'; message('');
   try {
-    await api('/api/miniapp/account/'+APX_ACC_ID+'/proxy',{method:'POST',body:JSON.stringify({proxy_id})});
+    const result=await api('/api/miniapp/account/'+id+'/proxy',{method:'POST',body:JSON.stringify({proxy_id}),editorScope:scope,editorActive:current});
+    if(!current()) return;
+    if(result?.ok!==true||(proxy_id===null?result.proxy_id!==null:String(result.proxy_id)!==proxy_id)){
+      edit.ready=false;
+      message('Не удалось подтвердить изменение. Перечитайте карточку аккаунта.');
+      return;
+    }
     toast(proxy_id?'✅ Прокси назначен':'✅ Прокси снят');
     closeModal('mo-acc-proxy');
-    openAccount(APX_ACC_ID);
-  } catch(e){ err.textContent=errRu(e,'Ошибка'); }
-  finally { btn.disabled=false; btn.textContent='Сохранить'; }
+    openAccount(id);
+  } catch(e) { if(current()){edit.ready=false;message(errRu(e,'Не удалось подтвердить изменение')+' Перечитайте карточку аккаунта.');} }
+  finally { if(current()){edit.busy=false;sel.disabled=!edit.ready;btn.disabled=!edit.valid();btn.textContent='Сохранить';} }
 }
 
 // ── Заметка аккаунта ────────────────────────────────────────────
@@ -890,29 +1004,43 @@ async function submitAccountChat(target, suffix, body, draft, errorText) {
 async function openAccountChannels(accId) {
   const account = typeof accId === 'string' ? accId : Number.isSafeInteger(accId) ? String(accId) : '';
   if (!/^[1-9]\d{0,9}$/.test(account) || Number(account) > 2147483647) return;
+  const session = _editorAuth();
+  if (!TK) return;
+  const view = _accChannelsView = {};
   ACC_CONSOLE_ID = accId;
-  const seq = ++_accChannelsSeq, session = _editorAuth();
   push('s-accchannels');
-  const panel = document.getElementById('acchanList');
-  const visible = () => seq === _accChannelsSeq && ACC_CONSOLE_ID === accId
+  const panel = document.getElementById('acchanList'), tools = document.getElementById('acchanTools');
+  const visible = () => _accChannelsView === view && ACC_CONSOLE_ID === accId
     && document.getElementById('s-accchannels')?.classList.contains('show');
-  const current = () => visible() && session === _editorAuth() && TK !== false;
+  const current = () => visible() && session === _editorAuth() && _accChannelProofBound(session);
   const retry = retryCall('openAccountChannels', account);
   const unavailable = () => invalidResourceNotice('Сеанс изменился. Откройте список заново из карточки аккаунта.');
-  if (!panel) return;
+  if (!panel || !tools) return;
+  if (!current()) { _clearAccountChannelView(true); return; }
+  tools.hidden = true; tools.style.display = '';
+  const showTools = () => { tools.hidden = false; tools.style.display = 'flex'; };
+  tools.onclick = event => {
+    const btn = event.target.closest('button');
+    if (!btn || tools.hidden || !current()) return;
+    if (btn.hasAttribute('data-account-channel-scan'))
+      accAction(accId,'scan','Сканировать каналы/группы этого аккаунта и завести их сюда?',
+        {editorScope:session,editorActive:current});
+    if (btn.hasAttribute('data-account-channel-create')) openChannelFactory(undefined,{current});
+  };
   panel.onclick = event => {
     const btn = event.target.closest('button[data-account-channel]');
     if (btn && panel.contains(btn) && current()) openChannel(btn.dataset.accountChannel);
   };
   txt('acchanList', '<div class="spin-wrap" role="status" aria-label="Загрузка каналов и чатов"><div class="spin"></div></div>');
   try {
-    const d = await api('/api/miniapp/account/'+account+'/channels',{editorScope:session,editorActive:visible});
+    const d = await api('/api/miniapp/account/'+account+'/channels',{editorScope:session,editorActive:current});
     if (!visible()) return;
     if (!current()) { txt('acchanList', unavailable()); return; }
     const list = d?.channels;
     if (!Array.isArray(list) || !Number.isSafeInteger(d.total) || d.total < list.length
         || (!list.length && d.total !== 0)) throw new Error('Не удалось прочитать список каналов и чатов');
     if (!list.length) {
+      showTools();
       txt('acchanList', empty('📡','У аккаунта нет каналов/чатов',
         'Создайте новый или запустите «Скан ресурсов» — найдём, где состоит этот аккаунт'));
       return;
@@ -933,6 +1061,7 @@ async function openAccountChannels(accId) {
             +body+'<span class="li-right" aria-hidden="true"><span class="chev">›</span></span></button>'
         : '<div class="li">'+body+'<span class="li-right">Нет точного ID</span></div>';
     });
+    showTools();
     txt('acchanList', rendered.join('') + anCap(list.length, d.total, 'канал', 'канала', 'каналов'));
   } catch(e) {
     if (!visible()) return;
@@ -1062,7 +1191,7 @@ function buildAccDetail(d) {
   const avatarColors = ['pava-blue','pava-green','pava-orange','pava-purple','pava-teal'];
   const avatarCls = avatarColors[(a.id||0) % avatarColors.length];
 
-  const trust = a.trust_score!=null?Math.round(a.trust_score):100;
+  const trust = accountTrustPercent(a);
   const trustColor = trust>=80?'var(--green)':trust>=50?'var(--orange)':'var(--red)';
   const cd = a.cooldown_until && new Date(a.cooldown_until) > new Date();
 
@@ -1249,7 +1378,7 @@ function buildAccDetail(d) {
   // межтенантном виде transport отсутствует — не вводим в заблуждение.
   const transportRow = !tp ? '' : `
     <div class="lst" style="margin:8px 14px 0">
-      <div class="row" onclick="openAccProxy(${a.id}, ${tp.proxy_id||'null'})" style="cursor:pointer">
+      <div class="row" onclick="openAccProxy(${a.id}, ${a.proxy_id||'null'})" style="cursor:pointer">
         <div class="row-ico" style="background:rgba(var(--accent-rgb),.14)">${_tpIco}</div>
         <div class="row-body">
           <div class="row-name">Прокси / IP</div>
@@ -1318,8 +1447,10 @@ function buildAccDetail(d) {
       <div class="row"><div class="row-ico" style="background:rgba(20,184,166,.16)">🛡</div>
         <div class="row-body">
           <div class="row-name">Уровень доверия</div>
-          <div class="row-val" style="color:${trustColor};font-weight:600">${trust}%</div>
-          <div class="trust-bar"><div class="trust-fill" style="width:${trust}%;background:${trustColor}"></div></div>
+          ${trust === null
+            ? '<div class="row-val">Нет оценки</div>'
+            : `<div class="row-val" style="color:${trustColor};font-weight:600">${trust}%</div>
+               <div class="trust-bar"><div class="trust-fill" style="width:${trust}%;background:${trustColor}"></div></div>`}
         </div>
       </div>
       ${a.added_at?`<div class="row"><div class="row-ico" style="background:rgba(113,113,122,.16)">📅</div><div class="row-body"><div class="row-name">Добавлен</div><div class="row-val">${new Date(a.added_at).toLocaleDateString('ru-RU')}</div></div></div>`:''}
@@ -1338,4 +1469,122 @@ function buildAccDetail(d) {
     ${UI.resourceFold('Активность аккаунта', 'Последние операции и статус прогрева', `
       ${warmupHtml}${recentOpsHtml}`)}
     <div style="height:16px"></div>`;
+}
+
+function closeAccProxy() {
+  if (!APX_EDIT) return;
+  const {sel,btn,message}=APX_EDIT;
+  APX_EDIT=null;
+  sel.onchange=null; sel.replaceChildren(); sel.disabled=true;
+  btn.disabled=true; message('');
+}
+
+function accProxyScopeChanged(scope) {
+  if(APX_EDIT && APX_EDIT.scope!==scope) closeModal('mo-acc-proxy');
+}
+
+function renderAccountContacts(list) {
+  if (!list.length) { txt('accContList', empty('📇','Нет контактов','В адресной книге аккаунта пусто')); return; }
+  const sel = ACC_CONT_SEL;
+  txt('accContList', list.map(c => {
+    const ico = c.is_bot ? '🤖' : '👤';
+    const sub = [c.username?'@'+esc(c.username):'', c.phone?esc(c.phone):''].filter(Boolean).join(' · ');
+    if (sel) {
+      // Режим выбора: массовая отправка работает по @username, остальных не выбрать.
+      const on = sel.has(c.id);
+      const canPick = !!c.username;
+      return `<div class="li ${canPick?'tap':''}" ${canPick?`onclick="toggleAccContPick(${c.id})"`:''} style="${canPick?'':'opacity:.45'}">
+        <div class="acc-check ${on?'on':''}">${on?'✓':''}</div>
+        <div class="li-body"><div class="li-name">${esc(c.name)}${c.premium?' ⭐':''}</div><div class="li-sub">${sub||'без @username'}</div></div></div>`;
+    }
+    // Обычный режим: написать можно ЛЮБОМУ контакту (по @username или по id+hash).
+    return `<div class="li"><div class="row-ico" style="background:var(--bg-green-16)">${ico}</div>
+      <div class="li-body"><div class="li-name">${esc(c.name)}${c.premium?' ⭐':''}</div><div class="li-sub">${sub}</div></div>
+      <div class="li-right"><button class="btn btn-s" style="padding:5px 12px;font-size:var(--fs-sm)" onclick="event.stopPropagation();writeContact(${c.id})" aria-label="Написать">✍️</button></div></div>`;
+  }).join(''));
+}
+
+async function openAccountContacts(accId) {
+  const origin = {accId:String(accId), sourceId:accId, scope:_editorAuth()};
+  ACC_CONTACT_ORIGIN = origin;
+  const active = () => ACC_CONTACT_ORIGIN === origin && accountConsoleOriginActive(origin,'s-acccontacts');
+  const settle = () => recordCoveredAccountRead(origin,'s-acccontacts',ACC_CONTACT_ORIGIN === origin);
+  ACC_CONSOLE_ID = accId;
+  ACC_CONTACTS = [];
+  ACC_CONT_SEL = null;  // выходим из режима выбора при каждом открытии
+  push('s-acccontacts');
+  txt('accContList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  const s = document.getElementById('accContSearch'); if (s) s.value = '';
+  const bulk = document.getElementById('accContBulk'); if (bulk) bulk.style.display = 'none';
+  try {
+    const d = await api('/api/miniapp/account/'+accId+'/contacts',{editorScope:origin.scope,editorActive:active});
+    if (!active()) { settle(); return; }
+    ACC_CONTACTS = d.contacts || [];
+    renderAccountContacts(ACC_CONTACTS);
+  } catch(e) { if (active()) txt('accContList', errHtml(errRu(e),'openAccountContacts('+accId+')')); else settle(); }
+}
+
+async function reloadAccountChat() {
+  const body = document.getElementById('achatBody'), target = ACC_CHAT_TARGET;
+  if (!body || !accountChatActive(target)) { dropAccountChatOnScopeChange(target); return; }
+  const seq = ++target.history;
+  const active = () => accountChatActive(target) && seq === target.history;
+  const settle = () => recordCoveredAccountRead(target,'s-accchat',ACC_CHAT_TARGET === target && seq === target.history);
+  const hashQuery = target.hash != null && target.hash !== '' ? '?access_hash='+encodeURIComponent(target.hash) : '';
+  body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  try {
+    const d = await api(accountChatPath(target)+'/history'+hashQuery,{editorScope:target.scope,editorActive:active});
+    if (!active()) { settle(); return; }
+    if (d.peer_name) txt('achat-title', esc(d.peer_name));
+    const msgs = d.messages || [];
+    if (!msgs.length) { body.innerHTML = '<div class="empty-inline" style="padding:30px 12px">Нет сообщений — напишите первым</div>'; return; }
+    body.innerHTML = msgs.map(m => {
+      const out = m.out;
+      const media = m.media ? `<div style="opacity:.85;font-size:var(--fs-sm);margin-bottom:2px">${esc(m.media)}</div>` : '';
+      const text = m.text ? `<div style="white-space:pre-wrap;word-break:break-word">${esc(m.text)}</div>` : '';
+      const time = m.date ? new Date(m.date).toLocaleString('ru-RU') : '';
+      return `<div style="display:flex;${out?'justify-content:flex-end':''};margin-bottom:8px">
+        <div style="max-width:82%;padding:8px 12px;border-radius:14px;font-size:var(--fs-base);${out?'background:var(--bubble-out);color:var(--text);border-bottom-right-radius:4px':'background:var(--bubble-in);color:var(--text);border-bottom-left-radius:4px'}">
+          ${media}${text}<div style="font-size:var(--fs-xs);opacity:.5;margin-top:3px;text-align:right">${time}</div>
+        </div></div>`;
+    }).join('');
+    body.scrollTop = body.scrollHeight;
+  } catch(e) {
+    if (active()) body.innerHTML = errHtml(errRu(e),'reloadAccountChat()');
+    else settle();
+  }
+}
+
+async function openAccountDialogs(accId) {
+  const origin = {accId:String(accId), sourceId:accId, scope:_editorAuth()};
+  ACC_DIALOG_ORIGIN = origin;
+  const active = () => ACC_DIALOG_ORIGIN === origin && accountConsoleOriginActive(origin,'s-accdialogs');
+  const settle = () => recordCoveredAccountRead(origin,'s-accdialogs',ACC_DIALOG_ORIGIN === origin);
+  ACC_CONSOLE_ID = accId;
+  ACC_DIALOGS = {}; ACC_DIALOG_HASH = {}; ACC_DIALOG_KIND = {}; ACC_DIALOG_USER = {};
+  push('s-accdialogs');
+  txt('adlgList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  try {
+    const d = await api('/api/miniapp/account/'+accId+'/dialogs', {editorScope:origin.scope, editorActive:active});
+    if (!active()) { settle(); return; }
+    const list = d.dialogs || [];
+    ACC_DIALOGS = {}; ACC_DIALOG_HASH = {};
+    list.forEach(dg => {
+      ACC_DIALOGS[dg.id] = dg.name; ACC_DIALOG_HASH[dg.id] = dg.access_hash;
+      ACC_DIALOG_KIND[dg.id] = dg.kind || ''; ACC_DIALOG_USER[dg.id] = dg.username || '';
+    });
+    if (!list.length) { txt('adlgList', empty('💬','Нет диалогов','У аккаунта пока нет переписок')); return; }
+    txt('adlgList', list.map(dg => {
+      const ico = {user:'👤',bot:'🤖',group:'👥',channel:'📡'}[dg.kind] || '💬';
+      const last = dg.last_media ? esc(dg.last_media) : esc(dg.last_text || '');
+      const pref = dg.last_out ? '<span style="opacity:.55">Вы: </span>' : '';
+      const unread = dg.unread > 0 ? `<span class="badge b-bl">${dg.unread}</span>` : '';
+      return `<div class="li tap" onclick="openAccountDialogFromList(${accId},'${dg.id}')">
+        <div class="row-ico" style="background:var(--bg-blue-16)">${ico}</div>
+        <div class="li-body"><div class="li-name">${esc(dg.name)}${dg.pinned?' 📌':''}</div>
+          <div class="li-sub">${pref}${last}</div></div>
+        <div class="li-right">${unread}<span class="chev">›</span></div>
+      </div>`;
+    }).join(''));
+  } catch(e) { if (active()) txt('adlgList', errHtml(errRu(e),'openAccountDialogs('+accId+')')); else settle(); }
 }

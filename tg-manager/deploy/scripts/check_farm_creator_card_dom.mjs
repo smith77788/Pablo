@@ -17,7 +17,7 @@ before(async()=>{
   browser=await (await chromiumOf()).launch(LAUNCH);
 });
 after(async()=>{await browser?.close();if(temp) fs.rmSync(temp,{recursive:true,force:true});});
-async function fixture(t,width,{hold=false,statuses=false,renew=false,paged=false,drift=false,holdExport=false,readPins=false,holdMore=false,holdFirst=false}={}) {
+async function fixture(t,width,{hold=false,statuses=false,renew=false,paged=false,drift=false,holdExport=false,readPins=false,holdMore=false,holdFirst=false,catalogueDrift=null}={}) {
   const p=await browser.newPage({viewport:{width,height:830},isMobile:true,hasTouch:true,serviceWorkers:'block'});
   t.after(()=>p.close());
   p.setDefaultTimeout(7000);
@@ -117,6 +117,18 @@ async function fixture(t,width,{hold=false,statuses=false,renew=false,paged=fals
         return r.fulfill({json:{items,total:3,limit:100,offset:0}});
       }
       return r.fulfill({json:{items,total:items.length,limit:100,offset:0}});
+    }
+    if(route==='/api/miniapp/channels'&&catalogueDrift){
+      if(req.method()!=='GET') writes.push(route);
+      const row=id=>({channel_id:id,title:'Канал '+id,role:'creator'});
+      if(!Number(u.searchParams.get('offset'))){
+        catalogueDrift.first=(catalogueDrift.first||0)+1;
+        if(catalogueDrift.first>1)return r.fulfill({json:{channels:[2,3,4].map(row),total:3}});
+        return r.fulfill({json:{channels:[1,2].map(row),total:4}});
+      }
+      catalogueDrift.offsets.push(Number(u.searchParams.get('offset')));
+      const ids=catalogueDrift.unique?[3,4]:catalogueDrift.inner?[3,3]:[2,3];
+      return r.fulfill({json:{channels:ids.map(row),total:3}});
     }
     if(route.startsWith('/api/')) {
       if(req.method()!=='GET' && !['/api/miniapp/url_ticket','/api/miniapp/organism/pending_open'].includes(route)) writes.push(route);
@@ -629,3 +641,52 @@ for(const width of [320,390])for(const scenario of ['same','tab','back'])test(
     }
     assert.deepEqual(writes,[]);
   });
+
+for(const width of [320,390]) test(width+'px: channel catalogue page drift never certifies the whole slice',async t=>{
+  for(const inner of [false,true]){
+    const catalogueDrift={inner,offsets:[]};
+    const {p,writes}=await fixture(t,width,{catalogueDrift});
+    await p.evaluate(()=>openChannels());
+    const scope=p.locator('#s-channels'), list=scope.locator('#chList');
+    await list.getByText('Канал 1',{exact:true}).waitFor();
+    await scope.locator('#chSelToggle').click();
+    await scope.getByText('Весь срез',{exact:true}).click();
+    await p.waitForFunction(()=>!CH_LOADING&&CH_OFFSET>2);
+    assert.deepEqual(catalogueDrift.offsets,[2]);
+    assert.equal(await p.evaluate(()=>CH_SEL.size),0,'displaced rows must never be selected as a complete slice');
+    assert.equal(await list.getByText('Канал 3',{exact:true}).count(),1);
+    assert.equal(await list.getByText('Канал 2',{exact:true}).count(),1);
+    const reload=scope.locator('#chLoadMore').getByRole('button',{name:/Список изменился/});
+    await reload.click();
+    await list.getByText('Канал 4',{exact:true}).waitFor();
+    assert.equal(await list.getByText('Канал 1',{exact:true}).count(),0);
+    assert.equal(await reload.count(),0);
+    if(!await p.evaluate(()=>CH_SEL_MODE))await scope.locator('#chSelToggle').click();
+    await scope.getByText('Весь срез',{exact:true}).click();
+    await p.waitForFunction(()=>CH_SEL.size===3);
+    assert.deepEqual(await p.evaluate(()=>Array.from(CH_SEL).map(Number).sort()),[2,3,4]);
+    assert.deepEqual(writes,[]);
+  }
+});
+
+for(const width of [320,390]) test(width+'px: a changed catalogue total invalidates a non-overlapping channel page',async t=>{
+  const catalogueDrift={unique:true,offsets:[]};
+  const {p,writes}=await fixture(t,width,{catalogueDrift});
+  await p.evaluate(()=>openChannels());
+  const scope=p.locator('#s-channels'), list=scope.locator('#chList');
+  await list.getByText('Канал 1',{exact:true}).waitFor();
+  await scope.locator('#chSelToggle').click();
+  await scope.getByText('Весь срез',{exact:true}).click();
+  await p.waitForFunction(()=>!CH_LOADING&&CH_OFFSET>2);
+  assert.deepEqual(catalogueDrift.offsets,[2]);
+  assert.equal(await p.evaluate(()=>CH_SEL.size),0,'a changed total cannot certify a clean-looking page');
+  const reload=scope.locator('#chLoadMore').getByRole('button',{name:/Список изменился/});
+  await reload.click();
+  await list.getByText('Канал 4',{exact:true}).waitFor();
+  assert.equal(await list.getByText('Канал 1',{exact:true}).count(),0);
+  if(!await p.evaluate(()=>CH_SEL_MODE))await scope.locator('#chSelToggle').click();
+  await scope.getByText('Весь срез',{exact:true}).click();
+  await p.waitForFunction(()=>CH_SEL.size===3);
+  assert.deepEqual(await p.evaluate(()=>Array.from(CH_SEL).map(Number).sort()),[2,3,4]);
+  assert.deepEqual(writes,[]);
+});

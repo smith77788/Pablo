@@ -100,7 +100,9 @@ def test_frontend_never_puts_the_session_token_in_a_url():
 
 def test_frontend_links_use_tickets():
     html = miniapp_source()
-    assert "async function urlTicket(path)" in html
+    from tests.miniapp_source import js_function
+    ticket = js_function("urlTicket")
+    assert "/api/miniapp/url_ticket" in ticket and "d.ticket" in ticket
     assert "events?ticket=" in html
     for fn in ("exportCSV", "exportAudience"):
         body = html[html.index(f"function {fn}("):][:400]

@@ -217,6 +217,10 @@ def code_without_strings(source: str) -> dict[int, str]:
 
 
 def _env_exempt(rel: str) -> bool:
+    # The merge pre-commit hook can report repository-relative paths, while
+    # the standalone/CI gate normally reports paths relative to tg-manager.
+    # Only normalize this exact project prefix; service files remain guarded.
+    rel = rel.removeprefix("tg-manager/")
     return rel in _ENV_EXEMPT_FILES or rel.startswith(_ENV_EXEMPT_PREFIXES)
 
 

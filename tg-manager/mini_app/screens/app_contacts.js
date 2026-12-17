@@ -362,29 +362,42 @@ async function loadContactStats() {
 }
 
 async function cdToggleExclude(excluded) {
-  if (!CURRENT_CONTACT_ID) return;
+  const origin = currentContactRefresh();
+  if (!origin) return;
   try {
     await api('/api/miniapp/uch/bulk/exclude', { method: 'POST',
-      body: JSON.stringify({ contact_ids: [CURRENT_CONTACT_ID], excluded: excluded }) });
+      body: JSON.stringify({ contact_ids: [origin.id], excluded: excluded }) });
+    if (!origin.live()) return;
     toast(excluded ? 'Помечен личным — вне рассылок/инвайтов' : 'Возвращён в работу');
-    openContactDetail(CURRENT_CONTACT_ID);
-  } catch (e) { toast(errRu(e,'Ошибка')); }
+    openContactDetail(origin.id);
+  } catch (e) { if (origin.live()) toast(errRu(e,'Ошибка')); }
 }
 
 async function openContactDetail(id) {
-  CURRENT_CONTACT_ID = id;
+  const scope = _editorAuth();
+  clearContactDetailContext();
   push('s-contactdetail');
-  document.getElementById('cdActions').style.display = 'flex';
   txt('cdTitle','Контакт');
   txt('cdBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  const body = document.getElementById('cdBody'), loading = body.firstElementChild;
+  const read = contactDetailRead = {nav:STACK_REV,scope,id,content:loading};
+  // Other contact subviews reuse this same DOM screen, even without a push.
+  const attached = () => contactDetailRead === read && read.nav === STACK_REV &&
+    body.firstElementChild === loading && body.closest('.screen').classList.contains('show');
+  const active = () => attached() && !!TK && _editorAuth() === scope &&
+    scope.proof === _deviceProof;
+  const settle = () => {
+    if (active()) return true;
+    if (attached()) txt('cdBody',errHtml('Сеанс изменился. Откройте контакт заново.',null));
+    return false;
+  };
   try {
-    const d = await api('/api/miniapp/uch/contacts/'+id);
+    const d = await api('/api/miniapp/uch/contacts/'+id,{editorScope:scope,editorActive:active});
+    if (!settle()) return;
     const c = d.contact;
     const sources = d.sources||[];
     const groups = d.groups||[];
     const enr = d.enriched||{};
-    window._cdContact = c; window._cdSources = sources;  // для «Написать»/«Пригласить»
-    window._cdGroups = groups;  // для «Группы»: что отмечать галочкой
     const name = [c.first_name,c.last_name].filter(Boolean).join(' ')||c.username||'';
     document.getElementById('cdFavBtn').style.opacity = c.is_favorite ? '1' : '.4';
     let html = `<div class="lst" style="margin:12px 16px 0">
@@ -443,10 +456,14 @@ async function openContactDetail(id) {
       <button class="btn btn-s" onclick="cdExportVcard()" style="flex:0 0 auto">📇 Визитка</button>
     </div>`;
     txt('cdBody', html);
+    read.content = body.firstElementChild;
+    CURRENT_CONTACT_ID = id;
+    window._cdContact = c; window._cdSources = sources; window._cdGroups = groups;
+    document.getElementById('cdActions').style.display = 'flex';
     if (c.telegram_user_id || c.username || (c.phones && c.phones.length)) {
       renderContactInviteLink(id);  // screens/contact_invite_link.js — своя секция
     }
-  } catch(e) { txt('cdBody', errHtml(errRu(e), retryCall('openContactDetail', id))); }
+  } catch(e) { if (settle()) txt('cdBody', errHtml(errRu(e), retryCall('openContactDetail', id))); }
 }
 
 // Группы ОДНОГО контакта — из его карточки, а не только через выбор в списке.
@@ -927,6 +944,8 @@ function openContactTgAdd() {
 }
 
 async function submitContactTgAdd() {
+  const origin = currentContactRefresh();
+  if (!origin) return;
   const err = document.getElementById('ctaErr');
   const btn = document.getElementById('ctaBtn');
   const accIds = [...document.querySelectorAll('#ctaAccts .ca-acc-cb:checked')].map(cb=>+cb.value);
@@ -935,19 +954,20 @@ async function submitContactTgAdd() {
   const crm = !!(document.getElementById('ctaCrm')||{}).checked;
   btn.disabled = true; btn.textContent = '⏳ Ищу и добавляю… (до пары минут)';
   try {
-    const r = await api('/api/miniapp/uch/contacts/'+CURRENT_CONTACT_ID+'/tg_add',
+    const r = await api('/api/miniapp/uch/contacts/'+origin.id+'/tg_add',
       {method:'POST', body: JSON.stringify({account_ids: accIds, crm})});
+    if (!origin.live()) return;
     const fails = (r.results||[]).filter(x=>!x.ok);
     if (r.added) {
       closeModal('mo-contact-tgadd');
       toast(`📇 Добавлен в контакты ${r.added} из ${r.total} акк.` + (r.crm_created ? ' · 💼 лид в CRM' : ''));
       if (fails.length) await showInfo('Не добавили:\n' + fails.map(x=>'#'+x.account_id+': '+(x.error||'ошибка')).join('\n'));
-      openContactDetail(CURRENT_CONTACT_ID);
+      if (origin.live()) openContactDetail(origin.id);
     } else {
       err.textContent = fails.map(x=>'#'+x.account_id+': '+(x.error||'ошибка')).join(' · ')
         + (r.crm_created ? ' · в CRM лид заведён' : '');
     }
-  } catch(e) { err.textContent = errRu(e,'Ошибка'); }
+  } catch(e) { if (origin.live()) err.textContent = errRu(e,'Ошибка'); }
   finally { btn.disabled = false; btn.textContent = '📇 Добавить'; }
 }
 
@@ -1630,4 +1650,102 @@ async function resolveConflict(id, resolution, value) {
     toast('✅ Конфликт разрешён');
     openUchConflicts();
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
+}
+
+function clearContactDetailContext() {
+  contactDetailRead = CURRENT_CONTACT_ID = null;
+  window._cdContact = window._cdSources = window._cdGroups = null;
+  document.getElementById('cdActions').style.display = 'none';
+}
+
+function resumeContactDetail() {
+  const card = contactDetailRead;
+  if (!card || document.getElementById('cdBody').firstElementChild !== card.content) return;
+  if (card.scope !== _editorAuth() || card.scope.proof !== _deviceProof) {
+    clearContactDetailContext();
+    txt('cdBody',errHtml('Сеанс изменился. Откройте контакт заново.',null));
+  } else if (card.nav !== STACK_REV && !CURRENT_CONTACT_ID) {
+    txt('cdBody',errHtml('Загрузка прервана.',retryCall('openContactDetail',card.id)));
+  }
+}
+
+function currentContactRefresh() {
+  const id = CURRENT_CONTACT_ID, card = contactDetailRead;
+  const valid = () => CURRENT_CONTACT_ID === id && contactDetailRead === card &&
+    card.scope === _editorAuth() && card.scope.proof === _deviceProof &&
+    document.getElementById('cdBody').firstElementChild === card.content &&
+    STACK.includes('s-contactdetail') && document.getElementById('cdActions').style.display === 'flex';
+  const live = () => valid() && document.getElementById('s-contactdetail').classList.contains('show');
+  return id && card && live() ? {id,scope:card.scope,valid,live} : null;
+}
+
+async function loadContacts(append=false) {
+  cgRenderBanner();           // фильтр по группе виден всегда, пока он включён
+  if (!append) refreshStageCounts();   // числа на чипах стадий, не блокируя список
+  if (!append) CONTACT_OFFSET = 0;
+  // Единый путь: поиск КОМБИНИРУЕТСЯ с фильтрами (пол/стадия/…) и совпадает с
+  // резолвером сегмента — «вижу одно, действую по тому же». Одна пагинация.
+  const params = contactFilterParams();
+  params.set('limit', CONTACT_PAGE);
+  params.set('offset', CONTACT_OFFSET);
+  const url = '/api/miniapp/uch/contacts?' + params.toString();
+  const paged = true;
+  try {
+    const d = await api(url);
+    const contacts = d.results||d.contacts||[];
+    const total = (d.total!=null) ? d.total : contacts.length;
+    CONTACT_SLICE_TOTAL = total;   // для выгрузки: «сколько выгружу» = «сколько вижу»
+    if (!append && !contacts.length) {
+      // Пустой список врал: на любом пустом ответе он предлагал
+      // «Синхронизируйте аккаунты» — в том числе владельцу с тысячами
+      // контактов, который просто набрал запрос с опечаткой или сузил фильтр.
+      // Теперь причина называется та, которая есть.
+      const q = (document.getElementById('contactSearch')?.value||'').trim();
+      const other = contactFilterParams(); other.delete('search');
+      if (q) {
+        txt('contactsList', empty('🔍','Ничего не найдено',
+          'Поиск понимает @ник, #тег, company: и phone:'));
+        contactSuggest(q);
+      } else if ([...other.keys()].length) {
+        txt('contactsList', empty('🔍','В этом срезе нет контактов',
+          'Снимите фильтр или выберите другой'));
+      } else {
+        txt('contactsList', empty('📇','Нет контактов','Синхронизируйте аккаунты для загрузки'));
+      }
+      return;
+    }
+    const rowsHtml = contacts.map(c=>{
+      const name = [c.first_name,c.last_name].filter(Boolean).join(' ')||c.username||'#'+c.telegram_user_id;
+      const sub = [c.username?'@'+c.username:'', c.phones&&c.phones.length?c.phones[0]:'', c.company||''].filter(Boolean).join(' · ');
+      const meta = [
+        c.registered_estimate ? '📅 ≈'+String(c.registered_estimate).slice(0,7) : '',
+        c.is_verified ? '✅ verified' : '',
+        c.is_mutual ? '↔ взаимный' : '',
+        lastSeenLabel(c.last_seen_type, c.last_seen_at),
+      ].filter(Boolean).join(' · ');
+      const sel = CONTACT_SELECT_MODE ? `onclick="event.stopPropagation();toggleContactCheck('${escJs(c.id)}',this)" style="border:2px solid transparent;border-radius:14px"` : '';
+      return `<div class="li tap" ${sel} onclick="${CONTACT_SELECT_MODE?'':'openContactDetail(\''+esc(c.id)+'\')'}">
+        <div class="ava" style="background:${c.color_label||'rgba(96,165,250,.16)'};color:var(--text)">${c.is_premium?'💎':'👤'}</div>
+        <div class="li-body">
+          <div class="li-name">${esc(name)} ${c.is_favorite?'⭐':''}</div>
+          <div class="li-sub">${esc(sub)}</div>
+          ${meta?`<div class="li-sub" style="opacity:.7;font-size:var(--fs-xs)">${esc(meta)}</div>`:''}
+        </div>
+        ${CONTACT_SELECT_MODE?'':`<div class="li-right"><span class="chev">›</span></div>`}
+      </div>`;
+    }).join('');
+    const listEl = document.getElementById('contactsList');
+    document.getElementById('contactsMore')?.remove();
+    if (append) { listEl.insertAdjacentHTML('beforeend', rowsHtml); }
+    else { listEl.innerHTML = rowsHtml; }
+    if (paged) {
+      CONTACT_OFFSET += contacts.length;
+      // «Показать ещё» — иначе список молча обрывался на первой странице (видно
+      // «лишь десятки» при тысячах контактов).
+      if (CONTACT_OFFSET < total) {
+        listEl.insertAdjacentHTML('beforeend',
+          `<button id="contactsMore" class="btn btn-s" style="width:100%;margin:8px 0" onclick="uxMoreGuard(this,()=>(loadContacts(true)))">Показать ещё · ${num(CONTACT_OFFSET)} из ${num(total)}</button>`);
+      }
+    }
+  } catch(e) { if(!append) txt('contactsList', errHtml(errRu(e),'loadContacts()')); else toast('⚠️ '+errRu(e,'Ошибка')); }
 }
