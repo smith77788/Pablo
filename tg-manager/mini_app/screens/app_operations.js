@@ -107,6 +107,90 @@ function onOpsSearch(v) {
   }, 350);
 }
 
+// ── «Время от запуска до результата» (перенесено из index.html) ──
+function _resetOpsTiming() {
+  ++OPS_TIMING_RUN;
+  OPS_TIMING_TARGET = null;
+  const section = document.getElementById('opsTiming');
+  section.open = false;
+  section.hidden = OPS_PROJECT_ID !== null;
+  elOpsTiming('Read').disabled = false;
+  elOpsTiming('Report').replaceChildren();
+  elOpsTiming('Message').textContent = '';
+}
+function elOpsTiming(suffix) { return document.getElementById('opsTiming' + suffix); }
+// Обработчики висят на разметке (onchange/onclick), а не вешаются при старте:
+// addEventListener на старте делал экран операций «нужным сразу», и ленивая
+// страница тащила его разметку в первое открытие.
+function _opsTimingPeriodChanged() {
+  ++OPS_TIMING_RUN;
+  OPS_TIMING_TARGET = null;
+  elOpsTiming('Read').disabled = false;
+  elOpsTiming('Report').replaceChildren();
+  elOpsTiming('Message').textContent = 'Период изменён. Нажмите «Рассчитать».';
+}
+async function _readOpsTiming(target) {
+  const token = TK, button = elOpsTiming('Read'), section = elOpsTiming('');
+  if (button.disabled || !section.open || OPS_PROJECT_ID !== null || STACK.at(-1) !== 's-ops') return;
+  const host = elOpsTiming('Report'), message = elOpsTiming('Message');
+  host.replaceChildren();
+  if (!token) { message.textContent = 'Откройте Mini App заново для доступа к отчёту.'; return; }
+  const days = Number(elOpsTiming('Days').value);
+  if (![1, 7, 30].includes(days)) return;
+  OPS_TIMING_TARGET = target;
+  const run = ++OPS_TIMING_RUN;
+  const current = () => run === OPS_TIMING_RUN && TK === token
+    && OPS_PROJECT_ID === null && STACK.at(-1) === 's-ops';
+  const goBack = target?.parent ? () => {
+    if (current()) void _readOpsTiming(target.parent);
+  } : null;
+  button.disabled = true;
+  message.textContent = 'Считаем время по журналу…';
+  try {
+    const { renderOwnerOperationTiming } = await import('/miniapp/operation_timing_view.js');
+    if (!current()) return;
+    const params = target ? {start:target.start,end:target.end} : {days:String(days)};
+    const r = await fetchT('/api/miniapp/operation_timing?' +
+      new URLSearchParams({...params,limit:'1000'}), {
+        method:'GET',headers:{Authorization:'Bearer '+token},cache:'no-store',
+      },5000);
+    if (!r.ok) throw Object.assign(new Error('timing unavailable'),{status:r.status});
+    const body = await r.json();
+    if (!current()) return;
+    renderOwnerOperationTiming(host,body,{
+      days,window:target,label:opRu,
+      onSlice: interval => {
+        if (!current()) return;
+        const parent = target || {
+          start:body.sample.window_start,end:body.sample.window_end,parent:null,
+        };
+        void _readOpsTiming({...interval,parent});
+      },
+      onBack: goBack,
+    });
+    message.textContent = 'Расчёт завершён.';
+  } catch (e) {
+    if (!current()) return;
+    message.textContent = e?.status === 401 ? 'Нет доступа. Откройте Mini App заново.'
+      : e?.status === 400 ? 'Сервер отклонил период. Выберите другой период или обновите Mini App.'
+      : 'Отчёт недоступен. Нажмите «Рассчитать», чтобы повторить.';
+    if (goBack) {
+      const back = document.createElement('button');
+      back.type = 'button';
+      back.className = 'btn btn-s';
+      back.style.minHeight = '44px';
+      back.textContent = 'К предыдущему интервалу';
+      back.addEventListener('click',goBack);
+      host.append(back);
+    }
+  } finally {
+    if (run === OPS_TIMING_RUN) {
+      button.disabled = false;
+      if (!current()) message.textContent = '';
+    }
+  }
+}
+
 // Открыть очередь операций сразу на нужном срезе. Нужно, чтобы число в
 // Пульс-отчёте («Ошибок за 24ч: 7») вело ровно к тем строкам, которые его дали,
 // а не на общий список, где этот срез надо искать руками.
@@ -117,6 +201,22 @@ function opsGo(status) {
   document.getElementById('opsTitle').textContent = '⚙️ Операции';
   OPS_SEARCH = ''; OPS_FILTER = status || null;
   const i = document.getElementById('opsSearch'); if (i) i.value = '';
+  if (status === 'active') {
+    // В значок входят все ожидающие и выполняемые задачи владельца,
+    // независимо от фильтра, выбранного при прошлом посещении журнала.
+    clearTimeout(_opsSearchT);
+    _opsSearchT = null;
+    OPS_TYPE = ''; OPS_DAYS = ''; OPS_ERRORS_ONLY = false;
+    const type = document.getElementById('opsType'); if (type) type.value = '';
+    const days = document.getElementById('opsDays'); if (days) days.value = '';
+    _opsErrBtnState();
+    OPS_LAST_COUNTS = null;
+    OPS_SEL_MODE = false;
+    OPS_SEL.clear();
+    const select = document.getElementById('opsSelBtn'); if (select) select.textContent = '☑️ Выбрать';
+    _renderOpsSelBar();
+    txt('opsKpi', '');
+  }
   const want = status ? ("filterOps('" + status + "'") : 'filterOps(null';
   document.querySelectorAll('#ops-seg .seg-opt').forEach(o => {
     o.classList.toggle('on', (o.getAttribute('onclick') || '').indexOf(want) === 0);
@@ -174,6 +274,69 @@ function opDetShowTargets(filter) {
   filterOpLog(filter);
   const sec = document.getElementById('oplogSec');
   if (sec && sec.scrollIntoView) { try { sec.scrollIntoView({behavior:'smooth', block:'start'}); } catch(_) {} }
+}
+
+// Живая карточка операции (перенесена из index.html). Строка «нет
+// подтверждения в журнале» не кликается: отобрать такие цели журнал не может.
+function _opDetLiveHtml(o) {
+  // Проверка каталога считает попытки по аккаунтам, а не итоги по каналам.
+  const scan = o.op_type === 'reclassify_channels';
+  // Срок хранения журнала истёк: остаток строк не описывает итог целиком.
+  const t = scan || o.journal_unavailable === true || o.journal_pruned === true ? null : o.targets;
+  const count = n => Number.isSafeInteger(n) && n >= 0 ? n : null;
+  const states = _opDetProgressStates(t);
+  const queueTotal = count(o.total_items);
+  // Journal totals can be only a count of observed rows when the queue
+  // has no admitted size. Those rows are evidence, not a denominator.
+  const total = queueTotal > 0 ? (t ? count(t.total) : queueTotal) : null;
+  const journalDone = states?.find(x => x?.key === 'done');
+  const rawDone = t ? (states ? (journalDone ? journalDone.n : 0) : null) : o.done_items;
+  const knownDone = count(rawDone);
+  const doneN = total > 0 && knownDone !== null ? Math.min(knownDone, total) : knownDone;
+  // Единицы очереди и записи журнала без повторов не обязаны совпадать: пока
+  // журнал не подтвердил часть очереди, доля выполнения была бы выдумкой.
+  const gap = states?.find(x => x.key === 'unlogged')?.n || 0;
+  const hasRatio = total > 0 && doneN !== null && !gap;
+  const pct = hasRatio ? Math.min(99, Math.round(doneN / total * 100)) : 0;
+  const now = _opNowLine(o);
+  const timing = _opSnapshotTiming(o);
+  let h = `<div class="lst" style="margin:12px 16px 0;padding:14px">
+    <div style="font-size:var(--fs-sm);color:var(--hint)">${scan ? 'Обработано аккаунтов' : t ? 'По журналу завершено' : 'Обработано'}</div>`;
+  if (doneN !== null) h += `<div style="font-size:24px;font-weight:700;line-height:1.2"><span data-op-read-count>${num(doneN)}</span>${hasRatio ?
+    ` <span style="font-size:var(--fs-lg);font-weight:500;color:var(--hint)">из ${num(total)}</span>` : ''}</div>`;
+  else h += '<div class="field-note">Счётчик не подтверждён.</div>';
+  if (hasRatio) h += `<div class="prog" style="margin:8px 0 2px" aria-hidden="true"><div class="prog-fill"${t ? '' : ' data-op-bar="' + o.id + '"'} style="width:${pct}%"></div></div>
+    <div class="field-note">${scan ? 'Счётчик попыток по очереди, не число успешных проверок или обновлённых карточек.' : (t ? 'По журналу целей' : 'По счётчику очереди') + ', не доля исходного плана.'}</div>`;
+  else if (gap) h += `<div data-op-evidence-gap class="field-note">Счётчик очереди выше на ${num(gap)}. Журнал не подтверждает исход для этой разницы. Это не означает ни успеха, ни ошибки.</div>`;
+  else if (!(total > 0)) h += '<div class="field-note">Объём не подтверждён.</div>';
+  if (now) h += `<div id="opdetNow" style="font-size:var(--fs-md);margin-top:8px;white-space:pre-line">${esc(now)}</div>`;
+  if (timing.cancellation !== null) h += `<div data-op-cancellation class="field-note">Отметка об отмене: ${esc(new Date(timing.cancellation).toLocaleString('ru-RU'))}</div>`;
+  const wallLabel = timing.stopping ? 'Прошло с создания к обновлению' : 'Всего с создания';
+  const wallText = timing.cancelled && !timing.stopping ? 'Время окончательной остановки не записано.'
+    : wallLabel + ': ' + (timing.wall === null ? 'не подтверждено' : _opDuration(timing.wall) + ' · включая ожидание');
+  h += `<div data-op-wall class="field-note">${esc(wallText)}</div>`;
+  if (timing.attempt) h += `<div data-op-attempt class="field-note">Текущая попытка: ${esc(_opDuration(timing.attempt.elapsed))}
+    · с ${esc(_opClock(timing.attempt.started))}</div>`;
+  if (timing.settledAttempt !== null) h += `<div data-op-settled-attempt class="field-note">От последнего запуска до итога: ${esc(_opDuration(timing.settledAttempt))}</div>`;
+  if (o.journal_pruned === true) h += '<div class="field-note">Срок хранения журнала истёк. Показан счётчик очереди.</div>';
+  else if (o.journal_unavailable === true) h += '<div class="field-note">Журнал временно недоступен. Показан счётчик очереди, без данных журнала.</div>';
+  h += _opLastEventHtml(o);
+  h += `<div id="opdetFresh" style="font-size:var(--fs-xs);color:var(--hint);margin-top:6px">Обновлено в ${esc(_opClock(new Date().toISOString()))}</div></div>`;
+  // Честные счётчики по целям: каждая цель ровно в одном состоянии.
+  // Нажатие открывает журнал этих целей, если журнал умеет их отобрать.
+  const st = states || [];
+  if (st.length) {
+    h += `<div class="lf-chips" style="padding:8px 16px 0;flex-wrap:wrap">` + st.map(x => {
+      const dot = {done:'🟢', failed:'🔴', needs_check:'🟣', running:'🔵', waiting:'⏳',
+                   deferred:'🟠', skipped:'⚪', cancelled:'⚫', untouched:'⚫', other:'⚪',
+                   unlogged:'⚪'}[x.key] || '';
+      const missing = x.key === 'unlogged';
+      const label = missing ? 'Нет подтверждения в журнале' : x.label;
+      const act = !missing && x.filter ? ` role="button" tabindex="0" onclick="opDetShowTargets('${escJs(x.filter)}')"` : '';
+      return `<span class="lf-chip"${act} title="${esc(label)}">${dot} ${esc(label)} ${_opLogNum(x.n)}</span>`;
+    }).join('') + `</div>`;
+  }
+  return h;
 }
 
 // Действие с экрана операции: экран остаётся открытым и перечитывается,

@@ -285,6 +285,16 @@ for(const width of [320,390]) test(width+'px: operation detail never derives a t
     {key:'done',n:2,label:'Выполнены'},{key:'done',n:8,label:'Выполнены'}]}});
   assert.match(await live.innerText(),/Счётчик не подтверждён/);
   assert.equal(await bar.count(),0);
+  // A queue count and a deduplicated journal count are not one funnel.
+  await update({...base,op_type:'check_accounts_health',total_items:31,done_items:10,
+    targets:{total:31,seen:1,states:[{key:'waiting',label:'Ожидают',n:21},
+      {key:'done',label:'Выполнены',n:1,filter:'ok'},
+      {key:'unlogged',label:'Обработаны без записи по цели',n:9}]}});
+  assert.equal(await live.locator('[data-op-read-count]').innerText(),'1');
+  assert.match(await live.locator('[data-op-evidence-gap]').innerText(),/Счётчик очереди выше на 9/);
+  assert.match(await live.innerText(),/Нет подтверждения в журнале 9/);
+  assert.doesNotMatch(await live.innerText(),/1\s*из\s*31|Обработаны без записи по цели/);
+  assert.equal(await bar.count(),0);
   // A complete next snapshot restores the normal count and queue bar.
   await update({...base,total_items:25,done_items:7,targets:null});
   assert.match(await live.innerText(),/7\s*из\s*25/);
