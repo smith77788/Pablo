@@ -1392,6 +1392,10 @@ async def main() -> None:
         # (метрики) и, если цикл встал, снимает стек того, кто его держит.
         from services import loop_lag as _loop_lag
         _spawn(_web_resilient("loop_lag", _loop_lag.run))
+        # Тяжёлые ленивые импорты (SDK ИИ) — заранее и в потоке: первый запрос
+        # к ИИ иначе грузил их в цикле событий и ставил процесс на 2 с.
+        from services import import_warmup as _import_warmup
+        _spawn(_import_warmup.warm(), name="import_warmup")
         # Пульс внешнему монитору (MONITOR_HEARTBEAT_URL) — во ВСЕХ ролях: он
         # единственный сигнал, который ловит смерть процесса целиком. Без
         # переменной не запускается (services/observability.py).
