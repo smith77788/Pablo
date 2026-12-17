@@ -15301,15 +15301,6 @@ async function loadRef() {
   } catch(e) { txt('refVal','Недоступно'); }
 }
 
-function refLink() {
-  // Сервер отдаёт готовую ссылку (`ref_link`). Раньше её строили только из
-  // window._botUsername, и если он не определился — «Скопировать» отвечало
-  // отказом, хотя код есть. Ссылку читает ещё и экран самопиара.
-  if (REF_LINK) return REF_LINK;
-  const u = (window._botUsername||'').replace(/^@/,'');
-  if (!u || !REF_CODE) return null;
-  return `https://t.me/${u}?start=${REF_CODE}`;
-}
 // Окна «🎁 Реферальная программа» больше нет. Оно показывало код и обещало
 // «ссылка будет скопирована», а ссылку строило из window._botUsername, то
 // есть по случаю. Экран s-referral даёт то же и больше: код, готовую ссылку

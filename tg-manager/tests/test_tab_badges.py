@@ -193,8 +193,6 @@ def test_operation_count_failure_is_marked_and_a_successful_zero_is_not():
 
 def test_counters_come_in_one_round_trip():
     """Прод 14–17.12.2026: p50 значков 1,4 с из-за пяти COUNT подряд."""
-    import asyncio
-
     from services import mini_app_badges as mb
 
     class _Pool:
