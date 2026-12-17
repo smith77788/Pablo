@@ -227,8 +227,13 @@ try {
       await page.evaluate(()=>saveBotSettings());
       assert.equal(posts.length,beforeWrites+1);
       assert.equal(reads,priorReads,'неподтверждённый ответ не выдаётся за успешный перечитанный снимок');
+      const beforeRefresh=await page.evaluate(()=>BOT_SETTINGS.sequence);
       await dialog.getByRole('button',{name:'Обновить'}).click(); await ready(); await reply(true);
-      await page.waitForFunction(()=>document.querySelector('#botSetting_0')?.value==='Нужна сверка');
+      // The old input already contains this value. Wait for the replacement form, not its value alone.
+      await page.waitForFunction(sequence=>BOT_SETTINGS.sequence>sequence &&
+        document.querySelector('#botSetting_0')?.value==='Нужна сверка' &&
+        !BOT_SETTINGS.unconfirmed, beforeRefresh);
+      assert.equal(reads,priorReads+1);
       await text.fill('Валидная правка');
     }
     receipt=null;
