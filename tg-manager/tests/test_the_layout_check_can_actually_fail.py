@@ -1725,3 +1725,55 @@ def test_the_words_about_a_failure_are_not_one_phrase():
         "пустоту он однажды отменит приговор вовсе")
     assert "!ownWords || !calmQuiet" in src, (
         "самопроверка без влияния на итог — это печатная строка, а не проверка")
+
+
+def test_the_tail_of_a_window_is_measured_and_not_only_its_first_screenful():
+    """Окно прокручивается внутри себя, и мерка контраста видит только окно.
+
+    `.modal{max-height:85vh;overflow-y:auto}` — длинное окно не помещается
+    целиком, а мерка контраста отбрасывает всё, что сейчас не в окне
+    (`r.bottom < 0 || r.top > innerHeight`). Экран обход доводил до упора, а
+    окно не доводил ни разу: хвост каждого длинного окна не мерился вовсе, и
+    выглядело это как «нечитаемого в окнах нет». Именно в окнах владелец
+    вводит данные и читает мелкие подписи.
+    """
+    src = _src()
+    assert "const MODAL_SCROLL" in src and "scrollModalToEnd" in src, (
+        "окно больше не доводится до упора — его хвост снова не мерится")
+    i = src.index("const MODAL_SCROLL")
+    block = src[i:i + 700]
+    assert "el.scrollTop = el.scrollHeight" in block, (
+        "прокрутка окна ничего не прокручивает")
+    assert ".mbg.show" in block and "querySelector('.modal')" in block, (
+        "прокручивается не окно, а подложка: подложка не прокручивается вовсе")
+
+    # Замер обязан быть и до прокрутки, и после: до — то, что видно сразу,
+    # после — хвост. Один замер в упоре потерял бы шапку окна.
+    i_take = src.index("const takeM")
+    tail = src[i_take:i_take + 900]
+    assert tail.count("await takeM()") == 2, (
+        "контраст в окне снова снимается один раз: либо шапка, либо хвост "
+        "останется непромеренной")
+    i_scroll = tail.index("scrollModalToEnd")
+    assert tail.index("await takeM()") < i_scroll < tail.rindex("await takeM()"), (
+        "оба замера легли по одну сторону прокрутки — второй ничего не добавит")
+    assert "lowM.indexOf(h) < 0" in tail, (
+        "находки двух замеров складываются без слияния — одна и та же строка "
+        "посчитается дважды")
+
+    # Самопроверка обязана проверять обе стороны: без прокрутки не видна, в
+    # упоре видна. Иначе «мерка работает» и «прокрутка лишняя» неразличимы.
+    assert "modalContrastSelfCheck" in src, "самопроверка хвоста окна пропала"
+    j = src.index("async function modalContrastSelfCheck")
+    chk = src[j:j + 1400]
+    assert "const before = has();" in chk and "const after = has();" in chk, (
+        "самопроверка меряет одну сторону")
+    assert "below: !before" in chk and "caught: after" in chk, (
+        "самопроверка не требует, чтобы до прокрутки строка была НЕ видна")
+    assert "МЕРКА КОНТРАСТА НЕ ВИДИТ ХВОСТА ОКНА" in src, (
+        "ослепшая мерка хвоста молчит об этом")
+    assert re.search(r"modalCheck\.caught[\s\S]{0,200}?exitCode = 2", src), (
+        "ослепшая мерка хвоста не красит прогон")
+    assert "с хвостом ниже сгиба" in src, (
+        "прогон не называет, у скольких окон вообще есть хвост: «находок нет» "
+        "и «мерить было негде» опять выглядят одинаково")

@@ -1768,6 +1768,61 @@ async function scrollToEnd() {
   return page.evaluate((src) => new Function('return (' + src + ')()')(), SCROLL_END.toString());
 }
 
+// Окно прокручивается ВНУТРИ СЕБЯ: `.modal{max-height:85vh;overflow-y:auto}`.
+// Экран обход доводит до упора, а окно не доводил ни разу, и мерка контраста
+// отбрасывает всё, что сейчас не в окне (`r.bottom < 0 || r.top > innerHeight`).
+// То есть у каждого длинного окна хвост не мерился вовсе — а именно в окнах
+// владелец вводит данные, и там больше всего подписей мелким шрифтом.
+const MODAL_SCROLL = () => {
+  const mb = document.querySelector('.mbg.show');
+  if (!mb) return { ran: false };
+  const el = mb.querySelector('.modal') || mb;
+  const over = el.scrollHeight - el.clientHeight;
+  if (over <= 1) return { ran: true, overflow: false, over: 0 };
+  el.scrollTop = el.scrollHeight;
+  return { ran: true, overflow: true, over,
+           atEnd: el.scrollHeight - el.clientHeight - el.scrollTop <= 2 };
+};
+
+async function scrollModalToEnd() {
+  const r = await page.evaluate((src) => new Function('return (' + src + ')()')(),
+    MODAL_SCROLL.toString());
+  if (r.overflow) await page.waitForTimeout(80);
+  return r;
+}
+
+// Самопроверка мерки контраста в хвосте окна. Она проверяет обе стороны сразу
+// и ровно то, ради чего прокрутка появилась: подложенная нечитаемая строка в
+// конце окна НЕ должна находиться до прокрутки и ОБЯЗАНА находиться в упоре.
+// Если бы она находилась и до прокрутки, прокрутка была бы лишней; если не
+// находится и после, мерка хвоста окна не видит.
+async function modalContrastSelfCheck() {
+  return page.evaluate((src) => {
+    const low = new Function('return (' + src + ')()');
+    const mb = document.querySelector('.mbg.show');
+    if (!mb) return { ran: false };
+    const el = mb.querySelector('.modal') || mb;
+    const bad = document.createElement('div');
+    bad.style.cssText = 'background:#808080;color:#8a8a8a;padding:4px';
+    // Метка стоит ПЕРВЫМ словом: находка печатает только первые 30 знаков
+    // текста, и метка в конце фразы в неё не попадала — самопроверка
+    // объявляла мерку слепой, хотя слепой была она сама.
+    bad.textContent = 'xvostOkna заведомо нечитаемая строка';
+    el.appendChild(bad);
+    // Приписанная строка сама делает окно длиннее окна экрана — иначе ниже
+    // сгиба её не окажется и проверять будет нечего.
+    bad.style.marginTop = (window.innerHeight + 40) + 'px';
+    el.scrollTop = 0;
+    const has = () => low().some((h) => h.indexOf('xvostOkna') >= 0);
+    const before = has();
+    el.scrollTop = el.scrollHeight;
+    const after = has();
+    bad.remove();
+    el.scrollTop = 0;
+    return { ran: true, below: !before, caught: after };
+  }, LOW_CONTRAST.toString());
+}
+
 async function coveredSelfCheck() {
   // Сначала в упор, как и всякий замер этой меркой. Иначе фон самопроверки
   // считается на непрокрученном экране и показывает находки, которых нет:
@@ -2689,6 +2744,8 @@ if (sweepMode) {
   // подразумеваться.
   const modalThin = [];
   const filled = [];
+  const modalLong = [];             // окна, у которых есть хвост ниже сгиба
+  let modalCheck = null;            // самопроверка мерки контраста в хвосте окна
   for (const id of modalIds) {
     live = [];
     await page.evaluate((i) => document.getElementById(i).classList.add('show'), id);
@@ -2765,12 +2822,26 @@ if (sweepMode) {
     }
     const m = await page.evaluate((src) => new Function('return (' + src + ')()')(), CLIPPED.toString());
     if (m.n) report.push('окно ' + id + ' | ' + `ОБРЕЗАНО ${m.n}: ` + m.worst.join(' ; '));
-    if (process.env.MINIAPP_CONTRAST) {
-      const lc = await page.evaluate((src) => new Function('return (' + src + ')()')(),
+    // Два замера контраста: до прокрутки окна и в упоре. Складываем, потому
+    // что в окне есть и то, что видно сразу, и то, что ниже его сгиба.
+    const lowM = [];
+    const takeM = async () => {
+      const a = await page.evaluate((src) => new Function('return (' + src + ')()')(),
         LOW_CONTRAST.toString());
-      if (lc.length) report.push('окно ' + id + ' | ' + `КОНТРАСТ ${lc.length}: `
-        + lc.slice(0, 3).join(' ; '));
+      for (const h of a) if (lowM.indexOf(h) < 0) lowM.push(h);
+    };
+    if (process.env.MINIAPP_CONTRAST) await takeM();
+    if (process.env.MINIAPP_CONTRAST && !modalCheck) {
+      const c = await modalContrastSelfCheck();
+      if (c.ran) modalCheck = c;
     }
+    const ms = await scrollModalToEnd();
+    if (ms.overflow) {
+      modalLong.push(id);
+      if (process.env.MINIAPP_CONTRAST) await takeM();
+    }
+    if (lowM.length) report.push('окно ' + id + ' | ' + `КОНТРАСТ ${lowM.length}: `
+      + lowM.slice(0, 3).join(' ; '));
     if (process.env.MINIAPP_TAP) {
       const tt = await page.evaluate((src) => new Function('return (' + src + ')()')(),
         TAP_TARGETS.toString());
@@ -2849,7 +2920,18 @@ if (sweepMode) {
   console.log(`экранов проверено: ${seen.size} из ${total.length} в разметке `
     // Высоту окна строка называет наравне с шириной: прогон на низком окне
     // и на обычном иначе выглядят в логе совершенно одинаково.
-    + `(окно ${VW}×${VH}); окон проверено: ${modalIds.length}`);
+    + `(окно ${VW}×${VH}); окон проверено: ${modalIds.length}`
+    // Сколько окон не помещаются в окно экрана: ровно их хвосты до появления
+    // прокрутки не мерились никогда.
+    + `, из них с хвостом ниже сгиба: ${modalLong.length}`);
+  if (modalCheck) {
+    console.log('самопроверка мерки контраста в хвосте окна:'
+      + ` ниже сгиба не видна=${modalCheck.below}, в упоре найдена=${modalCheck.caught}`);
+    if (!modalCheck.caught) {
+      console.log('МЕРКА КОНТРАСТА НЕ ВИДИТ ХВОСТА ОКНА — «нечитаемого нет» ничего не означает');
+      process.exitCode = 2;
+    }
+  }
   if (filled.length) {
     console.log(`окон, дозаполненных пробным вызовом: ${filled.length}`
       + ` — ${filled.slice(0, 14).join(' ')}`);
