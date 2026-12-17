@@ -15,6 +15,7 @@ import asyncio
 import os
 import random
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -166,7 +167,32 @@ def test_readiness_picks_up_scheduled_post_once_it_is_out(pool):
     assert last is not None and abs((last - past).total_seconds()) < 1
 
 
-def test_scheduled_fill_rerun_of_same_op_does_not_add_posts(pool, monkeypatch):
+@pytest.mark.parametrize(
+    "hour, minute, capacity, planned_count, filtered_count",
+    [(5, 0, 90, 10, 0), (17, 23, 90, 9, 1), (5, 0, 8, 8, 0)],
+    ids=["whole-day", "too-near", "capacity"],
+)
+def test_scheduled_fill_rerun_of_same_op_does_not_add_posts(
+    pool, monkeypatch, hour, minute, capacity, planned_count, filtered_count,
+):
+    # Keep slots in the future relative to PostgreSQL while controlling the
+    # planner's clock and offset inside the same local publication window.
+    start = (datetime.now(timezone.utc) + timedelta(days=2)).replace(
+        hour=hour, minute=minute, second=0, microsecond=0,
+    )
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return start.astimezone(tz) if tz is not None else start.replace(tzinfo=None)
+
+    class LatestSlot(random.Random):
+        def uniform(self, low, high):
+            return high
+
+    monkeypatch.setattr(sf, "datetime", Clock)
+    monkeypatch.setattr(sf, "random", SimpleNamespace(Random=lambda: LatestSlot(42)))
+    monkeypatch.setattr(ts, "SAFE_MAX_SCHEDULED", capacity)
     fake = _FakeTg()
     monkeypatch.setattr(ts, "schedule_posts", fake.schedule_posts)
     from services import op_worker
@@ -198,13 +224,20 @@ def test_scheduled_fill_rerun_of_same_op_does_not_add_posts(pool, monkeypatch):
     fake.break_after = 3
     r1 = _run(sf.exec_scheduled_fill(pool, None, 0, OWNER, params))
     assert r1["scheduled"] == 3
+    query = "SELECT id, slot_at, status FROM channel_scheduled_posts WHERE owner_id=$1 ORDER BY slot_at"
+    first = _run(pool.fetch(query, OWNER))
+    assert len(first) == planned_count
+    assert sum(row["status"] == "scheduled" for row in first) == 3
+    assert r1["time_filtered"] == filtered_count
+    assert r1["no_room"] == 10 - planned_count - filtered_count
+    assert ("окну времени" in r1["summary"]) is bool(filtered_count)
+    assert ("не влезло под предел Telegram" in r1["summary"]) is bool(r1["no_room"])
     fake.break_after = None
     r2 = _run(sf.exec_scheduled_fill(pool, None, 0, OWNER, params))
-    rows = _run(pool.fetch(
-        "SELECT status FROM channel_scheduled_posts WHERE owner_id=$1", OWNER))
-    assert len(rows) == 10, "повтор той же операции завёл новые слоты"
+    rows = _run(pool.fetch(query, OWNER))
+    assert [(r["id"], r["slot_at"]) for r in rows] == [(r["id"], r["slot_at"]) for r in first]
     assert all(r["status"] == "scheduled" for r in rows)
-    assert len(fake.pending) == 10
-    assert r2["scheduled"] == 7  # три уже записаны, досланы только занятые
+    assert set(fake.pending) == {r["slot_at"].replace(second=0, microsecond=0) for r in first}
+    assert r2["scheduled"] == planned_count - 3
     up, total = _run(sf.list_upcoming(pool, OWNER, 8200001, limit=4))
-    assert total == 10 and len(up) == 4 and up[0]["title"] == "К"
+    assert total == planned_count and len(up) == 4 and up[0]["title"] == "К"
