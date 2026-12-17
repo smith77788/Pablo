@@ -4510,11 +4510,11 @@ textarea.ff-control{resize:vertical}
     <div class="modal-title">🌐 Прокси аккаунта</div>
     <div style="font-size:var(--fs-sm);color:var(--hint);margin-bottom:8px">Через какой прокси аккаунт выходит в сеть. Влияет на IP/гео и безопасность.</div>
     <div class="field">
-      <label>Прокси</label>
-      <select id="apxSel" class="sel"></select>
+      <label for="apxSel">Прокси</label>
+      <select id="apxSel" class="sel" disabled aria-describedby="apxErr"></select>
     </div>
-    <div class="field-err" id="apxErr"></div>
-    <button class="btn btn-p" data-main id="apxBtn" onclick="submitAccProxy()" style="width:100%">Сохранить</button>
+    <div class="field-err" id="apxErr" role="status"></div>
+    <button class="btn btn-p" data-main id="apxBtn" disabled onclick="submitAccProxy()" style="width:100%">Сохранить</button>
   </div>
 </div>
 
@@ -10901,6 +10901,7 @@ function _editorAuth() {
     _editorScope={token:TK,proof,pending:new Map()};
     if(typeof _botNoteClose==='function') _botNoteClose();
     if(typeof farmScopeChanged==='function') farmScopeChanged(_editorScope);
+    if(typeof accProxyScopeChanged==='function') accProxyScopeChanged(_editorScope);
     if(typeof leadDeskScopeChanged==='function') leadDeskScopeChanged(_editorScope);
     if(typeof botSettingsScopeChanged==='function') botSettingsScopeChanged(_editorScope);
     if(typeof channelSettingsScopeChanged==='function') channelSettingsScopeChanged(_editorScope);
@@ -12014,6 +12015,7 @@ function closeAllModals() {
   document.getElementById('gpEcoPicker')?.dismiss();
   document.getElementById('contactReview')?.close();
   closeModal('mo-factory-studio');
+  closeModal('mo-acc-proxy');
   closeModal('ldMbg');
   if(document.getElementById('mo-bot-settings')?.classList.contains('show')) closeModal('mo-bot-settings');
   if (document.getElementById('funnelMbg')?.classList.contains('show')) closeFunnelModal();
@@ -13475,7 +13477,9 @@ let AP_ACC_ID = null;
 let AP_MASS = false;
 let AP_MASS_SCOPE = null;
 // ── Прокси аккаунта ─────────────────────────────────────
-let APX_ACC_ID = null;
+let APX_EDIT;
+for(const event of ['focus','storage','pageshow']) window.addEventListener(event,()=>{ if(APX_EDIT) _editorAuth(); });
+document.addEventListener('visibilitychange',()=>{ if(APX_EDIT) _editorAuth(); });
 // ── Заметка аккаунта ────────────────────────────────────
 let accEditor;
 // ── CRM-статусы аккаунта (жизненный цикл) ────────
@@ -13705,27 +13709,6 @@ async function openAccountContacts(accId) {
     ACC_CONTACTS = d.contacts || [];
     renderAccountContacts(ACC_CONTACTS);
   } catch(e) { if (active()) txt('accContList', errHtml(errRu(e),'openAccountContacts('+accId+')')); else settle(); }
-}
-
-function renderAccountContacts(list) {
-  if (!list.length) { txt('accContList', empty('📇','Нет контактов','В адресной книге аккаунта пусто')); return; }
-  const sel = ACC_CONT_SEL;
-  txt('accContList', list.map(c => {
-    const ico = c.is_bot ? '🤖' : '👤';
-    const sub = [c.username?'@'+esc(c.username):'', c.phone?esc(c.phone):''].filter(Boolean).join(' · ');
-    if (sel) {
-      // Режим выбора: массовая отправка работает по @username, остальных не выбрать.
-      const on = sel.has(c.id);
-      const canPick = !!c.username;
-      return `<div class="li ${canPick?'tap':''}" ${canPick?`onclick="toggleAccContPick(${c.id})"`:''} style="${canPick?'':'opacity:.45'}">
-        <div class="acc-check ${on?'on':''}">${on?'✓':''}</div>
-        <div class="li-body"><div class="li-name">${esc(c.name)}${c.premium?' ⭐':''}</div><div class="li-sub">${sub||'без @username'}</div></div></div>`;
-    }
-    // Обычный режим: написать можно ЛЮБОМУ контакту (по @username или по id+hash).
-    return `<div class="li"><div class="row-ico" style="background:var(--bg-green-16)">${ico}</div>
-      <div class="li-body"><div class="li-name">${esc(c.name)}${c.premium?' ⭐':''}</div><div class="li-sub">${sub}</div></div>
-      <div class="li-right"><button class="btn btn-s" style="padding:5px 12px;font-size:var(--fs-sm)" onclick="event.stopPropagation();writeContact(${c.id})" aria-label="Написать">✍️</button></div></div>`;
-  }).join(''));
 }
 
 // ── Channels ───────────────────────────────────────────
@@ -19984,6 +19967,7 @@ function askPrompt(title, opts) {
 }
 function closeModal(id) {
   if(id==='mo-account-code') clearAccountLoginCode();
+  if(id==='mo-acc-proxy' && typeof closeAccProxy==='function') closeAccProxy();
   if(id==='ldMbg' && typeof closeLeadDesk==='function') closeLeadDesk();
   if(id==='mo-bot-settings') clearBotSettings();
   const el=document.getElementById(id);

@@ -84,35 +84,67 @@ function openAccProfile(id, op) {
 
 // ── Прокси аккаунта ─────────────────────────────────────────────
 async function openAccProxy(id, currentPid) {
-  APX_ACC_ID = id;
-  const sel = document.getElementById('apxSel');
-  const err = document.getElementById('apxErr'); if(err) err.textContent='';
-  sel.innerHTML = '<option value="">Загрузка…</option>';
+  const scope=_editorAuth();
+  if(!scope?.token || !Number.isSafeInteger(Number(id)) || Number(id)<=0) return;
+  const modal=document.getElementById('mo-acc-proxy');
+  const sel=document.getElementById('apxSel'), btn=document.getElementById('apxBtn'), err=document.getElementById('apxErr');
+  const original=String(currentPid??'');
+  const message=value=>{ err.textContent=value; err.style.display=value?'block':'none'; };
+  const edit=APX_EDIT={id,scope,sel,btn,message,ready:false,busy:false,changed:false};
+  const current=edit.current=()=>APX_EDIT===edit && scope===_editorAuth() && modal.classList.contains('show');
+  const valid=edit.valid=()=>edit.ready && edit.changed && sel.value!==original && !sel.selectedOptions[0]?.disabled && sel.selectedIndex>=0;
+  message(''); btn.disabled=true; btn.textContent='Сохранить'; sel.disabled=true;
+  sel.replaceChildren(new Option('Загрузка…',''));
+  sel.onchange=()=>{ if(current() && !edit.busy){edit.changed=true;btn.disabled=!valid();} };
   showModal('mo-acc-proxy');
   try {
-    const d = await api('/api/miniapp/proxies?limit='+PROXY_PICK_LIMIT+'&offset=0');
-    const list = Array.isArray(d) ? d : (d.proxies||[]);
-    // Текущий прокси предвыбираем — иначе сохранение случайно снимет назначенный.
-    const cur = (currentPid===null||currentPid===undefined) ? '' : String(currentPid);
-    const selAttr = v => (String(v)===cur ? ' selected' : '');
-    let html = `<option value=""${cur===''?' selected':''}>🚫 Без прокси (напрямую / CF relay)</option>`;
-    html += list.map(p=>`<option value="${p.id}"${selAttr(p.id)}>${esc(p.label||p.proxy_url||('Прокси #'+p.id))}${p.geo_country?(' · '+esc(p.geo_country)):''}</option>`).join('');
-    html += _proxyTruncOption(d, list.length);
-    sel.innerHTML = html;
-  } catch(e) { sel.innerHTML='<option value="">Ошибка загрузки</option>'; }
+    const d=await api('/api/miniapp/proxies?limit='+PROXY_PICK_LIMIT+'&offset=0',{editorScope:scope,editorActive:current});
+    if(!current()) return;
+    const list=Array.isArray(d)?d:d?.proxies;
+    if(!Array.isArray(list)) throw Error('Не удалось загрузить список прокси');
+    const options=[new Option('🚫 Без прокси (напрямую / CF relay)','')];
+    const seen=new Set();
+    for(const p of list){
+      const pid=String(p?.id??'');
+      if(!/^[1-9][0-9]{0,15}$/.test(pid)||seen.has(pid)||typeof p.id==='number'&&!Number.isSafeInteger(p.id)) throw Error('Не удалось загрузить список прокси');
+      seen.add(pid);
+      options.push(new Option((p.label||p.proxy_url||'Прокси #'+pid)+(p.geo_country?' · '+p.geo_country:''),pid));
+    }
+    if(!options.some(o=>o.value===original)){
+      const retained=new Option('Текущий прокси остаётся','__retain');
+      retained.disabled=true; options.unshift(retained);
+      message('Текущий прокси остаётся: его нет в загруженном списке.');
+    }
+    sel.replaceChildren(...options);
+    sel.insertAdjacentHTML('beforeend',_proxyTruncOption(d,list.length));
+    sel.value=options[0].value==='__retain'?'__retain':original;
+    edit.ready=true; sel.disabled=false;
+  } catch(e) {
+    if(!current()) return;
+    sel.replaceChildren(new Option('Ошибка загрузки',''));
+    message(errRu(e,'Не удалось загрузить список прокси'));
+  }
 }
 
 async function submitAccProxy() {
-  const err=document.getElementById('apxErr'); err.textContent='';
-  const proxy_id = document.getElementById('apxSel').value || null;
-  const btn=document.getElementById('apxBtn'); btn.disabled=true; btn.textContent='Сохраняю…';
+  const edit=APX_EDIT;
+  if(!edit?.current() || edit.busy || !edit.valid()) return;
+  const {sel,btn,message,id,scope,current}=edit;
+  const proxy_id=sel.value||null;
+  edit.busy=true; sel.disabled=true; btn.disabled=true; btn.textContent='Сохраняю…'; message('');
   try {
-    await api('/api/miniapp/account/'+APX_ACC_ID+'/proxy',{method:'POST',body:JSON.stringify({proxy_id})});
+    const result=await api('/api/miniapp/account/'+id+'/proxy',{method:'POST',body:JSON.stringify({proxy_id}),editorScope:scope,editorActive:current});
+    if(!current()) return;
+    if(result?.ok!==true||(proxy_id===null?result.proxy_id!==null:String(result.proxy_id)!==proxy_id)){
+      edit.ready=false;
+      message('Не удалось подтвердить изменение. Перечитайте карточку аккаунта.');
+      return;
+    }
     toast(proxy_id?'✅ Прокси назначен':'✅ Прокси снят');
     closeModal('mo-acc-proxy');
-    openAccount(APX_ACC_ID);
-  } catch(e){ err.textContent=errRu(e,'Ошибка'); }
-  finally { btn.disabled=false; btn.textContent='Сохранить'; }
+    openAccount(id);
+  } catch(e) { if(current()){edit.ready=false;message(errRu(e,'Не удалось подтвердить изменение')+' Перечитайте карточку аккаунта.');} }
+  finally { if(current()){edit.busy=false;sel.disabled=!edit.ready;btn.disabled=!edit.valid();btn.textContent='Сохранить';} }
 }
 
 // ── Заметка аккаунта ────────────────────────────────────────────
@@ -1249,7 +1281,7 @@ function buildAccDetail(d) {
   // межтенантном виде transport отсутствует — не вводим в заблуждение.
   const transportRow = !tp ? '' : `
     <div class="lst" style="margin:8px 14px 0">
-      <div class="row" onclick="openAccProxy(${a.id}, ${tp.proxy_id||'null'})" style="cursor:pointer">
+      <div class="row" onclick="openAccProxy(${a.id}, ${a.proxy_id||'null'})" style="cursor:pointer">
         <div class="row-ico" style="background:rgba(var(--accent-rgb),.14)">${_tpIco}</div>
         <div class="row-body">
           <div class="row-name">Прокси / IP</div>
@@ -1338,4 +1370,37 @@ function buildAccDetail(d) {
     ${UI.resourceFold('Активность аккаунта', 'Последние операции и статус прогрева', `
       ${warmupHtml}${recentOpsHtml}`)}
     <div style="height:16px"></div>`;
+}
+
+function closeAccProxy() {
+  if (!APX_EDIT) return;
+  const {sel,btn,message}=APX_EDIT;
+  APX_EDIT=null;
+  sel.onchange=null; sel.replaceChildren(); sel.disabled=true;
+  btn.disabled=true; message('');
+}
+
+function accProxyScopeChanged(scope) {
+  if(APX_EDIT && APX_EDIT.scope!==scope) closeModal('mo-acc-proxy');
+}
+
+function renderAccountContacts(list) {
+  if (!list.length) { txt('accContList', empty('📇','Нет контактов','В адресной книге аккаунта пусто')); return; }
+  const sel = ACC_CONT_SEL;
+  txt('accContList', list.map(c => {
+    const ico = c.is_bot ? '🤖' : '👤';
+    const sub = [c.username?'@'+esc(c.username):'', c.phone?esc(c.phone):''].filter(Boolean).join(' · ');
+    if (sel) {
+      // Режим выбора: массовая отправка работает по @username, остальных не выбрать.
+      const on = sel.has(c.id);
+      const canPick = !!c.username;
+      return `<div class="li ${canPick?'tap':''}" ${canPick?`onclick="toggleAccContPick(${c.id})"`:''} style="${canPick?'':'opacity:.45'}">
+        <div class="acc-check ${on?'on':''}">${on?'✓':''}</div>
+        <div class="li-body"><div class="li-name">${esc(c.name)}${c.premium?' ⭐':''}</div><div class="li-sub">${sub||'без @username'}</div></div></div>`;
+    }
+    // Обычный режим: написать можно ЛЮБОМУ контакту (по @username или по id+hash).
+    return `<div class="li"><div class="row-ico" style="background:var(--bg-green-16)">${ico}</div>
+      <div class="li-body"><div class="li-name">${esc(c.name)}${c.premium?' ⭐':''}</div><div class="li-sub">${sub}</div></div>
+      <div class="li-right"><button class="btn btn-s" style="padding:5px 12px;font-size:var(--fs-sm)" onclick="event.stopPropagation();writeContact(${c.id})" aria-label="Написать">✍️</button></div></div>`;
+  }).join(''));
 }
