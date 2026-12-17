@@ -203,7 +203,7 @@ function _dgLive() {
   let h = '<div class="sec">⚡ Прямо сейчас</div>';
   h += active.length
     ? '<div class="lst">' + active.map(o =>
-        `<button type="button" class="li tap" style="width:100%;text-align:left;color:inherit;font:inherit;background:transparent;border:0;border-bottom:1px solid var(--sep)" onclick="openOpDetail(${o.id})">
+        `<button type="button" class="li tap" style="width:100%" onclick="openOpDetail(${o.id})">
           <span class="ava">⚙️</span>
           <span class="li-body"><span class="li-name">${esc(o.label + ' #' + o.id)}</span>
           <span class="li-sub">${esc([o.status, o.at ? ago(o.at) : ''].filter(Boolean).join(' · '))}</span></span>

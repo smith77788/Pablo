@@ -53,7 +53,7 @@ function botServerlessRender() {
     UI.block('Границы проекта', '<ul>'+(data.limitations || []).map(item=>'<li>'+UI.esc(item)+'</li>').join('')+'</ul>') +
     UI.block('Скачать и проверить',
       '<p>В ZIP есть исходный код, проверяемая конфигурация и инструкция на русском. Развёртывание выполняется отдельно через официальный CLI.</p>' +
-      '<p><a href="https://core.telegram.org/bots/serverless/" target="_blank" rel="noopener noreferrer">Документация Telegram ↗</a></p>' +
+      '<p><a href="https://core.telegram.org/bots/serverless/" target="_blank" rel="noopener noreferrer" style="display:inline-flex;align-items:center;min-height:28px">Документация Telegram ↗</a></p>' +
       (data.can_export ? '<button type="button" class="ui-btn" id="bot-serverless-download" onclick="downloadBotServerless()"'+
         (state.downloading?' disabled':'')+'>'+(state.downloading?'Подготовка архива…':'Скачать проект ZIP')+'</button>' : '') +
       UI.button('Обновить проверку','openBotServerless',state.botId)) +
