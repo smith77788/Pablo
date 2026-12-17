@@ -1481,9 +1481,15 @@ def test_the_run_says_which_window_it_measured():
     assert "process.env.MINIAPP_HEIGHT" in src, "высота окна снова прибита гвоздём"
     assert "viewport: { width: VW, height: VH }" in src, (
         "высота задаётся, но окну не передаётся")
-    assert "(окно ${VW}×${VH})" in src, (
+    assert "(окно ${VW}×${VH}" in src, (
         "итоговая строка не называет высоту — два разных прогона в логе "
         "неотличимы")
+    # Ось прогона — это не только окно. Тема, режим данных и включённые мерки
+    # меняют, о чём говорит «находок нет», и обязаны стоять в той же строке.
+    for part in ("тема ", "данные ", "мерки "):
+        assert part in src, (
+            f"итог не называет «{part.strip()}» — прогоны по разным осям в "
+            "логе снова неразличимы")
 
 
 def test_a_screen_that_answers_with_an_error_is_fed_until_it_does_not():
