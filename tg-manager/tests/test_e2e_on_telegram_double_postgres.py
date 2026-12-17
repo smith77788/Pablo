@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from datetime import UTC, datetime, timedelta
 
 import asyncpg
 import pytest
@@ -451,13 +452,15 @@ async def _scenario_3(migrated_local_dsn, monkeypatch, double, owner) -> dict:
             assert r.status == 200 and (await r.json())["added_count"] == 1
 
             # Шаг 1: инвайт первым аккаунтом, посреди — PeerFlood.
+            scheduled_after = datetime.now(UTC)
             op1 = await _invite(http, owner, ids[0], targets)
             await _run_queue(pool)
+            st["schedule_window"] = (scheduled_after, datetime.now(UTC))
             st["op1"] = dict(await pool.fetchrow(
                 "SELECT status, result FROM operation_queue WHERE id=$1", op1))
             st["j1"] = await _journal(http, owner, op1)
             st["rest"] = [dict(r) for r in await pool.fetch(
-                "SELECT id, status, params, scheduled_for, scheduled_for - now() AS wait "
+                "SELECT id, status, params, scheduled_for "
                 "FROM operation_queue WHERE owner_id=$1 AND op_type='mass_invite' AND id<>$2",
                 owner, op1)]
 
@@ -511,11 +514,17 @@ async def test_scenario_3_invite_per_row_results_then_retry_only_the_remainder(
     assert not untouched & set(rows), rows
 
     # Остаток ушёл в продолжение, а не потерян: ровно пятеро нетронутых, на
-    # тот же аккаунт и не раньше, чем закончится его ограничение по дням.
+    # тот же аккаунт, на следующий день в 00:10 UTC.
     assert len(st["rest"]) == 1, st["rest"]
     rest = st["rest"][0]
     rest_params = json.loads(rest["params"])
-    assert rest["status"] == "pending" and rest["wait"].total_seconds() > 12 * 3600, rest
+    start, end = st["schedule_window"]
+    # На CI сценарий может начаться до полуночи и закончиться после.
+    expected = {
+        (sample + timedelta(days=1)).replace(hour=0, minute=10, second=0, microsecond=0)
+        for sample in (start, end)
+    }
+    assert rest["status"] == "pending" and rest["scheduled_for"] in expected, rest
     assert rest_params["user_refs"] == ["@e2e_p1", "@e2e_p2", "@e2e_p3", "@e2e_p4", "@e2e_p5"]
     assert rest_params["account_ids"] == [st["ids"][0]]
 
