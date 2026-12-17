@@ -3200,7 +3200,10 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 and request.content_type == "application/json"):
             # can_read_body не участвует: при False живое тело есть, и слой
             # обязан его проверить (объект / int64 / NUL), а не пропустить.
-            raw = await request.read()  # aiohttp кэширует тело: ручка прочтёт его снова
+            try:
+                raw = await request.read()  # aiohttp кэширует тело: ручка прочтёт его снова
+            except web.HTTPRequestEntityTooLarge:
+                return _err("Размер запроса превышает допустимый предел", 413)
             if raw.strip():
                 try:
                     parsed = json.loads(raw)

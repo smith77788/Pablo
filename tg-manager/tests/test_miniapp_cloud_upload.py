@@ -54,7 +54,7 @@ def test_default_app_body_limit_is_one_megabyte():
     assert web.Application()._client_max_size == 1024 * 1024
 
 
-def _serve(monkeypatch, received: list):
+def _serve(monkeypatch, received: list, *, cap: int | None = None):
     """Настоящий сервер с роутами мини-аппа. Возвращает корутину запуска."""
     monkeypatch.setattr(M, "_get_uid", lambda request: UID)
 
@@ -65,7 +65,7 @@ def _serve(monkeypatch, received: list):
 
     monkeypatch.setattr(tg_cloud, "store_file", _fake_store)
 
-    app = web.Application()          # ровно как payment_webhook.make_app
+    app = web.Application() if cap is None else web.Application(client_max_size=cap)
     M.setup_routes(app, _Pool())
     return app
 
@@ -119,6 +119,56 @@ def test_json_upload_over_the_limit_refuses_in_russian(monkeypatch):
     assert status == 413, f"отказ по размеру пришёл как {status}: {body[:200]}"
     assert "Maximum request body size" not in body, "англоязычный отказ от aiohttp"
     assert "предел" in body, f"нет русского объяснения: {body[:200]}"
+
+
+@pytest.mark.parametrize(("cap", "expected"), [(None, 1024 * 1024), (128 * 1024, 128 * 1024)])
+def test_cloud_route_registration_preserves_configured_json_body_cap(monkeypatch, cap, expected):
+    app = _serve(monkeypatch, [], cap=cap)
+    assert app._client_max_size == expected
+
+
+@pytest.mark.parametrize("path", ["/api/miniapp/cloud/upload", "/api/miniapp/fixture_body_cap"])
+def test_oversized_chunked_json_refuses_before_storage_or_handler(monkeypatch, path):
+    received = []
+    app = _serve(monkeypatch, received)
+
+    async def unrelated(request):
+        received.append(await request.json())
+        return web.json_response({"ok": True})
+
+    app.router.add_post("/api/miniapp/fixture_body_cap", unrelated)
+    body = json.dumps({"name": "f.bin", "data_b64": "eHh4" * (320 * 1024)}).encode()
+
+    async def chunks():
+        for i in range(0, len(body), 32 * 1024):
+            yield body[i:i + 32 * 1024]
+
+    async def go(base):
+        async with ClientSession() as s:
+            async with s.post(base + path, data=chunks(),
+                              headers={"Content-Type": "application/json"}) as r:
+                return r.status, r.content_type, await r.text()
+
+    status, content_type, response = asyncio.run(_with_server(app, go))
+    assert status == 413 and content_type == "application/json", (status, content_type)
+    assert "предел" in response
+    assert not received
+
+
+def test_small_legacy_json_upload_still_reaches_storage(monkeypatch):
+    received = []
+    app = _serve(monkeypatch, received, cap=128 * 1024)
+    data = bytes(range(256)) * 16
+
+    async def go(base):
+        async with ClientSession() as s:
+            async with s.post(base + "/api/miniapp/cloud/upload", json={
+                "name": "small.bin", "data_b64": base64.b64encode(data).decode(),
+            }) as r:
+                return r.status
+
+    assert asyncio.run(_with_server(app, go)) == 200
+    assert [item["data"] for item in received] == [data]
 
 
 def test_empty_upload_is_refused(monkeypatch):
