@@ -56,7 +56,13 @@ const browser = await chromium.launch(_LAUNCH);
 // вызывает. Узкие телефоны в ходу: 320 — iPhone SE первого поколения и
 // недорогие Android. MINIAPP_WIDTH позволяет прогнать обход по обеим.
 const VW = Number(process.env.MINIAPP_WIDTH) || 390;
-const ctx = await browser.newContext({ viewport: { width: VW, height: 844 }, deviceScaleFactor: sweepMode ? 1 : 2 });
+// Высота окна — второй множитель обрезки, и 844 (iPhone 14) её почти не
+// вызывает. Настоящая низкая высота в ходу постоянно: у мини-аппа Telegram
+// при открытой клавиатуре окно ужимается примерно вдвое, и прибитая к низу
+// полоса закрывает как раз то поле, в которое печатают. MINIAPP_HEIGHT
+// позволяет прогнать весь обход на такой высоте — мерки менять не надо.
+const VH = Number(process.env.MINIAPP_HEIGHT) || 844;
+const ctx = await browser.newContext({ viewport: { width: VW, height: VH }, deviceScaleFactor: sweepMode ? 1 : 2 });
 // Локальный eval не должен обращаться к внешним сервисам даже через img/script.
 let localOrigin = process.env.MINIAPP_LOCAL_ORIGIN || '';
 if (localOrigin && !/^http:\/\/127\.0\.0\.1:[0-9]+$/.test(localOrigin)) {
@@ -390,6 +396,23 @@ await page.addInitScript((mode) => {
       o.truncated = true;
       o.contact_id = '00000000-0000-4000-8000-000000000001';
     }
+    // Экран чужих сеансов проверяет КАЖДЫЙ hash на целое число Telegram и
+    // отказывается от списка целиком, если хоть один не такой. Общий список
+    // ROWS этого не даёт, и экран оставался непромеренным: «ОТВЕТИЛ ОШИБКОЙ»
+    // значит, что любая мерка по нему ничего не означает.
+    if (/\/sessions(\?|$)/.test(url)) {
+      o.ok = true;
+      o.can_close = true;
+      o.sessions = [
+        { hash: '7000000000000000001', device: 'iPhone 14', app: 'Telegram iOS 10.2',
+          country: 'Россия', ip: '203.0.113.7', created: '2026-11-02T10:00:00Z',
+          active: '2026-12-16T21:40:00Z', trusted: true, official: true },
+        { hash: '-7000000000000000002', device: 'Chrome на Windows',
+          app: 'Telegram Web 7.4', country: 'Германия', ip: '198.51.100.22',
+          created: '2026-12-01T08:15:00Z', active: '2026-12-14T03:12:00Z',
+          trusted: false, official: false },
+      ];
+    }
     if (/\/referral(\?|$)/.test(url)) {
       o.code = 'REF123456';
       o.total_clicks = 42;
@@ -465,6 +488,18 @@ await page.addInitScript((mode) => {
     // случайно — на пробном вызове с id 1.
     const uid = (String(url).match(/\/(\d+)(?=[/?]|$)/) || [])[1] || '1';
     if (url.indexOf('/uch/contacts/') >= 0) o.contact = ent({ tags: ['клиент'] });
+    // Воронка тоже сверяет `funnel.id` с запрошенным, а ветка была только у
+    // `/auto_funnel/`: по адресу `/funnel/<id>/steps` ключа не приходило вовсе,
+    // и экран отвечал «ответ не совпал с выбранной воронкой» — то есть любая
+    // мерка по нему ничего не означала.
+    if (/\/funnel\/\d+\/steps/.test(url)) {
+      o.funnel = ent({ id: Number(uid), name: 'Воронка для новых подписчиков',
+        trigger_type: 'keyword', keyword: 'старт', is_active: true });
+      o.steps = ROWS.slice(0, 4).map((r, i) => ({
+        ...r, order: i + 1, delay_minutes: i * 30,
+        text: 'Шаг ' + (i + 1) + ': письмо подписчику', kind: 'message' }));
+      o.step_stats = o.steps.map((_, i) => ({ reached: 120 - i * 25, dropped: 25 }));
+    }
     // Карточка аккаунта сверяет `account.id` с запрошенным и без совпадения
     // показывает «ответ не совпал с выбранным аккаунтом» — это её работа, а
     // не беда. Заглушка обязана отвечать той записью, которую просили.
@@ -2615,7 +2650,9 @@ if (sweepMode) {
     [...document.querySelectorAll('.screen')].map(e => e.id).filter(Boolean));
   const missed = total.filter(i => !seen.has(i));
   console.log(`экранов проверено: ${seen.size} из ${total.length} в разметке `
-    + `(ширина окна ${VW}); окон проверено: ${modalIds.length}`);
+    // Высоту окна строка называет наравне с шириной: прогон на низком окне
+    // и на обычном иначе выглядят в логе совершенно одинаково.
+    + `(окно ${VW}×${VH}); окон проверено: ${modalIds.length}`);
   if (filled.length) {
     console.log(`окон, дозаполненных пробным вызовом: ${filled.length}`
       + ` — ${filled.slice(0, 14).join(' ')}`);
@@ -2739,7 +2776,7 @@ if (sweepMode) {
       schema: 1,
       status: process.exitCode === 2 ? 'invalid' : report.length ? 'findings' : 'clean',
       mode: failEnMode ? 'fail-en' : failMode ? 'fail' : emptyMode ? 'empty' : 'fat',
-      width: VW, theme: process.env.MINIAPP_THEME || 'dark',
+      width: VW, height: VH, theme: process.env.MINIAPP_THEME || 'dark',
       credentials: 'synthetic-only',
       coverage: { seen: [...seen].sort(), total: total.length, missed,
                   torn, seedDead, unopened: mute, probeDead, scrollStuck },
