@@ -67,15 +67,15 @@ async function fixture(t,width,variant) {
       }
       return r.fulfill({json:{subscribers:users,users,total:variant==='more-error'?3:users.length}});
     }
-    if(variant==='invite-preference'&&route.endsWith('/invite_history')){
+    if(['invite-preference','invalid-invite-preference'].includes(variant)&&route.endsWith('/invite_history')){
       pages.push(route.split('/').at(-2));
-      return r.fulfill({json:{history:[],opted_out:preferenceBlocked}});
+      return r.fulfill({json:{history:[],opted_out:variant==='invalid-invite-preference'?'false':preferenceBlocked}});
     }
     if(variant==='invite-preference'&&/\/(?:opt_out|allow_invite)$/.test(route)){
       writes.push(route);
-      await new Promise(resolve=>requests.push({auth:req.headers().authorization,reply:async json=>{
-        if(json.ok===true) preferenceBlocked=route.endsWith('/opt_out');
-        await r.fulfill({json});resolve();
+      await new Promise(resolve=>requests.push({auth:req.headers().authorization,reply:async (json,status=200)=>{
+        if(status===200 && json.ok===true) preferenceBlocked=route.endsWith('/opt_out');
+        await r.fulfill({status,json});resolve();
       }}));
       return;
     }
@@ -100,7 +100,7 @@ async function fixture(t,width,variant) {
         return;
       }
       return r.fulfill({json:{contact:{first_name:'Selected Fixture',
-        ...(['invite-history','invite-preference'].includes(variant)?{username:'synthetic_own_contact'}:{})}}});
+        ...(['invite-history','invite-preference','invalid-invite-preference'].includes(variant)?{username:'synthetic_own_contact'}:{})}}});
     }
     if(route.startsWith('/api/')) {
       if(req.method()!=='GET' && !['/api/miniapp/url_ticket','/api/miniapp/organism/pending_open'].includes(route)) writes.push(route);
@@ -161,6 +161,34 @@ for(const width of [320,390]){
     await p.waitForTimeout(150);
     assert.deepEqual(pages,[UUID_A]);
     assert.equal(await p.locator('#s-contactdetail.show').count(),0);
+  });
+
+  test(width+' contact preference does not retry a 401 response',async t=>{
+    const {p,next,writes,pages,authPaths}=await fixture(t,width,'invite-preference');
+    await p.evaluate(id=>openContactDetail(id),UUID_A);
+    const button=p.locator('#cilBox').getByRole('button',{name:/Не приглашать/});
+    await button.click();
+    const held=await next();
+    const resolved=Promise.race([
+      p.waitForRequest(req=>req.method()==='POST' && req.url().endsWith('/opt_out')).then(()=> 'replayed'),
+      p.getByText(/Не удалось подтвердить изменение: Вход истёк/).waitFor().then(()=> 'unconfirmed'),
+    ]);
+    await held.reply({error:'synthetic expiration'},401);
+    assert.equal(await resolved,'unconfirmed');
+    assert.equal(writes.length,1);
+    assert.equal(authPaths.length,1);
+    assert.deepEqual(pages,[UUID_A]);
+    assert.equal(await button.isEnabled(),true);
+  });
+
+  test(width+' contact preference with invalid status renders no action',async t=>{
+    const {p,writes}=await fixture(t,width,'invalid-invite-preference');
+    await p.evaluate(id=>openContactDetail(id),UUID_A);
+    const box=p.locator('#cilBox');
+    await box.locator('.badge').waitFor();
+    assert.match(await box.locator('.badge').textContent(),/Статус ограничения не подтверждён/);
+    assert.equal(await box.getByRole('button').count(),0);
+    assert.deepEqual(writes,[]);
   });
 
   test(width+' contact preference same-proof renewal and confirmed result only',async t=>{
