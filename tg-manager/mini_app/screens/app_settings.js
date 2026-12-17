@@ -1151,7 +1151,7 @@ async function openAdminUserDetail(userId) {
     // список. Ноль дверью не делаем: открывать пустое незачем.
     const udCnt = (icon, label, n, kind) => (Number(n) > 0
       ? `<div role="button" tabindex="0" style="cursor:pointer;display:flex;`
-        + `justify-content:space-between;align-items:center" `
+        + `justify-content:space-between;align-items:center;min-height:32px" `
         + `onclick="openAdminUserAssets('${kind}')">`
         + `<span>${icon} ${label}: <b>${num(n)}</b></span><span class="chev">›</span></div>`
       : `<div>${icon} ${label}: <b>0</b></div>`);
