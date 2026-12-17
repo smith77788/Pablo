@@ -59,7 +59,13 @@ async function openRemovedChannels(channelId = '', more) {
   view.loading = true;
   if (footer) {
     footer.setAttribute('aria-busy', 'true');
-    footer.querySelector('button')?.setAttribute('aria-disabled', 'true');
+    const button = footer.querySelector('button');
+    if (button) {
+      // Native disabled drops keyboard focus in Chromium. view.loading already
+      // blocks repeat activation, so keep focus until the response is rendered.
+      button.setAttribute('aria-disabled', 'true');
+      button.textContent = 'Загружаю…';
+    }
   }
   const renderFooter = html => {
     const focus = footer.contains(document.activeElement);
@@ -95,7 +101,9 @@ async function openRemovedChannels(channelId = '', more) {
         `<button class="btn btn-s" style="padding:6px 10px;min-width:0;font-size:var(--fs-sm)" data-restore-channel="${esc(id)}" data-restore-scope="${esc(channelId)}" onclick="restoreRemovedChannel(this.dataset.restoreChannel, this)">↩️ Вернуть</button>`;
       return `<div class="li" style="cursor:default"><div class="li-body"><div class="li-name">${esc(name)}</div>${why}${hint}${unavailable}</div>${restore}</div>`;
     }).join('');
-    const next = moreBtn(rows.length, total, retry);
+    const next = Number(total) > rows.length
+      ? `<button class="btn btn-s" style="width:100%;margin:8px 0" onclick="${retry}">Показать ещё · ${num(rows.length)} из ${num(total)}</button>`
+      : '';
     if (footer) {
       footer.insertAdjacentHTML('beforebegin', html);
       renderFooter(page.length || !next ? next :
