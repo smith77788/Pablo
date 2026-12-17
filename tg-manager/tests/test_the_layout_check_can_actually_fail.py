@@ -1364,6 +1364,34 @@ def test_only_the_screens_own_request_counts_as_its_hidden_failure():
         "делиться на завышенное число и выглядеть надёжнее, чем есть")
 
 
+def test_a_dead_button_is_a_finding_with_its_own_self_check():
+    """Кнопка, чей обработчик не существует, — находка, а не подсказка.
+
+    Вёрстка цела, текст правильный, нажатие не делает ничего. Ни одна прежняя
+    мерка такого не видела. Заглушка тут ни при чём: имя функции написано в
+    разметке, и либо она есть в window, либо нет.
+
+    Самопроверка обязательна и обязана идти в ОБЕ стороны. Первый же её прогон
+    объявил мерку слепой: подставленная кнопка звалась кириллицей, а имена
+    берутся по `[A-Za-z_$][\w$]*`. Это ровно тот случай, ради которого
+    самопроверки и заведены.
+    """
+    src = _src()
+    assert "const DEAD_HANDLERS = () => {" in src, "мерка мёртвых кнопок пропала"
+    assert "МЁРТВАЯ КНОПКА" in src, "находка больше не называется"
+    assert "deadHandlerSelfCheck" in src and "МЕРКА МЁРТВЫХ КНОПОК СЛЕПА" in src, (
+        "«мёртвых кнопок нет» снова ничего не означает")
+    body = src[src.index("async function deadHandlerSelfCheck"):
+               src.index("async function selfCheck")]
+    assert "noSuchHandler7" in body and "back()" in body, (
+        "самопроверка проверяет одно направление: мерка, находящая ВСЁ, тоже "
+        "выглядела бы рабочей")
+    # Находка идёт в problems (находки), а не в hints (подсказки).
+    i = src.index("const dh = await page.evaluate")
+    assert "problems.push" in src[i:i + 400], (
+        "мёртвая кнопка снова записана в подсказки — её перестанут читать")
+
+
 def test_a_stub_that_crashes_does_not_pass_for_a_broken_app():
     """Заглушка, упавшая исключением, НЕ отвечает ошибкой — она падает целиком.
 

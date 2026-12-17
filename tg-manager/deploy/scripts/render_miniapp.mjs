@@ -1405,6 +1405,49 @@ const ENGLISH = () => {
   return { hits, id: scr.id, toast: extra.some(el => el.id === 'toast') };
 };
 
+// Мёртвая кнопка: в `onclick` названа функция, которой в window нет вовсе.
+// Вёрстку это не ломает, текст на экране правильный, и ни одна прежняя мерка
+// такую кнопку не видит — а нажатие не делает ничего (в консоли
+// «foo is not defined», которую владелец не открывает). Проверяется и экран,
+// и окно: корень тот же, что у остальных мерок.
+//
+// Имя берётся ТОЛЬКО там, где перед ним нет точки: `UI.call(...)` — свойство
+// объекта, его существование так не проверить, а `tg.HapticFeedback?.x()` и
+// подавно. Ключевые слова и то, что вызывается как метод, отсеиваются, иначе
+// мерка завалит отчёт находками о `if (` и `typeof`.
+const DEAD_HANDLERS = () => {
+  const _mb = document.querySelector('.mbg.show');
+  const scr = _mb ? (_mb.querySelector('.modal') || _mb)
+                  : document.querySelector('.screen.show');
+  if (!scr) return { hits: [] };
+  const KW = new Set(['if', 'for', 'while', 'switch', 'catch', 'return', 'typeof',
+                      'function', 'new', 'delete', 'void', 'await', 'in', 'of',
+                      'else', 'do', 'try', 'throw', 'case', 'this', 'Number',
+                      'String', 'Boolean', 'Array', 'Object', 'JSON', 'Math',
+                      'Date', 'RegExp', 'Promise', 'Set', 'Map', 'parseInt',
+                      'parseFloat', 'encodeURIComponent', 'decodeURIComponent',
+                      'isNaN', 'alert', 'confirm', 'prompt', 'event']);
+  const seen = new Set();
+  const hits = [];
+  const nodes = [scr, ...scr.querySelectorAll('*')];
+  for (const el of nodes) {
+    for (const attr of ['onclick', 'onchange', 'oninput', 'onsubmit', 'onkeydown']) {
+      const code = el.getAttribute && el.getAttribute(attr);
+      if (!code) continue;
+      for (const m of code.matchAll(/(^|[^.\w$'"`])([A-Za-z_$][\w$]*)\s*\(/g)) {
+        const name = m[2];
+        if (KW.has(name) || seen.has(name)) continue;
+        seen.add(name);
+        if (typeof window[name] !== 'function') {
+          hits.push(name + '() в ' + attr + ' у '
+            + (el.id ? '#' + el.id : el.className || el.tagName).toString().slice(0, 40));
+        }
+      }
+    }
+  }
+  return { hits };
+};
+
 const GIBBERISH = () => {
   // Корень — окно, если открыто. Прежняя редакция читала только экран, и все
   // семьдесят одно окно оставались без мерки машинного текста: проход по
@@ -1443,6 +1486,34 @@ async function gibberishSelfCheck() {
     const restored = gib().hits.length === base;
     return { ran: true, caught, restored, base };
   }, GIBBERISH.toString());
+}
+
+// Самопроверка мерки мёртвых кнопок: подставляем кнопку с заведомо
+// несуществующим обработчиком и убеждаемся, что она найдена, а живая — нет.
+// Без второго направления мерка, находящая ВСЁ, тоже выглядела бы рабочей.
+async function deadHandlerSelfCheck() {
+  return page.evaluate((src) => {
+    const dead = new Function('return (' + src + ')()');
+    const scr = document.querySelector('.screen.show');
+    if (!scr) return { ran: false };
+    const base = dead().hits.length;
+    const bad = document.createElement('button');
+    // Имя ЛАТИНИЦЕЙ: мерка берёт имена по `[A-Za-z_$][\w$]*`, и кириллическое
+    // имя она не видит по построению — первая же самопроверка на этом и
+    // сработала, объявив мерку слепой. Обработчики в приложении латиницей.
+    bad.setAttribute('onclick', 'noSuchHandler7(1)');
+    scr.appendChild(bad);
+    const caught = dead().hits.length > base;
+    bad.remove();
+    const live = document.createElement('button');
+    // `back` есть у приложения всегда: это кнопка «назад» каждого экрана.
+    live.setAttribute('onclick', 'back()');
+    scr.appendChild(live);
+    const quiet = dead().hits.length === base;
+    live.remove();
+    const restored = dead().hits.length === base;
+    return { ran: true, caught, quiet, restored, base };
+  }, DEAD_HANDLERS.toString());
 }
 
 async function selfCheck() {
@@ -1800,6 +1871,14 @@ if (sweepMode) {
   if (!es_.ran || es_.dirty || !es_.caught || !es_.caughtEmpty || !es_.caughtBlank
       || !es_.restored) {
     console.log('ПРИЗНАК ОШИБКИ СЛЕП — «экранов с ошибкой нет» ничего не означает');
+    process.exitCode = 2;
+  }
+  const dhs = await deadHandlerSelfCheck();
+  console.log(`самопроверка мерки мёртвых кнопок: заведомо мёртвая найдена=${dhs.caught}`
+    + ` | живая не найдена=${dhs.quiet}`
+    + ` | после снятия столько же=${dhs.restored} (своё состояние ${dhs.base})`);
+  if (!dhs.ran || !dhs.caught || !dhs.quiet || !dhs.restored || dhs.base) {
+    console.log('МЕРКА МЁРТВЫХ КНОПОК СЛЕПА — «мёртвых кнопок нет» ничего не означает');
     process.exitCode = 2;
   }
   const gs = await gibberishSelfCheck();
@@ -2177,6 +2256,13 @@ if (sweepMode) {
     }
     const sel = await coveredWithSelection();
     if (sel) problems.push(sel);
+    // Мёртвая кнопка — именно НАХОДКА, а не подсказка: заглушка тут ни при
+    // чём, имя функции написано в разметке, и либо она есть в window, либо
+    // нажатие не делает ничего.
+    const dh = await page.evaluate((src) => new Function('return (' + src + ')()')(), DEAD_HANDLERS.toString());
+    if (dh.hits && dh.hits.length) {
+      problems.push(`МЁРТВАЯ КНОПКА ${dh.hits.length}: ` + dh.hits.slice(0, 3).join(' ; '));
+    }
     const gb = await page.evaluate((src) => new Function('return (' + src + ')()')(), GIBBERISH.toString());
     // В находки это НЕ идёт — см. заголовок раздела при печати. Заглушка
     // отдаёт одну форму на 1019 маршрутов, и поле, которое на одном экране
@@ -2268,6 +2354,10 @@ if (sweepMode) {
     if (cv.n) problems.push(`ЗАКРЫТО ${cv.n}: ` + cv.worst.join(' ; '));
     const sel = await coveredWithSelection();
     if (sel) problems.push(sel);
+    const dht = await page.evaluate((src) => new Function('return (' + src + ')()')(), DEAD_HANDLERS.toString());
+    if (dht.hits && dht.hits.length) {
+      problems.push(`МЁРТВАЯ КНОПКА ${dht.hits.length}: ` + dht.hits.slice(0, 3).join(' ; '));
+    }
     const gb = await page.evaluate((src) => new Function('return (' + src + ')()')(), GIBBERISH.toString());
     if (gb.hits && gb.hits.length) hints.push('вкладка ' + t + ' | ' + gb.hits.slice(0, 2).join(' | '));
     {
@@ -2416,6 +2506,11 @@ if (sweepMode) {
     }
     const m = await page.evaluate((src) => new Function('return (' + src + ')()')(), CLIPPED.toString());
     if (m.n) report.push('окно ' + id + ' | ' + `ОБРЕЗАНО ${m.n}: ` + m.worst.join(' ; '));
+    const mdh = await page.evaluate((src) => new Function('return (' + src + ')()')(), DEAD_HANDLERS.toString());
+    if (mdh.hits && mdh.hits.length) {
+      report.push('окно ' + id + ' | ' + `МЁРТВАЯ КНОПКА ${mdh.hits.length}: `
+        + mdh.hits.slice(0, 3).join(' ; '));
+    }
     const mg = await page.evaluate((src) => new Function('return (' + src + ')()')(), GIBBERISH.toString());
     if (mg.hits && mg.hits.length) hints.push('окно ' + id + ' | ' + mg.hits.slice(0, 2).join(' | '));
     {
