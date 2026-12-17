@@ -141,3 +141,34 @@ def test_auto_applies_only_safe_kinds_and_tick_respects_settings(pool, community
     assert _run(cag.tick(pool))["ran"] == 0
     states = {a["key"]: a for a in _run(cag.agents_state(pool, cid))}
     assert len(states) == 9 and states["marketplace_manager"]["autonomy"] == "manual"
+
+
+def test_reviewed_knowledge_action_is_scoped_and_cannot_apply_other_kinds(pool, community):
+    from services import community_agents as cag
+    from services import community_builder as cb
+
+    cid = community["id"]
+    com = _run(cb.get_community(pool, community["owner_id"], cid))
+    cases = (
+        ("knowledge_curator", "kb_candidate", "Памятка для новых участников",
+         {"title": "Памятка для новых участников", "body": "Поздоровайтесь в общем чате и прочитайте правила."}),
+        ("knowledge_curator", "kb_review", "Черновик обновления", {"kb_article_id": 8}),
+        ("business_coordinator", "intro", "Отложенный запрос знакомства", {}),
+        ("chief_editor", "kb_candidate", "Другой агент", {"title": "Другой агент", "body": "Синтетическая запись."}),
+    )
+    for agent, kind, title, payload in cases:
+        _run(cag.propose(pool, cid, agent, kind, title, payload=payload, dedup_key=f"fixture:{agent}:{kind}"))
+    rows = _run(cag.list_actions(pool, cid))["items"]
+    ids = {(a["agent_key"], a["kind"]): a["id"] for a in rows}
+    for key in (("business_coordinator", "intro"), ("knowledge_curator", "kb_review"),
+                ("chief_editor", "kb_candidate")):
+        assert _run(cag.apply_action(pool, com, ids[key], knowledge_only=True)) is None
+        assert _run(pool.fetchval("SELECT status FROM cb_agent_actions WHERE id=$1", ids[key])) == "proposed"
+    action = ids[("knowledge_curator", "kb_candidate")]
+    assert _run(cag.apply_action(pool, {**com, "id": -1}, action, knowledge_only=True)) is None
+    assert _run(cag.apply_action(pool, com, action, knowledge_only=True))["status"] == "applied"
+    assert _run(cag.apply_action(pool, com, action, knowledge_only=True)) is None
+    assert _run(pool.fetchval(
+        "SELECT count(*) FROM cb_kb_articles WHERE community_id=$1 AND title=$2",
+        cid, "Памятка для новых участников",
+    )) == 1

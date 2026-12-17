@@ -1,0 +1,17 @@
+"""Test the actual Mini App selection helper with no external writes."""
+from pathlib import Path
+import shutil
+import subprocess
+
+import pytest
+
+
+def test_curator_selection_uses_exact_reviewed_ids_and_scope():
+    if not shutil.which("node"):
+        pytest.skip("Node is required")
+    project = Path(__file__).resolve().parents[1]
+    result = subprocess.run(
+        ["node", "--test", "deploy/scripts/check_curator_selection.mjs"],
+        cwd=project, capture_output=True, text=True, timeout=30, check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

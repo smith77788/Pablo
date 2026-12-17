@@ -1146,10 +1146,12 @@ def setup_routes(app: web.Application, pool) -> None:
         if decision == "reject":
             ok = await cag.reject_action(pool, cid, aid)
             return _json_resp({"ok": True}) if ok else _err("Предложение уже обработано", 409)
-        if decision != "apply":
+        if decision not in {"apply", "apply_knowledge"}:
             return _err("Неизвестное решение", 400)
         com = await cb.get_community(pool, uid, cid)
-        res = await cag.apply_action(pool, com, aid)
+        if not com:
+            return _err("Сообщество недоступно", 404)
+        res = await cag.apply_action(pool, com, aid, knowledge_only=decision == "apply_knowledge")
         if not res:
             return _err("Предложение уже обработано", 409)
         return _json_resp({"ok": res["status"] == "applied", "action": res})

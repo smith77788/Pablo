@@ -1840,8 +1840,14 @@ async function cbIntroOutcome(i, outcome) {
 // Агенты кладут ПРЕДЛОЖЕНИЯ в общий журнал. Применяет владелец; при
 // автономности «авто» — само, но только безопасное (черновики, сводки).
 async function cbPaneAgents() {
+  const cid = Number(CB.com?.id), pane = document.getElementById('cb-pane'), scope = _editorAuth();
+  const view = CB.agentsView = (CB.agentsView || 0) + 1;
+  const active = () => !!scope && scope === _editorAuth() && Number(CB.com?.id) === cid &&
+    CB.tab === 'agents' && CB.agentsView === view && pane?.isConnected && pane.closest('.screen.show');
   let d;
-  try { d = await api(_cbPath('/agents' + (CB.agentsFilter ? '?status=' + CB.agentsFilter : ''))); } catch (e) { _cbPane(_cbErr(e)); return; }
+  try { d = await api(_cbPath('/agents' + (CB.agentsFilter ? '?status=' + CB.agentsFilter : '')),
+    {editorScope:scope, editorActive:active}); } catch (e) { if (active()) _cbPane(_cbErr(e)); return; }
+  if (!active()) return;
   CB.agents = d;
   const open = d.agents.reduce((n, a) => n + a.proposed, 0);
   let h = UI.stats([
@@ -1864,15 +1870,80 @@ async function cbPaneAgents() {
   h += '</div>';
   h += '<div class="sec">Журнал действий</div><div class="filter-chips" style="padding:0 16px 8px;flex-wrap:wrap">' +
     [['', 'Все']].concat(Object.entries(d.statuses)).map(([k, l]) => `<div class="chip${(CB.agentsFilter || '') === k ? ' on' : ''}" onclick="${UI.call('cbAgentsFilter', k)}">${esc(l)}</div>`).join('') + '</div><div class="lst">';
+  const pickable = d.actions.filter(_cbKnowledgeCanSelect);
+  if (pickable.length) {
+    h += '<div class="row"><div class="row-body" data-cb-knowledge-tools>' +
+      _cbBtn('Выбрать видимые (до 20)', 'cbKnowledgeSelectVisible()', 'sec') + ' ' +
+      '<button type="button" class="btn btn-p" data-cb-knowledge-apply disabled onclick="cbKnowledgeApplySelected()">Применить выбранные</button>' +
+      '<div role="status" data-cb-knowledge-count>Выбрано: 0</div></div></div>';
+  }
   if (!d.actions.length) h += '<div class="empty">Агенты ещё ничего не предложили. Включите нужных и нажмите «Запустить сейчас».</div>';
   d.actions.forEach((x, i) => {
     h += `<div class="row"><div class="row-body"><div class="row-title">${esc(x.agent)} · ${esc(x.kind_label)}: ${esc(x.title)}</div>` +
       `<div class="row-sub">${esc(x.body).slice(0, 600)}<br>${esc(x.status_label)} · ${_cbDate(x.created_at)}${x.result ? ' · ' + esc(x.result) : ''}</div>` +
+      (_cbKnowledgeCanSelect(x) ? '<label style="display:flex;align-items:center;gap:8px;min-height:44px">' +
+        '<input type="checkbox" data-cb-knowledge-id="' + Number(x.id) + '" onchange="cbKnowledgeUpdateSelection()">' +
+        '<span>Выбрать материал</span></label>' : '') +
       (x.status === 'proposed' ? '<div>' + (x.can_apply ? UI.button('✅ Применить', 'cbAgentAct', i, 'apply') + ' ' : '') + UI.button(x.can_apply ? 'Отклонить' : 'Понятно', 'cbAgentAct', i, 'reject') + '</div>' : '') +
       '</div></div>';
   });
   h += '</div>' + (d.actions_total > d.actions.length ? _cbHint(`Показаны последние ${d.actions.length} из ${d.actions_total}.`) : '');
   _cbPane(h);
+}
+function _cbKnowledgeCanSelect(x) {
+  return x?.agent_key === 'knowledge_curator' && x.kind === 'kb_candidate' &&
+    x.status === 'proposed' && x.can_apply === true && Number.isSafeInteger(Number(x.id)) && Number(x.id) > 0;
+}
+function cbKnowledgeUpdateSelection() {
+  const pane = document.getElementById('cb-pane');
+  const count = pane?.querySelectorAll('[data-cb-knowledge-id]:checked').length || 0;
+  const label = pane?.querySelector('[data-cb-knowledge-count]');
+  const apply = pane?.querySelector('[data-cb-knowledge-apply]');
+  if (label) label.textContent = 'Выбрано: ' + count + (count > 20 ? ' · максимум 20' : '');
+  if (apply) apply.disabled = !!pane.cbKnowledgePending || count === 0 || count > 20;
+}
+function cbKnowledgeSelectVisible() {
+  const pane = document.getElementById('cb-pane');
+  if (!pane || pane.cbKnowledgePending) return;
+  [...pane.querySelectorAll('[data-cb-knowledge-id]')].forEach((box,i) => { box.checked = i < 20; });
+  cbKnowledgeUpdateSelection();
+}
+async function cbKnowledgeApplySelected() {
+  const pane = document.getElementById('cb-pane'), cid = Number(CB.com?.id), scope = _editorAuth();
+  const view = CB.agentsView, revision = STACK_REV;
+  const active = () => !!scope && scope === _editorAuth() && Number(CB.com?.id) === cid &&
+    CB.tab === 'agents' && CB.agentsView === view && revision === STACK_REV &&
+    pane?.isConnected && pane.closest('.screen.show');
+  if (!active() || pane.cbKnowledgePending) return;
+  const visibleIds = new Set((CB.agents?.actions || []).filter(_cbKnowledgeCanSelect).map(x=>Number(x.id)));
+  const ids = [...new Set([...pane.querySelectorAll('[data-cb-knowledge-id]:checked')]
+    .map(box=>Number(box.dataset.cbKnowledgeId)).filter(id=>visibleIds.has(id)))];
+  if (!ids.length || ids.length > 20) return;
+  pane.cbKnowledgePending = true;
+  cbKnowledgeUpdateSelection();
+  try {
+    if (!await askConfirm('Добавить выбранные материалы в базу знаний: ' + ids.length +
+      '? Проверьте их содержание. Сообщения в Telegram отправлены не будут.') || !active()) return;
+    let applied = 0, failed = 0, uncertain = false;
+    for (const id of ids) {
+      if (!active()) return;
+      try {
+        const r = await api('/api/miniapp/cb/community/' + cid + '/agent_action/' + id,
+          {method:'POST', body:JSON.stringify({decision:'apply_knowledge'}), editorScope:scope, editorActive:active});
+        if (r?.ok === true) applied++; else failed++;
+      } catch (_) {
+        uncertain = true;
+        break; // Do not continue after a request with an unconfirmed outcome.
+      }
+    }
+    if (!active()) return;
+    toast('Добавлено: ' + applied + ' · отказ: ' + failed +
+      (uncertain ? ' · результат последнего запроса не подтверждён. Проверьте журнал.' : ''));
+    await cbPaneAgents();
+  } finally {
+    pane.cbKnowledgePending = false;
+    if (active()) cbKnowledgeUpdateSelection();
+  }
 }
 function cbAgentsFilter(k) { CB.agentsFilter = k; cbPaneAgents(); }
 async function _cbAgentSave(a, patch) {

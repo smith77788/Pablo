@@ -464,7 +464,7 @@ async def run_agent(pool: asyncpg.Pool, com: dict[str, Any], key: str) -> dict[s
 # ── Применение ───────────────────────────────────────────────────────────────
 
 async def apply_action(pool: asyncpg.Pool, com: dict[str, Any], action_id: int, *,
-                       actor: str = "владелец") -> Optional[dict[str, Any]]:
+                       actor: str = "владелец", knowledge_only: bool = False) -> Optional[dict[str, Any]]:
     """Применить предложение. Захват строки — условным UPDATE до действия:
     второе нажатие (или авто-прогон параллельно) ничего не повторит."""
     from services import community_ai as cai
@@ -472,9 +472,16 @@ async def apply_action(pool: asyncpg.Pool, com: dict[str, Any], action_id: int, 
     from services import community_builder as cb
     from services import community_opportunities as opp
     from services import operation_bus
-    row = await pool.fetchrow(
-        """UPDATE cb_agent_actions SET status='applied', decided_at=now(), decided_by=$3
-           WHERE id=$1 AND community_id=$2 AND status='proposed' RETURNING *""", action_id, com["id"], actor)
+    if knowledge_only:
+        row = await pool.fetchrow(
+            """UPDATE cb_agent_actions SET status='applied', decided_at=now(), decided_by=$3
+               WHERE id=$1 AND community_id=$2 AND status='proposed'
+                 AND agent_key='knowledge_curator' AND kind='kb_candidate' RETURNING *""",
+            action_id, com["id"], actor)
+    else:
+        row = await pool.fetchrow(
+            """UPDATE cb_agent_actions SET status='applied', decided_at=now(), decided_by=$3
+               WHERE id=$1 AND community_id=$2 AND status='proposed' RETURNING *""", action_id, com["id"], actor)
     if not row:
         return None
     a = action_out(row)
