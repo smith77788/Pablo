@@ -28,6 +28,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 from tests.miniapp_source import js_function
 from tests.miniapp_source import miniapp_source
+from tests.worker_source import worker_source
 
 
 def _src(rel: str) -> str:
@@ -114,7 +115,7 @@ def test_every_launch_step_has_a_launcher():
 
 
 def test_producers_put_handoff_into_result():
-    worker = _src("services/op_worker.py")
+    worker = worker_source()
     for fn in ("_exec_parse_audience", "_exec_auto_register",
                "_exec_bulk_create_channels"):
         assert '"handoff"' in _func_src(worker, fn), f"{fn} не отдаёт handoff"
@@ -237,7 +238,7 @@ def test_both_doors_launch_through_op_chain():
     api = _src("services/mini_app_api.py")
     assert "_oc.launch(" in _func_src(api, "op_chain_launch")
     assert "op_chain.launch(" in _func_src(_src("bot/handlers/op_chain.py"), "chain_go")
-    worker = _src("services/op_worker.py")
+    worker = worker_source()
     assert "add_chain_buttons(" in worker and "_op_chain.steps_for(" in worker
     assert "op_chain_handler.router" in _src("main.py")
 
