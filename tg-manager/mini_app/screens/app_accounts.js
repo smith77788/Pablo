@@ -1063,7 +1063,7 @@ async function openAccountChannels(accId) {
       const body = '<span class="row-ico" aria-hidden="true" style="background:var(--bg-blue-16)">'+(isChan?'📡':'💬')+'</span>'
         +'<span class="li-body"><span class="li-name">'+name+'</span><span class="li-sub" style="display:block">'+type+' · '+num(c.member_count||0)+' участников</span></span>';
       return exact
-        ? '<button type="button" class="li tap" style="text-align:left;width:100%;color:inherit;" data-account-channel="'+id+'">'
+        ? '<button type="button" class="li tap" style="width:100%" data-account-channel="'+id+'">'
             +body+'<span class="li-right" aria-hidden="true"><span class="chev">›</span></span></button>'
         : '<div class="li">'+body+'<span class="li-right">Нет точного ID</span></div>';
     });
@@ -1399,7 +1399,7 @@ function buildAccDetail(d) {
     <div class="profile-hdr">
       <div class="profile-ava ${avatarCls}">${esc(initials)}</div>
       <div class="profile-name">${esc(name)}</div>
-      ${a.username?`<div class="profile-sub" style="cursor:pointer;color:var(--accent)" onclick="openTgUser('${escJs(a.username)}')" role="button" tabindex="0">@${esc(a.username)} ↗</div>`:''}
+      ${a.username?`<div class="profile-sub" style="cursor:pointer;color:var(--accent);min-height:32px;display:flex;align-items:center" onclick="openTgUser('${escJs(a.username)}')" role="button" tabindex="0">@${esc(a.username)} ↗</div>`:''}
       <div class="profile-badges">${statusBadge}</div>
     </div>
     ${healthBanner}

@@ -327,7 +327,7 @@ function openChScheduled(ids) {
     ${_csF('Свои тексты через строку ---, варианты {а|б}. Пусто — посты напишет ИИ по теме.', '<textarea id="csTexts" rows="5" class="inp" style="width:100%;box-sizing:border-box" placeholder="Первый пост&#10;---&#10;Второй пост"></textarea>')}
     ${_csF('Тема и тон для ИИ', '<input id="csTopic" class="inp" placeholder="Например: новости фитнеса, коротко">')}
     <div id="csTotal" style="font-size:var(--fs-sm);color:var(--hint);margin-top:4px"></div>
-    <div id="csErr" style="color:var(--red);font-size:var(--fs-md);margin-top:6px;min-height:16px"></div>
+    <div id="cschErr" style="color:var(--red);font-size:var(--fs-md);margin-top:6px;min-height:16px"></div>
     <button class="btn btn-p" id="csBtn" onclick="submitChScheduled()" style="width:100%;margin-top:8px">🗓 Поставить в отложенные</button>
     <div id="csUpcoming" style="margin-top:12px"></div>`);
   showModal('mo-ch-sched');
@@ -347,7 +347,7 @@ function _csTotal() {
 }
 
 async function submitChScheduled() {
-  const errEl = document.getElementById('csErr'); if (errEl) errEl.textContent = '';
+  const errEl = document.getElementById('cschErr'); if (errEl) errEl.textContent = '';
   const texts = ((document.getElementById('csTexts') || {}).value || '').split(/\n-{3,}\n/).map(x => x.trim()).filter(Boolean);
   const payload = {
     channel_ids: _cmIds.slice(), days: _csNum('csDays', 0), per_day: _csNum('csPerDay', 0),
