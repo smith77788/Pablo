@@ -298,6 +298,35 @@ await page.addInitScript((mode) => {
     // находила его и писала «Получить реферальный код», а окно по нажатию
     // не открывалось вовсе — проверять там было нечего, и мерки окон молча
     // осматривали пустую коробку.
+    // Доска сделок: карточка с `contact_id` НЕ в форме uuid отбрасывается
+    // молча (`_dkCard`: `if (!DK_UUID.test(c.contact_id)) return '';`).
+    // Заглушка отвечала строками с `id: 1`, поэтому колонки рисовались, а
+    // карточек в них не было ни одной: главное содержимое экрана не видела
+    // ни одна мерка, и окно карточки сделки оставалось пустым, потому что
+    // `dkOpenCard` ищет карточку в загруженной доске.
+    if (/\/crm\/board(\?|$)/.test(url)) {
+      const UU = (i) => '00000000-0000-4000-8000-00000000000' + i;
+      const stages = [['lead', 'Лид'], ['contact', 'Контакт'],
+                      ['proposal', 'Предложение'], ['negotiation', 'Переговоры'],
+                      ['won', 'Выиграна'], ['lost', 'Проиграна']];
+      o.columns = stages.map(([stage, label], k) => ({
+        stage, label, count: 2, deal_count: 1,
+        by_currency: { RUB: 120000 + k * 1000 }, has_more: k === 0,
+        cards: [0, 1].map((n) => ({
+          ...row(1), contact_id: UU(k * 2 + n + 1), stage,
+          name: n ? LONG : 'Пётр Иванов', company: LONG, username: 'длинный_ник_' + n,
+          deal_value: 50000 + n, currency: 'RUB',
+          next_reminder_at: n ? '2026-10-29T04:00:00Z' : null,
+          next_reminder_text: LONG, last_message_preview: LONG,
+          last_interaction_at: '2026-10-30T04:00:00Z',
+        })),
+        deals: [{ deal_id: k + 1, title: LONG, contact: 'Пётр Иванов',
+                  value: 70000, currency: 'RUB', stage,
+                  updated_at: '2026-10-30T04:00:00Z' }],
+      }));
+      o.total = 12; o.deals_total = 6; o.reminders_7d = 3;
+      o.per_stage = Object.fromEntries(stages.map(([st], k) => [st, 2 + k]));
+    }
     // «Входящие» не было у заглушки вовсе: список получал объект без
     // `threads`, рисовал «Входящих пока нет», а переписка не открывалась
     // НИКОГДА — `openInboxThread(i)` берёт i-ю строку из `_ibRows` и молча
@@ -2287,11 +2316,23 @@ if (sweepMode) {
         }, id);
         if (filler) {
           filled.push(filler);
-          await page.evaluate(async (k) => {
-            try { await window[k](1); } catch (e) { /* заглушке хватает попытки */ }
-          }, filler).catch(() => {});
-          await page.evaluate((i) => document.getElementById(i).classList.add('show'), id);
-          await page.waitForTimeout(400);
+          // Два аргумента подряд, а не один: часть окон открывается по id
+          // сущности (единица), часть — по uuid контакта, и такая функция с
+          // единицей молча возвращается (`dkOpenCard`: DK_UUID.test(cid)).
+          // Первая же попытка, что-то нарисовавшая, прекращает перебор.
+          for (const arg of [1, '00000000-0000-4000-8000-000000000001']) {
+            await page.evaluate(async ({ k, a }) => {
+              try { await window[k](a); } catch (e) { /* заглушке хватает попытки */ }
+            }, { k: filler, a: arg }).catch(() => {});
+            await page.evaluate((i) => document.getElementById(i).classList.add('show'), id);
+            await page.waitForTimeout(400);
+            const now = await page.evaluate((i) => {
+              const mb = document.getElementById(i);
+              const root = (mb && mb.querySelector('.modal')) || mb;
+              return root ? root.innerText.replace(/\s+/g, ' ').trim().length : 0;
+            }, id);
+            if (now >= 40) break;
+          }
         }
         const again = await page.evaluate((i) => {
           const mb = document.getElementById(i);
