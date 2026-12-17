@@ -1399,7 +1399,7 @@ function buildAccDetail(d) {
     <div class="profile-hdr">
       <div class="profile-ava ${avatarCls}">${esc(initials)}</div>
       <div class="profile-name">${esc(name)}</div>
-      ${a.username?`<div class="profile-sub" style="cursor:pointer;color:var(--accent)" onclick="openTgUser('${escJs(a.username)}')" role="button" tabindex="0">@${esc(a.username)} ↗</div>`:''}
+      ${a.username?`<div class="profile-sub" style="cursor:pointer;color:var(--accent);min-height:32px;display:flex;align-items:center" onclick="openTgUser('${escJs(a.username)}')" role="button" tabindex="0">@${esc(a.username)} ↗</div>`:''}
       <div class="profile-badges">${statusBadge}</div>
     </div>
     ${healthBanner}

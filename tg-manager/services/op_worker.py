@@ -8052,10 +8052,8 @@ class _OpStalled(asyncio.TimeoutError):
 async def _describe_stall(pool, op_id: int, done: int, stalled_min: int) -> str:
     """Где встала операция: последняя цель журнала, её исход и прогресс.
 
-    Записывает то же описание событием в журнал операции (статус 'info' —
-    пояснение, а не исход цели: в счётчики целей не идёт), чтобы на экране
-    операции было видно, где именно она встала, и после повтора тоже.
-    Никогда не бросает: описание — помощь человеку, а не условие прерывания.
+    Только читает: решение о прерывании ещё может измениться, пока идёт запрос.
+    Описание — помощь человеку, а не условие прерывания.
     """
     total = 0
     last = None
@@ -8082,7 +8080,11 @@ async def _describe_stall(pool, op_id: int, done: int, stalled_min: int) -> str:
         _s = str(last["status"] or "").lower()
         parts.append(f"последняя цель — {str(last['target'])[:64]}"
                      + (f" ({_st_ru.get(_s, _s)})" if _s else ""))
-    where = "; ".join(parts)
+    return "; ".join(parts)
+
+
+async def _record_stall(pool, op_id: int, done: int, where: str) -> None:
+    """Record the stall after the watcher has made its decision."""
     await _journal_write(
         pool,
         "INSERT INTO operation_log(op_id, step_num, target, status, message) "
@@ -8091,7 +8093,6 @@ async def _describe_stall(pool, op_id: int, done: int, stalled_min: int) -> str:
         (where + ". Прогон прерван, аккаунты освобождены; повтор продолжит "
          "со следующей цели.")[:200],
         log_ctx=f"[stall_where op={op_id}]", where="stall_guard")
-    return where
 
 
 _op_awaiting_child_cleanup: set[asyncio.Task] = set()
@@ -8149,10 +8150,6 @@ async def _run_with_stall_guard(pool: asyncpg.Pool, coro, op_id: int, op_type: s
             row = await _safe_fetchrow(
                 pool, "SELECT done_items FROM operation_queue WHERE id=$1", op_id,
                 log_ctx=f"[stall_guard op={op_id}]")
-            # The progress read can outlast a successful child. Its stale
-            # counter cannot turn that completed outcome into a retryable stall.
-            if task.done() and not task.cancelled() and task.exception() is None:
-                return task.result()
             try:
                 done = int((row or {})["done_items"] or 0)
             except (KeyError, TypeError, ValueError, IndexError):
@@ -8176,16 +8173,20 @@ async def _run_with_stall_guard(pool: asyncpg.Pool, coro, op_id: int, op_type: s
                 continue
 
             if done > 0 and (time.monotonic() - last_move) >= stall_s:
+                stalled_min = int((time.monotonic() - last_move) // 60)
+                description = await _describe_stall(pool, op_id, done, stalled_min)
+                # Do not overwrite a result that arrived during diagnostics.
+                if (task.done() and not task.cancelled() and task.exception() is None
+                        and time.monotonic() < deadline):
+                    return task.result()
                 log.error(
                     "op_worker: op_id=%d op_type=%s не двигается %d мин "
                     "(done_items=%d) — прогон прерван, слот и аккаунты "
                     "освобождаются", op_id, op_type, _OP_STALL_MIN, done,
                 )
                 _reliability_metric("infragram_op_stalls_total", op_type=op_type)
-                _stalled_min = int((time.monotonic() - last_move) // 60)
-                raise _OpStalled(
-                    await _describe_stall(pool, op_id, done, _stalled_min),
-                    _stalled_min)
+                await _record_stall(pool, op_id, done, description)
+                raise _OpStalled(description, stalled_min)
     except asyncio.CancelledError:
         stop_delivered = True
         raise

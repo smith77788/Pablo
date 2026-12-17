@@ -1429,6 +1429,42 @@ def test_unreadable_text_is_a_finding_and_is_measured_below_the_fold():
         "замер контраста снова только до прокрутки — ниже сгиба не смотрит")
 
 
+def test_a_target_the_finger_misses_is_a_finding():
+    """Мелкое нажимаемое место — находка, а не вкусовщина.
+
+    Порог — 24, нижняя граница WCAG 2.2 (2.5.8, уровень AA), и выбран он
+    прогоном, а не из рекомендаций: по 44 (Apple) жаловались 249 экранов из
+    258, то есть весь язык оформления приложения (кнопки 34-42, чипы 32-42), и
+    такой признак — шум, а не находка. По 24 нашлось 43 экрана, и каждая
+    находка оказалась настоящей: галочки вне строк-переключателей родного
+    размера 13×13, сворачивалки в 19-22px, поле адреса TON высотой 20px,
+    значок «⟳» шириной 10px.
+
+    Две поблажки заложены в саму мерку, и обе — не послабления, а устройство
+    цели: нажатие по `label` переключает её поле (цель — вся строка), а ссылка
+    внутри предложения названа исключением в самом правиле WCAG.
+    """
+    src = _src()
+    assert "function TAP_TARGETS() {" in src, "мерка мелких целей пропала"
+    assert "МЕЛКО" in src, "находка больше не называется"
+    assert "tapSelfCheck" in src and "МЕРКА МЕЛКИХ ЦЕЛЕЙ СЛЕПА" in src, (
+        "«мелких нет» снова ничего не означает")
+    body = src[src.index("async function tapSelfCheck"):
+               src.index("async function contrastSelfCheck")]
+    assert "width:10px" in body and "width:60px" in body, (
+        "самопроверка проверяет одно направление: мерка, находящая ВСЁ, тоже "
+        "выглядела бы рабочей")
+    assert "SEL + ',label'" in src, (
+        "нажатие по подписи переключает её поле — без этой поблажки мерка "
+        "обвиняет каждую галочку в списках выбора")
+    assert "el.tagName === 'A'" in src, (
+        "ссылка внутри предложения — исключение самого правила WCAG 2.2")
+    # Находка идёт в problems/report всех трёх проходов: экраны, вкладки, окна.
+    assert src.count("TAP_TARGETS.toString()") >= 5, (
+        "мерка стоит не везде: окна и вкладки — тоже экраны для пальца")
+    assert "problems.push(`МЕЛКО" in src and "`МЕЛКО ${tt.length}: `" in src
+
+
 def test_the_run_says_which_window_it_measured():
     """Прогон на низком окне и на обычном не должны выглядеть одинаково.
 
@@ -1445,9 +1481,15 @@ def test_the_run_says_which_window_it_measured():
     assert "process.env.MINIAPP_HEIGHT" in src, "высота окна снова прибита гвоздём"
     assert "viewport: { width: VW, height: VH }" in src, (
         "высота задаётся, но окну не передаётся")
-    assert "(окно ${VW}×${VH})" in src, (
+    assert "(окно ${VW}×${VH}" in src, (
         "итоговая строка не называет высоту — два разных прогона в логе "
         "неотличимы")
+    # Ось прогона — это не только окно. Тема, режим данных и включённые мерки
+    # меняют, о чём говорит «находок нет», и обязаны стоять в той же строке.
+    for part in ("тема ", "данные ", "мерки "):
+        assert part in src, (
+            f"итог не называет «{part.strip()}» — прогоны по разным осям в "
+            "логе снова неразличимы")
 
 
 def test_a_screen_that_answers_with_an_error_is_fed_until_it_does_not():
@@ -1689,3 +1731,143 @@ def test_the_words_about_a_failure_are_not_one_phrase():
         "пустоту он однажды отменит приговор вовсе")
     assert "!ownWords || !calmQuiet" in src, (
         "самопроверка без влияния на итог — это печатная строка, а не проверка")
+
+
+def test_the_tail_of_a_window_is_measured_and_not_only_its_first_screenful():
+    """Окно прокручивается внутри себя, и мерка контраста видит только окно.
+
+    `.modal{max-height:85vh;overflow-y:auto}` — длинное окно не помещается
+    целиком, а мерка контраста отбрасывает всё, что сейчас не в окне
+    (`r.bottom < 0 || r.top > innerHeight`). Экран обход доводил до упора, а
+    окно не доводил ни разу: хвост каждого длинного окна не мерился вовсе, и
+    выглядело это как «нечитаемого в окнах нет». Именно в окнах владелец
+    вводит данные и читает мелкие подписи.
+    """
+    src = _src()
+    assert "const MODAL_SCROLL" in src and "scrollModalToEnd" in src, (
+        "окно больше не доводится до упора — его хвост снова не мерится")
+    i = src.index("const MODAL_SCROLL")
+    block = src[i:i + 700]
+    assert "el.scrollTop = el.scrollHeight" in block, (
+        "прокрутка окна ничего не прокручивает")
+    assert ".mbg.show" in block and "querySelector('.modal')" in block, (
+        "прокручивается не окно, а подложка: подложка не прокручивается вовсе")
+
+    # Замер обязан быть и до прокрутки, и после: до — то, что видно сразу,
+    # после — хвост. Один замер в упоре потерял бы шапку окна.
+    i_take = src.index("const takeM")
+    tail = src[i_take:i_take + 900]
+    assert tail.count("await takeM()") == 2, (
+        "контраст в окне снова снимается один раз: либо шапка, либо хвост "
+        "останется непромеренной")
+    i_scroll = tail.index("scrollModalToEnd")
+    assert tail.index("await takeM()") < i_scroll < tail.rindex("await takeM()"), (
+        "оба замера легли по одну сторону прокрутки — второй ничего не добавит")
+    assert "lowM.indexOf(h) < 0" in tail, (
+        "находки двух замеров складываются без слияния — одна и та же строка "
+        "посчитается дважды")
+
+    # Самопроверка обязана проверять обе стороны: без прокрутки не видна, в
+    # упоре видна. Иначе «мерка работает» и «прокрутка лишняя» неразличимы.
+    assert "modalContrastSelfCheck" in src, "самопроверка хвоста окна пропала"
+    j = src.index("async function modalContrastSelfCheck")
+    chk = src[j:j + 1400]
+    assert "const before = has();" in chk and "const after = has();" in chk, (
+        "самопроверка меряет одну сторону")
+    assert "below: !before" in chk and "caught: after" in chk, (
+        "самопроверка не требует, чтобы до прокрутки строка была НЕ видна")
+    assert "МЕРКА КОНТРАСТА НЕ ВИДИТ ХВОСТА ОКНА" in src, (
+        "ослепшая мерка хвоста молчит об этом")
+    assert re.search(r"modalCheck\.caught[\s\S]{0,200}?exitCode = 2", src), (
+        "ослепшая мерка хвоста не красит прогон")
+    assert "с хвостом ниже сгиба" in src, (
+        "прогон не называет, у скольких окон вообще есть хвост: «находок нет» "
+        "и «мерить было негде» опять выглядят одинаково")
+
+
+def test_the_wide_layout_leaves_room_for_the_menu_on_every_screen():
+    """Меню слева от 960px стоит всегда, и место под него нужно всем экранам.
+
+    Экран — `position:absolute`, а `#app` — обычный поток (`display:flex`, без
+    `position`): абсолютный экран внутри `#app` считает координаты от окна и
+    `margin-left` родителя не видит вовсе. Пока отступ давался дочерним
+    селектором `body.wide > .screen`, его получали только экраны, созданные из
+    screens/*.js прямо в body, — а все 212 экранов разметки лежали левым краем
+    под меню. Обход на окне 1280×800 нашёл это пятью находками «ЗАКРЫТО»:
+    значки строк на компьютере владельца были не видны.
+    """
+    css = (pathlib.Path(__file__).resolve().parent.parent
+           / "mini_app" / "index.html").read_text(encoding="utf-8")
+    assert "body.wide .screen{left:var(--nav-w)}" in css, (
+        "отступ под меню больше не задан всем экранам сразу")
+    assert "body.wide > .screen{left:" not in css, (
+        "вернулся дочерний селектор: экраны разметки снова уедут под меню, "
+        "потому что #app не позиционирован и его margin-left им не виден")
+
+
+def test_the_conversation_is_drawn_in_one_place_at_a_time():
+    """Переписка рисуется в правую колонку ИЛИ на свой экран, не в оба.
+
+    Разметка у них одна и та же, вместе с `id`: пока второе место не чистили,
+    после смены ширины окна в документе жили два `ibAiOut` и два `inboxTgAi`.
+    Обход на окне 1280×800 называл это на каждом из 82 окон.
+    """
+    src = (pathlib.Path(__file__).resolve().parent.parent
+           / "mini_app" / "screens" / "crm_inbox.js").read_text(encoding="utf-8")
+    i = src.index("if (_ibSplit() && inList)")
+    block = src[i:i + 1800]
+    assert "document.getElementById('s-inbox-pane-body')" in block
+    assert "getElementById('s-inboxthread-body')" in block and "innerHTML = ''" in block, (
+        "широкая раскладка больше не чистит телефонный экран переписки")
+    assert "if (pane) pane.innerHTML = '';" in block, (
+        "телефонная раскладка больше не чистит правую колонку")
+
+
+def test_the_menu_is_measured_too():
+    """Меню разделов — не экран и не окно, и мерки его не видели ни разу.
+
+    Корнем у всех мерок был `.screen.show` либо `.modal`, а `#navDrawer` не
+    попадает ни под то, ни под другое. Между тем ходит владелец по разделам
+    именно им, а в широкой раскладке оно стоит на экране постоянно, рядом с
+    каждым экраном. Поэтому корень мерок теперь назначается снаружи, и меню
+    меряется отдельным проходом — на телефоне открытое по ☰, на широком окне
+    уже открытое.
+    """
+    src = _src()
+    assert src.count("window.__MEASURE_ROOT") >= 4, (
+        "корень мерок больше не назначается снаружи — меню снова никем не "
+        "мерится")
+    # Назначенный корень обязаны читать все три мерки, которые проход по меню
+    # зовёт: иначе он померит экран под меню и промолчит о самом меню.
+    for name, head in (("TAP_TARGETS", "function TAP_TARGETS() {"),
+                       ("LOW_CONTRAST", "function LOW_CONTRAST() {"),
+                       ("CLIPPED", "const CLIPPED = () => {")):
+        body = src[src.index(head):src.index(head) + 2500]
+        assert "window.__MEASURE_ROOT" in body, (
+            f"{name} не читает назначенный корень — меню ею не меряется")
+    i = src.index("// ── Меню слева")
+    block = src[i:i + 2600]
+    assert "'#navDrawer'" in block and "openDrawer()" in block, (
+        "проход по меню больше не открывает его")
+    assert "МЕНЮ НЕ ОТКРЫЛОСЬ" in block, (
+        "не открывшееся меню молчит — «находок нет» будет означать «нечего "
+        "было мерить»")
+    assert "МЕРКА КОНТРАСТА НЕ ВИДИТ МЕНЮ" in block, (
+        "самопроверка мерки в меню пропала")
+    assert re.search(r"chk\.caught[\s\S]{0,200}?exitCode = 2", block), (
+        "ослепшая в меню мерка не красит прогон")
+    assert "меню слева: ${drawerSeen" in src, (
+        "итог прогона больше не говорит, проверено ли меню")
+
+
+def test_a_clickable_row_body_stays_tall_enough_for_a_finger():
+    """На широком окне текст строки умещается в одну строку, и цель мелеет.
+
+    Нажимаемое тело строки — настоящая цель: вокруг него кликов нет. На
+    телефоне текст переносится и высота набирается сама, на окне 1280 он
+    умещается в строку, и цель падала до 21px при пороге 24.
+    """
+    css = (pathlib.Path(__file__).resolve().parent.parent
+           / "mini_app" / "index.html").read_text(encoding="utf-8")
+    assert '.row-body[onclick],.row-body[role="button"]{min-height:24px}' in css, (
+        "нажимаемое тело строки снова без нижней высоты")

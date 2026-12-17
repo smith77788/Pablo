@@ -191,7 +191,16 @@ async function openInboxThread(i) {
     });
     pane.innerHTML = '<div class="ib-pane-hdr">💬 ' + esc(nm) + '</div><div id="s-inbox-pane-body"></div>';
     body = document.getElementById('s-inbox-pane-body');
+    // Переписка рисуется в ОДНО из двух мест, но второе остаётся в документе
+    // со старым рендером — а рендер один и тот же, вместе с `id`. Окно
+    // Telegram Desktop меняют на ходу: открыли переписку в узком, растянули,
+    // открыли в правой колонке — и в документе два `ibAiOut`. Обход на окне
+    // 1280×800 так это и нашёл. Чистим то место, в которое сейчас не рисуем:
+    // черновик ответа живёт не в разметке (`_ibKeepDraft`), и терять нечего.
+    const stale = document.getElementById('s-inboxthread-body');
+    if (stale) stale.innerHTML = '';
   } else {
+    if (pane) pane.innerHTML = '';
     _mountClassicScreen('s-inboxthread', '💬 Переписка', () => refreshInboxThread(), {titleId:true});
     push('s-inboxthread');
     const ttl = document.getElementById('s-inboxthread-title');
