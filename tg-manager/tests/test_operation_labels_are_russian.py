@@ -54,7 +54,7 @@ def _text_of(literal: str) -> str:
 
 def offenders() -> list[str]:
     bad: list[str] = []
-    for path in sorted((ROOT / "services").glob("*.py")):
+    for path in sorted([*(ROOT / "services").glob("*.py"), *(ROOT / "services" / "op_drivers").glob("*.py")]):
         src = path.read_text(encoding="utf-8")
         for m in _LABEL.finditer(src):
             literal = m.group(1)

@@ -26,6 +26,7 @@ import asyncio
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from tests.worker_source import worker_source
 
 
 class RecordingPool:
@@ -143,8 +144,7 @@ def test_the_journal_key_is_one_door():
     assert _phone_target("+79990000001") == "+79990000001"
     assert _phone_target(" +7 999 ") == "+7 999"
     assert _phone_target(None) == ""
-    src = (Path(__file__).resolve().parent.parent / "services" / "op_worker.py"
-           ).read_text(encoding="utf-8")
+    src = worker_source()  # ядро и драйверы (R7)
     body = src[src.index("async def _exec_phone_check"):]
     body = body[:body.index("\nasync def ", 10)]
     assert "_phone_target(" in body
