@@ -305,3 +305,6 @@
 .acc-surv > summary{cursor:pointer;font-weight:var(--ui-fw-b);align-items:baseline;white-space:nowrap}
 .acc-surv-flag{margin-left:auto;font-weight:400;font-size:var(--ui-fs-sm);overflow:hidden;text-overflow:ellipsis}
 .acc-surv-body{margin-top:6px}
+/* Строка-галочка как зона нажатия: подпись поля (`label.field-note`) и <label>
+   внутри <li> строчные, и `.chk-row{min-height:40px}` на них не действует. */
+.tap-label,label.field-note.chk-row{display:flex;align-items:center;gap:8px;cursor:pointer}
