@@ -32,7 +32,8 @@ async def _receipt(pool, oid, target, status="ok"):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("gap", ["pruned_root", "pruned_parent", "missing_parent",
-                                  "foreign_parent", "cycle", "overwide", "overdeep"])
+                                  "foreign_parent", "cycle", "overwide", "overdeep",
+                                  "array_root", "scalar_root", "null_root", "array_parent"])
 async def test_abandoned_cancellation_never_persists_an_unproven_count(monkeypatch, migrated_local_dsn, gap):
     from services import op_worker
 
@@ -43,6 +44,9 @@ async def test_abandoned_cancellation_never_persists_an_unproven_count(monkeypat
         parent = None
         if gap == "pruned_parent":
             parent = await _operation(pool, pruned=True)
+        elif gap == "array_parent":
+            parent = await _operation(pool)
+            await _receipt(pool, parent, "synthetic-ancestor")
         elif gap == "missing_parent":
             parent = 2147483647
         elif gap == "foreign_parent":
@@ -52,6 +56,10 @@ async def test_abandoned_cancellation_never_persists_an_unproven_count(monkeypat
             for _ in range(11):
                 parent = await _operation(pool, parent=parent)
         oid = await _operation(pool, parent=parent, status="cancelled", pruned=gap=="pruned_root")
+        if gap in {"array_root", "scalar_root", "null_root", "array_parent"}:
+            invalid = {"array_root": "[]", "scalar_root": "123", "null_root": "null", "array_parent": "[]"}
+            await pool.execute("UPDATE operation_queue SET params=$2::jsonb WHERE id=$1",
+                               parent if gap == "array_parent" else oid, invalid[gap])
         if gap == "cycle":
             await pool.execute(
                 "UPDATE operation_queue SET params=jsonb_build_object('retry_of_op',id) WHERE id=$1",
