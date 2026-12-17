@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -652,21 +653,34 @@ async def analytics(pool: asyncpg.Pool, community_id: int, cfg: dict[str, Any],
                     threads: dict[str, Optional[int]], days: int = 30) -> dict[str, Any]:
     """Сводка развития: участники, активность по дням и разделам, неактивные разделы."""
     days = max(7, min(int(days or 30), 180))
-    m = await pool.fetchrow(
-        """SELECT COUNT(*) FILTER (WHERE in_chat) AS members,
-                  COUNT(*) FILTER (WHERE in_chat AND joined_at > now()-interval '7 days') AS new_7d,
-                  COUNT(*) FILTER (WHERE last_seen_at > now()-interval '7 days' AND messages>0) AS active_7d,
-                  COUNT(*) FILTER (WHERE verified) AS verified,
-                  COUNT(*) FILTER (WHERE specialization<>'' OR company<>'') AS profiles
-           FROM cb_members WHERE community_id=$1""", community_id)
-    daily = await pool.fetch(
-        """SELECT day, SUM(messages) AS messages, SUM(joins) AS joins, SUM(leaves) AS leaves
-           FROM cb_activity_daily WHERE community_id=$1 AND day > CURRENT_DATE - $2::int
-           GROUP BY day ORDER BY day""", community_id, days)
-    per_thread = {int(r["thread_id"]): int(r["messages"] or 0) for r in await pool.fetch(
-        """SELECT thread_id, SUM(messages) AS messages FROM cb_activity_daily
-           WHERE community_id=$1 AND day > CURRENT_DATE - $2::int GROUP BY thread_id""",
-        community_id, days)}
+    # Пять независимых выборок — одним кругом: база в другом регионе, по
+    # очереди они стоили ~0,7 с (прод 17.12.2026).
+    m, daily, thread_rows, listings, top = await asyncio.gather(
+        pool.fetchrow(
+            """SELECT COUNT(*) FILTER (WHERE in_chat) AS members,
+                      COUNT(*) FILTER (WHERE in_chat AND joined_at > now()-interval '7 days') AS new_7d,
+                      COUNT(*) FILTER (WHERE last_seen_at > now()-interval '7 days' AND messages>0) AS active_7d,
+                      COUNT(*) FILTER (WHERE verified) AS verified,
+                      COUNT(*) FILTER (WHERE specialization<>'' OR company<>'') AS profiles
+               FROM cb_members WHERE community_id=$1""", community_id),
+        pool.fetch(
+            """SELECT day, SUM(messages) AS messages, SUM(joins) AS joins, SUM(leaves) AS leaves
+               FROM cb_activity_daily WHERE community_id=$1 AND day > CURRENT_DATE - $2::int
+               GROUP BY day ORDER BY day""", community_id, days),
+        pool.fetch(
+            """SELECT thread_id, SUM(messages) AS messages FROM cb_activity_daily
+               WHERE community_id=$1 AND day > CURRENT_DATE - $2::int GROUP BY thread_id""",
+            community_id, days),
+        pool.fetchrow(
+            """SELECT COUNT(*) FILTER (WHERE status='pending') AS pending,
+                      COUNT(*) FILTER (WHERE status='published') AS published
+               FROM cb_listings WHERE community_id=$1""", community_id),
+        pool.fetch(
+            """SELECT tg_user_id, full_name, username, reputation, messages, verified FROM cb_members
+               WHERE community_id=$1 AND NOT banned ORDER BY reputation DESC, messages DESC LIMIT 10""",
+            community_id),
+    )
+    per_thread = {int(r["thread_id"]): int(r["messages"] or 0) for r in thread_rows}
     sections = []
     for s in cfg.get("sections") or []:
         if not s.get("enabled", True) or s["key"] not in threads:
@@ -677,13 +691,6 @@ async def analytics(pool: asyncpg.Pool, community_id: int, cfg: dict[str, Any],
                          "messages": msgs, "closed": bool(s.get("closed"))})
     open_secs = [s for s in sections if not s["closed"]]
     inactive = [s for s in open_secs if s["messages"] == 0]
-    listings = await pool.fetchrow(
-        """SELECT COUNT(*) FILTER (WHERE status='pending') AS pending,
-                  COUNT(*) FILTER (WHERE status='published') AS published
-           FROM cb_listings WHERE community_id=$1""", community_id)
-    top = await pool.fetch(
-        """SELECT tg_user_id, full_name, username, reputation, messages, verified FROM cb_members
-           WHERE community_id=$1 AND NOT banned ORDER BY reputation DESC, messages DESC LIMIT 10""", community_id)
     return {
         "days": days,
         "members": dict(m) if m else {},

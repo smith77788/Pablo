@@ -211,18 +211,22 @@ async def open_session(pool, owner_id: int, kind: str, meta: dict, *,
     """
     kind = kind if kind in KINDS else "telegram"
     try:
+        # Поиск живого сеанса и отметка «был сейчас» — одним запросом: вход
+        # в приложение — первый экран, а каждый круг до базы ~145 мс
+        # (база в другом регионе, прод 17.12.2026).
         row = await pool.fetchrow(
-            """SELECT id, sid FROM owner_sessions
-               WHERE owner_id=$1 AND device_fp=$2 AND kind=$3 AND revoked_at IS NULL
-                 AND last_seen_at > now() - make_interval(days => $4)
-                 AND ($5::bigint IS NULL OR pairing_id = $5)
-               ORDER BY last_seen_at DESC LIMIT 1""",
-            int(owner_id), meta["fp"], kind, _REUSE_DAYS, pairing_id)
+            """UPDATE owner_sessions SET last_seen_at=now(), ip=$6,
+                      country=COALESCE(NULLIF($7, ''), country)
+                WHERE id = (
+                    SELECT id FROM owner_sessions
+                     WHERE owner_id=$1 AND device_fp=$2 AND kind=$3 AND revoked_at IS NULL
+                       AND last_seen_at > now() - make_interval(days => $4)
+                       AND ($5::bigint IS NULL OR pairing_id = $5)
+                     ORDER BY last_seen_at DESC LIMIT 1)
+            RETURNING sid""",
+            int(owner_id), meta["fp"], kind, _REUSE_DAYS, pairing_id,
+            meta.get("ip") or "", meta.get("country") or "")
         if row:
-            await pool.execute(
-                "UPDATE owner_sessions SET last_seen_at=now(), ip=$2, "
-                "country=COALESCE(NULLIF($3, ''), country) WHERE id=$1",
-                row["id"], meta.get("ip") or "", meta.get("country") or "")
             return row["sid"]
         history = [dict(r) for r in await pool.fetch(
             """SELECT device_fp AS fp, country FROM owner_sessions

@@ -14,6 +14,7 @@ import os
 import pathlib
 import shutil
 import subprocess
+import sys
 
 import pytest
 
@@ -45,11 +46,14 @@ def test_every_module_tab_opens_its_screen_and_does_not_stack():
     # Скрипту передаём найденные пути: иначе без экспортированных
     # PLAYWRIGHT_JS/CHROME_BIN проверка «не пропускать» прошла бы, а сам
     # обход упал бы на импорте playwright.
-    env = {**os.environ, "PLAYWRIGHT_JS": _first(_PW), "CHROME_BIN": _first(_CHROME)}
+    env = {**os.environ, "PLAYWRIGHT_JS": _first(_PW), "CHROME_BIN": _first(_CHROME),
+           "PYTHON": sys.executable}
     proc = subprocess.run(["node", str(SCRIPT)], cwd=str(ROOT), env=env,
                           capture_output=True, text=True, timeout=300)
+    assert proc.returncode == 0, proc.stderr[-1600:]
     out = proc.stdout.strip()
     assert out, f"обход ничего не вернул: {proc.stderr[-800:]}"
     res = json.loads(out.splitlines()[-1])
+    assert set(res["factoryModuleLoads"]) == {320, 390}, res
     assert not res["errors"], f"сбои JS при переключении вкладок: {res['errors'][:5]}"
     assert not res["bad"], "вкладки ведут себя не так:\n" + json.dumps(res["bad"], ensure_ascii=False, indent=1)

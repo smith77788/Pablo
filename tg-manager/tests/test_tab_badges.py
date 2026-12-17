@@ -189,3 +189,29 @@ def test_operation_count_failure_is_marked_and_a_successful_zero_is_not():
     assert failure["operations_unavailable"] is True
     assert "operations_unavailable" not in success
     assert success["op"] is None and "op_unavailable" not in success
+
+
+def test_counters_come_in_one_round_trip():
+    """Прод 14–17.12.2026: p50 значков 1,4 с из-за пяти COUNT подряд."""
+    from services import mini_app_badges as mb
+
+    class _Pool:
+        def __init__(self):
+            self.fetchrow_calls = 0
+            self.fetchval_calls = 0
+
+        async def fetchrow(self, sql, *args):
+            self.fetchrow_calls += 1
+            if sql == mb._ALL_COUNTS_SQL:
+                return {k: i + 1 for i, k in enumerate(mb._COUNTS)}
+            return None
+
+        async def fetchval(self, sql, *args):
+            self.fetchval_calls += 1
+            return 0
+
+    pool = _Pool()
+    out = asyncio.run(mb.collect(pool, 5))
+    assert pool.fetchval_calls == 0
+    assert pool.fetchrow_calls == 2  # счётчики + текущая операция
+    assert [out[k] for k in mb._COUNTS] == [1, 2, 3, 4]

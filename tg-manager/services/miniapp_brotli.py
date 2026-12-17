@@ -77,8 +77,8 @@ def get_or_schedule(name: str, version: Hashable,
                     make_bytes: Callable[[], bytes]) -> bytes | None:
     """Готовое brotli-тело этой версии — или None и запуск сжатия в фоне.
 
-    ``make_bytes`` зовётся только при запуске сжатия и должен быть дешёвым
-    (тело уже лежит в памяти). Сбой сжатия не ломает ответ: вызывающий отдаёт
+    ``make_bytes`` зовётся только при запуске сжатия и в потоке, вне цикла
+    событий: распаковка тела ассета на нём держала бы весь процесс. Сбой сжатия не ломает ответ: вызывающий отдаёт
     gzip.
     """
     if _brotli is None:
@@ -93,12 +93,18 @@ def get_or_schedule(name: str, version: Hashable,
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return None
-    data = make_bytes()
     _br_pending.add(job)
+
+    def _make_and_compress() -> bytes:
+        # make_bytes тоже в потоке: на проде (16.12.2026) это была распаковка
+        # gzip-тела ассета прямо в цикле событий, и после выкладки, когда
+        # мини-апп разом тянет десятки скриптов, цикл стоял 2,3 с — вместе с
+        # ботом и всеми экранами.
+        return _brotli.compress(make_bytes(), quality=QUALITY)
 
     async def _run() -> None:
         try:
-            body = await asyncio.to_thread(_brotli.compress, data, quality=QUALITY)
+            body = await asyncio.to_thread(_make_and_compress)
             _br_cache[name] = (version, body)
         except Exception:
             log.warning("miniapp_brotli: сжатие %s не удалось, остаётся gzip",

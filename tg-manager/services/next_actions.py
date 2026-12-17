@@ -929,10 +929,60 @@ _state_cache: dict[tuple[int, int], tuple[float, tuple[dict, dict]]] = {}
 _state_locks: dict[tuple[int, int], asyncio.Lock] = {}
 
 
+# Люди, которые ждут ответа, и прогноз по клиентам — самая тяжёлая часть:
+# list_threads читает ВСЕ разговоры, load_customers — всю базу клиентов.
+# Прод 14–17.12.2026: next_actions на промахе кэша 3,4–6 с. Эти счётчики
+# меняются медленно, поэтому у них свой кэш на 10 минут: устаревшее значение
+# отдаём сразу и пересчитываем в фоне, а на холодном старте ждём не дольше
+# _CONTACTS_WAIT_SEC — подсказки по людям появятся при следующем открытии.
+_CONTACTS_TTL_SEC = 600.0
+_CONTACTS_WAIT_SEC = 1.5
+_contacts_cache: dict[tuple[int, int], tuple[float, dict]] = {}
+_contacts_jobs: dict[tuple[int, int], asyncio.Task] = {}
+
+
+async def _refresh_contacts(pool: asyncpg.Pool, uid: int, key: tuple[int, int]) -> dict:
+    import time
+
+    try:
+        data = await _contact_state(pool, uid)
+        if len(_contacts_cache) > 5000:
+            _contacts_cache.clear()
+        _contacts_cache[key] = (time.monotonic(), data)
+        return data
+    finally:
+        _contacts_jobs.pop(key, None)
+
+
+async def _contacts_for(pool: asyncpg.Pool, uid: int, key: tuple[int, int]) -> dict:
+    import time
+
+    hit = _contacts_cache.get(key)
+    if hit and time.monotonic() - hit[0] < _CONTACTS_TTL_SEC:
+        return hit[1]
+    job = _contacts_jobs.get(key)
+    if job is None or job.done():
+        job = asyncio.create_task(_refresh_contacts(pool, uid, key),
+                                  name=f"next_actions_contacts_{uid}")
+        _contacts_jobs[key] = job
+    if hit:
+        return hit[1]  # устаревшее, но мгновенно; свежее посчитается в фоне
+    try:
+        return await asyncio.wait_for(asyncio.shield(job), _CONTACTS_WAIT_SEC)
+    except asyncio.TimeoutError:
+        log.info("next_actions contacts still computing for uid=%s", uid)
+        return {}
+    except Exception as e:  # pragma: no cover - сбой источника
+        log.debug("next_actions contacts failed for uid=%s: %s", uid, e)
+        return {}
+
+
 def forget_state(uid: int) -> None:
     """Сбросить кэш состояния владельца: после действия подсказки устарели."""
     for key in [k for k in _state_cache if k[1] == int(uid)]:
         _state_cache.pop(key, None)
+    for key in [k for k in _contacts_cache if k[1] == int(uid)]:
+        _contacts_cache.pop(key, None)
 
 
 async def _cached_state(pool: asyncpg.Pool, uid: int) -> tuple[dict, dict]:
@@ -948,8 +998,8 @@ async def _cached_state(pool: asyncpg.Pool, uid: int) -> tuple[dict, dict]:
         hit = _state_cache.get(key)
         if hit and time.monotonic() - hit[0] < _STATE_TTL_SEC:
             return hit[1]
-        state = await _gather_state(pool, uid)
-        contacts = await _contact_state(pool, uid)
+        state, contacts = await asyncio.gather(
+            _gather_state(pool, uid), _contacts_for(pool, uid, key))
         if len(_state_cache) > 5000:  # память не растёт без предела
             _state_cache.clear()
             _state_locks.clear()
