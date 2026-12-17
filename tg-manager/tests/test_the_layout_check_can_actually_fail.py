@@ -1481,9 +1481,15 @@ def test_the_run_says_which_window_it_measured():
     assert "process.env.MINIAPP_HEIGHT" in src, "высота окна снова прибита гвоздём"
     assert "viewport: { width: VW, height: VH }" in src, (
         "высота задаётся, но окну не передаётся")
-    assert "(окно ${VW}×${VH})" in src, (
+    assert "(окно ${VW}×${VH}" in src, (
         "итоговая строка не называет высоту — два разных прогона в логе "
         "неотличимы")
+    # Ось прогона — это не только окно. Тема, режим данных и включённые мерки
+    # меняют, о чём говорит «находок нет», и обязаны стоять в той же строке.
+    for part in ("тема ", "данные ", "мерки "):
+        assert part in src, (
+            f"итог не называет «{part.strip()}» — прогоны по разным осям в "
+            "логе снова неразличимы")
 
 
 def test_a_screen_that_answers_with_an_error_is_fed_until_it_does_not():
@@ -1815,3 +1821,53 @@ def test_the_conversation_is_drawn_in_one_place_at_a_time():
         "широкая раскладка больше не чистит телефонный экран переписки")
     assert "if (pane) pane.innerHTML = '';" in block, (
         "телефонная раскладка больше не чистит правую колонку")
+
+
+def test_the_menu_is_measured_too():
+    """Меню разделов — не экран и не окно, и мерки его не видели ни разу.
+
+    Корнем у всех мерок был `.screen.show` либо `.modal`, а `#navDrawer` не
+    попадает ни под то, ни под другое. Между тем ходит владелец по разделам
+    именно им, а в широкой раскладке оно стоит на экране постоянно, рядом с
+    каждым экраном. Поэтому корень мерок теперь назначается снаружи, и меню
+    меряется отдельным проходом — на телефоне открытое по ☰, на широком окне
+    уже открытое.
+    """
+    src = _src()
+    assert src.count("window.__MEASURE_ROOT") >= 4, (
+        "корень мерок больше не назначается снаружи — меню снова никем не "
+        "мерится")
+    # Назначенный корень обязаны читать все три мерки, которые проход по меню
+    # зовёт: иначе он померит экран под меню и промолчит о самом меню.
+    for name, head in (("TAP_TARGETS", "function TAP_TARGETS() {"),
+                       ("LOW_CONTRAST", "function LOW_CONTRAST() {"),
+                       ("CLIPPED", "const CLIPPED = () => {")):
+        body = src[src.index(head):src.index(head) + 2500]
+        assert "window.__MEASURE_ROOT" in body, (
+            f"{name} не читает назначенный корень — меню ею не меряется")
+    i = src.index("// ── Меню слева")
+    block = src[i:i + 2600]
+    assert "'#navDrawer'" in block and "openDrawer()" in block, (
+        "проход по меню больше не открывает его")
+    assert "МЕНЮ НЕ ОТКРЫЛОСЬ" in block, (
+        "не открывшееся меню молчит — «находок нет» будет означать «нечего "
+        "было мерить»")
+    assert "МЕРКА КОНТРАСТА НЕ ВИДИТ МЕНЮ" in block, (
+        "самопроверка мерки в меню пропала")
+    assert re.search(r"chk\.caught[\s\S]{0,200}?exitCode = 2", block), (
+        "ослепшая в меню мерка не красит прогон")
+    assert "меню слева: ${drawerSeen" in src, (
+        "итог прогона больше не говорит, проверено ли меню")
+
+
+def test_a_clickable_row_body_stays_tall_enough_for_a_finger():
+    """На широком окне текст строки умещается в одну строку, и цель мелеет.
+
+    Нажимаемое тело строки — настоящая цель: вокруг него кликов нет. На
+    телефоне текст переносится и высота набирается сама, на окне 1280 он
+    умещается в строку, и цель падала до 21px при пороге 24.
+    """
+    css = (pathlib.Path(__file__).resolve().parent.parent
+           / "mini_app" / "index.html").read_text(encoding="utf-8")
+    assert '.row-body[onclick],.row-body[role="button"]{min-height:24px}' in css, (
+        "нажимаемое тело строки снова без нижней высоты")
