@@ -10288,37 +10288,40 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         # выданный только в platform_users (напр. enterprise от админа), показывался
         # как Free. Берём НАИВЫСШИЙ тариф среди источников — как это уже делает
         # дашборд через тот же _resolve_best_plan.
-        gp_plan = None
-        try:
-            from bot.utils.subscription import get_plan as _gp
-            gp_plan = await _gp(pool, uid)
-        except Exception:
-            gp_plan = None
-        expires = None
-        exp_plan = None
-        sub_tier = None
-        try:
-            srow = await pool.fetchrow(
-                "SELECT plan, expires_at, tier FROM subscriptions "
-                "WHERE user_id=$1 AND is_active=true AND expires_at > now() "
-                "ORDER BY expires_at DESC LIMIT 1", uid)
-            if srow:
-                exp_plan = srow["plan"]
-                expires = str(srow["expires_at"])
-                sub_tier = srow["tier"]
-        except Exception as e:
-            log.warning("subscription fetch subscriptions: %s", e)
-        pu_plan = None
-        pu_expires = None
-        try:
-            prow = await pool.fetchrow(
-                "SELECT current_plan, plan_expires_at FROM platform_users "
-                "WHERE user_id=$1 AND (plan_expires_at IS NULL OR plan_expires_at > now())", uid)
-            if prow:
-                pu_plan = prow["current_plan"]
-                pu_expires = prow["plan_expires_at"]
-        except Exception as e:
-            log.warning("subscription fetch platform_users: %s", e)
+        # Три источника тарифа независимы — одним кругом до базы (база в
+        # другом регионе, ~145 мс на запрос; прод 17.12.2026).
+        async def _gp_plan():
+            try:
+                from bot.utils.subscription import get_plan as _gp
+                return await _gp(pool, uid)
+            except Exception:
+                return None
+
+        async def _sub_row():
+            try:
+                return await pool.fetchrow(
+                    "SELECT plan, expires_at, tier FROM subscriptions "
+                    "WHERE user_id=$1 AND is_active=true AND expires_at > now() "
+                    "ORDER BY expires_at DESC LIMIT 1", uid)
+            except Exception as e:
+                log.warning("subscription fetch subscriptions: %s", e)
+                return None
+
+        async def _pu_row():
+            try:
+                return await pool.fetchrow(
+                    "SELECT current_plan, plan_expires_at FROM platform_users "
+                    "WHERE user_id=$1 AND (plan_expires_at IS NULL OR plan_expires_at > now())", uid)
+            except Exception as e:
+                log.warning("subscription fetch platform_users: %s", e)
+                return None
+
+        gp_plan, srow, prow = await asyncio.gather(_gp_plan(), _sub_row(), _pu_row())
+        expires = str(srow["expires_at"]) if srow else None
+        exp_plan = srow["plan"] if srow else None
+        sub_tier = srow["tier"] if srow else None
+        pu_plan = prow["current_plan"] if prow else None
+        pu_expires = prow["plan_expires_at"] if prow else None
         # Наивысший тариф среди всех источников (канон free/paid).
         plan = _resolve_best_plan(gp_plan, exp_plan, pu_plan)
         # Срок: активная подписка приоритетна, иначе — из ручной выдачи.
