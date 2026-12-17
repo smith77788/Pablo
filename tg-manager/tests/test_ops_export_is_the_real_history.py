@@ -111,3 +111,11 @@ def test_the_probe_reads_the_real_ui():
     assert len(UI) > 500_000, "исходник мини-аппа подозрительно мал"
     assert re.search(r"onclick=\"exportOpsCSV\(\)\"", UI), (
         "кнопки выгрузки операций больше нет на экране — проверять нечего")
+
+
+def test_project_target_metric_is_opt_in_from_the_current_export_button():
+    """The global button keeps the legacy lightweight export."""
+    body = _fn("exportOpsCSV")
+    assert "target_counts=1" in body and "encodeURIComponent(project)" in body
+    assert body.index("const project=OPS_PROJECT_ID") < body.index("await askConfirm")
+    assert "project===OPS_PROJECT_ID" in body and "editorScope:scope,editorActive:active" in body

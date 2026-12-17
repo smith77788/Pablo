@@ -195,7 +195,7 @@ async function _readOpsTiming(target) {
 // Пульс-отчёте («Ошибок за 24ч: 7») вело ровно к тем строкам, которые его дали,
 // а не на общий список, где этот срез надо искать руками.
 function opsGo(status) {
-  if (OPS_PROJECT_ID !== null) OPS_SEL.clear();
+  if (OPS_PROJECT_ID !== null) { OPS_SEL.clear(); OPS_EXPORT_EPOCH++; }
   OPS_PROJECT_ID = null;
   _resetOpsTiming();
   document.getElementById('opsTitle').textContent = '⚙️ Операции';
@@ -1660,4 +1660,36 @@ function paintBotFunnelSwitch(el,on) {
   el.setAttribute('aria-label',known?'Статус воронки':'Проверить статус');
   if(known){el.setAttribute('role','switch');el.setAttribute('aria-checked',String(on));}
   else{el.removeAttribute('role');el.removeAttribute('aria-checked');}
+}
+
+async function filterOpLog(status) {
+  const run = OPDET_RUN, panel = document.getElementById('opdetJournal');
+  if (!_opJournalRetained(run, panel)) return;
+  clearTimeout(OPLOG_T);
+  OPLOG_FILTER = status || '';
+  const el = document.getElementById('oplogList');
+  // Target/executor shortcuts exist before the journal's first page.
+  // Let the selected query mount the panel; the older page cannot own it.
+  if (!el) return OPLOG_READ_INITIAL.get(panel)?.();
+  const rev = ++OPLOG_REV;
+  const retained = () => _opJournalRetained(run, panel) && rev === OPLOG_REV;
+  // Срез — НОВЫЙ запрос с первой страницы: старые строки не остаются на экране.
+  OPLOG_ROWS = [];
+  _opLogPendingSlice(el);
+  try {
+    const d = await api(_opLogQuery(0));
+    if (!retained()) return;
+    _checkOpLogPacket(d, 0);
+    OPLOG_ROWS = d.logs;
+    OPLOG_TOTAL = d.total ?? OPLOG_ROWS.length;
+    OPLOG_COUNTS = d.counts || {};
+    renderOpLog();
+  } catch(e) {
+    if (retained()) {
+      txt('oplogSec','📋 Журнал · срез не подтверждён');
+      el.innerHTML = errHtml(errRu(e, 'Не удалось загрузить журнал'), 'filterOpLog(OPLOG_FILTER)');
+    }
+  } finally {
+    if (retained()) OPLOG_LOADING = false;
+  }
 }

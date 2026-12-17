@@ -13959,13 +13959,22 @@ const OPS_STATUS_LABELS = {pending:'ожидают', running:'работают',
                            // Без подписи пустой список объяснялся бы сырым
                            // ключом «по фильтру «active»».
                            active:'в работе'};
+async function urlTicket(path, origin) {
+  const request = origin ? _apiRaw : api;
+  const d = await request('/api/miniapp/url_ticket', {method:'POST',
+    body: JSON.stringify({path: path.split('?')[0]}), ...origin});
+  if (!d || !d.ticket) throw new Error('Не удалось получить ссылку');
+  return d.ticket;
+}
+
 function OPS_STATUS_RU(s) { return OPS_STATUS_LABELS[s] || s; }
-let OPS_PROJECT_ID = null;
+let OPS_PROJECT_ID = null, OPS_EXPORT_EPOCH = 0;
 let OPS_TIMING_RUN = 0;
 let OPS_TIMING_TARGET = null;
 function openOps(projectId, projectName) {
   const nextProject = Number.isSafeInteger(projectId) && projectId > 0 ? projectId : null;
   const changed = OPS_PROJECT_ID !== nextProject;
+  if(changed)OPS_EXPORT_EPOCH++;
   OPS_PROJECT_ID = nextProject;
   _resetOpsTiming();
   // Заголовок называет проект по имени, когда его знает тот, кто открыл
@@ -14909,38 +14918,6 @@ function renderOpLogMore() {
   if (OPLOG_ROWS.length >= t || !t) { box.innerHTML=''; return; }
   box.innerHTML = `<button class="btn btn-s" style="width:100%;font-size:var(--fs-md);padding:10px" onclick="uxMoreGuard(this,()=>(loadMoreOpLog()))">Загрузить ещё · показано ${_opLogNum(OPLOG_ROWS.length)} из ${_opLogNum(t)}</button>`;
 }
-async function filterOpLog(status) {
-  const run = OPDET_RUN, panel = document.getElementById('opdetJournal');
-  if (!_opJournalRetained(run, panel)) return;
-  clearTimeout(OPLOG_T);
-  OPLOG_FILTER = status || '';
-  const el = document.getElementById('oplogList');
-  // Target/executor shortcuts exist before the journal's first page.
-  // Let the selected query mount the panel; the older page cannot own it.
-  if (!el) return OPLOG_READ_INITIAL.get(panel)?.();
-  const rev = ++OPLOG_REV;
-  const retained = () => _opJournalRetained(run, panel) && rev === OPLOG_REV;
-  // Срез — НОВЫЙ запрос с первой страницы: старые строки не остаются на экране.
-  OPLOG_ROWS = [];
-  _opLogPendingSlice(el);
-  try {
-    const d = await api(_opLogQuery(0));
-    if (!retained()) return;
-    _checkOpLogPacket(d, 0);
-    OPLOG_ROWS = d.logs;
-    OPLOG_TOTAL = d.total ?? OPLOG_ROWS.length;
-    OPLOG_COUNTS = d.counts || {};
-    renderOpLog();
-  } catch(e) {
-    if (retained()) {
-      txt('oplogSec','📋 Журнал · срез не подтверждён');
-      el.innerHTML = errHtml(errRu(e, 'Не удалось загрузить журнал'), 'filterOpLog(OPLOG_FILTER)');
-    }
-  } finally {
-    if (retained()) OPLOG_LOADING = false;
-  }
-}
-
 // «Упавшая» для человека — это не статус в базе, а недоведённая работа.
 // Инвайт закрывался `done` на 203 целях из 380, и повторить его было нечем:
 // кнопка показывалась только для failed. Зеркалит services/operation_retry.py.
@@ -15705,13 +15682,6 @@ async function submitBoost() {
 // запроса оседал в журнале доступа сервера и в истории ВНЕШНЕГО браузера
 // (выгрузки открываются через tg.openLink) — двухчасовой ключ ко всем данным.
 // Пропуск открывает только этот путь и живёт две минуты (поток — как сессия).
-async function urlTicket(path) {
-  const d = await api('/api/miniapp/url_ticket', {method:'POST',
-    body: JSON.stringify({path: path.split('?')[0]})});
-  if (!d || !d.ticket) throw new Error('Не удалось получить ссылку');
-  return d.ticket;
-}
-
 // Предохранитель выгрузки на сервере — 50 000 строк. Если история больше,
 // об этом говорим ДО скачивания: обрезанный файл несут наружу и считают
 // полным, а по такому отчёту принимают решения.

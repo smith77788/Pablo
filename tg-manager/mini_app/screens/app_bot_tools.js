@@ -948,8 +948,8 @@ async function delBoostPreset(i, _el) {
 
 // ── Новые пользователи ──────────────────────────────────────────
 // Экспорт CSV — открываем ссылку с токеном в внешнем браузере (надёжно в TMA)
-async function exportCSV(path) {
-  await openTicketLink(path, '✅ Файл открывается для скачивания…');
+async function exportCSV(path, origin) {
+  await openTicketLink(path, '✅ Файл открывается для скачивания…', origin);
 }
 
 function _withTicket(path, ticket) {
@@ -959,42 +959,52 @@ function _withTicket(path, ticket) {
 // Открыть ссылку с пропуском во внешнем браузере. Telegram разрешает openLink
 // только в ответ на касание, а пропуск приходит запросом — касание к этому
 // моменту может «остыть». Тогда спрашиваем ещё раз: нажатие «Да» — новое касание.
-async function openTicketLink(path, okMsg) {
+async function openTicketLink(path, okMsg, origin) {
+  const active=origin?.editorActive || (()=>true);
+  if(!active())return;
   let url;
-  try { url = location.origin + _withTicket(path, await urlTicket(path)); }
-  catch(e) { toast('⚠️ ' + errRu(e, 'Не удалось подготовить файл')); return; }
+  try { url = location.origin + _withTicket(path, await urlTicket(path,origin)); }
+  catch(e) { if(active())toast('⚠️ ' + errRu(e, 'Не удалось подготовить файл')); return; }
   const open = () => {
+    if(!active())return;
     try { tg.openLink(url, {try_instant_view:false}); }
     catch(_) { window.open(url, '_blank'); }
   };
   try { open(); }
   catch(_) {
-    if (!await askConfirm('Файл готов. Открыть?')) return;
+    if (!active() || !await askConfirm('Файл готов. Открыть?')) return;
     open();
   }
-  if (okMsg) toast(okMsg);
+  if (okMsg&&active()) toast(okMsg);
 }
 
 async function exportOpsCSV() {
-  if (OPS_TOTAL > OPS_EXPORT_CAP) {
-    const ok = await askConfirm(`В истории ${num(OPS_TOTAL)} операций, а в файл `
-      + `уйдут последние ${num(OPS_EXPORT_CAP)}. Остальные в выгрузку не попадут. `
-      + `Скачать?`);
-    if (!ok) return;
+  const project=OPS_PROJECT_ID, scope=_editorAuth(), revision=STACK_REV, epoch=OPS_EXPORT_EPOCH;
+  const active=()=>!!scope?.token&&!!scope.proof&&scope.proof===_deviceProof&&
+    scope===_editorAuth()&&revision===STACK_REV&&epoch===OPS_EXPORT_EPOCH&&
+    STACK.at(-1)==='s-ops'&&project===OPS_PROJECT_ID;
+  if(!active())return;
+  const key='operation-export:'+revision+':'+epoch;
+  if(scope.pending.has(key))return;
+  // Keep only one request for this view. The generic POST deduper keys
+  // tickets by path, so it cannot distinguish old from new project views.
+  const claim={};
+  scope.pending.set(key,claim);
+  try {
+    if (OPS_TOTAL > OPS_EXPORT_CAP) {
+      const ok = await askConfirm(`В истории ${num(OPS_TOTAL)} операций, а в файл `
+        + `уйдут последние ${num(OPS_EXPORT_CAP)}. Остальные в выгрузку не попадут. `
+        + `Скачать?`);
+      if (!ok) return;
+    }
+    if(!active())return;
+    // Download the whole owned history slice, not the rendered list page.
+    // Only a current owned project can request bounded latest-target evidence.
+    await exportCSV('/api/miniapp/operations/export' + (project ? '?project_id='+encodeURIComponent(project)+'&target_counts=1' : ''),
+              {editorScope:scope,editorActive:active});
+  } finally {
+    if(scope.pending.get(key)===claim)scope.pending.delete(key);
   }
-  // Выгрузку делает БЭКЕНД (/api/miniapp/operations/export): он отдаёт до
-  // 50 000 последних операций владельца со всеми полями.
-  //
-  // Раньше эта кнопка собирала CSV из РАЗМЕТКИ экрана: querySelectorAll по
-  // #opsList. Отсюда три беды, и ни одна не выглядела как ошибка. Первая: в
-  // файл попадало только то, что уже дорисовано на экране, то есть одна
-  // страница списка, а не история. Вторая: три колонки из шести — ID,
-  // «Создана» и «Прогресс» — писались пустыми строками ВСЕГДА, а в «Канал»
-  // уезжал подзаголовок строки. Третья: ни всего/сделано, ни числа ошибок, ни
-  // времени завершения в разметке нет вовсе, хотя бэкенд их отдаёт. Владелец
-  // получал файл с правильной шапкой и почти пустым телом — это хуже отказа,
-  // потому что по такому отчёту принимают решения.
-  exportCSV('/api/miniapp/operations/export' + (OPS_PROJECT_ID ? '?project_id='+OPS_PROJECT_ID : ''));
 }
 
 function nuSwitch(which) {
@@ -1665,3 +1675,4 @@ function _boostApply(snap) {
   if (Array.isArray(snap.emojis)) { BOOST_EMOJI_PICK.clear(); snap.emojis.forEach(e => BOOST_EMOJI_PICK.add(e)); }
   if (snap.type === 'reactions') boostRenderEmoji();
 }
+
