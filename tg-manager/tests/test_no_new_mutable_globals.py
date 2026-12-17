@@ -427,6 +427,10 @@ CACHE: dict[str, str] = {
     "services/mini_app_admin.py:_ADMIN_STATS_CACHE": (
         "сводные счётчики платформы для экрана админа на 30 с; в другом процессе "
         "они посчитаются из БД заново, расхождение — только в свежести цифр"),
+    "services/onboarding.py:_recorded_steps": (
+        "какие шаги чеклиста этот процесс уже записал в onboarding_step_log; "
+        "запись идемпотентна (ON CONFLICT DO NOTHING), промах кэша — лишняя "
+        "запись, а не расхождение"),
     "services/next_actions.py:_contacts_cache": (
         "кэш счётчиков «кто ждёт ответа / клиенты под риском» на 10 минут; "
         "источник истины — inbox_messages, vault_messages и база клиентов"),
