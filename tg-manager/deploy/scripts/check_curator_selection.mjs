@@ -4,7 +4,7 @@ import {runInNewContext} from 'node:vm';
 import {test} from 'node:test';
 
 const source=fs.readFileSync('mini_app/screens/community_builder.js','utf8');
-const helper=source.slice(source.indexOf('function _cbKnowledgeCanSelect('),source.indexOf('function cbAgentsFilter('));
+const helper=source.slice(source.indexOf('function _cbKnowledgeCanSelect('),source.lastIndexOf('\n}', source.indexOf('function cbAgentsFilter(')));
 const knowledge=id=>({id,agent_key:'knowledge_curator',kind:'kb_candidate',status:'proposed',can_apply:true});
 function fixture(ids=[11,12,13], rows=[knowledge(11),knowledge(12),{...knowledge(13),kind:'intro'}]) {
   const nodes=ids.map(id=>({dataset:{cbKnowledgeId:String(id)},checked:false}));
