@@ -1890,6 +1890,23 @@ async function cbPaneAgents() {
   h += '</div>' + (d.actions_total > d.actions.length ? _cbHint(`Показаны последние ${d.actions.length} из ${d.actions_total}.`) : '');
   _cbPane(h);
   pane.cbKnowledgeView = active;
+  // A covered journal still belongs to its old proof when the shell regains focus.
+  pane.cbAgentsWatch?.abort();
+  const watch = pane.cbAgentsWatch = new AbortController(), renderedRoot = pane.firstElementChild;
+  const retire = () => {
+    if (!pane.isConnected || CB.tab !== 'agents' || Number(CB.com?.id) !== cid ||
+        pane.cbKnowledgeView !== active || pane.firstElementChild !== renderedRoot) {
+      watch.abort();
+      return;
+    }
+    if (scope === _editorAuth()) return;
+    watch.abort();
+    pane.cbKnowledgeView = null;
+    if (CB.agents === d) CB.agents = null;
+    pane.innerHTML = '<div class="empty">Сеанс изменился. Откройте журнал заново.</div>';
+  };
+  for (const event of ['focus', 'pageshow', 'storage']) window.addEventListener(event, retire, {signal: watch.signal});
+  document.addEventListener('visibilitychange', retire, {signal: watch.signal});
   const selectAll = pane.querySelector('[data-cb-knowledge-all]');
   const apply = pane.querySelector('[data-cb-knowledge-apply]');
   if (selectAll) selectAll.onclick = () => { if (active()) cbKnowledgeSelect(1); };
