@@ -10,7 +10,7 @@
 // ── Channels ────────────────────────────────────────────────────
 async function loadMoreChannels() {
   const generation = CH_GENERATION, scope = _chQuery(0), offset = CH_OFFSET;
-  if (CH_LOADED_SCOPE !== scope || CH_LOADING || offset >= CH_TOTAL) return;
+  if (CH_LOADED_SCOPE !== scope || CH_LOADING || CH_PAGING_INCOMPLETE || offset >= CH_TOTAL) return;
   CH_LOADING = true;
   const box = document.getElementById('chLoadMore');
   if (box) box.innerHTML = '<div class="spin-wrap" style="padding:8px"><div class="spin"></div></div>';
@@ -28,9 +28,17 @@ async function loadMoreChannels() {
     }
     else {
       const known = new Set(CUR_CHANNELS.map(c=>String(c.channel_id)));
-      more.forEach(c => { if (!known.has(String(c.channel_id))) CUR_CHANNELS.push(c); });
+      for (const c of more) {
+        const id = String(c.channel_id);
+        if (known.has(id)) CH_PAGING_INCOMPLETE = true;
+        else { known.add(id); CUR_CHANNELS.push(c); }
+      }
       CH_OFFSET += more.length;
-      if (d.total!=null) CH_TOTAL = d.total;
+      if (d.total!=null) {
+        // A changed count proves drift even when the next offset never overlaps.
+        if (d.total!==CH_TOTAL) CH_PAGING_INCOMPLETE = true;
+        CH_TOTAL = d.total;
+      }
     }
     txt('ch-cnt', 'Найдено: '+CH_TOTAL);
     renderChFilterChips();
@@ -1017,4 +1025,25 @@ function renderBcasts(items) {
       </div>`;
     }).join('');
   renderBcastMore();
+}
+
+function renderChLoadMore() {
+  const box = document.getElementById('chLoadMore');
+  if (!box) return;
+  if (CH_PAGING_INCOMPLETE) {
+    box.innerHTML = '<button class="btn btn-s" onclick="reloadChannels()">Список изменился · обновить</button>';
+    return;
+  }
+  const loaded = CUR_CHANNELS.length;
+  if (!loaded || CH_OFFSET >= CH_TOTAL) { box.innerHTML=''; return; }
+  const filtering = !!(CH_SEARCH || CH_FILTER !== 'all');
+  // Поиск и срез применяет сервер (_chQuery), и CH_TOTAL — это уже число
+  // НАЙДЕННЫХ по всем каналам. Прежняя подпись про поиск «по загруженным»
+  // осталась от поиска по загруженной странице и говорила неправду: будто
+  // остальные каналы не просмотрены и искать надо, догружая страницы.
+  const note = filtering
+    ? `Найдено ${CH_TOTAL} по всем каналам.`
+    : '';
+  box.innerHTML = (note ? `<div class="lst-more-note">${esc(note)}</div>` : '')
+    + `<button class="btn btn-s" onclick="uxMoreGuard(this,()=>(loadMoreChannels()))" style="width:100%;font-size:var(--fs-md);padding:10px">Загрузить ещё · показано ${loaded} из ${CH_TOTAL}</button>`;
 }

@@ -13746,23 +13746,6 @@ async function reloadChannels() {
     txt('chList', errHtml(errRu(e), 'reloadChannels()'));
   }
 }
-function renderChLoadMore() {
-  const box = document.getElementById('chLoadMore');
-  if (!box) return;
-  const loaded = CUR_CHANNELS.length;
-  if (!loaded || CH_OFFSET >= CH_TOTAL) { box.innerHTML=''; return; }
-  const filtering = !!(CH_SEARCH || CH_FILTER !== 'all');
-  // Поиск и срез применяет сервер (_chQuery), и CH_TOTAL — это уже число
-  // НАЙДЕННЫХ по всем каналам. Прежняя подпись про поиск «по загруженным»
-  // осталась от поиска по загруженной странице и говорила неправду: будто
-  // остальные каналы не просмотрены и искать надо, догружая страницы.
-  const note = filtering
-    ? `Найдено ${CH_TOTAL} по всем каналам.`
-    : '';
-  box.innerHTML = (note ? `<div class="lst-more-note">${esc(note)}</div>` : '')
-    + `<button class="btn btn-s" onclick="uxMoreGuard(this,()=>(loadMoreChannels()))" style="width:100%;font-size:var(--fs-md);padding:10px">Загрузить ещё · показано ${loaded} из ${CH_TOTAL}</button>`;
-}
-
 function renderChannels() {
   if (CH_LOADED_SCOPE !== _chQuery(0)) return;
   // Подсветка активного сохранённого вида идёт за фильтром и поиском.
