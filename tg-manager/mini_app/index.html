@@ -592,9 +592,15 @@ body.wide #navDrawer{visibility:visible;transform:none;width:var(--nav-w);max-wi
 body.wide #navOverlay{display:none}
 body.wide #navDrawer .nav-head .hdr-burger{display:none}
 body.wide #app{margin-left:var(--nav-w)}
-/* Экраны из screens/*.js создаются прямо в body, а не в #app: без этого
-   правила они ложились поверх меню слева и перехватывали клики. */
-body.wide > .screen{left:var(--nav-w)}
+/* Отступ под меню слева нужен КАЖДОМУ экрану, а не только созданным из
+   screens/*.js прямо в body. Экран — `position:absolute`, а `#app` обычный
+   поток (`display:flex`, без `position`), значит абсолютные экраны внутри
+   `#app` считают свои координаты от окна и его `margin-left` не видят вовсе.
+   С дочерним селектором (`body.wide > .screen`) все 212 экранов разметки
+   лежали левым краем под меню: на окне 1280×800 обход нашёл закрытые меню
+   значки строк на пяти экранах — остальные спасала собственная внутренняя
+   отбивка. Значок строки на компьютере владельца просто не виден. */
+body.wide .screen{left:var(--nav-w)}
 body.wide .screen .hdr-burger{display:none}
 body.wide #tabbar{display:none !important}
 body.wide .screen{padding-left:max(0px,calc((100% - 880px) / 2));padding-right:max(0px,calc((100% - 880px) / 2))}

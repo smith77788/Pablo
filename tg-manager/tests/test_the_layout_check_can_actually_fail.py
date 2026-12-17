@@ -1777,3 +1777,41 @@ def test_the_tail_of_a_window_is_measured_and_not_only_its_first_screenful():
     assert "с хвостом ниже сгиба" in src, (
         "прогон не называет, у скольких окон вообще есть хвост: «находок нет» "
         "и «мерить было негде» опять выглядят одинаково")
+
+
+def test_the_wide_layout_leaves_room_for_the_menu_on_every_screen():
+    """Меню слева от 960px стоит всегда, и место под него нужно всем экранам.
+
+    Экран — `position:absolute`, а `#app` — обычный поток (`display:flex`, без
+    `position`): абсолютный экран внутри `#app` считает координаты от окна и
+    `margin-left` родителя не видит вовсе. Пока отступ давался дочерним
+    селектором `body.wide > .screen`, его получали только экраны, созданные из
+    screens/*.js прямо в body, — а все 212 экранов разметки лежали левым краем
+    под меню. Обход на окне 1280×800 нашёл это пятью находками «ЗАКРЫТО»:
+    значки строк на компьютере владельца были не видны.
+    """
+    css = (pathlib.Path(__file__).resolve().parent.parent
+           / "mini_app" / "index.html").read_text(encoding="utf-8")
+    assert "body.wide .screen{left:var(--nav-w)}" in css, (
+        "отступ под меню больше не задан всем экранам сразу")
+    assert "body.wide > .screen{left:" not in css, (
+        "вернулся дочерний селектор: экраны разметки снова уедут под меню, "
+        "потому что #app не позиционирован и его margin-left им не виден")
+
+
+def test_the_conversation_is_drawn_in_one_place_at_a_time():
+    """Переписка рисуется в правую колонку ИЛИ на свой экран, не в оба.
+
+    Разметка у них одна и та же, вместе с `id`: пока второе место не чистили,
+    после смены ширины окна в документе жили два `ibAiOut` и два `inboxTgAi`.
+    Обход на окне 1280×800 называл это на каждом из 82 окон.
+    """
+    src = (pathlib.Path(__file__).resolve().parent.parent
+           / "mini_app" / "screens" / "crm_inbox.js").read_text(encoding="utf-8")
+    i = src.index("if (_ibSplit() && inList)")
+    block = src[i:i + 1800]
+    assert "document.getElementById('s-inbox-pane-body')" in block
+    assert "getElementById('s-inboxthread-body')" in block and "innerHTML = ''" in block, (
+        "широкая раскладка больше не чистит телефонный экран переписки")
+    assert "if (pane) pane.innerHTML = '';" in block, (
+        "телефонная раскладка больше не чистит правую колонку")
