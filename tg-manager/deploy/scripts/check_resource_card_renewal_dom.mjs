@@ -45,7 +45,7 @@ async function fixture(t,width,variant) {
       } else await r.fulfill({json:{token}});
       return;
     }
-    if(/^\/api\/miniapp\/(?:channel|bot|account)\/-?[0-9]+(?:\/channels)?$/.test(route)) {
+    if(route==='/api/miniapp/catalog_counters'||/^\/api\/miniapp\/(?:channel|bot|account)\/-?[0-9]+(?:\/channels)?$/.test(route)) {
       assert.equal(req.method(),'GET');
       await new Promise(resolve=>requests.push({u,auth:req.headers().authorization,reply:async (json,status=200)=>{
         await r.fulfill({status,json});
@@ -204,5 +204,36 @@ for(const width of [320,390]) {
     await retry.reply({channels:[],total:0});
     await list.getByText('У аккаунта нет каналов/чатов',{exact:true}).waitFor();
     assert.deepEqual(writes,[]);assert.deepEqual(requests,[]);
+  });
+}
+
+
+for (const width of [320,390]) {
+  test(width+' catalog counters retire an unconfirmed number',{timeout:20000},async t=>{
+    const {p,next,writes}=await fixture(t,width,'normal');
+    await p.locator('#t-more').click();
+    const tile=p.locator('#m-bots-cnt');
+    const notices=p.locator('#m-notif-cnt');
+    const seed=await next();
+    await seed.reply({counters:{bots:{total:5},notif:{unread:3}}});
+    await p.waitForFunction(()=>document.querySelector('#m-bots-cnt').textContent==='5 ботов');
+    await p.evaluate(()=>{window.beforePartial=loadCatalogCounters(true);});
+    const old=await next();
+    await p.evaluate(()=>{window.partial=loadCatalogCounters(true);});
+    const partial=await next();
+    await partial.reply({counters:{notif:{unread:0}}});
+    await p.evaluate(()=>window.partial);
+    assert.equal(await tile.textContent(),'');
+    assert.equal(await notices.textContent(),'всё прочитано');
+    await old.reply({counters:{bots:{total:9},notif:{unread:6}}});
+    await p.evaluate(()=>window.beforePartial);
+    assert.equal(await tile.textContent(),'');
+    assert.equal(await notices.textContent(),'всё прочитано');
+    await p.evaluate(()=>{window.zero=loadCatalogCounters(true);});
+    const zero=await next();
+    await zero.reply({counters:{bots:{total:0}}});
+    await p.evaluate(()=>window.zero);
+    assert.equal(await tile.textContent(),'ботов нет');
+    assert.deepEqual(writes,[]);
   });
 }
