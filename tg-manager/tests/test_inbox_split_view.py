@@ -50,8 +50,8 @@ def test_css_for_split_and_rows():
     assert re.search(r"^body\.wide \.ib-split\{display:flex", html, re.M)
     # .row объявлен ниже и с тем же весом — без .row.ib-row строка снова встанет в ряд.
     assert re.search(r"^\.row\.ib-row\{flex-direction:column", html, re.M)
-    # Экраны из screens/*.js лежат прямо в body и без сдвига перекрывали меню слева.
-    assert re.search(r"^body\.wide > \.screen\{left:var\(--nav-w\)\}", html, re.M)
+    # Отступ нужен и динамическим экранам в body, и вложенным в #app.
+    assert re.search(r"^body\.wide\s+\.screen\s*\{\s*left\s*:\s*var\(--nav-w\)\s*;?\s*\}", html, re.M)
 
 
 _PROBE = r"""
