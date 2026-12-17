@@ -1495,6 +1495,70 @@ const DEAD_HANDLERS = () => {
 // Мерка смотрит НАСТОЯЩИЙ документ в конце обхода, когда все экраны уже
 // нарисованы: так отпадает догадка «это две ветки одного экрана, вместе они
 // не бывают» — если узлы в документе вместе, значит бывают.
+// MINIAPP_TAP=1 — мелкое нажимаемое место: кнопка, ссылка или поле, чья
+// нарисованная коробка меньше порога. Палец не попадает, и промах на телефоне
+// выглядит как «приложение не отвечает».
+//
+// Порог — 24, нижняя граница WCAG 2.2 (2.5.8, уровень AA), а НЕ 44 из
+// рекомендаций Apple. Проверено прогоном: по 44 жалуются 249 экранов из 258 —
+// это весь язык оформления приложения (кнопки 34-42, чипы 32-42), и такой
+// признак не находка, а шум. По 24 ловится ровно то, во что действительно
+// нельзя попасть.
+function TAP_TARGETS() {
+  const _mb = document.querySelector('.mbg.show');
+  const scr = _mb ? (_mb.querySelector('.modal') || _mb)
+                  : document.querySelector('.screen.show');
+  if (!scr) return [];
+  const SEL = 'button,a[href],input,select,textarea,summary,[onclick],[role="button"],[role="tab"]';
+  const out = [];
+  for (const el of scr.querySelectorAll(SEL)) {
+    if (el.disabled) continue;
+    if (el.checkVisibility && !el.checkVisibility()) continue;
+    const cs = getComputedStyle(el);
+    if (cs.visibility === 'hidden' || +cs.opacity < 0.3) continue;
+    const r = el.getBoundingClientRect();
+    if (!r.width || !r.height) continue;
+    const MIN = Number(window.__TAP_MIN) || 24;
+    if (r.width >= MIN && r.height >= MIN) continue;
+    // Вложенное нажимаемое место: если нажимается и родитель, и он крупный,
+    // палец всё равно попадает — это одна цель, а не маленькая.
+    //
+    // `label` здесь наравне с кнопками, и это не поблажка: нажатие по подписи
+    // переключает её поле, то есть настоящая цель — вся строка. Без этого
+    // мерка обвиняла каждую галочку в списках выбора аккаунтов и каналов
+    // (`<label class="chk-row">` с галочкой внутри), а попасть по ним можно.
+    const host = el.parentElement && el.parentElement.closest(SEL + ',label');
+    if (host) {
+      const hr = host.getBoundingClientRect();
+      if (hr.width >= MIN && hr.height >= MIN) continue;
+    }
+    // Ссылка внутри предложения — исключение самого правила (WCAG 2.2, 2.5.8,
+    // «Inline»): её высоту задаёт строка текста вокруг, и увеличить цель
+    // нельзя, не разорвав абзац. Касается только настоящих `<a>`: `span` с
+    // `onclick` — это кнопка, притворившаяся текстом, и исключение не её.
+    if (el.tagName === 'A' && cs.display.indexOf('inline') === 0
+        && el.parentElement && (el.parentElement.textContent || '').trim().length
+           > (el.textContent || '').trim().length) continue;
+    // Подпись рядом, а не вокруг: `<label for="…">` переключает поле так же.
+    if (el.id) {
+      const lab = document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
+      if (lab) {
+        const lr = lab.getBoundingClientRect();
+        if (lr.width >= MIN && lr.height >= MIN) continue;
+      }
+    }
+    // Тип поля — часть находки: «input «»» не говорит читателю ничего, а
+    // починка у галочки, переключателя и ползунка разная.
+    out.push(Math.round(r.width) + '×' + Math.round(r.height) + ' '
+      + el.tagName.toLowerCase()
+      + (el.type ? '[' + el.type + ']' : '')
+      + (el.className && typeof el.className === 'string'
+         ? '.' + el.className.split(' ')[0] : '')
+      + ' «' + (el.textContent || '').trim().slice(0, 18) + '»');
+  }
+  return out;
+}
+
 function DOUBLE_IDS() {
   const byId = new Map();
   for (const el of document.querySelectorAll('[id]')) {
@@ -1607,6 +1671,34 @@ async function deadHandlerSelfCheck() {
     const restored = dead().hits.length === base;
     return { ran: true, caught, quiet, restored, base };
   }, DEAD_HANDLERS.toString());
+}
+
+async function tapSelfCheck() {
+  return page.evaluate((src) => {
+    const tap = new Function('return (' + src + ')()');
+    const scr = document.querySelector('.screen.show');
+    if (!scr) return { ran: false };
+    const base = tap().length;
+    // Заведомо непопадаемая цель: 10×10 поверх окна (мерка смотрит только
+    // видимую часть). Своего нажимаемого родителя у неё нет — иначе она
+    // законно считалась бы частью крупной цели.
+    const bad = document.createElement('button');
+    bad.style.cssText = 'position:fixed;top:10px;left:10px;z-index:9999;'
+      + 'width:10px;height:10px;padding:0;min-width:0;min-height:0';
+    bad.textContent = '.';
+    scr.appendChild(bad);
+    const caught = tap().length > base;
+    bad.remove();
+    // И обратная сторона: крупную цель мерка трогать не должна.
+    const live = document.createElement('button');
+    live.style.cssText = 'position:fixed;top:10px;left:10px;z-index:9999;'
+      + 'width:60px;height:60px';
+    live.textContent = 'ок';
+    scr.appendChild(live);
+    const quiet = tap().length === base;
+    live.remove();
+    return { ran: true, caught, quiet, restored: tap().length === base, base };
+  }, TAP_TARGETS.toString());
 }
 
 async function contrastSelfCheck() {
@@ -2006,6 +2098,16 @@ if (sweepMode) {
     console.log('МЕРКА МЁРТВЫХ КНОПОК СЛЕПА — «мёртвых кнопок нет» ничего не означает');
     process.exitCode = 2;
   }
+  if (process.env.MINIAPP_TAP) {
+    const ts = await tapSelfCheck();
+    console.log(`самопроверка мерки мелких целей: заведомо мелкая найдена=${ts.caught}`
+      + ` | крупная не найдена=${ts.quiet}`
+      + ` | после снятия столько же=${ts.restored} (своё состояние ${ts.base})`);
+    if (!ts.ran || !ts.caught || !ts.quiet || !ts.restored) {
+      console.log('МЕРКА МЕЛКИХ ЦЕЛЕЙ СЛЕПА — «мелких нет» ничего не означает');
+      process.exitCode = 2;
+    }
+  }
   if (process.env.MINIAPP_CONTRAST) {
     const cs = await contrastSelfCheck();
     console.log(`самопроверка мерки контраста: заведомо нечитаемая найдена=${cs.caught}`
@@ -2182,9 +2284,15 @@ if (sweepMode) {
     // Нужен, чтобы проверять ОБЕ темы: цвет, прописанный под тёмный фон, на
     // светлой теме почти исчезает, а снимок уменьшенным этого не покажет.
     let lowContrast = [];
+    const smallTap = [];
     if (process.env.MINIAPP_CONTRAST) {
       lowContrast = await page.evaluate((s) => new Function('return (' + s + ')()')(),
         LOW_CONTRAST.toString());
+    }
+    if (process.env.MINIAPP_TAP) {
+      const tt = await page.evaluate((src) => new Function('return (' + src + ')()')(),
+        TAP_TARGETS.toString());
+      for (const h of tt) if (smallTap.indexOf(h) < 0) smallTap.push(h);
     }
     const m = await page.evaluate((src) => new Function('return (' + src + ')()')(), CLIPPED.toString());
     // В упоре прокрутки — и только там — имеет смысл спрашивать, не закрыт ли
@@ -2198,6 +2306,11 @@ if (sweepMode) {
       const more = await page.evaluate((src) => new Function('return (' + src + ')()')(),
         LOW_CONTRAST.toString());
       for (const h of more) if (lowContrast.indexOf(h) < 0) lowContrast.push(h);
+    }
+    if (process.env.MINIAPP_TAP) {
+      const tt = await page.evaluate((src) => new Function('return (' + src + ')()')(),
+        TAP_TARGETS.toString());
+      for (const h of tt) if (smallTap.indexOf(h) < 0) smallTap.push(h);
     }
     // Не дошли до упора — мерка закрытого текста не имеет смысла, и молчать об
     // этом нельзя: «находок нет» и «мерить было негде» выглядят одинаково.
@@ -2300,6 +2413,10 @@ if (sweepMode) {
     // прогон с нечитаемым текстом выглядел как чистый.
     if (lowContrast.length) problems.push(`КОНТРАСТ ${lowContrast.length}: `
       + lowContrast.slice(0, 3).join(' ; '));
+    // Мелкое нажимаемое место — находка: промах пальцем на телефоне выглядит
+    // как «приложение не отвечает», и чинится он только оформлением.
+    if (smallTap.length) problems.push(`МЕЛКО ${smallTap.length}: `
+      + smallTap.slice(0, 3).join(' ; '));
     // Приговор о скрытом сбое — ДО нажатий. Ниже проход сам включает режим
     // выбора и жмёт «Все» (coveredWithSelection), а `chSelAll()` перерисовывает
     // список и затирает блок ошибки: находкой стал `openChannels`, который
@@ -2489,6 +2606,11 @@ if (sweepMode) {
         LOW_CONTRAST.toString());
       if (lc.length) problems.push(`КОНТРАСТ ${lc.length}: ` + lc.slice(0, 3).join(' ; '));
     }
+    if (process.env.MINIAPP_TAP) {
+      const tt = await page.evaluate((src) => new Function('return (' + src + ')()')(),
+        TAP_TARGETS.toString());
+      if (tt.length) problems.push(`МЕЛКО ${tt.length}: ` + tt.slice(0, 3).join(' ; '));
+    }
     const sel = await coveredWithSelection();
     if (sel) problems.push(sel);
     const dht = await page.evaluate((src) => new Function('return (' + src + ')()')(), DEAD_HANDLERS.toString());
@@ -2648,6 +2770,12 @@ if (sweepMode) {
         LOW_CONTRAST.toString());
       if (lc.length) report.push('окно ' + id + ' | ' + `КОНТРАСТ ${lc.length}: `
         + lc.slice(0, 3).join(' ; '));
+    }
+    if (process.env.MINIAPP_TAP) {
+      const tt = await page.evaluate((src) => new Function('return (' + src + ')()')(),
+        TAP_TARGETS.toString());
+      if (tt.length) report.push('окно ' + id + ' | ' + `МЕЛКО ${tt.length}: `
+        + tt.slice(0, 3).join(' ; '));
     }
     // Окно лежит В ДОКУМЕНТЕ поверх экрана, то есть именно здесь узлы окна и
     // узлы экрана под ним встречаются. Замер в конце обхода этого не ловит:
