@@ -14519,11 +14519,11 @@ function _opGeoCountersAllowed(op) {
     && op.id === op.id.trim() && /^[1-9]\d{0,18}$/.test(op.id)
     && (op.id.length < 19 || op.id <= '9223372036854775807');
 }
-function _opGeoCountersMount(id,run) {
+function _opGeoCountersMount(id,run,scope) {
   const details = document.getElementById('opdetGeoCounters');
   if (!details) return;
-  const token = TK, host = details.querySelector('div');
-  const current = () => _opDetailCurrent(run) && token === TK && details.isConnected;
+  const host = details.querySelector('div');
+  const current = () => details.isConnected && _opDetailScopeCurrent(run,scope);
   const mount = async () => {
     if (!details.open || !current()) return;
     details.removeEventListener('toggle',mount);
@@ -14532,7 +14532,7 @@ function _opGeoCountersMount(id,run) {
       if (!current()) return;
       mountGeoPlanCounters(details,host,{current,read:async()=>{
         const r = await fetchT('/api/miniapp/operation/'+id+'/geo_counters',{
-          method:'GET',headers:{Authorization:'Bearer '+token},cache:'no-store',
+          method:'GET',headers:{Authorization:'Bearer '+scope.token},cache:'no-store',
         },5000);
         if (!r.ok) throw Object.assign(new Error('Geo counters unavailable'),{status:r.status});
         return r.json();
@@ -14710,7 +14710,7 @@ async function openOpDetail(opId) {
     } else {
       txt('opdetBody', top + ctl + html + ex + pr + '<section id="opdetJournal" aria-label="Журнал операции"></section>');
     }
-    if (geoCounters) _opGeoCountersMount(o.id,run);
+    if (geoCounters) _opGeoCountersMount(o.id,run,scope);
     _opDetWatch(o,scope);
     _opJournalBind(document.getElementById('opdetJournal'), run, scope, readJournal);
     await readJournal();
