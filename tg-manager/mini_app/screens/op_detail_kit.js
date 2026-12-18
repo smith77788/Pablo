@@ -296,44 +296,59 @@ document.addEventListener('contextmenu', e => {
 // Список грузится только на широком окне (body.wide): на телефоне колонки
 // нет, и лишний запрос не нужен. Перерисовка экрана той же операции список
 // не перечитывает — только подсвечивает текущую.
-// Кэш списка (_odkSideRows, _odkSideAt) объявлен в index.html.
-async function opDetSideMount(opId, run) {
+let _odkSideCache;
+async function opDetSideMount(opId, run, scope) {
   const box = document.getElementById('opdetSide');
   if (!box || !document.body.classList.contains('wide')) return;
-  if (!_odkSideRows || Date.now() - _odkSideAt > 30000) {
+  const current = () => {
+    if (!box.isConnected || !_opDetailCurrent(run)) return false;
+    if (_opDetailAcceptedScope(scope)) return true;
+    if (_odkSideCache?.scope === scope) _odkSideCache = null;
+    box.textContent = 'Сеанс изменился. Откройте операцию заново.';
+    return false;
+  };
+  if (!current()) return;
+  let cache = _odkSideCache;
+  if (cache?.scope !== scope || Date.now() - cache.at > 30000) {
     box.innerHTML = '<div class="field-note odk-pad">Загружаем операции…</div>';
     try {
-      const d = await api('/api/miniapp/operations?limit=40');
-      _odkSideRows = d.operations || []; _odkSideAt = Date.now();
-    } catch (e) {
-      if (typeof _opDetailCurrent === 'function' && !_opDetailCurrent(run)) return;
-      box.innerHTML = `<div class="field-note odk-pad">Список операций не загрузился. <span class="ui-link" role="button" tabindex="0" onclick="opDetSideMount('${escJs(String(opId))}', OPDET_RUN)">Повторить</span></div>`;
+      const d = await api('/api/miniapp/operations?limit=40',{editorScope:scope,editorActive:current});
+      if (!current()) return;
+      if (!Array.isArray(d?.operations)) throw new Error('Invalid operation list');
+      _odkSideCache = cache = {scope, at:Date.now(), rows:d.operations};
+    } catch (_) {
+      if (!current()) return;
+      box.innerHTML = '<div class="field-note odk-pad">Список операций не загрузился. <button type="button" class="ui-link">Повторить</button></div>';
+      box.querySelector('button').onclick = () => { if (current()) void opDetSideMount(opId,run,scope); };
       return;
     }
   }
-  if (typeof _opDetailCurrent === 'function' && !_opDetailCurrent(run)) return;
-  const cur = document.getElementById('opdetSide');
-  if (!cur) return;
-  if (!_odkSideRows.length) { cur.innerHTML = '<div class="field-note odk-pad">Операций нет.</div>'; return; }
-  cur.innerHTML = '<div class="odk-side-h">Операции</div>' + _odkSideRows.map(r => {
+  if (!cache.rows.length) { box.innerHTML = '<div class="field-note odk-pad">Операций нет.</div>'; return; }
+  box.innerHTML = '<div class="odk-side-h">Операции</div>' + cache.rows.map(r => {
     const [bc, bl] = stb(r.status);
     const id = Number(r.id);
-    return `<button type="button" class="odk-li${String(id) === String(opId) ? ' on' : ''}" onclick="openOpDetail(${id})" aria-current="${String(id) === String(opId)}">
+    return `<button type="button" class="odk-li${String(id) === String(opId) ? ' on' : ''}" data-op="${id}" aria-current="${String(id) === String(opId)}">
       <span class="odk-li-t">${esc(r.label || opRu(r.op_type) || 'Операция')}</span>
       <span class="odk-li-m"><span class="badge ${bc}">${esc(bl)}</span> №${id}</span></button>`;
   }).join('');
+  box.onclick = event => {
+    const button = event.target.closest('button[data-op]');
+    if (button && current()) openOpDetail(Number(button.dataset.op));
+  };
+}
+function _opDetailAcceptedScope(scope) {
+  return !!scope?.token && !!scope.proof && scope.proof === _deviceProof && scope === _editorAuth();
 }
 
 let _opJournalView;
 function _opDetailScopeCurrent(run, scope) {
   if (!_opDetailCurrent(run)) return false;
-  if (scope.token && scope.proof && scope.proof === _deviceProof && scope === _editorAuth()) return true;
+  if (_opDetailAcceptedScope(scope)) return true;
   txt('opdetBody','<div class="field-note">Сеанс изменился. Откройте операцию заново.</div>');
   return false;
 }
 function _opJournalSameScope(scope) {
-  return _opJournalView?.scope === scope && !!scope?.token && !!scope.proof &&
-    scope.proof === _deviceProof && scope === _editorAuth();
+  return _opJournalView?.scope === scope && _opDetailAcceptedScope(scope);
 }
 function _opJournalRetire(view) {
   if (_opJournalView !== view) return;

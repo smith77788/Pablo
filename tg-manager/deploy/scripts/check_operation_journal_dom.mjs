@@ -13,7 +13,7 @@ try {
     'from services.miniapp_lazy import build_dir; import sys; build_dir(sys.argv[2], sys.argv[1])', output, process.env.OP_VIEW_SOURCE || "mini_app"]);
   browser = await (await chromiumOf()).launch(LAUNCH);
   const packets=process.env.OP_JOURNAL_PACKETS_ONLY;
-  const sizes=packets?((packets.startsWith('retention')||['export-scope','read-scope','metadata-scope'].includes(packets))?[[320,'dark'],[390,'light'],[1280,'dark']]:[[320,'dark'],[390,'light']]).filter(([w])=>!process.env.OP_JOURNAL_PACKET_WIDTH||String(w)===process.env.OP_JOURNAL_PACKET_WIDTH):[320,390,1280].flatMap(w=>['dark','light'].map(theme=>[w,theme]));
+  const sizes=packets==='side-scope'?[[1280,'dark']]:packets?((packets.startsWith('retention')||['export-scope','read-scope','metadata-scope'].includes(packets))?[[320,'dark'],[390,'light'],[1280,'dark']]:[[320,'dark'],[390,'light']]).filter(([w])=>!process.env.OP_JOURNAL_PACKET_WIDTH||String(w)===process.env.OP_JOURNAL_PACKET_WIDTH):[320,390,1280].flatMap(w=>['dark','light'].map(theme=>[w,theme]));
   for (const [width, theme] of sizes) {
     const page = await browser.newPage({viewport:{width, height:844}, serviceWorkers:'block'});
     const errors = [];
@@ -22,6 +22,10 @@ try {
 
     const base=process.env.OP_VIEW_BASE === '1';
     let mode='', reads22=0, writes=0, authReads=0;
+    const sideReads=[];
+    let releaseSide, markSideHeld;
+    const sideHeld=new Promise(r=>{markSideHeld=r});
+    const sideRelease=new Promise(r=>{releaseSide=r});
     let holdJournal=false;
     const packetReads=[];
     let pages=0, filters=0, tickets=0, releaseTicket, gotTicket;
@@ -52,6 +56,14 @@ try {
           return route.fulfill({json:{ticket:'test-only-'+tickets}});
         }
         if(p==='/api/miniapp/auth'){authReads++;return route.fulfill({json:{token:'stub-a',user_id:1}});}
+        if(packets==='side-scope'&&p==='/api/miniapp/operations'&&url.searchParams.get('limit')==='40'){
+          const bearer=req.headers().authorization;
+          sideReads.push(bearer);
+          if(bearer==='Bearer stub-c'){markSideHeld();await sideRelease;}
+          const labels={'Bearer stub-a':'Боковой список A','Bearer stub-b':'Боковой список B',
+            'Bearer stub-c':'Запоздалый список C','Bearer stub-d':'Боковой список D'};
+          return route.fulfill({json:{operations:[{id:22,label:labels[bearer],status:'done'}]}});
+        }
         if(p.endsWith('/operation/'+exact)) return route.fulfill({json:{id:Number(exact),operation_id:exact,label:'Точный журнал',status:'done',op_type:'test'}});
         if(p.endsWith('/operation/'+exact+'/log')) return route.fulfill({json:{logs:[{id:23,target:'Точный адрес',status:'ok'}],total:1}});
         const m=p.match(/operation\/(11|22)(\/log)?$/);
@@ -168,6 +180,49 @@ try {
 
     await page.goto('http://inventory.test/miniapp/');
     await page.addStyleTag({content:'*,*::before,*::after{animation:none!important;transition:none!important}'});
+    if(packets==='side-scope'){
+      const side=page.locator('#opdetSide');
+      const changeProof=b=>page.evaluate(letter=>{
+        tg.initData='side-proof-'+letter;
+        TK='stub-'+letter; _deviceProof=_editorProof();
+      },b);
+      await page.waitForFunction(()=>TK==='stub-a' && _deviceProof===_editorProof());
+      await page.evaluate(()=>{document.body.classList.add('wide');});
+      await page.evaluate(()=>openOpDetail(22));
+      await side.getByText('Боковой список A').waitFor();
+      await page.evaluate(()=>{const auth=_editorAuth();TK='same-proof-a';auth.token=TK;});
+      await page.evaluate(()=>openOpDetail(22));
+      await side.getByText('Боковой список A').waitFor();
+      assert.deepEqual(sideReads,['Bearer stub-a'],'token renewal lost its own cache');
+      await changeProof('b');
+      await page.evaluate(()=>openOpDetail(22));
+      assert.equal(await side.getByText('Боковой список A').count(),0,'side cache repainted a previous session');
+      await side.getByText('Боковой список B').waitFor();
+      await changeProof('c');
+      const before=reads22;
+      await side.getByRole('button',{name:/Боковой список B/}).click();
+      assert.match(await side.textContent(),/Сеанс изменился/);
+      assert.equal(reads22,before,'retired control navigated');
+      await page.evaluate(()=>{void openOpDetail(22);});
+      await sideHeld;
+      await changeProof('d');
+      await page.evaluate(()=>openOpDetail(22));
+      await side.getByText('Боковой список D').waitFor();
+      const stale=page.waitForResponse(r=>r.url().includes('/operations?limit=40') &&
+        r.request().headers().authorization==='Bearer stub-c');
+      releaseSide();
+      await (await stale).finished();
+      await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+      await page.evaluate(()=>openOpDetail(22));
+      await side.getByText('Боковой список D').waitFor();
+      assert.equal(await side.getByText('Запоздалый список C').count(),0);
+      assert.deepEqual(sideReads,['Bearer stub-a','Bearer stub-b','Bearer stub-c','Bearer stub-d']);
+      assert.equal(writes,0);
+      assert.deepEqual(errors.filter(e=>!e.includes('Service worker is disabled')),[]);
+      console.log('verified operation side cache scope at '+width+'px');
+      await page.close();
+      continue;
+    }
     if(packets==='metadata-scope'){
       const title=page.locator('#opdetTitle'), body=page.locator('#opdetBody');
       holdDetail=true;

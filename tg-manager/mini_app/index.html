@@ -14437,8 +14437,7 @@ function _opDetExecutorsHtml(o) {
 // экран перерисовывается целиком, потому что меняются и кнопки.
 let OPDET_STOP = null, OPDET_OK_AT = 0, OPDET_RUN = 0;
 // Экран операции (screens/op_detail_kit.js): вкладка, текущая операция, меню.
-let OPDET_TAB = 'overview', OPDET_TAB_OP = null, OPDET_SCREEN = null, OPDET_MENU = null,
-    _odkSideRows = null, _odkSideAt = 0;
+let OPDET_TAB = 'overview', OPDET_TAB_OP = null, OPDET_SCREEN = null, OPDET_MENU = null;
 function _opDetailCurrent(run) { return run === OPDET_RUN && STACK.at(-1) === 's-opdetail'; }
 function _opDetWatch(o) {
   OPDET_STOP?.();
@@ -14707,7 +14706,7 @@ async function openOpDetail(opId) {
         + top + (ctl ? '<div class="odk-ctl">' + ctl + '</div>' : '') + opDetTabsHtml(o)
         + opDetPane('overview', html) + opDetPane('targets', '<section id="opdetJournal" aria-label="Журнал операции"></section>')
         + opDetPane('executors', ex) + opDetPane('params', pr) + opDetPane('history', opDetHistoryHtml(o)) + '</div></div>');
-      opDetSideMount(o.id, run);
+      opDetSideMount(o.id, run, scope);
     } else {
       txt('opdetBody', top + ctl + html + ex + pr + '<section id="opdetJournal" aria-label="Журнал операции"></section>');
     }
