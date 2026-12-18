@@ -117,6 +117,7 @@ def setup_routes(app: web.Application, pool) -> None:
             account_id=validate_integer(request.query.get('account_id'), min_val=1),
             # «Только в воронке»: у человека есть сделка/стадия в CRM.
             in_crm=request.query.get('in_crm') == '1',
+            crm_due=request.query.get('due') == '1',
         )
 
     async def _own_contact(cid: str, uid: int) -> bool:
@@ -1726,7 +1727,13 @@ def setup_routes(app: web.Application, pool) -> None:
             from services.contacts_hub.crm_engine import get_crm_data, get_crm_activity
             crm = await get_crm_data(pool, uid, cid)
             activity = await get_crm_activity(pool, uid, cid)
-            return _json_resp({'crm': crm, 'activity': activity})
+            out = {'crm': crm, 'activity': activity}
+            if not crm:
+                # Валюта, в которой ляжет новая сделка, — чтобы экран не
+                # предлагал рубли, когда сервер запишет другую.
+                from services.contacts_hub.crm_engine import _owner_currency
+                out['currency_default'] = await _owner_currency(pool, uid)
+            return _json_resp(out)
         except Exception:
             log.exception("uch_crm_get")
             return _err(_INTERNAL_ERROR, 500)
