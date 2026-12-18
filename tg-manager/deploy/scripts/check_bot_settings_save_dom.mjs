@@ -231,10 +231,15 @@ try {
       await page.waitForFunction(()=>document.querySelector('#botSetting_0')?.value==='Нужна сверка');
       await text.fill('Валидная правка');
     }
-    receipt=null;
-    const start=posts.length;
+    receipt=null; held=true;
+    const start=posts.length, readsBeforeSave=reads;
+    // Текст и disabled совпадают и на активном POST; ждём всю цепочку POST → GET.
+    const finalSaveComplete=()=>!BOT_SETTINGS.saving.size&&document.querySelector('#botSetting_0')?.value==='Валидная правка'&&document.querySelector('#botSettingsSave').disabled;
     await save.click(); await ready(); await reply(true); await awaitPosts(start+1);
-    await page.waitForFunction(()=>document.querySelector('#botSetting_0')?.value==='Валидная правка'&&document.querySelector('#botSettingsSave').disabled);
+    assert.equal(await page.evaluate(finalSaveComplete),false,'удержанный POST не означает завершённое сохранение');
+    held=false; pending.shift()();
+    await page.waitForFunction(finalSaveComplete);
+    assert.equal(reads,readsBeforeSave+1,'успешное сохранение включает одно завершённое чтение снимка');
     const readsBeforeNav=reads, writesBeforeNav=posts.length;
     await page.evaluate(()=>goTab('home'));
     assert.equal(await dialog.isVisible(),false);
