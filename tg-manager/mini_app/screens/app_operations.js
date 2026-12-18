@@ -385,11 +385,12 @@ function onOpLogSearch(v) {
 async function openOpLogRow(i) {
   const l = OPLOG_ROWS[i], run = OPDET_RUN;
   const panel = document.getElementById('opdetJournal');
-  if (!l || !_opJournalRetained(run, panel)) return;
+  const current = () => _opJournalRetained(run, panel) && _opDetailCurrent(run) && OPLOG_ROWS[i] === l;
+  if (!l || !current()) return;
   try {
     const {showOperationLogRow} = await import('/miniapp/operation_log_row.js');
-    if (_opJournalRetained(run, panel) && _opDetailCurrent(run) && OPLOG_ROWS[i] === l) showOperationLogRow(l, i, OPLOG_ROWS, _opLogBadge, _opLogStRu);
-  } catch(e) { if (_opJournalRetained(run, panel) && _opDetailCurrent(run)) toast(errRu(e)); }
+    if (current()) showOperationLogRow(l, i, OPLOG_ROWS, _opLogBadge, _opLogStRu, current);
+  } catch(e) { if (current()) toast(errRu(e)); }
 }
 
 // Строки одного аккаунта: из итога исполнителя («ошибок 40») к самим целям

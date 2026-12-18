@@ -13,7 +13,7 @@ try {
     'from services.miniapp_lazy import build_dir; import sys; build_dir(sys.argv[2], sys.argv[1])', output, process.env.OP_VIEW_SOURCE || "mini_app"]);
   browser = await (await chromiumOf()).launch(LAUNCH);
   const packets=process.env.OP_JOURNAL_PACKETS_ONLY;
-  const sizes=packets==='side-scope'?[[1280,'dark']]:packets?((packets.startsWith('retention')||['export-scope','read-scope','metadata-scope','live-scope','menu-scope'].includes(packets))?[[320,'dark'],[390,'light'],[1280,'dark']]:[[320,'dark'],[390,'light']]).filter(([w])=>!process.env.OP_JOURNAL_PACKET_WIDTH||String(w)===process.env.OP_JOURNAL_PACKET_WIDTH):[320,390,1280].flatMap(w=>['dark','light'].map(theme=>[w,theme]));
+  const sizes=packets==='side-scope'?[[1280,'dark']]:packets?((packets.startsWith('retention')||['export-scope','read-scope','metadata-scope','live-scope','menu-scope','row-scope'].includes(packets))?[[320,'dark'],[390,'light'],[1280,'dark']]:[[320,'dark'],[390,'light']]).filter(([w])=>!process.env.OP_JOURNAL_PACKET_WIDTH||String(w)===process.env.OP_JOURNAL_PACKET_WIDTH):[320,390,1280].flatMap(w=>['dark','light'].map(theme=>[w,theme]));
   for (const [width, theme] of sizes) {
     const page = await browser.newPage({viewport:{width, height:844}, serviceWorkers:'block'});
     const errors = [];
@@ -88,6 +88,10 @@ try {
             }
             if(mode==='fail'||mode.startsWith('card-no-journal'))return route.fulfill({status:503,json:{error:'Журнал недоступен'}});
             if(mode==='expired')return route.fulfill({json:{logs:[],total:0,journal_pruned:true}});
+            if(packets==='row-scope')return route.fulfill({json:{logs:[
+              {id:33,target:'Сохранённая запись',status:'error',message:'Первая причина'},
+              {id:34,target:'Вторая запись',status:'error',message:'Вторая причина'}],
+              total:2,counts:{error:2}}});
             if(mode==='new-empty')return route.fulfill({json:{logs:[],total:0,journal_pruned:false}});
             if(mode==='counts'){
               const filter=url.searchParams.get('status'), counts={ok:1,error:3,info:1,skipped:2,unknown:1};
@@ -327,6 +331,50 @@ try {
       assert.equal(writes,0);
       assert.deepEqual(errors.filter(e=>!e.includes('Service worker is disabled')),[]);
       console.log('verified operation metadata scope at '+width+'px');
+      await page.close();
+      continue;
+    }
+    if(packets==='row-scope'){
+      await page.waitForFunction(()=>TK==='stub-a'&&_deviceProof===_editorProof());
+      await page.evaluate(()=>openOpDetail(22));
+      await page.getByRole('tab',{name:/^Цели/}).click();
+      const row=page.locator('#opdetJournal').getByRole('button',{name:/Сохранённая запись/});
+      const dialog=page.getByRole('dialog');
+      await row.click();
+      await dialog.getByRole('heading',{name:'Сохранённая запись',exact:true}).waitFor();
+      await page.evaluate(()=>{const scope=_editorAuth();TK='renewed-stub-a';scope.token=TK;});
+      const copy=dialog.getByRole('button',{name:'Скопировать причину'});
+      await copy.click();
+      await page.waitForFunction(()=>window.copiedReason==='Первая причина');
+      const next=dialog.getByRole('button',{name:'Следующая'});
+      await next.click();
+      await dialog.getByRole('heading',{name:'Вторая запись',exact:true}).waitFor();
+      await dialog.getByRole('button',{name:'Предыдущая'}).click();
+
+      if(width===1280){
+        await page.evaluate(()=>{
+          Object.defineProperty(navigator,'clipboard',{configurable:true,get:()=>({
+            writeText:()=>new Promise((_,reject)=>{ window.finishReviewCopy=()=>reject(new Error('denied')); }),
+          })});
+        });
+        await copy.click();
+        await page.waitForFunction(()=>!!window.finishReviewCopy);
+        // Clipboard is already called; a late denial must not select retired data.
+        await page.evaluate(()=>{tg.initData='retired-review-proof';window.finishReviewCopy();});
+        await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+        assert.equal(await page.evaluate(()=>window.getSelection().toString()),'','retired copy selected an old reason');
+      } else {
+        const action=width===320?copy:next;
+        await page.evaluate(()=>{delete window.copiedReason;tg.initData='retired-review-proof';});
+        await action.click();
+        assert.equal(await page.evaluate(()=>window.copiedReason),undefined,'retired preview copied an old reason');
+        assert.equal(await dialog.getByRole('heading',{name:'Вторая запись',exact:true}).count(),0,
+          'retired preview navigated to another old target');
+      }
+      await dialog.waitFor({state:'detached',timeout:1400});
+      assert.equal(writes,0);
+      assert.deepEqual(errors.filter(e=>!e.includes('Service worker is disabled')),[]);
+      console.log('verified operation row review scope at '+width+'px');
       await page.close();
       continue;
     }
