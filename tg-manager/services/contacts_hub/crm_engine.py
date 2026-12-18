@@ -145,6 +145,11 @@ async def upsert_crm(pool, owner_id: int, contact_id: str, data: dict) -> dict:
             raise BadStage("Неизвестная стадия сделки")
     await _require_contact(pool, owner_id, contact_id)
     existing = await get_crm_data(pool, owner_id, contact_id)
+    if not existing and not data.get('currency'):
+        # Новая сделка без валюты (этап или напоминание с экрана) ложилась в
+        # долларах: сумма, введённая потом, читалась как USD у владельца,
+        # который считает в гривнах. Берём основную валюту владельца.
+        data = {**data, 'currency': await _owner_currency(pool, owner_id)}
     if existing:
         sets = []
         params = []
@@ -183,6 +188,15 @@ async def upsert_crm(pool, owner_id: int, contact_id: str, data: dict) -> dict:
         await _signal_virtual_layer(pool, owner_id, contact_id,
                                     data.get('stage', 'lead'), None)
     return await get_crm_data(pool, owner_id, contact_id)
+
+
+async def _owner_currency(pool, owner_id: int) -> str:
+    try:
+        from services import owner_currency
+        return (await owner_currency.get_settings(pool, owner_id))['currency'] or 'USD'
+    except Exception:
+        log.debug("crm_engine: валюта владельца недоступна", exc_info=True)
+        return 'USD'
 
 
 async def _signal_virtual_layer(pool, owner_id: int, contact_id: str,
@@ -400,6 +414,8 @@ async def pipeline(pool, owner_id: int) -> dict:
         'stages': stages,
         'total': sum(s['count'] for s in stages),
         'reminders_7d': int(overdue or 0),
+        # Уже просрочено — число для чипа «Просрочено» у «Клиентов».
+        'overdue_now': await count_crm_overdue(pool, owner_id),
     }
 
 

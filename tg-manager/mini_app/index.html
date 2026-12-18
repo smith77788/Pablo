@@ -5661,6 +5661,7 @@ textarea.ff-control{resize:vertical}
         <option value="reminder">Ближайшее напоминание</option>
         <option value="touched">Последнее касание</option>
       </select>
+      <button type="button" class="btn btn-s" style="white-space:nowrap" onclick="exportCRMSlice()">Выгрузить CSV</button>
     </div>
     <div id="crmTagsBar" style="display:flex;gap:6px;padding:4px 16px 8px;overflow-x:auto;flex-wrap:nowrap;-webkit-overflow-scrolling:touch"></div>
     <div class="lst" id="crmList"><div class="spin-wrap"><div class="spin"></div></div></div>
@@ -15041,8 +15042,7 @@ async function loadCRM(append = false, refreshTags = false) {
     const query = new URLSearchParams({offset:String(offset)});
     if (CRM_QUERY) query.set('q', CRM_QUERY);
     if (CRM_TAG) query.set('tag', CRM_TAG);
-    if (CRM_STAGE === '*') query.set('in_crm', '1');
-    else if (CRM_STAGE) query.set('stage', CRM_STAGE);
+    crmSliceParams(query, 'stage');
     if (CRM_SORT !== 'new') query.set('sort', CRM_SORT);
     if (CRM_TAGS !== null && (append || CRM_QUERY || CRM_TAG)) query.set('facets', '0');
     const d = await api('/api/miniapp/crm/contacts?'+query);

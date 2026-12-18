@@ -5,14 +5,24 @@ import io
 import json
 
 
+# Сделка человека едет в выгрузку вместе с ним: выгрузка «Клиентов» без этапа
+# и суммы была просто списком имён. Строка CRM у контакта одна
+# (UNIQUE owner_id, contact_id), LEFT JOIN не размножает людей.
+_SELECT = ('SELECT uc.*, cc.stage AS crm_stage, cc.deal_value AS crm_deal_value, '
+           'cc.currency AS crm_currency, cc.next_reminder_at AS crm_next_reminder_at '
+           'FROM unified_contacts uc LEFT JOIN contact_crm cc '
+           'ON cc.contact_id = uc.id AND cc.owner_id = uc.owner_id ')
+
+
 async def _rows(pool, owner_id: int, contact_ids: list | None) -> list:
     if contact_ids is None:
         return await pool.fetch(
-            'SELECT * FROM unified_contacts WHERE owner_id=$1 ORDER BY first_name, id', owner_id)
+            _SELECT + 'WHERE uc.owner_id=$1 ORDER BY uc.first_name, uc.id', owner_id)
     if not contact_ids:
         return []
     return await pool.fetch(
-        'SELECT * FROM unified_contacts WHERE owner_id=$1 AND id IN (SELECT unnest($2::uuid[])) ORDER BY first_name, id',
+        _SELECT + 'WHERE uc.owner_id=$1 AND uc.id IN (SELECT unnest($2::uuid[])) '
+        'ORDER BY uc.first_name, uc.id',
         owner_id, contact_ids)
 
 
@@ -32,7 +42,8 @@ def _csv_text(rows) -> str:
                      'Display Name', 'Phones', 'Emails', 'Company', 'Position',
                      'Websites', 'Birthday', 'Notes', 'Tags', 'Color Label',
                      'Is Favorite', 'Is Premium', 'Importance Level', 'User Rating',
-                     'Discovered At', 'Last Synced At', 'Created At'])
+                     'Discovered At', 'Last Synced At', 'Created At',
+                     'CRM Stage', 'Deal Value', 'Deal Currency', 'Next Reminder'])
 
     for r in rows:
         writer.writerow(_contact_to_csv_row(r))
@@ -171,7 +182,18 @@ def _contact_to_csv_row(record) -> list:
         d.get('importance_level', ''), d.get('user_rating', ''),
         d.get('discovered_at', ''), d.get('last_synced_at', ''),
         d.get('created_at', ''),
+        _stage_label(d.get('crm_stage')),
+        d.get('crm_deal_value') if d.get('crm_stage') else '',
+        d.get('crm_currency') or '' if d.get('crm_stage') else '',
+        d.get('crm_next_reminder_at') or '',
     ]
+
+
+def _stage_label(stage) -> str:
+    if not stage:
+        return ''
+    from services.contacts_hub.crm_engine import STAGE_LABELS
+    return STAGE_LABELS.get(str(stage), str(stage))
 
 
 # get_export_stats удалён: ни одна ручка и ни один экран его не звали, а числа
