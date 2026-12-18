@@ -105,7 +105,7 @@ def test_ui_has_run_now_button_only_for_scheduled_pending():
     block = ui[j:j + 700]
     assert "opDetAct('run_now'" in block
     assert "if (sched)" in block
-    assert "runNowOp(id)" in js_function("opDetAct")
+    assert "runNowOp(id, guard)" in js_function("opDetAct")
 
 
 # ── реальный Postgres: DB-эффект и подбор кандидатов op_worker ──────────────

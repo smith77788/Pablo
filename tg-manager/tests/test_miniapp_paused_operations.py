@@ -300,10 +300,10 @@ def test_the_pause_toast_does_not_claim_more_than_happened():
     ложью — владелец читает «приостановлена» и видит, что она работает.
     """
     html = _index_html()
-    m = re.search(r"async function pauseOp\(id\) \{(.*?)\n\}", html, re.S)
-    assert m, "pauseOp не найдена"
-    body = m.group(1)
-    assert "d.message" in body, (
+    from tests.miniapp_source import js_function
+
+    assert "_opTransition('/api/miniapp/operation/'+id+'/pause','⏸ '" in js_function("pauseOp")
+    assert "icon && d?.message ? icon+d.message : fallback" in js_function("_opTransition"), (
         "pauseOp показывает свой текст вместо ответа сервера: для идущей "
         "операции это обещание паузы, которой ещё нет")
 
@@ -338,7 +338,7 @@ def test_detail_pause_button_does_not_cancel():
     assert "opDetAct('cancel'" in block, "отмена — отдельная кнопка"
     act = html[html.index("async function opDetAct("):]
     act = act[:act.index("\n}\n")]
-    assert "pauseOp(id)" in act and "cancelOp(id, OPDET_SCREEN?.screen?.stop_confirm || true, guard)" in act, (
+    assert "pauseOp(id, guard)" in act and "cancelOp(id, OPDET_SCREEN?.screen?.stop_confirm || true, guard)" in act, (
         "пауза обязана звать pauseOp, а отмена — спрашивать подтверждение")
     assert "⏸ Приостановить" in block and "✕ Отменить" in block, (
         "пауза и отмена должны быть разными кнопками с разными подписями")

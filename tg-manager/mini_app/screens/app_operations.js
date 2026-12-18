@@ -340,16 +340,12 @@ function _opDetLiveHtml(o) {
 }
 
 async function opDetAct(kind, id) {
-  if (kind === 'cancel') {
-    const guard=_opCardAction(id);
-    const accepted=await cancelOp(id, OPDET_SCREEN?.screen?.stop_confirm || true, guard);
-    if (accepted && guard.editorActive()) { try { await openOpDetail(id); } catch(_) {} }
-    return;
-  }
-  if (kind === 'pause') await pauseOp(id);
-  else if (kind === 'resume') await resumeOp(id);
-  else if (kind === 'run_now') await runNowOp(id);
-  if (String(OPLOG_ID) === String(id)) { try { await openOpDetail(id); } catch(_) {} }
+  const guard=_opCardAction(id);
+  const accepted=kind==='cancel' ? await cancelOp(id, OPDET_SCREEN?.screen?.stop_confirm || true, guard)
+    : kind==='pause' ? await pauseOp(id, guard)
+    : kind==='resume' ? await resumeOp(id, guard)
+    : kind==='run_now' && await runNowOp(id, guard);
+  if (accepted && guard.editorActive()) { try { await openOpDetail(id); } catch(_) {} }
 }
 
 async function opDetStopAccounts(opId) {
@@ -518,7 +514,7 @@ async function cancelOp(id, confirm = true, guard) {
     // здесь было бы обещанием, которого исполнитель ещё не подтвердил.
     toast('⏹ Отмена принята. Если операция уже шла, она остановится после текущего действия');
     _opProgressMarkCancelled(id);
-    _refreshCancelledOps(guard);
+    _refreshOpList(guard);
     return true;
   } catch(e) {
     if (current()) toast('⚠️ '+errRu(e,'Ошибка'));
@@ -526,31 +522,19 @@ async function cancelOp(id, confirm = true, guard) {
   }
 }
 
-async function pauseOp(id) {
-  try {
-    // Идущую операцию сервер не рвёт (пере-прогон = дубли реальных действий):
-    // он запоминает намерение и говорит словами, что будет дальше. Свой текст
-    // в этом случае соврал бы «приостановлена», пока она ещё работает.
-    const d = await api('/api/miniapp/operation/'+id+'/pause', {method:'POST'});
-    toast(d && d.message ? ('⏸ '+d.message)
-                         : '⏸ Операция приостановлена — воркер её не возьмёт');
-    loadOps();
-  } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
+// При паузе идущей операции берём подтверждение сервера, а не обещаем немедленную остановку.
+async function pauseOp(id, guard) {
+  return _opTransition('/api/miniapp/operation/'+id+'/pause','⏸ ',
+    '⏸ Операция приостановлена — воркер её не возьмёт', guard);
 }
 
-async function resumeOp(id) {
-  try {
-    const d = await api('/api/miniapp/operation/'+id+'/resume', {method:'POST'});
-    toast(d && d.message ? ('▶ '+d.message) : '▶ Операция возвращена в очередь');
-    loadOps();
-  } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
+async function resumeOp(id, guard) {
+  return _opTransition('/api/miniapp/operation/'+id+'/resume','▶ ','▶ Операция возвращена в очередь',guard);
 }
 
-async function runNowOp(id) {
-  try {
-    await api('/api/miniapp/operation/'+id+'/run_now', {method:'POST'});
-    toast('▶ Запущена — воркер подхватит в ближайшие секунды'); loadOps();
-  } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
+async function runNowOp(id, guard) {
+  return _opTransition('/api/miniapp/operation/'+id+'/run_now',null,
+    '▶ Запущена — воркер подхватит в ближайшие секунды',guard);
 }
 
 // Опрос статуса операции после enqueue — показывает РЕАЛЬНЫЙ итог (успех/ошибка),

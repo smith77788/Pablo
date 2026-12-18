@@ -14123,13 +14123,28 @@ function renderOpsLoadMore() {
   box.innerHTML = `<button class="btn btn-s" onclick="uxMoreGuard(this,()=>(loadMoreOps()))" style="width:100%;font-size:var(--fs-md);padding:10px">Загрузить ещё · показано ${num(OPS_ROWS.length)} из ${num(OPS_TOTAL)}</button>`;
 }
 
-function _refreshCancelledOps(guard) {
+async function _opTransition(path, icon, fallback, guard) {
+  const current=()=>!guard || guard.editorActive();
+  if (!current()) return false;
+  try {
+    const d=await api(path,{method:'POST',...guard});
+    if (!current()) return false;
+    toast(icon && d?.message ? icon+d.message : fallback);
+    _refreshOpList(guard);
+    return true;
+  } catch(e) {
+    if (current()) toast('⚠️ '+errRu(e,'Ошибка'));
+    return false;
+  }
+}
+
+function _refreshOpList(guard) {
   if (!guard) { loadOps(); return; }
   const editorScope=guard.editorScope;
   loadOps({editorScope,editorActive:()=>STACK.includes('s-ops') && _opDetailAcceptedScope(editorScope)});
 }
 
-async function loadOps(guard) {
+async function loadOps(guard=undefined) {
   const active=()=>!guard?.editorActive || guard.editorActive();
   if (!active()) return;
   clearTimeout(_opsSearchT);
