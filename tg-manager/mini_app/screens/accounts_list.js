@@ -721,28 +721,28 @@ async function exportAccountsXlsx(_retry) {
 }
 
 // ── Account Detail ─────────────────────────────────────
-let _accCardSequence = 0, _accCardScope, _accCardWatching;
+let _accCardSequence = 0;
 function retireAccountCard() {
-  _accCardScope = null;
+  document.getElementById('s-accdetail').accScope = null;
   ++_accCardSequence;
   window._accDetail = null;
-  retireAccountCardMenu();
+  prepareResourceCardMenu('acd-resource-menu', 'account', '');
   txt('acd-name', 'Аккаунт');
   txt('acd-body', errHtml('Сеанс изменился. Откройте карточку заново из списка.', null));
 }
-function watchAccountCard() {
-  if (_accCardWatching) return;
+function watchAccCard() {
   const screen = document.getElementById('s-accdetail');
-  if (!screen) return;
-  _accCardWatching = true;
-  const sync = () => { if (_accCardScope && _accCardScope !== _editorAuth()) retireAccountCard(); };
+  if (!screen || screen.accWatch) return;
+  screen.accWatch = true;
+  const sync = () => { if (screen.accScope && screen.accScope !== _editorAuth()) retireAccountCard(); };
   for (const event of ['focus','pageshow','storage']) window.addEventListener(event, sync);
   document.addEventListener('visibilitychange', sync);
   // Back does not necessarily produce a focus event.
   new MutationObserver(sync).observe(screen, {attributeFilter:['class']});
 }
 async function openAccount(accId) {
-  const session = _accCardScope = _editorAuth(), seq = ++_accCardSequence;
+  const session = _editorAuth(), seq = ++_accCardSequence;
+  document.getElementById('s-accdetail').accScope = session;
   const visible = () => seq === _accCardSequence &&
     document.getElementById('s-accdetail')?.classList.contains('show');
   const active = () => visible() && session === _editorAuth();
@@ -752,13 +752,12 @@ async function openAccount(accId) {
   // Ранний запрос (сразу при open) уходил и для отклонённого/чужого id:
   // балл риска — данные о конкретном аккаунте, их нельзя тянуть, пока
   // владелец не подтверждён (см. check_resource_workspace_dom.mjs).
-  retireAccountCardMenu();
   const resourceMenu = prepareResourceCardMenu('acd-resource-menu', 'account', id, active);
   window._accDetail = null;
   txt('acd-name', 'Аккаунт');
   txt('acd-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   push('s-accdetail');
-  watchAccountCard();
+  watchAccCard();
   if (!valid) {
     txt('acd-body', invalidResourceNotice('Не удалось определить аккаунт. Откройте карточку из списка.'));
     return;

@@ -233,6 +233,15 @@ function prepareResourceCardMenu(buttonId, type, id, stillCurrent) {
   if (!button) return () => {};
   button.hidden = true;
   button.onclick = null;
+  const dialog = document.getElementById('resourceActions');
+  if (dialog?.cardMenu === buttonId) {
+    dialog.cardMenu = null;
+    if (dialog.open) dialog.close();
+    for (const id of ['Title','Primary','Secondary']) document.getElementById('resourceActions'+id).replaceChildren();
+    const search = document.getElementById('resourceActionsSearch');
+    search.oninput = null;
+    search.value = '';
+  }
   const request = Symbol();
   button.resourceMenuRequest = request;
   return item => {
@@ -243,18 +252,6 @@ function prepareResourceCardMenu(buttonId, type, id, stillCurrent) {
     };
     button.hidden = false;
   };
-}
-
-function retireAccountCardMenu() {
-  prepareResourceCardMenu('acd-resource-menu', 'account', '');
-  const dialog = document.getElementById('resourceActions');
-  if (!dialog?.accountCardMenu) return;
-  dialog.accountCardMenu = false;
-  if (dialog.open) dialog.close();
-  for (const id of ['Title','Primary','Secondary']) document.getElementById('resourceActions'+id).replaceChildren();
-  const search = document.getElementById('resourceActionsSearch');
-  search.oninput = null;
-  search.value = '';
 }
 
 async function addCatalogResourceToProject(type, id, label) {
@@ -282,7 +279,7 @@ function showResourceActions(title, actions, trigger, stillCurrent) {
   const groups = [['Инструменты', actions.secondary], ...(actions.groups || [])]
     .filter(([, items]) => items.length);
   if (!dialog || dialog.open || !(actions.primary.length || groups.length)) return;
-  dialog.accountCardMenu = trigger?.id === 'acd-resource-menu';
+  dialog.cardMenu = trigger?.id === 'acd-resource-menu' ? trigger.id : null;
   document.getElementById('resourceActionsTitle').textContent = title;
   let restoreFocus = true;
   const more = document.getElementById('resourceActionsMore');
