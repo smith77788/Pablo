@@ -35,7 +35,7 @@ async function openBot(botId) {
   txt('bd-name', esc(name));
   txt('bd-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   push('s-botdetail');
-  watchBotCardScope();
+  watchBotScope();
   if (!valid) {
     txt('bd-body', invalidResourceNotice('Не удалось определить точный ID бота. Откройте карточку из списка.'));
     return;
@@ -850,17 +850,18 @@ function retireBotCard() {
   txt('bd-name', 'Бот');
   txt('bd-body', errHtml('Сеанс изменился. Откройте карточку заново из списка.', null));
 }
-let _botCardScopeWatching = false;
-function watchBotCardScope() {
-  if (_botCardScopeWatching) return;
-  const screen = document.getElementById('s-botdetail');
-  if (!screen) return;
-  _botCardScopeWatching = true;
-  const sync = () => { if (CUR_BOT) _editorAuth(); };
+let _botScopeWatching = false;
+function watchBotScope() {
+  if (_botScopeWatching) return;
+  const screens = document.querySelectorAll('#s-botdetail,#s-botstats');
+  if (!screens.length) return;
+  _botScopeWatching = true;
+  const sync = () => { if (CUR_BOT || _botStatsView) botStatsScopeChanged(_editorAuth()); };
   for (const event of ['focus','pageshow','storage']) window.addEventListener(event, sync);
   document.addEventListener('visibilitychange', sync);
-  // Back may reveal a covered card without changing browser focus.
-  new MutationObserver(sync).observe(screen, {attributeFilter:['class']});
+  // Back reveals either screen without changing browser focus.
+  const observer = new MutationObserver(sync);
+  for (const screen of screens) observer.observe(screen, {attributeFilter:['class']});
 }
 
 let _botStatsView;
@@ -875,7 +876,6 @@ function botStatsCloseView(changed = false) {
   const view = _botStatsView;
   if (!view) return;
   _botStatsView = null;
-  view.life.abort();
   BSTATS_BOT_ID = null; BSTATS_BOT_NAME = ''; BSTATS_SUBS = 0;
   window._bstatsLast = null;
   txt('bstats-title', '📊 Статистика бота');
@@ -898,12 +898,8 @@ async function openBotStats(botId, botName) {
   if (!scope?.proof || !scope.token || scope.proof !== _deviceProof) {
     toast('Сеанс изменился. Откройте приложение заново.'); return;
   }
-  _botStatsView?.life.abort();
-  const view = _botStatsView = {scope, life:new AbortController()};
-  const sync = () => botStatsScopeChanged(_editorAuth());
-  const opts = {signal:view.life.signal};
-  ['focus','pageshow','storage'].forEach(event => window.addEventListener(event, sync, opts));
-  document.addEventListener('visibilitychange', sync, opts);
+  const view = _botStatsView = {scope};
+  watchBotScope();
   BSTATS_SUBS = 0;
   window._bstatsLast = null;
   BSTATS_BOT_ID = botId;

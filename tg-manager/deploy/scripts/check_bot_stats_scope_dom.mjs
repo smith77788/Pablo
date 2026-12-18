@@ -194,6 +194,36 @@ for(const width of [320,390]){
     assert.equal(await p.evaluate(()=>window._bstatsLast),null);
     assert.doesNotMatch(await p.locator('#s-botstats').innerText(),/Previous Owner|45.?678/);
   });
+  test(width+' stats: Back without focus cannot reveal previously rendered owner data',async t=>{
+    const {p,next,writes,requests}=await fixture(t,width,'normal');
+    await p.evaluate(()=>{window.read=openBotStats(101,'Previous Owner');});
+    const r=await next();
+    await r.reply({aud_total:45678,daily_growth:[{date:'2026-12-12',count:3}]});
+    await p.evaluate(()=>window.read);
+    const screen=p.locator('#s-botstats');
+    assert.match(await screen.innerText(),/Previous Owner/);
+    const focusEvents=await p.evaluate(async()=>{
+      let focus=0;
+      window.addEventListener('focus',()=>focus++);
+      push('s-botsubs');back(); // Same proof: do not erase or refetch.
+      if(window._bstatsLast?.aud_total!==45678)throw Error('Same proof lost its saved statistics');
+      push('s-botsubs');
+      if(document.getElementById('s-botstats').classList.contains('show'))throw Error('Not covered');
+      tg.initData='other-proof';
+      back();
+      if(!document.getElementById('s-botstats').classList.contains('show'))throw Error('Back did not return');
+      await new Promise(r=>requestAnimationFrame(r));
+      return focus;
+    });
+    assert.equal(focusEvents,0);
+    assert.doesNotMatch(await screen.innerText(),/Previous Owner|45.?678/);
+    assert.match(await screen.innerText(),/Сеанс изменился/);
+    assert.equal(await p.evaluate(()=>window._bstatsLast),null);
+    assert.equal(await p.locator('#bstatsChart').textContent(),'');
+    assert.equal(await p.locator('#bstatsDetails button').count(),0);
+    assert.deepEqual(requests,[]);
+    assert.deepEqual(writes,[]);
+  });
   test(width+' stats: Back retires only the popped stats screen',async t=>{
     const {p,next}=await fixture(t,width,'normal');
     await p.evaluate(()=>{window.read=openBotStats(101,'Private Alpha');});
