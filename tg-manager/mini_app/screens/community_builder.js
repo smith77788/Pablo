@@ -1840,8 +1840,14 @@ async function cbIntroOutcome(i, outcome) {
 // Агенты кладут ПРЕДЛОЖЕНИЯ в общий журнал. Применяет владелец; при
 // автономности «авто» — само, но только безопасное (черновики, сводки).
 async function cbPaneAgents() {
+  const cid = Number(CB.com?.id), pane = document.getElementById('cb-pane'), scope = _editorAuth();
+  const view = CB.agentsView = (CB.agentsView || 0) + 1;
+  const active = () => !!scope && scope === _editorAuth() && Number(CB.com?.id) === cid &&
+    CB.tab === 'agents' && CB.agentsView === view && pane?.isConnected && pane.closest('.screen.show');
   let d;
-  try { d = await api(_cbPath('/agents' + (CB.agentsFilter ? '?status=' + CB.agentsFilter : ''))); } catch (e) { _cbPane(_cbErr(e)); return; }
+  try { d = await api(_cbPath('/agents' + (CB.agentsFilter ? '?status=' + CB.agentsFilter : '')),
+    {editorScope:scope, editorActive:active}); } catch (e) { if (active()) _cbPane(_cbErr(e)); return; }
+  if (!active()) return;
   CB.agents = d;
   const open = d.agents.reduce((n, a) => n + a.proposed, 0);
   let h = UI.stats([
@@ -1864,15 +1870,122 @@ async function cbPaneAgents() {
   h += '</div>';
   h += '<div class="sec">Журнал действий</div><div class="filter-chips" style="padding:0 16px 8px;flex-wrap:wrap">' +
     [['', 'Все']].concat(Object.entries(d.statuses)).map(([k, l]) => `<div class="chip${(CB.agentsFilter || '') === k ? ' on' : ''}" onclick="${UI.call('cbAgentsFilter', k)}">${esc(l)}</div>`).join('') + '</div><div class="lst">';
+  const pickable = d.actions.filter(x=>_cbKnowledgeCanSelect(x));
+  if (pickable.length) {
+    h += '<div class="row"><div class="row-body" data-cb-knowledge-tools>' +
+      '<button type="button" class="btn btn-sec" data-cb-knowledge-all>Выбрать видимые (до 20)</button> ' +
+      '<button type="button" class="btn btn-p" data-cb-knowledge-apply disabled>Применить выбранные</button>' +
+      '<div role="status" data-cb-knowledge-count>Выбрано: 0</div></div></div>';
+  }
   if (!d.actions.length) h += '<div class="empty">Агенты ещё ничего не предложили. Включите нужных и нажмите «Запустить сейчас».</div>';
   d.actions.forEach((x, i) => {
     h += `<div class="row"><div class="row-body"><div class="row-title">${esc(x.agent)} · ${esc(x.kind_label)}: ${esc(x.title)}</div>` +
       `<div class="row-sub">${esc(x.body).slice(0, 600)}<br>${esc(x.status_label)} · ${_cbDate(x.created_at)}${x.result ? ' · ' + esc(x.result) : ''}</div>` +
-      (x.status === 'proposed' ? '<div>' + (x.can_apply ? UI.button('✅ Применить', 'cbAgentAct', i, 'apply') + ' ' : '') + UI.button(x.can_apply ? 'Отклонить' : 'Понятно', 'cbAgentAct', i, 'reject') + '</div>' : '') +
+      (_cbKnowledgeCanSelect(x) ? '<label style="display:flex;align-items:center;gap:8px;min-height:44px">' +
+        '<input type="checkbox" data-cb-knowledge-id="' + Number(x.id) + '">' +
+        '<span>Выбрать материал</span></label>' : '') +
+      (x.status === 'proposed' ? '<div>' + (x.can_apply ? UI.button('✅ Применить', 'cbAgentAct', i, 'apply', view) + ' ' : '') + UI.button(x.can_apply ? 'Отклонить' : 'Понятно', 'cbAgentAct', i, 'reject', view) + '</div>' : '') +
       '</div></div>';
   });
   h += '</div>' + (d.actions_total > d.actions.length ? _cbHint(`Показаны последние ${d.actions.length} из ${d.actions_total}.`) : '');
   _cbPane(h);
+  pane.cbKnowledgeView = active;
+  // A covered journal still belongs to its old proof when the shell regains focus.
+  pane.cbAgentsWatch?.abort();
+  const watch = pane.cbAgentsWatch = new AbortController(), renderedRoot = pane.firstElementChild;
+  const retire = () => {
+    if (!pane.isConnected || CB.tab !== 'agents' || Number(CB.com?.id) !== cid ||
+        pane.cbKnowledgeView !== active || pane.firstElementChild !== renderedRoot) {
+      watch.abort();
+      return;
+    }
+    if (scope === _editorAuth()) return;
+    watch.abort();
+    pane.cbKnowledgeView = null;
+    if (CB.agents === d) CB.agents = null;
+    pane.innerHTML = '<div class="empty">Сеанс изменился. Откройте журнал заново.</div>';
+  };
+  for (const event of ['focus', 'pageshow', 'storage']) window.addEventListener(event, retire, {signal: watch.signal});
+  document.addEventListener('visibilitychange', retire, {signal: watch.signal});
+  // In-app Back reveals this screen without moving window focus.
+  const reveal = new MutationObserver(retire);
+  reveal.observe(pane.closest('.screen'), {attributes:true, attributeFilter:['class']});
+  watch.signal.addEventListener('abort', () => reveal.disconnect(), {once:true});
+  const selectAll = pane.querySelector('[data-cb-knowledge-all]');
+  const apply = pane.querySelector('[data-cb-knowledge-apply]');
+  if (selectAll) selectAll.onclick = () => { if (active()) cbKnowledgeSelect(1); };
+  if (apply) apply.onclick = () => active() && cbKnowledgeSelect(2);
+  for (const box of pane.querySelectorAll('[data-cb-knowledge-id]')) {
+    box.onchange = () => { if (active()) cbKnowledgeSelect(0); };
+  }
+
+  function _cbKnowledgeCanSelect(x) {
+    return x?.agent_key === 'knowledge_curator' && x.kind === 'kb_candidate' &&
+      x.status === 'proposed' && x.can_apply === true && Number.isSafeInteger(Number(x.id)) && Number(x.id) > 0;
+  }
+  function cbKnowledgeSelect(mode) {
+    if (mode === 2) return applySelected();
+    if (mode === 1) return selectVisible();
+    if (mode === 0) updateSelection();
+
+    function updateSelection() {
+      const pane = document.getElementById('cb-pane');
+      const count = pane?.querySelectorAll('[data-cb-knowledge-id]:checked').length || 0;
+      const label = pane?.querySelector('[data-cb-knowledge-count]');
+      const apply = pane?.querySelector('[data-cb-knowledge-apply]');
+      if (label) label.textContent = 'Выбрано: ' + count + (count > 20 ? ' · максимум 20' : '');
+      if (apply) apply.disabled = !pane.cbKnowledgeView?.() || !!pane.cbKnowledgePending || count === 0 || count > 20;
+    }
+    function selectVisible() {
+      const pane = document.getElementById('cb-pane');
+      if (!pane?.cbKnowledgeView?.() || pane.cbKnowledgePending) return;
+      [...pane.querySelectorAll('[data-cb-knowledge-id]')].forEach((box,i) => { box.checked = i < 20; });
+      updateSelection();
+    }
+    async function applySelected() {
+      const pane = document.getElementById('cb-pane'), cid = Number(CB.com?.id), scope = _editorAuth();
+      const rendered = pane?.cbKnowledgeView, revision = STACK_REV;
+      const active = () => rendered?.() && pane.cbKnowledgeView === rendered && scope === _editorAuth() &&
+        Number(CB.com?.id) === cid && revision === STACK_REV;
+      if (!active() || pane.cbKnowledgePending) return;
+      const visibleIds = new Set((CB.agents?.actions || []).filter(x=>_cbKnowledgeCanSelect(x)).map(x=>Number(x.id)));
+      const ids = [...new Set([...pane.querySelectorAll('[data-cb-knowledge-id]:checked')]
+        .map(box=>Number(box.dataset.cbKnowledgeId)).filter(id=>visibleIds.has(id)))];
+      if (!ids.length || ids.length > 20) return;
+      pane.cbKnowledgePending = true;
+      updateSelection();
+      try {
+        if (!await askConfirm('Применить материалы к базе знаний: ' + ids.length +
+          '? Совпадающие заголовки обновят статьи. В Telegram ничего не уйдёт.') || !active()) return;
+        let applied = 0, failed = 0, uncertain = false;
+        for (const id of ids) {
+          if (!active()) return;
+          try {
+            const r = await api('/api/miniapp/cb/community/' + cid + '/agent_action/' + id,
+              {method:'POST', body:JSON.stringify({decision:'apply_knowledge'}), editorScope:scope, editorActive:active, noAuthReplay:true});
+            const a = r?.action;
+            if (a?.id !== id || a.community_id !== cid || a.agent_key !== 'knowledge_curator' || a.kind !== 'kb_candidate') {
+              uncertain = true; break;
+            }
+            if (r.ok === true && a.status === 'applied') applied++;
+            else if (r.ok === false && a.status === 'failed') failed++;
+            else { uncertain = true; break; }
+          } catch (_) {
+            uncertain = true;
+            break; // Do not continue after a request with an unconfirmed outcome.
+          }
+        }
+        if (!active()) return;
+        toast('Применено: ' + applied + ' · отказ: ' + failed +
+          (uncertain ? ' · результат последнего запроса не подтверждён. Проверьте журнал.' : ''));
+        await cbPaneAgents();
+      } finally {
+        pane.cbKnowledgePending = false;
+        // The same pane may already hold a newer, valid journal selection.
+        if (pane.cbKnowledgeView?.()) updateSelection();
+      }
+    }
+  }
 }
 function cbAgentsFilter(k) { CB.agentsFilter = k; cbPaneAgents(); }
 async function _cbAgentSave(a, patch) {
@@ -1890,15 +2003,37 @@ async function cbAgentRun(i) {
   try { const r = await api(_cbPath('/agent/' + encodeURIComponent(a.key) + '/run'), {method: 'POST', body: '{}'}); toast(`${a.title}: ${r.result}${r.auto_applied ? ', применено само: ' + r.auto_applied : ''}`); cbPaneAgents(); }
   catch (e) { toast('⚠️ ' + errRu(e)); }
 }
-async function cbAgentAct(i, decision) {
-  const x = CB.agents.actions[i];
-  if (!x) return;
+async function cbAgentAct(i, decision, view) {
+  const pane = document.getElementById('cb-pane'), scope = _editorAuth(), revision = STACK_REV;
+  const cid = Number(CB.com?.id), journal = CB.agents, x = journal?.actions?.[i], root = pane?.firstElementChild;
+  const active = () => view === CB.agentsView && journal === CB.agents &&
+    revision === STACK_REV && scope === _editorAuth() && pane?.firstElementChild === root && pane?.cbKnowledgeView?.();
+  if (!x || !active()) return;
+  const unknown = 'Результат не подтверждён. Проверьте журнал.';
   if (decision === 'apply' && x.kind === 'intro' && !await askConfirm('Отправить адресату запрос знакомства в личные сообщения? Контакт откроется, только если он согласится.')) return;
+  if (!active()) return;
   try {
-    const r = await api(_cbPath('/agent_action/' + Number(x.id)), {method: 'POST', body: JSON.stringify({decision})});
-    toast(decision === 'reject' ? 'Отклонено' : (r.ok ? '✅ ' + (r.action.result || 'Применено') : '⚠️ ' + (r.action.result || 'Не получилось')));
+    const r = await api('/api/miniapp/cb/community/' + cid + '/agent_action/' + Number(x.id),
+      {method:'POST', body:JSON.stringify({decision}), editorScope:scope, editorActive:active, noAuthReplay:true});
+    if (!active()) return;
+    const a = r?.action;
+    let msg = unknown;
+    if (decision === 'reject') {
+      if (r?.ok === true) msg = 'Отклонено';
+    } else if (a?.id === x.id && a.community_id === cid && a.kind === x.kind && a.agent_key === x.agent_key) {
+      const result = typeof a.result === 'string' ? a.result : '';
+      if (r.ok === true && a.status === 'applied') msg = '✅ ' + (result || 'Применено');
+      else if (r.ok === false && a.status === 'failed') msg = '⚠️ ' + (result || 'Не получилось');
+    }
+    toast(msg);
     cbPaneAgents();
-  } catch (e) { toast('⚠️ ' + errRu(e)); }
+  } catch (e) {
+    if (!active()) return;
+    if (e?.invalidSuccessBody) {
+      toast(unknown);
+      cbPaneAgents();
+    } else toast('⚠️ ' + errRu(e));
+  }
 }
 
 // ── Коллективный разум ─────────────────────────────────────────────────────

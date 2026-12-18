@@ -458,7 +458,7 @@ async def kb_list(pool: asyncpg.Pool, community_id: int, *, q: str = "", status:
     return out
 
 
-async def kb_save(pool: asyncpg.Pool, community_id: int, data: dict[str, Any]) -> dict[str, Any]:
+async def kb_save(pool: asyncpg.Pool | asyncpg.Connection, community_id: int, data: dict[str, Any]) -> dict[str, Any]:
     title = str(data.get("title") or "").strip()[:200]
     body = str(data.get("body") or "").strip()[:4000]
     if not title or not body:
