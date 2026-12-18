@@ -1668,3 +1668,23 @@ function _boostApply(snap) {
   if (Array.isArray(snap.emojis)) { BOOST_EMOJI_PICK.clear(); snap.emojis.forEach(e => BOOST_EMOJI_PICK.add(e)); }
   if (snap.type === 'reactions') boostRenderEmoji();
 }
+
+async function botCatalogGo(btn) {
+  const scope=_botListSession(), nav=STACK_REV, loadError='Не загрузился поиск. Повторите.';
+  const current=()=>scope&&scope===_botListSession()
+    &&nav===STACK_REV&&btn.closest('.screen.show');
+  if(!current())return;
+  btn.disabled=true;
+  try {
+    const catalog=await import('/miniapp/bot_catalog_search.js'+(btn.dataset.retry||''));
+    if(current()) {
+      if(_toastLast.msg===loadError)hideToast();
+      catalog.openBotCatalog(BOT_SEARCH);
+    }
+  } catch {
+    if(current()){
+      btn.dataset.retry='?retry='+Date.now();
+      toast(loadError);
+    }
+  } finally { btn.disabled=false; }
+}
