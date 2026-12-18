@@ -188,3 +188,23 @@ def test_feed_only_keeps_default_when_settings_absence_is_confirmed(delivery):
     assert asyncio.run(_feed_only(pool, delivery)) is True
     assert pool.feed == [(_OWNER, _PREF, _TITLE, "start:412", _LINK)]
     _assert_no_chat(delivery)
+
+
+def test_normal_terminal_notice_keeps_existing_settings_failure_fallback(delivery):
+    class Pool(_SyntheticPool):
+        async def fetchrow(self, query, user_id):
+            if "FROM notification_settings" in query:
+                raise RuntimeError("synthetic settings read failure")
+            return await super().fetchrow(query, user_id)
+
+    pool = Pool()
+    delivery.should_hold.return_value = False
+    title = "Операция завершена"
+    assert asyncio.run(db.notify_if_enabled(
+        pool, delivery.bot, _OWNER, _PREF, title, dedup_key="done:412", link=_LINK,
+    )) is True
+    assert pool.feed == [(_OWNER, _PREF, title, "done:412", _LINK)]
+    delivery.bot.send_message.assert_awaited_once_with(
+        _OWNER, title, parse_mode="HTML", reply_markup=None,
+    )
+    delivery.enqueue.assert_not_called()
