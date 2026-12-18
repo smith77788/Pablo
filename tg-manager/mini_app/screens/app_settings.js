@@ -1020,12 +1020,22 @@ async function admSetReportStatus(id, st) {
 // что копируется как есть (каналы, аккаунты, люди). Копия — ПОЛНЫЙ новый
 // прогон по тем же целям, и окно говорит это до запуска.
 async function openOpClone(opId) {
+  const card=_opCardAction(opId);
+  if (!card.editorActive()) return;
+  document.getElementById('mo-op-clone')?.dismissChoiceOnNavigation();
+  const view=_opJournalView, signal=view.life.signal;
+  const read=view.cloneRead={};
+  const current=()=>read===view.cloneRead && !signal.aborted && card.editorActive();
   let d;
-  try { d = await api('/api/miniapp/operation/' + Number(opId) + '/editable'); }
-  catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось открыть правку')); return; }
+  try { d = await api('/api/miniapp/operation/' + Number(opId) + '/editable', {...card,editorActive:current}); }
+  catch (e) { if (current()) toast('⚠️ ' + errRu(e, 'Не удалось открыть правку')); return; }
+  if (!current()) return;
   if (!d.can_clone) { toast('⚠️ ' + (d.why || 'Копию сейчас запустить нельзя')); return; }
-  const old = document.getElementById('mo-op-clone'); if (old) old.remove();
-  const bg = document.createElement('div');
+  const bg = document.createElement('div'), life=new AbortController();
+  const close=()=>{bg.remove();life.abort();};
+  const active=()=>bg.isConnected && current();
+  signal.addEventListener('abort',close,{once:true,signal:life.signal});
+  bg.dismissChoiceOnNavigation=close;
   bg.className = 'mbg show'; bg.id = 'mo-op-clone';
   const field = f => {
     const id = 'opc-' + f.key;
@@ -1035,7 +1045,7 @@ async function openOpClone(opId) {
   };
   const ctx = (d.context || []).map(c => `<div style="font-size:var(--fs-sm);margin:0 0 3px"><span style="color:var(--hint)">${esc(c.label)}:</span> ${esc(c.value)}</div>`).join('');
   bg.innerHTML = '<div class="modal">'
-    + '<div class="modal-x" role="button" tabindex="0" aria-label="Закрыть" onclick="document.getElementById(\'mo-op-clone\').remove()">✕</div>'
+    + '<button type="button" class="modal-x" aria-label="Закрыть">✕</button>'
     + '<div class="modal-title">✏️ Повторить с правками</div>'
     + ((d.fields || []).length ? d.fields.map(field).join('')
        : '<div style="font-size:var(--fs-md);color:var(--hint);margin:0 0 10px">Править у этой операции нечего — копия пойдёт с теми же настройками.</div>')
@@ -1043,32 +1053,35 @@ async function openOpClone(opId) {
     + '<div style="font-size:var(--fs-sm);color:var(--orange);margin:0 0 10px">Копия — новый полный прогон по тем же целям'
     + (d.total_items ? ' (' + num(d.total_items) + ')' : '') + '. Уже сделанное в исходной операции она не пропускает.</div>'
     + '<div class="field-err" id="opc-err"></div>'
-    + `<button class="btn btn-p" id="opc-go" style="width:100%" onclick="submitOpClone(${Number(opId)})">🚀 Запустить копию</button></div>`;
-  bg.onclick = e => { if (e.target === bg) bg.remove(); };
+    + '<button class="btn btn-p" id="opc-go" style="width:100%">🚀 Запустить копию</button></div>';
+  bg.onclick = e => { if (e.target === bg) close(); };
+  bg.querySelector('.modal-x').onclick=close;
+  const btn=bg.querySelector('#opc-go'), err=bg.querySelector('#opc-err');
+  const guard={...card,editorActive:active};
+  btn.onclick=async () => {
+    if (!active()) { close(); return; }
+    if (btn.disabled) return;
+    const changes = {};
+    for (const f of d.fields||[]) {
+      const el = document.getElementById('opc-' + f.key);
+      if (!bg.contains(el)) continue;
+      const v = f.kind === 'bool' ? el.checked : (f.kind === 'text' ? el.value : Number(el.value));
+      if (f.kind === 'text' ? String(v).trim() !== String(f.value).trim() : v !== f.value) changes[f.key] = v;
+    }
+    btn.disabled = true; btn.textContent = 'Запускаю…';
+    try {
+      const r = await api('/api/miniapp/operation/' + Number(opId) + '/clone', {method:'POST',body:JSON.stringify({changes}),...guard});
+      if (!active()) return;
+      close();
+      toast('✅ Копия запущена · операция #' + r.new_id);
+      if (r.new_id) openOpDetail(r.new_id);
+    } catch (e) {
+      if (active()) err.textContent = errRu(e, 'Копия не запустилась');
+    } finally {
+      if (active()) { btn.disabled = false; btn.textContent = '🚀 Запустить копию'; }
+    }
+  };
   document.body.appendChild(bg);
-  window._OPC_FIELDS = d.fields || [];
-}
-
-async function submitOpClone(opId) {
-  const changes = {};
-  (window._OPC_FIELDS || []).forEach(f => {
-    const el = document.getElementById('opc-' + f.key);
-    if (!el) return;
-    const v = f.kind === 'bool' ? el.checked : (f.kind === 'text' ? el.value : Number(el.value));
-    if (f.kind === 'text' ? String(v).trim() !== String(f.value).trim() : v !== f.value) changes[f.key] = v;
-  });
-  const btn = document.getElementById('opc-go'), err = document.getElementById('opc-err');
-  if (btn) { btn.disabled = true; btn.textContent = 'Запускаю…'; }
-  try {
-    const r = await api('/api/miniapp/operation/' + Number(opId) + '/clone', {method: 'POST', body: JSON.stringify({changes})});
-    const m = document.getElementById('mo-op-clone'); if (m) m.remove();
-    toast('✅ Копия запущена · операция #' + r.new_id);
-    if (r.new_id) openOpDetail(r.new_id);
-  } catch (e) {
-    if (err) err.textContent = errRu(e, 'Копия не запустилась');
-  } finally {
-    if (btn) { btn.disabled = false; btn.textContent = '🚀 Запустить копию'; }
-  }
 }
 
 // Поиск по пользователям платформы — НА СЕРВЕРЕ: страница сотней последних, и

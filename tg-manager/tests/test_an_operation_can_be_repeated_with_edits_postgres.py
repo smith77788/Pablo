@@ -211,5 +211,6 @@ def test_the_card_offers_it():
     from tests.miniapp_source import js_function
     detail = js_function("openOpDetail")
     assert "openOpClone(" in detail and "Повторить с правками" in detail
-    submit = js_function("submitOpClone")
-    assert "/clone'" in submit and "changes" in submit
+    clone = js_function("openOpClone")
+    assert "/clone'" in clone and "changes" in clone
+    assert "_opCardAction(opId)" in clone and "editorActive:active" in clone

@@ -13,7 +13,7 @@ try {
     'from services.miniapp_lazy import build_dir; import sys; build_dir(sys.argv[2], sys.argv[1])', output, process.env.OP_VIEW_SOURCE || "mini_app"]);
   browser = await (await chromiumOf()).launch(LAUNCH);
   const packets=process.env.OP_JOURNAL_PACKETS_ONLY;
-  const sizes=packets==='side-scope'?[[1280,'dark']]:packets?((packets.startsWith('retention')||['export-scope','read-scope','metadata-scope','live-scope','menu-scope','row-scope','executor-stop-scope','cancel-consent','transition-scope'].includes(packets))?[[320,'dark'],[390,'light'],[1280,'dark']]:[[320,'dark'],[390,'light']]).filter(([w])=>!process.env.OP_JOURNAL_PACKET_WIDTH||String(w)===process.env.OP_JOURNAL_PACKET_WIDTH):[320,390,1280].flatMap(w=>['dark','light'].map(theme=>[w,theme]));
+  const sizes=packets==='side-scope'?[[1280,'dark']]:packets?((packets.startsWith('retention')||['export-scope','read-scope','metadata-scope','live-scope','menu-scope','row-scope','executor-stop-scope','cancel-consent','transition-scope','clone-scope'].includes(packets))?[[320,'dark'],[390,'light'],[1280,'dark']]:[[320,'dark'],[390,'light']]).filter(([w])=>!process.env.OP_JOURNAL_PACKET_WIDTH||String(w)===process.env.OP_JOURNAL_PACKET_WIDTH):[320,390,1280].flatMap(w=>['dark','light'].map(theme=>[w,theme]));
   for (const [width, theme] of sizes) {
     const page = await browser.newPage({viewport:{width, height:844}, serviceWorkers:'block'});
     const errors = [];
@@ -73,6 +73,20 @@ try {
             label:url.searchParams.get('q')?'Новый срез операций':
               stopRequests.length?'После отмены из карточки':'До отмены из карточки',
             status:stopRequests.length?'cancelled':'running'}]}});
+        }
+        if(packets==='clone-scope'&&p.endsWith('/operation/23'))
+          return route.fulfill({json:{id:23,label:'Новая синтетическая копия',status:'pending',
+            lifecycle:'waiting',total_items:1,done_items:0,op_type:'check_accounts_health'}});
+        if(packets==='clone-scope'&&p.endsWith('/operation/23/log'))
+          return route.fulfill({json:{logs:[],total:0}});
+        if(packets==='clone-scope'&&p.endsWith('/editable')){
+          if(width===320){gotStop();await stopRelease;}
+          return route.fulfill({json:{can_clone:true,fields:[{key:'text',kind:'text',label:'Текст',value:'Синтетическая правка'}],total_items:1}});
+        }
+        if(packets==='clone-scope'&&p.endsWith('/clone')){
+          stopRequests.push([p,req.headers().authorization,req.postDataJSON()]);
+          if(width===1280){gotStop();await stopRelease;}
+          return route.fulfill({json:{new_id:23}});
         }
         if(packets==='transition-scope' && /\/(pause|resume|run_now)$/.test(p)){
           stopRequests.push([p,req.headers().authorization]);
@@ -189,6 +203,8 @@ try {
               message:'Полная запись '+id,created_at:'2026-12-04T00:00:00Z'}],total:1}});
           }
           if(id===22)reads22++;
+          if(packets==='clone-scope')return route.fulfill({json:{id,label:'Синтетическая операция '+id,
+            status:'done',lifecycle:'done',total_items:1,done_items:1,op_type:'check_accounts_health'}});
           if(packets==='transition-scope'){
             const status=width===320?'running':width===390?'paused':'pending';
             return route.fulfill({json:{id,label:'Переход '+id,status,lifecycle:status==='pending'?'waiting':status,
@@ -456,6 +472,66 @@ try {
       await page.close();
       continue;
     }
+    if(packets==='clone-scope'){
+      await page.waitForFunction(()=>TK==='stub-a'&&_deviceProof===_editorProof());
+      await page.evaluate(()=>openOpDetail(22));
+      await page.getByRole('button',{name:/Повторить с правками/}).click();
+      const modal=page.locator('#mo-op-clone');
+      if(width===320){
+        await stopHeld;
+        await page.evaluate(()=>push('s-ops'));
+        const settled=page.waitForResponse(r=>r.url().endsWith('/editable'));
+        releaseStop(); await (await settled).finished();
+        await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+        assert.equal(await modal.count(),0,'late editable response reopened a retired form');
+      } else if(width===390){
+        await modal.locator('#opc-text').waitFor();
+        await modal.locator('#opc-go').evaluate(el=>{
+          tg.initData='new-fixture-proof';TK='stub-b';_deviceProof=_editorProof();
+          el.click();
+          window.dispatchEvent(new Event('focus'));
+        });
+        await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+        assert.deepEqual(stopRequests,[],'old edited form submitted under a different proof');
+        assert.equal(await modal.count(),0,'old fields remained after editor proof changed');
+        await page.evaluate(()=>openOpDetail(22));
+        await page.getByRole('button',{name:/Повторить с правками/}).click();
+        await modal.locator('#opc-text').waitFor();
+        await page.evaluate(()=>{
+          tg.initData='third-fixture-proof';TK='stub-c';_deviceProof=_editorProof();
+          window.dispatchEvent(new Event('focus'));
+        });
+        assert.equal(await modal.count(),0,'focus did not retire a displayed form after proof change');
+        assert.deepEqual(stopRequests,[]);
+      } else {
+        await modal.locator('#opc-text').fill('Другая синтетическая правка');
+        await page.evaluate(()=>{const scope=_editorAuth();TK='renewed-stub-a';scope.token=TK;});
+        await modal.locator('#opc-go').click();
+        await stopHeld;
+        await page.evaluate(()=>push('s-ops'));
+        const settled=page.waitForResponse(r=>r.url().endsWith('/clone'));
+        releaseStop(); await (await settled).finished();
+        await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+        assert.deepEqual(stopRequests,[['/api/miniapp/operation/22/clone','Bearer renewed-stub-a',
+          {changes:{text:'Другая синтетическая правка'}}]]);
+        assert.equal(await page.evaluate(()=>STACK.at(-1)),'s-ops','late receipt displaced the current screen');
+        assert.equal(await modal.count(),0);
+        await page.evaluate(()=>openOpDetail(22));
+        await page.getByRole('button',{name:/Повторить с правками/}).click();
+        await modal.locator('#opc-text').fill('Следующая синтетическая правка');
+        await modal.locator('#opc-go').click();
+        await page.waitForFunction(()=>String(OPDET_SCREEN?.id)==='23');
+        assert.deepEqual(stopRequests[1],['/api/miniapp/operation/22/clone','Bearer renewed-stub-a',
+          {changes:{text:'Следующая синтетическая правка'}}]);
+        assert.equal(stopRequests.length,2);
+        assert.equal(await modal.count(),0);
+      }
+      assert.deepEqual(errors.filter(e=>!e.includes('Service worker is disabled')),[]);
+      console.log('verified operation clone scope at '+width+'px');
+      await page.close();
+      continue;
+    }
+
     if(packets==='transition-scope'){
       await page.waitForFunction(()=>TK==='stub-a'&&_deviceProof===_editorProof());
       await page.evaluate(()=>{push('s-ops');return loadOps();});
