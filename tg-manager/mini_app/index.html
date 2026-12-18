@@ -14724,6 +14724,7 @@ async function openOpDetail(opId) {
     async function readJournal() {
       const panel = document.getElementById('opdetJournal');
       if (!_opJournalRetained(run, panel)) return;
+      if (o.journal_pruned === true) return _opLogPrune(panel);
       const rev = ++OPLOG_REV;
       const retained = () => _opJournalRetained(run, panel) && rev === OPLOG_REV;
       txt('opdetJournal', '<div class="field-note" role="status">Загружаем журнал…</div>');

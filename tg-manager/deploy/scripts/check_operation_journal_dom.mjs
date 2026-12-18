@@ -13,7 +13,7 @@ try {
     'from services.miniapp_lazy import build_dir; import sys; build_dir(sys.argv[2], sys.argv[1])', output, process.env.OP_VIEW_SOURCE || "mini_app"]);
   browser = await (await chromiumOf()).launch(LAUNCH);
   const packets=process.env.OP_JOURNAL_PACKETS_ONLY;
-  const sizes=packets?(packets==='retention'?[[320,'dark'],[390,'light'],[1280,'dark']]:[[320,'dark'],[390,'light']]).filter(([w])=>!process.env.OP_JOURNAL_PACKET_WIDTH||String(w)===process.env.OP_JOURNAL_PACKET_WIDTH):[320,390,1280].flatMap(w=>['dark','light'].map(theme=>[w,theme]));
+  const sizes=packets?(packets.startsWith('retention')?[[320,'dark'],[390,'light'],[1280,'dark']]:[[320,'dark'],[390,'light']]).filter(([w])=>!process.env.OP_JOURNAL_PACKET_WIDTH||String(w)===process.env.OP_JOURNAL_PACKET_WIDTH):[320,390,1280].flatMap(w=>['dark','light'].map(theme=>[w,theme]));
   for (const [width, theme] of sizes) {
     const page = await browser.newPage({viewport:{width, height:844}, serviceWorkers:'block'});
     const errors = [];
@@ -48,6 +48,10 @@ try {
           const id=Number(m[1]);
           if(m[2]){
             if(id===11){gotSlow();await delayed;}
+            if(packets==='retention-card' && id===22) {
+              packetReads.push(['unexpected',0]);
+              return route.fulfill({status:503,json:{error:'Журнал недоступен'}});
+            }
             if(mode==='fail'||mode.startsWith('card-no-journal'))return route.fulfill({status:503,json:{error:'Журнал недоступен'}});
             if(mode==='expired')return route.fulfill({json:{logs:[],total:0,journal_pruned:true}});
             if(mode==='new-empty')return route.fulfill({json:{logs:[],total:0,journal_pruned:false}});
@@ -96,7 +100,8 @@ try {
             return route.fulfill({json:{id,label:'Контроль '+id,status:st,lifecycle:st,
             total_items:4,done_items:1,op_type:'test',targets:null,err_cnt:null,journal_unavailable:true}});
           }
-          return route.fulfill({json:{id,label:'Контроль '+id,status:'done',total_items:1,done_items:1,op_type:'test'}});
+          return route.fulfill({json:{id,label:'Контроль '+id,status:'done',total_items:1,done_items:1,op_type:'test',
+            ...(packets==='retention-card' && id===22 ? {journal_pruned:true} : {})}});
         }
         return route.fulfill({json:{ok:true}});
       }
@@ -129,10 +134,10 @@ try {
       await page.evaluate(()=>openOpDetail(22));
       const review=page.locator('#opdetBody');
       await page.getByRole('tab',{name:/^Цели/}).click();
-      if(packets==='retention'){
+      if(packets.startsWith('retention')){
         const journal=review.locator('#opdetJournal');
         const notice=journal.getByText('Срок хранения журнала истёк.',{exact:true});
-        if(width!==1280){
+        if(packets==='retention' && width!==1280){
           const row=journal.getByRole('button',{name:/Сохранённая запись/});
           await row.waitFor();
           const csv=journal.getByRole('button',{name:/Журнал CSV/});
@@ -149,7 +154,7 @@ try {
         }
         await notice.waitFor({timeout:2300});
         await page.locator('dialog.oplog-review').waitFor({state:'detached'});
-        if(width!==1280) await page.waitForFunction(()=>document.activeElement===document.querySelector('#opdetJournal [role="status"]'));
+        if(packets==='retention' && width!==1280) await page.waitForFunction(()=>document.activeElement===document.querySelector('#opdetJournal [role="status"]'));
         assert.equal(await journal.getByRole('button').count(),0);
         assert.equal(await journal.getByRole('textbox').count(),0);
         assert.equal(await journal.getByText('Сохранённая запись',{exact:false}).count(),0);
@@ -158,6 +163,7 @@ try {
         assert.match(await overviewNote.textContent(),/Причины больше недоступны/);
         assert.equal(await overviewNote.getByRole('button').count(),0);
         const seenBefore=packetReads.length;
+        if(packets==='retention-card') assert.equal(seenBefore,0,'archived detail must not request the journal');
         await page.evaluate(async()=>{await filterOpLog('error');await loadMoreOpLog();});
         assert.equal(packetReads.length,seenBefore);
         assert.equal(writes,0);
