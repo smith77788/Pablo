@@ -14439,7 +14439,7 @@ let OPDET_STOP = null, OPDET_OK_AT = 0, OPDET_RUN = 0;
 // Экран операции (screens/op_detail_kit.js): вкладка, текущая операция, меню.
 let OPDET_TAB = 'overview', OPDET_TAB_OP = null, OPDET_SCREEN = null, OPDET_MENU = null;
 function _opDetailCurrent(run) { return run === OPDET_RUN && STACK.at(-1) === 's-opdetail'; }
-function _opDetWatch(o) {
+function _opDetWatch(o,scope) {
   OPDET_STOP?.();
   OPDET_OK_AT = Date.now();
   if (!_opIsLive(o)) return;
@@ -14447,7 +14447,7 @@ function _opDetWatch(o) {
   const screen = document.getElementById('s-opdetail');
   if (!screen) return;
   let timer = null, pending = false, stopped = false, foreground = !document.hidden;
-  const retained = () => !stopped && run === OPDET_RUN && STACK.includes('s-opdetail');
+  const retained = () => !stopped && run === OPDET_RUN && STACK.includes('s-opdetail') && _opDetailAcceptedScope(scope);
   const current = () => retained() && _opDetailCurrent(run) && screen.classList.contains('show');
   const clear = () => { if (timer != null) clearTimeout(timer); timer = null; };
   const stop = () => {
@@ -14469,7 +14469,7 @@ function _opDetWatch(o) {
     if (!current() || document.hidden || pending) return;
     pending = true;
     try {
-      const n = await api('/api/miniapp/operation/' + id + '?view=live');
+      const n = await api('/api/miniapp/operation/' + id + '?view=live',{editorScope:scope,editorActive:current});
       if (!current() || document.hidden) return;
       if (!n || String(n.operation_id ?? n.id) !== id) throw new Error('Operation mismatch');
       if (String(n.lifecycle || '') !== lc0 || String(n.status || '') !== st0) { openOpDetail(id); return; }
@@ -14484,7 +14484,7 @@ function _opDetWatch(o) {
         if (badge.textContent !== bl) badge.textContent = bl;
       }
     } catch(_) {
-      if (!_opDetailCurrent(run)) return;
+      if (!current() || document.hidden) return;
       const now = document.getElementById('opdetNow');
       if (now) now.textContent = 'Данные устарели. Текущее состояние и сроки не подтверждены.';
       const badge = document.getElementById('opdetBadge');
@@ -14711,7 +14711,7 @@ async function openOpDetail(opId) {
       txt('opdetBody', top + ctl + html + ex + pr + '<section id="opdetJournal" aria-label="Журнал операции"></section>');
     }
     if (geoCounters) _opGeoCountersMount(o.id,run);
-    _opDetWatch(o);
+    _opDetWatch(o,scope);
     _opJournalBind(document.getElementById('opdetJournal'), run, scope, readJournal);
     await readJournal();
 

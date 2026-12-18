@@ -104,3 +104,16 @@ def test_operation_side_cache_cannot_cross_editor_proof():
                          env={**os.environ, "OP_JOURNAL_PACKETS_ONLY": "side-scope"})
     assert run.returncode == 0, run.stdout + run.stderr
     assert "verified operation side cache scope at 1280px" in run.stdout
+
+def test_retired_live_operation_updates_cannot_reopen_or_prompt_auth():
+    from tests.browser_env import browser_missing_reason
+    reason = browser_missing_reason()
+    if not os.getenv("CI") and reason:
+        pytest.skip(reason)
+    run = subprocess.run(["node", "deploy/scripts/check_operation_journal_dom.mjs"],
+                         cwd=ROOT, text=True, capture_output=True, check=False, timeout=55,
+                         env={**os.environ, "OP_JOURNAL_PACKETS_ONLY": "live-scope",
+                              "OP_JOURNAL_PACKET_WIDTH": ""})
+    assert run.returncode == 0, run.stdout + run.stderr
+    for width in (320, 390, 1280):
+        assert f"verified operation live scope at {width}px" in run.stdout

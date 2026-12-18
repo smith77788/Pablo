@@ -13,7 +13,7 @@ try {
     'from services.miniapp_lazy import build_dir; import sys; build_dir(sys.argv[2], sys.argv[1])', output, process.env.OP_VIEW_SOURCE || "mini_app"]);
   browser = await (await chromiumOf()).launch(LAUNCH);
   const packets=process.env.OP_JOURNAL_PACKETS_ONLY;
-  const sizes=packets==='side-scope'?[[1280,'dark']]:packets?((packets.startsWith('retention')||['export-scope','read-scope','metadata-scope'].includes(packets))?[[320,'dark'],[390,'light'],[1280,'dark']]:[[320,'dark'],[390,'light']]).filter(([w])=>!process.env.OP_JOURNAL_PACKET_WIDTH||String(w)===process.env.OP_JOURNAL_PACKET_WIDTH):[320,390,1280].flatMap(w=>['dark','light'].map(theme=>[w,theme]));
+  const sizes=packets==='side-scope'?[[1280,'dark']]:packets?((packets.startsWith('retention')||['export-scope','read-scope','metadata-scope','live-scope'].includes(packets))?[[320,'dark'],[390,'light'],[1280,'dark']]:[[320,'dark'],[390,'light']]).filter(([w])=>!process.env.OP_JOURNAL_PACKET_WIDTH||String(w)===process.env.OP_JOURNAL_PACKET_WIDTH):[320,390,1280].flatMap(w=>['dark','light'].map(theme=>[w,theme]));
   for (const [width, theme] of sizes) {
     const page = await browser.newPage({viewport:{width, height:844}, serviceWorkers:'block'});
     const errors = [];
@@ -22,7 +22,7 @@ try {
 
     const base=process.env.OP_VIEW_BASE === '1';
     let mode='', reads22=0, writes=0, authReads=0;
-    const sideReads=[];
+    const sideReads=[], liveReads=[];
     let releaseSide, markSideHeld;
     const sideHeld=new Promise(r=>{markSideHeld=r});
     const sideRelease=new Promise(r=>{releaseSide=r});
@@ -63,6 +63,17 @@ try {
           const labels={'Bearer stub-a':'Боковой список A','Bearer stub-b':'Боковой список B',
             'Bearer stub-c':'Запоздалый список C','Bearer stub-d':'Боковой список D'};
           return route.fulfill({json:{operations:[{id:22,label:labels[bearer],status:'done'}]}});
+        }
+        if(packets==='live-scope'&&p.endsWith('/operation/22')&&url.searchParams.get('view')==='live'){
+          liveReads.push(req.headers().authorization);
+          if(liveReads.length===1){
+            gotDetail();await detailRelease;
+            if(width===390)return route.fulfill({status:401,json:{error:'Прежний сеанс'}});
+            if(width===1280)return route.fulfill({status:403,json:{paywall:true,message:'Прежний пейволл'}});
+            return route.fulfill({json:{id:22,status:'done',lifecycle:'done'}});
+          }
+          return route.fulfill({json:{id:22,status:'running',lifecycle:'running',
+            active_wait:{kind:'local_wait',until:'2099-01-01T00:00:00Z'}}});
         }
         if(p.endsWith('/operation/'+exact)) return route.fulfill({json:{id:Number(exact),operation_id:exact,label:'Точный журнал',status:'done',op_type:'test'}});
         if(p.endsWith('/operation/'+exact+'/log')) return route.fulfill({json:{logs:[{id:23,target:'Точный адрес',status:'ok'}],total:1}});
@@ -131,6 +142,9 @@ try {
               message:'Полная запись '+id,created_at:'2026-12-04T00:00:00Z'}],total:1}});
           }
           if(id===22)reads22++;
+          if(packets==='live-scope')return route.fulfill({json:{id,label:'Контроль статуса',status:'running',
+            lifecycle:'running',op_type:'test',total_items:2,done_items:0}});
+
           if(holdDetail&&id===22){
             gotDetail();
             if(packets==='metadata-scope'&&width===1280) return route.fulfill({status:403,
@@ -220,6 +234,56 @@ try {
       assert.equal(writes,0);
       assert.deepEqual(errors.filter(e=>!e.includes('Service worker is disabled')),[]);
       console.log('verified operation side cache scope at '+width+'px');
+      await page.close();
+      continue;
+    }
+    if(packets==='live-scope'){
+      await page.waitForFunction(()=>TK==='stub-a'&&_deviceProof===_editorProof());
+      await page.evaluate(()=>{
+        const timeout=window.setTimeout;
+        window.fixtureOpPolls=[];
+        window.setTimeout=function(fn,ms,...args){
+          if(ms===8000&&fn.name==='tick'){window.fixtureOpPolls.push(fn);return -313;}
+          return timeout.call(this,fn,ms,...args);
+        };
+      });
+      await page.evaluate(()=>openOpDetail(22));
+      await page.waitForFunction(()=>window.fixtureOpPolls.length===1);
+      const authBefore=authReads;
+      await page.evaluate(()=>{window.oldOpPoll=window.fixtureOpPolls.shift()();});
+      await detailHeld;
+      await page.evaluate(()=>{
+        tg.initData='new-fixture-proof';
+        TK='stub-b'; _deviceProof=_editorProof();
+      });
+      releaseDetail();
+      await page.evaluate(async()=>{
+        await window.oldOpPoll;
+        await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+      });
+      assert.equal(authReads,authBefore,'a retired live read reauthenticated');
+      assert.equal(reads22,1,'a retired live read reopened the detail');
+      assert.equal(await page.locator('#paywallSheet').count(),0,'retired live read opened a paywall');
+      assert.match(await page.locator('#opdetBadge').textContent(),/Выполняется/);
+      assert.equal(await page.evaluate(()=>window.fixtureOpPolls.length),0,'old watcher scheduled new poll');
+      await page.evaluate(()=>openOpDetail(22));
+      await page.waitForFunction(()=>window.fixtureOpPolls.length===1);
+      await page.evaluate(()=>{
+        const auth=_editorAuth();TK='stub-b-renewed';auth.token=TK;
+        return window.fixtureOpPolls.shift()();
+      });
+      assert.match(await page.locator('#opdetBadge').textContent(),/Внутренняя пауза/);
+      assert.deepEqual(liveReads,['Bearer stub-a','Bearer stub-b-renewed']);
+      await page.evaluate(()=>{
+        tg.initData='third-fixture-proof';
+        TK='stub-c'; _deviceProof=_editorProof();
+        return window.fixtureOpPolls.shift()();
+      });
+      assert.deepEqual(liveReads,['Bearer stub-a','Bearer stub-b-renewed'],'retired timer sent a new GET');
+      assert.equal(await page.evaluate(()=>window.fixtureOpPolls.length),0);
+      assert.equal(writes,0);
+      assert.deepEqual(errors.filter(e=>!e.includes('Service worker is disabled')),[]);
+      console.log('verified operation live scope at '+width+'px');
       await page.close();
       continue;
     }
