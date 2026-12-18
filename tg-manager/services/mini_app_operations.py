@@ -1758,18 +1758,20 @@ def setup_routes(app: web.Application, pool) -> None:
                 if is_json else ""
             )
             # Keep the existing export work and JSON field for historical
-            # error events. Latest target outcomes are opt-in and additionally
+            # error events; a pruned journal has no verified count. Latest target
+            # outcomes are opt-in and additionally
             # bounded before any sort, in the same snapshot.
             target_ctes = target_columns = target_joins = ""
             if target_counts:
                 target_ctes = f""",
                     small_scope AS MATERIALIZED (
-                        SELECT id FROM selected LIMIT 101
+                        SELECT id, journal_pruned FROM selected LIMIT 101
                     ), scope_budget AS MATERIALIZED (
                         SELECT count(*) <= 100 AS allowed FROM small_scope
                     ), receipt_prefix AS MATERIALIZED (
                         SELECT ol.* FROM (
-                            SELECT id FROM small_scope WHERE (SELECT allowed FROM scope_budget)
+                            SELECT id FROM small_scope
+                            WHERE journal_pruned IS NOT TRUE AND (SELECT allowed FROM scope_budget)
                         ) active_scope CROSS JOIN LATERAL (
                             SELECT op_id, target, status, created_at, id
                             FROM operation_log WHERE op_id=active_scope.id LIMIT 2001
@@ -1805,18 +1807,20 @@ def setup_routes(app: web.Application, pool) -> None:
             rows = await pool.fetch(
                 f"""WITH selected AS MATERIALIZED (
                         SELECT id, op_type, label, status, total_items, done_items,
-                               COALESCE(retry_count, 0) AS retry_count, created_at, finished_at{target_policy}
+                               COALESCE(retry_count, 0) AS retry_count, created_at, finished_at,
+                               COALESCE(journal_pruned, FALSE) AS journal_pruned{target_policy}
                         FROM operation_queue WHERE {where}
                         ORDER BY created_at DESC, id DESC LIMIT ${len(args) + 1}
                     ), failures AS (
                         SELECT ol.op_id, COUNT(*) AS n
                         FROM selected JOIN operation_log ol ON ol.op_id=selected.id
-                        WHERE ol.status='error' {_obus.REAL_TARGET_SQL}
+                        WHERE selected.journal_pruned IS NOT TRUE AND ol.status='error' {_obus.REAL_TARGET_SQL}
                         GROUP BY ol.op_id
                     ){target_ctes}
                     SELECT oq.id, oq.op_type, oq.label, oq.status, oq.total_items, oq.done_items,
-                           oq.retry_count, oq.created_at, oq.finished_at,
-                           COALESCE(f.n, 0) AS err_cnt{count_column}{target_columns}
+                           oq.retry_count, oq.created_at, oq.finished_at, oq.journal_pruned,
+                           CASE WHEN oq.journal_pruned IS NOT TRUE THEN COALESCE(f.n, 0) END
+                               AS err_cnt{count_column}{target_columns}
                     FROM selected oq LEFT JOIN failures f ON f.op_id=oq.id {target_joins}
                     ORDER BY oq.created_at DESC, oq.id DESC""",
                 *args, cap if is_json else cap + 1,
