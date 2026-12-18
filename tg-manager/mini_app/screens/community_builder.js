@@ -1951,8 +1951,8 @@ async function cbPaneAgents() {
       pane.cbKnowledgePending = true;
       updateSelection();
       try {
-        if (!await askConfirm('Добавить выбранные материалы в базу знаний: ' + ids.length +
-          '? Проверьте их содержание. Сообщения в Telegram отправлены не будут.') || !active()) return;
+        if (!await askConfirm('Применить материалы к базе знаний: ' + ids.length +
+          '? Совпадающие заголовки обновят статьи. В Telegram ничего не уйдёт.') || !active()) return;
         let applied = 0, failed = 0, uncertain = false;
         for (const id of ids) {
           if (!active()) return;
@@ -1972,7 +1972,7 @@ async function cbPaneAgents() {
           }
         }
         if (!active()) return;
-        toast('Добавлено: ' + applied + ' · отказ: ' + failed +
+        toast('Применено: ' + applied + ' · отказ: ' + failed +
           (uncertain ? ' · результат последнего запроса не подтверждён. Проверьте журнал.' : ''));
         await cbPaneAgents();
       } finally {

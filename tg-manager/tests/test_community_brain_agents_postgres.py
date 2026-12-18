@@ -18,7 +18,10 @@
 """
 from __future__ import annotations
 
+import asyncio
 import json
+
+import pytest
 
 from tests.test_community_builder_deploy_postgres import (  # noqa: F401 — фикстуры
     _run, community, pool,
@@ -172,3 +175,76 @@ def test_reviewed_knowledge_action_is_scoped_and_cannot_apply_other_kinds(pool, 
         "SELECT count(*) FROM cb_kb_articles WHERE community_id=$1 AND title=$2",
         cid, "Памятка для новых участников",
     )) == 1
+
+
+@pytest.mark.parametrize("interrupt", ["cancel-after-claim", "error-after-upsert"])
+def test_curator_action_and_material_commit_together(pool, community, monkeypatch, interrupt):
+    from services import community_agents as cag
+    from services import community_brain as brain
+    from services import community_society as soc
+
+    async def scenario():
+        cid = community["id"]
+        title = "Памятка о совместной работе"
+        sources = [{"message_id": 31, "author": "Тест"}]
+        old = await soc.kb_save(pool, cid, {"title": title, "body": "Предыдущая редакция"})
+        await cag.propose(pool, cid, "knowledge_curator", "kb_candidate", title,
+                          payload={"title": title, "body": "Проверенная редакция",
+                                   "sources": sources, "contributors": [17]},
+                          dedup_key="atomic:curator")
+        aid = (await cag.list_actions(pool, cid))["items"][0]["id"]
+
+        async def check_pending():
+            decision = await pool.fetchrow("SELECT status, result FROM cb_agent_actions WHERE id=$1", aid)
+            assert decision["status"] == "proposed" and not decision["result"]
+            assert await pool.fetchval("SELECT body FROM cb_kb_articles WHERE id=$1", old["id"]) == "Предыдущая редакция"
+
+        if interrupt == "cancel-after-claim":
+            entered = asyncio.Event()
+
+            async def hold(*_):
+                entered.set()
+                await asyncio.Future()
+
+            with monkeypatch.context() as m:
+                m.setattr(brain, "save_candidate", hold)
+                task = asyncio.create_task(cag.apply_action(pool, community, aid, knowledge_only=True))
+                try:
+                    await asyncio.wait_for(entered.wait(), 3)
+                    await check_pending()
+                finally:
+                    task.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await task
+        else:
+            save = soc.kb_save
+
+            async def fail_after_upsert(*args):
+                await save(*args)
+                raise RuntimeError("injected local fault after article upsert")
+
+            # The older single-card route can compete for this same row.
+            fault = None
+            with monkeypatch.context() as m:
+                m.setattr(soc, "kb_save", fail_after_upsert)
+                try:
+                    await cag.apply_action(pool, community, aid)
+                except RuntimeError as exc:
+                    fault = exc
+            await check_pending()
+            assert fault is not None and "injected local fault" in str(fault)
+        await check_pending()
+
+        a, b = await asyncio.wait_for(asyncio.gather(
+            cag.apply_action(pool, community, aid, knowledge_only=True),
+            cag.apply_action(pool, community, aid),
+        ), 5)
+        applied, = [row for row in (a, b) if row is not None]
+        assert applied["status"] == "applied"
+        assert applied["result"] == f"материал базы знаний №{old['id']}"
+        row = await pool.fetchrow("SELECT body, sources, contributors FROM cb_kb_articles WHERE id=$1", old["id"])
+        assert row["body"] == "Проверенная редакция"
+        assert json.loads(row["sources"]) == sources and row["contributors"] == [17]
+        assert await pool.fetchval("SELECT result FROM cb_agent_actions WHERE id=$1", aid) == applied["result"]
+
+    _run(scenario())

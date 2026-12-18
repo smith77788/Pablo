@@ -468,27 +468,46 @@ async def run_agent(pool: asyncpg.Pool, com: dict[str, Any], key: str) -> dict[s
 
 # ── Применение ───────────────────────────────────────────────────────────────
 
+async def _apply_kb_candidate(pool: asyncpg.Pool, community_id: int, action_id: int,
+                              actor: str, knowledge_only: bool) -> Optional[dict[str, Any]]:
+    """Commit the decision, material, attribution and receipt as one database write."""
+    from services import community_brain as brain
+
+    async with pool.acquire() as conn, conn.transaction():
+        row = await conn.fetchrow(
+            """UPDATE cb_agent_actions SET status='applied', decided_at=now(), decided_by=$3
+               WHERE id=$1 AND community_id=$2 AND status='proposed' AND kind='kb_candidate'
+                 AND (NOT $4::boolean OR agent_key='knowledge_curator') RETURNING *""",
+            action_id, community_id, actor, knowledge_only)
+        if not row:
+            return None
+        a = action_out(row)
+        art = await brain.save_candidate(conn, community_id, a["payload"] or {})
+        result = f"материал базы знаний №{art['id']}"
+        await conn.execute("UPDATE cb_agent_actions SET result=$3 WHERE id=$1 AND community_id=$2",
+                           action_id, community_id, result)
+    return {**a, "status": "applied", "result": result}
+
+
 async def apply_action(pool: asyncpg.Pool, com: dict[str, Any], action_id: int, *,
                        actor: str = "владелец", knowledge_only: bool = False) -> Optional[dict[str, Any]]:
     """Применить предложение. Захват строки — условным UPDATE до действия:
     второе нажатие (или авто-прогон параллельно) ничего не повторит."""
+    if knowledge_only:
+        return await _apply_kb_candidate(pool, com["id"], action_id, actor, True)
+
     from services import community_ai as cai
-    from services import community_brain as brain
     from services import community_builder as cb
     from services import community_opportunities as opp
     from services import operation_bus
-    if knowledge_only:
-        row = await pool.fetchrow(
-            """UPDATE cb_agent_actions SET status='applied', decided_at=now(), decided_by=$3
-               WHERE id=$1 AND community_id=$2 AND status='proposed'
-                 AND agent_key='knowledge_curator' AND kind='kb_candidate' RETURNING *""",
-            action_id, com["id"], actor)
-    else:
-        row = await pool.fetchrow(
-            """UPDATE cb_agent_actions SET status='applied', decided_at=now(), decided_by=$3
-               WHERE id=$1 AND community_id=$2 AND status='proposed' RETURNING *""", action_id, com["id"], actor)
+
+    # The old single-card endpoint must not bypass the atomic KB path.
+    row = await pool.fetchrow(
+        """UPDATE cb_agent_actions SET status='applied', decided_at=now(), decided_by=$3
+           WHERE id=$1 AND community_id=$2 AND status='proposed' AND kind <> 'kb_candidate' RETURNING *""",
+        action_id, com["id"], actor)
     if not row:
-        return None
+        return await _apply_kb_candidate(pool, com["id"], action_id, actor, False)
     a = action_out(row)
     p = a["payload"] or {}
     kind = a["kind"]
@@ -507,9 +526,6 @@ async def apply_action(pool: asyncpg.Pool, com: dict[str, Any], action_id: int, 
             if d.get("error"):
                 raise RuntimeError(d["error"])
             result = f"черновик обновления №{d['id']} на согласовании"
-        elif kind == "kb_candidate":
-            art = await brain.save_candidate(pool, com["id"], p)
-            result = f"материал базы знаний №{art['id']}"
         elif kind == "digest":
             d = await cai.build_digest(pool, com, p.get("period") or "weekly")
             result = f"дайджест №{d['id']} на согласовании" if d else "за период нет событий — сводка не нужна"

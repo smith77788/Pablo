@@ -31,7 +31,7 @@ test('selection applies only explicit curator material in its originating commun
   assert.deepEqual(f.calls,[['/api/miniapp/cb/community/27/agent_action/12',{decision:'apply_knowledge'}]]);
   assert.deepEqual(f.replay,[true]);
   assert.equal(f.reads(),1);
-  assert.match(f.notices[0],/Добавлено: 1/);
+  assert.match(f.notices[0],/Применено: 1/);
 });
 
 test('select visible has a hard limit, and a second click does not duplicate consent',async()=>{
@@ -90,7 +90,7 @@ for(const [label, receipt] of [
   f.response(async()=>receipt);
   await f.ctx.cbKnowledgeSelect(2);
   assert.equal(f.calls.length,1);
-  assert.match(f.notices[0],/Добавлено: 0 · отказ: 0 · результат последнего запроса не подтверждён/);
+  assert.match(f.notices[0],/Применено: 0 · отказ: 0 · результат последнего запроса не подтверждён/);
   assert.equal(f.reads(),1);
 });
 
@@ -99,5 +99,5 @@ test('typed definitive failure and success keep their own rows',async()=>{
   f.response(async(id)=>id===11?result(id,'failed',false):result(id,'applied',true));
   await f.ctx.cbKnowledgeSelect(2);
   assert.equal(f.calls.length,2);
-  assert.match(f.notices[0],/^Добавлено: 1 · отказ: 1$/);
+  assert.match(f.notices[0],/^Применено: 1 · отказ: 1$/);
 });
