@@ -287,6 +287,10 @@ class StallWatch:
         now = _time.monotonic() if now is None else now
         reported: list[str] = []
         for name, task in list(_RUNNING.items()):
+            # An earlier alert can yield while a later service is replaced.
+            # Ignore snapshots that no longer name this exact child.
+            if _RUNNING.get(name) is not task:
+                continue
             if task.done():
                 _RUNNING.pop(name, None)
                 self._seen.pop(name, None)
