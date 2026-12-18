@@ -339,30 +339,29 @@ function _opDetLiveHtml(o) {
   return h;
 }
 
-// Действие с экрана операции: экран остаётся открытым и перечитывается,
-// чтобы человек сразу увидел, что изменилось («Приостанавливается»,
-// «Остановка запрошена»), а не возвращался в список гадать.
 async function opDetAct(kind, id) {
-  // «Остановить» спрашивает с точными целями и последствиями (services/op_screen.stop_confirm).
-  const _sc = OPDET_SCREEN && String(OPDET_SCREEN.id) === String(id) && OPDET_SCREEN.screen && OPDET_SCREEN.screen.stop_confirm;
-  if (kind === 'cancel') { if (_sc) await cancelOp(id, _sc); else await cancelOp(id, true); }
-  else if (kind === 'pause') await pauseOp(id);
+  if (kind === 'cancel') {
+    const guard=_opCardAction(id);
+    const accepted=await cancelOp(id, OPDET_SCREEN?.screen?.stop_confirm || true, guard);
+    if (accepted && guard.editorActive()) { try { await openOpDetail(id); } catch(_) {} }
+    return;
+  }
+  if (kind === 'pause') await pauseOp(id);
   else if (kind === 'resume') await resumeOp(id);
   else if (kind === 'run_now') await runNowOp(id);
   if (String(OPLOG_ID) === String(id)) { try { await openOpDetail(id); } catch(_) {} }
 }
 
 async function opDetStopAccounts(opId) {
-  const run=OPDET_RUN, rev=STACK_REV, view=_opJournalView, scope=view?.scope, list=document.getElementById('opdetExec');
-  const current=()=>view?.run===run && view===_opJournalView && _opDetailCurrent(run) && rev===STACK_REV && OPDET_TAB==='executors'
-    && list?.isConnected && String(OPDET_SCREEN?.id)===String(opId) && _opDetailAcceptedScope(scope);
+  const guard=_opCardAction(opId), list=document.getElementById('opdetExec');
+  const current=()=>guard.editorActive() && OPDET_TAB==='executors' && list?.isConnected;
   if (!current()) return;
   const ids = Array.from(list.querySelectorAll('.opdet-ex:checked'), x => Number(x.value)).filter(Boolean);
   if (!ids.length) { toast('Отметьте аккаунты, которые снять'); return; }
   if (!(await askConfirm('Снять с операции аккаунтов: ' + ids.length + '? Они перестанут на неё работать, операция пойдёт дальше без них.')) || !current()) return;
   try {
     const d = await api('/api/miniapp/operation/' + opId + '/stop_accounts', {
-      method:'POST', body:JSON.stringify({account_ids:ids}), editorScope:scope, editorActive:current, noAuthReplay:true,
+      method:'POST', body:JSON.stringify({account_ids:ids}), ...guard, editorActive:current,
     });
     if (!current()) return;
     toast(d && d.message ? d.message : 'Аккаунты сняты с операции');
@@ -498,7 +497,9 @@ function _opProgressMarkCancelled(id) {
   if (stop) { stop.removeAttribute('onclick'); stop.style.color = 'var(--hint)'; stop.textContent = 'Остановка запрошена'; }
 }
 
-async function cancelOp(id, confirm = true) {
+async function cancelOp(id, confirm = true, guard) {
+  const current=()=>!guard || guard.editorActive();
+  if (!current()) return false;
   // Отмена необратима, поэтому спрашиваем ВСЕГДА, если вызывающий не сказал
   // явно обратного. Раньше подтверждение было по флагу, и два входа его не
   // передавали: мелкая ссылка «Отмена» в строке списка операций (рядом с
@@ -509,15 +510,20 @@ async function cancelOp(id, confirm = true) {
   const _ask = (confirm && typeof confirm === 'object' && typeof opDetConfirm === 'function')
     ? () => opDetConfirm(confirm)
     : () => askConfirm('Отменить операцию? Вернуть её в очередь будет нельзя — только повторить заново.');
-  if (confirm !== false && !(await _ask())) return;
+  if ((confirm !== false && !(await _ask())) || !current()) return false;
   try {
-    await api('/api/miniapp/operation/'+id+'/cancel', {method:'POST'});
+    await api('/api/miniapp/operation/'+id+'/cancel', {method:'POST', ...guard});
+    if (!current()) return false;
     // Идущая операция останавливается после текущего действия — «отменена»
     // здесь было бы обещанием, которого исполнитель ещё не подтвердил.
     toast('⏹ Отмена принята. Если операция уже шла, она остановится после текущего действия');
     _opProgressMarkCancelled(id);
-    loadOps();
-  } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
+    _refreshCancelledOps(guard);
+    return true;
+  } catch(e) {
+    if (current()) toast('⚠️ '+errRu(e,'Ошибка'));
+    return false;
+  }
 }
 
 async function pauseOp(id) {

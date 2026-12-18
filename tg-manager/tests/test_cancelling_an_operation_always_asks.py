@@ -35,7 +35,7 @@ def _run_cancel(call: str, answer: bool) -> list[str]:
 const sent = [];
 async function askConfirm(m) {{ return {json.dumps(answer)}; }}
 async function api(u, o) {{ sent.push((o && o.method || 'GET') + ' ' + u); return {{}}; }}
-function toast() {{}} function _opProgressMarkCancelled() {{}} function loadOps() {{}}
+function toast() {{}} function _opProgressMarkCancelled() {{}} function _refreshCancelledOps() {{}}
 function errRu(e) {{ return String(e); }}
 {src}
 (async () => {{ await {call}; console.log(JSON.stringify(sent)); }})();

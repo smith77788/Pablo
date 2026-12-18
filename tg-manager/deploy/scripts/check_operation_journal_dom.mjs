@@ -13,7 +13,7 @@ try {
     'from services.miniapp_lazy import build_dir; import sys; build_dir(sys.argv[2], sys.argv[1])', output, process.env.OP_VIEW_SOURCE || "mini_app"]);
   browser = await (await chromiumOf()).launch(LAUNCH);
   const packets=process.env.OP_JOURNAL_PACKETS_ONLY;
-  const sizes=packets==='side-scope'?[[1280,'dark']]:packets?((packets.startsWith('retention')||['export-scope','read-scope','metadata-scope','live-scope','menu-scope','row-scope','executor-stop-scope'].includes(packets))?[[320,'dark'],[390,'light'],[1280,'dark']]:[[320,'dark'],[390,'light']]).filter(([w])=>!process.env.OP_JOURNAL_PACKET_WIDTH||String(w)===process.env.OP_JOURNAL_PACKET_WIDTH):[320,390,1280].flatMap(w=>['dark','light'].map(theme=>[w,theme]));
+  const sizes=packets==='side-scope'?[[1280,'dark']]:packets?((packets.startsWith('retention')||['export-scope','read-scope','metadata-scope','live-scope','menu-scope','row-scope','executor-stop-scope','cancel-consent'].includes(packets))?[[320,'dark'],[390,'light'],[1280,'dark']]:[[320,'dark'],[390,'light']]).filter(([w])=>!process.env.OP_JOURNAL_PACKET_WIDTH||String(w)===process.env.OP_JOURNAL_PACKET_WIDTH):[320,390,1280].flatMap(w=>['dark','light'].map(theme=>[w,theme]));
   for (const [width, theme] of sizes) {
     const page = await browser.newPage({viewport:{width, height:844}, serviceWorkers:'block'});
     const errors = [];
@@ -33,6 +33,9 @@ try {
     const ticketRelease=new Promise(r=>{releaseTicket=r});
     let holdDetail=false, releaseDetail, gotDetail;
     const stopRequests=[];
+    let cancelOpsReads=0, holdCancelList=false, gotCancelList, releaseCancelList;
+    const cancelListHeld=new Promise(r=>{gotCancelList=r});
+    const cancelListRelease=new Promise(r=>{releaseCancelList=r;});
     let releaseStop, gotStop;
     const stopHeld=new Promise(r=>{gotStop=r});
     const stopRelease=new Promise(r=>{releaseStop=r;});
@@ -60,6 +63,25 @@ try {
           return route.fulfill({json:{ticket:'test-only-'+tickets}});
         }
         if(p==='/api/miniapp/auth'){authReads++;return route.fulfill({json:{token:'stub-a',user_id:1}});}
+        if(packets==='cancel-consent' && p==='/api/miniapp/operations'){
+          cancelOpsReads++;
+          if(holdCancelList && !url.searchParams.get('q')) {
+            gotCancelList(); await cancelListRelease;
+            return route.fulfill({status:403,json:{paywall:true,message:'Отказ старого среза'}});
+          }
+          return route.fulfill({json:{operations:[{id:22,
+            label:url.searchParams.get('q')?'Новый срез операций':
+              stopRequests.length?'После отмены из карточки':'До отмены из карточки',
+            status:stopRequests.length?'cancelled':'running'}]}});
+        }
+        if(packets==='cancel-consent'&&p.endsWith('/cancel')){
+          stopRequests.push([p,req.headers().authorization]);
+          if(width===1280) {
+            gotStop(); await stopRelease;
+            return route.fulfill({status:403,json:{paywall:true,message:'Прежний отказ отмены'}});
+          }
+          return route.fulfill({json:{ok:true}});
+        }
         if(packets==='executor-stop-scope'&&p.endsWith('/stop_accounts')){
           stopRequests.push([p,req.headers().authorization,req.postDataJSON()]);
           if(width===1280) {
@@ -158,6 +180,9 @@ try {
               message:'Полная запись '+id,created_at:'2026-12-04T00:00:00Z'}],total:1}});
           }
           if(id===22)reads22++;
+          if(packets==='cancel-consent')return route.fulfill({json:{id,label:'Контроль '+id,
+            status:'running',lifecycle:'running',op_type:'check_accounts_health',total_items:2,done_items:0,
+            screen:{stop_confirm:{title:'Остановить проверку?',targets:'Синтетическая цель',button:'Подтвердить остановку'}}}});
           if(packets==='executor-stop-scope')return route.fulfill({json:{id, label:'Контроль '+id,
             status:'running',lifecycle:'running',op_type:'check_accounts_health',total_items:2,done_items:0,
             executors:[{id:41,name:'Синтетический исполнитель',chosen:true}]}});
@@ -347,6 +372,72 @@ try {
       assert.equal(writes,0);
       assert.deepEqual(errors.filter(e=>!e.includes('Service worker is disabled')),[]);
       console.log('verified operation metadata scope at '+width+'px');
+      await page.close();
+      continue;
+    }
+    if(packets==='cancel-consent'){
+      await page.waitForFunction(()=>TK==='stub-a'&&_deviceProof===_editorProof());
+      if(width===320) {
+        await page.evaluate(()=>{push('s-ops');return loadOps();});
+        await page.getByText('До отмены из карточки',{exact:true}).waitFor();
+      }
+      await page.evaluate(()=>openOpDetail(22));
+      const stop=page.getByRole('button',{name:'⏹ Остановить',exact:true});
+      const confirm=page.getByRole('dialog',{name:'Остановить проверку?'});
+      const yes=confirm.getByRole('button',{name:'Подтвердить остановку'});
+      await stop.click();
+      await confirm.getByText('Синтетическая цель').waitFor();
+      if(width===320){
+        await confirm.getByRole('button',{name:'Не сейчас'}).click();
+        await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+        assert.deepEqual(stopRequests,[]);
+        assert.equal(reads22,1,'declining action reloaded the detail');
+        await stop.click();
+        await page.waitForFunction(()=>document.querySelector('.odk-confirm-bg'));
+        await page.evaluate(()=>{const scope=_editorAuth();TK='renewed-stub-a';scope.token=TK;});
+        await yes.click();
+        await page.waitForFunction(()=>document.body.textContent.includes('Отмена принята'));
+        assert.deepEqual(stopRequests,[['/api/miniapp/operation/22/cancel','Bearer renewed-stub-a']]);
+        await page.waitForFunction(()=>document.getElementById('opsList').textContent.includes('После отмены из карточки'));
+        await page.evaluate(()=>back());
+        await page.locator('#s-ops.show').getByText('После отмены из карточки',{exact:true}).waitFor();
+        assert.equal(cancelOpsReads,2);
+
+        await page.evaluate(()=>openOpDetail(22));
+        await stop.click();
+        holdCancelList=true;
+        await yes.click();
+        await cancelListHeld;
+        await page.evaluate(()=>{OPS_SEARCH='новый срез';void loadOps();});
+        await page.waitForFunction(()=>document.getElementById('opsList').textContent.includes('Новый срез операций'));
+        const oldList=page.waitForResponse(r=>r.status()===403&&r.url().includes('/api/miniapp/operations?'));
+        releaseCancelList();
+        await (await oldList).finished();
+        await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+        assert.equal(await page.locator('#paywallSheet').count(),0,'superseded list response opened a paywall');
+        assert.match(await page.locator('#opsList').textContent(),/Новый срез операций/);
+
+      } else if(width===390){
+        await page.evaluate(()=>{tg.initData='new-fixture-proof';TK='stub-b';_deviceProof=_editorProof();});
+        await yes.click();
+        await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+        assert.deepEqual(stopRequests,[],'old card transferred consent to new proof');
+        assert.equal(reads22,1,'obsolete consent reloaded the detail');
+      } else {
+        await yes.click();
+        await stopHeld;
+        await page.evaluate(()=>push('s-ops'));
+        const received=page.waitForResponse(r=>r.url().endsWith('/cancel'));
+        releaseStop();
+        await (await received).finished();
+        await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+        assert.deepEqual(stopRequests,[['/api/miniapp/operation/22/cancel','Bearer stub-a']]);
+        assert.equal(await page.locator('#paywallSheet').count(),0,'late old cancellation failure opened paywall');
+        assert.equal(reads22,1,'late old cancellation failure reopened the detail');
+        assert.equal(await page.evaluate(()=>STACK.at(-1)),'s-ops');
+      }
+      assert.deepEqual(errors.filter(e=>!e.includes('Service worker is disabled')),[]);
+      console.log('verified operation cancellation scope at '+width+'px');
       await page.close();
       continue;
     }

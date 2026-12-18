@@ -14123,7 +14123,15 @@ function renderOpsLoadMore() {
   box.innerHTML = `<button class="btn btn-s" onclick="uxMoreGuard(this,()=>(loadMoreOps()))" style="width:100%;font-size:var(--fs-md);padding:10px">Загрузить ещё · показано ${num(OPS_ROWS.length)} из ${num(OPS_TOTAL)}</button>`;
 }
 
-async function loadOps() {
+function _refreshCancelledOps(guard) {
+  if (!guard) { loadOps(); return; }
+  const editorScope=guard.editorScope;
+  loadOps({editorScope,editorActive:()=>STACK.includes('s-ops') && _opDetailAcceptedScope(editorScope)});
+}
+
+async function loadOps(guard) {
+  const active=()=>!guard?.editorActive || guard.editorActive();
+  if (!active()) return;
   clearTimeout(_opsSearchT);
   _opsSearchT = null;
   const revision = ++OPS_LOAD_REVISION;
@@ -14134,9 +14142,10 @@ async function loadOps() {
     // было на экране.
   const want = Math.min(Math.max(OPS_PAGE, OPS_ROWS.length), OPS_MAX);
   const query = _opsQuery(0, want);
+  const current=()=>active() && revision===OPS_LOAD_REVISION && query===_opsQuery(0,want);
   try {
-    const d = await api(query);
-    if (revision !== OPS_LOAD_REVISION || query !== _opsQuery(0, want)) return;
+    const d = await api(query, guard && {...guard,editorActive:current});
+    if (!current()) return;
     OPS_SEARCH_UNVERIFIED = false;
     OPS_ROWS = d.operations||[];
     OPS_OFFSET = OPS_ROWS.length;
@@ -14155,11 +14164,11 @@ async function loadOps() {
     const failed  = cnt('failed'),  done    = cnt('done');
     const all = c ? Object.values(c).reduce((a,b)=>a+b,0) : OPS_ROWS.length;
     import('/miniapp/queue_notifications_view.js').then(({renderQueueCounters}) => {
-      if (revision === OPS_LOAD_REVISION) renderQueueCounters({all, done, running, pending, paused, failed, total:!!c, allLabel:kpiLabels['Всего']}, txt, num);
-    }).catch(() => { if (revision === OPS_LOAD_REVISION) txt('opsKpi', ''); });
+      if (current()) renderQueueCounters({all, done, running, pending, paused, failed, total:!!c, allLabel:kpiLabels['Всего']}, txt, num);
+    }).catch(() => { if (current()) txt('opsKpi', ''); });
     renderOps();
   } catch(e) {
-    if (revision === OPS_LOAD_REVISION && query === _opsQuery(0, want)) {
+    if (current()) {
       // После ошибки прежние строки не возвращаем. Переключатель выбора
       // не должен превращать непроверенный ответ в «Ничего не найдено».
       txt('opsList', errHtml(errRu(e),'loadOps()'));
@@ -14438,6 +14447,13 @@ function _opDetExecutorsHtml(o) {
 let OPDET_STOP = null, OPDET_OK_AT = 0, OPDET_RUN = 0;
 // Экран операции (screens/op_detail_kit.js): вкладка, текущая операция, меню.
 let OPDET_TAB = 'overview', OPDET_TAB_OP = null, OPDET_SCREEN = null, OPDET_MENU = null;
+function _opCardAction(id) {
+  const run=OPDET_RUN, rev=STACK_REV, view=_opJournalView, scope=view?.scope;
+  const current=()=>view?.run===run && view===_opJournalView && _opDetailCurrent(run) && rev===STACK_REV
+    && String(OPDET_SCREEN?.id)===String(id) && _opDetailAcceptedScope(scope);
+  return {editorScope:scope, editorActive:current, noAuthReplay:true};
+}
+
 function _opDetailCurrent(run) { return run === OPDET_RUN && STACK.at(-1) === 's-opdetail'; }
 function _opDetWatch(o,scope) {
   OPDET_STOP?.();
