@@ -13,7 +13,7 @@ try {
     'from services.miniapp_lazy import build_dir; import sys; build_dir(sys.argv[2], sys.argv[1])', output, process.env.OP_VIEW_SOURCE || "mini_app"]);
   browser = await (await chromiumOf()).launch(LAUNCH);
   const packets=process.env.OP_JOURNAL_PACKETS_ONLY;
-  const sizes=packets==='side-scope'?[[1280,'dark']]:packets?((packets.startsWith('retention')||['export-scope','read-scope','metadata-scope','live-scope'].includes(packets))?[[320,'dark'],[390,'light'],[1280,'dark']]:[[320,'dark'],[390,'light']]).filter(([w])=>!process.env.OP_JOURNAL_PACKET_WIDTH||String(w)===process.env.OP_JOURNAL_PACKET_WIDTH):[320,390,1280].flatMap(w=>['dark','light'].map(theme=>[w,theme]));
+  const sizes=packets==='side-scope'?[[1280,'dark']]:packets?((packets.startsWith('retention')||['export-scope','read-scope','metadata-scope','live-scope','menu-scope'].includes(packets))?[[320,'dark'],[390,'light'],[1280,'dark']]:[[320,'dark'],[390,'light']]).filter(([w])=>!process.env.OP_JOURNAL_PACKET_WIDTH||String(w)===process.env.OP_JOURNAL_PACKET_WIDTH):[320,390,1280].flatMap(w=>['dark','light'].map(theme=>[w,theme]));
   for (const [width, theme] of sizes) {
     const page = await browser.newPage({viewport:{width, height:844}, serviceWorkers:'block'});
     const errors = [];
@@ -50,7 +50,7 @@ try {
       if(p.endsWith('/telegram-web-app.js'))return route.fulfill({contentType:'application/javascript',body:''});
       if(p.startsWith('/api/')){
         if (req.method() !== 'GET' && /\/operations?\b/.test(p)) writes++;
-        if(p==='/api/miniapp/url_ticket'&&packets==='export-scope'&&req.postDataJSON()?.path==='/api/miniapp/operation/22/log.csv'){
+        if(p==='/api/miniapp/url_ticket'&&['export-scope','menu-scope'].includes(packets)&&req.postDataJSON()?.path==='/api/miniapp/operation/22/log.csv'){
           assert.deepEqual(req.postDataJSON(),{path:'/api/miniapp/operation/22/log.csv'});
           if(++tickets===2){gotTicket();await ticketRelease;}
           return route.fulfill({json:{ticket:'test-only-'+tickets}});
@@ -122,7 +122,7 @@ try {
                 }
                 return route.fulfill({json:{logs:[ordinary],total:3,counts:{error:3},journal_pruned:false,page:{offset:0,has_more:true}}});
               }
-              if(packets==='export-scope')
+              if(packets==='export-scope'||packets==='menu-scope')
                 return route.fulfill({json:{logs:[{id:33,target:'Сохранённая запись',status:'error'}],total:1,counts:{error:1}}});
               if(q==='нет совпадений'){
                 if(++filters===1)return route.fulfill({json:{total:0,counts:{}}});
@@ -327,6 +327,67 @@ try {
       assert.equal(writes,0);
       assert.deepEqual(errors.filter(e=>!e.includes('Service worker is disabled')),[]);
       console.log('verified operation metadata scope at '+width+'px');
+      await page.close();
+      continue;
+    }
+    if(packets==='menu-scope'){
+      const menu=page.getByRole('menu');
+      const exportFromMenu=async()=>{
+        await page.getByRole('button',{name:'Действия с операцией'}).click();
+        return menu.getByRole('menuitem',{name:'Экспортировать журнал'});
+      };
+      await page.evaluate(()=>openOpDetail(22));
+      await (await exportFromMenu()).click();
+      await page.waitForFunction(()=>window.fixtureExportLinks.length===1);
+      const url=new URL((await page.evaluate(()=>window.fixtureExportLinks))[0]);
+      assert.equal(url.pathname,'/api/miniapp/operation/22/log.csv');
+      assert.equal(url.searchParams.get('ticket'),'test-only-1');
+      if(width===320) {
+        const oldExport=await exportFromMenu();
+        // Stale menu button remains rendered until the next scope check.
+        await page.evaluate(()=>{tg.initData='changed-fixture-proof';});
+        await oldExport.click();
+        await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+        assert.equal(tickets,1,'old menu admitted a new CSV ticket');
+        assert.equal(await menu.count(),0);
+        assert.equal((await page.evaluate(()=>window.fixtureExportLinks)).length,1);
+      } else {
+        await (await exportFromMenu()).click();
+        await ticketHeld;
+        if(width===390) {
+          await page.evaluate(()=>{tg.initData='changed-fixture-proof';window.dispatchEvent(new Event('focus'));});
+        } else {
+          await page.getByRole('tab',{name:/^Цели/}).click();
+          const target=page.locator('#opdetJournal').getByRole('button',{name:/Сохранённая запись/});
+          await target.click({button:'right'});
+          const copy=menu.getByRole('menuitem',{name:'Скопировать идентификатор'});
+          await copy.click();
+          await page.waitForFunction(()=>window.copiedReason==='Сохранённая запись');
+          await page.evaluate(()=>{ delete window.copiedReason; });
+          await target.click({button:'right'});
+          await copy.waitFor();
+          mode='expired';
+          await page.evaluate(()=>filterOpLog(''));
+          await page.locator('#opdetJournal').getByText('Срок хранения журнала истёк.',{exact:true}).waitFor();
+          await copy.click();
+          await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+          assert.equal(await page.evaluate(()=>window.copiedReason),undefined,'retired target menu copied a string');
+          assert.equal(await menu.count(),0);
+        }
+        const response=page.waitForResponse(r=>r.url().endsWith('/api/miniapp/url_ticket'));
+        releaseTicket();
+        await (await response).finished();
+        await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+        assert.equal((await page.evaluate(()=>window.fixtureExportLinks)).length,1,'retired menu opened a late CSV ticket');
+        assert.equal(tickets,2);
+        if(width===1280) {
+          const exportAction=await exportFromMenu();
+          assert.equal(await exportAction.getAttribute('aria-disabled'),'true');
+        }
+      }
+      assert.equal(writes,0);
+      assert.deepEqual(errors.filter(e=>!e.includes('Service worker is disabled')),[]);
+      console.log('verified operation menu export scope at '+width+'px');
       await page.close();
       continue;
     }

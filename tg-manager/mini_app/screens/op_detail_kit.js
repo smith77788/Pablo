@@ -175,7 +175,7 @@ function _odkCopy(text) {
   if (typeof copyToClipboard === 'function') { copyToClipboard(String(text), 'Скопировано'); return; }
   try { navigator.clipboard.writeText(String(text)).then(() => toast('Скопировано')); } catch (_) { toast(String(text)); }
 }
-function _odkMenuItems(kind, i) {
+function _odkMenuItems(kind, i, origin) {
   const o = OPDET_SCREEN || {};
   const live = typeof _opIsLive === 'function' && _opIsLive(o);
   if (kind === 'op') return [
@@ -183,7 +183,8 @@ function _odkMenuItems(kind, i) {
     ['Показать в журнале', () => opDetShowTargets('')],
     ['Скопировать идентификатор', () => _odkCopy(o.id)],
     ['Перейти в проект', (o.review_project_id && typeof openNetworkBuilder === 'function') ? () => openNetworkBuilder(Number(o.review_project_id)) : null, 'Операция не привязана к проекту.'],
-    ['Экспортировать журнал', () => exportCSV('/api/miniapp/operation/' + o.id + '/log.csv')],
+    ['Экспортировать журнал', origin.editorActive()
+      ? () => exportCSV('/api/miniapp/operation/'+o.id+'/log.csv', origin) : null, 'Журнал недоступен.'],
     ['Обновить', () => openOpDetail(o.id)],
   ];
   if (kind === 'event') {
@@ -220,7 +221,13 @@ function opDetFindTarget(t) {
 function opDetMenu(ev, kind, i) {
   try { ev.preventDefault(); ev.stopPropagation(); } catch (_) {}
   opDetMenuClose();
-  const items = _odkMenuItems(kind, i);
+  const view=_opJournalView, rev=STACK_REV, logRev=OPLOG_REV;
+  const row=kind==='target' ? OPLOG_ROWS[i] : null;
+  const active=()=>view && _opDetailCurrent(view.run) && rev===STACK_REV && _opDetailAcceptedScope(view.scope)
+    && (kind!=='target'||row && view.panel.isConnected && logRev===OPLOG_REV && OPLOG_ROWS[i]===row);
+  if (!active()) return false;
+  const items = _odkMenuItems(kind,i,{editorScope:view.scope,editorActive:()=>active() &&
+    view.panel.isConnected && !OPDET_SCREEN?.journal_pruned && !OPDET_SCREEN?.journal_unavailable});
   if (!items.length) return false;
   const m = document.createElement('div');
   m.className = 'odk-menu';
@@ -237,7 +244,8 @@ function opDetMenu(ev, kind, i) {
   OPDET_MENU = {el: m, back: document.activeElement};
   m.addEventListener('click', e => {
     const b = e.target.closest('[data-k]');
-    if (!b) return;
+    if (!b || OPDET_MENU?.el!==m) return;
+    if (!active()) { opDetMenuClose(); return; }
     const it = items[Number(b.dataset.k)];
     if (!it[1]) { toast(it[2] || 'Недоступно'); return; }
     opDetMenuClose();
@@ -356,6 +364,7 @@ function _opJournalRetire(view) {
   view.life.abort();
   OPLOG_READ_INITIAL.delete(view.panel);
   if (view.run !== OPDET_RUN || !view.panel.isConnected) return;
+  opDetMenuClose();
   ++OPLOG_REV;
   clearTimeout(OPLOG_T);
   OPLOG_ROWS = []; OPLOG_COUNTS = {};
