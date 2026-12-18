@@ -1483,6 +1483,9 @@ async def main() -> None:
         _spawn(_resilient("notify_outbox", _notify_outbox.run, pool, bot))
         from services import crm_inbound_worker as _crm_inbound_worker
         _spawn(_resilient("crm_inbound_alerts", _crm_inbound_worker.run_owner_alerts, pool, bot))
+        # Напоминания CRM из карточки клиента — сообщением владельцу в срок.
+        from services import crm_reminders as _crm_reminders
+        _spawn(_resilient("crm_reminders", _crm_reminders.run, pool, bot))
         # Разведка рекламы: каналы на разведке пересканируются раз в сутки.
         from services import ad_intel_refresher as _ad_intel_refresher
         _spawn(_resilient("ad_intel_refresher", _ad_intel_refresher.run, pool, bot))
