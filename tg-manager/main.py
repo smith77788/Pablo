@@ -735,6 +735,24 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     return dp
 
 
+async def _close_runtime_resources(pool, http, bot) -> None:
+    """Attempt all final closes; preserve cancellation or the first failure."""
+    failure = None
+    for name, resource in (("pool", pool), ("http", http), ("bot-session", bot.session)):
+        try:
+            await resource.close()
+        except (Exception, asyncio.CancelledError) as exc:
+            if failure is None:
+                failure = name, exc
+            elif isinstance(exc, asyncio.CancelledError) and not isinstance(failure[1], asyncio.CancelledError):
+                log.warning("Ошибка закрытия %s (%s)", failure[0], type(failure[1]).__name__)
+                failure = name, exc
+            else:
+                log.warning("Дополнительная ошибка закрытия %s (%s)", name, type(exc).__name__)
+    if failure is not None:
+        raise failure[1]
+
+
 async def main() -> None:
     install_button_style_patch()
     # Ошибки во внешний сервис (SENTRY_DSN) — первым делом: падение на старте
@@ -1775,9 +1793,7 @@ async def main() -> None:
             await bg_tasks.drain(5.0)
         except Exception:
             log.warning("Сворачивание фоновых записей не удалось", exc_info=True)
-        await pool.close()
-        await http.close()
-        await bot.session.close()
+        await _close_runtime_resources(pool, http, bot)
 
 
 if __name__ == "__main__":

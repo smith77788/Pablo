@@ -1,0 +1,102 @@
+"""Run the real main finally path without importing the bot or opening I/O."""
+import ast
+import asyncio
+import logging
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+
+def main_cleanup(pool, http, session, calls):
+    source = Path(__file__).resolve().parents[1] / "main.py"
+    tree = ast.parse(source.read_text(encoding="utf-8"))
+    main = next(node for node in tree.body if isinstance(node, ast.AsyncFunctionDef) and node.name == "main")
+    outer = next(node for node in ast.walk(main) if isinstance(node, ast.Try)
+                 and any(isinstance(part, ast.Try) and part.body
+                         and ast.unparse(part.body[0]).startswith("await op_worker.shutdown(")
+                         for part in node.finalbody))
+
+    async def worker(*_args, **_kwargs):
+        calls.append("worker")
+
+    async def background(*_args, **_kwargs):
+        calls.append("background")
+
+    async def drain(*_args, **_kwargs):
+        calls.append("drain")
+
+    ns = dict(pool=pool, http=http, bot=SimpleNamespace(session=session), asyncio=asyncio,
+              op_worker=SimpleNamespace(shutdown=worker), _stop_background_loops=background,
+              bg_tasks=SimpleNamespace(drain=drain), log=logging.getLogger(__name__))
+    helper = [node for node in tree.body if isinstance(node, ast.AsyncFunctionDef)
+              and node.name == "_close_runtime_resources"]
+    probe = ast.parse("async def run(): pass").body[0]
+    probe.body = outer.finalbody
+    mod = ast.fix_missing_locations(ast.Module(body=[*helper, probe], type_ignores=[]))
+    exec(compile(mod, str(source), "exec"), ns)
+    return ns["run"]()
+
+
+@pytest.mark.parametrize(("failure_kinds", "observed"), [
+    ({}, None),
+    ({"pool": OSError}, "pool"),
+    ({"http": RuntimeError}, "http"),
+    ({"session": OSError}, "session"),
+    ({"pool": OSError, "http": RuntimeError}, "pool"),
+    ({"pool": asyncio.CancelledError}, "pool"),
+    ({"pool": OSError, "session": asyncio.CancelledError}, "session"),
+])
+def test_main_attempts_every_resource_close_in_order(failure_kinds, observed):
+    calls = []
+    errors = {name: kind("synthetic-" + name) for name, kind in failure_kinds.items()}
+
+    def resource(name):
+        async def close():
+            calls.append(name)
+            if name in errors:
+                raise errors[name]
+        return SimpleNamespace(close=close)
+
+    cleanup = main_cleanup(resource("pool"), resource("http"), resource("session"), calls)
+    if observed:
+        with pytest.raises(type(errors[observed])) as caught:
+            asyncio.run(cleanup)
+        assert caught.value is errors[observed]
+    else:
+        asyncio.run(cleanup)
+    assert calls == ["worker", "background", "drain", "pool", "http", "session"]
+
+
+def test_external_cancellation_of_pool_close_still_closes_http_and_session():
+    async def scenario():
+        calls = []
+        in_pool = asyncio.Event()
+
+        async def pool_close():
+            calls.append("pool")
+            in_pool.set()
+            await asyncio.Event().wait()
+
+        async def http_close():
+            calls.append("http")
+
+        async def session_close():
+            calls.append("session")
+
+        task = asyncio.create_task(main_cleanup(
+            SimpleNamespace(close=pool_close), SimpleNamespace(close=http_close),
+            SimpleNamespace(close=session_close), calls,
+        ))
+        try:
+            await asyncio.wait_for(in_pool.wait(), 1)
+            task.cancel()
+            done, _ = await asyncio.wait({task}, timeout=1)
+            assert task in done and task.cancelled()
+            assert calls == ["worker", "background", "drain", "pool", "http", "session"]
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.wait({task}, timeout=1)
+
+    asyncio.run(scenario())
