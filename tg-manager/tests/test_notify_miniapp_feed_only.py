@@ -128,3 +128,63 @@ def test_feed_only_start_does_not_suppress_terminal_delivery(quiet, delivery):
             _OWNER, text, parse_mode="HTML", reply_markup=markup,
         )
     delivery.enqueue.assert_not_called()
+
+
+def test_feed_only_does_not_assume_opt_in_when_settings_read_fails(delivery):
+    class Pool(_SyntheticPool):
+        unavailable = True
+
+        async def fetchrow(self, query, user_id):
+            if self.unavailable:
+                raise RuntimeError("synthetic settings read failure")
+            return await super().fetchrow(query, user_id)
+
+    async def run():
+        opted_out = Pool(enabled=False)
+        result = await _feed_only(opted_out, delivery)
+        assert not opted_out.feed
+        assert result is False
+        assert (_OWNER, _PREF, "start:412") not in db._notify_cooldown
+        opted_out.unavailable = False
+        assert await _feed_only(opted_out, delivery) is True
+        assert not opted_out.feed
+
+    asyncio.run(run())
+    _assert_no_chat(delivery)
+
+
+def test_feed_only_can_record_once_after_transient_settings_error(delivery):
+    class Pool(_SyntheticPool):
+        reads = 0
+
+        async def fetchrow(self, query, user_id):
+            self.reads += 1
+            if self.reads == 1:
+                raise RuntimeError("synthetic settings read failure")
+            return await super().fetchrow(query, user_id)
+
+    pool = Pool()
+
+    async def run():
+        result = await _feed_only(pool, delivery)
+        assert not pool.feed
+        assert result is False
+        assert await _feed_only(pool, delivery) is True
+        assert await _feed_only(pool, delivery) is True
+
+    asyncio.run(run())
+    assert pool.reads == 2
+    assert pool.feed == [(_OWNER, _PREF, _TITLE, "start:412", _LINK)]
+    _assert_no_chat(delivery)
+
+
+def test_feed_only_keeps_default_when_settings_absence_is_confirmed(delivery):
+    class Pool(_SyntheticPool):
+        async def fetchrow(self, query, user_id):
+            await super().fetchrow(query, user_id)
+            return None
+
+    pool = Pool()
+    assert asyncio.run(_feed_only(pool, delivery)) is True
+    assert pool.feed == [(_OWNER, _PREF, _TITLE, "start:412", _LINK)]
+    _assert_no_chat(delivery)

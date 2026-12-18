@@ -4821,6 +4821,10 @@ async def notify_if_enabled(
         try:
             settings = await get_notification_settings(pool, user_id)
         except Exception:
+            # Необязательная отметка о старте не должна появиться без
+            # прочитанных настроек. Внешняя ветка обработает это без отправки.
+            if miniapp_feed_only:
+                raise
             # Настройки не прочитались — шлём как раньше: потерять уведомление
             # хуже, чем прислать то, что человек мог бы выключить.
             log.debug("notify_if_enabled: настройки не прочитаны user=%s", user_id,
