@@ -50,8 +50,23 @@ def test_css_for_split_and_rows():
     assert re.search(r"^body\.wide \.ib-split\{display:flex", html, re.M)
     # .row объявлен ниже и с тем же весом — без .row.ib-row строка снова встанет в ряд.
     assert re.search(r"^\.row\.ib-row\{flex-direction:column", html, re.M)
-    # Экраны из screens/*.js лежат прямо в body и без сдвига перекрывали меню слева.
-    assert re.search(r"^body\.wide > \.screen\{left:var\(--nav-w\)\}", html, re.M)
+    # Сдвиг нужен и экранам из screens/*.js прямо в body, и разметке внутри #app.
+    # Дочерний селектор оставляет вложенные экраны под постоянным меню.
+    assert re.search(r"^body\.wide \.screen\{left:var\(--nav-w\)\}", html, re.M), (
+        "сдвиг под меню должен охватывать вложенные экраны")
+
+
+@pytest.mark.parametrize("replacement", [
+    "body.wide > .screen{left:var(--nav-w)}",
+    "body.wide .screen{left:0}",
+])
+def test_screen_offset_guard_rejects_a_broken_rule(monkeypatch, replacement):
+    html = miniapp_html()
+    rule = "body.wide .screen{left:var(--nav-w)}"
+    assert rule in html
+    monkeypatch.setitem(globals(), "miniapp_html", lambda: html.replace(rule, replacement))
+    with pytest.raises(AssertionError, match="сдвиг под меню"):
+        test_css_for_split_and_rows()
 
 
 _PROBE = r"""

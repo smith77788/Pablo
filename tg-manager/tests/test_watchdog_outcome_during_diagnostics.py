@@ -7,7 +7,9 @@ import pytest
 from services import op_worker
 
 
-@pytest.mark.parametrize("outcome", ["success", "hung", "observed_after_deadline", "cancelled"])
+@pytest.mark.parametrize("outcome", [
+    "success", "failure", "hung", "observed_after_deadline", "cancelled", "child_cancelled",
+])
 def test_stall_diagnostics_does_not_discard_a_completed_result(monkeypatch, outcome):
     """Use event barriers and a local clock, without relying on CPU latency."""
     async def scenario():
@@ -18,9 +20,11 @@ def test_stall_diagnostics_does_not_discard_a_completed_result(monkeypatch, outc
         reports = []
         journal = []
         stored_result = {"status": "done", "done": 5}
+        original_failure = RuntimeError("synthetic child failed")
 
         async def wait_for(_shield, *, timeout):
             # Advance the logical poll without sleep while the child is pending.
+            _shield.cancel()  # wait_for times out the shield, not the child
             raise asyncio.TimeoutError
 
         async def read(pool, query, *args, **kwargs):
@@ -37,10 +41,14 @@ def test_stall_diagnostics_does_not_discard_a_completed_result(monkeypatch, outc
         async def run():
             await complete.wait()
             asyncio.get_running_loop().call_soon(after_completion.set)
+            if outcome == "failure":
+                raise original_failure
+            if outcome == "child_cancelled":
+                raise asyncio.CancelledError
             return stored_result
 
         async def diagnostic_barrier():
-            if outcome in {"success", "observed_after_deadline"}:
+            if outcome in {"success", "failure", "observed_after_deadline", "child_cancelled"}:
                 complete.set()
                 await after_completion.wait()
             if outcome == "observed_after_deadline":
@@ -62,6 +70,12 @@ def test_stall_diagnostics_does_not_discard_a_completed_result(monkeypatch, outc
         monkeypatch.setattr(op_worker, "_reliability_metric", lambda *a, **k: reports.append(a))
         if outcome == "success":
             assert await op_worker._run_with_stall_guard(None, run(), 1, "synthetic", 100) is stored_result
+            assert reports == []
+            assert journal == []
+        elif outcome == "failure":
+            with pytest.raises(RuntimeError) as seen:
+                await op_worker._run_with_stall_guard(None, run(), 1, "synthetic", 100)
+            assert seen.value is original_failure
             assert reports == []
             assert journal == []
         elif outcome == "cancelled":

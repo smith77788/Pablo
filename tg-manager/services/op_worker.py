@@ -8175,9 +8175,8 @@ async def _run_with_stall_guard(pool: asyncpg.Pool, coro, op_id: int, op_type: s
             if done > 0 and (time.monotonic() - last_move) >= stall_s:
                 stalled_min = int((time.monotonic() - last_move) // 60)
                 description = await _describe_stall(pool, op_id, done, stalled_min)
-                # Do not overwrite a result that arrived during diagnostics.
-                if (task.done() and not task.cancelled() and task.exception() is None
-                        and time.monotonic() < deadline):
+                # Preserve a completed value or original exception, not a false stall.
+                if task.done() and not task.cancelled() and time.monotonic() < deadline:
                     return task.result()
                 log.error(
                     "op_worker: op_id=%d op_type=%s не двигается %d мин "
