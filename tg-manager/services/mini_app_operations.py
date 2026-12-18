@@ -58,7 +58,7 @@ def setup_routes(app: web.Application, pool) -> None:
     from services.mini_app_api import (
         _INTERNAL_ERROR, OPERATION_STATUSES, _csv_resp, _err, _get_uid,
         _json, _json_resp, _obus, _retry_sources, _safe_fetch,
-        _safe_fetchrow, _safe_fetchval, bad_body_response, log, op_status,
+        _safe_fetchval, bad_body_response, log, op_status,
     )
     from services.security import validate_integer
 
@@ -925,7 +925,7 @@ def setup_routes(app: web.Application, pool) -> None:
                     ), matching AS NOT MATERIALIZED (
                         SELECT id, step_num, status,
                                {_outcomes.sql_outcome()} AS outcome FROM operation_log
-                        WHERE op_id=(SELECT id FROM owned){narrowed}
+                        WHERE op_id=(SELECT id FROM owned WHERE journal_pruned IS NOT TRUE){narrowed}
                     ), matched_once AS MATERIALIZED (
                         SELECT * FROM matching
                     ), tally AS (
@@ -1018,9 +1018,14 @@ def setup_routes(app: web.Application, pool) -> None:
         outcomes_out = [{"code": o.code, "label": o.label, "n": outcome_n[o.code],
                          "retryable": o.retryable}
                         for o in _outcomes.CATALOGUE if outcome_n.get(o.code)]
-        if not (needle or acc_f or outcome_f):
+        if not (entry["journal_pruned"] or needle or acc_f or outcome_f):
             untouched_n = await _untouched_count(pool, op_id, entry.get("op_type"))
-            if untouched_n:
+            # This optional count is read after the page snapshot. If pruning
+            # began between the reads, an absent log is not an untouched target.
+            if untouched_n and await _safe_fetchval(
+                pool, "SELECT EXISTS(SELECT 1 FROM operation_queue "
+                "WHERE id=$1 AND owner_id=$2 AND journal_pruned IS NOT TRUE)", op_id, uid,
+            ):
                 o = _outcomes.UNTOUCHED_OUTCOME
                 outcomes_out.append({"code": o.code, "label": o.label, "n": untouched_n,
                                      "retryable": o.retryable})
@@ -1689,30 +1694,37 @@ def setup_routes(app: web.Application, pool) -> None:
         op_id = validate_integer(request.match_info.get("op_id"), min_val=1)
         if op_id is None:
             return _err("Неверный идентификатор операции", 400)
-        owns = await _safe_fetchrow(pool,
-            "SELECT op_type, label FROM operation_queue WHERE id=$1 AND owner_id=$2",
-            op_id, uid)
-        if not owns:
-            return _err("Операция не найдена", 404)
         only_errors = (request.query.get("status") or "").strip().lower() in (
             "error", "failed", "fail")
-        # ?outcome=not_found,flood_wait — только цели с этими кодами итога (R3).
+        # A pruned journal is unavailable even while its batch deletion leaves
+        # residual rows. Read ownership, marker and rows in the same snapshot.
         outcome_f = _outcomes.parse_codes(request.query.get("outcome"))
-        if outcome_f is None:
-            return _err("Неизвестный код итога", 400)
         cap = 50000
         try:
-            rows = await pool.fetch(
-                "SELECT step_num, target, status, message, created_at, "
+            exported = await pool.fetch(
+                "SELECT owned.op_type, owned.journal_pruned, page.* "
+                "FROM (SELECT id, op_type, journal_pruned FROM operation_queue "
+                "WHERE id=$1 AND owner_id=$2) owned "
+                "LEFT JOIN LATERAL ("
+                "SELECT id AS entry_id, step_num, target, status, message, created_at, "
                 f"{_outcomes.sql_outcome()} AS outcome "
-                "FROM operation_log WHERE op_id=$1"
+                "FROM operation_log WHERE op_id=owned.id AND owned.journal_pruned IS NOT TRUE"
                 + (" AND lower(status) IN ('error','failed','fail')" if only_errors else "")
-                + (f" AND {_outcomes.sql_outcome()} = ANY($3::text[])" if outcome_f else "")
-                + " ORDER BY step_num, id LIMIT $2", op_id, cap + 1,
+                + (f" AND {_outcomes.sql_outcome()} = ANY($4::text[])" if outcome_f else "")
+                + " ORDER BY step_num,id LIMIT $3) page ON true "
+                "ORDER BY page.step_num,page.entry_id", op_id, uid, cap + 1 if outcome_f is not None else 0,
                 *([list(outcome_f)] if outcome_f else []))
         except Exception:
             log.exception("operation_log_export op=%s", op_id)
             return _err(_INTERNAL_ERROR, 500)
+        if not exported:
+            return _err("Операция не найдена", 404)
+        if outcome_f is None:
+            return _err("Неизвестный код итога", 400)
+        owns = exported[0]
+        if owns["journal_pruned"]:
+            return _err("Срок хранения журнала истёк. CSV недоступен.", 410)
+        rows = [row for row in exported if row["entry_id"] is not None]
         st_ru = {"ok": "Успешно", "error": "Ошибка", "failed": "Ошибка", "fail": "Ошибка",
                  "skip": "Пропущено", "skipped": "Пропущено", "started": "Запрос подготовлен"}
         header = ["Шаг", "Цель", "Статус", "Причина / сообщение", "Время", "Итог", "Код итога"]
