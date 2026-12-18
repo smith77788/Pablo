@@ -242,9 +242,9 @@ def test_health_hint_keeps_durable_normal_gates_and_rejects_admin_shape(monkeypa
     ids=["periodic-fallback", "idle-hint", "confirmed-background-handoff"],
 )
 def test_quick_owner_health_submit_to_durable_receipt(monkeypatch, use_hint, handoff):
+    import json
     from contextlib import contextmanager, suppress
     from time import perf_counter
-    import json
 
     from aiohttp import web
     from aiohttp.test_utils import TestClient, TestServer
@@ -454,9 +454,11 @@ def test_quick_owner_health_submit_to_durable_receipt(monkeypatch, use_hint, han
                     assert result["checked"] == 2 and result["not_claimed"] == 0
                     assert "ограничения не проверялись" in result["summary"]
                     journal = await pool.fetch(
-                        "SELECT target,status,message FROM operation_log WHERE op_id=$1 ORDER BY target", op,
+                        "SELECT target,status,message FROM operation_log WHERE op_id=$1", op,
                     )
-                    assert [(r["target"], r["status"]) for r in journal] == [
+                    # Assert the exact two rows, including multiplicity, without
+                    # requiring the database's collation to order punctuation.
+                    assert sorted((r["target"], r["status"]) for r in journal) == [
                         (f"synthetic-health-idle-free:{owner}", "ok"),
                         (f"synthetic-health-idle:{owner}", "ok"),
                     ]
