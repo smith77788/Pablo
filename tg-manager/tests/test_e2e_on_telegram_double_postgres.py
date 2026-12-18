@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from datetime import datetime, timedelta, timezone
 
 import asyncpg
 import pytest
@@ -451,8 +452,10 @@ async def _scenario_3(migrated_local_dsn, monkeypatch, double, owner) -> dict:
             assert r.status == 200 and (await r.json())["added_count"] == 1
 
             # Шаг 1: инвайт первым аккаунтом, посреди — PeerFlood.
+            st["continuation_started_at"] = await pool.fetchval("SELECT clock_timestamp()")
             op1 = await _invite(http, owner, ids[0], targets)
             await _run_queue(pool)
+            st["continuation_finished_at"] = await pool.fetchval("SELECT clock_timestamp()")
             st["op1"] = dict(await pool.fetchrow(
                 "SELECT status, result FROM operation_queue WHERE id=$1", op1))
             st["j1"] = await _journal(http, owner, op1)
@@ -487,6 +490,58 @@ def _rows(journal) -> dict[str, dict]:
     return {r["target"]: r for r in journal["logs"]}
 
 
+def _assert_continuation_date(rest, started_at, finished_at):
+    """Лимиты обновляются в полночь UTC, а не через 12 часов после прогона.
+
+    Если сам прогон пересёк полночь, допустим следующий день от любой его
+    границы. Время остаётся точным: 00:10 UTC, без произвольного интервала.
+    """
+    expected = {
+        (stamp.astimezone(timezone.utc) + timedelta(days=1)).replace(
+            hour=0, minute=10, second=0, microsecond=0)
+        for stamp in (started_at, finished_at)
+    }
+    assert rest["status"] == "pending", rest
+    assert rest["scheduled_for"] in expected, rest
+
+
+@pytest.mark.parametrize("hour", [0, 12, 18, 23])
+def test_continuation_date_is_next_utc_day_at_any_hour(hour):
+    start = datetime(2026, 12, 17, hour, 31, tzinfo=timezone.utc)
+    scheduled = datetime(2026, 12, 18, 0, 10, tzinfo=timezone.utc)
+    _assert_continuation_date(
+        {"status": "pending", "scheduled_for": scheduled}, start, start)
+
+
+@pytest.mark.parametrize("day", [18, 19])
+def test_continuation_date_allows_a_run_crossing_utc_midnight(day):
+    start = datetime(2026, 12, 17, 23, 59, 59, tzinfo=timezone.utc)
+    end = datetime(2026, 12, 18, 0, 0, 1, tzinfo=timezone.utc)
+    _assert_continuation_date(
+        {"status": "pending", "scheduled_for": datetime(
+            2026, 12, day, 0, 10, tzinfo=timezone.utc)}, start, end)
+
+
+def test_continuation_date_uses_utc_instead_of_local_day():
+    start = datetime(2026, 12, 18, 1, 31, tzinfo=timezone(timedelta(hours=3)))
+    _assert_continuation_date(
+        {"status": "pending", "scheduled_for": datetime(
+            2026, 12, 18, 0, 10, tzinfo=timezone.utc)}, start, start)
+
+
+@pytest.mark.parametrize("bad", [
+    datetime(2026, 12, 17, 18, 31, tzinfo=timezone.utc),
+    datetime(2026, 12, 18, 0, 0, tzinfo=timezone.utc),
+    datetime(2026, 12, 18, 12, 10, tzinfo=timezone.utc),
+    datetime(2026, 12, 19, 0, 10, tzinfo=timezone.utc),
+])
+def test_continuation_date_rejects_wrong_day_or_time(bad):
+    start = datetime(2026, 12, 17, 18, 31, tzinfo=timezone.utc)
+    with pytest.raises(AssertionError):
+        _assert_continuation_date(
+            {"status": "pending", "scheduled_for": bad}, start, start)
+
+
 @pytest.mark.asyncio
 async def test_scenario_3_invite_per_row_results_then_retry_only_the_remainder(
         migrated_local_dsn, monkeypatch, double, owner):
@@ -515,7 +570,8 @@ async def test_scenario_3_invite_per_row_results_then_retry_only_the_remainder(
     assert len(st["rest"]) == 1, st["rest"]
     rest = st["rest"][0]
     rest_params = json.loads(rest["params"])
-    assert rest["status"] == "pending" and rest["wait"].total_seconds() > 12 * 3600, rest
+    _assert_continuation_date(
+        rest, st["continuation_started_at"], st["continuation_finished_at"])
     assert rest_params["user_refs"] == ["@e2e_p1", "@e2e_p2", "@e2e_p3", "@e2e_p4", "@e2e_p5"]
     assert rest_params["account_ids"] == [st["ids"][0]]
 
