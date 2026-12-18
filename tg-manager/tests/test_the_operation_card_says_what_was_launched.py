@@ -143,7 +143,12 @@ def test_card_screen_shows_what_was_launched():
     body = js_function("openOpDetail")
     assert "params_view" in body and "Параметры запуска" in body
     assert "_opDetLiveHtml(o)" in body
-    assert "log.csv" in body and "status=error" in body
+    # The card delegates both export buttons to the proof-scoped module.
+    assert 'data-journal-csv="all"' in body and 'data-journal-csv="errors"' in body
+    assert "_opJournalExports(panel, scope)" in body
+    journal_export = js_function("_opJournalExports")
+    assert "log.csv" in journal_export and "status=error" in journal_export
+    assert "editorScope:scope" in journal_export and "editorActive:active" in journal_export
     assert "max-height:300px" not in body, "журнал снова в окошке с прокруткой"
     assert "a.fn === 'retryOp'" in body, "«Повторить» снова дублируется"
 
