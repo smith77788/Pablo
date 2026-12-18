@@ -13,7 +13,7 @@ try {
     'from services.miniapp_lazy import build_dir; import sys; build_dir(sys.argv[2], sys.argv[1])', output, process.env.OP_VIEW_SOURCE || "mini_app"]);
   browser = await (await chromiumOf()).launch(LAUNCH);
   const packets=process.env.OP_JOURNAL_PACKETS_ONLY;
-  const sizes=packets==='side-scope'?[[1280,'dark']]:packets?((packets.startsWith('retention')||['export-scope','read-scope','metadata-scope','live-scope','menu-scope','row-scope','executor-stop-scope','cancel-consent','transition-scope','clone-scope'].includes(packets))?[[320,'dark'],[390,'light'],[1280,'dark']]:[[320,'dark'],[390,'light']]).filter(([w])=>!process.env.OP_JOURNAL_PACKET_WIDTH||String(w)===process.env.OP_JOURNAL_PACKET_WIDTH):[320,390,1280].flatMap(w=>['dark','light'].map(theme=>[w,theme]));
+  const sizes=packets==='side-scope'?[[1280,'dark']]:packets?((packets.startsWith('retention')||['export-scope','read-scope','metadata-scope','live-scope','menu-scope','row-scope','executor-stop-scope','cancel-consent','transition-scope','clone-scope','retry-card-scope'].includes(packets))?[[320,'dark'],[390,'light'],[1280,'dark']]:[[320,'dark'],[390,'light']]).filter(([w])=>!process.env.OP_JOURNAL_PACKET_WIDTH||String(w)===process.env.OP_JOURNAL_PACKET_WIDTH):[320,390,1280].flatMap(w=>['dark','light'].map(theme=>[w,theme]));
   for (const [width, theme] of sizes) {
     const page = await browser.newPage({viewport:{width, height:844}, serviceWorkers:'block'});
     const errors = [];
@@ -87,6 +87,15 @@ try {
           stopRequests.push([p,req.headers().authorization,req.postDataJSON()]);
           if(width===1280){gotStop();await stopRelease;}
           return route.fulfill({json:{new_id:23}});
+        }
+        if(packets==='retry-card-scope'&&p.endsWith('/retry')){
+          stopRequests.push([p,req.headers().authorization]);
+          if(width===1280&&stopRequests.length===2)return route.fulfill({json:{ok:true}});
+          if(width===1280&&stopRequests.length>2)return route.fulfill({status:401,json:{message:'Истёкший вход'}});
+          if(width!==320){gotStop();await stopRelease;}
+          return width===390
+            ? route.fulfill({status:403,json:{paywall:true,message:'Отказ прежнего повтора'}})
+            : route.fulfill({json:{ok:true,new_id:23}});
         }
         if(packets==='transition-scope' && /\/(pause|resume|run_now)$/.test(p)){
           stopRequests.push([p,req.headers().authorization]);
@@ -205,6 +214,8 @@ try {
           if(id===22)reads22++;
           if(packets==='clone-scope')return route.fulfill({json:{id,label:'Синтетическая операция '+id,
             status:'done',lifecycle:'done',total_items:1,done_items:1,op_type:'check_accounts_health'}});
+          if(packets==='retry-card-scope')return route.fulfill({json:{id,label:'Контроль повтора '+id,
+            status:'failed',lifecycle:'failed',total_items:1,done_items:0,err_cnt:1,op_type:'check_accounts_health'}});
           if(packets==='transition-scope'){
             const status=width===320?'running':width===390?'paused':'pending';
             return route.fulfill({json:{id,label:'Переход '+id,status,lifecycle:status==='pending'?'waiting':status,
@@ -528,6 +539,49 @@ try {
       }
       assert.deepEqual(errors.filter(e=>!e.includes('Service worker is disabled')),[]);
       console.log('verified operation clone scope at '+width+'px');
+      await page.close();
+      continue;
+    }
+
+    if(packets==='retry-card-scope'){
+      await page.waitForFunction(()=>TK==='stub-a'&&_deviceProof===_editorProof());
+      await page.evaluate(()=>{push('s-ops');return openOpDetail(22);});
+      const retry=page.getByRole('button',{name:'↺ Повторить',exact:true});
+      if(width===320){
+        await retry.evaluate(el=>{tg.initData='other-fixture-proof';TK='stub-b';_deviceProof=_editorProof();el.click();});
+        await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+        assert.deepEqual(stopRequests,[],'old repeat button admitted a write with the new proof');
+      } else {
+        if(width===1280)await page.evaluate(()=>{const s=_editorAuth();TK='renewed-stub-a';s.token=TK;});
+        await retry.click();
+        await stopHeld;
+        if(width===390){
+          await page.evaluate(()=>{push('s-ops');tg.initData='other-fixture-proof';TK='stub-b';_deviceProof=_editorProof();});
+        } else {
+          assert.equal(await page.evaluate(()=>STACK.at(-1)),'s-opdetail','repeat closed the card before its receipt');
+          await page.evaluate(()=>{void opDetAct('retry',22);});
+        }
+        const settled=page.waitForResponse(r=>r.url().endsWith('/retry'));
+        releaseStop(); await (await settled).finished();
+        await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+        assert.deepEqual(stopRequests,[['/api/miniapp/operation/22/retry',width===390?'Bearer stub-a':'Bearer renewed-stub-a']]);
+        assert.equal(await page.locator('#paywallSheet').count(),0,'old repeat denial opened the paywall');
+        assert.equal(await page.evaluate(()=>STACK.at(-1)),'s-ops');
+        if(width===1280){
+          await page.evaluate(()=>openOpDetail(22));
+          await retry.click();
+          await page.getByText(/Результат повтора не подтверждён/).waitFor();
+          assert.equal(await page.evaluate(()=>STACK.at(-1)),'s-opdetail');
+          const beforeAuth=authReads;
+          await retry.click();
+          await page.getByText(/Вход истёк/).waitFor();
+          assert.equal(authReads,beforeAuth);
+          assert.equal(stopRequests.length,3,'current 401 must not replay the write');
+          assert.equal(await page.evaluate(()=>STACK.at(-1)),'s-opdetail');
+        }
+      }
+      assert.deepEqual(errors.filter(e=>!e.includes('Service worker is disabled')),[]);
+      console.log('verified card retry scope at '+width+'px');
       await page.close();
       continue;
     }

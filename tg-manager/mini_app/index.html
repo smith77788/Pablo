@@ -14668,7 +14668,7 @@ async function openOpDetail(opId) {
     // Раньше здесь стояло только status==='failed', и у недоведённой
     // операции карточка кнопки не показывала, а строка списка — показывала.
     if (opCanRetry(o)) {
-      html += `<div style="padding:0 16px"><button class="btn btn-p" onclick="retryOp(${o.id});back()" style="width:100%">↺ Повторить</button></div>`;
+      html += `<div style="padding:0 16px"><button class="btn btn-p" onclick="opDetAct('retry',${o.id})" style="width:100%">↺ Повторить</button></div>`;
     }
     // «Повторить с правками» — та же операция ЗАНОВО, с поправленным текстом,
     // паузой или количеством. Есть у любой завершённой: успешный пост тоже

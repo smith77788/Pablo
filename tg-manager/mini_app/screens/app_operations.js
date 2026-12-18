@@ -341,6 +341,7 @@ function _opDetLiveHtml(o) {
 
 async function opDetAct(kind, id) {
   const guard=_opCardAction(id);
+  if (kind==='retry') return opDetRetry(id,guard);
   const accepted=kind==='cancel' ? await cancelOp(id, OPDET_SCREEN?.screen?.stop_confirm || true, guard)
     : kind==='pause' ? await pauseOp(id, guard)
     : kind==='resume' ? await resumeOp(id, guard)

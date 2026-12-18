@@ -1015,6 +1015,29 @@ async function admSetReportStatus(id, st) {
   } catch(e) { toast('⚠️ ' + errRu(e, 'Статус не сохранился')); openAdminReports(); }
 }
 
+async function opDetRetry(id, guard) {
+  const current=guard.editorActive;
+  if (!current()) return;
+  const pending=guard.editorScope.pending, key='retry:'+id;
+  if (pending.has(key)) return;
+  pending.set(key,true);
+  try {
+    const d=await api('/api/miniapp/operation/'+id+'/retry',{method:'POST',...guard});
+    if (!current()) return;
+    if (d?.ok!==true || !Number.isSafeInteger(d.new_id) || d.new_id<1) {
+      toast('⚠️ Результат повтора не подтверждён. Проверьте очередь.');
+      return;
+    }
+    toast('✅ Операция поставлена в очередь повторно');
+    back();
+    _refreshOpList(guard);
+  } catch(e) {
+    if (current()) toast('⚠️ '+errRu(e,'Ошибка'));
+  } finally {
+    pending.delete(key);
+  }
+}
+
 // ── «Повторить с правками» ──────────────────────────────────────
 // Окно с полями, которые можно поправить (текст, числа, паузы, флажки), и тем,
 // что копируется как есть (каналы, аккаунты, люди). Копия — ПОЛНЫЙ новый
