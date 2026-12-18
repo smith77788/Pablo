@@ -134,13 +134,16 @@ async def test_hung_service_is_auto_restarted_and_recovers():
         assert await watch.check_once(now=1000.0) == []
         await asyncio.sleep(0.01)
         # Порог перейдён: сторож снимает повисший проход на перезапуск.
+        first = ss._RUNNING["flaky"]
         await watch.check_once(now=1200.0)
         # Присмотр ловит отмену child и запускает проход заново.
         for _ in range(50):
             await asyncio.sleep(0.01)
-            if runs["n"] >= 2 and not ss._RESTART_REQUESTED.get("flaky"):
+            if runs["n"] >= 2:
                 break
         assert runs["n"] == 2, "сервис должен быть перезапущен ровно один раз"
+        assert first not in ss._RESTART_REQUESTED
+        assert ss._RUNNING["flaky"] is not first
         # Новый проход в простое — сторож о нём молчит.
         new_watch = ss.StallWatch(stall_after=100.0, restart_after=100.0)
         assert await new_watch.check_once(now=2000.0) == []
