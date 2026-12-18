@@ -54,7 +54,9 @@ function renderCrmClient() {
   txt('crmClientBody', `<div class="crm-client-card">
     <h2>${esc(crmClientName(c))}</h2>
     <div class="crm-client-actions">
-      <button class="btn btn-p" type="button" onclick="editCrmClient()">Редактировать</button>
+      ${c.username ? `<button class="btn btn-p" type="button" onclick="crmOpenChat()">Написать в Telegram</button>` : ''}
+      ${crmClientPhone(c) ? `<a class="btn btn-s" href="tel:${esc(crmClientPhone(c))}">Позвонить</a>` : ''}
+      <button class="btn ${c.username ? 'btn-s' : 'btn-p'}" type="button" onclick="editCrmClient()">Редактировать</button>
     </div>
     <div id="crmClientDeal" class="crm-deal">${crmClient.deal ? crmDealHtml(crmClient.deal) : (crmClient.dealError
       ? '<p style="color:var(--hint)">'+esc(crmClient.dealError)+'</p><button type="button" class="btn btn-s" onclick="loadCrmClientDeal(crmClient)">Повторить</button>'
@@ -436,4 +438,21 @@ async function exportCRMSlice() {
     return;
   }
   await openTicketLink('/api/miniapp/uch/export/csv?' + query.toString());
+}
+
+// Написать и позвонить — со своего телефона и своего Telegram: чат открывает
+// сам Telegram по ссылке t.me, звонок — номеронабиратель. Ничего не уходит от
+// имени чужих аккаунтов.
+function crmClientPhone(c) {
+  const p = Array.isArray(c.phones) ? c.phones[0] : (c.phone || '');
+  const clean = String(p || '').replace(/[^\d+]/g, '');
+  return clean.length >= 5 ? clean : '';
+}
+
+function crmOpenChat() {
+  const u = String(crmClient?.contact?.username || '').replace(/^@+/, '');
+  if (!/^[A-Za-z0-9_]{4,32}$/.test(u)) { toast('⚠️ У клиента нет ника в Telegram'); return; }
+  const url = 'https://t.me/' + u;
+  try { if (typeof tg !== 'undefined' && tg.openTelegramLink) { tg.openTelegramLink(url); return; } } catch (_) {}
+  window.open(url, '_blank', 'noopener');
 }
