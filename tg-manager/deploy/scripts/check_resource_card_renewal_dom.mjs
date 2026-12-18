@@ -416,3 +416,69 @@ test('scoped account scan never joins an older pending receipt',async()=>{
   await run(22,'scan','Synthetic confirmation',ctx);
   assert.deepEqual(calls,[scanPath]);assert.deepEqual(polls,[902]);
 });
+
+for (const width of [320,390]) for (const mode of ['return','owned-menu','unrelated-menu']) {
+  test(width+' account settled card '+mode,{timeout:15000},async t=>{
+    const {p,next,writes,requests}=await fixture(t,width,'normal');
+    const secret='Previous account fixture';
+    await p.evaluate(()=>{window.opening=openAccount(45);});
+    const req=await next();
+    await req.reply({account:{id:45,first_name:secret,username:'fixture_private',is_active:true}});
+    await p.evaluate(()=>window.opening);
+    const card=p.locator('#s-accdetail');
+    const trigger=card.locator('#acd-resource-menu');
+    const menu=p.locator('#resourceActions');
+    assert.match(await card.innerText(),/Previous account fixture/);
+    assert.equal(await p.evaluate(()=>window._accDetail?.id),45);
+    if(mode==='return'){
+      const focus=await p.evaluate(async()=>{
+        let events=0;
+        window.addEventListener('focus',()=>events++);
+        push('s-settings');back();
+        await new Promise(r=>requestAnimationFrame(r));
+        if(window._accDetail?.id!==45)throw Error('same proof cleared the card');
+        push('s-settings');
+        if(document.getElementById('s-accdetail').classList.contains('show'))throw Error('not covered');
+        tg.initData='changed-synthetic-proof';
+        back();
+        await new Promise(r=>requestAnimationFrame(r));
+        return events;
+      });
+      assert.equal(focus,0);
+      await card.locator('#acd-body').getByText(/Сеанс изменился/).waitFor({timeout:1500});
+    }else if(mode==='owned-menu'){
+      await trigger.click();
+      assert.match(await menu.innerText(),/Previous account fixture/);
+      const copies=await p.evaluate(async()=>{
+        const copied=[];
+        window.copyText=s=>copied.push(s);
+        const dialog=document.getElementById('resourceActions');
+        const obsolete=[...dialog.querySelectorAll('button')].find(b=>b.textContent==='Копировать ссылку');
+        if(!obsolete)throw Error('missing account link action');
+        tg.initData='changed-synthetic-proof';
+        // This click is in the same task, before window-focus/observer cleanup.
+        obsolete.click();
+        window.dispatchEvent(new Event('focus'));
+        await new Promise(r=>requestAnimationFrame(r));
+        return copied;
+      });
+      assert.deepEqual(copies,[]);
+      assert.equal(await menu.evaluate(d=>d.open),false);
+      assert.equal(await menu.locator('#resourceActionsTitle').textContent(),'');
+      assert.equal(await menu.locator('#resourceActionsPrimary button,#resourceActionsSecondary button').count(),0);
+    }else{
+      await p.evaluate(()=>{
+        showResourceActions('Other dialog fixture',{primary:[['Leave me in place',()=>{}]],secondary:[]});
+        tg.initData='changed-synthetic-proof';
+        window.dispatchEvent(new Event('focus'));
+      });
+      assert.equal(await menu.evaluate(d=>d.open),true);
+      assert.match(await menu.innerText(),/Other dialog fixture/);
+    }
+    assert.doesNotMatch(await card.innerText(),/Previous account fixture|fixture_private/);
+    assert.equal(await p.evaluate(()=>window._accDetail),null);
+    assert.equal(await trigger.evaluate(b=>b.hidden && b.onclick===null),true);
+    assert.deepEqual(requests,[]);
+    assert.deepEqual(writes,[]);
+  });
+}
