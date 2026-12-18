@@ -27,6 +27,10 @@ function _botListSession() {
     ++_botListGen;
     _botListBusy = BOT_LOADING = false;
     _botListSort = null;
+    clearTimeout(_botSearchT);
+    BOT_SEARCH = ''; BOT_FILTER = 'all';
+    const search = document.getElementById('botSearch');
+    if (search) search.value = '';
     BOTS = [];
     BOT_TOTAL = BOT_OFFSET = 0;
     BOT_CHECK = {};
@@ -163,9 +167,13 @@ async function loadMoreBots(wasFocused = false) {
 }
 
 function onBotSearch(v) {
+  const previous = _botListScope, scope = _botListSession();
+  if (!scope || previous && previous !== scope) return;
   BOT_SEARCH = (v||'').trim().toLowerCase();
   clearTimeout(_botSearchT);
-  _botSearchT = setTimeout(()=>{ renderBotFilterChips(); renderBots(); }, 200);
+  _botSearchT = setTimeout(()=>{
+    if (_botListSession() === scope) { renderBotFilterChips(); renderBots(); }
+  }, 200);
 }
 
 function filterBots(mode) {
@@ -360,21 +368,6 @@ async function openBotByUsername(uname, btn) {
     }
     openBot(id);
   } catch(e) { if(active())toast(errRu(e,'Каталог недоступен')); }
-}
-
-async function botCatalogGo(btn) {
-  const tk=TK, loadError='Не загрузился поиск. Повторите.';
-  btn.disabled=true;
-  try {
-    const catalog=await import('/miniapp/bot_catalog_search.js'+(btn.dataset.retry||''));
-    if(tk===TK && btn.closest('.screen.show')) {
-      if(_toastLast.msg===loadError)hideToast();
-      catalog.openBotCatalog(BOT_SEARCH);
-    }
-  } catch {
-    btn.dataset.retry='?retry='+Date.now();
-    if(tk===TK)toast(loadError);
-  } finally { btn.disabled=false; }
 }
 
 function renderBots() {

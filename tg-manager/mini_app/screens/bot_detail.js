@@ -854,6 +854,7 @@ async function confirmBotCommandRemoval(index) {
 let _botStatsView;
 function botStatsScopeChanged(scope) {
   globalThis.checkBotSubscriberProof?.(scope);
+  globalThis.botCatalogScopeChanged?.(scope);
   const view = _botStatsView;
   if (!view || view.scope === scope && scope.proof === _deviceProof) return;
   botStatsCloseView(true);
