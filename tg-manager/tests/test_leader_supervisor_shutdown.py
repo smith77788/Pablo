@@ -67,3 +67,68 @@ def test_cancellation_joins_cleanup_without_restart(leader_lost_first):
                 wrapper.exception()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("budget_exhausted", [False, True])
+def test_process_shutdown_reports_only_drained_leader_services(budget_exhausted):
+    """Run the production drain helper with real tasks and a synthetic pool."""
+    import ast
+    import logging
+    from pathlib import Path
+
+    main = Path(__file__).resolve().parents[1] / "main.py"
+    drain = next(
+        node for node in ast.parse(main.read_text(encoding="utf-8")).body
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "_stop_background_loops"
+    )
+
+    async def scenario():
+        entered, draining, allow_cleanup = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        saved = []
+        pool_closed = False
+
+        async def service():
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                draining.set()
+                await allow_cleanup.wait()
+                if not pool_closed:
+                    saved.append("final write")
+
+        wrapper = asyncio.create_task(ss.supervise_while_leader(
+            "leader_process_drain_probe", service, is_leader=lambda: True, poll_s=0.01,
+        ))
+        env = {"asyncio": asyncio, "_BG_TASKS": {wrapper}, "log": logging.getLogger(__name__)}
+        exec(compile(ast.Module(body=[drain], type_ignores=[]), str(main), "exec"), env)
+        stop = None
+        try:
+            await asyncio.wait_for(entered.wait(), 1)
+            stop = asyncio.create_task(env["_stop_background_loops"](0 if budget_exhausted else 0.5))
+            await asyncio.wait_for(draining.wait(), 1)
+            if budget_exhausted:
+                assert await asyncio.wait_for(stop, 1) == 0
+                assert not wrapper.done()
+                assert not saved
+            else:
+                for _ in range(4):
+                    await asyncio.sleep(0)
+                assert not stop.done(), "process drain reported success before final write"
+                allow_cleanup.set()
+                assert await asyncio.wait_for(stop, 1) == 1
+                assert saved == ["final write"]
+            pool_closed = True
+        finally:
+            allow_cleanup.set()
+            if not wrapper.done() and not wrapper.cancelling():
+                wrapper.cancel()
+            if stop is not None and not stop.done():
+                stop.cancel()
+            tasks = {wrapper} if stop is None else {wrapper, stop}
+            done, _ = await asyncio.wait(tasks, timeout=1)
+            for task in done:
+                if not task.cancelled():
+                    task.exception()
+
+    asyncio.run(scenario())
