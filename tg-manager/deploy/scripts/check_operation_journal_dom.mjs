@@ -13,7 +13,7 @@ try {
     'from services.miniapp_lazy import build_dir; import sys; build_dir(sys.argv[2], sys.argv[1])', output, process.env.OP_VIEW_SOURCE || "mini_app"]);
   browser = await (await chromiumOf()).launch(LAUNCH);
   const packets=process.env.OP_JOURNAL_PACKETS_ONLY;
-  const sizes=packets==='side-scope'?[[1280,'dark']]:packets?((packets.startsWith('retention')||['export-scope','read-scope','metadata-scope','live-scope','menu-scope','row-scope'].includes(packets))?[[320,'dark'],[390,'light'],[1280,'dark']]:[[320,'dark'],[390,'light']]).filter(([w])=>!process.env.OP_JOURNAL_PACKET_WIDTH||String(w)===process.env.OP_JOURNAL_PACKET_WIDTH):[320,390,1280].flatMap(w=>['dark','light'].map(theme=>[w,theme]));
+  const sizes=packets==='side-scope'?[[1280,'dark']]:packets?((packets.startsWith('retention')||['export-scope','read-scope','metadata-scope','live-scope','menu-scope','row-scope','executor-stop-scope'].includes(packets))?[[320,'dark'],[390,'light'],[1280,'dark']]:[[320,'dark'],[390,'light']]).filter(([w])=>!process.env.OP_JOURNAL_PACKET_WIDTH||String(w)===process.env.OP_JOURNAL_PACKET_WIDTH):[320,390,1280].flatMap(w=>['dark','light'].map(theme=>[w,theme]));
   for (const [width, theme] of sizes) {
     const page = await browser.newPage({viewport:{width, height:844}, serviceWorkers:'block'});
     const errors = [];
@@ -32,6 +32,10 @@ try {
     const ticketHeld=new Promise(r=>{gotTicket=r});
     const ticketRelease=new Promise(r=>{releaseTicket=r});
     let holdDetail=false, releaseDetail, gotDetail;
+    const stopRequests=[];
+    let releaseStop, gotStop;
+    const stopHeld=new Promise(r=>{gotStop=r});
+    const stopRelease=new Promise(r=>{releaseStop=r;});
     const detailHeld=new Promise(r=>{gotDetail=r});
     const detailRelease=new Promise(r=>{releaseDetail=r});
     const exact='9007199254741007';
@@ -56,6 +60,14 @@ try {
           return route.fulfill({json:{ticket:'test-only-'+tickets}});
         }
         if(p==='/api/miniapp/auth'){authReads++;return route.fulfill({json:{token:'stub-a',user_id:1}});}
+        if(packets==='executor-stop-scope'&&p.endsWith('/stop_accounts')){
+          stopRequests.push([p,req.headers().authorization,req.postDataJSON()]);
+          if(width===1280) {
+            gotStop(); await stopRelease;
+            return route.fulfill({status:403,json:{paywall:true,message:'Прежний отказ остановки'}});
+          }
+          return route.fulfill({json:{message:'Отмеченный исполнитель снят'}});
+        }
         if(packets==='side-scope'&&p==='/api/miniapp/operations'&&url.searchParams.get('limit')==='40'){
           const bearer=req.headers().authorization;
           sideReads.push(bearer);
@@ -146,6 +158,9 @@ try {
               message:'Полная запись '+id,created_at:'2026-12-04T00:00:00Z'}],total:1}});
           }
           if(id===22)reads22++;
+          if(packets==='executor-stop-scope')return route.fulfill({json:{id, label:'Контроль '+id,
+            status:'running',lifecycle:'running',op_type:'check_accounts_health',total_items:2,done_items:0,
+            executors:[{id:41,name:'Синтетический исполнитель',chosen:true}]}});
           if(packets==='live-scope')return route.fulfill({json:{id,label:'Контроль статуса',status:'running',
             lifecycle:'running',op_type:'test',total_items:2,done_items:0}});
 
@@ -177,23 +192,24 @@ try {
       const types={'.html':'text/html','.js':'application/javascript','.css':'text/css'};
       return route.fulfill({path:file,contentType:types[path.extname(file)]});
     });
-    await page.addInitScript(color => {
+    await page.addInitScript(({color,stopScope}) => {
       if (window.top !== window.self) return;
       window.__lzNoIdle = true;
       const noop = () => {};
       window.fixtureExportLinks=[];
       window.open=url=>{window.fixtureExportLinks.push(url);};
-      const wa = {openLink:url=>{window.fixtureExportLinks.push(url);},initData:'stub', initDataUnsafe:{user:{id:1, first_name:'Test'}}, colorScheme:color,
+      const wa = {showConfirm:(message, complete)=>{ window.fixtureExecutorConfirm={message, complete}; },openLink:url=>{window.fixtureExportLinks.push(url);},initData:'stub', initDataUnsafe:{user:{id:1, first_name:'Test'}}, colorScheme:color,
         themeParams:{}, platform:'android', version:'8.0', ready:noop, expand:noop, onEvent:noop, offEvent:noop,
         setHeaderColor:noop, setBackgroundColor:noop, setBottomBarColor:noop,
         HapticFeedback:{impactOccurred:noop,notificationOccurred:noop}, BackButton:{show:noop, hide:noop, onClick:fn=>{ window.fixtureTelegramBack=fn; }}};
+      if (!stopScope) delete wa.showConfirm;
       Object.defineProperty(window, 'Telegram', {get:() => ({WebApp:wa}), set:noop});
       localStorage.setItem('infragram_session_token','stub');
       Object.defineProperty(navigator,'clipboard',{configurable:true,get:()=>({writeText:async text=>{
         if(window.rejectCopy) throw new Error('permission');
         window.copiedReason=text;
       }})});
-    }, theme);
+    }, {color:theme,stopScope:packets==='executor-stop-scope'});
 
 
     await page.goto('http://inventory.test/miniapp/');
@@ -331,6 +347,69 @@ try {
       assert.equal(writes,0);
       assert.deepEqual(errors.filter(e=>!e.includes('Service worker is disabled')),[]);
       console.log('verified operation metadata scope at '+width+'px');
+      await page.close();
+      continue;
+    }
+    if(packets==='executor-stop-scope'){
+      await page.waitForFunction(()=>TK==='stub-a'&&_deviceProof===_editorProof());
+      await page.evaluate(()=>openOpDetail(22));
+      await page.getByRole('tab',{name:'Исполнители'}).click();
+      const checkbox=page.getByRole('checkbox',{name:'Выбрать Синтетический исполнитель'});
+      await checkbox.check();
+      const stop=page.getByRole('button',{name:'Снять отмеченные с операции'});
+      await stop.click();
+      await page.waitForFunction(()=>!!window.fixtureExecutorConfirm);
+      assert.match(await page.evaluate(()=>window.fixtureExecutorConfirm.message),/аккаунтов: 1/);
+
+      if(width===1280){
+        await page.evaluate(()=>window.fixtureExecutorConfirm.complete(true));
+        await stopHeld;
+        await page.evaluate(()=>opDetTab('overview'));
+        const received=page.waitForResponse(r=>r.url().endsWith('/stop_accounts'));
+        releaseStop();
+        await (await received).finished();
+        await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+        assert.deepEqual(stopRequests,[['/api/miniapp/operation/22/stop_accounts','Bearer stub-a',{account_ids:[41]}]]);
+        assert.equal(await page.locator('#paywallSheet').count(),0,'late old failure opened a paywall');
+        assert.equal(reads22,1,'late old failure refreshed the operation');
+      } else {
+        if(width===390) await page.evaluate(()=>{tg.initData='old-stop-consent';});
+        else await page.evaluate(()=>opDetTab('overview'));
+        await page.evaluate(()=>{ const {complete}=window.fixtureExecutorConfirm; delete window.fixtureExecutorConfirm;complete(true); });
+        await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+        assert.equal(stopRequests.length,0,'retired consent admitted a stop request');
+        assert.equal(reads22,1);
+        if(width===320) {
+          await page.getByRole('tab',{name:'Исполнители'}).click();
+          await stop.click();
+          await page.waitForFunction(()=>!!window.fixtureExecutorConfirm);
+          await page.evaluate(()=>{
+            const {complete}=window.fixtureExecutorConfirm; delete window.fixtureExecutorConfirm; complete(false);
+          });
+          await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+          assert.equal(stopRequests.length,0,'canceling consent wrote');
+          await stop.click();
+          await page.waitForFunction(()=>!!window.fixtureExecutorConfirm);
+          await page.evaluate(()=>{
+            const scope=_editorAuth(); TK='renewed-stub-a'; scope.token=TK; window.fixtureExecutorConfirm.complete(true);
+          });
+          await page.waitForFunction(()=>document.body.textContent.includes('Отмеченный исполнитель снят'));
+          assert.deepEqual(stopRequests,[['/api/miniapp/operation/22/stop_accounts','Bearer renewed-stub-a',{account_ids:[41]}]]);
+          await checkbox.check();
+          await page.evaluate(()=>{
+            delete window.fixtureExecutorConfirm;
+            tg.initData='different-accepted-owner-proof';
+            TK='stub-b'; _deviceProof=_editorProof();
+          });
+          await stop.click();
+          await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+          assert.equal(await page.evaluate(()=>!!window.fixtureExecutorConfirm),false,'stale executor card opened new consent');
+          assert.equal(stopRequests.length,1);
+
+        }
+      }
+      assert.deepEqual(errors.filter(e=>!e.includes('Service worker is disabled')),[]);
+      console.log('verified executor stop scope at '+width+'px');
       await page.close();
       continue;
     }

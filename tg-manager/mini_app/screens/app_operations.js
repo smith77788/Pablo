@@ -353,15 +353,24 @@ async function opDetAct(kind, id) {
 }
 
 async function opDetStopAccounts(opId) {
-  const ids = Array.from(document.querySelectorAll('#opdetExec .opdet-ex:checked')).map(x => Number(x.value)).filter(Boolean);
+  const run=OPDET_RUN, rev=STACK_REV, view=_opJournalView, scope=view?.scope, list=document.getElementById('opdetExec');
+  const current=()=>view?.run===run && view===_opJournalView && _opDetailCurrent(run) && rev===STACK_REV && OPDET_TAB==='executors'
+    && list?.isConnected && String(OPDET_SCREEN?.id)===String(opId) && _opDetailAcceptedScope(scope);
+  if (!current()) return;
+  const ids = Array.from(list.querySelectorAll('.opdet-ex:checked'), x => Number(x.value)).filter(Boolean);
   if (!ids.length) { toast('Отметьте аккаунты, которые снять'); return; }
-  if (!(await askConfirm('Снять с операции аккаунтов: ' + ids.length + '? Они перестанут на неё работать, операция пойдёт дальше без них.'))) return;
+  if (!(await askConfirm('Снять с операции аккаунтов: ' + ids.length + '? Они перестанут на неё работать, операция пойдёт дальше без них.')) || !current()) return;
   try {
-    const d = await api('/api/miniapp/operation/' + opId + '/stop_accounts',
-                        {method:'POST', body: JSON.stringify({account_ids: ids})});
+    const d = await api('/api/miniapp/operation/' + opId + '/stop_accounts', {
+      method:'POST', body:JSON.stringify({account_ids:ids}), editorScope:scope, editorActive:current, noAuthReplay:true,
+    });
+    if (!current()) return;
     toast(d && d.message ? d.message : 'Аккаунты сняты с операции');
-  } catch(e) { toast('⚠️ ' + errRu(e, 'Не удалось снять аккаунты')); return; }
-  if (String(OPLOG_ID) === String(opId)) { try { await openOpDetail(opId); } catch(_) {} }
+  } catch(e) {
+    if (current()) toast('⚠️ ' + errRu(e, 'Не удалось снять аккаунты'));
+    return;
+  }
+  try { await openOpDetail(opId); } catch(_) {}
 }
 
 // ── Лог операции: кто именно и почему ───────────────────────────
