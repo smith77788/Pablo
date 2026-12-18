@@ -11107,6 +11107,7 @@ async function _apiRaw(path, opts={}) {
   if (!r.ok) {
     let msg, _j;
     try { _j=await r.json(); msg=_j.message||_j.error||_j.detail||null; } catch(_){}
+    if (editorScope || editorActive) _checkScope();
     // Пейволл: отказ по подписке — не сухой тост, а экран апгрейда (ценность + 1
     // тап к оформлению). Момент отказа = лучшая точка конверсии.
     if (r.status===403 && _j && (_j.paywall || _j.code==='subscription_required')) {
@@ -11114,8 +11115,7 @@ async function _apiRaw(path, opts={}) {
       const e = new Error(msg || 'Требуется подписка'); e.paywall = true; throw e;
     }
     // Фильтруем технические сообщения от Telegram/Railway
-    const INFRA_ERRORS = ['Application failed to respond','failed to respond','upstream connect error','Bad Gateway','Service Unavailable'];
-    if (msg && INFRA_ERRORS.some(e=>msg.includes(e))) msg = null;
+    if (/failed to respond|upstream connect error|Bad Gateway|Service Unavailable/.test(msg)) msg = null;
     // Английский текст сервера («Forbidden», «Bad request») владелец не
     // читает, а errRu превращал его в «Что-то пошло не так» — то есть отказ
     // в доступе выглядел как поломка. Без русского текста говорим по коду.
@@ -14547,7 +14547,7 @@ function _opGeoCountersMount(id,run) {
   details.addEventListener('toggle',mount);
 }
 async function openOpDetail(opId) {
-  const run=++OPDET_RUN, scope=_editorAuth();
+  const run=++OPDET_RUN, scope=_editorAuth(), active=()=>_opDetailScopeCurrent(run,scope);
   OPDET_STOP?.();
   clearTimeout(OPLOG_T);
   OPDET_REPORT = '';
@@ -14557,8 +14557,8 @@ async function openOpDetail(opId) {
   try {
     // Берём операцию ПО ID (любой статус) — раньше искали только среди running,
     // из-за чего завершённые/упавшие операции показывали «не найдена».
-    const o = await api('/api/miniapp/operation/'+opId);
-    if (!_opDetailCurrent(run)) return;
+    const o = await api('/api/miniapp/operation/'+opId,{editorScope:scope,editorActive:active});
+    if (!active()) return;
     if (!o || String(o.operation_id ?? o.id) !== String(opId)) { txt('opdetBody',empty('⚙️','Операция не найдена')); return; }
     o.id = String(o.operation_id ?? o.id);
     // Tabs and their badges consume these same journal rows.
@@ -14793,7 +14793,7 @@ async function openOpDetail(opId) {
       } catch (_) {}
     }
   } catch(e) {
-    if (_opDetailCurrent(run)) txt('opdetBody', errHtml(errRu(e), retryCall('openOpDetail', opId)));
+    if (active()) txt('opdetBody', errHtml(errRu(e), retryCall('openOpDetail', opId)));
   }
 }
 

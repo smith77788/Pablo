@@ -325,6 +325,12 @@ async function opDetSideMount(opId, run) {
 }
 
 let _opJournalView;
+function _opDetailScopeCurrent(run, scope) {
+  if (!_opDetailCurrent(run)) return false;
+  if (scope.token && scope.proof && scope.proof === _deviceProof && scope === _editorAuth()) return true;
+  txt('opdetBody','<div class="field-note">Сеанс изменился. Откройте операцию заново.</div>');
+  return false;
+}
 function _opJournalSameScope(scope) {
   return _opJournalView?.scope === scope && !!scope?.token && !!scope.proof &&
     scope.proof === _deviceProof && scope === _editorAuth();

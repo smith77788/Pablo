@@ -13,7 +13,7 @@ try {
     'from services.miniapp_lazy import build_dir; import sys; build_dir(sys.argv[2], sys.argv[1])', output, process.env.OP_VIEW_SOURCE || "mini_app"]);
   browser = await (await chromiumOf()).launch(LAUNCH);
   const packets=process.env.OP_JOURNAL_PACKETS_ONLY;
-  const sizes=packets?((packets.startsWith('retention')||['export-scope','read-scope'].includes(packets))?[[320,'dark'],[390,'light'],[1280,'dark']]:[[320,'dark'],[390,'light']]).filter(([w])=>!process.env.OP_JOURNAL_PACKET_WIDTH||String(w)===process.env.OP_JOURNAL_PACKET_WIDTH):[320,390,1280].flatMap(w=>['dark','light'].map(theme=>[w,theme]));
+  const sizes=packets?((packets.startsWith('retention')||['export-scope','read-scope','metadata-scope'].includes(packets))?[[320,'dark'],[390,'light'],[1280,'dark']]:[[320,'dark'],[390,'light']]).filter(([w])=>!process.env.OP_JOURNAL_PACKET_WIDTH||String(w)===process.env.OP_JOURNAL_PACKET_WIDTH):[320,390,1280].flatMap(w=>['dark','light'].map(theme=>[w,theme]));
   for (const [width, theme] of sizes) {
     const page = await browser.newPage({viewport:{width, height:844}, serviceWorkers:'block'});
     const errors = [];
@@ -119,13 +119,24 @@ try {
               message:'Полная запись '+id,created_at:'2026-12-04T00:00:00Z'}],total:1}});
           }
           if(id===22)reads22++;
-          if(holdDetail&&id===22){gotDetail();await detailRelease;}
+          if(holdDetail&&id===22){
+            gotDetail();
+            if(packets==='metadata-scope'&&width===1280) return route.fulfill({status:403,
+              headers:{'x-fixture-delay-json':'yes'},json:{paywall:true,message:'Старый пейволл'}});
+            await detailRelease;
+            if(packets==='metadata-scope'){
+              if(width===390) return route.fulfill({status:401,json:{error:'Старая авторизация'}});
+              return route.fulfill({json:{id,label:'Название старого сеанса',status:'done',op_type:'test'}});
+            }
+          }
           if(mode.startsWith('card-no-journal')){
             const st=mode.endsWith('-paused')?'paused':'failed';
             return route.fulfill({json:{id,label:'Контроль '+id,status:st,lifecycle:st,
             total_items:4,done_items:1,op_type:'test',targets:null,err_cnt:null,journal_unavailable:true}});
           }
-          return route.fulfill({json:{id,label:'Контроль '+id,status:'done',total_items:1,done_items:1,op_type:'test',
+          const label=packets==='metadata-scope' && req.headers().authorization==='Bearer stub-b'
+            ?'Название текущего сеанса':'Контроль '+id;
+          return route.fulfill({json:{id,label,status:'done',total_items:1,done_items:1,op_type:'test',
             ...(packets==='retention-card' && id===22 ? {journal_pruned:true} : {})}});
         }
         return route.fulfill({json:{ok:true}});
@@ -157,6 +168,49 @@ try {
 
     await page.goto('http://inventory.test/miniapp/');
     await page.addStyleTag({content:'*,*::before,*::after{animation:none!important;transition:none!important}'});
+    if(packets==='metadata-scope'){
+      const title=page.locator('#opdetTitle'), body=page.locator('#opdetBody');
+      holdDetail=true;
+      if(width===1280) await page.evaluate(()=>{
+        const json=Response.prototype.json;
+        let reads=0, resume;
+        const held=new Promise(r=>{resume=r;});
+        window.releaseFixtureErrorBody=resume;
+        Response.prototype.json=function(){
+          if(this.headers.get('x-fixture-delay-json')&&++reads===2){
+            window.fixtureErrorBodyHeld=true;
+            return held.then(()=>json.call(this));
+          }
+          return json.call(this);
+        };
+      });
+      await page.evaluate(()=>{window.pendingFixtureDetail=openOpDetail(22);});
+      await detailHeld;
+      if(width===1280) await page.waitForFunction(()=>window.fixtureErrorBodyHeld);
+      const before=authReads;
+      await page.evaluate(()=>{
+        tg.initData='changed-metadata-proof';
+        TK='stub-b'; _deviceProof=_editorProof();
+      });
+      holdDetail=false;
+      releaseDetail();
+      if(width===1280) await page.evaluate(()=>window.releaseFixtureErrorBody());
+      await page.evaluate(()=>window.pendingFixtureDetail);
+      assert.equal(await title.textContent(),'Операция #22');
+      assert.match(await body.textContent(),/Сеанс изменился. Откройте операцию заново/);
+      assert.equal(await body.locator('#opdetJournal').count(),0);
+      assert.deepEqual(packetReads,[]);
+      assert.equal(authReads,before,'retired card re-authenticated');
+      assert.equal(await page.locator('#paywallSheet').count(),0,'retired response opened the paywall');
+      await page.evaluate(()=>openOpDetail(22));
+      assert.equal(await title.textContent(),'Название текущего сеанса · #22');
+      assert.equal(reads22,2);
+      assert.equal(writes,0);
+      assert.deepEqual(errors.filter(e=>!e.includes('Service worker is disabled')),[]);
+      console.log('verified operation metadata scope at '+width+'px');
+      await page.close();
+      continue;
+    }
     if(packets==='read-scope'){
       const journal=page.locator('#opdetJournal'), row=journal.getByRole('button',{name:/Сохранённая запись/});
       if(width===320){
@@ -248,8 +302,8 @@ try {
           await detailHeld;
           await page.evaluate(()=>{tg.initData='unaccepted-proof';});
           releaseDetail();
-          await page.getByRole('tab',{name:/^Цели/}).click();
-          await journal.getByText('Сеанс изменился. Откройте операцию заново.',{exact:true}).waitFor();
+          await page.locator('#opdetBody').getByText('Сеанс изменился. Откройте операцию заново.',{exact:true}).waitFor();
+          assert.equal(await journal.count(),0);
           assert.equal(await csv.count(),0);
           await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
           assert.equal((await page.evaluate(()=>window.fixtureExportLinks)).length,1,'unaccepted proof opened a fresh ticket');

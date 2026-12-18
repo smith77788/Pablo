@@ -79,3 +79,17 @@ def test_old_editor_journal_reads_cannot_restore_rows_or_prompt_reauth():
     assert run.returncode == 0, run.stdout + run.stderr
     for width in (320, 390, 1280):
         assert f"verified retained journal reads at {width}px" in run.stdout
+
+
+def test_old_operation_metadata_cannot_paint_or_prompt_reauth():
+    from tests.browser_env import browser_missing_reason
+    reason = browser_missing_reason()
+    if not os.getenv("CI") and reason:
+        pytest.skip(reason)
+    run = subprocess.run(["node", "deploy/scripts/check_operation_journal_dom.mjs"],
+                         cwd=ROOT, text=True, capture_output=True, check=False, timeout=55,
+                         env={**os.environ, "OP_JOURNAL_PACKETS_ONLY": "metadata-scope",
+                              "OP_JOURNAL_PACKET_WIDTH": ""})
+    assert run.returncode == 0, run.stdout + run.stderr
+    for width in (320, 390, 1280):
+        assert f"verified operation metadata scope at {width}px" in run.stdout
