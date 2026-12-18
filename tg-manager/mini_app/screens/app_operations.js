@@ -401,6 +401,21 @@ function filterOpLogAcc(id, name) {
   return filterOpLog(OPLOG_FILTER);
 }
 
+// A ticket response cannot reopen an export from a retired journal.
+function _opJournalExports(panel, scope) {
+  const run = OPDET_RUN, path = '/api/miniapp/operation/'+OPLOG_ID+'/log.csv';
+  for (const b of panel.querySelectorAll('[data-journal-csv]')) {
+    b.onclick = () => {
+      const rev = STACK_REV;
+      const active = () => !!scope?.token && !!scope.proof && scope.proof === _deviceProof && scope === _editorAuth()
+        && rev === STACK_REV && _opDetailCurrent(run) && b.isConnected && !b.closest('[hidden]');
+      if (active()) exportCSV(path+(b.dataset.journalCsv==='errors'?'?status=error':''), {
+        editorScope:scope, editorActive:active,
+      });
+    };
+  }
+}
+
 function _opLogPrune(panel) {
   const notice = panel.cloneNode(false), active = document.activeElement;
   const inside = panel.contains(active), dialog = active?.closest('dialog.oplog-review[open]');
