@@ -102,7 +102,9 @@ async def _supervise_loop(name, fn, args, restart_delay, restart_on_return,
                           alert) -> None:
     crashes = 0
     stall_restarts = 0
+    supervisor = asyncio.current_task()
     while True:
+        prior_cancels = supervisor.cancelling() if supervisor is not None else 0
         # Проход идёт в ДОЧЕРНЕЙ задаче, а не прямым await: тогда сторож
         # зависаний может снять ТОЛЬКО повисший проход (child.cancel()), не
         # трогая сам присмотр, — и присмотр поднимет сервис заново. Осматривает
@@ -148,6 +150,9 @@ async def _supervise_loop(name, fn, args, restart_delay, restart_on_return,
             await asyncio.sleep(restart_delay)
             continue
         except Exception as e:
+            if supervisor is not None and supervisor.cancelling() > prior_cancels:
+                # A cleanup error must not turn owner shutdown into a restart.
+                raise asyncio.CancelledError() from e
             log.error(
                 "Сервис %s упал: %s — перезапуск через %.0fс",
                 name, e, restart_delay, exc_info=True,
@@ -163,6 +168,9 @@ async def _supervise_loop(name, fn, args, restart_delay, restart_on_return,
             await asyncio.sleep(restart_delay)
             continue
 
+        if supervisor is not None and supervisor.cancelling() > prior_cancels:
+            # await child can return normally if the child caught cancellation.
+            raise asyncio.CancelledError()
         # Сюда попадаем ТОЛЬКО при штатном возврате. Раньше этой ветки не было,
         # и управление уходило прямо в начало while — без единого await, то есть
         # без шанса для цикла событий выполнить хоть что-то ещё.

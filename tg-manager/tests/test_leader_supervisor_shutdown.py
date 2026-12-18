@@ -132,3 +132,50 @@ def test_process_shutdown_reports_only_drained_leader_services(budget_exhausted)
                     task.exception()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("failure_after_cleanup", [False, True])
+def test_supervisor_shutdown_never_restarts_pass_that_catches_cancel(failure_after_cleanup):
+    async def scenario():
+        entered = asyncio.Event()
+        second_pass = asyncio.Event()
+        alerts = []
+        starts = 0
+
+        async def alert(*args):
+            alerts.append(args)
+
+        async def service():
+            nonlocal starts
+            starts += 1
+            if starts == 1:
+                entered.set()
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    if failure_after_cleanup:
+                        raise RuntimeError("synthetic cleanup failure") from None
+                    return
+            second_pass.set()
+            await asyncio.Event().wait()
+
+        wrapper = asyncio.create_task(ss.supervise(
+            "shutdown_swallow_probe", service, restart_delay=0,
+            restart_on_return=True, alert=alert))
+        try:
+            await asyncio.wait_for(entered.wait(), 1)
+            wrapper.cancel()
+            done, _ = await asyncio.wait({wrapper}, timeout=0.15)
+            assert wrapper in done, "shutdown remained pending after the service stopped"
+            assert wrapper.cancelled()
+            assert starts == 1
+            assert not second_pass.is_set()
+            assert alerts == []
+        finally:
+            if not wrapper.done():
+                wrapper.cancel()
+                await asyncio.wait({wrapper}, timeout=1)
+            if wrapper.done() and not wrapper.cancelled():
+                wrapper.exception()
+
+    asyncio.run(scenario())
