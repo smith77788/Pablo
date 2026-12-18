@@ -175,7 +175,7 @@ async def extract(pool: asyncpg.Pool, com: dict[str, Any], *, max_messages: int 
     return out
 
 
-async def save_candidate(pool: asyncpg.Pool, community_id: int, cand: dict[str, Any]) -> dict[str, Any]:
+async def save_candidate(pool: asyncpg.Pool | asyncpg.Connection, community_id: int, cand: dict[str, Any]) -> dict[str, Any]:
     """Кандидат → материал базы знаний с источниками и авторами."""
     from services import community_society as soc
     art = await soc.kb_save(pool, community_id, {"title": cand["title"], "body": cand["body"],
