@@ -926,6 +926,7 @@ def setup_routes(app: web.Application, pool) -> None:
                         SELECT id, step_num, status,
                                {_outcomes.sql_outcome()} AS outcome FROM operation_log
                         WHERE op_id=(SELECT id FROM owned WHERE journal_pruned IS NOT TRUE){narrowed}
+                          AND EXISTS(SELECT 1 FROM owned WHERE journal_pruned IS NOT TRUE)
                     ), matched_once AS MATERIALIZED (
                         SELECT * FROM matching
                     ), tally AS (
@@ -948,6 +949,7 @@ def setup_routes(app: web.Application, pool) -> None:
                             SELECT id FROM {scope} {page_status}
                             ORDER BY step_num,id LIMIT {lim} OFFSET {off}
                         ) k JOIN operation_log log ON log.id=k.id
+                        WHERE EXISTS(SELECT 1 FROM owned WHERE journal_pruned IS NOT TRUE)
                     ), keys AS (
                         SELECT acc_id AS id FROM page WHERE acc_id IS NOT NULL
                         UNION
