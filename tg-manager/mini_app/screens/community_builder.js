@@ -1977,7 +1977,8 @@ async function cbPaneAgents() {
         await cbPaneAgents();
       } finally {
         pane.cbKnowledgePending = false;
-        if (active()) updateSelection();
+        // The same pane may already hold a newer, valid journal selection.
+        if (pane.cbKnowledgeView?.()) updateSelection();
       }
     }
   }

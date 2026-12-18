@@ -10,7 +10,7 @@ const browser=await (await chromiumOf()).launch(LAUNCH);
 let failures=0;
 try {
 for(const [width,height,theme] of [[320,620,'dark'],[390,844,'light']]) {
-for(const mode of ['same','proof','hidden','other-view','other-render','refresh','new-refresh']) {
+for(const mode of ['same','proof','hidden','other-view','other-render','refresh','new-refresh','pending-selection']) {
  const page=await browser.newPage({viewport:{width,height},serviceWorkers:'block'});
  page.setDefaultTimeout(3500);
  const writes=[], errors=[]; let reads=0, auth=0, release;
@@ -49,6 +49,31 @@ for(const mode of ['same','proof','hidden','other-view','other-render','refresh'
  await page.getByRole('button',{name:'Выбрать видимые (до 20)'}).click();
  const body=page.locator('#cb-pane');
  await assert.doesNotReject(()=>body.getByText('Нейтральный материал').first().waitFor());
+ if(mode==='pending-selection'){
+   // Refresh the same journal while the old confirmation is still unresolved.
+   await page.evaluate(()=>{
+     window.Telegram.WebApp.showConfirm=(_,done)=>{window.curatorResolve=done;};
+     window.curatorOldApply=document.querySelector('[data-cb-knowledge-apply]');
+     window.curatorPending=window.curatorOldApply.onclick();
+     void cbAgentsFilter('proposed');
+   });
+   release();
+   await page.waitForFunction(()=>{
+     const button=document.querySelector('[data-cb-knowledge-apply]');
+     return button && button!==window.curatorOldApply;
+   });
+   const apply=body.getByRole('button',{name:'Применить выбранные'});
+   await body.locator('[data-cb-knowledge-id]').first().check();
+   assert.equal(await apply.isEnabled(),false);
+   await page.evaluate(async()=>{window.curatorResolve(false);await window.curatorPending;});
+   assert.equal(await apply.isEnabled(),true,'new selection remains disabled after old confirmation is dismissed');
+   assert.equal(await body.locator('[data-cb-knowledge-id]:checked').count(),1);
+   assert.equal(reads,2);
+   assert.deepEqual(writes,[]);
+   assert.deepEqual(errors,[]);
+   console.log('GREEN',width,mode);
+   continue;
+ }
  if(mode==='hidden')await page.evaluate(()=>document.getElementById('cb-pane').closest('.screen').classList.remove('show'));
  if(mode==='other-view')await page.evaluate(()=>{CB.tab='overview';document.getElementById('cb-pane').textContent='Другая вкладка';});
  if(mode==='other-render')await page.evaluate(()=>{document.getElementById('cb-pane').innerHTML='<div>Другая вкладка</div>';});
