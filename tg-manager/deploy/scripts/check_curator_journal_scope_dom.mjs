@@ -10,7 +10,7 @@ const browser=await (await chromiumOf()).launch(LAUNCH);
 let failures=0;
 try {
 for(const [width,height,theme] of [[320,620,'dark'],[390,844,'light']]) {
-for(const mode of ['same','proof','hidden','other-view','other-render','refresh','new-refresh','pending-selection']) {
+for(const mode of ['same','proof','hidden','return-same','return-proof','other-view','other-render','refresh','new-refresh','pending-selection']) {
  const page=await browser.newPage({viewport:{width,height},serviceWorkers:'block'});
  page.setDefaultTimeout(3500);
  const writes=[], errors=[]; let reads=0, auth=0, release;
@@ -37,6 +37,7 @@ for(const mode of ['same','proof','hidden','other-view','other-render','refresh'
   return r.fulfill({path:file,contentType:{'.html':'text/html','.js':'application/javascript','.css':'text/css'}[path.extname(file)]});
  });
  await page.addInitScript(colorScheme=>{
+  if(window!==window.top)return;
   window.__lzNoIdle=true; const n=()=>{};
   const wa={initData:'stub',initDataUnsafe:{user:{id:1,first_name:'Test'}},colorScheme,themeParams:{},
    platform:'android',version:'8.0',ready:n,expand:n,onEvent:n,offEvent:n,setHeaderColor:n,setBackgroundColor:n,setBottomBarColor:n,
@@ -69,6 +70,38 @@ for(const mode of ['same','proof','hidden','other-view','other-render','refresh'
    assert.equal(await apply.isEnabled(),true,'new selection remains disabled after old confirmation is dismissed');
    assert.equal(await body.locator('[data-cb-knowledge-id]:checked').count(),1);
    assert.equal(reads,2);
+   assert.deepEqual(writes,[]);
+   assert.deepEqual(errors,[]);
+   console.log('GREEN',width,mode);
+   continue;
+ }
+ if(mode.startsWith('return-')){
+   const focusEvents=await page.evaluate(async mode=>{
+     let focus=0;
+     window.addEventListener('focus',()=>focus++);
+     push('s-ops');
+     assertCovered();
+     if(mode==='return-proof')Telegram.WebApp.initData='new-synthetic-proof';
+     back();
+     if(!document.getElementById('s-cbc').classList.contains('show'))throw Error('Back did not return to curator');
+     await new Promise(r=>requestAnimationFrame(r));
+     return focus;
+     function assertCovered(){
+       if(document.getElementById('s-cbc').classList.contains('show'))throw Error('Curator was not covered');
+     }
+   },mode);
+   assert.equal(focusEvents,0);
+   const applying=body.getByRole('button',{name:'Применить выбранные'});
+   if(mode==='return-proof'){
+     assert.equal(await body.getByText('Нейтральный материал').count(),0,'Back revealed a previous-proof journal');
+     assert.equal(await applying.count(),0);
+     assert.match(await body.innerText(),/Сеанс изменился/);
+   } else {
+     assert.equal(await body.getByText('Нейтральный материал').count(),2);
+     assert.equal(await applying.isEnabled(),true);
+     assert.equal(await body.locator('[data-cb-knowledge-id]:checked').count(),2);
+   }
+   assert.equal(reads,1);
    assert.deepEqual(writes,[]);
    assert.deepEqual(errors,[]);
    console.log('GREEN',width,mode);

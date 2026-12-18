@@ -1907,6 +1907,10 @@ async function cbPaneAgents() {
   };
   for (const event of ['focus', 'pageshow', 'storage']) window.addEventListener(event, retire, {signal: watch.signal});
   document.addEventListener('visibilitychange', retire, {signal: watch.signal});
+  // In-app Back reveals this screen without moving window focus.
+  const reveal = new MutationObserver(retire);
+  reveal.observe(pane.closest('.screen'), {attributes:true, attributeFilter:['class']});
+  watch.signal.addEventListener('abort', () => reveal.disconnect(), {once:true});
   const selectAll = pane.querySelector('[data-cb-knowledge-all]');
   const apply = pane.querySelector('[data-cb-knowledge-apply]');
   if (selectAll) selectAll.onclick = () => { if (active()) cbKnowledgeSelect(1); };
