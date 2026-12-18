@@ -37,6 +37,59 @@ def esc(text: object, limit: int = 300) -> str:
     return html.escape(str(text)[:limit])
 
 
+def format_protective_alert(fresh: list, *, delivery_counters: frozenset,
+                            availability_counters: frozenset) -> str:
+    """Сбой обслуживания отделён от подтверждённого сбоя защитной записи.
+
+    Неизвестный счётчик остаётся в консервативной категории записи; один
+    таймаут сторожа не доказывает недоступность Postgres или повтор действия.
+    """
+    from bot.utils.fmt import plural
+
+    maintenance_counter = "infragram_maintenance_step_failures_total"
+    delivery_items = [f for f in fresh if f[0] in delivery_counters]
+    avail_items = [f for f in fresh if f[0] in availability_counters]
+    maintenance_items = [f for f in fresh if f[0] == maintenance_counter]
+    db_items = [f for f in fresh if f[0] not in delivery_counters
+                and f[0] not in availability_counters and f[0] != maintenance_counter]
+    if db_items:
+        title = "⚠️ <b>Защита не записалась</b>\n"
+    elif avail_items:
+        title = "⚠️ <b>База не отвечала</b>\n"
+    elif maintenance_items:
+        title = "⚠️ <b>Сбой обслуживания</b>\n"
+    else:
+        title = "⚠️ <b>Сообщение не доставлено</b>\n"
+    lines = [title]
+    for _name, what, delta in db_items + avail_items + maintenance_items + delivery_items:
+        lines.append(f"• {what} — {int(delta)} {plural(int(delta), 'раз', 'раза', 'раз')}")
+    if db_items:
+        lines.append(
+            "\n<i>Запись, которая не даёт сделать действие второй раз, не легла "
+            "в базу (скорее всего, Postgres был недоступен). Повтор таких "
+            "операций может сделать реальное действие дважды — проверьте базу, "
+            "прежде чем повторять.</i>")
+    if avail_items:
+        lines.append(
+            "\n<i>Postgres долго не отвечал. Действия из-за этого не "
+            "удваиваются: очередь разбирал не больше чем один процесс, а темп "
+            "флота ждал базу в памяти. Проверьте доступность базы.</i>")
+    if maintenance_items:
+        lines.append(
+            "\n<i>Один из шагов обслуживания не завершился. Остальные шаги "
+            "выполняются независимо. Сам сбой обслуживания не "
+            "подтверждает потерю защитной записи или повтор действия; "
+            "причину нужно проверить по журналу воркера.</i>")
+    if delivery_items:
+        lines.append(
+            "\n<i>Telegram не принял сообщение с отчётом и после повторных "
+            "попыток — очередь доставки повторяла его до суток (сеть, "
+            "перегрузка или лимит Telegram). Сама операция при этом "
+            "выполнена и её итог записан — повторять её не нужно, результат "
+            "виден в карточке операции.</i>")
+    return "\n".join(lines)
+
+
 async def alert_admins(pool, bot, key: str, text: str,
                        repeat_s: int = DEFAULT_REPEAT_S) -> int:
     """Отправить `text` админам платформы. Возвращает, скольким ушло."""

@@ -371,7 +371,7 @@ async def _maintenance_step(name: str, step) -> None:
     except asyncio.CancelledError:
         raise
     except Exception as e:
-        log.exception("op_worker: шаг обслуживания %s упал: %s", name, e)
+        log.exception("op_worker: шаг обслуживания %s упал (%s): %s", name, type(e).__name__, e)
         _reliability_metric("infragram_maintenance_step_failures_total", where=name)
 
 
@@ -4710,12 +4710,11 @@ _SKIP_HEALTH_OWNER_INTENT = " AND NOT (" + _STALE_HEALTH_OWNER_INTENT + ")"
 
 
 async def _park_stale_health_owner_intent(pool, filter_sql: str, *args) -> None:
-    # Scoped literals only. A locked request can wait, but must not stall
-    # unrelated repairs. A failed parking pass never licenses legacy requeue.
+    from services.health_owner_intent import execute_parking
     sql = _PARK_STALE_HEALTH_SQL + " AND " + filter_sql + " FOR UPDATE SKIP LOCKED)"
     await _maintenance_step(
         "park_stale_health_owner_intent",
-        lambda: asyncio.wait_for(pool.execute(sql, *args), timeout=3.0),
+        lambda: execute_parking(pool, sql, *args),
     )
 
 
@@ -5797,8 +5796,8 @@ _PROTECTIVE_FAILURE_COUNTERS = {
         "(запись охлаждения или паузы не прошла): аккаунт остаётся активным и "
         "может уйти в следующую массовую операцию — отключите его вручную",
     "infragram_maintenance_step_failures_total":
-        "сторож воркера падает: сброс зависших операций, уборка занятых "
-        "аккаунтов или оповещения могли не сработать",
+        "шаг обслуживания воркера не завершился: проверка зависших операций, "
+        "занятых аккаунтов или оповещения могли отложиться",
     "infragram_broadcast_stop_write_failures_total":
         "остановка рассылки — не записалась в базу: после перезапуска "
         "процесса остановленная рассылка может продолжить уходить людям",
@@ -5941,44 +5940,12 @@ _AVAILABILITY_FAILURE_COUNTERS = frozenset({
 
 
 def _protective_alert_text(fresh: list) -> str:
-    """Текст тревоги о сбое защиты. ЧИСТАЯ: на входе (name, what, delta).
+    """Сформировать тревогу по фактическому виду сбоя, сохраняя общий вход."""
+    from services.platform_alert import format_protective_alert
 
-    Заголовок и пояснение зависят от того, ЧТО сломалось: запись в базу
-    (риск сделать действие дважды) или доставка сообщения (риск только в том,
-    что владелец не узнал итог).
-    """
-    delivery_items = [f for f in fresh if f[0] in _DELIVERY_FAILURE_COUNTERS]
-    avail_items = [f for f in fresh if f[0] in _AVAILABILITY_FAILURE_COUNTERS]
-    db_items = [f for f in fresh if f[0] not in _DELIVERY_FAILURE_COUNTERS
-                and f[0] not in _AVAILABILITY_FAILURE_COUNTERS]
-    if db_items:
-        title = "⚠️ <b>Защита не записалась</b>\n"
-    elif avail_items:
-        title = "⚠️ <b>База не отвечала</b>\n"
-    else:
-        title = "⚠️ <b>Сообщение не доставлено</b>\n"
-    lines = [title]
-    for _name, what, delta in db_items + avail_items + delivery_items:
-        lines.append(f"• {what} — {int(delta)} {plural(int(delta), 'раз', 'раза', 'раз')}")
-    if db_items:
-        lines.append(
-            "\n<i>Запись, которая не даёт сделать действие второй раз, не легла "
-            "в базу (скорее всего, Postgres был недоступен). Повтор таких "
-            "операций может сделать реальное действие дважды — проверьте базу, "
-            "прежде чем повторять.</i>")
-    if avail_items:
-        lines.append(
-            "\n<i>Postgres долго не отвечал. Действия из-за этого не "
-            "удваиваются: очередь разбирал не больше чем один процесс, а темп "
-            "флота ждал базу в памяти. Проверьте доступность базы.</i>")
-    if delivery_items:
-        lines.append(
-            "\n<i>Telegram не принял сообщение с отчётом и после повторных "
-            "попыток — очередь доставки повторяла его до суток (сеть, "
-            "перегрузка или лимит Telegram). Сама операция при этом "
-            "выполнена и её итог записан — повторять её не нужно, результат "
-            "виден в карточке операции.</i>")
-    return "\n".join(lines)
+    return format_protective_alert(
+        fresh, delivery_counters=_DELIVERY_FAILURE_COUNTERS,
+        availability_counters=_AVAILABILITY_FAILURE_COUNTERS)
 
 
 def _counter_total(counters: dict, name: str) -> float:
