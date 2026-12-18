@@ -227,14 +227,30 @@ try {
       await page.evaluate(()=>saveBotSettings());
       assert.equal(posts.length,beforeWrites+1);
       assert.equal(reads,priorReads,'неподтверждённый ответ не выдаётся за успешный перечитанный снимок');
+      const beforeRefresh=await page.evaluate(()=>BOT_SETTINGS.sequence);
       await dialog.getByRole('button',{name:'Обновить'}).click(); await ready(); await reply(true);
-      await page.waitForFunction(()=>document.querySelector('#botSetting_0')?.value==='Нужна сверка');
+      // The old input already contains this value. Wait for the new form and its read.
+      await page.waitForFunction(sequence=>BOT_SETTINGS.sequence>sequence &&
+        document.querySelector('#botSetting_0')?.value==='Нужна сверка' &&
+        !BOT_SETTINGS.unconfirmed, beforeRefresh);
+      assert.equal(reads,priorReads+1);
       await text.fill('Валидная правка');
     }
     receipt=null;
-    const start=posts.length;
-    await save.click(); await ready(); await reply(true); await awaitPosts(start+1);
-    await page.waitForFunction(()=>document.querySelector('#botSetting_0')?.value==='Валидная правка'&&document.querySelector('#botSettingsSave').disabled);
+    const start=posts.length, readsBeforeSave=reads;
+    await save.click(); await ready();
+    // Disabled Save and the draft text are both visible before the receipt.
+    held=true;
+    await reply(true); await awaitPosts(start+1);
+    assert.equal(await text.inputValue(),'Валидная правка');
+    assert.equal(await save.isDisabled(),true);
+    assert.equal(reads,readsBeforeSave,'no refresh before the save response');
+    held=false; pending.shift()();
+    // Sample the completed save and its one reconciliation read, not the draft.
+    await page.waitForFunction(()=>!BOT_SETTINGS.saving.size);
+    assert.equal(reads,readsBeforeSave+1,'an exact save receipt refreshes the owned dialog once');
+    assert.equal(await text.inputValue(),'Валидная правка');
+    assert.equal(await save.isDisabled(),true);
     const readsBeforeNav=reads, writesBeforeNav=posts.length;
     await page.evaluate(()=>goTab('home'));
     assert.equal(await dialog.isVisible(),false);
