@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 
-def main_cleanup(pool, http, session, calls):
+def main_cleanup(pool, http, session, calls, *, phase_actions=None):
     source = Path(__file__).resolve().parents[1] / "main.py"
     tree = ast.parse(source.read_text(encoding="utf-8"))
     main = next(node for node in tree.body if isinstance(node, ast.AsyncFunctionDef) and node.name == "main")
@@ -17,14 +17,20 @@ def main_cleanup(pool, http, session, calls):
                          and ast.unparse(part.body[0]).startswith("await op_worker.shutdown(")
                          for part in node.finalbody))
 
+    async def phase(name):
+        calls.append(name)
+        action = (phase_actions or {}).get(name)
+        if action is not None:
+            await action()
+
     async def worker(*_args, **_kwargs):
-        calls.append("worker")
+        await phase("worker")
 
     async def background(*_args, **_kwargs):
-        calls.append("background")
+        await phase("background")
 
     async def drain(*_args, **_kwargs):
-        calls.append("drain")
+        await phase("drain")
 
     ns = dict(pool=pool, http=http, bot=SimpleNamespace(session=session), asyncio=asyncio,
               op_worker=SimpleNamespace(shutdown=worker), _stop_background_loops=background,
@@ -90,6 +96,71 @@ def test_external_cancellation_of_pool_close_still_closes_http_and_session():
         ))
         try:
             await asyncio.wait_for(in_pool.wait(), 1)
+            task.cancel()
+            done, _ = await asyncio.wait({task}, timeout=1)
+            assert task in done and task.cancelled()
+            assert calls == ["worker", "background", "drain", "pool", "http", "session"]
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.wait({task}, timeout=1)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("phase_name", ["worker", "background", "drain"])
+def test_cancelled_cleanup_phase_does_not_skip_other_phases(phase_name, caplog):
+    calls = []
+    cancelled = asyncio.CancelledError("first cleanup cancellation")
+
+    async def cancel_phase():
+        raise cancelled
+
+    def resource(name):
+        async def close():
+            calls.append(name)
+            if name == "http":
+                raise OSError("synthetic resource failure")
+        return SimpleNamespace(close=close)
+
+    cleanup = main_cleanup(resource("pool"), resource("http"), resource("session"), calls,
+                           phase_actions={phase_name: cancel_phase})
+    with pytest.raises(asyncio.CancelledError) as caught:
+        asyncio.run(cleanup)
+    assert caught.value is cancelled
+    assert calls == ["worker", "background", "drain", "pool", "http", "session"]
+    assert "OSError" in caplog.text
+    assert "synthetic resource failure" not in caplog.text
+
+
+def test_second_direct_task_cancel_during_cleanup_preserves_the_rest_of_shutdown():
+    async def scenario():
+        calls = []
+        started = asyncio.Event()
+        in_background = asyncio.Event()
+
+        async def background():
+            in_background.set()
+            await asyncio.Event().wait()
+
+        def resource(name):
+            async def close():
+                calls.append(name)
+            return SimpleNamespace(close=close)
+
+        async def owner():
+            try:
+                started.set()
+                await asyncio.Event().wait()
+            finally:
+                await main_cleanup(resource("pool"), resource("http"), resource("session"), calls,
+                                   phase_actions={"background": background})
+
+        task = asyncio.create_task(owner())
+        try:
+            await asyncio.wait_for(started.wait(), 1)
+            task.cancel()
+            await asyncio.wait_for(in_background.wait(), 1)
             task.cancel()
             done, _ = await asyncio.wait({task}, timeout=1)
             assert task in done and task.cancelled()
