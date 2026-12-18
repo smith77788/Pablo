@@ -167,6 +167,10 @@ async function loadMoreBots(wasFocused = false) {
 }
 
 function onBotSearch(v) {
+  handleBotSearch(v);
+}
+
+function handleBotSearch(v) {
   const previous = _botListScope, scope = _botListSession();
   if (!scope || previous && previous !== scope) return;
   BOT_SEARCH = (v||'').trim().toLowerCase();
