@@ -13,7 +13,7 @@ try {
     'from services.miniapp_lazy import build_dir; import sys; build_dir(sys.argv[2], sys.argv[1])', output, process.env.OP_VIEW_SOURCE || "mini_app"]);
   browser = await (await chromiumOf()).launch(LAUNCH);
   const packets=process.env.OP_JOURNAL_PACKETS_ONLY;
-  const sizes=packets?[[320,'dark'],[390,'light']].filter(([w])=>!process.env.OP_JOURNAL_PACKET_WIDTH||String(w)===process.env.OP_JOURNAL_PACKET_WIDTH):[320,390,1280].flatMap(w=>['dark','light'].map(theme=>[w,theme]));
+  const sizes=packets?(packets==='retention'?[[320,'dark'],[390,'light'],[1280,'dark']]:[[320,'dark'],[390,'light']]).filter(([w])=>!process.env.OP_JOURNAL_PACKET_WIDTH||String(w)===process.env.OP_JOURNAL_PACKET_WIDTH):[320,390,1280].flatMap(w=>['dark','light'].map(theme=>[w,theme]));
   for (const [width, theme] of sizes) {
     const page = await browser.newPage({viewport:{width, height:844}, serviceWorkers:'block'});
     const errors = [];
@@ -62,6 +62,17 @@ try {
             if(packets&&id===22){
               const off=Number(url.searchParams.get('offset'));
               packetReads.push([q,off]);
+              if(packets==='retention'){
+                const ordinary={target:'Сохранённая запись',status:'error',message:'Синтетическая причина'};
+                if(width===1280 || q==='истёкший срез')
+                  return route.fulfill({json:{logs:[{...ordinary,target:'Остаток старого журнала'}],
+                    total:1,counts:{error:1},journal_pruned:true,page:{offset:off,has_more:false}}});
+                if(off){
+                  gotFilter();await blockedFilter;
+                  return route.fulfill({json:{logs:[],total:0,counts:{},journal_pruned:true,page:{offset:off,has_more:false}}});
+                }
+                return route.fulfill({json:{logs:[ordinary],total:3,counts:{error:3},journal_pruned:false,page:{offset:0,has_more:true}}});
+              }
               if(q==='нет совпадений'){
                 if(++filters===1)return route.fulfill({json:{total:0,counts:{}}});
                 if(filters===2)return route.fulfill({json:{logs:[null],total:1}});
@@ -118,6 +129,44 @@ try {
       await page.evaluate(()=>openOpDetail(22));
       const review=page.locator('#opdetBody');
       await page.getByRole('tab',{name:/^Цели/}).click();
+      if(packets==='retention'){
+        const journal=review.locator('#opdetJournal');
+        const notice=journal.getByText('Срок хранения журнала истёк.',{exact:true});
+        if(width!==1280){
+          const row=journal.getByRole('button',{name:/Сохранённая запись/});
+          await row.waitFor();
+          const csv=journal.getByRole('button',{name:/Журнал CSV/});
+          await csv.waitFor();
+          if(width===320){
+            await journal.getByRole('button',{name:/Загрузить ещё/}).click();
+            await filterOnWire;
+            await row.click();
+            await page.getByRole('dialog').getByRole('heading',{name:'Сохранённая запись'}).waitFor();
+            resumeFilter();
+          } else {
+            await journal.getByRole('textbox',{name:'Поиск по логу операции'}).fill('истёкший срез');
+          }
+        }
+        await notice.waitFor({timeout:2300});
+        await page.locator('dialog.oplog-review').waitFor({state:'detached'});
+        if(width!==1280) await page.waitForFunction(()=>document.activeElement===document.querySelector('#opdetJournal [role="status"]'));
+        assert.equal(await journal.getByRole('button').count(),0);
+        assert.equal(await journal.getByRole('textbox').count(),0);
+        assert.equal(await journal.getByText('Сохранённая запись',{exact:false}).count(),0);
+        assert.equal(await journal.getByText('Остаток старого журнала',{exact:false}).count(),0);
+        const overviewNote=review.locator('#opdetReview');
+        assert.match(await overviewNote.textContent(),/Причины больше недоступны/);
+        assert.equal(await overviewNote.getByRole('button').count(),0);
+        const seenBefore=packetReads.length;
+        await page.evaluate(async()=>{await filterOpLog('error');await loadMoreOpLog();});
+        assert.equal(packetReads.length,seenBefore);
+        assert.equal(writes,0);
+        assert.ok(await review.evaluate(e=>e.scrollWidth<=e.clientWidth+1));
+        assert.deepEqual(errors.filter(e=>!e.includes('Service worker is disabled')),[]);
+        console.log('verified retention at '+width+'px');
+        await page.close();
+        continue;
+      }
       await review.getByText('Сохранённая запись',{exact:true}).waitFor();
       if(packets==='page'||packets==='both'){
         await review.getByRole('button',{name:/Загрузить ещё/}).click();

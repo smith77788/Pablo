@@ -401,6 +401,32 @@ function filterOpLogAcc(id, name) {
   return filterOpLog(OPLOG_FILTER);
 }
 
+function _opLogPrune(panel) {
+  const notice = panel.cloneNode(false), active = document.activeElement;
+  const inside = panel.contains(active), dialog = active?.closest('dialog.oplog-review[open]');
+  const focus = () => {
+    if (notice.isConnected && notice.closest('.screen.show') && !notice.closest('[hidden]')) {
+      notice.firstElementChild.focus();
+    }
+  };
+  dialog?.addEventListener('close', focus, {once:true});
+  ++OPLOG_REV;
+  clearTimeout(OPLOG_T);
+  OPLOG_ROWS = []; OPLOG_COUNTS = {};
+  OPLOG_TOTAL = OPLOG_ACC = 0;
+  OPLOG_Q = OPLOG_FILTER = OPLOG_ACC_NAME = '';
+  OPLOG_LOADING = false;
+  OPLOG_READ_INITIAL.delete(panel);
+  notice.innerHTML = '<div class="field-note" role="status" tabindex="-1">Срок хранения журнала истёк.</div>';
+  panel.replaceWith(notice);
+  const review = document.getElementById('opdetReview');
+  if (review) {
+    review.textContent = 'Причины больше недоступны: срок хранения журнала истёк.';
+    review.hidden = false;
+  }
+  if (!dialog && inside) focus();
+}
+
 async function loadMoreOpLog() {
   if (OPLOG_LOADING || !OPLOG_ROWS.length || OPLOG_ROWS.length >= _opLogShownTotal()) return;
   const run = OPDET_RUN, rev = OPLOG_REV;
@@ -415,6 +441,7 @@ async function loadMoreOpLog() {
     const d = await api(_opLogQuery(offset));
     if (!retained()) return;
     _checkOpLogPacket(d, offset);
+    if (d.journal_pruned === true) return _opLogPrune(panel);
     d.logs.forEach(r => OPLOG_ROWS.push(r));
     if (d.total != null) OPLOG_TOTAL = d.total;
     if (d.counts) OPLOG_COUNTS = d.counts;
@@ -1680,6 +1707,7 @@ async function filterOpLog(status) {
     const d = await api(_opLogQuery(0));
     if (!retained()) return;
     _checkOpLogPacket(d, 0);
+    if (d.journal_pruned === true) return _opLogPrune(panel);
     OPLOG_ROWS = d.logs;
     OPLOG_TOTAL = d.total ?? OPLOG_ROWS.length;
     OPLOG_COUNTS = d.counts || {};

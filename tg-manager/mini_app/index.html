@@ -14743,7 +14743,8 @@ async function openOpDetail(opId) {
         return;
       }
       if (!retained()) return;
-      if (logs.logs.length || !logs.journal_pruned && (OPLOG_Q || OPLOG_FILTER || OPLOG_ACC)) {
+      if (logs.journal_pruned === true) return _opLogPrune(panel);
+      if (logs.logs.length || OPLOG_Q || OPLOG_FILTER || OPLOG_ACC) {
         OPLOG_ROWS = logs.logs.slice();
         OPLOG_TOTAL = (logs.total != null) ? logs.total : OPLOG_ROWS.length;
         OPLOG_COUNTS = logs.counts || {};
@@ -14758,7 +14759,7 @@ async function openOpDetail(opId) {
           <div class="lst-more" id="oplogMore"></div>`);
         renderOpLog();
       } else {
-        txt('opdetJournal', '<div class="field-note">'+(logs.journal_pruned?'Срок хранения журнала истёк.':o.op_type==='reclassify_channels'
+        txt('opdetJournal', '<div class="field-note">'+(o.op_type==='reclassify_channels'
           ?'По отдельным целям записей нет. Общий итог — во вкладке «Обзор».'
           :'В журнале пока нет записей.')+'</div>');
       }
