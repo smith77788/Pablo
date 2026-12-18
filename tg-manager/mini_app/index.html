@@ -14440,11 +14440,6 @@ let OPDET_STOP = null, OPDET_OK_AT = 0, OPDET_RUN = 0;
 let OPDET_TAB = 'overview', OPDET_TAB_OP = null, OPDET_SCREEN = null, OPDET_MENU = null,
     _odkSideRows = null, _odkSideAt = 0;
 function _opDetailCurrent(run) { return run === OPDET_RUN && STACK.at(-1) === 's-opdetail'; }
-function _opJournalRetained(run, panel) {
-  // Requests started from this journal may finish under a child screen.
-  // Keep their result for Back, but never write into a replaced/closed card.
-  return run === OPDET_RUN && panel?.isConnected && STACK.includes('s-opdetail');
-}
 function _opDetWatch(o) {
   OPDET_STOP?.();
   OPDET_OK_AT = Date.now();
@@ -14576,7 +14571,7 @@ async function openOpDetail(opId) {
     // Экран перерисовывается сам, когда операция завершается. Сбрасывать срез
     // и поиск при этом нельзя: человек смотрел неудачные цели, а список молча
     // показывал бы снова все.
-    const _sameOp = String(OPLOG_ID) === String(o.id);
+    const _sameOp = _opJournalSameScope(scope) && String(OPLOG_ID) === String(o.id);
     OPLOG_ID = o.id;
     if (!_sameOp) { OPLOG_FILTER = ''; OPLOG_Q = ''; OPLOG_ACC = 0; OPLOG_ACC_NAME = ''; }
     OPLOG_ROWS = []; OPLOG_TOTAL = 0; OPLOG_COUNTS = {}; OPLOG_LOADING = false;
@@ -14718,7 +14713,7 @@ async function openOpDetail(opId) {
     }
     if (geoCounters) _opGeoCountersMount(o.id,run);
     _opDetWatch(o);
-    OPLOG_READ_INITIAL.set(document.getElementById('opdetJournal'), readJournal);
+    _opJournalBind(document.getElementById('opdetJournal'), run, scope, readJournal);
     await readJournal();
 
     async function readJournal() {
@@ -14730,7 +14725,7 @@ async function openOpDetail(opId) {
       txt('opdetJournal', '<div class="field-note" role="status">Загружаем журнал…</div>');
       let logs;
       try {
-        logs = await api(_opLogQuery(0));
+        logs = await api(_opLogQuery(0), {editorScope:scope, editorActive:retained});
         _checkOpLogPacket(logs, 0);
       } catch (err) {
         if (!retained()) return;
@@ -14771,14 +14766,14 @@ async function openOpDetail(opId) {
     async function drawReview(packet, error) {
       if (_opIsLive(o)) return;
       const scoped = Boolean(OPLOG_Q || OPLOG_ACC);
-      const reviewRev = OPLOG_REV, token = TK, panel = document.getElementById('opdetJournal');
+      const reviewRev = OPLOG_REV, panel = document.getElementById('opdetJournal');
       try {
         const {renderOperationReview} = await import('/miniapp/operation_review.js');
-        if (!_opJournalRetained(run, panel) || token !== TK || reviewRev !== OPLOG_REV) return;
+        if (!_opJournalRetained(run, panel) || reviewRev !== OPLOG_REV) return;
         renderOperationReview(document.getElementById('opdetReview'), {
           packet, error, scoped, terminalIssue: ['failed','partial'].includes(o.status),
         }, async key => {
-          if (!_opDetailCurrent(run) || token !== TK) return;
+          if (!_opDetailCurrent(run) || !_opJournalRetained(run, panel)) return;
           const focus = () => {
             const heading = document.getElementById('oplogSec') || document.getElementById('opdetJournal');
             heading.tabIndex = -1;
@@ -14793,7 +14788,7 @@ async function openOpDetail(opId) {
           if (search) search.value = '';
           const pending = filterOpLog(key);
           await pending;
-          if (_opDetailCurrent(run) && token === TK && OPLOG_FILTER === key && !OPLOG_Q && !OPLOG_ACC) focus();
+          if (_opJournalRetained(run, panel) && _opDetailCurrent(run) && OPLOG_FILTER === key && !OPLOG_Q && !OPLOG_ACC) focus();
         });
       } catch (_) {}
     }

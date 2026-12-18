@@ -177,8 +177,8 @@ def test_stopped_publication_card_and_banner_offer_project_instead_of_retry():
 const assert = require('node:assert/strict');
 const elements = {};
 const banner = {classList:{add(){}}, style:{}};
-const document = {getElementById: () => banner};
-const window = {};
+const document = {getElementById: () => banner, addEventListener(){}};
+const window = {addEventListener(){}};
 const txt = (id, value) => { elements[id] = value; };
 const push = screen => { STACK[0] = screen; };
 const esc = value => String(value).replace(/</g, '&lt;');
@@ -199,6 +199,8 @@ let OPLOG_T, OPLOG_ACC, OPLOG_ACC_NAME, OPLOG_TOTAL, OPLOG_COUNTS, OPLOG_LOADING
 const TK = 'synthetic';
 const auth = Object.freeze({token:TK, proof:'synthetic-proof'});
 const _editorAuth = () => auth;
+const _deviceProof = auth.proof;
+let _opJournalView;
 const errRu = error => String(error), retryCall = () => '', errHtml = String;
 let openedProject;
 const openNetworkBuilder = id => { openedProject = id; };
@@ -236,7 +238,7 @@ const api = async path => path === '/log' ? {logs: []} : result;
         "showOpComplete", "_opLifeBadge", "_opIsLive", "_opClock", "_opNowLine",
         "_opDetLiveHtml", "_opDetControlsHtml", "_opDetExecutorsHtml",
         "_opDetWatch", "_opLastEventHtml", "_opDetailCurrent", "_opSnapshotStamp",
-        "_opJournalRetained",
+        "_opJournalRetained", "_opJournalSameScope", "_opJournalRetire", "_opJournalBind",
         "_opSnapshotTiming", "_opDetTime", "_opQueueScope", "_opDetActiveWait",
         "_opGeoCountersAllowed", "_opDetProgressStates"))
     subprocess.run([node, "-"], input=source + "\n" + script, text=True, check=True)

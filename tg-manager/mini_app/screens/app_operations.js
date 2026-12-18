@@ -384,11 +384,12 @@ function onOpLogSearch(v) {
 // стало) или полная причина ошибки оставались недоступны.
 async function openOpLogRow(i) {
   const l = OPLOG_ROWS[i], run = OPDET_RUN;
-  if (!l) return;
+  const panel = document.getElementById('opdetJournal');
+  if (!l || !_opJournalRetained(run, panel)) return;
   try {
     const {showOperationLogRow} = await import('/miniapp/operation_log_row.js');
-    if (_opDetailCurrent(run) && OPLOG_ROWS[i] === l) showOperationLogRow(l, i, OPLOG_ROWS, _opLogBadge, _opLogStRu);
-  } catch(e) { if (_opDetailCurrent(run)) toast(errRu(e)); }
+    if (_opJournalRetained(run, panel) && _opDetailCurrent(run) && OPLOG_ROWS[i] === l) showOperationLogRow(l, i, OPLOG_ROWS, _opLogBadge, _opLogStRu);
+  } catch(e) { if (_opJournalRetained(run, panel) && _opDetailCurrent(run)) toast(errRu(e)); }
 }
 
 // Строки одного аккаунта: из итога исполнителя («ошибок 40») к самим целям
@@ -407,8 +408,8 @@ function _opJournalExports(panel, scope) {
   for (const b of panel.querySelectorAll('[data-journal-csv]')) {
     b.onclick = () => {
       const rev = STACK_REV;
-      const active = () => !!scope?.token && !!scope.proof && scope.proof === _deviceProof && scope === _editorAuth()
-        && rev === STACK_REV && _opDetailCurrent(run) && b.isConnected && !b.closest('[hidden]');
+      const active = () => _opJournalRetained(run, panel) && !!scope?.token && !!scope.proof
+        && scope.proof === _deviceProof && scope === _editorAuth() && rev === STACK_REV && _opDetailCurrent(run) && b.isConnected && !b.closest('[hidden]');
       if (active()) exportCSV(path+(b.dataset.journalCsv==='errors'?'?status=error':''), {
         editorScope:scope, editorActive:active,
       });
@@ -453,7 +454,7 @@ async function loadMoreOpLog() {
   if (box) box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
     const offset = OPLOG_ROWS.length;
-    const d = await api(_opLogQuery(offset));
+    const d = await api(_opLogQuery(offset), {editorScope:_opJournalView.scope, editorActive:retained});
     if (!retained()) return;
     _checkOpLogPacket(d, offset);
     if (d.journal_pruned === true) return _opLogPrune(panel);
@@ -1719,7 +1720,7 @@ async function filterOpLog(status) {
   OPLOG_ROWS = [];
   _opLogPendingSlice(el);
   try {
-    const d = await api(_opLogQuery(0));
+    const d = await api(_opLogQuery(0), {editorScope:_opJournalView.scope, editorActive:retained});
     if (!retained()) return;
     _checkOpLogPacket(d, 0);
     if (d.journal_pruned === true) return _opLogPrune(panel);

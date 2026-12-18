@@ -13,7 +13,7 @@ try {
     'from services.miniapp_lazy import build_dir; import sys; build_dir(sys.argv[2], sys.argv[1])', output, process.env.OP_VIEW_SOURCE || "mini_app"]);
   browser = await (await chromiumOf()).launch(LAUNCH);
   const packets=process.env.OP_JOURNAL_PACKETS_ONLY;
-  const sizes=packets?((packets.startsWith('retention')||packets==='export-scope')?[[320,'dark'],[390,'light'],[1280,'dark']]:[[320,'dark'],[390,'light']]).filter(([w])=>!process.env.OP_JOURNAL_PACKET_WIDTH||String(w)===process.env.OP_JOURNAL_PACKET_WIDTH):[320,390,1280].flatMap(w=>['dark','light'].map(theme=>[w,theme]));
+  const sizes=packets?((packets.startsWith('retention')||['export-scope','read-scope'].includes(packets))?[[320,'dark'],[390,'light'],[1280,'dark']]:[[320,'dark'],[390,'light']]).filter(([w])=>!process.env.OP_JOURNAL_PACKET_WIDTH||String(w)===process.env.OP_JOURNAL_PACKET_WIDTH):[320,390,1280].flatMap(w=>['dark','light'].map(theme=>[w,theme]));
   for (const [width, theme] of sizes) {
     const page = await browser.newPage({viewport:{width, height:844}, serviceWorkers:'block'});
     const errors = [];
@@ -21,7 +21,8 @@ try {
     page.on('pageerror', error => errors.push(error.message));
 
     const base=process.env.OP_VIEW_BASE === '1';
-    let mode='', reads22=0, writes=0;
+    let mode='', reads22=0, writes=0, authReads=0;
+    let holdJournal=false;
     const packetReads=[];
     let pages=0, filters=0, tickets=0, releaseTicket, gotTicket;
     const ticketHeld=new Promise(r=>{gotTicket=r});
@@ -50,7 +51,7 @@ try {
           if(++tickets===2){gotTicket();await ticketRelease;}
           return route.fulfill({json:{ticket:'test-only-'+tickets}});
         }
-        if(p==='/api/miniapp/auth')return route.fulfill({json:{token:'stub-a',user_id:1}});
+        if(p==='/api/miniapp/auth'){authReads++;return route.fulfill({json:{token:'stub-a',user_id:1}});}
         if(p.endsWith('/operation/'+exact)) return route.fulfill({json:{id:Number(exact),operation_id:exact,label:'Точный журнал',status:'done',op_type:'test'}});
         if(p.endsWith('/operation/'+exact+'/log')) return route.fulfill({json:{logs:[{id:23,target:'Точный адрес',status:'ok'}],total:1}});
         const m=p.match(/operation\/(11|22)(\/log)?$/);
@@ -76,6 +77,17 @@ try {
             if(packets&&id===22){
               const off=Number(url.searchParams.get('offset'));
               packetReads.push([q,off]);
+              if(packets==='read-scope'){
+                if(holdJournal){
+                  gotFilter(); await blockedFilter;
+                  if(width===390) return route.fulfill({status:401,json:{error:'Старая авторизация'}});
+                  return route.fulfill({json:{logs:[{id:77,target:'Запись старого сеанса',status:'error'}],
+                    total:3,counts:{error:3},page:{offset:off,has_more:off===0}}});
+                }
+                const later=req.headers().authorization==='Bearer stub-b';
+                return route.fulfill({json:{logs:[{id:33,target:later?'Запись текущего сеанса':'Сохранённая запись',
+                  status:'error'}],total:later?1:3,counts:{error:later?1:3},page:{offset:off,has_more:!later}}});
+              }
               if(packets==='retention'){
                 const ordinary={target:'Сохранённая запись',status:'error',message:'Синтетическая причина'};
                 if(width===1280 || q==='истёкший срез')
@@ -145,6 +157,56 @@ try {
 
     await page.goto('http://inventory.test/miniapp/');
     await page.addStyleTag({content:'*,*::before,*::after{animation:none!important;transition:none!important}'});
+    if(packets==='read-scope'){
+      const journal=page.locator('#opdetJournal'), row=journal.getByRole('button',{name:/Сохранённая запись/});
+      if(width===320){
+        holdJournal=true;
+        await page.evaluate(()=>{void openOpDetail(22);});
+      } else {
+        await page.evaluate(()=>openOpDetail(22));
+      }
+      await page.getByRole('tab',{name:/^Цели/}).click();
+      if(width!==320){
+        await row.waitFor();
+        // The same proof's token renewal must not retire an active journal.
+        await page.evaluate(()=>{const scope=_editorAuth();TK='fresh-a';scope.token=TK;});
+        await row.waitFor();
+        holdJournal=true;
+        if(width===390){
+          await journal.getByRole('textbox',{name:'Поиск по логу операции'}).fill('старый фильтр');
+        } else {
+          await journal.getByRole('button',{name:/Загрузить ещё/}).click();
+          await row.click();
+          await page.locator('dialog.oplog-review[open]').waitFor();
+        }
+      }
+      await filterOnWire;
+      const before=authReads;
+      await page.evaluate(()=>{
+        tg.initData='changed-read-proof';
+        TK='stub-b'; _deviceProof=_editorProof();
+        window.dispatchEvent(new Event('focus'));
+      });
+      holdJournal=false;
+      const response=page.waitForResponse(r=>r.url().includes('/operation/22/log?'));
+      resumeFilter();
+      await (await response).finished();
+      await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+      assert.equal(await journal.getByText('Запись старого сеанса',{exact:false}).count(),0);
+      assert.equal(await journal.getByText('Сохранённая запись',{exact:false}).count(),0);
+      assert.equal(await journal.locator('[data-journal-csv]').count(),0);
+      assert.equal(await page.locator('dialog.oplog-review[open]').count(),0);
+      assert.equal(authReads,before,'retired 401 must not refresh or replay');
+      await page.evaluate(()=>{back();return openOpDetail(22);});
+      await page.getByRole('tab',{name:/^Цели/}).click();
+      await journal.getByText('Запись текущего сеанса',{exact:true}).waitFor();
+      assert.deepEqual(packetReads.at(-1),[null,0],'same-ID new proof must not inherit query');
+      assert.equal(writes,0);
+      assert.deepEqual(errors.filter(e=>!e.includes('Service worker is disabled')),[]);
+      console.log('verified retained journal reads at '+width+'px');
+      await page.close();
+      continue;
+    }
     if(packets){
       await page.evaluate(()=>openOpDetail(22));
       const review=page.locator('#opdetBody');
@@ -166,7 +228,7 @@ try {
           await page.evaluate(()=>filterOpLog(''));
           await journal.getByText('Срок хранения журнала истёк.',{exact:true}).waitFor();
         } else if(width===390) {
-          await page.evaluate(()=>{tg.initData='new-test-proof';});
+          await page.evaluate(()=>{tg.initData='new-test-proof';window.dispatchEvent(new Event('focus'));});
         } else {
           await page.evaluate(()=>back());
           assert.equal(await review.isVisible(),false);
@@ -177,7 +239,7 @@ try {
         await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
         assert.equal((await page.evaluate(()=>window.fixtureExportLinks)).length,1,'retired journal opened a late export');
         if(width===390) {
-          await csv.click();
+          assert.equal(await csv.count(),0,'retired proof must remove the control');
           await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
           assert.equal((await page.evaluate(()=>window.fixtureExportLinks)).length,1);
           await page.evaluate(()=>{back();tg.initData='stub';});
@@ -187,7 +249,8 @@ try {
           await page.evaluate(()=>{tg.initData='unaccepted-proof';});
           releaseDetail();
           await page.getByRole('tab',{name:/^Цели/}).click();
-          await csv.click();
+          await journal.getByText('Сеанс изменился. Откройте операцию заново.',{exact:true}).waitFor();
+          assert.equal(await csv.count(),0);
           await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
           assert.equal((await page.evaluate(()=>window.fixtureExportLinks)).length,1,'unaccepted proof opened a fresh ticket');
         }

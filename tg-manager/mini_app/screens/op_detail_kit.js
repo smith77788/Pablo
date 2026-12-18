@@ -323,3 +323,53 @@ async function opDetSideMount(opId, run) {
       <span class="odk-li-m"><span class="badge ${bc}">${esc(bl)}</span> №${id}</span></button>`;
   }).join('');
 }
+
+let _opJournalView;
+function _opJournalSameScope(scope) {
+  return _opJournalView?.scope === scope && !!scope?.token && !!scope.proof &&
+    scope.proof === _deviceProof && scope === _editorAuth();
+}
+function _opJournalRetire(view) {
+  if (_opJournalView !== view) return;
+  _opJournalView = null;
+  view.life.abort();
+  OPLOG_READ_INITIAL.delete(view.panel);
+  if (view.run !== OPDET_RUN || !view.panel.isConnected) return;
+  ++OPLOG_REV;
+  clearTimeout(OPLOG_T);
+  OPLOG_ROWS = []; OPLOG_COUNTS = {};
+  OPLOG_TOTAL = OPLOG_ACC = 0;
+  OPLOG_Q = OPLOG_FILTER = OPLOG_ACC_NAME = '';
+  OPLOG_LOADING = false;
+  view.panel.replaceChildren();
+  const notice = document.createElement('div');
+  notice.className = 'field-note';
+  notice.setAttribute('role', 'status');
+  notice.textContent = 'Сеанс изменился. Откройте операцию заново.';
+  view.panel.appendChild(notice);
+  const review = document.getElementById('opdetReview');
+  if (review) { review.hidden = true; review.replaceChildren(); }
+  for (const dialog of document.querySelectorAll('dialog.oplog-review[open]')) dialog.close();
+}
+function _opJournalRetained(run, panel) {
+  // Same-proof reads may settle under a child screen for Back.
+  const view = _opJournalView;
+  if (!view || view.run !== run || view.panel !== panel) return false;
+  if (run !== OPDET_RUN || !panel.isConnected || !STACK.includes('s-opdetail')) {
+    view.life.abort();
+    return false;
+  }
+  if (_opJournalSameScope(view.scope)) return true;
+  _opJournalRetire(view);
+  return false;
+}
+function _opJournalBind(panel, run, scope, read) {
+  _opJournalView?.life.abort();
+  const view = _opJournalView = {panel, run, scope, life:new AbortController()};
+  if (!_opJournalRetained(run, panel)) return;
+  OPLOG_READ_INITIAL.set(panel, read);
+  const sync = () => _opJournalRetained(run, panel);
+  const opts = {signal:view.life.signal};
+  for (const event of ['focus','pageshow','storage']) window.addEventListener(event, sync, opts);
+  document.addEventListener('visibilitychange', sync, opts);
+}
