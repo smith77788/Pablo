@@ -23,6 +23,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 HTML = (ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
 
@@ -38,11 +40,36 @@ def test_checkbox_override_exists():
         "нет правила, возвращающего чекбоксам нативный вид: правило для текстовых "
         "полей делает их невидимыми"
     )
-    body = m.group(1)
-    assert "appearance:auto" in body, (
+    declarations = dict(part.split(":", 1) for part in m.group(1).split(";") if ":" in part)
+    assert declarations.get("appearance") == "auto", (
         "appearance:none оставляет пустой прямоугольник — галочки не будет никогда"
     )
-    assert "width:auto" in body, "width:100% растягивает чекбокс на всю строку"
+    width = declarations.get("width", "")
+    # Явные 24px увеличивают цель под палец и не растягивают её на всю строку.
+    # auto остаётся допустимым нативным размером; 100% и нулевая ширина — нет.
+    fixed = re.fullmatch(r"([1-9]\d*)px", width)
+    assert width == "auto" or (fixed and int(fixed.group(1)) >= 24), (
+        "чекбокс должен иметь нативную или фиксированную ненулевую ширину")
+
+
+@pytest.mark.parametrize("width", ["auto", "24px", "32px"])
+def test_checkbox_guard_accepts_native_or_touch_size(monkeypatch, width):
+    monkeypatch.setitem(globals(), "_css", lambda: (
+        ".field input[type=checkbox],.field input[type=radio]{"
+        f"width:{width};appearance:auto}}"))
+    test_checkbox_override_exists()
+
+
+@pytest.mark.parametrize("declarations", [
+    "width:100%;appearance:auto", "width:0;appearance:auto",
+    "width:0px;appearance:auto", "width:1px;appearance:auto",
+    "width:24px;-webkit-appearance:auto;appearance:none",
+])
+def test_checkbox_guard_rejects_invisible_or_stretched_controls(monkeypatch, declarations):
+    monkeypatch.setitem(globals(), "_css", lambda: (
+        f".field input[type=checkbox],.field input[type=radio]{{{declarations}}}"))
+    with pytest.raises(AssertionError):
+        test_checkbox_override_exists()
 
 
 def test_override_covers_radio_too():
