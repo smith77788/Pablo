@@ -1,0 +1,223 @@
+"""CRM «Клиенты»: этап и сделка видны в списке, срез по воронке, карточка.
+
+Жалоба владельца 19.12.2026: CRM «галимая». Что было по факту:
+
+* в строке клиента — только имя и теги; на каком этапе человек и сколько
+  в сделке, видно было, лишь открыв его карточку, а затем ещё и отдельный
+  экран «Сделка и напоминания»;
+* вкладка «Клиенты» показывала весь справочник: срезать «только в воронке»
+  или «Переговоры» было нельзя, порядка «кому звонить первым» не было;
+* отмеченное касание не обновляло «последнее взаимодействие» сделки;
+* поиск в «Контактах» слал запрос на каждую букву, и ответ на старый запрос
+  мог лечь поверх свежего;
+* сводка хаба — девять COUNT подряд, 3,5–5,7 с на проде.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import pathlib
+import re
+import uuid
+
+import pytest
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+DSN = os.getenv("INFRAGRAM_TEST_DSN", "")
+OWNER = 993_917
+
+
+def _read(rel: str) -> str:
+    return (ROOT / rel).read_text(encoding="utf-8")
+
+
+class _Pool:
+    def __init__(self, rows=None, crm=None):
+        self.rows = rows or []
+        self.crm = crm or []
+        self.calls = []
+
+    async def fetch(self, q, *a):
+        self.calls.append(("fetch", q, a))
+        return self.crm if "FROM contact_crm WHERE" in q else self.rows
+
+    async def fetchval(self, q, *a):
+        self.calls.append(("fetchval", q, a))
+        return len(self.rows)
+
+    async def fetchrow(self, q, *a):
+        self.calls.append(("fetchrow", q, a))
+        return None
+
+    async def execute(self, q, *a):
+        self.calls.append(("execute", q, a))
+        return "UPDATE 1"
+
+
+def test_in_crm_slice_and_work_orders():
+    from services.contacts_hub import repository as repo
+    where, _, _ = repo._segment_where(7, {"in_crm": True})
+    assert "contact_crm" in where, "срез «в воронке» не ограничивает список"
+    where, _, _ = repo._segment_where(7, {})
+    assert "contact_crm" not in where
+    # Сегмент для рассылок срез «в воронке» не наследует: это вид списка CRM.
+    assert "in_crm" not in repo._SEG_FILTER_KEYS
+
+
+def test_list_rows_carry_the_deal():
+    from services.contacts_hub import repository as repo
+    a, b = uuid.uuid4(), uuid.uuid4()
+    pool = _Pool(rows=[{"id": a, "first_name": "Анна"}, {"id": b, "first_name": "Борис"}],
+                 crm=[{"contact_id": a, "stage": "negotiation", "deal_value": 1500.0,
+                       "currency": "UAH", "next_reminder_at": None,
+                       "next_reminder_text": None, "last_interaction_at": None,
+                       "last_interaction_type": "call"}])
+    res = asyncio.run(repo.get_contacts(pool, 7, with_crm=True, sort_by="reminder"))
+    by = {c["first_name"]: c for c in res["contacts"]}
+    assert by["Анна"]["crm"]["stage_label"] == "Переговоры"
+    assert by["Анна"]["crm"]["last_interaction_label"] == "Звонок"
+    assert by["Борис"]["crm"] is None, "человек без сделки показан как сделка"
+    sql = next(q for kind, q, _ in pool.calls if kind == "fetch" and "unified_contacts" in q)
+    assert "next_reminder_at" in sql and "NULLS LAST" in sql
+    crm_q = [c for c in pool.calls if "FROM contact_crm WHERE" in c[1]]
+    assert len(crm_q) == 1, "сделки читаются по запросу на человека"
+    assert crm_q[0][2][0] == 7, "сводка сделок не ограничена владельцем"
+
+
+def test_plain_list_does_not_read_deals():
+    from services.contacts_hub import repository as repo
+    pool = _Pool(rows=[{"id": uuid.uuid4(), "first_name": "Анна"}])
+    asyncio.run(repo.get_contacts(pool, 7))
+    assert not [c for c in pool.calls if "FROM contact_crm WHERE" in c[1]]
+
+
+def test_touch_updates_last_interaction_without_creating_a_deal():
+    from services.contacts_hub import crm_engine
+    pool = _Pool()
+
+    async def _ok(*_a, **_k):
+        return 1
+    pool.fetchval = _ok
+    asyncio.run(crm_engine.log_crm_activity(pool, 7, str(uuid.uuid4()), "call", "созвон"))
+    sqls = [q for kind, q, _ in pool.calls if kind == "execute"]
+    assert any("UPDATE contact_crm" in q and "last_interaction_at" in q for q in sqls)
+    assert not any("INSERT INTO contact_crm " in q for q in sqls), (
+        "заметка о человеке завела ему сделку")
+
+
+def test_stats_is_one_pass():
+    src = _read("services/contacts_hub/repository.py")
+    body = src[src.index("async def get_contact_stats"):src.index("\nasync def ", src.index("async def get_contact_stats") + 10)]
+    assert body.count("FROM unified_contacts WHERE owner_id=$1") <= 2, (
+        "сводка снова считает каждый счётчик отдельным проходом")
+    assert "FILTER (WHERE" in body
+
+
+def test_clients_endpoint_reads_stage_slice_and_order():
+    src = _read("services/mini_app_broadcast.py")
+    body = src[src.index("async def crm_contacts"):src.index("async def crm_contact_create")]
+    for needle in ('request.query.get("stage")', 'in_crm', '"reminder"', '"touched"',
+                   "with_crm=True", '"crm": c.get("crm")', "Неизвестный этап воронки"):
+        assert needle in body, needle
+
+
+def test_hub_list_passes_order_and_deals():
+    src = _read("services/mini_app_uch.py")
+    assert "with_crm=True" in src and "_CONTACT_SORTS" in src
+    assert "in_crm=request.query.get('in_crm') == '1'" in src
+
+
+def test_hub_search_is_debounced_and_ordered():
+    js = _read("mini_app/screens/app_contacts.js")
+    fn = js[js.index("function searchContacts"):js.index("\n}", js.index("function searchContacts"))]
+    assert "setTimeout" in fn, "поиск снова шлёт запрос на каждую букву"
+    load = js[js.index("async function loadContacts"):]
+    assert "seq !== CONTACT_LOAD_SEQ" in load, "устаревший ответ снова ложится поверх свежего"
+    assert "crmRowHtml(c.crm)" in load
+
+
+def test_client_card_shows_the_deal_inline():
+    js = _read("mini_app/screens/crm_clients.js")
+    assert "openContactCRM(" not in js, "сделка снова спрятана за отдельным экраном"
+    for fn in ("crmDealHtml", "crmCardStage", "crmCardValue", "crmCardRemind",
+               "crmCardTouch", "crmRowHtml", "setCRMStage", "setCRMSort"):
+        assert re.search(r"function\s+" + fn + r"\s*\(", js), fn
+    # Сделка грузится отдельно и не держит карточку (открытие не ждёт её ответа).
+    open_fn = js[js.index("async function openCrmClient"):js.index("function renderCrmClient")]
+    assert "loadCrmClientDeal(crmClient)" in open_fn and "await loadCrmClientDeal" not in open_fn
+    html = _read("mini_app/index.html")
+    assert 'id="crmStageBar"' in html and 'id="crmSort"' in html
+
+
+def test_row_html_marks_overdue_and_skips_non_clients():
+    js = _read("mini_app/screens/crm_clients.js")
+    fn = js[js.index("function crmRowHtml"):js.index("\nfunction crmCardOk")]
+    assert "if (!crm) return ''" in fn
+    assert "просрочено" in fn
+
+
+# ── Живая база: SQL срезов и порядков ─────────────────────────────────────────
+_LOOP = None
+
+
+def _run(coro):
+    global _LOOP
+    if _LOOP is None or _LOOP.is_closed():
+        _LOOP = asyncio.new_event_loop()
+        asyncio.set_event_loop(_LOOP)
+    return _LOOP.run_until_complete(coro)
+
+
+@pytest.fixture(scope="module")
+def pool():
+    if not DSN:
+        pytest.skip("нужен живой Postgres: задайте INFRAGRAM_TEST_DSN")
+    import asyncpg
+
+    async def _mk():
+        return await asyncpg.create_pool(DSN, min_size=1, max_size=2)
+    try:
+        p = _run(_mk())
+    except Exception as exc:
+        pytest.skip(f"Postgres по INFRAGRAM_TEST_DSN недоступен: {str(exc)[:120]}")
+    _run(p.execute("DELETE FROM unified_contacts WHERE owner_id=$1", OWNER))
+    yield p
+    _run(p.execute("DELETE FROM unified_contacts WHERE owner_id=$1", OWNER))
+    _run(p.close())
+
+
+def test_slices_and_orders_on_postgres(pool):
+    from services.contacts_hub import crm_engine
+    from services.contacts_hub import repository as repo
+
+    ids = {}
+    for name in ("Иван", "Анна", "Пётр"):
+        ids[name] = _run(pool.fetchval(
+            "INSERT INTO unified_contacts (owner_id, telegram_user_id, first_name) "
+            "VALUES ($1, $2, $3) RETURNING id",
+            OWNER, 7_700_000_000 + len(ids), name))
+    _run(pool.execute(
+        "INSERT INTO contact_crm (owner_id, contact_id, stage, deal_value, currency, "
+        "next_reminder_at) VALUES ($1,$2,'negotiation',1500,'UAH', NOW() + interval '2 days'),"
+        " ($1,$3,'lead',0,'USD', NOW() - interval '1 day')",
+        OWNER, ids["Анна"], ids["Пётр"]))
+
+    res = _run(repo.get_contacts(pool, OWNER, in_crm=True, sort_by="reminder", with_crm=True))
+    assert [c["first_name"] for c in res["contacts"]] == ["Пётр", "Анна"]
+    assert res["total"] == 2
+    assert res["contacts"][1]["crm"]["stage_label"] == "Переговоры"
+
+    res = _run(repo.get_contacts(pool, OWNER, sort_by="touched", with_crm=True))
+    assert res["total"] == 3 and {c["first_name"]: c["crm"] for c in res["contacts"]}["Иван"] is None
+
+    _run(crm_engine.log_crm_activity(pool, OWNER, str(ids["Анна"]), "call", "созвон"))
+    _run(crm_engine.log_crm_activity(pool, OWNER, str(ids["Иван"]), "note", "без сделки"))
+    res = _run(repo.get_contacts(pool, OWNER, sort_by="touched", with_crm=True))
+    assert res["contacts"][0]["first_name"] == "Анна"
+    assert res["contacts"][0]["crm"]["last_interaction_label"] == "Звонок"
+    assert not _run(pool.fetchval(
+        "SELECT 1 FROM contact_crm WHERE contact_id=$1", ids["Иван"])), (
+        "касание завело человеку сделку")
+
+    stats = _run(repo.get_contact_stats(pool, OWNER))
+    assert stats["total"] == 3
