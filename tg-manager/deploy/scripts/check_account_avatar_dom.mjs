@@ -94,10 +94,15 @@ try {
       window.avatarFixture.initData='new-unverified-proof';
       window.dispatchEvent(new Event('focus'));
     });
-    assert.equal(await profile.locator('img').count(),0);
-    assert.match(await profile.textContent(),/ТЕ/);
+    // A different proof retires the entire previous card, not just its photo.
+    await card.getByText('Сеанс изменился. Откройте карточку заново из списка.').waitFor();
+    assert.equal(await profile.count(),0);
+    assert.equal(await page.locator('#acd-name').textContent(),'Аккаунт');
+    assert.equal(await page.evaluate(()=>window._accDetail),null);
+    assert.equal(photoReads.length,before);
     await page.evaluate(()=>openAccount(32));
     await card.getByText('Тест A',{exact:true}).waitFor();
+    assert.match(await profile.textContent(),/ТЕ/);
     assert.equal(await profile.locator('img').count(),0);
     assert.equal(photoReads.length,before);
 
