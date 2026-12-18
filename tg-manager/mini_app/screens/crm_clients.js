@@ -274,7 +274,7 @@ function crmDealHtml(deal) {
       <select id="crmCardCurrency" aria-label="Валюта" class="inp" style="flex:0 0 auto;width:auto">${curOpts}</select>
       <button type="button" class="btn btn-s" onclick="crmCardValue(this)">Сохранить</button>
     </div>
-    <div style="font-size:var(--fs-sm);color:var(--hint)">Напоминание</div>
+    <div style="font-size:var(--fs-sm);color:var(--hint)">Напоминание · в срок придёт сообщением от бота</div>
     ${remOk ? `<div style="margin:4px 0 6px;padding:8px 12px;border-radius:8px;background:${late?'rgba(239,68,68,.12)':'rgba(251,191,36,.1)'}">⏰ ${late?'Просрочено: ':''}${esc(rem.toLocaleString('ru-RU',{day:'numeric',month:'long',hour:'2-digit',minute:'2-digit'}))}${crm.next_reminder_text?' · '+esc(crm.next_reminder_text):''}</div>` : ''}
     <div class="preset-row" style="margin:6px 0">
       <span class="chip" role="button" tabindex="0" onclick="crmCardRemindQuick(1)">Завтра 10:00</span>
