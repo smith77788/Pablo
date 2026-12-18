@@ -12,7 +12,8 @@ import pytest
 @pytest.mark.parametrize("shared", (False, True))
 @pytest.mark.parametrize("scenario", ("confirmed", "cancelled", "paused", "unknown",
                                       "remote", "zero_match", "timeout", "replacement_pool",
-                                      "pool_round_trip", "changed_scope", "extra_params", "legacy", "key_share"))
+                                      "pool_round_trip", "changed_scope", "extra_params", "legacy", "key_share",
+                                      "late_claim_ack"))
 async def test_quick_health_handoff_requires_current_confirmed_release(monkeypatch, shared, scenario):
     dsn = os.getenv("INFRAGRAM_TEST_DSN")
     if not dsn:
@@ -21,7 +22,7 @@ async def test_quick_health_handoff_requires_current_confirmed_release(monkeypat
     from services import op_worker as w, operation_bus
     owner = 9718519
     monkeypatch.setattr(w, "shared_ops_mode", lambda *_: shared)
-    monkeypatch.setattr(w, "_BG_HOLD_WAIT_S", 0.24 if scenario == "timeout" else 2.0)
+    monkeypatch.setattr(w, "_BG_HOLD_WAIT_S", 0.40 if scenario in {"timeout", "late_claim_ack"} else 2.0)
     async with asyncpg.create_pool(dsn, min_size=1, max_size=4) as pool:
         previous = w._db_pool
         w.init_op_worker_pool(pool)
@@ -43,6 +44,8 @@ async def test_quick_health_handoff_requires_current_confirmed_release(monkeypat
         """, owner, json.dumps({"account_ids": [aid], "check_spambot": False}), w._WORKER_ID)
         op_id = row["id"]
         entered, clear, demand = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        claim_entered, claim_clear = asyncio.Event(), asyncio.Event()
+        db_claim = w._db_claim
         db_release, note = w._db_release_witnessed_background, w._note_op_demand
         active = None
         task = None
@@ -78,6 +81,14 @@ async def test_quick_health_handoff_requires_current_confirmed_release(monkeypat
                 """, aid)
             return None if scenario == "unknown" else confirmed_ids
 
+        async def held_claim(ids, **kwargs):
+            result = await db_claim(ids, **kwargs)
+            if scenario == "late_claim_ack" and aid in ids:
+                assert result == [aid]
+                claim_entered.set()
+                await claim_clear.wait()
+            return result
+
         async def claim():
             token = w._current_op.set(op_id)
             attempt = w._current_dispatch_attempt.set((op_id, owner, w._WORKER_ID, row["started_at"]))
@@ -96,6 +107,8 @@ async def test_quick_health_handoff_requires_current_confirmed_release(monkeypat
                 assert await w.try_claim_account(aux)
                 await pool.execute("UPDATE tg_accounts SET op_lease_owner=NULL WHERE id=$1", aid)
             monkeypatch.setattr(w, "_db_release_witnessed_background", held_release)
+            if scenario == "late_claim_ack":
+                monkeypatch.setattr(w, "_db_claim", held_claim)
             monkeypatch.setattr(w, "_note_op_demand", note_demand)
             task = asyncio.create_task(claim())
             await asyncio.wait_for(demand.wait(), 1)
@@ -129,7 +142,26 @@ async def test_quick_health_handoff_requires_current_confirmed_release(monkeypat
                     await asyncio.wait_for(active, 1)
                     assert await asyncio.wait_for(task, 1) == []
                     w.init_op_worker_pool(pool)
-            if scenario == "key_share":
+            if scenario == "late_claim_ack":
+                clear.set()
+                await asyncio.wait_for(active, 1)
+                await asyncio.wait_for(claim_entered.wait(), 1)
+                assert await asyncio.wait_for(task, 1) == []
+                ticket = w._daily_provisional_leases[aid]
+                assert ticket.abandoned and not ticket.task.done()
+                claim_clear.set()
+                assert await asyncio.wait_for(ticket.task, 1) == [aid]
+                assert await pool.fetchval("SELECT in_operation FROM tg_accounts WHERE id=$1", aid)
+                await w._reap_daily_provisionals(pool)
+                assert w._daily_provisional_leases[aid] is ticket
+                # Observe an expired synthetic reservation. Do not shorten the
+                # runtime lease TTL or add a release action to the worker.
+                await pool.execute(
+                    "UPDATE tg_accounts SET op_lease_until=now()-interval '1 second' WHERE id=$1", aid,
+                )
+                await w._reap_daily_provisionals(pool)
+                assert aid not in w._daily_provisional_leases
+            elif scenario == "key_share":
                 async with pool.acquire() as conn, conn.transaction():
                     await conn.fetchrow("SELECT id FROM tg_accounts WHERE id=$1 FOR KEY SHARE", aid)
                     clear.set()
@@ -153,6 +185,7 @@ async def test_quick_health_handoff_requires_current_confirmed_release(monkeypat
             assert (aid in w._accounts_in_use) == (scenario in {"confirmed", "key_share"})
         finally:
             clear.set()
+            claim_clear.set()
             await asyncio.gather(*(t for t in (task, active) if t is not None),
                                  return_exceptions=True)
             w.init_op_worker_pool(pool)
