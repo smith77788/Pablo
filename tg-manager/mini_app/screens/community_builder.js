@@ -2004,15 +2004,31 @@ async function cbAgentAct(i, decision, view) {
   const active = () => view === CB.agentsView && journal === CB.agents &&
     revision === STACK_REV && scope === _editorAuth() && pane?.firstElementChild === root && pane?.cbKnowledgeView?.();
   if (!x || !active()) return;
+  const unknown = 'Результат не подтверждён. Проверьте журнал.';
   if (decision === 'apply' && x.kind === 'intro' && !await askConfirm('Отправить адресату запрос знакомства в личные сообщения? Контакт откроется, только если он согласится.')) return;
   if (!active()) return;
   try {
     const r = await api('/api/miniapp/cb/community/' + cid + '/agent_action/' + Number(x.id),
       {method:'POST', body:JSON.stringify({decision}), editorScope:scope, editorActive:active, noAuthReplay:true});
     if (!active()) return;
-    toast(decision === 'reject' ? 'Отклонено' : (r.ok ? '✅ ' + (r.action.result || 'Применено') : '⚠️ ' + (r.action.result || 'Не получилось')));
+    const a = r?.action;
+    let msg = unknown;
+    if (decision === 'reject') {
+      if (r?.ok === true) msg = 'Отклонено';
+    } else if (a?.id === x.id && a.community_id === cid && a.kind === x.kind && a.agent_key === x.agent_key) {
+      const result = typeof a.result === 'string' ? a.result : '';
+      if (r.ok === true && a.status === 'applied') msg = '✅ ' + (result || 'Применено');
+      else if (r.ok === false && a.status === 'failed') msg = '⚠️ ' + (result || 'Не получилось');
+    }
+    toast(msg);
     cbPaneAgents();
-  } catch (e) { if (active()) toast('⚠️ ' + errRu(e)); }
+  } catch (e) {
+    if (!active()) return;
+    if (e?.invalidSuccessBody) {
+      toast(unknown);
+      cbPaneAgents();
+    } else toast('⚠️ ' + errRu(e));
+  }
 }
 
 // ── Коллективный разум ─────────────────────────────────────────────────────
