@@ -419,20 +419,23 @@ async def supervise_while_leader(
         task = asyncio.create_task(
             supervise(name, fn, *args, **supervise_kwargs),
             name=f"svc:{name}")
+        stop_requested = False
         try:
             while not task.done():
                 await asyncio.sleep(poll_s)
-                if not is_leader():
+                if not task.done() and not is_leader():
                     log.warning(
                         "%s: процесс больше не лидер — фоновый сервис "
                         "останавливается до возврата лидерства", name)
+                    stop_requested = True
                     task.cancel()
-                    try:
-                        await task
-                    except asyncio.CancelledError:
-                        pass
-                    except Exception:
-                        log.exception("%s: сбой при остановке после потери лидерства", name)
+                    # wait не передаёт отмену обёртки уже сворачиваемому сервису.
+                    await asyncio.wait({task})
+                    if not task.cancelled():
+                        try:
+                            task.result()
+                        except Exception:
+                            log.exception("%s: сбой при остановке после потери лидерства", name)
                     break
             else:
                 # Сервис закончился сам (выключен) — как у supervise.
@@ -440,5 +443,18 @@ async def supervise_while_leader(
                     task.result()
                 return
         except asyncio.CancelledError:
-            task.cancel()
+            if not stop_requested and not task.done():
+                task.cancel()
+            # Общий бюджет остановки остаётся у _stop_background_loops.
+            # Не отмечать обёртку завершённой, пока жива уборка сервиса.
+            while not task.done():
+                try:
+                    await asyncio.wait({task})
+                except asyncio.CancelledError:
+                    continue
+            if not task.cancelled():
+                try:
+                    task.result()
+                except Exception:
+                    log.exception("%s: сбой при остановке фонового сервиса", name)
             raise
