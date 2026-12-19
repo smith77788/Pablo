@@ -283,6 +283,9 @@ async def finalize(pool, persona: dict, *, owner_id: int, bot_id: int, chat_id: 
         items = row["items"]
         if isinstance(items, str):
             items = json.loads(items or "[]")
+        out.update(phone=contact.get("phone"),
+                   items_total=sum(int(it.get("qty") or 0) * int(it.get("price_cents") or 0)
+                                   for it in items or []))
         out.update(confirmed=True,
                    note=persona.get("order_confirm_message") or "Заказ принят ✅",
                    summary=summary(items or [], int(row["total_cents"] or 0),
