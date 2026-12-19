@@ -1954,6 +1954,11 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
                     ("; ".join(lines) if lines else "состав уточняется")
                     + (f" — {format_price(tot, cur)}" if tot else "")
                     + f"\nТелефон: {actions['phone']}")
+                # Пометка «проверьте перед отгрузкой» (services/crm_order_check).
+                from services import crm_order_check
+                flag = await crm_order_check.check(pool, owner_id, chat_id, order_id, tot, actions["phone"])
+                if flag:
+                    order_summary += "\n" + flag
         except Exception:
             log.warning("bsp handle_incoming: order flow failed", exc_info=False)
 
