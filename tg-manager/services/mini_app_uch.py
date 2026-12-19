@@ -1748,6 +1748,15 @@ def setup_routes(app: web.Application, pool) -> None:
             except Exception:
                 log.warning("uch_crm_get: обещания недоступны", exc_info=True)
                 out['promises'] = []
+            # Договорённости из переписки (services/deal_pacts): предложенные
+            # и зафиксированные. Сбой не прячет сделку.
+            try:
+                from services import deal_pacts
+                out['pacts'] = await deal_pacts.for_contact(pool, uid, cid)
+                out['pact_send'] = deal_pacts.send_enabled()
+            except Exception:
+                log.warning("uch_crm_get: договорённости недоступны", exc_info=True)
+                out['pacts'] = []
             # Убыточный клиент: строка в карточке, только когда он в минусе
             # и владелец задал цену минуты (services/crm_client_cost).
             try:
@@ -1918,6 +1927,47 @@ def setup_routes(app: web.Application, pool) -> None:
             if _bad is not None:
                 return _bad
             log.exception("uch_crm_wish_notify uid=%s", uid)
+            return _err(_INTERNAL_ERROR, 500)
+
+    async def uch_crm_pact(request: web.Request) -> web.Response:
+        """POST {action}: договорённость клиента (services/deal_pacts).
+
+        confirm — зафиксировать (станет обещаниями с напоминаниями), dismiss —
+        «не то», send — кнопки «Верно / Не так» клиенту от бота, которому он
+        писал сам (только при включённом DEAL_PACT_SEND_ENABLED)."""
+        uid = _get_uid(request)
+        if not uid: return _err("Unauthorized", 401)
+        try:
+            from services import deal_pacts
+            cid = request.match_info['contact_id']
+            if not str(request.match_info['pact_id']).isdigit():
+                return _err("Не найдено", 404)
+            pact_id = int(request.match_info['pact_id'])
+            action = str((await request.json()).get('action') or '')
+            if action == 'confirm':
+                out = await deal_pacts.confirm(pool, uid, cid, pact_id)
+                return _json_resp({'pact': out}) if out else _err("Не найдено", 404)
+            if action == 'dismiss':
+                ok = await deal_pacts.dismiss(pool, uid, cid, pact_id)
+                return _json_resp({'ok': True}) if ok else _err("Не найдено", 404)
+            if action == 'send':
+                import aiohttp as _aiohttp
+                async with _aiohttp.ClientSession() as http:
+                    return _json_resp({'pact': await deal_pacts.send_to_client(pool, http, uid, cid, pact_id)})
+            return _err("Неизвестное действие", 400)
+        except PermissionError as exc:
+            return _err(str(exc), 403)
+        except ValueError as exc:
+            # Отказы services/deal_pacts — по-русски; сломанное тело — помощником.
+            _bad = bad_body_response(request, exc)
+            if _bad is not None:
+                return _bad
+            return _err(str(exc) or "Неверный запрос", 400)
+        except Exception as exc:
+            _bad = bad_body_response(request, exc)
+            if _bad is not None:
+                return _bad
+            log.exception("uch_crm_pact uid=%s", uid)
             return _err(_INTERNAL_ERROR, 500)
 
     async def uch_crm_promise_status(request: web.Request) -> web.Response:
@@ -2780,6 +2830,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/uch/contacts/{contact_id}/crm/next-step", uch_crm_next_step)
     app.router.add_post("/api/miniapp/uch/contacts/{contact_id}/crm/promises", uch_crm_promise_add)
     app.router.add_post("/api/miniapp/uch/contacts/{contact_id}/crm/promises/scan", uch_crm_promise_scan)
+    app.router.add_post("/api/miniapp/uch/contacts/{contact_id}/crm/pacts/{pact_id}", uch_crm_pact)
     app.router.add_post("/api/miniapp/uch/crm/promises/{promise_id}", uch_crm_promise_status)
     app.router.add_get("/api/miniapp/uch/crm/wish-notify", uch_crm_wish_notify)
     app.router.add_post("/api/miniapp/uch/crm/wish-notify", uch_crm_wish_notify)
