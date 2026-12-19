@@ -748,10 +748,12 @@ def build_system_prompt(persona: dict, products: list[dict],
 # уходит, а каждое действие сверяется с прайсом и промокодами на сервере:
 # модель не может заказать несуществующий товар или выдумать промокод.
 ACTIONS_INSTRUCTION = (
-    "Служебный блок. Если в этой реплике клиент выбрал товары, назвал промокод "
-    "или просит живого человека — допиши В САМОМ КОНЦЕ ответа одну строку "
+    "Служебный блок. Если в этой реплике клиент выбрал товары, назвал промокод, "
+    "сообщил данные для заказа или просит живого человека — допиши В САМОМ КОНЦЕ ответа одну строку "
     "<действие>{\"заказ\": [{\"товар\": \"точное название из прайса\", "
-    "\"кол\": 2}], \"промокод\": \"КОД\", \"оператор\": true}</действие>. "
+    "\"кол\": 2}], \"промокод\": \"КОД\", \"данные\": {\"Имя\": \"…\", "
+    "\"Адрес доставки\": \"…\"}, \"оператор\": true}</действие>. «данные» — "
+    "то, что клиент сам написал о себе для заказа (кроме телефона). "
     "Указывай только то, что есть; поля без данных не пиши. Клиент этот блок не "
     "увидит. Без действий блок не пиши.")
 ACTIONS_INSTRUCTION_NO_ORDERS = (
@@ -1690,8 +1692,8 @@ async def persona_stats(pool, persona_id: int, owner_id: int) -> dict:
         persona_id, owner_id)
     o = await pool.fetchrow(
         """SELECT count(*) AS total,
-                  count(*) FILTER (WHERE status='confirmed') AS confirmed,
-                  COALESCE(SUM(total_cents) FILTER (WHERE status='confirmed'),0) AS revenue
+                  count(*) FILTER (WHERE status IN ('confirmed','shipping','done')) AS confirmed,
+                  COALESCE(SUM(total_cents) FILTER (WHERE status IN ('confirmed','shipping','done')),0) AS revenue
            FROM bot_sales_orders WHERE persona_id=$1 AND owner_id=$2""",
         persona_id, owner_id)
     dialogs_total = int(d["total"] or 0)
@@ -1908,7 +1910,8 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
             log.warning("bsp handle_incoming: повтор заказа не собран", exc_info=True)
 
     # 2) Приём заказа: намерение/телефон → черновик; позиции из прайса → items/total;
-    #    телефон → подтверждение. Состав заказа виден владельцу.
+    #    телефон и остальные поля → подтверждение (services/sales_orders.finalize
+    #    после ответа модели). Состав заказа виден владельцу.
     order_id = None
     order_note = ""
     order_confirmed = False
@@ -1946,31 +1949,22 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
                                        total_cents=new_total, discount_cents=disc,
                                        promo_code=promo["code"])
             if actions["phone"]:
+                # Телефон — в заказ; подтверждает заказ sales_orders.finalize,
+                # когда собраны и остальные поля (имя, адрес).
                 contact = order.get("contact") or {}
                 if isinstance(contact, str):
                     contact = json.loads(contact or "{}")
                 contact["phone"] = actions["phone"]
-                await update_order(pool, order_id, owner_id,
-                                   contact=contact, status="confirmed")
-                order_note = persona.get("order_confirm_message") or "Заказ принят ✅"
-                order_confirmed = True
-                # Сводка заказа для оператора (уведомляем о новом заказе).
-                cur = (persona.get("currency") or "USD")
-                lines = [f"{it.get('name')} ×{it.get('qty')}"
-                         for it in (cur_items or []) if it.get("name")]
-                tot = sum(int(it.get("qty") or 0) * int(it.get("price_cents") or 0)
-                          for it in (cur_items or []))
-                order_summary = (
-                    ("; ".join(lines) if lines else "состав уточняется")
-                    + (f" — {format_price(tot, cur)}" if tot else "")
-                    + f"\nТелефон: {actions['phone']}")
-                # Пометка «проверьте перед отгрузкой» (services/crm_order_check).
-                from services import crm_order_check
-                flag = await crm_order_check.check(pool, owner_id, chat_id, order_id, tot, actions["phone"])
-                if flag:
-                    order_summary += "\n" + flag
+                await update_order(pool, order_id, owner_id, contact=contact)
         except Exception:
             log.warning("bsp handle_incoming: order flow failed", exc_info=False)
+    elif persona.get("can_take_orders", True):
+        # Ответ на вопрос продавца о заказе («ул. Ленина, 5») — в заказ.
+        from services import sales_orders
+        try:
+            order_id = await sales_orders.capture_answer(pool, bot_id, chat_id, owner_id, text)
+        except Exception:
+            log.warning("bsp handle_incoming: ответ о заказе не записан", exc_info=False)
 
     # 3) Живой ответ модели — с базой знаний (FAQ) и эталонными примерами.
     faqs = examples = None
@@ -2008,9 +2002,6 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
     from services import sales_curator
     if sales_curator.is_gap(reply, meta):
         await sales_curator.record_gap(pool, owner_id, pid, text)
-    if order_note and order_note not in reply:
-        reply = f"{reply}\n\n{order_note}"
-
     # 3b) Действия модели (служебный блок ответа), сверенные с прайсом.
     model_acts = validate_actions((dialog.get("_ai_actions") if isinstance(dialog, dict)
                                    else None) or {}, products, promos)
@@ -2039,6 +2030,29 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
         order_id = await _apply_model_order(pool, persona, owner_id, bot_id, chat_id,
                                             username, name, order_id, model_acts,
                                             use_items=not kw_items) or order_id
+    if persona.get("can_take_orders", True):
+        from services import sales_orders
+        try:
+            fin = await sales_orders.finalize(
+                pool, persona, owner_id=owner_id, bot_id=bot_id, chat_id=chat_id,
+                delivery=delivery, tg_name=name or "",
+                model_actions=(dialog.get("_ai_actions") or {}), reply=reply)
+        except Exception:
+            fin = {}
+            log.warning("bsp handle_incoming: заказ не доведён", exc_info=True)
+        order_id = order_id or fin.get("order_id")
+        order_confirmed = bool(fin.get("confirmed"))
+        order_summary = fin.get("summary") or ""
+        if order_confirmed:
+            # Пометка «проверьте перед отгрузкой» (services/crm_order_check).
+            from services import crm_order_check
+            flag = await crm_order_check.check(pool, owner_id, chat_id, order_id,
+                                               fin.get("items_total") or 0, fin.get("phone"))
+            if flag:
+                order_summary += "\n" + flag
+        order_note = fin.get("note") or ""
+    if order_note and order_note not in reply:
+        reply = f"{reply}\n\n{order_note}"
 
     stage = ("order" if order_id else
              dialog.get("stage") if dialog.get("stage") not in (None, "greeting")
