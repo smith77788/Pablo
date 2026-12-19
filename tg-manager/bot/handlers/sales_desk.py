@@ -70,7 +70,7 @@ async def cb_order_status(call: CallbackQuery, callback_data: SalesOrderCb,
     from services import sales_orders
     status = callback_data.s
     if status not in sales_orders.STAFF_STATUSES:
-        await safe_answer(call, "Неизвестный статус", show_alert=True)
+        await safe_answer(call, "Такого статуса нет: нажмите кнопку под уведомлением заново", show_alert=True)
         return
     try:
         order = await sales_orders.set_status(pool, http, call.from_user.id,
