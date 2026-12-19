@@ -110,8 +110,11 @@ try {
     localStorage.setItem('infragram_session_token', 'stub');
   });
   await page.goto(`http://127.0.0.1:${server.address().port}/miniapp/`);
-  await page.waitForFunction(() => typeof window.openCRM === "function");
-  await page.evaluate(() => openCRM());
+  await page.addStyleTag({content:'*,*::before,*::after{animation:none!important;transition:none!important}'});
+  await page.locator('#t-more').click();
+  const sales = page.locator('#s-more #moreCatBar').getByText('Продажи', {exact:true});
+  if (await sales.count()) await sales.click();
+  await page.locator('#s-more .mgmt-tile[onclick="openCrmHub()"]').click();
   const list = page.locator('#crmList');
   const row = list.getByRole('button', {name:/Проверочный клиент/});
   await row.waitFor({state:'visible'});
@@ -122,6 +125,7 @@ try {
   assert.equal(activeParams.get('stage'), '__open__');
   assert.equal(activeParams.get('open'), '1');
   assert.equal(activeParams.has('in_crm'), false);
+  await page.locator('#crmTools').getByRole('button', {name:'Ещё: выгрузка и настройки CRM'}).click();
   await page.getByRole('button', {name:'Выгрузить CSV'}).click();
   await page.waitForFunction(() => !!window.fixtureExportUrl);
   const exported = new URL(await page.evaluate(() => window.fixtureExportUrl));

@@ -579,6 +579,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Неизвестный этап воронки", 400)
         in_crm = request.query.get("in_crm") == "1"
         crm_due = request.query.get("due") == "1"
+        crm_cold = request.query.get("cold") == "1"
+        crm_promises = request.query.get("promises") == "1"
+        crm_wishes = request.query.get("wishes") == "1"
         # Порядок: новые (как было), ближайшее напоминание, последнее касание.
         sort_by = {"new": "discovered", "reminder": "reminder",
                    "touched": "touched"}.get(request.query.get("sort") or "new",
@@ -588,6 +591,8 @@ def setup_routes(app: web.Application, pool) -> None:
                                       crm_stage=None if crm_open_only else stage,
                                       in_crm=in_crm, crm_due=crm_due,
                                       crm_open_only=crm_open_only,
+                                      crm_cold=crm_cold,
+                                      crm_promises=crm_promises, crm_wishes=crm_wishes,
                                       sort_by=sort_by, limit=50, offset=offset,
                                       with_crm=True)
         except Exception:

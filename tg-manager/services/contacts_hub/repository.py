@@ -44,6 +44,8 @@ def _parse_json_fields(d: dict) -> dict:
 # считал бы одно, а срез показывал другое, и это заметил бы только владелец.
 HAS_PHONE_SQL = "phones IS NOT NULL AND phones <> '[]'::jsonb"
 HAS_USERNAME_SQL = "username IS NOT NULL AND username <> ''"
+
+
 CRM_OPEN_SLICE = '__open__'
 
 
@@ -152,16 +154,31 @@ def _segment_where(owner_id, f: dict, *, crm_open_only=False):
     # среди тысяч людей, у которых сделки нет и не было.
     if f.get('in_crm'):
         conds.append('EXISTS (SELECT 1 FROM contact_crm cc WHERE cc.contact_id = unified_contacts.id)')
-    if crm_open_only:
-        conds.append("EXISTS (SELECT 1 FROM contact_crm cc WHERE cc.owner_id = $1 "
-                     "AND cc.contact_id = unified_contacts.id "
-                     "AND COALESCE(cc.stage, 'lead') NOT IN ('won', 'lost'))")
     # «Просрочено»: напоминание уже наступило — то же условие, что у
     # crm_engine.count_crm_overdue (число на чипе = строки в срезе).
+    if f.get('crm_cold'):
+        from services.contacts_hub.crm_engine import COLD_SQL
+        conds.append('EXISTS (SELECT 1 FROM contact_crm cc WHERE cc.contact_id = unified_contacts.id '
+                     'AND ' + COLD_SQL + ')')
+    # «Нарушены обещания»: открытое обещание с прошедшим сроком — то же
+    # условие, что у crm_promises.count_broken.
+    if f.get('crm_promises'):
+        from services.crm_promises import BROKEN_SQL
+        conds.append('EXISTS (SELECT 1 FROM crm_promises p WHERE p.contact_id = unified_contacts.id '
+                     'AND p.owner_id = unified_contacts.owner_id AND ' + BROKEN_SQL + ')')
+    # «Ждут товар»: клиент просил то, чего нет, и сам попросил сообщить.
+    if f.get('crm_wishes'):
+        from services.crm_promises import WISH_SQL
+        conds.append('EXISTS (SELECT 1 FROM crm_wishes w WHERE w.contact_id = unified_contacts.id '
+                     'AND w.owner_id = unified_contacts.owner_id AND ' + WISH_SQL + ')')
     if f.get('crm_due'):
         conds.append('EXISTS (SELECT 1 FROM contact_crm cc WHERE cc.contact_id = unified_contacts.id '
                      'AND cc.next_reminder_at < NOW())')
     # CRM-стадия — из отдельной таблицы contact_crm.
+    if crm_open_only:
+        conds.append("EXISTS (SELECT 1 FROM contact_crm cc WHERE cc.owner_id = $1 "
+                     "AND cc.contact_id = unified_contacts.id "
+                     "AND COALESCE(cc.stage, 'lead') NOT IN ('won', 'lost'))")
     if f.get('crm_stage'):
         conds.append(f'EXISTS (SELECT 1 FROM contact_crm cc WHERE cc.contact_id = unified_contacts.id AND cc.stage = ${idx})')
         params.append(f['crm_stage']); idx += 1
@@ -173,7 +190,7 @@ async def get_contacts(pool, owner_id, search=None, tag=None, group_id=None,
                        mutual_only=False, gender=None, crm_stage=None,
                        account_id=None, excluded_only=False,
                        with_phone_only=False, with_username_only=False,
-                       in_crm=False, crm_due=False, sort_by='first_name', limit=100, offset=0,
+                       in_crm=False, crm_due=False, crm_cold=False, crm_promises=False, crm_wishes=False, sort_by='first_name', limit=100, offset=0,
                        with_crm=False, *, crm_open_only=False) -> dict:
     # Просмотр списка показывает ВСЕ контакты (в т.ч. личные — их надо видеть и
     # уметь снять пометку); excluded_only — режим управления только личными.
@@ -184,7 +201,8 @@ async def get_contacts(pool, owner_id, search=None, tag=None, group_id=None,
                'excluded_only': excluded_only,
                'with_phone_only': with_phone_only,
                'with_username_only': with_username_only,
-               'in_crm': in_crm, 'crm_due': crm_due,
+               'in_crm': in_crm, 'crm_due': crm_due, 'crm_cold': crm_cold,
+               'crm_promises': crm_promises, 'crm_wishes': crm_wishes,
                'include_excluded': not excluded_only,
                # Просмотр списка показывает ВСЕ контакты, в т.ч. давно
                # неактивных — их надо видеть. Фильтр активности нужен только

@@ -63,7 +63,7 @@ def bot_label(bot_row: dict | None, bot_id: int) -> str:
 
 
 def build_text(kind: str, *, client: str, bot: str, chat_id: int, text: str = "",
-               summary: str = "") -> str:
+               summary: str = "", passport: str = "") -> str:
     """Текст уведомления в главном боте (HTML). ЧИСТАЯ.
 
     Всё, что пишет клиент (имя, текст, сводка заказа с его телефоном), —
@@ -76,6 +76,9 @@ def build_text(kind: str, *, client: str, bot: str, chat_id: int, text: str = ""
         lines += ["", html.escape(summary[:_PREVIEW])]
     if text:
         lines += ["", html.escape(text[:_PREVIEW])]
+    if passport:
+        # Паспорт клиента из CRM (services/crm_passport) — уже экранирован.
+        lines += ["", passport]
     lines += ["", "<i>← Ответьте на это сообщение, и ответ уйдёт клиенту от имени бота</i>"]
     if kind in ("handoff", "message", "remind"):
         lines.append("<i>Бот молчит, пока диалог у вас. Вернуть его боту — кнопкой ниже "
@@ -111,7 +114,8 @@ def _main_token() -> str | None:
 
 async def notify_owner(pool, http, *, owner_id: int, bot_id: int, chat_id: int,
                        kind: str, from_user: dict | None = None, text: str = "",
-                       summary: str = "", bot_row: dict | None = None) -> bool:
+                       summary: str = "", bot_row: dict | None = None,
+                       passport: str = "") -> bool:
     """Уведомление владельцу в главного бота + запись в релей.
 
     Запись в релей (relay_sessions/relay_messages с id отправленного
@@ -124,7 +128,7 @@ async def notify_owner(pool, http, *, owner_id: int, bot_id: int, chat_id: int,
         return False
     u = from_user or {}
     body = build_text(kind, client=who(u, chat_id), bot=bot_label(bot_row, bot_id),
-                      chat_id=chat_id, text=text, summary=summary)
+                      chat_id=chat_id, text=text, summary=summary, passport=passport)
     try:
         data = await bot_api._call(http, token, "sendMessage", chat_id=int(owner_id),
                                    text=body, parse_mode="HTML",
@@ -164,9 +168,11 @@ async def after_persona_turn(pool, http, res: dict, *, owner_id: int, bot_id: in
                                    text=text, bot_row=bot_row)
             return
         if res.get("handoff"):
+            from services import crm_passport
             await notify_owner(pool, http, owner_id=owner_id, bot_id=bot_id,
                                chat_id=chat_id, kind="handoff", from_user=from_user,
-                               text=text, bot_row=bot_row)
+                               text=text, bot_row=bot_row,
+                               passport=await crm_passport.for_handoff(pool, owner_id, chat_id) or "")
         if res.get("order_confirmed") and res.get("order_id"):
             await notify_owner(pool, http, owner_id=owner_id, bot_id=bot_id,
                                chat_id=chat_id, kind="order", from_user=from_user,

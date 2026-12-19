@@ -99,8 +99,25 @@ async def handle_operator_reply(
     if not session:
         return  # Not a relay reply — ignore
 
+    # Сверка до отправки (services/crm_presend): «есть 5 шт.» при остатке 2,
+    # новый срок при просроченном обещании. Без замечаний — сразу, как раньше.
+    from services import crm_presend
+    warnings = await crm_presend.check(pool, message.from_user.id, session["user_id"],
+                                       message.text)
+    if warnings:
+        from bot.handlers.crm_presend import warning_markup
+        await message.reply(crm_presend.warning_text(warnings), parse_mode="HTML",
+                            reply_markup=warning_markup(reply_msg_id))
+        return
+    await deliver_operator_reply(message, pool, http, session, message.text)
+
+
+async def deliver_operator_reply(message: Message, pool: asyncpg.Pool,
+                                 http: aiohttp.ClientSession, session: dict,
+                                 text: str) -> bool:
+    """Отправить ответ человека клиенту и записать его в релей. True — доставлен."""
     ok, _ = await bot_api.send_message(
-        http, session["token"], session["user_id"], message.text
+        http, session["token"], session["user_id"], text
     )
     if ok:
         try:
@@ -113,17 +130,17 @@ async def handle_operator_reply(
             log.warning("relay: sess_row fetchrow failed", exc_info=True)
             sess_row = None
         if sess_row:
-            await db.save_relay_message(pool, sess_row["id"], "out", message.text)
+            await db.save_relay_message(pool, sess_row["id"], "out", text)
         # Диалог бота-продавца: ответ человека забирает диалог у бота (бот не
         # говорит поверх человека) и ложится в его историю.
         from services import sales_desk
-        await sales_desk.on_staff_reply(pool, session["bot_id"], session["user_id"],
-                                        message.text)
+        await sales_desk.on_staff_reply(pool, session["bot_id"], session["user_id"], text)
         await message.reply("✅ Ответ доставлен пользователю.")
     else:
         await message.reply(
             "❌ Не удалось доставить ответ — пользователь мог заблокировать бота."
         )
+    return bool(ok)
 
 
 @router.callback_query(RelayCb.filter(F.action == "session"))

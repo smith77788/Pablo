@@ -121,3 +121,19 @@ def test_wilson_bounds():
     assert fa.wilson(0, 0) is None
     lo, hi = fa.wilson(300, 400)
     assert 0.70 < lo < 0.75 < hi < 0.80
+
+
+def test_cold_deals_put_expected_money_at_risk():
+    """«Остывают» в сводке: ожидаемые деньги остывающих сделок, по валютам."""
+    deals = [dict(_d("a", "proposal", 1000, "UAH"), cold=True),
+             dict(_d("b", "proposal", 500, "UAH"), cold=False),
+             dict(_d("c", "proposal", 10, "USD"), cold=True),
+             dict(_d("w", "won", 300, "UAH"), cold=True)]
+    hist = [_t(k, None, "proposal", 1) for k in "abc"]
+    rep = fa.analyze(deals, hist, now=NOW)
+    risk = rep["cold_at_risk_by_currency"]
+    p = _stage(rep, "proposal")["win_probability"]
+    assert risk["UAH"] == round(1000 * p, 2), "в угрозу попала тёплая или закрытая сделка"
+    assert risk["USD"] == round(10 * p, 2)
+    src = open(fa.__file__, encoding="utf-8").read()
+    assert "COLD_SQL" in src[src.index("async def gather"):], "срез и сумма считают остывание по-разному"
