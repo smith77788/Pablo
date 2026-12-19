@@ -13028,6 +13028,7 @@ function runPulseAction(a) {
   // «Открыть канбан» у сообщения клиента в боте и «ждут ответа» из уведомлений.
   if (k==='instagram') return openInstagram();
   if (k==='deals') return openDeals();
+  if (k==='crm') return openCRM();
   if (k==='inbox') return openInbox(true);
   if (k==='account_sessions' && prm) return openAccountSessions(prm);
   // Найденный объект из /find в боте: #obj:<группа>.<id> (screens/find_mine.js).

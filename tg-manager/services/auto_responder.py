@@ -523,7 +523,7 @@ async def probe_bot_health(pool: asyncpg.Pool, http: aiohttp.ClientSession) -> d
 
 
 async def _notify_operator(http, token, operator: dict, chat_id: int,
-                           from_user: dict, text: str) -> None:
+                           from_user: dict, text: str, passport: str | None = None) -> None:
     """Уведомить живого оператора о переводе диалога (через того же бота).
 
     Бот может написать только в чат, который с ним взаимодействовал, поэтому
@@ -542,10 +542,22 @@ async def _notify_operator(http, token, operator: dict, chat_id: int,
     import html as _html
     note = (f"🆘 Клиент {_html.escape(who)} (chat_id={chat_id}) просит живого оператора.\n"
             f"Последнее сообщение: {_html.escape((text or '')[:300])}")
+    if passport:
+        # Паспорт клиента из CRM (services/crm_passport) — уже экранирован.
+        note += "\n\n" + passport
     try:
         await bot_api.send_message(http, token, int(op_chat), note)
     except Exception:
         log_exc_swallow(log, "auto_responder: notify operator failed")
+
+
+async def _notify_handoff(pool, http, token, res: dict, owner_id: int, chat_id: int,
+                          from_user: dict, text: str) -> None:
+    """Передача от бота-продавца: оператору — сообщение с паспортом клиента
+    из CRM (services/crm_passport)."""
+    from services import crm_passport
+    await _notify_operator(http, token, res["operator"], chat_id, from_user, text,
+                           await crm_passport.for_handoff(pool, owner_id, chat_id))
 
 
 async def _notify_operator_order(http, token, operator: dict, chat_id: int,
@@ -565,6 +577,13 @@ async def _notify_operator_order(http, token, operator: dict, chat_id: int,
         await bot_api.send_message(http, token, int(op_chat), note)
     except Exception:
         log_exc_swallow(log, "auto_responder: notify operator (order) failed")
+
+
+def _channel_kb(channels) -> dict | None:
+    """Кнопки-каналы под ответом продавца (до четырёх). ЧИСТАЯ."""
+    rows = [[{"text": (c.get("title") or "Канал"), "url": c["url"]}]
+            for c in (channels or []) if c.get("url")][:4]
+    return {"inline_keyboard": rows} if rows else None
 
 
 async def _deliver_sales_reply(http, token, chat_id, text, reply_markup=None) -> bool:
@@ -1591,17 +1610,12 @@ async def _process_bot(
                     if _is_free and _reply:
                         _reply = brand_injection.add_promo(
                             _reply, html=False, context="broadcast")
-                    _rkb = None
-                    _rows = [[{"text": (c.get("title") or "Канал"), "url": c["url"]}]
-                             for c in (_res.get("channels") or []) if c.get("url")][:4]
-                    if _rows:
-                        _rkb = {"inline_keyboard": _rows}
+                    _rkb = _channel_kb(_res.get("channels"))
                     if _reply:
                         # доставка «по-человечески»: печатает… → пауза → короткие реплики
                         await _deliver_sales_reply(http, token, chat_id, _reply, _rkb)
                     if _res.get("handoff") and _res.get("operator"):
-                        await _notify_operator(http, token, _res["operator"],
-                                               chat_id, from_user, text)
+                        await _notify_handoff(pool, http, token, _res, int(_owner), chat_id, from_user, text)
                     if _res.get("order_confirmed") and _res.get("order_operator"):
                         await _notify_operator_order(
                             http, token, _res["order_operator"],

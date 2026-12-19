@@ -380,6 +380,22 @@ async def get_crm_overdue(pool, owner_id: int, limit: int | None = None) -> list
     return result
 
 
+# «Остывает»: сделка в работе, касаний не было COLD_DAYS дней, и впереди нет
+# напоминания — про клиента никто не вспомнит сам. Одно условие на счётчик и
+# на срез списка (repository._segment_where, ключ crm_cold).
+COLD_DAYS = 7
+COLD_SQL = ("cc.stage IN ('lead','contact','proposal','negotiation') "
+            "AND COALESCE(cc.last_interaction_at, cc.updated_at) "
+            f"< NOW() - INTERVAL '{COLD_DAYS} days' "
+            "AND (cc.next_reminder_at IS NULL OR cc.next_reminder_at < NOW())")
+
+
+async def count_crm_cold(pool, owner_id: int) -> int:
+    return int(await pool.fetchval(
+        f"SELECT COUNT(*) FROM contact_crm cc WHERE cc.owner_id = $1 AND {COLD_SQL}",
+        owner_id) or 0)
+
+
 async def count_crm_overdue(pool, owner_id: int) -> int:
     """Сколько всего просрочено — тем же условием, что и список выше."""
     return int(await pool.fetchval(
@@ -440,7 +456,43 @@ async def pipeline(pool, owner_id: int) -> dict:
         'reminders_7d': int(overdue or 0),
         # Уже просрочено — число для чипа «Просрочено» у «Клиентов».
         'overdue_now': await count_crm_overdue(pool, owner_id),
+        # Остывают: в работе, без касаний неделю и без будущего напоминания.
+        'cold_now': await count_crm_cold(pool, owner_id),
+        # Нарушенные обещания: клиентов, у кого срок обещания прошёл, а оно
+        # ещё открыто (services/crm_promises). Сбой не роняет сводку.
+        'promises_broken': await _count_promises_broken(pool, owner_id),
+        # Что закрыл бот за 30 дней (services/crm_bot_attribution).
+        'won_by_bot_30d': await _won_by_bot(pool, owner_id),
+        # Ждут товар: просили то, чего нет, и сами попросили сообщить.
+        'wishes_waiting': await _count_wishes(pool, owner_id),
     }
+
+
+async def _count_wishes(pool, owner_id: int) -> int:
+    try:
+        from services.crm_promises import count_wish_waiting
+        return await count_wish_waiting(pool, owner_id)
+    except Exception:
+        log.warning("pipeline: желания не посчитать", exc_info=True)
+        return 0
+
+
+async def _won_by_bot(pool, owner_id: int):
+    try:
+        from services.crm_bot_attribution import report
+        return await report(pool, owner_id)
+    except Exception:
+        log.warning("pipeline: «закрыл бот» не посчитать", exc_info=True)
+        return None
+
+
+async def _count_promises_broken(pool, owner_id: int) -> int:
+    try:
+        from services.crm_promises import count_broken
+        return await count_broken(pool, owner_id)
+    except Exception:
+        log.warning("pipeline: нарушенные обещания не посчитать", exc_info=True)
+        return 0
 
 
 # Здесь лежали get_crm_pipeline и get_crm_stats — две мёртвые воронки. Первая

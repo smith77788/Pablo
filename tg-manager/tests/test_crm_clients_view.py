@@ -288,7 +288,9 @@ def test_clients_export_uses_the_same_slice():
     assert "params(new URLSearchParams(), 'crm_stage')" in fn and "/api/miniapp/uch/export/" in fn
     assert "crmAct('params', query)" in _read("mini_app/index.html"), (
         "список и выгрузка разбирают срез по-разному")
-    assert "onclick=\"crmAct('export')\"" in kit
+    # Выгрузка — в меню «⋯» вместе с настройками: кнопок на экране не прибавилось.
+    assert "onclick=\"crmAct('more')\"" in kit
+    assert "if (v === 'export') return exportSlice();" in kit
 
 
 def test_card_writes_and_calls_from_the_owners_own_device():
@@ -346,3 +348,23 @@ def test_new_client_opens_its_card():
     fn = js[js.index("async function submitCrmContactCreate"):]
     fn = fn[:fn.index("\n}")]
     assert "openCrmClient(" in fn, "после добавления клиента его снова надо искать в списке"
+
+
+# ── Остывание и прогноз ──────────────────────────────────────────────────────
+
+def test_cold_slice_and_counter_share_one_condition():
+    from services.contacts_hub import crm_engine
+    from services.contacts_hub import repository as repo
+    where, _, _ = repo._segment_where(7, {"crm_cold": True})
+    assert crm_engine.COLD_SQL in where, "чип и срез «Остывают» считают по-разному"
+    assert "next_reminder_at IS NULL" in crm_engine.COLD_SQL, "клиент с будущим напоминанием не остывает"
+    assert "'lost'" not in crm_engine.COLD_SQL and "'won'" not in crm_engine.COLD_SQL
+    assert "'cold_now'" in _read("services/contacts_hub/crm_engine.py")
+    assert "crm_cold=request.query.get('cold') == '1'" in _read("services/mini_app_uch.py")
+
+
+def test_summary_shows_forecast_from_history():
+    kit = _kit()
+    fn = kit[kit.index("async function forecast()"):kit.index("function summary(")]
+    assert "/api/miniapp/crm/funnel_analytics" in fn and "forecast_by_currency" in fn
+    assert "query.set('cold', '1')" in kit

@@ -84,14 +84,8 @@ async def supervise(
         pass
     if start_delay > 0:
         await asyncio.sleep(start_delay)
-    try:
-        await _supervise_loop(name, fn, args, restart_delay,
-                              restart_on_return, alert)
-    finally:
-        # В _RUNNING лежит ДОЧЕРНЯЯ задача прохода (её и осматривает сторож);
-        # на выходе из присмотра чистим обе служебные записи по имени.
-        _RUNNING.pop(name, None)
-        _RESTART_REQUESTED.pop(name, None)
+    await _supervise_loop(name, fn, args, restart_delay,
+                          restart_on_return, alert)
 
 
 async def _supervise_loop(name, fn, args, restart_delay, restart_on_return,
@@ -110,7 +104,14 @@ async def _supervise_loop(name, fn, args, restart_delay, restart_on_return,
         child = asyncio.create_task(fn(*args), name=f"svc:{name}")
         _RUNNING[name] = child
         try:
-            await child
+            try:
+                await child
+            finally:
+                # A retiring pass has no authority over a replacement that
+                # registered under the same name while this task was awaiting.
+                requested = _RESTART_REQUESTED.pop(child, False)
+                if _RUNNING.get(name) is child:
+                    _RUNNING.pop(name, None)
         except asyncio.CancelledError:
             # Два источника отмены. Процесс останавливается — гасят НАС
             # (обёртку), current_task().cancelling()>0: это не сбой, пробрасываем.
@@ -122,7 +123,6 @@ async def _supervise_loop(name, fn, args, restart_delay, restart_on_return,
                 self_cancelling = bool(_ct is not None and _ct.cancelling())
             except Exception:
                 pass
-            requested = _RESTART_REQUESTED.pop(name, False)
             if self_cancelling or not requested:
                 if not child.done():
                     child.cancel()
@@ -200,9 +200,9 @@ async def _supervise_loop(name, fn, args, restart_delay, restart_on_return,
 # требовал зависший drift_detector, больше не нужен.
 
 _RUNNING: dict[str, asyncio.Task] = {}
-# Флаг «сторож снял этот проход на перезапуск»: ставится ПЕРЕД child.cancel(),
-# чтобы _supervise_loop отличил запрос на перезапуск от остановки процесса.
-_RESTART_REQUESTED: dict[str, bool] = {}
+# Отметка относится к дочерней задаче, а не к имени сервиса:
+# два последовательных прохода не могут поглотить отметки друг друга.
+_RESTART_REQUESTED: dict[asyncio.Task, bool] = {}
 
 STALLED_SECONDS = "infragram_service_stalled_seconds"
 STALLS_TOTAL = "infragram_service_stalls_total"
@@ -218,7 +218,7 @@ def request_restart(name: str) -> bool:
     child = _RUNNING.get(name)
     if child is None or child.done():
         return False
-    _RESTART_REQUESTED[name] = True
+    _RESTART_REQUESTED[child] = True
     child.cancel()
     return True
 
