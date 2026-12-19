@@ -570,6 +570,13 @@ async def _notify_operator_order(http, token, operator: dict, chat_id: int,
         log_exc_swallow(log, "auto_responder: notify operator (order) failed")
 
 
+def _channel_kb(channels) -> dict | None:
+    """Кнопки-каналы под ответом продавца (до четырёх). ЧИСТАЯ."""
+    rows = [[{"text": (c.get("title") or "Канал"), "url": c["url"]}]
+            for c in (channels or []) if c.get("url")][:4]
+    return {"inline_keyboard": rows} if rows else None
+
+
 async def _deliver_sales_reply(http, token, chat_id, text, reply_markup=None) -> bool:
     """Ответ менеджера «по-человечески»: печатает… → пауза под длину → короткие
     сообщения (1–2). Кнопки-каналы — на последнем. Возвращает True, если ушло."""
@@ -1594,11 +1601,7 @@ async def _process_bot(
                     if _is_free and _reply:
                         _reply = brand_injection.add_promo(
                             _reply, html=False, context="broadcast")
-                    _rkb = None
-                    _rows = [[{"text": (c.get("title") or "Канал"), "url": c["url"]}]
-                             for c in (_res.get("channels") or []) if c.get("url")][:4]
-                    if _rows:
-                        _rkb = {"inline_keyboard": _rows}
+                    _rkb = _channel_kb(_res.get("channels"))
                     if _reply:
                         # доставка «по-человечески»: печатает… → пауза → короткие реплики
                         await _deliver_sales_reply(http, token, chat_id, _reply, _rkb)
