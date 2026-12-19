@@ -12,7 +12,8 @@ PLAYWRIGHT = Path(os.getenv("INFRAGRAM_PLAYWRIGHT",
 CHROME = os.getenv("INFRAGRAM_CHROMIUM") or shutil.which("chromium")
 
 HARNESS = r"""
-let records=[], drafts={}, calls=[], requests=[], notices=[];
+let records=[], drafts={}, calls=[], requests=[], notices=[], TK=true, editorProof={}, STACK=[];
+const _editorAuth=()=>editorProof;
 function api(url,opt={}) {
   calls.push([url,opt]);
   return new Promise((resolve,reject)=>requests.push({url,opt,resolve,reject}));
@@ -25,6 +26,8 @@ function fail(url, method='GET') {
   const q=pending(url,method); if(!q)throw Error('Missing '+method+' '+url); q.done=true; q.reject(Error('server unavailable'));
 }
 function push(sid) {
+  if (sid==='home') STACK=[];
+  else if (STACK.at(-1)!==sid) STACK.push(sid);
   document.querySelectorAll('.screen.show').forEach(x=>x.classList.remove('show'));
   document.getElementById(sid)?.classList.add('show');
 }
@@ -137,6 +140,56 @@ CASES = {
     if(body.querySelector('.spin')||!body.textContent.includes('Анна'))
       throw Error('same CRM card returned to a dead spinner');
 """,
+    "crm_summary_error_retry": r"""
+    push('s-crm');
+    const pipeline='/api/miniapp/uch/crm/pipeline', forecast='/api/miniapp/crm/funnel_analytics';
+    crmAct('tools');
+    const summary=document.getElementById('crmSummary');
+    if(!summary.textContent.includes('Загружаем')) throw Error('summary loading state missing');
+    fail(pipeline); await Promise.resolve();
+    const retry=summary.querySelector('button');
+    if(!retry || !summary.textContent.includes('Не удалось загрузить сводку CRM'))
+      throw Error('failed CRM pipeline is indistinguishable from empty');
+    if(!document.getElementById('crmStageBar').textContent.includes('Все')) throw Error('filters disappeared');
+    retry.click(); retry.click();
+    if(calls.filter(([url])=>url===pipeline).length!==2) throw Error('duplicate or missing retry');
+    answer(pipeline,{stages:[{stage:'proposal',count:2,by_currency:{USD:50}}],cold_now:1});
+    await Promise.resolve();
+    answer(forecast,{forecast_by_currency:{USD:30}}); await Promise.resolve();
+    if(!summary.textContent.includes('В работе') || !summary.textContent.includes('30 USD') ||
+       summary.textContent.includes('Не удалось')) throw Error('retry did not restore the pipeline');
+""",
+    "crm_summary_empty_and_stale": r"""
+    push('s-crm');
+    const pipeline='/api/miniapp/uch/crm/pipeline', forecast='/api/miniapp/crm/funnel_analytics';
+    crmAct('tools');
+    const outgoing=pending(pipeline,'GET');
+    push('home');
+    if(outgoing.opt.editorActive()) throw Error('hidden CRM retained request admission');
+    fail(pipeline); await Promise.resolve();
+    if(document.getElementById('crmSummary').textContent.includes('Не удалось'))
+      throw Error('a retired request painted after Back');
+    push('s-crm');
+    crmAct('tools');
+    const old=pending(pipeline,'GET'); old.done=true;
+    editorProof={}; crmAct('tools');
+    answer(pipeline,{stages:[]}); await Promise.resolve();
+    if(pending(forecast,'GET')) { answer(forecast,{}); await Promise.resolve(); }
+    const summary=document.getElementById('crmSummary');
+    if(!summary.textContent.includes('В сводке пока нет сделок')) throw Error('empty state missing');
+    old.resolve({stages:[{stage:'won',count:999,by_currency:{USD:999}}]}); await Promise.resolve();
+    if(summary.textContent.includes('999') || !summary.textContent.includes('В сводке пока нет сделок'))
+      throw Error('superseded summary crossed authorization scope');
+    crmAct('tools');
+    answer(pipeline,{stages:[{stage:'proposal',count:1,by_currency:{USD:40}}]}); await Promise.resolve();
+    const retired=pending(forecast,'GET'); retired.done=true;
+    crmAct('tools');
+    answer(pipeline,{stages:[{stage:'proposal',count:2,by_currency:{USD:50}}]}); await Promise.resolve();
+    answer(forecast,{forecast_by_currency:{USD:26}}); await Promise.resolve();
+    retired.resolve({forecast_by_currency:{USD:999}}); await Promise.resolve();
+    if(summary.textContent.includes('999') || !summary.textContent.includes('26 USD'))
+      throw Error('superseded forecast won the race');
+""",
     "crm_save": r"""
     const id='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', path='/api/miniapp/uch/contacts/'+id;
     const a=openCrmClient(id); answer(path+'?view=crm-card',{contact:{first_name:'Анна',notes:'сейчас',updated_at:'old'}}); await a;
@@ -155,10 +208,10 @@ const {chromium} = await import(process.argv[2]);
 const root=process.argv[3], executablePath=process.argv[4], data=JSON.parse(fs.readFileSync(process.argv[5],'utf8'));
 const browser=await chromium.launch({executablePath,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
 try {
-  const page=await browser.newPage({viewport:{width:390,height:844}});
-  await page.setContent('<div class="screen show" id="home"></div><div class="screen" id="s-crm-client"><div id="crmClientBody"></div></div>');
+  const page=await browser.newPage({viewport:{width:data.width,height:844}});
+  await page.setContent('<div class="screen show" id="home"></div><div class="screen" id="s-crm-client"><div id="crmClientBody"></div></div><div class="screen" id="s-crm"><div id="crmTools"></div></div>');
   await page.addScriptTag({content:data.harness});
-  for(const name of ['crm_inbox','crm_clients']) {
+  for(const name of ['app_settings','crm_inbox','crm_clients']) {
     await page.addScriptTag({path:root+'/mini_app/screens/'+name+'.js'});
   }
   await page.evaluate(source=>eval('(async()=>{'+source+'})()'), data.test);
@@ -168,14 +221,16 @@ try {
 
 @pytest.mark.skipif(not (shutil.which("node") and CHROME and PLAYWRIGHT.is_file()),
                     reason="requires Node Playwright and Chromium")
-@pytest.mark.parametrize("name", CASES)
-def test_crm_response_is_scoped_to_current_view(name, tmp_path):
+@pytest.mark.parametrize("name,width", [
+    (name, width) for name in CASES for width in ((320, 390) if name.startswith("crm_summary") else (390,))
+])
+def test_crm_response_is_scoped_to_current_view(name, width, tmp_path):
     import json
 
     runner = tmp_path / "crm-regression.mjs"
     runner.write_text(RUNNER, encoding="utf-8")
     fixture = tmp_path / "data.json"
-    fixture.write_text(json.dumps({"harness": HARNESS, "test": CASES[name]}), encoding="utf-8")
+    fixture.write_text(json.dumps({"harness": HARNESS, "test": CASES[name], "width": width}), encoding="utf-8")
     result = subprocess.run(["node", str(runner), str(PLAYWRIGHT), str(ROOT), CHROME, str(fixture)],
                             text=True, capture_output=True, timeout=30)
     assert result.returncode == 0, result.stderr

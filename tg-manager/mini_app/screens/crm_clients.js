@@ -225,6 +225,7 @@ function crmAct(op, a, b) {
   const STAGES = [['lead','Лид'], ['contact','Контакт'], ['proposal','Предложение'],
     ['negotiation','Переговоры'], ['won','Выиграно'], ['lost','Проиграно']];
   const TONE = {lead:'b-bl', contact:'b-pu', proposal:'b-or', negotiation:'b-or', won:'b-gr', lost:'b-rd'};
+  let summarySeq = 0;
   const st = {stage:'', sort:'new', counts:null};   // срез «Клиентов»
   const label = k => (STAGES.find(([x]) => x === k) || [k, k])[1];
   const isStage = k => STAGES.some(([x]) => x === k);
@@ -662,7 +663,6 @@ function crmAct(op, a, b) {
     }
     const sort = document.getElementById('crmSort');
     if (sort) sort.value = st.sort;
-    bar();
     counts();
   }
 
@@ -686,20 +686,35 @@ function crmAct(op, a, b) {
   }
 
   async function counts() {
+    const el = document.getElementById('crmSummary');
+    if (!el || !STACK.includes('s-crm')) return;
+    const seq = ++summarySeq, scope = _editorAuth();
+    const current = () => seq === summarySeq && el.isConnected && STACK.includes('s-crm') &&
+      TK !== false && scope === _editorAuth();
+    const opts = {editorScope:scope, editorActive:current};
+    st.counts = st.forecast = st.risk = null;
+    el.innerHTML = '<p role="status">Загружаем сводку CRM…</p>';
+    bar();
     try {
-      const d = await api('/api/miniapp/uch/crm/pipeline');
+      const d = await api('/api/miniapp/uch/crm/pipeline', opts);
+      if (!current()) return;
+      if (!Array.isArray(d?.stages)) throw Error('CRM pipeline');
       const by = {};
-      (d.stages || []).forEach(s => { by[s.stage] = Number(s.count || 0); });
+      d.stages.forEach(s => { by[s.stage] = Number(s.count || 0); });
       by.due = Number(d.overdue_now || 0);
       by.cold = Number(d.cold_now || 0);
       by.promises = Number(d.promises_broken || 0);
       by.wishes = Number(d.wishes_waiting || 0);
       by.bot = Number(d.won_by_bot_30d?.bot || 0);
       st.counts = by;
-      summary(d.stages || [], by);
-      forecast();
-    } catch (e) { return; }   // числа — подсказка у чипов, а не сам фильтр
-    bar();
+      summary(d.stages, by);
+      bar();
+      if (document.getElementById('crmForecast')) forecast(opts);
+    } catch (_) {
+      if (current()) el.innerHTML = `<p role="status">Не удалось загрузить сводку CRM</p>
+        <button type="button" class="btn btn-s" style="min-height:44px"
+          onclick="if(this.isConnected)crmAct('counts')">Повторить</button>`;
+    }
   }
 
   function slice(key) {
@@ -805,16 +820,20 @@ function crmAct(op, a, b) {
   // Прогноз: сумма сделок в работе, взвешенная вероятностью выигрыша на их
   // этапе по истории этого же владельца (crm_funnel_analytics). Не «сколько в
   // воронке», а «сколько из этого, скорее всего, придёт».
-  async function forecast() {
+  async function forecast(opts) {
     try {
-      const d = await api('/api/miniapp/crm/funnel_analytics');
+      const d = await api('/api/miniapp/crm/funnel_analytics', opts);
+      if (!opts.editorActive()) return;
       st.forecast = d.forecast_by_currency || null;
       st.risk = d.cold_at_risk_by_currency || null;
       const el = document.getElementById('crmForecast');
       if (el && st.forecast) el.textContent = 'прогноз ≈ ' + money(st.forecast);
       const cold = document.getElementById('crmColdSub');
       if (cold && st.risk && Object.keys(st.risk).length) cold.textContent = '≈ ' + money(st.risk) + ' под угрозой';
-    } catch (e) { /* прогноз — подсказка, без него сводка остаётся */ }
+    } catch (_) {
+      const el = document.getElementById('crmForecast');
+      if (el && opts.editorActive()) el.textContent = 'Прогноз недоступен';
+    }
   }
 
   function summary(stages, c) {
@@ -829,7 +848,10 @@ function crmAct(op, a, b) {
       if (s.stage === 'won') wonN += Number(s.count || 0); else openN += Number(s.count || 0);
       for (const [c, v] of Object.entries(s.by_currency || {})) target[c] = (target[c] || 0) + Number(v || 0);
     }
-    if (!openN && !wonN && !due && !cold && !prom) { el.innerHTML = ''; return; }
+    if (!openN && !wonN && !due && !cold && !prom) {
+      el.innerHTML = '<p role="status">В сводке пока нет сделок</p>';
+      return;
+    }
     const cell = (lbl, value, sub, key, subId) => `<button type="button" class="btn btn-s" style="flex:1 1 0;min-width:0;display:block;text-align:left;padding:8px 10px;white-space:normal" onclick="crmAct('slice','${key}')">
         <span style="display:block;font-size:var(--fs-xs);color:var(--hint)">${esc(lbl)}</span>
         <span style="display:block;font-weight:700;overflow-wrap:anywhere">${esc(value)}</span>
@@ -854,7 +876,7 @@ function crmAct(op, a, b) {
       return send('/crm', {deal_value:v, currency}, btn, 'Сумма сохранена');
     },
     unremind: btn => send('/crm/reminder', {remind_at: null, text: ''}, btn, 'Напоминание снято'),
-    tools, slice, sort, params, export: exportSlice, more: moreMenu,
+    tools, counts, slice, sort, params, export: exportSlice, more: moreMenu,
     active: () => !!st.stage,
   };
 }
