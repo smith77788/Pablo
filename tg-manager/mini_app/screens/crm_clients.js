@@ -54,7 +54,9 @@ function renderCrmClient() {
   txt('crmClientBody', `<div class="crm-client-card">
     <h2>${esc(crmClientName(c))}</h2>
     <div class="crm-client-actions">
-      <button class="btn btn-p" type="button" onclick="editCrmClient()">Редактировать</button>
+      ${c.username ? `<button class="btn btn-p" type="button" onclick="crmOpenChat()">Написать в Telegram</button>` : ''}
+      ${crmClientPhone(c) ? `<a class="btn btn-s" href="tel:${esc(crmClientPhone(c))}">Позвонить</a>` : ''}
+      <button class="btn ${c.username ? 'btn-s' : 'btn-p'}" type="button" onclick="editCrmClient()">Редактировать</button>
     </div>
     <div id="crmClientDeal" class="crm-deal">${crmClient.deal ? crmDealHtml(crmClient.deal) : (crmClient.dealError
       ? '<p style="color:var(--hint)">'+esc(crmClient.dealError)+'</p><button type="button" class="btn btn-s" onclick="loadCrmClientDeal(crmClient)">Повторить</button>'
@@ -274,7 +276,7 @@ function crmDealHtml(deal) {
       <select id="crmCardCurrency" aria-label="Валюта" class="inp" style="flex:0 0 auto;width:auto">${curOpts}</select>
       <button type="button" class="btn btn-s" onclick="crmCardValue(this)">Сохранить</button>
     </div>
-    <div style="font-size:var(--fs-sm);color:var(--hint)">Напоминание</div>
+    <div style="font-size:var(--fs-sm);color:var(--hint)">Напоминание · в срок придёт сообщением от бота</div>
     ${remOk ? `<div style="margin:4px 0 6px;padding:8px 12px;border-radius:8px;background:${late?'rgba(239,68,68,.12)':'rgba(251,191,36,.1)'}">⏰ ${late?'Просрочено: ':''}${esc(rem.toLocaleString('ru-RU',{day:'numeric',month:'long',hour:'2-digit',minute:'2-digit'}))}${crm.next_reminder_text?' · '+esc(crm.next_reminder_text):''}</div>` : ''}
     <div class="preset-row" style="margin:6px 0">
       <span class="chip" role="button" tabindex="0" onclick="crmCardRemindQuick(1)">Завтра 10:00</span>
@@ -436,4 +438,21 @@ async function exportCRMSlice() {
     return;
   }
   await openTicketLink('/api/miniapp/uch/export/csv?' + query.toString());
+}
+
+// Написать и позвонить — со своего телефона и своего Telegram: чат открывает
+// сам Telegram по ссылке t.me, звонок — номеронабиратель. Ничего не уходит от
+// имени чужих аккаунтов.
+function crmClientPhone(c) {
+  const p = Array.isArray(c.phones) ? c.phones[0] : (c.phone || '');
+  const clean = String(p || '').replace(/[^\d+]/g, '');
+  return clean.length >= 5 ? clean : '';
+}
+
+function crmOpenChat() {
+  const u = String(crmClient?.contact?.username || '').replace(/^@+/, '');
+  if (!/^[A-Za-z0-9_]{4,32}$/.test(u)) { toast('⚠️ У клиента нет ника в Telegram'); return; }
+  const url = 'https://t.me/' + u;
+  try { if (typeof tg !== 'undefined' && tg.openTelegramLink) { tg.openTelegramLink(url); return; } } catch (_) {}
+  window.open(url, '_blank', 'noopener');
 }

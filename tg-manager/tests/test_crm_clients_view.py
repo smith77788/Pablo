@@ -273,3 +273,11 @@ def test_clients_export_uses_the_same_slice():
     html = _read("mini_app/index.html")
     assert "crmSliceParams(query, 'stage')" in html, "список и выгрузка разбирают срез по-разному"
     assert 'onclick="exportCRMSlice()"' in html
+
+
+def test_card_writes_and_calls_from_the_owners_own_device():
+    js = _read("mini_app/screens/crm_clients.js")
+    fn = js[js.index("function crmOpenChat"):]
+    assert "https://t.me/" in fn and "tg.openTelegramLink" in fn
+    assert "api(" not in fn[:fn.index("\n}")], "«Написать» снова шлёт сообщение через сервер"
+    assert 'href="tel:' in js
