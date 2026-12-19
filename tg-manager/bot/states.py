@@ -690,3 +690,12 @@ class LeadMessageFSM(StatesGroup):
     в котором отметить результат.
     """
     waiting_text = State()
+
+
+class KnowledgeFSM(StatesGroup):
+    """Куратор знаний: ответ на вопрос, которого бот не знал, и выгрузка переписки.
+
+    В данных: cand_id (waiting_answer) или persona_id (waiting_export).
+    """
+    waiting_answer = State()
+    waiting_export = State()
