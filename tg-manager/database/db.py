@@ -2099,20 +2099,8 @@ async def save_relay_message(
     )
 
 
-async def find_session_by_forwarded_msg(
-    pool: asyncpg.Pool, forwarded_msg_id: int
-) -> dict | None:
-    row = await pool.fetchrow(
-        """SELECT rs.bot_id, rs.user_id, mb.token
-           FROM relay_messages rm
-           JOIN relay_sessions rs ON rs.id = rm.session_id
-           JOIN managed_bots mb ON mb.bot_id = rs.bot_id
-           WHERE rm.forwarded_msg_id=$1""",
-        forwarded_msg_id,
-    )
-    if row is None:
-        return None
-    return _dec_bot_rows([row])[0]
+# Ответ через релей — в database/repos/relay.py (привязан к владельцу).
+from database.repos.relay import find_session_by_forwarded_msg  # noqa: E402,F401  реэкспорт
 
 
 async def get_relay_sessions(
