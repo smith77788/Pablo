@@ -145,7 +145,14 @@ async def readiness(pool, role: str = "all") -> dict:
     db_ms = round((time.monotonic() - t0) * 1000, 1)
 
     loop = loop_lag.snapshot()
-    loop_ok = (not loop["running"]) or loop["max_lag_sec_1m"] < READY_MAX_LOOP_LAG_SEC
+    # A probe may run after a stall but before the delayed beat records it.
+    # Allow the normal beat interval plus the existing permitted lag.
+    since_beat = loop["since_beat_sec"]
+    loop_ok = (not loop["running"]) or (
+        loop["max_lag_sec_1m"] < READY_MAX_LOOP_LAG_SEC
+        and since_beat is not None
+        and 0 <= since_beat < loop_lag.PULSE_INTERVAL_SEC + READY_MAX_LOOP_LAG_SEC
+    )
     ok = db_ok and loop_ok
     body = {
         "ok": ok,

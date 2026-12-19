@@ -34,6 +34,7 @@ KIND_ROLES = {
     "handoff": ALL,
     "message": ALL,
     "remind": ALL,
+    "stuck": frozenset({"admin", "manager"}),
 }
 INVITE_PREFIX = "team_"
 
