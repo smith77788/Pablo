@@ -300,7 +300,8 @@ async def gather(pool, owner_id: int, contact_id: str) -> Optional[dict]:
     return ctx
 
 
-async def suggest(pool, owner_id: int, contact_id: str, *, now: Optional[datetime] = None) -> Optional[dict]:
+async def suggest(pool, owner_id: int, contact_id: str, *, now: Optional[datetime] = None,
+                  fresh: bool = False) -> Optional[dict]:
     """{action, why, message, remind_days, by: model|rules, note?}; None — нет контакта."""
     from services import ai_gateway
 
@@ -311,11 +312,26 @@ async def suggest(pool, owner_id: int, contact_id: str, *, now: Optional[datetim
     rule = rule_step(ctx, now)
     if rule["action"] in SURE_ACTIONS:
         return {**rule, "brief": rule_brief(ctx, now), "by": "rules"}
+    # Шаблон владельца для этой ситуации (services/crm_step_templates): его
+    # одобренный текст вместо нового вызова ИИ. «Другой вариант» — fresh.
+    from services import crm_step_templates as tpl
+    sit = tpl.situation(ctx, rule)
+    if sit and not fresh:
+        try:
+            t = await tpl.find(pool, owner_id, sit)
+        except Exception:
+            t = None
+            log.debug("crm_next_step: шаблоны недоступны", exc_info=True)
+        if t:
+            return {"action": t["action"], "why": rule["why"],
+                    "message": tpl.fill(t["message"], ctx.get("name") or ""),
+                    "remind_days": rule.get("remind_days"), "brief": rule_brief(ctx, now),
+                    "by": "template", "situation": sit}
     system, user = build_prompt(ctx, now)
     key = (int(owner_id), str(contact_id))
     fp = hashlib.sha256((system + user).encode("utf-8")).hexdigest()
     hit = _cache.get(key)
-    if hit and hit[0] == fp and time.monotonic() - hit[1] < CACHE_TTL_S:
+    if hit and hit[0] == fp and not fresh and time.monotonic() - hit[1] < CACHE_TTL_S:
         return hit[2]
     raw = None
     try:
@@ -328,6 +344,8 @@ async def suggest(pool, owner_id: int, contact_id: str, *, now: Optional[datetim
         # Модель не дала фактов — «Перед разговором» по правилам, чтобы блок
         # не пропадал от ответа к ответу.
         out = {**step, "brief": step["brief"] or rule_brief(ctx, now), "by": "model"}
+        if sit:
+            out["situation"] = sit
         if len(_cache) >= CACHE_MAX:
             _cache.clear()
         _cache[key] = (fp, time.monotonic(), out)
