@@ -24,6 +24,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import functools
 import inspect
 import re
@@ -181,17 +182,24 @@ def _norm(path: str) -> str:
 
 
 @functools.lru_cache(maxsize=1)
-def _handlers() -> dict[str, tuple[str, str]]:
-    """{нормализованный путь: (имена обработчиков, их исходники)}."""
+def _application():
+    """Тот же роутер для перечня маршрутов и разрешения конкретных GET."""
     from aiohttp import web
 
-    from tests.miniapp_routes import StubPool
     from services import mini_app_api as M
+
+    from tests.miniapp_routes import StubPool
 
     app = web.Application()
     M.setup_routes(app, StubPool())
+    return app
+
+
+@functools.lru_cache(maxsize=1)
+def _handlers() -> dict[str, tuple[str, str]]:
+    """{нормализованный путь: (имена обработчиков, их исходники)}."""
     out: dict[str, list[tuple[str, str]]] = {}
-    for route in app.router.routes():
+    for route in _application().router.routes():
         info = route.resource.get_info() if route.resource else {}
         path = info.get("path") or info.get("formatter") or ""
         if not path.startswith("/api/miniapp"):
@@ -203,6 +211,24 @@ def _handlers() -> dict[str, tuple[str, str]]:
         out.setdefault(_norm(path), []).append((route.handler.__name__, src))
     return {k: (", ".join(sorted({n for n, _ in v})), "\n".join(s for _, s in v))
             for k, v in out.items()}
+
+
+def _resolve_read_path(path: str) -> str:
+    """Для конкретного GET вернуть шаблон реального маршрута, если он есть."""
+    if "{" in path or "}" in path:
+        return path
+
+    from aiohttp.test_utils import make_mocked_request
+
+    async def resolve():
+        app = _application()
+        match = await app.router.resolve(make_mocked_request("GET", path, app=app))
+        route = match.route
+        if match.http_exception is not None or route.method != "GET":
+            return path
+        return _norm(route.resource.canonical) if route.resource is not None else path
+
+    return asyncio.run(resolve())
 
 
 def _usp_names(body: str) -> set[str]:
@@ -292,10 +318,11 @@ def _call_sites() -> tuple[dict[str, set[str]], tuple[str, ...]]:
                 params = params | built
             if not params:
                 continue
-            if path not in known:
+            key = path if path in known else _resolve_read_path(path)
+            if key not in known:
                 unresolved.add(path)
                 continue
-            sent.setdefault(path, set()).update(params)
+            sent.setdefault(key, set()).update(params)
     return sent, tuple(sorted(unresolved))
 
 
@@ -345,6 +372,28 @@ def test_the_rule_resolves_the_calls_it_judges():
     assert len(sent) >= 50, f"разобрано лишь {len(sent)} маршрутов с параметрами"
     assert len(_handlers()) >= 400, f"роутер отдал лишь {len(_handlers())} путей"
     assert len(unresolved) <= 4, f"не разобрано слишком много путей: {unresolved}"
+
+
+def test_a_concrete_export_url_is_judged_against_its_parameterized_route():
+    template = "/api/miniapp/uch/export/{}"
+    literal = "/api/miniapp/uch/export/csv"
+    sent, unresolved = _call_sites()
+    assert literal not in unresolved
+    assert {"search", "tag"} <= sent[template]
+    handler, src = _handlers()[template]
+    assert handler == "uch_export"
+    assert _unread({"search", "tag", "crm_stage", "in_crm", "due", "unused"}, src) == {
+        "unused",
+    }
+
+
+def test_resolver_does_not_match_missing_paths_placeholders_or_post_only_routes():
+    for path in (
+        "/api/miniapp/uch/export/csv/no-such-child",
+        "/api/miniapp/uch/export{}",
+        "/api/miniapp/auth",
+    ):
+        assert _resolve_read_path(path) == path
 
 
 def test_the_rule_sees_a_parameter_nobody_reads_on_every_route_it_judges():

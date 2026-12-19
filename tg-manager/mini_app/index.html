@@ -11108,6 +11108,7 @@ async function _apiRaw(path, opts={}) {
   if (!r.ok) {
     let msg, _j;
     try { _j=await r.json(); msg=_j.message||_j.error||_j.detail||null; } catch(_){}
+    if (editorScope || editorActive) _checkScope();
     // Пейволл: отказ по подписке — не сухой тост, а экран апгрейда (ценность + 1
     // тап к оформлению). Момент отказа = лучшая точка конверсии.
     if (r.status===403 && _j && (_j.paywall || _j.code==='subscription_required')) {
