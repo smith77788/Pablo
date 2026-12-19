@@ -11172,9 +11172,12 @@ const BOOT_RETRY_MAX = 6, BOOT_RETRY_MS = 4000;
 const BOOT_MSG = 'Сервис перезапускается — через минуту всё заработает';
 async function _serverBooting(r) {
   try {
-    const json = (r.headers.get('Content-Type') || '').toLowerCase().includes('json');
-    if (r.status === 503 && json) return !!(await r.clone().json())?.starting;
-    if (r.ok && !json) {
+    const ct = (r.headers.get('Content-Type') || '').toLowerCase();
+    if (r.status === 503 && ct.includes('json')) {
+      const j = await r.clone().json();
+      return !!(j && j.starting);
+    }
+    if (r.ok && !ct.includes('json')) {
       return /^starting:/.test(await r.clone().text());
     }
   } catch(_) {}
