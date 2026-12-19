@@ -78,3 +78,26 @@ async def crm_weekly_toggle(callback: CallbackQuery, pool: asyncpg.Pool) -> None
         await callback.message.edit_reply_markup(reply_markup=kb)
     except Exception:
         pass
+
+
+@router.callback_query(F.data.in_({"crmplan:sadoff", "crmplan:sadon"}))
+async def crm_unhappy_alert_toggle(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
+    """«Не присылать такие» под сообщением о недовольном клиенте (services/crm_aftercare)."""
+    from services.crm_aftercare import set_alert
+
+    on = callback.data == "crmplan:sadon"
+    try:
+        await set_alert(pool, callback.from_user.id, on)
+    except Exception:
+        log.exception("crm_unhappy_alert_toggle uid=%s", callback.from_user.id)
+        await safe_answer(callback, "⚠️ Не получилось, попробуйте ещё раз", show_alert=True)
+        return
+    await safe_answer(callback, "Снова буду сообщать" if on
+                      else "Больше не пришлю. Недовольные останутся в утреннем плане")
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+        text="Не присылать такие" if on else "Сообщать снова",
+        callback_data="crmplan:sadoff" if on else "crmplan:sadon")]])
+    try:
+        await callback.message.edit_reply_markup(reply_markup=kb)
+    except Exception:
+        pass

@@ -62,6 +62,12 @@ def rule_step(ctx: dict, now: datetime) -> dict:
     if ours:
         return {"action": "Выполнить наше обещание",
                 "why": f"Срок прошёл: {ours.get('text')}.", "message": "", "remind_days": None}
+    after = ctx.get("after") or {}
+    if after.get("kind") == "unhappy":
+        from services.crm_aftercare import draft as _after_draft
+        return {"action": "Разобраться с недовольством лично",
+                "why": f"После покупки {name} пишет: «{after.get('quote')}».",
+                "message": _after_draft("unhappy", ctx.get("name") or ""), "remind_days": 1}
     theirs = next((p for p in broken if p.get("who") == "client"), None)
     if theirs and not waiting:
         return {"action": "Напомнить клиенту о его обещании",
@@ -84,6 +90,15 @@ def rule_step(ctx: dict, now: datetime) -> dict:
         return {"action": "Вернуть клиента: есть повод",
                 "why": f"Давно не покупал, а просил {rep['reason']} — теперь есть.",
                 "message": draft(ctx.get("name") or "", r, rep["reason"]), "remind_days": 7}
+    # После покупки (services/crm_aftercare): спросить, как покупка, и
+    # попросить отзыв — у всех покупателей, без отбора по настроению.
+    if after.get("kind") in ("check", "review"):
+        from services.crm_aftercare import draft as _after_draft
+        check = after["kind"] == "check"
+        return {"action": "Спросить, как покупка" if check else "Попросить отзыв",
+                "why": f"Покупка {after.get('days')} дн. назад"
+                       + (", после неё вы ещё не писали." if check else ": отзыв просим у всех покупателей."),
+                "message": _after_draft(after["kind"], ctx.get("name") or ""), "remind_days": None}
     if not stage:
         return {"action": "Добавить в воронку",
                 "why": "У клиента нет этапа: его не видно ни в сводке, ни в напоминаниях.",
@@ -186,6 +201,13 @@ def build_prompt(ctx: dict, now: datetime) -> tuple[str, str]:
         lines.append(f"Покупает примерно раз в {rep['rhythm']['every_days']} дн. "
                      + ("Пора повторить." if rep["state"] == "due"
                         else f"Давно не покупал; просил {rep.get('reason')}, теперь есть."))
+    after = ctx.get("after") or {}
+    if after.get("kind") == "unhappy":
+        lines.append(f"После покупки клиент недоволен: «{after.get('quote')}». Сначала — разобраться.")
+    elif after.get("kind"):
+        lines.append(f"Покупка {after.get('days')} дн. назад. "
+                     + ("Ещё не спросили, как покупка." if after["kind"] == "check"
+                        else "Пора попросить отзыв (просим у всех покупателей)."))
     for p in (ctx.get("promises") or [])[:6]:
         if p.get("status") not in ("open", "check"):
             continue
@@ -250,8 +272,16 @@ async def gather(pool, owner_id: int, contact_id: str) -> Optional[dict]:
             ctx["waiting"] = bool(msgs) and msgs[-1].get("direction") == "in"
             last_in = next((m for m in reversed(msgs) if m.get("direction") == "in"), None)
             ctx["last_in"] = (last_in or {}).get("text") or ""
+            ctx["_msgs"] = msgs
         except Exception:
             log.debug("crm_next_step: переписка недоступна", exc_info=True)
+    try:
+        from services import crm_aftercare
+        ctx["after"] = await crm_aftercare.for_contact(
+            pool, owner_id, str(contact_id), c.get("telegram_user_id"), ctx.pop("_msgs", []))
+    except Exception:
+        ctx.pop("_msgs", None)
+        log.debug("crm_next_step: после покупки недоступно", exc_info=True)
     return ctx
 
 
