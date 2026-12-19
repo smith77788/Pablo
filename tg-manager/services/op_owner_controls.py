@@ -133,22 +133,32 @@ async def cancel(pool, op_id: int, owner_id: int) -> tuple[bool, str]:
     return False, f"Отменить нельзя: операция уже {op_status.label(cur)}."
 
 
+_BULK_FLAG_RECEIPT = (
+    " RETURNING status) SELECT count(*) FILTER (WHERE status='running') AS running, "
+    "count(*) FILTER (WHERE status IS DISTINCT FROM 'running') AS other FROM changed"
+)
+
+
 async def pause_all(pool, owner_id: int) -> tuple[bool, str]:
     async with pool.acquire() as conn, conn.transaction():
         paused = _count(await conn.execute(
             "UPDATE operation_queue SET status='paused', acct_wait_since=NULL "
             "WHERE owner_id=$1 AND status='pending'", owner_id))
-        marked = _count(await conn.execute(
-            "UPDATE operation_queue SET pause_requested=TRUE "
+        # Count only the committed flag changes, using each updated row's state.
+        # A newly paused row can also receive a flag; do not call it running.
+        receipt = await conn.fetchrow(
+            "WITH changed AS (UPDATE operation_queue SET pause_requested=TRUE "
             f"WHERE owner_id=$1 AND status IN {op_status.sql_in_flight_list()} "
-            "AND NOT pause_requested", owner_id))
-    if not paused and not marked:
+            "AND NOT pause_requested" + _BULK_FLAG_RECEIPT, owner_id)
+    if not paused and not receipt["running"] and not receipt["other"]:
         return False, "Приостанавливать нечего: в очереди нет живых операций."
     parts = []
     if paused:
         parts.append(f"приостановлено в очереди: {paused}")
-    if marked:
-        parts.append(f"идущих остановятся после текущего действия: {marked}")
+    if receipt["running"]:
+        parts.append(f"запросов паузы для выполняющихся: {receipt['running']}")
+    if receipt["other"]:
+        parts.append(f"запросов паузы для других операций: {receipt['other']}")
     return True, "Готово, " + "; ".join(parts) + "."
 
 
@@ -157,16 +167,18 @@ async def resume_all(pool, owner_id: int) -> tuple[bool, str]:
         resumed = _count(await conn.execute(
             "UPDATE operation_queue SET status='pending', acct_wait_since=NULL, "
             "pause_requested=FALSE WHERE owner_id=$1 AND status='paused'", owner_id))
-        unmarked = _count(await conn.execute(
-            "UPDATE operation_queue SET pause_requested=FALSE "
-            "WHERE owner_id=$1 AND pause_requested", owner_id))
-    if not resumed and not unmarked:
+        receipt = await conn.fetchrow(
+            "WITH changed AS (UPDATE operation_queue SET pause_requested=FALSE "
+            "WHERE owner_id=$1 AND pause_requested" + _BULK_FLAG_RECEIPT, owner_id)
+    if not resumed and not receipt["running"] and not receipt["other"]:
         return False, "Возобновлять нечего: приостановленных операций нет."
     parts = []
     if resumed:
         parts.append(f"возвращено в очередь: {resumed}")
-    if unmarked:
-        parts.append(f"идущих продолжат без паузы: {unmarked}")
+    if receipt["running"]:
+        parts.append(f"снято запросов паузы у выполняющихся: {receipt['running']}")
+    if receipt["other"]:
+        parts.append(f"снято запросов паузы у других операций: {receipt['other']}")
     return True, "Готово, " + "; ".join(parts) + "."
 
 

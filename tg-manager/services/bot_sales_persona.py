@@ -1878,6 +1878,31 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
         delivery, promos = [], []
         log.debug("bsp handle_incoming: delivery/promos load skipped")
 
+    # 1c) «Как в прошлый раз» (services/crm_reorder): прошлый заказ по
+    # сегодняшнему каталогу — черновиком на подтверждение телефоном. Без ИИ.
+    if persona.get("can_take_orders", True) and not actions["phone"]:
+        try:
+            from services import crm_reorder
+            last = crm_reorder.wants_repeat(text) and await crm_reorder.last_order(
+                pool, owner_id, bot_id, chat_id)
+            if last:
+                items, missing = crm_reorder.rebuild(last, products)
+                total = sum(it["qty"] * it["price_cents"] for it in items)
+                order_id = None
+                if items:
+                    order = await open_order_for_dialog(
+                        pool, owner_id, bot_id, pid, chat_id,
+                        customer_username=username, customer_name=name)
+                    order_id = order["id"]
+                    await update_order(pool, order_id, owner_id, items=items, total_cents=total)
+                reply = crm_reorder.reply_text(
+                    items, missing, format_price(total, persona.get("currency") or "USD") if total else "")
+                await append_turn(pool, dialog["id"], text, reply, stage="order" if items else None)
+                return {"reply": reply, "handoff": False, "silent": False, "operator": None,
+                        "order_id": order_id, "channels": [], "persona_id": pid, "reorder": True}
+        except Exception:
+            log.warning("bsp handle_incoming: повтор заказа не собран", exc_info=True)
+
     # 2) Приём заказа: намерение/телефон → черновик; позиции из прайса → items/total;
     #    телефон и остальные поля → подтверждение (services/sales_orders.finalize
     #    после ответа модели). Состав заказа виден владельцу.

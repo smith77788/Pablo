@@ -96,3 +96,47 @@ async def test_rejected_intent_does_not_commit_half_the_bulk_transition(surface,
         for current, old in zip((queued, running), before):
             for field in ("scheduled_for", "done_items", "result"):
                 assert current[field] == old[field]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owned_running", [False, True])
+async def test_bot_bulk_receipt_distinguishes_running_and_nonrunning_flags(owned_running):
+    import asyncpg
+    from services import op_owner_controls
+
+    target = urlsplit(DSN)
+    assert target.hostname in {"127.0.0.1", "::1", "localhost"} and target.port
+    async with asyncpg.create_pool(DSN, min_size=1, max_size=1) as pool:
+        await pool.execute("""
+            CREATE TEMP TABLE operation_queue (
+                id bigint PRIMARY KEY, owner_id bigint NOT NULL, status text NOT NULL,
+                pause_requested boolean NOT NULL DEFAULT FALSE, acct_wait_since timestamptz,
+                scheduled_for timestamptz, done_items integer NOT NULL DEFAULT 6
+            );
+            INSERT INTO operation_queue(id,owner_id,status,scheduled_for)
+                VALUES (1,1,'pending',now() + interval '1 hour'),(2,1,'paused',NULL),
+                       (3,1,'scheduled',now() + interval '1 hour'),(4,1,'waiting_approval',NULL),
+                       (5,2,'running',NULL);
+        """)
+        if owned_running:
+            await pool.execute("INSERT INTO operation_queue(id,owner_id,status) VALUES (6,1,'running')")
+        before = await pool.fetch("SELECT id,scheduled_for,done_items FROM operation_queue ORDER BY id")
+        paused, pause_message = await op_owner_controls.pause_all(pool, 1)
+        resumed, resume_message = await op_owner_controls.resume_all(pool, 1)
+        assert paused and resumed
+        assert "приостановлено в очереди: 1" in pause_message
+        assert "возвращено в очередь: 2" in resume_message
+        assert "других операций: 4" in pause_message
+        assert "других операций: 2" in resume_message
+        for msg in (pause_message, resume_message):
+            assert ("выполняющихся: 1" in msg) is owned_running
+            assert "остановятся" not in msg and "продолжат" not in msg
+        expected = [("pending", False), ("pending", False), ("scheduled", False),
+                    ("waiting_approval", False), ("running", False)]
+        if owned_running:
+            expected.append(("running", False))
+        rows = await pool.fetch("SELECT status,pause_requested FROM operation_queue ORDER BY id")
+        assert [tuple(row) for row in rows] == expected
+        assert await pool.fetch("SELECT id,scheduled_for,done_items FROM operation_queue ORDER BY id") == before
+        assert (await op_owner_controls.resume_all(pool, 1))[0] is False
+        assert (await op_owner_controls.pause_all(pool, 99))[0] is False
