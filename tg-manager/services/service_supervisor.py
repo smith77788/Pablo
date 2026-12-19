@@ -44,6 +44,10 @@ from services.platform_alert import Alerter, esc, safe_alert
 log = logging.getLogger(__name__)
 
 
+class _LeaderAdmissionLost(Exception):
+    """A leader-only service was not entered; the wrapper waits for leadership."""
+
+
 async def supervise(
     name: str,
     fn,
@@ -92,7 +96,9 @@ async def _supervise_loop(name, fn, args, restart_delay, restart_on_return,
                           alert) -> None:
     crashes = 0
     stall_restarts = 0
+    supervisor = asyncio.current_task()
     while True:
+        prior_cancels = supervisor.cancelling() if supervisor is not None else 0
         # Проход идёт в ДОЧЕРНЕЙ задаче, а не прямым await: тогда сторож
         # зависаний может снять ТОЛЬКО повисший проход (child.cancel()), не
         # трогая сам присмотр, — и присмотр поднимет сервис заново. Осматривает
@@ -112,6 +118,8 @@ async def _supervise_loop(name, fn, args, restart_delay, restart_on_return,
                 requested = _RESTART_REQUESTED.pop(child, False)
                 if _RUNNING.get(name) is child:
                     _RUNNING.pop(name, None)
+        except _LeaderAdmissionLost:
+            raise
         except asyncio.CancelledError:
             # Два источника отмены. Процесс останавливается — гасят НАС
             # (обёртку), current_task().cancelling()>0: это не сбой, пробрасываем.
@@ -142,6 +150,9 @@ async def _supervise_loop(name, fn, args, restart_delay, restart_on_return,
             await asyncio.sleep(restart_delay)
             continue
         except Exception as e:
+            if supervisor is not None and supervisor.cancelling() > prior_cancels:
+                # A cleanup error must not turn owner shutdown into a restart.
+                raise asyncio.CancelledError() from e
             log.error(
                 "Сервис %s упал: %s — перезапуск через %.0fс",
                 name, e, restart_delay, exc_info=True,
@@ -157,6 +168,9 @@ async def _supervise_loop(name, fn, args, restart_delay, restart_on_return,
             await asyncio.sleep(restart_delay)
             continue
 
+        if supervisor is not None and supervisor.cancelling() > prior_cancels:
+            # await child can return normally if the child caught cancellation.
+            raise asyncio.CancelledError()
         # Сюда попадаем ТОЛЬКО при штатном возврате. Раньше этой ветки не было,
         # и управление уходило прямо в начало while — без единого await, то есть
         # без шанса для цикла событий выполнить хоть что-то ещё.
@@ -413,32 +427,68 @@ async def supervise_while_leader(
     экземпляр, и двух не будет дольше одного опроса. Штатный возврат сервиса
     (выключен настройкой) завершает и эту обёртку — как у `supervise`.
     """
+    def stop_warning(message, *args):
+        try:
+            log.warning(message, *args)
+        except Exception:
+            pass
+
+    async def leader_pass():
+        # The startup or restart delay can finish before the next monitor poll.
+        # Check at entry to every actual pass, not just before creating the supervisor.
+        if not is_leader():
+            raise _LeaderAdmissionLost
+        await fn(*args)
+
     while True:
         while not is_leader():
             await asyncio.sleep(poll_s)
         task = asyncio.create_task(
-            supervise(name, fn, *args, **supervise_kwargs),
+            supervise(name, leader_pass, **supervise_kwargs),
             name=f"svc:{name}")
+        stop_requested = False
         try:
             while not task.done():
                 await asyncio.sleep(poll_s)
-                if not is_leader():
-                    log.warning(
+                if not task.done() and not is_leader():
+                    stop_warning(
                         "%s: процесс больше не лидер — фоновый сервис "
                         "останавливается до возврата лидерства", name)
+                    stop_requested = True
                     task.cancel()
-                    try:
-                        await task
-                    except asyncio.CancelledError:
-                        pass
-                    except Exception:
-                        log.exception("%s: сбой при остановке после потери лидерства", name)
+                    # wait не передаёт отмену обёртки уже сворачиваемому сервису.
+                    await asyncio.wait({task})
+                    if not task.cancelled():
+                        try:
+                            task.result()
+                        except _LeaderAdmissionLost:
+                            pass
+                        except Exception as exc:
+                            stop_warning("%s: сбой после потери лидерства (%s)", name, type(exc).__name__)
                     break
             else:
                 # Сервис закончился сам (выключен) — как у supervise.
                 if not task.cancelled():
-                    task.result()
+                    try:
+                        task.result()
+                    except _LeaderAdmissionLost:
+                        continue
                 return
         except asyncio.CancelledError:
-            task.cancel()
+            if not stop_requested and not task.done():
+                task.cancel()
+            # Общий бюджет остановки остаётся у _stop_background_loops.
+            # Не отмечать обёртку завершённой, пока жива уборка сервиса.
+            while not task.done():
+                try:
+                    await asyncio.wait({task})
+                except asyncio.CancelledError:
+                    continue
+            if not task.cancelled():
+                try:
+                    task.result()
+                except _LeaderAdmissionLost:
+                    pass
+                except Exception as exc:
+                    stop_warning("%s: сбой при остановке фонового сервиса (%s)", name, type(exc).__name__)
             raise

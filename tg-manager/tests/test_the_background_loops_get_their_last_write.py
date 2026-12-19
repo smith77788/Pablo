@@ -61,7 +61,7 @@ def test_the_stop_step_runs_before_the_pool_is_closed():
         "фоновые циклы никто не останавливает до закрытия пула — их финальные "
         "записи (память аккаунтов, темп) уйдут в закрытый пул"
     )
-    assert src.index(call) < src.index("await pool.close()"), (
+    assert src.index(call) < src.index("await _close_runtime_resources(pool, http, bot)"), (
         "остановка фоновых циклов стоит ПОСЛЕ закрытия пула — то есть не даёт "
         "ничего"
     )

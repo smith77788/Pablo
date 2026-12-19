@@ -2,6 +2,7 @@
 """TG Manager — Telegram bot management platform."""
 
 import asyncio
+import sys
 import logging
 import os
 import aiohttp
@@ -749,6 +750,32 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     dp.error.register(_global_error_handler)
     install_error_monitoring(dp)
     return dp
+
+
+def _shutdown_warning(message, *args) -> None:
+    """A broken diagnostic sink must not interrupt teardown."""
+    try:
+        log.warning(message, *args)
+    except Exception:
+        pass
+
+
+async def _close_runtime_resources(pool, http, bot) -> None:
+    """Attempt all final closes; preserve cancellation or the first failure."""
+    failure = None
+    for name, resource in (("pool", pool), ("http", http), ("bot-session", bot.session)):
+        try:
+            await resource.close()
+        except (Exception, asyncio.CancelledError) as exc:
+            if failure is None:
+                failure = name, exc
+            elif isinstance(exc, asyncio.CancelledError) and not isinstance(failure[1], asyncio.CancelledError):
+                _shutdown_warning("Ошибка закрытия %s (%s)", failure[0], type(failure[1]).__name__)
+                failure = name, exc
+            else:
+                _shutdown_warning("Дополнительная ошибка закрытия %s (%s)", name, type(exc).__name__)
+    if failure is not None:
+        raise failure[1]
 
 
 async def main() -> None:
@@ -1783,6 +1810,10 @@ async def main() -> None:
                     )
                     await asyncio.sleep(_delay)
     finally:
+        # Cancellation of one awaited phase must not silently skip the others.
+        # Do not restart the interrupted phase or report it as drained.
+        entering = sys.exception()
+        interrupted = entering if isinstance(entering, asyncio.CancelledError) else None
         # Сначала — корректно свернуть воркер операций, и только потом закрывать
         # пул. Обратный порядок означал бы, что уборка (возврат операций в
         # очередь и снятие аренды аккаунтов) идёт по уже закрытому пулу, то есть
@@ -1791,16 +1822,24 @@ async def main() -> None:
         try:
             # bot — чтобы последние защитные тревоги успели уехать владельцу
             await op_worker.shutdown(pool, bot=bot)
-        except Exception:
-            log.warning("Корректная остановка воркера операций не удалась", exc_info=True)
+        except asyncio.CancelledError as exc:
+            if interrupted is None:
+                interrupted = exc
+            _shutdown_warning("Сворачивание воркера прервано отменой")
+        except Exception as exc:
+            _shutdown_warning("Корректная остановка воркера операций не удалась (%s)", type(exc).__name__)
         # Затем — фоновые циклы: их уборка на отмене (финальная запись памяти
         # аккаунтов, последний обмен темпом) обязана пройти ПО ЖИВОМУ пулу.
         # Без этого шага их гасил только `asyncio.run` в самом конце, когда
         # пул уже закрыт, и записи падали молча. См. _stop_background_loops.
         try:
             await _stop_background_loops()
-        except Exception:
-            log.warning("Остановка фоновых циклов не удалась", exc_info=True)
+        except asyncio.CancelledError as exc:
+            if interrupted is None:
+                interrupted = exc
+            _shutdown_warning("Остановка фоновых циклов прервана отменой")
+        except Exception as exc:
+            _shutdown_warning("Остановка фоновых циклов не удалась (%s)", type(exc).__name__)
         # Затем — фоновые записи, запущенные через spawn (телеметрия физики,
         # журнал соответствия, конверсии). Удержание ссылки спасает их от
         # сборщика мусора, но не от конца процесса: без ожидания они умирали
@@ -1808,11 +1847,23 @@ async def main() -> None:
         # поверх них пул ронял их запросы. Ждём коротко и до pool.close().
         try:
             await bg_tasks.drain(5.0)
-        except Exception:
-            log.warning("Сворачивание фоновых записей не удалось", exc_info=True)
-        await pool.close()
-        await http.close()
-        await bot.session.close()
+        except asyncio.CancelledError as exc:
+            if interrupted is None:
+                interrupted = exc
+            _shutdown_warning("Сворачивание фоновых записей прервано отменой")
+        except Exception as exc:
+            _shutdown_warning("Сворачивание фоновых записей не удалось (%s)", type(exc).__name__)
+        try:
+            await _close_runtime_resources(pool, http, bot)
+        except asyncio.CancelledError:
+            if interrupted is None:
+                raise
+        except Exception as exc:
+            if interrupted is None:
+                raise
+            _shutdown_warning("Ошибка закрытия ресурсов после отмены (%s)", type(exc).__name__)
+        if interrupted is not None:
+            raise interrupted
 
 
 if __name__ == "__main__":
