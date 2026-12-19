@@ -907,3 +907,11 @@ class AccSecCb(CallbackData, prefix="asec"):
 
     action: str
     account_id: int = 0
+
+
+class AgentAddrCb(CallbackData, prefix="agad"):
+    """Адрес представителя (services/agent_address): создание, управление,
+    решения владельца по заявкам. item — id адреса, заявки или номер цели."""
+
+    action: str
+    item: int = 0

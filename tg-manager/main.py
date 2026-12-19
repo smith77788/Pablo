@@ -98,6 +98,7 @@ from bot.handlers import picker_cap_notice as picker_cap_notice_handler
 from bot.handlers import chat_guard as chat_guard_handler
 from bot.handlers import organism_nudge as organism_nudge_handler
 from bot.handlers import managed_bots as managed_bots_handler
+from bot.handlers import agent_address as agent_address_handler
 from bot.handlers import account_warmup as account_warmup_handler
 from bot.handlers import infra_analytics as infra_analytics_handler
 from bot.handlers import boost as boost_handler
@@ -596,6 +597,9 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # сообщения держит состояние FSM, и общий текстовый обработчик ниже не
     # должен перехватить его раньше.
     dp.include_router(lead_actions_handler.router)
+    # Адрес представителя: /agent и решения владельца по заявкам. Рано: держит
+    # FSM ввода имени, цен и ответа посетителю.
+    dp.include_router(agent_address_handler.router)
     dp.include_router(bm_handler.router)
     dp.include_router(bot_factory_handler.router)
     dp.include_router(group_factory_handler.router)

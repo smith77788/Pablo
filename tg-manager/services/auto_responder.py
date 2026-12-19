@@ -912,6 +912,26 @@ async def _send_ai_reply(http, token: str, chat_id: int, text: str,
     return True
 
 
+async def _agent_address_update(pool, http, token: str, bot_id: int, upd: dict,
+                                kind: str) -> bool:
+    """Обновление бота адреса представителя. True — разобрано там.
+
+    Бот-хозяин принадлежит только адресам: его обновления не уходят в
+    авто-ответы, воронки и релей ни при каком исходе. Сбой — fail-soft."""
+    from services import agent_address as _aa
+    is_host = kind == "host"
+    try:
+        cbq = upd.get("callback_query")
+        if cbq:
+            return await _aa.on_callback(pool, http, token, bot_id, cbq) or is_host
+        msg = upd.get("message")
+        if msg and _is_dm_update(upd) and not (msg.get("from") or {}).get("is_bot"):
+            return await _aa.on_message(pool, http, token, bot_id, msg, is_host=is_host)
+    except Exception:
+        log_exc_swallow(log, f"auto_responder: адрес представителя bot={bot_id}")
+    return is_host
+
+
 async def _process_bot(
     pool: asyncpg.Pool,
     http: aiohttp.ClientSession,
@@ -1028,6 +1048,10 @@ async def _process_bot(
             bot_id,
         )
         active_exp = await db.get_active_experiment(pool, bot_id, "start_message")
+        # Адрес представителя (services/agent_address): бот-хозяин адресов
+        # целиком принадлежит адресам, собственный бот адреса — по привязке.
+        from services import agent_address as _aa
+        _aa_kind = await _aa.bot_kind(pool, bot_id)
 
         # Виртуальный слой: обновления бота — это сигналы воронки. Telegram
         # сообщает, ЧТО произошло (тап, /start, «стоп»), слой определяет, ЧТО
@@ -1088,6 +1112,9 @@ async def _process_bot(
             uid = upd.get("update_id", 0)
             if uid > max_update_id:
                 max_update_id = uid
+
+            if _aa_kind and await _agent_address_update(pool, http, token, bot_id, upd, _aa_kind):
+                continue
 
             # Подтверждение оплаты: ответить Telegram, пока не истекли 10 секунд.
             pcq = upd.get("pre_checkout_query")
