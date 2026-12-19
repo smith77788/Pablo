@@ -461,7 +461,18 @@ async def pipeline(pool, owner_id: int) -> dict:
         # Нарушенные обещания: клиентов, у кого срок обещания прошёл, а оно
         # ещё открыто (services/crm_promises). Сбой не роняет сводку.
         'promises_broken': await _count_promises_broken(pool, owner_id),
+        # Что закрыл бот за 30 дней (services/crm_bot_attribution).
+        'won_by_bot_30d': await _won_by_bot(pool, owner_id),
     }
+
+
+async def _won_by_bot(pool, owner_id: int):
+    try:
+        from services.crm_bot_attribution import report
+        return await report(pool, owner_id)
+    except Exception:
+        log.warning("pipeline: «закрыл бот» не посчитать", exc_info=True)
+        return None
 
 
 async def _count_promises_broken(pool, owner_id: int) -> int:
