@@ -1728,6 +1728,14 @@ def setup_routes(app: web.Application, pool) -> None:
             crm = await get_crm_data(pool, uid, cid)
             activity = await get_crm_activity(pool, uid, cid)
             out = {'crm': crm, 'activity': activity}
+            # История этапов — для ленты карточки. Сбой истории не прячет
+            # саму сделку: лента просто будет без переходов.
+            try:
+                from services.contacts_hub.crm_engine import get_stage_history
+                out['history'] = await get_stage_history(pool, uid, cid) if crm else []
+            except Exception:
+                log.warning("uch_crm_get: история этапов недоступна", exc_info=True)
+                out['history'] = []
             if not crm:
                 # Валюта, в которой ляжет новая сделка, — чтобы экран не
                 # предлагал рубли, когда сервер запишет другую.

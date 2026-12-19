@@ -255,6 +255,30 @@ def _iso(v):
     return v.isoformat() if isinstance(v, _dt.datetime) else v
 
 
+async def get_stage_history(pool, owner_id: int, contact_id: str, limit: int = 20) -> list:
+    """Смены этапа сделки контакта, новые сверху (crm_stage_history, триггер v363).
+
+    Восстановленные при накате строки (backfilled) не показываем: время
+    перехода у них не известно, и «перешёл в Лид 14 марта» было бы неправдой.
+    """
+    rows = await pool.fetch(
+        '''SELECT from_stage, to_stage, deal_value, currency, changed_at
+             FROM crm_stage_history
+            WHERE owner_id = $1 AND deal_kind = 'contact' AND deal_key = $2
+              AND NOT backfilled
+            ORDER BY changed_at DESC LIMIT $3''',
+        owner_id, str(contact_id), limit)
+    out = []
+    for r in rows:
+        d = dict(r)
+        out.append({
+            'from_label': STAGE_LABELS.get(str(d.get('from_stage') or ''), d.get('from_stage')),
+            'to_label': STAGE_LABELS.get(str(d.get('to_stage') or ''), d.get('to_stage')),
+            'changed_at': _iso(d.get('changed_at')),
+        })
+    return out
+
+
 async def crm_summaries(pool, owner_id: int, contact_ids) -> dict:
     """Короткая сводка CRM для строк списка: {contact_id(str): {...}}.
 

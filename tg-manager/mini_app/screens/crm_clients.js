@@ -254,7 +254,8 @@ function crmAct(op, a, b) {
     try {
       const d = await api('/api/miniapp/uch/contacts/'+state.id+'/crm');
       if (state !== crmClient) return;
-      state.deal = {crm: d.crm || null, activity: d.activity || [], currency: d.currency_default || null};
+      state.deal = {crm: d.crm || null, activity: d.activity || [], history: d.history || [],
+        currency: d.currency_default || null};
     } catch (e) {
       if (state !== crmClient) return;
       state.dealError = errRu(e);
@@ -279,7 +280,12 @@ function crmAct(op, a, b) {
     const rem = crm && crm.next_reminder_at ? new Date(crm.next_reminder_at) : null;
     const remOk = rem && !isNaN(rem);
     const late = remOk && rem < new Date();
-    const acts = (deal.activity || []).slice(0, 5);
+    // Лента: касания и смены этапа вместе, новые сверху — что было с клиентом.
+    const when = x => new Date(x.created_at || x.changed_at || 0);
+    const acts = [...(deal.activity || []),
+      ...(deal.history || []).map(h => ({activity_label: 'Этап: ' + (h.from_label ? h.from_label + ' → ' : '') + h.to_label,
+        created_at: h.changed_at}))]
+      .sort((x, y) => when(y) - when(x)).slice(0, 10);
     return `<h3 style="margin:14px 0 6px;font-size:var(--fs-lg)">Сделка</h3>
       ${crm ? '' : '<p style="color:var(--hint);margin:0 0 8px">Клиента ещё нет в воронке. Выберите этап, чтобы добавить.</p>'}
       <div role="group" aria-label="Этап воронки" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">
@@ -305,7 +311,7 @@ function crmAct(op, a, b) {
         <button type="button" class="btn btn-s" onclick="crmAct('remind',this)">Поставить напоминание</button>
         ${remOk ? '<button type="button" class="btn btn-s" onclick="crmAct(\'unremind\',this)">Снять напоминание</button>' : ''}
       </div>
-      <h3 style="margin:14px 0 6px;font-size:var(--fs-lg)">Касания</h3>
+      <h3 style="margin:14px 0 6px;font-size:var(--fs-lg)">История</h3>
       <button type="button" class="btn btn-s" style="width:100%;min-height:44px" onclick="crmAct('touch',this)">Отметить касание</button>
       ${acts.length ? '<ul style="list-style:none;padding:0;margin:8px 0 0">'+acts.map(x => `<li style="padding:8px 0;border-bottom:1px solid var(--sep)">
         <b>${esc(x.activity_label||x.activity_type||'')}</b>${x.description?' · '+esc(x.description):''}
@@ -357,6 +363,28 @@ function crmAct(op, a, b) {
     const desc = await askPrompt('О чём коротко?', {placeholder:'например, договорились созвониться в пятницу'});
     if (desc === null || state !== crmClient) return;
     return send('/crm/activity', {type:kind, description:(desc||'').trim()}, button, 'Касание отмечено');
+  }
+
+  // «Проиграно» — с причиной: без неё через месяц не понять, что чинить —
+  // цену, скорость ответа или самих клиентов. Причина ложится заметкой в
+  // журнал касаний, рядом со сменой этапа.
+  async function lost(btn) {
+    const state = crmClient;
+    if (!state || state.dealBusy) return;
+    const why = await askChoice('Почему проиграно?', [
+      'Дорого', 'Выбрал другого', 'Не отвечает', 'Неактуально', 'Другое',
+    ].map(v => ({value: v, label: v})));
+    if (!why || state !== crmClient) return;
+    let reason = why;
+    if (why === 'Другое') {
+      const t = await askPrompt('Причина коротко', {placeholder: 'например, ушёл к конкуренту'});
+      if (t === null || state !== crmClient) return;
+      reason = (t || '').trim() || why;
+    }
+    await send('/crm', {stage: 'lost'}, btn, null);
+    if (state === crmClient && state.deal?.crm?.stage === 'lost') {
+      await send('/crm/activity', {type: 'note', description: 'Проиграно: ' + reason}, null, 'Этап: Проиграно');
+    }
   }
 
   function quick(days) {
@@ -508,7 +536,7 @@ function crmAct(op, a, b) {
 
   return {
     row, deal, dealBlock, phone, chat, quick, touch, remind,
-    stage: (k, btn) => isStage(k) && send('/crm', {stage:k}, btn, 'Этап: ' + label(k)),
+    stage: (k, btn) => k === 'lost' ? lost(btn) : isStage(k) && send('/crm', {stage:k}, btn, 'Этап: ' + label(k)),
     value: btn => {
       const v = parseFloat(document.getElementById('crmCardValue')?.value);
       if (!isFinite(v) || v < 0) { toast('⚠️ Введите сумму числом'); return; }

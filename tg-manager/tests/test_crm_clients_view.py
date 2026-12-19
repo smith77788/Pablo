@@ -306,3 +306,43 @@ def test_funnel_summary_keeps_currencies_apart():
     assert "by_currency" in fn and "money(" in fn
     assert "'lost'" in fn, "проигранные сделки считаются «в работе»"
     assert 'id="crmSummary"' in kit
+
+
+# ── История в карточке, причина проигрыша, карточка после добавления ─────────
+
+def test_card_history_shows_stage_changes_with_touches():
+    from services.contacts_hub import crm_engine
+    src = _read("services/contacts_hub/crm_engine.py")
+    body = src[src.index("async def get_stage_history"):src.index("async def crm_summaries")]
+    assert "NOT backfilled" in body, "восстановленные переходы показаны с выдуманной датой"
+    assert "deal_kind = 'contact'" in body and "owner_id = $1" in body
+    assert "get_stage_history" in _read("services/mini_app_uch.py")
+    kit = _kit()
+    assert "deal.history" in kit and "'Этап: '" in kit
+    assert crm_engine.STAGE_LABELS["lost"] == "Проиграно"
+
+
+def test_history_rows_are_labelled():
+    from services.contacts_hub import crm_engine
+
+    class P:
+        async def fetch(self, q, *a):
+            assert a[0] == 7 and a[1] == "abc"
+            return [{"from_stage": "lead", "to_stage": "won", "deal_value": 0,
+                     "currency": "UAH", "changed_at": None}]
+    rows = asyncio.run(crm_engine.get_stage_history(P(), 7, "abc"))
+    assert rows == [{"from_label": "Лид", "to_label": "Выиграно", "changed_at": None}]
+
+
+def test_lost_asks_why():
+    kit = _kit()
+    fn = kit[kit.index("async function lost("):kit.index("function quick(")]
+    assert "askChoice" in fn and "'Проиграно: ' + reason" in fn
+    assert "k === 'lost' ? lost(btn)" in kit
+
+
+def test_new_client_opens_its_card():
+    js = _read("mini_app/screens/app_content_graph.js")
+    fn = js[js.index("async function submitCrmContactCreate"):]
+    fn = fn[:fn.index("\n}")]
+    assert "openCrmClient(" in fn, "после добавления клиента его снова надо искать в списке"
