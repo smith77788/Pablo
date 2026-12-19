@@ -178,7 +178,9 @@ def configured_providers() -> list[AiProvider]:
                 ",".join(
                     [
                         os.getenv("GEMINI_MODEL", "gemini-2.0-flash"),
-                        "gemini-1.5-flash",
+                        # gemini-1.5-flash Google снял (404 на каждый вызов):
+                        # запасной — лёгкая модель того же поколения.
+                        "gemini-2.0-flash-lite",
                     ]
                 ),
             ),

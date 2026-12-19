@@ -40,7 +40,7 @@ SURE_ACTIONS = frozenset({
     "Выполнить наше обещание", "Разобраться с недовольством лично",
     "Предложить регулярную доставку", "Предложить повторную покупку",
     "Вернуть клиента: есть повод", "Спросить, как покупка", "Попросить отзыв",
-    "Добавить в воронку"})
+    "Добавить в воронку", "Поздравить клиента"})
 CACHE_TTL_S = 6 * 3600
 CACHE_MAX = 2000
 _cache: dict = {}
@@ -105,6 +105,13 @@ def rule_step(ctx: dict, now: datetime) -> dict:
         return {"action": "Вернуть клиента: есть повод",
                 "why": f"Давно не покупал, а просил {rep['reason']} — теперь есть.",
                 "message": draft(ctx.get("name") or "", r, rep["reason"]), "remind_days": 7}
+    occ = ctx.get("occasion")
+    if occ:
+        from services.crm_life_events import draft as _occ_draft, label as _occ_label
+        when = "сегодня" if occ["days"] == 0 else f"через {occ['days']} дн."
+        return {"action": "Поздравить клиента",
+                "why": f"{name} сам говорил: {_occ_label(occ['kind'])} {when}.",
+                "message": _occ_draft(occ["kind"], ctx.get("name") or ""), "remind_days": None}
     # После покупки (services/crm_aftercare): спросить, как покупка, и
     # попросить отзыв — у всех покупателей, без отбора по настроению.
     if after.get("kind") in ("check", "review"):
@@ -290,6 +297,13 @@ async def gather(pool, owner_id: int, contact_id: str) -> Optional[dict]:
             ctx["_msgs"] = msgs
         except Exception:
             log.debug("crm_next_step: переписка недоступна", exc_info=True)
+    try:
+        from services import crm_life_events
+        from services.crm_promises import owner_tz
+        ctx["occasion"] = await crm_life_events.for_contact(
+            pool, owner_id, str(contact_id), datetime.now(await owner_tz(pool, owner_id)).date())
+    except Exception:
+        log.debug("crm_next_step: поводы недоступны", exc_info=True)
     try:
         from services import crm_aftercare
         ctx["after"] = await crm_aftercare.for_contact(
