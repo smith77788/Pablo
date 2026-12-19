@@ -523,7 +523,7 @@ async def probe_bot_health(pool: asyncpg.Pool, http: aiohttp.ClientSession) -> d
 
 
 async def _notify_operator(http, token, operator: dict, chat_id: int,
-                           from_user: dict, text: str) -> None:
+                           from_user: dict, text: str, passport: str | None = None) -> None:
     """Уведомить живого оператора о переводе диалога (через того же бота).
 
     Бот может написать только в чат, который с ним взаимодействовал, поэтому
@@ -542,6 +542,9 @@ async def _notify_operator(http, token, operator: dict, chat_id: int,
     import html as _html
     note = (f"🆘 Клиент {_html.escape(who)} (chat_id={chat_id}) просит живого оператора.\n"
             f"Последнее сообщение: {_html.escape((text or '')[:300])}")
+    if passport:
+        # Паспорт клиента из CRM (services/crm_passport) — уже экранирован.
+        note += "\n\n" + passport
     try:
         await bot_api.send_message(http, token, int(op_chat), note)
     except Exception:
@@ -1600,8 +1603,10 @@ async def _process_bot(
                         # доставка «по-человечески»: печатает… → пауза → короткие реплики
                         await _deliver_sales_reply(http, token, chat_id, _reply, _rkb)
                     if _res.get("handoff") and _res.get("operator"):
+                        from services import crm_passport as _passport
                         await _notify_operator(http, token, _res["operator"],
-                                               chat_id, from_user, text)
+                                               chat_id, from_user, text,
+                                               await _passport.for_handoff(pool, int(_owner), chat_id))
                     if _res.get("order_confirmed") and _res.get("order_operator"):
                         await _notify_operator_order(
                             http, token, _res["order_operator"],

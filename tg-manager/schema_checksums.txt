@@ -3,7 +3,6 @@
 # Уже применённый schema_vN.sql править нельзя: прод пропустит его по журналу
 # schema_migrations, и схема прода разойдётся со схемой кода. Нужна правка —
 # заводится новый файл schema_vN+1.sql (только вперёд, ADD COLUMN).
-#
 # Добавили миграцию — впишите её сюда:
 #     python deploy/scripts/lock_migrations.py
 7e81e9fa8b068c2182a40c3cd91ffa1f4b1b002387b7742d51fbb75802cb8453  schema.sql
