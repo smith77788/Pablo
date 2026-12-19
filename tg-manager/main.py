@@ -1503,6 +1503,9 @@ async def main() -> None:
         # Гарантия ответа: клиент ждёт дольше срока → напоминание (services/crm_reply_timer).
         from services import crm_reply_timer as _crm_reply_timer
         _spawn(_resilient("crm_reply_timer", _crm_reply_timer.run, pool, bot))
+        # «Совет директоров»: недельная сводка CRM в понедельник (services/crm_weekly).
+        from services import crm_weekly as _crm_weekly
+        _spawn(_resilient("crm_weekly", _crm_weekly.run, pool, bot))
         # Разведка рекламы: каналы на разведке пересканируются раз в сутки.
         from services import ad_intel_refresher as _ad_intel_refresher
         _spawn(_resilient("ad_intel_refresher", _ad_intel_refresher.run, pool, bot))

@@ -56,3 +56,25 @@ async def crm_reply_nudge_toggle(callback: CallbackQuery, pool: asyncpg.Pool) ->
         await callback.message.edit_reply_markup(reply_markup=kb)
     except Exception:
         pass
+
+
+@router.callback_query(F.data.in_({"crmplan:weekoff", "crmplan:weekon"}))
+async def crm_weekly_toggle(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
+    """«Не присылать сводку» под недельной сводкой CRM (services/crm_weekly)."""
+    from services.crm_weekly import set_enabled
+
+    on = callback.data == "crmplan:weekon"
+    try:
+        await set_enabled(pool, callback.from_user.id, on)
+    except Exception:
+        log.exception("crm_weekly_toggle uid=%s", callback.from_user.id)
+        await safe_answer(callback, "⚠️ Не получилось, попробуйте ещё раз", show_alert=True)
+        return
+    await safe_answer(callback, "Сводка снова будет приходить" if on else "Сводка больше не придёт")
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+        text="Не присылать сводку" if on else "Присылать сводку снова",
+        callback_data="crmplan:weekoff" if on else "crmplan:weekon")]])
+    try:
+        await callback.message.edit_reply_markup(reply_markup=kb)
+    except Exception:
+        pass
