@@ -185,6 +185,7 @@ def markup(month: date):
     from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="📥 Скачать книгу продаж", callback_data=f"crmbook:get:{month:%Y-%m}")],
+        [InlineKeyboardButton(text="📊 Паспорт бизнеса за год", callback_data="crmbook:passport")],
         [InlineKeyboardButton(text="Не присылать", callback_data="crmbook:off")],
     ])
 

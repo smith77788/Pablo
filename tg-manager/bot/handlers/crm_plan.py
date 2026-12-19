@@ -157,3 +157,25 @@ async def crm_sales_book_toggle(callback: CallbackQuery, pool: asyncpg.Pool) -> 
         await callback.message.edit_reply_markup(reply_markup=kb)
     except Exception:
         pass
+
+
+@router.callback_query(F.data == "crmbook:passport")
+async def crm_business_passport(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
+    """«Паспорт бизнеса за год» под книгой продаж (services/crm_business_passport)."""
+    from aiogram.types import BufferedInputFile
+
+    from services import crm_business_passport as bp
+
+    try:
+        facts = await bp.build(pool, callback.from_user.id)
+    except Exception:
+        log.exception("crm_business_passport uid=%s", callback.from_user.id)
+        await safe_answer(callback, "⚠️ Не получилось собрать паспорт, попробуйте ещё раз", show_alert=True)
+        return
+    if not facts:
+        await safe_answer(callback, bp.text(None), show_alert=True)
+        return
+    await safe_answer(callback)
+    await callback.message.answer_document(
+        BufferedInputFile(bp.to_csv(facts), filename="business-passport.csv"),
+        caption=bp.text(facts), parse_mode="HTML")
