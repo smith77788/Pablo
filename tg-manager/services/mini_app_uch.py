@@ -1757,6 +1757,16 @@ def setup_routes(app: web.Application, pool) -> None:
                     out['economics'] = eco
             except Exception:
                 log.warning("uch_crm_get: расчёт клиента недоступен", exc_info=True)
+            # «Из переписки»: факты о сделке с цитатами и подсказка этапа,
+            # суммы и исхода (services/crm_evidence). Без ИИ, только чтение;
+            # сбой не прячет сделку.
+            try:
+                from services import crm_evidence
+                ev = await crm_evidence.for_contact(pool, uid, cid, crm)
+                if ev and (ev.get('facts') or ev.get('suggestion')):
+                    out['from_chat'] = ev
+            except Exception:
+                log.warning("uch_crm_get: разбор переписки недоступен", exc_info=True)
             if not crm:
                 # Валюта, в которой ляжет новая сделка, — чтобы экран не
                 # предлагал рубли, когда сервер запишет другую.

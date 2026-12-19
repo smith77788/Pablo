@@ -257,7 +257,8 @@ function crmAct(op, a, b) {
       const d = await api('/api/miniapp/uch/contacts/'+state.id+'/crm');
       if (state !== crmClient) return;
       state.deal = {crm: d.crm || null, activity: d.activity || [], history: d.history || [],
-        promises: d.promises || [], wishes: d.wishes || [], economics: d.economics || null, currency: d.currency_default || null};
+        promises: d.promises || [], wishes: d.wishes || [], economics: d.economics || null, currency: d.currency_default || null,
+        fromChat: d.from_chat || null};
     } catch (e) {
       if (state !== crmClient) return;
       state.dealError = errRu(e);
@@ -288,7 +289,8 @@ function crmAct(op, a, b) {
       ...(deal.history || []).map(h => ({activity_label: 'Этап: ' + (h.from_label ? h.from_label + ' → ' : '') + h.to_label,
         created_at: h.changed_at}))]
       .sort((x, y) => when(y) - when(x)).slice(0, 10);
-    return `<div id="crmNextStep" style="margin:12px 0 4px">
+    return `${chatHtml(deal.fromChat)}
+      <div id="crmNextStep" style="margin:12px 0 4px">
         <button type="button" class="btn btn-s" style="width:100%;min-height:44px" onclick="crmAct('next',this)">✨ Что сделать дальше</button>
       </div>
       ${promisesHtml(deal.promises || [])}
@@ -325,6 +327,56 @@ function crmAct(op, a, b) {
         <b>${esc(x.activity_label||x.activity_type||'')}</b>${x.description?' · '+esc(x.description):''}
         <div style="color:var(--hint);font-size:var(--fs-xs)">${x.created_at?esc(new Date(x.created_at).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})):''}</div></li>`).join('')+'</ul>'
         : '<p style="color:var(--hint);margin:8px 0 0">Касаний пока нет. Отмечайте звонки и встречи, чтобы помнить, о чём договорились.</p>'}`;
+  }
+
+  // «Из переписки» (services/crm_evidence): что следует для сделки и факты,
+  // каждый с цитатой и временем. Нет цитаты — нет вывода. Применяет владелец.
+  function chatHtml(e) {
+    if (!e) return '';
+    const who = w => w === 'client' ? 'Клиент' : 'Мы';
+    const at = x => { const d = new Date(x); return isNaN(d) ? '' : d.toLocaleString('ru-RU', {day:'numeric', month:'short', hour:'2-digit', minute:'2-digit'}); };
+    const quote = q => `<div style="margin:4px 0 0;padding:4px 8px;border-left:3px solid var(--border);color:var(--hint);font-size:var(--fs-sm)">
+        ${esc(who(q.who))}, ${esc(at(q.at))}: «${esc(q.quote)}»</div>`;
+    const s = e.suggestion;
+    const money = s && s.deal_value ? ', ' + esc(Number(s.deal_value).toLocaleString('ru-RU', {maximumFractionDigits: 2}) + (s.currency ? ' ' + s.currency : '')) : '';
+    const sug = s ? `<div style="font-size:var(--fs-xs);color:var(--hint)">Похоже по переписке</div>
+        <div style="font-weight:700;margin:2px 0">${esc(s.stage_label || '')}${s.reason ? ': ' + esc(s.reason) : ''}${money}</div>
+        ${s.why ? `<div style="color:var(--hint);font-size:var(--fs-sm)">${esc(s.why)}</div>` : ''}
+        ${(s.evidence || []).map(quote).join('')}
+        <div class="crm-client-actions" style="margin:8px 0 4px">
+          <button type="button" class="btn btn-p" onclick="crmAct('applyChat',this)">Применить${s.remind_days ? ' и напомнить через ' + num(s.remind_days) + ' дн.' : ''}</button>
+        </div>` : '';
+    const facts = (e.facts || []).map(f => `<li style="padding:6px 0;border-bottom:1px solid var(--sep)">
+        <b>${esc(f.label)}</b>${quote(f)}</li>`).join('');
+    return `<div style="margin:12px 0 4px;padding:10px 12px;border:1px solid var(--border);border-radius:var(--radius)">
+        <div style="font-weight:700;margin-bottom:4px">Из переписки</div>
+        ${sug}
+        ${facts ? `<details${s ? '' : ' open'}><summary style="cursor:pointer;color:var(--hint);font-size:var(--fs-sm)">Факты с цитатами</summary>
+          <ul style="list-style:none;padding:0;margin:4px 0 0">${facts}</ul></details>` : ''}
+      </div>`;
+  }
+
+  // Применить подсказку «Из переписки»: этап и сумма одной записью, причина
+  // проигрыша — заметкой в журнал, «вернуться позже» — напоминанием. Клиенту
+  // ничего не уходит.
+  async function applyChat(btn) {
+    const state = crmClient;
+    const s = state && state.deal && state.deal.fromChat && state.deal.fromChat.suggestion;
+    if (!s || state.dealBusy) return;
+    const body = {stage: s.stage};
+    if (s.deal_value) { body.deal_value = s.deal_value; if (s.currency) body.currency = s.currency; }
+    await send('/crm', body, btn, null);
+    if (state !== crmClient || state.deal?.crm?.stage !== s.stage) return;
+    if (s.stage === 'lost' && s.reason) {
+      await send('/crm/activity', {type: 'note', description: 'Проиграно: ' + s.reason}, null, null);
+    }
+    if (s.remind_days && state === crmClient) {
+      const at = new Date();
+      at.setDate(at.getDate() + Number(s.remind_days));
+      at.setHours(10, 0, 0, 0);
+      await send('/crm/reminder', {remind_at: at.toISOString(), text: 'Вернуться к клиенту: расстались на хорошей ноте'}, null, null);
+    }
+    if (state === crmClient) toast('Этап: ' + (s.stage_label || label(s.stage)));
   }
 
   // Клиент в минусе: время команды дороже, чем он принёс или может принести.
@@ -854,7 +906,7 @@ function crmAct(op, a, b) {
 
   return {
     row, deal, dealBlock, phone, chat, quick, touch, remind, next, nextFresh: btn => next(btn, true), nextCopy, nextChat, nextRemind,
-    promise, promiseAdd, promiseScan, wish,
+    promise, promiseAdd, promiseScan, wish, applyChat,
     stage: (k, btn) => k === 'lost' ? lost(btn) : isStage(k) && send('/crm', {stage:k}, btn, 'Этап: ' + label(k)),
     value: btn => {
       const v = parseFloat(document.getElementById('crmCardValue')?.value);
