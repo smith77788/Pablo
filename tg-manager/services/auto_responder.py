@@ -594,6 +594,13 @@ async def _blind_price_rows(pool, bot_id: int, text: str) -> list:
         return []
 
 
+def _channel_kb(channels) -> dict | None:
+    """Кнопки-каналы под ответом продавца (до четырёх). ЧИСТАЯ."""
+    rows = [[{"text": (c.get("title") or "Канал"), "url": c["url"]}]
+            for c in (channels or []) if c.get("url")][:4]
+    return {"inline_keyboard": rows} if rows else None
+
+
 async def _deliver_sales_reply(http, token, chat_id, text, reply_markup=None) -> bool:
     """Ответ менеджера «по-человечески»: печатает… → пауза под длину → короткие
     сообщения (1–2). Кнопки-каналы — на последнем. Возвращает True, если ушло."""
@@ -1639,12 +1646,9 @@ async def _process_bot(
                     if _is_free and _reply:
                         _reply = brand_injection.add_promo(
                             _reply, html=False, context="broadcast")
-                    _rkb = None
-                    _rows = [[{"text": (c.get("title") or "Канал"), "url": c["url"]}]
-                             for c in (_res.get("channels") or []) if c.get("url")][:4]
-                    _rows += [] if _res.get("handoff") else _bp_rows
-                    if _rows:
-                        _rkb = {"inline_keyboard": _rows}
+                    _rkb = _channel_kb(_res.get("channels"))
+                    if _bp_rows and not _res.get("handoff"):
+                        _rkb = {"inline_keyboard": (_rkb or {}).get("inline_keyboard", []) + _bp_rows}
                     if _reply:
                         # доставка «по-человечески»: печатает… → пауза → короткие реплики
                         await _deliver_sales_reply(http, token, chat_id, _reply, _rkb)
