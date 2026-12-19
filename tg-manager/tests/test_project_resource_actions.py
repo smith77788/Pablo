@@ -212,7 +212,24 @@ const item = {title:'Канал'};
 current(item);
 assert.equal(button.hidden, false);
 button.onclick();
-assert.deepEqual(calls, [[item,'channel','9007199254740993',button,true]]);
+assert.deepEqual(calls, [[item,'channel','9007199254740993',button,true,undefined]]);
+let active = true;
+const scoped = prepareResourceCardMenu('menu','account','45', () => active);
+scoped(item);
+const click = button.onclick;
+click();
+assert.deepEqual(calls[1].slice(0,5), [item,'account','45',button,true]);
+const stillCurrent = calls[1][5];
+assert.equal(stillCurrent(), true);
+active = false;
+assert.equal(stillCurrent(), false);
+click();
+assert.equal(calls.length, 2);
+active = true;
+prepareResourceCardMenu('menu','account','46', () => true);
+assert.equal(stillCurrent(), false);
+click();
+assert.equal(calls.length, 2);
 """
     subprocess.run(["node", "-"], input=source + "\n" + probe, text=True, check=True)
     for opener in ("openAccount", "openBot", "openChannel"):
