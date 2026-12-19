@@ -742,7 +742,7 @@ function crmAct(op, a, b) {
       {value: '1', label: (cur.morning_plan ? '✓ ' : '') + 'Присылать'},
       {value: '0', label: (cur.morning_plan ? '' : '✓ ') + 'Не присылать'}]);
     if (plan === null || plan === undefined) return;
-    const nudge = await askChoice('Напоминать, если клиент ждёт ответа дольше срока', [
+    const nudge = await askChoice('Подсказывать, если клиент ждёт ответа почти весь срок', [
       {value: '1', label: (cur.reply_nudge !== false ? '✓ ' : '') + 'Напоминать'},
       {value: '0', label: (cur.reply_nudge !== false ? '' : '✓ ') + 'Не напоминать'}]);
     if (nudge === null || nudge === undefined) return;

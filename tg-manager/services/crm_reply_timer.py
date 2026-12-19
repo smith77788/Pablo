@@ -1,10 +1,11 @@
-"""Гарантия ответа: напоминание владельцу, когда клиент ждёт дольше срока.
+"""Гарантия ответа: подсказка владельцу, пока клиент ещё ждёт ответа в срок.
 
 ЗАЧЕМ. Срок ответа бизнес задаёт в настройках CRM (crm_settings,
 reply_target_min, по умолчанию 15 минут). Утренний план показывает, кто ждёт
 со вчера, но клиент, написавший днём, остывает за час. Здесь — живой таймер:
-клиент написал, срок прошёл, ответа нет — владельцу одно сообщение со всеми,
-кто ждёт, и кнопкой во «Входящие».
+клиент написал и ждёт уже 2/3 срока (10 минут из 15) — владельцу одно
+сообщение со всеми, кто ждёт, и кнопкой во «Входящие». Подсказка приходит до
+срока, чтобы успеть ответить вовремя, а не после него.
 
 ПРАВИЛА.
 * Только разговоры самого бизнеса: релей ботов (relay_sessions) и Хранилище
@@ -33,6 +34,11 @@ SWEEP_EVERY_S = 180.0
 WINDOW_H = 6  # в SQL ниже — тем же числом: '6 hours'
 PREF = "lead_reminder"
 SHOW = 5
+
+
+def warn_after(target_min: int) -> int:
+    """Через сколько минут ожидания подсказывать: 2/3 срока, не меньше минуты. ЧИСТАЯ."""
+    return max(1, int(target_min) * 2 // 3)
 
 # Владельцы, кому клиент писал за окно, и кто напоминания не выключил.
 _OWNERS_SQL = """
@@ -106,8 +112,8 @@ def nudge_text(items: list[dict], target_min: int, now: datetime) -> str | None:
     if not items:
         return None
     items = sorted(items, key=lambda x: _aware(x["at"]))
-    head = (f"⏱ <b>Клиент ждёт ответа дольше {int(target_min)} мин</b>" if len(items) == 1
-            else f"⏱ <b>Ждут ответа дольше {int(target_min)} мин: {len(items)}</b>")
+    head = (f"⏱ <b>Клиент ждёт ответа, ваш срок — {int(target_min)} мин</b>" if len(items) == 1
+            else f"⏱ <b>Ждут ответа: {len(items)}, ваш срок — {int(target_min)} мин</b>")
     lines = [head]
     for x in items[:SHOW]:
         where = f" ({html.escape(str(x['where']))})" if x.get("where") else ""
@@ -133,18 +139,18 @@ def _markup():
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-async def waiting(pool, owner_id: int, target_min: int) -> list[dict]:
-    """Кто ждёт ответа дольше срока, не дольше окна."""
+async def waiting(pool, owner_id: int, after_min: int) -> list[dict]:
+    """Кто ждёт ответа дольше after_min минут, не дольше окна."""
     out = [{"source": "relay", "conv_id": int(r["conv_id"]), "name": r["name"],
             "at": _aware(r["at"]), "where": r["bot"]}
-           for r in await pool.fetch(_RELAY_SQL, int(owner_id), int(target_min))]
+           for r in await pool.fetch(_RELAY_SQL, int(owner_id), int(after_min))]
     try:
         from services import vault_dialogs
         now = datetime.now(timezone.utc)
         for w in await vault_dialogs.waiting_chats(pool, owner_id, days=1):
             at = _aware(w["since"])
             age = (now - at).total_seconds() / 60
-            if target_min <= age <= WINDOW_H * 60:
+            if after_min <= age <= WINDOW_H * 60:
                 out.append({"source": "vault", "conv_id": int(w["chat_id"]),
                             "name": w["peer_name"], "at": at, "where": "Telegram"})
     except Exception:
@@ -160,7 +166,7 @@ async def nudge_owner(pool, owner_id: int) -> bool:
     if not st.get("reply_nudge", True):
         return False
     target = int(st["reply_target_min"])
-    items = await waiting(pool, owner_id, target)
+    items = await waiting(pool, owner_id, warn_after(target))
     if not items:
         return False
     if await quiet_hours.should_hold(pool, int(owner_id), PREF):

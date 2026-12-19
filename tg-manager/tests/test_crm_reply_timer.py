@@ -22,10 +22,15 @@ def test_text_longest_wait_first_and_escaped():
     items = [{"name": "Олег", "where": "Telegram", "at": NOW - timedelta(minutes=20)},
              {"name": "<Анна>", "where": "@shop", "at": NOW - timedelta(minutes=50)}]
     t = T.nudge_text(items, 15, NOW)
-    assert t.startswith("⏱ <b>Ждут ответа дольше 15 мин: 2</b>")
+    assert t.startswith("⏱ <b>Ждут ответа: 2, ваш срок — 15 мин</b>")
     assert t.index("&lt;Анна&gt;") < t.index("Олег") and "— 50 мин" in t
     one = T.nudge_text(items[:1], 30, NOW)
-    assert "Клиент ждёт ответа дольше 30 мин" in one
+    assert "Клиент ждёт ответа, ваш срок — 30 мин" in one
+
+
+def test_hint_comes_before_the_deadline():
+    # Подсказка на 2/3 срока: успеть ответить вовремя, а не узнать об опоздании.
+    assert T.warn_after(15) == 10 and T.warn_after(60) == 40 and T.warn_after(1) == 1
 
 
 def test_rules_are_in_the_sql():
