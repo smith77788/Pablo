@@ -29,6 +29,26 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: tg-manager/requirements*.txt
+      - name: Install browser for Mini App checks (same as tests.yml)
+        continue-on-error: true
+        working-directory: tg-manager
+        run: |
+          set -euo pipefail
+          browser_tools="$RUNNER_TEMP/infragram-browser"
+          npm install --prefix "$browser_tools" --no-save --no-package-lock --ignore-scripts playwright@1.57.0 typescript@5.9.3
+          export PLAYWRIGHT_BROWSERS_PATH="$browser_tools/browsers"
+          "$browser_tools/node_modules/.bin/playwright" install --with-deps chromium
+          export PLAYWRIGHT_JS="$browser_tools/node_modules/playwright/index.mjs"
+          CHROME_BIN="$(node --input-type=module -e 'const {chromium} = await import(process.env.PLAYWRIGHT_JS); process.stdout.write(chromium.executablePath());')"
+          printf 'INFRAGRAM_TEST_TYPESCRIPT=%s\nPLAYWRIGHT_BROWSERS_PATH=%s\nPLAYWRIGHT_JS=%s\nCHROME_BIN=%s\nNODE_PATH=%s\n' \
+            "$browser_tools/node_modules/typescript" "$PLAYWRIGHT_BROWSERS_PATH" "$PLAYWRIGHT_JS" "$CHROME_BIN" \
+            "$browser_tools/node_modules" >> "$GITHUB_ENV"
+      - name: Install production Mini App gzip encoder (same as tests.yml)
+        run: |
+          if ! ldconfig -p | grep -F 'libdeflate.so.0' >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends libdeflate0
+          fi
       - name: scripts/check.sh
         env:
           CHECK_BASE: ${{ github.event.pull_request.base.sha || 'origin/claude/telegram-bot-services-xfAh6' }}
