@@ -101,7 +101,8 @@ async def list_screen(pool, owner_id: int):
         lines.append("\nПока ни одного.")
     kb = InlineKeyboardBuilder()
     for a in addrs:
-        kb.button(text=f"{a['display_name']} · a-{a['slug']}",
+        mark = {"active": "🟢", "paused": "⏸", "suspended": "⚠️"}.get(a["status"], "")
+        kb.button(text=f"{mark} {a['display_name']}".strip(),
                   callback_data=AgentAddrCb(action="open", item=a["id"]))
     if pending:
         kb.button(text=f"📥 Ждут вашего решения: {len(pending)}", callback_data=AgentAddrCb(action="reqs"))
