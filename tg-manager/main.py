@@ -274,6 +274,14 @@ async def _stop_background_loops(timeout: float = 2.5) -> int:
 
     Возвращает число задач, успевших свернуться (для лога и тестов).
     """
+    def notice(emit, message: str, *args) -> None:
+        try:
+            emit(message, *args)
+        except Exception:
+            # Не отдаём сбою логгера результат остановки и не бросаем
+            # вторичное исключение в следующий этап закрытия.
+            pass
+
     tasks = [t for t in list(_BG_TASKS) if not t.done()]
     if not tasks:
         return 0
@@ -281,11 +289,12 @@ async def _stop_background_loops(timeout: float = 2.5) -> int:
         t.cancel()
     try:
         await asyncio.wait(tasks, timeout=max(0.0, float(timeout)))
-    except Exception:
-        log.warning("Остановка фоновых циклов не завершилась штатно", exc_info=True)
+    except Exception as exc:
+        notice(log.warning, "Ожидание остановки фоновых циклов не завершилось штатно (%s)",
+               type(exc).__name__)
     stopped = sum(1 for t in tasks if t.done())
-    log.info("Фоновые циклы остановлены: %d из %d успели свернуться",
-             stopped, len(tasks))
+    notice(log.info, "Фоновые циклы остановлены: %d из %d успели свернуться",
+           stopped, len(tasks))
     return stopped
 
 def _spawn(coro, name: str | None = None) -> "asyncio.Task":
