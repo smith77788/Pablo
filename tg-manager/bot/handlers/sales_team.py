@@ -18,11 +18,18 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from bot.callbacks import TeamCb
 from bot.utils.op_helpers import safe_answer
+from bot.utils.owner_error import owner_error
 
 log = logging.getLogger(__name__)
 router = Router()
 
 _MAX_ROWS = 10
+
+
+def _back_kb():
+    kb = InlineKeyboardBuilder()
+    kb.button(text="👥 Команда", callback_data=TeamCb(action="menu"))
+    return kb.as_markup()
 
 
 def _name(m: dict) -> str:
@@ -94,7 +101,7 @@ async def cb_invite(call: CallbackQuery, callback_data: TeamCb, pool: asyncpg.Po
         code = await st.create_invite(pool, callback_data.o, call.from_user.id,
                                       callback_data.role)
     except st.TeamError as exc:
-        await safe_answer(call, str(exc), show_alert=True)
+        await safe_answer(call, owner_error(exc, html_escape=False), show_alert=True)
         return
     me = await call.bot.get_me()
     link = st.invite_link(me.username, code)
@@ -103,7 +110,7 @@ async def cb_invite(call: CallbackQuery, callback_data: TeamCb, pool: asyncpg.Po
         f"🔗 Приглашение: <b>{st.ROLES[callback_data.role]}</b>\n\n"
         f"Отправьте эту ссылку человеку. Она одноразовая и действует 7 дней:\n{link}\n\n"
         "Человек откроет её в Telegram, нажмёт «Старт» и сразу попадёт в команду.",
-        parse_mode="HTML", disable_web_page_preview=True)
+        parse_mode="HTML", disable_web_page_preview=True, reply_markup=_back_kb())
 
 
 @router.callback_query(TeamCb.filter(F.action == "rm"))
@@ -112,7 +119,7 @@ async def cb_remove(call: CallbackQuery, callback_data: TeamCb, pool: asyncpg.Po
     try:
         ok = await st.remove_member(pool, callback_data.o, call.from_user.id, callback_data.u)
     except st.TeamError as exc:
-        await safe_answer(call, str(exc), show_alert=True)
+        await safe_answer(call, owner_error(exc, html_escape=False), show_alert=True)
         return
     await safe_answer(call, "Человек убран из команды" if ok else "Этого человека уже нет в команде")
     text, markup = await _screen(pool, call.from_user.id)
@@ -157,7 +164,7 @@ async def start_team_invite(message: Message, command: CommandObject,
         res = await st.accept_invite(pool, (command.args or "")[len(st.INVITE_PREFIX):],
                                      u.id, name)
     except st.TeamError as exc:
-        await message.answer(f"❌ {exc}")
+        await message.answer("❌ " + owner_error(exc))
         return
     role = st.ROLES[res["role"]]
     await message.answer(
