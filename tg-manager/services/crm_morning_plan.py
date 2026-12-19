@@ -26,6 +26,7 @@ SWEEP_EVERY_S = 600.0
 HOUR_FROM, HOUR_TO = 9, 12
 PREF = "lead_reminder"
 NAMES = 3
+WAIT_MIN, WAIT_MAX = "15 minutes", "3 days"
 
 _NAME = ("COALESCE(NULLIF(TRIM(COALESCE(uc.first_name,'') || ' ' || COALESCE(uc.last_name,'')), ''), "
          "'@' || NULLIF(uc.username, ''), 'без имени')")
@@ -82,6 +83,30 @@ async def gather(pool, owner_id: int) -> dict:
         f"WHERE cc.owner_id = $1 AND cc.next_reminder_at >= NOW() "
         f"AND cc.next_reminder_at < NOW() + INTERVAL '14 hours' "
         f"ORDER BY cc.next_reminder_at LIMIT 50")
+    # Ждут ответа человека: последнее сообщение разговора в релее бота или в
+    # Хранилище — от клиента, старше 15 минут и не старше 3 дней (что старше —
+    # уже не «ждёт», а потерян; это видно во «Входящих»). Бот-продавец сюда не
+    # идёт: он отвечает сам. Ответы аккаунтам флота — тоже.
+    out["waiting"] = await names(f"""
+        SELECT name FROM (
+            SELECT DISTINCT ON (s.id) COALESCE(NULLIF(s.first_name, ''), '@' || NULLIF(s.username, ''),
+                   'без имени') AS name, m.direction, m.created_at AS at
+              FROM relay_sessions s
+              JOIN managed_bots b ON b.bot_id = s.bot_id
+              JOIN relay_messages m ON m.session_id = s.id
+             WHERE b.added_by = $1 AND m.created_at > NOW() - INTERVAL '{WAIT_MAX}'
+             ORDER BY s.id, m.created_at DESC) r
+         WHERE r.direction = 'in' AND r.at < NOW() - INTERVAL '{WAIT_MIN}'
+        UNION ALL
+        SELECT name FROM (
+            SELECT DISTINCT ON (v.chat_id) COALESCE(NULLIF(v.peer_name, ''), '@' || NULLIF(v.peer_username, ''),
+                   'без имени') AS name, v.direction, COALESCE(v.msg_date, v.created_at) AS at
+              FROM vault_messages v
+             WHERE v.owner_id = $1 AND v.chat_id > 0 AND NOT v.is_deleted
+               AND COALESCE(v.msg_date, v.created_at) > NOW() - INTERVAL '{WAIT_MAX}'
+             ORDER BY v.chat_id, COALESCE(v.msg_date, v.created_at) DESC) v
+         WHERE v.direction = 'in' AND v.at < NOW() - INTERVAL '{WAIT_MIN}'
+        LIMIT 50""")
     out["theirs"] = await names(
         f"SELECT DISTINCT ON (uc.id) {_NAME} AS name FROM crm_promises p "
         f"JOIN unified_contacts uc ON uc.id = p.contact_id AND uc.owner_id = p.owner_id "
@@ -102,11 +127,13 @@ def _who(names: list[str], n: int) -> str:
 def plan_text(data: dict) -> str | None:
     """Текст плана; None — сегодня нечего сказать. ЧИСТАЯ.
 
-    Порядок — что дороже стоит: наши нарушенные обещания, просроченные
+    Порядок — что дороже стоит: наши нарушенные обещания, клиенты, которые
+    ждут ответа в релее и Хранилище, просроченные
     напоминания, напоминания на сегодня, клиенты, не выполнившие обещание,
     остывающие сделки (самые крупные первыми)."""
     rows = []
     spec = (("ours", "🔴 Наши обещания, срок прошёл"),
+            ("waiting", "💬 Ждут вашего ответа"),
             ("overdue", "⏰ Просроченные напоминания"),
             ("today", "📅 Напоминания на сегодня"),
             ("theirs", "🤝 Клиент не выполнил обещание"),
