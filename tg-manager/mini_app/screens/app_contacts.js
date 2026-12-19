@@ -1688,7 +1688,7 @@ function currentContactRefresh() {
   return id && card && live() ? {id,scope:card.scope,valid,live} : null;
 }
 
-async function loadContacts(append=false, opts) {
+async function loadContacts(append=false, opts=null) {
   opts = opts || {};
   cgRenderBanner();           // фильтр по группе виден всегда, пока он включён
   // Числа на чипах стадий от поиска не зависят: при наборе их не перечитываем.
@@ -1743,7 +1743,7 @@ async function loadContacts(append=false, opts) {
           <div class="li-name">${esc(name)} ${c.is_favorite?'⭐':''}</div>
           <div class="li-sub">${esc(sub)}</div>
           ${meta?`<div class="li-sub" style="opacity:.7;font-size:var(--fs-xs)">${esc(meta)}</div>`:''}
-          ${c.crm?`<div class="li-sub">${crmRowHtml(c.crm)}</div>`:''}
+          ${c.crm?`<div class="li-sub">${crmAct('row',c.crm)}</div>`:''}
         </div>
         ${CONTACT_SELECT_MODE?'':`<div class="li-right"><span class="chev">›</span></div>`}
       </div>`;
