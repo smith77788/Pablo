@@ -689,8 +689,11 @@ function crmAct(op, a, b) {
     try {
       const d = await api('/api/miniapp/crm/funnel_analytics');
       st.forecast = d.forecast_by_currency || null;
+      st.risk = d.cold_at_risk_by_currency || null;
       const el = document.getElementById('crmForecast');
       if (el && st.forecast) el.textContent = 'прогноз ≈ ' + money(st.forecast);
+      const cold = document.getElementById('crmColdSub');
+      if (cold && st.risk && Object.keys(st.risk).length) cold.textContent = '≈ ' + money(st.risk) + ' под угрозой';
     } catch (e) { /* прогноз — подсказка, без него сводка остаётся */ }
   }
 
@@ -707,15 +710,15 @@ function crmAct(op, a, b) {
       for (const [c, v] of Object.entries(s.by_currency || {})) target[c] = (target[c] || 0) + Number(v || 0);
     }
     if (!openN && !wonN && !due && !cold && !prom) { el.innerHTML = ''; return; }
-    const cell = (lbl, value, sub, key) => `<button type="button" class="btn btn-s" style="flex:1 1 0;min-width:0;display:block;text-align:left;padding:8px 10px;white-space:normal" onclick="crmAct('slice','${key}')">
+    const cell = (lbl, value, sub, key, subId) => `<button type="button" class="btn btn-s" style="flex:1 1 0;min-width:0;display:block;text-align:left;padding:8px 10px;white-space:normal" onclick="crmAct('slice','${key}')">
         <span style="display:block;font-size:var(--fs-xs);color:var(--hint)">${esc(lbl)}</span>
         <span style="display:block;font-weight:700;overflow-wrap:anywhere">${esc(value)}</span>
-        <span style="display:block;font-size:var(--fs-xs);color:var(--hint);overflow-wrap:anywhere">${esc(sub)}</span></button>`;
+        <span${subId ? ' id="' + subId + '"' : ''} style="display:block;font-size:var(--fs-xs);color:var(--hint);overflow-wrap:anywhere">${esc(sub)}</span></button>`;
     el.innerHTML = `<div style="display:flex;gap:6px;flex-wrap:wrap">
       ${cell('В работе', num(openN) + ' сделок', money(open), '*')}
       ${cell('Выиграно', num(wonN), money(won), 'won')}
       ${due ? cell('Просрочено', num(due), 'напоминаний', 'due') : ''}
-      ${cold ? cell('Остывают', num(cold), 'неделю без касаний', 'cold') : ''}
+      ${cold ? cell('Остывают', num(cold), st.risk && Object.keys(st.risk).length ? '≈ ' + money(st.risk) + ' под угрозой' : 'неделю без касаний', 'cold', 'crmColdSub') : ''}
       ${prom ? cell('Обещания', num(prom), 'срок прошёл', 'promises') : ''}
     </div><div id="crmForecast" style="font-size:var(--fs-xs);color:var(--hint);margin-top:4px">${st.forecast ? 'прогноз ≈ ' + esc(money(st.forecast)) : ''}</div>`;
   }
