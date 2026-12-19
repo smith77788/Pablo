@@ -20,6 +20,8 @@ const writes = [];
 let failSave = true, cardView = null;
 const listRequests = [];
 let ticketPause, ticketRequests = 0;
+let pauseSettings;
+const settingsWrites = [];
 let resolveStale;
 const staleGate = new Promise(resolve => { resolveStale = resolve; });
 const server = http.createServer(async (req, res) => {
@@ -40,6 +42,18 @@ const server = http.createServer(async (req, res) => {
         body = { contacts: [{ ...contact, phone: contact.phones[0] }], total: 1, all_tags: contact.tags };
       }
       if (facets === '0') delete body.all_tags;
+    } else if (url.pathname === '/api/miniapp/uch/crm/settings') {
+      if (req.method === 'POST') {
+        let raw = '';
+        for await (const part of req) raw += part;
+        settingsWrites.push({auth:req.headers.authorization,data:JSON.parse(raw)});
+        body = {ok:true};
+      } else {
+        const pause = pauseSettings;
+        if (pause) { pause.started(); await pause.done; }
+        body = {morning_plan:false,reply_nudge:true,holdout_pct:0,
+                reply_target_min:15,minute_cost:null,owner_currency:'UAH'};
+      }
     } else if (url.pathname === '/api/miniapp/uch/crm/pipeline') {
       body = {stages: [{stage:'lead', count:1}, {stage:'won', count:1}]};
     } else if (url.pathname === '/api/miniapp/url_ticket') {
@@ -254,8 +268,65 @@ try {
   await page.locator('#crmTools').getByRole('button', {name:'Ещё: выгрузка и настройки CRM'}).click();
   await page.getByRole('button', {name:'Выгрузить CSV'}).click();
   await page.waitForFunction(() => !!window.fixtureExportUrl);
+  await page.evaluate(() => {
+    const dispatch = crmAct;
+    window.crmAct = (...args) => {
+      const result = dispatch(...args);
+      if (args[0] === 'more') window.fixtureSettingsDone = result;
+      return result;
+    };
+  });
+  const startSettings = async () => {
+    await page.locator('#crmTools').getByRole('button', {name:'Ещё: выгрузка и настройки CRM'}).click();
+    await page.locator('.mbg.show').getByRole('button', {name:/Настройки CRM$/}).click();
+  };
+  const settingsPrice = async () => {
+    await startSettings();
+    await page.getByRole('button', {name:/^(✓ )?Присылать$/}).click();
+    await page.getByRole('button', {name:/^(✓ )?Напоминать$/}).click();
+    await page.getByRole('button', {name:/^(✓ )?Проверять$/}).click();
+    await page.locator('#_apf').fill('17');
+    await page.locator('#_apo').click();
+    await page.locator('#_apf').fill('9');
+  };
+  await settingsPrice();
+  await page.evaluate(() => { tg.initData = 'unaccepted-settings-proof'; _editorAuth(); });
+  await page.locator('#_apo').click();
+  await page.evaluate(() => window.fixtureSettingsDone);
+  assert.equal(settingsWrites.length, 0, 'stale settings dialog sent a write');
+  await page.evaluate(() => { tg.initData = 'stub'; _editorAuth(); });
+
+  let settingsStarted, releaseSettings, settingsDeadline;
+  const settingStart = new Promise(r => { settingsStarted = r; });
+  const settingDone = new Promise(r => { releaseSettings = r; });
+  pauseSettings = {started:settingsStarted,done:settingDone};
+  try {
+    await startSettings();
+    await Promise.race([settingStart, new Promise((_, reject) => {
+      settingsDeadline = setTimeout(() => reject(Error('No CRM settings request')), 5000);
+    })]);
+    await page.evaluate(() => { back(); openCRM(); });
+    releaseSettings();
+    // The old dialog chain must settle, not open a prompt in the new visit.
+    await page.evaluate(() => Promise.race([window.fixtureSettingsDone, new Promise((_, reject) => {
+      setTimeout(() => reject(Error('old CRM settings did not settle')), 3000);
+    })]));
+    assert.equal(await page.getByRole('dialog', {name:'Утренний план в 9:00'}).isVisible(), false);
+  } finally {
+    clearTimeout(settingsDeadline);
+    pauseSettings = null;
+    releaseSettings();
+  }
+
+  await settingsPrice();
+  await page.locator('#_apo').click();
+  await page.evaluate(() => window.fixtureSettingsDone);
+  assert.deepEqual(settingsWrites, [{auth:'Bearer fixture-bearer', data:{
+    morning_plan:true,reply_nudge:true,holdout_pct:10,reply_target_min:17,
+    minute_cost:9,minute_cost_currency:'UAH'
+  }}]);
   assert.deepEqual(errors, []);
-  console.log('OK '+width+'px: active CSV, scoped late ticket and recovery, edit conflict/retry, stale search');
+  console.log('OK '+width+'px: active CSV, scoped late ticket and recovery, edit conflict/retry, settings scope and recovery, stale search');
 
 } finally {
   await browser?.close();

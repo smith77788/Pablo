@@ -732,8 +732,6 @@ function crmAct(op, a, b) {
     return query;
   }
 
-  // Выгрузка ровно того среза, что на экране (этап, поиск, тег), с колонками
-  // сделки: этап, сумма, валюта, напоминание.
   function exportOrigin() {
     const scope = _editorAuth(), rev = STACK_REV;
     return {editorScope:scope, editorActive:() => !!scope.token && !!scope.proof &&
@@ -751,14 +749,12 @@ function crmAct(op, a, b) {
     await openTicketLink('/api/miniapp/uch/export/csv?' + query.toString(), null, origin);
   }
 
-  // «⋯» у «Клиентов»: редкое — выгрузка и настройки — в одном меню, чтобы
-  // на экране не прибавлялось кнопок.
   async function moreMenu() {
     const origin = exportOrigin();
     const v = await askChoice('Клиенты', [{value: 'export', label: 'Выгрузить CSV'},
       {value: 'effect', label: '📊 Польза подсказок CRM'}, {value: 'settings', label: '⚙️ Настройки CRM'}]);
     if (v === 'export') return exportSlice(origin);
-    if (v === 'settings') return settings();
+    if (v === 'settings') return settings(origin);
     // Контрольная группа (services/crm_holdout): выигрывают ли клиенты чаще,
     // когда подсказка CRM срабатывает, чем те, по кому она молчит.
     if (v === 'effect') {
@@ -770,35 +766,36 @@ function crmAct(op, a, b) {
     }
   }
 
-  // Настройки CRM: срок ответа, цена минуты команды, утренний план. Пустая
-  // цена минуты — «убыточные клиенты» не считаются.
-  async function settings() {
-    let cur;
-    try { cur = await api('/api/miniapp/uch/crm/settings'); } catch (e) { toast('⚠️ ' + errRu(e)); return; }
-    const plan = await askChoice('Утренний план в 9:00', [
-      {value: '1', label: (cur.morning_plan ? '✓ ' : '') + 'Присылать'},
-      {value: '0', label: (cur.morning_plan ? '' : '✓ ') + 'Не присылать'}]);
-    if (plan === null || plan === undefined) return;
-    const nudge = await askChoice('Подсказывать, если клиент ждёт ответа почти весь срок', [
-      {value: '1', label: (cur.reply_nudge !== false ? '✓ ' : '') + 'Напоминать'},
-      {value: '0', label: (cur.reply_nudge !== false ? '' : '✓ ') + 'Не напоминать'}]);
-    if (nudge === null || nudge === undefined) return;
-    const hold = await askChoice('Проверять пользу подсказок: на 10% клиентов они молчат', [
-      {value: '10', label: (cur.holdout_pct ? '✓ ' : '') + 'Проверять'},
-      {value: '0', label: (cur.holdout_pct ? '' : '✓ ') + 'Не проверять'}]);
-    if (hold === null || hold === undefined) return;
-    const target = await askPrompt('За сколько минут отвечаете клиенту?', {type: 'number', value: String(cur.reply_target_min || 15)});
-    if (target === null) return;
-    const money = cur.minute_cost_currency || cur.owner_currency || '';
-    const price = await askPrompt('Сколько стоит минута работы команды, ' + money + '? Пусто — не считать убыточных клиентов',
-      {type: 'number', value: cur.minute_cost == null ? '' : String(cur.minute_cost)});
-    if (price === null) return;
+  async function settings(origin) {
+    const active = origin.editorActive, valid = v => v != null && active();
+    const path = '/api/miniapp/uch/crm/settings';
+    if (!active()) return;
     try {
-      await api('/api/miniapp/uch/crm/settings', {method: 'POST', body: JSON.stringify({
+      const cur = await api(path, origin);
+      if (!valid(cur)) return;
+      const plan = await askChoice('Утренний план в 9:00', [
+        {value: '1', label: (cur.morning_plan ? '✓ ' : '') + 'Присылать'},
+        {value: '0', label: (cur.morning_plan ? '' : '✓ ') + 'Не присылать'}]);
+      if (!valid(plan)) return;
+      const nudge = await askChoice('Напоминать перед истечением срока ответа?', [
+        {value: '1', label: (cur.reply_nudge !== false ? '✓ ' : '') + 'Напоминать'},
+        {value: '0', label: (cur.reply_nudge !== false ? '' : '✓ ') + 'Не напоминать'}]);
+      if (!valid(nudge)) return;
+      const hold = await askChoice('Проверять пользу подсказок: 10% клиентов без них', [
+        {value: '10', label: (cur.holdout_pct ? '✓ ' : '') + 'Проверять'},
+        {value: '0', label: (cur.holdout_pct ? '' : '✓ ') + 'Не проверять'}]);
+      if (!valid(hold)) return;
+      const target = await askPrompt('Срок ответа клиенту, мин', {type: 'number', value: String(cur.reply_target_min || 15)});
+      if (!valid(target)) return;
+      const money = cur.minute_cost_currency || cur.owner_currency || '';
+      const price = await askPrompt('Цена минуты (' + (money || 'валюта CRM') + '). Пусто — без расчёта убыточности',
+        {type: 'number', value: cur.minute_cost == null ? '' : String(cur.minute_cost)});
+      if (!valid(price)) return;
+      await api(path, {...origin, noAuthReplay:true, method: 'POST', body: JSON.stringify({
         morning_plan: plan === '1', reply_nudge: nudge === '1', holdout_pct: Number(hold), reply_target_min: Number(target) || 15,
         minute_cost: String(price).trim() === '' ? null : Number(price), minute_cost_currency: money || null})});
-      toast('Настройки CRM сохранены');
-    } catch (e) { toast('⚠️ ' + errRu(e)); }
+      if (active()) toast('Настройки CRM сохранены');
+    } catch (e) { if (active()) toast('⚠️ ' + errRu(e)); }
   }
 
   // Сводка воронки: «В работе» — все этапы, кроме «Выиграно» и «Проиграно».
