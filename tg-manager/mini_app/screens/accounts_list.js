@@ -303,11 +303,11 @@ async function loadAccOwnerSessions() {
   const scope = _editorAuth();
   const bound = () => scope === _editorAuth() && !!TK && !!scope.proof && scope.proof === _deviceProof;
   if (!box || !status || !bound()) return;
-  window._resetLoginBadge?.();
+  globalThis._resetLoginBadge?.();
   const view = _accLoginBadge = {box,status,scope};
-  window._resetLoginBadge = () => {
+  globalThis._resetLoginBadge = () => {
     _accLoginBadge = null;
-    window._resetLoginBadge = null;
+    globalThis._resetLoginBadge = null;
     box.hidden = true;
     box.dataset.count = '';
     status.textContent = '';
