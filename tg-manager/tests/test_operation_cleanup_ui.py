@@ -197,6 +197,8 @@ const OPLOG_READ_INITIAL = new WeakMap();
 let OPDET_T = null, OPDET_OK_AT = 0, OPDET_RUN = 0, OPDET_STOP = null, OPDET_REPORT;
 let OPLOG_T, OPLOG_ACC, OPLOG_ACC_NAME, OPLOG_TOTAL, OPLOG_COUNTS, OPLOG_LOADING, OPLOG_REV = 0;
 const TK = 'synthetic';
+const auth = Object.freeze({token:TK, proof:'synthetic-proof'});
+const _editorAuth = () => auth;
 const errRu = error => String(error), retryCall = () => '', errHtml = String;
 let openedProject;
 const openNetworkBuilder = id => { openedProject = id; };

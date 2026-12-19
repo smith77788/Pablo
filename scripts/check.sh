@@ -93,6 +93,7 @@ for f in $changed; do
   case "$f" in tg-manager/*) f=${f#tg-manager/} ;; *) continue ;; esac
   [ -f "$f" ] || continue
   case "$f" in tests/*test_*.py) tests+=("$f"); continue ;; esac
+  case "$f" in *.md|docs/*) continue ;; esac   # docs are mentioned in comments everywhere; they select no tests
   stem=$(basename "$f"); stem=${stem%.py}; parent=$(basename "$(dirname "$f")")
   [ "$stem" = "__init__" ] && continue
   if [[ "$f" == *.py ]]; then
