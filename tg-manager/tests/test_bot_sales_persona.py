@@ -548,7 +548,9 @@ def test_faq_examples_postgres():
                 "VALUES($1,$2,$3,TRUE) ON CONFLICT (bot_id) DO NOTHING",
                 BOT, "tkn:" + str(BOT), OWN)
 
-            # FAQ-хинт прокидывается в generate_reply при совпадении вопроса
+            # FAQ-хинт прокидывается в generate_reply при совпадении вопроса.
+            # Два вопроса в одном сообщении — не «один уверенный вопрос», поэтому
+            # отвечает модель (короткий вопрос ответила бы база без модели).
             seen = {}
             async def _spy(persona, products, dialog, text, faqs=None, examples=None,
                            delivery=None, promos=None):
@@ -558,7 +560,7 @@ def test_faq_examples_postgres():
                 return "ок"
             with patch.object(bsp, "generate_reply", _spy):
                 await bsp.handle_incoming(pool, BOT, OWN, CHAT,
-                                          "подскажите про доставку", name="П")
+                                          "подскажите про доставку? и как оплатить?", name="П")
             assert "1-3 дня" in (seen.get("faq_hint") or "")
             assert seen["faqs_n"] == 1 and seen["ex_n"] == 1
             # удаление
