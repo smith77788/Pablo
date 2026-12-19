@@ -56,6 +56,9 @@ from bot.handlers import funnels as funnels_handler
 from bot.handlers import notes as notes_handler
 from bot.handlers import swarm as swarm_handler
 from bot.handlers import crm as crm_handler
+from bot.handlers import crm_plan as crm_plan_handler
+from bot.handlers import crm_presend as crm_presend_handler
+from bot.handlers import crm_zero as crm_zero_handler
 from bot.handlers import experiments as experiments_handler
 from bot.handlers import deeplinks as deeplinks_handler
 from bot.handlers import engagement as engagement_handler
@@ -274,6 +277,14 @@ async def _stop_background_loops(timeout: float = 2.5) -> int:
 
     Возвращает число задач, успевших свернуться (для лога и тестов).
     """
+    def notice(emit, message: str, *args) -> None:
+        try:
+            emit(message, *args)
+        except Exception:
+            # Не отдаём сбою логгера результат остановки и не бросаем
+            # вторичное исключение в следующий этап закрытия.
+            pass
+
     tasks = [t for t in list(_BG_TASKS) if not t.done()]
     if not tasks:
         return 0
@@ -281,11 +292,12 @@ async def _stop_background_loops(timeout: float = 2.5) -> int:
         t.cancel()
     try:
         await asyncio.wait(tasks, timeout=max(0.0, float(timeout)))
-    except Exception:
-        log.warning("Остановка фоновых циклов не завершилась штатно", exc_info=True)
+    except Exception as exc:
+        notice(log.warning, "Ожидание остановки фоновых циклов не завершилось штатно (%s)",
+               type(exc).__name__)
     stopped = sum(1 for t in tasks if t.done())
-    log.info("Фоновые циклы остановлены: %d из %d успели свернуться",
-             stopped, len(tasks))
+    notice(log.info, "Фоновые циклы остановлены: %d из %d успели свернуться",
+           stopped, len(tasks))
     return stopped
 
 def _spawn(coro, name: str | None = None) -> "asyncio.Task":
@@ -626,6 +638,9 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     dp.include_router(notes_handler.router)
     dp.include_router(swarm_handler.router)
     dp.include_router(crm_handler.router)
+    dp.include_router(crm_plan_handler.router)
+    dp.include_router(crm_presend_handler.router)
+    dp.include_router(crm_zero_handler.router)
     dp.include_router(experiments_handler.router)
     dp.include_router(deeplinks_handler.router)
     dp.include_router(engagement_handler.router)
@@ -1495,6 +1510,22 @@ async def main() -> None:
         # Напоминания CRM из карточки клиента — сообщением владельцу в срок.
         from services import crm_reminders as _crm_reminders
         _spawn(_resilient("crm_reminders", _crm_reminders.run, pool, bot))
+        # Реестр обещаний CRM: разбор свежих диалогов бота и наши просроченные
+        # обещания владельцу (services/crm_promises).
+        from services import crm_promises as _crm_promises
+        _spawn(_resilient("crm_promises", _crm_promises.run, pool, bot))
+        # Утренний план CRM в 9 утра по поясу владельца (services/crm_morning_plan).
+        from services import crm_morning_plan as _crm_morning_plan
+        _spawn(_resilient("crm_morning_plan", _crm_morning_plan.run, pool, bot))
+        # Гарантия ответа: клиент ждёт дольше срока → напоминание (services/crm_reply_timer).
+        from services import crm_reply_timer as _crm_reply_timer
+        _spawn(_resilient("crm_reply_timer", _crm_reply_timer.run, pool, bot))
+        # «Совет директоров»: недельная сводка CRM в понедельник (services/crm_weekly).
+        from services import crm_weekly as _crm_weekly
+        _spawn(_resilient("crm_weekly", _crm_weekly.run, pool, bot))
+        # После покупки: сигнал о недовольном клиенте (services/crm_aftercare).
+        from services import crm_aftercare as _crm_aftercare
+        _spawn(_resilient("crm_aftercare", _crm_aftercare.run, pool, bot))
         # Разведка рекламы: каналы на разведке пересканируются раз в сутки.
         from services import ad_intel_refresher as _ad_intel_refresher
         _spawn(_resilient("ad_intel_refresher", _ad_intel_refresher.run, pool, bot))
