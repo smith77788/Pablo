@@ -339,29 +339,34 @@ function _opDetLiveHtml(o) {
   return h;
 }
 
-// Действие с экрана операции: экран остаётся открытым и перечитывается,
-// чтобы человек сразу увидел, что изменилось («Приостанавливается»,
-// «Остановка запрошена»), а не возвращался в список гадать.
 async function opDetAct(kind, id) {
-  // «Остановить» спрашивает с точными целями и последствиями (services/op_screen.stop_confirm).
-  const _sc = OPDET_SCREEN && String(OPDET_SCREEN.id) === String(id) && OPDET_SCREEN.screen && OPDET_SCREEN.screen.stop_confirm;
-  if (kind === 'cancel') { if (_sc) await cancelOp(id, _sc); else await cancelOp(id, true); }
-  else if (kind === 'pause') await pauseOp(id);
-  else if (kind === 'resume') await resumeOp(id);
-  else if (kind === 'run_now') await runNowOp(id);
-  if (String(OPLOG_ID) === String(id)) { try { await openOpDetail(id); } catch(_) {} }
+  const guard=_opCardAction(id);
+  if (kind==='retry') return opDetRetry(id,guard);
+  const accepted=kind==='cancel' ? await cancelOp(id, OPDET_SCREEN?.screen?.stop_confirm || true, guard)
+    : kind==='pause' ? await pauseOp(id, guard)
+    : kind==='resume' ? await resumeOp(id, guard)
+    : kind==='run_now' && await runNowOp(id, guard);
+  if (accepted && guard.editorActive()) { try { await openOpDetail(id); } catch(_) {} }
 }
 
 async function opDetStopAccounts(opId) {
-  const ids = Array.from(document.querySelectorAll('#opdetExec .opdet-ex:checked')).map(x => Number(x.value)).filter(Boolean);
+  const guard=_opCardAction(opId), list=document.getElementById('opdetExec');
+  const current=()=>guard.editorActive() && OPDET_TAB==='executors' && list?.isConnected;
+  if (!current()) return;
+  const ids = Array.from(list.querySelectorAll('.opdet-ex:checked'), x => Number(x.value)).filter(Boolean);
   if (!ids.length) { toast('Отметьте аккаунты, которые снять'); return; }
-  if (!(await askConfirm('Снять с операции аккаунтов: ' + ids.length + '? Они перестанут на неё работать, операция пойдёт дальше без них.'))) return;
+  if (!(await askConfirm('Снять с операции аккаунтов: ' + ids.length + '? Они перестанут на неё работать, операция пойдёт дальше без них.')) || !current()) return;
   try {
-    const d = await api('/api/miniapp/operation/' + opId + '/stop_accounts',
-                        {method:'POST', body: JSON.stringify({account_ids: ids})});
+    const d = await api('/api/miniapp/operation/' + opId + '/stop_accounts', {
+      method:'POST', body:JSON.stringify({account_ids:ids}), ...guard, editorActive:current,
+    });
+    if (!current()) return;
     toast(d && d.message ? d.message : 'Аккаунты сняты с операции');
-  } catch(e) { toast('⚠️ ' + errRu(e, 'Не удалось снять аккаунты')); return; }
-  if (String(OPLOG_ID) === String(opId)) { try { await openOpDetail(opId); } catch(_) {} }
+  } catch(e) {
+    if (current()) toast('⚠️ ' + errRu(e, 'Не удалось снять аккаунты'));
+    return;
+  }
+  try { await openOpDetail(opId); } catch(_) {}
 }
 
 // ── Лог операции: кто именно и почему ───────────────────────────
@@ -384,11 +389,13 @@ function onOpLogSearch(v) {
 // стало) или полная причина ошибки оставались недоступны.
 async function openOpLogRow(i) {
   const l = OPLOG_ROWS[i], run = OPDET_RUN;
-  if (!l) return;
+  const panel = document.getElementById('opdetJournal');
+  const current = () => _opJournalRetained(run, panel) && _opDetailCurrent(run) && OPLOG_ROWS[i] === l;
+  if (!l || !current()) return;
   try {
     const {showOperationLogRow} = await import('/miniapp/operation_log_row.js');
-    if (_opDetailCurrent(run) && OPLOG_ROWS[i] === l) showOperationLogRow(l, i, OPLOG_ROWS, _opLogBadge, _opLogStRu);
-  } catch(e) { if (_opDetailCurrent(run)) toast(errRu(e)); }
+    if (current()) showOperationLogRow(l, i, OPLOG_ROWS, _opLogBadge, _opLogStRu, current);
+  } catch(e) { if (current()) toast(errRu(e)); }
 }
 
 // Строки одного аккаунта: из итога исполнителя («ошибок 40») к самим целям
@@ -399,6 +406,47 @@ function filterOpLogAcc(id, name) {
   const sec = document.getElementById('oplogSec');
   if (sec && OPLOG_ACC) { try { sec.scrollIntoView({behavior:'smooth', block:'start'}); } catch(_) {} }
   return filterOpLog(OPLOG_FILTER);
+}
+
+// A ticket response cannot reopen an export from a retired journal.
+function _opJournalExports(panel, scope) {
+  const run = OPDET_RUN, path = '/api/miniapp/operation/'+OPLOG_ID+'/log.csv';
+  for (const b of panel.querySelectorAll('[data-journal-csv]')) {
+    b.onclick = () => {
+      const rev = STACK_REV;
+      const active = () => _opJournalRetained(run, panel) && !!scope?.token && !!scope.proof
+        && scope.proof === _deviceProof && scope === _editorAuth() && rev === STACK_REV && _opDetailCurrent(run) && b.isConnected && !b.closest('[hidden]');
+      if (active()) exportCSV(path+(b.dataset.journalCsv==='errors'?'?status=error':''), {
+        editorScope:scope, editorActive:active,
+      });
+    };
+  }
+}
+
+function _opLogPrune(panel) {
+  const notice = panel.cloneNode(false), active = document.activeElement;
+  const inside = panel.contains(active), dialog = active?.closest('dialog.oplog-review[open]');
+  const focus = () => {
+    if (notice.isConnected && notice.closest('.screen.show') && !notice.closest('[hidden]')) {
+      notice.firstElementChild.focus();
+    }
+  };
+  dialog?.addEventListener('close', focus, {once:true});
+  ++OPLOG_REV;
+  clearTimeout(OPLOG_T);
+  OPLOG_ROWS = []; OPLOG_COUNTS = {};
+  OPLOG_TOTAL = OPLOG_ACC = 0;
+  OPLOG_Q = OPLOG_FILTER = OPLOG_ACC_NAME = '';
+  OPLOG_LOADING = false;
+  OPLOG_READ_INITIAL.delete(panel);
+  notice.innerHTML = '<div class="field-note" role="status" tabindex="-1">Срок хранения журнала истёк.</div>';
+  panel.replaceWith(notice);
+  const review = document.getElementById('opdetReview');
+  if (review) {
+    review.textContent = 'Причины больше недоступны: срок хранения журнала истёк.';
+    review.hidden = false;
+  }
+  if (!dialog && inside) focus();
 }
 
 async function loadMoreOpLog() {
@@ -412,9 +460,10 @@ async function loadMoreOpLog() {
   if (box) box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
     const offset = OPLOG_ROWS.length;
-    const d = await api(_opLogQuery(offset));
+    const d = await api(_opLogQuery(offset), {editorScope:_opJournalView.scope, editorActive:retained});
     if (!retained()) return;
     _checkOpLogPacket(d, offset);
+    if (d.journal_pruned === true) return _opLogPrune(panel);
     d.logs.forEach(r => OPLOG_ROWS.push(r));
     if (d.total != null) OPLOG_TOTAL = d.total;
     if (d.counts) OPLOG_COUNTS = d.counts;
@@ -445,7 +494,9 @@ function _opProgressMarkCancelled(id) {
   if (stop) { stop.removeAttribute('onclick'); stop.style.color = 'var(--hint)'; stop.textContent = 'Остановка запрошена'; }
 }
 
-async function cancelOp(id, confirm = true) {
+async function cancelOp(id, confirm = true, guard) {
+  const current=()=>!guard || guard.editorActive();
+  if (!current()) return false;
   // Отмена необратима, поэтому спрашиваем ВСЕГДА, если вызывающий не сказал
   // явно обратного. Раньше подтверждение было по флагу, и два входа его не
   // передавали: мелкая ссылка «Отмена» в строке списка операций (рядом с
@@ -456,42 +507,34 @@ async function cancelOp(id, confirm = true) {
   const _ask = (confirm && typeof confirm === 'object' && typeof opDetConfirm === 'function')
     ? () => opDetConfirm(confirm)
     : () => askConfirm('Отменить операцию? Вернуть её в очередь будет нельзя — только повторить заново.');
-  if (confirm !== false && !(await _ask())) return;
+  if ((confirm !== false && !(await _ask())) || !current()) return false;
   try {
-    await api('/api/miniapp/operation/'+id+'/cancel', {method:'POST'});
+    await api('/api/miniapp/operation/'+id+'/cancel', {method:'POST', ...guard});
+    if (!current()) return false;
     // Идущая операция останавливается после текущего действия — «отменена»
     // здесь было бы обещанием, которого исполнитель ещё не подтвердил.
     toast('⏹ Отмена принята. Если операция уже шла, она остановится после текущего действия');
     _opProgressMarkCancelled(id);
-    loadOps();
-  } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
+    _refreshOpList(guard);
+    return true;
+  } catch(e) {
+    if (current()) toast('⚠️ '+errRu(e,'Ошибка'));
+    return false;
+  }
 }
 
-async function pauseOp(id) {
-  try {
-    // Идущую операцию сервер не рвёт (пере-прогон = дубли реальных действий):
-    // он запоминает намерение и говорит словами, что будет дальше. Свой текст
-    // в этом случае соврал бы «приостановлена», пока она ещё работает.
-    const d = await api('/api/miniapp/operation/'+id+'/pause', {method:'POST'});
-    toast(d && d.message ? ('⏸ '+d.message)
-                         : '⏸ Операция приостановлена — воркер её не возьмёт');
-    loadOps();
-  } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
+async function pauseOp(id, guard) {
+  return _opTransition('/api/miniapp/operation/'+id+'/pause','⏸ ',
+    '⏸ Операция приостановлена — воркер её не возьмёт', guard);
 }
 
-async function resumeOp(id) {
-  try {
-    const d = await api('/api/miniapp/operation/'+id+'/resume', {method:'POST'});
-    toast(d && d.message ? ('▶ '+d.message) : '▶ Операция возвращена в очередь');
-    loadOps();
-  } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
+async function resumeOp(id, guard) {
+  return _opTransition('/api/miniapp/operation/'+id+'/resume','▶ ','▶ Операция возвращена в очередь',guard);
 }
 
-async function runNowOp(id) {
-  try {
-    await api('/api/miniapp/operation/'+id+'/run_now', {method:'POST'});
-    toast('▶ Запущена — воркер подхватит в ближайшие секунды'); loadOps();
-  } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
+async function runNowOp(id, guard) {
+  return _opTransition('/api/miniapp/operation/'+id+'/run_now',null,
+    '▶ Запущена — воркер подхватит в ближайшие секунды',guard);
 }
 
 // Опрос статуса операции после enqueue — показывает РЕАЛЬНЫЙ итог (успех/ошибка),
@@ -1665,9 +1708,10 @@ async function filterOpLog(status) {
   OPLOG_ROWS = [];
   _opLogPendingSlice(el);
   try {
-    const d = await api(_opLogQuery(0));
+    const d = await api(_opLogQuery(0), {editorScope:_opJournalView.scope, editorActive:retained});
     if (!retained()) return;
     _checkOpLogPacket(d, 0);
+    if (d.journal_pruned === true) return _opLogPrune(panel);
     OPLOG_ROWS = d.logs;
     OPLOG_TOTAL = d.total ?? OPLOG_ROWS.length;
     OPLOG_COUNTS = d.counts || {};

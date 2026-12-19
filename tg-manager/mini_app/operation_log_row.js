@@ -1,6 +1,6 @@
 let active;
 
-export function showOperationLogRow(l, index, rows, badgeOf, statusOf) {
+export function showOperationLogRow(l, index, rows, badgeOf, statusOf, inScope) {
   active?.close();
   const items = rows.slice();
   const origin = document.activeElement;
@@ -41,14 +41,21 @@ export function showOperationLogRow(l, index, rows, badgeOf, statusOf) {
   feedback.setAttribute('role','status');
   const previous = action(toolbar,'Предыдущая',()=>move(-1));
   const next = action(toolbar,'Следующая',()=>move(1));
+  function currentView() {
+    if (active !== d || !d.open) return false;
+    if (screen?.classList.contains('show') && list?.isConnected && inScope()) return true;
+    d.close();
+    return false;
+  }
   const copy = action(toolbar,'Скопировать причину',async()=>{
+    if (!currentView()) return;
     const message = l.message || '';
     const current = l;
     try {
       await navigator.clipboard.writeText(message);
-      if (d.open && current === l) feedback.textContent = 'Причина скопирована';
+      if (currentView() && current === l) feedback.textContent = 'Причина скопирована';
     } catch (_) {
-      if (!d.open || current !== l) return;
+      if (!currentView() || current !== l) return;
       const range = document.createRange();
       range.selectNodeContents(reason);
       const selection = window.getSelection();
@@ -58,16 +65,13 @@ export function showOperationLogRow(l, index, rows, badgeOf, statusOf) {
     }
   });
   action(toolbar,'Закрыть',()=>d.close());
-  let closed = false;
-  const observer = new MutationObserver(() => {
-    if (!screen?.classList.contains('show') || !list?.isConnected) d.close();
-  });
+  const observer = new MutationObserver(currentView);
   d.addEventListener('close',()=>{
-    closed = true;
     observer.disconnect();
     d.remove();
-    if (active === d) active = null;
-    if (screen?.classList.contains('show') && origin?.isConnected) origin.focus();
+    if (active !== d) return;
+    active = null;
+    if (screen?.classList.contains('show') && origin?.isConnected && inScope()) origin.focus();
   },{once:true});
   d.addEventListener('click',e=>{
     if (e.target !== d) return;
@@ -97,7 +101,7 @@ export function showOperationLogRow(l, index, rows, badgeOf, statusOf) {
     feedback.textContent = '';
   }
   function move(step) {
-    if (closed || !items[index+step]) return;
+    if (!currentView() || !items[index+step]) return;
     index += step;
     l = items[index];
     render();

@@ -13,11 +13,20 @@
 // Классический скрипт: делит глобальную область с index.html.
 'use strict';
 
-const OPDET_TABS = [
+
+// Состояние (OPDET_TAB, OPDET_TAB_OP, OPDET_SCREEN, OPDET_MENU) объявлено в index.html.
+
+let _opDetailMeta;
+function opDetailMeta() {
+  return _opDetailMeta || (_opDetailMeta = {
+    tabs: [
   ['overview', 'Обзор'], ['targets', 'Цели'], ['executors', 'Исполнители'],
   ['params', 'Параметры'], ['history', 'История'],
-];
-// Состояние (OPDET_TAB, OPDET_TAB_OP, OPDET_SCREEN, OPDET_MENU) объявлено в index.html.
+],
+    icons: {created: '🆕', deferred: '🕒', started: '▶️', flood: '⏳', last_result: '📍',
+  accounts_stopped: '➖', pause_requested: '⏸', stop_requested: '⏹', finished: '🏁'},
+  });
+}
 
 function _odkTime(iso, withDate) {
   const d = new Date(iso || '');
@@ -44,11 +53,11 @@ function opDetTabReset(opId) {
 function opDetTabsHtml(o) {
   const st = (o.targets && o.targets.states) || [];
   const bad = st.filter(x => x.key === 'failed' || x.key === 'needs_check').reduce((a, x) => a + (+x.n || 0), 0);
-  return `<div class="odk-tabs" role="tablist" aria-label="Разделы операции">${OPDET_TABS.map(([k, l]) =>
+  return `<div class="odk-tabs" role="tablist" aria-label="Разделы операции">${opDetailMeta().tabs.map(([k, l]) =>
     `<button type="button" role="tab" class="odk-tab${OPDET_TAB === k ? ' on' : ''}" data-tab="${k}" id="odk-tab-${k}" aria-controls="odk-pane-${k}" aria-selected="${OPDET_TAB === k}" tabindex="${OPDET_TAB === k ? 0 : -1}" onclick="opDetTab('${k}')" onkeydown="opDetTabKey(event,this)">${esc(l)}${k === 'targets' && bad ? ` <span class="odk-badge">${num(bad)}</span>` : ''}</button>`).join('')}</div>`;
 }
 function opDetTab(key) {
-  if (!OPDET_TABS.some(t => t[0] === key)) return;
+  if (!opDetailMeta().tabs.some(t => t[0] === key)) return;
   OPDET_TAB = key;
   const body = document.getElementById('opdetBody');
   if (!body) return;
@@ -135,13 +144,12 @@ function opDetParamsPolicyHtml(o) {
 }
 
 // ── История ──────────────────────────────────────────────────────────────
-const ODK_EV_ICO = {created: '🆕', deferred: '🕒', started: '▶️', flood: '⏳', last_result: '📍',
-  accounts_stopped: '➖', pause_requested: '⏸', stop_requested: '⏹', finished: '🏁'};
+
 function opDetHistoryHtml(o) {
   const ev = (o.screen && o.screen.history) || [];
   if (!ev.length) return '<div class="field-note odk-pad">Событий пока нет.</div>';
   return `<ol class="odk-timeline">${ev.map((e, i) => `<li class="odk-ev" tabindex="0" data-odk-menu="event" oncontextmenu="return opDetMenu(event,'event',${i})">
-    <span class="odk-ev-ico" aria-hidden="true">${ODK_EV_ICO[e.kind] || '•'}</span>
+    <span class="odk-ev-ico" aria-hidden="true">${opDetailMeta().icons[e.kind] || '•'}</span>
     <div class="odk-ev-body"><div>${esc(e.text)}</div><div class="odk-muted">${esc(_odkTime(e.at, true))}${e.actor ? ' · ' + esc(e.actor) : ''}${e.target ? ' · цель ' + esc(e.target) : ''}</div></div>
     <button type="button" class="odk-more" aria-label="Действия с событием" onclick="event.stopPropagation();return opDetMenu(event,'event',${i})">⋯</button></li>`).reverse().join('')}</ol>`;
 }
@@ -175,7 +183,7 @@ function _odkCopy(text) {
   if (typeof copyToClipboard === 'function') { copyToClipboard(String(text), 'Скопировано'); return; }
   try { navigator.clipboard.writeText(String(text)).then(() => toast('Скопировано')); } catch (_) { toast(String(text)); }
 }
-function _odkMenuItems(kind, i) {
+function _odkMenuItems(kind, i, origin) {
   const o = OPDET_SCREEN || {};
   const live = typeof _opIsLive === 'function' && _opIsLive(o);
   if (kind === 'op') return [
@@ -183,7 +191,8 @@ function _odkMenuItems(kind, i) {
     ['Показать в журнале', () => opDetShowTargets('')],
     ['Скопировать идентификатор', () => _odkCopy(o.id)],
     ['Перейти в проект', (o.review_project_id && typeof openNetworkBuilder === 'function') ? () => openNetworkBuilder(Number(o.review_project_id)) : null, 'Операция не привязана к проекту.'],
-    ['Экспортировать журнал', () => exportCSV('/api/miniapp/operation/' + o.id + '/log.csv')],
+    ['Экспортировать журнал', origin.editorActive()
+      ? () => exportCSV('/api/miniapp/operation/'+o.id+'/log.csv', origin) : null, 'Журнал недоступен.'],
     ['Обновить', () => openOpDetail(o.id)],
   ];
   if (kind === 'event') {
@@ -220,7 +229,13 @@ function opDetFindTarget(t) {
 function opDetMenu(ev, kind, i) {
   try { ev.preventDefault(); ev.stopPropagation(); } catch (_) {}
   opDetMenuClose();
-  const items = _odkMenuItems(kind, i);
+  const view=_opJournalView, rev=STACK_REV, logRev=OPLOG_REV;
+  const row=kind==='target' ? OPLOG_ROWS[i] : null;
+  const active=()=>view && _opDetailCurrent(view.run) && rev===STACK_REV && _opDetailAcceptedScope(view.scope)
+    && (kind!=='target'||row && view.panel.isConnected && logRev===OPLOG_REV && OPLOG_ROWS[i]===row);
+  if (!active()) return false;
+  const items = _odkMenuItems(kind,i,{editorScope:view.scope,editorActive:()=>active() &&
+    view.panel.isConnected && !OPDET_SCREEN?.journal_pruned && !OPDET_SCREEN?.journal_unavailable});
   if (!items.length) return false;
   const m = document.createElement('div');
   m.className = 'odk-menu';
@@ -237,7 +252,8 @@ function opDetMenu(ev, kind, i) {
   OPDET_MENU = {el: m, back: document.activeElement};
   m.addEventListener('click', e => {
     const b = e.target.closest('[data-k]');
-    if (!b) return;
+    if (!b || OPDET_MENU?.el!==m) return;
+    if (!active()) { opDetMenuClose(); return; }
     const it = items[Number(b.dataset.k)];
     if (!it[1]) { toast(it[2] || 'Недоступно'); return; }
     opDetMenuClose();
@@ -296,30 +312,102 @@ document.addEventListener('contextmenu', e => {
 // Список грузится только на широком окне (body.wide): на телефоне колонки
 // нет, и лишний запрос не нужен. Перерисовка экрана той же операции список
 // не перечитывает — только подсвечивает текущую.
-// Кэш списка (_odkSideRows, _odkSideAt) объявлен в index.html.
-async function opDetSideMount(opId, run) {
+let _odkSideCache;
+async function opDetSideMount(opId, run, scope) {
   const box = document.getElementById('opdetSide');
   if (!box || !document.body.classList.contains('wide')) return;
-  if (!_odkSideRows || Date.now() - _odkSideAt > 30000) {
+  const current = () => {
+    if (!box.isConnected || !_opDetailCurrent(run)) return false;
+    if (_opDetailAcceptedScope(scope)) return true;
+    if (_odkSideCache?.scope === scope) _odkSideCache = null;
+    box.textContent = 'Сеанс изменился. Откройте операцию заново.';
+    return false;
+  };
+  if (!current()) return;
+  let cache = _odkSideCache;
+  if (cache?.scope !== scope || Date.now() - cache.at > 30000) {
     box.innerHTML = '<div class="field-note odk-pad">Загружаем операции…</div>';
     try {
-      const d = await api('/api/miniapp/operations?limit=40');
-      _odkSideRows = d.operations || []; _odkSideAt = Date.now();
-    } catch (e) {
-      if (typeof _opDetailCurrent === 'function' && !_opDetailCurrent(run)) return;
-      box.innerHTML = `<div class="field-note odk-pad">Список операций не загрузился. <span class="ui-link" role="button" tabindex="0" onclick="opDetSideMount('${escJs(String(opId))}', OPDET_RUN)">Повторить</span></div>`;
+      const d = await api('/api/miniapp/operations?limit=40',{editorScope:scope,editorActive:current});
+      if (!current()) return;
+      if (!Array.isArray(d?.operations)) throw new Error('Invalid operation list');
+      _odkSideCache = cache = {scope, at:Date.now(), rows:d.operations};
+    } catch (_) {
+      if (!current()) return;
+      box.innerHTML = '<div class="field-note odk-pad">Список операций не загрузился. <button type="button" class="ui-link">Повторить</button></div>';
+      box.querySelector('button').onclick = () => { if (current()) void opDetSideMount(opId,run,scope); };
       return;
     }
   }
-  if (typeof _opDetailCurrent === 'function' && !_opDetailCurrent(run)) return;
-  const cur = document.getElementById('opdetSide');
-  if (!cur) return;
-  if (!_odkSideRows.length) { cur.innerHTML = '<div class="field-note odk-pad">Операций нет.</div>'; return; }
-  cur.innerHTML = '<div class="odk-side-h">Операции</div>' + _odkSideRows.map(r => {
+  if (!cache.rows.length) { box.innerHTML = '<div class="field-note odk-pad">Операций нет.</div>'; return; }
+  box.innerHTML = '<div class="odk-side-h">Операции</div>' + cache.rows.map(r => {
     const [bc, bl] = stb(r.status);
     const id = Number(r.id);
-    return `<button type="button" class="odk-li${String(id) === String(opId) ? ' on' : ''}" onclick="openOpDetail(${id})" aria-current="${String(id) === String(opId)}">
+    return `<button type="button" class="odk-li${String(id) === String(opId) ? ' on' : ''}" data-op="${id}" aria-current="${String(id) === String(opId)}">
       <span class="odk-li-t">${esc(r.label || opRu(r.op_type) || 'Операция')}</span>
       <span class="odk-li-m"><span class="badge ${bc}">${esc(bl)}</span> №${id}</span></button>`;
   }).join('');
+  box.onclick = event => {
+    const button = event.target.closest('button[data-op]');
+    if (button && current()) openOpDetail(Number(button.dataset.op));
+  };
+}
+function _opDetailAcceptedScope(scope) {
+  return !!scope?.token && !!scope.proof && scope.proof === _deviceProof && scope === _editorAuth();
+}
+
+let _opJournalView;
+function _opDetailScopeCurrent(run, scope) {
+  if (!_opDetailCurrent(run)) return false;
+  if (_opDetailAcceptedScope(scope)) return true;
+  txt('opdetBody','<div class="field-note">Сеанс изменился. Откройте операцию заново.</div>');
+  return false;
+}
+function _opJournalSameScope(scope) {
+  return _opJournalView?.scope === scope && _opDetailAcceptedScope(scope);
+}
+function _opJournalRetire(view) {
+  if (_opJournalView !== view) return;
+  _opJournalView = null;
+  view.life.abort();
+  OPLOG_READ_INITIAL.delete(view.panel);
+  if (view.run !== OPDET_RUN || !view.panel.isConnected) return;
+  opDetMenuClose();
+  ++OPLOG_REV;
+  clearTimeout(OPLOG_T);
+  OPLOG_ROWS = []; OPLOG_COUNTS = {};
+  OPLOG_TOTAL = OPLOG_ACC = 0;
+  OPLOG_Q = OPLOG_FILTER = OPLOG_ACC_NAME = '';
+  OPLOG_LOADING = false;
+  view.panel.replaceChildren();
+  const notice = document.createElement('div');
+  notice.className = 'field-note';
+  notice.setAttribute('role', 'status');
+  notice.textContent = 'Сеанс изменился. Откройте операцию заново.';
+  view.panel.appendChild(notice);
+  const review = document.getElementById('opdetReview');
+  if (review) { review.hidden = true; review.replaceChildren(); }
+  for (const dialog of document.querySelectorAll('dialog.oplog-review[open]')) dialog.close();
+}
+function _opJournalRetained(run, panel) {
+  // Same-proof reads may settle under a child screen for Back.
+  const view = _opJournalView;
+  if (!view || view.run !== run || view.panel !== panel) return false;
+  if (run !== OPDET_RUN || !panel.isConnected || !STACK.includes('s-opdetail')) {
+    view.life.abort();
+    return false;
+  }
+  if (_opJournalSameScope(view.scope)) return true;
+  _opJournalRetire(view);
+  return false;
+}
+function _opJournalBind(panel, run, scope, read) {
+  _opJournalView?.life.abort();
+  const view = _opJournalView = {panel, run, scope, life:new AbortController()};
+  if (!_opJournalRetained(run, panel)) return;
+  OPLOG_READ_INITIAL.set(panel, read);
+  const sync = () => _opJournalRetained(run, panel);
+  const opts = {signal:view.life.signal};
+  for (const event of ['focus','pageshow','storage']) window.addEventListener(event, sync, opts);
+  document.addEventListener('visibilitychange', sync, opts);
 }

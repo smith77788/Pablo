@@ -205,3 +205,54 @@ test('in-flight refresh is single-flight and cannot repaint another operation',a
   assert.equal(queries.length,2);
   assert.deepEqual(writes,[]);
 });
+
+for (const width of [320,390]) {
+  test(width+'px: pending Geo counters are retired even before the bearer changes',async t=>{
+    const {p,queries,set,writes}=await fixture(t,width);
+    const arrived=defer(),release=defer();
+    set(async()=>{arrived.resolve();await release.promise;return {json:packet()};});
+    await summary(p).tap();
+    await arrived.promise;
+    const response=p.waitForResponse(r=>r.url().endsWith('/geo_counters'));
+    try {
+      await p.evaluate(()=>{
+        tg.initData='new-synthetic-editor';
+        // A different signed editor credential is observable before auth returns a new bearer.
+        if(TK!=='offline-owner')throw Error('unexpected initial bearer');
+      });
+    } finally {release.resolve();}
+    await (await response).finished();
+    await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+    assert.equal(await part(p).locator('dl').count(),0,'a previous-proof result painted Geo counters');
+    await p.locator('#opdetBody').getByText('Сеанс изменился. Откройте операцию заново.',{exact:true}).waitFor({timeout:2300});
+    assert.equal(await part(p).count(),0);
+    assert.deepEqual(queries,[[exact,'','GET','Bearer offline-owner']]);
+    await p.evaluate(()=>{TK='new-owner';_deviceProof=_editorProof();});
+    set(async()=>({json:packet()}));
+    await p.evaluate(id=>openOpDetail(id),exact);
+    await summary(p).tap();
+    await part(p).getByText('Целей во всём плане: 25',{exact:true}).waitFor({timeout:2300});
+    assert.deepEqual(queries,[[exact,'','GET','Bearer offline-owner'],[exact,'','GET','Bearer new-owner']]);
+    assert.deepEqual(writes,[]);
+  });
+
+  test(width+'px: a disclosure from the previous proof admits no Geo read',async t=>{
+    const {p,queries,asset,writes}=await fixture(t,width);
+    await p.evaluate(()=>{tg.initData='pending-other-editor';});
+    await summary(p).tap();
+    await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+    assert.deepEqual(queries,[],'an old disclosure sent a signed GET');
+    assert.deepEqual(asset,[]);
+    await p.locator('#opdetBody').getByText('Сеанс изменился. Откройте операцию заново.',{exact:true}).waitFor({timeout:2300});
+    assert.deepEqual(writes,[]);
+  });
+
+  test(width+'px: accepted same-proof token renewal uses the new bearer on explicit Geo read',async t=>{
+    const {p,queries,writes}=await fixture(t,width);
+    await p.evaluate(()=>{const scope=_editorAuth();TK='renewed-owner';scope.token=TK;});
+    await summary(p).tap();
+    await part(p).getByText('Целей во всём плане: 25',{exact:true}).waitFor({timeout:2300});
+    assert.deepEqual(queries,[[exact,'','GET','Bearer renewed-owner']]);
+    assert.deepEqual(writes,[]);
+  });
+}

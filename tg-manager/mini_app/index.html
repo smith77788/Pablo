@@ -11108,6 +11108,7 @@ async function _apiRaw(path, opts={}) {
   if (!r.ok) {
     let msg, _j;
     try { _j=await r.json(); msg=_j.message||_j.error||_j.detail||null; } catch(_){}
+    if (editorScope || editorActive) _checkScope();
     // Пейволл: отказ по подписке — не сухой тост, а экран апгрейда (ценность + 1
     // тап к оформлению). Момент отказа = лучшая точка конверсии.
     if (r.status===403 && _j && (_j.paywall || _j.code==='subscription_required')) {
@@ -14125,7 +14126,30 @@ function renderOpsLoadMore() {
   box.innerHTML = `<button class="btn btn-s" onclick="uxMoreGuard(this,()=>(loadMoreOps()))" style="width:100%;font-size:var(--fs-md);padding:10px">Загрузить ещё · показано ${num(OPS_ROWS.length)} из ${num(OPS_TOTAL)}</button>`;
 }
 
-async function loadOps() {
+async function _opTransition(path, icon, fallback, guard) {
+  const current=()=>!guard || guard.editorActive();
+  if (!current()) return false;
+  try {
+    const d=await api(path,{method:'POST',...guard});
+    if (!current()) return false;
+    toast(icon && d?.message ? icon+d.message : fallback);
+    _refreshOpList(guard);
+    return true;
+  } catch(e) {
+    if (current()) toast('⚠️ '+errRu(e,'Ошибка'));
+    return false;
+  }
+}
+
+function _refreshOpList(guard) {
+  if (!guard) { loadOps(); return; }
+  const editorScope=guard.editorScope;
+  loadOps({editorScope,editorActive:()=>STACK.includes('s-ops') && _opDetailAcceptedScope(editorScope)});
+}
+
+async function loadOps(guard=undefined) {
+  const active=()=>!guard?.editorActive || guard.editorActive();
+  if (!active()) return;
   clearTimeout(_opsSearchT);
   _opsSearchT = null;
   const revision = ++OPS_LOAD_REVISION;
@@ -14136,9 +14160,10 @@ async function loadOps() {
     // было на экране.
   const want = Math.min(Math.max(OPS_PAGE, OPS_ROWS.length), OPS_MAX);
   const query = _opsQuery(0, want);
+  const current=()=>active() && revision===OPS_LOAD_REVISION && query===_opsQuery(0,want);
   try {
-    const d = await api(query);
-    if (revision !== OPS_LOAD_REVISION || query !== _opsQuery(0, want)) return;
+    const d = await api(query, guard && {...guard,editorActive:current});
+    if (!current()) return;
     OPS_SEARCH_UNVERIFIED = false;
     OPS_ROWS = d.operations||[];
     OPS_OFFSET = OPS_ROWS.length;
@@ -14157,11 +14182,11 @@ async function loadOps() {
     const failed  = cnt('failed'),  done    = cnt('done');
     const all = c ? Object.values(c).reduce((a,b)=>a+b,0) : OPS_ROWS.length;
     import('/miniapp/queue_notifications_view.js').then(({renderQueueCounters}) => {
-      if (revision === OPS_LOAD_REVISION) renderQueueCounters({all, done, running, pending, paused, failed, total:!!c, allLabel:kpiLabels['Всего']}, txt, num);
-    }).catch(() => { if (revision === OPS_LOAD_REVISION) txt('opsKpi', ''); });
+      if (current()) renderQueueCounters({all, done, running, pending, paused, failed, total:!!c, allLabel:kpiLabels['Всего']}, txt, num);
+    }).catch(() => { if (current()) txt('opsKpi', ''); });
     renderOps();
   } catch(e) {
-    if (revision === OPS_LOAD_REVISION && query === _opsQuery(0, want)) {
+    if (current()) {
       // После ошибки прежние строки не возвращаем. Переключатель выбора
       // не должен превращать непроверенный ответ в «Ничего не найдено».
       txt('opsList', errHtml(errRu(e),'loadOps()'));
@@ -14439,15 +14464,9 @@ function _opDetExecutorsHtml(o) {
 // экран перерисовывается целиком, потому что меняются и кнопки.
 let OPDET_STOP = null, OPDET_OK_AT = 0, OPDET_RUN = 0;
 // Экран операции (screens/op_detail_kit.js): вкладка, текущая операция, меню.
-let OPDET_TAB = 'overview', OPDET_TAB_OP = null, OPDET_SCREEN = null, OPDET_MENU = null,
-    _odkSideRows = null, _odkSideAt = 0;
+let OPDET_TAB = 'overview', OPDET_TAB_OP = null, OPDET_SCREEN = null, OPDET_MENU = null;
 function _opDetailCurrent(run) { return run === OPDET_RUN && STACK.at(-1) === 's-opdetail'; }
-function _opJournalRetained(run, panel) {
-  // Requests started from this journal may finish under a child screen.
-  // Keep their result for Back, but never write into a replaced/closed card.
-  return run === OPDET_RUN && panel?.isConnected && STACK.includes('s-opdetail');
-}
-function _opDetWatch(o) {
+function _opDetWatch(o,scope) {
   OPDET_STOP?.();
   OPDET_OK_AT = Date.now();
   if (!_opIsLive(o)) return;
@@ -14455,7 +14474,7 @@ function _opDetWatch(o) {
   const screen = document.getElementById('s-opdetail');
   if (!screen) return;
   let timer = null, pending = false, stopped = false, foreground = !document.hidden;
-  const retained = () => !stopped && run === OPDET_RUN && STACK.includes('s-opdetail');
+  const retained = () => !stopped && run === OPDET_RUN && STACK.includes('s-opdetail') && _opDetailAcceptedScope(scope);
   const current = () => retained() && _opDetailCurrent(run) && screen.classList.contains('show');
   const clear = () => { if (timer != null) clearTimeout(timer); timer = null; };
   const stop = () => {
@@ -14477,7 +14496,7 @@ function _opDetWatch(o) {
     if (!current() || document.hidden || pending) return;
     pending = true;
     try {
-      const n = await api('/api/miniapp/operation/' + id + '?view=live');
+      const n = await api('/api/miniapp/operation/' + id + '?view=live',{editorScope:scope,editorActive:current});
       if (!current() || document.hidden) return;
       if (!n || String(n.operation_id ?? n.id) !== id) throw new Error('Operation mismatch');
       if (String(n.lifecycle || '') !== lc0 || String(n.status || '') !== st0) { openOpDetail(id); return; }
@@ -14492,7 +14511,7 @@ function _opDetWatch(o) {
         if (badge.textContent !== bl) badge.textContent = bl;
       }
     } catch(_) {
-      if (!_opDetailCurrent(run)) return;
+      if (!current() || document.hidden) return;
       const now = document.getElementById('opdetNow');
       if (now) now.textContent = 'Данные устарели. Текущее состояние и сроки не подтверждены.';
       const badge = document.getElementById('opdetBadge');
@@ -14527,11 +14546,11 @@ function _opGeoCountersAllowed(op) {
     && op.id === op.id.trim() && /^[1-9]\d{0,18}$/.test(op.id)
     && (op.id.length < 19 || op.id <= '9223372036854775807');
 }
-function _opGeoCountersMount(id,run) {
+function _opGeoCountersMount(id,run,scope) {
   const details = document.getElementById('opdetGeoCounters');
   if (!details) return;
-  const token = TK, host = details.querySelector('div');
-  const current = () => _opDetailCurrent(run) && token === TK && details.isConnected;
+  const host = details.querySelector('div');
+  const current = () => details.isConnected && _opDetailScopeCurrent(run,scope);
   const mount = async () => {
     if (!details.open || !current()) return;
     details.removeEventListener('toggle',mount);
@@ -14540,7 +14559,7 @@ function _opGeoCountersMount(id,run) {
       if (!current()) return;
       mountGeoPlanCounters(details,host,{current,read:async()=>{
         const r = await fetchT('/api/miniapp/operation/'+id+'/geo_counters',{
-          method:'GET',headers:{Authorization:'Bearer '+token},cache:'no-store',
+          method:'GET',headers:{Authorization:'Bearer '+scope.token},cache:'no-store',
         },5000);
         if (!r.ok) throw Object.assign(new Error('Geo counters unavailable'),{status:r.status});
         return r.json();
@@ -14554,7 +14573,7 @@ function _opGeoCountersMount(id,run) {
   details.addEventListener('toggle',mount);
 }
 async function openOpDetail(opId) {
-  const run=++OPDET_RUN;
+  const run=++OPDET_RUN, scope=_editorAuth(), active=()=>_opDetailScopeCurrent(run,scope);
   OPDET_STOP?.();
   clearTimeout(OPLOG_T);
   OPDET_REPORT = '';
@@ -14564,8 +14583,8 @@ async function openOpDetail(opId) {
   try {
     // Берём операцию ПО ID (любой статус) — раньше искали только среди running,
     // из-за чего завершённые/упавшие операции показывали «не найдена».
-    const o = await api('/api/miniapp/operation/'+opId);
-    if (!_opDetailCurrent(run)) return;
+    const o = await api('/api/miniapp/operation/'+opId,{editorScope:scope,editorActive:active});
+    if (!active()) return;
     if (!o || String(o.operation_id ?? o.id) !== String(opId)) { txt('opdetBody',empty('⚙️','Операция не найдена')); return; }
     o.id = String(o.operation_id ?? o.id);
     // Tabs and their badges consume these same journal rows.
@@ -14578,7 +14597,7 @@ async function openOpDetail(opId) {
     // Экран перерисовывается сам, когда операция завершается. Сбрасывать срез
     // и поиск при этом нельзя: человек смотрел неудачные цели, а список молча
     // показывал бы снова все.
-    const _sameOp = String(OPLOG_ID) === String(o.id);
+    const _sameOp = _opJournalSameScope(scope) && String(OPLOG_ID) === String(o.id);
     OPLOG_ID = o.id;
     if (!_sameOp) { OPLOG_FILTER = ''; OPLOG_Q = ''; OPLOG_ACC = 0; OPLOG_ACC_NAME = ''; }
     OPLOG_ROWS = []; OPLOG_TOTAL = 0; OPLOG_COUNTS = {}; OPLOG_LOADING = false;
@@ -14645,7 +14664,7 @@ async function openOpDetail(opId) {
     // Раньше здесь стояло только status==='failed', и у недоведённой
     // операции карточка кнопки не показывала, а строка списка — показывала.
     if (opCanRetry(o)) {
-      html += `<div style="padding:0 16px"><button class="btn btn-p" onclick="retryOp(${o.id});back()" style="width:100%">↺ Повторить</button></div>`;
+      html += `<div style="padding:0 16px"><button class="btn btn-p" onclick="opDetAct('retry',${o.id})" style="width:100%">↺ Повторить</button></div>`;
     }
     // «Повторить с правками» — та же операция ЗАНОВО, с поправленным текстом,
     // паузой или количеством. Есть у любой завершённой: успешный пост тоже
@@ -14714,24 +14733,25 @@ async function openOpDetail(opId) {
         + top + (ctl ? '<div class="odk-ctl">' + ctl + '</div>' : '') + opDetTabsHtml(o)
         + opDetPane('overview', html) + opDetPane('targets', '<section id="opdetJournal" aria-label="Журнал операции"></section>')
         + opDetPane('executors', ex) + opDetPane('params', pr) + opDetPane('history', opDetHistoryHtml(o)) + '</div></div>');
-      opDetSideMount(o.id, run);
+      opDetSideMount(o.id, run, scope);
     } else {
       txt('opdetBody', top + ctl + html + ex + pr + '<section id="opdetJournal" aria-label="Журнал операции"></section>');
     }
-    if (geoCounters) _opGeoCountersMount(o.id,run);
-    _opDetWatch(o);
-    OPLOG_READ_INITIAL.set(document.getElementById('opdetJournal'), readJournal);
+    if (geoCounters) _opGeoCountersMount(o.id,run,scope);
+    _opDetWatch(o,scope);
+    _opJournalBind(document.getElementById('opdetJournal'), run, scope, readJournal);
     await readJournal();
 
     async function readJournal() {
       const panel = document.getElementById('opdetJournal');
       if (!_opJournalRetained(run, panel)) return;
+      if (o.journal_pruned === true) return _opLogPrune(panel);
       const rev = ++OPLOG_REV;
       const retained = () => _opJournalRetained(run, panel) && rev === OPLOG_REV;
       txt('opdetJournal', '<div class="field-note" role="status">Загружаем журнал…</div>');
       let logs;
       try {
-        logs = await api(_opLogQuery(0));
+        logs = await api(_opLogQuery(0), {editorScope:scope, editorActive:retained});
         _checkOpLogPacket(logs, 0);
       } catch (err) {
         if (!retained()) return;
@@ -14745,7 +14765,8 @@ async function openOpDetail(opId) {
         return;
       }
       if (!retained()) return;
-      if (logs.logs.length || !logs.journal_pruned && (OPLOG_Q || OPLOG_FILTER || OPLOG_ACC)) {
+      if (logs.journal_pruned === true) return _opLogPrune(panel);
+      if (logs.logs.length || OPLOG_Q || OPLOG_FILTER || OPLOG_ACC) {
         OPLOG_ROWS = logs.logs.slice();
         OPLOG_TOTAL = (logs.total != null) ? logs.total : OPLOG_ROWS.length;
         OPLOG_COUNTS = logs.counts || {};
@@ -14753,14 +14774,15 @@ async function openOpDetail(opId) {
           <div style="padding:0 16px 8px"><input type="text" id="oplogSearch" class="inp" placeholder="🔍 Найти цель или причину" aria-label="Поиск по логу операции" autocomplete="off" value="${esc(OPLOG_Q)}" oninput="onOpLogSearch(this.value)"></div>
           <div id="oplogChips" class="lf-chips"${/^global_presence_(channel|group)$/.test(o.op_type) ? ' data-geo-creation' : ''}></div>
           <div style="padding:0 16px 8px;display:flex;gap:8px;flex-wrap:wrap">
-            <button class="btn btn-s" style="flex:1 1 auto" onclick="exportCSV('/api/miniapp/operation/${o.id}/log.csv')">⬇️ Журнал CSV</button>
-            ${(OPLOG_COUNTS.error||OPLOG_COUNTS.failed||OPLOG_COUNTS.fail)?`<button class="btn btn-s" style="flex:1 1 auto" onclick="exportCSV('/api/miniapp/operation/${o.id}/log.csv?status=error')">⬇️ Только ошибки</button>`:''}
+            <button class="btn btn-s" style="flex:1 1 auto" data-journal-csv="all">⬇️ Журнал CSV</button>
+            ${(OPLOG_COUNTS.error||OPLOG_COUNTS.failed||OPLOG_COUNTS.fail)?`<button class="btn btn-s" style="flex:1 1 auto" data-journal-csv="errors">⬇️ Только ошибки</button>`:''}
           </div>
           <div class="lst" id="oplogList" style="margin:0 16px"></div>
           <div class="lst-more" id="oplogMore"></div>`);
+        _opJournalExports(panel, scope);
         renderOpLog();
       } else {
-        txt('opdetJournal', '<div class="field-note">'+(logs.journal_pruned?'Срок хранения журнала истёк.':o.op_type==='reclassify_channels'
+        txt('opdetJournal', '<div class="field-note">'+(o.op_type==='reclassify_channels'
           ?'По отдельным целям записей нет. Общий итог — во вкладке «Обзор».'
           :'В журнале пока нет записей.')+'</div>');
       }
@@ -14770,14 +14792,14 @@ async function openOpDetail(opId) {
     async function drawReview(packet, error) {
       if (_opIsLive(o)) return;
       const scoped = Boolean(OPLOG_Q || OPLOG_ACC);
-      const reviewRev = OPLOG_REV, token = TK, panel = document.getElementById('opdetJournal');
+      const reviewRev = OPLOG_REV, panel = document.getElementById('opdetJournal');
       try {
         const {renderOperationReview} = await import('/miniapp/operation_review.js');
-        if (!_opJournalRetained(run, panel) || token !== TK || reviewRev !== OPLOG_REV) return;
+        if (!_opJournalRetained(run, panel) || reviewRev !== OPLOG_REV) return;
         renderOperationReview(document.getElementById('opdetReview'), {
           packet, error, scoped, terminalIssue: ['failed','partial'].includes(o.status),
         }, async key => {
-          if (!_opDetailCurrent(run) || token !== TK) return;
+          if (!_opDetailCurrent(run) || !_opJournalRetained(run, panel)) return;
           const focus = () => {
             const heading = document.getElementById('oplogSec') || document.getElementById('opdetJournal');
             heading.tabIndex = -1;
@@ -14792,12 +14814,12 @@ async function openOpDetail(opId) {
           if (search) search.value = '';
           const pending = filterOpLog(key);
           await pending;
-          if (_opDetailCurrent(run) && token === TK && OPLOG_FILTER === key && !OPLOG_Q && !OPLOG_ACC) focus();
+          if (_opJournalRetained(run, panel) && _opDetailCurrent(run) && OPLOG_FILTER === key && !OPLOG_Q && !OPLOG_ACC) focus();
         });
       } catch (_) {}
     }
   } catch(e) {
-    if (_opDetailCurrent(run)) txt('opdetBody', errHtml(errRu(e), retryCall('openOpDetail', opId)));
+    if (active()) txt('opdetBody', errHtml(errRu(e), retryCall('openOpDetail', opId)));
   }
 }
 

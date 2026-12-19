@@ -177,8 +177,8 @@ def test_stopped_publication_card_and_banner_offer_project_instead_of_retry():
 const assert = require('node:assert/strict');
 const elements = {};
 const banner = {classList:{add(){}}, style:{}};
-const document = {getElementById: () => banner};
-const window = {};
+const document = {getElementById: () => banner, addEventListener(){}};
+const window = {addEventListener(){}};
 const txt = (id, value) => { elements[id] = value; };
 const push = screen => { STACK[0] = screen; };
 const esc = value => String(value).replace(/</g, '&lt;');
@@ -197,6 +197,10 @@ const OPLOG_READ_INITIAL = new WeakMap();
 let OPDET_T = null, OPDET_OK_AT = 0, OPDET_RUN = 0, OPDET_STOP = null, OPDET_REPORT;
 let OPLOG_T, OPLOG_ACC, OPLOG_ACC_NAME, OPLOG_TOTAL, OPLOG_COUNTS, OPLOG_LOADING, OPLOG_REV = 0;
 const TK = 'synthetic';
+const auth = Object.freeze({token:TK, proof:'synthetic-proof'});
+const _editorAuth = () => auth;
+const _deviceProof = auth.proof;
+let _opJournalView;
 const errRu = error => String(error), retryCall = () => '', errHtml = String;
 let openedProject;
 const openNetworkBuilder = id => { openedProject = id; };
@@ -207,7 +211,7 @@ const api = async path => path === '/log' ? {logs: []} : result;
   await openOpDetail(13);
   const card = elements.opdetBody;
   assert.match(card, /&lt;проверить>/);
-  assert.doesNotMatch(card, /retryOp|openOpClone|openMassPub/);
+  assert.doesNotMatch(card, /retryOp|opDetAct\('retry'|openOpClone|openMassPub/);
   const action = card.match(/onclick="(openNetworkBuilder\(42\))"/);
   assert.ok(action);
   eval(action[1]);
@@ -219,11 +223,14 @@ const api = async path => path === '/log' ? {logs: []} : result;
   result = {...result, review_project_id: undefined, project_review_message: 'Проект недоступен'};
   await openOpDetail(13);
   assert.match(elements.opdetBody, /Проект недоступен/);
-  assert.doesNotMatch(elements.opdetBody, /openNetworkBuilder|retryOp|openOpClone/);
+  assert.doesNotMatch(elements.opdetBody, /openNetworkBuilder|retryOp|opDetAct\('retry'|openOpClone/);
 
   result = {id:13, status:'failed'};
   await openOpDetail(13);
-  assert.match(elements.opdetBody, /retryOp/);
+  // The ordinary failed card must use the scoped action; the banner still
+  // renders its separate retry control. Stop-review cards expose neither.
+  assert.match(elements.opdetBody, /onclick="opDetAct\('retry',13\)"/);
+  assert.doesNotMatch(elements.opdetBody, /onclick="retryOp\(/);
   assert.match(elements.opdetBody, /openOpClone/);
   showOpComplete(result);
   assert.match(banner.innerHTML, /retryOp/);
@@ -233,8 +240,8 @@ const api = async path => path === '/log' ? {logs: []} : result;
         "opCanRetry", "_opDuration", "openOpDetail",
         "showOpComplete", "_opLifeBadge", "_opIsLive", "_opClock", "_opNowLine",
         "_opDetLiveHtml", "_opDetControlsHtml", "_opDetExecutorsHtml",
-        "_opDetWatch", "_opLastEventHtml", "_opDetailCurrent", "_opSnapshotStamp",
-        "_opJournalRetained",
+        "_opDetWatch", "_opLastEventHtml", "_opDetailCurrent", "_opDetailScopeCurrent", "_opDetailAcceptedScope", "_opSnapshotStamp",
+        "_opJournalRetained", "_opJournalSameScope", "_opJournalRetire", "_opJournalBind",
         "_opSnapshotTiming", "_opDetTime", "_opQueueScope", "_opDetActiveWait",
         "_opGeoCountersAllowed", "_opDetProgressStates"))
     subprocess.run([node, "-"], input=source + "\n" + script, text=True, check=True)

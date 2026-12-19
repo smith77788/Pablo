@@ -110,4 +110,8 @@ def test_project_scope_reaches_history_and_export_from_ui():
     assert "openOps(MP_PROJECT_ID)" in js_function("loadMpOps")
     assert "OPS_SEL.clear()" in js_function("openOps")
     assert "revision !== OPS_LOAD_REVISION" in js_function("loadMoreOps")
-    assert "revision !== OPS_LOAD_REVISION" in js_function("loadOps")
+    load = js_function("loadOps")
+    assert "revision===OPS_LOAD_REVISION && query===_opsQuery(0,want)" in load
+    assert "editorActive:current" in load
+    assert "if (!current()) return;" in load
+    assert "catch(e) {\n    if (current())" in load

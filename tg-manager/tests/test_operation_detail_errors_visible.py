@@ -1,6 +1,11 @@
 """Сбой API на экране операции не маскируется под отсутствие данных."""
 from __future__ import annotations
 
+import shutil
+import subprocess
+
+import pytest
+
 from tests.miniapp_source import js_function
 
 
@@ -9,15 +14,39 @@ def _detail_source() -> str:
 
 
 def test_operation_request_error_is_not_reported_as_not_found():
-    source = _detail_source()
-    assert "api('/api/miniapp/operation/'+opId).catch(()=>null)" not in source
-    assert "const o = await api('/api/miniapp/operation/'+opId)" in source
-    # Повтор у блока ошибки появился 06.11.2026 (retryCall с тем же opId),
-    # поэтому сверяем не точную строку целиком, а то, что проверялось: ошибка
-    # доходит до экрана текстом, а не пустым списком.
-    assert "txt('opdetBody', errHtml(errRu(e)" in source
-    assert "retryCall('openOpDetail', opId)" in source, (
-        "повтор без opId перезапросил бы чужую операцию")
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("нужен Node.js")
+    source = "\n".join(js_function(name) for name in (
+        "openOpDetail", "_opDetailCurrent", "_opDetailScopeCurrent", "_opDetailAcceptedScope",
+    ))
+    fixture = r"""
+const assert = require('node:assert/strict');
+const elements = {}, STACK = [];
+const scope = {token:'fixture', proof:'fixture'};
+const _deviceProof = scope.proof, _editorAuth = () => scope;
+let OPDET_RUN = 0, OPDET_STOP, OPDET_REPORT, OPLOG_T, response = 'fail';
+const txt = (id, value) => elements[id] = value;
+const push = screen => STACK[0] = screen;
+const empty = (_, msg) => msg, errRu = e => e.message;
+const retryCall = (name,id) => `${name}(${id})`;
+const errHtml = (msg,retry) => `${msg} · ${retry}`;
+const api = async (path,options) => {
+  assert.equal(path,'/api/miniapp/operation/42');
+  assert.equal(options.editorScope,scope);
+  assert.equal(options.editorActive(),true);
+  if (response === 'fail') throw new Error('Сервис временно недоступен');
+  return null;
+};
+(async () => {
+  await openOpDetail(42);
+  assert.equal(elements.opdetBody,'Сервис временно недоступен · openOpDetail(42)');
+  response = 'absent';
+  await openOpDetail(42);
+  assert.equal(elements.opdetBody,'Операция не найдена');
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+    subprocess.run([node, "-"], input=source + "\n" + fixture, text=True, check=True)
 
 
 def test_journal_error_is_visible_and_retryable():
