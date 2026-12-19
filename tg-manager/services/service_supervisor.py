@@ -286,10 +286,17 @@ class StallWatch:
 
         now = _time.monotonic() if now is None else now
         reported: list[str] = []
+        # A supervisor normally removes its child before the next sample. Do
+        # not leave an old stall age looking like an active incident.
+        for name in self._seen.keys() - _RUNNING.keys():
+            self._seen.pop(name, None)
+            _m.gauge(STALLED_SECONDS, 0.0, {"service": name})
         for name, task in list(_RUNNING.items()):
             if task.done():
-                _RUNNING.pop(name, None)
-                self._seen.pop(name, None)
+                if _RUNNING.get(name) is task:
+                    _RUNNING.pop(name, None)
+                    self._seen.pop(name, None)
+                    _m.gauge(STALLED_SECONDS, 0.0, {"service": name})
                 continue
             chain = _await_chain(task)
             if _is_idle(task, chain):
