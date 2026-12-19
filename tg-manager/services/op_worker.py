@@ -2220,6 +2220,7 @@ async def _receipt_snapshot(pool_or_conn):
 async def _complete_receipt_counts(pool, op_id: int, owner_id: int) -> tuple[int, int]:
     """Read one complete, owner-scoped journal snapshot, or refuse to report."""
     fields = ("id, op_type, journal_pruned, "
+              "(jsonb_typeof(params) IS DISTINCT FROM 'object') AS params_invalid, "
               "(dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending")
     budget = _obus_reg.RETRY_FAMILY_MAX
     depth_limit = _obus_reg.RETRY_CHAIN_MAX
@@ -2238,7 +2239,7 @@ async def _complete_receipt_counts(pool, op_id: int, owner_id: int) -> tuple[int
                     "AND ($3::boolean IS FALSE OR status='cancelled')",
                     cursor, owner_id, cursor == op_id,
                 )
-                if (not row or row["journal_pruned"] or row["receipt_pending"]
+                if (not row or row["journal_pruned"] or row["receipt_pending"] or row["params_invalid"]
                         or (op_type is not None and op_type != row["op_type"])):
                     raise JournalUnreadable("Operation receipt ancestry unavailable")
                 op_type = row["op_type"]
@@ -2273,7 +2274,7 @@ async def _complete_receipt_counts(pool, op_id: int, owner_id: int) -> tuple[int
                 frontier = []
                 for row in rows:
                     child = int(row["id"])
-                    if (row["op_type"] != op_type or row["journal_pruned"]
+                    if (row["op_type"] != op_type or row["journal_pruned"] or row["params_invalid"]
                             or row["receipt_pending"] or child in family):
                         raise JournalUnreadable("Operation receipt family incomplete")
                     family.add(child)
