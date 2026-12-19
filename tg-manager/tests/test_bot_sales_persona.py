@@ -6,6 +6,7 @@ Postgres (INFRAGRAM_TEST_DSN): JSONB/partial-unique заглушкой пула 
 """
 from __future__ import annotations
 
+import ast
 import json
 import os
 
@@ -149,13 +150,41 @@ def test_persona_lifecycle_postgres():
 def test_auto_responder_wires_sales_persona():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     src = open(os.path.join(root, "services", "auto_responder.py"), encoding="utf-8").read()
-    # персона вызывается в обработчике входящих и отвечает раньше шаблонных правил
-    assert "bot_sales_persona" in src and "handle_incoming" in src
-    assert "_notify_operator" in src            # перевод на живого оператора
-    # персона обрабатывает сообщение и пропускает обычные правила (continue)
-    i = src.index("handle_incoming")
-    assert "континуе" not in src  # sanity
-    assert "правила пропускаем" in src[i:i + 4000]  # continue-ветка персоны
+    tree = ast.parse(src)
+    assert "континуе" not in src
+
+    def awaits(node, target):
+        return any(isinstance(n, ast.Await) and isinstance(n.value, ast.Call)
+                   and ast.unparse(n.value.func) == target for n in ast.walk(node))
+
+    for parent in ast.walk(tree):
+        body = getattr(parent, "body", None)
+        if not isinstance(body, list):
+            continue
+        for i, guard in enumerate(body):
+            if not isinstance(guard, ast.If) or ast.unparse(guard.test) != "not is_start":
+                continue
+            if not awaits(guard, "_bsp.handle_incoming"):
+                continue
+            assert any(isinstance(n, ast.ImportFrom) and n.module == "services"
+                       and any(a.name == "bot_sales_persona" and a.asname == "_bsp"
+                               for a in n.names) for n in ast.walk(guard))
+            handled = next((n for n in guard.body if isinstance(n, ast.If)
+                            and ast.unparse(n.test) == "_res is not None"), None)
+            assert handled is not None, "persona response must gate rule suppression"
+            assert isinstance(handled.body[-1], ast.Continue), "handled persona must skip rules"
+            silent = next((n for n in handled.body if isinstance(n, ast.If)
+                           and ast.unparse(n.test) == "_res.get('silent')"), None)
+            assert silent is not None and isinstance(silent.body[-1], ast.Continue), (
+                "silent handoff must skip rules"
+            )
+            assert awaits(handled, "_notify_operator"), "persona handoff must notify operator"
+            assert any(isinstance(n, ast.For) and isinstance(n.iter, ast.Name)
+                       and n.iter.id == "rules" for n in body[i + 1:]), (
+                "ordinary rules must remain a later sibling fallback"
+            )
+            return
+    pytest.fail("inbound persona dispatch not found before ordinary rules")
 
 
 def test_mini_app_api_registers_sales_routes():
