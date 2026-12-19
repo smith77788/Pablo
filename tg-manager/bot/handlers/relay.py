@@ -94,7 +94,8 @@ async def handle_operator_reply(
 ) -> None:
     """When operator replies to a forwarded relay message, send reply to original user."""
     reply_msg_id = message.reply_to_message.message_id
-    session = await db.find_session_by_forwarded_msg(pool, reply_msg_id)
+    session = await db.find_session_by_forwarded_msg(
+        pool, reply_msg_id, message.from_user.id)
     if not session:
         return  # Not a relay reply — ignore
 
@@ -113,6 +114,11 @@ async def handle_operator_reply(
             sess_row = None
         if sess_row:
             await db.save_relay_message(pool, sess_row["id"], "out", message.text)
+        # Диалог бота-продавца: ответ человека забирает диалог у бота (бот не
+        # говорит поверх человека) и ложится в его историю.
+        from services import sales_desk
+        await sales_desk.on_staff_reply(pool, session["bot_id"], session["user_id"],
+                                        message.text)
         await message.reply("✅ Ответ доставлен пользователю.")
     else:
         await message.reply(
