@@ -44,9 +44,10 @@ def _parse_json_fields(d: dict) -> dict:
 # считал бы одно, а срез показывал другое, и это заметил бы только владелец.
 HAS_PHONE_SQL = "phones IS NOT NULL AND phones <> '[]'::jsonb"
 HAS_USERNAME_SQL = "username IS NOT NULL AND username <> ''"
+CRM_OPEN_SLICE = '__open__'
 
 
-def _segment_where(owner_id, f: dict):
+def _segment_where(owner_id, f: dict, *, crm_open_only=False):
     """Единый конструктор WHERE для среза контактов — общий для списка
     (get_contacts) и резолвера сегмента (resolve_segment/count_segment), чтобы
     фильтр «что вижу в списке» и «на что применяю действие» ГАРАНТИРОВАННО
@@ -151,6 +152,10 @@ def _segment_where(owner_id, f: dict):
     # среди тысяч людей, у которых сделки нет и не было.
     if f.get('in_crm'):
         conds.append('EXISTS (SELECT 1 FROM contact_crm cc WHERE cc.contact_id = unified_contacts.id)')
+    if crm_open_only:
+        conds.append("EXISTS (SELECT 1 FROM contact_crm cc WHERE cc.owner_id = $1 "
+                     "AND cc.contact_id = unified_contacts.id "
+                     "AND COALESCE(cc.stage, 'lead') NOT IN ('won', 'lost'))")
     # «Просрочено»: напоминание уже наступило — то же условие, что у
     # crm_engine.count_crm_overdue (число на чипе = строки в срезе).
     if f.get('crm_due'):
@@ -169,7 +174,7 @@ async def get_contacts(pool, owner_id, search=None, tag=None, group_id=None,
                        account_id=None, excluded_only=False,
                        with_phone_only=False, with_username_only=False,
                        in_crm=False, crm_due=False, sort_by='first_name', limit=100, offset=0,
-                       with_crm=False) -> dict:
+                       with_crm=False, *, crm_open_only=False) -> dict:
     # Просмотр списка показывает ВСЕ контакты (в т.ч. личные — их надо видеть и
     # уметь снять пометку); excluded_only — режим управления только личными.
     filters = {'search': search, 'tag': tag, 'group_id': group_id,
@@ -185,7 +190,7 @@ async def get_contacts(pool, owner_id, search=None, tag=None, group_id=None,
                # неактивных — их надо видеть. Фильтр активности нужен только
                # рабочему срезу (рассылки/инвайты через resolve_segment).
                'include_inactive': True}
-    where, params, idx = _segment_where(owner_id, filters)
+    where, params, idx = _segment_where(owner_id, filters, crm_open_only=crm_open_only)
     sort_map = {
         'name': 'first_name, last_name',
         'username': 'username',

@@ -570,11 +570,12 @@ def setup_routes(app: web.Application, pool) -> None:
         except (TypeError, ValueError):
             offset = 0
         from services.contacts_hub.crm_engine import STAGE_LABELS
-        from services.contacts_hub.repository import get_contacts
+        from services.contacts_hub.repository import CRM_OPEN_SLICE, get_contacts
         # Срез CRM: этап воронки или «все, кто в воронке». Неизвестный этап —
         # 400, а не тихо пустой список, будто клиентов нет.
         stage = (request.query.get("stage") or "").strip() or None
-        if stage is not None and stage not in STAGE_LABELS:
+        crm_open_only = stage == CRM_OPEN_SLICE and request.query.get("open") == "1"
+        if stage is not None and not crm_open_only and stage not in STAGE_LABELS:
             return _err("Неизвестный этап воронки", 400)
         in_crm = request.query.get("in_crm") == "1"
         crm_due = request.query.get("due") == "1"
@@ -584,7 +585,9 @@ def setup_routes(app: web.Application, pool) -> None:
                                              "discovered")
         try:
             page = await get_contacts(pool, uid, search=search, tag=tag,
-                                      crm_stage=stage, in_crm=in_crm, crm_due=crm_due,
+                                      crm_stage=None if crm_open_only else stage,
+                                      in_crm=in_crm, crm_due=crm_due,
+                                      crm_open_only=crm_open_only,
                                       sort_by=sort_by, limit=50, offset=offset,
                                       with_crm=True)
         except Exception:

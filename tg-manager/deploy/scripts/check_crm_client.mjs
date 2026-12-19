@@ -19,6 +19,8 @@ const contact = { updated_at: initialVersion, id: clientId, first_name: 'Про�
 const writes = [];
 let failSave = true, cardView = null;
 const listRequests = [];
+let resolveStale;
+const staleGate = new Promise(resolve => { resolveStale = resolve; });
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://local');
   if (url.pathname.startsWith('/api/')) {
@@ -29,12 +31,16 @@ const server = http.createServer(async (req, res) => {
       const facets = url.searchParams.get('facets');
       listRequests.push({q, facets});
       if (q === 'старый') {
-        await new Promise(resolve => setTimeout(resolve, 900));
+        await staleGate;
         body = { contacts: [{ ...contact, first_name: 'Старый ответ' }], total: 1, all_tags: [] };
       } else {
         body = { contacts: [{ ...contact, phone: contact.phones[0] }], total: 1, all_tags: contact.tags };
       }
       if (facets === '0') delete body.all_tags;
+    } else if (url.pathname === '/api/miniapp/uch/crm/pipeline') {
+      body = {stages: [{stage:'lead', count:1}, {stage:'won', count:1}]};
+    } else if (url.pathname === '/api/miniapp/url_ticket') {
+      body = {ticket:'fixture-ticket'};
     } else if (url.pathname === crmPath && req.method === 'GET') {
       cardView = url.searchParams.get('view');
       body = { contact };
@@ -77,7 +83,8 @@ try {
     path.join(root, 'mini_app'), dir], { cwd: root });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   browser = await (await chromiumOf()).launch(LAUNCH);
-  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true });
+  const width = Number(process.env.CRM_FIXTURE_WIDTH || '390');
+  const page = await browser.newPage({ viewport: { width, height: 844 }, isMobile: true });
   page.setDefaultTimeout(8000);
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
@@ -97,7 +104,8 @@ try {
       colorScheme: 'dark', themeParams: {}, platform: 'android', version: '8.0',
       isVersionAtLeast: () => true, ready: noop, expand: noop, onEvent: noop, offEvent: noop,
       setHeaderColor: noop, setBackgroundColor: noop, setBottomBarColor: noop,
-      HapticFeedback: { impactOccurred: noop }, BackButton: { show: noop, hide: noop, onClick: noop } };
+      HapticFeedback: { impactOccurred: noop }, BackButton: { show: noop, hide: noop, onClick: noop },
+      openLink: url => { window.fixtureExportUrl = url; } };
     Object.defineProperty(window, 'Telegram', { get: () => ({ WebApp: wa }), set: noop });
     localStorage.setItem('infragram_session_token', 'stub');
   });
@@ -107,6 +115,29 @@ try {
   const list = page.locator('#crmList');
   const row = list.getByRole('button', {name:/Проверочный клиент/});
   await row.waitFor({state:'visible'});
+  const nextSlice = () => page.waitForResponse(r => new URL(r.url()).pathname === '/api/miniapp/crm/contacts');
+  const active = nextSlice();
+  await page.locator('#crmSummary').getByRole('button', {name:/В работе/}).click();
+  const activeParams = new URL((await active).url()).searchParams;
+  assert.equal(activeParams.get('stage'), '__open__');
+  assert.equal(activeParams.get('open'), '1');
+  assert.equal(activeParams.has('in_crm'), false);
+  await page.getByRole('button', {name:'Выгрузить CSV'}).click();
+  await page.waitForFunction(() => !!window.fixtureExportUrl);
+  const exported = new URL(await page.evaluate(() => window.fixtureExportUrl));
+  assert.equal(exported.pathname, '/api/miniapp/uch/export/csv');
+  assert.equal(exported.searchParams.get('crm_stage'), '__open__');
+  assert.equal(exported.searchParams.get('open'), '1');
+  assert.equal(exported.searchParams.has('in_crm'), false);
+  const allPipeline = nextSlice();
+  await page.locator('#crmStageBar').getByRole('button', {name:/В воронке/}).click();
+  const allParams = new URL((await allPipeline).url()).searchParams;
+  assert.equal(allParams.get('in_crm'), '1');
+  assert.equal(allParams.has('stage'), false);
+  assert.equal(allParams.has('open'), false);
+  const reset = nextSlice();
+  await page.locator('#crmStageBar').getByRole('button', {name:'Все', exact:true}).click();
+  await reset;
   await row.click();
   const card = page.locator('#crmClientBody');
   await card.getByRole('heading', {name:'Проверочный клиент Тестов'}).waitFor({state:'visible'});
@@ -143,25 +174,35 @@ try {
   assert.equal(writes.at(-1).expected_updated_at, conflictVersion);
   assert.equal(contact.notes, 'Мой новый черновик');
 
-  await card.getByRole('button', {name:'Сделка и напоминания'}).click();
-  await page.locator('#cdBody').getByText('Сумма сделки').waitFor({state:'visible'});
+  const deal = card.locator('#crmClientDeal');
+  await deal.getByLabel('Сумма сделки', {exact:true}).waitFor({state:'visible'});
+  await deal.getByLabel('Дата и время напоминания').waitFor({state:'visible'});
+  assert.equal(await deal.getByRole('button', {name:'Лид', exact:true}).getAttribute('aria-pressed'), 'true');
   assert.equal(await page.locator('#cdActions').isVisible(), false);
-  await page.evaluate(() => back());
   await page.evaluate(() => back());
   await list.getByRole('button', {name:/Обновлённый клиент/}).waitFor({state:'visible'});
   const search = page.locator('#crmSearch');
-  const stale = page.waitForRequest(r => new URL(r.url()).searchParams.get('q') === 'старый');
+  const query = q => event => {
+    const url = new URL(event.url());
+    return url.pathname === '/api/miniapp/crm/contacts' && url.searchParams.get('q') === q;
+  };
+  const stale = page.waitForRequest(query('старый'));
   await search.fill('старый');
   await stale;
+  const current = page.waitForResponse(query('новый'));
   await search.fill('новый');
-  const late = page.waitForResponse(r => new URL(r.url()).searchParams.get('q') === 'старый');
-  await late;
+  await (await current).finished();
+  await list.getByRole('button', {name:/Обновлённый клиент/}).waitFor({state:'visible'});
+  const late = page.waitForResponse(query('старый'));
+  resolveStale();
+  await (await late).finished();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   await list.getByRole('button', {name:/Обновлённый клиент/}).waitFor({state:'visible'});
   assert.equal(await list.getByText('Старый ответ').count(), 0);
   assert.deepEqual(listRequests.filter(r => r.q), [{q:'старый',facets:'0'}, {q:'новый',facets:'0'}]);
   await page.locator('#crmTagsBar').getByRole('button', {name:'#первичный'}).waitFor({state:'visible'});
   assert.deepEqual(errors, []);
-  console.log('OK: CRM list → card → edit (failed save and retry) → deal → back; stale search ignored');
+  console.log('OK '+width+'px: active CSV, all stages, edit conflict/retry, inline deal, back, stale search');
 
 } finally {
   await browser?.close();

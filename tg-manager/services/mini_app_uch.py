@@ -2337,9 +2337,13 @@ def setup_routes(app: web.Application, pool) -> None:
                     return None, "Неверный идентификатор контакта"
             return ids, None
         filters = _contact_filters(request)
+        from services.contacts_hub.repository import CRM_OPEN_SLICE, get_contacts
+        # Пара нужна для совместимости: старая версия сервера отберёт
+        # точный этап, а не проигнорирует фильтр и выгрузит весь хаб.
+        if filters['crm_stage'] == CRM_OPEN_SLICE and request.query.get('open') == '1':
+            filters.update(crm_stage=None, crm_open_only=True)
         if not _filters_are_set(filters):
             return None, None
-        from services.contacts_hub.repository import get_contacts
         res = await get_contacts(pool, uid, limit=_EXPORT_SLICE_CAP, offset=0,
                                  **filters)
         rows = res.get('contacts') or []

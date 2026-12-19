@@ -445,7 +445,7 @@ function crmAct(op, a, b) {
       const v = key === '*' ? STAGES.reduce((acc, [k]) => acc + (c[k] || 0), 0) : c[key];
       return v == null ? '' : ' ' + num(v);
     };
-    const chips = [['', 'Все'], ['*', 'В воронке'], ...(c && c.due || st.stage === 'due' ? [['due', '⏰ Просрочено']] : []), ...STAGES];
+    const chips = [['', 'Все'], ['*', 'В воронке'], ...(st.stage === '__open__' ? [['__open__', 'В работе']] : []), ...(c && c.due || st.stage === 'due' ? [['due', '⏰ Просрочено']] : []), ...STAGES];
     el.innerHTML = chips.map(([key, lbl]) =>
       `<button type="button" class="btn btn-s" style="white-space:nowrap;${st.stage===key?'background:var(--btn-solid);color:var(--btn-text);border-color:var(--btn-solid)':''}"
         aria-pressed="${st.stage===key}" onclick="crmAct('slice','${key}')">${esc(lbl + (key ? n(key) : ''))}</button>`).join('');
@@ -464,7 +464,7 @@ function crmAct(op, a, b) {
   }
 
   function slice(key) {
-    if (key !== '' && key !== '*' && key !== 'due' && !isStage(key)) return;
+    if (key !== '' && key !== '*' && key !== 'due' && key !== '__open__' && !isStage(key)) return;
     clearTimeout(_crmTimer);
     st.stage = key;
     bar();
@@ -484,6 +484,7 @@ function crmAct(op, a, b) {
     if (st.stage === '*') query.set('in_crm', '1');
     else if (st.stage === 'due') query.set('due', '1');
     else if (st.stage) query.set(stageKey || 'stage', st.stage);
+    if (st.stage === '__open__') query.set('open', '1');
     if (stageKey !== 'crm_stage' && st.sort !== 'new') query.set('sort', st.sort);
     return query;
   }
@@ -498,8 +499,7 @@ function crmAct(op, a, b) {
       toast('⚠️ В срезе ' + num(CRM_TOTAL) + ' клиентов, за раз выгружается ' + num(UCH_EXPORT_CAP) + '. Сузьте фильтр.');
       return;
     }
-    const fmt = 'csv';
-    await openTicketLink('/api/miniapp/uch/export/' + fmt + '?' + query.toString());
+    await openTicketLink('/api/miniapp/uch/export/csv?' + query.toString());
   }
 
   // Сводка воронки: «В работе» — все этапы, кроме «Выиграно» и «Проиграно».
@@ -528,7 +528,7 @@ function crmAct(op, a, b) {
         <span style="display:block;font-weight:700;overflow-wrap:anywhere">${esc(value)}</span>
         <span style="display:block;font-size:var(--fs-xs);color:var(--hint);overflow-wrap:anywhere">${esc(sub)}</span></button>`;
     el.innerHTML = `<div style="display:flex;gap:6px">
-      ${cell('В работе', num(openN) + ' сделок', money(open), '*')}
+      ${cell('В работе', num(openN) + ' сделок', money(open), '__open__')}
       ${cell('Выиграно', num(wonN), money(won), 'won')}
       ${due ? cell('Просрочено', num(due), 'напоминаний', 'due') : ''}
     </div>`;
