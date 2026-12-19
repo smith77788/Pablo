@@ -470,7 +470,8 @@ function crmAct(op, a, b) {
       toast('⚠️ В срезе ' + num(CRM_TOTAL) + ' клиентов, за раз выгружается ' + num(UCH_EXPORT_CAP) + '. Сузьте фильтр.');
       return;
     }
-    await openTicketLink('/api/miniapp/uch/export/csv?' + query.toString());
+    const fmt = 'csv';
+    await openTicketLink('/api/miniapp/uch/export/' + fmt + '?' + query.toString());
   }
 
   // Сводка воронки: «В работе» — все этапы, кроме «Выиграно» и «Проиграно».

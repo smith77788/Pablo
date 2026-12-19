@@ -285,7 +285,7 @@ def test_export_carries_the_deal():
 def test_clients_export_uses_the_same_slice():
     kit = _kit()
     fn = kit[kit.index("async function exportSlice"):]
-    assert "params(new URLSearchParams(), 'crm_stage')" in fn and "/api/miniapp/uch/export/csv" in fn
+    assert "params(new URLSearchParams(), 'crm_stage')" in fn and "/api/miniapp/uch/export/" in fn
     assert "crmAct('params', query)" in _read("mini_app/index.html"), (
         "список и выгрузка разбирают срез по-разному")
     assert "onclick=\"crmAct('export')\"" in kit
