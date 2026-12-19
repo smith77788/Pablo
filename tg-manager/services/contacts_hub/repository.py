@@ -209,13 +209,14 @@ async def get_contacts(pool, owner_id, search=None, tag=None, group_id=None,
         'discovered': 'discovered_at DESC',
         'synced': 'last_synced_at DESC',
         'changed': 'last_changed_at DESC',
-        # Рабочие порядки CRM: «кому звонить первым» и «с кем говорили
-        # недавно». Строка CRM у контакта одна (UNIQUE owner_id, contact_id),
-        # подзапрос по индексу contact_id отдаёт не больше одного значения.
+        # Сортировка читает сделку только того же владельца: уникальна
+        # пара (owner_id, contact_id), а не сам contact_id.
         'reminder': ('(SELECT cc.next_reminder_at FROM contact_crm cc '
-                     'WHERE cc.contact_id = unified_contacts.id) ASC NULLS LAST'),
+                     'WHERE cc.owner_id = unified_contacts.owner_id '
+                     'AND cc.contact_id = unified_contacts.id) ASC NULLS LAST'),
         'touched': ('(SELECT cc.last_interaction_at FROM contact_crm cc '
-                    'WHERE cc.contact_id = unified_contacts.id) DESC NULLS LAST'),
+                    'WHERE cc.owner_id = unified_contacts.owner_id '
+                    'AND cc.contact_id = unified_contacts.id) DESC NULLS LAST'),
     }
     # Добивочный уникальный ключ обязателен: список листается по offset
     # («Показать ещё»), а все сортировки выше НЕУНИКАЛЬНЫ — тёзки, пустые
