@@ -33,8 +33,6 @@ def test_rule_uses_real_wins_and_human_replies_from_both_channels():
     assert "inbox_messages" not in sql, "ответы аккаунтам флота не учитываются"
 
 
-def test_pipeline_and_tile_show_it_without_a_new_button():
+def test_pipeline_exposes_the_bot_attribution():
     assert "'won_by_bot_30d': await _won_by_bot(pool, owner_id)" in (
         ROOT / "services/contacts_hub/crm_engine.py").read_text(encoding="utf-8")
-    js = (ROOT / "mini_app/screens/crm_clients.js").read_text(encoding="utf-8")
-    assert "бот закрыл " in js and "won_by_bot_30d" in js

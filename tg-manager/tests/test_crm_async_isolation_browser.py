@@ -184,11 +184,17 @@ CASES = {
     answer(pipeline,{stages:[{stage:'proposal',count:1,by_currency:{USD:40}}]}); await Promise.resolve();
     const retired=pending(forecast,'GET'); retired.done=true;
     crmAct('tools');
-    answer(pipeline,{stages:[{stage:'proposal',count:2,by_currency:{USD:50}}]}); await Promise.resolve();
+    answer(pipeline,{stages:[{stage:'proposal',count:2,by_currency:{USD:50}}],won_by_bot_30d:{bot:2}}); await Promise.resolve();
     answer(forecast,{forecast_by_currency:{USD:26}}); await Promise.resolve();
     retired.resolve({forecast_by_currency:{USD:999}}); await Promise.resolve();
     if(summary.textContent.includes('999') || !summary.textContent.includes('26 USD'))
       throw Error('superseded forecast won the race');
+    const tiles=Array.from(summary.querySelectorAll('button'));
+    const won=tiles.find(tile=>tile.textContent.includes('Выиграно'));
+    if(tiles.length!==2 || !won || won.getAttribute('onclick')!=="crmAct('slice','won')" ||
+       !won.textContent.includes('бот закрыл 2 за 30 дн.') ||
+       tiles.filter(tile=>tile.textContent.includes('бот закрыл')).length!==1)
+      throw Error("bot attribution not shown exclusively on the existing Won tile");
 """,
     "crm_save": r"""
     const id='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', path='/api/miniapp/uch/contacts/'+id;
