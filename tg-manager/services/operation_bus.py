@@ -2188,6 +2188,7 @@ async def _close_cancelled_pending(
     При недоступном журнале не сохраняем мнимые нули; сторож сможет
     восстановить итог отдельно от уже принятой отмены.
     """
+    phase = "cancel_receipt_read_failed"
     try:
         from services import op_worker as _ow
 
@@ -2210,6 +2211,8 @@ async def _close_cancelled_pending(
         result = {"status": op_status.CANCELLED, "ok": ok_n, "failed": failed_n,
                   "total": ok_n + failed_n, "summary": summary,
                   "duration_s": 0.0, "op_type": op_type}
+        # If acknowledgement is lost, the write may still have committed.
+        phase = "cancel_receipt_write_unconfirmed"
         written = await pool.execute(
             "UPDATE operation_queue SET result=$2::jsonb, acct_wait_since=NULL "
             "WHERE id=$1 AND status='cancelled' AND owner_id=$3 "
@@ -2218,11 +2221,13 @@ async def _close_cancelled_pending(
         )
         if written != "UPDATE 1":
             return
+        # Failure outside the queue does not invalidate a confirmed receipt.
+        phase = "cancel_receipt_publish_failed"
         await _ow._announce_op_outcome(
             pool, op_id, owner_id, op_type, params, op_status.CANCELLED,
             ok_n, failed_n, summary)
     except Exception as e:
-        log.warning("operation_bus: итог отмены op=%d не записан: %s", op_id, e)
+        log.warning("operation_bus: %s op=%d error_type=%s", phase, op_id, type(e).__name__)
 
 
 async def get_status(pool: asyncpg.Pool, op_id: int) -> dict | None:
