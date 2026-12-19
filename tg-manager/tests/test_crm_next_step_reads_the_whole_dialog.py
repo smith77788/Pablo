@@ -158,10 +158,16 @@ def test_card_from_the_owner_case_end_to_end(monkeypatch):
 
     class Pool:
         async def fetchrow(self, q, *a):
+            if "unified_contacts" not in q:
+                return None                   # шаблонов шагов у владельца нет
             return {"id": a[0], "first_name": "Анна", "last_name": None, "username": "anna",
                     "company": None, "notes": None, "telegram_user_id": 42}
 
-    monkeypatch.setattr(crm_engine, "get_crm_data", lambda *a, **k: none())
+    async def lead(*a, **k):
+        return {"stage": "lead"}          # как у клиента в карточке: «Лид»
+
+    monkeypatch.setattr(crm_engine, "get_crm_data", lead)
+    monkeypatch.setattr(ns, "_cache", {})
     monkeypatch.setattr(crm_engine, "get_crm_activity", empty)
     monkeypatch.setattr(crm_engine, "get_stage_history", empty)
     monkeypatch.setattr(crm_promises, "list_for_contact", empty)
