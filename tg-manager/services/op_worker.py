@@ -301,6 +301,7 @@ async def _retrying_execute(
     pool: asyncpg.Pool, query: str, *args, log_ctx: str = "", where: str = "",
     metric: str = "infragram_requeue_write_failures_total",
     lost: str = "автоматический повтор потерян", returning: bool = False,
+    attempts: int = 2,
 ) -> "str | asyncpg.Record | None":
     """Записать РЕШЕНИЕ о судьбе операции: один повтор, затем громко.
 
@@ -314,7 +315,7 @@ async def _retrying_execute(
     а дальше log.error и счётчик — чтобы потеря была видна на графике.
     """
     last: Exception | None = None
-    for attempt in (1, 2):
+    for attempt in range(attempts):
         try:
             if returning:
                 return await pool.fetchrow(query, *args)
@@ -325,7 +326,9 @@ async def _retrying_execute(
             raise
         except Exception as e:
             last = e
-            if attempt == 1:
+            if attempts == 1 and isinstance(e, asyncpg.LockNotAvailableError):
+                return "CONTENDED"
+            if attempt + 1 < attempts:
                 await asyncio.sleep(_JOURNAL_READ_RETRY_DELAY_S)
     if where == "op_close":
         # PostgreSQL's error message/detail can contain the entire result row.
@@ -377,14 +380,14 @@ async def _maintenance_step(name: str, step) -> None:
 
 async def _op_closed_by_us(
     pool: asyncpg.Pool, op_id: int, query: str, *args, log_ctx: str = "",
-    final_status: str = "",
+    final_status: str = "", attempts: int = 2,
 ) -> bool:
     """Record a terminal queue result; only one acknowledged update proves our write."""
     try:
         res = await _retrying_execute(
             pool, query, *args, log_ctx=log_ctx, where="op_close",
             metric="infragram_op_close_write_failures_total",
-            lost="запись исхода не подтверждена",
+            lost="запись исхода не подтверждена", attempts=attempts,
         )
     except asyncio.CancelledError:
         log.warning("op_worker: terminal_write_interrupted op=%d", op_id)
@@ -395,6 +398,9 @@ async def _op_closed_by_us(
         state = final_status if isinstance(final_status, str) and final_status in op_status.TERMINAL else "unknown"
         log.info("op_worker: terminal_write_confirmed op=%d status=%s", op_id, state)
         return True
+    if res == "CONTENDED":
+        log.info("op_worker: terminal_write_contended op=%d", op_id)
+        return False
     if res == "UPDATE 0":
         # The guard did not match this time. A prior acknowledgement could
         # have been lost, or the row may belong to a new attempt. No authorship.
@@ -2250,7 +2256,9 @@ async def _receipt_snapshot(pool_or_conn):
             yield pool_or_conn
 
 
-async def _complete_receipt_counts(pool, op_id: int, owner_id: int) -> tuple[int, int]:
+async def _complete_receipt_counts(
+    pool, op_id: int, owner_id: int, *, ancestor_evidence: list[dict] | None = None,
+) -> tuple[int, int]:
     """Read one complete, owner-scoped journal snapshot, or refuse to report."""
     fields = ("id, op_type, journal_pruned, "
               "(jsonb_typeof(params) IS DISTINCT FROM 'object') AS params_invalid, "
@@ -2266,7 +2274,7 @@ async def _complete_receipt_counts(pool, op_id: int, owner_id: int) -> tuple[int
             # broken lineage into a plausible empty root.
             for _ in range(depth_limit + 1):
                 row = await conn.fetchrow(
-                    "SELECT " + fields + ", params ? 'retry_of_op' AS linked, "
+                    "SELECT " + fields + ", params::text AS params_text, params ? 'retry_of_op' AS linked, "
                     "params->>'retry_of_op' AS parent "
                     "FROM operation_queue WHERE id=$1 AND owner_id=$2 "
                     "AND ($3::boolean IS FALSE OR status='cancelled')",
@@ -2277,6 +2285,8 @@ async def _complete_receipt_counts(pool, op_id: int, owner_id: int) -> tuple[int
                     raise JournalUnreadable("Operation receipt ancestry unavailable")
                 op_type = row["op_type"]
                 parents.add(cursor)
+                if ancestor_evidence is not None and cursor != op_id:
+                    ancestor_evidence.append({"id": cursor, "params_text": row["params_text"]})
                 if not row["linked"]:
                     break
                 raw = row["parent"]
@@ -2331,7 +2341,7 @@ async def _complete_receipt_counts(pool, op_id: int, owner_id: int) -> tuple[int
 
 async def _journal_counters(
     pool: "asyncpg.Pool", op_id: int, *, recovery_owner_id: int | None = None,
-    terminal_cancelled: bool = False,
+    terminal_cancelled: bool = False, ancestor_evidence: list[dict] | None = None,
 ) -> "tuple[int, int]":
     """Сколько ЦЕЛЕЙ закрыто успехом и сколько ошибкой — по журналу операции.
 
@@ -2356,7 +2366,9 @@ async def _journal_counters(
     if terminal_cancelled:
         if recovery_owner_id is None:
             raise JournalUnreadable("Cancelled receipt owner not established")
-        return await _complete_receipt_counts(pool, op_id, recovery_owner_id)
+        return await _complete_receipt_counts(
+            pool, op_id, recovery_owner_id, ancestor_evidence=ancestor_evidence,
+        )
     strict = recovery_owner_id is not None
     owner_scope = (
         " AND op_id IN (SELECT id FROM operation_queue WHERE owner_id=$2 "
@@ -2523,7 +2535,7 @@ async def _announce_op_outcome(
 async def _finish_cancelled_op(
     pool: "asyncpg.Pool", op_id: int, owner_id: int, op_type: str,
     params: dict, result: dict, duration_s: float, *, project_claimed_at=None,
-    orphan_snapshot: tuple | None = None,
+    orphan_snapshot: tuple | None = None, ancestor_evidence: list[dict] | None = None,
 ) -> bool:
     """Закрыть отменённую операцию так же полно, как завершённую.
 
@@ -2557,6 +2569,7 @@ async def _finish_cancelled_op(
                      if project_claimed_at is not None else "")
     finish_args = ((owner_id, _WORKER_ID, project_claimed_at)
                     if project_claimed_at is not None else ())
+    witness_sql = ""
     if orphan_snapshot is not None:
         finish_fence = (
             " AND owner_id=$3 AND finished_at=$4"
@@ -2568,15 +2581,39 @@ async def _finish_cancelled_op(
         if sharded_mode():
             finish_fence += " AND " + _repair_scope_sql("leader", "$8", "$9")
             finish_args += (_WORKER_ID, float(_EXECUTOR_DEAD_S))
+        if ancestor_evidence:
+            # A witnessed ancestor can be cleared while the cancelled leaf survives.
+            # Hold SHARE locks through the autocommit UPDATE (not through announce).
+            arg = f"${len(finish_args) + 3}"
+            witness_sql = (
+                "WITH lockable_child AS MATERIALIZED ("
+                " SELECT id FROM operation_queue WHERE id=$2 AND owner_id=$3"
+                " AND status='cancelled' AND result IS NULL FOR NO KEY UPDATE NOWAIT), "
+                "locked_ancestors AS MATERIALIZED ("
+                " SELECT q.id FROM operation_queue q JOIN "
+                f"jsonb_to_recordset({arg}::jsonb) w(id bigint, params_text text) ON q.id=w.id"
+                " JOIN lockable_child c ON TRUE"
+                " WHERE q.owner_id=$3 AND NOT q.journal_pruned "
+                " AND NOT (q.dead_letter_receipt_due_at IS NOT NULL AND q.result IS NULL)"
+                " AND q.params IS NOT DISTINCT FROM w.params_text::jsonb "
+                f" AND q.op_type=${len(finish_args) + 4}"
+                " ORDER BY q.id FOR SHARE OF q NOWAIT) "
+            )
+            finish_fence += (
+                " AND EXISTS (SELECT 1 FROM lockable_child)"
+                " AND (SELECT count(*) FROM locked_ancestors) = "
+                f"jsonb_array_length({arg}::jsonb)"
+            )
+            finish_args += (json.dumps(ancestor_evidence), op_type)
     if not await _op_closed_by_us(
         pool, op_id,
-        "UPDATE operation_queue SET status='cancelled', "
+        witness_sql + "UPDATE operation_queue SET status='cancelled', "
         "finished_at=COALESCE(finished_at, now()), result=$1::jsonb, "
         "acct_wait_since=NULL WHERE id=$2 AND (status='cancelled' OR status NOT IN "
         f"{op_status.sql_terminal_list()})" + finish_fence,
         json.dumps(result, ensure_ascii=False), op_id, *finish_args,
         log_ctx=f"[run_op_cancelled op={op_id}]",
-        final_status=op_status.CANCELLED,
+        final_status=op_status.CANCELLED, attempts=1 if witness_sql else 2,
     ):
         return False
     log.info("op_worker: op_id=%d op_type=%s → cancelled in %.1fs (ok=%s failed=%s)",
@@ -5540,8 +5577,10 @@ async def _watchdog_cancelled_orphans(
                 if not isinstance(params, dict):
                     params = {}
                 owner_id = int(row["owner_id"])
+                ancestor_evidence: list[dict] = []
                 ok_n, failed_n = await _journal_counters(
                     pool, op_id, recovery_owner_id=owner_id, terminal_cancelled=True,
+                    ancestor_evidence=ancestor_evidence,
                 )
                 # Длительность по отметкам очереди: своих счётчиков у брошенной
                 # операции нет вовсе — её исполнителя уже нет в живых.
@@ -5565,7 +5604,7 @@ async def _watchdog_cancelled_orphans(
                     duration_s, orphan_snapshot=(
                         finished, started, row["claimed_by"],
                         raw_params if isinstance(raw_params, str) or raw_params is None else json.dumps(raw_params),
-                    ),
+                    ), ancestor_evidence=ancestor_evidence,
                 ):
                     closed += 1
             except Exception:
