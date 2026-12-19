@@ -87,7 +87,7 @@ def test_проводка_продавца_и_автоответчика():
 def test_ответ_через_релей_привязан_к_владельцу():
     """Номер сообщения уникален только в одном чате: без владельца в условии
     ответ одного человека уходил клиенту чужого бота."""
-    db = _src("database", "db.py")
+    db = _src("database", "repos", "relay.py")
     i = db.index("async def find_session_by_forwarded_msg")
     body = db[i:i + 1500]
     assert "owner_id" in body and "mb.added_by=$2" in body
