@@ -1834,6 +1834,14 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
 
     actions = detect_actions(text, persona)
 
+    # Крупный клиент с первых сообщений — владельцу сразу (services/crm_big_lead).
+    try:
+        from services import crm_big_lead
+        await crm_big_lead.notice(pool, owner_id, bot_id, chat_id, name or username, text,
+                                  int(dialog.get("msg_count") or 0))
+    except Exception:
+        log.warning("bsp handle_incoming: крупный клиент не отмечен", exc_info=True)
+
     # 1) Перевод на живого оператора — приоритетно и надёжно (не на волю модели).
     # Человек есть всегда: владелец получает передачу в главного бота
     # (services/sales_desk). Раньше без «оператора» в настройках просьба
@@ -1871,6 +1879,31 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
     except Exception:
         delivery, promos = [], []
         log.debug("bsp handle_incoming: delivery/promos load skipped")
+
+    # 1c) «Как в прошлый раз» (services/crm_reorder): прошлый заказ по
+    # сегодняшнему каталогу — черновиком на подтверждение телефоном. Без ИИ.
+    if persona.get("can_take_orders", True) and not actions["phone"]:
+        try:
+            from services import crm_reorder
+            last = crm_reorder.wants_repeat(text) and await crm_reorder.last_order(
+                pool, owner_id, bot_id, chat_id)
+            if last:
+                items, missing = crm_reorder.rebuild(last, products)
+                total = sum(it["qty"] * it["price_cents"] for it in items)
+                order_id = None
+                if items:
+                    order = await open_order_for_dialog(
+                        pool, owner_id, bot_id, pid, chat_id,
+                        customer_username=username, customer_name=name)
+                    order_id = order["id"]
+                    await update_order(pool, order_id, owner_id, items=items, total_cents=total)
+                reply = crm_reorder.reply_text(
+                    items, missing, format_price(total, persona.get("currency") or "USD") if total else "")
+                await append_turn(pool, dialog["id"], text, reply, stage="order" if items else None)
+                return {"reply": reply, "handoff": False, "silent": False, "operator": None,
+                        "order_id": order_id, "channels": [], "persona_id": pid, "reorder": True}
+        except Exception:
+            log.warning("bsp handle_incoming: повтор заказа не собран", exc_info=True)
 
     # 2) Приём заказа: намерение/телефон → черновик; позиции из прайса → items/total;
     #    телефон → подтверждение. Состав заказа виден владельцу.
@@ -1929,6 +1962,11 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
                     ("; ".join(lines) if lines else "состав уточняется")
                     + (f" — {format_price(tot, cur)}" if tot else "")
                     + f"\nТелефон: {actions['phone']}")
+                # Пометка «проверьте перед отгрузкой» (services/crm_order_check).
+                from services import crm_order_check
+                flag = await crm_order_check.check(pool, owner_id, chat_id, order_id, tot, actions["phone"])
+                if flag:
+                    order_summary += "\n" + flag
         except Exception:
             log.warning("bsp handle_incoming: order flow failed", exc_info=False)
 
@@ -1963,6 +2001,11 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
             reply=reply, provider=meta.get("provider"), model=meta.get("model"),
             guard=meta.get("guard"), guard_detail=meta.get("guard_detail"),
             latency_ms=meta.get("latency_ms"), pool=pool)
+    # Продавец не знал ответа: вопрос уходит Куратору знаний, владелец допишет
+    # ответ, и в следующий раз бот ответит сам. Сбой ИИ пробелом не считается.
+    from services import sales_curator
+    if sales_curator.is_gap(reply, meta):
+        await sales_curator.record_gap(pool, owner_id, pid, text)
     if order_note and order_note not in reply:
         reply = f"{reply}\n\n{order_note}"
 

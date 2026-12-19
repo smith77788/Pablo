@@ -58,6 +58,7 @@ from bot.handlers import swarm as swarm_handler
 from bot.handlers import crm as crm_handler
 from bot.handlers import crm_plan as crm_plan_handler
 from bot.handlers import crm_presend as crm_presend_handler
+from bot.handlers import crm_zero as crm_zero_handler
 from bot.handlers import experiments as experiments_handler
 from bot.handlers import deeplinks as deeplinks_handler
 from bot.handlers import engagement as engagement_handler
@@ -600,6 +601,9 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # Адрес представителя: /agent и решения владельца по заявкам. Рано: держит
     # FSM ввода имени, цен и ответа посетителю.
     dp.include_router(agent_address_handler.router)
+    # Куратор знаний ботов-продавцов: шаги ввода (ответ, файл переписки) — рано.
+    from bot.handlers import sales_knowledge as sales_knowledge_handler
+    dp.include_router(sales_knowledge_handler.router)
     dp.include_router(bm_handler.router)
     dp.include_router(bot_factory_handler.router)
     dp.include_router(group_factory_handler.router)
@@ -617,6 +621,9 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     dp.include_router(abuse_report_handler.router)
     dp.include_router(competitors_handler.router)
     dp.include_router(sub_handler.router)
+    # Ссылка-приглашение в команду продаж (/start team_…) — раньше общего /start.
+    from bot.handlers import sales_team as sales_team_handler
+    dp.include_router(sales_team_handler.router)
     dp.include_router(start.router)
     dp.include_router(share_cards.router)
     dp.include_router(bots.router)
@@ -637,6 +644,7 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     dp.include_router(crm_handler.router)
     dp.include_router(crm_plan_handler.router)
     dp.include_router(crm_presend_handler.router)
+    dp.include_router(crm_zero_handler.router)
     dp.include_router(experiments_handler.router)
     dp.include_router(deeplinks_handler.router)
     dp.include_router(engagement_handler.router)
