@@ -22,6 +22,17 @@ log = logging.getLogger(__name__)
 _bg_tasks: "set[asyncio.Task]" = set()
 
 
+def _on_done(task: asyncio.Task) -> None:
+    _bg_tasks.discard(task)
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        # Do not let asyncio log the raw exception/task repr at collection.
+        # Neither the task name nor the exception payload is safe log data.
+        log.error("Фоновая запись завершилась ошибкой (%s)", type(exc).__name__)
+
+
 def spawn(coro: Coroutine[Any, Any, Any], *, name: str | None = None) -> "asyncio.Task | None":
     """Запустить корутину как фоновую задачу, удержав ссылку до завершения.
 
@@ -39,7 +50,7 @@ def spawn(coro: Coroutine[Any, Any, Any], *, name: str | None = None) -> "asynci
             pass
         return None
     _bg_tasks.add(task)
-    task.add_done_callback(_bg_tasks.discard)
+    task.add_done_callback(_on_done)
     return task
 
 
@@ -90,15 +101,14 @@ async def drain(timeout: float = 5.0) -> dict:
     try:
         await asyncio.wait(pending, timeout=max(0.0, float(timeout)))
     except Exception as e:  # защита уборки: ожидание не имеет права бросить
-        log.warning("bg_tasks.drain: ожидание не удалось (%s)", str(e)[:120])
+        log.warning("bg_tasks.drain: ожидание не удалось (%s)", type(e).__name__)
     left = [t for t in pending if not t.done()]
     for t in left:
         t.cancel()
     if left:
         log.error(
-            "bg_tasks: %d фоновых записей НЕ успели за %.1fс и отменены — "
-            "эти записи потеряны (%s)", len(left), timeout,
-            ", ".join(sorted((t.get_name() or "без имени") for t in left))[:200],
+            "bg_tasks: для %d незавершённых фоновых записей запрошена отмена; "
+            "сохранение не подтверждено", len(left),
         )
         try:
             from services import metrics as _m

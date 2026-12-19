@@ -178,7 +178,8 @@ async def exec_scheduled_fill(pool, bot, op_id: int, owner_id: int, params: dict
         "WHERE owner_id=$1 AND channel_id = ANY($2::bigint[])", owner_id, ids)}
     texts = list(params.get("texts") or [])
     rng.shuffle(texts)
-    c = {"scheduled": 0, "cleared": 0, "failed": 0, "channels_ok": 0, "no_room": 0}
+    c = {"scheduled": 0, "cleared": 0, "failed": 0, "channels_ok": 0,
+         "no_room": 0, "time_filtered": 0}
     issues: list[str] = []
     for n, ch_id in enumerate(ids):
         if await _is_cancelled(pool, op_id):
@@ -232,13 +233,16 @@ async def _fill_channel(pool, owner_id: int, op_id: int, acc: dict, ch: dict, pa
             "SELECT count(*) FROM channel_scheduled_posts WHERE owner_id=$1 AND channel_id=$2 "
             "AND status='scheduled' AND slot_at > now()", owner_id, ch_id) or 0)
         room = ts.SAFE_MAX_SCHEDULED - ahead
-        slots = ts.usable_slots(
-            ts.spread_slots(now, int(params["days"]), int(params["per_day"]),
-                            window=tuple(params.get("window") or (9, 21)),
-                            tz_offset_h=int(params.get("tz_offset") or 0), rng=rng),
-            now=now, room=room)
-        if len(slots) < int(params["days"]) * int(params["per_day"]):
-            c["no_room"] += int(params["days"]) * int(params["per_day"]) - len(slots)
+        days, per_day = int(params["days"]), int(params["per_day"])
+        planned = ts.spread_slots(now, days, per_day,
+                                  window=tuple(params.get("window") or (9, 21)),
+                                  tz_offset_h=int(params.get("tz_offset") or 0), rng=rng)
+        time_eligible = ts.usable_slots(planned, now=now, room=len(planned))
+        slots = time_eligible[:max(0, room)]
+        # Preserve the exact original selected slots; distinguish the local
+        # time filter from our capacity cap rather than blaming Telegram.
+        c["time_filtered"] += days * per_day - len(time_eligible)
+        c["no_room"] += len(time_eligible) - len(slots)
         claims = []
         for slot in slots:
             cid = await pool.fetchval(
@@ -337,6 +341,8 @@ def _result(c: dict, issues: list[str], *, cancelled: bool, clear: bool) -> dict
                    f"(каналов: {c['channels_ok']})")
         if c["failed"]:
             summary += f", не поставлено: {c['failed']}"
+        if c["time_filtered"]:
+            summary += f", не подошли по окну времени: {c['time_filtered']}"
         if c["no_room"]:
             summary += f", не влезло под предел Telegram: {c['no_room']}"
         ok = c["scheduled"]
