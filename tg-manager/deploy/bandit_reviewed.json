@@ -65,6 +65,7 @@
  "services/resource_farm_ops.py|B608|\"UPDATE farm_resources SET alive_checked_at = now() - interval '18 hours'\"": "подставляется фрагмент SQL или число из констант кода, ввода в строке нет",
  "services/resource_farm_ops.py|B608|\"UPDATE farm_resources SET alive_checked_at = now() - make_interval(secs => $9)\"": "подставляется фрагмент SQL или число из констант кода, ввода в строке нет",
  "services/resource_farm_ops.py|B608|\"UPDATE farm_resources SET alive_checked_at=now()\" + snapshot_filter, *identity)": "подставляется фрагмент SQL или число из констант кода, ввода в строке нет",
+ "services/sales_setup.py|B608|f\"INSERT INTO {table} (persona_id, {t_sql}) \"": "имя таблицы — из константы _CHILD_TABLES, колонки — из information_schema этой же таблицы, значения — параметрами $n",
  "services/security.py|B104|if host in (\"localhost\", \"0.0.0.0\") or host.endswith(\".local\") or host.endswith(\".internal\"):": "строка 0.0.0.0 стоит в запрет-списке SSRF — это проверка адреса, а не привязка",
  "services/security.py|B104|if host in (\"localhost\", \"0.0.0.0\"):": "строка 0.0.0.0 стоит в запрет-списке SSRF — это проверка адреса, а не привязка",
  "services/session_files.py|B608|f\"SELECT {', '.join(want)} FROM sessions LIMIT 1\").fetchone()": "колонки — только из фиксированного списка, пересечённого со схемой файла; файл открыт через sqlite_untrusted",
