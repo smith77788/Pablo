@@ -709,11 +709,11 @@ def build_system_prompt(persona: dict, products: list[dict],
                            for c in channels if c.get("url"))
         L.append("Когда уместно, делись нашими каналами: " + chlist + ".")
 
-    # Оператор
-    if p.get("operator_username") or p.get("operator_chat_id"):
-        L.append("Если вопрос вне твоей компетенции, клиент просит живого человека, "
-                 "жалуется или речь о возврате/спорной ситуации — скажи, что "
-                 "подключаешь специалиста, и не выдумывай ответ.")
+    # Оператор: живой человек есть всегда — владелец получает передачу в
+    # главного бота (services/sales_desk), даже если оператор не настроен.
+    L.append("Если вопрос вне твоей компетенции, клиент просит живого человека, "
+             "жалуется или речь о возврате/спорной ситуации — скажи, что "
+             "подключаешь специалиста, и не выдумывай ответ.")
 
     # Гардрейлы честности
     L.append("Правила честности: не обещай того, чего не знаешь; не выдумывай "
@@ -1523,8 +1523,29 @@ async def append_turn(pool, dialog_id: int, user_text: str, assistant_text: str,
         args.append(stage); sets.append(f"stage=${len(args)}")
     if handed_off is not None:
         args.append(bool(handed_off)); sets.append(f"handed_off=${len(args)}")
+        if handed_off:
+            # От этой отметки пульт продаж (services/sales_desk) считает
+            # напоминание владельцу и возврат затихшего диалога боту.
+            sets.append("handed_off_at=COALESCE(handed_off_at, now())")
+            sets.append("handoff_reminded_at=NULL")
     await pool.execute(
         f"UPDATE bot_sales_dialogs SET {', '.join(sets)} WHERE id=$1", *args)
+
+
+async def record_customer_message(pool, dialog_id: int, user_text: str) -> None:
+    """Сообщение клиента, пока диалог у человека: бот не отвечает, но реплика
+    ложится в историю. Раньше она пропадала совсем — после возврата диалога
+    бот не знал, о чём клиент писал человеку."""
+    row = await pool.fetchrow(
+        "SELECT history FROM bot_sales_dialogs WHERE id=$1", dialog_id)
+    hist = []
+    if row and row["history"]:
+        hist = row["history"] if isinstance(row["history"], list) else json.loads(row["history"])
+    hist.append({"role": "user", "content": user_text})
+    hist = hist[-2 * _MAX_HISTORY:]
+    await pool.execute(
+        "UPDATE bot_sales_dialogs SET history=$2::jsonb, msg_count=msg_count+1, "
+        "last_at=now() WHERE id=$1", dialog_id, json.dumps(hist))
 
 
 # ── Заказы ────────────────────────────────────────────────────────────────────
@@ -1770,9 +1791,16 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
 
     # 0) Диалог уже передан живому оператору → бот МОЛЧИТ (не говорит поверх
     # человека). Возврат «silent» гасит и обычные авто-правила.
+    # Сообщение сохраняется в истории, а auto_responder пересылает его
+    # человеку (services/sales_desk): раньше оно не доходило никуда.
     if dialog.get("handed_off"):
+        try:
+            await record_customer_message(pool, dialog["id"], text)
+        except Exception:
+            log.warning("bsp handle_incoming: сообщение при передаче не записано")
         return {"reply": None, "silent": True, "handoff": True, "operator": None,
-                "order_id": None, "channels": [], "persona_id": pid}
+                "order_id": None, "channels": [], "persona_id": pid,
+                "forward_to_staff": True}
 
     # Антифлуд: если клиент шлёт быстрее допустимого — не дёргаем модель на каждое
     # сообщение (защита от спама/накрутки). Первый ход не троттлим.
@@ -1807,7 +1835,10 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
     actions = detect_actions(text, persona)
 
     # 1) Перевод на живого оператора — приоритетно и надёжно (не на волю модели).
-    has_operator = bool(persona.get("operator_username") or persona.get("operator_chat_id"))
+    # Человек есть всегда: владелец получает передачу в главного бота
+    # (services/sales_desk). Раньше без «оператора» в настройках просьба
+    # позвать человека тонула — бот продолжал отвечать сам.
+    has_operator = True
     if actions["handoff"] and has_operator:
         reply = persona.get("handoff_message") or "Секунду, подключаю специалиста 🙌"
         try:
@@ -2178,4 +2209,7 @@ async def mark_order_paid(pool, http, token, bot_id: int, chat_id: int,
             source="bot_order_payment")
     except Exception:
         log.debug("bsp: virtual_layer paid", exc_info=True)
+    # Оплаченный заказ — выигранная сделка в CRM владельца.
+    from services import sales_desk
+    await sales_desk.order_to_crm(pool, int(row["owner_id"]), oid, paid=True)
     return True
