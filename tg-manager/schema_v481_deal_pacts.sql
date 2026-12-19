@@ -1,4 +1,4 @@
--- schema_v469: договорённости (services/deal_pacts) — сделка из фразы в чате,
+-- schema_v481: договорённости (services/deal_pacts) — сделка из фразы в чате,
 -- подтверждённая владельцем и (по его нажатию) клиентом.
 CREATE TABLE IF NOT EXISTS deal_pacts (
     id                  BIGSERIAL PRIMARY KEY,

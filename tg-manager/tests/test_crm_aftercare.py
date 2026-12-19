@@ -83,3 +83,14 @@ def test_rules_and_no_ai():
     assert "o.status <> 'cancelled'" in A._BUYER_SQL
     mig = (ROOT / "schema_v467_crm_aftercare.sql").read_text(encoding="utf-8")
     assert "crm_aftercare_marks" in mig and "unhappy_alert" in mig
+
+
+def test_ai_economy_rules_first_and_cue_filter():
+    from services import crm_promises
+    assert crm_promises.has_cue("Оплачу завтра до 18:00")
+    assert crm_promises.has_cue("А синее платье в размере M будет?")
+    assert not crm_promises.has_cue("Спасибо, ок!")
+    assert not crm_promises.has_cue("Здравствуйте")
+    assert "Попросить отзыв" in crm_next_step.SURE_ACTIONS
+    src = (ROOT / "services/crm_next_step.py").read_text(encoding="utf-8")
+    assert "rule[\"action\"] in SURE_ACTIONS" in src and "_cache[key]" in src
