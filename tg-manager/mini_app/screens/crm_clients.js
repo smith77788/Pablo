@@ -612,16 +612,24 @@ function crmAct(op, a, b) {
   // «Что сделать дальше»: ИИ читает этап, касания, историю и переписку с ботом
   // и предлагает одно действие с готовым текстом. Клиенту ничего не уходит:
   // текст можно скопировать или открыть чат в своём Telegram.
+  const nextActive = (state, scope, nav) => visible(state) && nav===STACK_REV &&
+    STACK.at(-1)==='s-crm-client' && !!scope?.proof && scope.proof===_deviceProof &&
+    !!scope.token && scope===_editorAuth();
+
   async function next(btn, fresh) {
-    const state = crmClient;
+    const state = crmClient, scope = _editorAuth(), nav = STACK_REV;
     const box = document.getElementById('crmNextStep');
-    if (!state || !box || state.nextBusy) return;
+    const current = () => nextActive(state, scope, nav) && box?.isConnected;
+    if (!current() || state.nextBusy) return;
     state.nextBusy = true;
+    const label = btn?.textContent;
     if (btn) { btn.disabled = true; btn.textContent = 'Думаю…'; }
     try {
-      const s = await api('/api/miniapp/uch/contacts/'+state.id+'/crm/next-step', {method:'POST', body: fresh ? '{"fresh":1}' : '{}'});
-      if (state !== crmClient || !box.isConnected) return;
+      const s = await api('/api/miniapp/uch/contacts/'+state.id+'/crm/next-step', {
+        method:'POST', body: fresh ? '{"fresh":1}' : '{}', editorScope:scope, editorActive:current, noAuthReplay:true});
+      if (!current()) return;
       state.next = s;
+      state.nextScope = scope;
       box.innerHTML = `<div style="padding:10px 12px;border:1px solid var(--border);border-radius:var(--radius)">
         ${(s.brief || []).length ? `<div style="font-size:var(--fs-xs);color:var(--hint)">Перед разговором</div>
           <ul style="margin:2px 0 8px;padding-left:18px;font-size:var(--fs-sm)">${s.brief.map(x => '<li>' + esc(x) + '</li>').join('')}</ul>` : ''}
@@ -631,41 +639,42 @@ function crmAct(op, a, b) {
         ${s.note ? `<div style="color:var(--hint);font-size:var(--fs-xs)">${esc(s.note)}</div>` : ''}
         ${s.message ? `<textarea id="crmNextText" class="inp" rows="3" style="margin-top:8px">${esc(s.message)}</textarea>` : ''}
         <div class="crm-client-actions" style="margin:8px 0 0">
-          ${s.message ? `<button type="button" class="btn btn-s" onclick="crmAct('nextCopy')">Скопировать</button>` : ''}
-          ${s.message && state.contact.username ? `<button type="button" class="btn btn-p" onclick="crmAct('nextChat')">Открыть чат</button>` : ''}
+          ${s.message ? `<button type="button" class="btn btn-s" onclick="crmAct('nextCopy',this)">Скопировать</button>` : ''}
+          ${s.message && state.contact.username ? `<button type="button" class="btn btn-p" onclick="crmAct('nextChat',this)">Открыть чат</button>` : ''}
           ${s.remind_days ? `<button type="button" class="btn btn-s" onclick="crmAct('nextRemind',this)">Напомнить через ${num(s.remind_days)} дн.</button>` : ''}
           <button type="button" class="btn btn-s" onclick="crmAct('nextFresh',this)">Другой вариант</button>
         </div></div>`;
     } catch (e) {
-      if (state === crmClient) toast('⚠️ ' + errRu(e));
-      if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = '✨ Что сделать дальше'; }
-    } finally { state.nextBusy = false; }
+      if (current()) toast('⚠️ ' + errRu(e));
+    } finally {
+      state.nextBusy = false;
+      // Restore only the button that is still in the same view, not a newer card.
+      if (state===crmClient && btn?.isConnected && box.contains(btn)) {
+        btn.disabled = false;
+        btn.textContent = label;
+      }
+    }
   }
 
-  function nextText() {
-    return (document.getElementById('crmNextText')?.value || '').trim();
+  async function copyNext(btn, openChat) {
+    const state = crmClient, suggestion = state?.next, scope = state?.nextScope, nav = STACK_REV;
+    const field = document.getElementById('crmNextText'), box = document.getElementById('crmNextStep');
+    const username = state?.contact?.username;
+    const current = () => nextActive(state, scope, nav) && suggestion === state.next && !state.nextBusy &&
+      username === state.contact.username && field?.isConnected && btn?.isConnected && box?.contains(btn);
+    if (!current() || state.nextCopyBusy) return;
+    const text = field.value.trim();
+    state.nextCopyBusy = true;
+    try {
+      const copied = text && await copyToClipboard(text,
+        openChat ? 'Текст скопирован, вставьте его в чат' : 'Текст скопирован', current);
+      if (!current()) return;
+      if (copied && suggestion?.situation) api('/api/miniapp/uch/contacts/'+state.id+'/crm/next-step/used',
+        {method:'POST', body:JSON.stringify({situation:suggestion.situation, action:suggestion.action, message:text}),
+          editorScope:scope, editorActive:current, noAuthReplay:true}).catch(() => {});
+      if (openChat) chat();
+    } finally { state.nextCopyBusy = false; }
   }
-
-  // Взятый текст — шаблон этой ситуации: в следующий раз без ИИ.
-  function learn(t) {
-    const s = crmClient?.next;
-    if (t && s?.situation) api('/api/miniapp/uch/contacts/'+crmClient.id+'/crm/next-step/used',
-      {method:'POST', body: JSON.stringify({situation: s.situation, action: s.action, message: t})}).catch(() => {});
-  }
-
-  function nextCopy() {
-    const t = nextText();
-    if (t) { copyToClipboard(t, 'Текст скопирован'); learn(t); }
-  }
-
-  async function nextChat() {
-    // Текст в буфер, затем чат клиента в своём Telegram: вставить и отправить
-    // владелец решает сам.
-    const t = nextText();
-    if (t) { await copyToClipboard(t, 'Текст скопирован, вставьте его в чат'); learn(t); }
-    chat();
-  }
-
   function nextRemind(btn) {
     const s = crmClient?.next;
     if (!s || !s.remind_days) return;
@@ -905,7 +914,7 @@ function crmAct(op, a, b) {
   }
 
   return {
-    row, deal, dealBlock, phone, chat, quick, touch, remind, next, nextFresh: btn => next(btn, true), nextCopy, nextChat, nextRemind,
+    row, deal, dealBlock, phone, chat, quick, touch, remind, next, nextFresh: btn => next(btn, true), nextCopy: btn => copyNext(btn, false), nextChat: btn => copyNext(btn, true), nextRemind,
     promise, promiseAdd, promiseScan, wish, applyChat,
     stage: (k, btn) => k === 'lost' ? lost(btn) : isStage(k) && send('/crm', {stage:k}, btn, 'Этап: ' + label(k)),
     value: btn => {
