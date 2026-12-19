@@ -2257,12 +2257,14 @@ async def _receipt_snapshot(pool_or_conn):
 
 
 async def _complete_receipt_counts(
-    pool, op_id: int, owner_id: int, *, ancestor_evidence: list[dict] | None = None,
+    pool, op_id: int, owner_id: int, *, family_evidence: list[dict] | None = None,
 ) -> tuple[int, int]:
     """Read one complete, owner-scoped journal snapshot, or refuse to report."""
     fields = ("id, op_type, journal_pruned, "
               "(jsonb_typeof(params) IS DISTINCT FROM 'object') AS params_invalid, "
               "(dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending")
+    if family_evidence is not None:
+        fields += ", params::text AS params_text"
     budget = _obus_reg.RETRY_FAMILY_MAX
     depth_limit = _obus_reg.RETRY_CHAIN_MAX
     async with asyncio.timeout(3):
@@ -2274,7 +2276,7 @@ async def _complete_receipt_counts(
             # broken lineage into a plausible empty root.
             for _ in range(depth_limit + 1):
                 row = await conn.fetchrow(
-                    "SELECT " + fields + ", params::text AS params_text, params ? 'retry_of_op' AS linked, "
+                    "SELECT " + fields + ", params ? 'retry_of_op' AS linked, "
                     "params->>'retry_of_op' AS parent "
                     "FROM operation_queue WHERE id=$1 AND owner_id=$2 "
                     "AND ($3::boolean IS FALSE OR status='cancelled')",
@@ -2285,8 +2287,6 @@ async def _complete_receipt_counts(
                     raise JournalUnreadable("Operation receipt ancestry unavailable")
                 op_type = row["op_type"]
                 parents.add(cursor)
-                if ancestor_evidence is not None and cursor != op_id:
-                    ancestor_evidence.append({"id": cursor, "params_text": row["params_text"]})
                 if not row["linked"]:
                     break
                 raw = row["parent"]
@@ -2302,6 +2302,8 @@ async def _complete_receipt_counts(
             # Every transfer has an overflow sentinel; never count a truncated
             # family. The deadline covers connection acquisition and all reads.
             family = {cursor}
+            if family_evidence is not None:
+                family_evidence.append({"id": cursor, "params_text": row["params_text"]})
             frontier = [str(cursor)]
             for depth in range(depth_limit + 1):
                 left = budget - len(family)
@@ -2321,6 +2323,8 @@ async def _complete_receipt_counts(
                             or row["receipt_pending"] or child in family):
                         raise JournalUnreadable("Operation receipt family incomplete")
                     family.add(child)
+                    if family_evidence is not None:
+                        family_evidence.append({"id": child, "params_text": row["params_text"]})
                     frontier.append(str(child))
             if not parents <= family:
                 raise JournalUnreadable("Operation receipt family inconsistent")
@@ -2341,7 +2345,7 @@ async def _complete_receipt_counts(
 
 async def _journal_counters(
     pool: "asyncpg.Pool", op_id: int, *, recovery_owner_id: int | None = None,
-    terminal_cancelled: bool = False, ancestor_evidence: list[dict] | None = None,
+    terminal_cancelled: bool = False, family_evidence: list[dict] | None = None,
 ) -> "tuple[int, int]":
     """Сколько ЦЕЛЕЙ закрыто успехом и сколько ошибкой — по журналу операции.
 
@@ -2367,7 +2371,7 @@ async def _journal_counters(
         if recovery_owner_id is None:
             raise JournalUnreadable("Cancelled receipt owner not established")
         return await _complete_receipt_counts(
-            pool, op_id, recovery_owner_id, ancestor_evidence=ancestor_evidence,
+            pool, op_id, recovery_owner_id, family_evidence=family_evidence,
         )
     strict = recovery_owner_id is not None
     owner_scope = (
@@ -2535,7 +2539,7 @@ async def _announce_op_outcome(
 async def _finish_cancelled_op(
     pool: "asyncpg.Pool", op_id: int, owner_id: int, op_type: str,
     params: dict, result: dict, duration_s: float, *, project_claimed_at=None,
-    orphan_snapshot: tuple | None = None, ancestor_evidence: list[dict] | None = None,
+    orphan_snapshot: tuple | None = None, family_evidence: list[dict] | None = None,
 ) -> bool:
     """Закрыть отменённую операцию так же полно, как завершённую.
 
@@ -2581,19 +2585,23 @@ async def _finish_cancelled_op(
         if sharded_mode():
             finish_fence += " AND " + _repair_scope_sql("leader", "$8", "$9")
             finish_args += (_WORKER_ID, float(_EXECUTOR_DEAD_S))
-        if ancestor_evidence:
-            # A witnessed ancestor can be cleared while the cancelled leaf survives.
-            # Hold SHARE locks through the autocommit UPDATE (not through announce).
+        if family_evidence and len(family_evidence) > 1:
+            # Lock the witnessed root first so two recoveries of the same family
+            # don't cross-lock each other's leaf. No locks survive the UPDATE.
             arg = f"${len(finish_args) + 3}"
             witness_sql = (
-                "WITH lockable_child AS MATERIALIZED ("
-                " SELECT id FROM operation_queue WHERE id=$2 AND owner_id=$3"
-                " AND status='cancelled' AND result IS NULL FOR NO KEY UPDATE NOWAIT), "
-                "locked_ancestors AS MATERIALIZED ("
+                "WITH lockable_root AS MATERIALIZED ("
+                f" SELECT id FROM operation_queue WHERE id=({arg}::jsonb->0->>'id')::bigint"
+                " AND owner_id=$3 FOR NO KEY UPDATE NOWAIT), "
+                "lockable_child AS MATERIALIZED ("
+                " SELECT q.id FROM lockable_root r CROSS JOIN operation_queue q"
+                " WHERE q.id=$2 AND q.owner_id=$3 AND q.status='cancelled'"
+                " AND q.result IS NULL FOR NO KEY UPDATE OF q NOWAIT), "
+                "locked_family AS MATERIALIZED ("
                 " SELECT q.id FROM operation_queue q JOIN "
                 f"jsonb_to_recordset({arg}::jsonb) w(id bigint, params_text text) ON q.id=w.id"
                 " JOIN lockable_child c ON TRUE"
-                " WHERE q.owner_id=$3 AND NOT q.journal_pruned "
+                " WHERE q.id<>$2 AND q.owner_id=$3 AND NOT q.journal_pruned "
                 " AND NOT (q.dead_letter_receipt_due_at IS NOT NULL AND q.result IS NULL)"
                 " AND q.params IS NOT DISTINCT FROM w.params_text::jsonb "
                 f" AND q.op_type=${len(finish_args) + 4}"
@@ -2601,10 +2609,10 @@ async def _finish_cancelled_op(
             )
             finish_fence += (
                 " AND EXISTS (SELECT 1 FROM lockable_child)"
-                " AND (SELECT count(*) FROM locked_ancestors) = "
-                f"jsonb_array_length({arg}::jsonb)"
+                " AND (SELECT count(*) FROM locked_family) = "
+                f"jsonb_array_length({arg}::jsonb) - 1"
             )
-            finish_args += (json.dumps(ancestor_evidence), op_type)
+            finish_args += (json.dumps(family_evidence), op_type)
     if not await _op_closed_by_us(
         pool, op_id,
         witness_sql + "UPDATE operation_queue SET status='cancelled', "
@@ -5577,10 +5585,10 @@ async def _watchdog_cancelled_orphans(
                 if not isinstance(params, dict):
                     params = {}
                 owner_id = int(row["owner_id"])
-                ancestor_evidence: list[dict] = []
+                family_evidence: list[dict] = []
                 ok_n, failed_n = await _journal_counters(
                     pool, op_id, recovery_owner_id=owner_id, terminal_cancelled=True,
-                    ancestor_evidence=ancestor_evidence,
+                    family_evidence=family_evidence,
                 )
                 # Длительность по отметкам очереди: своих счётчиков у брошенной
                 # операции нет вовсе — её исполнителя уже нет в живых.
@@ -5604,7 +5612,7 @@ async def _watchdog_cancelled_orphans(
                     duration_s, orphan_snapshot=(
                         finished, started, row["claimed_by"],
                         raw_params if isinstance(raw_params, str) or raw_params is None else json.dumps(raw_params),
-                    ), ancestor_evidence=ancestor_evidence,
+                    ), family_evidence=family_evidence,
                 ):
                     closed += 1
             except Exception:

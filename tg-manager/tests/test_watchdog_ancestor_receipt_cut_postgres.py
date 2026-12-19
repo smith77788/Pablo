@@ -85,7 +85,7 @@ async def test_ancestor_receipt_unknown_write_is_not_retried_or_announced(monkey
         calls = 0
 
         async def execute(self, query, *args):
-            assert "locked_ancestors AS MATERIALIZED" in query
+            assert "locked_family AS MATERIALIZED" in query
             self.calls += 1
             raise OSError("synthetic-private-write-error")
 
@@ -97,7 +97,8 @@ async def test_ancestor_receipt_unknown_write_is_not_retried_or_announced(monkey
     assert not await op_worker._finish_cancelled_op(
         pool, 102, OWNER, "check_owned_restrictions", {}, {"ok": 0, "failed": 0}, 0,
         orphan_snapshot=(timestamp, timestamp, None, '{"retry_of_op":101}'),
-        ancestor_evidence=[{"id": 101, "params_text": "{}"}],
+        family_evidence=[{"id": 101, "params_text": "{}"},
+                         {"id": 102, "params_text": '{"retry_of_op":101}'}],
     )
     assert pool.calls == 1
     announce.assert_not_awaited()
@@ -120,7 +121,9 @@ async def test_same_owner_siblings_keep_real_zero_and_announce_once_each(monkeyp
             op_worker._watchdog_cancelled_orphans(pool),
             op_worker._watchdog_cancelled_orphans(pool),
         ), timeout=8)
-        assert sum(closed) == 2
+        # The row cut admits one family writer at a time. A temporarily
+        # contended receipt may close on the next ordinary watchdog pass.
+        assert sum(closed) + await op_worker._watchdog_cancelled_orphans(pool) == 2
         rows = await pool.fetch(
             "SELECT id,(result->>'ok')::int AS ok,(result->>'failed')::int AS failed "
             "FROM operation_queue WHERE id=ANY($1::bigint[]) ORDER BY id", [left, right],
