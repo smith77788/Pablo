@@ -1613,6 +1613,8 @@ async def _process_bot(
                         continue
                 except Exception:
                     log_exc_swallow(log, f"auto_responder: тайная цена bot={bot_id}")
+                # Клиент торгуется — кнопка «Назвать свою цену тайно» под ответом.
+                _bp_rows = await _blind_price_rows(pool, bot_id, text)
                 _res = None
                 try:
                     from services import bot_sales_persona as _bsp
@@ -1640,8 +1642,7 @@ async def _process_bot(
                     _rkb = None
                     _rows = [[{"text": (c.get("title") or "Канал"), "url": c["url"]}]
                              for c in (_res.get("channels") or []) if c.get("url")][:4]
-                    if _reply and not _res.get("handoff"):   # торг → «тайная цена»
-                        _rows = _rows + await _blind_price_rows(pool, bot_id, text)
+                    _rows += [] if _res.get("handoff") else _bp_rows
                     if _rows:
                         _rkb = {"inline_keyboard": _rows}
                     if _reply:
