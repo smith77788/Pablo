@@ -59,7 +59,7 @@ def fingerprint(who: str, text: str, due: Optional[date]) -> str:
     """Отпечаток обещания: кто + текст без регистра и пробелов + день срока."""
     norm = re.sub(r"\s+", " ", (text or "").strip().lower())
     raw = f"{who}|{norm}|{due.isoformat() if due else ''}"
-    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:32]
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
 
 
 def parse_due(value, tz) -> tuple[Optional[datetime], Optional[date]]:
