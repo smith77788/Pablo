@@ -1378,3 +1378,29 @@ async def _process_csv_import(
         parse_mode="HTML",
         reply_markup=kb.as_markup(),
     )
+
+
+# ── Утренний план CRM (services/crm_morning_plan) ───────────────────────────
+# Кнопка «Не присылать план» в самом сообщении: отключить можно там же, где
+# план мешает. Вернуть — кнопкой в ответе.
+
+@router.callback_query(F.data.in_({"crmplan:off", "crmplan:on"}))
+async def crm_morning_plan_toggle(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+    from services.crm_morning_plan import set_enabled
+
+    on = callback.data == "crmplan:on"
+    try:
+        await set_enabled(pool, callback.from_user.id, on)
+    except Exception:
+        log.exception("crm_morning_plan_toggle uid=%s", callback.from_user.id)
+        await safe_answer(callback, "⚠️ Не получилось, попробуйте ещё раз", show_alert=True)
+        return
+    await safe_answer(callback, "План снова будет приходить" if on else "План больше не придёт")
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+        text="Не присылать план" if on else "Присылать план снова",
+        callback_data="crmplan:off" if on else "crmplan:on")]])
+    try:
+        await callback.message.edit_reply_markup(reply_markup=kb)
+    except Exception:
+        pass
