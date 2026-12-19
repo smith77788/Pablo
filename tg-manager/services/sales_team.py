@@ -30,6 +30,7 @@ ALL = frozenset(ROLES)
 # Какие роли получают какое событие пульта.
 KIND_ROLES = {
     "order": frozenset({"admin", "manager"}),
+    "blind": frozenset({"admin", "manager"}),   # тайная цена: сделка по цене клиента
     "handoff": ALL,
     "message": ALL,
     "remind": ALL,

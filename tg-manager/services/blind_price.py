@@ -255,7 +255,7 @@ async def _hand_to_owner(pool, http, bot_id, owner_id, chat_id, text, res, from_
                               handed_off=True)
     except Exception:
         log.warning("blind_price: диалог не передан человеку bot=%s", bot_id, exc_info=True)
-    await sales_desk.notify_owner(pool, http, owner_id=int(owner_id), bot_id=int(bot_id),
+    await sales_desk.notify_staff(pool, http, owner_id=int(owner_id), bot_id=int(bot_id),
                                   chat_id=int(chat_id), kind="blind", from_user=from_user,
                                   summary=res.get("summary") or "", bot_row=bot_row)
 
