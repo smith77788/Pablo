@@ -34,3 +34,25 @@ async def crm_morning_plan_toggle(callback: CallbackQuery, pool: asyncpg.Pool) -
         await callback.message.edit_reply_markup(reply_markup=kb)
     except Exception:
         pass
+
+
+@router.callback_query(F.data.in_({"crmplan:nudgeoff", "crmplan:nudgeon"}))
+async def crm_reply_nudge_toggle(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
+    """«Не напоминать» под напоминанием о ждущих клиентах (services/crm_reply_timer)."""
+    from services.crm_reply_timer import set_enabled
+
+    on = callback.data == "crmplan:nudgeon"
+    try:
+        await set_enabled(pool, callback.from_user.id, on)
+    except Exception:
+        log.exception("crm_reply_nudge_toggle uid=%s", callback.from_user.id)
+        await safe_answer(callback, "⚠️ Не получилось, попробуйте ещё раз", show_alert=True)
+        return
+    await safe_answer(callback, "Снова буду напоминать" if on else "Больше не напомню. Включить — в настройках CRM")
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+        text="Не напоминать" if on else "Напоминать снова",
+        callback_data="crmplan:nudgeoff" if on else "crmplan:nudgeon")]])
+    try:
+        await callback.message.edit_reply_markup(reply_markup=kb)
+    except Exception:
+        pass
