@@ -2528,11 +2528,12 @@ async def _finish_cancelled_op(
         finish_fence = (
             " AND owner_id=$3 AND finished_at=$4"
             " AND started_at IS NOT DISTINCT FROM $5 AND claimed_by IS NOT DISTINCT FROM $6"
+            " AND params IS NOT DISTINCT FROM $7::jsonb AND NOT journal_pruned"
             " AND status='cancelled' AND result IS NULL"
         )
         finish_args = (owner_id, *orphan_snapshot)
         if sharded_mode():
-            finish_fence += " AND " + _repair_scope_sql("leader", "$7", "$8")
+            finish_fence += " AND " + _repair_scope_sql("leader", "$8", "$9")
             finish_args += (_WORKER_ID, float(_EXECUTOR_DEAD_S))
     if not await _op_closed_by_us(
         pool, op_id,
@@ -5363,7 +5364,8 @@ async def _watchdog_cancelled_orphans(
             if scan is not None:
                 scan.after_id = op_id
             try:
-                params = row["params"]
+                raw_params = row["params"]
+                params = raw_params
                 if isinstance(params, str):
                     try:
                         params = json.loads(params)
@@ -5394,7 +5396,10 @@ async def _watchdog_cancelled_orphans(
                     {"status": op_status.CANCELLED, "ok": ok_n,
                      "failed": failed_n, "total": ok_n + failed_n,
                      "summary": summary},
-                    duration_s, orphan_snapshot=(finished, started, row["claimed_by"]),
+                    duration_s, orphan_snapshot=(
+                        finished, started, row["claimed_by"],
+                        raw_params if isinstance(raw_params, str) or raw_params is None else json.dumps(raw_params),
+                    ),
                 ):
                     closed += 1
             except Exception:

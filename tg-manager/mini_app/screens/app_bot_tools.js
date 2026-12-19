@@ -1010,6 +1010,35 @@ function nuSwitch(which) {
   if (!onBots) loadPlatformUsers();
 }
 
+function watchBotSubscriberProof(read) {
+  let check = globalThis.checkBotSubscriberProof;
+  if (!check) {
+    const screen = document.getElementById('s-botsubs');
+    if (!screen) return;
+    check = globalThis.checkBotSubscriberProof = scope => {
+      const active = check.read;
+      if (!active || (active.scope === scope && scope.token && scope.proof && scope.proof === _deviceProof)) return;
+      check.read = null;
+      if (_botScreenReads.get('s-botsubs') !== active) return;
+      _botScreenReads.delete('s-botsubs');
+      const host = document.getElementById('bsList');
+      subscriberListScopes.delete(host);
+      BS_NAME = BS_TAG = '';
+      BS_BOT_ID = BS_OFFSET = BS_TOTAL = 0;
+      txt('bs-name','Подписчики');
+      txt('bs-cnt','');
+      txt('bsList',invalidResourceNotice('Сеанс изменился. Откройте список заново.'));
+      document.getElementById('bs-more').style.display = 'none';
+    };
+    const sync = () => { if (check.read) check(_editorAuth()); };
+    for (const event of ['focus','pageshow','storage']) window.addEventListener(event,sync);
+    document.addEventListener('visibilitychange',sync);
+    new MutationObserver(sync).observe(screen,{attributeFilter:['class']});
+  }
+  check.read = read;
+  check(read.scope);
+}
+
 // «Показать ещё» на ленте подписчиков: экран уже открыт, поэтому повторно
 // push() делать нельзя — иначе в стеке появится второй такой же экран.
 async function openSubscriberCard(botId, userId, origin) {
