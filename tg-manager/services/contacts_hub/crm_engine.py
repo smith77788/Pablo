@@ -385,7 +385,7 @@ async def get_crm_overdue(pool, owner_id: int, limit: int | None = None) -> list
 # на срез списка (repository._segment_where, ключ crm_cold).
 COLD_DAYS = 7
 COLD_SQL = ("cc.stage IN ('lead','contact','proposal','negotiation') "
-            "AND COALESCE(cc.last_interaction_at, cc.updated_at, cc.created_at) "
+            "AND COALESCE(cc.last_interaction_at, cc.updated_at) "
             f"< NOW() - INTERVAL '{COLD_DAYS} days' "
             "AND (cc.next_reminder_at IS NULL OR cc.next_reminder_at < NOW())")
 
