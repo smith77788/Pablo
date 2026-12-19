@@ -10,12 +10,13 @@ from __future__ import annotations
 from typing import Optional
 
 DEFAULTS = {"reply_target_min": 15, "minute_cost": None, "minute_cost_currency": None,
-            "minutes_per_reply": 2.0, "morning_plan": True, "reply_nudge": True}
+            "minutes_per_reply": 2.0, "morning_plan": True, "reply_nudge": True,
+            "holdout_pct": 10}
 
 
 async def get(pool, owner_id: int) -> dict:
     row = await pool.fetchrow(
-        "SELECT reply_target_min, minute_cost, minute_cost_currency, minutes_per_reply, reply_nudge "
+        "SELECT reply_target_min, minute_cost, minute_cost_currency, minutes_per_reply, reply_nudge, holdout_pct "
         "FROM crm_settings WHERE owner_id = $1", int(owner_id))
     out = dict(DEFAULTS)
     if row:
@@ -23,7 +24,8 @@ async def get(pool, owner_id: int) -> dict:
                     "minute_cost": float(row["minute_cost"]) if row["minute_cost"] is not None else None,
                     "minute_cost_currency": row["minute_cost_currency"],
                     "minutes_per_reply": float(row["minutes_per_reply"]),
-                    "reply_nudge": bool(row["reply_nudge"])})
+                    "reply_nudge": bool(row["reply_nudge"]),
+                    "holdout_pct": int(row["holdout_pct"])})
     plan = await pool.fetchval("SELECT enabled FROM crm_morning_plans WHERE owner_id = $1", int(owner_id))
     out["morning_plan"] = True if plan is None else bool(plan)
     return out
@@ -69,6 +71,14 @@ def clean(data: dict) -> tuple[dict, Optional[str]]:
         out["morning_plan"] = bool(data["morning_plan"])
     if "reply_nudge" in data:
         out["reply_nudge"] = bool(data["reply_nudge"])
+    if "holdout_pct" in data:
+        try:
+            v = int(data["holdout_pct"])
+        except (TypeError, ValueError):
+            return {}, "Контрольная группа — целое число процентов"
+        if not 0 <= v <= 30:
+            return {}, "Контрольная группа — от 0 до 30%"
+        out["holdout_pct"] = v
     return out, None
 
 
@@ -78,13 +88,15 @@ UPDATE crm_settings SET
     minute_cost          = CASE WHEN $4 THEN $5::numeric ELSE minute_cost END,
     minute_cost_currency = CASE WHEN $6 THEN $7::text ELSE minute_cost_currency END,
     minutes_per_reply    = CASE WHEN $8 THEN $9::numeric ELSE minutes_per_reply END,
+    holdout_pct          = CASE WHEN $10 THEN $11::int ELSE holdout_pct END,
     updated_at = NOW()
 WHERE owner_id = $1
 """
 
 
 async def save(pool, owner_id: int, values: dict) -> dict:
-    cols = ("reply_target_min", "minute_cost", "minute_cost_currency", "minutes_per_reply")
+    cols = ("reply_target_min", "minute_cost", "minute_cost_currency", "minutes_per_reply",
+            "holdout_pct")
     if any(k in values for k in cols):
         await pool.execute(
             "INSERT INTO crm_settings (owner_id) VALUES ($1) ON CONFLICT (owner_id) DO NOTHING",

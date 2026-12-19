@@ -748,9 +748,18 @@ function crmAct(op, a, b) {
   // на экране не прибавлялось кнопок.
   async function more() {
     const v = await askChoice('Клиенты', [{value: 'export', label: 'Выгрузить CSV'},
-      {value: 'settings', label: '⚙️ Настройки CRM'}]);
+      {value: 'effect', label: '📊 Польза подсказок CRM'}, {value: 'settings', label: '⚙️ Настройки CRM'}]);
     if (v === 'export') return exportSlice();
     if (v === 'settings') return settings();
+    // Контрольная группа (services/crm_holdout): выигрывают ли клиенты чаще,
+    // когда подсказка CRM срабатывает, чем те, по кому она молчит.
+    if (v === 'effect') {
+      try {
+        const e = (await api('/api/miniapp/uch/crm/settings')).effect || [];
+        await askChoice(e.length ? e.join('\n\n') : 'Пока нечего сравнить: подсказки CRM работают меньше 30 дней',
+          [{value: '1', label: 'Понятно'}]);
+      } catch (x) { toast('⚠️ ' + errRu(x)); }
+    }
   }
 
   // Настройки CRM: срок ответа, цена минуты команды, утренний план. Пустая
@@ -766,6 +775,10 @@ function crmAct(op, a, b) {
       {value: '1', label: (cur.reply_nudge !== false ? '✓ ' : '') + 'Напоминать'},
       {value: '0', label: (cur.reply_nudge !== false ? '' : '✓ ') + 'Не напоминать'}]);
     if (nudge === null || nudge === undefined) return;
+    const hold = await askChoice('Проверять пользу подсказок: на 10% клиентов они молчат', [
+      {value: '10', label: (cur.holdout_pct ? '✓ ' : '') + 'Проверять'},
+      {value: '0', label: (cur.holdout_pct ? '' : '✓ ') + 'Не проверять'}]);
+    if (hold === null || hold === undefined) return;
     const target = await askPrompt('За сколько минут отвечаете клиенту?', {type: 'number', value: String(cur.reply_target_min || 15)});
     if (target === null) return;
     const money = cur.minute_cost_currency || cur.owner_currency || '';
@@ -774,7 +787,7 @@ function crmAct(op, a, b) {
     if (price === null) return;
     try {
       await api('/api/miniapp/uch/crm/settings', {method: 'POST', body: JSON.stringify({
-        morning_plan: plan === '1', reply_nudge: nudge === '1', reply_target_min: Number(target) || 15,
+        morning_plan: plan === '1', reply_nudge: nudge === '1', holdout_pct: Number(hold), reply_target_min: Number(target) || 15,
         minute_cost: String(price).trim() === '' ? null : Number(price), minute_cost_currency: money || null})});
       toast('Настройки CRM сохранены');
     } catch (e) { toast('⚠️ ' + errRu(e)); }
