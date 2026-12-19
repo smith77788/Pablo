@@ -224,6 +224,58 @@ async def log_crm_activity(pool, owner_id: int, contact_id: str,
            VALUES ($1,$2,$3,$4,$5::jsonb)''',
         owner_id, contact_id, activity_type, description,
         json.dumps(metadata or {}))
+    # Касание = последнее взаимодействие. Журнал писался, а
+    # contact_crm.last_interaction_at — нет: «когда говорили в последний раз»
+    # в списке и на доске оставалось пустым, сколько касаний ни отмечай.
+    # Строку CRM здесь не заводим: заметка о человеке не делает его сделкой.
+    await pool.execute(
+        '''UPDATE contact_crm SET last_interaction_at = NOW(),
+               last_interaction_type = $3, updated_at = NOW()
+           WHERE owner_id = $1 AND contact_id = $2::uuid''',
+        owner_id, contact_id, activity_type)
+
+
+def _iso(v):
+    """datetime → ISO-строка: Safari не разбирает «2026-12-18 10:00:00+00:00»
+    (пробел вместо T), а json.dumps(default=str) отдаёт именно её."""
+    return v.isoformat() if isinstance(v, _dt.datetime) else v
+
+
+async def crm_summaries(pool, owner_id: int, contact_ids) -> dict:
+    """Короткая сводка CRM для строк списка: {contact_id(str): {...}}.
+
+    Один запрос на страницу, а не по запросу на человека. Контакта без строки
+    CRM в ответе нет — значит, он не в воронке.
+    """
+    keys = []
+    for cid in contact_ids or []:
+        try:
+            keys.append(_uuid.UUID(str(cid)))
+        except (ValueError, AttributeError, TypeError):
+            continue
+    if not keys:
+        return {}
+    rows = await pool.fetch(
+        '''SELECT contact_id, stage, deal_value, currency, next_reminder_at,
+                  next_reminder_text, last_interaction_at, last_interaction_type
+           FROM contact_crm WHERE owner_id = $1 AND contact_id = ANY($2::uuid[])''',
+        owner_id, keys)
+    out = {}
+    for r in rows:
+        d = dict(r)
+        stage = d.get('stage')
+        out[str(d['contact_id'])] = {
+            'stage': stage,
+            'stage_label': STAGE_LABELS.get(str(stage or ''), stage),
+            'deal_value': float(d['deal_value']) if d.get('deal_value') is not None else 0.0,
+            'currency': d.get('currency'),
+            'next_reminder_at': _iso(d.get('next_reminder_at')),
+            'next_reminder_text': d.get('next_reminder_text'),
+            'last_interaction_at': _iso(d.get('last_interaction_at')),
+            'last_interaction_label': (activity_label(d['last_interaction_type'])
+                                       if d.get('last_interaction_type') else None),
+        }
+    return out
 
 
 async def get_crm_activity(pool, owner_id: int, contact_id: str, limit: int = 30) -> list:

@@ -115,6 +115,8 @@ def setup_routes(app: web.Application, pool) -> None:
             # умел, а список не читал — экран обещал контакты одного аккаунта и
             # показывал весь справочник (тот же класс, что срез «Прокси мёртв»).
             account_id=validate_integer(request.query.get('account_id'), min_val=1),
+            # «Только в воронке»: у человека есть сделка/стадия в CRM.
+            in_crm=request.query.get('in_crm') == '1',
         )
 
     async def _own_contact(cid: str, uid: int) -> bool:
@@ -134,6 +136,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return False
         return bool(await pool.fetchval(
             'SELECT 1 FROM unified_contacts WHERE id=$1 AND owner_id=$2', cid, uid))
+
+    _CONTACT_SORTS = frozenset({'first_name', 'name', 'discovered', 'changed',
+                                'reminder', 'touched'})
 
     def _filters_are_set(filters: dict) -> bool:
         """Есть ли хоть один фильтр: «весь хаб» и «срез» — разные выгрузки."""
@@ -156,7 +161,13 @@ def setup_routes(app: web.Application, pool) -> None:
             offset = 0
         try:
             from services.contacts_hub.repository import get_contacts
+            # Порядок — из закрытого списка; неизвестное значение = по имени,
+            # как было. «reminder» и «touched» — рабочие порядки CRM.
+            sort_by = request.query.get('sort') or 'first_name'
+            if sort_by not in _CONTACT_SORTS:
+                sort_by = 'first_name'
             result = await get_contacts(pool, uid, limit=limit, offset=offset,
+                                        sort_by=sort_by, with_crm=True,
                                         **filters)
             result['offset'] = offset
             result['limit'] = limit

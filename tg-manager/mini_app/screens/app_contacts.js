@@ -260,7 +260,16 @@ async function downloadVaultExport(fmt, chatId) {
   } catch(e) { toast('⚠️ '+errRu(e,'Не удалось')); }
 }
 
-async function searchContacts() { loadContacts(); }
+// Поиск по мере набора. Раньше КАЖДАЯ буква сразу слала запрос списка и
+// запрос воронки: на «Иван» уходило восемь запросов, ответы по 1–2,5 секунды
+// приходили в любом порядке, и последним мог лечь ответ на «Ив» — владелец
+// видел не то, что набрал. Теперь запрос уходит через паузу в наборе, а
+// ответ, который уже не последний, в список не попадает (CONTACT_LOAD_SEQ).
+let _contactSearchTimer = null;
+function searchContacts() {
+  clearTimeout(_contactSearchTimer);
+  _contactSearchTimer = setTimeout(() => loadContacts(false, {fromSearch:true}), 300);
+}
 
 function filterContacts(filter, btn) {
   CONTACT_FILTER = filter;
@@ -1679,10 +1688,13 @@ function currentContactRefresh() {
   return id && card && live() ? {id,scope:card.scope,valid,live} : null;
 }
 
-async function loadContacts(append=false) {
+let CONTACT_LOAD_SEQ = 0;
+async function loadContacts(append=false, opts={}) {
   cgRenderBanner();           // фильтр по группе виден всегда, пока он включён
-  if (!append) refreshStageCounts();   // числа на чипах стадий, не блокируя список
-  if (!append) CONTACT_OFFSET = 0;
+  // Числа на чипах стадий от поиска не зависят: при наборе их не перечитываем.
+  if (!append && !opts.fromSearch) refreshStageCounts();
+  if (!append) { clearTimeout(_contactSearchTimer); CONTACT_OFFSET = 0; }
+  const seq = ++CONTACT_LOAD_SEQ;
   // Единый путь: поиск КОМБИНИРУЕТСЯ с фильтрами (пол/стадия/…) и совпадает с
   // резолвером сегмента — «вижу одно, действую по тому же». Одна пагинация.
   const params = contactFilterParams();
@@ -1692,6 +1704,7 @@ async function loadContacts(append=false) {
   const paged = true;
   try {
     const d = await api(url);
+    if (seq !== CONTACT_LOAD_SEQ) return;   // пришёл ответ на устаревший запрос
     const contacts = d.results||d.contacts||[];
     const total = (d.total!=null) ? d.total : contacts.length;
     CONTACT_SLICE_TOTAL = total;   // для выгрузки: «сколько выгружу» = «сколько вижу»
@@ -1730,6 +1743,7 @@ async function loadContacts(append=false) {
           <div class="li-name">${esc(name)} ${c.is_favorite?'⭐':''}</div>
           <div class="li-sub">${esc(sub)}</div>
           ${meta?`<div class="li-sub" style="opacity:.7;font-size:var(--fs-xs)">${esc(meta)}</div>`:''}
+          ${c.crm?`<div class="li-sub">${crmRowHtml(c.crm)}</div>`:''}
         </div>
         ${CONTACT_SELECT_MODE?'':`<div class="li-right"><span class="chev">›</span></div>`}
       </div>`;
@@ -1747,5 +1761,8 @@ async function loadContacts(append=false) {
           `<button id="contactsMore" class="btn btn-s" style="width:100%;margin:8px 0" onclick="uxMoreGuard(this,()=>(loadContacts(true)))">Показать ещё · ${num(CONTACT_OFFSET)} из ${num(total)}</button>`);
       }
     }
-  } catch(e) { if(!append) txt('contactsList', errHtml(errRu(e),'loadContacts()')); else toast('⚠️ '+errRu(e,'Ошибка')); }
+  } catch(e) {
+    if (seq !== CONTACT_LOAD_SEQ) return;
+    if(!append) txt('contactsList', errHtml(errRu(e),'loadContacts()')); else toast('⚠️ '+errRu(e,'Ошибка'));
+  }
 }
