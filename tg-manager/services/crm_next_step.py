@@ -113,9 +113,35 @@ def parse_step(raw: Optional[str]) -> Optional[dict]:
         rd = None
     if rd is not None and not 1 <= rd <= 90:
         rd = None
+    brief = d.get("brief") if isinstance(d.get("brief"), list) else []
+    brief = [re.sub(r"\s+", " ", str(x)).strip()[:160] for x in brief if str(x or "").strip()][:4]
     return {"action": action[:160], "why": str(d.get("why") or "").strip()[:400],
             "message": str(d.get("message") or "").strip().strip('"«»')[:1500],
-            "remind_days": rd}
+            "remind_days": rd, "brief": brief}
+
+
+def rule_brief(ctx: dict, now: datetime) -> list[str]:
+    """«Перед разговором» без ИИ: сделка, касание, обещания, последнее
+    сообщение клиента. ЧИСТАЯ."""
+    from services.contacts_hub.crm_engine import STAGE_LABELS
+
+    out = []
+    crm = ctx.get("crm") or {}
+    if crm.get("stage"):
+        deal = STAGE_LABELS.get(str(crm["stage"]), str(crm["stage"]))
+        if crm.get("deal_value"):
+            deal += f", {float(crm['deal_value']):g} {crm.get('currency') or ''}".rstrip()
+        out.append("Сделка: " + deal)
+    t = _days_ago(crm.get("last_interaction_at"), now)
+    if t is not None:
+        out.append("Последнее касание: " + ("сегодня" if t == 0 else f"{t} дн. назад"))
+    for p in (ctx.get("promises") or []):
+        if p.get("status") in ("open", "check") and len(out) < 4:
+            who = "Мы обещали" if p.get("who") == "us" else "Клиент обещал"
+            out.append(f"{who}: {p.get('text')}" + (" (срок прошёл)" if p.get("broken") else ""))
+    if ctx.get("last_in") and len(out) < 4:
+        out.append("Клиент писал: «" + str(ctx["last_in"])[:120] + "»")
+    return out[:4]
 
 
 def build_prompt(ctx: dict, now: datetime) -> tuple[str, str]:
@@ -154,7 +180,9 @@ def build_prompt(ctx: dict, now: datetime) -> tuple[str, str]:
         "Ответ — строго JSON без пояснений: "
         '{"action": "что сделать, до 10 слов", "why": "почему сейчас, 1 предложение", '
         '"message": "готовый текст клиенту от первого лица, 1–3 предложения, или пусто, '
-        'если писать не нужно", "remind_days": число дней до напоминания или null}. '
+        'если писать не нужно", "remind_days": число дней до напоминания или null, '
+        '"brief": ["до 4 коротких фактов, которые надо помнить перед разговором: '
+        'что клиент хотел, его возражения, договорённости и обещания, только из данных"]}. '
         "По-русски. Не выдумывай цены, скидки, сроки и обещания, которых нет в "
         "данных. " + _DATA_NOTE)
     user = "Сегодня: " + now.strftime("%Y-%m-%d") + "\n" + "\n".join(lines)
@@ -196,6 +224,8 @@ async def gather(pool, owner_id: int, contact_id: str) -> Optional[dict]:
             msgs = [m for m in (thread.get("messages") or []) if m.get("source") in _OWN_SOURCES]
             ctx["transcript"] = _transcript(msgs, limit=16, chars=4000)
             ctx["waiting"] = bool(msgs) and msgs[-1].get("direction") == "in"
+            last_in = next((m for m in reversed(msgs) if m.get("direction") == "in"), None)
+            ctx["last_in"] = (last_in or {}).get("text") or ""
         except Exception:
             log.debug("crm_next_step: переписка недоступна", exc_info=True)
     return ctx
@@ -213,11 +243,13 @@ async def suggest(pool, owner_id: int, contact_id: str, *, now: Optional[datetim
     raw = None
     try:
         raw = await ai_gateway.complete(user, system=system, task=ai_gateway.TASK_ASSISTANT,
-                                        owner_id=owner_id, max_tokens=400, temperature=0.4)
+                                        owner_id=owner_id, max_tokens=600, temperature=0.4)
     except Exception:
         log.warning("crm_next_step: ИИ не ответил owner=%s", owner_id, exc_info=True)
     step = parse_step(raw)
     if step:
-        return {**step, "by": "model"}
-    return {**rule_step(ctx, now), "by": "rules",
+        # Модель не дала фактов — «Перед разговором» по правилам, чтобы блок
+        # не пропадал от ответа к ответу.
+        return {**step, "brief": step["brief"] or rule_brief(ctx, now), "by": "model"}
+    return {**rule_step(ctx, now), "brief": rule_brief(ctx, now), "by": "rules",
             "note": "ИИ сейчас не ответил — подсказка по правилам."}

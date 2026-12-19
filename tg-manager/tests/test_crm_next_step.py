@@ -15,7 +15,7 @@ def test_parse_takes_json_and_rejects_garbage():
     s = ns.parse_step('Вот: {"action": "Написать про скидку", "why": "молчит неделю",'
                       ' "message": "«Иван, скидка до пятницы»", "remind_days": 3}')
     assert s == {"action": "Написать про скидку", "why": "молчит неделю",
-                 "message": "Иван, скидка до пятницы", "remind_days": 3}
+                 "message": "Иван, скидка до пятницы", "remind_days": 3, "brief": []}
     assert ns.parse_step("не знаю") is None
     assert ns.parse_step('{"why": "без действия"}') is None
     assert ns.parse_step('{"action": "x", "remind_days": 500}')["remind_days"] is None
@@ -66,3 +66,19 @@ def test_endpoint_is_post_and_sends_nothing():
         assert needle not in mod, f"подсказка сама пишет клиенту: {needle}"
     js = (ROOT / "mini_app/screens/crm_clients.js").read_text(encoding="utf-8")
     assert "/crm/next-step" in js and "copyToClipboard(" in js
+
+
+def test_brief_before_a_conversation():
+    s = ns.parse_step('{"action": "Позвонить", "brief": ["Хотел доставку в Днепр", "", 5, "a", "b", "c"]}')
+    assert s["brief"] == ["Хотел доставку в Днепр", "5", "a", "b"]
+    ctx = {"crm": {"stage": "proposal", "deal_value": 1500.0, "currency": "UAH",
+                   "last_interaction_at": "2026-12-17T10:00:00+00:00"},
+           "promises": [{"who": "client", "text": "оплатить", "status": "open", "broken": True},
+                        {"who": "us", "text": "старое", "status": "done"}],
+           "last_in": "А доставка в Днепр есть?"}
+    assert ns.rule_brief(ctx, NOW) == ["Сделка: Предложение, 1500 UAH", "Последнее касание: 2 дн. назад",
+                                       "Клиент обещал: оплатить (срок прошёл)",
+                                       "Клиент писал: «А доставка в Днепр есть?»"]
+    assert '"brief"' in ns.build_prompt({"crm": {}}, NOW)[0]
+    js = (ROOT / "mini_app/screens/crm_clients.js").read_text(encoding="utf-8")
+    assert "Перед разговором" in js and "s.brief" in js
