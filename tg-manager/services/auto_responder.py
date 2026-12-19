@@ -1181,6 +1181,14 @@ async def _process_bot(
                                                int(_cbchat), cbq)
                     except Exception:
                         log_exc_swallow(log, f"auto_responder: кнопка сценария bot={bot_id}")
+                # «Верно / Не так» под договорённостью (services/deal_pacts).
+                if (cbq.get("data") or "").startswith("dp:") and _cbchat:
+                    try:
+                        from services import deal_pacts as _dp
+                        await _dp.on_client_button(pool, http, token, bot_id, int(_cbchat),
+                                                   cbq.get("data") or "")
+                    except Exception:
+                        log_exc_swallow(log, f"auto_responder: договорённость bot={bot_id}")
                 # «Назвать свою цену тайно» (services/blind_price).
                 if (cbq.get("data") or "").startswith("bp:") and _cbchat:
                     try:

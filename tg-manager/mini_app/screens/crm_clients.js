@@ -258,6 +258,7 @@ function crmAct(op, a, b) {
       if (state !== crmClient) return;
       state.deal = {crm: d.crm || null, activity: d.activity || [], history: d.history || [],
         promises: d.promises || [], wishes: d.wishes || [], economics: d.economics || null, currency: d.currency_default || null,
+        pacts: d.pacts || [], pactSend: !!d.pact_send,
         fromChat: d.from_chat || null};
     } catch (e) {
       if (state !== crmClient) return;
@@ -293,6 +294,7 @@ function crmAct(op, a, b) {
       <div id="crmNextStep" style="margin:12px 0 4px">
         <button type="button" class="btn btn-s" style="width:100%;min-height:44px" onclick="crmAct('next',this)">✨ Что сделать дальше</button>
       </div>
+      ${pactsHtml(deal.pacts || [], deal.pactSend)}
       ${promisesHtml(deal.promises || [])}
       ${wishesHtml(deal.wishes || [])}
       <h3 style="margin:14px 0 6px;font-size:var(--fs-lg)">Сделка</h3>
@@ -327,6 +329,35 @@ function crmAct(op, a, b) {
         <b>${esc(x.activity_label||x.activity_type||'')}</b>${x.description?' · '+esc(x.description):''}
         <div style="color:var(--hint);font-size:var(--fs-xs)">${x.created_at?esc(new Date(x.created_at).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})):''}</div></li>`).join('')+'</ul>'
         : '<p style="color:var(--hint);margin:8px 0 0">Касаний пока нет. Отмечайте звонки и встречи, чтобы помнить, о чём договорились.</p>'}`;
+  }
+
+  // Договорённости (services/deal_pacts): фраза из чата → условия с цитатой.
+  // «Зафиксировать» делает из неё обещания с напоминаниями; «Отправить
+  // клиенту» — кнопки «Верно / Не так» от бота, только если включено.
+  function pactsHtml(list, canSend) {
+    if (!list.length) return '';
+    const ST = {proposed: 'Похоже, договорились', confirmed: 'Зафиксировано', sent: 'Ждёт подтверждения клиента',
+      agreed: 'Подтверждено обеими сторонами', declined: 'Клиент пишет, что не так'};
+    const TONE = {agreed: 'b-gr', declined: 'b-rd', sent: 'b-or', confirmed: 'b-bl', proposed: 'b-gy'};
+    return `<h3 style="margin:14px 0 6px;font-size:var(--fs-lg)">Договорённости</h3>` + list.map(p => `
+      <div style="padding:10px 12px;border:1px solid var(--border);border-radius:var(--radius);margin-bottom:8px">
+        <span class="badge ${TONE[p.status] || 'b-gy'}">${esc(ST[p.status] || p.status)}</span>
+        <div style="font-weight:700;margin:6px 0 2px">${esc(p.summary || 'Условия не распознаны')}</div>
+        <div style="padding:4px 8px;border-left:3px solid var(--border);color:var(--hint);font-size:var(--fs-sm)">«${esc(p.quote || '')}»</div>
+        ${p.status === 'proposed' ? `<div class="crm-client-actions" style="margin:8px 0 0">
+          <button type="button" class="btn btn-p" onclick="crmAct('pact','${Number(p.id)}:confirm',this)">Зафиксировать</button>
+          <button type="button" class="btn btn-s" onclick="crmAct('pact','${Number(p.id)}:dismiss',this)">Не то</button></div>` : ''}
+        ${p.status === 'confirmed' && canSend ? `<div class="crm-client-actions" style="margin:8px 0 0">
+          <button type="button" class="btn btn-s" onclick="crmAct('pact','${Number(p.id)}:send',this)">Отправить клиенту на подтверждение</button></div>` : ''}
+      </div>`).join('');
+  }
+
+  async function pact(arg, btn) {
+    const [id, action] = String(arg || '').split(':');
+    if (!/^\d+$/.test(id) || !['confirm', 'dismiss', 'send'].includes(action)) return;
+    if (action === 'send' && !(await askConfirm('Отправить клиенту условия с кнопками «Верно» и «Не так»?'))) return;
+    const done = {confirm: 'Зафиксировано, напоминания поставлены', dismiss: 'Убрано', send: 'Отправлено клиенту'}[action];
+    return send('/crm/pacts/' + id, {action}, btn, done);
   }
 
   // «Из переписки» (services/crm_evidence): что следует для сделки и факты,
@@ -906,7 +937,7 @@ function crmAct(op, a, b) {
 
   return {
     row, deal, dealBlock, phone, chat, quick, touch, remind, next, nextFresh: btn => next(btn, true), nextCopy, nextChat, nextRemind,
-    promise, promiseAdd, promiseScan, wish, applyChat,
+    promise, promiseAdd, promiseScan, wish, pact, applyChat,
     stage: (k, btn) => k === 'lost' ? lost(btn) : isStage(k) && send('/crm', {stage:k}, btn, 'Этап: ' + label(k)),
     value: btn => {
       const v = parseFloat(document.getElementById('crmCardValue')?.value);
