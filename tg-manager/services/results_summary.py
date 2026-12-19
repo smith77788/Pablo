@@ -124,7 +124,7 @@ SELECT currency,
   COUNT(*) FILTER (WHERE created_at >= now() - make_interval(days => $2)) AS n
 FROM bot_sales_orders
 WHERE owner_id = $1
-  AND status IN ('confirmed', 'done')
+  AND status IN ('confirmed', 'shipping', 'done')
   AND created_at >= now() - make_interval(days => $2 * 2)
 GROUP BY currency
 """

@@ -341,6 +341,9 @@ async def chat(messages: list[dict], *, task: str = TASK_CUSTOMER,
         reply.errors.append(f"шлюз: {type(exc).__name__}: {str(exc)[:140]}")
     reply.latency_ms = int((time.monotonic() - started) * 1000)
     await _record(owner_id, task, reply)
+    if task == TASK_CUSTOMER:
+        from services import ai_watch  # сторож: все модели молчат → тревога админам
+        ai_watch.note(reply.ok, reply.errors, limited=reply.limited)
     return reply
 
 
