@@ -6,14 +6,15 @@ from services import crm_weekly
 
 
 def test_summarize_and_line():
-    rows = [{"name": "Канал", "people": 9, "buyers": 0, "currency": None, "cents": 0},
-            {"name": "Канал", "people": 3, "buyers": 3, "currency": "UAH", "cents": 450000},
-            {"name": "Реклама", "people": 30, "buyers": 0, "currency": None, "cents": 0}]
+    rows = [{"link_id": 1, "name": "Канал", "people": 12, "buyers": 3, "currency": "USD", "cents": 100},
+            {"link_id": 1, "name": "Канал", "people": 12, "buyers": 3, "currency": "UAH", "cents": 450000},
+            {"link_id": 2, "name": "Реклама", "people": 30, "buyers": 0, "currency": None, "cents": None}]
     items = S.summarize(rows)
-    assert items[0] == {"name": "Канал", "people": 12, "buyers": 3, "money": {"UAH": 450000}}
+    assert items[0] == {"link_id": 1, "name": "Канал", "people": 12, "buyers": 3,
+                        "money": {"UAH": 450000, "USD": 100}}
     text = S.line(items)
-    assert text.startswith("🔗 Откуда клиенты за 90 дней: «Канал» — 12 чел., купили 3 на 4 500 UAH")
-    assert "«Реклама» — 30 чел., купили 0" in text
+    assert text.startswith("🔗 Откуда клиенты за 90 дней: «Канал» — 12 чел., с заказом 3 на 4 500 UAH")
+    assert "«Реклама» — 30 чел., с заказом 0" in text
     assert S.line([]) is None
 
 
