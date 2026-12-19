@@ -636,7 +636,7 @@ async def list_jobs(pool, owner_id: int) -> list[dict]:
                      AND r.status='failed') AS failed
              FROM farm_create_jobs j WHERE j.owner_id=$1
             ORDER BY j.id DESC LIMIT 50""", owner_id)
-    return [_jsonable(dict(r)) for r in rows]
+    return [_jsonable({k: v for k, v in r.items() if k != "review_id"}) for r in rows]
 
 
 async def set_job_status(pool, owner_id: int, job_id: int, status: str) -> bool:

@@ -1,0 +1,105 @@
+"""Read-only owner plan and one-use receipt for manual farm creation."""
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+from uuid import uuid4
+
+from services import channel_change_approval as approval
+from services import resource_farm as rf
+
+_PURPOSE = "farm_create_review_v1"
+
+
+def _digest(plan: dict) -> str:
+    return hashlib.sha256(json.dumps(plan, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def _int(value, minimum: int, maximum: int) -> int:
+    if type(value) is not int or not minimum <= value <= maximum:
+        raise approval.ApprovalError("Проверьте числовые параметры задания.")
+    return value
+
+
+async def plan(pool, owner_id: int, data: dict, *, lock: bool = False) -> tuple[dict, dict]:
+    kind = data.get("kind")
+    if kind not in rf.KINDS:
+        raise approval.ApprovalError("Выберите канал, группу или бота.")
+    count = _int(data.get("count"), 1, 5000)
+    cap = _int(data.get("daily_cap", rf.DEFAULT_DAILY_CAP), 1, 200)
+    parallel = _int(data.get("concurrency", 5), 1, 50)
+    if kind == "bot":
+        cap = min(cap, rf.BOTFATHER_MAX_BOTS)
+    raw_ids = data.get("account_ids", [])
+    if not isinstance(raw_ids, list):
+        raise approval.ApprovalError("Проверьте выбранные аккаунты.")
+    ids = sorted(set(_int(value, 1, 2**63-1) for value in raw_ids))
+    rows = await pool.fetch(
+        """SELECT id, username, first_name, COALESCE(is_premium,FALSE) AS is_premium
+             FROM tg_accounts WHERE owner_id=$1 AND is_active AND NULLIF(session_str,'') IS NOT NULL
+              AND (cardinality($2::bigint[])=0 OR id=ANY($2::bigint[])) ORDER BY id"""
+        + (" FOR SHARE" if lock else ""), owner_id, ids)
+    actual = [row["id"] for row in rows]
+    if not actual or (ids and ids != actual):
+        raise approval.ApprovalError("Список доступных аккаунтов изменился. Проверьте выбор.")
+    profile = data.get("profile_id")
+    profile_info = None
+    if profile is not None:
+        profile = _int(profile, 1, 2**63-1)
+        profile_info = await pool.fetchrow(
+            "SELECT name, updated_at FROM farm_profiles WHERE owner_id=$1 AND id=$2"
+            + (" FOR SHARE" if lock else ""), owner_id, profile)
+        if profile_info is None:
+            raise approval.ApprovalError("Профиль не найден.")
+    title = data.get("title_base", "")
+    if not isinstance(title, str):
+        raise approval.ApprovalError("Проверьте название.")
+    settings = dict(kind=kind, count=count, daily_cap=cap, concurrency=parallel, account_ids=actual,
+                    profile_id=profile, title_base=title.strip()[:60],
+                    with_avatar=data.get("with_avatar", True) is True,
+                    make_public=data.get("make_public") is True,
+                    with_discussion=kind == "channel" and data.get("with_discussion") is True)
+    public = dict(**{k: v for k, v in settings.items() if k != "account_ids"},
+                  profile_name=profile_info["name"] if profile_info else None,
+                  accounts=[{"id": str(r["id"]), "premium": bool(r["is_premium"]),
+                             "name": ("@" + r["username"] if r["username"] else
+                                      (r["first_name"] or f"#{r['id']}"))[:80]} for r in rows])
+    binding = dict(settings=settings, public=public,
+                   profile_version=profile_info["updated_at"].isoformat() if profile_info else "")
+    return public, binding
+
+
+async def preview(pool, owner_id: int, data: dict) -> dict:
+    public, binding = await plan(pool, owner_id, data)
+    receipt = approval._sign(dict(purpose=_PURPOSE, owner=owner_id, plan=_digest(binding),
+                                  review_id=uuid4().hex, expires=int(time.time())+300))
+    return {"ok": True, "plan": public, "confirmation": receipt}
+
+
+async def confirm(pool, owner_id: int, data: dict) -> dict:
+    token = data.get("confirmation")
+    if not isinstance(token, str) or not 1 <= len(token) <= 2048:
+        raise approval.ApprovalError("Сначала проверьте и подтвердите план.")
+    payload = approval._read(token)
+    if payload.get("purpose") != _PURPOSE or payload.get("owner") != owner_id:
+        raise approval.ApprovalError("Подтверждение недействительно.")
+    if not isinstance(data.get("plan"), dict):
+        raise approval.ApprovalError("Сначала проверьте и подтвердите план.")
+    rid = payload["review_id"]
+    async with pool.acquire() as conn, conn.transaction():
+        await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", f"{_PURPOSE}:{owner_id}:{rid}")
+        prior = await conn.fetchval("SELECT id FROM farm_create_jobs WHERE owner_id=$1 AND review_id=$2",
+                                    owner_id, rid)
+        if prior is not None:
+            return {"ok": True, "job": {"id": prior}, "already_confirmed": True}
+        _, binding = await plan(conn, owner_id, data["plan"], lock=True)
+        if _digest(binding) != payload.get("plan"):
+            raise approval.ApprovalError("Параметры или аккаунты изменились. Нужен новый предпросмотр.")
+        result = await rf.create_job(conn, owner_id, binding["settings"])
+        if not result.get("ok"):
+            raise approval.ApprovalError(result.get("error") or "Задание не создано.")
+        await conn.execute("UPDATE farm_create_jobs SET review_id=$3 WHERE owner_id=$1 AND id=$2",
+                           owner_id, result["job"]["id"], rid)
+        result["job"].pop("review_id", None)
+        return result
