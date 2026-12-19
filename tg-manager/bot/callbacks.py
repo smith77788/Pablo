@@ -892,6 +892,13 @@ class TeamCb(CallbackData, prefix="steam"):
     v: int = 0       # смена: 1 — на смене, 0 — нет (shift)
 
 
+class KnowledgeCb(CallbackData, prefix="kbc"):
+    """Куратор знаний бота-продавца (bot/handlers/sales_knowledge.py)."""
+
+    action: str      # menu | ok | no | next | answer | all | upload | persona
+    i: int = 0       # id кандидата, смещение (next) или id менеджера (persona)
+
+
 class DealMsgCb(CallbackData, prefix="dmsg"):
     """«В сделку» у пересланного сообщения клиента (bot/handlers/deal_from_message.py)."""
 
