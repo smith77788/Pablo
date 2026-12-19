@@ -1,0 +1,179 @@
+"""Утренний план продавца: одно сообщение в 9 утра, что сделать в CRM сегодня.
+
+ЗАЧЕМ. Срезы «Просрочено», «Остывают», «Обещания» видны, только если открыть
+«Клиентов». План приходит сам, в начале рабочего дня владельца: что горит,
+с кем, и кнопка в CRM. Новых экранов и кнопок в мини-аппе нет.
+
+ПРАВИЛА.
+* 9:00–11:59 по поясу владельца (тот же пояс, что у тихих часов,
+  notification_settings.tz); позже план не досылается — день уже начался.
+* Один план в день: местная дата в crm_morning_plans.sent_on, отметка
+  ставится атомарно до отправки.
+* Пустой план не присылается. Владельцы без открытых сделок и без открытых
+  обещаний не перебираются вовсе.
+* Отключить — кнопкой в сообщении (bot/handlers/crm.py, crmplan:off).
+* Только переписка владельца с его клиентами: клиентам не уходит ничего.
+"""
+from __future__ import annotations
+
+import asyncio
+import html
+import logging
+
+log = logging.getLogger(__name__)
+
+SWEEP_EVERY_S = 600.0
+HOUR_FROM, HOUR_TO = 9, 12
+PREF = "lead_reminder"
+NAMES = 3
+
+_NAME = ("COALESCE(NULLIF(TRIM(COALESCE(uc.first_name,'') || ' ' || COALESCE(uc.last_name,'')), ''), "
+         "'@' || NULLIF(uc.username, ''), 'без имени')")
+
+# Владельцы, у кого сейчас 9–12 утра, план сегодня ещё не уходил и есть с чем
+# работать. Отметка ставится здесь же: второй процесс владельца не возьмёт.
+_CLAIM_SQL = f"""
+WITH due AS (
+    SELECT o.owner_id, (NOW() AT TIME ZONE o.tz)::date AS today
+      FROM (SELECT x.owner_id, COALESCE(ns.tz, 'Europe/Moscow') AS tz
+              FROM (SELECT DISTINCT owner_id FROM contact_crm
+                     WHERE stage IN ('lead','contact','proposal','negotiation')
+                    UNION
+                    SELECT DISTINCT owner_id FROM crm_promises WHERE status = 'open') x
+              LEFT JOIN notification_settings ns ON ns.user_id = x.owner_id) o
+      LEFT JOIN crm_morning_plans mp ON mp.owner_id = o.owner_id
+     WHERE COALESCE(mp.enabled, TRUE)
+       AND EXTRACT(HOUR FROM NOW() AT TIME ZONE o.tz) >= {HOUR_FROM}
+       AND EXTRACT(HOUR FROM NOW() AT TIME ZONE o.tz) < {HOUR_TO}
+       AND (mp.sent_on IS NULL OR mp.sent_on < (NOW() AT TIME ZONE o.tz)::date)
+     LIMIT 200
+)
+INSERT INTO crm_morning_plans (owner_id, sent_on)
+SELECT owner_id, today FROM due
+ON CONFLICT (owner_id) DO UPDATE SET sent_on = EXCLUDED.sent_on, updated_at = NOW()
+ WHERE crm_morning_plans.enabled
+   AND (crm_morning_plans.sent_on IS NULL OR crm_morning_plans.sent_on < EXCLUDED.sent_on)
+RETURNING owner_id
+"""
+
+
+async def gather(pool, owner_id: int) -> dict:
+    """Числа и имена для плана владельца."""
+    from services.contacts_hub.crm_engine import COLD_SQL
+    from services.crm_promises import BROKEN_SQL
+
+    async def names(sql: str) -> tuple[int, list[str]]:
+        rows = await pool.fetch(sql, owner_id)
+        return len(rows), [str(r["name"]) for r in rows[:NAMES]]
+
+    out = {}
+    out["ours"] = await names(
+        f"SELECT DISTINCT ON (uc.id) {_NAME} AS name FROM crm_promises p "
+        f"JOIN unified_contacts uc ON uc.id = p.contact_id AND uc.owner_id = p.owner_id "
+        f"WHERE p.owner_id = $1 AND p.who = 'us' AND {BROKEN_SQL} LIMIT 50")
+    out["overdue"] = await names(
+        f"SELECT {_NAME} AS name FROM contact_crm cc "
+        f"JOIN unified_contacts uc ON uc.id = cc.contact_id AND uc.owner_id = cc.owner_id "
+        f"WHERE cc.owner_id = $1 AND cc.next_reminder_at < NOW() "
+        f"ORDER BY cc.next_reminder_at LIMIT 50")
+    out["today"] = await names(
+        f"SELECT {_NAME} AS name FROM contact_crm cc "
+        f"JOIN unified_contacts uc ON uc.id = cc.contact_id AND uc.owner_id = cc.owner_id "
+        f"WHERE cc.owner_id = $1 AND cc.next_reminder_at >= NOW() "
+        f"AND cc.next_reminder_at < NOW() + INTERVAL '14 hours' "
+        f"ORDER BY cc.next_reminder_at LIMIT 50")
+    out["theirs"] = await names(
+        f"SELECT DISTINCT ON (uc.id) {_NAME} AS name FROM crm_promises p "
+        f"JOIN unified_contacts uc ON uc.id = p.contact_id AND uc.owner_id = p.owner_id "
+        f"WHERE p.owner_id = $1 AND p.who = 'client' AND {BROKEN_SQL} LIMIT 50")
+    out["cold"] = await names(
+        f"SELECT {_NAME} AS name FROM contact_crm cc "
+        f"JOIN unified_contacts uc ON uc.id = cc.contact_id AND uc.owner_id = cc.owner_id "
+        f"WHERE cc.owner_id = $1 AND {COLD_SQL} "
+        f"ORDER BY cc.deal_value DESC NULLS LAST LIMIT 50")
+    return out
+
+
+def _who(names: list[str], n: int) -> str:
+    shown = ", ".join(html.escape(x) for x in names)
+    return shown + (f" и ещё {n - len(names)}" if n > len(names) else "")
+
+
+def plan_text(data: dict) -> str | None:
+    """Текст плана; None — сегодня нечего сказать. ЧИСТАЯ.
+
+    Порядок — что дороже стоит: наши нарушенные обещания, просроченные
+    напоминания, напоминания на сегодня, клиенты, не выполнившие обещание,
+    остывающие сделки (самые крупные первыми)."""
+    rows = []
+    spec = (("ours", "🔴 Наши обещания, срок прошёл"),
+            ("overdue", "⏰ Просроченные напоминания"),
+            ("today", "📅 Напоминания на сегодня"),
+            ("theirs", "🤝 Клиент не выполнил обещание"),
+            ("cold", "🧊 Остывают, неделю без касаний"))
+    for key, label in spec:
+        n, names = data.get(key) or (0, [])
+        if n:
+            rows.append(f"{label} — {n}: {_who(names, n)}")
+    if not rows:
+        return None
+    return "☀️ <b>План на сегодня в CRM</b>\n\n" + "\n".join(rows)
+
+
+def _markup():
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
+    rows = []
+    try:
+        from config import MINI_APP_URL
+        from bot.handlers.botmother_menu import _valid_mini_app_url
+        url = _valid_mini_app_url((MINI_APP_URL or "").split("#")[0])
+        if url:
+            rows.append([InlineKeyboardButton(text="💼 Открыть CRM", web_app=WebAppInfo(url=url + "#crm"))])
+    except Exception:
+        log.debug("crm_morning_plan: кнопка CRM недоступна", exc_info=True)
+    rows.append([InlineKeyboardButton(text="Не присылать план", callback_data="crmplan:off")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def send_due(pool) -> int:
+    """Один обход: сколько планов поставлено в доставку."""
+    from services import notify_outbox
+
+    sent = 0
+    for r in await pool.fetch(_CLAIM_SQL):
+        owner = int(r["owner_id"])
+        try:
+            text = plan_text(await gather(pool, owner))
+        except Exception:
+            log.warning("crm_morning_plan: план owner=%s не собрать", owner, exc_info=True)
+            continue
+        if not text:
+            continue
+        if await notify_outbox.enqueue(pool, owner, PREF, text, _markup()):
+            sent += 1
+            continue
+        # Очередь не взяла — снять отметку: следующий обход в окне 9–12 повторит.
+        try:
+            await pool.execute("UPDATE crm_morning_plans SET sent_on = NULL WHERE owner_id = $1", owner)
+        except Exception:
+            log.warning("crm_morning_plan: отметку owner=%s не снять", owner, exc_info=True)
+    if sent:
+        log.info("crm_morning_plan: планов отправлено %s", sent)
+    return sent
+
+
+async def set_enabled(pool, owner_id: int, enabled: bool) -> None:
+    await pool.execute(
+        "INSERT INTO crm_morning_plans (owner_id, enabled) VALUES ($1, $2) "
+        "ON CONFLICT (owner_id) DO UPDATE SET enabled = EXCLUDED.enabled, updated_at = NOW()",
+        int(owner_id), bool(enabled))
+
+
+async def run(pool, bot=None) -> None:
+    log.info("crm_morning_plan: starting")
+    while True:
+        try:
+            await send_due(pool)
+        except Exception:
+            log.exception("crm_morning_plan: обход не удался")
+        await asyncio.sleep(SWEEP_EVERY_S)

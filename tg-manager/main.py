@@ -56,6 +56,7 @@ from bot.handlers import funnels as funnels_handler
 from bot.handlers import notes as notes_handler
 from bot.handlers import swarm as swarm_handler
 from bot.handlers import crm as crm_handler
+from bot.handlers import crm_plan as crm_plan_handler
 from bot.handlers import experiments as experiments_handler
 from bot.handlers import deeplinks as deeplinks_handler
 from bot.handlers import engagement as engagement_handler
@@ -620,6 +621,7 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     dp.include_router(notes_handler.router)
     dp.include_router(swarm_handler.router)
     dp.include_router(crm_handler.router)
+    dp.include_router(crm_plan_handler.router)
     dp.include_router(experiments_handler.router)
     dp.include_router(deeplinks_handler.router)
     dp.include_router(engagement_handler.router)
@@ -1493,6 +1495,9 @@ async def main() -> None:
         # обещания владельцу (services/crm_promises).
         from services import crm_promises as _crm_promises
         _spawn(_resilient("crm_promises", _crm_promises.run, pool, bot))
+        # Утренний план CRM в 9 утра по поясу владельца (services/crm_morning_plan).
+        from services import crm_morning_plan as _crm_morning_plan
+        _spawn(_resilient("crm_morning_plan", _crm_morning_plan.run, pool, bot))
         # Разведка рекламы: каналы на разведке пересканируются раз в сутки.
         from services import ad_intel_refresher as _ad_intel_refresher
         _spawn(_resilient("ad_intel_refresher", _ad_intel_refresher.run, pool, bot))
