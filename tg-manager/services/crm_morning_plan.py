@@ -156,6 +156,17 @@ async def gather(pool, owner_id: int) -> dict:
         out["_aftercare"] = ac
     except Exception:
         log.debug("crm_morning_plan: после покупки недоступно", exc_info=True)
+    # Жизненные поводы (services/crm_life_events): дата, которую клиент назвал сам.
+    try:
+        from services import crm_life_events
+        from services.crm_promises import owner_tz
+        from datetime import datetime as _dt
+        ev = await crm_life_events.due(pool, owner_id, _dt.now(await owner_tz(pool, owner_id)).date())
+        out["occasion"] = (len(ev), [f"{x['name']} ({crm_life_events.label(x['kind'])} {x['date']:%d.%m})"
+                                     for x in ev[:NAMES]])
+        out["_occasions"] = ev
+    except Exception:
+        log.debug("crm_morning_plan: поводы недоступны", exc_info=True)
     out["cold"] = await names(
         f"SELECT {_NAME} AS name FROM contact_crm cc "
         f"JOIN unified_contacts uc ON uc.id = cc.contact_id AND uc.owner_id = cc.owner_id "
@@ -186,6 +197,7 @@ def plan_text(data: dict) -> str | None:
             ("cold", "🧊 Остывают, неделю без касаний"),
             ("repeat", "🔁 Пора повторить покупку"),
             ("comeback", "↩️ Есть повод вернуть"),
+            ("occasion", "🎉 Повод поздравить"),
             ("aftercheck", "🙂 Спросить, как покупка"),
             ("review", "⭐ Попросить отзыв у всех покупателей"))
     for key, label in spec:
@@ -240,6 +252,9 @@ async def send_due(pool) -> int:
             if data.get("_aftercare"):
                 from services.crm_aftercare import mark_shown
                 await mark_shown(pool, owner, data["_aftercare"])
+            if data.get("_occasions"):
+                from services.crm_life_events import mark_noted
+                await mark_noted(pool, owner, data["_occasions"])
             continue
         # Очередь не взяла — снять отметку: следующий обход в окне 9–12 повторит.
         try:
