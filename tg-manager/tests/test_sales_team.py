@@ -62,8 +62,9 @@ def test_проводка_в_боте():
     i = main.index("dp.include_router(sales_team_handler.router)")
     assert i < main.index("dp.include_router(start.router)"), \
         "приглашение ловится раньше общего /start"
-    assert 'BotCommand(command="team"' in main
     h = open(os.path.join(ROOT, "bot", "handlers", "sales_team.py"), encoding="utf-8").read()
+    # Меню команд ограничено 13 пунктами: /team работает, но в меню не стоит.
+    assert 'Command("team")' in h
     for action in ("menu", "inv", "rm", "shift"):
         assert f'TeamCb.filter(F.action == "{action}")' in h
     deal = open(os.path.join(ROOT, "bot", "handlers", "deal_from_message.py"),
