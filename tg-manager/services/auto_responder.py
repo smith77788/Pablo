@@ -570,6 +570,21 @@ async def _notify_operator_order(http, token, operator: dict, chat_id: int,
         log_exc_swallow(log, "auto_responder: notify operator (order) failed")
 
 
+async def _blind_price_rows(pool, bot_id: int, text: str) -> list:
+    """Клиент торгуется — кнопка «Назвать свою цену тайно», если владелец
+    включил её на персоне (services/blind_price). Сбой — без кнопки."""
+    try:
+        from services import blind_price as _bp
+        from services import bot_sales_persona as _bsp
+        if not _bp.wants_offer(text):
+            return []
+        kb = await _bp.offer_for(pool, bot_id, await _bsp.get_persona_for_bot(pool, bot_id), [text])
+        return kb["inline_keyboard"] if kb else []
+    except Exception:
+        log_exc_swallow(log, f"auto_responder: кнопка тайной цены bot={bot_id}")
+        return []
+
+
 async def _deliver_sales_reply(http, token, chat_id, text, reply_markup=None) -> bool:
     """Ответ менеджера «по-человечески»: печатает… → пауза под длину → короткие
     сообщения (1–2). Кнопки-каналы — на последнем. Возвращает True, если ушло."""
@@ -1123,6 +1138,14 @@ async def _process_bot(
                                                int(_cbchat), cbq)
                     except Exception:
                         log_exc_swallow(log, f"auto_responder: кнопка сценария bot={bot_id}")
+                # «Назвать свою цену тайно» (services/blind_price).
+                if (cbq.get("data") or "").startswith("bp:") and _cbchat:
+                    try:
+                        from services import blind_price as _bp
+                        await _bp.on_button(pool, http, token, bot_id, int(_cbchat),
+                                            cbq.get("data") or "")
+                    except Exception:
+                        log_exc_swallow(log, f"auto_responder: тайная цена bot={bot_id}")
                 cbq_id = cbq.get("id")
                 if cbq_id:
                     try:
@@ -1570,6 +1593,17 @@ async def _process_bot(
             # (там welcome/воронка) и не в relay-режиме (выше уже continue). Fail-open:
             # любой сбой → падаем в обычные правила, поллер не роняем.
             if not is_start:
+                # Открытая «тайная цена» (services/blind_price): ответ клиента —
+                # его цена, а не реплика продавцу. Сбой — обычный ход продавца.
+                try:
+                    from services import blind_price as _bp
+                    _bp_owner = (bot_row or {}).get("added_by")
+                    if _bp_owner and await _bp.on_message(
+                            pool, http, token, bot_id, int(_bp_owner), chat_id, text,
+                            from_user, bot_row):
+                        continue
+                except Exception:
+                    log_exc_swallow(log, f"auto_responder: тайная цена bot={bot_id}")
                 _res = None
                 try:
                     from services import bot_sales_persona as _bsp
@@ -1597,6 +1631,8 @@ async def _process_bot(
                     _rkb = None
                     _rows = [[{"text": (c.get("title") or "Канал"), "url": c["url"]}]
                              for c in (_res.get("channels") or []) if c.get("url")][:4]
+                    if _reply and not _res.get("handoff"):   # торг → «тайная цена»
+                        _rows = _rows + await _blind_price_rows(pool, bot_id, text)
                     if _rows:
                         _rkb = {"inline_keyboard": _rows}
                     if _reply:

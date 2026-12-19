@@ -122,6 +122,9 @@ const SP_FORM = [
   { k: 'min_order_total', label: 'Мин. сумма заказа (0 = без порога)', type: 'money', ph: '10.00' },
   { k: 'free_delivery_threshold', label: 'Бесплатная доставка от суммы (0 = выкл)', type: 'money', ph: '50.00' },
   { k: 'discount_max_percent', label: 'Макс. скидка без оператора, % (0 = не давать)', type: 'number', ph: '10' },
+  // «Тайная цена» (services/blind_price): клиент называет свою цену так, что
+  // её никто не видит; сделка — если цена не ниже прайса минус эта скидка.
+  { k: 'blind_price_enabled', label: 'Тайная цена: клиент может назвать свою цену (минимум — прайс минус макс. скидка)', type: 'bool' },
   { k: 'order_confirm_message', label: 'Сообщение при подтверждении заказа', type: 'textarea' },
   { k: 'payment_details', label: 'Реквизиты / инструкция по оплате', type: 'textarea',
     ph: 'Оплата на карту 0000 0000 0000 0000 (Тинькофф), после перевода пришлите чек.' },
