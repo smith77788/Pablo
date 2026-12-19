@@ -53,6 +53,25 @@ _WEEKDAYS = ("понедельник", "вторник", "среда", "четв
 BROKEN_SQL = "p.status = 'open' AND p.due_at IS NOT NULL AND p.due_at < NOW()"
 
 
+# Экономия ИИ: модель зовём, только если в новых сообщениях есть хоть один
+# признак срока, обязательства или просьбы. Приветствия, «спасибо», «ок» и
+# болтовня разбираются бесплатно — в них нечего выписывать.
+_CUE = re.compile(
+    r"\d{1,2}[./:]\d{1,2}|\bк \d|\bдо \d|через \d|сегодня|завтра|послезавтра|"
+    r"понедельник|вторник|сред[уа]|четверг|пятниц|суббот|воскресен|недел|числ|"
+    r"вечер|утр[оа]|обеда|"
+    r"пришл|отправ|оплач|оплат|переведу|переведем|заплач|перезвон|напишу|напишем|"
+    r"сделаю|сделаем|подготов|привез|достав|верну|вернем|обеща|договор|бронь|"
+    r"заброн|резерв|предоплат|"
+    r"есть ли|нет ли|будет ли|когда будет|появит|сообщите|в наличии|наличи|"
+    r"размер|цвет|дешевле|скидк|дорого")
+
+
+def has_cue(text: Optional[str]) -> bool:
+    """Есть ли в реплике то, ради чего стоит звать модель. ЧИСТАЯ."""
+    return bool(text) and bool(_CUE.search(str(text).lower().replace("ё", "е")))
+
+
 # ── Чистые функции ─────────────────────────────────────────────────────────
 
 def fingerprint(who: str, text: str, due: Optional[date]) -> str:
@@ -408,6 +427,17 @@ async def scan_contact(pool, owner_id: int, contact_id: str, *,
         last = last.replace(tzinfo=timezone.utc)
     if last and newest <= last:
         return {"found": 0, "added": 0, "by": "none", "note": "Новых сообщений нет."}
+    fresh = [m for m in msgs if not last or m["_at"] > last]
+    if not any(has_cue(m.get("text")) for m in fresh):
+        # Ни сроков, ни обязательств, ни просьб — модель не зовём, отметку
+        # двигаем: эти сообщения больше не разбираются.
+        await pool.execute(
+            "INSERT INTO crm_promise_scans (owner_id, contact_id, scanned_until) "
+            "VALUES ($1, $2::uuid, $3) ON CONFLICT (owner_id, contact_id) DO UPDATE "
+            "SET scanned_until = GREATEST(crm_promise_scans.scanned_until, EXCLUDED.scanned_until), "
+            "scanned_at = NOW()", owner_id, str(contact_id), newest)
+        return {"found": 0, "added": 0, "by": "none",
+                "note": "В сообщениях нет сроков, обещаний и просьб."}
     tz = await owner_tz(pool, owner_id)
     system, user = build_prompt(msgs[-40:], tz, now)
     raw = await ai_gateway.complete(user, system=system, task=ai_gateway.TASK_BACKGROUND,

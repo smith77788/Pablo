@@ -370,6 +370,12 @@ try {
   await page.evaluate(() => window.fixtureSettingsDone);
   assert.equal(settingsReads, beforeEffect + 1, 'accepted effect read missing or duplicated');
   assert.equal(settingsWrites.length, 1, 'effect read triggered a settings write');
+  await page.locator('#crmTools').getByRole('button', {name:'Ещё: выгрузка и настройки CRM'}).click();
+  await page.getByRole('button', {name:/Загрузить старые переписки$/}).click();
+  await page.getByText(/Telegram Desktop.+Личные чаты.+result\.json/).waitFor({state:'visible'});
+  await page.getByRole('button', {name:'Понятно'}).click();
+  await page.evaluate(() => window.fixtureSettingsDone);
+  assert.equal(settingsWrites.length, 1, 'opening import instructions wrote a CRM setting');
   await page.evaluate(() => {
     const fetchOriginal = window.fetch;
     window.fixturePaywallCalls = 0;
