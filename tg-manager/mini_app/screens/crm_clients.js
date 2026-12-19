@@ -746,7 +746,7 @@ function crmAct(op, a, b) {
 
   // «⋯» у «Клиентов»: редкое — выгрузка и настройки — в одном меню, чтобы
   // на экране не прибавлялось кнопок.
-  async function more() {
+  async function moreMenu() {
     const v = await askChoice('Клиенты', [{value: 'export', label: 'Выгрузить CSV'},
       {value: 'effect', label: '📊 Польза подсказок CRM'}, {value: 'settings', label: '⚙️ Настройки CRM'}]);
     if (v === 'export') return exportSlice();
@@ -854,7 +854,7 @@ function crmAct(op, a, b) {
       return send('/crm', {deal_value:v, currency}, btn, 'Сумма сохранена');
     },
     unremind: btn => send('/crm/reminder', {remind_at: null, text: ''}, btn, 'Напоминание снято'),
-    tools, slice, sort, params, export: exportSlice, more,
+    tools, slice, sort, params, export: exportSlice, more: moreMenu,
     active: () => !!st.stage,
   };
 }
