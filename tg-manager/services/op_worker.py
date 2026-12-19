@@ -800,6 +800,8 @@ _MAX_EXCLUSIVE_PROVISIONALS = 2048
 _PROVISIONAL_CAPACITY_POLL_S = 0.2
 _daily_lease_snapshot_gate = asyncio.Lock()
 _daily_releases_in_flight: dict[int, int] = {}
+_quick_health_release_waiters: dict[int, set[asyncio.Future[bool]]] = {}
+_quick_health_handoff = contextvars.ContextVar("quick_health_handoff", default=False)
 _daily_uncertain_releases: set[int] = set()
 _daily_uncertain_release_overflow = False
 _MAX_DAILY_UNCERTAIN_RELEASES = 1024
@@ -810,26 +812,31 @@ def _guard_daily_admission_during_release_locked(ids: list[int]) -> None:
         _daily_releases_in_flight[aid] = _daily_releases_in_flight.get(aid, 0) + 1
 
 
+def _settle_guarded_release(ids: list[int], confirmed_ids: set[int]) -> None:
+    global _daily_uncertain_release_overflow
+    # Installed under _accounts_lock with local removal and retired atomically
+    # on the same worker loop. A missing acknowledgement is not a release.
+    for aid in ids:
+        if aid not in confirmed_ids:
+            if len(_daily_uncertain_releases) < _MAX_DAILY_UNCERTAIN_RELEASES:
+                _daily_uncertain_releases.add(aid)
+            else:
+                _daily_uncertain_release_overflow = True
+        remaining = _daily_releases_in_flight.get(aid, 0) - 1
+        if remaining > 0:
+            _daily_releases_in_flight[aid] = remaining
+        else:
+            _daily_releases_in_flight.pop(aid, None)
+
+
 async def _finish_daily_guarded_release(ids: list[int]) -> None:
     """Do not let daily start against a delayed release of an older holder."""
-    global _daily_uncertain_release_overflow
-    confirmed = False
+    confirmed_ids: set[int] = set()
     try:
-        confirmed = await _db_release(ids) is True
+        if await _db_release(ids) is True:
+            confirmed_ids.update(ids)
     finally:
-        # The entry was installed under _accounts_lock with local removal.
-        # Changes here contain no await and run on the same worker loop.
-        for aid in ids:
-            if not confirmed:
-                if len(_daily_uncertain_releases) < _MAX_DAILY_UNCERTAIN_RELEASES:
-                    _daily_uncertain_releases.add(aid)
-                else:
-                    _daily_uncertain_release_overflow = True
-            remaining = _daily_releases_in_flight.get(aid, 0) - 1
-            if remaining > 0:
-                _daily_releases_in_flight[aid] = remaining
-            else:
-                _daily_releases_in_flight.pop(aid, None)
+        _settle_guarded_release(ids, confirmed_ids)
 
 
 def _discard_confirmed_holder_locked(aid: int) -> bool:
@@ -872,6 +879,7 @@ def _drop_share_locked(aid: int) -> bool:
 # Опциональный пул БД для персистентных обновлений in_operation.
 # Устанавливается через init_op_worker_pool() при старте.
 _db_pool: "asyncpg.Pool | None" = None
+_db_pool_generation = object()
 
 # ── Аренда аккаунта (межпроцессный арбитр) ───────────────────────────────────
 # Идентификатор ЭТОЙ реплики. Пишется в op_lease_owner, чтобы:
@@ -965,7 +973,9 @@ def _repair_scope_sql(scope: "str | None", self_ph: str, dead_ph: str) -> str:
 
 def init_op_worker_pool(pool: "asyncpg.Pool") -> None:
     """Вызывать один раз при старте, чтобы mark/release синхронизировались с БД."""
-    global _db_pool
+    global _db_pool, _db_pool_generation
+    if pool is not _db_pool:
+        _db_pool_generation = object()
     _db_pool = pool
     # Предохранитель живёт в своём модуле, но общее состояние держит в той же БД —
     # прокидываем ему пул (иначе он молча работал бы только на кэше в памяти).
@@ -1273,6 +1283,29 @@ async def _db_release(acc_ids: list[int]) -> bool:
     except Exception as e:
         log.warning("op_worker: снятие аренды не удалось: %s", e)
         return False
+
+
+
+async def _db_release_witnessed_background(pool, ids: list[int]) -> set[int] | None:
+    """Apply ordinary cleanup but witness only actually worker-held rows."""
+    try:
+        rows = await pool.fetch(
+            """WITH previous AS MATERIALIZED (
+                    SELECT id, (in_operation IS TRUE AND op_lease_owner=$2) AS witnessed
+                      FROM tg_accounts WHERE id=ANY($1::int[])
+                       AND (op_lease_owner=$2 OR op_lease_owner IS NULL)
+                     ORDER BY id FOR NO KEY UPDATE
+                )
+                UPDATE tg_accounts a
+                   SET in_operation=FALSE, op_lease_until=NULL, op_lease_owner=NULL
+                  FROM previous WHERE a.id=previous.id
+                RETURNING a.id, previous.witnessed""",
+            ids, _WORKER_ID,
+        )
+    except Exception as exc:
+        log.warning("Background lease release not confirmed (%s)", type(exc).__name__)
+        return None
+    return {int(row["id"]) for row in rows if row["witnessed"]}
 
 
 async def renew_leases() -> int:
@@ -2934,16 +2967,38 @@ async def release_accounts(acc_ids: list[int]) -> None:
         await _finish_daily_guarded_release(freed)
         return
     confirmed_freed = []
+    watched = {}
     async with _accounts_lock:
+        watch_pool, watch_generation = _db_pool, _db_pool_generation
         for aid in (int(a) for a in acc_ids):
+            local_background = op_id is None and aid in _quick_health_release_waiters and _held_by_background_locked(aid)
             if not _discard_confirmed_holder_locked(aid):
                 continue
+            if local_background:
+                watched[aid] = _quick_health_release_waiters.pop(aid)
             confirmed_freed.append(aid)
             _op_shares.pop(aid, None)
             for locked_acc_ids in _operation_account_locks.values():
                 locked_acc_ids.discard(aid)
         _guard_daily_admission_during_release_locked(confirmed_freed)
-    await _finish_daily_guarded_release(confirmed_freed)
+    if not watched:
+        await _finish_daily_guarded_release(confirmed_freed)
+        return
+    # A successful generic UPDATE does not prove it matched every requested
+    # row. The health observer gets only the exact IDs this old pool released.
+    witnessed_ids: set[int] | None = None
+    try:
+        if watch_pool is not None:
+            witnessed_ids = await _db_release_witnessed_background(watch_pool, confirmed_freed)
+    finally:
+        # Keep the ordinary success/unknown accounting for every freed ID.
+        # A known legacy/no-match release is not a handoff witness.
+        _settle_guarded_release(confirmed_freed, set(confirmed_freed) if witnessed_ids is not None else set())
+        for aid, futures in watched.items():
+            for future in futures:
+                if not future.done():
+                    future.set_result(witnessed_ids is not None and aid in witnessed_ids
+                                      and _db_pool_generation is watch_generation)
 
 
 async def accounts_busy_now(acc_ids: list[int]) -> set[int]:
@@ -3018,7 +3073,7 @@ def account_wanted_by_operation(acc_id: int) -> bool:
     return True
 
 
-async def _confirm_waited_account_lease(pool, op_id, ids, *, joining=()):
+async def _confirm_waited_account_lease(pool, op_id, ids, *, joining=(), health_deadline=None, health_generation=None):
     """Revalidate owner intent before the already-waiting attempt reserves a session."""
     attempt = _current_dispatch_attempt.get()
     if op_id is None or (attempt is not None and attempt[0] != op_id):
@@ -3028,11 +3083,17 @@ async def _confirm_waited_account_lease(pool, op_id, ids, *, joining=()):
     if attempt is not None:
         condition = " AND owner_id=$2 AND claimed_by=$3 AND started_at=$4"
         args = attempt
+    if health_deadline is not None:
+        if (attempt is None or pool is not _db_pool or health_generation is not _db_pool_generation
+                or time.monotonic() >= health_deadline):
+            return None
+        condition += " AND op_type='check_accounts_health'"
     async with pool.acquire() as conn, conn.transaction():
         # Owner writes serialize on this row. Keep the lock through the lease
         # transaction, but never do Telegram work while the row is locked.
+        quick_columns = ", params AS quick_params" if health_deadline is not None else ""
         row = await conn.fetchrow(
-            "SELECT params->'stopped_account_ids' AS stopped FROM operation_queue "
+            "SELECT params->'stopped_account_ids' AS stopped" + quick_columns + " FROM operation_queue "
             "WHERE id=$1 AND status='running' " + condition
             + " AND pause_requested IS NOT TRUE AND requires_approval IS NOT TRUE"
             " AND (scheduled_for IS NULL OR scheduled_for <= now())"
@@ -3046,12 +3107,37 @@ async def _confirm_waited_account_lease(pool, op_id, ids, *, joining=()):
         # A deferred share join has no DB account UPDATE, but is still admission.
         if stopped.intersection(ids) or stopped.intersection(joining):
             return None
+        if health_deadline is not None:
+            from services.operation_bus import is_ordinary_quick_owner_health
+            params = row["quick_params"]
+            if isinstance(params, str):
+                try:
+                    params = json.loads(params)
+                except (TypeError, ValueError):
+                    return None
+            if (not isinstance(params, dict) or not is_ordinary_quick_owner_health(params)
+                    or not set(ids).issubset(params["account_ids"])):
+                return None
+            # Only a fully cleared row qualifies for this optional handoff.
+            # The ordinary claim can renew an old same-worker lease; this
+            # path must not do so after a different or unconfirmed release.
+            rows = await conn.fetch(
+                "SELECT id FROM tg_accounts WHERE id=ANY($1::int[]) AND owner_id=$2 "
+                "AND in_operation IS FALSE AND op_lease_owner IS NULL "
+                "AND op_lease_until IS NULL ORDER BY id FOR NO KEY UPDATE",
+                ids, attempt[1],
+            )
+            ids = [row["id"] for row in rows]
+            if (pool is not _db_pool or health_generation is not _db_pool_generation
+                    or time.monotonic() >= health_deadline):
+                return None
         return await _db_claim(ids, confirmation_pool=conn)
 
 
 async def _claim_with_provisional(
     pool, ids: list[int], *, op_id: int | None = None, cap: int | None = None,
-    shared: bool = False, after_background_wait: bool = False,
+    shared: bool = False, after_background_wait: bool = False, health_deadline: float | None = None,
+    health_generation=None,
 ) -> list[int]:
     """Confirm the existing DB reservation before a local marker can be renewed.
 
@@ -3085,13 +3171,19 @@ async def _claim_with_provisional(
     while True:
         async with _daily_lease_snapshot_gate:
             async with _accounts_lock:
-                if pool is not _db_pool or _shutting_down:
+                if (pool is not _db_pool or _shutting_down
+                        or (health_deadline is not None and (health_generation is not _db_pool_generation
+                                                             or time.monotonic() >= health_deadline))):
                     return []
                 local = [a for a in ids
-                         if a not in _accounts_in_use and a not in _daily_releases_in_flight]
+                         if a not in _accounts_in_use and a not in _daily_releases_in_flight
+                         and (health_deadline is None or (
+                             a not in _daily_uncertain_releases and not _daily_uncertain_release_overflow
+                         ))]
                 if cap is not None:
                     local = local[:max(0, cap)]
-                joinable = [a for a in ids if shared and _shareable_locked(a, op_id)]
+                joinable = [a for a in ids
+                            if shared and health_deadline is None and _shareable_locked(a, op_id)]
                 if not local and not (waited and joinable):
                     return confirmed_locked(set(), joinable)
                 pending = len(_daily_provisional_leases)
@@ -3103,8 +3195,11 @@ async def _claim_with_provisional(
                     budget = max(budget, len(local))
                 if pending + len(local) <= budget:
                     request = (
-                        _confirm_waited_account_lease(pool, fence_op_id, local, joining=joinable) if waited
-                        else _db_claim(local, confirmation_pool=pool)
+                        _confirm_waited_account_lease(
+                            pool, fence_op_id, local, joining=joinable,
+                            **({"health_deadline": health_deadline, "health_generation": health_generation}
+                               if health_deadline is not None else {}),
+                        ) if waited else _db_claim(local, confirmation_pool=pool)
                     )
                     ticket = _DailyProvisionalLease(
                         asyncio.create_task(request), exclusive_pool=pool,
@@ -3122,7 +3217,9 @@ async def _claim_with_provisional(
         outcome = await asyncio.shield(ticket.task)
         granted = set(outcome or ())
         async with _accounts_lock:
-            if ticket.abandoned or pool is not _db_pool or _shutting_down:
+            if (ticket.abandoned or pool is not _db_pool or _shutting_down
+                    or (health_deadline is not None and (health_generation is not _db_pool_generation
+                                                             or time.monotonic() >= health_deadline))):
                 ticket.abandoned = True
                 return []
             if any(_daily_provisional_leases.get(a) is not ticket for a in local):
@@ -3445,6 +3542,62 @@ async def _fair_share_rivals(op_id: int, owner_id: int | None) -> int:
         return 0
 
 
+async def _wait_quick_health_release(pool, op_id, ids, *, shared, cap):
+    """Wait for a witnessed local background release, never a foreign lease."""
+    deadline = time.monotonic() + _BG_HOLD_WAIT_S
+    if time.monotonic() >= deadline:
+        return []
+    watched = {}
+    loop = asyncio.get_running_loop()
+    async with _accounts_lock:
+        if _db_pool is not pool or _shutting_down:
+            return []
+        generation = _db_pool_generation
+        for aid in dict.fromkeys(ids):
+            if aid not in _daily_provisional_leases and _held_by_background_locked(aid):
+                watched[aid] = loop.create_future()
+                _quick_health_release_waiters.setdefault(aid, set()).add(watched[aid])
+    if not watched:
+        return []
+    got = []
+    try:
+        _note_op_demand(watched)
+        while watched and (cap is None or len(got) < cap):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or _db_pool is not pool or generation is not _db_pool_generation or _shutting_down:
+                break
+            ready, _ = await asyncio.wait(watched.values(), timeout=remaining,
+                                          return_when=asyncio.FIRST_COMPLETED)
+            if not ready:
+                break
+            finished = [aid for aid, future in watched.items() if future in ready]
+            accepted = [aid for aid in finished if watched.pop(aid).result() is True]
+            if not accepted:
+                continue
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or _db_pool is not pool or generation is not _db_pool_generation or _shutting_down:
+                break
+            try:
+                more = await asyncio.wait_for(_claim_with_provisional(
+                    pool, accepted, op_id=op_id, cap=None if cap is None else cap - len(got),
+                    shared=shared, after_background_wait=True, health_deadline=deadline,
+                    health_generation=generation,
+                ), timeout=remaining)
+            except asyncio.TimeoutError:
+                break
+            got.extend(more)
+            _drop_op_demand(more)
+        return got
+    finally:
+        # Same event loop, no await; unregister only this caller's futures.
+        for aid, future in watched.items():
+            attached = _quick_health_release_waiters.get(aid)
+            if attached is not None:
+                attached.discard(future)
+                if not attached:
+                    _quick_health_release_waiters.pop(aid, None)
+
+
 async def _claim_available_accounts(
     op_id: int, accounts: list, owner_id: int | None = None
 ) -> list:
@@ -3526,6 +3679,19 @@ async def _claim_available_accounts(
 
     claimed = await _pass(accounts, limit)
     got_ids = {int(a["id"]) for a in claimed}
+
+    # A quick owner health check may wait for the exact observed local
+    # background release. Other operation kinds retain the old path.
+    attempt = _current_dispatch_attempt.get() if _quick_health_handoff.get() else None
+    pool = _db_pool
+    if pool is not None and attempt is not None and attempt[:3] == (op_id, owner_id, _WORKER_ID):
+        room = None if limit is None else max(0, limit - len(got_ids))
+        missing = [int(a["id"]) for a in accounts if int(a["id"]) not in got_ids]
+        if missing and (room is None or room > 0):
+            got_ids.update(await _wait_quick_health_release(pool, op_id, missing, shared=shared, cap=room))
+        claimed = [a for a in accounts if int(a["id"]) in got_ids]
+        _note_claim(op_id, [int(a["id"]) for a in accounts], got_ids)
+        return claimed
 
     # Добор аккаунтов, занятых фоновыми циклами: их удержание короткое.
     deadline = time.monotonic() + _BG_HOLD_WAIT_S
@@ -18976,7 +19142,12 @@ async def _exec_check_accounts_health(
     # на одном auth-key дают AUTH_KEY_DUPLICATED и убивают сессию.
     # Освобождение — централизованно в finally _run_op_task по op_id.
     candidate_accounts = len(accounts)
-    accounts = await _claim_available_accounts(op_id, accounts, owner_id)
+    from services.operation_bus import is_ordinary_quick_owner_health
+    handoff = _quick_health_handoff.set(is_ordinary_quick_owner_health(params))
+    try:
+        accounts = await _claim_available_accounts(op_id, accounts, owner_id)
+    finally:
+        _quick_health_handoff.reset(handoff)
     not_claimed = candidate_accounts - len(accounts)
     lease_receipt = {"candidate_accounts": candidate_accounts, "not_claimed": not_claimed}
     if not accounts:
