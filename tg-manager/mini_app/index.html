@@ -11018,9 +11018,7 @@ async function _apiRaw(path, opts={}) {
   const _checkScope=()=>{ if (_inactive()) throw new Error('Сеанс или форма изменились'); };
   const _hdr = () => {
     _checkScope();
-    return _isForm
-      ? {'Authorization':'Bearer '+TK, ...(opts.headers||{})}
-      : {'Authorization':'Bearer '+TK, 'Content-Type':'application/json', ...(opts.headers||{})};
+    return {'Authorization':'Bearer '+TK, ...(!_isForm&&{'Content-Type':'application/json'}), ...opts.headers};
   };
   // Таймаут по умолчанию рассчитан на ответ API. Загрузка файла живёт минутами,
   // и общий 30-секундный предел рвал бы её на полпути, показывая «сервер не
@@ -11148,8 +11146,7 @@ async function _readRetryDelay(r, err, attempt) {
   if (attempt >= READ_RETRY_MAX) return null;
   const jitter = Math.floor(Math.random() * 300);
   if (err) {
-    const m = String((err && err.message) || '');
-    if (m.indexOf('Сервер не отвечает') === 0) return null;
+    if (String(err.message || '').startsWith('Сервер не отвечает')) return null;
     return READ_RETRY_BASE_MS[attempt] + jitter;
   }
   if (!r) return null;
