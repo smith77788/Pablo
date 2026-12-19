@@ -257,7 +257,7 @@ function crmAct(op, a, b) {
       const d = await api('/api/miniapp/uch/contacts/'+state.id+'/crm');
       if (state !== crmClient) return;
       state.deal = {crm: d.crm || null, activity: d.activity || [], history: d.history || [],
-        promises: d.promises || [], currency: d.currency_default || null};
+        promises: d.promises || [], economics: d.economics || null, currency: d.currency_default || null};
     } catch (e) {
       if (state !== crmClient) return;
       state.dealError = errRu(e);
@@ -293,6 +293,7 @@ function crmAct(op, a, b) {
       </div>
       ${promisesHtml(deal.promises || [])}
       <h3 style="margin:14px 0 6px;font-size:var(--fs-lg)">Сделка</h3>
+      ${econ(deal.economics)}
       ${crm ? '' : '<p style="color:var(--hint);margin:0 0 8px">Клиента ещё нет в воронке. Выберите этап, чтобы добавить.</p>'}
       <div role="group" aria-label="Этап воронки" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">
         ${STAGES.map(([k,v]) => `<button type="button" class="btn btn-s" style="min-height:40px;padding:6px 12px;${stage===k?'background:var(--btn-solid);color:var(--btn-text);border-color:var(--btn-solid)':''}"
@@ -323,6 +324,17 @@ function crmAct(op, a, b) {
         <b>${esc(x.activity_label||x.activity_type||'')}</b>${x.description?' · '+esc(x.description):''}
         <div style="color:var(--hint);font-size:var(--fs-xs)">${x.created_at?esc(new Date(x.created_at).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})):''}</div></li>`).join('')+'</ul>'
         : '<p style="color:var(--hint);margin:8px 0 0">Касаний пока нет. Отмечайте звонки и встречи, чтобы помнить, о чём договорились.</p>'}`;
+  }
+
+  // Клиент в минусе: время команды дороже, чем он принёс или может принести.
+  // Строка есть, только когда это так и задана цена минуты (настройки CRM).
+  function econ(e) {
+    if (!e || !e.losing) return '';
+    const m = v => Number(v || 0).toLocaleString('ru-RU', {maximumFractionDigits: 0}) + ' ' + (e.currency || '');
+    const tail = !e.stage ? ', а сделки нет' : e.stage === 'lost' ? ', а сделка проиграна'
+      : e.stage === 'won' ? ', а принёс ' + m(e.revenue) : ' — больше суммы сделки ' + m(e.revenue);
+    return `<div style="margin:0 0 8px;padding:8px 12px;border-radius:8px;background:rgba(239,68,68,.1);font-size:var(--fs-sm)">
+      Клиент обходится ≈ ${esc(m(e.cost))}${esc(tail)}. ${num(e.replies)} ответов команды за ${num(e.days)} дн.</div>`;
   }
 
   // ── Обещания ──
@@ -590,7 +602,7 @@ function crmAct(op, a, b) {
             <option value="reminder">Ближайшее напоминание</option>
             <option value="touched">Последнее касание</option>
           </select>
-          <button type="button" class="btn btn-s" style="white-space:nowrap" onclick="crmAct('export')">Выгрузить CSV</button>
+          <button type="button" class="btn btn-s" style="white-space:nowrap" aria-label="Ещё: выгрузка и настройки CRM" onclick="crmAct('more')">⋯</button>
         </div>`;
     }
     const sort = document.getElementById('crmSort');
@@ -674,6 +686,38 @@ function crmAct(op, a, b) {
     await openTicketLink('/api/miniapp/uch/export/' + fmt + '?' + query.toString());
   }
 
+  // «⋯» у «Клиентов»: редкое — выгрузка и настройки — в одном меню, чтобы
+  // на экране не прибавлялось кнопок.
+  async function more() {
+    const v = await askChoice('Клиенты', [{value: 'export', label: 'Выгрузить CSV'},
+      {value: 'settings', label: '⚙️ Настройки CRM'}]);
+    if (v === 'export') return exportSlice();
+    if (v === 'settings') return settings();
+  }
+
+  // Настройки CRM: срок ответа, цена минуты команды, утренний план. Пустая
+  // цена минуты — «убыточные клиенты» не считаются.
+  async function settings() {
+    let cur;
+    try { cur = await api('/api/miniapp/uch/crm/settings'); } catch (e) { toast('⚠️ ' + errRu(e)); return; }
+    const plan = await askChoice('Утренний план в 9:00', [
+      {value: '1', label: (cur.morning_plan ? '✓ ' : '') + 'Присылать'},
+      {value: '0', label: (cur.morning_plan ? '' : '✓ ') + 'Не присылать'}]);
+    if (plan === null || plan === undefined) return;
+    const target = await askPrompt('За сколько минут отвечаете клиенту?', {type: 'number', value: String(cur.reply_target_min || 15)});
+    if (target === null) return;
+    const money = cur.minute_cost_currency || cur.owner_currency || '';
+    const price = await askPrompt('Сколько стоит минута работы команды, ' + money + '? Пусто — не считать убыточных клиентов',
+      {type: 'number', value: cur.minute_cost == null ? '' : String(cur.minute_cost)});
+    if (price === null) return;
+    try {
+      await api('/api/miniapp/uch/crm/settings', {method: 'POST', body: JSON.stringify({
+        morning_plan: plan === '1', reply_target_min: Number(target) || 15,
+        minute_cost: String(price).trim() === '' ? null : Number(price), minute_cost_currency: money || null})});
+      toast('Настройки CRM сохранены');
+    } catch (e) { toast('⚠️ ' + errRu(e)); }
+  }
+
   // Сводка воронки: «В работе» — все этапы, кроме «Выиграно» и «Проиграно».
   // Суммы по валютам: гривны с долларами в одно число не складываются.
   function money(byCur) {
@@ -735,7 +779,7 @@ function crmAct(op, a, b) {
       return send('/crm', {deal_value:v, currency}, btn, 'Сумма сохранена');
     },
     unremind: btn => send('/crm/reminder', {remind_at: null, text: ''}, btn, 'Напоминание снято'),
-    tools, slice, sort, params, export: exportSlice,
+    tools, slice, sort, params, export: exportSlice, more,
     active: () => !!st.stage,
   };
 }

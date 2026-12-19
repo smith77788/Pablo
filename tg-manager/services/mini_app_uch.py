@@ -1745,6 +1745,15 @@ def setup_routes(app: web.Application, pool) -> None:
             except Exception:
                 log.warning("uch_crm_get: обещания недоступны", exc_info=True)
                 out['promises'] = []
+            # Убыточный клиент: строка в карточке, только когда он в минусе
+            # и владелец задал цену минуты (services/crm_client_cost).
+            try:
+                from services.crm_client_cost import economics
+                eco = await economics(pool, uid, cid)
+                if eco and eco.get('losing'):
+                    out['economics'] = eco
+            except Exception:
+                log.warning("uch_crm_get: расчёт клиента недоступен", exc_info=True)
             if not crm:
                 # Валюта, в которой ляжет новая сделка, — чтобы экран не
                 # предлагал рубли, когда сервер запишет другую.
@@ -1771,6 +1780,32 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp(out)
         except Exception:
             log.exception("uch_crm_next_step uid=%s", uid)
+            return _err(_INTERNAL_ERROR, 500)
+
+    async def uch_crm_settings(request: web.Request) -> web.Response:
+        """GET — настройки CRM; POST — сохранить (services/crm_settings)."""
+        uid = _get_uid(request)
+        if not uid: return _err("Unauthorized", 401)
+        try:
+            from services import crm_settings
+            if request.method == 'GET':
+                out = await crm_settings.get(pool, uid)
+            else:
+                data = await request.json()
+                if not isinstance(data, dict):
+                    return _err("Ожидался объект настроек", 400)
+                values, error = crm_settings.clean(data)
+                if error:
+                    return _err(error, 400)
+                out = await crm_settings.save(pool, uid, values)
+            from services.contacts_hub.crm_engine import _owner_currency
+            out['owner_currency'] = await _owner_currency(pool, uid)
+            return _json_resp(out)
+        except Exception as exc:
+            _bad = bad_body_response(request, exc)
+            if _bad is not None:
+                return _bad
+            log.exception("uch_crm_settings uid=%s", uid)
             return _err(_INTERNAL_ERROR, 500)
 
     async def uch_crm_promise_add(request: web.Request) -> web.Response:
@@ -2670,6 +2705,8 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/uch/contacts/{contact_id}/relationships", uch_relationships)
     app.router.add_get("/api/miniapp/uch/contacts/{contact_id}/identity", uch_identity)
     app.router.add_get("/api/miniapp/uch/crm/pipeline", uch_crm_pipeline)
+    app.router.add_get("/api/miniapp/uch/crm/settings", uch_crm_settings)
+    app.router.add_post("/api/miniapp/uch/crm/settings", uch_crm_settings)
     app.router.add_get("/api/miniapp/uch/export/{fmt}", uch_export)
     app.router.add_get("/api/miniapp/uch/contacts/{contact_id}/crm", uch_crm_get)
     app.router.add_post("/api/miniapp/uch/contacts/{contact_id}/crm", uch_crm_upsert)

@@ -499,6 +499,7 @@ GET /api/miniapp/uch/contacts/{contact_id}/tg_profile
 GET /api/miniapp/uch/contacts/{contact_id}/timeline
 GET /api/miniapp/uch/contacts/{contact_id}/versions
 GET /api/miniapp/uch/crm/pipeline
+GET /api/miniapp/uch/crm/settings
 GET /api/miniapp/uch/duplicates
 GET /api/miniapp/uch/export/{fmt}
 GET /api/miniapp/uch/graph/pairs
@@ -983,6 +984,7 @@ HEAD /api/miniapp/uch/contacts/{contact_id}/tg_profile
 HEAD /api/miniapp/uch/contacts/{contact_id}/timeline
 HEAD /api/miniapp/uch/contacts/{contact_id}/versions
 HEAD /api/miniapp/uch/crm/pipeline
+HEAD /api/miniapp/uch/crm/settings
 HEAD /api/miniapp/uch/duplicates
 HEAD /api/miniapp/uch/export/{fmt}
 HEAD /api/miniapp/uch/graph/pairs
@@ -1579,6 +1581,7 @@ POST /api/miniapp/uch/contacts/{contact_id}/opt_out
 POST /api/miniapp/uch/contacts/{contact_id}/rollback/{version_num}
 POST /api/miniapp/uch/contacts/{contact_id}/tg_add
 POST /api/miniapp/uch/crm/promises/{promise_id}
+POST /api/miniapp/uch/crm/settings
 POST /api/miniapp/uch/filter/delete
 POST /api/miniapp/uch/filter/exclude
 POST /api/miniapp/uch/filter/preview

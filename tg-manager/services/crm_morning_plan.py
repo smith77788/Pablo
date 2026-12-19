@@ -26,7 +26,7 @@ SWEEP_EVERY_S = 600.0
 HOUR_FROM, HOUR_TO = 9, 12
 PREF = "lead_reminder"
 NAMES = 3
-WAIT_MIN, WAIT_MAX = "15 minutes", "3 days"
+WAIT_MIN_DEFAULT, WAIT_MAX = 15, "3 days"
 
 _NAME = ("COALESCE(NULLIF(TRIM(COALESCE(uc.first_name,'') || ' ' || COALESCE(uc.last_name,'')), ''), "
          "'@' || NULLIF(uc.username, ''), 'без имени')")
@@ -63,10 +63,16 @@ async def gather(pool, owner_id: int) -> dict:
     from services.contacts_hub.crm_engine import COLD_SQL
     from services.crm_promises import BROKEN_SQL
 
-    async def names(sql: str) -> tuple[int, list[str]]:
-        rows = await pool.fetch(sql, owner_id)
+    async def names(sql: str, *extra) -> tuple[int, list[str]]:
+        rows = await pool.fetch(sql, owner_id, *extra)
         return len(rows), [str(r["name"]) for r in rows[:NAMES]]
 
+    # «Ждут ответа» — дольше срока ответа из настроек CRM (по умолчанию 15 мин).
+    try:
+        from services.crm_settings import get as _settings
+        wait_min = int((await _settings(pool, owner_id))["reply_target_min"])
+    except Exception:
+        wait_min = WAIT_MIN_DEFAULT
     out = {}
     out["ours"] = await names(
         f"SELECT DISTINCT ON (uc.id) {_NAME} AS name FROM crm_promises p "
@@ -84,7 +90,7 @@ async def gather(pool, owner_id: int) -> dict:
         f"AND cc.next_reminder_at < NOW() + INTERVAL '14 hours' "
         f"ORDER BY cc.next_reminder_at LIMIT 50")
     # Ждут ответа человека: последнее сообщение разговора в релее бота или в
-    # Хранилище — от клиента, старше 15 минут и не старше 3 дней (что старше —
+    # Хранилище — от клиента, старше срока ответа и не старше 3 дней (что старше —
     # уже не «ждёт», а потерян; это видно во «Входящих»). Бот-продавец сюда не
     # идёт: он отвечает сам. Ответы аккаунтам флота — тоже.
     out["waiting"] = await names(f"""
@@ -96,7 +102,7 @@ async def gather(pool, owner_id: int) -> dict:
               JOIN relay_messages m ON m.session_id = s.id
              WHERE b.added_by = $1 AND m.created_at > NOW() - INTERVAL '{WAIT_MAX}'
              ORDER BY s.id, m.created_at DESC) r
-         WHERE r.direction = 'in' AND r.at < NOW() - INTERVAL '{WAIT_MIN}'
+         WHERE r.direction = 'in' AND r.at < NOW() - make_interval(mins => $2)
         UNION ALL
         SELECT name FROM (
             SELECT DISTINCT ON (v.chat_id) COALESCE(NULLIF(v.peer_name, ''), '@' || NULLIF(v.peer_username, ''),
@@ -105,8 +111,8 @@ async def gather(pool, owner_id: int) -> dict:
              WHERE v.owner_id = $1 AND v.chat_id > 0 AND NOT v.is_deleted
                AND COALESCE(v.msg_date, v.created_at) > NOW() - INTERVAL '{WAIT_MAX}'
              ORDER BY v.chat_id, COALESCE(v.msg_date, v.created_at) DESC) v
-         WHERE v.direction = 'in' AND v.at < NOW() - INTERVAL '{WAIT_MIN}'
-        LIMIT 50""")
+         WHERE v.direction = 'in' AND v.at < NOW() - make_interval(mins => $2)
+        LIMIT 50""", wait_min)
     out["theirs"] = await names(
         f"SELECT DISTINCT ON (uc.id) {_NAME} AS name FROM crm_promises p "
         f"JOIN unified_contacts uc ON uc.id = p.contact_id AND uc.owner_id = p.owner_id "
