@@ -47,3 +47,13 @@ def test_opt_out_button_has_a_handler_and_loop_starts():
     assert '_resilient("crm_morning_plan", _crm_morning_plan.run, pool, bot)' in (
         ROOT / "main.py").read_text(encoding="utf-8")
     assert "if (k==='crm') return openCRM();" in (ROOT / "mini_app/index.html").read_text(encoding="utf-8")
+
+
+def test_waiting_clients_come_right_after_our_promises():
+    text = M.plan_text({"ours": (1, ["Анна"]), "waiting": (2, ["Оля", "Иван"]), "overdue": (1, ["Пётр"])})
+    lines = text.split("\n")
+    assert lines[3] == "💬 Ждут вашего ответа — 2: Оля, Иван"
+    src = (ROOT / "services/crm_morning_plan.py").read_text(encoding="utf-8")
+    block = src[src.index('out["waiting"]'):src.index('out["theirs"]')]
+    assert "relay_messages" in block and "vault_messages" in block
+    assert "inbox_messages" not in block and "bot_sales_dialogs" not in block
