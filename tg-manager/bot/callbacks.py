@@ -874,6 +874,14 @@ class OnbCb(CallbackData, prefix="onb"):
     g: str = ""      # ключ цели
 
 
+class SalesDeskCb(CallbackData, prefix="sdsk"):
+    """Пульт продаж у уведомления о заявке бота-продавца (bot/handlers/sales_desk.py)."""
+
+    action: str      # ret — вернуть диалог боту; take — забрать диалог себе
+    b: int = 0       # bot_id точки
+    u: int = 0       # Telegram-id клиента
+
+
 class DealMsgCb(CallbackData, prefix="dmsg"):
     """«В сделку» у пересланного сообщения клиента (bot/handlers/deal_from_message.py)."""
 
