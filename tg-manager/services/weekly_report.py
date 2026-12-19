@@ -47,11 +47,11 @@ _SALES_SQL = """
     SELECT currency,
            count(*) FILTER (WHERE created_at >= now() - make_interval(days => $2)) AS orders,
            count(*) FILTER (WHERE created_at >= now() - make_interval(days => $2)
-                            AND status IN ('confirmed','done')) AS paid,
+                            AND status IN ('confirmed','shipping','done')) AS paid,
            COALESCE(sum(total_cents) FILTER (WHERE created_at >= now() - make_interval(days => $2)
-                            AND status IN ('confirmed','done')), 0) AS revenue,
+                            AND status IN ('confirmed','shipping','done')), 0) AS revenue,
            COALESCE(sum(total_cents) FILTER (WHERE created_at < now() - make_interval(days => $2)
-                            AND status IN ('confirmed','done')), 0) AS revenue_prev
+                            AND status IN ('confirmed','shipping','done')), 0) AS revenue_prev
       FROM bot_sales_orders
      WHERE owner_id = $1 AND created_at >= now() - make_interval(days => $2 * 2)
      GROUP BY currency

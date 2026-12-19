@@ -72,8 +72,6 @@ class _Pool:
                     "finished_at": _NOW - timedelta(minutes=10),
                     "scheduled_for": None, "summary": "Готово", "err_cnt": 2,
                     "_result": {}, "_params": {"text": "Привет", "channel_ids": [1, 2]}}
-        if "SELECT op_type, label FROM operation_queue" in sql:
-            return {"op_type": "mass_publish", "label": None}
         return None
 
     async def fetch(self, sql, *a):
@@ -83,7 +81,10 @@ class _Pool:
                      "message": "нет прав на публикацию", "created_at": _NOW}]
             if "lower(status) IN" in sql:
                 rows = [r for r in rows if r["status"] == "error"]
-            return rows
+            assert a[:2] == (5, 777)
+            assert "journal_pruned IS NOT TRUE" in sql
+            return [dict(r, entry_id=i, op_type="mass_publish", journal_pruned=False)
+                    for i, r in enumerate(rows, 1)]
         return []
 
     async def fetchval(self, *a, **k):
