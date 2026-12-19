@@ -749,35 +749,36 @@ function crmAct(op, a, b) {
     await openTicketLink('/api/miniapp/uch/export/csv?' + query.toString(), null, origin);
   }
 
+  const settingsPath = '/api/miniapp/uch/crm/settings';
   async function moreMenu() {
-    const origin = exportOrigin();
+    const origin = exportOrigin(), active = origin.editorActive;
     const v = await askChoice('Клиенты', [{value: 'export', label: 'Выгрузить CSV'},
       {value: 'effect', label: '📊 Польза подсказок CRM'}, {value: 'settings', label: '⚙️ Настройки CRM'}]);
+    if (!active()) return;
     if (v === 'export') return exportSlice(origin);
     if (v === 'settings') return settings(origin);
     // Контрольная группа (services/crm_holdout): выигрывают ли клиенты чаще,
     // когда подсказка CRM срабатывает, чем те, по кому она молчит.
     if (v === 'effect') {
       try {
-        const e = (await api('/api/miniapp/uch/crm/settings')).effect || [];
-        await askChoice(e.length ? e.join('\n\n') : 'Пока нечего сравнить: подсказки CRM работают меньше 30 дней',
+        const e = (await api(settingsPath, origin))?.effect || [];
+        if (active()) await askChoice(e.length ? e.join('\n\n') : 'Пока мало данных (до 30 дней)',
           [{value: '1', label: 'Понятно'}]);
-      } catch (x) { toast('⚠️ ' + errRu(x)); }
+      } catch (x) { if (active()) toast('⚠️ ' + errRu(x)); }
     }
   }
 
   async function settings(origin) {
     const active = origin.editorActive, valid = v => v != null && active();
-    const path = '/api/miniapp/uch/crm/settings';
     if (!active()) return;
     try {
-      const cur = await api(path, origin);
+      const cur = await api(settingsPath, origin);
       if (!valid(cur)) return;
       const plan = await askChoice('Утренний план в 9:00', [
         {value: '1', label: (cur.morning_plan ? '✓ ' : '') + 'Присылать'},
         {value: '0', label: (cur.morning_plan ? '' : '✓ ') + 'Не присылать'}]);
       if (!valid(plan)) return;
-      const nudge = await askChoice('Напоминать перед истечением срока ответа?', [
+      const nudge = await askChoice('Напоминать до срока ответа?', [
         {value: '1', label: (cur.reply_nudge !== false ? '✓ ' : '') + 'Напоминать'},
         {value: '0', label: (cur.reply_nudge !== false ? '' : '✓ ') + 'Не напоминать'}]);
       if (!valid(nudge)) return;
@@ -791,7 +792,7 @@ function crmAct(op, a, b) {
       const price = await askPrompt('Цена минуты (' + (money || 'валюта CRM') + '). Пусто — без расчёта убыточности',
         {type: 'number', value: cur.minute_cost == null ? '' : String(cur.minute_cost)});
       if (!valid(price)) return;
-      await api(path, {...origin, noAuthReplay:true, method: 'POST', body: JSON.stringify({
+      await api(settingsPath, {...origin, noAuthReplay:true, method: 'POST', body: JSON.stringify({
         morning_plan: plan === '1', reply_nudge: nudge === '1', holdout_pct: Number(hold), reply_target_min: Number(target) || 15,
         minute_cost: String(price).trim() === '' ? null : Number(price), minute_cost_currency: money || null})});
       if (active()) toast('Настройки CRM сохранены');

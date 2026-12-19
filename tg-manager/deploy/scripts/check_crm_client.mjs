@@ -20,7 +20,8 @@ const writes = [];
 let failSave = true, cardView = null;
 const listRequests = [];
 let ticketPause, ticketRequests = 0;
-let pauseSettings;
+let pauseSettings, settingsReads = 0, denyEffect = false;
+const effectText = "Синтетический результат сравнения CRM";
 const settingsWrites = [];
 let resolveStale;
 const staleGate = new Promise(resolve => { resolveStale = resolve; });
@@ -49,10 +50,16 @@ const server = http.createServer(async (req, res) => {
         settingsWrites.push({auth:req.headers.authorization,data:JSON.parse(raw)});
         body = {ok:true};
       } else {
+        settingsReads++;
         const pause = pauseSettings;
         if (pause) { pause.started(); await pause.done; }
-        body = {morning_plan:false,reply_nudge:true,holdout_pct:0,
-                reply_target_min:15,minute_cost:null,owner_currency:'UAH'};
+        if (denyEffect) {
+          status = 403;
+          body = {paywall:true,message:'Синтетический отказ'};
+        } else {
+          body = {effect:[effectText],morning_plan:false,reply_nudge:true,holdout_pct:0,
+                  reply_target_min:15,minute_cost:null,owner_currency:'UAH'};
+        }
       }
     } else if (url.pathname === '/api/miniapp/uch/crm/pipeline') {
       body = {stages: [{stage:'lead', count:1}, {stage:'won', count:1}]};
@@ -325,6 +332,75 @@ try {
     morning_plan:true,reply_nudge:true,holdout_pct:10,reply_target_min:17,
     minute_cost:9,minute_cost_currency:'UAH'
   }}]);
+  const startEffect = async () => {
+    await page.locator('#crmTools').getByRole('button', {name:'Ещё: выгрузка и настройки CRM'}).click();
+    await page.getByRole('button', {name:/Польза подсказок CRM$/}).click();
+  };
+  let effectStarted, releaseEffect, effectTimer;
+  pauseSettings = {started:null, done:new Promise(r => { releaseEffect = r; })};
+  const effectStart = new Promise(r => { effectStarted = r; });
+  pauseSettings.started = effectStarted;
+  try {
+    await startEffect();
+    await Promise.race([effectStart, new Promise((_, reject) => {
+      effectTimer = setTimeout(() => reject(Error('No CRM effect request')), 5000);
+    })]);
+    await page.evaluate(() => { back(); openCRM(); });
+    releaseEffect();
+    const outcome = await Promise.race([
+      page.evaluate(() => Promise.resolve(window.fixtureSettingsDone).then(() => 'settled')),
+      page.getByText(effectText, {exact:true}).waitFor({state:'visible', timeout:4000}).then(() => 'stale')
+    ]);
+    assert.equal(outcome, 'settled', 'retired CRM effect opened a modal in the new visit');
+    assert.equal(await page.getByText(effectText, {exact:true}).isVisible(), false);
+  } finally {
+    clearTimeout(effectTimer);
+    releaseEffect();
+    pauseSettings = null;
+  }
+  const beforeEffect = settingsReads;
+  await page.evaluate(() => { tg.initData = 'unaccepted-effect-proof'; _editorAuth(); });
+  await startEffect();
+  await page.evaluate(() => window.fixtureSettingsDone);
+  assert.equal(settingsReads, beforeEffect, 'unaccepted proof requested CRM effect');
+  await page.evaluate(() => { tg.initData = 'stub'; _editorAuth(); });
+  await startEffect();
+  await page.getByText(effectText, {exact:true}).waitFor({state:'visible'});
+  await page.getByRole('button', {name:'Понятно'}).click();
+  await page.evaluate(() => window.fixtureSettingsDone);
+  assert.equal(settingsReads, beforeEffect + 1, 'accepted effect read missing or duplicated');
+  assert.equal(settingsWrites.length, 1, 'effect read triggered a settings write');
+  await page.evaluate(() => {
+    const fetchOriginal = window.fetch;
+    window.fixturePaywallCalls = 0;
+    window.showPaywall = () => { window.fixturePaywallCalls++; };
+    window.fetch = async (...args) => {
+      const res = await fetchOriginal(...args);
+      if (window.fixtureDefer403 && res.status === 403 &&
+          res.url.endsWith('/api/miniapp/uch/crm/settings')) {
+        const json = res.json.bind(res);
+        res.json = async () => {
+          await new Promise(r => { window.fixtureFinish403 = r; });
+          return json();
+        };
+      }
+      return res;
+    };
+    window.fixtureDefer403 = true;
+  });
+  denyEffect = true;
+  await startEffect();
+  await page.waitForFunction(() => typeof window.fixtureFinish403 === 'function');
+  await page.evaluate(() => { back(); openCRM(); window.fixtureFinish403(); });
+  await page.evaluate(() => window.fixtureSettingsDone);
+  assert.equal(await page.evaluate(() => window.fixturePaywallCalls), 0,
+    'late scoped denial triggered a global paywall');
+  await page.evaluate(() => { window.fixtureDefer403 = false; });
+  await startEffect();
+  await page.evaluate(() => window.fixtureSettingsDone);
+  assert.equal(await page.evaluate(() => window.fixturePaywallCalls), 1,
+    'current denial no longer triggers the normal paywall');
+  denyEffect = false;
   assert.deepEqual(errors, []);
   console.log('OK '+width+'px: active CSV, scoped late ticket and recovery, edit conflict/retry, settings scope and recovery, stale search');
 
