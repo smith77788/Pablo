@@ -854,7 +854,7 @@ async def _run_completion(persona: dict, messages: list[dict]) -> tuple[str | No
         prefer_model=persona.get("model") or "")
     info = {"providers": reply.providers, "provider": reply.provider,
             "model": reply.model, "errors": reply.errors,
-            "latency_ms": reply.latency_ms}
+            "latency_ms": reply.latency_ms, "limited": reply.limited}
     return reply.text, info
 
 
@@ -962,6 +962,8 @@ async def generate_reply(persona: dict, products: list[dict], dialog: dict | Non
         if not txt:
             log.warning("bot_sales_persona: generation failed (%s) — fallback",
                         "; ".join(info["errors"])[:300] or "нет провайдеров")
+            # Модель не ответила вовсе: клиента ведут люди (handle_incoming).
+            meta["ai_down"] = "limit" if info.get("limited") else "error"
             return _fallback
         txt, model_actions = parse_actions(txt)
         if isinstance(dialog, dict):
@@ -2012,6 +2014,14 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
     # 3b) Действия модели (служебный блок ответа), сверенные с прайсом.
     model_acts = validate_actions((dialog.get("_ai_actions") if isinstance(dialog, dict)
                                    else None) or {}, products, promos)
+    # ИИ не ответил вовсе (сбой провайдеров или лимит тарифа): клиент не
+    # должен получать «уточню» на каждое сообщение — диалог уходит людям.
+    # Открытый заказ ведёт и без модели разбор по прайсу и телефону: его не
+    # прерываем, владелец всё равно получит заказ.
+    ai_down = None if order_id else (meta or {}).get("ai_down")
+    if ai_down:
+        model_acts["handoff"] = True
+        reply = persona.get("handoff_message") or "Секунду, подключаю специалиста 🙌"
     if model_acts["handoff"] and has_operator and not order_confirmed:
         try:
             await append_turn(pool, dialog["id"], text, reply,
@@ -2023,7 +2033,7 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
             "operator": {"username": persona.get("operator_username"),
                          "chat_id": persona.get("operator_chat_id")},
             "order_id": order_id, "persona_id": pid, "channels": [],
-            "handoff_by": "model",
+            "handoff_by": f"ai_{ai_down}" if ai_down else "model",
         }
     if persona.get("can_take_orders", True) and (model_acts["items"] or model_acts["promo"]):
         order_id = await _apply_model_order(pool, persona, owner_id, bot_id, chat_id,

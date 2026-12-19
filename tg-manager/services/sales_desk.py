@@ -42,6 +42,14 @@ KIND_HEAD = {
 }
 
 
+# Почему продавец сам передал клиента: ИИ не ответил (services/ai_watch).
+AI_DOWN_NOTE = {
+    "ai_error": "⚠️ ИИ сейчас не отвечает, поэтому бот передал клиента вам.",
+    "ai_limit": "⚠️ Лимит ИИ по тарифу на сегодня исчерпан, поэтому бот передал "
+                "клиента вам.",
+}
+
+
 # ── Чистые помощники ─────────────────────────────────────────────────────────
 
 def who(from_user: dict | None, chat_id: int) -> str:
@@ -185,6 +193,7 @@ async def after_persona_turn(pool, http, res: dict, *, owner_id: int, bot_id: in
             await notify_staff(pool, http, owner_id=owner_id, bot_id=bot_id,
                                chat_id=chat_id, kind="handoff", from_user=from_user,
                                text=text, bot_row=bot_row,
+                               summary=AI_DOWN_NOTE.get(res.get("handoff_by") or "", ""),
                                passport=await crm_passport.for_handoff(pool, owner_id, chat_id) or "")
         if res.get("order_confirmed") and res.get("order_id"):
             await notify_staff(pool, http, owner_id=owner_id, bot_id=bot_id,
@@ -332,6 +341,11 @@ async def run_sweep(pool, http) -> dict:
         await mark_reminded(pool, d["id"])
         out["reminded"] += 1 if ok else 0
     out["returned"] = await auto_return_stale(pool)
+    try:
+        from services import ai_watch
+        out["ai_watch"] = await ai_watch.sweep(pool, http)
+    except Exception:
+        log.warning("sales_desk: сторож ИИ не отработал", exc_info=True)
     try:
         from services import sales_curator
         out["curator"] = await sales_curator.notify_owners(pool, http)
