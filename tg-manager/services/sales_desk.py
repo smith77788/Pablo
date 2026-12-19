@@ -94,8 +94,18 @@ def build_text(kind: str, *, client: str, bot: str, chat_id: int, text: str = ""
     return "\n".join(lines)
 
 
-def markup(bot_id: int, chat_id: int, kind: str) -> dict:
-    """Кнопки уведомления: «В сделку» и, пока диалог у человека, «Вернуть боту»."""
+def order_buttons(order_id: int) -> list[dict]:
+    """Ряд кнопок статуса заказа: клиент узнаёт о смене от бота. ЧИСТАЯ."""
+    from bot.callbacks import SalesOrderCb
+    return [{"text": t, "callback_data": SalesOrderCb(action="st", o=int(order_id),
+                                                      s=st).pack()}
+            for st, t in (("shipping", "🚚 В пути"), ("done", "✅ Выполнен"),
+                          ("cancelled", "✖️ Отменить"))]
+
+
+def markup(bot_id: int, chat_id: int, kind: str, order_id: int | None = None) -> dict:
+    """Кнопки уведомления: «В сделку» и, пока диалог у человека, «Вернуть боту».
+    У заказа — ещё ряд статусов."""
     from bot.callbacks import DealMsgCb, SalesDeskCb
     row = [{"text": "🗂 В сделку",
             "callback_data": DealMsgCb(action="add", b=int(bot_id), u=int(chat_id)).pack()}]
@@ -107,7 +117,10 @@ def markup(bot_id: int, chat_id: int, kind: str) -> dict:
         row.append({"text": "🙋 Взять диалог",
                     "callback_data": SalesDeskCb(action="take", b=int(bot_id),
                                                  u=int(chat_id)).pack()})
-    return {"inline_keyboard": [row]}
+    rows = [row]
+    if kind == "order" and order_id:
+        rows.append(order_buttons(order_id))
+    return {"inline_keyboard": rows}
 
 
 # ── Доставка ─────────────────────────────────────────────────────────────────
@@ -124,6 +137,7 @@ async def notify_staff(pool, http, *, owner_id: int, bot_id: int, chat_id: int,
                        kind: str, from_user: dict | None = None, text: str = "",
                        summary: str = "", bot_row: dict | None = None,
                        assigned_user_id: int | None = None,
+                       order_id: int | None = None,
                        passport: str = "") -> int:
     """Уведомление людям в главного бота + запись в релей. Возвращает, скольким дошло.
 
@@ -147,7 +161,8 @@ async def notify_staff(pool, http, *, owner_id: int, bot_id: int, chat_id: int,
         try:
             data = await bot_api._call(http, token, "sendMessage", chat_id=int(person),
                                        text=body, parse_mode="HTML",
-                                       reply_markup=markup(bot_id, chat_id, kind))
+                                       reply_markup=markup(bot_id, chat_id, kind,
+                                                           order_id))
         except Exception:
             log.warning("sales_desk: уведомление не отправлено person=%s", person)
             continue
@@ -198,7 +213,8 @@ async def after_persona_turn(pool, http, res: dict, *, owner_id: int, bot_id: in
         if res.get("order_confirmed") and res.get("order_id"):
             await notify_staff(pool, http, owner_id=owner_id, bot_id=bot_id,
                                chat_id=chat_id, kind="order", from_user=from_user,
-                               summary=res.get("order_summary") or "", bot_row=bot_row)
+                               summary=res.get("order_summary") or "", bot_row=bot_row,
+                               order_id=int(res["order_id"]))
             await order_to_crm(pool, owner_id, int(res["order_id"]))
     except Exception:
         log.warning("sales_desk: ход продавца не дошёл до людей bot=%s", bot_id,
@@ -220,6 +236,13 @@ async def mark_handed_off(pool, bot_id: int, chat_id: int) -> None:
 # Действовать с диалогом может владелец бота или человек из его команды.
 _CAN_ACT = ("(mb.added_by=$1 OR EXISTS (SELECT 1 FROM sales_team t "
             "WHERE t.owner_id=mb.added_by AND t.user_id=$1))")
+
+
+async def can_act(pool, actor_id: int, bot_id: int) -> bool:
+    """Владелец бота или человек из его команды продаж."""
+    return bool(await pool.fetchval(
+        "SELECT 1 FROM managed_bots mb WHERE mb.bot_id=$2 AND " + _CAN_ACT,
+        int(actor_id), int(bot_id)))
 
 
 async def return_to_bot(pool, actor_id: int, bot_id: int, chat_id: int) -> bool:
