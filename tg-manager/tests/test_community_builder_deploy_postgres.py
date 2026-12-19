@@ -130,6 +130,10 @@ class FakeForum:
             return {"message_id": mid}
         raise AssertionError(f"неожиданный метод {method}")
 
+    async def publish_once(self, method, **params):
+        message = await self.call(method, **params)
+        return {**message, "chat": {"id": CHAT}, "message_thread_id": params.get("message_thread_id")}
+
     async def set_chat_photo(self, chat_id, photo):
         self.calls.append("setChatPhoto")
         assert photo[:4] == b"\x89PNG"

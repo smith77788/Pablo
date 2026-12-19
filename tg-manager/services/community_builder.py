@@ -475,6 +475,33 @@ class BotApiTelegram:
         raise TgError(str(data.get("description") or "ошибка Telegram"),
                       int(data.get("error_code") or 0), bot_api.retry_after_of(data))
 
+    async def publish_once(self, method: str, **params: Any) -> Any:
+        """One material publication attempt; transport failure is not rejection."""
+        import asyncio
+        import aiohttp
+        from services import bot_api
+
+        if method not in ("sendMessage", "sendPoll"):
+            raise ValueError("Unsupported material send")
+        try:
+            async with bot_api._sem():
+                async with self._session.post(
+                    bot_api.api_url(self._token, method),
+                    json={k: v for k, v in params.items() if v is not None},
+                    timeout=aiohttp.ClientTimeout(total=15),
+                    allow_redirects=False,
+                ) as response:
+                    status = response.status
+                    data = await response.json(content_type=None)
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError):
+            raise TgError("Ответ Telegram не подтверждён") from None
+        if isinstance(data, dict) and 200 <= status < 300 and data.get("ok") is True:
+            return data.get("result")
+        if (isinstance(data, dict) and data.get("ok") is False
+                and status in (400, 401, 403, 404, 429) and data.get("error_code") == status):
+            raise TgError(str(data.get("description") or "Telegram отклонил запрос"), status)
+        raise TgError("Ответ Telegram не подтверждён")
+
     async def set_chat_photo(self, chat_id: int, photo: bytes) -> None:
         import aiohttp
         from services import bot_api
@@ -1024,8 +1051,63 @@ async def _run_order_event(pool: asyncpg.Pool, tg, com: dict[str, Any], event_id
     return {"status": "done" if ok else "failed", "summary": summary, "ok": ok, "failed": failed}
 
 
+def _publication_unconfirmed(summary: str) -> dict[str, Any]:
+    return {"status": "partial", "summary": summary, "ok": 0, "failed": 0,
+            "total": 1, "delivery_unconfirmed": True}
+
+
+async def _prior_material_receipt(pool, table: str, obj_id: int, community_id: int) -> dict[str, Any]:
+    try:
+        mid = await pool.fetchval(
+            f"SELECT tg_message_id FROM {table} WHERE id=$1 AND community_id=$2", obj_id, community_id)
+    except Exception:
+        mid = None
+    if type(mid) is int and mid > 0:
+        return {"status": "done", "summary": "Публикация уже подтверждена; повтор не отправлен",
+                "ok": 0, "skipped": 1, "total": 1}
+    return _publication_unconfirmed(
+        "Новая отправка не выполнена: предыдущая публикация не подтверждена или материал недоступен.")
+
+
+async def _save_material_receipt(pool, *, op_id: int | None, owner_id: int, community_id: int,
+                                 table: str, target: str, obj_id: int, chat_id: int,
+                                 thread_id: int | None, message_id: int, title: str) -> None:
+    from services.operation_evidence import safe_diagnostic_text
+
+    # table and target are internal allowlisted values from run_publish.
+    claim = "tg_message_id=-1" if target == "kb" else "status='published' AND tg_message_id IS NULL"
+    sql = f"UPDATE {table} SET tg_message_id=$2 WHERE id=$1 AND community_id=$3 AND {claim}"
+    if op_id is None:  # Direct internal callers have no operation journal.
+        if await pool.execute(sql, obj_id, message_id, community_id) != "UPDATE 1":
+            raise RuntimeError("Material receipt row changed")
+        return
+
+    async with pool.acquire() as connection:
+        async with connection.transaction():
+            owned = await connection.fetchval(
+                """SELECT id FROM operation_queue WHERE id=$1 AND owner_id=$2
+                   AND op_type='community_publish' AND status IN ('running','cancelled')
+                   AND NOT journal_pruned AND params->>'community_id'=$3
+                   AND params->>'target'=$4 AND params->>'id'=$5 FOR SHARE""",
+                op_id, owner_id, str(community_id), target, str(obj_id),
+            )
+            if owned is None or await connection.execute(sql, obj_id, message_id, community_id) != "UPDATE 1":
+                raise RuntimeError("Publication receipt identity changed")
+            note = (f"Telegram подтвердил публикацию · бот сообщества · чат {chat_id}"
+                    + (f" · тема {thread_id}" if thread_id else "")
+                    + f" · сообщение {message_id}")
+            safe_title = safe_diagnostic_text(title, clip=80)
+            if safe_title:
+                note += f" · «{safe_title}»"
+            if await connection.execute(
+                """INSERT INTO operation_log(op_id,step_num,target,status,message)
+                   VALUES($1,1,$2,'ok',$3)""", op_id, f"{target}:{obj_id}", note,
+            ) != "INSERT 0 1":
+                raise RuntimeError("Publication journal acknowledgement missing")
+
+
 async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str, Any],
-                      hooks: Hooks) -> dict[str, Any]:
+                      hooks: Hooks, op_id: int | None = None) -> dict[str, Any]:
     """Публикация одного материала в раздел сообщества.
 
     Отметка «опубликовано» ставится ДО отправки условным UPDATE: не прошла —
@@ -1049,12 +1131,25 @@ async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str
         return await _run_intro(pool, tg, com, obj_id)
     if target == "order_event":
         return await _run_order_event(pool, tg, com, obj_id)
+    if op_id is not None and target in ("draft", "listing", "event", "kb"):
+        try:
+            admissible = await pool.fetchval(
+                """SELECT id FROM operation_queue WHERE id=$1 AND owner_id=$2
+                   AND op_type='community_publish' AND status='running'
+                   AND NOT journal_pruned AND params->>'community_id'=$3
+                   AND params->>'target'=$4 AND params->>'id'=$5""",
+                op_id, owner_id, str(community_id), target, str(obj_id),
+            )
+        except Exception:
+            admissible = None
+        if admissible is None:
+            return _publication_unconfirmed("Операция публикации не подтверждена. Отправка не выполнена.")
     if target == "draft":
         row = await pool.fetchrow(
             "UPDATE cb_ai_drafts SET status='published', published_at=now(), error='' WHERE id=$1 "
             "AND community_id=$2 AND status IN ('approved','scheduled') RETURNING *", obj_id, community_id)
         if not row:
-            return {"status": "done", "summary": "Материал уже опубликован или отозван", "ok": 0, "skipped": 1}
+            return await _prior_material_receipt(pool, "cb_ai_drafts", obj_id, community_id)
         text = (f"{row['title']}\n\n{row['body']}" if row["title"] and not row["body"].startswith(row["title"])
                 else row["body"])
         found, tid = await _publish_thread(pool, community_id, cfg, row["section_key"])
@@ -1066,7 +1161,7 @@ async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str
                (SELECT verified FROM cb_members m WHERE m.community_id=l.community_id
                   AND m.tg_user_id=l.author_user_id) AS author_verified""", obj_id, community_id)
         if not row:
-            return {"status": "done", "summary": "Публикация уже вышла или не одобрена", "ok": 0, "skipped": 1}
+            return await _prior_material_receipt(pool, "cb_listings", obj_id, community_id)
         text = soc.listing_text(dict(row), verified=bool(row["author_verified"]))
         found, tid = await _publish_thread(pool, community_id, cfg,
                                            soc.section_for_listing(cfg, row["kind"]) or "")
@@ -1076,7 +1171,7 @@ async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str
             "UPDATE cb_events SET status='published' WHERE id=$1 AND community_id=$2 "
             "AND status IN ('draft','scheduled','failed') RETURNING *", obj_id, community_id)
         if not row:
-            return {"status": "done", "summary": "Уже опубликовано", "ok": 0, "skipped": 1}
+            return await _prior_material_receipt(pool, "cb_events", obj_id, community_id)
         text = soc.event_text(dict(row))
         found, tid = await _publish_thread(pool, community_id, cfg, row["section_key"])
         table, what = "cb_events", f"«{row['title'][:60]}»"
@@ -1085,7 +1180,7 @@ async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str
             "UPDATE cb_kb_articles SET tg_message_id=-1 WHERE id=$1 AND community_id=$2 "
             "AND tg_message_id IS NULL RETURNING *", obj_id, community_id)
         if not row:
-            return {"status": "done", "summary": "Материал уже опубликован", "ok": 0, "skipped": 1}
+            return await _prior_material_receipt(pool, "cb_kb_articles", obj_id, community_id)
         text = f"🧠 {row['title']}\n\n{row['body']}"[:ct.MAX_MESSAGE]
         found, tid = await _publish_thread(pool, community_id, cfg, row["section_key"] or "kb")
         table, what = "cb_kb_articles", f"«{row['title'][:60]}»"
@@ -1110,20 +1205,40 @@ async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str
     base: dict[str, Any] = {"chat_id": chat_id}
     if tid:
         base["message_thread_id"] = tid
+    sender = tg.publish_once
     try:
         if target == "event" and row["kind"] == "poll":
             opts = row["options"]
             opts = json.loads(opts) if isinstance(opts, str) else list(opts or [])
-            msg = await _tg(tg, hooks, "sendPoll", **base, question=row["title"][:300],
+            msg = await sender("sendPoll", **base, question=row["title"][:300],
                             options=[{"text": o[:100]} for o in opts[:10]], is_anonymous=False)
         else:
-            msg = await _tg(tg, hooks, "sendMessage", **base, text=text[:ct.MAX_MESSAGE],
+            msg = await sender("sendMessage", **base, text=text[:ct.MAX_MESSAGE],
                             link_preview_options={"is_disabled": True})
     except TgError as e:
-        return await _fail(describe_tg_error(e.description))
-    mid = int(msg["message_id"])
-    await pool.execute(f"UPDATE {table} SET tg_message_id=$2 WHERE id=$1", obj_id, mid)
-    await hooks.progress(1)
+        if e.code in (400, 401, 403, 404, 429):
+            return await _fail(describe_tg_error(e.description))
+        return _publication_unconfirmed("Telegram не подтвердил отправку. Повтор не выполнен.")
+    except Exception:
+        return _publication_unconfirmed("Ответ об отправке не получен. Повтор не выполнен.")
+    mid = msg.get("message_id") if isinstance(msg, dict) else None
+    chat = msg.get("chat") if isinstance(msg, dict) else None
+    if (type(mid) is not int or mid <= 0 or not isinstance(chat, dict) or chat.get("id") != chat_id
+            or (tid and msg.get("message_thread_id") != tid)):
+        return _publication_unconfirmed("Telegram не подтвердил сообщение в нужном чате или теме. Повтор не выполнен.")
+    try:
+        await _save_material_receipt(
+            pool, op_id=op_id, owner_id=owner_id, community_id=community_id,
+            table=table, target=target, obj_id=obj_id, chat_id=chat_id, thread_id=tid, message_id=mid, title=row["title"],
+        )
+    except Exception:
+        return _publication_unconfirmed(
+            "Telegram принял сообщение, но сохранение квитанции не подтверждено. Повтор не выполнен.")
+    try:
+        await hooks.progress(1)
+    except Exception:
+        # The acknowledged target journal is the durable source of coverage.
+        pass
     return {"status": "done", "summary": f"📣 Опубликовано {what}", "ok": 1, "message_id": mid}
 
 

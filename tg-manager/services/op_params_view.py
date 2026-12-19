@@ -205,6 +205,20 @@ def describe(op_type: str | None, params: Any,
     """
     if not isinstance(params, dict):
         return []
+    if op_type == "community_publish":
+        out = []
+        kinds = {"draft": "черновик", "listing": "объявление", "event": "событие",
+                 "kb": "статья базы знаний", "intro": "знакомство", "order_event": "событие заказа"}
+        target = params.get("target")
+        if isinstance(target, str) and target in kinds:
+            out.append({"label": "Материал", "value": kinds[target]})
+        for key, label in (("community_id", "Сообщество"), ("id", "ID материала")):
+            value = params.get(key)
+            if ((type(value) is int and 0 < value <= 2**63-1)
+                    or (isinstance(value, str) and len(value) <= 19 and value.isascii()
+                        and value.isdecimal() and 0 < int(value) <= 2**63-1)):
+                out.append({"label": label, "value": str(int(value))})
+        return out
     out: list[dict] = []
     seen_labels: set[str] = set()
     project_id = params.get("project_id")

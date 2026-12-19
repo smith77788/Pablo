@@ -95,6 +95,8 @@ def header(d: dict, params: dict) -> dict:
 # ── Исполнители: выбрано / допущено / реально участвовало ────────────────────
 
 def admission(d: dict) -> dict | None:
+    if d.get("publication_uses_bot"):
+        return {"text": "Публикация идёт через основного бота Infragram, не через аккаунты флота."}
     ex = [e for e in (d.get("executors") or []) if isinstance(e, dict)]
     if not ex:
         return None
@@ -343,7 +345,10 @@ def outcome(d: dict, *, executor_result: object = None) -> dict | None:
     if lc == "stopped":
         lines.append("Остановлена владельцем; исполнитель подтвердил остановку.")
     nxt = None
-    if s.get("needs_check"):
+    if d.get("publication_unconfirmed"):
+        lines.insert(0, "Публикация не подтверждена журналом. Счётчик очереди не означает доставку.")
+        nxt = "Прежде чем повторять, проверьте, есть ли сообщение в сообществе."
+    elif s.get("needs_check"):
         nxt = "Сначала сверьте цели с неподтверждённым исходом, потом решайте о повторе."
     elif s.get("failed") and d.get("retry_targets_ok"):
         nxt = "Можно повторить только упавшие цели — уже выполненные не повторятся."

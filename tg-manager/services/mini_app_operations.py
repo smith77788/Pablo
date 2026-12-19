@@ -311,6 +311,12 @@ def setup_routes(app: web.Application, pool) -> None:
                   AND NOT EXISTS (SELECT 1 FROM operation_log l WHERE l.op_id=oq.id))
             ELSE FALSE END AS farm_no_action_receipt"""
         _cols = f"""oq.id, oq.op_type, oq.status, oq.label, oq.total_items, oq.done_items,
+                          CASE WHEN oq.op_type='community_publish' AND oq.status IN ('done','partial')
+                            AND oq.params->>'target' IN ('draft','listing','event','kb')
+                          THEN (oq.journal_pruned OR NOT EXISTS (
+                              SELECT 1 FROM operation_log l WHERE l.op_id=oq.id AND l.status='ok'
+                              AND l.target=(oq.params->>'target') || ':' || (oq.params->>'id')))
+                          ELSE false END AS publication_unconfirmed,
                           {farm_no_action_receipt},
                           {op_status.sql_lifecycle("oq.")} AS lifecycle,
                           {op_status.sql_error_reason("oq.")} AS error_msg,
@@ -596,7 +602,7 @@ def setup_routes(app: web.Application, pool) -> None:
         # рядом не было — совет уходил в пустоту.
         _res_raw = d.pop("_result", None)
         _prm_raw = d.pop("_params", None)
-        _res = {}
+        _res, _prm = {}, {}
         try:
             import json as _json_qa
             from services import op_quick_actions as _qa
@@ -723,6 +729,13 @@ def setup_routes(app: web.Application, pool) -> None:
         # целям. Реестр типов — в движке, экран его не угадывает.
         d["retry_targets_ok"] = has_evidence and _obus.supports_retry_failed(str(d.get("op_type") or ""))
         _apply_operation_journal(d, _journal, op_id)
+        if (d.get("op_type") == "community_publish" and isinstance(_prm, dict)
+                and _prm.get("target") in ("draft", "listing", "event", "kb")):
+            d["publication_uses_bot"] = True
+            if (d.get("status") in ("done", "partial")
+                    and not any(x.get("key") == "done" and x.get("n", 0) > 0
+                                for x in (d.get("targets") or {}).get("states", []))):
+                d["publication_unconfirmed"] = True
         if (not pruned and d.get("op_type") == "global_presence_channel"
                 and d.get("lifecycle") == "stopped"):
             # The cancellation payload reports only the last run. Report
