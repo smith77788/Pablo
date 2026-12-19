@@ -69,16 +69,27 @@ def clean(data: dict) -> tuple[dict, Optional[str]]:
     return out, None
 
 
+_SAVE_SQL = """
+UPDATE crm_settings SET
+    reply_target_min     = CASE WHEN $2 THEN $3::int ELSE reply_target_min END,
+    minute_cost          = CASE WHEN $4 THEN $5::numeric ELSE minute_cost END,
+    minute_cost_currency = CASE WHEN $6 THEN $7::text ELSE minute_cost_currency END,
+    minutes_per_reply    = CASE WHEN $8 THEN $9::numeric ELSE minutes_per_reply END,
+    updated_at = NOW()
+WHERE owner_id = $1
+"""
+
+
 async def save(pool, owner_id: int, values: dict) -> dict:
-    cols = [k for k in ("reply_target_min", "minute_cost", "minute_cost_currency", "minutes_per_reply")
-            if k in values]
-    if cols:
-        args = [int(owner_id)] + [values[k] for k in cols]
-        sets = ", ".join(f"{k} = EXCLUDED.{k}" for k in cols)
+    cols = ("reply_target_min", "minute_cost", "minute_cost_currency", "minutes_per_reply")
+    if any(k in values for k in cols):
         await pool.execute(
-            f"INSERT INTO crm_settings (owner_id, {', '.join(cols)}) "
-            f"VALUES ($1, {', '.join(f'${i + 2}' for i in range(len(cols)))}) "
-            f"ON CONFLICT (owner_id) DO UPDATE SET {sets}, updated_at = NOW()", *args)
+            "INSERT INTO crm_settings (owner_id) VALUES ($1) ON CONFLICT (owner_id) DO NOTHING",
+            int(owner_id))
+        args = [int(owner_id)]
+        for k in cols:
+            args += [k in values, values.get(k)]
+        await pool.execute(_SAVE_SQL, *args)
     if "morning_plan" in values:
         from services.crm_morning_plan import set_enabled
         await set_enabled(pool, owner_id, values["morning_plan"])
