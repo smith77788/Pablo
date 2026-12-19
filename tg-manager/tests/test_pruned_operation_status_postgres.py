@@ -52,6 +52,11 @@ async def test_pruned_journal_cannot_replace_the_saved_outcome(
             assert healthy["last_event"]["message"] == "residual row"
             assert healthy["executors"][0]["outcome"]["ok"] == 1
 
+            healthy_log = await client.get(path + "/log", headers=own)
+            assert healthy_log.status == 200 and (await healthy_log.json())["total"] == 1
+            healthy_export = await client.get(path + "/log.csv", headers=own)
+            assert healthy_export.status == 200 and "residual row" in await healthy_export.text()
+
             # The maintenance marker commits before a batch delete; test both
             # sides of that boundary with the same saved operation.
             await conn.execute("UPDATE operation_queue SET journal_pruned=TRUE WHERE id=$1", op_id)
@@ -80,6 +85,71 @@ async def test_pruned_journal_cannot_replace_the_saved_outcome(
             if stopped:
                 assert any("исполнитель подтвердил остановку" in line for line in lines)
             assert (await client.get(path)).status == 401
+            for suffix in ("/log", "/log?status=ok", "/log?q=residual"):
+                resp = await client.get(path + suffix, headers=own)
+                journal = await resp.json()
+                assert resp.status == 200 and journal["journal_pruned"] is True
+                assert journal["logs"] == []
+                assert journal["counts"] == {} and journal["outcomes"] == []
+                assert journal["total"] == 0 and journal["page"]["has_more"] is False
+            for suffix in ("/log.csv", "/log.csv?status=error"):
+                exported = await client.get(path + suffix, headers=own)
+                assert exported.status == 410
+                assert "Срок хранения" in (await exported.json())["error"]
+                assert "Content-Disposition" not in exported.headers
+                assert (await client.get(path + suffix, headers=foreign)).status == 404
+            assert (await client.get(path + "/log", headers=foreign)).status == 404
+            assert await conn.fetchval(
+                "SELECT count(*) FROM operation_log WHERE op_id=$1", op_id
+            ) == int(residual)
+
+    finally:
+        await conn.close()
+
+
+
+@pytest.mark.asyncio
+async def test_snapshot_and_optional_untouched_count_do_not_mix_across_retention(
+    migrated_local_dsn, monkeypatch
+):
+    secret = "1:synthetic-journal-retention-race"
+    monkeypatch.setattr(mini_app_api, "_bot_token", lambda: secret)
+    auth = {"Authorization": "Bearer " + make_token(OWNER, secret)}
+    conn = await asyncpg.connect(migrated_local_dsn)
+    try:
+        op_id = await conn.fetchval(
+            "INSERT INTO operation_queue(owner_id,op_type,status) "
+            "VALUES($1,'check_accounts_health','done') RETURNING id", OWNER,
+        )
+        await conn.execute(
+            "INSERT INTO operation_log(op_id,step_num,target,status,message) "
+            "VALUES($1,1,'неизменный снимок','ok','синтетический итог')", op_id,
+        )
+        calls = 0
+
+        async def count_after_prune(pool, op, kind):
+            nonlocal calls
+            calls += 1
+            assert (op, kind) == (op_id, "check_accounts_health")
+            await pool.execute("UPDATE operation_queue SET journal_pruned=TRUE WHERE id=$1", op)
+            await pool.execute("DELETE FROM operation_log WHERE op_id=$1", op)
+            return 2
+
+        monkeypatch.setattr(mini_app_operations, "_untouched_count", count_after_prune)
+        app = web.Application()
+        mini_app_operations.setup_routes(app, conn)
+        async with TestClient(TestServer(app)) as client:
+            path = f"/api/miniapp/operation/{op_id}"
+            rsp = await client.get(path + "/log", headers=auth)
+            before = await rsp.json()
+            assert rsp.status == 200 and before["journal_pruned"] is False
+            assert before["counts"] == {"ok": 1}
+            assert [row["target"] for row in before["logs"]] == ["неизменный снимок"]
+            assert not any(row["code"] == "untouched" for row in before["outcomes"])
+            after = await (await client.get(path + "/log", headers=auth)).json()
+            assert after["journal_pruned"] is True and after["logs"] == []
+            assert calls == 1
+            assert (await client.get(path + "/log.csv", headers=auth)).status == 410
     finally:
         await conn.close()
 

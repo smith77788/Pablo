@@ -1126,8 +1126,8 @@ async function spOrders(pid, keep) {
       body.innerHTML = '<div style="text-align:center;color:var(--hint);padding:30px">Заказов пока нет</div>';
       return;
     }
-    const st = { new: '🆕 новый', confirmed: '✅ подтверждён', handoff: '🆘 оператору',
-                 cancelled: '❌ отменён', done: '📦 выполнен' };
+    const st = { new: '🆕 собираем данные', confirmed: '✅ подтверждён', handoff: '🆘 оператору',
+                 shipping: '🚚 в пути', cancelled: '❌ отменён', done: '📦 выполнен' };
     _spOrdersCache = orders;
     // Итог в заголовке — чтобы число было видно ДО прокрутки; «показано N из M»
     // говорит сама кнопка «Показать ещё» внизу списка.
@@ -1152,6 +1152,9 @@ async function spOrders(pid, keep) {
         '<div class="row-name">#' + o.id + ' · ' + who + '</div>' +
         '<div class="row-val">' + (st[o.status] || esc(o.status)) + ' · ' + total + phone + '</div>' +
         itemsLine +
+        ((contact && (contact.name || contact.address))
+          ? '<div class="row-val">' + esc([contact.name, contact.address].filter(Boolean).join(' · ')) + '</div>'
+          : '') +
         '</div></div>';
     }).join('') + moreBtn(orders.length, SP_ORD_TOTAL, 'spOrdersMore()');
   } catch (e) {
