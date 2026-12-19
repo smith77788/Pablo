@@ -292,6 +292,10 @@ class StallWatch:
             self._seen.pop(name, None)
             _m.gauge(STALLED_SECONDS, 0.0, {"service": name})
         for name, task in list(_RUNNING.items()):
+            # An earlier alert can yield while a later service is replaced.
+            # Ignore snapshots that no longer name this exact child.
+            if _RUNNING.get(name) is not task:
+                continue
             if task.done():
                 if _RUNNING.get(name) is task:
                     _RUNNING.pop(name, None)
