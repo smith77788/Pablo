@@ -254,7 +254,10 @@ def merge_messages(fleet=None, vault=None, bots=None, limit: int = 200,
     for r in vault or []:
         items.append({"at": r.get("msg_date"), "direction": r.get("direction") or "in",
                       "text": r.get("text") or "", "source": SRC_VAULT,
-                      "channel": "Хранилище"})
+                      "channel": "Хранилище",
+                      # Стикер или фото без подписи: текста нет, но реплика
+                      # была — сводка по клиенту не должна её терять.
+                      "media": r.get("media_type")})
     for r in bots or []:
         bu = r.get("bot_username")
         for turn in r.get("history") or []:
@@ -385,7 +388,7 @@ async def get_thread(pool, owner_id: int, peer_user_id: int, limit: int = 200) -
             ORDER BY msg_date DESC LIMIT 200""", uid, pid)
     vault = await _safe(pool,
         """SELECT direction, COALESCE(msg_date, created_at) AS msg_date, text_enc,
-                  peer_name, peer_username
+                  peer_name, peer_username, media_type
              FROM vault_messages WHERE owner_id=$1 AND chat_id=$2 AND NOT is_deleted
             ORDER BY COALESCE(msg_date, created_at) DESC LIMIT 200""", uid, pid)
     for r in fleet + vault:
