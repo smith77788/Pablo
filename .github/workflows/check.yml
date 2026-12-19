@@ -1,0 +1,35 @@
+name: check
+
+# scripts/check.sh on every PR: the same command agents' Stop hook runs. No path filter and no `if:` on the job,
+# because a skipped job counts as passed; the full suite stays in tests.yml.
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: check (scripts/check.sh)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CI: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: tg-manager/requirements*.txt
+      - name: scripts/check.sh
+        env:
+          CHECK_BASE: ${{ github.event.pull_request.base.sha || 'origin/claude/telegram-bot-services-xfAh6' }}
+        run: bash scripts/check.sh
