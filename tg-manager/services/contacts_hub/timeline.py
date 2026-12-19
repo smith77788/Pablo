@@ -115,10 +115,10 @@ def build_timeline(history=None, events=None, sources=None, crm=None,
 
 # Заказ бота-продавца: какие статусы — это деньги. «new» и «handoff» — ещё
 # разговор, «cancelled» — не покупка.
-PAID_ORDER_STATUSES = ("confirmed", "done")
+PAID_ORDER_STATUSES = ("confirmed", "shipping", "done")  # shipping — «в пути»
 ORDER_STATUS_LABEL = {
     "new": "новый", "confirmed": "подтверждён", "handoff": "передан человеку",
-    "cancelled": "отменён", "done": "выполнен",
+    "cancelled": "отменён", "done": "выполнен", "shipping": "в пути",
 }
 
 
