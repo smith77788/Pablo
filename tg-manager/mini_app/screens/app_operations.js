@@ -353,15 +353,29 @@ async function opDetAct(kind, id) {
 }
 
 async function opDetStopAccounts(opId) {
-  const ids = Array.from(document.querySelectorAll('#opdetExec .opdet-ex:checked')).map(x => Number(x.value)).filter(Boolean);
+  const panel = document.getElementById('opdetExec'), scope = OPDET_SCREEN?.stopScope;
+  const run = OPDET_RUN, rev = STACK_REV;
+  const current = () => !!scope?.token && !!scope.proof && scope.proof === _deviceProof && scope === _editorAuth()
+    && rev === STACK_REV && _opDetailCurrent(run) && String(OPLOG_ID) === String(opId)
+    && panel?.isConnected && !panel.closest('[hidden]') && !document.hidden;
+  if (!current() || panel.dataset.stopPending) return;
+  const selected = () => Array.from(panel.querySelectorAll('.opdet-ex:checked'),
+    input => Number(input.value)).filter(id => Number.isSafeInteger(id) && id > 0);
+  const ids = selected();
   if (!ids.length) { toast('Отметьте аккаунты, которые снять'); return; }
-  if (!(await askConfirm('Снять с операции аккаунтов: ' + ids.length + '? Они перестанут на неё работать, операция пойдёт дальше без них.'))) return;
+  const active = () => current() && selected().join() === ids.join();
+  panel.dataset.stopPending = '1';
   try {
+    if (!(await askConfirm('Снять аккаунты ('+ids.length+')? Если снять всех, операция остановится.')) || !active()) return;
     const d = await api('/api/miniapp/operation/' + opId + '/stop_accounts',
-                        {method:'POST', body: JSON.stringify({account_ids: ids})});
-    toast(d && d.message ? d.message : 'Аккаунты сняты с операции');
-  } catch(e) { toast('⚠️ ' + errRu(e, 'Не удалось снять аккаунты')); return; }
-  if (String(OPLOG_ID) === String(opId)) { try { await openOpDetail(opId); } catch(_) {} }
+      {method:'POST', body: JSON.stringify({account_ids:ids}), editorScope:scope, editorActive:active, noAuthReplay:true});
+    if (!active()) return;
+    if (d?.ok !== true) { toast('Снятие аккаунтов не подтверждено. Обновите карточку.'); return; }
+    toast(d.message || 'Аккаунты сняты с операции');
+    try { await openOpDetail(opId); } catch(_) {}
+  } catch(e) {
+    if (active()) toast('⚠️ ' + errRu(e, 'Не удалось снять аккаунты'));
+  } finally { delete panel.dataset.stopPending; }
 }
 
 // ── Лог операции: кто именно и почему ───────────────────────────
