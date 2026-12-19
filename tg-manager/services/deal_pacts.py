@@ -404,7 +404,7 @@ async def on_client_button(pool, http, token: str, bot_id: int, chat_id: int, da
     reply = ("✅ Отлично, договорённость зафиксирована с обеих сторон." if ok
              else "Понял, передаю менеджеру — он уточнит детали.")
     await bot_api.send_message(http, token, int(chat_id), reply)
-    await sales_desk.notify_owner(
+    await sales_desk.notify_staff(
         pool, http, owner_id=int(p["owner_id"]), bot_id=int(bot_id), chat_id=int(chat_id),
         kind="pact" if ok else "message",
         summary=("Клиент подтвердил: " if ok else "Клиент пишет, что не так: ") + summary(p))
