@@ -235,7 +235,7 @@ async function loadCrmClientDeal(state) {
   try {
     const d = await api('/api/miniapp/uch/contacts/'+state.id+'/crm');
     if (state !== crmClient) return;
-    state.deal = {crm: d.crm || null, activity: d.activity || []};
+    state.deal = {crm: d.crm || null, activity: d.activity || [], currency: d.currency_default || null};
   } catch (e) {
     if (state !== crmClient) return;
     state.dealError = errRu(e);
@@ -255,7 +255,7 @@ function crmPaintDeal(state) {
 function crmDealHtml(deal) {
   const crm = deal.crm;
   const stage = crm && crm.stage;
-  const cur = (crm && crm.currency) || 'RUB';
+  const cur = (crm && crm.currency) || deal.currency || 'RUB';
   const curOpts = (typeof CRM_CURRENCIES !== 'undefined' ? CRM_CURRENCIES : ['RUB','USD','EUR','UAH'])
     .map(c => `<option value="${esc(c)}"${c===cur?' selected':''}>${esc(c)}</option>`).join('');
   const rem = crm && crm.next_reminder_at ? new Date(crm.next_reminder_at) : null;
@@ -378,10 +378,13 @@ function renderCRMStageBar() {
   if (!bar) return;
   const n = key => {
     if (!CRM_STAGE_COUNTS) return '';
-    const v = key === '*' ? Object.values(CRM_STAGE_COUNTS).reduce((a, b) => a + b, 0) : CRM_STAGE_COUNTS[key];
+    const v = key === '*' ? Object.entries(CRM_STAGE_COUNTS).filter(([k]) => k !== '__due').reduce((a, [, b]) => a + b, 0)
+      : key === 'due' ? CRM_STAGE_COUNTS.__due : CRM_STAGE_COUNTS[key];
     return v == null ? '' : ' ' + num(v);
   };
-  bar.innerHTML = [['', 'Все'], ['*', 'В воронке'], ...CRM_CARD_STAGES].map(([key, label]) =>
+  const due = CRM_STAGE_COUNTS && CRM_STAGE_COUNTS.__due;
+  const chips = [['', 'Все'], ['*', 'В воронке'], ...(due || CRM_STAGE === 'due' ? [['due', '⏰ Просрочено']] : []), ...CRM_CARD_STAGES];
+  bar.innerHTML = chips.map(([key, label]) =>
     `<button type="button" class="btn btn-s" style="white-space:nowrap;${CRM_STAGE===key?'background:var(--btn-solid);color:var(--btn-text);border-color:var(--btn-solid)':''}"
       aria-pressed="${CRM_STAGE===key}" onclick="setCRMStage('${key}')">${esc(label + (key ? n(key) : ''))}</button>`).join('');
 }
@@ -391,13 +394,14 @@ async function refreshCRMStageCounts() {
     const d = await api('/api/miniapp/uch/crm/pipeline');
     const by = {};
     (d.stages || []).forEach(s => { by[s.stage] = Number(s.count || 0); });
+    by.__due = Number(d.overdue_now || 0);
     CRM_STAGE_COUNTS = by;
   } catch (e) { return; }   // числа — подсказка у чипов, а не сам фильтр
   renderCRMStageBar();
 }
 
 function setCRMStage(key) {
-  if (key !== '' && key !== '*' && !CRM_CARD_STAGES.some(([k]) => k === key)) return;
+  if (key !== '' && key !== '*' && key !== 'due' && !CRM_CARD_STAGES.some(([k]) => k === key)) return;
   clearTimeout(_crmTimer);
   CRM_STAGE = key;
   renderCRMStageBar();
@@ -409,4 +413,27 @@ function setCRMSort(v) {
   clearTimeout(_crmTimer);
   CRM_SORT = v;
   loadCRM(false);
+}
+
+// Срез «Клиентов» в параметры запроса — один разбор на список и на выгрузку:
+// «вижу одно, выгружаю другое» появилось бы на первой же правке фильтра.
+// stageKey — имя параметра этапа: у списка 'stage', у выгрузки 'crm_stage'.
+function crmSliceParams(query, stageKey) {
+  if (CRM_STAGE === '*') query.set('in_crm', '1');
+  else if (CRM_STAGE === 'due') query.set('due', '1');
+  else if (CRM_STAGE) query.set(stageKey, CRM_STAGE);
+  return query;
+}
+
+// Выгрузка в таблицу ровно того среза клиентов, что на экране: этап, поиск,
+// тег. В файле есть колонки сделки (этап, сумма, валюта, напоминание).
+async function exportCRMSlice() {
+  const query = crmSliceParams(new URLSearchParams(), 'crm_stage');
+  if (CRM_QUERY) query.set('search', CRM_QUERY);
+  if (CRM_TAG) query.set('tag', CRM_TAG);
+  if (typeof UCH_EXPORT_CAP !== 'undefined' && CRM_TOTAL > UCH_EXPORT_CAP) {
+    toast('⚠️ В срезе ' + num(CRM_TOTAL) + ' клиентов, за раз выгружается ' + num(UCH_EXPORT_CAP) + '. Сузьте фильтр.');
+    return;
+  }
+  await openTicketLink('/api/miniapp/uch/export/csv?' + query.toString());
 }

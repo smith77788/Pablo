@@ -221,3 +221,55 @@ def test_slices_and_orders_on_postgres(pool):
 
     stats = _run(repo.get_contact_stats(pool, OWNER))
     assert stats["total"] == 3
+
+
+# ── Вторая пачка: просрочка, валюта владельца, выгрузка со сделкой ───────────
+
+def test_due_slice_matches_the_overdue_count():
+    from services.contacts_hub import crm_engine
+    from services.contacts_hub import repository as repo
+    where, _, _ = repo._segment_where(7, {"crm_due": True})
+    assert "next_reminder_at < NOW()" in where
+    src = (ROOT / "services/contacts_hub/crm_engine.py").read_text(encoding="utf-8")
+    body = src[src.index("async def count_crm_overdue"):src.index("async def pipeline")]
+    assert "next_reminder_at < NOW()" in body, "чип и срез «Просрочено» считают по-разному"
+    assert "overdue_now" in src
+    assert crm_engine  # импорт модуля не падает
+
+
+def test_new_deal_takes_owner_currency(monkeypatch):
+    from services import owner_currency
+    from services.contacts_hub import crm_engine
+
+    async def _settings(_pool, _owner):
+        return {"currency": "UAH", "manual_rates": {}}
+    monkeypatch.setattr(owner_currency, "get_settings", _settings)
+
+    class P(_Pool):
+        async def fetchval(self, q, *a):
+            return 1
+    pool = P()
+    asyncio.run(crm_engine.upsert_crm(pool, 7, str(uuid.uuid4()), {"stage": "lead"}))
+    ins = [a for kind, q, a in pool.calls if kind == "execute" and "INSERT INTO contact_crm" in q]
+    assert ins and ins[0][4] == "UAH", "новая сделка снова в долларах"
+
+
+def test_export_carries_the_deal():
+    from services.contacts_hub import export_engine as ex
+    row = {"id": "1", "first_name": "Анна", "crm_stage": "won", "crm_deal_value": 900.0,
+           "crm_currency": "UAH", "crm_next_reminder_at": None}
+    text = ex._csv_text([row])
+    head, line = text.splitlines()[:2]
+    assert head.endswith("CRM Stage,Deal Value,Deal Currency,Next Reminder")
+    assert "Выиграно,900.0,UAH," in line
+    plain = ex._csv_text([{"id": "2", "first_name": "Борис"}]).splitlines()[1]
+    assert plain.endswith(",,,,"), "человек без сделки получил сделку в выгрузке"
+
+
+def test_clients_export_uses_the_same_slice():
+    js = _read("mini_app/screens/crm_clients.js")
+    fn = js[js.index("async function exportCRMSlice"):]
+    assert "crmSliceParams(" in fn and "/api/miniapp/uch/export/csv" in fn
+    html = _read("mini_app/index.html")
+    assert "crmSliceParams(query, 'stage')" in html, "список и выгрузка разбирают срез по-разному"
+    assert 'onclick="exportCRMSlice()"' in html
