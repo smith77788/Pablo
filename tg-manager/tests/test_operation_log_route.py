@@ -31,6 +31,9 @@ def test_operation_log_handler_scopes_by_owner():
     assert "operation_queue WHERE id=$1 AND owner_id=$2" in body, (
         "operation_log должен проверять владение операцией по owner_id"
     )
-    assert re.search(r"FROM operation_log\s+WHERE op_id=\(SELECT id FROM owned\)", body), (
-        "страница и счётчики должны читать журнал только для операции владельца"
+    assert re.search(
+        r"FROM operation_log\s+WHERE op_id=\(SELECT id FROM owned WHERE journal_pruned IS NOT TRUE\)",
+        body,
+    ), (
+        "страница и счётчики должны читать только сохранённый журнал операции владельца"
     )
