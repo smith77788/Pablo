@@ -5653,16 +5653,7 @@ textarea.ff-control{resize:vertical}
     <div style="padding:8px 16px 4px">
       <input type="text" id="crmSearch" placeholder="🔍 Поиск по имени, нику, телефону…" style="width:100%;background:var(--bg3);border:1px solid var(--border-input);border-radius:var(--radius);padding:10px 13px;font-size:var(--fs-lg);color:var(--text);outline:none" oninput="filterCRM(this.value)">
     </div>
-    <div id="crmStageBar" role="group" aria-label="Этап воронки" style="display:flex;gap:6px;padding:4px 16px 4px;overflow-x:auto;flex-wrap:nowrap;-webkit-overflow-scrolling:touch"></div>
-    <div style="display:flex;align-items:center;gap:8px;padding:4px 16px">
-      <label for="crmSort" style="font-size:var(--fs-sm);color:var(--hint);white-space:nowrap">Порядок</label>
-      <select id="crmSort" class="inp" style="flex:1;min-width:0" onchange="setCRMSort(this.value)">
-        <option value="new">Сначала новые</option>
-        <option value="reminder">Ближайшее напоминание</option>
-        <option value="touched">Последнее касание</option>
-      </select>
-      <button type="button" class="btn btn-s" style="white-space:nowrap" onclick="exportCRMSlice()">Выгрузить CSV</button>
-    </div>
+    <div id="crmTools"></div>
     <div id="crmTagsBar" style="display:flex;gap:6px;padding:4px 16px 8px;overflow-x:auto;flex-wrap:nowrap;-webkit-overflow-scrolling:touch"></div>
     <div class="lst" id="crmList"><div class="spin-wrap"><div class="spin"></div></div></div>
     <div id="crm-more" style="padding:12px 16px;display:none">
@@ -15007,19 +14998,14 @@ document.getElementById('netbcText').addEventListener('input', function(){
 // ── CRM ────────────────────────────────────────────────
 let CRM_OFFSET = 0, CRM_TOTAL = 0, CRM_QUERY = '', CRM_TAG = '';
 let CRM_LIST_SEQ = 0, CRM_LIST_BUSY = false, CRM_TAGS = null, _crmTimer;
-// Срез воронки: '' — все, '*' — только в воронке, иначе ключ этапа.
-// Порядок: new | reminder | touched.
-let CRM_STAGE = '', CRM_SORT = 'new';
 
 function openCRM() {
   clearTimeout(_crmTimer);
   CRM_QUERY=''; CRM_TAG=''; CRM_TAGS=null;
   push('s-crm');
   document.getElementById('crmSearch').value='';
-  document.getElementById('crmSort').value = CRM_SORT;
   txt('crmTagsBar','');
-  renderCRMStageBar();
-  refreshCRMStageCounts();
+  crmAct('tools');
   loadCRM(false);
 }
 
@@ -15042,8 +15028,7 @@ async function loadCRM(append = false, refreshTags = false) {
     const query = new URLSearchParams({offset:String(offset)});
     if (CRM_QUERY) query.set('q', CRM_QUERY);
     if (CRM_TAG) query.set('tag', CRM_TAG);
-    crmSliceParams(query, 'stage');
-    if (CRM_SORT !== 'new') query.set('sort', CRM_SORT);
+    crmAct('params', query);
     if (CRM_TAGS !== null && (append || CRM_QUERY || CRM_TAG)) query.set('facets', '0');
     const d = await api('/api/miniapp/crm/contacts?'+query);
     if (seq !== CRM_LIST_SEQ) return;
@@ -15060,8 +15045,8 @@ async function loadCRM(append = false, refreshTags = false) {
     }
     const contacts = d.contacts||[];
     if (!contacts.length && !append) {
-      txt('crmList', (CRM_QUERY || CRM_TAG || CRM_STAGE)
-        ? empty('🔍','Клиенты не найдены','Попробуйте другой запрос или сбросьте фильтр.', {label:'Сбросить фильтр', fn:"setCRMStage('');setCRMTag('')"})
+      txt('crmList', (CRM_QUERY || CRM_TAG || crmAct('active'))
+        ? empty('🔍','Клиенты не найдены','Попробуйте другой запрос или сбросьте фильтр.', {label:'Сбросить фильтр', fn:"crmAct('slice','');setCRMTag('')"})
         : empty('👤','Нет контактов','Создайте первый контакт.', {label:'➕ Добавить контакт', fn:'openCrmContactModal()'}));
       return;
     }
@@ -15073,7 +15058,7 @@ async function loadCRM(append = false, refreshTags = false) {
         <span class="li-body" style="min-width:0;text-align:left">
           <span class="li-name" style="display:block;overflow-wrap:anywhere">${esc(name)}${c.username && name!=='@'+c.username?` <span style="color:var(--hint)">@${esc(c.username)}</span>`:''}</span>
           <span class="li-sub" style="display:block;overflow-wrap:anywhere">${c.phone?esc(c.phone)+' · ':''}${tags||'без тегов'}</span>
-          ${c.crm?`<span class="li-sub" style="display:block;overflow-wrap:anywhere;margin-top:2px">${crmRowHtml(c.crm)}</span>`:''}
+          ${c.crm?`<span class="li-sub" style="display:block;overflow-wrap:anywhere;margin-top:2px">${crmAct('row',c.crm)}</span>`:''}
         </span>
         <span aria-hidden="true" style="color:var(--hint)">›</span>
       </button>`;
