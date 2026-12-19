@@ -156,12 +156,9 @@ def test_a_finished_operation_is_never_resurrected():
     pool = _FakePool()
     _finish(pool, {"status": "cancelled"})
 
-    ow = _read("services/op_worker.py")
-    helper = ow[ow.index("async def _finish_cancelled_op"):][:3000]
-    assert "sql_terminal_list" in helper, (
-        "нет защиты от перезаписи терминального статуса")
+    # Assert on the executed UPDATE, not the first N bytes of the helper's source.
     q, _ = _status_write(pool)
-    assert "status='cancelled' OR status NOT IN" in q, (
+    assert f"WHERE id=$2 AND (status='cancelled' OR status NOT IN {op_status.sql_terminal_list()})" in q, (
         "запись обязана щадить уже закрытую операцию и при этом доходить до "
         "строки, которую владелец уже перевёл в 'cancelled'")
 

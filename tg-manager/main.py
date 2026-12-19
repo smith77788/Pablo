@@ -720,6 +720,9 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # «В сделку» у пересланного сообщения клиента — кнопка, не reply.
     from bot.handlers import deal_from_message as deal_msg_handler
     dp.include_router(deal_msg_handler.router)
+    # Пульт продаж: «Вернуть боту» / «Взять диалог» у уведомления о заявке.
+    from bot.handlers import sales_desk as sales_desk_handler
+    dp.include_router(sales_desk_handler.router)
     dp.include_router(relay_handler.router)  # relay last — catches F.reply_to_message
     # admin message handler AFTER relay so FSM handlers take priority
     # Журнал действий админов: каждая кнопка и команда двух админ-роутеров
