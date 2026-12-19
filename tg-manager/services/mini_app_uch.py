@@ -1881,6 +1881,37 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("uch_crm_wish_status uid=%s", uid)
             return _err(_INTERNAL_ERROR, 500)
 
+    async def uch_crm_wish_notify(request: web.Request) -> web.Response:
+        """GET: сколько ждут товар и черновик; POST {item, text}: написать им.
+
+        Только тем, кто сам попросил сообщить, только по нажатию владельца и
+        только через его бота (services/crm_wish_notify)."""
+        uid = _get_uid(request)
+        if not uid: return _err("Unauthorized", 401)
+        try:
+            from services import crm_wish_notify
+            if request.method == 'GET':
+                item = (request.query.get('item') or '').strip()[:200]
+                if not item:
+                    return _err("Не указан товар", 400)
+                return _json_resp(await crm_wish_notify.preview(pool, uid, item))
+            data = await request.json()
+            item = str(data.get('item') or '').strip()[:200]
+            text = str(data.get('text') or '').strip()
+            if not item or not text:
+                return _err("Нужны товар и текст", 400)
+            if len(text) > 2000:
+                return _err("Сообщение длиннее 2000 символов", 400)
+            import aiohttp as _aiohttp
+            async with _aiohttp.ClientSession() as http:
+                return _json_resp(await crm_wish_notify.send(pool, http, uid, item, text))
+        except Exception as exc:
+            _bad = bad_body_response(request, exc)
+            if _bad is not None:
+                return _bad
+            log.exception("uch_crm_wish_notify uid=%s", uid)
+            return _err(_INTERNAL_ERROR, 500)
+
     async def uch_crm_promise_status(request: web.Request) -> web.Response:
         """POST: статус обещания — open (подтвердить), done, cancelled."""
         uid = _get_uid(request)
@@ -2742,6 +2773,8 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/uch/contacts/{contact_id}/crm/promises", uch_crm_promise_add)
     app.router.add_post("/api/miniapp/uch/contacts/{contact_id}/crm/promises/scan", uch_crm_promise_scan)
     app.router.add_post("/api/miniapp/uch/crm/promises/{promise_id}", uch_crm_promise_status)
+    app.router.add_get("/api/miniapp/uch/crm/wish-notify", uch_crm_wish_notify)
+    app.router.add_post("/api/miniapp/uch/crm/wish-notify", uch_crm_wish_notify)
     app.router.add_post("/api/miniapp/uch/crm/wishes/{wish_id}", uch_crm_wish_status)
     app.router.add_get("/api/miniapp/uch/duplicates", uch_duplicates)
     # Тот же путь: GET — что переедет, POST — слить.

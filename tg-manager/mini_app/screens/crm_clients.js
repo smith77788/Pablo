@@ -378,12 +378,32 @@ function crmAct(op, a, b) {
           onclick="crmAct('wish',${Number(w.id)},this)">⋯</button></li>`).join('')}</ul>`;
   }
 
+  // «Появилось»: одно сообщение всем, кто ждёт товар и просил сообщить, через
+  // бота, которому клиент писал (services/crm_wish_notify). Уходит только после
+  // «Отправить» с числом получателей.
+  async function wishTell(item, state) {
+    const u = '/api/miniapp/uch/crm/wish-notify';
+    try {
+      const p = await api(u + '?item=' + encodeURIComponent(item));
+      if (!p.recipients) return toast('Написать некому: эти клиенты не писали вашему боту');
+      const text = await askPrompt('Сообщение для ' + p.recipients + ' — ждут «' + item + '»'
+        + (p.unreachable ? '. Ещё ' + p.unreachable + ' не писали боту' : ''), {multiline: true, value: p.draft});
+      if (!text || !text.trim()) return;
+      if (await askChoice('Отправить ' + p.recipients + ' клиентам?', [{value: '1', label: 'Отправить'}]) !== '1') return;
+      const r = await api(u, {method: 'POST', body: JSON.stringify({item, text})});
+      toast('Отправлено: ' + r.sent + (r.failed ? ', не дошло: ' + r.failed : ''));
+      if (state === crmClient) await deal(state);
+      counts();
+    } catch (e) { toast('⚠️ ' + errRu(e)); }
+  }
+
   async function wish(id, btn) {
     const state = crmClient;
     const w = (state?.deal?.wishes || []).find(x => x.id === id);
     if (!w || state.dealBusy) return;
-    const v = await askChoice(w.item, [{value: 'done', label: '✅ Сообщили или купил'},
-      {value: 'dropped', label: 'Убрать: неактуально'}]);
+    const v = await askChoice(w.item, [...(w.notify ? [{value: 'tell', label: '📣 Появилось: написать всем, кто ждёт'}] : []),
+      {value: 'done', label: '✅ Сообщили или купил'}, {value: 'dropped', label: 'Убрать: неактуально'}]);
+    if (v === 'tell') return wishTell(w.item, state);
     if (!v || state !== crmClient) return;
     state.dealBusy = true;
     if (btn) btn.disabled = true;
