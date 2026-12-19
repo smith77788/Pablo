@@ -9,8 +9,8 @@
   notification_settings.tz); позже план не досылается — день уже начался.
 * Один план в день: местная дата в crm_morning_plans.sent_on, отметка
   ставится атомарно до отправки.
-* Пустой план не присылается. Владельцы без открытых сделок и без открытых
-  обещаний не перебираются вовсе.
+* Пустой план не присылается. Владельцы без открытых сделок, открытых
+  обещаний и недавних покупок не перебираются вовсе.
 * Отключить — кнопкой в сообщении (bot/handlers/crm.py, crmplan:off).
 * Только переписка владельца с его клиентами: клиентам не уходит ничего.
 """
@@ -40,7 +40,13 @@ WITH due AS (
               FROM (SELECT DISTINCT owner_id FROM contact_crm
                      WHERE stage IN ('lead','contact','proposal','negotiation')
                     UNION
-                    SELECT DISTINCT owner_id FROM crm_promises WHERE status = 'open') x
+                    SELECT DISTINCT owner_id FROM crm_promises WHERE status = 'open'
+                    UNION
+                    SELECT DISTINCT owner_id FROM bot_sales_orders
+                     WHERE created_at > NOW() - INTERVAL '22 days'
+                    UNION
+                    SELECT DISTINCT owner_id FROM crm_aftercare_marks
+                     WHERE kind = 'unhappy' AND created_at > NOW() - INTERVAL '1 day') x
               LEFT JOIN notification_settings ns ON ns.user_id = x.owner_id) o
       LEFT JOIN crm_morning_plans mp ON mp.owner_id = o.owner_id
      WHERE COALESCE(mp.enabled, TRUE)
@@ -140,6 +146,16 @@ async def gather(pool, owner_id: int) -> dict:
         out["comeback"] = (len(rep["comeback"]), [d["name"] for d in rep["comeback"][:NAMES]])
     except Exception:
         log.debug("crm_morning_plan: повторные продажи недоступны", exc_info=True)
+    # После покупки (services/crm_aftercare): недовольные, «спросить, как
+    # покупка» и просьба об отзыве у всех покупателей. Без ИИ.
+    try:
+        from services import crm_aftercare
+        ac = await crm_aftercare.due(pool, owner_id)
+        for key, src in (("unhappy", "unhappy"), ("aftercheck", "check"), ("review", "review")):
+            out[key] = (len(ac[src]), [x["name"] for x in ac[src][:NAMES]])
+        out["_aftercare"] = ac
+    except Exception:
+        log.debug("crm_morning_plan: после покупки недоступно", exc_info=True)
     out["cold"] = await names(
         f"SELECT {_NAME} AS name FROM contact_crm cc "
         f"JOIN unified_contacts uc ON uc.id = cc.contact_id AND uc.owner_id = cc.owner_id "
@@ -156,19 +172,22 @@ def _who(names: list[str], n: int) -> str:
 def plan_text(data: dict) -> str | None:
     """Текст плана; None — сегодня нечего сказать. ЧИСТАЯ.
 
-    Порядок — что дороже стоит: наши нарушенные обещания, клиенты, которые
-    ждут ответа в релее и Хранилище, просроченные
+    Порядок — что дороже стоит: наши нарушенные обещания, недовольные после
+    покупки, клиенты, которые ждут ответа в релее и Хранилище, просроченные
     напоминания, напоминания на сегодня, клиенты, не выполнившие обещание,
     остывающие сделки (самые крупные первыми)."""
     rows = []
     spec = (("ours", "🔴 Наши обещания, срок прошёл"),
+            ("unhappy", "😟 Недовольны после покупки"),
             ("waiting", "💬 Ждут вашего ответа"),
             ("overdue", "⏰ Просроченные напоминания"),
             ("today", "📅 Напоминания на сегодня"),
             ("theirs", "🤝 Клиент не выполнил обещание"),
             ("cold", "🧊 Остывают, неделю без касаний"),
             ("repeat", "🔁 Пора повторить покупку"),
-            ("comeback", "↩️ Есть повод вернуть"))
+            ("comeback", "↩️ Есть повод вернуть"),
+            ("aftercheck", "🙂 Спросить, как покупка"),
+            ("review", "⭐ Попросить отзыв у всех покупателей"))
     for key, label in spec:
         n, names = data.get(key) or (0, [])
         if n:
@@ -209,7 +228,8 @@ async def send_due(pool) -> int:
     for r in await pool.fetch(_CLAIM_SQL):
         owner = int(r["owner_id"])
         try:
-            text = plan_text(await gather(pool, owner))
+            data = await gather(pool, owner)
+            text = plan_text(data)
         except Exception:
             log.warning("crm_morning_plan: план owner=%s не собрать", owner, exc_info=True)
             continue
@@ -217,6 +237,9 @@ async def send_due(pool) -> int:
             continue
         if await notify_outbox.enqueue(pool, owner, PREF, text, _markup()):
             sent += 1
+            if data.get("_aftercare"):
+                from services.crm_aftercare import mark_shown
+                await mark_shown(pool, owner, data["_aftercare"])
             continue
         # Очередь не взяла — снять отметку: следующий обход в окне 9–12 повторит.
         try:

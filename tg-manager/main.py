@@ -1515,6 +1515,9 @@ async def main() -> None:
         # «Совет директоров»: недельная сводка CRM в понедельник (services/crm_weekly).
         from services import crm_weekly as _crm_weekly
         _spawn(_resilient("crm_weekly", _crm_weekly.run, pool, bot))
+        # После покупки: сигнал о недовольном клиенте (services/crm_aftercare).
+        from services import crm_aftercare as _crm_aftercare
+        _spawn(_resilient("crm_aftercare", _crm_aftercare.run, pool, bot))
         # Разведка рекламы: каналы на разведке пересканируются раз в сутки.
         from services import ad_intel_refresher as _ad_intel_refresher
         _spawn(_resilient("ad_intel_refresher", _ad_intel_refresher.run, pool, bot))
