@@ -211,7 +211,7 @@ const api = async path => path === '/log' ? {logs: []} : result;
   await openOpDetail(13);
   const card = elements.opdetBody;
   assert.match(card, /&lt;проверить>/);
-  assert.doesNotMatch(card, /retryOp|openOpClone|openMassPub/);
+  assert.doesNotMatch(card, /retryOp|opDetAct\('retry'|openOpClone|openMassPub/);
   const action = card.match(/onclick="(openNetworkBuilder\(42\))"/);
   assert.ok(action);
   eval(action[1]);
@@ -223,11 +223,14 @@ const api = async path => path === '/log' ? {logs: []} : result;
   result = {...result, review_project_id: undefined, project_review_message: 'Проект недоступен'};
   await openOpDetail(13);
   assert.match(elements.opdetBody, /Проект недоступен/);
-  assert.doesNotMatch(elements.opdetBody, /openNetworkBuilder|retryOp|openOpClone/);
+  assert.doesNotMatch(elements.opdetBody, /openNetworkBuilder|retryOp|opDetAct\('retry'|openOpClone/);
 
   result = {id:13, status:'failed'};
   await openOpDetail(13);
-  assert.match(elements.opdetBody, /retryOp/);
+  // The ordinary failed card must use the scoped action; the banner still
+  // renders its separate retry control. Stop-review cards expose neither.
+  assert.match(elements.opdetBody, /onclick="opDetAct\('retry',13\)"/);
+  assert.doesNotMatch(elements.opdetBody, /onclick="retryOp\(/);
   assert.match(elements.opdetBody, /openOpClone/);
   showOpComplete(result);
   assert.match(banner.innerHTML, /retryOp/);

@@ -333,9 +333,11 @@ class TestRepositoryCRUD:
     @pytest.mark.asyncio
     async def test_get_contact_stats(self):
         from services.contacts_hub.repository import get_contact_stats
-        pool = FakePool(fetch_val=42, fetch_rows=[{"account_id": 1, "cnt": 10}])
+        pool = FakePool(fetch_val=3, fetch_row={"total": 42, "premium": 1},
+                        fetch_rows=[{"account_id": 1, "cnt": 10}])
         result = await get_contact_stats(pool, 123)
         assert result["total"] == 42
+        assert result["with_phone"] == 0
         assert "premium" in result
         assert "with_username" in result
         assert "by_account" in result

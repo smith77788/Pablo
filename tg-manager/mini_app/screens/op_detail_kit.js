@@ -13,11 +13,20 @@
 // Классический скрипт: делит глобальную область с index.html.
 'use strict';
 
-const OPDET_TABS = [
+
+// Состояние (OPDET_TAB, OPDET_TAB_OP, OPDET_SCREEN, OPDET_MENU) объявлено в index.html.
+
+let _opDetailMeta;
+function opDetailMeta() {
+  return _opDetailMeta || (_opDetailMeta = {
+    tabs: [
   ['overview', 'Обзор'], ['targets', 'Цели'], ['executors', 'Исполнители'],
   ['params', 'Параметры'], ['history', 'История'],
-];
-// Состояние (OPDET_TAB, OPDET_TAB_OP, OPDET_SCREEN, OPDET_MENU) объявлено в index.html.
+],
+    icons: {created: '🆕', deferred: '🕒', started: '▶️', flood: '⏳', last_result: '📍',
+  accounts_stopped: '➖', pause_requested: '⏸', stop_requested: '⏹', finished: '🏁'},
+  });
+}
 
 function _odkTime(iso, withDate) {
   const d = new Date(iso || '');
@@ -44,11 +53,11 @@ function opDetTabReset(opId) {
 function opDetTabsHtml(o) {
   const st = (o.targets && o.targets.states) || [];
   const bad = st.filter(x => x.key === 'failed' || x.key === 'needs_check').reduce((a, x) => a + (+x.n || 0), 0);
-  return `<div class="odk-tabs" role="tablist" aria-label="Разделы операции">${OPDET_TABS.map(([k, l]) =>
+  return `<div class="odk-tabs" role="tablist" aria-label="Разделы операции">${opDetailMeta().tabs.map(([k, l]) =>
     `<button type="button" role="tab" class="odk-tab${OPDET_TAB === k ? ' on' : ''}" data-tab="${k}" id="odk-tab-${k}" aria-controls="odk-pane-${k}" aria-selected="${OPDET_TAB === k}" tabindex="${OPDET_TAB === k ? 0 : -1}" onclick="opDetTab('${k}')" onkeydown="opDetTabKey(event,this)">${esc(l)}${k === 'targets' && bad ? ` <span class="odk-badge">${num(bad)}</span>` : ''}</button>`).join('')}</div>`;
 }
 function opDetTab(key) {
-  if (!OPDET_TABS.some(t => t[0] === key)) return;
+  if (!opDetailMeta().tabs.some(t => t[0] === key)) return;
   OPDET_TAB = key;
   const body = document.getElementById('opdetBody');
   if (!body) return;
@@ -135,13 +144,12 @@ function opDetParamsPolicyHtml(o) {
 }
 
 // ── История ──────────────────────────────────────────────────────────────
-const ODK_EV_ICO = {created: '🆕', deferred: '🕒', started: '▶️', flood: '⏳', last_result: '📍',
-  accounts_stopped: '➖', pause_requested: '⏸', stop_requested: '⏹', finished: '🏁'};
+
 function opDetHistoryHtml(o) {
   const ev = (o.screen && o.screen.history) || [];
   if (!ev.length) return '<div class="field-note odk-pad">Событий пока нет.</div>';
   return `<ol class="odk-timeline">${ev.map((e, i) => `<li class="odk-ev" tabindex="0" data-odk-menu="event" oncontextmenu="return opDetMenu(event,'event',${i})">
-    <span class="odk-ev-ico" aria-hidden="true">${ODK_EV_ICO[e.kind] || '•'}</span>
+    <span class="odk-ev-ico" aria-hidden="true">${opDetailMeta().icons[e.kind] || '•'}</span>
     <div class="odk-ev-body"><div>${esc(e.text)}</div><div class="odk-muted">${esc(_odkTime(e.at, true))}${e.actor ? ' · ' + esc(e.actor) : ''}${e.target ? ' · цель ' + esc(e.target) : ''}</div></div>
     <button type="button" class="odk-more" aria-label="Действия с событием" onclick="event.stopPropagation();return opDetMenu(event,'event',${i})">⋯</button></li>`).reverse().join('')}</ol>`;
 }

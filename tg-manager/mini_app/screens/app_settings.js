@@ -1015,6 +1015,13 @@ async function admSetReportStatus(id, st) {
   } catch(e) { toast('⚠️ ' + errRu(e, 'Статус не сохранился')); openAdminReports(); }
 }
 
+function _opCardAction(id) {
+  const run=OPDET_RUN, rev=STACK_REV, view=_opJournalView, scope=view?.scope;
+  const current=()=>view?.run===run && view===_opJournalView && _opDetailCurrent(run) && rev===STACK_REV
+    && String(OPDET_SCREEN?.id)===String(id) && _opDetailAcceptedScope(scope);
+  return {editorScope:scope, editorActive:current, noAuthReplay:true};
+}
+
 async function opDetRetry(id, guard) {
   const current=guard.editorActive;
   if (!current()) return;

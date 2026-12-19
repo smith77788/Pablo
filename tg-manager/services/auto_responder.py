@@ -523,7 +523,7 @@ async def probe_bot_health(pool: asyncpg.Pool, http: aiohttp.ClientSession) -> d
 
 
 async def _notify_operator(http, token, operator: dict, chat_id: int,
-                           from_user: dict, text: str) -> None:
+                           from_user: dict, text: str, passport: str | None = None) -> None:
     """Уведомить живого оператора о переводе диалога (через того же бота).
 
     Бот может написать только в чат, который с ним взаимодействовал, поэтому
@@ -542,6 +542,9 @@ async def _notify_operator(http, token, operator: dict, chat_id: int,
     import html as _html
     note = (f"🆘 Клиент {_html.escape(who)} (chat_id={chat_id}) просит живого оператора.\n"
             f"Последнее сообщение: {_html.escape((text or '')[:300])}")
+    if passport:
+        # Паспорт клиента из CRM (services/crm_passport) — уже экранирован.
+        note += "\n\n" + passport
     try:
         await bot_api.send_message(http, token, int(op_chat), note)
     except Exception:
@@ -1580,8 +1583,12 @@ async def _process_bot(
                     log_exc_swallow(log, f"auto_responder: sales persona bot={bot_id}")
                     _res = None
                 if _res is not None:      # у бота есть активная персона → она ведёт диалог
-                    # Диалог уже у живого оператора → бот молчит (не поверх человека).
+                    # Диалог у живого оператора → бот молчит, сообщение — человеку.
+                    from services import sales_desk as _sdesk
                     if _res.get("silent"):
+                        await _sdesk.after_persona_turn(
+                            pool, http, _res, owner_id=int(_owner), bot_id=bot_id,
+                            chat_id=chat_id, from_user=from_user, text=text, bot_row=bot_row)
                         continue
                     _reply = _res.get("reply") or ""
                     if _is_free and _reply:
@@ -1596,12 +1603,18 @@ async def _process_bot(
                         # доставка «по-человечески»: печатает… → пауза → короткие реплики
                         await _deliver_sales_reply(http, token, chat_id, _reply, _rkb)
                     if _res.get("handoff") and _res.get("operator"):
+                        from services import crm_passport as _passport
                         await _notify_operator(http, token, _res["operator"],
-                                               chat_id, from_user, text)
+                                               chat_id, from_user, text,
+                                               await _passport.for_handoff(pool, int(_owner), chat_id))
                     if _res.get("order_confirmed") and _res.get("order_operator"):
                         await _notify_operator_order(
                             http, token, _res["order_operator"],
                             chat_id, from_user, _res.get("order_summary") or "")
+                    # Пульт продаж: передача и заказ — владельцу, заказ — в CRM.
+                    await _sdesk.after_persona_turn(
+                        pool, http, _res, owner_id=int(_owner), bot_id=bot_id,
+                        chat_id=chat_id, from_user=from_user, text=text, bot_row=bot_row)
                     if _res.get("order_confirmed") and _res.get("order_id"):
                         await automation_events.emit(
                             pool, (bot_row or {}).get("added_by"), "order.created",
@@ -2222,6 +2235,13 @@ async def run_sales_followup_sweep(pool: asyncpg.Pool, http: aiohttp.ClientSessi
                     await _bsp.mark_followup_sent(pool, d["dialog_id"])
                 except Exception:
                     log_exc_swallow(log, "auto_responder: followup send failed")
+            # Пульт продаж: напоминание владельцу, если на передачу никто не
+            # ответил, и возврат затихших диалогов боту.
+            try:
+                from services import sales_desk as _sdesk
+                await _sdesk.run_sweep(pool, http)
+            except Exception:
+                log_exc_swallow(log, "auto_responder: sales desk sweep")
             # Защита от накрутки: закрываем протухшие эпизоды атак (последний
             # всплеск был давно) — чтобы статус на карточке бота был точным и
             # следующая атака открывала новый эпизод. Дёшево, весь флот разом.

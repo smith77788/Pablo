@@ -107,7 +107,7 @@ try {
       }});
       if (p.endsWith('/ban_risk')) {
         const id=Number(p.split('/').at(-2));
-        const known={account_id:id,risk_score:8,reasons:[],failed:false};
+        const known={account_id:id,risk_level:'low',risk_label:'🟢 Низкий',risk_score:8,reasons:[],failed:false};
         if(id!==34)return route.fulfill({json:known});
         const candidate=[{...known,account_id:35,reasons:['Чужая причина']},null,
           {...known,reasons:'Некорректные причины'},{...known,risk_score:0}][riskTry++];
@@ -292,6 +292,7 @@ try {
     await page.evaluate(()=>openAccount('34'));
     await card.getByText('Проверка формата риска',{exact:true}).waitFor();
     await card.getByText(/0\/100/).waitFor();
+    await card.getByText(/🟢 Низкий/).waitFor();
     assert.equal(riskTry,4,'one response is evaluated per proved account opening');
     assert.deepEqual(accountMutations,[]);
 

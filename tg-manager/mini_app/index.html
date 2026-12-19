@@ -5653,6 +5653,7 @@ textarea.ff-control{resize:vertical}
     <div style="padding:8px 16px 4px">
       <input type="text" id="crmSearch" placeholder="🔍 Поиск по имени, нику, телефону…" style="width:100%;background:var(--bg3);border:1px solid var(--border-input);border-radius:var(--radius);padding:10px 13px;font-size:var(--fs-lg);color:var(--text);outline:none" oninput="filterCRM(this.value)">
     </div>
+    <div id="crmTools"></div>
     <div id="crmTagsBar" style="display:flex;gap:6px;padding:4px 16px 8px;overflow-x:auto;flex-wrap:nowrap;-webkit-overflow-scrolling:touch"></div>
     <div class="lst" id="crmList"><div class="spin-wrap"><div class="spin"></div></div></div>
     <div id="crm-more" style="padding:12px 16px;display:none">
@@ -11115,7 +11116,8 @@ async function _apiRaw(path, opts={}) {
       const e = new Error(msg || 'Требуется подписка'); e.paywall = true; throw e;
     }
     // Фильтруем технические сообщения от Telegram/Railway
-    if (/failed to respond|upstream connect error|Bad Gateway|Service Unavailable/.test(msg)) msg = null;
+    const INFRA_ERRORS = ['Application failed to respond','failed to respond','upstream connect error','Bad Gateway','Service Unavailable'];
+    if (msg && INFRA_ERRORS.some(e=>msg.includes(e))) msg = null;
     // Английский текст сервера («Forbidden», «Bad request») владелец не
     // читает, а errRu превращал его в «Что-то пошло не так» — то есть отказ
     // в доступе выглядел как поломка. Без русского текста говорим по коду.
@@ -13027,6 +13029,7 @@ function runPulseAction(a) {
   // «Открыть канбан» у сообщения клиента в боте и «ждут ответа» из уведомлений.
   if (k==='instagram') return openInstagram();
   if (k==='deals') return openDeals();
+  if (k==='crm') return openCRM();
   if (k==='inbox') return openInbox(true);
   if (k==='account_sessions' && prm) return openAccountSessions(prm);
   // Найденный объект из /find в боте: #obj:<группа>.<id> (screens/find_mine.js).
@@ -14462,13 +14465,6 @@ function _opDetExecutorsHtml(o) {
 let OPDET_STOP = null, OPDET_OK_AT = 0, OPDET_RUN = 0;
 // Экран операции (screens/op_detail_kit.js): вкладка, текущая операция, меню.
 let OPDET_TAB = 'overview', OPDET_TAB_OP = null, OPDET_SCREEN = null, OPDET_MENU = null;
-function _opCardAction(id) {
-  const run=OPDET_RUN, rev=STACK_REV, view=_opJournalView, scope=view?.scope;
-  const current=()=>view?.run===run && view===_opJournalView && _opDetailCurrent(run) && rev===STACK_REV
-    && String(OPDET_SCREEN?.id)===String(id) && _opDetailAcceptedScope(scope);
-  return {editorScope:scope, editorActive:current, noAuthReplay:true};
-}
-
 function _opDetailCurrent(run) { return run === OPDET_RUN && STACK.at(-1) === 's-opdetail'; }
 function _opDetWatch(o,scope) {
   OPDET_STOP?.();
@@ -15032,6 +15028,7 @@ function openCRM() {
   push('s-crm');
   document.getElementById('crmSearch').value='';
   txt('crmTagsBar','');
+  crmAct('tools');
   loadCRM(false);
 }
 
@@ -15054,6 +15051,7 @@ async function loadCRM(append = false, refreshTags = false) {
     const query = new URLSearchParams({offset:String(offset)});
     if (CRM_QUERY) query.set('q', CRM_QUERY);
     if (CRM_TAG) query.set('tag', CRM_TAG);
+    crmAct('params', query);
     if (CRM_TAGS !== null && (append || CRM_QUERY || CRM_TAG)) query.set('facets', '0');
     const d = await api('/api/miniapp/crm/contacts?'+query);
     if (seq !== CRM_LIST_SEQ) return;
@@ -15070,8 +15068,8 @@ async function loadCRM(append = false, refreshTags = false) {
     }
     const contacts = d.contacts||[];
     if (!contacts.length && !append) {
-      txt('crmList', (CRM_QUERY || CRM_TAG)
-        ? empty('🔍','Клиенты не найдены','Попробуйте другой запрос или сбросьте фильтр.', {label:'Сбросить фильтр', fn:"setCRMTag('')"})
+      txt('crmList', (CRM_QUERY || CRM_TAG || crmAct('active'))
+        ? empty('🔍','Клиенты не найдены','Попробуйте другой запрос или сбросьте фильтр.', {label:'Сбросить фильтр', fn:"crmAct('slice','');setCRMTag('')"})
         : empty('👤','Нет контактов','Создайте первый контакт.', {label:'➕ Добавить контакт', fn:'openCrmContactModal()'}));
       return;
     }
@@ -15083,6 +15081,7 @@ async function loadCRM(append = false, refreshTags = false) {
         <span class="li-body" style="min-width:0;text-align:left">
           <span class="li-name" style="display:block;overflow-wrap:anywhere">${esc(name)}${c.username && name!=='@'+c.username?` <span style="color:var(--hint)">@${esc(c.username)}</span>`:''}</span>
           <span class="li-sub" style="display:block;overflow-wrap:anywhere">${c.phone?esc(c.phone)+' · ':''}${tags||'без тегов'}</span>
+          ${c.crm?`<span class="li-sub" style="display:block;overflow-wrap:anywhere;margin-top:2px">${crmAct('row',c.crm)}</span>`:''}
         </span>
         <span aria-hidden="true" style="color:var(--hint)">›</span>
       </button>`;
@@ -16113,6 +16112,8 @@ function contactFilterParams() {
 const CONTACT_PAGE = 200;
 let CONTACT_SLICE_TOTAL = null;   // размер последнего загруженного среза
 let CONTACT_OFFSET = 0;      // сколько уже загружено (для «Показать ещё»)
+let CONTACT_LOAD_SEQ = 0;    // номер последнего запроса списка: старый ответ не ложится поверх
+let _contactSearchTimer = null;   // пауза в наборе поиска перед запросом
 // Подсказки по опечатке. Движок (uch/spotlight) считает fuzzy-близость по
 // имени, нику и компании и ранжирует попадания — больше такого в продукте нет
 // нигде, и до этого экрана он не был подключён НИ К ЧЕМУ: набрав «Птеров»,

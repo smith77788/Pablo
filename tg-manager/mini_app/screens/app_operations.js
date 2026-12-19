@@ -523,7 +523,6 @@ async function cancelOp(id, confirm = true, guard) {
   }
 }
 
-// При паузе идущей операции берём подтверждение сервера, а не обещаем немедленную остановку.
 async function pauseOp(id, guard) {
   return _opTransition('/api/miniapp/operation/'+id+'/pause','⏸ ',
     '⏸ Операция приостановлена — воркер её не возьмёт', guard);
@@ -608,34 +607,22 @@ async function retryOp(id) {
 }
 
 async function pauseAllOps() {
-  // Честная пауза очереди: pending → paused (воркер их не подхватит). Запущенные
-  // доигрывают — паузить их без чекпоинта нельзя (пере-прогон = дубли/палево).
   try {
     const d = await api('/api/miniapp/operations/pause', {method:'POST'});
     const n = d.paused||0, m = d.pause_requested||0;
-    // m — идущие: их не рвём, но пауза теперь переживает и деплой, то есть
-    // заново они не начнутся (schema_v249, pause_requested).
-    let t;
-    if (n && m) t = '⏸ Приостановлено: '+n+'; идущие ('+m+') встанут после текущего прохода';
-    else if (n) t = '⏸ Приостановлено в очереди: '+n;
-    else if (m) t = '⏸ Идущие операции ('+m+') встанут на паузу после текущего прохода';
-    else t = 'Нет операций, которые можно приостановить';
-    toast(t);
+    // pause_requested counts updated flags, not running operations.
+    toast([n && 'На паузе в очереди: '+n, m && 'Запросов паузы сохранено: '+m]
+      .filter(Boolean).join('; ') || 'Нет операций, которые можно приостановить');
     loadOps();
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
 }
 
 async function resumeAllOps() {
-  // Возобновляем ИМЕННО приостановленные: paused → pending (паритет с «Пауза»).
   try {
     const d = await api('/api/miniapp/operations/resume', {method:'POST'});
     const n = d.resumed||0, m = d.unmarked||0;
-    let t;
-    if (n && m) t = '▶️ Возобновлено: '+n+'; с идущих ('+m+') снята заказанная пауза';
-    else if (n) t = '▶️ Возобновлено: '+n;
-    else if (m) t = '▶️ С идущих операций ('+m+') снята заказанная пауза';
-    else t = 'Нет приостановленных операций';
-    toast(t);
+    toast([n && 'Возвращено в очередь: '+n, m && 'Запросов паузы снято: '+m]
+      .filter(Boolean).join('; ') || 'Нет приостановленных операций');
     loadOps();
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
 }

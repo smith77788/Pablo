@@ -530,7 +530,8 @@ async function submitBotProfile() {
 }
 
 async function openBotSubs(botId, botName, tag = '') {
-  _botStartRead('s-botsubs', botId).scope=_editorAuth();
+  const scope = _editorAuth(), read = _botStartRead('s-botsubs', botId);
+  read.scope = scope;
   subscriberListScopes.delete(document.getElementById('bsList'));
   BS_BOT_ID = botId;
   BS_OFFSET = 0;
@@ -544,6 +545,7 @@ async function openBotSubs(botId, botName, tag = '') {
   const btn = more.querySelector('button');
   if (btn) btn.disabled = false;
   push('s-botsubs');
+  watchBotSubscriberProof(read);
   await loadBotSubs(false);
 }
 
@@ -847,6 +849,7 @@ async function confirmBotCommandRemoval(index) {
 
 let _botStatsView;
 function botStatsScopeChanged(scope) {
+  globalThis.checkBotSubscriberProof?.(scope);
   const view = _botStatsView;
   if (!view || view.scope === scope && scope.proof === _deviceProof) return;
   botStatsCloseView(true);

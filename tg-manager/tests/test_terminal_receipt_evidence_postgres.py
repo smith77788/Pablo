@@ -32,7 +32,8 @@ async def _receipt(pool, oid, target, status="ok"):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("gap", ["pruned_root", "pruned_parent", "missing_parent",
-                                  "foreign_parent", "cycle", "overwide", "overdeep"])
+                                  "foreign_parent", "cycle", "overwide", "overdeep",
+                                  "array_root", "scalar_root", "null_root", "array_parent"])
 async def test_abandoned_cancellation_never_persists_an_unproven_count(monkeypatch, migrated_local_dsn, gap):
     from services import op_worker
 
@@ -43,6 +44,9 @@ async def test_abandoned_cancellation_never_persists_an_unproven_count(monkeypat
         parent = None
         if gap == "pruned_parent":
             parent = await _operation(pool, pruned=True)
+        elif gap == "array_parent":
+            parent = await _operation(pool)
+            await _receipt(pool, parent, "synthetic-ancestor")
         elif gap == "missing_parent":
             parent = 2147483647
         elif gap == "foreign_parent":
@@ -52,6 +56,10 @@ async def test_abandoned_cancellation_never_persists_an_unproven_count(monkeypat
             for _ in range(11):
                 parent = await _operation(pool, parent=parent)
         oid = await _operation(pool, parent=parent, status="cancelled", pruned=gap=="pruned_root")
+        if gap in {"array_root", "scalar_root", "null_root", "array_parent"}:
+            invalid = {"array_root": "[]", "scalar_root": "123", "null_root": "null", "array_parent": "[]"}
+            await pool.execute("UPDATE operation_queue SET params=$2::jsonb WHERE id=$1",
+                               parent if gap == "array_parent" else oid, invalid[gap])
         if gap == "cycle":
             await pool.execute(
                 "UPDATE operation_queue SET params=jsonb_build_object('retry_of_op',id) WHERE id=$1",
@@ -136,3 +144,55 @@ async def test_cancel_from_queue_stops_but_does_not_publish_an_unproven_result(m
         row = await pool.fetchrow("SELECT status,result FROM operation_queue WHERE id=$1", oid)
         assert tuple(row) == ("cancelled",None)
         announce.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["ancestry", "pruned"])
+@pytest.mark.parametrize("sharded", [False, True])
+async def test_orphan_receipt_refuses_changed_source_after_snapshot(monkeypatch, migrated_local_dsn, change, sharded):
+    from services import op_worker
+
+    announce = AsyncMock()
+    monkeypatch.setattr(op_worker, "_announce_op_outcome", announce)
+    monkeypatch.setattr(op_worker, "sharded_mode", lambda: sharded)
+    counters = op_worker._journal_counters
+    async with asyncpg.create_pool(migrated_local_dsn, min_size=1, max_size=3) as pool:
+        old = await _operation(pool)
+        new = await _operation(pool)
+        oid = await _operation(pool, parent=old, status="cancelled")
+        await _receipt(pool, old, "synthetic-old")
+        await _receipt(pool, new, "synthetic-new")
+        await _receipt(pool, oid, "synthetic-direct")
+        # Only mutate the source after the real read-only PostgreSQL snapshot
+        # is complete and before the real result UPDATE acquires the row.
+        changed = False
+
+        async def read_then_change(chosen_pool, chosen_id, **kwargs):
+            nonlocal changed
+            result = await counters(chosen_pool, chosen_id, **kwargs)
+            if chosen_id == oid and not changed:
+                changed = True
+                if change == "ancestry":
+                    await pool.execute(
+                        "UPDATE operation_queue SET params=jsonb_build_object('retry_of_op',$2::bigint) WHERE id=$1",
+                        oid, new,
+                    )
+                    await _receipt(pool, new, "synthetic-new-second")
+                else:
+                    await pool.execute("UPDATE operation_queue SET journal_pruned=TRUE WHERE id=$1", oid)
+            return result
+
+        monkeypatch.setattr(op_worker, "_journal_counters", read_then_change)
+        assert await op_worker._watchdog_cancelled_orphans(pool) == 0
+        assert changed
+        row = await pool.fetchrow("SELECT status,result FROM operation_queue WHERE id=$1", oid)
+        assert tuple(row) == ("cancelled", None)
+        announce.assert_not_awaited()
+        if change == "pruned":
+            assert await op_worker._watchdog_cancelled_orphans(pool) == 0
+        else:
+            assert await op_worker._watchdog_cancelled_orphans(pool) == 1
+            result = json.loads(await pool.fetchval("SELECT result FROM operation_queue WHERE id=$1", oid))
+            assert (result["ok"], result["failed"]) == (3, 0)
+            assert await op_worker._watchdog_cancelled_orphans(pool) == 0
+            announce.assert_awaited_once()

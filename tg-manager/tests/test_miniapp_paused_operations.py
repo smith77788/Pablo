@@ -53,8 +53,8 @@ class _Pool:
     дверь `operation_bus.cancel`, и там разрешённые статусы передаются
     ПАРАМЕТРОМ (`b.status = ANY($3::text[])`), а не вписаны в текст запроса, —
     заглушка, которая умела только текст, считала набор пустым, отказывала в
-    отмене и три теста падали на здоровом коде. Пауза использует литерал `AND status='pending'`;
-    возобновление — условный UPDATE с возвратом нового статуса.
+    отмене и три теста падали на здоровом коде. Пауза и возобновление используют условный UPDATE
+    с возвратом нового статуса.
     """
 
     def __init__(self, status: str = "pending", owner: int = 777, *, pause_requested: bool = False):
@@ -95,6 +95,17 @@ class _Pool:
                 return None
             self.pause_requested = False
             return {"status": self.status}
+        if "RETURNING status, op_type" in query:
+            assert "WHERE id=$1 AND owner_id=$2 AND status IN ('pending','running')" in query
+            assert "CASE WHEN status='pending' THEN 'paused' ELSE status END" in query
+            assert "CASE WHEN status='running' THEN TRUE ELSE pause_requested END" in query
+            if args[:2] != (1, self.owner) or was not in self._allowed(query, args):
+                return None
+            if was == "pending":
+                self.status = "paused"
+            else:
+                self.pause_requested = True
+            return {"status": self.status, "op_type": "mass_invite"}
         if was in self._allowed(query, args):
             new = re.search(r"SET\s+status\s*=\s*'([a-z_]+)'", query)
             if new:
@@ -228,7 +239,7 @@ async def test_pause_running_remembers_the_intent(as_user):
     assert resp.status == 200
     assert pool.status == "running", (
         "идущую операцию рвать нельзя: пере-прогон продублировал бы действия")
-    assert any("pause_requested=TRUE" in q for q in pool.queries), (
+    assert pool.pause_requested, (
         "намерение не записано — пауза снова отпустится на первом же деплое")
     body = _body(resp)
     assert body.get("pause_requested") is True

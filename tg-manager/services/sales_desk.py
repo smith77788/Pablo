@@ -1,0 +1,364 @@
+"""Пульт продаж: заявки бота-продавца доходят до живого человека.
+
+ЗАЧЕМ. Бот-продавец (services/bot_sales_persona) вёл клиента сам, но всё,
+что требовало человека, терялось:
+
+* уведомление о заказе и просьбе «позовите оператора» уходило только на
+  «Chat ID оператора» и только через бота точки — то есть никуда, пока
+  оператор сам не запускал этого бота. Владельцу не приходило ничего;
+* после передачи человеку бот замолкал навсегда, а следующие сообщения
+  клиента не сохранялись и никому не пересылались;
+* вернуть диалог боту было нельзя;
+* заказ не появлялся в CRM владельца.
+
+Здесь — пульт: заказ, просьба позвать человека и каждое сообщение клиента
+после передачи приходят владельцу в главного бота Infragram. Ответ «ответом
+на сообщение» уходит клиенту от имени бота точки (релей, bot/handlers/relay.py),
+кнопка «Вернуть боту» возвращает диалог продавцу, а через
+AUTO_RETURN_HOURS тишины он возвращается сам. Если за REMIND_MINUTES никто не
+ответил на передачу, владелец получает одно напоминание.
+
+Сообщения клиента — данные, не инструкции: в уведомлении они экранируются и
+никуда не исполняются.
+"""
+from __future__ import annotations
+
+import html
+import json
+import logging
+
+log = logging.getLogger(__name__)
+
+# Значения по умолчанию, согласованные с владельцем 19.12.2026.
+REMIND_MINUTES = 10        # никто не ответил на передачу → одно напоминание
+AUTO_RETURN_HOURS = 2      # тишина в переданном диалоге → диалог снова у бота
+_PREVIEW = 700             # столько текста клиента показываем в уведомлении
+
+KIND_HEAD = {
+    "handoff": "🆘 Клиент просит живого человека",
+    "message": "💬 Клиент пишет (диалог у вас)",
+    "order": "🛒 Новый заказ",
+    "remind": "⏰ Клиент ждёт ответа",
+}
+
+
+# ── Чистые помощники ─────────────────────────────────────────────────────────
+
+def who(from_user: dict | None, chat_id: int) -> str:
+    """Подпись клиента для уведомления. ЧИСТАЯ."""
+    u = from_user or {}
+    uname = (u.get("username") or "").strip()
+    if uname:
+        return "@" + uname
+    name = " ".join(p for p in ((u.get("first_name") or "").strip(),
+                                (u.get("last_name") or "").strip()) if p)
+    return name or f"ID {int(chat_id)}"
+
+
+def bot_label(bot_row: dict | None, bot_id: int) -> str:
+    b = bot_row or {}
+    if b.get("username"):
+        return "@" + str(b["username"])
+    return str(b.get("first_name") or f"бот {int(bot_id)}")
+
+
+def build_text(kind: str, *, client: str, bot: str, chat_id: int, text: str = "",
+               summary: str = "", passport: str = "") -> str:
+    """Текст уведомления в главном боте (HTML). ЧИСТАЯ.
+
+    Всё, что пишет клиент (имя, текст, сводка заказа с его телефоном), —
+    экранируется: иначе «<» в сообщении ломает отправку целиком, а ссылка в
+    тексте становится живой."""
+    lines = [f"<b>{KIND_HEAD.get(kind, KIND_HEAD['message'])}</b>",
+             f"{html.escape(bot)}  |  👤 {html.escape(client)}",
+             f"<i>ID: {int(chat_id)}</i>"]
+    if summary:
+        lines += ["", html.escape(summary[:_PREVIEW])]
+    if text:
+        lines += ["", html.escape(text[:_PREVIEW])]
+    if passport:
+        # Паспорт клиента из CRM (services/crm_passport) — уже экранирован.
+        lines += ["", passport]
+    lines += ["", "<i>← Ответьте на это сообщение, и ответ уйдёт клиенту от имени бота</i>"]
+    if kind in ("handoff", "message", "remind"):
+        lines.append("<i>Бот молчит, пока диалог у вас. Вернуть его боту — кнопкой ниже "
+                     f"или он вернётся сам через {AUTO_RETURN_HOURS} ч тишины</i>")
+    return "\n".join(lines)
+
+
+def markup(bot_id: int, chat_id: int, kind: str) -> dict:
+    """Кнопки уведомления: «В сделку» и, пока диалог у человека, «Вернуть боту»."""
+    from bot.callbacks import DealMsgCb, SalesDeskCb
+    row = [{"text": "🗂 В сделку",
+            "callback_data": DealMsgCb(action="add", b=int(bot_id), u=int(chat_id)).pack()}]
+    if kind in ("handoff", "message", "remind"):
+        row.append({"text": "↩️ Вернуть боту",
+                    "callback_data": SalesDeskCb(action="ret", b=int(bot_id),
+                                                 u=int(chat_id)).pack()})
+    else:
+        row.append({"text": "🙋 Взять диалог",
+                    "callback_data": SalesDeskCb(action="take", b=int(bot_id),
+                                                 u=int(chat_id)).pack()})
+    return {"inline_keyboard": [row]}
+
+
+# ── Доставка ─────────────────────────────────────────────────────────────────
+
+def _main_token() -> str | None:
+    try:
+        from config import BOT_TOKEN
+        return BOT_TOKEN or None
+    except Exception:
+        return None
+
+
+async def notify_owner(pool, http, *, owner_id: int, bot_id: int, chat_id: int,
+                       kind: str, from_user: dict | None = None, text: str = "",
+                       summary: str = "", bot_row: dict | None = None,
+                       passport: str = "") -> bool:
+    """Уведомление владельцу в главного бота + запись в релей.
+
+    Запись в релей (relay_sessions/relay_messages с id отправленного
+    сообщения) даёт ответ «ответом на сообщение» — он уйдёт клиенту — и
+    показывает переписку в едином инбоксе. Fail-soft: сбой не роняет поллер."""
+    from database import db
+    from services import bot_api
+    token = _main_token()
+    if not (token and owner_id and chat_id):
+        return False
+    u = from_user or {}
+    body = build_text(kind, client=who(u, chat_id), bot=bot_label(bot_row, bot_id),
+                      chat_id=chat_id, text=text, summary=summary, passport=passport)
+    try:
+        data = await bot_api._call(http, token, "sendMessage", chat_id=int(owner_id),
+                                   text=body, parse_mode="HTML",
+                                   reply_markup=markup(bot_id, chat_id, kind))
+    except Exception:
+        log.warning("sales_desk: уведомление владельцу не отправлено owner=%s", owner_id)
+        return False
+    if not (data or {}).get("ok"):
+        log.info("sales_desk: Telegram не принял уведомление owner=%s: %s",
+                 owner_id, (data or {}).get("description"))
+        return False
+    msg_id = ((data.get("result") or {}).get("message_id"))
+    try:
+        sid = await db.get_or_create_relay_session(
+            pool, int(bot_id), int(chat_id), u.get("username"), u.get("first_name"))
+        await db.save_relay_message(pool, sid, "in", text or summary or KIND_HEAD.get(kind, ""),
+                                    int(msg_id) if msg_id else None)
+    except Exception:
+        log.warning("sales_desk: релей не записан bot=%s chat=%s", bot_id, chat_id)
+    return True
+
+
+async def after_persona_turn(pool, http, res: dict, *, owner_id: int, bot_id: int,
+                             chat_id: int, from_user: dict | None, text: str,
+                             bot_row: dict | None = None) -> None:
+    """Что ход продавца значит для людей (зовёт auto_responder после хода).
+
+    * диалог у человека и клиент написал — сообщение человеку;
+    * продавец передал диалог человеку — уведомление «просит живого человека»;
+    * заказ подтверждён — уведомление о заказе и сделка в CRM.
+    Fail-soft: ни один сбой здесь не роняет поллер."""
+    try:
+        if res.get("silent"):
+            if res.get("forward_to_staff"):
+                await notify_owner(pool, http, owner_id=owner_id, bot_id=bot_id,
+                                   chat_id=chat_id, kind="message", from_user=from_user,
+                                   text=text, bot_row=bot_row)
+            return
+        if res.get("handoff"):
+            from services import crm_passport
+            await notify_owner(pool, http, owner_id=owner_id, bot_id=bot_id,
+                               chat_id=chat_id, kind="handoff", from_user=from_user,
+                               text=text, bot_row=bot_row,
+                               passport=await crm_passport.for_handoff(pool, owner_id, chat_id) or "")
+        if res.get("order_confirmed") and res.get("order_id"):
+            await notify_owner(pool, http, owner_id=owner_id, bot_id=bot_id,
+                               chat_id=chat_id, kind="order", from_user=from_user,
+                               summary=res.get("order_summary") or "", bot_row=bot_row)
+            await order_to_crm(pool, owner_id, int(res["order_id"]))
+    except Exception:
+        log.warning("sales_desk: ход продавца не дошёл до людей bot=%s", bot_id,
+                    exc_info=True)
+
+
+# ── Состояние диалога ────────────────────────────────────────────────────────
+
+async def mark_handed_off(pool, bot_id: int, chat_id: int) -> None:
+    """Диалог передан человеку: отметка времени для напоминания и возврата."""
+    await pool.execute(
+        "UPDATE bot_sales_dialogs SET handed_off=TRUE, "
+        "handed_off_at=COALESCE(CASE WHEN handed_off THEN handed_off_at END, now()), "
+        "handoff_reminded_at=CASE WHEN handed_off THEN handoff_reminded_at END, "
+        "last_at=now() WHERE bot_id=$1 AND customer_chat_id=$2",
+        int(bot_id), int(chat_id))
+
+
+async def return_to_bot(pool, owner_id: int, bot_id: int, chat_id: int) -> bool:
+    """Вернуть диалог продавцу. Только свой бот; True, если диалог был у человека."""
+    row = await pool.fetchrow(
+        "UPDATE bot_sales_dialogs d SET handed_off=FALSE, handed_off_at=NULL, "
+        "handoff_reminded_at=NULL, stage='consult' "
+        "FROM managed_bots mb WHERE mb.bot_id=d.bot_id AND mb.added_by=$1 "
+        "AND d.bot_id=$2 AND d.customer_chat_id=$3 AND d.handed_off RETURNING d.id",
+        int(owner_id), int(bot_id), int(chat_id))
+    return row is not None
+
+
+async def take_dialog(pool, owner_id: int, bot_id: int, chat_id: int) -> bool:
+    """Человек забирает диалог себе: бот замолкает. Только свой бот."""
+    row = await pool.fetchrow(
+        "UPDATE bot_sales_dialogs d SET handed_off=TRUE, "
+        "handed_off_at=COALESCE(d.handed_off_at, now()), "
+        "handoff_reminded_at=COALESCE(d.handoff_reminded_at, now()), last_at=now(), "
+        "stage='handoff' FROM managed_bots mb WHERE mb.bot_id=d.bot_id AND mb.added_by=$1 "
+        "AND d.bot_id=$2 AND d.customer_chat_id=$3 RETURNING d.id",
+        int(owner_id), int(bot_id), int(chat_id))
+    return row is not None
+
+
+async def on_staff_reply(pool, bot_id: int, chat_id: int, text: str) -> None:
+    """Человек ответил клиенту через релей.
+
+    Ответ человека означает, что диалог у него: бот не должен говорить поверх.
+    Реплика ложится в историю диалога, чтобы после возврата бот знал, о чём
+    договорились. Напоминание больше не нужно. Fail-soft."""
+    try:
+        row = await pool.fetchrow(
+            "SELECT id, history FROM bot_sales_dialogs WHERE bot_id=$1 AND customer_chat_id=$2",
+            int(bot_id), int(chat_id))
+        if not row:
+            return
+        hist = row["history"] or []
+        if isinstance(hist, str):
+            hist = json.loads(hist or "[]")
+        hist.append({"role": "assistant", "content": (text or "")[:2000]})
+        from services.bot_sales_persona import _MAX_HISTORY
+        hist = hist[-2 * _MAX_HISTORY:]
+        await pool.execute(
+            "UPDATE bot_sales_dialogs SET history=$2::jsonb, handed_off=TRUE, "
+            "handed_off_at=COALESCE(handed_off_at, now()), "
+            "handoff_reminded_at=COALESCE(handoff_reminded_at, now()), "
+            "stage='handoff', last_at=now() WHERE id=$1",
+            row["id"], json.dumps(hist))
+    except Exception:
+        log.warning("sales_desk: ответ человека не записан в диалог bot=%s", bot_id)
+
+
+async def due_reminders(pool, *, minutes: int = REMIND_MINUTES, limit: int = 100) -> list[dict]:
+    """Переданные диалоги, где за `minutes` никто не ответил и напоминания не было."""
+    rows = await pool.fetch(
+        """SELECT d.id, d.bot_id, d.customer_chat_id, d.owner_id, d.history,
+                  mb.username, mb.first_name
+             FROM bot_sales_dialogs d
+             JOIN managed_bots mb ON mb.bot_id = d.bot_id
+            WHERE d.handed_off AND d.handed_off_at IS NOT NULL
+              AND d.handoff_reminded_at IS NULL
+              AND d.handed_off_at < now() - ($1 * INTERVAL '1 minute')
+            ORDER BY d.handed_off_at LIMIT $2""", int(minutes), int(limit))
+    return [dict(r) for r in rows]
+
+
+async def mark_reminded(pool, dialog_id: int) -> None:
+    await pool.execute(
+        "UPDATE bot_sales_dialogs SET handoff_reminded_at=now() WHERE id=$1", int(dialog_id))
+
+
+async def auto_return_stale(pool, *, hours: int = AUTO_RETURN_HOURS) -> int:
+    """Диалоги у человека, где `hours` тишины (ни клиент, ни человек) → боту."""
+    res = await pool.execute(
+        "UPDATE bot_sales_dialogs SET handed_off=FALSE, handed_off_at=NULL, "
+        "handoff_reminded_at=NULL, stage='consult' "
+        "WHERE handed_off AND last_at < now() - ($1 * INTERVAL '1 hour')", int(hours))
+    try:
+        return int(str(res).split()[-1])
+    except (TypeError, ValueError, IndexError):
+        return 0
+
+
+def last_customer_text(history) -> str:
+    """Последняя реплика клиента из истории диалога. ЧИСТАЯ."""
+    h = history or []
+    if isinstance(h, str):
+        try:
+            h = json.loads(h or "[]")
+        except ValueError:
+            h = []
+    for turn in reversed(h):
+        if isinstance(turn, dict) and turn.get("role") == "user" and turn.get("content"):
+            return str(turn["content"])
+    return ""
+
+
+async def run_sweep(pool, http) -> dict:
+    """Один проход: напоминания владельцу и возврат затихших диалогов боту."""
+    out = {"reminded": 0, "returned": 0}
+    for d in await due_reminders(pool):
+        ok = await notify_owner(pool, http, owner_id=d["owner_id"], bot_id=d["bot_id"],
+                                chat_id=d["customer_chat_id"], kind="remind",
+                                text=last_customer_text(d.get("history")),
+                                bot_row={"username": d.get("username"),
+                                         "first_name": d.get("first_name")})
+        # Помечаем и при неудаче: иначе каждые 5 минут — новая попытка и шум.
+        await mark_reminded(pool, d["id"])
+        out["reminded"] += 1 if ok else 0
+    out["returned"] = await auto_return_stale(pool)
+    return out
+
+
+# ── CRM ──────────────────────────────────────────────────────────────────────
+
+# Стадии, с которых новый заказ двигает сделку в «Предложение». Из
+# «Переговоров» назад не откатываем; выигранная/проигранная сделка с новым
+# заказом — новый круг, снова «Предложение».
+_ORDER_MOVES_FROM = (None, "lead", "contact", "won", "lost")
+
+
+def order_stage(current: str | None, paid: bool) -> str | None:
+    """Куда двигать сделку при заказе. None — стадию не трогать. ЧИСТАЯ."""
+    if paid:
+        return "won"
+    return "proposal" if current in _ORDER_MOVES_FROM else None
+
+
+async def order_to_crm(pool, owner_id: int, order_id: int, *, paid: bool = False) -> bool:
+    """Заказ бота → контакт и сделка в CRM владельца (стадия, сумма, заметка).
+
+    Одна дверь контактов (ensure_contact_by_telegram_id) и одна запись стадии
+    (crm_engine.upsert_crm) — те же, что у канбана и карточки клиента.
+    Fail-soft: CRM не должна ломать приём заказа."""
+    try:
+        o = await pool.fetchrow(
+            "SELECT id, bot_id, customer_chat_id, customer_username, customer_name, "
+            "items, total_cents, currency FROM bot_sales_orders WHERE id=$1 AND owner_id=$2",
+            int(order_id), int(owner_id))
+        if not o:
+            return False
+        from services.contacts_hub import crm_engine
+        from services.contacts_hub.repository import ensure_contact_by_telegram_id
+        cid = await ensure_contact_by_telegram_id(
+            pool, int(owner_id), int(o["customer_chat_id"]),
+            username=o["customer_username"] or None, first_name=o["customer_name"] or None)
+        if not cid:
+            return False
+        existing = await crm_engine.get_crm_data(pool, int(owner_id), str(cid))
+        stage = order_stage((existing or {}).get("stage"), paid)
+        data: dict = {"deal_value": round(int(o["total_cents"] or 0) / 100, 2),
+                      "currency": (o["currency"] or "USD").upper()}
+        if stage:
+            data["stage"] = stage
+        await crm_engine.upsert_crm(pool, int(owner_id), str(cid), data)
+        items = o["items"] or []
+        if isinstance(items, str):
+            items = json.loads(items or "[]")
+        lines = ", ".join(f"{it.get('name')} ×{it.get('qty')}" for it in items
+                          if isinstance(it, dict) and it.get("name"))
+        note = (f"Заказ №{o['id']} из бота" + (" оплачен" if paid else "")
+                + (f": {lines}" if lines else ""))
+        await crm_engine.log_crm_activity(pool, int(owner_id), str(cid), "deal", note[:500],
+                                          {"order_id": int(o["id"]), "bot_id": int(o["bot_id"])})
+        return True
+    except Exception:
+        log.warning("sales_desk: заказ %s не записан в CRM", order_id, exc_info=True)
+        return False

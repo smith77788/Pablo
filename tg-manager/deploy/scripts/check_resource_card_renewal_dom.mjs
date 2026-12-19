@@ -46,7 +46,7 @@ async function fixture(t,width,variant) {
       } else await r.fulfill({json:{token}});
       return;
     }
-    if(route==='/api/miniapp/catalog_counters'||/^\/api\/miniapp\/(?:channel|bot|account)\/-?[0-9]+(?:\/channels)?$/.test(route)) {
+    if((variant==='risk-shape' && route==='/api/miniapp/account/45/ban_risk')||route==='/api/miniapp/catalog_counters'||/^\/api\/miniapp\/(?:channel|bot|account)\/-?[0-9]+(?:\/channels)?$/.test(route)) {
       assert.equal(req.method(),'GET');
       await new Promise(resolve=>requests.push({u,auth:req.headers().authorization,reply:async (json,status=200)=>{
         await r.fulfill({status,json});
@@ -416,3 +416,33 @@ test('scoped account scan never joins an older pending receipt',async()=>{
   await run(22,'scan','Synthetic confirmation',ctx);
   assert.deepEqual(calls,[scanPath]);assert.deepEqual(polls,[902]);
 });
+
+
+for (const width of [320,390]) {
+  test(width+' account risk accepts a complete receipt only',{timeout:20000},async t=>{
+    const {p,next,writes,requests}=await fixture(t,width,'risk-shape');
+    const risk=p.locator('#acdBanRisk');
+    const normal={account_id:45,failed:false,risk_score:0,risk_label:'Низкий риск',reasons:[]};
+    for (const [receipt,expected] of [
+      [normal, 'Низкий риск · 0/100'],
+      [{...normal,risk_score:0.4}, 'это не «риск низкий»'],
+      [{...normal,risk_label:'  '}, 'это не «риск низкий»'],
+      [{...normal,risk_label:null}, 'это не «риск низкий»'],
+      [{...normal,account_id:46}, 'это не «риск низкий»'],
+      [{...normal,risk_score:16,risk_label:'Низкий риск'}, 'Низкий риск · 16/100'],
+    ]) {
+      await p.evaluate(()=>{window.opening=openAccount('45');});
+      const card=await next();
+      assert.equal(card.u.pathname,'/api/miniapp/account/45');
+      assert.equal(card.auth,'Bearer offline-owner');
+      await card.reply({account:{id:45,first_name:'Synthetic account',is_active:true}});
+      const score=await next();
+      assert.equal(score.u.pathname,'/api/miniapp/account/45/ban_risk');
+      assert.equal(score.auth,'Bearer offline-owner');
+      await score.reply(receipt);
+      await risk.getByText(expected,{exact:false}).waitFor({timeout:1800});
+      if (expected.startsWith('это')) assert.doesNotMatch(await risk.textContent(), /\/100/);
+    }
+    assert.deepEqual(writes,[]);assert.deepEqual(requests,[]);
+  });
+}
