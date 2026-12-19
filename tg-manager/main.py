@@ -585,6 +585,9 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # сообщения держит состояние FSM, и общий текстовый обработчик ниже не
     # должен перехватить его раньше.
     dp.include_router(lead_actions_handler.router)
+    # Куратор знаний ботов-продавцов: шаги ввода (ответ, файл переписки) — рано.
+    from bot.handlers import sales_knowledge as sales_knowledge_handler
+    dp.include_router(sales_knowledge_handler.router)
     dp.include_router(bm_handler.router)
     dp.include_router(bot_factory_handler.router)
     dp.include_router(group_factory_handler.router)
@@ -1248,6 +1251,7 @@ async def main() -> None:
             BotCommand(command="ops", description="⚡ Операции: что идёт и чем кончилось"),
             BotCommand(command="scenarios", description="🤖 Сценарии: сводка, повтор упавших"),
             BotCommand(command="team", description="👥 Команда продаж: роли и смены"),
+            BotCommand(command="knowledge", description="🧠 Куратор знаний ботов-продавцов"),
             BotCommand(command="find", description="🔍 Найти функцию"),
             BotCommand(command="app", description="📱 Открыть приложение"),
             BotCommand(command="subscription", description="💳 Подписка и тариф"),
