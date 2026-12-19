@@ -1834,6 +1834,14 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
 
     actions = detect_actions(text, persona)
 
+    # Крупный клиент с первых сообщений — владельцу сразу (services/crm_big_lead).
+    try:
+        from services import crm_big_lead
+        await crm_big_lead.notice(pool, owner_id, bot_id, chat_id, name or username, text,
+                                  int(dialog.get("msg_count") or 0))
+    except Exception:
+        log.warning("bsp handle_incoming: крупный клиент не отмечен", exc_info=True)
+
     # 1) Перевод на живого оператора — приоритетно и надёжно (не на волю модели).
     # Человек есть всегда: владелец получает передачу в главного бота
     # (services/sales_desk). Раньше без «оператора» в настройках просьба
@@ -1954,6 +1962,11 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
                     ("; ".join(lines) if lines else "состав уточняется")
                     + (f" — {format_price(tot, cur)}" if tot else "")
                     + f"\nТелефон: {actions['phone']}")
+                # Пометка «проверьте перед отгрузкой» (services/crm_order_check).
+                from services import crm_order_check
+                flag = await crm_order_check.check(pool, owner_id, chat_id, order_id, tot, actions["phone"])
+                if flag:
+                    order_summary += "\n" + flag
         except Exception:
             log.warning("bsp handle_incoming: order flow failed", exc_info=False)
 
