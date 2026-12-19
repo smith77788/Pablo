@@ -14562,7 +14562,7 @@ function _opGeoCountersMount(id,run) {
   details.addEventListener('toggle',mount);
 }
 async function openOpDetail(opId) {
-  const run=++OPDET_RUN;
+  const run=++OPDET_RUN, scope=_editorAuth();
   OPDET_STOP?.();
   clearTimeout(OPLOG_T);
   OPDET_REPORT = '';
@@ -14734,6 +14734,7 @@ async function openOpDetail(opId) {
     async function readJournal() {
       const panel = document.getElementById('opdetJournal');
       if (!_opJournalRetained(run, panel)) return;
+      if (o.journal_pruned === true) return _opLogPrune(panel);
       const rev = ++OPLOG_REV;
       const retained = () => _opJournalRetained(run, panel) && rev === OPLOG_REV;
       txt('opdetJournal', '<div class="field-note" role="status">Загружаем журнал…</div>');
@@ -14753,7 +14754,8 @@ async function openOpDetail(opId) {
         return;
       }
       if (!retained()) return;
-      if (logs.logs.length || !logs.journal_pruned && (OPLOG_Q || OPLOG_FILTER || OPLOG_ACC)) {
+      if (logs.journal_pruned === true) return _opLogPrune(panel);
+      if (logs.logs.length || OPLOG_Q || OPLOG_FILTER || OPLOG_ACC) {
         OPLOG_ROWS = logs.logs.slice();
         OPLOG_TOTAL = (logs.total != null) ? logs.total : OPLOG_ROWS.length;
         OPLOG_COUNTS = logs.counts || {};
@@ -14761,14 +14763,15 @@ async function openOpDetail(opId) {
           <div style="padding:0 16px 8px"><input type="text" id="oplogSearch" class="inp" placeholder="🔍 Найти цель или причину" aria-label="Поиск по логу операции" autocomplete="off" value="${esc(OPLOG_Q)}" oninput="onOpLogSearch(this.value)"></div>
           <div id="oplogChips" class="lf-chips"${/^global_presence_(channel|group)$/.test(o.op_type) ? ' data-geo-creation' : ''}></div>
           <div style="padding:0 16px 8px;display:flex;gap:8px;flex-wrap:wrap">
-            <button class="btn btn-s" style="flex:1 1 auto" onclick="exportCSV('/api/miniapp/operation/${o.id}/log.csv')">⬇️ Журнал CSV</button>
-            ${(OPLOG_COUNTS.error||OPLOG_COUNTS.failed||OPLOG_COUNTS.fail)?`<button class="btn btn-s" style="flex:1 1 auto" onclick="exportCSV('/api/miniapp/operation/${o.id}/log.csv?status=error')">⬇️ Только ошибки</button>`:''}
+            <button class="btn btn-s" style="flex:1 1 auto" data-journal-csv="all">⬇️ Журнал CSV</button>
+            ${(OPLOG_COUNTS.error||OPLOG_COUNTS.failed||OPLOG_COUNTS.fail)?`<button class="btn btn-s" style="flex:1 1 auto" data-journal-csv="errors">⬇️ Только ошибки</button>`:''}
           </div>
           <div class="lst" id="oplogList" style="margin:0 16px"></div>
           <div class="lst-more" id="oplogMore"></div>`);
+        _opJournalExports(panel, scope);
         renderOpLog();
       } else {
-        txt('opdetJournal', '<div class="field-note">'+(logs.journal_pruned?'Срок хранения журнала истёк.':o.op_type==='reclassify_channels'
+        txt('opdetJournal', '<div class="field-note">'+(o.op_type==='reclassify_channels'
           ?'По отдельным целям записей нет. Общий итог — во вкладке «Обзор».'
           :'В журнале пока нет записей.')+'</div>');
       }
