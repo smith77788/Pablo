@@ -118,6 +118,7 @@ def setup_routes(app: web.Application, pool) -> None:
             # «Только в воронке»: у человека есть сделка/стадия в CRM.
             in_crm=request.query.get('in_crm') == '1',
             crm_due=request.query.get('due') == '1',
+            crm_cold=request.query.get('cold') == '1',
         )
 
     async def _own_contact(cid: str, uid: int) -> bool:

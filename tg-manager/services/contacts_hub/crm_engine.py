@@ -380,6 +380,22 @@ async def get_crm_overdue(pool, owner_id: int, limit: int | None = None) -> list
     return result
 
 
+# «Остывает»: сделка в работе, касаний не было COLD_DAYS дней, и впереди нет
+# напоминания — про клиента никто не вспомнит сам. Одно условие на счётчик и
+# на срез списка (repository._segment_where, ключ crm_cold).
+COLD_DAYS = 7
+COLD_SQL = ("cc.stage IN ('lead','contact','proposal','negotiation') "
+            "AND COALESCE(cc.last_interaction_at, cc.updated_at) "
+            f"< NOW() - INTERVAL '{COLD_DAYS} days' "
+            "AND (cc.next_reminder_at IS NULL OR cc.next_reminder_at < NOW())")
+
+
+async def count_crm_cold(pool, owner_id: int) -> int:
+    return int(await pool.fetchval(
+        f"SELECT COUNT(*) FROM contact_crm cc WHERE cc.owner_id = $1 AND {COLD_SQL}",
+        owner_id) or 0)
+
+
 async def count_crm_overdue(pool, owner_id: int) -> int:
     """Сколько всего просрочено — тем же условием, что и список выше."""
     return int(await pool.fetchval(
@@ -440,6 +456,8 @@ async def pipeline(pool, owner_id: int) -> dict:
         'reminders_7d': int(overdue or 0),
         # Уже просрочено — число для чипа «Просрочено» у «Клиентов».
         'overdue_now': await count_crm_overdue(pool, owner_id),
+        # Остывают: в работе, без касаний неделю и без будущего напоминания.
+        'cold_now': await count_crm_cold(pool, owner_id),
     }
 
 

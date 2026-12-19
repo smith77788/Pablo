@@ -506,7 +506,9 @@ function crmAct(op, a, b) {
       const v = key === '*' ? STAGES.reduce((acc, [k]) => acc + (c[k] || 0), 0) : c[key];
       return v == null ? '' : ' ' + num(v);
     };
-    const chips = [['', 'Все'], ['*', 'В воронке'], ...(c && c.due || st.stage === 'due' ? [['due', '⏰ Просрочено']] : []), ...STAGES];
+    const chips = [['', 'Все'], ['*', 'В воронке'],
+      ...(c && c.due || st.stage === 'due' ? [['due', '⏰ Просрочено']] : []),
+      ...(c && c.cold || st.stage === 'cold' ? [['cold', '🧊 Остывают']] : []), ...STAGES];
     el.innerHTML = chips.map(([key, lbl]) =>
       `<button type="button" class="btn btn-s" style="white-space:nowrap;${st.stage===key?'background:var(--btn-solid);color:var(--btn-text);border-color:var(--btn-solid)':''}"
         aria-pressed="${st.stage===key}" onclick="crmAct('slice','${key}')">${esc(lbl + (key ? n(key) : ''))}</button>`).join('');
@@ -518,14 +520,16 @@ function crmAct(op, a, b) {
       const by = {};
       (d.stages || []).forEach(s => { by[s.stage] = Number(s.count || 0); });
       by.due = Number(d.overdue_now || 0);
+      by.cold = Number(d.cold_now || 0);
       st.counts = by;
-      summary(d.stages || [], by.due);
+      summary(d.stages || [], by);
+      forecast();
     } catch (e) { return; }   // числа — подсказка у чипов, а не сам фильтр
     bar();
   }
 
   function slice(key) {
-    if (key !== '' && key !== '*' && key !== 'due' && !isStage(key)) return;
+    if (key !== '' && key !== '*' && key !== 'due' && key !== 'cold' && !isStage(key)) return;
     clearTimeout(_crmTimer);
     st.stage = key;
     bar();
@@ -544,6 +548,7 @@ function crmAct(op, a, b) {
   function params(query, stageKey) {
     if (st.stage === '*') query.set('in_crm', '1');
     else if (st.stage === 'due') query.set('due', '1');
+    else if (st.stage === 'cold') query.set('cold', '1');
     else if (st.stage) query.set(stageKey || 'stage', st.stage);
     if (stageKey !== 'crm_stage' && st.sort !== 'new') query.set('sort', st.sort);
     return query;
@@ -572,7 +577,20 @@ function crmAct(op, a, b) {
     return parts.length ? parts.join(' + ') : '—';
   }
 
-  function summary(stages, due) {
+  // Прогноз: сумма сделок в работе, взвешенная вероятностью выигрыша на их
+  // этапе по истории этого же владельца (crm_funnel_analytics). Не «сколько в
+  // воронке», а «сколько из этого, скорее всего, придёт».
+  async function forecast() {
+    try {
+      const d = await api('/api/miniapp/crm/funnel_analytics');
+      st.forecast = d.forecast_by_currency || null;
+      const el = document.getElementById('crmForecast');
+      if (el && st.forecast) el.textContent = 'прогноз ≈ ' + money(st.forecast);
+    } catch (e) { /* прогноз — подсказка, без него сводка остаётся */ }
+  }
+
+  function summary(stages, c) {
+    const due = c.due, cold = c.cold;
     const el = document.getElementById('crmSummary');
     if (!el) return;
     const open = {}, won = {};
@@ -583,16 +601,17 @@ function crmAct(op, a, b) {
       if (s.stage === 'won') wonN += Number(s.count || 0); else openN += Number(s.count || 0);
       for (const [c, v] of Object.entries(s.by_currency || {})) target[c] = (target[c] || 0) + Number(v || 0);
     }
-    if (!openN && !wonN && !due) { el.innerHTML = ''; return; }
+    if (!openN && !wonN && !due && !cold) { el.innerHTML = ''; return; }
     const cell = (lbl, value, sub, key) => `<button type="button" class="btn btn-s" style="flex:1 1 0;min-width:0;display:block;text-align:left;padding:8px 10px;white-space:normal" onclick="crmAct('slice','${key}')">
         <span style="display:block;font-size:var(--fs-xs);color:var(--hint)">${esc(lbl)}</span>
         <span style="display:block;font-weight:700;overflow-wrap:anywhere">${esc(value)}</span>
         <span style="display:block;font-size:var(--fs-xs);color:var(--hint);overflow-wrap:anywhere">${esc(sub)}</span></button>`;
-    el.innerHTML = `<div style="display:flex;gap:6px">
+    el.innerHTML = `<div style="display:flex;gap:6px;flex-wrap:wrap">
       ${cell('В работе', num(openN) + ' сделок', money(open), '*')}
       ${cell('Выиграно', num(wonN), money(won), 'won')}
       ${due ? cell('Просрочено', num(due), 'напоминаний', 'due') : ''}
-    </div>`;
+      ${cold ? cell('Остывают', num(cold), 'неделю без касаний', 'cold') : ''}
+    </div><div id="crmForecast" style="font-size:var(--fs-xs);color:var(--hint);margin-top:4px">${st.forecast ? 'прогноз ≈ ' + esc(money(st.forecast)) : ''}</div>`;
   }
 
   return {
