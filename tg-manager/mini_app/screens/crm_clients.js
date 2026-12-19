@@ -441,9 +441,11 @@ function crmAct(op, a, b) {
       const text = await askPrompt('Сообщение для ' + p.recipients + ' — ждут «' + item + '»'
         + (p.unreachable ? '. Ещё ' + p.unreachable + ' не писали боту' : ''), {multiline: true, value: p.draft});
       if (!text || !text.trim()) return;
-      if (await askChoice('Отправить ' + p.recipients + ' клиентам?', [{value: '1', label: 'Отправить'}]) !== '1') return;
-      const r = await api(u, {method: 'POST', body: JSON.stringify({item, text})});
-      toast('Отправлено: ' + r.sent + (r.failed ? ', не дошло: ' + r.failed : ''));
+      let n = p.recipients;
+      if (n > 1) { n = parseInt(await askPrompt('Сколько штук? Напишем первым по очереди', {value: String(n)}), 10); if (!(n > 0)) return; n = Math.min(n, p.recipients); }
+      if (await askChoice('Отправить ' + n + ' клиентам?', [{value: '1', label: 'Отправить'}]) !== '1') return;
+      const r = await api(u, {method: 'POST', body: JSON.stringify({item, text, places: n})});
+      toast('Отправлено: ' + r.sent + (r.failed ? ', не дошло: ' + r.failed : '') + (r.waiting ? ', ждут дальше: ' + r.waiting : ''));
       if (state === crmClient) await deal(state);
       counts();
     } catch (e) { toast('⚠️ ' + errRu(e)); }

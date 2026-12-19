@@ -1953,9 +1953,14 @@ def setup_routes(app: web.Application, pool) -> None:
                 return _err("Нужны товар и текст", 400)
             if len(text) > 2000:
                 return _err("Сообщение длиннее 2000 символов", 400)
+            places = None
+            if data.get('places') is not None:
+                places = validate_integer(data.get('places'), min_val=1, max_val=10000)
+                if not places:
+                    return _err("Число штук должно быть от 1", 400)
             import aiohttp as _aiohttp
             async with _aiohttp.ClientSession() as http:
-                return _json_resp(await crm_wish_notify.send(pool, http, uid, item, text))
+                return _json_resp(await crm_wish_notify.send(pool, http, uid, item, text, places))
         except Exception as exc:
             _bad = bad_body_response(request, exc)
             if _bad is not None:
