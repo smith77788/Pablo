@@ -58,6 +58,7 @@ from bot.handlers import swarm as swarm_handler
 from bot.handlers import crm as crm_handler
 from bot.handlers import crm_plan as crm_plan_handler
 from bot.handlers import crm_presend as crm_presend_handler
+from bot.handlers import crm_zero as crm_zero_handler
 from bot.handlers import experiments as experiments_handler
 from bot.handlers import deeplinks as deeplinks_handler
 from bot.handlers import engagement as engagement_handler
@@ -639,6 +640,7 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     dp.include_router(crm_handler.router)
     dp.include_router(crm_plan_handler.router)
     dp.include_router(crm_presend_handler.router)
+    dp.include_router(crm_zero_handler.router)
     dp.include_router(experiments_handler.router)
     dp.include_router(deeplinks_handler.router)
     dp.include_router(engagement_handler.router)
