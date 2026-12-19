@@ -39,6 +39,7 @@ KIND_HEAD = {
     "message": "💬 Клиент пишет (диалог у вас)",
     "order": "🛒 Новый заказ",
     "remind": "⏰ Клиент ждёт ответа",
+    "stuck": "⏳ Заказ ждёт отправки",
 }
 
 
@@ -118,7 +119,7 @@ def markup(bot_id: int, chat_id: int, kind: str, order_id: int | None = None) ->
                     "callback_data": SalesDeskCb(action="take", b=int(bot_id),
                                                  u=int(chat_id)).pack()})
     rows = [row]
-    if kind == "order" and order_id:
+    if kind in ("order", "stuck") and order_id:
         rows.append(order_buttons(order_id))
     return {"inline_keyboard": rows}
 
@@ -369,6 +370,12 @@ async def run_sweep(pool, http) -> dict:
         out["ai_watch"] = await ai_watch.sweep(pool, http)
     except Exception:
         log.warning("sales_desk: сторож ИИ не отработал", exc_info=True)
+    try:
+        from services import sales_orders, sales_qc
+        out["stuck"] = await sales_orders.remind_stuck(pool, http)
+        out["qc"] = await sales_qc.sweep(pool, http)
+    except Exception:
+        log.warning("sales_desk: заказы и Контролёр качества не отработали", exc_info=True)
     try:
         from services import sales_curator
         out["curator"] = await sales_curator.notify_owners(pool, http)
