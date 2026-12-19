@@ -41,7 +41,8 @@ def test_shared_conditions_with_slices():
 
 
 def test_opt_out_button_has_a_handler_and_loop_starts():
-    h = (ROOT / "bot/handlers/crm.py").read_text(encoding="utf-8")
+    h = (ROOT / "bot/handlers/crm_plan.py").read_text(encoding="utf-8")
+    assert "dp.include_router(crm_plan_handler.router)" in (ROOT / "main.py").read_text(encoding="utf-8")
     assert 'F.data.in_({"crmplan:off", "crmplan:on"})' in h
     assert '_resilient("crm_morning_plan", _crm_morning_plan.run, pool, bot)' in (
         ROOT / "main.py").read_text(encoding="utf-8")
