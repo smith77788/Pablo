@@ -130,6 +130,8 @@ def is_gap(reply: str, meta: dict | None) -> bool:
     Когда ИИ не ответил вовсе (нет провайдера, сбой), пробела в знаниях нет:
     это авария, её ловит другая проверка."""
     m = meta or {}
+    if m.get("provider") in ("faq", "template"):
+        return False  # ответ из базы знаний или шаблон — модель не звали
     if m.get("blocked"):
         return True
     if not m.get("provider"):

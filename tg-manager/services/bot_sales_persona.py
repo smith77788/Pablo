@@ -501,7 +501,8 @@ def build_system_prompt(persona: dict, products: list[dict],
     if active:
         L.append("Актуальный прайс (называй ТОЛЬКО эти цены, ничего не выдумывай):")
         has_min = False
-        for pr in active[:60]:
+        from services.sales_cheap import PROMPT_PRODUCTS
+        for pr in active[:PROMPT_PRODUCTS]:
             price = (format_price(pr["price_cents"], pr.get("currency") or "USD")
                      if p.get("disclose_prices", True) else "цену уточните у оператора")
             stock = "" if pr.get("in_stock", True) else " (нет в наличии)"
@@ -566,7 +567,8 @@ def build_system_prompt(persona: dict, products: list[dict],
         L.append("База знаний — точные ответы на частые вопросы. Если вопрос клиента "
                  "совпадает по смыслу с одним из них, отвечай ИМЕННО так (можно "
                  "перефразировать живо, но не искажай факты и не выдумывай):")
-        for f in active_faqs[:40]:
+        from services.sales_cheap import PROMPT_FAQS
+        for f in active_faqs[:PROMPT_FAQS]:
             q = (f.get("question") or "").strip()
             a = (f.get("answer") or "").strip()
             if q or a:
@@ -1943,19 +1945,31 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
         examples = await list_examples(pool, pid)
     except Exception:
         log.debug("bsp handle_incoming: faq/examples load skipped")
-    dialog["kb_posts"] = await load_posts_knowledge(pool, persona.get("owner_id"), text)
+    # Экономия токенов: приветствие, благодарность и вопрос, на который в базе
+    # уже есть точный ответ, — без модели (services/sales_cheap).
+    from services import sales_cheap
+    cheap = sales_cheap.answer_without_model(
+        persona, text, faqs or [],
+        prefix=dialog.get("greet_hint") or "", order_open=bool(order_id))
+    if cheap:
+        dialog["_ai_meta"] = {"provider": cheap[1], "model": None, "guard": None,
+                              "guard_detail": None, "latency_ms": 0}
+        dialog["_ai_actions"] = {}
+    dialog["kb_posts"] = "" if cheap else await load_posts_knowledge(
+        pool, persona.get("owner_id"), text)
     # Память о собеседнике (модуль «ИИ Память»): факты, накопленные этим ботом
     # о человеке, в том числе заметка владельца. Продавец помнит клиента и
     # между диалогами, а не только в пределах своей истории.
     try:
         from services import semantic_memory
-        _mem = await semantic_memory.build_memory_prompt(pool, bot_id, chat_id)
+        _mem = None if cheap else await semantic_memory.build_memory_prompt(
+            pool, bot_id, chat_id)
         if _mem:
             dialog["kb_posts"] = ((dialog.get("kb_posts") or "") + "\n" + _mem).strip()
     except Exception:
         log.debug("bsp handle_incoming: semantic memory skipped", exc_info=True)
-    reply = await generate_reply(persona, products, dialog, text, faqs, examples,
-                                 delivery, promos)
+    reply = cheap[0] if cheap else await generate_reply(
+        persona, products, dialog, text, faqs, examples, delivery, promos)
     meta = dialog.get("_ai_meta") if isinstance(dialog, dict) else None
     if meta:
         from services import ai_quality
