@@ -27,7 +27,12 @@ AST: шаг есть, он отменяет задачи, ждёт их с РА�
 from __future__ import annotations
 
 import ast
+import asyncio
 import os
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MAIN = os.path.join(ROOT, "main.py")
@@ -93,6 +98,72 @@ def test_the_wait_is_bounded():
         "ожидание без timeout: один не сворачивающийся цикл задержит остановку "
         "до того, как платформа убьёт контейнер"
     )
+
+
+def _load_stop(tasks, wait, log):
+    namespace = {"_BG_TASKS": tasks, "asyncio": SimpleNamespace(wait=wait), "log": log}
+    module = ast.Module(body=[_fn("_stop_background_loops")], type_ignores=[])
+    exec(compile(module, MAIN, "exec"), namespace)
+    return namespace["_stop_background_loops"]
+
+
+@pytest.mark.parametrize("wait_fails,sink_fails", [(True, False), (True, True), (False, True)])
+def test_failed_shutdown_diagnostics_cannot_leak_or_block_the_task_count(wait_fails, sink_fails):
+    async def exercise():
+        retired = asyncio.Event()
+        secret = "synthetic-wait-payload"
+        logger = Mock()
+        if sink_fails:
+            logger.warning.side_effect = OSError("synthetic warning sink failure")
+            logger.info.side_effect = OSError("synthetic info sink failure")
+
+        async def background():
+            try:
+                await asyncio.Event().wait()
+            finally:
+                retired.set()
+
+        async def wait(tasks, *, timeout):
+            assert timeout == 0.25
+            await asyncio.wait(tasks, timeout=timeout)
+            if wait_fails:
+                raise RuntimeError(secret)
+
+        task = asyncio.create_task(background())
+        await asyncio.sleep(0)
+        stop = _load_stop({task}, wait, logger)
+        try:
+            assert await stop(0.25) == 1
+            assert retired.is_set() and task.cancelled()
+            if wait_fails:
+                args, kwargs = logger.warning.call_args
+                assert "RuntimeError" in args
+                assert secret not in repr(args)
+                assert not kwargs.get("exc_info")
+            logger.info.assert_called_once()
+        finally:
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(exercise())
+
+
+def test_stop_does_not_swallow_cancellation_of_its_caller():
+    async def exercise():
+        async def wait(tasks, *, timeout):
+            raise asyncio.CancelledError
+
+        task = asyncio.create_task(asyncio.sleep(0))
+        logger = Mock()
+        stop = _load_stop({task}, wait, logger)
+        try:
+            with pytest.raises(asyncio.CancelledError):
+                await stop()
+            logger.info.assert_not_called()
+            logger.warning.assert_not_called()
+        finally:
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(exercise())
 
 
 # ── Самопроверка: шаг защищает что-то настоящее ──────────────────────────────

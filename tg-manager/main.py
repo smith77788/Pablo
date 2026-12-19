@@ -2,6 +2,7 @@
 """TG Manager — Telegram bot management platform."""
 
 import asyncio
+import sys
 import logging
 import os
 import aiohttp
@@ -56,6 +57,8 @@ from bot.handlers import funnels as funnels_handler
 from bot.handlers import notes as notes_handler
 from bot.handlers import swarm as swarm_handler
 from bot.handlers import crm as crm_handler
+from bot.handlers import crm_plan as crm_plan_handler
+from bot.handlers import crm_presend as crm_presend_handler
 from bot.handlers import experiments as experiments_handler
 from bot.handlers import deeplinks as deeplinks_handler
 from bot.handlers import engagement as engagement_handler
@@ -274,6 +277,14 @@ async def _stop_background_loops(timeout: float = 2.5) -> int:
 
     Возвращает число задач, успевших свернуться (для лога и тестов).
     """
+    def notice(emit, message: str, *args) -> None:
+        try:
+            emit(message, *args)
+        except Exception:
+            # Не отдаём сбою логгера результат остановки и не бросаем
+            # вторичное исключение в следующий этап закрытия.
+            pass
+
     tasks = [t for t in list(_BG_TASKS) if not t.done()]
     if not tasks:
         return 0
@@ -281,11 +292,12 @@ async def _stop_background_loops(timeout: float = 2.5) -> int:
         t.cancel()
     try:
         await asyncio.wait(tasks, timeout=max(0.0, float(timeout)))
-    except Exception:
-        log.warning("Остановка фоновых циклов не завершилась штатно", exc_info=True)
+    except Exception as exc:
+        notice(log.warning, "Ожидание остановки фоновых циклов не завершилось штатно (%s)",
+               type(exc).__name__)
     stopped = sum(1 for t in tasks if t.done())
-    log.info("Фоновые циклы остановлены: %d из %d успели свернуться",
-             stopped, len(tasks))
+    notice(log.info, "Фоновые циклы остановлены: %d из %d успели свернуться",
+           stopped, len(tasks))
     return stopped
 
 def _spawn(coro, name: str | None = None) -> "asyncio.Task":
@@ -620,6 +632,8 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     dp.include_router(notes_handler.router)
     dp.include_router(swarm_handler.router)
     dp.include_router(crm_handler.router)
+    dp.include_router(crm_plan_handler.router)
+    dp.include_router(crm_presend_handler.router)
     dp.include_router(experiments_handler.router)
     dp.include_router(deeplinks_handler.router)
     dp.include_router(engagement_handler.router)
@@ -718,6 +732,9 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # «В сделку» у пересланного сообщения клиента — кнопка, не reply.
     from bot.handlers import deal_from_message as deal_msg_handler
     dp.include_router(deal_msg_handler.router)
+    # Пульт продаж: «Вернуть боту» / «Взять диалог» у уведомления о заявке.
+    from bot.handlers import sales_desk as sales_desk_handler
+    dp.include_router(sales_desk_handler.router)
     dp.include_router(relay_handler.router)  # relay last — catches F.reply_to_message
     # admin message handler AFTER relay so FSM handlers take priority
     # Журнал действий админов: каждая кнопка и команда двух админ-роутеров
@@ -735,6 +752,14 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     return dp
 
 
+def _shutdown_warning(message, *args) -> None:
+    """A broken diagnostic sink must not interrupt teardown."""
+    try:
+        log.warning(message, *args)
+    except Exception:
+        pass
+
+
 async def _close_runtime_resources(pool, http, bot) -> None:
     """Attempt all final closes; preserve cancellation or the first failure."""
     failure = None
@@ -745,10 +770,10 @@ async def _close_runtime_resources(pool, http, bot) -> None:
             if failure is None:
                 failure = name, exc
             elif isinstance(exc, asyncio.CancelledError) and not isinstance(failure[1], asyncio.CancelledError):
-                log.warning("Ошибка закрытия %s (%s)", failure[0], type(failure[1]).__name__)
+                _shutdown_warning("Ошибка закрытия %s (%s)", failure[0], type(failure[1]).__name__)
                 failure = name, exc
             else:
-                log.warning("Дополнительная ошибка закрытия %s (%s)", name, type(exc).__name__)
+                _shutdown_warning("Дополнительная ошибка закрытия %s (%s)", name, type(exc).__name__)
     if failure is not None:
         raise failure[1]
 
@@ -1501,6 +1526,25 @@ async def main() -> None:
         _spawn(_resilient("notify_outbox", _notify_outbox.run, pool, bot))
         from services import crm_inbound_worker as _crm_inbound_worker
         _spawn(_resilient("crm_inbound_alerts", _crm_inbound_worker.run_owner_alerts, pool, bot))
+        # Напоминания CRM из карточки клиента — сообщением владельцу в срок.
+        from services import crm_reminders as _crm_reminders
+        _spawn(_resilient("crm_reminders", _crm_reminders.run, pool, bot))
+        # Реестр обещаний CRM: разбор свежих диалогов бота и наши просроченные
+        # обещания владельцу (services/crm_promises).
+        from services import crm_promises as _crm_promises
+        _spawn(_resilient("crm_promises", _crm_promises.run, pool, bot))
+        # Утренний план CRM в 9 утра по поясу владельца (services/crm_morning_plan).
+        from services import crm_morning_plan as _crm_morning_plan
+        _spawn(_resilient("crm_morning_plan", _crm_morning_plan.run, pool, bot))
+        # Гарантия ответа: клиент ждёт дольше срока → напоминание (services/crm_reply_timer).
+        from services import crm_reply_timer as _crm_reply_timer
+        _spawn(_resilient("crm_reply_timer", _crm_reply_timer.run, pool, bot))
+        # «Совет директоров»: недельная сводка CRM в понедельник (services/crm_weekly).
+        from services import crm_weekly as _crm_weekly
+        _spawn(_resilient("crm_weekly", _crm_weekly.run, pool, bot))
+        # После покупки: сигнал о недовольном клиенте (services/crm_aftercare).
+        from services import crm_aftercare as _crm_aftercare
+        _spawn(_resilient("crm_aftercare", _crm_aftercare.run, pool, bot))
         # Разведка рекламы: каналы на разведке пересканируются раз в сутки.
         from services import ad_intel_refresher as _ad_intel_refresher
         _spawn(_resilient("ad_intel_refresher", _ad_intel_refresher.run, pool, bot))
@@ -1768,7 +1812,8 @@ async def main() -> None:
     finally:
         # Cancellation of one awaited phase must not silently skip the others.
         # Do not restart the interrupted phase or report it as drained.
-        interrupted = None
+        entering = sys.exception()
+        interrupted = entering if isinstance(entering, asyncio.CancelledError) else None
         # Сначала — корректно свернуть воркер операций, и только потом закрывать
         # пул. Обратный порядок означал бы, что уборка (возврат операций в
         # очередь и снятие аренды аккаунтов) идёт по уже закрытому пулу, то есть
@@ -1780,9 +1825,9 @@ async def main() -> None:
         except asyncio.CancelledError as exc:
             if interrupted is None:
                 interrupted = exc
-            log.warning("Сворачивание воркера прервано отменой")
-        except Exception:
-            log.warning("Корректная остановка воркера операций не удалась", exc_info=True)
+            _shutdown_warning("Сворачивание воркера прервано отменой")
+        except Exception as exc:
+            _shutdown_warning("Корректная остановка воркера операций не удалась (%s)", type(exc).__name__)
         # Затем — фоновые циклы: их уборка на отмене (финальная запись памяти
         # аккаунтов, последний обмен темпом) обязана пройти ПО ЖИВОМУ пулу.
         # Без этого шага их гасил только `asyncio.run` в самом конце, когда
@@ -1792,9 +1837,9 @@ async def main() -> None:
         except asyncio.CancelledError as exc:
             if interrupted is None:
                 interrupted = exc
-            log.warning("Остановка фоновых циклов прервана отменой")
-        except Exception:
-            log.warning("Остановка фоновых циклов не удалась", exc_info=True)
+            _shutdown_warning("Остановка фоновых циклов прервана отменой")
+        except Exception as exc:
+            _shutdown_warning("Остановка фоновых циклов не удалась (%s)", type(exc).__name__)
         # Затем — фоновые записи, запущенные через spawn (телеметрия физики,
         # журнал соответствия, конверсии). Удержание ссылки спасает их от
         # сборщика мусора, но не от конца процесса: без ожидания они умирали
@@ -1805,9 +1850,9 @@ async def main() -> None:
         except asyncio.CancelledError as exc:
             if interrupted is None:
                 interrupted = exc
-            log.warning("Сворачивание фоновых записей прервано отменой")
-        except Exception:
-            log.warning("Сворачивание фоновых записей не удалось", exc_info=True)
+            _shutdown_warning("Сворачивание фоновых записей прервано отменой")
+        except Exception as exc:
+            _shutdown_warning("Сворачивание фоновых записей не удалось (%s)", type(exc).__name__)
         try:
             await _close_runtime_resources(pool, http, bot)
         except asyncio.CancelledError:
@@ -1816,7 +1861,7 @@ async def main() -> None:
         except Exception as exc:
             if interrupted is None:
                 raise
-            log.warning("Ошибка закрытия ресурсов после отмены (%s)", type(exc).__name__)
+            _shutdown_warning("Ошибка закрытия ресурсов после отмены (%s)", type(exc).__name__)
         if interrupted is not None:
             raise interrupted
 

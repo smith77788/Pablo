@@ -1,0 +1,18 @@
+# Files that decide what passes, and the riskiest paths.
+/.github/                                @smith77788
+/.claude/                                @smith77788
+/scripts/check.sh                        @smith77788
+/CLAUDE.md                               @smith77788
+/REVIEW.md                               @smith77788
+/Dockerfile                              @smith77788
+/railway.json                            @smith77788
+/start-all.sh                            @smith77788
+/tg-manager/.claude/                     @smith77788
+/tg-manager/.githooks/                   @smith77788
+/tg-manager/CLAUDE.md                    @smith77788
+/tg-manager/config.py                    @smith77788
+/tg-manager/deploy/scripts/code_quality_gate.py  @smith77788
+/tg-manager/deploy/monolith_sizes.json   @smith77788
+/tg-manager/requirements.txt             @smith77788
+/tg-manager/tests/test_no_*.py           @smith77788
+/tg-manager/tests/test_every_*.py        @smith77788

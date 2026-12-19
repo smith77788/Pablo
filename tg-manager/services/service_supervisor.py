@@ -88,14 +88,8 @@ async def supervise(
         pass
     if start_delay > 0:
         await asyncio.sleep(start_delay)
-    try:
-        await _supervise_loop(name, fn, args, restart_delay,
-                              restart_on_return, alert)
-    finally:
-        # В _RUNNING лежит ДОЧЕРНЯЯ задача прохода (её и осматривает сторож);
-        # на выходе из присмотра чистим обе служебные записи по имени.
-        _RUNNING.pop(name, None)
-        _RESTART_REQUESTED.pop(name, None)
+    await _supervise_loop(name, fn, args, restart_delay,
+                          restart_on_return, alert)
 
 
 async def _supervise_loop(name, fn, args, restart_delay, restart_on_return,
@@ -116,7 +110,14 @@ async def _supervise_loop(name, fn, args, restart_delay, restart_on_return,
         child = asyncio.create_task(fn(*args), name=f"svc:{name}")
         _RUNNING[name] = child
         try:
-            await child
+            try:
+                await child
+            finally:
+                # A retiring pass has no authority over a replacement that
+                # registered under the same name while this task was awaiting.
+                requested = _RESTART_REQUESTED.pop(child, False)
+                if _RUNNING.get(name) is child:
+                    _RUNNING.pop(name, None)
         except _LeaderAdmissionLost:
             raise
         except asyncio.CancelledError:
@@ -130,7 +131,6 @@ async def _supervise_loop(name, fn, args, restart_delay, restart_on_return,
                 self_cancelling = bool(_ct is not None and _ct.cancelling())
             except Exception:
                 pass
-            requested = _RESTART_REQUESTED.pop(name, False)
             if self_cancelling or not requested:
                 if not child.done():
                     child.cancel()
@@ -214,9 +214,9 @@ async def _supervise_loop(name, fn, args, restart_delay, restart_on_return,
 # требовал зависший drift_detector, больше не нужен.
 
 _RUNNING: dict[str, asyncio.Task] = {}
-# Флаг «сторож снял этот проход на перезапуск»: ставится ПЕРЕД child.cancel(),
-# чтобы _supervise_loop отличил запрос на перезапуск от остановки процесса.
-_RESTART_REQUESTED: dict[str, bool] = {}
+# Отметка относится к дочерней задаче, а не к имени сервиса:
+# два последовательных прохода не могут поглотить отметки друг друга.
+_RESTART_REQUESTED: dict[asyncio.Task, bool] = {}
 
 STALLED_SECONDS = "infragram_service_stalled_seconds"
 STALLS_TOTAL = "infragram_service_stalls_total"
@@ -232,7 +232,7 @@ def request_restart(name: str) -> bool:
     child = _RUNNING.get(name)
     if child is None or child.done():
         return False
-    _RESTART_REQUESTED[name] = True
+    _RESTART_REQUESTED[child] = True
     child.cancel()
     return True
 
@@ -427,6 +427,12 @@ async def supervise_while_leader(
     экземпляр, и двух не будет дольше одного опроса. Штатный возврат сервиса
     (выключен настройкой) завершает и эту обёртку — как у `supervise`.
     """
+    def stop_warning(message, *args):
+        try:
+            log.warning(message, *args)
+        except Exception:
+            pass
+
     async def leader_pass():
         # The startup or restart delay can finish before the next monitor poll.
         # Check at entry to every actual pass, not just before creating the supervisor.
@@ -445,7 +451,7 @@ async def supervise_while_leader(
             while not task.done():
                 await asyncio.sleep(poll_s)
                 if not task.done() and not is_leader():
-                    log.warning(
+                    stop_warning(
                         "%s: процесс больше не лидер — фоновый сервис "
                         "останавливается до возврата лидерства", name)
                     stop_requested = True
@@ -457,8 +463,8 @@ async def supervise_while_leader(
                             task.result()
                         except _LeaderAdmissionLost:
                             pass
-                        except Exception:
-                            log.exception("%s: сбой при остановке после потери лидерства", name)
+                        except Exception as exc:
+                            stop_warning("%s: сбой после потери лидерства (%s)", name, type(exc).__name__)
                     break
             else:
                 # Сервис закончился сам (выключен) — как у supervise.
@@ -483,6 +489,6 @@ async def supervise_while_leader(
                     task.result()
                 except _LeaderAdmissionLost:
                     pass
-                except Exception:
-                    log.exception("%s: сбой при остановке фонового сервиса", name)
+                except Exception as exc:
+                    stop_warning("%s: сбой при остановке фонового сервиса (%s)", name, type(exc).__name__)
             raise

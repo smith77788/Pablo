@@ -6,8 +6,16 @@ import pytest
 from services import service_supervisor as ss
 
 
-@pytest.mark.parametrize("leader_lost_first", [False, True])
-def test_cancellation_joins_cleanup_without_restart(leader_lost_first):
+@pytest.mark.parametrize(("leader_lost_first", "diagnostics_fail"), [
+    (False, False), (True, False), (True, True),
+])
+def test_cancellation_joins_cleanup_without_restart(monkeypatch, leader_lost_first, diagnostics_fail):
+    if diagnostics_fail:
+        def diagnostic(*_args, **_kwargs):
+            raise ValueError("synthetic supervisor logger failure")
+
+        monkeypatch.setattr(ss.log, "warning", diagnostic)
+
     async def scenario():
         leader = True
         entered = asyncio.Event()

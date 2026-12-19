@@ -569,10 +569,29 @@ def setup_routes(app: web.Application, pool) -> None:
             offset = max(0, int(request.query.get("offset", 0)))
         except (TypeError, ValueError):
             offset = 0
+        from services.contacts_hub.crm_engine import STAGE_LABELS
         from services.contacts_hub.repository import get_contacts
+        # Срез CRM: этап воронки или «все, кто в воронке». Неизвестный этап —
+        # 400, а не тихо пустой список, будто клиентов нет.
+        stage = (request.query.get("stage") or "").strip() or None
+        if stage is not None and stage not in STAGE_LABELS:
+            return _err("Неизвестный этап воронки", 400)
+        in_crm = request.query.get("in_crm") == "1"
+        crm_due = request.query.get("due") == "1"
+        crm_cold = request.query.get("cold") == "1"
+        crm_promises = request.query.get("promises") == "1"
+        crm_wishes = request.query.get("wishes") == "1"
+        # Порядок: новые (как было), ближайшее напоминание, последнее касание.
+        sort_by = {"new": "discovered", "reminder": "reminder",
+                   "touched": "touched"}.get(request.query.get("sort") or "new",
+                                             "discovered")
         try:
             page = await get_contacts(pool, uid, search=search, tag=tag,
-                                      sort_by="discovered", limit=50, offset=offset)
+                                      crm_stage=stage, in_crm=in_crm, crm_due=crm_due,
+                                      crm_cold=crm_cold,
+                                      crm_promises=crm_promises, crm_wishes=crm_wishes,
+                                      sort_by=sort_by, limit=50, offset=offset,
+                                      with_crm=True)
         except Exception:
             log.exception("crm_contacts uid=%d", uid)
             return _err(_INTERNAL_ERROR, 500)
@@ -592,6 +611,8 @@ def setup_routes(app: web.Application, pool) -> None:
                 "source": ("CRM" if isinstance(cf, dict)
                            and (cf.get("legacy_crm_id") or cf.get("crm_client")) else None),
                 "created_at": c.get("discovered_at") or c.get("created_at"),
+                # Этап, сумма, напоминание и последнее касание: None — не в воронке.
+                "crm": c.get("crm"),
             })
         result = {"contacts": rows, "total": page["total"], "offset": offset}
         # The tag catalogue is owner-wide, not a facet of the result page.

@@ -2,13 +2,14 @@
 import ast
 import asyncio
 import logging
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 
-def main_cleanup(pool, http, session, calls, *, phase_actions=None):
+def main_cleanup(pool, http, session, calls, *, phase_actions=None, logger=None, body_error=None):
     source = Path(__file__).resolve().parents[1] / "main.py"
     tree = ast.parse(source.read_text(encoding="utf-8"))
     main = next(node for node in tree.body if isinstance(node, ast.AsyncFunctionDef) and node.name == "main")
@@ -34,11 +35,14 @@ def main_cleanup(pool, http, session, calls, *, phase_actions=None):
 
     ns = dict(pool=pool, http=http, bot=SimpleNamespace(session=session), asyncio=asyncio,
               op_worker=SimpleNamespace(shutdown=worker), _stop_background_loops=background,
-              bg_tasks=SimpleNamespace(drain=drain), log=logging.getLogger(__name__))
-    helper = [node for node in tree.body if isinstance(node, ast.AsyncFunctionDef)
-              and node.name == "_close_runtime_resources"]
+              bg_tasks=SimpleNamespace(drain=drain), log=logger or logging.getLogger(__name__),
+              sys=sys, body_error=body_error)
+    helper = [node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+              and node.name in {"_close_runtime_resources", "_shutdown_warning"}]
     probe = ast.parse("async def run(): pass").body[0]
-    probe.body = outer.finalbody
+    probe.body = (outer.finalbody if body_error is None else
+                  [ast.Try(body=[ast.parse('raise body_error').body[0]], handlers=[],
+                           orelse=[], finalbody=outer.finalbody)])
     mod = ast.fix_missing_locations(ast.Module(body=[*helper, probe], type_ignores=[]))
     exec(compile(mod, str(source), "exec"), ns)
     return ns["run"]()
@@ -171,3 +175,33 @@ def test_second_direct_task_cancel_during_cleanup_preserves_the_rest_of_shutdown
                 await asyncio.wait({task}, timeout=1)
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("from_main_body", [False, True])
+def test_diagnostic_failure_and_close_failure_do_not_mask_shutdown_cancel(from_main_body):
+    calls = []
+    original = asyncio.CancelledError("first cancellation")
+
+    async def cancel():
+        raise original
+
+    def resource(name):
+        async def close():
+            calls.append(name)
+            if name in {"pool", "http"}:
+                raise OSError("synthetic-private-close-details")
+        return SimpleNamespace(close=close)
+
+    def failing_warning(*_args, **_kwargs):
+        raise ValueError("synthetic logger failure")
+
+    task = main_cleanup(
+        resource("pool"), resource("http"), resource("session"), calls,
+        phase_actions=None if from_main_body else {"drain": cancel},
+        logger=SimpleNamespace(warning=failing_warning),
+        body_error=original if from_main_body else None,
+    )
+    with pytest.raises(asyncio.CancelledError) as caught:
+        asyncio.run(task)
+    assert caught.value is original
+    assert calls == ["worker", "background", "drain", "pool", "http", "session"]
