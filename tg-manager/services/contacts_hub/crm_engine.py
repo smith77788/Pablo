@@ -458,7 +458,19 @@ async def pipeline(pool, owner_id: int) -> dict:
         'overdue_now': await count_crm_overdue(pool, owner_id),
         # Остывают: в работе, без касаний неделю и без будущего напоминания.
         'cold_now': await count_crm_cold(pool, owner_id),
+        # Нарушенные обещания: клиентов, у кого срок обещания прошёл, а оно
+        # ещё открыто (services/crm_promises). Сбой не роняет сводку.
+        'promises_broken': await _count_promises_broken(pool, owner_id),
     }
+
+
+async def _count_promises_broken(pool, owner_id: int) -> int:
+    try:
+        from services.crm_promises import count_broken
+        return await count_broken(pool, owner_id)
+    except Exception:
+        log.warning("pipeline: нарушенные обещания не посчитать", exc_info=True)
+        return 0
 
 
 # Здесь лежали get_crm_pipeline и get_crm_stats — две мёртвые воронки. Первая

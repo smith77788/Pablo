@@ -55,6 +55,18 @@ def rule_step(ctx: dict, now: datetime) -> dict:
     rem = _utc(crm.get("next_reminder_at"))
     touched = _days_ago(crm.get("last_interaction_at"), now)
     waiting = ctx.get("waiting")
+    # Нарушенное обещание важнее всего остального: наше — выполнить,
+    # клиента — мягко напомнить.
+    broken = [p for p in (ctx.get("promises") or []) if p.get("broken")]
+    ours = next((p for p in broken if p.get("who") == "us"), None)
+    if ours:
+        return {"action": "Выполнить наше обещание",
+                "why": f"Срок прошёл: {ours.get('text')}.", "message": "", "remind_days": None}
+    theirs = next((p for p in broken if p.get("who") == "client"), None)
+    if theirs and not waiting:
+        return {"action": "Напомнить клиенту о его обещании",
+                "why": f"{name} обещал: {theirs.get('text')}. Срок прошёл.",
+                "message": "", "remind_days": 2}
     if waiting:
         return {"action": "Ответить на последнее сообщение",
                 "why": f"{name} написал и ждёт ответа.", "message": "", "remind_days": None}
@@ -129,6 +141,12 @@ def build_prompt(ctx: dict, now: datetime) -> tuple[str, str]:
                      f"{(a.get('description') or '')[:200]}")
     for h in (ctx.get("history") or [])[:5]:
         lines.append(f"Этап {h.get('changed_at')}: {h.get('from_label') or '—'} → {h.get('to_label')}")
+    for p in (ctx.get("promises") or [])[:6]:
+        if p.get("status") not in ("open", "check"):
+            continue
+        lines.append(f"Обещание ({'мы' if p.get('who') == 'us' else 'клиент'}): {p.get('text')}"
+                     + (f", срок {p['due_at'][:10]}" if p.get("due_at") else "")
+                     + (" — СРОК ПРОШЁЛ" if p.get("broken") else ""))
     chat = ctx.get("transcript") or ""
     system = (
         "Ты помощник продавца в CRM. По данным о клиенте предложи ОДИН следующий "
@@ -160,11 +178,16 @@ async def gather(pool, owner_id: int, contact_id: str) -> Optional[dict]:
     ctx = {"name": name, "company": c.get("company"), "notes": c.get("notes"),
            "crm": await crm_engine.get_crm_data(pool, owner_id, str(contact_id)),
            "activity": await crm_engine.get_crm_activity(pool, owner_id, str(contact_id), limit=8),
-           "history": [], "transcript": "", "waiting": False}
+           "history": [], "promises": [], "transcript": "", "waiting": False}
     try:
         ctx["history"] = await crm_engine.get_stage_history(pool, owner_id, str(contact_id), limit=5)
     except Exception:
         log.debug("crm_next_step: история этапов недоступна", exc_info=True)
+    try:
+        from services.crm_promises import list_for_contact
+        ctx["promises"] = await list_for_contact(pool, owner_id, str(contact_id))
+    except Exception:
+        log.debug("crm_next_step: обещания недоступны", exc_info=True)
     if c.get("telegram_user_id"):
         try:
             from services import unified_inbox

@@ -1489,6 +1489,10 @@ async def main() -> None:
         # Напоминания CRM из карточки клиента — сообщением владельцу в срок.
         from services import crm_reminders as _crm_reminders
         _spawn(_resilient("crm_reminders", _crm_reminders.run, pool, bot))
+        # Реестр обещаний CRM: разбор свежих диалогов бота и наши просроченные
+        # обещания владельцу (services/crm_promises).
+        from services import crm_promises as _crm_promises
+        _spawn(_resilient("crm_promises", _crm_promises.run, pool, bot))
         # Разведка рекламы: каналы на разведке пересканируются раз в сутки.
         from services import ad_intel_refresher as _ad_intel_refresher
         _spawn(_resilient("ad_intel_refresher", _ad_intel_refresher.run, pool, bot))
