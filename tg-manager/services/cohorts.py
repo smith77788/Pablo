@@ -36,7 +36,7 @@ from datetime import date, datetime, timedelta, timezone
 
 log = logging.getLogger(__name__)
 
-PAID_ORDER_STATUSES = ("confirmed", "done")
+PAID_ORDER_STATUSES = ("confirmed", "shipping", "done")  # shipping — «в пути»
 UNKNOWN_SOURCE = "Источник неизвестен"
 GRAINS = {"month": 6, "week": 8}         # гранулярность → периодов по умолчанию
 MAX_PERIODS = {"month": 12, "week": 26}

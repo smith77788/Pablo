@@ -121,9 +121,12 @@ def test_persona_lifecycle_postgres():
             r = await bsp.handle_incoming(pool, 555777, 800777, 10, "хочу возврат")
             assert r["handoff"] and r["operator"]["username"] == "@op"
             # order intent → draft; phone → confirmed
-            r2 = await bsp.handle_incoming(pool, 555777, 800777, 11, "хочу заказать")
+            # имя — из Telegram; доставки нет, поэтому адрес не спрашиваем
+            r2 = await bsp.handle_incoming(pool, 555777, 800777, 11, "хочу заказать",
+                                           name="Иван")
             assert r2["order_id"]
-            await bsp.handle_incoming(pool, 555777, 800777, 11, "тел +79001234567")
+            await bsp.handle_incoming(pool, 555777, 800777, 11, "тел +79001234567",
+                                      name="Иван")
             conf = [o for o in await bsp.list_orders(pool, 800777, bot_id=555777)
                     if o["status"] == "confirmed"]
             contact = conf[0]["contact"]
@@ -433,8 +436,10 @@ def test_order_items_and_handoff_silence_postgres():
             await bsp.add_product(pool, pid, 800888, "Эспрессо", price_cents=999)
             await bsp.assign_to_bot(pool, pid, 800888, 556000)
             # заказ с позицией и количеством → items/total заполнены
-            await bsp.handle_incoming(pool, 556000, 800888, 70, "хочу заказать 2 эспрессо")
-            await bsp.handle_incoming(pool, 556000, 800888, 70, "тел +79001112233")
+            await bsp.handle_incoming(pool, 556000, 800888, 70, "хочу заказать 2 эспрессо",
+                                      name="П")
+            await bsp.handle_incoming(pool, 556000, 800888, 70, "тел +79001112233",
+                                      name="П")
             o = (await bsp.list_orders(pool, 800888, bot_id=556000))[0]
             items = o["items"]
             if isinstance(items, str):
@@ -602,8 +607,13 @@ def test_delivery_promo_postgres():
                 await bsp.handle_incoming(
                     pool, BOT, OWN, CHAT,
                     "хочу заказать 2 кофе, промокод SALE10", name="П")
-                await bsp.handle_incoming(
+                r = await bsp.handle_incoming(
                     pool, BOT, OWN, CHAT, "тел +79001112233", name="П")
+                assert not r.get("order_confirmed"), "есть доставка — без адреса не подтверждаем"
+                assert "адрес доставки" in r["reply"]
+                r = await bsp.handle_incoming(
+                    pool, BOT, OWN, CHAT, "ул. Ленина, 5, кв. 3", name="П")
+                assert r.get("order_confirmed") and "Адрес: ул. Ленина, 5" in r["order_summary"]
             o = (await bsp.list_orders(pool, OWN, bot_id=BOT))[0]
             # 2×1000 = 2000, скидка 10% = 200, итог 1800
             assert o["discount_cents"] == 200, o["discount_cents"]

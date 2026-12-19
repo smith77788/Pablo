@@ -131,10 +131,10 @@ async def sales_funnel(pool, owner_id: int, *, days: int = 7) -> dict:
         "SELECT (SELECT COUNT(*) FROM d) AS dialogs, "
         "(SELECT COUNT(*) FROM d WHERE handed_off) AS handed_off, "
         "(SELECT COUNT(*) FROM o) AS orders, "
-        "(SELECT COUNT(*) FROM o WHERE status IN ('confirmed','done') OR paid_at IS NOT NULL) "
+        "(SELECT COUNT(*) FROM o WHERE status IN ('confirmed','shipping','done') OR paid_at IS NOT NULL) "
         "  AS confirmed, "
         "(SELECT COUNT(*) FROM o WHERE paid_at IS NOT NULL) AS paid, "
-        "(SELECT COUNT(*) FROM o WHERE (status IN ('confirmed','done') OR paid_at IS NOT NULL) "
+        "(SELECT COUNT(*) FROM o WHERE (status IN ('confirmed','shipping','done') OR paid_at IS NOT NULL) "
         "   AND NOT EXISTS (SELECT 1 FROM bot_sales_dialogs x WHERE x.bot_id=o.bot_id "
         "                   AND x.customer_chat_id=o.customer_chat_id AND x.handed_off)) "
         "  AS confirmed_without_operator",

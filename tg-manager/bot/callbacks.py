@@ -874,6 +874,14 @@ class OnbCb(CallbackData, prefix="onb"):
     g: str = ""      # ключ цели
 
 
+class SalesOrderCb(CallbackData, prefix="sord"):
+    """Статус заказа продавца из уведомления (bot/handlers/sales_desk.py)."""
+
+    action: str      # st — сменить статус
+    o: int = 0       # id заказа (bot_sales_orders)
+    s: str = ""      # shipping | done | cancelled
+
+
 class SalesDeskCb(CallbackData, prefix="sdsk"):
     """Пульт продаж у уведомления о заявке бота-продавца (bot/handlers/sales_desk.py)."""
 
@@ -890,6 +898,13 @@ class TeamCb(CallbackData, prefix="steam"):
     o: int = 0       # владелец команды
     u: int = 0       # человек (rm)
     v: int = 0       # смена: 1 — на смене, 0 — нет (shift)
+
+
+class KnowledgeCb(CallbackData, prefix="kbc"):
+    """Куратор знаний бота-продавца (bot/handlers/sales_knowledge.py)."""
+
+    action: str      # menu | ok | no | next | answer | all | upload | persona
+    i: int = 0       # id кандидата, смещение (next) или id менеджера (persona)
 
 
 class DealMsgCb(CallbackData, prefix="dmsg"):
