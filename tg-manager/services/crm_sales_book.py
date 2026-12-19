@@ -181,6 +181,22 @@ async def orders(pool, owner_id: int, month: date) -> list[dict]:
         _ORDERS_SQL, int(owner_id), first, nxt, getattr(tz, "key", None) or str(tz))]
 
 
+async def _with_team(pool, owner_id: int, month: date, msg: str) -> str:
+    """Добавить расчёт по команде (services/crm_team_load), если он есть."""
+    try:
+        from services import crm_team_load
+        from services.crm_promises import owner_tz
+
+        tz = await owner_tz(pool, owner_id)
+        first, nxt = month_bounds(month)
+        block = crm_team_load.team_text(await crm_team_load.team_rows(
+            pool, owner_id, first, nxt, getattr(tz, "key", None) or str(tz)))
+    except Exception:
+        log.debug("crm_sales_book: команда owner=%s", owner_id, exc_info=True)
+        return msg
+    return f"{msg}\n\n{block}" if block else msg
+
+
 def markup(month: date):
     from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
     return InlineKeyboardMarkup(inline_keyboard=[
@@ -204,6 +220,8 @@ async def send_due(pool) -> int:
         except Exception:
             log.warning("crm_sales_book: книгу owner=%s не собрать", owner, exc_info=True)
             msg = None
+        if msg:
+            msg = await _with_team(pool, owner, month, msg)
         if msg and await notify_outbox.enqueue(pool, owner, PREF, msg, markup(month)):
             sent += 1
             continue

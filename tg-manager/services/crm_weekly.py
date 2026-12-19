@@ -129,6 +129,8 @@ def digest_text(d: dict) -> str | None:
         lines.append(d["sources"])
     if d.get("promo"):
         lines.append(d["promo"])
+    if d.get("load"):
+        lines.append(d["load"])
     for e in d.get("effect") or []:
         lines.append("📊 " + html.escape(e))
     if not lines:
@@ -186,6 +188,11 @@ async def gather(pool, owner_id: int) -> dict:
         out["promo"] = crm_promo.line(await crm_promo.idea(pool, owner_id))
     except Exception:
         log.debug("crm_weekly: акция owner=%s", owner_id, exc_info=True)
+    try:
+        from services import crm_team_load
+        out["load"] = await crm_team_load.load_line(pool, owner_id)
+    except Exception:
+        log.debug("crm_weekly: нагрузка owner=%s", owner_id, exc_info=True)
     try:
         from services import crm_holdout
         out["effect"] = [crm_holdout.report_line(v) for v in await crm_holdout.report(pool, owner_id)
