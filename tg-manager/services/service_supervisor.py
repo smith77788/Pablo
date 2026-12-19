@@ -212,11 +212,12 @@ RESTARTS_TOTAL = "infragram_service_restarts_total"
 def request_restart(name: str) -> bool:
     """Снять повисший проход сервиса на перезапуск: пометить и отменить child.
 
-    Возвращает True, если было что отменять (проход жив). Сам перезапуск
+    Возвращает True, если живой проход ещё не останавливается. Сам перезапуск
     делает _supervise_loop, поймав CancelledError дочерней задачи.
     """
     child = _RUNNING.get(name)
-    if child is None or child.done():
+    # A second cancellation can interrupt the first request's cleanup.
+    if child is None or child.done() or child.cancelling():
         return False
     _RESTART_REQUESTED[child] = True
     child.cancel()
@@ -338,10 +339,14 @@ class StallWatch:
                 name, age / 60, where)
             last = chain[-1] if chain else ("?", "?", 0)
             import os as _os
-            tail = ("Снимаю повисший проход на перезапуск автоматически."
-                    if (will_restart or self.restart_after is not None)
-                    else "Процесс жив, но этот сервис не работает. "
-                         "Помогает перезапуск.")
+            if will_restart:
+                tail = "Снимаю повисший проход на перезапуск автоматически."
+            elif task.cancelling():
+                tail = "Проход уже останавливается. Повторная отмена не отправлена."
+            elif self.restart_after is not None:
+                tail = "Запрос перезапуска пока не отправлен."
+            else:
+                tail = "Процесс жив, но этот сервис не работает. Помогает перезапуск."
             await safe_alert(
                 self.alert, f"svc-stalled:{name}",
                 f"⏸ <b>Фоновый сервис завис:</b> <code>{esc(name)}</code>\n"
