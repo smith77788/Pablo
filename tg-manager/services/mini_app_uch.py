@@ -120,6 +120,7 @@ def setup_routes(app: web.Application, pool) -> None:
             crm_due=request.query.get('due') == '1',
             crm_cold=request.query.get('cold') == '1',
             crm_promises=request.query.get('promises') == '1',
+            crm_wishes=request.query.get('wishes') == '1',
         )
 
     async def _own_contact(cid: str, uid: int) -> bool:
@@ -1742,6 +1743,8 @@ def setup_routes(app: web.Application, pool) -> None:
             try:
                 from services.crm_promises import list_for_contact
                 out['promises'] = await list_for_contact(pool, uid, cid)
+                from services.crm_promises import list_wishes
+                out['wishes'] = await list_wishes(pool, uid, cid)
             except Exception:
                 log.warning("uch_crm_get: обещания недоступны", exc_info=True)
                 out['promises'] = []
@@ -1853,6 +1856,29 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp(out)
         except Exception:
             log.exception("uch_crm_promise_scan uid=%s", uid)
+            return _err(_INTERNAL_ERROR, 500)
+
+    async def uch_crm_wish_status(request: web.Request) -> web.Response:
+        """POST: желание клиента выполнено (сообщили, купил) или убрано."""
+        uid = _get_uid(request)
+        if not uid: return _err("Unauthorized", 401)
+        try:
+            wid = validate_integer(request.match_info.get('wish_id'), min_val=1)
+            if not wid:
+                return _err("Желание не найдено", 404)
+            data = await request.json()
+            status = str(data.get('status') or '')
+            if status not in ('done', 'dropped'):
+                return _err("Неизвестный статус", 400)
+            from services import crm_promises
+            if not await crm_promises.set_wish_status(pool, uid, wid, status):
+                return _err("Желание не найдено", 404)
+            return _json_resp({'ok': True})
+        except Exception as exc:
+            _bad = bad_body_response(request, exc)
+            if _bad is not None:
+                return _bad
+            log.exception("uch_crm_wish_status uid=%s", uid)
             return _err(_INTERNAL_ERROR, 500)
 
     async def uch_crm_promise_status(request: web.Request) -> web.Response:
@@ -2716,6 +2742,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/uch/contacts/{contact_id}/crm/promises", uch_crm_promise_add)
     app.router.add_post("/api/miniapp/uch/contacts/{contact_id}/crm/promises/scan", uch_crm_promise_scan)
     app.router.add_post("/api/miniapp/uch/crm/promises/{promise_id}", uch_crm_promise_status)
+    app.router.add_post("/api/miniapp/uch/crm/wishes/{wish_id}", uch_crm_wish_status)
     app.router.add_get("/api/miniapp/uch/duplicates", uch_duplicates)
     # Тот же путь: GET — что переедет, POST — слить.
     app.router.add_get("/api/miniapp/uch/merge", uch_merge_preview)

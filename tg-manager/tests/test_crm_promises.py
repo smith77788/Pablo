@@ -244,3 +244,45 @@ def test_promises_on_postgres(pool, monkeypatch):
     assert _run(crm_promises.set_status(pool, OWNER, pid, "done"))
     assert not _run(crm_promises.set_status(pool, OWNER + 1, pid, "open")), "чужое обещание сменило статус"
     assert _run(crm_promises.count_broken(pool, OWNER)) == 0
+
+
+# ── Желания клиентов: просил, а у бизнеса нет ────────────────────────────────
+
+def test_answer_object_carries_promises_and_wishes():
+    from services.crm_promises import parse_promises, parse_wishes
+    raw = json.dumps({"promises": [{"who": "us", "what": "прислать фото", "due": "2026-12-20"}],
+                      "wishes": [{"item": "Синее платье  M", "kind": "variant", "notify": True, "quote": "«а в синем есть?»"},
+                                 {"item": "синее платье m", "kind": "variant"},
+                                 {"item": "Сумка", "kind": "price", "want_price": "900"},
+                                 {"item": "x", "kind": "missing"},
+                                 {"item": "ремень", "kind": "непонятно", "notify": "да"}]}, ensure_ascii=False)
+    assert [p["text"] for p in parse_promises(raw, KYIV, today=date(2026, 12, 19))] == ["прислать фото"]
+    w = parse_wishes(raw)
+    assert [(x["item"], x["kind"], x["notify"], x["want_price"]) for x in w] == [
+        ("синее платье m", "variant", True, None), ("сумка", "price", False, 900.0),
+        ("ремень", "other", False, None)], "дубль слит, «да» строкой не включает уведомление"
+    assert w[0]["quote"] == "а в синем есть?"
+    # Массив с одним обещанием — старый формат, а не объект без ключей.
+    one = json.dumps([{"who": "client", "what": "оплатить", "due": "2026-12-20"}], ensure_ascii=False)
+    assert len(parse_promises(one, KYIV, today=date(2026, 12, 19))) == 1
+    assert parse_wishes(one) == []
+
+
+def test_wishes_prompt_slice_and_routes():
+    from services.contacts_hub import repository as repo
+    from services.crm_promises import WISH_SQL, build_prompt
+    system, _ = build_prompt([], KYIV, datetime(2026, 12, 19, tzinfo=timezone.utc))
+    assert '"wishes"' in system and '"notify"' in system
+    where, _, _ = repo._segment_where(7, {"crm_wishes": True})
+    assert WISH_SQL in where and "w.notify" in WISH_SQL, "писать можно только тем, кто просил сообщить"
+    s = _read("services/mini_app_uch.py")
+    assert '"/api/miniapp/uch/crm/wishes/{wish_id}", uch_crm_wish_status' in s
+    assert "crm_wishes=request.query.get('wishes') == '1'" in s
+    js = _read("mini_app/screens/crm_clients.js")
+    assert "c && c.wishes || st.stage === 'wishes'" in js and "if (!list.length) return '';" in js
+
+
+def test_morning_plan_lists_wish_groups():
+    from services.crm_morning_plan import plan_text
+    t = plan_text({"wish_groups": [{"item": "синее <платье>", "n": 6, "waiting": 4}, {"item": "сумка", "n": 2, "waiting": 0}]})
+    assert "🛍 Просили, а у вас нет: синее &lt;платье&gt; — 6 (ждут сообщения 4); сумка — 2" in t

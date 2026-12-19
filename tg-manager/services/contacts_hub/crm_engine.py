@@ -463,7 +463,18 @@ async def pipeline(pool, owner_id: int) -> dict:
         'promises_broken': await _count_promises_broken(pool, owner_id),
         # Что закрыл бот за 30 дней (services/crm_bot_attribution).
         'won_by_bot_30d': await _won_by_bot(pool, owner_id),
+        # Ждут товар: просили то, чего нет, и сами попросили сообщить.
+        'wishes_waiting': await _count_wishes(pool, owner_id),
     }
+
+
+async def _count_wishes(pool, owner_id: int) -> int:
+    try:
+        from services.crm_promises import count_wish_waiting
+        return await count_wish_waiting(pool, owner_id)
+    except Exception:
+        log.warning("pipeline: желания не посчитать", exc_info=True)
+        return 0
 
 
 async def _won_by_bot(pool, owner_id: int):
