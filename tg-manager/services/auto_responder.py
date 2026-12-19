@@ -551,6 +551,15 @@ async def _notify_operator(http, token, operator: dict, chat_id: int,
         log_exc_swallow(log, "auto_responder: notify operator failed")
 
 
+async def _notify_handoff(pool, http, token, res: dict, owner_id: int, chat_id: int,
+                          from_user: dict, text: str) -> None:
+    """Передача от бота-продавца: оператору — сообщение с паспортом клиента
+    из CRM (services/crm_passport)."""
+    from services import crm_passport
+    await _notify_operator(http, token, res["operator"], chat_id, from_user, text,
+                           await crm_passport.for_handoff(pool, owner_id, chat_id))
+
+
 async def _notify_operator_order(http, token, operator: dict, chat_id: int,
                                  from_user: dict, summary: str) -> None:
     """Уведомить оператора о новом подтверждённом заказе (диалог остаётся у бота).
@@ -1603,10 +1612,7 @@ async def _process_bot(
                         # доставка «по-человечески»: печатает… → пауза → короткие реплики
                         await _deliver_sales_reply(http, token, chat_id, _reply, _rkb)
                     if _res.get("handoff") and _res.get("operator"):
-                        from services import crm_passport as _passport
-                        await _notify_operator(http, token, _res["operator"],
-                                               chat_id, from_user, text,
-                                               await _passport.for_handoff(pool, int(_owner), chat_id))
+                        await _notify_handoff(pool, http, token, _res, int(_owner), chat_id, from_user, text)
                     if _res.get("order_confirmed") and _res.get("order_operator"):
                         await _notify_operator_order(
                             http, token, _res["order_operator"],
