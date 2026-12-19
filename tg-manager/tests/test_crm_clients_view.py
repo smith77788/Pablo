@@ -281,3 +281,11 @@ def test_card_writes_and_calls_from_the_owners_own_device():
     assert "https://t.me/" in fn and "tg.openTelegramLink" in fn
     assert "api(" not in fn[:fn.index("\n}")], "«Написать» снова шлёт сообщение через сервер"
     assert 'href="tel:' in js
+
+
+def test_funnel_summary_keeps_currencies_apart():
+    js = _read("mini_app/screens/crm_clients.js")
+    fn = js[js.index("function renderCRMSummary"):]
+    assert "by_currency" in fn and "crmMoney(" in fn
+    assert "'lost'" in fn, "проигранные сделки считаются «в работе»"
+    assert 'id="crmSummary"' in _read("mini_app/index.html")

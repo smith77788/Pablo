@@ -398,6 +398,7 @@ async function refreshCRMStageCounts() {
     (d.stages || []).forEach(s => { by[s.stage] = Number(s.count || 0); });
     by.__due = Number(d.overdue_now || 0);
     CRM_STAGE_COUNTS = by;
+    renderCRMSummary(d.stages || [], by.__due);
   } catch (e) { return; }   // числа — подсказка у чипов, а не сам фильтр
   renderCRMStageBar();
 }
@@ -455,4 +456,37 @@ function crmOpenChat() {
   const url = 'https://t.me/' + u;
   try { if (typeof tg !== 'undefined' && tg.openTelegramLink) { tg.openTelegramLink(url); return; } } catch (_) {}
   window.open(url, '_blank', 'noopener');
+}
+
+// Сводка воронки над списком: «сколько у меня в работе и на какие деньги».
+// Суммы — по валютам: гривны с долларами в одно число не складываются.
+// В работе — все этапы, кроме «Выиграно» и «Проиграно».
+function crmMoney(byCur) {
+  const parts = Object.entries(byCur || {}).filter(([, v]) => Number(v) > 0)
+    .sort((a, b) => b[1] - a[1])
+    .map(([c, v]) => Number(v).toLocaleString('ru-RU', {maximumFractionDigits: 0}) + ' ' + c);
+  return parts.length ? parts.join(' + ') : '—';
+}
+
+function renderCRMSummary(stages, due) {
+  const el = document.getElementById('crmSummary');
+  if (!el) return;
+  const open = {}, won = {};
+  let openN = 0, wonN = 0;
+  for (const s of stages) {
+    const target = s.stage === 'won' ? won : (s.stage === 'lost' ? null : open);
+    if (!target) continue;
+    if (s.stage === 'won') wonN += Number(s.count || 0); else openN += Number(s.count || 0);
+    for (const [c, v] of Object.entries(s.by_currency || {})) target[c] = (target[c] || 0) + Number(v || 0);
+  }
+  if (!openN && !wonN && !due) { el.innerHTML = ''; return; }
+  const cell = (label, value, sub, tap) => `<button type="button" class="btn btn-s" style="flex:1 1 0;min-width:0;display:block;text-align:left;padding:8px 10px;white-space:normal" onclick="${tap}">
+      <span style="display:block;font-size:var(--fs-xs);color:var(--hint)">${esc(label)}</span>
+      <span style="display:block;font-weight:700;overflow-wrap:anywhere">${esc(value)}</span>
+      <span style="display:block;font-size:var(--fs-xs);color:var(--hint);overflow-wrap:anywhere">${esc(sub)}</span></button>`;
+  el.innerHTML = `<div style="display:flex;gap:6px">
+    ${cell('В работе', num(openN) + ' сделок', crmMoney(open), "setCRMStage('*')")}
+    ${cell('Выиграно', num(wonN), crmMoney(won), "setCRMStage('won')")}
+    ${due ? cell('Просрочено', num(due), 'напоминаний', "setCRMStage('due')") : ''}
+  </div>`;
 }
