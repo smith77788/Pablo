@@ -69,6 +69,7 @@ _state = {
 # Окно для «максимума»: последнее значение задержки ничего не говорит о
 # кратком замирании между сборами метрик, максимум за минуту — говорит.
 _WINDOW_SEC = 60.0
+PULSE_INTERVAL_SEC = 0.5
 
 
 def snapshot() -> dict:
@@ -185,7 +186,7 @@ class _Watchdog(threading.Thread):
 
 
 async def run(
-    interval: float = 0.5,
+    interval: float = PULSE_INTERVAL_SEC,
     stall_after: float = 1.0,
     dump_after: float = 2.0,
     dump_every: float = 60.0,
