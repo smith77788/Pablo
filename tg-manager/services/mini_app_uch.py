@@ -16,7 +16,7 @@ CRM, дубликаты, смарт-теги, массовые действия 
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
+from datetime import datetime, timezone
 import json as _json
 import re
 import time
@@ -119,6 +119,7 @@ def setup_routes(app: web.Application, pool) -> None:
             in_crm=request.query.get('in_crm') == '1',
             crm_due=request.query.get('due') == '1',
             crm_cold=request.query.get('cold') == '1',
+            crm_promises=request.query.get('promises') == '1',
         )
 
     async def _own_contact(cid: str, uid: int) -> bool:
@@ -1737,6 +1738,13 @@ def setup_routes(app: web.Application, pool) -> None:
             except Exception:
                 log.warning("uch_crm_get: история этапов недоступна", exc_info=True)
                 out['history'] = []
+            # Обещания клиента — блок карточки. Сбой не прячет сделку.
+            try:
+                from services.crm_promises import list_for_contact
+                out['promises'] = await list_for_contact(pool, uid, cid)
+            except Exception:
+                log.warning("uch_crm_get: обещания недоступны", exc_info=True)
+                out['promises'] = []
             if not crm:
                 # Валюта, в которой ляжет новая сделка, — чтобы экран не
                 # предлагал рубли, когда сервер запишет другую.
@@ -1763,6 +1771,76 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp(out)
         except Exception:
             log.exception("uch_crm_next_step uid=%s", uid)
+            return _err(_INTERNAL_ERROR, 500)
+
+    async def uch_crm_promise_add(request: web.Request) -> web.Response:
+        """POST: обещание руками — {who: us|client, text, due_at: ISO|null}."""
+        uid = _get_uid(request)
+        if not uid: return _err("Unauthorized", 401)
+        try:
+            cid = request.match_info['contact_id']
+            data = await request.json()
+            from services import crm_promises
+            if not await crm_promises._contact_exists(pool, uid, cid):
+                return _err("Контакт не найден", 404)
+            who = str(data.get('who') or '')
+            if who not in crm_promises.WHO_LABELS:
+                return _err("Укажите, кто обещал: мы или клиент", 400)
+            text = (validate_string(data.get('text'), max_len=crm_promises.TEXT_MAX) or '').strip()
+            if len(text) < 2:
+                return _err("Напишите, что обещано", 400)
+            due = None
+            if data.get('due_at'):
+                try:
+                    due = datetime.fromisoformat(str(data['due_at']).replace('Z', '+00:00'))
+                except ValueError:
+                    return _err("Некорректная дата", 400)
+                if due.tzinfo is None:
+                    due = due.replace(tzinfo=timezone.utc)
+            pid = await crm_promises.add(pool, uid, cid, who, text, due)
+            return _json_resp({'ok': True, 'id': pid, 'duplicate': pid is None})
+        except Exception as exc:
+            _bad = bad_body_response(request, exc)
+            if _bad is not None:
+                return _bad
+            log.exception("uch_crm_promise_add uid=%s", uid)
+            return _err(_INTERNAL_ERROR, 500)
+
+    async def uch_crm_promise_scan(request: web.Request) -> web.Response:
+        """POST: найти обещания в переписке клиента сейчас (тратит ИИ)."""
+        uid = _get_uid(request)
+        if not uid: return _err("Unauthorized", 401)
+        try:
+            from services import crm_promises
+            out = await crm_promises.scan_contact(pool, uid, request.match_info['contact_id'])
+            if out is None:
+                return _err("Контакт не найден", 404)
+            return _json_resp(out)
+        except Exception:
+            log.exception("uch_crm_promise_scan uid=%s", uid)
+            return _err(_INTERNAL_ERROR, 500)
+
+    async def uch_crm_promise_status(request: web.Request) -> web.Response:
+        """POST: статус обещания — open (подтвердить), done, cancelled."""
+        uid = _get_uid(request)
+        if not uid: return _err("Unauthorized", 401)
+        try:
+            pid = validate_integer(request.match_info.get('promise_id'), min_val=1)
+            if not pid:
+                return _err("Обещание не найдено", 404)
+            data = await request.json()
+            status = str(data.get('status') or '')
+            if status not in ('open', 'done', 'cancelled'):
+                return _err("Неизвестный статус обещания", 400)
+            from services import crm_promises
+            if not await crm_promises.set_status(pool, uid, pid, status):
+                return _err("Обещание не найдено", 404)
+            return _json_resp({'ok': True})
+        except Exception as exc:
+            _bad = bad_body_response(request, exc)
+            if _bad is not None:
+                return _bad
+            log.exception("uch_crm_promise_status uid=%s", uid)
             return _err(_INTERNAL_ERROR, 500)
 
     async def uch_crm_upsert(request: web.Request) -> web.Response:
@@ -2543,6 +2621,8 @@ def setup_routes(app: web.Application, pool) -> None:
     uch_crm_activity = _uuid_guard(uch_crm_activity)
     uch_crm_reminder = _uuid_guard(uch_crm_reminder)
     uch_crm_next_step = _uuid_guard(uch_crm_next_step)
+    uch_crm_promise_add = _uuid_guard(uch_crm_promise_add)
+    uch_crm_promise_scan = _uuid_guard(uch_crm_promise_scan)
 
 
     app.router.add_get("/api/miniapp/uch/contacts", uch_contacts)
@@ -2596,6 +2676,9 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/uch/contacts/{contact_id}/crm/activity", uch_crm_activity)
     app.router.add_post("/api/miniapp/uch/contacts/{contact_id}/crm/reminder", uch_crm_reminder)
     app.router.add_post("/api/miniapp/uch/contacts/{contact_id}/crm/next-step", uch_crm_next_step)
+    app.router.add_post("/api/miniapp/uch/contacts/{contact_id}/crm/promises", uch_crm_promise_add)
+    app.router.add_post("/api/miniapp/uch/contacts/{contact_id}/crm/promises/scan", uch_crm_promise_scan)
+    app.router.add_post("/api/miniapp/uch/crm/promises/{promise_id}", uch_crm_promise_status)
     app.router.add_get("/api/miniapp/uch/duplicates", uch_duplicates)
     # Тот же путь: GET — что переедет, POST — слить.
     app.router.add_get("/api/miniapp/uch/merge", uch_merge_preview)

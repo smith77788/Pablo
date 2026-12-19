@@ -157,6 +157,12 @@ def _segment_where(owner_id, f: dict):
         from services.contacts_hub.crm_engine import COLD_SQL
         conds.append('EXISTS (SELECT 1 FROM contact_crm cc WHERE cc.contact_id = unified_contacts.id '
                      'AND ' + COLD_SQL + ')')
+    # «Нарушены обещания»: открытое обещание с прошедшим сроком — то же
+    # условие, что у crm_promises.count_broken.
+    if f.get('crm_promises'):
+        from services.crm_promises import BROKEN_SQL
+        conds.append('EXISTS (SELECT 1 FROM crm_promises p WHERE p.contact_id = unified_contacts.id '
+                     'AND p.owner_id = unified_contacts.owner_id AND ' + BROKEN_SQL + ')')
     if f.get('crm_due'):
         conds.append('EXISTS (SELECT 1 FROM contact_crm cc WHERE cc.contact_id = unified_contacts.id '
                      'AND cc.next_reminder_at < NOW())')
@@ -172,7 +178,7 @@ async def get_contacts(pool, owner_id, search=None, tag=None, group_id=None,
                        mutual_only=False, gender=None, crm_stage=None,
                        account_id=None, excluded_only=False,
                        with_phone_only=False, with_username_only=False,
-                       in_crm=False, crm_due=False, crm_cold=False, sort_by='first_name', limit=100, offset=0,
+                       in_crm=False, crm_due=False, crm_cold=False, crm_promises=False, sort_by='first_name', limit=100, offset=0,
                        with_crm=False) -> dict:
     # Просмотр списка показывает ВСЕ контакты (в т.ч. личные — их надо видеть и
     # уметь снять пометку); excluded_only — режим управления только личными.
@@ -184,6 +190,7 @@ async def get_contacts(pool, owner_id, search=None, tag=None, group_id=None,
                'with_phone_only': with_phone_only,
                'with_username_only': with_username_only,
                'in_crm': in_crm, 'crm_due': crm_due, 'crm_cold': crm_cold,
+               'crm_promises': crm_promises,
                'include_excluded': not excluded_only,
                # Просмотр списка показывает ВСЕ контакты, в т.ч. давно
                # неактивных — их надо видеть. Фильтр активности нужен только
