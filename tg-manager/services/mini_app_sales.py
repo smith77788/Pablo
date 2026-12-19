@@ -424,9 +424,19 @@ def setup_routes(app: web.Application, pool) -> None:
             d = await request.json()
         except Exception:
             return _err("Неверный запрос", 400)
+        if not isinstance(d, dict):
+            return _err("Неверный запрос", 400)
+        before = await pool.fetchval(
+            "SELECT status FROM bot_sales_orders WHERE id=$1 AND owner_id=$2", oid, uid)
         r = await _bsp.update_order(pool, oid, uid, **d)
         if not r:
             return _err("Не найдено", 404)
+        # Новый статус (в пути, выполнен, отменён) клиент узнаёт от бота.
+        from services import sales_orders
+        if r.get("status") != before and r.get("status") in sales_orders.STAFF_STATUSES:
+            import aiohttp as _aio
+            async with _aio.ClientSession() as _http:
+                r["customer_notified"] = await sales_orders.notify_customer(pool, _http, r)
         return _json_resp({"ok": True, "order": r})
 
     # ── Качество ответов ИИ: журнал, оценка владельца, сводка и расход ──────
