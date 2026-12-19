@@ -723,32 +723,52 @@ async function exportAccountsXlsx(_retry) {
 // ── Account Detail ─────────────────────────────────────
 let _accCardSequence = 0;
 async function openAccount(accId) {
-  const seq = ++_accCardSequence, session = _editorAuth();
-  const visible = () => seq === _accCardSequence &&
-    document.getElementById('s-accdetail')?.classList.contains('show');
-  const active = () => visible() && session === _editorAuth();
+  const session = _editorAuth(), seq = ++_accCardSequence;
+  const screen = document.getElementById('s-accdetail');
+  const visible = () => seq === _accCardSequence && screen.classList.contains('show');
+  const authority = () => !!session.token && !!session.proof
+    && session.proof === _deviceProof && session === _editorAuth();
+  const active = () => visible() && authority();
+  const retire = () => {
+    screen.cardRetire = null;
+    ++_accCardSequence;
+    window._accDetail = null;
+    prepareResourceCardMenu('acd-resource-menu', 'account', '');
+    txt('acd-name', 'Аккаунт');
+    txt('acd-body', errHtml('Сеанс изменился. Откройте карточку заново из списка.', null));
+  };
+  screen.cardRetire = () => { if (!authority()) retire(); };
+  if (!screen.cardWatch) {
+    screen.cardWatch = true;
+    const sync = () => screen.cardRetire?.();
+    for (const event of ['focus','pageshow','storage']) window.addEventListener(event, sync);
+    document.addEventListener('visibilitychange', sync);
+    // Back does not necessarily produce a focus event.
+    new MutationObserver(sync).observe(screen, {attributeFilter:['class']});
+  }
   const id = typeof accId === 'string' && /^[1-9]\d{0,9}$/.test(accId) ? Number(accId) : accId;
   const valid = Number.isInteger(id) && id > 0 && id <= 2147483647;
   // Риск бана — только после того, как ответ карточки подтвердил аккаунт.
   // Ранний запрос (сразу при open) уходил и для отклонённого/чужого id:
   // балл риска — данные о конкретном аккаунте, их нельзя тянуть, пока
   // владелец не подтверждён (см. check_resource_workspace_dom.mjs).
-  const resourceMenu = prepareResourceCardMenu('acd-resource-menu', 'account', id);
+  const resourceMenu = prepareResourceCardMenu('acd-resource-menu', 'account', id, active);
   window._accDetail = null;
-  const a = valid && CUR_ACCS.find(x=>x.id==id);
-  const name = a?(a.first_name||(a.username?'@'+a.username:a.phone||'Аккаунт #'+id)):'Аккаунт';
-  txt('acd-name', esc(name));
+  txt('acd-name', 'Аккаунт');
   txt('acd-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   push('s-accdetail');
+  if (!active()) { retire(); return; }
   if (!valid) {
     txt('acd-body', invalidResourceNotice('Не удалось определить аккаунт. Откройте карточку из списка.'));
     return;
   }
   try {
-    const d = await api('/api/miniapp/account/'+id, {editorScope:session});
+    const d = await api('/api/miniapp/account/'+id, {editorScope:session, editorActive:active});
     if (!visible()) return;
     if (!active()) throw new Error('Сеанс изменился');
     if (d?.account?.id !== id) throw new Error('Ответ не совпал с выбранным аккаунтом.');
+    const {first_name,username,phone} = d.account;
+    txt('acd-name', esc(first_name || (username ? '@'+username : phone || 'Аккаунт #'+id)));
     txt('acd-body', buildAccDetail(d)
         + '<div id="acdBanRisk" style="padding:0 16px 10px"></div>');
     window._accDetail = d.account;
@@ -778,8 +798,7 @@ async function openAccount(accId) {
   } catch(e) {
     if (!visible()) return;
     if (!active()) {
-      txt('acd-name', 'Аккаунт');
-      txt('acd-body', errHtml('Сеанс изменился. Откройте карточку заново из списка.', null));
+      retire();
       return;
     }
     txt('acd-body', errHtml(errRu(e), retryCall('openAccount', id)));
