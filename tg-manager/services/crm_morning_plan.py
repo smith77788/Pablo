@@ -122,6 +122,24 @@ async def gather(pool, owner_id: int) -> dict:
         out["wish_groups"] = await wish_groups(pool, owner_id, limit=3)
     except Exception:
         log.debug("crm_morning_plan: желания недоступны", exc_info=True)
+    # Повторные продажи (services/crm_repeat): «пора повторить» — с
+    # контрольной группой, чтобы было видно, приносит ли строка деньги.
+    try:
+        from services import crm_holdout, crm_repeat
+        rep = await crm_repeat.scan(pool, owner_id)
+        due = rep["due"]
+        if due:
+            tg = {str(r["id"]): r["telegram_user_id"] for r in await pool.fetch(
+                "SELECT id, telegram_user_id FROM unified_contacts WHERE owner_id = $1 "
+                "AND id = ANY($2::uuid[]) AND telegram_user_id IS NOT NULL",
+                owner_id, [d["contact_id"] for d in due])}
+            pct = int((await _settings(pool, owner_id)).get("holdout_pct", 10))
+            on = await crm_holdout.split(pool, owner_id, "repeat_due", list(tg.values()), pct)
+            due = [d for d in due if d["contact_id"] not in tg or tg[d["contact_id"]] in on]
+        out["repeat"] = (len(due), [d["name"] for d in due[:NAMES]])
+        out["comeback"] = (len(rep["comeback"]), [d["name"] for d in rep["comeback"][:NAMES]])
+    except Exception:
+        log.debug("crm_morning_plan: повторные продажи недоступны", exc_info=True)
     out["cold"] = await names(
         f"SELECT {_NAME} AS name FROM contact_crm cc "
         f"JOIN unified_contacts uc ON uc.id = cc.contact_id AND uc.owner_id = cc.owner_id "
@@ -148,7 +166,9 @@ def plan_text(data: dict) -> str | None:
             ("overdue", "⏰ Просроченные напоминания"),
             ("today", "📅 Напоминания на сегодня"),
             ("theirs", "🤝 Клиент не выполнил обещание"),
-            ("cold", "🧊 Остывают, неделю без касаний"))
+            ("cold", "🧊 Остывают, неделю без касаний"),
+            ("repeat", "🔁 Пора повторить покупку"),
+            ("comeback", "↩️ Есть повод вернуть"))
     for key, label in spec:
         n, names = data.get(key) or (0, [])
         if n:

@@ -27,7 +27,8 @@ log = logging.getLogger(__name__)
 
 MIN_PER_ARM = 30
 WINDOW_DAYS = 30
-FEATURE_LABELS = {"reply_timer": "Подсказка «клиент ждёт ответа»"}
+FEATURE_LABELS = {"reply_timer": "Подсказка «клиент ждёт ответа»",
+                  "repeat_due": "Строка «пора повторить покупку»"}
 
 
 def arm(owner_id: int, feature: str, user_id: int, pct: int) -> str:

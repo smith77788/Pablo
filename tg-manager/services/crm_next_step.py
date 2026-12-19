@@ -70,6 +70,20 @@ def rule_step(ctx: dict, now: datetime) -> dict:
     if waiting:
         return {"action": "Ответить на последнее сообщение",
                 "why": f"{name} написал и ждёт ответа.", "message": "", "remind_days": None}
+    # Повторная покупка (services/crm_repeat): по ритму клиента или с честным
+    # поводом вернуть ушедшего. Черновик отправляет человек.
+    rep = ctx.get("repeat")
+    if rep:
+        from services.crm_repeat import draft
+        r = rep["rhythm"]
+        if rep["state"] == "due":
+            return {"action": "Предложить регулярную доставку" if r.get("regular")
+                    else "Предложить повторную покупку",
+                    "why": f"Покупает примерно раз в {r['every_days']} дн., пора снова.",
+                    "message": draft(ctx.get("name") or "", r), "remind_days": 3}
+        return {"action": "Вернуть клиента: есть повод",
+                "why": f"Давно не покупал, а просил {rep['reason']} — теперь есть.",
+                "message": draft(ctx.get("name") or "", r, rep["reason"]), "remind_days": 7}
     if not stage:
         return {"action": "Добавить в воронку",
                 "why": "У клиента нет этапа: его не видно ни в сводке, ни в напоминаниях.",
@@ -167,6 +181,11 @@ def build_prompt(ctx: dict, now: datetime) -> tuple[str, str]:
                      f"{(a.get('description') or '')[:200]}")
     for h in (ctx.get("history") or [])[:5]:
         lines.append(f"Этап {h.get('changed_at')}: {h.get('from_label') or '—'} → {h.get('to_label')}")
+    rep = ctx.get("repeat")
+    if rep:
+        lines.append(f"Покупает примерно раз в {rep['rhythm']['every_days']} дн. "
+                     + ("Пора повторить." if rep["state"] == "due"
+                        else f"Давно не покупал; просил {rep.get('reason')}, теперь есть."))
     for p in (ctx.get("promises") or [])[:6]:
         if p.get("status") not in ("open", "check"):
             continue
@@ -216,6 +235,11 @@ async def gather(pool, owner_id: int, contact_id: str) -> Optional[dict]:
         ctx["promises"] = await list_for_contact(pool, owner_id, str(contact_id))
     except Exception:
         log.debug("crm_next_step: обещания недоступны", exc_info=True)
+    try:
+        from services import crm_repeat
+        ctx["repeat"] = await crm_repeat.for_contact(pool, owner_id, str(contact_id))
+    except Exception:
+        log.debug("crm_next_step: повторные покупки недоступны", exc_info=True)
     if c.get("telegram_user_id"):
         try:
             from services import unified_inbox
