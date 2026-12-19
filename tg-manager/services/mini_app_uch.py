@@ -1785,7 +1785,10 @@ def setup_routes(app: web.Application, pool) -> None:
             if out is None:
                 return _err("Контакт не найден", 404)
             return _json_resp(out)
-        except Exception:
+        except Exception as exc:
+            _bad = bad_body_response(request, exc)
+            if _bad is not None:
+                return _bad
             log.exception("uch_crm_next_step uid=%s", uid)
             return _err(_INTERNAL_ERROR, 500)
 
@@ -1808,7 +1811,10 @@ def setup_routes(app: web.Application, pool) -> None:
                 validate_string(data.get('message'), max_len=crm_step_templates.MESSAGE_MAX) or '',
                 row['first_name'] or '')
             return _json_resp({'ok': ok})
-        except Exception:
+        except Exception as exc:
+            _bad = bad_body_response(request, exc)
+            if _bad is not None:
+                return _bad
             log.exception("uch_crm_next_step_used uid=%s", uid)
             return _err(_INTERNAL_ERROR, 500)
 
