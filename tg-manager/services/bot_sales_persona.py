@@ -1077,19 +1077,19 @@ _PERSONA_TEXT = {
     "order_rules", "payment_details",
     "work_start", "work_end", "work_days", "offhours_message", "sales_intensity",
     "followup_message", "age_confirm_message",
-    "payment_in_chat",
+    "payment_in_chat", "repeat_message",
 }
 _PERSONA_BOOL = {
     "mirror_language", "disclose_prices", "can_take_orders", "can_consult",
     "can_smalltalk", "can_discuss_prefs", "proactive_offers", "is_active",
     "payment_via_operator",
     "scope_guard", "greeting_by_time", "followup_enabled", "require_age_confirm",
-    "require_payment_proof",
+    "require_payment_proof", "repeat_enabled",
 }
 _PERSONA_INT = {"age", "humor_level", "max_tokens", "operator_chat_id",
                 "tz_offset", "min_order_total", "free_delivery_threshold",
                 "followup_delay_min", "rate_limit_per_min", "discount_max_percent",
-                "notify_channel_chat_id", "stars_per_unit"}
+                "notify_channel_chat_id", "stars_per_unit", "repeat_after_days"}
 _PERSONA_JSON = {"channels", "order_fields"}
 
 
@@ -1837,6 +1837,19 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
             dialog["age_confirmed"] = True
         except Exception:
             log.debug("bsp: age_confirmed update skipped")
+
+    # «Стоп»: клиент просит не писать ему — напоминания и дожим выключаются
+    # сразу, без модели (services/sales_repeat).
+    from services import sales_repeat
+    if sales_repeat.is_stop(text):
+        reply = "Хорошо, больше не буду писать первым. Если что-то понадобится — пишите."
+        try:
+            await sales_repeat.opt_out(pool, bot_id, chat_id)
+            await append_turn(pool, dialog["id"], text, reply)
+        except Exception:
+            log.warning("bsp handle_incoming: отписка не записана")
+        return {"reply": reply, "handoff": False, "silent": False, "operator": None,
+                "order_id": None, "channels": [], "persona_id": pid}
 
     actions = detect_actions(text, persona)
 

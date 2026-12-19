@@ -374,6 +374,8 @@ async def run_sweep(pool, http) -> dict:
         from services import sales_orders, sales_qc
         out["stuck"] = await sales_orders.remind_stuck(pool, http)
         out["qc"] = await sales_qc.sweep(pool, http)
+        from services import sales_repeat
+        out["repeat"] = await sales_repeat.sweep(pool, http)
     except Exception:
         log.warning("sales_desk: заказы и Контролёр качества не отработали", exc_info=True)
     try:

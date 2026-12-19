@@ -139,6 +139,10 @@ const SP_FORM = [
   { k: 'followup_delay_min', label: 'Через сколько минут писать', type: 'number', ph: '60' },
   { k: 'followup_message', label: 'Текст дожима', type: 'textarea',
     ph: 'Всё ещё актуально? Помочь с выбором? 🙂' },
+  { k: 'repeat_enabled', label: 'Напоминать о повторном заказе (тем, кто уже покупал)', type: 'bool' },
+  { k: 'repeat_after_days', label: 'Через сколько дней после выполненного заказа', type: 'number', ph: '14' },
+  { k: 'repeat_message', label: 'Текст напоминания ({имя} — имя клиента)', type: 'textarea',
+    ph: 'Здравствуйте, {имя}! Пора повторить заказ? Соберу всё как в прошлый раз.' },
 
   { sec: '🛡 Безопасность' },
   { k: 'rate_limit_per_min', label: 'Лимит сообщений в минуту от клиента (0 = выкл)', type: 'number', ph: '20' },
