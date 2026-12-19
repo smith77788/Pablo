@@ -265,7 +265,7 @@ async function downloadVaultExport(fmt, chatId) {
 // приходили в любом порядке, и последним мог лечь ответ на «Ив» — владелец
 // видел не то, что набрал. Теперь запрос уходит через паузу в наборе, а
 // ответ, который уже не последний, в список не попадает (CONTACT_LOAD_SEQ).
-let _contactSearchTimer = null;
+// Обе переменные объявлены в index.html рядом с CONTACT_OFFSET.
 function searchContacts() {
   clearTimeout(_contactSearchTimer);
   _contactSearchTimer = setTimeout(() => loadContacts(false, {fromSearch:true}), 300);
@@ -1688,8 +1688,8 @@ function currentContactRefresh() {
   return id && card && live() ? {id,scope:card.scope,valid,live} : null;
 }
 
-let CONTACT_LOAD_SEQ = 0;
-async function loadContacts(append=false, opts={}) {
+async function loadContacts(append=false, opts) {
+  opts = opts || {};
   cgRenderBanner();           // фильтр по группе виден всегда, пока он включён
   // Числа на чипах стадий от поиска не зависят: при наборе их не перечитываем.
   if (!append && !opts.fromSearch) refreshStageCounts();
