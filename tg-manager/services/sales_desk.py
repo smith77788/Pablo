@@ -243,7 +243,12 @@ async def on_staff_reply(pool, bot_id: int, chat_id: int, text: str,
 
     Ответ человека означает, что диалог у него: бот не должен говорить поверх.
     Реплика ложится в историю диалога, чтобы после возврата бот знал, о чём
-    договорились. Напоминание больше не нужно. Fail-soft."""
+    договорились. Напоминание больше не нужно. Fail-soft.
+
+    Ответ человека на вопрос клиента — кандидат в базу знаний продавца
+    (services/sales_curator): в следующий раз бот ответит сам."""
+    from services import sales_curator
+    await sales_curator.from_staff_reply(pool, bot_id, chat_id, text)
     try:
         row = await pool.fetchrow(
             "SELECT id, history FROM bot_sales_dialogs WHERE bot_id=$1 AND customer_chat_id=$2",
@@ -327,6 +332,11 @@ async def run_sweep(pool, http) -> dict:
         await mark_reminded(pool, d["id"])
         out["reminded"] += 1 if ok else 0
     out["returned"] = await auto_return_stale(pool)
+    try:
+        from services import sales_curator
+        out["curator"] = await sales_curator.notify_owners(pool, http)
+    except Exception:
+        log.warning("sales_desk: сводка Куратора знаний не отправлена", exc_info=True)
     return out
 
 

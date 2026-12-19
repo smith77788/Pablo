@@ -2001,6 +2001,11 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
             reply=reply, provider=meta.get("provider"), model=meta.get("model"),
             guard=meta.get("guard"), guard_detail=meta.get("guard_detail"),
             latency_ms=meta.get("latency_ms"), pool=pool)
+    # Продавец не знал ответа: вопрос уходит Куратору знаний, владелец допишет
+    # ответ, и в следующий раз бот ответит сам. Сбой ИИ пробелом не считается.
+    from services import sales_curator
+    if sales_curator.is_gap(reply, meta):
+        await sales_curator.record_gap(pool, owner_id, pid, text)
     if order_note and order_note not in reply:
         reply = f"{reply}\n\n{order_note}"
 
