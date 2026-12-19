@@ -16,7 +16,7 @@ import logging
 
 import aiohttp
 import asyncpg
-from aiogram import F, Router
+from aiogram import Bot, F, Router
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
@@ -323,6 +323,35 @@ async def cb_prices(callback: CallbackQuery, callback_data: AgentAddrCb, state: 
     await state.update_data(aa_prices_for=callback_data.item)
     await state.set_state(AgentAddrFSM.wait_prices)
     await _show(callback, ui.PRICES_HINT, cancel_kb())
+
+
+@router.callback_query(AgentAddrCb.filter(F.action == "own"))
+async def cb_own(callback: CallbackQuery, callback_data: AgentAddrCb, pool: asyncpg.Pool,
+                 bot: Bot) -> None:
+    """Своё имя: владелец сам создаёт бота по ссылке Manager Mode."""
+    from services import managed_bots as mb
+    await safe_answer(callback)
+    addr = await aa.get_owned(pool, callback.from_user.id, callback_data.item)
+    if not addr:
+        return
+    username = aa.own_bot_username(addr["slug"])
+    try:
+        me = await bot.get_me()
+        link = mb.build_creation_link(me.username or "", username, addr["display_name"])
+    except ValueError:
+        await _reopen(callback, pool, addr["id"], "Ссылку создания бота собрать не удалось.")
+        return
+    await aa.claim_own_bot(pool, callback.from_user.id, addr["id"], username)
+    text, kb = ui.own_name_screen(addr, username, link)
+    await _show(callback, text, kb)
+
+
+@router.callback_query(AgentAddrCb.filter(F.action == "unown"))
+async def cb_unown(callback: CallbackQuery, callback_data: AgentAddrCb, pool: asyncpg.Pool) -> None:
+    await safe_answer(callback)
+    ok = await aa.detach_own_bot(pool, callback.from_user.id, callback_data.item)
+    await _reopen(callback, pool, callback_data.item,
+                  "Адрес снова на общем боте. Ваш бот остался у вас." if ok else "")
 
 
 @router.callback_query(AgentAddrCb.filter(F.action == "export"))

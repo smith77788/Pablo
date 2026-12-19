@@ -192,6 +192,17 @@ async def on_managed_bot(event: ManagedBotUpdated, bot: Bot, pool: asyncpg.Pool,
                 "Infragram. Токен получен, но подключить нельзя.")
     else:  # False — уже был у этого оператора
         text = f"ℹ️ Бот @{html.escape(uname)} уже был в вашем списке — токен обновлён."
+    # Бот, созданный по кнопке «Своё имя» адреса представителя, становится адресом.
+    if added != "taken" and res.get("bot_id"):
+        try:
+            from services import agent_address as _aa
+            _addr = await _aa.attach_own_bot(pool, creator_id, int(res["bot_id"]), uname)
+        except Exception:
+            _addr = None
+            log_exc_swallow(log, "managed_bots: адрес представителя")
+        if _addr:
+            text += (f"\n\n🔗 Теперь это адрес представителя «{html.escape(_addr['display_name'])}»: "
+                     f"https://t.me/{html.escape(uname)}")
     kb = InlineKeyboardBuilder()
     kb.button(text="🪄 Создать ещё одного", callback_data=ManagedBotCb(action="new"))
     try:

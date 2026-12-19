@@ -260,3 +260,36 @@ def test_auto_responder_hands_address_bots_over_first():
     hook = src.index("_agent_address_update(pool, http, token, bot_id, upd, _aa_kind)")
     first_other = src.index('pcq = upd.get("pre_checkout_query")')
     assert loop < hook < first_other
+
+
+# ── Своё имя ─────────────────────────────────────────────────────────────────
+
+def test_own_bot_username_fits_telegram():
+    from services import managed_bots as mb
+    for slug in ("anna_nails", "a" * 32, "shop_bot", "abcd"):
+        name = aa.own_bot_username(slug)
+        ok, norm = mb.validate_bot_username(name)
+        assert ok and norm == name and len(name) <= 32, (slug, name)
+
+
+def test_claim_picks_same_username_then_newest_live():
+    now = datetime(2026, 12, 19, 12, tzinfo=timezone.utc)
+    claims = [{"address_id": 1, "username": "anna_bot", "created_at": now - timedelta(hours=3)},
+              {"address_id": 2, "username": "shop_bot", "created_at": now - timedelta(minutes=5)},
+              {"address_id": 3, "username": "old_bot", "created_at": now - timedelta(days=2)}]
+    assert aa.pick_claim(claims, "@Anna_bot", now)["address_id"] == 1
+    assert aa.pick_claim(claims, "renamed_bot", now)["address_id"] == 2
+    assert aa.pick_claim(claims[2:], "old_bot", now) is None
+
+
+def test_attach_is_scoped_to_the_owner_and_their_bot():
+    src = (ROOT / "services/agent_address.py").read_text(encoding="utf-8")
+    fn = next(n for n in ast.walk(ast.parse(src))
+              if isinstance(n, ast.AsyncFunctionDef) and n.name == "attach_own_bot")
+    body = ast.unparse(fn)
+    assert "b.added_by=$2" in body and "owner_id=$2" in body and "own_bot_id IS NULL" in body
+
+
+def test_managed_bot_handler_hands_new_bot_to_the_address():
+    src = (ROOT / "bot/handlers/managed_bots.py").read_text(encoding="utf-8")
+    assert "attach_own_bot(pool, creator_id" in src
