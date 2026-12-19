@@ -101,3 +101,59 @@ async def crm_unhappy_alert_toggle(callback: CallbackQuery, pool: asyncpg.Pool) 
         await callback.message.edit_reply_markup(reply_markup=kb)
     except Exception:
         pass
+
+
+@router.callback_query(F.data.startswith("crmbook:get:"))
+async def crm_sales_book_file(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
+    """«Скачать книгу продаж» под итогом месяца (services/crm_sales_book).
+
+    Файл собирается по заказам того, кто нажал, — чужих данных тут не бывает.
+    """
+    from datetime import date
+
+    from aiogram.types import BufferedInputFile
+
+    from services import crm_sales_book as book
+
+    try:
+        month = date.fromisoformat(callback.data.split(":", 2)[2] + "-01")
+    except ValueError:
+        await safe_answer(callback, "⚠️ Не понял месяц", show_alert=True)
+        return
+    try:
+        rows = await book.orders(pool, callback.from_user.id, month)
+    except Exception:
+        log.exception("crm_sales_book_file uid=%s", callback.from_user.id)
+        await safe_answer(callback, "⚠️ Не получилось собрать файл, попробуйте ещё раз", show_alert=True)
+        return
+    if not rows:
+        await safe_answer(callback, "За этот месяц заказов нет", show_alert=True)
+        return
+    await safe_answer(callback)
+    await callback.message.answer_document(
+        BufferedInputFile(book.to_csv(rows), filename=f"sales-{month:%Y-%m}.csv"),
+        caption=f"Книга продаж за {book.month_label(month)}: {len(rows)} заказов. "
+                "Черновик для бухгалтера — проверьте перед подачей.")
+
+
+@router.callback_query(F.data.in_({"crmbook:off", "crmbook:on"}))
+async def crm_sales_book_toggle(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
+    """«Не присылать» под книгой продаж."""
+    from services.crm_sales_book import set_enabled
+
+    on = callback.data == "crmbook:on"
+    try:
+        await set_enabled(pool, callback.from_user.id, on)
+    except Exception:
+        log.exception("crm_sales_book_toggle uid=%s", callback.from_user.id)
+        await safe_answer(callback, "⚠️ Не получилось, попробуйте ещё раз", show_alert=True)
+        return
+    await safe_answer(callback, "Книга продаж снова будет приходить" if on else "Больше не пришлю")
+    rows = callback.message.reply_markup.inline_keyboard[:-1] if callback.message.reply_markup else []
+    kb = InlineKeyboardMarkup(inline_keyboard=[*rows, [InlineKeyboardButton(
+        text="Не присылать" if on else "Присылать снова",
+        callback_data="crmbook:off" if on else "crmbook:on")]])
+    try:
+        await callback.message.edit_reply_markup(reply_markup=kb)
+    except Exception:
+        pass
