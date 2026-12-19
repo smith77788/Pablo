@@ -144,3 +144,55 @@ async def test_cancel_from_queue_stops_but_does_not_publish_an_unproven_result(m
         row = await pool.fetchrow("SELECT status,result FROM operation_queue WHERE id=$1", oid)
         assert tuple(row) == ("cancelled",None)
         announce.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["ancestry", "pruned"])
+@pytest.mark.parametrize("sharded", [False, True])
+async def test_orphan_receipt_refuses_changed_source_after_snapshot(monkeypatch, migrated_local_dsn, change, sharded):
+    from services import op_worker
+
+    announce = AsyncMock()
+    monkeypatch.setattr(op_worker, "_announce_op_outcome", announce)
+    monkeypatch.setattr(op_worker, "sharded_mode", lambda: sharded)
+    counters = op_worker._journal_counters
+    async with asyncpg.create_pool(migrated_local_dsn, min_size=1, max_size=3) as pool:
+        old = await _operation(pool)
+        new = await _operation(pool)
+        oid = await _operation(pool, parent=old, status="cancelled")
+        await _receipt(pool, old, "synthetic-old")
+        await _receipt(pool, new, "synthetic-new")
+        await _receipt(pool, oid, "synthetic-direct")
+        # Only mutate the source after the real read-only PostgreSQL snapshot
+        # is complete and before the real result UPDATE acquires the row.
+        changed = False
+
+        async def read_then_change(chosen_pool, chosen_id, **kwargs):
+            nonlocal changed
+            result = await counters(chosen_pool, chosen_id, **kwargs)
+            if chosen_id == oid and not changed:
+                changed = True
+                if change == "ancestry":
+                    await pool.execute(
+                        "UPDATE operation_queue SET params=jsonb_build_object('retry_of_op',$2::bigint) WHERE id=$1",
+                        oid, new,
+                    )
+                    await _receipt(pool, new, "synthetic-new-second")
+                else:
+                    await pool.execute("UPDATE operation_queue SET journal_pruned=TRUE WHERE id=$1", oid)
+            return result
+
+        monkeypatch.setattr(op_worker, "_journal_counters", read_then_change)
+        assert await op_worker._watchdog_cancelled_orphans(pool) == 0
+        assert changed
+        row = await pool.fetchrow("SELECT status,result FROM operation_queue WHERE id=$1", oid)
+        assert tuple(row) == ("cancelled", None)
+        announce.assert_not_awaited()
+        if change == "pruned":
+            assert await op_worker._watchdog_cancelled_orphans(pool) == 0
+        else:
+            assert await op_worker._watchdog_cancelled_orphans(pool) == 1
+            result = json.loads(await pool.fetchval("SELECT result FROM operation_queue WHERE id=$1", oid))
+            assert (result["ok"], result["failed"]) == (3, 0)
+            assert await op_worker._watchdog_cancelled_orphans(pool) == 0
+            announce.assert_awaited_once()
