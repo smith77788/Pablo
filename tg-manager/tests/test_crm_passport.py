@@ -22,3 +22,12 @@ def test_handoff_note_carries_the_passport_without_ai():
     assert 'note += "\\n\\n" + passport' in src
     mod = (ROOT / "services/crm_passport.py").read_text(encoding="utf-8")
     assert "rule_brief" in mod and "ai_gateway" not in mod, "паспорт не тратит лимит ИИ"
+
+
+def test_owner_handoff_card_carries_the_passport():
+    from services import sales_desk
+    t = sales_desk.build_text("handoff", client="Анна", bot="@shop", chat_id=7, text="позовите",
+                              passport="📇 <b>Паспорт клиента</b>\n• Сделка: Новый")
+    assert "📇 <b>Паспорт клиента</b>" in t and t.index("позовите") < t.index("Паспорт")
+    src = (ROOT / "services/sales_desk.py").read_text(encoding="utf-8")
+    assert "crm_passport.for_handoff(pool, owner_id, chat_id)" in src
