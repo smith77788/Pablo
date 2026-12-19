@@ -579,6 +579,21 @@ async def _notify_operator_order(http, token, operator: dict, chat_id: int,
         log_exc_swallow(log, "auto_responder: notify operator (order) failed")
 
 
+async def _blind_price_rows(pool, bot_id: int, text: str) -> list:
+    """Клиент торгуется — кнопка «Назвать свою цену тайно», если владелец
+    включил её на персоне (services/blind_price). Сбой — без кнопки."""
+    try:
+        from services import blind_price as _bp
+        from services import bot_sales_persona as _bsp
+        if not _bp.wants_offer(text):
+            return []
+        kb = await _bp.offer_for(pool, bot_id, await _bsp.get_persona_for_bot(pool, bot_id), [text])
+        return kb["inline_keyboard"] if kb else []
+    except Exception:
+        log_exc_swallow(log, f"auto_responder: кнопка тайной цены bot={bot_id}")
+        return []
+
+
 def _channel_kb(channels) -> dict | None:
     """Кнопки-каналы под ответом продавца (до четырёх). ЧИСТАЯ."""
     rows = [[{"text": (c.get("title") or "Канал"), "url": c["url"]}]
@@ -928,6 +943,26 @@ async def _send_ai_reply(http, token: str, chat_id: int, text: str,
     return True
 
 
+async def _agent_address_update(pool, http, token: str, bot_id: int, upd: dict,
+                                kind: str) -> bool:
+    """Обновление бота адреса представителя. True — разобрано там.
+
+    Бот-хозяин принадлежит только адресам: его обновления не уходят в
+    авто-ответы, воронки и релей ни при каком исходе. Сбой — fail-soft."""
+    from services import agent_address as _aa
+    is_host = kind == "host"
+    try:
+        cbq = upd.get("callback_query")
+        if cbq:
+            return await _aa.on_callback(pool, http, token, bot_id, cbq) or is_host
+        msg = upd.get("message")
+        if msg and _is_dm_update(upd) and not (msg.get("from") or {}).get("is_bot"):
+            return await _aa.on_message(pool, http, token, bot_id, msg, is_host=is_host)
+    except Exception:
+        log_exc_swallow(log, f"auto_responder: адрес представителя bot={bot_id}")
+    return is_host
+
+
 async def _process_bot(
     pool: asyncpg.Pool,
     http: aiohttp.ClientSession,
@@ -1044,6 +1079,10 @@ async def _process_bot(
             bot_id,
         )
         active_exp = await db.get_active_experiment(pool, bot_id, "start_message")
+        # Адрес представителя (services/agent_address): бот-хозяин адресов
+        # целиком принадлежит адресам, собственный бот адреса — по привязке.
+        from services import agent_address as _aa
+        _aa_kind = await _aa.bot_kind(pool, bot_id)
 
         # Виртуальный слой: обновления бота — это сигналы воронки. Telegram
         # сообщает, ЧТО произошло (тап, /start, «стоп»), слой определяет, ЧТО
@@ -1105,6 +1144,9 @@ async def _process_bot(
             if uid > max_update_id:
                 max_update_id = uid
 
+            if _aa_kind and await _agent_address_update(pool, http, token, bot_id, upd, _aa_kind):
+                continue
+
             # Подтверждение оплаты: ответить Telegram, пока не истекли 10 секунд.
             pcq = upd.get("pre_checkout_query")
             if pcq:
@@ -1147,6 +1189,14 @@ async def _process_bot(
                                                    cbq.get("data") or "")
                     except Exception:
                         log_exc_swallow(log, f"auto_responder: договорённость bot={bot_id}")
+                # «Назвать свою цену тайно» (services/blind_price).
+                if (cbq.get("data") or "").startswith("bp:") and _cbchat:
+                    try:
+                        from services import blind_price as _bp
+                        await _bp.on_button(pool, http, token, bot_id, int(_cbchat),
+                                            cbq.get("data") or "")
+                    except Exception:
+                        log_exc_swallow(log, f"auto_responder: тайная цена bot={bot_id}")
                 cbq_id = cbq.get("id")
                 if cbq_id:
                     try:
@@ -1594,6 +1644,19 @@ async def _process_bot(
             # (там welcome/воронка) и не в relay-режиме (выше уже continue). Fail-open:
             # любой сбой → падаем в обычные правила, поллер не роняем.
             if not is_start:
+                # Открытая «тайная цена» (services/blind_price): ответ клиента —
+                # его цена, а не реплика продавцу. Сбой — обычный ход продавца.
+                try:
+                    from services import blind_price as _bp
+                    _bp_owner = (bot_row or {}).get("added_by")
+                    if _bp_owner and await _bp.on_message(
+                            pool, http, token, bot_id, int(_bp_owner), chat_id, text,
+                            from_user, bot_row):
+                        continue
+                except Exception:
+                    log_exc_swallow(log, f"auto_responder: тайная цена bot={bot_id}")
+                # Клиент торгуется — кнопка «Назвать свою цену тайно» под ответом.
+                _bp_rows = await _blind_price_rows(pool, bot_id, text)
                 _res = None
                 try:
                     from services import bot_sales_persona as _bsp
@@ -1619,6 +1682,8 @@ async def _process_bot(
                         _reply = brand_injection.add_promo(
                             _reply, html=False, context="broadcast")
                     _rkb = _channel_kb(_res.get("channels"))
+                    if _bp_rows and not _res.get("handoff"):
+                        _rkb = {"inline_keyboard": (_rkb or {}).get("inline_keyboard", []) + _bp_rows}
                     if _reply:
                         # доставка «по-человечески»: печатает… → пауза → короткие реплики
                         await _deliver_sales_reply(http, token, chat_id, _reply, _rkb)

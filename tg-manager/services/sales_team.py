@@ -31,6 +31,7 @@ ALL = frozenset(ROLES)
 KIND_ROLES = {
     "order": frozenset({"admin", "manager"}),
     "pact": frozenset({"admin", "manager"}),    # клиент подтвердил договорённость
+    "blind": frozenset({"admin", "manager"}),   # тайная цена: сделка по цене клиента
     "handoff": ALL,
     "message": ALL,
     "remind": ALL,
