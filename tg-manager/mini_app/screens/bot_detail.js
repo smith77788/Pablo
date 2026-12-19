@@ -23,7 +23,7 @@ function _botShowsRead(screen, read) {
   return _botOwnsRead(screen, read) && document.getElementById(screen)?.classList.contains('show');
 }
 async function openBot(botId) {
-  const seq = ++_botCardSequence, session = _editorAuth();
+  const session = _editorAuth(), seq = ++_botCardSequence;
   const visible = () => seq === _botCardSequence && document.getElementById('s-botdetail')?.classList.contains('show');
   const active = () => visible() && session === _editorAuth();
   const expected = typeof botId === 'string' ? botId : Number.isSafeInteger(botId) ? String(botId) : '';
@@ -35,6 +35,7 @@ async function openBot(botId) {
   txt('bd-name', esc(name));
   txt('bd-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   push('s-botdetail');
+  watchBotScope();
   if (!valid) {
     txt('bd-body', invalidResourceNotice('Не удалось определить точный ID бота. Откройте карточку из списка.'));
     return;
@@ -67,10 +68,7 @@ async function openBot(botId) {
   } catch(e) {
     if (!visible()) return;
     if (!active()) {
-      CUR_BOT = null;
-      txt('bd-name', 'Бот');
-      // Do not retry an old resource automatically after authorization changed.
-      txt('bd-body', errHtml('Сеанс изменился. Откройте карточку заново из списка.', null));
+      retireBotCard();
       return;
     }
     txt('bd-body', errHtml(errRu(e), retryCall('openBot', botId)));
@@ -845,8 +843,31 @@ async function confirmBotCommandRemoval(index) {
   }
 }
 
+function retireBotCard() {
+  ++_botCardSequence;
+  CUR_BOT = null;
+  retireBotCardMenu();
+  txt('bd-name', 'Бот');
+  txt('bd-body', errHtml('Сеанс изменился. Откройте карточку заново из списка.', null));
+}
+let _botScopeWatching = false;
+function watchBotScope() {
+  if (_botScopeWatching) return;
+  const screens = document.querySelectorAll('#s-botdetail,#s-botstats');
+  if (!screens.length) return;
+  _botScopeWatching = true;
+  const sync = () => { if (CUR_BOT || _botStatsView) botStatsScopeChanged(_editorAuth()); };
+  for (const event of ['focus','pageshow','storage']) window.addEventListener(event, sync);
+  document.addEventListener('visibilitychange', sync);
+  // Back reveals either screen without changing browser focus.
+  const observer = new MutationObserver(sync);
+  for (const screen of screens) observer.observe(screen, {attributeFilter:['class']});
+}
+
 let _botStatsView;
 function botStatsScopeChanged(scope) {
+  // Both bot surfaces share the existing notification from _editorAuth.
+  if (typeof CUR_BOT !== 'undefined' && CUR_BOT && CUR_BOT.scope !== scope) retireBotCard();
   const view = _botStatsView;
   if (!view || view.scope === scope && scope.proof === _deviceProof) return;
   botStatsCloseView(true);
@@ -855,7 +876,6 @@ function botStatsCloseView(changed = false) {
   const view = _botStatsView;
   if (!view) return;
   _botStatsView = null;
-  view.life.abort();
   BSTATS_BOT_ID = null; BSTATS_BOT_NAME = ''; BSTATS_SUBS = 0;
   window._bstatsLast = null;
   txt('bstats-title', '📊 Статистика бота');
@@ -878,12 +898,8 @@ async function openBotStats(botId, botName) {
   if (!scope?.proof || !scope.token || scope.proof !== _deviceProof) {
     toast('Сеанс изменился. Откройте приложение заново.'); return;
   }
-  _botStatsView?.life.abort();
-  const view = _botStatsView = {scope, life:new AbortController()};
-  const sync = () => botStatsScopeChanged(_editorAuth());
-  const opts = {signal:view.life.signal};
-  ['focus','pageshow','storage'].forEach(event => window.addEventListener(event, sync, opts));
-  document.addEventListener('visibilitychange', sync, opts);
+  const view = _botStatsView = {scope};
+  watchBotScope();
   BSTATS_SUBS = 0;
   window._bstatsLast = null;
   BSTATS_BOT_ID = botId;
