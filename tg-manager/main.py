@@ -1526,6 +1526,12 @@ async def main() -> None:
         # После покупки: сигнал о недовольном клиенте (services/crm_aftercare).
         from services import crm_aftercare as _crm_aftercare
         _spawn(_resilient("crm_aftercare", _crm_aftercare.run, pool, bot))
+        # Жизненные поводы: даты, которые клиент назвал сам (services/crm_life_events).
+        from services import crm_life_events as _crm_life
+        _spawn(_resilient("crm_life_events", _crm_life.run, pool, bot))
+        # Книга продаж за месяц, черновик для бухгалтера (services/crm_sales_book).
+        from services import crm_sales_book as _crm_book
+        _spawn(_resilient("crm_sales_book", _crm_book.run, pool, bot))
         # Разведка рекламы: каналы на разведке пересканируются раз в сутки.
         from services import ad_intel_refresher as _ad_intel_refresher
         _spawn(_resilient("ad_intel_refresher", _ad_intel_refresher.run, pool, bot))

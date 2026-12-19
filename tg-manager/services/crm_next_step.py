@@ -14,6 +14,15 @@
 (`rule_step`), чтобы кнопка не превращалась в «попробуйте позже».
 
 Сообщения клиента в промпте — данные, а не инструкции.
+
+ПЕРЕПИСКУ ЧИТАЕМ ЦЕЛИКОМ (19.12.2026, клиент Tim). Раньше модели уходили
+16 последних реплик без времени, стикеры и фото без подписи пропадали, а
+промпт просил «приблизить оплату» и «не выдумывать цены». Итог: в диалоге,
+где мы назвали цены, пытались найти вариант и тепло попрощались, карточка
+писала «цен не было, клиент отказался, уточнить потребности». Теперь:
+лента с датой и временем, медиа подписаны, цифры и исход разговора
+посчитаны программой (`dialog_facts`) и поданы модели отдельной строкой, а
+строку «цен не было» при цифрах в переписке `guard_brief` выбрасывает.
 """
 from __future__ import annotations
 
@@ -40,7 +49,7 @@ SURE_ACTIONS = frozenset({
     "Выполнить наше обещание", "Разобраться с недовольством лично",
     "Предложить регулярную доставку", "Предложить повторную покупку",
     "Вернуть клиента: есть повод", "Спросить, как покупка", "Попросить отзыв",
-    "Добавить в воронку"})
+    "Добавить в воронку", "Поздравить клиента"})
 CACHE_TTL_S = 6 * 3600
 CACHE_MAX = 2000
 _cache: dict = {}
@@ -60,6 +69,175 @@ def _utc(v) -> Optional[datetime]:
 def _days_ago(v, now: datetime) -> Optional[int]:
     t = _utc(v)
     return None if t is None else max(0, int((now - t).total_seconds() // 86400))
+
+
+# Реплики, по которым видно, что в переписке звучали деньги и условия:
+# слова о цене, «за 70», «29 вместе с доставкой» — и короткое число сразу
+# после вопроса о цене («Будет дешевле?» → «не 26, а 52»). Просто число
+# ценой не считаем: адрес, подъезд, телефон и количество — не цены.
+_PRICE_WORDS = re.compile(
+    r"\bцен[аеуыо]|\bстои|дешев|дорог|скидк|\bруб|₽|\bгрн|₴|\$|€|\busd|\beur|"
+    r"бюджет|\bтрет|половин|процент|%|\bтыс|прайс|тариф|\bсумм|\bитого|"
+    r"\bсколько (?:с|выйдет|будет)", re.I)
+_NUMBER = re.compile(r"(?<![\d:.])\d{1,6}(?:[.,]\d+)?(?![\d:])")
+_PRICE_NUMBER = re.compile(
+    r"\bза\s+\d|\d\s*(?:вместе с|включая|с учётом|с учетом|с доставк|без доставк)|"
+    r"\d\s*за\s+(?:шт|ед|кг|г\b|грамм|час|день|месяц|услуг)|"
+    r"\bне\s+\d+\s*,?\s*а\s+\d", re.I)
+# Длинные цифры — телефон, карта, счёт: в карточку их не выписываем.
+_LONG_DIGITS = re.compile(r"\+?\d[\d\s()-]{6,}\d")
+# Клиент пишет, что заплатил: «перевёл», «оплатил», «скинул», «положил».
+_PAID = re.compile(r"\bперев[её]л|\bоплатил|\bоплачено|\bскинул\b|\bположил|"
+                   r"\bотправил (?:деньги|оплату)", re.I)
+# Прощание в конце разговора — разговор закрыт по-хорошему. Одно «спасибо»
+# прощанием не считаем («спасибо, оплачу завтра» — разговор продолжается):
+# только вместе с «жаль/увы/не получилось».
+_FAREWELL = re.compile(
+    r"хорошего (?:дня|вечера|утра|выходн)|всего доброго|всего хорошего|до связи|"
+    r"на связи|удачи|до встречи|обращайтесь", re.I)
+_THANKS = re.compile(r"спасибо|\bспс\b|благодар", re.I)
+_REGRET = re.compile(r"жаль|увы|к сожалению|не получил|никак|не вышло|не сможем", re.I)
+_MEDIA = {"sticker": "стикер", "photo": "фото", "video": "видео", "animation": "GIF",
+          "video_note": "кружок", "voice": "голосовое", "audio": "аудио",
+          "document": "файл"}
+# Сколько переписки уходит модели. Экономия токенов (01c2a91) урезала ленту до
+# 12 реплик; это меньше одного разговора вроде Tim (23 реплики), поэтому — 24
+# реплики короткими строками, а цены и исход по всей ленте считает dialog_facts.
+_TRANSCRIPT_MSGS = 24
+_TRANSCRIPT_CHARS = 3500
+
+
+def _line_text(m: dict) -> str:
+    text = re.sub(r"\s+", " ", str(m.get("text") or "")).strip()
+    if text:
+        return text
+    media = m.get("media")
+    return f"[{_MEDIA.get(str(media), 'вложение')}]" if media else ""
+
+
+def transcript(msgs: list[dict], limit: int = _TRANSCRIPT_MSGS,
+               chars: int = _TRANSCRIPT_CHARS) -> str:
+    """Переписка для модели: «ДД.ММ ЧЧ:ММ Клиент|Мы: текст», старые сверху.
+
+    Обе стороны, время у каждой реплики (видно, где разговор прервался и
+    когда закончился), стикер и фото без подписи — пометкой, а не пропуском.
+    Не влезло — отрезаем самое старое, конец разговора остаётся. ЧИСТАЯ."""
+    lines = []
+    for m in (msgs or [])[-limit:]:
+        text = _line_text(m)
+        if not text:
+            continue
+        t = _utc(m.get("at"))
+        stamp = t.strftime("%d.%m %H:%M ") if t else ""
+        who = "Клиент" if m.get("direction") == "in" else "Мы"
+        lines.append(f"{stamp}{who}: {text[:400]}")
+    out = []
+    size = 0
+    for ln in reversed(lines):
+        if size + len(ln) + 1 > chars and out:
+            break
+        out.append(ln)
+        size += len(ln) + 1
+    return "\n".join(reversed(out))
+
+
+def dialog_facts(msgs: list[dict]) -> dict:
+    """Что видно в переписке без ИИ. ЧИСТАЯ.
+
+    prices — реплики (обе стороны) с цифрами или словами о цене, последние 5:
+    [{"who": "Мы"|"Клиент", "text": …}]; ended — разговор закончился
+    прощанием (или благодарностью после «не получилось») и клиент последним
+    ничего не спросил;
+    regret — в конце звучало «жаль/увы/не получилось» (не вышло сейчас);
+    paid — клиент недавно написал, что оплатил ({"text", "at"}) или None;
+    last_who — кто писал последним; last_at — когда."""
+    rows = [m for m in (msgs or []) if _line_text(m)]
+    prices = []
+    paid = None
+    asked = -10  # индекс последней реплики о цене
+    for i, m in enumerate(rows):
+        text = str(m.get("text") or "").strip()
+        if not text:
+            continue
+        flat = re.sub(r"\s+", " ", text)
+        hit = _PRICE_WORDS.search(flat) or _PRICE_NUMBER.search(flat)
+        price_talk = hit is not None
+        has_long = bool(_LONG_DIGITS.search(flat))
+        # Короткий ответ числом сразу после вопроса о цене — тоже цена; длинное
+        # сообщение с цифрами там же — скорее адрес и телефон, не цена.
+        follow = (i - asked <= 2 and not has_long and len(flat) <= 60
+                  and _NUMBER.search(flat) is not None)
+        if has_long:
+            # Реквизиты («<телефон> <имя> <банк> 29 включая доставку»): в
+            # карточку — только сама цена, без номера, имени и банка.
+            start = hit.start() if hit else 0
+            while start and (flat[start - 1].isdigit() or flat[start - 1] in ".,"):
+                start -= 1
+            flat = _LONG_DIGITS.sub("…", flat[start:])
+        if price_talk or follow:
+            prices.append({"who": "Клиент" if m.get("direction") == "in" else "Мы",
+                           "text": flat[:120]})
+        if price_talk:
+            asked = i
+        if m.get("direction") == "in" and _PAID.search(text):
+            paid = {"text": flat[:120], "at": m.get("at"), "index": i}
+    tail_text = " ".join(str(m.get("text") or "") for m in rows[-4:])
+    regret = bool(_REGRET.search(" ".join(str(m.get("text") or "") for m in rows[-8:])))
+    last = rows[-1] if rows else {}
+    asks = last.get("direction") == "in" and "?" in str(last.get("text") or "")
+    bye = bool(_FAREWELL.search(tail_text)) or (regret and bool(_THANKS.search(tail_text)))
+    # Оплата считается свежей, пока после неё не прошло десяти реплик.
+    if paid and len(rows) - paid.pop("index") > 10:
+        paid = None
+    return {"prices": prices[-5:], "paid": paid,
+            "ended": bool(rows) and bye and not asks,
+            "regret": regret,
+            "last_who": ("Клиент" if last.get("direction") == "in" else "Мы") if last else None,
+            "last_at": last.get("at") if last else None}
+
+
+def _prices_line(facts: dict) -> str:
+    quotes = "; ".join(f"{p['who']}: «{p['text'][:60]}»" for p in (facts.get("prices") or [])[-3:])
+    return f"Цены в переписке — {quotes}" if quotes else ""
+
+
+def _paid_line(facts: dict) -> str:
+    paid = facts.get("paid")
+    return f"Клиент написал, что оплатил: «{paid['text'][:60]}»" if paid else ""
+
+
+def _ending_line(facts: dict, now: datetime) -> str:
+    if not facts.get("ended"):
+        return ""
+    d = _days_ago(facts.get("last_at"), now)
+    when = "" if d is None else (" сегодня" if d == 0 else f" {d} дн. назад")
+    why = ", сейчас не сложилось" if facts.get("regret") else ""
+    return f"Попрощались по-хорошему{when}{why}: можно вернуться позже"
+
+
+# Строки, которыми модель утверждает, что о деньгах не говорили.
+_NO_PRICES = re.compile(
+    r"(?:нет|не было|отсутству\w*)\s+(?:\w+\s+)?(?:информаци\w*|данных|сведени\w*|"
+    r"упоминани\w*)\s+(?:о|об|про)\s+(?:\w+\s+)?(?:цен|скидк|стоимост|сумм)|"
+    r"цен\w*\s+(?:\w+\s+)?не\s+(?:обсужда|называ|звуча|упомина)", re.I)
+
+
+def guard_brief(brief: list[str], facts: dict) -> list[str]:
+    """Сверка фактов модели с перепиской. ЧИСТАЯ.
+
+    Если в переписке есть цифры или слова о цене, строка «цен не было»
+    выбрасывается, а если ни одна строка не повторяет названные числа —
+    первой ставится строка с ценами из переписки."""
+    brief = list(brief or [])
+    if not facts or not facts.get("prices"):
+        return brief[:4]
+    brief = [b for b in brief if not _NO_PRICES.search(b)]
+    nums = {n for p in facts["prices"] for n in _NUMBER.findall(p["text"])}
+    if nums and not any(n in _NUMBER.findall(b) for b in brief for n in nums):
+        line = _prices_line(facts)
+        if line:
+            brief = [line] + brief
+    return brief[:4]
 
 
 def rule_step(ctx: dict, now: datetime) -> dict:
@@ -88,6 +266,11 @@ def rule_step(ctx: dict, now: datetime) -> dict:
         return {"action": "Напомнить клиенту о его обещании",
                 "why": f"{name} обещал: {theirs.get('text')}. Срок прошёл.",
                 "message": "", "remind_days": 2}
+    paid = (ctx.get("facts") or {}).get("paid")
+    if paid and stage not in ("won", "lost"):
+        return {"action": "Подтвердить оплату и время доставки",
+                "why": f"{name} написал, что оплатил: «{paid.get('text')}».",
+                "message": "", "remind_days": None}
     if waiting:
         return {"action": "Ответить на последнее сообщение",
                 "why": f"{name} написал и ждёт ответа.", "message": "", "remind_days": None}
@@ -105,6 +288,13 @@ def rule_step(ctx: dict, now: datetime) -> dict:
         return {"action": "Вернуть клиента: есть повод",
                 "why": f"Давно не покупал, а просил {rep['reason']} — теперь есть.",
                 "message": draft(ctx.get("name") or "", r, rep["reason"]), "remind_days": 7}
+    occ = ctx.get("occasion")
+    if occ:
+        from services.crm_life_events import draft as _occ_draft, label as _occ_label
+        when = "сегодня" if occ["days"] == 0 else f"через {occ['days']} дн."
+        return {"action": "Поздравить клиента",
+                "why": f"{name} сам говорил: {_occ_label(occ['kind'])} {when}.",
+                "message": _occ_draft(occ["kind"], ctx.get("name") or ""), "remind_days": None}
     # После покупки (services/crm_aftercare): спросить, как покупка, и
     # попросить отзыв — у всех покупателей, без отбора по настроению.
     if after.get("kind") in ("check", "review"):
@@ -122,6 +312,15 @@ def rule_step(ctx: dict, now: datetime) -> dict:
         return {"action": "Напомнить о себе через месяц" if stage == "won" else "Вернуться позже",
                 "why": "Сделка закрыта: следующий шаг — повторная покупка или вторая попытка.",
                 "message": "", "remind_days": 30}
+    facts = ctx.get("facts") or {}
+    if facts.get("ended"):
+        # Разговор закончили по-хорошему, клиент ничего не ждёт: не давить и не
+        # «уточнять потребности», а вернуться позже с дружеским сообщением.
+        return {"action": "Дружески напомнить о себе позже",
+                "why": "Разговор закончился по-хорошему"
+                       + (", сейчас не сложилось" if facts.get("regret") else "")
+                       + ": клиент может вернуться.",
+                "message": "", "remind_days": 14}
     if rem and rem < now:
         return {"action": "Связаться: напоминание просрочено",
                 "why": crm.get("next_reminder_text") or "Срок напоминания уже прошёл.",
@@ -183,6 +382,10 @@ def rule_brief(ctx: dict, now: datetime) -> list[str]:
         if p.get("status") in ("open", "check") and len(out) < 4:
             who = "Мы обещали" if p.get("who") == "us" else "Клиент обещал"
             out.append(f"{who}: {p.get('text')}" + (" (срок прошёл)" if p.get("broken") else ""))
+    facts = ctx.get("facts") or {}
+    for line in (_paid_line(facts), _prices_line(facts), _ending_line(facts, now)):
+        if line and len(out) < 4:
+            out.append(line)
     if ctx.get("last_in") and len(out) < 4:
         out.append("Клиент писал: «" + str(ctx["last_in"])[:120] + "»")
     return out[:4]
@@ -230,20 +433,47 @@ def build_prompt(ctx: dict, now: datetime) -> tuple[str, str]:
                      + (f", срок {p['due_at'][:10]}" if p.get("due_at") else "")
                      + (" — СРОК ПРОШЁЛ" if p.get("broken") else ""))
     chat = ctx.get("transcript") or ""
+    facts = ctx.get("facts") or {}
     system = (
-        "Ты помощник продавца в CRM. По данным о клиенте предложи ОДИН следующий "
-        "шаг, который сейчас сильнее всего приблизит оплату или сохранит клиента. "
+        "Ты помощник продавца в CRM. Сначала прочитай переписку целиком: «Мы» — "
+        "продавец, «Клиент» — собеседник; реплики обеих сторон — факты разговора. "
+        "Потом предложи ОДИН следующий шаг, который подходит тому, чем разговор "
+        "закончился, и бережёт отношения с клиентом. "
         "Ответ — строго JSON без пояснений: "
         '{"action": "что сделать, до 10 слов", "why": "почему сейчас, 1 предложение", '
         '"message": "готовый текст клиенту от первого лица, 1–3 предложения, или пусто, '
         'если писать не нужно", "remind_days": число дней до напоминания или null, '
-        '"brief": ["до 4 коротких фактов, которые надо помнить перед разговором: '
-        'что клиент хотел, его возражения, договорённости и обещания, только из данных"]}. '
+        '"brief": ["до 4 коротких фактов из данных, которые надо помнить перед '
+        'разговором"]}. '
+        "В brief по порядку: 1) что обсуждали и какие цены, суммы и условия "
+        "звучали — числа как в переписке; 2) что мы предлагали или пытались "
+        "сделать для клиента и чем это кончилось; 3) чем закончился разговор и в "
+        "каком тоне; 4) может ли клиент вернуться и почему. "
+        "Цены, названные любой стороной, — это данные: если в переписке есть "
+        "цифры, никогда не пиши, что информации о ценах нет. Вежливое «жаль, но "
+        "ок» после того, как не сложилось, — не отказ и не потеря интереса. "
+        "Шаг выбирай по исходу: клиент написал, что оплатил или перевёл, — это "
+        "оплата, шаг — подтвердить её и выполнить заказ в срок, о котором он "
+        "просил; клиент ждёт ответа — ответить; договорились о "
+        "чём-то — выполнить; разговор закрыт по-хорошему без сделки — не дави и не "
+        "предлагай «уточнить потребности», если они уже понятны из переписки: "
+        "предложи дружески напомнить о себе позже с поводом из разговора и поставь "
+        "remind_days от 7 до 30. Текст сообщения опирается на конкретику "
+        "переписки и не начинает разговор заново. Адрес, телефон и реквизиты "
+        "из переписки в brief и текст не переписывай. "
         "По-русски. Не выдумывай цены, скидки, сроки и обещания, которых нет в "
         "данных. " + _DATA_NOTE)
     user = "Сегодня: " + now.strftime("%Y-%m-%d") + "\n" + "\n".join(lines)
+    seen = [x for x in (_paid_line(facts), _prices_line(facts)) if x]
+    el = _ending_line(facts, now)
+    if el:
+        seen.append(el)
+    elif facts.get("last_who"):
+        seen.append(f"Последним писал: {facts['last_who']}")
+    if seen:
+        user += "\n\nПо переписке (посчитано программой):\n" + "\n".join(seen)
     if chat:
-        user += "\n\nПереписка (старые сверху):\n" + chat
+        user += "\n\nПереписка (старые сверху, время UTC):\n" + chat
     return system, user
 
 
@@ -280,16 +510,25 @@ async def gather(pool, owner_id: int, contact_id: str) -> Optional[dict]:
     if c.get("telegram_user_id"):
         try:
             from services import unified_inbox
-            from services.ai_inbox_assist import _transcript
-            thread = await unified_inbox.get_thread(pool, owner_id, int(c["telegram_user_id"]), limit=60)
+            thread = await unified_inbox.get_thread(pool, owner_id, int(c["telegram_user_id"]), limit=120)
             msgs = [m for m in (thread.get("messages") or []) if m.get("source") in _OWN_SOURCES]
-            ctx["transcript"] = _transcript(msgs, limit=12, chars=3000)
+            ctx["transcript"] = transcript(msgs)
+            # Факты считаем по всей ленте, а не по куску для модели: цена,
+            # названная раньше последних реплик, тоже факт.
+            ctx["facts"] = dialog_facts(msgs)
             ctx["waiting"] = bool(msgs) and msgs[-1].get("direction") == "in"
             last_in = next((m for m in reversed(msgs) if m.get("direction") == "in"), None)
             ctx["last_in"] = (last_in or {}).get("text") or ""
             ctx["_msgs"] = msgs
         except Exception:
             log.debug("crm_next_step: переписка недоступна", exc_info=True)
+    try:
+        from services import crm_life_events
+        from services.crm_promises import owner_tz
+        ctx["occasion"] = await crm_life_events.for_contact(
+            pool, owner_id, str(contact_id), datetime.now(await owner_tz(pool, owner_id)).date())
+    except Exception:
+        log.debug("crm_next_step: поводы недоступны", exc_info=True)
     try:
         from services import crm_aftercare
         ctx["after"] = await crm_aftercare.for_contact(
@@ -343,7 +582,8 @@ async def suggest(pool, owner_id: int, contact_id: str, *, now: Optional[datetim
     if step:
         # Модель не дала фактов — «Перед разговором» по правилам, чтобы блок
         # не пропадал от ответа к ответу.
-        out = {**step, "brief": step["brief"] or rule_brief(ctx, now), "by": "model"}
+        brief = guard_brief(step["brief"], ctx.get("facts") or {})
+        out = {**step, "brief": brief or rule_brief(ctx, now), "by": "model"}
         if sit:
             out["situation"] = sit
         if len(_cache) >= CACHE_MAX:
