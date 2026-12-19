@@ -755,8 +755,10 @@ function crmAct(op, a, b) {
   // на экране не прибавлялось кнопок.
   async function moreMenu() {
     const v = await askChoice('Клиенты', [{value: 'export', label: 'Выгрузить CSV'},
-      {value: 'effect', label: '📊 Польза подсказок CRM'}, {value: 'settings', label: '⚙️ Настройки CRM'}]);
+      {value: 'effect', label: '📊 Польза подсказок CRM'}, {value: 'settings', label: '⚙️ Настройки CRM'},
+      {value: 'zero', label: '📥 Загрузить старые переписки'}]);
     if (v === 'export') return exportSlice();
+    if (v === 'zero') return askChoice('Telegram Desktop → Настройки → Продвинутые → Экспорт данных: «Личные чаты», формат JSON. Пришлите боту файл result.json — клиенты и переписки появятся в CRM.', [{value: '1', label: 'Понятно'}]);
     if (v === 'settings') return settings();
     // Контрольная группа (services/crm_holdout): выигрывают ли клиенты чаще,
     // когда подсказка CRM срабатывает, чем те, по кому она молчит.
