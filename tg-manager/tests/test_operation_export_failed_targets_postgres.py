@@ -73,6 +73,29 @@ async def test_owned_export_separates_current_failed_targets_from_legacy_error_e
         def auth(uid):
             return {"Authorization": "Bearer " + make_token(uid, secret)}
         async with TestClient(TestServer(app)) as client:
+            async def default_counts():
+                query = "?format=json" if view == "json" else ""
+                async with client.get(path + query, headers=auth(owner)) as default:
+                    assert default.status == 200
+                    if view == "json":
+                        rows = {r["id"]: r for r in (await default.json())["operations"]}
+                        assert 6 not in rows
+                        return rows[2]["err_cnt"], rows[2].get("journal_pruned"), rows[3]["err_cnt"]
+                    rows = {r["ID"]: r for r in csv.DictReader(io.StringIO(
+                        (await default.text()).lstrip("\ufeff")))}
+                    assert "6" not in rows
+                    assert len(rows["2"]) == 10
+                    return rows["2"]["Ошибок в журнале (записей)"], rows["3"]["Ошибок в журнале (записей)"]
+
+            expected = (None, True, 0) if view == "json" else ("", "0")
+            before = await default_counts()
+            await conn.execute("DELETE FROM operation_log WHERE op_id=2")
+            assert (before, await default_counts()) == (expected, expected)
+            # Expired residual rows must not spend other journals' receipt budget.
+            await conn.execute("""
+                INSERT INTO operation_log(op_id, target, status)
+                SELECT 2,'archived-residual','error' FROM generate_series(1,2010)
+            """)
             suffix = "?project_id=10&target_counts=1" + ("&format=json" if view == "json" else "")
             async with client.get(path + suffix, headers=auth(owner)) as response:
                 assert response.status == 200, await response.text()
@@ -83,15 +106,17 @@ async def test_owned_export_separates_current_failed_targets_from_legacy_error_e
                     data = {row["id"]: row for row in payload["operations"]}
                     assert data[1]["err_cnt"] == 5  # legacy raw error events, including empty targets
                     assert data[1]["failed_targets"] == 2
-                    assert data[2]["err_cnt"] == 1 and data[2]["failed_targets"] is None
+                    assert data[2]["err_cnt"] is None and data[2]["failed_targets"] is None
+                    assert data[2]["journal_pruned"] is True and data[3]["journal_pruned"] is False
                     assert data[3]["failed_targets"] == 0
                     assert data[4]["failed_targets"] is None
                     assert data[5]["failed_targets"] == 1
-                    assert all(not set(row) & {"journal_pruned", "result", "failed_targets_unknown", "targets_unverified"}
+                    assert all(not set(row) & {"result", "failed_targets_unknown", "targets_unverified"}
                                for row in data.values())
                 else:
                     rows = list(csv.DictReader(io.StringIO((await response.text()).lstrip("\ufeff"))))
                     assert [row["ID"] for row in rows] == ["5", "4", "3", "2", "1"]
+                    assert rows[-2]["Ошибок в журнале (записей)"] == ""
                     assert {row["ID"]: row["Ошибочных целей по журналу"] for row in rows} == {
                         "1": "2", "2": "", "3": "0", "4": "", "5": "1",
                     }
