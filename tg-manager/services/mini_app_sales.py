@@ -530,3 +530,6 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_delete("/api/miniapp/sales/promo/{prid}", sp_promo_delete)
     app.router.add_get("/api/miniapp/sales/orders", sp_orders)
     app.router.add_patch("/api/miniapp/sales/order/{oid}", sp_order_update)
+    # Быстрый запуск точки: прайс списком, копия точки, готовность, «О бизнесе».
+    from services import mini_app_sales_setup
+    mini_app_sales_setup.setup_routes(app, pool)
