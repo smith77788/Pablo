@@ -113,6 +113,8 @@ def digest_text(d: dict) -> str | None:
         why = d.get("lost_why") or []
         top = ", ".join(f"{html.escape(w)} ({n})" for w, n in why[:3])
         lines.append(f"📉 Проиграно: {m['lost']}" + (f". Причины: {top}" if top else ""))
+    if d.get("lost_review"):
+        lines.append(d["lost_review"])
     cold = _money(d.get("cold") or {})
     if cold:
         lines.append(f"🧊 Под угрозой: {cold} в остывающих сделках")
@@ -169,6 +171,11 @@ async def gather(pool, owner_id: int) -> dict:
         out["wishes"] = await wish_groups(pool, owner_id, limit=3)
     except Exception:
         log.debug("crm_weekly: желания owner=%s", owner_id, exc_info=True)
+    try:
+        from services import crm_lost_review
+        out["lost_review"] = await crm_lost_review.review(pool, owner_id)
+    except Exception:
+        log.debug("crm_weekly: разбор проигрышей owner=%s", owner_id, exc_info=True)
     try:
         from services import crm_sources
         out["sources"] = crm_sources.line(await crm_sources.report(pool, owner_id))
