@@ -28,6 +28,7 @@ def test_project_history_isolated_and_consistent_with_export(monkeypatch):
                         params jsonb, result jsonb, label text, total_items int, done_items int,
                         retry_count int, error_msg text, last_error text,
                         pause_requested boolean NOT NULL DEFAULT FALSE,
+                        journal_pruned boolean NOT NULL DEFAULT FALSE,
                         created_at timestamptz DEFAULT now(), started_at timestamptz,
                         finished_at timestamptz, scheduled_for timestamptz
                     );
@@ -41,6 +42,8 @@ def test_project_history_isolated_and_consistent_with_export(monkeypatch):
                         (4, 99, 'mass_publish', 'done', '{"project_id":10}', 'Чужая запись'),
                         (5, 42, 'mass_publish', 'done', '{"instance_id":10}', 'Обычный пост'),
                         (6, 42, 'mass_publish', 'done', '{}', 'Без проекта');
+                    UPDATE operation_queue SET journal_pruned = TRUE WHERE id = 2;
+                    INSERT INTO operation_log VALUES (2, 'error', 'fixture-target');
                 """)
                 actor = 42
                 monkeypatch.setenv("INFRAGRAM_PROJECT_PILOT_IDS", "42,99")
@@ -68,10 +71,16 @@ def test_project_history_isolated_and_consistent_with_export(monkeypatch):
 
                 monkeypatch.delenv("INFRAGRAM_PROJECT_PILOT_IDS")
                 result = json.loads((await get("?project_id=10&format=json", export=True)).text)
-                assert result["total"] == 2 and {row["id"] for row in result["operations"]} == {1, 2}
+                assert result["total"] == 2
+                exported = {row["id"]: row for row in result["operations"]}
+                assert set(exported) == {1, 2}
+                assert (exported[1]["journal_pruned"], exported[1]["err_cnt"]) == (False, 0)
+                assert (exported[2]["journal_pruned"], exported[2]["err_cnt"]) == (True, None)
                 response = await get("?project_id=10", export=True)
                 assert response.status == 200
-                assert {int(row[0]) for row in list(csv.reader(io.StringIO(response.text.lstrip("\ufeff"))))[1:]} == {1, 2}
+                csv_rows = list(csv.reader(io.StringIO(response.text.lstrip("\ufeff"))))
+                error_column = csv_rows[0].index("Ошибок в журнале (записей)")
+                assert {int(row[0]): row[error_column] for row in csv_rows[1:]} == {1: "0", 2: ""}
 
                 for export in (False, True):
                     assert (await get("?project_id=30", export=export)).status == 404
