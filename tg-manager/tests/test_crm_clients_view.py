@@ -132,7 +132,7 @@ def test_hub_search_is_debounced_and_ordered():
     fn = js[js.index("function searchContacts"):js.index("\n}", js.index("function searchContacts"))]
     assert "setTimeout" in fn, "поиск снова шлёт запрос на каждую букву"
     load = js[js.index("async function loadContacts"):]
-    assert "seq !== CONTACT_LOAD_SEQ" in load, "устаревший ответ снова ложится поверх свежего"
+    assert "seq !== CONTACT_LOAD_SEQ" in load and "let CONTACT_LOAD_SEQ" in _read("mini_app/index.html"), "устаревший ответ снова ложится поверх свежего"
     assert "crmRowHtml(c.crm)" in load
 
 
