@@ -122,9 +122,6 @@ const SP_FORM = [
   { k: 'min_order_total', label: 'Мин. сумма заказа (0 = без порога)', type: 'money', ph: '10.00' },
   { k: 'free_delivery_threshold', label: 'Бесплатная доставка от суммы (0 = выкл)', type: 'money', ph: '50.00' },
   { k: 'discount_max_percent', label: 'Макс. скидка без оператора, % (0 = не давать)', type: 'number', ph: '10' },
-  // «Тайная цена» (services/blind_price): клиент называет свою цену так, что
-  // её никто не видит; сделка — если цена не ниже прайса минус эта скидка.
-  { k: 'blind_price_enabled', label: 'Тайная цена: клиент может назвать свою цену (минимум — прайс минус макс. скидка)', type: 'bool' },
   { k: 'order_confirm_message', label: 'Сообщение при подтверждении заказа', type: 'textarea' },
   { k: 'payment_details', label: 'Реквизиты / инструкция по оплате', type: 'textarea',
     ph: 'Оплата на карту 0000 0000 0000 0000 (Тинькофф), после перевода пришлите чек.' },
@@ -390,6 +387,13 @@ function _spField(f) {
 }
 
 function _spRenderForm(persona, products) {
+  // «Тайная цена» (services/blind_price) вставляется здесь, а не в SP_FORM:
+  // массив уходит в первое открытие мини-аппа, а эта функция — в ленивый кусок.
+  if (!SP_FORM.some(f => f.k === 'blind_price_enabled')) {
+    const at = SP_FORM.findIndex(f => f.k === 'discount_max_percent') + 1;
+    SP_FORM.splice(at || SP_FORM.length, 0, {k: 'blind_price_enabled', type: 'bool',
+      label: 'Тайная цена: клиент может назвать свою цену (минимум — прайс минус макс. скидка)'});
+  }
   let h = '';
   // Пресеты — быстрый старт: заполняют поля под типовой бизнес.
   h += '<div class="sec">🎨 Быстрый старт (пресет)</div>';

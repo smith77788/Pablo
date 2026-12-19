@@ -1,4 +1,4 @@
--- schema_v468: «Тайная цена» в боте-продавце (services/blind_price).
+-- schema_v480: «Тайная цена» в боте-продавце (services/blind_price).
 -- Включается владельцем на персоне; минимум — цена минус макс. скидка персоны.
 ALTER TABLE bot_sales_personas ADD COLUMN IF NOT EXISTS blind_price_enabled BOOLEAN NOT NULL DEFAULT FALSE;
 
