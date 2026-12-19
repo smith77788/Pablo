@@ -1567,6 +1567,7 @@ POST /api/miniapp/uch/contacts/{contact_id}
 POST /api/miniapp/uch/contacts/{contact_id}/allow_invite
 POST /api/miniapp/uch/contacts/{contact_id}/crm
 POST /api/miniapp/uch/contacts/{contact_id}/crm/activity
+POST /api/miniapp/uch/contacts/{contact_id}/crm/next-step
 POST /api/miniapp/uch/contacts/{contact_id}/crm/reminder
 POST /api/miniapp/uch/contacts/{contact_id}/favorite
 POST /api/miniapp/uch/contacts/{contact_id}/invite
