@@ -432,6 +432,8 @@ def build_prompt(ctx: dict, now: datetime) -> tuple[str, str]:
         lines.append(f"Обещание ({'мы' if p.get('who') == 'us' else 'клиент'}): {p.get('text')}"
                      + (f", срок {p['due_at'][:10]}" if p.get("due_at") else "")
                      + (" — СРОК ПРОШЁЛ" if p.get("broken") else ""))
+    if ctx.get("discount_rule"):
+        lines.append(ctx["discount_rule"])
     chat = ctx.get("transcript") or ""
     facts = ctx.get("facts") or {}
     system = (
@@ -523,6 +525,12 @@ async def gather(pool, owner_id: int, contact_id: str) -> Optional[dict]:
         except Exception:
             log.debug("crm_next_step: переписка недоступна", exc_info=True)
     try:
+        from services import crm_discount_guard
+        ctx["discount_limits"] = await crm_discount_guard.limits(pool, owner_id)
+        ctx["discount_rule"] = crm_discount_guard.prompt_line(ctx["discount_limits"][0])
+    except Exception:
+        log.debug("crm_next_step: потолок скидки недоступен", exc_info=True)
+    try:
         from services import crm_life_events
         from services.crm_promises import owner_tz
         ctx["occasion"] = await crm_life_events.for_contact(
@@ -579,6 +587,12 @@ async def suggest(pool, owner_id: int, contact_id: str, *, now: Optional[datetim
     except Exception:
         log.warning("crm_next_step: ИИ не ответил owner=%s", owner_id, exc_info=True)
     step = parse_step(raw)
+    if step and ctx.get("discount_limits"):
+        from services.crm_discount_guard import over
+        if over(step.get("message") or "", *ctx["discount_limits"]):
+            log.info("crm_next_step: черновик со скидкой выше потолка заменён owner=%s", owner_id)
+            return {**rule, "brief": rule_brief(ctx, now), "by": "rules",
+                    "note": "Черновик ИИ предлагал скидку выше вашего потолка — подсказка по правилам."}
     if step:
         # Модель не дала фактов — «Перед разговором» по правилам, чтобы блок
         # не пропадал от ответа к ответу.
