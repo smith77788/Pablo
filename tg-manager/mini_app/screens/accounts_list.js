@@ -296,18 +296,34 @@ async function _accLoadFirst() {
 // Строка показывается, только когда есть о чём сказать: других входов нет —
 // её нет; владелец нажал «×» — молчит, пока входов не станет больше
 // (screens/quiet_notices.js). Сбой проверки показывается: «не знаю» — не «ноль».
+let _accLoginBadge, _accLoginObserved;
 async function loadAccOwnerSessions() {
   const box = document.getElementById('accOwnerSessions');
   const status = document.getElementById('accOwnerSessionsStatus');
-  if (!box || !status) return;
-  const sequence = (Number(box.dataset.request) || 0) + 1;
-  box.dataset.request = String(sequence);
-  // Пока идёт проверка, строку не показываем: мигание «Проверка входов…»
-  // на каждом открытии экрана — тоже уведомление, и пустое.
+  const scope = _editorAuth();
+  const bound = () => scope === _editorAuth() && !!TK && !!scope.proof && scope.proof === _deviceProof;
+  if (!box || !status || !bound()) return;
+  globalThis._resetLoginBadge?.();
+  const view = _accLoginBadge = {box,status,scope};
+  globalThis._resetLoginBadge = () => {
+    _accLoginBadge = null;
+    globalThis._resetLoginBadge = null;
+    box.hidden = true;
+    box.dataset.count = '';
+    status.textContent = '';
+  };
+  if (!_accLoginObserved) {
+    _accLoginObserved = true;
+    const observe = () => { if (_accLoginBadge) _editorAuth(); };
+    for (const event of ['focus','pageshow','storage']) window.addEventListener(event, observe);
+    document.addEventListener('visibilitychange', observe);
+  }
+  const editorActive = () => bound() && _accLoginBadge === view && box.isConnected;
+  box.hidden = true;
   status.textContent = 'Проверка входов…';
   try {
-    const data = await api('/api/miniapp/owner/sessions');
-    if (box.dataset.request !== String(sequence)) return;
+    const data = await api('/api/miniapp/owner/sessions', {editorScope:scope,editorActive});
+    if (!editorActive()) return;
     if (!Array.isArray(data.sessions)) throw new Error('Недоступно');
     const live = data.sessions.filter(session => !session.revoked);
     const count = data.tracked ? live.filter(session => !session.current).length : live.length;
@@ -318,7 +334,7 @@ async function loadAccOwnerSessions() {
     box.dataset.count = String(count);
     box.hidden = !count || (typeof quietHidden === 'function' && quietHidden('owner_sessions', count));
   } catch (error) {
-    if (box.dataset.request !== String(sequence)) return;
+    if (!editorActive()) return;
     status.textContent = 'Не удалось проверить входы.';
     box.dataset.count = '';
     box.hidden = false;
@@ -327,11 +343,11 @@ async function loadAccOwnerSessions() {
 
 // «×» на строке входов: видел, не напоминать, пока их не станет больше.
 function accOwnerSessionsHide() {
-  const box = document.getElementById('accOwnerSessions');
-  if (!box) return;
-  const n = Number(box.dataset.count) || 0;
+  const scope = _editorAuth(), view = _accLoginBadge;
+  if (!TK || view?.scope !== scope || !view.box.isConnected || view.box.hidden) return;
+  const n = Number(view.box.dataset.count) || 0;
   if (n && typeof quietAck === 'function') quietAck('owner_sessions', n);
-  box.hidden = true;
+  view.box.hidden = true;
 }
 
 async function loadAccounts() {

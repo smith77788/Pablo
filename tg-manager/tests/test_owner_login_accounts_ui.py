@@ -9,10 +9,11 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_owner_login_summary_handles_count_failure_paging_and_races():
     script = r'''
 const fs=require('fs'),vm=require('vm'),assert=require('assert');
-const box={dataset:{}},status={textContent:''},pending=[];
+const box={dataset:{},isConnected:true},status={textContent:''},pending=[];
+const scope={proof:"fixture"};
 const fleet=[{id:1,foreign_sessions:0}];
 const document = Object.assign(new EventTarget(), {getElementById:id=>id==='accOwnerSessions'?box:status});
-const ctx={document,window:new EventTarget(),CUR_ACCS:fleet,
+const ctx={document,window:new EventTarget(),CUR_ACCS:fleet,TK:'fixture',_deviceProof:'fixture',_editorAuth:()=>scope,
   api:path=>{assert.equal(path,'/api/miniapp/owner/sessions');return new Promise((resolve,reject)=>pending.push({resolve,reject}))}};
 vm.createContext(ctx);vm.runInContext(fs.readFileSync(process.argv[1],'utf8'),ctx);
 const run=()=>vm.runInContext('loadAccOwnerSessions()',ctx);
@@ -37,6 +38,64 @@ assert(status.textContent.includes(': 2.'));
 '''
     result = subprocess.run(
         ['node', '-e', script, str(ROOT / 'mini_app/screens/accounts_list.js')],
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_owner_login_badge_retires_unsettled_and_painted_results_on_editor_change():
+    script = r"""
+const fs=require('fs'),vm=require('vm'),assert=require('node:assert/strict');
+const box={dataset:{},isConnected:true,hidden:true},status={textContent:''};
+const pending=[], acknowledgements=[];
+let proof='A';
+const ids={accOwnerSessions:box,accOwnerSessionsStatus:status};
+const context={TK:'fixture-a',_deviceProof:'A',_editorProof:()=>proof,window:new EventTarget(),
+  document:Object.assign(new EventTarget(),{getElementById:id=>ids[id]}),
+  quietAck:(...args)=>acknowledgements.push(args),quietHidden:()=>false,
+  api:(path,options)=>{assert.equal(path,'/api/miniapp/owner/sessions');
+    return new Promise((resolve,reject)=>pending.push({options,resolve,reject}));}};
+vm.createContext(context);
+const index=fs.readFileSync(process.argv[1],'utf8');
+const scope=index.slice(index.indexOf('function _editorAuth()'),index.indexOf('function _reAuth()'));
+vm.runInContext('let _editorScope,_accChannelsView;'+scope,context);
+vm.runInContext(fs.readFileSync(process.argv[2],'utf8'),context);
+const run=code=>vm.runInContext(code,context);
+const data=n=>({tracked:true,sessions:[{current:true},...Array.from({length:n},()=>({}))]});
+(async()=>{
+  let prior=run('loadAccOwnerSessions()'), request=pending.shift();
+  proof='B'; context.window.dispatchEvent(new Event('focus'));
+  await run('loadAccOwnerSessions()');
+  assert.equal(pending.length,0,'new proof must not read with the previous owner token');
+  context._deviceProof='B'; context.TK='fixture-b';
+  request.resolve(data(2)); await prior;
+  assert.equal(box.hidden,true,'late old success cannot enter the new owner scope');
+  assert(!String(box.dataset.count||''));
+  let fresh=run('loadAccOwnerSessions()'); request=pending.shift();
+  assert.equal(request.options?.editorScope,run('_editorAuth()'));
+  assert.equal(request.options.editorActive(),true);
+  request.resolve(data(1)); await fresh;
+  assert.equal(box.hidden,false);
+  assert.match(status.textContent,/: 1\./);
+  proof='C'; context.window.dispatchEvent(new Event('pageshow'));
+  assert.equal(box.hidden,true,'already painted old count is retired immediately');
+  assert(!String(box.dataset.count||''));
+  run('accOwnerSessionsHide()');
+  assert.deepEqual(acknowledgements,[],'retired count cannot be acknowledged');
+  context._deviceProof='C'; context.TK='fixture-c';
+  prior=run('loadAccOwnerSessions()'); request=pending.shift();
+  proof='D'; context.window.dispatchEvent(new Event('storage'));
+  context._deviceProof='D'; context.TK='fixture-d';
+  request.reject(new Error('Fixture old API failure')); await prior;
+  assert.equal(box.hidden,true,'late old failure cannot repaint the badge');
+  fresh=run('loadAccOwnerSessions()'); pending.shift().reject(new Error('Fixture current failure')); await fresh;
+  assert.equal(box.hidden,false);
+  assert.match(status.textContent,/Не удалось проверить/);
+})().catch(e=>{console.error(e);process.exitCode=1});
+"""
+    result = subprocess.run(
+        ['node', '-e', script, str(ROOT / 'mini_app/index.html'),
+         str(ROOT / 'mini_app/screens/accounts_list.js')],
         capture_output=True, text=True, check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
