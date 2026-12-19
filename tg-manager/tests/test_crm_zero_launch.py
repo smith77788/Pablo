@@ -39,9 +39,9 @@ def test_parse_keeps_own_personal_chats_where_people_wrote():
 
 
 def test_foreign_export_and_wrong_file_are_refused():
-    with pytest.raises(ValueError, match="другого аккаунта"):
+    with pytest.raises(Z.BadExport, match="другого аккаунта"):
         Z.parse(_export(), 12345, NOW)
-    with pytest.raises(ValueError):
+    with pytest.raises(Z.BadExport):
         Z.parse({"foo": 1}, ME, NOW)
     single = {"type": "personal_chat", "id": 501, "name": "Анна", "messages": [_m(1, 3, True, "а"), _m(2, 2, False, "б")]}
     assert len(Z.parse(single, ME, NOW)) == 1
