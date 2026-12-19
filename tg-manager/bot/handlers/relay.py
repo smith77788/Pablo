@@ -134,7 +134,8 @@ async def deliver_operator_reply(message: Message, pool: asyncpg.Pool,
         # Диалог бота-продавца: ответ человека забирает диалог у бота (бот не
         # говорит поверх человека) и ложится в его историю.
         from services import sales_desk
-        await sales_desk.on_staff_reply(pool, session["bot_id"], session["user_id"], text)
+        await sales_desk.on_staff_reply(pool, session["bot_id"], session["user_id"], text,
+                                        message.from_user.id)
         await message.reply("✅ Ответ доставлен пользователю.")
     else:
         await message.reply(
