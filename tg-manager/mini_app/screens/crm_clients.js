@@ -742,6 +742,10 @@ function crmAct(op, a, b) {
       {value: '1', label: (cur.morning_plan ? '✓ ' : '') + 'Присылать'},
       {value: '0', label: (cur.morning_plan ? '' : '✓ ') + 'Не присылать'}]);
     if (plan === null || plan === undefined) return;
+    const nudge = await askChoice('Подсказывать, если клиент ждёт ответа почти весь срок', [
+      {value: '1', label: (cur.reply_nudge !== false ? '✓ ' : '') + 'Напоминать'},
+      {value: '0', label: (cur.reply_nudge !== false ? '' : '✓ ') + 'Не напоминать'}]);
+    if (nudge === null || nudge === undefined) return;
     const target = await askPrompt('За сколько минут отвечаете клиенту?', {type: 'number', value: String(cur.reply_target_min || 15)});
     if (target === null) return;
     const money = cur.minute_cost_currency || cur.owner_currency || '';
@@ -750,7 +754,7 @@ function crmAct(op, a, b) {
     if (price === null) return;
     try {
       await api('/api/miniapp/uch/crm/settings', {method: 'POST', body: JSON.stringify({
-        morning_plan: plan === '1', reply_target_min: Number(target) || 15,
+        morning_plan: plan === '1', reply_nudge: nudge === '1', reply_target_min: Number(target) || 15,
         minute_cost: String(price).trim() === '' ? null : Number(price), minute_cost_currency: money || null})});
       toast('Настройки CRM сохранены');
     } catch (e) { toast('⚠️ ' + errRu(e)); }

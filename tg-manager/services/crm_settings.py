@@ -10,19 +10,20 @@ from __future__ import annotations
 from typing import Optional
 
 DEFAULTS = {"reply_target_min": 15, "minute_cost": None, "minute_cost_currency": None,
-            "minutes_per_reply": 2.0, "morning_plan": True}
+            "minutes_per_reply": 2.0, "morning_plan": True, "reply_nudge": True}
 
 
 async def get(pool, owner_id: int) -> dict:
     row = await pool.fetchrow(
-        "SELECT reply_target_min, minute_cost, minute_cost_currency, minutes_per_reply "
+        "SELECT reply_target_min, minute_cost, minute_cost_currency, minutes_per_reply, reply_nudge "
         "FROM crm_settings WHERE owner_id = $1", int(owner_id))
     out = dict(DEFAULTS)
     if row:
         out.update({"reply_target_min": int(row["reply_target_min"]),
                     "minute_cost": float(row["minute_cost"]) if row["minute_cost"] is not None else None,
                     "minute_cost_currency": row["minute_cost_currency"],
-                    "minutes_per_reply": float(row["minutes_per_reply"])})
+                    "minutes_per_reply": float(row["minutes_per_reply"]),
+                    "reply_nudge": bool(row["reply_nudge"])})
     plan = await pool.fetchval("SELECT enabled FROM crm_morning_plans WHERE owner_id = $1", int(owner_id))
     out["morning_plan"] = True if plan is None else bool(plan)
     return out
@@ -66,6 +67,8 @@ def clean(data: dict) -> tuple[dict, Optional[str]]:
         out["minutes_per_reply"] = v
     if "morning_plan" in data:
         out["morning_plan"] = bool(data["morning_plan"])
+    if "reply_nudge" in data:
+        out["reply_nudge"] = bool(data["reply_nudge"])
     return out, None
 
 
@@ -93,4 +96,7 @@ async def save(pool, owner_id: int, values: dict) -> dict:
     if "morning_plan" in values:
         from services.crm_morning_plan import set_enabled
         await set_enabled(pool, owner_id, values["morning_plan"])
+    if "reply_nudge" in values:
+        from services.crm_reply_timer import set_enabled as _nudge
+        await _nudge(pool, owner_id, values["reply_nudge"])
     return await get(pool, owner_id)
