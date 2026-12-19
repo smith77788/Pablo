@@ -378,7 +378,8 @@ def test_clients_export_uses_the_same_slice():
         "список и выгрузка разбирают срез по-разному")
     # Выгрузка — в меню «⋯» вместе с настройками: кнопок на экране не прибавилось.
     assert "onclick=\"crmAct('more')\"" in kit
-    assert "if (v === 'export') return exportSlice();" in kit
+    assert "if (v === 'export') return exportSlice(origin);" in kit
+    assert "openTicketLink('/api/miniapp/uch/export/csv?' + query.toString(), null, origin)" in fn
 
 
 def test_card_writes_and_calls_from_the_owners_own_device():
@@ -392,7 +393,8 @@ def test_card_writes_and_calls_from_the_owners_own_device():
 
 def test_funnel_summary_keeps_currencies_apart():
     kit = _kit()
-    fn = kit[kit.index("function summary("):kit.index("return {")]
+    start = kit.index("function summary(")
+    fn = kit[start:kit.index("\n  return {", start)]
     assert "by_currency" in fn and "money(" in fn
     assert "'lost'" in fn, "проигранные сделки считаются «в работе»"
     assert 'id="crmSummary"' in kit

@@ -19,6 +19,7 @@ const contact = { updated_at: initialVersion, id: clientId, first_name: 'Про�
 const writes = [];
 let failSave = true, cardView = null;
 const listRequests = [];
+let ticketPause, ticketRequests = 0;
 let resolveStale;
 const staleGate = new Promise(resolve => { resolveStale = resolve; });
 const server = http.createServer(async (req, res) => {
@@ -26,7 +27,9 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname.startsWith('/api/')) {
     let body = { items: [], rows: [], stats: {}, ok: true };
     let status = 200;
-    if (url.pathname === '/api/miniapp/crm/contacts') {
+    if (url.pathname === '/api/miniapp/auth') {
+      body = {token:'fixture-bearer'};
+    } else if (url.pathname === '/api/miniapp/crm/contacts') {
       const q = url.searchParams.get('q');
       const facets = url.searchParams.get('facets');
       listRequests.push({q, facets});
@@ -40,6 +43,9 @@ const server = http.createServer(async (req, res) => {
     } else if (url.pathname === '/api/miniapp/uch/crm/pipeline') {
       body = {stages: [{stage:'lead', count:1}, {stage:'won', count:1}]};
     } else if (url.pathname === '/api/miniapp/url_ticket') {
+      ticketRequests++;
+      const pause = ticketPause;
+      if (pause) { pause.started(); await pause.done; }
       body = {ticket:'fixture-ticket'};
     } else if (url.pathname === crmPath && req.method === 'GET') {
       cardView = url.searchParams.get('view');
@@ -205,8 +211,51 @@ try {
   assert.equal(await list.getByText('Старый ответ').count(), 0);
   assert.deepEqual(listRequests.filter(r => r.q), [{q:'старый',facets:'0'}, {q:'новый',facets:'0'}]);
   await page.locator('#crmTagsBar').getByRole('button', {name:'#первичный'}).waitFor({state:'visible'});
+  for (const retire of [
+    () => { back(); openCRM(); },
+    () => { tg.initData = 'other-test-proof'; _editorAuth(); }
+  ]) {
+    let ticketStarted, releaseTicket;
+    const started = new Promise(r => { ticketStarted = r; });
+    const done = new Promise(r => { releaseTicket = r; });
+    ticketPause = {started:ticketStarted, done};
+    try {
+      await page.evaluate(() => {
+        window.fixtureExportUrl = null;
+        window.fixtureExportDone = crmAct('more');
+      });
+      await page.getByRole('button', {name:'Выгрузить CSV'}).click();
+      let deadline;
+      try {
+        await Promise.race([started, new Promise((_, reject) => {
+          deadline = setTimeout(() => reject(Error('CSV ticket request did not start')), 5000);
+        })]);
+      } finally { clearTimeout(deadline); }
+      await page.evaluate(retire);
+      releaseTicket();
+      await page.evaluate(() => window.fixtureExportDone);
+      assert.equal(await page.evaluate(() => window.fixtureExportUrl), null,
+        'retired CRM export opened a file');
+    } finally {
+      releaseTicket();
+      ticketPause = null;
+    }
+  }
+  const beforeMismatch = ticketRequests;
+  await page.evaluate(() => {
+    window.fixtureExportUrl = null;
+    window.fixtureExportDone = crmAct('more');
+  });
+  await page.getByRole('button', {name:'Выгрузить CSV'}).click();
+  await page.evaluate(() => window.fixtureExportDone);
+  assert.equal(ticketRequests, beforeMismatch, 'unaccepted proof requested an export');
+  assert.equal(await page.evaluate(() => window.fixtureExportUrl), null);
+  await page.evaluate(() => { tg.initData = 'stub'; _editorAuth(); });
+  await page.locator('#crmTools').getByRole('button', {name:'Ещё: выгрузка и настройки CRM'}).click();
+  await page.getByRole('button', {name:'Выгрузить CSV'}).click();
+  await page.waitForFunction(() => !!window.fixtureExportUrl);
   assert.deepEqual(errors, []);
-  console.log('OK '+width+'px: active CSV, all stages, edit conflict/retry, inline deal, back, stale search');
+  console.log('OK '+width+'px: active CSV, scoped late ticket and recovery, edit conflict/retry, stale search');
 
 } finally {
   await browser?.close();

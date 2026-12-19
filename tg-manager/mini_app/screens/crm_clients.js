@@ -734,7 +734,13 @@ function crmAct(op, a, b) {
 
   // Выгрузка ровно того среза, что на экране (этап, поиск, тег), с колонками
   // сделки: этап, сумма, валюта, напоминание.
-  async function exportSlice() {
+  function exportOrigin() {
+    const scope = _editorAuth(), rev = STACK_REV;
+    return {editorScope:scope, editorActive:() => !!scope.token && !!scope.proof &&
+      scope.proof === _deviceProof && STACK.at(-1) === 's-crm' && rev === STACK_REV && scope === _editorAuth()};
+  }
+  async function exportSlice(origin = exportOrigin()) {
+    if (!origin.editorActive()) return;
     const query = params(new URLSearchParams(), 'crm_stage');
     if (CRM_QUERY) query.set('search', CRM_QUERY);
     if (CRM_TAG) query.set('tag', CRM_TAG);
@@ -742,15 +748,16 @@ function crmAct(op, a, b) {
       toast('⚠️ В срезе ' + num(CRM_TOTAL) + ' клиентов, за раз выгружается ' + num(UCH_EXPORT_CAP) + '. Сузьте фильтр.');
       return;
     }
-    await openTicketLink('/api/miniapp/uch/export/csv?' + query.toString());
+    await openTicketLink('/api/miniapp/uch/export/csv?' + query.toString(), null, origin);
   }
 
   // «⋯» у «Клиентов»: редкое — выгрузка и настройки — в одном меню, чтобы
   // на экране не прибавлялось кнопок.
   async function moreMenu() {
+    const origin = exportOrigin();
     const v = await askChoice('Клиенты', [{value: 'export', label: 'Выгрузить CSV'},
       {value: 'effect', label: '📊 Польза подсказок CRM'}, {value: 'settings', label: '⚙️ Настройки CRM'}]);
-    if (v === 'export') return exportSlice();
+    if (v === 'export') return exportSlice(origin);
     if (v === 'settings') return settings();
     // Контрольная группа (services/crm_holdout): выигрывают ли клиенты чаще,
     // когда подсказка CRM срабатывает, чем те, по кому она молчит.
