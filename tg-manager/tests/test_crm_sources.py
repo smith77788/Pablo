@@ -21,3 +21,11 @@ def test_summarize_and_line():
 def test_first_touch_and_weekly_line():
     assert "DISTINCT ON (dv.user_id)" in S.REPORT_SQL and "o.created_at >= v.visited_at" in S.REPORT_SQL
     assert "🔗 x" in crm_weekly.digest_text({"sources": "🔗 x"})
+
+
+def test_report_inserts_labels_and_amounts_as_plain_text():
+    rows = [{"link_id": 1, "name": "Студия & магазин", "people": 2, "buyers": 1,
+             "currency": "X&Y", "cents": 100}]
+    rendered = crm_weekly.digest_text({"sources": S.line(S.summarize(rows))})
+    assert "Студия &amp; магазин" in rendered
+    assert "1 X&amp;Y" in rendered

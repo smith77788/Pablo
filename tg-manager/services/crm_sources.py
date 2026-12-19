@@ -74,7 +74,7 @@ def line(items: list[dict]) -> str | None:
     for d in items[:SHOW]:
         duplicate = any(other["link_id"] != d["link_id"] and other["name"] == d["name"] for other in items)
         label = html.escape(d["name"]) + (f" · ссылка {d['link_id']}" if duplicate else "")
-        money = ", ".join(_money(v, c) for c, v in sorted(d["money"].items()))
+        money = ", ".join(html.escape(_money(v, c)) for c, v in sorted(d["money"].items()))
         parts.append(f"«{label}» — {d['people']} чел., с заказом {d['buyers']}"
                      + (f" на {money}" if money else ""))
     return "🔗 Откуда клиенты за 90 дней: " + "; ".join(parts)
