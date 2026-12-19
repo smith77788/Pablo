@@ -1580,8 +1580,12 @@ async def _process_bot(
                     log_exc_swallow(log, f"auto_responder: sales persona bot={bot_id}")
                     _res = None
                 if _res is not None:      # у бота есть активная персона → она ведёт диалог
-                    # Диалог уже у живого оператора → бот молчит (не поверх человека).
+                    # Диалог у живого оператора → бот молчит, сообщение — человеку.
+                    from services import sales_desk as _sdesk
                     if _res.get("silent"):
+                        await _sdesk.after_persona_turn(
+                            pool, http, _res, owner_id=int(_owner), bot_id=bot_id,
+                            chat_id=chat_id, from_user=from_user, text=text, bot_row=bot_row)
                         continue
                     _reply = _res.get("reply") or ""
                     if _is_free and _reply:
@@ -1602,6 +1606,10 @@ async def _process_bot(
                         await _notify_operator_order(
                             http, token, _res["order_operator"],
                             chat_id, from_user, _res.get("order_summary") or "")
+                    # Пульт продаж: передача и заказ — владельцу, заказ — в CRM.
+                    await _sdesk.after_persona_turn(
+                        pool, http, _res, owner_id=int(_owner), bot_id=bot_id,
+                        chat_id=chat_id, from_user=from_user, text=text, bot_row=bot_row)
                     if _res.get("order_confirmed") and _res.get("order_id"):
                         await automation_events.emit(
                             pool, (bot_row or {}).get("added_by"), "order.created",
@@ -2222,6 +2230,13 @@ async def run_sales_followup_sweep(pool: asyncpg.Pool, http: aiohttp.ClientSessi
                     await _bsp.mark_followup_sent(pool, d["dialog_id"])
                 except Exception:
                     log_exc_swallow(log, "auto_responder: followup send failed")
+            # Пульт продаж: напоминание владельцу, если на передачу никто не
+            # ответил, и возврат затихших диалогов боту.
+            try:
+                from services import sales_desk as _sdesk
+                await _sdesk.run_sweep(pool, http)
+            except Exception:
+                log_exc_swallow(log, "auto_responder: sales desk sweep")
             # Защита от накрутки: закрываем протухшие эпизоды атак (последний
             # всплеск был давно) — чтобы статус на карточке бота был точным и
             # следующая атака открывала новый эпизод. Дёшево, весь флот разом.
