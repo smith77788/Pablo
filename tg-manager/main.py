@@ -602,6 +602,9 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     dp.include_router(abuse_report_handler.router)
     dp.include_router(competitors_handler.router)
     dp.include_router(sub_handler.router)
+    # Ссылка-приглашение в команду продаж (/start team_…) — раньше общего /start.
+    from bot.handlers import sales_team as sales_team_handler
+    dp.include_router(sales_team_handler.router)
     dp.include_router(start.router)
     dp.include_router(share_cards.router)
     dp.include_router(bots.router)
@@ -1244,6 +1247,7 @@ async def main() -> None:
             BotCommand(command="post", description="✍️ Быстрый пост в каналы"),
             BotCommand(command="ops", description="⚡ Операции: что идёт и чем кончилось"),
             BotCommand(command="scenarios", description="🤖 Сценарии: сводка, повтор упавших"),
+            BotCommand(command="team", description="👥 Команда продаж: роли и смены"),
             BotCommand(command="find", description="🔍 Найти функцию"),
             BotCommand(command="app", description="📱 Открыть приложение"),
             BotCommand(command="subscription", description="💳 Подписка и тариф"),

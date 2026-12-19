@@ -882,6 +882,16 @@ class SalesDeskCb(CallbackData, prefix="sdsk"):
     u: int = 0       # Telegram-id клиента
 
 
+class TeamCb(CallbackData, prefix="steam"):
+    """Команда продаж: приглашения, роли, смены (bot/handlers/sales_team.py)."""
+
+    action: str      # menu | inv | rm | shift
+    role: str = ""   # роль приглашения (inv)
+    o: int = 0       # владелец команды
+    u: int = 0       # человек (rm)
+    v: int = 0       # смена: 1 — на смене, 0 — нет (shift)
+
+
 class DealMsgCb(CallbackData, prefix="dmsg"):
     """«В сделку» у пересланного сообщения клиента (bot/handlers/deal_from_message.py)."""
 

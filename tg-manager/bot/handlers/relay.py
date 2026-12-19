@@ -118,7 +118,7 @@ async def handle_operator_reply(
         # говорит поверх человека) и ложится в его историю.
         from services import sales_desk
         await sales_desk.on_staff_reply(pool, session["bot_id"], session["user_id"],
-                                        message.text)
+                                        message.text, message.from_user.id)
         await message.reply("✅ Ответ доставлен пользователю.")
     else:
         await message.reply(
