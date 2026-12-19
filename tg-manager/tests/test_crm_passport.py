@@ -18,7 +18,8 @@ def test_render_escapes_and_skips_empty():
 
 def test_handoff_note_carries_the_passport_without_ai():
     src = (ROOT / "services/auto_responder.py").read_text(encoding="utf-8")
-    assert "await _passport.for_handoff(pool, int(_owner), chat_id)" in src
+    assert "await crm_passport.for_handoff(pool, owner_id, chat_id)" in src
+    assert "await _notify_handoff(pool, http, token, _res, int(_owner), chat_id, from_user, text)" in src
     assert 'note += "\\n\\n" + passport' in src
     mod = (ROOT / "services/crm_passport.py").read_text(encoding="utf-8")
     assert "rule_brief" in mod and "ai_gateway" not in mod, "паспорт не тратит лимит ИИ"

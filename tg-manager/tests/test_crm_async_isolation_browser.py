@@ -211,7 +211,7 @@ try {
   const page=await browser.newPage({viewport:{width:data.width,height:844}});
   await page.setContent('<div class="screen show" id="home"></div><div class="screen" id="s-crm-client"><div id="crmClientBody"></div></div><div class="screen" id="s-crm"><div id="crmTools"></div></div>');
   await page.addScriptTag({content:data.harness});
-  for(const name of ['app_settings','crm_inbox','crm_clients']) {
+  for(const name of ['app_settings','app_contacts','crm_inbox','crm_clients']) {
     await page.addScriptTag({path:root+'/mini_app/screens/'+name+'.js'});
   }
   await page.evaluate(source=>eval('(async()=>{'+source+'})()'), data.test);

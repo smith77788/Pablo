@@ -1766,3 +1766,18 @@ async function loadContacts(append=false, opts=null) {
     if(!append) txt('contactsList', errHtml(errRu(e),'loadContacts()')); else toast('⚠️ '+errRu(e,'Ошибка'));
   }
 }
+
+// Markup shared with the CRM screen; totals and request scope stay in its owner.
+function crmTotals(openN, wonN, openMoney, wonMoney, due, cold, prom, bot) {
+  const cell = (lbl, value, sub, key, subId) => `<button type="button" class="btn btn-s" style="flex:1 1 0;min-width:0;display:block;text-align:left;padding:8px 10px;white-space:normal" onclick="crmAct('slice','${key}')">
+      <span style="display:block;font-size:var(--fs-xs);color:var(--hint)">${esc(lbl)}</span>
+      <span style="display:block;font-weight:700;overflow-wrap:anywhere">${esc(value)}</span>
+      <span${subId ? ' id="' + subId + '"' : ''} style="display:block;font-size:var(--fs-xs);color:var(--hint);overflow-wrap:anywhere">${esc(sub)}</span></button>`;
+  return `<div style="display:flex;gap:6px;flex-wrap:wrap">
+    ${cell('В работе', num(openN) + ' сделок', openMoney, '*')}
+    ${cell('Выиграно', num(wonN), wonMoney + (bot ? ' · бот закрыл ' + num(bot) + ' за 30 дн.' : ''), 'won')}
+    ${due ? cell('Просрочено', num(due), 'напоминаний', 'due') : ''}
+    ${cold ? cell('Остывают', num(cold), 'неделю без касаний', 'cold', 'crmColdSub') : ''}
+    ${prom ? cell('Обещания', num(prom), 'срок прошёл', 'promises') : ''}
+  </div><div id="crmForecast" style="font-size:var(--fs-xs);color:var(--hint);margin-top:4px"></div>`;
+}
