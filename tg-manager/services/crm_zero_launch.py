@@ -40,6 +40,14 @@ _BUY = re.compile(
     r"наличи|есть ли|прайс|сч[её]т\b|бронь|забронир|записат|запись")
 
 
+class BadExport(ValueError):
+    """Файл не тот. reason — наш русский текст для владельца, не текст сбоя."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
 def _text(raw: Any) -> str:
     from services.community_brain_import import flatten_text
     return " ".join(flatten_text(raw).split())
@@ -60,15 +68,15 @@ def _when(m: dict) -> Optional[datetime]:
 def parse(data: Any, owner_id: int, now: datetime) -> list[dict]:
     """result.json → [{peer, name, messages: [{msg_id, direction, at, text}]}]. ЧИСТАЯ.
 
-    ValueError — файл не тот: не экспорт или экспорт другого аккаунта."""
+    BadExport — файл не тот: не экспорт или экспорт другого аккаунта."""
     if not isinstance(data, dict):
-        raise ValueError("Это не экспорт Telegram: нужен result.json в формате JSON")
+        raise BadExport("Это не экспорт Telegram: нужен result.json в формате JSON")
     if isinstance(data.get("chats"), dict):
         chats = data["chats"].get("list") or []
     elif "messages" in data:
         chats = [data]
     else:
-        raise ValueError("В файле нет чатов: нужен result.json из «Экспорта данных» Telegram Desktop")
+        raise BadExport("В файле нет чатов: нужен result.json из «Экспорта данных» Telegram Desktop")
     me, since = f"user{int(owner_id)}", now - timedelta(days=DAYS)
     out, mine = [], False
     for c in chats:
@@ -103,7 +111,7 @@ def parse(data: Any, owner_id: int, now: datetime) -> list[dict]:
             if len(out) >= MAX_CHATS:
                 break
     if out and not mine:
-        raise ValueError("В файле нет ни одного вашего сообщения: похоже, это экспорт другого аккаунта")
+        raise BadExport("В файле нет ни одного вашего сообщения: похоже, это экспорт другого аккаунта")
     return out
 
 
