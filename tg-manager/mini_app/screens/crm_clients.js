@@ -625,6 +625,7 @@ function crmAct(op, a, b) {
       by.due = Number(d.overdue_now || 0);
       by.cold = Number(d.cold_now || 0);
       by.promises = Number(d.promises_broken || 0);
+      by.bot = Number(d.won_by_bot_30d?.bot || 0);
       st.counts = by;
       summary(d.stages || [], by);
       forecast();
@@ -716,7 +717,7 @@ function crmAct(op, a, b) {
         <span${subId ? ' id="' + subId + '"' : ''} style="display:block;font-size:var(--fs-xs);color:var(--hint);overflow-wrap:anywhere">${esc(sub)}</span></button>`;
     el.innerHTML = `<div style="display:flex;gap:6px;flex-wrap:wrap">
       ${cell('В работе', num(openN) + ' сделок', money(open), '*')}
-      ${cell('Выиграно', num(wonN), money(won), 'won')}
+      ${cell('Выиграно', num(wonN), money(won) + (c.bot ? ' · бот закрыл ' + num(c.bot) + ' за 30 дн.' : ''), 'won')}
       ${due ? cell('Просрочено', num(due), 'напоминаний', 'due') : ''}
       ${cold ? cell('Остывают', num(cold), st.risk && Object.keys(st.risk).length ? '≈ ' + money(st.risk) + ' под угрозой' : 'неделю без касаний', 'cold', 'crmColdSub') : ''}
       ${prom ? cell('Обещания', num(prom), 'срок прошёл', 'promises') : ''}
