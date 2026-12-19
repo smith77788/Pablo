@@ -1793,6 +1793,14 @@ def setup_routes(app: web.Application, pool) -> None:
             from services import crm_settings
             if request.method == 'GET':
                 out = await crm_settings.get(pool, uid)
+                # Польза подсказок по контрольной группе (services/crm_holdout).
+                try:
+                    from services import crm_holdout
+                    out['effect'] = [crm_holdout.report_line(v)
+                                     for v in await crm_holdout.report(pool, uid)]
+                except Exception:
+                    log.warning("uch_crm_settings: отчёт контрольной группы uid=%s", uid)
+                    out['effect'] = []
             else:
                 data = await request.json()
                 if not isinstance(data, dict):

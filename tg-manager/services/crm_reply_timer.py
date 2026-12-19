@@ -60,7 +60,7 @@ LIMIT 500
 
 # Разговоры релея, где последнее сообщение — от клиента и старше срока.
 _RELAY_SQL = """
-SELECT r.id AS conv_id, r.name, r.at, r.bot FROM (
+SELECT r.id AS conv_id, r.user_id, r.name, r.at, r.bot FROM (
     SELECT DISTINCT ON (s.id) s.id, s.bot_id, s.user_id,
            COALESCE(NULLIF(s.first_name, ''), '@' || NULLIF(s.username, ''), 'без имени') AS name,
            COALESCE('@' || NULLIF(b.username, ''), NULLIF(b.first_name, ''), 'бот') AS bot,
@@ -141,7 +141,7 @@ def _markup():
 
 async def waiting(pool, owner_id: int, after_min: int) -> list[dict]:
     """Кто ждёт ответа дольше after_min минут, не дольше окна."""
-    out = [{"source": "relay", "conv_id": int(r["conv_id"]), "name": r["name"],
+    out = [{"source": "relay", "conv_id": int(r["conv_id"]), "user_id": int(r["user_id"]), "name": r["name"],
             "at": _aware(r["at"]), "where": r["bot"]}
            for r in await pool.fetch(_RELAY_SQL, int(owner_id), int(after_min))]
     try:
@@ -151,7 +151,7 @@ async def waiting(pool, owner_id: int, after_min: int) -> list[dict]:
             at = _aware(w["since"])
             age = (now - at).total_seconds() / 60
             if after_min <= age <= WINDOW_H * 60:
-                out.append({"source": "vault", "conv_id": int(w["chat_id"]),
+                out.append({"source": "vault", "conv_id": int(w["chat_id"]), "user_id": int(w["chat_id"]),
                             "name": w["peer_name"], "at": at, "where": "Telegram"})
     except Exception:
         log.debug("crm_reply_timer: Хранилище недоступно owner=%s", owner_id, exc_info=True)
@@ -170,6 +170,14 @@ async def nudge_owner(pool, owner_id: int) -> bool:
     if not items:
         return False
     if await quiet_hours.should_hold(pool, int(owner_id), PREF):
+        return False
+    # Контрольная группа (services/crm_holdout): по части клиентов подсказки
+    # нет, чтобы было видно, приносит ли она деньги.
+    from services import crm_holdout
+    on = await crm_holdout.split(pool, owner_id, "reply_timer", [x["user_id"] for x in items],
+                                 int(st.get("holdout_pct", 10)))
+    items = [x for x in items if x["user_id"] in on]
+    if not items:
         return False
     claimed = await pool.fetch(
         _CLAIM_SQL, int(owner_id), [x["source"] for x in items],
