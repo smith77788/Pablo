@@ -264,6 +264,11 @@ def _is_idle(task: asyncio.Task, chain) -> bool:
     return False
 
 
+def _same_wait(saved: tuple[asyncio.Task, object] | None,
+               task: asyncio.Task, waiter: object) -> bool:
+    return saved is not None and saved[0] is task and saved[1] is waiter
+
+
 class StallWatch:
     """Состояние сторожа: что и с какого момента ждёт каждый сервис."""
 
@@ -275,9 +280,9 @@ class StallWatch:
         # значением он ещё и снимает повисший проход на перезапуск, когда тот
         # стоит дольше порога: ручной рестарт больше не нужен.
         self.restart_after = restart_after
-        self._seen: dict[str, tuple[object, float]] = {}
-        self._reported: dict[str, object] = {}
-        self._restarted: dict[str, object] = {}
+        self._seen: dict[str, tuple[tuple[asyncio.Task, object], float]] = {}
+        self._reported: dict[str, tuple[asyncio.Task, object]] = {}
+        self._restarted: dict[str, tuple[asyncio.Task, object]] = {}
 
     async def check_once(self, now: float | None = None) -> list[str]:
         """Один осмотр. Возвращает имена сервисов, о зависании которых сообщено."""
@@ -292,7 +297,16 @@ class StallWatch:
         for name in self._seen.keys() - _RUNNING.keys():
             self._seen.pop(name, None)
             _m.gauge(STALLED_SECONDS, 0.0, {"service": name})
+        # Do not retain completed children in the deduplication maps.
+        for marks in (self._reported, self._restarted):
+            for name, (child, _waiter) in list(marks.items()):
+                if _RUNNING.get(name) is not child or child.done():
+                    marks.pop(name, None)
         for name, task in list(_RUNNING.items()):
+            # An earlier alert can yield while a later service is replaced.
+            # Ignore snapshots that no longer name this exact child.
+            if _RUNNING.get(name) is not task:
+                continue
             if task.done():
                 if _RUNNING.get(name) is task:
                     _RUNNING.pop(name, None)
@@ -305,9 +319,12 @@ class StallWatch:
                 _m.gauge(STALLED_SECONDS, 0.0, {"service": name})
                 continue
             waiter = getattr(task, "_fut_waiter", None)
+            # A replacement can await the same Future. Stall age and
+            # deduplication belong to the specific child plus its wait.
+            stamp = (task, waiter)
             prev = self._seen.get(name)
-            if prev is None or prev[0] is not waiter:
-                self._seen[name] = (waiter, now)
+            if prev is None or not _same_wait(prev[0], task, waiter):
+                self._seen[name] = (stamp, now)
                 _m.gauge(STALLED_SECONDS, 0.0, {"service": name})
                 continue
             age = now - prev[1]
@@ -319,18 +336,18 @@ class StallWatch:
             # больше не нужен.
             will_restart = False
             if (self.restart_after is not None and age >= self.restart_after
-                    and self._restarted.get(name) is not waiter):
+                    and not _same_wait(self._restarted.get(name), task, waiter)):
                 if request_restart(name):
-                    self._restarted[name] = waiter
+                    self._restarted[name] = stamp
                     _m.inc(RESTARTS_TOTAL, {"service": name})
                     will_restart = True
                     log.warning(
                         "Сервис %s стоит %.0f мин — сторож снимает повисший "
                         "проход на перезапуск", name, age / 60)
 
-            if age < self.stall_after or self._reported.get(name) is waiter:
+            if age < self.stall_after or _same_wait(self._reported.get(name), task, waiter):
                 continue
-            self._reported[name] = waiter
+            self._reported[name] = stamp
             _m.inc(STALLS_TOTAL, {"service": name})
             where = "\n".join(f"  {f}:{ln} в {fn}" for f, fn, ln in chain[-6:])
             log.warning(
