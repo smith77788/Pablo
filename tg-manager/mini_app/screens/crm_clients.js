@@ -286,7 +286,10 @@ function crmAct(op, a, b) {
       ...(deal.history || []).map(h => ({activity_label: 'Этап: ' + (h.from_label ? h.from_label + ' → ' : '') + h.to_label,
         created_at: h.changed_at}))]
       .sort((x, y) => when(y) - when(x)).slice(0, 10);
-    return `<h3 style="margin:14px 0 6px;font-size:var(--fs-lg)">Сделка</h3>
+    return `<div id="crmNextStep" style="margin:12px 0 4px">
+        <button type="button" class="btn btn-s" style="width:100%;min-height:44px" onclick="crmAct('next',this)">✨ Что сделать дальше</button>
+      </div>
+      <h3 style="margin:14px 0 6px;font-size:var(--fs-lg)">Сделка</h3>
       ${crm ? '' : '<p style="color:var(--hint);margin:0 0 8px">Клиента ещё нет в воронке. Выберите этап, чтобы добавить.</p>'}
       <div role="group" aria-label="Этап воронки" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">
         ${STAGES.map(([k,v]) => `<button type="button" class="btn btn-s" style="min-height:40px;padding:6px 12px;${stage===k?'background:var(--btn-solid);color:var(--btn-text);border-color:var(--btn-solid)':''}"
@@ -385,6 +388,64 @@ function crmAct(op, a, b) {
     if (state === crmClient && state.deal?.crm?.stage === 'lost') {
       await send('/crm/activity', {type: 'note', description: 'Проиграно: ' + reason}, null, 'Этап: Проиграно');
     }
+  }
+
+  // «Что сделать дальше»: ИИ читает этап, касания, историю и переписку с ботом
+  // и предлагает одно действие с готовым текстом. Клиенту ничего не уходит:
+  // текст можно скопировать или открыть чат в своём Telegram.
+  async function next(btn) {
+    const state = crmClient;
+    const box = document.getElementById('crmNextStep');
+    if (!state || !box || state.nextBusy) return;
+    state.nextBusy = true;
+    if (btn) { btn.disabled = true; btn.textContent = 'Думаю…'; }
+    try {
+      const s = await api('/api/miniapp/uch/contacts/'+state.id+'/crm/next-step', {method:'POST', body:'{}'});
+      if (state !== crmClient || !box.isConnected) return;
+      state.next = s;
+      box.innerHTML = `<div style="padding:10px 12px;border:1px solid var(--border);border-radius:var(--radius)">
+        <div style="font-size:var(--fs-xs);color:var(--hint)">Следующий шаг${s.by === 'model' ? ' · подсказка ИИ' : ''}</div>
+        <div style="font-weight:700;margin:2px 0">${esc(s.action || '')}</div>
+        ${s.why ? `<div style="color:var(--hint);font-size:var(--fs-sm)">${esc(s.why)}</div>` : ''}
+        ${s.note ? `<div style="color:var(--hint);font-size:var(--fs-xs)">${esc(s.note)}</div>` : ''}
+        ${s.message ? `<textarea id="crmNextText" class="inp" rows="3" style="margin-top:8px">${esc(s.message)}</textarea>` : ''}
+        <div class="crm-client-actions" style="margin:8px 0 0">
+          ${s.message ? `<button type="button" class="btn btn-s" onclick="crmAct('nextCopy')">Скопировать</button>` : ''}
+          ${s.message && state.contact.username ? `<button type="button" class="btn btn-p" onclick="crmAct('nextChat')">Открыть чат</button>` : ''}
+          ${s.remind_days ? `<button type="button" class="btn btn-s" onclick="crmAct('nextRemind',this)">Напомнить через ${num(s.remind_days)} дн.</button>` : ''}
+          <button type="button" class="btn btn-s" onclick="crmAct('next',this)">Другой вариант</button>
+        </div></div>`;
+    } catch (e) {
+      if (state === crmClient) toast('⚠️ ' + errRu(e));
+      if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = '✨ Что сделать дальше'; }
+    } finally { state.nextBusy = false; }
+  }
+
+  function nextText() {
+    return (document.getElementById('crmNextText')?.value || '').trim();
+  }
+
+  function nextCopy() {
+    const t = nextText();
+    if (t) copyToClipboard(t, 'Текст скопирован');
+  }
+
+  async function nextChat() {
+    // Текст в буфер, затем чат клиента в своём Telegram: вставить и отправить
+    // владелец решает сам.
+    const t = nextText();
+    if (t) await copyToClipboard(t, 'Текст скопирован, вставьте его в чат');
+    chat();
+  }
+
+  function nextRemind(btn) {
+    const s = crmClient?.next;
+    if (!s || !s.remind_days) return;
+    const at = new Date();
+    at.setDate(at.getDate() + Number(s.remind_days));
+    at.setHours(10, 0, 0, 0);
+    return send('/crm/reminder', {remind_at: at.toISOString(), text: String(s.action || '').slice(0, 300)}, btn,
+      'Напоминание поставлено');
   }
 
   function quick(days) {
@@ -535,7 +596,7 @@ function crmAct(op, a, b) {
   }
 
   return {
-    row, deal, dealBlock, phone, chat, quick, touch, remind,
+    row, deal, dealBlock, phone, chat, quick, touch, remind, next, nextCopy, nextChat, nextRemind,
     stage: (k, btn) => k === 'lost' ? lost(btn) : isStage(k) && send('/crm', {stage:k}, btn, 'Этап: ' + label(k)),
     value: btn => {
       const v = parseFloat(document.getElementById('crmCardValue')?.value);

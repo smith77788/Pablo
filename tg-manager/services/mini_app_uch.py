@@ -1746,6 +1746,24 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("uch_crm_get")
             return _err(_INTERNAL_ERROR, 500)
 
+    async def uch_crm_next_step(request: web.Request) -> web.Response:
+        """POST: «что сделать дальше» по клиенту (services/crm_next_step).
+
+        POST, а не GET: вызов тратит обращение к ИИ из дневного лимита, и
+        предзагрузка ссылок не должна его списывать. Клиенту ничего не
+        отправляется — ответ только показывается владельцу."""
+        uid = _get_uid(request)
+        if not uid: return _err("Unauthorized", 401)
+        try:
+            from services import crm_next_step
+            out = await crm_next_step.suggest(pool, uid, request.match_info['contact_id'])
+            if out is None:
+                return _err("Контакт не найден", 404)
+            return _json_resp(out)
+        except Exception:
+            log.exception("uch_crm_next_step uid=%s", uid)
+            return _err(_INTERNAL_ERROR, 500)
+
     async def uch_crm_upsert(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid: return _err("Unauthorized", 401)
@@ -2523,6 +2541,7 @@ def setup_routes(app: web.Application, pool) -> None:
     uch_crm_upsert = _uuid_guard(uch_crm_upsert)
     uch_crm_activity = _uuid_guard(uch_crm_activity)
     uch_crm_reminder = _uuid_guard(uch_crm_reminder)
+    uch_crm_next_step = _uuid_guard(uch_crm_next_step)
 
 
     app.router.add_get("/api/miniapp/uch/contacts", uch_contacts)
@@ -2575,6 +2594,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/uch/contacts/{contact_id}/crm", uch_crm_upsert)
     app.router.add_post("/api/miniapp/uch/contacts/{contact_id}/crm/activity", uch_crm_activity)
     app.router.add_post("/api/miniapp/uch/contacts/{contact_id}/crm/reminder", uch_crm_reminder)
+    app.router.add_post("/api/miniapp/uch/contacts/{contact_id}/crm/next-step", uch_crm_next_step)
     app.router.add_get("/api/miniapp/uch/duplicates", uch_duplicates)
     # Тот же путь: GET — что переедет, POST — слить.
     app.router.add_get("/api/miniapp/uch/merge", uch_merge_preview)
