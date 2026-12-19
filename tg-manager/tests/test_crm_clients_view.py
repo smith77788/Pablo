@@ -132,26 +132,42 @@ def test_hub_search_is_debounced_and_ordered():
     fn = js[js.index("function searchContacts"):js.index("\n}", js.index("function searchContacts"))]
     assert "setTimeout" in fn, "поиск снова шлёт запрос на каждую букву"
     load = js[js.index("async function loadContacts"):]
-    assert "seq !== CONTACT_LOAD_SEQ" in load, "устаревший ответ снова ложится поверх свежего"
-    assert "crmRowHtml(c.crm)" in load
+    assert "seq !== CONTACT_LOAD_SEQ" in load and "let CONTACT_LOAD_SEQ" in _read("mini_app/index.html"), (
+        "устаревший ответ снова ложится поверх свежего")
+    assert "crmAct('row',c.crm)" in load
+
+
+def _kit():
+    js = _read("mini_app/screens/crm_clients.js")
+    return js[js.index("function crmAct"):]
 
 
 def test_client_card_shows_the_deal_inline():
     js = _read("mini_app/screens/crm_clients.js")
     assert "openContactCRM(" not in js, "сделка снова спрятана за отдельным экраном"
-    for fn in ("crmDealHtml", "crmCardStage", "crmCardValue", "crmCardRemind",
-               "crmCardTouch", "crmRowHtml", "setCRMStage", "setCRMSort"):
-        assert re.search(r"function\s+" + fn + r"\s*\(", js), fn
+    kit = _kit()
+    for op in ("row", "deal", "dealBlock", "stage:", "value:", "remind", "unremind:", "touch",
+               "tools", "slice", "sort", "params", "export:", "phone", "chat"):
+        assert op in kit[kit.index("return {"):], op
     # Сделка грузится отдельно и не держит карточку (открытие не ждёт её ответа).
     open_fn = js[js.index("async function openCrmClient"):js.index("function renderCrmClient")]
-    assert "loadCrmClientDeal(crmClient)" in open_fn and "await loadCrmClientDeal" not in open_fn
-    html = _read("mini_app/index.html")
-    assert 'id="crmStageBar"' in html and 'id="crmSort"' in html
+    assert "crmAct('deal', crmClient)" in open_fn and "await crmAct" not in open_fn
+    assert 'id="crmTools"' in _read("mini_app/index.html")
+
+
+def test_module_adds_one_name_to_the_first_open():
+    """Каждое имя функции модуля ложится в карту первого открытия, а
+    верхнеуровневые const/let — в саму страницу (tests/test_miniapp_lazy.py)."""
+    js = _read("mini_app/screens/crm_clients.js")
+    tail = js[js.index("// ── CRM: сделка в карточке"):]
+    assert len(re.findall(r"^(?:async\s+)?function\s", tail, re.M)) == 1
+    assert not re.findall(r"^(?:let|const|var)\s", tail, re.M)
+    assert "crmAct." not in tail, "функция как значение остаётся в странице целиком"
 
 
 def test_row_html_marks_overdue_and_skips_non_clients():
-    js = _read("mini_app/screens/crm_clients.js")
-    fn = js[js.index("function crmRowHtml"):js.index("\nfunction crmCardOk")]
+    kit = _kit()
+    fn = kit[kit.index("function row(crm)"):kit.index("async function deal(")]
     assert "if (!crm) return ''" in fn
     assert "просрочено" in fn
 
@@ -267,17 +283,88 @@ def test_export_carries_the_deal():
 
 
 def test_clients_export_uses_the_same_slice():
-    js = _read("mini_app/screens/crm_clients.js")
-    fn = js[js.index("async function exportCRMSlice"):]
-    assert "crmSliceParams(" in fn and "/api/miniapp/uch/export/csv" in fn
-    html = _read("mini_app/index.html")
-    assert "crmSliceParams(query, 'stage')" in html, "список и выгрузка разбирают срез по-разному"
-    assert 'onclick="exportCRMSlice()"' in html
+    kit = _kit()
+    fn = kit[kit.index("async function exportSlice"):]
+    assert "params(new URLSearchParams(), 'crm_stage')" in fn and "/api/miniapp/uch/export/" in fn
+    assert "crmAct('params', query)" in _read("mini_app/index.html"), (
+        "список и выгрузка разбирают срез по-разному")
+    # Выгрузка — в меню «⋯» вместе с настройками: кнопок на экране не прибавилось.
+    assert "onclick=\"crmAct('more')\"" in kit
+    assert "if (v === 'export') return exportSlice();" in kit
 
 
 def test_card_writes_and_calls_from_the_owners_own_device():
     js = _read("mini_app/screens/crm_clients.js")
-    fn = js[js.index("function crmOpenChat"):]
+    kit = _kit()
+    fn = kit[kit.index("function chat()"):kit.index("// ── Срез")]
     assert "https://t.me/" in fn and "tg.openTelegramLink" in fn
-    assert "api(" not in fn[:fn.index("\n}")], "«Написать» снова шлёт сообщение через сервер"
+    assert "api(" not in fn, "«Написать» снова шлёт сообщение через сервер"
     assert 'href="tel:' in js
+
+
+def test_funnel_summary_keeps_currencies_apart():
+    kit = _kit()
+    fn = kit[kit.index("function summary("):kit.index("return {")]
+    assert "by_currency" in fn and "money(" in fn
+    assert "'lost'" in fn, "проигранные сделки считаются «в работе»"
+    assert 'id="crmSummary"' in kit
+
+
+# ── История в карточке, причина проигрыша, карточка после добавления ─────────
+
+def test_card_history_shows_stage_changes_with_touches():
+    from services.contacts_hub import crm_engine
+    src = _read("services/contacts_hub/crm_engine.py")
+    body = src[src.index("async def get_stage_history"):src.index("async def crm_summaries")]
+    assert "NOT backfilled" in body, "восстановленные переходы показаны с выдуманной датой"
+    assert "deal_kind = 'contact'" in body and "owner_id = $1" in body
+    assert "get_stage_history" in _read("services/mini_app_uch.py")
+    kit = _kit()
+    assert "deal.history" in kit and "'Этап: '" in kit
+    assert crm_engine.STAGE_LABELS["lost"] == "Проиграно"
+
+
+def test_history_rows_are_labelled():
+    from services.contacts_hub import crm_engine
+
+    class P:
+        async def fetch(self, q, *a):
+            assert a[0] == 7 and a[1] == "abc"
+            return [{"from_stage": "lead", "to_stage": "won", "deal_value": 0,
+                     "currency": "UAH", "changed_at": None}]
+    rows = asyncio.run(crm_engine.get_stage_history(P(), 7, "abc"))
+    assert rows == [{"from_label": "Лид", "to_label": "Выиграно", "changed_at": None}]
+
+
+def test_lost_asks_why():
+    kit = _kit()
+    fn = kit[kit.index("async function lost("):kit.index("function quick(")]
+    assert "askChoice" in fn and "'Проиграно: ' + reason" in fn
+    assert "k === 'lost' ? lost(btn)" in kit
+
+
+def test_new_client_opens_its_card():
+    js = _read("mini_app/screens/app_content_graph.js")
+    fn = js[js.index("async function submitCrmContactCreate"):]
+    fn = fn[:fn.index("\n}")]
+    assert "openCrmClient(" in fn, "после добавления клиента его снова надо искать в списке"
+
+
+# ── Остывание и прогноз ──────────────────────────────────────────────────────
+
+def test_cold_slice_and_counter_share_one_condition():
+    from services.contacts_hub import crm_engine
+    from services.contacts_hub import repository as repo
+    where, _, _ = repo._segment_where(7, {"crm_cold": True})
+    assert crm_engine.COLD_SQL in where, "чип и срез «Остывают» считают по-разному"
+    assert "next_reminder_at IS NULL" in crm_engine.COLD_SQL, "клиент с будущим напоминанием не остывает"
+    assert "'lost'" not in crm_engine.COLD_SQL and "'won'" not in crm_engine.COLD_SQL
+    assert "'cold_now'" in _read("services/contacts_hub/crm_engine.py")
+    assert "crm_cold=request.query.get('cold') == '1'" in _read("services/mini_app_uch.py")
+
+
+def test_summary_shows_forecast_from_history():
+    kit = _kit()
+    fn = kit[kit.index("async function forecast()"):kit.index("function summary(")]
+    assert "/api/miniapp/crm/funnel_analytics" in fn and "forecast_by_currency" in fn
+    assert "query.set('cold', '1')" in kit

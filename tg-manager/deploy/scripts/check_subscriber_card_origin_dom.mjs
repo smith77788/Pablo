@@ -23,7 +23,7 @@ async function fixture(t,width,variant) {
   t.after(()=>p.close());
   p.setDefaultTimeout(7000);
   const writes=[],opened=[],pages=[];
-  const requests=[], authPaths=[]; let authCount=0, renewReply;
+  const requests=[], authPaths=[]; let authCount=0, renewReply, preferenceBlocked=false;
   const pendingAuth=()=>renewReply;
   const next = async () => {
     for(let i=0; i<200 && !requests.length; i++) await new Promise(r=>setTimeout(r,10));
@@ -67,6 +67,18 @@ async function fixture(t,width,variant) {
       }
       return r.fulfill({json:{subscribers:users,users,total:variant==='more-error'?3:users.length}});
     }
+    if(['invite-preference','invalid-invite-preference'].includes(variant)&&route.endsWith('/invite_history')){
+      pages.push(route.split('/').at(-2));
+      return r.fulfill({json:{history:[],opted_out:variant==='invalid-invite-preference'?'false':preferenceBlocked}});
+    }
+    if(variant==='invite-preference'&&/\/(?:opt_out|allow_invite)$/.test(route)){
+      writes.push(route);
+      await new Promise(resolve=>requests.push({auth:req.headers().authorization,reply:async (json,status=200)=>{
+        if(status===200 && json.ok===true) preferenceBlocked=route.endsWith('/opt_out');
+        await r.fulfill({status,json});resolve();
+      }}));
+      return;
+    }
     if(variant==='invite-history'&&route.endsWith('/invite_history')){
       await new Promise(resolve=>requests.push({id:route.split('/').at(-2),auth:req.headers().authorization,
         reply:async (json,status=200)=>{await r.fulfill({status,json});resolve();}}));
@@ -88,7 +100,7 @@ async function fixture(t,width,variant) {
         return;
       }
       return r.fulfill({json:{contact:{first_name:'Selected Fixture',
-        ...(variant==='invite-history'?{username:'synthetic_own_contact'}:{})}}});
+        ...(['invite-history','invite-preference','invalid-invite-preference'].includes(variant)?{username:'synthetic_own_contact'}:{})}}});
     }
     if(route.startsWith('/api/')) {
       if(req.method()!=='GET' && !['/api/miniapp/url_ticket','/api/miniapp/organism/pending_open'].includes(route)) writes.push(route);
@@ -117,6 +129,88 @@ async function fixture(t,width,variant) {
 
 
 const UUID_A='11111111-1111-4111-8111-111111111111', UUID_B='22222222-2222-4222-8222-222222222222';
+for(const width of [320,390]){
+  test(width+' stale contact preference sends no write after proof changes',async t=>{
+    const {p,writes,requests}=await fixture(t,width,'invite-preference');
+    await p.evaluate(id=>openContactDetail(id),UUID_A);
+    const button=p.locator('#cilBox').getByRole('button',{name:/Не приглашать/});
+    await button.waitFor();
+    await p.evaluate(()=>{
+      const b=document.querySelector('#cilBox button');
+      tg.initData='replacement-preference-proof';
+      b.click();
+    });
+    await p.waitForTimeout(150);
+    assert.deepEqual(writes,[]);
+    assert.deepEqual(requests,[]);
+  });
+
+  test(width+' contact preference single write and no refresh after Back',async t=>{
+    const {p,next,writes,pages}=await fixture(t,width,'invite-preference');
+    await p.evaluate(id=>openContactDetail(id),UUID_A);
+    const button=p.locator('#cilBox').getByRole('button',{name:/Не приглашать/});
+    await button.waitFor();
+    await p.evaluate(()=>{
+      const b=document.querySelector('#cilBox button');
+      b.click(); b.click();
+    });
+    const held=await next();
+    assert.deepEqual(writes,['/api/miniapp/uch/contacts/'+UUID_A+'/opt_out']);
+    await p.evaluate(()=>back());
+    await held.reply({ok:true});
+    await p.waitForTimeout(150);
+    assert.deepEqual(pages,[UUID_A]);
+    assert.equal(await p.locator('#s-contactdetail.show').count(),0);
+  });
+
+  test(width+' contact preference does not retry a 401 response',async t=>{
+    const {p,next,writes,pages,authPaths}=await fixture(t,width,'invite-preference');
+    await p.evaluate(id=>openContactDetail(id),UUID_A);
+    const button=p.locator('#cilBox').getByRole('button',{name:/Не приглашать/});
+    await button.click();
+    const held=await next();
+    const resolved=Promise.race([
+      p.waitForRequest(req=>req.method()==='POST' && req.url().endsWith('/opt_out')).then(()=> 'replayed'),
+      p.getByText(/Не удалось подтвердить изменение: Вход истёк/).waitFor().then(()=> 'unconfirmed'),
+    ]);
+    await held.reply({error:'synthetic expiration'},401);
+    assert.equal(await resolved,'unconfirmed');
+    assert.equal(writes.length,1);
+    assert.equal(authPaths.length,1);
+    assert.deepEqual(pages,[UUID_A]);
+    assert.equal(await button.isEnabled(),true);
+  });
+
+  test(width+' contact preference with invalid status renders no action',async t=>{
+    const {p,writes}=await fixture(t,width,'invalid-invite-preference');
+    await p.evaluate(id=>openContactDetail(id),UUID_A);
+    const box=p.locator('#cilBox');
+    await box.locator('.badge').waitFor();
+    assert.match(await box.locator('.badge').textContent(),/Статус ограничения не подтверждён/);
+    assert.equal(await box.getByRole('button').count(),0);
+    assert.deepEqual(writes,[]);
+  });
+
+  test(width+' contact preference same-proof renewal and confirmed result only',async t=>{
+    const {p,next,writes,pages}=await fixture(t,width,'invite-preference');
+    await p.evaluate(id=>openContactDetail(id),UUID_A);
+    const block=p.locator('#cilBox').getByRole('button',{name:/Не приглашать/});
+    await block.waitFor();
+    await p.evaluate(()=>_reAuth());
+    await block.click();
+    const rejected=await next();
+    assert.equal(rejected.auth,'Bearer offline-renewed');
+    await rejected.reply({ok:false});
+    await p.getByText('Изменение не подтверждено. Проверьте статус.',{exact:true}).waitFor();
+    assert.deepEqual(pages,[UUID_A]);
+    await block.click();
+    await (await next()).reply({ok:true});
+    await p.locator('#cilBox').getByRole('button',{name:/Разрешить приглашать/}).waitFor();
+    assert.deepEqual(pages,[UUID_A,UUID_A]);
+    assert.deepEqual(writes, Array(2).fill('/api/miniapp/uch/contacts/'+UUID_A+'/opt_out'));
+  });
+}
+
 for(const width of [320,390]){
   test(width+' invite history retry preserves the exact UUID after a read failure',async t=>{
     const {p,next,writes}=await fixture(t,width,'invite-history');
@@ -358,5 +452,40 @@ for(const width of [320,390]){
     await p.waitForTimeout(100);
     assert.deepEqual(opened,[]);
     assert.deepEqual(writes,[]);
+  });
+}
+
+for(const width of [320,390]){
+  for(const variant of ['focus','back','same-proof']) test(width+' settled subscriber proof '+variant, async t=>{
+    const {p,requests,writes}=await fixture(t,width,'more-error');
+    assert.equal(await p.evaluate(()=>typeof globalThis.checkBotSubscriberProof),'undefined');
+    await p.evaluate(()=>openBotSubs(101,'Fixture Private Bot'));
+    await p.evaluate(()=>{window.firstSubscriberWatcher=globalThis.checkBotSubscriberProof;});
+    const scr=p.locator('#s-botsubs');
+    assert.equal(await scr.getByText('Fixture Alpha',{exact:true}).count(),1);
+    const old=await scr.getByText('Fixture Alpha',{exact:true}).elementHandle();
+    if(variant==='back') await p.evaluate(()=>push('s-settings'));
+    await p.evaluate(async variant=>{
+      if(variant==='same-proof') await _reAuth(); else tg.initData='fixture-replacement';
+      if(variant==='back') back(); else window.dispatchEvent(new Event('focus'));
+    },variant);
+    assert.equal(await p.locator('#s-botsubs.show').count(),1);
+    if(variant==='same-proof') {
+      assert.equal(await scr.getByText('Fixture Alpha',{exact:true}).count(),1);
+      assert.match(await p.locator('#bs-name').textContent(),/Fixture Private Bot/);
+      return;
+    }
+    assert.equal(await scr.getByText('Fixture Alpha',{exact:true}).count(),0,'settled subscriber names must be removed');
+    assert.equal(await p.locator('#bs-name').textContent(),'Подписчики');
+    assert.equal(await p.locator('#bs-cnt').textContent(),'');
+    assert.equal(await p.locator('#bs-more').isHidden(),true);
+    assert.match(await p.locator('#bsList').textContent(),/Сеанс изменился/);
+    await old.evaluate(el=>el.click());
+    assert.deepEqual(requests,[]);
+    assert.deepEqual(writes,[]);
+    await p.evaluate(async()=>{await _reAuth();back();await openBotSubs(101,'Fresh fixture bot');});
+    assert.equal(await p.evaluate(()=>window.firstSubscriberWatcher===globalThis.checkBotSubscriberProof),true);
+    assert.equal(await scr.getByText('Fixture Alpha',{exact:true}).count(),1);
+    assert.match(await p.locator('#bs-name').textContent(),/Fresh fixture bot/);
   });
 }

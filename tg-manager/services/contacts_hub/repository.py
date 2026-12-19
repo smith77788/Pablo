@@ -153,6 +153,21 @@ def _segment_where(owner_id, f: dict):
         conds.append('EXISTS (SELECT 1 FROM contact_crm cc WHERE cc.contact_id = unified_contacts.id)')
     # «Просрочено»: напоминание уже наступило — то же условие, что у
     # crm_engine.count_crm_overdue (число на чипе = строки в срезе).
+    if f.get('crm_cold'):
+        from services.contacts_hub.crm_engine import COLD_SQL
+        conds.append('EXISTS (SELECT 1 FROM contact_crm cc WHERE cc.contact_id = unified_contacts.id '
+                     'AND ' + COLD_SQL + ')')
+    # «Нарушены обещания»: открытое обещание с прошедшим сроком — то же
+    # условие, что у crm_promises.count_broken.
+    if f.get('crm_promises'):
+        from services.crm_promises import BROKEN_SQL
+        conds.append('EXISTS (SELECT 1 FROM crm_promises p WHERE p.contact_id = unified_contacts.id '
+                     'AND p.owner_id = unified_contacts.owner_id AND ' + BROKEN_SQL + ')')
+    # «Ждут товар»: клиент просил то, чего нет, и сам попросил сообщить.
+    if f.get('crm_wishes'):
+        from services.crm_promises import WISH_SQL
+        conds.append('EXISTS (SELECT 1 FROM crm_wishes w WHERE w.contact_id = unified_contacts.id '
+                     'AND w.owner_id = unified_contacts.owner_id AND ' + WISH_SQL + ')')
     if f.get('crm_due'):
         conds.append('EXISTS (SELECT 1 FROM contact_crm cc WHERE cc.contact_id = unified_contacts.id '
                      'AND cc.next_reminder_at < NOW())')
@@ -168,7 +183,7 @@ async def get_contacts(pool, owner_id, search=None, tag=None, group_id=None,
                        mutual_only=False, gender=None, crm_stage=None,
                        account_id=None, excluded_only=False,
                        with_phone_only=False, with_username_only=False,
-                       in_crm=False, crm_due=False, sort_by='first_name', limit=100, offset=0,
+                       in_crm=False, crm_due=False, crm_cold=False, crm_promises=False, crm_wishes=False, sort_by='first_name', limit=100, offset=0,
                        with_crm=False) -> dict:
     # Просмотр списка показывает ВСЕ контакты (в т.ч. личные — их надо видеть и
     # уметь снять пометку); excluded_only — режим управления только личными.
@@ -179,7 +194,8 @@ async def get_contacts(pool, owner_id, search=None, tag=None, group_id=None,
                'excluded_only': excluded_only,
                'with_phone_only': with_phone_only,
                'with_username_only': with_username_only,
-               'in_crm': in_crm, 'crm_due': crm_due,
+               'in_crm': in_crm, 'crm_due': crm_due, 'crm_cold': crm_cold,
+               'crm_promises': crm_promises, 'crm_wishes': crm_wishes,
                'include_excluded': not excluded_only,
                # Просмотр списка показывает ВСЕ контакты, в т.ч. давно
                # неактивных — их надо видеть. Фильтр активности нужен только
@@ -586,23 +602,25 @@ async def get_contact_stats(pool, owner_id) -> dict:
     # те же HAS_*_SQL, что у среза: плитка открывает ровно то, что посчитала.
     row = await pool.fetchrow(
         'SELECT COUNT(*) AS total, '
-        'COUNT(*) FILTER (WHERE is_premium = TRUE) AS premium, '
+        'COUNT(*) FILTER (WHERE is_premium=TRUE) AS premium, '
         f'COUNT(*) FILTER (WHERE {HAS_USERNAME_SQL}) AS with_username, '
         f'COUNT(*) FILTER (WHERE {HAS_PHONE_SQL}) AS with_phone, '
-        'COUNT(*) FILTER (WHERE is_favorite = TRUE) AS favorites, '
-        'COUNT(*) FILTER (WHERE is_mutual = TRUE) AS mutual, '
+        'COUNT(*) FILTER (WHERE is_favorite=TRUE) AS favorites, '
+        'COUNT(*) FILTER (WHERE is_mutual=TRUE) AS mutual, '
         "COUNT(*) FILTER (WHERE notes != '' AND notes IS NOT NULL) AS notes, "
         'MAX(last_synced_at) AS last_sync '
         'FROM unified_contacts WHERE owner_id=$1', owner_id)
     r = dict(row) if row else {}
+    with_phone = r.get('with_phone') or 0
+    mutual = r.get('mutual') or 0
     tag_count = await pool.fetchval("SELECT COUNT(DISTINCT tag) FROM unified_contacts, unnest(tags) AS tag WHERE owner_id=$1", owner_id)
     group_count = await pool.fetchval('SELECT COUNT(*) FROM contact_groups WHERE owner_id=$1', owner_id)
     accounts = await pool.fetch('SELECT cs.account_id, COUNT(*) as cnt FROM contact_sources cs JOIN unified_contacts uc ON cs.contact_id = uc.id WHERE uc.owner_id = $1 GROUP BY cs.account_id', owner_id)
     return {
         'total': r.get('total') or 0, 'premium': r.get('premium') or 0,
         'with_username': r.get('with_username') or 0,
-        'with_phone': r.get('with_phone') or 0, 'favorites': r.get('favorites') or 0,
-        'mutual': r.get('mutual') or 0, 'notes': r.get('notes') or 0,
+        'with_phone': with_phone, 'favorites': r.get('favorites') or 0,
+        'mutual': mutual, 'notes': r.get('notes') or 0,
         'tags': tag_count, 'groups': group_count, 'last_sync': r.get('last_sync'),
         'by_account': [{'account_id': a['account_id'], 'count': a['cnt']} for a in accounts],
     }

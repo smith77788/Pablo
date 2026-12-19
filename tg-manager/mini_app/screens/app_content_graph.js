@@ -1300,10 +1300,13 @@ async function submitCrmContactCreate() {
   if (tags_raw) body.tags = tags_raw.split(',').map(t=>t.trim()).filter(Boolean);
   btn.disabled = true; btn.textContent = 'Сохраняем...';
   try {
-    await api('/api/miniapp/crm/contact', {method:'POST', body:JSON.stringify(body)});
+    const r = await api('/api/miniapp/crm/contact', {method:'POST', body:JSON.stringify(body)});
     toast('✅ Контакт добавлен');
     closeModal('mo-crm-contact');
     loadCRM(false, true);
+    // Сразу карточка нового клиента: этап, сумма и напоминание ставятся там
+    // же, без поиска только что добавленного человека в списке.
+    if (r?.id) openCrmClient(''+r.id);
   } catch(e) { errEl.textContent = errRu(e); }
   finally { btn.disabled = false; btn.textContent = '➕ Добавить контакт'; }
 }

@@ -131,7 +131,7 @@ def test_only_honest_actions_are_offered(status, extra, expected):
 @pytest.mark.asyncio
 async def test_every_control_is_scoped_by_owner_in_the_query_itself():
     pool = FakePool()
-    pool.fetchrow = AsyncMock(return_value={"id": 1, "status": "pending"})
+    pool.fetchrow = AsyncMock(return_value={"id": 1, "status": "paused", "op_type": "check_accounts_health"})
     for fn in (controls.pause, controls.resume, controls.run_now, controls.approve):
         await fn(pool, 1, 42)
         sql, op_id, owner = pool.fetchrow.await_args.args
@@ -143,11 +143,13 @@ async def test_every_control_is_scoped_by_owner_in_the_query_itself():
     conn = MagicMock()
     pool.acquire.return_value.__aenter__.return_value = conn
     conn.execute = pool.execute
+    conn.fetchrow = AsyncMock(return_value={"running": 0, "other": 0})
     await controls.pause_all(pool, 42)
     conn.transaction.assert_called_once_with()
-    assert pool.execute.await_count == 2
+    conn.execute.assert_awaited_once()
+    conn.fetchrow.assert_awaited_once()
     assert all("owner_id=$1" in c.args[0] and c.args[1:] == (42,)
-               for c in pool.execute.await_args_list)
+               for c in (conn.execute.await_args, conn.fetchrow.await_args))
 
 
 def test_the_chat_is_recovered_from_the_inline_message_id():
