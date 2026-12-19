@@ -745,6 +745,7 @@ async def delete_address(pool, owner_id: int, address_id: int) -> bool:
             await conn.execute("DELETE FROM agent_address_chats WHERE address_id=$1", int(address_id))
             await conn.execute("DELETE FROM agent_address_requests WHERE address_id=$1", int(address_id))
             await conn.execute("DELETE FROM agent_address_reports WHERE address_id=$1", int(address_id))
+            await conn.execute("DELETE FROM agent_own_bot_claims WHERE address_id=$1", int(address_id))
             await conn.execute(
                 "UPDATE agent_address_consents SET withdrawn_at=NOW() "
                 "WHERE address_id=$1 AND withdrawn_at IS NULL", int(address_id))
@@ -1074,3 +1075,74 @@ async def _growth_markup(pool, bot_id: int, chat_id: int, slug: str) -> Optional
         return None
     return {"inline_keyboard": [[{"text": "Получить свой адрес за минуту",
                                   "url": f"https://t.me/{main}?start={GROWTH_START_PREFIX}{slug}"}]]}
+
+
+# ── Своё имя: бот @…_bot, созданный самим владельцем ─────────────────────────
+
+OWN_CLAIM_TTL = timedelta(days=1)
+
+
+def own_bot_username(slug: str) -> str:
+    """«anna_nails» → «anna_nails_bot» (Telegram: 5–32 символа, конец на bot)."""
+    base = re.sub(r"_?bot$", "", (slug or "").lower())[:28].rstrip("_")
+    return f"{base}_bot" if len(base) >= 1 else "my_agent_bot"
+
+
+def pick_claim(claims: list[dict], username: str, now: datetime) -> Optional[dict]:
+    """Какой адрес получает созданного бота.
+
+    Сначала заявка с тем же @username. Telegram даёт поправить имя в форме
+    создания, поэтому иначе — самая свежая живая заявка этого владельца."""
+    live = [c for c in claims if now - c["created_at"] <= OWN_CLAIM_TTL]
+    if not live:
+        return None
+    u = (username or "").lower().lstrip("@")
+    same = [c for c in live if c["username"].lower() == u]
+    return max(same or live, key=lambda c: c["created_at"])
+
+
+async def claim_own_bot(pool, owner_id: int, address_id: int, username: str) -> bool:
+    """Владелец нажал «Своё имя»: запомнить, какой адрес ждёт бота."""
+    if not await get_owned(pool, owner_id, address_id):
+        return False
+    await pool.execute(
+        "INSERT INTO agent_own_bot_claims (owner_id, address_id, username) VALUES ($1,$2,$3) "
+        "ON CONFLICT (owner_id, address_id) DO UPDATE SET username=EXCLUDED.username, "
+        "created_at=NOW()", int(owner_id), int(address_id), username)
+    return True
+
+
+async def attach_own_bot(pool, owner_id: int, bot_id: int, username: str) -> Optional[dict]:
+    """Бот, созданный владельцем через Manager Mode, становится адресом.
+
+    Только бот этого же владельца (managed_bots.added_by) и только к адресу
+    с живой заявкой этого владельца. Возвращает адрес или None."""
+    rows = await pool.fetch(
+        "SELECT c.address_id, c.username, c.created_at FROM agent_own_bot_claims c "
+        "JOIN agent_addresses a ON a.id=c.address_id "
+        "WHERE c.owner_id=$1 AND a.owner_id=$1 AND a.status <> 'deleted' AND a.own_bot_id IS NULL",
+        int(owner_id))
+    claim = pick_claim([dict(r) for r in rows], username, datetime.now(timezone.utc))
+    if not claim:
+        return None
+    row = await pool.fetchrow(
+        "UPDATE agent_addresses SET own_bot_id=$3, updated_at=NOW() "
+        "WHERE id=$1 AND owner_id=$2 AND own_bot_id IS NULL AND status <> 'deleted' "
+        "AND EXISTS (SELECT 1 FROM managed_bots b WHERE b.bot_id=$3 AND b.added_by=$2 "
+        "            AND b.is_active AND b.deleted_at IS NULL) "
+        "AND NOT EXISTS (SELECT 1 FROM agent_addresses o WHERE o.own_bot_id=$3 "
+        "                AND o.status <> 'deleted') "
+        "RETURNING *", int(claim["address_id"]), int(owner_id), int(bot_id))
+    if not row:
+        return None
+    await pool.execute("DELETE FROM agent_own_bot_claims WHERE owner_id=$1 AND address_id=$2",
+                       int(owner_id), int(claim["address_id"]))
+    return dict(row)
+
+
+async def detach_own_bot(pool, owner_id: int, address_id: int) -> bool:
+    """Вернуть адрес на бота-хозяина. Сам бот остаётся у владельца."""
+    return bool(await pool.fetchval(
+        "UPDATE agent_addresses SET own_bot_id=NULL, updated_at=NOW() "
+        "WHERE id=$1 AND owner_id=$2 AND own_bot_id IS NOT NULL RETURNING id",
+        int(address_id), int(owner_id)))
