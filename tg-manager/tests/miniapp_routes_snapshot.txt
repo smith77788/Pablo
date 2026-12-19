@@ -1582,6 +1582,7 @@ POST /api/miniapp/uch/contacts/{contact_id}/rollback/{version_num}
 POST /api/miniapp/uch/contacts/{contact_id}/tg_add
 POST /api/miniapp/uch/crm/promises/{promise_id}
 POST /api/miniapp/uch/crm/settings
+POST /api/miniapp/uch/crm/wishes/{wish_id}
 POST /api/miniapp/uch/filter/delete
 POST /api/miniapp/uch/filter/exclude
 POST /api/miniapp/uch/filter/preview

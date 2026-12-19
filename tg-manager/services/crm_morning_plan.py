@@ -117,6 +117,11 @@ async def gather(pool, owner_id: int) -> dict:
         f"SELECT DISTINCT ON (uc.id) {_NAME} AS name FROM crm_promises p "
         f"JOIN unified_contacts uc ON uc.id = p.contact_id AND uc.owner_id = p.owner_id "
         f"WHERE p.owner_id = $1 AND p.who = 'client' AND {BROKEN_SQL} LIMIT 50")
+    try:
+        from services.crm_promises import wish_groups
+        out["wish_groups"] = await wish_groups(pool, owner_id, limit=3)
+    except Exception:
+        log.debug("crm_morning_plan: желания недоступны", exc_info=True)
     out["cold"] = await names(
         f"SELECT {_NAME} AS name FROM contact_crm cc "
         f"JOIN unified_contacts uc ON uc.id = cc.contact_id AND uc.owner_id = cc.owner_id "
@@ -148,6 +153,14 @@ def plan_text(data: dict) -> str | None:
         n, names = data.get(key) or (0, [])
         if n:
             rows.append(f"{label} — {n}: {_who(names, n)}")
+    groups = data.get("wish_groups") or []
+    if groups:
+        # Что просят, а нет: повод для закупки или предзаказа. Писать можно
+        # только тем, кто сам просил сообщить, — их число в скобках.
+        rows.append("🛍 Просили, а у вас нет: " + "; ".join(
+            f"{html.escape(g['item'])} — {g['n']}"
+            + (f" (ждут сообщения {g['waiting']})" if g.get("waiting") else "")
+            for g in groups))
     if not rows:
         return None
     return "☀️ <b>План на сегодня в CRM</b>\n\n" + "\n".join(rows)

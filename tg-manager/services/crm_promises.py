@@ -82,22 +82,70 @@ def parse_due(value, tz) -> tuple[Optional[datetime], Optional[date]]:
     return local.astimezone(timezone.utc), d
 
 
+def _answer(raw: Optional[str]) -> dict:
+    """Ответ модели → {"promises": [...], "wishes": [...]}. Модель отвечает
+    объектом; старый формат — голый массив обещаний — тоже принимается. ЧИСТАЯ."""
+    if not raw:
+        return {}
+    m = re.search(r"\{.*\}", raw, re.S)
+    if m:
+        try:
+            d = json.loads(m.group(0))
+        except (ValueError, TypeError):
+            d = None
+        if isinstance(d, dict) and ("promises" in d or "wishes" in d):
+            return d
+    m = re.search(r"\[.*\]", raw, re.S)
+    if m:
+        try:
+            d = json.loads(m.group(0))
+        except (ValueError, TypeError):
+            return {}
+        if isinstance(d, list):
+            return {"promises": d}
+    return {}
+
+
+WISH_KINDS = ("missing", "variant", "price", "other")
+
+
+def parse_wishes(raw: Optional[str]) -> list[dict]:
+    """Желания клиента: то, что он просил и не получил. ЧИСТАЯ."""
+    data = _answer(raw).get("wishes")
+    if not isinstance(data, list):
+        return []
+    out, seen = [], set()
+    for d in data[:10]:
+        if not isinstance(d, dict):
+            continue
+        item = re.sub(r"\s+", " ", str(d.get("item") or "")).strip().lower()[:80]
+        if len(item) < 2:
+            continue
+        kind = str(d.get("kind") or "other").strip().lower()
+        kind = kind if kind in WISH_KINDS else "other"
+        try:
+            price = float(d["want_price"]) if d.get("want_price") not in (None, "") else None
+        except (TypeError, ValueError):
+            price = None
+        if price is not None and not 0 < price < 1e9:
+            price = None
+        fp = fingerprint("wish", item, None)
+        if fp in seen:
+            continue
+        seen.add(fp)
+        out.append({"item": item, "kind": kind, "want_price": price,
+                    "notify": d.get("notify") is True,
+                    "quote": str(d.get("quote") or "").strip().strip('"«»')[:QUOTE_MAX] or None,
+                    "fingerprint": fp})
+    return out
+
+
 def parse_promises(raw: Optional[str], tz, *, today: date) -> list[dict]:
     """JSON-ответ модели → список обещаний. Что не по формату — отбрасывается.
 
     Срок дальше года или раньше 60 дней до сегодня — ошибка разбора: такое
     обещание уходит в «проверьте». ЧИСТАЯ."""
-    if not raw:
-        return []
-    m = re.search(r"\[.*\]", raw, re.S) or re.search(r"\{.*\}", raw, re.S)
-    if not m:
-        return []
-    try:
-        data = json.loads(m.group(0))
-    except (ValueError, TypeError):
-        return []
-    if isinstance(data, dict):
-        data = data.get("promises") or []
+    data = _answer(raw).get("promises")
     if not isinstance(data, list):
         return []
     out, seen = [], set()
@@ -144,8 +192,11 @@ def build_prompt(messages: list[dict], tz, now: datetime) -> tuple[str, str]:
         "конкретные обязательства что-то сделать — отправить, оплатить, "
         "привезти, перезвонить, ответить, подтвердить. Не обещания: вопросы, "
         "вежливость, намерения без действия («подумаю»), то, что уже сделано "
-        "в той же переписке. Ответ — строго JSON-массив без пояснений, пустой "
-        "[] если обещаний нет. Элемент: "
+        "в той же переписке. Ещё выпиши ЖЕЛАНИЯ клиента — то, что он просил, "
+        "а бизнес не дал: товара нет, нет нужного цвета или размера, цена выше, "
+        "чем он готов платить. Ответ — строго JSON без пояснений: "
+        '{"promises": [...], "wishes": [...]}, пустые списки, если нечего. '
+        "Обещание: "
         '{"who": "us" если обещал бизнес (реплики «Мы») или "client", '
         '"what": "что обещано, 3–10 слов, без имени", '
         '"due": "YYYY-MM-DD или YYYY-MM-DDTHH:MM по местному времени, или пусто", '
@@ -153,7 +204,13 @@ def build_prompt(messages: list[dict], tz, now: datetime) -> tuple[str, str]:
         '"quote": "короткая цитата из реплики"}. '
         "Срок считай от даты той реплики, где обещали, а не от сегодня. "
         "«До пятницы» — ближайшая пятница после реплики. Нечёткий срок "
-        "(«на днях», «после праздников») — confident=false. " + _DATA_NOTE)
+        "(«на днях», «после праздников») — confident=false. "
+        'Желание: {"item": "что хотел, 2–6 слов, одинаково для похожих просьб: '
+        '«синее платье M»", "kind": "missing" (нет товара), "variant" (нет цвета, '
+        'размера, объёма), "price" (дорого), "other", "want_price": цена, за '
+        'которую готов взять, числом, или null, "notify": true только если клиент '
+        'сам попросил сообщить, когда появится или подешевеет, "quote": "цитата"}. '
+        + _DATA_NOTE)
     lines = []
     for m in messages:
         text = (m.get("text") or "").strip()
@@ -250,6 +307,47 @@ async def set_status(pool, owner_id: int, promise_id: int, status: str) -> bool:
     return row is not None
 
 
+# Ждут товар: открытое желание, о котором клиент сам просил сообщить.
+WISH_SQL = "w.status = 'open' AND w.notify"
+WISH_LABELS = {"missing": "нет в наличии", "variant": "нет варианта", "price": "дорого",
+               "other": "просил"}
+
+
+async def list_wishes(pool, owner_id: int, contact_id: str) -> list[dict]:
+    rows = await pool.fetch(
+        "SELECT id, item, kind, want_price, notify, status, quote FROM crm_wishes "
+        "WHERE owner_id = $1 AND contact_id = $2::uuid AND status = 'open' "
+        "ORDER BY notify DESC, updated_at DESC LIMIT 20", owner_id, str(contact_id))
+    return [{"id": int(r["id"]), "item": r["item"], "kind": r["kind"],
+             "kind_label": WISH_LABELS.get(r["kind"], "просил"),
+             "want_price": float(r["want_price"]) if r["want_price"] is not None else None,
+             "notify": bool(r["notify"]), "quote": r["quote"]} for r in rows]
+
+
+async def wish_groups(pool, owner_id: int, limit: int = 5) -> list[dict]:
+    """Что просят чаще всего: группы открытых желаний, крупные первыми."""
+    rows = await pool.fetch(
+        "SELECT item, COUNT(*) AS n, COUNT(*) FILTER (WHERE notify) AS waiting "
+        "FROM crm_wishes WHERE owner_id = $1 AND status = 'open' "
+        "GROUP BY item HAVING COUNT(*) >= 2 ORDER BY COUNT(*) DESC, item LIMIT $2",
+        owner_id, int(limit))
+    return [{"item": r["item"], "n": int(r["n"]), "waiting": int(r["waiting"])} for r in rows]
+
+
+async def count_wish_waiting(pool, owner_id: int) -> int:
+    return int(await pool.fetchval(
+        f"SELECT COUNT(DISTINCT w.contact_id) FROM crm_wishes w WHERE w.owner_id = $1 AND {WISH_SQL}",
+        owner_id) or 0)
+
+
+async def set_wish_status(pool, owner_id: int, wish_id: int, status: str) -> bool:
+    if status not in ("open", "done", "dropped"):
+        raise ValueError("bad status")
+    return (await pool.fetchval(
+        "UPDATE crm_wishes SET status = $3, updated_at = NOW() WHERE id = $1 AND owner_id = $2 "
+        "RETURNING id", int(wish_id), owner_id, status)) is not None
+
+
 async def count_broken(pool, owner_id: int) -> int:
     return int(await pool.fetchval(
         f"SELECT COUNT(DISTINCT p.contact_id) FROM crm_promises p "
@@ -320,7 +418,22 @@ async def scan_contact(pool, owner_id: int, contact_id: str, *,
         return {"found": 0, "added": 0, "by": "none",
                 "note": "ИИ сейчас не ответил. Попробуйте позже."}
     found = parse_promises(raw, tz, today=now.astimezone(tz).date())
+    wishes = parse_wishes(raw)
     added = 0
+    for w in wishes:
+        try:
+            # Повторная просьба с «сообщите» включает уведомление и у уже
+            # записанного желания; выключить его разбор не может.
+            await pool.execute(
+                "INSERT INTO crm_wishes (owner_id, contact_id, item, kind, want_price, notify, "
+                "quote, fingerprint) VALUES ($1, $2::uuid, $3, $4, $5, $6, $7, $8) "
+                "ON CONFLICT (owner_id, contact_id, fingerprint) DO UPDATE "
+                "SET notify = crm_wishes.notify OR EXCLUDED.notify, "
+                "want_price = COALESCE(EXCLUDED.want_price, crm_wishes.want_price), updated_at = NOW()",
+                owner_id, str(contact_id), w["item"], w["kind"], w["want_price"], w["notify"],
+                w["quote"], w["fingerprint"])
+        except Exception:
+            log.warning("crm_promises: не записать желание owner=%s", owner_id, exc_info=True)
     for p in found:
         try:
             if await add(pool, owner_id, contact_id, p["who"], p["text"], p["due_at"],
@@ -334,7 +447,7 @@ async def scan_contact(pool, owner_id: int, contact_id: str, *,
         "VALUES ($1, $2::uuid, $3) ON CONFLICT (owner_id, contact_id) DO UPDATE "
         "SET scanned_until = GREATEST(crm_promise_scans.scanned_until, EXCLUDED.scanned_until), "
         "scanned_at = NOW()", owner_id, str(contact_id), newest)
-    return {"found": len(found), "added": added, "by": "model"}
+    return {"found": len(found), "added": added, "wishes": len(wishes), "by": "model"}
 
 
 # Клиенты бота-продавца с новыми сообщениями за 7 дней и ещё не разобранные.
