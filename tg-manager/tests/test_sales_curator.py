@@ -81,7 +81,9 @@ def test_проводка():
     assert "sales_curator.notify_owners(" in src("services", "sales_desk.py")
     assert "sales_curator.record_gap(" in src("services", "bot_sales_persona.py")
     main = src("main.py")
-    assert "sales_knowledge_handler.router" in main and 'command="knowledge"' in main
+    assert "sales_knowledge_handler.router" in main
+    # Меню команд ограничено 13 пунктами: /knowledge работает, но в меню не стоит.
+    assert 'Command("knowledge")' in src("bot", "handlers", "sales_knowledge.py")
     h = src("bot", "handlers", "sales_knowledge.py")
     for action in ("menu", "ok", "no", "next", "answer", "all", "upload", "persona"):
         assert f'KnowledgeCb.filter(F.action == "{action}")' in h, action
