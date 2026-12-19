@@ -289,3 +289,40 @@ async def finalize(pool, persona: dict, *, owner_id: int, bot_id: int, chat_id: 
                                    persona.get("currency") or "USD", contact,
                                    tg_name, format_price))
     return out
+
+
+# ── Зависшие заказы (Менеджер заказов) ──────────────────────────────────────
+STUCK_HOURS = 24
+
+
+async def remind_stuck(pool, http, *, hours: int = STUCK_HOURS, limit: int = 50) -> int:
+    """Подтверждённый заказ сутки без движения → людям напоминание с кнопками
+    статуса. Один раз на заказ: помечаем и при неудаче отправки, иначе шум."""
+    from services import sales_desk
+    from services.bot_sales_persona import format_price
+    rows = await pool.fetch(
+        "SELECT o.*, mb.username AS bot_username, mb.first_name AS bot_first_name "
+        "FROM bot_sales_orders o JOIN managed_bots mb ON mb.bot_id = o.bot_id "
+        "WHERE o.status='confirmed' AND o.stuck_reminded_at IS NULL "
+        "AND o.updated_at < now() - make_interval(hours => $1) "
+        "ORDER BY o.updated_at LIMIT $2", int(hours), int(limit))
+    sent = 0
+    for r in rows:
+        o = dict(r)
+        items = o.get("items") or []
+        if isinstance(items, str):
+            items = json.loads(items or "[]")
+        text = summary(items, int(o.get("total_cents") or 0), o.get("currency") or "USD",
+                       _contact(o), o.get("customer_name") or "", format_price)
+        ok = await sales_desk.notify_staff(
+            pool, http, owner_id=int(o["owner_id"]), bot_id=int(o["bot_id"]),
+            chat_id=int(o["customer_chat_id"]), kind="stuck",
+            from_user={"username": o.get("customer_username"),
+                       "first_name": o.get("customer_name")},
+            summary=f"Заказ №{o['id']} подтверждён и не отмечен «В пути».\n{text}",
+            bot_row={"username": o.get("bot_username"), "first_name": o.get("bot_first_name")},
+            order_id=int(o["id"]))
+        await pool.execute("UPDATE bot_sales_orders SET stuck_reminded_at=now() WHERE id=$1",
+                           o["id"])
+        sent += 1 if ok else 0
+    return sent
