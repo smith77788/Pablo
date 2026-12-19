@@ -238,9 +238,11 @@ def test_health_hint_keeps_durable_normal_gates_and_rejects_admin_shape(monkeypa
 
 
 @pytest.mark.parametrize(
-    "use_hint", [False, True], ids=["periodic-fallback", "idle-hint"]
+    "use_hint, handoff", [(False, False), (True, False), (True, True)],
+    ids=["periodic-fallback", "idle-hint", "confirmed-background-handoff"],
 )
-def test_quick_owner_health_submit_to_durable_receipt(monkeypatch, use_hint):
+def test_quick_owner_health_submit_to_durable_receipt(monkeypatch, use_hint, handoff):
+    import json
     from contextlib import contextmanager, suppress
     from time import perf_counter
 
@@ -301,7 +303,7 @@ def test_quick_owner_health_submit_to_durable_receipt(monkeypatch, use_hint):
         return {
             "status": "active",
             "reason": "fixture known verdict",
-            "restriction_checked": True,
+            "restriction_checked": not handoff,
         }
 
     monkeypatch.setattr(worker, "_notify_operation_accepted", noop)
@@ -323,7 +325,7 @@ def test_quick_owner_health_submit_to_durable_receipt(monkeypatch, use_hint):
                 yield wake
 
         monkeypatch.setattr(owner_health_hint, "listen", observe_idle)
-        owner = 68121311 + use_hint
+        owner = 68121311 + use_hint + handoff
         async with asyncpg.create_pool(DSN, min_size=2, max_size=8) as pool:
             await pool.execute(
                 "ALTER TABLE platform_users ADD COLUMN IF NOT EXISTS settings_json TEXT"
@@ -332,13 +334,63 @@ def test_quick_owner_health_submit_to_durable_receipt(monkeypatch, use_hint):
             await pool.execute("INSERT INTO platform_users(user_id) VALUES($1)", owner)
             account = await pool.fetchval(
                 "INSERT INTO tg_accounts(owner_id,phone,session_str,is_active,acc_status) "
-                "VALUES($1,$2,'synthetic-session',TRUE,'fixture_old_verdict') RETURNING id",
+                "VALUES($1,$2,'synthetic-session',TRUE,$3) RETURNING id",
                 owner,
                 f"synthetic-health-idle:{owner}",
+                "active" if handoff else "fixture_old_verdict",
             )
+            free_account = None
+            if handoff:
+                # With all rows leased, regular dispatch can park at its
+                # preflight. A second, already-free owned row lets the actual
+                # handler run and exercise its partial local handoff path.
+                free_account = await pool.fetchval(
+                    "INSERT INTO tg_accounts(owner_id,phone,session_str,is_active,acc_status) "
+                    "VALUES($1,$2,'synthetic-session',TRUE,'active') RETURNING id",
+                    owner, f"synthetic-health-idle-free:{owner}",
+                )
+            expected = [account, free_account] if handoff else [account]
             app = web.Application()
             mini_app_api.setup_routes(app, pool)
             worker.init_op_worker_pool(pool)
+            release_gate, release_entered, demand, selected, resume_claim = (
+                asyncio.Event() for _ in range(5)
+            )
+            releasing = None
+            initial_attempt = None
+            if handoff:
+                real_demand = worker._note_op_demand
+                claim_available = worker._claim_available_accounts
+
+                async def observe_claim(op_id, rows, owner_id):
+                    if owner_id == owner and account in {r["id"] for r in rows}:
+                        selected.set()
+                        await resume_claim.wait()
+                    return await claim_available(op_id, rows, owner_id)
+
+                def note_demand(ids):
+                    ids = tuple(ids)
+                    real_demand(ids)
+                    if account in ids:
+                        demand.set()
+
+                monkeypatch.setattr(worker, "_note_op_demand", note_demand)
+                monkeypatch.setattr(worker, "_claim_available_accounts", observe_claim)
+                monkeypatch.setattr(worker, "_BG_HOLD_POLL_S", 0.01)
+                monkeypatch.setattr(worker, "_BG_HOLD_WAIT_S", 1.25)
+                for release_name in ("_db_release", "_db_release_witnessed_background"):
+                    if not hasattr(worker, release_name):
+                        continue
+                    original = getattr(worker, release_name)
+
+                    async def hold_release(*args, original=original):
+                        if account in args[-1]:
+                            release_entered.set()
+                            await release_gate.wait()
+                        return await original(*args)
+
+                    monkeypatch.setattr(worker, release_name, hold_release)
+
             loop_task = asyncio.create_task(worker.run(pool, None))
             try:
                 async with TestClient(TestServer(app)) as client:
@@ -354,12 +406,34 @@ def test_quick_owner_health_submit_to_durable_receipt(monkeypatch, use_hint):
                     )
                     doc = await response.json()
                     assert response.status == 200 and doc["ok"] is True, doc
-                    assert doc["count"] == 1 and doc["spambot"] is False
+                    assert doc["count"] == len(expected) and doc["spambot"] is False
                     op = int(doc["op_id"])
+                if handoff:
+                    # Lease contention begins after the actual executor has
+                    # selected its owned rows, but before it tries to claim.
+                    await asyncio.wait_for(selected.wait(), 4)
+                    assert await worker.try_claim_account(account)
+                    assert account in worker._accounts_in_use
+                    resume_claim.set()
+                    await asyncio.wait_for(demand.wait(), 4)
+                    initial_attempt = await pool.fetchrow(
+                        "SELECT started_at,claimed_by FROM operation_queue WHERE id=$1", op,
+                    )
+                    assert initial_attempt["started_at"] and initial_attempt["claimed_by"] == worker._WORKER_ID
+                    releasing = asyncio.create_task(worker.release_accounts([account]))
+                    await asyncio.wait_for(release_entered.wait(), 2)
+                    # Cross several baseline polls while the ordinary release
+                    # response is still held; no fake transport can be admitted.
+                    await asyncio.sleep(0.16)
+                    assert not probes
+                    assert await pool.fetchval("SELECT in_operation FROM tg_accounts WHERE id=$1", account)
+                    assert await pool.fetchval("SELECT status FROM operation_queue WHERE id=$1", op) == "running"
+                    release_gate.set()
+                    await asyncio.wait_for(releasing, 2)
                 async with asyncio.timeout(worker._POLL_INTERVAL + 4):
                     while True:
                         receipt = await pool.fetchrow(
-                            "SELECT status,done_items,finished_at FROM operation_queue WHERE id=$1",
+                            "SELECT status,done_items,finished_at,started_at,result FROM operation_queue WHERE id=$1",
                             op,
                         )
                         if receipt and receipt["finished_at"] is not None:
@@ -369,8 +443,33 @@ def test_quick_owner_health_submit_to_durable_receipt(monkeypatch, use_hint):
                 print(
                     f"hint={use_hint}: signed HTTP submit to observed durable health receipt {elapsed:.3f} s"
                 )
-                assert tuple(receipt)[:2] == ("done", 1)
-                assert probes == [account]
+                assert tuple(receipt)[:2] == ("done", len(expected))
+                assert sorted(probes) == sorted(expected)
+                if handoff:
+                    assert receipt["started_at"] == initial_attempt["started_at"]
+                    result = receipt["result"]
+                    if isinstance(result, str):
+                        result = json.loads(result)
+                    assert result["status_counts"]["alive_unchecked"] == 2
+                    assert result["checked"] == 2 and result["not_claimed"] == 0
+                    assert "ограничения не проверялись" in result["summary"]
+                    journal = await pool.fetch(
+                        "SELECT target,status,message FROM operation_log WHERE op_id=$1", op,
+                    )
+                    # Assert the exact two rows, including multiplicity, without
+                    # requiring the database's collation to order punctuation.
+                    assert sorted((r["target"], r["status"]) for r in journal) == [
+                        (f"synthetic-health-idle-free:{owner}", "ok"),
+                        (f"synthetic-health-idle:{owner}", "ok"),
+                    ]
+                    assert all("ограничения не проверялись" in r["message"] for r in journal)
+                    async with asyncio.timeout(3):
+                        while await pool.fetchval(
+                            "SELECT EXISTS(SELECT 1 FROM tg_accounts WHERE id=ANY($1::int[]) AND in_operation)",
+                            expected,
+                        ):
+                            await asyncio.sleep(0.01)
+                    assert all(aid not in worker._accounts_in_use for aid in expected)
                 assert (
                     await pool.fetchval(
                         "SELECT acc_status FROM tg_accounts WHERE id=$1",
@@ -383,16 +482,22 @@ def test_quick_owner_health_submit_to_durable_receipt(monkeypatch, use_hint):
                 # будильник на постановку — тот же обычный разбор, только сразу.
                 assert elapsed < worker._POLL_INTERVAL - 2
             finally:
+                resume_claim.set()
+                release_gate.set()
+                if releasing:
+                    await asyncio.gather(releasing, return_exceptions=True)
                 loop_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await loop_task
                 await asyncio.gather(
                     *list(worker._active_op_tasks), return_exceptions=True
                 )
+                if releasing is None and handoff:
+                    await worker.release_accounts([account])
                 await pool.execute(
                     "DELETE FROM operation_queue WHERE owner_id=$1", owner
                 )
-                await pool.execute("DELETE FROM tg_accounts WHERE id=$1", account)
+                await pool.execute("DELETE FROM tg_accounts WHERE id=ANY($1::int[])", expected)
                 await pool.execute("DELETE FROM platform_users WHERE user_id=$1", owner)
                 await pool.execute(
                     "DELETE FROM executor_lease WHERE worker_id=$1", worker._WORKER_ID
