@@ -25,7 +25,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from bot.callbacks import AgentAddrCb
 from bot.utils import agent_address_ui as ui
-from bot.utils.op_helpers import safe_answer
+from bot.utils.op_helpers import cancel_kb, safe_answer
 from services import agent_address as aa
 
 log = logging.getLogger(__name__)
@@ -125,7 +125,7 @@ async def cb_agree(callback: CallbackQuery, state: FSMContext) -> None:
     await state.set_state(AgentAddrFSM.wait_name)
     await _show(callback,
                 "Как вас представлять? Одной строкой: имя, запятая, чем занимаетесь.\n"
-                "Например: <i>Анна, маникюр на Подоле</i>", None)
+                "Например: <i>Анна, маникюр на Подоле</i>", cancel_kb())
 
 
 async def _free_slug(pool, base: str, owner_id: int) -> str:
@@ -149,7 +149,7 @@ async def got_name(message: Message, state: FSMContext, pool: asyncpg.Pool) -> N
     name, _, about = raw.partition(",")
     name, about = name.strip()[:60], about.strip()[:120]
     if len(name) < 2:
-        await message.answer("Напишите имя хотя бы из двух букв.")
+        await message.answer("Напишите имя хотя бы из двух букв.", reply_markup=cancel_kb())
         return
     slug = await _free_slug(pool, aa.suggest_slug(name, about), message.from_user.id)
     await state.update_data(aa_name=name, aa_about=about, aa_slug=slug)
@@ -175,17 +175,18 @@ async def cb_kind(callback: CallbackQuery, state: FSMContext) -> None:
 async def cb_slug(callback: CallbackQuery, state: FSMContext) -> None:
     await safe_answer(callback)
     await state.set_state(AgentAddrFSM.wait_slug)
-    await _show(callback, "Напишите имя адреса латиницей: 4–32 буквы, цифры или «_».", None)
+    await _show(callback, "Напишите имя адреса латиницей: 4–32 буквы, цифры или «_».", cancel_kb())
 
 
 @router.message(AgentAddrFSM.wait_slug, F.text)
 async def got_slug(message: Message, state: FSMContext, pool: asyncpg.Pool) -> None:
     ok, slug = aa.validate_slug(message.text or "")
     if not ok:
-        await message.answer(slug)
+        await message.answer(slug, reply_markup=cancel_kb())
         return
     if not await aa.slug_free(pool, slug, message.from_user.id):
-        await message.answer("Это имя или очень похожее уже занято. Попробуйте другое.")
+        await message.answer("Это имя или очень похожее уже занято. Попробуйте другое.",
+                             reply_markup=cancel_kb())
         return
     await state.update_data(aa_slug=slug)
     await state.set_state(None)
@@ -321,7 +322,7 @@ async def cb_prices(callback: CallbackQuery, callback_data: AgentAddrCb, state: 
         return
     await state.update_data(aa_prices_for=callback_data.item)
     await state.set_state(AgentAddrFSM.wait_prices)
-    await _show(callback, ui.PRICES_HINT, None)
+    await _show(callback, ui.PRICES_HINT, cancel_kb())
 
 
 @router.callback_query(AgentAddrCb.filter(F.action == "export"))
@@ -406,7 +407,8 @@ async def cb_self(callback: CallbackQuery, callback_data: AgentAddrCb, state: FS
     await state.set_state(AgentAddrFSM.wait_reply)
     await state.update_data(aa_reply_for=int(owned))
     await callback.message.answer("Напишите ответ посетителю. Он уйдёт от вашего имени, "
-                                  "подписанный вами, а не представителем.")
+                                  "подписанный вами, а не представителем.",
+                                  reply_markup=cancel_kb())
 
 
 @router.message(AgentAddrFSM.wait_reply, F.text)
@@ -416,7 +418,10 @@ async def got_reply(message: Message, state: FSMContext, pool: asyncpg.Pool,
     await state.clear()
     req = await aa.decide_request(pool, http, message.from_user.id, int(data.get("aa_reply_for") or 0),
                                   "self", reply_text=message.text or "")
-    await message.answer("Отправил посетителю." if req else "По этой заявке уже есть решение.")
+    kb = InlineKeyboardBuilder()
+    kb.button(text="🔗 Мои адреса", callback_data=AgentAddrCb(action="list"))
+    await message.answer("Отправил посетителю." if req else "По этой заявке уже есть решение.",
+                         reply_markup=kb.as_markup())
 
 
 # ── Боты-хозяева (администратор) ─────────────────────────────────────────────

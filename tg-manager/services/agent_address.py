@@ -741,9 +741,10 @@ async def delete_address(pool, owner_id: int, address_id: int) -> bool:
                 "RETURNING slug", int(address_id), int(owner_id))
             if not row:
                 return False
-            for t in ("agent_address_messages", "agent_address_chats",
-                      "agent_address_requests", "agent_address_reports"):
-                await conn.execute(f"DELETE FROM {t} WHERE address_id=$1", int(address_id))
+            await conn.execute("DELETE FROM agent_address_messages WHERE address_id=$1", int(address_id))
+            await conn.execute("DELETE FROM agent_address_chats WHERE address_id=$1", int(address_id))
+            await conn.execute("DELETE FROM agent_address_requests WHERE address_id=$1", int(address_id))
+            await conn.execute("DELETE FROM agent_address_reports WHERE address_id=$1", int(address_id))
             await conn.execute(
                 "UPDATE agent_address_consents SET withdrawn_at=NOW() "
                 "WHERE address_id=$1 AND withdrawn_at IS NULL", int(address_id))
@@ -816,11 +817,14 @@ async def _bind(pool, bot_id: int, chat_id: int, address_id: int) -> None:
 
 async def forget_visitor(pool, bot_id: int, chat_id: int) -> None:
     """Посетитель стирает свои данные у адресов этого бота."""
-    for t in ("agent_address_messages", "agent_address_requests"):
-        await pool.execute(
-            f"DELETE FROM {t} WHERE chat_id=$1 AND address_id IN "
-            "(SELECT address_id FROM agent_address_chats WHERE bot_id=$2 AND chat_id=$1)",
-            int(chat_id), int(bot_id))
+    await pool.execute(
+        "DELETE FROM agent_address_messages WHERE chat_id=$1 AND address_id IN "
+        "(SELECT address_id FROM agent_address_chats WHERE bot_id=$2 AND chat_id=$1)",
+        int(chat_id), int(bot_id))
+    await pool.execute(
+        "DELETE FROM agent_address_requests WHERE chat_id=$1 AND address_id IN "
+        "(SELECT address_id FROM agent_address_chats WHERE bot_id=$2 AND chat_id=$1)",
+        int(chat_id), int(bot_id))
     await pool.execute("DELETE FROM agent_address_chats WHERE bot_id=$1 AND chat_id=$2",
                        int(bot_id), int(chat_id))
 
