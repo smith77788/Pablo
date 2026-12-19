@@ -175,7 +175,7 @@ async def start_team_invite(message: Message, command: CommandObject,
     try:
         who = html.escape(name or f"ID {u.id}")
         await message.bot.send_message(
-            res["owner_id"], f"👥 {who} вступил(а) в команду продаж: <b>{role}</b>. "
+            res["owner_id"], f"👥 {who} теперь в команде продаж: <b>{role}</b>. "
                              "Состав команды — /team", parse_mode="HTML")
     except Exception:
         log.info("sales_team: владелец %s не получил уведомление о вступлении", res["owner_id"])
