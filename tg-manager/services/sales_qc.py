@@ -24,7 +24,7 @@ import re
 
 log = logging.getLogger(__name__)
 
-REVIEW_LIMIT = 15          # диалогов на ИИ за сутки на владельца
+REVIEW_LIMIT = 10          # диалогов на ИИ за сутки на владельца (экономия токенов)
 OWNERS_PER_SWEEP = 3       # владельцев за один проход пульта (раз в 5 минут)
 QUIET_HOURS = 2            # диалог закончился: клиент молчит столько часов
 WINDOW_HOURS = 36          # и писал не раньше этого
@@ -80,12 +80,12 @@ def signals(history, *, fallback: str = "", open_order: bool = False) -> list[st
     return out
 
 
-def transcript(history, limit: int = 30) -> str:
+def transcript(history, limit: int = 16) -> str:
     """Переписка для модели: последние реплики, клиент/бот. ЧИСТАЯ."""
     lines = []
     for t in _history(history)[-limit:]:
         who = "Клиент" if t.get("role") == "user" else "Бот"
-        lines.append(f"{who}: {str(t['content'])[:500]}")
+        lines.append(f"{who}: {str(t['content'])[:300]}")
     return "\n".join(lines)
 
 
