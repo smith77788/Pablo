@@ -89,7 +89,9 @@ function mountModuleLayout(key, controls, container, activeView, revisit) {
   async function read() {
     if (!current() || busy) return;
     busy = true;
-    toggle.disabled = readAgain.disabled = true;
+    toggle.disabled = true;
+    readAgain.setAttribute('aria-disabled', 'true');
+    let returnFocus = false;
     info('Читаем сохранённую раскладку…');
     try {
       const data = await api(path, options());
@@ -101,6 +103,7 @@ function mountModuleLayout(key, controls, container, activeView, revisit) {
       panel.remove();
       show(toggle, true);
       toggle.setAttribute('aria-expanded', 'false');
+      returnFocus = document.activeElement === readAgain;
       show(readAgain, false);
       apply(saved.blocks);
       info('');
@@ -111,8 +114,9 @@ function mountModuleLayout(key, controls, container, activeView, revisit) {
     } finally {
       busy = false;
       if (current()) {
-        readAgain.disabled = false;
+        readAgain.removeAttribute('aria-disabled');
         toggle.disabled = !saved || uncertain;
+        if (returnFocus) toggle.focus();
       }
     }
   }
