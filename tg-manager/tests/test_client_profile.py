@@ -72,7 +72,11 @@ def _sent(monkeypatch):
         sent.append((chat_id, text, reply_markup))
         return True, None
 
+    async def allows(pool, bot_id):
+        return True
+
     monkeypatch.setattr(bot_api, "send_message", send)
+    monkeypatch.setattr(cp, "bot_allows", allows)
     monkeypatch.setenv("CLIENT_PROFILE_ENABLED", "1")
     return sent
 
@@ -123,3 +127,32 @@ def test_only_the_presser_acts_for_themselves():
     i = src.index("_cprof.on_button(")
     block = src[src.rindex('startswith("cp:")', 0, i):i]
     assert 'cbq.get("from")' in block and "int(_cbchat) == int(_cp_uid)" in block
+
+
+def test_owner_switch_is_required(monkeypatch):
+    from services import bot_sales_persona
+    monkeypatch.setenv("CLIENT_PROFILE_ENABLED", "1")
+
+    async def persona(pool, bot_id):
+        return {"id": 1, "client_profile_enabled": False}
+
+    monkeypatch.setattr(bot_sales_persona, "get_persona_for_bot", persona)
+    assert asyncio.run(cp.on_message(_Pool(), None, "t", 1, 2, 100, "/profile")) is False
+
+
+def test_offer_after_deal_once_with_button(monkeypatch):
+    sent = _sent(monkeypatch)
+
+    class Pool:
+        def __init__(self, claimed):
+            self.claimed = claimed
+
+        async def fetchval(self, q, *a):
+            assert "offered_at IS NULL" in q and "data = '{}'::jsonb" in q
+            return self.claimed
+
+    assert asyncio.run(cp.offer_after_deal(Pool(1), None, "t", 1, 100)) is True
+    (_, text, kb), = sent
+    assert kb["inline_keyboard"][0][0]["callback_data"] == "cp:edit" and "один раз" in text
+    assert asyncio.run(cp.offer_after_deal(Pool(None), None, "t", 1, 100)) is False
+    assert len(sent) == 1
