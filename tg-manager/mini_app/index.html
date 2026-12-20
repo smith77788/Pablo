@@ -14379,7 +14379,7 @@ function _opDetControlsHtml(o) {
   const b = [];
   const sched = o.scheduled_for && new Date(o.scheduled_for) > new Date();
   if (lc === 'waiting') {
-    if (sched) b.push(`<button class="btn btn-p" onclick="opDetAct('run_now',${id})" style="flex:1 1 auto">▶ Запустить сейчас</button>`);
+    if (sched) b.push(`<button class="btn btn-p" onclick="opDetAct('run_now',${id},${OPDET_RUN})" style="flex:1 1 auto">▶ Запустить сейчас</button>`);
     b.push(`<button class="btn btn-s" onclick="opDetAct('pause',${id})" style="flex:1 1 auto">⏸ Приостановить</button>`);
     b.push(`<button class="btn btn-r" onclick="opDetAct('cancel',${id})" style="flex:1 1 auto">✕ Отменить</button>`);
   } else if (lc === 'running') {
@@ -14440,7 +14440,7 @@ function _opDetExecutorsHtml(o) {
 let OPDET_STOP = null, OPDET_OK_AT = 0, OPDET_RUN = 0;
 // Экран операции (screens/op_detail_kit.js): вкладка, текущая операция, меню.
 let OPDET_TAB = 'overview', OPDET_TAB_OP = null, OPDET_SCREEN = null, OPDET_MENU = null,
-    _odkSideRows = null, _odkSideAt = 0;
+    OPDET_RUN_SCOPE = null, _odkSideRows = null, _odkSideAt = 0;
 function _opDetailCurrent(run) { return run === OPDET_RUN && STACK.at(-1) === 's-opdetail'; }
 function _opJournalRetained(run, panel) {
   // Requests started from this journal may finish under a child screen.
@@ -14568,6 +14568,7 @@ async function openOpDetail(opId) {
     if (!_opDetailCurrent(run)) return;
     if (!o || String(o.operation_id ?? o.id) !== String(opId)) { txt('opdetBody',empty('⚙️','Операция не найдена')); return; }
     o.id = String(o.operation_id ?? o.id);
+    OPDET_RUN_SCOPE = {scope,run};
     // Tabs and their badges consume these same journal rows.
     if (o.targets && !_opDetProgressStates(o.targets)) o.targets = {...o.targets, states: null};
     // Заголовок — что это за операция, а не только её номер.
