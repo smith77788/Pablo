@@ -31,7 +31,7 @@ function mountModuleLayout(key, controls, container, activeView, revisit) {
   status.className = 'muted';
   status.setAttribute('role', 'status');
   const panel = document.createElement('div');
-  const toggle = button('Настроить страницу', () => {
+  const toggle = mlButton('Настроить страницу', () => {
     if (!current()) return revisit();
     if (!saved || busy) return;
     draft = saved.blocks.slice();
@@ -39,13 +39,13 @@ function mountModuleLayout(key, controls, container, activeView, revisit) {
     draw('');
     panel.querySelector('button:not([disabled])')?.focus();
   });
-  const readAgain = button('Проверить сохранённое', read);
+  const readAgain = mlButton('Проверить сохранённое', read);
   controls.append(toggle, readAgain, status);
   toggle.disabled = true;
-  show(readAgain, false);
+  mlSetVisible(readAgain, false);
   toggle.setAttribute('aria-expanded', 'false');
 
-  function button(label, click, id) {
+  function mlButton(label, click, id) {
     const el = document.createElement('button');
     el.type = 'button';
     el.className = 'btn btn-s';
@@ -60,49 +60,53 @@ function mountModuleLayout(key, controls, container, activeView, revisit) {
 
   // Button styles explicitly set display, so an HTML hidden attribute alone
   // does not hide .btn on all current browsers.
-  function show(el, visible) {
+  function mlSetVisible(el, visible) {
     el.hidden = !visible;
     el.style.display = visible ? '' : 'none';
   }
 
-  function valid(data) {
+  function mlValidLayout(data) {
     return Number.isSafeInteger(data?.revision) && data.revision >= 0 && Array.isArray(data.blocks) &&
       data.blocks.every(id => typeof id === 'string' && nodes.has(id)) && new Set(data.blocks).size === data.blocks.length;
   }
 
-  function apply(order) {
+  function mlApplyLayout(order) {
     const visible = new Set(order);
-    for (const [id, node] of nodes) show(node, visible.has(id));
+    for (const [id, node] of nodes) mlSetVisible(node, visible.has(id));
     for (const id of order) container.append(nodes.get(id));
   }
 
   async function read() {
     if (!current() || busy) return;
     busy = true;
-    toggle.disabled = readAgain.disabled = true;
+    toggle.disabled = true;
+    readAgain.setAttribute('aria-disabled', 'true');
+    let returnFocus = false;
     info('Читаем сохранённую раскладку…');
     try {
       const data = await api(path, options());
       if (!current()) return;
-      if (!valid(data)) throw Error();
+      if (!mlValidLayout(data)) throw Error();
       saved = data;
       uncertain = false;
       draft = null;
       panel.remove();
-      show(toggle, true);
+      mlSetVisible(toggle, true);
       toggle.setAttribute('aria-expanded', 'false');
-      show(readAgain, false);
-      apply(saved.blocks);
+      returnFocus = document.activeElement === readAgain;
+      mlSetVisible(readAgain, false);
+      mlApplyLayout(saved.blocks);
       info('');
     } catch (_) {
       if (!current()) return;
-      show(readAgain, true);
+      mlSetVisible(readAgain, true);
       info('Не удалось проверить раскладку. Обновите её перед изменением.');
     } finally {
       busy = false;
       if (current()) {
-        readAgain.disabled = false;
+        readAgain.removeAttribute('aria-disabled');
         toggle.disabled = !saved || uncertain;
+        if (returnFocus) toggle.focus();
       }
     }
   }
@@ -115,7 +119,7 @@ function mountModuleLayout(key, controls, container, activeView, revisit) {
     draw(focus);
   }
 
-  function row(id, index) {
+  function mlBlockRow(id, index) {
     const entry = document.createElement('div');
     entry.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0';
     const name = document.createElement('span');
@@ -123,7 +127,7 @@ function mountModuleLayout(key, controls, container, activeView, revisit) {
     name.style.cssText = 'flex:1 1 110px;overflow-wrap:anywhere';
     entry.append(name);
     const control = (caption, action, suffix) => {
-      const b = button(caption, action, id + ':' + suffix);
+      const b = mlButton(caption, action, id + ':' + suffix);
       b.setAttribute('aria-label', caption + ': ' + catalog[id]);
       b.disabled = busy || uncertain;
       entry.append(b);
@@ -151,7 +155,7 @@ function mountModuleLayout(key, controls, container, activeView, revisit) {
 
   function draw(focus) {
     if (!current() || !draft) return;
-    show(toggle, false);
+    mlSetVisible(toggle, false);
     toggle.setAttribute('aria-expanded', 'true');
     panel.replaceChildren();
     panel.className = 'card';
@@ -159,21 +163,21 @@ function mountModuleLayout(key, controls, container, activeView, revisit) {
     const title = document.createElement('b');
     title.textContent = 'Блоки страницы · предпросмотр ниже';
     panel.append(title);
-    draft.forEach((id, i) => panel.append(row(id, i)));
+    draft.forEach((id, i) => panel.append(mlBlockRow(id, i)));
     const available = Object.keys(catalog).filter(id => !draft.includes(id));
     if (available.length) {
       const label = document.createElement('p');
       label.textContent = 'Доступные блоки';
-      panel.append(label, ...available.map(id => row(id, -1)));
+      panel.append(label, ...available.map(id => mlBlockRow(id, -1)));
     }
-    const save = button('Сохранить', () => write(draft.slice()));
-    const reset = button('Сбросить', () => write(null));
-    const cancel = button('Отмена', () => {
+    const save = mlButton('Сохранить', () => write(draft.slice()));
+    const reset = mlButton('Сбросить', () => write(null));
+    const cancel = mlButton('Отмена', () => {
       if (!current() || busy) return;
-      apply(saved.blocks);
+      mlApplyLayout(saved.blocks);
       draft = null;
       panel.remove();
-      show(toggle, true);
+      mlSetVisible(toggle, true);
       toggle.setAttribute('aria-expanded', 'false');
       toggle.focus();
     });
@@ -181,7 +185,7 @@ function mountModuleLayout(key, controls, container, activeView, revisit) {
     cancel.disabled = busy;
     for (const b of [save, reset, cancel]) b.style.margin = '4px';
     panel.append(save, reset, cancel);
-    apply(draft);
+    mlApplyLayout(draft);
     if (focus) {
       const all = [...panel.querySelectorAll('[data-layout-focus]:not([disabled])')];
       (all.find(el => el.dataset.layoutFocus === focus) ||
@@ -201,20 +205,20 @@ function mountModuleLayout(key, controls, container, activeView, revisit) {
         body: JSON.stringify({revision, blocks}),
       });
       if (!current()) return;
-      if (!valid(data) || data.revision !== revision + 1 ||
+      if (!mlValidLayout(data) || data.revision !== revision + 1 ||
           (blocks && JSON.stringify(data.blocks) !== JSON.stringify(blocks))) throw Error();
       saved = data;
-      apply(data.blocks);
+      mlApplyLayout(data.blocks);
       draft = null;
       panel.remove();
-      show(toggle, true);
+      mlSetVisible(toggle, true);
       toggle.setAttribute('aria-expanded', 'false');
       toggle.focus();
       info(blocks ? 'Раскладка сохранена' : 'Исходная раскладка восстановлена');
     } catch (failure) {
       if (!current()) return;
       uncertain = true;
-      show(readAgain, true);
+      mlSetVisible(readAgain, true);
       info(failure?.status === 409 ? 'Раскладка изменилась в другом окне. Проверьте сохранённое.' :
         'Сохранение не подтверждено. Сначала проверьте сохранённое.');
     } finally {

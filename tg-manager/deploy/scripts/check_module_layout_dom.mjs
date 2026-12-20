@@ -15,8 +15,10 @@ try {
     'from services.miniapp_lazy import build_dir; import sys; build_dir("mini_app", sys.argv[1])',output]);
   browser = await (await chromiumOf()).launch(LAUNCH);
   for (const width of [320,390]) {
-    for (const mode of ['save','conflict','refused','wrong-receipt','retired']) {
+    for (const mode of ['save','conflict','conflict-focus-moved','refused','wrong-receipt','retired']) {
       let saved = {revision:0,blocks:[...defs]}, reads = 0, writes = [], otherWrites = [];
+      let releaseRead;
+      const gate = new Promise(resolve => { releaseRead = resolve; });
       const page = await browser.newPage({viewport:{width,height:750},isMobile:true,hasTouch:true,serviceWorkers:'block'});
       page.setDefaultTimeout(6500);
       const errors = [];
@@ -37,11 +39,15 @@ try {
         if (u.hostname !== 'layout.invalid') return r.abort();
         if (p.endsWith('/telegram-web-app.js')) return r.fulfill({contentType:'application/javascript',body:''});
         if (p === routePath) {
-          if (req.method() === 'GET') { reads++; return r.fulfill({json:saved}); }
+          if (req.method() === 'GET') {
+            reads++;
+            if (mode === 'conflict-focus-moved' && reads > 1) await gate;
+            return r.fulfill({json:saved});
+          }
           assert.equal(req.method(),'PUT');
           const body = req.postDataJSON();
           writes.push(body);
-          if (mode === 'conflict') return r.fulfill({status:409,json:{error:'Раскладка изменилась'}});
+          if (mode.startsWith('conflict')) return r.fulfill({status:409,json:{error:'Раскладка изменилась'}});
           if (mode === 'refused') return r.fulfill({status:403,json:{error:'Доступ закрыт',need_pin:true}});
           if (mode === 'wrong-receipt') return r.fulfill({json:{revision:1,blocks:['top']}});
           assert.equal(body.revision,saved.revision);
@@ -102,11 +108,21 @@ try {
         assert.equal(writes.length,0,'retired editor cannot write');
       } else {
         await editor.getByRole('button',{name:'Сохранить',exact:true}).click();
-        if (mode === 'conflict') {
+        if (mode.startsWith('conflict')) {
           await editor.getByRole('status').getByText(/другом окне/).waitFor();
           assert.equal(writes.length,1);
-          await editor.getByRole('button',{name:'Проверить сохранённое'}).click();
+          const retry = editor.getByRole('button',{name:'Проверить сохранённое'});
+          await retry.focus();
+          await retry.press('Enter');
+          if (mode === 'conflict-focus-moved') {
+            await retry.getAttribute('aria-disabled').then(x => assert.equal(x, 'true'));
+            await analytics.focus();
+            releaseRead();
+          }
           await edit.waitFor();
+          const expectedFocus = mode === 'conflict-focus-moved' ? analytics : edit;
+          assert.equal(await expectedFocus.evaluate(el => document.activeElement === el), true,
+            'explicit readback must return keyboard focus to the editor trigger');
           assert.deepEqual(await shown(),defs);
         } else if (mode === 'refused' || mode === 'wrong-receipt') {
           await editor.getByRole('status').getByText(/Сохранение не подтверждено/).waitFor();
