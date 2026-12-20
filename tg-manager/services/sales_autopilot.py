@@ -82,6 +82,8 @@ async def state(pool, owner_id: int) -> dict:
         out["agreed"] = 0
     rep = await pact_reputation.safe_for_owner(pool, int(owner_id)) or {}
     out["word"] = rep.get("line")
+    out["word_kept"], out["word_closed"] = rep.get("kept"), rep.get("closed")
+    out["word_shown"] = bool(rep.get("shown"))
     out["word_need"] = (None if rep.get("shown") else
                         f"Появится после {pact_reputation.MIN_CLOSED} закрытых договорённостей")
     out["addresses"] = await _addresses(pool, int(owner_id))
