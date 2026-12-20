@@ -1704,6 +1704,12 @@ async function spHome(arg) {
 // из его настроек. act: 'next' — сохранить текущий шаг и идти дальше.
 async function spWiz(step, act) {
   const w = (_spCurrent && _spCurrent._wiz) || { pid: 0 };
+  // Запуск из карты спроса: товар и цена, которые ищут в городе, — сразу в прайс.
+  if (act && act.indexOf('seed:') === 0) {
+    const [, ph, pc] = act.split(':');
+    w.seed = decodeURIComponent(ph) + (+pc ? ' — ' + Math.round(+pc / 100) : ' — ');
+    w.pid = 0; _spCurrent = { _wiz: w }; act = '';
+  }
   const titles = ['Имя и бот', 'О бизнесе', 'Прайс', 'Доставка и оплата', 'Кто принимает заказы', 'Проверка'];
   const val = id => ((document.getElementById(id) || {}).value || '').trim();
   if (act === 'next') {
@@ -1814,6 +1820,7 @@ async function spWiz(step, act) {
   } else if (step === 2) {
     h += hint('Вставьте прайс: по одному товару в строке, цена в конце. ' +
       'Можно скопировать из таблицы или заметок.') + ta('wzPrice', 'Капучино — 70\nЛатте 75\nЗерно 250 г: 320', 8);
+    if (w.seed) setTimeout(() => { const t = document.getElementById('wzPrice'); if (t && !t.value) t.value = w.seed; });
   } else if (step === 3) {
     h += hint('Способы доставки, по одному в строке: название, цена (0 — бесплатно), срок.') +
       ta('wzDel', 'Самовывоз — 0\nКурьер — 50 — 30-60 минут\nНовая Почта — 70 — 1-2 дня', 4) +
@@ -2013,8 +2020,10 @@ async function spMarket(act) {
       (g.price_cents ? ' · обычно готовы платить ' + money(g.price_cents) : '') + '</div>' +
       '<div class="ui-alert-detail">' + (g.you_sell ? '✅ У вас это есть в прайсе.'
         : (g.sellers || []).length ? 'Продают: ' + g.sellers.map(x => esc(x.shop) + (x.bot ? ' (@' + esc(x.bot) + ')' : '')).join(', ')
-        : '💡 Это пока не продаёт никто из участников. Добавьте в прайс, если можете.') +
-      '</div></div></div>').join('');
+        : '💡 Это пока не продаёт никто из участников.') + '</div>' +
+      (g.you_sell ? '' : '<button class="ui-btn" onclick="spWiz(0,\'seed:' + encodeURIComponent(g.phrase) + ':' +
+        (g.price_cents || 0) + '\')">🚀 Запустить точку под этот спрос</button>') +
+      '</div></div>').join('');
     body.innerHTML = h + '<div style="height:20px"></div>';
   } catch (e) {
     body.innerHTML = errHtml(errRu(e, 'Ошибка'), 'spMarket(\'re\')');
