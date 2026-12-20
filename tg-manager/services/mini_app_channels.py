@@ -66,6 +66,7 @@ def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты каналов и групп на приложении мини-аппа."""
     from services import operation_bus as _obus
     from services import postbot as _postbot
+    from services import post_format as _post_format
     from services.mini_app_api import (
         _CHANNEL_IS_GROUP_SQL, _CHANNELS_ONE_ROW_SQL, _INTERNAL_ERROR,
         _cached_user, _channel_filter_sql, _err, _get_uid, _json_resp,
@@ -1145,6 +1146,12 @@ def setup_routes(app: web.Application, pool) -> None:
                     return _err("Неверный формат: укажите @PostBot и один код публикации", 400)
                 if len(text) > 4096:
                     return _err("Слишком длинный текст (макс. 4096)", 400)
+                # Разметку владельца — в безопасный HTML Telegram (жирный,
+                # курсив, ссылки, цитата, спойлер). Ссылку на PostBot НЕ трогаем:
+                # это команда-ссылка, а не текст поста. Спинтакс {A|B} переживает
+                # перевод — фигурные скобки форматтер не трогает.
+                if not _postbot.parse_reference(text):
+                    text = _post_format.to_telegram_html(text)
                 # ОДНА операция на все каналы, а не по одной на канал. Цикл
                 # submit плодил десятки «Массовая публикация в канал» в
                 # диспетчере: у каждой свой предохранитель и пейсинг, общий
