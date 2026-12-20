@@ -121,7 +121,10 @@ def _review_lines(p: dict) -> list[str]:
         c = p["publication"]
         schedule = f"на {c['schedule_days']} дн. вперёд" if c["schedule_days"] else "без отложенного расписания"
         ai = f"ИИ: {c['ai_share']}%" if c["has_templates"] else "Без заготовок используется ИИ"
-        lines.append(f"Посты: {schedule} · {ai}")
+        if not c["has_templates"] and c["ai_share"] == 0:
+            lines.append("Новые посты не формируются: ИИ отключён, заготовок нет.")
+        else:
+            lines.append(f"Посты: {schedule} · {ai}")
     return lines
 
 
