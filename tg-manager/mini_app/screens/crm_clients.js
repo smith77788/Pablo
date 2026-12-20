@@ -257,7 +257,7 @@ function crmAct(op, a, b) {
       if (!live()) return;
       state.deal = {crm: d.crm || null, activity: d.activity || [], history: d.history || [],
         promises: d.promises || [], wishes: d.wishes || [], economics: d.economics || null, currency: d.currency_default || null,
-        pacts: d.pacts || [], pactSend: !!d.pact_send,
+        pacts: d.pacts || [], pactSend: !!d.pact_send, profile: d.shared_profile || null,
         fromChat: d.from_chat || null};
     } catch (e) {
       if (!live()) return;
@@ -343,6 +343,7 @@ function crmAct(op, a, b) {
       .sort((x, y) => when(y) - when(x)).slice(0, 10);
     return `${chatHtml(deal.fromChat)}
       <div id="crmNextStep" style="margin:12px 0 4px"> <button type="button" class="btn btn-s" style="width:100%;min-height:44px" onclick="crmAct('next',this)">✨ Что сделать дальше</button> </div>
+      ${profileHtml(deal.profile)}
       ${pactsHtml(deal.pacts || [], deal.pactSend)}
       ${promisesHtml(deal.promises || [])}
       ${wishesHtml(deal.wishes || [])}
@@ -366,6 +367,14 @@ function crmAct(op, a, b) {
   // Договорённости (services/deal_pacts): фраза из чата → условия с цитатой.
   // «Зафиксировать» делает из неё обещания с напоминаниями; «Отправить
   // клиенту» — кнопки «Верно / Не так» от бота, только если включено.
+  // Профиль, который клиент сам открыл этому бизнесу (services/client_profile).
+  function profileHtml(pr) {
+    if (!pr || !(pr.fields || []).length) return '';
+    return `<h3 style="margin:14px 0 6px;font-size:var(--fs-lg)">Профиль клиента</h3>
+      <div class="hint" style="margin:0 0 6px">Клиент открыл его вам сам и может закрыть в любой момент.</div>` +
+      pr.fields.map(f => `<div><span class="hint">${esc(f.label)}:</span> ${esc(f.value)}</div>`).join('');
+  }
+
   function pactsHtml(list, canSend) {
     if (!list.length) return '';
     const ST = {proposed: 'Похоже, договорились', confirmed: 'Зафиксировано', sent: 'Ждёт подтверждения клиента',

@@ -1757,6 +1757,19 @@ def setup_routes(app: web.Application, pool) -> None:
             except Exception:
                 log.warning("uch_crm_get: договорённости недоступны", exc_info=True)
                 out['pacts'] = []
+            # Профиль, который клиент сам открыл этому бизнесу (services/client_profile).
+            try:
+                from services import client_profile
+                out['shared_profile'] = None
+                if client_profile.enabled():
+                    tg = await pool.fetchval(
+                        "SELECT telegram_user_id FROM unified_contacts WHERE id = $1::uuid AND owner_id = $2",
+                        str(cid), int(uid))
+                    if tg:
+                        out['shared_profile'] = await client_profile.shared_with(pool, uid, int(tg)) or None
+            except Exception:
+                log.warning("uch_crm_get: профиль клиента недоступен", exc_info=True)
+                out['shared_profile'] = None
             # Убыточный клиент: строка в карточке, только когда он в минусе
             # и владелец задал цену минуты (services/crm_client_cost).
             try:
