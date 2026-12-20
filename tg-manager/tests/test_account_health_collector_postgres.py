@@ -175,3 +175,39 @@ async def test_unverified_restriction_probe_preserves_old_hold_and_lease_denial_
             assert saved["deferred"] is True
     finally:
         await conn.close()
+
+async def test_collector_preserves_explicit_zero_trust_in_score_and_state(monkeypatch):
+    import asyncpg
+
+    conn = await asyncpg.connect(DSN, command_timeout=10)
+    try:
+        async with rows_rolled_back(conn):
+            zero, neutral, full = [await insert_account(conn, A, i) for i in range(81, 84)]
+            await conn.executemany(
+                "UPDATE tg_accounts SET trust_score=$1, added_at=NOW()-INTERVAL '33 days' WHERE id=$2",
+                [(0.0, zero), (0.35, neutral), (1.0, full)],
+            )
+            for account in (zero, neutral, full):
+                await conn.execute("""
+                    INSERT INTO operation_audit(owner_id,account_id,action,result)
+                    SELECT $1,$2,'synthetic','success' FROM generate_series(1,100)
+                """, A, account)
+            monkeypatch.setattr(account_health, "_health_cache", {})
+            await one_tick(conn, monkeypatch)
+            expected = {
+                zero: (0.0, 80.0, "raw"),
+                neutral: (0.35, 90.5, "ready"),
+                full: (1.0, 100.0, "veteran"),
+            }
+            saved = await conn.fetch("""
+                SELECT account_id, trust_score, health_score, warmup_state
+                FROM account_health_history WHERE owner_id=$1
+            """, A)
+            assert {r["account_id"]: (float(r["trust_score"]), float(r["health_score"]),
+                                     r["warmup_state"]) for r in saved} == expected
+            assert {ident: (item.health_score, item.warmup_state.value)
+                    for ident, item in account_health._health_cache.items()} == {
+                        ident: (score, state) for ident, (_, score, state) in expected.items()
+                    }
+    finally:
+        await conn.close()
