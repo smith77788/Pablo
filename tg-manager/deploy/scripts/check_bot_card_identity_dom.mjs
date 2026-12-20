@@ -168,7 +168,7 @@ for(const width of [320,390]){
       await p.evaluate(id=>openAccount(id),id);
       const resources=p.locator('#acd-body summary').filter({hasText:'Ресурсы аккаунта'});
       if(!(await resources.evaluate(e=>e.parentElement.open)))await resources.click();
-      await p.locator('#acd-body button[onclick="openAccountBots('+id+')"]').click();
+      await p.locator('#acd-body').getByRole('button',{name:/Боты$/}).click();
       return next();
     };
     await p.evaluate(()=>{
