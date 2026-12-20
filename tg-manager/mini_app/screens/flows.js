@@ -46,8 +46,8 @@ async function loadFlows() {
   box.innerHTML = intro + '<div class="lst">' + items.map(f =>
     `<div class="li tap" role="button" tabindex="0" onclick="openFlowEditor(${Number(f.id)})">
        <div class="row-body"><div class="row-name">${esc(f.name || 'Цепочка')}</div>
-         <div class="li-sub wrap">${f.is_active ? '🟢 Включена' : '⚪️ Выключена'} · узлов: ${Number(f.nodes)}` +
-         `${f.triggers.length ? ' · ' + esc(f.triggers.join(', ')) : ''}` +
+         <div class="li-sub wrap">${f.is_active ? '🟢 Включена' : '⚪️ Выключена'} · узлов: ${Number(f.nodes) || 0}` +
+         `${(f.triggers || []).length ? ' · ' + esc(f.triggers.join(', ')) : ''}` +
          `${f.last_status ? ' · последний запуск ' + (st[f.last_status] || '') : ''}</div>
          ${f.last_status === 'failed' && f.last_error ? `<div class="li-sub wrap" style="color:var(--red)">${esc(f.last_error)}</div>` : ''}</div>
        <span class="chev">›</span></div>`).join('') + '</div>';
@@ -63,7 +63,7 @@ async function flwNewSheet() {
   let cat;
   try { cat = await _flwCatalog(); } catch (e) { toast('⚠️ ' + errRu(e)); return; }
   const rows = [{key: '', label: 'Пустая цепочка'}].concat(cat.templates || []).map(t =>
-    `<div class="li tap" role="button" tabindex="0" onclick="flwCreate('${esc(t.key)}')">
+    `<div class="li tap" role="button" tabindex="0" onclick="flwCreate('${escJs(t.key)}')">
        <div class="row-body"><div class="row-name">${t.key ? '📋 ' : '➕ '}${esc(t.label)}</div></div>
        <span class="chev">›</span></div>`).join('');
   _flwSheet('Новая цепочка', '<div class="lst">' + rows + '</div>');
@@ -95,7 +95,7 @@ function _flwCss() {
 .flw-edges{position:absolute;left:0;top:0;width:1px;height:1px;overflow:visible;pointer-events:none}
 .flw-edges path.e{fill:none;stroke-width:2.2}
 .flw-edges path.h{fill:none;stroke:transparent;stroke-width:16;pointer-events:stroke;cursor:pointer}
-.flw-edges text{font-size:11px;fill:var(--hint)}
+.flw-edges text{font-size:var(--fs-xs);fill:var(--hint)}
 .flw-node{position:absolute;width:170px;height:64px;border-radius:12px;background:var(--bg2);
   border:1.5px solid var(--sep);box-shadow:0 2px 8px rgba(0,0,0,.12);user-select:none;cursor:grab}
 .flw-node.sel{border-color:var(--accent,#2ea6ff)}
@@ -103,19 +103,19 @@ function _flwCss() {
 .flw-node.ok{border-color:var(--green);box-shadow:0 0 0 2px rgba(52,199,89,.35)}
 .flw-node.err{border-color:var(--red);box-shadow:0 0 0 2px rgba(255,59,48,.35)}
 .flw-node.wait{border-color:#f5a623;box-shadow:0 0 0 2px rgba(245,166,35,.35)}
-.flw-node .t{padding:8px 10px 0;font-size:13px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.flw-node .s{padding:2px 10px;font-size:11px;color:var(--hint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.flw-node .t{padding:8px 10px 0;font-size:var(--fs-md);font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.flw-node .s{padding:2px 10px;font-size:var(--fs-xs);color:var(--hint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .flw-in,.flw-out{position:absolute;width:16px;height:16px;border-radius:50%;background:var(--bg);border:2px solid var(--hint)}
 .flw-in{left:-9px;top:23px}
 .flw-out{right:-9px;cursor:crosshair}
 .flw-out.on{background:var(--accent,#2ea6ff);border-color:var(--accent,#2ea6ff)}
-.flw-out i{position:absolute;left:18px;top:-1px;font-style:normal;font-size:10px;color:var(--hint);white-space:nowrap}
+.flw-out i{position:absolute;left:18px;top:-1px;font-style:normal;font-size:var(--fs-xs);color:var(--hint);white-space:nowrap}
 .flw-sheet{position:fixed;inset:0;z-index:9000;display:flex;align-items:flex-end;justify-content:center;background:rgba(0,0,0,.5)}
 .flw-sheet>div{background:var(--bg2);border-radius:20px 20px 0 0;width:100%;max-width:520px;max-height:86vh;overflow:auto;
   padding:16px 16px calc(16px + var(--safe-b,0px))}
 .flw-sheet h3{margin:0 0 6px;font-size:17px}
-.flw-chip{display:inline-block;margin:0 6px 6px 0;padding:4px 9px;border-radius:12px;background:var(--bg);border:1px solid var(--sep);font-size:12px;cursor:pointer}
-.flw-pre{white-space:pre-wrap;word-break:break-word;font-size:12px;background:var(--bg);border-radius:8px;padding:8px;max-height:180px;overflow:auto}
+.flw-chip{display:inline-block;margin:0 6px 6px 0;padding:4px 9px;border-radius:12px;background:var(--bg);border:1px solid var(--sep);font-size:var(--fs-sm);cursor:pointer}
+.flw-pre{white-space:pre-wrap;word-break:break-word;font-size:var(--fs-sm);background:var(--bg);border-radius:8px;padding:8px;max-height:180px;overflow:auto}
 `;
   document.head.appendChild(st);
 }
@@ -399,7 +399,7 @@ function flwPalette() {
   const S = _flwState(), cat = S.cat;
   const html = (cat.groups || []).map(g => `<div class="sec">${esc(g.title)}</div><div class="lst">` +
     cat.nodes.filter(n => n.group === g.key).map(n =>
-      `<div class="li tap" role="button" tabindex="0" onclick="flwAddNode('${esc(n.type)}')">
+      `<div class="li tap" role="button" tabindex="0" onclick="flwAddNode('${escJs(n.type)}')">
          <div class="row-body"><div class="row-name">${esc(n.ico)} ${esc(n.label)}</div>
          <div class="li-sub wrap">${esc(n.desc || '')}</div></div></div>`).join('') + '</div>').join('');
   _flwSheet('Добавить узел', (S.link ? '<div class="flw-note">Новый узел сразу будет связан с выбранным выходом.</div>' : '') + html);
@@ -455,7 +455,7 @@ function flwNodeSheet(id) {
     const vis = _flwVisible(f, p) ? '' : ' style="display:none"';
     let input;
     if (f.kind === 'select') {
-      input = `<select class="inp-sm" id="flwF_${esc(f.key)}" onchange="flwFieldChanged('${esc(id)}')">` +
+      input = `<select class="inp-sm" id="flwF_${esc(f.key)}" onchange="flwFieldChanged('${escJs(id)}')">` +
         (f.options || []).map(o => `<option value="${esc(o[0])}"${String(v) === String(o[0]) ? ' selected' : ''}>${esc(o[1])}</option>`).join('') + '</select>';
     } else if (f.kind === 'bot' || f.kind === 'workflow') {
       const list = f.kind === 'bot' ? (cat.bots || []) : (cat.workflows || []);
@@ -471,12 +471,12 @@ function flwNodeSheet(id) {
   if (n.type === 'trigger.webhook') {
     h += S.flow.inbound_url
       ? `<div class="field"><label>Адрес для POST-запроса</label><div class="flw-pre">${esc(S.flow.inbound_url)}</div>
-           <span class="flw-chip" onclick="flwCopy('${esc(S.flow.inbound_url)}')">📋 Скопировать</span></div>`
+           <span class="flw-chip" onclick="flwCopy('${escJs(S.flow.inbound_url)}')">📋 Скопировать</span></div>`
       : '<div class="flw-note">Адрес появится, когда цепочка сохранится.</div>';
   }
   if (!String(n.type).startsWith('trigger.') && (sp.fields || []).some(f => ['text', 'textarea'].includes(f.kind))) {
     h += '<div style="font-size:var(--fs-sm);color:var(--hint);margin:4px 0">Данные из цепочки — нажмите, чтобы вставить в поле, где курсор:</div>' +
-      _flwDataChips().map(k => `<span class="flw-chip" onmousedown="event.preventDefault()" onclick="flwInsert('${esc(k)}')">{{${esc(k)}}}</span>`).join('');
+      _flwDataChips().map(k => `<span class="flw-chip" onmousedown="event.preventDefault()" onclick="flwInsert('${escJs(k)}')">{{${esc(k)}}}</span>`).join('');
   }
   const last = S.run && (S.run.node_log || []).filter(e => e.node === id).pop();
   if (last) {
@@ -486,9 +486,9 @@ function flwNodeSheet(id) {
       (out ? `<div class="flw-pre">${esc(JSON.stringify(out, null, 1))}</div>` : '');
   }
   h += `<div style="display:flex;gap:8px;margin-top:14px;flex-wrap:wrap">
-    <button class="btn btn-p" style="flex:1" onclick="flwNodeApply('${esc(id)}')">Готово</button>
-    <button class="btn btn-s" onclick="flwNodeDup('${esc(id)}')">Копия</button>
-    <button class="btn btn-s" onclick="flwNodeDel('${esc(id)}')">🗑 Удалить</button></div>`;
+    <button class="btn btn-p" style="flex:1" onclick="flwNodeApply('${escJs(id)}')">Готово</button>
+    <button class="btn btn-s" onclick="flwNodeDup('${escJs(id)}')">Копия</button>
+    <button class="btn btn-s" onclick="flwNodeDel('${escJs(id)}')">🗑 Удалить</button></div>`;
   _flwSheet(esc(sp.ico) + ' ' + esc(sp.label), h);
   document.querySelectorAll('.flw-sheet textarea, .flw-sheet input').forEach(el => el.addEventListener('focus', () => { S.focus = el; }));
 }
