@@ -1,4 +1,4 @@
-"""Exercise both Farm digest counters on PostgreSQL, without sending a notification."""
+"""Exercise Farm digest evidence categories on PostgreSQL, without sending a notification."""
 import asyncpg
 import pytest
 
@@ -29,7 +29,9 @@ async def test_farm_digest_separates_publications_and_bot_checks(migrated_local_
                 [(channel, owner, -1, "ai", True, False),
                  (channel, owner, -2, "", True, False),  # legacy source without metadata
                  (channel, owner, -3, "template", True, True),  # scheduled historical receipt
-                 (channel, owner, 2, "template", True, True),  # confirmed, scheduled for later
+                 (channel, owner, 2, "template", True, True),
+                 (channel, owner, -7, "template", False, True),  # deleted/failed placement
+                 (channel, owner, -8, "template", None, True),  # unknown placement  # confirmed, scheduled for later
                  (channel, owner, 3, "", True, False),  # impossible future immediate entry, not evidence
                  (channel, owner, -25, "", True, False),
                  (bot, owner, -4, "heartbeat", True, False),
@@ -42,7 +44,8 @@ async def test_farm_digest_separates_publications_and_bot_checks(migrated_local_
         # notification claims are needed to verify the exact delivered text.
         async with conn.transaction(readonly=True):
             lines = (await digest_text(conn, owner)).splitlines()
-        assert f"Публикаций за сутки (по журналу): {3 if mixed else 0}" in lines
+        assert f"Публикаций за сутки (по журналу): {2 if mixed else 0}" in lines
+        assert ("Срок по расписанию наступил за сутки (публикация не проверена): 1" in lines) is mixed
         assert f"Успешных проверок ботов за сутки: {1 if mixed else 0}" in lines
         assert ("Подтверждённых записей в будущем расписании: 1" in lines) is mixed
         assert not await conn.fetchval("SELECT EXISTS (SELECT FROM farm_digest_log WHERE owner_id=$1)", owner)
@@ -71,7 +74,8 @@ async def test_farm_digest_uses_half_open_24h_window_for_elapsed_records(migrate
                 resource, owner,
             )
             lines = (await digest_text(conn, owner)).splitlines()
-            assert "Публикаций за сутки (по журналу): 1" in lines
+            assert "Публикаций за сутки (по журналу): 0" in lines
+            assert "Срок по расписанию наступил за сутки (публикация не проверена): 1" in lines
             assert "Подтверждённых записей в будущем расписании: 1" in lines
     finally:
         await conn.close()

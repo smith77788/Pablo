@@ -505,6 +505,7 @@ _TEND_BATCH = 400
 _TEND_PARALLEL = 4
 # Такт отлёжки короче прогона создания: не доделанное подхватит следующий такт.
 _TEND_BUDGET_S = 35 * 60
+_NO_TEXT_OPTED_OUT = "Нет текста: ИИ отключён, заготовок нет"
 
 
 async def _make_text(pool, owner_id: int, res: dict, profile: dict | None,
@@ -513,6 +514,8 @@ async def _make_text(pool, owner_id: int, res: dict, profile: dict | None,
     profile = profile or {}
     templates = profile.get("templates") or []
     src = rf.choose_source(int(profile.get("ai_share", 50)), bool(templates), rng)
+    if src == "none":
+        return "", src
     if src == "ai":
         recent = [x["text_head"] for x in await pool.fetch(
             "SELECT text_head FROM farm_post_log WHERE resource_id=$1 AND text_head IS NOT NULL "
@@ -550,7 +553,8 @@ async def _post_one(pool, owner_id: int, acc: dict, res: dict, profile, rng) -> 
     text, src = await _make_text(pool, owner_id, res, profile, rng)
     if not text:
         await pool.execute("UPDATE farm_post_log SET ok=FALSE, error=$2 WHERE id=$1", claim,
-                           "Нет текста: ИИ не ответил, заготовок нет")
+                           _NO_TEXT_OPTED_OUT if src == "none"
+                           else "Нет текста: ИИ не ответил, заготовок нет")
         await pool.execute("UPDATE farm_resources SET next_post_at=now() + interval '45 minutes' "
                            "WHERE id=$1", res["id"])
         return "notext"
@@ -597,6 +601,11 @@ async def _schedule_ahead(pool, owner_id: int, acc: dict, res: dict, profile, rn
     """
     from services import tg_scheduled as ts
     profile = profile or {}
+    if not profile.get("templates") and rf.choose_source(int(profile.get("ai_share", 50)), False) == "none":
+        # Do not reserve empty slots or change any older receipt with an unknown outcome.
+        await pool.execute("UPDATE farm_resources SET next_post_at=now() + interval '45 minutes' "
+                           "WHERE id=$1", res["id"])
+        return "notext"
     days = rf.clamp_schedule_days(profile.get("schedule_days"))
     preset = profile.get("preset") or "medium"
     now = _now()
@@ -819,7 +828,7 @@ async def exec_tend(pool, bot, op_id: int, owner_id: int, params: dict) -> dict:
         _is_cancelled, _note_flood_penalty, cancellable_pause, release_accounts, try_claim_account)
     rng = random.Random()
     t0 = time.monotonic()
-    counters = {"posts": 0, "post_fail": 0, "bot_posts": 0, "joins": 0, "views": 0,
+    counters = {"posts": 0, "post_fail": 0, "bot_posts": 0, "bot_checks": 0, "joins": 0, "views": 0,
                 "chat": 0, "backup": 0, "checked": 0, "lost": 0, "scheduled": 0}
     # Report only branches that ran; these counts do not authorize a repeat,
     # change a delay, or prove that a previously reserved slot was published.
@@ -989,7 +998,9 @@ async def exec_tend(pool, bot, op_id: int, owner_id: int, params: dict) -> dict:
             "msg_id=$4, error=$5 WHERE id=$1",
             claim, ok, src, out.get("msg_id"), None if ok else tg.short_reason(out))
         if ok:
-            counters["bot_posts"] += 1
+            # Preserve the historical activity journal used for bot readiness, but report the
+            # read-only heartbeat separately rather than calling it a publication.
+            counters["bot_checks" if src == "heartbeat" else "bot_posts"] += 1
             await pool.execute(
                 "UPDATE farm_resources SET last_post_at=now(), posts_total=posts_total+1, "
                 "post_fail_streak=0, next_post_at=$2, updated_at=now() WHERE id=$1", b["id"], nxt)
@@ -1019,10 +1030,13 @@ async def exec_tend(pool, bot, op_id: int, owner_id: int, params: dict) -> dict:
 
 
 def _tend_result(c: dict, *, cancelled: bool) -> dict:
-    ok = c["posts"] + c["bot_posts"] + c["joins"] + c["views"] + c["chat"] + c.get("scheduled", 0)
+    bot_checks = c.get("bot_checks", 0)
+    ok = c["posts"] + c["bot_posts"] + bot_checks + c["joins"] + c["views"] + c["chat"] + c.get("scheduled", 0)
     parts = [f"постов: {c['posts']}", f"постов ботов: {c['bot_posts']}",
              f"вступлений флота: {c['joins']}", f"просмотров/реакций: {c['views']}",
              f"реплик в группах: {c['chat']}"]
+    if bot_checks:
+        parts.append(f"проверок ботов: {bot_checks}")
     if c.get("scheduled"):
         parts.append(f"поставлено в отложенные: {c['scheduled']}")
     if c["post_fail"]:

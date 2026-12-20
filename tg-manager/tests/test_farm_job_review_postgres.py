@@ -74,6 +74,13 @@ async def test_signed_farm_job_preview_requires_same_review_and_only_creates_onc
             assert bot["plan"]["title_source"] == "exact" and bot["plan"]["title_topic"] == "Основа владельца"
             assert bot["plan"]["with_discussion"] is False
             assert seen["plan"]["publication"]["schedule_days"] == 0
+            await pool.execute("DELETE FROM farm_templates WHERE profile_id=$1", profile)
+            code, no_templates = await post("/preview", with_profile)
+            assert code == 200
+            assert any("ИИ отключён, заготовок нет" in line for line in no_templates["review_lines"])
+            assert not any("используется ИИ" in line for line in no_templates["review_lines"])
+            await pool.execute(
+                "INSERT INTO farm_templates(owner_id,profile_id,body) VALUES($1,$2,'fixture')", uid, profile)
             await pool.execute("UPDATE farm_profiles SET schedule_days=10 WHERE owner_id=$1 AND id=$2", uid, profile)
             assert (await post("", {"plan": with_profile, "confirmation": pick["confirmation"]}))[0] == 409
             assert not starts
