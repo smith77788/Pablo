@@ -11116,11 +11116,10 @@ async function _apiRaw(path, opts={}) {
     }
     // Фильтруем технические сообщения от Telegram/Railway
     const INFRA_ERRORS = ['Application failed to respond','failed to respond','upstream connect error','Bad Gateway','Service Unavailable'];
-    if (msg && INFRA_ERRORS.some(e=>msg.includes(e))) msg = null;
     // Английский текст сервера («Forbidden», «Bad request») владелец не
     // читает, а errRu превращал его в «Что-то пошло не так» — то есть отказ
     // в доступе выглядел как поломка. Без русского текста говорим по коду.
-    if (msg && !/[а-яёА-ЯЁ]/.test(String(msg))) msg = null;
+    if (msg && (INFRA_ERRORS.some(e=>msg.includes(e)) || !/[а-яёА-ЯЁ]/.test(String(msg)))) msg = null;
     if (!msg) msg = _httpRu(r.status);
     // Код Infragram ещё не задан — предложить «Мои входы» (screens/app_contact_groups.js).
     if (r.status===403 && _j && _j.need_pin_setup) throw await pinSetupError(msg);
@@ -14587,7 +14586,7 @@ async function openOpDetail(opId) {
     // Исполнители / Параметры / История. Секции те же, что были, — они
     // разложены по вкладкам, а не переписаны.
     if (typeof opDetTabReset === 'function') opDetTabReset(o.id);
-    OPDET_SCREEN = o;
+    (OPDET_SCREEN=o).stopScope=scope;
     const top = (typeof opDetHeadHtml === 'function' ? opDetHeadHtml(o) : '')
       + '<div id="opdetReview" hidden style="padding:8px 16px 0"></div>'
       + `<div id="opdetLive">${_opDetLiveHtml(o)}</div>`;
