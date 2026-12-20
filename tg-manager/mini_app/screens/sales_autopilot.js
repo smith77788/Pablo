@@ -22,7 +22,7 @@ async function openAutopilot() {
   try {
     _autopilotRender(await api('/api/miniapp/sales/autopilot'));
   } catch (e) {
-    if (body) body.innerHTML = empty('⚠️', 'Не удалось загрузить', 'Проверьте связь и обновите экран.');
+    if (body) body.innerHTML = empty('⚠️', 'Не удалось загрузить', 'Проверьте связь.', {label: 'Повторить', fn: 'openAutopilot()'});
   }
 }
 
