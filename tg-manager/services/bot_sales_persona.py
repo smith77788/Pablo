@@ -737,6 +737,8 @@ def build_system_prompt(persona: dict, products: list[dict],
         if prefs:
             L.append("Предпочтения клиента: "
                      + ", ".join(f"{k}: {v}" for k, v in prefs.items()))
+        if dialog.get("shared_profile_line"):
+            L.append(dialog["shared_profile_line"])
     L.append(ACTIONS_INSTRUCTION if p.get("can_take_orders", True)
              else ACTIONS_INSTRUCTION_NO_ORDERS)
     return "\n".join(L)
@@ -1795,6 +1797,14 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
         dialog["customer_name"] = name
     # Приветствие по времени суток — подсказка модели (только на первых ходах).
     dialog["greet_hint"] = greeting_prefix(persona)
+    # Профиль, который клиент сам открыл этому бизнесу (services/client_profile).
+    try:
+        from services import client_profile as _cprof
+        if _cprof.enabled():
+            dialog["shared_profile_line"] = _cprof.prompt_line(
+                (await _cprof.shared_with(pool, owner_id, chat_id)).get("data") or {})
+    except Exception:
+        log.debug("persona: профиль клиента недоступен bot=%s", bot_id, exc_info=True)
 
     # 0) Диалог уже передан живому оператору → бот МОЛЧИТ (не говорит поверх
     # человека). Возврат «silent» гасит и обычные авто-правила.
