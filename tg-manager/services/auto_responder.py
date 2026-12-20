@@ -616,6 +616,30 @@ async def _pact_offer(pool, http, token, bot_id: int, owner_id: int, chat_id: in
         log_exc_swallow(log, f"auto_responder: договорённость от представителя bot={bot_id}")
 
 
+async def _crm_start(pool, http, token, bot_id: int, bot_row, chat_id: int, param: str) -> bool:
+    """/start profile — карточка профиля клиента; /start bp-<товар> — тайная цена.
+    True — ответили, дальше /start не обрабатываем."""
+    owner = (bot_row or {}).get("added_by")
+    if not owner:
+        return False
+    try:
+        if param == "profile":
+            from services import client_profile as _cprof
+            if _cprof.enabled() and await _cprof.bot_allows(pool, bot_id):
+                await _cprof._show(pool, http, token, int(owner), int(chat_id))
+                return True
+            return False
+        if param.startswith("bp-") and param[3:].isdigit():
+            from services import blind_price as _bp
+            reply = await _bp.start(pool, bot_id, int(chat_id), int(param[3:]))
+            if reply:
+                await bot_api.send_message(http, token, chat_id, reply)
+                return True
+    except Exception:
+        log_exc_swallow(log, f"auto_responder: ссылка из меню @бот bot={bot_id}")
+    return False
+
+
 def _channel_kb(channels) -> dict | None:
     """Кнопки-каналы под ответом продавца (до четырёх). ЧИСТАЯ."""
     rows = [[{"text": (c.get("title") or "Канал"), "url": c["url"]}]
@@ -1533,6 +1557,10 @@ async def _process_bot(
                     link_id = await db.record_deep_link_visit(
                         pool, bot_id, param, chat_id
                     )
+                    # Ссылки из меню @бот (services/crm_inline): клиент пришёл
+                    # сохранить данные или назвать свою цену. Сбой — обычный /start.
+                    if await _crm_start(pool, http, token, bot_id, bot_row, chat_id, param):
+                        continue
                     if param.startswith("ref") and param[3:].isdigit():
                         referrer_id = int(param[3:])
                         if referrer_id != chat_id:
