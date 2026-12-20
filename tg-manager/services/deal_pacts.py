@@ -21,6 +21,14 @@
    человеку, поэтому оно за рубильником DEAL_PACT_SEND_ENABLED (по
    умолчанию выключен) и только по нажатию владельца.
 
+4. Представитель предлагает сам (offer_from_persona): бот-продавец владельца
+   видит, что клиент согласился на конкретные условия, проверяет их по
+   правилам владельца (цена не ниже прайса минус максимальная скидка) и
+   сразу присылает клиенту «Верно / Не так». Правила владельца здесь и есть
+   его подтверждение заранее, поэтому обещания появляются, когда клиент
+   нажал «Верно». Нужны оба рубильника: DEAL_PACT_SEND_ENABLED и
+   «Договорённости сам» на персоне (pact_autopropose_enabled).
+
 ДАННЫЕ. Договорённость принадлежит этому бизнесу и этому клиенту: она не
 сводится с другими бизнесами и не используется для профиля клиента. Текст
 клиента — данные, из него берутся только числа, даты и цитата.
@@ -187,7 +195,8 @@ def detect(msgs: list[dict], today: date) -> list[dict]:
         q = _quote(text) if offer is None else _quote(offer["text"]) + " → " + _quote(text)
         found.append({**merged, "quote": q[:_QUOTE_MAX * 2 + 3], "at": m.get("at"),
                       "who": "client" if m.get("direction") == "in" else "us",
-                      "fingerprint": fingerprint(text, m.get("at"))})
+                      "fingerprint": fingerprint(text, m.get("at")),
+                      "fp_text": fingerprint(text, None)})
     return found
 
 
@@ -215,6 +224,43 @@ def summary(p: dict) -> str:
         d = due if isinstance(due, date) else date.fromisoformat(str(due)[:10])
         parts.append(f"к {d.strftime('%d.%m')}")
     return " ".join(parts).strip()
+
+
+def within_rules(p: dict, product: Optional[dict], max_pct) -> tuple[bool, str]:
+    """Можно ли представителю самому предложить эти условия. ЧИСТАЯ.
+
+    Правило владельца: цена за единицу не ниже прайса минус максимальная
+    скидка персоны. Без названной цены — по прайсу, проверять нечего."""
+    unit = p.get("unit_cents")
+    if not unit and p.get("total_cents") and p.get("qty"):
+        unit = int(p["total_cents"]) // int(p["qty"])
+    if not unit:
+        if p.get("total_cents"):
+            return False, "сумма без количества — проверить по прайсу нельзя"
+        return True, "без цены: по прайсу"
+    if not product or int(product.get("price_cents") or 0) <= 0:
+        return False, "товар не найден в прайсе"
+    cur = (product.get("currency") or "").upper()
+    if p.get("currency") and cur and p["currency"] != cur:
+        return False, "другая валюта"
+    from services.blind_price import floor_cents
+    floor = floor_cents(product["price_cents"], max_pct) or int(product["price_cents"])
+    if int(unit) < floor:
+        return False, "ниже минимума владельца"
+    return True, "в рамках правил"
+
+
+def history_msgs(history) -> list[dict]:
+    """История диалога продавца → сообщения для detect. ЧИСТАЯ."""
+    import json
+    if isinstance(history, str):
+        try:
+            history = json.loads(history)
+        except ValueError:
+            history = []
+    return [{"source": "bot", "direction": "in" if t.get("role") == "user" else "out",
+             "text": t.get("content") or "", "at": None}
+            for t in (history or []) if t.get("role") in ("user", "assistant")]
 
 
 def client_text(p: dict) -> str:
@@ -277,11 +323,15 @@ async def sync_contact(pool, owner_id: int, contact_id: str, *, today: Optional[
         await pool.execute(
             "INSERT INTO deal_pacts (owner_id, contact_id, peer_user_id, source, quote, quote_at, who, "
             "qty, unit_cents, total_cents, currency, due_date, token, fingerprint) "
-            "VALUES ($1, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) "
+            "SELECT $1, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14 "
+            # Уже предложена представителем из диалога (fingerprint без времени).
+            "WHERE NOT EXISTS (SELECT 1 FROM deal_pacts WHERE owner_id = $1 AND contact_id = $2::uuid "
+            "AND fingerprint = $15) "
             "ON CONFLICT (owner_id, contact_id, fingerprint) DO NOTHING",
             int(owner_id), str(contact_id), int(tg), src if src in _OWN_SOURCES else "vault",
             p["quote"], at_v, p["who"], p.get("qty"), p.get("unit_cents"), p.get("total_cents"),
-            p.get("currency"), p.get("due"), secrets.token_urlsafe(9), p["fingerprint"])
+            p.get("currency"), p.get("due"), secrets.token_urlsafe(9), p["fingerprint"],
+            p.get("fp_text") or "")
 
 
 async def for_contact(pool, owner_id: int, contact_id: str) -> list[dict]:
@@ -305,9 +355,24 @@ async def _pact(pool, owner_id: int, contact_id: str, pact_id: int) -> Optional[
     return dict(r) if r else None
 
 
+async def _make_promises(pool, p: dict) -> None:
+    """Договорённость → обещания: наше выполнить к сроку, клиента оплатить."""
+    from services import crm_promises
+    owner_id, contact_id = int(p["owner_id"]), str(p["contact_id"])
+    tz = await crm_promises.owner_tz(pool, owner_id)
+    due_at = None
+    if p.get("due_date"):
+        due_at, _ = crm_promises.parse_due(str(p["due_date"])[:10], tz)
+    await crm_promises.add(pool, owner_id, contact_id, "us",
+                           f"Выполнить договорённость: {summary(p)}", due_at, quote=p.get("quote"))
+    if p.get("total_cents"):
+        await crm_promises.add(pool, owner_id, contact_id, "client",
+                               f"Оплатить {_money(p['total_cents'], p.get('currency'))}",
+                               due_at, quote=p.get("quote"))
+
+
 async def confirm(pool, owner_id: int, contact_id: str, pact_id: int) -> Optional[dict]:
     """Владелец фиксирует договорённость → обещания с напоминаниями."""
-    from services import crm_promises
     p = await _pact(pool, owner_id, contact_id, pact_id)
     if not p:
         return None
@@ -315,17 +380,7 @@ async def confirm(pool, owner_id: int, contact_id: str, pact_id: int) -> Optiona
         "UPDATE deal_pacts SET status = 'confirmed', owner_confirmed_at = NOW(), updated_at = NOW() "
         "WHERE id = $1 AND owner_id = $2 AND status = 'proposed' RETURNING id", int(pact_id), int(owner_id))
     if done:
-        tz = await crm_promises.owner_tz(pool, int(owner_id))
-        due_at = None
-        if p.get("due_date"):
-            due_at, _ = crm_promises.parse_due(str(p["due_date"])[:10], tz)
-        s = summary(p)
-        await crm_promises.add(pool, int(owner_id), str(contact_id), "us",
-                               f"Выполнить договорённость: {s}", due_at, quote=p.get("quote"))
-        if p.get("total_cents"):
-            await crm_promises.add(pool, int(owner_id), str(contact_id), "client",
-                                   f"Оплатить {_money(p['total_cents'], p.get('currency'))}",
-                                   due_at, quote=p.get("quote"))
+        await _make_promises(pool, p)
     r = await _pact(pool, owner_id, contact_id, pact_id)
     return view(r) if r else None
 
@@ -401,6 +456,12 @@ async def on_client_button(pool, http, token: str, bot_id: int, chat_id: int, da
     if not row:
         return
     p = dict(row)
+    if ok and p.get("owner_confirmed_at") is None:
+        # Предложил представитель по правилам владельца: обещания — сейчас.
+        try:
+            await _make_promises(pool, p)
+        except Exception:
+            log.warning("deal_pacts: обещания не созданы pact=%s", p.get("id"), exc_info=True)
     reply = ("✅ Отлично, договорённость зафиксирована с обеих сторон." if ok
              else "Понял, передаю менеджеру — он уточнит детали.")
     await bot_api.send_message(http, token, int(chat_id), reply)
@@ -408,3 +469,62 @@ async def on_client_button(pool, http, token: str, bot_id: int, chat_id: int, da
         pool, http, owner_id=int(p["owner_id"]), bot_id=int(bot_id), chat_id=int(chat_id),
         kind="pact" if ok else "message",
         summary=("Клиент подтвердил: " if ok else "Клиент пишет, что не так: ") + summary(p))
+
+
+async def offer_from_persona(pool, http, token: str, bot_id: int, owner_id: int,
+                             chat_id: int, persona: Optional[dict]) -> Optional[dict]:
+    """Представитель сам присылает клиенту условия на подтверждение.
+
+    Только когда клиент последним сообщением согласился на конкретные
+    условия, они в рамках правил владельца, и включены оба рубильника.
+    Одна договорённость — одно сообщение (уникальный fingerprint)."""
+    from services import bot_api
+    from services.blind_price import pick_product
+    from services.bot_sales_persona import list_products
+    from services.crm_promises import owner_tz
+
+    if not persona or not persona.get("pact_autopropose_enabled") or not send_enabled():
+        return None
+    hist = await pool.fetchval(
+        "SELECT history FROM bot_sales_dialogs WHERE bot_id = $1 AND customer_chat_id = $2",
+        int(bot_id), int(chat_id))
+    msgs = history_msgs(hist)
+    last_in = next((m for m in reversed(msgs) if m["direction"] == "in"), None)
+    if not last_in:
+        return None
+    today = datetime.now(await owner_tz(pool, int(owner_id))).date()
+    found = [p for p in detect(msgs, today)
+             if p["who"] == "client" and p["fp_text"] == fingerprint(last_in["text"], None)]
+    if not found:
+        return None
+    p = found[-1]
+    texts = [m["text"] for m in msgs[-(_LOOKBACK + 1) * 2:]]
+    product = pick_product(texts, await list_products(pool, int(persona["id"]), active_only=True))
+    ok, why = within_rules(p, product, persona.get("discount_max_percent"))
+    if not ok:
+        log.info("deal_pacts: представитель не предлагает owner=%s: %s", owner_id, why)
+        return None
+    contact_id = await pool.fetchval(
+        "SELECT id FROM unified_contacts WHERE owner_id = $1 AND telegram_user_id = $2 "
+        "ORDER BY id LIMIT 1", int(owner_id), int(chat_id))
+    if not contact_id:
+        return None
+    row = await pool.fetchrow(
+        "INSERT INTO deal_pacts (owner_id, contact_id, peer_user_id, source, quote, who, qty, "
+        "unit_cents, total_cents, currency, due_date, token, fingerprint, status, sent_at, sent_bot_id) "
+        "VALUES ($1, $2::uuid, $3, 'bot', $4, 'client', $5, $6, $7, $8, $9, $10, $11, 'sent', NOW(), $12) "
+        "ON CONFLICT (owner_id, contact_id, fingerprint) DO NOTHING RETURNING *",
+        int(owner_id), str(contact_id), int(chat_id), p["quote"], p.get("qty"), p.get("unit_cents"),
+        p.get("total_cents"), p.get("currency") or ((product or {}).get("currency") or None),
+        p.get("due"), secrets.token_urlsafe(9), p["fp_text"], int(bot_id))
+    if not row:
+        return None
+    pact = dict(row)
+    sent, _ = await bot_api.send_message(http, token, int(chat_id), client_text(pact),
+                                         reply_markup=client_markup(pact["token"]))
+    if not sent:
+        # Не ушло — владелец увидит её в карточке как обычную и решит сам.
+        await pool.execute("UPDATE deal_pacts SET status = 'proposed', sent_at = NULL, "
+                           "sent_bot_id = NULL, updated_at = NOW() WHERE id = $1", int(pact["id"]))
+        return None
+    return view(pact)
