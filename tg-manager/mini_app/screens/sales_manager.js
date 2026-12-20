@@ -363,6 +363,31 @@ async function openPersonaEditor(id) {
 
 function _spField(f) {
   const id = 'f_' + f.k;
+  // Человеческий ввод вместо форматов: часы — выбором времени, дни — кнопками,
+  // часовой пояс — городом. В базу уходит тот же формат, что и раньше.
+  if (f.k === 'work_start' || f.k === 'work_end') {
+    return '<div class="field"><label>' + (f.k === 'work_start' ? 'Начало работы' : 'Конец работы') +
+      '</label><input type="time" id="' + id + '"><div class="field-note">Пусто — круглосуточно</div></div>';
+  }
+  if (f.k === 'work_days') {
+    return '<div class="field"><label>Рабочие дни</label><input type="hidden" id="' + id + '">' +
+      '<div style="display:flex;gap:4px">' + ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'].map((d, i) =>
+        '<label class="chk-row" style="flex:1;flex-direction:column;align-items:center;gap:2px;margin:0">' +
+        '<input type="checkbox" class="sp-wd" value="' + (i + 1) + '" onchange="document.getElementById(\'' +
+        id + '\').value=[].slice.call(document.querySelectorAll(\'.sp-wd:checked\')).map(function(e){' +
+        'return e.value}).join(\',\')">' + d + '</label>').join('') +
+      '</div><div class="field-note">Ничего не выбрано — каждый день</div></div>';
+  }
+  if (f.k === 'tz_offset') {
+    const city = { '-8': 'Лос-Анджелес', '-5': 'Нью-Йорк', '0': 'Лондон, Лиссабон', '1': 'Варшава, Берлин, Прага',
+      '2': 'Киев, Кишинёв, Рига', '3': 'Москва, Стамбул, Минск', '4': 'Дубай, Баку, Тбилиси',
+      '5': 'Ташкент', '6': 'Алматы, Бишкек', '7': 'Бангкок', '8': 'Сингапур, Пекин', '9': 'Токио' };
+    let o = '';
+    for (let z = -12; z <= 14; z++) {
+      o += '<option value="' + z + '">UTC' + (z >= 0 ? '+' : '') + z + (city[z] ? ' — ' + city[z] : '') + '</option>';
+    }
+    return '<div class="field"><label>Часовой пояс</label><select id="' + id + '">' + o + '</select></div>';
+  }
   const ph = f.ph ? ' placeholder="' + esc(f.ph) + '"' : '';
   let inner;
   if (f.type === 'textarea' || f.type === 'channels') {
@@ -782,6 +807,21 @@ function _spFillForm(p) {
   }
   const act = document.getElementById('f_is_active');
   if (act) act.checked = (p.is_active === undefined) ? true : !!p.is_active;
+  const wd = document.getElementById('f_work_days');
+  if (wd) {
+    const days = new Set();
+    (wd.value || '').split(',').forEach(part => {
+      const ab = part.split('-').map(Number);
+      for (let d = ab[0]; d && d <= (ab[1] || ab[0]); d++) days.add(d);
+    });
+    document.querySelectorAll('.sp-wd').forEach(e => { e.checked = days.has(+e.value); });
+  }
+  ['work_start', 'work_end'].forEach(k => {
+    const el = document.getElementById('f_' + k), m = /^(\d{1,2}):(\d{2})/.exec(p[k] || '');
+    if (el && m) el.value = m[1].padStart(2, '0') + ':' + m[2];
+  });
+  const tz = document.getElementById('f_tz_offset');
+  if (tz && tz.value === '' ) tz.value = '2';
   const bot = document.getElementById('f_bot_id');
   if (bot && p.bot_id) bot.value = String(p.bot_id);
 }
@@ -1152,22 +1192,44 @@ async function spOrdersMore() {
   await spOrders(null, true);
 }
 
+// Доска заказов. pid: статус для отбора ('new', 'confirmed', 'shipping', 'done',
+// 'cancelled'), пусто — все; 'set:<id>:<статус>' — сменить статус заказа
+// (клиент узнаёт о нём от бота). Отбор живёт в data-st тела экрана.
 async function spOrders(pid, keep) {
-  if (!keep) {
-    _spScreen('s-salesorders', '📦 Заказы менеджера', '');
-    push('s-salesorders');
-    SP_ORD_ROWS = []; SP_ORD_OFFSET = 0; SP_ORD_TOTAL = 0;
+  if (typeof pid === 'string' && pid.indexOf('set:') === 0) {
+    const [, oid, to] = pid.split(':');
+    if (to === 'cancelled' && !confirm('Отменить заказ №' + oid + '? Клиент получит сообщение об отмене.')) return;
+    try {
+      const r = await api('/api/miniapp/sales/order/' + oid, { method: 'PATCH', body: JSON.stringify({ status: to }) });
+      toast(r.customer_notified ? 'Готово, клиент получил сообщение' : 'Статус изменён');
+    } catch (e) { toast(errRu(e, 'Статус не сменился: обновите список')); return; }
+    const b = document.getElementById('s-salesorders-body');
+    SP_ORD_ROWS = []; SP_ORD_OFFSET = 0;
+    return spOrders(b ? b.dataset.st || '' : '', true);
   }
+  if (!keep) {
+    _spScreen('s-salesorders', '📦 Заказы', () => spOrders(document.getElementById('s-salesorders-body').dataset.st || ''));
+    push('s-salesorders');
+  }
+  if (!keep || typeof pid === 'string') { SP_ORD_ROWS = []; SP_ORD_OFFSET = 0; SP_ORD_TOTAL = 0; }
   const body = document.getElementById('s-salesorders-body');
+  if (typeof pid === 'string') body.dataset.st = pid;
+  const flt = body.dataset.st || '';
   if (!keep) body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
-    const d = await api('/api/miniapp/sales/orders?limit=100&offset=' + SP_ORD_OFFSET);
+    const d = await api('/api/miniapp/sales/orders?limit=100&offset=' + SP_ORD_OFFSET +
+      (flt ? '&status=' + flt : ''));
     const _page = listOf(d, 'orders');
     SP_ORD_ROWS = SP_ORD_OFFSET ? SP_ORD_ROWS.concat(_page) : _page;
     SP_ORD_TOTAL = totalOf(d, SP_ORD_ROWS);
     const orders = SP_ORD_ROWS;
+    const chips = '<div class="ui-seg" style="display:flex;flex-wrap:wrap">' + [['', 'Все'], ['new', 'Новые'],
+      ['confirmed', 'Подтверждены'], ['shipping', 'В пути'], ['done', 'Выполнены'], ['cancelled', 'Отменены']]
+      .map(c => '<button type="button" class="ui-seg-btn' + (c[0] === flt ? ' on' : '') +
+        '" onclick="spOrders(\'' + c[0] + '\',1)">' + c[1] + '</button>').join('') + '</div>';
     if (!orders.length) {
-      body.innerHTML = '<div style="text-align:center;color:var(--hint);padding:30px">Заказов пока нет</div>';
+      body.innerHTML = chips + '<div style="text-align:center;color:var(--hint);padding:30px">' +
+        (flt ? 'Таких заказов нет' : 'Заказов пока нет') + '</div>';
       return;
     }
     const st = { new: '🆕 собираем данные', confirmed: '✅ подтверждён', handoff: '🆘 оператору',
@@ -1175,7 +1237,9 @@ async function spOrders(pid, keep) {
     _spOrdersCache = orders;
     // Итог в заголовке — чтобы число было видно ДО прокрутки; «показано N из M»
     // говорит сама кнопка «Показать ещё» внизу списка.
-    body.innerHTML = '<div style="color:var(--hint);font-size:var(--fs-sm);margin-bottom:6px">Заказов: '
+    const acts = { new: [['cancelled', 'Отменить']], confirmed: [['shipping', '🚚 В путь'], ['done', '✅ Выполнен'],
+      ['cancelled', 'Отменить']], shipping: [['done', '✅ Выполнен']] };
+    body.innerHTML = chips + '<div style="color:var(--hint);font-size:var(--fs-sm);margin-bottom:6px">Заказов: '
       + num(SP_ORD_TOTAL) + '</div>' +
       '<button class="btn btn-s" style="width:100%;margin-bottom:10px" ' +
       'onclick="spExportOrdersCsv()">⬇️ Экспорт CSV</button>' +
@@ -1198,7 +1262,9 @@ async function spOrders(pid, keep) {
         itemsLine +
         ((contact && (contact.name || contact.address))
           ? '<div class="row-val">' + esc([contact.name, contact.address].filter(Boolean).join(' · ')) + '</div>'
-          : '') +
+          : '') + ((acts[o.status] || []).length ? '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
+          acts[o.status].map(a => '<button class="ui-btn" onclick="spOrders(\'set:' + o.id + ':' + a[0] +
+            '\')">' + a[1] + '</button>').join('') + '</div>' : '') +
         '</div></div>';
     }).join('') + moreBtn(orders.length, SP_ORD_TOTAL, 'spOrdersMore()');
   } catch (e) {
@@ -1528,7 +1594,7 @@ async function spHome(arg) {
     if (to === 'knowledge') return spKb();
     if (to === 'team') return spTeam();
     if (to === 'forecast') return openPurchaseForecast();
-    if (to.indexOf('orders') === 0) return spOrders(0);
+    if (to.indexOf('orders') === 0) return spOrders(to.slice(7));
     if (to === 'manager') {
       const p = (_spCurrent && _spCurrent._home || []).find(x => !x.is_active || !x.bot_id);
       return p ? openPersonaEditor(p.id) : spWiz(0);
@@ -1636,11 +1702,43 @@ async function spWiz(step, act) {
         w.pid = r.persona && r.persona.id;
         if (val('wzBot')) await api('/api/miniapp/sales/persona/' + w.pid + '/assign',
           { method: 'POST', body: JSON.stringify({ bot_id: parseInt(val('wzBot'), 10) }) });
-      } else if (step === 1 && val('wzAbout')) {
-        const d = await api('/api/miniapp/sales/persona/' + w.pid + '/autofill',
-          { method: 'POST', body: JSON.stringify({ text: val('wzAbout') }) });
-        await api('/api/miniapp/sales/persona/' + w.pid + '/autofill/apply',
-          { method: 'POST', body: JSON.stringify({ fields: d.fields || {}, faq: d.faq || [] }) });
+      } else if (step === 1) {
+        // Три источника, любой набор: описание, ссылка (своя или конкурента), файл.
+        const base = '/api/miniapp/sales/persona/' + w.pid;
+        const put = (fields, faq) => api(base + '/autofill/apply',
+          { method: 'POST', body: JSON.stringify({ fields: fields || {}, faq: faq || [] }) });
+        const fileEl = document.getElementById('wzFile');
+        const file = fileEl && fileEl.files && fileEl.files[0];
+        if (!val('wzAbout') && !val('wzLink') && !file) { step += 1; return spWiz(step, 'skip'); }
+        toast('Изучаю, это займёт до минуты…');
+        let kb = 0;
+        if (val('wzAbout')) {
+          const d = await api(base + '/autofill', { method: 'POST', body: JSON.stringify({ text: val('wzAbout') }) });
+          await put(d.fields, d.faq);
+        }
+        if (val('wzLink')) {
+          const rival = document.getElementById('wzRival').checked;
+          const d = await api(base + '/learn', { method: 'POST',
+            body: JSON.stringify({ url: val('wzLink'), rival: rival }) });
+          kb += d.faq_added || 0;
+          if (Object.keys(d.fields || {}).length) await put(d.fields, []);
+        }
+        if (file) {
+          let content = await file.text();
+          if (/\.json$/i.test(file.name)) {
+            // Выгрузка переписки бывает в десятки МБ: на сервер — только нужное.
+            const j = JSON.parse(content);
+            if (Array.isArray(j.messages)) {
+              content = JSON.stringify({ type: j.type, messages: j.messages.slice(-4000).map(m =>
+                ({ type: m.type, from_id: m.from_id, text: m.text })) });
+            }
+          }
+          const d = await api(base + '/learn/file', { method: 'POST',
+            body: JSON.stringify({ name: file.name, content: content.slice(0, 900000) }) });
+          kb += d.faq_added || 0;
+          if (Object.keys(d.fields || {}).length) await put(d.fields, []);
+        }
+        if (kb) toast('Куратору знаний на одобрение: ' + kb + ' вопросов');
       } else if (step === 2 && val('wzPrice')) {
         await api('/api/miniapp/sales/persona/' + w.pid + '/price/apply',
           { method: 'POST', body: JSON.stringify({ text: val('wzPrice') }) });
@@ -1688,10 +1786,17 @@ async function spWiz(step, act) {
       '<option value="">Выберу позже</option>' + bots + '</select></div>' +
       (bots ? '' : hint('Ботов пока нет. Добавьте бота в разделе «Боты», а менеджера назначите потом.'));
   } else if (step === 1) {
-    h += hint('Напишите как другу: что продаёте, кому, чем вы лучше, как работаете. ' +
-      'Я разложу это по настройкам менеджера и в базу знаний.') +
+    h += hint('Любой из трёх способов или все сразу. Найденные вопросы и ответы уйдут ' +
+      'Куратору знаний на ваше одобрение.') +
+      '<div class="sec">✍️ Своими словами</div>' +
       ta('wzAbout', 'Мы кофейня у метро. Варим кофе на зерне из Колумбии, есть десерты. ' +
-        'Работаем с 8 до 21 без выходных. Доставка по району 30 минут…', 8);
+        'Работаем с 8 до 21 без выходных. Доставка по району 30 минут…', 5) +
+      '<div class="sec">🔗 Ссылка на сайт или Telegram-канал</div>' +
+      '<input id="wzLink" class="inp" style="width:100%" placeholder="https://site.ru или @channel">' +
+      '<label class="chk-row" style="margin:6px 0"><input type="checkbox" id="wzRival"> Это конкурент: ' +
+      'взять устройство бизнеса, не копируя тексты</label>' +
+      '<div class="sec">📎 Файл</div><input type="file" id="wzFile" accept=".json,.txt,.csv,.md">' +
+      hint('Выгрузка переписки с клиентом из Telegram (result.json) или текст о бизнесе.');
   } else if (step === 2) {
     h += hint('Вставьте прайс: по одному товару в строке, цена в конце. ' +
       'Можно скопировать из таблицы или заметок.') + ta('wzPrice', 'Капучино — 70\nЛатте 75\nЗерно 250 г: 320', 8);
