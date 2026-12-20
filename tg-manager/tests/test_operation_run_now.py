@@ -212,8 +212,6 @@ def test_resume_preserves_scheduled_time_on_real_database(pool):
     "scheduled_for=now() - interval '1 minute'",
 ])
 def test_run_now_preserves_ineligible_schedule(pool, set_clause):
-    from services import op_owner_controls
-
     op_id = _run(_mk_scheduled_op(pool, OWNER))
     _run(pool.execute(f"UPDATE operation_queue SET {set_clause} WHERE id=$1", op_id))
     previous = _run(pool.fetchval("SELECT scheduled_for FROM operation_queue WHERE id=$1", op_id))
@@ -223,8 +221,6 @@ def test_run_now_preserves_ineligible_schedule(pool, set_clause):
 
 
 def test_run_now_reports_only_one_change_to_an_owned_schedule(pool):
-    from services import op_owner_controls
-
     op_id = _run(_mk_scheduled_op(pool, OWNER))
     assert _run(op_owner_controls.run_now(pool, op_id, OTHER_OWNER))[0] is False
     assert _run(op_owner_controls.run_now(pool, op_id, OWNER))[0] is True
@@ -265,5 +261,50 @@ def test_miniapp_run_now_returns_one_owned_schedule_receipt(pool, monkeypatch):
             row = await pool.fetchrow(
                 "SELECT status, scheduled_for FROM operation_queue WHERE id=$1", op_id)
             assert tuple(row) == ("pending", None)
+
+    _run(go())
+
+
+@pytest.mark.parametrize("scenario", ["fresh", "prior_reason", "owner_time", "paused", "approval"])
+def test_dispatch_recovery_keeps_new_delay_distinct_from_owner_schedule(pool, scenario):
+    from services import op_status, op_worker
+
+    async def go():
+        op_id = await _mk_scheduled_op(pool, OWNER, 7200)
+        before = await pool.fetchval("SELECT scheduled_for FROM operation_queue WHERE id=$1", op_id)
+        claimed = await pool.fetchval("""
+            UPDATE operation_queue SET status='running', claimed_by=$2, started_at=now(),
+                scheduled_for=CASE WHEN $3 IN ('fresh','prior_reason') THEN NULL ELSE scheduled_for END,
+                last_error=CASE WHEN $3='prior_reason' THEN 'synthetic existing reason' ELSE NULL END,
+                pause_requested=$3='paused', requires_approval=$3='approval'
+            WHERE id=$1 RETURNING started_at
+        """, op_id, op_worker._WORKER_ID, scenario)
+        await op_worker._recover_claimed_dispatch(
+            pool, op_id, OWNER, claimed, where="synthetic_dispatch_admit_retry")
+        row = await pool.fetchrow("""
+            SELECT status, scheduled_for, last_error, started_at, claimed_by
+            FROM operation_queue WHERE id=$1
+        """, op_id)
+        assert row["started_at"] is None and row["claimed_by"] is None
+        if scenario in {"fresh", "prior_reason"}:
+            assert row["status"] == "pending" and row["scheduled_for"] is not None
+            if scenario == "prior_reason":
+                assert row["last_error"] == "synthetic existing reason"
+            assert (await op_owner_controls.run_now(pool, op_id, OWNER))[0] is False
+            assert await pool.fetchval(
+                "SELECT scheduled_for FROM operation_queue WHERE id=$1", op_id) == row["scheduled_for"]
+            if scenario == "fresh":
+                reason_sql = ("SELECT " + op_status.sql_error_reason() +
+                              " FROM operation_queue WHERE id=$1")
+                assert await pool.fetchval(reason_sql, op_id) == op_status.DISPATCH_ADMIT_RECHECK
+                await pool.execute("UPDATE operation_queue SET status='done' WHERE id=$1", op_id)
+                assert await pool.fetchval(reason_sql, op_id) is None
+                await pool.execute(
+                    "UPDATE operation_queue SET status='failed',error_msg='synthetic actual error' WHERE id=$1", op_id)
+                assert await pool.fetchval(reason_sql, op_id) == "synthetic actual error"
+        else:
+            assert row["status"] == {"owner_time": "pending", "paused": "paused",
+                                     "approval": "waiting_approval"}[scenario]
+            assert row["scheduled_for"] == before and row["last_error"] is None
 
     _run(go())
