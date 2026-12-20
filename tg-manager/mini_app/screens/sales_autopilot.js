@@ -30,7 +30,15 @@ function _apRender(d) {
   const body = document.getElementById('s-autopilot-body');
   if (!body) return;
   const card = 'padding:12px;border:1px solid var(--border);border-radius:var(--radius);margin:0 4px 10px';
-  let h = '<div class="hint" style="padding:0 8px 10px">Бот доводит сделку сам: фиксирует договорённость, напоминает, копит репутацию.</div>';
+  const today = d.today || [];
+  let h = '<div class="sec">☀️ Что сделать сейчас</div>';
+  h += today.length ? today.map(g => `<div style="${card}"><div style="font-weight:700;margin-bottom:4px">${esc(g.label)} · ${Number(g.n)}</div>` +
+    g.items.map(i => `<button type="button" class="btn btn-s" style="display:block;width:100%;text-align:left;margin:4px 0;white-space:normal"
+      onclick="openCrmClient('${esc(i.contact_id)}')"><b>${esc(i.name)}</b>${i.what ? `<span class="hint"> · ${esc(i.what)}</span>` : ''}</button>`).join('') +
+    (g.n > g.items.length ? `<div class="hint">и ещё ${Number(g.n) - g.items.length}</div>` : '') + '</div>').join('')
+    : '<div class="hint" style="padding:0 8px 10px">✅ Срочного нет: обещания в срок, договорённости подтверждены.</div>';
+  h += '<div class="sec">🤝 Автопилот</div>' +
+    '<div class="hint" style="padding:0 8px 8px">Бот доводит сделку сам: фиксирует договорённость, напоминает, копит репутацию.</div>';
   if (!d.has_persona) {
     h += `<button type="button" class="btn btn-p" style="width:calc(100% - 8px);margin:0 4px 10px" onclick="openSalesManager()">Создать бота-продавца</button>`;
   }

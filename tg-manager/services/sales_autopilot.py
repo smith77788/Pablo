@@ -69,8 +69,10 @@ def switch_view(key: str, personas: list[dict], platform: bool) -> dict:
 
 async def state(pool, owner_id: int) -> dict:
     from services import pact_reputation
+    from services import crm_today
     personas = [dict(r) for r in await pool.fetch(_STATE_SQL, int(owner_id))]
-    out = {"has_persona": bool(personas),
+    out = {"today": await crm_today.safe_for_owner(pool, int(owner_id)),
+           "has_persona": bool(personas),
            "switches": [switch_view(k, personas, platform_on(k)) for k in SWITCHES]}
     try:
         out["agreed"] = int(await pool.fetchval(
