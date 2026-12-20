@@ -251,7 +251,11 @@ async def _analyze_account_patterns(
                FROM operation_audit oa
                JOIN tg_accounts a ON a.id = oa.account_id AND a.owner_id = $1
                WHERE oa.owner_id = $1
-                 AND oa.result IN ('error', 'flood_wait', 'banned')
+                 AND (oa.result IN ('error', 'flood_wait', 'banned') OR
+                      (oa.result = 'failed' AND NOT EXISTS (
+                          SELECT 1 FROM operation_queue q
+                          WHERE q.id=oa.operation_id AND q.owner_id=oa.owner_id AND q.status='cancelled'
+                      )))
                  AND oa.occurred_at > NOW() - INTERVAL '3 days'
                GROUP BY account_id, a.first_name, a.phone, a.id
                HAVING COUNT(*) >= 3
@@ -565,8 +569,8 @@ async def _analyze_operation_patterns(
                     severity="warning",
                     title=f"Много сбоев: {len(failed_types)} {plural(len(failed_types), 'тип', 'типа', 'типов')} операций",
                     explanation=(
-                        f"За 7 дней у {types_list} больше 30% записей со статусом «Ошибка» "
-                        f"среди завершённых или ошибочных. {worst['op_type']}: "
+                        f"Среди операций {types_list}, созданных за последние 7 дней и получивших "
+                        f"статус «Завершена» или «Ошибка», больше 30% со статусом «Ошибка». {worst['op_type']}: "
                         f"{worst['failed_cnt']} из {worst['total_cnt']} ({round(worst['fail_rate'] or 0)}%)."
                     ),
                     recommendation=(
@@ -587,10 +591,14 @@ async def _analyze_operation_patterns(
             """SELECT EXTRACT(HOUR FROM occurred_at AT TIME ZONE 'UTC')::int AS hour,
                       COUNT(*) FILTER (WHERE result != 'success') AS errors,
                       COUNT(*) AS total
-               FROM operation_audit
-               WHERE owner_id = $1
+               FROM operation_audit oa
+               WHERE oa.owner_id = $1
                  AND occurred_at > NOW() - INTERVAL '7 days'
-                 AND result IN ('success', 'error', 'flood_wait', 'banned')
+                 AND (oa.result IN ('success', 'error', 'flood_wait', 'banned') OR
+                      (oa.result = 'failed' AND NOT EXISTS (
+                          SELECT 1 FROM operation_queue q
+                          WHERE q.id=oa.operation_id AND q.owner_id=oa.owner_id AND q.status='cancelled'
+                      )))
                GROUP BY hour
                HAVING COUNT(*) >= 5
                   AND COUNT(*) FILTER (WHERE result != 'success') * 1.0 / NULLIF(COUNT(*), 0) > 0.3
@@ -652,7 +660,7 @@ async def _analyze_capacity_risks(
             pool.fetchrow(
                 """SELECT
                        COUNT(*) FILTER (WHERE is_active AND
-                           (cooldown_until IS NULL OR cooldown_until < NOW())) AS ready,
+                           (cooldown_until IS NULL OR cooldown_until <= NOW())) AS ready,
                        COUNT(*) FILTER (WHERE is_active) AS total
                    FROM tg_accounts
                    WHERE owner_id = $1""",
@@ -696,11 +704,11 @@ async def _analyze_capacity_risks(
                     recommendation=(
                         "Добавьте хотя бы один аккаунт Telegram через раздел Аккаунты."
                     ),
-                    data={"total": total, "ready": ready},
+                    data={"total": total, "accounts_without_active_timer": ready},
                     score_impact=1.0,
                 )
             )
-        elif ready < 2:
+        elif ready < 2 and total > ready:
             insights.append(
                 CopilotInsight(
                     category="queue",
@@ -711,7 +719,7 @@ async def _analyze_capacity_risks(
                         "Это не доказательство ограничения Telegram."
                     ),
                     recommendation="Проверьте журнал допуска: отсутствие таймера не означает готовность.",
-                    data={"total": total, "ready": ready, "in_cooldown": total - ready},
+                    data={"total": total, "accounts_without_active_timer": ready, "in_cooldown": total - ready},
                     score_impact=0.9,
                 )
             )
@@ -797,7 +805,7 @@ async def _analyze_memory_performance(
         poor = await pool.fetch(
             """SELECT ima.account_id,
                       COALESCE(a.first_name, a.phone, 'id'||ima.account_id::text) AS label,
-                      ima.successes, ima.failures,
+                      ima.action_type, ima.successes, ima.failures,
                       (ima.successes + ima.failures) AS total,
                       (ima.successes::float / NULLIF(ima.successes + ima.failures, 0)) AS success_rate
                FROM infra_memory_accounts ima
@@ -809,18 +817,18 @@ async def _analyze_memory_performance(
             owner_id,
         )
         if poor:
-            labels = ", ".join(r["label"] for r in poor[:3])
+            labels = ", ".join(dict.fromkeys(r["label"] for r in poor[:3]))
             worst_rate = int((poor[0]["success_rate"] or 0) * 100)
             worst_total = poor[0]["total"]
             insights.append(
                 CopilotInsight(
                     category="account",
                     severity="warning",
-                    title=f"Хроническая низкая эффективность: {len(poor)} акк ({worst_rate}% успеха)",
+                    title=f"Низкая доля успеха: {len(poor)} {plural(len(poor), 'история', 'истории', 'историй')} действий",
                     explanation=(
-                        f"Аккаунты {labels} показывают <30% успешных операций "
-                        f"(худший: {worst_rate}% из {worst_total} операций). "
-                        "Причина сбоев из накопленных счётчиков не следует."
+                        f"В историях действий аккаунтов {labels} меньше 30% успешных записей. "
+                        f"Минимум: {worst_rate}% из {worst_total} записей для «{poor[0]['action_type']}». "
+                        "Причина из накопленных счётчиков не следует."
                     ),
                     recommendation=(
                         "Сверьте причины по журналу конкретных операций."

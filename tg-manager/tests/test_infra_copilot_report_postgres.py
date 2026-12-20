@@ -21,12 +21,17 @@ async def test_copilot_separates_weekly_counts_from_causes(migrated_local_dsn):
             [(owner, status, day) for status in ["failed"] * 4 + ["done"] * 3 + ["cancelled", "pending", "partial"]]
             + [(owner + 1, "failed", day)] * 9,
         )
+        ids = await pool.fetch("SELECT id,status FROM operation_queue WHERE owner_id=$1", owner)
+        failed_id = next(r["id"] for r in ids if r["status"] == "failed")
+        cancelled_id = next(r["id"] for r in ids if r["status"] == "cancelled")
         await pool.executemany(
-            """INSERT INTO operation_audit(owner_id,action,result,occurred_at)
-               VALUES($1,'fixture',$2,$3)""",
-            [(owner, state, day.replace(hour=3)) for state in ["error"] * 5 + ["success"] * 5]
-            + [(owner, state, day.replace(hour=23)) for state in ["error"] * 4 + ["success"] + ["skipped"] * 10]
-            + [(owner + 1, "banned", day.replace(hour=5))] * 8,
+            """INSERT INTO operation_audit(owner_id,operation_id,action,result,occurred_at)
+               VALUES($1,$2,'fixture',$3,$4)""",
+            [(owner, None, state, day.replace(hour=3)) for state in ["error"] * 5 + ["success"] * 5]
+            + [(owner, failed_id, "failed", day.replace(hour=23))] * 4
+            + [(owner, cancelled_id, "failed", day.replace(hour=23))] * 8
+            + [(owner, None, state, day.replace(hour=23)) for state in ["success"] + ["skipped"] * 10]
+            + [(owner + 1, None, "banned", day.replace(hour=5))] * 8,
         )
         insights = await _analyze_operation_patterns(pool, owner)
     rates = next(i for i in insights if "op_types" in i.data)
@@ -56,19 +61,25 @@ async def test_copilot_does_not_treat_labels_and_idle_history_as_readiness(migra
         await pool.fetchval(base, owner, 'fixture-d', .4, ' ', 'Четвёртый', False, True)
         foreign = await pool.fetchval(base, owner+1, 'fixture-e', .9, 'other', 'Чужой аккаунт', False, True)
         await pool.execute("""INSERT INTO infra_memory_accounts(account_id,action_type,successes,failures)
-                              VALUES($1,'fixture_read',0,20),($2,'fixture_read',0,30)""", sampled, foreign)
+                              VALUES($1,'fixture_read',0,20),($1,'fixture_other',1,29),($2,'fixture_read',0,30)""", sampled, foreign)
         observed = await _analyze_account_patterns(pool, owner)
         capacity = await _analyze_capacity_risks(pool, owner)
         memory = await _analyze_memory_performance(pool, owner)
+        await pool.execute("UPDATE tg_accounts SET cooldown_until=NOW() WHERE id=$1", foreign)
+        tiny_capacity = await _analyze_capacity_risks(pool, owner + 1)
 
     idle = next(i for i in observed if i.data.get("accounts") and "days_idle" in i.data["accounts"][0])
     assert {r["label"] for r in idle.data["accounts"]} == {"Учебный аккаунт", "Старый аккаунт"}
     assert "не подтверждает" in idle.explanation and "высокой нагрузке" not in idle.recommendation
     waiting = next(i for i in capacity if i.data.get("in_cooldown") == 3)
     assert "таймер" in waiting.explanation and "не доказательство" in waiting.explanation
+    assert not any(i.data.get("in_cooldown") is not None for i in tiny_capacity)
     pools = next(i for i in capacity if i.data.get("pool_count") == 1)
     assert pools.data["total"] == 4 and "не назначен" in pools.explanation
     assert "единая точка" not in pools.title
+    low = next(i for i in memory if "worst_rate" in i.data)
+    assert low.title == "Низкая доля успеха: 2 истории действий"
+    assert low.explanation.count("Учебный аккаунт") == 1
     divergence = next(i for i in memory if "mem_rate" in i.data)
     assert divergence.data["mem_rate"] == 0 and divergence.data["total"] == 20
     assert divergence.data["action_type"] == "fixture_read"
