@@ -17,14 +17,14 @@ before(async()=>{
   browser=await (await chromiumOf()).launch(LAUNCH);
 });
 after(async()=>{await browser?.close();if(temp) fs.rmSync(temp,{recursive:true,force:true});});
-async function fixture(t,width,{hold=false,statuses=false,renew=false,paged=false,drift=false,holdExport=false,readPins=false,holdMore=false,holdFirst=false,catalogueDrift=null,jobReview=false,jobState=false}={}) {
+async function fixture(t,width,{hold=false,statuses=false,renew=false,paged=false,drift=false,holdExport=false,readPins=false,holdMore=false,holdFirst=false,catalogueDrift=null,jobReview=false,profileScope=false,jobState=false}={}) {
   const p=await browser.newPage({viewport:{width,height:830},isMobile:true,hasTouch:true,serviceWorkers:'block'});
   t.after(()=>p.close());
   p.setDefaultTimeout(7000);
   const writes=[], gets=[], pending=new Map(),pins=new Set(),puts=[],resourceQueries=[];
   let denied=false,pages=0,authCalls=0;
   const pinReads=[];
-  let first=0,summaries=0;
+  let first=0,summaries=0,profiles=0;
   const next=async key=>{
     for(let i=0;i<400&&!pending.has(key);i++)await new Promise(r=>setTimeout(r,10));
     assert.ok(pending.has(key),'request not held: '+key);
@@ -36,6 +36,28 @@ async function fixture(t,width,{hold=false,statuses=false,renew=false,paged=fals
     if(u.hostname!=='fixture.invalid') return r.abort();
     if(route==='/api/miniapp/auth') { authCalls++; return r.fulfill({json:{token:'offline-owner'}}); }
     if(route.startsWith('/api/miniapp/farm/'))gets.push(route);
+    if(['write','delete'].includes(profileScope) && /^\/api\/miniapp\/farm\/profiles(?:\/\d+)?$/.test(route) && req.method()!=='GET'){
+      writes.push({method:req.method(),path:route,body:req.method()==='POST'?req.postDataJSON():null});
+      if(req.method()==='DELETE'&&profileScope!=='delete') return r.fulfill({json:{ok:true}});
+      return new Promise(resolve=>pending.set('write-'+writes.length,{reply:async(status,json)=>{
+        await r.fulfill({status,json}); resolve();
+      }}));
+    }
+    if(profileScope && route==='/api/miniapp/farm/profiles'){
+      const items=[{id:91,name:'Профиль А'},{id:92,name:'Профиль Б'}];
+      if(profileScope==='list'){
+        return new Promise(resolve=>pending.set('profile-'+(++profiles),{reply:async(status,data)=>{
+          await r.fulfill({status,json:data||{items}});resolve();
+        }}));
+      }
+      return r.fulfill({json:{items}});
+    }
+    if(profileScope && /\/api\/miniapp\/farm\/profiles\/\d+$/.test(route)){
+      assert.equal(req.method(),'GET');
+      return new Promise(resolve=>pending.set('profile-'+(++profiles),{reply:async(status,data)=>{
+        await r.fulfill({status,json:status===200?{profile:data}:{detail:'fixture old profile error'}});resolve();
+      }}));
+    }
     if(jobState&&req.method()==='GET'&&route==='/api/miniapp/farm/jobs')
       return r.fulfill({json:{items:[{id:48,kind:'channel',made:2,requested:6,daily_cap:10,concurrency:2,status:'active'}]}});
     if(jobState&&route==='/api/miniapp/farm/jobs/48/status'){
@@ -770,6 +792,219 @@ for(const width of [320,390]) test(width+'px: Farm creation submits only an expl
   assert.equal(writes[0].plan.resource_short_info,'');
   assert.equal(writes[0].confirmation,'fixture-proof');
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+});
+
+for(const width of [320,390])for(const mode of ['newer','proof','back','renew','list'])test(
+  width+'px: Farm Content fences profile reads ('+mode+')',async t=>{
+    const {p,next,authCalls,writes,puts}=await fixture(t,width,{profileScope:mode});
+    await p.evaluate(()=>{void openResourceFarm('content')});
+    const farm=p.locator('#s-farm'), name=farm.locator('#farm-p-name');
+    const selectA=farm.getByText('Профиль А',{exact:true});
+    const selectB=farm.getByText('Профиль Б',{exact:true});
+    const owned=(id,title)=>({id,name:title,templates:['Заготовка '+title],ai_share:25});
+    if(mode==='list'){
+      const old=await next('profile-1'), before=authCalls();
+      await p.evaluate(()=>openChannels());
+      await p.evaluate(()=>{back()});
+      const fresh=await next('profile-2');
+      await fresh.reply(200,{items:[{id:92,name:'Новая выборка'}]});
+      await farm.getByText('Новая выборка',{exact:true}).waitFor();
+      await old.reply(401);
+      await p.waitForTimeout(160);
+      assert.equal(authCalls(),before);
+      assert.deepEqual(writes,[]);
+      return;
+    }
+    await selectA.tap();
+    const old=await next('profile-1'), before=authCalls();
+    if(mode==='newer'){
+      await selectB.tap();
+      await (await next('profile-2')).reply(200,owned(92,'Новый выбор'));
+      await p.waitForFunction(()=>document.getElementById('farm-p-name')?.value==='Новый выбор');
+      await old.reply(200,owned(91,'Просроченный профиль'));
+      await p.waitForTimeout(160);
+      assert.equal(await name.inputValue(),'Новый выбор');
+    }else if(mode==='renew'){
+      await old.reply(401);
+      await (await next('profile-2')).reply(200,owned(91,'Доступ после продления'));
+      await p.waitForFunction(()=>document.getElementById('farm-p-name')?.value==='Доступ после продления');
+      assert.equal(authCalls(),before+1);
+      await selectB.tap();
+      await (await next('profile-3')).reply(200,owned(999,'Некорректное совпадение'));
+      await p.waitForTimeout(160);
+      assert.equal(await name.inputValue(),'Доступ после продления');
+    }else if(mode==='proof'){
+      await old.reply(200,owned(91,'Профиль прежнего сеанса'));
+      await p.waitForFunction(()=>document.getElementById('farm-p-name')?.value==='Профиль прежнего сеанса');
+      await selectB.tap();
+      const late=await next('profile-2');
+      await p.evaluate(()=>{tg.initData='replaced-fixture-proof';window.dispatchEvent(new Event('focus'));});
+      await late.reply(401);
+      await p.waitForTimeout(160);
+      assert.equal(authCalls(),before);
+      assert.equal(await name.count(),0);
+      assert.equal(await p.evaluate(()=>FARM_PROFILE_EDIT===null),true);
+    }else{
+      await p.evaluate(()=>openChannels());
+      await p.evaluate(()=>{back()});
+      await old.reply(200,owned(91,'Просроченный профиль'));
+      await p.waitForTimeout(160);
+      assert.equal(await name.inputValue(),'');
+    }
+    assert.deepEqual(writes,[]);
+    assert.deepEqual(puts,[]);
+  });
+
+
+for(const width of [320,390]){
+  test(width+'px: late profile save does not discard a successor editor',async t=>{
+    const {p,next,writes,authCalls}=await fixture(t,width,{profileScope:'write'});
+    await p.evaluate(()=>openResourceFarm('content'));
+    const name=p.locator('#farm-p-name'), save=p.getByRole('button',{name:/Сохранить профиль/});
+    await name.fill('Отправленная правка');
+    await save.click();
+    const old=await next('write-1'), auth=authCalls();
+    await p.evaluate(()=>farmTab('res'));
+    await p.evaluate(()=>farmTab('content'));
+    await name.fill('Новый текст');
+    await old.reply(200,{ok:true,profile:{id:97}});
+    await p.waitForTimeout(150);
+    assert.equal(await name.inputValue(),'Новый текст');
+    assert.equal(writes.length,1);
+    assert.equal(authCalls(),auth);
+  });
+
+  test(width+'px: stale confirmation cannot delete a profile after switching tabs',async t=>{
+    const {p,writes}=await fixture(t,width,{profileScope:'write'});
+    await p.evaluate(()=>openResourceFarm('content'));
+    await p.locator('#farm-p-name').waitFor();
+    await p.evaluate(()=>{
+      window.askConfirm=()=>new Promise(resolve=>window.allowFarmDelete=resolve);
+      const run=farmDeleteProfile;
+      window.farmDeleteProfile=id=>window.delayedFarmDelete=run(id);
+    });
+    await p.locator('#farm-body .row').filter({hasText:'Профиль А'}).getByRole('button',{name:'🗑'}).click();
+    await p.waitForFunction(()=>typeof window.allowFarmDelete==='function');
+    await p.evaluate(()=>farmTab('res'));
+    await p.evaluate(()=>farmTab('content'));
+    await p.evaluate(async()=>{window.allowFarmDelete(true); await window.delayedFarmDelete;});
+    assert.deepEqual(writes,[]);
+  });
+
+  test(width+'px: same-form edits are kept and the next save updates the confirmed profile',async t=>{
+    const {p,next,writes}=await fixture(t,width,{profileScope:'write'});
+    await p.evaluate(()=>openResourceFarm('content'));
+    const name=p.locator('#farm-p-name'),save=p.getByRole('button',{name:/Сохранить профиль/});
+    await name.fill('Первый текст');
+    await save.click();
+    const first=await next('write-1');
+    await name.fill('Текст после отправки');
+    await save.click();
+    await first.reply(200,{ok:true,profile:{id:97}});
+    await p.waitForFunction(()=>!document.querySelector('#farm-p-name')?.dataset.writing);
+    assert.equal(await name.inputValue(),'Текст после отправки');
+    assert.equal(writes.length,1);
+    await save.click();
+    const second=await next('write-2');
+    assert.deepEqual(writes.map(r=>[r.method,r.body.id,r.body.name]), [
+      ['POST',null,'Первый текст'],['POST',97,'Текст после отправки']
+    ]);
+    await second.reply(200,{ok:true,profile:{id:97}});
+  });
+}
+
+
+for(const width of [320,390]){
+  test(width+'px: a confirmed delete removes only its row and keeps the editor draft',async t=>{
+    const {p,next,writes}=await fixture(t,width,{profileScope:'delete'});
+    await p.evaluate(()=>openResourceFarm('content'));
+    const name=p.locator('#farm-p-name');
+    await name.fill('Новый черновик');
+    await p.evaluate(()=>{ window.askConfirm=async()=>true; });
+    await p.locator('#farm-body .row').filter({hasText:'Профиль А'}).getByRole('button',{name:'🗑'}).click();
+    const pending=await next('write-1');
+    if(width===390) await name.fill('Изменено после подтверждения');
+    await pending.reply(200,{ok:true});
+    await p.getByText('Профиль А',{exact:true}).waitFor({state:'hidden'});
+    assert.equal(await name.inputValue(),width===390?'Изменено после подтверждения':'Новый черновик');
+    assert.equal(await p.getByText('Профиль Б',{exact:true}).count(),1);
+    assert.deepEqual(writes,[{method:'DELETE',path:'/api/miniapp/farm/profiles/91',body:null}]);
+  });
+
+  test(width+'px: profile writes are not replayed on 401 or trusted without a receipt',async t=>{
+    const {p,next,writes,authCalls}=await fixture(t,width,{profileScope:'write'});
+    await p.evaluate(()=>openResourceFarm('content'));
+    const name=p.locator('#farm-p-name'), save=p.getByRole('button',{name:/Сохранить профиль/});
+    await name.fill('Проверка отказа');
+    const auth=authCalls();
+    await save.click();
+    await (await next('write-1')).reply(401,{detail:'fixture auth expired'});
+    await p.waitForFunction(()=>!document.querySelector('#farm-p-name')?.dataset.writing);
+    assert.equal(writes.length,1);
+    assert.equal(authCalls(),auth);
+    assert.equal(await name.inputValue(),'Проверка отказа');
+
+    await save.click();
+    await (await next('write-2')).reply(200,{ok:true,profile:{id:0}});
+    await p.waitForFunction(()=>!document.querySelector('#farm-p-name')?.dataset.writing);
+    assert.equal(await name.inputValue(),'Проверка отказа');
+    assert.equal(writes.length,2);
+  });
+}
+
+for(const width of [320,390]) test(width+'px: Farm description limits preserve text and block invalid previews',async t=>{
+  const {p,writes,gets}=await fixture(t,width,{jobReview:true});
+  await p.evaluate(()=>openResourceFarm('create'));
+  await p.locator('#farm-c-count').fill('1');
+  const kind=p.locator('#farm-c-kind'), long=p.locator('#farm-c-desc'), short=p.locator('#farm-c-info');
+  const open=p.getByRole('button',{name:'Посмотреть план',exact:true});
+  const previews=()=>gets.filter(x=>x==='/api/miniapp/farm/jobs/preview').length;
+  await kind.selectOption('bot');
+  const text='А'.repeat(256);
+  await long.fill(text);
+  await kind.selectOption('group');
+  await open.tap();
+  assert.equal(await long.inputValue(),text);
+  assert.equal(previews(),0,'overlong group description must not be sent to preview');
+  await p.getByText('Не более 255 символов.',{exact:true}).waitFor();
+  assert.equal(await long.evaluate(el=>document.activeElement===el),true);
+  await kind.selectOption('bot');
+  await short.fill('💚'.repeat(121));
+  await open.tap();
+  await p.getByText('Не более 120 символов.',{exact:true}).waitFor();
+  assert.equal(previews(),0,'invalid bot profile must not reach preview');
+  assert.equal(await short.evaluate(el=>document.activeElement===el),true);
+  const bio='💚'.repeat(120);
+  await short.fill(bio);
+  await open.tap();
+  await p.getByText('Краткая информация: '+bio,{exact:true}).waitFor();
+  const review=p.locator('#farm-job-review');
+  assert.match(await review.innerText(),new RegExp(text));
+  assert.equal(previews(),1);
+  assert.deepEqual(writes,[]);
+});
+
+for(const width of [320,390]) test(width+'px: Farm review spells out public-address intent',async t=>{
+  const {p,writes}=await fixture(t,width,{jobReview:true});
+  await p.evaluate(()=>openResourceFarm('create'));
+  await p.locator('#farm-c-count').fill('1');
+  const kind=p.locator('#farm-c-kind'), flag=p.locator('#farm-c-pub'), review=p.locator('#farm-job-review');
+  const open=p.getByRole('button',{name:'Посмотреть план',exact:true});
+  await kind.selectOption('group');
+  await open.tap();
+  await review.getByRole('button',{name:'Подтвердить и запустить'}).waitFor();
+  assert.match(await review.innerText(),/Публичный адрес: нет/);
+  await flag.check();
+  await review.getByRole('button',{name:'Подтвердить и запустить'}).tap();
+  assert.deepEqual(writes,[]);
+  await open.tap();
+  await review.getByRole('button',{name:'Подтвердить и запустить'}).waitFor();
+  assert.match(await review.innerText(),/Публичный адрес: запросить/);
+  await kind.selectOption('bot');
+  await open.tap();
+  await review.getByRole('button',{name:'Подтвердить и запустить'}).waitFor();
+  assert.doesNotMatch(await review.innerText(),/Публичный адрес:/);
+  assert.deepEqual(writes,[]);
 });
 
 for(const width of [320,390])for(const mode of ['late-consent','signed-owner-changed','late-reply','accepted','401','bad-receipt'])test(
