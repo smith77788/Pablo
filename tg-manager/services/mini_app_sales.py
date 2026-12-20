@@ -506,6 +506,69 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/sales/ai-journal/{rid}/rate", ai_journal_rate)
     app.router.add_get("/api/miniapp/sales/ai-quality", ai_quality)
     app.router.add_get("/api/miniapp/sales/ai-usage", ai_usage)
+    async def autopilot_get(request):
+        """«Сделки на автопилоте»: переключатели, цифры, адрес представителя."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import sales_autopilot
+        return _json_resp(await sales_autopilot.state(pool, uid))
+
+    async def autopilot_set(request):
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import sales_autopilot
+        try:
+            d = await request.json()
+        except Exception:
+            return _err("Неверный запрос", 400)
+        try:
+            return _json_resp(await sales_autopilot.set_switch(
+                pool, uid, str((d or {}).get("key") or ""), bool((d or {}).get("on"))))
+        except ValueError as e:
+            return _err(str(e), 400)
+
+    async def agent_create(request):
+        """Адрес представителя из мини-аппа: имя, чем занимаетесь, что можно, согласие."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import sales_autopilot
+        try:
+            d = await request.json()
+        except Exception:
+            return _err("Неверный запрос", 400)
+        d = d or {}
+        try:
+            return _json_resp({"addresses": await sales_autopilot.create_agent(
+                pool, uid, name=str(d.get("name") or ""), about=str(d.get("about") or ""),
+                preset=str(d.get("preset") or "collect"),
+                purposes=[str(p) for p in (d.get("purposes") or [])][:8])})
+        except ValueError as e:
+            return _err(str(e), 400)
+
+    async def agent_pause(request):
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import sales_autopilot
+        from services.mini_app_api import int_field
+        try:
+            d = await request.json()
+        except Exception:
+            return _err("Неверный запрос", 400)
+        try:
+            aid = int_field(request.match_info["aid"], "Адрес", min_val=1)
+            return _json_resp({"addresses": await sales_autopilot.pause_agent(
+                pool, uid, aid, bool((d or {}).get("paused")))})
+        except ValueError as e:
+            return _err(str(e), 400)
+
+    app.router.add_post("/api/miniapp/sales/agent-address", agent_create)
+    app.router.add_post("/api/miniapp/sales/agent-address/{aid}/pause", agent_pause)
+    app.router.add_get("/api/miniapp/sales/autopilot", autopilot_get)
+    app.router.add_post("/api/miniapp/sales/autopilot", autopilot_set)
     app.router.add_get("/api/miniapp/sales/personas", sp_list)
     app.router.add_post("/api/miniapp/sales/persona", sp_create)
     app.router.add_get("/api/miniapp/sales/persona/{pid}", sp_detail)
