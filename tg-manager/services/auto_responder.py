@@ -551,13 +551,20 @@ async def _notify_operator(http, token, operator: dict, chat_id: int,
         log_exc_swallow(log, "auto_responder: notify operator failed")
 
 
+_HANDOFF_PASSPORT_TIMEOUT_S = 1.0
+
+
 async def _notify_handoff(pool, http, token, res: dict, owner_id: int, chat_id: int,
                           from_user: dict, text: str) -> None:
-    """Передача от бота-продавца: оператору — сообщение с паспортом клиента
-    из CRM (services/crm_passport)."""
-    from services import crm_passport
-    await _notify_operator(http, token, res["operator"], chat_id, from_user, text,
-                           await crm_passport.for_handoff(pool, owner_id, chat_id))
+    """CRM enrichment must not prevent the already requested operator handoff."""
+    passport = None
+    try:
+        from services import crm_passport
+        async with asyncio.timeout(_HANDOFF_PASSPORT_TIMEOUT_S):
+            passport = await crm_passport.for_handoff(pool, owner_id, chat_id)
+    except Exception as exc:
+        log.warning("auto_responder: optional handoff passport unavailable (%s)", type(exc).__name__)
+    await _notify_operator(http, token, res["operator"], chat_id, from_user, text, passport)
 
 
 async def _notify_operator_order(http, token, operator: dict, chat_id: int,
