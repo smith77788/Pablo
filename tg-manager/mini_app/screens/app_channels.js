@@ -216,7 +216,9 @@ async function openChannel(chId) {
     return;
   }
   try {
-    const d = await api('/api/miniapp/channel/'+expected, {editorScope:session});
+    const primaryDepth = STACK.length;
+    const retained = () => STACK[primaryDepth - 1] === 's-chdetail' && matches();
+    const d = await api('/api/miniapp/channel/'+expected, {editorScope:session, editorActive:retained});
     if (!visible()) return;
     if (!matches()) throw new Error('Сеанс изменился');
 
