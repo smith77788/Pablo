@@ -34,6 +34,7 @@ from typing import Optional
 
 from services import resource_farm as rf
 from services import resource_farm_tg as tg
+from services.op_status import stop_requested
 
 log = logging.getLogger(__name__)
 
@@ -393,7 +394,7 @@ async def exec_create(pool, bot, op_id: int, owner_id: int, params: dict) -> dic
                         "SELECT status, pause_requested, requires_approval FROM operation_queue "
                         "WHERE id=$1 AND owner_id=$2 AND op_type='farm_create' AND params->>'job_id'=$3",
                         op_id, owner_id, str(job_id))
-                    if state and state["status"] == "cancelled":
+                    if state is not None and stop_requested(state):
                         stop["reason"] = "cancelled"
                     elif stop["reason"] != "cancelled":
                         if state and (state["requires_approval"] or state["status"] == "waiting_approval"):
