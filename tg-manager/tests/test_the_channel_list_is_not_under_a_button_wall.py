@@ -48,6 +48,7 @@ def test_at_most_two_rows_of_buttons_above_the_list():
     ("problems", "openRestrictionCleanup:0"),
     ("removed", "openRemovedChannels"),
     ("cat_imp", "chooseChannelCatalogImport"),
+    ("export", "exportMyChannels"),
     ("plan", "openChannelDescriptionPlan"),
     (None, None),
 ])
@@ -63,6 +64,7 @@ function openRestrictionCleanup(id) {{ called.push('openRestrictionCleanup:' + i
 function openRemovedChannels() {{ called.push('openRemovedChannels'); }}
 function chooseChannelCatalogImport() {{ called.push('chooseChannelCatalogImport'); }}
 function openChannelDescriptionPlan() {{ called.push('openChannelDescriptionPlan'); }}
+function exportMyChannels() {{ called.push('exportMyChannels'); }}
 {js_function("chMoreActions")}
 (async () => {{ await chMoreActions(); console.log(JSON.stringify({{called, offered}})); }})();
 """
@@ -71,7 +73,7 @@ function openChannelDescriptionPlan() {{ called.push('openChannelDescriptionPlan
     res = json.loads(out.stdout.strip().splitlines()[-1])
     assert res["called"] == ([expected] if expected else []), res
     assert res["offered"] == ["imp_ch", "imp_gr", "refresh", "mine", "problems",
-                              "removed", "cat_imp", "plan"]
+                              "removed", "cat_imp", "export", "plan"]
 
 
 def test_choice_rows_put_the_hint_under_the_label():

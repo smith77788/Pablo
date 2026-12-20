@@ -679,6 +679,8 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # После охраны: её групповой обработчик отдаёт апдейт дальше (SkipHandler).
     from bot.handlers import community_society as community_society_handler
     dp.include_router(community_society_handler.router)
+    from bot.handlers import community_live_handler
+    dp.include_router(community_live_handler.router)
     # Заявки на вступление: уведомление владельцу и кнопки «Одобрить/Отклонить»
     # (в том числе для заявок, пришедших подключённым ботам).
     from bot.handlers import join_requests as join_requests_handler
