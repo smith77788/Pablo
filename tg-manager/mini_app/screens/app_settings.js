@@ -33,16 +33,19 @@ function pctRu(v) {
 // пустом буфере — и потерю самого ценного, что есть у аккаунта.
 //
 // Возвращает true только если копирование реально произошло.
-async function copyToClipboard(text, okMsg) {
+async function copyToClipboard(text, okMsg, current) {
+  if (current && !current()) return false;
   const s = (text === null || text === undefined) ? '' : String(text);
   if (!s) { toast('⚠️ Нечего копировать'); return false; }
   try {
     if (navigator.clipboard && navigator.clipboard.writeText) {
       await navigator.clipboard.writeText(s);
+      if (current && !current()) return false;
       toast(okMsg || '📋 Скопировано');
       return true;
     }
   } catch(_) {}
+  if (current && !current()) return false;
   // Запасной путь для незащищённого контекста: скрытое поле + execCommand.
   try {
     const ta = document.createElement('textarea');
@@ -86,8 +89,8 @@ function copyText(t) { return copyToClipboard(t); }
 // `isConnected` это и ловит, поэтому возврат ничего не портит.
 function uxMoreGuard(btn, run) {
   if (!btn || btn.disabled) return;
-  // Recovery pagination owns its pending guard and keeps the button focused.
-  if (btn.closest?.('[data-rmch-footer]')) return run();
+  // These pagers own their pending guard and keep the button focused.
+  if (btn.closest?.('[data-rmch-footer],#farm-body>.ui-more')) return run();
   const label = btn.textContent;
   btn.disabled = true;
   btn.textContent = 'Загружаю…';

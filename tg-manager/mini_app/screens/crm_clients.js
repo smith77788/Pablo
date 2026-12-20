@@ -8,8 +8,10 @@ const CRM_CLIENT_FIELDS = [
   ['tags', 'Теги (через запятую)', 500], ['notes', 'Заметка', 4000],
 ];
 
+const crmEl = id => document.getElementById(id);
+
 function crmClientIsVisible() {
-  return document.getElementById('s-crm-client')?.classList.contains('show');
+  return crmEl('s-crm-client')?.classList.contains('show');
 }
 
 function crmClientName(c) {
@@ -23,7 +25,7 @@ function crmClientField(c, key) {
 
 async function openCrmClient(id) {
   if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) {
-    toast('⚠️ Обновите список клиентов и откройте карточку снова');
+    toast('⚠️ Обновите список и откройте карточку снова');
     return;
   }
   const epoch = ++crmClientEpoch;
@@ -60,14 +62,8 @@ function renderCrmClient() {
     </div>
     <div id="crmClientDeal" class="crm-deal">${crmAct('dealBlock', crmClient)}</div>
     ${fields.length ? '<dl>'+fields.map(([label,value])=>`<dt>${esc(label)}</dt><dd>${esc(value)}</dd>`).join('')+'</dl>'
-      : '<p style="color:var(--hint)">Добавьте контакты, теги или заметки в настройках клиента.</p>'}
-    <div id="crmClientStatus" role="status" aria-live="polite"></div>
-    <details><summary style="min-height:44px;padding:10px 0">Другие действия</summary>
-      <button type="button" class="btn btn-s" onclick="crmAct('promiseAdd')">Добавить обещание</button>
-      <button type="button" class="btn btn-s" onclick="crmAct('promiseScan',this)">Найти обещания в переписке</button>
-      <button type="button" class="btn btn-s" onclick="deleteCrmClient(this, this)">Удалить клиентскую карточку</button>
-    </details>
-  </div>`);
+      : '<p style="color:var(--hint)">Контакты, теги и заметки — в настройках.</p>'}
+    <div id="crmClientStatus" role="status" aria-live="polite"></div> <details><summary style="min-height:44px;padding:10px 0">Другие действия</summary> <button type="button" class="btn btn-s" onclick="crmAct('promiseAdd')">Добавить обещание</button> <button type="button" class="btn btn-s" onclick="crmAct('promiseScan',this)">Найти обещания в переписке</button> <button type="button" class="btn btn-s" onclick="deleteCrmClient(this, this)">Удалить клиентскую карточку</button> </details> </div>`);
 }
 
 function editCrmClient() {
@@ -83,25 +79,20 @@ function editCrmClient() {
         : `<input id="${id}" maxlength="${max}" value="${v}">`}</div>`;
     }).join('')}
     <div id="crmClientStatus" style="color:var(--red);white-space:pre-wrap;overflow-wrap:anywhere"
-      role="status" aria-live="polite"></div>
-    <button type="button" class="btn btn-s" id="crmClientReviewBtn"
+      role="status" aria-live="polite"></div> <button type="button" class="btn btn-s" id="crmClientReviewBtn"
       onclick="reviewCrmClient()" style="display:none;margin-top:8px">Сверить с актуальной карточкой</button>
-    <div class="crm-client-actions">
-      <button type="submit" id="crmClientSaveBtn" class="btn btn-p">Сохранить</button>
-      <button type="button" id="crmClientCancelBtn" class="btn btn-s" onclick="renderCrmClient()">Отмена</button>
-    </div>
-  </form>`);
+    <div class="crm-client-actions"> <button type="submit" id="crmClientSaveBtn" class="btn btn-p">Сохранить</button> <button type="button" id="crmClientCancelBtn" class="btn btn-s" onclick="renderCrmClient()">Отмена</button> </div> </form>`);
 }
 
 async function saveCrmClient(event) {
   event.preventDefault();
   const state = crmClient;
   if (!state || state.saving || !crmClientIsVisible()) return;
-  const status = document.getElementById('crmClientStatus');
-  const save = document.getElementById('crmClientSaveBtn');
-  const cancel = document.getElementById('crmClientCancelBtn');
+  const status = crmEl('crmClientStatus');
+  const save = crmEl('crmClientSaveBtn');
+  const cancel = crmEl('crmClientCancelBtn');
   if (!status || !save || !cancel) return;
-  const inputs = CRM_CLIENT_FIELDS.map(([key]) => [key, document.getElementById('crm-client-'+key)]);
+  const inputs = CRM_CLIENT_FIELDS.map(([key]) => [key, crmEl('crm-client-'+key)]);
   const changes = {};
   for (const [key, input] of inputs) {
     const val = input.value.trim();
@@ -127,15 +118,15 @@ async function saveCrmClient(event) {
       // Same card and same edit: Back should show the saved state rather
       // than the old form even if the reply arrives while it is hidden.
       renderCrmClient();
-      document.getElementById('crmClientStatus').textContent = 'Изменения сохранены';
+      crmEl('crmClientStatus').textContent = 'Изменения сохранены';
     }
     loadCRM(false, true);
   } catch (e) {
     if (state === crmClient && crmClientIsVisible()) {
       status.textContent = e?.status === 409
-        ? 'Карточка изменилась. Ваш черновик на месте. Сверьте его перед сохранением.'
+        ? 'Ваш черновик на месте. Сверьте данные.'
         : errRu(e);
-      if (e?.status === 409) document.getElementById('crmClientReviewBtn').style.display = '';
+      if (e?.status === 409) crmEl('crmClientReviewBtn').style.display = '';
     }
   } finally {
     state.saving = false;
@@ -147,12 +138,12 @@ async function saveCrmClient(event) {
 async function reviewCrmClient() {
   const state = crmClient;
   if (!state || state.saving || !crmClientIsVisible()) return;
-  const status = document.getElementById('crmClientStatus');
+  const status = crmEl('crmClientStatus');
   const buttons = ['crmClientReviewBtn','crmClientSaveBtn','crmClientCancelBtn']
-    .map(id => document.getElementById(id));
+    .map(id => crmEl(id));
   if (!status || buttons.some(btn => !btn)) return;
   const original = state.contact;
-  const fields = CRM_CLIENT_FIELDS.map(([key,label]) => [key,label,document.getElementById('crm-client-'+key)]);
+  const fields = CRM_CLIENT_FIELDS.map(([key,label]) => [key,label,crmEl('crm-client-'+key)]);
   const draft = fields.map(([key,label,input])=>({
     key,label,value:input.value,
   })).filter(row=>row.value.trim()!==crmClientField(original,row.key).trim());
@@ -162,16 +153,16 @@ async function reviewCrmClient() {
   try {
     const data = await api('/api/miniapp/uch/contacts/'+state.id+'?view=crm-card', {cache:'no-store'});
     if (crmClient!==state || !crmClientIsVisible()) return;
-    if (!data.contact) throw new Error('Актуальная карточка не получена');
+    if (!data.contact) throw new Error('Карточка не обновилась');
     const overlap = draft.filter(row=>crmClientField(original,row.key)!==crmClientField(data.contact,row.key));
     state.contact = data.contact;
     state.saving = false;
     editCrmClient();
-    for (const row of draft) document.getElementById('crm-client-'+row.key).value = row.value;
-    document.getElementById('crmClientStatus').textContent = overlap.length
-      ? 'На сервере уже изменены эти поля:\n'+overlap.map(row=>row.label+': '+(crmClientField(data.contact,row.key)||'пусто')).join('\n')+
-        '\nВаши правки оставлены в форме. Проверьте их и сохраните только если хотите заменить эти значения.'
-      : 'Карточка обновлена. Ваши правки оставлены в форме; можно проверить и сохранить.';
+    for (const row of draft) crmEl('crm-client-'+row.key).value = row.value;
+    crmEl('crmClientStatus').textContent = overlap.length
+      ? 'Изменённые поля:\n'+overlap.map(row=>row.label+': '+(crmClientField(data.contact,row.key)||'пусто')).join('\n')+
+        '\nСохранение заменит их.'
+      : 'Проверьте правки в форме.';
   } catch(e) {
     if (crmClient===state && crmClientIsVisible()) status.textContent = errRu(e);
   } finally {
@@ -195,7 +186,7 @@ async function deleteCrmClient(button, rowEl) {
     loadCRM(false, true);
   } catch (e) {
     if (state === crmClient && crmClientIsVisible()) {
-      document.getElementById('crmClientStatus').textContent = errRu(e);
+      crmEl('crmClientStatus').textContent = errRu(e);
     }
   } finally { state.saving = false; button.disabled = false; }
 }
@@ -230,6 +221,8 @@ function crmAct(op, a, b) {
   const isStage = k => STAGES.some(([x]) => x === k);
   const hint = t => '<p style="color:var(--hint)">' + esc(t) + '</p>';
   const visible = state => state && state === crmClient && crmClientIsVisible();
+  const exactMoney = v => (typeof v==='number' || typeof v==='string') && /^\d{1,12}(?:\.\d{1,2})?$/.test(v);
+  const dealUrl = state => '/api/miniapp/uch/contacts/'+state.id+'/crm';
 
   // Строка сделки в списке. Пустая строка — человек не в воронке.
   function row(crm) {
@@ -250,29 +243,87 @@ function crmAct(op, a, b) {
 
   // ── Сделка в карточке клиента ──
   // Грузится отдельно и НЕ держит карточку: имя и контакты видны сразу.
-  async function deal(state) {
-    if (!state || state !== crmClient) return;
+  const accepted = scope => !!scope?.proof && scope.proof===_deviceProof &&
+    !!scope.token && scope===_editorAuth();
+
+  async function deal(state, isCurrent) {
+    if (!state || state!==crmClient) return;
+    const origin=state.dealScope ||= _editorAuth();
+    const live=()=>visible(state) && accepted(origin) && (!isCurrent || isCurrent());
+    if (!live()) return;
     state.dealError = null;
     try {
-      const d = await api('/api/miniapp/uch/contacts/'+state.id+'/crm');
-      if (state !== crmClient) return;
+      const d = await api(dealUrl(state),{editorScope:origin,editorActive:live});
+      if (!live()) return;
       state.deal = {crm: d.crm || null, activity: d.activity || [], history: d.history || [],
         promises: d.promises || [], wishes: d.wishes || [], economics: d.economics || null, currency: d.currency_default || null,
         pacts: d.pacts || [], pactSend: !!d.pact_send,
         fromChat: d.from_chat || null};
     } catch (e) {
-      if (state !== crmClient) return;
+      if (!live()) return;
       state.dealError = errRu(e);
     }
-    const el = document.getElementById('crmClientDeal');
+    const el = crmEl('crmClientDeal');
     if (el) el.innerHTML = dealBlock(state);   // нет блока — открыта форма правки
   }
 
-  function dealBlock(state) {
-    if (state.deal) return dealHtml(state.deal);
-    if (state.dealError) return hint(state.dealError) +
-      '<button type="button" class="btn btn-s" onclick="crmAct(\'deal\', crmClient)">Повторить</button>';
-    return hint('Загружаю сделку…');
+  // Применить подсказку «Из переписки»: этап и сумма одной записью, причина
+  // проигрыша — заметкой в журнал, «вернуться позже» — напоминанием. Клиенту
+  // ничего не уходит.
+  async function applyChat(btn) {
+    const state = crmClient, evidence = state?.deal?.fromChat, s = evidence?.suggestion;
+    const scope = state?.dealScope, nav = STACK_REV;
+    const current = () => nextActive(state,scope,nav);
+    const active = () => current() && state.deal?.fromChat===evidence && btn?.isConnected;
+    if (!s || !active() || state.dealBusy) return;
+    // NUMERIC(14,2) must be able to store the exact proposed amount.
+    const {stage, deal_value:value, currency} = s;
+    if (value && !exactMoney(value)) return toast('Укажите сумму вручную.');
+    const body = {stage};
+    if (value) body.deal_value=value;
+    if (value && currency) body.currency=currency;
+    const write = async (path, data) => {
+      if (!active()) throw Error();
+      const receipt = await api(dealUrl(state)+path,{method:'POST',body:JSON.stringify(data),
+        editorScope:scope,editorActive:active,noAuthReplay:true});
+      if (!active() || receipt?.ok!==true) throw Error('Нет подтверждения');
+      return receipt;
+    };
+    let followup;
+    state.dealBusy = btn.disabled = true;
+    try {
+      const {crm:row} = await write('',body);
+      if (!active()) return;
+      if (!row || row.contact_id!==state.id || row.stage!==stage ||
+          (value && (!exactMoney(row.deal_value) || +row.deal_value!==+value)) ||
+          (body.currency && row.currency!==body.currency)) {
+        throw Error('Данные сделки не совпали');
+      }
+      followup='дальнейшее действие';
+      if (stage==='lost' && s.reason) {
+        followup='заметка';
+        await write('/activity',{type:'note',description:'Проиграно: '+s.reason});
+      }
+      if (s.remind_days && active()) {
+        followup='напоминание';
+        await write('/reminder',{remind_at:reminderAt(s.remind_days).toISOString(),text:'Вернуться к клиенту: расстались на хорошей ноте'});
+      }
+      if (active()) toast('Этап: '+(s.stage_label||label(stage)));
+    } catch(e) {
+      if (active()) toast(followup ? 'Этап сохранён. Не подтверждено: '+followup : 'Сделка не подтверждена: '+errRu(e));
+    } finally {
+      try {
+        if (followup && current()) {
+          // Consume only this advice; keep other evidence visible on a refresh failure.
+          if (active()) evidence.suggestion=null;
+          await deal(state,current);
+          if (current()) {loadCRM(false); counts();}
+        }
+      } finally {
+        state.dealBusy=false;
+        if (btn.isConnected) btn.disabled=false;
+      }
+    }
   }
 
   function dealHtml(deal) {
@@ -291,44 +342,25 @@ function crmAct(op, a, b) {
         created_at: h.changed_at}))]
       .sort((x, y) => when(y) - when(x)).slice(0, 10);
     return `${chatHtml(deal.fromChat)}
-      <div id="crmNextStep" style="margin:12px 0 4px">
-        <button type="button" class="btn btn-s" style="width:100%;min-height:44px" onclick="crmAct('next',this)">✨ Что сделать дальше</button>
-      </div>
+      <div id="crmNextStep" style="margin:12px 0 4px"> <button type="button" class="btn btn-s" style="width:100%;min-height:44px" onclick="crmAct('next',this)">✨ Что сделать дальше</button> </div>
       ${pactsHtml(deal.pacts || [], deal.pactSend)}
       ${promisesHtml(deal.promises || [])}
       ${wishesHtml(deal.wishes || [])}
       <h3 style="margin:14px 0 6px;font-size:var(--fs-lg)">Сделка</h3>
       ${econ(deal.economics)}
-      ${crm ? '' : '<p style="color:var(--hint);margin:0 0 8px">Клиента ещё нет в воронке. Выберите этап, чтобы добавить.</p>'}
+      ${crm ? '' : '<p style="color:var(--hint);margin:0 0 8px">Выберите этап воронки для клиента.</p>'}
       <div role="group" aria-label="Этап воронки" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">
         ${STAGES.map(([k,v]) => `<button type="button" class="btn btn-s" style="min-height:40px;padding:6px 12px;${stage===k?'background:var(--btn-solid);color:var(--btn-text);border-color:var(--btn-solid)':''}"
           aria-pressed="${stage===k}" onclick="crmAct('stage','${k}',this)">${v}</button>`).join('')}
-      </div>
-      <label for="crmCardValue" style="font-size:var(--fs-sm);color:var(--hint)">Сумма сделки</label>
-      <div style="display:flex;gap:6px;margin:4px 0 12px">
-        <input id="crmCardValue" type="number" inputmode="decimal" min="0" step="any" value="${crm ? Number(crm.deal_value||0) : ''}" placeholder="0" class="inp" style="flex:1;min-width:0">
-        <select id="crmCardCurrency" aria-label="Валюта" class="inp" style="flex:0 0 auto;width:auto">${curOpts}</select>
-        <button type="button" class="btn btn-s" onclick="crmAct('value',this)">Сохранить</button>
-      </div>
-      <div style="font-size:var(--fs-sm);color:var(--hint)">Напоминание · в срок придёт сообщением от бота</div>
+      </div> <label for="crmCardValue" style="font-size:var(--fs-sm);color:var(--hint)">Сумма сделки</label>
+      <div style="display:flex;gap:6px;margin:4px 0 12px"> <input id="crmCardValue" type="number" inputmode="decimal" min="0" step="any" value="${crm ? Number(crm.deal_value||0) : ''}" placeholder="0" class="inp" style="flex:1;min-width:0"> <select id="crmCardCurrency" aria-label="Валюта" class="inp" style="flex:0 0 auto;width:auto">${curOpts}</select> <button type="button" class="btn btn-s" onclick="crmAct('value',this)">Сохранить</button> </div> <div style="font-size:var(--fs-sm);color:var(--hint)">Напоминание</div>
       ${remOk ? `<div style="margin:4px 0 6px;padding:8px 12px;border-radius:8px;background:${late?'rgba(239,68,68,.12)':'rgba(251,191,36,.1)'}">⏰ ${late?'Просрочено: ':''}${esc(rem.toLocaleString('ru-RU',{day:'numeric',month:'long',hour:'2-digit',minute:'2-digit'}))}${crm.next_reminder_text?' · '+esc(crm.next_reminder_text):''}</div>` : ''}
-      <div class="preset-row" style="margin:6px 0">
-        <span class="chip" role="button" tabindex="0" onclick="crmAct('quick',1)">Завтра 10:00</span>
-        <span class="chip" role="button" tabindex="0" onclick="crmAct('quick',3)">Через 3 дня</span>
-        <span class="chip" role="button" tabindex="0" onclick="crmAct('quick',7)">Через неделю</span>
-      </div>
-      <input id="crmCardRemindAt" type="datetime-local" class="inp" aria-label="Дата и время напоминания" style="margin-bottom:6px">
-      <input id="crmCardRemindText" class="inp" placeholder="О чём напомнить" maxlength="300" value="${esc((crm && crm.next_reminder_text)||'')}" style="margin-bottom:6px">
-      <div class="crm-client-actions" style="margin-top:4px">
-        <button type="button" class="btn btn-s" onclick="crmAct('remind',this)">Поставить напоминание</button>
+      <div class="preset-row" style="margin:6px 0"> <span class="chip" role="button" tabindex="0" onclick="crmAct('quick',1)">Завтра 10:00</span> <span class="chip" role="button" tabindex="0" onclick="crmAct('quick',3)">Через 3 дня</span> <span class="chip" role="button" tabindex="0" onclick="crmAct('quick',7)">Через неделю</span> </div> <input id="crmCardRemindAt" type="datetime-local" class="inp" aria-label="Дата и время напоминания" style="margin-bottom:6px"> <input id="crmCardRemindText" class="inp" placeholder="О чём напомнить" maxlength="300" value="${esc((crm && crm.next_reminder_text)||'')}" style="margin-bottom:6px"> <div class="crm-client-actions" style="margin-top:4px"> <button type="button" class="btn btn-s" onclick="crmAct('remind',this)">Поставить напоминание</button>
         ${remOk ? '<button type="button" class="btn btn-s" onclick="crmAct(\'unremind\',this)">Снять напоминание</button>' : ''}
-      </div>
-      <h3 style="margin:14px 0 6px;font-size:var(--fs-lg)">История</h3>
-      <button type="button" class="btn btn-s" style="width:100%;min-height:44px" onclick="crmAct('touch',this)">Отметить касание</button>
-      ${acts.length ? '<ul style="list-style:none;padding:0;margin:8px 0 0">'+acts.map(x => `<li style="padding:8px 0;border-bottom:1px solid var(--sep)">
-        <b>${esc(x.activity_label||x.activity_type||'')}</b>${x.description?' · '+esc(x.description):''}
+      </div> <h3 style="margin:14px 0 6px;font-size:var(--fs-lg)">История</h3> <button type="button" class="btn btn-s" style="width:100%;min-height:44px" onclick="crmAct('touch',this)">Отметить касание</button>
+      ${acts.length ? '<ul style="list-style:none;padding:0;margin:8px 0 0">'+acts.map(x => `<li style="padding:8px 0;border-bottom:1px solid var(--sep)"> <b>${esc(x.activity_label||x.activity_type||'')}</b>${x.description?' · '+esc(x.description):''}
         <div style="color:var(--hint);font-size:var(--fs-xs)">${x.created_at?esc(new Date(x.created_at).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})):''}</div></li>`).join('')+'</ul>'
-        : '<p style="color:var(--hint);margin:8px 0 0">Касаний пока нет. Отмечайте звонки и встречи, чтобы помнить, о чём договорились.</p>'}`;
+        : '<p style="color:var(--hint);margin:8px 0 0">Касаний пока нет.</p>'}`;
   }
 
   // Договорённости (services/deal_pacts): фраза из чата → условия с цитатой.
@@ -370,44 +402,15 @@ function crmAct(op, a, b) {
         ${esc(who(q.who))}, ${esc(at(q.at))}: «${esc(q.quote)}»</div>`;
     const s = e.suggestion;
     const money = s && s.deal_value ? ', ' + esc(Number(s.deal_value).toLocaleString('ru-RU', {maximumFractionDigits: 2}) + (s.currency ? ' ' + s.currency : '')) : '';
-    const sug = s ? `<div style="font-size:var(--fs-xs);color:var(--hint)">Похоже по переписке</div>
-        <div style="font-weight:700;margin:2px 0">${esc(s.stage_label || '')}${s.reason ? ': ' + esc(s.reason) : ''}${money}</div>
+    const sug = s ? `<div style="font-size:var(--fs-xs);color:var(--hint)">Похоже по переписке</div> <div style="font-weight:700;margin:2px 0">${esc(s.stage_label || '')}${s.reason ? ': ' + esc(s.reason) : ''}${money}</div>
         ${s.why ? `<div style="color:var(--hint);font-size:var(--fs-sm)">${esc(s.why)}</div>` : ''}
         ${(s.evidence || []).map(quote).join('')}
-        <div class="crm-client-actions" style="margin:8px 0 4px">
-          <button type="button" class="btn btn-p" onclick="crmAct('applyChat',this)">Применить${s.remind_days ? ' и напомнить через ' + num(s.remind_days) + ' дн.' : ''}</button>
-        </div>` : '';
-    const facts = (e.facts || []).map(f => `<li style="padding:6px 0;border-bottom:1px solid var(--sep)">
-        <b>${esc(f.label)}</b>${quote(f)}</li>`).join('');
-    return `<div style="margin:12px 0 4px;padding:10px 12px;border:1px solid var(--border);border-radius:var(--radius)">
-        <div style="font-weight:700;margin-bottom:4px">Из переписки</div>
+        <div class="crm-client-actions" style="margin:8px 0 4px"> <button type="button" class="btn btn-p" onclick="crmAct('applyChat',this)">Применить${s.remind_days ? ' и напомнить через ' + num(s.remind_days) + ' дн.' : ''}</button> </div>` : '';
+    const facts = (e.facts || []).map(f => `<li style="padding:6px 0;border-bottom:1px solid var(--sep)"> <b>${esc(f.label)}</b>${quote(f)}</li>`).join('');
+    return `<div style="margin:12px 0 4px;padding:10px 12px;border:1px solid var(--border);border-radius:var(--radius)"> <div style="font-weight:700;margin-bottom:4px">Из переписки</div>
         ${sug}
-        ${facts ? `<details${s ? '' : ' open'}><summary style="cursor:pointer;color:var(--hint);font-size:var(--fs-sm)">Факты с цитатами</summary>
-          <ul style="list-style:none;padding:0;margin:4px 0 0">${facts}</ul></details>` : ''}
+        ${facts ? `<details${s ? '' : ' open'}><summary style="cursor:pointer;color:var(--hint);font-size:var(--fs-sm)">Факты с цитатами</summary> <ul style="list-style:none;padding:0;margin:4px 0 0">${facts}</ul></details>` : ''}
       </div>`;
-  }
-
-  // Применить подсказку «Из переписки»: этап и сумма одной записью, причина
-  // проигрыша — заметкой в журнал, «вернуться позже» — напоминанием. Клиенту
-  // ничего не уходит.
-  async function applyChat(btn) {
-    const state = crmClient;
-    const s = state && state.deal && state.deal.fromChat && state.deal.fromChat.suggestion;
-    if (!s || state.dealBusy) return;
-    const body = {stage: s.stage};
-    if (s.deal_value) { body.deal_value = s.deal_value; if (s.currency) body.currency = s.currency; }
-    await send('/crm', body, btn, null);
-    if (state !== crmClient || state.deal?.crm?.stage !== s.stage) return;
-    if (s.stage === 'lost' && s.reason) {
-      await send('/crm/activity', {type: 'note', description: 'Проиграно: ' + s.reason}, null, null);
-    }
-    if (s.remind_days && state === crmClient) {
-      const at = new Date();
-      at.setDate(at.getDate() + Number(s.remind_days));
-      at.setHours(10, 0, 0, 0);
-      await send('/crm/reminder', {remind_at: at.toISOString(), text: 'Вернуться к клиенту: расстались на хорошей ноте'}, null, null);
-    }
-    if (state === crmClient) toast('Этап: ' + (s.stage_label || label(s.stage)));
   }
 
   // Клиент в минусе: время команды дороже, чем он принёс или может принести.
@@ -419,6 +422,13 @@ function crmAct(op, a, b) {
       : e.stage === 'won' ? ', а принёс ' + m(e.revenue) : ' — больше суммы сделки ' + m(e.revenue);
     return `<div style="margin:0 0 8px;padding:8px 12px;border-radius:8px;background:rgba(239,68,68,.1);font-size:var(--fs-sm)">
       Клиент обходится ≈ ${esc(m(e.cost))}${esc(tail)}. ${num(e.replies)} ответов команды за ${num(e.days)} дн.</div>`;
+  }
+
+  function dealBlock(state) {
+    const d=state.deal;
+    if (state.dealError) return errHtml(state.dealError,"crmAct('deal',crmClient)") +
+      (d?.fromChat && accepted(state.dealScope) ? chatHtml({facts:d.fromChat.facts}) : '');
+    return d ? dealHtml(d) : hint('Загрузка сделки…');
   }
 
   // ── Обещания ──
@@ -438,14 +448,11 @@ function crmAct(op, a, b) {
       const tone = p.broken ? (p.who === 'us' ? 'var(--red)' : 'var(--orange, #f59e0b)') : 'var(--hint)';
       const tail = p.status === 'check' ? 'проверьте' : p.broken ? 'срок прошёл' + (due ? ', ' + due : '')
         : due ? 'до ' + due : 'без срока';
-      return `<li style="display:flex;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid var(--sep)">
-        <div style="flex:1;min-width:0"><b>${esc(p.who_label)}:</b> ${esc(p.text)}
-          <div style="font-size:var(--fs-xs);color:${tone}"${p.quote ? ' title="' + esc(p.quote) + '"' : ''}>${esc(tail)}</div></div>
-        <button type="button" class="btn btn-s" style="min-height:40px;padding:6px 10px" aria-label="Действия с обещанием"
+      return `<li style="display:flex;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid var(--sep)"> <div style="flex:1;min-width:0"><b>${esc(p.who_label)}:</b> ${esc(p.text)}
+          <div style="font-size:var(--fs-xs);color:${tone}"${p.quote ? ' title="' + esc(p.quote) + '"' : ''}>${esc(tail)}</div></div> <button type="button" class="btn btn-s" style="min-height:40px;padding:6px 10px" aria-label="Действия с обещанием"
           onclick="crmAct('promise',${Number(p.id)},this)">${p.status === 'check' ? 'Проверить' : '⋯'}</button></li>`;
     };
-    return `<h3 style="margin:14px 0 6px;font-size:var(--fs-lg)">Обещания</h3>
-      <ul style="list-style:none;padding:0;margin:0">${open.map(line).join('')}</ul>
+    return `<h3 style="margin:14px 0 6px;font-size:var(--fs-lg)">Обещания</h3> <ul style="list-style:none;padding:0;margin:0">${open.map(line).join('')}</ul>
       ${closed.length ? '<div style="font-size:var(--fs-xs);color:var(--hint);margin-top:4px">Выполнено: ' + closed.map(p => esc(p.text)).join('; ') + '</div>' : ''}`;
   }
 
@@ -453,11 +460,8 @@ function crmAct(op, a, b) {
   // сообщения» — клиент сам просил сообщить; написать можно из чата клиента.
   function wishesHtml(list) {
     if (!list.length) return '';
-    return `<h3 style="margin:14px 0 6px;font-size:var(--fs-lg)">Просил, а у вас нет</h3>
-      <ul style="list-style:none;padding:0;margin:0">${list.map(w => `<li style="display:flex;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid var(--sep)">
-        <div style="flex:1;min-width:0">${esc(w.item)}${w.want_price ? ' · хочет за ' + esc(Number(w.want_price).toLocaleString('ru-RU')) : ''}
-          <div style="font-size:var(--fs-xs);color:var(--hint)">${esc(w.kind_label)}${w.notify ? ' · ждёт сообщения' : ''}</div></div>
-        <button type="button" class="btn btn-s" style="min-height:40px;padding:6px 10px" aria-label="Действия с желанием"
+    return `<h3 style="margin:14px 0 6px;font-size:var(--fs-lg)">Просил, а у вас нет</h3> <ul style="list-style:none;padding:0;margin:0">${list.map(w => `<li style="display:flex;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid var(--sep)"> <div style="flex:1;min-width:0">${esc(w.item)}${w.want_price ? ' · хочет за ' + esc(Number(w.want_price).toLocaleString('ru-RU')) : ''}
+          <div style="font-size:var(--fs-xs);color:var(--hint)">${esc(w.kind_label)}${w.notify ? ' · ждёт сообщения' : ''}</div></div> <button type="button" class="btn btn-s" style="min-height:40px;padding:6px 10px" aria-label="Действия с желанием"
           onclick="crmAct('wish',${Number(w.id)},this)">⋯</button></li>`).join('')}</ul>`;
   }
 
@@ -468,13 +472,15 @@ function crmAct(op, a, b) {
     const u = '/api/miniapp/uch/crm/wish-notify';
     try {
       const p = await api(u + '?item=' + encodeURIComponent(item));
-      if (!p.recipients) return toast('Написать некому: эти клиенты не писали вашему боту');
+      if (!p.recipients) return toast('Эти клиенты не писали боту');
       const text = await askPrompt('Сообщение для ' + p.recipients + ' — ждут «' + item + '»'
         + (p.unreachable ? '. Ещё ' + p.unreachable + ' не писали боту' : ''), {multiline: true, value: p.draft});
       if (!text || !text.trim()) return;
-      if (await askChoice('Отправить ' + p.recipients + ' клиентам?', [{value: '1', label: 'Отправить'}]) !== '1') return;
-      const r = await api(u, {method: 'POST', body: JSON.stringify({item, text})});
-      toast('Отправлено: ' + r.sent + (r.failed ? ', не дошло: ' + r.failed : ''));
+      let n = p.recipients;
+      if (n > 1) { n = parseInt(await askPrompt('Сколько штук? Напишем первым по очереди', {value: String(n)}), 10); if (!(n > 0)) return; n = Math.min(n, p.recipients); }
+      if (await askChoice('Отправить ' + n + ' клиентам?', [{value: '1', label: 'Отправить'}]) !== '1') return;
+      const r = await api(u, {method: 'POST', body: JSON.stringify({item, text, places: n})});
+      toast('Отправлено: ' + r.sent + (r.failed ? ', не дошло: ' + r.failed : '') + (r.waiting ? ', ждут дальше: ' + r.waiting : ''));
       if (state === crmClient) await deal(state);
       counts();
     } catch (e) { toast('⚠️ ' + errRu(e)); }
@@ -508,7 +514,7 @@ function crmAct(op, a, b) {
     const p = (state?.deal?.promises || []).find(x => x.id === id);
     if (!p || state.dealBusy) return;
     const opts = [
-      ...(p.status === 'check' ? [{value:'open', label:'Верно, следить за сроком'}] : []),
+      ...(p.status === 'check' ? [{value:'open', label:'Следить за сроком'}] : []),
       {value:'done', label:'✅ Выполнено'}, {value:'cancelled', label:'Убрать: не обещание или отменено'},
     ];
     const v = await askChoice(p.who_label + ': ' + p.text, opts);
@@ -558,7 +564,7 @@ function crmAct(op, a, b) {
     const state = crmClient;
     if (!state || state.dealBusy) return;
     state.dealBusy = true;
-    if (btn) { btn.disabled = true; btn.textContent = 'Читаю переписку…'; }
+    if (btn) { btn.disabled = true; btn.textContent = 'Поиск…'; }
     try {
       const r = await api('/api/miniapp/uch/contacts/' + state.id + '/crm/promises/scan', {method:'POST', body:'{}'});
       toast(r.added ? 'Новых обещаний: ' + num(r.added) : (r.note || 'Новых обещаний не нашлось'));
@@ -594,11 +600,11 @@ function crmAct(op, a, b) {
   }
 
   function remind(button) {
-    const raw = document.getElementById('crmCardRemindAt')?.value;
-    if (!raw) { toast('⚠️ Выберите дату или нажмите «Завтра 10:00»'); return; }
+    const raw = crmEl('crmCardRemindAt')?.value;
+    if (!raw) { toast('⚠️ Выберите дату или время из подсказок'); return; }
     const at = new Date(raw);
     if (isNaN(at)) { toast('⚠️ Некорректная дата'); return; }
-    const text = (document.getElementById('crmCardRemindText')?.value || '').trim();
+    const text = (crmEl('crmCardRemindText')?.value || '').trim();
     // Время с телефона — местное; на сервер уходит UTC, иначе напоминание
     // сдвинулось бы на часовой пояс владельца.
     return send('/crm/reminder', {remind_at: at.toISOString(), text}, button, 'Напоминание поставлено');
@@ -613,7 +619,7 @@ function crmAct(op, a, b) {
       {value:'deal', label:'💼 Сделка'}, {value:'task', label:'✅ Задача'},
     ]);
     if (!kind || state !== crmClient) return;
-    const desc = await askPrompt('О чём коротко?', {placeholder:'например, договорились созвониться в пятницу'});
+    const desc = await askPrompt('О чём коротко?', {placeholder:'Например, созвон в пятницу'});
     if (desc === null || state !== crmClient) return;
     return send('/crm/activity', {type:kind, description:(desc||'').trim()}, button, 'Касание отмечено');
   }
@@ -630,7 +636,7 @@ function crmAct(op, a, b) {
     if (!why || state !== crmClient) return;
     let reason = why;
     if (why === 'Другое') {
-      const t = await askPrompt('Причина коротко', {placeholder: 'например, ушёл к конкуренту'});
+      const t = await askPrompt('Причина коротко', {placeholder: 'Например, выбрал конкурента'});
       if (t === null || state !== crmClient) return;
       reason = (t || '').trim() || why;
     }
@@ -643,76 +649,83 @@ function crmAct(op, a, b) {
   // «Что сделать дальше»: ИИ читает этап, касания, историю и переписку с ботом
   // и предлагает одно действие с готовым текстом. Клиенту ничего не уходит:
   // текст можно скопировать или открыть чат в своём Telegram.
+  const nextActive = (state, scope, nav) => visible(state) && nav===STACK_REV &&
+    STACK.at(-1)==='s-crm-client' && accepted(scope);
+
   async function next(btn, fresh) {
-    const state = crmClient;
-    const box = document.getElementById('crmNextStep');
-    if (!state || !box || state.nextBusy) return;
+    const state = crmClient, scope = _editorAuth(), nav = STACK_REV;
+    const box = crmEl('crmNextStep');
+    const current = () => nextActive(state, scope, nav) && box?.isConnected;
+    if (!current() || state.nextBusy) return;
     state.nextBusy = true;
+    const label = btn?.textContent;
     if (btn) { btn.disabled = true; btn.textContent = 'Думаю…'; }
     try {
-      const s = await api('/api/miniapp/uch/contacts/'+state.id+'/crm/next-step', {method:'POST', body: fresh ? '{"fresh":1}' : '{}'});
-      if (state !== crmClient || !box.isConnected) return;
+      const s = await api('/api/miniapp/uch/contacts/'+state.id+'/crm/next-step', {
+        method:'POST', body: fresh ? '{"fresh":1}' : '{}', editorScope:scope, editorActive:current, noAuthReplay:true});
+      if (!current()) return;
       state.next = s;
+      state.nextScope = scope;
       box.innerHTML = `<div style="padding:10px 12px;border:1px solid var(--border);border-radius:var(--radius)">
-        ${(s.brief || []).length ? `<div style="font-size:var(--fs-xs);color:var(--hint)">Перед разговором</div>
-          <ul style="margin:2px 0 8px;padding-left:18px;font-size:var(--fs-sm)">${s.brief.map(x => '<li>' + esc(x) + '</li>').join('')}</ul>` : ''}
-        <div style="font-size:var(--fs-xs);color:var(--hint)">Следующий шаг${s.by === 'model' ? ' · подсказка ИИ' : s.by === 'template' ? ' · ваш шаблон' : ''}</div>
-        <div style="font-weight:700;margin:2px 0">${esc(s.action || '')}</div>
+        ${(s.brief || []).length ? `<div style="font-size:var(--fs-xs);color:var(--hint)">Перед разговором</div> <ul style="margin:2px 0 8px;padding-left:18px;font-size:var(--fs-sm)">${s.brief.map(x => '<li>' + esc(x) + '</li>').join('')}</ul>` : ''}
+        <div style="font-size:var(--fs-xs);color:var(--hint)">Следующий шаг${s.by === 'model' ? ' · подсказка ИИ' : s.by === 'template' ? ' · ваш шаблон' : ''}</div> <div style="font-weight:700;margin:2px 0">${esc(s.action || '')}</div>
         ${s.why ? `<div style="color:var(--hint);font-size:var(--fs-sm)">${esc(s.why)}</div>` : ''}
         ${s.note ? `<div style="color:var(--hint);font-size:var(--fs-xs)">${esc(s.note)}</div>` : ''}
         ${s.message ? `<textarea id="crmNextText" class="inp" rows="3" style="margin-top:8px">${esc(s.message)}</textarea>` : ''}
         <div class="crm-client-actions" style="margin:8px 0 0">
-          ${s.message ? `<button type="button" class="btn btn-s" onclick="crmAct('nextCopy')">Скопировать</button>` : ''}
-          ${s.message && state.contact.username ? `<button type="button" class="btn btn-p" onclick="crmAct('nextChat')">Открыть чат</button>` : ''}
+          ${s.message ? `<button type="button" class="btn btn-s" onclick="crmAct('nextCopy',this)">Скопировать</button>` : ''}
+          ${s.message && state.contact.username ? `<button type="button" class="btn btn-p" onclick="crmAct('nextChat',this)">Открыть чат</button>` : ''}
           ${s.remind_days ? `<button type="button" class="btn btn-s" onclick="crmAct('nextRemind',this)">Напомнить через ${num(s.remind_days)} дн.</button>` : ''}
-          <button type="button" class="btn btn-s" onclick="crmAct('nextFresh',this)">Другой вариант</button>
-        </div></div>`;
+          <button type="button" class="btn btn-s" onclick="crmAct('nextFresh',this)">Другой вариант</button> </div></div>`;
     } catch (e) {
-      if (state === crmClient) toast('⚠️ ' + errRu(e));
-      if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = '✨ Что сделать дальше'; }
-    } finally { state.nextBusy = false; }
+      if (current()) toast('⚠️ ' + errRu(e));
+    } finally {
+      state.nextBusy = false;
+      // Restore only the button that is still in the same view, not a newer card.
+      if (state===crmClient && btn?.isConnected && box.contains(btn)) {
+        btn.disabled = false;
+        btn.textContent = label;
+      }
+    }
   }
 
-  function nextText() {
-    return (document.getElementById('crmNextText')?.value || '').trim();
+  async function copyNext(btn, openChat) {
+    const state = crmClient, suggestion = state?.next, scope = state?.nextScope, nav = STACK_REV;
+    const field = crmEl('crmNextText'), box = crmEl('crmNextStep');
+    const username = state?.contact?.username;
+    const current = () => nextActive(state, scope, nav) && suggestion === state.next && !state.nextBusy &&
+      username === state.contact.username && field?.isConnected && btn?.isConnected && box?.contains(btn);
+    if (!current() || state.nextCopyBusy) return;
+    const text = field.value.trim();
+    state.nextCopyBusy = true;
+    try {
+      const copied = text && await copyToClipboard(text,
+        openChat ? 'Вставьте текст в чат' : 'Текст скопирован', current);
+      if (!current()) return;
+      if (copied && suggestion?.situation) api('/api/miniapp/uch/contacts/'+state.id+'/crm/next-step/used',
+        {method:'POST', body:JSON.stringify({situation:suggestion.situation, action:suggestion.action, message:text}),
+          editorScope:scope, editorActive:current, noAuthReplay:true}).catch(() => {});
+      if (openChat) chat();
+    } finally { state.nextCopyBusy = false; }
   }
-
-  // Взятый текст — шаблон этой ситуации: в следующий раз без ИИ.
-  function learn(t) {
-    const s = crmClient?.next;
-    if (t && s?.situation) api('/api/miniapp/uch/contacts/'+crmClient.id+'/crm/next-step/used',
-      {method:'POST', body: JSON.stringify({situation: s.situation, action: s.action, message: t})}).catch(() => {});
-  }
-
-  function nextCopy() {
-    const t = nextText();
-    if (t) { copyToClipboard(t, 'Текст скопирован'); learn(t); }
-  }
-
-  async function nextChat() {
-    // Текст в буфер, затем чат клиента в своём Telegram: вставить и отправить
-    // владелец решает сам.
-    const t = nextText();
-    if (t) { await copyToClipboard(t, 'Текст скопирован, вставьте его в чат'); learn(t); }
-    chat();
-  }
-
   function nextRemind(btn) {
     const s = crmClient?.next;
     if (!s || !s.remind_days) return;
-    const at = new Date();
-    at.setDate(at.getDate() + Number(s.remind_days));
-    at.setHours(10, 0, 0, 0);
-    return send('/crm/reminder', {remind_at: at.toISOString(), text: String(s.action || '').slice(0, 300)}, btn,
+    return send('/crm/reminder', {remind_at: reminderAt(s.remind_days).toISOString(), text: String(s.action || '').slice(0, 300)}, btn,
       'Напоминание поставлено');
   }
 
-  function quick(days) {
+  function reminderAt(days) {
     const d = new Date();
-    d.setDate(d.getDate() + Number(days||1));
+    d.setDate(d.getDate() + Number(days));
     d.setHours(10, 0, 0, 0);
+    return d;
+  }
+
+  function quick(days) {
+    const d = reminderAt(days || 1);
     const pad = n => String(n).padStart(2, '0');
-    const el = document.getElementById('crmCardRemindAt');
+    const el = crmEl('crmCardRemindAt');
     if (el) el.value = d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())+'T'+pad(d.getHours())+':'+pad(d.getMinutes());
   }
 
@@ -726,7 +739,7 @@ function crmAct(op, a, b) {
 
   function chat() {
     const u = String(crmClient?.contact?.username || '').replace(/^@+/, '');
-    if (!/^[A-Za-z0-9_]{4,32}$/.test(u)) { toast('⚠️ У клиента нет ника в Telegram'); return; }
+    if (!/^[A-Za-z0-9_]{4,32}$/.test(u)) { toast('⚠️ Нет ника в Telegram'); return; }
     const url = 'https://t.me/' + u;
     try { if (typeof tg !== 'undefined' && tg.openTelegramLink) { tg.openTelegramLink(url); return; } } catch (_) {}
     window.open(url, '_blank', 'noopener');
@@ -736,28 +749,18 @@ function crmAct(op, a, b) {
   // Сводка, чипы этапов, порядок и выгрузка рисуются отсюда, а не разметкой
   // страницы: страница входит в первое открытие, а этот модуль — нет.
   function tools() {
-    const box = document.getElementById('crmTools');
-    if (box && !document.getElementById('crmStageBar')) {
-      box.innerHTML = `<div id="crmSummary" style="padding:4px 16px 0"></div>
-        <div id="crmStageBar" role="group" aria-label="Этап воронки" style="display:flex;gap:6px;padding:4px 16px;overflow-x:auto;flex-wrap:nowrap;-webkit-overflow-scrolling:touch"></div>
-        <div style="display:flex;align-items:center;gap:8px;padding:4px 16px">
-          <label for="crmSort" style="font-size:var(--fs-sm);color:var(--hint);white-space:nowrap">Порядок</label>
-          <select id="crmSort" class="inp" style="flex:1;min-width:0" onchange="crmAct('sort',this.value)">
-            <option value="new">Сначала новые</option>
-            <option value="reminder">Ближайшее напоминание</option>
-            <option value="touched">Последнее касание</option>
-          </select>
-          <button type="button" class="btn btn-s" style="white-space:nowrap" aria-label="Ещё: выгрузка и настройки CRM" onclick="crmAct('more')">⋯</button>
-        </div>`;
+    const box = crmEl('crmTools');
+    if (box && !crmEl('crmStageBar')) {
+      box.innerHTML = `<div id="crmSummary" style="padding:4px 16px 0"></div> <div id="crmStageBar" role="group" aria-label="Этап воронки" style="display:flex;gap:6px;padding:4px 16px;overflow-x:auto;flex-wrap:nowrap;-webkit-overflow-scrolling:touch"></div> <div style="display:flex;align-items:center;gap:8px;padding:4px 16px"> <label for="crmSort" style="font-size:var(--fs-sm);color:var(--hint);white-space:nowrap">Порядок</label> <select id="crmSort" class="inp" style="flex:1;min-width:0" onchange="crmAct('sort',this.value)"> <option value="new">Сначала новые</option> <option value="reminder">Ближайшее напоминание</option> <option value="touched">Последнее касание</option> </select> <button type="button" class="btn btn-s" style="white-space:nowrap" aria-label="Ещё: выгрузка и настройки CRM" onclick="crmAct('more')">⋯</button> </div>`;
     }
-    const sort = document.getElementById('crmSort');
+    const sort = crmEl('crmSort');
     if (sort) sort.value = st.sort;
     bar();
     counts();
   }
 
   function bar() {
-    const el = document.getElementById('crmStageBar');
+    const el = crmEl('crmStageBar');
     if (!el) return;
     const c = st.counts;
     const n = key => {
@@ -766,6 +769,7 @@ function crmAct(op, a, b) {
       return v == null ? '' : ' ' + num(v);
     };
     const chips = [['', 'Все'], ['*', 'В воронке'],
+      ...(st.stage === '__open__' ? [['__open__', 'В работе']] : []),
       ...(c && c.due || st.stage === 'due' ? [['due', '⏰ Просрочено']] : []),
       ...(c && c.cold || st.stage === 'cold' ? [['cold', '🧊 Остывают']] : []),
       ...(c && c.promises || st.stage === 'promises' ? [['promises', '🤝 Обещания']] : []),
@@ -793,7 +797,7 @@ function crmAct(op, a, b) {
   }
 
   function slice(key) {
-    if (!['', '*', 'due', 'cold', 'promises', 'wishes'].includes(key) && !isStage(key)) return;
+    if (!['', '*', 'due', 'cold', 'promises', 'wishes', '__open__'].includes(key) && !isStage(key)) return;
     clearTimeout(_crmTimer);
     st.stage = key;
     bar();
@@ -816,73 +820,78 @@ function crmAct(op, a, b) {
     else if (st.stage === 'promises') query.set('promises', '1');
     else if (st.stage === 'wishes') query.set('wishes', '1');
     else if (st.stage) query.set(stageKey || 'stage', st.stage);
+    if (st.stage === '__open__') query.set('open', '1');
     if (stageKey !== 'crm_stage' && st.sort !== 'new') query.set('sort', st.sort);
     return query;
   }
 
-  // Выгрузка ровно того среза, что на экране (этап, поиск, тег), с колонками
-  // сделки: этап, сумма, валюта, напоминание.
-  async function exportSlice() {
+  function exportOrigin() {
+    const scope = _editorAuth(), rev = STACK_REV;
+    return {editorScope:scope, editorActive:() => !!scope.token && !!scope.proof &&
+      scope.proof === _deviceProof && STACK.at(-1) === 's-crm' && rev === STACK_REV && scope === _editorAuth()};
+  }
+  async function exportSlice(origin = exportOrigin()) {
+    if (!origin.editorActive()) return;
     const query = params(new URLSearchParams(), 'crm_stage');
     if (CRM_QUERY) query.set('search', CRM_QUERY);
     if (CRM_TAG) query.set('tag', CRM_TAG);
     if (typeof UCH_EXPORT_CAP !== 'undefined' && CRM_TOTAL > UCH_EXPORT_CAP) {
-      toast('⚠️ В срезе ' + num(CRM_TOTAL) + ' клиентов, за раз выгружается ' + num(UCH_EXPORT_CAP) + '. Сузьте фильтр.');
+      toast('⚠️ Найдено ' + num(CRM_TOTAL) + ' клиентов, за раз выгружается ' + num(UCH_EXPORT_CAP) + '. Сузьте фильтр.');
       return;
     }
-    const fmt = 'csv';
-    await openTicketLink('/api/miniapp/uch/export/' + fmt + '?' + query.toString());
+    await openTicketLink('/api/miniapp/uch/export/csv?' + query.toString(), null, origin);
   }
 
-  // «⋯» у «Клиентов»: редкое — выгрузка и настройки — в одном меню, чтобы
-  // на экране не прибавлялось кнопок.
+  const settingsPath = '/api/miniapp/uch/crm/settings';
   async function moreMenu() {
+    const origin = exportOrigin(), active = origin.editorActive;
     const v = await askChoice('Клиенты', [{value: 'export', label: 'Выгрузить CSV'},
       {value: 'effect', label: '📊 Польза подсказок CRM'}, {value: 'settings', label: '⚙️ Настройки CRM'},
       {value: 'zero', label: '📥 Загрузить старые переписки'}]);
-    if (v === 'export') return exportSlice();
-    if (v === 'zero') return askChoice('Telegram Desktop → Настройки → Продвинутые → Экспорт данных: «Личные чаты», формат JSON. Пришлите боту файл result.json — клиенты и переписки появятся в CRM.', [{value: '1', label: 'Понятно'}]);
-    if (v === 'settings') return settings();
+    if (!active()) return;
+    if (v === 'export') return exportSlice(origin);
+    if (v === 'zero') return askChoice('Telegram Desktop → Настройки → Продвинутые → Экспорт данных → Личные чаты (JSON). Пришлите боту result.json.', [{value: '1', label: 'Понятно'}]);
+    if (v === 'settings') return settings(origin);
     // Контрольная группа (services/crm_holdout): выигрывают ли клиенты чаще,
     // когда подсказка CRM срабатывает, чем те, по кому она молчит.
     if (v === 'effect') {
       try {
-        const e = (await api('/api/miniapp/uch/crm/settings')).effect || [];
-        await askChoice(e.length ? e.join('\n\n') : 'Пока нечего сравнить: подсказки CRM работают меньше 30 дней',
+        const e = (await api(settingsPath, origin))?.effect || [];
+        if (active()) await askChoice(e.length ? e.join('\n\n') : 'Пока мало данных (до 30 дней)',
           [{value: '1', label: 'Понятно'}]);
-      } catch (x) { toast('⚠️ ' + errRu(x)); }
+      } catch (x) { if (active()) toast('⚠️ ' + errRu(x)); }
     }
   }
 
-  // Настройки CRM: срок ответа, цена минуты команды, утренний план. Пустая
-  // цена минуты — «убыточные клиенты» не считаются.
-  async function settings() {
-    let cur;
-    try { cur = await api('/api/miniapp/uch/crm/settings'); } catch (e) { toast('⚠️ ' + errRu(e)); return; }
-    const plan = await askChoice('Утренний план в 9:00', [
-      {value: '1', label: (cur.morning_plan ? '✓ ' : '') + 'Присылать'},
-      {value: '0', label: (cur.morning_plan ? '' : '✓ ') + 'Не присылать'}]);
-    if (plan === null || plan === undefined) return;
-    const nudge = await askChoice('Подсказывать, если клиент ждёт ответа почти весь срок', [
-      {value: '1', label: (cur.reply_nudge !== false ? '✓ ' : '') + 'Напоминать'},
-      {value: '0', label: (cur.reply_nudge !== false ? '' : '✓ ') + 'Не напоминать'}]);
-    if (nudge === null || nudge === undefined) return;
-    const hold = await askChoice('Проверять пользу подсказок: на 10% клиентов они молчат', [
-      {value: '10', label: (cur.holdout_pct ? '✓ ' : '') + 'Проверять'},
-      {value: '0', label: (cur.holdout_pct ? '' : '✓ ') + 'Не проверять'}]);
-    if (hold === null || hold === undefined) return;
-    const target = await askPrompt('За сколько минут отвечаете клиенту?', {type: 'number', value: String(cur.reply_target_min || 15)});
-    if (target === null) return;
-    const money = cur.minute_cost_currency || cur.owner_currency || '';
-    const price = await askPrompt('Сколько стоит минута работы команды, ' + money + '? Пусто — не считать убыточных клиентов',
-      {type: 'number', value: cur.minute_cost == null ? '' : String(cur.minute_cost)});
-    if (price === null) return;
+  async function settings(origin) {
+    const active = origin.editorActive, valid = v => v != null && active();
+    if (!active()) return;
     try {
-      await api('/api/miniapp/uch/crm/settings', {method: 'POST', body: JSON.stringify({
+      const cur = await api(settingsPath, origin);
+      if (!valid(cur)) return;
+      const plan = await askChoice('Утренний план в 9:00', [
+        {value: '1', label: (cur.morning_plan ? '✓ ' : '') + 'Присылать'},
+        {value: '0', label: (cur.morning_plan ? '' : '✓ ') + 'Не присылать'}]);
+      if (!valid(plan)) return;
+      const nudge = await askChoice('Напоминать до срока ответа?', [
+        {value: '1', label: (cur.reply_nudge !== false ? '✓ ' : '') + 'Напоминать'},
+        {value: '0', label: (cur.reply_nudge !== false ? '' : '✓ ') + 'Не напоминать'}]);
+      if (!valid(nudge)) return;
+      const hold = await askChoice('Проверять подсказки: 10% клиентов без них', [
+        {value: '10', label: (cur.holdout_pct ? '✓ ' : '') + 'Проверять'},
+        {value: '0', label: (cur.holdout_pct ? '' : '✓ ') + 'Не проверять'}]);
+      if (!valid(hold)) return;
+      const target = await askPrompt('Срок ответа клиенту, мин', {type: 'number', value: String(cur.reply_target_min || 15)});
+      if (!valid(target)) return;
+      const money = cur.minute_cost_currency || cur.owner_currency || '';
+      const price = await askPrompt('Цена минуты (' + (money || 'валюта CRM') + '). Пусто — без расчёта убыточности',
+        {type: 'number', value: cur.minute_cost == null ? '' : String(cur.minute_cost)});
+      if (!valid(price)) return;
+      await api(settingsPath, {...origin, noAuthReplay:true, method: 'POST', body: JSON.stringify({
         morning_plan: plan === '1', reply_nudge: nudge === '1', holdout_pct: Number(hold), reply_target_min: Number(target) || 15,
         minute_cost: String(price).trim() === '' ? null : Number(price), minute_cost_currency: money || null})});
-      toast('Настройки CRM сохранены');
-    } catch (e) { toast('⚠️ ' + errRu(e)); }
+      if (active()) toast('Настройки сохранены');
+    } catch (e) { if (active()) toast('⚠️ ' + errRu(e)); }
   }
 
   // Сводка воронки: «В работе» — все этапы, кроме «Выиграно» и «Проиграно».
@@ -902,16 +911,16 @@ function crmAct(op, a, b) {
       const d = await api('/api/miniapp/crm/funnel_analytics');
       st.forecast = d.forecast_by_currency || null;
       st.risk = d.cold_at_risk_by_currency || null;
-      const el = document.getElementById('crmForecast');
+      const el = crmEl('crmForecast');
       if (el && st.forecast) el.textContent = 'прогноз ≈ ' + money(st.forecast);
-      const cold = document.getElementById('crmColdSub');
+      const cold = crmEl('crmColdSub');
       if (cold && st.risk && Object.keys(st.risk).length) cold.textContent = '≈ ' + money(st.risk) + ' под угрозой';
     } catch (e) { /* прогноз — подсказка, без него сводка остаётся */ }
   }
 
   function summary(stages, c) {
     const due = c.due, cold = c.cold, prom = c.promises;
-    const el = document.getElementById('crmSummary');
+    const el = crmEl('crmSummary');
     if (!el) return;
     const open = {}, won = {};
     let openN = 0, wonN = 0;
@@ -922,12 +931,9 @@ function crmAct(op, a, b) {
       for (const [c, v] of Object.entries(s.by_currency || {})) target[c] = (target[c] || 0) + Number(v || 0);
     }
     if (!openN && !wonN && !due && !cold && !prom) { el.innerHTML = ''; return; }
-    const cell = (lbl, value, sub, key, subId) => `<button type="button" class="btn btn-s" style="flex:1 1 0;min-width:0;display:block;text-align:left;padding:8px 10px;white-space:normal" onclick="crmAct('slice','${key}')">
-        <span style="display:block;font-size:var(--fs-xs);color:var(--hint)">${esc(lbl)}</span>
-        <span style="display:block;font-weight:700;overflow-wrap:anywhere">${esc(value)}</span>
-        <span${subId ? ' id="' + subId + '"' : ''} style="display:block;font-size:var(--fs-xs);color:var(--hint);overflow-wrap:anywhere">${esc(sub)}</span></button>`;
+    const cell = (lbl, value, sub, key, subId) => `<button type="button" class="btn btn-s" style="flex:1 1 0;min-width:0;display:block;text-align:left;padding:8px 10px;white-space:normal" onclick="crmAct('slice','${key}')"> <span style="display:block;font-size:var(--fs-xs);color:var(--hint)">${esc(lbl)}</span> <span style="display:block;font-weight:700;overflow-wrap:anywhere">${esc(value)}</span> <span${subId ? ' id="' + subId + '"' : ''} style="display:block;font-size:var(--fs-xs);color:var(--hint);overflow-wrap:anywhere">${esc(sub)}</span></button>`;
     el.innerHTML = `<div style="display:flex;gap:6px;flex-wrap:wrap">
-      ${cell('В работе', num(openN) + ' сделок', money(open), '*')}
+      ${cell('В работе', num(openN) + ' сделок', money(open), '__open__')}
       ${cell('Выиграно', num(wonN), money(won) + (c.bot ? ' · бот закрыл ' + num(c.bot) + ' за 30 дн.' : ''), 'won')}
       ${due ? cell('Просрочено', num(due), 'напоминаний', 'due') : ''}
       ${cold ? cell('Остывают', num(cold), st.risk && Object.keys(st.risk).length ? '≈ ' + money(st.risk) + ' под угрозой' : 'неделю без касаний', 'cold', 'crmColdSub') : ''}
@@ -936,13 +942,13 @@ function crmAct(op, a, b) {
   }
 
   return {
-    row, deal, dealBlock, phone, chat, quick, touch, remind, next, nextFresh: btn => next(btn, true), nextCopy, nextChat, nextRemind,
+    row, deal, dealBlock, phone, chat, quick, touch, remind, next, nextFresh: btn => next(btn, true), nextCopy: btn => copyNext(btn, false), nextChat: btn => copyNext(btn, true), nextRemind,
     promise, promiseAdd, promiseScan, wish, pact, applyChat,
     stage: (k, btn) => k === 'lost' ? lost(btn) : isStage(k) && send('/crm', {stage:k}, btn, 'Этап: ' + label(k)),
     value: btn => {
-      const v = parseFloat(document.getElementById('crmCardValue')?.value);
+      const v = parseFloat(crmEl('crmCardValue')?.value);
       if (!isFinite(v) || v < 0) { toast('⚠️ Введите сумму числом'); return; }
-      const currency = document.getElementById('crmCardCurrency')?.value || 'RUB';
+      const currency = crmEl('crmCardCurrency')?.value || 'RUB';
       return send('/crm', {deal_value:v, currency}, btn, 'Сумма сохранена');
     },
     unremind: btn => send('/crm/reminder', {remind_at: null, text: ''}, btn, 'Напоминание снято'),

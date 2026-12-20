@@ -2035,7 +2035,7 @@ textarea.ff-control{resize:vertical}
     <!-- Входы владельца: одна тихая строка, и только когда есть другие входы
          (screens/accounts_list.js). Раньше это была постоянная карточка на
          пол-экрана с абзацем пояснения и двумя кнопками. -->
-    <div class="badge-src is-info" id="accOwnerSessions" hidden title="Это входы владельца в приложение. Устройства Telegram-аккаунтов смотрите в карточке нужного аккаунта.">
+    <div class="badge-src is-info" id="accOwnerSessions" hidden title="Входы владельца. Устройства Telegram-аккаунтов — в карточке аккаунта.">
       <span class="badge-src-ico" aria-hidden="true">🔐</span>
       <span class="badge-src-body"><b id="accOwnerSessionsStatus" role="status" aria-live="polite">Проверка входов…</b></span>
       <button class="btn btn-s badge-src-btn" onclick="openDevices()">Посмотреть</button>
@@ -10941,6 +10941,7 @@ function _editorAuth() {
     if(typeof _botNoteClose==='function') _botNoteClose();
     if(typeof farmScopeChanged==='function') farmScopeChanged(_editorScope);
     if(typeof accProxyScopeChanged==='function') accProxyScopeChanged(_editorScope);
+    globalThis._resetLoginBadge?.();
     if(typeof leadDeskScopeChanged==='function') leadDeskScopeChanged(_editorScope);
     if(typeof botSettingsScopeChanged==='function') botSettingsScopeChanged(_editorScope);
     if(typeof channelSettingsScopeChanged==='function') channelSettingsScopeChanged(_editorScope);
@@ -11018,9 +11019,7 @@ async function _apiRaw(path, opts={}) {
   const _checkScope=()=>{ if (_inactive()) throw new Error('Сеанс или форма изменились'); };
   const _hdr = () => {
     _checkScope();
-    return _isForm
-      ? {'Authorization':'Bearer '+TK, ...(opts.headers||{})}
-      : {'Authorization':'Bearer '+TK, 'Content-Type':'application/json', ...(opts.headers||{})};
+    return {'Authorization':'Bearer '+TK, ...(!_isForm&&{'Content-Type':'application/json'}), ...opts.headers};
   };
   // Таймаут по умолчанию рассчитан на ответ API. Загрузка файла живёт минутами,
   // и общий 30-секундный предел рвал бы её на полпути, показывая «сервер не
@@ -11108,6 +11107,7 @@ async function _apiRaw(path, opts={}) {
   if (!r.ok) {
     let msg, _j;
     try { _j=await r.json(); msg=_j.message||_j.error||_j.detail||null; } catch(_){}
+    if (editorScope || editorActive) _checkScope();
     // Пейволл: отказ по подписке — не сухой тост, а экран апгрейда (ценность + 1
     // тап к оформлению). Момент отказа = лучшая точка конверсии.
     if (r.status===403 && _j && (_j.paywall || _j.code==='subscription_required')) {
@@ -11148,8 +11148,7 @@ async function _readRetryDelay(r, err, attempt) {
   if (attempt >= READ_RETRY_MAX) return null;
   const jitter = Math.floor(Math.random() * 300);
   if (err) {
-    const m = String((err && err.message) || '');
-    if (m.indexOf('Сервер не отвечает') === 0) return null;
+    if (String(err.message || '').startsWith('Сервер не отвечает')) return null;
     return READ_RETRY_BASE_MS[attempt] + jitter;
   }
   if (!r) return null;

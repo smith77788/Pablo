@@ -185,7 +185,18 @@ async def exec_create(pool, bot, op_id: int, owner_id: int, params: dict) -> dic
     profile = None
     if job["profile_id"]:
         profile = await rf.get_profile(pool, owner_id, int(job["profile_id"]))
-    topic = (profile or {}).get("topic") or job["title_base"] or ""
+    reviewed = bool(job.get("review_id"))
+    description = job.get("resource_description") if reviewed else None
+    profile_topic = (profile or {}).get("topic")
+    if reviewed:
+        naming, topic = rf.farm_title_input(int(job["requested"]), job["title_base"], profile_topic)
+    else:
+        naming, topic = "legacy", profile_topic or job["title_base"] or ""
+
+    async def titles_for(n: int):
+        if naming == "exact":
+            return [(topic, "")]
+        return await rf.gen_titles(topic, n, job["title_base"], owner_id=owner_id, kind=kind)
 
     accs = await _accounts(pool, owner_id, list(job["account_ids"] or []),
                            "create_channel" if kind != "bot" else "create_bot")
@@ -209,7 +220,7 @@ async def exec_create(pool, bot, op_id: int, owner_id: int, params: dict) -> dic
                            "WHERE id=$1 AND status='active'", job_id)
         return {"status": "done", "ok": 0, "summary": "Задание уже выполнено"}
 
-    titles = await rf.gen_titles(topic, min(left, 60), job["title_base"], owner_id=owner_id, kind=kind)
+    titles = await titles_for(min(left, 60))
     created = failed = 0
     started = time.monotonic()
     slot_lock = asyncio.Lock()
@@ -235,6 +246,7 @@ async def exec_create(pool, bot, op_id: int, owner_id: int, params: dict) -> dic
         """Один ресурс одним аккаунтом. Возвращает 'ok' | 'flood' | 'skip' | 'exhausted' | 'fail'."""
         nonlocal created, failed
         from services import account_manager as am
+        about = description if description is not None else about
         rid = await next_slot(int(acc["id"]), title, about)
         if rid is None:
             return "fail"
@@ -253,7 +265,7 @@ async def exec_create(pool, bot, op_id: int, owner_id: int, params: dict) -> dic
                 await _decorate_channel(pool, owner_id, rid, acc, job, profile, rng)
                 return "ok"
         else:
-            cands = rf.bot_username_candidates(title, rng)
+            cands = rf.bot_username_candidates(title, rng, compact=reviewed)
             res = await am.create_bot_via_botfather(
                 acc["session_str"], title[:60], cands[0], _acc=acc, username_alternatives=cands[1:])
             if res.get("token") and not res.get("error"):
@@ -359,7 +371,7 @@ async def exec_create(pool, bot, op_id: int, owner_id: int, params: dict) -> dic
                     continue
                 try:
                     if not titles:
-                        titles = await rf.gen_titles(topic, 30, job["title_base"], owner_id=owner_id, kind=kind)
+                        titles = await titles_for(30)
                     title, about = titles.pop()
                     out = await create_one(acc, title, about)
                 finally:
@@ -444,7 +456,7 @@ async def _decorate_channel(pool, owner_id, rid, acc, job, profile, rng) -> None
         if job["make_public"]:
             await asyncio.sleep(rng.uniform(45, 120))
             for cand in rf.bot_username_candidates(r["title"], rng):
-                uname = cand.replace("_bot", "")
+                uname = cand.removesuffix("_bot")
                 if not await am.set_channel_username(acc["session_str"], tg_id, uname, _acc=acc):
                     await pool.execute("UPDATE farm_resources SET username=$2 WHERE id=$1", rid, uname)
                     break
@@ -472,8 +484,14 @@ async def _decorate_bot(pool, owner_id, rid, token, title, about, job, rng) -> N
         if job["with_avatar"]:
             from services import avatar_factory
             photo = await asyncio.to_thread(avatar_factory.generate_avatar, rng.randint(1, 2**31), title)
-        await tg.bot_setup(token, description=about or title, short=(about or title)[:120],
-                           commands=[("start", "Начать"), ("help", "Помощь")], photo=photo)
+        reviewed = bool(job.get("review_id"))
+        short_info = job.get("resource_short_info") if reviewed else None
+        warns = await tg.bot_setup(token, description=about or title, short=short_info or (about or title)[:120],
+                                   commands=[("start", "Начать"), ("help", "Помощь")], photo=photo)
+        if warns and reviewed and (job.get("resource_description") or short_info):
+            await pool.execute("UPDATE farm_resources SET last_error=$2 WHERE id=$1", rid,
+                               "Бот создан, но Telegram не подтвердил часть настроек профиля.")
+            return
         await pool.execute("UPDATE farm_resources SET decorated=TRUE WHERE id=$1", rid)
     except Exception as e:
         log.warning("resource_farm: оформление бота %s не завершено: %s", rid, type(e).__name__)

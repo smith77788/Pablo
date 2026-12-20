@@ -63,3 +63,65 @@ state.unlock('channel:1');
     path = ROOT / "mini_app" / "screens" / "va_workspace.js"
     result = subprocess.run([NODE, "-e", script, str(path)], capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr
+
+
+
+@pytest.mark.skipif(not NODE, reason="Для проверки действий нужен Node.js")
+def test_private_reference_membership_action_sends_read_check_only():
+    script = r"""
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const calls = [];
+const box = { VaWorkspace: class {}, window:{addEventListener(){}},
+  esc: text => String(text).replaceAll('<','&lt;'),
+  askConfirm: async () => true, calls };
+vm.createContext(box);
+vm.runInContext(fs.readFileSync(process.argv[1], 'utf8'), box);
+vm.runInContext(`
+  _vaCid='123';
+  _vaMutate=async (path, opts, config)=>calls.push([path,opts.method,JSON.parse(opts.body),config.button]);
+`, box);
+const view = r => box._vaRefHtml({id:9,kind_label:'Канал',...r});
+const base = {private:true,username:'+SyntheticSecret',status:'error'};
+const legacy = view({...base,membership_unconfirmed:true,
+  error:'Нельзя показать +SyntheticSecret',label:'t.me/+SyntheticSecret',
+  focus:'Упоминание SyntheticSecret'});
+assert.match(legacy,/Проверить вступление/);
+assert.match(legacy,/Telegram не подтвердил вступление/);
+assert.doesNotMatch(legacy,/SyntheticSecret|Изучить заново/);
+assert.match(view({...base,status:'membership_unconfirmed'}),/Telegram не подтвердил вступление/);
+assert.doesNotMatch(view({...base,status:'membership_unconfirmed'}),/Проверить вступление/);
+assert.doesNotMatch(view({...base,error:'Недействительная ссылка'}),/Проверить вступление/);
+assert.doesNotMatch(view({private:false,status:'error',membership_unconfirmed:true}),/Проверить вступление/);
+assert.doesNotMatch(view({...base,status:'ready'}),/Telegram не подтвердил вступление|Проверить вступление/);
+const action = html => html.match(/onclick="([^"]+)"/)[1];
+(async()=>{
+  await vm.runInContext(action(legacy),box);
+  await vm.runInContext(action(view(base)),box);
+  await box.vaRefAct(9,'delete');
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
+    ['/api/miniapp/va/references/9/refresh','POST',{membership_only:true},'vaRefAction9'],
+    ['/api/miniapp/va/references/9/refresh','POST',{},'vaRefAction9'],
+    ['/api/miniapp/va/references/9','DELETE',{},'']
+  ]);
+})().catch(error=>{ console.error(error); process.exitCode=1; });
+"""
+    path = ROOT / "mini_app" / "screens" / "va_admin.js"
+    result = subprocess.run([NODE, "-e", script, str(path)], capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr
+
+
+def test_private_reference_membership_check_mobile_dom():
+    import os
+
+    if not NODE or not (os.getenv("CHROME_BIN") or shutil.which("chromium")):
+        if os.getenv("CI"):
+            pytest.fail("Chromium and Node are required for VA membership checks")
+        pytest.skip("Chromium and Node are required for VA membership checks")
+    result = subprocess.run(
+        [NODE, "deploy/scripts/check_va_reference_membership_dom.mjs"], cwd=ROOT,
+        capture_output=True, text=True, timeout=60, check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert {"OK 320", "OK 390"} <= set(result.stdout.splitlines())

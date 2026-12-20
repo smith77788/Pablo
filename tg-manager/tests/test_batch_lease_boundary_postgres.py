@@ -311,3 +311,125 @@ async def test_waited_shared_join_does_not_bypass_owner_intent(monkeypatch, deci
             await pool.execute("DELETE FROM operation_queue WHERE id=$1", op_id)
             await pool.execute("DELETE FROM tg_accounts WHERE id=$1", aid)
             w.init_op_worker_pool(previous)
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", [
+    "confirmed", "paused", "unknown", "timeout", "cancelled", "mixed", "rebound", "rebound_in_query",
+])
+async def test_direct_wait_does_not_mistake_release_in_flight_for_busy(monkeypatch, outcome):
+    dsn = os.getenv("INFRAGRAM_TEST_DSN")
+    if not dsn:
+        pytest.skip("disposable PostgreSQL required")
+    assert urlsplit(dsn).hostname in {"127.0.0.1", "localhost", "::1"}
+
+    from services import op_worker as w
+    monkeypatch.setattr(w, "shared_ops_mode", lambda *_: False)
+    monkeypatch.setattr(w, "_BG_HOLD_POLL_S", 0.01)
+    monkeypatch.setattr(w, "_BG_HOLD_WAIT_S", 2.0)
+    owner = 9718516
+    async with asyncpg.create_pool(dsn, min_size=1, max_size=4) as pool:
+        aid = await pool.fetchval("""
+            INSERT INTO tg_accounts(owner_id,phone,session_str,is_active)
+            VALUES($1,'fixture-confirm-background-release','synthetic',TRUE) RETURNING id
+        """, owner)
+        row = await pool.fetchrow("""
+            INSERT INTO operation_queue(owner_id,op_type,status,params,started_at,claimed_by)
+            VALUES($1,'fleet_health','running','{}',now(),$2) RETURNING id,started_at
+        """, owner, w._WORKER_ID)
+        op_id = row["id"]
+        spare = await pool.fetchval("""
+            INSERT INTO tg_accounts(owner_id,phone,session_str,is_active)
+            VALUES($1,'fixture-release-spare','synthetic',TRUE) RETURNING id
+        """, owner) if outcome == "mixed" else None
+        previous = w._db_pool
+        w.init_op_worker_pool(pool)
+        release_entered, release_commit, first_poll = (asyncio.Event() for _ in range(3))
+        real_release, real_note, real_claim = w._db_release, w._note_op_demand, w._db_claim
+        take = releasing = None
+
+        def capture_demand(ids):
+            real_note(ids)
+            first_poll.set()
+
+        async def delayed_release(ids):
+            release_entered.set()
+            await release_commit.wait()
+            if outcome == "unknown":
+                return False
+            return await real_release(ids)
+
+        async def switch_pool_during_claim(ids, **kwargs):
+            result = await real_claim(ids, **kwargs)
+            if outcome == "rebound_in_query" and kwargs.get("confirmation_pool") is not pool:
+                assert result == [aid]
+                w.init_op_worker_pool(None)
+                w.init_op_worker_pool(pool)
+            return result
+
+        async def claim():
+            op = w._current_op.set(op_id)
+            attempt = w._current_dispatch_attempt.set((op_id, owner, w._WORKER_ID, row["started_at"]))
+            try:
+                if spare is not None:
+                    return await w.claim_background_held([aid, spare])
+                return await w.try_claim_accounts([aid], bg_wait_s=0.5 if outcome == "timeout" else None)
+            finally:
+                w._current_dispatch_attempt.reset(attempt)
+                w._current_op.reset(op)
+
+        try:
+            assert await w.try_claim_account(aid)
+            with monkeypatch.context() as m:
+                m.setattr(w, "_db_release", delayed_release)
+                m.setattr(w, "_note_op_demand", capture_demand)
+                m.setattr(w, "_db_claim", switch_pool_during_claim)
+                releasing = asyncio.create_task(w.release_accounts([aid]))
+                await asyncio.wait_for(release_entered.wait(), 1)
+                take = asyncio.create_task(claim())
+                if spare is not None:
+                    assert await asyncio.wait_for(asyncio.shield(take), 0.3) == [spare]
+                    assert not releasing.done()
+                    assert await pool.fetchval("SELECT in_operation FROM tg_accounts WHERE id=$1", spare)
+                    await real_release([spare])
+                    return
+                await asyncio.wait_for(first_poll.wait(), 1)
+                done, _ = await asyncio.wait({take}, timeout=0.1)
+                assert not done, f"attempt ended before release acknowledgement: {take.result()}"
+                assert await pool.fetchval("SELECT in_operation FROM tg_accounts WHERE id=$1", aid)
+                if outcome == "paused":
+                    await pool.execute("UPDATE operation_queue SET pause_requested=TRUE WHERE id=$1", op_id)
+                if outcome == "timeout":
+                    assert await asyncio.wait_for(take, 1) == []
+                    assert not releasing.done()
+                elif outcome == "cancelled":
+                    take.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await take
+                    assert not releasing.done()
+                if outcome == "rebound":
+                    w.init_op_worker_pool(None)
+                    w.init_op_worker_pool(pool)
+                release_commit.set()
+                await releasing
+                if outcome != "cancelled":
+                    assert await asyncio.wait_for(take, 1) == ([aid] if outcome == "confirmed" else [])
+                if outcome == "rebound_in_query":
+                    # A rebind after the SQL update but before transaction exit
+                    # rolls the reservation back; the normal reaper retires the ticket.
+                    await w._reap_daily_provisionals(pool)
+                assert not w._background_release_receipts.get(aid)
+                assert bool(await pool.fetchval(
+                    "SELECT in_operation FROM tg_accounts WHERE id=$1", aid,
+                )) == (outcome in {"confirmed", "unknown"})
+                assert (aid in w._accounts_in_use) == (outcome == "confirmed")
+        finally:
+            release_commit.set()
+            await asyncio.gather(*(task for task in (take, releasing) if task is not None),
+                                 return_exceptions=True)
+            await w.release_accounts([aid] if spare is None else [aid, spare])
+            w._drop_op_demand([aid] if spare is None else [aid, spare])
+            w._daily_uncertain_releases.discard(aid)
+            await pool.execute("DELETE FROM operation_queue WHERE id=$1", op_id)
+            await pool.execute("DELETE FROM tg_accounts WHERE id=ANY($1::int[])",
+                               [aid] if spare is None else [aid, spare])
+            w.init_op_worker_pool(previous)

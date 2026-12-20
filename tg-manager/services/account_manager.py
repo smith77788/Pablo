@@ -6362,7 +6362,7 @@ async def join_channel(
                 chats = [_fresh]
         if not chats:
             return {"error": "Telegram не подтвердил вступление: аккаунт не появился "
-                             "в чате. Попробуйте позже или проверьте чат вручную."}
+                             "в чате. Попробуйте позже или проверьте чат вручную.", "membership_unconfirmed": True}
         ch = chats[0]
         return {
             "channel_id": ch.id,
