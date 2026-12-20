@@ -87,6 +87,14 @@ async def note(pool, persona: dict, bot_id: int, chat_id: int, text: str,
     phrase = asked_item(text)
     if not phrase or known(phrase, products):
         return None
+    # Маршрут по сети: у владельца есть другая точка, где это есть, — ведём туда.
+    try:
+        sib = await sibling_offer(pool, persona, phrase)
+    except Exception:
+        log.debug("sales_demand: соседние точки не прочитаны", exc_info=True)
+        sib = None
+    if sib:
+        return sib
     try:
         await pool.execute(
             "INSERT INTO bot_sales_demand(owner_id, persona_id, bot_id, chat_id, phrase, norm, "
@@ -97,6 +105,32 @@ async def note(pool, persona: dict, bot_id: int, chat_id: int, text: str,
         log.warning("sales_demand: просьба не записана bot=%s", bot_id, exc_info=True)
         return None
     return offer_line(phrase)
+
+
+def sibling_line(phrase: str, hit: dict) -> str:
+    """Строка «это есть в соседней точке». ЧИСТАЯ."""
+    price = ""
+    if hit.get("price_cents"):
+        v = int(hit["price_cents"]) / 100
+        price = f" за {v:.0f}" if v == int(v) else f" за {v:.2f}"
+        price += f" {hit.get('currency') or ''}".rstrip()
+    where = f"«{hit['outlet']}»" + (f": https://t.me/{hit['bot']}" if hit.get("bot") else "")
+    return f"«{hit['name']}»{price} есть в нашей точке {where}. Можно оформить там."
+
+
+async def sibling_offer(pool, persona: dict, phrase: str) -> str | None:
+    """Товар есть в другой активной точке того же владельца → строка-переход."""
+    rows = await pool.fetch(
+        "SELECT pr.name, pr.price_cents, pr.currency, p.name AS outlet, mb.username AS bot "
+        "FROM bot_sales_products pr JOIN bot_sales_personas p ON p.id = pr.persona_id "
+        "JOIN managed_bots mb ON mb.bot_id = p.bot_id AND mb.is_active "
+        "WHERE p.owner_id=$1 AND p.id <> $2 AND p.is_active AND pr.is_active "
+        "ORDER BY pr.id LIMIT 500", int(persona["owner_id"]), int(persona["id"]))
+    want = _stems(phrase)
+    for r in rows:
+        if want & _stems(r["name"]):
+            return sibling_line(phrase, dict(r))
+    return None
 
 
 async def opt_in(pool, bot_id: int, chat_id: int, text: str) -> str | None:

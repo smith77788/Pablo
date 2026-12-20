@@ -36,3 +36,12 @@ def test_проводка():
     assert "sales_demand.opt_in(" in src and "sales_demand.note(" in src
     desk = open(os.path.join(root, "services", "sales_desk.py"), encoding="utf-8").read()
     assert "sales_demand.sweep(" in desk
+
+
+def test_соседняя_точка():
+    line = d.sibling_line("овсяный раф", {"name": "Раф овсяный", "price_cents": 9000,
+                                          "currency": "UAH", "outlet": "Зерно на Подоле",
+                                          "bot": "zerno_podil_bot"})
+    assert "«Раф овсяный» за 90 UAH" in line and "https://t.me/zerno_podil_bot" in line
+    bare = d.sibling_line("раф", {"name": "Раф", "outlet": "Точка 2"})
+    assert bare == "«Раф» есть в нашей точке «Точка 2». Можно оформить там."
