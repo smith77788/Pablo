@@ -11,6 +11,7 @@
 * деньги под угрозой — открытые сделки, которые остывают;
 * наши обещания: выполнено за неделю и просрочено сейчас;
 * что закупить — товары, которые просили двое и больше (реестр желаний);
+* радар кризиса и сезонная подсказка (services/crm_radar);
 * польза подсказок CRM по контрольной группе (services/crm_holdout).
 
 ПРАВИЛА. Понедельник 9:00–11:59 по поясу владельца, одна сводка на неделю
@@ -125,6 +126,8 @@ def digest_text(d: dict) -> str | None:
     if wishes:
         lines.append("🛍 Закупить: " + ", ".join(f"«{html.escape(w['item'])}» — просили {w['n']}"
                                                for w in wishes[:3]))
+    if d.get("radar"):
+        lines.append(d["radar"])
     if d.get("sources"):
         lines.append(d["sources"])
     if d.get("promo"):
@@ -178,6 +181,11 @@ async def gather(pool, owner_id: int) -> dict:
         out["lost_review"] = await crm_lost_review.review(pool, owner_id)
     except Exception:
         log.debug("crm_weekly: разбор проигрышей owner=%s", owner_id, exc_info=True)
+    try:
+        from services import crm_radar
+        out["radar"] = await crm_radar.line(pool, owner_id)
+    except Exception:
+        log.debug("crm_weekly: радар owner=%s", owner_id, exc_info=True)
     try:
         from services import crm_sources
         out["sources"] = crm_sources.line(await crm_sources.report(pool, owner_id))
