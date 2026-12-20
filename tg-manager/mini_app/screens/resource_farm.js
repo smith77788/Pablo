@@ -70,7 +70,7 @@ function _farmResume() {
 async function farmRender() {
   const scope = _editorAuth(), read = ++FARM_READ, tab = FARM_TAB;
   const active=_farmView(read,scope);
-  const visible=tab==='res'||tab==='create'?active:()=>_farmCurrent(read,scope);
+  const visible=tab==='orders'?()=>_farmCurrent(read,scope):active;
   FARM_MORE = null; FARM_FIRST=false;
   if (scope !== FARM_SCOPE) {
     FARM_SCOPE = scope;
@@ -88,7 +88,7 @@ async function farmRender() {
     { value: 'orders', label: 'Выдача' }, { value: 'content', label: 'Контент' },
   ], tab, 'farmTab');
   body.innerHTML = UI.skeleton(4);
-  FARM_FIRST=tab==='create';
+  FARM_FIRST=tab!=='orders';
   try {
     if (tab === 'res') {
       FARM_SUM = null; FARM_FIRST=true;
@@ -103,13 +103,13 @@ async function farmRender() {
     }
     if (!FARM_META) {
       const meta = await api('/api/miniapp/farm/meta',{editorScope:scope,
-        editorActive:tab==='create'?active:undefined});
+        editorActive:tab==='orders'?undefined:active});
       if (!visible()) return;
       FARM_META = meta;
     }
     const html = tab === 'create' ? await _farmCreate(scope,active) :
       tab === 'orders' ? await (FARM_ORDER_OPEN ? _farmOrderDetail(FARM_ORDER_OPEN) : _farmOrders()) :
-      await _farmContent();
+      await _farmContent(scope,active);
     if (visible()) {
       FARM_FIRST=false;
       body.innerHTML = html;
@@ -246,7 +246,7 @@ function _farmPicked() {
 function farmScopeChanged(scope) {
   if (FARM_SCOPE && FARM_SCOPE!==scope) {
     txt('farm-body','Обновите Ферму.');
-    FARM_LIST=[]; FARM_META=FARM_SUM=null;
+    FARM_LIST=[]; FARM_META=FARM_SUM=FARM_PROFILE_EDIT=null;
   }
   if (FARM_PIN_SCOPE && FARM_PIN_SCOPE!==scope) {
     const box=document.getElementById('chFarmPins');
@@ -584,8 +584,8 @@ async function farmConfirmRecipient(rid) {
 
 // ── Контент: профили (тема, пресет, доля ИИ, живость) и заготовки ─────────────
 
-async function _farmContent() {
-  const d = await api('/api/miniapp/farm/profiles');
+async function _farmContent(editorScope,editorActive) {
+  const d=await api('/api/miniapp/farm/profiles',{editorScope,editorActive});
   const presets = (FARM_META && FARM_META.presets) || {};
   const act = (FARM_META && FARM_META.activity) || {};
   const p = FARM_PROFILE_EDIT || { name: '', preset: 'medium', topic: '', ai_prompt: '', ai_share: 50, activity: 'normal', schedule_days: 0, templates: [] };
@@ -606,7 +606,7 @@ async function _farmContent() {
       UI.esc((p.templates || []).join('\n---\n')) + '</textarea>' +
     '</div>' + UI.button('💾 Сохранить профиль', 'farmSaveProfile') + (p.id ? UI.button('Новый', 'farmNewProfile') : ''));
   h += UI.block('Профили', (d.items || []).length ? d.items.map(x =>
-    '<div class="row"><div class="row-body" onclick="farmEditProfile(' + x.id + ')" style="cursor:pointer"><div class="row-name">' + UI.esc(x.name) + '</div>' +
+    '<div class="row"><div class="row-body" onclick="farmEditProfile(' + x.id + ',this)" style="cursor:pointer"><div class="row-name">' + UI.esc(x.name) + '</div>' +
     '<div class="row-val">' + UI.esc((presets[x.preset] || x.preset) + ' · ИИ ' + x.ai_share + '%' + (x.schedule_days ? ' · отложенные на ' + x.schedule_days + ' дн.' : '') + ' · заготовок ' + x.templates_n + ' · ресурсов ' + x.resources_n) + '</div></div>' +
     '<div class="row-right">' + UI.button('🗑', 'farmDeleteProfile', x.id) + '</div></div>').join('') : UI.empty('Профилей пока нет'));
   return h;
@@ -617,9 +617,17 @@ function _farmSchedLabel(n) {
   return n ? 'на ' + n + ' дн. вперёд' : 'выключены — пост в момент слота';
 }
 
-async function farmEditProfile(id) {
-  try { FARM_PROFILE_EDIT = (await api('/api/miniapp/farm/profiles/' + id)).profile; farmRender(); }
-  catch (e) { toast(errRu(e, 'Профиль не загрузился')); }
+async function farmEditProfile(id,row) {
+  const scope=FARM_SCOPE, belongs=()=>FARM_TAB==='content'&&document.getElementById('farm-body')?.contains(row);
+  if(!belongs()||!_farmCurrent(FARM_READ,scope))return;
+  const visible=_farmView(++FARM_READ,scope), active=()=>belongs()&&visible();
+  try {
+    const {profile}=await api('/api/miniapp/farm/profiles/'+id,{editorScope:scope,editorActive:active});
+    if(!active())return;
+    if(String(profile?.id)!==String(id)||!Array.isArray(profile.templates))throw Error('Профиль не подтверждён');
+    FARM_PROFILE_EDIT=profile;
+    farmRender();
+  } catch(e){if(active())toast(errRu(e,'Профиль не загрузился'));}
 }
 
 function farmNewProfile() { FARM_PROFILE_EDIT = null; farmRender(); }

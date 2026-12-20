@@ -17,14 +17,14 @@ before(async()=>{
   browser=await (await chromiumOf()).launch(LAUNCH);
 });
 after(async()=>{await browser?.close();if(temp) fs.rmSync(temp,{recursive:true,force:true});});
-async function fixture(t,width,{hold=false,statuses=false,renew=false,paged=false,drift=false,holdExport=false,readPins=false,holdMore=false,holdFirst=false,catalogueDrift=null,jobReview=false}={}) {
+async function fixture(t,width,{hold=false,statuses=false,renew=false,paged=false,drift=false,holdExport=false,readPins=false,holdMore=false,holdFirst=false,catalogueDrift=null,jobReview=false,profileScope=false}={}) {
   const p=await browser.newPage({viewport:{width,height:830},isMobile:true,hasTouch:true,serviceWorkers:'block'});
   t.after(()=>p.close());
   p.setDefaultTimeout(7000);
   const writes=[], gets=[], pending=new Map(),pins=new Set(),puts=[],resourceQueries=[];
   let denied=false,pages=0,authCalls=0;
   const pinReads=[];
-  let first=0,summaries=0;
+  let first=0,summaries=0,profiles=0;
   const next=async key=>{
     for(let i=0;i<400&&!pending.has(key);i++)await new Promise(r=>setTimeout(r,10));
     assert.ok(pending.has(key),'request not held: '+key);
@@ -36,6 +36,21 @@ async function fixture(t,width,{hold=false,statuses=false,renew=false,paged=fals
     if(u.hostname!=='fixture.invalid') return r.abort();
     if(route==='/api/miniapp/auth') { authCalls++; return r.fulfill({json:{token:'offline-owner'}}); }
     if(route.startsWith('/api/miniapp/farm/'))gets.push(route);
+    if(profileScope && route==='/api/miniapp/farm/profiles'){
+      const items=[{id:91,name:'Профиль А'},{id:92,name:'Профиль Б'}];
+      if(profileScope==='list'){
+        return new Promise(resolve=>pending.set('profile-'+(++profiles),{reply:async(status,data)=>{
+          await r.fulfill({status,json:data||{items}});resolve();
+        }}));
+      }
+      return r.fulfill({json:{items}});
+    }
+    if(profileScope && /\/api\/miniapp\/farm\/profiles\/\d+$/.test(route)){
+      assert.equal(req.method(),'GET');
+      return new Promise(resolve=>pending.set('profile-'+(++profiles),{reply:async(status,data)=>{
+        await r.fulfill({status,json:status===200?{profile:data}:{detail:'fixture old profile error'}});resolve();
+      }}));
+    }
     if(jobReview&&route==='/api/miniapp/farm/meta'){
       return r.fulfill({json:{accounts:[{id:27,username:'review_fixture'}]}});
     }
@@ -762,3 +777,64 @@ for(const width of [320,390]) test(width+'px: Farm creation submits only an expl
   assert.equal(writes[0].confirmation,'fixture-proof');
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
 });
+
+for(const width of [320,390])for(const mode of ['newer','proof','back','renew','list'])test(
+  width+'px: Farm Content fences profile reads ('+mode+')',async t=>{
+    const {p,next,authCalls,writes,puts}=await fixture(t,width,{profileScope:mode});
+    await p.evaluate(()=>{void openResourceFarm('content')});
+    const farm=p.locator('#s-farm'), name=farm.locator('#farm-p-name');
+    const selectA=farm.getByText('Профиль А',{exact:true});
+    const selectB=farm.getByText('Профиль Б',{exact:true});
+    const owned=(id,title)=>({id,name:title,templates:['Заготовка '+title],ai_share:25});
+    if(mode==='list'){
+      const old=await next('profile-1'), before=authCalls();
+      await p.evaluate(()=>openChannels());
+      await p.evaluate(()=>{back()});
+      const fresh=await next('profile-2');
+      await fresh.reply(200,{items:[{id:92,name:'Новая выборка'}]});
+      await farm.getByText('Новая выборка',{exact:true}).waitFor();
+      await old.reply(401);
+      await p.waitForTimeout(160);
+      assert.equal(authCalls(),before);
+      assert.deepEqual(writes,[]);
+      return;
+    }
+    await selectA.tap();
+    const old=await next('profile-1'), before=authCalls();
+    if(mode==='newer'){
+      await selectB.tap();
+      await (await next('profile-2')).reply(200,owned(92,'Новый выбор'));
+      await p.waitForFunction(()=>document.getElementById('farm-p-name')?.value==='Новый выбор');
+      await old.reply(200,owned(91,'Просроченный профиль'));
+      await p.waitForTimeout(160);
+      assert.equal(await name.inputValue(),'Новый выбор');
+    }else if(mode==='renew'){
+      await old.reply(401);
+      await (await next('profile-2')).reply(200,owned(91,'Доступ после продления'));
+      await p.waitForFunction(()=>document.getElementById('farm-p-name')?.value==='Доступ после продления');
+      assert.equal(authCalls(),before+1);
+      await selectB.tap();
+      await (await next('profile-3')).reply(200,owned(999,'Некорректное совпадение'));
+      await p.waitForTimeout(160);
+      assert.equal(await name.inputValue(),'Доступ после продления');
+    }else if(mode==='proof'){
+      await old.reply(200,owned(91,'Профиль прежнего сеанса'));
+      await p.waitForFunction(()=>document.getElementById('farm-p-name')?.value==='Профиль прежнего сеанса');
+      await selectB.tap();
+      const late=await next('profile-2');
+      await p.evaluate(()=>{tg.initData='replaced-fixture-proof';window.dispatchEvent(new Event('focus'));});
+      await late.reply(401);
+      await p.waitForTimeout(160);
+      assert.equal(authCalls(),before);
+      assert.equal(await name.count(),0);
+      assert.equal(await p.evaluate(()=>FARM_PROFILE_EDIT===null),true);
+    }else{
+      await p.evaluate(()=>openChannels());
+      await p.evaluate(()=>{back()});
+      await old.reply(200,owned(91,'Просроченный профиль'));
+      await p.waitForTimeout(160);
+      assert.equal(await name.inputValue(),'');
+    }
+    assert.deepEqual(writes,[]);
+    assert.deepEqual(puts,[]);
+  });
