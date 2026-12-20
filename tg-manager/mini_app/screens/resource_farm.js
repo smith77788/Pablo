@@ -348,8 +348,8 @@ async function _farmCreate(editorScope,editorActive) {
     field('par','type="number" min="1" max="50" value="3" title="Аккаунтов одновременно"') +
     '<div style="font-size:var(--fs-xs);color:var(--hint);flex:1 1 100%">Лимит в сутки · параллельно</div>' +
     field('base','aria-label="Пример названия" placeholder="Название для одного, пример для нескольких" maxlength="60"',true) +
-    '<label style="width:100%">Описание ресурсов<textarea id="farm-c-desc" class="inp" maxlength="512"></textarea></label>' +
-    '<label id="farm-c-short" hidden style="width:100%">Краткая информация о боте<input id="farm-c-info" class="inp" maxlength="120"></label>' +
+    '<label style="width:100%">Описание ресурсов (255, бот: 512)<textarea id="farm-c-desc" class="inp"></textarea></label>' +
+    '<label id="farm-c-short" hidden style="width:100%">Краткая информация о боте (120)<input id="farm-c-info" class="inp"></label>' +
     '<select id="farm-c-prof" class="inp" style="flex:1 1 100%"><option value="">Без профиля (средний пресет)</option>' +
       (profs.items || []).map(p => '<option value="' + p.id + '">' + UI.esc(p.name) + '</option>').join('') + '</select>' +
     '<small style="flex:1 1 100%;color:var(--hint)">Посты и ИИ: вкладка «Контент».</small>' +
@@ -403,6 +403,14 @@ async function farmCreateJob() {
   const plan = _farmJobForm(), el = document.getElementById('farm-job-review'), scope = FARM_SCOPE;
   if (!el || !scope || (FARM_JOB_REVIEW?.el === el && FARM_JOB_REVIEW.sending)) return;
   if (!plan.count) { toast('Укажите, сколько ресурсов создать'); return; }
+  const lim=plan.kind==='bot'?512:255, len=v=>[...v.trim()].length;
+  const field=len(plan.resource_description)>lim?'desc':len(plan.resource_short_info)>120?'info':'';
+  if (field) {
+    farmCloseJobReview();
+    document.getElementById('farm-c-'+field)?.focus();
+    toast('Не более '+(field==='desc'?lim:120)+' символов.');
+    return;
+  }
   const ready = _farmView(FARM_READ, scope), frozen = JSON.stringify(plan);
   const review = FARM_JOB_REVIEW = {el, scope, frozen, plan};
   const current = review.current = () => ready() && el.isConnected && FARM_JOB_REVIEW === review;
@@ -424,6 +432,7 @@ async function farmCreateJob() {
       UI.num(p.concurrency) + '</p><p>Профиль: ' + UI.esc(p.profile_name || 'Средний пресет') +
       '</p>' + info.review_lines.map(x=>'<p>'+UI.esc(x)+'</p>').join('') + '<p>' +
       [p.with_avatar && 'Аватар',
+       p.kind!=='bot'&&'Публичный адрес: '+(p.make_public?'запросить':'нет'),
        p.with_discussion && 'До ' + UI.num(p.count) + ' групп обсуждения'].filter(Boolean).join(' · ') +
       '</p><p>Аккаунты: ' + UI.num(p.accounts.length) +
       '. Доступность проверяется при запуске.</p>' +
