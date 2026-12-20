@@ -1106,3 +1106,51 @@ for(const width of [320,390])for(const mode of ['late-consent','signed-owner-cha
     }
     assert.deepEqual(writes,[{status:'paused'}]);
   });
+
+for (const width of [320,390]) for (const mode of ['terminal','failed','checked-terminal','kept-input'])
+test(width+'px: Farm job status keeps focus '+mode, async t=>{
+  const {p,next,writes}=await fixture(t,width,{jobState:true});
+  await p.evaluate(()=>openResourceFarm('create'));
+  const row=p.locator('#farm-j-48'), label=row.locator('.row-val span'), form=p.locator('#farm-c-base');
+  const cancel=row.getByRole('button',{name:'Отменить задание'});
+  const focusIs=el=>el.evaluate(e=>e.ownerDocument.activeElement===e);
+  await form.fill('Мой незаконченный черновик');
+  if (mode==='terminal'){
+    await cancel.press('Enter');
+    await p.waitForFunction(()=>typeof window.fixtureFarmConfirm==='function');
+    await p.evaluate(()=>window.fixtureFarmConfirm(true));
+  } else {
+    await row.getByRole('button',{name:'Поставить на паузу'}).press('Enter');
+  }
+  const request=await next('job-state');
+  await request.reply(200,{ok:mode==='terminal'});
+  if(mode==='terminal'){
+    await row.getByText('Отменено',{exact:true}).waitFor();
+    assert.equal(await focusIs(label),true,'terminal result needs a focusable status');
+  }else{
+    const retry=row.getByRole('button',{name:'Проверить статус',exact:true});
+    await retry.waitFor();
+    if(mode==='failed'){
+      assert.equal(await focusIs(retry),true,'unknown response should focus recovery');
+    }else{
+      let send;
+      const received=new Promise(resolve=>{send=resolve;});
+      let release;
+      const hold=new Promise(resolve=>{release=resolve;});
+      await p.route('**/api/miniapp/farm/jobs',async route=>{
+        assert.equal(route.request().method(),'GET');
+        send();
+        await hold;
+        await route.fulfill({json:{items:[{id:48,status:mode==='kept-input'?'paused':'done'}]}});
+      });
+      await retry.press('Enter');
+      await received;
+      if (mode==='kept-input') await form.focus();
+      release();
+      await row.getByText(mode==='kept-input'?'На паузе':'Выполнено',{exact:true}).waitFor();
+      assert.equal(await focusIs(mode==='kept-input'?form:label),true,'a late read must preserve the current editing focus');
+    }
+  }
+  assert.equal(await form.inputValue(),'Мой незаконченный черновик');
+  assert.deepEqual(writes,[{status:mode==='terminal'?'cancelled':'paused'}]);
+});

@@ -17,6 +17,8 @@ async function farmJobStatus(id, status) {
   el.dataset.busy='1';
   const buttons=[...el.querySelectorAll('button')], focused=document.activeElement;
   const label=el.querySelector('.row-val span');
+  const ownsFocus=origin=>[origin,document.body].includes(document.activeElement);
+  const focusResult=()=>(el.querySelector('button')||label).focus();
   buttons.forEach(b=>b.disabled=true);
   const render=s=>{
     el.dataset.status=s;
@@ -32,9 +34,9 @@ async function farmJobStatus(id, status) {
     });
     if (!editorActive()) return;
     if (r?.ok!==true) throw Error();
-    const restore=buttons.includes(focused)&&[document.body,focused].includes(document.activeElement);
+    const restore=buttons.includes(focused)&&ownsFocus(focused);
     render(status);
-    if (restore) (el.querySelector('button')||label).focus();
+    if (restore) focusResult();
   } catch (_) {
     if (editorActive()) {
       unlock=false;
@@ -42,19 +44,25 @@ async function farmJobStatus(id, status) {
       const retry=document.createElement('button');
       retry.className='btn btn-s'; retry.type='button'; retry.textContent='Проверить статус';
       el.querySelector('.row-right').append(retry);
+      if (buttons.includes(focused)&&ownsFocus(focused)) retry.focus();
       retry.onclick=async()=>{
         if (!editorActive()||!retry.isConnected||retry.disabled) return;
+        const focusedRetry=document.activeElement===retry;
         retry.disabled=true;
         try {
           const d=await api('/api/miniapp/farm/jobs',{editorScope,editorActive,noAuthReplay:true});
           if (!editorActive()) return;
           const s=d.items?.find(x=>x.id===id)?.status;
           if (!['active','paused','cancelled','done'].includes(s)) throw Error();
+          const restore=focusedRetry&&ownsFocus(retry);
           delete el.dataset.busy;
           render(s);
-          (el.querySelector('button')||label).focus();
+          if (restore) focusResult();
         } catch (_) { if (editorActive()) toast('Статус не получен. При истёкшем входе откройте Mini App заново.'); }
-        finally { retry.disabled=false; }
+        finally {
+          retry.disabled=false;
+          if (focusedRetry&&editorActive()&&retry.isConnected&&ownsFocus(retry)) retry.focus();
+        }
       };
     }
   } finally {
