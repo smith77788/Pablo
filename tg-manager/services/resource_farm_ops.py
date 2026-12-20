@@ -190,7 +190,8 @@ async def exec_create(pool, bot, op_id: int, owner_id: int, params: dict) -> dic
     accs = await _accounts(pool, owner_id, list(job["account_ids"] or []),
                            "create_channel" if kind != "bot" else "create_bot")
     if not accs:
-        return {"status": "failed", "summary": "Нет доступных аккаунтов: все на паузе, в карантине или не активны"}
+        return {"status": "failed", "farm_stop_reason": "no_admitted_accounts",
+                "summary": "Для этого прогона нет допущенных аккаунтов. Общая причина не подтверждена."}
     if kind == "bot":
         owned = await _bots_owned(pool, owner_id)
         accs = [a for a in accs if owned.get(int(a["id"]), 0) < rf.bot_limit(a.get("is_premium"))]
@@ -434,7 +435,7 @@ async def exec_create(pool, bot, op_id: int, owner_id: int, params: dict) -> dic
     why = {
         "cancelled": "остановлено владельцем",
         "budget": "прогон завершён по времени — продолжу следующим",
-        "all_cooling": "все аккаунты на паузе Telegram — продолжу, когда освободятся",
+        "all_cooling": "нужно ждать следующего окна создания; источник паузы не подтверждён",
         "no_accounts": "нет подходящих аккаунтов для продолжения прогона",
         "lease_denied": "доступ к аккаунтам не подтверждён — запросы с недоступных аккаунтов не отправлены",
         "job_stopped": "задание или операция больше не активны — новые запросы не отправлены",
@@ -449,7 +450,7 @@ async def exec_create(pool, bot, op_id: int, owner_id: int, params: dict) -> dic
               if stop["reason"] in {"lease_denied", "job_stopped", "admission_unknown"} else "done")
     return {"status": status,
             "ok": created, "created": created, "failed": failed, "summary": summary,
-            "notify_owner": bool(created or failed)}
+            "farm_stop_reason": stop["reason"] or None, "notify_owner": bool(created or failed)}
 
 
 async def _decorate_channel(pool, owner_id, rid, acc, job, profile, rng) -> None:

@@ -313,10 +313,40 @@ def test_the_whole_fleet_cooling_ends_the_run_without_losing_the_job(pool, stand
         op = await _op(pool, "farm_create", {"job_id": jid})
         res = await exec_create(pool, None, op, OWNER, {"job_id": jid})
         assert res["created"] == 0
-        assert "аккаунты на паузе" in res["summary"] or "предел" in res["summary"], res["summary"]
+        assert "источник паузы не подтверждён" in res["summary"], res["summary"]
+        assert res["farm_stop_reason"] == "all_cooling"
         assert await pool.fetchval(
             "SELECT status FROM farm_create_jobs WHERE id=$1", jid) == "active", (
             "задание остаётся активным и доберётся следующим прогоном")
+    _run(_go())
+
+
+def test_stored_farm_wait_does_not_attribute_a_platform_hold(pool, stand):
+    from services.resource_farm_ops import exec_create
+
+    async def _go():
+        accs = await _accounts(pool, 1)
+        aid = accs[0]
+        await pool.execute(
+            """INSERT INTO farm_account_pace (acc_id,kind,owner_id,flood_until)
+               VALUES($1,'channel',$2,NOW()+INTERVAL '40 minutes')""",
+            aid, OWNER)
+        before = await pool.fetchval("SELECT flood_until FROM farm_account_pace WHERE acc_id=$1", aid)
+        start = stand.clock.now
+        jid = await pool.fetchval(
+            """INSERT INTO farm_create_jobs(owner_id,kind,requested,account_ids,concurrency)
+               VALUES($1,'channel',1,$2::bigint[],1) RETURNING id""", OWNER, accs)
+        op = await _op(pool, "farm_create", {"job_id": jid})
+        res = await exec_create(pool, None, op, OWNER, {"job_id": jid})
+        assert res["created"] == res["failed"] == 0 and not stand.created
+        assert "источник паузы не подтверждён" in res["summary"]
+        assert res["farm_stop_reason"] == "all_cooling"
+        assert "на паузе Telegram" not in res["summary"]
+        # The existing virtual clock itself shifts persisted deadlines during its simulated wait.
+        after = await pool.fetchval("SELECT flood_until FROM farm_account_pace WHERE acc_id=$1", aid)
+        assert (before - after).total_seconds() == pytest.approx(stand.clock.now - start, abs=1e-5)
+        assert await pool.fetchval("SELECT status FROM farm_create_jobs WHERE id=$1", jid) == "active"
+
     _run(_go())
 
 
