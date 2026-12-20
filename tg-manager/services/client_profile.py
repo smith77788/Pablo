@@ -20,8 +20,12 @@
 ДАННЫЕ. Хранится только то, что клиент написал сам, в полях FIELDS (без
 здоровья, документов и платёжных данных). Без доступа бизнес не видит
 ничего, профиль не сводится с перепиской и никуда не передаётся.
-Рубильник CLIENT_PROFILE_ENABLED: бот отвечает на /profile только когда он
-включён (по умолчанию выключен).
+Включается двумя ключами: общий рубильник администратора
+CLIENT_PROFILE_ENABLED и переключатель владельца «Клиенты могут хранить свои
+данные» (персона, client_profile_enabled; экран «Сделки на автопилоте»).
+Оба по умолчанию выключены. Клиент узнаёт о профиле не по команде, а по
+кнопке «Сохранить мои данные», которую бот предлагает один раз — после
+заказа или подтверждённой договорённости (offer_after_deal).
 """
 from __future__ import annotations
 
@@ -131,6 +135,38 @@ def prompt_line(data: dict) -> Optional[str]:
 
 # ── База ─────────────────────────────────────────────────────────────────────
 
+async def bot_allows(pool, bot_id: int) -> bool:
+    """Владелец этого бота включил профиль клиентов на своём продавце."""
+    from services.bot_sales_persona import get_persona_for_bot
+    persona = await get_persona_for_bot(pool, int(bot_id))
+    return bool(persona and persona.get("client_profile_enabled"))
+
+
+OFFER_TEXT = ("Хотите в следующий раз не вводить данные заново? Сохраните их один раз — "
+              "и откройте только тем магазинам, кому захотите.")
+
+
+def offer_markup() -> dict:
+    return {"inline_keyboard": [[{"text": "👤 Сохранить мои данные",
+                                  "callback_data": f"{CALLBACK_PREFIX}edit"}]]}
+
+
+async def offer_after_deal(pool, http, token: str, bot_id: int, user_id: int) -> bool:
+    """Один раз предложить клиенту профиль — после заказа или договорённости."""
+    from services import bot_api
+    if not enabled() or not await bot_allows(pool, bot_id):
+        return False
+    claimed = await pool.fetchval(
+        "INSERT INTO client_profiles (telegram_user_id, offered_at) VALUES ($1, NOW()) "
+        "ON CONFLICT (telegram_user_id) DO UPDATE SET offered_at = NOW() "
+        "WHERE client_profiles.offered_at IS NULL AND client_profiles.data = '{}'::jsonb "
+        "RETURNING 1", int(user_id))
+    if not claimed:
+        return False
+    ok, _ = await bot_api.send_message(http, token, int(user_id), OFFER_TEXT, reply_markup=offer_markup())
+    return bool(ok)
+
+
 async def _get(pool, user_id: int) -> dict:
     r = await pool.fetchrow("SELECT data FROM client_profiles WHERE telegram_user_id = $1", int(user_id))
     return clean(r["data"]) if r else {}
@@ -171,7 +207,7 @@ async def on_message(pool, http, token: str, bot_id: int, owner_id: int, user_id
                      text: str) -> bool:
     """Команда /profile или ответ в режиме заполнения. True — сообщение наше."""
     from services import bot_api
-    if not enabled():
+    if not enabled() or not await bot_allows(pool, bot_id):
         return False
     if is_command(text):
         await _show(pool, http, token, owner_id, user_id)
@@ -199,7 +235,7 @@ async def on_button(pool, http, token: str, bot_id: int, owner_id: int, user_id:
                     data: str) -> None:
     """Кнопки карточки профиля. Действует только за себя: user_id — тот, кто нажал."""
     from services import bot_api
-    if not enabled():
+    if not enabled() or not await bot_allows(pool, bot_id):
         return
     action = (data or "")[len(CALLBACK_PREFIX):]
     uid, oid = int(user_id), int(owner_id)

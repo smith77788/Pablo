@@ -479,6 +479,13 @@ async def on_client_button(pool, http, token: str, bot_id: int, chat_id: int, da
     reply = ("✅ Отлично, договорённость зафиксирована с обеих сторон." if ok
              else "Понял, передаю менеджеру — он уточнит детали.")
     await bot_api.send_message(http, token, int(chat_id), reply)
+    if ok:
+        # Один раз: «Сохранить мои данные» (services/client_profile), если владелец включил.
+        try:
+            from services import client_profile
+            await client_profile.offer_after_deal(pool, http, token, int(bot_id), int(chat_id))
+        except Exception:
+            log.warning("deal_pacts: предложение профиля не ушло bot=%s", bot_id, exc_info=True)
     await sales_desk.notify_staff(
         pool, http, owner_id=int(p["owner_id"]), bot_id=int(bot_id), chat_id=int(chat_id),
         kind="pact" if ok else "message",
