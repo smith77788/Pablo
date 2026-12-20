@@ -6208,25 +6208,33 @@ _AVAILABILITY_FAILURE_COUNTERS = frozenset({
 })
 
 
+_MAINTENANCE_FAILURE_COUNTERS = frozenset({
+    "infragram_maintenance_step_failures_total",
+})
+
+
 def _protective_alert_text(fresh: list) -> str:
     """Текст тревоги о сбое защиты. ЧИСТАЯ: на входе (name, what, delta).
 
-    Заголовок и пояснение зависят от того, ЧТО сломалось: запись в базу
-    (риск сделать действие дважды) или доставка сообщения (риск только в том,
-    что владелец не узнал итог).
+    Сбой шага обслуживания сам по себе не подтверждает сбой записи,
+    недоступность базы или потерю защиты от повторного выполнения.
     """
     delivery_items = [f for f in fresh if f[0] in _DELIVERY_FAILURE_COUNTERS]
     avail_items = [f for f in fresh if f[0] in _AVAILABILITY_FAILURE_COUNTERS]
+    maintenance_items = [f for f in fresh if f[0] in _MAINTENANCE_FAILURE_COUNTERS]
     db_items = [f for f in fresh if f[0] not in _DELIVERY_FAILURE_COUNTERS
-                and f[0] not in _AVAILABILITY_FAILURE_COUNTERS]
+                and f[0] not in _AVAILABILITY_FAILURE_COUNTERS
+                and f[0] not in _MAINTENANCE_FAILURE_COUNTERS]
     if db_items:
         title = "⚠️ <b>Защита не записалась</b>\n"
     elif avail_items:
         title = "⚠️ <b>База не отвечала</b>\n"
+    elif maintenance_items:
+        title = "⚠️ <b>Сбой обслуживания воркера</b>\n"
     else:
         title = "⚠️ <b>Сообщение не доставлено</b>\n"
     lines = [title]
-    for _name, what, delta in db_items + avail_items + delivery_items:
+    for _name, what, delta in db_items + avail_items + maintenance_items + delivery_items:
         lines.append(f"• {what} — {int(delta)} {plural(int(delta), 'раз', 'раза', 'раз')}")
     if db_items:
         lines.append(
@@ -6239,6 +6247,11 @@ def _protective_alert_text(fresh: list) -> str:
             "\n<i>Postgres долго не отвечал. Действия из-за этого не "
             "удваиваются: очередь разбирал не больше чем один процесс, а темп "
             "флота ждал базу в памяти. Проверьте доступность базы.</i>")
+    if maintenance_items:
+        lines.append(
+            "\n<i>Сам по себе сбой обслуживания не подтверждает потерю записи "
+            "или сбой базы. Проверьте журнал воркера и итог операций с неизвестным "
+            "результатом, прежде чем их повторять.</i>")
     if delivery_items:
         lines.append(
             "\n<i>Telegram не принял сообщение с отчётом и после повторных "
