@@ -17,7 +17,7 @@ before(async()=>{
   browser=await (await chromiumOf()).launch(LAUNCH);
 });
 after(async()=>{await browser?.close();if(temp) fs.rmSync(temp,{recursive:true,force:true});});
-async function fixture(t,width,{hold=false,statuses=false,renew=false,paged=false,drift=false,holdExport=false,readPins=false,holdMore=false,holdFirst=false,catalogueDrift=null,jobReview=false,profileScope=false,jobState=false}={}) {
+async function fixture(t,width,{hold=false,statuses=false,renew=false,paged=false,drift=false,holdExport=false,readPins=false,holdMore=false,holdFirst=false,catalogueDrift=null,jobReview=false,jobResult=null,profileScope=false,jobState=false}={}) {
   const p=await browser.newPage({viewport:{width,height:830},isMobile:true,hasTouch:true,serviceWorkers:'block'});
   t.after(()=>p.close());
   p.setDefaultTimeout(7000);
@@ -86,7 +86,10 @@ async function fixture(t,width,{hold=false,statuses=false,renew=false,paged=fals
     }
     if(jobReview&&req.method()==='POST'&&route==='/api/miniapp/farm/jobs'){
       writes.push(req.postDataJSON());
-      return r.fulfill({json:{ok:true,job:{id:27},op_id:76}});
+      if(jobResult==='lost') return r.abort();
+      if(jobResult==='expired') return r.fulfill({status:401,json:{detail:'fixture expired'}});
+      if(jobResult==='changed') return r.fulfill({status:409,json:{detail:'Параметры изменились. Нужен новый предпросмотр.'}});
+      return r.fulfill({json:jobResult||{ok:true,job:{id:27},op_id:76}});
     }
 
     if(hold && ['/api/miniapp/farm/summary','/api/miniapp/farm/jobs'].includes(route)){
@@ -951,6 +954,52 @@ for(const width of [320,390]){
     assert.equal(writes.length,2);
   });
 }
+
+for(const width of [320,390]) for(const [caseName,jobResult,expected] of [
+  ['queued',{ok:true,job:{id:27},op_id:76},/поставлена в очередь/i],
+  ['stored',{ok:true,job:{id:27},op_id:null},/Очередь не подтверждена/],
+  ['replay',{ok:true,job:{id:27},already_confirmed:true},/уже сохранено/i],
+  ['invalid',{ok:true,op_id:76},/Сохранение не подтверждено/],
+  ['lost','lost',/Сохранение не подтверждено/],
+  ['expired','expired',/Вход истёк/],
+  ['changed','changed',/новый предпросмотр/],
+]) test(width+'px: Farm creation receipt '+caseName,async t=>{
+  const {p,writes,gets,authCalls}=await fixture(t,width,{jobReview:true,jobResult});
+  await p.evaluate(()=>{
+    window.farmReceiptToasts=[];
+    const original=toast;
+    toast=msg=>{window.farmReceiptToasts.push(msg); return original(msg);};
+    openResourceFarm('create');
+  });
+  await p.locator('#farm-c-count').fill('2');
+  await p.getByRole('button',{name:'Посмотреть план',exact:true}).tap();
+  const confirm=p.getByRole('button',{name:'Подтвердить и запустить',exact:true});
+  const initialAuth=authCalls();
+  await confirm.tap();
+  await p.waitForFunction(()=>window.farmReceiptToasts.length>0);
+  const message=await p.evaluate(()=>window.farmReceiptToasts.at(-1));
+  assert.match(message,expected);
+  assert.doesNotMatch(message,/Задание запущено/);
+  assert.equal(writes.length,1);
+  if(['invalid','lost','expired'].includes(caseName)){
+    assert.equal(await confirm.count(),0);
+    assert.equal(await p.locator('#farm-c-count').inputValue(),'2');
+    await p.evaluate(()=>farmCreateJob());
+    assert.equal(await confirm.count(),0);
+    assert.equal(authCalls(),initialAuth);
+    const previousRequests=gets.filter(x=>x==='/api/miniapp/farm/jobs').length;
+    await p.getByRole('button',{name:'Проверить список заданий',exact:true}).tap();
+    await p.locator('#farm-c-count').waitFor();
+    assert.equal(gets.filter(x=>x==='/api/miniapp/farm/jobs').length,previousRequests+1);
+    assert.equal(writes.length,1);
+  } else if(caseName==='changed') {
+    assert.equal(await confirm.count(),0);
+    assert.equal(await p.locator('#farm-c-count').inputValue(),'2');
+    await p.getByRole('button',{name:'Посмотреть план',exact:true}).tap();
+    await confirm.waitFor();
+    assert.equal(writes.length,1);
+  }
+});
 
 for(const width of [320,390]) test(width+'px: Farm description limits preserve text and block invalid previews',async t=>{
   const {p,writes,gets}=await fixture(t,width,{jobReview:true});

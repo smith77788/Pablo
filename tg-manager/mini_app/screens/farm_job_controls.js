@@ -65,3 +65,44 @@ async function farmJobStatus(id, status) {
     }
   }
 }
+
+function _farmReceiptId(id) {
+  return Number.isSafeInteger(id)?id>0:_farmValidId(id);
+}
+async function farmConfirmJob() {
+  const r=FARM_JOB_REVIEW;
+  if(!r?.confirmation||r.sending||!r.current()) return;
+  if(r.frozen!==JSON.stringify(_farmJobForm())) {
+    farmCloseJobReview(); toast('План изменился. Проверьте снова.'); return;
+  }
+  r.sending=true;
+  const unknown=msg=>{
+    // Keep the consumed local review locked until the operator opens the list.
+    r.el.innerHTML='<p role="status">'+UI.esc(msg)+'</p>'+
+      UI.button('Проверить список заданий','farmRender');
+    r.el.querySelector('button')?.focus();
+    toast('⚠️ '+msg);
+  };
+  try {
+    const result=await api('/api/miniapp/farm/jobs',{
+      method:'POST',body:JSON.stringify({plan:r.plan,confirmation:r.confirmation}),
+      editorScope:r.scope,editorActive:r.current,noAuthReplay:true,
+    });
+    if(!r.current()) return;
+    if(result?.ok!==true||!_farmReceiptId(result.job?.id)) {
+      unknown('Сохранение не подтверждено. Проверьте список заданий перед повторным запуском.'); return;
+    }
+    farmCloseJobReview();
+    toast(result.already_confirmed===true?'Задание уже сохранено.':
+      _farmReceiptId(result.op_id)?'Задание сохранено. Операция поставлена в очередь.':
+      'Задание сохранено. Очередь не подтверждена.');
+    farmRender();
+  } catch(e) {
+    if(!r.current()) return;
+    if(e.status===409||e.cancelled===true) {
+      r.sending=false; farmCloseJobReview(); toast(errRu(e,'План не принят. Проверьте его снова.')); return;
+    }
+    unknown(e.status===401?'Вход истёк. Откройте Mini App заново и проверьте список заданий перед повтором.':
+      'Сохранение не подтверждено. Проверьте список заданий перед повторным запуском.');
+  }
+}

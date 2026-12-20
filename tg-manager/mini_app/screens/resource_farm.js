@@ -443,32 +443,6 @@ async function farmCreateJob() {
   }
 }
 
-async function farmConfirmJob() {
-  const r = FARM_JOB_REVIEW;
-  if (!r?.confirmation || r.sending || !r.current()) return;
-  if (r.frozen !== JSON.stringify(_farmJobForm())) {
-    farmCloseJobReview();
-    toast('План изменился. Проверьте снова.');
-    return;
-  }
-  r.sending = true;
-  try {
-    const result = await api('/api/miniapp/farm/jobs', {
-      method: 'POST', body: JSON.stringify({plan: r.plan, confirmation: r.confirmation}),
-      editorScope: r.scope, editorActive: r.current,
-    });
-    if (r.current()) {
-      farmCloseJobReview();
-      toast(result.op_id ? 'Задание запущено' : 'Задание сохранено');
-      farmRender();
-    }
-  } catch(e) {
-    if (r.current()) {
-      r.sending = false;
-      toast(errRu(e, 'Запуск не подтверждён. Проверьте список заданий.'));
-    }
-  }
-}
 
 // ── Выдача ───────────────────────────────────────────────────────────────────
 
