@@ -426,6 +426,11 @@ function _spRenderForm(persona, products) {
     SP_FORM.splice(at || SP_FORM.length, 0, {k: 'blind_price_enabled', type: 'bool',
       label: 'Тайная цена: клиент может назвать свою цену (минимум — прайс минус макс. скидка)'});
   }
+  if (!SP_FORM.some(f => f.k === 'price_seal')) {
+    const at = SP_FORM.findIndex(f => f.k === 'currency') + 1;
+    SP_FORM.splice(at || SP_FORM.length, 0, {k: 'price_seal', type: 'bool',
+      label: 'Печать «✓ Цена сверена с прайсом» под ответами с ценой'});
+  }
   // Вкладки вместо одной ленты из 70 полей: владелец видит одну тему за раз,
   // техническое (модель ИИ, лимиты, chat ID) — в «Дополнительно».
   const T = { biz: '', goods: '', know: '', orders: '', style: '', more: '' };

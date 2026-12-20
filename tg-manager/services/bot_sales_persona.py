@@ -1084,7 +1084,7 @@ _PERSONA_BOOL = {
     "can_smalltalk", "can_discuss_prefs", "proactive_offers", "is_active",
     "payment_via_operator",
     "scope_guard", "greeting_by_time", "followup_enabled", "require_age_confirm",
-    "require_payment_proof", "repeat_enabled", "blind_price_enabled",
+    "require_payment_proof", "repeat_enabled", "blind_price_enabled", "price_seal",
 }
 _PERSONA_INT = {"age", "humor_level", "max_tokens", "operator_chat_id",
                 "tz_offset", "min_order_total", "free_delivery_threshold",
@@ -2092,6 +2092,11 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
         order_note = fin.get("note") or ""
     if order_note and order_note not in reply:
         reply = f"{reply}\n\n{order_note}"
+    # Печать: все суммы ответа сошлись с прайсом — клиент это видит (services/sales_seal).
+    from services import sales_seal
+    seal = sales_seal.seal_line(reply, persona, products, delivery, promos, context=text)
+    if seal:
+        reply = f"{reply}\n\n{seal}"
     if not order_id:
         # Просили то, чего нет в прайсе: запомнить спрос и предложить сообщить.
         wait_line = await sales_demand.note(pool, persona, bot_id, chat_id, text, products)
