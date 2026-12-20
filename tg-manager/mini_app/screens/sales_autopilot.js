@@ -103,6 +103,7 @@ function _autopilotRender(d) {
       `<div id="apAgentForm">${_apAgentForm(d)}</div>`;
   }
   parts.addr = h;
+  parts.chat = _apChat(d);
 
   const order = _apOrder(Object.keys(parts));
   const off = loadFormPrefs('crm_screen').off || [];
@@ -237,4 +238,36 @@ async function apPause(id, pause) {
       { method: 'POST', body: JSON.stringify({ paused: !!pause }) });
     _autopilotRender(await api('/api/miniapp/sales/autopilot'));
   } catch (e) { toast('⚠️ ' + errRu(e, 'Не получилось')); }
+}
+
+// «💬 В переписке»: CRM прямо в чате с клиентом через @бота. Сервер присылает
+// только те примеры, что у владельца сейчас сработают; нажатие открывает
+// выбор чата и подставляет «@бот пример» в поле ввода — ничего не отправляет.
+function _apChat(d) {
+  const ex = d.inline || [];
+  if (!ex.length) return '';
+  const bot = window._botUsername ? '@' + esc(window._botUsername) : '@бот';
+  return '<div class="sec">💬 В переписке</div>' +
+    '<div class="hint" style="padding:0 16px 6px">Наберите в любом чате @бота и пробел — CRM прямо там.</div>' +
+    '<div class="lst" style="margin:0 12px 6px">' + ex.map((x, i) =>
+      `<div class="row" role="button" tabindex="0" onclick="apInline(${i})">` +
+      `<div class="row-ico" style="background:var(--bg-blue-16)">${esc((x.title || '').split(' ')[0])}</div>` +
+      `<div class="row-body"><div class="row-name">${esc((x.title || '').split(' ').slice(1).join(' '))}</div>` +
+      `<div class="row-val">${x.q ? bot + ' ' + esc(x.q) + ' · ' : ''}${esc(x.hint || '')}</div></div>` +
+      '<div class="row-right">›</div></div>').join('') + '</div>';
+}
+
+function apInline(i) {
+  const x = ((window._apData || {}).inline || [])[i];
+  if (!x) return;
+  const tg = window.Telegram && Telegram.WebApp;
+  if (tg && tg.switchInlineQuery && tg.isVersionAtLeast && tg.isVersionAtLeast('6.7')) {
+    try {
+      if (x.self) tg.switchInlineQuery(x.q || '');
+      else tg.switchInlineQuery(x.q || '', ['users', 'groups', 'supergroups']);
+      return;
+    } catch (e) { /* старый клиент — ниже копируем текст */ }
+  }
+  const bot = window._botUsername ? '@' + window._botUsername : '@бот';
+  copyToClipboard(bot + ' ' + (x.q || ''), 'Скопировано — вставьте в чат');
 }

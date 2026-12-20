@@ -88,6 +88,10 @@ async def state(pool, owner_id: int) -> dict:
                         f"Появится после {pact_reputation.MIN_CLOSED} закрытых договорённостей")
     out["addresses"] = await _addresses(pool, int(owner_id))
     out["agent_purposes"] = agent_purposes()
+    from services import crm_inline
+    out["inline"] = await crm_inline.safe_examples(
+        pool, int(owner_id), any(a.get("status") == "active" and a.get("link") for a in out["addresses"]),
+        out["word_shown"])
     return out
 
 

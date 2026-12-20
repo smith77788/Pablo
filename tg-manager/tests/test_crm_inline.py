@@ -192,3 +192,24 @@ def test_verify_reads_numbers_from_the_database(monkeypatch):
     assert asyncio.run(ci.verify_word(Pool(None), "x")) is None
     text = asyncio.run(ci.verify_word(Pool(9), "x"))
     assert "Проверено Infragram" in text and "12 из 13" in text and "&lt;А&gt;" in text
+
+
+def test_examples_offer_only_what_works_and_always_client_search():
+    from services import crm_inline
+    bare = crm_inline.examples({}, False, False)
+    assert [x["title"] for x in bare] == ["🔎 Найти клиента"] and bare[0]["self"]
+    ctx = {"pacts_on": True, "products": [{"name": "Кофе зерновой"}], "blind_on": True,
+           "seller_bot": "shop_bot", "profile_on": False}
+    qs = [x["q"] for x in crm_inline.examples(ctx, True, True)]
+    assert qs[:2] == ["кофе 2", "3 шт по 500 к пятнице"]
+    assert {"адрес", "цена", "слово"} <= set(qs) and "данные" not in qs
+    no_pacts = crm_inline.examples(dict(ctx, pacts_on=False), False, False)
+    assert no_pacts[0]["title"].startswith("📦") and no_pacts[0]["q"] == "кофе"
+
+
+def test_miniapp_chat_block_inserts_query_and_never_sends():
+    import pathlib
+    js = (pathlib.Path(__file__).resolve().parents[1] / "mini_app/screens/sales_autopilot.js").read_text(encoding="utf-8")
+    assert "parts.chat = _apChat(d)" in js
+    assert "switchInlineQuery(x.q || '', ['users', 'groups', 'supergroups'])" in js
+    assert "sendData" not in js

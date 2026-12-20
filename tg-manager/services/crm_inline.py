@@ -192,6 +192,47 @@ async def _owner_ctx(pool, owner_id: int) -> dict:
     }
 
 
+def examples(ctx: dict, has_address: bool, word_shown: bool) -> list[dict]:
+    """Примеры «@бот …» для мини-аппа — только то, что у владельца сейчас сработает.
+
+    q — что подставить после имени бота; self — набирать в чате с самим ботом
+    (поиск клиента), иначе — в чате с человеком.
+    """
+    products = ctx.get("products") or []
+    word = ""
+    if products:
+        word = (str(products[0].get("name") or "").split() or [""])[0].lower()[:20]
+    out: list[dict] = []
+    if ctx.get("pacts_on"):
+        if word:
+            out.append({"q": f"{word} 2", "title": "🤝 Договорённость по прайсу",
+                        "hint": "Клиент жмёт «Верно» — сделка и напоминание уже в CRM"})
+        out.append({"q": "3 шт по 500 к пятнице", "title": "🤝 Договорённость со сроком",
+                    "hint": "Без прайса: что, сколько и к какому дню"})
+    elif word:
+        out.append({"q": word, "title": "📦 Товар из прайса", "hint": "Карточка с ценой и кнопкой «Заказать»"})
+    if has_address:
+        out.append({"q": "адрес", "title": "🔗 Ссылка на представителя", "hint": "Ответит за вас, пока вы заняты"})
+    if ctx.get("blind_on") and ctx.get("seller_bot") and products:
+        out.append({"q": "цена", "title": "🤫 Пусть назовёт свою цену", "hint": "Узнаете её, только если она не ниже минимума"})
+    if word_shown:
+        out.append({"q": "слово", "title": "⭐ Держу слово", "hint": "Репутация с проверкой — лучше любых отзывов"})
+    if ctx.get("profile_on") and ctx.get("seller_bot"):
+        out.append({"q": "данные", "title": "👤 Сохранить данные клиента", "hint": "Клиент сам решит, что вам открыть"})
+    out.append({"q": "", "self": True, "title": "🔎 Найти клиента",
+                "hint": "В чате с ботом: имя — и карточка клиента"})
+    return out
+
+
+async def safe_examples(pool, owner_id: int, has_address: bool, word_shown: bool) -> list[dict]:
+    """Как examples(), но без падения экрана: при ошибке — только поиск клиента."""
+    try:
+        return examples(await _owner_ctx(pool, int(owner_id)), has_address, word_shown)
+    except Exception:
+        log.warning("crm_inline: примеры недоступны", exc_info=True)
+        return examples({}, False, False)
+
+
 async def _draft(pool, owner_id: int, p: dict) -> str:
     """Черновик договорённости для кнопок: те же условия — тот же черновик,
     пока его не нажали (иначе каждая буква плодила бы строки)."""
