@@ -36,6 +36,7 @@ MAX_EDGES = 120
 MAX_STEPS_PER_RUN = 200
 MAX_TEXT = 2000
 NAME_MAX = 80
+MASS_MIN_INTERVAL_MIN = 60
 
 DEAL_STAGES: dict[str, str] = {
     "lead": "лид", "contact": "контакт", "proposal": "предложение",
@@ -61,7 +62,7 @@ def _f(key: str, label: str, kind: str = "text", **kw) -> dict:
 
 # Каталог узлов. Подписи — по-русски и здесь, на сервере: мини-апп только
 # рисует форму по этим полям (правило проекта: подписи пишутся на сервере).
-# kind: text | textarea | number | select | bot | workflow.
+# kind: text | textarea | number | select | bot | workflow | operation.
 NODE_TYPES: dict[str, dict] = {
     "trigger.manual": {
         "group": "trigger", "ico": "▶️", "label": "Запуск вручную",
@@ -176,6 +177,30 @@ NODE_TYPES: dict[str, dict] = {
         "outputs": ["main"],
         "fields": [_f("workflow_id", "Сценарий", "workflow")],
     },
+    # Массовые узлы идут общей дверью шины операций (тариф, окно двойного
+    # нажатия, предохранитель бана) и не чаще раза в MASS_MIN_INTERVAL_MIN
+    # на узел: цепочка «каждые 5 минут → инвайт» иначе жгла бы аккаунты.
+    "act.broadcast": {
+        "group": "action", "ico": "📣", "label": "Рассылка подписчикам бота",
+        "desc": "Массовая рассылка всем подписчикам бота или их части. "
+                "Не чаще раза в час на узел.",
+        "outputs": ["main"],
+        "fields": [
+            _f("bot_id", "Бот", "bot"),
+            _f("segment", "Кому", "select", default="all",
+               options=[["all", "Всем подписчикам"], ["active_7d", "Активным за 7 дней"],
+                        ["active_30d", "Активным за 30 дней"],
+                        ["inactive_14d", "Спящим больше 14 дней"]]),
+            _f("text", "Текст", "textarea", default=""),
+        ],
+    },
+    "act.repeat_op": {
+        "group": "action", "ico": "🔁", "label": "Повторить операцию",
+        "desc": "Заново запустить вашу прошлую операцию с теми же настройками: "
+                "парсер, инвайт, публикацию, прогрев и другие. Не чаще раза в час на узел.",
+        "outputs": ["main"],
+        "fields": [_f("op_id", "Операция", "operation")],
+    },
     "act.http": {
         "group": "action", "ico": "🌐", "label": "HTTP-запрос",
         "desc": "Отправить данные в другую систему. Ответ доступен как {{узел.body}}.",
@@ -245,7 +270,7 @@ def _clean_params(node_type: str, raw) -> dict:
         elif kind == "select":
             allowed = [o[0] for o in f["options"]]
             out[k] = v if v in allowed else f.get("default", allowed[0])
-        elif kind in ("bot", "workflow"):
+        elif kind in ("bot", "workflow", "operation"):
             try:
                 out[k] = int(v) if v not in (None, "", 0, "0") else None
             except (TypeError, ValueError):
@@ -351,6 +376,13 @@ def problems(graph: dict) -> list[str]:
             out.append(f"«{name}»: пустое название сделки")
         if t == "act.scenario" and not p.get("workflow_id"):
             out.append(f"«{name}»: не выбран сценарий")
+        if t == "act.broadcast":
+            if not p.get("bot_id"):
+                out.append(f"«{name}»: не выбран бот")
+            if not str(p.get("text") or "").strip():
+                out.append(f"«{name}»: пустой текст рассылки")
+        if t == "act.repeat_op" and not p.get("op_id"):
+            out.append(f"«{name}»: не выбрана операция")
         if t == "act.http" and not re.match(r"^https?://[^\s/]+", str(p.get("url") or "")):
             out.append(f"«{name}»: адрес запроса должен начинаться с https://")
     return out

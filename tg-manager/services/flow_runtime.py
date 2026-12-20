@@ -405,9 +405,103 @@ async def run_node(pool, http, main_bot, run: dict, node: dict, ctx: dict
                                  input_data={"event_type": "flow.handoff",
                                              "event": {"flow_id": run.get("flow_id")}})
         return "main", {"workflow_run_id": rid, "started": bool(rid)}, None
+    if t == "act.broadcast":
+        await _mass_guard(pool, run, node)
+        from services import broadcaster
+        text = r("text").strip()
+        if not text:
+            raise NodeError("пустой текст рассылки")
+        try:
+            bot_id = int(p.get("bot_id") or 0)
+        except (TypeError, ValueError):
+            bot_id = 0
+        if not bot_id:
+            raise NodeError("не выбран бот для рассылки")
+        res = await broadcaster.mass_broadcast_with_scheduling(
+            pool, owner, bot_id, text, {"segment": p.get("segment") or "all"})
+        if not res.get("ok"):
+            raise NodeError(str(res.get("error") or "рассылка не поставлена в очередь"))
+        return "main", {"op_id": res.get("op_id"), "broadcast_id": res.get("broadcast_id")}, None
+    if t == "act.repeat_op":
+        await _mass_guard(pool, run, node)
+        new_id = await repeat_operation(pool, owner, int(p.get("op_id") or 0))
+        return "main", {"op_id": new_id}, None
     if t == "act.http":
         return "main", await _http(http, p, ctx), None
     raise NodeError("этот модуль конструктор пока не умеет исполнять")
+
+
+async def _mass_guard(pool, run: dict, node: dict) -> None:
+    """Массовый узел — не чаще раза в MASS_MIN_INTERVAL_MIN: расписание
+    «каждые 5 минут» или петля событий иначе гоняли бы инвайт и рассылку
+    по кругу, а это риск бана аккаунтов и спам подписчикам."""
+    if run.get("is_test"):
+        return
+    seen = await pool.fetchval(
+        """SELECT 1 FROM flow_runs
+            WHERE flow_id=$1 AND id <> $2 AND NOT is_test
+              AND created_at > now() - make_interval(mins => $3)
+              AND node_log @> $4::jsonb
+            LIMIT 1""",
+        run["flow_id"], run["id"], fe.MASS_MIN_INTERVAL_MIN,
+        json.dumps([{"node": node["id"], "status": "ok"}]))
+    if seen:
+        raise NodeError(f"массовый узел уже запускался меньше {fe.MASS_MIN_INTERVAL_MIN} минут "
+                        "назад — пропущен, чтобы не рассылать и не приглашать по кругу")
+
+
+async def repeat_operation(pool, owner: int, op_id: int) -> int:
+    """Копия прошлой операции владельца общей дверью шины — те же проверки,
+    что у кнопки «Повторить с правками» (mini_app_operations.clone_operation)."""
+    from services import op_params_view as opv
+    from services import op_status
+    from services import operation_bus as obus
+    if op_id <= 0:
+        raise NodeError("не выбрана операция")
+    row = await pool.fetchrow(
+        f"SELECT op_type, params, label, status, total_items, "
+        f"{op_status.sql_error_reason()} AS error_msg, "
+        "(result IS NOT NULL AND result <> 'null'::jsonb) AS stop_confirmed, "
+        "(dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending, "
+        "(result->>'project_publish_scope_refused' IS NOT NULL "
+        " OR result->>'recurring_stop_reason' IS NOT NULL) AS review_required "
+        "FROM operation_queue WHERE id=$1 AND owner_id=$2", op_id, owner)
+    if not row:
+        raise NodeError(f"операция №{op_id} не найдена среди ваших")
+    stop = obus.retry_stop_blocker(row)
+    if stop:
+        raise NodeError(stop)
+    params = _as_dict(row["params"])
+    if dict(row).get("review_required") or (
+            row["op_type"] == "deploy_network" and "topology_digest" in params):
+        raise NodeError("эту операцию нужно перезапускать с экрана: сначала сверьте цели")
+    if not op_status.is_terminal(row["status"]):
+        raise NodeError(f"операция №{op_id} ещё идёт — копию запустить нельзя")
+    family = await obus.retry_family_ids(pool, op_id)
+    live = await pool.fetchval(
+        "SELECT id FROM operation_queue "
+        " WHERE owner_id = $1 AND id <> $2 AND status = ANY($3::text[]) "
+        "   AND (id = ANY($4::bigint[]) OR params->>'cloned_from_op' = $5) "
+        " ORDER BY id DESC LIMIT 1",
+        owner, op_id, sorted(op_status.IN_FLIGHT), family, str(op_id))
+    if live:
+        raise NodeError(f"копия операции №{op_id} уже идёт (№{int(live)})")
+    try:
+        new_params = opv.clone_params(row["op_type"], params, None)
+    except ValueError as exc:
+        raise NodeError(str(exc)) from None
+    new_params["cloned_from_op"] = op_id
+    label = (row["label"] or "").strip()
+    label = (label[:80] + " · " if label else "") + f"копия #{op_id} из конструктора"
+    try:
+        return await obus.submit(pool, owner, row["op_type"], new_params,
+                                 total_items=int(row["total_items"] or 0), label=label)
+    except PermissionError as exc:
+        raise NodeError(str(exc) or "нужна подписка или сработал предохранитель") from None
+    except (obus.DeadLetterReceiptPending, obus.DeadLetterSourceBusy):
+        raise NodeError("источник операции ещё не подтверждён — повторите позже") from None
+    except ValueError:
+        raise NodeError(f"тип операции «{row['op_type']}» больше не поддерживается") from None
 
 
 async def _http(http, p: dict, ctx: dict) -> dict:

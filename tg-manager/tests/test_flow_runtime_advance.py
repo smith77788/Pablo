@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 
+import pytest
 from services import flow_engine as fe
 from services import flow_runtime as fr
 
@@ -120,3 +121,60 @@ def test_node_is_taken_off_the_queue_before_it_runs():
     first_sql, first_args = pool.updates[0]
     assert first_sql.startswith("UPDATE flow_runs SET queue=")
     assert json.loads(first_args[1]) == []
+
+
+class _GuardPool(_Pool):
+    def __init__(self, seen):
+        super().__init__()
+        self.seen = seen
+        self.sql = []
+
+    async def fetchval(self, sql, *args):
+        self.sql.append((sql, args))
+        return self.seen
+
+
+def test_mass_node_runs_at_most_once_an_hour():
+    """Расписание «каждые 5 минут → рассылка» не должно слать рассылку по кругу."""
+    node = {"id": "n4", "type": "act.broadcast"}
+    run = {"id": 3, "flow_id": 9, "is_test": False}
+    with pytest.raises(fr.NodeError, match="меньше 60 минут"):
+        asyncio.run(fr._mass_guard(_GuardPool(1), run, node))
+    pool = _GuardPool(None)
+    asyncio.run(fr._mass_guard(pool, run, node))
+    sql, args = pool.sql[0]
+    assert "node_log @>" in sql and json.loads(args[3]) == [{"node": "n4", "status": "ok"}]
+    # «Выполнить» владельца — его явное действие, предохранитель не мешает.
+    test_pool = _GuardPool(1)
+    asyncio.run(fr._mass_guard(test_pool, {**run, "is_test": True}, node))
+    assert test_pool.sql == []
+
+
+def test_repeat_operation_refuses_foreign_and_running_ops():
+    pytest.importorskip("asyncpg")
+
+    class P:
+        def __init__(self, row):
+            self.row = row
+
+        async def fetchrow(self, sql, *args):
+            assert "owner_id=$2" in sql and args == (77, 5)
+            return self.row
+
+    with pytest.raises(fr.NodeError, match="не найдена"):
+        asyncio.run(fr.repeat_operation(P(None), 5, 77))
+    running = {"op_type": "mass_invite", "params": "{}", "label": "", "status": "running",
+               "total_items": 3, "error_msg": None, "stop_confirmed": False,
+               "receipt_pending": False, "review_required": False}
+    with pytest.raises(fr.NodeError, match="ещё идёт"):
+        asyncio.run(fr.repeat_operation(P(running), 5, 77))
+
+
+def test_mass_nodes_need_their_settings():
+    g = fe.validate_graph({"nodes": [
+        _n("n1", "trigger.manual"), _n("n2", "act.broadcast", text=""),
+        _n("n3", "act.repeat_op")],
+        "edges": [{"from": "n1", "to": "n2"}, {"from": "n1", "to": "n3"}]})
+    probs = " ".join(fe.problems(g))
+    assert "не выбран бот" in probs and "пустой текст рассылки" in probs
+    assert "не выбрана операция" in probs

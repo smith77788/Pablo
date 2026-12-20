@@ -199,6 +199,8 @@ function _flwSummary(node) {
     case 'act.deal': case 'act.deal_stage': return opt('stage');
     case 'act.scenario': { const w = (cat.workflows || []).find(w => w.id === p.workflow_id); return w ? w.label : 'сценарий не выбран'; }
     case 'act.http': return (p.method || '') + ' ' + (p.url || '');
+    case 'act.repeat_op': { const o = (cat.operations || []).find(o => o.id === p.op_id); return o ? o.label : 'операция не выбрана'; }
+    case 'act.broadcast': return opt('segment') + ': ' + (p.text || '');
     default: return p.text || '';
   }
 }
@@ -457,9 +459,9 @@ function flwNodeSheet(id) {
     if (f.kind === 'select') {
       input = `<select class="inp-sm" id="flwF_${esc(f.key)}" onchange="flwFieldChanged('${escJs(id)}')">` +
         (f.options || []).map(o => `<option value="${esc(o[0])}"${String(v) === String(o[0]) ? ' selected' : ''}>${esc(o[1])}</option>`).join('') + '</select>';
-    } else if (f.kind === 'bot' || f.kind === 'workflow') {
-      const list = f.kind === 'bot' ? (cat.bots || []) : (cat.workflows || []);
-      input = `<select class="inp-sm" id="flwF_${esc(f.key)}"><option value="">${f.kind === 'bot' ? '— из события —' : '— выберите —'}</option>` +
+    } else if (f.kind === 'bot' || f.kind === 'workflow' || f.kind === 'operation') {
+      const list = f.kind === 'bot' ? (cat.bots || []) : f.kind === 'workflow' ? (cat.workflows || []) : (cat.operations || []);
+      input = `<select class="inp-sm" id="flwF_${esc(f.key)}"><option value="">${f.kind === 'bot' && f.optional ? '— из события —' : '— выберите —'}</option>` +
         list.map(o => `<option value="${Number(o.id)}"${Number(v) === Number(o.id) ? ' selected' : ''}>${esc(o.label)}</option>`).join('') + '</select>';
     } else if (f.kind === 'textarea') {
       input = `<textarea class="inp-sm" rows="4" id="flwF_${esc(f.key)}">${esc(v)}</textarea>`;
@@ -525,7 +527,7 @@ function flwNodeApply(id) {
     const el = document.getElementById('flwF_' + f.key);
     if (!el) return;
     p[f.key] = f.kind === 'number' ? Number(el.value || 0)
-      : (f.kind === 'bot' || f.kind === 'workflow') ? (el.value ? Number(el.value) : null) : el.value;
+      : ['bot', 'workflow', 'operation'].includes(f.kind) ? (el.value ? Number(el.value) : null) : el.value;
   });
   n.params = p;
   n.name = (document.getElementById('flwF__name') || {}).value || '';

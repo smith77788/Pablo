@@ -116,6 +116,18 @@ def setup_routes(app: web.Application, pool) -> None:
                         else (b["first_name"] or f"Бот {b['bot_id']}")} for b in bots]
         cat["workflows"] = [{"id": w["id"], "label": w["name"] or f"Сценарий №{w['id']}"}
                             for w in wfs]
+        from services import op_status
+        from services.operation_bus import OP_REGISTRY
+        ops = await pool.fetch(
+            """SELECT id, op_type, label, status, created_at FROM operation_queue
+                WHERE owner_id=$1 AND status = ANY($2::text[])
+                ORDER BY id DESC LIMIT 50""", uid, sorted(op_status.TERMINAL))
+        cat["operations"] = [{
+            "id": o["id"],
+            "label": f"№{o['id']} · " + ((o["label"] or "").strip()[:60] or
+                                        (OP_REGISTRY.get(o["op_type"]) or {}).get("description")
+                                        or "операция"),
+        } for o in ops]
         cat["templates"] = [{"key": k, "label": v["label"]} for k, v in fe.TEMPLATES.items()]
         return _json_resp(cat)
 

@@ -19,7 +19,7 @@ def _node(nid, ntype, **params):
 
 
 def test_every_node_has_russian_label_and_known_field_kinds():
-    kinds = {"text", "textarea", "number", "select", "bot", "workflow"}
+    kinds = {"text", "textarea", "number", "select", "bot", "workflow", "operation"}
     for key, spec in fe.NODE_TYPES.items():
         assert spec["group"] in fe.GROUPS, key
         assert spec["label"] and spec["ico"], key
