@@ -57,6 +57,7 @@
   "screens/fleet_live.js": 6269,
   "screens/fleet_tools.js": 6887,
   "screens/flood_guard.js": 5786,
+  "screens/flows.js": 10422,
   "screens/geo_picker.js": 7974,
   "screens/growth_plan.js": 6965,
   "screens/home_screen.js": 2968,
