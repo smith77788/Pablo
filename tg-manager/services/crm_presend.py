@@ -8,6 +8,7 @@
 
 * количество: в ответе «есть 5 шт.» про товар каталога (bot_sales_products),
   а в остатке меньше, или товар отмечен «нет в наличии»;
+* скидка: процент выше потолка владельца (services/crm_discount_guard);
 * срок: в ответе обещание со сроком («завтра», «в пятницу», «через 2 дня»), а
   у клиента уже есть просроченное наше обещание (services/crm_promises).
 
@@ -140,4 +141,11 @@ async def check(pool, owner_id: int, client_user_id: int, text: str) -> list[str
             out += promise_warnings(text, [dict(r) for r in rows])
     except Exception:
         log.debug("crm_presend: обещания не прочитаны owner=%s", owner_id, exc_info=True)
+    try:
+        from services import crm_discount_guard as dg
+        if dg.mentions_percent(text):
+            ceiling, promos = await dg.limits(pool, owner_id)
+            out += dg.warning(text, ceiling, promos)
+    except Exception:
+        log.debug("crm_presend: потолок скидки не прочитан owner=%s", owner_id, exc_info=True)
     return out

@@ -18,6 +18,8 @@ import asyncio
 import os
 import pathlib
 import re
+import subprocess
+import sys
 import uuid
 
 import pytest
@@ -173,6 +175,22 @@ def test_row_html_marks_overdue_and_skips_non_clients():
 
 
 # ── Живая база: SQL срезов и порядков ─────────────────────────────────────────
+@pytest.mark.parametrize("width", [320, 390])
+def test_summary_open_slice_and_csv_on_production_build(width):
+    from tests.browser_env import browser_missing_reason
+
+    reason = browser_missing_reason()
+    if reason:
+        pytest.skip(reason)
+    result = subprocess.run(
+        ["node", "deploy/scripts/check_crm_client.mjs"],
+        cwd=ROOT, env={**os.environ, "PYTHON": sys.executable, "CRM_FIXTURE_WIDTH": str(width)},
+        capture_output=True, text=True, timeout=60, check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"OK {width}px: active CSV" in result.stdout, result.stdout
+
+
 _LOOP = None
 
 
@@ -241,6 +259,76 @@ def test_slices_and_orders_on_postgres(pool):
 
 # ── Вторая пачка: просрочка, валюта владельца, выгрузка со сделкой ───────────
 
+def test_open_deals_list_and_csv_share_owner_scope_on_postgres(pool, monkeypatch):
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+    from services import mini_app_api, mini_app_broadcast, mini_app_uch
+
+    owner, stranger = OWNER + 100, OWNER + 101
+    monkeypatch.setattr(mini_app_api, "_get_uid",
+                        lambda req: int(req.headers.get("X-Uid", "0")) or None)
+
+    async def check():
+        async def insert(uid, name, stage, tag=None):
+            cid = await pool.fetchval(
+                "INSERT INTO unified_contacts (owner_id,first_name,tags) "
+                "VALUES ($1,$2,$3) RETURNING id", uid, name, [tag] if tag else [])
+            if stage != "none":
+                await pool.execute("INSERT INTO contact_crm (owner_id,contact_id,stage) "
+                                   "VALUES ($1,$2,$3)", uid, cid, stage)
+            return str(cid)
+
+        try:
+            lead = await insert(owner, "fixture-open-lead", "lead", "vip")
+            legacy = await insert(owner, "fixture-open-legacy", "__open__")
+            null_stage = await insert(owner, "fixture-open-null-stage", None)
+            won = await insert(owner, "fixture-closed-won", "won")
+            lost = await insert(owner, "fixture-closed-lost", "lost")
+            await insert(owner, "fixture-no-deal", "none")
+            await insert(stranger, "fixture-foreign", "lead")
+            await pool.execute("INSERT INTO contact_crm (owner_id,contact_id,stage) "
+                               "VALUES ($1,$2,'lead')", stranger, won)
+            app = web.Application()
+            mini_app_broadcast.setup_routes(app, pool)
+            mini_app_uch.setup_routes(app, pool)
+            async with TestClient(TestServer(app)) as client:
+                headers = {"X-Uid": str(owner)}
+                lists = "/api/miniapp/crm/contacts?"
+                csvs = "/api/miniapp/uch/export/csv?"
+                async def page(params):
+                    r = await client.get(lists + params, headers=headers)
+                    assert r.status == 200, await r.text()
+                    body = await r.json()
+                    return {c["id"] for c in body["contacts"]}, body["total"]
+
+                assert await page("stage=__open__&open=1") == ({lead, legacy, null_stage}, 3)
+                assert await page("stage=__open__&open=1&tag=vip") == ({lead}, 1)
+                assert await page("in_crm=1") == ({lead, legacy, null_stage, won, lost}, 5)
+                assert await page("stage=won") == ({won}, 1)
+                assert (await client.get(lists + "stage=__open__", headers=headers)).status == 400
+                for path in (lists + "stage=__open__&open=1", csvs + "crm_stage=__open__&open=1"):
+                    assert (await client.get(path)).status == 401
+
+                r = await client.get(csvs + "crm_stage=__open__&open=1", headers=headers)
+                assert r.status == 200, await r.text()
+                result = await r.text()
+                for cid in (lead, legacy, null_stage):
+                    assert cid in result
+                for unwanted in ("fixture-closed", "fixture-no-deal", "fixture-foreign"):
+                    assert unwanted not in result
+                r = await client.get(csvs + "crm_stage=__open__", headers=headers)
+                assert r.status == 200, await r.text()
+                result = await r.text()
+                assert legacy in result and lead not in result
+                assert (await client.get(csvs + "crm_stage=__open__&open=1&tag=missing",
+                                         headers=headers)).status == 400
+        finally:
+            await pool.execute("DELETE FROM unified_contacts WHERE owner_id=ANY($1::bigint[])",
+                               [owner, stranger])
+
+    _run(check())
+
+
 def test_due_slice_matches_the_overdue_count():
     from services.contacts_hub import crm_engine
     from services.contacts_hub import repository as repo
@@ -290,7 +378,8 @@ def test_clients_export_uses_the_same_slice():
         "список и выгрузка разбирают срез по-разному")
     # Выгрузка — в меню «⋯» вместе с настройками: кнопок на экране не прибавилось.
     assert "onclick=\"crmAct('more')\"" in kit
-    assert "if (v === 'export') return exportSlice();" in kit
+    assert "if (v === 'export') return exportSlice(origin);" in kit
+    assert "openTicketLink('/api/miniapp/uch/export/csv?' + query.toString(), null, origin)" in fn
 
 
 def test_card_writes_and_calls_from_the_owners_own_device():
@@ -304,7 +393,8 @@ def test_card_writes_and_calls_from_the_owners_own_device():
 
 def test_funnel_summary_keeps_currencies_apart():
     kit = _kit()
-    fn = kit[kit.index("function summary("):kit.index("return {")]
+    start = kit.index("function summary(")
+    fn = kit[start:kit.index("\n  return {", start)]
     assert "by_currency" in fn and "money(" in fn
     assert "'lost'" in fn, "проигранные сделки считаются «в работе»"
     assert 'id="crmSummary"' in kit
