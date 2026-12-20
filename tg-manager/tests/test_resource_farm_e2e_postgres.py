@@ -238,6 +238,41 @@ async def _op(pool, op_type, params):
 
 # ── Создание: круг по аккаунтам и кулдауны ───────────────────────────────────
 
+@pytest.mark.parametrize("kind,reviewed", [("channel", True), ("bot", True), ("bot", False)])
+def test_confirmed_one_resource_keeps_exact_name_and_legacy_is_unchanged(pool, stand, monkeypatch, kind, reviewed):
+    from services.resource_farm_ops import exec_create
+
+    calls = []
+    async def generator(topic, *args, **kwargs):
+        calls.append(topic)
+        assert not reviewed, "single confirmed title must not be sent to AI"
+        return [("Старый вариант", "")]
+
+    monkeypatch.setattr(rf, "gen_titles", generator)
+    async def _go():
+        accs = await _accounts(pool, 1)
+        pid = await pool.fetchval(
+            "INSERT INTO farm_profiles(owner_id,name,topic) VALUES($1,'fixture','Другая тема') RETURNING id", OWNER)
+        jid = await pool.fetchval(
+            """INSERT INTO farm_create_jobs(owner_id,kind,requested,account_ids,concurrency,title_base,profile_id)
+               VALUES($1,$2,1,$3::bigint[],1,'  Точный заголовок  ',$4) RETURNING id""", OWNER, kind, accs, pid)
+        if reviewed:
+            await pool.execute("UPDATE farm_create_jobs SET review_id='fixture-reviewed' WHERE id=$1 AND owner_id=$2", jid, OWNER)
+        op = await _op(pool, "farm_create", {"job_id": jid})
+        result = await exec_create(pool, None, op, OWNER, {"job_id": jid})
+        expected = "Точный заголовок" if reviewed else "Старый вариант"
+        assert result["created"] == 1 and len(stand.created) == 1
+        assert stand.created[0]["title"] == expected
+        assert calls == ([] if reviewed else ["Другая тема"])
+        row = await pool.fetchrow("SELECT title,bot_username FROM farm_resources WHERE job_id=$1", jid)
+        assert row["title"] == expected
+        if kind == "bot":
+            assert row["bot_username"].endswith("bot")
+            assert ("_" in row["bot_username"]) is not reviewed
+
+    _run(_go())
+
+
 def test_creation_goes_round_the_fleet_one_resource_per_account(pool, stand):
     """Указание владельца: по одному с каждого аккаунта, по очереди.
 

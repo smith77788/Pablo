@@ -17,7 +17,7 @@ before(async()=>{
   browser=await (await chromiumOf()).launch(LAUNCH);
 });
 after(async()=>{await browser?.close();if(temp) fs.rmSync(temp,{recursive:true,force:true});});
-async function fixture(t,width,{hold=false,statuses=false,renew=false,paged=false,drift=false,holdExport=false,readPins=false,holdMore=false,holdFirst=false,catalogueDrift=null}={}) {
+async function fixture(t,width,{hold=false,statuses=false,renew=false,paged=false,drift=false,holdExport=false,readPins=false,holdMore=false,holdFirst=false,catalogueDrift=null,jobReview=false}={}) {
   const p=await browser.newPage({viewport:{width,height:830},isMobile:true,hasTouch:true,serviceWorkers:'block'});
   t.after(()=>p.close());
   p.setDefaultTimeout(7000);
@@ -36,6 +36,23 @@ async function fixture(t,width,{hold=false,statuses=false,renew=false,paged=fals
     if(u.hostname!=='fixture.invalid') return r.abort();
     if(route==='/api/miniapp/auth') { authCalls++; return r.fulfill({json:{token:'offline-owner'}}); }
     if(route.startsWith('/api/miniapp/farm/'))gets.push(route);
+    if(jobReview&&route==='/api/miniapp/farm/meta'){
+      return r.fulfill({json:{accounts:[{id:27,username:'review_fixture'}]}});
+    }
+    if(jobReview&&route==='/api/miniapp/farm/profiles')
+      return r.fulfill({json:{items:[{id:92,name:'Проверочный профиль'}]}});
+    if(jobReview&&req.method()==='POST'&&route==='/api/miniapp/farm/jobs/preview'){
+      const plan=req.postDataJSON(), useProfile=plan.profile_id===92;
+      const publication=plan.kind==='bot'?null:{preset:'slow',ai_share:30,schedule_days:9,has_templates:true};
+      return r.fulfill({json:{ok:true,plan:{...plan,profile_name:useProfile?'Проверочный профиль':null,publication,
+        title_source:plan.count===1?'exact':'example',title_topic:plan.title_base,
+        accounts:[{id:'27',name:'@review_fixture'}]},confirmation:'fixture-proof'}});
+    }
+    if(jobReview&&req.method()==='POST'&&route==='/api/miniapp/farm/jobs'){
+      writes.push(req.postDataJSON());
+      return r.fulfill({json:{ok:true,job:{id:27},op_id:76}});
+    }
+
     if(hold && ['/api/miniapp/farm/summary','/api/miniapp/farm/jobs'].includes(route)){
       const key=route.split('/').at(-1);
       if(!pending.has(key))return new Promise(resolve=>pending.set(key,{reply:async status=>{
@@ -689,4 +706,46 @@ for(const width of [320,390]) test(width+'px: a changed catalogue total invalida
   await p.waitForFunction(()=>CH_SEL.size===3);
   assert.deepEqual(await p.evaluate(()=>Array.from(CH_SEL).map(Number).sort()),[2,3,4]);
   assert.deepEqual(writes,[]);
+});
+
+for(const width of [320,390]) test(width+'px: Farm creation submits only an explicitly reviewed plan',async t=>{
+  const {p,writes}=await fixture(t,width,{jobReview:true});
+  await p.evaluate(()=>openResourceFarm('create'));
+  await p.locator('#farm-c-count').fill('2');
+  await p.getByRole('textbox',{name:'Пример названия'}).fill('Мой пример');
+  await p.locator('#farm-c-prof').selectOption('92');
+  const open=p.getByRole('button',{name:'Посмотреть план',exact:true});
+  const confirm=p.getByRole('button',{name:'Подтвердить и запустить',exact:true});
+  await open.tap();
+  await confirm.waitFor();
+  const review=p.locator('#farm-job-review');
+  assert.match(await review.innerText(),/к созданию: 2[\s\S]*@review_fixture/);
+  assert.match(await review.innerText(),/Пример названия · Мой пример[\s\S]*на 9 дн\. вперёд[\s\S]*ИИ: 30%/);
+  assert.deepEqual(writes,[]);
+  await p.getByRole('button',{name:'Отмена',exact:true}).tap();
+  assert.equal(await confirm.count(),0);
+  assert.deepEqual(writes,[]);
+  await p.locator('#farm-c-kind').selectOption('bot');
+  await p.locator('#farm-c-count').fill('1');
+  await open.tap();
+  await confirm.waitFor();
+  assert.match(await review.innerText(),/Точное имя · Мой пример/);
+  assert.match(await review.innerText(),/Точный @username не задаётся/);
+  assert.match(await review.innerText(),/Посты и ИИ-профиль для ботов не применяются/);
+  assert.doesNotMatch(await review.innerText(),/на 9 дн\. вперёд/);
+  await p.getByRole('button',{name:'Отмена',exact:true}).tap();
+  await p.locator('#farm-c-kind').selectOption('channel');
+  await p.locator('#farm-c-count').fill('2');
+  await open.tap();
+  await confirm.waitFor();
+  await p.locator('#farm-c-count').fill('3');
+  await confirm.tap();
+  assert.deepEqual(writes,[]);
+  await open.tap();
+  await confirm.tap();
+  await p.waitForFunction(()=>!document.querySelector('#farm-job-review button'));
+  assert.equal(writes.length,1);
+  assert.equal(writes[0].plan.count,3);
+  assert.equal(writes[0].confirmation,'fixture-proof');
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
 });
