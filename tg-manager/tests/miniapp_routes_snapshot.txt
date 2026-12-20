@@ -55,6 +55,7 @@ DELETE /api/miniapp/sales/faq/{fid}
 DELETE /api/miniapp/sales/persona/{pid}
 DELETE /api/miniapp/sales/product/{prid}
 DELETE /api/miniapp/sales/promo/{prid}
+DELETE /api/miniapp/sales/team/{member}
 DELETE /api/miniapp/self_promo/{tpl_id}
 DELETE /api/miniapp/semantic_memory/{bot_id}/user/{user_id}
 DELETE /api/miniapp/semantic_memory/{bot_id}/user/{user_id}/fact/{key}
@@ -457,11 +458,14 @@ GET /api/miniapp/restrictions/problems
 GET /api/miniapp/sales/ai-journal
 GET /api/miniapp/sales/ai-quality
 GET /api/miniapp/sales/ai-usage
+GET /api/miniapp/sales/home
+GET /api/miniapp/sales/knowledge
 GET /api/miniapp/sales/orders
 GET /api/miniapp/sales/persona/{pid}
 GET /api/miniapp/sales/persona/{pid}/readiness
 GET /api/miniapp/sales/persona/{pid}/stats
 GET /api/miniapp/sales/personas
+GET /api/miniapp/sales/team
 GET /api/miniapp/search/everything
 GET /api/miniapp/self_promo
 GET /api/miniapp/self_promo/audience
@@ -944,11 +948,14 @@ HEAD /api/miniapp/restrictions/problems
 HEAD /api/miniapp/sales/ai-journal
 HEAD /api/miniapp/sales/ai-quality
 HEAD /api/miniapp/sales/ai-usage
+HEAD /api/miniapp/sales/home
+HEAD /api/miniapp/sales/knowledge
 HEAD /api/miniapp/sales/orders
 HEAD /api/miniapp/sales/persona/{pid}
 HEAD /api/miniapp/sales/persona/{pid}/readiness
 HEAD /api/miniapp/sales/persona/{pid}/stats
 HEAD /api/miniapp/sales/personas
+HEAD /api/miniapp/sales/team
 HEAD /api/miniapp/search/everything
 HEAD /api/miniapp/self_promo
 HEAD /api/miniapp/self_promo/audience
@@ -1518,6 +1525,7 @@ POST /api/miniapp/resource_activity/{session_id}/status
 POST /api/miniapp/resource_feed/translate
 POST /api/miniapp/restrictions/remove_dead
 POST /api/miniapp/sales/ai-journal/{rid}/rate
+POST /api/miniapp/sales/knowledge/{cid}
 POST /api/miniapp/sales/persona
 POST /api/miniapp/sales/persona/{pid}/assign
 POST /api/miniapp/sales/persona/{pid}/autofill
@@ -1533,6 +1541,7 @@ POST /api/miniapp/sales/persona/{pid}/product
 POST /api/miniapp/sales/persona/{pid}/promo
 POST /api/miniapp/sales/persona/{pid}/test
 POST /api/miniapp/sales/persona/{pid}/unassign
+POST /api/miniapp/sales/team/invite
 POST /api/miniapp/schedule/{sch_id}/cancel
 POST /api/miniapp/self_promo/template
 POST /api/miniapp/self_promo/{tpl_id}/launch

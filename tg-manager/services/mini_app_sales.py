@@ -533,3 +533,5 @@ def setup_routes(app: web.Application, pool) -> None:
     # Быстрый запуск точки: прайс списком, копия точки, готовность, «О бизнесе».
     from services import mini_app_sales_setup
     mini_app_sales_setup.setup_routes(app, pool)
+    from services import mini_app_sales_home
+    mini_app_sales_home.setup_routes(app, pool)
