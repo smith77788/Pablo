@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
 from uuid import uuid4
 
@@ -10,6 +11,8 @@ from services import channel_change_approval as approval
 from services import resource_farm as rf
 
 _PURPOSE = "farm_create_review_v1"
+_RECEIPT_GRACE_SECONDS = 15 * 60
+_JOB_ID_SQL = "SELECT id FROM farm_create_jobs WHERE owner_id=$1 AND review_id=$2"
 
 
 def _digest(plan: dict) -> str:
@@ -132,6 +135,29 @@ async def preview(pool, owner_id: int, data: dict) -> dict:
     return {"ok": True, "plan": public, "review_lines": _review_lines(public), "confirmation": receipt}
 
 
+async def lookup_receipt(pool, owner_id: int, data: dict) -> dict:
+    """Read the user's committed job, never its execution or retry eligibility."""
+    token = data.get("confirmation")
+    invalid = "Подтверждение недействительно для проверки задания."
+    if not isinstance(token, str) or not 1 <= len(token) <= 2048:
+        raise approval.ApprovalError(invalid)
+    try:
+        evidence = approval._read(token, allow_expired=True)
+    except approval.ApprovalError:
+        raise approval.ApprovalError(invalid) from None
+    if not isinstance(evidence, dict):
+        raise approval.ApprovalError(invalid)
+    owner, rid, expires = (evidence.get(k) for k in ("owner", "review_id", "expires"))
+    if (evidence.get("purpose") != _PURPOSE or type(owner) is not int or owner != owner_id
+            or not isinstance(rid, str) or re.fullmatch(r"[0-9a-f]{32}", rid) is None
+            or type(expires) is not int or expires <= 0 or expires + _RECEIPT_GRACE_SECONDS < int(time.time())):
+        raise approval.ApprovalError(invalid)
+    jid = await pool.fetchval(_JOB_ID_SQL, owner_id, rid, timeout=3.0)
+    if jid is None:
+        return {"ok": True, "state": "unknown"}
+    return {"ok": True, "state": "saved", "job_id": str(jid)}
+
+
 async def confirm(pool, owner_id: int, data: dict) -> dict:
     token = data.get("confirmation")
     if not isinstance(token, str) or not 1 <= len(token) <= 2048:
@@ -144,8 +170,7 @@ async def confirm(pool, owner_id: int, data: dict) -> dict:
     rid = payload["review_id"]
     async with pool.acquire() as conn, conn.transaction():
         await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", f"{_PURPOSE}:{owner_id}:{rid}")
-        prior = await conn.fetchval("SELECT id FROM farm_create_jobs WHERE owner_id=$1 AND review_id=$2",
-                                    owner_id, rid)
+        prior = await conn.fetchval(_JOB_ID_SQL, owner_id, rid)
         if prior is not None:
             return {"ok": True, "job": {"id": prior}, "already_confirmed": True}
         _, binding = await plan(conn, owner_id, data["plan"], lock=True)

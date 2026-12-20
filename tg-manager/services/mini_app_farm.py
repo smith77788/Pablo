@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 from aiohttp import web
-from asyncpg import UndefinedTableError
+from asyncpg import InterfaceError, PostgresError, UndefinedTableError
 
 from services import farm_catalogue, farm_job_review
 from services.channel_change_approval import ApprovalError
@@ -185,6 +185,26 @@ def setup_routes(app: web.Application, pool) -> None:
         response.headers["Cache-Control"] = "private, no-store"
         return response
 
+    async def farm_job_receipt(request: web.Request) -> web.Response:
+        # Proof stays in the body, and a lookup cannot create or restart work.
+        def private(response):
+            response.headers["Cache-Control"] = "private, no-store"
+            return response
+
+        uid = _get_uid(request)
+        if not uid:
+            return private(_err("Unauthorized", 401))
+        data, bad = await _body(request)
+        if bad is not None:
+            return private(bad)
+        try:
+            outcome = await farm_job_review.lookup_receipt(pool, uid, data)
+        except ApprovalError:
+            return private(_err("Подтверждение недействительно для проверки задания.", 400))
+        except (PostgresError, InterfaceError, TimeoutError, OSError):
+            return private(_err("Не удалось проверить сохранение задания. Результат неизвестен.", 503))
+        return private(_json_resp(outcome))
+
     async def farm_job_create(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
@@ -279,6 +299,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_delete("/api/miniapp/farm/profiles/{pid}", farm_profile_delete)
     app.router.add_get("/api/miniapp/farm/jobs", farm_jobs)
     app.router.add_post("/api/miniapp/farm/jobs/preview", farm_job_preview)
+    app.router.add_post("/api/miniapp/farm/jobs/receipt", farm_job_receipt)
     app.router.add_post("/api/miniapp/farm/jobs", farm_job_create)
     app.router.add_post("/api/miniapp/farm/jobs/{jid}/status", farm_job_status)
     app.router.add_get("/api/miniapp/farm/orders", farm_orders)
