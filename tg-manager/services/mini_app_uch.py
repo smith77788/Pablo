@@ -1754,6 +1754,8 @@ def setup_routes(app: web.Application, pool) -> None:
                 from services import deal_pacts
                 out['pacts'] = await deal_pacts.for_contact(pool, uid, cid)
                 out['pact_send'] = deal_pacts.send_enabled()
+                from services import pact_reputation
+                out['pact_word'] = (await pact_reputation.safe_for_owner(pool, uid) or {}).get('line')
             except Exception:
                 log.warning("uch_crm_get: договорённости недоступны", exc_info=True)
                 out['pacts'] = []
