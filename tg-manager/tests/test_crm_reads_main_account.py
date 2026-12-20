@@ -1,10 +1,15 @@
-"""Подсказка CRM читает переписку основного аккаунта, а не флота (20.12.2026).
+"""Подсказка CRM читает переписку основного аккаунта и флота (20.12.2026).
 
 Владелец: «читает диалоги из аккаунтов флота, но не читает диалоги основного
 аккаунта, к которому Infragram привязан как бизнес-бот». Три причины:
 
 * в журнал касаний «Стол лидов» пишет сообщения аккаунта-менеджера из флота
-  («Ответ: …», «Сообщение: …»), и они уходили модели как касания;
+  («Ответ: …», «Сообщение: …»), и они уходили модели как касания, без
+  пометки, где шёл разговор;
+
+Поправка владельца в тот же день: «он должен читать и чаты флота тоже». Флот
+вернулся в ленту — своей долей, чтобы не вытеснять основной аккаунт, и с
+пометкой аккаунта у каждой реплики.
 * общая лента get_thread обрезалась ПОСЛЕ слияния всех источников: сообщения
   флота вытесняли из неё Хранилище (переписку основного аккаунта);
 * строку бизнес-подключения пишет только апдейт business_connection: если бот
@@ -65,7 +70,7 @@ def test_own_sources_do_not_even_query_the_fleet_inbox(monkeypatch):
     assert any("vault_messages" in q for q in pool.queries)
 
 
-def test_lead_desk_fleet_logs_do_not_reach_the_model():
+def test_lead_desk_logs_are_not_mixed_into_owner_notes():
     acts = [{"activity_type": "message", "activity_label": "Сообщение",
              "description": "Ответ: да, интересно, сколько стоит?", "created_at": "2026-12-19"},
             {"activity_type": "message", "activity_label": "Сообщение",
@@ -77,7 +82,18 @@ def test_lead_desk_fleet_logs_do_not_reach_the_model():
     assert "сколько стоит" not in user and "это менеджер" not in user
     assert "Просил перезвонить после праздников" in user
     # Переписки нет — модель предупреждена, что о тоне и ценах судить не по чему.
-    assert "Переписки клиента с основным аккаунтом и ботами нет" in user
+    assert "Переписки с клиентом нет" in user
+    # А в ленту записи «Стола лидов» попадают — репликами с пометкой.
+    desk = ns.desk_messages(acts)
+    assert [(m["direction"], m["text"]) for m in desk] == [
+        ("in", "да, интересно, сколько стоит?"), ("out", "здравствуйте, это менеджер")]
+    t = ns.transcript(ns._by_time(desk + [{"at": "2026-12-19T10:00:00+00:00", "direction": "in",
+                                            "text": "привет", "source": "vault"}]))
+    assert "Клиент [Стол лидов]: да, интересно, сколько стоит?" in t
+    assert "Клиент [основной аккаунт]: привет" in t
+    # Ответ, который уже есть во входящих флота, не повторяется.
+    fleet = [{"direction": "in", "text": "да, интересно, сколько стоит?", "source": "fleet"}]
+    assert [m["direction"] for m in ns.desk_messages(acts, fleet)] == ["out"]
 
 
 def test_card_says_what_it_read(monkeypatch):
@@ -116,10 +132,16 @@ def test_card_says_what_it_read(monkeypatch):
     monkeypatch.setattr(ai_gateway, "complete", model)
     monkeypatch.setattr(ns, "_cache", {})
     out = asyncio.run(ns.suggest(Pool(), 1, "00000000-0000-0000-0000-000000000001", now=NOW))
-    assert out["read"] == {"bot": 0, "relay": 0, "vault": 20}
-    assert "основной 0" in seen["user"] and "флот" not in seen["user"]
+    assert out["read"] == {"bot": 0, "relay": 0, "vault": 20, "fleet": 40, "desk": 0}
+    user = seen["user"]
+    # Вся переписка основного аккаунта на месте, хотя флот свежее и его больше.
+    assert all(f"[основной аккаунт]: основной {i}" in user for i in range(20))
+    # Флот — своей долей: последние 12 реплик, с номером аккаунта.
+    assert user.count("[аккаунт флота #5]") == ns._TRANSCRIPT_FLEET
+    assert "флот 0" in user and "флот 11" in user and "флот 12" not in user
+    assert "не путай, кто кому и где писал" in user
     js = (ROOT / "mini_app/screens/crm_clients.js").read_text(encoding="utf-8")
-    assert "nextReadLine(s.read)" in js and "Переписки с основным аккаунтом не нашёл" in js
+    assert "nextReadLine(s.read)" in js and "флот — " in js and "основной аккаунт — " in js
 
 
 class _ConnPool:

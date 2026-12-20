@@ -104,7 +104,7 @@ _MEDIA = {"sticker": "стикер", "photo": "фото", "video": "видео",
 # 12 реплик; это меньше одного разговора вроде Tim (23 реплики), поэтому — 24
 # реплики короткими строками, а цены и исход по всей ленте считает dialog_facts.
 _TRANSCRIPT_MSGS = 24
-_TRANSCRIPT_CHARS = 3500
+_TRANSCRIPT_CHARS = 4500
 
 
 def _line_text(m: dict) -> str:
@@ -115,22 +115,51 @@ def _line_text(m: dict) -> str:
     return f"[{_MEDIA.get(str(media), 'вложение')}]" if media else ""
 
 
+# Доля флота в ленте для модели: свои реплики не вытесняются чужими (20.12.2026:
+# владелец — «должен читать и чаты флота тоже», но основной аккаунт не терять).
+_TRANSCRIPT_FLEET = 12
+# Источники переписки через флот: входящие аккаунтам флота и записи «Стола
+# лидов» (что ушло лиду через аккаунт-менеджера или бота и что он ответил).
+_FLEET_SOURCES = ("fleet", "desk")
+
+
+def _where(m: dict) -> str:
+    """Через какой аккаунт шла реплика — пометка для модели. ЧИСТАЯ."""
+    src = m.get("source")
+    if src == "vault":
+        return "основной аккаунт"
+    if src == "fleet":
+        return f"аккаунт флота #{m['account_id']}" if m.get("account_id") else "аккаунт флота"
+    if src == "desk":
+        return "Стол лидов"
+    return str(m.get("channel") or "бот")
+
+
 def transcript(msgs: list[dict], limit: int = _TRANSCRIPT_MSGS,
-               chars: int = _TRANSCRIPT_CHARS) -> str:
-    """Переписка для модели: «ДД.ММ ЧЧ:ММ Клиент|Мы: текст», старые сверху.
+               chars: int = _TRANSCRIPT_CHARS, fleet_limit: int = _TRANSCRIPT_FLEET) -> str:
+    """Переписка для модели: «ДД.ММ ЧЧ:ММ Клиент|Мы [аккаунт]: текст», старые сверху.
 
     Обе стороны, время у каждой реплики (видно, где разговор прервался и
     когда закончился), стикер и фото без подписи — пометкой, а не пропуском.
+    У каждого вида источников своя доля: последние `limit` реплик основного
+    аккаунта и ботов и последние `fleet_limit` реплик флота, так что флот не
+    вытесняет основной аккаунт. Если каналов больше одного, у реплики пометка,
+    через какой аккаунт она шла: это разные чаты с одним человеком.
     Не влезло — отрезаем самое старое, конец разговора остаётся. ЧИСТАЯ."""
+    rows = [m for m in (msgs or []) if _line_text(m)]
+    fleet = [i for i, m in enumerate(rows) if m.get("source") in _FLEET_SOURCES]
+    own = [i for i, m in enumerate(rows) if m.get("source") not in _FLEET_SOURCES]
+    keep = sorted(own[-limit:] + (fleet[-fleet_limit:] if fleet_limit > 0 else []))
+    labeled = len({_where(rows[i]) for i in keep}) > 1
     lines = []
-    for m in (msgs or [])[-limit:]:
-        text = _line_text(m)
-        if not text:
-            continue
+    for i in keep:
+        m = rows[i]
         t = _utc(m.get("at"))
         stamp = t.strftime("%d.%m %H:%M ") if t else ""
         who = "Клиент" if m.get("direction") == "in" else "Мы"
-        lines.append(f"{stamp}{who}: {text[:400]}")
+        if labeled:
+            who += f" [{_where(m)}]"
+        lines.append(f"{stamp}{who}: {_line_text(m)[:400]}")
     out = []
     size = 0
     for ln in reversed(lines):
@@ -241,9 +270,9 @@ def guard_brief(brief: list[str], facts: dict) -> list[str]:
 
 
 # Записи журнала касаний, которые оставляет «Стол лидов»: сообщения, ушедшие
-# через аккаунт-менеджера из флота или бота, и ответы на них. Это не
-# переписка основного аккаунта, и модели её не даём (20.12.2026: владелец —
-# «читает диалоги аккаунтов флота, а не основного»).
+# через аккаунт-менеджера из флота или бота, и ответы на них. Это переписка,
+# а не касание: модель видит её в ленте с пометкой «Стол лидов»
+# (desk_messages), а не строкой «Касание …» среди заметок владельца.
 _FLEET_LOG = ("Ответ: ", "Сообщение: ", "Приглашение: ")
 
 
@@ -253,9 +282,36 @@ def fleet_log(a: dict) -> bool:
             and str(a.get("description") or "").startswith(_FLEET_LOG))
 
 
+def desk_messages(activity: list[dict], fleet: list[dict] | None = None) -> list[dict]:
+    """Записи «Стола лидов» → реплики ленты (source "desk"). ЧИСТАЯ.
+
+    «Сообщение: …»/«Приглашение: …» — наше (out), «Ответ: …» — клиента (in).
+    Ответ, который уже лежит во входящих флота тем же текстом, не дублируем."""
+    seen = {str(m.get("text") or "").strip() for m in (fleet or []) if m.get("direction") == "in"}
+    out = []
+    for a in activity or []:
+        if not fleet_log(a):
+            continue
+        desc = str(a.get("description") or "")
+        prefix = next(p for p in _FLEET_LOG if desc.startswith(p))
+        text = desc[len(prefix):].strip()
+        if not text or (prefix == "Ответ: " and text in seen):
+            continue
+        at = _utc(a.get("created_at"))
+        out.append({"at": at.isoformat() if at else None, "text": text, "source": "desk",
+                    "direction": "in" if prefix == "Ответ: " else "out", "channel": "Стол лидов"})
+    return out
+
+
+def _by_time(msgs: list[dict]) -> list[dict]:
+    """Одна лента из нескольких, по времени; без времени — в начало. ЧИСТАЯ."""
+    floor = datetime.min.replace(tzinfo=timezone.utc)
+    return sorted(msgs, key=lambda m: _utc(m.get("at")) or floor)
+
+
 def read_counts(msgs: list[dict]) -> dict:
     """Сколько сообщений прочитано по источникам — для строки в карточке. ЧИСТАЯ."""
-    out = {src: 0 for src in _OWN_SOURCES}
+    out = {src: 0 for src in _OWN_SOURCES + _FLEET_SOURCES}
     for m in msgs or []:
         if m.get("source") in out:
             out[m["source"]] += 1
@@ -499,9 +555,13 @@ def build_prompt(ctx: dict, now: datetime) -> tuple[str, str]:
     if seen:
         user += "\n\nПо переписке (посчитано программой):\n" + "\n".join(seen)
     if chat:
-        user += "\n\nПереписка (старые сверху, время UTC):\n" + chat
+        user += ("\n\nПереписка (старые сверху, время UTC). В квадратных скобках — "
+                 "через какой аккаунт шла реплика: «основной аккаунт» — бизнес-аккаунт "
+                 "владельца, «аккаунт флота #N» и «Стол лидов» — другие аккаунты "
+                 "владельца, бот — его бот. Это разные чаты с одним человеком: "
+                 "не путай, кто кому и где писал.\n" + chat)
     else:
-        user += ("\n\nПереписки клиента с основным аккаунтом и ботами нет: о ценах, "
+        user += ("\n\nПереписки с клиентом нет: о ценах, "
                  "тоне и исходе разговора выводов не делай.")
     return system, user
 
@@ -520,7 +580,7 @@ async def gather(pool, owner_id: int, contact_id: str) -> Optional[dict]:
         or (("@" + c["username"]) if c.get("username") else "")
     ctx = {"name": name, "company": c.get("company"), "notes": c.get("notes"),
            "crm": await crm_engine.get_crm_data(pool, owner_id, str(contact_id)),
-           "activity": await crm_engine.get_crm_activity(pool, owner_id, str(contact_id), limit=8),
+           "activity": await crm_engine.get_crm_activity(pool, owner_id, str(contact_id), limit=30),
            "history": [], "promises": [], "transcript": "", "waiting": False}
     try:
         ctx["history"] = await crm_engine.get_stage_history(pool, owner_id, str(contact_id), limit=5)
@@ -539,18 +599,23 @@ async def gather(pool, owner_id: int, contact_id: str) -> Optional[dict]:
     if c.get("telegram_user_id"):
         try:
             from services import unified_inbox
-            # Только свои источники: общая лента обрезается после слияния, и
-            # сообщения флота вытесняли из неё переписку основного аккаунта.
-            thread = await unified_inbox.get_thread(pool, owner_id, int(c["telegram_user_id"]),
-                                                    limit=120, sources=_OWN_SOURCES)
+            # Свои источники и флот — отдельными выборками: общая лента
+            # обрезается после слияния, и флот вытеснял из неё основной аккаунт.
+            tg = int(c["telegram_user_id"])
+            thread = await unified_inbox.get_thread(pool, owner_id, tg, limit=120,
+                                                    sources=_OWN_SOURCES)
             msgs = [m for m in (thread.get("messages") or []) if m.get("source") in _OWN_SOURCES]
-            ctx["read"] = read_counts(msgs)
-            ctx["transcript"] = transcript(msgs)
+            fleet_thread = await unified_inbox.get_thread(pool, owner_id, tg, limit=40,
+                                                          sources=("fleet",))
+            fleet = [m for m in (fleet_thread.get("messages") or []) if m.get("source") == "fleet"]
+            feed = _by_time(msgs + fleet + desk_messages(ctx["activity"], fleet))
+            ctx["read"] = read_counts(feed)
+            ctx["transcript"] = transcript(feed)
             # Факты считаем по всей ленте, а не по куску для модели: цена,
             # названная раньше последних реплик, тоже факт.
-            ctx["facts"] = dialog_facts(msgs)
-            ctx["waiting"] = bool(msgs) and msgs[-1].get("direction") == "in"
-            last_in = next((m for m in reversed(msgs) if m.get("direction") == "in"), None)
+            ctx["facts"] = dialog_facts(feed)
+            ctx["waiting"] = bool(feed) and feed[-1].get("direction") == "in"
+            last_in = next((m for m in reversed(feed) if m.get("direction") == "in"), None)
             ctx["last_in"] = (last_in or {}).get("text") or ""
             ctx["_msgs"] = msgs
         except Exception:
