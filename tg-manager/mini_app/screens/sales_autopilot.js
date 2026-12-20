@@ -20,13 +20,13 @@ async function openAutopilot() {
   const body = document.getElementById('s-autopilot-body');
   if (body) body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
-    _apRender(await api('/api/miniapp/sales/autopilot'));
+    _autopilotRender(await api('/api/miniapp/sales/autopilot'));
   } catch (e) {
     if (body) body.innerHTML = empty('⚠️', 'Не удалось загрузить', 'Проверьте связь и обновите экран.');
   }
 }
 
-function _apRender(d) {
+function _autopilotRender(d) {
   const body = document.getElementById('s-autopilot-body');
   if (!body) return;
   const card = 'padding:12px;border:1px solid var(--border);border-radius:var(--radius);margin:0 4px 10px';
@@ -34,7 +34,7 @@ function _apRender(d) {
   let h = '<div class="sec">☀️ Что сделать сейчас</div>';
   h += today.length ? today.map(g => `<div style="${card}"><div style="font-weight:700;margin-bottom:4px">${esc(g.label)} · ${Number(g.n)}</div>` +
     g.items.map(i => `<button type="button" class="btn btn-s" style="display:block;width:100%;text-align:left;margin:4px 0;white-space:normal"
-      onclick="openCrmClient('${esc(i.contact_id)}')"><b>${esc(i.name)}</b>${i.what ? `<span class="hint"> · ${esc(i.what)}</span>` : ''}</button>`).join('') +
+      onclick="openCrmClient('${escJs(i.contact_id)}')"><b>${esc(i.name)}</b>${i.what ? `<span class="hint"> · ${esc(i.what)}</span>` : ''}</button>`).join('') +
     (g.n > g.items.length ? `<div class="hint">и ещё ${Number(g.n) - g.items.length}</div>` : '') + '</div>').join('')
     : '<div class="hint" style="padding:0 8px 10px">✅ Срочного нет: обещания в срок, договорённости подтверждены.</div>';
   h += '<div class="sec">🤝 Автопилот</div>' +
@@ -48,7 +48,7 @@ function _apRender(d) {
         <div class="hint" style="margin-top:4px">${esc(s.hint)}</div>
         ${s.note ? `<div class="hint" style="margin-top:6px;color:var(--warn,#c80)">${esc(s.note)}</div>` : ''}</div>
       <input type="checkbox" style="width:22px;height:22px;margin-top:2px" ${s.on ? 'checked' : ''}
-        ${d.has_persona ? '' : 'disabled'} onchange="apSet('${esc(s.key)}',this)"></label>`;
+        ${d.has_persona ? '' : 'disabled'} onchange="apSet('${escJs(s.key)}',this)"></label>`;
   }
   h += `<div style="${card}"><b>${Number(d.agreed || 0)}</b> договорённостей подтвердили клиенты` +
     `<div class="hint" style="margin-top:4px">🤝 ${esc(d.word || d.word_need || '')}</div></div>`;
@@ -58,7 +58,7 @@ function _apRender(d) {
   h += addrs.map(a => `<div style="${card}"><div style="font-weight:700">${esc(a.name)} · <span class="hint">${esc(a.status_label || '')}</span></div>
     <div class="hint" style="word-break:break-all;margin:4px 0 8px">${esc(a.link || 'Ссылка появится, когда будет готов бот-хозяин.')}</div>
     <div style="display:flex;gap:8px">
-      ${a.link ? `<button type="button" class="btn btn-s" style="flex:1" onclick="copyToClipboard('${esc(a.link)}','Ссылка скопирована')">Скопировать</button>` : ''}
+      ${a.link ? `<button type="button" class="btn btn-s" style="flex:1" onclick="copyToClipboard('${escJs(a.link)}','Ссылка скопирована')">Скопировать</button>` : ''}
       ${a.status === 'active' || a.status === 'paused' ? `<button type="button" class="btn btn-s" style="flex:1" onclick="apPause(${Number(a.id)},${a.status === 'active'})">${a.status === 'active' ? 'Пауза' : 'Включить'}</button>` : ''}
     </div></div>`).join('');
   h += addrs.length ? `<button type="button" class="btn btn-s" style="margin:0 4px 12px" onclick="apAgentForm()">+ Ещё адрес</button>
@@ -70,7 +70,7 @@ function _apRender(d) {
 async function apSet(key, el) {
   el.disabled = true;
   try {
-    _apRender(await api('/api/miniapp/sales/autopilot',
+    _autopilotRender(await api('/api/miniapp/sales/autopilot',
       { method: 'POST', body: JSON.stringify({ key: key, on: !!el.checked }) }));
   } catch (e) {
     el.checked = !el.checked;
@@ -109,7 +109,7 @@ async function apAgentCreate(btn) {
     await api('/api/miniapp/sales/agent-address', { method: 'POST',
       body: JSON.stringify({ name: val('apName'), about: val('apAbout'), preset: preset, purposes: purposes }) });
     toast('✅ Адрес готов');
-    _apRender(await api('/api/miniapp/sales/autopilot'));
+    _autopilotRender(await api('/api/miniapp/sales/autopilot'));
   } catch (e) {
     btn.disabled = false;
     toast('⚠️ ' + errRu(e, 'Не получилось создать адрес'));
@@ -120,6 +120,6 @@ async function apPause(id, pause) {
   try {
     await api('/api/miniapp/sales/agent-address/' + Number(id) + '/pause',
       { method: 'POST', body: JSON.stringify({ paused: !!pause }) });
-    _apRender(await api('/api/miniapp/sales/autopilot'));
+    _autopilotRender(await api('/api/miniapp/sales/autopilot'));
   } catch (e) { toast('⚠️ ' + errRu(e, 'Не получилось')); }
 }

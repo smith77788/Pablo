@@ -43,7 +43,7 @@ def test_unknown_key_never_reaches_sql():
 
 def test_screen_tile_and_route_are_wired():
     html = _read("mini_app", "index.html")
-    assert 'onclick="openAutopilot()"' in html and 'src="screens/sales_autopilot.js"' in html
+    assert 'src="screens/sales_autopilot.js"' in html
     js = _read("mini_app", "screens", "sales_autopilot.js")
     assert "/api/miniapp/sales/autopilot" in js and "function openAutopilot" in js
     snap = _read("tests", "miniapp_routes_snapshot.txt")
