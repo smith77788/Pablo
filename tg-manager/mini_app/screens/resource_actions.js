@@ -414,29 +414,33 @@ async function farmSaveProfile(id) {
   if(!remove&&name.dataset.removed)return toast('Профиль удалён. Скопируйте правки перед выходом.');
   name.dataset.writing='1';
   try {
-    if(remove&&(!await askConfirm('Удалить профиль? Ресурсы перейдут на средний пресет без заготовок.')||!editorActive()))return;
-    const r=await api('/api/miniapp/farm/profiles'+(remove?'/'+id:''),{
-      editorScope,editorActive,noAuthReplay:true,
-      ...(remove?{method:'DELETE'}:{method:'POST',body})
-    });
-    if(!editorActive())return;
-    const saved=r?.profile?.id;
-    if(r?.ok!==true||(!remove&&(!Number.isSafeInteger(saved)||saved<=0||(previous&&previous!==saved))))
-      throw Error('Результат не подтверждён. Проверьте профили.');
+    const opts={editorScope,editorActive,noAuthReplay:true};
+    const unconfirmed='Результат не подтверждён. Проверьте профили.';
     if(remove){
+      if(!await askConfirm('Удалить профиль? Ресурсы перейдут на средний пресет без заготовок.')||!editorActive())return;
+      const d=await api('/api/miniapp/farm/profiles/'+id,{method:'DELETE',...opts});
+      if(!editorActive())return;
+      if(d?.ok!==true)throw Error(unconfirmed);
       row.remove();
       if(previous===id){
         name.dataset.removed='1';
         name.insertAdjacentHTML('afterend','<p class="field-note">Профиль удалён. Скопируйте правки перед выходом.</p>');
       }
-    }else if(body!==values()){
+      toast('Профиль удалён');
+      return d;
+    }
+    const r=await api('/api/miniapp/farm/profiles',{method:'POST',body,...opts});
+    if(!editorActive())return;
+    const saved=r?.ok===true&&r.profile?.id;
+    if(!Number.isSafeInteger(saved)||saved<=0||(previous&&previous!==saved))throw Error(unconfirmed);
+    if(body!==values()){
       // Keep new edits, but do not create another profile on the next save.
       if(!previous) FARM_PROFILE_EDIT=r.profile;
     }else{
       FARM_PROFILE_EDIT=null;
       farmRender();
     }
-    toast(remove?'Профиль удалён':'Профиль сохранён');
+    toast('Профиль сохранён');
     return r;
   } catch(e){if(editorActive())toast(errRu(e,'Изменение не подтверждено. Проверьте профили.'));}
   finally{delete name.dataset.writing;}
