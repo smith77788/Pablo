@@ -23,6 +23,7 @@ async function fixture(t,width) {
   p.setDefaultTimeout(7000);
   const writes=[];
   const requests=[], secondary=[];
+  let authCalls=0;
   const next = async () => {
     for(let i=0; i<200 && !requests.length; i++) await new Promise(r=>setTimeout(r,10));
     assert.ok(requests.length,'Expected a catalogue request');
@@ -32,7 +33,17 @@ async function fixture(t,width) {
     const req=r.request(),u=new URL(req.url()),route=u.pathname;
     if(route.endsWith('/telegram-web-app.js')) return r.fulfill({contentType:'application/javascript',body:''});
     if(u.hostname!=='fixture.invalid') return r.abort();
-    if(route==='/api/miniapp/auth') return r.fulfill({json:{token:'offline-owner'}});
+    if(route==='/api/miniapp/auth') {
+      authCalls++;
+      return r.fulfill({json:{token:p._historyHandoff && authCalls>1?'offline-renewed':'offline-owner'}});
+    }
+    if(route.endsWith('/identity_history') && p._historyHandoff) {
+      assert.equal(req.method(),'GET');
+      await new Promise(resolve=>requests.push({u,auth:req.headers().authorization,reply:async (json,status=200)=>{
+        await r.fulfill({status,json}); resolve();
+      }}));
+      return;
+    }
     if(route==='/api/miniapp/channels') {
       assert.equal(req.method(),'GET');
       await new Promise(resolve=>requests.push({u,reply:async (channels,total=channels.length,status=200)=>{
@@ -79,7 +90,7 @@ async function fixture(t,width) {
   await p.goto('https://fixture.invalid/miniapp/');
   await p.addStyleTag({content:'*,*::before,*::after{animation:none!important;transition:none!important}'});
   await p.waitForFunction(()=>window.loadSummary?.request>0&&!window.loadSummary.pending);
-  return {p,writes,next,requests,secondary};
+  return {p,writes,next,requests,secondary,authCalls:()=>authCalls};
 }
 
 const row=(id,title,type='channel',exact=String(id))=>({channel_id:id,channel_id_text:exact,title,type,role:'owner'});
@@ -495,3 +506,93 @@ for(const width of [320,390])test(`${width}px: recovery catalogue retries the fa
   assert.equal(await list.getByText(/Запоздалый старый сеанс/).count(),0);
   assert.deepEqual(writes,[]);
 });
+
+async function showHistoryCard(context,id,title,track=false) {
+  const {p,next}=context;
+  await p.evaluate(id=>{window.historyCardPending=openChannel(id);},id);
+  const card=await next();
+  assert.equal(card.u.pathname,'/api/miniapp/channel/'+id);
+  await card.reply({channel:row(Number(id),title)});
+  await p.evaluate(()=>window.historyCardPending);
+  if(track)await p.evaluate(()=>{
+    const load=loadChNames;
+    window.loadChNames=function(state){
+      const pending=load(state);
+      window.historyReadPending=pending;
+      return pending;
+    };
+  });
+}
+const openNames=p=>p.locator('#chd-body summary').filter({hasText:'История названий'}).click();
+const nameEntry=(id,title)=>({id,old_title:title,new_title:'Новое название',source:'manual',
+  created_at:'2026-12-20T00:00:00Z',reverted_at:'2026-12-20T00:01:00Z'});
+
+for(const width of [320,390]){
+  for(const exit of ['back','replacement','changed-proof']){
+    test(`${width}px history: late 401 does not renew a retired channel read (${exit})`,async t=>{
+      const context=await fixture(t,width), {p,next,requests,writes,authCalls}=context;
+      p._historyHandoff=true;
+      await showHistoryCard(context,'-101','Канал A',true);
+      await openNames(p);
+      const old=await next(), before=authCalls();
+      await p.evaluate(()=>{window.oldHistoryRead=window.historyReadPending;});
+      assert.equal(old.u.pathname,'/api/miniapp/channel/-101/identity_history');
+      assert.equal(old.u.searchParams.get('offset'),'0');
+      if(exit==='back') {
+        await p.evaluate(()=>back());
+        await detail(p).waitFor({state:'hidden'});
+      } else if(exit==='replacement') {
+        await showHistoryCard(context,'-102','Канал B');
+        await openNames(p);
+        const current=await next();
+        await current.reply({items:[nameEntry(22,'История B')],total:1});
+        await p.evaluate(()=>window.historyReadPending);
+        await p.locator('#chdNames').getByText(/История B/).waitFor();
+      } else {
+        await p.evaluate(()=>{tg.initData='different-owner-proof';});
+      }
+      const auth=p.waitForRequest(r=>new URL(r.url()).pathname==='/api/miniapp/auth').then(()=>false,()=>null);
+      const finished=p.evaluate(()=>window.oldHistoryRead).then(()=>true);
+      await old.reply({error:'Unauthorized'},401);
+      assert.equal(await Promise.race([auth,finished]),true,'retired read must settle without auth');
+      assert.equal(authCalls(),before);
+      assert.deepEqual(requests,[]);
+      assert.deepEqual(writes,[]);
+      if(exit==='replacement')await p.locator('#chdNames').getByText(/История B/).waitFor();
+    });
+  }
+
+  test(`${width}px history: current proof renews the exact next page and a covered card retains it`,async t=>{
+    const context=await fixture(t,width), {p,next,requests,writes,authCalls}=context;
+    p._historyHandoff=true;
+    await showHistoryCard(context,'-101','Канал A',true);
+    await openNames(p);
+    const first=await next();
+    await first.reply({items:[nameEntry(21,'Первая запись')],total:2});
+    await p.evaluate(()=>window.historyReadPending);
+    const box=p.locator('#chdNames');
+    await box.locator('button[data-history-action="page"]').click();
+    const failed=await next();
+    assert.equal(failed.u.searchParams.get('offset'),'1');
+    await failed.reply({error:'История временно недоступна'},403);
+    await p.evaluate(()=>window.historyReadPending);
+    await box.getByText(/Первая запись/).waitFor();
+    await box.getByRole('button',{name:'Повторить'}).click();
+    const old=await next(), before=authCalls();
+    assert.equal(old.u.href,failed.u.href);
+    assert.equal(old.auth,'Bearer offline-owner');
+    await p.evaluate(()=>push('s-channels'));
+    await old.reply({error:'Unauthorized'},401);
+    const renewed=await next();
+    assert.equal(renewed.u.href,old.u.href);
+    assert.equal(renewed.auth,'Bearer offline-renewed');
+    await renewed.reply({items:[nameEntry(22,'Вторая запись')],total:2});
+    await p.evaluate(()=>window.historyReadPending);
+    await p.evaluate(()=>back());
+    await box.getByText(/Первая запись/).waitFor();
+    await box.getByText(/Вторая запись/).waitFor();
+    assert.equal(authCalls(),before+1);
+    assert.deepEqual(requests,[]);
+    assert.deepEqual(writes,[]);
+  });
+}
