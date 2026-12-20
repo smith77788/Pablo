@@ -345,13 +345,14 @@ async function _farmCreate(editorScope,editorActive) {
     '<input id="farm-c-cap" type="number" min="1" max="200" value="25" title="Предел в сутки на аккаунт" class="inp" style="flex:1 1 45%">' +
     '<input id="farm-c-par" type="number" min="1" max="50" value="3" title="Аккаунтов одновременно" class="inp" style="flex:1 1 45%">' +
     '<div style="font-size:var(--fs-xs);color:var(--hint);flex:1 1 100%">Лимит в сутки · параллельно</div>' +
-    '<input id="farm-c-base" placeholder="Основа уникальных названий (ИИ)" class="inp" style="flex:1 1 100%">' +
+    '<input id="farm-c-base" aria-label="Пример названия" placeholder="Название для одного, пример для нескольких" maxlength="60" class="inp" style="flex:1 1 100%">' +
     '<select id="farm-c-prof" class="inp" style="flex:1 1 100%"><option value="">Без профиля (средний пресет)</option>' +
       (profs.items || []).map(p => '<option value="' + p.id + '">' + UI.esc(p.name) + '</option>').join('') + '</select>' +
+    '<small style="flex:1 1 100%;color:var(--hint)">Посты и ИИ: вкладка «Контент».</small>' +
     '</div>' +
     '<div style="margin:8px 0;font-size:var(--fs-md)">' +
       '<label class="chk-row tap-label" style="padding:4px 0"><input type="checkbox" id="farm-c-ava" checked> Аватар</label>' +
-      '<label class="chk-row tap-label" style="padding:4px 0"><input type="checkbox" id="farm-c-pub"> Публичный @username (лимит владельца)</label>' +
+      '<label class="chk-row tap-label" style="padding:4px 0"><input type="checkbox" id="farm-c-pub"> Запросить публичный адрес для канала или группы</label>' +
       '<label class="chk-row tap-label" style="padding:4px 0"><input type="checkbox" id="farm-c-disc"> Группа обсуждения к каналу</label>' +
     '</div>' +
     '<div style="font-size:var(--fs-sm);color:var(--hint);margin-bottom:6px">Аккаунты: ' + UI.num(accs.length) + ' (Premium: ' + UI.num(prem) + '). Без выбора — все.</div>' +
@@ -393,6 +394,16 @@ function farmCloseJobReview() {
   if (el) el.replaceChildren();
 }
 
+function _farmReviewContent(p) {
+  const c=p.publication;
+  const mode={exact:'Точное имя',example:'Пример названия',profile_topic:'Тема профиля',default:'Автоматические имена'};
+  return '<p>'+mode[p.title_source]+(p.title_topic?' · '+UI.esc(p.title_topic):'')+
+    (p.title_source==='exact'?'.':'. Итоговое имя может отличаться.')+' Точный @username не задаётся.</p>'+
+    (p.kind==='bot'?'<p>Формат: usernamebot. Посты и ИИ-профиль для ботов не применяются.</p>'
+    :c?'<p>Посты: '+_farmSchedLabel(c.schedule_days)+' · '+
+      (c.has_templates?'ИИ: '+UI.num(c.ai_share)+'%':'Без заготовок используется ИИ')+'</p>':'');
+}
+
 async function farmCreateJob() {
   const plan = _farmJobForm(), el = document.getElementById('farm-job-review'), scope = FARM_SCOPE;
   if (!el || !scope || (FARM_JOB_REVIEW?.el === el && FARM_JOB_REVIEW.sending)) return;
@@ -416,8 +427,8 @@ async function farmCreateJob() {
       '<p>' + UI.esc(FARM_KINDS[p.kind] || p.kind) + ' · к созданию: ' + UI.num(p.count) + '</p>' +
       '<p>План: до ' + UI.num(p.daily_cap) + ' в сутки на аккаунт · одновременно ' +
       UI.num(p.concurrency) + '</p><p>Профиль: ' + UI.esc(p.profile_name || 'Средний пресет') +
-      (p.title_base ? ' · «' + UI.esc(p.title_base) + '»' : '') + '</p><p>' +
-      [p.with_avatar && 'Аватар', p.make_public && 'Публичный @username',
+      '</p>' + _farmReviewContent(p) + '<p>' +
+      [p.with_avatar && 'Аватар',
        p.with_discussion && 'До ' + UI.num(p.count) + ' групп обсуждения'].filter(Boolean).join(' · ') +
       '</p><p>Кандидаты: ' + UI.num(p.accounts.length) +
       '. Исполнители могут быть недоступны к моменту запуска.</p>' +
@@ -595,7 +606,7 @@ async function _farmContent() {
       '<input id="farm-p-share" type="range" min="0" max="100" step="10" value="' + p.ai_share + '" oninput="document.getElementById(\'farm-p-share-v\').textContent=this.value+\'%\'" style="width:100%"></label>' +
     '<label style="flex:1 1 100%;font-size:var(--fs-sm)">Отложенные публикации: <b id="farm-p-sched-v">' + _farmSchedLabel(p.schedule_days || 0) + '</b>' +
       '<input id="farm-p-sched" type="range" min="0" max="60" step="1" value="' + (p.schedule_days || 0) + '" oninput="document.getElementById(\'farm-p-sched-v\').textContent=_farmSchedLabel(this.value)" style="width:100%">' +
-      '<span class="muted" style="display:block">Аккаунт заходит один раз и ставит посты в «Отправить позже» на этот срок — Telegram выпускает их сам. Сколько постов в день — по пресету. Не больше 90 отложенных в канале (предел Telegram — 100).</span></label>' +
+      '<span class="muted" style="display:block">Посты ставятся в очередь Telegram. Частота по пресету, до 90 отложенных.</span></label>' +
     '<textarea id="farm-p-tpl" rows="6" placeholder="Заготовки через строку ---; варианты {а|б}." class="inp" style="flex:1 1 100%">' +
       UI.esc((p.templates || []).join('\n---\n')) + '</textarea>' +
     '</div>' + UI.button('💾 Сохранить профиль', 'farmSaveProfile') + (p.id ? UI.button('Новый', 'farmNewProfile') : ''));

@@ -48,6 +48,26 @@ async def test_signed_farm_job_preview_requires_same_review_and_only_creates_onc
             code, seen = await post("/preview", plan)
             assert code == 200 and seen["plan"]["with_discussion"]
             assert seen["plan"]["accounts"] == [{"id": str(mine), "name": "@review_candidate", "premium": False}]
+            profile = await pool.fetchval(
+                """INSERT INTO farm_profiles(owner_id,name,topic,preset,ai_share,schedule_days)
+                   VALUES($1,'fixture profile','Профильная тема','slow',0,9) RETURNING id""", uid)
+            await pool.execute(
+                "INSERT INTO farm_templates(owner_id,profile_id,body) VALUES($1,$2,'fixture')", uid, profile)
+            with_profile = {**plan, "profile_id": profile, "title_base": "Основа владельца"}
+            code, pick = await post("/preview", with_profile)
+            assert code == 200
+            assert pick["plan"]["title_source"] == "example"
+            assert pick["plan"]["title_topic"] == "Основа владельца"
+            assert pick["plan"]["title_base"] == "Основа владельца"
+            assert pick["plan"]["publication"] == {"preset": "slow", "ai_share": 0,
+                                                  "schedule_days": 9, "has_templates": True}
+            code, bot = await post("/preview", {**with_profile, "kind": "bot", "count": 1})
+            assert code == 200 and bot["plan"]["publication"] is None
+            assert bot["plan"]["title_source"] == "exact" and bot["plan"]["title_topic"] == "Основа владельца"
+            assert bot["plan"]["with_discussion"] is False
+            assert seen["plan"]["publication"]["schedule_days"] == 0
+            await pool.execute("UPDATE farm_profiles SET schedule_days=10 WHERE owner_id=$1 AND id=$2", uid, profile)
+            assert (await post("", {"plan": with_profile, "confirmation": pick["confirmation"]}))[0] == 409
             assert not starts
             assert await pool.fetchval("SELECT count(*) FROM farm_create_jobs") == 0
             req = {"plan": plan, "confirmation": seen["confirmation"]}

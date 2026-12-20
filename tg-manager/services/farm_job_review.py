@@ -48,8 +48,11 @@ async def plan(pool, owner_id: int, data: dict, *, lock: bool = False) -> tuple[
     if profile is not None:
         profile = _int(profile, 1, 2**63-1)
         profile_info = await pool.fetchrow(
-            "SELECT name, updated_at FROM farm_profiles WHERE owner_id=$1 AND id=$2"
-            + (" FOR SHARE" if lock else ""), owner_id, profile)
+            """SELECT p.name, p.updated_at, p.topic, p.preset, p.ai_share, p.schedule_days,
+                      EXISTS (SELECT 1 FROM farm_templates t
+                              WHERE t.owner_id=p.owner_id AND t.profile_id=p.id) AS has_templates
+               FROM farm_profiles p WHERE p.owner_id=$1 AND p.id=$2"""
+            + (" FOR SHARE OF p" if lock else ""), owner_id, profile)
         if profile_info is None:
             raise approval.ApprovalError("Профиль не найден.")
     title = data.get("title_base", "")
@@ -60,8 +63,16 @@ async def plan(pool, owner_id: int, data: dict, *, lock: bool = False) -> tuple[
                     with_avatar=data.get("with_avatar", True) is True,
                     make_public=data.get("make_public") is True,
                     with_discussion=kind == "channel" and data.get("with_discussion") is True)
+    profile_fields = dict(profile_info) if profile_info is not None else {}
+    title_source, title_topic = rf.farm_title_input(count, settings["title_base"], profile_fields.get("topic"))
+    publication = None if kind == "bot" else dict(
+        preset=profile_fields.get("preset", "medium"), ai_share=profile_fields.get("ai_share", 50),
+        schedule_days=rf.clamp_schedule_days(profile_fields.get("schedule_days")),
+        has_templates=bool(profile_fields.get("has_templates")),
+    )
     public = dict(**{k: v for k, v in settings.items() if k != "account_ids"},
-                  profile_name=profile_info["name"] if profile_info else None,
+                  profile_name=profile_fields.get("name"), publication=publication,
+                  title_source=title_source, title_topic=title_topic[:160],
                   accounts=[{"id": str(r["id"]), "premium": bool(r["is_premium"]),
                              "name": ("@" + r["username"] if r["username"] else
                                       (r["first_name"] or f"#{r['id']}"))[:80]} for r in rows])

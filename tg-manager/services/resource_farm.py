@@ -905,6 +905,15 @@ def ai_post_prompt(profile: dict, title: str, recent: list[str]) -> tuple[str, s
     return system, prompt
 
 
+def farm_title_input(requested: int, base: str, profile_topic: str = "") -> tuple[str, str]:
+    """Share the displayed naming intent with the worker without generating anything."""
+    title = (base or "").strip()[:60]
+    if title:
+        return ("exact" if requested == 1 else "example"), title
+    topic = (profile_topic or "").strip()
+    return ("profile_topic", topic) if topic else ("default", "")
+
+
 async def gen_titles(topic: str, n: int, base: str = "", *, owner_id: int | None = None,
                      kind: str = "channel") -> list[tuple[str, str]]:
     """Уникальные названия и описания под тему. ИИ, с запасным генератором."""
@@ -939,7 +948,7 @@ async def gen_titles(topic: str, n: int, base: str = "", *, owner_id: int | None
     return out[:n]
 
 
-def bot_username_candidates(title: str, rng: random.Random | None = None) -> list[str]:
+def bot_username_candidates(title: str, rng: random.Random | None = None, *, compact: bool = False) -> list[str]:
     rng = rng or random
     translit = str.maketrans({
         "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e", "ж": "zh",
@@ -949,4 +958,5 @@ def bot_username_candidates(title: str, rng: random.Random | None = None) -> lis
     stem = re.sub(r"[^a-z0-9]", "", title.lower().translate(translit))[:18] or "helper"
     if not stem[0].isalpha():
         stem = "b" + stem
-    return [f"{stem}{rng.randint(100, 99999)}_bot" for _ in range(4)]
+    suffix = "bot" if compact else "_bot"
+    return [f"{stem}{rng.randint(100, 99999)}{suffix}" for _ in range(4)]
