@@ -1301,6 +1301,7 @@ POST /api/miniapp/factory/name_preview
 POST /api/miniapp/farm/confirm
 POST /api/miniapp/farm/jobs
 POST /api/miniapp/farm/jobs/preview
+POST /api/miniapp/farm/jobs/receipt
 POST /api/miniapp/farm/jobs/{jid}/status
 POST /api/miniapp/farm/orders
 POST /api/miniapp/farm/orders/{oid}/status
