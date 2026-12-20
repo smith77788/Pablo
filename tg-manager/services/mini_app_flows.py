@@ -128,6 +128,10 @@ def setup_routes(app: web.Application, pool) -> None:
                                         (OP_REGISTRY.get(o["op_type"]) or {}).get("description")
                                         or "операция"),
         } for o in ops]
+        # В выборе — пятьдесят последних; итог говорит, сколько всего.
+        cat["operations_total"] = int(await pool.fetchval(
+            "SELECT count(*) FROM operation_queue WHERE owner_id=$1 AND status = ANY($2::text[])",
+            uid, sorted(op_status.TERMINAL)) or 0)
         cat["templates"] = [{"key": k, "label": v["label"]} for k, v in fe.TEMPLATES.items()]
         return _json_resp(cat)
 
