@@ -31,5 +31,21 @@ def test_rules_are_in_the_sql_and_code():
 def test_ui_sends_only_after_confirm():
     js = (ROOT / "mini_app/screens/crm_clients.js").read_text(encoding="utf-8")
     i = js.index("async function wishTell(")
-    assert js.index("'Отправить ' + p.recipients", i) < js.index("method: 'POST'", i)
+    assert js.index("'Отправить ' + n", i) < js.index("method: 'POST'", i)
     assert "w.notify ? [{value: 'tell'" in js
+
+
+def test_drop_queue_first_by_order():
+    """Дроп с очередью (Д3): партия из 2 — пишем первым двум по очереди."""
+    from services.crm_wish_notify import split
+    rows = [{"wish_id": 1, "bot_id": 5}, {"wish_id": 2, "bot_id": None},
+            {"wish_id": 3, "bot_id": 5}, {"wish_id": 4, "bot_id": 5}]
+    ok, no_bot = split(rows, 2)
+    assert [r["wish_id"] for r in ok] == [1, 3] and no_bot == 1
+    assert [r["wish_id"] for r in split(rows)[0]] == [1, 3, 4]
+    assert [r["wish_id"] for r in split(rows, 0)[0]] == [1, 3, 4]
+
+
+def test_queue_order_is_by_request_time():
+    from services.crm_wish_notify import _RECIPIENTS_SQL
+    assert "ORDER BY q.wish_id" in _RECIPIENTS_SQL

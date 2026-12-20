@@ -1953,9 +1953,14 @@ def setup_routes(app: web.Application, pool) -> None:
                 return _err("Нужны товар и текст", 400)
             if len(text) > 2000:
                 return _err("Сообщение длиннее 2000 символов", 400)
+            places = None
+            if data.get('places') is not None:
+                places = validate_integer(data.get('places'), min_val=1, max_val=10000)
+                if not places:
+                    return _err("Число штук должно быть от 1", 400)
             import aiohttp as _aiohttp
             async with _aiohttp.ClientSession() as http:
-                return _json_resp(await crm_wish_notify.send(pool, http, uid, item, text))
+                return _json_resp(await crm_wish_notify.send(pool, http, uid, item, text, places))
         except Exception as exc:
             _bad = bad_body_response(request, exc)
             if _bad is not None:
@@ -2577,9 +2582,13 @@ def setup_routes(app: web.Application, pool) -> None:
                     return None, "Неверный идентификатор контакта"
             return ids, None
         filters = _contact_filters(request)
+        from services.contacts_hub.repository import CRM_OPEN_SLICE, get_contacts
+        # Пара нужна для совместимости: старая версия сервера отберёт
+        # точный этап, а не проигнорирует фильтр и выгрузит весь хаб.
+        if filters['crm_stage'] == CRM_OPEN_SLICE and request.query.get('open') == '1':
+            filters.update(crm_stage=None, crm_open_only=True)
         if not _filters_are_set(filters):
             return None, None
-        from services.contacts_hub.repository import get_contacts
         res = await get_contacts(pool, uid, limit=_EXPORT_SLICE_CAP, offset=0,
                                  **filters)
         rows = res.get('contacts') or []

@@ -15,6 +15,9 @@
 * Желание закрывается до отправки (двойное нажатие не шлёт дважды) и
   возвращается открытым, если Telegram сообщение не принял.
 * Сообщение ложится в релей: ответ клиента придёт владельцу, как обычно.
+* Дроп с очередью (план CRM, Д3): если партия ограничена, владелец пишет,
+  сколько штук. Сообщение получают первые по очереди — кто раньше попросил
+  сообщить; остальные остаются ждать следующую партию, им ничего не уходит.
 """
 from __future__ import annotations
 
@@ -30,6 +33,7 @@ _PAUSE_S = 0.05
 # Кто ждёт товар и через какого бота владельца ему писать (последний, кому он
 # писал сам). Без бота — bot_id NULL: такому клиенту написать нечем.
 _RECIPIENTS_SQL = """
+SELECT * FROM (
 SELECT DISTINCT ON (w.contact_id) w.id AS wish_id, w.contact_id, uc.telegram_user_id,
        uc.first_name, uc.username, via.bot_id
   FROM crm_wishes w
@@ -47,6 +51,7 @@ SELECT DISTINCT ON (w.contact_id) w.id AS wish_id, w.contact_id, uc.telegram_use
  WHERE w.owner_id = $1 AND w.item = $2 AND w.status = 'open' AND w.notify
    AND uc.telegram_user_id IS NOT NULL
  ORDER BY w.contact_id, w.id
+) q ORDER BY q.wish_id
  LIMIT 500
 """
 
@@ -57,10 +62,14 @@ def draft(item: str) -> str:
             "Если ещё актуально, напишите, и я всё подготовлю.")
 
 
-def split(rows: list[dict]) -> tuple[list[dict], int]:
-    """Кому написать можно (через бота) и сколько — нечем. ЧИСТАЯ."""
+def split(rows: list[dict], places: int | None = None) -> tuple[list[dict], int]:
+    """Кому написать можно (через бота) и сколько — нечем. ЧИСТАЯ.
+
+    rows идут по очереди (кто раньше попросил). places — сколько штук в
+    партии: пишем только первым places, остальные ждут."""
     ok = [r for r in rows if r.get("bot_id")]
-    return ok[:MAX_RECIPIENTS], len(rows) - len(ok)
+    cap = MAX_RECIPIENTS if not places or places <= 0 else min(int(places), MAX_RECIPIENTS)
+    return ok[:cap], len(rows) - len(ok)
 
 
 async def preview(pool, owner_id: int, item: str) -> dict:
@@ -69,7 +78,7 @@ async def preview(pool, owner_id: int, item: str) -> dict:
     return {"item": item, "recipients": len(ok), "unreachable": no_bot, "draft": draft(item)}
 
 
-async def send(pool, http, owner_id: int, item: str, text: str) -> dict:
+async def send(pool, http, owner_id: int, item: str, text: str, places: int | None = None) -> dict:
     """Отправить сообщение всем, кто ждёт товар. Зовётся только по нажатию владельца."""
     from database import db
     from services import bot_api
@@ -78,7 +87,8 @@ async def send(pool, http, owner_id: int, item: str, text: str) -> dict:
     if not text:
         raise ValueError("empty text")
     rows = [dict(r) for r in await pool.fetch(_RECIPIENTS_SQL, int(owner_id), str(item))]
-    ok, no_bot = split(rows)
+    ok, no_bot = split(rows, places)
+    waiting = len([r for r in rows if r.get("bot_id")]) - len(ok)
     # Закрыть до отправки: второе нажатие получит пустой список.
     claimed = {int(r["id"]) for r in await pool.fetch(
         "UPDATE crm_wishes SET status = 'done', updated_at = NOW() "
@@ -119,4 +129,4 @@ async def send(pool, http, owner_id: int, item: str, text: str) -> dict:
         await asyncio.sleep(_PAUSE_S)
     log.info("crm_wish_notify: owner=%s отправлено=%s не дошло=%s без бота=%s",
              owner_id, sent, failed, no_bot)
-    return {"sent": sent, "failed": failed, "unreachable": no_bot}
+    return {"sent": sent, "failed": failed, "unreachable": no_bot, "waiting": waiting}

@@ -82,6 +82,10 @@ async def manage_screen(pool, owner_id: int, addr: dict):
     elif addr["status"] == "paused":
         kb.button(text="▶️ Возобновить", callback_data=AgentAddrCb(action="resume", item=addr["id"]))
     kb.button(text="💰 Цены", callback_data=AgentAddrCb(action="prices", item=addr["id"]))
+    if addr.get("own_bot_id"):
+        kb.button(text="↩️ Вернуть общий адрес", callback_data=AgentAddrCb(action="unown", item=addr["id"]))
+    else:
+        kb.button(text="🏷 Своё имя адреса", callback_data=AgentAddrCb(action="own", item=addr["id"]))
     for i, p in enumerate(_OPTIONAL):
         mark = "☑️" if p in purposes else "⬜️"
         kb.button(text=f"{mark} {aa.PURPOSES[p]}",
@@ -89,7 +93,7 @@ async def manage_screen(pool, owner_id: int, addr: dict):
     kb.button(text="📦 Экспорт", callback_data=AgentAddrCb(action="export", item=addr["id"]))
     kb.button(text="🗑 Удалить", callback_data=AgentAddrCb(action="del", item=addr["id"]))
     kb.button(text="◀️ Мои адреса", callback_data=AgentAddrCb(action="list"))
-    kb.adjust(2, 2, 1, 1, 1, 1, 2, 1)
+    kb.adjust(2, 2, 1, 1, 1, 1, 1, 2, 1)
     return text, kb.as_markup()
 
 
@@ -121,3 +125,18 @@ def skip_kb():
     kb = InlineKeyboardBuilder()
     kb.button(text="Пропустить", callback_data=AgentAddrCb(action="noprices"))
     return kb.as_markup()
+
+
+def own_name_screen(addr: dict, username: str, link: str):
+    text = (
+        f"🏷 <b>Своё имя для «{html.escape(addr['display_name'])}»</b>\n\n"
+        f"Адрес станет <code>t.me/{html.escape(username)}</code>.\n\n"
+        "Нажмите кнопку: Telegram откроет форму создания бота, имя можно поправить. "
+        "Бот будет ваш, а отвечать в нём станет ваш представитель по тем же правилам. "
+        "Старая ссылка продолжит работать."
+    )
+    kb = InlineKeyboardBuilder()
+    kb.button(text="🪄 Создать бота в Telegram", url=link)
+    kb.button(text="◀️ Назад", callback_data=AgentAddrCb(action="open", item=addr["id"]))
+    kb.adjust(1)
+    return text, kb.as_markup()

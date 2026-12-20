@@ -28,6 +28,6 @@ def test_account_settled_card_scope_on_mobile():
     )
     assert result.returncode == 0, result.stdout + result.stderr
     for width in (320, 390):
-        for mode in ("return", "owned-menu", "unrelated-menu", "unaccepted-proof"):
+        for mode in ("return", "owned-menu", "unrelated-menu", "unaccepted-proof", "inline-proof"):
             assert f"✔ {width} account settled card {mode} (" in result.stdout
-    assert "ℹ tests 8" in result.stdout
+    assert "ℹ tests 10" in result.stdout

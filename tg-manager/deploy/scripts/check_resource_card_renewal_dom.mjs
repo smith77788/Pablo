@@ -532,3 +532,34 @@ for (const width of [320,390]) {
     assert.equal(await p.locator('#acd-resource-menu').evaluate(b=>b.hidden&&b.onclick===null),true);
   });
 }
+for (const width of [320,390]) {
+  test(width+' account settled card inline-proof',{timeout:15000},async t=>{
+    const {p,next,writes,authPaths}=await fixture(t,width,'normal');
+    await p.evaluate(()=>{window.opening=openAccount('45');});
+    const req=await next();
+    assert.equal(req.u.pathname,'/api/miniapp/account/45');
+    await req.reply({account:{id:45,first_name:'Synthetic',username:'fixture_user',is_active:true}});
+    await p.evaluate(()=>window.opening);
+    const counts=await p.evaluate(async()=>{
+      const button=document.querySelector('#acd-body .profile-sub');
+      if(!button) throw Error('Missing synthetic profile link');
+      const parent=button.parentNode, counts=[];
+      let called=0;
+      window.openTgUser=()=>called++;
+      button.click(); counts.push(called);
+      await _reAuth();
+      button.click(); counts.push(called);
+      button.remove();
+      button.click(); counts.push(called);
+      parent.append(button);
+      button.click(); counts.push(called);
+      tg.initData='fresh-proof-different';
+      // Same task: still mounted when clicked, before any observer can clear it.
+      button.click(); counts.push(called);
+      return counts;
+    });
+    assert.deepEqual(counts,[1,2,2,3,3],'only the connected current card can invoke its action');
+    assert.deepEqual(authPaths,['/api/miniapp/auth','/api/miniapp/auth']);
+    assert.deepEqual(writes,[]);
+  });
+}
