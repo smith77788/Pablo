@@ -765,6 +765,7 @@ async function openAccount(accId) {
   txt('acd-name', esc(name));
   txt('acd-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   push('s-accdetail');
+  const cardDepth = STACK.length;
   if (!valid) {
     txt('acd-body', invalidResourceNotice('Не удалось определить аккаунт. Откройте карточку из списка.'));
     return;
@@ -792,7 +793,11 @@ async function openAccount(accId) {
       } else toggle.remove();
     }
     resourceMenu(d.account);
-    loadAccBanRisk(id, active, session);
+    // The confirmed card remains mounted below its child screens. Only this
+    // read can finish while covered; writes still require the visible card.
+    const retained = () => seq === _accCardSequence &&
+      STACK[cardDepth-1] === 's-accdetail' && session === _editorAuth();
+    loadAccBanRisk(id, retained, session);
     const photo = document.querySelector('#acd-body .profile-ava');
     _pruneAccAvatarPaint();
     if (photo && d.avatar_eligible === true) {

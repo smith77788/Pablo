@@ -896,6 +896,7 @@ async function fleetDoctorLoad(){
     if(tg===false) h+='<div style="background:rgba(248,113,113,.10);border-radius:10px;padding:10px 12px;margin-bottom:10px;font-size:var(--fs-sm);color:var(--red)">⛔ TG_API_ID / TG_API_HASH не заданы — ни один аккаунт не подключится. Укажите их в переменных окружения.</div>';
     // Транспорт: как аккаунты выходят в сеть (частый корень «подключение падает»).
     const tr=d.transport||{};
+    if(tr.total===null) h+='<p>Настройки транспорта не удалось проверить.</p>';
     if(tr.total){
       const warn=(tr.direct_only>0 && !tr.cf_relay_configured && !tr.ipv6_configured && !tr.global_proxy);
       h+=`<div class="tap" onclick="openProxies()" role="button" tabindex="0"
@@ -903,11 +904,11 @@ async function fleetDoctorLoad(){
         <div style="font-size:var(--fs-md);font-weight:700;margin-bottom:4px">🌐 Транспорт (выход в сеть) <span class="chev">›</span></div>
         <div style="font-size:var(--fs-sm);color:var(--hint);line-height:1.6">
           Со своим прокси: <b style="color:${tr.with_proxy?'var(--green)':'var(--hint)'}">${tr.with_proxy||0}</b> ·
-          через CF-релей: <b>${tr.with_relay||0}</b> ·
-          только прямой (host-IP): <b style="color:${warn?'var(--orange)':'inherit'}">${tr.direct_only||0}</b><br>
+          со своим CF-релеем: <b>${tr.with_relay||0}</b> ·
+          без своего прокси и релея: <b style="color:${warn?'var(--orange)':'inherit'}">${tr.direct_only||0}</b><br>
           CF-релей: ${tr.cf_relay_configured?'✅':'—'} · IPv6: ${tr.ipv6_configured?'✅':'—'} · глоб. прокси: ${tr.global_proxy?'✅':'—'}
         </div>
-        ${warn?'<div style="font-size:var(--fs-xs);color:var(--orange);margin-top:6px;line-height:1.4">⚠️ У аккаунтов нет стабильного выходного IP. На общем datacenter-IP импортированные сессии падают в подключении/AUTH_KEY_DUPLICATED. Назначьте прокси или настройте CF-релей/IPv6.</div>':''}
+        ${warn?'<div style="font-size:var(--fs-xs);color:var(--orange);margin-top:6px;line-height:1.4">⚠️ Для части аккаунтов не заданы индивидуальные настройки транспорта. Фактический маршрут не проверялся.</div>':''}
       </div>`;
     }
     // Что сейчас занято: числа вели в никуда, хотя экран операций умеет
@@ -944,10 +945,17 @@ async function fleetDoctorLoad(){
 // Кто отсеялся на шаге воронки: имя аккаунта и чем он болен, тап — в карточку.
 async function fdBlocked(step){
   push('s-fdblocked');
+  const el=document.getElementById('fdbBody');
+  if(!el) return;
+  const scope=_editorAuth(), visit=STACK_REV, request=el.fdbRequest={};
+  const current=()=>el.isConnected && el.fdbRequest===request &&
+    STACK_REV===visit && STACK.at(-1)==='s-fdblocked' && scope===_editorAuth();
   txt('fdb-title', FD_STEP_TITLE[step]||'');
   txt('fdbBody','<div class="spin-wrap"><div class="spin"></div></div>');
   try{
-    const d=await api('/api/miniapp/fleet/diagnose/blocked?step='+encodeURIComponent(step));
+    const d=await api('/api/miniapp/fleet/diagnose/blocked?step='+encodeURIComponent(step),
+      {editorScope:scope,editorActive:current});
+    if(!current()) return;
     const items=d.items||[];
     if(!items.length){
       txt('fdbBody', empty('✅','На этом шаге никто не отсеялся',
@@ -959,7 +967,7 @@ async function fdBlocked(step){
          <div class="row-body"><div class="row-name">${esc(a.label||('Аккаунт '+a.id))}</div>
            <div class="li-sub wrap">${esc(a.reason||'')}</div></div>
          <span class="chev">›</span></div>`).join('')+`</div>`);
-  }catch(e){ txt('fdbBody', errHtml(errRu(e),"fdBlocked('"+esc(step)+"')")); }
+  }catch(e){ if(current()) txt('fdbBody', errHtml(errRu(e),"fdBlocked('"+esc(step)+"')")); }
 }
 
 function runPulseActionById(key) {

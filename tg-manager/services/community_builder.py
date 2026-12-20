@@ -1058,14 +1058,23 @@ async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str
                  AND (op_id IS NULL OR op_id=$3)
                RETURNING *""", obj_id, community_id, op_id)
         if not row:
-            other_op = await pool.fetchval(
-                """SELECT EXISTS(SELECT 1 FROM cb_ai_drafts WHERE id=$1 AND community_id=$2
-                            AND op_id IS NOT NULL AND op_id IS DISTINCT FROM $3)""",
-                obj_id, community_id, op_id)
-            if other_op:
+            prior = await pool.fetchrow(
+                """SELECT op_id, status, tg_message_id FROM cb_ai_drafts
+                   WHERE id=$1 AND community_id=$2""", obj_id, community_id)
+            if prior and prior["op_id"] is not None and prior["op_id"] != op_id:
                 return {"status": "partial", "summary": "Черновик привязан к другой операции. Отправки не было",
                         "ok": 0, "skipped": 1}
-            return {"status": "done", "summary": "Материал уже опубликован или отозван", "ok": 0, "skipped": 1}
+            if prior and prior["status"] == "published":
+                # 'published' doubles as the pre-send reservation. Only the saved
+                # provider receipt establishes an earlier publication, not this attempt.
+                if (prior["tg_message_id"] or 0) > 0:
+                    return {"status": "done", "summary": "Ранее сохранено подтверждение публикации",
+                            "ok": 0, "skipped": 1}
+                return {"status": "partial",
+                        "summary": "Результат публикации не подтверждён. Повторная отправка не запускалась",
+                        "ok": 0, "skipped": 1}
+            return {"status": "partial", "summary": "Материал недоступен или не одобрен. Отправка не выполнялась",
+                    "ok": 0, "skipped": 1}
         text = (f"{row['title']}\n\n{row['body']}" if row["title"] and not row["body"].startswith(row["title"])
                 else row["body"])
         found, tid = await _publish_thread(pool, community_id, cfg, row["section_key"])
