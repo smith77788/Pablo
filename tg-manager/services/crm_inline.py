@@ -37,6 +37,7 @@ log = logging.getLogger(__name__)
 CALLBACK_PREFIX = "ipc:"
 HELP_START = "crmhelp"
 CARD_START = "crm-"
+WORD_START = "word-"
 DRAFT_REUSE_MIN = 10
 _MAX_PRODUCTS = 5
 _MAX_QUICK = 3
@@ -44,6 +45,7 @@ _MAX_QUICK = 3
 _ADDR_WORDS = ("адрес", "ссылк", "представ")
 _BLIND_WORDS = ("цен", "торг", "своя", "свою")
 _PROFILE_WORDS = ("данн", "профил", "сохран")
+_WORD_WORDS = ("слов", "репут", "отзыв", "довер")
 
 HELP_TEXT = (
     "🤝 <b>CRM прямо в переписке</b>\n\n"
@@ -227,6 +229,45 @@ async def _agent_links(pool, owner_id: int) -> list[dict]:
         return []
 
 
+async def word_token(pool, owner_id: int) -> str:
+    """Постоянный случайный токен ссылки «Проверить» для владельца."""
+    token = await pool.fetchval("SELECT token FROM pact_word_links WHERE owner_id=$1", int(owner_id))
+    if token:
+        return token
+    token = secrets.token_urlsafe(9)
+    return await pool.fetchval(
+        "INSERT INTO pact_word_links (owner_id, token) VALUES ($1, $2) "
+        "ON CONFLICT (owner_id) DO UPDATE SET owner_id = EXCLUDED.owner_id RETURNING token",
+        int(owner_id), token)
+
+
+def word_text(rep: dict, seller: str = "") -> str:
+    """Карточка «Держу слово» для чата. ЧИСТАЯ."""
+    who = html.escape(seller) if seller else "Я"
+    verb = "держит" if seller else "держу"
+    return (f"🤝 <b>{who} {verb} слово</b>\n"
+            f"{int(rep['kept'])} из {int(rep['closed'])} договорённостей выполнены вовремя — "
+            "их подтвердили сами клиенты. Нажмите «Проверить», чтобы увидеть это у Infragram.")
+
+
+async def verify_word(pool, token: str) -> Optional[str]:
+    """Ответ на «Проверить»: текущие цифры прямо из базы, без слов владельца."""
+    from services import pact_reputation
+    owner_id = await pool.fetchval("SELECT owner_id FROM pact_word_links WHERE token=$1", token)
+    if not owner_id:
+        return None
+    rep = await pact_reputation.for_owner(pool, int(owner_id))
+    seller = await pool.fetchval(
+        "SELECT company_name FROM bot_sales_personas WHERE owner_id=$1 AND COALESCE(company_name,'') <> '' "
+        "ORDER BY is_active DESC LIMIT 1", int(owner_id)) or "Этот продавец"
+    if not rep["shown"]:
+        return (f"🔎 {html.escape(seller)}: пока меньше {pact_reputation.MIN_CLOSED} закрытых договорённостей "
+                "— цифре рано верить.")
+    return (f"✅ <b>Проверено Infragram</b>\n{html.escape(seller)}: выполнено вовремя {rep['kept']} из "
+            f"{rep['closed']} договорённостей, подтверждённых клиентами. Нарушено: {rep['broken']}. "
+            f"Сейчас в работе: {rep['pending']}.")
+
+
 # ── Меню ─────────────────────────────────────────────────────────────────────
 
 async def chat_results(pool, owner_id: int, query: str, today: date) -> list[dict]:
@@ -281,6 +322,16 @@ async def chat_results(pool, owner_id: int, query: str, today: date) -> list[dic
             out.append(article(f"crm-addr-{a['id']}", "🔗 Мой адрес представителя",
                                a["link"], f"Мой представитель на связи круглосуточно: {html.escape(a['link'])}",
                                [[{"text": "Написать", "url": a["link"]}]]))
+
+    if not q or wants(q, _WORD_WORDS):
+        from services import pact_reputation
+        rep = await pact_reputation.safe_for_owner(pool, int(owner_id)) or {}
+        if rep.get("shown"):
+            token = await word_token(pool, owner_id)
+            out.append(article("crm-word", f"🤝 Держу слово: {rep['kept']} из {rep['closed']}",
+                               "Репутация из подтверждённых клиентами договорённостей, с проверкой",
+                               word_text(rep, ctx["seller"]),
+                               [[{"text": "Проверить", "start": f"{WORD_START}{token}"}]]))
 
     if (not q or wants(q, _PROFILE_WORDS)) and ctx["profile_on"] and ctx["seller_bot"]:
         out.append(article("crm-profile", "👤 Предложить сохранить данные",

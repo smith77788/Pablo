@@ -153,3 +153,42 @@ def test_wired_into_inline_mode_and_start_links():
     assert main.index("inline_crm_handler.router") < main.index("dp.include_router(start.router)")
     ar = _read("services", "auto_responder.py")
     assert 'param == "profile"' in ar and 'param.startswith("bp-")' in ar
+
+
+def test_word_card_is_checkable_by_anyone(monkeypatch):
+    from services import pact_reputation
+
+    async def rep(pool, owner_id):
+        return pact_reputation.score(12, 1, 2)
+
+    async def tok(pool, owner_id):
+        return "abc123"
+
+    _ctx(monkeypatch)
+    monkeypatch.setattr(pact_reputation, "safe_for_owner", rep)
+    monkeypatch.setattr(ci, "word_token", tok)
+    arts = asyncio.run(ci.chat_results(_Pool(), 9, "слово", SAT))
+    word = next(a for a in arts if a["id"] == "crm-word")
+    assert "12 из 13" in word["title"] and word["buttons"][0][0]["start"] == "word-abc123"
+    assert "Кофейня держит слово" in word["text"]
+
+
+def test_verify_reads_numbers_from_the_database(monkeypatch):
+    from services import pact_reputation
+
+    class Pool:
+        def __init__(self, owner):
+            self.owner = owner
+
+        async def fetchval(self, q, *a):
+            if "pact_word_links" in q:
+                return self.owner
+            return "Кофейня <А>"
+
+    async def rep(pool, owner_id):
+        return pact_reputation.score(12, 1, 2)
+
+    monkeypatch.setattr(pact_reputation, "for_owner", rep)
+    assert asyncio.run(ci.verify_word(Pool(None), "x")) is None
+    text = asyncio.run(ci.verify_word(Pool(9), "x"))
+    assert "Проверено Infragram" in text and "12 из 13" in text and "&lt;А&gt;" in text

@@ -114,3 +114,12 @@ async def start_card(message: Message, command: CommandObject, pool=None) -> Non
     from bot.handlers.inline_workspace import app_button
     btn = app_button("📇 Открыть карточку", f"obj:contacts.{cid}")
     await message.answer(f"👤 {html.escape(str(name))}", parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[btn]]) if btn else None)
+
+
+@router.message(CommandStart(deep_link=True, magic=F.args.startswith(crm_inline.WORD_START)))
+async def start_word(message: Message, command: CommandObject, pool=None) -> None:
+    """«Проверить» под карточкой «Держу слово»: цифры из базы, кто бы ни нажал."""
+    if pool is None:
+        return
+    text = await crm_inline.verify_word(pool, (command.args or "")[len(crm_inline.WORD_START):])
+    await message.answer(text or "Ссылка устарела: попросите прислать карточку заново.", parse_mode="HTML")
