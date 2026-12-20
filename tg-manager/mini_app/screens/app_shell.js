@@ -945,10 +945,17 @@ async function fleetDoctorLoad(){
 // Кто отсеялся на шаге воронки: имя аккаунта и чем он болен, тап — в карточку.
 async function fdBlocked(step){
   push('s-fdblocked');
+  const el=document.getElementById('fdbBody');
+  if(!el) return;
+  const scope=_editorAuth(), visit=STACK_REV, request=el.fdbRequest={};
+  const current=()=>el.isConnected && el.fdbRequest===request &&
+    STACK_REV===visit && STACK.at(-1)==='s-fdblocked' && scope===_editorAuth();
   txt('fdb-title', FD_STEP_TITLE[step]||'');
   txt('fdbBody','<div class="spin-wrap"><div class="spin"></div></div>');
   try{
-    const d=await api('/api/miniapp/fleet/diagnose/blocked?step='+encodeURIComponent(step));
+    const d=await api('/api/miniapp/fleet/diagnose/blocked?step='+encodeURIComponent(step),
+      {editorScope:scope,editorActive:current});
+    if(!current()) return;
     const items=d.items||[];
     if(!items.length){
       txt('fdbBody', empty('✅','На этом шаге никто не отсеялся',
@@ -960,7 +967,7 @@ async function fdBlocked(step){
          <div class="row-body"><div class="row-name">${esc(a.label||('Аккаунт '+a.id))}</div>
            <div class="li-sub wrap">${esc(a.reason||'')}</div></div>
          <span class="chev">›</span></div>`).join('')+`</div>`);
-  }catch(e){ txt('fdbBody', errHtml(errRu(e),"fdBlocked('"+esc(step)+"')")); }
+  }catch(e){ if(current()) txt('fdbBody', errHtml(errRu(e),"fdBlocked('"+esc(step)+"')")); }
 }
 
 function runPulseActionById(key) {

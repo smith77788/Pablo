@@ -66,7 +66,7 @@ def compute_funnel(rows: list[dict]) -> dict:
     """
     f = {"total": 0, "active": 0, "with_session": 0, "alive": 0,
          "not_cooldown": 0, "operable_join": 0, "operable_invite": 0,
-         "in_operation": 0, "stale_operation_flags": 0}
+         "in_operation": 0, "stale_operation_flags": 0, "trust_unknown": 0}
     for r in rows:
         f["total"] += 1
         if r.get("in_operation"):
@@ -86,7 +86,10 @@ def compute_funnel(rows: list[dict]) -> dict:
             continue
         f["not_cooldown"] += 1
         trust = r.get("trust_score")
-        trust = 1.0 if trust is None else float(trust)
+        if trust is None:
+            f["trust_unknown"] += 1
+            continue
+        trust = float(trust)
         if trust >= _TRUST_JOIN:
             f["operable_join"] += 1
         if trust >= _TRUST_INVITE:
@@ -129,7 +132,11 @@ def step_blockers(rows: list[dict], step: str) -> list[dict]:
                 out.append(dict(r, reason="на кулдауне"))
             continue
         trust = r.get("trust_score")
-        trust = 1.0 if trust is None else float(trust)
+        if trust is None:
+            if step in ("operable_join", "operable_invite"):
+                out.append(dict(r, reason="оценка доверия отсутствует"))
+            continue
+        trust = float(trust)
         if step == "operable_join" and trust < _TRUST_JOIN:
             out.append(dict(r, reason=f"доверие {trust:.2f} ниже {_TRUST_JOIN:.2f}"))
         elif step == "operable_invite" and trust < _TRUST_INVITE:
@@ -155,6 +162,9 @@ def verdict(f: dict) -> dict:
         return {"key": "all_cooldown", "ok": False,
                 "text": "На всех доступных сессиях пока действует пауза. Дождитесь её окончания и обновите проверку."}
     if f["operable_join"] == 0:
+        if f.get("trust_unknown"):
+            return {"key": "trust_unknown", "ok": False,
+                    "text": "Ни один аккаунт не прошёл порог для вступления. Не у всех есть оценка доверия."}
         return {"key": "low_trust", "ok": False,
                 "text": "Доверие всех аккаунтов ниже порога операций. «🚀 Поднять флот» вернёт его к рабочему уровню."}
     return {"key": "ok", "ok": True,

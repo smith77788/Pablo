@@ -175,3 +175,48 @@ async def test_signed_fleet_diagnostics_distinguishes_local_errors_and_connectio
                 assert report["funnel"]["not_cooldown"] == 1
                 assert report["verdict"]["key"] == expected
             assert await conn.fetch("SELECT * FROM operation_queue ORDER BY id") == operations_before
+
+
+async def test_signed_fleet_trust_catalogue_distinguishes_unknown_and_measured(monkeypatch):
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+    from services import mini_app_api, mini_app_fleet
+    from services.mini_app_auth import make_token
+
+    secret = "local-fleet-trust-fixture"
+    monkeypatch.setattr(mini_app_api, "_bot_token", lambda: secret)
+    async with _fixture() as conn:
+        await conn.execute("""
+            ALTER TABLE tg_accounts ADD COLUMN phone text, ADD COLUMN first_name text,
+                                    ADD COLUMN username text;
+            INSERT INTO tg_accounts
+              (id,owner_id,is_active,session_str,acc_status,cooldown_until,trust_score,first_name)
+              VALUES (1,111,TRUE,'synthetic','active',NULL,NULL,'Unknown fixture'),
+                     (2,111,TRUE,'synthetic','active',NULL,0.1,'Measured fixture'),
+                     (3,111,TRUE,'synthetic','active',NOW()+interval '1 hour',NULL,'Paused fixture'),
+                     (4,222,TRUE,'synthetic','active',NULL,0.9,'Foreign fixture');
+        """)
+        before = await conn.fetch("SELECT * FROM tg_accounts ORDER BY id")
+        app = web.Application()
+        mini_app_fleet.setup_routes(app, conn)
+        async with TestClient(TestServer(app)) as client:
+            root = "/api/miniapp/fleet/diagnose"
+            headers = {"Authorization": "Bearer " + make_token(111, secret)}
+            for path in (root, root + "/blocked?step=operable_join"):
+                async with client.get(path) as response:
+                    assert response.status == 401
+            async with client.get(root, headers=headers) as response:
+                assert response.status == 200
+                report = await response.json()
+            assert report["verdict"]["key"] == "trust_unknown"
+            f = report["funnel"]
+            assert (f["not_cooldown"], f["trust_unknown"], f["operable_join"], f["operable_invite"]) == (2,1,0,0)
+            for step in ("operable_join", "operable_invite"):
+                async with client.get(root + "/blocked?step=" + step, headers=headers) as response:
+                    assert response.status == 200
+                    listed = await response.json()
+                assert listed["total"] == 2
+                assert [(i["id"], i["reason"]) for i in listed["items"]][0] == (1, "оценка доверия отсутствует")
+                assert [i["id"] for i in listed["items"]] == [1,2]
+                assert "0.10" in listed["items"][1]["reason"]
+        assert await conn.fetch("SELECT * FROM tg_accounts ORDER BY id") == before
