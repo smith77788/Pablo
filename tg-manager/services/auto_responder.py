@@ -1211,6 +1211,17 @@ async def _process_bot(
                                                    cbq.get("data") or "")
                     except Exception:
                         log_exc_swallow(log, f"auto_responder: договорённость bot={bot_id}")
+                # Карточка профиля клиента (services/client_profile): клиент
+                # действует только за себя — берём id того, кто нажал.
+                if (cbq.get("data") or "").startswith("cp:") and (bot_row or {}).get("added_by"):
+                    try:
+                        from services import client_profile as _cprof
+                        _cp_uid = (cbq.get("from") or {}).get("id")
+                        if _cp_uid and _cbchat and int(_cbchat) == int(_cp_uid):
+                            await _cprof.on_button(pool, http, token, bot_id, int(bot_row["added_by"]),
+                                                   int(_cp_uid), cbq.get("data") or "")
+                    except Exception:
+                        log_exc_swallow(log, f"auto_responder: профиль клиента bot={bot_id}")
                 # «Назвать свою цену тайно» (services/blind_price).
                 if (cbq.get("data") or "").startswith("bp:") and _cbchat:
                     try:
@@ -1660,6 +1671,18 @@ async def _process_bot(
                         ack = brand_injection.add_promo(ack, html=True, context="broadcast")
                     await bot_api.send_message(http, token, chat_id, ack)
                 continue
+
+            # Профиль клиента (services/client_profile): /profile и его заполнение.
+            # Только личный чат: профиль — того, кто пишет. Сбой — дальше как обычно.
+            if not is_start and (bot_row or {}).get("added_by") \
+                    and int(chat_id) == int(from_user.get("id") or 0):
+                try:
+                    from services import client_profile as _cprof
+                    if _cprof.enabled() and await _cprof.on_message(
+                            pool, http, token, bot_id, int(bot_row["added_by"]), chat_id, text):
+                        continue
+                except Exception:
+                    log_exc_swallow(log, f"auto_responder: профиль клиента bot={bot_id}")
 
             # ── Сущность-менеджер: назначенная боту sales-персона ведёт диалог ──
             # Персона = живой продавец: приоритетнее шаблонных правил. Не для /start
