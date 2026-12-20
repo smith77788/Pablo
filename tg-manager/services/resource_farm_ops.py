@@ -226,30 +226,41 @@ async def exec_create(pool, bot, op_id: int, owner_id: int, params: dict) -> dic
     slot_lock = asyncio.Lock()
     stop = {"reason": ""}
 
-    async def next_slot(acc_id: int, title: str, about: str) -> Optional[int]:
+    async def next_slot(acc_id: int, title: str, about: str) -> tuple[str, Optional[int]]:
         async with slot_lock:
             for _ in range(5):
                 slot = int(await pool.fetchval(
                     "SELECT COALESCE(max(job_slot),0)+1 FROM farm_resources WHERE job_id=$1", job_id))
                 try:
-                    return await pool.fetchval(
+                    # Accounts and titles can take time. A durable stop visible at
+                    # this reservation's snapshot must prevent admitting a new slot.
+                    rid = await pool.fetchval(
                         """INSERT INTO farm_resources(owner_id, kind, status, job_id, job_slot,
                                   profile_id, creator_acc_id, title, about)
-                           VALUES($1,$2,'creating',$3,$4,$5,$6,$7,$8) RETURNING id""",
-                        owner_id, kind, job_id, slot, job["profile_id"], acc_id, title, about)
+                           SELECT $1,$2,'creating',$3,$4,$5,$6,$7,$8
+                             FROM operation_queue q JOIN farm_create_jobs j
+                               ON j.id=$3 AND j.owner_id=q.owner_id
+                            WHERE q.id=$9 AND q.owner_id=$1 AND q.op_type='farm_create'
+                              AND q.params->>'job_id'=$10 AND q.status='running'
+                              AND q.pause_requested IS NOT TRUE AND q.requires_approval IS NOT TRUE
+                              AND j.status='active'
+                           RETURNING farm_resources.id""",
+                        owner_id, kind, job_id, slot, job["profile_id"], acc_id, title, about,
+                        op_id, str(job_id))
+                    return ("reserved", int(rid)) if rid is not None else ("stopped", None)
                 except Exception as e:
                     if "unique" not in str(e).lower():
                         raise
-        return None
+        return "fail", None
 
     async def create_one(acc: dict, title: str, about: str) -> str:
-        """Один ресурс одним аккаунтом. Возвращает 'ok' | 'flood' | 'skip' | 'exhausted' | 'fail'."""
+        """Один ресурс одним аккаунтом, только после подтверждённого допуска."""
         nonlocal created, failed
         from services import account_manager as am
         about = description if description is not None else about
-        rid = await next_slot(int(acc["id"]), title, about)
+        admission, rid = await next_slot(int(acc["id"]), title, about)
         if rid is None:
-            return "fail"
+            return admission
         if kind in ("channel", "group"):
             res = await am.create_channel(acc["session_str"], title, about=about,
                                           megagroup=(kind == "group"), _acc=acc, brand_promo=False)
@@ -376,6 +387,24 @@ async def exec_create(pool, bot, op_id: int, owner_id: int, params: dict) -> dic
                     out = await create_one(acc, title, about)
                 finally:
                     await release_accounts([aid])
+                if out == "stopped":
+                    # The loop's cancellation cache can predate this refusal.
+                    state = await pool.fetchrow(
+                        "SELECT status, pause_requested, requires_approval FROM operation_queue "
+                        "WHERE id=$1 AND owner_id=$2 AND op_type='farm_create' AND params->>'job_id'=$3",
+                        op_id, owner_id, str(job_id))
+                    if state and state["status"] == "cancelled":
+                        stop["reason"] = "cancelled"
+                    elif stop["reason"] != "cancelled":
+                        if state and (state["requires_approval"] or state["status"] == "waiting_approval"):
+                            # Use existing cooperative settlement without making
+                            # a terminal row that the Farm scheduler could replace.
+                            stop["reason"] = "approval_hold"
+                        elif state and (state["status"] == "paused" or state["pause_requested"]):
+                            stop["reason"] = "paused"
+                        else:
+                            stop["reason"] = "admission_closed"
+                    return
                 if out == "ok":
                     acc_fail.pop(aid, None)
                     paces = await _pace_rows(pool, owner_id, pace_kind, [aid])
@@ -422,14 +451,18 @@ async def exec_create(pool, bot, op_id: int, owner_id: int, params: dict) -> dic
         "budget": "прогон завершён по времени — продолжу следующим",
         "all_cooling": "аккаунты на паузе до следующего окна; источник паузы не подтверждён",
         "no_accounts": "нет подходящих аккаунтов для продолжения прогона",
+        "admission_closed": "допуск к созданию следующего ресурса закрыт",
+        "paused": "приостановлено до создания следующего ресурса",
+        "approval_hold": "создание следующего ресурса ждёт подтверждения",
     }.get(stop["reason"], "")
     summary = f"Создано: {created}, ошибок: {failed}, осталось по заданию: {max(0, left)}"
     if why:
         summary += f" ({why})"
     # Плановый прогон отчитывается владельцу, только если что-то создал или
     # споткнулся; «создано: 0, ошибок: 0» каждые 5 минут — это шум.
-    return {"status": "cancelled" if stop["reason"] == "cancelled" else "done",
-            "ok": created, "created": created, "failed": failed, "summary": summary,
+    status = {"cancelled": "cancelled", "paused": "paused", "approval_hold": "paused",
+              "admission_closed": "partial"}.get(stop["reason"], "done")
+    return {"status": status, "ok": created, "created": created, "failed": failed, "summary": summary,
             "notify_owner": bool(created or failed)}
 
 
