@@ -11,6 +11,7 @@
 * деньги под угрозой — открытые сделки, которые остывают;
 * наши обещания: выполнено за неделю и просрочено сейчас;
 * что закупить — товары, которые просили двое и больше (реестр желаний);
+* кому продать наперёд — пакет или регулярная доставка (services/crm_future);
 * польза подсказок CRM по контрольной группе (services/crm_holdout).
 
 ПРАВИЛА. Понедельник 9:00–11:59 по поясу владельца, одна сводка на неделю
@@ -131,6 +132,8 @@ def digest_text(d: dict) -> str | None:
         lines.append(d["promo"])
     if d.get("load"):
         lines.append(d["load"])
+    if d.get("future"):
+        lines.append(d["future"])
     for e in d.get("effect") or []:
         lines.append("📊 " + html.escape(e))
     if not lines:
@@ -193,6 +196,11 @@ async def gather(pool, owner_id: int) -> dict:
         out["load"] = await crm_team_load.load_line(pool, owner_id)
     except Exception:
         log.debug("crm_weekly: нагрузка owner=%s", owner_id, exc_info=True)
+    try:
+        from services import crm_future
+        out["future"] = await crm_future.offers(pool, owner_id)
+    except Exception:
+        log.debug("crm_weekly: продажа наперёд owner=%s", owner_id, exc_info=True)
     try:
         from services import crm_holdout
         out["effect"] = [crm_holdout.report_line(v) for v in await crm_holdout.report(pool, owner_id)
