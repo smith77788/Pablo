@@ -12443,6 +12443,7 @@ const SCREEN_MODULES = {
       {key:'deals',   label:'💼 Сделки',        sid:'s-deals',       open: () => openDeals()},
       {key:'money',   label:'💰 Воронка денег', sid:'s-moneyfunnel', open: () => openMoneyFunnel()},
       {key:'cohorts', label:'📈 Когорты и LTV', sid:'s-cohorts',     open: () => openCohorts()},
+      {key:'autopilot', label:'☀️ Сегодня',    sid:'s-autopilot',   open: () => openAutopilot()},
     ],
   },
   // «Спинтакс» — генератор вариантов текста для шаблонов, а был отдельной
@@ -20466,6 +20467,7 @@ function renderAudSegChart(segments) {
 <script src="screens/invite.js"></script>
 <script src="screens/contact_invite_link.js"></script>
 <script src="screens/sales_manager.js"></script>
+<script src="screens/sales_autopilot.js"></script>
 <script src="screens/flood_guard.js"></script>
 <script src="screens/resource_farm.js"></script>
 <script src="screens/farm_job_controls.js"></script>
