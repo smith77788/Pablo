@@ -178,7 +178,10 @@ def test_auto_responder_wires_sales_persona():
             assert silent is not None and isinstance(silent.body[-1], ast.Continue), (
                 "silent handoff must skip rules"
             )
-            assert awaits(handled, "_notify_operator"), "persona handoff must notify operator"
+            assert awaits(handled, "_notify_handoff"), "persona handoff must notify operator"
+            notifier = next((n for n in tree.body if isinstance(n, ast.AsyncFunctionDef)
+                             and n.name == "_notify_handoff"), None)
+            assert notifier and awaits(notifier, "_notify_operator")
             assert any(isinstance(n, ast.For) and isinstance(n.iter, ast.Name)
                        and n.iter.id == "rules" for n in body[i + 1:]), (
                 "ordinary rules must remain a later sibling fallback"
