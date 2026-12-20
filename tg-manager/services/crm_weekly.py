@@ -125,6 +125,8 @@ def digest_text(d: dict) -> str | None:
     if wishes:
         lines.append("🛍 Закупить: " + ", ".join(f"«{html.escape(w['item'])}» — просили {w['n']}"
                                                for w in wishes[:3]))
+    if d.get("demand"):
+        lines.append(d["demand"])
     if d.get("sources"):
         lines.append(d["sources"])
     if d.get("promo"):
@@ -173,6 +175,11 @@ async def gather(pool, owner_id: int) -> dict:
         out["wishes"] = await wish_groups(pool, owner_id, limit=3)
     except Exception:
         log.debug("crm_weekly: желания owner=%s", owner_id, exc_info=True)
+    try:
+        from services import crm_demand
+        out["demand"] = await crm_demand.demand_line(pool, owner_id)
+    except Exception:
+        log.debug("crm_weekly: спрос owner=%s", owner_id, exc_info=True)
     try:
         from services import crm_lost_review
         out["lost_review"] = await crm_lost_review.review(pool, owner_id)
