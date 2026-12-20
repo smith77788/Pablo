@@ -1956,14 +1956,20 @@ async function cbPaneAgents() {
         Number(CB.com?.id) === cid && revision === STACK_REV;
       if (!active() || pane.cbKnowledgePending) return;
       const visibleIds = new Set((CB.agents?.actions || []).filter(x=>_cbKnowledgeCanSelect(x)).map(x=>Number(x.id)));
-      const ids = [...new Set([...pane.querySelectorAll('[data-cb-knowledge-id]:checked')]
+      const selected = () => [...new Set([...pane.querySelectorAll('[data-cb-knowledge-id]:checked')]
         .map(box=>Number(box.dataset.cbKnowledgeId)).filter(id=>visibleIds.has(id)))];
+      const ids = selected();
       if (!ids.length || ids.length > 20) return;
       pane.cbKnowledgePending = true;
       updateSelection();
       try {
         if (!await askConfirm('Применить материалы к базе знаний: ' + ids.length +
           '? Совпадающие заголовки обновят статьи. В Telegram ничего не уйдёт.') || !active()) return;
+        const current = selected();
+        if (current.length !== ids.length || current.some(id=>!ids.includes(id))) {
+          toast('Выбор изменился. Подтвердите заново.');
+          return;
+        }
         let applied = 0, failed = 0, uncertain = false;
         for (const id of ids) {
           if (!active()) return;

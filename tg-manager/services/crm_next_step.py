@@ -240,6 +240,28 @@ def guard_brief(brief: list[str], facts: dict) -> list[str]:
     return brief[:4]
 
 
+# Записи журнала касаний, которые оставляет «Стол лидов»: сообщения, ушедшие
+# через аккаунт-менеджера из флота или бота, и ответы на них. Это не
+# переписка основного аккаунта, и модели её не даём (20.12.2026: владелец —
+# «читает диалоги аккаунтов флота, а не основного»).
+_FLEET_LOG = ("Ответ: ", "Сообщение: ", "Приглашение: ")
+
+
+def fleet_log(a: dict) -> bool:
+    """Касание из «Стола лидов» (флот/бот), а не заметка владельца. ЧИСТАЯ."""
+    return (str(a.get("activity_type") or "") == "message"
+            and str(a.get("description") or "").startswith(_FLEET_LOG))
+
+
+def read_counts(msgs: list[dict]) -> dict:
+    """Сколько сообщений прочитано по источникам — для строки в карточке. ЧИСТАЯ."""
+    out = {src: 0 for src in _OWN_SOURCES}
+    for m in msgs or []:
+        if m.get("source") in out:
+            out[m["source"]] += 1
+    return out
+
+
 def rule_step(ctx: dict, now: datetime) -> dict:
     """Запасной шаг по правилам. ЧИСТАЯ."""
     crm = ctx.get("crm") or {}
@@ -409,7 +431,7 @@ def build_prompt(ctx: dict, now: datetime) -> tuple[str, str]:
         lines.append(f"Последнее касание: {t} дн. назад")
     if ctx.get("notes"):
         lines.append(f"Заметка: {str(ctx['notes'])[:500]}")
-    for a in (ctx.get("activity") or [])[:8]:
+    for a in [a for a in (ctx.get("activity") or []) if not fleet_log(a)][:8]:
         lines.append(f"Касание {a.get('created_at')}: {a.get('activity_label') or ''} "
                      f"{(a.get('description') or '')[:200]}")
     for h in (ctx.get("history") or [])[:5]:
@@ -478,6 +500,9 @@ def build_prompt(ctx: dict, now: datetime) -> tuple[str, str]:
         user += "\n\nПо переписке (посчитано программой):\n" + "\n".join(seen)
     if chat:
         user += "\n\nПереписка (старые сверху, время UTC):\n" + chat
+    else:
+        user += ("\n\nПереписки клиента с основным аккаунтом и ботами нет: о ценах, "
+                 "тоне и исходе разговора выводов не делай.")
     return system, user
 
 
@@ -514,8 +539,12 @@ async def gather(pool, owner_id: int, contact_id: str) -> Optional[dict]:
     if c.get("telegram_user_id"):
         try:
             from services import unified_inbox
-            thread = await unified_inbox.get_thread(pool, owner_id, int(c["telegram_user_id"]), limit=120)
+            # Только свои источники: общая лента обрезается после слияния, и
+            # сообщения флота вытесняли из неё переписку основного аккаунта.
+            thread = await unified_inbox.get_thread(pool, owner_id, int(c["telegram_user_id"]),
+                                                    limit=120, sources=_OWN_SOURCES)
             msgs = [m for m in (thread.get("messages") or []) if m.get("source") in _OWN_SOURCES]
+            ctx["read"] = read_counts(msgs)
             ctx["transcript"] = transcript(msgs)
             # Факты считаем по всей ленте, а не по куску для модели: цена,
             # названная раньше последних реплик, тоже факт.
@@ -556,13 +585,23 @@ async def gather(pool, owner_id: int, contact_id: str) -> Optional[dict]:
 
 async def suggest(pool, owner_id: int, contact_id: str, *, now: Optional[datetime] = None,
                   fresh: bool = False) -> Optional[dict]:
-    """{action, why, message, remind_days, by: model|rules, note?}; None — нет контакта."""
-    from services import ai_gateway
+    """{action, why, message, remind_days, by: model|rules, note?, read}; None — нет контакта.
 
+    read — сколько сообщений прочитано по источникам ({"vault", "bot",
+    "relay"}): карточка говорит владельцу, видела ли подсказка переписку
+    основного аккаунта, вместо того чтобы молча судить по журналу."""
     now = now or datetime.now(timezone.utc)
     ctx = await gather(pool, owner_id, contact_id)
     if ctx is None:
         return None
+    out = await _suggest(pool, owner_id, contact_id, ctx, now, fresh)
+    return {**out, "read": ctx.get("read") or read_counts([])}
+
+
+async def _suggest(pool, owner_id: int, contact_id: str, ctx: dict, now: datetime,
+                   fresh: bool) -> dict:
+    from services import ai_gateway
+
     rule = rule_step(ctx, now)
     if rule["action"] in SURE_ACTIONS:
         return {**rule, "brief": rule_brief(ctx, now), "by": "rules"}
