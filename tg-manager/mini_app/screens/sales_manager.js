@@ -392,15 +392,8 @@ function _spField(f) {
 }
 
 function _spRenderForm(persona, products) {
-  // «Тайная цена» (services/blind_price) вставляется здесь, а не в SP_FORM:
-  // массив уходит в первое открытие мини-аппа, а эта функция — в ленивый кусок.
-  if (!SP_FORM.some(f => f.k === 'blind_price_enabled')) {
-    const at = SP_FORM.findIndex(f => f.k === 'discount_max_percent') + 1;
-    SP_FORM.splice(at || SP_FORM.length, 0, {k: 'blind_price_enabled', type: 'bool',
-      label: 'Тайная цена: клиент может назвать свою цену (минимум — прайс минус макс. скидка)'});
-    SP_FORM.splice(SP_FORM.findIndex(f => f.k === 'blind_price_enabled') + 1, 0, {k: 'pact_autopropose_enabled', type: 'bool',
-      label: 'Договорённости сам: бот присылает клиенту условия на подтверждение, если цена не ниже минимума'});
-  }
+  // «Тайная цена», «Договорённости сам» и профиль клиента — на экране
+  // «Сделки на автопилоте» (screens/sales_autopilot.js), а не в этой форме.
   let h = '';
   // Быстрый запуск точки (services/sales_setup.py): готовность и короткие пути.
   if (persona.id) {

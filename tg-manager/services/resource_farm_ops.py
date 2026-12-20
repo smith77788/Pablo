@@ -201,7 +201,7 @@ async def exec_create(pool, bot, op_id: int, owner_id: int, params: dict) -> dic
     accs = await _accounts(pool, owner_id, list(job["account_ids"] or []),
                            "create_channel" if kind != "bot" else "create_bot")
     if not accs:
-        return {"status": "failed", "summary": "Нет доступных аккаунтов: все на паузе, в карантине или не активны"}
+        return {"status": "failed", "summary": "Для этого прогона нет допущенных аккаунтов. Общая причина не подтверждена."}
     if kind == "bot":
         owned = await _bots_owned(pool, owner_id)
         accs = [a for a in accs if owned.get(int(a["id"]), 0) < rf.bot_limit(a.get("is_premium"))]
@@ -420,8 +420,8 @@ async def exec_create(pool, bot, op_id: int, owner_id: int, params: dict) -> dic
     why = {
         "cancelled": "остановлено владельцем",
         "budget": "прогон завершён по времени — продолжу следующим",
-        "all_cooling": "все аккаунты на паузе Telegram — продолжу, когда освободятся",
-        "no_accounts": "у аккаунтов исчерпан суточный предел — продолжу завтра",
+        "all_cooling": "аккаунты на паузе до следующего окна; источник паузы не подтверждён",
+        "no_accounts": "нет подходящих аккаунтов для продолжения прогона",
     }.get(stop["reason"], "")
     summary = f"Создано: {created}, ошибок: {failed}, осталось по заданию: {max(0, left)}"
     if why:

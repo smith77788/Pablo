@@ -376,7 +376,9 @@ function crmAct(op, a, b) {
   }
 
   function pactsHtml(list, canSend, word) {
-    if (!list.length) return '';
+    // Подтверждённая обеими сторонами уже стоит в обещаниях ниже — без дубля.
+    list = list.filter(p => p.status !== 'agreed');
+    if (!list.length) return word ? `<div class="hint" style="margin:14px 0 0">🤝 ${esc(word)}</div>` : '';
     const ST = {proposed: 'Похоже, договорились', confirmed: 'Зафиксировано', sent: 'Ждёт подтверждения клиента',
       agreed: 'Подтверждено обеими сторонами', declined: 'Клиент пишет, что не так'};
     const TONE = {agreed: 'b-gr', declined: 'b-rd', sent: 'b-or', confirmed: 'b-bl', proposed: 'b-gy'};
@@ -662,6 +664,15 @@ function crmAct(op, a, b) {
   const nextActive = (state, scope, nav) => visible(state) && nav===STACK_REV &&
     STACK.at(-1)==='s-crm-client' && accepted(scope);
 
+  // Что подсказка прочитала: переписку основного аккаунта (Хранилище) и ботов.
+  // Ноль — честно сказать, что судили только по карточке.
+  function nextReadLine(r) {
+    const main = Number(r.vault || 0), bots = Number(r.bot || 0) + Number(r.relay || 0);
+    if (!main && !bots) return 'Переписки с основным аккаунтом не нашёл: подсказка только по карточке. Проверьте, что Хранилище подключено.';
+    return 'Прочитано сообщений: ' + (main ? 'основной аккаунт — ' + num(main) : '') +
+      (main && bots ? ', ' : '') + (bots ? 'боты — ' + num(bots) : '');
+  }
+
   async function next(btn, fresh) {
     const state = crmClient, scope = _editorAuth(), nav = STACK_REV;
     const box = crmEl('crmNextStep');
@@ -681,6 +692,7 @@ function crmAct(op, a, b) {
         <div style="font-size:var(--fs-xs);color:var(--hint)">Следующий шаг${s.by === 'model' ? ' · подсказка ИИ' : s.by === 'template' ? ' · ваш шаблон' : ''}</div> <div style="font-weight:700;margin:2px 0">${esc(s.action || '')}</div>
         ${s.why ? `<div style="color:var(--hint);font-size:var(--fs-sm)">${esc(s.why)}</div>` : ''}
         ${s.note ? `<div style="color:var(--hint);font-size:var(--fs-xs)">${esc(s.note)}</div>` : ''}
+        ${s.read ? `<div style="color:var(--hint);font-size:var(--fs-xs)">${esc(nextReadLine(s.read))}</div>` : ''}
         ${s.message ? `<textarea id="crmNextText" class="inp" rows="3" style="margin-top:8px">${esc(s.message)}</textarea>` : ''}
         <div class="crm-client-actions" style="margin:8px 0 0">
           ${s.message ? `<button type="button" class="btn btn-s" onclick="crmAct('nextCopy',this)">Скопировать</button>` : ''}

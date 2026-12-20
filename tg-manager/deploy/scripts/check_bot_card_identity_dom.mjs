@@ -161,6 +161,63 @@ for(const width of [320,390]){
 }
 
 for(const width of [320,390]){
+  for(const destination of ['back','replacement','older-stack-entry']){
+    test(`${width}px: a closed or replaced bot card cannot reauthenticate on late 401 (${destination})`,async t=>{
+      const {p,next,requests,writes,authCalls}=await fixture(t,width);
+      if(destination==='older-stack-entry'){
+        await p.evaluate(()=>{window.firstCard=openBot('44');});
+        const first=await next();
+        await first.reply(details(44,'Предыдущий бот'));
+        await p.evaluate(()=>window.firstCard);
+        await p.evaluate(()=>push('s-botsubs'));
+      }
+      await p.evaluate(()=>{window.staleCard=openBot('45');});
+      const old=await next(), initial=authCalls();
+      assert.equal(old.path,'/api/miniapp/bot/45');
+      if(destination==='back'){
+        await p.locator('#s-botdetail.show').waitFor();
+        await p.evaluate(()=>back());
+        await p.locator('#s-botdetail.show').waitFor({state:'hidden'});
+      } else if(destination==='older-stack-entry'){
+        await p.evaluate(()=>{back(); back();});
+        await p.locator('#s-botdetail.show').waitFor();
+      } else {
+        await p.evaluate(()=>{window.currentCard=openBot('46');});
+        const current=await next();
+        assert.equal(current.path,'/api/miniapp/bot/46');
+        await current.reply(details(46,'Текущий бот'));
+        await p.evaluate(()=>window.currentCard);
+        await body(p).getByText('Текущий бот',{exact:true}).first().waitFor();
+      }
+      const renew=p.waitForRequest(r=>new URL(r.url()).pathname==='/api/miniapp/auth').then(()=>false,()=>null);
+      const retired=p.evaluate(()=>window.staleCard).then(()=>true);
+      await old.reply({error:'Unauthorized'},401);
+      assert.equal(await Promise.race([renew,retired]),true,'retired card must settle without authentication');
+      assert.equal(authCalls(),initial);
+      assert.deepEqual(requests,[]);
+      assert.deepEqual(writes,[]);
+      if(destination==='replacement')await body(p).getByText('Текущий бот',{exact:true}).first().waitFor();
+    });
+  }
+  test(`${width}px: the visible bot card can renew under the same proof`,async t=>{
+    const {p,next,requests,writes,authCalls}=await fixture(t,width);
+    await p.evaluate(()=>{window.currentCard=openBot('45');});
+    const prior=await next(), initial=authCalls();
+    assert.equal(prior.auth,'Bearer synthetic-owner');
+    await prior.reply({error:'Unauthorized'},401);
+    const renewed=await next();
+    assert.equal(renewed.path,prior.path);
+    assert.equal(renewed.auth,'Bearer synthetic-renewed');
+    await renewed.reply(details(45,'Бот после обновления'));
+    await p.evaluate(()=>window.currentCard);
+    await body(p).getByText('Бот после обновления',{exact:true}).first().waitFor();
+    assert.equal(authCalls(),initial+1);
+    assert.deepEqual(requests,[]);
+    assert.deepEqual(writes,[]);
+  });
+}
+
+for(const width of [320,390]){
   test(`${width}px: account bots stay with their account and preserve exact bot identity`,async t=>{
     const {p,next,writes,setAccountServiceDown}=await fixture(t,width);
     const list=p.locator('#accbotList');

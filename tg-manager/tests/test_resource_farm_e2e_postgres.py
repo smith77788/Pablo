@@ -371,6 +371,48 @@ def test_the_whole_fleet_cooling_ends_the_run_without_losing_the_job(pool, stand
     _run(_go())
 
 
+@pytest.mark.parametrize("state,expected_status,expected_reason", [
+    ("deadline", "done", "источник паузы не подтверждён"),
+    ("cap", "done", "нет подходящих аккаунтов для продолжения прогона"),
+    ("inactive", "failed", "Для этого прогона нет допущенных аккаунтов"),
+])
+def test_farm_report_does_not_guess_why_no_account_is_available(
+        pool, stand, monkeypatch, state, expected_status, expected_reason):
+    from services import op_worker
+    from services.resource_farm_ops import exec_create
+
+    async def no_claim(*args, **kwargs):
+        pytest.fail("неподходящий аккаунт нельзя захватывать")
+
+    monkeypatch.setattr(op_worker, "try_claim_account", no_claim)
+
+    async def _go():
+        accs = await _accounts(pool, 1)
+        if state == "deadline":
+            # Сам сохранённый срок не доказывает, что его вернул Telegram.
+            await pool.execute(
+                "INSERT INTO farm_account_pace(acc_id, owner_id, kind, flood_until) "
+                "VALUES($1,$2,'channel',now() + interval '40 minutes')", accs[0], OWNER)
+        elif state == "cap":
+            await pool.execute(
+                "INSERT INTO farm_account_pace(acc_id, owner_id, kind, done_today) "
+                "VALUES($1,$2,'channel',1)", accs[0], OWNER)
+        else:
+            await pool.execute("UPDATE tg_accounts SET is_active=FALSE WHERE id=$1", accs[0])
+        jid = int(await pool.fetchval(
+            "INSERT INTO farm_create_jobs(owner_id, kind, requested, account_ids, concurrency, daily_cap) "
+            "VALUES($1,'channel',1,$2::bigint[],1,1) RETURNING id", OWNER, accs))
+        op = await _op(pool, "farm_create", {"job_id": jid})
+        result = await exec_create(pool, None, op, OWNER, {"job_id": jid})
+        assert result["status"] == expected_status, result
+        assert await pool.fetchval("SELECT status FROM farm_create_jobs WHERE id=$1", jid) == "active"
+        assert await pool.fetchval("SELECT count(*) FROM farm_resources WHERE job_id=$1", jid) == 0
+        assert stand.created == []
+        assert expected_reason in result["summary"], result
+        assert not any(word in result["summary"] for word in ("Telegram", "карантин", "завтра"))
+    _run(_go())
+
+
 def test_a_bot_job_respects_the_botfather_limit_per_account(pool, stand):
     """20 на Premium, 10 без Premium — и отказ BotFather помечает аккаунт.
 
