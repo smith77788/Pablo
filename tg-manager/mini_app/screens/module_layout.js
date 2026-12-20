@@ -42,7 +42,7 @@ function mountModuleLayout(key, controls, container, activeView, revisit) {
   const readAgain = button('Проверить сохранённое', read);
   controls.append(toggle, readAgain, status);
   toggle.disabled = true;
-  readAgain.hidden = true;
+  show(readAgain, false);
   toggle.setAttribute('aria-expanded', 'false');
 
   function button(label, click, id) {
@@ -58,6 +58,13 @@ function mountModuleLayout(key, controls, container, activeView, revisit) {
 
   function info(message) { status.textContent = message; }
 
+  // Button styles explicitly set display, so an HTML hidden attribute alone
+  // does not hide .btn on all current browsers.
+  function show(el, visible) {
+    el.hidden = !visible;
+    el.style.display = visible ? '' : 'none';
+  }
+
   function valid(data) {
     return Number.isSafeInteger(data?.revision) && data.revision >= 0 && Array.isArray(data.blocks) &&
       data.blocks.every(id => typeof id === 'string' && nodes.has(id)) && new Set(data.blocks).size === data.blocks.length;
@@ -65,7 +72,7 @@ function mountModuleLayout(key, controls, container, activeView, revisit) {
 
   function apply(order) {
     const visible = new Set(order);
-    for (const [id, node] of nodes) node.hidden = !visible.has(id);
+    for (const [id, node] of nodes) show(node, visible.has(id));
     for (const id of order) container.append(nodes.get(id));
   }
 
@@ -82,14 +89,14 @@ function mountModuleLayout(key, controls, container, activeView, revisit) {
       uncertain = false;
       draft = null;
       panel.remove();
-      toggle.hidden = false;
+      show(toggle, true);
       toggle.setAttribute('aria-expanded', 'false');
-      readAgain.hidden = true;
+      show(readAgain, false);
       apply(saved.blocks);
       info('');
     } catch (_) {
       if (!current()) return;
-      readAgain.hidden = false;
+      show(readAgain, true);
       info('Не удалось проверить раскладку. Обновите её перед изменением.');
     } finally {
       busy = false;
@@ -144,7 +151,7 @@ function mountModuleLayout(key, controls, container, activeView, revisit) {
 
   function draw(focus) {
     if (!current() || !draft) return;
-    toggle.hidden = true;
+    show(toggle, false);
     toggle.setAttribute('aria-expanded', 'true');
     panel.replaceChildren();
     panel.className = 'card';
@@ -166,7 +173,7 @@ function mountModuleLayout(key, controls, container, activeView, revisit) {
       apply(saved.blocks);
       draft = null;
       panel.remove();
-      toggle.hidden = false;
+      show(toggle, true);
       toggle.setAttribute('aria-expanded', 'false');
       toggle.focus();
     });
@@ -200,14 +207,14 @@ function mountModuleLayout(key, controls, container, activeView, revisit) {
       apply(data.blocks);
       draft = null;
       panel.remove();
-      toggle.hidden = false;
+      show(toggle, true);
       toggle.setAttribute('aria-expanded', 'false');
       toggle.focus();
       info(blocks ? 'Раскладка сохранена' : 'Исходная раскладка восстановлена');
     } catch (failure) {
       if (!current()) return;
       uncertain = true;
-      readAgain.hidden = false;
+      show(readAgain, true);
       info(failure?.status === 409 ? 'Раскладка изменилась в другом окне. Проверьте сохранённое.' :
         'Сохранение не подтверждено. Сначала проверьте сохранённое.');
     } finally {

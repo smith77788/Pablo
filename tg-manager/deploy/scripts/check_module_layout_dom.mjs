@@ -77,6 +77,8 @@ try {
       const removeOverview = () => editor.getByRole('button',{name:'Убрать: Сводка',exact:true}).click();
       await open();
       assert.equal(writes.length,0);
+      assert.equal(await edit.isVisible(),false,'closed editor trigger must not remain visible over an open editor');
+      assert.equal(await editor.getByRole('button',{name:'Проверить сохранённое'}).isVisible(),false);
       assert.deepEqual(await shown(),defs);
       const fits = await editor.evaluate(el => el.scrollWidth <= el.clientWidth + 1);
       assert.ok(fits, 'layout controls must stay within the mobile column');
