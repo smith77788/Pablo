@@ -1628,6 +1628,20 @@ async def submit(
     )
     owner_health_committed = False
 
+    # The interactive kick and periodic Farm check submit the same job using
+    # different notification flags. Keep the guard on those exact entry
+    # shapes; do not bypass separate retry/lineage checks or reorder schedules.
+    farm_job_id = params.get("job_id")
+    ordinary_farm_create = (
+        op_type == "farm_create" and sched is None and scheduled_for is None
+        and template_id is None and max_retries is None and receipt_source_op_id is None
+        and factory_launch is None and geo_series_step is None and not replay_presence_creation
+        and type(farm_job_id) is int and 0 < farm_job_id <= 2**63 - 1
+        and (params.keys() == {"job_id"} or
+             (params.keys() == {"job_id", "scheduled"} and params["scheduled"] is True))
+    )
+    farm_reused = False
+
     # Идемпотентность постановки. Двойной тап кнопки или retry клиента после
     # таймаута НЕ должны плодить дубль-операцию: 82 вызова submit() идут через
     # этот choke point, поэтому дедуп здесь защищает весь продукт от двойного
@@ -1739,6 +1753,20 @@ async def submit(
                                     or active["scheduled_for"] != sched):
                                 raise PermissionError("Для этого проекта уже идёт другое развёртывание")
                             op_id, reused = int(active["id"]), True
+                if ordinary_farm_create and not reused:
+                    await conn.execute(
+                        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+                        f"farm-create|{owner_id}|{farm_job_id}",
+                    )
+                    active = await conn.fetchval(
+                        """SELECT id FROM operation_queue
+                           WHERE owner_id=$1 AND op_type='farm_create'
+                             AND params->>'job_id'=$2 AND status=ANY($3::text[])
+                           ORDER BY id LIMIT 1""",
+                        owner_id, str(farm_job_id), sorted(op_status.IN_FLIGHT),
+                    )
+                    if active is not None:
+                        op_id, reused, farm_reused = int(active), True, True
                 if not reused and not community_draft and dedup_window_sec and dedup_window_sec > 0:
                     dedup_identity = sensitive_params_fp or dedup_params_json
                     _dedup_statuses = _dedup_status_sql()
@@ -1857,8 +1885,8 @@ async def submit(
     if reused:
         log.info(
             "operation_bus: дедуп повторного сабмита op_type=%s owner=%d "
-            "(окно %dс) → переиспользую op_id=%d",
-            op_type, owner_id, dedup_window_sec, op_id,
+            "(%s) → переиспользую op_id=%d",
+            op_type, owner_id, "активное задание Фермы" if farm_reused else f"окно {dedup_window_sec}с", op_id,
         )
         # СЧЁТЧИК, А НЕ ТОЛЬКО ЛОГ. Дедуп, который не срабатывает ни разу,
         # снаружи выглядит ровно как работающий: защита на месте, тесты
