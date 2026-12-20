@@ -263,12 +263,20 @@ def history_msgs(history) -> list[dict]:
             for t in (history or []) if t.get("role") in ("user", "assistant")]
 
 
-def client_text(p: dict) -> str:
-    """Сообщение клиенту на подтверждение (HTML). ЧИСТАЯ."""
+def client_text(p: dict, word: Optional[str] = None) -> str:
+    """Сообщение клиенту на подтверждение (HTML). ЧИСТАЯ.
+
+    word — строка репутации продавца (services/pact_reputation.client_line)."""
     return ("Фиксирую нашу договорённость, чтобы ничего не потерялось:\n"
             f"<b>{html.escape(summary(p))}</b>\n"
             f"<i>«{html.escape((p.get('quote') or '')[:200])}»</i>\n\n"
-            "Всё верно?")
+            + (f"{html.escape(word)}\n\n" if word else "")
+            + "Всё верно?")
+
+
+async def _word(pool, owner_id: int) -> Optional[str]:
+    from services import pact_reputation
+    return pact_reputation.client_line(await pact_reputation.safe_for_owner(pool, int(owner_id)))
 
 
 def client_markup(token: str) -> dict:
@@ -363,8 +371,13 @@ async def _make_promises(pool, p: dict) -> None:
     due_at = None
     if p.get("due_date"):
         due_at, _ = crm_promises.parse_due(str(p["due_date"])[:10], tz)
-    await crm_promises.add(pool, owner_id, contact_id, "us",
-                           f"Выполнить договорённость: {summary(p)}", due_at, quote=p.get("quote"))
+    us_id = await crm_promises.add(pool, owner_id, contact_id, "us",
+                                   f"Выполнить договорённость: {summary(p)}", due_at,
+                                   quote=p.get("quote"))
+    if us_id and p.get("id"):
+        # По этому обещанию считается «слово держит» (services/pact_reputation).
+        await pool.execute("UPDATE deal_pacts SET us_promise_id = $2 WHERE id = $1",
+                           int(p["id"]), int(us_id))
     if p.get("total_cents"):
         await crm_promises.add(pool, owner_id, contact_id, "client",
                                f"Оплатить {_money(p['total_cents'], p.get('currency'))}",
@@ -431,7 +444,8 @@ async def send_to_client(pool, http, owner_id: int, contact_id: str, pact_id: in
         int(pact_id), int(owner_id), int(bot_id))
     if not claimed:
         raise ValueError("Уже отправлено")
-    ok, _ = await bot_api.send_message(http, token, int(p["peer_user_id"]), client_text(p),
+    ok, _ = await bot_api.send_message(http, token, int(p["peer_user_id"]),
+                                       client_text(p, await _word(pool, owner_id)),
                                        reply_markup=client_markup(p["token"]))
     if not ok:
         await pool.execute("UPDATE deal_pacts SET status = 'confirmed', sent_at = NULL, "
@@ -520,7 +534,8 @@ async def offer_from_persona(pool, http, token: str, bot_id: int, owner_id: int,
     if not row:
         return None
     pact = dict(row)
-    sent, _ = await bot_api.send_message(http, token, int(chat_id), client_text(pact),
+    sent, _ = await bot_api.send_message(http, token, int(chat_id),
+                                         client_text(pact, await _word(pool, owner_id)),
                                          reply_markup=client_markup(pact["token"]))
     if not sent:
         # Не ушло — владелец увидит её в карточке как обычную и решит сам.
