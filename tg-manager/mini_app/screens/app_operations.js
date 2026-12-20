@@ -342,13 +342,13 @@ function _opDetLiveHtml(o) {
 // Действие с экрана операции: экран остаётся открытым и перечитывается,
 // чтобы человек сразу увидел, что изменилось («Приостанавливается»,
 // «Остановка запрошена»), а не возвращался в список гадать.
-async function opDetAct(kind, id) {
+async function opDetAct(kind, id, run) {
   // «Остановить» спрашивает с точными целями и последствиями (services/op_screen.stop_confirm).
   const _sc = OPDET_SCREEN && String(OPDET_SCREEN.id) === String(id) && OPDET_SCREEN.screen && OPDET_SCREEN.screen.stop_confirm;
   if (kind === 'cancel') { if (_sc) await cancelOp(id, _sc); else await cancelOp(id, true); }
   else if (kind === 'pause') await pauseOp(id);
   else if (kind === 'resume') await resumeOp(id);
-  else if (kind === 'run_now') await runNowOp(id);
+  else if (kind === 'run_now') return runNowOp(id, run);
   if (String(OPLOG_ID) === String(id)) { try { await openOpDetail(id); } catch(_) {} }
 }
 
@@ -540,13 +540,6 @@ async function resumeOp(id) {
     const d = await api('/api/miniapp/operation/'+id+'/resume', {method:'POST'});
     toast(d && d.message ? ('▶ '+d.message) : '▶ Операция возвращена в очередь');
     loadOps();
-  } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
-}
-
-async function runNowOp(id) {
-  try {
-    await api('/api/miniapp/operation/'+id+'/run_now', {method:'POST'});
-    toast('▶ Запущена — воркер подхватит в ближайшие секунды'); loadOps();
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
 }
 
