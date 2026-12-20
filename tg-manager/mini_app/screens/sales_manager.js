@@ -1650,6 +1650,16 @@ async function spHome(arg) {
         tile('🎯 Диалог → заказ', pct(w.conversion), 'оплачено ' + pct(w.paid_share), 'orders') +
         '</div>';
     }
+    if ((d.demand || []).length) {
+      h += '<div class="sec">Чего у вас просят, а в прайсе нет</div>' + d.demand.map(x =>
+        '<div class="row"><div class="row-body"><div class="row-name">' + esc(x.phrase) + '</div>' +
+        '<div class="row-val">' + num(x.people) + ' чел. за 30 дней' +
+        (x.waiting ? ' · ждут: ' + num(x.waiting) : '') +
+        (x.price_cents ? ' · готовы платить до ' + money(x.price_cents, '') : '') +
+        '</div></div></div>').join('') +
+      '<div style="color:var(--hint);font-size:var(--fs-sm);margin:4px 2px 8px">Добавьте товар в прайс, ' +
+        'и тем, кто ждёт, менеджер напишет сам один раз.</div>';
+    }
     if ((d.steps || []).length) {
       h += '<div class="sec">Что улучшить</div>' + d.steps.map((s, i) =>
         '<div class="row"><div class="row-ico">' + (i + 1) + '</div><div class="row-body">' +

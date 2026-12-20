@@ -126,6 +126,12 @@ async def home(pool, owner_id: int) -> dict:
         week = sales_director.derive(dict(await pool.fetchrow(sales_director._SQL, oid, 7) or {}))
     except Exception:
         log.debug("sales_home: недельные цифры не прочитаны owner=%s", oid, exc_info=True)
-    return {"now": now, "personas": personas, "revenue": rev, "recent": recent,
+    demand = []
+    try:
+        from services import sales_demand
+        demand = await sales_demand.top(pool, oid, limit=8)
+    except Exception:
+        log.debug("sales_home: спрос не прочитан owner=%s", oid, exc_info=True)
+    return {"now": now, "personas": personas, "revenue": rev, "recent": recent, "demand": demand,
             "week": week, "steps": sales_director.steps(week) if week else [],
             "alerts": alerts(now, ai_down=ai_watch.is_down(), personas=personas)}

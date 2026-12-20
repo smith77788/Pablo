@@ -1851,6 +1851,18 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
         return {"reply": reply, "handoff": False, "silent": False, "operator": None,
                 "order_id": None, "channels": [], "persona_id": pid}
 
+    # «Сообщите» в ответ на «такого пока нет» — лист ожидания, без модели
+    # (services/sales_demand).
+    from services import sales_demand
+    waitlist = await sales_demand.opt_in(pool, bot_id, chat_id, text)
+    if waitlist:
+        try:
+            await append_turn(pool, dialog["id"], text, waitlist)
+        except Exception:
+            log.warning("bsp handle_incoming: лист ожидания не записан в диалог")
+        return {"reply": waitlist, "handoff": False, "silent": False, "operator": None,
+                "order_id": None, "channels": [], "persona_id": pid}
+
     actions = detect_actions(text, persona)
 
     # Крупный клиент с первых сообщений — владельцу сразу (services/crm_big_lead).
@@ -2080,6 +2092,11 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
         order_note = fin.get("note") or ""
     if order_note and order_note not in reply:
         reply = f"{reply}\n\n{order_note}"
+    if not order_id:
+        # Просили то, чего нет в прайсе: запомнить спрос и предложить сообщить.
+        wait_line = await sales_demand.note(pool, persona, bot_id, chat_id, text, products)
+        if wait_line:
+            reply = f"{reply}\n\n{wait_line}"
 
     stage = ("order" if order_id else
              dialog.get("stage") if dialog.get("stage") not in (None, "greeting")

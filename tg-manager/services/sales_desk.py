@@ -377,6 +377,8 @@ async def run_sweep(pool, http) -> dict:
         out["qc"] = await sales_qc.sweep(pool, http)
         from services import sales_repeat
         out["repeat"] = await sales_repeat.sweep(pool, http)
+        from services import sales_demand
+        out["demand"] = await sales_demand.sweep(pool, http)
     except Exception:
         log.warning("sales_desk: заказы и Контролёр качества не отработали", exc_info=True)
     try:
