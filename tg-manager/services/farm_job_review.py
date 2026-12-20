@@ -22,6 +22,16 @@ def _int(value, minimum: int, maximum: int) -> int:
     return value
 
 
+def _optional_text(data: dict, key: str, limit: int, label: str) -> str:
+    raw = data.get(key, "")
+    if not isinstance(raw, str):
+        raise approval.ApprovalError(f"{label}: введите текст.")
+    value = raw.strip()
+    if len(value) > limit:
+        raise approval.ApprovalError(f"{label}: не более {limit} символов.")
+    return value
+
+
 async def plan(pool, owner_id: int, data: dict, *, lock: bool = False) -> tuple[dict, dict]:
     kind = data.get("kind")
     if kind not in rf.KINDS:
@@ -63,6 +73,14 @@ async def plan(pool, owner_id: int, data: dict, *, lock: bool = False) -> tuple[
                     with_avatar=data.get("with_avatar", True) is True,
                     make_public=data.get("make_public") is True,
                     with_discussion=kind == "channel" and data.get("with_discussion") is True)
+    description = _optional_text(data, "resource_description", 512 if kind == "bot" else 255, "Описание")
+    short_info = _optional_text(data, "resource_short_info", 120, "Краткая информация")
+    if short_info and kind != "bot":
+        raise approval.ApprovalError("Краткая информация доступна только для бота.")
+    if description:
+        settings["resource_description"] = description
+    if short_info:
+        settings["resource_short_info"] = short_info
     profile_fields = dict(profile_info) if profile_info is not None else {}
     title_source, title_topic = rf.farm_title_input(count, settings["title_base"], profile_fields.get("topic"))
     publication = None if kind == "bot" else dict(
@@ -81,11 +99,34 @@ async def plan(pool, owner_id: int, data: dict, *, lock: bool = False) -> tuple[
     return public, binding
 
 
+def _review_lines(p: dict) -> list[str]:
+    source = p["title_source"]
+    name = {"exact": "Точное имя", "example": "Пример названия", "profile_topic": "Тема профиля",
+            "default": "Автоматические имена"}[source]
+    if title_topic := p["title_topic"]:
+        name += f" · {title_topic}"
+    if source != "exact":
+        name += ". Итоговое имя может отличаться"
+    lines = [f"{name}. Точный @username не задаётся."]
+    if description := p.get("resource_description"):
+        lines.append(f"Описание: {description}")
+    if short_info := p.get("resource_short_info"):
+        lines.append(f"Краткая информация: {short_info}")
+    if p["kind"] == "bot":
+        lines.append("Формат: usernamebot. Посты и ИИ-профиль для ботов не применяются.")
+    else:
+        c = p["publication"]
+        schedule = f"на {c['schedule_days']} дн. вперёд" if c["schedule_days"] else "без отложенного расписания"
+        ai = f"ИИ: {c['ai_share']}%" if c["has_templates"] else "Без заготовок используется ИИ"
+        lines.append(f"Посты: {schedule} · {ai}")
+    return lines
+
+
 async def preview(pool, owner_id: int, data: dict) -> dict:
     public, binding = await plan(pool, owner_id, data)
     receipt = approval._sign(dict(purpose=_PURPOSE, owner=owner_id, plan=_digest(binding),
                                   review_id=uuid4().hex, expires=int(time.time())+300))
-    return {"ok": True, "plan": public, "confirmation": receipt}
+    return {"ok": True, "plan": public, "review_lines": _review_lines(public), "confirmation": receipt}
 
 
 async def confirm(pool, owner_id: int, data: dict) -> dict:
@@ -110,7 +151,10 @@ async def confirm(pool, owner_id: int, data: dict) -> dict:
         result = await rf.create_job(conn, owner_id, binding["settings"])
         if not result.get("ok"):
             raise approval.ApprovalError(result.get("error") or "Задание не создано.")
-        await conn.execute("UPDATE farm_create_jobs SET review_id=$3 WHERE owner_id=$1 AND id=$2",
-                           owner_id, result["job"]["id"], rid)
+        await conn.execute("UPDATE farm_create_jobs SET review_id=$3, resource_description=$4, "
+                           "resource_short_info=$5 WHERE owner_id=$1 AND id=$2",
+                           owner_id, result["job"]["id"], rid,
+                           binding["settings"].get("resource_description"),
+                           binding["settings"].get("resource_short_info"))
         result["job"].pop("review_id", None)
         return result

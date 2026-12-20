@@ -186,6 +186,7 @@ async def exec_create(pool, bot, op_id: int, owner_id: int, params: dict) -> dic
     if job["profile_id"]:
         profile = await rf.get_profile(pool, owner_id, int(job["profile_id"]))
     reviewed = bool(job.get("review_id"))
+    description = job.get("resource_description") if reviewed else None
     profile_topic = (profile or {}).get("topic")
     if reviewed:
         naming, topic = rf.farm_title_input(int(job["requested"]), job["title_base"], profile_topic)
@@ -245,6 +246,7 @@ async def exec_create(pool, bot, op_id: int, owner_id: int, params: dict) -> dic
         """Один ресурс одним аккаунтом. Возвращает 'ok' | 'flood' | 'skip' | 'exhausted' | 'fail'."""
         nonlocal created, failed
         from services import account_manager as am
+        about = description if description is not None else about
         rid = await next_slot(int(acc["id"]), title, about)
         if rid is None:
             return "fail"
@@ -482,8 +484,14 @@ async def _decorate_bot(pool, owner_id, rid, token, title, about, job, rng) -> N
         if job["with_avatar"]:
             from services import avatar_factory
             photo = await asyncio.to_thread(avatar_factory.generate_avatar, rng.randint(1, 2**31), title)
-        await tg.bot_setup(token, description=about or title, short=(about or title)[:120],
-                           commands=[("start", "Начать"), ("help", "Помощь")], photo=photo)
+        reviewed = bool(job.get("review_id"))
+        short_info = job.get("resource_short_info") if reviewed else None
+        warns = await tg.bot_setup(token, description=about or title, short=short_info or (about or title)[:120],
+                                   commands=[("start", "Начать"), ("help", "Помощь")], photo=photo)
+        if warns and reviewed and (job.get("resource_description") or short_info):
+            await pool.execute("UPDATE farm_resources SET last_error=$2 WHERE id=$1", rid,
+                               "Бот создан, но Telegram не подтвердил часть настроек профиля.")
+            return
         await pool.execute("UPDATE farm_resources SET decorated=TRUE WHERE id=$1", rid)
     except Exception as e:
         log.warning("resource_farm: оформление бота %s не завершено: %s", rid, type(e).__name__)

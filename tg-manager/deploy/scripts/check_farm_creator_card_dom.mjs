@@ -44,7 +44,12 @@ async function fixture(t,width,{hold=false,statuses=false,renew=false,paged=fals
     if(jobReview&&req.method()==='POST'&&route==='/api/miniapp/farm/jobs/preview'){
       const plan=req.postDataJSON(), useProfile=plan.profile_id===92;
       const publication=plan.kind==='bot'?null:{preset:'slow',ai_share:30,schedule_days:9,has_templates:true};
-      return r.fulfill({json:{ok:true,plan:{...plan,profile_name:useProfile?'Проверочный профиль':null,publication,
+      const lines=[(plan.count===1?'Точное имя':'Пример названия')+' · '+plan.title_base+'. Точный @username не задаётся.'];
+      if(plan.resource_description) lines.push('Описание: '+plan.resource_description);
+      if(plan.resource_short_info) lines.push('Краткая информация: '+plan.resource_short_info);
+      lines.push(plan.kind==='bot'?'Формат: usernamebot. Посты и ИИ-профиль для ботов не применяются.':
+        'Посты: на 9 дн. вперёд · ИИ: 30%');
+      return r.fulfill({json:{ok:true,review_lines:lines,plan:{...plan,profile_name:useProfile?'Проверочный профиль':null,publication,
         title_source:plan.count===1?'exact':'example',title_topic:plan.title_base,
         accounts:[{id:'27',name:'@review_fixture'}]},confirmation:'fixture-proof'}});
     }
@@ -714,22 +719,28 @@ for(const width of [320,390]) test(width+'px: Farm creation submits only an expl
   await p.locator('#farm-c-count').fill('2');
   await p.getByRole('textbox',{name:'Пример названия'}).fill('Мой пример');
   await p.locator('#farm-c-prof').selectOption('92');
+  await p.getByRole('textbox',{name:'Описание ресурсов'}).fill('Проверка <img src=x>');
+  assert.equal(await p.locator('#farm-c-info').isVisible(),false);
   const open=p.getByRole('button',{name:'Посмотреть план',exact:true});
   const confirm=p.getByRole('button',{name:'Подтвердить и запустить',exact:true});
   await open.tap();
   await confirm.waitFor();
   const review=p.locator('#farm-job-review');
   assert.match(await review.innerText(),/к созданию: 2[\s\S]*@review_fixture/);
+  assert.match(await review.innerText(),/Проверка <img src=x>/);
+  assert.equal(await review.locator('img').count(),0);
   assert.match(await review.innerText(),/Пример названия · Мой пример[\s\S]*на 9 дн\. вперёд[\s\S]*ИИ: 30%/);
   assert.deepEqual(writes,[]);
   await p.getByRole('button',{name:'Отмена',exact:true}).tap();
   assert.equal(await confirm.count(),0);
   assert.deepEqual(writes,[]);
   await p.locator('#farm-c-kind').selectOption('bot');
+  await p.getByRole('textbox',{name:'Краткая информация о боте'}).fill('Краткие сведения');
   await p.locator('#farm-c-count').fill('1');
   await open.tap();
   await confirm.waitFor();
   assert.match(await review.innerText(),/Точное имя · Мой пример/);
+  assert.match(await review.innerText(),/Краткая информация: Краткие сведения/);
   assert.match(await review.innerText(),/Точный @username не задаётся/);
   assert.match(await review.innerText(),/Посты и ИИ-профиль для ботов не применяются/);
   assert.doesNotMatch(await review.innerText(),/на 9 дн\. вперёд/);
@@ -738,14 +749,16 @@ for(const width of [320,390]) test(width+'px: Farm creation submits only an expl
   await p.locator('#farm-c-count').fill('2');
   await open.tap();
   await confirm.waitFor();
-  await p.locator('#farm-c-count').fill('3');
+  await p.getByRole('textbox',{name:'Описание ресурсов'}).fill('Новый текст');
   await confirm.tap();
   assert.deepEqual(writes,[]);
   await open.tap();
   await confirm.tap();
   await p.waitForFunction(()=>!document.querySelector('#farm-job-review button'));
   assert.equal(writes.length,1);
-  assert.equal(writes[0].plan.count,3);
+  assert.equal(writes[0].plan.count,2);
+  assert.equal(writes[0].plan.resource_description,'Новый текст');
+  assert.equal(writes[0].plan.resource_short_info,'');
   assert.equal(writes[0].confirmation,'fixture-proof');
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
 });

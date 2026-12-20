@@ -41,12 +41,17 @@ async def test_signed_farm_job_preview_requires_same_review_and_only_creates_onc
                 async with http.post("/api/miniapp/farm/jobs" + path, json=data, headers=headers) as res:
                     return res.status, await res.json()
 
-            plan = {"kind": "channel", "count": 2, "account_ids": [], "with_discussion": True}
+            plan = {"kind": "channel", "count": 2, "account_ids": [], "with_discussion": True,
+                    "resource_description": "Описание владельца <без HTML>"}
             assert (await post("", plan))[0] == 409
             assert (await post("/preview", plan, owner=0))[0] == 401
             assert (await post("/preview", {**plan, "account_ids": [alien]}))[0] == 400
             code, seen = await post("/preview", plan)
             assert code == 200 and seen["plan"]["with_discussion"]
+            assert seen["plan"].get("resource_description") == plan["resource_description"]
+            assert "Описание: " + plan["resource_description"] in seen["review_lines"]
+            assert (await post("/preview", {**plan, "resource_description": "я" * 256}))[0] == 400
+            assert (await post("/preview", {**plan, "resource_short_info": "Только для ботов"}))[0] == 400
             assert seen["plan"]["accounts"] == [{"id": str(mine), "name": "@review_candidate", "premium": False}]
             profile = await pool.fetchval(
                 """INSERT INTO farm_profiles(owner_id,name,topic,preset,ai_share,schedule_days)
@@ -61,8 +66,11 @@ async def test_signed_farm_job_preview_requires_same_review_and_only_creates_onc
             assert pick["plan"]["title_base"] == "Основа владельца"
             assert pick["plan"]["publication"] == {"preset": "slow", "ai_share": 0,
                                                   "schedule_days": 9, "has_templates": True}
-            code, bot = await post("/preview", {**with_profile, "kind": "bot", "count": 1})
+            code, bot = await post("/preview", {**with_profile, "kind": "bot", "count": 1,
+                                                  "resource_short_info": "О боте"})
             assert code == 200 and bot["plan"]["publication"] is None
+            assert bot["plan"].get("resource_short_info") == "О боте"
+            assert "Краткая информация: О боте" in bot["review_lines"]
             assert bot["plan"]["title_source"] == "exact" and bot["plan"]["title_topic"] == "Основа владельца"
             assert bot["plan"]["with_discussion"] is False
             assert seen["plan"]["publication"]["schedule_days"] == 0
@@ -73,6 +81,7 @@ async def test_signed_farm_job_preview_requires_same_review_and_only_creates_onc
             req = {"plan": plan, "confirmation": seen["confirmation"]}
             assert (await post("", req, owner=uid+1))[0] == 409
             assert (await post("", {**req, "plan": {**plan, "count": 3}}))[0] == 409
+            assert (await post("", {**req, "plan": {**plan, "resource_description": "Не подтверждалось"}}))[0] == 409
             payload = channel_change_approval._read(seen["confirmation"])
             expired = channel_change_approval._sign({**payload, "expires": 1})
             assert (await post("", {**req, "confirmation": expired}))[0] == 409
@@ -88,5 +97,5 @@ async def test_signed_farm_job_preview_requires_same_review_and_only_creates_onc
             assert len(starts) == 1
             assert sum(bool(body.get("already_confirmed")) for _, body in results) == 1
             assert len({body["job"]["id"] for _, body in results}) == 1
-            row = await pool.fetchrow("SELECT requested, account_ids FROM farm_create_jobs")
-            assert tuple(row) == (2, [mine])
+            row = await pool.fetchrow("SELECT requested, account_ids, resource_description FROM farm_create_jobs")
+            assert tuple(row) == (2, [mine], plan["resource_description"])

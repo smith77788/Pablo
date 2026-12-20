@@ -337,22 +337,26 @@ async function _farmCreate(editorScope,editorActive) {
   const [jobs, profs] = await Promise.all([api('/api/miniapp/farm/jobs',opts), api('/api/miniapp/farm/profiles',opts)]);
   const accs = (FARM_META && FARM_META.accounts) || [];
   const prem = accs.filter(a => a.is_premium).length;
+  const field=(id,attrs,wide=false)=>'<input id="farm-c-'+id+'" class="inp" style="flex:1 1 '+
+    (wide?100:45)+'%" '+attrs+'>';
   let h = UI.block('Новое задание',
-    '<div style="font-size:var(--fs-sm);color:var(--hint);margin-bottom:8px">Один ресурс на аккаунт за круг. Паузы Telegram и BotFather соблюдаются. Ботов: до 20 с Premium, иначе 10.</div>' +
+    '<div style="font-size:var(--fs-sm);color:var(--hint);margin-bottom:8px">1 ресурс на аккаунт за круг. Лимит ботов: 10, с Premium — 20.</div>' +
     '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
-    '<select id="farm-c-kind" class="inp" style="flex:1 1 45%"><option value="channel">📡 Каналы</option><option value="group">👥 Группы</option><option value="bot">🤖 Боты</option></select>' +
-    '<input id="farm-c-count" type="number" min="1" max="5000" placeholder="Сколько создать" class="inp" style="flex:1 1 45%">' +
-    '<input id="farm-c-cap" type="number" min="1" max="200" value="25" title="Предел в сутки на аккаунт" class="inp" style="flex:1 1 45%">' +
-    '<input id="farm-c-par" type="number" min="1" max="50" value="3" title="Аккаунтов одновременно" class="inp" style="flex:1 1 45%">' +
+    '<select id="farm-c-kind" onchange="document.getElementById(\'farm-c-short\').hidden=this.value!==\'bot\'" class="inp" style="flex:1 1 45%"><option value="channel">📡 Каналы</option><option value="group">👥 Группы</option><option value="bot">🤖 Боты</option></select>' +
+    field('count','type="number" min="1" max="5000" placeholder="Сколько создать"') +
+    field('cap','type="number" min="1" max="200" value="25" title="Предел в сутки на аккаунт"') +
+    field('par','type="number" min="1" max="50" value="3" title="Аккаунтов одновременно"') +
     '<div style="font-size:var(--fs-xs);color:var(--hint);flex:1 1 100%">Лимит в сутки · параллельно</div>' +
-    '<input id="farm-c-base" aria-label="Пример названия" placeholder="Название для одного, пример для нескольких" maxlength="60" class="inp" style="flex:1 1 100%">' +
+    field('base','aria-label="Пример названия" placeholder="Название для одного, пример для нескольких" maxlength="60"',true) +
+    '<label style="width:100%">Описание ресурсов<textarea id="farm-c-desc" class="inp" maxlength="512"></textarea></label>' +
+    '<label id="farm-c-short" hidden style="width:100%">Краткая информация о боте<input id="farm-c-info" class="inp" maxlength="120"></label>' +
     '<select id="farm-c-prof" class="inp" style="flex:1 1 100%"><option value="">Без профиля (средний пресет)</option>' +
       (profs.items || []).map(p => '<option value="' + p.id + '">' + UI.esc(p.name) + '</option>').join('') + '</select>' +
     '<small style="flex:1 1 100%;color:var(--hint)">Посты и ИИ: вкладка «Контент».</small>' +
     '</div>' +
     '<div style="margin:8px 0;font-size:var(--fs-md)">' +
       '<label class="chk-row tap-label" style="padding:4px 0"><input type="checkbox" id="farm-c-ava" checked> Аватар</label>' +
-      '<label class="chk-row tap-label" style="padding:4px 0"><input type="checkbox" id="farm-c-pub"> Запросить публичный адрес для канала или группы</label>' +
+      '<label class="chk-row tap-label" style="padding:4px 0"><input type="checkbox" id="farm-c-pub"> Публичный адрес канала или группы</label>' +
       '<label class="chk-row tap-label" style="padding:4px 0"><input type="checkbox" id="farm-c-disc"> Группа обсуждения к каналу</label>' +
     '</div>' +
     '<div style="font-size:var(--fs-sm);color:var(--hint);margin-bottom:6px">Аккаунты: ' + UI.num(accs.length) + ' (Premium: ' + UI.num(prem) + '). Без выбора — все.</div>' +
@@ -384,7 +388,8 @@ function _farmJobForm() {
     daily_cap: parseInt(v('farm-c-cap') || '25', 10), concurrency: parseInt(v('farm-c-par') || '3', 10),
     title_base: v('farm-c-base') || '', profile_id: v('farm-c-prof') ? parseInt(v('farm-c-prof'), 10) : null,
     with_avatar: ch('farm-c-ava'), make_public: ch('farm-c-pub'), with_discussion: ch('farm-c-disc'),
-    account_ids: accIds,
+    account_ids: accIds, resource_description:v('farm-c-desc')||'',
+    resource_short_info:v('farm-c-kind')==='bot'?v('farm-c-info')||'':'',
   };
 }
 
@@ -392,16 +397,6 @@ function farmCloseJobReview() {
   FARM_JOB_REVIEW = null;
   const el = document.getElementById('farm-job-review');
   if (el) el.replaceChildren();
-}
-
-function _farmReviewContent(p) {
-  const c=p.publication;
-  const mode={exact:'Точное имя',example:'Пример названия',profile_topic:'Тема профиля',default:'Автоматические имена'};
-  return '<p>'+mode[p.title_source]+(p.title_topic?' · '+UI.esc(p.title_topic):'')+
-    (p.title_source==='exact'?'.':'. Итоговое имя может отличаться.')+' Точный @username не задаётся.</p>'+
-    (p.kind==='bot'?'<p>Формат: usernamebot. Посты и ИИ-профиль для ботов не применяются.</p>'
-    :c?'<p>Посты: '+_farmSchedLabel(c.schedule_days)+' · '+
-      (c.has_templates?'ИИ: '+UI.num(c.ai_share)+'%':'Без заготовок используется ИИ')+'</p>':'');
 }
 
 async function farmCreateJob() {
@@ -419,7 +414,7 @@ async function farmCreateJob() {
     if (!current()) return;
     if (frozen !== JSON.stringify(_farmJobForm())) { farmCloseJobReview(); return; }
     const p = info.plan;
-    if (!Array.isArray(p?.accounts) || !p.accounts.length || !info.confirmation) {
+    if (!Array.isArray(p?.accounts) || !p.accounts.length || !info.review_lines?.length || !info.confirmation) {
       throw new Error('Не удалось подтвердить план');
     }
     review.confirmation = info.confirmation;
@@ -427,11 +422,11 @@ async function farmCreateJob() {
       '<p>' + UI.esc(FARM_KINDS[p.kind] || p.kind) + ' · к созданию: ' + UI.num(p.count) + '</p>' +
       '<p>План: до ' + UI.num(p.daily_cap) + ' в сутки на аккаунт · одновременно ' +
       UI.num(p.concurrency) + '</p><p>Профиль: ' + UI.esc(p.profile_name || 'Средний пресет') +
-      '</p>' + _farmReviewContent(p) + '<p>' +
+      '</p>' + info.review_lines.map(x=>'<p>'+UI.esc(x)+'</p>').join('') + '<p>' +
       [p.with_avatar && 'Аватар',
        p.with_discussion && 'До ' + UI.num(p.count) + ' групп обсуждения'].filter(Boolean).join(' · ') +
-      '</p><p>Кандидаты: ' + UI.num(p.accounts.length) +
-      '. Исполнители могут быть недоступны к моменту запуска.</p>' +
+      '</p><p>Аккаунты: ' + UI.num(p.accounts.length) +
+      '. Доступность проверяется при запуске.</p>' +
       '<ul style="max-height:180px;overflow:auto;overflow-wrap:anywhere">' + p.accounts.map(a =>
         '<li>' + UI.esc(a.name) + ' · #' + UI.esc(a.id) + (a.premium ? ' ⭐' : '') + '</li>').join('') +
       '</ul>' + UI.button('Подтвердить и запустить', 'farmConfirmJob') +
@@ -447,7 +442,7 @@ async function farmConfirmJob() {
   if (!r?.confirmation || r.sending || !r.current()) return;
   if (r.frozen !== JSON.stringify(_farmJobForm())) {
     farmCloseJobReview();
-    toast('Параметры изменились. Посмотрите новый план.');
+    toast('План изменился. Проверьте снова.');
     return;
   }
   r.sending = true;
