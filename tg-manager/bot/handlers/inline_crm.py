@@ -86,6 +86,16 @@ async def on_pact_press(callback: CallbackQuery, bot: Bot, pool=None) -> None:
             log.debug("inline_crm: владелец не получил уведомление", exc_info=True)
 
 
+def _exit_kb() -> InlineKeyboardMarkup:
+    """Выход из ответа по ссылке: в приложение (CRM), иначе — в меню бота."""
+    from bot.handlers.inline_workspace import app_button
+    from bot.handlers.share_cards import BOT_USERNAME
+    btn = app_button("📱 Открыть CRM", "crm")
+    if btn is None:
+        btn = InlineKeyboardButton(text="🏠 Главное меню", url=f"https://t.me/{BOT_USERNAME}")
+    return InlineKeyboardMarkup(inline_keyboard=[[btn]])
+
+
 @router.message(CommandStart(deep_link=True, magic=F.args == crm_inline.HELP_START))
 async def start_help(message: Message, bot: Bot) -> None:
     me = await bot.me()
@@ -103,17 +113,19 @@ async def start_card(message: Message, command: CommandObject, pool=None) -> Non
     try:
         cid = str(UUID(raw))
     except ValueError:
-        await message.answer("Ссылка на карточку повреждена. Найдите клиента заново через @бот.")
+        await message.answer("Ссылка на карточку повреждена. Найдите клиента заново через @бот.",
+                             reply_markup=_exit_kb())
         return
     name = await pool.fetchval(
         "SELECT COALESCE(NULLIF(display_name, ''), username, 'Клиент') FROM unified_contacts "
         "WHERE id = $1::uuid AND owner_id = $2", cid, message.from_user.id)
     if not name:
-        await message.answer("Такого клиента в вашей CRM нет.")
+        await message.answer("Такого клиента в вашей CRM нет.", reply_markup=_exit_kb())
         return
     from bot.handlers.inline_workspace import app_button
     btn = app_button("📇 Открыть карточку", f"obj:contacts.{cid}")
-    await message.answer(f"👤 {html.escape(str(name))}", parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[btn]]) if btn else None)
+    await message.answer(f"👤 {html.escape(str(name))}", parse_mode="HTML",
+                         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[btn]]) if btn else _exit_kb())
 
 
 @router.message(CommandStart(deep_link=True, magic=F.args.startswith(crm_inline.WORD_START)))
@@ -122,4 +134,5 @@ async def start_word(message: Message, command: CommandObject, pool=None) -> Non
     if pool is None:
         return
     text = await crm_inline.verify_word(pool, (command.args or "")[len(crm_inline.WORD_START):])
-    await message.answer(text or "Ссылка устарела: попросите прислать карточку заново.", parse_mode="HTML")
+    await message.answer(text or "Ссылка устарела: попросите прислать карточку заново.", parse_mode="HTML",
+                         reply_markup=_exit_kb())
