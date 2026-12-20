@@ -56,7 +56,7 @@ function _autopilotRender(d) {
 
   // Что сделать сейчас.
   h += `<div class="sec" style="justify-content:space-between">☀️ Что сделать сейчас` +
-    `<span role="button" tabindex="0" onclick="apTodayCfg()" aria-label="Настроить ленту" style="cursor:pointer">⚙️</span></div>` +
+    `<span class="icon-tap" role="button" tabindex="0" onclick="apTodayCfg()" aria-label="Настроить ленту">⚙️</span></div>` +
     '<div id="apTodayCfg" style="display:none"></div>';
   if (today.length) {
     h += today.map(g => {
