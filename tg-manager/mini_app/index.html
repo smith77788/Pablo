@@ -10944,6 +10944,7 @@ function _editorAuth() {
     if(typeof accProxyScopeChanged==='function') accProxyScopeChanged(_editorScope);
     globalThis._resetLoginBadge?.();
     globalThis._resetAccSurvival?.();
+    globalThis._resetAccChPreview?.();
     if(typeof leadDeskScopeChanged==='function') leadDeskScopeChanged(_editorScope);
     if(typeof botSettingsScopeChanged==='function') botSettingsScopeChanged(_editorScope);
     if(typeof channelSettingsScopeChanged==='function') channelSettingsScopeChanged(_editorScope);

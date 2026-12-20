@@ -357,27 +357,34 @@ async function loadAccounts() {
   fsLoadCareful();
   const list = _accLoadFirst();
   loadAccSurvival();
-  // Превью на вкладке аккаунтов показывает ТРИ канала. Раньше оно тянуло срез в
-  // 500 строк и затирало им CUR_CHANNELS — тот самый список, который экран
-  // каналов подгрузил постранично. После переключения вкладок «Выбрать все» на
-  // экране каналов работал уже по другому набору, чем тот, что видел
-  // пользователь. Теперь превью берёт ровно столько, сколько показывает, и
-  // только ДОПОЛНЯЕТ кэш, никогда его не укорачивая.
-  api('/api/miniapp/channels?limit=20&offset=0').then(cd => {
-    const list = cd.channels||[];
-    const chScreenOpen = (typeof STACK !== 'undefined' && STACK.indexOf('s-channels') !== -1);
-    if (!chScreenOpen) {
-      const known = new Set(CUR_CHANNELS.map(c=>String(c.channel_id)));
-      list.forEach(c => { if (!known.has(String(c.channel_id))) CUR_CHANNELS.push(c); });
-    }
-    // Истинное число каналов из cd.total (список ограничен) — иначе подпись врала
-    const chN = (cd.total!=null?cd.total:list.length);
-    txt('m-ch-cnt', chN+' '+plural(chN, 'канал', 'канала', 'каналов'));
-    renderChPreview(list, cd.total);
-  }).catch(() => {
-    txt('chPreview', '');
-  });
+  void loadAccChPreview();
   await list;
+}
+
+// A preview never changes the catalogue used by channel selection.
+async function loadAccChPreview() {
+  const box=document.getElementById('chPreview'), scope=_editorAuth();
+  if(!box||CUR!=='accounts'||STACK.length||!_accAvatarScopeCurrent(scope)) return;
+  const clear=globalThis._resetAccChPreview=()=>{
+    globalThis._resetAccChPreview=null;
+    box.replaceChildren();
+    txt('m-ch-cnt','');
+  };
+  const editorActive=()=>globalThis._resetAccChPreview===clear && box.isConnected &&
+    CUR==='accounts'&&_accAvatarScopeCurrent(scope);
+  const active=()=>editorActive()&&!STACK.length;
+  box.textContent='Загрузка каналов…';
+  txt('m-ch-cnt','');
+  try {
+    const cd=await api('/api/miniapp/channels?limit=20&offset=0',{editorScope:scope,editorActive});
+    if(!editorActive()) return;
+    const list=cd.channels, n=cd.total??list?.length;
+    if(!Array.isArray(list)||!Number.isSafeInteger(n)||n<list.length) throw Error();
+    renderChPreview(list,n,active);
+    txt('m-ch-cnt',n+' '+plural(n,'канал','канала','каналов'));
+  } catch (_) {
+    if(editorActive()) box.textContent='Не удалось загрузить каналы.';
+  }
 }
 
 // Перезагрузить срез с сервера (offset=0), не смешивая старый фильтр с новым.
@@ -488,7 +495,7 @@ function _accAvatarScopeCurrent(scope) {
   return !!scope?.proof && !!TK && scope.proof === _deviceProof && scope === _editorAuth();
 }
 function _pruneAccAvatarPaint() {
-  if (globalThis._resetAccSurvival) _editorAuth();
+  if (globalThis._resetAccSurvival||globalThis._resetAccChPreview) _editorAuth();
   for (const [node, record] of _accAvatarPaint) {
     if (node.isConnected && _accAvatarScopeCurrent(record.scope) && _accAvatarPaint.size <= 64) continue;
     if (node.isConnected && node.contains(record.img)) node.replaceChildren(...record.fallback);
