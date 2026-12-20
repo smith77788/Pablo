@@ -36,6 +36,13 @@ async function fixture(t,width,{hold=false,statuses=false,renew=false,paged=fals
     if(u.hostname!=='fixture.invalid') return r.abort();
     if(route==='/api/miniapp/auth') { authCalls++; return r.fulfill({json:{token:'offline-owner'}}); }
     if(route.startsWith('/api/miniapp/farm/'))gets.push(route);
+    if(['write','delete'].includes(profileScope) && /^\/api\/miniapp\/farm\/profiles(?:\/\d+)?$/.test(route) && req.method()!=='GET'){
+      writes.push({method:req.method(),path:route,body:req.method()==='POST'?req.postDataJSON():null});
+      if(req.method()==='DELETE'&&profileScope!=='delete') return r.fulfill({json:{ok:true}});
+      return new Promise(resolve=>pending.set('write-'+writes.length,{reply:async(status,json)=>{
+        await r.fulfill({status,json}); resolve();
+      }}));
+    }
     if(profileScope && route==='/api/miniapp/farm/profiles'){
       const items=[{id:91,name:'Профиль А'},{id:92,name:'Профиль Б'}];
       if(profileScope==='list'){
@@ -838,3 +845,100 @@ for(const width of [320,390])for(const mode of ['newer','proof','back','renew','
     assert.deepEqual(writes,[]);
     assert.deepEqual(puts,[]);
   });
+
+
+for(const width of [320,390]){
+  test(width+'px: late profile save does not discard a successor editor',async t=>{
+    const {p,next,writes,authCalls}=await fixture(t,width,{profileScope:'write'});
+    await p.evaluate(()=>openResourceFarm('content'));
+    const name=p.locator('#farm-p-name'), save=p.getByRole('button',{name:/Сохранить профиль/});
+    await name.fill('Отправленная правка');
+    await save.click();
+    const old=await next('write-1'), auth=authCalls();
+    await p.evaluate(()=>farmTab('res'));
+    await p.evaluate(()=>farmTab('content'));
+    await name.fill('Новый текст');
+    await old.reply(200,{ok:true,profile:{id:97}});
+    await p.waitForTimeout(150);
+    assert.equal(await name.inputValue(),'Новый текст');
+    assert.equal(writes.length,1);
+    assert.equal(authCalls(),auth);
+  });
+
+  test(width+'px: stale confirmation cannot delete a profile after switching tabs',async t=>{
+    const {p,writes}=await fixture(t,width,{profileScope:'write'});
+    await p.evaluate(()=>openResourceFarm('content'));
+    await p.locator('#farm-p-name').waitFor();
+    await p.evaluate(()=>{
+      window.askConfirm=()=>new Promise(resolve=>window.allowFarmDelete=resolve);
+      const run=farmDeleteProfile;
+      window.farmDeleteProfile=id=>window.delayedFarmDelete=run(id);
+    });
+    await p.locator('#farm-body .row').filter({hasText:'Профиль А'}).getByRole('button',{name:'🗑'}).click();
+    await p.waitForFunction(()=>typeof window.allowFarmDelete==='function');
+    await p.evaluate(()=>farmTab('res'));
+    await p.evaluate(()=>farmTab('content'));
+    await p.evaluate(async()=>{window.allowFarmDelete(true); await window.delayedFarmDelete;});
+    assert.deepEqual(writes,[]);
+  });
+
+  test(width+'px: same-form edits are kept and the next save updates the confirmed profile',async t=>{
+    const {p,next,writes}=await fixture(t,width,{profileScope:'write'});
+    await p.evaluate(()=>openResourceFarm('content'));
+    const name=p.locator('#farm-p-name'),save=p.getByRole('button',{name:/Сохранить профиль/});
+    await name.fill('Первый текст');
+    await save.click();
+    const first=await next('write-1');
+    await name.fill('Текст после отправки');
+    await save.click();
+    await first.reply(200,{ok:true,profile:{id:97}});
+    await p.waitForFunction(()=>!document.querySelector('#farm-p-name')?.dataset.writing);
+    assert.equal(await name.inputValue(),'Текст после отправки');
+    assert.equal(writes.length,1);
+    await save.click();
+    const second=await next('write-2');
+    assert.deepEqual(writes.map(r=>[r.method,r.body.id,r.body.name]), [
+      ['POST',null,'Первый текст'],['POST',97,'Текст после отправки']
+    ]);
+    await second.reply(200,{ok:true,profile:{id:97}});
+  });
+}
+
+
+for(const width of [320,390]){
+  test(width+'px: a confirmed delete removes only its row and keeps the editor draft',async t=>{
+    const {p,next,writes}=await fixture(t,width,{profileScope:'delete'});
+    await p.evaluate(()=>openResourceFarm('content'));
+    const name=p.locator('#farm-p-name');
+    await name.fill('Новый черновик');
+    await p.evaluate(()=>{ window.askConfirm=async()=>true; });
+    await p.locator('#farm-body .row').filter({hasText:'Профиль А'}).getByRole('button',{name:'🗑'}).click();
+    const pending=await next('write-1');
+    if(width===390) await name.fill('Изменено после подтверждения');
+    await pending.reply(200,{ok:true});
+    await p.getByText('Профиль А',{exact:true}).waitFor({state:'hidden'});
+    assert.equal(await name.inputValue(),width===390?'Изменено после подтверждения':'Новый черновик');
+    assert.equal(await p.getByText('Профиль Б',{exact:true}).count(),1);
+    assert.deepEqual(writes,[{method:'DELETE',path:'/api/miniapp/farm/profiles/91',body:null}]);
+  });
+
+  test(width+'px: profile writes are not replayed on 401 or trusted without a receipt',async t=>{
+    const {p,next,writes,authCalls}=await fixture(t,width,{profileScope:'write'});
+    await p.evaluate(()=>openResourceFarm('content'));
+    const name=p.locator('#farm-p-name'), save=p.getByRole('button',{name:/Сохранить профиль/});
+    await name.fill('Проверка отказа');
+    const auth=authCalls();
+    await save.click();
+    await (await next('write-1')).reply(401,{detail:'fixture auth expired'});
+    await p.waitForFunction(()=>!document.querySelector('#farm-p-name')?.dataset.writing);
+    assert.equal(writes.length,1);
+    assert.equal(authCalls(),auth);
+    assert.equal(await name.inputValue(),'Проверка отказа');
+
+    await save.click();
+    await (await next('write-2')).reply(200,{ok:true,profile:{id:0}});
+    await p.waitForFunction(()=>!document.querySelector('#farm-p-name')?.dataset.writing);
+    assert.equal(await name.inputValue(),'Проверка отказа');
+    assert.equal(writes.length,2);
+  });
+}

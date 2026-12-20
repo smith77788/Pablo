@@ -606,7 +606,7 @@ async function _farmContent(editorScope,editorActive) {
       UI.esc((p.templates || []).join('\n---\n')) + '</textarea>' +
     '</div>' + UI.button('💾 Сохранить профиль', 'farmSaveProfile') + (p.id ? UI.button('Новый', 'farmNewProfile') : ''));
   h += UI.block('Профили', (d.items || []).length ? d.items.map(x =>
-    '<div class="row"><div class="row-body" onclick="farmEditProfile(' + x.id + ',this)" style="cursor:pointer"><div class="row-name">' + UI.esc(x.name) + '</div>' +
+    '<div class="row" id="farm-profile-' + UI.esc(x.id) + '"><div class="row-body" onclick="farmEditProfile(' + x.id + ',this)" style="cursor:pointer"><div class="row-name">' + UI.esc(x.name) + '</div>' +
     '<div class="row-val">' + UI.esc((presets[x.preset] || x.preset) + ' · ИИ ' + x.ai_share + '%' + (x.schedule_days ? ' · отложенные на ' + x.schedule_days + ' дн.' : '') + ' · заготовок ' + x.templates_n + ' · ресурсов ' + x.resources_n) + '</div></div>' +
     '<div class="row-right">' + UI.button('🗑', 'farmDeleteProfile', x.id) + '</div></div>').join('') : UI.empty('Профилей пока нет'));
   return h;
@@ -631,27 +631,3 @@ async function farmEditProfile(id,row) {
 }
 
 function farmNewProfile() { FARM_PROFILE_EDIT = null; farmRender(); }
-
-async function farmSaveProfile() {
-  const v = id => (document.getElementById(id) || {}).value || '';
-  const body = {
-    id: FARM_PROFILE_EDIT && FARM_PROFILE_EDIT.id || null,
-    name: v('farm-p-name'), preset: v('farm-p-preset'), activity: v('farm-p-act'),
-    topic: v('farm-p-topic'), ai_prompt: v('farm-p-prompt'), ai_share: parseInt(v('farm-p-share') || '50', 10),
-    schedule_days: parseInt(v('farm-p-sched') || '0', 10),
-    templates: v('farm-p-tpl').split(/\n-{3,}\n/).map(s => s.trim()).filter(Boolean),
-  };
-  try {
-    const r = await api('/api/miniapp/farm/profiles', { method: 'POST', body: JSON.stringify(body) });
-    FARM_PROFILE_EDIT = null;
-    toast('Профиль сохранён');
-    farmRender();
-    return r;
-  } catch (e) { toast(errRu(e, 'Не сохранено')); }
-}
-
-async function farmDeleteProfile(id) {
-  if (!await askConfirm('Удалить профиль? Ресурсы останутся, но перейдут на средний пресет без заготовок.')) return;
-  try { await api('/api/miniapp/farm/profiles/' + id, { method: 'DELETE' }); farmRender(); }
-  catch (e) { toast(errRu(e, 'Не удалено')); }
-}
