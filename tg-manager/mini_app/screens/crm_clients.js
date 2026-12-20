@@ -662,13 +662,14 @@ function crmAct(op, a, b) {
   const nextActive = (state, scope, nav) => visible(state) && nav===STACK_REV &&
     STACK.at(-1)==='s-crm-client' && accepted(scope);
 
-  // Что подсказка прочитала: переписку основного аккаунта (Хранилище) и ботов.
-  // Ноль — честно сказать, что судили только по карточке.
+  // Что подсказка прочитала, по источникам: основной аккаунт (Хранилище),
+  // аккаунты флота (с «Столом лидов») и боты. Ноль — честно сказать, что
+  // судили только по карточке.
   function nextReadLine(r) {
-    const main = Number(r.vault || 0), bots = Number(r.bot || 0) + Number(r.relay || 0);
-    if (!main && !bots) return 'Переписки с основным аккаунтом не нашёл: подсказка только по карточке. Проверьте, что Хранилище подключено.';
-    return 'Прочитано сообщений: ' + (main ? 'основной аккаунт — ' + num(main) : '') +
-      (main && bots ? ', ' : '') + (bots ? 'боты — ' + num(bots) : '');
+    const main = Number(r.vault || 0), fleet = Number(r.fleet || 0) + Number(r.desk || 0),
+      bots = Number(r.bot || 0) + Number(r.relay || 0);
+    if (!main && !fleet && !bots) return 'Переписки с клиентом не нашёл: подсказка только по карточке. Проверьте, что Хранилище подключено.';
+    return 'Прочитано сообщений: основной аккаунт — ' + num(main) + ', флот — ' + num(fleet) + ', боты — ' + num(bots);
   }
 
   async function next(btn, fresh) {
