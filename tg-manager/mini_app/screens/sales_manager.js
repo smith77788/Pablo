@@ -139,6 +139,10 @@ const SP_FORM = [
   { k: 'followup_delay_min', label: 'Через сколько минут писать', type: 'number', ph: '60' },
   { k: 'followup_message', label: 'Текст дожима', type: 'textarea',
     ph: 'Всё ещё актуально? Помочь с выбором? 🙂' },
+  { k: 'repeat_enabled', label: 'Напоминать о повторном заказе (тем, кто уже покупал)', type: 'bool' },
+  { k: 'repeat_after_days', label: 'Через сколько дней после выполненного заказа', type: 'number', ph: '14' },
+  { k: 'repeat_message', label: 'Текст напоминания ({имя} — имя клиента)', type: 'textarea',
+    ph: 'Здравствуйте, {имя}! Пора повторить заказ? Соберу всё как в прошлый раз.' },
 
   { sec: '🛡 Безопасность' },
   { k: 'rate_limit_per_min', label: 'Лимит сообщений в минуту от клиента (0 = выкл)', type: 'number', ph: '20' },
@@ -394,6 +398,8 @@ function _spRenderForm(persona, products) {
     const at = SP_FORM.findIndex(f => f.k === 'discount_max_percent') + 1;
     SP_FORM.splice(at || SP_FORM.length, 0, {k: 'blind_price_enabled', type: 'bool',
       label: 'Тайная цена: клиент может назвать свою цену (минимум — прайс минус макс. скидка)'});
+    SP_FORM.splice(SP_FORM.findIndex(f => f.k === 'blind_price_enabled') + 1, 0, {k: 'pact_autopropose_enabled', type: 'bool',
+      label: 'Договорённости сам: бот присылает клиенту условия на подтверждение, если цена не ниже минимума'});
   }
   let h = '';
   // Быстрый запуск точки (services/sales_setup.py): готовность и короткие пути.

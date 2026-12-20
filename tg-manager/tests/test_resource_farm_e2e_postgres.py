@@ -88,7 +88,7 @@ def stand(pool, monkeypatch):
         if s.create_mode == "fail":
             return {"error": "Telegram отказал"}
         s.next_id += 1
-        s.created.append({"acc": acc_id, "title": title, "id": s.next_id})
+        s.created.append({"acc": acc_id, "title": title, "id": s.next_id, "about": about})
         return {"channel_id": s.next_id, "access_hash": 111, "title": title,
                 "username": "", "type": "group" if megagroup else "channel", "invite_link": ""}
 
@@ -237,6 +237,57 @@ async def _op(pool, op_type, params):
 
 
 # ── Создание: круг по аккаунтам и кулдауны ───────────────────────────────────
+
+@pytest.mark.parametrize("kind,reviewed", [("channel", True), ("group", True), ("bot", True), ("bot", False)])
+def test_confirmed_one_resource_keeps_exact_name_and_legacy_is_unchanged(pool, stand, monkeypatch, kind, reviewed):
+    from services.resource_farm_ops import exec_create
+
+    from services import resource_farm_tg
+    calls, profile_calls = [], []
+
+    async def setup(_token, **kwargs):
+        profile_calls.append(kwargs)
+        return []
+
+    monkeypatch.setattr(resource_farm_tg, "bot_setup", setup)
+
+    async def generator(topic, *args, **kwargs):
+        calls.append(topic)
+        assert not reviewed, "single confirmed title must not be sent to AI"
+        return [("Старый вариант", "")]
+
+    monkeypatch.setattr(rf, "gen_titles", generator)
+    async def _go():
+        accs = await _accounts(pool, 1)
+        pid = await pool.fetchval(
+            "INSERT INTO farm_profiles(owner_id,name,topic) VALUES($1,'fixture','Другая тема') RETURNING id", OWNER)
+        jid = await pool.fetchval(
+            """INSERT INTO farm_create_jobs(owner_id,kind,requested,account_ids,concurrency,title_base,profile_id)
+               VALUES($1,$2,1,$3::bigint[],1,'  Точный заголовок  ',$4) RETURNING id""", OWNER, kind, accs, pid)
+        about = "Точный текст описания"
+        short = "Краткое описание"
+        await pool.execute("UPDATE farm_create_jobs SET review_id=$3, resource_description=$4, "
+                           "resource_short_info=$5 WHERE id=$1 AND owner_id=$2", jid, OWNER,
+                           "fixture-reviewed" if reviewed else None, about, short if kind == "bot" else None)
+        op = await _op(pool, "farm_create", {"job_id": jid})
+        result = await exec_create(pool, None, op, OWNER, {"job_id": jid})
+        expected = "Точный заголовок" if reviewed else "Старый вариант"
+        assert result["created"] == 1 and len(stand.created) == 1
+        assert stand.created[0]["title"] == expected
+        assert calls == ([] if reviewed else ["Другая тема"])
+        row = await pool.fetchrow("SELECT title,about,bot_username FROM farm_resources WHERE job_id=$1", jid)
+        assert row["title"] == expected
+        assert row["about"] == (about if reviewed else "")
+        if kind != "bot":
+            assert stand.created[0]["about"] == about
+        if kind == "bot":
+            assert profile_calls[0]["description"] == (about if reviewed else expected)
+            assert profile_calls[0]["short"] == (short if reviewed else expected)
+            assert row["bot_username"].endswith("bot")
+            assert ("_" in row["bot_username"]) is not reviewed
+
+    _run(_go())
+
 
 def test_creation_goes_round_the_fleet_one_resource_per_account(pool, stand):
     """Указание владельца: по одному с каждого аккаунта, по очереди.

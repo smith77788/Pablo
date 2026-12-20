@@ -204,6 +204,7 @@ GET /api/miniapp/channel_factory/recent
 GET /api/miniapp/channel_rankings
 GET /api/miniapp/channels
 GET /api/miniapp/channels/autoposts
+GET /api/miniapp/channels/export
 GET /api/miniapp/channels/removed
 GET /api/miniapp/channels/scheduled_posts
 GET /api/miniapp/chatlist_folders
@@ -694,6 +695,7 @@ HEAD /api/miniapp/channel_factory/recent
 HEAD /api/miniapp/channel_rankings
 HEAD /api/miniapp/channels
 HEAD /api/miniapp/channels/autoposts
+HEAD /api/miniapp/channels/export
 HEAD /api/miniapp/channels/removed
 HEAD /api/miniapp/channels/scheduled_posts
 HEAD /api/miniapp/chatlist_folders
@@ -1298,6 +1300,8 @@ POST /api/miniapp/experiment/{exp_id}/winner
 POST /api/miniapp/factory/name_preview
 POST /api/miniapp/farm/confirm
 POST /api/miniapp/farm/jobs
+POST /api/miniapp/farm/jobs/preview
+POST /api/miniapp/farm/jobs/receipt
 POST /api/miniapp/farm/jobs/{jid}/status
 POST /api/miniapp/farm/orders
 POST /api/miniapp/farm/orders/{oid}/status
@@ -1580,6 +1584,7 @@ POST /api/miniapp/uch/contacts/{contact_id}/crm
 POST /api/miniapp/uch/contacts/{contact_id}/crm/activity
 POST /api/miniapp/uch/contacts/{contact_id}/crm/next-step
 POST /api/miniapp/uch/contacts/{contact_id}/crm/next-step/used
+POST /api/miniapp/uch/contacts/{contact_id}/crm/pacts/{pact_id}
 POST /api/miniapp/uch/contacts/{contact_id}/crm/promises
 POST /api/miniapp/uch/contacts/{contact_id}/crm/promises/scan
 POST /api/miniapp/uch/contacts/{contact_id}/crm/reminder

@@ -357,27 +357,35 @@ async function loadAccounts() {
   fsLoadCareful();
   const list = _accLoadFirst();
   loadAccSurvival();
-  // Превью на вкладке аккаунтов показывает ТРИ канала. Раньше оно тянуло срез в
-  // 500 строк и затирало им CUR_CHANNELS — тот самый список, который экран
-  // каналов подгрузил постранично. После переключения вкладок «Выбрать все» на
-  // экране каналов работал уже по другому набору, чем тот, что видел
-  // пользователь. Теперь превью берёт ровно столько, сколько показывает, и
-  // только ДОПОЛНЯЕТ кэш, никогда его не укорачивая.
-  api('/api/miniapp/channels?limit=20&offset=0').then(cd => {
-    const list = cd.channels||[];
-    const chScreenOpen = (typeof STACK !== 'undefined' && STACK.indexOf('s-channels') !== -1);
-    if (!chScreenOpen) {
-      const known = new Set(CUR_CHANNELS.map(c=>String(c.channel_id)));
-      list.forEach(c => { if (!known.has(String(c.channel_id))) CUR_CHANNELS.push(c); });
-    }
-    // Истинное число каналов из cd.total (список ограничен) — иначе подпись врала
-    const chN = (cd.total!=null?cd.total:list.length);
-    txt('m-ch-cnt', chN+' '+plural(chN, 'канал', 'канала', 'каналов'));
-    renderChPreview(list, cd.total);
-  }).catch(() => {
-    txt('chPreview', '');
-  });
+  void loadAccChPreview();
   await list;
+}
+
+// A preview never changes the catalogue used by channel selection.
+async function loadAccChPreview() {
+  const box=document.getElementById('chPreview'), scope=_editorAuth();
+  if(!box||CUR!=='accounts'||STACK.length||!_accAvatarScopeCurrent(scope)) return;
+  const count = n => txt('m-ch-cnt', n === undefined ? '' : n + ' ' + plural(n, 'канал', 'канала', 'каналов'));
+  const clear=globalThis._resetAccChPreview=()=>{
+    globalThis._resetAccChPreview=null;
+    box.replaceChildren();
+    count();
+  };
+  const editorActive=()=>globalThis._resetAccChPreview===clear && box.isConnected &&
+    CUR==='accounts'&&_accAvatarScopeCurrent(scope);
+  const active=()=>editorActive()&&!STACK.length;
+  box.textContent='Загрузка каналов…';
+  count();
+  try {
+    const cd=await api('/api/miniapp/channels?limit=20&offset=0',{editorScope:scope,editorActive});
+    if(!editorActive()) return;
+    const list=cd.channels, n=cd.total??list?.length;
+    if(!Array.isArray(list)||!Number.isSafeInteger(n)||n<list.length) throw Error();
+    renderChPreview(list,n,active);
+    count(n);
+  } catch (_) {
+    if(editorActive()) box.textContent='Не удалось загрузить каналы.';
+  }
 }
 
 // Перезагрузить срез с сервера (offset=0), не смешивая старый фильтр с новым.
@@ -488,6 +496,7 @@ function _accAvatarScopeCurrent(scope) {
   return !!scope?.proof && !!TK && scope.proof === _deviceProof && scope === _editorAuth();
 }
 function _pruneAccAvatarPaint() {
+  if (globalThis._resetAccSurvival||globalThis._resetAccChPreview) _editorAuth();
   for (const [node, record] of _accAvatarPaint) {
     if (node.isConnected && _accAvatarScopeCurrent(record.scope) && _accAvatarPaint.size <= 64) continue;
     if (node.isConnected && node.contains(record.img)) node.replaceChildren(...record.fallback);
@@ -773,6 +782,7 @@ async function openAccount(accId) {
   txt('acd-name', 'Аккаунт');
   txt('acd-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   push('s-accdetail');
+  const cardDepth = STACK.length;
   if (!active()) { retire(); return; }
   if (!valid) {
     txt('acd-body', invalidResourceNotice('Не удалось определить аккаунт. Откройте карточку из списка.'));
@@ -811,7 +821,11 @@ async function openAccount(accId) {
       };
     }
     resourceMenu(d.account);
-    loadAccBanRisk(id, active, session);
+    // The confirmed card remains mounted below its child screens. Only this
+    // read can finish while covered; writes still require the visible card.
+    const retained = () => seq === _accCardSequence &&
+      STACK[cardDepth-1] === 's-accdetail' && authority();
+    loadAccBanRisk(id, retained, session);
     const photo = document.querySelector('#acd-body .profile-ava');
     _pruneAccAvatarPaint();
     if (photo && d.avatar_eligible === true) {
@@ -1100,7 +1114,7 @@ function accRu(v) {
           // cooldown и no_session возвращает check_account_status_full, а в
           // этой таблице их не было — на экране диагностики они уезжали
           // владельцу английским ключом как есть.
-          cooldown:'⏸ Отдыхает после лимита', no_session:'🔌 Нет сессии',
+          cooldown:'⏸ На паузе', no_session:'🔌 Нет сессии',
           frozen:'🧊 Заморожен', unknown:'— Неизвестно'}[String(v||'').toLowerCase()] || (v || '—');
 }
 
@@ -1109,18 +1123,27 @@ function accRu(v) {
 // второстепенна: любая ошибка просто прячет её, список аккаунтов не трогает.
 // «Скрыть замечание» выживаемости: до ухудшения уровня.
 function accSurvivalHide(rank) {
+  if (!_accAvatarScopeCurrent(_editorAuth())) return;
   if (typeof quietAck === 'function') quietAck('survival', rank);
   loadAccSurvival();
 }
 
 async function loadAccSurvival() {
-  const box = document.getElementById('accSurvival');
-  if (!box) return;
+  const box = document.getElementById('accSurvival'), scope = _editorAuth();
+  if (!box || !_accAvatarScopeCurrent(scope)) return;
+  const retire = globalThis._resetAccSurvival = () => {
+    globalThis._resetAccSurvival = null;
+    box.replaceChildren();
+    box.style.display = 'none';
+  };
+  const editorActive = () => box.isConnected && _accAvatarScopeCurrent(scope) &&
+    globalThis._resetAccSurvival === retire;
   try {
-    const d = await api('/api/miniapp/accounts/survival');
+    const d = await api('/api/miniapp/accounts/survival', {editorScope:scope,editorActive});
+    if (!editorActive()) return;
     box.innerHTML = renderAccSurvival(d);
     box.style.display = box.innerHTML ? '' : 'none';
-  } catch(e) { box.style.display = 'none'; }
+  } catch(e) { if (editorActive()) retire(); }
 }
 
 // Карточка свёрнута в одну строку: процент и короткий вердикт. Подробности —

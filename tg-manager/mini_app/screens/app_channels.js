@@ -135,7 +135,7 @@ function openChMass(op) {
   CHM_OP = op;
   CHM_TARGETS = [...CH_SEL];
   const cfg = {
-    post:{t:'📤 Пост в каналы', h:`Текст будет опубликован в ${CH_SEL.size} каналах. Спинтакс {A|B} — свой вариант на канал (меньше палева).`, ph:'Текст поста… Спинтакс: {Привет|Здравствуйте}!'},
+    post:{t:'📤 Пост в каналы', h:`Текст будет опубликован в ${CH_SEL.size} каналах. Разметка: **жирный** __курсив__ ~~зачёркнутый~~ ||спойлер|| \`код\` [подпись](https://ссылка), строка с «> » — цитата. Спинтакс {A|B} — свой вариант на канал (меньше палева).`, ph:'Текст поста… **важное**, [ссылка](https://t.me/...), спинтакс {Привет|Здравствуйте}!'},
     title:{t:'📛 Новое название', h:`Название изменится в ${CH_SEL.size} каналах.`, ph:'Новое название…'},
     about:{t:'✏️ Новое описание', h:`Описание изменится в ${CH_SEL.size} каналах.`, ph:'Новое описание…'},
     username:{t:'🔗 Новый username', h:'Без @. Применяется по одному каналу (username уникален).', ph:'newusername'},
@@ -211,6 +211,7 @@ async function openChannel(chId) {
   txt('chd-name', esc(name));
   txt('chd-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   push('s-chdetail');
+  const cardDepth = STACK.length;
   if (!validId) {
     txt('chd-body', invalidResourceNotice('Не удалось определить точный ID. Откройте карточку из списка.'));
     return;
@@ -232,7 +233,7 @@ async function openChannel(chId) {
     txt('chd-body', html);
     resourceMenu(returned);
     loadChAutoposts(expected, 'chdAutoposts', {session,matches,active});  // screens/channel_manage.js
-    bindChNames(expected, matches, active);
+    bindChNames(expected, matches, active, session, cardDepth);
   } catch(e) {
     if (!visible()) return;
     if (!matches()) {
@@ -252,12 +253,14 @@ async function openChannel(chId) {
 // узнать, как каналы назывались до него.
 // Состояние живёт у конкретного DOM-элемента: ни переход на другой ресурс,
 // ни поздний ответ, ни открытое окно подтверждения не меняют цель запроса.
-function bindChNames(chId, matches, isVisible) {
+function bindChNames(chId, matches, isVisible, session, cardDepth) {
   const box = document.getElementById('chdNames');
   if (!box) return;
   const fold = box.closest('details');
   if (!fold) return;
-  const state = {chId, box, isCurrent: () => box.isConnected && matches(), isVisible,
+  const isCurrent = () => box.isConnected && matches();
+  const canRead = () => STACK[cardDepth-1] === 's-chdetail' && isCurrent();
+  const state = {chId, box, isCurrent, isVisible, session, canRead,
     rows: [], offset: 0, total: null, pending: false, attempted: false, error: ''};
   const loadWhenOpen = () => {
     if (fold.open && !state.attempted) loadChNames(state);
@@ -267,14 +270,15 @@ function bindChNames(chId, matches, isVisible) {
 }
 
 async function loadChNames(state) {
-  if (state.pending || !state.isCurrent() || !state.isVisible()) return;
+  if (state.pending || !state.canRead() || !state.isVisible()) return;
   state.pending = true;
   state.attempted = true;
   state.error = '';
   _chNamesRender(state);
   try {
-    const d = await api(`/api/miniapp/channel/${encodeURIComponent(state.chId)}/identity_history?offset=${state.offset}`);
-    if (!state.isCurrent()) return;
+    const d = await api(`/api/miniapp/channel/${encodeURIComponent(state.chId)}/identity_history?offset=${state.offset}`,
+      {editorScope:state.session, editorActive:state.canRead});
+    if (!state.canRead()) return;
     if (!Array.isArray(d) && !Array.isArray(d?.items)) {
       throw new Error('Некорректный ответ сервера');
     }
@@ -289,10 +293,10 @@ async function loadChNames(state) {
     state.offset += page.length;
     state.total = page.length ? totalOf(d, state.rows) : state.offset;
   } catch (e) {
-    if (state.isCurrent()) state.error = errRu(e, 'Не удалось загрузить историю');
+    if (state.canRead()) state.error = errRu(e, 'Не удалось загрузить историю');
   } finally {
     state.pending = false;
-    if (state.isCurrent()) _chNamesRender(state);
+    if (state.canRead()) _chNamesRender(state);
   }
 }
 
