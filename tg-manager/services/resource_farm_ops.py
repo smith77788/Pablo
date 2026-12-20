@@ -294,6 +294,7 @@ async def exec_create(pool, bot, op_id: int, owner_id: int, params: dict) -> dic
     worker_n = max(1, min(int(job["concurrency"] or 1), len(accs)))
     busy: set[int] = set()
     acc_fail: dict[int, int] = {}
+    lease_denied: set[int] = set()
 
     async def pick() -> tuple[Optional[dict], Optional[float]]:
         """Аккаунт, чья очередь подошла раньше всех (по кругу); иначе — сколько ждать."""
@@ -343,7 +344,7 @@ async def exec_create(pool, bot, op_id: int, owner_id: int, params: dict) -> dic
             acc, wait = await pick()
             if acc is None:
                 if wait is None:
-                    stop["reason"] = stop["reason"] or "no_accounts"
+                    stop["reason"] = stop["reason"] or ("lease_denied" if lease_denied else "no_accounts")
                     return
                 if wait > _MAX_IDLE_WAIT_S:
                     stop["reason"] = stop["reason"] or "all_cooling"
@@ -356,10 +357,35 @@ async def exec_create(pool, bot, op_id: int, owner_id: int, params: dict) -> dic
                 if not await try_claim_account(aid):
                     # Аккаунт занят другой операцией — круг идёт к следующему.
                     acc_fail[aid] = acc_fail.get(aid, 0) + 1
+                    lease_denied.add(aid)
                     continue
                 try:
                     if not titles:
                         titles = await rf.gen_titles(topic, 30, job["title_base"], owner_id=owner_id, kind=kind)
+                    # A claim can wait for background warmup. Neither the local
+                    # cancel cache nor the earlier job snapshot authorizes a send now.
+                    try:
+                        admission = await pool.fetchrow(
+                            """SELECT q.status AS op_status, j.status AS job_status
+                               FROM operation_queue q
+                               JOIN farm_create_jobs j ON j.owner_id=q.owner_id AND j.id=$3
+                               WHERE q.id=$1 AND q.owner_id=$2 AND q.op_type='farm_create'
+                               AND q.params->>'job_id'=$4""",
+                            op_id, owner_id, job_id, str(job_id))
+                    except Exception as exc:
+                        log.warning("farm_create op=%s admission unavailable (%s)", op_id, type(exc).__name__)
+                        stop["reason"] = "admission_unknown"
+                        return
+                    if admission is None:
+                        stop["reason"] = "admission_unknown"
+                        return
+                    if admission["op_status"] in ("cancelled", "cancelling"):
+                        stop["reason"] = "cancelled"
+                        return
+                    if admission["op_status"] != "running" or admission["job_status"] != "active":
+                        stop["reason"] = "job_stopped"
+                        return
+                    lease_denied.discard(aid)
                     title, about = titles.pop()
                     out = await create_one(acc, title, about)
                 finally:
@@ -409,14 +435,19 @@ async def exec_create(pool, bot, op_id: int, owner_id: int, params: dict) -> dic
         "cancelled": "остановлено владельцем",
         "budget": "прогон завершён по времени — продолжу следующим",
         "all_cooling": "все аккаунты на паузе Telegram — продолжу, когда освободятся",
-        "no_accounts": "у аккаунтов исчерпан суточный предел — продолжу завтра",
+        "no_accounts": "нет подходящих аккаунтов для продолжения прогона",
+        "lease_denied": "доступ к аккаунтам не подтверждён — запросы с недоступных аккаунтов не отправлены",
+        "job_stopped": "задание или операция больше не активны — новые запросы не отправлены",
+        "admission_unknown": "состояние задания не удалось проверить — новые запросы не отправлены",
     }.get(stop["reason"], "")
     summary = f"Создано: {created}, ошибок: {failed}, осталось по заданию: {max(0, left)}"
     if why:
         summary += f" ({why})"
     # Плановый прогон отчитывается владельцу, только если что-то создал или
     # споткнулся; «создано: 0, ошибок: 0» каждые 5 минут — это шум.
-    return {"status": "cancelled" if stop["reason"] == "cancelled" else "done",
+    status = ("cancelled" if stop["reason"] == "cancelled" else "partial"
+              if stop["reason"] in {"lease_denied", "job_stopped", "admission_unknown"} else "done")
+    return {"status": status,
             "ok": created, "created": created, "failed": failed, "summary": summary,
             "notify_owner": bool(created or failed)}
 

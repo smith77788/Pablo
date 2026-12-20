@@ -742,3 +742,45 @@ def test_the_creator_leaves_only_after_the_owner_confirms_receipt(pool, stand):
             "SELECT creator_left FROM farm_resources WHERE owner_id=$1", OWNER) is True
         assert await pool.fetchval("SELECT status FROM farm_orders WHERE id=$1", oid) == "done"
     _run(_go())
+
+
+@pytest.mark.parametrize("state", ["claim_refused", "job_paused", "op_cancelled"])
+def test_creation_does_not_mutate_after_account_admission_is_lost(pool, stand, monkeypatch, state):
+    from services import op_worker
+    from services.resource_farm_ops import exec_create
+
+    async def _go():
+        ids = await _accounts(pool, 1)
+        jid = await pool.fetchval(
+            "INSERT INTO farm_create_jobs(owner_id,kind,requested,account_ids,concurrency) "
+            "VALUES($1,'channel',1,$2::bigint[],1) RETURNING id", OWNER, ids)
+        op = await _op(pool, "farm_create", {"job_id": jid})
+        released = []
+
+        async def claim(aid):
+            assert aid == ids[0]
+            if state == "claim_refused":
+                return False
+            if state == "job_paused":
+                await pool.execute("UPDATE farm_create_jobs SET status='paused' WHERE id=$1", jid)
+            else:
+                await pool.execute("UPDATE operation_queue SET status='cancelled' WHERE id=$1", op)
+            return True
+
+        async def release(accounts):
+            released.extend(accounts)
+
+        monkeypatch.setattr(op_worker, "try_claim_account", claim)
+        monkeypatch.setattr(op_worker, "release_accounts", release)
+        res = await exec_create(pool, None, op, OWNER, {"job_id": jid})
+        assert not stand.created
+        assert await pool.fetchval("SELECT count(*) FROM farm_resources WHERE job_id=$1", jid) == 0
+        if state == "claim_refused":
+            assert "доступ к аккаунтам не подтверждён" in res["summary"]
+            assert "суточный предел" not in res["summary"]
+            assert not released
+        else:
+            assert res["status"] == ("partial" if state == "job_paused" else "cancelled")
+            assert released == ids
+
+    _run(_go())
