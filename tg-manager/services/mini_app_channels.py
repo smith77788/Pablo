@@ -62,13 +62,44 @@ async def _telegram_channel_thumbnail(token: str, peer: int) -> bytes | None:
         return await _telegram_thumbnail_file(session, token, file_id)
 
 
+# Предохранитель выгрузки, как у истории операций: файл больше этого не
+# собираем в памяти, а об обрезке пишем последней строкой самого файла.
+_EXPORT_CAP = 50_000
+_TG_PEER_MARK = 10**12
+
+
+def _export_link(row: dict) -> dict:
+    """Ссылка на канал по данным базы — без запроса в Telegram.
+
+    `username` хранится без «@», но старые строки попадаются и с ним, и с
+    готовым `t.me/…`: режем всё это, иначе в файле окажется `t.me/@имя`.
+    Номер приватного канала лежит то в «голом» виде, то как peer `-100…`;
+    для `t.me/c/` нужен голый. У обычной (не супер) группы такой ссылки нет.
+    """
+    name = str(row.get("username") or "").strip()
+    name = re.sub(r"^(https?://)?(t\.me/|telegram\.me/)?@?", "", name, flags=re.I).strip("/")
+    if name and re.fullmatch(r"[A-Za-z0-9_]{4,32}", name):
+        return {"link": f"https://t.me/{name}", "note": ""}
+    try:
+        cid = int(row.get("channel_id") or 0)
+    except (TypeError, ValueError):
+        cid = 0
+    if row.get("type") in ("group", "chat"):
+        return {"link": "", "note": "приватная группа — ссылка-приглашение не сохранена"}
+    internal = -cid - _TG_PEER_MARK if cid < -_TG_PEER_MARK else cid
+    if internal > 0:
+        return {"link": f"https://t.me/c/{internal}",
+                "note": "приватный — ссылка открывается только участникам"}
+    return {"link": "", "note": "ссылка неизвестна"}
+
+
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты каналов и групп на приложении мини-аппа."""
     from services import operation_bus as _obus
     from services import postbot as _postbot
     from services.mini_app_api import (
         _CHANNEL_IS_GROUP_SQL, _CHANNELS_ONE_ROW_SQL, _INTERNAL_ERROR,
-        _cached_user, _channel_filter_sql, _err, _get_uid, _json_resp,
+        _cached_user, _channel_filter_sql, _csv_resp, _err, _get_uid, _json_resp,
         _list_limit, _list_offset, _page_meta,
         _safe_count, _safe_fetch, _safe_fetchrow, channel_edit_worker_op, log,
         _CHANNEL_IRREVERSIBLE_OPS, CHANNEL_CONFIRM_WORD, channel_clear_limit,
@@ -177,6 +208,65 @@ def setup_routes(app: web.Application, pool) -> None:
         return _json_resp({"channels": rows, "total": int(total or 0),
                            "resource_menu": True, "blocks": blocks,
                            "counts": counts, "offset": offset, "limit": limit})
+
+    async def channels_export(request: web.Request) -> web.Response:
+        """Выгрузка СВОИХ каналов и ссылок на них: CSV-файл или список ссылок.
+
+        «Свои» — где аккаунт владельца создатель или администратор (`role=owner`
+        сужает до одних созданных). Чужие каналы, где аккаунт только подписчик,
+        в выгрузку не попадают: файл несут наружу как список своей сети.
+        Ссылку строим из того, что уже лежит в базе, без похода в Telegram:
+        публичный — `t.me/имя`, приватный — `t.me/c/номер` (открывается только
+        участникам, об этом пишем в колонке «Примечание», а не молчим).
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        q = request.rel_url.query
+        kind = q.get("kind") if q.get("kind") in ("channel", "group", "all") else "channel"
+        owner_only = q.get("role") == "owner"
+        cond, extra = _channel_filter_sql(None if kind == "all" else kind,
+                                          "mine" if owner_only else None, None,
+                                          next_param=3)
+        if not owner_only:
+            cond += " AND (is_creator IS TRUE OR is_admin IS TRUE)"
+        cap = _EXPORT_CAP
+        rows = await _safe_fetch(pool,
+            f"""WITH visible AS ({_CHANNELS_ONE_ROW_SQL})
+               SELECT channel_id, username, title, member_count, type,
+                      is_creator, is_admin, tg_blocked_at
+                 FROM visible
+                WHERE TRUE{cond}
+                ORDER BY lower(COALESCE(title, '')), channel_id
+                LIMIT $2""", uid, cap + 1, *extra)
+        rows = [dict(r) for r in (rows or [])]
+        truncated = len(rows) > cap
+        rows = rows[:cap]
+        items = [{**_export_link(r),
+                  "title": r.get("title") or "",
+                  "kind": "group" if r.get("type") in ("supergroup", "group", "chat") else "channel",
+                  "role": "owner" if r.get("is_creator") else "admin",
+                  "username": r.get("username") or "",
+                  "members": int(r.get("member_count") or 0),
+                  "channel_id": str(r.get("channel_id")),
+                  "blocked": bool(r.get("tg_blocked_at"))}
+                 for r in rows]
+        if q.get("format") == "json":
+            return _json_resp({"items": items, "total": len(items), "truncated": truncated})
+        header = ["Название", "Тип", "Роль", "Ссылка", "Имя (@)", "Участников", "ID", "Примечание"]
+        data = []
+        for it in items:
+            note = [it["note"]] if it["note"] else []
+            if it["blocked"]:
+                note.append("заблокирован Telegram")
+            data.append([it["title"], "Группа" if it["kind"] == "group" else "Канал",
+                         "Владелец" if it["role"] == "owner" else "Администратор",
+                         it["link"], ("@" + it["username"]) if it["username"] else "",
+                         it["members"], it["channel_id"], "; ".join(note)])
+        if truncated:
+            data.append(["", "", f"Выгрузка неполная: показаны первые {cap} строк."]
+                        + [""] * (len(header) - 3))
+        return _csv_resp("my_channels.csv", header, data)
 
     async def post_to_channel(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1800,6 +1890,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/channels/bulk_join", channels_bulk_join)
     app.router.add_post("/api/miniapp/channels/bulk_leave", channels_bulk_leave)
     app.router.add_get("/api/miniapp/channels", channels)
+    app.router.add_get("/api/miniapp/channels/export", channels_export)
     app.router.add_get("/api/miniapp/channel/{ch_id}", channel_detail)
     app.router.add_get("/api/miniapp/channel/{ch_id}/avatar", channel_avatar)
     app.router.add_post("/api/miniapp/channel/{ch_id}/post", post_to_channel)
