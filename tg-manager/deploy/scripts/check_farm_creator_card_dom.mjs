@@ -17,7 +17,7 @@ before(async()=>{
   browser=await (await chromiumOf()).launch(LAUNCH);
 });
 after(async()=>{await browser?.close();if(temp) fs.rmSync(temp,{recursive:true,force:true});});
-async function fixture(t,width,{hold=false,statuses=false,renew=false,paged=false,drift=false,holdExport=false,readPins=false,holdMore=false,holdFirst=false,catalogueDrift=null,jobReview=false}={}) {
+async function fixture(t,width,{hold=false,statuses=false,renew=false,paged=false,drift=false,holdExport=false,readPins=false,holdMore=false,holdFirst=false,catalogueDrift=null,jobReview=false,jobState=false}={}) {
   const p=await browser.newPage({viewport:{width,height:830},isMobile:true,hasTouch:true,serviceWorkers:'block'});
   t.after(()=>p.close());
   p.setDefaultTimeout(7000);
@@ -36,6 +36,15 @@ async function fixture(t,width,{hold=false,statuses=false,renew=false,paged=fals
     if(u.hostname!=='fixture.invalid') return r.abort();
     if(route==='/api/miniapp/auth') { authCalls++; return r.fulfill({json:{token:'offline-owner'}}); }
     if(route.startsWith('/api/miniapp/farm/'))gets.push(route);
+    if(jobState&&req.method()==='GET'&&route==='/api/miniapp/farm/jobs')
+      return r.fulfill({json:{items:[{id:48,kind:'channel',made:2,requested:6,daily_cap:10,concurrency:2,status:'active'}]}});
+    if(jobState&&route==='/api/miniapp/farm/jobs/48/status'){
+      writes.push(req.postDataJSON());
+      if(!pending.has('job-state'))return new Promise(resolve=>pending.set('job-state',{reply:async(status,json)=>{
+        await r.fulfill({status,json});resolve();
+      }}));
+      return r.fulfill({json:{ok:true}});
+    }
     if(jobReview&&route==='/api/miniapp/farm/meta'){
       return r.fulfill({json:{accounts:[{id:27,username:'review_fixture'}]}});
     }
@@ -762,3 +771,54 @@ for(const width of [320,390]) test(width+'px: Farm creation submits only an expl
   assert.equal(writes[0].confirmation,'fixture-proof');
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
 });
+
+for(const width of [320,390])for(const mode of ['late-consent','signed-owner-changed','late-reply','accepted','401','bad-receipt'])test(
+  width+'px: scoped Farm job controls '+mode,async t=>{
+    const {p,next,writes,authCalls}=await fixture(t,width,{jobState:true});
+    await p.evaluate(()=>openResourceFarm('create'));
+    const form=p.locator('#farm-c-base'), row=p.locator('#farm-body .row').filter({hasText:'#48'});
+    await form.fill('Не стирать мой черновик');
+    if(mode==='late-consent'||mode==='signed-owner-changed'){
+      await row.getByRole('button',{name:/^(✖️|Отменить задание)$/}).tap();
+      await p.waitForFunction(()=>typeof window.fixtureFarmConfirm==='function');
+      if (mode==='late-consent') await p.evaluate(()=>farmTab('res'));
+      else await p.evaluate(()=>{Telegram.WebApp.initData='new-farm-status-owner';});
+      await p.evaluate(()=>window.fixtureFarmConfirm(true));
+      await p.waitForTimeout(160);
+      assert.deepEqual(writes,[]);
+      return;
+    }
+    await row.getByRole('button',{name:/^(⏸|Поставить на паузу)$/}).tap();
+    const request=await next('job-state'), auth=authCalls();
+    await p.evaluate(()=>farmJobStatus(48,'cancelled'));
+    assert.equal(await row.getByRole('button',{name:/^(⏸|Поставить на паузу)$/}).isDisabled(),true);
+    if(mode==='late-reply'){
+      await p.evaluate(()=>farmTab('res'));
+      await p.evaluate(()=>farmTab('create'));
+      await form.fill('Новый экран');
+      const returned=p.waitForResponse(r=>r.url().endsWith('/jobs/48/status'));
+      await request.reply(200,{ok:true});
+      await returned;
+      await p.waitForTimeout(120);
+      assert.equal(await form.inputValue(),'Новый экран');
+      assert.match(await row.innerText(),/Идёт/);
+      return;
+    }
+    await form.fill('Введено пока менялся статус');
+    await request.reply(mode==='401'?401:200,{ok:mode==='accepted'});
+    if(mode==='accepted'){
+      await row.getByText(/На паузе/).waitFor();
+      assert.equal(await form.inputValue(),'Введено пока менялся статус');
+    }else{
+      await p.waitForTimeout(190);
+      assert.equal(authCalls(),auth);
+      assert.equal(await form.inputValue(),'Введено пока менялся статус');
+      assert.match(await row.innerText(),/Идёт[\s\S]*не подтверждено/);
+      assert.equal(await row.getByRole('button',{name:/^(⏸|Поставить на паузу)$/}).isDisabled(),true);
+      await row.getByRole('button',{name:'Проверить статус',exact:true}).tap();
+      await p.waitForFunction(()=>!document.querySelector('button[aria-label="Поставить на паузу"]')?.disabled);
+      assert.equal(await form.inputValue(),'Введено пока менялся статус');
+      assert.doesNotMatch(await row.innerText(),/не подтверждено/);
+    }
+    assert.deepEqual(writes,[{status:'paused'}]);
+  });

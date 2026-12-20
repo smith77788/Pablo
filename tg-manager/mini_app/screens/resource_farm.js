@@ -367,15 +367,12 @@ async function _farmCreate(editorScope,editorActive) {
     UI.button('Посмотреть план', 'farmCreateJob') + '<div id="farm-job-review"></div>');
   const items = jobs.items || [];
   h += UI.block('Задания', items.length ? items.map(j =>
-    '<div class="row"><div class="row-ico">' + (FARM_KIND_ICO[j.kind] || '•') + '</div><div class="row-body">' +
+    '<div class="row" id="farm-j-'+Number(j.id)+'" data-status="'+UI.esc(j.status)+'"><div class="row-ico">'+
+    (FARM_KIND_ICO[j.kind] || '•') + '</div><div class="row-body">' +
     '<div class="row-name">#' + j.id + ' · ' + UI.num(j.made) + ' из ' + UI.num(j.requested) + (j.failed ? ' · ошибок ' + UI.num(j.failed) : '') + '</div>' +
-    '<div class="row-val">' + UI.esc({ active: 'Идёт', paused: 'На паузе', done: 'Выполнено', cancelled: 'Отменено' }[j.status] || j.status) +
+    '<div class="row-val"><span aria-live="polite" tabindex="-1">' + UI.esc(_farmJobState(j.status)) + '</span>' +
     ' · до ' + UI.num(j.daily_cap) + ' в сутки на аккаунт · одновременно ' + UI.num(j.concurrency) + '</div>' +
-    '</div><div class="row-right">' +
-      (j.status === 'active' ? UI.button('⏸', 'farmJobStatus', j.id, 'paused') : '') +
-      (j.status === 'paused' ? UI.button('▶️', 'farmJobStatus', j.id, 'active') : '') +
-      (['active', 'paused'].includes(j.status) ? UI.button('✖️', 'farmJobStatus', j.id, 'cancelled') : '') +
-    '</div></div>').join('') : UI.empty('Заданий пока нет'));
+    '</div><div class="row-right">'+_farmJobControls(j.id,j.status)+'</div></div>').join('') : UI.empty('Заданий пока нет'));
   return h;
 }
 
@@ -462,14 +459,6 @@ async function farmConfirmJob() {
       toast(errRu(e, 'Запуск не подтверждён. Проверьте список заданий.'));
     }
   }
-}
-
-async function farmJobStatus(id, status) {
-  if (status === 'cancelled' && !await askConfirm('Отменить задание? Уже созданные ресурсы останутся на ферме.')) return;
-  try {
-    await api('/api/miniapp/farm/jobs/' + id + '/status', { method: 'POST', body: JSON.stringify({ status }) });
-    farmRender();
-  } catch (e) { toast(errRu(e, 'Не изменилось')); }
 }
 
 // ── Выдача ───────────────────────────────────────────────────────────────────
