@@ -90,10 +90,13 @@ def make_handlers(pool):
     whole = half + '\n    a, b = mod.make_handlers(pool)\n'
     assert not _factory_mounted(whole, set()), "имена не зарегистрированы"
     assert _factory_mounted(whole, {"a", "b"}) == {"get", "post"}
-    # И на живом слое: ровно две ручки CRM-уведомлений, не больше.
+    # И на живом слое: ровно две ручки CRM-уведомлений, не больше. Имена здесь
+    # НЕ «get/post»: фабрика возвращает уже говорящие `crm_alert_get` и
+    # `crm_alert_post`, и ровно их регистрирует вызывающий (14.12.2026 —
+    # проверка держала прежнюю форму имён и краснела на живом слое).
     src = _load_source()
     reg = set(re.findall(r"app\.router\.add_\w+\([^)]*?,\s*(\w+)\s*[,)]", src, re.S))
-    assert _factory_mounted(src, reg) == {"get", "post"}
+    assert _factory_mounted(src, reg) == {"crm_alert_get", "crm_alert_post"}
 
 
 def test_uch_bulk_handlers_specifically_registered():

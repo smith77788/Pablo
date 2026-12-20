@@ -81,7 +81,7 @@ from miniapp_source import api_files, miniapp_source  # noqa: E402
 # рост. В test_every_route_has_a_door этот случай разобран по сути: там
 # проверка склейки требует обоих признаков — склейки под префиксом и имени
 # ручки строковым литералом.
-CEILING = 5
+CEILING = 4
 
 _ROUTE = re.compile(
     r'app\.router\.add_(get|post|put|patch|delete)\(\s*"(/api/miniapp/[^"]+)"')

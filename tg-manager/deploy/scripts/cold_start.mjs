@@ -99,7 +99,11 @@ async function once(cpu) {
     // Главная готова: loadHome() получил и отрисовал показатели. Прежний
     // признак — строка «Показатели обновлены…» — убрали с экрана, и замер
     // с тех пор молча писал «null».
-    await page.waitForFunction(() => window.loadHome && window.loadHome.lastData,
+    // 14.12.2026: главная собирается из «Итогов» (screens/summary.js), и
+    // loadHome.lastData больше не ставится никем — признак снова молчал.
+    // Готовность теперь — данные Итогов получены и отрисованы.
+    await page.waitForFunction(() => (window.loadSummary && window.loadSummary.lastData)
+      || (window.loadHome && window.loadHome.lastData),
       null, { timeout: 60000, polling: 50 });
     homeMs = Date.now() - t0;
   } catch (_) { /* не дошли — так и запишем */ }

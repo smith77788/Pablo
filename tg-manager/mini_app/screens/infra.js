@@ -60,7 +60,7 @@ function infraAuditRowHtml(a) {
       </div></summary>${_infraAuditDetail(a)}</details>`;
 }
 function _infraAuditDetail(a) {
-  const line = (k, v) => v ? `<div style="font-size:12px;color:var(--hint);margin-top:4px"><b>${esc(k)}:</b> ${v}</div>` : '';
+  const line = (k, v) => v ? `<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:4px"><b>${esc(k)}:</b> ${v}</div>` : '';
   const btns = [];
   if (a.operation_id) btns.push(`<button class="mini-btn" onclick="openOpDetail(${Number(a.operation_id)})">📋 Операция #${Number(a.operation_id)}</button>`);
   if (a.account_id) btns.push(`<button class="mini-btn" onclick="openAccount(${Number(a.account_id)})">👤 Аккаунт</button>`);
@@ -236,11 +236,11 @@ async function infraPressure() {
   const bd = d.breakdown || {};
   let out = '<div class="card" style="padding:12px;margin:0 0 8px">'
     + '<div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px">'
-    + '<div style="font-size:26px;font-weight:700;color:' + col + '">' + num(score) + '<span style="font-size:14px;color:var(--hint)">/100</span></div>'
-    + '<div style="font-size:13px;color:' + col + '">' + esc((d.level_emoji || '') + ' ' + (d.level_label || '')) + '</div></div>'
+    + '<div style="font-size:26px;font-weight:700;color:' + col + '">' + num(score) + '<span style="font-size:var(--fs-base);color:var(--hint)">/100</span></div>'
+    + '<div style="font-size:var(--fs-md);color:' + col + '">' + esc((d.level_emoji || '') + ' ' + (d.level_label || '')) + '</div></div>'
     + '<div style="height:8px;border-radius:5px;background:var(--bg2);margin:8px 0 2px;overflow:hidden">'
     + '<div style="height:100%;width:' + Math.max(2, Math.min(100, score)) + '%;background:' + col + '"></div></div>'
-    + '<div style="font-size:12px;color:var(--hint)">' + esc(infraPressureHint(score)) + '</div></div>';
+    + '<div style="font-size:var(--fs-sm);color:var(--hint)">' + esc(infraPressureHint(score)) + '</div></div>';
   const comp = listOf(d, 'components');
   if (comp.length) {
     out += '<div class="lst">' + comp.map(c =>
@@ -763,7 +763,7 @@ function _topoRender() {
              style="display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:8px;background:var(--bg)">
           <span>${c.kind === 'group' ? '👥' : '📢'}</span>
           <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(_chName(c))}</span>
-          ${c.members != null ? `<span style="font-size:12px;color:var(--hint)">${num(c.members)}</span>` : ''}
+          ${c.members != null ? `<span style="font-size:var(--fs-sm);color:var(--hint)">${num(c.members)}</span>` : ''}
         </div>`).join('') + `</div>` : '';
     return `<div class="row" style="align-items:flex-start">
         <div class="row-ico tap" style="background:var(--bg-blue-16)" onclick="openAccount(${Number(a.acc_id)})" role="button" tabindex="0" title="Карточка аккаунта">📱</div>

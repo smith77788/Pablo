@@ -92,10 +92,10 @@ function claGroupHtml(g) {
   if ((s.replacements || []).length) adapt.push('замен: ' + num(s.replacements.length));
   if (s.langs === 'all') adapt.push('все языки'); else if ((s.langs || []).length) adapt.push('языки: ' + esc(s.langs.join(', ')));
   const btns = [];
-  if (first.op_id && first.settings) btns.push(`<button class="btn btn-s" style="padding:6px 12px;font-size:12px" onclick="claRepeat(${Number(first.op_id)})">🔁 Повторить</button>`);
+  if (first.op_id && first.settings) btns.push(`<button class="btn btn-s" style="padding:6px 12px;font-size:var(--fs-sm)" onclick="claRepeat(${Number(first.op_id)})">🔁 Повторить</button>`);
   // Кнопка называет, скольких ботов тронет: число откатываемых снимков сервер
   // считал и выбрасывал, оставляя экрану только флаг «откат возможен».
-  if (first.can_rollback) btns.push(`<button class="btn btn-d" style="padding:6px 12px;font-size:12px" onclick="claRollback(${Number(first.op_id)},${Number(first.rollback_open) || 0})">↩️ Вернуть как было${Number(first.rollback_open) ? ' (' + num(first.rollback_open) + ')' : ''}</button>`);
+  if (first.can_rollback) btns.push(`<button class="btn btn-d" style="padding:6px 12px;font-size:var(--fs-sm)" onclick="claRollback(${Number(first.op_id)},${Number(first.rollback_open) || 0})">↩️ Вернуть как было${Number(first.rollback_open) ? ' (' + num(first.rollback_open) + ')' : ''}</button>`);
   if (first.rolled_back) btns.push('<span class="badge b-gy">↩️ Откачено</span>');
   return `<div class="card" style="margin-bottom:10px">
     <div class="row-name">${esc(src)} → ${num(g.rows.length)} ${plural(g.rows.length, 'бот', 'бота', 'ботов')}</div>
@@ -115,11 +115,11 @@ function claRowHtml(r) {
       const body = c.result === 'same'
         ? `<span style="color:var(--hint)">${c.note ? esc(c.note) : 'уже было «' + esc(c.after) + '»'}</span>`
         : `«${esc(c.before)}» → «${esc(c.after)}»${c.truncated ? ' <span style="color:var(--orange)">(обрезано по лимиту Telegram)</span>' : ''}`;
-      return `<div style="font-size:12px;margin:3px 0">${mark} <b>${esc(c.label)}</b>: ${body}${c.reason ? `<div style="color:var(--red)">${esc(c.reason)}</div>` : ''}</div>`;
-    }).join('')}</div>` : (r.details ? `<div style="font-size:12px;color:var(--hint)">${esc(r.details)}</div>` : '');
+      return `<div style="font-size:var(--fs-sm);margin:3px 0">${mark} <b>${esc(c.label)}</b>: ${body}${c.reason ? `<div style="color:var(--red)">${esc(c.reason)}</div>` : ''}</div>`;
+    }).join('')}</div>` : (r.details ? `<div style="font-size:var(--fs-sm);color:var(--hint)">${esc(r.details)}</div>` : '');
   const tap = ch.length ? ` onclick="claToggleDet(${Number(r.id)})" role="button" tabindex="0" style="cursor:pointer"` : '';
   return `<div class="row"${tap}><div class="row-body">
-      <div class="row-name" style="font-size:13px">${esc(tgt)} <span class="badge ${cls}">${lbl}</span>${ch.length ? ' <span style="font-size:11px;color:var(--hint)">подробнее ▾</span>' : ''}</div>
+      <div class="row-name" style="font-size:var(--fs-md)">${esc(tgt)} <span class="badge ${cls}">${lbl}</span>${ch.length ? ' <span style="font-size:var(--fs-xs);color:var(--hint)">подробнее ▾</span>' : ''}</div>
       ${det}
     </div></div>`;
 }
@@ -231,10 +231,10 @@ function claRenderTargets() {
   const list = CLA.bots.filter(b => Number(b.bot_id) !== src)
     .filter(b => !q || (String(b.username || '') + ' ' + String(b.first_name || '')).toLowerCase().includes(q));
   txt('claTargets', list.length ? list.map(b => `
-    <label class="chk-row" style="display:flex;align-items:center;gap:8px;font-size:13px;padding:5px 0">
+    <label class="chk-row" style="display:flex;align-items:center;gap:8px;font-size:var(--fs-md);padding:5px 0">
       <input type="checkbox" ${CLA.targets.has(Number(b.bot_id)) ? 'checked' : ''} onchange="claToggleTarget(${Number(b.bot_id)}, this.checked)">
       <span>${esc(claBotLabel(b))}${b.username && b.first_name ? ` <span style="color:var(--hint)">${esc(b.first_name)}</span>` : ''}</span>
-    </label>`).join('') : '<div style="font-size:12px;color:var(--hint)">Среди ' + num(CLA.bots.length)
+    </label>`).join('') : '<div style="font-size:var(--fs-sm);color:var(--hint)">Среди ' + num(CLA.bots.length)
       + ' ' + plural(CLA.bots.length, 'бота', 'ботов', 'ботов') + ' совпадений нет</div>');
   claTargetCount();
 }
@@ -299,7 +299,7 @@ function claLangModeChanged() {
   box.style.display = 'flex';
   const have = (CLA.profile && CLA.profile.langs) || [];
   if (!have.length) {
-    box.innerHTML = '<span style="font-size:12px;color:var(--hint)">У образца нет переводов — будет перенесён только основной профиль.</span>';
+    box.innerHTML = '<span style="font-size:var(--fs-sm);color:var(--hint)">У образца нет переводов — будет перенесён только основной профиль.</span>';
     return;
   }
   box.innerHTML = have.map(l =>
@@ -311,7 +311,7 @@ function claToggleLang(code) {
 }
 
 function claPreviewStale() {
-  if (CLA.previewOk) txt('claPreview', '<div style="font-size:12px;color:var(--hint);margin-top:6px">Настройки изменились — нажмите «Что изменится», чтобы обновить предпросмотр.</div>');
+  if (CLA.previewOk) txt('claPreview', '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:6px">Настройки изменились — нажмите «Что изменится», чтобы обновить предпросмотр.</div>');
   CLA.previewOk = false;
 }
 
@@ -351,15 +351,15 @@ async function claPreview() {
     const changes = tg.reduce((a, t) => a + (t.counts.change || 0), 0);
     const head = `<div class="card" style="padding:10px;margin-top:8px">
       <div><b>${esc(d.source)} → ${num(d.total)} ${plural(d.total, 'бот', 'бота', 'ботов')}</b></div>
-      <div style="font-size:12px;color:var(--hint)">${esc(d.summary || '')}</div>
-      ${d.shown < d.total ? `<div style="font-size:12px;color:var(--hint)">Показаны первые ${num(d.shown)} — остальные пройдут по тем же правилам.</div>` : ''}
-      ${!changes ? '<div style="font-size:12px;color:var(--green)">У показанных ботов всё уже как у образца — менять нечего.</div>' : ''}
+      <div style="font-size:var(--fs-sm);color:var(--hint)">${esc(d.summary || '')}</div>
+      ${d.shown < d.total ? `<div style="font-size:var(--fs-sm);color:var(--hint)">Показаны первые ${num(d.shown)} — остальные пройдут по тем же правилам.</div>` : ''}
+      ${!changes ? '<div style="font-size:var(--fs-sm);color:var(--green)">У показанных ботов всё уже как у образца — менять нечего.</div>' : ''}
     </div>`;
     txt('claPreview', head + tg.map(t => `
       <div class="card" style="padding:10px;margin-top:6px">
-        <div class="row-name" style="font-size:13px">${esc(t.label)} · изменится ${num(t.counts.change)}${t.counts.same ? ', совпадает ' + num(t.counts.same) : ''}</div>
-        ${t.steps.filter(s => !s.same).map(s => `<div style="font-size:12px;margin:3px 0"><b>${esc(s.label)}</b>: «${esc(s.before)}» → «${esc(s.after)}»${s.truncated ? ' <span style="color:var(--orange)">(обрезано по лимиту Telegram)</span>' : ''}</div>`).join('')}
-        ${t.steps.filter(s => s.same && s.note).map(s => `<div style="font-size:12px;color:var(--hint)">${esc(s.label)}: ${esc(s.note)}</div>`).join('')}
+        <div class="row-name" style="font-size:var(--fs-md)">${esc(t.label)} · изменится ${num(t.counts.change)}${t.counts.same ? ', совпадает ' + num(t.counts.same) : ''}</div>
+        ${t.steps.filter(s => !s.same).map(s => `<div style="font-size:var(--fs-sm);margin:3px 0"><b>${esc(s.label)}</b>: «${esc(s.before)}» → «${esc(s.after)}»${s.truncated ? ' <span style="color:var(--orange)">(обрезано по лимиту Telegram)</span>' : ''}</div>`).join('')}
+        ${t.steps.filter(s => s.same && s.note).map(s => `<div style="font-size:var(--fs-sm);color:var(--hint)">${esc(s.label)}: ${esc(s.note)}</div>`).join('')}
       </div>`).join(''));
     CLA.previewOk = true;
   } catch (e) { txt('claPreview', errHtml(errRu(e, 'Предпросмотр не получился'), 'claPreview()')); }

@@ -57,17 +57,27 @@ def test_the_number_comes_from_the_summary_the_server_counted():
 
 def test_the_seo_apply_all_says_how_many_channels():
     fn = js_function("applySeoAll")
-    assert "num(SEO_SUG_N)" in fn, "число каналов не названо"
-    assert "plural(SEO_SUG_N" in fn
+    # Называется число каналов, которые РЕАЛЬНО возьмёт операция
+    # (`SEO_APPLY_N` — у них есть управляющий аккаунт), а не число предложений:
+    # предложение без аккаунта применить нечем, и обещать его значило бы
+    # назвать больше, чем сервер сделает (14.12.2026).
+    assert "num(SEO_APPLY_N)" in fn, "число каналов не названо"
+    assert "plural(SEO_APPLY_N" in fn
 
 
 def test_the_seo_apply_all_refuses_when_there_is_nothing():
     fn = js_function("applySeoAll")
-    assert "if (!SEO_SUG_N)" in fn, (
-        "при нуле предложений кнопка подтверждала операцию, которая ничего "
-        "не делает")
-    # Число берётся там, где список и построен, а не угадывается.
-    assert "SEO_SUG_N = sug.length;" in js_function("openSeo")
+    assert "if (!SEO_APPLY_N)" in fn, (
+        "при нуле применимых предложений кнопка подтверждала операцию, "
+        "которая ничего не делает")
+    assert "SEO_SUG_N" in fn, (
+        "отказ обязан различать «предложений нет вовсе» и «предложения есть, "
+        "но применить их нечем» — иначе совет будет неверным")
+    # Оба числа берутся там, где список и построен, а не угадываются.
+    seo = js_function("openSeo")
+    assert "SEO_SUG_N = sug.length;" in seo
+    assert "SEO_APPLY_N = Number(d.apply_all_channels || 0);" in seo, (
+        "число применимых каналов считает сервер — экран его не угадывает")
 
 
 def test_the_segment_dm_names_the_recipients_not_the_senders():
@@ -86,5 +96,11 @@ def test_the_segment_dm_names_the_recipients_not_the_senders():
     assert "SEG_ADDRESSABLE === 0" in fn, (
         "сегмент, в котором некому написать, не должен спрашивать подтверждение")
     pre = js_function("_loadSegmentPreview")
-    assert "SEG_ADDRESSABLE = Number(p.addressable_dm);" in pre, (
+    # Предпросмотр теперь один на ЛС и на инвайт, а правила адресуемости у них
+    # разные (`addressable_dm` против `addressable_invite`), поэтому поле
+    # выбирается по режиму. Считает по-прежнему сервер (14.12.2026).
+    assert "Number(forInvite ? p.addressable_invite : p.addressable_dm)" in pre, (
         "считать адресуемых на экране значит разойтись с тем, кого отберёт сервер")
+    assert "if (forInvite) SEG_INVITABLE = able; else SEG_ADDRESSABLE = able;" in pre, (
+        "число инвайта и число ЛС сложились в одно — один режим показал бы "
+        "чужой счёт")

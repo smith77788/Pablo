@@ -106,7 +106,12 @@ def test_the_unknown_segment_is_refused_everywhere():
 def test_the_screen_offers_the_tags_of_this_bot():
     html = miniapp_html()
     assert "loadBcastTagOptions" in html, "экран не предлагает теги как аудиторию"
-    assert "'tag:' + t.tag" in html, "пункт не собирает ключ сегмента"
+    # Имя тега проходит через `oneOf(...)`: строка без имени — пустая
+    # аудитория, и её пропускают целиком (см.
+    # test_a_broadcast_tag_without_a_name_is_not_offered). Поэтому ключ
+    # собирается из проверенного значения, а не из сырого `t.tag`
+    # (14.12.2026).
+    assert "'tag:' + _tag" in html, "пункт не собирает ключ сегмента"
     assert "option[data-tagopt]" in html, (
         "теги прошлого бота остались бы в списке, а тег чужого бота — это "
         "пустая аудитория")

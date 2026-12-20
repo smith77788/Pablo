@@ -26,7 +26,11 @@ try {
       const request = route.request(), url = new URL(request.url()), pathname = url.pathname;
       if (url.hostname !== 'lead-confirm.test') return route.abort();
       if (pathname.endsWith('/telegram-web-app.js')) return route.fulfill({ contentType: 'application/javascript', body: '' });
-      if (pathname === '/api/miniapp/leads') {
+      // Экран читает ИМЕННО /leads/desk: общая ручка стола лидов (шаблоны,
+      // лиды и сводка одним ответом). Фикстура держала прежний путь, её ответ
+      // уходил в общий `/api/ → {ok:true}`, и проверка мерила пустой экран
+      // (14.12.2026).
+      if (pathname === '/api/miniapp/leads/desk') {
         const scope = request.headers().authorization;
         const leads = [{username:scope==='Bearer fixture-read-owner'?'private_old_fixture':'own_current_fixture'}];
         const gate = getGate;
@@ -137,7 +141,7 @@ try {
     await getGate.reached;
     await page.evaluate(() => { TK='fixture-current-owner'; void openLeadDesk(); });
     await modal.getByText('@own_current_fixture').waitFor();
-    const oldRead = page.waitForResponse(r=>r.url().endsWith('/leads')&&r.request().headers().authorization==='Bearer fixture-read-owner');
+    const oldRead = page.waitForResponse(r=>r.url().endsWith('/leads/desk')&&r.request().headers().authorization==='Bearer fixture-read-owner');
     getGate.release();
     await oldRead;
     await page.waitForTimeout(30);
@@ -161,7 +165,7 @@ try {
     await postGate.reached;
     await modal.locator('#ldTplTitle').fill('Editing');
     await modal.locator('#ldTplBody').fill('draft typed during save');
-    const refreshAfterSave = page.waitForResponse(r=>r.url().endsWith('/leads')&&r.request().method()==='GET');
+    const refreshAfterSave = page.waitForResponse(r=>r.url().endsWith('/leads/desk')&&r.request().method()==='GET');
     postGate.release();
     await refreshAfterSave;
     await page.waitForFunction(() => _ldView && !_ldView.busy);

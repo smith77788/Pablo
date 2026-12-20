@@ -143,10 +143,10 @@ function _nsTemplates() {
             <div class="li-sub">${esc(sub)}</div>
           </div>
         </div>
-        ${t.description ? `<div style="font-size:12px;color:var(--hint);margin-top:6px">${esc(String(t.description))}</div>` : ''}
+        ${t.description ? `<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:6px">${esc(String(t.description))}</div>` : ''}
         <div style="display:flex;gap:8px;margin-top:8px">
-          <button class="btn btn-p" style="padding:6px 10px;font-size:12px" onclick="nsDeploy(${Number(t.id)},'${escJs(String(t.name || ''))}')">Развернуть</button>
-          <button class="btn btn-s" style="padding:6px 10px;font-size:12px" onclick="nsDeleteTemplate(${Number(t.id)},'${escJs(String(t.name || ''))}')">Удалить</button>
+          <button class="btn btn-p" style="padding:6px 10px;font-size:var(--fs-sm)" onclick="nsDeploy(${Number(t.id)},'${escJs(String(t.name || ''))}')">Развернуть</button>
+          <button class="btn btn-s" style="padding:6px 10px;font-size:var(--fs-sm)" onclick="nsDeleteTemplate(${Number(t.id)},'${escJs(String(t.name || ''))}')">Удалить</button>
         </div>
       </div>`;
     }).join('') + '</div>';
@@ -176,7 +176,7 @@ function _nsNewForm() {
       <select id="nsTplType" class="inp">${types.map(t => `<option value="${esc(t)}">${esc(nsTypeRu(t))}</option>`).join('')}</select>
       <textarea id="nsTplDesc" class="inp" rows="2" placeholder="Для чего эта схема" maxlength="600"></textarea>
       <button class="btn btn-p" onclick="nsCreateTemplate()">Создать схему</button>
-      <div style="font-size:12px;color:var(--hint)">Узлы и связи добавляются после создания — на экране самого экземпляра.</div>
+      <div style="font-size:var(--fs-sm);color:var(--hint)">Узлы и связи добавляются после создания — на экране самого экземпляра.</div>
     </div>
   </details>`;
 }
@@ -187,7 +187,7 @@ function _nsDetail() {
   const nodes = listOf(d, 'nodes'), edges = listOf(d, 'edges');
   let h = `<div class="card" style="margin:12px 16px;padding:12px">
     <div style="font-weight:600">${esc(String(inst.name || ('Экземпляр #' + (inst.id || ''))))}</div>
-    <div style="font-size:13px;color:var(--hint);margin-top:4px">${esc([inst.status || '', inst.created_at ? ago(inst.created_at) : ''].filter(Boolean).join(' · '))}</div>
+    <div style="font-size:var(--fs-md);color:var(--hint);margin-top:4px">${esc([inst.status || '', inst.created_at ? ago(inst.created_at) : ''].filter(Boolean).join(' · '))}</div>
     <button class="btn btn-s" style="margin-top:10px" onclick="nsBack()">◀️ К списку</button>
   </div>`;
   h += '<div class="sec">📍 Узлы' + (nodes.length ? ' — ' + num(nodes.length) : '') + '</div>';
@@ -196,13 +196,13 @@ function _nsDetail() {
       <div class="li-name">${esc(String(n.title || n.name || n.node_type || ('Узел #' + n.id)))}</div>
       <div class="li-sub">${esc([n.node_type || '', n.status || '', n.external_id ? String(n.external_id) : ''].filter(Boolean).join(' · '))}</div>
     </div></div>`).join('') + '</div>'
-    : '<div style="font-size:13px;color:var(--hint);padding:0 16px">Узлов пока нет: экземпляр создан, но ресурсы к нему не привязаны.</div>';
+    : '<div style="font-size:var(--fs-md);color:var(--hint);padding:0 16px">Узлов пока нет: экземпляр создан, но ресурсы к нему не привязаны.</div>';
   h += '<div class="sec">🔗 Связи' + (edges.length ? ' — ' + num(edges.length) : '') + '</div>';
   h += edges.length ? '<div class="lst">' + edges.map(e =>
     `<div class="li"><div class="ava">🔗</div><div class="li-body">
       <div class="li-name">${esc(String(e.edge_type || 'связь'))}</div>
       <div class="li-sub">${esc(String(e.from_node_id || '?') + ' → ' + String(e.to_node_id || '?'))}</div>
     </div></div>`).join('') + '</div>'
-    : '<div style="font-size:13px;color:var(--hint);padding:0 16px 12px">Связей пока нет.</div>';
+    : '<div style="font-size:var(--fs-md);color:var(--hint);padding:0 16px 12px">Связей пока нет.</div>';
   return h;
 }

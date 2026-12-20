@@ -1495,12 +1495,14 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp(_resp)
         except (_obus.ProjectPublishReviewRequired,
                 _obus.DeadLetterReceiptPending) as exc:
-            # Обе фразы — константы движка (PROJECT_PUBLISH_REVIEW_MESSAGE и
-            # DEAD_LETTER_RECEIPT_PENDING_MESSAGE), и подменять их вычисленным
-            # текстом нельзя; выбираем по типу, а не по тексту.
+            # Текст НЕ берётся сырым: дверь `review_refusal_message` пропускает
+            # только русские константы движка, а всё прочее сводит к общей
+            # фразе. Прежняя редакция сводила к ней ВСЁ — и копия публикации
+            # отвечала «откройте предпросмотр публикации проекта» там, где
+            # изменился список каналов.
             log.warning("повтор отклонён: %s uid=%s", type(exc).__name__, uid)
             return _err(
-                _obus.PROJECT_PUBLISH_REVIEW_MESSAGE
+                _obus.review_refusal_message(exc)
                 if isinstance(exc, _obus.ProjectPublishReviewRequired)
                 else _obus.DEAD_LETTER_RECEIPT_PENDING_MESSAGE, 409)
         except _obus.DeadLetterSourceBusy:
@@ -2065,7 +2067,7 @@ def setup_routes(app: web.Application, pool) -> None:
                     _obus.DeadLetterReceiptPending) as exc:
                 log.warning("повтор отклонён: %s uid=%s", type(exc).__name__, uid)
                 return _err(
-                    _obus.PROJECT_PUBLISH_REVIEW_MESSAGE
+                    _obus.review_refusal_message(exc)
                     if isinstance(exc, _obus.ProjectPublishReviewRequired)
                     else _obus.DEAD_LETTER_RECEIPT_PENDING_MESSAGE, 409)
             except _obus.DeadLetterSourceBusy:

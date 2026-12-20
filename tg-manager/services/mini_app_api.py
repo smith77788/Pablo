@@ -12222,6 +12222,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 return _err(result["error"], 400)
             try:
                 from services import next_actions as _na
+                _na.forget_state(uid)
                 await _na.record_feedback(pool, uid, action_id, "applied")
             except Exception:  # учёт реакции не должен ломать применение
                 log.debug("next_actions feedback applied", exc_info=True)

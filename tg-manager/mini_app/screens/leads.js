@@ -167,7 +167,7 @@ async function openLeadCard(leadId) {
   } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось открыть карточку')); return; }
   const l = LD_CARD.lead || {};
   const acts = listOf(LD_CARD, 'actions');
-  const body = '<div style="font-size:14px;line-height:1.7;margin-bottom:10px">'
+  const body = '<div style="font-size:var(--fs-base);line-height:1.7;margin-bottom:10px">'
     + '<b>' + esc(l.name || '') + '</b>' + (l.is_premium ? ' ⭐' : '') + '<br>'
     + esc(l.source_label || '')
     + (l.source_title ? ' · ' + esc(l.source_title) : '') + '<br>'
@@ -186,7 +186,7 @@ async function openLeadCard(leadId) {
     + '</div>'
     // Честно про то, чего экран не делает: обещать отправку кнопкой, за
     // которой нет ни выбора текста, ни проверки пульса аккаунта, нельзя.
-    + '<div style="margin-top:10px;font-size:12px;color:var(--hint);line-height:1.45">'
+    + '<div style="margin-top:10px;font-size:var(--fs-sm);color:var(--hint);line-height:1.45">'
     + 'Написать человеку от бота или от виртуального менеджера можно из уведомления в боте: там выбирается текст и проверяется состояние аккаунта перед отправкой.</div>'
     + (acts.length
         ? '<div class="sec">Что уже делали</div><div class="lst">' + acts.map(a =>

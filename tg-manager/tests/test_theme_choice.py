@@ -123,9 +123,11 @@ def test_eva_is_offered_in_settings_and_wired_end_to_end():
     assert "savedSkin() || savedScheme()" in HTML
     # Атрибут ставится и снимается — иначе выключенная EVA оставалась бы до перезапуска.
     assert "root.setAttribute('data-skin', skin)" in HTML and "root.removeAttribute('data-skin')" in HTML
-    assert '<link rel="stylesheet" href="theme_eva.css">' in HTML
-    # Стили EVA подключены ПОСЛЕ основных, иначе базовая палитра их перекроет.
-    assert HTML.index('href="theme_eva.css"') > HTML.index('href="ui_kit.css"')
+    # Стили «Евы» подключаются только при выбранной «Еве», а не всем подряд:
+    # иначе каждый платит за них в первом открытии.
+    assert '<link rel="stylesheet" href="theme_eva.css">' not in HTML
+    boot = HTML.split("function apply()")[1][:2500]
+    assert "skin === 'eva'" in boot and "l.href = 'theme_eva.css'" in boot
 
 
 def test_eva_css_only_acts_under_the_skin_attribute():
@@ -169,3 +171,17 @@ def test_eva_palette_is_readable():
         for bg in ("bg", "bg2", "bg3"):
             assert _contrast(v[name], v[bg]) >= need, (name, bg, _contrast(v[name], v[bg]))
     assert _contrast(v["btn-text"], v["btn-solid"]) >= 4.5
+
+
+def test_eva_rules_win_without_relying_on_cascade_order():
+    """Файл подключается динамически, его место в каскаде не гарантировано:
+    каждое правило обязано быть сильнее базового по специфичности."""
+    body = re.sub(r"/\*[\s\S]*?\*/", "", CSS_EVA)
+    body = re.sub(r"@font-face\{[^}]*\}", "", body)
+    body = re.sub(r"@media[^{]*\{", "", body)
+    for sel in re.findall(r"([^{}]+)\{", body):
+        for part in sel.split(","):
+            part = part.strip()
+            if part.startswith("html[") or part.startswith(":root["):
+                continue
+            raise AssertionError(f"правило не начинается с html[data-skin]: {part!r}")
