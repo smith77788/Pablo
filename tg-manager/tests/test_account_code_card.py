@@ -26,7 +26,8 @@ def _handler(pool, monkeypatch):
     (True, False, True, 403), (True, True, False, 403), (True, True, True, 200)])
 def test_code_requires_owned_account_and_confirmed_pin(monkeypatch, owned, pin, confirmed, status):
     from services import account_alarm
-    pool = N(fetchrow=AsyncMock(return_value={'id':7,'session_str':'private'} if owned else None))
+    pool = N(fetchrow=AsyncMock(name='fixture-12345',
+        return_value={'id':7,'session_str':'private'} if owned else None))
     monkeypatch.setattr(owner_guard, 'has_pin', AsyncMock(return_value=pin))
     monkeypatch.setattr(api, 'require_owner_pin', AsyncMock(return_value=None if confirmed else web.Response(status=403)))
     note = AsyncMock()
@@ -41,10 +42,12 @@ def test_code_requires_owned_account_and_confirmed_pin(monkeypatch, owned, pin, 
     if status != 200:
         read.assert_not_awaited()
         note.assert_not_awaited()
+        alert.assert_not_called()
     else:
         assert api.require_owner_pin.await_args.kwargs == {'mandatory': True}
         assert response.headers['Cache-Control'] == 'no-store, private'
-        assert '12345' not in str(alert.call_args)
+        # Assert the outgoing payload, not the database mock's representation.
+        alert.assert_called_once_with(pool, 42, 'login_code', 'Аккаунт #7')
         note.assert_awaited_once_with(pool, 42, 7)
 
 
