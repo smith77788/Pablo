@@ -170,16 +170,22 @@ def classify_errors(recent_errors: list[dict]) -> dict:
     """
     cnt = {"transport": 0, "auth_dup": 0, "flood": 0, "banned": 0}
     for e in recent_errors or []:
-        t = (e.get("error") or "").lower()
+        t = (e.get("error") or "").strip().lower()
         if not t:
             continue
-        if ("auth_key_duplicated" in t or "two different ip" in t
-                or "duplicated" in t):
+        # Free-form journal text is not connection telemetry. A generic timeout,
+        # duplicate row, or preventive note is not a Telegram failure.
+        if t in {"auth_key_duplicated", "authkeyduplicatederror"} or t.startswith((
+            "authkeyduplicatederror:",
+            "the authorization key was used under two different ip addresses",
+            "the authorization key (session file) was used under two different ip addresses",
+        )):
             cnt["auth_dup"] += 1
-        elif ("сбой подключения" in t or "сбой подключения" in t
-              or "подключени" in t or "транспорт" in t or "connect" in t
-              or "proxy" in t or "прокси" in t or "timeout" in t
-              or "таймаут" in t or "network" in t or "relay" in t):
+        elif t.startswith((
+            "системный сбой подключения",
+            "похоже на системный сбой подключения, а не сессий:",
+            "ошибка подключения к telegram:",
+        )):
             cnt["transport"] += 1
         elif "flood" in t or "флуд" in t:
             cnt["flood"] += 1
@@ -191,13 +197,11 @@ def classify_errors(recent_errors: list[dict]) -> dict:
 
 
 def _transport_verdict(err_class: str, transport: dict) -> dict | None:
-    """Если воронка зелёная, но операции падают на подключении — назвать транспорт."""
+    """A recognized journal signal does not establish the current connection state."""
     if err_class == "transport":
         return {"key": "transport_fail", "ok": False,
-                "text": "Аккаунты отбираются, но ПОДКЛЮЧЕНИЕ системно падает "
-                        "(сеть/прокси/CF-релей/IPv6). Назначьте аккаунтам прокси "
-                        "или настройте CF-релей/IPv6 — на общем/недоступном выходе "
-                        "флот не может подключиться к Telegram."}
+                "text": "В журнале есть ошибки подключения. Сбой сейчас не подтвержден; "
+                        "фактический маршрут не проверялся."}
     if err_class == "auth_dup":
         total, direct = transport.get("total"), transport.get("direct_only")
         majority_unconfigured = (
@@ -209,9 +213,8 @@ def _transport_verdict(err_class: str, transport: dict) -> dict | None:
         extra = (" У большинства аккаунтов не заданы индивидуальные настройки транспорта."
                  if majority_unconfigured else "")
         return {"key": "auth_dup", "ok": False,
-                "text": "AUTH_KEY_DUPLICATED: сессия используется с двух IP. Обычно "
-                        "это скачущий выходной IP (нет стабильного прокси на аккаунт) "
-                        "или параллельный коннект." + extra}
+                "text": "В журнале есть AUTH_KEY_DUPLICATED. Конфликт сейчас не подтвержден; "
+                        "текущее состояние сессии и прокси не проверялось." + extra}
     return None
 
 

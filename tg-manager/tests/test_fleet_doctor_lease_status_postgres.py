@@ -140,3 +140,38 @@ async def test_fleet_doctor_does_not_report_zero_when_transport_read_fails():
     result = await fleet_doctor._transport_summary(UnreadableTransport(), 111)
     assert all(result[key] is None for key in
                ("total", "with_proxy", "with_relay", "no_proxy", "direct_only"))
+
+
+async def test_signed_fleet_diagnostics_distinguishes_local_errors_and_connection_evidence(monkeypatch):
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+    from services import mini_app_api, mini_app_fleet
+    from services.mini_app_auth import make_token
+
+    secret = "local-fleet-error-classes-fixture"
+    monkeypatch.setattr(mini_app_api, "_bot_token", lambda: secret)
+    async with _fixture() as conn:
+        await conn.execute("""
+            INSERT INTO tg_accounts VALUES
+                (1,111,TRUE,'synthetic','active',NULL,0.84,FALSE,NULL,NULL,NULL,NULL),
+                (2,222,TRUE,'synthetic','active',NULL,0.90,FALSE,NULL,NULL,NULL,NULL);
+            INSERT INTO operation_queue (id,owner_id,status,op_type,error_msg,finished_at) VALUES
+                (21,111,'failed','fixture','Local database timeout',NOW()),
+                (22,111,'failed','fixture','Report row duplicated',NOW()),
+                (23,222,'failed','fixture','Ошибка подключения к Telegram: timed out',NOW());
+        """)
+        operations_before = await conn.fetch("SELECT * FROM operation_queue ORDER BY id")
+        app = web.Application()
+        mini_app_fleet.setup_routes(app, conn)
+        async with TestClient(TestServer(app)) as client:
+            url = "/api/miniapp/fleet/diagnose"
+            for owner, expected, past_ids in ((111, "ok", {21,22}), (222, "transport_fail", {23})):
+                async with client.get(url, headers={
+                    "Authorization": "Bearer " + make_token(owner, secret)
+                }) as response:
+                    assert response.status == 200
+                    report = await response.json()
+                assert {row["id"] for row in report["recent_errors"]} == past_ids
+                assert report["funnel"]["not_cooldown"] == 1
+                assert report["verdict"]["key"] == expected
+            assert await conn.fetch("SELECT * FROM operation_queue ORDER BY id") == operations_before

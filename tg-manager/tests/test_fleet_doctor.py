@@ -107,3 +107,29 @@ def test_endpoint_route_and_ui_wired():
     assert 'id="s-fleetdoctor"' in html
     assert "function openFleetDoctor" in html and "/api/miniapp/fleet/diagnose" in html
     assert 'onclick="openFleetDoctor()"' in html
+
+
+def test_generic_operation_errors_do_not_claim_fleet_transport_failure():
+    errors = [
+        "Report row duplicated",
+        "Local database timeout",
+        "Reconnect setting invalid",
+        "Ошибка подключения к базе данных. Попробуйте позже.",
+        "Предотвращён риск AUTH_KEY_DUPLICATED",
+        "Проверка ещё не доказала сбой подключения",
+    ]
+    for message in errors:
+        assert classify_errors([{"error": message}])["class"] == "none", message
+
+
+def test_known_connection_markers_report_history_not_current_cause():
+    for message, expected_class in [
+        ("AUTH_KEY_DUPLICATED", "auth_dup"),
+        ("AuthKeyDuplicatedError: The authorization key was used under two different IP addresses", "auth_dup"),
+        ("Похоже на системный сбой ПОДКЛЮЧЕНИЯ, а не сессий: 3 ошибки", "transport"),
+        ("Ошибка подключения к Telegram: timed out", "transport"),
+    ]:
+        result = classify_errors([{"error": message}])
+        assert (result["class"], result["count"]) == (expected_class, 1)
+        diagnosis = _transport_verdict(expected_class, {})
+        assert "журнале" in diagnosis["text"] and "не подтвержден" in diagnosis["text"]
