@@ -376,7 +376,9 @@ function crmAct(op, a, b) {
   }
 
   function pactsHtml(list, canSend, word) {
-    if (!list.length) return '';
+    // Подтверждённая обеими сторонами уже стоит в обещаниях ниже — без дубля.
+    list = list.filter(p => p.status !== 'agreed');
+    if (!list.length) return word ? `<div class="hint" style="margin:14px 0 0">🤝 ${esc(word)}</div>` : '';
     const ST = {proposed: 'Похоже, договорились', confirmed: 'Зафиксировано', sent: 'Ждёт подтверждения клиента',
       agreed: 'Подтверждено обеими сторонами', declined: 'Клиент пишет, что не так'};
     const TONE = {agreed: 'b-gr', declined: 'b-rd', sent: 'b-or', confirmed: 'b-bl', proposed: 'b-gy'};
