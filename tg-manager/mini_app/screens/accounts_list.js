@@ -488,6 +488,7 @@ function _accAvatarScopeCurrent(scope) {
   return !!scope?.proof && !!TK && scope.proof === _deviceProof && scope === _editorAuth();
 }
 function _pruneAccAvatarPaint() {
+  if (globalThis._resetAccSurvival) _editorAuth();
   for (const [node, record] of _accAvatarPaint) {
     if (node.isConnected && _accAvatarScopeCurrent(record.scope) && _accAvatarPaint.size <= 64) continue;
     if (node.isConnected && node.contains(record.img)) node.replaceChildren(...record.fallback);
@@ -1082,18 +1083,27 @@ function accRu(v) {
 // второстепенна: любая ошибка просто прячет её, список аккаунтов не трогает.
 // «Скрыть замечание» выживаемости: до ухудшения уровня.
 function accSurvivalHide(rank) {
+  if (!_accAvatarScopeCurrent(_editorAuth())) return;
   if (typeof quietAck === 'function') quietAck('survival', rank);
   loadAccSurvival();
 }
 
 async function loadAccSurvival() {
-  const box = document.getElementById('accSurvival');
-  if (!box) return;
+  const box = document.getElementById('accSurvival'), scope = _editorAuth();
+  if (!box || !_accAvatarScopeCurrent(scope)) return;
+  const retire = globalThis._resetAccSurvival = () => {
+    globalThis._resetAccSurvival = null;
+    box.replaceChildren();
+    box.style.display = 'none';
+  };
+  const editorActive = () => box.isConnected && _accAvatarScopeCurrent(scope) &&
+    globalThis._resetAccSurvival === retire;
   try {
-    const d = await api('/api/miniapp/accounts/survival');
+    const d = await api('/api/miniapp/accounts/survival', {editorScope:scope,editorActive});
+    if (!editorActive()) return;
     box.innerHTML = renderAccSurvival(d);
     box.style.display = box.innerHTML ? '' : 'none';
-  } catch(e) { box.style.display = 'none'; }
+  } catch(e) { if (editorActive()) retire(); }
 }
 
 // Карточка свёрнута в одну строку: процент и короткий вердикт. Подробности —
