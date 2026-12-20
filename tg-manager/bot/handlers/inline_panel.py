@@ -56,6 +56,8 @@ ACTION_LABELS = {
     "cancel": "✖️ Отменить",
 }
 CONFIRM_TEXT = {
+    "run_now": ("Запустить сейчас операцию #{id}?\n\nРасписание будет снято только для "
+                "доступной операции. Она останется в очереди до готовности исполнителя."),
     "cancel": ("Отменить операцию #{id}?\n\nОтмена необратима: операция остановится, "
                "уже сделанное останется, продолжить её будет нельзя."),
     "approve": ("Подтвердить операцию #{id}?\n\nПосле подтверждения она встанет в очередь "
@@ -150,7 +152,8 @@ async def read_ops(pool, uid: int, group: str = "all", before: int | None = None
 async def read_op(pool, uid: int, op_id: int):
     return await pool.fetchrow(
         """SELECT id, op_type, status, label, done_items, total_items, scheduled_for,
-                  requires_approval, approved_at, pause_requested, retry_count, max_retries
+                  requires_approval, approved_at, pause_requested, retry_count, max_retries,
+                  acct_wait_since, claimed_by, last_error
              FROM operation_queue WHERE owner_id=$1 AND id=$2""", uid, op_id,
     )
 
@@ -308,7 +311,7 @@ def confirm_screen(c: _Ctx, action: str, row, group: str):
     op_id = int(row["id"])
     text = (f"{_head(c.discreet)}\n\n<b>#{op_id} · {escape(caption(row, c.discreet))}</b>\n\n"
             + escape(CONFIRM_TEXT[action].format(id=op_id)))
-    yes = "Да, отменить" if action == "cancel" else "Да, подтвердить"
+    yes = {"cancel": "Да, отменить", "run_now": "Да, снять расписание"}.get(action, "Да, подтвердить")
     return text, _markup([
         [c.btn(yes, "a", f"{action}.{op_id}.1;{group}", style="danger" if action == "cancel" else "success"),
          c.btn("Нет", "o", f"{op_id};{group}")],
@@ -408,6 +411,8 @@ async def _act(pool, uid: int, c: _Ctx, key: str):
         counts = await asyncio.wait_for(read_counts(pool, uid), _TIMEOUT)
         return (*home_screen(c, counts, None), "Кнопка устарела.")
     row = await asyncio.wait_for(read_op(pool, uid, op_id), _TIMEOUT)
+    if row and action == "run_now" and action not in controls.available(row):
+        return (*detail_screen(c, row, group), "Это действие уже недоступно.")
     if row and action in controls.CONFIRM and confirmed != "1":
         if action not in controls.available(row):
             return (*detail_screen(c, row, group), "Это действие уже недоступно.")
