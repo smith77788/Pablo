@@ -432,6 +432,7 @@ async function farmCreateJob() {
       UI.num(p.concurrency) + '</p><p>Профиль: ' + UI.esc(p.profile_name || 'Средний пресет') +
       '</p>' + info.review_lines.map(x=>'<p>'+UI.esc(x)+'</p>').join('') + '<p>' +
       [p.with_avatar && 'Аватар',
+       p.kind!=='bot'&&'Публичный адрес: '+(p.make_public?'запросить':'нет'),
        p.with_discussion && 'До ' + UI.num(p.count) + ' групп обсуждения'].filter(Boolean).join(' · ') +
       '</p><p>Аккаунты: ' + UI.num(p.accounts.length) +
       '. Доступность проверяется при запуске.</p>' +

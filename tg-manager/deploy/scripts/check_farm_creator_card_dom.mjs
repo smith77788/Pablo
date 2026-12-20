@@ -794,3 +794,26 @@ for(const width of [320,390]) test(width+'px: Farm description limits preserve t
   assert.equal(previews(),1);
   assert.deepEqual(writes,[]);
 });
+
+for(const width of [320,390]) test(width+'px: Farm review spells out public-address intent',async t=>{
+  const {p,writes}=await fixture(t,width,{jobReview:true});
+  await p.evaluate(()=>openResourceFarm('create'));
+  await p.locator('#farm-c-count').fill('1');
+  const kind=p.locator('#farm-c-kind'), flag=p.locator('#farm-c-pub'), review=p.locator('#farm-job-review');
+  const open=p.getByRole('button',{name:'Посмотреть план',exact:true});
+  await kind.selectOption('group');
+  await open.tap();
+  await review.getByRole('button',{name:'Подтвердить и запустить'}).waitFor();
+  assert.match(await review.innerText(),/Публичный адрес: нет/);
+  await flag.check();
+  await review.getByRole('button',{name:'Подтвердить и запустить'}).tap();
+  assert.deepEqual(writes,[]);
+  await open.tap();
+  await review.getByRole('button',{name:'Подтвердить и запустить'}).waitFor();
+  assert.match(await review.innerText(),/Публичный адрес: запросить/);
+  await kind.selectOption('bot');
+  await open.tap();
+  await review.getByRole('button',{name:'Подтвердить и запустить'}).waitFor();
+  assert.doesNotMatch(await review.innerText(),/Публичный адрес:/);
+  assert.deepEqual(writes,[]);
+});
