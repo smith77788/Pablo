@@ -379,27 +379,41 @@ async def list_threads(pool, owner_id: int, *, only_waiting: bool = False,
     }
 
 
-async def get_thread(pool, owner_id: int, peer_user_id: int, limit: int = 200) -> dict:
-    """Вся переписка с человеком из всех источников одной лентой."""
+async def _none(*_a) -> list:
+    return []
+
+
+async def get_thread(pool, owner_id: int, peer_user_id: int, limit: int = 200,
+                     sources: tuple | None = None) -> dict:
+    """Вся переписка с человеком из всех источников одной лентой.
+
+    sources — только эти источники (SRC_*). Без него лента общая и обрезается
+    до limit ПОСЛЕ слияния: у человека, которому много писали аккаунты флота,
+    переписка с основным аккаунтом (Хранилище) вытеснялась из ленты, и
+    подсказки CRM её не видели (20.12.2026)."""
     uid, pid = int(owner_id), int(peer_user_id)
-    fleet = await _safe(pool,
+
+    def want(src):
+        return sources is None or src in sources
+
+    fleet = await (_safe if want(SRC_FLEET) else _none)(pool,
         """SELECT account_id, msg_date, text_enc, peer_name, peer_username
              FROM inbox_messages WHERE owner_id=$1 AND peer_user_id=$2
             ORDER BY msg_date DESC LIMIT 200""", uid, pid)
-    vault = await _safe(pool,
+    vault = await (_safe if want(SRC_VAULT) else _none)(pool,
         """SELECT direction, COALESCE(msg_date, created_at) AS msg_date, text_enc,
                   peer_name, peer_username, media_type
              FROM vault_messages WHERE owner_id=$1 AND chat_id=$2 AND NOT is_deleted
             ORDER BY COALESCE(msg_date, created_at) DESC LIMIT 200""", uid, pid)
     for r in fleet + vault:
         r["text"] = _decrypt(r.pop("text_enc", None))
-    bots = await _safe(pool,
+    bots = await (_safe if want(SRC_BOT) else _none)(pool,
         """SELECT d.bot_id, b.username AS bot_username, d.history, d.last_at
              FROM bot_sales_dialogs d LEFT JOIN managed_bots b ON b.bot_id = d.bot_id
             WHERE d.owner_id=$1 AND d.customer_chat_id=$2""", uid, pid)
     for r in bots:
         r["history"] = _as_list(r.get("history"))
-    relay = await _safe(pool,
+    relay = await (_safe if want(SRC_RELAY) else _none)(pool,
         """SELECT m.direction, m.text, m.created_at, b.username AS bot_username
              FROM relay_messages m
              JOIN relay_sessions s ON s.id = m.session_id
