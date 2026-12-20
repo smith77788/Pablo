@@ -1757,6 +1757,12 @@ async def _process_bot(
                                 pool, http, token, bot_id, chat_id, int(_res["order_id"]))
                         except Exception:
                             log_exc_swallow(log, f"auto_responder: счёт за заказ bot={bot_id}")
+                        # Один раз: «Сохранить мои данные» (services/client_profile).
+                        try:
+                            from services import client_profile as _cprof
+                            await _cprof.offer_after_deal(pool, http, token, bot_id, chat_id)
+                        except Exception:
+                            log_exc_swallow(log, f"auto_responder: предложение профиля bot={bot_id}")
                     try:
                         await pool.execute(
                             "INSERT INTO auto_reply_log(bot_id, chat_id, rule_type, "

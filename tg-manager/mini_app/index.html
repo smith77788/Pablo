@@ -3071,6 +3071,11 @@ textarea.ff-control{resize:vertical}
         <div class="mgmt-tile-lbl">Менеджер продаж</div>
         <div class="mgmt-tile-val"></div>
       </div>
+      <div class="mgmt-tile" onclick="openAutopilot()">
+        <div class="mgmt-tile-ico">🤝</div>
+        <div class="mgmt-tile-lbl">Сделки на автопилоте</div>
+        <div class="mgmt-tile-val"></div>
+      </div>
       <div class="mgmt-tile" onclick="openStars()">
         <div class="mgmt-tile-ico">⭐</div>
         <div class="mgmt-tile-lbl">Звёзды</div>
@@ -12122,6 +12127,7 @@ const MODULE_DESCS = {
   
   'Хранилище':'История переписки: удалённые и изменённые сообщения',
   'Менеджер продаж':'Бот-продавец: товары, ответы на вопросы, заказы',
+  'Сделки на автопилоте':'Договорённости с клиентом, своя цена, данные клиента и адрес представителя — в одном месте',
   'Мотор роста':'Цели роста, самопиар и радар ниши: чужие чаты по теме, вступление и комментарии',
   'Накрутка':'Просмотры, реакции, сторис, подписчики',
   'Восстановление':'Возврат аккаунтов после ограничений',
@@ -12443,6 +12449,7 @@ const SCREEN_MODULES = {
       {key:'deals',   label:'💼 Сделки',        sid:'s-deals',       open: () => openDeals()},
       {key:'money',   label:'💰 Воронка денег', sid:'s-moneyfunnel', open: () => openMoneyFunnel()},
       {key:'cohorts', label:'📈 Когорты и LTV', sid:'s-cohorts',     open: () => openCohorts()},
+      {key:'autopilot', label:'🤝 Автопилот',  sid:'s-autopilot',   open: () => openAutopilot()},
     ],
   },
   // «Спинтакс» — генератор вариантов текста для шаблонов, а был отдельной
@@ -20464,6 +20471,7 @@ function renderAudSegChart(segments) {
 <script src="screens/invite.js"></script>
 <script src="screens/contact_invite_link.js"></script>
 <script src="screens/sales_manager.js"></script>
+<script src="screens/sales_autopilot.js"></script>
 <script src="screens/flood_guard.js"></script>
 <script src="screens/resource_farm.js"></script>
 <script src="screens/farm_job_controls.js"></script>

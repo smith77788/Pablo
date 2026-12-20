@@ -1,0 +1,169 @@
+"""«Сделки на автопилоте»: одно место для всего, что бот делает за владельца.
+
+ЗАЧЕМ. Договорённости, тайная цена, профиль клиента, репутация и адрес
+представителя появились в четырёх разных местах: команда /agent в главном
+боте, длинная форма «Менеджера продаж», карточка клиента и настройки
+сервера. Владелец не знал, что они есть и где их включить. Здесь — один
+экран: три переключателя простыми словами, что увидит клиент, и цифры.
+
+Переключатели — на всех персонах владельца сразу (бот-продавец у бизнеса
+обычно один, а «включить у одного и забыть у другого» — та же путаница).
+Общие рубильники сервера (DEAL_PACT_SEND_ENABLED, CLIENT_PROFILE_ENABLED)
+остаются выключателем администратора: пока он выключен, экран так и
+пишет, чтобы владелец не гадал, почему ничего не происходит.
+"""
+from __future__ import annotations
+
+import logging
+from typing import Optional
+
+log = logging.getLogger(__name__)
+
+# key → (колонка персоны, заголовок, что увидит клиент)
+SWITCHES = {
+    "pacts": ("pact_autopropose_enabled", "Бот фиксирует договорённости",
+              "Клиент согласился — бот присылает «3 шт × 50 = 150, к пт. Верно?». "
+              "После «Верно» у вас обещание с напоминанием."),
+    "blind": ("blind_price_enabled", "Клиент называет свою цену",
+              "Тайно: не ниже вашего минимума — сделка, ниже — никто ничего не узнает."),
+    "profile": ("client_profile_enabled", "Клиент хранит свои данные",
+                "После заказа клиент один раз сохраняет имя, телефон и адрес и сам открывает их вам."),
+}
+
+# Статичные запросы на каждую колонку: имя колонки не собирается из ввода.
+_SET_SQL = {
+    "pacts": "UPDATE bot_sales_personas SET pact_autopropose_enabled = $2 WHERE owner_id = $1",
+    "blind": "UPDATE bot_sales_personas SET blind_price_enabled = $2 WHERE owner_id = $1",
+    "profile": "UPDATE bot_sales_personas SET client_profile_enabled = $2 WHERE owner_id = $1",
+}
+
+_STATE_SQL = ("SELECT id, discount_max_percent, pact_autopropose_enabled, blind_price_enabled, "
+              "client_profile_enabled FROM bot_sales_personas WHERE owner_id = $1")
+
+
+def platform_on(key: str) -> bool:
+    """Общий рубильник администратора для функции, которая пишет клиентам."""
+    if key == "pacts":
+        from services import deal_pacts
+        return deal_pacts.send_enabled()
+    if key == "profile":
+        from services import client_profile
+        return client_profile.enabled()
+    return True
+
+
+def switch_view(key: str, personas: list[dict], platform: bool) -> dict:
+    """Строка переключателя для экрана. ЧИСТАЯ."""
+    col, title, hint = SWITCHES[key]
+    on = bool(personas) and all(bool(p.get(col)) for p in personas)
+    note = None
+    if not personas:
+        note = "Нужен бот-продавец."
+    elif key == "blind" and not any(int(p.get("discount_max_percent") or 0) > 0 for p in personas):
+        note = "Нужна макс. скидка в «Менеджере продаж»: от неё считается минимум."
+    elif on and not platform:
+        note = "Включено у вас, ждёт администратора Infragram."
+    return {"key": key, "title": title, "hint": hint, "on": on, "note": note,
+            "works": on and platform and note is None}
+
+
+async def state(pool, owner_id: int) -> dict:
+    from services import pact_reputation
+    personas = [dict(r) for r in await pool.fetch(_STATE_SQL, int(owner_id))]
+    out = {"has_persona": bool(personas),
+           "switches": [switch_view(k, personas, platform_on(k)) for k in SWITCHES]}
+    try:
+        out["agreed"] = int(await pool.fetchval(
+            "SELECT COUNT(*) FROM deal_pacts WHERE owner_id = $1 AND status = 'agreed'", int(owner_id)) or 0)
+    except Exception:
+        log.warning("sales_autopilot: счёт договорённостей не удался", exc_info=True)
+        out["agreed"] = 0
+    rep = await pact_reputation.safe_for_owner(pool, int(owner_id)) or {}
+    out["word"] = rep.get("line")
+    out["word_need"] = (None if rep.get("shown") else
+                        f"Появится после {pact_reputation.MIN_CLOSED} закрытых договорённостей")
+    out["addresses"] = await _addresses(pool, int(owner_id))
+    out["agent_purposes"] = agent_purposes()
+    return out
+
+
+_STATUS = {"active": "работает", "paused": "на паузе",
+           "suspended": "приостановлен из-за жалоб, ждёт проверки"}
+
+
+async def _addresses(pool, owner_id: int) -> list[dict]:
+    try:
+        from services import agent_address as aa
+        rows = await aa.my_addresses(pool, owner_id)
+        return [{"id": int(a["id"]), "name": a.get("display_name") or "",
+                 "link": await aa.link_of(pool, a), "status": a.get("status"),
+                 "status_label": _STATUS.get(a.get("status"), a.get("status") or "")}
+                for a in rows[:5]]
+    except Exception:
+        log.warning("sales_autopilot: адреса представителя недоступны", exc_info=True)
+        return []
+
+
+def agent_purposes() -> list[dict]:
+    """Согласия адреса для формы в мини-аппе: обязательное и по желанию."""
+    from services import agent_address as aa
+    return [{"key": k, "text": t, "required": k in aa.REQUIRED_PURPOSES} for k, t in aa.PURPOSES.items()]
+
+
+def candidate_slugs(name: str, about: str = "") -> list[str]:
+    """Имя адреса из имени владельца и запасные варианты с цифрой. ЧИСТАЯ."""
+    from services import agent_address as aa
+    base = aa.suggest_slug(name, about)
+    out = [base] + [f"{base[:30]}{i}" for i in range(2, 10)]
+    return [s for s in out if aa.validate_slug(s)[0]]
+
+
+async def _prices(pool, owner_id: int) -> list[dict]:
+    """Цены для адреса — из прайса бота-продавца, чтобы не вводить второй раз."""
+    from services.bot_sales_persona import list_personas, list_products
+    out: list[dict] = []
+    for persona in (await list_personas(pool, int(owner_id)))[:1]:
+        for p in await list_products(pool, int(persona["id"]), active_only=True):
+            if int(p.get("price_cents") or 0) > 0:
+                out.append({"name": p.get("name") or "", "cents": int(p["price_cents"]),
+                            "currency": p.get("currency") or "USD"})
+    return out[:30]
+
+
+async def create_agent(pool, owner_id: int, *, name: str, about: str, preset: str,
+                       purposes: list[str]) -> list[dict]:
+    """Адрес представителя за минуту прямо из мини-аппа (как /agent в боте)."""
+    from services import agent_address as aa
+    preset = preset if preset in ("collect", "prices") else "collect"
+    prices = await _prices(pool, owner_id) if preset == "prices" else []
+    if preset == "prices" and not prices:
+        raise aa.AddressError("В прайсе бота-продавца пока нет цен — выберите «Собирать заявки».")
+    rules = aa.default_rules(preset, prices=prices)
+    last = None
+    for slug in candidate_slugs(name, about):
+        if not await aa.slug_free(pool, slug, int(owner_id)):
+            continue
+        try:
+            await aa.create_address(pool, int(owner_id), name=name, about=about, slug=slug,
+                                    kind="business", rules=rules, purposes=purposes)
+            return await _addresses(pool, int(owner_id))
+        except aa.AddressError as e:
+            last = e
+            if "занято" not in str(e):
+                raise
+    raise last or aa.AddressError("Не нашлось свободного имени адреса — напишите имя чуть иначе.")
+
+
+async def pause_agent(pool, owner_id: int, address_id: int, paused: bool) -> list[dict]:
+    from services import agent_address as aa
+    if not await aa.set_paused(pool, int(owner_id), int(address_id), bool(paused)):
+        raise ValueError("Сейчас это сделать нельзя")
+    return await _addresses(pool, int(owner_id))
+
+
+async def set_switch(pool, owner_id: int, key: str, on: bool) -> Optional[dict]:
+    sql = _SET_SQL.get(key)
+    if sql is None:
+        raise ValueError("Неизвестный переключатель")
+    await pool.execute(sql, int(owner_id), bool(on))
+    return await state(pool, owner_id)
