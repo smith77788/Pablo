@@ -308,6 +308,36 @@ for (const width of [320,390]) {
 }
 
 for (const width of [320,390]) {
+  for (const mode of ['back','replacement','proof','current']) test(`${width}px: primary channel read renews only for its retained opening (${mode})`,async t=>{
+    const {p,next,writes}=await fixture(t,width);
+    await p.evaluate(()=>{window.primaryOpening=openChannel('-101');});
+    const delayed=await next();
+    assert.equal(delayed.u.pathname,'/api/miniapp/channel/-101');
+    const renewals=[], replays=[];
+    p.on('request',r=>{if(new URL(r.url()).pathname==='/api/miniapp/auth') renewals.push(r.method());});
+    await p.route('**/api/miniapp/channel/-101',r=>{
+      replays.push(r.request().method());
+      return r.fulfill({json:{channel:row(-101,'Подтверждённый канал А')}});
+    });
+    if(mode==='back') await p.evaluate(()=>back());
+    if(mode==='replacement'){
+      await p.evaluate(()=>{window.replacementOpening=openChannel('-102');});
+      await (await next()).reply({channel:row(-102,'Подтверждённый канал Б')});
+      await p.evaluate(()=>window.replacementOpening);
+    }
+    if(mode==='proof') await p.evaluate(()=>{tg.initData='replaced-primary-proof';});
+    await delayed.reply({},401);
+    await p.evaluate(()=>window.primaryOpening);
+    await flush(p);
+    assert.deepEqual(renewals,mode==='current'?['POST']:[]);
+    assert.deepEqual(replays,mode==='current'?['GET']:[]);
+    assert.deepEqual(writes,[]);
+    if(mode==='current') assert.ok(await body(p).getByText('Подтверждённый канал А',{exact:true}).isVisible());
+    if(mode==='replacement') assert.ok(await body(p).getByText('Подтверждённый канал Б',{exact:true}).isVisible());
+    if(mode==='back') assert.ok(await detail(p).isHidden());
+    if(mode==='proof') assert.equal(await body(p).getByText('Подтверждённый канал А',{exact:true}).count(),0);
+  });
+
   test(`${width}px: channel autopost never applies results or retries from another proof`,async t=>{
     const {p,next,writes,secondary}=await fixture(t,width);
     p._autopostHandoff=true;
