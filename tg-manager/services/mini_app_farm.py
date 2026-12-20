@@ -202,6 +202,7 @@ def setup_routes(app: web.Application, pool) -> None:
         except ApprovalError:
             return private(_err("Подтверждение недействительно для проверки задания.", 400))
         except (PostgresError, InterfaceError, TimeoutError, OSError):
+            log.warning("farm job receipt: storage lookup unavailable")
             return private(_err("Не удалось проверить сохранение задания. Результат неизвестен.", 503))
         return private(_json_resp(outcome))
 

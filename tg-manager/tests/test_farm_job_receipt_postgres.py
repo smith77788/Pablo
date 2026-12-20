@@ -94,7 +94,9 @@ async def test_receipt_reads_committed_owner_job_on_read_only_connection(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_full_app_preserves_write_freshness_and_does_not_leak_lookup_error(monkeypatch, migrated_local_dsn):
+async def test_full_app_preserves_write_freshness_and_does_not_leak_lookup_error(
+    monkeypatch, migrated_local_dsn, caplog,
+):
     from services import channel_change_approval as approvals, farm_job_review, mini_app_api
     from services.mini_app_auth import make_token
 
@@ -140,6 +142,7 @@ async def test_full_app_preserves_write_freshness_and_does_not_leak_lookup_error
     from services import mini_app_farm
     app = web.Application()
     mini_app_farm.setup_routes(app, Unavailable())
+    caplog.clear()
     async with TestClient(TestServer(app)) as client:
         res = await client.post(path, json={"confirmation": signed}, headers=auth)
         assert res.status == 503 and res.headers["Cache-Control"] == "private, no-store"
@@ -147,3 +150,11 @@ async def test_full_app_preserves_write_freshness_and_does_not_leak_lookup_error
         assert "Результат неизвестен" in body["error"]
         assert signed not in str(body) and "synthetic private path" not in str(body)
         assert "job_id" not in body
+
+    events = [rec for rec in caplog.records if rec.name == mini_app_api.log.name]
+    assert [(rec.levelname, rec.getMessage(), rec.exc_info) for rec in events] == [
+        ("WARNING", "farm job receipt: storage lookup unavailable", None),
+    ]
+    assert signed not in caplog.text
+    assert "synthetic private path" not in caplog.text
+    assert str(uid) not in caplog.text
