@@ -95,16 +95,30 @@ async def resume(pool, op_id: int, owner_id: int) -> tuple[bool, str]:
     return False, f"Операция не на паузе: она {op_status.label(cur)}."
 
 
-async def run_now(pool, op_id: int, owner_id: int) -> tuple[bool, str]:
-    row = await pool.fetchrow(
+async def request_run_now(pool, op_id: int, owner_id: int):
+    """Clear only an owned, future, apparently untouched schedule.
+
+    Runtime retries and protective waits also use scheduled_for. Do not clear
+    an existing claim, wait, pause, approval gate or diagnostic state.
+    """
+    return await pool.fetchrow(
         """UPDATE operation_queue SET scheduled_for=NULL
            WHERE id=$1 AND owner_id=$2 AND status='pending'
+             AND scheduled_for > statement_timestamp()
+             AND requires_approval IS NOT TRUE AND pause_requested IS NOT TRUE
+             AND acct_wait_since IS NULL AND claimed_by IS NULL
+             AND COALESCE(last_error,'')='' AND COALESCE(retry_count,0)=0
            RETURNING id""", op_id, owner_id)
-    if row:
-        return True, "Запуск без ожидания: исполнитель возьмёт операцию в ближайшие секунды."
+
+
+async def run_now(pool, op_id: int, owner_id: int) -> tuple[bool, str]:
+    if await request_run_now(pool, op_id, owner_id):
+        return True, "Расписание снято. Операция ждёт исполнителя в очереди."
     cur = await _status(pool, op_id, owner_id)
     if cur is None:
         return False, "Операция не найдена."
+    if cur == op_status.PENDING:
+        return False, "Время не изменено: ручной запуск для этой операции недоступен."
     return False, f"Сейчас запустить нельзя: операция {op_status.label(cur)}."
 
 
@@ -191,7 +205,7 @@ ACTIONS = {
 }
 
 # Необратимые или запускающие реальную работу действия требуют второго нажатия.
-CONFIRM = frozenset({"cancel", "approve"})
+CONFIRM = frozenset({"cancel", "approve", "run_now"})
 
 
 def available(row) -> list[str]:
@@ -212,7 +226,9 @@ def available(row) -> list[str]:
             return ["cancel"]
         if status == op_status.PENDING:
             acts.append("pause")
-            if get("scheduled_for"):
+            if (get("scheduled_for") and not get("requires_approval") and not get("pause_requested")
+                    and not get("acct_wait_since") and not get("claimed_by")
+                    and not get("last_error") and not get("retry_count")):
                 acts.append("run_now")
         return acts + ["cancel"]
     return []
