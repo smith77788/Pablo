@@ -199,11 +199,15 @@ def _transport_verdict(err_class: str, transport: dict) -> dict | None:
                         "или настройте CF-релей/IPv6 — на общем/недоступном выходе "
                         "флот не может подключиться к Telegram."}
     if err_class == "auth_dup":
-        no_transport = transport.get("no_proxy", 0) and not (
-            transport.get("cf_relay_configured") or transport.get("ipv6_configured"))
-        extra = (" У большинства аккаунтов нет стабильного выходного IP — "
-                 "назначьте прокси, иначе сессии видятся Telegram с разных IP."
-                 if no_transport else "")
+        total, direct = transport.get("total"), transport.get("direct_only")
+        majority_unconfigured = (
+            type(total) is int and type(direct) is int and 0 <= direct <= total
+            and direct * 2 > total and not any(transport.get(key) for key in (
+                "cf_relay_configured", "ipv6_configured", "global_proxy"
+            ))
+        )
+        extra = (" У большинства аккаунтов не заданы индивидуальные настройки транспорта."
+                 if majority_unconfigured else "")
         return {"key": "auth_dup", "ok": False,
                 "text": "AUTH_KEY_DUPLICATED: сессия используется с двух IP. Обычно "
                         "это скачущий выходной IP (нет стабильного прокси на аккаунт) "
@@ -212,9 +216,9 @@ def _transport_verdict(err_class: str, transport: dict) -> dict | None:
 
 
 async def _transport_summary(pool, owner_id: int) -> dict:
-    """Сколько аккаунтов имеют стабильный выход (прокси/релей/IPv6) vs прямой."""
-    out = {"total": 0, "with_proxy": 0, "with_relay": 0, "direct_only": 0,
-           "cf_relay_configured": False, "ipv6_configured": False, "global_proxy": False}
+    """One owner-scoped snapshot of configured account transports, not live routes."""
+    out = dict.fromkeys(("total", "with_proxy", "with_relay", "no_proxy", "direct_only"))
+    out.update(cf_relay_configured=False, ipv6_configured=False, global_proxy=False)
     try:
         from config import CF_RELAY_URL, TG_PROXY
         out["cf_relay_configured"] = bool(str(CF_RELAY_URL or "").strip())
@@ -226,22 +230,22 @@ async def _transport_summary(pool, owner_id: int) -> dict:
         out["ipv6_configured"] = bool(_os.getenv("IPV6_SUBNET", "").strip())
     except Exception:
         pass
-    # Считаем по колонкам защищённо — cf_relay_url может отсутствовать в старой схеме.
-    for col, key in (("proxy_id IS NOT NULL", "with_proxy"),
-                     ("cf_relay_url IS NOT NULL AND cf_relay_url <> ''", "with_relay")):
-        try:
-            out[key] = int(await pool.fetchval(
-                f"SELECT COUNT(*) FROM tg_accounts WHERE owner_id=$1 AND is_active "
-                f"AND {col}", owner_id) or 0)
-        except Exception:
-            out[key] = 0
     try:
-        out["total"] = int(await pool.fetchval(
-            "SELECT COUNT(*) FROM tg_accounts WHERE owner_id=$1 AND is_active", owner_id) or 0)
+        row = await pool.fetchrow("""
+            SELECT COUNT(*) AS total,
+                   COUNT(*) FILTER (WHERE proxy_id IS NOT NULL) AS with_proxy,
+                   COUNT(*) FILTER (WHERE NULLIF(cf_relay_url, '') IS NOT NULL) AS with_relay,
+                   COUNT(*) FILTER (WHERE proxy_id IS NULL) AS no_proxy,
+                   COUNT(*) FILTER (
+                       WHERE proxy_id IS NULL AND NULLIF(cf_relay_url, '') IS NULL
+                   ) AS direct_only
+            FROM tg_accounts WHERE owner_id=$1 AND is_active
+        """, owner_id)
+        if row is not None:
+            out.update(dict(row))
     except Exception:
+        # An unavailable or older schema cannot prove any of these counts.
         pass
-    out["no_proxy"] = max(0, out["total"] - out["with_proxy"])
-    out["direct_only"] = max(0, out["total"] - out["with_proxy"] - out["with_relay"])
     return out
 
 

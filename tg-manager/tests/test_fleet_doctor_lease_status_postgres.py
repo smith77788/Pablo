@@ -107,3 +107,36 @@ async def test_signed_fleet_diagnostics_counts_only_requesting_owners_durable_le
                     f = (await r.json())["funnel"]
                     assert (f["total"], f["in_operation"]) == (1, expected_busy)
                     assert f.get("stale_operation_flags", 0) == expected_stale
+
+
+async def test_fleet_doctor_direct_transport_is_a_single_owner_scoped_count():
+    async with _fixture() as conn:
+        await conn.execute("""
+            INSERT INTO tg_accounts (id,owner_id,is_active,proxy_id,cf_relay_url) VALUES
+                (1,111,TRUE,51,'https://relay.fixture.invalid'),
+                (2,111,TRUE,NULL,NULL),
+                (3,111,TRUE,NULL,''),
+                (4,111,TRUE,52,NULL),
+                (5,111,TRUE,NULL,'https://relay.fixture.invalid'),
+                (6,111,FALSE,NULL,NULL),
+                (7,222,TRUE,NULL,NULL)
+        """)
+        report = (await fleet_doctor.diagnose(conn, 111))["transport"]
+        assert {k: report[k] for k in ("total", "with_proxy", "with_relay", "no_proxy", "direct_only")} == {
+            "total": 5, "with_proxy": 2, "with_relay": 2, "no_proxy": 3, "direct_only": 2
+        }
+        empty = (await fleet_doctor.diagnose(conn, 333))["transport"]
+        assert empty["direct_only"] == empty["total"] == 0
+
+
+async def test_fleet_doctor_does_not_report_zero_when_transport_read_fails():
+    class UnreadableTransport:
+        async def fetchrow(self, *args):
+            raise RuntimeError("synthetic database failure")
+
+        async def fetchval(self, *args):
+            raise RuntimeError("synthetic database failure")
+
+    result = await fleet_doctor._transport_summary(UnreadableTransport(), 111)
+    assert all(result[key] is None for key in
+               ("total", "with_proxy", "with_relay", "no_proxy", "direct_only"))

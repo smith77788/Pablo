@@ -82,6 +82,15 @@ def test_transport_verdict_overrides_green_funnel():
     assert _transport_verdict("none", {}) is None
 
 
+def test_transport_verdict_reports_configuration_majority_only_when_known():
+    note = "У большинства"
+    error = "auth_dup"
+    assert note not in _transport_verdict(error, {"no_proxy": 1, "total": 10, "direct_only": 1})["text"]
+    assert note not in _transport_verdict(error, {"no_proxy": 10, "total": None, "direct_only": None})["text"]
+    assert note not in _transport_verdict(error, {"total": 10, "direct_only": 7, "global_proxy": True})["text"]
+    assert note in _transport_verdict(error, {"total": 10, "direct_only": 7})["text"]
+
+
 def test_diagnose_override_wired():
     src = open(os.path.join(ROOT, "services", "fleet_doctor.py"), encoding="utf-8").read()
     assert "_transport_verdict(out[\"error_class\"][\"class\"]" in src

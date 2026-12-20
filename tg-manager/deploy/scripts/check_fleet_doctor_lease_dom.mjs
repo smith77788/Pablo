@@ -22,6 +22,7 @@ try {
     let delay = null;
     let fail = false;
     let leases = 1;
+    let transport;
     page.on('pageerror', err => errors.push(err.message));
     await page.route('**/*', async route => {
       const req = route.request(), url = new URL(req.url());
@@ -48,7 +49,7 @@ try {
             verdict: { ok: true, text: 'Синтетическая проверка' },
             funnel: { total: width === 320 ? 6 : 7, in_operation: modern ? leases : 2,
               ...(modern ? { stale_operation_flags: width === 320 ? 3 : 4 } : {}) },
-            stuck: snapshot,
+            stuck: snapshot, transport,
           } });
         }
         return route.fulfill({ json: { ok: true } });
@@ -139,7 +140,15 @@ try {
     sendError();
     await page.evaluate(() => window.lateFleet);
     await tally(['5', '2', '1'], 'older failed snapshot retired');
-    assert.deepEqual(fleetRequests, Array.from({ length: 10 }, () => ['GET', '/api/miniapp/fleet/diagnose', '', null]));
+    transport = {total: 5, with_proxy: 2, with_relay: 2, direct_only: 2};
+    await page.evaluate(() => fleetDoctorLoad());
+    assert.match(await body.innerText(), /без своего прокси и релея:\s*2/);
+    assert.equal(await body.getByText('Фактический маршрут не проверялся.', {exact:false}).count(), 1);
+    transport = {total: null, with_proxy: null, with_relay: null, direct_only: null};
+    await page.evaluate(() => fleetDoctorLoad());
+    assert.equal(await body.getByText('Настройки транспорта не удалось проверить.', {exact:true}).count(), 1);
+    assert.equal(await body.getByText('без своего прокси и релея:', {exact:false}).count(), 0);
+    assert.deepEqual(fleetRequests, Array.from({ length: 12 }, () => ['GET', '/api/miniapp/fleet/diagnose', '', null]));
     assert.deepEqual(errors, []);
     if (!defects.some(d => d.startsWith(String(width))))
       console.log(`PASS ${width}: zero vs unknown, older snapshot retired, error and recovery; read-only`);
