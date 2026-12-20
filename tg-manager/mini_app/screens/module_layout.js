@@ -1,16 +1,21 @@
 'use strict';
 
 // Presentation registry. One module cannot add arbitrary markup, routes or permissions.
-const MODULE_LAYOUTS = {
-  dashboard_analytics: {
+function _moduleLayoutCatalog(key) {
+  if (key === 'dashboard_analytics') return {
     overview: 'Сводка', pulse: 'Пульс аккаунтов', trends: 'Динамика',
     top: 'Топ каналов', seo: 'SEO', geo: 'География', activity: 'Последние события',
     coverage: 'Как читать показатели',
-  },
-};
+  };
+  if (key === 'audience_segments') return {
+    aud_overview: 'Сводка аудитории', aud_segments: 'Сегменты аудитории',
+    aud_insights: 'Инсайты аудитории', aud_guide: 'О сегментах',
+  };
+  return null;
+}
 
 function _moduleLayoutAnalytics(copyBar, blocks) {
-  const sections = Object.keys(MODULE_LAYOUTS.dashboard_analytics)
+  const sections = Object.keys(_moduleLayoutCatalog('dashboard_analytics'))
     .filter(id => id !== 'coverage').map(id => '<section data-layout-block="' + id + '">' + (blocks[id] || '') + '</section>');
   sections.push('<section data-layout-block="coverage" hidden><div class="hint-box">' +
     '<b>Как читать показатели</b><p>Графики зависят от выбранного периода. Пустой график означает, что данных пока недостаточно.</p></div></section>');
@@ -18,12 +23,17 @@ function _moduleLayoutAnalytics(copyBar, blocks) {
 }
 
 function mountModuleLayout(key, controls, container, activeView, revisit) {
-  const catalog = MODULE_LAYOUTS[key];
+  const catalog = _moduleLayoutCatalog(key);
+  if (!catalog) return;
   const scope = _editorAuth();
+  const visit = {};
+  controls._moduleLayoutVisit = visit;
+  controls.replaceChildren();
   const stack = STACK_REV;
   const path = '/api/miniapp/module-layout/' + key;
   const nodes = new Map(Array.from(container.children, node => [node.dataset.layoutBlock, node]));
-  const current = () => controls.isConnected && container.isConnected && activeView() &&
+  const current = () => controls._moduleLayoutVisit === visit && controls.isConnected &&
+    container.isConnected && activeView() &&
     STACK_REV === stack && _editorAuth() === scope;
   const options = () => ({editorScope: scope, editorActive: current});
   let saved, draft, busy = false, uncertain = false;
@@ -227,4 +237,52 @@ function mountModuleLayout(key, controls, container, activeView, revisit) {
   }
 
   void read();
+}
+
+// Keep the canvas and fixed navigation in the original DOM and order.
+// Move existing section nodes: their IDs, filter events and live renderer stay intact.
+function mountAudienceModuleLayout() {
+  const screen = document.getElementById('s-audience-analytics');
+  if (!screen) return;
+  let controls = screen.querySelector('[data-audience-layout-editor]');
+  let container = screen.querySelector('[data-audience-layout-blocks]');
+  if (!controls || !container) {
+    const stats = document.getElementById('audAnaKpi');
+    const chips = document.getElementById('audSegmentChips');
+    const segments = document.getElementById('audSegmentsList');
+    const insights = document.getElementById('audInsightsList');
+    const prefix = [stats, chips?.previousElementSibling, chips, segments, insights?.previousElementSibling, insights];
+    const root = stats?.parentElement;
+    if (!root || prefix.some((node, i) => !node || node.parentElement !== root ||
+        i > 0 && node.previousElementSibling !== prefix[i - 1])) return;
+    controls = document.createElement('div');
+    controls.dataset.audienceLayoutEditor = '';
+    controls.style.margin = '0 16px';
+    container = document.createElement('div');
+    container.dataset.audienceLayoutBlocks = '';
+    stats.before(controls, container);
+    for (const [id, group] of [
+      ['aud_overview', [stats]], ['aud_segments', prefix.slice(1, 4)], ['aud_insights', prefix.slice(4)],
+    ]) {
+      const block = document.createElement('section');
+      block.dataset.layoutBlock = id;
+      block.append(...group);
+      container.append(block);
+    }
+    const guide = document.createElement('section');
+    guide.dataset.layoutBlock = 'aud_guide';
+    guide.className = 'empty-inline';
+    guide.textContent = 'Сегменты группируют аудиторию по активности. Отсутствие данных не означает, что аудитория неактивна.';
+    container.append(guide);
+  }
+  const parts = Array.from(container.children);
+  for (const id of Object.keys(_moduleLayoutCatalog('audience_segments'))) {
+    const block = parts.find(x => x.dataset.layoutBlock === id);
+    if (!block) return;
+    block.hidden = id === 'aud_guide';
+    block.style.display = block.hidden ? 'none' : '';
+    container.append(block);
+  }
+  mountModuleLayout('audience_segments', controls, container,
+    () => STACK.at(-1) === 's-audience-analytics', () => mountAudienceModuleLayout());
 }

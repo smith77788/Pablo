@@ -9,8 +9,9 @@ from aiohttp import web
 PATH = "/api/miniapp/module-layout/{module}"
 DEFAULTS = {
     "dashboard_analytics": ("overview", "pulse", "trends", "top", "seo", "geo", "activity"),
+    "audience_segments": ("aud_overview", "aud_segments", "aud_insights"),
 }
-OPTIONAL = {"dashboard_analytics": ("coverage",)}
+OPTIONAL = {"dashboard_analytics": ("coverage",), "audience_segments": ("aud_guide",)}
 MAX_BODY = 1024
 MAX_REVISION = (1 << 53) - 1
 

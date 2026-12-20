@@ -15,8 +15,11 @@ try {
     'from services.miniapp_lazy import build_dir; import sys; build_dir("mini_app", sys.argv[1])',output]);
   browser = await (await chromiumOf()).launch(LAUNCH);
   for (const width of [320,390]) {
-    for (const mode of ['save','conflict','refused','wrong-receipt','retired']) {
-      let saved = {revision:0,blocks:[...defs]}, reads = 0, writes = [], otherWrites = [];
+    for (const mode of ['save','conflict','refused','wrong-receipt','retired','audience']) {
+      const audience = mode === 'audience';
+      const activeRoute = audience ? '/api/miniapp/module-layout/audience_segments' : routePath;
+      const defaultBlocks = audience ? ['aud_overview','aud_segments','aud_insights'] : defs;
+      let saved = {revision:0,blocks:[...defaultBlocks]}, reads = 0, writes = [], otherWrites = [];
       const page = await browser.newPage({viewport:{width,height:750},isMobile:true,hasTouch:true,serviceWorkers:'block'});
       page.setDefaultTimeout(6500);
       const errors = [];
@@ -36,7 +39,7 @@ try {
         const req = r.request(), u = new URL(req.url()), p = u.pathname;
         if (u.hostname !== 'layout.invalid') return r.abort();
         if (p.endsWith('/telegram-web-app.js')) return r.fulfill({contentType:'application/javascript',body:''});
-        if (p === routePath) {
+        if (p === activeRoute) {
           if (req.method() === 'GET') { reads++; return r.fulfill({json:saved}); }
           assert.equal(req.method(),'PUT');
           const body = req.postDataJSON();
@@ -45,10 +48,12 @@ try {
           if (mode === 'refused') return r.fulfill({status:403,json:{error:'Доступ закрыт',need_pin:true}});
           if (mode === 'wrong-receipt') return r.fulfill({json:{revision:1,blocks:['top']}});
           assert.equal(body.revision,saved.revision);
-          saved = {revision:saved.revision+1,blocks:body.blocks ?? [...defs]};
+          saved = {revision:saved.revision+1,blocks:body.blocks ?? [...defaultBlocks]};
           return r.fulfill({json:saved});
         }
         if (p === '/api/miniapp/auth') return r.fulfill({json:{token:'fixture-token',user_id:1}});
+        if (p === '/api/miniapp/audience_analytics') return r.fulfill({json:{
+          total_users:18,active_users:7,avg_engagement:3.0,segments:[],insights:[],heatmap:[]}});
         if (p === '/api/miniapp/dashboard_realtime') return r.fulfill({json:{total_channels:14,
           top_channels:[{name:'Синтетический канал',subscribers:5}],seo:{tracked_keywords:3},
           geo:{plans:1},account_health:{healthy:1},recent_activity:[{text:'Синтетическое событие'}]}});
@@ -75,6 +80,38 @@ try {
       const shown = () => page.locator('#udLayoutBlocks>[data-layout-block]:not([hidden])')
         .evaluateAll(els => els.map(x => x.dataset.layoutBlock));
       const removeOverview = () => editor.getByRole('button',{name:'Убрать: Сводка',exact:true}).click();
+      if (audience) {
+        const shell = page.locator('#s-audience-analytics');
+        const editAudience = shell.getByRole('button',{name:'Настроить страницу',exact:true});
+        const blockList = shell.locator('[data-audience-layout-blocks]');
+        const visible = () => blockList.locator('[data-layout-block]:not([hidden])')
+          .evaluateAll(els => els.map(x => x.dataset.layoutBlock));
+        await page.evaluate(() => { void window.openAudienceAnalytics(); });
+        await editAudience.click();
+        await page.waitForFunction(() => document.querySelector('#aa-total').textContent === '18');
+        assert.equal(await blockList.locator('#audHeatmap').count(),0);
+        assert.equal(await shell.locator('#audHeatmap').count(),1);
+        assert.deepEqual(await visible(),defaultBlocks);
+        await shell.getByRole('button',{name:'Убрать: Сегменты аудитории',exact:true}).click();
+        await shell.getByRole('button',{name:'Добавить: О сегментах',exact:true}).click();
+        await shell.getByRole('button',{name:'Выше: О сегментах',exact:true}).click();
+        const chosen = ['aud_overview','aud_guide','aud_insights'];
+        assert.deepEqual(await visible(),chosen);
+        assert.equal(writes.length,0);
+        await shell.getByRole('button',{name:'Сохранить',exact:true}).click();
+        await shell.getByRole('status').getByText('Раскладка сохранена',{exact:true}).waitFor();
+        await page.reload();
+        await page.evaluate(() => { void window.openAudienceAnalytics(); });
+        await editAudience.click();
+        assert.deepEqual(await visible(),chosen);
+        assert.deepEqual(writes,[{revision:0,blocks:chosen}]);
+        assert.equal(reads,2);
+        assert.deepEqual(otherWrites,[]);
+        assert.deepEqual(errors,[]);
+        await page.close();
+        console.log('OK',width,mode);
+        continue;
+      }
       await open();
       assert.equal(writes.length,0);
       assert.equal(await edit.isVisible(),false,'closed editor trigger must not remain visible over an open editor');
