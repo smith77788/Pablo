@@ -22045,7 +22045,7 @@ async def _exec_community_publish(
     sess, tg = await _community_tg()
     try:
         return await cb.run_publish(pool, tg, owner_id=owner_id, params=params,
-                                    hooks=_community_hooks(pool, op_id))
+                                    hooks=_community_hooks(pool, op_id), op_id=op_id)
     finally:
         await sess.close()
 
