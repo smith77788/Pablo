@@ -144,7 +144,7 @@ def test_card_from_the_owner_case_end_to_end(monkeypatch):
     async def empty(*a, **k):
         return []
 
-    async def thread(pool, owner_id, peer, limit=200):
+    async def thread(pool, owner_id, peer, limit=200, sources=None):
         assert limit >= 60
         fleet = {"at": T0.isoformat(), "direction": "in", "text": "ответ аккаунту флота",
                  "source": "fleet"}
