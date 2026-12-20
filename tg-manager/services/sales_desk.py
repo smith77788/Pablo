@@ -108,7 +108,7 @@ def order_buttons(order_id: int) -> list[dict]:
 def markup(bot_id: int, chat_id: int, kind: str, order_id: int | None = None) -> dict:
     """Кнопки уведомления: «В сделку» и, пока диалог у человека, «Вернуть боту».
     У заказа — ещё ряд статусов."""
-    from bot.callbacks import DealMsgCb, SalesDeskCb
+    from bot.callbacks import DealMsgCb, SalesDeskCb, SalesOrderCb
     row = [{"text": "🗂 В сделку",
             "callback_data": DealMsgCb(action="add", b=int(bot_id), u=int(chat_id)).pack()}]
     if kind in ("handoff", "message", "remind", "blind"):
@@ -122,6 +122,8 @@ def markup(bot_id: int, chat_id: int, kind: str, order_id: int | None = None) ->
     rows = [row]
     if kind in ("order", "stuck") and order_id:
         rows.append(order_buttons(order_id))
+        # Счёт файлом (services/crm_invoice): готовит CRM, отправляет человек.
+        rows.append([{"text": "📄 Счёт", "callback_data": SalesOrderCb(action="inv", o=int(order_id)).pack()}])
     return {"inline_keyboard": rows}
 
 
