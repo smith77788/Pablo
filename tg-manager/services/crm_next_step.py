@@ -383,7 +383,7 @@ def rule_brief(ctx: dict, now: datetime) -> list[str]:
             who = "Мы обещали" if p.get("who") == "us" else "Клиент обещал"
             out.append(f"{who}: {p.get('text')}" + (" (срок прошёл)" if p.get("broken") else ""))
     facts = ctx.get("facts") or {}
-    for line in (_paid_line(facts), _prices_line(facts), _ending_line(facts, now)):
+    for line in (ctx.get("reliability"), _paid_line(facts), _prices_line(facts), _ending_line(facts, now)):
         if line and len(out) < 4:
             out.append(line)
     if ctx.get("last_in") and len(out) < 4:
@@ -434,6 +434,8 @@ def build_prompt(ctx: dict, now: datetime) -> tuple[str, str]:
                      + (" — СРОК ПРОШЁЛ" if p.get("broken") else ""))
     if ctx.get("discount_rule"):
         lines.append(ctx["discount_rule"])
+    if ctx.get("reliability"):
+        lines.append(ctx["reliability"])
     chat = ctx.get("transcript") or ""
     facts = ctx.get("facts") or {}
     system = (
@@ -524,6 +526,11 @@ async def gather(pool, owner_id: int, contact_id: str) -> Optional[dict]:
             ctx["_msgs"] = msgs
         except Exception:
             log.debug("crm_next_step: переписка недоступна", exc_info=True)
+    try:
+        from services import crm_reliability
+        ctx["reliability"] = await crm_reliability.for_contact(pool, owner_id, str(contact_id))
+    except Exception:
+        log.debug("crm_next_step: надёжность недоступна", exc_info=True)
     try:
         from services import crm_discount_guard
         ctx["discount_limits"] = await crm_discount_guard.limits(pool, owner_id)
