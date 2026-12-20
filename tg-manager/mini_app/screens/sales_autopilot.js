@@ -47,15 +47,19 @@ function _autopilotRender(d) {
     `<div class="row-body"><div class="row-name">${name}</div>${val ? `<div class="row-val">${val}</div>` : ''}</div>` +
     (right ? `<div class="row-right">${right}</div>` : '') + '</div>';
 
+  // Экран собран из блоков: владелец сам решает, какие видеть и в каком порядке
+  // («Настроить экран» внизу, хранится на устройстве).
+  const parts = {};
   // Цифры: подтверждённые договорённости и «держит слово».
   let h = '<div style="padding:0 12px 4px">' + UI.stats([
     {ico: '🤝', label: 'Подтвердили клиенты', value: Number(d.agreed || 0), sub: 'договорённостей'},
     {ico: '⭐', label: 'Держит слово', value: d.word_shown ? `${Number(d.word_kept)} из ${Number(d.word_closed)}` : null,
      sub: d.word_shown ? 'вовремя' : 'после 5 закрытых'},
   ]) + '</div>';
+  parts.stats = h;
 
   // Что сделать сейчас.
-  h += `<div class="sec" style="justify-content:space-between">☀️ Что сделать сейчас` +
+  h = `<div class="sec" style="justify-content:space-between">☀️ Что сделать сейчас` +
     `<span class="icon-tap" role="button" tabindex="0" onclick="apTodayCfg()" aria-label="Настроить ленту">⚙️</span></div>` +
     '<div id="apTodayCfg" style="display:none"></div>';
   if (today.length) {
@@ -68,9 +72,10 @@ function _autopilotRender(d) {
   } else {
     h += '<div style="padding:0 12px 6px">' + UI.ok('Срочного нет: обещания в срок, договорённости подтверждены') + '</div>';
   }
+  parts.today = h;
 
   // Автопилот: переключатели.
-  h += '<div class="sec">🤖 Бот делает сам</div>';
+  h = '<div class="sec">🤖 Бот делает сам</div>';
   if (!d.has_persona) {
     h += `<div style="padding:0 12px 6px"><button type="button" class="btn btn-p" style="width:100%" onclick="openSalesManager()">Создать бота-продавца</button></div>`;
   }
@@ -79,9 +84,10 @@ function _autopilotRender(d) {
     esc(s.hint) + (s.note ? `<div style="color:var(--orange,#c80);margin-top:2px">${esc(s.note)}</div>` : ''),
     `<button type="button" class="toggle ${s.on ? 'on' : 'off'}" role="switch" aria-checked="${!!s.on}" aria-label="${esc(s.title)}"` +
     `${d.has_persona ? '' : ' disabled'} onclick="apSet('${escJs(s.key)}',this)"></button>`)).join('') + '</div>';
+  parts.auto = h;
 
   // Адрес представителя.
-  h += '<div class="sec">🔗 Адрес представителя</div>';
+  h = '<div class="sec">🔗 Адрес представителя</div>';
   const addrs = d.addresses || [];
   if (addrs.length) {
     h += '<div class="lst" style="margin:0 12px 6px">' + addrs.map(a => row('🔗', 'var(--bg-green-16)',
@@ -96,7 +102,56 @@ function _autopilotRender(d) {
     h += '<div class="hint" style="padding:0 16px 6px">Ссылка, где за вас отвечает ИИ по вашим правилам и зовёт вас на решения.</div>' +
       `<div id="apAgentForm">${_apAgentForm(d)}</div>`;
   }
-  body.innerHTML = h;
+  parts.addr = h;
+
+  const order = _apOrder(Object.keys(parts));
+  const off = loadFormPrefs('crm_screen').off || [];
+  const shown = order.filter(k => !off.includes(k));
+  body.innerHTML = (shown.length ? shown.map(k => parts[k]).join('')
+    : '<div style="padding:12px">' + UI.ok('Все блоки скрыты — верните нужные ниже') + '</div>') +
+    '<div style="padding:4px 12px 14px;text-align:center"><span class="ui-link" role="button" tabindex="0" onclick="apScreenCfg()">⚙️ Настроить экран</span></div>' +
+    '<div id="apScreenCfg" style="display:none"></div>';
+}
+
+// Порядок блоков: сохранённый владельцем, новые блоки — в конце.
+function _apOrder(keys) {
+  const saved = (loadFormPrefs('crm_screen').order || []).filter(k => keys.includes(k));
+  return saved.concat(keys.filter(k => !saved.includes(k)));
+}
+
+// «Настроить экран»: показать/скрыть блок и поднять его выше.
+function apScreenCfg(keepOpen) {
+  const box = document.getElementById('apScreenCfg');
+  if (!box) return;
+  if (!keepOpen && box.style.display !== 'none') { box.style.display = 'none'; return; }
+  const titles = {stats: '📊 Цифры', today: '☀️ Что сделать сейчас', auto: '🤖 Бот делает сам',
+    addr: '🔗 Адрес представителя', chat: '💬 В переписке'};
+  const order = _apOrder(Object.keys(titles).filter(k => k !== 'chat' || typeof _apChat === 'function'));
+  const off = loadFormPrefs('crm_screen').off || [];
+  box.innerHTML = '<div class="lst" style="margin:0 12px 14px">' + order.map((k, i) =>
+    `<div class="row"><div class="row-body"><div class="row-name">${esc(titles[k])}</div></div><div class="row-right">` +
+    (i ? `<span class="icon-tap" role="button" tabindex="0" aria-label="Выше" onclick="apScreenMove('${escJs(k)}')">↑</span>` : '') +
+    `<button type="button" class="toggle ${off.includes(k) ? 'off' : 'on'}" role="switch" aria-checked="${!off.includes(k)}" ` +
+    `aria-label="${esc(titles[k])}" onclick="apScreenToggle('${escJs(k)}')"></button></div></div>`).join('') + '</div>';
+  box.style.display = '';
+}
+
+function _apScreenSave(obj) {
+  saveFormPrefs('crm_screen', obj);
+  if (window._apData) _autopilotRender(window._apData);
+  apScreenCfg(true);
+}
+
+function apScreenToggle(key) {
+  const off = loadFormPrefs('crm_screen').off || [];
+  _apScreenSave({off: off.includes(key) ? off.filter(k => k !== key) : off.concat([key])});
+}
+
+function apScreenMove(key) {
+  const order = _apOrder(['stats', 'today', 'auto', 'addr', 'chat']);
+  const i = order.indexOf(key);
+  if (i > 0) { order.splice(i, 1); order.splice(i - 1, 0, key); }
+  _apScreenSave({order: order});
 }
 
 // ⚙️ у ленты: какие группы показывать. Скрытая группа не пропадает из данных —
@@ -140,15 +195,15 @@ async function apSet(key, el) {
 }
 
 function _apAgentForm(d) {
-  const opt = (d.agent_purposes || []).map(p => `<label style="display:flex;gap:8px;margin:6px 0">
+  const opt = (d.agent_purposes || []).map(p => `<label class="chk-row">
     <input type="checkbox" class="ap-purpose" value="${esc(p.key)}">
     <span>${esc(p.text)}${p.required ? ' <b>(обязательно)</b>' : ''}</span></label>`).join('');
   return `<div style="margin:0 12px 10px">
     <div class="field"><label>Как вас представлять</label><input id="apName" maxlength="60" placeholder="Кофейня Анны"></div>
     <div class="field"><label>Чем занимаетесь, одной строкой</label><input id="apAbout" maxlength="120" placeholder="Свежий кофе с доставкой"></div>
     <div class="field"><label>Что ИИ может без вас</label>
-      <label style="display:flex;gap:8px;margin:6px 0"><input type="radio" name="apPreset" value="collect" checked> Отвечать и собирать заявки</label>
-      <label style="display:flex;gap:8px;margin:6px 0"><input type="radio" name="apPreset" value="prices"> Называть цены из прайса бота-продавца</label></div>
+      <label class="chk-row"><input type="radio" name="apPreset" value="collect" checked> Отвечать и собирать заявки</label>
+      <label class="chk-row"><input type="radio" name="apPreset" value="prices"> Называть цены из прайса бота-продавца</label></div>
     <div class="field"><label>Согласие</label>${opt}</div>
     <button type="button" class="btn btn-p" style="width:100%" onclick="apAgentCreate(this)">Получить адрес</button></div>`;
 }
