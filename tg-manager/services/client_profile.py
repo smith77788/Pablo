@@ -206,9 +206,9 @@ async def on_button(pool, http, token: str, bot_id: int, owner_id: int, user_id:
     if action == "edit":
         await pool.execute(
             "INSERT INTO client_profiles (telegram_user_id, editing_until, editing_bot_id) "
-            f"VALUES ($1, NOW() + INTERVAL '{EDIT_MINUTES} minutes', $2) "
+            "VALUES ($1, NOW() + make_interval(mins => $3), $2) "
             "ON CONFLICT (telegram_user_id) DO UPDATE SET editing_until = EXCLUDED.editing_until, "
-            "editing_bot_id = EXCLUDED.editing_bot_id", uid, int(bot_id))
+            "editing_bot_id = EXCLUDED.editing_bot_id", uid, int(bot_id), EDIT_MINUTES)
         await bot_api.send_message(http, token, uid, EDIT_HINT)
         return
     if action == "grant":
