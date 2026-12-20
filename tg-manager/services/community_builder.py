@@ -1099,10 +1099,8 @@ async def _save_material_receipt(pool, *, op_id: int | None, owner_id: int, comm
             safe_title = safe_diagnostic_text(title, clip=80)
             if safe_title:
                 note += f" · «{safe_title}»"
-            if await connection.execute(
-                """INSERT INTO operation_log(op_id,step_num,target,status,message)
-                   VALUES($1,1,$2,'ok',$3)""", op_id, f"{target}:{obj_id}", note,
-            ) != "INSERT 0 1":
+            from services.op_worker import _journal_community_publication
+            if await _journal_community_publication(connection, op_id, f"{target}:{obj_id}", note) != "INSERT 0 1":
                 raise RuntimeError("Publication journal acknowledgement missing")
 
 

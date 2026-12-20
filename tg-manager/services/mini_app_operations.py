@@ -313,7 +313,7 @@ def setup_routes(app: web.Application, pool) -> None:
         _cols = f"""oq.id, oq.op_type, oq.status, oq.label, oq.total_items, oq.done_items,
                           CASE WHEN oq.op_type='community_publish' AND oq.status IN ('done','partial')
                             AND oq.params->>'target' IN ('draft','listing','event','kb')
-                          THEN (oq.journal_pruned OR NOT EXISTS (
+                          THEN (NOT (to_jsonb(oq) @> '{{"journal_pruned":false}}'::jsonb) OR NOT EXISTS (
                               SELECT 1 FROM operation_log l WHERE l.op_id=oq.id AND l.status='ok'
                               AND l.target=(oq.params->>'target') || ':' || (oq.params->>'id')))
                           ELSE false END AS publication_unconfirmed,

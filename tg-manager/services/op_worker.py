@@ -21990,6 +21990,14 @@ async def _exec_community_deploy(
         await sess.close()
 
 
+async def _journal_community_publication(connection, op_id: int, target: str, note: str) -> str:
+    return await _journal_write(
+        connection, "INSERT INTO operation_log(op_id,step_num,target,status,message) SELECT $1,1,$2,'ok',$3 "
+        "WHERE NOT EXISTS (SELECT 1 FROM operation_log WHERE op_id=$1 AND target=$2 AND status='ok')",
+        op_id, target, note, where="community_publish",
+    )
+
+
 async def _exec_community_publish(
     pool: asyncpg.Pool, bot: Bot, op_id: int, owner_id: int, params: dict
 ) -> dict:
