@@ -28,20 +28,19 @@ from typing import Optional
 
 log = logging.getLogger(__name__)
 
-MIN_CLOSED = 5
-GRACE = "1 day"
+MIN_CLOSED = 5          # срок + сутки — ещё «вовремя» (INTERVAL '1 day' в _SQL)
 
-_SQL = f"""
+_SQL = """
 SELECT
   COUNT(*) FILTER (WHERE pr.status = 'done'
-                   AND (pr.due_at IS NULL OR pr.updated_at <= pr.due_at + INTERVAL '{GRACE}')) AS kept,
+                   AND (pr.due_at IS NULL OR pr.updated_at <= pr.due_at + INTERVAL '1 day')) AS kept,
   COUNT(*) FILTER (WHERE (pr.status = 'done' AND pr.due_at IS NOT NULL
-                          AND pr.updated_at > pr.due_at + INTERVAL '{GRACE}')
+                          AND pr.updated_at > pr.due_at + INTERVAL '1 day')
                    OR pr.status = 'cancelled'
                    OR (pr.status IN ('open', 'check') AND pr.due_at IS NOT NULL
-                       AND pr.due_at + INTERVAL '{GRACE}' < NOW())) AS broken,
+                       AND pr.due_at + INTERVAL '1 day' < NOW())) AS broken,
   COUNT(*) FILTER (WHERE pr.status IN ('open', 'check')
-                   AND (pr.due_at IS NULL OR pr.due_at + INTERVAL '{GRACE}' >= NOW())) AS pending
+                   AND (pr.due_at IS NULL OR pr.due_at + INTERVAL '1 day' >= NOW())) AS pending
 FROM deal_pacts dp
 JOIN crm_promises pr ON pr.id = dp.us_promise_id AND pr.owner_id = dp.owner_id
 WHERE dp.owner_id = $1 AND dp.status = 'agreed'
