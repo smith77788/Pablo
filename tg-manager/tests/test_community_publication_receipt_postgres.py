@@ -10,7 +10,10 @@ from tests.isolated_migrated_pg import migrated_local_dsn  # noqa: F401
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["accepted", "lost_ack", "wrong_chat", "missing_topic", "journal_failure", "foreign_queue"])
+@pytest.mark.parametrize("case", [
+    "accepted", "lost_ack", "wrong_chat", "missing_topic", "journal_failure", "foreign_queue",
+    "cancel_before_send", "cancel_with_missing_section", "cancel_after_send",
+])
 async def test_community_material_receipt_is_confirmed_once(monkeypatch, migrated_local_dsn, case):
     from services import community_builder as cb
 
@@ -42,6 +45,21 @@ async def test_community_material_receipt_is_confirmed_once(monkeypatch, migrate
                VALUES($1,'community_publish','running',$2::jsonb) RETURNING id""",
             owner + 1 if case == "foreign_queue" else owner, json.dumps(params),
         )
+        async def cancel():
+            await pool.execute("UPDATE operation_queue SET status='cancelled' WHERE id=$1", op_id)
+
+        if case in ("cancel_before_send", "cancel_with_missing_section"):
+            async def cancel_while_resolving_topic(*args):
+                await cancel()
+                return (False, None) if case == "cancel_with_missing_section" else (True, 9)
+
+            cb._publish_thread.side_effect = cancel_while_resolving_topic
+        elif case == "cancel_after_send":
+            async def cancel_after_admission(*args, **kwargs):
+                await cancel()
+                return network.return_value
+
+            network.side_effect = cancel_after_admission
         if case == "journal_failure":
             await pool.execute("""
                 CREATE FUNCTION fixture_refuse_publication_journal() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -53,7 +71,7 @@ async def test_community_material_receipt_is_confirmed_once(monkeypatch, migrate
         result = await cb.run_publish(pool, tg, owner_id=owner, params=params, hooks=hooks, op_id=op_id)
         journal = await pool.fetch("SELECT target,status,message,acc_id FROM operation_log WHERE op_id=$1", op_id)
         mid = await pool.fetchval("SELECT tg_message_id FROM cb_kb_articles WHERE id=$1", material_id)
-        if case == "accepted":
+        if case in ("accepted", "cancel_after_send"):
             assert result["status"] == "done" and result["ok"] == 1
             assert mid == 521
             assert len(journal) == 1
@@ -68,7 +86,8 @@ async def test_community_material_receipt_is_confirmed_once(monkeypatch, migrate
         repeated = await cb.run_publish(pool, tg, owner_id=owner, params=params, hooks=hooks, op_id=op_id)
         assert repeated["ok"] == 0
         assert repeated["status"] == ("done" if case == "accepted" else "partial")
-        if case == "foreign_queue":
+        if case in ("foreign_queue", "cancel_before_send", "cancel_with_missing_section"):
+            assert "Новая отправка не выполнена" in result["summary"]
             network.assert_not_awaited()
         else:
             network.assert_awaited_once()

@@ -1104,6 +1104,24 @@ async def _save_material_receipt(pool, *, op_id: int | None, owner_id: int, comm
                 raise RuntimeError("Publication journal acknowledgement missing")
 
 
+async def _material_publish_admitted(pool, op_id: int, owner_id: int, community_id: int,
+                                     target: str, obj_id: int) -> bool:
+    try:
+        return await pool.fetchval(
+            """SELECT id FROM operation_queue WHERE id=$1 AND owner_id=$2
+               AND op_type='community_publish' AND status='running'
+               AND NOT journal_pruned AND params->>'community_id'=$3
+               AND params->>'target'=$4 AND params->>'id'=$5""",
+            op_id, owner_id, str(community_id), target, str(obj_id),
+        ) is not None
+    except Exception:
+        return False
+
+
+def _publication_not_sent() -> dict[str, Any]:
+    return _publication_unconfirmed("Операция публикации не подтверждена. Новая отправка не выполнена.")
+
+
 async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str, Any],
                       hooks: Hooks, op_id: int | None = None) -> dict[str, Any]:
     """Публикация одного материала в раздел сообщества.
@@ -1130,18 +1148,8 @@ async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str
     if target == "order_event":
         return await _run_order_event(pool, tg, com, obj_id)
     if op_id is not None and target in ("draft", "listing", "event", "kb"):
-        try:
-            admissible = await pool.fetchval(
-                """SELECT id FROM operation_queue WHERE id=$1 AND owner_id=$2
-                   AND op_type='community_publish' AND status='running'
-                   AND NOT journal_pruned AND params->>'community_id'=$3
-                   AND params->>'target'=$4 AND params->>'id'=$5""",
-                op_id, owner_id, str(community_id), target, str(obj_id),
-            )
-        except Exception:
-            admissible = None
-        if admissible is None:
-            return _publication_unconfirmed("Операция публикации не подтверждена. Отправка не выполнена.")
+        if not await _material_publish_admitted(pool, op_id, owner_id, community_id, target, obj_id):
+            return _publication_not_sent()
     if target == "draft":
         row = await pool.fetchrow(
             "UPDATE cb_ai_drafts SET status='published', published_at=now(), error='' WHERE id=$1 "
@@ -1198,6 +1206,10 @@ async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str
             await pool.execute("UPDATE cb_kb_articles SET tg_message_id=NULL WHERE id=$1", obj_id)
         return {"status": "failed", "summary": f"⚠️ {what} не опубликовано: {msg}", "failed": 1}
 
+    # Resolving the section is asynchronous. A retired operation must neither
+    # send nor roll back the protective material claim from this code path.
+    if op_id is not None and not await _material_publish_admitted(pool, op_id, owner_id, community_id, target, obj_id):
+        return _publication_not_sent()
     if not found:
         return await _fail("раздел не развёрнут — запустите развёртывание сообщества")
     base: dict[str, Any] = {"chat_id": chat_id}
@@ -1232,11 +1244,10 @@ async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str
     except Exception:
         return _publication_unconfirmed(
             "Telegram принял сообщение, но сохранение квитанции не подтверждено. Повтор не выполнен.")
-    try:
+    # The acknowledged target journal is authoritative if progress is unavailable.
+    from contextlib import suppress
+    with suppress(Exception):
         await hooks.progress(1)
-    except Exception:
-        # The acknowledged target journal is the durable source of coverage.
-        pass
     return {"status": "done", "summary": f"📣 Опубликовано {what}", "ok": 1, "message_id": mid}
 
 
