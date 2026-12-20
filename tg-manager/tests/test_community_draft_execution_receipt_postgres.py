@@ -9,7 +9,10 @@ from tests.isolated_migrated_pg import migrated_local_dsn  # noqa: F401
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("source", ("different-op", "legacy-alias", "legacy-unlinked", "simultaneous"))
+@pytest.mark.parametrize("source", (
+    "different-op", "legacy-alias", "legacy-unlinked", "simultaneous",
+    "reserved", "zero-receipt", "negative-receipt", "unconfirmed-replay", "withdrawn", "missing",
+))
 async def test_worker_draft_claim_matches_reviewed_operation(monkeypatch, migrated_local_dsn, source):  # noqa: F811
     from services import community_builder, op_status, op_worker
 
@@ -27,6 +30,8 @@ async def test_worker_draft_claim_matches_reviewed_operation(monkeypatch, migrat
     class SyntheticTransport:
         async def call(self, method, **kwargs):
             calls.append((method, kwargs["chat_id"]))
+            if source == "unconfirmed-replay":
+                raise asyncio.CancelledError
             return {"message_id": 701}
 
     class Session:
@@ -54,6 +59,26 @@ async def test_worker_draft_claim_matches_reviewed_operation(monkeypatch, migrat
         legit = await queue(params)
         if source != "legacy-unlinked":
             await pool.execute("UPDATE cb_ai_drafts SET op_id=$2 WHERE id=$1", did, legit)
+        if source in {"reserved", "zero-receipt", "negative-receipt", "unconfirmed-replay", "withdrawn", "missing"}:
+            if source == "unconfirmed-replay":
+                with pytest.raises(asyncio.CancelledError):
+                    await op_worker._exec_community_publish(pool, None, legit, owner, params)
+            elif source == "missing":
+                await pool.execute("DELETE FROM cb_ai_drafts WHERE id=$1", did)
+            else:
+                receipt = {"zero-receipt": 0, "negative-receipt": -1}.get(source)
+                await pool.execute("UPDATE cb_ai_drafts SET status=$2,tg_message_id=$3 WHERE id=$1",
+                                   did, "rejected" if source == "withdrawn" else "published", receipt)
+            prior = await pool.fetchrow("SELECT status,published_at,tg_message_id,op_id FROM cb_ai_drafts WHERE id=$1", did)
+            result = await op_worker._exec_community_publish(pool, None, legit, owner, params)
+            assert result["ok"] == 0 and result["skipped"] == 1
+            assert op_status.classify_final(result["status"], result["ok"], done_items=0, total_items=1) == "partial"
+            assert "message_id" not in result
+            expected = "не выполнялась" if source in {"withdrawn", "missing"} else "не подтверждён"
+            assert expected in result["summary"]
+            assert calls == ([("sendMessage", -731)] if source == "unconfirmed-replay" else [])
+            assert await pool.fetchrow("SELECT status,published_at,tg_message_id,op_id FROM cb_ai_drafts WHERE id=$1", did) == prior
+            return
         if source == "simultaneous":
             wrong = await queue(params)
             refused, accepted = await asyncio.gather(
@@ -79,5 +104,10 @@ async def test_worker_draft_claim_matches_reviewed_operation(monkeypatch, migrat
         accepted = await op_worker._exec_community_publish(pool, None, legit, owner, params)
         assert accepted.get("message_id") == 701
         duplicate = await op_worker._exec_community_publish(pool, None, legit, owner, params)
-        assert duplicate.get("skipped") == 1 and calls == [("sendMessage", -731)]
+        assert duplicate.get("status") == "done" and duplicate.get("ok") == 0
+        assert duplicate.get("skipped") == 1 and "message_id" not in duplicate
+        if source in {"different-op", "legacy-alias"}:
+            prior_for_other = await op_worker._exec_community_publish(pool, None, wrong, owner, params)
+            assert prior_for_other["status"] == "partial" and "message_id" not in prior_for_other
+        assert calls == [("sendMessage", -731)]
         assert await pool.fetchval("SELECT tg_message_id FROM cb_ai_drafts WHERE id=$1", did) == 701
