@@ -91,3 +91,15 @@ def test_prices_preset_needs_prices(monkeypatch):
     monkeypatch.setattr(ap, "_prices", none)
     with pytest.raises(aa.AddressError):
         asyncio.run(ap.create_agent(None, 1, name="Анна", about="", preset="prices", purposes=["serve"]))
+
+
+def test_screen_uses_app_components_and_is_configurable():
+    js = _read("mini_app", "screens", "sales_autopilot.js")
+    # Родные строки списка и переключатели приложения, а не голые галочки.
+    assert 'class="toggle ' in js and 'type="checkbox"' not in js.split("function _apAgentForm")[0]
+    assert "UI.stats(" in js and "UI.ok(" in js
+    # Лента «Сегодня» настраивается: скрытые группы запоминаются.
+    assert "saveFormPrefs('crm_today'" in js and "apTodayCfg" in js
+    # Весь код экрана ленивый: на верхнем уровне только функции.
+    top = [ln for ln in js.splitlines() if ln and not ln.startswith((" ", "}", "//", "async function", "function"))]
+    assert top == [], top

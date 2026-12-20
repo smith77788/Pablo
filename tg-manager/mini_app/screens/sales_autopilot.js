@@ -26,64 +26,124 @@ async function openAutopilot() {
   }
 }
 
+// Группы ленты «Сегодня», которые владелец скрыл (⚙️) — запоминаются на устройстве.
+function _apHidden() { return (loadFormPrefs('crm_today').hidden || []); }
+
 function _autopilotRender(d) {
   const body = document.getElementById('s-autopilot-body');
   if (!body) return;
-  const card = 'padding:12px;border:1px solid var(--border);border-radius:var(--radius);margin:0 4px 10px';
-  const today = d.today || [];
-  let h = '<div class="sec">☀️ Что сделать сейчас</div>';
-  h += today.length ? today.map(g => `<div style="${card}"><div style="font-weight:700;margin-bottom:4px">${esc(g.label)} · ${Number(g.n)}</div>` +
-    g.items.map(i => `<button type="button" class="btn btn-s" style="display:block;width:100%;text-align:left;margin:4px 0;white-space:normal"
-      onclick="openCrmClient('${escJs(i.contact_id)}')"><b>${esc(i.name)}</b>${i.what ? `<span class="hint"> · ${esc(i.what)}</span>` : ''}</button>`).join('') +
-    (g.n > g.items.length ? `<div class="hint">и ещё ${Number(g.n) - g.items.length}</div>` : '') + '</div>').join('')
-    : '<div class="hint" style="padding:0 8px 10px">✅ Срочного нет: обещания в срок, договорённости подтверждены.</div>';
-  h += '<div class="sec">🤝 Автопилот</div>' +
-    '<div class="hint" style="padding:0 8px 8px">Бот доводит сделку сам: фиксирует договорённость, напоминает, копит репутацию.</div>';
+  // Код экрана целиком уходит в ленивый кусок: константы — внутри функции,
+  // последние данные — на window (для перерисовки после ⚙️).
+  window._apData = d;
+  const _AP_ICO = {ours_late: ['🔴', 'var(--bg-red-16)'], ours_today: ['📅', 'var(--bg-blue-16)'],
+    pact_fix: ['✋', 'var(--bg-yellow-16)'], pact_wait: ['⏳', 'var(--bg-purple-16)'],
+    theirs_late: ['💸', 'var(--bg-red-16)']};
+  const _AP_SW_ICO = {pacts: '🤝', blind: '🤫', profile: '👤'};
+  const hidden = _apHidden();
+  const today = (d.today || []).filter(g => !hidden.includes(g.key));
+  const row = (ico, bg, name, val, right, onclick) =>
+    `<div class="row"${onclick ? ` role="button" tabindex="0" onclick="${onclick}"` : ''}>` +
+    `<div class="row-ico" style="background:${bg}">${ico}</div>` +
+    `<div class="row-body"><div class="row-name">${name}</div>${val ? `<div class="row-val">${val}</div>` : ''}</div>` +
+    (right ? `<div class="row-right">${right}</div>` : '') + '</div>';
+
+  // Цифры: подтверждённые договорённости и «держит слово».
+  let h = '<div style="padding:0 12px 4px">' + UI.stats([
+    {ico: '🤝', label: 'Подтвердили клиенты', value: Number(d.agreed || 0), sub: 'договорённостей'},
+    {ico: '⭐', label: 'Держит слово', value: d.word_shown ? `${Number(d.word_kept)} из ${Number(d.word_closed)}` : null,
+     sub: d.word_shown ? 'вовремя' : 'после 5 закрытых'},
+  ]) + '</div>';
+
+  // Что сделать сейчас.
+  h += `<div class="sec" style="justify-content:space-between">☀️ Что сделать сейчас` +
+    `<span role="button" tabindex="0" onclick="apTodayCfg()" aria-label="Настроить ленту" style="cursor:pointer">⚙️</span></div>` +
+    '<div id="apTodayCfg" style="display:none"></div>';
+  if (today.length) {
+    h += today.map(g => {
+      const [ico, bg] = _AP_ICO[g.key] || ['•', 'var(--bg-blue-16)'];
+      return `<div class="sec" style="padding-top:6px">${esc(g.label)} · ${Number(g.n)}</div><div class="lst" style="margin:0 12px 6px">` +
+        g.items.map(i => row(ico, bg, esc(i.name), esc(i.what), '›', `openCrmClient('${escJs(i.contact_id)}')`)).join('') +
+        (g.n > g.items.length ? `<div class="row"><div class="row-val">и ещё ${Number(g.n) - g.items.length}</div></div>` : '') + '</div>';
+    }).join('');
+  } else {
+    h += '<div style="padding:0 12px 6px">' + UI.ok('Срочного нет: обещания в срок, договорённости подтверждены') + '</div>';
+  }
+
+  // Автопилот: переключатели.
+  h += '<div class="sec">🤖 Бот делает сам</div>';
   if (!d.has_persona) {
-    h += `<button type="button" class="btn btn-p" style="width:calc(100% - 8px);margin:0 4px 10px" onclick="openSalesManager()">Создать бота-продавца</button>`;
+    h += `<div style="padding:0 12px 6px"><button type="button" class="btn btn-p" style="width:100%" onclick="openSalesManager()">Создать бота-продавца</button></div>`;
   }
-  for (const s of d.switches || []) {
-    h += `<label style="${card};display:flex;gap:12px;align-items:flex-start">
-      <div style="flex:1"><div style="font-weight:700">${esc(s.title)}</div>
-        <div class="hint" style="margin-top:4px">${esc(s.hint)}</div>
-        ${s.note ? `<div class="hint" style="margin-top:6px;color:var(--warn,#c80)">${esc(s.note)}</div>` : ''}</div>
-      <input type="checkbox" style="width:22px;height:22px;margin-top:2px" ${s.on ? 'checked' : ''}
-        ${d.has_persona ? '' : 'disabled'} onchange="apSet('${escJs(s.key)}',this)"></label>`;
-  }
-  h += `<div style="${card}"><b>${Number(d.agreed || 0)}</b> договорённостей подтвердили клиенты` +
-    `<div class="hint" style="margin-top:4px">🤝 ${esc(d.word || d.word_need || '')}</div></div>`;
-  h += '<div class="sec">🔗 Адрес представителя</div>' +
-    '<div class="hint" style="padding:0 8px 8px">Ссылка, где за вас отвечает ИИ по вашим правилам и зовёт вас на решения.</div>';
+  h += '<div class="lst" style="margin:0 12px 6px">' + (d.switches || []).map(s => row(
+    _AP_SW_ICO[s.key] || '•', 'var(--bg-blue-16)', esc(s.title),
+    esc(s.hint) + (s.note ? `<div style="color:var(--orange,#c80);margin-top:2px">${esc(s.note)}</div>` : ''),
+    `<button type="button" class="toggle ${s.on ? 'on' : 'off'}" role="switch" aria-checked="${!!s.on}" aria-label="${esc(s.title)}"` +
+    `${d.has_persona ? '' : ' disabled'} onclick="apSet('${escJs(s.key)}',this)"></button>`)).join('') + '</div>';
+
+  // Адрес представителя.
+  h += '<div class="sec">🔗 Адрес представителя</div>';
   const addrs = d.addresses || [];
-  h += addrs.map(a => `<div style="${card}"><div style="font-weight:700">${esc(a.name)} · <span class="hint">${esc(a.status_label || '')}</span></div>
-    <div class="hint" style="word-break:break-all;margin:4px 0 8px">${esc(a.link || 'Ссылка появится, когда будет готов бот-хозяин.')}</div>
-    <div style="display:flex;gap:8px">
-      ${a.link ? `<button type="button" class="btn btn-s" style="flex:1" onclick="copyToClipboard('${escJs(a.link)}','Ссылка скопирована')">Скопировать</button>` : ''}
-      ${a.status === 'active' || a.status === 'paused' ? `<button type="button" class="btn btn-s" style="flex:1" onclick="apPause(${Number(a.id)},${a.status === 'active'})">${a.status === 'active' ? 'Пауза' : 'Включить'}</button>` : ''}
-    </div></div>`).join('');
-  h += addrs.length ? `<button type="button" class="btn btn-s" style="margin:0 4px 12px" onclick="apAgentForm()">+ Ещё адрес</button>
-    <div id="apAgentForm" style="display:none">${_apAgentForm(d, card)}</div>`
-    : `<div id="apAgentForm">${_apAgentForm(d, card)}</div>`;
+  if (addrs.length) {
+    h += '<div class="lst" style="margin:0 12px 6px">' + addrs.map(a => row('🔗', 'var(--bg-green-16)',
+      `${esc(a.name)} <span class="row-val" style="display:inline">· ${esc(a.status_label || '')}</span>`,
+      esc(a.link || 'Ссылка появится, когда будет готов бот-хозяин'),
+      (a.link ? `<button type="button" class="btn btn-s" onclick="copyToClipboard('${escJs(a.link)}','Ссылка скопирована')">Копировать</button>` : '') +
+      (a.status === 'active' || a.status === 'paused'
+        ? `<button type="button" class="toggle ${a.status === 'active' ? 'on' : 'off'}" role="switch" aria-checked="${a.status === 'active'}" aria-label="Адрес работает" onclick="apPause(${Number(a.id)},${a.status === 'active'})"></button>` : ''))).join('') + '</div>' +
+      `<div style="padding:0 12px 10px"><span class="ui-link" role="button" tabindex="0" onclick="apAgentForm()">+ Ещё адрес</span></div>` +
+      `<div id="apAgentForm" style="display:none">${_apAgentForm(d)}</div>`;
+  } else {
+    h += '<div class="hint" style="padding:0 16px 6px">Ссылка, где за вас отвечает ИИ по вашим правилам и зовёт вас на решения.</div>' +
+      `<div id="apAgentForm">${_apAgentForm(d)}</div>`;
+  }
   body.innerHTML = h;
 }
 
+// ⚙️ у ленты: какие группы показывать. Скрытая группа не пропадает из данных —
+// её можно вернуть здесь же.
+function apTodayCfg() {
+  const box = document.getElementById('apTodayCfg');
+  if (!box) return;
+  if (box.style.display !== 'none') { box.style.display = 'none'; return; }
+  const hidden = _apHidden();
+  const groups = [['ours_late', '🔴 Мы обещали, срок прошёл'], ['ours_today', '📅 Обещали на сегодня'],
+    ['pact_fix', '✋ Зафиксировать договорённость'], ['pact_wait', '⏳ Ждут подтверждения клиента'],
+    ['theirs_late', '💸 Клиент обещал и не сделал']];
+  box.innerHTML = '<div class="lst" style="margin:0 12px 8px">' + groups.map(([k, t]) =>
+    `<div class="row"><div class="row-body"><div class="row-name">${esc(t)}</div></div><div class="row-right">` +
+    `<button type="button" class="toggle ${hidden.includes(k) ? 'off' : 'on'}" role="switch" aria-checked="${!hidden.includes(k)}" ` +
+    `aria-label="${esc(t)}" onclick="apTodayHide('${escJs(k)}')"></button></div></div>`).join('') + '</div>';
+  box.style.display = '';
+}
+
+function apTodayHide(key) {
+  const hidden = _apHidden();
+  const next = hidden.includes(key) ? hidden.filter(k => k !== key) : hidden.concat([key]);
+  saveFormPrefs('crm_today', {hidden: next});
+  if (window._apData) _autopilotRender(window._apData);
+  apTodayCfg();
+}
+
 async function apSet(key, el) {
+  if (el.disabled) return;
   el.disabled = true;
+  const on = !el.classList.contains('on');
+  el.className = 'toggle ' + (on ? 'on' : 'off');
   try {
     _autopilotRender(await api('/api/miniapp/sales/autopilot',
-      { method: 'POST', body: JSON.stringify({ key: key, on: !!el.checked }) }));
+      { method: 'POST', body: JSON.stringify({ key: key, on: on }) }));
   } catch (e) {
-    el.checked = !el.checked;
+    el.className = 'toggle ' + (on ? 'off' : 'on');
     el.disabled = false;
-    toast('Не сохранилось, попробуйте ещё раз');
+    toast('⚠️ ' + errRu(e, 'Не сохранилось, попробуйте ещё раз'));
   }
 }
 
-function _apAgentForm(d, card) {
+function _apAgentForm(d) {
   const opt = (d.agent_purposes || []).map(p => `<label style="display:flex;gap:8px;margin:6px 0">
     <input type="checkbox" class="ap-purpose" value="${esc(p.key)}">
     <span>${esc(p.text)}${p.required ? ' <b>(обязательно)</b>' : ''}</span></label>`).join('');
-  return `<div style="${card}">
+  return `<div style="margin:0 12px 10px">
     <div class="field"><label>Как вас представлять</label><input id="apName" maxlength="60" placeholder="Кофейня Анны"></div>
     <div class="field"><label>Чем занимаетесь, одной строкой</label><input id="apAbout" maxlength="120" placeholder="Свежий кофе с доставкой"></div>
     <div class="field"><label>Что ИИ может без вас</label>
