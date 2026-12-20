@@ -187,10 +187,22 @@ async def digest_text(pool, owner_id: int) -> str:
             f"в заказах {k['reserved'] + k['transferring']}, передано {k['transferred'] + k['confirmed']}")
     if t.get("failed"):
         lines.append(f"⚠️ С ошибкой: {t['failed']}")
-    posted = await pool.fetchval(
-        "SELECT count(*) FROM farm_post_log WHERE owner_id=$1 AND ok AND posted_at > now() - interval '24 hours'",
-        owner_id)
-    lines.append(f"Публикаций за сутки: {int(posted or 0)}")
+    # A heartbeat is a bot check, not a publication. A future scheduled
+    # receipt confirms queue placement, not a publication within the day.
+    counts = await pool.fetchrow(
+        """SELECT count(*) FILTER (WHERE source IS DISTINCT FROM 'heartbeat'
+                                      AND posted_at <= now()) AS publications,
+                  count(*) FILTER (WHERE source='heartbeat' AND posted_at <= now()) AS bot_checks,
+                  count(*) FILTER (WHERE scheduled AND source IS DISTINCT FROM 'heartbeat'
+                                      AND posted_at > now()) AS scheduled_ahead
+             FROM farm_post_log
+            WHERE owner_id=$1 AND ok AND posted_at > now() - interval '24 hours'""",
+        owner_id,
+    )
+    lines.append(f"Публикаций за сутки (по журналу): {counts['publications']}")
+    lines.append(f"Успешных проверок ботов за сутки: {counts['bot_checks']}")
+    if counts["scheduled_ahead"]:
+        lines.append(f"Подтверждённых записей в будущем расписании: {counts['scheduled_ahead']}")
     waiting = await pool.fetchval(
         "SELECT count(*) FROM farm_order_items WHERE owner_id=$1 AND status='transferred'", owner_id)
     if waiting:
