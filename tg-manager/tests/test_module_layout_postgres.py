@@ -1,0 +1,78 @@
+"""Owner-scoped signed layout receipts against disposable PostgreSQL."""
+import asyncio
+import os
+from urllib.parse import urlsplit
+
+import asyncpg
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+
+from services import mini_app_module_layout as layout
+
+DSN = os.getenv("INFRAGRAM_TEST_DSN")
+P = "/api/miniapp/module-layout/dashboard_analytics"
+TOKEN = "1:synthetic-layout-only"
+OWNER = 867391015
+
+
+@pytest.mark.asyncio
+async def test_personal_page_layout_uses_signed_owner_and_compare_and_swap(monkeypatch):
+    if not DSN:
+        pytest.skip("disposable PostgreSQL required")
+    assert urlsplit(DSN).hostname in {"127.0.0.1", "localhost", "::1"}
+    from services import mini_app_api
+    from services.mini_app_auth import make_token, make_url_ticket
+
+    monkeypatch.setattr(mini_app_api, "_bot_token", lambda: TOKEN)
+    this = {"Authorization": "Bearer " + make_token(OWNER, TOKEN)}
+    other = {"Authorization": "Bearer " + make_token(OWNER + 1, TOKEN)}
+    default = list(layout.DEFAULTS["dashboard_analytics"])
+    async with asyncpg.create_pool(DSN, min_size=2, max_size=4) as pool:
+        app = web.Application()
+        layout.setup_routes(app, pool, mini_app_api._get_uid)
+        try:
+            async with TestClient(TestServer(app)) as c:
+                assert (await c.get(P)).status == 401
+                ticket = make_url_ticket(OWNER, TOKEN, P, sid="fixture-module-layout")
+                assert (await c.get(P, params={"ticket": ticket})).status == 401
+                assert (await c.get(P, params={"ticket": ticket},
+                                    headers={"Authorization": "Bearer invalid"})).status == 401
+                assert (await c.put(P, json={})).status == 401
+                assert (await c.get(P + "_fake", headers=this)).status == 404
+                response = await c.get(P, headers=this)
+                assert response.headers["Cache-Control"] == "private, no-store"
+                assert await response.json() == {"revision": 0, "blocks": default}
+                for bad in (
+                    {"revision": True, "blocks": []}, {"revision": -1, "blocks": []},
+                    {"revision": 1 << 53, "blocks": []},
+                    {"revision": 0, "blocks": ["coverage", "coverage"]},
+                    {"revision": 0, "blocks": ["resource_farm:send"]},
+                    {"revision": 0, "blocks": [{"html": "fixture"}]},
+                    {"revision": 0, "blocks": [], "owner_id": OWNER + 1},
+                ):
+                    assert (await c.put(P, json=bad, headers=this)).status == 400
+                assert (await c.put(P, data=b" " * (layout.MAX_BODY + 1), headers=this)).status == 413
+                assert (await c.put(P, data=b"{", headers=this)).status == 400
+
+                async def put(revision, blocks):
+                    return await c.put(P, headers=this, json={"revision": revision, "blocks": blocks})
+
+                a, b = await asyncio.gather(put(0, ["coverage", "trends"]), put(0, ["top"]))
+                assert sorted((a.status, b.status)) == [200, 409]
+                winner = await (a if a.status == 200 else b).json()
+                assert winner["revision"] == 1
+                assert await (await c.get(P, headers=this)).json() == winner
+                assert await (await c.get(P + "?owner_id=" + str(OWNER), headers=other)).json() == {
+                    "revision": 0, "blocks": default,
+                }
+                assert await (await put(1, [])).json() == {"revision": 2, "blocks": []}
+                assert await (await put(2, None)).json() == {"revision": 3, "blocks": default}
+                assert (await put(0, ["top"])).status == 409
+                assert (await put(2, ["activity"])).status == 409
+                assert await (await c.get(P, headers=this)).json() == {"revision": 3, "blocks": default}
+                assert await pool.fetchval(
+                    "SELECT count(*) FROM miniapp_module_layouts WHERE owner_id=$1", OWNER + 1
+                ) == 0
+        finally:
+            await pool.execute("DELETE FROM miniapp_module_layouts WHERE owner_id=ANY($1::bigint[])", [OWNER, OWNER+1])
