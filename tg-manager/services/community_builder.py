@@ -1025,7 +1025,7 @@ async def _run_order_event(pool: asyncpg.Pool, tg, com: dict[str, Any], event_id
 
 
 async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str, Any],
-                      hooks: Hooks) -> dict[str, Any]:
+                      hooks: Hooks, op_id: int | None = None) -> dict[str, Any]:
     """Публикация одного материала в раздел сообщества.
 
     Отметка «опубликовано» ставится ДО отправки условным UPDATE: не прошла —
@@ -1050,10 +1050,21 @@ async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str
     if target == "order_event":
         return await _run_order_event(pool, tg, com, obj_id)
     if target == "draft":
+        # A linked draft is admitted by one operation. An older queue row or
+        # generic clone must not take its claim, including parsed legacy IDs.
         row = await pool.fetchrow(
-            "UPDATE cb_ai_drafts SET status='published', published_at=now(), error='' WHERE id=$1 "
-            "AND community_id=$2 AND status IN ('approved','scheduled') RETURNING *", obj_id, community_id)
+            """UPDATE cb_ai_drafts SET status='published', published_at=now(), error=''
+               WHERE id=$1 AND community_id=$2 AND status IN ('approved','scheduled')
+                 AND (op_id IS NULL OR op_id=$3)
+               RETURNING *""", obj_id, community_id, op_id)
         if not row:
+            other_op = await pool.fetchval(
+                """SELECT EXISTS(SELECT 1 FROM cb_ai_drafts WHERE id=$1 AND community_id=$2
+                            AND op_id IS NOT NULL AND op_id IS DISTINCT FROM $3)""",
+                obj_id, community_id, op_id)
+            if other_op:
+                return {"status": "partial", "summary": "Черновик привязан к другой операции. Отправки не было",
+                        "ok": 0, "skipped": 1}
             return {"status": "done", "summary": "Материал уже опубликован или отозван", "ok": 0, "skipped": 1}
         text = (f"{row['title']}\n\n{row['body']}" if row["title"] and not row["body"].startswith(row["title"])
                 else row["body"])

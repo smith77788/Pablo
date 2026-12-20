@@ -86,9 +86,34 @@ async function farmConfirmJob() {
   r.sending=true;
   const unknown=msg=>{
     // Keep the consumed local review locked until the operator opens the list.
-    r.el.innerHTML='<p role="status">'+UI.esc(msg)+'</p>'+
+    r.el.innerHTML='<p role="status" tabindex="-1">'+UI.esc(msg)+'</p>'+
+      '<button class="btn btn-s" type="button" id="farm-receipt-check">Проверить это задание</button>'+
       UI.button('Проверить список заданий','farmRender');
-    r.el.querySelector('button')?.focus();
+    const check=r.el.querySelector('button'), status=r.el.firstElementChild;
+    check.onclick=async()=>{
+      if(!r.current()||!check.isConnected||check.disabled||!r.confirmation) return;
+      const focus=document.activeElement===check;
+      check.disabled=true;
+      try {
+        const res=await api('/api/miniapp/farm/jobs/receipt',{
+          method:'POST',body:JSON.stringify({confirmation:r.confirmation}),
+          editorScope:r.scope,editorActive:r.current,noAuthReplay:true,
+        });
+        if(!r.current()) return;
+        if(res?.ok===true&&res.state==='saved'&&_farmValidId(res.job_id)) {
+          status.textContent='Задание #'+res.job_id+' сохранено. Запуск не подтверждён.';
+          r.confirmation=null;
+          check.remove();
+          if(focus&&document.activeElement===document.body) status.focus();
+        } else status.textContent='Сохранение не подтверждено. Не запускайте задание повторно без проверки.';
+      } catch (_) {
+        if(r.current()) status.textContent='Не удалось проверить это задание. Не запускайте его повторно без проверки.';
+      } finally {
+        check.disabled=false;
+        if(focus&&r.current()&&check.isConnected&&document.activeElement===document.body) check.focus();
+      }
+    };
+    if(document.activeElement===document.body) check.focus();
     toast('⚠️ '+msg);
   };
   try {

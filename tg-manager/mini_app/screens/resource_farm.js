@@ -245,6 +245,7 @@ function _farmPicked() {
 }
 function farmScopeChanged(scope) {
   if (FARM_SCOPE && FARM_SCOPE!==scope) {
+    FARM_JOB_REVIEW=null;
     txt('farm-body','Обновите Ферму.');
     FARM_LIST=[]; FARM_META=FARM_SUM=FARM_PROFILE_EDIT=null;
   }

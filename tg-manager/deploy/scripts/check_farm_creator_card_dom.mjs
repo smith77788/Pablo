@@ -17,11 +17,11 @@ before(async()=>{
   browser=await (await chromiumOf()).launch(LAUNCH);
 });
 after(async()=>{await browser?.close();if(temp) fs.rmSync(temp,{recursive:true,force:true});});
-async function fixture(t,width,{hold=false,statuses=false,renew=false,paged=false,drift=false,holdExport=false,readPins=false,holdMore=false,holdFirst=false,catalogueDrift=null,jobReview=false,jobResult=null,profileScope=false,jobState=false}={}) {
+async function fixture(t,width,{hold=false,statuses=false,renew=false,paged=false,drift=false,holdExport=false,readPins=false,holdMore=false,holdFirst=false,catalogueDrift=null,jobReview=false,jobResult=null,jobReceipt=null,profileScope=false,jobState=false}={}) {
   const p=await browser.newPage({viewport:{width,height:830},isMobile:true,hasTouch:true,serviceWorkers:'block'});
   t.after(()=>p.close());
   p.setDefaultTimeout(7000);
-  const writes=[], gets=[], pending=new Map(),pins=new Set(),puts=[],resourceQueries=[];
+  const receipts=[], writes=[], gets=[], pending=new Map(),pins=new Set(),puts=[],resourceQueries=[];
   let denied=false,pages=0,authCalls=0;
   const pinReads=[];
   let first=0,summaries=0,profiles=0;
@@ -83,6 +83,13 @@ async function fixture(t,width,{hold=false,statuses=false,renew=false,paged=fals
       return r.fulfill({json:{ok:true,review_lines:lines,plan:{...plan,profile_name:useProfile?'Проверочный профиль':null,publication,
         title_source:plan.count===1?'exact':'example',title_topic:plan.title_base,
         accounts:[{id:'27',name:'@review_fixture'}]},confirmation:'fixture-proof'}});
+    }
+    if(jobReceipt&&req.method()==='POST'&&route==='/api/miniapp/farm/jobs/receipt'){
+      assert.equal(u.search,'');
+      receipts.push(req.postDataJSON());
+      return new Promise(resolve=>pending.set('job-receipt',{reply:async(status,json)=>{
+        await r.fulfill({status,json});resolve();
+      }}));
     }
     if(jobReview&&req.method()==='POST'&&route==='/api/miniapp/farm/jobs'){
       writes.push(req.postDataJSON());
@@ -208,7 +215,7 @@ async function fixture(t,width,{hold=false,statuses=false,renew=false,paged=fals
   await p.goto('https://fixture.invalid/miniapp/');
   await p.addStyleTag({content:'*,*::before,*::after{animation:none!important;transition:none!important}'});
   await p.waitForFunction(()=>window.loadSummary?.request>0&&!window.loadSummary.pending);
-  return {p,writes,next,gets,puts,resourceQueries,pinReads,authCalls:()=>authCalls};
+  return {p,receipts,writes,next,gets,puts,resourceQueries,pinReads,authCalls:()=>authCalls};
 }
 
 
@@ -318,7 +325,10 @@ for(const width of [320,390]) test(width+'px: Farm state counts match the rows o
                                  ['transferred','Передано',3],['confirmed','Подтверждено',4],['failed','Ошибка',5]]){
     const tile=summary.locator('[onclick*="farmSetStatus"]').filter({hasText:label});
     await tile.waitFor();
-    assert.equal((await tile.innerText()).trim(),label+'\n'+n);
+    const text=await tile.locator('.ui-stat-lbl').evaluate(el=>
+      Array.from(el.childNodes).filter(n=>n.nodeType===Node.TEXT_NODE).map(n=>n.textContent).join('').trim());
+    assert.equal(text,label);
+    assert.equal((await tile.locator('.ui-stat-val').innerText()).trim(),String(n));
     await tile.tap();
     await screen.getByText(status+' 0',{exact:true}).waitFor();
     assert.equal(await screen.locator('details').count(),n);
@@ -1153,4 +1163,56 @@ test(width+'px: Farm job status keeps focus '+mode, async t=>{
   }
   assert.equal(await form.inputValue(),'Мой незаконченный черновик');
   assert.deepEqual(writes,[{status:mode==='terminal'?'cancelled':'paused'}]);
+});
+
+for(const width of [320,390])for(const mode of ['saved','unknown','malformed','old-api','old-view','old-proof','expired'])
+test(width+'px: exact Farm receipt lookup '+mode,async t=>{
+  const {p,next,writes,receipts,authCalls}=await fixture(t,width,{jobReview:true,jobResult:'lost',jobReceipt:true});
+  await p.evaluate(()=>openResourceFarm('create'));
+  await p.locator('#farm-c-count').fill('2');
+  await p.getByRole('button',{name:'Посмотреть план',exact:true}).tap();
+  const review=p.locator('#farm-job-review');
+  await review.getByRole('button',{name:'Подтвердить и запустить',exact:true}).tap();
+  const check=review.getByRole('button',{name:'Проверить это задание',exact:true}),auth=authCalls();
+  await check.press('Enter',{timeout:1400});
+  const held=await next('job-receipt');
+  assert.deepEqual(receipts,[{confirmation:'fixture-proof'}]);
+  assert.equal(await check.isDisabled(),true);
+  await p.evaluate(()=>farmCreateJob());
+  assert.equal(await review.getByRole('button',{name:'Подтвердить и запустить',exact:true}).count(),0);
+  if(mode==='old-view'){
+    await p.evaluate(()=>farmTab('res'));
+    await p.evaluate(()=>farmTab('create'));
+    await p.locator('#farm-c-base').fill('Новый экран');
+  }
+  if(mode==='old-proof')await p.evaluate(()=>{
+    Telegram.WebApp.initData='new-proof-for-receipt';
+    window.dispatchEvent(new Event('focus'));
+  });
+  const payload={
+    saved:[200,{ok:true,state:'saved',job_id:'9007199254741011'}],
+    unknown:[200,{ok:true,state:'unknown'}],
+    malformed:[200,{ok:true,state:'saved',job_id:0}],
+    'old-api':[404,{detail:'fixture API not installed'}],
+    'old-view':[200,{ok:true,state:'saved',job_id:'9007199254741011'}],
+    'old-proof':[200,{ok:true,state:'saved',job_id:'9007199254741011'}],
+    expired:[401,{detail:'fixture auth expired'}],
+  }[mode];
+  await held.reply(...payload);
+  if(mode==='saved'){
+    await review.getByText(/Задание #9007199254741011 сохранено. Запуск не подтверждён/).waitFor();
+    assert.equal(await check.count(),0);
+  } else if(mode==='old-view' || mode==='old-proof'){
+    await p.waitForTimeout(180);
+    assert.equal(await p.getByText(/9007199254741011/).count(),0);
+    if(mode==='old-view')assert.equal(await p.locator('#farm-c-base').inputValue(),'Новый экран');
+  }else{
+    await review.getByText(/не подтверждено|не удалось проверить/i).waitFor();
+    await p.waitForFunction(()=>!document.querySelector('#farm-receipt-check')?.disabled);
+    assert.equal(await check.evaluate(el=>document.activeElement===el),true);
+    assert.equal(await review.getByRole('button',{name:'Подтвердить и запустить',exact:true}).count(),0);
+    assert.equal(await review.getByRole('button',{name:'Проверить список заданий',exact:true}).count(),1);
+  }
+  assert.equal(authCalls(),auth);
+  assert.equal(writes.length,1);
 });
