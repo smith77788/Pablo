@@ -618,7 +618,8 @@ async function flwHistory() {
     `<div class="li tap" role="button" tabindex="0" onclick="flwShowRun(${i})">
        <div class="row-body"><div class="row-name">${st[r.status] || esc(r.status)} · ${esc(kind[r.trigger] || r.trigger)}</div>
        <div class="li-sub wrap">${r.created_at ? esc(new Date(r.created_at).toLocaleString('ru-RU')) : ''} · узлов: ${Number(r.steps)}${r.error ? ' · ' + esc(r.error) : ''}</div></div>
-       <span class="chev">›</span></div>`).join('') + '</div>'
+       <span class="chev">›</span></div>`).join('') + '</div>' +
+      (Number(d.total) > S.runs.length ? `<div class="li-sub" style="margin-top:8px">Показаны последние ${S.runs.length} из ${Number(d.total)}</div>` : '')
     : empty('🕘', 'Запусков ещё не было', 'Нажмите «Выполнить» или включите цепочку');
   _flwSheet('Запуски цепочки', h);
 }

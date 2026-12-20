@@ -97,7 +97,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "last_status": r["last_status"], "last_error": r["last_error"] or "",
                 "last_at": r["last_at"].isoformat() if r["last_at"] else None,
             })
-        return _json_resp({"items": items})
+        # Цепочек у владельца не больше _LIST_LIMIT (предел создания), так что
+        # список всегда полный; итог — для честной подписи на экране.
+        return _json_resp({"items": items, "total": len(items)})
 
     async def flows_catalog(request):
         uid = _get_uid(request)
@@ -286,7 +288,10 @@ def setup_routes(app: web.Application, pool) -> None:
         rows = await pool.fetch(
             """SELECT * FROM flow_runs WHERE flow_id=$1 AND owner_id=$2
                 ORDER BY id DESC LIMIT 20""", fid, uid)
-        return _json_resp({"items": [_run_out(r) for r in rows]})
+        # Список — последние двадцать: итог говорит, сколько запусков всего.
+        total = await pool.fetchval(
+            "SELECT count(*) FROM flow_runs WHERE flow_id=$1 AND owner_id=$2", fid, uid)
+        return _json_resp({"items": [_run_out(r) for r in rows], "total": int(total or 0)})
 
     async def run_detail(request):
         uid = _get_uid(request)
