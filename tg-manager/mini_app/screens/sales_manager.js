@@ -398,6 +398,8 @@ function _spRenderForm(persona, products) {
     const at = SP_FORM.findIndex(f => f.k === 'discount_max_percent') + 1;
     SP_FORM.splice(at || SP_FORM.length, 0, {k: 'blind_price_enabled', type: 'bool',
       label: 'Тайная цена: клиент может назвать свою цену (минимум — прайс минус макс. скидка)'});
+    SP_FORM.splice(SP_FORM.findIndex(f => f.k === 'blind_price_enabled') + 1, 0, {k: 'pact_autopropose_enabled', type: 'bool',
+      label: 'Договорённости сам: бот присылает клиенту условия на подтверждение, если цена не ниже минимума'});
   }
   let h = '';
   // Быстрый запуск точки (services/sales_setup.py): готовность и короткие пути.
