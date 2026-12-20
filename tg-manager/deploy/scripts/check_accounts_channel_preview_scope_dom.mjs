@@ -83,6 +83,7 @@ test(width+'px Accounts channel preview '+ending,async t=>{
     assert.ok(cb,'preview request not held');return cb;
   };
   const old=await start(), newer=await start();
+  assert.equal(await p.locator('#m-ch-cnt').textContent(),'','pending preview must clear the old count');
   const newerRow={...row('Свежий канал',Number(id)),channel_id_text:id};
   if(ending==='back-while-pending'){
     await p.evaluate(id=>{void openChannel(id);},id);
@@ -110,7 +111,7 @@ test(width+'px Accounts channel preview '+ending,async t=>{
     const route='/api/miniapp/channel/'+id;
     assert.deepEqual(details,ending==='back-while-pending'?[route,route]:[route]);
   }else{
-    assert.doesNotMatch(await p.locator('#m-ch-cnt').textContent(),/8 каналов/);
+    assert.equal(await p.locator('#m-ch-cnt').textContent(),'','retired proof must clear the count');
     assert.deepEqual(details,[]);
   }
   assert.deepEqual(writes,[]);

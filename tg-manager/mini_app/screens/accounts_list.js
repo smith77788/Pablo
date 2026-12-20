@@ -365,23 +365,24 @@ async function loadAccounts() {
 async function loadAccChPreview() {
   const box=document.getElementById('chPreview'), scope=_editorAuth();
   if(!box||CUR!=='accounts'||STACK.length||!_accAvatarScopeCurrent(scope)) return;
+  const count = n => txt('m-ch-cnt', n === undefined ? '' : n + ' ' + plural(n, 'канал', 'канала', 'каналов'));
   const clear=globalThis._resetAccChPreview=()=>{
     globalThis._resetAccChPreview=null;
     box.replaceChildren();
-    txt('m-ch-cnt','');
+    count();
   };
   const editorActive=()=>globalThis._resetAccChPreview===clear && box.isConnected &&
     CUR==='accounts'&&_accAvatarScopeCurrent(scope);
   const active=()=>editorActive()&&!STACK.length;
   box.textContent='Загрузка каналов…';
-  txt('m-ch-cnt','');
+  count();
   try {
     const cd=await api('/api/miniapp/channels?limit=20&offset=0',{editorScope:scope,editorActive});
     if(!editorActive()) return;
     const list=cd.channels, n=cd.total??list?.length;
     if(!Array.isArray(list)||!Number.isSafeInteger(n)||n<list.length) throw Error();
     renderChPreview(list,n,active);
-    txt('m-ch-cnt',n+' '+plural(n,'канал','канала','каналов'));
+    count(n);
   } catch (_) {
     if(editorActive()) box.textContent='Не удалось загрузить каналы.';
   }
