@@ -15,6 +15,7 @@ KB_PAGE = 20
 def setup_routes(app: web.Application, pool) -> None:
     from services import sales_curator as _cur
     from services import sales_home as _sh
+    from services import sales_market as _mk
     from services import sales_team as _st
     from services.mini_app_api import (
         _INTERNAL_ERROR,
@@ -122,6 +123,31 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Этот вопрос уже разобран: обновите список", 404)
         return _json_resp({"ok": True, "counts": await _cur.counts(pool, uid)})
 
+    async def market(request):
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            return _json_resp(await _mk.market(pool, uid))
+        except Exception:
+            log.exception("sales market owner=%s", uid)
+            return _err(_INTERNAL_ERROR, 500)
+
+    async def market_set(request):
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        d = await _body(request)
+        if d is None:
+            return _err("Неверный запрос: обновите экран и попробуйте снова", 400)
+        try:
+            return _json_resp(await _mk.set_share(pool, uid, bool(d.get("on")),
+                                                  str(d.get("city") or "")))
+        except ValueError as e:
+            return _err(str(e), 400)
+
+    app.router.add_get("/api/miniapp/sales/market", market)
+    app.router.add_post("/api/miniapp/sales/market", market_set)
     app.router.add_get("/api/miniapp/sales/home", home)
     app.router.add_get("/api/miniapp/sales/team", team)
     app.router.add_post("/api/miniapp/sales/team/invite", team_invite)

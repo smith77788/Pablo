@@ -1596,6 +1596,7 @@ async function spHome(arg) {
     if (to === 'knowledge') return spKb();
     if (to === 'team') return spTeam();
     if (to === 'forecast') return openPurchaseForecast();
+    if (to === 'market') return spMarket();
     if (to.indexOf('orders') === 0) return spOrders(to.slice(7));
     if (to === 'manager') {
       const p = (_spCurrent && _spCurrent._home || []).find(x => !x.is_active || !x.bot_id);
@@ -1688,7 +1689,8 @@ async function spHome(arg) {
     h += '<div class="sec">Инструменты</div><div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:20px">' +
       tool('👥', 'Команда', 'team') +
       tool('📚', 'База знаний' + (n.kb_pending ? ' (' + n.kb_pending + ')' : ''), 'knowledge') +
-      tool('📋', 'Ответы ИИ', 'journal') + tool('🔮', 'Прогноз', 'forecast') + '</div>';
+      tool('📋', 'Ответы ИИ', 'journal') + tool('🔮', 'Прогноз', 'forecast') +
+      tool('🌍', 'Спрос города', 'market') + '</div>';
     body.innerHTML = h;
   } catch (e) {
     body.innerHTML = errHtml(errRu(e, 'Ошибка'), 'spHome()');
@@ -1966,5 +1968,55 @@ async function spCrash(pid) {
       ')">Прогнать ещё раз</button>';
   } catch (e) {
     body.innerHTML = errHtml(errRu(e, 'Тест не прошёл: попробуйте ещё раз'), 'spCrash(' + pid + ')');
+  }
+}
+
+// ── Общая карта спроса города (services/sales_market.py) ─────────────────────
+// Чего не хватает рынку города по просьбам клиентов всех участников и кто это
+// уже продаёт. act: 'on' — участвовать (город из поля), 'off' — выйти.
+async function spMarket(act) {
+  if (act === 'on' || act === 'off') {
+    const city = ((document.getElementById('mkCity') || {}).value || '').trim();
+    try {
+      await api('/api/miniapp/sales/market', { method: 'POST', body: JSON.stringify({ on: act === 'on', city: city }) });
+    } catch (e) { toast(errRu(e, 'Не сохранилось: попробуйте ещё раз')); return; }
+  } else {
+    _spScreen('s-salesmarket', '🌍 Спрос города', () => spMarket('re'));
+    if (act !== 're') push('s-salesmarket');
+  }
+  const body = document.getElementById('s-salesmarket-body');
+  body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  try {
+    const d = await api('/api/miniapp/sales/market');
+    const intro = '<div style="color:var(--hint);font-size:var(--fs-sm);margin-bottom:10px">Просьбы клиентов, ' +
+      'которые не смог выполнить ни один магазин, складываются по городу. Так видно, чего не хватает ' +
+      'рынку и кто это уже продаёт. Видны только обезличенные итоги и только когда в них не меньше трёх ' +
+      'магазинов. Ваши клиенты и переписки не видны никому.</div>';
+    if (!d.on) {
+      body.innerHTML = intro + '<div class="field"><label>Ваш город</label><input id="mkCity" class="inp" ' +
+        'placeholder="Киев" value="' + esc(d.city || '') + '"></div>' +
+        '<button class="btn btn-p" style="width:100%" onclick="spMarket(\'on\')">Участвовать в карте спроса</button>';
+      return;
+    }
+    const money = c => num(Math.round((c || 0) / 100));
+    let h = intro + '<div class="row"><div class="row-body"><div class="row-name">📍 ' + esc(d.city) +
+      '</div><div class="row-val">Вы участвуете</div></div><button class="btn btn-s" ' +
+      'onclick="spMarket(\'off\')">Выйти</button></div>';
+    if (!(d.groups || []).length) {
+      h += '<div class="ui-empty" style="padding:20px 0;text-align:center;color:var(--hint)">Пока мало данных: ' +
+        'группа появится, когда одно и то же не найдут клиенты хотя бы трёх магазинов за ' + (d.days || 30) +
+        ' дней.</div>';
+    }
+    h += (d.groups || []).map(g => '<div class="ui-alert ' + (g.you_sell ? '' : 'is-medium') +
+      '"><div class="ui-alert-body"><div class="ui-alert-title">' + esc(g.phrase) + '</div>' +
+      '<div class="ui-alert-detail">Искали ' + num(g.people) + ' чел. в ' + num(g.shops) + ' магазинах' +
+      (g.price_cents ? ' · обычно готовы платить ' + money(g.price_cents) : '') + '</div>' +
+      '<div class="ui-alert-detail">' + (g.you_sell ? '✅ У вас это есть в прайсе.'
+        : (g.sellers || []).length ? 'Продают: ' + g.sellers.map(x => esc(x.shop) + (x.bot ? ' (@' + esc(x.bot) + ')' : '')).join(', ')
+        : '💡 Это пока не продаёт никто из участников. Добавьте в прайс, если можете.') +
+      '</div></div></div>').join('');
+    body.innerHTML = h + '<div style="height:20px"></div>';
+  } catch (e) {
+    body.innerHTML = errHtml(errRu(e, 'Ошибка'), 'spMarket(\'re\')');
   }
 }
