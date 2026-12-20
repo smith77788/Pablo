@@ -458,6 +458,68 @@ def test_botfather_refusal_marks_the_account_exhausted(pool, stand):
     _run(_go())
 
 
+@pytest.mark.parametrize("hold", ["cancelled", "pause", "approval", "job_pause", "stale_job"])
+def test_farm_new_slot_requires_still_active_operation_after_claim(pool, stand, monkeypatch, hold):
+    from services import op_worker
+    from services.resource_farm_ops import exec_create
+
+    async def _go():
+        accs = await _accounts(pool, 1)
+        jid = await pool.fetchval(
+            "INSERT INTO farm_create_jobs(owner_id,kind,requested,account_ids,concurrency) "
+            "VALUES($1,'channel',1,$2::bigint[],1) RETURNING id", OWNER, accs,
+        )
+        op = await _op(pool, "farm_create", {"job_id": jid})
+        released = []
+
+        async def claim(aid):
+            assert aid == accs[0]
+            if hold == "cancelled":
+                await pool.execute("UPDATE operation_queue SET status='cancelled' WHERE id=$1", op)
+            elif hold == "pause":
+                await pool.execute("UPDATE operation_queue SET pause_requested=true WHERE id=$1", op)
+            elif hold == "approval":
+                await pool.execute("UPDATE operation_queue SET requires_approval=true WHERE id=$1", op)
+            elif hold == "job_pause":
+                await pool.execute("UPDATE farm_create_jobs SET status='paused' WHERE id=$1", jid)
+            else:
+                await pool.execute(
+                    "UPDATE operation_queue SET params=jsonb_build_object('job_id',$2::bigint) WHERE id=$1",
+                    op, jid + 1000000,
+                )
+            return True
+
+        async def release(aids):
+            released.extend(aids)
+
+        monkeypatch.setattr(op_worker, "try_claim_account", claim)
+        monkeypatch.setattr(op_worker, "release_accounts", release)
+        result = await exec_create(pool, None, op, OWNER, {"job_id": jid})
+        assert stand.created == [], "новый внешний вызов после закрытия допуска"
+        expected = {"cancelled": "cancelled", "pause": "paused", "approval": "paused"}.get(hold, "partial")
+        assert result["status"] == expected
+        if hold in {"pause", "approval"}:
+            from services.resource_farm_runner import _live_op
+
+            # Exercise the same settlement used by the operation worker. The
+            # job scheduler must still see the held operation, not replace it.
+            await op_worker._settle_owner_interrupt(pool, op, None, "pause", owner_id=OWNER)
+            saved = await pool.fetchrow(
+                "SELECT status, requires_approval FROM operation_queue WHERE id=$1", op)
+            assert saved["status"] == ("pending" if hold == "approval" else "paused")
+            assert bool(saved["requires_approval"]) is (hold == "approval")
+            assert await _live_op(pool, OWNER, "farm_create", "job_id", jid)
+
+        assert result["created"] == result["failed"] == 0
+        assert released == accs
+        assert await pool.fetchval("SELECT count(*) FROM farm_resources WHERE job_id=$1", jid) == 0
+        assert await pool.fetchval("SELECT count(*) FROM farm_account_pace WHERE acc_id=$1", accs[0]) == 0
+        if hold == "job_pause":
+            assert await pool.fetchval("SELECT status FROM farm_create_jobs WHERE id=$1", jid) == "paused"
+
+    _run(_go())
+
+
 def test_an_interrupted_slot_is_not_created_a_second_time(pool, stand):
     """Оборванный слот закрывается честно: дубль каналов дороже недобора."""
     from services.resource_farm_ops import exec_create
