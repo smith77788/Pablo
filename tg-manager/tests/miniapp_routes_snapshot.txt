@@ -357,6 +357,7 @@ GET /api/miniapp/mesh/task/{task_id}
 GET /api/miniapp/mesh/tasks
 GET /api/miniapp/mimvox
 GET /api/miniapp/mirror
+GET /api/miniapp/module-layout/{module}
 GET /api/miniapp/money_funnel
 GET /api/miniapp/money_settings
 GET /api/miniapp/monitor/status
@@ -848,6 +849,7 @@ HEAD /api/miniapp/mesh/task/{task_id}
 HEAD /api/miniapp/mesh/tasks
 HEAD /api/miniapp/mimvox
 HEAD /api/miniapp/mirror
+HEAD /api/miniapp/module-layout/{module}
 HEAD /api/miniapp/money_funnel
 HEAD /api/miniapp/money_settings
 HEAD /api/miniapp/monitor/status
@@ -1708,6 +1710,7 @@ PUT /api/miniapp/ghost/bulk_toggle
 PUT /api/miniapp/ghost/{profile_id}
 PUT /api/miniapp/ghost/{profile_id}/toggle
 PUT /api/miniapp/global_presence/{plan_id}/ecosystem
+PUT /api/miniapp/module-layout/{module}
 PUT /api/miniapp/persona/{persona_id}
 PUT /api/miniapp/persona/{persona_id}/memory
 PUT /api/miniapp/persona/{persona_id}/peer/{peer_id}
