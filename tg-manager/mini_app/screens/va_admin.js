@@ -825,7 +825,7 @@ function _vaRefHtml(r) {
     '<div style="display:flex;gap:8px;margin-top:10px">' +
       '<button class="btn btn-s" style="flex:1;padding:6px" id="vaRefAction' + r.id + '" onclick="vaRefAct(' + r.id +
         (check ? ',\'membership\')">Проверить вступление' : ',\'refresh\')">🔄 Изучить заново') + '</button>' +
-      '<button class="btn btn-s" style="padding:6px 12px" onclick="vaRefAct(' + r.id + ',\'delete\')" aria-label="Убрать образец">🗑</button>' +
+      '<button class="btn btn-s" style="padding:6px 12px" onclick="vaRefAct(' + r.id + ',\'delete\',this)" aria-label="Убрать образец">🗑</button>' +
     '</div></div>';
 }
 
@@ -853,12 +853,19 @@ async function vaRefAdd() {
     }, {button:'vaRefBtn', error:'vaRefErr', submitted, success:'Образец добавлен'});
 }
 
-async function vaRefAct(id, action) {
+async function vaRefAct(id, action, button) {
   const cid = _vaCid;
-  if (action === 'delete' && !(await askConfirm('Убрать этот канал из образцов?'))) return;
+  let guard;
+  if (action === 'delete') {
+    const scope = _editorAuth(), rev = STACK_REV;
+    const active = () => cid === _vaCid && scope === _editorAuth() && rev === STACK_REV &&
+      _vaTab === 'knowledge' && button?.isConnected && !!button.closest('#s-va-ch.show #vaPanel-knowledge:not([hidden])');
+    if (!active() || !(await askConfirm('Убрать этот канал из образцов?')) || !active()) return;
+    guard = {editorScope:scope, editorActive:active, noAuthReplay:true};
+  }
   if (cid !== _vaCid) return;
   await _vaMutate('/api/miniapp/va/references/' + id + (action === 'delete' ? '' : '/refresh'), {
-      method: action === 'delete' ? 'DELETE' : 'POST',
+      ...guard, method: action === 'delete' ? 'DELETE' : 'POST',
       body: action === 'membership' ? '{"membership_only":true}' : '{}', timeoutMs: 180000,
     }, {button:action === 'delete' ? '' : 'vaRefAction' + id, success:action === 'delete' ? 'Образец убран' :
       action === 'membership' ? 'Результат проверки обновлён' : 'Образец изучен заново'});
