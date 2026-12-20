@@ -274,10 +274,11 @@ def test_spintax_picks_one_variant_and_does_not_loop():
     assert ("мир" in out or "друг" in out)
 
 
-def test_ai_share_zero_means_templates_and_no_templates_means_ai():
+def test_ai_share_zero_never_selects_ai():
     rng = random.Random(1)
     assert rf.choose_source(0, True, rng) == "template"
-    assert rf.choose_source(0, False, rng) == "ai", "без заготовок день не пропускаем"
+    assert rf.choose_source(0, False, rng) == "none"
+    assert rf.choose_source(1, False, rng) == "ai"
     assert rf.choose_source(100, True, rng) == "ai"
 
 
