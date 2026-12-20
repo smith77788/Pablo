@@ -601,6 +601,21 @@ async def _blind_price_rows(pool, bot_id: int, text: str) -> list:
         return []
 
 
+async def _pact_offer(pool, http, token, bot_id: int, owner_id: int, chat_id: int) -> None:
+    """Клиент согласился на условия в рамках правил владельца — представитель
+    сам присылает договорённость на подтверждение (services/deal_pacts).
+    За двумя рубильниками; сбой — без сообщения."""
+    try:
+        from services import bot_sales_persona as _bsp
+        from services import deal_pacts as _dp
+        if not _dp.send_enabled():
+            return
+        await _dp.offer_from_persona(pool, http, token, bot_id, owner_id, chat_id,
+                                     await _bsp.get_persona_for_bot(pool, bot_id))
+    except Exception:
+        log_exc_swallow(log, f"auto_responder: договорённость от представителя bot={bot_id}")
+
+
 def _channel_kb(channels) -> dict | None:
     """Кнопки-каналы под ответом продавца (до четырёх). ЧИСТАЯ."""
     rows = [[{"text": (c.get("title") or "Канал"), "url": c["url"]}]
@@ -1694,6 +1709,8 @@ async def _process_bot(
                     if _reply:
                         # доставка «по-человечески»: печатает… → пауза → короткие реплики
                         await _deliver_sales_reply(http, token, chat_id, _reply, _rkb)
+                    if _reply and not _res.get("handoff") and not _res.get("order_confirmed"):
+                        await _pact_offer(pool, http, token, bot_id, int(_owner), chat_id)
                     if _res.get("handoff") and _res.get("operator"):
                         await _notify_handoff(pool, http, token, _res, int(_owner), chat_id, from_user, text)
                     if _res.get("order_confirmed") and _res.get("order_operator"):
