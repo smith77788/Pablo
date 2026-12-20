@@ -12937,6 +12937,7 @@ const FD_FIX = {
   all_inactive:  {label:'🚀 Поднять флот',     fn:'reviveFleet()'},
   all_cooldown:  {label:'🚀 Поднять флот',     fn:'reviveFleet()'},
   low_trust:     {label:'🚀 Поднять флот',     fn:'reviveFleet()'},
+  trust_unknown:{label:'Показать аккаунты',fn:"fdBlocked('operable_join')"},
   no_session:    {label:'🚫 Кто без сессии',   fn:"fdBlocked('with_session')"},
   all_dead:      {label:'🚫 Кто мёртв',        fn:"fdBlocked('alive')"},
   transport_fail:{label:'🌐 Прокси',           fn:'openProxies()'},
@@ -12946,8 +12947,8 @@ const FD_FIX = {
 // нет: отсеиваться там не на чем.
 const FD_STEP_TITLE = {
   active:'Выключены', with_session:'Без сессии', alive:'Мёртвые сессии',
-  not_cooldown:'На кулдауне', operable_join:'Доверие ниже порога вступления',
-  operable_invite:'Доверие ниже порога инвайта',
+  not_cooldown:'На кулдауне', operable_join:'Не прошли порог вступления',
+  operable_invite:'Не прошли порог инвайта',
 };
 let _FD_ERRS = [];   // последние ошибки операций — тап открывает операцию
 function pulseActionLabel(a) {

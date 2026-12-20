@@ -98,3 +98,142 @@ def test_only_the_recipient_under_the_same_bot_can_confirm():
     pool2 = _ButtonPool()
     asyncio.run(dp.on_client_button(pool2, None, "tok", 5, 100, "dp:'; drop:y"))
     assert pool2.args is None
+
+
+# ── Представитель предлагает сам (offer_from_persona) ───────────────────────
+
+_PRODUCT = {"id": 7, "name": "Коробка", "price_cents": 5000, "currency": "USD"}
+
+
+def test_rules_floor_is_price_minus_max_discount():
+    assert dp.within_rules({"qty": 3, "unit_cents": 4500, "currency": "USD"}, _PRODUCT, 10)[0]
+    assert not dp.within_rules({"qty": 3, "unit_cents": 4400}, _PRODUCT, 10)[0]
+    # Без скидки минимум — сам прайс.
+    assert not dp.within_rules({"qty": 3, "unit_cents": 4900}, _PRODUCT, 0)[0]
+    assert dp.within_rules({"qty": 3, "total_cents": 15000}, _PRODUCT, 0)[0]
+
+
+def test_rules_refuse_what_cannot_be_checked():
+    assert not dp.within_rules({"unit_cents": 5000}, None, 10)[0]            # товар не найден
+    assert not dp.within_rules({"total_cents": 9000}, _PRODUCT, 10)[0]       # сумма без количества
+    assert not dp.within_rules({"qty": 1, "unit_cents": 5000, "currency": "EUR"}, _PRODUCT, 10)[0]
+    assert dp.within_rules({"qty": 3, "due": SAT}, None, 10)[0]              # без цены: по прайсу
+
+
+def test_history_becomes_bot_messages():
+    msgs = dp.history_msgs('[{"role": "user", "content": "привет"}, '
+                           '{"role": "assistant", "content": "здравствуйте"}, {"role": "system"}]')
+    assert [(m["direction"], m["source"]) for m in msgs] == [("in", "bot"), ("out", "bot")]
+
+
+class _OfferPool:
+    def __init__(self, history):
+        self.history, self.inserted, self.updates = history, None, []
+
+    async def fetchval(self, q, *a):
+        if "bot_sales_dialogs" in q:
+            return self.history
+        if "unified_contacts" in q:
+            return "00000000-0000-0000-0000-000000000001"
+        return None
+
+    async def fetchrow(self, q, *a):
+        assert "INSERT INTO deal_pacts" in q and "'sent'" in q
+        self.inserted = a
+        return {"id": 1, "owner_id": a[0], "contact_id": a[1], "peer_user_id": a[2], "quote": a[3],
+                "qty": a[4], "unit_cents": a[5], "total_cents": a[6], "currency": a[7],
+                "due_date": a[8], "token": a[9], "status": "sent"}
+
+    async def execute(self, q, *a):
+        self.updates.append(q)
+
+
+def _offer(monkeypatch, history, *, persona_on=True, flag="1", sent=True):
+    import json
+    from services import bot_api, bot_sales_persona, crm_promises
+
+    monkeypatch.setenv("DEAL_PACT_SEND_ENABLED", flag)
+    calls = []
+
+    async def send(http, token, chat_id, text, reply_markup=None):
+        calls.append((chat_id, text, reply_markup))
+        return sent, None
+
+    async def products(pool, pid, active_only=False):
+        return [_PRODUCT]
+
+    async def tz(pool, owner_id):
+        return timezone.utc
+
+    monkeypatch.setattr(bot_api, "send_message", send)
+    monkeypatch.setattr(bot_sales_persona, "list_products", products)
+    monkeypatch.setattr(crm_promises, "owner_tz", tz)
+    pool = _OfferPool(json.dumps([{"role": r, "content": c} for r, c in history]))
+    persona = {"id": 3, "pact_autopropose_enabled": persona_on, "discount_max_percent": 10}
+    res = asyncio.run(dp.offer_from_persona(pool, None, "tok", 5, 9, 100, persona))
+    return res, pool, calls
+
+
+def test_rep_proposes_terms_within_owner_rules(monkeypatch):
+    res, pool, calls = _offer(monkeypatch, [
+        ("user", "Сколько стоит коробка?"), ("assistant", "Коробка 50$, могу 3 шт по 46$"),
+        ("user", "Давайте, беру 3 коробки по 46$")])
+    assert res and res["summary"].startswith("3 шт")
+    assert pool.inserted[4:6] == (3, 4600)
+    (chat_id, text, kb), = calls
+    assert chat_id == 100 and "Всё верно?" in text
+    assert kb["inline_keyboard"][0][0]["callback_data"].endswith(":y")
+
+
+def test_rep_stays_quiet_below_floor_or_when_off(monkeypatch):
+    low = [("assistant", "Коробка 50$"), ("user", "Беру 3 коробки по 40$")]
+    res, pool, calls = _offer(monkeypatch, low)
+    assert res is None and pool.inserted is None and calls == []
+    ok = [("user", "Беру 3 коробки по 50$")]
+    for kw in ({"persona_on": False}, {"flag": ""}):
+        res, pool, calls = _offer(monkeypatch, ok, **kw)
+        assert res is None and calls == []
+    # Согласие было раньше, а последнее сообщение — о другом: не повторяем.
+    res, pool, calls = _offer(monkeypatch, ok + [("assistant", "Отлично"), ("user", "А доставка?")])
+    assert res is None and calls == []
+
+
+def test_failed_send_returns_pact_to_owner(monkeypatch):
+    res, pool, calls = _offer(monkeypatch, [("user", "Беру 3 коробки по 50$")], sent=False)
+    assert res is None and any("status = 'proposed'" in q for q in pool.updates)
+
+
+def test_client_yes_on_rep_offer_makes_promises(monkeypatch):
+    from services import bot_api, crm_promises, sales_desk
+    added = []
+
+    class Pool:
+        async def fetchrow(self, q, *a):
+            return {"id": 1, "owner_id": 9, "contact_id": "c", "qty": 3, "unit_cents": 5000,
+                    "total_cents": 15000, "currency": "USD", "due_date": None, "quote": "беру",
+                    "owner_confirmed_at": None}
+
+    async def add(pool, owner_id, contact_id, who, text, due_at, quote=None):
+        added.append((who, text))
+
+    async def tz(pool, owner_id):
+        return timezone.utc
+
+    async def nothing(*a, **k):
+        return True, None
+
+    monkeypatch.setattr(crm_promises, "add", add)
+    monkeypatch.setattr(crm_promises, "owner_tz", tz)
+    monkeypatch.setattr(bot_api, "send_message", nothing)
+    monkeypatch.setattr(sales_desk, "notify_staff", nothing)
+    asyncio.run(dp.on_client_button(Pool(), None, "tok", 5, 100, "dp:abcdefgh:y"))
+    assert [w for w, _ in added] == ["us", "client"]
+
+
+def test_auto_responder_offers_pact_after_plain_reply():
+    import os
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    src = open(os.path.join(root, "services", "auto_responder.py"), encoding="utf-8").read()
+    i = src.index("await _pact_offer(")
+    guard = src[src.rindex("\n", 0, i - 30):i]
+    assert "handoff" in guard and "order_confirmed" in guard

@@ -257,7 +257,7 @@ function crmAct(op, a, b) {
       if (!live()) return;
       state.deal = {crm: d.crm || null, activity: d.activity || [], history: d.history || [],
         promises: d.promises || [], wishes: d.wishes || [], economics: d.economics || null, currency: d.currency_default || null,
-        pacts: d.pacts || [], pactSend: !!d.pact_send, profile: d.shared_profile || null,
+        pacts: d.pacts || [], pactSend: !!d.pact_send, pactWord: d.pact_word || '', profile: d.shared_profile || null,
         fromChat: d.from_chat || null};
     } catch (e) {
       if (!live()) return;
@@ -344,7 +344,7 @@ function crmAct(op, a, b) {
     return `${chatHtml(deal.fromChat)}
       <div id="crmNextStep" style="margin:12px 0 4px"> <button type="button" class="btn btn-s" style="width:100%;min-height:44px" onclick="crmAct('next',this)">✨ Что сделать дальше</button> </div>
       ${profileHtml(deal.profile)}
-      ${pactsHtml(deal.pacts || [], deal.pactSend)}
+      ${pactsHtml(deal.pacts || [], deal.pactSend, deal.pactWord)}
       ${promisesHtml(deal.promises || [])}
       ${wishesHtml(deal.wishes || [])}
       <h3 style="margin:14px 0 6px;font-size:var(--fs-lg)">Сделка</h3>
@@ -375,12 +375,13 @@ function crmAct(op, a, b) {
       pr.fields.map(f => `<div><span class="hint">${esc(f.label)}:</span> ${esc(f.value)}</div>`).join('');
   }
 
-  function pactsHtml(list, canSend) {
+  function pactsHtml(list, canSend, word) {
     if (!list.length) return '';
     const ST = {proposed: 'Похоже, договорились', confirmed: 'Зафиксировано', sent: 'Ждёт подтверждения клиента',
       agreed: 'Подтверждено обеими сторонами', declined: 'Клиент пишет, что не так'};
     const TONE = {agreed: 'b-gr', declined: 'b-rd', sent: 'b-or', confirmed: 'b-bl', proposed: 'b-gy'};
-    return `<h3 style="margin:14px 0 6px;font-size:var(--fs-lg)">Договорённости</h3>` + list.map(p => `
+    return `<h3 style="margin:14px 0 6px;font-size:var(--fs-lg)">Договорённости</h3>` +
+      (word ? `<div class="hint" style="margin:0 0 8px">🤝 ${esc(word)}</div>` : '') + list.map(p => `
       <div style="padding:10px 12px;border:1px solid var(--border);border-radius:var(--radius);margin-bottom:8px">
         <span class="badge ${TONE[p.status] || 'b-gy'}">${esc(ST[p.status] || p.status)}</span>
         <div style="font-weight:700;margin:6px 0 2px">${esc(p.summary || 'Условия не распознаны')}</div>
