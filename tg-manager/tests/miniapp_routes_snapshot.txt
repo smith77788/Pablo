@@ -1532,6 +1532,7 @@ POST /api/miniapp/sales/persona/{pid}/autofill
 POST /api/miniapp/sales/persona/{pid}/autofill/apply
 POST /api/miniapp/sales/persona/{pid}/chat
 POST /api/miniapp/sales/persona/{pid}/clone
+POST /api/miniapp/sales/persona/{pid}/crash
 POST /api/miniapp/sales/persona/{pid}/delivery
 POST /api/miniapp/sales/persona/{pid}/example
 POST /api/miniapp/sales/persona/{pid}/faq

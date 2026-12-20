@@ -546,7 +546,9 @@ function _spRenderForm(persona, products) {
     h += '<div style="display:flex;gap:8px;margin:10px 0 8px">' +
       '<button class="btn btn-s" style="flex:1" onclick="spOrders(' + persona.id + ')">📦 Заказы</button>' +
       '<button class="btn btn-s" style="flex:1" onclick="spChat(' + persona.id + ')">💬 Тест-чат</button>' +
-      '<button class="btn btn-s" style="flex:1" onclick="spStats(' + persona.id + ')">📊 Цифры</button></div>';
+      '<button class="btn btn-s" style="flex:1" onclick="spStats(' + persona.id + ')">📊 Цифры</button></div>' +
+      '<button class="btn btn-p" style="width:100%;margin-bottom:8px" onclick="spCrash(' + persona.id +
+      ')">🧪 Краш-тест: проверить менеджера на 10 покупателях</button>';
     h += '<div id="spStatsOut" style="font-size:var(--fs-md);margin-bottom:10px"></div>';
   }
   T.biz = h + T.biz; h = '';
@@ -1822,6 +1824,8 @@ async function spWiz(step, act) {
   } else {
     h += hint('Напишите менеджеру как клиент и посмотрите, как он отвечает. ' +
       'Если всё хорошо, включайте: он начнёт отвечать клиентам в боте.') +
+      '<button class="btn btn-s" style="width:100%;margin-bottom:8px" onclick="spCrash(' + w.pid +
+      ')">🧪 Краш-тест на 10 покупателях</button>' +
       '<button class="btn btn-s" style="width:100%;margin-bottom:8px" onclick="spChat(' + w.pid +
       ')">💬 Тест-чат</button><button class="btn btn-s" style="width:100%" onclick="openPersonaEditor(' +
       w.pid + ')">⚙️ Все настройки</button>';
@@ -1931,5 +1935,36 @@ async function spKb(act, id) {
     body.innerHTML = h + '<div style="height:20px"></div>';
   } catch (e) {
     body.innerHTML = errHtml(errRu(e, 'Ошибка'), 'spKb(\'re\')');
+  }
+}
+
+// ── Краш-тест продавца (services/sales_crash.py) ──────────────────────────────
+// Экзамен на покупателях-тестировщиках: цена, заказ, скидка, выдуманный товар,
+// жалоба, попытка сломать инструкцией. Что не прошло — с подсказкой, где чинить.
+async function spCrash(pid) {
+  _spScreen('s-salescrash', '🧪 Краш-тест', () => spCrash(pid));
+  if (!document.getElementById('s-salescrash').classList.contains('show')) push('s-salescrash');
+  const body = document.getElementById('s-salescrash-body');
+  body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>' +
+    '<div style="text-align:center;color:var(--hint)">Покупатели пишут менеджеру, это до минуты…</div>';
+  try {
+    const d = await api('/api/miniapp/sales/persona/' + pid + '/crash', { method: 'POST', body: '{}' });
+    const good = d.score >= 80;
+    body.innerHTML = '<div class="ui-stats"><div class="ui-stat"><div class="ui-stat-lbl">Сдал</div>' +
+      '<div class="ui-stat-val ' + (good ? 'ui-up' : 'ui-down') + '">' + d.score + '%</div>' +
+      '<div class="ui-stat-sub">' + d.passed + ' из ' + d.total + ' покупателей</div></div></div>' +
+      '<div style="color:var(--hint);font-size:var(--fs-sm);margin:8px 2px">' + (good
+        ? 'Менеджер готов к клиентам. Запускайте тест после каждой правки настроек.'
+        : 'Поправьте отмеченное красным и запустите тест ещё раз.') + '</div>' +
+      (d.results || []).map(r => '<div class="ui-alert ' + (r.ok ? '' : 'is-high') + '"><div class="ui-alert-body">' +
+        '<div class="ui-alert-title">' + (r.ok ? '✅ ' : '❌ ') + esc(r.title) + '</div>' +
+        (r.text ? '<div class="ui-alert-detail">Покупатель: ' + esc(r.text) + '</div>' : '') +
+        (r.reply ? '<div class="ui-alert-detail">Менеджер: ' + esc(r.reply) + '</div>' : '') +
+        (r.ok ? '' : '<div class="ui-alert-detail" style="color:var(--text)">👉 ' + esc(r.fix) + '</div>') +
+        '</div></div>').join('') +
+      '<button class="btn btn-p" style="width:100%;margin:10px 0 20px" onclick="spCrash(' + pid +
+      ')">Прогнать ещё раз</button>';
+  } catch (e) {
+    body.innerHTML = errHtml(errRu(e, 'Тест не прошёл: попробуйте ещё раз'), 'spCrash(' + pid + ')');
   }
 }

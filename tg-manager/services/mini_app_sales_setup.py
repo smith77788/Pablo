@@ -164,7 +164,21 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err(_INTERNAL_ERROR, 500)
         return _json_resp({"ok": True, **out})
 
+    async def crash(request):
+        """Краш-тест: экзамен менеджера на покупателях-тестировщиках."""
+        from services import sales_crash as _crash
+        got = await _owned(request)
+        if isinstance(got, web.Response):
+            return got
+        uid, p, _d = got
+        try:
+            return _json_resp(await _crash.run(pool, p))
+        except Exception:
+            log.exception("sales crash uid=%s pid=%s", uid, p["id"])
+            return _err(_INTERNAL_ERROR, 500)
+
     app.router.add_post("/api/miniapp/sales/persona/{pid}/price/preview", price_preview)
+    app.router.add_post("/api/miniapp/sales/persona/{pid}/crash", crash)
     app.router.add_post("/api/miniapp/sales/persona/{pid}/learn", learn)
     app.router.add_post("/api/miniapp/sales/persona/{pid}/learn/file", learn_file)
     app.router.add_post("/api/miniapp/sales/persona/{pid}/price/apply", price_apply)
