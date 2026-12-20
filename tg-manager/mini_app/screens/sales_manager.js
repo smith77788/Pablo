@@ -401,6 +401,13 @@ function _spRenderForm(persona, products) {
     SP_FORM.splice(at || SP_FORM.length, 0, {k: 'blind_price_enabled', type: 'bool',
       label: 'Тайная цена: клиент может назвать свою цену (минимум — прайс минус макс. скидка)'});
   }
+  // Вкладки вместо одной ленты из 70 полей: владелец видит одну тему за раз,
+  // техническое (модель ИИ, лимиты, chat ID) — в «Дополнительно».
+  const T = { biz: '', goods: '', know: '', orders: '', style: '', more: '' };
+  const tabOf = { '🧑‍💼 Личность': 'style', '🎙 Стиль общения': 'style', '⚙️ Поведение': 'style',
+    '💬 Тексты': 'style', '🏢 Компания и знание товара': 'biz', '🕒 Часы работы': 'biz',
+    '📦 Заказы': 'orders', '🔔 Дожим (фоллоуап)': 'orders', '🛡 Безопасность': 'more',
+    '🆘 Оператор и каналы': 'more', '🧠 Модель ИИ': 'more' };
   let h = '';
   // Быстрый запуск точки (services/sales_setup.py): готовность и короткие пути.
   if (persona.id) {
@@ -419,10 +426,11 @@ function _spRenderForm(persona, products) {
   h += '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:6px">' + presetBtns + '</div>' +
     '<div style="font-size:var(--fs-sm);color:var(--hint);padding:0 2px 10px">' +
     'Заполнит настройки под типовой бизнес — потом отредактируйте под себя.</div>';
-  let curSec = '';
+  T.biz = h; h = '';
+  let cur = 'biz';
   for (const f of SP_FORM) {
-    if (f.sec) { h += '<div class="sec">' + esc(f.sec) + '</div>'; continue; }
-    h += _spField(f);
+    if (f.sec) { cur = tabOf[f.sec] || 'more'; T[cur] += '<div class="sec">' + esc(f.sec) + '</div>'; continue; }
+    T[cur] += _spField(f);
   }
   // Прайс
   h += '<div class="sec">🏷 Прайс (реальные цены — менеджер не выдумывает)</div>';
@@ -450,6 +458,7 @@ function _spRenderForm(persona, products) {
     h += '<div style="font-size:var(--fs-sm);color:var(--hint);padding:0 2px 10px">' +
       'Сохраните менеджера — затем можно добавить товары.</div>';
   }
+  T.goods = h; h = '';
   // База знаний (FAQ)
   if (persona.id) {
     h += '<div class="sec">📚 База знаний (точные ответы на частые вопросы)</div>';
@@ -471,6 +480,7 @@ function _spRenderForm(persona, products) {
       '<div style="display:flex;gap:8px;margin:0 0 12px">' +
       '<button class="btn btn-s" onclick="spAddExample()">➕ Добавить пример</button></div>';
 
+    T.know = h; h = '';
     // Способы доставки
     h += '<div class="sec">🚚 Способы доставки</div>';
     h += '<div id="spDelivery">' + _spRenderDelivery(_spCurrent._delivery || []) + '</div>';
@@ -496,6 +506,7 @@ function _spRenderForm(persona, products) {
       '<div style="font-size:var(--fs-sm);color:var(--hint);padding:0 2px 12px">' +
       'Скидку по коду система применяет к заказу автоматически при совпадении.</div>';
   }
+  T.orders = h + T.orders; h = '';
   // Привязка к боту
   h += '<div class="sec">🤖 Бот</div>';
   const botOpts = ['<option value="">— не назначен —</option>'].concat(
@@ -506,18 +517,15 @@ function _spRenderForm(persona, products) {
     '<div class="field-note">Один активный менеджер на бота. Он будет отвечать в личке этого бота.</div></div>';
   // Активность
   h += _spField({ k: 'is_active', label: 'Менеджер включён', type: 'bool' });
-  // Кнопки
-  h += '<div style="display:flex;gap:8px;margin:14px 0 8px">' +
-    '<button class="btn btn-p" style="flex:2" onclick="spSave()">💾 Сохранить</button>';
   if (persona.id) {
-    h += '<button class="btn btn-s" style="flex:1" onclick="spOrders(' + persona.id + ')">📦 Заказы</button>';
-  }
-  h += '</div>';
-  if (persona.id) {
-    h += '<div style="display:flex;gap:8px;margin-bottom:8px">' +
+    h += '<div style="display:flex;gap:8px;margin:10px 0 8px">' +
+      '<button class="btn btn-s" style="flex:1" onclick="spOrders(' + persona.id + ')">📦 Заказы</button>' +
       '<button class="btn btn-s" style="flex:1" onclick="spChat(' + persona.id + ')">💬 Тест-чат</button>' +
-      '<button class="btn btn-s" style="flex:1" onclick="spStats(' + persona.id + ')">📊 Статистика</button></div>';
+      '<button class="btn btn-s" style="flex:1" onclick="spStats(' + persona.id + ')">📊 Цифры</button></div>';
     h += '<div id="spStatsOut" style="font-size:var(--fs-md);margin-bottom:10px"></div>';
+  }
+  T.biz = h + T.biz; h = '';
+  if (persona.id) {
     h += '<button class="btn btn-s" style="width:100%;margin-bottom:8px" ' +
       'onclick="spTest(' + persona.id + ')">🧪 Проверить ИИ (почему молчит?)</button>' +
       '<div id="spTestOut" style="font-size:var(--fs-md);margin-bottom:10px"></div>';
@@ -526,7 +534,20 @@ function _spRenderForm(persona, products) {
     h += '<button class="btn btn-s" style="width:100%;color:var(--red);margin-bottom:20px" ' +
       'onclick="spDelete(' + persona.id + ')">🗑 Удалить менеджера</button>';
   }
-  return h;
+  T.more += h;
+  const names = [['biz', '🏢 Бизнес'], ['goods', '🏷 Товары'], ['know', '📚 Знания'],
+    ['orders', '📦 Заказы'], ['style', '🎙 Стиль'], ['more', '⚙️ Ещё']].filter(n => T[n[0]]);
+  const pick = "var t=this.dataset.t;document.querySelectorAll('#s-salesedit-body .sp-tab')" +
+    ".forEach(function(e){e.classList.toggle('on',e.dataset.t===t)});" +
+    "document.querySelectorAll('#s-salesedit-body .sp-pane').forEach(function(e){" +
+    "e.style.display=e.dataset.t===t?'':'none'});window.scrollTo(0,0)";
+  return '<div class="ui-seg" style="display:flex;flex-wrap:wrap;width:100%;box-sizing:border-box;' +
+    'position:sticky;top:0;z-index:5">' + names.map((n, i) => '<button type="button" class="ui-seg-btn sp-tab' +
+      (i ? '' : ' on') + '" data-t="' + n[0] + '" onclick="' + pick + '">' + n[1] + '</button>').join('') +
+    '</div>' + names.map((n, i) => '<div class="sp-pane" data-t="' + n[0] + '"' +
+      (i ? ' style="display:none"' : '') + '>' + T[n[0]] + '</div>').join('') +
+    '<div style="position:sticky;bottom:0;padding:10px 0;background:var(--bg);z-index:5">' +
+    '<button class="btn btn-p" style="width:100%" onclick="spSave()">💾 Сохранить</button></div>';
 }
 
 function _spRenderProducts(products) {
