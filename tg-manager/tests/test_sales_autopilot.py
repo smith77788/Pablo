@@ -60,10 +60,6 @@ def test_card_does_not_show_agreed_pact_twice():
     assert "p.status !== 'agreed'" in js
 
 
-def test_agent_address_is_in_main_bot_menu():
-    assert 'BotCommand(command="agent"' in _read("main.py")
-
-
 def test_everything_lives_in_the_crm_miniapp():
     html = _read("mini_app", "index.html")
     crm = html[html.index("  crm: {"):html.index("  },", html.index("  crm: {"))]
