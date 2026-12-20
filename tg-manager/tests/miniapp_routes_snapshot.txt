@@ -458,6 +458,7 @@ GET /api/miniapp/restrictions/problems
 GET /api/miniapp/sales/ai-journal
 GET /api/miniapp/sales/ai-quality
 GET /api/miniapp/sales/ai-usage
+GET /api/miniapp/sales/autopilot
 GET /api/miniapp/sales/orders
 GET /api/miniapp/sales/persona/{pid}
 GET /api/miniapp/sales/persona/{pid}/readiness
@@ -946,6 +947,7 @@ HEAD /api/miniapp/restrictions/problems
 HEAD /api/miniapp/sales/ai-journal
 HEAD /api/miniapp/sales/ai-quality
 HEAD /api/miniapp/sales/ai-usage
+HEAD /api/miniapp/sales/autopilot
 HEAD /api/miniapp/sales/orders
 HEAD /api/miniapp/sales/persona/{pid}
 HEAD /api/miniapp/sales/persona/{pid}/readiness
@@ -1521,7 +1523,10 @@ POST /api/miniapp/resource_activity
 POST /api/miniapp/resource_activity/{session_id}/status
 POST /api/miniapp/resource_feed/translate
 POST /api/miniapp/restrictions/remove_dead
+POST /api/miniapp/sales/agent-address
+POST /api/miniapp/sales/agent-address/{aid}/pause
 POST /api/miniapp/sales/ai-journal/{rid}/rate
+POST /api/miniapp/sales/autopilot
 POST /api/miniapp/sales/persona
 POST /api/miniapp/sales/persona/{pid}/assign
 POST /api/miniapp/sales/persona/{pid}/autofill
