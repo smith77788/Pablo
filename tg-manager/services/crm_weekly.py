@@ -8,6 +8,7 @@
 * выиграно за неделю — число и суммы по валютам, против прошлой недели;
 * сколько из выигранного закрыл бот без человека (services/crm_bot_attribution);
 * проиграно и главные причины (заметки «Проиграно: …» в журнале касаний);
+* повторяющиеся жалобы за месяц по товару и теме (services/crm_complaints);
 * деньги под угрозой — открытые сделки, которые остывают;
 * наши обещания: выполнено за неделю и просрочено сейчас;
 * что закупить — товары, которые просили двое и больше (реестр желаний);
@@ -115,6 +116,8 @@ def digest_text(d: dict) -> str | None:
         lines.append(f"📉 Проиграно: {m['lost']}" + (f". Причины: {top}" if top else ""))
     if d.get("lost_review"):
         lines.append(d["lost_review"])
+    if d.get("complaints"):
+        lines.append(d["complaints"])
     cold = _money(d.get("cold") or {})
     if cold:
         lines.append(f"🧊 Под угрозой: {cold} в остывающих сделках")
@@ -178,6 +181,11 @@ async def gather(pool, owner_id: int) -> dict:
         out["lost_review"] = await crm_lost_review.review(pool, owner_id)
     except Exception:
         log.debug("crm_weekly: разбор проигрышей owner=%s", owner_id, exc_info=True)
+    try:
+        from services import crm_complaints
+        out["complaints"] = await crm_complaints.weekly_line(pool, owner_id)
+    except Exception:
+        log.debug("crm_weekly: жалобы owner=%s", owner_id, exc_info=True)
     try:
         from services import crm_sources
         out["sources"] = crm_sources.line(await crm_sources.report(pool, owner_id))
