@@ -762,3 +762,58 @@ for(const width of [320,390]) test(width+'px: Farm creation submits only an expl
   assert.equal(writes[0].confirmation,'fixture-proof');
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
 });
+
+for(const width of [320,390]) test(width+'px: Farm description limits preserve text and block invalid previews',async t=>{
+  const {p,writes,gets}=await fixture(t,width,{jobReview:true});
+  await p.evaluate(()=>openResourceFarm('create'));
+  await p.locator('#farm-c-count').fill('1');
+  const kind=p.locator('#farm-c-kind'), long=p.locator('#farm-c-desc'), short=p.locator('#farm-c-info');
+  const open=p.getByRole('button',{name:'Посмотреть план',exact:true});
+  const previews=()=>gets.filter(x=>x==='/api/miniapp/farm/jobs/preview').length;
+  await kind.selectOption('bot');
+  const text='А'.repeat(256);
+  await long.fill(text);
+  await kind.selectOption('group');
+  await open.tap();
+  assert.equal(await long.inputValue(),text);
+  assert.equal(previews(),0,'overlong group description must not be sent to preview');
+  await p.getByText('Не более 255 символов.',{exact:true}).waitFor();
+  assert.equal(await long.evaluate(el=>document.activeElement===el),true);
+  await kind.selectOption('bot');
+  await short.fill('💚'.repeat(121));
+  await open.tap();
+  await p.getByText('Не более 120 символов.',{exact:true}).waitFor();
+  assert.equal(previews(),0,'invalid bot profile must not reach preview');
+  assert.equal(await short.evaluate(el=>document.activeElement===el),true);
+  const bio='💚'.repeat(120);
+  await short.fill(bio);
+  await open.tap();
+  await p.getByText('Краткая информация: '+bio,{exact:true}).waitFor();
+  const review=p.locator('#farm-job-review');
+  assert.match(await review.innerText(),new RegExp(text));
+  assert.equal(previews(),1);
+  assert.deepEqual(writes,[]);
+});
+
+for(const width of [320,390]) test(width+'px: Farm review spells out public-address intent',async t=>{
+  const {p,writes}=await fixture(t,width,{jobReview:true});
+  await p.evaluate(()=>openResourceFarm('create'));
+  await p.locator('#farm-c-count').fill('1');
+  const kind=p.locator('#farm-c-kind'), flag=p.locator('#farm-c-pub'), review=p.locator('#farm-job-review');
+  const open=p.getByRole('button',{name:'Посмотреть план',exact:true});
+  await kind.selectOption('group');
+  await open.tap();
+  await review.getByRole('button',{name:'Подтвердить и запустить'}).waitFor();
+  assert.match(await review.innerText(),/Публичный адрес: нет/);
+  await flag.check();
+  await review.getByRole('button',{name:'Подтвердить и запустить'}).tap();
+  assert.deepEqual(writes,[]);
+  await open.tap();
+  await review.getByRole('button',{name:'Подтвердить и запустить'}).waitFor();
+  assert.match(await review.innerText(),/Публичный адрес: запросить/);
+  await kind.selectOption('bot');
+  await open.tap();
+  await review.getByRole('button',{name:'Подтвердить и запустить'}).waitFor();
+  assert.doesNotMatch(await review.innerText(),/Публичный адрес:/);
+  assert.deepEqual(writes,[]);
+});

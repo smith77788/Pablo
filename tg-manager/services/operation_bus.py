@@ -1381,6 +1381,37 @@ def is_ordinary_quick_owner_health(params: dict[str, Any]) -> bool:
     )
 
 
+async def _lock_community_draft(conn, owner_id, params, sched) -> int | None:
+    """Lock one owned draft; return only the exact durable admission receipt."""
+    cid, did = params["community_id"], params["id"]
+    draft = await conn.fetchrow(
+        """SELECT d.status,d.op_id,d.scheduled_for,d.tg_message_id,d.published_at
+             FROM cb_ai_drafts d JOIN cb_communities c ON c.id=d.community_id
+            WHERE c.owner_id=$1 AND c.id=$2 AND d.id=$3 FOR UPDATE OF d""",
+        owner_id, cid, did,
+    )
+    if draft is None or draft["status"] == "rejected":
+        raise ValueError("Черновик не найден или отозван")
+    identity = """owner_id=$1 AND op_type='community_publish' AND params->>'target'='draft'
+                  AND params->>'community_id'=$2 AND params->>'id'=$3"""
+    if draft["op_id"] is not None:
+        receipt = await conn.fetchrow(
+            f"SELECT id,status,scheduled_for FROM operation_queue WHERE {identity} AND id=$4",
+            owner_id, str(cid), str(did), draft["op_id"],
+        )
+        if (receipt and receipt["status"] in op_status.IN_FLIGHT | {op_status.DONE}
+                and draft["status"] in {"approved", "scheduled", "published"}
+                and draft["scheduled_for"] == receipt["scheduled_for"] == sched):
+            return int(receipt["id"])
+        raise ValueError("Проверьте существующую публикацию в истории операций")
+    if (draft["status"] != "draft" or draft["scheduled_for"] is not None
+            or draft["tg_message_id"] is not None or draft["published_at"] is not None
+            or await conn.fetchval(f"SELECT EXISTS (SELECT 1 FROM operation_queue WHERE {identity})",
+                                   owner_id, str(cid), str(did))):
+        raise ValueError("Не удалось подтвердить прошлую публикацию. Проверьте историю операций")
+    return None
+
+
 async def submit(
     pool: asyncpg.Pool,
     owner_id: int,
@@ -1398,6 +1429,7 @@ async def submit(
     factory_launch: "FactoryLaunch | None" = None,
     geo_series_step: tuple[str, int] | None = None,
     receipt_source_op_id: int | None = None,
+    community_draft_actor: str | None = None,
 ) -> int:
     """Поставить операцию в очередь. Возвращает op_id.
 
@@ -1437,6 +1469,14 @@ async def submit(
         raise ValueError(
             f"operation_bus: unknown op_type={op_type!r}. Register in OP_REGISTRY first."
         )
+
+    community_draft = community_draft_actor is not None
+    if community_draft and (
+        op_type != "community_publish" or params.keys() != {"community_id", "target", "id"}
+        or params["target"] != "draft" or total_items != 1 or bypass_plan_check
+        or any(type(params[k]) is not int or not 0 < params[k] <= 2**63 - 1 for k in ("id", "community_id"))
+    ):
+        raise ValueError("Неверные параметры публикации черновика")
 
     # A user already waiting for stored evidence should not consume a quota
     # unit just to learn that their next submission cannot be admitted. The
@@ -1513,26 +1553,26 @@ async def submit(
     # объявленный min_plan становится авторитетным — free-юзер не поставит
     # платную операцию, даже если какой-то хендлер забыл проверку.
     _by_quota = False
-    factory_plan_error = None
+    deferred_plan_error = None
     if not bypass_plan_check:
-        if factory_launch:
+        if factory_launch or community_draft:
             try:
                 await _enforce_min_plan(pool, owner_id, op_type, meta)
             except PlanRequiredError as exc:
                 # A simultaneous replay must not fail because the original
                 # request used the last free unit. Charge only after the
                 # receipt lookup, in the same transaction as the insert.
-                factory_plan_error = exc
+                deferred_plan_error = exc
         else:
             _by_quota = await _enforce_min_plan(pool, owner_id, op_type, meta,
                                                consume_quota=geo_series_step is None)
 
-    factory_immunity_error = None
+    deferred_immunity_error = None
     try:
         await _enforce_immunity(pool, owner_id, op_type)
     except ImmunityBlockedError as exc:
-        if factory_launch:
-            factory_immunity_error = exc
+        if factory_launch or community_draft:
+            deferred_immunity_error = exc
         else:
             if _by_quota:
                 from services import free_quota
@@ -1561,7 +1601,7 @@ async def submit(
         # Existing journal step numbers used selector order. Opt in only on
         # new paid private confirmations; never reinterpret an in-flight plan.
         _excluded += (PRIVATE_ROSTER_VERSION_KEY,)
-        if (factory_launch and not bypass_plan_check and factory_plan_error is None
+        if (factory_launch and not bypass_plan_check and deferred_plan_error is None
                 and is_private_roster_candidate(params)):
             params = {**params, PRIVATE_ROSTER_VERSION_KEY: True}
     _outside_identity = {k: params[k] for k in _excluded
@@ -1609,8 +1649,14 @@ async def submit(
                     if receipt:
                         op_id, reused = receipt["op_id"] or 0, True
                         factory_replay = True
-                    elif factory_immunity_error:
-                        raise factory_immunity_error
+                    elif deferred_immunity_error:
+                        raise deferred_immunity_error
+                if community_draft:
+                    adm = await _lock_community_draft(conn, owner_id, params, sched)
+                    if adm is not None:
+                        op_id, reused = adm, True
+                    elif deferred_immunity_error:
+                        raise deferred_immunity_error
                 if op_type == "instagram_sync":
                     from services.instagram_sync import find_submitted_sync
                     sync_op = await find_submitted_sync(conn, owner_id, params)
@@ -1693,7 +1739,7 @@ async def submit(
                                     or active["scheduled_for"] != sched):
                                 raise PermissionError("Для этого проекта уже идёт другое развёртывание")
                             op_id, reused = int(active["id"]), True
-                if not reused and dedup_window_sec and dedup_window_sec > 0:
+                if not reused and not community_draft and dedup_window_sec and dedup_window_sec > 0:
                     dedup_identity = sensitive_params_fp or dedup_params_json
                     _dedup_statuses = _dedup_status_sql()
                     await conn.execute(
@@ -1740,12 +1786,12 @@ async def submit(
                             raise ValueError("receipt source is no longer available")
                         if source_pending:
                             raise DeadLetterReceiptPending()
-                    if factory_plan_error:
+                    if deferred_plan_error:
                         from services import free_quota as _factory_quota
                         if not await _factory_quota.consume(conn, owner_id, op_type):
                             if _factory_quota.covers(op_type):
-                                raise PlanRequiredError(op_type, factory_plan_error.required_plan, quota_spent=True)
-                            raise factory_plan_error
+                                raise PlanRequiredError(op_type, deferred_plan_error.required_plan, quota_spent=True)
+                            raise deferred_plan_error
                     row = await conn.fetchrow(
                         """INSERT INTO operation_queue
                                (owner_id, op_type, status, params,
@@ -1761,6 +1807,15 @@ async def submit(
                         template_id, retries, op_label,
                     )
                     op_id = int(row["id"])
+                    if community_draft:
+                        bound = await conn.fetchval(
+                            """UPDATE cb_ai_drafts SET status=$3,scheduled_for=$4,op_id=$5
+                               WHERE id=$1 AND community_id=$2 RETURNING id""",
+                            params["id"], params["community_id"],
+                            "scheduled" if sched is not None else "approved", sched, op_id,
+                        )
+                        if bound != params["id"]:
+                            raise RuntimeError("draft operation binding was not recorded")
                     if geo_series_family:
                         from services.geo_channel_series import record_claim
 
@@ -1819,7 +1874,7 @@ async def submit(
             pass
         return op_id
 
-    if (factory_launch and not bypass_plan_check and factory_plan_error is None
+    if (factory_launch and not bypass_plan_check and deferred_plan_error is None
             and sched is None and op_type == "bulk_create_channels"):
         try:
             from services.factory_dispatch_hint import offer
@@ -1868,6 +1923,15 @@ async def submit(
             op_submit_wake.poke()
         except Exception:
             log.debug("operation_bus: будильник исполнителя недоступен", exc_info=True)
+
+    if community_draft:
+        try:
+            from services import community_society
+
+            await community_society.mod_log(pool, params["community_id"], community_draft_actor,
+                                            "draft_publish", None, f"черновик №{params['id']}")
+        except Exception as exc:
+            log.warning("community draft admission: audit unavailable (%s)", type(exc).__name__)
 
     return op_id
 
