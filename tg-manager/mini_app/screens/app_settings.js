@@ -33,16 +33,19 @@ function pctRu(v) {
 // пустом буфере — и потерю самого ценного, что есть у аккаунта.
 //
 // Возвращает true только если копирование реально произошло.
-async function copyToClipboard(text, okMsg) {
+async function copyToClipboard(text, okMsg, current) {
+  if (current && !current()) return false;
   const s = (text === null || text === undefined) ? '' : String(text);
   if (!s) { toast('⚠️ Нечего копировать'); return false; }
   try {
     if (navigator.clipboard && navigator.clipboard.writeText) {
       await navigator.clipboard.writeText(s);
+      if (current && !current()) return false;
       toast(okMsg || '📋 Скопировано');
       return true;
     }
   } catch(_) {}
+  if (current && !current()) return false;
   // Запасной путь для незащищённого контекста: скрытое поле + execCommand.
   try {
     const ta = document.createElement('textarea');

@@ -2381,6 +2381,10 @@ class RetryChainUnreadable(RuntimeError):
     """
 
 
+class RetryAncestorMissing(RetryChainUnreadable):
+    """В строгом чтении отсутствует строка явно указанного предка."""
+
+
 async def retry_family_ids(
     pool: asyncpg.Pool, op_id: int, *, strict: bool = False,
 ) -> list[int]:
@@ -2419,6 +2423,7 @@ async def retry_family_ids(
     family = [int(op_id)]
     seen = {int(op_id)}
     cur = int(op_id)
+    declared_parent = False
 
     for _ in range(RETRY_CHAIN_MAX):
         row, err = None, None
@@ -2441,9 +2446,12 @@ async def retry_family_ids(
                     f"цепочка повторов op={op_id} не прочитана") from err
             return family
         if not row:
+            if strict and declared_parent:
+                raise RetryAncestorMissing(f"строка предка повтора op={op_id} отсутствует")
             break
         try:
-            parent = int(row["src"])
+            source = row["src"]
+            parent = int(source)
         except (KeyError, TypeError, ValueError, IndexError):
             break
         if parent in seen:
@@ -2451,6 +2459,9 @@ async def retry_family_ids(
         seen.add(parent)
         family.append(parent)
         cur = parent
+        # The canonical positive INTEGER spelling matches the queue trigger.
+        # Older, noncanonical links keep their existing traversal semantics.
+        declared_parent = source == str(parent) and 0 < parent <= 2_147_483_647
 
     frontier = list(family)
     for _ in range(RETRY_CHAIN_MAX):
@@ -3125,6 +3136,10 @@ async def retry_blocker(pool: asyncpg.Pool, op_id: int, operation) -> dict | Non
     # отказ в «отправить недоставленным».
     try:
         family = await retry_family_ids(pool, op_id, strict=True)
+    except RetryAncestorMissing:
+        return {"reason": (
+            "Часть истории повтора отсутствует. Новая операция не создана. Сверьте исходный результат."
+        )}
     except RetryChainUnreadable:
         return {"reason": (
             "Не удалось проверить историю повторов. Новая операция не создана; "

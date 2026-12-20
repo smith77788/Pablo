@@ -4,6 +4,7 @@
 
 * источник остановленной рассылки (``BROADCAST_STOP_SOURCE_RETENTION_SQL``):
   на его журнал опирается отмена и повтор;
+* источник живого повтора: удаление строки каскадно удаляет её журнал;
 * строку, итог которой ещё не сохранён (``PENDING_OPERATION_RECEIPT_RETENTION_SQL``):
   пока ``dead_letter_receipt_due_at`` выставлен, а ``result`` пуст, журнал этой
   операции — единственное свидетельство сделанного.
@@ -35,6 +36,11 @@ async def purge_week_old_operations(pool: asyncpg.Pool) -> int:
         "WITH d AS (DELETE FROM operation_queue oq "
         "WHERE oq.status IN ('done','partial','failed','cancelled') "
         "AND oq.finished_at < now() - INTERVAL '7 days'"
+        " AND NOT EXISTS (SELECT 1 FROM operation_queue r "
+        "                  WHERE r.owner_id = oq.owner_id "
+        f"                   AND r.status IN {op_status.sql_in_flight_list()} "
+        "                    AND r.params ? 'retry_of_op' "
+        "                    AND r.params->>'retry_of_op' = oq.id::text)"
         + BROADCAST_STOP_SOURCE_RETENTION_SQL
         + PENDING_OPERATION_RECEIPT_RETENTION_SQL
         + " RETURNING 1) SELECT COUNT(*) FROM d"

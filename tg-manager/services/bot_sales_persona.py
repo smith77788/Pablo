@@ -1084,7 +1084,7 @@ _PERSONA_BOOL = {
     "can_smalltalk", "can_discuss_prefs", "proactive_offers", "is_active",
     "payment_via_operator",
     "scope_guard", "greeting_by_time", "followup_enabled", "require_age_confirm",
-    "require_payment_proof", "repeat_enabled",
+    "require_payment_proof", "repeat_enabled", "blind_price_enabled",
 }
 _PERSONA_INT = {"age", "humor_level", "max_tokens", "operator_chat_id",
                 "tz_offset", "min_order_total", "free_delivery_threshold",
