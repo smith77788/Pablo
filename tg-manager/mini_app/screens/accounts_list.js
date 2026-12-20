@@ -1073,7 +1073,7 @@ function accRu(v) {
           // cooldown и no_session возвращает check_account_status_full, а в
           // этой таблице их не было — на экране диагностики они уезжали
           // владельцу английским ключом как есть.
-          cooldown:'⏸ Отдыхает после лимита', no_session:'🔌 Нет сессии',
+          cooldown:'⏸ На паузе', no_session:'🔌 Нет сессии',
           frozen:'🧊 Заморожен', unknown:'— Неизвестно'}[String(v||'').toLowerCase()] || (v || '—');
 }
 
