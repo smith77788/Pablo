@@ -151,9 +151,8 @@ function openCatalogResourceActions(item, type, id, trigger, fromCard = false, s
 }
 
 function openSelectedResourceActions(type, trigger) {
-  const selectors = {account: () => ACC_SEL, bot: () => BOT_SEL, channel: () => CH_SEL};
-  if (!Object.hasOwn(selectors, type)) return;
-  const current = selectors[type];
+  const current = type === 'account' ? () => ACC_SEL : type === 'bot' ? () => BOT_SEL : type === 'channel' ? () => CH_SEL : null;
+  if (!current) return;
   const ids = [...current()];
   const accountScope = type === 'account' ? JSON.stringify(_massSel()) : '';
   const all = type === 'account' && ACC_SEL_ALL_FILTERED;
@@ -190,8 +189,8 @@ function openSelectedResourceActions(type, trigger) {
       ['Подключение и удаление', [
         ['Снять прокси', guarded(() => runAccMass('detach_proxy'))],
         ['Выйти из всех чатов', guarded(() => runAccMass('leave_all')), danger],
-        ...(exact ? [['Удалить аккаунты из Infragram', guarded(() => runAccMass('delete')), danger]] : []),
-      ]],
+        ['Удалить аккаунты из Infragram', guarded(() => runAccMass('delete')), danger],
+      ].slice(0, exact ? undefined : -1)],
     ];
   } else if (type === 'bot') {
     actions.groups = [['Управление ботами', [

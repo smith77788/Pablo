@@ -205,3 +205,25 @@ async def crm_order_invoice(callback: CallbackQuery, callback_data: SalesOrderCb
     await callback.message.answer_document(
         BufferedInputFile(data, filename=f"invoice-{callback_data.o}.docx"),
         caption=f"Счёт по заказу №{callback_data.o}. Проверьте и перешлите клиенту сами.")
+
+
+@router.callback_query(F.data == "crmbook:export")
+async def crm_export_all(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
+    """«Все данные CRM (архив)» под книгой продаж (services/crm_export_all).
+
+    Архив собирается только по бизнесу того, кто нажал."""
+    from aiogram.types import BufferedInputFile
+
+    from services import crm_export_all
+
+    try:
+        data = await crm_export_all.build(pool, callback.from_user.id)
+    except Exception:
+        log.exception("crm_export_all uid=%s", callback.from_user.id)
+        await safe_answer(callback, "⚠️ Не получилось собрать архив, попробуйте ещё раз", show_alert=True)
+        return
+    await safe_answer(callback)
+    await callback.message.answer_document(
+        BufferedInputFile(data, filename="crm-export.zip"),
+        caption="Все ваши данные CRM: клиенты, сделки, обещания, желания, заказы, товары. "
+                "Только данные вашего бизнеса.")
