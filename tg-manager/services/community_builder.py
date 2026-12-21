@@ -450,11 +450,13 @@ def plan(cfg: dict[str, Any], ledger: dict[str, dict[str, Any]], *,
 # ── Telegram ────────────────────────────────────────────────────────────────
 
 class TgError(Exception):
-    def __init__(self, description: str, code: int = 0, retry_after: int | None = None):
+    def __init__(self, description: str, code: int = 0, retry_after: int | None = None,
+                 *, outcome_unknown: bool = False):
         super().__init__(description)
         self.description = description
         self.code = code
         self.retry_after = retry_after
+        self.outcome_unknown = outcome_unknown
 
 
 class BotApiTelegram:
@@ -467,11 +469,14 @@ class BotApiTelegram:
         self._session = session
         self._token = token
 
-    async def call(self, method: str, **params: Any) -> Any:
+    async def call(self, method: str, *, publication_send: bool = False, **params: Any) -> Any:
         from services import bot_api
-        data = await bot_api._call(self._session, self._token, method, **params)
+        options = {} if not publication_send else {"retry_ambiguous": False}
+        data = await bot_api._call(self._session, self._token, method, **options, **params)
         if data.get("ok"):
             return data.get("result")
+        if publication_send and data.get("outcome_unknown") is True:
+            raise TgError("Неизвестен итог отправки Telegram", outcome_unknown=True)
         raise TgError(str(data.get("description") or "ошибка Telegram"),
                       int(data.get("error_code") or 0), bot_api.retry_after_of(data))
 
@@ -725,6 +730,8 @@ async def _tg(tg, hooks: Hooks, method: str, **params: Any) -> Any:
     except TgError as e:
         if e.retry_after and e.retry_after <= _MAX_RETRY_AFTER:
             await hooks.pause(float(e.retry_after) + 1)
+            if params.get("publication_send") is True and await hooks.is_cancelled():
+                raise
             return await tg.call(method, **params)
         raise
 
@@ -1143,11 +1150,16 @@ async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str
             opts = row["options"]
             opts = json.loads(opts) if isinstance(opts, str) else list(opts or [])
             msg = await _tg(tg, hooks, "sendPoll", **base, question=row["title"][:300],
-                            options=[{"text": o[:100]} for o in opts[:10]], is_anonymous=False)
+                            options=[{"text": o[:100]} for o in opts[:10]], is_anonymous=False,
+                            publication_send=True)
         else:
             msg = await _tg(tg, hooks, "sendMessage", **base, text=text[:ct.MAX_MESSAGE],
-                            link_preview_options={"is_disabled": True})
+                            link_preview_options={"is_disabled": True}, publication_send=True)
     except TgError as e:
+        if e.outcome_unknown:
+            return {"status": "partial", "ok": 0, "skipped": 1,
+                    "community_publication_unconfirmed": True,
+                    "summary": "Итог отправки не подтверждён. Повтор не запускался"}
         return await _fail(describe_tg_error(e.description))
     mid = msg.get("message_id") if isinstance(msg, dict) else None
     if type(mid) is not int or not 0 < mid < (1 << 63):
