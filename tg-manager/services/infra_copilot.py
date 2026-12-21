@@ -251,7 +251,11 @@ async def _analyze_account_patterns(
                FROM operation_audit oa
                JOIN tg_accounts a ON a.id = oa.account_id AND a.owner_id = $1
                WHERE oa.owner_id = $1
-                 AND oa.result != 'success'
+                 AND (oa.result IN ('error', 'flood_wait', 'banned') OR
+                      (oa.result = 'failed' AND NOT EXISTS (
+                          SELECT 1 FROM operation_queue q
+                          WHERE q.id=oa.operation_id AND q.owner_id=oa.owner_id AND q.status='cancelled'
+                      )))
                  AND oa.occurred_at > NOW() - INTERVAL '3 days'
                GROUP BY account_id, a.first_name, a.phone, a.id
                HAVING COUNT(*) >= 3
@@ -265,10 +269,10 @@ async def _analyze_account_patterns(
                 CopilotInsight(
                     category="account",
                     severity="warning",
-                    title=f"Серия ошибок: {len(recent_fail_accs)} акк.",
+                    title=f"Повторные сбои в журнале: {len(recent_fail_accs)} акк.",
                     explanation=(
-                        f"Аккаунты {names} имеют 3+ ошибки подряд за последние 3 дня. "
-                        f"Паттерн систематических сбоев."
+                        f"Для аккаунтов {names} записано по 3+ сбоев за 3 дня. "
+                        "Лог не подтверждает, что они шли подряд."
                     ),
                     recommendation=(
                         "Проверьте статус аккаунтов через Account Monitor. "
@@ -297,7 +301,7 @@ async def _analyze_account_patterns(
                FROM tg_accounts
                WHERE owner_id = $1
                  AND is_active = TRUE
-                 AND COALESCE(trust_score, 1.0) > 0.7
+                 AND trust_score > 0.7
                  AND last_used < NOW() - INTERVAL '7 days'
                ORDER BY trust_score DESC
                LIMIT 5""",
@@ -311,12 +315,11 @@ async def _analyze_account_patterns(
                     severity="opportunity",
                     title=f"Неиспользуемые ресурсы: {len(underused)} акк.",
                     explanation=(
-                        f"Аккаунты {names} с высоким доверием (>0.7) не использовались "
-                        f"более 7 дней. Простаивающий ресурс."
+                        f"По записи о последнем использовании аккаунты {names} простаивают "
+                        "более 7 дней. Доверие не подтверждает их допуск к новой операции."
                     ),
                     recommendation=(
-                        "Включите эти аккаунты в операции — они хорошо прогреты "
-                        "и готовы к высокой нагрузке."
+                        "Проверьте причину недопуска в карточке операции; простоя недостаточно для вывода."
                     ),
                     data={
                         "accounts": [dict(r) for r in underused],
@@ -566,13 +569,12 @@ async def _analyze_operation_patterns(
                     severity="warning",
                     title=f"Много сбоев: {len(failed_types)} {plural(len(failed_types), 'тип', 'типа', 'типов')} операций",
                     explanation=(
-                        f"Операции {types_list} за последние 7 дней имеют >30% ошибок. "
-                        f"Худший: {worst['op_type']} — {round(worst['fail_rate'] or 0)}% отказов "
-                        f"({worst['failed_cnt']}/{worst['total_cnt']})."
+                        f"Среди операций {types_list}, созданных за последние 7 дней и получивших "
+                        f"статус «Завершена» или «Ошибка», больше 30% со статусом «Ошибка». {worst['op_type']}: "
+                        f"{worst['failed_cnt']} из {worst['total_cnt']} ({round(worst['fail_rate'] or 0)}%)."
                     ),
                     recommendation=(
-                        "Исследуйте логи операций этого типа. Часто причина — флуд-лимиты, "
-                        "нехватка аккаунтов или изменения в Telegram API."
+                        "Причина не следует из статуса очереди. Сверьте журнал конкретной операции."
                     ),
                     data={
                         "op_types": [dict(r) for r in failed_types],
@@ -586,16 +588,21 @@ async def _analyze_operation_patterns(
     # 3. Время дня с наибольшей частотой ошибок (из operation_audit если есть)
     try:
         error_hours = await pool.fetch(
-            """SELECT EXTRACT(HOUR FROM occurred_at)::int AS hour,
+            """SELECT EXTRACT(HOUR FROM occurred_at AT TIME ZONE 'UTC')::int AS hour,
                       COUNT(*) FILTER (WHERE result != 'success') AS errors,
                       COUNT(*) AS total
-               FROM operation_audit
-               WHERE owner_id = $1
+               FROM operation_audit oa
+               WHERE oa.owner_id = $1
                  AND occurred_at > NOW() - INTERVAL '7 days'
-               GROUP BY EXTRACT(HOUR FROM occurred_at)
+                 AND (oa.result IN ('success', 'error', 'flood_wait', 'banned') OR
+                      (oa.result = 'failed' AND NOT EXISTS (
+                          SELECT 1 FROM operation_queue q
+                          WHERE q.id=oa.operation_id AND q.owner_id=oa.owner_id AND q.status='cancelled'
+                      )))
+               GROUP BY hour
                HAVING COUNT(*) >= 5
                   AND COUNT(*) FILTER (WHERE result != 'success') * 1.0 / NULLIF(COUNT(*), 0) > 0.3
-               ORDER BY errors DESC
+               ORDER BY COUNT(*) FILTER (WHERE result != 'success')::numeric / COUNT(*) DESC, total DESC, hour
                LIMIT 3""",
             owner_id,
         )
@@ -610,14 +617,14 @@ async def _analyze_operation_patterns(
                 CopilotInsight(
                     category="pattern",
                     severity="info",
-                    title=f"Пиковые часы ошибок: {peak_hours}",
+                    title=f"Часы с высокой долей сбоев (UTC): {peak_hours}",
                     explanation=(
-                        f"В {hour_val:02d}:00 зафиксирован наивысший процент ошибок: {error_rate}%. "
-                        f"Паттерн повторяется последние 7 дней."
+                        f"За 7 дней в интервале {hour_val:02d}:00 UTC сбои отмечены в "
+                        f"{worst_hour['errors']} из {worst_hour['total']} записей ({error_rate}%). "
+                        "Это сводка журнала, а не подтверждение ежедневного повторения."
                     ),
                     recommendation=(
-                        f"Избегайте запуска критичных операций в {peak_hours}. "
-                        f"Перенесите их на ночное время или ранее утро."
+                        "Проверьте причины записанных сбоев; по часам причину определить нельзя."
                     ),
                     data={
                         "error_hours": [dict(r) for r in error_hours],
@@ -653,9 +660,8 @@ async def _analyze_capacity_risks(
             pool.fetchrow(
                 """SELECT
                        COUNT(*) FILTER (WHERE is_active AND
-                           (cooldown_until IS NULL OR cooldown_until < NOW())) AS ready,
-                       COUNT(*) FILTER (WHERE is_active) AS total,
-                       COUNT(DISTINCT COALESCE(pool, '__none__')) AS pool_count
+                           (cooldown_until IS NULL OR cooldown_until <= NOW())) AS ready,
+                       COUNT(*) FILTER (WHERE is_active) AS total
                    FROM tg_accounts
                    WHERE owner_id = $1""",
                 owner_id,
@@ -669,8 +675,8 @@ async def _analyze_capacity_risks(
                 owner_id,
             ),
             pool.fetch(
-                "SELECT pool, COUNT(*) AS cnt FROM tg_accounts "
-                "WHERE owner_id=$1 AND is_active=TRUE GROUP BY pool",
+                "SELECT NULLIF(BTRIM(pool), '') AS pool, COUNT(*) AS cnt FROM tg_accounts "
+                "WHERE owner_id=$1 AND is_active=TRUE GROUP BY 1",
                 owner_id,
             ),
             return_exceptions=True,
@@ -693,32 +699,27 @@ async def _analyze_capacity_risks(
                     severity="critical",
                     title="Нет активных аккаунтов",
                     explanation=(
-                        "В системе нет ни одного активного аккаунта. "
-                        "Все операции будут завершаться с ошибкой."
+                        "В системе нет активных аккаунтов для операций, которым они требуются."
                     ),
                     recommendation=(
                         "Добавьте хотя бы один аккаунт Telegram через раздел Аккаунты."
                     ),
-                    data={"total": total, "ready": ready},
+                    data={"total": total, "accounts_without_active_timer": ready},
                     score_impact=1.0,
                 )
             )
-        elif ready < 2:
+        elif ready < 2 and total > ready:
             insights.append(
                 CopilotInsight(
                     category="queue",
                     severity="critical",
-                    title=f"Критически мало готовых аккаунтов: {ready}/{total}",
+                    title=f"Активный таймер паузы: {total - ready} из {total} аккаунтов",
                     explanation=(
-                        f"Только {ready} {plural(ready, 'аккаунт', 'аккаунта', 'аккаунтов')} готовы к работе прямо сейчас. "
-                        f"Остальные {total - ready} находятся в кулдауне. "
-                        f"Параллельные операции невозможны."
+                        f"У {total - ready} активных аккаунтов не истёк таймер паузы. "
+                        "Это не доказательство ограничения Telegram."
                     ),
-                    recommendation=(
-                        "Добавьте новые аккаунты или дождитесь окончания кулдауна. "
-                        "Рекомендуется минимум 3-5 готовых аккаунтов для надёжной работы."
-                    ),
-                    data={"total": total, "ready": ready, "in_cooldown": total - ready},
+                    recommendation="Проверьте журнал допуска: отсутствие таймера не означает готовность.",
+                    data={"total": total, "accounts_without_active_timer": ready, "in_cooldown": total - ready},
                     score_impact=0.9,
                 )
             )
@@ -736,32 +737,28 @@ async def _analyze_capacity_risks(
         running_capacity = max(ready_accs, 1)
 
         if pending > running_capacity * 3:
-            queue_ratio = round(pending / running_capacity, 1)
             insights.append(
                 CopilotInsight(
                     category="queue",
                     severity="warning",
-                    title=f"Перегрузка очереди: {pending} задач в ожидании",
+                    title=f"Очередь: {pending} задач в ожидании",
                     explanation=(
-                        f"Очередь операций переполнена: {pending} задач ждут, "
-                        f"при этом только {ready_accs} аккаунтов готовы к работе. "
-                        f"Коэффициент загрузки: {queue_ratio}x от ёмкости."
+                        f"{pending} задач ждут, у {ready_accs} активных аккаунтов нет таймера паузы. "
+                        "Фактический допуск к этим задачам не измерен."
                     ),
                     recommendation=(
-                        "Добавьте аккаунты для увеличения параллельной ёмкости, "
-                        "или очистите очередь от неактуальных задач."
+                        "Проверьте причины ожидания по конкретным задачам."
                     ),
                     data={
                         "pending": pending,
                         "running": running,
-                        "ready_accounts": ready_accs,
-                        "queue_ratio": queue_ratio,
+                        "accounts_without_active_timer": ready_accs,
                     },
                     score_impact=0.7,
                 )
             )
 
-    # 3. Если все аккаунты в одном пуле — риск единой точки отказа
+    # 3. Группировка не свидетельствует об отказе или допуске.
     if (
         not isinstance(pool_task, BaseException)
         and pool_task
@@ -770,26 +767,23 @@ async def _analyze_capacity_risks(
     ):
         total = active_task.get("total") or 0
         if total >= 4 and len(pool_task) == 1:
-            only_pool = pool_task[0]["pool"] or "без пула"
+            only_pool = pool_task[0]["pool"]
             insights.append(
                 CopilotInsight(
                     category="queue",
                     severity="info",
-                    title="Все аккаунты в одном пуле — единая точка отказа",
+                    title="Группировка активных аккаунтов",
                     explanation=(
-                        f"Все {total} активных аккаунтов находятся в пуле '{only_pool}'. "
-                        f"При проблемах с этим пулом вся инфраструктура выйдет из строя."
+                        f"Все {total} активных аккаунтов имеют метку пула «{only_pool}»."
+                        if only_pool else f"У {total} активных аккаунтов пул не назначен."
                     ),
-                    recommendation=(
-                        "Разделите аккаунты на несколько пулов: "
-                        "primary (основные), warmup (прогрев), reserve (резерв)."
-                    ),
+                    recommendation="Метка пула сама по себе не объясняет отказы или ограничения.",
                     data={
                         "total": total,
                         "pool_name": only_pool,
                         "pool_count": 1,
                     },
-                    score_impact=0.35,
+                    score_impact=0.0,
                 )
             )
 
@@ -811,7 +805,7 @@ async def _analyze_memory_performance(
         poor = await pool.fetch(
             """SELECT ima.account_id,
                       COALESCE(a.first_name, a.phone, 'id'||ima.account_id::text) AS label,
-                      ima.successes, ima.failures,
+                      ima.action_type, ima.successes, ima.failures,
                       (ima.successes + ima.failures) AS total,
                       (ima.successes::float / NULLIF(ima.successes + ima.failures, 0)) AS success_rate
                FROM infra_memory_accounts ima
@@ -823,22 +817,21 @@ async def _analyze_memory_performance(
             owner_id,
         )
         if poor:
-            labels = ", ".join(r["label"] for r in poor[:3])
+            labels = ", ".join(dict.fromkeys(r["label"] for r in poor[:3]))
             worst_rate = int((poor[0]["success_rate"] or 0) * 100)
             worst_total = poor[0]["total"]
             insights.append(
                 CopilotInsight(
                     category="account",
                     severity="warning",
-                    title=f"Хроническая низкая эффективность: {len(poor)} акк ({worst_rate}% успеха)",
+                    title=f"Низкая доля успеха: {len(poor)} {plural(len(poor), 'история', 'истории', 'историй')} действий",
                     explanation=(
-                        f"Аккаунты {labels} показывают <30% успешных операций "
-                        f"(худший: {worst_rate}% из {worst_total} операций). "
-                        f"Это не флуд-ограничения — это системная проблема эффективности."
+                        f"В историях действий аккаунтов {labels} меньше 30% успешных записей. "
+                        f"Минимум: {worst_rate}% из {worst_total} записей для «{poor[0]['action_type']}». "
+                        "Причина из накопленных счётчиков не следует."
                     ),
                     recommendation=(
-                        "Разогрейте проблемные аккаунты или переведите в пул 'warmup'. "
-                        "Не используйте их в критичных операциях."
+                        "Сверьте причины по журналу конкретных операций."
                     ),
                     data={"count": len(poor), "worst_rate": worst_rate},
                     score_impact=0.55,
@@ -853,7 +846,7 @@ async def _analyze_memory_performance(
     try:
         diverged = await pool.fetch(
             """SELECT a.id, COALESCE(a.first_name, a.phone, 'id'||a.id::text) AS label,
-                      a.trust_score,
+                      a.trust_score, ima.action_type,
                       (ima.successes::float / NULLIF(ima.successes + ima.failures, 0)) AS mem_rate,
                       (ima.successes + ima.failures) AS total
                FROM tg_accounts a
@@ -875,16 +868,14 @@ async def _analyze_memory_performance(
                 CopilotInsight(
                     category="account",
                     severity="info",
-                    title="Расхождение: высокое доверие, низкая реальная эффективность",
+                    title="Доверие отличается от результатов прошлых действий",
                     explanation=(
-                        f"Аккаунт {label}: доверие {trust}%, но реальная эффективность "
-                        f"{mem_rate}% по данным памяти. Оценка доверия может быть устаревшей."
+                        f"Аккаунт {label}: доверие {trust}%, в истории «{first['action_type']}» "
+                        f"успешных {mem_rate}% из {first['total']} записей."
                     ),
-                    recommendation=(
-                        "Проверьте аккаунт реальной проверкой. "
-                        "Доверие пересчитывается периодически, память — в реальном времени."
-                    ),
-                    data={"account_label": label, "trust": trust, "mem_rate": mem_rate},
+                    recommendation="История этого действия не показывает текущий допуск или ограничения.",
+                    data={"account_label": label, "trust": trust, "mem_rate": mem_rate,
+                          "action_type": first["action_type"], "total": first["total"]},
                     score_impact=0.30,
                 )
             )
