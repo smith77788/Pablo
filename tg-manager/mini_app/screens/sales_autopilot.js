@@ -18,11 +18,18 @@ async function openAutopilot() {
   }
   if (STACK[STACK.length - 1] !== 's-autopilot') push('s-autopilot');
   const body = document.getElementById('s-autopilot-body');
-  if (body) body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  if (!body) return;
+  const proof = _editorProof();
+  const read = {};
+  body._apRead = read;
+  const current = () => !!TK && proof === _editorProof() && body._apRead === read &&
+    body === document.getElementById('s-autopilot-body');
+  body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
-    _autopilotRender(await api('/api/miniapp/sales/autopilot'));
+    const data = await api('/api/miniapp/sales/autopilot');
+    if (current()) _autopilotRender(data);
   } catch (e) {
-    if (body) body.innerHTML = empty('⚠️', 'Не удалось загрузить', 'Проверьте связь.', {label: 'Повторить', fn: 'openAutopilot()'});
+    if (current()) body.innerHTML = empty('⚠️', 'Не удалось загрузить', 'Проверьте связь.', {label: 'Повторить', fn: 'openAutopilot()'});
   }
 }
 
