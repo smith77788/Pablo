@@ -541,8 +541,9 @@ def setup_routes(app: web.Application, pool) -> None:
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
+        from services.mini_app_api import deny_admin
         if not _is_admin(uid):
-            return _err("Только для администратора платформы", 403)
+            return await deny_admin(pool, request, uid, "platform_switches")
         from services import platform_switches
         try:
             d = await request.json()

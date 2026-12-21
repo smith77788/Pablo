@@ -58,7 +58,7 @@ def test_unknown_switch_is_refused():
 def test_route_is_admin_only_and_screen_asks_before_turning_on():
     src = (ROOT / "services/mini_app_sales.py").read_text(encoding="utf-8")
     body = src[src.index("async def platform_switch"):src.index("app.router.add_post(\"/api/miniapp/sales/agent-address\"")]
-    assert "_is_admin(uid)" in body and "403" in body
+    assert "if not _is_admin(uid):\n            return await deny_admin(" in body
     js = (ROOT / "mini_app/screens/sales_autopilot.js").read_text(encoding="utf-8")
     fn = js[js.index("async function apPlatform"):]
     assert "askConfirm" in fn and fn.index("askConfirm") < fn.index("platform-switch")
@@ -74,7 +74,7 @@ def test_switch_off_from_another_process_reaches_this_one():
         await platform_switches.load(pool)
         assert deal_pacts.send_enabled()
         pool.rows["switch:deal_pact_send_enabled"] = "off"   # выключили в другой реплике
-        platform_switches._STATE["at"] = 0.0                  # прошло больше 30 секунд
+        platform_switches._STATE["at"] -= 60                  # прошло больше 30 секунд
         deal_pacts.send_enabled()                             # запускает перечитывание
         for _ in range(3):
             await asyncio.sleep(0)
