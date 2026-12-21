@@ -197,6 +197,15 @@ def _crm_help_button() -> InlineQueryResultsButton:
     return InlineQueryResultsButton(text="Как пользоваться: 4 примера", start_parameter=HELP_START)
 
 
+def _crm_app_button() -> InlineQueryResultsButton | None:
+    """В своём чате с ботом — кнопка над результатами сразу в мини-апп (CRM → «Сегодня»)."""
+    from aiogram.types import WebAppInfo
+    from bot.handlers.start import _app_entry_url
+    from config import MINI_APP_URL
+    url = _app_entry_url(MINI_APP_URL)
+    return InlineQueryResultsButton(text="📱 Открыть CRM", web_app=WebAppInfo(url=f"{url}#obj:crm.today")) if url else None
+
+
 @router.inline_query()
 async def public_share_cards(query: InlineQuery, bot: Bot, pool=None) -> None:
     # The dispatcher is shared by mirrors. Brand cards belong to the main bot only.
@@ -240,12 +249,16 @@ async def public_share_cards(query: InlineQuery, bot: Bot, pool=None) -> None:
             results = None
         if results is not None:
             merged = (crm_results + list(results))[:50]
-            await query.answer(merged, cache_time=0, is_personal=True,
-                               button=(_crm_help_button() if crm_results and query.chat_type != "sender"
-                                       else inline_panel.results_button(query.query)))
+            button = inline_panel.results_button(query.query)
+            if crm_results:
+                button = (_crm_help_button() if query.chat_type != "sender"
+                          else (_crm_app_button() or button))
+            await query.answer(merged, cache_time=0, is_personal=True, button=button)
             return
     if crm_results:
-        await query.answer(crm_results[:50], cache_time=0, is_personal=True, button=_crm_help_button())
+        await query.answer(crm_results[:50], cache_time=0, is_personal=True,
+                           button=(_crm_help_button() if query.chat_type != "sender"
+                                   else (_crm_app_button() or _crm_help_button())))
         return
     await query.answer([], cache_time=0, is_personal=True, button=InlineQueryResultsButton(
         text=("Предпросмотр карточки" if explicitly_sharing

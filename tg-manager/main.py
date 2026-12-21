@@ -601,6 +601,9 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # Адрес представителя: /agent и решения владельца по заявкам. Рано: держит
     # FSM ввода имени, цен и ответа посетителю.
     dp.include_router(agent_address_handler.router)
+    # Магазин «Услуги и поставщики»: pre_checkout и оплата звёздами заказов (payload mp:…).
+    from bot.handlers import mp_shop_pay as mp_shop_pay_handler
+    dp.include_router(mp_shop_pay_handler.router)
     # CRM через @бот: нажатие «Верно / Не так» и ссылки /start crmhelp, /start crm-<id>.
     # Рано: deep-link /start должен дойти сюда раньше общего /start.
     from bot.handlers import inline_crm as inline_crm_handler
@@ -872,6 +875,13 @@ async def main() -> None:
                  "ON" if _gate_val == "true" else "OFF", len(_gate_chs))
     except Exception:
         log.warning("failed to load subscription gate settings", exc_info=True)
+
+    # Рубильники функций, которые пишут клиентам (переключаются в мини-аппе).
+    try:
+        from services import platform_switches
+        await platform_switches.load(pool)
+    except Exception:
+        log.warning("failed to load platform switches", exc_info=True)
 
     # AI-ключи из БД (настраиваются из админ-панели) — приоритет над env.
     # Без них narrative/growth/ai-assistant/SEO-AI не работают.
@@ -1456,6 +1466,9 @@ async def main() -> None:
         # по событиям шины automation_events.
         from services import workflow_runtime as _wf_runtime
         _spawn(_resilient("workflow_runtime", _wf_runtime.run, pool, http, bot))
+        # Исполнитель цепочек «🧩 Конструктора» (схемы из узлов, как в n8n).
+        from services import flow_runtime as _flow_runtime
+        _spawn(_resilient("flow_runtime", _flow_runtime.run, pool, http, bot))
         _spawn(_resilient("keyword_watcher", keyword_watcher.run, pool, bot))
         # Сметатель капчи «Модератора чатов»: кикает новичков, не прошедших
         # проверку «Я не бот» к дедлайну.

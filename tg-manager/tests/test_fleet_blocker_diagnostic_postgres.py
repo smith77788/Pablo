@@ -31,3 +31,31 @@ async def test_empty_fleet_selection_is_observed_without_showing_foreign_ids(mig
             "В вашем флоте нет аккаунтов.")
         assert await clr.explain_unavailable(pool, owner, clr.OP_READ, ids) == ""
         assert await clr.explain_unavailable(pool, owner, clr.OP_REPORT, ids, distinguish_unconfirmed=True) == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("session", ["", " \r\n\t ", "synthetic_nonblank"])
+async def test_factory_session_presence_matches_local_selector(migrated_local_dsn, session):
+    from services import account_clearance as clr
+    from services import resource_selector
+    from services.op_worker import _owner_factory_selection_notice
+
+    owner = 991503
+    async with asyncpg.create_pool(migrated_local_dsn, min_size=1, max_size=3) as pool:
+        account = await pool.fetchval(
+            """INSERT INTO tg_accounts(owner_id,phone,is_active,session_str)
+               VALUES($1,'synthetic_factory_diagnostic',true,$2) RETURNING id""",
+            owner, session)
+        selected = await resource_selector.select_all_active(pool, owner, include_ids=[account])
+        text, observed = await _owner_factory_selection_notice(pool, owner, [account])
+        overview = await clr.explain_unavailable(pool, owner, clr.OP_CREATE, distinguish_unconfirmed=True)
+        assert observed is True
+        if session == "synthetic_nonblank":
+            assert bool(selected)
+            assert text == "Не удалось подобрать аккаунты для этого запуска. Занятость не подтверждена."
+            assert overview == ""
+        else:
+            assert not selected
+            assert "1 аккаунт — нет сохранённой сессии" in text
+            assert overview == text
+        assert "synthetic" not in text

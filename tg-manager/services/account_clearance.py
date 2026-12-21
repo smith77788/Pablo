@@ -521,19 +521,25 @@ async def explain_unavailable(pool, owner_id: int, op_class: str | None,
     try:
         owner_id = int(owner_id)
         precise = distinguish_unconfirmed and owner_id > 0 and op_class != OP_REPORT
+        if precise:
+            from services.fleet_doctor import HAS_SESSION_SQL
+
+            has_session_sql = HAS_SESSION_SQL
+        else:
+            has_session_sql = "(session_str IS NOT NULL)"
         if include_ids is not None:
             account_ids = [int(i) for i in include_ids]
             if not account_ids:
                 return "Для операции не выбраны аккаунты." if precise else ""
             rows = await pool.fetch(
                 "SELECT id, COALESCE(acc_status,'active') AS acc_status, is_active, "
-                "cooldown_until, (session_str IS NOT NULL) AS has_session "
+                f"cooldown_until, {has_session_sql} AS has_session "
                 "FROM tg_accounts WHERE owner_id=$1 AND id = ANY($2::bigint[])",
                 owner_id, account_ids)
         else:
             rows = await pool.fetch(
                 "SELECT id, COALESCE(acc_status,'active') AS acc_status, is_active, "
-                "cooldown_until, (session_str IS NOT NULL) AS has_session "
+                f"cooldown_until, {has_session_sql} AS has_session "
                 "FROM tg_accounts WHERE owner_id=$1", owner_id)
     except Exception:
         log.debug("account_clearance: аккаунты для объяснения не прочитаны", exc_info=True)
@@ -552,11 +558,17 @@ async def explain_unavailable(pool, owner_id: int, op_class: str | None,
             return None
     else:
         conds = await conditions_for_accounts(pool, rows)
+    without_session = {
+        row["id"] for row in rows
+        if precise and row["is_active"] and row["has_session"] is False
+    }
     counts: dict[str, int] = {}
-    for cs in conds.values():
+    for account_id, cs in conds.items():
         ok, why = check(cs, op_class)
         if ok:
             continue
+        if account_id in without_session:
+            why = "нет сохранённой сессии"
         counts[why] = counts.get(why, 0) + 1
     if not counts:
         return ""

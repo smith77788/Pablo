@@ -51,6 +51,8 @@ PURPOSES: dict[str, str] = {
 REQUIRED_PURPOSES = ("serve",)
 OPTIONAL_PURPOSES = ("history", "market", "growth")
 
+NO_HOST_MESSAGE = ("Адреса сейчас недоступны: администратор ещё не назначил ботов, "
+                   "на которых они работают.")
 MAX_PER_OWNER_DEFAULT = 5
 MAX_NEW_PER_DAY = 3
 SLUG_HOLD_DAYS = 30
@@ -554,6 +556,17 @@ async def list_hosts(pool) -> list[dict]:
     return [dict(r) for r in rows]
 
 
+async def host_candidates(pool, admin_id: int) -> list[dict]:
+    """Боты администратора, которых можно сделать хозяевами: свои, живые и
+    ещё не работающие хозяином."""
+    rows = await pool.fetch(
+        "SELECT b.bot_id, b.username FROM managed_bots b "
+        "WHERE b.added_by=$1 AND b.is_active AND b.deleted_at IS NULL "
+        "  AND NOT EXISTS (SELECT 1 FROM agent_host_bots h WHERE h.bot_id=b.bot_id AND h.is_active) "
+        "ORDER BY b.bot_id LIMIT 50", int(admin_id))
+    return [{"bot_id": int(r["bot_id"]), "username": r["username"] or ""} for r in rows]
+
+
 async def add_host(pool, admin_id: int, bot_id: int) -> bool:
     """Сделать бота администратора хозяином адресов. Только свой активный бот."""
     ok = await pool.fetchval(
@@ -651,8 +664,10 @@ async def create_address(pool, owner_id: int, *, name: str, about: str, slug: st
                 raise AddressError("Это имя или очень похожее уже занято.")
             host = pick_host(await list_hosts(conn))
             if host is None:
-                raise AddressError("Свободных мощностей для адресов сейчас нет. "
-                                   "Администратор уже видит это.")
+                # Раньше тут обещали, что администратор уже в курсе, — неправда, никакого
+                # сообщения администратору не было (21.12.2026). Назначают
+                # хозяина в мини-аппе (CRM → Адрес представителя) или /agent_hosts.
+                raise AddressError(NO_HOST_MESSAGE)
             row = await conn.fetchrow(
                 "INSERT INTO agent_addresses (owner_id, slug, display_name, about, kind, "
                 "host_bot_id, rules, origin_slug) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8) "
