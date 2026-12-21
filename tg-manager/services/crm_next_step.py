@@ -381,7 +381,8 @@ def rule_step(ctx: dict, now: datetime) -> dict:
         return {"action": "Спросить, как покупка" if check else "Попросить отзыв",
                 "why": f"Покупка {after.get('days')} дн. назад"
                        + (", после неё вы ещё не писали." if check else ": отзыв просим у всех покупателей."),
-                "message": _after_draft(after["kind"], ctx.get("name") or ""), "remind_days": None}
+                "message": _after_draft(after["kind"], ctx.get("name") or "", after.get("link") or ""),
+                "remind_days": None}
     if not stage:
         return {"action": "Добавить в воронку",
                 "why": "У клиента нет этапа: его не видно ни в сводке, ни в напоминаниях.",
@@ -626,6 +627,15 @@ async def gather(pool, owner_id: int, contact_id: str) -> Optional[dict]:
     except Exception:
         log.debug("crm_next_step: надёжность недоступна", exc_info=True)
     try:
+        row = await pool.fetchrow(
+            "SELECT o.status, o.paid_at IS NOT NULL AS paid FROM bot_sales_orders o "
+            "JOIN unified_contacts uc ON uc.owner_id = o.owner_id AND uc.telegram_user_id = o.customer_chat_id "
+            "WHERE o.owner_id = $1 AND uc.id = $2::uuid AND o.created_at > NOW() - INTERVAL '30 days' "
+            "ORDER BY o.created_at DESC LIMIT 1", int(owner_id), str(contact_id))
+        ctx["last_order"] = dict(row) if row else None
+    except Exception:
+        log.debug("crm_next_step: последний заказ недоступен", exc_info=True)
+    try:
         from services import crm_discount_guard
         ctx["discount_limits"] = await crm_discount_guard.limits(pool, owner_id)
         ctx["discount_rule"] = crm_discount_guard.prompt_line(ctx["discount_limits"][0])
@@ -648,19 +658,44 @@ async def gather(pool, owner_id: int, contact_id: str) -> Optional[dict]:
     return ctx
 
 
+# Подсказка смены этапа (план CRM, В2): по фактам, без ИИ. Только кнопка —
+# этап меняет человек.
+_OPEN_STAGES = ("lead", "contact", "proposal", "negotiation")
+
+
+def stage_hint(ctx: dict) -> Optional[dict]:
+    """{stage, why} или None. ЧИСТАЯ."""
+    stage = str((ctx.get("crm") or {}).get("stage") or "")
+    order = ctx.get("last_order") or {}
+    if stage in _OPEN_STAGES and order.get("status") != "cancelled" and (
+            order.get("paid") or order.get("status") == "done"):
+        return {"stage": "won", "why": "Есть оплаченный или выполненный заказ, а сделка ещё открыта."}
+    if stage in ("lead", "contact") and order.get("status") in ("new", "confirmed"):
+        return {"stage": "negotiation", "why": "Клиент оформил заказ: сделка уже в работе."}
+    return None
+
+
 async def suggest(pool, owner_id: int, contact_id: str, *, now: Optional[datetime] = None,
                   fresh: bool = False) -> Optional[dict]:
     """{action, why, message, remind_days, by: model|rules, note?, read}; None — нет контакта.
 
     read — сколько сообщений прочитано по источникам ({"vault", "bot",
     "relay"}): карточка говорит владельцу, видела ли подсказка переписку
-    основного аккаунта, вместо того чтобы молча судить по журналу."""
+    основного аккаунта, вместо того чтобы молча судить по журналу.
+    stage_hint — подсказка смены этапа по заказам, если она есть."""
     now = now or datetime.now(timezone.utc)
     ctx = await gather(pool, owner_id, contact_id)
     if ctx is None:
         return None
     out = await _suggest(pool, owner_id, contact_id, ctx, now, fresh)
-    return {**out, "read": ctx.get("read") or read_counts([])}
+    out = {**out, "read": ctx.get("read") or read_counts([])}
+    hint = stage_hint(ctx)
+    if not hint:
+        return out
+    from services.contacts_hub.crm_engine import STAGE_LABELS
+    tip = f"Пора сменить этап на «{STAGE_LABELS.get(hint['stage'], hint['stage'])}»: {hint['why']}"
+    # Первой строкой «Перед разговором»: этап меняет человек, кнопкой этапа в карточке.
+    return {**out, "stage_hint": hint, "brief": [tip, *(out.get("brief") or [])][:5]}
 
 
 async def _suggest(pool, owner_id: int, contact_id: str, ctx: dict, now: datetime,
