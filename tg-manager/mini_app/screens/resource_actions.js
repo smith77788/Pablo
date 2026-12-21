@@ -92,7 +92,7 @@ function catalogResourceId(item, type) {
   return typeof exact === 'string' ? exact : Number.isSafeInteger(item[key]) ? String(item[key]) : '';
 }
 
-function openCatalogResourceActions(item, type, id, trigger, fromCard = false) {
+function openCatalogResourceActions(item, type, id, trigger, fromCard = false, stillCurrent) {
   const kind = type === 'channel' && item.type && item.type !== 'channel' ? 'group' : type;
   const label = item.title || item.first_name || (item.username ? '@' + item.username : objRu(kind));
   const actions = resourceActionsFor({
@@ -147,7 +147,7 @@ function openCatalogResourceActions(item, type, id, trigger, fromCard = false) {
     removal.push(['Убрать из Infragram', () => removeChannel(id, trigger, label), {danger: true}]);
   }
   actions.groups = [['Ссылки', links], ['Управление', management], ['Удаление и выход', removal]];
-  showResourceActions(label, actions, trigger);
+  showResourceActions(label, actions, trigger, stillCurrent);
 }
 
 function openSelectedResourceActions(type, trigger) {
@@ -228,16 +228,28 @@ function bindCatalogResourceActions(root, type, items) {
   });
 }
 
-function prepareResourceCardMenu(buttonId, type, id) {
+function prepareResourceCardMenu(buttonId, type, id, stillCurrent = null) {
   const button = document.getElementById(buttonId);
   if (!button) return () => {};
   button.hidden = true;
   button.onclick = null;
+  const dialog = document.getElementById('resourceActions');
+  if (dialog?.cardMenu === buttonId) {
+    dialog.cardMenu = null;
+    if (dialog.open) dialog.close();
+    for (const id of ['Title','Primary','Secondary']) document.getElementById('resourceActions'+id).replaceChildren();
+    const search = document.getElementById('resourceActionsSearch');
+    search.oninput = null;
+    search.value = '';
+  }
   const request = Symbol();
   button.resourceMenuRequest = request;
   return item => {
     if (!item || button.resourceMenuRequest !== request || !/^-?[1-9]\d*$/.test(String(id))) return;
-    button.onclick = () => openCatalogResourceActions(item, type, String(id), button, true);
+    const current = stillCurrent && (() => button.resourceMenuRequest === request && stillCurrent());
+    button.onclick = () => {
+      if (!current || current()) openCatalogResourceActions(item, type, String(id), button, true, current);
+    };
     button.hidden = false;
   };
 }
@@ -262,11 +274,12 @@ async function addCatalogResourceToProject(type, id, label) {
   }
 }
 
-function showResourceActions(title, actions, trigger) {
+function showResourceActions(title, actions, trigger, stillCurrent) {
   const dialog = document.getElementById('resourceActions');
   const groups = [['Инструменты', actions.secondary], ...(actions.groups || [])]
     .filter(([, items]) => items.length);
   if (!dialog || dialog.open || !(actions.primary.length || groups.length)) return;
+  dialog.cardMenu = trigger?.id === 'acd-resource-menu' ? trigger.id : null;
   document.getElementById('resourceActionsTitle').textContent = title;
   let restoreFocus = true;
   const more = document.getElementById('resourceActionsMore');
@@ -285,10 +298,11 @@ function showResourceActions(title, actions, trigger) {
     button.classList.toggle('resource-action-danger', options?.danger === true);
     button.textContent = label;
     button.addEventListener('click', () => {
+      if (stillCurrent && !stillCurrent()) return;
       restoreFocus = false;
       dialog.close();
-      if (trigger?.isConnected) trigger.focus();
-      run();
+      if (trigger?.isConnected && !trigger.hidden) trigger.focus();
+      if (!stillCurrent || stillCurrent()) run();
     });
     return button;
   }
@@ -322,7 +336,7 @@ function showResourceActions(title, actions, trigger) {
     empty.hidden = matched;
   };
   dialog.addEventListener('close', () => {
-    if (restoreFocus && trigger?.isConnected) trigger.focus();
+    if (restoreFocus && trigger?.isConnected && !trigger.hidden) trigger.focus();
   }, {once: true});
   dialog.showModal();
 }
@@ -393,3 +407,57 @@ function bindResourceActionRows(root, open) {
     root.addEventListener(name, cancelPress);
   }
 }
+
+// Farm content writes must settle only in their originating editor visit.
+async function farmSaveProfile(id) {
+  function values() {
+    const v = id => document.getElementById('farm-p-'+id)?.value || '';
+    return JSON.stringify({
+      id: FARM_PROFILE_EDIT && FARM_PROFILE_EDIT.id || null,
+      name: v('name'), preset: v('preset'), activity: v('act'),
+      topic: v('topic'), ai_prompt: v('prompt'), ai_share: parseInt(v('share') || '50', 10),
+      schedule_days: parseInt(v('sched') || '0', 10),
+      templates: v('tpl').split(/\n-{3,}\n/).map(s => s.trim()).filter(Boolean),
+    });
+  }
+  const editorScope=FARM_SCOPE, active=_farmView(FARM_READ,editorScope), name=document.getElementById('farm-p-name');
+  const remove=id!==undefined, row=remove&&document.getElementById('farm-profile-'+id);
+  const editorActive=()=>FARM_TAB==='content'&&name?.isConnected&&(!remove||row?.isConnected)&&active();
+  if(!editorActive()||name.dataset.writing)return;
+  const body=values(), previous=FARM_PROFILE_EDIT?.id;
+  if(!remove&&name.dataset.removed)return toast('Профиль удалён. Скопируйте правки перед выходом.');
+  name.dataset.writing='1';
+  try {
+    const opts={editorScope,editorActive,noAuthReplay:true};
+    const unconfirmed='Результат не подтверждён. Проверьте профили.';
+    if(remove){
+      if(!await askConfirm('Удалить профиль? Ресурсы перейдут на средний пресет без заготовок.')||!editorActive())return;
+      const d=await api('/api/miniapp/farm/profiles/'+id,{method:'DELETE',...opts});
+      if(!editorActive())return;
+      if(d?.ok!==true)throw Error(unconfirmed);
+      row.remove();
+      if(previous===id){
+        name.dataset.removed='1';
+        name.insertAdjacentHTML('afterend','<p class="field-note">Профиль удалён. Скопируйте правки перед выходом.</p>');
+      }
+      toast('Профиль удалён');
+      return d;
+    }
+    const r=await api('/api/miniapp/farm/profiles',{method:'POST',body,...opts});
+    if(!editorActive())return;
+    const saved=r?.ok===true&&r.profile?.id;
+    if(!Number.isSafeInteger(saved)||saved<=0||(previous&&previous!==saved))throw Error(unconfirmed);
+    if(body!==values()){
+      // Keep new edits, but do not create another profile on the next save.
+      if(!previous) FARM_PROFILE_EDIT=r.profile;
+    }else{
+      FARM_PROFILE_EDIT=null;
+      farmRender();
+    }
+    toast('Профиль сохранён');
+    return r;
+  } catch(e){if(editorActive())toast(errRu(e,'Изменение не подтверждено. Проверьте профили.'));}
+  finally{delete name.dataset.writing;}
+}
+
+function farmDeleteProfile(id){return farmSaveProfile(id);}

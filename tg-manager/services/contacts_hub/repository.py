@@ -46,7 +46,10 @@ HAS_PHONE_SQL = "phones IS NOT NULL AND phones <> '[]'::jsonb"
 HAS_USERNAME_SQL = "username IS NOT NULL AND username <> ''"
 
 
-def _segment_where(owner_id, f: dict):
+CRM_OPEN_SLICE = '__open__'
+
+
+def _segment_where(owner_id, f: dict, *, crm_open_only=False):
     """Единый конструктор WHERE для среза контактов — общий для списка
     (get_contacts) и резолвера сегмента (resolve_segment/count_segment), чтобы
     фильтр «что вижу в списке» и «на что применяю действие» ГАРАНТИРОВАННО
@@ -172,6 +175,10 @@ def _segment_where(owner_id, f: dict):
         conds.append('EXISTS (SELECT 1 FROM contact_crm cc WHERE cc.contact_id = unified_contacts.id '
                      'AND cc.next_reminder_at < NOW())')
     # CRM-стадия — из отдельной таблицы contact_crm.
+    if crm_open_only:
+        conds.append("EXISTS (SELECT 1 FROM contact_crm cc WHERE cc.owner_id = $1 "
+                     "AND cc.contact_id = unified_contacts.id "
+                     "AND COALESCE(cc.stage, 'lead') NOT IN ('won', 'lost'))")
     if f.get('crm_stage'):
         conds.append(f'EXISTS (SELECT 1 FROM contact_crm cc WHERE cc.contact_id = unified_contacts.id AND cc.stage = ${idx})')
         params.append(f['crm_stage']); idx += 1
@@ -184,7 +191,7 @@ async def get_contacts(pool, owner_id, search=None, tag=None, group_id=None,
                        account_id=None, excluded_only=False,
                        with_phone_only=False, with_username_only=False,
                        in_crm=False, crm_due=False, crm_cold=False, crm_promises=False, crm_wishes=False, sort_by='first_name', limit=100, offset=0,
-                       with_crm=False) -> dict:
+                       with_crm=False, *, crm_open_only=False) -> dict:
     # Просмотр списка показывает ВСЕ контакты (в т.ч. личные — их надо видеть и
     # уметь снять пометку); excluded_only — режим управления только личными.
     filters = {'search': search, 'tag': tag, 'group_id': group_id,
@@ -201,7 +208,7 @@ async def get_contacts(pool, owner_id, search=None, tag=None, group_id=None,
                # неактивных — их надо видеть. Фильтр активности нужен только
                # рабочему срезу (рассылки/инвайты через resolve_segment).
                'include_inactive': True}
-    where, params, idx = _segment_where(owner_id, filters)
+    where, params, idx = _segment_where(owner_id, filters, crm_open_only=crm_open_only)
     sort_map = {
         'name': 'first_name, last_name',
         'username': 'username',
@@ -209,13 +216,14 @@ async def get_contacts(pool, owner_id, search=None, tag=None, group_id=None,
         'discovered': 'discovered_at DESC',
         'synced': 'last_synced_at DESC',
         'changed': 'last_changed_at DESC',
-        # Рабочие порядки CRM: «кому звонить первым» и «с кем говорили
-        # недавно». Строка CRM у контакта одна (UNIQUE owner_id, contact_id),
-        # подзапрос по индексу contact_id отдаёт не больше одного значения.
+        # Сортировка читает сделку только того же владельца: уникальна
+        # пара (owner_id, contact_id), а не сам contact_id.
         'reminder': ('(SELECT cc.next_reminder_at FROM contact_crm cc '
-                     'WHERE cc.contact_id = unified_contacts.id) ASC NULLS LAST'),
+                     'WHERE cc.owner_id = unified_contacts.owner_id '
+                     'AND cc.contact_id = unified_contacts.id) ASC NULLS LAST'),
         'touched': ('(SELECT cc.last_interaction_at FROM contact_crm cc '
-                    'WHERE cc.contact_id = unified_contacts.id) DESC NULLS LAST'),
+                    'WHERE cc.owner_id = unified_contacts.owner_id '
+                    'AND cc.contact_id = unified_contacts.id) DESC NULLS LAST'),
     }
     # Добивочный уникальный ключ обязателен: список листается по offset
     # («Показать ещё»), а все сортировки выше НЕУНИКАЛЬНЫ — тёзки, пустые

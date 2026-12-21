@@ -74,7 +74,7 @@ def test_counts_are_recomputed_over_the_same_selection():
     """Иначе чип «Все 2000» стоял бы над тремя найденными строками."""
     h = _handler("operation_log")
     assert "matching AS NOT MATERIALIZED" in h and "matched_once AS MATERIALIZED" in h
-    assert "WHERE op_id=(SELECT id FROM owned){narrowed}" in h
+    assert "WHERE op_id=(SELECT id FROM owned WHERE journal_pruned IS NOT TRUE){narrowed}" in h
     assert "FROM {scope} GROUP BY status" in h
     assert "FROM {scope} {page_status}" in h
 

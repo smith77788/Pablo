@@ -48,7 +48,7 @@ def setup_routes(app: web.Application, pool) -> None:
         _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit, _safe_count,
         _safe_fetch, _safe_fetchrow, _safe_fetchval, alive_accounts, log,
         read_upload, read_upload_text, UploadTooLarge,
-        bad_body_response,
+        bad_body_response, int_field,
     )
     from services.security import (
         check_sql_suspicious, validate_integer, validate_string,
@@ -1748,6 +1748,30 @@ def setup_routes(app: web.Application, pool) -> None:
             except Exception:
                 log.warning("uch_crm_get: обещания недоступны", exc_info=True)
                 out['promises'] = []
+            # Договорённости из переписки (services/deal_pacts): предложенные
+            # и зафиксированные. Сбой не прячет сделку.
+            try:
+                from services import deal_pacts
+                out['pacts'] = await deal_pacts.for_contact(pool, uid, cid)
+                out['pact_send'] = deal_pacts.send_enabled()
+                from services import pact_reputation
+                out['pact_word'] = (await pact_reputation.safe_for_owner(pool, uid) or {}).get('line')
+            except Exception:
+                log.warning("uch_crm_get: договорённости недоступны", exc_info=True)
+                out['pacts'] = []
+            # Профиль, который клиент сам открыл этому бизнесу (services/client_profile).
+            try:
+                from services import client_profile
+                out['shared_profile'] = None
+                if client_profile.enabled():
+                    tg = await pool.fetchval(
+                        "SELECT telegram_user_id FROM unified_contacts WHERE id = $1::uuid AND owner_id = $2",
+                        str(cid), int(uid))
+                    if tg:
+                        out['shared_profile'] = await client_profile.shared_with(pool, uid, int(tg)) or None
+            except Exception:
+                log.warning("uch_crm_get: профиль клиента недоступен", exc_info=True)
+                out['shared_profile'] = None
             # Убыточный клиент: строка в карточке, только когда он в минусе
             # и владелец задал цену минуты (services/crm_client_cost).
             try:
@@ -1757,6 +1781,16 @@ def setup_routes(app: web.Application, pool) -> None:
                     out['economics'] = eco
             except Exception:
                 log.warning("uch_crm_get: расчёт клиента недоступен", exc_info=True)
+            # «Из переписки»: факты о сделке с цитатами и подсказка этапа,
+            # суммы и исхода (services/crm_evidence). Без ИИ, только чтение;
+            # сбой не прячет сделку.
+            try:
+                from services import crm_evidence
+                ev = await crm_evidence.for_contact(pool, uid, cid, crm)
+                if ev and (ev.get('facts') or ev.get('suggestion')):
+                    out['from_chat'] = ev
+            except Exception:
+                log.warning("uch_crm_get: разбор переписки недоступен", exc_info=True)
             if not crm:
                 # Валюта, в которой ляжет новая сделка, — чтобы экран не
                 # предлагал рубли, когда сервер запишет другую.
@@ -1777,12 +1811,45 @@ def setup_routes(app: web.Application, pool) -> None:
         if not uid: return _err("Unauthorized", 401)
         try:
             from services import crm_next_step
-            out = await crm_next_step.suggest(pool, uid, request.match_info['contact_id'])
+            try:
+                fresh = bool((await request.json()).get('fresh'))
+            except Exception:
+                fresh = False
+            out = await crm_next_step.suggest(pool, uid, request.match_info['contact_id'], fresh=fresh)
             if out is None:
                 return _err("Контакт не найден", 404)
             return _json_resp(out)
-        except Exception:
+        except Exception as exc:
+            _bad = bad_body_response(request, exc)
+            if _bad is not None:
+                return _bad
             log.exception("uch_crm_next_step uid=%s", uid)
+            return _err(_INTERNAL_ERROR, 500)
+
+    async def uch_crm_next_step_used(request: web.Request) -> web.Response:
+        """POST: владелец взял текст шага — он становится шаблоном этой
+        ситуации (services/crm_step_templates). Клиенту ничего не уходит."""
+        uid = _get_uid(request)
+        if not uid: return _err("Unauthorized", 401)
+        try:
+            from services import crm_step_templates
+            data = await request.json()
+            row = await pool.fetchrow(
+                "SELECT first_name FROM unified_contacts WHERE id = $1::uuid AND owner_id = $2",
+                request.match_info['contact_id'], uid)
+            if not row:
+                return _err("Контакт не найден", 404)
+            ok = await crm_step_templates.learn(
+                pool, uid, validate_string(data.get('situation'), max_len=120) or '',
+                validate_string(data.get('action'), max_len=160) or '',
+                validate_string(data.get('message'), max_len=crm_step_templates.MESSAGE_MAX) or '',
+                row['first_name'] or '')
+            return _json_resp({'ok': ok})
+        except Exception as exc:
+            _bad = bad_body_response(request, exc)
+            if _bad is not None:
+                return _bad
+            log.exception("uch_crm_next_step_used uid=%s", uid)
             return _err(_INTERNAL_ERROR, 500)
 
     async def uch_crm_settings(request: web.Request) -> web.Response:
@@ -1910,14 +1977,58 @@ def setup_routes(app: web.Application, pool) -> None:
                 return _err("Нужны товар и текст", 400)
             if len(text) > 2000:
                 return _err("Сообщение длиннее 2000 символов", 400)
+            places = None
+            if data.get('places') is not None:
+                places = validate_integer(data.get('places'), min_val=1, max_val=10000)
+                if not places:
+                    return _err("Число штук должно быть от 1", 400)
             import aiohttp as _aiohttp
             async with _aiohttp.ClientSession() as http:
-                return _json_resp(await crm_wish_notify.send(pool, http, uid, item, text))
+                return _json_resp(await crm_wish_notify.send(pool, http, uid, item, text, places))
         except Exception as exc:
             _bad = bad_body_response(request, exc)
             if _bad is not None:
                 return _bad
             log.exception("uch_crm_wish_notify uid=%s", uid)
+            return _err(_INTERNAL_ERROR, 500)
+
+    async def uch_crm_pact(request: web.Request) -> web.Response:
+        """POST {action}: договорённость клиента (services/deal_pacts).
+
+        confirm — зафиксировать (станет обещаниями с напоминаниями), dismiss —
+        «не то», send — кнопки «Верно / Не так» клиенту от бота, которому он
+        писал сам (только при включённом DEAL_PACT_SEND_ENABLED)."""
+        uid = _get_uid(request)
+        if not uid: return _err("Unauthorized", 401)
+        try:
+            from services import deal_pacts
+            cid = request.match_info['contact_id']
+            pact_id = int_field(request.match_info['pact_id'], "Договорённость", min_val=1)
+            action = str((await request.json()).get('action') or '')
+            if action == 'confirm':
+                out = await deal_pacts.confirm(pool, uid, cid, pact_id)
+                return _json_resp({'pact': out}) if out else _err("Не найдено", 404)
+            if action == 'dismiss':
+                ok = await deal_pacts.dismiss(pool, uid, cid, pact_id)
+                return _json_resp({'ok': True}) if ok else _err("Не найдено", 404)
+            if action == 'send':
+                import aiohttp as _aiohttp
+                async with _aiohttp.ClientSession() as http:
+                    return _json_resp({'pact': await deal_pacts.send_to_client(pool, http, uid, cid, pact_id)})
+            return _err("Неизвестное действие", 400)
+        except PermissionError as exc:
+            return _err(str(exc), 403)
+        except ValueError as exc:
+            # Отказы services/deal_pacts — по-русски; сломанное тело — помощником.
+            _bad = bad_body_response(request, exc)
+            if _bad is not None:
+                return _bad
+            return _err(str(exc) or "Неверный запрос", 400)
+        except Exception as exc:
+            _bad = bad_body_response(request, exc)
+            if _bad is not None:
+                return _bad
+            log.exception("uch_crm_pact uid=%s", uid)
             return _err(_INTERNAL_ERROR, 500)
 
     async def uch_crm_promise_status(request: web.Request) -> web.Response:
@@ -2534,9 +2645,13 @@ def setup_routes(app: web.Application, pool) -> None:
                     return None, "Неверный идентификатор контакта"
             return ids, None
         filters = _contact_filters(request)
+        from services.contacts_hub.repository import CRM_OPEN_SLICE, get_contacts
+        # Пара нужна для совместимости: старая версия сервера отберёт
+        # точный этап, а не проигнорирует фильтр и выгрузит весь хаб.
+        if filters['crm_stage'] == CRM_OPEN_SLICE and request.query.get('open') == '1':
+            filters.update(crm_stage=None, crm_open_only=True)
         if not _filters_are_set(filters):
             return None, None
-        from services.contacts_hub.repository import get_contacts
         res = await get_contacts(pool, uid, limit=_EXPORT_SLICE_CAP, offset=0,
                                  **filters)
         rows = res.get('contacts') or []
@@ -2721,6 +2836,7 @@ def setup_routes(app: web.Application, pool) -> None:
     uch_crm_activity = _uuid_guard(uch_crm_activity)
     uch_crm_reminder = _uuid_guard(uch_crm_reminder)
     uch_crm_next_step = _uuid_guard(uch_crm_next_step)
+    uch_crm_next_step_used = _uuid_guard(uch_crm_next_step_used)
     uch_crm_promise_add = _uuid_guard(uch_crm_promise_add)
     uch_crm_promise_scan = _uuid_guard(uch_crm_promise_scan)
 
@@ -2778,8 +2894,10 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/uch/contacts/{contact_id}/crm/activity", uch_crm_activity)
     app.router.add_post("/api/miniapp/uch/contacts/{contact_id}/crm/reminder", uch_crm_reminder)
     app.router.add_post("/api/miniapp/uch/contacts/{contact_id}/crm/next-step", uch_crm_next_step)
+    app.router.add_post("/api/miniapp/uch/contacts/{contact_id}/crm/next-step/used", uch_crm_next_step_used)
     app.router.add_post("/api/miniapp/uch/contacts/{contact_id}/crm/promises", uch_crm_promise_add)
     app.router.add_post("/api/miniapp/uch/contacts/{contact_id}/crm/promises/scan", uch_crm_promise_scan)
+    app.router.add_post("/api/miniapp/uch/contacts/{contact_id}/crm/pacts/{pact_id}", uch_crm_pact)
     app.router.add_post("/api/miniapp/uch/crm/promises/{promise_id}", uch_crm_promise_status)
     app.router.add_get("/api/miniapp/uch/crm/wish-notify", uch_crm_wish_notify)
     app.router.add_post("/api/miniapp/uch/crm/wish-notify", uch_crm_wish_notify)

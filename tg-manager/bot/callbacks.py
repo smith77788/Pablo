@@ -874,12 +874,37 @@ class OnbCb(CallbackData, prefix="onb"):
     g: str = ""      # ключ цели
 
 
+class SalesOrderCb(CallbackData, prefix="sord"):
+    """Статус заказа продавца из уведомления (bot/handlers/sales_desk.py)."""
+
+    action: str      # st — сменить статус; inv — счёт файлом
+    o: int = 0       # id заказа (bot_sales_orders)
+    s: str = ""      # shipping | done | cancelled
+
+
 class SalesDeskCb(CallbackData, prefix="sdsk"):
     """Пульт продаж у уведомления о заявке бота-продавца (bot/handlers/sales_desk.py)."""
 
     action: str      # ret — вернуть диалог боту; take — забрать диалог себе
     b: int = 0       # bot_id точки
     u: int = 0       # Telegram-id клиента
+
+
+class TeamCb(CallbackData, prefix="steam"):
+    """Команда продаж: приглашения, роли, смены (bot/handlers/sales_team.py)."""
+
+    action: str      # menu | inv | rm | shift
+    role: str = ""   # роль приглашения (inv)
+    o: int = 0       # владелец команды
+    u: int = 0       # человек (rm)
+    v: int = 0       # смена: 1 — на смене, 0 — нет (shift)
+
+
+class KnowledgeCb(CallbackData, prefix="kbc"):
+    """Куратор знаний бота-продавца (bot/handlers/sales_knowledge.py)."""
+
+    action: str      # menu | ok | no | next | answer | all | upload | persona
+    i: int = 0       # id кандидата, смещение (next) или id менеджера (persona)
 
 
 class DealMsgCb(CallbackData, prefix="dmsg"):
@@ -907,3 +932,11 @@ class AccSecCb(CallbackData, prefix="asec"):
 
     action: str
     account_id: int = 0
+
+
+class AgentAddrCb(CallbackData, prefix="agad"):
+    """Адрес представителя (services/agent_address): создание, управление,
+    решения владельца по заявкам. item — id адреса, заявки или номер цели."""
+
+    action: str
+    item: int = 0

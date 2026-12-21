@@ -301,6 +301,7 @@ async def _retrying_execute(
     pool: asyncpg.Pool, query: str, *args, log_ctx: str = "", where: str = "",
     metric: str = "infragram_requeue_write_failures_total",
     lost: str = "автоматический повтор потерян", returning: bool = False,
+    attempts: int = 2,
 ) -> "str | asyncpg.Record | None":
     """Записать РЕШЕНИЕ о судьбе операции: один повтор, затем громко.
 
@@ -314,7 +315,7 @@ async def _retrying_execute(
     а дальше log.error и счётчик — чтобы потеря была видна на графике.
     """
     last: Exception | None = None
-    for attempt in (1, 2):
+    for attempt in range(attempts):
         try:
             if returning:
                 return await pool.fetchrow(query, *args)
@@ -325,7 +326,9 @@ async def _retrying_execute(
             raise
         except Exception as e:
             last = e
-            if attempt == 1:
+            if attempts == 1 and isinstance(e, asyncpg.LockNotAvailableError):
+                return "CONTENDED"
+            if attempt + 1 < attempts:
                 await asyncio.sleep(_JOURNAL_READ_RETRY_DELAY_S)
     if where == "op_close":
         # PostgreSQL's error message/detail can contain the entire result row.
@@ -377,14 +380,14 @@ async def _maintenance_step(name: str, step) -> None:
 
 async def _op_closed_by_us(
     pool: asyncpg.Pool, op_id: int, query: str, *args, log_ctx: str = "",
-    final_status: str = "",
+    final_status: str = "", attempts: int = 2,
 ) -> bool:
     """Record a terminal queue result; only one acknowledged update proves our write."""
     try:
         res = await _retrying_execute(
             pool, query, *args, log_ctx=log_ctx, where="op_close",
             metric="infragram_op_close_write_failures_total",
-            lost="запись исхода не подтверждена",
+            lost="запись исхода не подтверждена", attempts=attempts,
         )
     except asyncio.CancelledError:
         log.warning("op_worker: terminal_write_interrupted op=%d", op_id)
@@ -395,6 +398,9 @@ async def _op_closed_by_us(
         state = final_status if isinstance(final_status, str) and final_status in op_status.TERMINAL else "unknown"
         log.info("op_worker: terminal_write_confirmed op=%d status=%s", op_id, state)
         return True
+    if res == "CONTENDED":
+        log.info("op_worker: terminal_write_contended op=%d", op_id)
+        return False
     if res == "UPDATE 0":
         # The guard did not match this time. A prior acknowledgement could
         # have been lost, or the row may belong to a new attempt. No authorship.
@@ -800,6 +806,7 @@ _MAX_EXCLUSIVE_PROVISIONALS = 2048
 _PROVISIONAL_CAPACITY_POLL_S = 0.2
 _daily_lease_snapshot_gate = asyncio.Lock()
 _daily_releases_in_flight: dict[int, int] = {}
+_background_release_receipts: dict[int, asyncio.Future[bool]] = {}
 _quick_health_release_waiters: dict[int, set[asyncio.Future[bool]]] = {}
 _quick_health_handoff = contextvars.ContextVar("quick_health_handoff", default=False)
 _daily_uncertain_releases: set[int] = set()
@@ -829,12 +836,14 @@ def _settle_guarded_release(ids: list[int], confirmed_ids: set[int]) -> None:
             _daily_releases_in_flight.pop(aid, None)
 
 
-async def _finish_daily_guarded_release(ids: list[int]) -> None:
+async def _finish_daily_guarded_release(ids: list[int]) -> bool:
     """Do not let daily start against a delayed release of an older holder."""
     confirmed_ids: set[int] = set()
     try:
-        if await _db_release(ids) is True:
+        confirmed = await _db_release(ids) is True
+        if confirmed:
             confirmed_ids.update(ids)
+        return confirmed
     finally:
         _settle_guarded_release(ids, confirmed_ids)
 
@@ -2250,11 +2259,15 @@ async def _receipt_snapshot(pool_or_conn):
             yield pool_or_conn
 
 
-async def _complete_receipt_counts(pool, op_id: int, owner_id: int) -> tuple[int, int]:
+async def _complete_receipt_counts(
+    pool, op_id: int, owner_id: int, *, family_evidence: list[dict] | None = None,
+) -> tuple[int, int]:
     """Read one complete, owner-scoped journal snapshot, or refuse to report."""
     fields = ("id, op_type, journal_pruned, "
               "(jsonb_typeof(params) IS DISTINCT FROM 'object') AS params_invalid, "
               "(dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending")
+    if family_evidence is not None:
+        fields += ", params::text AS params_text"
     budget = _obus_reg.RETRY_FAMILY_MAX
     depth_limit = _obus_reg.RETRY_CHAIN_MAX
     async with asyncio.timeout(3):
@@ -2292,6 +2305,8 @@ async def _complete_receipt_counts(pool, op_id: int, owner_id: int) -> tuple[int
             # Every transfer has an overflow sentinel; never count a truncated
             # family. The deadline covers connection acquisition and all reads.
             family = {cursor}
+            if family_evidence is not None:
+                family_evidence.append({"id": cursor, "params_text": row["params_text"]})
             frontier = [str(cursor)]
             for depth in range(depth_limit + 1):
                 left = budget - len(family)
@@ -2311,6 +2326,8 @@ async def _complete_receipt_counts(pool, op_id: int, owner_id: int) -> tuple[int
                             or row["receipt_pending"] or child in family):
                         raise JournalUnreadable("Operation receipt family incomplete")
                     family.add(child)
+                    if family_evidence is not None:
+                        family_evidence.append({"id": child, "params_text": row["params_text"]})
                     frontier.append(str(child))
             if not parents <= family:
                 raise JournalUnreadable("Operation receipt family inconsistent")
@@ -2331,7 +2348,7 @@ async def _complete_receipt_counts(pool, op_id: int, owner_id: int) -> tuple[int
 
 async def _journal_counters(
     pool: "asyncpg.Pool", op_id: int, *, recovery_owner_id: int | None = None,
-    terminal_cancelled: bool = False,
+    terminal_cancelled: bool = False, family_evidence: list[dict] | None = None,
 ) -> "tuple[int, int]":
     """Сколько ЦЕЛЕЙ закрыто успехом и сколько ошибкой — по журналу операции.
 
@@ -2356,7 +2373,9 @@ async def _journal_counters(
     if terminal_cancelled:
         if recovery_owner_id is None:
             raise JournalUnreadable("Cancelled receipt owner not established")
-        return await _complete_receipt_counts(pool, op_id, recovery_owner_id)
+        return await _complete_receipt_counts(
+            pool, op_id, recovery_owner_id, family_evidence=family_evidence,
+        )
     strict = recovery_owner_id is not None
     owner_scope = (
         " AND op_id IN (SELECT id FROM operation_queue WHERE owner_id=$2 "
@@ -2523,7 +2542,7 @@ async def _announce_op_outcome(
 async def _finish_cancelled_op(
     pool: "asyncpg.Pool", op_id: int, owner_id: int, op_type: str,
     params: dict, result: dict, duration_s: float, *, project_claimed_at=None,
-    orphan_snapshot: tuple | None = None,
+    orphan_snapshot: tuple | None = None, family_evidence: list[dict] | None = None,
 ) -> bool:
     """Закрыть отменённую операцию так же полно, как завершённую.
 
@@ -2557,6 +2576,7 @@ async def _finish_cancelled_op(
                      if project_claimed_at is not None else "")
     finish_args = ((owner_id, _WORKER_ID, project_claimed_at)
                     if project_claimed_at is not None else ())
+    witness_sql = ""
     if orphan_snapshot is not None:
         finish_fence = (
             " AND owner_id=$3 AND finished_at=$4"
@@ -2568,15 +2588,43 @@ async def _finish_cancelled_op(
         if sharded_mode():
             finish_fence += " AND " + _repair_scope_sql("leader", "$8", "$9")
             finish_args += (_WORKER_ID, float(_EXECUTOR_DEAD_S))
+        if family_evidence and len(family_evidence) > 1:
+            # Lock the witnessed root first so two recoveries of the same family
+            # don't cross-lock each other's leaf. No locks survive the UPDATE.
+            arg = f"${len(finish_args) + 3}"
+            witness_sql = (
+                "WITH lockable_root AS MATERIALIZED ("
+                f" SELECT id FROM operation_queue WHERE id=({arg}::jsonb->0->>'id')::bigint"
+                " AND owner_id=$3 FOR NO KEY UPDATE NOWAIT), "
+                "lockable_child AS MATERIALIZED ("
+                " SELECT q.id FROM lockable_root r CROSS JOIN operation_queue q"
+                " WHERE q.id=$2 AND q.owner_id=$3 AND q.status='cancelled'"
+                " AND q.result IS NULL FOR NO KEY UPDATE OF q NOWAIT), "
+                "locked_family AS MATERIALIZED ("
+                " SELECT q.id FROM operation_queue q JOIN "
+                f"jsonb_to_recordset({arg}::jsonb) w(id bigint, params_text text) ON q.id=w.id"
+                " JOIN lockable_child c ON TRUE"
+                " WHERE q.id<>$2 AND q.owner_id=$3 AND NOT q.journal_pruned "
+                " AND NOT (q.dead_letter_receipt_due_at IS NOT NULL AND q.result IS NULL)"
+                " AND q.params IS NOT DISTINCT FROM w.params_text::jsonb "
+                f" AND q.op_type=${len(finish_args) + 4}"
+                " ORDER BY q.id FOR SHARE OF q NOWAIT) "
+            )
+            finish_fence += (
+                " AND EXISTS (SELECT 1 FROM lockable_child)"
+                " AND (SELECT count(*) FROM locked_family) = "
+                f"jsonb_array_length({arg}::jsonb) - 1"
+            )
+            finish_args += (json.dumps(family_evidence), op_type)
     if not await _op_closed_by_us(
         pool, op_id,
-        "UPDATE operation_queue SET status='cancelled', "
+        witness_sql + "UPDATE operation_queue SET status='cancelled', "
         "finished_at=COALESCE(finished_at, now()), result=$1::jsonb, "
         "acct_wait_since=NULL WHERE id=$2 AND (status='cancelled' OR status NOT IN "
         f"{op_status.sql_terminal_list()})" + finish_fence,
         json.dumps(result, ensure_ascii=False), op_id, *finish_args,
         log_ctx=f"[run_op_cancelled op={op_id}]",
-        final_status=op_status.CANCELLED,
+        final_status=op_status.CANCELLED, attempts=1 if witness_sql else 2,
     ):
         return False
     log.info("op_worker: op_id=%d op_type=%s → cancelled in %.1fs (ok=%s failed=%s)",
@@ -2968,37 +3016,47 @@ async def release_accounts(acc_ids: list[int]) -> None:
         return
     confirmed_freed = []
     watched = {}
+    background_receipts = {}
     async with _accounts_lock:
         watch_pool, watch_generation = _db_pool, _db_pool_generation
         for aid in (int(a) for a in acc_ids):
-            local_background = op_id is None and aid in _quick_health_release_waiters and _held_by_background_locked(aid)
+            local_background = op_id is None and _held_by_background_locked(aid)
             if not _discard_confirmed_holder_locked(aid):
                 continue
-            if local_background:
+            if local_background and watch_pool is not None:
+                receipt = asyncio.get_running_loop().create_future()
+                background_receipts[aid] = _background_release_receipts[aid] = receipt
+            if local_background and aid in _quick_health_release_waiters:
                 watched[aid] = _quick_health_release_waiters.pop(aid)
             confirmed_freed.append(aid)
             _op_shares.pop(aid, None)
             for locked_acc_ids in _operation_account_locks.values():
                 locked_acc_ids.discard(aid)
         _guard_daily_admission_during_release_locked(confirmed_freed)
-    if not watched:
-        await _finish_daily_guarded_release(confirmed_freed)
-        return
-    # A successful generic UPDATE does not prove it matched every requested
-    # row. The health observer gets only the exact IDs this old pool released.
-    witnessed_ids: set[int] | None = None
+    released: set[int] = set()
     try:
-        if watch_pool is not None:
-            witnessed_ids = await _db_release_witnessed_background(watch_pool, confirmed_freed)
+        if not watched:
+            if await _finish_daily_guarded_release(confirmed_freed):
+                released.update(confirmed_freed)
+            return
+        # A successful generic UPDATE does not prove it matched every requested
+        # row. The health observer gets only the exact IDs this old pool released.
+        witnessed_ids: set[int] | None = None
+        try:
+            if watch_pool is not None:
+                witnessed_ids = await _db_release_witnessed_background(watch_pool, confirmed_freed)
+                released.update(witnessed_ids or ())
+        finally:
+            _settle_guarded_release(confirmed_freed, set(confirmed_freed) if witnessed_ids is not None else set())
+            for aid, futures in watched.items():
+                for future in futures:
+                    if not future.done():
+                        future.set_result(aid in released and _db_pool_generation is watch_generation)
     finally:
-        # Keep the ordinary success/unknown accounting for every freed ID.
-        # A known legacy/no-match release is not a handoff witness.
-        _settle_guarded_release(confirmed_freed, set(confirmed_freed) if witnessed_ids is not None else set())
-        for aid, futures in watched.items():
-            for future in futures:
-                if not future.done():
-                    future.set_result(witnessed_ids is not None and aid in witnessed_ids
-                                      and _db_pool_generation is watch_generation)
+        for aid, receipt in background_receipts.items():
+            if _background_release_receipts.get(aid) is receipt:
+                del _background_release_receipts[aid]
+            receipt.set_result(aid in released and _db_pool_generation is watch_generation)
 
 
 async def accounts_busy_now(acc_ids: list[int]) -> set[int]:
@@ -3073,10 +3131,13 @@ def account_wanted_by_operation(acc_id: int) -> bool:
     return True
 
 
-async def _confirm_waited_account_lease(pool, op_id, ids, *, joining=(), health_deadline=None, health_generation=None):
+async def _confirm_waited_account_lease(
+    pool, op_id, ids, *, joining=(), health_deadline=None, health_generation=None, expected_generation=None,
+):
     """Revalidate owner intent before the already-waiting attempt reserves a session."""
     attempt = _current_dispatch_attempt.get()
-    if op_id is None or (attempt is not None and attempt[0] != op_id):
+    if (op_id is None or (attempt is not None and attempt[0] != op_id)
+            or (expected_generation is not None and expected_generation is not _db_pool_generation)):
         return None
     condition = ""
     args = (op_id,)
@@ -3131,13 +3192,20 @@ async def _confirm_waited_account_lease(pool, op_id, ids, *, joining=(), health_
             if (pool is not _db_pool or health_generation is not _db_pool_generation
                     or time.monotonic() >= health_deadline):
                 return None
-        return await _db_claim(ids, confirmation_pool=conn)
+        if expected_generation is not None and expected_generation is not _db_pool_generation:
+            return None
+        granted = await _db_claim(ids, confirmation_pool=conn)
+        if expected_generation is not None and expected_generation is not _db_pool_generation:
+            # The transaction still owns the update; roll it back rather than
+            # making an old attempt's reservation visible after a rebind.
+            raise RuntimeError("Lease pool changed during admission")
+        return granted
 
 
 async def _claim_with_provisional(
     pool, ids: list[int], *, op_id: int | None = None, cap: int | None = None,
     shared: bool = False, after_background_wait: bool = False, health_deadline: float | None = None,
-    health_generation=None,
+    health_generation=None, expected_generation=None,
 ) -> list[int]:
     """Confirm the existing DB reservation before a local marker can be renewed.
 
@@ -3168,10 +3236,13 @@ async def _claim_with_provisional(
     # control. Reuse the same durable dispatch fence for either kind of wait.
     waited = after_background_wait
     fence_op_id = op_id if op_id is not None else _current_op.get()
+    def stale_pool():
+        return (pool is not _db_pool or
+                (expected_generation is not None and expected_generation is not _db_pool_generation))
     while True:
         async with _daily_lease_snapshot_gate:
             async with _accounts_lock:
-                if (pool is not _db_pool or _shutting_down
+                if (stale_pool() or _shutting_down
                         or (health_deadline is not None and (health_generation is not _db_pool_generation
                                                              or time.monotonic() >= health_deadline))):
                     return []
@@ -3197,6 +3268,7 @@ async def _claim_with_provisional(
                     request = (
                         _confirm_waited_account_lease(
                             pool, fence_op_id, local, joining=joinable,
+                            **({"expected_generation": expected_generation} if expected_generation is not None else {}),
                             **({"health_deadline": health_deadline, "health_generation": health_generation}
                                if health_deadline is not None else {}),
                         ) if waited else _db_claim(local, confirmation_pool=pool)
@@ -3217,7 +3289,7 @@ async def _claim_with_provisional(
         outcome = await asyncio.shield(ticket.task)
         granted = set(outcome or ())
         async with _accounts_lock:
-            if (ticket.abandoned or pool is not _db_pool or _shutting_down
+            if (ticket.abandoned or stale_pool() or _shutting_down
                     or (health_deadline is not None and (health_generation is not _db_pool_generation
                                                              or time.monotonic() >= health_deadline))):
                 ticket.abandoned = True
@@ -3277,20 +3349,37 @@ async def claim_background_held(acc_ids: list[int], wait_s: float | None = None)
     if not pending or _current_op.get() is None:
         return got
     deadline = time.monotonic() + (_BG_HOLD_WAIT_S if wait_s is None else float(wait_s))
+    # Observe the release receipt only on a single-account request. A batch
+    # keeps its existing policy and must not hold a new partial lease while
+    # waiting for a different release the caller has not seen.
+    direct_id = pending[0] if len(pending) == 1 else None
+    receipt = None
+    generation = _db_pool_generation
     while pending:
         if time.monotonic() >= deadline:
             break
         async with _accounts_lock:
+            if receipt is None and direct_id is not None:
+                receipt = _background_release_receipts.get(direct_id)
             waiting = [a for a in pending if _held_by_background_locked(a)]
+        if receipt is not None:
+            if _db_pool_generation is not generation or _shutting_down:
+                break
+            if not receipt.done():
+                await asyncio.sleep(_BG_HOLD_POLL_S)
+                continue
+            if receipt.result():
+                got = await _try_claim_accounts_now(
+                    pending, after_background_wait=True, expected_generation=generation,
+                )
+                _drop_op_demand(got)
+            break
         if waiting:
             _note_op_demand(waiting)
             await asyncio.sleep(_BG_HOLD_POLL_S)
             more = await _try_claim_accounts_now(waiting, after_background_wait=True)
         else:
-            # Фон только что уступил. Раньше цикл здесь выходил с пустыми
-            # руками: «не held» считалось концом ожидания, а не сигналом
-            # забрать освободившийся. Один захват — иначе операция получала []
-            # ровно в щель между release фоном и нашим следующим опросом.
+            # A local background holder may have completed before this poll.
             more = await _try_claim_accounts_now(pending, after_background_wait=True)
         if more:
             _drop_op_demand(more)
@@ -3307,6 +3396,7 @@ async def claim_background_held(acc_ids: list[int], wait_s: float | None = None)
 
 async def _try_claim_accounts_now(
     acc_ids: list[int], *, after_background_wait: bool = False,
+    expected_generation=None,
 ) -> list[int]:
     """Атомарно захватить СВОБОДНЫЕ аккаунты из списка под живые сессии.
 
@@ -3329,15 +3419,18 @@ async def _try_claim_accounts_now(
     # Снятые владельцем с этой операции аккаунты не выдаём (см.
     # operation_bus.stop_accounts). Вне задачи операции op_id нет — фильтра тоже.
     _stopped = await _owner_stopped_accounts(op_id)
+    if expected_generation is not None and _db_pool_generation is not expected_generation:
+        return []
     if _stopped:
         ids = [a for a in ids if a not in _stopped]
         if not ids:
             return []
+    generation_scope = {"expected_generation": expected_generation} if expected_generation is not None else {}
     if shared_ops_mode() and op_id is not None:
-        return await _claim_shared(op_id, ids, after_background_wait=after_background_wait)
+        return await _claim_shared(op_id, ids, after_background_wait=after_background_wait, **generation_scope)
     if _db_pool is not None:
         return await _claim_with_provisional(
-            _db_pool, ids, after_background_wait=after_background_wait,
+            _db_pool, ids, after_background_wait=after_background_wait, **generation_scope,
         )
     # Lightweight deployments/tests without a lease pool keep their old path.
     async with _accounts_lock:
@@ -3408,7 +3501,7 @@ async def release_operation_accounts(op_id: int) -> None:
 
 
 async def _claim_shared(
-    op_id: int, ids: list[int], *, after_background_wait: bool = False,
+    op_id: int, ids: list[int], *, after_background_wait: bool = False, expected_generation=None,
 ) -> list[int]:
     """Захват под операцию в режиме совместной работы (см. _op_shares).
 
@@ -3422,6 +3515,7 @@ async def _claim_shared(
         return await _claim_with_provisional(
             _db_pool, ids, op_id=op_id, shared=True,
             after_background_wait=after_background_wait,
+            **({"expected_generation": expected_generation} if expected_generation is not None else {}),
         )
     fresh: list[int] = []
     joined: list[int] = []
@@ -5540,8 +5634,10 @@ async def _watchdog_cancelled_orphans(
                 if not isinstance(params, dict):
                     params = {}
                 owner_id = int(row["owner_id"])
+                family_evidence: list[dict] = []
                 ok_n, failed_n = await _journal_counters(
                     pool, op_id, recovery_owner_id=owner_id, terminal_cancelled=True,
+                    family_evidence=family_evidence,
                 )
                 # Длительность по отметкам очереди: своих счётчиков у брошенной
                 # операции нет вовсе — её исполнителя уже нет в живых.
@@ -5565,7 +5661,7 @@ async def _watchdog_cancelled_orphans(
                     duration_s, orphan_snapshot=(
                         finished, started, row["claimed_by"],
                         raw_params if isinstance(raw_params, str) or raw_params is None else json.dumps(raw_params),
-                    ),
+                    ), family_evidence=family_evidence,
                 ):
                     closed += 1
             except Exception:
@@ -6112,25 +6208,33 @@ _AVAILABILITY_FAILURE_COUNTERS = frozenset({
 })
 
 
+_MAINTENANCE_FAILURE_COUNTERS = frozenset({
+    "infragram_maintenance_step_failures_total",
+})
+
+
 def _protective_alert_text(fresh: list) -> str:
     """Текст тревоги о сбое защиты. ЧИСТАЯ: на входе (name, what, delta).
 
-    Заголовок и пояснение зависят от того, ЧТО сломалось: запись в базу
-    (риск сделать действие дважды) или доставка сообщения (риск только в том,
-    что владелец не узнал итог).
+    Сбой шага обслуживания сам по себе не подтверждает сбой записи,
+    недоступность базы или потерю защиты от повторного выполнения.
     """
     delivery_items = [f for f in fresh if f[0] in _DELIVERY_FAILURE_COUNTERS]
     avail_items = [f for f in fresh if f[0] in _AVAILABILITY_FAILURE_COUNTERS]
+    maintenance_items = [f for f in fresh if f[0] in _MAINTENANCE_FAILURE_COUNTERS]
     db_items = [f for f in fresh if f[0] not in _DELIVERY_FAILURE_COUNTERS
-                and f[0] not in _AVAILABILITY_FAILURE_COUNTERS]
+                and f[0] not in _AVAILABILITY_FAILURE_COUNTERS
+                and f[0] not in _MAINTENANCE_FAILURE_COUNTERS]
     if db_items:
         title = "⚠️ <b>Защита не записалась</b>\n"
     elif avail_items:
         title = "⚠️ <b>База не отвечала</b>\n"
+    elif maintenance_items:
+        title = "⚠️ <b>Сбой обслуживания воркера</b>\n"
     else:
         title = "⚠️ <b>Сообщение не доставлено</b>\n"
     lines = [title]
-    for _name, what, delta in db_items + avail_items + delivery_items:
+    for _name, what, delta in db_items + avail_items + maintenance_items + delivery_items:
         lines.append(f"• {what} — {int(delta)} {plural(int(delta), 'раз', 'раза', 'раз')}")
     if db_items:
         lines.append(
@@ -6143,6 +6247,11 @@ def _protective_alert_text(fresh: list) -> str:
             "\n<i>Postgres долго не отвечал. Действия из-за этого не "
             "удваиваются: очередь разбирал не больше чем один процесс, а темп "
             "флота ждал базу в памяти. Проверьте доступность базы.</i>")
+    if maintenance_items:
+        lines.append(
+            "\n<i>Сам по себе сбой обслуживания не подтверждает потерю записи "
+            "или сбой базы. Проверьте журнал воркера и итог операций с неизвестным "
+            "результатом, прежде чем их повторять.</i>")
     if delivery_items:
         lines.append(
             "\n<i>Telegram не принял сообщение с отчётом и после повторных "
@@ -8224,10 +8333,8 @@ class _OpStalled(asyncio.TimeoutError):
 async def _describe_stall(pool, op_id: int, done: int, stalled_min: int) -> str:
     """Где встала операция: последняя цель журнала, её исход и прогресс.
 
-    Записывает то же описание событием в журнал операции (статус 'info' —
-    пояснение, а не исход цели: в счётчики целей не идёт), чтобы на экране
-    операции было видно, где именно она встала, и после повтора тоже.
-    Никогда не бросает: описание — помощь человеку, а не условие прерывания.
+    Только читает: решение о прерывании ещё может измениться, пока идёт запрос.
+    Описание — помощь человеку, а не условие прерывания.
     """
     total = 0
     last = None
@@ -8254,7 +8361,11 @@ async def _describe_stall(pool, op_id: int, done: int, stalled_min: int) -> str:
         _s = str(last["status"] or "").lower()
         parts.append(f"последняя цель — {str(last['target'])[:64]}"
                      + (f" ({_st_ru.get(_s, _s)})" if _s else ""))
-    where = "; ".join(parts)
+    return "; ".join(parts)
+
+
+async def _record_stall(pool, op_id: int, done: int, where: str) -> None:
+    """Record the stall after the watcher has made its decision."""
     await _journal_write(
         pool,
         "INSERT INTO operation_log(op_id, step_num, target, status, message) "
@@ -8263,7 +8374,6 @@ async def _describe_stall(pool, op_id: int, done: int, stalled_min: int) -> str:
         (where + ". Прогон прерван, аккаунты освобождены; повтор продолжит "
          "со следующей цели.")[:200],
         log_ctx=f"[stall_where op={op_id}]", where="stall_guard")
-    return where
 
 
 _op_awaiting_child_cleanup: set[asyncio.Task] = set()
@@ -8344,16 +8454,19 @@ async def _run_with_stall_guard(pool: asyncpg.Pool, coro, op_id: int, op_type: s
                 continue
 
             if done > 0 and (time.monotonic() - last_move) >= stall_s:
+                stalled_min = int((time.monotonic() - last_move) // 60)
+                description = await _describe_stall(pool, op_id, done, stalled_min)
+                # Preserve a completed value or original exception, not a false stall.
+                if task.done() and not task.cancelled() and time.monotonic() < deadline:
+                    return task.result()
                 log.error(
                     "op_worker: op_id=%d op_type=%s не двигается %d мин "
                     "(done_items=%d) — прогон прерван, слот и аккаунты "
                     "освобождаются", op_id, op_type, _OP_STALL_MIN, done,
                 )
                 _reliability_metric("infragram_op_stalls_total", op_type=op_type)
-                _stalled_min = int((time.monotonic() - last_move) // 60)
-                raise _OpStalled(
-                    await _describe_stall(pool, op_id, done, _stalled_min),
-                    _stalled_min)
+                await _record_stall(pool, op_id, done, description)
+                raise _OpStalled(description, stalled_min)
     except asyncio.CancelledError:
         stop_delivered = True
         raise
@@ -21945,7 +22058,7 @@ async def _exec_community_publish(
     sess, tg = await _community_tg()
     try:
         return await cb.run_publish(pool, tg, owner_id=owner_id, params=params,
-                                    hooks=_community_hooks(pool, op_id))
+                                    hooks=_community_hooks(pool, op_id), op_id=op_id)
     finally:
         await sess.close()
 

@@ -11817,6 +11817,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     mini_app_infra.setup_routes(app, pool)
     mini_app_rankings.setup_routes(app, pool)
     mini_app_sales.setup_routes(app, pool)
+    from services import mini_app_ai_admin
+    mini_app_ai_admin.setup_routes(app, pool)
     mini_app_crm.setup_routes(app, pool)
     mini_app_my_data.setup_routes(app, pool)
     mini_app_widgets.setup_routes(app, pool)
@@ -13181,6 +13183,11 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
 
     # ── Сценарии автоматизации (воркфлоу) ────────────────────────────────────
     mini_app_workflows.setup_routes(app, pool)
+    # ── «🧩 Конструктор»: цепочки из узлов-модулей, как в n8n ───────────────
+    from services import mini_app_flows
+    mini_app_flows.setup_routes(app, pool)
+    from services import mini_app_screen_panels
+    mini_app_screen_panels.setup_routes(app, pool)
 
     # ── Audience Analytics ─────────────────────────────────────────────────
 

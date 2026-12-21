@@ -2035,7 +2035,7 @@ textarea.ff-control{resize:vertical}
     <!-- Входы владельца: одна тихая строка, и только когда есть другие входы
          (screens/accounts_list.js). Раньше это была постоянная карточка на
          пол-экрана с абзацем пояснения и двумя кнопками. -->
-    <div class="badge-src is-info" id="accOwnerSessions" hidden title="Это входы владельца в приложение. Устройства Telegram-аккаунтов смотрите в карточке нужного аккаунта.">
+    <div class="badge-src is-info" id="accOwnerSessions" hidden title="Входы владельца. Устройства Telegram-аккаунтов — в карточке аккаунта.">
       <span class="badge-src-ico" aria-hidden="true">🔐</span>
       <span class="badge-src-body"><b id="accOwnerSessionsStatus" role="status" aria-live="polite">Проверка входов…</b></span>
       <button class="btn btn-s badge-src-btn" onclick="openDevices()">Посмотреть</button>
@@ -2797,6 +2797,11 @@ textarea.ff-control{resize:vertical}
         <div class="mgmt-tile-ico">⚙️</div>
         <div class="mgmt-tile-lbl">Операции</div>
         <div class="mgmt-tile-val" id="m-ops-cnt"></div>
+      </div>
+      <div class="mgmt-tile" onclick="openFlows()">
+        <div class="mgmt-tile-ico">🧩</div>
+        <div class="mgmt-tile-lbl">Конструктор</div>
+        <div class="mgmt-tile-val"></div>
       </div>
       <!-- «Аудитория+» и «ДНК аудитории» — вкладки одного модуля (SCREEN_MODULES.audience). -->
       <div class="mgmt-tile" onclick="openAudienceHub()">
@@ -9216,6 +9221,7 @@ textarea.ff-control{resize:vertical}
       <div class="preset-row" id="bcastPresetRow"></div>
       <textarea id="bcastText" rows="5" maxlength="4096" placeholder="Введите текст…"></textarea>
       <div class="field-note"><span id="bcastLen">0</span>/4096 · <span id="bcastRecip">0 получателей</span> · <a href="#" onclick="pickTplInto('bcastText','bcastLen');return false" style="color:var(--accent)">📝 Из шаблона</a> · <a href="#" onclick="saveTextAsTpl('bcastText');return false" style="color:var(--accent)">💾 В шаблоны</a></div>
+      <div class="field-note" style="margin-top:4px">Разметка: <b>**жирный**</b> __курсив__ ~~зачёркнутый~~ ||спойлер|| `код` [подпись](https://ссылка), строка с «&gt; » — цитата.</div>
       <div class="field-note" style="margin-top:4px">Подстановки — бот заменит на данные получателя у каждого:</div>
       <div class="preset-row" style="margin-top:4px">
         <span class="chip" role="button" tabindex="0" onclick="insTok('bcastText','FIRST_NAME')">Имя</span>
@@ -10941,6 +10947,9 @@ function _editorAuth() {
     if(typeof _botNoteClose==='function') _botNoteClose();
     if(typeof farmScopeChanged==='function') farmScopeChanged(_editorScope);
     if(typeof accProxyScopeChanged==='function') accProxyScopeChanged(_editorScope);
+    globalThis._resetLoginBadge?.();
+    globalThis._resetAccSurvival?.();
+    globalThis._resetAccChPreview?.();
     if(typeof leadDeskScopeChanged==='function') leadDeskScopeChanged(_editorScope);
     if(typeof botSettingsScopeChanged==='function') botSettingsScopeChanged(_editorScope);
     if(typeof channelSettingsScopeChanged==='function') channelSettingsScopeChanged(_editorScope);
@@ -11018,9 +11027,7 @@ async function _apiRaw(path, opts={}) {
   const _checkScope=()=>{ if (_inactive()) throw new Error('Сеанс или форма изменились'); };
   const _hdr = () => {
     _checkScope();
-    return _isForm
-      ? {'Authorization':'Bearer '+TK, ...(opts.headers||{})}
-      : {'Authorization':'Bearer '+TK, 'Content-Type':'application/json', ...(opts.headers||{})};
+    return {'Authorization':'Bearer '+TK, ...(!_isForm&&{'Content-Type':'application/json'}), ...opts.headers};
   };
   // Таймаут по умолчанию рассчитан на ответ API. Загрузка файла живёт минутами,
   // и общий 30-секундный предел рвал бы её на полпути, показывая «сервер не
@@ -11108,6 +11115,7 @@ async function _apiRaw(path, opts={}) {
   if (!r.ok) {
     let msg, _j;
     try { _j=await r.json(); msg=_j.message||_j.error||_j.detail||null; } catch(_){}
+    if (editorScope || editorActive) _checkScope();
     // Пейволл: отказ по подписке — не сухой тост, а экран апгрейда (ценность + 1
     // тап к оформлению). Момент отказа = лучшая точка конверсии.
     if (r.status===403 && _j && (_j.paywall || _j.code==='subscription_required')) {
@@ -11116,11 +11124,10 @@ async function _apiRaw(path, opts={}) {
     }
     // Фильтруем технические сообщения от Telegram/Railway
     const INFRA_ERRORS = ['Application failed to respond','failed to respond','upstream connect error','Bad Gateway','Service Unavailable'];
-    if (msg && INFRA_ERRORS.some(e=>msg.includes(e))) msg = null;
     // Английский текст сервера («Forbidden», «Bad request») владелец не
     // читает, а errRu превращал его в «Что-то пошло не так» — то есть отказ
     // в доступе выглядел как поломка. Без русского текста говорим по коду.
-    if (msg && !/[а-яёА-ЯЁ]/.test(String(msg))) msg = null;
+    if (msg && (INFRA_ERRORS.some(e=>msg.includes(e)) || !/[а-яёА-ЯЁ]/.test(String(msg)))) msg = null;
     if (!msg) msg = _httpRu(r.status);
     // Код Infragram ещё не задан — предложить «Мои входы» (screens/app_contact_groups.js).
     if (r.status===403 && _j && _j.need_pin_setup) throw await pinSetupError(msg);
@@ -11148,8 +11155,7 @@ async function _readRetryDelay(r, err, attempt) {
   if (attempt >= READ_RETRY_MAX) return null;
   const jitter = Math.floor(Math.random() * 300);
   if (err) {
-    const m = String((err && err.message) || '');
-    if (m.indexOf('Сервер не отвечает') === 0) return null;
+    if (String(err.message || '').startsWith('Сервер не отвечает')) return null;
     return READ_RETRY_BASE_MS[attempt] + jitter;
   }
   if (!r) return null;
@@ -12109,6 +12115,7 @@ function goTab(tab) {
 // Пер-модульные описания «что делает» (по названию плитки). Показываются
 // подписью в боковом меню и как tooltip на плитках каталога «Все функции».
 const MODULE_DESCS = {
+  'Конструктор':'Цепочки из модулей: событие → условие → действия',
   'Конструктор сообществ':'Группа-форум по шаблону: темы, правила, участники, биржа и ИИ-менеджер',
   'Ферма отлёжки':'Создание каналов, групп и ботов, отлёжка с ежедневными публикациями и выдача готовых на ваши аккаунты',
   'Поиск по своему':'Один запрос по аккаунтам, ботам, каналам, контактам, рассылкам и операциям',
@@ -12280,6 +12287,8 @@ function push(sid) {
   if (typeof uxSyncTopButton === 'function') uxSyncTopButton(el);
   showTabbar(false);
   _syncBackButton();
+  // «Мои кнопки» экрана (screens/module_panel.js).
+  if (typeof mpOnPush === 'function') mpOnPush(sid);
   tg.HapticFeedback?.impactOccurred('light');
 }
 
@@ -12442,6 +12451,7 @@ const SCREEN_MODULES = {
       {key:'deals',   label:'💼 Сделки',        sid:'s-deals',       open: () => openDeals()},
       {key:'money',   label:'💰 Воронка денег', sid:'s-moneyfunnel', open: () => openMoneyFunnel()},
       {key:'cohorts', label:'📈 Когорты и LTV', sid:'s-cohorts',     open: () => openCohorts()},
+      {key:'autopilot', label:'☀️ Сегодня',    sid:'s-autopilot',   open: () => openAutopilot()},
     ],
   },
   // «Спинтакс» — генератор вариантов текста для шаблонов, а был отдельной
@@ -12936,6 +12946,7 @@ const FD_FIX = {
   all_inactive:  {label:'🚀 Поднять флот',     fn:'reviveFleet()'},
   all_cooldown:  {label:'🚀 Поднять флот',     fn:'reviveFleet()'},
   low_trust:     {label:'🚀 Поднять флот',     fn:'reviveFleet()'},
+  trust_unknown:{label:'Показать аккаунты',fn:"fdBlocked('operable_join')"},
   no_session:    {label:'🚫 Кто без сессии',   fn:"fdBlocked('with_session')"},
   all_dead:      {label:'🚫 Кто мёртв',        fn:"fdBlocked('alive')"},
   transport_fail:{label:'🌐 Прокси',           fn:'openProxies()'},
@@ -12945,8 +12956,8 @@ const FD_FIX = {
 // нет: отсеиваться там не на чем.
 const FD_STEP_TITLE = {
   active:'Выключены', with_session:'Без сессии', alive:'Мёртвые сессии',
-  not_cooldown:'На кулдауне', operable_join:'Доверие ниже порога вступления',
-  operable_invite:'Доверие ниже порога инвайта',
+  not_cooldown:'На кулдауне', operable_join:'Не прошли порог вступления',
+  operable_invite:'Не прошли порог инвайта',
 };
 let _FD_ERRS = [];   // последние ошибки операций — тап открывает операцию
 function pulseActionLabel(a) {
@@ -14379,7 +14390,7 @@ function _opDetControlsHtml(o) {
   const b = [];
   const sched = o.scheduled_for && new Date(o.scheduled_for) > new Date();
   if (lc === 'waiting') {
-    if (sched) b.push(`<button class="btn btn-p" onclick="opDetAct('run_now',${id})" style="flex:1 1 auto">▶ Запустить сейчас</button>`);
+    if (sched) b.push(`<button class="btn btn-p" onclick="opDetAct('run_now',${id},${OPDET_RUN})" style="flex:1 1 auto">▶ Запустить сейчас</button>`);
     b.push(`<button class="btn btn-s" onclick="opDetAct('pause',${id})" style="flex:1 1 auto">⏸ Приостановить</button>`);
     b.push(`<button class="btn btn-r" onclick="opDetAct('cancel',${id})" style="flex:1 1 auto">✕ Отменить</button>`);
   } else if (lc === 'running') {
@@ -14440,7 +14451,7 @@ function _opDetExecutorsHtml(o) {
 let OPDET_STOP = null, OPDET_OK_AT = 0, OPDET_RUN = 0;
 // Экран операции (screens/op_detail_kit.js): вкладка, текущая операция, меню.
 let OPDET_TAB = 'overview', OPDET_TAB_OP = null, OPDET_SCREEN = null, OPDET_MENU = null,
-    _odkSideRows = null, _odkSideAt = 0;
+    OPDET_RUN_SCOPE = null, _odkSideRows = null, _odkSideAt = 0;
 function _opDetailCurrent(run) { return run === OPDET_RUN && STACK.at(-1) === 's-opdetail'; }
 function _opJournalRetained(run, panel) {
   // Requests started from this journal may finish under a child screen.
@@ -14484,7 +14495,7 @@ function _opDetWatch(o) {
       OPDET_OK_AT = Date.now();
       const live = document.getElementById('opdetLive');
       // В узком живом срезе нет типа операции; он есть в открытой карточке.
-      if (live) live.innerHTML = _opDetLiveHtml({...n,id,op_type:o.op_type});
+      _opLivePaint(live,{...n,id,op_type:o.op_type});
       const badge = document.getElementById('opdetBadge');
       if (badge) {
         const [bc,bl] = _opLifeBadge(n);
@@ -14554,7 +14565,7 @@ function _opGeoCountersMount(id,run) {
   details.addEventListener('toggle',mount);
 }
 async function openOpDetail(opId) {
-  const run=++OPDET_RUN;
+  const run=++OPDET_RUN, scope=_editorAuth();
   OPDET_STOP?.();
   clearTimeout(OPLOG_T);
   OPDET_REPORT = '';
@@ -14568,6 +14579,7 @@ async function openOpDetail(opId) {
     if (!_opDetailCurrent(run)) return;
     if (!o || String(o.operation_id ?? o.id) !== String(opId)) { txt('opdetBody',empty('⚙️','Операция не найдена')); return; }
     o.id = String(o.operation_id ?? o.id);
+    OPDET_RUN_SCOPE = {scope,run};
     // Tabs and their badges consume these same journal rows.
     if (o.targets && !_opDetProgressStates(o.targets)) o.targets = {...o.targets, states: null};
     // Заголовок — что это за операция, а не только её номер.
@@ -14588,7 +14600,7 @@ async function openOpDetail(opId) {
     // Исполнители / Параметры / История. Секции те же, что были, — они
     // разложены по вкладкам, а не переписаны.
     if (typeof opDetTabReset === 'function') opDetTabReset(o.id);
-    OPDET_SCREEN = o;
+    (OPDET_SCREEN=o).stopScope=scope;
     const top = (typeof opDetHeadHtml === 'function' ? opDetHeadHtml(o) : '')
       + '<div id="opdetReview" hidden style="padding:8px 16px 0"></div>'
       + `<div id="opdetLive">${_opDetLiveHtml(o)}</div>`;
@@ -14726,6 +14738,7 @@ async function openOpDetail(opId) {
     async function readJournal() {
       const panel = document.getElementById('opdetJournal');
       if (!_opJournalRetained(run, panel)) return;
+      if (o.journal_pruned === true) return _opLogPrune(panel);
       const rev = ++OPLOG_REV;
       const retained = () => _opJournalRetained(run, panel) && rev === OPLOG_REV;
       txt('opdetJournal', '<div class="field-note" role="status">Загружаем журнал…</div>');
@@ -14745,7 +14758,8 @@ async function openOpDetail(opId) {
         return;
       }
       if (!retained()) return;
-      if (logs.logs.length || !logs.journal_pruned && (OPLOG_Q || OPLOG_FILTER || OPLOG_ACC)) {
+      if (logs.journal_pruned === true) return _opLogPrune(panel);
+      if (logs.logs.length || OPLOG_Q || OPLOG_FILTER || OPLOG_ACC) {
         OPLOG_ROWS = logs.logs.slice();
         OPLOG_TOTAL = (logs.total != null) ? logs.total : OPLOG_ROWS.length;
         OPLOG_COUNTS = logs.counts || {};
@@ -14753,14 +14767,15 @@ async function openOpDetail(opId) {
           <div style="padding:0 16px 8px"><input type="text" id="oplogSearch" class="inp" placeholder="🔍 Найти цель или причину" aria-label="Поиск по логу операции" autocomplete="off" value="${esc(OPLOG_Q)}" oninput="onOpLogSearch(this.value)"></div>
           <div id="oplogChips" class="lf-chips"${/^global_presence_(channel|group)$/.test(o.op_type) ? ' data-geo-creation' : ''}></div>
           <div style="padding:0 16px 8px;display:flex;gap:8px;flex-wrap:wrap">
-            <button class="btn btn-s" style="flex:1 1 auto" onclick="exportCSV('/api/miniapp/operation/${o.id}/log.csv')">⬇️ Журнал CSV</button>
-            ${(OPLOG_COUNTS.error||OPLOG_COUNTS.failed||OPLOG_COUNTS.fail)?`<button class="btn btn-s" style="flex:1 1 auto" onclick="exportCSV('/api/miniapp/operation/${o.id}/log.csv?status=error')">⬇️ Только ошибки</button>`:''}
+            <button class="btn btn-s" style="flex:1 1 auto" data-journal-csv="all">⬇️ Журнал CSV</button>
+            ${(OPLOG_COUNTS.error||OPLOG_COUNTS.failed||OPLOG_COUNTS.fail)?`<button class="btn btn-s" style="flex:1 1 auto" data-journal-csv="errors">⬇️ Только ошибки</button>`:''}
           </div>
           <div class="lst" id="oplogList" style="margin:0 16px"></div>
           <div class="lst-more" id="oplogMore"></div>`);
+        _opJournalExports(panel, scope);
         renderOpLog();
       } else {
-        txt('opdetJournal', '<div class="field-note">'+(logs.journal_pruned?'Срок хранения журнала истёк.':o.op_type==='reclassify_channels'
+        txt('opdetJournal', '<div class="field-note">'+(o.op_type==='reclassify_channels'
           ?'По отдельным целям записей нет. Общий итог — во вкладке «Обзор».'
           :'В журнале пока нет записей.')+'</div>');
       }
@@ -20458,8 +20473,10 @@ function renderAudSegChart(segments) {
 <script src="screens/invite.js"></script>
 <script src="screens/contact_invite_link.js"></script>
 <script src="screens/sales_manager.js"></script>
+<script src="screens/sales_autopilot.js"></script>
 <script src="screens/flood_guard.js"></script>
 <script src="screens/resource_farm.js"></script>
+<script src="screens/farm_job_controls.js"></script>
 <script src="screens/eco_overlaps.js"></script>
 <script src="screens/retention.js"></script>
 <script src="screens/editorial.js"></script>
@@ -20523,6 +20540,8 @@ function renderAudSegChart(segments) {
 <script src="screens/persona_peers.js"></script>
 <script src="screens/notifications_feed.js"></script>
 <script src="screens/action_log.js"></script>
+<script src="screens/flows.js"></script>
+<script src="screens/module_panel.js"></script>
 <script src="screens/host_market.js"></script>
 <script src="screens/mp_market.js"></script>
 <script src="screens/net_schemes.js"></script>

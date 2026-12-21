@@ -139,6 +139,10 @@ const SP_FORM = [
   { k: 'followup_delay_min', label: 'Через сколько минут писать', type: 'number', ph: '60' },
   { k: 'followup_message', label: 'Текст дожима', type: 'textarea',
     ph: 'Всё ещё актуально? Помочь с выбором? 🙂' },
+  { k: 'repeat_enabled', label: 'Напоминать о повторном заказе (тем, кто уже покупал)', type: 'bool' },
+  { k: 'repeat_after_days', label: 'Через сколько дней после выполненного заказа', type: 'number', ph: '14' },
+  { k: 'repeat_message', label: 'Текст напоминания ({имя} — имя клиента)', type: 'textarea',
+    ph: 'Здравствуйте, {имя}! Пора повторить заказ? Соберу всё как в прошлый раз.' },
 
   { sec: '🛡 Безопасность' },
   { k: 'rate_limit_per_min', label: 'Лимит сообщений в минуту от клиента (0 = выкл)', type: 'number', ph: '20' },
@@ -341,6 +345,7 @@ async function openPersonaEditor(id) {
     _spCurrent._examples = examples;
     body.innerHTML = _spRenderForm(persona, products);
     _spFillForm(persona);
+    if (persona.id) spLoadReadiness(persona.id);
     // предвыбор бота при создании из карточки бота
     if (!persona.id && _spPreselectBot) {
       const bs = document.getElementById('f_bot_id');
@@ -387,7 +392,18 @@ function _spField(f) {
 }
 
 function _spRenderForm(persona, products) {
+  // «Тайная цена», «Договорённости сам» и профиль клиента — на экране
+  // «Сделки на автопилоте» (screens/sales_autopilot.js), а не в этой форме.
   let h = '';
+  // Быстрый запуск точки (services/sales_setup.py): готовность и короткие пути.
+  if (persona.id) {
+    h += '<div class="sec">🚀 Запуск точки</div><div id="spReady">' +
+      '<div class="spin-wrap"><div class="spin"></div></div></div>' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;margin:6px 0 12px">' +
+      '<button class="btn btn-s" style="flex:1" onclick="spAuto(0)">✨ Заполнить из описания</button>' +
+      '<button class="btn btn-s" style="flex:1" onclick="spPrice(0)">📋 Прайс списком</button>' +
+      '<button class="btn btn-s" style="flex:1" onclick="spCopy(0)">📑 Копия точки</button></div>';
+  }
   // Пресеты — быстрый старт: заполняют поля под типовой бизнес.
   h += '<div class="sec">🎨 Быстрый старт (пресет)</div>';
   const presetBtns = Object.keys(SP_PRESETS).map(k =>
@@ -1126,8 +1142,8 @@ async function spOrders(pid, keep) {
       body.innerHTML = '<div style="text-align:center;color:var(--hint);padding:30px">Заказов пока нет</div>';
       return;
     }
-    const st = { new: '🆕 новый', confirmed: '✅ подтверждён', handoff: '🆘 оператору',
-                 cancelled: '❌ отменён', done: '📦 выполнен' };
+    const st = { new: '🆕 собираем данные', confirmed: '✅ подтверждён', handoff: '🆘 оператору',
+                 shipping: '🚚 в пути', cancelled: '❌ отменён', done: '📦 выполнен' };
     _spOrdersCache = orders;
     // Итог в заголовке — чтобы число было видно ДО прокрутки; «показано N из M»
     // говорит сама кнопка «Показать ещё» внизу списка.
@@ -1152,6 +1168,9 @@ async function spOrders(pid, keep) {
         '<div class="row-name">#' + o.id + ' · ' + who + '</div>' +
         '<div class="row-val">' + (st[o.status] || esc(o.status)) + ' · ' + total + phone + '</div>' +
         itemsLine +
+        ((contact && (contact.name || contact.address))
+          ? '<div class="row-val">' + esc([contact.name, contact.address].filter(Boolean).join(' · ')) + '</div>'
+          : '') +
         '</div></div>';
     }).join('') + moreBtn(orders.length, SP_ORD_TOTAL, 'spOrdersMore()');
   } catch (e) {
@@ -1294,5 +1313,178 @@ async function spAiRate(id, rating) {
     _spAiRender();
   } catch (e) {
     toast(errRu(e, 'Оценка не сохранилась'));
+  }
+}
+
+
+// ── Быстрый запуск точки ────────────────────────────────────────────────────────
+// Готовность, прайс списком, «О бизнесе» из описания и копия точки
+// (бэкенд — services/sales_setup.py, маршруты — services/mini_app_sales_setup.py).
+async function spLoadReadiness(pid) {
+  const box = document.getElementById('spReady');
+  if (!box) return;
+  try {
+    const d = await api('/api/miniapp/sales/persona/' + pid + '/readiness');
+    box.innerHTML = (d.items || []).map(i =>
+      '<div class="row"><div class="row-ico">' + (i.ok === true ? '✅' : i.ok === false ? '⚠️' : '💡') + '</div>' +
+      '<div class="row-body"><div class="row-val">' + esc(i.text) + '</div></div></div>'
+    ).join('') + (d.ready
+      ? '<div style="font-size:var(--fs-sm);color:var(--hint);padding:4px 2px">Точка готова принимать клиентов.</div>'
+      : '');
+  } catch (e) {
+    box.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint)">' +
+      esc(errRu(e, 'Не удалось проверить готовность')) + '</div>';
+  }
+}
+
+async function spPrice(step) {
+  const money = (c, cur) => ((c || 0) / 100).toFixed(2) + ' ' + esc(cur || 'USD');
+  if (step === 1) {
+    const pid = _spCurrent && _spCurrent.id;
+    const out = document.getElementById('spPriceOut');
+    const text = (document.getElementById('spPriceText').value || '').trim();
+    if (!text) { toast('Вставьте прайс'); return; }
+    out.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+    try {
+      const d = await api('/api/miniapp/sales/persona/' + pid + '/price/preview',
+        { method: 'POST', body: JSON.stringify({ text: text }) });
+      const df = d.diff || {}, cur = d.currency;
+      if (!d.rows) {
+        out.innerHTML = '<div style="color:var(--hint)">Не нашёл ни одной строки «название — цена».</div>';
+        return;
+      }
+      let h = '<div class="row-val">Новых: ' + (df.new || []).length + ' · новая цена: ' +
+        (df.changed || []).length + ' · без изменений: ' + (df.same || 0) + '</div>';
+      h += (df.new || []).slice(0, 30).map(r =>
+        '<div class="row-val">➕ ' + esc(r.name) + ' — ' + money(r.price_cents, cur) + '</div>').join('');
+      h += (df.changed || []).slice(0, 30).map(c =>
+        '<div class="row-val">✏️ ' + esc(c.name) + ': ' + money(c.old, cur) + ' → ' +
+        money(c.new, cur) + '</div>').join('');
+      if ((df.missing || []).length) {
+        h += '<label style="display:flex;gap:8px;align-items:center;margin:8px 0">' +
+          '<input type="checkbox" id="spPriceHide"> Скрыть товары, которых нет в списке (' +
+          df.missing.length + '): ' + esc(df.missing.slice(0, 5).map(m => m.name).join(', ')) +
+          (df.missing.length > 5 ? '…' : '') + '</label>';
+      }
+      if ((d.skipped || []).length) {
+        h += '<div style="font-size:var(--fs-sm);color:var(--hint)">Не понял строк: ' +
+          d.skipped.length + ' (например: ' + esc(d.skipped[0]) + ')</div>';
+      }
+      h += '<button class="btn btn-p" style="width:100%;margin-top:8px" onclick="spPrice(2)">Применить</button>';
+      out.innerHTML = h;
+    } catch (e) { out.innerHTML = errHtml(errRu(e, 'Ошибка'), 'spPrice(1)'); }
+  }
+  else if (step === 2) {
+    const pid = _spCurrent && _spCurrent.id;
+    const text = (document.getElementById('spPriceText').value || '').trim();
+    const hide = !!(document.getElementById('spPriceHide') || {}).checked;
+    try {
+      const d = await api('/api/miniapp/sales/persona/' + pid + '/price/apply',
+        { method: 'POST', body: JSON.stringify({ text: text, hide_missing: hide }) });
+      toast('Прайс обновлён: новых ' + d.added + ', новая цена у ' + d.updated +
+        (d.hidden ? ', скрыто ' + d.hidden : ''));
+      back();
+      openPersonaEditor(pid);
+    } catch (e) { toast(errRu(e, 'Ошибка')); }
+  }
+  else {
+    const pid = _spCurrent && _spCurrent.id;
+    if (!pid) return;
+    _spScreen('s-salesprice', '📋 Прайс списком', '');
+    push('s-salesprice');
+    document.getElementById('s-salesprice-body').innerHTML =
+      '<div style="font-size:var(--fs-sm);color:var(--hint);padding:0 2px 8px">' +
+      'Вставьте прайс: по строке на товар, «Название — цена», или строки таблицы ' +
+      '(Название;Цена;Ед.). Сначала покажу, что изменится.</div>' +
+      '<textarea id="spPriceText" class="inp" rows="10" style="width:100%" ' +
+      'placeholder="Пицца Маргарита — 450&#10;Кофе латте — 180"></textarea>' +
+      '<button class="btn btn-p" style="width:100%;margin-top:8px" onclick="spPrice(1)">Проверить</button>' +
+      '<div id="spPriceOut" style="margin-top:10px"></div>';
+  }
+}
+async function spAuto(step) {
+  if (step === 1) {
+    const labels = { company_name: 'Название', company_about: 'О компании',
+      product_knowledge: 'Что продаём', pricing_policy: 'Цены и скидки',
+      order_rules: 'Заказ и доставка', greeting: 'Приветствие', work_start: 'Начало работы',
+      work_end: 'Конец работы', work_days: 'Рабочие дни' };
+    const pid = _spCurrent && _spCurrent.id;
+    const out = document.getElementById('spAutoOut');
+    const text = (document.getElementById('spAutoText').value || '').trim();
+    out.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+    try {
+      const d = await api('/api/miniapp/sales/persona/' + pid + '/autofill',
+        { method: 'POST', body: JSON.stringify({ text: text }) });
+      _spCurrent._autofill = { fields: d.fields || {}, faq: d.faq || [] };
+      const keys = Object.keys(_spCurrent._autofill.fields);
+      if (!keys.length && !_spCurrent._autofill.faq.length) {
+        out.innerHTML = '<div style="color:var(--hint)">ИИ ничего не нашёл в описании. Добавьте подробностей.</div>';
+        return;
+      }
+      out.innerHTML = keys.map(k =>
+        '<div class="row"><div class="row-body"><div class="row-name">' + esc(labels[k] || k) +
+        '</div><div class="row-val">' + esc(_spCurrent._autofill.fields[k]) + '</div></div></div>').join('') +
+        _spCurrent._autofill.faq.map(f =>
+          '<div class="row"><div class="row-body"><div class="row-name">❓ ' + esc(f.q) +
+          '</div><div class="row-val">' + esc(f.a) + '</div></div></div>').join('') +
+        '<button class="btn btn-p" style="width:100%;margin-top:8px" onclick="spAuto(2)">Применить</button>';
+    } catch (e) { out.innerHTML = errHtml(errRu(e, 'Ошибка'), 'spAuto(1)'); }
+  }
+  else if (step === 2) {
+    const pid = _spCurrent && _spCurrent.id;
+    if (!_spCurrent._autofill) return;
+    try {
+      const d = await api('/api/miniapp/sales/persona/' + pid + '/autofill/apply',
+        { method: 'POST', body: JSON.stringify(_spCurrent._autofill) });
+      toast('Заполнено полей: ' + d.fields + ', вопросов в базе: ' + d.faq);
+      back();
+      openPersonaEditor(pid);
+    } catch (e) { toast(errRu(e, 'Ошибка')); }
+  }
+  else {
+    const pid = _spCurrent && _spCurrent.id;
+    if (!pid) return;
+    _spCurrent._autofill = null;
+    _spScreen('s-salesauto', '✨ О бизнесе своими словами', '');
+    push('s-salesauto');
+    document.getElementById('s-salesauto-body').innerHTML =
+      '<div style="font-size:var(--fs-sm);color:var(--hint);padding:0 2px 8px">' +
+      'Опишите, что продаёте, кому, где, часы работы, доставку и оплату. ИИ разложит ' +
+      'это по полям и частым вопросам — вы увидите результат и решите, применять ли.</div>' +
+      '<textarea id="spAutoText" class="inp" rows="8" style="width:100%"></textarea>' +
+      '<button class="btn btn-p" style="width:100%;margin-top:8px" onclick="spAuto(1)">Разобрать</button>' +
+      '<div id="spAutoOut" style="margin-top:10px"></div>';
+  }
+}
+async function spCopy(step) {
+  if (step === 1) {
+    const pid = _spCurrent && _spCurrent.id;
+    const name = (document.getElementById('spCloneName').value || '').trim();
+    const bot = document.getElementById('spCloneBot').value || null;
+    if (!name) { toast('Назовите новую точку'); return; }
+    try {
+      const d = await api('/api/miniapp/sales/persona/' + pid + '/clone',
+        { method: 'POST', body: JSON.stringify({ name: name, bot_id: bot }) });
+      toast('Копия готова');
+      back();
+      openPersonaEditor(d.persona.id);
+    } catch (e) { toast(errRu(e, 'Ошибка')); }
+  }
+  else {
+    const p = _spCurrent;
+    if (!p || !p.id) return;
+    _spScreen('s-salesclone', '📑 Копия точки', '');
+    push('s-salesclone');
+    const opts = '<option value="">Без бота (назначу потом)</option>' + (_spBots || []).map(b =>
+      '<option value="' + esc(String(b.bot_id)) + '">@' + esc(b.username || String(b.bot_id)) +
+      '</option>').join('');
+    document.getElementById('s-salesclone-body').innerHTML =
+      '<div style="font-size:var(--fs-sm);color:var(--hint);padding:0 2px 8px">' +
+      'Скопирую настройки, прайс, базу знаний, примеры, доставку и промокоды. ' +
+      'Потом поменяйте то, что у новой точки своё: прайс, адрес, часы.</div>' +
+      '<input type="text" id="spCloneName" class="inp" style="width:100%;margin-bottom:8px" ' +
+      'placeholder="Название новой точки" value="' + esc((p.name || '') + ' (копия)') + '">' +
+      '<select id="spCloneBot" class="inp" style="width:100%;margin-bottom:8px">' + opts + '</select>' +
+      '<button class="btn btn-p" style="width:100%" onclick="spCopy(1)">Создать копию</button>';
   }
 }

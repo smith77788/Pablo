@@ -39,6 +39,17 @@ KIND_HEAD = {
     "message": "💬 Клиент пишет (диалог у вас)",
     "order": "🛒 Новый заказ",
     "remind": "⏰ Клиент ждёт ответа",
+    "pact": "🤝 Клиент подтвердил договорённость",
+    "blind": "🤝 Тайная цена: клиент согласен",
+    "stuck": "⏳ Заказ ждёт отправки",
+}
+
+
+# Почему продавец сам передал клиента: ИИ не ответил (services/ai_watch).
+AI_DOWN_NOTE = {
+    "ai_error": "⚠️ ИИ сейчас не отвечает, поэтому бот передал клиента вам.",
+    "ai_limit": "⚠️ Лимит ИИ по тарифу на сегодня исчерпан, поэтому бот передал "
+                "клиента вам.",
 }
 
 
@@ -80,18 +91,28 @@ def build_text(kind: str, *, client: str, bot: str, chat_id: int, text: str = ""
         # Паспорт клиента из CRM (services/crm_passport) — уже экранирован.
         lines += ["", passport]
     lines += ["", "<i>← Ответьте на это сообщение, и ответ уйдёт клиенту от имени бота</i>"]
-    if kind in ("handoff", "message", "remind"):
+    if kind in ("handoff", "message", "remind", "blind"):
         lines.append("<i>Бот молчит, пока диалог у вас. Вернуть его боту — кнопкой ниже "
                      f"или он вернётся сам через {AUTO_RETURN_HOURS} ч тишины</i>")
     return "\n".join(lines)
 
 
-def markup(bot_id: int, chat_id: int, kind: str) -> dict:
-    """Кнопки уведомления: «В сделку» и, пока диалог у человека, «Вернуть боту»."""
-    from bot.callbacks import DealMsgCb, SalesDeskCb
+def order_buttons(order_id: int) -> list[dict]:
+    """Ряд кнопок статуса заказа: клиент узнаёт о смене от бота. ЧИСТАЯ."""
+    from bot.callbacks import SalesOrderCb
+    return [{"text": t, "callback_data": SalesOrderCb(action="st", o=int(order_id),
+                                                      s=st).pack()}
+            for st, t in (("shipping", "🚚 В пути"), ("done", "✅ Выполнен"),
+                          ("cancelled", "✖️ Отменить"))]
+
+
+def markup(bot_id: int, chat_id: int, kind: str, order_id: int | None = None) -> dict:
+    """Кнопки уведомления: «В сделку» и, пока диалог у человека, «Вернуть боту».
+    У заказа — ещё ряд статусов."""
+    from bot.callbacks import DealMsgCb, SalesDeskCb, SalesOrderCb
     row = [{"text": "🗂 В сделку",
             "callback_data": DealMsgCb(action="add", b=int(bot_id), u=int(chat_id)).pack()}]
-    if kind in ("handoff", "message", "remind"):
+    if kind in ("handoff", "message", "remind", "blind"):
         row.append({"text": "↩️ Вернуть боту",
                     "callback_data": SalesDeskCb(action="ret", b=int(bot_id),
                                                  u=int(chat_id)).pack()})
@@ -99,7 +120,12 @@ def markup(bot_id: int, chat_id: int, kind: str) -> dict:
         row.append({"text": "🙋 Взять диалог",
                     "callback_data": SalesDeskCb(action="take", b=int(bot_id),
                                                  u=int(chat_id)).pack()})
-    return {"inline_keyboard": [row]}
+    rows = [row]
+    if kind in ("order", "stuck") and order_id:
+        rows.append(order_buttons(order_id))
+        # Счёт файлом (services/crm_invoice): готовит CRM, отправляет человек.
+        rows.append([{"text": "📄 Счёт", "callback_data": SalesOrderCb(action="inv", o=int(order_id)).pack()}])
+    return {"inline_keyboard": rows}
 
 
 # ── Доставка ─────────────────────────────────────────────────────────────────
@@ -112,43 +138,55 @@ def _main_token() -> str | None:
         return None
 
 
-async def notify_owner(pool, http, *, owner_id: int, bot_id: int, chat_id: int,
+async def notify_staff(pool, http, *, owner_id: int, bot_id: int, chat_id: int,
                        kind: str, from_user: dict | None = None, text: str = "",
                        summary: str = "", bot_row: dict | None = None,
-                       passport: str = "") -> bool:
-    """Уведомление владельцу в главного бота + запись в релей.
+                       assigned_user_id: int | None = None,
+                       order_id: int | None = None,
+                       passport: str = "") -> int:
+    """Уведомление людям в главного бота + запись в релей. Возвращает, скольким дошло.
 
-    Запись в релей (relay_sessions/relay_messages с id отправленного
-    сообщения) даёт ответ «ответом на сообщение» — он уйдёт клиенту — и
-    показывает переписку в едином инбоксе. Fail-soft: сбой не роняет поллер."""
+    Получатели — команда на смене с подходящей ролью, иначе владелец
+    (services/sales_team.recipients). Запись в релей с получателем даёт ответ
+    «ответом на сообщение»: он уйдёт клиенту. Fail-soft: сбой не роняет поллер."""
     from database import db
-    from services import bot_api
+    from database.repos import relay as relay_repo
+    from services import bot_api, sales_team
     token = _main_token()
     if not (token and owner_id and chat_id):
-        return False
+        return 0
     u = from_user or {}
     body = build_text(kind, client=who(u, chat_id), bot=bot_label(bot_row, bot_id),
                       chat_id=chat_id, text=text, summary=summary, passport=passport)
-    try:
-        data = await bot_api._call(http, token, "sendMessage", chat_id=int(owner_id),
-                                   text=body, parse_mode="HTML",
-                                   reply_markup=markup(bot_id, chat_id, kind))
-    except Exception:
-        log.warning("sales_desk: уведомление владельцу не отправлено owner=%s", owner_id)
-        return False
-    if not (data or {}).get("ok"):
-        log.info("sales_desk: Telegram не принял уведомление owner=%s: %s",
-                 owner_id, (data or {}).get("description"))
-        return False
-    msg_id = ((data.get("result") or {}).get("message_id"))
-    try:
-        sid = await db.get_or_create_relay_session(
-            pool, int(bot_id), int(chat_id), u.get("username"), u.get("first_name"))
-        await db.save_relay_message(pool, sid, "in", text or summary or KIND_HEAD.get(kind, ""),
-                                    int(msg_id) if msg_id else None)
-    except Exception:
-        log.warning("sales_desk: релей не записан bot=%s chat=%s", bot_id, chat_id)
-    return True
+    people = await sales_team.recipients(pool, int(owner_id), kind,
+                                         assigned_user_id=assigned_user_id)
+    sid = None
+    delivered = 0
+    for person in people:
+        try:
+            data = await bot_api._call(http, token, "sendMessage", chat_id=int(person),
+                                       text=body, parse_mode="HTML",
+                                       reply_markup=markup(bot_id, chat_id, kind,
+                                                           order_id))
+        except Exception:
+            log.warning("sales_desk: уведомление не отправлено person=%s", person)
+            continue
+        if not (data or {}).get("ok"):
+            log.info("sales_desk: Telegram не принял уведомление person=%s: %s",
+                     person, (data or {}).get("description"))
+            continue
+        delivered += 1
+        msg_id = ((data.get("result") or {}).get("message_id"))
+        try:
+            if sid is None:
+                sid = await db.get_or_create_relay_session(
+                    pool, int(bot_id), int(chat_id), u.get("username"), u.get("first_name"))
+            await relay_repo.save_forwarded(
+                pool, sid, text or summary or KIND_HEAD.get(kind, ""),
+                int(msg_id) if msg_id else None, int(person))
+        except Exception:
+            log.warning("sales_desk: релей не записан bot=%s chat=%s", bot_id, chat_id)
+    return delivered
 
 
 async def after_persona_turn(pool, http, res: dict, *, owner_id: int, bot_id: int,
@@ -163,20 +201,25 @@ async def after_persona_turn(pool, http, res: dict, *, owner_id: int, bot_id: in
     try:
         if res.get("silent"):
             if res.get("forward_to_staff"):
-                await notify_owner(pool, http, owner_id=owner_id, bot_id=bot_id,
+                assigned = await pool.fetchval(
+                    "SELECT assigned_user_id FROM bot_sales_dialogs "
+                    "WHERE bot_id=$1 AND customer_chat_id=$2", int(bot_id), int(chat_id))
+                await notify_staff(pool, http, owner_id=owner_id, bot_id=bot_id,
                                    chat_id=chat_id, kind="message", from_user=from_user,
-                                   text=text, bot_row=bot_row)
+                                   text=text, bot_row=bot_row, assigned_user_id=assigned)
             return
         if res.get("handoff"):
             from services import crm_passport
-            await notify_owner(pool, http, owner_id=owner_id, bot_id=bot_id,
+            await notify_staff(pool, http, owner_id=owner_id, bot_id=bot_id,
                                chat_id=chat_id, kind="handoff", from_user=from_user,
                                text=text, bot_row=bot_row,
+                               summary=AI_DOWN_NOTE.get(res.get("handoff_by") or "", ""),
                                passport=await crm_passport.for_handoff(pool, owner_id, chat_id) or "")
         if res.get("order_confirmed") and res.get("order_id"):
-            await notify_owner(pool, http, owner_id=owner_id, bot_id=bot_id,
+            await notify_staff(pool, http, owner_id=owner_id, bot_id=bot_id,
                                chat_id=chat_id, kind="order", from_user=from_user,
-                               summary=res.get("order_summary") or "", bot_row=bot_row)
+                               summary=res.get("order_summary") or "", bot_row=bot_row,
+                               order_id=int(res["order_id"]))
             await order_to_crm(pool, owner_id, int(res["order_id"]))
     except Exception:
         log.warning("sales_desk: ход продавца не дошёл до людей bot=%s", bot_id,
@@ -195,35 +238,54 @@ async def mark_handed_off(pool, bot_id: int, chat_id: int) -> None:
         int(bot_id), int(chat_id))
 
 
-async def return_to_bot(pool, owner_id: int, bot_id: int, chat_id: int) -> bool:
-    """Вернуть диалог продавцу. Только свой бот; True, если диалог был у человека."""
+# Действовать с диалогом может владелец бота или человек из его команды.
+_CAN_ACT = ("(mb.added_by=$1 OR EXISTS (SELECT 1 FROM sales_team t "
+            "WHERE t.owner_id=mb.added_by AND t.user_id=$1))")
+
+
+async def can_act(pool, actor_id: int, bot_id: int) -> bool:
+    """Владелец бота или человек из его команды продаж."""
+    return bool(await pool.fetchval(
+        "SELECT 1 FROM managed_bots mb WHERE mb.bot_id=$2 AND " + _CAN_ACT,
+        int(actor_id), int(bot_id)))
+
+
+async def return_to_bot(pool, actor_id: int, bot_id: int, chat_id: int) -> bool:
+    """Вернуть диалог продавцу. Владелец или его команда; True, если диалог был у человека."""
     row = await pool.fetchrow(
         "UPDATE bot_sales_dialogs d SET handed_off=FALSE, handed_off_at=NULL, "
-        "handoff_reminded_at=NULL, stage='consult' "
-        "FROM managed_bots mb WHERE mb.bot_id=d.bot_id AND mb.added_by=$1 "
+        "handoff_reminded_at=NULL, assigned_user_id=NULL, stage='consult' "
+        "FROM managed_bots mb WHERE mb.bot_id=d.bot_id AND " + _CAN_ACT + " "
         "AND d.bot_id=$2 AND d.customer_chat_id=$3 AND d.handed_off RETURNING d.id",
-        int(owner_id), int(bot_id), int(chat_id))
+        int(actor_id), int(bot_id), int(chat_id))
     return row is not None
 
 
-async def take_dialog(pool, owner_id: int, bot_id: int, chat_id: int) -> bool:
-    """Человек забирает диалог себе: бот замолкает. Только свой бот."""
+async def take_dialog(pool, actor_id: int, bot_id: int, chat_id: int) -> bool:
+    """Человек забирает диалог себе: бот замолкает, дальше сообщения — ему."""
     row = await pool.fetchrow(
         "UPDATE bot_sales_dialogs d SET handed_off=TRUE, "
         "handed_off_at=COALESCE(d.handed_off_at, now()), "
         "handoff_reminded_at=COALESCE(d.handoff_reminded_at, now()), last_at=now(), "
-        "stage='handoff' FROM managed_bots mb WHERE mb.bot_id=d.bot_id AND mb.added_by=$1 "
+        "assigned_user_id=$1, stage='handoff' "
+        "FROM managed_bots mb WHERE mb.bot_id=d.bot_id AND " + _CAN_ACT + " "
         "AND d.bot_id=$2 AND d.customer_chat_id=$3 RETURNING d.id",
-        int(owner_id), int(bot_id), int(chat_id))
+        int(actor_id), int(bot_id), int(chat_id))
     return row is not None
 
 
-async def on_staff_reply(pool, bot_id: int, chat_id: int, text: str) -> None:
+async def on_staff_reply(pool, bot_id: int, chat_id: int, text: str,
+                         replier_id: int | None = None) -> None:
     """Человек ответил клиенту через релей.
 
     Ответ человека означает, что диалог у него: бот не должен говорить поверх.
     Реплика ложится в историю диалога, чтобы после возврата бот знал, о чём
-    договорились. Напоминание больше не нужно. Fail-soft."""
+    договорились. Напоминание больше не нужно. Fail-soft.
+
+    Ответ человека на вопрос клиента — кандидат в базу знаний продавца
+    (services/sales_curator): в следующий раз бот ответит сам."""
+    from services import sales_curator
+    await sales_curator.from_staff_reply(pool, bot_id, chat_id, text)
     try:
         row = await pool.fetchrow(
             "SELECT id, history FROM bot_sales_dialogs WHERE bot_id=$1 AND customer_chat_id=$2",
@@ -240,8 +302,9 @@ async def on_staff_reply(pool, bot_id: int, chat_id: int, text: str) -> None:
             "UPDATE bot_sales_dialogs SET history=$2::jsonb, handed_off=TRUE, "
             "handed_off_at=COALESCE(handed_off_at, now()), "
             "handoff_reminded_at=COALESCE(handoff_reminded_at, now()), "
+            "assigned_user_id=COALESCE(assigned_user_id, $3), "
             "stage='handoff', last_at=now() WHERE id=$1",
-            row["id"], json.dumps(hist))
+            row["id"], json.dumps(hist), int(replier_id) if replier_id else None)
     except Exception:
         log.warning("sales_desk: ответ человека не записан в диалог bot=%s", bot_id)
 
@@ -250,6 +313,7 @@ async def due_reminders(pool, *, minutes: int = REMIND_MINUTES, limit: int = 100
     """Переданные диалоги, где за `minutes` никто не ответил и напоминания не было."""
     rows = await pool.fetch(
         """SELECT d.id, d.bot_id, d.customer_chat_id, d.owner_id, d.history,
+                  d.assigned_user_id,
                   mb.username, mb.first_name
              FROM bot_sales_dialogs d
              JOIN managed_bots mb ON mb.bot_id = d.bot_id
@@ -269,7 +333,7 @@ async def auto_return_stale(pool, *, hours: int = AUTO_RETURN_HOURS) -> int:
     """Диалоги у человека, где `hours` тишины (ни клиент, ни человек) → боту."""
     res = await pool.execute(
         "UPDATE bot_sales_dialogs SET handed_off=FALSE, handed_off_at=NULL, "
-        "handoff_reminded_at=NULL, stage='consult' "
+        "handoff_reminded_at=NULL, assigned_user_id=NULL, stage='consult' "
         "WHERE handed_off AND last_at < now() - ($1 * INTERVAL '1 hour')", int(hours))
     try:
         return int(str(res).split()[-1])
@@ -292,18 +356,37 @@ def last_customer_text(history) -> str:
 
 
 async def run_sweep(pool, http) -> dict:
-    """Один проход: напоминания владельцу и возврат затихших диалогов боту."""
+    """Один проход: напоминания людям и возврат затихших диалогов боту."""
     out = {"reminded": 0, "returned": 0}
     for d in await due_reminders(pool):
-        ok = await notify_owner(pool, http, owner_id=d["owner_id"], bot_id=d["bot_id"],
+        ok = await notify_staff(pool, http, owner_id=d["owner_id"], bot_id=d["bot_id"],
                                 chat_id=d["customer_chat_id"], kind="remind",
                                 text=last_customer_text(d.get("history")),
                                 bot_row={"username": d.get("username"),
-                                         "first_name": d.get("first_name")})
+                                         "first_name": d.get("first_name")},
+                                assigned_user_id=d.get("assigned_user_id"))
         # Помечаем и при неудаче: иначе каждые 5 минут — новая попытка и шум.
         await mark_reminded(pool, d["id"])
         out["reminded"] += 1 if ok else 0
     out["returned"] = await auto_return_stale(pool)
+    try:
+        from services import ai_watch
+        out["ai_watch"] = await ai_watch.sweep(pool, http)
+    except Exception:
+        log.warning("sales_desk: сторож ИИ не отработал", exc_info=True)
+    try:
+        from services import sales_orders, sales_qc
+        out["stuck"] = await sales_orders.remind_stuck(pool, http)
+        out["qc"] = await sales_qc.sweep(pool, http)
+        from services import sales_repeat
+        out["repeat"] = await sales_repeat.sweep(pool, http)
+    except Exception:
+        log.warning("sales_desk: заказы и Контролёр качества не отработали", exc_info=True)
+    try:
+        from services import sales_curator
+        out["curator"] = await sales_curator.notify_owners(pool, http)
+    except Exception:
+        log.warning("sales_desk: сводка Куратора знаний не отправлена", exc_info=True)
     return out
 
 

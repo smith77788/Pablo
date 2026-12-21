@@ -24,9 +24,16 @@ def setup_routes(app: web.Application, pool) -> None:
     from services import bot_sales_persona as _bsp
     from services import provider_marketplace as _mp
     from services.mini_app_api import (
-        _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit, _list_offset,
+        _INTERNAL_ERROR, _err, _get_uid, _is_admin, _json_resp, _list_limit, _list_offset,
         int_field, log,
     )
+
+    def _with_platform(uid, out):
+        """Администратору платформы — ещё и общие рубильники (больше нигде их нет)."""
+        if out is not None and _is_admin(uid):
+            from services import platform_switches
+            out["platform"] = platform_switches.view()
+        return out
 
     async def _sp_owned(uid, pid):
         p = await _bsp.get_persona(pool, pid)
@@ -424,9 +431,19 @@ def setup_routes(app: web.Application, pool) -> None:
             d = await request.json()
         except Exception:
             return _err("Неверный запрос", 400)
+        if not isinstance(d, dict):
+            return _err("Неверный запрос", 400)
+        before = await pool.fetchval(
+            "SELECT status FROM bot_sales_orders WHERE id=$1 AND owner_id=$2", oid, uid)
         r = await _bsp.update_order(pool, oid, uid, **d)
         if not r:
             return _err("Не найдено", 404)
+        # Новый статус (в пути, выполнен, отменён) клиент узнаёт от бота.
+        from services import sales_orders
+        if r.get("status") != before and r.get("status") in sales_orders.STAFF_STATUSES:
+            import aiohttp as _aio
+            async with _aio.ClientSession() as _http:
+                r["customer_notified"] = await sales_orders.notify_customer(pool, _http, r)
         return _json_resp({"ok": True, "order": r})
 
     # ── Качество ответов ИИ: журнал, оценка владельца, сводка и расход ──────
@@ -496,6 +513,107 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/sales/ai-journal/{rid}/rate", ai_journal_rate)
     app.router.add_get("/api/miniapp/sales/ai-quality", ai_quality)
     app.router.add_get("/api/miniapp/sales/ai-usage", ai_usage)
+    async def autopilot_get(request):
+        """«Сделки на автопилоте»: переключатели, цифры, адрес представителя."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import sales_autopilot
+        return _json_resp(_with_platform(uid, await sales_autopilot.state(pool, uid)))
+
+    async def autopilot_set(request):
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import sales_autopilot
+        try:
+            d = await request.json()
+        except Exception:
+            return _err("Неверный запрос", 400)
+        try:
+            return _json_resp(_with_platform(uid, await sales_autopilot.set_switch(
+                pool, uid, str((d or {}).get("key") or ""), bool((d or {}).get("on")))))
+        except ValueError as e:
+            return _err(str(e), 400)
+
+    async def platform_switch(request):
+        """Общий рубильник функции, которая пишет клиентам. Только админ платформы."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services.mini_app_api import deny_admin
+        if not _is_admin(uid):
+            return await deny_admin(pool, request, uid, "platform_switches")
+        from services import platform_switches
+        try:
+            d = await request.json()
+        except Exception:
+            return _err("Неверный запрос", 400)
+        try:
+            return _json_resp({"platform": await platform_switches.set_switch(
+                pool, str((d or {}).get("key") or ""), bool((d or {}).get("on")), uid)})
+        except ValueError as e:
+            return _err(str(e), 400)
+
+    async def agent_create(request):
+        """Адрес представителя из мини-аппа: имя, чем занимаетесь, что можно, согласие."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import sales_autopilot
+        try:
+            d = await request.json()
+        except Exception:
+            return _err("Неверный запрос", 400)
+        d = d or {}
+        try:
+            return _json_resp({"addresses": await sales_autopilot.create_agent(
+                pool, uid, name=str(d.get("name") or ""), about=str(d.get("about") or ""),
+                preset=str(d.get("preset") or "collect"),
+                purposes=[str(p) for p in (d.get("purposes") or [])][:8])})
+        except ValueError as e:
+            return _err(str(e), 400)
+
+    async def agent_pause(request):
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import sales_autopilot
+        from services.mini_app_api import int_field
+        try:
+            d = await request.json()
+        except Exception:
+            return _err("Неверный запрос", 400)
+        try:
+            aid = int_field(request.match_info["aid"], "Адрес", min_val=1)
+            return _json_resp({"addresses": await sales_autopilot.pause_agent(
+                pool, uid, aid, bool((d or {}).get("paused")))})
+        except ValueError as e:
+            return _err(str(e), 400)
+
+    async def agent_host_add(request):
+        """Администратор: сделать своего бота хозяином адресов (как /agent_hosts)."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import sales_autopilot
+        from services.mini_app_api import int_field
+        try:
+            d = await request.json()
+        except Exception:
+            return _err("Неверный запрос", 400)
+        try:
+            bot_id = int_field((d or {}).get("bot_id"), "Бот", min_val=1)
+            return _json_resp({"agent_hosts": await sales_autopilot.make_host(pool, uid, bot_id)})
+        except ValueError as e:
+            return _err(str(e), 400)
+
+    app.router.add_post("/api/miniapp/sales/agent-hosts", agent_host_add)
+    app.router.add_post("/api/miniapp/sales/agent-address", agent_create)
+    app.router.add_post("/api/miniapp/sales/agent-address/{aid}/pause", agent_pause)
+    app.router.add_get("/api/miniapp/sales/autopilot", autopilot_get)
+    app.router.add_post("/api/miniapp/sales/autopilot", autopilot_set)
+    app.router.add_post("/api/miniapp/sales/platform-switch", platform_switch)
     app.router.add_get("/api/miniapp/sales/personas", sp_list)
     app.router.add_post("/api/miniapp/sales/persona", sp_create)
     app.router.add_get("/api/miniapp/sales/persona/{pid}", sp_detail)
@@ -520,3 +638,6 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_delete("/api/miniapp/sales/promo/{prid}", sp_promo_delete)
     app.router.add_get("/api/miniapp/sales/orders", sp_orders)
     app.router.add_patch("/api/miniapp/sales/order/{oid}", sp_order_update)
+    # Быстрый запуск точки: прайс списком, копия точки, готовность, «О бизнесе».
+    from services import mini_app_sales_setup
+    mini_app_sales_setup.setup_routes(app, pool)

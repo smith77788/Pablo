@@ -118,6 +118,8 @@ assert.equal(home.style.display, '', 'новое непрочитанное — 
 def test_owner_logins_line_shows_only_when_there_is_something_to_say():
     _node(r"""
 const box = nodes['accOwnerSessions'] = el('accOwnerSessions');
+box.isConnected = true;
+const scope = {proof:'fixture'}; ctx.TK = 'fixture'; ctx._deviceProof = 'fixture'; ctx._editorAuth = () => scope;
 let answer;
 ctx.api = async () => { if (answer instanceof Error) throw answer; return answer; };
 (async () => {

@@ -73,7 +73,8 @@ try {
     const open = async (kind, id) => {
       const summary = page.locator('#acd-body summary').filter({ hasText: 'Настройки аккаунта' });
       if (!(await summary.evaluate(el => el.parentElement.open))) await summary.click();
-      await page.locator(`#acd-body button[onclick="openAcc${kind}(${id})"]`).click();
+      await page.waitForFunction(id => Number(window._accDetail?.id) === id, id);
+      await page.locator('#acd-body').getByRole('button',{name:kind==='Note' ? /Заметка$/ : /Кластер\/метка$/}).click();
     };
     const close = modal => modal.getByRole('button', { name: 'Закрыть' }).click();
     const sent = async i => {

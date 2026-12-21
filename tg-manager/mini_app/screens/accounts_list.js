@@ -296,18 +296,34 @@ async function _accLoadFirst() {
 // Строка показывается, только когда есть о чём сказать: других входов нет —
 // её нет; владелец нажал «×» — молчит, пока входов не станет больше
 // (screens/quiet_notices.js). Сбой проверки показывается: «не знаю» — не «ноль».
+let _accLoginBadge, _accLoginObserved;
 async function loadAccOwnerSessions() {
   const box = document.getElementById('accOwnerSessions');
   const status = document.getElementById('accOwnerSessionsStatus');
-  if (!box || !status) return;
-  const sequence = (Number(box.dataset.request) || 0) + 1;
-  box.dataset.request = String(sequence);
-  // Пока идёт проверка, строку не показываем: мигание «Проверка входов…»
-  // на каждом открытии экрана — тоже уведомление, и пустое.
+  const scope = _editorAuth();
+  const bound = () => scope === _editorAuth() && !!TK && !!scope.proof && scope.proof === _deviceProof;
+  if (!box || !status || !bound()) return;
+  globalThis._resetLoginBadge?.();
+  const view = _accLoginBadge = {box,status,scope};
+  globalThis._resetLoginBadge = () => {
+    _accLoginBadge = null;
+    globalThis._resetLoginBadge = null;
+    box.hidden = true;
+    box.dataset.count = '';
+    status.textContent = '';
+  };
+  if (!_accLoginObserved) {
+    _accLoginObserved = true;
+    const observe = () => { if (_accLoginBadge) _editorAuth(); };
+    for (const event of ['focus','pageshow','storage']) window.addEventListener(event, observe);
+    document.addEventListener('visibilitychange', observe);
+  }
+  const editorActive = () => bound() && _accLoginBadge === view && box.isConnected;
+  box.hidden = true;
   status.textContent = 'Проверка входов…';
   try {
-    const data = await api('/api/miniapp/owner/sessions');
-    if (box.dataset.request !== String(sequence)) return;
+    const data = await api('/api/miniapp/owner/sessions', {editorScope:scope,editorActive});
+    if (!editorActive()) return;
     if (!Array.isArray(data.sessions)) throw new Error('Недоступно');
     const live = data.sessions.filter(session => !session.revoked);
     const count = data.tracked ? live.filter(session => !session.current).length : live.length;
@@ -318,7 +334,7 @@ async function loadAccOwnerSessions() {
     box.dataset.count = String(count);
     box.hidden = !count || (typeof quietHidden === 'function' && quietHidden('owner_sessions', count));
   } catch (error) {
-    if (box.dataset.request !== String(sequence)) return;
+    if (!editorActive()) return;
     status.textContent = 'Не удалось проверить входы.';
     box.dataset.count = '';
     box.hidden = false;
@@ -327,11 +343,11 @@ async function loadAccOwnerSessions() {
 
 // «×» на строке входов: видел, не напоминать, пока их не станет больше.
 function accOwnerSessionsHide() {
-  const box = document.getElementById('accOwnerSessions');
-  if (!box) return;
-  const n = Number(box.dataset.count) || 0;
+  const scope = _editorAuth(), view = _accLoginBadge;
+  if (!TK || view?.scope !== scope || !view.box.isConnected || view.box.hidden) return;
+  const n = Number(view.box.dataset.count) || 0;
   if (n && typeof quietAck === 'function') quietAck('owner_sessions', n);
-  box.hidden = true;
+  view.box.hidden = true;
 }
 
 async function loadAccounts() {
@@ -341,27 +357,35 @@ async function loadAccounts() {
   fsLoadCareful();
   const list = _accLoadFirst();
   loadAccSurvival();
-  // Превью на вкладке аккаунтов показывает ТРИ канала. Раньше оно тянуло срез в
-  // 500 строк и затирало им CUR_CHANNELS — тот самый список, который экран
-  // каналов подгрузил постранично. После переключения вкладок «Выбрать все» на
-  // экране каналов работал уже по другому набору, чем тот, что видел
-  // пользователь. Теперь превью берёт ровно столько, сколько показывает, и
-  // только ДОПОЛНЯЕТ кэш, никогда его не укорачивая.
-  api('/api/miniapp/channels?limit=20&offset=0').then(cd => {
-    const list = cd.channels||[];
-    const chScreenOpen = (typeof STACK !== 'undefined' && STACK.indexOf('s-channels') !== -1);
-    if (!chScreenOpen) {
-      const known = new Set(CUR_CHANNELS.map(c=>String(c.channel_id)));
-      list.forEach(c => { if (!known.has(String(c.channel_id))) CUR_CHANNELS.push(c); });
-    }
-    // Истинное число каналов из cd.total (список ограничен) — иначе подпись врала
-    const chN = (cd.total!=null?cd.total:list.length);
-    txt('m-ch-cnt', chN+' '+plural(chN, 'канал', 'канала', 'каналов'));
-    renderChPreview(list, cd.total);
-  }).catch(() => {
-    txt('chPreview', '');
-  });
+  void loadAccChPreview();
   await list;
+}
+
+// A preview never changes the catalogue used by channel selection.
+async function loadAccChPreview() {
+  const box=document.getElementById('chPreview'), scope=_editorAuth();
+  if(!box||CUR!=='accounts'||STACK.length||!_accAvatarScopeCurrent(scope)) return;
+  const count = n => txt('m-ch-cnt', n === undefined ? '' : n + ' ' + plural(n, 'канал', 'канала', 'каналов'));
+  const clear=globalThis._resetAccChPreview=()=>{
+    globalThis._resetAccChPreview=null;
+    box.replaceChildren();
+    count();
+  };
+  const editorActive=()=>globalThis._resetAccChPreview===clear && box.isConnected &&
+    CUR==='accounts'&&_accAvatarScopeCurrent(scope);
+  const active=()=>editorActive()&&!STACK.length;
+  box.textContent='Загрузка каналов…';
+  count();
+  try {
+    const cd=await api('/api/miniapp/channels?limit=20&offset=0',{editorScope:scope,editorActive});
+    if(!editorActive()) return;
+    const list=cd.channels, n=cd.total??list?.length;
+    if(!Array.isArray(list)||!Number.isSafeInteger(n)||n<list.length) throw Error();
+    renderChPreview(list,n,active);
+    count(n);
+  } catch (_) {
+    if(editorActive()) box.textContent='Не удалось загрузить каналы.';
+  }
 }
 
 // Перезагрузить срез с сервера (offset=0), не смешивая старый фильтр с новым.
@@ -472,6 +496,7 @@ function _accAvatarScopeCurrent(scope) {
   return !!scope?.proof && !!TK && scope.proof === _deviceProof && scope === _editorAuth();
 }
 function _pruneAccAvatarPaint() {
+  if (globalThis._resetAccSurvival||globalThis._resetAccChPreview) _editorAuth();
   for (const [node, record] of _accAvatarPaint) {
     if (node.isConnected && _accAvatarScopeCurrent(record.scope) && _accAvatarPaint.size <= 64) continue;
     if (node.isConnected && node.contains(record.img)) node.replaceChildren(...record.fallback);
@@ -723,32 +748,53 @@ async function exportAccountsXlsx(_retry) {
 // ── Account Detail ─────────────────────────────────────
 let _accCardSequence = 0;
 async function openAccount(accId) {
-  const seq = ++_accCardSequence, session = _editorAuth();
-  const visible = () => seq === _accCardSequence &&
-    document.getElementById('s-accdetail')?.classList.contains('show');
-  const active = () => visible() && session === _editorAuth();
+  const session = _editorAuth(), seq = ++_accCardSequence;
+  const screen = document.getElementById('s-accdetail');
+  const visible = () => seq === _accCardSequence && screen.classList.contains('show');
+  const authority = () => !!session.token && !!session.proof
+    && session.proof === _deviceProof && session === _editorAuth();
+  const active = () => visible() && authority();
+  const retire = () => {
+    screen.cardRetire = null;
+    ++_accCardSequence;
+    window._accDetail = null;
+    prepareResourceCardMenu('acd-resource-menu', 'account', '');
+    txt('acd-name', 'Аккаунт');
+    txt('acd-body', errHtml('Сеанс изменился. Откройте карточку заново из списка.', null));
+  };
+  screen.cardRetire = () => { if (!authority()) retire(); };
+  if (!screen.cardWatch) {
+    screen.cardWatch = true;
+    const sync = () => screen.cardRetire?.();
+    for (const event of ['focus','pageshow','storage']) window.addEventListener(event, sync);
+    document.addEventListener('visibilitychange', sync);
+    // Back does not necessarily produce a focus event.
+    new MutationObserver(sync).observe(screen, {attributeFilter:['class']});
+  }
   const id = typeof accId === 'string' && /^[1-9]\d{0,9}$/.test(accId) ? Number(accId) : accId;
   const valid = Number.isInteger(id) && id > 0 && id <= 2147483647;
   // Риск бана — только после того, как ответ карточки подтвердил аккаунт.
   // Ранний запрос (сразу при open) уходил и для отклонённого/чужого id:
   // балл риска — данные о конкретном аккаунте, их нельзя тянуть, пока
   // владелец не подтверждён (см. check_resource_workspace_dom.mjs).
-  const resourceMenu = prepareResourceCardMenu('acd-resource-menu', 'account', id);
+  const resourceMenu = prepareResourceCardMenu('acd-resource-menu', 'account', id, active);
   window._accDetail = null;
-  const a = valid && CUR_ACCS.find(x=>x.id==id);
-  const name = a?(a.first_name||(a.username?'@'+a.username:a.phone||'Аккаунт #'+id)):'Аккаунт';
-  txt('acd-name', esc(name));
+  txt('acd-name', 'Аккаунт');
   txt('acd-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   push('s-accdetail');
+  const cardDepth = STACK.length;
+  if (!active()) { retire(); return; }
   if (!valid) {
     txt('acd-body', invalidResourceNotice('Не удалось определить аккаунт. Откройте карточку из списка.'));
     return;
   }
   try {
-    const d = await api('/api/miniapp/account/'+id, {editorScope:session});
+    const d = await api('/api/miniapp/account/'+id, {editorScope:session, editorActive:active});
     if (!visible()) return;
     if (!active()) throw new Error('Сеанс изменился');
     if (d?.account?.id !== id) throw new Error('Ответ не совпал с выбранным аккаунтом.');
+    const {first_name,username,phone} = d.account;
+    txt('acd-name', esc(first_name || (username ? '@'+username : phone || 'Аккаунт #'+id)));
     txt('acd-body', buildAccDetail(d)
         + '<div id="acdBanRisk" style="padding:0 16px 10px"></div>');
     window._accDetail = d.account;
@@ -766,8 +812,20 @@ async function openAccount(accId) {
         toggle.addEventListener('click', () => toggleAccount(id, toggle, active, session));
       } else toggle.remove();
     }
+    for (const control of body.querySelectorAll('[onclick]')) {
+      const action = control.onclick;
+      control.removeAttribute('onclick');
+      control.onclick = event => {
+        if (active() && document.getElementById('acd-body') === body && body.contains(control))
+          return action?.call(control, event);
+      };
+    }
     resourceMenu(d.account);
-    loadAccBanRisk(id, active, session);
+    // The confirmed card remains mounted below its child screens. Only this
+    // read can finish while covered; writes still require the visible card.
+    const retained = () => seq === _accCardSequence &&
+      STACK[cardDepth-1] === 's-accdetail' && authority();
+    loadAccBanRisk(id, retained, session);
     const photo = document.querySelector('#acd-body .profile-ava');
     _pruneAccAvatarPaint();
     if (photo && d.avatar_eligible === true) {
@@ -778,8 +836,7 @@ async function openAccount(accId) {
   } catch(e) {
     if (!visible()) return;
     if (!active()) {
-      txt('acd-name', 'Аккаунт');
-      txt('acd-body', errHtml('Сеанс изменился. Откройте карточку заново из списка.', null));
+      retire();
       return;
     }
     txt('acd-body', errHtml(errRu(e), retryCall('openAccount', id)));
@@ -1057,7 +1114,7 @@ function accRu(v) {
           // cooldown и no_session возвращает check_account_status_full, а в
           // этой таблице их не было — на экране диагностики они уезжали
           // владельцу английским ключом как есть.
-          cooldown:'⏸ Отдыхает после лимита', no_session:'🔌 Нет сессии',
+          cooldown:'⏸ На паузе', no_session:'🔌 Нет сессии',
           frozen:'🧊 Заморожен', unknown:'— Неизвестно'}[String(v||'').toLowerCase()] || (v || '—');
 }
 
@@ -1066,18 +1123,27 @@ function accRu(v) {
 // второстепенна: любая ошибка просто прячет её, список аккаунтов не трогает.
 // «Скрыть замечание» выживаемости: до ухудшения уровня.
 function accSurvivalHide(rank) {
+  if (!_accAvatarScopeCurrent(_editorAuth())) return;
   if (typeof quietAck === 'function') quietAck('survival', rank);
   loadAccSurvival();
 }
 
 async function loadAccSurvival() {
-  const box = document.getElementById('accSurvival');
-  if (!box) return;
+  const box = document.getElementById('accSurvival'), scope = _editorAuth();
+  if (!box || !_accAvatarScopeCurrent(scope)) return;
+  const retire = globalThis._resetAccSurvival = () => {
+    globalThis._resetAccSurvival = null;
+    box.replaceChildren();
+    box.style.display = 'none';
+  };
+  const editorActive = () => box.isConnected && _accAvatarScopeCurrent(scope) &&
+    globalThis._resetAccSurvival === retire;
   try {
-    const d = await api('/api/miniapp/accounts/survival');
+    const d = await api('/api/miniapp/accounts/survival', {editorScope:scope,editorActive});
+    if (!editorActive()) return;
     box.innerHTML = renderAccSurvival(d);
     box.style.display = box.innerHTML ? '' : 'none';
-  } catch(e) { box.style.display = 'none'; }
+  } catch(e) { if (editorActive()) retire(); }
 }
 
 // Карточка свёрнута в одну строку: процент и короткий вердикт. Подробности —

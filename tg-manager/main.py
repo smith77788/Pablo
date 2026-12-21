@@ -59,6 +59,7 @@ from bot.handlers import swarm as swarm_handler
 from bot.handlers import crm as crm_handler
 from bot.handlers import crm_plan as crm_plan_handler
 from bot.handlers import crm_presend as crm_presend_handler
+from bot.handlers import crm_zero as crm_zero_handler
 from bot.handlers import experiments as experiments_handler
 from bot.handlers import deeplinks as deeplinks_handler
 from bot.handlers import engagement as engagement_handler
@@ -99,6 +100,7 @@ from bot.handlers import picker_cap_notice as picker_cap_notice_handler
 from bot.handlers import chat_guard as chat_guard_handler
 from bot.handlers import organism_nudge as organism_nudge_handler
 from bot.handlers import managed_bots as managed_bots_handler
+from bot.handlers import agent_address as agent_address_handler
 from bot.handlers import account_warmup as account_warmup_handler
 from bot.handlers import infra_analytics as infra_analytics_handler
 from bot.handlers import boost as boost_handler
@@ -597,6 +599,19 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # сообщения держит состояние FSM, и общий текстовый обработчик ниже не
     # должен перехватить его раньше.
     dp.include_router(lead_actions_handler.router)
+    # Адрес представителя: /agent и решения владельца по заявкам. Рано: держит
+    # FSM ввода имени, цен и ответа посетителю.
+    dp.include_router(agent_address_handler.router)
+    # Магазин «Услуги и поставщики»: pre_checkout и оплата звёздами заказов (payload mp:…).
+    from bot.handlers import mp_shop_pay as mp_shop_pay_handler
+    dp.include_router(mp_shop_pay_handler.router)
+    # CRM через @бот: нажатие «Верно / Не так» и ссылки /start crmhelp, /start crm-<id>.
+    # Рано: deep-link /start должен дойти сюда раньше общего /start.
+    from bot.handlers import inline_crm as inline_crm_handler
+    dp.include_router(inline_crm_handler.router)
+    # Куратор знаний ботов-продавцов: шаги ввода (ответ, файл переписки) — рано.
+    from bot.handlers import sales_knowledge as sales_knowledge_handler
+    dp.include_router(sales_knowledge_handler.router)
     dp.include_router(bm_handler.router)
     dp.include_router(bot_factory_handler.router)
     dp.include_router(group_factory_handler.router)
@@ -614,6 +629,9 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     dp.include_router(abuse_report_handler.router)
     dp.include_router(competitors_handler.router)
     dp.include_router(sub_handler.router)
+    # Ссылка-приглашение в команду продаж (/start team_…) — раньше общего /start.
+    from bot.handlers import sales_team as sales_team_handler
+    dp.include_router(sales_team_handler.router)
     dp.include_router(start.router)
     dp.include_router(share_cards.router)
     dp.include_router(bots.router)
@@ -634,6 +652,7 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     dp.include_router(crm_handler.router)
     dp.include_router(crm_plan_handler.router)
     dp.include_router(crm_presend_handler.router)
+    dp.include_router(crm_zero_handler.router)
     dp.include_router(experiments_handler.router)
     dp.include_router(deeplinks_handler.router)
     dp.include_router(engagement_handler.router)
@@ -668,6 +687,8 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # После охраны: её групповой обработчик отдаёт апдейт дальше (SkipHandler).
     from bot.handlers import community_society as community_society_handler
     dp.include_router(community_society_handler.router)
+    from bot.handlers import community_live_handler
+    dp.include_router(community_live_handler.router)
     # Заявки на вступление: уведомление владельцу и кнопки «Одобрить/Отклонить»
     # (в том числе для заявок, пришедших подключённым ботам).
     from bot.handlers import join_requests as join_requests_handler
@@ -881,6 +902,13 @@ async def main() -> None:
                  "ON" if _gate_val == "true" else "OFF", len(_gate_chs))
     except Exception:
         log.warning("failed to load subscription gate settings", exc_info=True)
+
+    # Рубильники функций, которые пишут клиентам (переключаются в мини-аппе).
+    try:
+        from services import platform_switches
+        await platform_switches.load(pool)
+    except Exception:
+        log.warning("failed to load platform switches", exc_info=True)
 
     # AI-ключи из БД (настраиваются из админ-панели) — приоритет над env.
     # Без них narrative/growth/ai-assistant/SEO-AI не работают.
@@ -1465,6 +1493,9 @@ async def main() -> None:
         # по событиям шины automation_events.
         from services import workflow_runtime as _wf_runtime
         _spawn(_resilient("workflow_runtime", _wf_runtime.run, pool, http, bot))
+        # Исполнитель цепочек «🧩 Конструктора» (схемы из узлов, как в n8n).
+        from services import flow_runtime as _flow_runtime
+        _spawn(_resilient("flow_runtime", _flow_runtime.run, pool, http, bot))
         _spawn(_resilient("keyword_watcher", keyword_watcher.run, pool, bot))
         # Сметатель капчи «Модератора чатов»: кикает новичков, не прошедших
         # проверку «Я не бот» к дедлайну.
@@ -1545,6 +1576,12 @@ async def main() -> None:
         # После покупки: сигнал о недовольном клиенте (services/crm_aftercare).
         from services import crm_aftercare as _crm_aftercare
         _spawn(_resilient("crm_aftercare", _crm_aftercare.run, pool, bot))
+        # Жизненные поводы: даты, которые клиент назвал сам (services/crm_life_events).
+        from services import crm_life_events as _crm_life
+        _spawn(_resilient("crm_life_events", _crm_life.run, pool, bot))
+        # Книга продаж за месяц, черновик для бухгалтера (services/crm_sales_book).
+        from services import crm_sales_book as _crm_book
+        _spawn(_resilient("crm_sales_book", _crm_book.run, pool, bot))
         # Разведка рекламы: каналы на разведке пересканируются раз в сутки.
         from services import ad_intel_refresher as _ad_intel_refresher
         _spawn(_resilient("ad_intel_refresher", _ad_intel_refresher.run, pool, bot))

@@ -685,21 +685,17 @@ async def verify_vault_key(conn, *, strict: bool = False) -> str:
         return "ok"
 
     log.error(
-        "КЛЮЧ ШИФРОВАНИЯ ИЗМЕНИЛСЯ. Всё, что было зашифровано прежним ключом, "
-        "сейчас нечитаемо: строки сессий (tg_accounts, booster_sessions), "
-        "прокси (user_proxies), токены ботов (bot_warehouse), ключи SMM-панелей "
-        "(smm_panels). Аккаунты будут по одному переставать подключаться, и "
-        "выглядеть это будет как отказ Telegram. Верните прежний "
-        "TOKEN_ENCRYPTION_KEY — данные при этом не теряются, они просто "
-        "зашифрованы старым ключом. Если ключ сменён намеренно, положите прежний "
-        "в TOKEN_ENCRYPTION_KEYS_PREVIOUS и перешифруйте секреты: "
-        "deploy/scripts/rotate_vault_key.py --apply. "
-        "Частая причина: TOKEN_ENCRYPTION_KEY не задан, ключ выводится из "
-        "токена бота, и токен бота ротировали."
+        "Контрольная запись хранилища не прошла проверку. Причина может быть "
+        "в несовпадении доступных ключей или в самой контрольной записи. "
+        "Эта проверка не подтверждает, что остальные данные нечитаемы. "
+        "Проверьте настройки TOKEN_ENCRYPTION_KEY и TOKEN_ENCRYPTION_KEYS_PREVIOUS "
+        "без вывода значений, и результаты dry-run для сессий (tg_accounts, "
+        "booster_sessions), прокси (user_proxies), токенов ботов (bot_warehouse) "
+        "и SMM-панелей (smm_panels). Не меняйте ключи до проверки результата."
     )
     if strict:
         raise SchemaMigrationError(
-            "ключ шифрования не совпадает с тем, которым зашифрованы секреты")
+            "контрольная запись хранилища не прошла проверку")
     return "changed"
 
 
@@ -4806,14 +4802,10 @@ async def notify_if_enabled(
         # некому, и отчёт об операции владелец не получал вообще.
         _notify_cooldown[key] = now
 
-        try:
-            settings = await get_notification_settings(pool, user_id)
-        except Exception:
-            # Настройки не прочитались — шлём как раньше: потерять уведомление
-            # хуже, чем прислать то, что человек мог бы выключить.
-            log.debug("notify_if_enabled: настройки не прочитаны user=%s", user_id,
-                      exc_info=True)
-            settings = {}
+        from database.repos.notification_prefs import for_delivery
+
+        settings = await for_delivery(pool, user_id, get_notification_settings, log,
+                                      feed_only=miniapp_feed_only)
         if not settings.get(pref, True):
             return True
         # Лента уведомлений мини-аппа (schema_v385). Пишем ЗДЕСЬ, а не рядом с

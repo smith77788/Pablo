@@ -156,6 +156,25 @@ async def gather(pool, owner_id: int) -> dict:
         out["_aftercare"] = ac
     except Exception:
         log.debug("crm_morning_plan: после покупки недоступно", exc_info=True)
+    # Жизненные поводы (services/crm_life_events): дата, которую клиент назвал сам.
+    try:
+        from services import crm_life_events
+        from services.crm_promises import owner_tz
+        from datetime import datetime as _dt
+        ev = await crm_life_events.due(pool, owner_id, _dt.now(await owner_tz(pool, owner_id)).date())
+        out["occasion"] = (len(ev), [f"{x['name']} ({crm_life_events.label(x['kind'])} {x['date']:%d.%m})"
+                                     for x in ev[:NAMES]])
+        out["_occasions"] = ev
+    except Exception:
+        log.debug("crm_morning_plan: поводы недоступны", exc_info=True)
+    # Риск возврата (services/crm_return_risk): открытый заказ, а клиент в
+    # переписке с ботом сомневался или спрашивал про возврат. Без ИИ.
+    try:
+        from services import crm_return_risk
+        rr = await crm_return_risk.for_owner(pool, owner_id)
+        out["return_risk"] = (len(rr), [x["name"] for x in rr[:NAMES]])
+    except Exception:
+        log.debug("crm_morning_plan: риск возврата недоступен", exc_info=True)
     out["cold"] = await names(
         f"SELECT {_NAME} AS name FROM contact_crm cc "
         f"JOIN unified_contacts uc ON uc.id = cc.contact_id AND uc.owner_id = cc.owner_id "
@@ -175,6 +194,7 @@ def plan_text(data: dict) -> str | None:
     Порядок — что дороже стоит: наши нарушенные обещания, недовольные после
     покупки, клиенты, которые ждут ответа в релее и Хранилище, просроченные
     напоминания, напоминания на сегодня, клиенты, не выполнившие обещание,
+    открытые заказы с риском возврата (успокоить насчёт возврата до отправки),
     остывающие сделки (самые крупные первыми)."""
     rows = []
     spec = (("ours", "🔴 Наши обещания, срок прошёл"),
@@ -183,9 +203,11 @@ def plan_text(data: dict) -> str | None:
             ("overdue", "⏰ Просроченные напоминания"),
             ("today", "📅 Напоминания на сегодня"),
             ("theirs", "🤝 Клиент не выполнил обещание"),
+            ("return_risk", "↩️ Могут вернуть заказ"),
             ("cold", "🧊 Остывают, неделю без касаний"),
             ("repeat", "🔁 Пора повторить покупку"),
             ("comeback", "↩️ Есть повод вернуть"),
+            ("occasion", "🎉 Повод поздравить"),
             ("aftercheck", "🙂 Спросить, как покупка"),
             ("review", "⭐ Попросить отзыв у всех покупателей"))
     for key, label in spec:
@@ -240,6 +262,9 @@ async def send_due(pool) -> int:
             if data.get("_aftercare"):
                 from services.crm_aftercare import mark_shown
                 await mark_shown(pool, owner, data["_aftercare"])
+            if data.get("_occasions"):
+                from services.crm_life_events import mark_noted
+                await mark_noted(pool, owner, data["_occasions"])
             continue
         # Очередь не взяла — снять отметку: следующий обход в окне 9–12 повторит.
         try:
