@@ -361,3 +361,21 @@ if(!baseline) for(const width of [320,390]) test(width+'px: quiet scheduled Farm
   assert.match(await screen(p).locator('#opdetBadge').innerText(),/Завершена/);
   assert.deepEqual(writes,[]);
 });
+
+for(const width of [320,390]) test(width+'px: unresolved community publication asks for review instead of replay',async t=>{
+  const {p,writes,update,updateList}=await fixture(t,width);
+  const held={...base,op_type:'community_publish',label:'Публикация в сообщество',
+    status:'partial',lifecycle:'partial',publication_hold:true,total_items:1,done_items:0,
+    project_review_message:'Сверьте публикацию в сообществе перед новым запуском.'};
+  await update(held);
+  const card=screen(p);
+  await card.getByText(held.project_review_message,{exact:true}).waitFor();
+  assert.equal(await card.locator('button[onclick*="retryOp("],button[onclick*="openOpClone("]').count(),0);
+  await updateList([held,{...held,id:988,op_type:'farm_tend',status:'partial',
+    label:'Другая операция',publication_hold:false}]);
+  const first=p.locator('#op-row-987'), other=p.locator('#op-row-988');
+  await other.waitFor();
+  assert.equal(await first.getByText('↺ Целиком',{exact:true}).count(),0);
+  await other.getByText('↺ Целиком',{exact:true}).waitFor();
+  assert.deepEqual(writes,[]);
+});

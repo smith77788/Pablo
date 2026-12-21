@@ -9339,7 +9339,8 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                         text=f"🔁 Повторить неудавшиеся ({_failed})",
                         callback_data=MassOpCb(action="retry_targets", op_id=op_id),
                     )
-                elif _final_status == op_status.PARTIAL:
+                elif (_final_status == op_status.PARTIAL
+                      and not (op_type == "community_publish" and result.get("community_publication_unconfirmed") is True)):
                     # Недоведённая операция с НУЛЁМ упавших целей: она остановилась
                     # до того, как дошла до остальных (кончились аккаунты, флуд,
                     # лимит). Кнопки повтора упавших здесь быть не может, и без этой

@@ -11505,7 +11505,7 @@ function showOpComplete(op) {
     <div class="od-title">${head}</div>
     <div class="od-sum">${esc(body)}</div>
     <div class="od-actions" style="display:flex;gap:8px;align-items:center;margin-top:8px">
-      ${stopped ? '' : _qaButtons(op) || (ok ? _opNextBtn(op) : op.project_review_required ? '' : `<button class="btn btn-p" style="flex:0 0 auto;padding:7px 14px;font-size:var(--fs-md)" onclick="event.stopPropagation();hideOpDone();retryOp(${op.id})">↺ Повторить</button>`)}
+      ${stopped ? '' : _qaButtons(op) || (ok ? _opNextBtn(op) : op.project_review_required || op.publication_hold ? '' : `<button class="btn btn-p" style="flex:0 0 auto;padding:7px 14px;font-size:var(--fs-md)" onclick="event.stopPropagation();hideOpDone();retryOp(${op.id})">↺ Повторить</button>`)}
       <span style="font-size:var(--fs-sm);color:var(--accent)">Открыть детали →</span>
     </div>`;
   el.onclick = () => { hideOpDone(); openOpDetail(op.id); };
@@ -14662,8 +14662,8 @@ async function openOpDetail(opId) {
     // «Повторить с правками» — та же операция ЗАНОВО, с поправленным текстом,
     // паузой или количеством. Есть у любой завершённой: успешный пост тоже
     // хотят выпустить ещё раз с другим текстом.
-    if (o.project_review_required) {
-      const project = o.review_project_id;
+    if (o.project_review_required || o.publication_hold) {
+      const project = o.publication_hold ? null : o.review_project_id;
       html += `<div style="padding:8px 16px 0">
         <div class="field-note">${esc(o.project_review_message || 'Нужен новый предпросмотр публикации.')}</div>
         ${Number.isSafeInteger(project) && project > 0
@@ -14948,23 +14948,6 @@ function renderOpLogMore() {
   const t = _opLogShownTotal();
   if (OPLOG_ROWS.length >= t || !t) { box.innerHTML=''; return; }
   box.innerHTML = `<button class="btn btn-s" style="width:100%;font-size:var(--fs-md);padding:10px" onclick="uxMoreGuard(this,()=>(loadMoreOpLog()))">Загрузить ещё · показано ${_opLogNum(OPLOG_ROWS.length)} из ${_opLogNum(t)}</button>`;
-}
-// «Упавшая» для человека — это не статус в базе, а недоведённая работа.
-// Инвайт закрывался `done` на 203 целях из 380, и повторить его было нечем:
-// кнопка показывалась только для failed. Зеркалит services/operation_retry.py.
-function opCanRetry(o) {
-  if (o.project_review_required || o.journal_unavailable || o.journal_pruned) return false;
-  const st = String(o.status||'').toLowerCase();
-  if (['pending','running','paused','scheduled'].includes(st)) return false;
-  if (o.lifecycle === 'stopping') return false;
-  if (st === 'cancelled') return o.lifecycle === 'stopped';
-  if (st === 'failed') return true;
-  if (st === 'done') {
-    const done = +(o.done_items||0), total = +(o.total_items||0);
-    if (total > 0 && done < total) return true;      // цель не добрана
-    return (+(o.err_cnt||0)) > 0;                    // завершилась с ошибками
-  }
-  return true;   // неизвестный статус — не запираем работу
 }
 // Точечный повтор: НОВАЯ операция того же типа, ограниченная целями со
 // status='error'. Отличается от retryOp (он ставит операцию заново целиком) и

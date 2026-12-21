@@ -1024,6 +1024,14 @@ async def _run_order_event(pool: asyncpg.Pool, tg, com: dict[str, Any], event_id
     return {"status": "done" if ok else "failed", "summary": summary, "ok": ok, "failed": failed}
 
 
+def _publication_not_admitted() -> dict[str, Any]:
+    # A refusal proves only that this attempt did not send. The resource
+    # can retain a message ID from an older publication or edited version.
+    return {"status": "partial", "ok": 0, "skipped": 1,
+            "community_publication_unconfirmed": True,
+            "summary": "Итог публикации не подтверждён. В этой попытке отправки не было"}
+
+
 async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str, Any],
                       hooks: Hooks, op_id: int | None = None) -> dict[str, Any]:
     """Публикация одного материала в раздел сообщества.
@@ -1086,7 +1094,7 @@ async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str
                (SELECT verified FROM cb_members m WHERE m.community_id=l.community_id
                   AND m.tg_user_id=l.author_user_id) AS author_verified""", obj_id, community_id)
         if not row:
-            return {"status": "done", "summary": "Публикация уже вышла или не одобрена", "ok": 0, "skipped": 1}
+            return _publication_not_admitted()
         text = soc.listing_text(dict(row), verified=bool(row["author_verified"]))
         found, tid = await _publish_thread(pool, community_id, cfg,
                                            soc.section_for_listing(cfg, row["kind"]) or "")
@@ -1096,7 +1104,7 @@ async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str
             "UPDATE cb_events SET status='published' WHERE id=$1 AND community_id=$2 "
             "AND status IN ('draft','scheduled','failed') RETURNING *", obj_id, community_id)
         if not row:
-            return {"status": "done", "summary": "Уже опубликовано", "ok": 0, "skipped": 1}
+            return _publication_not_admitted()
         text = soc.event_text(dict(row))
         found, tid = await _publish_thread(pool, community_id, cfg, row["section_key"])
         table, what = "cb_events", f"«{row['title'][:60]}»"
@@ -1105,7 +1113,7 @@ async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str
             "UPDATE cb_kb_articles SET tg_message_id=-1 WHERE id=$1 AND community_id=$2 "
             "AND tg_message_id IS NULL RETURNING *", obj_id, community_id)
         if not row:
-            return {"status": "done", "summary": "Материал уже опубликован", "ok": 0, "skipped": 1}
+            return _publication_not_admitted()
         text = f"🧠 {row['title']}\n\n{row['body']}"[:ct.MAX_MESSAGE]
         found, tid = await _publish_thread(pool, community_id, cfg, row["section_key"] or "kb")
         table, what = "cb_kb_articles", f"«{row['title'][:60]}»"
