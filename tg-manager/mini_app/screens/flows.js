@@ -702,7 +702,8 @@ function _flwApi() {
     if (el) el.remove();
   }
 
-  const api = {_flwState, _openFlows, _loadFlows, _flwCatalog, flwNewSheet, flwCreate, _flwCss, _openFlowEditor, _flwHeader, _flwNote, _flwProblems, _flwSpec, _flwSummary, _flwOutY, _flwRender, _flwEdges, _flwApplyView, flwZoom, flwFit, _flwBindCanvas, _flwLink, flwEdgeTap, _flwChanged, flwSave, _flwNewId, flwPalette, flwAddNode, _flwVisible, _flwDataChips, flwNodeSheet, flwFieldChanged, flwInsert, flwCopy, flwNodeApply, flwNodeDup, flwNodeDel, flwRun, _flwPoll, _flwRunNote, flwToggle, flwHistory, flwShowRun, flwRename, flwDelete, _flwSheet, _flwSheetClose};
-  _flwState().api = api;
-  return api;
+  // Не «api»: так зовётся общая функция запросов, и имя её затенило бы.
+  const fns = {_flwState, _openFlows, _loadFlows, _flwCatalog, flwNewSheet, flwCreate, _flwCss, _openFlowEditor, _flwHeader, _flwNote, _flwProblems, _flwSpec, _flwSummary, _flwOutY, _flwRender, _flwEdges, _flwApplyView, flwZoom, flwFit, _flwBindCanvas, _flwLink, flwEdgeTap, _flwChanged, flwSave, _flwNewId, flwPalette, flwAddNode, _flwVisible, _flwDataChips, flwNodeSheet, flwFieldChanged, flwInsert, flwCopy, flwNodeApply, flwNodeDup, flwNodeDel, flwRun, _flwPoll, _flwRunNote, flwToggle, flwHistory, flwShowRun, flwRename, flwDelete, _flwSheet, _flwSheetClose};
+  _flwState().api = fns;
+  return fns;
 }
