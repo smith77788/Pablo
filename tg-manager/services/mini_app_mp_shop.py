@@ -159,7 +159,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 log.exception("mp_shop: счёт не выставлен ref=%s", res["checkout_ref"])
                 for o in res["orders"]:
                     await S.act(pool, o["id"], uid, "cancel")
-                return _err("Не удалось выставить счёт в звёздах. Попробуйте ещё раз.", 502)
+                return _err("Не удалось выставить счёт в звёздах. Попробуйте ещё раз.", 409)
         else:
             from bot.handlers.mp_shop_pay import after_paid
             for o in res["orders"]:
@@ -343,8 +343,7 @@ def setup_routes(app: web.Application, pool) -> None:
             if known is not None:
                 return known
             log.exception("mp_shop order_action uid=%s oid=%s action=%s", uid, oid, action)
-            return _err("Не получилось. Попробуйте ещё раз." if action == "refund"
-                        else _INTERNAL_ERROR, 500)
+            return _err(_INTERNAL_ERROR, 500)
         owner = await pool.fetchval("SELECT owner_id FROM mp_providers WHERE id=$1",
                                     new["provider_id"])
         head = f"Заказ №{oid} «{html.escape(new.get('title') or '')}»: "
@@ -509,8 +508,8 @@ def setup_routes(app: web.Application, pool) -> None:
                 return known
             log.exception("mp_shop payout_request uid=%s pid=%s", uid, pid)
             return _err(_INTERNAL_ERROR, 500)
-        from services.mini_app_api import _admin_ids
-        for admin in _admin_ids():
+        from bot.utils.subscription import platform_alert_recipients
+        for admin in await platform_alert_recipients(pool):
             await _tell(0, admin, f"💸 Заявка на выплату №{row['id']}: "
                                   f"{_mp.format_cents(row['amount_cents'])}. "
                                   "Мини-апп → «Услуги и поставщики» → «Модерация».")
@@ -589,26 +588,26 @@ def setup_routes(app: web.Application, pool) -> None:
                                   + (f"\n{html.escape(row['admin_note'])}" if row["admin_note"] else ""))
         return _json_resp({"ok": True, "payout": row})
 
-    r = app.router
-    r.add_get("/api/miniapp/mp/item/{sid}", service_page)
-    r.add_post("/api/miniapp/mp/checkout", checkout)
-    r.add_post("/api/miniapp/mp/cart", cart_view)
-    r.add_get("/api/miniapp/mp/home", home)
-    r.add_get("/api/miniapp/mp/me", me)
-    r.add_get("/api/miniapp/mp/favorites", favorites_list)
-    r.add_post("/api/miniapp/mp/favorite/{sid}", favorite_toggle)
-    r.add_get("/api/miniapp/mp/shop/{pid}", provider_public)
-    r.add_get("/api/miniapp/mp/orders", orders_list)
-    r.add_get("/api/miniapp/mp/order/{oid}", order_detail)
-    r.add_post("/api/miniapp/mp/order/{oid}/action", order_action)
-    r.add_post("/api/miniapp/mp/order/{oid}/message", order_message)
-    r.add_post("/api/miniapp/mp/order/{oid}/review", order_review)
-    r.add_get("/api/miniapp/mp/service/{sid}/stock", stock_view)
-    r.add_post("/api/miniapp/mp/service/{sid}/stock", stock_add)
-    r.add_post("/api/miniapp/mp/service/{sid}/stock/clear", stock_clear)
-    r.add_post("/api/miniapp/mp/service/{sid}/delivery", delivery_mode)
-    r.add_get("/api/miniapp/mp/provider/{pid}/shop", provider_shop)
-    r.add_post("/api/miniapp/mp/provider/{pid}/payout", payout_request)
-    r.add_get("/api/miniapp/mp/admin/shop", admin_shop)
-    r.add_post("/api/miniapp/mp/admin/shop", admin_shop_set)
-    r.add_post("/api/miniapp/mp/admin/payout/{xid}", admin_payout)
+
+    app.router.add_get("/api/miniapp/mp/item/{sid}", service_page)
+    app.router.add_post("/api/miniapp/mp/checkout", checkout)
+    app.router.add_post("/api/miniapp/mp/cart", cart_view)
+    app.router.add_get("/api/miniapp/mp/home", home)
+    app.router.add_get("/api/miniapp/mp/me", me)
+    app.router.add_get("/api/miniapp/mp/favorites", favorites_list)
+    app.router.add_post("/api/miniapp/mp/favorite/{sid}", favorite_toggle)
+    app.router.add_get("/api/miniapp/mp/shop/{pid}", provider_public)
+    app.router.add_get("/api/miniapp/mp/orders", orders_list)
+    app.router.add_get("/api/miniapp/mp/order/{oid}", order_detail)
+    app.router.add_post("/api/miniapp/mp/order/{oid}/action", order_action)
+    app.router.add_post("/api/miniapp/mp/order/{oid}/message", order_message)
+    app.router.add_post("/api/miniapp/mp/order/{oid}/review", order_review)
+    app.router.add_get("/api/miniapp/mp/service/{sid}/stock", stock_view)
+    app.router.add_post("/api/miniapp/mp/service/{sid}/stock", stock_add)
+    app.router.add_post("/api/miniapp/mp/service/{sid}/stock/clear", stock_clear)
+    app.router.add_post("/api/miniapp/mp/service/{sid}/delivery", delivery_mode)
+    app.router.add_get("/api/miniapp/mp/provider/{pid}/shop", provider_shop)
+    app.router.add_post("/api/miniapp/mp/provider/{pid}/payout", payout_request)
+    app.router.add_get("/api/miniapp/mp/admin/shop", admin_shop)
+    app.router.add_post("/api/miniapp/mp/admin/shop", admin_shop_set)
+    app.router.add_post("/api/miniapp/mp/admin/payout/{xid}", admin_payout)

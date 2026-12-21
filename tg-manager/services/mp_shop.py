@@ -617,7 +617,10 @@ async def get_order(pool, order_id: int, uid: int, *, is_admin: bool = False) ->
         d["items"], d["delivery"] = [], ""
     d["params"] = as_json(d.get("params")) or {}
     if role in ("buyer", "provider"):
-        await pool.execute(f"UPDATE mp_orders SET {role}_seen_at=now() WHERE id=$1", order_id)
+        await pool.execute(
+            "UPDATE mp_orders SET buyer_seen_at = CASE WHEN $2 THEN now() ELSE buyer_seen_at END, "
+            "provider_seen_at = CASE WHEN $2 THEN provider_seen_at ELSE now() END WHERE id=$1",
+            order_id, role == "buyer")
     d["messages"] = [dict(m) for m in await pool.fetch(
         "SELECT id, role, body, created_at FROM mp_order_messages WHERE order_id=$1 ORDER BY id",
         order_id)]
