@@ -15,10 +15,12 @@ try {
     'from services.miniapp_lazy import build_dir; import sys; build_dir("mini_app", sys.argv[1])',output]);
   browser = await (await chromiumOf()).launch(LAUNCH);
   for (const width of [320,390]) {
-    for (const mode of ['save','conflict','conflict-focus-moved','refused','wrong-receipt','retired','audience','audience-focus-keep','audience-focus-moved','audience-recover-back','audience-recover-proof','focus-save','focus-moved','focus-refused','focus-reset']) {
+    for (const mode of ['save','conflict','conflict-focus-moved','refused','wrong-receipt','retired','audience','audience-focus-keep','audience-focus-moved','audience-recover-back','audience-recover-proof','focus-save','focus-moved','focus-refused','focus-reset','audience-stale-write','focus-stale-write']) {
+      const staleWrite = mode.endsWith('-stale-write');
+      if (process.env.LAYOUT_MODE && process.env.LAYOUT_MODE !== mode) continue;
       const recovering = mode.startsWith('audience-recover-');
       const audience = mode.startsWith('audience');
-      const audFocus = mode.startsWith('audience-focus-');
+      const audFocus = mode.startsWith('audience-focus-') || (audience && staleWrite);
       const focusWrite = mode.startsWith('focus-');
       const activeRoute = audience ? '/api/miniapp/module-layout/audience_segments' : routePath;
       const defaultBlocks = audience ? ['aud_overview','aud_segments','aud_insights'] : defs;
@@ -56,6 +58,10 @@ try {
               const token = mode === 'audience-recover-proof' ? 'fixture-next-token' : 'fixture-token';
               assert.equal(req.headers().authorization, 'Bearer ' + token);
               return r.fulfill({json:{revision:2,blocks:['aud_insights','aud_overview']}});
+            }
+            if (staleWrite && reads > 1) {
+              assert.equal(req.headers().authorization,'Bearer fixture-next-token');
+              return r.fulfill({json:{revision:2,blocks:[defaultBlocks.at(-1)]}});
             }
             if (mode === 'conflict-focus-moved' && reads > 1) await gate;
             return r.fulfill({json:saved});
@@ -104,6 +110,34 @@ try {
       const shown = () => page.locator('#udLayoutBlocks>[data-layout-block]:not([hidden])')
         .evaluateAll(els => els.map(x => x.dataset.layoutBlock));
       const removeOverview = () => editor.getByRole('button',{name:'Убрать: Сводка',exact:true}).click();
+      async function recoverStaleWrite(root, status, visible, editButton) {
+        await page.evaluate(() => {
+          Telegram.WebApp.initData = 'fixture-next-proof';
+          TK = 'fixture-next-token';
+          _editorAuth();
+        });
+        releaseRead();
+        const recover = root.getByRole('button',{name:'Проверить сохранённое',exact:true});
+        await recover.waitFor({timeout:2600});
+        assert.equal(await root.getByRole('button',{name:'Сохранить',exact:true}).count(),0);
+        assert.doesNotMatch(await status.textContent(),/Раскладка сохранена/);
+        assert.deepEqual(await visible(),defaultBlocks,'old draft must not remain displayed');
+        assert.equal(reads,1,'no implicit readback');
+        assert.equal(writes.length,1,'admitted write must not be replayed');
+        const retired = await recover.elementHandle();
+        await recover.click();
+        await editButton.and(page.locator("button:enabled")).waitFor();
+        assert.deepEqual(await visible(),[defaultBlocks.at(-1)]);
+        assert.equal(await status.count(),1);
+        assert.equal(await retired.evaluate(button => button.isConnected),false);
+        await retired.evaluate(button => button.click());
+        assert.equal(reads,2);
+        assert.equal(writes.length,1);
+        assert.deepEqual(otherWrites,[]);
+        assert.deepEqual(errors,[]);
+        await page.close();
+        console.log('OK',width,mode);
+      }
       if (audience) {
         const shell = page.locator('#s-audience-analytics');
         const editAudience = shell.getByRole('button',{name:'Настроить страницу',exact:true});
@@ -162,6 +196,10 @@ try {
           await save.focus();
           await save.press('Enter');
           await status.getByText('Сохраняем раскладку…',{exact:true}).waitFor();
+          if (staleWrite) {
+            await recoverStaleWrite(shell,status,visible,editAudience);
+            continue;
+          }
           const wasAnchored = await status.evaluate(el => document.activeElement === el);
           const other = shell.getByRole("tab").first();
           if (mode === 'audience-focus-moved') await other.focus();
@@ -214,6 +252,10 @@ try {
         await button.focus();
         await button.press('Enter');
         await status.getByText('Сохраняем раскладку…',{exact:true}).waitFor();
+        if (staleWrite) {
+          await recoverStaleWrite(editor,status,shown,edit);
+          continue;
+        }
         const wasAnchored = await status.evaluate(el => document.activeElement === el);
         if (mode === 'focus-moved') await analytics.focus();
         releaseRead();

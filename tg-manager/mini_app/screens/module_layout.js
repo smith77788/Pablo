@@ -32,6 +32,7 @@ function mountModuleLayout(key, controls, container, activeView, revisit) {
   const stack = STACK_REV;
   const path = '/api/miniapp/module-layout/' + key;
   const nodes = new Map(Array.from(container.children, node => [node.dataset.layoutBlock, node]));
+  const initialBlocks = Array.from(nodes).filter(([,node]) => !node.hidden).map(([id]) => id);
   const mounted = () => controls._moduleLayoutVisit === visit && controls.isConnected && container.isConnected;
   const current = () => mounted() && activeView() && STACK_REV === stack && _editorAuth() === scope;
   const options = () => ({editorScope: scope, editorActive: current});
@@ -248,6 +249,17 @@ function mountModuleLayout(key, controls, container, activeView, revisit) {
         toggle.disabled = uncertain;
         draw('');
         if (document.activeElement === status) (uncertain ? readAgain : toggle).focus();
+      } else if (mounted()) {
+        // The old write may have been admitted. Discard its UI state without
+        // interpreting the receipt or replaying the write under the new proof.
+        saved = draft = null;
+        const restoreFocus = activeView() && document.activeElement === status;
+        panel.remove();
+        mlApplyLayout(initialBlocks);
+        toggle.setAttribute('aria-expanded', 'false');
+        mlSetVisible(readAgain, true);
+        info('Проверьте сохранённую раскладку заново.');
+        if (restoreFocus) readAgain.focus({preventScroll: true});
       }
     }
   }
