@@ -26,20 +26,20 @@ function renderBotDetailKpis(data, bindMenu) {
   if (!controls || !container) return;
   const defaults = [...container.children], events = new AbortController();
   let stack, stopped = false;
-  function sync() {
+  function syncBotMetricsProof() {
     if (stopped || card.scope === _editorAuth()) return;
-    stop();
+    retireBotMetricsView();
     controls._moduleLayoutVisit = null;
     controls.replaceChildren();
     controls.hidden = container.hidden = true;
   }
   function active() {
-    sync();
+    syncBotMetricsProof();
     return !stopped && !!TK && CUR_BOT === card && card.d === data &&
       controls.isConnected && container.isConnected && STACK.at(-1) === 's-botdetail' &&
       screen.classList.contains('show');
   }
-  function mount() {
+  function mountBotMetricsView() {
     if (!active() || stack === STACK_REV) return;
     stack = STACK_REV;
     // Retire an uncommitted preview while keeping the existing stat nodes.
@@ -48,21 +48,21 @@ function renderBotDetailKpis(data, bindMenu) {
       node.style.display = '';
       container.append(node);
     }
-    mountModuleLayout('bot_detail_kpis', controls, container, active, mount, 'Настроить показатели');
+    mountModuleLayout('bot_detail_kpis', controls, container, active, mountBotMetricsView, 'Настроить показатели');
   }
-  const visibility = new MutationObserver(mount);
-  function stop() {
+  const visibility = new MutationObserver(mountBotMetricsView);
+  function retireBotMetricsView() {
     stopped = true;
     visibility.disconnect();
     events.abort();
-    if (_botKpiStop === stop) _botKpiStop = null;
+    if (_botKpiStop === retireBotMetricsView) _botKpiStop = null;
   }
-  _botKpiStop = stop;
+  _botKpiStop = retireBotMetricsView;
   visibility.observe(screen, {attributes:true, attributeFilter:['class']});
   const opts = {signal:events.signal};
-  for (const event of ['focus', 'pageshow', 'storage']) window.addEventListener(event, sync, opts);
-  document.addEventListener('visibilitychange', sync, opts);
-  mount();
+  for (const event of ['focus', 'pageshow', 'storage']) window.addEventListener(event, syncBotMetricsProof, opts);
+  document.addEventListener('visibilitychange', syncBotMetricsProof, opts);
+  mountBotMetricsView();
 }
 
 const _botScreenReads = new Map();
