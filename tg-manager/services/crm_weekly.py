@@ -12,6 +12,7 @@
 * деньги под угрозой — открытые сделки, которые остывают;
 * наши обещания: выполнено за неделю и просрочено сейчас;
 * что закупить — товары, которые просили двое и больше (реестр желаний);
+* сарафан: кто пришёл по ссылкам клиентов (services/crm_word_of_mouth);
 * радар кризиса и сезонная подсказка (services/crm_radar);
 * кому продать наперёд — пакет или регулярная доставка (services/crm_future);
 * польза подсказок CRM по контрольной группе (services/crm_holdout).
@@ -138,6 +139,8 @@ def digest_text(d: dict) -> str | None:
         lines.append(d["demand"])
     if d.get("sources"):
         lines.append(d["sources"])
+    if d.get("word_of_mouth"):
+        lines.append(d["word_of_mouth"])
     if d.get("promo"):
         lines.append(d["promo"])
     if d.get("objections"):
@@ -219,6 +222,11 @@ async def gather(pool, owner_id: int) -> dict:
         out["sources"] = crm_sources.line(await crm_sources.report(pool, owner_id))
     except Exception:
         log.debug("crm_weekly: источники owner=%s", owner_id, exc_info=True)
+    try:
+        from services import crm_word_of_mouth
+        out["word_of_mouth"] = await crm_word_of_mouth.weekly_line(pool, owner_id)
+    except Exception:
+        log.debug("crm_weekly: сарафан owner=%s", owner_id, exc_info=True)
     try:
         from services import crm_promo
         out["promo"] = crm_promo.line(await crm_promo.idea(pool, owner_id))
