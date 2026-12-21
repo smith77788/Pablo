@@ -593,6 +593,8 @@ DB_BACKED: dict[str, str] = {
         "восстанавливается по последнему действию окна не точнее интервала"),
     "services/pace_guard.py:_UNSAVED": "очередь записи в account_pace_events (pacing_store)",
     "services/pace_guard.py:_POLICIES": "account_pace_policy, перечитывается раз в 30 с",
+    "services/platform_switches.py:_OVERRIDE": "platform_settings, перечитывается раз в 30 с",
+    "services/platform_switches.py:_STATE": "пул и время последнего перечитывания platform_settings",
     "services/pace_guard.py:_LIMITS_CACHE": "производное от _POLICIES",
     "services/pace_guard.py:_hydrated": "отметка «окна уже дочитаны из базы за сутки» этим процессом",
     "services/pace_guard.py:_last_seen_id": "до какой строки account_pace_events дочитаны чужие действия",

@@ -873,6 +873,13 @@ async def main() -> None:
     except Exception:
         log.warning("failed to load subscription gate settings", exc_info=True)
 
+    # Рубильники функций, которые пишут клиентам (переключаются в мини-аппе).
+    try:
+        from services import platform_switches
+        await platform_switches.load(pool)
+    except Exception:
+        log.warning("failed to load platform switches", exc_info=True)
+
     # AI-ключи из БД (настраиваются из админ-панели) — приоритет над env.
     # Без них narrative/growth/ai-assistant/SEO-AI не работают.
     try:
