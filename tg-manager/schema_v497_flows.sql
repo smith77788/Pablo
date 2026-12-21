@@ -1,4 +1,4 @@
--- schema_v490: «🧩 Конструктор» — цепочки из узлов-модулей, как в n8n
+-- schema_v497: «🧩 Конструктор» — цепочки из узлов-модулей, как в n8n
 -- (services/flow_engine.py, services/flow_runtime.py).
 --
 -- flow_definitions.graph — узлы и связи схемы. revision растёт на каждое

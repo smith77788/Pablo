@@ -39,6 +39,28 @@ def test_a_real_write_failure_still_warns_about_doing_it_twice():
     assert "строка журнала — 1 раз" in text and "отчёт не доехал — 2 раза" in text
 
 
+def test_maintenance_step_failure_does_not_claim_a_lost_write():
+    text = op_worker._protective_alert_text([
+        ("infragram_maintenance_step_failures_total", "шаг обслуживания", 1),
+    ])
+    assert "Сбой обслуживания воркера" in text
+    assert "шаг обслуживания — 1 раз" in text
+    assert "Postgres" not in text and "Защита не записалась" not in text
+    assert "не подтверждает потерю записи" in text
+
+
+def test_maintenance_mixed_with_a_real_receipt_failure_keeps_both_warnings():
+    text = op_worker._protective_alert_text([
+        ("infragram_maintenance_step_failures_total", "шаг обслуживания", 1),
+        ("infragram_journal_write_failures_total", "запись журнала", 2),
+        ("infragram_notifications_undelivered_total", "отчёт не доехал", 3),
+    ])
+    assert "Защита не записалась" in text and "операций может сделать реальное действие дважды" in text
+    assert "шаг обслуживания — 1 раз" in text and "запись журнала — 2 раза" in text
+    assert "отчёт не доехал — 3 раза" in text
+    assert "не подтверждает потерю записи" in text
+
+
 def test_never_connected_vault_is_not_a_breakdown():
     s = [x for x in build_suggestions(_snap(vault={"health": "never"}))
          if x["id"] == "vault_off"]

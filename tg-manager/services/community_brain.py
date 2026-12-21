@@ -253,16 +253,21 @@ _ANSWER = """Ответь на вопрос участника ТОЛЬКО по
 >>>"""
 
 
-async def answer(pool: asyncpg.Pool, com: dict[str, Any], question: str) -> dict[str, Any]:
-    """Ответ со ссылками на источники. Без источников — честное «нет в базе»."""
+async def answer(pool: asyncpg.Pool, com: dict[str, Any], question: str, *,
+                 task: Optional[str] = None, min_score: float = 0.0) -> dict[str, Any]:
+    """Ответ со ссылками на источники. Без источников — честное «нет в базе».
+
+    `min_score` отсекает слабые совпадения (для живого агента в чате: лучше
+    промолчать, чем ответить по касательному материалу). `task` выбирает
+    маршрут модели — у живого ответа клиенту это TASK_CUSTOMER."""
     from services import ai_gateway
-    found = await search(pool, com, question, limit=6)
+    found = [f for f in await search(pool, com, question, limit=6) if f["score"] >= min_score]
     if not found:
         return {"answer": "", "sources": [], "found": False}
     src = "\n\n".join(f"[{i + 1}] {f['title']}\n{f['snippet']}" for i, f in enumerate(found))
     text = await ai_gateway.complete(_ANSWER.format(q=question[:500], src=src[:9000]),
                                      system="Ты — справочная сообщества. Отвечаешь только по источникам.",
-                                     task=ai_gateway.TASK_ASSISTANT, owner_id=com["owner_id"],
+                                     task=task or ai_gateway.TASK_ASSISTANT, owner_id=com["owner_id"],
                                      max_tokens=700, temperature=0.1, timeout=45)
     if not text:
         return {"answer": "", "sources": found, "found": True, "ai": False}

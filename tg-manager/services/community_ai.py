@@ -72,7 +72,13 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # Разделы, где коллективный разум сохраняет сообщения и извлекает знания.
     # Пусто — не читается ничего: сбор знаний включает владелец явно.
     "brain_sections": [],
+    # Живой агент: отвечает в чате на вопросы по базе знаний без команд.
+    # live_mode: mentions — только когда обратились к боту; questions — ещё и
+    # на свободные вопросы участников.
+    "live_answers": False,
+    "live_mode": "mentions",
 }
+LIVE_MODES = ("mentions", "questions")
 _LENGTH = {"short": "до 600 знаков", "medium": "800–1500 знаков", "long": "2000–3000 знаков"}
 _MSK = timezone(timedelta(hours=3))
 
@@ -100,9 +106,11 @@ def clean_settings(data: dict[str, Any], current: dict[str, Any]) -> dict[str, A
             s[k] = str(data[k] or "")[:300]
     if data.get("length") in _LENGTH:
         s["length"] = data["length"]
-    for k in ("emoji", "fact_check", "daily_digest", "weekly_digest"):
+    for k in ("emoji", "fact_check", "daily_digest", "weekly_digest", "live_answers"):
         if k in data:
             s[k] = bool(data[k])
+    if data.get("live_mode") in LIVE_MODES:
+        s["live_mode"] = data["live_mode"]
     for k, lo, hi in (("daily_hour", 0, 23), ("weekly_day", 0, 6), ("weekly_hour", 0, 23)):
         if k in data:
             try:
@@ -708,19 +716,11 @@ async def approve_and_publish(pool: asyncpg.Pool, com: dict[str, Any], draft_id:
                               scheduled_for: datetime | None = None, actor: str = "owner") -> int:
     """Одобрить черновик и поставить публикацию в очередь операций."""
     from services import operation_bus
-    st = "scheduled" if scheduled_for else "approved"
-    r = await pool.fetchrow(
-        "UPDATE cb_ai_drafts SET status=$3, scheduled_for=$4 WHERE id=$1 AND community_id=$2 "
-        "AND status IN ('draft','approved','failed') RETURNING id", draft_id, com["id"], st, scheduled_for)
-    if not r:
-        raise ValueError("Черновик не найден или уже опубликован")
-    op_id = await operation_bus.submit(
+    return await operation_bus.submit(
         pool, com["owner_id"], "community_publish",
         {"community_id": com["id"], "target": "draft", "id": draft_id},
-        total_items=1, scheduled_for=scheduled_for)
-    await pool.execute("UPDATE cb_ai_drafts SET op_id=$2 WHERE id=$1", draft_id, op_id)
-    await soc.mod_log(pool, com["id"], actor, "draft_publish", None, f"черновик №{draft_id}")
-    return op_id
+        total_items=1, scheduled_for=scheduled_for, community_draft_actor=actor,
+    )
 
 
 async def run_loop(pool: asyncpg.Pool, interval: float = 600.0) -> None:
