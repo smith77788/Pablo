@@ -48,6 +48,14 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Не удалось разобрать запрос", 400)
         try:
             name = d.pop("name", "")
+            # Мастер запуска (spWiz) создаёт точку черновиком: компания, валюта
+            # и is_active=false, пока владелец не прошёл проверку.
+            if "company_name" in d:
+                d["company_name"] = str(d["company_name"] or "").strip()
+            if "currency" in d:
+                d["currency"] = str(d["currency"] or "").strip().upper()[:3] or "UAH"
+            if "is_active" in d:
+                d["is_active"] = bool(d["is_active"])
             p = await _bsp.create_persona(pool, uid, name, **d)
             return _json_resp({"ok": True, "persona": p})
         except ValueError as e:
