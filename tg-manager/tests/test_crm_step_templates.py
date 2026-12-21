@@ -52,7 +52,7 @@ def test_suggest_uses_template_without_ai(monkeypatch):
 
     from services import ai_gateway
     monkeypatch.setattr(crm_next_step, "gather", gather)
-    monkeypatch.setattr(ai_gateway, "complete", no_ai)
+    monkeypatch.setattr(ai_gateway, "chat", no_ai)
     pool = _Pool({"action": "Напомнить о себе", "message": "{name}, есть минута?", "uses": 3})
     out = asyncio.run(crm_next_step.suggest(pool, 7, "c1", now=NOW))
     assert out["by"] == "template" and out["message"] == "Ира, есть минута?"
