@@ -1514,6 +1514,7 @@ async function aiaKeyDelete(pid) {
 }
 
 async function aiaClearPauses(pid) {
+  if (!await askConfirm('Снять паузы? ИИ сразу начнёт снова обращаться к провайдеру. Если его лимит ещё не сбросился, пауза встанет снова.')) return;
   try {
     const r = await api('/api/miniapp/admin/ai/pauses/clear', { method: 'POST', body: JSON.stringify({ provider: pid || '' }) });
     _aiaRender(r);
