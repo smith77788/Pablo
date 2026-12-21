@@ -361,3 +361,37 @@ if(!baseline) for(const width of [320,390]) test(width+'px: quiet scheduled Farm
   assert.match(await screen(p).locator('#opdetBadge').innerText(),/Завершена/);
   assert.deepEqual(writes,[]);
 });
+
+for(const width of [320,390]) test(width+'px: live operation refresh preserves only the matching journal focus',async t=>{
+  const {p,writes,update,setLive}=await fixture(t,width);
+  const snapshot=(n,filter='ok')=>({...base,targets:{total:25,states:[
+    {key:'done',n,label:'Выполнены',filter}
+  ]}});
+  const chip=screen(p).locator('#opdetLive .lf-chip[title="Выполнены"]');
+  setLive(snapshot(3));
+  await update(snapshot(2));
+  await chip.getByText(/Выполнены 2/).waitFor();
+  await chip.focus();
+  assert.ok(await chip.evaluate(el=>el===document.activeElement));
+  await chip.getByText(/Выполнены 3/).waitFor({timeout:11000});
+  assert.ok(await chip.evaluate(el=>el===document.activeElement),'same journal shortcut lost focus');
+  const filtered=req=>{
+    const url=new URL(req.url());
+    return req.method()==='GET' && url.pathname==='/api/miniapp/operation/987/log' &&
+      url.searchParams.get('status')==='ok';
+  };
+  const opened=[];
+  const watch=req=>{ if(filtered(req)) opened.push(req); };
+  p.on('request',watch);
+  try {
+    const ready=p.waitForResponse(r=>filtered(r.request()));
+    await p.keyboard.press('Enter');
+    await ready;
+    assert.equal(opened.length,1);
+  } finally { p.off('request',watch); }
+  await chip.focus();
+  setLive(snapshot(4,'error'));
+  await chip.getByText(/Выполнены 4/).waitFor({timeout:11000});
+  assert.equal(await chip.evaluate(el=>el===document.activeElement),false,'changed journal shortcut inherited focus');
+  assert.deepEqual(writes,[]);
+});
