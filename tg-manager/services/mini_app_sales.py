@@ -565,6 +565,24 @@ def setup_routes(app: web.Application, pool) -> None:
         except ValueError as e:
             return _err(str(e), 400)
 
+    async def agent_host_add(request):
+        """Администратор: сделать своего бота хозяином адресов (как /agent_hosts)."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import sales_autopilot
+        from services.mini_app_api import int_field
+        try:
+            d = await request.json()
+        except Exception:
+            return _err("Неверный запрос", 400)
+        try:
+            bot_id = int_field((d or {}).get("bot_id"), "Бот", min_val=1)
+            return _json_resp({"agent_hosts": await sales_autopilot.make_host(pool, uid, bot_id)})
+        except ValueError as e:
+            return _err(str(e), 400)
+
+    app.router.add_post("/api/miniapp/sales/agent-hosts", agent_host_add)
     app.router.add_post("/api/miniapp/sales/agent-address", agent_create)
     app.router.add_post("/api/miniapp/sales/agent-address/{aid}/pause", agent_pause)
     app.router.add_get("/api/miniapp/sales/autopilot", autopilot_get)

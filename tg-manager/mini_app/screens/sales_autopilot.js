@@ -195,7 +195,35 @@ async function apSet(key, el) {
   }
 }
 
+// Нет бота-хозяина с местом: администратор выбирает своего бота прямо здесь,
+// остальные видят честное «недоступно», а не форму, которая всё равно упадёт.
+function _apHosts(d) {
+  const h = d.agent_hosts || {};
+  if (h.free !== false) return '';
+  if (!h.admin) return '<div class="hint" style="padding:0 16px 6px">Адреса сейчас недоступны: администратор ещё не назначил ботов, на которых они работают.</div>';
+  const c = h.candidates || [];
+  if (!c.length) return '<div class="hint" style="padding:0 16px 6px">Адресам нужен бот-хозяин: добавьте своего бота в разделе «Боты», и он появится здесь.</div>';
+  return `<div style="margin:0 12px 10px"><div class="hint" style="margin-bottom:6px">Адресам нужен бот-хозяин: на нём работают ссылки представителей. Выберите своего бота.</div>
+    <div class="field"><select id="apHostBot">${c.map(b => `<option value="${Number(b.bot_id)}">@${esc(b.username || String(b.bot_id))}</option>`).join('')}</select></div>
+    <button type="button" class="btn btn-p" style="width:100%" onclick="apHostAdd(this)">Сделать хозяином адресов</button></div>`;
+}
+
+async function apHostAdd(btn) {
+  const id = Number((document.getElementById('apHostBot') || {}).value || 0);
+  if (!id) return;
+  btn.disabled = true;
+  try {
+    await api('/api/miniapp/sales/agent-hosts', { method: 'POST', body: JSON.stringify({ bot_id: id }) });
+    toast('✅ Бот стал хозяином адресов');
+    _autopilotRender(await api('/api/miniapp/sales/autopilot'));
+  } catch (e) {
+    btn.disabled = false;
+    toast('⚠️ ' + errRu(e, 'Не получилось'));
+  }
+}
+
 function _apAgentForm(d) {
+  if ((d.agent_hosts || {}).free === false) return _apHosts(d);
   const opt = (d.agent_purposes || []).map(p => `<label class="chk-row">
     <input type="checkbox" class="ap-purpose" value="${esc(p.key)}">
     <span>${esc(p.text)}${p.required ? ' <b>(обязательно)</b>' : ''}</span></label>`).join('');

@@ -478,6 +478,11 @@ async def _groq_complete_detailed(system: str, user: str,
         prov = next((p for p in configured_providers() if getattr(p, "name", "") == "groq"), None)
         if not prov:
             return None, ""
+        from services import llm_share
+        # Разогрев — фон: свою дневную долю бесплатного Groq он исчерпал —
+        # останавливается, а остаток лимита идёт клиентам и CRM.
+        if not await llm_share.room("groq"):
+            return None, llm_share.REFUSED
         from openai import AsyncOpenAI
         client = AsyncOpenAI(api_key=prov.api_key, base_url=prov.base_url, timeout=timeout)
         msgs = [{"role": "system", "content": system},
@@ -497,6 +502,7 @@ async def _groq_complete_detailed(system: str, user: str,
             if not await llm_gate.model_retired("groq", model, scope=scope):
                 if await llm_gate.blocked_until("groq", model):
                     return None, "превышен лимит запросов — ИИ на паузе"
+                await llm_share.note("groq")
                 try:
                     resp = await client.chat.completions.create(
                         model=model, messages=msgs, max_tokens=300, temperature=0.9)
