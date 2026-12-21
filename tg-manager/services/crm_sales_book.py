@@ -202,6 +202,7 @@ def markup(month: date):
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="📥 Скачать книгу продаж", callback_data=f"crmbook:get:{month:%Y-%m}")],
         [InlineKeyboardButton(text="📊 Паспорт бизнеса за год", callback_data="crmbook:passport")],
+        [InlineKeyboardButton(text="🗄 Все данные CRM (архив)", callback_data="crmbook:export")],
         [InlineKeyboardButton(text="Не присылать", callback_data="crmbook:off")],
     ])
 
