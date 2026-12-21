@@ -66,7 +66,7 @@ def compute_funnel(rows: list[dict]) -> dict:
     """
     f = {"total": 0, "active": 0, "with_session": 0, "alive": 0,
          "not_cooldown": 0, "operable_join": 0, "operable_invite": 0,
-         "in_operation": 0, "stale_operation_flags": 0}
+         "in_operation": 0, "stale_operation_flags": 0, "trust_unknown": 0}
     for r in rows:
         f["total"] += 1
         if r.get("in_operation"):
@@ -86,7 +86,10 @@ def compute_funnel(rows: list[dict]) -> dict:
             continue
         f["not_cooldown"] += 1
         trust = r.get("trust_score")
-        trust = 1.0 if trust is None else float(trust)
+        if trust is None:
+            f["trust_unknown"] += 1
+            continue
+        trust = float(trust)
         if trust >= _TRUST_JOIN:
             f["operable_join"] += 1
         if trust >= _TRUST_INVITE:
@@ -129,7 +132,11 @@ def step_blockers(rows: list[dict], step: str) -> list[dict]:
                 out.append(dict(r, reason="на кулдауне"))
             continue
         trust = r.get("trust_score")
-        trust = 1.0 if trust is None else float(trust)
+        if trust is None:
+            if step in ("operable_join", "operable_invite"):
+                out.append(dict(r, reason="оценка доверия отсутствует"))
+            continue
+        trust = float(trust)
         if step == "operable_join" and trust < _TRUST_JOIN:
             out.append(dict(r, reason=f"доверие {trust:.2f} ниже {_TRUST_JOIN:.2f}"))
         elif step == "operable_invite" and trust < _TRUST_INVITE:
@@ -155,6 +162,9 @@ def verdict(f: dict) -> dict:
         return {"key": "all_cooldown", "ok": False,
                 "text": "На всех доступных сессиях пока действует пауза. Дождитесь её окончания и обновите проверку."}
     if f["operable_join"] == 0:
+        if f.get("trust_unknown"):
+            return {"key": "trust_unknown", "ok": False,
+                    "text": "Ни один аккаунт не прошёл порог для вступления. Не у всех есть оценка доверия."}
         return {"key": "low_trust", "ok": False,
                 "text": "Доверие всех аккаунтов ниже порога операций. «🚀 Поднять флот» вернёт его к рабочему уровню."}
     return {"key": "ok", "ok": True,
@@ -170,16 +180,22 @@ def classify_errors(recent_errors: list[dict]) -> dict:
     """
     cnt = {"transport": 0, "auth_dup": 0, "flood": 0, "banned": 0}
     for e in recent_errors or []:
-        t = (e.get("error") or "").lower()
+        t = (e.get("error") or "").strip().lower()
         if not t:
             continue
-        if ("auth_key_duplicated" in t or "two different ip" in t
-                or "duplicated" in t):
+        # Free-form journal text is not connection telemetry. A generic timeout,
+        # duplicate row, or preventive note is not a Telegram failure.
+        if t in {"auth_key_duplicated", "authkeyduplicatederror"} or t.startswith((
+            "authkeyduplicatederror:",
+            "the authorization key was used under two different ip addresses",
+            "the authorization key (session file) was used under two different ip addresses",
+        )):
             cnt["auth_dup"] += 1
-        elif ("сбой подключения" in t or "сбой подключения" in t
-              or "подключени" in t or "транспорт" in t or "connect" in t
-              or "proxy" in t or "прокси" in t or "timeout" in t
-              or "таймаут" in t or "network" in t or "relay" in t):
+        elif t.startswith((
+            "системный сбой подключения",
+            "похоже на системный сбой подключения, а не сессий:",
+            "ошибка подключения к telegram:",
+        )):
             cnt["transport"] += 1
         elif "flood" in t or "флуд" in t:
             cnt["flood"] += 1
@@ -191,30 +207,31 @@ def classify_errors(recent_errors: list[dict]) -> dict:
 
 
 def _transport_verdict(err_class: str, transport: dict) -> dict | None:
-    """Если воронка зелёная, но операции падают на подключении — назвать транспорт."""
+    """A recognized journal signal does not establish the current connection state."""
     if err_class == "transport":
         return {"key": "transport_fail", "ok": False,
-                "text": "Аккаунты отбираются, но ПОДКЛЮЧЕНИЕ системно падает "
-                        "(сеть/прокси/CF-релей/IPv6). Назначьте аккаунтам прокси "
-                        "или настройте CF-релей/IPv6 — на общем/недоступном выходе "
-                        "флот не может подключиться к Telegram."}
+                "text": "В журнале есть ошибки подключения. Сбой сейчас не подтвержден; "
+                        "фактический маршрут не проверялся."}
     if err_class == "auth_dup":
-        no_transport = transport.get("no_proxy", 0) and not (
-            transport.get("cf_relay_configured") or transport.get("ipv6_configured"))
-        extra = (" У большинства аккаунтов нет стабильного выходного IP — "
-                 "назначьте прокси, иначе сессии видятся Telegram с разных IP."
-                 if no_transport else "")
+        total, direct = transport.get("total"), transport.get("direct_only")
+        majority_unconfigured = (
+            type(total) is int and type(direct) is int and 0 <= direct <= total
+            and direct * 2 > total and not any(transport.get(key) for key in (
+                "cf_relay_configured", "ipv6_configured", "global_proxy"
+            ))
+        )
+        extra = (" У большинства аккаунтов не заданы индивидуальные настройки транспорта."
+                 if majority_unconfigured else "")
         return {"key": "auth_dup", "ok": False,
-                "text": "AUTH_KEY_DUPLICATED: сессия используется с двух IP. Обычно "
-                        "это скачущий выходной IP (нет стабильного прокси на аккаунт) "
-                        "или параллельный коннект." + extra}
+                "text": "В журнале есть AUTH_KEY_DUPLICATED. Конфликт сейчас не подтвержден; "
+                        "текущее состояние сессии и прокси не проверялось." + extra}
     return None
 
 
 async def _transport_summary(pool, owner_id: int) -> dict:
-    """Сколько аккаунтов имеют стабильный выход (прокси/релей/IPv6) vs прямой."""
-    out = {"total": 0, "with_proxy": 0, "with_relay": 0, "direct_only": 0,
-           "cf_relay_configured": False, "ipv6_configured": False, "global_proxy": False}
+    """One owner-scoped snapshot of configured account transports, not live routes."""
+    out = dict.fromkeys(("total", "with_proxy", "with_relay", "no_proxy", "direct_only"))
+    out.update(cf_relay_configured=False, ipv6_configured=False, global_proxy=False)
     try:
         from config import CF_RELAY_URL, TG_PROXY
         out["cf_relay_configured"] = bool(str(CF_RELAY_URL or "").strip())
@@ -226,22 +243,22 @@ async def _transport_summary(pool, owner_id: int) -> dict:
         out["ipv6_configured"] = bool(_os.getenv("IPV6_SUBNET", "").strip())
     except Exception:
         pass
-    # Считаем по колонкам защищённо — cf_relay_url может отсутствовать в старой схеме.
-    for col, key in (("proxy_id IS NOT NULL", "with_proxy"),
-                     ("cf_relay_url IS NOT NULL AND cf_relay_url <> ''", "with_relay")):
-        try:
-            out[key] = int(await pool.fetchval(
-                f"SELECT COUNT(*) FROM tg_accounts WHERE owner_id=$1 AND is_active "
-                f"AND {col}", owner_id) or 0)
-        except Exception:
-            out[key] = 0
     try:
-        out["total"] = int(await pool.fetchval(
-            "SELECT COUNT(*) FROM tg_accounts WHERE owner_id=$1 AND is_active", owner_id) or 0)
+        row = await pool.fetchrow("""
+            SELECT COUNT(*) AS total,
+                   COUNT(*) FILTER (WHERE proxy_id IS NOT NULL) AS with_proxy,
+                   COUNT(*) FILTER (WHERE NULLIF(cf_relay_url, '') IS NOT NULL) AS with_relay,
+                   COUNT(*) FILTER (WHERE proxy_id IS NULL) AS no_proxy,
+                   COUNT(*) FILTER (
+                       WHERE proxy_id IS NULL AND NULLIF(cf_relay_url, '') IS NULL
+                   ) AS direct_only
+            FROM tg_accounts WHERE owner_id=$1 AND is_active
+        """, owner_id)
+        if row is not None:
+            out.update(dict(row))
     except Exception:
+        # An unavailable or older schema cannot prove any of these counts.
         pass
-    out["no_proxy"] = max(0, out["total"] - out["with_proxy"])
-    out["direct_only"] = max(0, out["total"] - out["with_proxy"] - out["with_relay"])
     return out
 
 

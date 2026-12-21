@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 
 from services.fleet_doctor import (compute_funnel, verdict, classify_errors,
-                                   _transport_verdict)
+                                   _transport_verdict, step_blockers)
 from tests.miniapp_source import api_source
 from tests.miniapp_source import miniapp_source
 
@@ -54,9 +54,27 @@ def test_invite_needs_higher_trust_than_join():
     assert verdict(f)["ok"] is True   # join доступен → флот рабочий
 
 
-def test_none_trust_defaults_to_full():
-    f = compute_funnel([_acc(trust_score=None)])
-    assert f["operable_invite"] == 1   # NULL trust трактуем как 1.0 (свежий аккаунт)
+def test_missing_trust_matches_selector_without_claiming_low_score():
+    rows = [_acc(trust_score=None), _acc(trust_score=0.1)]
+    f = compute_funnel(rows)
+    assert f["not_cooldown"] == 2
+    assert f["operable_join"] == f["operable_invite"] == 0
+    assert f["trust_unknown"] == 1
+    assert verdict(f)["key"] == "trust_unknown"
+    for step in ("operable_join", "operable_invite"):
+        unknown, known_low = step_blockers(rows, step)
+        assert unknown["reason"] == "оценка доверия отсутствует"
+        assert "0.10" in known_low["reason"]
+
+
+def test_unknown_trust_does_not_erase_other_ready_accounts_or_override_pause():
+    rows = [_acc(trust_score=None), _acc(trust_score=0.5),
+            _acc(trust_score=None, cd_active=True)]
+    f = compute_funnel(rows)
+    assert f["trust_unknown"] == 1
+    assert f["operable_join"] == f["operable_invite"] == 1
+    assert verdict(f)["key"] == "ok"
+    assert verdict(compute_funnel(rows[-1:]))["key"] == "all_cooldown"
 
 
 def test_verdicts_for_empty_and_inactive():
@@ -82,6 +100,15 @@ def test_transport_verdict_overrides_green_funnel():
     assert _transport_verdict("none", {}) is None
 
 
+def test_transport_verdict_reports_configuration_majority_only_when_known():
+    note = "У большинства"
+    error = "auth_dup"
+    assert note not in _transport_verdict(error, {"no_proxy": 1, "total": 10, "direct_only": 1})["text"]
+    assert note not in _transport_verdict(error, {"no_proxy": 10, "total": None, "direct_only": None})["text"]
+    assert note not in _transport_verdict(error, {"total": 10, "direct_only": 7, "global_proxy": True})["text"]
+    assert note in _transport_verdict(error, {"total": 10, "direct_only": 7})["text"]
+
+
 def test_diagnose_override_wired():
     src = open(os.path.join(ROOT, "services", "fleet_doctor.py"), encoding="utf-8").read()
     assert "_transport_verdict(out[\"error_class\"][\"class\"]" in src
@@ -98,3 +125,29 @@ def test_endpoint_route_and_ui_wired():
     assert 'id="s-fleetdoctor"' in html
     assert "function openFleetDoctor" in html and "/api/miniapp/fleet/diagnose" in html
     assert 'onclick="openFleetDoctor()"' in html
+
+
+def test_generic_operation_errors_do_not_claim_fleet_transport_failure():
+    errors = [
+        "Report row duplicated",
+        "Local database timeout",
+        "Reconnect setting invalid",
+        "Ошибка подключения к базе данных. Попробуйте позже.",
+        "Предотвращён риск AUTH_KEY_DUPLICATED",
+        "Проверка ещё не доказала сбой подключения",
+    ]
+    for message in errors:
+        assert classify_errors([{"error": message}])["class"] == "none", message
+
+
+def test_known_connection_markers_report_history_not_current_cause():
+    for message, expected_class in [
+        ("AUTH_KEY_DUPLICATED", "auth_dup"),
+        ("AuthKeyDuplicatedError: The authorization key was used under two different IP addresses", "auth_dup"),
+        ("Похоже на системный сбой ПОДКЛЮЧЕНИЯ, а не сессий: 3 ошибки", "transport"),
+        ("Ошибка подключения к Telegram: timed out", "transport"),
+    ]:
+        result = classify_errors([{"error": message}])
+        assert (result["class"], result["count"]) == (expected_class, 1)
+        diagnosis = _transport_verdict(expected_class, {})
+        assert "журнале" in diagnosis["text"] and "не подтвержден" in diagnosis["text"]

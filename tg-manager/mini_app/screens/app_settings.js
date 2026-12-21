@@ -89,8 +89,8 @@ function copyText(t) { return copyToClipboard(t); }
 // `isConnected` это и ловит, поэтому возврат ничего не портит.
 function uxMoreGuard(btn, run) {
   if (!btn || btn.disabled) return;
-  // Recovery pagination owns its pending guard and keeps the button focused.
-  if (btn.closest?.('[data-rmch-footer]')) return run();
+  // These pagers own their pending guard and keep the button focused.
+  if (btn.closest?.('[data-rmch-footer],#farm-body>.ui-more')) return run();
   const label = btn.textContent;
   btn.disabled = true;
   btn.textContent = 'Загружаю…';
