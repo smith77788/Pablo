@@ -2798,6 +2798,11 @@ textarea.ff-control{resize:vertical}
         <div class="mgmt-tile-lbl">Операции</div>
         <div class="mgmt-tile-val" id="m-ops-cnt"></div>
       </div>
+      <div class="mgmt-tile" onclick="openFlows()">
+        <div class="mgmt-tile-ico">🧩</div>
+        <div class="mgmt-tile-lbl">Конструктор</div>
+        <div class="mgmt-tile-val"></div>
+      </div>
       <!-- «Аудитория+» и «ДНК аудитории» — вкладки одного модуля (SCREEN_MODULES.audience). -->
       <div class="mgmt-tile" onclick="openAudienceHub()">
         <div class="mgmt-tile-ico">👥</div>
@@ -12110,6 +12115,7 @@ function goTab(tab) {
 // Пер-модульные описания «что делает» (по названию плитки). Показываются
 // подписью в боковом меню и как tooltip на плитках каталога «Все функции».
 const MODULE_DESCS = {
+  'Конструктор':'Цепочки из модулей: событие → условие → действия',
   'Конструктор сообществ':'Группа-форум по шаблону: темы, правила, участники, биржа и ИИ-менеджер',
   'Ферма отлёжки':'Создание каналов, групп и ботов, отлёжка с ежедневными публикациями и выдача готовых на ваши аккаунты',
   'Поиск по своему':'Один запрос по аккаунтам, ботам, каналам, контактам, рассылкам и операциям',
@@ -12281,6 +12287,8 @@ function push(sid) {
   if (typeof uxSyncTopButton === 'function') uxSyncTopButton(el);
   showTabbar(false);
   _syncBackButton();
+  // «Мои кнопки» экрана (screens/module_panel.js).
+  if (typeof mpOnPush === 'function') mpOnPush(sid);
   tg.HapticFeedback?.impactOccurred('light');
 }
 
@@ -20534,6 +20542,8 @@ function renderAudSegChart(segments) {
 <script src="screens/persona_peers.js"></script>
 <script src="screens/notifications_feed.js"></script>
 <script src="screens/action_log.js"></script>
+<script src="screens/flows.js"></script>
+<script src="screens/module_panel.js"></script>
 <script src="screens/host_market.js"></script>
 <script src="screens/mp_market.js"></script>
 <script src="screens/net_schemes.js"></script>
