@@ -142,6 +142,8 @@ def digest_text(d: dict) -> str | None:
         lines.append(d["load"])
     if d.get("price"):
         lines.append(d["price"])
+    if d.get("wholesale"):
+        lines.append(d["wholesale"])
     if d.get("points"):
         lines.append(d["points"])
     if d.get("future"):
@@ -227,9 +229,12 @@ async def gather(pool, owner_id: int) -> dict:
     except Exception:
         log.debug("crm_weekly: нагрузка owner=%s", owner_id, exc_info=True)
     try:
+        from services import crm_wholesale
+        out["wholesale"] = await crm_wholesale.weekly_line(pool, owner_id)
+    except Exception:
+        log.debug("crm_weekly: оптовики owner=%s", owner_id, exc_info=True)
         from services import crm_holding
         out["points"] = crm_holding.line(await crm_holding.report(pool, owner_id))
-    except Exception:
         log.debug("crm_weekly: точки owner=%s", owner_id, exc_info=True)
         from services import crm_future
         out["future"] = await crm_future.offers(pool, owner_id)
