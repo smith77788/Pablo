@@ -151,6 +151,18 @@ class AiReply:
         return bool(self.text)
 
 
+# Сколько моделей одного провайдера пробовать за вызов (паузы и снятые не в счёт).
+_TRIES_PER_PROVIDER = 4
+_GONE_MARKERS = ("no endpoints found", "model_not_found", "does not exist",
+                 "decommission", "no longer available", "unknown model", "invalid model")
+
+
+def model_gone(exc: Exception) -> bool:
+    """Провайдер снял модель (а не лимит и не сбой). ЧИСТАЯ."""
+    text = (str(exc) + " " + str(getattr(exc, "body", "") or "")).lower()
+    return getattr(exc, "status_code", None) == 404 or any(m in text for m in _GONE_MARKERS)
+
+
 def _is_free(model: str) -> bool:
     return model.endswith(":free")
 
@@ -180,7 +192,12 @@ def order_candidates(providers: list, task: str, *, prefer_provider: str = "",
         models = list(prov.models or [])
         if prefer_model and prov.name.lower() == pref:
             models = [prefer_model] + [m for m in models if m != prefer_model]
-        for m in models[:4]:
+        # Все модели провайдера: сколько из них ПРОБОВАТЬ за один вызов, решает
+        # _try_openai_compatible (_TRIES_PER_PROVIDER), а модели на паузе и
+        # снятые пропускаются, не занимая попытку. Раньше здесь была отсечка
+        # [:4] до проверки пауз: четыре модели на паузе — и пятая, живая,
+        # не пробовалась вовсе.
+        for m in models:
             rest.append((prov, m))
 
     def rank(item):
@@ -258,6 +275,8 @@ async def _try_openai_compatible(messages: list[dict], task: str, max_tokens: in
                                  prefer_model: str, timeout: float,
                                  reply: AiReply) -> bool:
     from services import ai_providers
+    # Список бесплатных моделей OpenRouter — из живого каталога (раз в 6 часов).
+    await ai_providers.refresh_openrouter_models()
     providers = ai_providers.configured_providers()
     for p in providers:
         if p.name not in reply.providers:
@@ -270,11 +289,22 @@ async def _try_openai_compatible(messages: list[dict], task: str, max_tokens: in
         reply.errors.append(f"openai lib: {exc}")
         return False
     clients: dict[str, Any] = {}
+    tries: dict[str, int] = {}
+    paused: dict[str, int] = {}
     for prov, model in order_candidates(providers, task, prefer_provider=prefer_provider,
                                         prefer_model=prefer_model):
-        if await llm_gate.blocked_until(prov.name, model):
-            reply.errors.append(f"{prov.name}/{model}: на паузе по лимиту")
+        if tries.get(prov.name, 0) >= _TRIES_PER_PROVIDER:
             continue
+        scope = llm_gate.retirement_scope(prov)
+        if await llm_gate.model_retired(prov.name, model, scope=scope):
+            continue
+        if await llm_gate.blocked_until(prov.name, model):
+            # Одна строка на провайдера, а не на каждую из десятков моделей.
+            paused[prov.name] = paused.get(prov.name, 0) + 1
+            if paused[prov.name] == 1:
+                reply.errors.append(f"{prov.name}/{model}: на паузе по лимиту")
+            continue
+        tries[prov.name] = tries.get(prov.name, 0) + 1
         try:
             client = clients.get(prov.name)
             if client is None:
@@ -293,6 +323,11 @@ async def _try_openai_compatible(messages: list[dict], task: str, max_tokens: in
         except Exception as exc:  # noqa: BLE001 - failover по моделям и провайдерам
             if not await llm_gate.note_limit(prov.name, model, exc):
                 await llm_gate.note_call(prov.name, ok=False)
+            if model_gone(exc):
+                # Снятая модель (404 / «No endpoints found») не тратит попытку
+                # каждого следующего вызова: запоминаем на месяц для этого ключа.
+                await llm_gate.note_retired(prov.name, model, scope=scope)
+                tries[prov.name] -= 1
             reply.errors.append(f"{prov.name}/{model}: {type(exc).__name__}: {str(exc)[:140]}")
             continue
         await llm_gate.note_ok(prov.name, model)
