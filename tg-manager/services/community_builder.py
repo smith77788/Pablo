@@ -1200,7 +1200,15 @@ async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str
         return {"status": "partial", "ok": 0, "skipped": 1,
                 "community_publication_unconfirmed": True,
                 "summary": "Итог публикации не подтверждён: нет номера сообщения от Telegram"}
-    await pool.execute(f"UPDATE {table} SET tg_message_id=$2 WHERE id=$1", obj_id, mid)
+    saved = await pool.execute(
+        f"UPDATE {table} SET tg_message_id=$2 WHERE id=$1 AND community_id=$3",
+        obj_id, mid, community_id)
+    if saved != "UPDATE 1":
+        # The provider accepted the send, but the material (e.g. deleted
+        # during the request) did not persist that receipt. Never replay it.
+        return {"status": "partial", "ok": 0,
+                "community_publication_unconfirmed": True,
+                "summary": "Telegram вернул номер сообщения, но в материале нет записи о публикации"}
     await hooks.progress(1)
     note = ""
     if formatted and used != formatted[0][1]:
