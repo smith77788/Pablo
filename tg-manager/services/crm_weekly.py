@@ -124,10 +124,12 @@ def digest_text(d: dict) -> str | None:
     if cold:
         lines.append(f"🧊 Под угрозой: {cold} в остывающих сделках")
     pr = d.get("promises") or {}
-    if pr.get("kept") or pr.get("broken"):
+    # Строка «Обещания за месяц» (crm_promise_rate) подробнее — тогда короткую не дублируем.
+    if (pr.get("kept") or pr.get("broken")) and not d.get("promise_rate"):
         lines.append(f"🤝 Наши обещания: выполнено {pr.get('kept', 0)}, просрочено сейчас {pr.get('broken', 0)}")
     wishes = d.get("wishes") or []
-    if wishes:
+    # «Спрос голосами клиентов» (crm_demand) с черновиком поставщику заменяет «Закупить».
+    if wishes and not d.get("demand"):
         lines.append("🛍 Закупить: " + ", ".join(f"«{html.escape(w['item'])}» — просили {w['n']}"
                                                for w in wishes[:3]))
     if d.get("radar"):

@@ -26,3 +26,12 @@ def test_sql_and_wiring():
     assert "who = 'us'" in pr._SQL and "status <> 'cancelled'" in pr._SQL and "due_at < NOW()" in pr._SQL
     root = Path(pr.__file__).parents[1]
     assert "crm_promise_rate" in (root / "services/crm_weekly.py").read_text()
+
+
+def test_weekly_does_not_repeat_promise_and_wish_lines():
+    from services.crm_weekly import digest_text
+    t = digest_text({"promises": {"kept": 3, "broken": 1}, "promise_rate": "🤝 Обещания клиентам за месяц: X",
+                     "wishes": [{"item": "свеча", "n": 3}], "demand": "🗳 Спрос: Y"})
+    assert t.count("🤝") == 1 and "🛍 Закупить" not in t
+    t2 = digest_text({"promises": {"kept": 3, "broken": 1}, "wishes": [{"item": "свеча", "n": 3}]})
+    assert "🤝 Наши обещания" in t2 and "🛍 Закупить" in t2
