@@ -15,7 +15,8 @@ try {
     'from services.miniapp_lazy import build_dir; import sys; build_dir("mini_app", sys.argv[1])',output]);
   browser = await (await chromiumOf()).launch(LAUNCH);
   for (const width of [320,390]) {
-    for (const mode of ['save','conflict','conflict-focus-moved','refused','wrong-receipt','retired','audience','audience-focus-keep','audience-focus-moved','focus-save','focus-moved','focus-refused','focus-reset']) {
+    for (const mode of ['save','conflict','conflict-focus-moved','refused','wrong-receipt','retired','audience','audience-focus-keep','audience-focus-moved','audience-recover-back','audience-recover-proof','focus-save','focus-moved','focus-refused','focus-reset']) {
+      const recovering = mode.startsWith('audience-recover-');
       const audience = mode.startsWith('audience');
       const audFocus = mode.startsWith('audience-focus-');
       const focusWrite = mode.startsWith('focus-');
@@ -29,6 +30,7 @@ try {
       const errors = [];
       page.on('pageerror', e => errors.push(e.message));
       await page.addInitScript(() => {
+        if (window !== window.top) return;
         const noop = () => {};
         window.__lzNoIdle = true;
         const wa = {initData:'fixture-layout',initDataUnsafe:{user:{id:1}},colorScheme:'dark',
@@ -46,6 +48,15 @@ try {
         if (p === activeRoute) {
           if (req.method() === 'GET') {
             reads++;
+            if (recovering && reads === 1) {
+              await gate;
+              return r.fulfill({json:{revision:1,blocks:['aud_guide']}});
+            }
+            if (recovering && reads === 2) {
+              const token = mode === 'audience-recover-proof' ? 'fixture-next-token' : 'fixture-token';
+              assert.equal(req.headers().authorization, 'Bearer ' + token);
+              return r.fulfill({json:{revision:2,blocks:['aud_insights','aud_overview']}});
+            }
             if (mode === 'conflict-focus-moved' && reads > 1) await gate;
             return r.fulfill({json:saved});
           }
@@ -100,6 +111,40 @@ try {
         const visible = () => blockList.locator('[data-layout-block]:not([hidden])')
           .evaluateAll(els => els.map(x => x.dataset.layoutBlock));
         await page.evaluate(() => { void window.openAudienceAnalytics(); });
+        if (recovering) {
+          const status = shell.getByRole('status');
+          await status.getByText('Читаем сохранённую раскладку…',{exact:true}).waitFor();
+          await page.waitForFunction(() => document.querySelector('#aa-total')?.textContent === '18');
+          await page.evaluate(change => {
+            if (change === 'audience-recover-back') {
+              push('s-dna');
+              back();
+            } else {
+              Telegram.WebApp.initData = 'fixture-next-proof';
+              TK = 'fixture-next-token';
+              _editorAuth();
+            }
+          }, mode);
+          releaseRead();
+          const recover = shell.getByRole('button',{name:'Проверить сохранённое',exact:true});
+          await recover.waitFor({timeout:2600});
+          assert.deepEqual(await visible(),defaultBlocks,'old layout must not be applied');
+          assert.equal(reads,1,'never re-read without owner action');
+          assert.equal(writes.length,0);
+          const retired = await recover.elementHandle();
+          await recover.click();
+          await editAudience.click();
+          await retired.evaluate(button => button.click());
+          assert.ok(await shell.getByRole('button',{name:'Сохранить',exact:true}).isVisible());
+          assert.deepEqual(await visible(),['aud_insights','aud_overview']);
+          assert.equal(reads,2);
+          assert.deepEqual(writes,[]);
+          assert.deepEqual(otherWrites,[]);
+          assert.deepEqual(errors,[]);
+          await page.close();
+          console.log('OK',width,mode);
+          continue;
+        }
         await editAudience.click();
         await page.waitForFunction(() => document.querySelector('#aa-total').textContent === '18');
         assert.equal(await blockList.locator('#audHeatmap').count(),0);
