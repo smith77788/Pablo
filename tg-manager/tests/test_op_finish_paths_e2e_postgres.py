@@ -37,6 +37,7 @@ pytestmark = pytest.mark.skipif(
     not DSN, reason="нужен живой Postgres: задайте INFRAGRAM_TEST_DSN (см. docstring)")
 
 OWNER = 990777
+_FIXTURE_OP_IDS: set[int] = set()
 
 # ОДИН цикл на весь модуль: соединения asyncpg привязаны к циклу, в котором
 # создан пул, и new_event_loop() на каждый вызов даёт «Event loop is closed».
@@ -72,17 +73,32 @@ def pool():
         p = _run(_boot())
     except Exception as exc:
         pytest.skip(f"Postgres по INFRAGRAM_TEST_DSN недоступен: {str(exc)[:120]}")
-    yield p
-    _run(p.close())
+    try:
+        yield p
+    finally:
+        try:
+            # Some tests deliberately leave work pending. Once the retry window
+            # elapses, other PostgreSQL tests can claim those rows from the
+            # shared queue. Remove exactly this module's own fixture rows.
+            if _FIXTURE_OP_IDS:
+                _run(p.execute(
+                    "DELETE FROM operation_queue WHERE owner_id=$1 AND id=ANY($2::int[])",
+                    OWNER, sorted(_FIXTURE_OP_IDS),
+                ))
+        finally:
+            _FIXTURE_OP_IDS.clear()
+            _run(p.close())
 
 
 async def _new_op(pool, status="running", **cols) -> int:
     keys = ["owner_id", "op_type", "params", "status"] + list(cols)
     vals = [OWNER, "mass_publish", json.dumps({}), status] + list(cols.values())
     ph = ", ".join(f"${i + 1}" for i in range(len(vals)))
-    return await pool.fetchval(
+    op_id = await pool.fetchval(
         f"INSERT INTO operation_queue({', '.join(keys)}) VALUES({ph}) RETURNING id",
         *vals)
+    _FIXTURE_OP_IDS.add(op_id)
+    return op_id
 
 
 async def _new_acc(pool, **cols) -> int:
