@@ -16,9 +16,10 @@ try {
   browser = await (await chromiumOf()).launch(LAUNCH);
   for (const width of [320,390]) {
     if (process.env.LAYOUT_WIDTH && Number(process.env.LAYOUT_WIDTH) !== width) continue;
-    for (const mode of ['save','conflict','conflict-focus-moved','refused','wrong-receipt','retired','audience','audience-focus-keep','audience-focus-moved','audience-recover-back','audience-recover-proof','focus-save','focus-moved','focus-refused','focus-reset','audience-stale-write','focus-stale-write','body-read-timeout','body-write-timeout','body-write-repeat']) {
+    for (const mode of ['save','conflict','conflict-focus-moved','refused','wrong-receipt','wrong-reset','audience-wrong-reset','audience-reset','retired','audience','audience-focus-keep','audience-focus-moved','audience-recover-back','audience-recover-proof','focus-save','focus-moved','focus-refused','focus-reset','audience-stale-write','focus-stale-write','body-read-timeout','body-write-timeout','body-write-repeat']) {
       const staleWrite = mode.endsWith('-stale-write');
       if (process.env.LAYOUT_MODE && process.env.LAYOUT_MODE !== mode) continue;
+      const wrongReset = mode.endsWith('wrong-reset');
       const recovering = mode.startsWith('audience-recover-');
       const audience = mode.startsWith('audience');
       const audFocus = mode.startsWith('audience-focus-') || (audience && staleWrite);
@@ -100,6 +101,10 @@ try {
           if (mode.startsWith('conflict')) return r.fulfill({status:409,json:{error:'Раскладка изменилась'}});
           if (focusWrite) await gate;
           if (mode === 'refused' || mode === 'focus-refused') return r.fulfill({status:403,json:{error:'Доступ закрыт',need_pin:true}});
+          if (wrongReset) {
+            assert.equal(body.blocks, null);
+            return r.fulfill({json:{revision:1,blocks:[defaultBlocks.at(-1)]}});
+          }
           if (mode === 'wrong-receipt') return r.fulfill({json:{revision:1,blocks:['top']}});
           assert.equal(body.revision,saved.revision);
           saved = {revision:saved.revision+1,blocks:body.blocks ?? [...defaultBlocks]};
@@ -165,6 +170,34 @@ try {
         await page.close();
         console.log('OK',width,mode);
       }
+      async function resetReceipt(root, visible, editButton, preview) {
+        const reset = root.getByRole('button',{name:'Сбросить',exact:true});
+        const status = root.getByRole('status');
+        await reset.focus();
+        await reset.press('Enter');
+        const result = status.getByText(/Сохранение не подтверждено|Исходная раскладка восстановлена/);
+        await result.waitFor();
+        if (wrongReset) {
+          assert.match(await result.textContent(),/Сохранение не подтверждено/);
+          assert.deepEqual(await visible(),preview);
+          const retry = root.getByRole('button',{name:'Проверить сохранённое'});
+          assert.equal(await retry.evaluate(el => document.activeElement === el),true);
+          assert.equal(await reset.isEnabled(),false);
+          assert.equal(reads,1);
+          await retry.press('Enter');
+          await editButton.waitFor();
+          assert.equal(reads,2);
+        } else {
+          assert.match(await result.textContent(),/Исходная раскладка восстановлена/);
+          assert.equal(reads,1);
+        }
+        assert.deepEqual(await visible(),defaultBlocks);
+        assert.deepEqual(writes,[{revision:0,blocks:null}],'no automatic replay');
+        assert.deepEqual(otherWrites,[]);
+        assert.deepEqual(errors,[]);
+        await page.close();
+        console.log('OK',width,mode);
+      }
       if (audience) {
         const shell = page.locator('#s-audience-analytics');
         const editAudience = shell.getByRole('button',{name:'Настроить страницу',exact:true});
@@ -217,6 +250,10 @@ try {
         const chosen = ['aud_overview','aud_guide','aud_insights'];
         assert.deepEqual(await visible(),chosen);
         assert.equal(writes.length,0);
+        if (wrongReset || mode === 'audience-reset') {
+          await resetReceipt(shell,visible,editAudience,chosen);
+          continue;
+        }
         const save = shell.getByRole('button',{name:'Сохранить',exact:true});
         const status = shell.getByRole('status');
         if (audFocus) {
@@ -295,6 +332,10 @@ try {
       const layout = ['pulse','trends','top','seo','geo','coverage','activity'];
       assert.deepEqual(await shown(),layout);
       assert.equal(writes.length,0,'preview cannot write');
+      if (wrongReset) {
+        await resetReceipt(editor,shown,edit,layout);
+        continue;
+      }
       if (focusWrite) {
         const reset = mode === 'focus-reset';
         const button = editor.getByRole('button',{name:reset ? 'Сбросить' : 'Сохранить',exact:true});

@@ -27,5 +27,6 @@ def test_module_layout_designer_in_mobile_miniapp():
         for scenario in ("focus-save", "focus-moved", "focus-refused", "focus-reset",
                          "audience-focus-keep", "audience-focus-moved",
                          "audience-recover-back", "audience-recover-proof",
-                         "body-read-timeout", "body-write-timeout", "body-write-repeat"):
+                         "body-read-timeout", "body-write-timeout", "body-write-repeat",
+                         "wrong-reset", "audience-wrong-reset", "audience-reset"):
             assert f"OK {width} {scenario}" in result.stdout

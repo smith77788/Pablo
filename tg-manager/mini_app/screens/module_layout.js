@@ -251,7 +251,7 @@ function mountModuleLayout(key, controls, container, activeView, revisit) {
       });
       if (!current()) return;
       if (!mlValidLayout(data) || data.revision !== revision + 1 ||
-          (blocks && JSON.stringify(data.blocks) !== JSON.stringify(blocks))) throw Error();
+          JSON.stringify(data.blocks) !== JSON.stringify(blocks ?? initialBlocks)) throw Error();
       saved = data;
       mlApplyLayout(data.blocks);
       draft = null;
