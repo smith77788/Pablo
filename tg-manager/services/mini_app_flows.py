@@ -107,10 +107,10 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Unauthorized", 401)
         bots = await pool.fetch(
             """SELECT bot_id, username, first_name FROM managed_bots
-                WHERE added_by=$1 AND is_active=TRUE ORDER BY bot_id LIMIT 200""", uid)
+                WHERE added_by=$1 AND is_active=TRUE ORDER BY bot_id""", uid)
         wfs = await pool.fetch(
             """SELECT id, name FROM workflow_definitions
-                WHERE owner_id=$1 AND legacy_kind IS NULL ORDER BY id DESC LIMIT 200""", uid)
+                WHERE owner_id=$1 AND legacy_kind IS NULL ORDER BY id DESC""", uid)
         cat = fe.catalog()
         cat["bots"] = [{"id": b["bot_id"], "label": ("@" + b["username"]) if b["username"]
                         else (b["first_name"] or f"Бот {b['bot_id']}")} for b in bots]
@@ -129,9 +129,11 @@ def setup_routes(app: web.Application, pool) -> None:
                                         or "операция"),
         } for o in ops]
         # В выборе — пятьдесят последних; итог говорит, сколько всего.
-        cat["operations_total"] = int(await pool.fetchval(
-            "SELECT count(*) FROM operation_queue WHERE owner_id=$1 AND status = ANY($2::text[])",
+        ops_total = int(await pool.fetchval(
+            "SELECT COUNT(*) FROM operation_queue WHERE owner_id=$1 AND status = ANY($2::text[])",
             uid, sorted(op_status.TERMINAL)) or 0)
+        cat["operations_page"] = {"operations_total": ops_total,
+                                  "has_more": ops_total > len(cat["operations"])}
         cat["templates"] = [{"key": k, "label": v["label"]} for k, v in fe.TEMPLATES.items()]
         return _json_resp(cat)
 
@@ -305,9 +307,10 @@ def setup_routes(app: web.Application, pool) -> None:
             """SELECT * FROM flow_runs WHERE flow_id=$1 AND owner_id=$2
                 ORDER BY id DESC LIMIT 20""", fid, uid)
         # Список — последние двадцать: итог говорит, сколько запусков всего.
-        total = await pool.fetchval(
-            "SELECT count(*) FROM flow_runs WHERE flow_id=$1 AND owner_id=$2", fid, uid)
-        return _json_resp({"items": [_run_out(r) for r in rows], "total": int(total or 0)})
+        total = int(await pool.fetchval(
+            "SELECT COUNT(*) FROM flow_runs WHERE flow_id=$1 AND owner_id=$2", fid, uid) or 0)
+        return _json_resp({"items": [_run_out(r) for r in rows], "total": total,
+                           "has_more": total > len(rows)})
 
     async def run_detail(request):
         uid = _get_uid(request)
