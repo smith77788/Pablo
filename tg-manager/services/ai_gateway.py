@@ -28,7 +28,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-from services import llm_gate
+from services import llm_gate, llm_share
 
 log = logging.getLogger(__name__)
 
@@ -291,6 +291,7 @@ async def _try_openai_compatible(messages: list[dict], task: str, max_tokens: in
     clients: dict[str, Any] = {}
     tries: dict[str, int] = {}
     paused: dict[str, int] = {}
+    shared_out: set[str] = set()
     for prov, model in order_candidates(providers, task, prefer_provider=prefer_provider,
                                         prefer_model=prefer_model):
         if tries.get(prov.name, 0) >= _TRIES_PER_PROVIDER:
@@ -304,6 +305,14 @@ async def _try_openai_compatible(messages: list[dict], task: str, max_tokens: in
             if paused[prov.name] == 1:
                 reply.errors.append(f"{prov.name}/{model}: на паузе по лимиту")
             continue
+        if task == TASK_BACKGROUND:
+            # Фон не доедает бесплатный дневной лимит: остаток — клиентам и CRM.
+            if not await llm_share.room(prov.name):
+                if prov.name not in shared_out:
+                    shared_out.add(prov.name)
+                    reply.errors.append(f"{prov.name}: {llm_share.REFUSED}")
+                continue
+            await llm_share.note(prov.name)
         tries[prov.name] = tries.get(prov.name, 0) + 1
         try:
             client = clients.get(prov.name)
