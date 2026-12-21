@@ -14495,7 +14495,7 @@ function _opDetWatch(o) {
       OPDET_OK_AT = Date.now();
       const live = document.getElementById('opdetLive');
       // В узком живом срезе нет типа операции; он есть в открытой карточке.
-      if (live) live.innerHTML = _opDetLiveHtml({...n,id,op_type:o.op_type});
+      _opLivePaint(live,{...n,id,op_type:o.op_type});
       const badge = document.getElementById('opdetBadge');
       if (badge) {
         const [bc,bl] = _opLifeBadge(n);
