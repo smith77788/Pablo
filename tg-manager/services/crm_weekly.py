@@ -134,6 +134,8 @@ def digest_text(d: dict) -> str | None:
         lines.append(d["promo"])
     if d.get("load"):
         lines.append(d["load"])
+    if d.get("promise_rate"):
+        lines.append(d["promise_rate"])
     if d.get("price"):
         lines.append(d["price"])
     for e in d.get("effect") or []:
@@ -203,6 +205,11 @@ async def gather(pool, owner_id: int) -> dict:
         out["price"] = crm_price_signal.line(await crm_price_signal.report(pool, owner_id))
     except Exception:
         log.debug("crm_weekly: цена по ответам owner=%s", owner_id, exc_info=True)
+    try:
+        from services import crm_promise_rate
+        out["promise_rate"] = await crm_promise_rate.weekly_line(pool, owner_id)
+    except Exception:
+        log.debug("crm_weekly: обещания owner=%s", owner_id, exc_info=True)
     try:
         from services import crm_team_load
         out["load"] = await crm_team_load.load_line(pool, owner_id)
