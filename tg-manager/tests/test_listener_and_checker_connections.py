@@ -94,7 +94,9 @@ def test_successful_start_keeps_the_client_listening():
     assert ok is True
     assert audience_listener._listening.get(8) is client
     client.disconnect.assert_not_awaited()
-    client.add_event_handler.assert_called_once()
+    # Входящие и исходящие: исходящее не от нас — владелец ответил клиенту сам,
+    # и менеджер продаж аккаунта замолкает (services/account_sales).
+    assert client.add_event_handler.call_count == 2
 
 
 # ── проверщик регистрации ────────────────────────────────────────────────────
