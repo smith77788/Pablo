@@ -12,6 +12,7 @@
 * деньги под угрозой — открытые сделки, которые остывают;
 * наши обещания: выполнено за неделю и просрочено сейчас;
 * что закупить — товары, которые просили двое и больше (реестр желаний);
+* темп месяца против прошлого (services/crm_pace);
 * радар кризиса и сезонная подсказка (services/crm_radar);
 * кому продать наперёд — пакет или регулярная доставка (services/crm_future);
 * польза подсказок CRM по контрольной группе (services/crm_holdout).
@@ -109,6 +110,8 @@ def digest_text(d: dict) -> str | None:
             diff = m["won"] - m["won_prev"]
             trend = f" ({diff:+} к прошлой неделе)" if diff else " (как на прошлой неделе)"
         lines.append(f"🏆 Выиграно: {m['won']}" + (f" на {money}" if money else "") + trend)
+    if d.get("pace"):
+        lines.append(d["pace"])
     bot = d.get("bot") or {}
     if bot.get("bot"):
         lines.append(f"🤖 Бот закрыл сам: {bot['bot']} из выигранных за 30 дней")
@@ -206,6 +209,11 @@ async def gather(pool, owner_id: int) -> dict:
         out["lost_review"] = await crm_lost_review.review(pool, owner_id)
     except Exception:
         log.debug("crm_weekly: разбор проигрышей owner=%s", owner_id, exc_info=True)
+    try:
+        from services import crm_pace
+        out["pace"] = await crm_pace.weekly_line(pool, owner_id)
+    except Exception:
+        log.debug("crm_weekly: темп месяца owner=%s", owner_id, exc_info=True)
     try:
         from services import crm_radar
         out["radar"] = await crm_radar.line(pool, owner_id)
