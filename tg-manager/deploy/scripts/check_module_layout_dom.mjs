@@ -15,7 +15,8 @@ try {
     'from services.miniapp_lazy import build_dir; import sys; build_dir("mini_app", sys.argv[1])',output]);
   browser = await (await chromiumOf()).launch(LAUNCH);
   for (const width of [320,390]) {
-    for (const mode of ['save','conflict','conflict-focus-moved','refused','wrong-receipt','retired','audience','audience-focus-keep','audience-focus-moved','audience-recover-back','audience-recover-proof','focus-save','focus-moved','focus-refused','focus-reset','audience-stale-write','focus-stale-write']) {
+    if (process.env.LAYOUT_WIDTH && Number(process.env.LAYOUT_WIDTH) !== width) continue;
+    for (const mode of ['save','conflict','conflict-focus-moved','refused','wrong-receipt','retired','audience','audience-focus-keep','audience-focus-moved','audience-recover-back','audience-recover-proof','focus-save','focus-moved','focus-refused','focus-reset','audience-stale-write','focus-stale-write','body-read-timeout','body-write-timeout','body-write-repeat']) {
       const staleWrite = mode.endsWith('-stale-write');
       if (process.env.LAYOUT_MODE && process.env.LAYOUT_MODE !== mode) continue;
       const recovering = mode.startsWith('audience-recover-');
@@ -43,6 +44,30 @@ try {
         Object.defineProperty(window,'Telegram',{get:()=>({WebApp:wa}),set:noop});
         localStorage.setItem('infragram_session_token','fixture-token');
       });
+      if (mode.startsWith('body-')) await page.addInitScript(method => {
+        if (window !== window.top) return;
+        const oldFetch = window.fetch.bind(window), timer = window.setTimeout.bind(window);
+        let held = false;
+        window.setTimeout = (fn, ms, ...args) => {
+          if (ms !== 20000) return timer(fn, ms, ...args);
+          window.fireLayoutDeadline = () => fn(...args);
+          return timer(() => {}, 60000);
+        };
+        window.fetch = async (url, opts) => {
+          const response = await oldFetch(url, opts);
+          if (held || !String(url).endsWith('/module-layout/dashboard_analytics') ||
+              String(opts?.method || 'GET').toUpperCase() !== method) return response;
+          held = true;
+          const json = response.json.bind(response);
+          response.json = async () => {
+            const data = await json();
+            await new Promise(resolve => { window.releaseLayoutBody = resolve; });
+            window.layoutBodyConsumed = true;
+            return data;
+          };
+          return response;
+        };
+      }, mode === 'body-read-timeout' ? 'GET' : 'PUT');
       await page.route('**/*',async r => {
         const req = r.request(), u = new URL(req.url()), p = u.pathname;
         if (u.hostname !== 'layout.invalid') return r.abort();
@@ -69,6 +94,8 @@ try {
           assert.equal(req.method(),'PUT');
           const body = req.postDataJSON();
           writes.push(body);
+          if (mode === 'body-write-repeat' && writes.length === 1)
+            return r.fulfill({status:409,json:{error:'Сохранение не принято'}});
           if (audFocus) await gate;
           if (mode.startsWith('conflict')) return r.fulfill({status:409,json:{error:'Раскладка изменилась'}});
           if (focusWrite) await gate;
@@ -225,6 +252,29 @@ try {
         console.log('OK',width,mode);
         continue;
       }
+      if (mode === 'body-read-timeout') {
+        await page.evaluate(() => { void window.openUnifiedDashboard(); });
+        await analytics.click();
+        const retry = editor.getByRole('button',{name:'Проверить сохранённое'});
+        await page.waitForFunction(() => typeof window.releaseLayoutBody === 'function');
+        await page.evaluate(() => window.fireLayoutDeadline?.());
+        await retry.waitFor({timeout:2200});
+        assert.equal(await edit.isEnabled(),false);
+        assert.equal(reads,1,'no automatic readback after the deadline');
+        saved = {revision:2,blocks:['trends','geo']};
+        await retry.click();
+        await edit.and(page.locator('button:enabled')).waitFor();
+        await page.evaluate(() => window.releaseLayoutBody());
+        await page.waitForFunction(() => window.layoutBodyConsumed === true);
+        assert.deepEqual(await shown(),saved.blocks);
+        assert.equal(reads,2);
+        assert.deepEqual(writes,[]);
+        assert.deepEqual(otherWrites,[]);
+        assert.deepEqual(errors,[]);
+        await page.close();
+        console.log('OK',width,mode);
+        continue;
+      }
       await open();
       assert.equal(writes.length,0);
       assert.equal(await edit.isVisible(),false,'closed editor trigger must not remain visible over an open editor');
@@ -268,6 +318,34 @@ try {
         assert.ok(wasAnchored,'pending write must keep its keyboard focus in the editor');
         assert.deepEqual(writes,[{revision:0,blocks:reset ? null : layout}]);
         assert.deepEqual(await shown(),reset ? defs : layout);
+      } else if (mode.startsWith('body-write-')) {
+        await editor.getByRole('button',{name:'Сохранить',exact:true}).click();
+        await page.waitForFunction(() => typeof window.releaseLayoutBody === 'function');
+        await page.evaluate(() => window.fireLayoutDeadline?.());
+        await editor.getByRole('status').getByText(/Сохранение не подтверждено/).waitFor({timeout:2200});
+        assert.equal(await editor.getByRole('button',{name:'Сохранить',exact:true}).isEnabled(),false);
+        assert.equal(reads,1,'no automatic readback after an unsettled save');
+        assert.deepEqual(writes,[{revision:0,blocks:layout}]);
+        const repeat = mode === 'body-write-repeat';
+        if (!repeat) saved = {revision:2,blocks:['trends','geo']};
+        await editor.getByRole('button',{name:'Проверить сохранённое'}).click();
+        await edit.waitFor();
+        if (repeat) {
+          assert.deepEqual(await shown(),defs,'readback did not find a saved change');
+          await edit.click();
+          await removeOverview();
+          await editor.getByRole('button',{name:'Добавить: Как читать показатели',exact:true}).click();
+          await editor.getByRole('button',{name:'Выше: Как читать показатели',exact:true}).press('Enter');
+          assert.deepEqual(await shown(),layout);
+          await editor.getByRole('button',{name:'Сохранить',exact:true}).click();
+          await editor.getByRole('status').getByText('Раскладка сохранена',{exact:true}).waitFor({timeout:2500});
+          assert.deepEqual(writes,[{revision:0,blocks:layout},{revision:0,blocks:layout}]);
+        }
+        await page.evaluate(() => window.releaseLayoutBody());
+        await page.waitForFunction(() => window.layoutBodyConsumed === true);
+        assert.deepEqual(await shown(),saved.blocks);
+        assert.equal(reads,2);
+        assert.equal(writes.length,repeat ? 2 : 1);
       } else if (mode === 'retired') {
         const old = await editor.getByRole('button',{name:'Сохранить',exact:true}).elementHandle();
         await page.locator('#udTabs').getByRole('button',{name:/Инфраструктура/}).click();

@@ -35,7 +35,29 @@ function mountModuleLayout(key, controls, container, activeView, revisit) {
   const initialBlocks = Array.from(nodes).filter(([,node]) => !node.hidden).map(([id]) => id);
   const mounted = () => controls._moduleLayoutVisit === visit && controls.isConnected && container.isConnected;
   const current = () => mounted() && activeView() && STACK_REV === stack && _editorAuth() === scope;
-  const options = () => ({editorScope: scope, editorActive: current});
+  async function request(opts) {
+    // The shared fetch timeout ends at headers. A stalled JSON body still
+    // needs a deadline, and a late response must not revive this attempt.
+    let live = true, timer;
+    const deadline = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        live = false;
+        reject(new Error('Ответ не подтверждён'));
+      }, 20000);
+    });
+    try {
+      // Layout saves already have a local latch and a server revision CAS.
+      // After explicit readback, do not attach a new save to a retired body.
+      const send = opts?.method === 'PUT' ? _apiRaw : api;
+      return await Promise.race([
+        send(path, {...opts, editorScope: scope, editorActive: () => live && current()}),
+        deadline,
+      ]);
+    } finally {
+      live = false;
+      clearTimeout(timer);
+    }
+  }
   let saved, draft, busy = false, uncertain = false;
   const status = document.createElement('p');
   status.className = 'muted';
@@ -98,7 +120,7 @@ function mountModuleLayout(key, controls, container, activeView, revisit) {
     let returnFocus = false;
     info('Читаем сохранённую раскладку…');
     try {
-      const data = await api(path, options());
+      const data = await request();
       if (!current()) return;
       if (!mlValidLayout(data)) throw Error();
       saved = data;
@@ -223,8 +245,8 @@ function mountModuleLayout(key, controls, container, activeView, revisit) {
     info('Сохраняем раскладку…');
     if (ownsFocus) status.focus({preventScroll: true});
     try {
-      const data = await api(path, {
-        ...options(), method: 'PUT', noAuthReplay: true, _pinTried: true,
+      const data = await request({
+        method: 'PUT', noAuthReplay: true, _pinTried: true,
         body: JSON.stringify({revision, blocks}),
       });
       if (!current()) return;
