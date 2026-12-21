@@ -1525,6 +1525,7 @@ POST /api/miniapp/resource_feed/translate
 POST /api/miniapp/restrictions/remove_dead
 POST /api/miniapp/sales/agent-address
 POST /api/miniapp/sales/agent-address/{aid}/pause
+POST /api/miniapp/sales/agent-hosts
 POST /api/miniapp/sales/ai-journal/{rid}/rate
 POST /api/miniapp/sales/autopilot
 POST /api/miniapp/sales/persona

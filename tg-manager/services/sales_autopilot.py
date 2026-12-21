@@ -88,6 +88,7 @@ async def state(pool, owner_id: int) -> dict:
                         f"Появится после {pact_reputation.MIN_CLOSED} закрытых договорённостей")
     out["addresses"] = await _addresses(pool, int(owner_id))
     out["agent_purposes"] = agent_purposes()
+    out["agent_hosts"] = await host_state(pool, int(owner_id))
     from services import crm_inline
     out["inline"] = await crm_inline.safe_examples(
         pool, int(owner_id), any(a.get("status") == "active" and a.get("link") for a in out["addresses"]),
@@ -110,6 +111,34 @@ async def _addresses(pool, owner_id: int) -> list[dict]:
     except Exception:
         log.warning("sales_autopilot: адреса представителя недоступны", exc_info=True)
         return []
+
+
+async def host_state(pool, owner_id: int) -> dict:
+    """Есть ли куда поставить новый адрес, и что может администратор.
+
+    {free, admin, candidates}: free — есть бот-хозяин с местом; admin —
+    смотрит администратор платформы; candidates — его боты, которых можно
+    сделать хозяином прямо в мини-аппе (владелец 21.12.2026: «всё в первую
+    очередь из мини-аппа», а хозяина назначала только команда /agent_hosts)."""
+    from services import agent_address as aa
+    out = {"free": True, "admin": int(owner_id) in aa.admin_ids(), "candidates": []}
+    try:
+        out["free"] = aa.pick_host(await aa.list_hosts(pool)) is not None
+        if out["admin"] and not out["free"]:
+            out["candidates"] = await aa.host_candidates(pool, int(owner_id))
+    except Exception:
+        log.warning("sales_autopilot: боты-хозяева недоступны", exc_info=True)
+    return out
+
+
+async def make_host(pool, owner_id: int, bot_id: int) -> dict:
+    """Администратор делает своего бота хозяином адресов из мини-аппа."""
+    from services import agent_address as aa
+    if int(owner_id) not in aa.admin_ids():
+        raise ValueError("Назначать ботов для адресов может только администратор")
+    if not await aa.add_host(pool, int(owner_id), int(bot_id)):
+        raise ValueError("Нужен ваш активный бот из списка ботов")
+    return await host_state(pool, int(owner_id))
 
 
 def agent_purposes() -> list[dict]:
