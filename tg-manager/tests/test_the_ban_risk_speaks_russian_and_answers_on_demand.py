@@ -119,8 +119,20 @@ def test_a_failed_score_is_not_shown_as_calm():
 def test_the_card_loads_risk_once_after_the_exact_account_response():
     card = SCREEN.split("async function openAccount(", 1)[1].split("async function loadAccBanRisk(", 1)[0]
     assert card.count("loadAccBanRisk(") == 1
+    slot = "const cardDepth = STACK.length"
+    retained = "const retained = () =>"
+    request = "loadAccBanRisk(id, retained, session)"
+    assert card.index("push('s-accdetail')") < card.index(slot) < card.index("await api(")
     assert card.index("d?.account?.id !== id") < card.index('id="acdBanRisk"') < card.index(
-        "loadAccBanRisk(id, active, session)"
-    )
+        retained
+    ) < card.index(request)
+    scope = card.split(retained, 1)[1].split(request, 1)[0]
+    assert "seq === _accCardSequence" in scope
+    assert "STACK[cardDepth-1] === 's-accdetail'" in scope
+    assert "authority()" in scope
+    authority = card.split("const authority = () =>", 1)[1].split("const active = () =>", 1)[0]
+    for predicate in ("!!session.token", "!!session.proof", "session.proof === _deviceProof",
+                      "session === _editorAuth()"):
+        assert predicate in authority
     loader = SCREEN.split("async function loadAccBanRisk(", 1)[1].split("function openAccountSessions(", 1)[0]
     assert "editorActive:()=>el.isConnected && isCurrent()" in loader

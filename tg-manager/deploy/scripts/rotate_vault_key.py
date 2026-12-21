@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from contextlib import nullcontext
 import os
 import sys
 
@@ -114,37 +115,53 @@ async def main() -> int:
     # когда KMS выключен И прежних ключей в связке нет.
     from services import kms_provider
     kms_on = kms_provider.is_configured()
-    if (not kms_on
-            and not os.environ.get("TOKEN_ENCRYPTION_KEYS_PREVIOUS")
-            and not (os.environ.get("TOKEN_ENCRYPTION_KEY")
-                     and os.environ.get("MANAGER_BOT_TOKEN"))):
+    has_key = bool(os.environ.get("TOKEN_ENCRYPTION_KEY"))
+    has_previous = bool(os.environ.get("TOKEN_ENCRYPTION_KEYS_PREVIOUS"))
+    has_manager = bool(os.environ.get("MANAGER_BOT_TOKEN"))
+    only = {x.strip() for x in args.only.split(",") if x.strip()}
+    rotation_possible = kms_on or has_previous or (has_key and has_manager)
+    if args.apply and not rotation_possible:
         print("Прежних ключей в связке нет (TOKEN_ENCRYPTION_KEYS_PREVIOUS пуст) "
               "и KMS выключен: перешифровывать нечего.")
         return 0
+    if not args.apply and not has_key:
+        # The vault reader also requires a current environment key with KMS
+        # or legacy keys configured. Missing config is not unreadable data.
+        print("Проверка не выполнена: не настроен TOKEN_ENCRYPTION_KEY.")
+        return 2
+    if not args.apply and not rotation_possible and not only:
+        # The old current-only path never scanned anything. Do not turn an
+        # unchanged invocation into an unexpected full database scan.
+        print("Проверка не выполнена: укажите нужные таблицы через --only.")
+        return 2
 
-    only = {x.strip() for x in args.only.split(",") if x.strip()}
     import asyncpg
 
     conn = await asyncpg.connect(dsn)
     try:
-        cols = [(r["table_name"], r["column_name"]) for r in await conn.fetch(_COLUMNS_SQL)]
-        cols = [(t, c) for t, c in cols if not only or t in only]
-        print(("=== ПРИМЕНЕНИЕ ===" if args.apply else "=== DRY-RUN ===")
-              + f" колонок к проверке: {len(cols)}")
-        total_old = total_rot = total_bad = 0
-        for table, column in cols:
-            st = await rotate_column(conn, table, column, apply=args.apply)
-            if st["old_key"] or st["unreadable"]:
-                print(f"  {table}.{column}: на прежнем ключе {st['old_key']}, "
-                      f"перешифровано {st['rotated']}, нечитаемых {st['unreadable']}"
-                      + (f", изменились во время прогона {st['skipped_changed']}"
-                         if st["skipped_changed"] else ""))
-            total_old += st["old_key"]
-            total_rot += st["rotated"]
-            total_bad += st["unreadable"]
-        print(f"Итого: на прежнем ключе {total_old}, перешифровано {total_rot}, "
-              f"нечитаемых ни одним ключом {total_bad}.")
-        return 0
+        # The default is a database-enforced read-only diagnostic.
+        async with (nullcontext() if args.apply else conn.transaction(readonly=True)):
+            cols = [(r["table_name"], r["column_name"]) for r in await conn.fetch(_COLUMNS_SQL)]
+            cols = [(t, c) for t, c in cols if not only or t in only]
+            if not args.apply and only - {table for table, _ in cols}:
+                print("Проверка не выполнена: не все указанные таблицы найдены с текстовыми колонками.")
+                return 2
+            print(("=== ПРИМЕНЕНИЕ ===" if args.apply else "=== DRY-RUN ===")
+                  + f" колонок к проверке: {len(cols)}")
+            total_old = total_rot = total_bad = 0
+            for table, column in cols:
+                st = await rotate_column(conn, table, column, apply=args.apply)
+                if st["old_key"] or st["unreadable"]:
+                    print(f"  {table}.{column}: на прежнем ключе {st['old_key']}, "
+                          f"перешифровано {st['rotated']}, нечитаемых {st['unreadable']}"
+                          + (f", изменились во время прогона {st['skipped_changed']}"
+                             if st["skipped_changed"] else ""))
+                total_old += st["old_key"]
+                total_rot += st["rotated"]
+                total_bad += st["unreadable"]
+            print(f"Итого: на прежнем ключе {total_old}, перешифровано {total_rot}, "
+                  f"нечитаемых ни одним ключом {total_bad}.")
+            return 0
     finally:
         await conn.close()
 

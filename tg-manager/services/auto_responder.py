@@ -523,7 +523,7 @@ async def probe_bot_health(pool: asyncpg.Pool, http: aiohttp.ClientSession) -> d
 
 
 async def _notify_operator(http, token, operator: dict, chat_id: int,
-                           from_user: dict, text: str) -> None:
+                           from_user: dict, text: str, passport: str | None = None) -> None:
     """Уведомить живого оператора о переводе диалога (через того же бота).
 
     Бот может написать только в чат, который с ним взаимодействовал, поэтому
@@ -542,10 +542,29 @@ async def _notify_operator(http, token, operator: dict, chat_id: int,
     import html as _html
     note = (f"🆘 Клиент {_html.escape(who)} (chat_id={chat_id}) просит живого оператора.\n"
             f"Последнее сообщение: {_html.escape((text or '')[:300])}")
+    if passport:
+        # Паспорт клиента из CRM (services/crm_passport) — уже экранирован.
+        note += "\n\n" + passport
     try:
         await bot_api.send_message(http, token, int(op_chat), note)
     except Exception:
         log_exc_swallow(log, "auto_responder: notify operator failed")
+
+
+_HANDOFF_PASSPORT_TIMEOUT_S = 1.0
+
+
+async def _notify_handoff(pool, http, token, res: dict, owner_id: int, chat_id: int,
+                          from_user: dict, text: str) -> None:
+    """CRM enrichment must not prevent the already requested operator handoff."""
+    passport = None
+    try:
+        from services import crm_passport
+        async with asyncio.timeout(_HANDOFF_PASSPORT_TIMEOUT_S):
+            passport = await crm_passport.for_handoff(pool, owner_id, chat_id)
+    except Exception as exc:
+        log.warning("auto_responder: optional handoff passport unavailable (%s)", type(exc).__name__)
+    await _notify_operator(http, token, res["operator"], chat_id, from_user, text, passport)
 
 
 async def _notify_operator_order(http, token, operator: dict, chat_id: int,
@@ -565,6 +584,67 @@ async def _notify_operator_order(http, token, operator: dict, chat_id: int,
         await bot_api.send_message(http, token, int(op_chat), note)
     except Exception:
         log_exc_swallow(log, "auto_responder: notify operator (order) failed")
+
+
+async def _blind_price_rows(pool, bot_id: int, text: str) -> list:
+    """Клиент торгуется — кнопка «Назвать свою цену тайно», если владелец
+    включил её на персоне (services/blind_price). Сбой — без кнопки."""
+    try:
+        from services import blind_price as _bp
+        from services import bot_sales_persona as _bsp
+        if not _bp.wants_offer(text):
+            return []
+        kb = await _bp.offer_for(pool, bot_id, await _bsp.get_persona_for_bot(pool, bot_id), [text])
+        return kb["inline_keyboard"] if kb else []
+    except Exception:
+        log_exc_swallow(log, f"auto_responder: кнопка тайной цены bot={bot_id}")
+        return []
+
+
+async def _pact_offer(pool, http, token, bot_id: int, owner_id: int, chat_id: int) -> None:
+    """Клиент согласился на условия в рамках правил владельца — представитель
+    сам присылает договорённость на подтверждение (services/deal_pacts).
+    За двумя рубильниками; сбой — без сообщения."""
+    try:
+        from services import bot_sales_persona as _bsp
+        from services import deal_pacts as _dp
+        if not _dp.send_enabled():
+            return
+        await _dp.offer_from_persona(pool, http, token, bot_id, owner_id, chat_id,
+                                     await _bsp.get_persona_for_bot(pool, bot_id))
+    except Exception:
+        log_exc_swallow(log, f"auto_responder: договорённость от представителя bot={bot_id}")
+
+
+async def _crm_start(pool, http, token, bot_id: int, bot_row, chat_id: int, param: str) -> bool:
+    """/start profile — карточка профиля клиента; /start bp-<товар> — тайная цена.
+    True — ответили, дальше /start не обрабатываем."""
+    owner = (bot_row or {}).get("added_by")
+    if not owner:
+        return False
+    try:
+        if param == "profile":
+            from services import client_profile as _cprof
+            if _cprof.enabled() and await _cprof.bot_allows(pool, bot_id):
+                await _cprof._show(pool, http, token, int(owner), int(chat_id))
+                return True
+            return False
+        if param.startswith("bp-") and param[3:].isdigit():
+            from services import blind_price as _bp
+            reply = await _bp.start(pool, bot_id, int(chat_id), int(param[3:]))
+            if reply:
+                await bot_api.send_message(http, token, chat_id, reply)
+                return True
+    except Exception:
+        log_exc_swallow(log, f"auto_responder: ссылка из меню @бот bot={bot_id}")
+    return False
+
+
+def _channel_kb(channels) -> dict | None:
+    """Кнопки-каналы под ответом продавца (до четырёх). ЧИСТАЯ."""
+    rows = [[{"text": (c.get("title") or "Канал"), "url": c["url"]}]
+            for c in (channels or []) if c.get("url")][:4]
+    return {"inline_keyboard": rows} if rows else None
 
 
 async def _deliver_sales_reply(http, token, chat_id, text, reply_markup=None) -> bool:
@@ -909,6 +989,26 @@ async def _send_ai_reply(http, token: str, chat_id: int, text: str,
     return True
 
 
+async def _agent_address_update(pool, http, token: str, bot_id: int, upd: dict,
+                                kind: str) -> bool:
+    """Обновление бота адреса представителя. True — разобрано там.
+
+    Бот-хозяин принадлежит только адресам: его обновления не уходят в
+    авто-ответы, воронки и релей ни при каком исходе. Сбой — fail-soft."""
+    from services import agent_address as _aa
+    is_host = kind == "host"
+    try:
+        cbq = upd.get("callback_query")
+        if cbq:
+            return await _aa.on_callback(pool, http, token, bot_id, cbq) or is_host
+        msg = upd.get("message")
+        if msg and _is_dm_update(upd) and not (msg.get("from") or {}).get("is_bot"):
+            return await _aa.on_message(pool, http, token, bot_id, msg, is_host=is_host)
+    except Exception:
+        log_exc_swallow(log, f"auto_responder: адрес представителя bot={bot_id}")
+    return is_host
+
+
 async def _process_bot(
     pool: asyncpg.Pool,
     http: aiohttp.ClientSession,
@@ -1025,6 +1125,10 @@ async def _process_bot(
             bot_id,
         )
         active_exp = await db.get_active_experiment(pool, bot_id, "start_message")
+        # Адрес представителя (services/agent_address): бот-хозяин адресов
+        # целиком принадлежит адресам, собственный бот адреса — по привязке.
+        from services import agent_address as _aa
+        _aa_kind = await _aa.bot_kind(pool, bot_id)
 
         # Виртуальный слой: обновления бота — это сигналы воронки. Telegram
         # сообщает, ЧТО произошло (тап, /start, «стоп»), слой определяет, ЧТО
@@ -1086,6 +1190,9 @@ async def _process_bot(
             if uid > max_update_id:
                 max_update_id = uid
 
+            if _aa_kind and await _agent_address_update(pool, http, token, bot_id, upd, _aa_kind):
+                continue
+
             # Подтверждение оплаты: ответить Telegram, пока не истекли 10 секунд.
             pcq = upd.get("pre_checkout_query")
             if pcq:
@@ -1120,6 +1227,33 @@ async def _process_bot(
                                                int(_cbchat), cbq)
                     except Exception:
                         log_exc_swallow(log, f"auto_responder: кнопка сценария bot={bot_id}")
+                # «Верно / Не так» под договорённостью (services/deal_pacts).
+                if (cbq.get("data") or "").startswith("dp:") and _cbchat:
+                    try:
+                        from services import deal_pacts as _dp
+                        await _dp.on_client_button(pool, http, token, bot_id, int(_cbchat),
+                                                   cbq.get("data") or "")
+                    except Exception:
+                        log_exc_swallow(log, f"auto_responder: договорённость bot={bot_id}")
+                # Карточка профиля клиента (services/client_profile): клиент
+                # действует только за себя — берём id того, кто нажал.
+                if (cbq.get("data") or "").startswith("cp:") and (bot_row or {}).get("added_by"):
+                    try:
+                        from services import client_profile as _cprof
+                        _cp_uid = (cbq.get("from") or {}).get("id")
+                        if _cp_uid and _cbchat and int(_cbchat) == int(_cp_uid):
+                            await _cprof.on_button(pool, http, token, bot_id, int(bot_row["added_by"]),
+                                                   int(_cp_uid), cbq.get("data") or "")
+                    except Exception:
+                        log_exc_swallow(log, f"auto_responder: профиль клиента bot={bot_id}")
+                # «Назвать свою цену тайно» (services/blind_price).
+                if (cbq.get("data") or "").startswith("bp:") and _cbchat:
+                    try:
+                        from services import blind_price as _bp
+                        await _bp.on_button(pool, http, token, bot_id, int(_cbchat),
+                                            cbq.get("data") or "")
+                    except Exception:
+                        log_exc_swallow(log, f"auto_responder: тайная цена bot={bot_id}")
                 cbq_id = cbq.get("id")
                 if cbq_id:
                     try:
@@ -1423,6 +1557,10 @@ async def _process_bot(
                     link_id = await db.record_deep_link_visit(
                         pool, bot_id, param, chat_id
                     )
+                    # Ссылки из меню @бот (services/crm_inline): клиент пришёл
+                    # сохранить данные или назвать свою цену. Сбой — обычный /start.
+                    if await _crm_start(pool, http, token, bot_id, bot_row, chat_id, param):
+                        continue
                     if param.startswith("ref") and param[3:].isdigit():
                         referrer_id = int(param[3:])
                         if referrer_id != chat_id:
@@ -1562,11 +1700,36 @@ async def _process_bot(
                     await bot_api.send_message(http, token, chat_id, ack)
                 continue
 
+            # Профиль клиента (services/client_profile): /profile и его заполнение.
+            # Только личный чат: профиль — того, кто пишет. Сбой — дальше как обычно.
+            if not is_start and (bot_row or {}).get("added_by") \
+                    and int(chat_id) == int(from_user.get("id") or 0):
+                try:
+                    from services import client_profile as _cprof
+                    if _cprof.enabled() and await _cprof.on_message(
+                            pool, http, token, bot_id, int(bot_row["added_by"]), chat_id, text):
+                        continue
+                except Exception:
+                    log_exc_swallow(log, f"auto_responder: профиль клиента bot={bot_id}")
+
             # ── Сущность-менеджер: назначенная боту sales-персона ведёт диалог ──
             # Персона = живой продавец: приоритетнее шаблонных правил. Не для /start
             # (там welcome/воронка) и не в relay-режиме (выше уже continue). Fail-open:
             # любой сбой → падаем в обычные правила, поллер не роняем.
             if not is_start:
+                # Открытая «тайная цена» (services/blind_price): ответ клиента —
+                # его цена, а не реплика продавцу. Сбой — обычный ход продавца.
+                try:
+                    from services import blind_price as _bp
+                    _bp_owner = (bot_row or {}).get("added_by")
+                    if _bp_owner and await _bp.on_message(
+                            pool, http, token, bot_id, int(_bp_owner), chat_id, text,
+                            from_user, bot_row):
+                        continue
+                except Exception:
+                    log_exc_swallow(log, f"auto_responder: тайная цена bot={bot_id}")
+                # Клиент торгуется — кнопка «Назвать свою цену тайно» под ответом.
+                _bp_rows = await _blind_price_rows(pool, bot_id, text)
                 _res = None
                 try:
                     from services import bot_sales_persona as _bsp
@@ -1580,28 +1743,35 @@ async def _process_bot(
                     log_exc_swallow(log, f"auto_responder: sales persona bot={bot_id}")
                     _res = None
                 if _res is not None:      # у бота есть активная персона → она ведёт диалог
-                    # Диалог уже у живого оператора → бот молчит (не поверх человека).
+                    # Диалог у живого оператора → бот молчит, сообщение — человеку.
+                    from services import sales_desk as _sdesk
                     if _res.get("silent"):
+                        await _sdesk.after_persona_turn(
+                            pool, http, _res, owner_id=int(_owner), bot_id=bot_id,
+                            chat_id=chat_id, from_user=from_user, text=text, bot_row=bot_row)
                         continue
                     _reply = _res.get("reply") or ""
                     if _is_free and _reply:
                         _reply = brand_injection.add_promo(
                             _reply, html=False, context="broadcast")
-                    _rkb = None
-                    _rows = [[{"text": (c.get("title") or "Канал"), "url": c["url"]}]
-                             for c in (_res.get("channels") or []) if c.get("url")][:4]
-                    if _rows:
-                        _rkb = {"inline_keyboard": _rows}
+                    _rkb = _channel_kb(_res.get("channels"))
+                    if _bp_rows and not _res.get("handoff"):
+                        _rkb = {"inline_keyboard": (_rkb or {}).get("inline_keyboard", []) + _bp_rows}
                     if _reply:
                         # доставка «по-человечески»: печатает… → пауза → короткие реплики
                         await _deliver_sales_reply(http, token, chat_id, _reply, _rkb)
+                    if _reply and not _res.get("handoff") and not _res.get("order_confirmed"):
+                        await _pact_offer(pool, http, token, bot_id, int(_owner), chat_id)
                     if _res.get("handoff") and _res.get("operator"):
-                        await _notify_operator(http, token, _res["operator"],
-                                               chat_id, from_user, text)
+                        await _notify_handoff(pool, http, token, _res, int(_owner), chat_id, from_user, text)
                     if _res.get("order_confirmed") and _res.get("order_operator"):
                         await _notify_operator_order(
                             http, token, _res["order_operator"],
                             chat_id, from_user, _res.get("order_summary") or "")
+                    # Пульт продаж: передача и заказ — владельцу, заказ — в CRM.
+                    await _sdesk.after_persona_turn(
+                        pool, http, _res, owner_id=int(_owner), bot_id=bot_id,
+                        chat_id=chat_id, from_user=from_user, text=text, bot_row=bot_row)
                     if _res.get("order_confirmed") and _res.get("order_id"):
                         await automation_events.emit(
                             pool, (bot_row or {}).get("added_by"), "order.created",
@@ -1615,6 +1785,12 @@ async def _process_bot(
                                 pool, http, token, bot_id, chat_id, int(_res["order_id"]))
                         except Exception:
                             log_exc_swallow(log, f"auto_responder: счёт за заказ bot={bot_id}")
+                        # Один раз: «Сохранить мои данные» (services/client_profile).
+                        try:
+                            from services import client_profile as _cprof
+                            await _cprof.offer_after_deal(pool, http, token, bot_id, chat_id)
+                        except Exception:
+                            log_exc_swallow(log, f"auto_responder: предложение профиля bot={bot_id}")
                     try:
                         await pool.execute(
                             "INSERT INTO auto_reply_log(bot_id, chat_id, rule_type, "
@@ -2222,6 +2398,13 @@ async def run_sales_followup_sweep(pool: asyncpg.Pool, http: aiohttp.ClientSessi
                     await _bsp.mark_followup_sent(pool, d["dialog_id"])
                 except Exception:
                     log_exc_swallow(log, "auto_responder: followup send failed")
+            # Пульт продаж: напоминание владельцу, если на передачу никто не
+            # ответил, и возврат затихших диалогов боту.
+            try:
+                from services import sales_desk as _sdesk
+                await _sdesk.run_sweep(pool, http)
+            except Exception:
+                log_exc_swallow(log, "auto_responder: sales desk sweep")
             # Защита от накрутки: закрываем протухшие эпизоды атак (последний
             # всплеск был давно) — чтобы статус на карточке бота был точным и
             # следующая атака открывала новый эпизод. Дёшево, весь флот разом.

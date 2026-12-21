@@ -39,9 +39,12 @@ def test_openai_key_via_db_override(monkeypatch):
 def test_openai_selectable_in_admin_and_loaded_from_db():
     import os as _os
     root = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+    # OpenAI можно задать из UI (раньше выбора не было — только openrouter/groq/gemini).
+    # Таблица провайдеров одна на бота и мини-апп: services/ai_keys.py.
     admin = open(_os.path.join(root, "bot", "handlers", "admin.py"), encoding="utf-8").read()
-    # OpenAI можно задать из UI (раньше выбора не было — только openrouter/groq/gemini)
-    assert '"OPENAI_API_KEY"' in admin and "ai_openai_key" in admin
+    keys = open(_os.path.join(root, "services", "ai_keys.py"), encoding="utf-8").read()
+    assert "from services.ai_keys import PROVIDERS as _AI_PROVIDERS" in admin
+    assert '"OPENAI_API_KEY"' in keys and "ai_openai_key" in keys
     m = open(_os.path.join(root, "main.py"), encoding="utf-8").read()
     # и ключ из БД грузится в оверрайды на старте
     assert '"OPENAI_API_KEY", "ai_openai_key"' in m

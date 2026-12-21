@@ -501,7 +501,8 @@ def build_system_prompt(persona: dict, products: list[dict],
     if active:
         L.append("Актуальный прайс (называй ТОЛЬКО эти цены, ничего не выдумывай):")
         has_min = False
-        for pr in active[:60]:
+        from services.sales_cheap import PROMPT_PRODUCTS
+        for pr in active[:PROMPT_PRODUCTS]:
             price = (format_price(pr["price_cents"], pr.get("currency") or "USD")
                      if p.get("disclose_prices", True) else "цену уточните у оператора")
             stock = "" if pr.get("in_stock", True) else " (нет в наличии)"
@@ -566,7 +567,8 @@ def build_system_prompt(persona: dict, products: list[dict],
         L.append("База знаний — точные ответы на частые вопросы. Если вопрос клиента "
                  "совпадает по смыслу с одним из них, отвечай ИМЕННО так (можно "
                  "перефразировать живо, но не искажай факты и не выдумывай):")
-        for f in active_faqs[:40]:
+        from services.sales_cheap import PROMPT_FAQS
+        for f in active_faqs[:PROMPT_FAQS]:
             q = (f.get("question") or "").strip()
             a = (f.get("answer") or "").strip()
             if q or a:
@@ -709,11 +711,11 @@ def build_system_prompt(persona: dict, products: list[dict],
                            for c in channels if c.get("url"))
         L.append("Когда уместно, делись нашими каналами: " + chlist + ".")
 
-    # Оператор
-    if p.get("operator_username") or p.get("operator_chat_id"):
-        L.append("Если вопрос вне твоей компетенции, клиент просит живого человека, "
-                 "жалуется или речь о возврате/спорной ситуации — скажи, что "
-                 "подключаешь специалиста, и не выдумывай ответ.")
+    # Оператор: живой человек есть всегда — владелец получает передачу в
+    # главного бота (services/sales_desk), даже если оператор не настроен.
+    L.append("Если вопрос вне твоей компетенции, клиент просит живого человека, "
+             "жалуется или речь о возврате/спорной ситуации — скажи, что "
+             "подключаешь специалиста, и не выдумывай ответ.")
 
     # Гардрейлы честности
     L.append("Правила честности: не обещай того, чего не знаешь; не выдумывай "
@@ -735,6 +737,8 @@ def build_system_prompt(persona: dict, products: list[dict],
         if prefs:
             L.append("Предпочтения клиента: "
                      + ", ".join(f"{k}: {v}" for k, v in prefs.items()))
+        if dialog.get("shared_profile_line"):
+            L.append(dialog["shared_profile_line"])
     L.append(ACTIONS_INSTRUCTION if p.get("can_take_orders", True)
              else ACTIONS_INSTRUCTION_NO_ORDERS)
     return "\n".join(L)
@@ -748,10 +752,12 @@ def build_system_prompt(persona: dict, products: list[dict],
 # уходит, а каждое действие сверяется с прайсом и промокодами на сервере:
 # модель не может заказать несуществующий товар или выдумать промокод.
 ACTIONS_INSTRUCTION = (
-    "Служебный блок. Если в этой реплике клиент выбрал товары, назвал промокод "
-    "или просит живого человека — допиши В САМОМ КОНЦЕ ответа одну строку "
+    "Служебный блок. Если в этой реплике клиент выбрал товары, назвал промокод, "
+    "сообщил данные для заказа или просит живого человека — допиши В САМОМ КОНЦЕ ответа одну строку "
     "<действие>{\"заказ\": [{\"товар\": \"точное название из прайса\", "
-    "\"кол\": 2}], \"промокод\": \"КОД\", \"оператор\": true}</действие>. "
+    "\"кол\": 2}], \"промокод\": \"КОД\", \"данные\": {\"Имя\": \"…\", "
+    "\"Адрес доставки\": \"…\"}, \"оператор\": true}</действие>. «данные» — "
+    "то, что клиент сам написал о себе для заказа (кроме телефона). "
     "Указывай только то, что есть; поля без данных не пиши. Клиент этот блок не "
     "увидит. Без действий блок не пиши.")
 ACTIONS_INSTRUCTION_NO_ORDERS = (
@@ -854,7 +860,7 @@ async def _run_completion(persona: dict, messages: list[dict]) -> tuple[str | No
         prefer_model=persona.get("model") or "")
     info = {"providers": reply.providers, "provider": reply.provider,
             "model": reply.model, "errors": reply.errors,
-            "latency_ms": reply.latency_ms}
+            "latency_ms": reply.latency_ms, "limited": reply.limited}
     return reply.text, info
 
 
@@ -962,6 +968,8 @@ async def generate_reply(persona: dict, products: list[dict], dialog: dict | Non
         if not txt:
             log.warning("bot_sales_persona: generation failed (%s) — fallback",
                         "; ".join(info["errors"])[:300] or "нет провайдеров")
+            # Модель не ответила вовсе: клиента ведут люди (handle_incoming).
+            meta["ai_down"] = "limit" if info.get("limited") else "error"
             return _fallback
         txt, model_actions = parse_actions(txt)
         if isinstance(dialog, dict):
@@ -1071,19 +1079,20 @@ _PERSONA_TEXT = {
     "order_rules", "payment_details",
     "work_start", "work_end", "work_days", "offhours_message", "sales_intensity",
     "followup_message", "age_confirm_message",
-    "payment_in_chat",
+    "payment_in_chat", "repeat_message",
 }
 _PERSONA_BOOL = {
     "mirror_language", "disclose_prices", "can_take_orders", "can_consult",
     "can_smalltalk", "can_discuss_prefs", "proactive_offers", "is_active",
     "payment_via_operator",
     "scope_guard", "greeting_by_time", "followup_enabled", "require_age_confirm",
-    "require_payment_proof",
+    "require_payment_proof", "repeat_enabled", "blind_price_enabled",
+    "pact_autopropose_enabled", "client_profile_enabled",
 }
 _PERSONA_INT = {"age", "humor_level", "max_tokens", "operator_chat_id",
                 "tz_offset", "min_order_total", "free_delivery_threshold",
                 "followup_delay_min", "rate_limit_per_min", "discount_max_percent",
-                "notify_channel_chat_id", "stars_per_unit"}
+                "notify_channel_chat_id", "stars_per_unit", "repeat_after_days"}
 _PERSONA_JSON = {"channels", "order_fields"}
 
 
@@ -1523,8 +1532,29 @@ async def append_turn(pool, dialog_id: int, user_text: str, assistant_text: str,
         args.append(stage); sets.append(f"stage=${len(args)}")
     if handed_off is not None:
         args.append(bool(handed_off)); sets.append(f"handed_off=${len(args)}")
+        if handed_off:
+            # От этой отметки пульт продаж (services/sales_desk) считает
+            # напоминание владельцу и возврат затихшего диалога боту.
+            sets.append("handed_off_at=COALESCE(handed_off_at, now())")
+            sets.append("handoff_reminded_at=NULL")
     await pool.execute(
         f"UPDATE bot_sales_dialogs SET {', '.join(sets)} WHERE id=$1", *args)
+
+
+async def record_customer_message(pool, dialog_id: int, user_text: str) -> None:
+    """Сообщение клиента, пока диалог у человека: бот не отвечает, но реплика
+    ложится в историю. Раньше она пропадала совсем — после возврата диалога
+    бот не знал, о чём клиент писал человеку."""
+    row = await pool.fetchrow(
+        "SELECT history FROM bot_sales_dialogs WHERE id=$1", dialog_id)
+    hist = []
+    if row and row["history"]:
+        hist = row["history"] if isinstance(row["history"], list) else json.loads(row["history"])
+    hist.append({"role": "user", "content": user_text})
+    hist = hist[-2 * _MAX_HISTORY:]
+    await pool.execute(
+        "UPDATE bot_sales_dialogs SET history=$2::jsonb, msg_count=msg_count+1, "
+        "last_at=now() WHERE id=$1", dialog_id, json.dumps(hist))
 
 
 # ── Заказы ────────────────────────────────────────────────────────────────────
@@ -1667,8 +1697,8 @@ async def persona_stats(pool, persona_id: int, owner_id: int) -> dict:
         persona_id, owner_id)
     o = await pool.fetchrow(
         """SELECT count(*) AS total,
-                  count(*) FILTER (WHERE status='confirmed') AS confirmed,
-                  COALESCE(SUM(total_cents) FILTER (WHERE status='confirmed'),0) AS revenue
+                  count(*) FILTER (WHERE status IN ('confirmed','shipping','done')) AS confirmed,
+                  COALESCE(SUM(total_cents) FILTER (WHERE status IN ('confirmed','shipping','done')),0) AS revenue
            FROM bot_sales_orders WHERE persona_id=$1 AND owner_id=$2""",
         persona_id, owner_id)
     dialogs_total = int(d["total"] or 0)
@@ -1767,12 +1797,27 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
         dialog["customer_name"] = name
     # Приветствие по времени суток — подсказка модели (только на первых ходах).
     dialog["greet_hint"] = greeting_prefix(persona)
+    # Профиль, который клиент сам открыл этому бизнесу (services/client_profile).
+    try:
+        from services import client_profile as _cprof
+        if _cprof.enabled():
+            dialog["shared_profile_line"] = _cprof.prompt_line(
+                (await _cprof.shared_with(pool, owner_id, chat_id)).get("data") or {})
+    except Exception:
+        log.debug("persona: профиль клиента недоступен bot=%s", bot_id, exc_info=True)
 
     # 0) Диалог уже передан живому оператору → бот МОЛЧИТ (не говорит поверх
     # человека). Возврат «silent» гасит и обычные авто-правила.
+    # Сообщение сохраняется в истории, а auto_responder пересылает его
+    # человеку (services/sales_desk): раньше оно не доходило никуда.
     if dialog.get("handed_off"):
+        try:
+            await record_customer_message(pool, dialog["id"], text)
+        except Exception:
+            log.warning("bsp handle_incoming: сообщение при передаче не записано")
         return {"reply": None, "silent": True, "handoff": True, "operator": None,
-                "order_id": None, "channels": [], "persona_id": pid}
+                "order_id": None, "channels": [], "persona_id": pid,
+                "forward_to_staff": True}
 
     # Антифлуд: если клиент шлёт быстрее допустимого — не дёргаем модель на каждое
     # сообщение (защита от спама/накрутки). Первый ход не троттлим.
@@ -1804,10 +1849,34 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
         except Exception:
             log.debug("bsp: age_confirmed update skipped")
 
+    # «Стоп»: клиент просит не писать ему — напоминания и дожим выключаются
+    # сразу, без модели (services/sales_repeat).
+    from services import sales_repeat
+    if sales_repeat.is_stop(text):
+        reply = "Хорошо, больше не буду писать первым. Если что-то понадобится — пишите."
+        try:
+            await sales_repeat.opt_out(pool, bot_id, chat_id)
+            await append_turn(pool, dialog["id"], text, reply)
+        except Exception:
+            log.warning("bsp handle_incoming: отписка не записана")
+        return {"reply": reply, "handoff": False, "silent": False, "operator": None,
+                "order_id": None, "channels": [], "persona_id": pid}
+
     actions = detect_actions(text, persona)
 
+    # Крупный клиент с первых сообщений — владельцу сразу (services/crm_big_lead).
+    try:
+        from services import crm_big_lead
+        await crm_big_lead.notice(pool, owner_id, bot_id, chat_id, name or username, text,
+                                  int(dialog.get("msg_count") or 0))
+    except Exception:
+        log.warning("bsp handle_incoming: крупный клиент не отмечен", exc_info=True)
+
     # 1) Перевод на живого оператора — приоритетно и надёжно (не на волю модели).
-    has_operator = bool(persona.get("operator_username") or persona.get("operator_chat_id"))
+    # Человек есть всегда: владелец получает передачу в главного бота
+    # (services/sales_desk). Раньше без «оператора» в настройках просьба
+    # позвать человека тонула — бот продолжал отвечать сам.
+    has_operator = True
     if actions["handoff"] and has_operator:
         reply = persona.get("handoff_message") or "Секунду, подключаю специалиста 🙌"
         try:
@@ -1841,8 +1910,34 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
         delivery, promos = [], []
         log.debug("bsp handle_incoming: delivery/promos load skipped")
 
+    # 1c) «Как в прошлый раз» (services/crm_reorder): прошлый заказ по
+    # сегодняшнему каталогу — черновиком на подтверждение телефоном. Без ИИ.
+    if persona.get("can_take_orders", True) and not actions["phone"]:
+        try:
+            from services import crm_reorder
+            last = crm_reorder.wants_repeat(text) and await crm_reorder.last_order(
+                pool, owner_id, bot_id, chat_id)
+            if last:
+                items, missing = crm_reorder.rebuild(last, products)
+                total = sum(it["qty"] * it["price_cents"] for it in items)
+                order_id = None
+                if items:
+                    order = await open_order_for_dialog(
+                        pool, owner_id, bot_id, pid, chat_id,
+                        customer_username=username, customer_name=name)
+                    order_id = order["id"]
+                    await update_order(pool, order_id, owner_id, items=items, total_cents=total)
+                reply = crm_reorder.reply_text(
+                    items, missing, format_price(total, persona.get("currency") or "USD") if total else "")
+                await append_turn(pool, dialog["id"], text, reply, stage="order" if items else None)
+                return {"reply": reply, "handoff": False, "silent": False, "operator": None,
+                        "order_id": order_id, "channels": [], "persona_id": pid, "reorder": True}
+        except Exception:
+            log.warning("bsp handle_incoming: повтор заказа не собран", exc_info=True)
+
     # 2) Приём заказа: намерение/телефон → черновик; позиции из прайса → items/total;
-    #    телефон → подтверждение. Состав заказа виден владельцу.
+    #    телефон и остальные поля → подтверждение (services/sales_orders.finalize
+    #    после ответа модели). Состав заказа виден владельцу.
     order_id = None
     order_note = ""
     order_confirmed = False
@@ -1880,26 +1975,22 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
                                        total_cents=new_total, discount_cents=disc,
                                        promo_code=promo["code"])
             if actions["phone"]:
+                # Телефон — в заказ; подтверждает заказ sales_orders.finalize,
+                # когда собраны и остальные поля (имя, адрес).
                 contact = order.get("contact") or {}
                 if isinstance(contact, str):
                     contact = json.loads(contact or "{}")
                 contact["phone"] = actions["phone"]
-                await update_order(pool, order_id, owner_id,
-                                   contact=contact, status="confirmed")
-                order_note = persona.get("order_confirm_message") or "Заказ принят ✅"
-                order_confirmed = True
-                # Сводка заказа для оператора (уведомляем о новом заказе).
-                cur = (persona.get("currency") or "USD")
-                lines = [f"{it.get('name')} ×{it.get('qty')}"
-                         for it in (cur_items or []) if it.get("name")]
-                tot = sum(int(it.get("qty") or 0) * int(it.get("price_cents") or 0)
-                          for it in (cur_items or []))
-                order_summary = (
-                    ("; ".join(lines) if lines else "состав уточняется")
-                    + (f" — {format_price(tot, cur)}" if tot else "")
-                    + f"\nТелефон: {actions['phone']}")
+                await update_order(pool, order_id, owner_id, contact=contact)
         except Exception:
             log.warning("bsp handle_incoming: order flow failed", exc_info=False)
+    elif persona.get("can_take_orders", True):
+        # Ответ на вопрос продавца о заказе («ул. Ленина, 5») — в заказ.
+        from services import sales_orders
+        try:
+            order_id = await sales_orders.capture_answer(pool, bot_id, chat_id, owner_id, text)
+        except Exception:
+            log.warning("bsp handle_incoming: ответ о заказе не записан", exc_info=False)
 
     # 3) Живой ответ модели — с базой знаний (FAQ) и эталонными примерами.
     faqs = examples = None
@@ -1911,19 +2002,31 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
         examples = await list_examples(pool, pid)
     except Exception:
         log.debug("bsp handle_incoming: faq/examples load skipped")
-    dialog["kb_posts"] = await load_posts_knowledge(pool, persona.get("owner_id"), text)
+    # Экономия токенов: приветствие, благодарность и вопрос, на который в базе
+    # уже есть точный ответ, — без модели (services/sales_cheap).
+    from services import sales_cheap
+    cheap = sales_cheap.answer_without_model(
+        persona, text, faqs or [],
+        prefix=dialog.get("greet_hint") or "", order_open=bool(order_id))
+    if cheap:
+        dialog["_ai_meta"] = {"provider": cheap[1], "model": None, "guard": None,
+                              "guard_detail": None, "latency_ms": 0}
+        dialog["_ai_actions"] = {}
+    dialog["kb_posts"] = "" if cheap else await load_posts_knowledge(
+        pool, persona.get("owner_id"), text)
     # Память о собеседнике (модуль «ИИ Память»): факты, накопленные этим ботом
     # о человеке, в том числе заметка владельца. Продавец помнит клиента и
     # между диалогами, а не только в пределах своей истории.
     try:
         from services import semantic_memory
-        _mem = await semantic_memory.build_memory_prompt(pool, bot_id, chat_id)
+        _mem = None if cheap else await semantic_memory.build_memory_prompt(
+            pool, bot_id, chat_id)
         if _mem:
             dialog["kb_posts"] = ((dialog.get("kb_posts") or "") + "\n" + _mem).strip()
     except Exception:
         log.debug("bsp handle_incoming: semantic memory skipped", exc_info=True)
-    reply = await generate_reply(persona, products, dialog, text, faqs, examples,
-                                 delivery, promos)
+    reply = cheap[0] if cheap else await generate_reply(
+        persona, products, dialog, text, faqs, examples, delivery, promos)
     meta = dialog.get("_ai_meta") if isinstance(dialog, dict) else None
     if meta:
         from services import ai_quality
@@ -1932,12 +2035,22 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
             reply=reply, provider=meta.get("provider"), model=meta.get("model"),
             guard=meta.get("guard"), guard_detail=meta.get("guard_detail"),
             latency_ms=meta.get("latency_ms"), pool=pool)
-    if order_note and order_note not in reply:
-        reply = f"{reply}\n\n{order_note}"
-
+    # Продавец не знал ответа: вопрос уходит Куратору знаний, владелец допишет
+    # ответ, и в следующий раз бот ответит сам. Сбой ИИ пробелом не считается.
+    from services import sales_curator
+    if sales_curator.is_gap(reply, meta):
+        await sales_curator.record_gap(pool, owner_id, pid, text)
     # 3b) Действия модели (служебный блок ответа), сверенные с прайсом.
     model_acts = validate_actions((dialog.get("_ai_actions") if isinstance(dialog, dict)
                                    else None) or {}, products, promos)
+    # ИИ не ответил вовсе (сбой провайдеров или лимит тарифа): клиент не
+    # должен получать «уточню» на каждое сообщение — диалог уходит людям.
+    # Открытый заказ ведёт и без модели разбор по прайсу и телефону: его не
+    # прерываем, владелец всё равно получит заказ.
+    ai_down = None if order_id else (meta or {}).get("ai_down")
+    if ai_down:
+        model_acts["handoff"] = True
+        reply = persona.get("handoff_message") or "Секунду, подключаю специалиста 🙌"
     if model_acts["handoff"] and has_operator and not order_confirmed:
         try:
             await append_turn(pool, dialog["id"], text, reply,
@@ -1949,12 +2062,35 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
             "operator": {"username": persona.get("operator_username"),
                          "chat_id": persona.get("operator_chat_id")},
             "order_id": order_id, "persona_id": pid, "channels": [],
-            "handoff_by": "model",
+            "handoff_by": f"ai_{ai_down}" if ai_down else "model",
         }
     if persona.get("can_take_orders", True) and (model_acts["items"] or model_acts["promo"]):
         order_id = await _apply_model_order(pool, persona, owner_id, bot_id, chat_id,
                                             username, name, order_id, model_acts,
                                             use_items=not kw_items) or order_id
+    if persona.get("can_take_orders", True):
+        from services import sales_orders
+        try:
+            fin = await sales_orders.finalize(
+                pool, persona, owner_id=owner_id, bot_id=bot_id, chat_id=chat_id,
+                delivery=delivery, tg_name=name or "",
+                model_actions=(dialog.get("_ai_actions") or {}), reply=reply)
+        except Exception:
+            fin = {}
+            log.warning("bsp handle_incoming: заказ не доведён", exc_info=True)
+        order_id = order_id or fin.get("order_id")
+        order_confirmed = bool(fin.get("confirmed"))
+        order_summary = fin.get("summary") or ""
+        if order_confirmed:
+            # Пометка «проверьте перед отгрузкой» (services/crm_order_check).
+            from services import crm_order_check
+            flag = await crm_order_check.check(pool, owner_id, chat_id, order_id,
+                                               fin.get("items_total") or 0, fin.get("phone"))
+            if flag:
+                order_summary += "\n" + flag
+        order_note = fin.get("note") or ""
+    if order_note and order_note not in reply:
+        reply = f"{reply}\n\n{order_note}"
 
     stage = ("order" if order_id else
              dialog.get("stage") if dialog.get("stage") not in (None, "greeting")
@@ -2178,4 +2314,7 @@ async def mark_order_paid(pool, http, token, bot_id: int, chat_id: int,
             source="bot_order_payment")
     except Exception:
         log.debug("bsp: virtual_layer paid", exc_info=True)
+    # Оплаченный заказ — выигранная сделка в CRM владельца.
+    from services import sales_desk
+    await sales_desk.order_to_crm(pool, int(row["owner_id"]), oid, paid=True)
     return True

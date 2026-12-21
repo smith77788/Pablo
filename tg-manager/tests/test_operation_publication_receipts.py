@@ -25,15 +25,14 @@ class _Geo(_Pool):
             assert args[:2] == (5, 777)
             return {"op_type": "global_presence_channel", "journal_pruned": False, "labels": None,
                     "logs": json.dumps(ROWS), "counts": json.dumps([{"status": "ok", "n": 3}, {"status": "error", "n": 1}])}
-        if "SELECT op_type, label" in sql:
-            assert args == (5, 777)
-            return {"op_type": "global_presence_channel", "label": "Геосеть"}
         return await super().fetchrow(sql, *args)
 
     async def fetch(self, sql, *args):
         if "FROM operation_log" in sql:
-            assert args[0] == 5
-            return [r for r in ROWS if r["status"] == "error"] if "lower(status) IN" in sql else ROWS
+            assert args[:2] == (5, 777)
+            rows = [r for r in ROWS if r["status"] == "error"] if "lower(status) IN" in sql else ROWS
+            return [dict(r, entry_id=r["id"], op_type="global_presence_channel", journal_pruned=False)
+                    for r in rows]
         return await super().fetch(sql, *args)
 
 
@@ -146,8 +145,12 @@ def test_missing_creation_receipt_never_implies_publication(monkeypatch):
             return await super().fetchrow(sql, *args)
 
         async def fetch(self, sql, *args):
-            return [dict(ROWS[0], id=96, message="Старая запись с @text_not_evidence"),
+            rows = [dict(ROWS[0], id=96, message="Старая запись с @text_not_evidence"),
                     dict(ROWS[1], id=97, message=None), ROWS[3]]
+            if "LEFT JOIN LATERAL" in sql:
+                return [dict(r, entry_id=r["id"], op_type="global_presence_group", journal_pruned=False)
+                        for r in rows]
+            return rows
 
     pool = Legacy()
     status, report = _get(monkeypatch, "/api/miniapp/operation/5/log", pool)

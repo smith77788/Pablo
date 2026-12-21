@@ -145,6 +145,11 @@ async def upsert_crm(pool, owner_id: int, contact_id: str, data: dict) -> dict:
             raise BadStage("Неизвестная стадия сделки")
     await _require_contact(pool, owner_id, contact_id)
     existing = await get_crm_data(pool, owner_id, contact_id)
+    if not existing and not data.get('currency'):
+        # Новая сделка без валюты (этап или напоминание с экрана) ложилась в
+        # долларах: сумма, введённая потом, читалась как USD у владельца,
+        # который считает в гривнах. Берём основную валюту владельца.
+        data = {**data, 'currency': await _owner_currency(pool, owner_id)}
     if existing:
         sets = []
         params = []
@@ -183,6 +188,15 @@ async def upsert_crm(pool, owner_id: int, contact_id: str, data: dict) -> dict:
         await _signal_virtual_layer(pool, owner_id, contact_id,
                                     data.get('stage', 'lead'), None)
     return await get_crm_data(pool, owner_id, contact_id)
+
+
+async def _owner_currency(pool, owner_id: int) -> str:
+    try:
+        from services import owner_currency
+        return (await owner_currency.get_settings(pool, owner_id))['currency'] or 'USD'
+    except Exception:
+        log.debug("crm_engine: валюта владельца недоступна", exc_info=True)
+        return 'USD'
 
 
 async def _signal_virtual_layer(pool, owner_id: int, contact_id: str,
@@ -224,6 +238,82 @@ async def log_crm_activity(pool, owner_id: int, contact_id: str,
            VALUES ($1,$2,$3,$4,$5::jsonb)''',
         owner_id, contact_id, activity_type, description,
         json.dumps(metadata or {}))
+    # Касание = последнее взаимодействие. Журнал писался, а
+    # contact_crm.last_interaction_at — нет: «когда говорили в последний раз»
+    # в списке и на доске оставалось пустым, сколько касаний ни отмечай.
+    # Строку CRM здесь не заводим: заметка о человеке не делает его сделкой.
+    await pool.execute(
+        '''UPDATE contact_crm SET last_interaction_at = NOW(),
+               last_interaction_type = $3, updated_at = NOW()
+           WHERE owner_id = $1 AND contact_id = $2::uuid''',
+        owner_id, contact_id, activity_type)
+
+
+def _iso(v):
+    """datetime → ISO-строка: Safari не разбирает «2026-12-18 10:00:00+00:00»
+    (пробел вместо T), а json.dumps(default=str) отдаёт именно её."""
+    return v.isoformat() if isinstance(v, _dt.datetime) else v
+
+
+async def get_stage_history(pool, owner_id: int, contact_id: str, limit: int = 20) -> list:
+    """Смены этапа сделки контакта, новые сверху (crm_stage_history, триггер v363).
+
+    Восстановленные при накате строки (backfilled) не показываем: время
+    перехода у них не известно, и «перешёл в Лид 14 марта» было бы неправдой.
+    """
+    rows = await pool.fetch(
+        '''SELECT from_stage, to_stage, deal_value, currency, changed_at
+             FROM crm_stage_history
+            WHERE owner_id = $1 AND deal_kind = 'contact' AND deal_key = $2
+              AND NOT backfilled
+            ORDER BY changed_at DESC LIMIT $3''',
+        owner_id, str(contact_id), limit)
+    out = []
+    for r in rows:
+        d = dict(r)
+        out.append({
+            'from_label': STAGE_LABELS.get(str(d.get('from_stage') or ''), d.get('from_stage')),
+            'to_label': STAGE_LABELS.get(str(d.get('to_stage') or ''), d.get('to_stage')),
+            'changed_at': _iso(d.get('changed_at')),
+        })
+    return out
+
+
+async def crm_summaries(pool, owner_id: int, contact_ids) -> dict:
+    """Короткая сводка CRM для строк списка: {contact_id(str): {...}}.
+
+    Один запрос на страницу, а не по запросу на человека. Контакта без строки
+    CRM в ответе нет — значит, он не в воронке.
+    """
+    keys = []
+    for cid in contact_ids or []:
+        try:
+            keys.append(_uuid.UUID(str(cid)))
+        except (ValueError, AttributeError, TypeError):
+            continue
+    if not keys:
+        return {}
+    rows = await pool.fetch(
+        '''SELECT contact_id, stage, deal_value, currency, next_reminder_at,
+                  next_reminder_text, last_interaction_at, last_interaction_type
+           FROM contact_crm WHERE owner_id = $1 AND contact_id = ANY($2::uuid[])''',
+        owner_id, keys)
+    out = {}
+    for r in rows:
+        d = dict(r)
+        stage = d.get('stage')
+        out[str(d['contact_id'])] = {
+            'stage': stage,
+            'stage_label': STAGE_LABELS.get(str(stage or ''), stage),
+            'deal_value': float(d['deal_value']) if d.get('deal_value') is not None else 0.0,
+            'currency': d.get('currency'),
+            'next_reminder_at': _iso(d.get('next_reminder_at')),
+            'next_reminder_text': d.get('next_reminder_text'),
+            'last_interaction_at': _iso(d.get('last_interaction_at')),
+            'last_interaction_label': (activity_label(d['last_interaction_type'])
+                                       if d.get('last_interaction_type') else None),
+        }
+    return out
 
 
 async def get_crm_activity(pool, owner_id: int, contact_id: str, limit: int = 30) -> list:
@@ -290,6 +380,22 @@ async def get_crm_overdue(pool, owner_id: int, limit: int | None = None) -> list
     return result
 
 
+# «Остывает»: сделка в работе, касаний не было COLD_DAYS дней, и впереди нет
+# напоминания — про клиента никто не вспомнит сам. Одно условие на счётчик и
+# на срез списка (repository._segment_where, ключ crm_cold).
+COLD_DAYS = 7
+COLD_SQL = ("cc.stage IN ('lead','contact','proposal','negotiation') "
+            "AND COALESCE(cc.last_interaction_at, cc.updated_at) "
+            f"< NOW() - INTERVAL '{COLD_DAYS} days' "
+            "AND (cc.next_reminder_at IS NULL OR cc.next_reminder_at < NOW())")
+
+
+async def count_crm_cold(pool, owner_id: int) -> int:
+    return int(await pool.fetchval(
+        f"SELECT COUNT(*) FROM contact_crm cc WHERE cc.owner_id = $1 AND {COLD_SQL}",
+        owner_id) or 0)
+
+
 async def count_crm_overdue(pool, owner_id: int) -> int:
     """Сколько всего просрочено — тем же условием, что и список выше."""
     return int(await pool.fetchval(
@@ -348,7 +454,45 @@ async def pipeline(pool, owner_id: int) -> dict:
         'stages': stages,
         'total': sum(s['count'] for s in stages),
         'reminders_7d': int(overdue or 0),
+        # Уже просрочено — число для чипа «Просрочено» у «Клиентов».
+        'overdue_now': await count_crm_overdue(pool, owner_id),
+        # Остывают: в работе, без касаний неделю и без будущего напоминания.
+        'cold_now': await count_crm_cold(pool, owner_id),
+        # Нарушенные обещания: клиентов, у кого срок обещания прошёл, а оно
+        # ещё открыто (services/crm_promises). Сбой не роняет сводку.
+        'promises_broken': await _count_promises_broken(pool, owner_id),
+        # Что закрыл бот за 30 дней (services/crm_bot_attribution).
+        'won_by_bot_30d': await _won_by_bot(pool, owner_id),
+        # Ждут товар: просили то, чего нет, и сами попросили сообщить.
+        'wishes_waiting': await _count_wishes(pool, owner_id),
     }
+
+
+async def _count_wishes(pool, owner_id: int) -> int:
+    try:
+        from services.crm_promises import count_wish_waiting
+        return await count_wish_waiting(pool, owner_id)
+    except Exception:
+        log.warning("pipeline: желания не посчитать", exc_info=True)
+        return 0
+
+
+async def _won_by_bot(pool, owner_id: int):
+    try:
+        from services.crm_bot_attribution import report
+        return await report(pool, owner_id)
+    except Exception:
+        log.warning("pipeline: «закрыл бот» не посчитать", exc_info=True)
+        return None
+
+
+async def _count_promises_broken(pool, owner_id: int) -> int:
+    try:
+        from services.crm_promises import count_broken
+        return await count_broken(pool, owner_id)
+    except Exception:
+        log.warning("pipeline: нарушенные обещания не посчитать", exc_info=True)
+        return 0
 
 
 # Здесь лежали get_crm_pipeline и get_crm_stats — две мёртвые воронки. Первая

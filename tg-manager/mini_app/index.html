@@ -195,7 +195,13 @@
     st.setProperty('--text', txt);
     var hint = hex(tp.hint_color) || hex(tp.subtitle_text_color);
     if (hint) {
-      hint = ensure(hint, page, 3.8, txt);
+      // Запас брался по фону ЭКРАНА, а подсказки стоят на карточках: в тёмной
+      // теме они светлее экрана, и запас на них таял. На теме Telegram
+      // «#708499 на #17212b» — 4,2:1 по экрану, 3,6:1 на карточке и 2,99:1 на
+      // приподнятой карточке, то есть ниже порога нечитаемости. Проходим все
+      // три фона подряд: каждый шаг тянет цвет к тексту, значит уже взятый
+      // запас по предыдущему фону не теряется.
+      [page, card, card2].forEach(function (b) { hint = ensure(hint, b, 3.8, txt); });
       st.setProperty('--hint', hint);
       st.setProperty('--hint-strong', mix(hint, txt, 0.35));
     }
@@ -335,7 +341,7 @@
   --amber:var(--orange);--bg-orange-16:var(--bg-yellow-16);--danger:var(--red);
   --bg-blue-16:rgba(74,152,234,.14);--bg-green-16:rgba(118,196,94,.14);--bg-purple-16:rgba(177,109,232,.14);--bg-yellow-16:rgba(232,173,81,.14);--bg-red-16:rgba(228,114,114,.14);--bg-violet-16:rgba(94,132,233,.14);--bg-red-18:rgba(228,114,114,.16);
   /* Смысловые цвета и иконки — цвета значков настроек Telegram (тёмная тема). */
-  --green:#76c45e;--orange:#e8ad51;--purple:#b16de8;--red:#e47272;--blue:#4a98ea;--teal:#5fb6ca;--purple-light:#9a69d2;
+  --green:#76c45e;--orange:#e8ad51;--purple:#ba7fea;--red:#e47272;--blue:#4a98ea;--teal:#5fb6ca;--purple-light:#9a69d2;
   --c-teal:#5fb6ca;--c-blue:#4a98ea;--c-violet:#b16de8;--c-amber:#e8ad51;
   --c-rose:#e47272;--c-emerald:#76c45e;--c-cyan:#5fb6ca;--c-indigo:#5e84e9;--c-pink:#d45664;
   --tab-h:58px;--safe-b:max(env(safe-area-inset-bottom,0px),calc(var(--tg-safe-area-inset-bottom,0px) + var(--tg-content-safe-area-inset-bottom,0px)));--safe-t:max(env(safe-area-inset-top,0px),calc(var(--tg-safe-area-inset-top,0px) + var(--tg-content-safe-area-inset-top,0px)));
@@ -384,10 +390,22 @@
   --bg-blue-16:rgba(56,125,202,.10);--bg-green-16:rgba(91,179,75,.12);--bg-purple-16:rgba(149,106,195,.10);--bg-yellow-16:rgba(215,146,55,.12);--bg-red-16:rgba(209,74,89,.09);--bg-violet-16:rgba(71,107,221,.10);--bg-red-18:rgba(209,74,89,.12);
   /* Смысловые цвета — нижние (тёмные) тона значков настроек Telegram: на белом
      верхние пастельные тона как текст не читаются. Значки модулей (--c-*) —
-     ровно цвета значков Telegram. */
-  --green:#3f9a32;--orange:#c2751f;--purple:#956ac3;--red:#d14a59;--blue:#387dca;--teal:#3f8fa6;--purple-light:#b16de8;
-  --c-teal:#5db5c9;--c-blue:#4b9ee4;--c-violet:#b16de8;--c-amber:#e19f3e;
-  --c-rose:#df595a;--c-emerald:#6fc256;--c-cyan:#5db5c9;--c-indigo:#557eea;--c-pink:#d14a59;
+     ровно цвета значков Telegram.
+     Зелёный и оранжевый здесь темнее своих тонов у Telegram, и не на глаз:
+     смысловой цвет стоит не на белом, а на подложке своего же оттенка
+     (`--bg-*-16`), а внутри подкрашенной строки — на ней же дважды. Прежние
+     #3f9a32 и #c2751f давали там 2,84:1, то есть надпись плашки «🟢 Активен»
+     не читалась. Порог тот же, что у обхода (3:1), и считается по настоящим
+     парам «фон + текст» из этого же CSS: tests/test_theme_contrast.py. */
+  --green:#37862c;--orange:#a9661b;--purple:#956ac3;--red:#d14a59;--blue:#387dca;--teal:#3f8fa6;--purple-light:#a666da;
+  /* Значок плитки модуля — не заливка, а обводка: `.mgmt-tile-ico` держит
+     фон прозрачным, а подложку рисует `::after` тем же цветом в 15%. То
+     есть цвет несёт САМ значок, и пастель Telegram (её значки — белый
+     глиф на залитом квадрате) на белом не читается: 📜 и 💸 давали 2,28:1,
+     изумрудный 2,20:1, бирюзовый 2,35:1. Тона затемнены до 3:1 на своей
+     подложке — порог WCAG для значка, а не для текста. */
+  --c-teal:#498d9d;--c-blue:#4088c4;--c-violet:#a666da;--c-amber:#ad7a30;
+  --c-rose:#db5758;--c-emerald:#539240;--c-cyan:#498d9d;--c-indigo:#557eea;--c-pink:#d14a59;
 }
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
 html,body{height:100%;overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI','Helvetica Neue',sans-serif;background:var(--bg);color:var(--text);font-size:var(--fs-lg);line-height:1.4;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}
@@ -540,7 +558,6 @@ body.ux-fab-room .screen.show{padding-bottom:var(--ux-fab-room,120px)}
 .nav-cat{padding:12px 16px 4px;font-size:var(--fs-xs);font-weight:600;letter-spacing:.5px;text-transform:uppercase;color:var(--hint)}
 .nav-item{display:flex;align-items:center;gap:12px;padding:10px 16px;cursor:pointer;font-size:var(--fs-base);font-weight:500;color:var(--text);border-radius:8px;margin:0 8px}
 .nav-item:active{background:var(--bg-input)}
-.nav-item.on{background:var(--accent-soft);color:var(--accent)}
 .nav-item .ni-ico{font-size:18px;width:24px;text-align:center;flex-shrink:0;line-height:1.4}
 /* Пункт с пояснением занимает две строки, а значок при align-items:center
    вставал МЕЖДУ названием и пояснением — в списке это читалось как сбитая
@@ -575,9 +592,15 @@ body.wide #navDrawer{visibility:visible;transform:none;width:var(--nav-w);max-wi
 body.wide #navOverlay{display:none}
 body.wide #navDrawer .nav-head .hdr-burger{display:none}
 body.wide #app{margin-left:var(--nav-w)}
-/* Экраны из screens/*.js создаются прямо в body, а не в #app: без этого
-   правила они ложились поверх меню слева и перехватывали клики. */
-body.wide > .screen{left:var(--nav-w)}
+/* Отступ под меню слева нужен КАЖДОМУ экрану, а не только созданным из
+   screens/*.js прямо в body. Экран — `position:absolute`, а `#app` обычный
+   поток (`display:flex`, без `position`), значит абсолютные экраны внутри
+   `#app` считают свои координаты от окна и его `margin-left` не видят вовсе.
+   С дочерним селектором (`body.wide > .screen`) все 212 экранов разметки
+   лежали левым краем под меню: на окне 1280×800 обход нашёл закрытые меню
+   значки строк на пяти экранах — остальные спасала собственная внутренняя
+   отбивка. Значок строки на компьютере владельца просто не виден. */
+body.wide .screen{left:var(--nav-w)}
 body.wide .screen .hdr-burger{display:none}
 body.wide #tabbar{display:none !important}
 body.wide .screen{padding-left:max(0px,calc((100% - 880px) / 2));padding-right:max(0px,calc((100% - 880px) / 2))}
@@ -600,6 +623,11 @@ body.wide .sel-bar{left:var(--nav-w);bottom:16px}
    рвалось на две строки, время уходило в столбик. */
 .row.ib-row{flex-direction:column;align-items:stretch;gap:0;text-align:left}
 .row.ib-row .row-body{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+/* Нажимаемое тело строки — настоящая цель пальца и мыши: вокруг него
+   кликов нет. На широком окне текст умещается в одну строку, и высота
+   цели падала до 21px — ниже порога WCAG 2.2 §2.5.8 (24px). Обход на
+   окне 1280×800 нашёл это на двух экранах. */
+.row-body[onclick],.row-body[role="button"]{min-height:24px}
 .row.ib-row .row-val{flex-shrink:0;margin-top:0}
 body.wide #s-inbox,body.wide #s-deals{padding-left:max(0px,calc((100% - 1240px) / 2));padding-right:max(0px,calc((100% - 1240px) / 2))}
 body.wide .ib-split{display:flex;align-items:flex-start;gap:12px;padding-right:16px}
@@ -640,7 +668,6 @@ body.wide .ib-row.on{background:var(--accent-soft)}
 /* ─── Cards ──────────────────────────────────────────────────── */
 .cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:10px 16px 0}
 .card{background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius-lg);padding:12px;cursor:pointer;transition:transform .2s var(--spring),box-shadow .2s var(--ease),border-color .2s;min-height:72px;box-shadow:var(--shadow)}
-.card:active{transform:translateY(1px) scale(.975);box-shadow:var(--shadow-lg);border-color:rgba(var(--accent-rgb),.18)}
 .card-ico{font-size:20px;margin-bottom:4px}
 .card-val{font-size:22px;font-weight:700;letter-spacing:-.5px}
 .card-lbl{font-size:var(--fs-sm);color:var(--hint);margin-top:3px;line-height:1.3}
@@ -661,17 +688,20 @@ div[style*="background:var(--bg2)"]{border:1px solid var(--border)}
 /* Заголовок раздела, под которым ничего нет, — висячая строка. Пока в
    следующем за ним блоке пусто, заголовок не показываем. */
 .sec:has(+ *:empty){display:none}
-.li{padding:9px 14px;display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--sep);transition:background .12s}
+/* Строка списка бывает не `div`, а `button` (строка-открывашка должна
+   жаться с клавиатуры). У `button` свой фон от браузера: в тёмной теме
+   это серый #6b6b6b, и вся строка выезжала серой плашкой, а подпись на
+   ней давала 1,38:1. Сброс живёт здесь, у самой `.li`, а не в разметке
+   каждой открывашки: иначе он забывается ровно там, где не смотрят. */
+.li{padding:9px 14px;display:flex;align-items:center;gap:10px;background:transparent;color:inherit;font:inherit;text-align:start;border:0;border-bottom:1px solid var(--sep);transition:background .12s}
 .li:last-child{border-bottom:none}
 .li.tap{cursor:pointer}
 .li.tap:active{background:rgba(var(--fg-rgb),.04)}
 .ava{width:40px;height:40px;border-radius:var(--radius);display:flex;align-items:center;justify-content:center;font-size:18px;flex-shrink:0}
 .ava-blue{background:rgba(96,165,250,.15);color:var(--blue)}
-.ava-green{background:rgba(52,211,153,.15);color:var(--green)}
 .ava-orange{background:rgba(251,191,36,.15);color:var(--orange)}
 .ava-purple{background:rgba(192,132,252,.15);color:var(--purple)}
 .ava-red{background:rgba(248,113,113,.15);color:var(--red)}
-.ava-teal{background:rgba(var(--accent-rgb),.15);color:var(--teal)}
 /* Имя в строке списка не должно ужиматься до нечитаемого огрызка. В
    «Диспетчере задач» правая колонка (значок статуса + «Отмена» + «Повтор»)
    забирала всё место, и от названия операции оставалось 67px — семь букв.
@@ -763,30 +793,29 @@ div[style*="background:var(--bg2)"]{border:1px solid var(--border)}
    в тёмной теме это серый #6b6b6b, на котором красная «🚫 Забанить» давала
    1,6:1. Фон и текст по умолчанию — из темы; варианты ниже перекрывают. */
 .btn{background:var(--bg3);color:var(--text);display:inline-flex;min-height:34px;align-items:center;justify-content:center;gap:5px;padding:10px 14px;border-radius:var(--radius);font-size:var(--fs-base);font-weight:600;cursor:pointer;border:none;outline:none;transition:transform .15s var(--spring),box-shadow .2s,opacity .12s;white-space:normal;line-height:1.25;text-align:center;flex:0 0 auto;min-width:88px;max-width:100%;overflow:hidden}
-.btn:active{opacity:.85;transform:translateY(1px) scale(.97)}
 /* Неактивная кнопка: не вуаль из прозрачности (надпись переставала читаться),
    а честное состояние — приглушённый фон и подсказочный цвет текста. */
 /* Очень узкие экраны (складные телефоны в сложенном виде, ~280px): три кнопки
    в ряд по 88px минимума не помещались и выносили ряд за экран. */
 @media (max-width:330px){.btn{min-width:72px;padding-left:8px;padding-right:8px;text-overflow:ellipsis}}
+/* Девять правил отсюда сняты: ниже по файлу те же селекторы объявлены
+   заново и перекрывают КАЖДОЕ их свойство, то есть верхние были мертвы
+   целиком (при равной силе побеждает последнее). По мёртвому правилу
+   сверяют цвет и тень, а на экране другие. Считает перекрытия
+   tests/test_no_dead_css_rules.py. */
 .btn:disabled,.btn[disabled]{background:var(--bg3) !important;color:var(--hint-strong) !important;
   box-shadow:none !important;opacity:1;pointer-events:none;border:1px solid var(--sep)}
-.btn-p{background:var(--btn);color:var(--btn-text);box-shadow:0 2px 10px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.14)}
-.btn-p:active{box-shadow:0 1px 5px rgba(0,0,0,.24),inset 0 1px 0 rgba(255,255,255,.10)}
-.btn-s{background:var(--bg3);color:var(--text);border:1px solid var(--border-strong)}
-.btn-s:active{background:rgba(var(--fg-rgb),.06)}
-.btn-g{background:rgba(52,211,153,.12);color:var(--green)}
-.btn-r{background:rgba(248,113,113,.12);color:var(--red)}
-.btn-o{background:rgba(251,191,36,.12);color:var(--orange)}
-.btn-t{background:var(--accent-soft);color:var(--accent)}
-.btn-d{background:rgba(248,113,113,.12);color:var(--red)}
+/* Смысловые кнопки объявлены ниже, через `--bg-*-16`. Те же пять правил с
+   вручную вписанными rgba стояли и здесь, выше по файлу, то есть были мертвы
+   целиком: при равной силе побеждает последнее. Мёртвое правило опаснее
+   отсутствующего — по нему сверяют цвет, а на экране другой. */
 
 /* ─── Badge ──────────────────────────────────────────────────── */
 .badge{display:inline-block;font-size:var(--fs-xs);font-weight:600;padding:2px 7px;border-radius:16px;white-space:nowrap;max-width:44vw;overflow:hidden;text-overflow:ellipsis;vertical-align:middle;line-height:1.45}
 .b-gr{background:var(--bg-green-16);color:var(--green)}
 .b-bl{background:var(--bg-blue-16);color:var(--blue)}
 .b-or{background:var(--bg-yellow-16);color:var(--orange)}
-.b-gy{background:rgba(107,125,148,.14);color:var(--hint)}
+.b-gy{background:rgba(107,125,148,.14);color:var(--hint-strong)}
 .b-rd{background:var(--bg-red-16);color:var(--red)}
 .b-pu{background:var(--bg-purple-16);color:var(--purple)}
 
@@ -1016,12 +1045,22 @@ div[style*="background:var(--bg2)"]{border:1px solid var(--border)}
    клон-адаптации. Часть чекбоксов по приложению спасалась инлайновым
    width:18px — то есть симптом лечили поштучно, не находя причину.
    Здесь причина снята один раз для всех. */
-.field input[type=checkbox],.field input[type=radio]{width:auto;min-width:0;padding:0;margin:0;flex:none;-webkit-appearance:auto;appearance:auto;accent-color:var(--accent);cursor:pointer}
+.field input[type=checkbox],.field input[type=radio]{width:24px;height:24px;min-width:0;padding:0;margin:0;flex:none;-webkit-appearance:auto;appearance:auto;accent-color:var(--accent);cursor:pointer}
 /* Строка-переключатель. Галочка сама по себе — 13×13 на телефоне, и палец
    промахивается; на экране инвайта промах меняет, КОГО позовут. Цель — вся
    строка целиком, не меньше 40px по высоте: попадать нужно по тексту, а не
-   по квадратику. */
-.chk-row{min-height:40px}
+   по квадратику.
+   `display` здесь обязателен: у строчного элемента `min-height` не работает
+   вовсе, и строка без своего inline-`display` (например «Можно проходить
+   повторно» в карточке сценария) оставалась высотой в текст — мерка обхода
+   находила её галочку как мелкую, хотя правило «40px» вроде бы стояло. */
+.chk-row{min-height:40px;display:flex;align-items:center;gap:8px}
+/* Галочка БЕЗ строки-переключателя вокруг: сама по себе она 13×13 (родной
+   размер браузера), и палец промахивается. 24 — нижняя граница WCAG 2.2
+   (2.5.8). Мерка обхода (MINIAPP_TAP) нашла такие на четырёх экранах.
+   В `.chk-row` галочка остаётся 18: там цель — вся строка, и правило ниже
+   сильнее по весу независимо от порядка. */
+input[type=checkbox],input[type=radio]{width:24px;height:24px;flex:0 0 auto}
 .chk-row input[type=checkbox]{width:18px;height:18px;flex:0 0 auto}
 
 .field-note{font-size:var(--fs-xs);color:var(--hint);margin-top:4px}
@@ -1357,6 +1396,9 @@ select:not([multiple]):not([size]){-webkit-appearance:none;appearance:none;backg
    под маркер — свой маркер держит текст одной колонкой. */
 details > summary:not([style*="display:flex"]){list-style:none;display:flex;align-items:flex-start;gap:8px;outline:none}
 details > summary::-webkit-details-marker{display:none}
+/* Сворачивалка в одну строку давала коробку 19-22px — ниже той же границы
+   в 24. Запас держим padding'ом, иначе текст прижмётся к верху. */
+details > summary{min-height:28px;padding:4px 0}
 details > summary:not([style*="display:flex"])::before{content:"\25B8";flex-shrink:0;color:var(--hint);line-height:1.45;transition:transform .15s var(--ease)}
 details[open] > summary:not([style*="display:flex"])::before{transform:rotate(90deg)}
 .acc-actions>summary{list-style:none;outline:none}
@@ -1579,7 +1621,10 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
 .resource-actions-trigger[hidden]{display:none}
 .resource-actions summary{display:list-item;align-content:center}
 @media(pointer:coarse){.resource-actions{margin:auto auto max(12px,env(safe-area-inset-bottom))}}
-.crm-client-row{width:100%;border:0;border-bottom:1px solid var(--sep);color:var(--text);font:inherit;text-align:left;cursor:pointer;min-height:60px;background:transparent}
+/* Сброс кнопочного вида и нижняя черта приходят из `.li`: эта строка —
+   `<button class="li crm-client-row">`, и повтор здесь только расходился
+   бы с ней. Своё у строки клиента — высота и курсор (класса `tap` нет). */
+.crm-client-row{width:100%;cursor:pointer;min-height:60px}
 .crm-client-row:last-child{border-bottom:0}
 .crm-client-row:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .crm-client-card{padding:12px 16px 22px}
@@ -1990,7 +2035,7 @@ textarea.ff-control{resize:vertical}
     <!-- Входы владельца: одна тихая строка, и только когда есть другие входы
          (screens/accounts_list.js). Раньше это была постоянная карточка на
          пол-экрана с абзацем пояснения и двумя кнопками. -->
-    <div class="badge-src is-info" id="accOwnerSessions" hidden title="Это входы владельца в приложение. Устройства Telegram-аккаунтов смотрите в карточке нужного аккаунта.">
+    <div class="badge-src is-info" id="accOwnerSessions" hidden title="Входы владельца. Устройства Telegram-аккаунтов — в карточке аккаунта.">
       <span class="badge-src-ico" aria-hidden="true">🔐</span>
       <span class="badge-src-body"><b id="accOwnerSessionsStatus" role="status" aria-live="polite">Проверка входов…</b></span>
       <button class="btn btn-s badge-src-btn" onclick="openDevices()">Посмотреть</button>
@@ -2752,6 +2797,11 @@ textarea.ff-control{resize:vertical}
         <div class="mgmt-tile-ico">⚙️</div>
         <div class="mgmt-tile-lbl">Операции</div>
         <div class="mgmt-tile-val" id="m-ops-cnt"></div>
+      </div>
+      <div class="mgmt-tile" onclick="openFlows()">
+        <div class="mgmt-tile-ico">🧩</div>
+        <div class="mgmt-tile-lbl">Конструктор</div>
+        <div class="mgmt-tile-val"></div>
       </div>
       <!-- «Аудитория+» и «ДНК аудитории» — вкладки одного модуля (SCREEN_MODULES.audience). -->
       <div class="mgmt-tile" onclick="openAudienceHub()">
@@ -5608,6 +5658,7 @@ textarea.ff-control{resize:vertical}
     <div style="padding:8px 16px 4px">
       <input type="text" id="crmSearch" placeholder="🔍 Поиск по имени, нику, телефону…" style="width:100%;background:var(--bg3);border:1px solid var(--border-input);border-radius:var(--radius);padding:10px 13px;font-size:var(--fs-lg);color:var(--text);outline:none" oninput="filterCRM(this.value)">
     </div>
+    <div id="crmTools"></div>
     <div id="crmTagsBar" style="display:flex;gap:6px;padding:4px 16px 8px;overflow-x:auto;flex-wrap:nowrap;-webkit-overflow-scrolling:touch"></div>
     <div class="lst" id="crmList"><div class="spin-wrap"><div class="spin"></div></div></div>
     <div id="crm-more" style="padding:12px 16px;display:none">
@@ -9170,6 +9221,7 @@ textarea.ff-control{resize:vertical}
       <div class="preset-row" id="bcastPresetRow"></div>
       <textarea id="bcastText" rows="5" maxlength="4096" placeholder="Введите текст…"></textarea>
       <div class="field-note"><span id="bcastLen">0</span>/4096 · <span id="bcastRecip">0 получателей</span> · <a href="#" onclick="pickTplInto('bcastText','bcastLen');return false" style="color:var(--accent)">📝 Из шаблона</a> · <a href="#" onclick="saveTextAsTpl('bcastText');return false" style="color:var(--accent)">💾 В шаблоны</a></div>
+      <div class="field-note" style="margin-top:4px">Разметка: <b>**жирный**</b> __курсив__ ~~зачёркнутый~~ ||спойлер|| `код` [подпись](https://ссылка), строка с «&gt; » — цитата.</div>
       <div class="field-note" style="margin-top:4px">Подстановки — бот заменит на данные получателя у каждого:</div>
       <div class="preset-row" style="margin-top:4px">
         <span class="chip" role="button" tabindex="0" onclick="insTok('bcastText','FIRST_NAME')">Имя</span>
@@ -10276,7 +10328,7 @@ textarea.ff-control{resize:vertical}
     <div class="hint" id="wfTplTrigger" style="margin-bottom:8px"></div>
     <div class="field"><label>Название</label><input class="inp" id="wfTplName"></div>
     <div class="field">
-      <label style="display:flex;justify-content:space-between;align-items:center">1. На каких ботах <span class="hint" role="button" tabindex="0" style="cursor:pointer" onclick="_wfTplAll()">отметить все</span></label>
+      <label style="display:flex;justify-content:space-between;align-items:center">1. На каких ботах <span class="hint" role="button" tabindex="0" style="cursor:pointer;display:inline-flex;align-items:center;min-height:28px" onclick="_wfTplAll()">отметить все</span></label>
       <div id="wfTplBots" style="max-height:28vh;overflow:auto"></div>
     </div>
     <div class="hint" style="margin:4px 0 6px">2. Ваши тексты — люди получат именно их. Заготовку можно оставить, но лучше написать своё.</div>
@@ -10895,6 +10947,9 @@ function _editorAuth() {
     if(typeof _botNoteClose==='function') _botNoteClose();
     if(typeof farmScopeChanged==='function') farmScopeChanged(_editorScope);
     if(typeof accProxyScopeChanged==='function') accProxyScopeChanged(_editorScope);
+    globalThis._resetLoginBadge?.();
+    globalThis._resetAccSurvival?.();
+    globalThis._resetAccChPreview?.();
     if(typeof leadDeskScopeChanged==='function') leadDeskScopeChanged(_editorScope);
     if(typeof botSettingsScopeChanged==='function') botSettingsScopeChanged(_editorScope);
     if(typeof channelSettingsScopeChanged==='function') channelSettingsScopeChanged(_editorScope);
@@ -10972,9 +11027,7 @@ async function _apiRaw(path, opts={}) {
   const _checkScope=()=>{ if (_inactive()) throw new Error('Сеанс или форма изменились'); };
   const _hdr = () => {
     _checkScope();
-    return _isForm
-      ? {'Authorization':'Bearer '+TK, ...(opts.headers||{})}
-      : {'Authorization':'Bearer '+TK, 'Content-Type':'application/json', ...(opts.headers||{})};
+    return {'Authorization':'Bearer '+TK, ...(!_isForm&&{'Content-Type':'application/json'}), ...opts.headers};
   };
   // Таймаут по умолчанию рассчитан на ответ API. Загрузка файла живёт минутами,
   // и общий 30-секундный предел рвал бы её на полпути, показывая «сервер не
@@ -11062,6 +11115,7 @@ async function _apiRaw(path, opts={}) {
   if (!r.ok) {
     let msg, _j;
     try { _j=await r.json(); msg=_j.message||_j.error||_j.detail||null; } catch(_){}
+    if (editorScope || editorActive) _checkScope();
     // Пейволл: отказ по подписке — не сухой тост, а экран апгрейда (ценность + 1
     // тап к оформлению). Момент отказа = лучшая точка конверсии.
     if (r.status===403 && _j && (_j.paywall || _j.code==='subscription_required')) {
@@ -11070,11 +11124,10 @@ async function _apiRaw(path, opts={}) {
     }
     // Фильтруем технические сообщения от Telegram/Railway
     const INFRA_ERRORS = ['Application failed to respond','failed to respond','upstream connect error','Bad Gateway','Service Unavailable'];
-    if (msg && INFRA_ERRORS.some(e=>msg.includes(e))) msg = null;
     // Английский текст сервера («Forbidden», «Bad request») владелец не
     // читает, а errRu превращал его в «Что-то пошло не так» — то есть отказ
     // в доступе выглядел как поломка. Без русского текста говорим по коду.
-    if (msg && !/[а-яёА-ЯЁ]/.test(String(msg))) msg = null;
+    if (msg && (INFRA_ERRORS.some(e=>msg.includes(e)) || !/[а-яёА-ЯЁ]/.test(String(msg)))) msg = null;
     if (!msg) msg = _httpRu(r.status);
     // Код Infragram ещё не задан — предложить «Мои входы» (screens/app_contact_groups.js).
     if (r.status===403 && _j && _j.need_pin_setup) throw await pinSetupError(msg);
@@ -11102,8 +11155,7 @@ async function _readRetryDelay(r, err, attempt) {
   if (attempt >= READ_RETRY_MAX) return null;
   const jitter = Math.floor(Math.random() * 300);
   if (err) {
-    const m = String((err && err.message) || '');
-    if (m.indexOf('Сервер не отвечает') === 0) return null;
+    if (String(err.message || '').startsWith('Сервер не отвечает')) return null;
     return READ_RETRY_BASE_MS[attempt] + jitter;
   }
   if (!r) return null;
@@ -12063,6 +12115,7 @@ function goTab(tab) {
 // Пер-модульные описания «что делает» (по названию плитки). Показываются
 // подписью в боковом меню и как tooltip на плитках каталога «Все функции».
 const MODULE_DESCS = {
+  'Конструктор':'Цепочки из модулей: событие → условие → действия',
   'Конструктор сообществ':'Группа-форум по шаблону: темы, правила, участники, биржа и ИИ-менеджер',
   'Ферма отлёжки':'Создание каналов, групп и ботов, отлёжка с ежедневными публикациями и выдача готовых на ваши аккаунты',
   'Поиск по своему':'Один запрос по аккаунтам, ботам, каналам, контактам, рассылкам и операциям',
@@ -12234,6 +12287,8 @@ function push(sid) {
   if (typeof uxSyncTopButton === 'function') uxSyncTopButton(el);
   showTabbar(false);
   _syncBackButton();
+  // «Мои кнопки» экрана (screens/module_panel.js).
+  if (typeof mpOnPush === 'function') mpOnPush(sid);
   tg.HapticFeedback?.impactOccurred('light');
 }
 
@@ -12396,6 +12451,7 @@ const SCREEN_MODULES = {
       {key:'deals',   label:'💼 Сделки',        sid:'s-deals',       open: () => openDeals()},
       {key:'money',   label:'💰 Воронка денег', sid:'s-moneyfunnel', open: () => openMoneyFunnel()},
       {key:'cohorts', label:'📈 Когорты и LTV', sid:'s-cohorts',     open: () => openCohorts()},
+      {key:'autopilot', label:'☀️ Сегодня',    sid:'s-autopilot',   open: () => openAutopilot()},
     ],
   },
   // «Спинтакс» — генератор вариантов текста для шаблонов, а был отдельной
@@ -12890,6 +12946,7 @@ const FD_FIX = {
   all_inactive:  {label:'🚀 Поднять флот',     fn:'reviveFleet()'},
   all_cooldown:  {label:'🚀 Поднять флот',     fn:'reviveFleet()'},
   low_trust:     {label:'🚀 Поднять флот',     fn:'reviveFleet()'},
+  trust_unknown:{label:'Показать аккаунты',fn:"fdBlocked('operable_join')"},
   no_session:    {label:'🚫 Кто без сессии',   fn:"fdBlocked('with_session')"},
   all_dead:      {label:'🚫 Кто мёртв',        fn:"fdBlocked('alive')"},
   transport_fail:{label:'🌐 Прокси',           fn:'openProxies()'},
@@ -12899,8 +12956,8 @@ const FD_FIX = {
 // нет: отсеиваться там не на чем.
 const FD_STEP_TITLE = {
   active:'Выключены', with_session:'Без сессии', alive:'Мёртвые сессии',
-  not_cooldown:'На кулдауне', operable_join:'Доверие ниже порога вступления',
-  operable_invite:'Доверие ниже порога инвайта',
+  not_cooldown:'На кулдауне', operable_join:'Не прошли порог вступления',
+  operable_invite:'Не прошли порог инвайта',
 };
 let _FD_ERRS = [];   // последние ошибки операций — тап открывает операцию
 function pulseActionLabel(a) {
@@ -12982,6 +13039,7 @@ function runPulseAction(a) {
   // «Открыть канбан» у сообщения клиента в боте и «ждут ответа» из уведомлений.
   if (k==='instagram') return openInstagram();
   if (k==='deals') return openDeals();
+  if (k==='crm') return openCRM();
   if (k==='inbox') return openInbox(true);
   if (k==='account_sessions' && prm) return openAccountSessions(prm);
   // Найденный объект из /find в боте: #obj:<группа>.<id> (screens/find_mine.js).
@@ -14332,7 +14390,7 @@ function _opDetControlsHtml(o) {
   const b = [];
   const sched = o.scheduled_for && new Date(o.scheduled_for) > new Date();
   if (lc === 'waiting') {
-    if (sched) b.push(`<button class="btn btn-p" onclick="opDetAct('run_now',${id})" style="flex:1 1 auto">▶ Запустить сейчас</button>`);
+    if (sched) b.push(`<button class="btn btn-p" onclick="opDetAct('run_now',${id},${OPDET_RUN})" style="flex:1 1 auto">▶ Запустить сейчас</button>`);
     b.push(`<button class="btn btn-s" onclick="opDetAct('pause',${id})" style="flex:1 1 auto">⏸ Приостановить</button>`);
     b.push(`<button class="btn btn-r" onclick="opDetAct('cancel',${id})" style="flex:1 1 auto">✕ Отменить</button>`);
   } else if (lc === 'running') {
@@ -14393,7 +14451,7 @@ function _opDetExecutorsHtml(o) {
 let OPDET_STOP = null, OPDET_OK_AT = 0, OPDET_RUN = 0;
 // Экран операции (screens/op_detail_kit.js): вкладка, текущая операция, меню.
 let OPDET_TAB = 'overview', OPDET_TAB_OP = null, OPDET_SCREEN = null, OPDET_MENU = null,
-    _odkSideRows = null, _odkSideAt = 0;
+    OPDET_RUN_SCOPE = null, _odkSideRows = null, _odkSideAt = 0;
 function _opDetailCurrent(run) { return run === OPDET_RUN && STACK.at(-1) === 's-opdetail'; }
 function _opJournalRetained(run, panel) {
   // Requests started from this journal may finish under a child screen.
@@ -14437,7 +14495,7 @@ function _opDetWatch(o) {
       OPDET_OK_AT = Date.now();
       const live = document.getElementById('opdetLive');
       // В узком живом срезе нет типа операции; он есть в открытой карточке.
-      if (live) live.innerHTML = _opDetLiveHtml({...n,id,op_type:o.op_type});
+      _opLivePaint(live,{...n,id,op_type:o.op_type});
       const badge = document.getElementById('opdetBadge');
       if (badge) {
         const [bc,bl] = _opLifeBadge(n);
@@ -14507,7 +14565,7 @@ function _opGeoCountersMount(id,run) {
   details.addEventListener('toggle',mount);
 }
 async function openOpDetail(opId) {
-  const run=++OPDET_RUN;
+  const run=++OPDET_RUN, scope=_editorAuth();
   OPDET_STOP?.();
   clearTimeout(OPLOG_T);
   OPDET_REPORT = '';
@@ -14521,6 +14579,7 @@ async function openOpDetail(opId) {
     if (!_opDetailCurrent(run)) return;
     if (!o || String(o.operation_id ?? o.id) !== String(opId)) { txt('opdetBody',empty('⚙️','Операция не найдена')); return; }
     o.id = String(o.operation_id ?? o.id);
+    OPDET_RUN_SCOPE = {scope,run};
     // Tabs and their badges consume these same journal rows.
     if (o.targets && !_opDetProgressStates(o.targets)) o.targets = {...o.targets, states: null};
     // Заголовок — что это за операция, а не только её номер.
@@ -14541,7 +14600,7 @@ async function openOpDetail(opId) {
     // Исполнители / Параметры / История. Секции те же, что были, — они
     // разложены по вкладкам, а не переписаны.
     if (typeof opDetTabReset === 'function') opDetTabReset(o.id);
-    OPDET_SCREEN = o;
+    (OPDET_SCREEN=o).stopScope=scope;
     const top = (typeof opDetHeadHtml === 'function' ? opDetHeadHtml(o) : '')
       + '<div id="opdetReview" hidden style="padding:8px 16px 0"></div>'
       + `<div id="opdetLive">${_opDetLiveHtml(o)}</div>`;
@@ -14679,6 +14738,7 @@ async function openOpDetail(opId) {
     async function readJournal() {
       const panel = document.getElementById('opdetJournal');
       if (!_opJournalRetained(run, panel)) return;
+      if (o.journal_pruned === true) return _opLogPrune(panel);
       const rev = ++OPLOG_REV;
       const retained = () => _opJournalRetained(run, panel) && rev === OPLOG_REV;
       txt('opdetJournal', '<div class="field-note" role="status">Загружаем журнал…</div>');
@@ -14698,7 +14758,8 @@ async function openOpDetail(opId) {
         return;
       }
       if (!retained()) return;
-      if (logs.logs.length || !logs.journal_pruned && (OPLOG_Q || OPLOG_FILTER || OPLOG_ACC)) {
+      if (logs.journal_pruned === true) return _opLogPrune(panel);
+      if (logs.logs.length || OPLOG_Q || OPLOG_FILTER || OPLOG_ACC) {
         OPLOG_ROWS = logs.logs.slice();
         OPLOG_TOTAL = (logs.total != null) ? logs.total : OPLOG_ROWS.length;
         OPLOG_COUNTS = logs.counts || {};
@@ -14706,14 +14767,15 @@ async function openOpDetail(opId) {
           <div style="padding:0 16px 8px"><input type="text" id="oplogSearch" class="inp" placeholder="🔍 Найти цель или причину" aria-label="Поиск по логу операции" autocomplete="off" value="${esc(OPLOG_Q)}" oninput="onOpLogSearch(this.value)"></div>
           <div id="oplogChips" class="lf-chips"${/^global_presence_(channel|group)$/.test(o.op_type) ? ' data-geo-creation' : ''}></div>
           <div style="padding:0 16px 8px;display:flex;gap:8px;flex-wrap:wrap">
-            <button class="btn btn-s" style="flex:1 1 auto" onclick="exportCSV('/api/miniapp/operation/${o.id}/log.csv')">⬇️ Журнал CSV</button>
-            ${(OPLOG_COUNTS.error||OPLOG_COUNTS.failed||OPLOG_COUNTS.fail)?`<button class="btn btn-s" style="flex:1 1 auto" onclick="exportCSV('/api/miniapp/operation/${o.id}/log.csv?status=error')">⬇️ Только ошибки</button>`:''}
+            <button class="btn btn-s" style="flex:1 1 auto" data-journal-csv="all">⬇️ Журнал CSV</button>
+            ${(OPLOG_COUNTS.error||OPLOG_COUNTS.failed||OPLOG_COUNTS.fail)?`<button class="btn btn-s" style="flex:1 1 auto" data-journal-csv="errors">⬇️ Только ошибки</button>`:''}
           </div>
           <div class="lst" id="oplogList" style="margin:0 16px"></div>
           <div class="lst-more" id="oplogMore"></div>`);
+        _opJournalExports(panel, scope);
         renderOpLog();
       } else {
-        txt('opdetJournal', '<div class="field-note">'+(logs.journal_pruned?'Срок хранения журнала истёк.':o.op_type==='reclassify_channels'
+        txt('opdetJournal', '<div class="field-note">'+(o.op_type==='reclassify_channels'
           ?'По отдельным целям записей нет. Общий итог — во вкладке «Обзор».'
           :'В журнале пока нет записей.')+'</div>');
       }
@@ -14959,6 +15021,7 @@ function openCRM() {
   push('s-crm');
   document.getElementById('crmSearch').value='';
   txt('crmTagsBar','');
+  crmAct('tools');
   loadCRM(false);
 }
 
@@ -14981,6 +15044,7 @@ async function loadCRM(append = false, refreshTags = false) {
     const query = new URLSearchParams({offset:String(offset)});
     if (CRM_QUERY) query.set('q', CRM_QUERY);
     if (CRM_TAG) query.set('tag', CRM_TAG);
+    crmAct('params', query);
     if (CRM_TAGS !== null && (append || CRM_QUERY || CRM_TAG)) query.set('facets', '0');
     const d = await api('/api/miniapp/crm/contacts?'+query);
     if (seq !== CRM_LIST_SEQ) return;
@@ -14997,8 +15061,8 @@ async function loadCRM(append = false, refreshTags = false) {
     }
     const contacts = d.contacts||[];
     if (!contacts.length && !append) {
-      txt('crmList', (CRM_QUERY || CRM_TAG)
-        ? empty('🔍','Клиенты не найдены','Попробуйте другой запрос или сбросьте фильтр.', {label:'Сбросить фильтр', fn:"setCRMTag('')"})
+      txt('crmList', (CRM_QUERY || CRM_TAG || crmAct('active'))
+        ? empty('🔍','Клиенты не найдены','Попробуйте другой запрос или сбросьте фильтр.', {label:'Сбросить фильтр', fn:"crmAct('slice','');setCRMTag('')"})
         : empty('👤','Нет контактов','Создайте первый контакт.', {label:'➕ Добавить контакт', fn:'openCrmContactModal()'}));
       return;
     }
@@ -15010,6 +15074,7 @@ async function loadCRM(append = false, refreshTags = false) {
         <span class="li-body" style="min-width:0;text-align:left">
           <span class="li-name" style="display:block;overflow-wrap:anywhere">${esc(name)}${c.username && name!=='@'+c.username?` <span style="color:var(--hint)">@${esc(c.username)}</span>`:''}</span>
           <span class="li-sub" style="display:block;overflow-wrap:anywhere">${c.phone?esc(c.phone)+' · ':''}${tags||'без тегов'}</span>
+          ${c.crm?`<span class="li-sub" style="display:block;overflow-wrap:anywhere;margin-top:2px">${crmAct('row',c.crm)}</span>`:''}
         </span>
         <span aria-hidden="true" style="color:var(--hint)">›</span>
       </button>`;
@@ -16040,6 +16105,8 @@ function contactFilterParams() {
 const CONTACT_PAGE = 200;
 let CONTACT_SLICE_TOTAL = null;   // размер последнего загруженного среза
 let CONTACT_OFFSET = 0;      // сколько уже загружено (для «Показать ещё»)
+let CONTACT_LOAD_SEQ = 0;    // номер последнего запроса списка: старый ответ не ложится поверх
+let _contactSearchTimer = null;   // пауза в наборе поиска перед запросом
 // Подсказки по опечатке. Движок (uch/spotlight) считает fuzzy-близость по
 // имени, нику и компании и ранжирует попадания — больше такого в продукте нет
 // нигде, и до этого экрана он не был подключён НИ К ЧЕМУ: набрав «Птеров»,
@@ -18546,16 +18613,6 @@ async function openGpDetail(planId, planName, more = false) {
   }
 }
 
-function gpMembershipCard(m) {
-  if (!m) return '';
-  const state = m.unavailable_check ? 'Не удалось проверить связи. Откройте план заново.' :
-    `В экосистеме: ${num(m.linked)} · Без связи: ${num(m.missing)}` +
-    (m.unavailable ? ` · Недоступно в каталоге: ${num(m.unavailable)}` : '');
-  return '<div class="card"><strong>Ресурсы в экосистеме</strong><p role="status">' + state + '</p>' +
-    (m.shared ? '<p class="hint">Связи общей экосистемы проверяются вручную.</p>' :
-      m.missing && /^[a-f0-9]{64}$/.test(m.revision) ?
-      `<button class="btn btn-s" style="min-height:44px" onclick="gpRestoreMembership(this,'${m.revision}',${Number(m.missing)})">Связать готовые ресурсы</button>` : '') + '</div>';
-}
 
 const GP_ROLE_LABELS = {
   news:'📰 Новости', chat:'💬 Чат', jobs:'💼 Работа', afisha:'🎭 Афиша',
@@ -20416,8 +20473,10 @@ function renderAudSegChart(segments) {
 <script src="screens/invite.js"></script>
 <script src="screens/contact_invite_link.js"></script>
 <script src="screens/sales_manager.js"></script>
+<script src="screens/sales_autopilot.js"></script>
 <script src="screens/flood_guard.js"></script>
 <script src="screens/resource_farm.js"></script>
+<script src="screens/farm_job_controls.js"></script>
 <script src="screens/eco_overlaps.js"></script>
 <script src="screens/retention.js"></script>
 <script src="screens/editorial.js"></script>
@@ -20481,6 +20540,8 @@ function renderAudSegChart(segments) {
 <script src="screens/persona_peers.js"></script>
 <script src="screens/notifications_feed.js"></script>
 <script src="screens/action_log.js"></script>
+<script src="screens/flows.js"></script>
+<script src="screens/module_panel.js"></script>
 <script src="screens/host_market.js"></script>
 <script src="screens/mp_market.js"></script>
 <script src="screens/net_schemes.js"></script>

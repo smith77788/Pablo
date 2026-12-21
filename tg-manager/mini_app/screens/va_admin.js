@@ -788,10 +788,13 @@ function _vaBusinessVal() {
 const _VA_REF_KINDS = [['competitor', 'Конкурент'], ['own', 'Мой успешный канал'], ['example', 'Просто нравится']];
 
 function _vaRefHtml(r) {
-  const st = r.stats || {}, le = r.lessons || {};
+  const st = r.stats || {}, le = r.lessons || {}, check = r.private && r.membership_unconfirmed === true;
+  const secret = r.private && String(r.username || '').replace(/^\+/, '');
+  const safe = value => secret && String(value).includes(secret) ? '' : value;
   let body;
-  if (r.status === 'pending') body = '<div style="color:var(--hint)">⏳ Ещё не изучен — займусь в ближайшие минуты.</div>';
-  else if (r.status === 'error') body = '<div style="color:var(--orange,#fb923c)">⚠️ ' + esc(r.error) + '</div>';
+  if (check || r.status === 'membership_unconfirmed') body = '<div style="color:var(--orange)">⚠️ ' + esc(safe(r.error) || 'Telegram не подтвердил вступление') + '</div>';
+  else if (r.status === 'pending') body = '<div style="color:var(--hint)">⏳ Ещё не изучен — займусь в ближайшие минуты.</div>';
+  else if (r.status === 'error') body = '<div style="color:var(--orange,#fb923c)">⚠️ ' + esc(safe(r.error) || 'Не удалось прочитать канал') + '</div>';
   else {
     const facts = [];
     if (st.members) facts.push(_vaNum(st.members) + ' подписчиков');
@@ -817,11 +820,12 @@ function _vaRefHtml(r) {
   }
   return '<div class="lst" style="padding:12px 14px;font-size:var(--fs-md);line-height:1.55">' +
     '<div style="display:flex;justify-content:space-between;gap:8px;align-items:center;margin-bottom:6px">' +
-      '<b>' + esc(r.label || ('@' + r.username)) + (r.private ? ' 🔒' : '') + '</b><span style="font-size:var(--fs-sm);color:var(--hint)">' + esc(r.kind_label) + '</span></div>' +
-    (r.focus ? '<div style="margin-bottom:8px;color:var(--hint)">Ваш ориентир: ' + esc(r.focus) + '</div>' : '') + body +
+      '<b>' + esc(safe(r.label) || (r.private ? 'закрытый канал' : '@' + r.username)) + (r.private ? ' 🔒' : '') + '</b><span style="font-size:var(--fs-sm);color:var(--hint)">' + esc(r.kind_label) + '</span></div>' +
+    (safe(r.focus) ? '<div style="margin-bottom:8px;color:var(--hint)">Ваш ориентир: ' + esc(r.focus) + '</div>' : '') + body +
     '<div style="display:flex;gap:8px;margin-top:10px">' +
-      '<button class="btn btn-s" style="flex:1;padding:6px" onclick="vaRefAct(' + r.id + ',\'refresh\')">🔄 Изучить заново</button>' +
-      '<button class="btn btn-s" style="padding:6px 12px" onclick="vaRefAct(' + r.id + ',\'delete\')" aria-label="Убрать образец">🗑</button>' +
+      '<button class="btn btn-s" style="flex:1;padding:6px" id="vaRefAction' + r.id + '" onclick="vaRefAct(' + r.id +
+        (check ? ',\'membership\')">Проверить вступление' : ',\'refresh\')">🔄 Изучить заново') + '</button>' +
+      '<button class="btn btn-s" style="padding:6px 12px" onclick="vaRefAct(' + r.id + ',\'delete\',this)" aria-label="Убрать образец">🗑</button>' +
     '</div></div>';
 }
 
@@ -849,13 +853,22 @@ async function vaRefAdd() {
     }, {button:'vaRefBtn', error:'vaRefErr', submitted, success:'Образец добавлен'});
 }
 
-async function vaRefAct(id, action) {
+async function vaRefAct(id, action, button) {
   const cid = _vaCid;
-  if (action === 'delete' && !(await askConfirm('Убрать этот канал из образцов?'))) return;
+  let guard;
+  if (action === 'delete') {
+    const scope = _editorAuth(), rev = STACK_REV;
+    const active = () => cid === _vaCid && scope === _editorAuth() && rev === STACK_REV &&
+      _vaTab === 'knowledge' && button?.isConnected && !!button.closest('#s-va-ch.show #vaPanel-knowledge:not([hidden])');
+    if (!active() || !(await askConfirm('Убрать этот канал из образцов?')) || !active()) return;
+    guard = {editorScope:scope, editorActive:active, noAuthReplay:true};
+  }
   if (cid !== _vaCid) return;
   await _vaMutate('/api/miniapp/va/references/' + id + (action === 'delete' ? '' : '/refresh'), {
-      method: action === 'delete' ? 'DELETE' : 'POST', body: '{}', timeoutMs: 180000,
-    }, {success:action === 'delete' ? 'Образец убран' : 'Образец изучен заново'});
+      ...guard, method: action === 'delete' ? 'DELETE' : 'POST',
+      body: action === 'membership' ? '{"membership_only":true}' : '{}', timeoutMs: 180000,
+    }, {button:action === 'delete' ? '' : 'vaRefAction' + id, success:action === 'delete' ? 'Образец убран' :
+      action === 'membership' ? 'Результат проверки обновлён' : 'Образец изучен заново'});
 }
 
 function _vaChannelHtml(d) {

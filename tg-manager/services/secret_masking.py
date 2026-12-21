@@ -252,7 +252,7 @@ _SECRET_QUERY_KEYS = frozenset({
 
 # Адреса, где секрет — сам кусок пути: входящие вебхуки сценариев и CRM.
 # Токен в адресе — единственная защита этих точек, в журнале его быть не должно.
-_SECRET_PATH_RE = re.compile(r"^(/webhook/(?:scenario|crm)/)[^/?]+")
+_SECRET_PATH_RE = re.compile(r"^(/webhook/(?:scenario|crm|flow)/)[^/?]+")
 
 
 def redact_path(path: str) -> str:

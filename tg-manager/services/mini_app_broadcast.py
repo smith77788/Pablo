@@ -84,8 +84,9 @@ def setup_routes(app: web.Application, pool) -> None:
         _safe_fetch, _safe_fetchrow, _text, log,
     )
     from services.security import (
-        check_sql_suspicious, escape_html, tg_id, validate_integer, validate_string,
+        escape_html, tg_id, validate_integer, validate_string,
     )
+    from services import post_format
 
 
     async def create_broadcast(request: web.Request) -> web.Response:
@@ -100,11 +101,14 @@ def setup_routes(app: web.Application, pool) -> None:
         text = validate_string(body.get("text"), max_len=4096)
         if not bot_id or not text:
             return _err("Нужны идентификатор бота и текст")
-        # SQL injection defense on text
-        if check_sql_suspicious(text):
-            return _err("Недопустимые символы в тексте сообщения")
+        # Лимит Telegram — по ВИДИМЫМ символам (разметка их не раздувает),
+        # поэтому проверяем до перевода в HTML.
         if len(text) > 4096:
             return _err("Сообщение длиннее 4096 символов")
+        # Разметку владельца (Markdown-подобную и теги Telegram) — в безопасный
+        # HTML. Запись в БД параметризована, так что экранируем ради Telegram:
+        # одиночный «<» больше не роняет отправку. См. services/post_format.py.
+        text = post_format.to_telegram_html(text)
         try:
             bot_id_int = int(bot_id)
         except (TypeError, ValueError):
@@ -287,6 +291,9 @@ def setup_routes(app: web.Application, pool) -> None:
         for v in variants:
             if not isinstance(v, dict) or not v.get("text"):
                 return _err("У каждого варианта должен быть текст")
+            # Разметку каждого варианта — в безопасный HTML Telegram (как в
+            # обычной рассылке). Длину уже ограничит исполнитель.
+            v["text"] = post_format.to_telegram_html(str(v["text"]))
         segment = str(body.get("segment") or "all")
         if segment != "all" and segment not in _BROADCAST_SEGMENTS:
             return _err("Неизвестный сегмент аудитории")
@@ -569,10 +576,32 @@ def setup_routes(app: web.Application, pool) -> None:
             offset = max(0, int(request.query.get("offset", 0)))
         except (TypeError, ValueError):
             offset = 0
-        from services.contacts_hub.repository import get_contacts
+        from services.contacts_hub.crm_engine import STAGE_LABELS
+        from services.contacts_hub.repository import CRM_OPEN_SLICE, get_contacts
+        # Срез CRM: этап воронки или «все, кто в воронке». Неизвестный этап —
+        # 400, а не тихо пустой список, будто клиентов нет.
+        stage = (request.query.get("stage") or "").strip() or None
+        crm_open_only = stage == CRM_OPEN_SLICE and request.query.get("open") == "1"
+        if stage is not None and not crm_open_only and stage not in STAGE_LABELS:
+            return _err("Неизвестный этап воронки", 400)
+        in_crm = request.query.get("in_crm") == "1"
+        crm_due = request.query.get("due") == "1"
+        crm_cold = request.query.get("cold") == "1"
+        crm_promises = request.query.get("promises") == "1"
+        crm_wishes = request.query.get("wishes") == "1"
+        # Порядок: новые (как было), ближайшее напоминание, последнее касание.
+        sort_by = {"new": "discovered", "reminder": "reminder",
+                   "touched": "touched"}.get(request.query.get("sort") or "new",
+                                             "discovered")
         try:
             page = await get_contacts(pool, uid, search=search, tag=tag,
-                                      sort_by="discovered", limit=50, offset=offset)
+                                      crm_stage=None if crm_open_only else stage,
+                                      in_crm=in_crm, crm_due=crm_due,
+                                      crm_open_only=crm_open_only,
+                                      crm_cold=crm_cold,
+                                      crm_promises=crm_promises, crm_wishes=crm_wishes,
+                                      sort_by=sort_by, limit=50, offset=offset,
+                                      with_crm=True)
         except Exception:
             log.exception("crm_contacts uid=%d", uid)
             return _err(_INTERNAL_ERROR, 500)
@@ -592,6 +621,8 @@ def setup_routes(app: web.Application, pool) -> None:
                 "source": ("CRM" if isinstance(cf, dict)
                            and (cf.get("legacy_crm_id") or cf.get("crm_client")) else None),
                 "created_at": c.get("discovered_at") or c.get("created_at"),
+                # Этап, сумма, напоминание и последнее касание: None — не в воронке.
+                "crm": c.get("crm"),
             })
         result = {"contacts": rows, "total": page["total"], "offset": offset}
         # The tag catalogue is owner-wide, not a facet of the result page.
@@ -878,8 +909,7 @@ def setup_routes(app: web.Application, pool) -> None:
         text = validate_string(body.get("text") or body.get("message_text"), max_len=4096)
         if not bot_id or not text:
             return _err("Нужны идентификатор бота и текст")
-        if check_sql_suspicious(text):
-            return _err("Недопустимые символы в тексте сообщения")
+        text = post_format.to_telegram_html(text)
         try:
             bot_id_int = int(bot_id)
         except (TypeError, ValueError):

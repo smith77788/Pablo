@@ -73,7 +73,7 @@ class _Pool:
             assert "owner_id=$2" in query and "status='cancelled'" in query
             assert args == (77, 555, True)
             return {"id": 77, "op_type": "mass_invite", "journal_pruned": False,
-                    "receipt_pending": False, "linked": False, "parent": None}
+                    "receipt_pending": False, "params_invalid": False, "linked": False, "parent": None}
         if "operation_log" in query:
             return {"ok_n": self.ok_n, "failed_n": self.failed_n}
         if "SELECT params" in query:

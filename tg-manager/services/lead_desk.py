@@ -494,6 +494,17 @@ async def schedule_reminder(pool, owner_id: int, lead: dict, key: str,
     who = recipient_label(lead)
     await crm_engine.upsert_crm(pool, int(owner_id), res["contact_id"], {
         "next_reminder_at": due, "next_reminder_text": f"Связаться: {who}"[:200]})
+    # Сообщение в срок кладётся ниже своей отложенной доставкой; помечаем его
+    # отправленным заранее, иначе цикл crm_reminders прислал бы второе.
+    try:
+        await pool.execute(
+            "UPDATE contact_crm SET reminder_sent_at = $3 "
+            "WHERE owner_id = $1 AND contact_id = $2::uuid",
+            int(owner_id), res["contact_id"], due)
+    except Exception:
+        # Пометка — защита от дубля, а не условие напоминания: без неё придёт
+        # второе сообщение, но первое не пропадёт.
+        log.debug("lead_desk: пометка напоминания не записана", exc_info=True)
     queued = await notify_outbox.enqueue(
         pool, int(owner_id), "lead_reminder",
         f"⏰ <b>Напоминание</b>: связаться с {who} "

@@ -33,7 +33,7 @@ from datetime import datetime, timedelta, timezone
 log = logging.getLogger(__name__)
 
 ATTRIBUTION_WINDOW_DAYS = 30
-PAID_ORDER_STATUSES = ("confirmed", "done")
+PAID_ORDER_STATUSES = ("confirmed", "shipping", "done")  # shipping — «в пути»
 NO_CAMPAIGN = 0           # ключ корзины «Без рассылки»
 STEPS = ("reached", "subscribed", "replied", "bought")
 STEP_LABEL = {

@@ -609,7 +609,7 @@ async function resetAccCooldown(id) {
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
 }
 
-function renderChPreview(list, total) {
+function renderChPreview(list, total, active) {
   const el = document.getElementById('chPreview');
   if (!el) return;
   if (!list.length) { el.innerHTML=empty('📡','Нет каналов','Создайте сеть каналов или импортируйте существующие',
@@ -620,7 +620,7 @@ function renderChPreview(list, total) {
   el.innerHTML = preview.map(c=>{
     const name = c.title||(c.username?'@'+c.username:'Канал #'+c.channel_id);
     const type = c.type==='supergroup'?'💬':c.type==='channel'?'📡':'💬';
-    return `<div class="li tap" onclick="openChannel(${c.channel_id})">
+    return `<div class="li tap" role="button" tabindex="0" data-chpreview>
       <div class="ava ava-purple">${type}</div>
       <div class="li-body">
         <div class="li-name">${esc(name)}</div>
@@ -629,8 +629,22 @@ function renderChPreview(list, total) {
       <span class="chev">›</span>
     </div>`;
   }).join('') + (more>0
-    ? `<div class="li tap" onclick="openChannels()"><div class="ava ava-purple">+${more}</div><div class="li-body"><div class="li-name">Показать все ${totalN} каналов</div></div><span class="chev">›</span></div>`
+    ? `<div class="li tap" role="button" tabindex="0" data-chpreview><div class="ava ava-purple">+${more}</div><div class="li-body"><div class="li-name">Показать все ${totalN} каналов</div></div><span class="chev">›</span></div>`
     : '');
+  el.querySelectorAll('[data-chpreview]').forEach((node,i)=>{
+    const open=()=>{
+      if(!active()) return;
+      if(i===preview.length) return openChannels();
+      const id=catalogResourceId(preview[i],'channel');
+      if(id) openChannel(id);
+    };
+    node.onclick=open;
+    node.onkeydown=e=>{
+      if(e.key!=='Enter'&&e.key!==' ') return;
+      e.preventDefault();
+      open();
+    };
+  });
 }
 
 function isOnCooldown(a) {
@@ -1063,7 +1077,7 @@ async function openAccountChannels(accId) {
       const body = '<span class="row-ico" aria-hidden="true" style="background:var(--bg-blue-16)">'+(isChan?'📡':'💬')+'</span>'
         +'<span class="li-body"><span class="li-name">'+name+'</span><span class="li-sub" style="display:block">'+type+' · '+num(c.member_count||0)+' участников</span></span>';
       return exact
-        ? '<button type="button" class="li tap" style="text-align:left;width:100%;color:inherit;" data-account-channel="'+id+'">'
+        ? '<button type="button" class="li tap" style="width:100%" data-account-channel="'+id+'">'
             +body+'<span class="li-right" aria-hidden="true"><span class="chev">›</span></span></button>'
         : '<div class="li">'+body+'<span class="li-right">Нет точного ID</span></div>';
     });
@@ -1399,7 +1413,7 @@ function buildAccDetail(d) {
     <div class="profile-hdr">
       <div class="profile-ava ${avatarCls}">${esc(initials)}</div>
       <div class="profile-name">${esc(name)}</div>
-      ${a.username?`<div class="profile-sub" style="cursor:pointer;color:var(--accent)" onclick="openTgUser('${escJs(a.username)}')" role="button" tabindex="0">@${esc(a.username)} ↗</div>`:''}
+      ${a.username?`<div class="profile-sub" style="cursor:pointer;color:var(--accent);min-height:32px;display:flex;align-items:center" onclick="openTgUser('${escJs(a.username)}')" role="button" tabindex="0">@${esc(a.username)} ↗</div>`:''}
       <div class="profile-badges">${statusBadge}</div>
     </div>
     ${healthBanner}

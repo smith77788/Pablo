@@ -72,8 +72,6 @@ class _Pool:
                     "finished_at": _NOW - timedelta(minutes=10),
                     "scheduled_for": None, "summary": "Готово", "err_cnt": 2,
                     "_result": {}, "_params": {"text": "Привет", "channel_ids": [1, 2]}}
-        if "SELECT op_type, label FROM operation_queue" in sql:
-            return {"op_type": "mass_publish", "label": None}
         return None
 
     async def fetch(self, sql, *a):
@@ -83,7 +81,10 @@ class _Pool:
                      "message": "нет прав на публикацию", "created_at": _NOW}]
             if "lower(status) IN" in sql:
                 rows = [r for r in rows if r["status"] == "error"]
-            return rows
+            assert a[:2] == (5, 777)
+            assert "journal_pruned IS NOT TRUE" in sql
+            return [dict(r, entry_id=i, op_type="mass_publish", journal_pruned=False)
+                    for i, r in enumerate(rows, 1)]
         return []
 
     async def fetchval(self, *a, **k):
@@ -143,7 +144,12 @@ def test_card_screen_shows_what_was_launched():
     body = js_function("openOpDetail")
     assert "params_view" in body and "Параметры запуска" in body
     assert "_opDetLiveHtml(o)" in body
-    assert "log.csv" in body and "status=error" in body
+    # The card delegates both export buttons to the proof-scoped module.
+    assert 'data-journal-csv="all"' in body and 'data-journal-csv="errors"' in body
+    assert "_opJournalExports(panel, scope)" in body
+    journal_export = js_function("_opJournalExports")
+    assert "log.csv" in journal_export and "status=error" in journal_export
+    assert "editorScope:scope" in journal_export and "editorActive:active" in journal_export
     assert "max-height:300px" not in body, "журнал снова в окошке с прокруткой"
     assert "a.fn === 'retryOp'" in body, "«Повторить» снова дублируется"
 

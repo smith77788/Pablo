@@ -80,7 +80,7 @@ async function openBotMeshTask(taskId, keep) {
       </div>
       <div style="font-size:var(--fs-md)">Запустил: ${d.origin_id
         ? `<span onclick="openBot(${Number(d.origin_id)})" role="button" tabindex="0"
-             style="color:var(--accent);cursor:pointer">${esc(d.origin_name || ('бот #'+d.origin_id))}</span>`
+             style="color:var(--accent);cursor:pointer;display:inline-flex;align-items:center;min-height:24px">${esc(d.origin_name || ('бот #'+d.origin_id))}</span>`
         : esc(d.origin_name || 'неизвестно')}</div>
       <div style="font-size:var(--fs-md)">Передач: ${num(d.depth||0)}</div>
       ${d.drop_reason?`<div style="font-size:var(--fs-md);color:var(--orange)">Брошена: ${esc(meshDropText(d.drop_reason))}</div>`:''}

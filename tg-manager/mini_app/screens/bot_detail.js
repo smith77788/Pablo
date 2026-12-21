@@ -24,8 +24,6 @@ function _botShowsRead(screen, read) {
 }
 async function openBot(botId) {
   const seq = ++_botCardSequence, session = _editorAuth();
-  const visible = () => seq === _botCardSequence && document.getElementById('s-botdetail')?.classList.contains('show');
-  const active = () => visible() && session === _editorAuth();
   const expected = typeof botId === 'string' ? botId : Number.isSafeInteger(botId) ? String(botId) : '';
   const valid = /^[1-9]\d{0,18}$/.test(expected) && (expected.length < 19 || expected <= '9223372036854775807');
   const resourceMenu = prepareResourceCardMenu('bd-resource-menu', 'bot', expected);
@@ -35,12 +33,16 @@ async function openBot(botId) {
   txt('bd-name', esc(name));
   txt('bd-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   push('s-botdetail');
+  const depth = STACK.length;
+  const visible = () => seq === _botCardSequence && STACK.length === depth &&
+    STACK.at(-1) === 's-botdetail' && document.getElementById('s-botdetail')?.classList.contains('show');
+  const active = () => visible() && session === _editorAuth();
   if (!valid) {
     txt('bd-body', invalidResourceNotice('Не удалось определить точный ID бота. Откройте карточку из списка.'));
     return;
   }
   try {
-    const d = await api('/api/miniapp/bot/'+expected, {editorScope:session});
+    const d = await api('/api/miniapp/bot/'+expected, {editorScope:session, editorActive:active});
     if (!visible()) return;
     if (!active()) throw new Error('Сеанс изменился');
     if (String(CUR_BOT?.id) !== expected) return;
@@ -530,7 +532,8 @@ async function submitBotProfile() {
 }
 
 async function openBotSubs(botId, botName, tag = '') {
-  _botStartRead('s-botsubs', botId).scope=_editorAuth();
+  const scope = _editorAuth(), read = _botStartRead('s-botsubs', botId);
+  read.scope = scope;
   subscriberListScopes.delete(document.getElementById('bsList'));
   BS_BOT_ID = botId;
   BS_OFFSET = 0;
@@ -544,6 +547,7 @@ async function openBotSubs(botId, botName, tag = '') {
   const btn = more.querySelector('button');
   if (btn) btn.disabled = false;
   push('s-botsubs');
+  watchBotSubscriberProof(read);
   await loadBotSubs(false);
 }
 
@@ -847,6 +851,7 @@ async function confirmBotCommandRemoval(index) {
 
 let _botStatsView;
 function botStatsScopeChanged(scope) {
+  globalThis.checkBotSubscriberProof?.(scope);
   const view = _botStatsView;
   if (!view || view.scope === scope && scope.proof === _deviceProof) return;
   botStatsCloseView(true);

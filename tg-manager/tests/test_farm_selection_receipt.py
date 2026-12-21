@@ -104,12 +104,17 @@ def test_tend_saves_observed_skip_without_pretending_to_send(monkeypatch, reason
             return []
 
         async def execute(self, sql, *args):
-            if "ANY($1::bigint[])" in sql:
+            if "FROM unnest($4::bigint[]" in sql:
                 # lease_denied: аренда занята другой операцией. Сдвигаем срок
                 # вперёд (без last_error, пачкой), иначе ресурс остаётся
                 # просроченным и планировщик каждые 15 минут плодит пустую
                 # операцию, пока аренда занята.
-                assert "next_post_at" in sql and args[0] == [9]
+                assert "next_post_at" in sql and "last_error" not in sql
+                assert 1200 <= args[0] <= 2400
+                assert args[1:] == (5, 88, [9], [_NOW], [_NOW], ["channel"], ["ready"], [100], [7], [None])
+                assert "q.owner_id = $2" in sql and "q.status = 'running'" in sql
+                assert "q.pause_requested IS NOT TRUE" in sql and "q.requires_approval IS NOT TRUE" in sql
+                assert "r.next_post_at = seen.slot" in sql and "r.updated_at = seen.version" in sql
                 events.append("lease defer")
             else:
                 assert "next_post_at" in sql and "last_error" in sql and args[0] == 9

@@ -59,6 +59,15 @@ class ReferenceError_(Exception):
     """Ошибка для владельца — текст уже по-русски."""
 
 
+class ReferenceMembershipUnconfirmed(ReferenceError_):
+    """The owner can ask for another read-only check; never assume a join."""
+
+
+_MEMBERSHIP_UNCONFIRMED = (
+    "Вступление пока не подтверждено. Если аккаунт уже вступил, проверьте вступление ещё раз."
+)
+
+
 _INVITE_RE = re.compile(
     r"^(?:(?:https?://)?(?:www\.)?(?:t\.me|telegram\.me)/(?:\+|joinchat/)|\+)([A-Za-z0-9_-]{8,64})/?$",
     re.IGNORECASE)
@@ -193,14 +202,50 @@ def parse_analysis(raw: str) -> dict:
 # ── БД ───────────────────────────────────────────────────────────────────────
 
 
+def _j(v):
+    if isinstance(v, str):
+        try:
+            v = json.loads(v)
+        except (ValueError, TypeError):
+            v = {}
+    return v if isinstance(v, dict) else {}
+
+
+def membership_unconfirmed(r) -> bool:
+    if r.get("status") != "error" or not is_private(r.get("ref_username")):
+        return False
+    # Older rows have no structured reason. Recognize only the known join
+    # outcomes so existing owners see a recovery button without a migration.
+    return (_j(r.get("stats")).get("membership_unconfirmed") is True
+            or str(r.get("error") or "").startswith((
+                "Telegram не подтвердил вступление:",
+                "Аккаунт уже состоит в этом чате.",
+                "Заявка на вступление подана",
+            )))
+
+
+async def claim_membership_recheck(pool, owner_id: int, ref_id: int) -> int | None:
+    row = await pool.fetchrow(
+        "SELECT channel_id, ref_username, status, error, stats "
+        "FROM va_reference_channels WHERE id=$1 AND owner_id=$2", int(ref_id), int(owner_id),
+    )
+    if not row:
+        return None
+    if not membership_unconfirmed(row):
+        raise ReferenceError_("Для этого образца не требуется проверка вступления")
+    claimed = await pool.fetchval(
+        "UPDATE va_reference_channels SET attempted_at=now() WHERE id=$1 AND owner_id=$2 "
+        "AND status='error' AND ref_username=$3 AND error IS NOT DISTINCT FROM $4 "
+        "AND (attempted_at IS NULL OR attempted_at <= now() - interval '30 seconds') "
+        "RETURNING channel_id",
+        int(ref_id), int(owner_id), row["ref_username"], row["error"],
+    )
+    if claimed is None:
+        raise ReferenceMembershipUnconfirmed("Подождите 30 секунд или обновите карточку образца")
+    return int(claimed)
+
+
 def _row_public(r: dict) -> dict:
-    def _j(v):
-        if isinstance(v, str):
-            try:
-                v = json.loads(v)
-            except (ValueError, TypeError):
-                v = {}
-        return v if isinstance(v, dict) else {}
 
     at = r.get("analyzed_at")
     return {
@@ -212,6 +257,7 @@ def _row_public(r: dict) -> dict:
         "kind_label": KINDS.get(r["kind"], ""),
         "focus": r.get("focus") or "",
         "status": r["status"],
+        "membership_unconfirmed": membership_unconfirmed(r),
         "error": r.get("error") or "",
         "stats": _j(r.get("stats")),
         "lessons": _j(r.get("lessons")),
@@ -266,7 +312,8 @@ async def delete_ref(pool, owner_id: int, ref_id: int) -> bool:
     return str(r).endswith(" 1")
 
 
-async def _private_peer(pool, owner_id: int, channel_id: int, ref: str, acc: dict) -> tuple[int, int]:
+async def _private_peer(pool, owner_id: int, channel_id: int, ref: str, acc: dict, *,
+                        allow_join: bool = True) -> tuple[int, int]:
     """Закрытый канал по приглашению → (id, access_hash) для чтения.
 
     Уже вступивший аккаунт читает по сохранённому адресу без запросов к ссылке.
@@ -278,11 +325,25 @@ async def _private_peer(pool, owner_id: int, channel_id: int, ref: str, acc: dic
     row = await pool.fetchrow(
         "SELECT peer_id, peer_hash FROM va_reference_channels WHERE owner_id=$1 AND channel_id=$2 "
         "AND ref_username=$3", int(owner_id), int(channel_id), ref)
-    if row and row["peer_id"]:
+    if allow_join and row and row["peer_id"]:
         return int(row["peer_id"]), int(row["peer_hash"] or 0)
     res = await account_manager.resolve_invite_peer(acc["session_str"], ref[1:], _acc=acc)
-    if res.get("member") is False:
-        res = await account_manager.join_channel(acc["session_str"], "+" + ref[1:], _acc=acc)
+    if allow_join and res.get("member") is False:
+        res = await account_manager.join_channel(acc["session_str"], ref, _acc=acc)
+        if res.get("request_sent"):
+            raise ReferenceMembershipUnconfirmed(res["error"])
+        if res.get("membership_unconfirmed") or res.get("already_member"):
+            # Telegram can omit the chat in a successful invite update. Check
+            # the same invite and session once, without repeating the join.
+            res = await account_manager.resolve_invite_peer(acc["session_str"], ref[1:], _acc=acc)
+            if res.get("member") is not True or not res.get("channel_id"):
+                raise ReferenceMembershipUnconfirmed(res.get("error") or _MEMBERSHIP_UNCONFIRMED)
+        elif res.get("proxy_error"):
+            raise ReferenceMembershipUnconfirmed(_MEMBERSHIP_UNCONFIRMED)
+    elif res.get("member") is not True or not res.get("channel_id"):
+        if not allow_join:
+            raise ReferenceMembershipUnconfirmed(res.get("error") or _MEMBERSHIP_UNCONFIRMED)
+        raise ReferenceError_(res.get("error") or "Не удалось открыть закрытый канал по приглашению")
     if res.get("error") or not res.get("channel_id"):
         raise ReferenceError_(res.get("error") or "Не удалось открыть закрытый канал по приглашению")
     await pool.execute(
@@ -293,13 +354,13 @@ async def _private_peer(pool, owner_id: int, channel_id: int, ref: str, acc: dic
 
 
 async def _read(pool, owner_id: int, channel_id: int, uname: str, *,
-                recent_limit: int = _READ_POSTS) -> Optional[dict]:
+                recent_limit: int = _READ_POSTS, allow_join: bool = True) -> Optional[dict]:
     from services import account_manager, channel_admin as ca
     acc = await ca.channel_account(pool, owner_id, channel_id)
     if not acc:
         raise ReferenceError_("Нет рабочего аккаунта у вашего канала — образец читать нечем")
     if is_private(uname):
-        peer_id, peer_hash = await _private_peer(pool, owner_id, channel_id, uname, acc)
+        peer_id, peer_hash = await _private_peer(pool, owner_id, channel_id, uname, acc, allow_join=allow_join)
         return await account_manager.read_channel_snapshot(
             acc["session_str"], peer_id, _acc=acc, access_hash=peer_hash, recent_limit=recent_limit)
     return await account_manager.read_channel_snapshot(
@@ -471,7 +532,7 @@ async def refresh_news_signals(pool, owner_id: int, channel_id: int,
 
 
 async def analyze(pool, owner_id: int, ref_id: int, *, complete: Optional[Complete] = None,
-                  snap: Optional[dict] = None) -> dict:
+                  snap: Optional[dict] = None, membership_only: bool = False) -> dict:
     """Прочитать образец и разобрать его. Ошибка сохраняется в строке, не бросается."""
     from services import channel_admin as ca
     row = await pool.fetchrow("SELECT * FROM va_reference_channels WHERE id=$1 AND owner_id=$2",
@@ -480,11 +541,15 @@ async def analyze(pool, owner_id: int, ref_id: int, *, complete: Optional[Comple
         raise ReferenceError_("Образец не найден")
     row = dict(row)
     cid = int(row["channel_id"])
-    admin = await ca.get_admin(pool, owner_id, cid) or {}
+    admin = await ca.get_admin(pool, owner_id, cid)
+    if membership_only and (not admin or not membership_unconfirmed(row)):
+        raise ReferenceError_("Проверка вступления для этого образца больше недоступна")
+    admin = admin or {}
     await pool.execute("UPDATE va_reference_channels SET attempted_at=now() WHERE id=$1", int(ref_id))
     try:
         if snap is None:
-            snap = await _read(pool, owner_id, cid, row["ref_username"])
+            snap = await _read(pool, owner_id, cid, row["ref_username"],
+                               allow_join=not (membership_only or membership_unconfirmed(row)))
         if not snap:
             raise ReferenceError_("Не удалось прочитать канал: проверьте, что он публичный и имя "
                                   "написано верно")
@@ -505,6 +570,11 @@ async def analyze(pool, owner_id: int, ref_id: int, *, complete: Optional[Comple
         await ca.log_event(pool, owner_id, cid, "reference",
                            f"Изучен образец {ref_label({'username': row['ref_username'], 'stats': stats})}: "
                            f"{stats['posts']} постов")
+    except ReferenceMembershipUnconfirmed as e:
+        await pool.execute(
+            "UPDATE va_reference_channels SET status='error', error=$2, "
+            "stats=jsonb_set(COALESCE(stats, '{}'::jsonb), '{membership_unconfirmed}', 'true') "
+            "WHERE id=$1 AND owner_id=$3", int(ref_id), str(e)[:300], int(owner_id))
     except ReferenceError_ as e:
         await pool.execute("UPDATE va_reference_channels SET status='error', error=$2 WHERE id=$1",
                            int(ref_id), str(e)[:300])

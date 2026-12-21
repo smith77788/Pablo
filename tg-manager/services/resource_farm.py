@@ -636,7 +636,7 @@ async def list_jobs(pool, owner_id: int) -> list[dict]:
                      AND r.status='failed') AS failed
              FROM farm_create_jobs j WHERE j.owner_id=$1
             ORDER BY j.id DESC LIMIT 50""", owner_id)
-    return [_jsonable(dict(r)) for r in rows]
+    return [_jsonable({k: v for k, v in r.items() if k != "review_id"}) for r in rows]
 
 
 async def set_job_status(pool, owner_id: int, job_id: int, status: str) -> bool:
@@ -882,10 +882,10 @@ def spin(text: str, rng: random.Random | None = None) -> str:
 
 def choose_source(ai_share: int, have_templates: bool, rng: random.Random | None = None) -> str:
     rng = rng or random
+    if ai_share <= 0:
+        return "template" if have_templates else "none"
     if not have_templates:
         return "ai"
-    if ai_share <= 0:
-        return "template"
     return "ai" if rng.random() * 100 < ai_share else "template"
 
 
@@ -903,6 +903,15 @@ def ai_post_prompt(profile: dict, title: str, recent: list[str]) -> tuple[str, s
     if avoid:
         prompt += f"\nНе повторяй эти недавние посты:\n{avoid}"
     return system, prompt
+
+
+def farm_title_input(requested: int, base: str, profile_topic: str = "") -> tuple[str, str]:
+    """Share the displayed naming intent with the worker without generating anything."""
+    title = (base or "").strip()[:60]
+    if title:
+        return ("exact" if requested == 1 else "example"), title
+    topic = (profile_topic or "").strip()
+    return ("profile_topic", topic) if topic else ("default", "")
 
 
 async def gen_titles(topic: str, n: int, base: str = "", *, owner_id: int | None = None,
@@ -939,7 +948,7 @@ async def gen_titles(topic: str, n: int, base: str = "", *, owner_id: int | None
     return out[:n]
 
 
-def bot_username_candidates(title: str, rng: random.Random | None = None) -> list[str]:
+def bot_username_candidates(title: str, rng: random.Random | None = None, *, compact: bool = False) -> list[str]:
     rng = rng or random
     translit = str.maketrans({
         "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e", "ж": "zh",
@@ -949,4 +958,5 @@ def bot_username_candidates(title: str, rng: random.Random | None = None) -> lis
     stem = re.sub(r"[^a-z0-9]", "", title.lower().translate(translit))[:18] or "helper"
     if not stem[0].isalpha():
         stem = "b" + stem
-    return [f"{stem}{rng.randint(100, 99999)}_bot" for _ in range(4)]
+    suffix = "bot" if compact else "_bot"
+    return [f"{stem}{rng.randint(100, 99999)}{suffix}" for _ in range(4)]

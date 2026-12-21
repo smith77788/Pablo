@@ -278,6 +278,16 @@ function opDetShowTargets(filter) {
 
 // Живая карточка операции (перенесена из index.html). Строка «нет
 // подтверждения в журнале» не кликается: отобрать такие цели журнал не может.
+function _opLivePaint(host, snapshot) {
+  if (!host) return;
+  const active = document.activeElement;
+  const key = host.contains(active) ? active.dataset?.opFocus : null;
+  host.innerHTML = _opDetLiveHtml(snapshot);
+  if (!key) return;
+  const match = Array.from(host.querySelectorAll('[data-op-focus]')).find(el => el.dataset.opFocus === key);
+  match?.focus({preventScroll:true});
+}
+
 function _opDetLiveHtml(o) {
   // Проверка каталога считает попытки по аккаунтам, а не итоги по каналам.
   const scan = o.op_type === 'reclassify_channels';
@@ -332,7 +342,7 @@ function _opDetLiveHtml(o) {
                    unlogged:'⚪'}[x.key] || '';
       const missing = x.key === 'unlogged';
       const label = missing ? 'Нет подтверждения в журнале' : x.label;
-      const act = !missing && x.filter ? ` role="button" tabindex="0" onclick="opDetShowTargets('${escJs(x.filter)}')"` : '';
+      const act = !missing && x.filter ? ` role="button" tabindex="0" data-op-focus="${esc(JSON.stringify([x.key,x.filter]))}" onclick="opDetShowTargets('${escJs(x.filter)}')"` : '';
       return `<span class="lf-chip"${act} title="${esc(label)}">${dot} ${esc(label)} ${_opLogNum(x.n)}</span>`;
     }).join('') + `</div>`;
   }
@@ -342,26 +352,40 @@ function _opDetLiveHtml(o) {
 // Действие с экрана операции: экран остаётся открытым и перечитывается,
 // чтобы человек сразу увидел, что изменилось («Приостанавливается»,
 // «Остановка запрошена»), а не возвращался в список гадать.
-async function opDetAct(kind, id) {
+async function opDetAct(kind, id, run) {
   // «Остановить» спрашивает с точными целями и последствиями (services/op_screen.stop_confirm).
   const _sc = OPDET_SCREEN && String(OPDET_SCREEN.id) === String(id) && OPDET_SCREEN.screen && OPDET_SCREEN.screen.stop_confirm;
   if (kind === 'cancel') { if (_sc) await cancelOp(id, _sc); else await cancelOp(id, true); }
   else if (kind === 'pause') await pauseOp(id);
   else if (kind === 'resume') await resumeOp(id);
-  else if (kind === 'run_now') await runNowOp(id);
+  else if (kind === 'run_now') return runNowOp(id, run);
   if (String(OPLOG_ID) === String(id)) { try { await openOpDetail(id); } catch(_) {} }
 }
 
 async function opDetStopAccounts(opId) {
-  const ids = Array.from(document.querySelectorAll('#opdetExec .opdet-ex:checked')).map(x => Number(x.value)).filter(Boolean);
+  const panel = document.getElementById('opdetExec'), scope = OPDET_SCREEN?.stopScope;
+  const run = OPDET_RUN, rev = STACK_REV;
+  const current = () => !!scope?.token && !!scope.proof && scope.proof === _deviceProof && scope === _editorAuth()
+    && rev === STACK_REV && _opDetailCurrent(run) && String(OPLOG_ID) === String(opId)
+    && panel?.isConnected && !panel.closest('[hidden]') && !document.hidden;
+  if (!current() || panel.dataset.stopPending) return;
+  const selected = () => Array.from(panel.querySelectorAll('.opdet-ex:checked'),
+    input => Number(input.value)).filter(id => Number.isSafeInteger(id) && id > 0);
+  const ids = selected();
   if (!ids.length) { toast('Отметьте аккаунты, которые снять'); return; }
-  if (!(await askConfirm('Снять с операции аккаунтов: ' + ids.length + '? Они перестанут на неё работать, операция пойдёт дальше без них.'))) return;
+  const active = () => current() && selected().join() === ids.join();
+  panel.dataset.stopPending = '1';
   try {
+    if (!(await askConfirm('Снять аккаунты ('+ids.length+')? Если снять всех, операция остановится.')) || !active()) return;
     const d = await api('/api/miniapp/operation/' + opId + '/stop_accounts',
-                        {method:'POST', body: JSON.stringify({account_ids: ids})});
-    toast(d && d.message ? d.message : 'Аккаунты сняты с операции');
-  } catch(e) { toast('⚠️ ' + errRu(e, 'Не удалось снять аккаунты')); return; }
-  if (String(OPLOG_ID) === String(opId)) { try { await openOpDetail(opId); } catch(_) {} }
+      {method:'POST', body: JSON.stringify({account_ids:ids}), editorScope:scope, editorActive:active, noAuthReplay:true});
+    if (!active()) return;
+    if (d?.ok !== true) { toast('Снятие аккаунтов не подтверждено. Обновите карточку.'); return; }
+    toast(d.message || 'Аккаунты сняты с операции');
+    try { await openOpDetail(opId); } catch(_) {}
+  } catch(e) {
+    if (active()) toast('⚠️ ' + errRu(e, 'Не удалось снять аккаунты'));
+  } finally { delete panel.dataset.stopPending; }
 }
 
 // ── Лог операции: кто именно и почему ───────────────────────────
@@ -401,6 +425,47 @@ function filterOpLogAcc(id, name) {
   return filterOpLog(OPLOG_FILTER);
 }
 
+// A ticket response cannot reopen an export from a retired journal.
+function _opJournalExports(panel, scope) {
+  const run = OPDET_RUN, path = '/api/miniapp/operation/'+OPLOG_ID+'/log.csv';
+  for (const b of panel.querySelectorAll('[data-journal-csv]')) {
+    b.onclick = () => {
+      const rev = STACK_REV;
+      const active = () => !!scope?.token && !!scope.proof && scope.proof === _deviceProof && scope === _editorAuth()
+        && rev === STACK_REV && _opDetailCurrent(run) && b.isConnected && !b.closest('[hidden]');
+      if (active()) exportCSV(path+(b.dataset.journalCsv==='errors'?'?status=error':''), {
+        editorScope:scope, editorActive:active,
+      });
+    };
+  }
+}
+
+function _opLogPrune(panel) {
+  const notice = panel.cloneNode(false), active = document.activeElement;
+  const inside = panel.contains(active), dialog = active?.closest('dialog.oplog-review[open]');
+  const focus = () => {
+    if (notice.isConnected && notice.closest('.screen.show') && !notice.closest('[hidden]')) {
+      notice.firstElementChild.focus();
+    }
+  };
+  dialog?.addEventListener('close', focus, {once:true});
+  ++OPLOG_REV;
+  clearTimeout(OPLOG_T);
+  OPLOG_ROWS = []; OPLOG_COUNTS = {};
+  OPLOG_TOTAL = OPLOG_ACC = 0;
+  OPLOG_Q = OPLOG_FILTER = OPLOG_ACC_NAME = '';
+  OPLOG_LOADING = false;
+  OPLOG_READ_INITIAL.delete(panel);
+  notice.innerHTML = '<div class="field-note" role="status" tabindex="-1">Срок хранения журнала истёк.</div>';
+  panel.replaceWith(notice);
+  const review = document.getElementById('opdetReview');
+  if (review) {
+    review.textContent = 'Причины больше недоступны: срок хранения журнала истёк.';
+    review.hidden = false;
+  }
+  if (!dialog && inside) focus();
+}
+
 async function loadMoreOpLog() {
   if (OPLOG_LOADING || !OPLOG_ROWS.length || OPLOG_ROWS.length >= _opLogShownTotal()) return;
   const run = OPDET_RUN, rev = OPLOG_REV;
@@ -415,6 +480,7 @@ async function loadMoreOpLog() {
     const d = await api(_opLogQuery(offset));
     if (!retained()) return;
     _checkOpLogPacket(d, offset);
+    if (d.journal_pruned === true) return _opLogPrune(panel);
     d.logs.forEach(r => OPLOG_ROWS.push(r));
     if (d.total != null) OPLOG_TOTAL = d.total;
     if (d.counts) OPLOG_COUNTS = d.counts;
@@ -484,13 +550,6 @@ async function resumeOp(id) {
     const d = await api('/api/miniapp/operation/'+id+'/resume', {method:'POST'});
     toast(d && d.message ? ('▶ '+d.message) : '▶ Операция возвращена в очередь');
     loadOps();
-  } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
-}
-
-async function runNowOp(id) {
-  try {
-    await api('/api/miniapp/operation/'+id+'/run_now', {method:'POST'});
-    toast('▶ Запущена — воркер подхватит в ближайшие секунды'); loadOps();
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
 }
 
@@ -564,34 +623,22 @@ async function retryOp(id) {
 }
 
 async function pauseAllOps() {
-  // Честная пауза очереди: pending → paused (воркер их не подхватит). Запущенные
-  // доигрывают — паузить их без чекпоинта нельзя (пере-прогон = дубли/палево).
   try {
     const d = await api('/api/miniapp/operations/pause', {method:'POST'});
     const n = d.paused||0, m = d.pause_requested||0;
-    // m — идущие: их не рвём, но пауза теперь переживает и деплой, то есть
-    // заново они не начнутся (schema_v249, pause_requested).
-    let t;
-    if (n && m) t = '⏸ Приостановлено: '+n+'; идущие ('+m+') встанут после текущего прохода';
-    else if (n) t = '⏸ Приостановлено в очереди: '+n;
-    else if (m) t = '⏸ Идущие операции ('+m+') встанут на паузу после текущего прохода';
-    else t = 'Нет операций, которые можно приостановить';
-    toast(t);
+    // pause_requested counts updated flags, not running operations.
+    toast([n && 'На паузе в очереди: '+n, m && 'Запросов паузы сохранено: '+m]
+      .filter(Boolean).join('; ') || 'Нет операций, которые можно приостановить');
     loadOps();
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
 }
 
 async function resumeAllOps() {
-  // Возобновляем ИМЕННО приостановленные: paused → pending (паритет с «Пауза»).
   try {
     const d = await api('/api/miniapp/operations/resume', {method:'POST'});
     const n = d.resumed||0, m = d.unmarked||0;
-    let t;
-    if (n && m) t = '▶️ Возобновлено: '+n+'; с идущих ('+m+') снята заказанная пауза';
-    else if (n) t = '▶️ Возобновлено: '+n;
-    else if (m) t = '▶️ С идущих операций ('+m+') снята заказанная пауза';
-    else t = 'Нет приостановленных операций';
-    toast(t);
+    toast([n && 'Возвращено в очередь: '+n, m && 'Запросов паузы снято: '+m]
+      .filter(Boolean).join('; ') || 'Нет приостановленных операций');
     loadOps();
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
 }
@@ -769,7 +816,7 @@ function buildFunnelDetail(d) {
             ${isLast?'':'<div class="ffstep-tail"></div>'}
           </div>
           <div class="ffstep-body">
-            <div class="ffstep-delay">⏱ ${delayLbl}${i>0?' после предыдущего':''} <span style="color:var(--accent);cursor:pointer;margin-left:8px" onclick="editFunnelStep(${s.id})">✏️ изменить</span>${s.step_order>1?` <span style="color:var(--red);cursor:pointer;margin-left:8px" onclick="deleteFunnelStep(${s.id}, this)">🗑 удалить</span>`:''}</div>
+            <div class="ffstep-delay">⏱ ${delayLbl}${i>0?' после предыдущего':''} <span style="color:var(--accent);cursor:pointer;margin-left:8px;display:inline-flex;align-items:center;min-height:28px" onclick="editFunnelStep(${s.id})">✏️ изменить</span>${s.step_order>1?` <span style="color:var(--red);cursor:pointer;margin-left:8px" onclick="deleteFunnelStep(${s.id}, this)">🗑 удалить</span>`:''}</div>
             ${statLine}
             <div class="ffstep-text">${esc((s.message_text||'').substring(0,120))}${(s.message_text||'').length>120?'…':''}</div>
             ${s.button_text?`<div style="margin-top:6px"><span class="badge b-bl">🔗 ${esc(s.button_text)}</span></div>`:''}
@@ -1680,6 +1727,7 @@ async function filterOpLog(status) {
     const d = await api(_opLogQuery(0));
     if (!retained()) return;
     _checkOpLogPacket(d, 0);
+    if (d.journal_pruned === true) return _opLogPrune(panel);
     OPLOG_ROWS = d.logs;
     OPLOG_TOTAL = d.total ?? OPLOG_ROWS.length;
     OPLOG_COUNTS = d.counts || {};
