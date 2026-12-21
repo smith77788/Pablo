@@ -52,7 +52,7 @@ def test_falls_back_to_rules_when_ai_is_silent(monkeypatch):
     async def silent(*a, **k):
         return None
     monkeypatch.setattr(ns, "gather", gather)
-    monkeypatch.setattr(ai_gateway, "complete", silent)
+    monkeypatch.setattr(ai_gateway, "chat", silent)
     out = asyncio.run(ns.suggest(None, 7, "x", now=NOW))
     assert out["by"] == "rules" and out["action"] and "note" in out
 
