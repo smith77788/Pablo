@@ -91,6 +91,11 @@ try {
     });
     await page.locator('#accSelWholeLink').click();
     await openActions.click();
+    assert.equal(await page.getByText('Удалить аккаунты из Infragram',{exact:true}).count(),0);
+    assert.equal(await page.locator('#purgeDeadBtn').count(),0);
+    await page.evaluate(()=>runAccMass('delete'));
+    assert.equal(await page.evaluate(()=>window.confirmations.length),0);
+    assert.equal(writes.length,0,'whole-filter delete sent a mutation');
     await checkAction.click();
     await page.waitForFunction(()=>window.confirmations.length===1);
     await page.evaluate(()=>{ACC_FILTERED_TOTAL=FLEET_MASS_CAP+4;});

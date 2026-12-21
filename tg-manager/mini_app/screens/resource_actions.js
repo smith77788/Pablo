@@ -190,7 +190,7 @@ function openSelectedResourceActions(type, trigger) {
       ['Подключение и удаление', [
         ['Снять прокси', guarded(() => runAccMass('detach_proxy'))],
         ['Выйти из всех чатов', guarded(() => runAccMass('leave_all')), danger],
-        ['Удалить аккаунты из Infragram', guarded(() => runAccMass('delete')), danger],
+        ...(exact ? [['Удалить аккаунты из Infragram', guarded(() => runAccMass('delete')), danger]] : []),
       ]],
     ];
   } else if (type === 'bot') {
