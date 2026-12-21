@@ -384,6 +384,7 @@ async function openSettings() {
   try { loadMirror(); } catch(_) {}
   try { renderFormMemoryStatus(); } catch(_) {}
   try { renderThemeRow(); } catch(_) {}
+  try { loadAiAdmin(); } catch(_) {}
   document.getElementById('m-settings-val').textContent = '⚙️';
   try {
     // Источник правды — бэкенд (notification_settings + get_proxy_policy). Раньше
@@ -1374,4 +1375,168 @@ async function submitAdminBroadcast() {
   finally {
     if (btn) { btn.disabled = false; btn.textContent = '📢 Отправить'; }
   }
+}
+
+// ── 🧠 ИИ платформы (только администратор) ──────────────────────────────────
+// Раньше ключи провайдеров меняли только в боте («Админка» → «AI-ключи»), а
+// паузы шлюза по лимиту не снимались никак: пополнил счёт или сменил ключ —
+// ИИ всё равно молчал до конца паузы. Решение владельца: всё сначала в
+// мини-аппе. Блок вставляется в «Настройки» перед «Безопасностью» и виден
+// только администратору (сервер проверяет права сам: /api/miniapp/admin/ai).
+function _aiaMount() {
+  let box = document.getElementById('set-ai-admin');
+  if (box) return box;
+  const scr = document.getElementById('s-settings');
+  if (!scr) return null;
+  const anchor = [...scr.querySelectorAll('.sec')].find(s => /Безопасность/.test(s.textContent || ''));
+  box = document.createElement('div');
+  box.id = 'set-ai-admin';
+  if (anchor) anchor.parentNode.insertBefore(box, anchor); else scr.appendChild(box);
+  return box;
+}
+
+function _aiaTime(iso) {
+  try { return new Date(iso).toLocaleString('ru-RU', {day:'numeric', month:'short', hour:'2-digit', minute:'2-digit'}); }
+  catch (_) { return String(iso || ''); }
+}
+
+// Пауза «groq/модель» — одна модель, «groq» — весь провайдер,
+// «openrouter:free» — бесплатные модели провайдера.
+function _aiaPauseWhat(key) {
+  const k = String(key || '');
+  if (k.includes('/')) return 'модель ' + k.slice(k.indexOf('/') + 1);
+  if (k.includes(':')) return 'бесплатные модели';
+  return 'весь провайдер';
+}
+
+async function loadAiAdmin() {
+  if (window._AUTH_IS_ADMIN !== true) {
+    const old = document.getElementById('set-ai-admin');
+    if (old) old.innerHTML = '';
+    return;
+  }
+  const box = _aiaMount();
+  if (!box) return;
+  box.innerHTML = '<div class="sec" style="margin-top:16px">🧠 ИИ платформы</div>'
+    + '<div class="card" style="padding:14px 16px;color:var(--hint)">Загружаю…</div>';
+  try {
+    _aiaRender(await api('/api/miniapp/admin/ai'));
+  } catch (e) {
+    box.innerHTML = '<div class="sec" style="margin-top:16px">🧠 ИИ платформы</div>'
+      + `<div class="card" style="padding:14px 16px">⚠️ ${esc(errRu(e, 'Не удалось загрузить состояние ИИ'))}
+         <button class="btn btn-s" style="margin-top:8px" onclick="loadAiAdmin()">Повторить</button></div>`;
+  }
+}
+
+function _aiaRender(st) {
+  const box = _aiaMount();
+  if (!box || !st) return;
+  const provs = Array.isArray(st.providers) ? st.providers : [];
+  const usage = Array.isArray(st.usage) ? st.usage : [];
+  const pauses = Array.isArray(st.pauses) ? st.pauses : [];
+  const free = provs.filter(p => p.configured && !(p.paused || []).some(x => !String(x.key).includes('/')));
+  const head = free.length
+    ? `✅ Могут отвечать: ${free.map(p => esc(p.label)).join(', ')}`
+    : '⚠️ Сейчас ни один провайдер не может ответить: ИИ во всех модулях молчит и даёт подсказки по правилам.';
+  const rows = provs.map(p => {
+    const id = escJs(p.id);
+    const src = p.stored ? 'ключ задан здесь' : (p.from_server ? 'ключ из настроек сервера' : 'ключ не задан');
+    const pz = (p.paused || []).map(x => `<div style="font-size:var(--fs-sm);color:var(--warn,#d98a00);margin-top:4px">
+        ⏸ ${esc(_aiaPauseWhat(x.key))} на паузе до ${esc(_aiaTime(x.until))} — ${esc(x.reason || 'лимит')}</div>`).join('');
+    return `<div style="padding:10px 0;border-bottom:1px solid var(--sep)">
+      <div style="font-size:var(--fs-base)">${p.configured ? '✅' : '⚪️'} <b>${esc(p.label)}</b>${p.model ? ` · <span style="color:var(--hint)">${esc(p.model)}</span>` : ''}</div>
+      <div style="font-size:var(--fs-sm);color:var(--hint)">${esc(src)}</div>
+      ${pz}
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">
+        <button class="btn btn-s" onclick="aiaKeyForm('${id}')">${p.configured ? '🔄 Заменить ключ' : '🔑 Задать ключ'}</button>
+        ${p.stored ? `<button class="btn btn-s" onclick="aiaKeyDelete('${id}')">🗑 Удалить</button>` : ''}
+        ${(p.paused || []).length ? `<button class="btn btn-s" onclick="aiaClearPauses('${id}')">▶️ Снять паузу</button>` : ''}
+      </div>
+      <div id="aia-form-${esc(p.id)}"></div>
+    </div>`;
+  }).join('');
+  const use = usage.length
+    ? `<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:10px">Запросов сегодня: ${usage.map(u =>
+        `${esc(u.label)} — ${num(u.calls)}${u.limited ? ` (упёрлись в лимит: ${num(u.limited)})` : ''}`).join('; ')}</div>`
+    : '';
+  box.innerHTML = `<div class="sec" style="margin-top:16px">🧠 ИИ платформы</div>
+    <div class="card" style="padding:14px 16px">
+      <div style="font-size:var(--fs-md);line-height:1.4">${head}</div>
+      ${rows}
+      <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 0;border-bottom:1px solid var(--sep)">
+        <span style="font-size:var(--fs-base)">🆓 Claude без ключа<div style="font-size:var(--fs-sm);color:var(--hint)">Работает, только если доступ к Claude настроен на сервере</div></span>
+        <input type="checkbox" ${st.ambient ? 'checked' : ''} onchange="aiaAmbient(this.checked)">
+      </label>
+      ${use}
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:12px">
+        <button class="btn btn-p" onclick="aiaCheck()">⚡ Проверить сейчас</button>
+        ${pauses.length ? '<button class="btn btn-s" onclick="aiaClearPauses(\'\')">▶️ Снять все паузы</button>' : ''}
+      </div>
+      <div id="aia-check" style="margin-top:8px"></div>
+      <div style="font-size:var(--fs-sm);color:var(--hint);margin-top:8px">Ключи хранятся зашифрованными и не показываются. Новый ключ сразу снимает паузы своего провайдера.</div>
+    </div>`;
+}
+
+function aiaKeyForm(pid) {
+  const el = document.getElementById('aia-form-' + pid);
+  if (!el) return;
+  if (el.innerHTML) { el.innerHTML = ''; return; }
+  el.innerHTML = `<div style="display:flex;gap:6px;margin-top:8px">
+    <input id="aia-key-${esc(pid)}" class="inp" type="password" autocomplete="off" spellcheck="false" placeholder="Вставьте ключ" style="flex:1">
+    <button class="btn btn-p" onclick="aiaKeySave('${escJs(pid)}', this)">Сохранить</button></div>`;
+  const inp = document.getElementById('aia-key-' + pid);
+  if (inp) inp.focus();
+}
+
+async function aiaKeySave(pid, btn) {
+  const inp = document.getElementById('aia-key-' + pid);
+  const key = inp ? String(inp.value || '').trim() : '';
+  if (!key) { toast('⚠️ Вставьте ключ'); return; }
+  if (btn) btn.disabled = true;
+  try {
+    const r = await api('/api/miniapp/admin/ai/key', { method: 'POST', body: JSON.stringify({ provider: pid, key }) });
+    if (inp) inp.value = '';
+    _aiaRender(r);
+    toast('✅ Ключ сохранён' + (r && r.cleared ? ', паузы сняты' : ''));
+    aiaCheck();
+  } catch (e) {
+    toast('⚠️ ' + errRu(e, 'Не удалось сохранить ключ'));
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function aiaKeyDelete(pid) {
+  if (!await askConfirm('Удалить ключ? Если в настройках сервера есть свой ключ, ИИ перейдёт на него, иначе этот провайдер отключится.')) return;
+  try {
+    _aiaRender(await api('/api/miniapp/admin/ai/key/delete', { method: 'POST', body: JSON.stringify({ provider: pid }) }));
+    toast('🗑 Ключ удалён');
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось удалить ключ')); }
+}
+
+async function aiaClearPauses(pid) {
+  if (!await askConfirm('Снять паузы? ИИ сразу начнёт снова обращаться к провайдеру. Если его лимит ещё не сбросился, пауза встанет снова.')) return;
+  try {
+    const r = await api('/api/miniapp/admin/ai/pauses/clear', { method: 'POST', body: JSON.stringify({ provider: pid || '' }) });
+    _aiaRender(r);
+    toast('▶️ Пауз снято: ' + num((r && r.cleared) || 0) + '. Если лимит не сбросился, провайдер снова поставит паузу.');
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось снять паузы')); }
+}
+
+async function aiaAmbient(on) {
+  try {
+    _aiaRender(await api('/api/miniapp/admin/ai/ambient', { method: 'POST', body: JSON.stringify({ on: !!on }) }));
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось переключить')); loadAiAdmin(); }
+}
+
+async function aiaCheck() {
+  const out = document.getElementById('aia-check');
+  if (!out) return;
+  out.innerHTML = '<div style="color:var(--hint)">Проверяю каждого провайдера…</div>';
+  try {
+    const r = await api('/api/miniapp/ai/test', { method: 'POST', body: '{}' });
+    const list = (r && Array.isArray(r.providers)) ? r.providers : [];
+    out.innerHTML = list.length ? list.map(p => `<div style="font-size:var(--fs-sm);padding:2px 0">
+        ${p.ok ? '✅' : '❌'} ${esc(p.name)}${p.model ? ' · ' + esc(p.model) : ''} — ${p.ok ? num(p.ms) + ' мс' : esc(p.reason || 'не отвечает')}</div>`).join('')
+      : '<div style="font-size:var(--fs-sm)">⚠️ Ни один ключ не задан.</div>';
+  } catch (e) { out.innerHTML = `<div style="font-size:var(--fs-sm)">⚠️ ${esc(errRu(e, 'Проверка не удалась'))}</div>`; }
 }
