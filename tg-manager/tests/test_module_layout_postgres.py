@@ -72,15 +72,20 @@ async def test_personal_page_layout_uses_signed_owner_and_compare_and_swap(monke
                 assert (await put(2, ["activity"])).status == 409
                 assert await (await c.get(P, headers=this)).json() == {"revision": 3, "blocks": default}
                 audience = "/api/miniapp/module-layout/audience_segments"
-                assert await (await c.get(audience, headers=this)).json() == {
-                    "revision": 0, "blocks": list(layout.DEFAULTS["audience_segments"]),
-                }
+                default_audience = ["aud_overview", "aud_segments", "aud_insights"]
+                initial_audience = await c.get(audience, headers=this)
+                assert initial_audience.status == 200
+                assert await initial_audience.json() == {"revision": 0, "blocks": default_audience}
                 assert (await c.put(audience, headers=this, json={
                     "revision": 0, "blocks": ["trends"],
                 })).status == 400
                 assert await (await c.put(audience, headers=this, json={
                     "revision": 0, "blocks": ["aud_guide"],
                 })).json() == {"revision": 1, "blocks": ["aud_guide"]}
+                assert (await put(3, ["aud_guide"])).status == 400
+                assert await (await c.put(audience, headers=this, json={
+                    "revision": 1, "blocks": None,
+                })).json() == {"revision": 2, "blocks": default_audience}
                 assert await (await c.get(P, headers=this)).json() == {"revision": 3, "blocks": default}
                 assert await pool.fetchval(
                     "SELECT count(*) FROM miniapp_module_layouts WHERE owner_id=$1", OWNER + 1
