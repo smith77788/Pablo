@@ -279,7 +279,7 @@ function showResourceActions(title, actions, trigger, stillCurrent) {
   const groups = [['Инструменты', actions.secondary], ...(actions.groups || [])]
     .filter(([, items]) => items.length);
   if (!dialog || dialog.open || !(actions.primary.length || groups.length)) return;
-  dialog.cardMenu = ['acd-resource-menu', 'bd-resource-menu'].includes(trigger?.id) ? trigger.id : null;
+  dialog.cardMenu = trigger?.id === 'acd-resource-menu' ? trigger.id : trigger?.id === 'bd-resource-menu' ? trigger.id : null;
   document.getElementById('resourceActionsTitle').textContent = title;
   let restoreFocus = true;
   const more = document.getElementById('resourceActionsMore');
