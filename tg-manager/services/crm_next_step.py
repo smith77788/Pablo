@@ -412,17 +412,50 @@ def rule_step(ctx: dict, now: datetime) -> dict:
             "why": "У сделки нет напоминания: легко забыть.", "message": "", "remind_days": 2}
 
 
+def _salvage(raw: str) -> Optional[dict]:
+    """Оборванный JSON (модель упёрлась в max_tokens) → поля, что успели
+    прийти целиком. Без «action» — None. ЧИСТАЯ."""
+    start = raw.find("{")
+    if start < 0:
+        return None
+    body = raw[start:]
+    str_field = r'"%s"\s*:\s*"((?:[^"\\]|\\.)*)"'
+    out: dict = {}
+    for key in ("action", "why", "message"):
+        m = re.search(str_field % key, body, re.S)
+        if m:
+            try:
+                out[key] = json.loads('"' + m.group(1) + '"')
+            except ValueError:
+                out[key] = m.group(1)
+    if not out.get("action"):
+        return None
+    m = re.search(r'"remind_days"\s*:\s*(\d+)', body)
+    if m:
+        out["remind_days"] = m.group(1)
+    m = re.search(r'"brief"\s*:\s*\[(.*)', body, re.S)
+    if m:
+        items = re.findall(r'"((?:[^"\\]|\\.)*)"\s*[,\]]', m.group(1))
+        out["brief"] = [json.loads('"' + x + '"') for x in items]
+    return out
+
+
 def parse_step(raw: Optional[str]) -> Optional[dict]:
-    """JSON-ответ модели → шаг, или None, если ответ не по формату. ЧИСТАЯ."""
+    """JSON-ответ модели → шаг, или None, если ответ не по формату. ЧИСТАЯ.
+
+    Оборванный ответ не выбрасывается целиком: поля, пришедшие полностью,
+    берутся (`_salvage`) — оборвался обычно хвост с фактами или черновиком."""
     if not raw:
         return None
     m = re.search(r"\{.*\}", raw, re.S)
-    if not m:
-        return None
-    try:
-        d = json.loads(m.group(0))
-    except (ValueError, TypeError):
-        return None
+    d = None
+    if m:
+        try:
+            d = json.loads(m.group(0))
+        except (ValueError, TypeError):
+            d = None
+    if not isinstance(d, dict):
+        d = _salvage(raw)
     if not isinstance(d, dict):
         return None
     action = str(d.get("action") or "").strip()
@@ -439,6 +472,35 @@ def parse_step(raw: Optional[str]) -> Optional[dict]:
     return {"action": action[:160], "why": str(d.get("why") or "").strip()[:400],
             "message": str(d.get("message") or "").strip().strip('"«»')[:1500],
             "remind_days": rd, "brief": brief}
+
+
+_RULES = " — подсказка по правилам."
+
+
+def ai_note(reply) -> str:
+    """Почему подсказка по правилам, а не от ИИ, — словами владельца. ЧИСТАЯ.
+
+    Раньше на любой сбой стояло «ИИ сейчас не ответил»: исчерпанный лимит,
+    отвергнутый ключ, кончившаяся квота и ответ не по формату выглядели
+    одинаково, и понять, что чинить, было нельзя (21.12.2026)."""
+    if reply is None:
+        return "ИИ сейчас не ответил" + _RULES
+    if getattr(reply, "limited", False):
+        return "Дневной лимит ИИ по тарифу исчерпан" + _RULES
+    if getattr(reply, "text", None):
+        return "ИИ ответил не по формату" + _RULES
+    if not getattr(reply, "providers", None):
+        return "ИИ не подключён: нет ключа ни одной модели" + _RULES
+    errs = " ".join(getattr(reply, "errors", None) or []).lower()
+    if errs and all("на паузе по лимиту" in e for e in reply.errors):
+        return "Модели ИИ на паузе после лимита у провайдера" + _RULES
+    if any(w in errs for w in ("401", "403", "authentication", "permission", "api key", "api_key")):
+        return "Провайдер ИИ не принял ключ: проверьте «Статус ИИ»" + _RULES
+    if any(w in errs for w in ("429", "quota", "insufficient", "credit", "balance", "ratelimit")):
+        return "У провайдера ИИ кончилась квота или баланс" + _RULES
+    if "timeout" in errs:
+        return "ИИ не успел ответить" + _RULES
+    return "ИИ сейчас не ответил" + _RULES
 
 
 def rule_brief(ctx: dict, now: datetime) -> list[str]:
@@ -691,13 +753,21 @@ async def _suggest(pool, owner_id: int, contact_id: str, ctx: dict, now: datetim
     hit = _cache.get(key)
     if hit and hit[0] == fp and not fresh and time.monotonic() - hit[1] < CACHE_TTL_S:
         return hit[2]
-    raw = None
+    reply = None
     try:
-        raw = await ai_gateway.complete(user, system=system, task=ai_gateway.TASK_ASSISTANT,
-                                        owner_id=owner_id, max_tokens=450, temperature=0.4)
+        # 800, а не 450: русский текст дорог в токенах, и ответ с четырьмя
+        # фактами и черновиком обрывался посреди JSON — подсказка падала на
+        # правила с «ИИ не ответил», хотя модель ответила (21.12.2026).
+        reply = await ai_gateway.chat(
+            [{"role": "system", "content": system}, {"role": "user", "content": user}],
+            task=ai_gateway.TASK_ASSISTANT, owner_id=owner_id, max_tokens=800,
+            temperature=0.4, timeout=30.0)
     except Exception:
-        log.warning("crm_next_step: ИИ не ответил owner=%s", owner_id, exc_info=True)
-    step = parse_step(raw)
+        log.warning("crm_next_step: шлюз ИИ упал owner=%s", owner_id, exc_info=True)
+    step = parse_step(getattr(reply, "text", None))
+    if not step:
+        log.warning("crm_next_step: подсказка по правилам owner=%s: %s", owner_id,
+                    "; ".join(getattr(reply, "errors", None) or ["ответ не разобран"])[:500])
     if step and ctx.get("discount_limits"):
         from services.crm_discount_guard import over
         if over(step.get("message") or "", *ctx["discount_limits"]):
@@ -715,5 +785,4 @@ async def _suggest(pool, owner_id: int, contact_id: str, ctx: dict, now: datetim
             _cache.clear()
         _cache[key] = (fp, time.monotonic(), out)
         return out
-    return {**rule, "brief": rule_brief(ctx, now), "by": "rules",
-            "note": "ИИ сейчас не ответил — подсказка по правилам."}
+    return {**rule, "brief": rule_brief(ctx, now), "by": "rules", "note": ai_note(reply)}
