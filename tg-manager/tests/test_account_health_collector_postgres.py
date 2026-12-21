@@ -182,6 +182,7 @@ async def test_collector_preserves_explicit_zero_trust_in_score_and_state(monkey
     conn = await asyncpg.connect(DSN, command_timeout=10)
     try:
         async with rows_rolled_back(conn):
+            unrelated = await insert_account(conn, B, 84)
             zero, neutral, full = [await insert_account(conn, A, i) for i in range(81, 84)]
             await conn.executemany(
                 "UPDATE tg_accounts SET trust_score=$1, added_at=NOW()-INTERVAL '33 days' WHERE id=$2",
@@ -205,8 +206,10 @@ async def test_collector_preserves_explicit_zero_trust_in_score_and_state(monkey
             """, A)
             assert {r["account_id"]: (float(r["trust_score"]), float(r["health_score"]),
                                      r["warmup_state"]) for r in saved} == expected
-            assert {ident: (item.health_score, item.warmup_state.value)
-                    for ident, item in account_health._health_cache.items()} == {
+            cache = account_health._health_cache
+            assert unrelated in cache  # The collector also reads other active owners.
+            assert {ident: (cache[ident].health_score, cache[ident].warmup_state.value)
+                    for ident in expected} == {
                         ident: (score, state) for ident, (_, score, state) in expected.items()
                     }
     finally:
