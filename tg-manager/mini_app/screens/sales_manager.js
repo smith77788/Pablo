@@ -425,6 +425,8 @@ function _spRenderForm(persona, products) {
     const at = SP_FORM.findIndex(f => f.k === 'discount_max_percent') + 1;
     SP_FORM.splice(at || SP_FORM.length, 0, {k: 'blind_price_enabled', type: 'bool',
       label: 'Тайная цена: клиент может назвать свою цену (минимум — прайс минус макс. скидка)'});
+    SP_FORM.splice(SP_FORM.findIndex(f => f.k === 'blind_price_enabled') + 1, 0, {k: 'blind_price_sealed',
+      type: 'bool', label: 'Честная цена с печатью: цена выбрана заранее, торговаться незачем'});
   }
   if (!SP_FORM.some(f => f.k === 'price_seal')) {
     const at = SP_FORM.findIndex(f => f.k === 'currency') + 1;
