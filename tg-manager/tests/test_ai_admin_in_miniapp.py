@@ -174,8 +174,8 @@ def test_routes_are_admin_only_and_registered():
     assert "deny_admin(pool, request, uid, \"ai_admin\")" in src
     for path in re.findall(r'add_(?:get|post)\("([^"]+)"', src):
         assert path.startswith("/api/miniapp/admin/"), "ручка вне журнала админ-действий"
-    api = open(os.path.join(ROOT, "services", "mini_app_api.py"), encoding="utf-8").read()
-    assert "mini_app_ai_admin.setup_routes(app, pool)" in api
+    from tests.miniapp_source import api_source
+    assert "mini_app_ai_admin.setup_routes(app, pool)" in api_source()
 
 
 def test_the_settings_screen_calls_every_route_and_hides_the_key():
