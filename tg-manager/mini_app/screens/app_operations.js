@@ -278,6 +278,16 @@ function opDetShowTargets(filter) {
 
 // Живая карточка операции (перенесена из index.html). Строка «нет
 // подтверждения в журнале» не кликается: отобрать такие цели журнал не может.
+function _opLivePaint(host, snapshot) {
+  if (!host) return;
+  const active = document.activeElement;
+  const key = host.contains(active) ? active.dataset?.opFocus : null;
+  host.innerHTML = _opDetLiveHtml(snapshot);
+  if (!key) return;
+  const match = Array.from(host.querySelectorAll('[data-op-focus]')).find(el => el.dataset.opFocus === key);
+  match?.focus({preventScroll:true});
+}
+
 function _opDetLiveHtml(o) {
   // Проверка каталога считает попытки по аккаунтам, а не итоги по каналам.
   const scan = o.op_type === 'reclassify_channels';
@@ -332,7 +342,7 @@ function _opDetLiveHtml(o) {
                    unlogged:'⚪'}[x.key] || '';
       const missing = x.key === 'unlogged';
       const label = missing ? 'Нет подтверждения в журнале' : x.label;
-      const act = !missing && x.filter ? ` role="button" tabindex="0" onclick="opDetShowTargets('${escJs(x.filter)}')"` : '';
+      const act = !missing && x.filter ? ` role="button" tabindex="0" data-op-focus="${esc(JSON.stringify([x.key,x.filter]))}" onclick="opDetShowTargets('${escJs(x.filter)}')"` : '';
       return `<span class="lf-chip"${act} title="${esc(label)}">${dot} ${esc(label)} ${_opLogNum(x.n)}</span>`;
     }).join('') + `</div>`;
   }

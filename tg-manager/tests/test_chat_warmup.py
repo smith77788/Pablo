@@ -243,8 +243,11 @@ def test_pulse_suggestion_when_chats_quiet():
 
 
 def test_anthropic_key_path_wired():
+    # Таблица провайдеров одна на бота и мини-апп: services/ai_keys.py.
     admin = open(os.path.join(ROOT, "bot", "handlers", "admin.py"), encoding="utf-8").read()
-    assert '("anthropic", "Anthropic (Claude)", "ai_anthropic_key", "ANTHROPIC_API_KEY")' in admin
+    keys = open(os.path.join(ROOT, "services", "ai_keys.py"), encoding="utf-8").read()
+    assert "from services.ai_keys import PROVIDERS as _AI_PROVIDERS" in admin
+    assert '("anthropic", "Anthropic (Claude)", "ai_anthropic_key", "ANTHROPIC_API_KEY")' in keys
     main = open(os.path.join(ROOT, "main.py"), encoding="utf-8").read()
     assert '("ANTHROPIC_API_KEY", "ai_anthropic_key")' in main
 

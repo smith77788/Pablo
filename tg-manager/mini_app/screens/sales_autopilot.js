@@ -84,6 +84,14 @@ function _autopilotRender(d) {
     esc(s.hint) + (s.note ? `<div style="color:var(--orange,#c80);margin-top:2px">${esc(s.note)}</div>` : ''),
     `<button type="button" class="toggle ${s.on ? 'on' : 'off'}" role="switch" aria-checked="${!!s.on}" aria-label="${esc(s.title)}"` +
     `${d.has_persona ? '' : ' disabled'} onclick="apSet('${escJs(s.key)}',this)"></button>`)).join('') + '</div>';
+  // Администратору платформы — общие рубильники: без них функции выше не пишут
+  // клиентам ни у кого. Раньше включались только на сервере.
+  if ((d.platform || []).length) {
+    h += '<div class="sec" style="padding-top:6px">🛡 Для всей платформы</div><div class="lst" style="margin:0 12px 6px">' +
+      d.platform.map(p => row('🛡', 'var(--bg-yellow-16)', esc(p.title), esc(p.hint),
+        `<button type="button" class="toggle ${p.on ? 'on' : 'off'}" role="switch" aria-checked="${!!p.on}" aria-label="${esc(p.title)}" ` +
+        `onclick="apPlatform('${escJs(p.key)}',this)"></button>`)).join('') + '</div>';
+  }
   parts.auto = h;
 
   // Адрес представителя.
@@ -195,7 +203,35 @@ async function apSet(key, el) {
   }
 }
 
+// Нет бота-хозяина с местом: администратор выбирает своего бота прямо здесь,
+// остальные видят честное «недоступно», а не форму, которая всё равно упадёт.
+function _apHosts(d) {
+  const h = d.agent_hosts || {};
+  if (h.free !== false) return '';
+  if (!h.admin) return '<div class="hint" style="padding:0 16px 6px">Адреса сейчас недоступны: администратор ещё не назначил ботов, на которых они работают.</div>';
+  const c = h.candidates || [];
+  if (!c.length) return '<div class="hint" style="padding:0 16px 6px">Адресам нужен бот-хозяин: добавьте своего бота в разделе «Боты», и он появится здесь.</div>';
+  return `<div style="margin:0 12px 10px"><div class="hint" style="margin-bottom:6px">Адресам нужен бот-хозяин: на нём работают ссылки представителей. Выберите своего бота.</div>
+    <div class="field"><select id="apHostBot">${c.map(b => `<option value="${Number(b.bot_id)}">@${esc(b.username || String(b.bot_id))}</option>`).join('')}</select></div>
+    <button type="button" class="btn btn-p" style="width:100%" onclick="apHostAdd(this)">Сделать хозяином адресов</button></div>`;
+}
+
+async function apHostAdd(btn) {
+  const id = Number((document.getElementById('apHostBot') || {}).value || 0);
+  if (!id) return;
+  btn.disabled = true;
+  try {
+    await api('/api/miniapp/sales/agent-hosts', { method: 'POST', body: JSON.stringify({ bot_id: id }) });
+    toast('✅ Бот стал хозяином адресов');
+    _autopilotRender(await api('/api/miniapp/sales/autopilot'));
+  } catch (e) {
+    btn.disabled = false;
+    toast('⚠️ ' + errRu(e, 'Не получилось'));
+  }
+}
+
 function _apAgentForm(d) {
+  if ((d.agent_hosts || {}).free === false) return _apHosts(d);
   const opt = (d.agent_purposes || []).map(p => `<label class="chk-row">
     <input type="checkbox" class="ap-purpose" value="${esc(p.key)}">
     <span>${esc(p.text)}${p.required ? ' <b>(обязательно)</b>' : ''}</span></label>`).join('');
@@ -270,4 +306,22 @@ function apInline(i) {
   }
   const bot = window._botUsername ? '@' + window._botUsername : '@бот';
   copyToClipboard(bot + ' ' + (x.q || ''), 'Скопировано — вставьте в чат');
+}
+
+// Общий рубильник: включение пишет реальным клиентам всех владельцев, поэтому
+// сначала вопрос; выключение — сразу.
+async function apPlatform(key, el) {
+  if (el.disabled) return;
+  const p = ((window._apData || {}).platform || []).find(x => x.key === key);
+  const on = !el.classList.contains('on');
+  if (on && !(await askConfirm(`Включить «${p ? p.title : key}» для всей платформы? ${p ? p.hint : ''} Это увидят реальные клиенты.`))) return;
+  el.disabled = true;
+  try {
+    const r = await api('/api/miniapp/sales/platform-switch', { method: 'POST', body: JSON.stringify({ key: key, on: on }) });
+    toast(on ? '✅ Включено для всех' : 'Выключено для всех');
+    _autopilotRender(Object.assign({}, window._apData || {}, await api('/api/miniapp/sales/autopilot'), r));
+  } catch (e) {
+    el.disabled = false;
+    toast('⚠️ ' + errRu(e, 'Не сохранилось, попробуйте ещё раз'));
+  }
 }

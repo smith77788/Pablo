@@ -36,8 +36,12 @@ log = logging.getLogger(__name__)
 # Пул БД и кэш пауз. Истина — таблица llm_cooldowns; кэш перечитывается не
 # реже раза в _CACHE_TTL_S, так что паузу, поставленную другим процессом,
 # этот увидит в пределах полуминуты.
-_STATE: dict[str, Any] = {"pool": None, "cool": {}, "loaded_at": 0.0}
+_STATE: dict[str, Any] = {"pool": None, "cool": {}, "loaded_at": 0.0, "set_at": {}}
 _CACHE_TTL_S = 30.0
+# Сколько держать свою свежую паузу, которой ещё нет в БД. Дольше — нельзя:
+# паузу, снятую администратором (clear_pauses), процесс иначе держал бы у себя
+# до её конца, хотя в БД её уже нет.
+_LOCAL_GRACE_S = 120.0
 
 _MIN_PAUSE_S = 20           # минимальная пауза модели после 429
 _MAX_PAUSE_S = 6 * 3600     # потолок нарастающей паузы без подсказки провайдера
@@ -85,8 +89,10 @@ async def _refresh(force: bool = False) -> None:
     fresh = {r["key"]: (r["until"], r["reason"] or "") for r in rows or []}
     # Свои только что поставленные паузы, которые ещё не долетели до БД, не теряем.
     now = _now()
+    mono = time.monotonic()
+    set_at = _STATE.setdefault("set_at", {})
     for k, v in list(_cool().items()):
-        if v[0] > now and k not in fresh:
+        if v[0] > now and k not in fresh and mono - set_at.get(k, -1e9) < _LOCAL_GRACE_S:
             fresh[k] = v
     _STATE["cool"] = fresh
 
@@ -220,6 +226,7 @@ async def note_limit(provider: str, model: str, exc: Exception) -> Optional[date
 
 async def _set(key: str, until: datetime, reason: str) -> None:
     _cool()[key] = (until, reason)
+    _STATE.setdefault("set_at", {})[key] = time.monotonic()
     pool = _STATE["pool"]
     if pool is None:
         return
@@ -296,6 +303,43 @@ async def active_pauses() -> list[dict]:
     return [{"key": k, "until": v[0].isoformat(), "reason": v[1]}
             for k, v in sorted(_cool().items())
             if v[0] > now and not k.startswith("retired:")]
+
+
+def pause_provider(key: str) -> str:
+    """Провайдер паузы: «groq/модель», «openrouter:free» и «groq» → «groq»."""
+    return key.split("/", 1)[0].split(":", 1)[0]
+
+
+async def clear_pauses(provider: str = "", pool=None) -> int:
+    """Снять паузы шлюза: все или одного провайдера. Возвращает, сколько снято.
+
+    Зовёт администратор, когда пополнил счёт или заменил ключ: без этого шлюз
+    ждал бы до конца паузы (на «нет средств» — шесть часов), хотя ИИ уже
+    может отвечать. Отметки о снятых моделях («retired:…») не трогаем: их
+    область — сам ключ, новый ключ и так проверяет модели заново.
+    """
+    provider = (provider or "").strip()
+    keys = [k for k in list(_cool())
+            if not k.startswith("retired:") and (not provider or pause_provider(k) == provider)]
+    for k in keys:
+        _cool().pop(k, None)
+        _STATE.setdefault("set_at", {}).pop(k, None)
+    pool = pool or _STATE["pool"]
+    removed = len(keys)
+    if pool is not None:
+        if provider:
+            sql = ("DELETE FROM llm_cooldowns WHERE key NOT LIKE 'retired:%' "
+                   "AND (key=$1 OR key LIKE $1 || '/%' OR key LIKE $1 || ':%')")
+            args: tuple = (provider,)
+        else:
+            sql, args = "DELETE FROM llm_cooldowns WHERE key NOT LIKE 'retired:%'", ()
+        tag = await pool.execute(sql, *args)
+        try:
+            removed = max(removed, int(str(tag).split()[-1]))
+        except (ValueError, IndexError):
+            pass
+    log.warning("ИИ: паузы сняты вручную (%s), записей: %d", provider or "все", removed)
+    return removed
 
 
 def retirement_scope(provider) -> str:

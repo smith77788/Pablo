@@ -46,6 +46,10 @@ async function fixture(t,width,variant) {
       } else await r.fulfill({json:{token}});
       return;
     }
+    if(variant==='mismatch-before-open' && ['/api/miniapp/account/45','/api/miniapp/account/45/ban_risk'].includes(route)){
+      requests.push({u});
+      return r.fulfill({json:{account:{id:45,first_name:'Previous synthetic account'}}});
+    }
     if((variant==='risk-shape' && route==='/api/miniapp/account/45/ban_risk')||route==='/api/miniapp/catalog_counters'||/^\/api\/miniapp\/(?:channel|bot|account)\/-?[0-9]+(?:\/channels)?$/.test(route)) {
       assert.equal(req.method(),'GET');
       await new Promise(resolve=>requests.push({u,auth:req.headers().authorization,reply:async (json,status=200)=>{
@@ -444,5 +448,118 @@ for (const width of [320,390]) {
       if (expected.startsWith('это')) assert.doesNotMatch(await risk.textContent(), /\/100/);
     }
     assert.deepEqual(writes,[]);assert.deepEqual(requests,[]);
+  });
+}
+
+
+for (const width of [320,390]) for (const mode of ['return','owned-menu','unrelated-menu']) {
+  test(width+' account settled card '+mode,{timeout:15000},async t=>{
+    const {p,next,writes,requests}=await fixture(t,width,'normal');
+    const secret='Previous account fixture';
+    await p.evaluate(()=>{window.opening=openAccount(45);});
+    const req=await next();
+    await req.reply({account:{id:45,first_name:secret,username:'fixture_private',is_active:true}});
+    await p.evaluate(()=>window.opening);
+    const card=p.locator('#s-accdetail');
+    const trigger=card.locator('#acd-resource-menu');
+    const menu=p.locator('#resourceActions');
+    assert.match(await card.innerText(),/Previous account fixture/);
+    assert.equal(await p.evaluate(()=>window._accDetail?.id),45);
+    assert.equal(await p.evaluate(()=>prepareResourceCardMenu.length),3);
+    if(mode==='return'){
+      const focus=await p.evaluate(async()=>{
+        let events=0;
+        window.addEventListener('focus',()=>events++);
+        push('s-settings');back();
+        await new Promise(r=>requestAnimationFrame(r));
+        if(window._accDetail?.id!==45)throw Error('same proof cleared the card');
+        push('s-settings');
+        if(document.getElementById('s-accdetail').classList.contains('show'))throw Error('not covered');
+        tg.initData='changed-synthetic-proof';
+        back();
+        await new Promise(r=>requestAnimationFrame(r));
+        return events;
+      });
+      assert.equal(focus,0);
+      await card.locator('#acd-body').getByText(/Сеанс изменился/).waitFor({timeout:1500});
+    }else if(mode==='owned-menu'){
+      await trigger.click();
+      assert.match(await menu.innerText(),/Previous account fixture/);
+      const copies=await p.evaluate(async()=>{
+        const copied=[];
+        window.copyText=s=>copied.push(s);
+        const dialog=document.getElementById('resourceActions');
+        const obsolete=[...dialog.querySelectorAll('button')].find(b=>b.textContent==='Копировать ссылку');
+        if(!obsolete)throw Error('missing account link action');
+        tg.initData='changed-synthetic-proof';
+        // This click is in the same task, before window-focus/observer cleanup.
+        obsolete.click();
+        window.dispatchEvent(new Event('focus'));
+        await new Promise(r=>requestAnimationFrame(r));
+        return copied;
+      });
+      assert.deepEqual(copies,[]);
+      assert.equal(await menu.evaluate(d=>d.open),false);
+      assert.equal(await menu.locator('#resourceActionsTitle').textContent(),'');
+      assert.equal(await menu.locator('#resourceActionsPrimary button,#resourceActionsSecondary button').count(),0);
+    }else{
+      await p.evaluate(()=>{
+        showResourceActions('Other dialog fixture',{primary:[['Leave me in place',()=>{}]],secondary:[]});
+        tg.initData='changed-synthetic-proof';
+        window.dispatchEvent(new Event('focus'));
+      });
+      assert.equal(await menu.evaluate(d=>d.open),true);
+      assert.match(await menu.innerText(),/Other dialog fixture/);
+    }
+    assert.doesNotMatch(await card.innerText(),/Previous account fixture|fixture_private/);
+    assert.equal(await p.evaluate(()=>window._accDetail),null);
+    assert.equal(await trigger.evaluate(b=>b.hidden && b.onclick===null),true);
+    assert.deepEqual(requests,[]);
+    assert.deepEqual(writes,[]);
+  });
+}
+
+for (const width of [320,390]) {
+  test(width+' account settled card unaccepted-proof',{timeout:15000},async t=>{
+    const {p,writes,requests}=await fixture(t,width,'mismatch-before-open');
+    await p.evaluate(async()=>{
+      tg.initData='new-unaccepted-synthetic-proof';
+      await openAccount(45);
+    });
+    assert.deepEqual(requests,[]);
+    assert.deepEqual(writes,[]);
+    await p.locator('#acd-body').getByText(/Сеанс изменился/).waitFor({timeout:1500});
+    assert.equal(await p.locator('#acd-resource-menu').evaluate(b=>b.hidden&&b.onclick===null),true);
+  });
+}
+for (const width of [320,390]) {
+  test(width+' account settled card inline-proof',{timeout:15000},async t=>{
+    const {p,next,writes,authPaths}=await fixture(t,width,'normal');
+    await p.evaluate(()=>{window.opening=openAccount('45');});
+    const req=await next();
+    assert.equal(req.u.pathname,'/api/miniapp/account/45');
+    await req.reply({account:{id:45,first_name:'Synthetic',username:'fixture_user',is_active:true}});
+    await p.evaluate(()=>window.opening);
+    const counts=await p.evaluate(async()=>{
+      const button=document.querySelector('#acd-body .profile-sub');
+      if(!button) throw Error('Missing synthetic profile link');
+      const parent=button.parentNode, counts=[];
+      let called=0;
+      window.openTgUser=()=>called++;
+      button.click(); counts.push(called);
+      await _reAuth();
+      button.click(); counts.push(called);
+      button.remove();
+      button.click(); counts.push(called);
+      parent.append(button);
+      button.click(); counts.push(called);
+      tg.initData='fresh-proof-different';
+      // Same task: still mounted when clicked, before any observer can clear it.
+      button.click(); counts.push(called);
+      return counts;
+    });
+    assert.deepEqual(counts,[1,2,2,3,3],'only the connected current card can invoke its action');
+    assert.deepEqual(authPaths,['/api/miniapp/auth','/api/miniapp/auth']);
+    assert.deepEqual(writes,[]);
   });
 }

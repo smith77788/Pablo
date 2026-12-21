@@ -129,6 +129,10 @@ def test_the_card_loads_risk_once_after_the_exact_account_response():
     scope = card.split(retained, 1)[1].split(request, 1)[0]
     assert "seq === _accCardSequence" in scope
     assert "STACK[cardDepth-1] === 's-accdetail'" in scope
-    assert "session === _editorAuth()" in scope
+    assert "authority()" in scope
+    authority = card.split("const authority = () =>", 1)[1].split("const active = () =>", 1)[0]
+    for predicate in ("!!session.token", "!!session.proof", "session.proof === _deviceProof",
+                      "session === _editorAuth()"):
+        assert predicate in authority
     loader = SCREEN.split("async function loadAccBanRisk(", 1)[1].split("function openAccountSessions(", 1)[0]
     assert "editorActive:()=>el.isConnected && isCurrent()" in loader
