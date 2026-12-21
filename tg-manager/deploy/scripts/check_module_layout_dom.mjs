@@ -15,7 +15,7 @@ try {
     'from services.miniapp_lazy import build_dir; import sys; build_dir("mini_app", sys.argv[1])',output]);
   browser = await (await chromiumOf()).launch(LAUNCH);
   for (const width of [320,390]) {
-    for (const mode of ['save','conflict','conflict-focus-moved','refused','wrong-receipt','retired']) {
+    for (const mode of ['save','conflict','conflict-focus-moved','refused','wrong-receipt','retired','stale-write']) {
       let saved = {revision:0,blocks:[...defs]}, reads = 0, writes = [], otherWrites = [];
       let releaseRead;
       const gate = new Promise(resolve => { releaseRead = resolve; });
@@ -41,12 +41,17 @@ try {
         if (p === routePath) {
           if (req.method() === 'GET') {
             reads++;
+            if (mode === 'stale-write' && reads > 1) {
+              assert.equal(req.headers().authorization,'Bearer fixture-next-token');
+              return r.fulfill({json:{revision:2,blocks:['top']}});
+            }
             if (mode === 'conflict-focus-moved' && reads > 1) await gate;
             return r.fulfill({json:saved});
           }
           assert.equal(req.method(),'PUT');
           const body = req.postDataJSON();
           writes.push(body);
+          if (mode === 'stale-write') await gate;
           if (mode.startsWith('conflict')) return r.fulfill({status:409,json:{error:'Раскладка изменилась'}});
           if (mode === 'refused') return r.fulfill({status:403,json:{error:'Доступ закрыт',need_pin:true}});
           if (mode === 'wrong-receipt') return r.fulfill({json:{revision:1,blocks:['top']}});
@@ -68,6 +73,7 @@ try {
         return r.fulfill({path:asset,contentType:({'.html':'text/html','.js':'application/javascript','.css':'text/css'})[path.extname(asset)]});
       });
       await page.goto('http://layout.invalid/miniapp/');
+      await page.waitForFunction(() => window.__appBooted === true);
       const edit = page.getByRole('button',{name:'Настроить страницу',exact:true});
       const editor = page.locator('#udLayoutEditor');
       const analytics = page.locator('#udTabs').getByRole('button',{name:/Аналитика/});
@@ -101,7 +107,33 @@ try {
       const layout = ['pulse','trends','top','seo','geo','coverage','activity'];
       assert.deepEqual(await shown(),layout);
       assert.equal(writes.length,0,'preview cannot write');
-      if (mode === 'retired') {
+      if (mode === 'stale-write') {
+        const status = editor.getByRole('status');
+        await editor.getByRole('button',{name:'Сохранить',exact:true}).click();
+        await status.getByText('Сохраняем раскладку…',{exact:true}).waitFor();
+        await page.evaluate(() => {
+          Telegram.WebApp.initData = 'fixture-next-proof';
+          TK = 'fixture-next-token';
+          _editorAuth();
+        });
+        releaseRead();
+        const recover = editor.getByRole('button',{name:'Проверить сохранённое',exact:true});
+        await recover.waitFor({timeout:2600});
+        assert.equal(await editor.getByRole('button',{name:'Сохранить',exact:true}).count(),0);
+        assert.doesNotMatch(await status.textContent(),/Раскладка сохранена/);
+        assert.deepEqual(await shown(),defs);
+        assert.equal(reads,1);
+        assert.equal(writes.length,1);
+        const retired = await recover.elementHandle();
+        await recover.click();
+        await edit.and(page.locator('button:enabled')).waitFor();
+        assert.deepEqual(await shown(),['top']);
+        assert.equal(await editor.getByRole('status').count(),1,'recovery must replace its controls');
+        assert.equal(await retired.evaluate(button => button.isConnected),false);
+        await retired.evaluate(button => button.click());
+        assert.equal(reads,2,'a retired recovery control must not initiate another GET');
+        assert.equal(writes.length,1);
+      } else if (mode === 'retired') {
         const old = await editor.getByRole('button',{name:'Сохранить',exact:true}).elementHandle();
         await page.locator('#udTabs').getByRole('button',{name:/Инфраструктура/}).click();
         await old.evaluate(b => b.click());

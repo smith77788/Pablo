@@ -23,8 +23,9 @@ function mountModuleLayout(key, controls, container, activeView, revisit) {
   const stack = STACK_REV;
   const path = '/api/miniapp/module-layout/' + key;
   const nodes = new Map(Array.from(container.children, node => [node.dataset.layoutBlock, node]));
-  const current = () => controls.isConnected && container.isConnected && activeView() &&
-    STACK_REV === stack && _editorAuth() === scope;
+  const initialBlocks = Array.from(nodes).filter(([,node]) => !node.hidden).map(([id]) => id);
+  const mounted = () => controls.isConnected && container.isConnected && controls.contains(status);
+  const current = () => mounted() && activeView() && STACK_REV === stack && _editorAuth() === scope;
   const options = () => ({editorScope: scope, editorActive: current});
   let saved, draft, busy = false, uncertain = false;
   const status = document.createElement('p');
@@ -39,8 +40,11 @@ function mountModuleLayout(key, controls, container, activeView, revisit) {
     draw('');
     panel.querySelector('button:not([disabled])')?.focus();
   });
-  const readAgain = mlButton('Проверить сохранённое', read);
-  controls.append(toggle, readAgain, status);
+  const readAgain = mlButton('Проверить сохранённое', () => {
+    if (current()) return read();
+    if (!saved && !busy && mounted() && activeView()) mountModuleLayout(key, controls, container, activeView, revisit);
+  });
+  controls.replaceChildren(toggle, readAgain, status);
   toggle.disabled = true;
   mlSetVisible(readAgain, false);
   toggle.setAttribute('aria-expanded', 'false');
@@ -226,6 +230,14 @@ function mountModuleLayout(key, controls, container, activeView, revisit) {
       if (current()) {
         toggle.disabled = uncertain;
         draw('');
+      } else if (mounted()) {
+        // Discard the stale editor UI, not the possibly admitted write.
+        saved = draft = null;
+        panel.remove();
+        mlApplyLayout(initialBlocks);
+        toggle.setAttribute('aria-expanded', 'false');
+        mlSetVisible(readAgain, true);
+        info('Проверьте сохранённую раскладку заново.');
       }
     }
   }
