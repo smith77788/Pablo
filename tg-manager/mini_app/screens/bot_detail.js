@@ -24,11 +24,13 @@ function renderBotDetailKpis(data, bindMenu) {
   const controls = screen.querySelector('[data-bot-kpi-editor]');
   const container = screen.querySelector('[data-bot-kpi-blocks]');
   if (!controls || !container) return;
-  const defaults = [...container.children], events = new AbortController();
+  const layout = card.kpiLayout ||= {defaults: [...container.children].map(node => node.dataset.layoutBlock)};
+  const events = new AbortController();
   let stack, stopped = false;
   function syncBotMetricsProof() {
     if (stopped || card.scope === _editorAuth()) return;
     retireBotMetricsView();
+    delete card.kpiLayout;
     controls._moduleLayoutVisit = null;
     controls.replaceChildren();
     controls.hidden = container.hidden = true;
@@ -42,13 +44,7 @@ function renderBotDetailKpis(data, bindMenu) {
   function mountBotMetricsView() {
     if (!active() || stack === STACK_REV) return;
     stack = STACK_REV;
-    // Retire an uncommitted preview while keeping the existing stat nodes.
-    for (const node of defaults) {
-      node.hidden = false;
-      node.style.display = '';
-      container.append(node);
-    }
-    mountModuleLayout('bot_detail_kpis', controls, container, active, mountBotMetricsView, 'Настроить показатели');
+    mountModuleLayout('bot_detail_kpis', controls, container, active, mountBotMetricsView, 'Настроить показатели', layout);
   }
   const visibility = new MutationObserver(mountBotMetricsView);
   function retireBotMetricsView() {

@@ -19,7 +19,7 @@ try {
     page.setDefaultTimeout(5500);
     const errors=[], writes=[], unexpectedWrites=[];
     page.on('pageerror', err=>errors.push(err.message));
-    let saved={revision:0,blocks:defs}, reads=0, cards=0, auths=0, holdRead=false, release, settled;
+    let saved={revision:0,blocks:defs}, reads=0, cards=0, auths=0, holdRead=false, heldStatus=401, unavailable=false, release, settled;
     const usernameWrites=[];
     let releaseUsername, usernameSettled;
     await page.addInitScript(() => {
@@ -48,9 +48,10 @@ try {
           if(holdRead) {
             holdRead=false;
             await new Promise(resolve=>{release=resolve;});
-            try {return await route.fulfill({status:401,json:{error:'retired fixture'}});}
+            try {return await route.fulfill({status:heldStatus,json:{error:'held fixture'}});}
             finally {settled?.();}
           }
+          if (unavailable) return route.fulfill({status:503,json:{error:'connection unavailable'}});
           return route.fulfill({json:saved});
         }
         assert.equal(req.method(),'PUT');
@@ -194,6 +195,31 @@ try {
     assert.equal(await pane.isVisible(),false);
     assert.deepEqual(await actions.allTextContents(),fixed);
     assert.equal(await actions.first().isVisible(),true);
+    // A return to the same card must not replace a confirmed empty layout with defaults.
+    // Re-enable editing only once the new read confirms the latest revision.
+    const writesBeforeRetry=writes.length;
+    await pane.evaluate(el=>{window.emptyKpiNodes=[...el.children];});
+    holdRead=true; heldStatus=503; unavailable=true; release=null;
+    await page.evaluate(()=>{push('s-botnote');});
+    await page.evaluate(()=>back());
+    for(let i=0; !release && i<80;i++) await new Promise(w=>setTimeout(w,25));
+    assert.ok(release,'return read was not held');
+    assert.deepEqual(await visible(),[],'confirmed empty layout lost while returning');
+    assert.equal(await launch.isDisabled(),true);
+    const offlineSettled=new Promise(resolve=>{settled=resolve;});
+    release();
+    await offlineSettled;
+    const retry=editor.getByRole('button',{name:'Проверить сохранённое',exact:true});
+    await retry.waitFor();
+    assert.deepEqual(await visible(),[],'failed read restored the default KPI blocks');
+    assert.equal(await launch.isDisabled(),true);
+    assert.equal(await pane.evaluate(el=>[...el.children].every(n=>window.emptyKpiNodes.includes(n))),true);
+    assert.deepEqual(await actions.allTextContents(),fixed);
+    assert.equal(writes.length,writesBeforeRetry);
+    unavailable=false;
+    await retry.tap();
+    await ready();
+    assert.deepEqual(await visible(),[]);
     await launch.tap();
     await click('Сбросить');
     await ready();
