@@ -1025,7 +1025,7 @@ async def _run_order_event(pool: asyncpg.Pool, tg, com: dict[str, Any], event_id
 
 
 async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str, Any],
-                      hooks: Hooks) -> dict[str, Any]:
+                      hooks: Hooks, op_id: int | None = None) -> dict[str, Any]:
     """Публикация одного материала в раздел сообщества.
 
     Отметка «опубликовано» ставится ДО отправки условным UPDATE: не прошла —
@@ -1050,11 +1050,31 @@ async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str
     if target == "order_event":
         return await _run_order_event(pool, tg, com, obj_id)
     if target == "draft":
+        # A linked draft is admitted by one operation. An older queue row or
+        # generic clone must not take its claim, including parsed legacy IDs.
         row = await pool.fetchrow(
-            "UPDATE cb_ai_drafts SET status='published', published_at=now(), error='' WHERE id=$1 "
-            "AND community_id=$2 AND status IN ('approved','scheduled') RETURNING *", obj_id, community_id)
+            """UPDATE cb_ai_drafts SET status='published', published_at=now(), error=''
+               WHERE id=$1 AND community_id=$2 AND status IN ('approved','scheduled')
+                 AND (op_id IS NULL OR op_id=$3)
+               RETURNING *""", obj_id, community_id, op_id)
         if not row:
-            return {"status": "done", "summary": "Материал уже опубликован или отозван", "ok": 0, "skipped": 1}
+            prior = await pool.fetchrow(
+                """SELECT op_id, status, tg_message_id FROM cb_ai_drafts
+                   WHERE id=$1 AND community_id=$2""", obj_id, community_id)
+            if prior and prior["op_id"] is not None and prior["op_id"] != op_id:
+                return {"status": "partial", "summary": "Черновик привязан к другой операции. Отправки не было",
+                        "ok": 0, "skipped": 1}
+            if prior and prior["status"] == "published":
+                # 'published' doubles as the pre-send reservation. Only the saved
+                # provider receipt establishes an earlier publication, not this attempt.
+                if (prior["tg_message_id"] or 0) > 0:
+                    return {"status": "done", "summary": "Ранее сохранено подтверждение публикации",
+                            "ok": 0, "skipped": 1}
+                return {"status": "partial",
+                        "summary": "Результат публикации не подтверждён. Повторная отправка не запускалась",
+                        "ok": 0, "skipped": 1}
+            return {"status": "partial", "summary": "Материал недоступен или не одобрен. Отправка не выполнялась",
+                    "ok": 0, "skipped": 1}
         text = (f"{row['title']}\n\n{row['body']}" if row["title"] and not row["body"].startswith(row["title"])
                 else row["body"])
         found, tid = await _publish_thread(pool, community_id, cfg, row["section_key"])

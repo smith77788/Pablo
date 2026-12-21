@@ -97,17 +97,22 @@ def test_changed_key_is_detected():
         assert _run(db.verify_vault_key(conn)) == "changed"
 
 
-def test_changed_key_message_names_what_broke(caplog):
+def test_changed_key_message_reports_only_verified_scope(caplog):
     with _with_key("ключ-один"):
         stored = token_vault.encrypt_token(db._VAULT_CANARY_PLAIN)
     with _with_key("ключ-другой"):
         conn = _Conn(canary=stored)
         with caplog.at_level("ERROR"):
             _run(db.verify_vault_key(conn))
-    text = caplog.text
+    text = '\n'.join(record.getMessage() for record in caplog.records
+                     if record.name == db.log.name and record.levelname == 'ERROR')
     for tbl in ("tg_accounts", "user_proxies", "bot_warehouse", "smm_panels"):
         assert tbl in text, f"в сообщении не названа таблица {tbl}"
-    assert "TOKEN_ENCRYPTION_KEY" in text, "не сказано, что именно вернуть"
+    assert "TOKEN_ENCRYPTION_KEY" in text
+    assert "Контрольная запись хранилища не прошла проверку" in text
+    assert "Эта проверка не подтверждает, что остальные данные нечитаемы" in text
+    assert "dry-run" in text and "--apply" not in text
+    assert "КЛЮЧ ШИФРОВАНИЯ ИЗМЕНИЛСЯ" not in text
 
 
 def test_canary_never_stored_in_plaintext():
@@ -123,7 +128,7 @@ def test_strict_mode_refuses_to_start():
         stored = token_vault.encrypt_token(db._VAULT_CANARY_PLAIN)
     with _with_key("ключ-другой"):
         conn = _Conn(canary=stored)
-        with pytest.raises(db.SchemaMigrationError):
+        with pytest.raises(db.SchemaMigrationError, match='контрольная запись хранилища не прошла проверку'):
             _run(db.verify_vault_key(conn, strict=True))
 
 

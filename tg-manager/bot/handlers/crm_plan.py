@@ -9,6 +9,7 @@ import asyncpg
 from aiogram import F, Router
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
 
+from bot.callbacks import SalesOrderCb
 from bot.utils.op_helpers import safe_answer
 
 router = Router()
@@ -179,3 +180,28 @@ async def crm_business_passport(callback: CallbackQuery, pool: asyncpg.Pool) -> 
     await callback.message.answer_document(
         BufferedInputFile(bp.to_csv(facts), filename="business-passport.csv"),
         caption=bp.text(facts), parse_mode="HTML")
+
+
+@router.callback_query(SalesOrderCb.filter(F.action == "inv"))
+async def crm_order_invoice(callback: CallbackQuery, callback_data: SalesOrderCb, pool: asyncpg.Pool) -> None:
+    """«📄 Счёт» под уведомлением о заказе (services/crm_invoice).
+
+    Файл получает только нажавший; клиенту его отправляет человек."""
+    from aiogram.types import BufferedInputFile
+
+    from services import crm_invoice
+
+    try:
+        order = await crm_invoice.for_actor(pool, callback.from_user.id, callback_data.o)
+        data = crm_invoice.build_docx(order) if order else None
+    except Exception:
+        log.exception("crm_order_invoice uid=%s order=%s", callback.from_user.id, callback_data.o)
+        await safe_answer(callback, "⚠️ Не получилось собрать счёт, попробуйте ещё раз", show_alert=True)
+        return
+    if not data:
+        await safe_answer(callback, "Этот заказ не найден среди ваших ботов", show_alert=True)
+        return
+    await safe_answer(callback)
+    await callback.message.answer_document(
+        BufferedInputFile(data, filename=f"invoice-{callback_data.o}.docx"),
+        caption=f"Счёт по заказу №{callback_data.o}. Проверьте и перешлите клиенту сами.")

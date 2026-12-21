@@ -1533,6 +1533,12 @@ async function cbPaneAutomation() {
     `<label class="chk-row" style="display:block"><input type="checkbox" id="cba-fc" ${s.fact_check ? 'checked' : ''}> проверять факты по источникам</label>` +
     `Приоритетные темы (через запятую)<input id="cba-focus" class="inp" value="${esc((s.focus_topics || []).join(', '))}">` +
     `Запрещено<input id="cba-forb" class="inp" value="${esc(s.forbidden)}">` + _cbBtn('💾 Сохранить настройки', 'cbAiSettingsSave()'));
+  h += _cbCard('<div style="font-weight:600">🤖 Живой агент в чате</div>' +
+    _cbHint('Отвечает участникам в группе на вопросы по базе знаний — без команд. Если в базе ответа нет, молчит. Отвечает не чаще раза в ~25 секунд на чат, со ссылками на источники.') +
+    `<label class="chk-row" style="display:block"><input type="checkbox" id="cba-live" ${s.live_answers ? 'checked' : ''}> включить живого агента</label>` +
+    `Когда отвечать<select id="cba-livemode" class="inp">${[['mentions', 'только когда обратились к боту (@упоминание или реплай)'], ['questions', 'на любой вопрос в чате']].map(([v, l]) => `<option value="${v}"${s.live_mode === v ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>` +
+    _cbHint('Агент отвечает только по одобренной базе знаний. Чтобы ему было что отвечать, наполните её во вкладке «Знания» (импорт архива) и «Контент-студия».') +
+    _cbBtn('💾 Сохранить настройки', 'cbAiSettingsSave()'));
   h += '<div class="sec">Источники новостей (RSS/Atom)</div>' + _cbCard(
     ((ai.sources || []).length ? ai.sources.map(x => `<div>• ${esc(x.title || x.url)} <span style="color:var(--hint)">${x.last_error ? '⚠️ ' + esc(x.last_error) : x.last_fetch_at ? 'ок, ' + _cbDate(x.last_fetch_at) : 'ещё не читался'}</span> ${UI.button('🗑', 'cbSourceDel', x.id)}</div>`).join('') : _cbHint('Источников нет.')) +
     'Ссылка на ленту<input id="cba-src-url" class="inp" placeholder="https://…/rss">Название<input id="cba-src-title" class="inp">' + _cbBtn('➕ Добавить источник', 'cbSourceAdd()', 'sec'));
@@ -1546,6 +1552,7 @@ async function cbAiSettingsSave() {
     weekly_digest: _cbChk('cba-weekly'), weekly_day: Number(_cbVal('cba-wd')), weekly_hour: Number(_cbVal('cba-wh')),
     digest_section: _cbVal('cba-sec'), tone: _cbVal('cba-tone'), audience: _cbVal('cba-aud'), length: _cbVal('cba-len'),
     emoji: _cbChk('cba-emoji'), fact_check: _cbChk('cba-fc'), forbidden: _cbVal('cba-forb'),
+    live_answers: _cbChk('cba-live'), live_mode: _cbVal('cba-livemode'),
     focus_topics: _cbVal('cba-focus').split(',').map(x => x.trim()).filter(Boolean)};
   try { await api(_cbPath('/ai/settings'), {method: 'PUT', body: JSON.stringify(body)}); toast('✅ Настройки сохранены'); }
   catch (e) { toast('⚠️ ' + errRu(e)); }
@@ -1949,14 +1956,20 @@ async function cbPaneAgents() {
         Number(CB.com?.id) === cid && revision === STACK_REV;
       if (!active() || pane.cbKnowledgePending) return;
       const visibleIds = new Set((CB.agents?.actions || []).filter(x=>_cbKnowledgeCanSelect(x)).map(x=>Number(x.id)));
-      const ids = [...new Set([...pane.querySelectorAll('[data-cb-knowledge-id]:checked')]
+      const selected = () => [...new Set([...pane.querySelectorAll('[data-cb-knowledge-id]:checked')]
         .map(box=>Number(box.dataset.cbKnowledgeId)).filter(id=>visibleIds.has(id)))];
+      const ids = selected();
       if (!ids.length || ids.length > 20) return;
       pane.cbKnowledgePending = true;
       updateSelection();
       try {
         if (!await askConfirm('Применить материалы к базе знаний: ' + ids.length +
           '? Совпадающие заголовки обновят статьи. В Telegram ничего не уйдёт.') || !active()) return;
+        const current = selected();
+        if (current.length !== ids.length || current.some(id=>!ids.includes(id))) {
+          toast('Выбор изменился. Подтвердите заново.');
+          return;
+        }
         let applied = 0, failed = 0, uncertain = false;
         for (const id of ids) {
           if (!active()) return;

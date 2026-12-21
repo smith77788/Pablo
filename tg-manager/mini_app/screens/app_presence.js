@@ -831,6 +831,7 @@ async function chMoreActions() {
     {value: 'problems', label: '🛡 Убрать проблемные', sub: 'Открыть очистку каталога по результатам проверки'},
     {value: 'removed', label: '🗑 Удалённые и недоступные', sub: 'Что вы удалили и что пропало в Telegram'},
     {value: 'cat_imp', label: '📥 Импорт каталога', sub: 'Подтянуть каналы и группы из аккаунтов в каталог'},
+    {value: 'export', label: '📤 Экспорт своих каналов', sub: 'Файл или список ссылок на каналы, где вы владелец или админ'},
     {value: 'plan', label: '📝 План описаний', sub: 'Описания каналов по шаблону и нише'},
   ]);
   if (v === 'imp_ch') return importAllResources('channels');
@@ -840,7 +841,41 @@ async function chMoreActions() {
   if (v === 'problems') return openRestrictionCleanup(0);
   if (v === 'removed') return openRemovedChannels();
   if (v === 'cat_imp') return chooseChannelCatalogImport();
+  if (v === 'export') return exportMyChannels();
   if (v === 'plan') return openChannelDescriptionPlan();
+}
+
+// Экспорт своих каналов и ссылок на них. Собирает СЕРВЕР
+// (/api/miniapp/channels/export) по всей базе, а не по загруженной странице
+// списка: у кого каналов больше страницы, файл с экрана был бы неполным.
+async function exportMyChannels() {
+  const v = await askChoice('Экспорт своих каналов', [
+    {value: 'csv', label: '📄 Файл CSV — каналы', sub: 'Название, ссылка, роль, участники. Открывается в Excel и Google Таблицах'},
+    {value: 'csv_all', label: '📄 Файл CSV — каналы и группы', sub: 'То же, вместе с группами, где вы владелец или админ'},
+    {value: 'copy', label: '📋 Скопировать ссылки', sub: 'Список ссылок на каналы — по одной в строке'},
+  ]);
+  if (v === 'csv') return exportCSV('/api/miniapp/channels/export?kind=channel');
+  if (v === 'csv_all') return exportCSV('/api/miniapp/channels/export?kind=all');
+  if (v !== 'copy') return;
+  let r;
+  try { r = await api('/api/miniapp/channels/export?kind=channel&format=json'); }
+  catch(e) { toast('⚠️ ' + errRu(e, 'Не удалось собрать список')); return; }
+  const items = (r && r.items) || [];
+  const links = items.map(it => it.link).filter(Boolean);
+  if (!links.length) {
+    toast(items.length ? '⚠️ У ваших каналов нет сохранённых ссылок' : '⚠️ Своих каналов пока нет');
+    return;
+  }
+  const text = items.filter(it => it.link)
+    .map(it => (it.title ? it.title + ' — ' : '') + it.link).join('\n');
+  const skipped = items.length - links.length;
+  const msg = `📋 Скопировано ссылок: ${links.length}` + (skipped ? ` · без ссылки: ${skipped}` : '')
+    + (r.truncated ? ' · список неполный' : '');
+  // Буфер обмена Telegram пускает только в ответ на касание, а список пришёл
+  // запросом — касание могло «остыть». Тогда спрашиваем: «Да» — новое касание.
+  if (await copyToClipboard(text, msg)) return;
+  if (await askConfirm(`Список готов: ${links.length} ${plural(links.length,'ссылка','ссылки','ссылок')}. Скопировать?`))
+    await copyToClipboard(text, msg);
 }
 
 async function reclassifyChannels() {

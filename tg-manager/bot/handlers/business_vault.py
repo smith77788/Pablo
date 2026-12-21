@@ -177,15 +177,14 @@ async def on_business_message(message: Message, bot: Bot, pool: asyncpg.Pool) ->
     """Новое сообщение в бизнес-чате пользователя — архивируем + сенсор намерений."""
     conn_id = getattr(message, "business_connection_id", None)
     try:
-        async with vault.admit_business_event(pool, conn_id) as (db, owner_id):
+        async with vault.admit_business_event(pool, conn_id, bot) as (db, owner_id):
             if owner_id is None:
                 return
             await vault.archive_message(db, message, owner_id, conn_id)
     except Exception:
         log.exception("vault: failed to admit/archive business_message")
         return
-    # Сенсор намерений: только ВХОДЯЩИЕ (что написал собеседник). Fail-open —
-    # сбой сенсора не должен ломать архивацию.
+    # Сенсор намерений: только входящие; сбой не ломает архивацию.
     try:
         if (vault.direction_of(message, owner_id) == "in"
                 and await vault.business_event_still_admitted(pool, owner_id, conn_id)):
@@ -203,7 +202,7 @@ async def on_edited_business_message(message: Message, bot: Bot,
     было→стало (только для входящих правок собеседника)."""
     conn_id = getattr(message, "business_connection_id", None)
     try:
-        async with vault.admit_business_event(pool, conn_id) as (db, owner_id):
+        async with vault.admit_business_event(pool, conn_id, bot) as (db, owner_id):
             if owner_id is None:
                 return
             info = await vault.record_edit(db, message, owner_id)
@@ -238,7 +237,7 @@ async def on_deleted_business_messages(event: BusinessMessagesDeleted, bot: Bot,
     if chat_id is None or not msg_ids:
         return
     try:
-        async with vault.admit_business_event(pool, conn_id) as (db, owner_id):
+        async with vault.admit_business_event(pool, conn_id, bot) as (db, owner_id):
             if owner_id is None:
                 return
             # Чтение содержимого и отметка удаления под тем же допуском.

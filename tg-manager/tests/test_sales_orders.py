@@ -74,8 +74,10 @@ def test_сводка_и_статусы():
 def test_кнопки_статуса_у_заказа():
     from services import sales_desk
     kb = sales_desk.markup(1, 2, "order", 77)["inline_keyboard"]
-    assert len(kb) == 2 and [b["callback_data"] for b in kb[1]] == [
+    assert len(kb) == 3 and [b["callback_data"] for b in kb[1]] == [
         "sord:st:77:shipping", "sord:st:77:done", "sord:st:77:cancelled"]
+    # Третий ряд — счёт файлом (services/crm_invoice).
+    assert [b["callback_data"] for b in kb[2]] == ["sord:inv:77:"]
     assert len(sales_desk.markup(1, 2, "handoff", 77)["inline_keyboard"]) == 1
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     h = open(os.path.join(root, "bot", "handlers", "sales_desk.py"), encoding="utf-8").read()
