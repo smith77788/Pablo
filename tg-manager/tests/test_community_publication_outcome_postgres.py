@@ -316,3 +316,59 @@ async def test_deleted_material_cannot_confirm_a_saved_receipt(monkeypatch, migr
         assert resubmission["status"] == "partial"
         assert await pool.fetchval("SELECT 1 FROM cb_listings WHERE id=$1", oid) is None
         assert calls == [("sendMessage", -741)] and progress == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("did_commit", [False, True])
+async def test_receipt_ack_lost_does_not_confirm_or_clear_claim(monkeypatch, migrated_local_dsn, did_commit):
+    from services import community_builder as cb
+
+    async def noop(*_args):
+        return None
+
+    async def thread(*_args):
+        return True, 73
+
+    monkeypatch.setattr(cb, "_publish_thread", thread)
+    calls, progress = [], []
+    async with asyncpg.create_pool(migrated_local_dsn, min_size=1, max_size=4) as pool:
+        owner = 987150 + int(did_commit)
+        cid = await pool.fetchval(
+            "INSERT INTO cb_communities(owner_id,tg_chat_id) VALUES($1,$2) RETURNING id",
+            owner, -751)
+        oid = await _new_material(pool, "listing", cid, "Synthetic listing", "approved", None)
+
+        class LostAck:
+            def __getattr__(self, name):
+                return getattr(pool, name)
+
+            async def execute(self, query, *args):
+                if query == "UPDATE cb_listings SET tg_message_id=$2 WHERE id=$1 AND community_id=$3":
+                    if did_commit:
+                        assert await pool.execute(query, *args) == "UPDATE 1"
+                    raise asyncpg.ConnectionDoesNotExistError("synthetic receipt acknowledgement lost")
+                return await pool.execute(query, *args)
+
+        class Transport:
+            async def call(self, method, **kwargs):
+                calls.append((method, kwargs["chat_id"]))
+                return {"message_id": 711}
+
+        async def count_progress(n):
+            progress.append(n)
+
+        params = {"target": "listing", "id": oid, "community_id": cid}
+        qid = await pool.fetchval(
+            """INSERT INTO operation_queue(owner_id,op_type,status,params)
+               VALUES ($1,'community_publish','pending',$2::jsonb) RETURNING id""",
+            owner, json.dumps(params))
+        hooks = cb.Hooks(is_cancelled=noop, progress=count_progress, declare_total=noop, pause=noop)
+        result = await cb.run_publish(LostAck(), Transport(), owner_id=owner, params=params, hooks=hooks, op_id=qid)
+        assert result["status"] == "partial" and result["ok"] == 0
+        assert result["community_publication_unconfirmed"] is True
+        assert "message_id" not in result and progress == [] and len(calls) == 1
+        row = await pool.fetchrow("SELECT status, tg_message_id FROM cb_listings WHERE id=$1", oid)
+        assert row["status"] != "approved"
+        assert row["tg_message_id"] == (711 if did_commit else None)
+        await cb.run_publish(LostAck(), Transport(), owner_id=owner, params=params, hooks=hooks, op_id=qid)
+        assert len(calls) == 1 and not progress

@@ -1163,7 +1163,14 @@ async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str
         "cb_events": "UPDATE cb_events SET tg_message_id=$2 WHERE id=$1 AND community_id=$3",
         "cb_kb_articles": "UPDATE cb_kb_articles SET tg_message_id=$2 WHERE id=$1 AND community_id=$3",
     }[table]
-    saved = await pool.execute(receipt_sql, obj_id, mid, community_id)
+    try:
+        saved = await pool.execute(receipt_sql, obj_id, mid, community_id)
+    except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError):
+        # Telegram returned an ID but the write could have committed before
+        # losing the acknowledgement. Do not clear the claim or resend.
+        return {"status": "partial", "ok": 0,
+                "community_publication_unconfirmed": True,
+                "summary": "Telegram вернул номер сообщения, но сохранение подтверждения не проверено"}
     if saved != "UPDATE 1":
         # The provider accepted the send, but the material (e.g. deleted
         # during the request) did not persist that receipt. Never replay it.
