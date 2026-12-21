@@ -15,8 +15,13 @@ try {
     'from services.miniapp_lazy import build_dir; import sys; build_dir("mini_app", sys.argv[1])',output]);
   browser = await (await chromiumOf()).launch(LAUNCH);
   for (const width of [320,390]) {
-    for (const mode of ['save','conflict','conflict-focus-moved','refused','wrong-receipt','retired','audience']) {
-      const audience = mode === 'audience';
+    for (const mode of ['save','conflict','conflict-focus-moved','refused','wrong-receipt','retired','audience','audience-stale-write','focus-stale-write']) {
+      const staleWrite = mode.endsWith('-stale-write');
+      if (process.env.LAYOUT_MODE && process.env.LAYOUT_MODE !== mode) continue;
+      const recovering = mode.startsWith('audience-recover-');
+      const audience = mode.startsWith('audience');
+      const audFocus = mode.startsWith('audience-focus-') || (audience && staleWrite);
+      const focusWrite = mode.startsWith('focus-');
       const activeRoute = audience ? '/api/miniapp/module-layout/audience_segments' : routePath;
       const defaultBlocks = audience ? ['aud_overview','aud_segments','aud_insights'] : defs;
       let saved = {revision:0,blocks:[...defaultBlocks]}, reads = 0, writes = [], otherWrites = [];
@@ -27,6 +32,7 @@ try {
       const errors = [];
       page.on('pageerror', e => errors.push(e.message));
       await page.addInitScript(() => {
+        if (window !== window.top) return;
         const noop = () => {};
         window.__lzNoIdle = true;
         const wa = {initData:'fixture-layout',initDataUnsafe:{user:{id:1}},colorScheme:'dark',
@@ -44,14 +50,29 @@ try {
         if (p === activeRoute) {
           if (req.method() === 'GET') {
             reads++;
+            if (recovering && reads === 1) {
+              await gate;
+              return r.fulfill({json:{revision:1,blocks:['aud_guide']}});
+            }
+            if (recovering && reads === 2) {
+              const token = mode === 'audience-recover-proof' ? 'fixture-next-token' : 'fixture-token';
+              assert.equal(req.headers().authorization, 'Bearer ' + token);
+              return r.fulfill({json:{revision:2,blocks:['aud_insights','aud_overview']}});
+            }
+            if (staleWrite && reads > 1) {
+              assert.equal(req.headers().authorization,'Bearer fixture-next-token');
+              return r.fulfill({json:{revision:2,blocks:[defaultBlocks.at(-1)]}});
+            }
             if (mode === 'conflict-focus-moved' && reads > 1) await gate;
             return r.fulfill({json:saved});
           }
           assert.equal(req.method(),'PUT');
           const body = req.postDataJSON();
           writes.push(body);
+          if (audFocus) await gate;
           if (mode.startsWith('conflict')) return r.fulfill({status:409,json:{error:'Раскладка изменилась'}});
-          if (mode === 'refused') return r.fulfill({status:403,json:{error:'Доступ закрыт',need_pin:true}});
+          if (focusWrite) await gate;
+          if (mode === 'refused' || mode === 'focus-refused') return r.fulfill({status:403,json:{error:'Доступ закрыт',need_pin:true}});
           if (mode === 'wrong-receipt') return r.fulfill({json:{revision:1,blocks:['top']}});
           assert.equal(body.revision,saved.revision);
           saved = {revision:saved.revision+1,blocks:body.blocks ?? [...defaultBlocks]};
@@ -73,6 +94,9 @@ try {
         return r.fulfill({path:asset,contentType:({'.html':'text/html','.js':'application/javascript','.css':'text/css'})[path.extname(asset)]});
       });
       await page.goto('http://layout.invalid/miniapp/');
+      // The fixture invokes screen entry functions directly, unlike a boot-gated
+      // entry. Wait for the mocked session before capturing the editor scope.
+      await page.waitForFunction(() => window.__appBooted === true);
       const edit = page.getByRole('button',{name:'Настроить страницу',exact:true});
       const editor = page.locator('#udLayoutEditor');
       const analytics = page.locator('#udTabs').getByRole('button',{name:/Аналитика/});
@@ -86,6 +110,34 @@ try {
       const shown = () => page.locator('#udLayoutBlocks>[data-layout-block]:not([hidden])')
         .evaluateAll(els => els.map(x => x.dataset.layoutBlock));
       const removeOverview = () => editor.getByRole('button',{name:'Убрать: Сводка',exact:true}).click();
+      async function recoverStaleWrite(root, status, visible, editButton) {
+        await page.evaluate(() => {
+          Telegram.WebApp.initData = 'fixture-next-proof';
+          TK = 'fixture-next-token';
+          _editorAuth();
+        });
+        releaseRead();
+        const recover = root.getByRole('button',{name:'Проверить сохранённое',exact:true});
+        await recover.waitFor({timeout:2600});
+        assert.equal(await root.getByRole('button',{name:'Сохранить',exact:true}).count(),0);
+        assert.doesNotMatch(await status.textContent(),/Раскладка сохранена/);
+        assert.deepEqual(await visible(),defaultBlocks,'old draft must not remain displayed');
+        assert.equal(reads,1,'no implicit readback');
+        assert.equal(writes.length,1,'admitted write must not be replayed');
+        const retired = await recover.elementHandle();
+        await recover.click();
+        await editButton.and(page.locator("button:enabled")).waitFor();
+        assert.deepEqual(await visible(),[defaultBlocks.at(-1)]);
+        assert.equal(await status.count(),1);
+        assert.equal(await retired.evaluate(button => button.isConnected),false);
+        await retired.evaluate(button => button.click());
+        assert.equal(reads,2);
+        assert.equal(writes.length,1);
+        assert.deepEqual(otherWrites,[]);
+        assert.deepEqual(errors,[]);
+        await page.close();
+        console.log('OK',width,mode);
+      }
       if (audience) {
         const shell = page.locator('#s-audience-analytics');
         const editAudience = shell.getByRole('button',{name:'Настроить страницу',exact:true});
@@ -93,6 +145,40 @@ try {
         const visible = () => blockList.locator('[data-layout-block]:not([hidden])')
           .evaluateAll(els => els.map(x => x.dataset.layoutBlock));
         await page.evaluate(() => { void window.openAudienceAnalytics(); });
+        if (recovering) {
+          const status = shell.getByRole('status');
+          await status.getByText('Читаем сохранённую раскладку…',{exact:true}).waitFor();
+          await page.waitForFunction(() => document.querySelector('#aa-total')?.textContent === '18');
+          await page.evaluate(change => {
+            if (change === 'audience-recover-back') {
+              push('s-dna');
+              back();
+            } else {
+              Telegram.WebApp.initData = 'fixture-next-proof';
+              TK = 'fixture-next-token';
+              _editorAuth();
+            }
+          }, mode);
+          releaseRead();
+          const recover = shell.getByRole('button',{name:'Проверить сохранённое',exact:true});
+          await recover.waitFor({timeout:2600});
+          assert.deepEqual(await visible(),defaultBlocks,'old layout must not be applied');
+          assert.equal(reads,1,'never re-read without owner action');
+          assert.equal(writes.length,0);
+          const retired = await recover.elementHandle();
+          await recover.click();
+          await editAudience.click();
+          await retired.evaluate(button => button.click());
+          assert.ok(await shell.getByRole('button',{name:'Сохранить',exact:true}).isVisible());
+          assert.deepEqual(await visible(),['aud_insights','aud_overview']);
+          assert.equal(reads,2);
+          assert.deepEqual(writes,[]);
+          assert.deepEqual(otherWrites,[]);
+          assert.deepEqual(errors,[]);
+          await page.close();
+          console.log('OK',width,mode);
+          continue;
+        }
         await editAudience.click();
         await page.waitForFunction(() => document.querySelector('#aa-total').textContent === '18');
         assert.equal(await blockList.locator('#audHeatmap').count(),0);
@@ -104,9 +190,30 @@ try {
         const chosen = ['aud_overview','aud_guide','aud_insights'];
         assert.deepEqual(await visible(),chosen);
         assert.equal(writes.length,0);
-        await shell.getByRole('button',{name:'Сохранить',exact:true}).click();
-        await shell.getByRole('status').getByText('Раскладка сохранена',{exact:true}).waitFor();
+        const save = shell.getByRole('button',{name:'Сохранить',exact:true});
+        const status = shell.getByRole('status');
+        if (audFocus) {
+          await save.focus();
+          await save.press('Enter');
+          await status.getByText('Сохраняем раскладку…',{exact:true}).waitFor();
+          if (staleWrite) {
+            await recoverStaleWrite(shell,status,visible,editAudience);
+            continue;
+          }
+          const wasAnchored = await status.evaluate(el => document.activeElement === el);
+          const other = shell.getByRole("tab").first();
+          if (mode === 'audience-focus-moved') await other.focus();
+          releaseRead();
+          await status.getByText('Раскладка сохранена',{exact:true}).waitFor();
+          const focus = mode === 'audience-focus-moved' ? other : editAudience;
+          assert.equal(await focus.evaluate(el => document.activeElement === el),true,'audience save stole focus');
+          assert.ok(wasAnchored,'audience save lost focus while pending');
+        } else {
+          await save.click();
+          await status.getByText('Раскладка сохранена',{exact:true}).waitFor();
+        }
         await page.reload();
+        await page.waitForFunction(() => window.__appBooted === true);
         await page.evaluate(() => { void window.openAudienceAnalytics(); });
         await editAudience.click();
         assert.deepEqual(await visible(),chosen);
@@ -138,7 +245,30 @@ try {
       const layout = ['pulse','trends','top','seo','geo','coverage','activity'];
       assert.deepEqual(await shown(),layout);
       assert.equal(writes.length,0,'preview cannot write');
-      if (mode === 'retired') {
+      if (focusWrite) {
+        const reset = mode === 'focus-reset';
+        const button = editor.getByRole('button',{name:reset ? 'Сбросить' : 'Сохранить',exact:true});
+        const status = editor.getByRole('status');
+        await button.focus();
+        await button.press('Enter');
+        await status.getByText('Сохраняем раскладку…',{exact:true}).waitFor();
+        if (staleWrite) {
+          await recoverStaleWrite(editor,status,shown,edit);
+          continue;
+        }
+        const wasAnchored = await status.evaluate(el => document.activeElement === el);
+        if (mode === 'focus-moved') await analytics.focus();
+        releaseRead();
+        const refused = mode === 'focus-refused';
+        await status.getByText(refused ? /Сохранение не подтверждено/ :
+          reset ? 'Исходная раскладка восстановлена' : 'Раскладка сохранена').waitFor();
+        const end = mode === 'focus-moved' ? analytics :
+          refused ? editor.getByRole('button',{name:'Проверить сохранённое'}) : edit;
+        assert.equal(await end.evaluate(el => document.activeElement === el),true,'write receipt focus target');
+        assert.ok(wasAnchored,'pending write must keep its keyboard focus in the editor');
+        assert.deepEqual(writes,[{revision:0,blocks:reset ? null : layout}]);
+        assert.deepEqual(await shown(),reset ? defs : layout);
+      } else if (mode === 'retired') {
         const old = await editor.getByRole('button',{name:'Сохранить',exact:true}).elementHandle();
         await page.locator('#udTabs').getByRole('button',{name:/Инфраструктура/}).click();
         await old.evaluate(b => b.click());
@@ -170,6 +300,7 @@ try {
           await editor.getByRole('status').getByText('Раскладка сохранена',{exact:true}).waitFor();
           assert.deepEqual(writes,[{revision:0,blocks:layout}]);
           await page.reload();
+          await page.waitForFunction(() => window.__appBooted === true);
           await open();
           assert.deepEqual(await shown(),layout);
           await editor.getByRole('button',{name:'Сбросить',exact:true}).click();
