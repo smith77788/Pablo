@@ -56,8 +56,8 @@ _CTRL = re.compile(r"[\x00-\x1f\x7f]")
 
 
 def enabled() -> bool:
-    from config import env_text
-    return env_text("CLIENT_PROFILE_ENABLED", "").strip().lower() in ("1", "true", "yes", "on")
+    from services import platform_switches
+    return platform_switches.on("CLIENT_PROFILE_ENABLED")
 
 
 def is_command(text: str) -> bool:

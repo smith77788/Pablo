@@ -1542,6 +1542,7 @@ POST /api/miniapp/sales/persona/{pid}/product
 POST /api/miniapp/sales/persona/{pid}/promo
 POST /api/miniapp/sales/persona/{pid}/test
 POST /api/miniapp/sales/persona/{pid}/unassign
+POST /api/miniapp/sales/platform-switch
 POST /api/miniapp/schedule/{sch_id}/cancel
 POST /api/miniapp/self_promo/template
 POST /api/miniapp/self_promo/{tpl_id}/launch

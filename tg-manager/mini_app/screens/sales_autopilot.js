@@ -84,6 +84,14 @@ function _autopilotRender(d) {
     esc(s.hint) + (s.note ? `<div style="color:var(--orange,#c80);margin-top:2px">${esc(s.note)}</div>` : ''),
     `<button type="button" class="toggle ${s.on ? 'on' : 'off'}" role="switch" aria-checked="${!!s.on}" aria-label="${esc(s.title)}"` +
     `${d.has_persona ? '' : ' disabled'} onclick="apSet('${escJs(s.key)}',this)"></button>`)).join('') + '</div>';
+  // Администратору платформы — общие рубильники: без них функции выше не пишут
+  // клиентам ни у кого. Раньше включались только на сервере.
+  if ((d.platform || []).length) {
+    h += '<div class="sec" style="padding-top:6px">🛡 Для всей платформы</div><div class="lst" style="margin:0 12px 6px">' +
+      d.platform.map(p => row('🛡', 'var(--bg-yellow-16)', esc(p.title), esc(p.hint),
+        `<button type="button" class="toggle ${p.on ? 'on' : 'off'}" role="switch" aria-checked="${!!p.on}" aria-label="${esc(p.title)}" ` +
+        `onclick="apPlatform('${escJs(p.key)}',this)"></button>`)).join('') + '</div>';
+  }
   parts.auto = h;
 
   // Адрес представителя.
@@ -270,4 +278,22 @@ function apInline(i) {
   }
   const bot = window._botUsername ? '@' + window._botUsername : '@бот';
   copyToClipboard(bot + ' ' + (x.q || ''), 'Скопировано — вставьте в чат');
+}
+
+// Общий рубильник: включение пишет реальным клиентам всех владельцев, поэтому
+// сначала вопрос; выключение — сразу.
+async function apPlatform(key, el) {
+  if (el.disabled) return;
+  const p = ((window._apData || {}).platform || []).find(x => x.key === key);
+  const on = !el.classList.contains('on');
+  if (on && !(await askConfirm(`Включить «${p ? p.title : key}» для всей платформы? ${p ? p.hint : ''} Это увидят реальные клиенты.`))) return;
+  el.disabled = true;
+  try {
+    const r = await api('/api/miniapp/sales/platform-switch', { method: 'POST', body: JSON.stringify({ key: key, on: on }) });
+    toast(on ? '✅ Включено для всех' : 'Выключено для всех');
+    _autopilotRender(Object.assign({}, window._apData || {}, await api('/api/miniapp/sales/autopilot'), r));
+  } catch (e) {
+    el.disabled = false;
+    toast('⚠️ ' + errRu(e, 'Не сохранилось, попробуйте ещё раз'));
+  }
 }

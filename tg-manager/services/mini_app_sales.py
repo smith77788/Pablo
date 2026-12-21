@@ -24,9 +24,16 @@ def setup_routes(app: web.Application, pool) -> None:
     from services import bot_sales_persona as _bsp
     from services import provider_marketplace as _mp
     from services.mini_app_api import (
-        _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit, _list_offset,
+        _INTERNAL_ERROR, _err, _get_uid, _is_admin, _json_resp, _list_limit, _list_offset,
         int_field, log,
     )
+
+    def _with_platform(uid, out):
+        """Администратору платформы — ещё и общие рубильники (больше нигде их нет)."""
+        if out is not None and _is_admin(uid):
+            from services import platform_switches
+            out["platform"] = platform_switches.view()
+        return out
 
     async def _sp_owned(uid, pid):
         p = await _bsp.get_persona(pool, pid)
@@ -512,7 +519,7 @@ def setup_routes(app: web.Application, pool) -> None:
         if not uid:
             return _err("Unauthorized", 401)
         from services import sales_autopilot
-        return _json_resp(await sales_autopilot.state(pool, uid))
+        return _json_resp(_with_platform(uid, await sales_autopilot.state(pool, uid)))
 
     async def autopilot_set(request):
         uid = _get_uid(request)
@@ -524,8 +531,26 @@ def setup_routes(app: web.Application, pool) -> None:
         except Exception:
             return _err("Неверный запрос", 400)
         try:
-            return _json_resp(await sales_autopilot.set_switch(
-                pool, uid, str((d or {}).get("key") or ""), bool((d or {}).get("on"))))
+            return _json_resp(_with_platform(uid, await sales_autopilot.set_switch(
+                pool, uid, str((d or {}).get("key") or ""), bool((d or {}).get("on")))))
+        except ValueError as e:
+            return _err(str(e), 400)
+
+    async def platform_switch(request):
+        """Общий рубильник функции, которая пишет клиентам. Только админ платформы."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        if not _is_admin(uid):
+            return _err("Только для администратора платформы", 403)
+        from services import platform_switches
+        try:
+            d = await request.json()
+        except Exception:
+            return _err("Неверный запрос", 400)
+        try:
+            return _json_resp({"platform": await platform_switches.set_switch(
+                pool, str((d or {}).get("key") or ""), bool((d or {}).get("on")), uid)})
         except ValueError as e:
             return _err(str(e), 400)
 
@@ -569,6 +594,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/sales/agent-address/{aid}/pause", agent_pause)
     app.router.add_get("/api/miniapp/sales/autopilot", autopilot_get)
     app.router.add_post("/api/miniapp/sales/autopilot", autopilot_set)
+    app.router.add_post("/api/miniapp/sales/platform-switch", platform_switch)
     app.router.add_get("/api/miniapp/sales/personas", sp_list)
     app.router.add_post("/api/miniapp/sales/persona", sp_create)
     app.router.add_get("/api/miniapp/sales/persona/{pid}", sp_detail)
