@@ -849,7 +849,9 @@ async def _defer_no_executor(pool, owner_id: int, op_id: int, resources: list[di
                    AND backup_acc_id IS NOT DISTINCT FROM $11
                    AND last_error IS NOT DISTINCT FROM $12
                    AND EXISTS (SELECT 1 FROM operation_queue
-                                WHERE id = $13 AND owner_id = $4 AND status = 'running')""",
+                                WHERE id = $13 AND owner_id = $4 AND status = 'running'
+                                  AND pause_requested IS NOT TRUE
+                                  AND requires_approval IS NOT TRUE)""",
             r["id"], float(delay), ("Некем публиковать: " + reason)[:300], owner_id,
             r["next_post_at"], r["updated_at"], r["kind"], r["status"], r["tg_id"],
             r["creator_acc_id"], r["backup_acc_id"], r["last_error"], op_id)
@@ -923,10 +925,30 @@ async def exec_tend(pool, bot, op_id: int, owner_id: int, params: dict) -> dict:
                 # пустую операцию отлёжки, пока аккаунт занят. Сдвигаем срок на
                 # 20–40 минут вперёд — следующий такт подхватит их, когда
                 # аккаунт освободится; это НЕ снимает слот и ничего не публикует.
+                snapshot = tuple([r[field] for r in items] for field in (
+                    "id", "next_post_at", "updated_at", "kind", "status", "tg_id",
+                    "creator_acc_id", "backup_acc_id",
+                ))
                 await pool.execute(
-                    "UPDATE farm_resources SET next_post_at = now() + make_interval(secs => $2) "
-                    "WHERE id = ANY($1::bigint[]) AND next_post_at <= now()",
-                    [int(r["id"]) for r in items], float(rng.randint(1200, 2400)))
+                    """UPDATE farm_resources AS r
+                          SET next_post_at = now() + make_interval(secs => $1)
+                         FROM unnest($4::bigint[], $5::timestamptz[], $6::timestamptz[],
+                                     $7::text[], $8::text[], $9::bigint[], $10::bigint[],
+                                     $11::bigint[])
+                              AS seen(id, slot, version, kind, status, target, creator, backup)
+                        WHERE r.id = seen.id AND r.owner_id = $2
+                          AND r.next_post_at <= now() AND r.next_post_at = seen.slot
+                          AND r.updated_at = seen.version AND r.kind = seen.kind
+                          AND r.status = seen.status AND r.tg_id = seen.target
+                          AND r.creator_acc_id IS NOT DISTINCT FROM seen.creator
+                          AND r.backup_acc_id IS NOT DISTINCT FROM seen.backup
+                          AND EXISTS (SELECT 1 FROM operation_queue q
+                                       WHERE q.id = $3 AND q.owner_id = $2
+                                         AND q.op_type = 'farm_tend' AND q.status = 'running'
+                                         AND q.pause_requested IS NOT TRUE
+                                         AND q.requires_approval IS NOT TRUE)""",
+                    float(rng.randint(1200, 2400)), owner_id, op_id, *snapshot,
+                )
                 return
             try:
                 for r in items:

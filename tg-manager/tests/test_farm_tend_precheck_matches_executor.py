@@ -196,6 +196,10 @@ async def test_lease_denied_post_is_pushed_forward_not_left_overdue(local_dsn, m
     owner = _owner()
     async with asyncpg.create_pool(local_dsn, min_size=1, max_size=3) as pool:
         rid = await _add(pool, owner, profile_id=None)
+        op_id = await pool.fetchval(
+            "INSERT INTO operation_queue(owner_id, op_type, status, params) "
+            "VALUES($1, 'farm_tend', 'running', '{}') RETURNING id", owner,
+        )
         await pool.execute(
             "UPDATE farm_resources SET next_post_at=now()-interval '1 minute', "
             "alive_checked_at=now() WHERE id=$1", rid)
@@ -214,7 +218,7 @@ async def test_lease_denied_post_is_pushed_forward_not_left_overdue(local_dsn, m
 
             monkeypatch.setattr(ops.tg, "check_alive", deny)
 
-            result = await ops.exec_tend(pool, None, 11, owner, {})
+            result = await ops.exec_tend(pool, None, op_id, owner, {})
             assert result["tend_blockers"]["lease_denied"] >= 1
             nxt = await pool.fetchval(
                 "SELECT next_post_at > now() FROM farm_resources WHERE id=$1", rid)
@@ -222,6 +226,7 @@ async def test_lease_denied_post_is_pushed_forward_not_left_overdue(local_dsn, m
             assert await runner._has_tend_work(pool, owner) is False
         finally:
             await pool.execute("DELETE FROM farm_resources WHERE id=$1", rid)
+            await pool.execute("DELETE FROM operation_queue WHERE id=$1", op_id)
 
 
 # ── 3. Пре-чек не разойдётся с исполнителем ───────────────────────────────────

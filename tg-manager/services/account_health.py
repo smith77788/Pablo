@@ -290,8 +290,9 @@ async def load_from_db(
         success_rate = (row["ops_ok"] or 0) / max(total, 1)
         is_spamblock = row["acc_status"] in ("spamblock", "cooldown")
 
+        trust = float(row["trust_score"]) if row["trust_score"] is not None else 1.0
         score = compute_health_score(
-            trust_score=float(row["trust_score"] or 1.0),
+            trust_score=trust,
             flood_count_7d=row["floods_7d"] or 0,
             spamblock=is_spamblock,
             success_rate=success_rate,
@@ -306,7 +307,7 @@ async def load_from_db(
             warmup = estimate_warmup_state(
                 row["days_active"] or 0,
                 total,
-                float(row["trust_score"] or 1.0),
+                trust,
             )
 
         health = get_health(acc_id)

@@ -1542,6 +1542,7 @@ POST /api/miniapp/resource_feed/translate
 POST /api/miniapp/restrictions/remove_dead
 POST /api/miniapp/sales/agent-address
 POST /api/miniapp/sales/agent-address/{aid}/pause
+POST /api/miniapp/sales/agent-hosts
 POST /api/miniapp/sales/ai-journal/{rid}/rate
 POST /api/miniapp/sales/autopilot
 POST /api/miniapp/sales/persona
@@ -1559,6 +1560,7 @@ POST /api/miniapp/sales/persona/{pid}/product
 POST /api/miniapp/sales/persona/{pid}/promo
 POST /api/miniapp/sales/persona/{pid}/test
 POST /api/miniapp/sales/persona/{pid}/unassign
+POST /api/miniapp/sales/platform-switch
 POST /api/miniapp/schedule/{sch_id}/cancel
 POST /api/miniapp/self_promo/template
 POST /api/miniapp/self_promo/{tpl_id}/launch

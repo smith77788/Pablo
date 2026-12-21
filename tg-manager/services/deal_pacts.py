@@ -56,6 +56,12 @@ _AGREE = re.compile(
     r"годится|устраивает)(?![\w-])", re.I)
 _NEGATE = re.compile(r"(не\s+(?:возьму|беру|буду|надо|нужно|подходит|устраивает|согласен)|"
                      r"передумал|отмен|не\s+получится)", re.I)
+# Не сделка, даже со словом согласия: в окне разговора звучит отказ, сожаление
+# или условное «если бы». 21.12.2026: «Даже если бы и хотел за 70, не
+# получилось бы» → «Жаль, но ок» → «Согласен» стало «Похоже, договорились: 70».
+_NOT_A_DEAL = re.compile(r"(?<![\w-])(?:жаль|увы|к\s+сожалению|никак|если\s+бы|"
+                         r"не\s+получ\w*|не\s+выйдет|не\s+вышло|не\s+сможем|не\s+могу)(?![\w-])",
+                         re.I)
 _QTY = re.compile(r"(?<![\d.,])(\d{1,5})\s*(шт\w*|штук\w*|ед\.?|кг|л\b|пач\w*|упак\w*|короб\w*|"
                   r"пар\w*|комплект\w*|порц\w*|бутыл\w*|мешк\w*|ящик\w*)", re.I)
 _QTY_X = re.compile(r"(?:x|х|×)\s*(\d{1,4})\b|\b(\d{1,4})\s*(?:x|х|×)(?=\s|$)", re.I)
@@ -183,6 +189,8 @@ def detect(msgs: list[dict], today: date) -> list[dict]:
             continue
         merged: dict = {}
         context = own[max(0, i - _LOOKBACK):i + 1]
+        if any(_NOT_A_DEAL.search(p["text"]) for p in context):
+            continue
         for prev in context:                    # позднее перекрывает раннее
             merged.update(terms(prev["text"], today))
         if merged.get("qty") and merged.get("unit_cents"):
@@ -286,9 +294,9 @@ def client_markup(token: str) -> dict:
 
 
 def send_enabled() -> bool:
-    """Рубильник отправки клиенту: по умолчанию выключен."""
-    from config import env_text
-    return env_text("DEAL_PACT_SEND_ENABLED", "").strip().lower() in ("1", "true", "yes", "on")
+    """Рубильник отправки клиенту: по умолчанию выключен; включает админ в мини-аппе."""
+    from services import platform_switches
+    return platform_switches.on("DEAL_PACT_SEND_ENABLED")
 
 
 # ── База ─────────────────────────────────────────────────────────────────────

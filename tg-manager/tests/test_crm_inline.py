@@ -144,6 +144,7 @@ def test_client_yes_makes_agreed_pact_and_promises(monkeypatch):
     res = asyncio.run(ci.on_press(pool, "t", True, {"id": 5, "first_name": "Андрей"}))
     assert made == [1] and "Подтвердил: Андрей" in res["text"] and res["owner_id"] == 9
     assert pool.inserted[-1] == "inline:t"
+    assert res["contact_id"] == "00000000-0000-0000-0000-000000000001"
 
 
 def test_wired_into_inline_mode_and_start_links():
@@ -213,3 +214,13 @@ def test_miniapp_chat_block_inserts_query_and_never_sends():
     assert "parts.chat = _apChat(d)" in js
     assert "switchInlineQuery(x.q || '', ['users', 'groups', 'supergroups'])" in js
     assert "sendData" not in js
+
+
+def test_every_exit_leads_into_the_mini_app():
+    ic = _read("bot", "handlers", "inline_crm.py")
+    assert 'reply_markup=_exit_kb(res.get("contact_id"))' in ic
+    assert '"obj:crm.today"' in ic and 'f"obj:contacts.{contact_id}"' in ic
+    sc = _read("bot", "handlers", "share_cards.py")
+    assert "#obj:crm.today" in sc and "_crm_app_button()" in sc
+    fm = _read("mini_app", "screens", "find_mine.js")
+    assert "crm:        id => (id === 'today' ? openAutopilot() : openCrmClient(id))" in fm
