@@ -9,4 +9,4 @@ ALTER TABLE bot_sales_kb_candidates
     DROP CONSTRAINT IF EXISTS bot_sales_kb_candidates_source_check;
 ALTER TABLE bot_sales_kb_candidates
     ADD CONSTRAINT bot_sales_kb_candidates_source_check
-    CHECK (source IN ('staff', 'gap', 'import', 'site', 'rival'));
+    CHECK (source IN ('staff', 'gap', 'import', 'quality', 'site', 'rival'));

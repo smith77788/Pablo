@@ -96,7 +96,9 @@ async def cb_order_status(call: CallbackQuery, callback_data: SalesOrderCb,
         # Заказ закрыт: ряд статусов больше не нужен, «В сделку» оставляем.
         try:
             kb = call.message.reply_markup
-            rows = (kb.inline_keyboard[:1] if kb else [])
+            rows = ([r for i, r in enumerate(kb.inline_keyboard)
+                     if i == 0 or any((b.callback_data or "").startswith("sord:inv") for b in r)]
+                    if kb else [])
             from aiogram.types import InlineKeyboardMarkup
             await call.message.edit_reply_markup(
                 reply_markup=InlineKeyboardMarkup(inline_keyboard=rows) if rows else None)

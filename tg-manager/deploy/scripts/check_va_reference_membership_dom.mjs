@@ -8,7 +8,7 @@ try {
     const p = await browser.newPage({viewport: {width, height: 800}, isMobile: true, hasTouch: true});
     const errors = [];
     p.on('pageerror', error => errors.push(error.message));
-    await p.setContent('<meta name="viewport" content="width=device-width,initial-scale=1"><main id="s-va-ch-body"></main>');
+    await p.setContent('<meta name="viewport" content="width=device-width,initial-scale=1"><section id="s-va-ch" class="screen show"><main id="s-va-ch-body"></main></section>');
     await p.addScriptTag({path:'mini_app/screens/va_workspace.js'});
     await p.addScriptTag({path:'mini_app/screens/va_admin.js'});
     await p.evaluate(() => {
@@ -45,6 +45,42 @@ try {
     assert.doesNotMatch(await p.locator('#s-va-ch-body').innerText(), /SyntheticInvite|не подтвердил вступление/);
     assert.deepEqual(errors, []);
     assert.equal(await p.evaluate(() => calls.length), 2);
+    for (const mode of ['new-visit','new-proof','new-render','detached','hidden-tab','cancel','current']) {
+      const result = await p.evaluate(async mode => {
+        const screen = document.getElementById('s-va-ch');
+        const root = document.getElementById('s-va-ch-body');
+        screen.classList.add('show');
+        _vaTab = 'knowledge';
+        const render = data => '<div id="vaPanel-knowledge">' + _vaRefsHtml(data.references) + '</div>';
+        _vaChannelHtml = render;
+        _vaRenderForm(root, 'channel:501', render({references:[fixture]}));
+        window.fixtureScope = {};
+        window._editorAuth = () => window.fixtureScope;
+        window.STACK_REV = 1;
+        const oldScope = window.fixtureScope;
+        const dispatched = [];
+        window.api = async (path, opts) => {
+          dispatched.push([path, opts.method, opts.noAuthReplay === true,
+            opts.editorScope === oldScope, opts.editorActive?.() === true]);
+          return {references:[fixture]};
+        };
+        let confirm;
+        window.askConfirm = () => new Promise(resolve=>{confirm=resolve;});
+        root.querySelector('[aria-label="Убрать образец"]').click();
+        if (typeof confirm !== 'function') throw Error('no confirmation');
+        if (mode === 'new-visit') window.STACK_REV++;
+        if (mode === 'new-proof') window.fixtureScope = {};
+        if (mode === 'new-render') _vaRenderForm(root,'channel:501',render({references:[fixture]}));
+        if (mode === 'detached') screen.remove();
+        if (mode === 'hidden-tab') vaSelectTab('overview');
+        confirm(mode !== 'cancel');
+        await new Promise(resolve=>requestAnimationFrame(resolve));
+        if (mode === 'detached') document.body.append(screen);
+        return dispatched;
+      }, mode);
+      assert.deepEqual(result, mode === 'current'
+        ? [['/api/miniapp/va/references/9','DELETE',true,true,true]] : []);
+    }
     console.log('OK', width);
     await p.close();
   }

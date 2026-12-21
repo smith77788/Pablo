@@ -20,6 +20,10 @@ def fixture_row(op_id, result, op_type="farm_tend", status="done"):
 
 @pytest.mark.parametrize(("result", "op_type", "status", "expected"), [
     (ZERO, "farm_tend", "done", ZERO_LINES),
+    ({**ZERO, "bot_checks": 1}, "farm_tend", "done",
+     ["Выполнено действий: 1.", "Проверок ботов: 1."]),
+    ({**ZERO, "bot_checks": True}, "farm_tend", "done", []),
+    ({**ZERO, "bot_checks": -1}, "farm_tend", "done", []),
     ({**ZERO, "posts": 2, "checked": 3, "post_fail": 1}, "farm_tend", "done",
      ["Выполнено действий: 2.", "Проверено ресурсов: 3.", "Публикаций не выполнено: 1."]),
     ({**ZERO, "posts": True}, "farm_tend", "done", []),
@@ -74,7 +78,8 @@ def test_signed_farm_report_reads_real_jsonb_without_exposing_it(monkeypatch):
             try:
                 for status, result in (("done", ZERO), ("done", {**ZERO, "checked": 3, "post_fail": 2,
                                                "tend_blockers": {"lease_denied": 1, "not_for_view": "fixture_private"}}),
-                                       ("done", {"posts": 0}), ("running", ZERO)):
+                                       ("done", {"posts": 0}), ("running", ZERO),
+                                       ("done", {**ZERO, "bot_checks": 1})):
                     ids.append(await pool.fetchval(
                         "INSERT INTO operation_queue(owner_id,op_type,status,result) "
                         "VALUES($1,'farm_tend',$2,$3::jsonb) RETURNING id",
@@ -98,6 +103,7 @@ def test_signed_farm_report_reads_real_jsonb_without_exposing_it(monkeypatch):
                     assert "Ресурсов без резерва исполнителя: 1." in outcomes[1]["lines"]
                     assert outcomes[2]["lines"] == ["Журнала по целям нет — итог только со слов исполнителя."]
                     assert outcomes[3] is None
+                    assert outcomes[4]["lines"][:2] == ["Выполнено действий: 1.", "Проверок ботов: 1."]
             finally:
                 await pool.execute("DELETE FROM operation_queue WHERE owner_id=$1 AND id=ANY($2::int[])", owner, ids)
 

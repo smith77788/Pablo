@@ -419,15 +419,10 @@ function _spField(f) {
 }
 
 function _spRenderForm(persona, products) {
-  // «Тайная цена» (services/blind_price) вставляется здесь, а не в SP_FORM:
-  // массив уходит в первое открытие мини-аппа, а эта функция — в ленивый кусок.
-  if (!SP_FORM.some(f => f.k === 'blind_price_enabled')) {
-    const at = SP_FORM.findIndex(f => f.k === 'discount_max_percent') + 1;
-    SP_FORM.splice(at || SP_FORM.length, 0, {k: 'blind_price_enabled', type: 'bool',
-      label: 'Тайная цена: клиент может назвать свою цену (минимум — прайс минус макс. скидка)'});
-    SP_FORM.splice(SP_FORM.findIndex(f => f.k === 'blind_price_enabled') + 1, 0, {k: 'blind_price_sealed',
-      type: 'bool', label: 'Честная цена с печатью: цена выбрана заранее, торговаться незачем'});
-  }
+  // «Тайная цена», «Договорённости сам» и профиль клиента — на экране
+  // «Сделки на автопилоте» (screens/sales_autopilot.js), а не в этой форме.
+  // Печать цен вставляется здесь, а не в SP_FORM: массив уходит в первое
+  // открытие мини-аппа, а эта функция — в ленивый кусок.
   if (!SP_FORM.some(f => f.k === 'price_seal')) {
     const at = SP_FORM.findIndex(f => f.k === 'currency') + 1;
     SP_FORM.splice(at || SP_FORM.length, 0, {k: 'price_seal', type: 'bool',
@@ -1207,7 +1202,7 @@ async function spOrdersMore() {
 async function spOrders(pid, keep) {
   if (typeof pid === 'string' && pid.indexOf('set:') === 0) {
     const [, oid, to] = pid.split(':');
-    if (to === 'cancelled' && !confirm('Отменить заказ №' + oid + '? Клиент получит сообщение об отмене.')) return;
+    if (to === 'cancelled' && !await askConfirm('Отменить заказ №' + oid + '? Клиент получит сообщение об отмене.')) return;
     try {
       const r = await api('/api/miniapp/sales/order/' + oid, { method: 'PATCH', body: JSON.stringify({ status: to }) });
       toast(r.customer_notified ? 'Готово, клиент получил сообщение' : 'Статус изменён');
@@ -1873,7 +1868,7 @@ async function spTeam(act, arg) {
     return;
   }
   if (act === 'rm') {
-    if (!confirm('Убрать человека из команды? Он перестанет получать заявки.')) return;
+    if (!await askConfirm('Убрать человека из команды? Он перестанет получать заявки.')) return;
     try {
       await api('/api/miniapp/sales/team/' + arg, { method: 'DELETE' });
       toast('Убран из команды');
