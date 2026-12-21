@@ -849,7 +849,9 @@ async def _defer_no_executor(pool, owner_id: int, op_id: int, resources: list[di
                    AND backup_acc_id IS NOT DISTINCT FROM $11
                    AND last_error IS NOT DISTINCT FROM $12
                    AND EXISTS (SELECT 1 FROM operation_queue
-                                WHERE id = $13 AND owner_id = $4 AND status = 'running')""",
+                                WHERE id = $13 AND owner_id = $4 AND status = 'running'
+                                  AND pause_requested IS NOT TRUE
+                                  AND requires_approval IS NOT TRUE)""",
             r["id"], float(delay), ("Некем публиковать: " + reason)[:300], owner_id,
             r["next_post_at"], r["updated_at"], r["kind"], r["status"], r["tg_id"],
             r["creator_acc_id"], r["backup_acc_id"], r["last_error"], op_id)
