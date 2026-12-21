@@ -3013,17 +3013,21 @@ async def cb_expired_cleanup_cancel(callback: CallbackQuery, callback_data: AccC
 
 
 async def _execute_expired_cleanup(callback, callback_data, pool, kind):
-    receipt = _cleanup_reviews.take(callback_data.acc_id, _cleanup_origin(callback), kind)
+    owner_id = callback.from_user.id
+    origin = _cleanup_origin(callback)
+    receipt = (
+        _cleanup_reviews.take(callback_data.acc_id, origin, kind)
+        if origin is not None and origin[1] == owner_id else None
+    )
     if not receipt:
         await callback.answer("Подтверждение устарело. Откройте проверку заново.", show_alert=True)
         return
     await safe_answer(callback)
-    owner = receipt.origin[1]
     deleted, unknown = 0, 0
     for row in receipt.rows:
         if not _cleanup_reviews.fresh(receipt):
             break
-        if await _probe_expired_cleanup_row(pool, owner, row) != "expired":
+        if await _probe_expired_cleanup_row(pool, owner_id, row) != "expired":
             continue
         try:
             async with pool.acquire() as conn, conn.transaction():
@@ -3031,7 +3035,7 @@ async def _execute_expired_cleanup(callback, callback_data, pool, kind):
                 # A busy row may not postpone this consent past its expiry.
                 admitted = await conn.fetchval(
                     f"SELECT id FROM tg_accounts WHERE {ROW_SCOPE} FOR UPDATE NOWAIT",
-                    *row.scope_args(owner),
+                    *row.scope_args(owner_id),
                 )
                 if not _cleanup_reviews.fresh(receipt):
                     break
@@ -3039,10 +3043,10 @@ async def _execute_expired_cleanup(callback, callback_data, pool, kind):
                     continue
                 actual = await conn.fetchval(
                     f"DELETE FROM tg_accounts WHERE {ROW_SCOPE} RETURNING id",
-                    *row.scope_args(owner),
+                    *row.scope_args(owner_id),
                 )
                 if actual is not None:
-                    await db.record_manual_action(conn, owner, "account_delete", target=str(actual), require_audit=True)
+                    await db.record_manual_action(conn, owner_id, "account_delete", target=str(actual), require_audit=True)
             deleted += int(actual is not None)
         except asyncpg.LockNotAvailableError:
             # PostgreSQL reported lock refusal; the scoped transaction aborted.

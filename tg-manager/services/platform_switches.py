@@ -24,7 +24,14 @@ SWITCHES: dict[str, tuple[str, str, str]] = {
               "Клиенты получают договорённость с кнопками «Верно / Не так»."),
     "profile": ("CLIENT_PROFILE_ENABLED", "Профиль клиента",
                 "Клиентам предлагают сохранить свои данные и самим решать, кому их открыть."),
+    # Магазин «Услуги и поставщики» (services/mp_shop.py): деньги покупателей и поставщиков.
+    "mp_sales": ("MP_SHOP_SALES_ENABLED", "Продажи в магазине услуг",
+                 "Покупатели платят звёздами Telegram, деньги держит площадка до выдачи."),
+    "mp_payouts": ("MP_SHOP_PAYOUTS_ENABLED", "Выплаты поставщикам",
+                   "Поставщики подают заявку на выплату заработанного, а вы её проводите."),
 }
+#: рубильники магазина показываются в его «Модерации», а не в CRM
+SHOP_KEYS = ("mp_sales", "mp_payouts")
 
 _OVERRIDE: dict[str, bool] = {}
 _TRUE = ("1", "true", "yes", "on")
@@ -76,8 +83,10 @@ async def load(pool) -> None:
     _STATE["pool"], _STATE["at"] = pool, time.monotonic()
 
 
-def view() -> list[dict]:
-    return [{"key": k, "title": t, "hint": h, "on": on(env)} for k, (env, t, h) in SWITCHES.items()]
+def view(shop: bool = False) -> list[dict]:
+    """Рубильники одного экрана: CRM (по умолчанию) или магазина услуг."""
+    return [{"key": k, "title": t, "hint": h, "on": on(env)}
+            for k, (env, t, h) in SWITCHES.items() if (k in SHOP_KEYS) == shop]
 
 
 async def set_switch(pool, key: str, value: bool, by_uid: Optional[int] = None) -> list[dict]:
@@ -88,4 +97,4 @@ async def set_switch(pool, key: str, value: bool, by_uid: Optional[int] = None) 
     await db.set_platform_setting(pool, _setting_key(env_name), "on" if value else "off")
     _OVERRIDE[env_name] = bool(value)
     log.warning("platform switch %s → %s (admin %s)", env_name, "on" if value else "off", by_uid)
-    return view()
+    return view(shop=key in SHOP_KEYS)

@@ -79,6 +79,7 @@ def test_group_or_missing_message_cannot_create_an_origin():
 class Callback:
     def __init__(self, origin):
         self.origin = origin
+        self.from_user = SimpleNamespace(id=origin[1])
         self.answers = []
         self.views = []
         self.message = SimpleNamespace(edit_text=self.edit_text)
@@ -153,6 +154,11 @@ async def test_purge_admission_and_row_receipts(monkeypatch):
         assert probed == []
         for origin in ((26, OWNER+1, OWNER+1, 101), (26, OWNER, OWNER, 102), (26, OWNER, OWNER+1, 101)):
             await accounts.cb_purge_expired_confirm(Callback(origin), confirm, pool)
+        different_actor = Callback(c.origin)
+        different_actor.from_user.id = OWNER + 1
+        await accounts.cb_purge_expired_confirm(different_actor, confirm, pool)
+        assert "устарело" in different_actor.answers[-1]
+        assert probed == []
         # A newly eligible candidate was not included in the approved receipt.
         await pool.execute("UPDATE tg_accounts SET acc_status='session_expired' WHERE id=14")
         assert await pool.fetchval("SELECT count(*) FROM tg_accounts") == 6
