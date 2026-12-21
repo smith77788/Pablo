@@ -193,6 +193,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 sla_hours=int_field(d.get("sla_hours"), "Срок исполнения, часов",
                                     default=24),
                 params_schema=d.get("params_schema") or [], actor_id=uid)
+            if d.get("cover"):
+                s = await _mp.update_service(pool, s["id"], pid, actor_id=uid,
+                                             cover=str(d["cover"])) or s
             return _json_resp({"ok": True, "service": s})
         except ValueError as e:
             return _err(str(e), 400)
@@ -252,7 +255,7 @@ def setup_routes(app: web.Application, pool) -> None:
             needle = q.get("q") or None
             items = await _mp.browse_catalog(
                 pool, category=cat, resource_kind=kind, q=needle,
-                limit=limit, offset=offset)
+                limit=limit, offset=offset, sort=q.get("sort") or "rating")
             total = await _mp.count_catalog(
                 pool, category=cat, resource_kind=kind, q=needle)
             return _json_resp({
@@ -304,3 +307,6 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/mp/service/{sid}/toggle", mp_service_toggle)
     app.router.add_get("/api/miniapp/mp/admin/providers", mp_admin_providers)
     app.router.add_post("/api/miniapp/mp/admin/provider/{pid}/status", mp_admin_status)
+    # Покупка, склад, заказы, выплаты — магазин поверх этого каталога.
+    from services import mini_app_mp_shop
+    mini_app_mp_shop.setup_routes(app, pool)
