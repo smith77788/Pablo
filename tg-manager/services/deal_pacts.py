@@ -294,9 +294,9 @@ def client_markup(token: str) -> dict:
 
 
 def send_enabled() -> bool:
-    """Рубильник отправки клиенту: по умолчанию выключен."""
-    from config import env_text
-    return env_text("DEAL_PACT_SEND_ENABLED", "").strip().lower() in ("1", "true", "yes", "on")
+    """Рубильник отправки клиенту: по умолчанию выключен; включает админ в мини-аппе."""
+    from services import platform_switches
+    return platform_switches.on("DEAL_PACT_SEND_ENABLED")
 
 
 # ── База ─────────────────────────────────────────────────────────────────────
