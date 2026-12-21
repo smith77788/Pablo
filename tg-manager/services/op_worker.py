@@ -9340,23 +9340,28 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                         callback_data=MassOpCb(action="retry_targets", op_id=op_id),
                     )
                 elif _final_status == op_status.PARTIAL:
-                    # Недоведённая операция с НУЛЁМ упавших целей: она остановилась
-                    # до того, как дошла до остальных (кончились аккаунты, флуд,
-                    # лимит). Кнопки повтора упавших здесь быть не может, и без этой
-                    # ветки владелец читал «частично выполнена» вообще без выхода —
-                    # продолжить можно было только через меню. Повтор безопасен:
-                    # уже взятые цели исполнитель пропустит.
-                    _left_items = 0
-                    try:
-                        _total_items = int((_progress["total_items"] if _progress else 0) or 0)
-                        _left_items = max(0, _total_items - _done_n)
-                    except (TypeError, ValueError):
-                        _left_items = 0
-                    kb.button(
-                        text=("▶️ Продолжить"
-                              + (f" (осталось {_left_items})" if _left_items else "")),
-                        callback_data=MassOpCb(action="retry_op", op_id=op_id),
+                    _publication_held = (
+                        op_type == "community_publish"
+                        and result.get("community_publication_unconfirmed") is True
                     )
+                    if not _publication_held:
+                        # Недоведённая операция с НУЛЁМ упавших целей: она остановилась
+                        # до того, как дошла до остальных (кончились аккаунты, флуд,
+                        # лимит). Кнопки повтора упавших здесь быть не может, и без этой
+                        # ветки владелец читал «частично выполнена» вообще без выхода —
+                        # продолжить можно было только через меню. Повтор безопасен:
+                        # уже взятые цели исполнитель пропустит.
+                        _left_items = 0
+                        try:
+                            _total_items = int((_progress["total_items"] if _progress else 0) or 0)
+                            _left_items = max(0, _total_items - _done_n)
+                        except (TypeError, ValueError):
+                            _left_items = 0
+                        kb.button(
+                            text=("▶️ Продолжить"
+                                  + (f" (осталось {_left_items})" if _left_items else "")),
+                            callback_data=MassOpCb(action="retry_op", op_id=op_id),
+                        )
                 # Связка модулей: следующий шаг по тому, что операция произвела
                 # (база → инвайт, новые аккаунты → прогрев, каналы → папка/админ).
                 # Тот же источник шагов, что у плашки итога в мини-аппе.

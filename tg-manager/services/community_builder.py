@@ -450,11 +450,13 @@ def plan(cfg: dict[str, Any], ledger: dict[str, dict[str, Any]], *,
 # ── Telegram ────────────────────────────────────────────────────────────────
 
 class TgError(Exception):
-    def __init__(self, description: str, code: int = 0, retry_after: int | None = None):
+    def __init__(self, description: str, code: int = 0, retry_after: int | None = None,
+                 *, outcome_unknown: bool = False):
         super().__init__(description)
         self.description = description
         self.code = code
         self.retry_after = retry_after
+        self.outcome_unknown = outcome_unknown
 
 
 class BotApiTelegram:
@@ -467,11 +469,14 @@ class BotApiTelegram:
         self._session = session
         self._token = token
 
-    async def call(self, method: str, **params: Any) -> Any:
+    async def call(self, method: str, *, publication_send: bool = False, **params: Any) -> Any:
         from services import bot_api
-        data = await bot_api._call(self._session, self._token, method, **params)
+        options = {} if not publication_send else {"retry_ambiguous": False}
+        data = await bot_api._call(self._session, self._token, method, **options, **params)
         if data.get("ok"):
             return data.get("result")
+        if publication_send and data.get("outcome_unknown") is True:
+            raise TgError("Неизвестен итог отправки Telegram", outcome_unknown=True)
         raise TgError(str(data.get("description") or "ошибка Telegram"),
                       int(data.get("error_code") or 0), bot_api.retry_after_of(data))
 
@@ -725,6 +730,8 @@ async def _tg(tg, hooks: Hooks, method: str, **params: Any) -> Any:
     except TgError as e:
         if e.retry_after and e.retry_after <= _MAX_RETRY_AFTER:
             await hooks.pause(float(e.retry_after) + 1)
+            if params.get("publication_send") is True and await hooks.is_cancelled():
+                raise
             return await tg.call(method, **params)
         raise
 
@@ -1024,6 +1031,14 @@ async def _run_order_event(pool: asyncpg.Pool, tg, com: dict[str, Any], event_id
     return {"status": "done" if ok else "failed", "summary": summary, "ok": ok, "failed": failed}
 
 
+def _publication_not_admitted() -> dict[str, Any]:
+    # A refusal proves only that this attempt did not send. The resource
+    # can retain a message ID from an older publication or edited version.
+    return {"status": "partial", "ok": 0, "skipped": 1,
+            "community_publication_unconfirmed": True,
+            "summary": "Итог публикации не подтверждён. В этой попытке отправки не было"}
+
+
 async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str, Any],
                       hooks: Hooks, op_id: int | None = None) -> dict[str, Any]:
     """Публикация одного материала в раздел сообщества.
@@ -1086,7 +1101,7 @@ async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str
                (SELECT verified FROM cb_members m WHERE m.community_id=l.community_id
                   AND m.tg_user_id=l.author_user_id) AS author_verified""", obj_id, community_id)
         if not row:
-            return {"status": "done", "summary": "Публикация уже вышла или не одобрена", "ok": 0, "skipped": 1}
+            return _publication_not_admitted()
         text = soc.listing_text(dict(row), verified=bool(row["author_verified"]))
         found, tid = await _publish_thread(pool, community_id, cfg,
                                            soc.section_for_listing(cfg, row["kind"]) or "")
@@ -1096,7 +1111,7 @@ async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str
             "UPDATE cb_events SET status='published' WHERE id=$1 AND community_id=$2 "
             "AND status IN ('draft','scheduled','failed') RETURNING *", obj_id, community_id)
         if not row:
-            return {"status": "done", "summary": "Уже опубликовано", "ok": 0, "skipped": 1}
+            return _publication_not_admitted()
         text = soc.event_text(dict(row))
         found, tid = await _publish_thread(pool, community_id, cfg, row["section_key"])
         table, what = "cb_events", f"«{row['title'][:60]}»"
@@ -1105,7 +1120,7 @@ async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str
             "UPDATE cb_kb_articles SET tg_message_id=-1 WHERE id=$1 AND community_id=$2 "
             "AND tg_message_id IS NULL RETURNING *", obj_id, community_id)
         if not row:
-            return {"status": "done", "summary": "Материал уже опубликован", "ok": 0, "skipped": 1}
+            return _publication_not_admitted()
         text = f"🧠 {row['title']}\n\n{row['body']}"[:ct.MAX_MESSAGE]
         found, tid = await _publish_thread(pool, community_id, cfg, row["section_key"] or "kb")
         table, what = "cb_kb_articles", f"«{row['title'][:60]}»"
@@ -1135,14 +1150,45 @@ async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str
             opts = row["options"]
             opts = json.loads(opts) if isinstance(opts, str) else list(opts or [])
             msg = await _tg(tg, hooks, "sendPoll", **base, question=row["title"][:300],
-                            options=[{"text": o[:100]} for o in opts[:10]], is_anonymous=False)
+                            options=[{"text": o[:100]} for o in opts[:10]], is_anonymous=False,
+                            publication_send=True)
         else:
             msg = await _tg(tg, hooks, "sendMessage", **base, text=text[:ct.MAX_MESSAGE],
-                            link_preview_options={"is_disabled": True})
+                            link_preview_options={"is_disabled": True}, publication_send=True)
     except TgError as e:
+        if e.outcome_unknown:
+            return {"status": "partial", "ok": 0, "skipped": 1,
+                    "community_publication_unconfirmed": True,
+                    "summary": "Итог отправки не подтверждён. Повтор не запускался"}
         return await _fail(describe_tg_error(e.description))
-    mid = int(msg["message_id"])
-    await pool.execute(f"UPDATE {table} SET tg_message_id=$2 WHERE id=$1", obj_id, mid)
+    mid = msg.get("message_id") if isinstance(msg, dict) else None
+    if type(mid) is not int or not 0 < mid < (1 << 63):
+        # A successful Bot API envelope is not proof of publication. In
+        # particular, Telegram permits zero for a not-yet-usable message.
+        # Keep the claim and any prior ID: releasing them could cause a resend.
+        return {"status": "partial", "ok": 0, "skipped": 1,
+                "community_publication_unconfirmed": True,
+                "summary": "Итог публикации не подтверждён: нет номера сообщения от Telegram"}
+    receipt_sql = {
+        "cb_ai_drafts": "UPDATE cb_ai_drafts SET tg_message_id=$2 WHERE id=$1 AND community_id=$3",
+        "cb_listings": "UPDATE cb_listings SET tg_message_id=$2 WHERE id=$1 AND community_id=$3",
+        "cb_events": "UPDATE cb_events SET tg_message_id=$2 WHERE id=$1 AND community_id=$3",
+        "cb_kb_articles": "UPDATE cb_kb_articles SET tg_message_id=$2 WHERE id=$1 AND community_id=$3",
+    }[table]
+    try:
+        saved = await pool.execute(receipt_sql, obj_id, mid, community_id)
+    except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError):
+        # Telegram returned an ID but the write could have committed before
+        # losing the acknowledgement. Do not clear the claim or resend.
+        return {"status": "partial", "ok": 0,
+                "community_publication_unconfirmed": True,
+                "summary": "Telegram вернул номер сообщения, но сохранение подтверждения не проверено"}
+    if saved != "UPDATE 1":
+        # The provider accepted the send, but the material (e.g. deleted
+        # during the request) did not persist that receipt. Never replay it.
+        return {"status": "partial", "ok": 0,
+                "community_publication_unconfirmed": True,
+                "summary": "Telegram вернул номер сообщения, но в материале нет записи о публикации"}
     await hooks.progress(1)
     return {"status": "done", "summary": f"📣 Опубликовано {what}", "ok": 1, "message_id": mid}
 

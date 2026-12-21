@@ -318,6 +318,8 @@ def setup_routes(app: web.Application, pool) -> None:
                           oq.scheduled_for,
                           (oq.result->>'project_publish_scope_refused' IS NOT NULL
                            OR oq.result->>'recurring_stop_reason' IS NOT NULL) AS project_review_required,
+                          (oq.op_type = 'community_publish' AND
+                           oq.result->'community_publication_unconfirmed'='true'::jsonb) AS publication_hold,
                           {_err_sub}"""
         _scope = "oq.owner_id=$1" + (project_predicate("oq.") if project_id else "")
         _args = project_args.copy()
@@ -608,6 +610,11 @@ def setup_routes(app: web.Application, pool) -> None:
             d["quick_actions"] = _qa.suggest(
                 d.get("op_type"), d.get("status"), _res, op_id=op_id, params=_prm)
             if not has_evidence:
+                d["quick_actions"] = [a for a in d["quick_actions"] if a["fn"] != "retryOp"]
+            if (d.get("op_type") == "community_publish" and isinstance(_res, dict)
+                    and _res.get("community_publication_unconfirmed") is True):
+                d["publication_hold"] = True
+                d["project_review_message"] = _obus.COMMUNITY_PUBLICATION_REVIEW_MESSAGE
                 d["quick_actions"] = [a for a in d["quick_actions"] if a["fn"] != "retryOp"]
             if _qa.project_review_required(_res):
                 d["project_review_required"] = True
@@ -1367,6 +1374,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 f"(dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending, "
                 f"(result->>'project_publish_scope_refused' IS NOT NULL "
                 f" OR result->>'recurring_stop_reason' IS NOT NULL) AS review_required, "
+                "(result->'community_publication_unconfirmed'='true'::jsonb) AS publication_hold, "
                 f"{_err_cnt} "
                 f"FROM operation_queue WHERE id=$1 AND owner_id=$2",
                 op_id, uid)
@@ -1527,6 +1535,8 @@ def setup_routes(app: web.Application, pool) -> None:
                       -- operation_retry.pick_retryable). 'partial' — входит:
                       -- это и есть недоведённая работа, а раньше её не брали.
                       AND oq.status IN ('failed','partial','done')
+                      AND NOT (oq.op_type='community_publish' AND
+                        oq.result->'community_publication_unconfirmed' IS NOT DISTINCT FROM 'true'::jsonb)
                       AND oq.created_at > now() - INTERVAL '7 days'
                       AND (oq.dead_letter_receipt_due_at IS NULL OR oq.result IS NOT NULL)
                       AND NOT starts_with(COALESCE(oq.error_msg, ''), $2::text)
@@ -1957,7 +1967,8 @@ def setup_routes(app: web.Application, pool) -> None:
             "(result IS NOT NULL AND result <> 'null'::jsonb) AS stop_confirmed, "
             "(dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending, "
             "(result->>'project_publish_scope_refused' IS NOT NULL "
-            " OR result->>'recurring_stop_reason' IS NOT NULL) AS review_required "
+            " OR result->>'recurring_stop_reason' IS NOT NULL) AS review_required, "
+            "(result->'community_publication_unconfirmed'='true'::jsonb) AS publication_hold "
             "FROM operation_queue WHERE id=$1 AND owner_id=$2", op_id, uid)
         if not row:
             return None, _err("Не найдено", 404)
@@ -1966,6 +1977,8 @@ def setup_routes(app: web.Application, pool) -> None:
             return None, _err(stop, 409)
         if row["op_type"] == "deploy_network" and "topology_digest" in _row_params(row):
             return None, _err("Сверьте результат и заново откройте план развёртывания проекта", 409)
+        if row["op_type"] == "community_publish" and dict(row).get("publication_hold") is True:
+            return None, _err(_obus.COMMUNITY_PUBLICATION_REVIEW_MESSAGE, 409)
         if dict(row).get("review_required"):
             return None, _err(_obus.PROJECT_PUBLISH_REVIEW_MESSAGE, 409)
         return (uid, op_id, row), None
