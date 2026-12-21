@@ -149,14 +149,20 @@ def _hello(name: str) -> str:
     return f"{name}, здравствуйте!" if name else "Здравствуйте!"
 
 
-def draft(kind: str, name: str = "") -> str:
-    """Черновик клиенту. ЧИСТАЯ: отправляет человек."""
+def draft(kind: str, name: str = "", link: str = "") -> str:
+    """Черновик клиенту. ЧИСТАЯ: отправляет человек.
+
+    link — личная ссылка клиента для друзей (services/crm_word_of_mouth),
+    только в просьбе об отзыве."""
     if kind == "unhappy":
         return (f"{_hello(name)} Вижу, что что-то пошло не так, мне очень жаль. "
                 "Расскажите, пожалуйста, подробнее — разберусь лично и предложу решение.")
     if kind == "review":
-        return (f"{_hello(name)} Если найдётся минута, напишите пару слов о покупке. "
+        text = (f"{_hello(name)} Если найдётся минута, напишите пару слов о покупке. "
                 "Нам важно любое мнение — и хорошее, и критика.")
+        if link:
+            text += f" А если захотите посоветовать нас друзьям, вот ссылка: {link}"
+        return text
     return (f"{_hello(name)} Как вам покупка, всё подошло? "
             "Если нужна помощь или что-то не так — напишите, разберусь.")
 
@@ -257,7 +263,14 @@ async def for_contact(pool, owner_id: int, contact_id: str, telegram_user_id: Op
     row = await pool.fetchrow(_BUYER_SQL, int(owner_id), int(telegram_user_id or 0), str(contact_id))
     if not row:
         return None
-    return for_messages(row["at"], msgs, now)
+    out = for_messages(row["at"], msgs, now)
+    if out and out.get("kind") == "review" and telegram_user_id:
+        try:
+            from services import crm_word_of_mouth
+            out["link"] = await crm_word_of_mouth.link_for(pool, owner_id, telegram_user_id)
+        except Exception:
+            log.debug("crm_aftercare: ссылка для друзей недоступна", exc_info=True)
+    return out
 
 
 def _markup():
