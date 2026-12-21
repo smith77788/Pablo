@@ -10,7 +10,7 @@ const browser=await (await chromiumOf()).launch(LAUNCH);
 let failures=0;
 try {
 for(const [width,height,theme] of [[320,620,'dark'],[390,844,'light']]) {
-for(const mode of ['same','proof','hidden','return-same','return-proof','other-view','other-render','refresh','new-refresh','pending-selection']) {
+for(const mode of ['same','proof','hidden','return-same','return-proof','other-view','other-render','refresh','new-refresh','pending-selection','changed-selection']) {
  const page=await browser.newPage({viewport:{width,height},serviceWorkers:'block'});
  page.setDefaultTimeout(3500);
  const writes=[], errors=[]; let reads=0, auth=0, release;
@@ -50,6 +50,34 @@ for(const mode of ['same','proof','hidden','return-same','return-proof','other-v
  await page.getByRole('button',{name:'Выбрать видимые (до 20)'}).click();
  const body=page.locator('#cb-pane');
  await assert.doesNotReject(()=>body.getByText('Нейтральный материал').first().waitFor());
+ if(mode==='changed-selection'){
+   const rows=body.locator('[data-cb-knowledge-id]');
+   await rows.nth(1).uncheck();
+   await page.evaluate(()=>{
+     Telegram.WebApp.showConfirm=(_,done)=>{window.curatorResolve=done;};
+     window.curatorPending=document.querySelector('[data-cb-knowledge-apply]').onclick();
+   });
+   await page.waitForFunction(()=>typeof window.curatorResolve==='function');
+   await rows.nth(0).uncheck();
+   await rows.nth(1).check(); // Same count, different material.
+   release();
+   await page.evaluate(async()=>{window.curatorResolve(true);await window.curatorPending;});
+   assert.deepEqual(writes,[],'changed selection needs fresh confirmation');
+   assert.equal(reads,1);
+   assert.match(await page.locator('body').innerText(),/Выбор изменился/);
+   assert.equal(await rows.nth(1).isChecked(),true);
+   const apply=body.getByRole('button',{name:'Применить выбранные'});
+   assert.equal(await apply.isEnabled(),true);
+   await page.evaluate(async()=>{
+     Telegram.WebApp.showConfirm=(_,done)=>done(true);
+     await document.querySelector('[data-cb-knowledge-apply]').onclick();
+   });
+   assert.deepEqual(writes,[[2,'apply_knowledge']]);
+   assert.equal(reads,2);
+   assert.deepEqual(errors,[]);
+   console.log('GREEN',width,mode);
+   continue;
+ }
  if(mode==='pending-selection'){
    // Refresh the same journal while the old confirmation is still unresolved.
    await page.evaluate(()=>{

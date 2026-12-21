@@ -144,8 +144,8 @@ def test_card_from_the_owner_case_end_to_end(monkeypatch):
     async def empty(*a, **k):
         return []
 
-    async def thread(pool, owner_id, peer, limit=200):
-        assert limit >= 60
+    async def thread(pool, owner_id, peer, limit=200, sources=None):
+        assert limit >= 60 or sources == ("fleet",)
         fleet = {"at": T0.isoformat(), "direction": "in", "text": "ответ аккаунту флота",
                  "source": "fleet"}
         return {"messages": [fleet] + _dialog()}
@@ -179,7 +179,9 @@ def test_card_from_the_owner_case_end_to_end(monkeypatch):
     out = asyncio.run(ns.suggest(Pool(), 7, "00000000-0000-0000-0000-000000000001", now=NOW))
     assert out["by"] == "model"
     assert "Сколько выйдет на мой объём?" in seen["user"], "до модели дошла не вся переписка"
-    assert "ответ аккаунту флота" not in seen["user"]
+    # Чат флота тоже читается (владелец 20.12), с пометкой аккаунта.
+    assert "Клиент [аккаунт флота]: ответ аккаунту флота" in seen["user"]
+    assert "Мы [основной аккаунт]: Да, будет не 26, а 52)" in seen["user"]
     assert "Попрощались по-хорошему" in seen["user"]
     assert not any("Нет информации о ценах" in b for b in out["brief"])
     assert any("52" in b for b in out["brief"])

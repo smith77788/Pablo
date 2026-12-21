@@ -122,16 +122,56 @@ async def get_connection(pool, connection_id: str) -> dict | None:
     return dict(row) if row else None
 
 
+async def recover_connection(pool, bot, connection_id: str | None) -> bool:
+    """Строки подключения нет, а сообщения по нему идут — взять его у Telegram.
+
+    ЗАЧЕМ (20.12.2026). Подключение записывается только по апдейту
+    business_connection. Пропустил его бот (подключили до выкладки, апдейт
+    потерялся, сменился токен) — строки нет, и каждое сообщение основного
+    аккаунта молча выбрасывалось: в Хранилище и в карточке клиента его
+    переписки не было вовсе. getBusinessConnection отдаёт то же, что апдейт.
+    Существующую строку (в том числе выключенную — это отзыв) не трогаем.
+    True — строку записали."""
+    if bot is None or not connection_id:
+        return False
+    try:
+        if await pool.fetchval(
+                "SELECT 1 FROM business_connections WHERE connection_id=$1", connection_id):
+            return False
+        bc = await bot.get_business_connection(business_connection_id=connection_id)
+        owner_id = getattr(getattr(bc, "user", None), "id", None)
+        if type(owner_id) is not int or owner_id <= 0:
+            return False
+        rights = getattr(bc, "rights", None)
+        can_reply = getattr(rights, "can_reply", None) if rights is not None else None
+        if can_reply is None:
+            can_reply = getattr(bc, "can_reply", False)
+        dump = getattr(rights, "model_dump", None)
+        await upsert_connection(
+            pool, connection_id, owner_id, getattr(bc, "user_chat_id", None),
+            bool(can_reply), bool(getattr(bc, "is_enabled", False)),
+            dump(exclude_none=True) if callable(dump) else {})
+        log.warning("vault: подключение %s восстановлено из Telegram owner=%s",
+                    connection_id, owner_id)
+        return True
+    except Exception:
+        log.warning("vault: подключение %s не восстановлено", connection_id, exc_info=True)
+        return False
+
+
 @asynccontextmanager
-async def admit_business_event(pool, connection_id: str | None):
+async def admit_business_event(pool, connection_id: str | None, bot=None):
     """Bind an event to a live connection for its archive transaction.
 
     Revocation updates the same row; the authorization and archive writes
-    therefore have a single order. The caller must not do external I/O here.
+    therefore have a single order. The caller must not do external I/O here:
+    the one Telegram call (recover_connection, only for a missing row) runs
+    before the transaction opens.
     """
     if not connection_id:
         yield None, None
         return
+    await recover_connection(pool, bot, connection_id)
     async with pool.acquire() as db:
         async with db.transaction():
             owner_id = await db.fetchval(
