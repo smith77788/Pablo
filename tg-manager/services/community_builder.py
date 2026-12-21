@@ -1157,9 +1157,13 @@ async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str
         return {"status": "partial", "ok": 0, "skipped": 1,
                 "community_publication_unconfirmed": True,
                 "summary": "Итог публикации не подтверждён: нет номера сообщения от Telegram"}
-    saved = await pool.execute(
-        f"UPDATE {table} SET tg_message_id=$2 WHERE id=$1 AND community_id=$3",
-        obj_id, mid, community_id)
+    receipt_sql = {
+        "cb_ai_drafts": "UPDATE cb_ai_drafts SET tg_message_id=$2 WHERE id=$1 AND community_id=$3",
+        "cb_listings": "UPDATE cb_listings SET tg_message_id=$2 WHERE id=$1 AND community_id=$3",
+        "cb_events": "UPDATE cb_events SET tg_message_id=$2 WHERE id=$1 AND community_id=$3",
+        "cb_kb_articles": "UPDATE cb_kb_articles SET tg_message_id=$2 WHERE id=$1 AND community_id=$3",
+    }[table]
+    saved = await pool.execute(receipt_sql, obj_id, mid, community_id)
     if saved != "UPDATE 1":
         # The provider accepted the send, but the material (e.g. deleted
         # during the request) did not persist that receipt. Never replay it.
