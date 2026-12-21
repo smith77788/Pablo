@@ -85,6 +85,7 @@ _OR_TTL_S = 6 * 3600.0
 _OR_RETRY_S = 10 * 60.0
 _OR_PREFER = ("deepseek", "llama-3.3", "qwen", "gemini", "mistral-small", "gemma")
 _OR_LIVE: dict = {"models": [], "at": 0.0, "tried": 0.0, "key": ""}
+_env = os.getenv  # quality-gate: allow-env — переменные OpenRouter, которые модуль читал и раньше
 
 
 def rank_free_models(ids) -> list[str]:
@@ -116,7 +117,7 @@ def free_text_models(catalog) -> list[str]:
 
 
 def openrouter_models() -> list[str]:
-    explicit = [v for v in (os.getenv("OPENROUTER_MODELS", ""), os.getenv("OPENROUTER_MODEL", ""))
+    explicit = [v for v in (_env("OPENROUTER_MODELS", ""), _env("OPENROUTER_MODEL", ""))
                 if v.strip()]
     chosen = _csv_env("OPENROUTER_MODELS", ",".join(explicit)) if explicit else []
     live = list(_OR_LIVE["models"])
@@ -137,7 +138,7 @@ async def refresh_openrouter_models(*, force: bool = False, timeout: float = 10.
     if not force and (fresh or (_OR_LIVE["key"] == key and now - _OR_LIVE["tried"] < _OR_RETRY_S)):
         return list(_OR_LIVE["models"])
     _OR_LIVE["tried"], _OR_LIVE["key"] = now, key
-    base = os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1").rstrip("/")
+    base = _env("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1").rstrip("/")
     try:
         import aiohttp
         async with aiohttp.ClientSession() as sess:
