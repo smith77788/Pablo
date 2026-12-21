@@ -71,7 +71,20 @@ try {
         assert.doesNotMatch(await result.locator('[data-diag-connection]').innerText(),
           /через прокси|без прокси|прокси аккаунта|проверка за|· Активен/i);
       }
-      if (payload.outcome === 'confirmed') assert.match(body, /готовность операций не проверялись/);
+      const summary = await result.locator(':scope > .card').first().innerText();
+      assert.match(summary, new RegExp(label));
+      assert.ok(body.indexOf(label) < body.indexOf('Доступы и связь'));
+      if (payload.outcome === 'confirmed') assert.match(summary, /готовность операций не проверялись/);
+      const accounts = result.getByRole('button', {name: 'К аккаунтам', exact: true});
+      const proxies = result.getByRole('button', {name: 'К прокси', exact: true});
+      const showActions = !['confirmed', 'deferred'].includes(payload.outcome);
+      assert.equal(await accounts.count(), Number(showActions));
+      assert.equal(await proxies.count(), Number(showActions));
+      if (showActions) {
+        assert.equal(await accounts.getAttribute('onclick'), "goTab('accounts')");
+        assert.equal(await proxies.getAttribute('onclick'), 'openProxies()');
+        assert.ok(await accounts.isVisible() && await proxies.isVisible());
+      }
     }
     assert.equal(reads, 5);
     // Headless fixture blocks service workers; ignore only this known sandbox error.
