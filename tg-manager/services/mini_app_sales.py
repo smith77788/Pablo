@@ -441,11 +441,13 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Не найдено", 404)
         # Новый статус (в пути, выполнен, отменён) клиент узнаёт от бота.
         from services import sales_orders
+        notified = False
         if r.get("status") != before and r.get("status") in sales_orders.STAFF_STATUSES:
             import aiohttp as _aio
             async with _aio.ClientSession() as _http:
-                r["customer_notified"] = await sales_orders.notify_customer(pool, _http, r)
-        return _json_resp({"ok": True, "order": r})
+                notified = bool(await sales_orders.notify_customer(pool, _http, r))
+        # Доска заказов говорит «клиент получил сообщение» только по этому флагу.
+        return _json_resp({"ok": True, "order": r, "customer_notified": notified})
 
     # ── Качество ответов ИИ: журнал, оценка владельца, сводка и расход ──────
     from services import ai_gateway as _gw
