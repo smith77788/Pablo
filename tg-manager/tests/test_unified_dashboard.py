@@ -59,7 +59,7 @@ global.esc=s=>String(s==null?'':s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;',
 global.num=n=>Number(n).toLocaleString('ru');
 global.push=()=>{};global.api=()=>{};global.back=()=>{};global.window={};
 const rd=p=>require('fs').readFileSync(p,'utf8').replace(/^.use strict.;?$/m,'');
-eval(rd(process.argv[1])); eval(rd(process.argv[2]));
+eval(rd(process.argv[1])); eval(rd(process.argv[2])); eval(rd(process.argv[3]));
 // аналитика
 const a=_udRenderAnalytics({total_subscribers:15230,total_channels:12,growth_7d:1240,
   subs_history:[{value:1},{value:2},{value:3}],top_channels:[{name:'Канал А',subscribers:8000}],
@@ -75,6 +75,7 @@ process.stdout.write(aOk && iOk ? 'PASS' : 'FAIL a='+aOk+' i='+iOk);
 '''
     cc = os.path.join(ROOT, "mini_app/screens/cmdcenter.js")
     db = os.path.join(ROOT, "mini_app/screens/dashboard.js")
-    out = subprocess.run([node, "-e", harness, cc, db],
+    layout = os.path.join(ROOT, "mini_app/screens/module_layout.js")
+    out = subprocess.run([node, "-e", harness, cc, db, layout],
                          capture_output=True, text=True, timeout=30)
     assert out.stdout.strip() == "PASS", f"render mismatch: {out.stdout} {out.stderr}"
