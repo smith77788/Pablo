@@ -916,7 +916,7 @@ async def favorites(pool, uid: int, *, limit: int = 50, offset: int = 0) -> list
         """SELECT s.*, p.name AS provider_name, p.rating AS provider_rating
              FROM mp_favorites f JOIN mp_services s ON s.id=f.service_id
              JOIN mp_providers p ON p.id=s.provider_id
-            WHERE f.user_id=$1 ORDER BY f.created_at DESC LIMIT $2 OFFSET $3""",
+            WHERE f.user_id=$1 ORDER BY f.created_at DESC, f.user_id, f.service_id DESC LIMIT $2 OFFSET $3""",
         uid, max(1, min(100, limit)), max(0, offset))
     return [dict(r) for r in rows]
 
