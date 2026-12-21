@@ -609,7 +609,7 @@ async function resetAccCooldown(id) {
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
 }
 
-function renderChPreview(list, total) {
+function renderChPreview(list, total, active) {
   const el = document.getElementById('chPreview');
   if (!el) return;
   if (!list.length) { el.innerHTML=empty('📡','Нет каналов','Создайте сеть каналов или импортируйте существующие',
@@ -620,7 +620,7 @@ function renderChPreview(list, total) {
   el.innerHTML = preview.map(c=>{
     const name = c.title||(c.username?'@'+c.username:'Канал #'+c.channel_id);
     const type = c.type==='supergroup'?'💬':c.type==='channel'?'📡':'💬';
-    return `<div class="li tap" onclick="openChannel(${c.channel_id})">
+    return `<div class="li tap" role="button" tabindex="0" data-chpreview>
       <div class="ava ava-purple">${type}</div>
       <div class="li-body">
         <div class="li-name">${esc(name)}</div>
@@ -629,8 +629,22 @@ function renderChPreview(list, total) {
       <span class="chev">›</span>
     </div>`;
   }).join('') + (more>0
-    ? `<div class="li tap" onclick="openChannels()"><div class="ava ava-purple">+${more}</div><div class="li-body"><div class="li-name">Показать все ${totalN} каналов</div></div><span class="chev">›</span></div>`
+    ? `<div class="li tap" role="button" tabindex="0" data-chpreview><div class="ava ava-purple">+${more}</div><div class="li-body"><div class="li-name">Показать все ${totalN} каналов</div></div><span class="chev">›</span></div>`
     : '');
+  el.querySelectorAll('[data-chpreview]').forEach((node,i)=>{
+    const open=()=>{
+      if(!active()) return;
+      if(i===preview.length) return openChannels();
+      const id=catalogResourceId(preview[i],'channel');
+      if(id) openChannel(id);
+    };
+    node.onclick=open;
+    node.onkeydown=e=>{
+      if(e.key!=='Enter'&&e.key!==' ') return;
+      e.preventDefault();
+      open();
+    };
+  });
 }
 
 function isOnCooldown(a) {

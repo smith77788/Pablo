@@ -8,6 +8,7 @@ import { LAUNCH, chromiumOf } from './_chrome.mjs';
 
 const output = fs.mkdtempSync(path.join(os.tmpdir(), 'infragram-resource-home-'));
 let browser;
+const riskFailures=[];
 try {
   execFileSync(process.env.PYTHON || 'python3', ['-c',
     'from services.miniapp_lazy import build_dir; import sys; build_dir("mini_app", sys.argv[1])', output]);
@@ -38,13 +39,13 @@ try {
     const account = { id: 32, first_name: 'Новый профиль', is_active: true, acc_status: 'active', trust_score: 71 };
     const accountEntries=[], accountRisk=[];
     const unsafeAccount = '/api/miniapp/account/33';
-    let accountTry = 0, riskTry = 0;
+    let accountTry = 0, riskTry = 0, heldRisk = null, authCalls = 0;
     const accountMutations=[];
     await page.route('**/*', async route => {
       const url = new URL(route.request().url()), p = url.pathname;
       if (url.hostname !== 'compact.test') return route.abort();
       if (p.endsWith('/telegram-web-app.js')) return route.fulfill({ contentType: 'application/javascript', body: '' });
-      if (p === '/api/miniapp/auth') return route.fulfill({ json: { token: 'stub', user_id: 1 } });
+      if (p === '/api/miniapp/auth') { authCalls++; return route.fulfill({json:{token:'stub',user_id:1}}); }
       if (p === '/api/miniapp/bots') return route.fulfill({ json: { bots: [bot], total: 1 } });
       if (p === '/api/miniapp/bot/21') return route.fulfill({ json: {
         bot, total_subscribers: 3, active_subscribers: 2, active_funnels: 0, auto_replies: 0,
@@ -105,9 +106,25 @@ try {
       if (p === '/api/miniapp/account/34') return route.fulfill({json:{
         account:{...account,id:34,first_name:'Проверка формата риска'},
       }});
+      if (p === '/api/miniapp/account/35') return route.fulfill({json:{
+        account:{...account,id:35,first_name:'Профиль для возврата'},
+      }});
+      if (p === '/api/miniapp/account/35/sessions') {
+        return route.fulfill({json:{ok:true,sessions:[],can_close:true}});
+      }
       if (p.endsWith('/ban_risk')) {
         const id=Number(p.split('/').at(-2));
         const known={account_id:id,risk_level:'low',risk_label:'🟢 Низкий',risk_score:8,reasons:[],failed:false};
+        if (id===35) {
+          const hold = heldRisk;
+          if (hold) {
+            heldRisk = null;
+            hold.started();
+            await hold.until;
+            if (hold.status !== 200) return route.fulfill({status:hold.status,json:{error:'Проверка недоступна'}});
+          }
+          return route.fulfill({json:{...known, risk_score:11}});
+        }
         if(id!==34)return route.fulfill({json:known});
         const candidate=[{...known,account_id:35,reasons:['Чужая причина']},null,
           {...known,reasons:'Некорректные причины'},{...known,risk_score:0}][riskTry++];
@@ -138,6 +155,7 @@ try {
         HapticFeedback: { impactOccurred: noop, notificationOccurred: noop },
         showConfirm: (_, done) => { window.historyConfirm = done; },
         BackButton: { show: noop, hide: noop, onClick: noop } };
+      window.fixtureAccountWa=wa;
       Object.defineProperty(window, 'Telegram', { get: () => ({ WebApp: wa }), set: noop });
       localStorage.setItem('infragram_session_token', 'stub');
     }, theme);
@@ -294,12 +312,63 @@ try {
     await card.getByText(/0\/100/).waitFor();
     await card.getByText(/🟢 Низкий/).waitFor();
     assert.equal(riskTry,4,'one response is evaluated per proved account opening');
+    const coveredRisk = page.locator('#acdBanRisk');
+    const risk35 = '/api/miniapp/account/35/ban_risk';
+    const settle = () => page.evaluate(() => new Promise(resolve =>
+      requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve)))));
+    for (const scenario of ['ok','failed','reauth','replace-card','retire-proof','pop']) {
+      let mark, finish;
+      const started = new Promise(resolve=>{mark=resolve;});
+      const status = scenario === 'ok' ? 200 : scenario === 'failed' ? 500 : 401;
+      heldRisk = {started:mark, until:new Promise(resolve=>{finish=resolve;}), status};
+      const before = accountRisk.filter(p=>p===risk35).length;
+      const authBefore = authCalls;
+      await page.evaluate(()=>openAccount(35));
+      await started;
+      await page.evaluate(()=>openAccSessions(35));
+      await page.locator('#s-accsessions.show').getByText('Чужих сеансов нет',{exact:true}).waitFor();
+      if (scenario==='replace-card') {
+        await page.evaluate(()=>openAccount(32));
+        await coveredRisk.getByText(/8\/100/).waitFor();
+      } else if (scenario==='retire-proof') {
+        await page.evaluate(()=>{window.fixtureAccountWa.initData='replacement-proof';});
+      } else if (scenario==='pop') {
+        await page.evaluate(()=>{back();back();});
+      }
+      const response = page.waitForResponse(r=>r.url().endsWith(risk35));
+      finish();
+      await (await response).finished();
+      await settle();
+      if (scenario==='ok'||scenario==='failed'||scenario==='reauth') {
+        if (scenario==='reauth' && authCalls>authBefore) {
+          await coveredRisk.getByText(/11\/100/).waitFor({state:'attached'});
+        }
+        await page.evaluate(()=>back());
+        if (scenario==='failed') {
+          if (!await coveredRisk.getByText('Внутренняя ошибка сервиса — попробуйте позже',{exact:true}).count())
+            riskFailures.push(width+' lost unavailable result while covered');
+        } else if (!await coveredRisk.getByText(/11\/100/).count()) {
+          riskFailures.push(width+' lost result while covered: '+scenario);
+        }
+        if (await coveredRisk.getByText(/Считаю риск бана/).count())
+          riskFailures.push(width+' stale spinner on Back: '+scenario);
+      } else if (scenario==='replace-card') {
+        assert.equal(await coveredRisk.getByText(/11\/100|Проверка недоступна/).count(),0);
+      } else if (scenario==='retire-proof') {
+        await page.evaluate(()=>{window.fixtureAccountWa.initData='stub';back();});
+        assert.equal(await coveredRisk.getByText(/11\/100|Проверка недоступна/).count(),0);
+      }
+      const expected = scenario==='reauth' ? 2 : 1;
+      if (accountRisk.filter(p=>p===risk35).length !== before+expected || authCalls !== authBefore+expected-1)
+        riskFailures.push(width+' read/re-auth count: '+scenario);
+    }
     assert.deepEqual(accountMutations,[]);
 
     assert.deepEqual(errors, []);
     console.log('OK:', width, theme);
     await page.close();
   }
+  assert.deepEqual(riskFailures, []);
 } finally {
   if (browser) await browser.close();
   fs.rmSync(output, { recursive: true, force: true });
