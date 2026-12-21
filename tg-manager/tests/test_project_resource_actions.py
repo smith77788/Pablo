@@ -200,7 +200,7 @@ def test_card_menu_ignores_a_late_response_for_another_resource():
     probe = """
 const assert = require('node:assert/strict');
 const button = {hidden:false,onclick:() => assert.fail('старый обработчик')};
-const document = {getElementById: () => button};
+const document = {getElementById: id => id === 'menu' ? button : null};
 const calls = [];
 const openCatalogResourceActions = (...args) => calls.push(args);
 const old = prepareResourceCardMenu('menu','channel','44');
@@ -212,7 +212,19 @@ const item = {title:'Канал'};
 current(item);
 assert.equal(button.hidden, false);
 button.onclick();
-assert.deepEqual(calls, [[item,'channel','9007199254740993',button,true]]);
+assert.deepEqual(calls, [[item,'channel','9007199254740993',button,true,null]]);
+let live = true;
+const scoped = prepareResourceCardMenu('menu','account','45',()=>live);
+const account = {first_name:'Синтетический аккаунт'};
+scoped(account);
+button.onclick();
+assert.deepEqual(calls[1].slice(0,5), [account,'account','45',button,true]);
+const scope = calls[1][5];
+assert.equal(scope(),true);
+live=false;
+assert.equal(scope(),false);
+button.onclick();
+assert.equal(calls.length,2,'retired menu must not open');
 """
     subprocess.run(["node", "-"], input=source + "\n" + probe, text=True, check=True)
     for opener in ("openAccount", "openBot", "openChannel"):
