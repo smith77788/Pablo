@@ -381,7 +381,8 @@ def rule_step(ctx: dict, now: datetime) -> dict:
         return {"action": "Спросить, как покупка" if check else "Попросить отзыв",
                 "why": f"Покупка {after.get('days')} дн. назад"
                        + (", после неё вы ещё не писали." if check else ": отзыв просим у всех покупателей."),
-                "message": _after_draft(after["kind"], ctx.get("name") or ""), "remind_days": None}
+                "message": _after_draft(after["kind"], ctx.get("name") or "", after.get("link") or ""),
+                "remind_days": None}
     if not stage:
         return {"action": "Добавить в воронку",
                 "why": "У клиента нет этапа: его не видно ни в сводке, ни в напоминаниях.",
