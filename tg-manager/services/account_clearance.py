@@ -172,7 +172,7 @@ C_DEAD = "dead"
 CONDITION_LABEL = {
     C_HEALTHY: "здоров",
     C_WARMING: "на прогреве",
-    C_COOLDOWN: "пауза Telegram",
+    C_COOLDOWN: "пауза аккаунта",
     C_QUARANTINE: "карантин",
     C_SPAMBLOCK: "спам-блок",
     C_GROUPS_LIMITED: "публичные группы закрыты",
@@ -183,7 +183,7 @@ CONDITION_LABEL = {
 # Почему состояние закрывает операцию — одной фразой для владельца.
 CONDITION_WHY = {
     C_WARMING: "аккаунт на прогреве — рискованные действия ему пока рано",
-    C_COOLDOWN: "Telegram назначил аккаунту паузу — операция подождёт её конца",
+    C_COOLDOWN: "действует пауза аккаунта, источник не подтверждён",
     C_QUARANTINE: ("недавно было ограничение — пока аккаунт «отлёживается», "
                    "только тихие действия"),
     C_SPAMBLOCK: ("спам-блок: Telegram не даёт писать незнакомым в ЛС, "
@@ -514,6 +514,7 @@ async def explain_unavailable(pool, owner_id: int, op_class: str | None,
 
     При distinguish_unconfirmed=True для владельца None означает, что снимок
     не удалось подтвердить; пустая строка — нет подтверждённой причины.
+    Пустой успешно прочитанный срез имеет отдельное пояснение.
     Без этого режима (и для жалоб) сохраняется прежний строковый контракт.
     """
     precise = False
@@ -538,7 +539,11 @@ async def explain_unavailable(pool, owner_id: int, op_class: str | None,
         log.debug("account_clearance: аккаунты для объяснения не прочитаны", exc_info=True)
         return None if precise else ""
     if not rows:
-        return ""
+        if not precise:
+            return ""
+        if include_ids is not None:
+            return "Выбранные аккаунты не найдены в вашем флоте."
+        return "В вашем флоте нет аккаунтов."
     if precise:
         try:
             conds = await conditions_for_accounts(pool, rows, strict=True)

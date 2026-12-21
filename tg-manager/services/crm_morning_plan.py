@@ -167,6 +167,14 @@ async def gather(pool, owner_id: int) -> dict:
         out["_occasions"] = ev
     except Exception:
         log.debug("crm_morning_plan: поводы недоступны", exc_info=True)
+    # Риск возврата (services/crm_return_risk): открытый заказ, а клиент в
+    # переписке с ботом сомневался или спрашивал про возврат. Без ИИ.
+    try:
+        from services import crm_return_risk
+        rr = await crm_return_risk.for_owner(pool, owner_id)
+        out["return_risk"] = (len(rr), [x["name"] for x in rr[:NAMES]])
+    except Exception:
+        log.debug("crm_morning_plan: риск возврата недоступен", exc_info=True)
     out["cold"] = await names(
         f"SELECT {_NAME} AS name FROM contact_crm cc "
         f"JOIN unified_contacts uc ON uc.id = cc.contact_id AND uc.owner_id = cc.owner_id "
@@ -186,6 +194,7 @@ def plan_text(data: dict) -> str | None:
     Порядок — что дороже стоит: наши нарушенные обещания, недовольные после
     покупки, клиенты, которые ждут ответа в релее и Хранилище, просроченные
     напоминания, напоминания на сегодня, клиенты, не выполнившие обещание,
+    открытые заказы с риском возврата (успокоить насчёт возврата до отправки),
     остывающие сделки (самые крупные первыми)."""
     rows = []
     spec = (("ours", "🔴 Наши обещания, срок прошёл"),
@@ -194,6 +203,7 @@ def plan_text(data: dict) -> str | None:
             ("overdue", "⏰ Просроченные напоминания"),
             ("today", "📅 Напоминания на сегодня"),
             ("theirs", "🤝 Клиент не выполнил обещание"),
+            ("return_risk", "↩️ Могут вернуть заказ"),
             ("cold", "🧊 Остывают, неделю без касаний"),
             ("repeat", "🔁 Пора повторить покупку"),
             ("comeback", "↩️ Есть повод вернуть"),

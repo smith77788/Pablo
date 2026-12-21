@@ -270,8 +270,13 @@ def _farm_tend_outcome(result: object) -> list[str]:
         type(result.get(key)) is not int or not 0 <= result[key] <= 2**63 - 1 for key in keys
     ):
         return []
-    done = sum(result[key] for key in keys[:5])
+    bot_checks = result.get("bot_checks", 0)  # older worker receipts have no separate counter
+    if type(bot_checks) is not int or not 0 <= bot_checks <= 2**63 - 1:
+        return []
+    done = sum(result[key] for key in keys[:5]) + bot_checks
     lines = [f"Выполнено действий: {done}." if done else "За этот запуск не выполнено ни одного действия."]
+    if bot_checks:
+        lines.append(f"Проверок ботов: {bot_checks}.")
     for key, label in (("checked", "Проверено ресурсов"), ("post_fail", "Публикаций не выполнено"),
                        ("lost", "Ресурсов отмечено потерянными")):
         if result[key]:

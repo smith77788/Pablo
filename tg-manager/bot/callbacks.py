@@ -877,7 +877,7 @@ class OnbCb(CallbackData, prefix="onb"):
 class SalesOrderCb(CallbackData, prefix="sord"):
     """Статус заказа продавца из уведомления (bot/handlers/sales_desk.py)."""
 
-    action: str      # st — сменить статус
+    action: str      # st — сменить статус; inv — счёт файлом
     o: int = 0       # id заказа (bot_sales_orders)
     s: str = ""      # shipping | done | cancelled
 

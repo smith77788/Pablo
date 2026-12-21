@@ -75,12 +75,15 @@ const vm = require('node:vm');
 const calls = [];
 const box = { VaWorkspace: class {}, window:{addEventListener(){}},
   esc: text => String(text).replaceAll('<','&lt;'),
-  askConfirm: async () => true, calls };
+  askConfirm: async () => true, calls, STACK_REV: 1,
+  _editorAuth: () => proof, deleteButton:{isConnected:true,closest:()=>true} };
+const proof = {};
 vm.createContext(box);
 vm.runInContext(fs.readFileSync(process.argv[1], 'utf8'), box);
 vm.runInContext(`
-  _vaCid='123';
-  _vaMutate=async (path, opts, config)=>calls.push([path,opts.method,JSON.parse(opts.body),config.button]);
+  _vaCid='123'; _vaTab='knowledge';
+  _vaMutate=async (path, opts, config)=>calls.push([path,opts.method,JSON.parse(opts.body),config.button,
+    opts.noAuthReplay === true, opts.editorScope === _editorAuth(), !!opts.editorActive?.()]);
 `, box);
 const view = r => box._vaRefHtml({id:9,kind_label:'Канал',...r});
 const base = {private:true,username:'+SyntheticSecret',status:'error'};
@@ -99,11 +102,11 @@ const action = html => html.match(/onclick="([^"]+)"/)[1];
 (async()=>{
   await vm.runInContext(action(legacy),box);
   await vm.runInContext(action(view(base)),box);
-  await box.vaRefAct(9,'delete');
+  await box.vaRefAct(9,'delete',box.deleteButton);
   assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
-    ['/api/miniapp/va/references/9/refresh','POST',{membership_only:true},'vaRefAction9'],
-    ['/api/miniapp/va/references/9/refresh','POST',{},'vaRefAction9'],
-    ['/api/miniapp/va/references/9','DELETE',{},'']
+    ['/api/miniapp/va/references/9/refresh','POST',{membership_only:true},'vaRefAction9',false,false,false],
+    ['/api/miniapp/va/references/9/refresh','POST',{},'vaRefAction9',false,false,false],
+    ['/api/miniapp/va/references/9','DELETE',{},'',true,true,true]
   ]);
 })().catch(error=>{ console.error(error); process.exitCode=1; });
 """
