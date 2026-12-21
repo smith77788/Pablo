@@ -11,6 +11,7 @@
 * деньги под угрозой — открытые сделки, которые остывают;
 * наши обещания: выполнено за неделю и просрочено сейчас;
 * что закупить — товары, которые просили двое и больше (реестр желаний);
+* радар кризиса и сезонная подсказка (services/crm_radar);
 * польза подсказок CRM по контрольной группе (services/crm_holdout).
 
 ПРАВИЛА. Понедельник 9:00–11:59 по поясу владельца, одна сводка на неделю
@@ -125,6 +126,8 @@ def digest_text(d: dict) -> str | None:
     if wishes:
         lines.append("🛍 Закупить: " + ", ".join(f"«{html.escape(w['item'])}» — просили {w['n']}"
                                                for w in wishes[:3]))
+    if d.get("radar"):
+        lines.append(d["radar"])
     if d.get("sources"):
         lines.append(d["sources"])
     if d.get("promo"):
@@ -133,6 +136,8 @@ def digest_text(d: dict) -> str | None:
         lines.append(d["objections"])
     if d.get("load"):
         lines.append(d["load"])
+    if d.get("price"):
+        lines.append(d["price"])
     for e in d.get("effect") or []:
         lines.append("📊 " + html.escape(e))
     if not lines:
@@ -181,6 +186,11 @@ async def gather(pool, owner_id: int) -> dict:
     except Exception:
         log.debug("crm_weekly: разбор проигрышей owner=%s", owner_id, exc_info=True)
     try:
+        from services import crm_radar
+        out["radar"] = await crm_radar.line(pool, owner_id)
+    except Exception:
+        log.debug("crm_weekly: радар owner=%s", owner_id, exc_info=True)
+    try:
         from services import crm_sources
         out["sources"] = crm_sources.line(await crm_sources.report(pool, owner_id))
     except Exception:
@@ -191,9 +201,12 @@ async def gather(pool, owner_id: int) -> dict:
     except Exception:
         log.debug("crm_weekly: акция owner=%s", owner_id, exc_info=True)
     try:
+        from services import crm_price_signal
+        out["price"] = crm_price_signal.line(await crm_price_signal.report(pool, owner_id))
+    except Exception:
+        log.debug("crm_weekly: цена по ответам owner=%s", owner_id, exc_info=True)
         from services import crm_objections
         out["objections"] = crm_objections.line(await crm_objections.report(pool, owner_id))
-    except Exception:
         log.debug("crm_weekly: возражения owner=%s", owner_id, exc_info=True)
     try:
         from services import crm_team_load

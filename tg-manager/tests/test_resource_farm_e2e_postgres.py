@@ -88,7 +88,7 @@ def stand(pool, monkeypatch):
         if s.create_mode == "fail":
             return {"error": "Telegram отказал"}
         s.next_id += 1
-        s.created.append({"acc": acc_id, "title": title, "id": s.next_id})
+        s.created.append({"acc": acc_id, "title": title, "id": s.next_id, "about": about})
         return {"channel_id": s.next_id, "access_hash": 111, "title": title,
                 "username": "", "type": "group" if megagroup else "channel", "invite_link": ""}
 
@@ -238,6 +238,57 @@ async def _op(pool, op_type, params):
 
 # ── Создание: круг по аккаунтам и кулдауны ───────────────────────────────────
 
+@pytest.mark.parametrize("kind,reviewed", [("channel", True), ("group", True), ("bot", True), ("bot", False)])
+def test_confirmed_one_resource_keeps_exact_name_and_legacy_is_unchanged(pool, stand, monkeypatch, kind, reviewed):
+    from services.resource_farm_ops import exec_create
+
+    from services import resource_farm_tg
+    calls, profile_calls = [], []
+
+    async def setup(_token, **kwargs):
+        profile_calls.append(kwargs)
+        return []
+
+    monkeypatch.setattr(resource_farm_tg, "bot_setup", setup)
+
+    async def generator(topic, *args, **kwargs):
+        calls.append(topic)
+        assert not reviewed, "single confirmed title must not be sent to AI"
+        return [("Старый вариант", "")]
+
+    monkeypatch.setattr(rf, "gen_titles", generator)
+    async def _go():
+        accs = await _accounts(pool, 1)
+        pid = await pool.fetchval(
+            "INSERT INTO farm_profiles(owner_id,name,topic) VALUES($1,'fixture','Другая тема') RETURNING id", OWNER)
+        jid = await pool.fetchval(
+            """INSERT INTO farm_create_jobs(owner_id,kind,requested,account_ids,concurrency,title_base,profile_id)
+               VALUES($1,$2,1,$3::bigint[],1,'  Точный заголовок  ',$4) RETURNING id""", OWNER, kind, accs, pid)
+        about = "Точный текст описания"
+        short = "Краткое описание"
+        await pool.execute("UPDATE farm_create_jobs SET review_id=$3, resource_description=$4, "
+                           "resource_short_info=$5 WHERE id=$1 AND owner_id=$2", jid, OWNER,
+                           "fixture-reviewed" if reviewed else None, about, short if kind == "bot" else None)
+        op = await _op(pool, "farm_create", {"job_id": jid})
+        result = await exec_create(pool, None, op, OWNER, {"job_id": jid})
+        expected = "Точный заголовок" if reviewed else "Старый вариант"
+        assert result["created"] == 1 and len(stand.created) == 1
+        assert stand.created[0]["title"] == expected
+        assert calls == ([] if reviewed else ["Другая тема"])
+        row = await pool.fetchrow("SELECT title,about,bot_username FROM farm_resources WHERE job_id=$1", jid)
+        assert row["title"] == expected
+        assert row["about"] == (about if reviewed else "")
+        if kind != "bot":
+            assert stand.created[0]["about"] == about
+        if kind == "bot":
+            assert profile_calls[0]["description"] == (about if reviewed else expected)
+            assert profile_calls[0]["short"] == (short if reviewed else expected)
+            assert row["bot_username"].endswith("bot")
+            assert ("_" in row["bot_username"]) is not reviewed
+
+    _run(_go())
+
+
 def test_creation_goes_round_the_fleet_one_resource_per_account(pool, stand):
     """Указание владельца: по одному с каждого аккаунта, по очереди.
 
@@ -320,6 +371,48 @@ def test_the_whole_fleet_cooling_ends_the_run_without_losing_the_job(pool, stand
     _run(_go())
 
 
+@pytest.mark.parametrize("state,expected_status,expected_reason", [
+    ("deadline", "done", "источник паузы не подтверждён"),
+    ("cap", "done", "нет подходящих аккаунтов для продолжения прогона"),
+    ("inactive", "failed", "Для этого прогона нет допущенных аккаунтов"),
+])
+def test_farm_report_does_not_guess_why_no_account_is_available(
+        pool, stand, monkeypatch, state, expected_status, expected_reason):
+    from services import op_worker
+    from services.resource_farm_ops import exec_create
+
+    async def no_claim(*args, **kwargs):
+        pytest.fail("неподходящий аккаунт нельзя захватывать")
+
+    monkeypatch.setattr(op_worker, "try_claim_account", no_claim)
+
+    async def _go():
+        accs = await _accounts(pool, 1)
+        if state == "deadline":
+            # Сам сохранённый срок не доказывает, что его вернул Telegram.
+            await pool.execute(
+                "INSERT INTO farm_account_pace(acc_id, owner_id, kind, flood_until) "
+                "VALUES($1,$2,'channel',now() + interval '40 minutes')", accs[0], OWNER)
+        elif state == "cap":
+            await pool.execute(
+                "INSERT INTO farm_account_pace(acc_id, owner_id, kind, done_today) "
+                "VALUES($1,$2,'channel',1)", accs[0], OWNER)
+        else:
+            await pool.execute("UPDATE tg_accounts SET is_active=FALSE WHERE id=$1", accs[0])
+        jid = int(await pool.fetchval(
+            "INSERT INTO farm_create_jobs(owner_id, kind, requested, account_ids, concurrency, daily_cap) "
+            "VALUES($1,'channel',1,$2::bigint[],1,1) RETURNING id", OWNER, accs))
+        op = await _op(pool, "farm_create", {"job_id": jid})
+        result = await exec_create(pool, None, op, OWNER, {"job_id": jid})
+        assert result["status"] == expected_status, result
+        assert await pool.fetchval("SELECT status FROM farm_create_jobs WHERE id=$1", jid) == "active"
+        assert await pool.fetchval("SELECT count(*) FROM farm_resources WHERE job_id=$1", jid) == 0
+        assert stand.created == []
+        assert expected_reason in result["summary"], result
+        assert not any(word in result["summary"] for word in ("Telegram", "карантин", "завтра"))
+    _run(_go())
+
+
 def test_a_bot_job_respects_the_botfather_limit_per_account(pool, stand):
     """20 на Premium, 10 без Premium — и отказ BotFather помечает аккаунт.
 
@@ -362,6 +455,68 @@ def test_botfather_refusal_marks_the_account_exhausted(pool, stand):
         assert await pool.fetchval(
             "SELECT exhausted FROM farm_account_pace WHERE acc_id=$1 AND kind='bot'",
             accs[0]) is True
+    _run(_go())
+
+
+@pytest.mark.parametrize("hold", ["cancelled", "pause", "approval", "job_pause", "stale_job"])
+def test_farm_new_slot_requires_still_active_operation_after_claim(pool, stand, monkeypatch, hold):
+    from services import op_worker
+    from services.resource_farm_ops import exec_create
+
+    async def _go():
+        accs = await _accounts(pool, 1)
+        jid = await pool.fetchval(
+            "INSERT INTO farm_create_jobs(owner_id,kind,requested,account_ids,concurrency) "
+            "VALUES($1,'channel',1,$2::bigint[],1) RETURNING id", OWNER, accs,
+        )
+        op = await _op(pool, "farm_create", {"job_id": jid})
+        released = []
+
+        async def claim(aid):
+            assert aid == accs[0]
+            if hold == "cancelled":
+                await pool.execute("UPDATE operation_queue SET status='cancelled' WHERE id=$1", op)
+            elif hold == "pause":
+                await pool.execute("UPDATE operation_queue SET pause_requested=true WHERE id=$1", op)
+            elif hold == "approval":
+                await pool.execute("UPDATE operation_queue SET requires_approval=true WHERE id=$1", op)
+            elif hold == "job_pause":
+                await pool.execute("UPDATE farm_create_jobs SET status='paused' WHERE id=$1", jid)
+            else:
+                await pool.execute(
+                    "UPDATE operation_queue SET params=jsonb_build_object('job_id',$2::bigint) WHERE id=$1",
+                    op, jid + 1000000,
+                )
+            return True
+
+        async def release(aids):
+            released.extend(aids)
+
+        monkeypatch.setattr(op_worker, "try_claim_account", claim)
+        monkeypatch.setattr(op_worker, "release_accounts", release)
+        result = await exec_create(pool, None, op, OWNER, {"job_id": jid})
+        assert stand.created == [], "новый внешний вызов после закрытия допуска"
+        expected = {"cancelled": "cancelled", "pause": "paused", "approval": "paused"}.get(hold, "partial")
+        assert result["status"] == expected
+        if hold in {"pause", "approval"}:
+            from services.resource_farm_runner import _live_op
+
+            # Exercise the same settlement used by the operation worker. The
+            # job scheduler must still see the held operation, not replace it.
+            await op_worker._settle_owner_interrupt(pool, op, None, "pause", owner_id=OWNER)
+            saved = await pool.fetchrow(
+                "SELECT status, requires_approval FROM operation_queue WHERE id=$1", op)
+            assert saved["status"] == ("pending" if hold == "approval" else "paused")
+            assert bool(saved["requires_approval"]) is (hold == "approval")
+            assert await _live_op(pool, OWNER, "farm_create", "job_id", jid)
+
+        assert result["created"] == result["failed"] == 0
+        assert released == accs
+        assert await pool.fetchval("SELECT count(*) FROM farm_resources WHERE job_id=$1", jid) == 0
+        assert await pool.fetchval("SELECT count(*) FROM farm_account_pace WHERE acc_id=$1", accs[0]) == 0
+        if hold == "job_pause":
+            assert await pool.fetchval("SELECT status FROM farm_create_jobs WHERE id=$1", jid) == "paused"
+
     _run(_go())
 
 

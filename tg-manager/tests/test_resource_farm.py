@@ -274,10 +274,11 @@ def test_spintax_picks_one_variant_and_does_not_loop():
     assert ("мир" in out or "друг" in out)
 
 
-def test_ai_share_zero_means_templates_and_no_templates_means_ai():
+def test_ai_share_zero_never_selects_ai():
     rng = random.Random(1)
     assert rf.choose_source(0, True, rng) == "template"
-    assert rf.choose_source(0, False, rng) == "ai", "без заготовок день не пропускаем"
+    assert rf.choose_source(0, False, rng) == "none"
+    assert rf.choose_source(1, False, rng) == "ai"
     assert rf.choose_source(100, True, rng) == "ai"
 
 
@@ -290,11 +291,18 @@ def test_the_ai_prompt_carries_the_topic_and_what_not_to_repeat():
 
 
 def test_bot_username_candidates_are_valid_and_unique():
-    names = rf.bot_username_candidates("Канал про Астрономию", random.Random(4))
-    assert len(set(names)) == len(names) >= 3
+    names = rf.bot_username_candidates("Канал про Астрономию", random.Random(4), compact=True)
+    legacy = rf.bot_username_candidates("Канал про Астрономию", random.Random(4))
+    assert [n.removesuffix("bot") for n in names] == [n.removesuffix("_bot") for n in legacy]
+    assert all(n.endswith("_bot") for n in legacy)
+    assert len(set(names)) == len(names) == 4
     for n in names:
-        assert n.endswith("_bot") and n[0].isalpha() and n.replace("_", "").isalnum()
-        assert 5 <= len(n) <= 32
+        assert n.endswith("bot") and n[0].isalpha() and n.isalnum()
+        assert "_" not in n and 5 <= len(n) <= 32
+    digits = random.Random(4)
+    assert [name.removesuffix("bot") for name in names] == [
+        f"kanalproastronomiy{digits.randint(100, 99999)}" for _ in range(4)
+    ]
 
 
 def test_a_bot_chat_id_is_the_hundred_prefixed_channel_id():
