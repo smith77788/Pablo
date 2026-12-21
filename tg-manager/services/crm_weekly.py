@@ -8,9 +8,13 @@
 * выиграно за неделю — число и суммы по валютам, против прошлой недели;
 * сколько из выигранного закрыл бот без человека (services/crm_bot_attribution);
 * проиграно и главные причины (заметки «Проиграно: …» в журнале касаний);
+* повторяющиеся жалобы за месяц по товару и теме (services/crm_complaints);
 * деньги под угрозой — открытые сделки, которые остывают;
 * наши обещания: выполнено за неделю и просрочено сейчас;
 * что закупить — товары, которые просили двое и больше (реестр желаний);
+* кто в команде чаще доводит до заказа (services/crm_talent);
+* сарафан: кто пришёл по ссылкам клиентов (services/crm_word_of_mouth);
+* темп месяца против прошлого (services/crm_pace);
 * радар кризиса и сезонная подсказка (services/crm_radar);
 * кому продать наперёд — пакет или регулярная доставка (services/crm_future);
 * польза подсказок CRM по контрольной группе (services/crm_holdout).
@@ -108,6 +112,8 @@ def digest_text(d: dict) -> str | None:
             diff = m["won"] - m["won_prev"]
             trend = f" ({diff:+} к прошлой неделе)" if diff else " (как на прошлой неделе)"
         lines.append(f"🏆 Выиграно: {m['won']}" + (f" на {money}" if money else "") + trend)
+    if d.get("pace"):
+        lines.append(d["pace"])
     bot = d.get("bot") or {}
     if bot.get("bot"):
         lines.append(f"🤖 Бот закрыл сам: {bot['bot']} из выигранных за 30 дней")
@@ -117,26 +123,44 @@ def digest_text(d: dict) -> str | None:
         lines.append(f"📉 Проиграно: {m['lost']}" + (f". Причины: {top}" if top else ""))
     if d.get("lost_review"):
         lines.append(d["lost_review"])
+    if d.get("complaints"):
+        lines.append(d["complaints"])
     cold = _money(d.get("cold") or {})
     if cold:
         lines.append(f"🧊 Под угрозой: {cold} в остывающих сделках")
     pr = d.get("promises") or {}
-    if pr.get("kept") or pr.get("broken"):
+    # Строка «Обещания за месяц» (crm_promise_rate) подробнее — тогда короткую не дублируем.
+    if (pr.get("kept") or pr.get("broken")) and not d.get("promise_rate"):
         lines.append(f"🤝 Наши обещания: выполнено {pr.get('kept', 0)}, просрочено сейчас {pr.get('broken', 0)}")
     wishes = d.get("wishes") or []
-    if wishes:
+    # «Спрос голосами клиентов» (crm_demand) с черновиком поставщику заменяет «Закупить».
+    if wishes and not d.get("demand"):
         lines.append("🛍 Закупить: " + ", ".join(f"«{html.escape(w['item'])}» — просили {w['n']}"
                                                for w in wishes[:3]))
     if d.get("radar"):
         lines.append(d["radar"])
+    if d.get("demand"):
+        lines.append(d["demand"])
     if d.get("sources"):
         lines.append(d["sources"])
+    if d.get("word_of_mouth"):
+        lines.append(d["word_of_mouth"])
     if d.get("promo"):
         lines.append(d["promo"])
+    if d.get("objections"):
+        lines.append(d["objections"])
     if d.get("load"):
         lines.append(d["load"])
+    if d.get("talent"):
+        lines.append(d["talent"])
+    if d.get("promise_rate"):
+        lines.append(d["promise_rate"])
     if d.get("price"):
         lines.append(d["price"])
+    if d.get("wholesale"):
+        lines.append(d["wholesale"])
+    if d.get("points"):
+        lines.append(d["points"])
     if d.get("future"):
         lines.append(d["future"])
     for e in d.get("effect") or []:
@@ -182,39 +206,76 @@ async def gather(pool, owner_id: int) -> dict:
     except Exception:
         log.debug("crm_weekly: желания owner=%s", owner_id, exc_info=True)
     try:
+        from services import crm_demand
+        out["demand"] = await crm_demand.demand_line(pool, owner_id)
+    except Exception:
+        log.debug("crm_weekly: спрос owner=%s", owner_id, exc_info=True)
+    try:
         from services import crm_lost_review
         out["lost_review"] = await crm_lost_review.review(pool, owner_id)
     except Exception:
         log.debug("crm_weekly: разбор проигрышей owner=%s", owner_id, exc_info=True)
     try:
+        from services import crm_pace
+        out["pace"] = await crm_pace.weekly_line(pool, owner_id)
+    except Exception:
+        log.debug("crm_weekly: темп месяца owner=%s", owner_id, exc_info=True)
+    try:
         from services import crm_radar
         out["radar"] = await crm_radar.line(pool, owner_id)
     except Exception:
         log.debug("crm_weekly: радар owner=%s", owner_id, exc_info=True)
+        from services import crm_complaints
+        out["complaints"] = await crm_complaints.weekly_line(pool, owner_id)
+        log.debug("crm_weekly: жалобы owner=%s", owner_id, exc_info=True)
     try:
         from services import crm_sources
         out["sources"] = crm_sources.line(await crm_sources.report(pool, owner_id))
     except Exception:
         log.debug("crm_weekly: источники owner=%s", owner_id, exc_info=True)
     try:
+        from services import crm_word_of_mouth
+        out["word_of_mouth"] = await crm_word_of_mouth.weekly_line(pool, owner_id)
+    except Exception:
+        log.debug("crm_weekly: сарафан owner=%s", owner_id, exc_info=True)
+    try:
         from services import crm_promo
         out["promo"] = crm_promo.line(await crm_promo.idea(pool, owner_id))
     except Exception:
         log.debug("crm_weekly: акция owner=%s", owner_id, exc_info=True)
     try:
+        from services import crm_talent
+        out["talent"] = await crm_talent.weekly_line(pool, owner_id)
+    except Exception:
+        log.debug("crm_weekly: кто лучше закрывает owner=%s", owner_id, exc_info=True)
+    try:
         from services import crm_price_signal
         out["price"] = crm_price_signal.line(await crm_price_signal.report(pool, owner_id))
     except Exception:
         log.debug("crm_weekly: цена по ответам owner=%s", owner_id, exc_info=True)
+        from services import crm_objections
+        out["objections"] = crm_objections.line(await crm_objections.report(pool, owner_id))
+        log.debug("crm_weekly: возражения owner=%s", owner_id, exc_info=True)
+    try:
+        from services import crm_promise_rate
+        out["promise_rate"] = await crm_promise_rate.weekly_line(pool, owner_id)
+    except Exception:
+        log.debug("crm_weekly: обещания owner=%s", owner_id, exc_info=True)
     try:
         from services import crm_team_load
         out["load"] = await crm_team_load.load_line(pool, owner_id)
     except Exception:
         log.debug("crm_weekly: нагрузка owner=%s", owner_id, exc_info=True)
     try:
+        from services import crm_wholesale
+        out["wholesale"] = await crm_wholesale.weekly_line(pool, owner_id)
+    except Exception:
+        log.debug("crm_weekly: оптовики owner=%s", owner_id, exc_info=True)
+        from services import crm_holding
+        out["points"] = crm_holding.line(await crm_holding.report(pool, owner_id))
+        log.debug("crm_weekly: точки owner=%s", owner_id, exc_info=True)
         from services import crm_future
         out["future"] = await crm_future.offers(pool, owner_id)
-    except Exception:
         log.debug("crm_weekly: продажа наперёд owner=%s", owner_id, exc_info=True)
     try:
         from services import crm_holdout
