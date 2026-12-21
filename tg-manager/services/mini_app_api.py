@@ -13184,6 +13184,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     # ── «🧩 Конструктор»: цепочки из узлов-модулей, как в n8n ───────────────
     from services import mini_app_flows
     mini_app_flows.setup_routes(app, pool)
+    from services import mini_app_screen_panels
+    mini_app_screen_panels.setup_routes(app, pool)
 
     # ── Audience Analytics ─────────────────────────────────────────────────
 
