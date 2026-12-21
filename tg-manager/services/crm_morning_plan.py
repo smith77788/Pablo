@@ -175,6 +175,13 @@ async def gather(pool, owner_id: int) -> dict:
         out["return_risk"] = (len(rr), [x["name"] for x in rr[:NAMES]])
     except Exception:
         log.debug("crm_morning_plan: риск возврата недоступен", exc_info=True)
+    # Цена стала как просили (services/crm_wait_price): только тем, кто просил сообщить.
+    try:
+        from services import crm_wait_price
+        wp = await crm_wait_price.for_owner(pool, owner_id)
+        out["wait_price"] = (len(wp), [crm_wait_price.label(x) for x in wp[:NAMES]])
+    except Exception:
+        log.debug("crm_morning_plan: цена ожидания недоступна", exc_info=True)
     out["cold"] = await names(
         f"SELECT {_NAME} AS name FROM contact_crm cc "
         f"JOIN unified_contacts uc ON uc.id = cc.contact_id AND uc.owner_id = cc.owner_id "
@@ -208,6 +215,7 @@ def plan_text(data: dict) -> str | None:
             ("repeat", "🔁 Пора повторить покупку"),
             ("comeback", "↩️ Есть повод вернуть"),
             ("occasion", "🎉 Повод поздравить"),
+            ("wait_price", "💸 Цена стала как просили (ждут сообщения)"),
             ("aftercheck", "🙂 Спросить, как покупка"),
             ("review", "⭐ Попросить отзыв у всех покупателей"))
     for key, label in spec:
