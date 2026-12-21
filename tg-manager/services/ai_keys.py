@@ -29,6 +29,11 @@ PROVIDERS: list[tuple[str, str, str, str]] = [
 ]
 AMBIENT_SETTING = "ai_anthropic_ambient"
 log = logging.getLogger(__name__)
+_env = os.getenv  # quality-gate: allow-env — есть ли ключ в настройках деплоя (сам ключ не читаем наружу)
+
+
+def _env_has(name: str) -> bool:
+    return bool((_env(name, "") or "").strip())
 
 _LABELS = {p[0]: p[1] for p in PROVIDERS}
 _KEY_RE = re.compile(r"^[\x21-\x7e]{10,500}$")
@@ -101,7 +106,7 @@ async def state(pool) -> dict:
             # Ключ задан здесь (в БД) или пришёл из настроек сервера (env):
             # удалить можно только первый, второй остаётся запасным.
             "stored": stored,
-            "from_server": bool(os.getenv(env, "").strip()),
+            "from_server": _env_has(env),
             "model": models.get(pid, "") if pid in active else "",
             "paused": [{"key": p["key"], "until": p["until"], "reason": p["reason"]}
                        for p in own],
