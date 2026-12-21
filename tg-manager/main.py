@@ -601,6 +601,9 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # Адрес представителя: /agent и решения владельца по заявкам. Рано: держит
     # FSM ввода имени, цен и ответа посетителю.
     dp.include_router(agent_address_handler.router)
+    # Магазин «Услуги и поставщики»: pre_checkout и оплата звёздами заказов (payload mp:…).
+    from bot.handlers import mp_shop_pay as mp_shop_pay_handler
+    dp.include_router(mp_shop_pay_handler.router)
     # CRM через @бот: нажатие «Верно / Не так» и ссылки /start crmhelp, /start crm-<id>.
     # Рано: deep-link /start должен дойти сюда раньше общего /start.
     from bot.handlers import inline_crm as inline_crm_handler
