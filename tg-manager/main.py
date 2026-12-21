@@ -1456,6 +1456,9 @@ async def main() -> None:
         # по событиям шины automation_events.
         from services import workflow_runtime as _wf_runtime
         _spawn(_resilient("workflow_runtime", _wf_runtime.run, pool, http, bot))
+        # Исполнитель цепочек «🧩 Конструктора» (схемы из узлов, как в n8n).
+        from services import flow_runtime as _flow_runtime
+        _spawn(_resilient("flow_runtime", _flow_runtime.run, pool, http, bot))
         _spawn(_resilient("keyword_watcher", keyword_watcher.run, pool, bot))
         # Сметатель капчи «Модератора чатов»: кикает новичков, не прошедших
         # проверку «Я не бот» к дедлайну.
