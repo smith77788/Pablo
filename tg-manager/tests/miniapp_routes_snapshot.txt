@@ -32,6 +32,7 @@ DELETE /api/miniapp/ecosystem_dna/{dna_id}
 DELETE /api/miniapp/editorial/policy
 DELETE /api/miniapp/experiment/{exp_id}
 DELETE /api/miniapp/farm/profiles/{pid}
+DELETE /api/miniapp/flows/{fid}
 DELETE /api/miniapp/funnel/step/{step_id}
 DELETE /api/miniapp/ghost/{profile_id}
 DELETE /api/miniapp/keyword_watcher/{watcher_id}
@@ -284,6 +285,11 @@ GET /api/miniapp/fleet/registry
 GET /api/miniapp/fleet/safety
 GET /api/miniapp/fleet/warnings
 GET /api/miniapp/flood/{bot_id}
+GET /api/miniapp/flow_runs/{rid}
+GET /api/miniapp/flows
+GET /api/miniapp/flows/catalog
+GET /api/miniapp/flows/{fid}
+GET /api/miniapp/flows/{fid}/runs
 GET /api/miniapp/funnel/{funnel_id}/people
 GET /api/miniapp/funnel/{funnel_id}/steps
 GET /api/miniapp/funnels
@@ -469,6 +475,7 @@ GET /api/miniapp/sales/persona/{pid}/readiness
 GET /api/miniapp/sales/persona/{pid}/stats
 GET /api/miniapp/sales/personas
 GET /api/miniapp/sales/team
+GET /api/miniapp/screen_panels
 GET /api/miniapp/search/everything
 GET /api/miniapp/self_promo
 GET /api/miniapp/self_promo/audience
@@ -779,6 +786,11 @@ HEAD /api/miniapp/fleet/registry
 HEAD /api/miniapp/fleet/safety
 HEAD /api/miniapp/fleet/warnings
 HEAD /api/miniapp/flood/{bot_id}
+HEAD /api/miniapp/flow_runs/{rid}
+HEAD /api/miniapp/flows
+HEAD /api/miniapp/flows/catalog
+HEAD /api/miniapp/flows/{fid}
+HEAD /api/miniapp/flows/{fid}/runs
 HEAD /api/miniapp/funnel/{funnel_id}/people
 HEAD /api/miniapp/funnel/{funnel_id}/steps
 HEAD /api/miniapp/funnels
@@ -962,6 +974,7 @@ HEAD /api/miniapp/sales/persona/{pid}/readiness
 HEAD /api/miniapp/sales/persona/{pid}/stats
 HEAD /api/miniapp/sales/personas
 HEAD /api/miniapp/sales/team
+HEAD /api/miniapp/screen_panels
 HEAD /api/miniapp/search/everything
 HEAD /api/miniapp/self_promo
 HEAD /api/miniapp/self_promo/audience
@@ -1323,6 +1336,10 @@ POST /api/miniapp/fleet/sweep
 POST /api/miniapp/flood/{bot_id}/flag-recent
 POST /api/miniapp/flood/{bot_id}/purge
 POST /api/miniapp/flood/{bot_id}/unflag
+POST /api/miniapp/flow_runs/{rid}/cancel
+POST /api/miniapp/flows
+POST /api/miniapp/flows/{fid}/active
+POST /api/miniapp/flows/{fid}/run
 POST /api/miniapp/funnel/{funnel_id}/copy
 POST /api/miniapp/funnel/{funnel_id}/step
 POST /api/miniapp/ghost
@@ -1694,6 +1711,7 @@ POST /api/miniapp/workspace/join
 POST /api/miniapp/workspace/{ws_id}/invite
 POST /mcp
 POST /webhook/crm/{token}
+POST /webhook/flow/{token}
 POST /webhook/scenario/{token}
 POST /webhooks/instagram
 PUT /api/miniapp/ai_memory/{mem_id}
@@ -1718,6 +1736,7 @@ PUT /api/miniapp/crm/deal/{deal_id}/stage
 PUT /api/miniapp/ecosystem/{eco_id}
 PUT /api/miniapp/editorial/policy
 PUT /api/miniapp/farm/catalogue
+PUT /api/miniapp/flows/{fid}
 PUT /api/miniapp/funnel/{funnel_id}/toggle
 PUT /api/miniapp/ghost/bulk_toggle
 PUT /api/miniapp/ghost/{profile_id}
@@ -1728,6 +1747,7 @@ PUT /api/miniapp/persona/{persona_id}/memory
 PUT /api/miniapp/persona/{persona_id}/peer/{peer_id}
 PUT /api/miniapp/persona/{persona_id}/toggle
 PUT /api/miniapp/presence_pack/{pack_id}/config
+PUT /api/miniapp/screen_panels/{screen}
 PUT /api/miniapp/self_promo/{tpl_id}/toggle
 PUT /api/miniapp/semantic_memory/{bot_id}/settings
 PUT /api/miniapp/semantic_memory/{bot_id}/user/{user_id}/fact
