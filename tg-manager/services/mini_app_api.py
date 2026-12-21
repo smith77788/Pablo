@@ -11820,6 +11820,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     mini_app_infra.setup_routes(app, pool)
     mini_app_rankings.setup_routes(app, pool)
     mini_app_sales.setup_routes(app, pool)
+    from services import mini_app_ai_admin
+    mini_app_ai_admin.setup_routes(app, pool)
     mini_app_crm.setup_routes(app, pool)
     mini_app_my_data.setup_routes(app, pool)
     mini_app_widgets.setup_routes(app, pool)
