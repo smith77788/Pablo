@@ -81,16 +81,19 @@ async def on_pact_press(callback: CallbackQuery, bot: Bot, pool=None) -> None:
         log.debug("inline_crm: сообщение не обновилось", exc_info=True)
     if res.get("owner_id") and res.get("owner_note"):
         try:
-            await bot.send_message(int(res["owner_id"]), res["owner_note"])
+            # Сразу в мини-апп: карточка этого клиента, иначе — экран «Сегодня».
+            await bot.send_message(int(res["owner_id"]), res["owner_note"],
+                                   reply_markup=_exit_kb(res.get("contact_id")))
         except Exception:
             log.debug("inline_crm: владелец не получил уведомление", exc_info=True)
 
 
-def _exit_kb() -> InlineKeyboardMarkup:
-    """Выход из ответа по ссылке: в приложение (CRM), иначе — в меню бота."""
+def _exit_kb(contact_id: str | None = None) -> InlineKeyboardMarkup:
+    """Выход в мини-апп: карточка клиента или CRM → «Сегодня»; без мини-аппа — меню бота."""
     from bot.handlers.inline_workspace import app_button
     from bot.handlers.share_cards import BOT_USERNAME
-    btn = app_button("📱 Открыть CRM", "crm")
+    btn = (app_button("📇 Открыть в CRM", f"obj:contacts.{contact_id}") if contact_id
+           else app_button("📱 Открыть CRM", "obj:crm.today"))
     if btn is None:
         btn = InlineKeyboardButton(text="🏠 Главное меню", url=f"https://t.me/{BOT_USERNAME}")
     return InlineKeyboardMarkup(inline_keyboard=[[btn]])
@@ -99,7 +102,8 @@ def _exit_kb() -> InlineKeyboardMarkup:
 @router.message(CommandStart(deep_link=True, magic=F.args == crm_inline.HELP_START))
 async def start_help(message: Message, bot: Bot) -> None:
     me = await bot.me()
-    rows = [[InlineKeyboardButton(text="Попробовать в чате", switch_inline_query="")]]
+    rows = [[InlineKeyboardButton(text="Попробовать в чате", switch_inline_query="")],
+            *_exit_kb().inline_keyboard]
     await message.answer(crm_inline.HELP_TEXT.format(bot=me.username or ""), parse_mode="HTML",
                          reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
 
