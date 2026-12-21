@@ -1383,16 +1383,14 @@ async function submitAdminBroadcast() {
 // ИИ всё равно молчал до конца паузы. Решение владельца: всё сначала в
 // мини-аппе. Блок вставляется в «Настройки» перед «Безопасностью» и виден
 // только администратору (сервер проверяет права сам: /api/miniapp/admin/ai).
-const _AIA_BOX = 'set-ai-admin';
-
 function _aiaMount() {
-  let box = document.getElementById(_AIA_BOX);
+  let box = document.getElementById('set-ai-admin');
   if (box) return box;
   const scr = document.getElementById('s-settings');
   if (!scr) return null;
   const anchor = [...scr.querySelectorAll('.sec')].find(s => /Безопасность/.test(s.textContent || ''));
   box = document.createElement('div');
-  box.id = _AIA_BOX;
+  box.id = 'set-ai-admin';
   if (anchor) anchor.parentNode.insertBefore(box, anchor); else scr.appendChild(box);
   return box;
 }
@@ -1413,7 +1411,7 @@ function _aiaPauseWhat(key) {
 
 async function loadAiAdmin() {
   if (window._AUTH_IS_ADMIN !== true) {
-    const old = document.getElementById(_AIA_BOX);
+    const old = document.getElementById('set-ai-admin');
     if (old) old.innerHTML = '';
     return;
   }
