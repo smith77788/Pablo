@@ -142,3 +142,47 @@ async def test_layout_json_body_survives_full_miniapp_middleware(monkeypatch):
                 }
         finally:
             await pool.execute("DELETE FROM miniapp_module_layouts WHERE owner_id=$1", OWNER)
+
+
+@pytest.mark.asyncio
+async def test_signed_bot_layout_stays_personal_and_cannot_select_other_blocks(monkeypatch):
+    if not DSN:
+        pytest.skip("disposable PostgreSQL required")
+    assert urlsplit(DSN).hostname in {"127.0.0.1", "localhost", "::1"}
+    from services import mini_app_api
+    from services.mini_app_auth import make_token
+
+    monkeypatch.setattr(mini_app_api, "_bot_token", lambda: TOKEN)
+    owner, outsider = OWNER + 92, OWNER + 93
+    auth = {"Authorization": "Bearer " + make_token(owner, TOKEN)}
+    other = {"Authorization": "Bearer " + make_token(outsider, TOKEN)}
+    route = "/api/miniapp/module-layout/bot_detail_kpis"
+    defaults = ["bot_active_subscribers", "bot_total_subscribers", "bot_active_funnels", "bot_auto_replies"]
+    async with asyncpg.create_pool(DSN, min_size=2, max_size=4) as pool:
+        app = web.Application()
+        mini_app_api.setup_routes(app, pool)
+        app.on_startup.clear()
+        try:
+            async with TestClient(TestServer(app)) as c:
+                assert (await c.get(route)).status == 401
+                assert await (await c.get(route, headers=auth)).json() == {"revision": 0, "blocks": defaults}
+                for bad in (["aud_guide"], ["top"], [defaults[0], defaults[0]], [{"html": "<p>test</p>"}]):
+                    assert (await c.put(route, headers=auth, json={"revision": 0, "blocks": bad})).status == 400
+                saved = {"revision": 1, "blocks": defaults[1::-1]}
+                assert await (await c.put(route, headers=auth, json={
+                    "revision": 0, "blocks": saved["blocks"],
+                })).json() == saved
+                assert (await c.put(route, headers=other, json={"revision": 1, "blocks": []})).status == 409
+                assert await (await c.get(route, headers=other)).json() == {"revision": 0, "blocks": defaults}
+                assert await (await c.get(route, headers=auth)).json() == saved
+                assert await (await c.get(P, headers=auth)).json() == {
+                    "revision": 0, "blocks": list(layout.DEFAULTS["dashboard_analytics"]),
+                }
+                assert await (await c.put(route, headers=auth, json={"revision": 1, "blocks": []})).json() == {
+                    "revision": 2, "blocks": [],
+                }
+                assert await (await c.put(route, headers=auth, json={"revision": 2, "blocks": None})).json() == {
+                    "revision": 3, "blocks": defaults,
+                }
+        finally:
+            await pool.execute("DELETE FROM miniapp_module_layouts WHERE owner_id=ANY($1::bigint[])", [owner, outsider])

@@ -11,6 +11,10 @@ function _moduleLayoutCatalog(key) {
     aud_overview: 'Сводка аудитории', aud_segments: 'Сегменты аудитории',
     aud_insights: 'Инсайты аудитории', aud_guide: 'О сегментах',
   };
+  if (key === 'bot_detail_kpis') return {
+    bot_active_subscribers: 'Активные подписчики', bot_total_subscribers: 'Все подписчики',
+    bot_active_funnels: 'Активные воронки', bot_auto_replies: 'Автоответы',
+  };
   return null;
 }
 
@@ -22,7 +26,7 @@ function _moduleLayoutAnalytics(copyBar, blocks) {
   return copyBar + '<div id="udLayoutEditor"></div><div id="udLayoutBlocks">' + sections.join('') + '</div>';
 }
 
-function mountModuleLayout(key, controls, container, activeView, revisit) {
+function mountModuleLayout(key, controls, container, activeView, revisit, label = 'Настроить страницу') {
   const catalog = _moduleLayoutCatalog(key);
   if (!catalog) return;
   const scope = _editorAuth();
@@ -64,7 +68,7 @@ function mountModuleLayout(key, controls, container, activeView, revisit) {
   status.tabIndex = -1;
   status.setAttribute('role', 'status');
   const panel = document.createElement('div');
-  const toggle = mlButton('Настроить страницу', () => {
+  const toggle = mlButton(label, () => {
     if (!current()) return revisit();
     if (!saved || busy) return;
     draft = saved.blocks.slice();
@@ -74,7 +78,7 @@ function mountModuleLayout(key, controls, container, activeView, revisit) {
   });
   const readAgain = mlButton('Проверить сохранённое', () => {
     if (current()) return read();
-    if (!saved && !busy && mounted() && activeView()) mountModuleLayout(key, controls, container, activeView, revisit);
+    if (!saved && !busy && mounted() && activeView()) mountModuleLayout(key, controls, container, activeView, revisit, label);
   });
   controls.append(toggle, readAgain, status);
   toggle.disabled = true;
