@@ -138,6 +138,8 @@ def digest_text(d: dict) -> str | None:
         lines.append(d["sources"])
     if d.get("promo"):
         lines.append(d["promo"])
+    if d.get("objections"):
+        lines.append(d["objections"])
     if d.get("load"):
         lines.append(d["load"])
     if d.get("price"):
@@ -223,6 +225,9 @@ async def gather(pool, owner_id: int) -> dict:
         out["price"] = crm_price_signal.line(await crm_price_signal.report(pool, owner_id))
     except Exception:
         log.debug("crm_weekly: цена по ответам owner=%s", owner_id, exc_info=True)
+        from services import crm_objections
+        out["objections"] = crm_objections.line(await crm_objections.report(pool, owner_id))
+        log.debug("crm_weekly: возражения owner=%s", owner_id, exc_info=True)
     try:
         from services import crm_team_load
         out["load"] = await crm_team_load.load_line(pool, owner_id)
