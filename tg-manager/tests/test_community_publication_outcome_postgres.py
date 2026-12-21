@@ -195,3 +195,79 @@ def test_review_hold_without_replay_controls_in_chromium():
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "pass 2" in result.stdout, result.stdout + result.stderr
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", ("listing", "event", "kb", "draft"))
+async def test_community_send_needs_a_positive_provider_id(monkeypatch, migrated_local_dsn, target):  # noqa: F811
+    from services import community_builder as cb, op_status, op_worker
+
+    async def noop(*_args):
+        return None
+
+    async def thread(*_args):
+        return True, 73
+
+    attempts, progress = [], []
+    payload = None
+
+    async def count_progress(n):
+        progress.append(n)
+
+    class Transport:
+        async def call(self, method, **kwargs):
+            attempts.append((method, kwargs["chat_id"], kwargs["message_thread_id"]))
+            return payload
+
+    class Session:
+        close = staticmethod(noop)
+
+    async def transport():
+        return Session(), Transport()
+
+    monkeypatch.setattr(cb, "_publish_thread", thread)
+    monkeypatch.setattr(op_worker, "_community_tg", transport)
+    monkeypatch.setattr(op_worker, "_community_hooks", lambda *_: cb.Hooks(
+        is_cancelled=noop, progress=count_progress, declare_total=noop, pause=noop))
+
+    async with asyncpg.create_pool(migrated_local_dsn, min_size=1, max_size=3) as pool:
+        owner = 987130
+        cid = await pool.fetchval(
+            "INSERT INTO cb_communities(owner_id,tg_chat_id) VALUES($1,$2) RETURNING id",
+            owner, -731)
+        table = "cb_ai_drafts" if target == "draft" else _table(target)
+        eligible = {"listing": "approved", "event": "draft", "kb": "active", "draft": "approved"}[target]
+        invalid = (
+            {"message_id": 0}, {}, None, [], {"message_id": -7}, {"message_id": True},
+            {"message_id": "711"}, {"message_id": 3.5}, {"message_id": 1 << 63},
+        )
+        for index, payload in enumerate((*invalid, {"message_id": 711})):
+            previous = 701 if target in {"listing", "event"} else None
+            if target == "draft":
+                oid = await pool.fetchval(
+                    """INSERT INTO cb_ai_drafts(community_id,kind,title,body,status)
+                       VALUES ($1,'post',$2,'Test content','approved') RETURNING id""",
+                    cid, f"Receipt {index}")
+            else:
+                oid = await _new_material(pool, target, cid, f"Receipt {index}", eligible, previous)
+            params = {"target": target, "community_id": cid, "id": oid}
+            qid = await pool.fetchval(
+                """INSERT INTO operation_queue(owner_id,op_type,status,params)
+                   VALUES ($1,'community_publish','pending',$2::jsonb) RETURNING id""",
+                owner, json.dumps(params))
+            result = await op_worker._exec_community_publish(pool, None, qid, owner, params)
+            row = await pool.fetchrow(f"SELECT status,tg_message_id FROM {table} WHERE id=$1", oid)
+            assert len(attempts) == index + 1 and attempts[-1] == ("sendMessage", -731, 73)
+            assert row["status"] == ("active" if target == "kb" else "published")
+            if index == len(invalid):
+                assert result["status"] == "done" and result["ok"] == 1 and result["message_id"] == 711
+                assert row["tg_message_id"] == 711 and progress == [1]
+                continue
+            assert result["community_publication_unconfirmed"] is True
+            assert op_status.classify_final(
+                result["status"], result["ok"], done_items=0, total_items=1) == "partial"
+            assert "message_id" not in result and progress == []
+            assert row["tg_message_id"] == (-1 if target == "kb" else previous)
+            second = await op_worker._exec_community_publish(pool, None, qid, owner, params)
+            assert second["status"] == "partial" and len(attempts) == index + 1
+            assert progress == []

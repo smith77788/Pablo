@@ -1149,7 +1149,14 @@ async def run_publish(pool: asyncpg.Pool, tg, *, owner_id: int, params: dict[str
                             link_preview_options={"is_disabled": True})
     except TgError as e:
         return await _fail(describe_tg_error(e.description))
-    mid = int(msg["message_id"])
+    mid = msg.get("message_id") if isinstance(msg, dict) else None
+    if type(mid) is not int or not 0 < mid < (1 << 63):
+        # A successful Bot API envelope is not proof of publication. In
+        # particular, Telegram permits zero for a not-yet-usable message.
+        # Keep the claim and any prior ID: releasing them could cause a resend.
+        return {"status": "partial", "ok": 0, "skipped": 1,
+                "community_publication_unconfirmed": True,
+                "summary": "Итог публикации не подтверждён: нет номера сообщения от Telegram"}
     await pool.execute(f"UPDATE {table} SET tg_message_id=$2 WHERE id=$1", obj_id, mid)
     await hooks.progress(1)
     return {"status": "done", "summary": f"📣 Опубликовано {what}", "ok": 1, "message_id": mid}
