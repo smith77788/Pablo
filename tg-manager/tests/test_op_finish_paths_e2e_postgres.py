@@ -73,6 +73,10 @@ def pool():
     except Exception as exc:
         pytest.skip(f"Postgres по INFRAGRAM_TEST_DSN недоступен: {str(exc)[:120]}")
     yield p
+    # Операции этого набора остаются «pending» (проверки гейтов не запускают их).
+    # База общая на часть прогона: следующий набор, который зовёт воркер
+    # (test_readonly_health_transport_cleanup), брал такую операцию вместо своей.
+    _run(p.execute("DELETE FROM operation_queue WHERE owner_id=$1", OWNER))
     _run(p.close())
 
 

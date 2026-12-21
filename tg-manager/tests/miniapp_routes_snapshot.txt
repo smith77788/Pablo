@@ -101,6 +101,7 @@ GET /api/miniapp/ad_intel/channel/{username}
 GET /api/miniapp/ad_intel/channels
 GET /api/miniapp/ad_intel/market
 GET /api/miniapp/admin/actions
+GET /api/miniapp/admin/ai
 GET /api/miniapp/admin/audit
 GET /api/miniapp/admin/broadcast/recent
 GET /api/miniapp/admin/llm_quota
@@ -600,6 +601,7 @@ HEAD /api/miniapp/ad_intel/channel/{username}
 HEAD /api/miniapp/ad_intel/channels
 HEAD /api/miniapp/ad_intel/market
 HEAD /api/miniapp/admin/actions
+HEAD /api/miniapp/admin/ai
 HEAD /api/miniapp/admin/audit
 HEAD /api/miniapp/admin/broadcast/recent
 HEAD /api/miniapp/admin/llm_quota
@@ -1121,6 +1123,10 @@ POST /api/miniapp/accounts/revive
 POST /api/miniapp/ad_intel/channel
 POST /api/miniapp/ad_intel/channel/{username}/auto
 POST /api/miniapp/ad_intel/channel/{username}/rescan
+POST /api/miniapp/admin/ai/ambient
+POST /api/miniapp/admin/ai/key
+POST /api/miniapp/admin/ai/key/delete
+POST /api/miniapp/admin/ai/pauses/clear
 POST /api/miniapp/admin/broadcast
 POST /api/miniapp/admin/payouts/{req_id}
 POST /api/miniapp/admin/report/{report_id}/status
