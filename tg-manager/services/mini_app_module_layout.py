@@ -33,13 +33,21 @@ def _valid_blocks(module, blocks):
     )
 
 
-async def _read_body(request):
+_BODY_KEY = web.RequestKey("miniapp_module_layout_body", bytes)
+
+
+async def read_bounded_body(request):
+    """Read the stream once, even when a middleware validates JSON first."""
+    if _BODY_KEY in request:
+        return request[_BODY_KEY]
     raw = bytearray()
     async for chunk in request.content.iter_chunked(MAX_BODY + 1):
         raw.extend(chunk)
         if len(raw) > MAX_BODY:
             raise OverflowError
-    return json.loads(raw)
+    body = bytes(raw)
+    request[_BODY_KEY] = body
+    return body
 
 
 def setup_routes(app: web.Application, pool, get_uid) -> None:
@@ -67,7 +75,7 @@ def setup_routes(app: web.Application, pool, get_uid) -> None:
                 })
 
             try:
-                body = await _read_body(request)
+                body = json.loads(await read_bounded_body(request))
             except OverflowError:
                 return _error("Раскладка слишком большая", 413)
             except (ValueError, UnicodeError, RecursionError):

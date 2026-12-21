@@ -92,3 +92,53 @@ async def test_personal_page_layout_uses_signed_owner_and_compare_and_swap(monke
                 ) == 0
         finally:
             await pool.execute("DELETE FROM miniapp_module_layouts WHERE owner_id=ANY($1::bigint[])", [OWNER, OWNER+1])
+
+
+@pytest.mark.asyncio
+async def test_layout_json_body_survives_full_miniapp_middleware(monkeypatch):
+    if not DSN:
+        pytest.skip("disposable PostgreSQL required")
+    assert urlsplit(DSN).hostname in {"127.0.0.1", "localhost", "::1"}
+    from services import mini_app_api
+    from services.mini_app_auth import make_token
+
+    monkeypatch.setattr(mini_app_api, "_bot_token", lambda: TOKEN)
+    auth = {"Authorization": "Bearer " + make_token(OWNER, TOKEN)}
+    other = {"Authorization": "Bearer " + make_token(OWNER + 1, TOKEN)}
+    async with asyncpg.create_pool(DSN, min_size=2, max_size=4) as pool:
+        app = web.Application()
+        mini_app_api.setup_routes(app, pool)
+        app.on_startup.clear()  # test fixture handles migrations; no background tasks
+        try:
+            async with TestClient(TestServer(app)) as c:
+                body = {"revision": 0, "blocks": ["coverage", "trends"]}
+                assert (await c.put(P, json=body)).status == 401
+                saved = await c.put(P, headers=auth, json=body)
+                result = await saved.json()
+                assert saved.status == 200, result
+                assert result == {"revision": 1, "blocks": body["blocks"]}
+                assert (await c.put(P, headers=auth, json=body)).status == 409
+                assert (await c.put(P, headers=auth, json=[])).status == 400
+                assert (await c.put(P, headers=auth, json={"revision": 1 << 63, "blocks": []})).status == 400
+                assert (await c.put(P, headers=auth, json={"revision": 1, "blocks": ["\x00"]})).status == 400
+
+                async def stream(parts):
+                    for chunk in parts:
+                        yield chunk
+
+                headers = {**auth, "Content-Type": "application/json"}
+                raw = b'{"revision":1,"blocks":[]}'
+                padded = raw + b" " * (layout.MAX_BODY - len(raw))
+                oversized = await c.put(P, headers=headers, data=stream([padded, b" "]))
+                assert oversized.status == 413
+                assert await (await c.get(P, headers=auth)).json() == result
+                boundary = await c.put(P, headers=headers, data=stream([raw, padded[len(raw):]]))
+                assert boundary.status == 200
+                assert await boundary.json() == {"revision": 2, "blocks": []}
+                assert (await c.put(P, headers=other, json={"revision": 2, "blocks": ["top"]})).status == 409
+                assert await (await c.get(P, headers=auth)).json() == {"revision": 2, "blocks": []}
+                assert await (await c.get(P, headers=other)).json() == {
+                    "revision": 0, "blocks": list(layout.DEFAULTS["dashboard_analytics"]),
+                }
+        finally:
+            await pool.execute("DELETE FROM miniapp_module_layouts WHERE owner_id=$1", OWNER)

@@ -3202,7 +3202,16 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             # can_read_body не участвует: при False живое тело есть, и слой
             # обязан его проверить (объект / int64 / NUL), а не пропустить.
             try:
-                raw = await request.read()  # aiohttp кэширует тело: ручка прочтёт его снова
+                resource = request.match_info.route.resource
+                if request.method == "PUT" and getattr(resource, "canonical", None) == mini_app_module_layout.PATH:
+                    # This route's smaller cap applies before parsing and buffering;
+                    # the handler reuses the same bytes, not the exhausted stream.
+                    try:
+                        raw = await mini_app_module_layout.read_bounded_body(request)
+                    except OverflowError:
+                        return _err("Раскладка слишком большая", 413)
+                else:
+                    raw = await request.read()  # aiohttp caches the body for the handler
             except web.HTTPRequestEntityTooLarge:
                 return _err("Размер запроса превышает допустимый предел", 413)
             if raw.strip():
