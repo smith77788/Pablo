@@ -477,5 +477,5 @@ async def on_press(pool, token: str, yes: bool, presser: dict) -> dict:
     from services.crm_promises import owner_tz
     now = datetime.now(await owner_tz(pool, int(d["owner_id"])))
     return {"text": head + confirmed_line(name, now),
-            "owner_id": int(d["owner_id"]),
+            "owner_id": int(d["owner_id"]), "contact_id": str(cid) if cid else None,
             "owner_note": f"✅ {name} подтвердил договорённость: {summary}. Обещание и напоминание — в CRM."}
