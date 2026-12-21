@@ -15,8 +15,10 @@ try {
     'from services.miniapp_lazy import build_dir; import sys; build_dir("mini_app", sys.argv[1])',output]);
   browser = await (await chromiumOf()).launch(LAUNCH);
   for (const width of [320,390]) {
-    for (const mode of ['save','conflict','conflict-focus-moved','refused','wrong-receipt','retired','audience']) {
-      const audience = mode === 'audience';
+    for (const mode of ['save','conflict','conflict-focus-moved','refused','wrong-receipt','retired','audience','audience-focus-keep','audience-focus-moved','focus-save','focus-moved','focus-refused','focus-reset']) {
+      const audience = mode.startsWith('audience');
+      const audFocus = mode.startsWith('audience-focus-');
+      const focusWrite = mode.startsWith('focus-');
       const activeRoute = audience ? '/api/miniapp/module-layout/audience_segments' : routePath;
       const defaultBlocks = audience ? ['aud_overview','aud_segments','aud_insights'] : defs;
       let saved = {revision:0,blocks:[...defaultBlocks]}, reads = 0, writes = [], otherWrites = [];
@@ -50,8 +52,10 @@ try {
           assert.equal(req.method(),'PUT');
           const body = req.postDataJSON();
           writes.push(body);
+          if (audFocus) await gate;
           if (mode.startsWith('conflict')) return r.fulfill({status:409,json:{error:'Раскладка изменилась'}});
-          if (mode === 'refused') return r.fulfill({status:403,json:{error:'Доступ закрыт',need_pin:true}});
+          if (focusWrite) await gate;
+          if (mode === 'refused' || mode === 'focus-refused') return r.fulfill({status:403,json:{error:'Доступ закрыт',need_pin:true}});
           if (mode === 'wrong-receipt') return r.fulfill({json:{revision:1,blocks:['top']}});
           assert.equal(body.revision,saved.revision);
           saved = {revision:saved.revision+1,blocks:body.blocks ?? [...defaultBlocks]};
@@ -73,6 +77,9 @@ try {
         return r.fulfill({path:asset,contentType:({'.html':'text/html','.js':'application/javascript','.css':'text/css'})[path.extname(asset)]});
       });
       await page.goto('http://layout.invalid/miniapp/');
+      // The fixture invokes screen entry functions directly, unlike a boot-gated
+      // entry. Wait for the mocked session before capturing the editor scope.
+      await page.waitForFunction(() => window.__appBooted === true);
       const edit = page.getByRole('button',{name:'Настроить страницу',exact:true});
       const editor = page.locator('#udLayoutEditor');
       const analytics = page.locator('#udTabs').getByRole('button',{name:/Аналитика/});
@@ -104,9 +111,26 @@ try {
         const chosen = ['aud_overview','aud_guide','aud_insights'];
         assert.deepEqual(await visible(),chosen);
         assert.equal(writes.length,0);
-        await shell.getByRole('button',{name:'Сохранить',exact:true}).click();
-        await shell.getByRole('status').getByText('Раскладка сохранена',{exact:true}).waitFor();
+        const save = shell.getByRole('button',{name:'Сохранить',exact:true});
+        const status = shell.getByRole('status');
+        if (audFocus) {
+          await save.focus();
+          await save.press('Enter');
+          await status.getByText('Сохраняем раскладку…',{exact:true}).waitFor();
+          const wasAnchored = await status.evaluate(el => document.activeElement === el);
+          const other = shell.getByRole("tab").first();
+          if (mode === 'audience-focus-moved') await other.focus();
+          releaseRead();
+          await status.getByText('Раскладка сохранена',{exact:true}).waitFor();
+          const focus = mode === 'audience-focus-moved' ? other : editAudience;
+          assert.equal(await focus.evaluate(el => document.activeElement === el),true,'audience save stole focus');
+          assert.ok(wasAnchored,'audience save lost focus while pending');
+        } else {
+          await save.click();
+          await status.getByText('Раскладка сохранена',{exact:true}).waitFor();
+        }
         await page.reload();
+        await page.waitForFunction(() => window.__appBooted === true);
         await page.evaluate(() => { void window.openAudienceAnalytics(); });
         await editAudience.click();
         assert.deepEqual(await visible(),chosen);
@@ -138,7 +162,26 @@ try {
       const layout = ['pulse','trends','top','seo','geo','coverage','activity'];
       assert.deepEqual(await shown(),layout);
       assert.equal(writes.length,0,'preview cannot write');
-      if (mode === 'retired') {
+      if (focusWrite) {
+        const reset = mode === 'focus-reset';
+        const button = editor.getByRole('button',{name:reset ? 'Сбросить' : 'Сохранить',exact:true});
+        const status = editor.getByRole('status');
+        await button.focus();
+        await button.press('Enter');
+        await status.getByText('Сохраняем раскладку…',{exact:true}).waitFor();
+        const wasAnchored = await status.evaluate(el => document.activeElement === el);
+        if (mode === 'focus-moved') await analytics.focus();
+        releaseRead();
+        const refused = mode === 'focus-refused';
+        await status.getByText(refused ? /Сохранение не подтверждено/ :
+          reset ? 'Исходная раскладка восстановлена' : 'Раскладка сохранена').waitFor();
+        const end = mode === 'focus-moved' ? analytics :
+          refused ? editor.getByRole('button',{name:'Проверить сохранённое'}) : edit;
+        assert.equal(await end.evaluate(el => document.activeElement === el),true,'write receipt focus target');
+        assert.ok(wasAnchored,'pending write must keep its keyboard focus in the editor');
+        assert.deepEqual(writes,[{revision:0,blocks:reset ? null : layout}]);
+        assert.deepEqual(await shown(),reset ? defs : layout);
+      } else if (mode === 'retired') {
         const old = await editor.getByRole('button',{name:'Сохранить',exact:true}).elementHandle();
         await page.locator('#udTabs').getByRole('button',{name:/Инфраструктура/}).click();
         await old.evaluate(b => b.click());
@@ -170,6 +213,7 @@ try {
           await editor.getByRole('status').getByText('Раскладка сохранена',{exact:true}).waitFor();
           assert.deepEqual(writes,[{revision:0,blocks:layout}]);
           await page.reload();
+          await page.waitForFunction(() => window.__appBooted === true);
           await open();
           assert.deepEqual(await shown(),layout);
           await editor.getByRole('button',{name:'Сбросить',exact:true}).click();

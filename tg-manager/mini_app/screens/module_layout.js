@@ -39,6 +39,7 @@ function mountModuleLayout(key, controls, container, activeView, revisit) {
   let saved, draft, busy = false, uncertain = false;
   const status = document.createElement('p');
   status.className = 'muted';
+  status.tabIndex = -1;
   status.setAttribute('role', 'status');
   const panel = document.createElement('div');
   const toggle = mlButton('Настроить страницу', () => {
@@ -180,8 +181,8 @@ function mountModuleLayout(key, controls, container, activeView, revisit) {
       label.textContent = 'Доступные блоки';
       panel.append(label, ...available.map(id => mlBlockRow(id, -1)));
     }
-    const save = mlButton('Сохранить', () => write(draft.slice()));
-    const reset = mlButton('Сбросить', () => write(null));
+    const save = mlButton('Сохранить', e => write(draft.slice(), e.currentTarget));
+    const reset = mlButton('Сбросить', e => write(null, e.currentTarget));
     const cancel = mlButton('Отмена', () => {
       if (!current() || busy) return;
       mlApplyLayout(saved.blocks);
@@ -203,12 +204,16 @@ function mountModuleLayout(key, controls, container, activeView, revisit) {
     }
   }
 
-  async function write(blocks) {
+  async function write(blocks, button) {
     if (!current() || !saved || !draft || busy || uncertain) return;
     busy = true;
     const revision = saved.revision;
+    // Redrawing disables and replaces the focused action. Hold its focus only
+    // until the user moves elsewhere or the current receipt arrives.
+    const ownsFocus = document.activeElement === button;
     draw('');
     info('Сохраняем раскладку…');
+    if (ownsFocus) status.focus({preventScroll: true});
     try {
       const data = await api(path, {
         ...options(), method: 'PUT', noAuthReplay: true, _pinTried: true,
@@ -223,7 +228,6 @@ function mountModuleLayout(key, controls, container, activeView, revisit) {
       panel.remove();
       mlSetVisible(toggle, true);
       toggle.setAttribute('aria-expanded', 'false');
-      toggle.focus();
       info(blocks ? 'Раскладка сохранена' : 'Исходная раскладка восстановлена');
     } catch (failure) {
       if (!current()) return;
@@ -236,6 +240,7 @@ function mountModuleLayout(key, controls, container, activeView, revisit) {
       if (current()) {
         toggle.disabled = uncertain;
         draw('');
+        if (document.activeElement === status) (uncertain ? readAgain : toggle).focus();
       }
     }
   }
