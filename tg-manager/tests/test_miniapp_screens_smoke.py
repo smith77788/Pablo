@@ -86,3 +86,12 @@ def test_no_screen_breaks_on_reopen(smoke):
         for f in fails
     )
     assert not fails, f"экраны падают при открытии:\n{report}"
+
+
+def test_lazy_action_log_reopens_with_verified_empty_page():
+    proc = subprocess.run(
+        ["node", "--test", "--test-reporter=tap", str(SCRIPT.with_name("check_action_log_reopen_dom.mjs"))],
+        cwd=ROOT, capture_output=True, text=True, check=False, timeout=60,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "# pass 2" in proc.stdout, proc.stdout

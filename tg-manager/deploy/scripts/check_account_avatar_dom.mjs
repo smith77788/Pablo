@@ -15,10 +15,10 @@ try {
   for (const [width, colorScheme] of [[320, 'dark'], [390, 'light']]) {
     const page = await browser.newPage({viewport:{width,height:820},serviceWorkers:'block'});
     page.setDefaultTimeout(3500);
-    const errors = [], photoReads = [];
+    const errors = [], photoReads = [], cardReads = [];
     const jpeg = '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/2wBDAQMDAwQDBAgEBAgQCwkLEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBD/wAARCAAEAAQDAREAAhEBAxEB/8QAFAABAAAAAAAAAAAAAAAAAAAABP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/xAAVAQEBAAAAAAAAAAAAAAAAAAAECP/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/ACGpcf/Z';
     page.on('pageerror', e=>errors.push(e.message));
-    let held, release;
+    let held, release, freshProof = false;
     const makeGate = () => new Promise(resolve=>{release=resolve;});
     let gate = makeGate();
     const a={id:32,first_name:'Тест A',is_active:false,acc_status:'active',avatar_eligible:true};
@@ -27,13 +27,22 @@ try {
       const u = new URL(r.request().url()), p = u.pathname;
       if (u.hostname !== 'owner.test') return r.abort();
       if (p.endsWith('/telegram-web-app.js')) return r.fulfill({contentType:'application/javascript',body:''});
-      if (p === '/api/miniapp/auth') return r.fulfill({json:{token:'stub',user_id:1}});
+      if (p === '/api/miniapp/auth') {
+        freshProof = r.request().postDataJSON()?.initData === 'new-unverified-proof';
+        return r.fulfill({json:{token:freshProof?'stub3':'stub',user_id:1}});
+      }
       if (p === '/api/miniapp/accounts') return r.fulfill({json:{accounts:[a,b],page:{filtered_total:2,has_more:false}}});
-      if (p === '/api/miniapp/account/32') return r.fulfill({json:{account:a,avatar_eligible:true}});
-      if (p === '/api/miniapp/account/33') return r.fulfill({json:{account:b,avatar_eligible:true}});
+      if (p === '/api/miniapp/account/32') {
+        cardReads.push([p,r.request().headers().authorization]);
+        return r.fulfill({json:{account:freshProof ? {...a,first_name:'Тест A после входа'} : a,avatar_eligible:true}});
+      }
+      if (p === '/api/miniapp/account/33') {
+        cardReads.push([p,r.request().headers().authorization]);
+        return r.fulfill({json:{account:b,avatar_eligible:true}});
+      }
       if (p.endsWith('/avatar')) {
         assert.equal(r.request().method(),'GET');
-        assert.ok(['Bearer stub','Bearer stub2'].includes(r.request().headers().authorization));
+        assert.ok(['Bearer stub','Bearer stub2','Bearer stub3'].includes(r.request().headers().authorization));
         photoReads.push(p);
         if (p.includes('/32/')) return r.fulfill({json:{avatar:jpeg}});
         if (held) { held(); await gate; }
@@ -89,17 +98,25 @@ try {
       window.dispatchEvent(new Event('focus'));
     });
     assert.equal(await profile.locator('img').count(),1);
-    const before = photoReads.length;
+    const before = photoReads.length, beforeCard = cardReads.length;
     await page.evaluate(()=>{
       window.avatarFixture.initData='new-unverified-proof';
       window.dispatchEvent(new Event('focus'));
     });
-    assert.equal(await profile.locator('img').count(),0);
-    assert.match(await profile.textContent(),/ТЕ/);
+    assert.equal(await profile.count(),0);
+    assert.equal(await card.getByText('Тест A',{exact:true}).count(),0);
+    await card.getByText('Сеанс изменился',{exact:false}).waitFor();
     await page.evaluate(()=>openAccount(32));
-    await card.getByText('Тест A',{exact:true}).waitFor();
-    assert.equal(await profile.locator('img').count(),0);
+    assert.equal(await profile.count(),0);
+    assert.equal(cardReads.length,beforeCard);
     assert.equal(photoReads.length,before);
+
+    await page.evaluate(async()=>{await _reAuth();await openAccount(32);});
+    await card.getByText('Тест A после входа',{exact:true}).waitFor();
+    await profile.locator('img').waitFor();
+    assert.ok(await profile.locator('img').evaluate(el=>el.naturalWidth===4));
+    assert.deepEqual(cardReads.slice(beforeCard),[['/api/miniapp/account/32','Bearer stub3']]);
+    assert.deepEqual(photoReads.slice(before),['/api/miniapp/account/32/avatar']);
 
     assert.deepEqual(errors,[]);
     console.log('OK:',width,colorScheme);
