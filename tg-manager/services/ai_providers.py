@@ -6,8 +6,12 @@ the assistant can keep one tool-calling path while rotating providers.
 
 from __future__ import annotations
 
+import logging
 import os
+import time
 from dataclasses import dataclass
+
+log = logging.getLogger(__name__)
 
 # Переопределения ключей из БД (platform_settings) имеют приоритет над env.
 # Позволяет настраивать AI-ключи из UI (без доступа к переменным окружения) —
@@ -68,6 +72,91 @@ def _csv_env(name: str, default: str) -> list[str]:
     return _parse(default)
 
 
+# ── Бесплатные модели OpenRouter из живого каталога ─────────────────────────
+# Раньше в работе была одна зашитая модель (google/gemini-2.0-flash-exp:free),
+# которую OpenRouter давно снял: со свежим ключом ИИ всё равно не отвечал.
+# Теперь список берётся у самого OpenRouter (GET /models) и обновляется раз в
+# шесть часов: в работе ВСЕ бесплатные модели («…:free»), сильные семейства
+# первыми, «думающие» последними (они тратят лимит ответа на рассуждения и
+# обрывают текст). Модели из OPENROUTER_MODELS/OPENROUTER_MODEL, если заданы,
+# идут перед каталогом.
+_OR_DEFAULT = "google/gemini-2.0-flash-exp:free"
+_OR_TTL_S = 6 * 3600.0
+_OR_RETRY_S = 10 * 60.0
+_OR_PREFER = ("deepseek", "llama-3.3", "qwen", "gemini", "mistral-small", "gemma")
+_OR_LIVE: dict = {"models": [], "at": 0.0, "tried": 0.0, "key": ""}
+
+
+def rank_free_models(ids) -> list[str]:
+    """Бесплатные модели каталога по порядку попыток. ЧИСТАЯ."""
+    free = [i for i in dict.fromkeys(ids) if isinstance(i, str) and i.endswith(":free")]
+
+    def rank(mid: str) -> tuple[int, str]:
+        low = mid.lower()
+        if any(k in low for k in ("-r1", "think", "reason", "qwq")):
+            return len(_OR_PREFER) + 1, mid
+        for n, key in enumerate(_OR_PREFER):
+            if key in low:
+                return n, mid
+        return len(_OR_PREFER), mid
+
+    return sorted(free, key=rank)
+
+
+def free_text_models(catalog) -> list[str]:
+    """Из ответа /models — бесплатные модели, которые отвечают текстом. ЧИСТАЯ."""
+    ids = []
+    for m in catalog or []:
+        if not isinstance(m, dict):
+            continue
+        out = ((m.get("architecture") or {}).get("output_modalities")) or ["text"]
+        if "text" in out:
+            ids.append(m.get("id"))
+    return rank_free_models(ids)
+
+
+def openrouter_models() -> list[str]:
+    explicit = [v for v in (os.getenv("OPENROUTER_MODELS", ""), os.getenv("OPENROUTER_MODEL", ""))
+                if v.strip()]
+    chosen = _csv_env("OPENROUTER_MODELS", ",".join(explicit)) if explicit else []
+    live = list(_OR_LIVE["models"])
+    models = list(dict.fromkeys(chosen + live))
+    return models or [_OR_DEFAULT]
+
+
+async def refresh_openrouter_models(*, force: bool = False, timeout: float = 10.0) -> list[str]:
+    """Перечитать каталог OpenRouter (раз в 6 ч; после сбоя — не чаще раза в 10 мин).
+
+    Никогда не бросает: каталог недоступен — остаётся прежний список.
+    """
+    key = _key("OPENROUTER_API_KEY")
+    if not key:
+        return []
+    now = time.monotonic()
+    fresh = _OR_LIVE["models"] and _OR_LIVE["key"] == key and now - _OR_LIVE["at"] < _OR_TTL_S
+    if not force and (fresh or (_OR_LIVE["key"] == key and now - _OR_LIVE["tried"] < _OR_RETRY_S)):
+        return list(_OR_LIVE["models"])
+    _OR_LIVE["tried"], _OR_LIVE["key"] = now, key
+    base = os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1").rstrip("/")
+    try:
+        import aiohttp
+        async with aiohttp.ClientSession() as sess:
+            async with sess.get(f"{base}/models", headers={"Authorization": f"Bearer {key}"},
+                                timeout=aiohttp.ClientTimeout(total=timeout)) as resp:
+                if resp.status != 200:
+                    log.warning("ИИ: каталог OpenRouter ответил %s", resp.status)
+                    return list(_OR_LIVE["models"])
+                data = await resp.json(content_type=None)
+    except Exception as exc:  # noqa: BLE001 - каталог недоступен, работаем с прежним списком
+        log.warning("ИИ: каталог OpenRouter недоступен — %s", type(exc).__name__)
+        return list(_OR_LIVE["models"])
+    models = free_text_models((data or {}).get("data") if isinstance(data, dict) else [])
+    if models:
+        _OR_LIVE["models"], _OR_LIVE["at"] = models, now
+        log.info("ИИ: бесплатных моделей OpenRouter в работе: %d", len(models))
+    return list(_OR_LIVE["models"])
+
+
 def _provider(
     *,
     name: str,
@@ -109,21 +198,7 @@ def configured_providers() -> list[AiProvider]:
             name="openrouter",
             api_key=openrouter_key,
             base_url=os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"),
-            models=_csv_env(
-                "OPENROUTER_MODELS",
-                ",".join(
-                    [
-                        os.getenv(
-                            "OPENROUTER_MODEL", "google/gemini-2.0-flash-exp:free"
-                        ),
-                        "google/gemini-2.0-flash-exp:free",
-                        # mistral-7b-instruct:free и llama-3.2-3b-instruct:free
-                        # OpenRouter снял («404 No endpoints found»): каждый вызов
-                        # тратил на них попытку. Снятые дальше подбираются из
-                        # живого каталога (services/spintax_ai._live_free_models).
-                    ]
-                ),
-            ),
+            models=openrouter_models(),
         )
         if provider:
             providers["openrouter"] = provider
@@ -238,6 +313,7 @@ async def ping_providers(timeout: int = 8) -> list[dict]:
 
     from services import ai_claude
 
+    await refresh_openrouter_models()
     providers = configured_providers()
     claude_on = ai_claude.enabled()
     if not providers and not claude_on:
@@ -248,7 +324,10 @@ async def ping_providers(timeout: int = 8) -> list[dict]:
         try:
             async with aiohttp.ClientSession() as sess:
                 async with sess.post(
-                    f"{p.base_url}/chat/completions",
+                    # Без rstrip у Gemini получалось «…/openai//chat/completions»:
+                    # Google отвечал 404, и проверка писала «модель не найдена»,
+                    # хотя настоящие вызовы (клиент openai склеивает адрес сам) шли.
+                    f"{p.base_url.rstrip('/')}/chat/completions",
                     json={"model": p.models[0],
                           "messages": [{"role": "user", "content": "1+1=?"}],
                           "max_tokens": 5},
