@@ -12287,6 +12287,8 @@ function push(sid) {
   if (typeof uxSyncTopButton === 'function') uxSyncTopButton(el);
   showTabbar(false);
   _syncBackButton();
+  // «Мои кнопки» экрана (screens/module_panel.js).
+  if (typeof mpOnPush === 'function') mpOnPush(sid);
   tg.HapticFeedback?.impactOccurred('light');
 }
 
@@ -20539,6 +20541,7 @@ function renderAudSegChart(segments) {
 <script src="screens/notifications_feed.js"></script>
 <script src="screens/action_log.js"></script>
 <script src="screens/flows.js"></script>
+<script src="screens/module_panel.js"></script>
 <script src="screens/host_market.js"></script>
 <script src="screens/mp_market.js"></script>
 <script src="screens/net_schemes.js"></script>
