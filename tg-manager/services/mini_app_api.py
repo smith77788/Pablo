@@ -4447,22 +4447,32 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 "WHERE a.owner_id=$1 AND a.is_active=TRUE AND a.session_str IS NOT NULL "
                 "ORDER BY a.trust_score DESC NULLS LAST LIMIT 1", uid)
             if not row:
-                report["live_test"] = {"ok": False, "reason": "Нет активного аккаунта с сессией для теста"}
+                report["live_test"] = {
+                    "ok": False, "outcome": "no_account",
+                    "reason": "Нет активного аккаунта с сессией для теста",
+                }
             else:
                 from services.account_manager import check_account_status_full
                 t0 = _t.monotonic()
                 res = await check_account_status_full(
                     row["session_str"], _acc=dict(row), check_spambot=False)
+                deferred = res.get("session_busy") is True
+                status = "unknown" if deferred else res.get("status", "unknown")
+                ok = status == "active"
                 report["live_test"] = {
-                    "ok": res.get("status") == "active",
+                    "ok": ok,
+                    "outcome": "deferred" if deferred else ("confirmed" if ok else "unconfirmed"),
                     "account": str(row["first_name"] or row["phone"] or row["id"]),
-                    "status": res.get("status"),
+                    "status": status,
                     "reason": (res.get("reason") or "")[:200],
-                    "latency_ms": round((_t.monotonic() - t0) * 1000),
-                    "via_proxy": bool(row["proxy_url"]),
+                    "latency_ms": None if deferred else round((_t.monotonic() - t0) * 1000),
+                    "via_proxy": None if deferred else bool(row["proxy_url"]),
                 }
-        except Exception as e:
-            report["live_test"] = {"ok": False, "reason": f"Ошибка теста подключения: {str(e)[:160]}"}
+        except Exception:
+            report["live_test"] = {
+                "ok": False, "outcome": "unconfirmed",
+                "reason": "Не удалось завершить проверку подключения",
+            }
         return _json_resp(report)
 
 

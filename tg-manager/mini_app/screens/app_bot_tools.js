@@ -1189,14 +1189,15 @@ async function runDiag() {
         <div class="li-body"><div class="li-name">${name}</div>${sub?`<div class="li-sub wrap">${sub}</div>`:''}</div>
         <div class="li-right">${val}</div></div>`;
 
-    // Главный вывод первой строкой: дальше идут подробности, но решение
-    // «работает / не работает» владелец должен прочитать сразу.
-    const ready = lt.ok && (acc.with_session||0) > 0 && env.api_configured;
-    let html = `<div class="card" style="margin-bottom:10px;background:${ready?'var(--bg-green-16)':'var(--bg-red-16)'}">
-      <div style="font-size:var(--fs-lg);font-weight:600">${ready?'✅ Операции пойдут':'⚠️ Операции не пойдут'}</div>
-      <div style="font-size:var(--fs-md);color:var(--hint);margin-top:4px">${ready
-        ? 'Доступы на месте, живое подключение проходит. Ниже — подробности проверки.'
-        : 'Ниже отмечено красным, что мешает. Каждая строка ведёт туда, где это чинится.'}</div>
+    const checked = lt.outcome === 'confirmed' && lt.ok === true;
+    const deferred = lt.outcome === 'deferred';
+    const summary = checked ? 'Подключение проверено' : deferred ? 'Проверка подключения отложена' : 'Подключение не подтверждено';
+    let html = `<div class="card" style="margin-bottom:10px;background:${checked?'var(--bg-green-16)':'var(--bg-2)'}">
+      <div style="font-size:var(--fs-lg);font-weight:600">${summary}</div>
+      <div style="font-size:var(--fs-md);color:var(--hint);margin-top:4px">${checked
+        ? 'Ответил один аккаунт. Ограничения Telegram и готовность операций не проверялись.'
+        : deferred ? 'Эта проверка не открывала соединение. Можно проверить ещё раз позже.'
+          : 'Результат проверки одного аккаунта не определяет готовность всего флота.'}</div>
     </div>`;
 
     html += `<div class="sec">Доступы и связь</div><div class="lst">
@@ -1215,7 +1216,7 @@ async function runDiag() {
            "goTab('accounts')",
            (acc.with_session||0) ? '' : 'Без сессии аккаунт в операциях не участвует.')}
       ${go('Со своим прокси', num(acc.with_proxy||0), 'openProxies()',
-           `Без прокси работают ${num(Math.max(0,(acc.total||0)-(acc.with_proxy||0)))} — они ходят с общего адреса.`)}
+           `Без отдельного прокси аккаунта: ${num(Math.max(0,(acc.total||0)-(acc.with_proxy||0)))}.`)}
     </div>`;
 
     html += `<div class="sec">Очередь операций</div><div class="lst">
@@ -1228,20 +1229,17 @@ async function runDiag() {
            (q.failed_24h||0) ? 'Откройте, чтобы увидеть, какие именно и почему.' : '')}
     </div>`;
 
-    html += `<div class="sec">Живая проверка подключения</div><div class="lst">
-      <div class="li"><div class="row-ico" style="background:${lt.ok?'var(--bg-green-16)':'var(--bg-red-16)'}">${lt.ok?'✅':'⚠️'}</div>
-        <div class="li-body"><div class="li-name" style="color:${lt.ok?'var(--green)':'var(--red)'}">${lt.ok?'Подключение работает':'Подключение не работает'}</div>
-        <div class="li-sub wrap">${lt.account?('Проверяли аккаунт '+esc(lt.account)):'Аккаунт для проверки не нашёлся'}${lt.status?(' · '+esc(accRu(lt.status))):''}${lt.latency_ms!=null?(' · ответ за '+num(lt.latency_ms)+' мс'):''}${lt.via_proxy!=null?(lt.via_proxy?' · через прокси':' · без прокси'):''}</div>
-        ${lt.reason?`<div class="li-sub wrap" style="color:var(--red)">${esc(lt.reason)}</div>`:''}
+    html += `<div class="sec">Живая проверка подключения</div><div class="lst" data-diag-connection>
+      <div class="li"><div class="row-ico" style="background:${checked?'var(--bg-green-16)':'var(--bg-2)'}">${checked?'✅':'ℹ️'}</div>
+        <div class="li-body"><div class="li-name">${summary}</div>
+        <div class="li-sub wrap">${lt.account?((deferred?'Выбран аккаунт ':'Аккаунт: ')+esc(lt.account)):''}${(checked||lt.outcome==='unconfirmed')&&lt.status&&lt.status!=='unknown'?(' · '+esc(accRu(lt.status))):''}${checked&&lt.latency_ms!=null?(' · проверка за '+num(lt.latency_ms)+' мс'):''}${checked&&lt.via_proxy!=null?(lt.via_proxy?' · настроен прокси аккаунта':' · без отдельного прокси аккаунта'):''}</div>
+        ${lt.reason?`<div class="li-sub wrap">${esc(lt.reason)}</div>`:''}
         </div></div>
     </div>`;
-    if (!lt.ok) {
-      html += `<div class="card" style="margin-top:8px;background:var(--bg-red-16)">
-        <div style="font-size:var(--fs-md);color:var(--hint)">Операции исполняются только через аккаунты: пока живая проверка не проходит, любая запущенная операция вернётся ни с чем. Чаще всего помогает заново войти в аккаунт или дать ему рабочий прокси.</div>
-        <div style="display:flex;gap:8px;margin-top:8px">
-          <button class="btn btn-p" style="flex:1" onclick="goTab('accounts')">К аккаунтам</button>
-          <button class="btn btn-s" style="flex:1" onclick="openProxies()">К прокси</button>
-        </div>
+    if (!checked && !deferred) {
+      html += `<div style="display:flex;gap:8px;margin-top:8px">
+        <button class="btn btn-p" style="flex:1" onclick="goTab('accounts')">К аккаунтам</button>
+        <button class="btn btn-s" style="flex:1" onclick="openProxies()">К прокси</button>
       </div>`;
     }
     txt('diagResult', html);
