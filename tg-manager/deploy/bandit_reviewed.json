@@ -52,7 +52,7 @@
  "services/mini_app_funnels.py|B608|f\"\"\"UPDATE funnel_steps SET {', '.join(sets)} WHERE id=${len(args)}": "имена колонок берутся из белого списка в коде, значения — параметрами $n",
  "services/mini_app_operations.py|B608|\"UPDATE operation_queue SET pause_requested=TRUE \"": "подставляется фрагмент SQL или число из констант кода, ввода в строке нет",
  "services/op_owner_controls.py|B608|\"UPDATE operation_queue SET pause_requested=TRUE \"": "подставляется фрагмент SQL или число из констант кода, ввода в строке нет",
- "services/op_worker.py|B608|\"\"\"UPDATE operation_queue": "подставляется фрагмент SQL или число из констант кода, ввода в строке нет",
+ "services/op_drivers/watchdogs.py|B608|\"\"\"UPDATE operation_queue": "подставляется фрагмент SQL или число из констант кода, ввода в строке нет",
  "services/op_worker.py|B608|\"INSERT INTO managed_channels(owner_id, acc_id, \"": "подставляется фрагмент SQL или число из констант кода, ввода в строке нет",
  "services/op_drivers/channels.py|B608|\"UPDATE operation_queue SET \"": "подставляется фрагмент SQL или число из констант кода, ввода в строке нет",
  "services/op_worker.py|B608|\"UPDATE operation_queue SET status=$5,started_at=NULL,claimed_by=NULL,acct_wait_since=NULL \"": "подставляется фрагмент SQL или число из констант кода, ввода в строке нет",
