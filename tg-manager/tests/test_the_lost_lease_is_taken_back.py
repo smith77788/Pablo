@@ -143,9 +143,11 @@ def test_the_retake_goes_through_the_arbiter():
     src = inspect.getsource(ow.renew_leases)
     body = ast.parse(src.lstrip()).body[0]
     doc = ast.get_docstring(body, clean=False) or ""
+    # R7: в драйвере помощник ядра зовётся как _w.<имя>.
     calls = {
-        n.func.id for n in ast.walk(body)
-        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+        n.func.id if isinstance(n.func, ast.Name) else n.func.attr
+        for n in ast.walk(body)
+        if isinstance(n, ast.Call) and isinstance(n.func, (ast.Name, ast.Attribute))}
     assert "_db_claim" in calls, (
         "heartbeat не обращается к арбитру аренды — значит либо расхождение не "
         "лечится, либо лечится в обход единственного места, где написано «чужую "
