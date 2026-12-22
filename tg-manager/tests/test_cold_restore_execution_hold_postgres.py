@@ -315,9 +315,9 @@ async def test_restore_does_not_enable_terminal_replay_without_target_evidence(
             INSERT INTO operation_log (op_id,status,target)
                 VALUES (1,'ok','11'),(1,'error','12'),(2,'ok','21'),(3,'ok','31'),(4,'ok','41');
         """)
-        # The default archive omits operation_log; FK-cascaded truncation erases
-        # even the target receipts that still exist in the destination.
-        archive = await bk.create_archive(pool, **({"exclude": set()} if archive_has_journal else {}))
+        # A legacy archive or an explicit omission can lack operation_log;
+        # FK-cascaded truncation still erases any receipts in the destination.
+        archive = await bk.create_archive(pool, exclude=set() if archive_has_journal else {"operation_log"})
         report = await bk.restore_archive(pool, archive)
         target_count = await pool.fetchval("SELECT count(*) FROM operation_log")
         assert target_count == (5 if archive_has_journal else 0)

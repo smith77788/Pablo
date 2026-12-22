@@ -56,13 +56,21 @@ def _local_dsn(name: str) -> str:
 
 
 async def _start_app(dsn: str) -> asyncpg.Pool:
-    """Open the pool the way the app does at startup, migrations included."""
+    """Prepare the same schema as startup, without connecting dispatchers."""
+    from services.mini_app_api import apply_inline_migrations
     original = db.DATABASE_URL
     try:
         db.DATABASE_URL = dsn
-        return await db.create_pool()
+        pool = await db.create_pool()
     finally:
         db.DATABASE_URL = original
+    try:
+        report = await apply_inline_migrations(pool)
+        assert report["failed"] == 0, report
+    except BaseException:
+        await pool.close()
+        raise
+    return pool
 
 
 @asynccontextmanager
@@ -99,6 +107,21 @@ async def _backup_of_source(source_dsn: str) -> tuple[bytes, int]:
             "VALUES (771, '', 10, 2, 3), (772, NULL, 0, 0, 0)")
         stored = await pool.fetchval("SELECT session_str FROM tg_accounts WHERE id=$1", acc_id)
         assert stored != SESSION, "сессия должна лежать в базе зашифрованной"
+        op_id = await pool.fetchval(
+            "INSERT INTO operation_queue(owner_id,op_type,status,done_items) "
+            "VALUES ($1,'mass_publish','running',1) RETURNING id", OWNER)
+        await pool.execute(
+            "INSERT INTO operation_audit(owner_id,operation_id,account_id,action,result) "
+            "VALUES ($1,$2,$3,'post','ok')", OWNER, op_id, acc_id)
+        await pool.execute(
+            "INSERT INTO operation_log(op_id,step_num,target,status,message) "
+            "VALUES ($1,1,'9001','error','synthetic target failure')", op_id)
+        campaign_id = await pool.fetchval(
+            "INSERT INTO dm_campaigns(owner_id,name,text_template,status) "
+            "VALUES ($1,'synthetic','never sent','done') RETURNING id", OWNER)
+        await pool.execute(
+            "INSERT INTO dm_campaign_log(campaign_id,account_id,tg_user_id,status) "
+            "VALUES ($1,$2,5001,'sent'),($1,$2,5002,'unconfirmed')", campaign_id, acc_id)
         archive = await bk.create_archive(pool)
     finally:
         await pool.close()
@@ -126,8 +149,16 @@ async def test_backup_restores_into_a_clean_database_and_the_app_starts_on_it():
             assert before, "свежая база должна быть размечена миграциями"
             archive = bk.decrypt_archive(payload)
             drill = await bk.restore_drill(pool, archive)
-            assert not drill["mismatched"] and not drill["skipped"], drill
+            assert drill["ok"], drill
+            assert drill["missing_fleet_budget_ledgers"] == []
             report = await bk.restore_archive(pool, archive)
+            assert set(report["restored"]) >= {"operation_audit", "dm_campaign_log", "operation_log"}
+            # Bootstrap can also seed queued maintenance rows. Check the exact
+            # fixture operation below, and ensure no runnable row escaped hold.
+            assert report["execution_hold"]["operation_queue"] >= 1
+            assert not await pool.fetchval(
+                """SELECT EXISTS(SELECT 1 FROM operation_queue
+                   WHERE status IN ('pending','running','scheduled','paused','waiting_approval'))""")
             assert "tg_accounts" in report["restored"]
             assert report["rows"] >= 1
         finally:
@@ -145,6 +176,18 @@ async def test_backup_restores_into_a_clean_database_and_the_app_starts_on_it():
             assert tv.decrypt_token(row["session_str"]) == SESSION
             assert row["session_fp"] == tv.session_fingerprint(SESSION)
             assert row["tg_user_id"] == 771_001
+            op = await pool.fetchrow(
+                "SELECT id,status,done_items,journal_pruned FROM operation_queue WHERE owner_id=$1 AND op_type='mass_publish'", OWNER)
+            assert (op["status"], op["done_items"], op["journal_pruned"]) == ("failed", 1, False)
+            assert await pool.fetchval(
+                "SELECT message FROM operation_log WHERE op_id=$1 AND step_num=1", op["id"]
+            ) == "synthetic target failure"
+            from services import account_budget
+            assert await account_budget.filter_within_budget(pool, [acc_id], limit=1) == ([], [acc_id])
+            assert [tuple(log) for log in await pool.fetch(
+                "SELECT tg_user_id,status FROM dm_campaign_log WHERE account_id=$1 ORDER BY tg_user_id",
+                acc_id)] == [(5001, "sent"), (5002, "unconfirmed")]
+
             perf = await pool.fetch(
                 "SELECT bot_id, content_type, engagement_rate FROM content_performance ORDER BY bot_id")
             assert [tuple(r) for r in perf] == [(771, "", 0.5), (772, None, 0.0)], (
