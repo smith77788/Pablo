@@ -9,6 +9,8 @@ from __future__ import annotations
 import asyncio
 import asyncpg
 
+from services import outcome_codes as _outcomes
+
 
 def _blast_final_status(ok_count: int, total: int, cancelled: bool) -> str:
     """Честный статус рассылки: «выполнено» только если хоть кто-то её получил.
@@ -128,9 +130,9 @@ async def _exec_self_promo_blast(
     async def _log_user(step: int, key: str, status: str, msg: str = "") -> None:
         await _w._journal_write(
             pool,
-            "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-            "VALUES($1,$2,$3,$4,$5)",
-            op_id, step, key, status, (msg or None),
+            "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+            "VALUES($1,$2,$3,$4,$5,$6)",
+            op_id, step, key, status, (_jm := msg or None), _outcomes.infer(status, _jm),
             log_ctx=f"[self_promo_log op={op_id}]",
         )
 

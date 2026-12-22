@@ -12,6 +12,8 @@ import json
 import random
 import time
 
+from services import outcome_codes as _outcomes
+
 
 async def _exec_dm_campaign(
     pool: asyncpg.Pool, bot: _w.Bot, op_id: int, owner_id: int, params: dict
@@ -671,12 +673,12 @@ async def _exec_mass_publish(
                 failed_channels.append(ch_label)
             await _w._journal_write(
                     pool,
-                "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                "VALUES($1,$2,$3,'error',$4)",
+                "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                "VALUES($1,$2,$3,'error',$4,$5)",
                 op_id,
                 idx,
                 str(dialog["id"]),
-                "Аккаунт временно изолирован после сетевого/прокси сбоя",
+                "Аккаунт временно изолирован после сетевого/прокси сбоя", _outcomes.classify_message("Аккаунт временно изолирован после сетевого/прокси сбоя"),
             )
             await _w._safe_execute(
                     pool,
@@ -746,9 +748,9 @@ async def _exec_mass_publish(
                 # «target — message»).
                 await _w._journal_write(
                     pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                    "VALUES($1,$2,$3,'ok',$4)",
-                    op_id, idx, str(dialog["id"]), _ch_title,
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                    "VALUES($1,$2,$3,'ok',$4,$5)",
+                    op_id, idx, str(dialog["id"]), _ch_title, _outcomes.OK,
                     log_ctx=f" [mass_publish op={op_id}]",
                 )
                 # Content Memory: тело реально опубликованного поста → история канала.
@@ -984,12 +986,12 @@ async def _exec_mass_publish(
                     _w.log_exc_swallow(_w.log, "mass_publish: record_flood failed")
             await _w._journal_write(
                     pool,
-                "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                "VALUES($1,$2,$3,'error',$4)",
+                "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                "VALUES($1,$2,$3,'error',$4,$5)",
                 op_id,
                 idx,
                 str(dialog["id"]),
-                err_str,
+                err_str, _outcomes.classify_message(err_str),
             )
 
         await _w._safe_execute(
@@ -1493,8 +1495,8 @@ async def _exec_group_announce(
             # второе такое же объявление в ту же группу на повторе.
             if await _w._journal_write(
                     pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                    "VALUES($1,$2,$3,$4,$5)", op_id, idx, _key, "ok", _w._GA_SENDING,
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                    "VALUES($1,$2,$3,$4,$5,$6)", op_id, idx, _key, "ok", (_jm := _w._GA_SENDING), _outcomes.infer("ok", _jm),
                     log_ctx=f"[group_announce_mark op={op_id}]",
                     where="group_announce_mark") == "ERROR":
                 err_count += 1
@@ -1789,9 +1791,9 @@ async def _exec_bulk_dm_adhoc(
             """
             await _w._journal_write(
                 pool,
-                "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) "
-                "VALUES($1,$2,$3,$4,$5,$6)",
-                op_id, step, str(target)[:64], status, str(message)[:200], acc_id,
+                "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id, outcome) "
+                "VALUES($1,$2,$3,$4,$5,$6,$7)",
+                op_id, step, str(target)[:64], status, (_jm := str(message)[:200]), acc_id, _outcomes.infer(status, _jm),
             )
 
         for i, username in enumerate(usernames):

@@ -11,6 +11,8 @@ import asyncpg
 import random
 import time
 
+from services import outcome_codes as _outcomes
+
 
 async def _exec_bulk_join(
     pool: asyncpg.Pool, bot: _w.Bot, op_id: int, owner_id: int, params: dict
@@ -225,9 +227,9 @@ async def _exec_bulk_join_inner(
                     _w.log.warning("bulk_join: acc=%s %s", acc_dict.get("phone", "?"), _logmsg)
                     await _w._journal_write(
                         pool,
-                        "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id)"
-                        " VALUES($1,$2,$3,'error',$4,$5)",
-                        op_id, step, link, _usermsg, int(acc["id"]),
+                        "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id, outcome)"
+                        " VALUES($1,$2,$3,'error',$4,$5,$6)",
+                        op_id, step, link, _usermsg, int(acc["id"]), _outcomes.classify_message(_usermsg),
                         log_ctx=f"[bulk_join_proxy_skip op={op_id}]",
                     )
                     isolated_accounts.add(acc["id"])
@@ -262,13 +264,13 @@ async def _exec_bulk_join_inner(
                     )
                     await _w._journal_write(
                         pool,
-                        "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) "
-                        "VALUES($1,$2,$3,'error',$4,$5)",
+                        "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id, outcome) "
+                        "VALUES($1,$2,$3,'error',$4,$5,$6)",
                         op_id,
                         step,
                         link,
                         err_str,
-                        int(acc["id"]),
+                        int(acc["id"]), _outcomes.classify_message(err_str),
                         log_ctx=f" [bulk_join op={op_id}]",
                     )
                     await _w._audit(
@@ -295,12 +297,12 @@ async def _exec_bulk_join_inner(
                 dur_ms = int((time.monotonic() - t0) * 1000)
                 await _w._journal_write(
                     pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) "
-                    "VALUES($1,$2,$3,'ok','joined',$4)",
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id, outcome) "
+                    "VALUES($1,$2,$3,'ok','joined',$4,$5)",
                     op_id,
                     step,
                     link,
-                    int(acc["id"]),
+                    int(acc["id"]), _outcomes.OK,
                     log_ctx=f" [bulk_join op={op_id}]",
                 )
                 await pool.execute(
@@ -368,13 +370,13 @@ async def _exec_bulk_join_inner(
                     )
                 await _w._journal_write(
                     pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) "
-                    "VALUES($1,$2,$3,'error',$4,$5)",
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id, outcome) "
+                    "VALUES($1,$2,$3,'error',$4,$5,$6)",
                     op_id,
                     step,
                     link,
                     err_str,
-                    int(acc["id"]),
+                    int(acc["id"]), _outcomes.classify_message(err_str),
                 )
                 await _w._audit(
                     pool,
@@ -526,9 +528,9 @@ async def _exec_find_contact(
     async def _log(target: str, status: str, message: str) -> None:
         await _w._journal_write(
             pool,
-            "INSERT INTO operation_log(op_id, step_num, target, status, message)"
-            " VALUES($1,0,$2,$3,$4)",
-            op_id, target[:120], status, message[:400],
+            "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome)"
+            " VALUES($1,0,$2,$3,$4,$5)",
+            op_id, target[:120], status, (_jm := message[:400]), _outcomes.infer(status, _jm),
             log_ctx=f"[find_contact op={op_id}]",
         )
 
@@ -856,9 +858,9 @@ async def _exec_bulk_leave(
                     _w.log.warning("bulk_leave: acc=%s %s", acc_dict.get("phone", "?"), _logmsg)
                     await _w._journal_write(
                         pool,
-                        "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id)"
-                        " VALUES($1,$2,$3,'error',$4,$5)",
-                        op_id, step, str(channel), _usermsg, int(acc["id"]),
+                        "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id, outcome)"
+                        " VALUES($1,$2,$3,'error',$4,$5,$6)",
+                        op_id, step, str(channel), _usermsg, int(acc["id"]), _outcomes.classify_message(_usermsg),
                         log_ctx=f"[bulk_leave_proxy_skip op={op_id}]",
                     )
                     break  # stop all remaining channels for this account
@@ -868,12 +870,12 @@ async def _exec_bulk_leave(
                 dur_ms = int((time.monotonic() - t0) * 1000)
                 await _w._journal_write(
                     pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) "
-                    "VALUES($1,$2,$3,'ok','left',$4)",
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id, outcome) "
+                    "VALUES($1,$2,$3,'ok','left',$4,$5)",
                     op_id,
                     step,
                     str(channel),
-                    int(acc["id"]),
+                    int(acc["id"]), _outcomes.OK,
                     log_ctx=f" [bulk_leave op={op_id}]",
                 )
                 await pool.execute(
@@ -932,13 +934,13 @@ async def _exec_bulk_leave(
                     )
                 await _w._journal_write(
                     pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) "
-                    "VALUES($1,$2,$3,'error',$4,$5)",
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id, outcome) "
+                    "VALUES($1,$2,$3,'error',$4,$5,$6)",
                     op_id,
                     step,
                     str(channel),
                     err_str,
-                    int(acc["id"]),
+                    int(acc["id"]), _outcomes.classify_message(err_str),
                 )
                 await _w._safe_execute(
                         pool,

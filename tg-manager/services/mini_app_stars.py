@@ -325,6 +325,25 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("gift_recipient_add uid=%d", uid)
             return _err(_INTERNAL_ERROR, 500)
 
+    async def gift_recipient_delete(request: web.Request) -> web.Response:
+        """Удалить сохранённого получателя подарков (в боте: «🗑» в списке)."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            rid = int(request.match_info["recipient_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор получателя", 400)
+        try:
+            gone = await pool.fetchval(
+                "DELETE FROM gift_recipients WHERE id=$1 AND owner_id=$2 RETURNING id", rid, uid)
+        except Exception:
+            log.exception("gift_recipient_delete uid=%d rid=%d", uid, rid)
+            return _err(_INTERNAL_ERROR, 500)
+        if not gone:
+            return _err("Получатель не найден", 404)
+        return _json_resp({"ok": True})
+
     async def stars_overview(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
@@ -804,6 +823,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/gifts/transfer", gift_transfer_submit)
     app.router.add_get("/api/miniapp/gifts/recipients", gift_recipients)
     app.router.add_post("/api/miniapp/gifts/recipients", gift_recipient_add)
+    app.router.add_delete("/api/miniapp/gifts/recipients/{recipient_id}", gift_recipient_delete)
     app.router.add_get("/api/miniapp/stars", stars_overview)
     app.router.add_post("/api/miniapp/stars/experiment", stars_experiment_create)
     app.router.add_put("/api/miniapp/stars/experiment/{exp_id}/toggle", stars_experiment_toggle)

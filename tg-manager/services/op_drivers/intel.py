@@ -63,9 +63,9 @@ async def _exec_compliance_scan(
                 err_count += 1
                 await _w._journal_write(
                     pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                    "VALUES($1,$2,$3,'error',$4)", op_id, idx, ref,
-                    (dossier.get("error") or "")[:200],
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                    "VALUES($1,$2,$3,'error',$4,$5)", op_id, idx, ref,
+                    (_jm := (dossier.get("error") or "")[:200]), _outcomes.classify_message(_jm),
                     log_ctx=f" op={op_id}", where="compliance_scan")
             elif dossier.get("verdict") == "prohibited":
                 flagged += 1
@@ -84,10 +84,10 @@ async def _exec_compliance_scan(
                 clean_count += 1
                 await _w._journal_write(
                     pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                    "VALUES($1,$2,$3,'ok',$4)", op_id, idx,
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                    "VALUES($1,$2,$3,'ok',$4,$5)", op_id, idx,
                     dossier.get("resource", ref),
-                    f"чисто ({dossier.get('scanned',0)} текстов)",
+                    f"чисто ({dossier.get('scanned',0)} текстов)", _outcomes.OK,
                     log_ctx=f" op={op_id}", where="compliance_scan")
         except Exception as exc:
             err_count += 1
@@ -524,8 +524,8 @@ async def _exec_phone_check(
 
     # Process in batches of 25 (Telegram limit)
     batch_size = 25
-    _JQ = ("INSERT INTO operation_log(op_id, step_num, target, status, message) "
-           "VALUES($1,$2,$3,$4,$5)")
+    _JQ = ("INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+           "VALUES($1,$2,$3,$4,$5,$6)")
     for i in range(0, total, batch_size):
         if await _w._is_cancelled(pool, op_id):
             break
@@ -582,7 +582,7 @@ async def _exec_phone_check(
                     "error", "Партию не удалось проверить — повторите позже"))
         if rows:
             await _w._journal_writemany(
-                pool, _JQ, rows,
+                pool, _JQ, [(*r, _outcomes.infer(r[3], r[4])) for r in rows],
                 log_ctx=f" op={op_id}", where="phone_check")
 
         # Прогресс считается НОМЕРАМИ, а не партиями. total_items — это число
@@ -650,8 +650,8 @@ async def _exec_osint_search(
     if found:
         await _w._journal_writemany(
             pool,
-            "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-            "VALUES($1,$2,$3,'ok',$4)",
+            "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+            "VALUES($1,$2,$3,'ok',$4,'ok')",
             [(op_id, i, str(a.get("url"))[:1000], _osint.log_message(a)[:300])
              for i, a in enumerate(found, 1)],
             log_ctx=f"[osint_search op={op_id}]",
