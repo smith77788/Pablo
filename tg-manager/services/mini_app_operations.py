@@ -1954,6 +1954,10 @@ def setup_routes(app: web.Application, pool) -> None:
 
         report = health.summarize(counts, health.stuck_ids(in_flight, stuck_after_s),
                                   no_outcome, errors, label)
+        bg = await _safe_fetch(pool, health.BACKGROUND_SQL, uid, days)
+        for b in bg:
+            b["error"] = safe_diagnostic_text(b.get("error")) or ""
+        report["background"] = health.background(bg)
         report["days"] = days
         return _json_resp(report)
 
