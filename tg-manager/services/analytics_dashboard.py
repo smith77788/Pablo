@@ -23,9 +23,23 @@ from typing import Any, Literal
 
 import asyncpg
 
+from services import account_status as _acc_status
 from services.logger import log_exc_swallow, timed
 
 log = logging.getLogger(__name__)
+
+# «В строю» — тот, кого реально возьмёт операция. Плитка дашборда открывает
+# срез «Активные» списка аккаунтов, а он считается условием
+# mini_app_api.ACTIVE_ACC_SQL. Здесь считали просто is_active: забаненный и
+# истёкший аккаунт тоже включены владельцем, и плитка писала «8 / 8» рядом с
+# «Забанены 1», а по нажатию открывала пять. Текст условия совпадает с
+# ACTIVE_ACC_SQL (сверяет tests/test_dashboard_counts_ready_accounts.py);
+# импортировать его отсюда нельзя — модуль читает и бот, без веб-слоя.
+_READY_ACC_SQL = (
+    "is_active AND session_str IS NOT NULL "
+    "AND COALESCE(acc_status,'ok') NOT IN ("
+    + _acc_status.sql_dead_list() + ") "
+    "AND (cooldown_until IS NULL OR cooldown_until <= now())")
 
 
 # A person belongs to the current audience if active on at least one enabled
@@ -60,7 +74,7 @@ async def get_dashboard_stats(pool: asyncpg.Pool, owner_id: int) -> dict[str, An
             (
                 """SELECT
                        COUNT(*) AS total,
-                       COUNT(*) FILTER (WHERE is_active = TRUE) AS active,
+                       COUNT(*) FILTER (WHERE """ + _READY_ACC_SQL + """) AS active,
                        COUNT(*) FILTER (WHERE acc_status = 'banned') AS banned,
                        COUNT(*) FILTER (WHERE acc_status = 'spamblock') AS spamblock
                    FROM tg_accounts
