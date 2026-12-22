@@ -50,6 +50,18 @@ export function renderOperationHealth(host, body) {
     }
     host.append(list);
   }
+  // Причины по целям: у частичной операции её текст — сводка, а не причина.
+  if ((body.reasons || []).length) {
+    host.append(el('p', 'Причины по целям', 'sub'));
+    const list = el('ul');
+    for (const r of body.reasons) {
+      const item = el('li');
+      item.append(el('b', `${r.label || r.op_type} ×${nf.format(r.count)}`),
+        document.createTextNode(': ' + (r.reason || r.code)));
+      list.append(item);
+    }
+    host.append(list);
+  }
   // Прогрев, активность и сетка контента идут мимо очереди операций, в
   // списке операций их нет — здесь их итоги из собственных журналов.
   const bg = body.background || [];

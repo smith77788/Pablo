@@ -7,12 +7,14 @@
 владельца за сутки или неделю по типам:
 
 * упали (failed) и закончились частично (partial);
-* зависли: идут дольше, чем им разрешено (тот же порог, что у сторожа
-  исполнителя, `op_worker.stuck_after_s`), или ждут запуска дольше 15 минут;
+* зависли: исполнитель, взявший операцию, перестал отмечаться (умер), или
+  она идёт дольше, чем ей разрешено (`op_worker.stuck_after_s`), или ждёт
+  запуска дольше 15 минут;
 * цели без итога: строки журнала, у которых нет ни сохранённого, ни выведенного
   кода (`outcome_codes.sql_outcome`), то есть по ним не известно, что
   произошло;
-* самые частые тексты ошибок;
+* самые частые причины по целям (код итога строки журнала) и тексты ошибок
+  упавших операций;
 * фоновая работа: прогрев в чатах, активность аккаунтов и сетка контента
   действуют в Telegram мимо очереди операций, поэтому в списке операций их
   нет. Каждый движок пишет свой журнал с итогом, и отчёт сводит их: сколько
@@ -39,11 +41,19 @@ SELECT op_type, status, COUNT(*)::int AS n
  GROUP BY op_type, status
 """
 
+# executor_dead — исполнитель, взявший операцию, перестал отмечаться в
+# process_heartbeats дольше $2 секунд (тот же признак, по которому сторож
+# возвращает операции умерших процессов, op_worker._DEAD_OWNER_SQL). Такая
+# операция зависла сразу, а не через порог её типа (для инвайта — часы).
 IN_FLIGHT_SQL = """
-SELECT id, op_type, status, started_at, created_at, scheduled_for
-  FROM operation_queue
- WHERE owner_id = $1 AND status IN ('running', 'pending')
- ORDER BY id
+SELECT q.id, q.op_type, q.status, q.started_at, q.created_at, q.scheduled_for,
+       (q.status = 'running' AND q.claimed_by IS NOT NULL AND NOT EXISTS (
+          SELECT 1 FROM process_heartbeats ph
+           WHERE ph.worker_id = q.claimed_by
+             AND ph.last_seen > now() - make_interval(secs => $2::int))) AS executor_dead
+  FROM operation_queue q
+ WHERE q.owner_id = $1 AND q.status IN ('running', 'pending')
+ ORDER BY q.id
  LIMIT 500
 """
 
@@ -62,12 +72,37 @@ TOP_ERRORS_SQL = f"""
 SELECT op_type, LEFT({_REASON}, 160) AS error, COUNT(*)::int AS n
   FROM operation_queue
  WHERE owner_id = $1 AND created_at >= now() - make_interval(days => $2::int)
-   AND status IN ('failed', 'partial')
+   AND status = 'failed'
    AND {_REASON} IS NOT NULL
  GROUP BY 1, 2
  ORDER BY n DESC
  LIMIT 10
 """
+
+
+# Причины по целям: у частичной операции текст операции — её сводка
+# («Добавлено 1 из 2…»), а не причина. Причина живёт в строках журнала: код
+# итога цели (сохранённый или выведенный, outcome_codes.sql_outcome). Успех,
+# «уже в чате» и пропуски — не сбой.
+_NOT_A_FAILURE = ("ok", "already_member", "skipped_dedup", "skipped_opt_out")
+TARGET_REASONS_SQL = f"""
+SELECT q.op_type, {_outcomes.sql_outcome("l.")} AS code, COUNT(*)::int AS n
+  FROM operation_log l
+  JOIN operation_queue q ON q.id = l.op_id
+ WHERE q.owner_id = $1 AND q.created_at >= now() - make_interval(days => $2::int)
+   AND {_outcomes.sql_outcome("l.")} IS NOT NULL
+   AND {_outcomes.sql_outcome("l.")} NOT IN ({", ".join("'" + c + "'" for c in _NOT_A_FAILURE)})
+ GROUP BY 1, 2
+ ORDER BY n DESC
+ LIMIT 10
+"""
+
+
+def target_reasons(rows, label) -> list[dict]:
+    """Причины сбоев по целям: тип операции, причина словами, сколько целей."""
+    return [{"op_type": r["op_type"], "label": label(r["op_type"]), "code": r["code"],
+             "reason": _outcomes.label(r["code"]) or r["code"], "count": int(r["n"])}
+            for r in rows]
 
 
 # Фоновые движки: свой журнал у каждого, владелец — через аккаунт или сетку.
@@ -123,6 +158,9 @@ def stuck_ids(rows, stuck_after, now: datetime | None = None) -> dict[str, int]:
     stuck: dict[str, int] = {}
     for r in rows:
         if r["status"] == "running":
+            if r.get("executor_dead"):
+                stuck[r["op_type"]] = stuck.get(r["op_type"], 0) + 1
+                continue
             started = r["started_at"] or r["created_at"]
             limit = stuck_after(r["op_type"])
         else:
