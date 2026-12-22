@@ -615,88 +615,11 @@ async def create_pool() -> asyncpg.Pool:
     return pool
 
 
-# Канарейка хранилища: строка, зашифрованная тем же ключом, что и секреты.
-_VAULT_CANARY_PLAIN = "infragram-vault-canary-v1"
-
-
-async def verify_vault_key(conn, *, strict: bool = False) -> str:
-    """Проверить на старте, что ключ шифрования тот же, что и раньше.
-
-    Все секреты — строки сессий, прокси, токены ботов, ключи SMM-панелей —
-    лежат зашифрованными одним ключом. Если ключ сменился, расшифровка падает
-    не на старте, а при первом обращении к каждой строке: аккаунты по одному
-    перестают подключаться, прокси «не работают», и в логе видно только
-    троттленное предупреждение из token_vault. Весь флот тихо умирает, а
-    причина выглядит как отказ Telegram.
-
-    Сменить ключ незаметно особенно легко, когда TOKEN_ENCRYPTION_KEY не задан:
-    тогда ключ выводится из токена бота, и обычная ротация токена бота —
-    операция, к шифрованию отношения не имеющая, — обесценивает всё хранилище.
-
-    Поэтому при первом старте рядом с секретами сохраняется канарейка,
-    зашифрованная тем же ключом, а каждый следующий старт её расшифровывает.
-    Возвращает 'ok', 'initialized', 'changed' или 'skipped'.
-    """
-    from services.token_vault import decrypt_token, encrypt_token
-
-    # Таблицу заводит schema_v219_vault_key_check.sql. Здесь её не создаём:
-    # таблица, появляющаяся при первом обращении, не оставляет следа в схеме —
-    # перестали звать создателя, и раздел молча исчез.
-    try:
-        row = await conn.fetchrow("SELECT canary FROM vault_key_check WHERE id=1")
-    except Exception:
-        # Таблицы нет или база недоступна — это не повод не стартовать.
-        log.warning("vault_key_check: проверка ключа шифрования не выполнена", exc_info=True)
-        return "skipped"
-
-    # Дальше работает шифрование. Самопроверка старта не имеет права ронять
-    # процесс собственной поломкой — отсутствием библиотеки, отказом записи, —
-    # поэтому всё, что не является самим несовпадением ключа, лишь помечается.
-    try:
-        if row is None:
-            await conn.execute(
-                "INSERT INTO vault_key_check(id, canary) VALUES(1, $1) "
-                "ON CONFLICT (id) DO NOTHING",
-                encrypt_token(_VAULT_CANARY_PLAIN),
-            )
-            log.info("vault_key_check: канарейка ключа шифрования сохранена")
-            return "initialized"
-        matches = decrypt_token(row["canary"]) == _VAULT_CANARY_PLAIN
-    except Exception:
-        log.warning("vault_key_check: проверка ключа шифрования не выполнена", exc_info=True)
-        return "skipped"
-
-    if matches:
-        # Канарейка открылась ПРЕЖНИМ ключом из TOKEN_ENCRYPTION_KEYS_PREVIOUS:
-        # идёт ротация. Переписываем её текущим ключом, чтобы следующий старт
-        # без прежнего ключа не принял законченную ротацию за смену ключа.
-        try:
-            from services.token_vault import needs_reencrypt, reencrypt_token
-            if needs_reencrypt(row["canary"]):
-                await conn.execute(
-                    "UPDATE vault_key_check SET canary=$1 WHERE id=1",
-                    reencrypt_token(row["canary"]))
-                log.warning(
-                    "vault_key_check: канарейка была зашифрована прежним ключом — "
-                    "идёт ротация ключа. Перешифруйте остальные секреты: "
-                    "deploy/scripts/rotate_vault_key.py --apply")
-        except Exception:
-            log.warning("vault_key_check: не удалось обновить канарейку", exc_info=True)
-        return "ok"
-
-    log.error(
-        "Контрольная запись хранилища не прошла проверку. Причина может быть "
-        "в несовпадении доступных ключей или в самой контрольной записи. "
-        "Эта проверка не подтверждает, что остальные данные нечитаемы. "
-        "Проверьте настройки TOKEN_ENCRYPTION_KEY и TOKEN_ENCRYPTION_KEYS_PREVIOUS "
-        "без вывода значений, и результаты dry-run для сессий (tg_accounts, "
-        "booster_sessions), прокси (user_proxies), токенов ботов (bot_warehouse) "
-        "и SMM-панелей (smm_panels). Не меняйте ключи до проверки результата."
-    )
-    if strict:
-        raise SchemaMigrationError(
-            "контрольная запись хранилища не прошла проверку")
-    return "changed"
+# Проверка ключа шифрования на старте вынесена в database/repos/vault_key_check.py.
+from database.repos.vault_key_check import (  # noqa: E402,F401  реэкспорт: публичный контракт db.*
+    _VAULT_CANARY_PLAIN,
+    verify_vault_key,
+)
 
 
 # ── Performance Helpers ────────────────────────────────────────────────────
