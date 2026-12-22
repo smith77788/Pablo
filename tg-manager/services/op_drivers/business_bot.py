@@ -29,8 +29,8 @@ async def _exec_business_bot_connect(
     try:
         ident = await bb.bot_identity(bot)
     except Exception as exc:
-        return {"status": "requeue",
-                "summary": f"⏳ Бот Infragram не ответил на getMe ({type(exc).__name__}) — повторим"}
+        why = f"Бот Infragram не ответил Telegram на запрос о себе ({type(exc).__name__})"
+        return {"status": "requeue", "reason": why, "summary": f"⏳ {why} — повторим"}
     if not ident["username"] or not ident["business"]:
         reason = bb._DEFAULT_REASON[bb.BOT_NOT_BUSINESS]
         for acc_id in acc_ids:
@@ -51,11 +51,15 @@ async def _exec_business_bot_connect(
         target = f"account:{acc_id}"
         if target in done:
             ok += 1
+            await _w._safe_execute(
+                pool, "UPDATE operation_queue SET done_items=$1 WHERE id=$2", idx, op_id)
             continue
         acc = await _db.get_account_for_telethon(pool, acc_id, owner_id)
         label = (acc or {}).get("phone") or f"#{acc_id}"
         if not acc or not acc.get("session_str"):
             failed += 1
+            await _w._safe_execute(
+                pool, "UPDATE operation_queue SET done_items=$1 WHERE id=$2", idx, op_id)
             await bb.set_status(pool, acc_id, bb.ERROR, "Сессия аккаунта недоступна.")
             await _w._journal_error(pool, op_id, idx, target, "Сессия аккаунта недоступна")
             lines.append(f"• {label}: сессия недоступна")
@@ -67,6 +71,8 @@ async def _exec_business_bot_connect(
             await _w._journal_error(pool, op_id, idx, target,
                                     "Аккаунт в карантине — подключение отложено")
             lines.append(f"• {label}: в карантине, отложено")
+            await _w._safe_execute(
+                pool, "UPDATE operation_queue SET done_items=$1 WHERE id=$2", idx, op_id)
             continue
         if not await _w.try_claim_account(acc_id):
             return {"status": "requeue",

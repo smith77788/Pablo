@@ -110,8 +110,16 @@ async def upsert_connection(pool, connection_id: str, owner_id: int,
     заводится, сообщения аккаунта под его id не архивируются, а в чат самого
     аккаунта бот ничего не пишет. Вызывающий на False просто выходит."""
     from services import account_business_bot as _bb
-    if await _bb.note_connection(pool, owner_id, is_enabled=bool(is_enabled),
-                                 can_reply=bool(can_reply), connection_id=connection_id):
+    try:
+        fleet = await _bb.note_connection(pool, owner_id, is_enabled=bool(is_enabled),
+                                          can_reply=bool(can_reply),
+                                          connection_id=connection_id)
+    except Exception:
+        # Сбой проверки не должен уронить Хранилище: пишем как раньше.
+        log.warning("vault: проверка аккаунта флота не удалась owner=%s", owner_id,
+                    exc_info=True)
+        fleet = []
+    if fleet:
         return False
     await pool.execute(
         """INSERT INTO business_connections
@@ -153,8 +161,11 @@ async def recover_connection(pool, bot, connection_id: str | None) -> bool:
         # Подключение аккаунта флота (services/account_business_bot) уже
         # известно: не спрашиваем Telegram на каждое его сообщение.
         from services import account_business_bot as _bb
-        if await _bb.is_fleet_connection(pool, connection_id):
-            return False
+        try:
+            if await _bb.is_fleet_connection(pool, connection_id):
+                return False
+        except Exception:
+            log.debug("vault: проверка подключения флота %s не удалась", connection_id)
         bc = await bot.get_business_connection(business_connection_id=connection_id)
         owner_id = getattr(getattr(bc, "user", None), "id", None)
         if type(owner_id) is not int or owner_id <= 0:

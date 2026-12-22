@@ -1225,31 +1225,6 @@ function accountChatPath(target) {
   return '/api/miniapp/account/'+encodeURIComponent(target.accId)+'/dialog/'+encodeURIComponent(target.peer);
 }
 
-// Бот Infragram — бизнес-бот аккаунта (services/account_business_bot): через
-// него менеджер продаж ведёт переписку с клиентами. Статус и причина отказа
-// (нет Premium, у бота не включён бизнес-режим, пауза Telegram) — с сервера.
-function accBusinessBotHtml(b, id) {
-  if (!b) return '';
-  const color = b.connected ? 'var(--green)' : 'var(--orange)';
-  return `<div class="acc-clearance" style="margin:8px 14px 0;padding:12px;border-radius:12px;background:rgba(96,165,250,.10);font-size:var(--fs-md);line-height:1.45;color:var(--hint)">
-    <b>🤖 Бизнес-бот Infragram</b> · <span style="color:${color}">${esc(b.title||'')}</span>
-    ${b.reason?`<br>${esc(b.reason)}`:''}
-    ${b.can_retry?`<br><button type="button" class="btn btn-s" style="margin-top:8px" onclick="retryAccBusinessBot(${Number(id)},this)">🔁 Подключить ещё раз</button>`:''}
-  </div>`;
-}
-
-async function retryAccBusinessBot(id, button) {
-  button.disabled = true;
-  try {
-    const r = await api(`/api/miniapp/account/${id}/business_bot`, {method:'POST'});
-    toast(`🤖 Подключение поставлено в очередь (#${r.op_id}).`);
-    if (r.op_id) pollOpResult(r.op_id, 'Подключение бизнес-бота');
-  } catch(e) {
-    toast('⚠️ '+errRu(e,'Не удалось поставить подключение'));
-    button.disabled = false;
-  }
-}
-
 function buildAccDetail(d) {
   const a = d.account||{};
   const caps = d.capabilities||{};
@@ -1542,6 +1517,31 @@ function buildAccDetail(d) {
     ${UI.resourceFold('Активность аккаунта', 'Последние операции и статус прогрева', `
       ${warmupHtml}${recentOpsHtml}`)}
     <div style="height:16px"></div>`;
+}
+
+// Бот Infragram — бизнес-бот аккаунта (services/account_business_bot): через
+// него менеджер продаж ведёт переписку с клиентами. Статус и причина отказа
+// (нет Premium, у бота не включён бизнес-режим, пауза Telegram) — с сервера.
+function accBusinessBotHtml(b, id) {
+  if (!b) return '';
+  const color = b.connected ? 'var(--green)' : 'var(--orange)';
+  return `<div class="acc-clearance" style="margin:8px 14px 0;padding:12px;border-radius:12px;background:rgba(96,165,250,.10);font-size:var(--fs-md);line-height:1.45;color:var(--hint)">
+    <b>🤖 Бизнес-бот Infragram</b> · <span style="color:${color}">${esc(b.title||'')}</span>
+    ${b.reason?`<br>${esc(b.reason)}`:''}
+    ${b.can_retry?`<br><button type="button" class="btn btn-s" style="margin-top:8px" onclick="retryAccBusinessBot(${Number(id)},this)">🔁 Подключить ещё раз</button>`:''}
+  </div>`;
+}
+
+async function retryAccBusinessBot(id, button) {
+  button.disabled = true;
+  try {
+    const r = await api(`/api/miniapp/account/${id}/business_bot`, {method:'POST'});
+    toast(`🤖 Подключение поставлено в очередь (#${r.op_id}).`);
+    if (r.op_id) pollOpResult(r.op_id, 'Подключение бизнес-бота');
+  } catch(e) {
+    toast('⚠️ '+errRu(e,'Не удалось поставить подключение'));
+    button.disabled = false;
+  }
 }
 
 function closeAccProxy() {
