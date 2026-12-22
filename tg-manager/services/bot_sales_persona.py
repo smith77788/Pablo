@@ -1087,7 +1087,8 @@ _PERSONA_BOOL = {
     "payment_via_operator",
     "scope_guard", "greeting_by_time", "followup_enabled", "require_age_confirm",
     "require_payment_proof", "repeat_enabled", "blind_price_enabled", "price_seal",
-    "blind_price_sealed", "pact_autopropose_enabled", "client_profile_enabled",
+    "blind_price_sealed", "agent_deals_enabled",
+    "pact_autopropose_enabled", "client_profile_enabled",
     "account_all_dms", "account_skip_contacts",
 }
 _PERSONA_INT = {"age", "humor_level", "max_tokens", "operator_chat_id",

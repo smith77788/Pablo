@@ -12029,6 +12029,10 @@ async def _exec_mass_invite(
                 _raw = str(_e)
                 if _raw.startswith("group error"):
                     _tgt, _msg = "группа", _raw.split(":", 1)[-1].strip()
+                elif _raw.startswith("account error"):
+                    # Отказ аккаунту, а не цели: служебная строка (её цель —
+                    # operation_bus.SERVICE_TARGETS), не упавшая цель.
+                    _tgt, _msg = "account_error", _raw.split(":", 1)[-1].strip()
                 elif ": " in _raw:
                     _tgt, _msg = _raw.split(": ", 1)
                 else:
