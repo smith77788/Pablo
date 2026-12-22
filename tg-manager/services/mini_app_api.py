@@ -11766,6 +11766,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     # Частые слова подписчиков бота (keyword_stats): раньше только в боте.
     from services import mini_app_bot_words
     mini_app_bot_words.setup_routes(app, pool)
+    # Проект аккаунта (tg_accounts.project): раньше менялся только в боте.
+    from services import mini_app_account_project
+    mini_app_account_project.setup_routes(app, pool)
     from services import mini_app_loadtest
     mini_app_loadtest.setup_routes(app, pool)
     from services import mini_app_bot_settings
