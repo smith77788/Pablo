@@ -8,11 +8,14 @@
 
 * упали (failed) и закончились частично (partial);
 * зависли: идут дольше, чем им разрешено (тот же порог, что у сторожа
-  исполнителя, `op_worker.stuck_after_s`), или ждут запуска дольше 15 минут;
+  исполнителя, `op_worker.stuck_after_s`), числятся запущенными у процесса,
+  который перестал отвечать (хартбит молчит дольше `_EXECUTOR_DEAD_S`), или
+  ждут запуска дольше 15 минут;
 * цели без итога: строки журнала, у которых нет ни сохранённого, ни выведенного
   кода (`outcome_codes.sql_outcome`), то есть по ним не известно, что
   произошло;
-* самые частые тексты ошибок;
+* самые частые тексты ошибок операций и самые частые причины по целям
+  (коды итога журнала: приватность, флуд, заблокировали бота…);
 * фоновая работа: прогрев в чатах, активность аккаунтов и сетка контента
   действуют в Telegram мимо очереди операций, поэтому в списке операций их
   нет. Каждый движок пишет свой журнал с итогом, и отчёт сводит их: сколько
@@ -39,11 +42,20 @@ SELECT op_type, status, COUNT(*)::int AS n
  GROUP BY op_type, status
 """
 
+# executor_gone: операция числится запущенной, а процесс, который её взял
+# (claimed_by), молчит дольше окна хартбита ($2 — op_worker._EXECUTOR_DEAD_S).
+# Такую сторож вернёт в очередь только через _STALE_RUNNING_TIMEOUT_MIN, а по
+# порогу stuck_after_s (часы) отчёт не назвал бы её зависшей никогда.
 IN_FLIGHT_SQL = """
-SELECT id, op_type, status, started_at, created_at, scheduled_for
-  FROM operation_queue
- WHERE owner_id = $1 AND status IN ('running', 'pending')
- ORDER BY id
+SELECT q.id, q.op_type, q.status, q.started_at, q.created_at, q.scheduled_for,
+       (q.status = 'running' AND q.claimed_by IS NOT NULL AND NOT EXISTS (
+           SELECT 1 FROM process_heartbeats ph
+            WHERE ph.worker_id = q.claimed_by
+              AND ph.last_seen > now() - make_interval(secs => $2::float8)
+       )) AS executor_gone
+  FROM operation_queue q
+ WHERE q.owner_id = $1 AND q.status IN ('running', 'pending')
+ ORDER BY q.id
  LIMIT 500
 """
 
@@ -54,6 +66,24 @@ SELECT q.op_type, COUNT(*)::int AS n
  WHERE q.owner_id = $1 AND q.created_at >= now() - make_interval(days => $2::int)
    AND {_outcomes.sql_outcome("l.")} IS NULL
  GROUP BY q.op_type
+"""
+
+# Причины по целям: коды итога строк журнала (сохранённые или выведенные из
+# текста), кроме успеха и пропусков. Сводка операции («✅ Добавлено 1/2…»,
+# «доставлено 1 из 3») причину не называет — её называет журнал по целям.
+_OUTCOME = _outcomes.sql_outcome("l.")
+_NOT_A_FAILURE = (_outcomes.OK, _outcomes.ALREADY_MEMBER,
+                  _outcomes.SKIPPED_DEDUP, _outcomes.SKIPPED_OPT_OUT)
+REASONS_SQL = f"""
+SELECT q.op_type, {_OUTCOME} AS code, COUNT(*)::int AS n
+  FROM operation_log l
+  JOIN operation_queue q ON q.id = l.op_id
+ WHERE q.owner_id = $1 AND q.created_at >= now() - make_interval(days => $2::int)
+   AND {_OUTCOME} IS NOT NULL
+   AND {_OUTCOME} NOT IN ({", ".join(f"'{c}'" for c in _NOT_A_FAILURE)})
+ GROUP BY 1, 2
+ ORDER BY n DESC, 1, 2
+ LIMIT 10
 """
 
 # Причина — одним выражением по обеим колонкам (op_status.sql_error_reason).
@@ -122,6 +152,10 @@ def stuck_ids(rows, stuck_after, now: datetime | None = None) -> dict[str, int]:
     now = now or datetime.now(UTC)
     stuck: dict[str, int] = {}
     for r in rows:
+        if r["status"] == "running" and r.get("executor_gone"):
+            # Процесс, взявший операцию, умер: она не идёт, хоть и числится.
+            stuck[r["op_type"]] = stuck.get(r["op_type"], 0) + 1
+            continue
         if r["status"] == "running":
             started = r["started_at"] or r["created_at"]
             limit = stuck_after(r["op_type"])
@@ -134,6 +168,13 @@ def stuck_ids(rows, stuck_after, now: datetime | None = None) -> dict[str, int]:
         if started is not None and (now - started).total_seconds() > limit:
             stuck[r["op_type"]] = stuck.get(r["op_type"], 0) + 1
     return stuck
+
+
+def reasons(rows, label) -> list[dict]:
+    """Самые частые причины по целям: тип операции, код итога и его подпись."""
+    return [{"op_type": r["op_type"], "label": label(r["op_type"]), "code": r["code"],
+             "reason": _outcomes.label(r["code"]) or r["code"], "count": int(r["n"])}
+            for r in rows if r["code"]]
 
 
 def summarize(counts, stuck: dict[str, int], no_outcome, errors, label) -> dict:
