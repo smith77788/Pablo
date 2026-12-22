@@ -49,6 +49,15 @@ SERVICE_NOISE = re.compile(
     r"tips?|hints?|help\w*|onboarding_hints?|feature_flags?|config\w*|settings_cache)\b"
     r"|bot\.|aiogram\.|asyncpg\.|logging\.)"
 )
+# Учёт поверх действия, а не само действие: след перехода между разделами
+# (behavioral_engine), строка журнала карточки лида, «был активен» участника,
+# кэш ответа проверки регистрации, отметка о ручном восстановлении, уборка
+# незавершённого входа. Мини-апп делает то же действие без этой бухгалтерии,
+# и карта не должна считать её недостающей кнопкой.
+BOOKKEEPING = re.compile(
+    r"^services\.(behavioral_engine\.record_\w+|lead_desk\.log_action|"
+    r"community_society\.touch_member|registration_checker\.cache_result|"
+    r"recovery_engine\.log_manual_recovery|account_manager\.cleanup_(?:qr_)?pending)$")
 DB_NOISE = re.compile(r"^db\.(get_user|ensure_user|upsert_user|touch_user|get_user_lang|"
                       r"get_lang|log_\w+|track_\w+|record_event)$")
 
@@ -117,7 +126,7 @@ def _significant(c: str) -> bool:
     if c.startswith("database."):
         return c.count(".") >= 2
     if c.startswith("services."):
-        if SERVICE_NOISE.match(c):
+        if SERVICE_NOISE.match(c) or BOOKKEEPING.match(c):
             return False
         # services.x без функции — обращение к модулю, а не вызов
         return c.count(".") >= 2
