@@ -13,6 +13,8 @@
 Что уже работает, проверяется обычными тестами. Найденные расхождения
 (22.12.2026, переданы B в COORDINATION.md) — тестами xfail(strict): когда
 расхождение уберут, тест станет зелёным, и отметку xfail надо снять в том же PR.
+Главное из найденного — рассылка ботом из мини-аппа не уходила никому
+(зашифрованный токен) — исправлено в #924, и тест на это уже обычный.
 
 Данные синтетические: аккаунты двойника, выдуманный токен бота, Bot API не
 вызывается по сети.
@@ -192,19 +194,6 @@ def _fake_bot_api(monkeypatch) -> list:
     return sent
 
 
-def _decrypting_broadcaster(monkeypatch) -> None:
-    """Подставить расшифровку токена перед стартом рассылки (как делает бот-сторона
-    через db._dec_bot_rows): остальную часть пути проверить, не дожидаясь
-    исправления P0 в op_drivers/broadcast.py."""
-    from services import broadcaster
-    from services.token_vault import decrypt_token
-    real = broadcaster.start
-
-    def start(pool, session, broadcast_id, token, *a, **kw):
-        return real(pool, session, broadcast_id, decrypt_token(token), *a, **kw)
-    monkeypatch.setattr(broadcaster, "start", start)
-
-
 async def _broadcast_scenario(dsn, monkeypatch) -> dict:
     from database import db
     owner = _owner()
@@ -240,21 +229,17 @@ async def _broadcast_scenario(dsn, monkeypatch) -> dict:
         await pool.close()
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "P0, передано B 22.12.2026: _exec_run_broadcast отдаёт рассылке "
-    "зашифрованный токен бота (ENC:…), broadcaster отвечает «invalid token "
-    "format», и рассылка из мини-аппа не уходит ни одному подписчику"))
 @pytest.mark.asyncio
 async def test_bot_broadcast_from_the_mini_app_reaches_subscribers(migrated_local_dsn, monkeypatch):
+    """Найдено этим сценарием 22.12.2026 (P0): мини-апп отдавал рассылке
+    зашифрованный токен бота, и она не уходила никому. Исправлено в #924."""
     seen = await _broadcast_scenario(migrated_local_dsn, monkeypatch)
     assert SUB_OK in seen["sent"], f"ни одного sendMessage, итог: {seen['card']['summary']}"
     assert seen["broadcast"]["sent_count"] == 1, seen["broadcast"]
 
 
 @pytest.mark.asyncio
-async def test_bot_broadcast_with_a_readable_token_explains_each_failure(
-        migrated_local_dsn, monkeypatch):
-    _decrypting_broadcaster(monkeypatch)
+async def test_bot_broadcast_explains_each_failure(migrated_local_dsn, monkeypatch):
     seen = await _broadcast_scenario(migrated_local_dsn, monkeypatch)
     bc = seen["broadcast"]
     assert seen["card"]["status"] == "partial", seen["card"]
@@ -274,7 +259,6 @@ async def test_bot_broadcast_with_a_readable_token_explains_each_failure(
     "отчёт о сбоях считает «без итога» 0"))
 @pytest.mark.asyncio
 async def test_bot_broadcast_card_lists_each_subscriber(migrated_local_dsn, monkeypatch):
-    _decrypting_broadcaster(monkeypatch)
     seen = await _broadcast_scenario(migrated_local_dsn, monkeypatch)
     assert len(seen["log"]["logs"]) == 3, seen["card"]["targets"]
 
