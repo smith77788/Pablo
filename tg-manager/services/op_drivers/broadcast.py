@@ -2331,7 +2331,7 @@ async def _exec_run_broadcast(
                  op_id, broadcast_id)
     else:
         broadcaster.start(pool, None, broadcast_id, bot_token, int(bot_id),
-                          text, None, user_ids, buttons, silent=silent)
+                          text, None, user_ids, buttons, silent=silent, op_id=op_id)
 
     return await _w._await_broadcast(pool, op_id, owner_id, int(bot_id), broadcast_id, total,
                                   bot_token, text, user_ids, buttons, silent)

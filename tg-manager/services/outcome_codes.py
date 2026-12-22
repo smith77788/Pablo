@@ -36,6 +36,10 @@ PEER_FLOOD = "peer_flood"
 FLOOD_WAIT = "flood_wait"
 SKIPPED_DEDUP = "skipped_dedup"
 SKIPPED_OPT_OUT = "skipped_opt_out"
+# Рассылка ботом: подписчик ушёл. Повтор не поможет — бот ему не напишет.
+BOT_BLOCKED = "bot_blocked"
+USER_DEACTIVATED = "user_deactivated"
+BOT_NOT_STARTED = "bot_not_started"
 ERROR = "error"
 
 CATALOGUE: tuple[Outcome, ...] = (
@@ -48,6 +52,9 @@ CATALOGUE: tuple[Outcome, ...] = (
     Outcome(FLOOD_WAIT, "Пауза Telegram (FloodWait)", True),
     Outcome(SKIPPED_DEDUP, "Пропущен: уже обрабатывали", False),
     Outcome(SKIPPED_OPT_OUT, "Пропущен: отписался", False),
+    Outcome(BOT_BLOCKED, "Заблокировал бота", False),
+    Outcome(USER_DEACTIVATED, "Удалил аккаунт", False),
+    Outcome(BOT_NOT_STARTED, "Не запускал бота", False),
     Outcome(ERROR, "Ошибка", True),
 )
 
