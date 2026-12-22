@@ -27,6 +27,8 @@ from __future__ import annotations
 import os
 import re
 
+from tests.worker_source import top_level_end, worker_source
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -48,11 +50,11 @@ def _run_op_task_body(src: str) -> str:
     внутри функции объявлены вложенные помощники. Границу берём по первому
     исполнителю, как и соседние тесты очереди.
     """
-    return src[src.index("async def _run_op_task"):src.index("async def _exec_bulk_bot_edit")]
+    return src[src.index("async def _run_op_task"):top_level_end(src, "_run_op_task")]
 
 
 def test_poller_excludes_ops_this_process_still_holds():
-    body = _fn(_read("services/op_worker.py"), "_process_pending")
+    body = _fn(worker_source(), "_process_pending")
     assert "oq.id != ALL($4::bigint[])" in body, (
         "поллер обязан пропускать операции, которые эта задача ещё доигрывает"
     )
@@ -61,7 +63,7 @@ def test_poller_excludes_ops_this_process_still_holds():
 
 def test_active_set_is_read_under_the_lock():
     """Снимок без блокировки — та же гонка, только на уровне множества."""
-    body = _fn(_read("services/op_worker.py"), "_process_pending")
+    body = _fn(worker_source(), "_process_pending")
     seg = body[:body.index("available_slots = ")]
     assert "async with _active_lock:" in seg
     assert "frozenset(_active_op_ids)" in body
@@ -69,7 +71,7 @@ def test_active_set_is_read_under_the_lock():
 
 def test_active_set_is_passed_as_a_parameter_not_interpolated():
     """Список id в текст запроса не склеивается — это и инъекция, и отказ плана."""
-    body = _fn(_read("services/op_worker.py"), "_process_pending")
+    body = _fn(worker_source(), "_process_pending")
     assert "(list(active_now) or None)" in body
     assert "f\"\"\"WITH" not in body, "запрос не должен быть f-строкой"
 
@@ -79,12 +81,12 @@ def test_empty_active_set_does_not_block_the_queue():
 
     Пустой список обязан превращаться в None, и условие тогда пропускает всё.
     """
-    body = _fn(_read("services/op_worker.py"), "_process_pending")
+    body = _fn(worker_source(), "_process_pending")
     assert "$4::bigint[] IS NULL OR" in body, (
         "при пустом наборе активных условие обязано отключаться целиком"
     )
     # Тот же приём уже используется сторожем зависших — держим единообразно.
-    watchdog = _fn(_read("services/op_worker.py"), "_watchdog_stale")
+    watchdog = _fn(worker_source(), "_watchdog_stale")
     assert "$2::bigint[] IS NULL OR" in watchdog
 
 
@@ -93,7 +95,7 @@ def test_slots_are_counted_from_the_same_snapshot():
 
     Иначе поллер посчитает слоты по одному состоянию, а отфильтрует по другому.
     """
-    body = _fn(_read("services/op_worker.py"), "_process_pending")
+    body = _fn(worker_source(), "_process_pending")
     assert "available_slots = _MAX_PARALLEL - len(active_now)" in body
 
 
@@ -103,7 +105,7 @@ def test_all_three_requeue_paths_still_return_to_pending():
     Если какой-то из путей перестанет возвращать операцию в pending, она
     зависнет в running до сторожа — это другая, ранее закрытая беда.
     """
-    ow = _read("services/op_worker.py")
+    ow = worker_source()
     for name in ("_requeue_op_no_accounts", "_defer_op_for_flood", "_release_op_for_circuit"):
         body = _fn(ow, name)
         assert "status='pending'" in body, f"{name} обязан возвращать операцию в очередь"
@@ -111,7 +113,7 @@ def test_all_three_requeue_paths_still_return_to_pending():
 
 def test_cleanup_still_happens_in_finally():
     """Фильтр помогает только пока освобождение реально происходит."""
-    body = _run_op_task_body(_read("services/op_worker.py"))
+    body = _run_op_task_body(worker_source())
     fin = body[body.rindex("finally:"):]
     assert "release_operation_accounts(op_id)" in fin
     assert "_active_op_ids.discard(op_id)" in fin
@@ -124,7 +126,7 @@ def test_requeue_paths_return_before_cleanup_so_the_window_is_real():
     которое закрывает фильтр. Если однажды порядок поменяется, пусть тест
     скажет об этом, а не молчит.
     """
-    body = _run_op_task_body(_read("services/op_worker.py"))
+    body = _run_op_task_body(worker_source())
     # Условие ветки обрастает оговорками (например «и проект не отменён»),
     # поэтому ищем её началом, а не строкой целиком: иначе сторож ломается
     # от безобидной правки и молчит о настоящей перестановке.

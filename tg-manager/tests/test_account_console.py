@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+
 from tests.miniapp_source import api_source, js_function, miniapp_source
+from tests.worker_source import worker_source
 
 ROOT = Path(__file__).resolve().parents[1]
 API = api_source()
@@ -94,6 +96,7 @@ def test_list_contacts_merges_book_and_dialogs(monkeypatch):
     показывал бы «нет контактов» — ту же ошибку уже ловил контакт-хаб.
     """
     import asyncio
+
     import services.account_manager as am
     from services import account_console as ac
 
@@ -122,6 +125,7 @@ def test_list_contacts_merges_book_and_dialogs(monkeypatch):
 def test_list_contacts_survives_dialog_failure(monkeypatch):
     """Сбой сбора диалогов не должен ронять уже полученную адресную книгу."""
     import asyncio
+
     import services.account_manager as am
     from services import account_console as ac
 
@@ -229,7 +233,7 @@ def test_bot_factory_records_creating_account():
     Все три вставки в managed_bots (multi + single + retry) должны нести acc_id,
     иначе созданный через аккаунт бот не привяжется к нему.
     """
-    src = (ROOT / "services" / "op_worker.py").read_text(encoding="utf-8")
+    src = worker_source()
     inserts = re.findall(r"INSERT INTO managed_bots\([^)]*\)", src)
     assert inserts, "вставки в managed_bots не найдены"
     without = [ins for ins in inserts if "acc_id" not in ins]
@@ -265,8 +269,9 @@ def test_send_targets_are_escaped():
 # ── Слой 2: файлы / любой контакт / множественный выбор ──────────────────────
 
 def test_send_file_engine_and_route():
-    from services import account_console as ac
     import inspect
+
+    from services import account_console as ac
     assert callable(getattr(ac, "send_file", None)), "нет движка отправки файла"
     assert "access_hash" in inspect.signature(ac.send_file).parameters
     assert '"/api/miniapp/account/{acc_id}/dialog/{peer}/send_file"' in API, \
@@ -276,8 +281,9 @@ def test_send_file_engine_and_route():
 def test_access_hash_threaded_everywhere():
     """access_hash проходит через историю/текст/файл — иначе диалог с контактом
     без общего чата не открыть и не написать."""
-    from services import account_console as ac
     import inspect
+
+    from services import account_console as ac
     for fn in ("get_history", "send_text", "send_file"):
         assert "access_hash" in inspect.signature(getattr(ac, fn)).parameters, fn
     # Короткий путь: есть access_hash → InputPeerUser без запросов.
