@@ -2514,7 +2514,7 @@ async def alive_accounts(pool: asyncpg.Pool, uid: int,
     На уровне модуля, а не замыканием: тот же список нужен ручкам контактов,
     вынесенным в services/mini_app_uch.py.
     """
-    # «Все аккаунты» — без виртуального менеджера: он держит живое
+    # «Все аккаунты» — без виртуального менеджера и менеджера продаж: они держат живое
     # соединение под ответы людей (audience_listener) и не должен светиться
     # в массовых рассылках. Явно выбранный — по выбору владельца.
     rows = await _safe_fetch(
@@ -2523,7 +2523,11 @@ async def alive_accounts(pool: asyncpg.Pool, uid: int,
         "AND session_str IS NOT NULL"
         + (" AND id = ANY($2::bigint[])" if wanted else
            " AND id NOT IN (SELECT account_id FROM virtual_managers "
-           "WHERE owner_id=$1 AND enabled)")
+           "WHERE owner_id=$1 AND enabled)"
+           # И без аккаунта с менеджером продаж: массовая операция брала его
+           # в аренду, и слушатель терял сессию, а клиенты — ответы.
+           " AND NOT EXISTS (SELECT 1 FROM bot_sales_personas p "
+           "WHERE p.account_id = tg_accounts.id AND p.owner_id=$1 AND p.is_active)")
         + " ORDER BY id",
         *([uid, wanted] if wanted else [uid]),
     )
