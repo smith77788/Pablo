@@ -59,3 +59,20 @@ def _flatten(path: pathlib.Path) -> str:
 def worker_source() -> str:
     """Ядро и все драйверы одним текстом, как если бы это был один модуль."""
     return "\n\n".join(_flatten(p) for p in worker_files())
+
+
+@functools.lru_cache(maxsize=None)
+def worker_file_of(name: str) -> str:
+    """Файл воркера (`services/...`), где определена функция или класс `name`.
+
+    Для тестов, которые вырезают из файла одну функцию по имени: после переноса
+    исполнителя в драйвер его надо искать уже там, а не в op_worker.py.
+    Не найдено — op_worker.py, чтобы тест упал на своей же проверке «не найдена».
+    """
+    import ast
+
+    for path in worker_files():
+        for node in ast.parse(path.read_text(encoding="utf-8")).body:
+            if getattr(node, "name", None) == name:
+                return str(path.relative_to(ROOT))
+    return str(CORE.relative_to(ROOT))
