@@ -22,8 +22,9 @@ import re
 from unittest.mock import AsyncMock, patch
 
 import pytest
-
 from services import global_search_engine as gse
+
+from tests.worker_source import worker_source
 
 
 class _FloodWaitError(Exception):
@@ -255,7 +256,8 @@ def _read(rel: str) -> str:
     "services/op_worker.py",
 ])
 def test_callers_pass_the_pool(rel):
-    src = _read(rel)
+    # Воркер — ядро вместе с драйверами services/op_drivers (R7).
+    src = worker_source() if rel == "services/op_worker.py" else _read(rel)
     calls = [a for a in _call_args(src, "search_public") if "def " not in a]
     assert calls, f"{rel}: вызов поиска не найден — проверка ничего не проверяет"
     for args in calls:

@@ -6,6 +6,8 @@ import os
 
 from services import geo_tempo
 
+from tests.worker_source import worker_source
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -59,7 +61,7 @@ def test_naive_datetime_treated_as_utc():
 
 
 def test_op_worker_uses_geo_aware_tempo():
-    src = open(os.path.join(ROOT, "services", "op_worker.py"), encoding="utf-8").read()
+    src = worker_source()
     call = 'geo_tempo.local_factor(acc.get("geo_country"), account_id=acc["id"])'
     # циклы join/leave берут гео-локальный час И персональный хронотип аккаунта
     assert src.count(call) >= 2

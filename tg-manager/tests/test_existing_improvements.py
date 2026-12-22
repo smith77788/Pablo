@@ -8,6 +8,7 @@ import os
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 from tests.miniapp_source import js_function
+from tests.worker_source import worker_source
 
 
 def _read(rel):
@@ -50,7 +51,7 @@ def test_upsert_contact_returns_existing_id_on_conflict():
 
 # ── B. Губернатор покрывает bulk_join ───────────────────────────────────────
 def test_governor_covers_bulk_join():
-    src = _read("services/op_worker.py")
+    src = worker_source()
     join = src[src.index("async def _exec_bulk_join_inner"):]
     join = join[:join.index("\n\nasync def ")]
     assert "_governed_delay(pool, owner_id, pause)" in join
@@ -58,7 +59,7 @@ def test_governor_covers_bulk_join():
 
 # ── C. Реакция на бан: инвалидация губернатора + событие ────────────────────
 def test_ban_reaction_helper_invalidates_and_emits():
-    src = _read("services/op_worker.py")
+    src = worker_source()
     fn = src[src.index("async def _on_account_banned"):]
     fn = fn[:fn.index("\n\nasync def ")]
     assert "fleet_governor" in fn and "invalidate" in fn

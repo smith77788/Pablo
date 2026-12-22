@@ -20,7 +20,9 @@ import re
 from pathlib import Path
 
 from services import op_status
+
 from tests.miniapp_source import miniapp_source
+from tests.worker_source import worker_source
 
 ROOT = Path(__file__).resolve().parent.parent
 HTML = miniapp_source()
@@ -177,7 +179,7 @@ def test_each_executor_shows_what_it_did_and_why_not():
 
 def test_join_and_invite_journal_who_did_the_target():
     import ast
-    src = (ROOT / "services" / "op_worker.py").read_text(encoding="utf-8")
+    src = worker_source()
     tree = ast.parse(src)
     for name in ("_exec_mass_invite", "_exec_bulk_join_inner"):
         fn = next(n for n in ast.walk(tree)
