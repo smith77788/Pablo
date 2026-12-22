@@ -189,6 +189,7 @@ function buildBotDetail(d) {
       {ico:'🧑‍💼',lbl:'Менеджер',      fn:`openSalesManager(${bid})`},
       {ico:'⏰',lbl:'Расписание',     fn:`openSchedule(${bid},'${bnJs}')`},
       {ico:'🔀',lbl:'Авто-воронки',  fn:`openAutoFunnels()`},
+      {ico:'⚙️',lbl:'Автоматизация',  fn:`openBotAutomation(${bid})`},
       {ico:'🎯',lbl:'Аудитория',      fn:`openAudience(${bid},'${bnJs}')`},
       {ico:'🛡',lbl:'Защита от накрутки', fn:`openFloodGuard(${bid})`},
     ]},
