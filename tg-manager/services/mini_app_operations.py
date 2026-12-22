@@ -1931,7 +1931,34 @@ def setup_routes(app: web.Application, pool) -> None:
             },
         })
 
+    async def operations_health(request: web.Request) -> web.Response:
+        """Сводка сбоев операций владельца за 1 или 7 дней (services/operation_health)."""
+        from services import operation_health as health
+        from services.op_worker import stuck_after_s
+
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        days = validate_integer(request.query.get("days") or "1", min_val=1, max_val=7)
+        if days not in health.PERIOD_DAYS:
+            return _err("Период — 1 или 7 дней", 400)
+        counts = await _safe_fetch(pool, health.COUNTS_SQL, uid, days)
+        in_flight = await _safe_fetch(pool, health.IN_FLIGHT_SQL, uid)
+        no_outcome = await _safe_fetch(pool, health.NO_OUTCOME_SQL, uid, days)
+        errors = await _safe_fetch(pool, health.TOP_ERRORS_SQL, uid, days)
+        for e in errors:
+            e["error"] = safe_diagnostic_text(e.get("error")) or ""
+
+        def label(op_type: str) -> str:
+            return (_obus.OP_REGISTRY.get(op_type) or {}).get("description") or op_type
+
+        report = health.summarize(counts, health.stuck_ids(in_flight, stuck_after_s),
+                                  no_outcome, errors, label)
+        report["days"] = days
+        return _json_resp(report)
+
     app.router.add_get("/api/miniapp/operations", operations)
+    app.router.add_get("/api/miniapp/operations/health", operations_health)
     app.router.add_get("/api/miniapp/prelaunch", prelaunch_intelligence)
     app.router.add_get("/api/miniapp/operation/{op_id}", operation_status)
     app.router.add_get("/api/miniapp/operation/{op_id}/log", operation_log)
