@@ -89,9 +89,41 @@ def _mutated_in_functions(tree: ast.Module, toplevel: set[str]) -> set[str]:
     return found
 
 
+def _mutated_through_core(tree: ast.Module, core_toplevel: set[str]) -> set[str]:
+    """Глобалы ядра op_worker, которые драйвер мутирует как `_w.X` (R7).
+
+    Драйвер services/op_drivers/* — это часть воркера, вынесенная в свой файл;
+    состояние остаётся в ядре, и драйвер трогает его через `_w`. Без этого
+    шага такая мутация выпадала бы из переписи, а запись реестра о глобале
+    ядра выглядела бы устаревшей.
+    """
+    def core_name(v: ast.AST) -> str | None:
+        if (isinstance(v, ast.Attribute) and isinstance(v.value, ast.Name)
+                and v.value.id == "_w" and v.attr in core_toplevel):
+            return v.attr
+        return None
+
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr in _MUTATORS):
+            name = core_name(node.func.value)
+            if name:
+                found.add(name)
+        if isinstance(node, ast.Assign):
+            for t in node.targets:
+                if isinstance(t, ast.Subscript):
+                    name = core_name(t.value)
+                    if name:
+                        found.add(name)
+    return found
+
+
 def detect() -> set[str]:
     """{'services/файл.py:имя'} — все мутируемые глобалы в services/."""
     out: set[str] = set()
+    core = os.path.join(SERVICES, "op_worker.py")
+    core_toplevel = _module_globals(ast.parse(open(core, encoding="utf-8").read()))
     for dirpath, _dirs, files in os.walk(SERVICES):
         for fname in files:
             if not fname.endswith(".py"):
@@ -106,6 +138,9 @@ def detect() -> set[str]:
             toplevel = _module_globals(tree)
             for name in _mutated_in_functions(tree, toplevel):
                 out.add(f"{rel}:{name}")
+            if rel.startswith("services/op_drivers/"):
+                for name in _mutated_through_core(tree, core_toplevel):
+                    out.add(f"services/op_worker.py:{name}")
     return out
 
 
