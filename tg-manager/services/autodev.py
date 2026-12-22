@@ -166,8 +166,11 @@ async def product_signals(pool) -> dict:
     except Exception as exc:  # noqa: BLE001 - нет таблицы или базы — работаем без сигнала
         log.warning("autodev: отчёты об ошибках не прочитаны: %s", exc)
     try:
+        from services import op_status
+        # Причина — общим выражением по обеим колонкам (error_msg и last_error).
+        reason = op_status.sql_error_reason()
         rows = await pool.fetch(
-            "SELECT op_type, left(coalesce(error_msg, ''), 160) AS err, count(*) AS n "
+            f"SELECT op_type, left(coalesce({reason}, ''), 160) AS err, count(*) AS n "
             "FROM operation_queue WHERE status = 'failed' "
             "AND created_at > now() - interval '7 days' "
             "GROUP BY 1, 2 ORDER BY n DESC LIMIT 15")
