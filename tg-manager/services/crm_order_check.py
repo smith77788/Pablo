@@ -18,7 +18,10 @@
   среди своих контактов владельца):
   - открытая сделка (lead/contact/proposal/negotiation) в той же валюте,
     а сумма заказа отличается от суммы сделки больше чем на DEAL_TOL;
-  - наше открытое обещание со скидкой «N%», а скидки в заказе нет.
+  - наше открытое обещание со скидкой «N%», а скидки в заказе нет;
+  - договорённость с клиентом (services/deal_pacts) за 30 дней в той же
+    валюте, а сумма заказа отличается от неё больше чем на DEAL_TOL
+    (сверка счёта с договорённостями, пункт плана 4.18).
   Сбой чтения CRM — просто нет этих причин, остальные проверки работают.
 """
 from __future__ import annotations
@@ -81,6 +84,19 @@ SELECT p.text FROM crm_promises p
  ORDER BY p.created_at DESC LIMIT 20
 """
 
+# Последняя договорённость с суммой: подтверждённая владельцем, отправленная
+# или подтверждённая клиентом.
+_PACT_SQL = """
+SELECT COALESCE(p.total_cents, p.unit_cents * p.qty) AS cents, p.currency, p.quote
+  FROM deal_pacts p
+  JOIN unified_contacts uc ON uc.id = p.contact_id AND uc.owner_id = p.owner_id
+ WHERE p.owner_id = $1 AND uc.telegram_user_id = $2
+   AND p.status IN ('confirmed', 'sent', 'agreed')
+   AND COALESCE(p.total_cents, p.unit_cents * p.qty) > 0
+   AND p.created_at > NOW() - INTERVAL '30 days'
+ ORDER BY p.created_at DESC LIMIT 5
+"""
+
 _DISCOUNT_RE = re.compile(
     r"скидк\w*\s+(?:в\s+|на\s+)?(\d{1,2})\s*%|(\d{1,2})\s*%\s*скидк", re.IGNORECASE)
 
@@ -124,7 +140,8 @@ def reasons(total: int, history: list[int], before: int, day: int, phone_seen: b
     """Причины проверить заказ. ЧИСТАЯ.
 
     crm — сверка с CRM: order_cents, discount_cents, currency, deal (сумма
-    открытой сделки в той же валюте или None), promised (обещанный % или None).
+    открытой сделки в той же валюте или None), promised (обещанный % или None),
+    pact ({cents, quote} последней договорённости в той же валюте или None).
     """
     out = []
     if before == 0 and len(history) >= MIN_HISTORY and total >= BIG_X * median(history) > 0:
@@ -140,6 +157,12 @@ def reasons(total: int, history: list[int], before: int, day: int, phone_seen: b
                    f"не совпадает со сделкой в CRM ({money(crm['deal'], cur)})")
     if crm.get("promised") and int(crm.get("discount_cents") or 0) == 0:
         out.append(f"клиенту обещали скидку {int(crm['promised'])}%, в заказе её нет")
+    pact = crm.get("pact") or {}
+    if pact.get("cents") and amount_mismatch(crm.get("order_cents") or 0, int(pact["cents"]) / 100):
+        quote = str(pact.get("quote") or "").strip()
+        quote = quote if len(quote) <= 60 else quote[:59] + "…"
+        out.append(f"сумма заказа {money((crm.get('order_cents') or 0) / 100, cur)}, а по договорённости "
+                   f"{money(int(pact['cents']) / 100, cur)}" + (f" («{html.escape(quote)}»)" if quote else ""))
     return out
 
 
@@ -163,6 +186,13 @@ async def load_crm(pool, owner_id: int, chat_id: int, order_id: int) -> dict:
                 break
         rows = await pool.fetch(_PROMISES_SQL, int(owner_id), int(chat_id))
         out["promised"] = promised_discount([r["text"] for r in rows])
+        try:
+            for r in await pool.fetch(_PACT_SQL, int(owner_id), int(chat_id)):
+                if _same_cur(r["currency"], cur):
+                    out["pact"] = {"cents": int(r["cents"]), "quote": r["quote"]}
+                    break
+        except Exception:
+            log.debug("crm_order_check: договорённости для заказа %s недоступны", order_id, exc_info=True)
         return out
     except Exception:
         log.debug("crm_order_check: сверка с CRM для заказа %s пропущена", order_id, exc_info=True)
