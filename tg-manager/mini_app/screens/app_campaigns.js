@@ -1609,6 +1609,7 @@ async function openWarmup(more) {
     _WU_PAGE = d.page||null;
     const bulkBox = document.getElementById('warmupBulk');
     if (bulkBox) bulkBox.style.display = plans.some(p=>p.status==='active'||p.status==='paused') ? 'flex' : 'none';
+    wuSessions();
     if (!plans.length) { txt('warmupList', empty('🌱','Нет планов прогрева','Нажмите + Запустить', {label:'🌱 Запустить прогрев', fn:'openWarmupModal()'})); return; }
     warmupRenderList();
   } catch(e) {
@@ -1657,3 +1658,49 @@ async function openWarmupPage() {
 }
 
 function warmupMore() { openWarmupPage(); }
+
+// Сессии прогрева, заведённые в боте (несколько аккаунтов и список целей,
+// обход раз в сутки). Блок под планами появляется, только если такие сессии
+// есть. kind: '' — перечитать список; 'log' — журнал сессии id; 'active' или
+// 'paused' — сменить состояние; 'delete' — удалить после подтверждения.
+async function wuSessions(kind, id) {
+  let box = document.getElementById('wuSess');
+  const list = document.getElementById('warmupList');
+  if (!box && list) { box = document.createElement('div'); box.id = 'wuSess'; list.insertAdjacentElement('afterend', box); }
+  if (!box || box.dataset.busy) return;
+  const scope = _editorAuth(), here = () => box.isConnected && scope === _editorAuth();
+  const base = '/api/miniapp/warmup/sessions';
+  box.dataset.busy = '1';
+  try {
+    if (kind === 'log') {
+      const d = await api(base + '/' + Number(id));
+      if (!here()) return;
+      const el = document.getElementById('wuSessLog' + Number(id));
+      if (el) el.innerHTML = (d.log || []).map(l => '<div class="li-sub">' + (l.success ? '✅ ' : '❌ ') +
+        esc(l.action) + (l.target ? ' → ' + esc(l.target) : '') + (l.account_name ? ' · ' + esc(l.account_name) : '') + '</div>').join('')
+        || '<div class="li-sub">Действий ещё не было</div>';
+      return;
+    }
+    if (kind === 'delete' && !await askConfirm('Удалить сессию прогрева #' + Number(id) + '? Журнал её действий тоже удалится.')) return;
+    if (kind === 'delete') await api(base + '/' + Number(id), {method:'DELETE'});
+    else if (kind) await api(base + '/' + Number(id) + '/status', {method:'POST', body:JSON.stringify({status:kind})});
+    const d = await api(base);
+    if (!here()) return;
+    const rows = d.sessions || [];
+    box.innerHTML = !rows.length ? '' : '<div class="sec">Сессии прогрева из бота</div>' + rows.map(s =>
+      '<div class="li" style="cursor:default;align-items:flex-start"><div class="li-body">' +
+      '<div class="li-name">Сессия #' + s.id + ' · ' + esc(s.plan_label) + '</div>' +
+      '<div class="li-sub">' + esc(s.status_label) + ' · день ' + s.current_day + ' из ' + s.target_days + ' · ' +
+      s.accounts + ' акк. → ' + s.targets + ' целей · до ' + s.daily_actions + ' действий в день</div>' +
+      '<div id="wuSessLog' + s.id + '"></div><div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">' +
+      '<button type="button" class="btn btn-s" style="min-height:40px" onclick="wuSessions(\'log\',' + s.id + ')">Журнал</button>' +
+      '<button type="button" class="btn btn-s" style="min-height:40px" onclick="wuSessions(\'' + (s.status === 'active' ? 'paused' : 'active') + '\',' + s.id + ')">' +
+      (s.status === 'active' ? 'Пауза' : 'Вернуть в работу') + '</button>' +
+      '<button type="button" class="btn btn-s" style="min-height:40px" onclick="wuSessions(\'delete\',' + s.id + ')">Удалить</button>' +
+      '</div></div></div>').join('');
+  } catch (e) {
+    if (here()) toast('⚠️ ' + errRu(e, 'Не удалось загрузить сессии прогрева'));
+  } finally {
+    delete box.dataset.busy;
+  }
+}

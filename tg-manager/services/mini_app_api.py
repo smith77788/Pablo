@@ -11760,6 +11760,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     # Правила «триггер → действие» бота: раньше только в боте (CRM → Автоматизация).
     from services import mini_app_bot_automation
     mini_app_bot_automation.setup_routes(app, pool)
+    # Сессии прогрева, заведённые в боте: список, журнал, пауза, удаление.
+    from services import mini_app_warmup_sessions
+    mini_app_warmup_sessions.setup_routes(app, pool)
     from services import mini_app_loadtest
     mini_app_loadtest.setup_routes(app, pool)
     from services import mini_app_bot_settings
