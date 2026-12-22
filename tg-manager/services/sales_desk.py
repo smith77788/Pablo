@@ -41,6 +41,7 @@ KIND_HEAD = {
     "remind": "⏰ Клиент ждёт ответа",
     "pact": "🤝 Клиент подтвердил договорённость",
     "blind": "🤝 Тайная цена: клиент согласен",
+    "agent": "🤖 ИИ-помощник клиента договорился, клиент подтвердил",
     "stuck": "⏳ Заказ ждёт отправки",
 }
 
@@ -91,7 +92,7 @@ def build_text(kind: str, *, client: str, bot: str, chat_id: int, text: str = ""
         # Паспорт клиента из CRM (services/crm_passport) — уже экранирован.
         lines += ["", passport]
     lines += ["", "<i>← Ответьте на это сообщение, и ответ уйдёт клиенту от имени бота</i>"]
-    if kind in ("handoff", "message", "remind", "blind"):
+    if kind in ("handoff", "message", "remind", "blind", "agent"):
         lines.append("<i>Бот молчит, пока диалог у вас. Вернуть его боту — кнопкой ниже "
                      f"или он вернётся сам через {AUTO_RETURN_HOURS} ч тишины</i>")
     return "\n".join(lines)
@@ -112,7 +113,7 @@ def markup(bot_id: int, chat_id: int, kind: str, order_id: int | None = None) ->
     from bot.callbacks import DealMsgCb, SalesDeskCb, SalesOrderCb
     row = [{"text": "🗂 В сделку",
             "callback_data": DealMsgCb(action="add", b=int(bot_id), u=int(chat_id)).pack()}]
-    if kind in ("handoff", "message", "remind", "blind"):
+    if kind in ("handoff", "message", "remind", "blind", "agent"):
         row.append({"text": "↩️ Вернуть боту",
                     "callback_data": SalesDeskCb(action="ret", b=int(bot_id),
                                                  u=int(chat_id)).pack()})
