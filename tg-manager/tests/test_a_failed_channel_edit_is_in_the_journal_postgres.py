@@ -34,6 +34,8 @@ import re
 
 import pytest
 
+from tests.worker_source import worker_source
+
 DSN = os.getenv("INFRAGRAM_TEST_DSN", "")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OWNER = 991877
@@ -155,8 +157,7 @@ def test_the_error_row_is_not_an_idempotency_claim(monkeypatch):
     from services import op_worker
 
     src = re.search(r"async def _exec_bulk_chan_exec\(.*?(?=\nasync def )",
-                    open(os.path.join(ROOT, "services", "op_worker.py"),
-                         encoding="utf-8").read(), re.S).group(0)
+                    worker_source(), re.S).group(0)
     tail = src[src.index("if len(ok_list) > _ok_before"):]
     err_part = tail[tail.index("elif len(err_list)"):]
     # Комментарии вырезаем: разбор «почему не `_journal_done`» сам содержит это
@@ -170,8 +171,7 @@ def test_the_error_row_is_not_an_idempotency_claim(monkeypatch):
     # Замок от повторной вставки живёт в самой двери (её же зовёт пакетное
     # применение Global Presence), поэтому проверяем дверь, а не место вызова.
     door = re.search(r"async def _journal_error\(.*?(?=\nasync def )",
-                     open(os.path.join(ROOT, "services", "op_worker.py"),
-                          encoding="utf-8").read(), re.S).group(0)
+                     worker_source(), re.S).group(0)
     assert "NOT EXISTS" in door, (
         "нет замка от повторной вставки: докатка оборвавшейся операции "
         "удвоила бы строки журнала")
