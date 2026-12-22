@@ -151,6 +151,9 @@ def invite_kind_code(message: str | None, labels: dict[str, str]) -> str:
 # (started, info) — не итог по цели, кода у них нет.
 _STATUS_CODES: dict[str, str | None] = {
     "ok": OK,
+    # Проверка на запрещённый контент нашла нарушение: проверка прошла,
+    # находка — её результат, а не сбой; повтор её не изменит.
+    "flagged": OK,
     "skip": SKIPPED_DEDUP,
     "skipped": SKIPPED_DEDUP,
     "flood": FLOOD_WAIT,

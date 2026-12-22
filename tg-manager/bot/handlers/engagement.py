@@ -292,6 +292,11 @@ async def cb_engage_autotag(
             reply_markup=subscription_locked_markup("enterprise", back_callback=BmCb(action="monitoring")),
         )
         return
+    # bot_id из кнопки: подделанная кнопка переписывала теги activity:* в
+    # аудитории чужого бота.
+    if not await db.get_bot(pool, callback_data.bot_id, callback.from_user.id):
+        await callback.answer("Бот не найден.", show_alert=True)
+        return
     await callback.answer("⏳ Присваиваю теги...")
     segs = await db.autotag_by_activity(pool, callback_data.bot_id)
     kb = InlineKeyboardBuilder()

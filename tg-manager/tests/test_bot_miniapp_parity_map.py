@@ -9,7 +9,8 @@
 * шаблоны сообщений бота живут в message_templates, а мини-апп работает с
   asset_templates; удаление шаблона бота в мини-аппе не выведено — карта
   показывает «нет», хотя раздел «Шаблоны» в мини-аппе есть (пару по имени
-  она не ищет);
+  она не ищет); когда бот переходит на общую таблицу asset_templates
+  (database/repos/templates.py), то же удаление уже считается выведенным;
 * пауза «Адреса представителя» выведена через фасад sales_autopilot —
   карта засчитывает сервис на шаг глубже маршрута.
 """
@@ -58,7 +59,14 @@ def test_same_name_without_same_storage_is_not_a_match(data):
     js = mod.miniapp_js()
     if "message_templates" in js:
         pytest.skip("шаблоны бота уже выведены в мини-апп")
-    assert _row(d["rows"], "templates", "cb_template_delete")["status"] == "нет"
+    status = _row(d["rows"], "templates", "cb_template_delete")["status"]
+    repo = os.path.join(ROOT, "database", "repos", "templates.py")
+    if os.path.exists(repo) and "asset_templates" in open(repo, encoding="utf-8").read():
+        # Бот перешёл на asset_templates (общая с мини-аппом таблица): хранилище
+        # теперь одно, и удаление шаблона засчитывается по сути, а не по имени.
+        assert status == "есть"
+    else:
+        assert status == "нет"
 
 
 def test_a_service_behind_a_mini_app_facade_counts(data):
