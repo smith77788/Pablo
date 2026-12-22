@@ -460,7 +460,7 @@ class EffectIndex:
 
     def __init__(self):
         self.mods: dict[str, ModuleIndex] = {}
-        for sub in ("database", "database/repos", "services"):
+        for sub in ("database", "database/repos", "services", "services/op_drivers"):
             d = os.path.join(ROOT, sub)
             if not os.path.isdir(d):
                 continue
@@ -599,12 +599,21 @@ def build() -> dict:
     covered_ops = {o for r in used for o in r.ops}
     covered_ops |= set(re.findall(r"""op_type['"]?\s*[:=]\s*['"]([a-z0-9_]+)['"]""", js))
     covered_ops |= set(re.findall(r"""['"]/api/miniapp/(?:ops|operations)/([a-z0-9_]+)['"]""", js))
+    # Маршрут часто выбирает тип операции из словаря или условием
+    # (op_type = "bulk_leave" if … else …), и литерала в вызове submit нет.
+    # Тип операции, который строкой стоит в коде маршрутов мини-аппа, считаем
+    # поставленным оттуда.
+    executors = op_executors(eff)
+    api_text = "\n".join(open(os.path.join(ROOT, "services", f), encoding="utf-8").read()
+                         for f in os.listdir(os.path.join(ROOT, "services"))
+                         if f.startswith("mini_app") and f.endswith(".py"))
+    covered_ops |= {op for op in executors if re.search(r"""['"]%s['"]""" % re.escape(op), api_text)}
 
     # Бот часто делает действие прямо из обработчика (account_manager.post_to_
     # channel), а мини-апп ставит операцию, исполнитель которой делает то же
     # самое. Операция, которую мини-апп ставит, засчитывает всё, до чего
     # доходит её исполнитель (сервисы — на шаг глубже, база — целиком).
-    for op, (mod, fn) in op_executors(eff).items():
+    for op, (mod, fn) in executors.items():
         if op not in covered_ops:
             continue
         reach = set(eff.reach(f"{mod}.{fn}", 1))
