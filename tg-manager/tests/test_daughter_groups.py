@@ -19,7 +19,9 @@ import asyncio
 import os
 
 import pytest
+
 from tests.miniapp_source import api_source
+from tests.worker_source import worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -32,7 +34,7 @@ def _read(rel: str) -> str:
 # ── статика: подключение к исполнителю и защитный предохранитель ────────────
 
 def test_exec_mass_invite_reads_use_daughter_groups_and_rotates_on_group_error():
-    src = _read("services/op_worker.py")
+    src = worker_source()
     i = src.index("async def _exec_mass_invite")
     seg = src[i:src.index("\nasync def _exec_", i + 1)]
     assert 'params.get("use_daughter_groups")' in seg
@@ -59,7 +61,7 @@ def test_rotate_daughter_checked_before_giving_up_in_both_abort_paths():
     """Оба места, где раньше был безусловный `group_broken = True` (safe-режим
     и «group error»), теперь сначала пробуют ротацию — иначе фича молча не
     работает в одном из двух путей остановки."""
-    src = _read("services/op_worker.py")
+    src = worker_source()
     i = src.index("async def _exec_mass_invite")
     seg = src[i:src.index("\nasync def _exec_", i + 1)]
     assert seg.count("await _rotate_daughter(") == 2
@@ -193,8 +195,8 @@ def test_different_owners_never_share_a_daughter_group(pg_pool, monkeypatch):
 
 
 def test_create_failure_is_reported_not_swallowed(pg_pool, monkeypatch):
-    from services import daughter_groups as dg
     import services.account_manager as am
+    from services import daughter_groups as dg
 
     async def failing_create_channel(session_str, title, about, megagroup, _acc):
         return {"error": "FloodWait 3600с — Telegram ограничил создание"}

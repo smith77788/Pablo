@@ -15,9 +15,10 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-
 from services import mass_inviter_engine as mie
+
 from tests.miniapp_source import api_function, api_source
+from tests.worker_source import worker_source
 
 
 class _Ent:
@@ -237,7 +238,7 @@ def _read(rel):
 
 def test_operation_can_override_the_global_flag():
     """Обкатывать такое нужно на ЧАСТИ флота: глобального env недостаточно."""
-    worker = _read("services/op_worker.py")
+    worker = worker_source()
     i = worker.index("async def _exec_mass_invite")
     seg = worker[i:worker.index("\nasync def _exec_", i + 1)]
     assert 'params.get("bulk_api")' in seg
@@ -246,7 +247,7 @@ def test_operation_can_override_the_global_flag():
 
 
 def test_absent_flag_means_environment_decides():
-    worker = _read("services/op_worker.py")
+    worker = worker_source()
     assert "None if _bulk_api is None else bool(_bulk_api)" in worker, (
         "отсутствие ключа должно означать «как решит окружение», а не «выключено»"
     )

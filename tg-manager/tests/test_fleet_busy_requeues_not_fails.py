@@ -32,6 +32,8 @@ import re
 
 import pytest
 
+from tests.worker_source import worker_source
+
 DSN = os.getenv("INFRAGRAM_TEST_DSN", "")
 # Гейт базы — на тех проверках, которым база нужна, а не на всём модуле.
 # Модульный pytestmark уносил вместе с ними и проверки по исходникам
@@ -161,7 +163,7 @@ def test_no_busy_fleet_site_still_returns_failed_status():
     """Статическая проверка по всему файлу: любое возвращение с текстом
     "занят(ы) другой операцией" обязано нести status: "requeue", а не
     "failed"/"done" — иначе кто-то скопировал старый (провальный) паттерн."""
-    src = open(os.path.join(ROOT, "services", "op_worker.py"), encoding="utf-8").read()
+    src = worker_source()
     pattern = re.compile(
         r'"status":\s*"(\w+)"[^}]*?"(?:reason|summary)":\s*"[^"]*занят[ыо]? другой операцией[^"]*"',
         re.S,
@@ -173,7 +175,7 @@ def test_no_busy_fleet_site_still_returns_failed_status():
 
 
 def test_mass_invite_busy_fleet_branch_uses_requeue_not_done():
-    src = open(os.path.join(ROOT, "services", "op_worker.py"), encoding="utf-8").read()
+    src = worker_source()
     i = src.index("async def _exec_mass_invite")
     seg = src[i:src.index("\nasync def _exec_", i + 1)]
     j = seg.index("Все подходящие аккаунты сейчас заняты")
