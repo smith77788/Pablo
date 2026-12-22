@@ -127,7 +127,10 @@ def _current_leaks() -> set[str]:
             if rel in _LEGIT:
                 continue
             src = open(os.path.join(dp, f), encoding="utf-8", errors="replace").read()
-            found |= _leaks_in_source(rel, src)
+            # Драйверы services/op_drivers — тот же воркер, разрезанный на файлы
+            # (R7): их находки сверяются с базой под именем op_worker.py.
+            key = "services/op_worker.py" if rel.startswith("services/op_drivers/") else rel
+            found |= _leaks_in_source(key, src)
     return found
 
 
