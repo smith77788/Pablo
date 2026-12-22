@@ -4253,7 +4253,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                FROM platform_users
                WHERE user_id > 0
                ORDER BY COALESCE(registered_at, first_seen, last_seen) DESC NULLS LAST
-               LIMIT 200""", uid)
+               LIMIT 200""")
         total = await _safe_count(pool, "SELECT COUNT(*) FROM platform_users WHERE user_id > 0")
         today = await _safe_count(pool,
             "SELECT COUNT(*) FROM platform_users WHERE COALESCE(registered_at, first_seen, last_seen) >= CURRENT_DATE")
@@ -4274,7 +4274,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                FROM platform_users
                WHERE user_id > 0
                ORDER BY COALESCE(registered_at, first_seen, last_seen) DESC NULLS LAST
-               LIMIT 50000""", uid)
+               LIMIT 50000""")
         data = [[r.get("user_id"), r.get("username"), r.get("first_name"),
                  r.get("plan"), r.get("joined_at"), r.get("last_seen")] for r in (rows or [])]
         return _csv_resp("platform_users.csv",

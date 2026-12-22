@@ -31,12 +31,12 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 pytestmark = pytest.mark.skipif(not DSN, reason="нужен INFRAGRAM_TEST_DSN (живой Postgres)")
 
-_SQL_START = re.compile(r"^\s*(SELECT|INSERT|UPDATE|DELETE|WITH)\b", re.I | re.S)
-_SQL_BODY = re.compile(r"\b(FROM|INTO|SET|VALUES)\b", re.I)
-_TABLE_SLOT = re.compile(r"\b(FROM|JOIN|INTO|UPDATE)\s+\x00", re.I)
+_SQL_START = re.compile(r"^\s*(SELECT|INSERT|UPDATE|DELETE|WITH)\b", re.IGNORECASE | re.DOTALL)
+_SQL_BODY = re.compile(r"\b(FROM|INTO|SET|VALUES)\b", re.IGNORECASE)
+_TABLE_SLOT = re.compile(r"\b(FROM|JOIN|INTO|UPDATE)\s+\x00", re.IGNORECASE)
 # Имена CTE (WITH r AS (...)): кусок запроса с ними, вынесенный в константу, сам
 # по себе не запрос, и «relation r does not exist» на нём — не ошибка модуля.
-_CTE_NAME = re.compile(r"\b(\w+)\s+AS\s+(?:NOT\s+)?(?:MATERIALIZED\s+)?\(", re.I)
+_CTE_NAME = re.compile(r"\b(\w+)\s+AS\s+(?:NOT\s+)?(?:MATERIALIZED\s+)?\(", re.IGNORECASE)
 _SKIP_DIRS = ("tests", "third_party", ".git", "node_modules")
 # Служебные скрипты создают свои временные таблицы прямо в скрипте.
 _SKIP_PREFIXES = ("deploy" + os.sep,)
@@ -138,11 +138,7 @@ async def _catalog_errors(statements: list[tuple[str, int, str]]) -> list[str]:
             except Exception as exc:  # noqa: BLE001 — разбираем тип ниже
                 msg = str(exc)
                 rel_name = re.search(r'relation "([^"]+)" does not exist', msg)
-                if type(exc).__name__ not in _CATALOG_ERRORS:
-                    pass
-                elif any(f'"{t}"' in msg for t in _CREATED_OUTSIDE_MIGRATIONS):
-                    pass
-                elif rel_name and rel_name.group(1).lower() in _CTES.get(rel, ()):
+                if type(exc).__name__ not in _CATALOG_ERRORS or any(f'"{t}"' in msg for t in _CREATED_OUTSIDE_MIGRATIONS) or rel_name and rel_name.group(1).lower() in _CTES.get(rel, ()):
                     pass
                 else:
                     errors.append(f"{rel}:{line}: {msg}")
