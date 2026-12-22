@@ -25,9 +25,10 @@ import inspect
 import os
 
 import pytest
-
 from services import op_worker
 from services.op_errors import _classify_op_error
+
+from tests.worker_source import worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -200,7 +201,7 @@ def test_no_journal_write_silently_swallows_a_failure():
     Проверяем по AST, а не по тексту окна: записей в журнал больше пятидесяти,
     и любая новая, сделанная «как рядом», вернула бы дыру целиком.
     """
-    src = inspect.getsource(op_worker)
+    src = worker_source()  # ядро и драйверы (R7)
     tree = ast.parse(src)
     swallowed = []
     through_door = 0

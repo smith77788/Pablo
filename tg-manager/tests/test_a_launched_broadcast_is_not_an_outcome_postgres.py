@@ -28,6 +28,8 @@ import os
 
 import pytest
 
+from tests.worker_source import worker_source
+
 DSN = os.getenv("INFRAGRAM_TEST_DSN", "")
 OWNER = 993425
 BOT_ID = 880099772
@@ -153,8 +155,7 @@ def test_the_executor_hands_the_volley_over_instead_of_closing_it():
     последним словом функции обязана быть передача залпа сопровождению, а не
     собственный терминальный словарь.
     """
-    with open(SRC, encoding="utf-8") as f:
-        src = f.read()
+    src = worker_source()  # ядро и драйверы (R7)
     tree = ast.parse(src)
     fn = next(
         n for n in ast.walk(tree)
