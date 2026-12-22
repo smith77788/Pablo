@@ -113,7 +113,7 @@ async def test_module_screens_explain_themselves_on_empty_and_filled_base(migrat
              "expect": {"accounts": ["Анна Проверка", "Борис Проверка"],
                         "ops": ["Рассылка S6"],
                         "accdetail": ["Анна Проверка"],
-                        "proxies": ["203.0.113.10", "203.0.113.20"],
+                        "proxies": ["Прокси S6 живой", "Прокси S6 мёртвый", "Не отвечает"],
                         "bots": ["Бот Первый S6", "Бот Второй S6"],
                         "channels": ["Канал S6"],
                         "opshealth1": ["упало 1", "частично 1", "Рассылка по аудитории"],
