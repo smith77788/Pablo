@@ -24,7 +24,7 @@ from aiohttp import web
 from database.db import BROADCAST_STOP_SOURCE_RETENTION_SQL
 from services.operation_retention import PENDING_OPERATION_RECEIPT_RETENTION_SQL
 
-from services.op_owner_controls import request_pause, resume_one_transition
+from services.op_owner_controls import request_pause, request_run_now, resume_one_transition
 from services.op_publication_receipt import GEO_CHANNEL_OPERATIONS, publication_evidence
 from services.operation_evidence import safe_diagnostic_text
 from services import outcome_codes as _outcomes
@@ -1207,16 +1207,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Не удалось возобновить операцию", 500)
 
     async def run_now_operation(request: web.Request) -> web.Response:
-        """Снять scheduled_for у операции в 'pending' — поллер (тик раз в
-        _POLL_INTERVAL=10с) подхватит её на ближайшем цикле вместо того, чтобы
-        ждать исходное время.
-
-        Раньше единственный способ «поторопить» операцию, автоматически
-        отложенную живой очередью (флот был занят другой операцией —
-        _requeue_op_no_accounts выставляет scheduled_for = now() + до 90с, при
-        долгом ожидании — больше), был приостановить и снова возобновить
-        (см. resume_operation) — не очевидно и требовало двух действий вместо
-        одного явного «запустить сейчас»."""
+        """Снять будущее расписание, не пропуская защитное ожидание и согласование."""
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
@@ -1225,16 +1216,15 @@ def setup_routes(app: web.Application, pool) -> None:
         except (KeyError, ValueError):
             return _err("Неверный идентификатор операции", 400)
         try:
-            row = await pool.fetchrow(
-                """UPDATE operation_queue SET scheduled_for=NULL
-                   WHERE id=$1 AND owner_id=$2 AND status='pending'
-                   RETURNING id""", op_id, uid)
+            row = await request_run_now(pool, op_id, uid)
             if not row:
                 cur = await _safe_fetchval(
                     pool, "SELECT status FROM operation_queue "
                           "WHERE id=$1 AND owner_id=$2", op_id, uid)
                 if cur is None:
                     return _err("Операция не найдена", 404)
+                if cur == op_status.PENDING:
+                    return _err("Время не изменено: ручной запуск для этой операции недоступен", 409)
                 return _err(f"Операцию нельзя запустить сейчас в статусе «{cur}»", 409)
             return _json_resp({"ok": True, "status": "pending"})
         except Exception as e:

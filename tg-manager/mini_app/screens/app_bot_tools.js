@@ -1723,3 +1723,14 @@ function _boostApply(snap) {
   if (Array.isArray(snap.emojis)) { BOOST_EMOJI_PICK.clear(); snap.emojis.forEach(e => BOOST_EMOJI_PICK.add(e)); }
   if (snap.type === 'reactions') boostRenderEmoji();
 }
+
+async function botCatalogGo(b) {
+  const s=_botListSession(),n=STACK_REV,e='Не загрузился поиск. Повторите.',
+    ok=()=>s&&s===_botListSession()&&n===STACK_REV&&b.closest('.screen.show');
+  if(!ok())return;
+  b.disabled=true;
+  try{const c=await import('/miniapp/bot_catalog_search.js'+(b.dataset.retry||''));
+    if(ok()){if(_toastLast.msg===e)hideToast();c.openBotCatalog(BOT_SEARCH);}}
+  catch{if(ok()){b.dataset.retry='?retry='+Date.now();toast(e);}}
+  finally{b.disabled=false;}
+}
