@@ -52,19 +52,24 @@ export function renderOperationHealth(host, body) {
   }
 }
 
+let reportUrl = '';
+
 async function load() {
   const host = document.getElementById('opsHealthReport');
   if (!host) return;
   host.textContent = 'Считаем…';
   try {
     const days = document.getElementById('opsHealthDays').value;
-    renderOperationHealth(host, await api('/api/miniapp/operations/health?days=' + days));
+    renderOperationHealth(host, await api(reportUrl + '?days=' + days));
   } catch (e) { host.textContent = e?.message || 'Отчёт недоступен'; }
 }
 
 // Блок создаётся из скрипта: монолит index.html расти не может (бюджет слоёв),
 // а экран операций входит в первое открытие — поэтому весь код блока здесь.
-export function mount(before) {
+// Адрес отчёта приходит с экрана операций: так ручку видит проверка «маршрут
+// нажимается на экране» (tests/test_routes_the_owner_can_reach.py).
+export function mount(before, url) {
+  reportUrl = url;
   let box = document.getElementById('opsHealth');
   if (!box) {
     box = el('details', null, 'card');
