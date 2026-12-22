@@ -13052,7 +13052,7 @@ async def _await_broadcast(
                 restarted = True
                 orphan_polls = 0
                 broadcaster.start(pool, None, broadcast_id, token, bot_id, text,
-                                  None, user_ids, buttons, silent=silent)
+                                  None, user_ids, buttons, silent=silent, op_id=op_id)
         else:
             orphan_polls = 0
 
