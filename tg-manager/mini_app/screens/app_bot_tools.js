@@ -1724,22 +1724,13 @@ function _boostApply(snap) {
   if (snap.type === 'reactions') boostRenderEmoji();
 }
 
-async function botCatalogGo(btn) {
-  const scope=_botListSession(), nav=STACK_REV, loadError='Не загрузился поиск. Повторите.';
-  const current=()=>scope&&scope===_botListSession()
-    &&nav===STACK_REV&&btn.closest('.screen.show');
-  if(!current())return;
-  btn.disabled=true;
-  try {
-    const catalog=await import('/miniapp/bot_catalog_search.js'+(btn.dataset.retry||''));
-    if(current()) {
-      if(_toastLast.msg===loadError)hideToast();
-      catalog.openBotCatalog(BOT_SEARCH);
-    }
-  } catch {
-    if(current()){
-      btn.dataset.retry='?retry='+Date.now();
-      toast(loadError);
-    }
-  } finally { btn.disabled=false; }
+async function botCatalogGo(b) {
+  const s=_botListSession(),n=STACK_REV,e='Не загрузился поиск. Повторите.',
+    ok=()=>s&&s===_botListSession()&&n===STACK_REV&&b.closest('.screen.show');
+  if(!ok())return;
+  b.disabled=true;
+  try{const c=await import('/miniapp/bot_catalog_search.js'+(b.dataset.retry||''));
+    if(ok()){if(_toastLast.msg===e)hideToast();c.openBotCatalog(BOT_SEARCH);}}
+  catch{if(ok()){b.dataset.retry='?retry='+Date.now();toast(e);}}
+  finally{b.disabled=false;}
 }
