@@ -18,13 +18,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 # Мини-апп больше не один файл: экраны выносятся в mini_app/screens/*.js.
 # Берём исходник целиком, иначе каждый вынос ронял бы эти проверки.
-from tests.miniapp_source import api_function, miniapp_source
-from tests.miniapp_source import api_source
+from tests.miniapp_source import api_function, api_source, miniapp_source
+from tests.worker_source import worker_source
 
 UI = miniapp_source()
 API = api_source()
 BOT = (ROOT / "bot" / "handlers" / "mass_inviter.py").read_text(encoding="utf-8")
-WORKER = (ROOT / "services" / "op_worker.py").read_text(encoding="utf-8")
+WORKER = worker_source()
 
 
 def _submit_seg() -> str:

@@ -15,6 +15,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from tests.worker_source import worker_source
+
 SRC = (Path(__file__).resolve().parents[1] / "bot" / "handlers" / "mass_inviter.py").read_text(
     encoding="utf-8")
 
@@ -50,8 +52,7 @@ def test_all_offered_paces_have_labels():
 
 def test_executor_understands_every_offered_pace():
     """Режим, который можно выбрать, обязан что-то значить для исполнителя."""
-    worker = (Path(__file__).resolve().parents[1] / "services" / "op_worker.py").read_text(
-        encoding="utf-8")
+    worker = worker_source()
     i = worker.index("async def _exec_mass_invite")
     seg = worker[i:worker.index("\nasync def _exec_", i + 1)]
     known = set(re.findall(r'"(slow|normal|fast)":', seg)) | {"auto"}
