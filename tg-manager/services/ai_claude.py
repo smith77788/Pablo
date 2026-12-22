@@ -203,6 +203,33 @@ async def complete(system: str, user: str, *, timeout: float = 120.0) -> str:
     return _extract_text(message)
 
 
+async def complete_with_usage(system: str, user: str, *, max_tokens: int = 32000,
+                              timeout: float = 600.0) -> tuple[str, dict]:
+    """Как complete, но со своим потолком ответа и с расходом токенов:
+    (текст, {model, input_tokens, output_tokens}). Нужен тем, кто держит свой
+    бюджет на модель (автономный разработчик, services/autodev.py)."""
+    if not enabled():
+        raise RuntimeError("Anthropic не настроен")
+    client = _make_client(timeout, max_retries=1)
+    async with client.messages.stream(
+        model=MODEL,
+        max_tokens=max(2000, int(max_tokens or 0)),
+        thinking={"type": "adaptive"},
+        output_config={"effort": EFFORT},
+        system=system,
+        messages=[{"role": "user", "content": user}],
+    ) as stream:
+        message = await stream.get_final_message()
+    if getattr(message, "stop_reason", None) == "refusal":
+        raise RuntimeError("модель отказалась отвечать")
+    usage = getattr(message, "usage", None)
+    return _extract_text(message), {
+        "model": MODEL,
+        "input_tokens": int(getattr(usage, "input_tokens", 0) or 0),
+        "output_tokens": int(getattr(usage, "output_tokens", 0) or 0),
+    }
+
+
 # ── Живая проверка: принят ли ключ и доступна ли модель ─────────────────────
 def ping_reason(exc: BaseException) -> str:
     """Причина сбоя проверки — по-русски, для владельца. По коду ответа, а не
