@@ -2677,6 +2677,28 @@ async def accounts_busy_now(acc_ids: list[int]) -> set[int]:
         return {int(a) for a in acc_ids if int(a) in _accounts_in_use}
 
 
+async def account_holder(acc_id: int) -> dict:
+    """Кто держит аккаунт: операции этого процесса, его фоновый цикл или
+    другой процесс. Для объяснения отказа в захвате (слушатель менеджера
+    продаж): без этого аккаунт молчал, и причину не видел никто.
+
+    {"ops": [id операций], "background": bool, "other_process": bool};
+    всё пустое — держателя нет (уже отпустили)."""
+    aid = int(acc_id)
+    async with _accounts_lock:
+        ops = sorted(op for op, ids in _operation_account_locks.items() if aid in ids)
+        local = aid in _accounts_in_use
+    other = False
+    if not ops and not local and _db_pool is not None:
+        try:
+            other = bool(await _db_pool.fetchval(
+                "SELECT 1 FROM tg_accounts WHERE id=$1 AND op_lease_until > now() "
+                "AND op_lease_owner IS DISTINCT FROM $2", aid, _WORKER_ID))
+        except Exception as e:
+            log_exc_swallow(log, f"op_worker: держатель acc={aid} не прочитан: {e}")
+    return {"ops": ops, "background": local and not ops, "other_process": other}
+
+
 # ── Спрос операций на аккаунты, которые держит фоновый цикл ─────────────────
 #
 # Жалоба владельца (06.12.2026, операция #987 «Global Presence — каналы»):

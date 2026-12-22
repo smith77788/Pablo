@@ -288,14 +288,31 @@ def forget_account(account_id: int) -> None:
 async def accounts_for_owner(pool, owner_id: int) -> list[dict]:
     """Аккаунты владельца, которым можно назначить менеджера: активные, с сессией."""
     rows = await pool.fetch(
-        "SELECT id, phone, username, first_name, listener_enabled FROM tg_accounts "
+        "SELECT id, phone, username, first_name, listener_enabled, listener_state, "
+        "listener_reason, listener_state_at, listener_connected_at FROM tg_accounts "
         "WHERE owner_id=$1 AND is_active AND session_str IS NOT NULL "
         "AND btrim(session_str, CHR(9)||CHR(10)||CHR(13)||' ') <> '' "
         "AND COALESCE(acc_status, 'active')='active' ORDER BY id LIMIT 200",
         int(owner_id))
     from services.lead_desk import account_label
     return [{"id": int(r["id"]), "label": account_label(dict(r)),
-             "listening": bool(r["listener_enabled"])} for r in rows or ()]
+             "listening": bool(r["listener_enabled"]), **_reception(dict(r))}
+            for r in rows or ()]
+
+
+def _reception(row: dict) -> dict:
+    """Принимает ли аккаунт сообщения на деле (след слушателя, schema_v502).
+
+    "listening" выше — только желание слушать. Подключение живёт в памяти
+    процесса слушателя, а экран мини-аппа — в другом, поэтому правда — здесь:
+    reception — connected | waiting | failed | None (слушатель не брал),
+    reception_reason — почему ждёт или не подключился."""
+    def _iso(v):
+        return v.isoformat() if v is not None and hasattr(v, "isoformat") else None
+    return {"reception": row.get("listener_state"),
+            "reception_reason": row.get("listener_reason") or "",
+            "reception_at": _iso(row.get("listener_state_at")),
+            "connected_at": _iso(row.get("listener_connected_at"))}
 
 
 async def _mark_human_took_over(pool, owner_id: int, account_id: int,
@@ -364,7 +381,11 @@ async def on_incoming(pool, bot, owner_id: int, account_id: int, event) -> bool:
             mentioned=bool(getattr(event, "mentioned", False)
                            or getattr(msg, "mentioned", False)))
         if not ok:
-            log.debug("account_sales: acc=%s молчит: %s", account_id, why)
+            # Личное сообщение, на которое менеджер не ответил, — то, о чём
+            # владелец спросит «почему молчит», поэтому INFO. В группах молчание
+            # — обычное дело (чат не выбран, к аккаунту не обращались): там DEBUG.
+            (log.info if is_private else log.debug)(
+                "account_sales: acc=%s молчит: %s", account_id, why)
             return False
         _spawn(answer(pool, bot, int(owner_id), int(account_id), event, sender, text,
                       is_private=is_private))
@@ -418,8 +439,12 @@ async def answer(pool, bot, owner_id: int, account_id: int, event, sender, text:
             if client is None:
                 # Второе подключение той же сессии убивает ключ — без живого
                 # клиента слушателя не отвечаем вовсе.
+                log.warning("account_sales: acc=%s — нет живого подключения слушателя, "
+                            "клиенту %s не ответили", account_id, customer)
                 return None
             if paused_for(account_id) > 0:
+                log.info("account_sales: acc=%s на паузе Telegram ещё %ss — менеджер молчит",
+                         account_id, int(paused_for(account_id)))
                 return None
             from services import infra_memory
             if await infra_memory.is_account_quarantined(pool, int(account_id)):
