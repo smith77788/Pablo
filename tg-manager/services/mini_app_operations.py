@@ -1934,7 +1934,7 @@ def setup_routes(app: web.Application, pool) -> None:
     async def operations_health(request: web.Request) -> web.Response:
         """Сводка сбоев операций владельца за 1 или 7 дней (services/operation_health)."""
         from services import operation_health as health
-        from services.op_worker import stuck_after_s
+        from services.op_worker import _EXECUTOR_DEAD_S, stuck_after_s
 
         uid = _get_uid(request)
         if not uid:
@@ -1943,7 +1943,7 @@ def setup_routes(app: web.Application, pool) -> None:
         if days not in health.PERIOD_DAYS:
             return _err("Период — 1 или 7 дней", 400)
         counts = await _safe_fetch(pool, health.COUNTS_SQL, uid, days)
-        in_flight = await _safe_fetch(pool, health.IN_FLIGHT_SQL, uid)
+        in_flight = await _safe_fetch(pool, health.IN_FLIGHT_SQL, uid, int(_EXECUTOR_DEAD_S))
         no_outcome = await _safe_fetch(pool, health.NO_OUTCOME_SQL, uid, days)
         errors = await _safe_fetch(pool, health.TOP_ERRORS_SQL, uid, days)
         for e in errors:
@@ -1954,6 +1954,8 @@ def setup_routes(app: web.Application, pool) -> None:
 
         report = health.summarize(counts, health.stuck_ids(in_flight, stuck_after_s),
                                   no_outcome, errors, label)
+        report["reasons"] = health.target_reasons(
+            await _safe_fetch(pool, health.TARGET_REASONS_SQL, uid, days), label)
         bg = await _safe_fetch(pool, health.BACKGROUND_SQL, uid, days)
         for b in bg:
             b["error"] = safe_diagnostic_text(b.get("error")) or ""
