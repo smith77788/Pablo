@@ -28,6 +28,8 @@ import os
 
 import pytest
 
+from tests.worker_source import worker_source
+
 DSN = os.getenv("INFRAGRAM_TEST_DSN", "")
 OWNER = 993424
 BOT_ID = 880099771
@@ -165,8 +167,7 @@ def test_the_stop_door_keeps_the_counters_and_a_finished_outcome(pool):
 
 def test_every_broadcast_stop_goes_through_the_one_door():
     """Worker cancellation can't use raw IDs or bypass the durable owner check."""
-    with open(SRC, encoding="utf-8") as f:
-        tree = ast.parse(f.read())
+    tree = ast.parse(worker_source())  # ядро и драйверы (R7)
     named = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
              and isinstance(node.func, ast.Name) and node.func.id == "_stop_broadcasts"]
     assert len(named) == 6

@@ -8,12 +8,12 @@ NULL = не трогаем.
 """
 from __future__ import annotations
 
-import pathlib
 
 import pytest
 
-from tests.test_executors import FakePool
 from tests.miniapp_source import api_source
+from tests.test_executors import FakePool
+from tests.worker_source import worker_source
 
 
 @pytest.mark.asyncio
@@ -38,8 +38,7 @@ async def test_auto_remove_uses_activity_signal_and_canonical_tables():
 
 def test_publish_sets_last_post_at():
     """Реальная публикация должна проставлять last_post_at (сигнал активности)."""
-    op = pathlib.Path(__file__).resolve().parents[1] / "services" / "op_worker.py"
-    src = op.read_text(encoding="utf-8")
+    src = worker_source()  # ядро и драйверы (R7)
     assert "UPDATE managed_channels SET last_post_at=now()" in src
 
 
@@ -51,8 +50,9 @@ def test_column_self_healed():
 
 
 def test_auto_remove_wired_into_loop():
-    from services import ecosystem_brain as eb
     import inspect
+
+    from services import ecosystem_brain as eb
 
     src = inspect.getsource(eb.run_auto_management)
     assert "auto_remove_dead_channels" in src, "auto_remove не подключён в цикл 4B"
