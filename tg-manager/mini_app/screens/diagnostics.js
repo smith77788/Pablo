@@ -38,6 +38,9 @@ const DG_ACC_STATUS_RU = {
   spamblock: 'спам-блок', deactivated: 'удалён', deleted: 'удалён в Telegram',
   frozen: 'заморожен', session_expired: 'сессия истекла',
   quarantine: 'на карантине', paused: 'на паузе',
+  // Живые, но не рабочие состояния: без них прогрев и остывание шли строкой
+  // «Другое состояние» (видно на прогоне экрана с тестовым флотом).
+  warming: 'на прогреве', cooldown: 'на остывании',
 };
 
 function dgAccStatusRu(s) { return Object.hasOwn(DG_ACC_STATUS_RU, s) ? DG_ACC_STATUS_RU[s] : 'Другое состояние'; }
