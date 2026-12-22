@@ -23,6 +23,8 @@ from __future__ import annotations
 import ast
 import os
 
+from tests.worker_source import worker_source
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TARGET = os.path.join(ROOT, "services", "op_worker.py")
 
@@ -61,7 +63,11 @@ _BOUNDED_CALL = "bounded_flood_sleep"
 
 
 def _source(path: str | None = None) -> str:
-    with open(path or TARGET, encoding="utf-8") as f:
+    # Без пути — воркер операций целиком: ядро и драйверы services/op_drivers
+    # (R7 переносит исполнители туда, и храповик обязан видеть их сны тоже).
+    if path is None:
+        return worker_source()
+    with open(path, encoding="utf-8") as f:
         return f.read()
 
 

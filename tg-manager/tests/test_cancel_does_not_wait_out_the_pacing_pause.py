@@ -47,6 +47,8 @@ import re
 
 import pytest
 
+from tests.worker_source import worker_source
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "services", "op_worker.py")
 
@@ -170,8 +172,7 @@ def test_the_name_census_does_not_count_the_cancel_aware_doors():
 
 def test_every_pause_of_unknown_length_hears_the_cancel():
     """Перепись по имени: ни одной минутной паузы мимо двери, ждущей отмену."""
-    with open(SRC, encoding="utf-8") as fh:
-        found = _bare_minute_sleeps(fh.read())
+    found = _bare_minute_sleeps(worker_source())  # ядро и драйверы (R7)
     # Пауза, уже признанную целой переписью по длине, второй записи не требует:
     # причина у неё одна (gp_channel «pause» стоит вплотную перед выдачей
     # username), и дублировать её — значит заводить две правды об одном месте.
@@ -189,8 +190,7 @@ def test_every_pause_of_unknown_length_hears_the_cancel():
 
 def test_the_unknown_length_whole_pauses_are_still_there():
     """Самопроверка списка: мёртвая запись маскирует новую находку."""
-    with open(SRC, encoding="utf-8") as fh:
-        keys = {(fn, expr) for fn, expr, _ in _bare_minute_sleeps(fh.read())}
+    keys = {(fn, expr) for fn, expr, _ in _bare_minute_sleeps(worker_source())}  # ядро и драйверы (R7)
     stale = sorted(_UNKNOWN_LENGTH_WHOLE - keys)
     assert not (_UNKNOWN_LENGTH_WHOLE & _MUST_STAY_WHOLE), (
         "одна и та же пауза записана в оба реестра — причина должна быть одна")
@@ -268,8 +268,7 @@ def _long_raw_sleeps(src: str) -> list[tuple[str, str, int, float]]:
 # ── Перепись длинных пауз ───────────────────────────────────────────────────
 
 def test_every_long_pause_hears_the_cancel():
-    with open(SRC, encoding="utf-8") as fh:
-        src = fh.read()
+    src = worker_source()  # ядро и драйверы (R7)
     found = _long_raw_sleeps(src)
     deaf = [f for f in found if (f[0], f[1]) not in _MUST_STAY_WHOLE]
     assert not deaf, (
@@ -287,8 +286,7 @@ def test_every_long_pause_hears_the_cancel():
 def test_the_whole_pauses_are_still_there():
     """Самопроверка списка: исчезнувшая пауза — повод обновить причину, а не
     держать в храповике мёртвую запись (она маскирует новую находку)."""
-    with open(SRC, encoding="utf-8") as fh:
-        keys = {(fn, expr) for fn, expr, _, _ in _long_raw_sleeps(fh.read())}
+    keys = {(fn, expr) for fn, expr, _, _ in _long_raw_sleeps(worker_source())}  # ядро и драйверы (R7)
     stale = sorted(_MUST_STAY_WHOLE - keys)
     assert not stale, (
         f"этих пауз в коде больше нет: {stale} — уберите их из _MUST_STAY_WHOLE")
@@ -313,8 +311,7 @@ def test_the_invite_window_pause_ends_the_round_on_cancel():
     принимать — то есть новый флуд вместо экономии времени. Инвайт — самая
     баноопасная операция продукта, и здесь это не формальность.
     """
-    with open(SRC, encoding="utf-8") as fh:
-        src = fh.read()
+    src = worker_source()  # ядро и драйверы (R7)
     tree = ast.parse(src)
     target = None
     for node in ast.walk(tree):
