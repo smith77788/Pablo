@@ -13,8 +13,10 @@
 Что уже работает, проверяется обычными тестами. Найденные расхождения
 (22.12.2026, переданы B в COORDINATION.md) — тестами xfail(strict): когда
 расхождение уберут, тест станет зелёным, и отметку xfail надо снять в том же PR.
-Главное из найденного — рассылка ботом из мини-аппа не уходила никому
-(зашифрованный токен) — исправлено в #924, и тест на это уже обычный.
+Уже исправлено и проверяется обычными тестами: рассылка ботом из мини-аппа не
+уходила никому из-за зашифрованного токена (#924); отчёт показывал сводку
+операции вместо причин по целям и замечал умерший исполнитель только через
+часы (#926).
 
 Данные синтетические: аккаунты двойника, выдуманный токен бота, Bot API не
 вызывается по сети.
@@ -154,17 +156,17 @@ async def test_invite_card_counts_only_real_targets(migrated_local_dsn, monkeypa
     assert failed == 1, f"упала одна цель (@s12_shy), карточка пишет {failed}"
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "S2, передано B 22.12.2026: в «самых частых ошибках» отчёта стоит сводка "
-    "частичной операции («✅ Добавлено…», совет про прокси), а не причины по "
-    "целям (приватность, флуд)"))
 @pytest.mark.asyncio
 async def test_failure_report_names_target_reasons_not_the_summary(
         migrated_local_dsn, monkeypatch, double):
+    """Найдено этим сценарием 22.12.2026: в «частых ошибках» отчёта стояла
+    сводка частичной операции («✅ Добавлено…»), а не причины по целям.
+    Исправлено в #926: причины по целям — отдельным списком по кодам итога."""
     seen = await _invite_scenario(migrated_local_dsn, monkeypatch, double)
-    errors = [e["error"] for e in seen["report"]["errors"]]
-    assert errors, seen["report"]
-    assert not any("Добавлено" in e for e in errors), errors
+    report = seen["report"]
+    assert not any("Добавлено" in e["error"] for e in report["errors"]), report["errors"]
+    codes = {r["code"] for r in report["reasons"] if r["op_type"] == "mass_invite"}
+    assert {"privacy_restricted", "flood_wait"} <= codes, report["reasons"]
 
 
 # ── Рассылка ботом: доставлено, лимит Telegram, бот заблокирован ─────────────
@@ -335,7 +337,9 @@ async def _dead_executor_scenario(dsn, monkeypatch, double) -> dict:
 async def test_dead_executor_shows_stuck_then_watchdog_finishes_without_double_invites(
         migrated_local_dsn, monkeypatch, double):
     st = await _dead_executor_scenario(migrated_local_dsn, monkeypatch, double)
-    assert _report_row(st["just_died"], "mass_invite")["stuck"] == 0, st["just_died"]
+    # Исполнитель умер: его хартбита нет, и отчёт сразу зовёт операцию зависшей
+    # (#926), а не через часы потолка прогона.
+    assert _report_row(st["just_died"], "mass_invite")["stuck"] == 1, st["just_died"]
     assert _report_row(st["past_limit"], "mass_invite")["stuck"] == 1, st["past_limit"]
     assert st["after_watchdog"] == "pending", st["after_watchdog"]
     assert st["card"]["status"] in ("done", "partial"), st["card"]
