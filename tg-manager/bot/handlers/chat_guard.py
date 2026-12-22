@@ -35,6 +35,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from bot.callbacks import GuardCb, BmCb
 from services import chat_guard as cg
 from bot.handlers import chat_service_cleanup as clean_routes
+from services.bg_tasks import spawn
 from services.logger import log_exc_swallow
 
 log = logging.getLogger(__name__)
@@ -398,7 +399,7 @@ async def _greet_one(message: Message, bot: Bot, settings: dict, user) -> None:
         return
     ttl = int(settings.get("welcome_ttl") or 0)
     if ttl > 0:
-        asyncio.create_task(_delete_later(bot, message.chat.id, sent.message_id, ttl))
+        spawn(_delete_later(bot, message.chat.id, sent.message_id, ttl))
 
 
 @router.callback_query(GuardCb.filter(F.action == "captcha"))
@@ -440,7 +441,7 @@ async def cb_captcha(callback: CallbackQuery, callback_data: GuardCb, bot: Bot,
             sent = await bot.send_message(chat_id, text, parse_mode="HTML")
             ttl = int(settings.get("welcome_ttl") or 0)
             if ttl > 0:
-                asyncio.create_task(_delete_later(bot, chat_id, sent.message_id, ttl))
+                spawn(_delete_later(bot, chat_id, sent.message_id, ttl))
         except Exception:
             log_exc_swallow(log, "guard: post-captcha welcome")
 
@@ -463,7 +464,7 @@ async def _greet_newcomers(message: Message, bot: Bot, settings: dict) -> None:
             continue
         ttl = int(settings.get("welcome_ttl") or 0)
         if ttl > 0:
-            asyncio.create_task(_delete_later(bot, message.chat.id, sent.message_id, ttl))
+            spawn(_delete_later(bot, message.chat.id, sent.message_id, ttl))
 
 
 # ══════════════════════════════════════════════════════════════════════════════
