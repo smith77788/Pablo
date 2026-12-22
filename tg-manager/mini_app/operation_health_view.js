@@ -50,6 +50,21 @@ export function renderOperationHealth(host, body) {
     }
     host.append(list);
   }
+  // Прогрев, активность и сетка контента идут мимо очереди операций, в
+  // списке операций их нет — здесь их итоги из собственных журналов.
+  const bg = body.background || [];
+  if (bg.length) {
+    host.append(el('p', 'Фоновая работа', 'sub'));
+    const list = el('ul');
+    for (const b of bg) {
+      const item = el('li');
+      let text = `: прошло ${nf.format(b.ok)}, упало ${nf.format(b.failed)}`;
+      if (b.error) text += '. Чаще всего: ' + b.error;
+      item.append(el('b', b.label || b.engine), document.createTextNode(text));
+      list.append(item);
+    }
+    host.append(list);
+  }
 }
 
 let reportUrl = '';

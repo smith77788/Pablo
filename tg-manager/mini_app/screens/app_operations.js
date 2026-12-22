@@ -817,7 +817,7 @@ function buildFunnelDetail(d) {
             ${isLast?'':'<div class="ffstep-tail"></div>'}
           </div>
           <div class="ffstep-body">
-            <div class="ffstep-delay">⏱ ${delayLbl}${i>0?' после предыдущего':''} <span style="color:var(--accent);cursor:pointer;margin-left:8px;display:inline-flex;align-items:center;min-height:28px" onclick="editFunnelStep(${s.id})">✏️ изменить</span>${s.step_order>1?` <span style="color:var(--red);cursor:pointer;margin-left:8px" onclick="deleteFunnelStep(${s.id}, this)">🗑 удалить</span>`:''}</div>
+            <div class="ffstep-delay">⏱ ${delayLbl}${i>0?' после предыдущего':''} <span style="color:var(--accent);cursor:pointer;margin-left:8px;display:inline-flex;align-items:center;min-height:28px" onclick="editFunnelStep(${s.id})">✏️ изменить</span>${s.step_order>1?` <span style="color:var(--red);cursor:pointer;margin-left:8px" onclick="deleteFunnelStep(${s.id}, this)">🗑 удалить</span>`:''}${i>0?` <span style="color:var(--accent);cursor:pointer;margin-left:8px;display:inline-flex;align-items:center;min-height:32px" onclick="moveFunnelStep(${s.id},'up')">⬆️</span>`:''}${isLast?'':` <span style="color:var(--accent);cursor:pointer;margin-left:8px;display:inline-flex;align-items:center;min-height:32px" onclick="moveFunnelStep(${s.id},'down')">⬇️</span>`}</div>
             ${statLine}
             <div class="ffstep-text">${esc((s.message_text||'').substring(0,120))}${(s.message_text||'').length>120?'…':''}</div>
             ${s.button_text?`<div style="margin-top:6px"><span class="badge b-bl">🔗 ${esc(s.button_text)}</span></div>`:''}
@@ -869,7 +869,7 @@ function buildFunnelDetail(d) {
     <div class="sec" style="margin-top:8px">🔀 Цепочка сообщений</div>
     ${stepsHtml}
     ${addStepForm}
-    <div style="margin:12px 16px 0"><button class="btn btn-s" style="width:100%" onclick="copyFunnelToBot()">📋 Копировать воронку в бота…</button></div>
+    <div style="margin:12px 16px 0;display:grid;gap:8px"><button class="btn btn-s" onclick="copyFunnelToBot()">📋 Копировать воронку в бота…</button><button class="btn btn-d" onclick="deleteFunnel(this)">🗑 Удалить воронку</button></div>
     <div style="height:16px"></div>`;
 }
 
@@ -1698,16 +1698,6 @@ async function changeFunnelStatus(id,scope,active,retained,paint,disable,checkFi
       disable(false);
     }
   }
-}
-
-function paintBotFunnelSwitch(el,on) {
-  if(!el)return;
-  const known=typeof on==='boolean';
-  el.className=known?'toggle '+(on?'on':'off'):'btn btn-s';
-  el.textContent=known?'':'Проверить статус';
-  el.setAttribute('aria-label',known?'Статус воронки':'Проверить статус');
-  if(known){el.setAttribute('role','switch');el.setAttribute('aria-checked',String(on));}
-  else{el.removeAttribute('role');el.removeAttribute('aria-checked');}
 }
 
 async function filterOpLog(status) {

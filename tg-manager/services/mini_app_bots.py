@@ -2266,7 +2266,34 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_delete("/api/miniapp/bot/{bot_id}/avatar", bot_avatar)
     app.router.add_put("/api/miniapp/bot/{bot_id}/role", set_bot_role_api)
     app.router.add_post("/api/miniapp/bot/{bot_id}/swarm", set_bot_swarm_api)
+    async def relay_session_close(request: web.Request) -> web.Response:
+        """Закрыть диалог «Входящих» (в боте: «🗑 Закрыть диалог»).
+
+        Как и в боте, диалог удаляется вместе с перепиской (relay_messages
+        ON DELETE CASCADE). Новое сообщение того же человека откроет новый.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            session_id = int(request.match_info["session_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор диалога", 400)
+        try:
+            gone = await pool.fetchval(
+                """DELETE FROM relay_sessions rs USING managed_bots mb
+                    WHERE rs.id=$1 AND mb.bot_id=rs.bot_id AND mb.added_by=$2
+                      AND mb.deleted_at IS NULL
+                RETURNING rs.id""", session_id, uid)
+        except Exception:
+            log.exception("relay_session_close uid=%d sess=%d", uid, session_id)
+            return _err(_INTERNAL_ERROR, 500)
+        if not gone:
+            return _err("Диалог не найден", 404)
+        return _json_resp({"ok": True})
+
     app.router.add_get("/api/miniapp/bot/{bot_id}/relay/sessions", relay_sessions_list)
+    app.router.add_delete("/api/miniapp/relay/session/{session_id}", relay_session_close)
     app.router.add_put("/api/miniapp/bot/{bot_id}/relay/toggle", relay_toggle)
     app.router.add_get("/api/miniapp/bot/{bot_id}/multigeo", multigeo_get)
     app.router.add_post("/api/miniapp/bot/{bot_id}/multigeo", multigeo_set)
