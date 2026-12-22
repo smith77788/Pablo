@@ -18,15 +18,14 @@
 from __future__ import annotations
 
 import ast
-import inspect
 
 import pytest
 
+from tests.worker_source import worker_source
+
 
 def _func_src(name: str) -> str:
-    from services import op_worker
-
-    src = inspect.getsource(op_worker)
+    src = worker_source()
     tree = ast.parse(src)
     lines = src.split("\n")
     for node in ast.walk(tree):

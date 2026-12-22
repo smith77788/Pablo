@@ -11,9 +11,10 @@ from __future__ import annotations
 import inspect
 import re
 
-from services import mini_app_api
-from services import op_worker
+from services import mini_app_api, op_worker
+
 from tests.miniapp_source import api_source
+from tests.worker_source import worker_source
 
 
 def _handler_src() -> str:
@@ -90,7 +91,7 @@ def test_bulk_seo_apply_registered_and_dispatched():
     assert "bulk_seo_apply" in operation_bus.OP_REGISTRY, (
         "bulk_seo_apply должен быть в OP_REGISTRY"
     )
-    wsrc = inspect.getsource(op_worker)
+    wsrc = worker_source()  # ядро и драйверы (R7)
     assert op_worker.handler_for("bulk_seo_apply") is not None, (
         "op_worker должен диспетчеризовать bulk_seo_apply"
     )
@@ -98,7 +99,7 @@ def test_bulk_seo_apply_registered_and_dispatched():
 
 
 def test_bulk_seo_executor_reuses_shared_helper():
-    src = inspect.getsource(op_worker)
+    src = worker_source()  # ядро и драйверы (R7)
     m = re.search(r"async def _exec_bulk_seo_apply\(.*?\n(.*?)\n\nasync def ", src, re.DOTALL)
     assert m, "_exec_bulk_seo_apply not found"
     assert "apply_seo_to_channel" in m.group(1), (
