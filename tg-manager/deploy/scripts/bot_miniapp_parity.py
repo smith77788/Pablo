@@ -108,6 +108,10 @@ def _resolve(dotted: str, imp: dict[str, str]) -> str | None:
 def _significant(c: str) -> bool:
     if c.startswith("sql."):
         return True
+    # GEO_PRESETS.get(), ROLE_LIBRARY.items() — чтение справочника-константы,
+    # а не действие.
+    if any(re.fullmatch(r"[A-Z][A-Z0-9_]+", part) for part in c.split(".")):
+        return False
     if c.startswith("db."):
         return not DB_NOISE.match(c)
     if c.startswith("database."):
@@ -480,14 +484,20 @@ def build() -> dict:
                 # Сервис засчитывается своими SQL и функциями базы, но не
                 # сервисами, которые он сам вызывает (их действие на экран
                 # маршрута не выведено). Функция базы — со всеми её помощниками.
-                direct = eff.reach(c, 0)
+                # Маршрут часто зовёт фасад мини-аппа (sales_autopilot.create_agent →
+                # agent_address.create_address): сервисы на шаг глубже тоже
+                # засчитываем, а дальше — нет.
+                direct = set(eff.reach(c, 0))
+                for x in list(direct):
+                    if x.startswith("services."):
+                        direct |= {y for y in eff.reach(x, 0) if y.startswith(("services.", "sql."))}
                 stores = {x for x in direct if x.startswith(("db.", "database."))}
                 if c.startswith(("db.", "database.")):
                     stores.add(c)
-                for x in set(direct) | {y for st in stores for y in eff.reach(st)}:
+                for x in direct | {y for st in stores for y in eff.reach(st)}:
                     if x.startswith("sql."):
                         covered_effects.add(x)
-                    elif x.startswith(("db.", "database.")):
+                    else:
                         covered_calls[x].append(r.trigger)
     # Запись в таблицу означает, что экран её и показывает.
     covered_effects |= {"sql.read." + e.split(".")[2] for e in covered_effects if not e.startswith("sql.read.")}

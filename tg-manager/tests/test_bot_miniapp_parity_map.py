@@ -6,8 +6,12 @@
 
 * удаление сделки CRM в боте идёт через db.delete_crm_deal, а в мини-аппе —
   прямым DELETE в маршруте; карта должна считать его выведенным;
-* «Адрес агента» в мини-апп не выведен совсем (ни маршрута, ни экрана) —
-  пока это так, карта показывает его как «нет», а не находит пару по имени.
+* шаблоны сообщений бота живут в message_templates, а мини-апп работает с
+  asset_templates; удаление шаблона бота в мини-аппе не выведено — карта
+  показывает «нет», хотя раздел «Шаблоны» в мини-аппе есть (пару по имени
+  она не ищет);
+* пауза «Адреса представителя» выведена через фасад sales_autopilot —
+  карта засчитывает сервис на шаг глубже маршрута.
 """
 from __future__ import annotations
 
@@ -49,12 +53,17 @@ def test_the_same_database_effect_counts_as_the_same_action(data):
     assert _row(d["rows"], "crm", "cb_deal_delete")["status"] == "есть"
 
 
-def test_a_feature_without_any_screen_is_reported_missing(data):
+def test_same_name_without_same_storage_is_not_a_match(data):
     mod, d = data
     js = mod.miniapp_js()
-    if "agent_address" in js or "/api/miniapp/agent_addr" in js or "/api/miniapp/agent/address" in js:
-        pytest.skip("адрес агента уже выведен в мини-апп")
-    assert _row(d["rows"], "agent_address", "cb_pause")["status"] == "нет"
+    if "message_templates" in js:
+        pytest.skip("шаблоны бота уже выведены в мини-апп")
+    assert _row(d["rows"], "templates", "cb_template_delete")["status"] == "нет"
+
+
+def test_a_service_behind_a_mini_app_facade_counts(data):
+    _mod, d = data
+    assert _row(d["rows"], "agent_address", "cb_pause")["status"] == "есть"
 
 
 def test_the_markdown_lists_missing_actions(data):
