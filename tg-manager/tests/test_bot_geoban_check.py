@@ -8,9 +8,15 @@ Telegram отдаёт флаг restricted/restriction_reason ОТНОСИТЕЛ�
 from __future__ import annotations
 
 from services.entity_restriction_check import (
-    classify_geoban, GEO_BANNED, GEO_GLOBAL, GEO_CLEAN, GEO_INCONCLUSIVE,
+    GEO_BANNED,
+    GEO_CLEAN,
+    GEO_GLOBAL,
+    GEO_INCONCLUSIVE,
+    classify_geoban,
 )
+
 from tests.miniapp_source import api_function, js_function
+from tests.worker_source import worker_source
 
 
 def _blocked(geo):
@@ -74,9 +80,7 @@ def test_within_geo_blocked_wins_over_clean():
 # ── сквозная проводка ────────────────────────────────────────────────────────
 
 def test_executor_registered():
-    import services.op_worker as ow
-    import inspect
-    src = inspect.getsource(ow)
+    src = worker_source()  # ядро и драйверы (R7)
     assert '"check_bot_geoban": _exec_check_bot_geoban' in src
     assert "async def _exec_check_bot_geoban" in src
 
@@ -180,6 +184,7 @@ def _run_geo_exec(pool, blocked_in, params=None):
     import asyncio
     import contextlib
     from unittest.mock import AsyncMock, patch
+
     from services import op_worker
 
     calls: list = []

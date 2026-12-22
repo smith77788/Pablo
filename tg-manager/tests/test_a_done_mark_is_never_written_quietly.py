@@ -28,7 +28,8 @@ import os
 import re
 
 import pytest
-from tests.worker_source import worker_paths
+
+from tests.worker_source import worker_paths, worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "services", "op_worker.py")
@@ -40,8 +41,7 @@ _WRITER_BODIES = ("_journal_write", "_journal_writemany", "_journal_done")
 
 
 def _src() -> str:
-    with open(SRC, encoding="utf-8") as f:
-        return f.read()
+    return worker_source()  # ядро и драйверы (R7)
 
 
 def quiet_journal_writes(src: str) -> list[tuple[int, str]]:

@@ -80,7 +80,12 @@ def _scan() -> dict[str, int]:
         for path in glob.glob(os.path.join(ROOT, sub, "**", "*.py"), recursive=True):
             n = _count(path)
             if n:
-                out[os.path.relpath(path, ROOT).replace(os.sep, "/")] = n
+                rel = os.path.relpath(path, ROOT).replace(os.sep, "/")
+                # Драйверы services/op_drivers — это тот же воркер, разрезанный
+                # на файлы (R7): их выборки считаются в строке op_worker.py.
+                if rel.startswith("services/op_drivers/"):
+                    rel = "services/op_worker.py"
+                out[rel] = out.get(rel, 0) + n
     return out
 
 

@@ -24,6 +24,8 @@ import ast
 import pathlib
 import re
 
+from tests.worker_source import worker_source
+
 OW = pathlib.Path(__file__).resolve().parent.parent / "services" / "op_worker.py"
 
 # Слова, по которым видно, что речь действительно про занятый флот.
@@ -65,7 +67,7 @@ def _findings(src: str) -> list[str]:
 
 
 def test_every_other_reason_reaches_the_owner_in_its_own_words():
-    src = OW.read_text(encoding="utf-8")
+    src = worker_source()
     bad = _findings(src)
     assert not bad, (
         "исполнитель откладывает операцию не из-за занятого флота, но причину "
@@ -76,7 +78,7 @@ def test_every_other_reason_reaches_the_owner_in_its_own_words():
 
 
 def test_the_census_sees_the_requeues_at_all():
-    src = OW.read_text(encoding="utf-8")
+    src = worker_source()
     found = _requeues(src)
     assert len(found) >= 40, (
         f"просьб о повторе найдено {len(found)} — разбор сломан, и проверка "
@@ -109,7 +111,7 @@ def test_the_measurer_tells_the_cases_apart():
 
 def test_the_reason_actually_reaches_the_deferring_call():
     """Ключ должен быть тем самым, который читает путь откладывания."""
-    src = OW.read_text(encoding="utf-8")
+    src = worker_source()
     assert 'reason=(str(result.get("reason") or "").strip()' in src, (
         "путь откладывания больше не читает ключ reason — проверка выше "
         "закрепляет ключ, которого никто не слушает"

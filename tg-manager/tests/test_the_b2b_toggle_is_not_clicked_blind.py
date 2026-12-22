@@ -28,16 +28,17 @@ enabled» (состояние словом, а не предложением д�
 """
 from __future__ import annotations
 
-import asyncio
 import ast
+import asyncio
 import pathlib
 
 import pytest
-
 from services import bot_b2b as B
 
+from tests.worker_source import worker_source
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-OPW = (ROOT / "services" / "op_worker.py").read_text(encoding="utf-8")
+OPW = worker_source()
 
 
 # ── Разборщик: состояние словом читается так же, как предложением действия ──

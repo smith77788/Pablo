@@ -76,3 +76,20 @@ def worker_file_of(name: str) -> str:
             if getattr(node, "name", None) == name:
                 return str(path.relative_to(ROOT))
     return str(CORE.relative_to(ROOT))
+
+
+def top_level_end(text: str, name: str) -> int:
+    """Смещение в `text`, где кончается верхнеуровневое определение `name`.
+
+    Тесты брали тело функции срезом «от её заголовка до заголовка следующей»
+    по имени соседа. R7 переносит соседей в драйверы, и срез по имени ломается;
+    граница по AST от соседей не зависит. Отсутствие `name` — ValueError, как
+    у str.index.
+    """
+    import ast
+
+    for node in ast.parse(text).body:
+        if getattr(node, "name", None) == name:
+            lines = text.splitlines(keepends=True)
+            return sum(len(ln) for ln in lines[:node.end_lineno])
+    raise ValueError(f"{name} не найдена")
