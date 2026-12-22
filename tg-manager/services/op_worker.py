@@ -6415,9 +6415,13 @@ async def _recover_claimed_dispatch(
         "started_at=NULL,claimed_by=NULL,acct_wait_since=NULL,"
         "scheduled_for=CASE WHEN pause_requested OR requires_approval THEN scheduled_for "
         "ELSE GREATEST(scheduled_for,now()+interval '10 seconds') END,"
-        "last_error=COALESCE($5::text,last_error) "
+        # scheduled_for also holds user plans. A new guard delay needs a
+        # durable reason so a manual schedule clear can recognize it.
+        "last_error=COALESCE(NULLIF($5::text,''),CASE WHEN pause_requested OR requires_approval "
+        "OR scheduled_for>=now()+interval '10 seconds' THEN last_error "
+        "ELSE COALESCE(NULLIF(last_error,''),$6) END) "
         "WHERE id=$1 AND owner_id=$2 AND claimed_by=$3 AND started_at=$4 AND status='running'",
-        op_id, owner_id, _WORKER_ID, claimed_at, last_error,
+        op_id, owner_id, _WORKER_ID, claimed_at, last_error, op_status.DISPATCH_ADMIT_RECHECK,
         log_ctx=f"[{where} op={op_id}]", where=where,
     )
 
@@ -13052,7 +13056,7 @@ async def _await_broadcast(
                 restarted = True
                 orphan_polls = 0
                 broadcaster.start(pool, None, broadcast_id, token, bot_id, text,
-                                  None, user_ids, buttons, silent=silent)
+                                  None, user_ids, buttons, silent=silent, op_id=op_id)
         else:
             orphan_polls = 0
 
