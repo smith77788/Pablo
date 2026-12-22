@@ -4,13 +4,15 @@ import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 
+from tests.worker_source import worker_source
+
 SRC = Path(__file__).resolve().parents[1] / "services" / "op_worker.py"
 
 
 def test_geo_between_target_wait_preserves_pacing_and_hears_cancel(monkeypatch):
     from services import op_worker
 
-    tree = ast.parse(SRC.read_text())
+    tree = ast.parse(worker_source())
     fn = next(n for n in tree.body if getattr(n, "name", "") == "_exec_global_presence_channel")
     end = next(n for n in ast.walk(fn) if isinstance(n, ast.If) and ast.unparse(n.test) == "i < total - 1")
     probe = ast.parse("async def run():\n    pass")

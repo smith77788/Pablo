@@ -29,13 +29,14 @@ from pathlib import Path
 import pytest
 
 from services import op_worker, op_status
+from tests.worker_source import worker_source
 
 
 _SRC = Path(__file__).resolve().parents[1] / "services" / "op_worker.py"
 
 
 def _fn(name: str) -> str:
-    src = _SRC.read_text(encoding="utf-8")
+    src = worker_source()
     tree = ast.parse(src)
     for n in ast.walk(tree):
         if isinstance(n, (ast.AsyncFunctionDef, ast.FunctionDef)) and n.name == name:

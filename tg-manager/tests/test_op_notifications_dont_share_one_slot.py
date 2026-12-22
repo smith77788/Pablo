@@ -31,12 +31,14 @@ import ast
 import re
 from pathlib import Path
 
+from tests.worker_source import worker_files
 
 _ROOT = Path(__file__).resolve().parents[1]
 # Слой операций: движок очереди и движок DM-кампаний. Кампания — тоже операция
 # (op_type=dm_campaign), её сообщения идут под тем же pref='op_complete' и без
 # ключа делили бы ровно тот же слот.
-_SRCS = (_ROOT / "services" / "op_worker.py", _ROOT / "services" / "dm_engine.py")
+# Воркер — ядро вместе с драйверами services/op_drivers (R7 переносит туда исполнители).
+_SRCS = (*worker_files(), _ROOT / "services" / "dm_engine.py")
 _SRC = _SRCS[0]
 
 

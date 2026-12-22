@@ -18,8 +18,10 @@ from unittest.mock import AsyncMock, patch
 
 from services import account_manager
 
+from tests.worker_source import worker_source
+
 ROOT = Path(__file__).resolve().parents[1]
-WORKER = (ROOT / "services" / "op_worker.py").read_text(encoding="utf-8")
+WORKER = worker_source()  # ядро и драйверы (R7)
 
 
 class _Ch:
