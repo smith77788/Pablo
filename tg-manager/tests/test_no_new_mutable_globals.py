@@ -548,6 +548,10 @@ CACHE: dict[str, str] = {
     "services/audience_listener.py:_listening": "acc_id->TelegramClient подключённых слушателей, "
         "process-local; корректность держит op_worker.try_claim_account/release_accounts (в БД), "
         "не этот словарь — при рестарте переустановится со следующего tick()",
+    "services/audience_listener.py:_last_state": (
+        "последнее записанное в tg_accounts состояние приёма, только чтобы не писать "
+        "одно и то же раз в минуту; правда — в БД (schema_v502), после рестарта первая "
+        "запись повторится, вреда нет"),
     "services/invite_engine.py:_link_cache": "инвайт-ссылки, перевыпускаются",
     "services/mini_app_api.py:_bot_username_cache": "имя бота, неизменно",
     "services/mini_app_api.py:_cache": "ответы API с TTL",
