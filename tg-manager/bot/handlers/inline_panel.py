@@ -55,14 +55,6 @@ ACTION_LABELS = {
     "approve": "✅ Подтвердить",
     "cancel": "✖️ Отменить",
 }
-CONFIRM_TEXT = {
-    "run_now": ("Запустить сейчас операцию #{id}?\n\nРасписание будет снято только для "
-                "доступной операции. Она останется в очереди до готовности исполнителя."),
-    "cancel": ("Отменить операцию #{id}?\n\nОтмена необратима: операция остановится, "
-               "уже сделанное останется, продолжить её будет нельзя."),
-    "approve": ("Подтвердить операцию #{id}?\n\nПосле подтверждения она встанет в очередь "
-                "и начнёт работать с реальными аккаунтами."),
-}
 
 
 class PanelCb(CallbackData, prefix="igp"):
@@ -310,7 +302,7 @@ def detail_screen(c: _Ctx, row, group: str = "all", note: str = ""):
 def confirm_screen(c: _Ctx, action: str, row, group: str):
     op_id = int(row["id"])
     text = (f"{_head(c.discreet)}\n\n<b>#{op_id} · {escape(caption(row, c.discreet))}</b>\n\n"
-            + escape(CONFIRM_TEXT[action].format(id=op_id)))
+            + escape(controls.CONFIRM_TEXT[action].format(id=op_id)))
     yes = {"cancel": "Да, отменить", "run_now": "Да, снять расписание"}.get(action, "Да, подтвердить")
     return text, _markup([
         [c.btn(yes, "a", f"{action}.{op_id}.1;{group}", style="danger" if action == "cancel" else "success"),
