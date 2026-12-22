@@ -13663,12 +13663,6 @@ function resumeAccountConsole(screen) {
   else if (screen === 's-accdialogs') openAccountDialogs(origin.sourceId);
   else openAccountContacts(origin.sourceId);
 }
-function accountChatActive(target) {
-  return ACC_CHAT_TARGET === target && accountConsoleOriginActive(target,'s-accchat');
-}
-function accountChatPath(target) {
-  return '/api/miniapp/account/'+encodeURIComponent(target.accId)+'/dialog/'+encodeURIComponent(target.peer);
-}
 function dropAccountChatOnScopeChange(target) {
   if (ACC_CHAT_TARGET !== target || !target || _editorAuth() === target.scope) return;
   ACC_CHAT_TARGET = null; ACC_CHAT_USER = '';
@@ -19665,7 +19659,7 @@ const OP_RU = {
   community_set_staff:'Роли ноды-сообщества',
   connect_discovered_bots:'Подключение найденных на флоте ботов',
   contacts_push:'Синхронизация контактов с устройства',
-  business_bot_connect:'Подключение бота Infragram как бизнес-бота',
+  business_bot_connect:'Бизнес-бот Infragram',
   contacts_import:'Загрузка базы контактов из файла',
   contacts_sync:'Синхронизация контактов аккаунтов',
   create_channel:'Создание канала',
