@@ -18,6 +18,8 @@ import sys
 
 import pytest
 
+from tests.worker_source import worker_source
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -171,7 +173,7 @@ def test_member_count_is_taken_from_a_source_that_has_it():
     присылает его редко. Проект это уже знал (см. get_channel_members_count),
     но обновление карточек всё равно читало его оттуда — и число участников
     оставалось прежним при каждом нажатии кнопки."""
-    ow = _read("services/op_worker.py")
+    ow = worker_source()
     assert "get_channels_full_info(" in ow, (
         "число участников по-прежнему берётся только из обхода диалогов"
     )
@@ -202,12 +204,12 @@ def test_refresh_has_a_ceiling():
     from services import op_worker
 
     assert op_worker._MEMBERS_REFRESH_CAP >= 1
-    assert "CHANNELS_MEMBERS_REFRESH_CAP" in _read("services/op_worker.py")
+    assert "CHANNELS_MEMBERS_REFRESH_CAP" in worker_source()
 
 
 def test_zero_never_overwrites_a_known_count():
     """Ноль от Telegram означает «не сказали», а не «никого нет»."""
-    ow = _read("services/op_worker.py")
+    ow = worker_source()
     i = ow.index("_need_count = [")
     body = ow[i:i + 1400]
     assert 'int(info.get("members_count") or 0) > 0' in body
@@ -216,7 +218,7 @@ def test_zero_never_overwrites_a_known_count():
 def test_report_does_not_promise_more_than_it_did():
     """«Обновлено карточек» считало и те каналы, где число участников осталось
     старым. Отчёт обещал больше, чем было сделано."""
-    ow = _read("services/op_worker.py")
+    ow = worker_source()
     assert "Каналов и чатов с обновлённым числом участников" in ow
     assert '"members_refreshed": counted' in ow
     assert "Подтверждённое число уже сохранено" in ow and "Не найдены карточки" in ow, (
