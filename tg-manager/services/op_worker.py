@@ -4188,10 +4188,10 @@ async def _record_network_isolation(
         )
     await _journal_write(
         pool,
-        "INSERT INTO operation_log(op_id, step_num, target, status, message) VALUES($1,0,$2,'error',$3)",
+        "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) VALUES($1,0,$2,'error',$3,$4)",
         operation_id,
         str(account_id),
-        f"Аккаунт изолирован на {cooldown_s}s из-за сетевого/прокси сбоя: {error_text[:160]}",
+        (_jm := f"Аккаунт изолирован на {cooldown_s}s из-за сетевого/прокси сбоя: {error_text[:160]}"), _outcomes.classify_message(_jm),
         log_ctx=f"[network_isolation_log op={operation_id}]",
     )
 
@@ -7613,8 +7613,8 @@ async def _record_stall(pool, op_id: int, done: int, where: str) -> None:
     """Record the stall after the watcher has made its decision."""
     await _journal_write(
         pool,
-        "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-        "VALUES($1, $2, $3, 'info', $4)",
+        "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+        "VALUES($1, $2, $3, 'info', $4, NULL)",
         op_id, int(done), "Операция встала",
         (where + ". Прогон прерван, аккаунты освобождены; повтор продолжит "
          "со следующей цели.")[:200],
@@ -8995,7 +8995,8 @@ async def _factory_profile_receipt(pool, owner_id, op_id, slot, bot_id, token, p
         warnings = ["Бот создан, но не подтверждён в вашем каталоге; оформление не применено"]
     if warnings:
         await _journal_write(pool,
-            "INSERT INTO operation_log(op_id,step_num,target,status,message) VALUES($1,$2,$3,'info',$4)",
+            "INSERT INTO operation_log(op_id,step_num,target,status,message,outcome) "
+            "VALUES($1,$2,$3,'info',$4,NULL)",
             op_id, int(slot), "Оформление бота", "; ".join(warnings))
     return len(warnings)
 
@@ -10008,10 +10009,10 @@ async def _journal_done(pool, op_id: int, step_num: int, target,
         try:
             # acc_id — кто сделал цель (schema_v396): итог по аккаунту на экране.
             await pool.execute(
-                "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) "
-                "VALUES($1,$2,$3,'ok',$4,$5)",
+                "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id, outcome) "
+                "VALUES($1,$2,$3,'ok',$4,$5,$6)",
                 int(op_id), int(step_num), (None if target is None else str(target)),
-                message, (int(acc_id) if acc_id else None),
+                message, (int(acc_id) if acc_id else None), _outcomes.OK,
             )
             return True
         except asyncio.CancelledError:
@@ -10053,13 +10054,14 @@ async def _journal_error(pool, op_id: int, step_num: int, target,
     """
     await _journal_write(
         pool,
-        """INSERT INTO operation_log(op_id, step_num, target, status, message)
-           SELECT $1::int,$2::int,$3::text,'error',$4::text WHERE NOT EXISTS (
+        """INSERT INTO operation_log(op_id, step_num, target, status, message, outcome)
+           SELECT $1::int,$2::int,$3::text,'error',$4::text,$5::text WHERE NOT EXISTS (
                SELECT 1 FROM operation_log
                 WHERE op_id=$1 AND step_num=$2 AND target=$3
                   AND status='error' AND message=$4)""",
         int(op_id), int(step_num), (None if target is None else str(target)),
-        str(message).lstrip("❌ ").strip()[:500] or "ошибка без описания",
+        (_jm := str(message).lstrip("❌ ").strip()[:500] or "ошибка без описания"),
+        _outcomes.classify_message(_jm),
         log_ctx=log_ctx or f"[op={op_id}]", where=where or "journal_error",
     )
 

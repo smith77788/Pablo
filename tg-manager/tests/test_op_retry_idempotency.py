@@ -61,7 +61,8 @@ def test_success_and_failure_log_the_same_target_key():
 def test_channel_title_is_kept_for_humans():
     """Читаемость не приносим в жертву: заголовок переезжает в message."""
     body = _fn(worker_source(), "_exec_mass_publish")
-    assert "VALUES($1,$2,$3,'ok',$4)" in body
+    # R3: строка пишет и код итога, поэтому параметров стало на один больше.
+    assert "VALUES($1,$2,$3,'ok',$4,$5)" in body
     assert "_ch_title" in body
 
 

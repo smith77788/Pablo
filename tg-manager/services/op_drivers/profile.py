@@ -9,6 +9,8 @@ from __future__ import annotations
 import asyncio
 import asyncpg
 
+from services import outcome_codes as _outcomes
+
 
 async def _exec_bulk_update_profile(
     pool: asyncpg.Pool, bot: _w.Bot, op_id: int, owner_id: int, params: dict
@@ -252,8 +254,8 @@ async def _exec_bulk_set_profile(
                     fail_count += 1
                     await _w._journal_write(
                         pool,
-                        "INSERT INTO operation_log(op_id, step_num, target, status, message) VALUES($1,$2,$3,'error',$4)",
-                        op_id, idx, _key, "Пароль не удалось сохранить — ставить его не стали",
+                        "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) VALUES($1,$2,$3,'error',$4,$5)",
+                        op_id, idx, _key, "Пароль не удалось сохранить — ставить его не стали", _outcomes.classify_message("Пароль не удалось сохранить — ставить его не стали"),
                         log_ctx=f" op={op_id}", where="bulk_set_profile",
                     )
                     await _w._safe_execute(
@@ -290,8 +292,8 @@ async def _exec_bulk_set_profile(
                 fail_count += 1
                 await _w._journal_write(
                     pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message) VALUES($1,$2,$3,'error',$4)",
-                    op_id, idx, _key, (res.get("error") or "")[:200],
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) VALUES($1,$2,$3,'error',$4,$5)",
+                    op_id, idx, _key, (_jm := (res.get("error") or "")[:200]), _outcomes.classify_message(_jm),
                     log_ctx=f" op={op_id}", where="bulk_set_profile",
                 )
         except Exception as exc:

@@ -7,6 +7,8 @@ from datetime import datetime
 
 from services import account_status as _status
 
+from services import outcome_codes as _outcomes
+
 log = logging.getLogger(__name__)
 
 
@@ -58,11 +60,12 @@ WITH attempt AS MATERIALIZED (
      WHERE a.id=p.id AND (p.reactivate OR $8 IN ('auth','active','status') OR $11::bool)
      RETURNING p.reactivate AS reactivated
 ), logged AS (
-    INSERT INTO operation_log(op_id, step_num, target, status, message)
+    INSERT INTO operation_log(op_id, step_num, target, status, message, outcome)
     SELECT id, $15, CASE WHEN EXISTS(SELECT 1 FROM account) THEN $16 ELSE '#' || $5::text END,
            CASE WHEN EXISTS(SELECT 1 FROM account) THEN $17 ELSE 'skipped' END,
            CASE WHEN EXISTS(SELECT 1 FROM account) THEN $18
-                ELSE '⏸ условия проверки изменились, результат пропущен' END
+                ELSE '⏸ условия проверки изменились, результат пропущен' END,
+           CASE WHEN EXISTS(SELECT 1 FROM account) THEN $21::text ELSE 'skipped_dedup' END
       FROM attempt
     RETURNING op_id
 ), progressed AS (
@@ -91,7 +94,8 @@ async def persist(
         account_id, account_owner, revision, mode, status, reason,
         profile is not None, bool(profile and profile.get("is_premium")),
         bool(profile and profile.get("has_photo")), sorted(_status.RESTRICTED_STATUSES),
-        step, target[:64], journal_status, message[:200], expected_proxy, permanent_admin, timeout=3.0,
+        step, target[:64], journal_status, message[:200], expected_proxy, permanent_admin,
+        _outcomes.infer(journal_status, message[:200]), timeout=3.0,
     )
     if not row["attempt_intact"]:
         return VerdictWrite("attempt_lost")

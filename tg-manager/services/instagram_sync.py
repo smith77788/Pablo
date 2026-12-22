@@ -18,6 +18,8 @@ from urllib.parse import quote
 from services import instagram as ig
 from services.token_vault import decrypt_token, encrypt_token
 
+from services import outcome_codes as _outcomes
+
 NOTICE = ('Meta отдаёт подробности только 20 последних сообщений каждого диалога. '
           'Старые запросы без активности более 30 дней могут отсутствовать. '
           'История не помечается непрочитанной; даты сообщений сохраняются.')
@@ -304,12 +306,12 @@ async def _finish(pool, owner_id, account_id, op_id, status, reason=''):
 
 
 async def _journal(conn, owner_id, op_id, run, identity, result, note):
-    await conn.execute('''INSERT INTO operation_log(op_id,step_num,target,status,message)
-        SELECT $1,$2,$3,$4,$5 FROM operation_queue WHERE id=$1 AND owner_id=$6''',
+    status = 'error' if result == 'errors' else 'ok' if result == 'imported' else 'skip'
+    await conn.execute('''INSERT INTO operation_log(op_id,step_num,target,status,message,outcome)
+        SELECT $1,$2,$3,$4,$5,$7 FROM operation_queue WHERE id=$1 AND owner_id=$6''',
         int(op_id), sum(run[key] for key in _COUNTERS) + 1,
         'instagram-sync:' + hashlib.sha256(identity.encode()).hexdigest(),
-        'error' if result == 'errors' else 'ok' if result == 'imported' else 'skip',
-        note, int(owner_id))
+        status, note, int(owner_id), _outcomes.infer(status, note))
 
 
 async def _record_history(conn, owner_id, account_id, peer, message):
@@ -586,9 +588,9 @@ async def _execute_locked(conn, op_id, owner_id, account_id, op_worker):
             durable = await conn.fetchval('''SELECT cursor_enc FROM instagram_sync_state
                 WHERE owner_id=$1 AND account_id=$2''', int(owner_id), int(account_id))
             await _save(conn, owner_id, account_id, op_id, _decode(durable), counts={'errors': 1})
-            await conn.execute('''INSERT INTO operation_log(op_id,step_num,target,status,message)
-                VALUES ($1,$2,$3,'error',$4)''', int(op_id), sum(run[key] for key in _COUNTERS) + 1,
-                               'instagram-sync:read', exc.message[:1000])
+            await conn.execute('''INSERT INTO operation_log(op_id,step_num,target,status,message, outcome)
+                VALUES ($1,$2,$3,'error',$4,$5)''', int(op_id), sum(run[key] for key in _COUNTERS) + 1,
+                               'instagram-sync:read', (_jm := exc.message[:1000]), _outcomes.classify_message(_jm))
         return await _finish(conn, owner_id, account_id, op_id, 'partial', exc.message)
 
 
