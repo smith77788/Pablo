@@ -11,6 +11,8 @@ import asyncpg
 import collections
 import random
 
+from services import outcome_codes as _outcomes
+
 
 async def _exec_group_import_all(
     pool: asyncpg.Pool, bot: _w.Bot, op_id: int, owner_id: int, params: dict
@@ -1039,10 +1041,10 @@ async def _exec_check_owned_restrictions(
             _log_msg = f"{verdict['label']} — {_reason}"
             await _w._journal_write(
                 pool,
-                "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                "VALUES($1,$2,$3,$4,$5)",
+                "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                "VALUES($1,$2,$3,$4,$5,$6)",
                 op_id, idx + 1, str(_label)[:64],
-                "error" if _erc.is_problem(status) else "ok", _log_msg[:200],
+                "error" if _erc.is_problem(status) else "ok", (_jm := _log_msg[:200]), _outcomes.infer("error" if _erc.is_problem(status) else "ok", _jm),
             )
 
             # Для карточки сохраняем и неудавшиеся проверки со стабильным ID.
@@ -1306,9 +1308,9 @@ async def _exec_scan_owned_resources(
                     _lstatus = "error"
                 await _w._journal_write(
                     pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                    "VALUES($1,$2,$3,$4,$5)",
-                    op_id, idx + 1, str(label)[:64], _lstatus, _line[:200],
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                    "VALUES($1,$2,$3,$4,$5,$6)",
+                    op_id, idx + 1, str(label)[:64], _lstatus, (_jm := _line[:200]), _outcomes.infer(_lstatus, _jm),
                 )
 
             await _w._safe_execute(

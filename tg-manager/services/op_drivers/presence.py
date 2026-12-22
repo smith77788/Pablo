@@ -12,6 +12,8 @@ import json
 import random
 import time
 
+from services import outcome_codes as _outcomes
+
 
 _GP_ASSET_LABEL = {"channel": "Канал", "bot": "Бот"}
 
@@ -2042,9 +2044,9 @@ async def _exec_seed_presence_pack(
                 fail_names.append(chan_name)
                 await _w._journal_write(
                     pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                    "VALUES($1,$2,$3,'error',$4)",
-                    op_id, idx, _ch_key, "пост не опубликован",
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                    "VALUES($1,$2,$3,'error',$4,$5)",
+                    op_id, idx, _ch_key, "пост не опубликован", _outcomes.classify_message("пост не опубликован"),
                 )
 
             # Update progress in operation_queue (offset by missing so bar is accurate).

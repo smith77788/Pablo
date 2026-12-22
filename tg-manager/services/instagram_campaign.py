@@ -13,6 +13,8 @@ import os
 import re
 from datetime import UTC, datetime, timedelta
 
+from services import outcome_codes as _outcomes
+
 MAX_RECIPIENTS = 100
 MAX_TEXT_LENGTH = 1000
 _UNCERTAIN = "Доставка не подтверждена: "
@@ -360,10 +362,11 @@ async def execute_campaign(pool, bot, op_id, owner_id, params):
             # Не теряем исход: сбой записи завершает этот запуск; повторная
             # доставка защищена отдельным долговечным request_id в Direct.
             await pool.execute(
-                "INSERT INTO operation_log (op_id, step_num, target, status, message) "
-                "SELECT $1,$2,$3,$4,$5 WHERE NOT EXISTS "
+                "INSERT INTO operation_log (op_id, step_num, target, status, message, outcome) "
+                "SELECT $1,$2,$3,$4,$5,$6 WHERE NOT EXISTS "
                 "(SELECT 1 FROM operation_log WHERE op_id=$1 AND target=$3)",
-                op_id, step, target, status, message[:1000])
+                op_id, step, target, status, message[:1000],
+                _outcomes.infer(status, message[:1000]))
         counts[_outcome(status, message)] += 1
         await pool.execute(
             "UPDATE operation_queue SET done_items=$2 WHERE id=$1 AND owner_id=$3",
