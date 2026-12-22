@@ -19,7 +19,6 @@ import os
 
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
-
 from services import mini_app_api as M
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
