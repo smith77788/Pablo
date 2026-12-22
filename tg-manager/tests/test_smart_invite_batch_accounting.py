@@ -15,6 +15,8 @@ import asyncio
 
 from services import smart_invite as si
 
+from tests.worker_source import worker_source
+
 
 class _Pool:
     def __init__(self):
@@ -84,9 +86,7 @@ def test_chat_flood_is_one_event_regardless_of_batch():
 
 
 def test_executor_calls_governor_once_per_batch():
-    from pathlib import Path
-    src = (Path(__file__).resolve().parents[1] / "services" / "op_worker.py").read_text(
-        encoding="utf-8")
+    src = worker_source()  # ядро и драйверы (R7)
     i = src.index("async def _exec_mass_invite")
     seg = src[i:src.index("\nasync def _exec_", i + 1)]
     assert "for _ in range(attempted):" not in seg, (

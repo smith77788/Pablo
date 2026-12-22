@@ -11122,7 +11122,6 @@ async function _apiRaw(path, opts={}) {
       try { showPaywall(msg); } catch(_) {}
       const e = new Error(msg || 'Требуется подписка'); e.paywall = true; throw e;
     }
-    // Фильтруем технические сообщения от Telegram/Railway
     const INFRA_ERRORS = ['Application failed to respond','failed to respond','upstream connect error','Bad Gateway','Service Unavailable'];
     // Английский текст сервера («Forbidden», «Bad request») владелец не
     // читает, а errRu превращал его в «Что-то пошло не так» — то есть отказ
@@ -11138,6 +11137,7 @@ async function _apiRaw(path, opts={}) {
     error.status = r.status;
     throw error;
   }
+  if (r.headers?.get?.('X-Infragram-Degraded')) window.degradedNote?.();
   try { return await r.json(); } catch(_) {
     const error=new Error('Сервер прислал неожиданный ответ — обновите экран');
     error.invalidSuccessBody=true;

@@ -714,7 +714,7 @@ def _excerpt(sender, text) -> str:
 
 async def _log(pool, session: dict, status: str, reason: str = "", *,
                account_id: int | None = None, kind: str = "turn",
-               text: str = "", reply_to: str = "") -> None:
+               text: str = "", reply_to: str = "", actions: int = 1) -> None:
     """Записать ход в журнал. Никогда не бросает: журнал не имеет права сорвать ход.
 
     Подряд идущие пропуски с одной причиной не плодят строки — у последней
@@ -747,6 +747,22 @@ async def _log(pool, session: dict, status: str, reason: str = "", *,
         )
     except Exception as exc:
         log.debug("chat_warmup: журнал хода не записан: %s", exc)
+    if status == "ok" and account_id:
+        await _count_actions(pool, session, int(account_id), kind, actions)
+
+
+async def _count_actions(pool, session: dict, account_id: int, kind: str, n: int) -> None:
+    """Учесть действие прогрева в суточном бюджете аккаунта (аудит 22.12.2026).
+
+    Прогрев шёл мимо исполнителя и не писал operation_audit, поэтому
+    account_budget.filter_within_budget не видел его действий: после дня
+    прогрева аккаунт брался в операции так, будто сегодня ничего не делал.
+    Реакция — «reaction», сообщение — «post» на каждую отправленную часть.
+    """
+    from services import account_budget
+    await account_budget.record_actions(
+        pool, int(session["owner_id"]), account_id,
+        "reaction" if kind == "reaction" else "post", max(1, int(n or 1)))
 
 
 #: Сколько аккаунтов пробовать за один ход, прежде чем сдаться.
@@ -1797,7 +1813,7 @@ async def _process_session(pool, session: dict) -> None:
                             reply, where=str(session.get("chat_ref") or ""),
                             owner_id=owner_id)
                     await _log(pool, session, "ok", kind=plan["kind"], text=reply,
-                               account_id=speaker,
+                               account_id=speaker, actions=len(_parts),
                                reply_to=_excerpt(plan.get("reply_to_sender"),
                                                  plan.get("reply_to_text")))
             else:

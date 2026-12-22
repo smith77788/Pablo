@@ -2,7 +2,10 @@
 Завершает покрытие рефлекса пульса по всем массовым отправителям:
 join+leave+publish+invite+strike+dm."""
 from __future__ import annotations
+
 import os
+
+from tests.worker_source import worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -24,7 +27,7 @@ def test_dm_engine_respects_quarantine():
 
 def test_all_mass_senders_covered():
     """Все ключевые отправители уважают пульс."""
-    ow = _read("services/op_worker.py")
+    ow = worker_source()
     de = _read("services/dm_engine.py")
     se = _read("services/strike_engine.py")
     # Карантин спрашивается двумя дверьми: пакетной (список одним запросом —

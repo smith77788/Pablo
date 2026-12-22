@@ -3,6 +3,7 @@ from __future__ import annotations
 from services.security import safe_csv_writer  # выгрузка без формул
 
 import asyncio
+import contextvars
 import functools
 import hashlib
 import json
@@ -2358,11 +2359,31 @@ async def account_health_summary(pool, uid: int) -> dict:
         return {"healthy": 0, "at_risk": 0, "quarantine": 0, "total": 0}
 
 
+# Сколько чтений в текущем запросе мини-аппа не удалось (аудит 22.12.2026).
+# _safe_* глотают ошибку базы и отдают пустой список или ноль, чтобы один
+# сломанный блок не ронял весь экран. Но тогда экран показывает «пусто» там,
+# где данные просто не загрузились, и владелец считает модуль пустым.
+# degraded_middleware кладёт сюда счётчик на время запроса, _safe_* его
+# увеличивают, а ответ уходит с заголовком X-Infragram-Degraded, по которому
+# мини-апп говорит «часть данных не загрузилась». Список, а не число: дочерние
+# задачи asyncio.gather получают копию контекста, но тот же объект списка.
+_DEGRADED: contextvars.ContextVar[list | None] = contextvars.ContextVar(
+    "miniapp_degraded_reads", default=None)
+DEGRADED_HEADER = "X-Infragram-Degraded"
+
+
+def _mark_degraded() -> None:
+    box = _DEGRADED.get()
+    if box is not None:
+        box[0] += 1
+
+
 async def _safe_count(pool: asyncpg.Pool, query: str, *args) -> int:
     try:
         return int(await pool.fetchval(query, *args) or 0)
     except Exception as e:
         log.warning("_safe_count error: %s | query=%.120s", e, query)
+        _mark_degraded()
         return 0
 
 
@@ -2459,6 +2480,7 @@ async def _safe_fetch(pool: asyncpg.Pool, query: str, *args) -> list:
         return [dict(r) for r in rows]
     except Exception as e:
         log.warning("_safe_fetch error: %s | query=%.120s", e, query)
+        _mark_degraded()
         return []
 
 
@@ -2514,6 +2536,7 @@ async def _safe_fetchrow(pool: asyncpg.Pool, query: str, *args) -> dict | None:
         return dict(row) if row else None
     except Exception as e:
         log.warning("_safe_fetchrow error: %s | query=%.120s", e, query)
+        _mark_degraded()
         return None
 
 
@@ -2526,6 +2549,7 @@ async def _safe_fetchval(pool: asyncpg.Pool, query: str, *args):
         return await pool.fetchval(query, *args)
     except Exception as e:
         log.warning("_safe_fetchval error: %s | query=%.120s", e, query)
+        _mark_degraded()
         return None
 
 
@@ -3133,6 +3157,23 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         return await handler(request)
 
     app.middlewares.append(write_window_middleware)
+
+    @web.middleware
+    async def degraded_middleware(request, handler):
+        """Ответ, в котором часть чтений не удалась, несёт X-Infragram-Degraded."""
+        if not request.path.startswith("/api/miniapp/"):
+            return await handler(request)
+        box = [0]
+        token = _DEGRADED.set(box)
+        try:
+            response = await handler(request)
+        finally:
+            _DEGRADED.reset(token)
+        if box[0] and isinstance(response, web.StreamResponse) and not response.prepared:
+            response.headers[DEGRADED_HEADER] = str(box[0])
+        return response
+
+    app.middlewares.append(degraded_middleware)
 
     # Журнал админ-действий мини-аппа: каждый изменяющий запрос к
     # /api/miniapp/admin/* — кто, что, по какому пути и с каким итогом. До этого
