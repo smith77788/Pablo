@@ -103,13 +103,9 @@ async def get_dashboard_stats(pool: asyncpg.Pool, owner_id: int) -> dict[str, An
             ),
             # Account health
             (
-                """SELECT
-                       AVG(trust_score) AS avg_trust,
-                       COUNT(*) FILTER (
-                           WHERE trust_score < 0.3 AND is_active = TRUE
-                       ) AS at_risk
+                """SELECT AVG(trust_score) AS avg_trust
                    FROM tg_accounts
-                   WHERE owner_id = $1""",
+                   WHERE owner_id = $1 AND is_active = TRUE""",
                 (owner_id,),
             ),
             # Revenue estimate (last 30 days)
@@ -127,6 +123,16 @@ async def get_dashboard_stats(pool: asyncpg.Pool, owner_id: int) -> dict[str, An
 
         results = await _run_queries(pool, queries)
         acc, ops, running, audience, health, revenue = results
+        # «Под риском» — вердикт единого пульса, как на экране здоровья, куда
+        # ведёт эта плитка. Свой порог trust_score < 0.3 давал другое число:
+        # аккаунт во флуде или с активным кулдауном здесь был «в норме», а на
+        # экране здоровья — под риском.
+        from services.infra_memory import get_account_health_summary
+        try:
+            pulse = await get_account_health_summary(pool, owner_id)
+        except Exception:
+            log.warning("get_dashboard_stats: пульс недоступен owner=%s", owner_id)
+            pulse = {}
 
         return {
             "accounts": {
@@ -148,7 +154,7 @@ async def get_dashboard_stats(pool: asyncpg.Pool, owner_id: int) -> dict[str, An
             },
             "health": {
                 "avg_trust": round(float(health[0]["avg_trust"] or 0), 2),
-                "accounts_at_risk": _int(health[0]["at_risk"]),
+                "accounts_at_risk": _int(pulse.get("at_risk")),
             },
             "revenue_30d_usd": float(revenue[0]["total_usd"]),
         }

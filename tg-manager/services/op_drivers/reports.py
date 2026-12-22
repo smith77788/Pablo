@@ -9,6 +9,8 @@ from __future__ import annotations
 import asyncio
 import asyncpg
 
+from services import outcome_codes as _outcomes
+
 
 async def _exec_strike(
     pool: asyncpg.Pool, bot: _w.Bot, op_id: int, owner_id: int, params: dict
@@ -477,8 +479,8 @@ async def _exec_mass_report(
                 fail_count += 1
                 await _w._journal_write(
                     pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) VALUES($1,$2,$3,'error',$4,$5)",
-                    op_id, idx, _acc_key, (res.get("error") or "")[:200], int(acc["id"]),
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id, outcome) VALUES($1,$2,$3,'error',$4,$5,$6)",
+                    op_id, idx, _acc_key, (_jm := (res.get("error") or "")[:200]), int(acc["id"]), _outcomes.classify_message(_jm),
                 )
         except Exception as exc:
             _w.log.warning("mass_report op=%d acc=%s: %s", op_id, acc.get("id"), exc)
@@ -612,9 +614,9 @@ async def _exec_report_peer(
     async def _log_acc_rep(step: int, key: str, ok: bool, msg: str = "") -> None:
         await _w._journal_write(
             pool,
-            "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-            "VALUES($1,$2,$3,$4,$5)",
-            op_id, step, key, "ok" if ok else "error", (msg or None),
+            "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+            "VALUES($1,$2,$3,$4,$5,$6)",
+            op_id, step, key, "ok" if ok else "error", (_jm := msg or None), _outcomes.infer("ok" if ok else "error", _jm),
             log_ctx=f"[report_peer_log op={op_id}]",
         )
 

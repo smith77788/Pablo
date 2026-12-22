@@ -267,6 +267,22 @@ async function saveAccEditor(kind, body, update, message) {
   }
 }
 
+// Проект аккаунта — подпись, по которой владелец делит аккаунты по задачам
+// (в боте: Аккаунт → CRM → Проект). Пустое значение снимает проект.
+async function setAccProject(id) {
+  const session = _editorAuth(), cur = window._accDetail;
+  const same = () => String(window._accDetail?.id) === String(id) && session === _editorAuth();
+  const v = await askPrompt('Проект аккаунта', {value: (same() && cur.project) || '', placeholder: 'Например: магазин; пусто — без проекта'});
+  if (v === null || !same()) return;
+  try {
+    const r = await api('/api/miniapp/account/'+id+'/project', {method:'POST', body:JSON.stringify({project:v}), editorScope:session});
+    if (!same()) return;
+    window._accDetail.project = r.project || null;
+    toast(r.project ? '✅ Проект: '+r.project : '✅ Проект снят');
+    if (STACK.at(-1) === 's-accdetail') openAccount(id);
+  } catch(e) { if (same()) toast('⚠️ '+errRu(e, 'Не удалось сохранить проект')); }
+}
+
 function openAccNote(id, item = window._accDetail) {
   document.getElementById('antText').value=item?.account_notes||'';
   showAccEditor('note',id,'ant');
@@ -1415,6 +1431,7 @@ function buildAccDetail(d) {
       <div class="profile-name">${esc(name)}</div>
       ${a.username?`<div class="profile-sub" style="cursor:pointer;color:var(--accent);min-height:32px;display:flex;align-items:center" onclick="openTgUser('${escJs(a.username)}')" role="button" tabindex="0">@${esc(a.username)} ↗</div>`:''}
       <div class="profile-badges">${statusBadge}</div>
+      ${a.project?`<div class="profile-sub">📁 ${esc(a.project)}</div>`:''}
     </div>
     ${healthBanner}
     ${accClearanceHtml(d.clearance)}
@@ -1447,6 +1464,7 @@ function buildAccDetail(d) {
         <button class="btn btn-s" onclick="unbindAccProxy(${a.id})" style="flex:1 1 auto;min-width:88px;font-size:var(--fs-md);padding:10px 6px">🔌 Снять прокси</button>
         <button class="btn btn-s" onclick="openAccNote(${a.id})" style="flex:1 1 auto;min-width:88px;font-size:var(--fs-md);padding:10px 6px">📝 Заметка</button>
         <button class="btn btn-s" onclick="openAccMeta(${a.id})" style="flex:1 1 auto;min-width:88px;font-size:var(--fs-md);padding:10px 6px">🏷 Кластер/метка</button>
+        <button class="btn btn-s" onclick="setAccProject(${a.id})" style="flex:1 1 auto;min-width:88px;font-size:var(--fs-md);padding:10px 6px">📁 Проект</button>
         <button type="button" class="btn btn-s" onclick="toggleAccount(${a.id})">${a.is_active?'⏸ Выключить':'▶ Включить'}</button>
       </div>`)}
     ${UI.resourceFold('Особые действия', 'Авторизация, сеанс и очистка', `
