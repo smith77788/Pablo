@@ -7,8 +7,9 @@
 from __future__ import annotations
 
 import asyncio
-import asyncpg
 import random
+
+import asyncpg
 
 from services import outcome_codes as _outcomes
 
@@ -74,9 +75,10 @@ async def _exec_compliance_scan(
                 flagged_lines.append(f"🚫 {dossier.get('resource', ref)} — {cats}")
                 await _w._journal_write(
                     pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                    "VALUES($1,$2,$3,'flagged',$4)", op_id, idx,
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                    "VALUES($1,$2,$3,'flagged',$4,$5)", op_id, idx,
                     dossier.get("resource", ref), (f"[{cats}] {evidence}")[:200],
+                    _outcomes.OK,
                     log_ctx=f" op={op_id}", where="compliance_scan")
             else:
                 clean_count += 1

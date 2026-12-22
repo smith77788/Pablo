@@ -5,10 +5,10 @@ status при чтении (outcome_codes.infer_from_status). Статуса, к
 _STATUS_CODES, вывод не знает и честно ставит «ошибка»: строка попадает в
 сводку «упали» и в повтор по кодам, хотя ничего не упало.
 
-Так на 22.12.2026 со статусом 'flagged' у проверки на запрещённый контент
-(services/op_drivers/intel.py): найденное нарушение — успешный итог проверки,
-а журнал считает его ошибкой. Записано в KNOWN_UNMAPPED; правка — у потока B
-(маппинг статуса или явный outcome).
+Так было до 22.12.2026 со статусом 'flagged' у проверки на запрещённый
+контент (services/op_drivers/intel.py): найденное нарушение — успешный итог
+проверки, а журнал считал его ошибкой. Исправлено: вставка пишет outcome, а
+'flagged' есть в _STATUS_CODES.
 
 Второй храповик — сколько вставок в журнал ещё не пишут outcome сами (остаток
 R3: «код итога пишут все исполнители»). Число по файлу только убывает.
@@ -25,7 +25,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SERVICES = os.path.join(ROOT, "services")
 
 # (файл, статус): статус без маппинга, уже в коде. Только вычёркивать.
-KNOWN_UNMAPPED = {("services/op_drivers/intel.py", "flagged")}
+KNOWN_UNMAPPED: set[tuple[str, str]] = set()
 
 _INSERT = re.compile(
     r"INSERT\s+INTO\s+operation_log\s*\(([^)]*)\)\s*(?:VALUES\s*\(([^)]*)\)|SELECT)", re.S | re.I)
@@ -92,7 +92,7 @@ def test_known_unmapped_statuses_only_shrink():
 # вставки между файлами, и это не должно ронять тест. Число только убывает:
 # новая вставка обязана писать outcome сама, а исполнитель, начавший его
 # писать, уменьшает число здесь.
-WITHOUT_OUTCOME_TOTAL = 10
+WITHOUT_OUTCOME_TOTAL = 9
 
 
 def _without_outcome() -> dict[str, int]:
