@@ -11798,6 +11798,18 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     mini_app_ton_wallet.setup_routes(app, pool)
     mini_app_agent_bridge.setup_routes(app, pool)
     mini_app_bots.setup_routes(app, pool)
+    # Правила «триггер → действие» бота: раньше только в боте (CRM → Автоматизация).
+    from services import mini_app_bot_automation
+    mini_app_bot_automation.setup_routes(app, pool)
+    # Сессии прогрева, заведённые в боте: список, журнал, пауза, удаление.
+    from services import mini_app_warmup_sessions
+    mini_app_warmup_sessions.setup_routes(app, pool)
+    # Частые слова подписчиков бота (keyword_stats): раньше только в боте.
+    from services import mini_app_bot_words
+    mini_app_bot_words.setup_routes(app, pool)
+    # Проект аккаунта (tg_accounts.project): раньше менялся только в боте.
+    from services import mini_app_account_project
+    mini_app_account_project.setup_routes(app, pool)
     from services import mini_app_loadtest
     mini_app_loadtest.setup_routes(app, pool)
     from services import mini_app_bot_settings

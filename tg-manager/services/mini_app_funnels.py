@@ -829,7 +829,89 @@ def setup_routes(app: web.Application, pool) -> None:
             "status": status, "step": step, "limit": limit,
         })
 
+    async def move_funnel_step(request: web.Request) -> web.Response:
+        """Сдвинуть шаг на место соседа (как «⬆️/⬇️» в боте).
+
+        Меняются местами текст и задержка двух соседних шагов, номера шагов
+        остаются: подписчик, стоящий на шаге N, получит то, что теперь стоит
+        на шаге N. Так же это делает бот (bot/handlers/funnels.py,
+        _swap_step_content), и так не нарушается UNIQUE(funnel_id, step_order).
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            step_id = int(request.match_info["step_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор шага", 400)
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001 — тело не JSON
+            body = None
+        direction = body.get("dir") if isinstance(body, dict) else None
+        if direction not in ("up", "down"):
+            return _err("Укажите направление: вверх или вниз", 400)
+        try:
+            async with pool.acquire() as conn, conn.transaction():
+                step = await conn.fetchrow(
+                    """SELECT fs.id, fs.funnel_id, fs.step_order, fs.message_text, fs.delay_minutes
+                         FROM funnel_steps fs
+                         JOIN funnels f ON f.id=fs.funnel_id
+                         JOIN managed_bots mb ON mb.bot_id=f.bot_id
+                        WHERE fs.id=$1 AND mb.added_by=$2 AND mb.deleted_at IS NULL
+                        FOR UPDATE OF fs""", step_id, uid)
+                if not step:
+                    return _err("Шаг не найден", 404)
+                other = await conn.fetchrow(
+                    "SELECT id, message_text, delay_minutes FROM funnel_steps "
+                    "WHERE funnel_id=$1 AND (CASE WHEN $3 THEN step_order < $2 ELSE step_order > $2 END) "
+                    "ORDER BY CASE WHEN $3 THEN -step_order ELSE step_order END LIMIT 1 FOR UPDATE",
+                    step["funnel_id"], step["step_order"], direction == "up")
+                if not other:
+                    return _err("Шаг уже первый" if direction == "up" else "Шаг уже последний", 409)
+                await conn.execute(
+                    "UPDATE funnel_steps SET message_text=$1, delay_minutes=$2 WHERE id=$3",
+                    other["message_text"], other["delay_minutes"], step["id"])
+                await conn.execute(
+                    "UPDATE funnel_steps SET message_text=$1, delay_minutes=$2 WHERE id=$3",
+                    step["message_text"], step["delay_minutes"], other["id"])
+        except Exception:  # noqa: BLE001 — граница маршрута
+            log.exception("move_funnel_step step=%d uid=%d", step_id, uid)
+            return _err("Не удалось сдвинуть шаг", 500)
+        return _json_resp({"ok": True, "moved_to": other["id"]})
+
+    async def delete_funnel(request: web.Request) -> web.Response:
+        """Удалить воронку целиком (в боте: «🗑 Удалить»).
+
+        Шаги и прохождения уходят каскадом (funnel_steps, funnel_subscriptions
+        ON DELETE CASCADE). Бот удалял по bot_id из кнопки без проверки
+        владельца; здесь воронка ищется через managed_bots.added_by.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            funnel_id = int(request.match_info["funnel_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор воронки", 400)
+        try:
+            row = await pool.fetchrow(
+                """WITH gone AS (
+                       DELETE FROM funnels f USING managed_bots mb
+                        WHERE f.id=$1 AND mb.bot_id=f.bot_id AND mb.added_by=$2
+                          AND mb.deleted_at IS NULL
+                    RETURNING f.id)
+                   SELECT (SELECT id FROM gone) AS id""", funnel_id, uid)
+        except Exception:  # noqa: BLE001 — граница маршрута
+            log.exception("delete_funnel funnel=%d uid=%d", funnel_id, uid)
+            return _err("Не удалось удалить воронку", 500)
+        if not row or row["id"] is None:
+            return _err("Воронка не найдена", 404)
+        return _json_resp({"ok": True})
+
     app.router.add_put("/api/miniapp/funnel/{funnel_id}/toggle", toggle_funnel)
+    app.router.add_delete("/api/miniapp/funnel/{funnel_id}", delete_funnel)
+    app.router.add_post("/api/miniapp/funnel/step/{step_id}/move", move_funnel_step)
     app.router.add_get("/api/miniapp/funnels", funnels_all)
     app.router.add_get("/api/miniapp/funnel/{funnel_id}/steps", funnel_steps)
     app.router.add_get("/api/miniapp/funnel/{funnel_id}/people", funnel_people)

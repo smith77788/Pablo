@@ -15,6 +15,32 @@ from services.mini_app_auth import make_token
 DSN = os.getenv("INFRAGRAM_TEST_DSN")
 pytestmark = pytest.mark.skipif(not DSN, reason="requires disposable PostgreSQL")
 BASE = "/api/miniapp/global_presence"
+# Все владельцы этого файла (включая «чужого» owner + 9000).
+_FIXTURE_OWNERS = (37942800, 37953000)
+
+
+@pytest.fixture(autouse=True)
+def _close_fixture_operations():
+    """Очередь операций общая на весь прогон части CI. Сценарии здесь ставят
+    волны в очередь и проверяют только её состояние, исполнителя не зовут, и
+    оставленная 'pending' операция занимала единственный слот у тестов
+    исполнителя, попавших следом в ту же часть (_process_pending со
+    slot_cap=1 в test_project_receipt_local_profile и
+    test_readonly_health_transport_cleanup): их операция не запускалась.
+    После каждого сценария его незавершённые операции закрываются."""
+    yield
+
+    async def close():
+        conn = await asyncpg.connect(DSN)
+        try:
+            await conn.execute(
+                "UPDATE operation_queue SET status='cancelled', finished_at=now() "
+                "WHERE owner_id BETWEEN $1 AND $2 AND status IN ('pending','running','paused')",
+                *_FIXTURE_OWNERS)
+        finally:
+            await conn.close()
+
+    asyncio.run(close())
 
 
 @pytest.mark.parametrize("ending", ["done", "hold", "stop", "stale_next", "atomic", "plan_revoked"])

@@ -41,6 +41,7 @@ async function rkHistory(id, keyword) {
                         + '?limit=' + RKH_PAGE_SIZE + '&offset=0');
     RKH_ROWS = listOf(d, 'history');
     RKH_PAGE = d && d.page || null;
+    globalThis.__rkhActive = typeof d?.is_active === 'boolean' ? d.is_active : null;
     _rkhRender();
   } catch (e) {
     _rkhShow(errHtml(errRu(e, 'Не удалось загрузить историю позиций'),
@@ -161,6 +162,31 @@ function _rkhRender() {
     <button class="btn btn-p" style="flex:1 1 auto" onclick="rkRecord(false)">Записать замер</button>
     <button class="btn btn-s" style="flex:1 1 auto" onclick="rkRecord(true)">Не нашёлся</button>
   </div>
+  ${typeof globalThis.__rkhActive === 'boolean' ? _rkhPauseHtml() : ''}
   <button class="btn btn-s" style="width:100%;margin-top:8px" onclick="rkhClose()">Закрыть</button>`;
   txt('rkhBody', h);
+}
+
+function _rkhPauseHtml() {
+  const on = globalThis.__rkhActive;
+  if (typeof on !== 'boolean') return '';
+  return '<button class="btn btn-s" style="width:100%;margin-top:8px" onclick="rkhPause()">'
+    + (on ? '⏸ Не проверять автоматически' : '▶ Проверять снова') + '</button>'
+    + '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:4px">'
+    + (on ? 'Автопроверка идёт по этому слову.' : 'Слово на паузе: автопроверка его пропускает, история сохраняется.') + '</div>';
+}
+
+// Пауза автопроверки слова, как «⏸/▶» в боте: слово с историей остаётся,
+// фоновый обход его пропускает и аккаунты на него не тратит.
+async function rkhPause() {
+  const id = RKH_ID, next = !globalThis.__rkhActive;
+  if (!id || typeof globalThis.__rkhActive !== 'boolean') return;
+  try {
+    const r = await api('/api/miniapp/ranking/keyword/' + id + '/active',
+      { method: 'POST', body: JSON.stringify({ active: next }) });
+    if (id !== RKH_ID) return;
+    globalThis.__rkhActive = !!r.is_active;
+    toast(r.is_active ? '▶ Слово снова проверяется' : '⏸ Слово на паузе');
+    _rkhRender();
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось изменить проверку')); }
 }

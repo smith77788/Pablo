@@ -12,7 +12,11 @@
 * цели без итога: строки журнала, у которых нет ни сохранённого, ни выведенного
   кода (`outcome_codes.sql_outcome`), то есть по ним не известно, что
   произошло;
-* самые частые тексты ошибок.
+* самые частые тексты ошибок;
+* фоновая работа: прогрев в чатах, активность аккаунтов и сетка контента
+  действуют в Telegram мимо очереди операций, поэтому в списке операций их
+  нет. Каждый движок пишет свой журнал с итогом, и отчёт сводит их: сколько
+  действий прошло, сколько упало и самая частая ошибка.
 
 Только чтение и только свои операции (owner_id в каждом запросе).
 """
@@ -64,6 +68,53 @@ SELECT op_type, LEFT({_REASON}, 160) AS error, COUNT(*)::int AS n
  ORDER BY n DESC
  LIMIT 10
 """
+
+
+# Фоновые движки: свой журнал у каждого, владелец — через аккаунт или сетку.
+# Пропуски прогрева (status='skipped') — не действия, их не считаем.
+BACKGROUND_SQL = """
+WITH acts AS (
+  SELECT 'activity'::text AS engine, l.success AS ok, l.error AS err
+    FROM resource_activity_log l
+    JOIN tg_accounts a ON a.id = l.account_id
+   WHERE a.owner_id = $1
+     AND l.performed_at >= now() - make_interval(days => $2::int)
+  UNION ALL
+  SELECT 'chat_warmup', w.status = 'ok', NULLIF(w.reason, '')
+    FROM chat_warmup_log w
+   WHERE w.owner_id = $1 AND w.status IN ('ok', 'error')
+     AND w.created_at >= now() - make_interval(days => $2::int)
+  UNION ALL
+  SELECT 'content_mesh', q.status = 'sent', q.error_msg
+    FROM mesh_queue q
+    JOIN content_meshes m ON m.id = q.mesh_id
+   WHERE m.owner_id = $1 AND q.status IN ('sent', 'error')
+     AND COALESCE(q.sent_at, q.created_at) >= now() - make_interval(days => $2::int)
+)
+SELECT engine,
+       COUNT(*) FILTER (WHERE ok)::int AS ok,
+       COUNT(*) FILTER (WHERE NOT ok)::int AS failed,
+       mode() WITHIN GROUP (ORDER BY LEFT(err, 160))
+         FILTER (WHERE NOT ok AND err IS NOT NULL) AS error
+  FROM acts
+ GROUP BY engine
+"""
+
+ENGINE_LABELS = {
+    "chat_warmup": "Прогрев в чатах",
+    "activity": "Активность аккаунтов",
+    "content_mesh": "Сетка контента",
+}
+
+
+def background(rows) -> list[dict]:
+    """Строки фоновой работы по движкам, где больше всего сбоев — сверху."""
+    out = [{"engine": r["engine"],
+            "label": ENGINE_LABELS.get(r["engine"], r["engine"]),
+            "ok": int(r["ok"] or 0), "failed": int(r["failed"] or 0),
+            "error": r["error"] or ""}
+           for r in rows if (r["ok"] or r["failed"])]
+    return sorted(out, key=lambda x: (x["failed"], x["ok"]), reverse=True)
 
 
 def stuck_ids(rows, stuck_after, now: datetime | None = None) -> dict[str, int]:

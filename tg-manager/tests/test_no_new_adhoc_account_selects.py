@@ -52,7 +52,7 @@ BASELINE: dict[str, int] = {
     "services/mini_app_accounts.py": 5,
     "services/mini_app_api.py": 4,
     "services/mini_app_channels.py": 1,
-    "services/mini_app_dashboard.py": 2,
+    "services/mini_app_dashboard.py": 1,
     "services/mini_app_invite.py": 1,
     "services/mini_app_uch.py": 1,
     "services/op_worker.py": 9,

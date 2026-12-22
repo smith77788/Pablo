@@ -10,6 +10,8 @@ import asyncio
 import asyncpg
 import random
 
+from services import outcome_codes as _outcomes
+
 
 async def _record_boost_flood(pool: asyncpg.Pool, acc_id: int, err: str, op_id: int) -> None:
     """Если ошибка аккаунта — FloodWait, выставить cooldown через flood_engine.
@@ -156,8 +158,8 @@ async def _exec_boost_views(
                 await _w._record_boost_flood(pool, acc["id"], res.get("error") or "", op_id)
                 await _w._journal_write(
                     pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) VALUES($1,$2,$3,'error',$4,$5)",
-                    op_id, idx, _acc_key, (res.get("error") or "")[:200], int(acc["id"]),
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id, outcome) VALUES($1,$2,$3,'error',$4,$5,$6)",
+                    op_id, idx, _acc_key, (_jm := (res.get("error") or "")[:200]), int(acc["id"]), _outcomes.classify_message(_jm),
                 )
         except Exception as exc:
             _w.log.warning("boost_views op=%d acc=%s: %s", op_id, acc.get("id"), exc)
@@ -293,8 +295,8 @@ async def _exec_boost_reactions(
                 await _w._record_boost_flood(pool, acc["id"], res.get("error") or "", op_id)
                 await _w._journal_write(
                     pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) VALUES($1,$2,$3,'error',$4,$5)",
-                    op_id, idx, _acc_key, (res.get("error") or "")[:200], int(acc["id"]),
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id, outcome) VALUES($1,$2,$3,'error',$4,$5,$6)",
+                    op_id, idx, _acc_key, (_jm := (res.get("error") or "")[:200]), int(acc["id"]), _outcomes.classify_message(_jm),
                 )
         except Exception as exc:
             _w.log.warning("boost_reactions op=%d acc=%s: %s", op_id, acc.get("id"), exc)
@@ -402,8 +404,8 @@ async def _exec_boost_stories(
                 await _w._record_boost_flood(pool, acc["id"], res.get("error") or "", op_id)
                 await _w._journal_write(
                     pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) VALUES($1,$2,$3,'error',$4,$5)",
-                    op_id, idx, _acc_key, (res.get("error") or "")[:200], int(acc["id"]),
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id, outcome) VALUES($1,$2,$3,'error',$4,$5,$6)",
+                    op_id, idx, _acc_key, (_jm := (res.get("error") or "")[:200]), int(acc["id"]), _outcomes.classify_message(_jm),
                 )
         except Exception as exc:
             _w.log.warning("boost_stories op=%d acc=%s: %s", op_id, acc.get("id"), exc)
@@ -531,8 +533,8 @@ async def _exec_boost_subscribers(
                     await _w._record_boost_flood(pool, acc["id"], res.get("error") or "", op_id)
                     await _w._journal_write(
                         pool,
-                        "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) VALUES($1,$2,$3,'error',$4,$5)",
-                        op_id, idx, _acc_key, (res.get("error") or "")[:200], int(acc["id"]),
+                        "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id, outcome) VALUES($1,$2,$3,'error',$4,$5,$6)",
+                        op_id, idx, _acc_key, (_jm := (res.get("error") or "")[:200]), int(acc["id"]), _outcomes.classify_message(_jm),
                     )
                 else:
                     ok_count += 1
@@ -726,10 +728,10 @@ async def _exec_boost_bot_starts(
                             pool, acc["id"], res.get("flood_wait"), "bot_start", op_id)
                     await _w._journal_write(
                         pool,
-                        "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) "
-                        "VALUES($1,$2,$3,'error',$4,$5)",
+                        "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id, outcome) "
+                        "VALUES($1,$2,$3,'error',$4,$5,$6)",
                         op_id, idx, _acc_key,
-                        (res.get("error") or "")[:200], int(acc["id"]),
+                        (_jm := (res.get("error") or "")[:200]), int(acc["id"]), _outcomes.classify_message(_jm),
                     )
                 if acc_ok:
                     await _w._journal_done(
