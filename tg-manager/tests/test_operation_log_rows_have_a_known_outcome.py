@@ -92,7 +92,7 @@ def test_known_unmapped_statuses_only_shrink():
 # вставки между файлами, и это не должно ронять тест. Число только убывает:
 # новая вставка обязана писать outcome сама, а исполнитель, начавший его
 # писать, уменьшает число здесь.
-WITHOUT_OUTCOME_TOTAL = 9
+WITHOUT_OUTCOME_TOTAL = 0
 
 
 def _without_outcome() -> dict[str, int]:
