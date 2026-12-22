@@ -1816,7 +1816,10 @@ async function spWiz(step, act) {
     w.seed = decodeURIComponent(ph) + (+pc ? ' — ' + Math.round(+pc / 100) : ' — ');
     w.pid = 0; _spCurrent = { _wiz: w }; act = '';
   }
-  const titles = ['Имя и бот', 'О бизнесе', 'Прайс', 'Доставка и оплата', 'Кто принимает заказы', 'Проверка'];
+  if (_spAccounts === null && step === 0 && act !== 'next') {
+    _spAccounts = (await api('/api/miniapp/sales/personas').catch(() => ({}))).accounts || [];
+  }
+  const titles = ['Имя, бот и аккаунт', 'О бизнесе', 'Прайс', 'Доставка и оплата', 'Кто принимает заказы', 'Проверка'];
   const val = id => ((document.getElementById(id) || {}).value || '').trim();
   if (act === 'next') {
     try {
@@ -1828,6 +1831,10 @@ async function spWiz(step, act) {
         w.pid = r.persona && r.persona.id;
         if (val('wzBot')) await api('/api/miniapp/sales/persona/' + w.pid + '/assign',
           { method: 'POST', body: JSON.stringify({ bot_id: parseInt(val('wzBot'), 10) }) });
+        // Аккаунт (services/account_sales): отвечает в личных, знакомых из контактов не трогает.
+        if (val('wzAcc')) await api('/api/miniapp/sales/persona/' + w.pid + '/assign',
+          { method: 'POST', body: JSON.stringify({ account_id: parseInt(val('wzAcc'), 10),
+            account_all_dms: true, account_skip_contacts: true, account_chats: [] }) });
       } else if (step === 1) {
         // Три источника, любой набор: описание, ссылка (своя или конкурента), файл.
         const base = '/api/miniapp/sales/persona/' + w.pid;
@@ -1904,13 +1911,19 @@ async function spWiz(step, act) {
   if (step === 0) {
     const bots = _spBots.map(b => '<option value="' + b.bot_id + '">@' + esc(b.username || b.bot_id) +
       '</option>').join('');
+    const accs = (_spAccounts || []).map(a => '<option value="' + esc(String(a.id)) + '">' + esc(a.label) +
+      '</option>').join('');
     h += '<div class="field"><label>Имя менеджера</label><input id="wzName" class="inp" placeholder="Ника"></div>' +
       '<div class="field"><label>Название бизнеса</label><input id="wzCompany" class="inp" placeholder="Кофейня «Зерно»"></div>' +
       '<div class="field"><label>Валюта цен</label><select id="wzCur"><option>UAH</option><option>USD</option>' +
       '<option>EUR</option><option>RUB</option><option>KZT</option></select></div>' +
       '<div class="field"><label>В каком боте отвечать</label><select id="wzBot">' +
       '<option value="">Выберу позже</option>' + bots + '</select></div>' +
-      (bots ? '' : hint('Ботов пока нет. Добавьте бота в разделе «Боты», а менеджера назначите потом.'));
+      (accs ? '<div class="field"><label>С какого аккаунта отвечать</label><select id="wzAcc">' +
+        '<option value="">Без аккаунта</option>' + accs + '</select><div class="field-note">Отвечает в ' +
+        'личных тем, кто написал первым. Чаты и контакты настроите во вкладке «Бизнес».</div></div>' : '') +
+      (bots || accs ? '' : hint('Ботов и аккаунтов пока нет. Добавьте их в разделах «Боты» или ' +
+        '«Аккаунты», а менеджера назначите потом.'));
   } else if (step === 1) {
     h += hint('Любой из трёх способов или все сразу. Найденные вопросы и ответы уйдут ' +
       'Куратору знаний на ваше одобрение.') +
