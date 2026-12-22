@@ -27,11 +27,13 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 import os
 import random
 import re
 from services import account_status as _acc_status
+from services import outcome_codes as _oc
 from services.ai_providers import normalize_models
 
 log = logging.getLogger(__name__)
@@ -703,6 +705,47 @@ async def _touch(pool, sid: int, speaker: int, last_seen_msg: int, sent: bool) -
 _LOG_TEXT_MAX = 500
 
 
+#: Записи хода, пока его играет `play_turn`; вне него — None, и `_log` пишет
+#: только свой журнал, как раньше.
+_TURN: contextvars.ContextVar[list | None] = contextvars.ContextVar(
+    "chat_warmup_turn", default=None)
+
+
+def _default_code(status: str, reason: str) -> str:
+    """Код хода без явной метки: удача — ok, сбой — по тексту ошибки Telegram."""
+    if status == "ok":
+        return _oc.OK
+    if status == "error":
+        return _oc.classify_message(reason)
+    return _oc.NOTHING_TO_SAY
+
+
+def turn_summary(entries: list[dict]) -> dict:
+    """Итог хода по его записям: удача, если хоть что-то ушло в чат; иначе
+    последний сбой; иначе последний пропуск. Статус — слово журнала операций
+    (ok / skip / error), код — из outcome_codes."""
+    if not entries:
+        return {"status": "skip", "code": _oc.NOTHING_TO_SAY, "reason": "",
+                "account_id": None, "kind": "turn"}
+    oks = [e for e in entries if e["status"] == "ok"]
+    errs = [e for e in entries if e["status"] == "error"]
+    pick = (oks or errs or entries)[-1]
+    status = {"ok": "ok", "error": "error"}.get(pick["status"], "skip")
+    return {"status": status, "code": pick["code"], "reason": pick["reason"],
+            "account_id": pick["account_id"], "kind": pick["kind"]}
+
+
+async def play_turn(pool, session: dict) -> dict:
+    """Сыграть один ход сессии и вернуть его итог (status, code, reason,
+    account_id, kind). Журнал сессии пишется как раньше."""
+    token = _TURN.set([])
+    try:
+        await _process_session(pool, session)
+        return turn_summary(_TURN.get() or [])
+    finally:
+        _TURN.reset(token)
+
+
 def _excerpt(sender, text) -> str:
     """«Кому отвечали» одной строкой: имя и начало сообщения."""
     # .strip() ДО подстановки: имя из одних пробелов давало в журнале
@@ -714,14 +757,23 @@ def _excerpt(sender, text) -> str:
 
 async def _log(pool, session: dict, status: str, reason: str = "", *,
                account_id: int | None = None, kind: str = "turn",
-               text: str = "", reply_to: str = "", actions: int = 1) -> None:
+               text: str = "", reply_to: str = "", actions: int = 1,
+               code: str | None = None) -> None:
     """Записать ход в журнал. Никогда не бросает: журнал не имеет права сорвать ход.
+
+    `code` — код итога хода из services/outcome_codes (S1). Ход, сыгранный через
+    `play_turn`, отдаёт его наверх: очередь операций пишет его в operation_log.
 
     Подряд идущие пропуски с одной причиной не плодят строки — у последней
     растёт `repeats` и обновляется `created_at`. Сессия, которая сутки не может
     войти в чат, иначе написала бы тысячи одинаковых строк, а владельцу нужно
     одно: что мешает прямо сейчас и давно ли.
     """
+    _turn = _TURN.get()
+    if _turn is not None:
+        _turn.append({"status": status, "reason": (reason or "")[:300],
+                      "account_id": int(account_id) if account_id else None,
+                      "kind": kind, "code": code or _default_code(status, reason)})
     try:
         sid = int(session["id"])
         owner_id = int(session["owner_id"])
@@ -1165,7 +1217,7 @@ async def _note_write_forbidden(pool, session: dict, account_id, exc) -> None:
         pool, session, "error",
         f"Чат не даёт этому аккаунту писать — выведен из разогрева "
         f"на {_NO_WRITE_HOURS} ч ({str(exc)[:120]})",
-        account_id=account_id, kind=_NO_WRITE_KIND)
+        account_id=account_id, kind=_NO_WRITE_KIND, code=_oc.WRITE_FORBIDDEN)
 
 
 async def _skip(pool, session: dict, reason: str, *, status: str = "skipped",
@@ -1473,7 +1525,8 @@ async def _process_session(pool, session: dict) -> None:
     account_ids = [int(a) for a in (session.get("account_ids") or [])]
     mode = valid_mode(session.get("mode"))
     if not account_ids:
-        await _skip(pool, session, "В сессии не выбрано ни одного аккаунта флота")
+        await _skip(pool, session, "В сессии не выбрано ни одного аккаунта флота",
+                    code=_oc.NO_SPEAKER)
         return
     # НАСТРОЙКИ ВЛАДЕЛЬЦА — ДО любого обращения к флоту: автостоп, часы работы,
     # лимиты на сутки. Ход, которому не время, не должен открывать сессию
@@ -1485,13 +1538,14 @@ async def _process_session(pool, session: dict) -> None:
         await pool.execute(
             "UPDATE chat_warmup_sessions SET status='stopped', updated_at=NOW() "
             "WHERE id=$1 AND status='active'", sid)
-        await _skip(pool, session, _stop)
+        await _skip(pool, session, _stop, code=_oc.SESSION_STOPPED)
         return
     if session.get("active_from") is not None and session.get("active_to") is not None:
         if not in_work_hours(session, _now, await _owner_tz(pool, owner_id)):
             await _skip(pool, session,
                         f"Вне часов работы ({int(session['active_from']):02d}:00–"
-                        f"{int(session['active_to']):02d}:00 по вашему поясу) — ждём")
+                        f"{int(session['active_to']):02d}:00 по вашему поясу) — ждём",
+                        code=_oc.NOT_DUE)
             return
     _daily = int(session.get("daily_limit") or 0)
     _per_acc = int(session.get("per_account_daily") or 0)
@@ -1501,14 +1555,14 @@ async def _process_session(pool, session: dict) -> None:
         if _daily and _total >= _daily:
             await _skip(pool, session,
                         f"Лимит на сутки исчерпан: {_total} из {_daily} реплик — "
-                        "продолжим, когда сутки сдвинутся")
+                        "продолжим, когда сутки сдвинутся", code=_oc.NOT_DUE)
             return
         if _per_acc:
             _capped = {a for a, n in _by_acc.items() if n >= _per_acc}
             if all(int(a) in _capped for a in account_ids):
                 await _skip(pool, session,
                             f"Каждый аккаунт сессии уже написал {_per_acc} реплик за сутки "
-                            "(лимит на аккаунт) — ждём")
+                            "(лимит на аккаунт) — ждём", code=_oc.NOT_DUE)
                 return
     # ГОТОВНОСТЬ ФЛОТА — ОДНИМ ЗАПРОСОМ, ДО ВЫБОРА ГОВОРЯЩЕГО. Бюджет попыток
     # короткий (_MAX_SPEAKER_TRIES), а флот у владельца бывает в полсотни
@@ -1546,7 +1600,7 @@ async def _process_session(pool, session: dict) -> None:
             if not _queue:
                 await _skip(pool, session,
                             f"Все персоны сессии сейчас спят по своему времени "
-                            f"({len(_sleeping)}) — ждём утра")
+                            f"({len(_sleeping)}) — ждём утра", code=_oc.NOT_DUE)
                 return
     if not _queue:
         # Причина у каждого своя, и действия у владельца разные: «перезалейте
@@ -1559,7 +1613,7 @@ async def _process_session(pool, session: dict) -> None:
                           for k, v in sorted(_groups.items(), key=lambda kv: -kv[1]))
         await _skip(pool, session,
                     f"Ни один из {len(account_ids)} аккаунтов сессии говорить "
-                    f"не может ({_list})")
+                    f"не может ({_list})", code=_oc.NO_SPEAKER)
         return
 
     # ПЕРЕБОР, А НЕ ОДИН ШАНС. Раньше ход брал РОВНО ОДИН аккаунт, и если тот
@@ -1607,7 +1661,7 @@ async def _process_session(pool, session: dict) -> None:
                     __import__("datetime").datetime.now(__import__("datetime").timezone.utc)):
                 await _skip(pool, session,
                             "Темп снижен: губернатор флота или ночь в регионе аккаунта",
-                            account_id=_cand)
+                            account_id=_cand, code=_oc.NOT_DUE)
                 return
 
         # Атомарный захват — одна сессия не коннектится диалогом И операцией/прогревом.
@@ -1631,7 +1685,8 @@ async def _process_session(pool, session: dict) -> None:
             _counts[w] = _counts.get(w, 0) + 1
         _detail = ", ".join(f"{k}: {v}" for k, v in sorted(_counts.items())) or "нет кандидатов"
         await _skip(pool, session,
-                    f"Ни один из {_tried} аккаунтов не может сделать ход ({_detail})")
+                    f"Ни один из {_tried} аккаунтов не может сделать ход ({_detail})",
+                    code=_oc.NO_SPEAKER)
         return
     op_worker = op_worker_mod
 
@@ -1655,7 +1710,7 @@ async def _process_session(pool, session: dict) -> None:
             await _skip(pool, session,
                         "Не удалось войти в чат: проверьте ссылку и доступ "
                         "(закрытый чат, бан аккаунта, неверный адрес)",
-                        status="error", account_id=speaker)
+                        status="error", account_id=speaker, code=_oc.CHAT_UNREACHABLE)
             return
         raw = await asyncio.wait_for(client.get_messages(entity, limit=CONTEXT_WINDOW), timeout=_TG_TIMEOUT)
         recent = [_msg_to_dict(m, own_tg) for m in reversed(list(raw))]  # старые → новые
@@ -1671,7 +1726,7 @@ async def _process_session(pool, session: dict) -> None:
         if not plan:
             await _skip(pool, session,
                         "Новых сообщений в чате нет — ждём участников",
-                        account_id=speaker)
+                        account_id=speaker, code=_oc.NOTHING_TO_SAY)
             return
 
         # К кому обратился человек. Ответ другого аккаунта на вопрос, заданный
@@ -1689,7 +1744,7 @@ async def _process_session(pool, session: dict) -> None:
                 await _set_addressed(pool, sid, _addr)
                 await _skip(pool, session,
                             f"Человек ответил аккаунту #{_addr} — ход отдан ему",
-                            account_id=speaker)
+                            account_id=speaker, code=_oc.NOT_DUE)
                 return
             _to_you = bool(_addr) and _addr == speaker
             if _prev:
@@ -1848,7 +1903,7 @@ async def _process_session(pool, session: dict) -> None:
         if _flood_s > 0:
             await _log(pool, session, "error",
                        f"Telegram попросил паузу: {max(1, _flood_s // 60)} мин",
-                       account_id=speaker)
+                       account_id=speaker, code=_oc.FLOOD_WAIT)
         elif _is_write_forbidden(e):
             await _note_write_forbidden(pool, session, speaker, e)
         else:
@@ -1897,7 +1952,7 @@ async def run(pool, bot=None) -> None:
                 if not _due(s, now):
                     continue
                 try:
-                    await _process_session(pool, s)
+                    await play_turn(pool, s)
                 except Exception as e:
                     log.debug("chat_warmup session %s error: %s", s.get("id"), e)
                 await asyncio.sleep(random.uniform(1.5, 4.0))  # разнос ходов между сессиями
