@@ -23,13 +23,21 @@ const output=fs.mkdtempSync(path.join(os.tmpdir(),'infragram-s6-'));
 execFileSync(process.env.PYTHON||'python3',['-c',
   'from services.miniapp_lazy import build_dir; import sys; build_dir("mini_app", sys.argv[1])',output]);
 
-// Экраны модулей 1 и 2 (S6): аккаунты и здоровье, операции.
+// Экраны модулей S6 в порядке оркестратора: 1) аккаунты и здоровье,
+// 2) операции, 3) прокси, 4) прогрев, 5) боты, 6) каналы, 7) главная и
+// командный центр.
 const SCREENS=[
   {key:'accounts', id:'s-accounts', open:()=>goTab('accounts')},
   {key:'health', id:'s-health', open:()=>openHealth()},
   {key:'ops', id:'s-ops', open:()=>openOps()},
   {key:'accdetail', id:'s-accdetail', needs:'account_id', open:id=>openAccount(id)},
   {key:'opdetail', id:'s-opdetail', needs:'op_id', open:id=>openOpDetail(id)},
+  {key:'proxies', id:'s-proxies', open:()=>openProxies()},
+  {key:'warmup', id:'s-warmup', open:()=>openWarmup()},
+  {key:'bots', id:'s-bots', open:()=>goTab('bots')},
+  {key:'channels', id:'s-channels', open:()=>openChannels()},
+  {key:'home', id:'s-home', open:()=>goTab('home')},
+  {key:'cmdcenter', id:'s-cmdcenter', open:()=>openCmdCenter()},
 ];
 const BAD=/\bundefined\b|\bNaN\b|\[object Object\]|\bnull\b|Infinity|Invalid Date/;
 
@@ -123,4 +131,4 @@ if(problems.length){
   console.log(problems.join('\n'));
   process.exit(1);
 }
-console.log('S6: экраны модулей 1–2 на пустой и заполненной базе — ок');
+console.log('S6: экраны модулей 1–7 на пустой и заполненной базе — ок');
