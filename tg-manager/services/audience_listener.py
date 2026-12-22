@@ -82,7 +82,15 @@ async def _on_incoming_message(pool, bot, owner_id: int, event,
     from services.logger import log_exc_swallow
 
     try:
-        if type(acc_id) is not int or not getattr(event, "is_private", False):
+        if type(acc_id) is not int:
+            return
+        if not getattr(event, "is_private", False):
+            # Группы: только менеджер продаж в выбранных чатах (services/
+            # account_sales сам проверит, выбран ли чат и обратились ли к
+            # аккаунту). Инбокс и сенсор намерений — по-прежнему только ЛС.
+            from services import account_sales
+
+            await account_sales.on_incoming(pool, bot, owner_id, acc_id, event)
             return
         text = getattr(event.message, "message", None)
         if not text:
@@ -109,6 +117,14 @@ async def _on_incoming_message(pool, bot, owner_id: int, event,
         # owner-scoped Inbox event may reach the CRM side-effect pipeline.
         if admitted is not True or not await _owns_private_inbox_listener(pool, owner_id, acc_id):
             return
+        # Менеджер продаж, назначенный этому аккаунту, отвечает клиенту
+        # (services/account_sales). Ответ — отдельной задачей, сбой — в лог.
+        try:
+            from services import account_sales
+
+            await account_sales.on_incoming(pool, bot, owner_id, acc_id, event)
+        except Exception:
+            log_exc_swallow(log, f"audience_listener: менеджер продаж owner={owner_id}")
         try:
             from services import lead_desk
 
@@ -125,6 +141,19 @@ async def _on_incoming_message(pool, bot, owner_id: int, event,
         await intent_sensor.scan_incoming(pool, bot, owner_id, peer, text)
     except Exception:
         log_exc_swallow(log, f"audience_listener: обработка входящего owner={owner_id} упала")
+
+
+async def _on_outgoing_message(pool, owner_id: int, event, acc_id: int) -> None:
+    """Сообщение ушло с аккаунта. Владелец ответил клиенту сам — менеджер
+    продаж замолкает в этом чате (services/account_sales.on_outgoing)."""
+    from services.logger import log_exc_swallow
+
+    try:
+        from services import account_sales
+
+        await account_sales.on_outgoing(pool, owner_id, acc_id, event)
+    except Exception:
+        log_exc_swallow(log, f"audience_listener: исходящее owner={owner_id}")
 
 
 async def _start_one(pool, bot, acc_id: int) -> bool:
@@ -166,6 +195,11 @@ async def _start_one(pool, bot, acc_id: int) -> bool:
                 lambda e, _p=pool, _b=bot, _o=owner_id, _a=acc_id: _on_incoming_message(
                     _p, _b, _o, e, _a),
                 events.NewMessage(incoming=True),
+            )
+            client.add_event_handler(
+                lambda e, _p=pool, _o=owner_id, _a=acc_id: _on_outgoing_message(
+                    _p, _o, e, _a),
+                events.NewMessage(outgoing=True),
             )
         except BaseException:
             try:

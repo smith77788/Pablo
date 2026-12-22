@@ -1,4 +1,5 @@
 """A failed local transport cannot authenticate a Telegram account verdict."""
+import importlib
 import ssl
 
 import pytest
@@ -46,7 +47,7 @@ async def test_local_transport_does_not_supply_provider_evidence(monkeypatch, ca
 ])
 async def test_typed_telegram_verdict_is_unchanged(monkeypatch, error_name, status):
     from services import account_manager as am
-    from telethon import errors
+    errors = importlib.import_module("telethon.errors")
     # CI substitutes exception classes for the optional Telethon import.
     # Neither this test nor the code under test relies on its constructor.
     error_type = getattr(errors, error_name)
