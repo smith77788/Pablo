@@ -35,7 +35,8 @@ qrcode[pil]>=7.4
 # (services/avatar_factory.py рисует аватары, services/media_uniquifier.py
 # уникализирует медиа рассылок), поэтому пин явный — иначе смена экстры в qrcode
 # тихо унесла бы обоих потребителей.
-Pillow>=10.0.0
+# CVE-2026-137940: require the first stable upstream release with the fix.
+Pillow>=13.1.0
 aiohttp-socks>=0.7.3
 # Brotli: страница и скрипты мини-аппа на четверть легче gzip на первом
 # открытии по мобильной сети (services/miniapp_brotli.py). Без пакета всё
