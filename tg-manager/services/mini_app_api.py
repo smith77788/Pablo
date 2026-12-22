@@ -75,6 +75,7 @@ from services import mini_app_protection
 from services import mini_app_growth
 from services import mini_app_parser
 from services import mini_app_workspace
+from services import mini_app_module_layout
 from services import mini_app_crm
 from services import mini_app_my_data
 from services import mini_app_widgets
@@ -3246,7 +3247,16 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             # can_read_body не участвует: при False живое тело есть, и слой
             # обязан его проверить (объект / int64 / NUL), а не пропустить.
             try:
-                raw = await request.read()  # aiohttp кэширует тело: ручка прочтёт его снова
+                resource = request.match_info.route.resource
+                if request.method == "PUT" and getattr(resource, "canonical", None) == mini_app_module_layout.PATH:
+                    # This route's smaller cap applies before parsing and buffering;
+                    # the handler reuses the same bytes, not the exhausted stream.
+                    try:
+                        raw = await mini_app_module_layout.read_bounded_body(request)
+                    except OverflowError:
+                        return _err("Раскладка слишком большая", 413)
+                else:
+                    raw = await request.read()  # aiohttp caches the body for the handler
             except web.HTTPRequestEntityTooLarge:
                 return _err("Размер запроса превышает допустимый предел", 413)
             if raw.strip():
@@ -12122,6 +12132,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     mini_app_growth.setup_routes(app, pool)
     mini_app_parser.setup_routes(app, pool)
     mini_app_workspace.setup_routes(app, pool)
+    mini_app_module_layout.setup_routes(app, pool, _get_uid)
     # Gift Transfer
     # Mass Inviter
     app.router.add_post("/api/miniapp/mass_invite", mass_inviter_submit)
