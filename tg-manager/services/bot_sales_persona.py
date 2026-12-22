@@ -1088,6 +1088,7 @@ _PERSONA_BOOL = {
     "scope_guard", "greeting_by_time", "followup_enabled", "require_age_confirm",
     "require_payment_proof", "repeat_enabled", "blind_price_enabled",
     "pact_autopropose_enabled", "client_profile_enabled",
+    "account_all_dms", "account_skip_contacts",
 }
 _PERSONA_INT = {"age", "humor_level", "max_tokens", "operator_chat_id",
                 "tz_offset", "min_order_total", "free_delivery_threshold",
@@ -1156,6 +1157,12 @@ async def update_persona(pool, persona_id: int, owner_id: int, **fields) -> dict
             args.append(int(v)); sets.append(f"{k}=${len(args)}")
         elif k == "temperature":
             args.append(round(float(v), 2)); sets.append(f"temperature=${len(args)}")
+        elif k == "account_chats":
+            # Выбранные чаты аккаунта: @имя, ссылка t.me или ID — приводим к
+            # одной форме, мусор отбиваем понятной ошибкой (services/account_sales).
+            from services import account_sales
+            args.append(json.dumps(account_sales.parse_chat_refs(v)))
+            sets.append(f"account_chats=${len(args)}::jsonb")
         elif k in _PERSONA_JSON:
             args.append(json.dumps(v)); sets.append(f"{k}=${len(args)}::jsonb")
         elif k == "payment_provider_token":
@@ -1198,7 +1205,117 @@ async def unassign_from_bot(pool, persona_id: int, owner_id: int) -> bool:
     return res.endswith("1")
 
 
+# ── Назначение подключённому аккаунту (services/account_sales) ────────────────
+async def get_persona_for_account(pool, account_id: int) -> dict | None:
+    r = await pool.fetchrow(
+        "SELECT * FROM bot_sales_personas WHERE account_id=$1 AND is_active=TRUE LIMIT 1",
+        int(account_id))
+    return _persona_out(r)
+
+
+async def _account_listener_needed(con, owner_id: int, account_id: int,
+                                   persona_id: int) -> bool:
+    """Нужен ли аккаунту постоянный приём сообщений кому-то, кроме этой персоны:
+    виртуальному менеджеру CRM (services/lead_desk) или другой персоне."""
+    return bool(await con.fetchval(
+        "SELECT EXISTS (SELECT 1 FROM virtual_managers WHERE owner_id=$1 "
+        "  AND account_id=$2 AND enabled) "
+        "OR EXISTS (SELECT 1 FROM bot_sales_personas WHERE owner_id=$1 "
+        "  AND account_id=$2 AND id<>$3)",
+        int(owner_id), int(account_id), int(persona_id)))
+
+
+async def _release_account_listener(con, owner_id: int, account_id: int,
+                                    persona_id: int, we_set_it: bool) -> None:
+    """Вернуть приём сообщений аккаунта как было до назначения: выключаем, только
+    если включали мы и он больше никому не нужен. Иначе аккаунт так и остался
+    бы арендованным слушателем и выпал из обычных операций."""
+    if we_set_it and not await _account_listener_needed(con, owner_id, account_id,
+                                                         persona_id):
+        await con.execute(
+            "UPDATE tg_accounts SET listener_enabled=FALSE WHERE id=$1 AND owner_id=$2",
+            int(account_id), int(owner_id))
+
+
+async def assign_to_account(pool, persona_id: int, owner_id: int, account_id: int,
+                            **scope) -> dict | None:
+    """Назначить персону СВОЕМУ живому аккаунту. Чужой, выключенный или без
+    сессии — None.
+
+    Инвариант как у бота: один активный менеджер на аккаунт — прочих персон с
+    этого аккаунта снимаем. Аккаунту включаем постоянный приём сообщений
+    (services/audience_listener подключит его в течение минуты); включили мы —
+    отмечаем, чтобы при снятии вернуть как было. `scope` — account_all_dms,
+    account_skip_contacts, account_chats (как в update_persona)."""
+    async with pool.acquire() as con:
+        async with con.transaction():
+            acc = await con.fetchrow(
+                "SELECT id, listener_enabled FROM tg_accounts WHERE id=$1 AND owner_id=$2 "
+                "AND is_active AND session_str IS NOT NULL "
+                "AND btrim(session_str, CHR(9)||CHR(10)||CHR(13)||' ') <> '' "
+                "AND COALESCE(acc_status, 'active')='active' FOR UPDATE",
+                int(account_id), int(owner_id))
+            cur = await con.fetchrow(
+                "SELECT id, account_id, account_listener_set FROM bot_sales_personas "
+                "WHERE id=$1 AND owner_id=$2 FOR UPDATE", int(persona_id), int(owner_id))
+            if not acc or not cur:
+                return None
+            prev_acc = cur["account_id"]
+            if prev_acc is not None and int(prev_acc) != int(account_id):
+                # Персону переносят на другой аккаунт: прежний — как было.
+                await con.execute(
+                    "UPDATE bot_sales_personas SET account_id=NULL WHERE id=$1",
+                    int(persona_id))
+                await _release_account_listener(con, owner_id, int(prev_acc),
+                                                 persona_id, bool(cur["account_listener_set"]))
+            # Прежняя персона этого аккаунта уступает место; её отметку
+            # «включили мы» наследует новая — иначе приём не выключится никогда.
+            # RETURNING отдал бы уже новое значение (FALSE) — читаем до записи.
+            inherited = await con.fetchval(
+                "SELECT bool_or(account_listener_set) FROM bot_sales_personas "
+                "WHERE account_id=$1 AND owner_id=$2 AND id<>$3",
+                int(account_id), int(owner_id), int(persona_id))
+            await con.execute(
+                "UPDATE bot_sales_personas SET account_id=NULL, account_listener_set=FALSE, "
+                "updated_at=now() WHERE account_id=$1 AND owner_id=$2 AND id<>$3",
+                int(account_id), int(owner_id), int(persona_id))
+            same = prev_acc is not None and int(prev_acc) == int(account_id)
+            we_set = (bool(cur["account_listener_set"]) if same else False) or bool(inherited)
+            if not acc["listener_enabled"]:
+                await con.execute(
+                    "UPDATE tg_accounts SET listener_enabled=TRUE WHERE id=$1 AND owner_id=$2",
+                    int(account_id), int(owner_id))
+                we_set = True
+            r = await con.fetchrow(
+                "UPDATE bot_sales_personas SET account_id=$3, account_listener_set=$4, "
+                "is_active=TRUE, updated_at=now() WHERE id=$1 AND owner_id=$2 RETURNING *",
+                int(persona_id), int(owner_id), int(account_id), we_set)
+    if r and scope:
+        return await update_persona(pool, persona_id, owner_id, **scope)
+    return _persona_out(r)
+
+
+async def unassign_from_account(pool, persona_id: int, owner_id: int) -> bool:
+    async with pool.acquire() as con:
+        async with con.transaction():
+            cur = await con.fetchrow(
+                "SELECT account_id, account_listener_set FROM bot_sales_personas "
+                "WHERE id=$1 AND owner_id=$2 FOR UPDATE", int(persona_id), int(owner_id))
+            if not cur:
+                return False
+            if cur["account_id"] is None:
+                return True
+            await con.execute(
+                "UPDATE bot_sales_personas SET account_id=NULL, account_listener_set=FALSE, "
+                "updated_at=now() WHERE id=$1 AND owner_id=$2", int(persona_id), int(owner_id))
+            await _release_account_listener(con, owner_id, int(cur["account_id"]),
+                                            persona_id, bool(cur["account_listener_set"]))
+    return True
+
+
 async def delete_persona(pool, persona_id: int, owner_id: int) -> bool:
+    # Сначала снять с аккаунта: так приём сообщений вернётся как было.
+    await unassign_from_account(pool, persona_id, owner_id)
     res = await pool.execute(
         "DELETE FROM bot_sales_personas WHERE id=$1 AND owner_id=$2",
         persona_id, owner_id)
@@ -1779,14 +1896,20 @@ async def _apply_model_order(pool, persona: dict, owner_id: int, bot_id: int,
 
 
 async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
-                          text: str, *, username: str = "", name: str = "") -> dict | None:
+                          text: str, *, username: str = "", name: str = "",
+                          persona: dict | None = None) -> dict | None:
     """Полный ход: клиент написал боту → ответ менеджера + побочные действия.
 
     Возвращает None, если у бота нет активной персоны (тогда работает обычный
     авто-ответ). Иначе {reply, handoff, operator, order_id, channels}.
     Все ветки безопасны (fail-open): при сбое отдаём fallback, не роняем поллер.
+
+    `persona` передаёт менеджер на подключённом аккаунте (services/account_sales):
+    там персона ищется по аккаунту, а `bot_id` — ключ его диалогов и заказов
+    (-account_id), под которым бота нет.
     """
-    persona = await get_persona_for_bot(pool, bot_id)
+    if persona is None:
+        persona = await get_persona_for_bot(pool, bot_id)
     if not persona or not persona.get("is_active"):
         return None
     text = (text or "").strip()
