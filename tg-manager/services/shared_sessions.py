@@ -49,6 +49,8 @@ import time
 import weakref
 from typing import Any, Awaitable, Callable
 
+from services.bg_tasks import spawn
+
 log = logging.getLogger(__name__)
 
 
@@ -454,12 +456,12 @@ def _schedule_idle_close(entry: _Entry) -> None:
         entry.idle_handle = None
         if entry.refs > 0:
             return
-        asyncio.ensure_future(_close_entry(entry, "idle"))
+        spawn(_close_entry(entry, "idle"), name="shared_session_idle_close")
 
     try:
         entry.idle_handle = entry.loop.call_later(idle_close_s(), _fire)
     except Exception:
-        asyncio.ensure_future(_close_entry(entry, "idle"))
+        spawn(_close_entry(entry, "idle"), name="shared_session_idle_close")
 
 
 async def _close_entry(entry: _Entry, reason: str) -> None:

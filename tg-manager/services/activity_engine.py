@@ -191,6 +191,13 @@ async def get_own_resources(
     return resources
 
 
+# Какие действия оживления видны другим людям и рискованны для аккаунта, и как
+# они называются в суточном бюджете (account_budget._COUNTED_ACTIONS). Чтение,
+# отметка о прочтении, просмотр профиля, пересылка в «Избранное» и голос в
+# опросе не считаются: «view» в бюджете — это накрутка просмотров, а не чтение.
+_BUDGET_ACTION = {"send_reaction": "reaction", "send_comment": "post"}
+
+
 async def _act_read(client, ref: str) -> bool:
     try:
         entity = await asyncio.wait_for(client.get_entity(ref), timeout=_TG_TIMEOUT)
@@ -503,6 +510,14 @@ async def run_resource_activity_session(pool: asyncpg.Pool, session: dict) -> di
                     )
                 except Exception as e:
                     log_exc_swallow(log, "run_resource_activity_session: update operation")
+
+                # Действие в суточный бюджет аккаунта (аудит 22.12.2026): оживление
+                # шло мимо operation_audit, и filter_within_budget его не видел.
+                budget_action = _BUDGET_ACTION.get(action)
+                if success and budget_action:
+                    from services import account_budget
+                    await account_budget.record_actions(
+                        pool, int(owner_id), int(acc_id), budget_action)
 
                 try:
                     from services import infra_memory
