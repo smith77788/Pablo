@@ -10,6 +10,8 @@ import asyncio
 import asyncpg
 import random
 
+from services import outcome_codes as _outcomes
+
 
 async def _exec_deploy_network(
     pool: asyncpg.Pool, bot: _w.Bot, op_id: int, owner_id: int, params: dict, *, claimed_at=None
@@ -103,8 +105,8 @@ async def _exec_deploy_network(
         if confirmed:
             async def record_start(conn):
                 return await conn.fetchval(
-                    """INSERT INTO operation_log(op_id,step_num,target,status,message)
-                       SELECT $1,0,'deploy_start','info','Начато развёртывание подтверждённого плана'
+                    """INSERT INTO operation_log(op_id,step_num,target,status,message,outcome)
+                       SELECT $1,0,'deploy_start','info','Начато развёртывание подтверждённого плана',NULL
                        WHERE NOT EXISTS (SELECT 1 FROM operation_log WHERE op_id=$1 AND target='deploy_start')
                        RETURNING id""", op_id)
             if claimed_at is None:
@@ -1006,8 +1008,8 @@ async def _exec_promote_all_admins(
                 _txt = _why_ru.get(_why, "не удалось выдать права")
                 _reasons[_txt] = _reasons.get(_txt, 0) + 1
                 await _w._journal_write(
-                    pool, "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                    "VALUES($1,$2,$3,'error',$4)", op_id, idx + 1, _target, _txt)
+                    pool, "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                    "VALUES($1,$2,$3,'error',$4,$5)", op_id, idx + 1, _target, _txt, _outcomes.classify_message(_txt))
                 # Дальше этот отказ повторится у всех остальных — не жжём
                 # запросы промоутера, а честно говорим, сколько не дошло.
                 if _why in ("no_add_admins", "rights_forbidden", "admins_too_much", "flood"):

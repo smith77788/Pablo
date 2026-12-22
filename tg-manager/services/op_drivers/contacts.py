@@ -9,6 +9,8 @@ from __future__ import annotations
 import asyncio
 import asyncpg
 
+from services import outcome_codes as _outcomes
+
 
 async def _exec_bulk_seo_apply(
     pool: asyncpg.Pool, bot: _w.Bot, op_id: int, owner_id: int, params: dict
@@ -49,9 +51,9 @@ async def _exec_bulk_seo_apply(
         else:
             fail_count += 1
             await _w._journal_write(pool,
-                "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                "VALUES($1,$2,$3,'error',$4)",
-                op_id, idx, f"ch#{chan_id}", (res.get("error") or "не удалось")[:200])
+                "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                "VALUES($1,$2,$3,'error',$4,$5)",
+                op_id, idx, f"ch#{chan_id}", (_jm := (res.get("error") or "не удалось")[:200]), _outcomes.classify_message(_jm))
         await _w._safe_execute(pool,
             "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
         if idx < total:
