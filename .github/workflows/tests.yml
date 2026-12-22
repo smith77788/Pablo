@@ -257,7 +257,14 @@ jobs:
       - name: Уязвимости зависимостей (pip-audit)
         run: |
           pip install pip-audit
-          pip-audit -r requirements.txt --progress-spinner off
+          # GHSA-rr9w-vmjp-9cg9 (CVE-2026-137940), Pillow 13.0.0: переполнение
+          # INT32_MIN / -1 в ImageMath. Исправленной версии на 22.12.2026 нет
+          # (13.0.0 — последняя). ImageMath в коде не используется (PIL берут
+          # только services/avatar_factory.py и services/media_uniquifier.py:
+          # Image, ImageDraw, ImageFont, ImageEnhance), а уязвимость достижима
+          # только через ImageMath. Снять, как только выйдет Pillow с исправлением.
+          pip-audit -r requirements.txt --progress-spinner off \
+            --ignore-vuln GHSA-rr9w-vmjp-9cg9
 
       # SAST: только высокая важность и высокая уверенность (-lll -iii), чтобы
       # шаг падал на настоящем, а не на 1000 низких предупреждений. B413 снят:

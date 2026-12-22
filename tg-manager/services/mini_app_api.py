@@ -4253,7 +4253,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                FROM platform_users
                WHERE user_id > 0
                ORDER BY COALESCE(registered_at, first_seen, last_seen) DESC NULLS LAST
-               LIMIT 200""", uid)
+               LIMIT 200""")
         total = await _safe_count(pool, "SELECT COUNT(*) FROM platform_users WHERE user_id > 0")
         today = await _safe_count(pool,
             "SELECT COUNT(*) FROM platform_users WHERE COALESCE(registered_at, first_seen, last_seen) >= CURRENT_DATE")
@@ -4274,7 +4274,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                FROM platform_users
                WHERE user_id > 0
                ORDER BY COALESCE(registered_at, first_seen, last_seen) DESC NULLS LAST
-               LIMIT 50000""", uid)
+               LIMIT 50000""")
         data = [[r.get("user_id"), r.get("username"), r.get("first_name"),
                  r.get("plan"), r.get("joined_at"), r.get("last_seen")] for r in (rows or [])]
         return _csv_resp("platform_users.csv",
@@ -5641,7 +5641,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             rows = await _safe_fetch(pool,
                 "SELECT channel_id, username, title FROM managed_channels "
                 "WHERE owner_id=$1 AND acc_id=$2 "
-                "ORDER BY member_count DESC NULLS LAST, channel_id DESC LIMIT 8",
+                "ORDER BY members_count DESC NULLS LAST, channel_id DESC LIMIT 8",
                 uid, int(acc_id))
         elif kind == "group_announce":
             # Тот же набор и та же таксономия типов, что в groups_announce.
@@ -5656,7 +5656,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 "SELECT channel_id, username, title FROM managed_channels "
                 "WHERE owner_id=$1 AND acc_id=$2 "
                 "AND type IN ('megagroup','supergroup','group','chat') "
-                "ORDER BY member_count DESC NULLS LAST, channel_id DESC LIMIT 8",
+                "ORDER BY members_count DESC NULLS LAST, channel_id DESC LIMIT 8",
                 uid, int(acc_id))
         elif kind == "join_all":
             # Тот же отбор, что invite_join_all, и тот же его потолок: без него
