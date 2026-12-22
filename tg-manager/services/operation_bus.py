@@ -438,7 +438,7 @@ OP_REGISTRY: dict[str, dict] = {
         "icon": "🎁",
         "timeout_sec": 2 * 3600,
     },
-    # Прогрев в чатах (S1, services/op_drivers/chat_warmup.py): один ход сессии.
+    # Прогрев в чатах (S1, services/chat_warmup_turn.py): один ход сессии.
     # Ставит диспетчер прогрева; повтора нет — следующий ход поставит он же.
     "chat_warmup": {
         "description": "Прогрев в чате: ход",

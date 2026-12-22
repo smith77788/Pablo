@@ -19,7 +19,7 @@ import pytest
 from services import chat_warmup as cw
 from services import operation_bus, operation_health, op_worker
 from services import outcome_codes as oc
-from services.op_drivers import chat_warmup as drv
+from services import chat_warmup_turn as drv
 
 
 class _Pool:

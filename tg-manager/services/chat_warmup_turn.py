@@ -46,9 +46,15 @@ async def exec_chat_warmup(pool, bot, op_id: int, owner_id: int, params: dict) -
         session = dict(row)
         target = str(session.get("chat_ref") or f"сессия #{sid}")
         turn = await _cw.play_turn(pool, session)
-    await pool.execute(
+    # Громкий писатель журнала: сбой записи виден в логе и на графике. Слово
+    # статуса — из словаря читателей (ok / skip / error).
+    from services import op_worker
+    await op_worker._journal_write(
+        pool,
         "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id, outcome) "
-        "VALUES($1, 1, $2, $3, $4, $5, $6)",
+        "VALUES($1, 1, $2, CASE $3::text WHEN 'ok' THEN 'ok' WHEN 'error' THEN 'error' "
+        "ELSE 'skip' END, $4, $5, $6)",
         int(op_id), target, turn["status"], (turn.get("reason") or turn.get("kind") or "")[:500],
-        turn.get("account_id"), turn["code"])
+        turn.get("account_id"), turn["code"],
+        log_ctx=f"[chat_warmup op={op_id}]", where="chat_warmup")
     return turn_result(turn, target)

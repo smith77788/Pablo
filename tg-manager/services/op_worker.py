@@ -6817,7 +6817,7 @@ async def _dispatch_farm_tend(pool, bot, op_id, owner_id, params) -> dict:
 
 async def _dispatch_chat_warmup(pool, bot, op_id, owner_id, params) -> dict:
     """Ход прогрева в чатах (S1): одна операция — один ход сессии."""
-    from services.op_drivers.chat_warmup import exec_chat_warmup
+    from services.chat_warmup_turn import exec_chat_warmup
 
     return await exec_chat_warmup(pool, bot, op_id, owner_id, params)
 
