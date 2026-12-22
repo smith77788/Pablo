@@ -24,13 +24,13 @@ import inspect
 import re
 
 import pytest
-
 from services import entity_analyzer as ea
+from services import flood_engine, resource_selector
 from services import global_search_engine as gse
 from services import op_worker as opw
 from services import parser as parser_mod
-from services import flood_engine
-from services import resource_selector
+
+from tests.worker_source import worker_source
 
 
 class _Arbiter:
@@ -136,7 +136,7 @@ def test_global_search_does_not_claim_twice(monkeypatch, arbiter):
 def test_the_only_caller_holding_a_lease_says_so():
     """Храповик: исполнитель `find_contact` захватывает флот до вызова поиска,
     поэтому обязан передавать already_claimed — иначе откажет сам себе."""
-    src = inspect.getsource(opw)
+    src = worker_source()  # ядро и драйверы (R7)
     calls = [m for m in re.finditer(r"gse\.search_public\((?:[^()]|\([^()]*\))*\)", src)]
     assert calls, "вызов поиска из исполнителя пропал — проверьте храповик"
     for m in calls:
