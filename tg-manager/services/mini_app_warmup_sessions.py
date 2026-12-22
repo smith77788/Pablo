@@ -26,7 +26,9 @@ _LIST_SQL = """SELECT id, name, cardinality(account_ids) AS accounts, cardinalit
                       last_run_at, created_at
                  FROM warmup_sessions
                 WHERE owner_id=$1 AND status IN ('active','paused')
-                ORDER BY created_at DESC, id DESC LIMIT 50"""
+                ORDER BY created_at DESC, id DESC LIMIT 51"""
+LIST_CAP = 50
+LOG_CAP = 20
 
 
 def _iso(v):
@@ -62,7 +64,8 @@ def setup_routes(app: web.Application, pool) -> None:
         except Exception:  # noqa: BLE001 — граница маршрута
             log.exception("warmup_sessions list uid=%s", uid)
             return _err("Не удалось загрузить сессии прогрева", 503)
-        return _json_resp({"sessions": [_session(r) for r in rows]})
+        return _json_resp({"sessions": [_session(r) for r in rows[:LIST_CAP]],
+                           "has_more": len(rows) > LIST_CAP})
 
     async def session_detail(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -76,7 +79,7 @@ def setup_routes(app: web.Application, pool) -> None:
             async with pool.acquire() as conn:
                 row = await conn.fetchrow(
                     _LIST_SQL.replace("status IN ('active','paused')", "id=$2")
-                    .replace("LIMIT 50", "LIMIT 1"), uid, sid)
+                    .replace("LIMIT 51", "LIMIT 1"), uid, sid)
                 if not row:
                     return _err("Сессия не найдена", 404)
                 logs = await conn.fetch(
@@ -85,15 +88,15 @@ def setup_routes(app: web.Application, pool) -> None:
                          FROM warmup_session_log l
                          LEFT JOIN tg_accounts a ON a.id=l.account_id AND a.owner_id=$2
                         WHERE l.session_id=$1
-                        ORDER BY l.performed_at DESC LIMIT 20""", sid, uid)
+                        ORDER BY l.performed_at DESC LIMIT 21""", sid, uid)
         except Exception:  # noqa: BLE001 — граница маршрута
             log.exception("warmup_sessions detail uid=%s sid=%s", uid, sid)
             return _err("Не удалось загрузить сессию", 503)
-        return _json_resp({"session": _session(row), "log": [
+        return _json_resp({"session": _session(row), "truncated": len(logs) > LOG_CAP, "log": [
             {"account_id": l["account_id"], "account_name": l["account_name"],
              "action": account_warmer.action_label(l["action_type"]) if l["action_type"] else "",
              "target": (l["target"] or "")[:80], "success": bool(l["success"]),
-             "performed_at": _iso(l["performed_at"])} for l in logs]})
+             "performed_at": _iso(l["performed_at"])} for l in logs[:LOG_CAP]]})
 
     async def session_status(request: web.Request) -> web.Response:
         uid = _get_uid(request)

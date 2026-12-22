@@ -7,6 +7,7 @@ DELETE /api/miniapp/auto_funnel/{funnel_id}
 DELETE /api/miniapp/auto_funnel/{funnel_id}/step/{step_id}
 DELETE /api/miniapp/auto_reply/{reply_id}
 DELETE /api/miniapp/bot/{bot_id}
+DELETE /api/miniapp/bot/{bot_id}/automation/{rule_id}
 DELETE /api/miniapp/bot/{bot_id}/avatar
 DELETE /api/miniapp/bot/{bot_id}/multigeo/{lang}
 DELETE /api/miniapp/bot/{bot_id}/webhook
@@ -34,6 +35,7 @@ DELETE /api/miniapp/experiment/{exp_id}
 DELETE /api/miniapp/farm/profiles/{pid}
 DELETE /api/miniapp/flows/{fid}
 DELETE /api/miniapp/funnel/step/{step_id}
+DELETE /api/miniapp/funnel/{funnel_id}
 DELETE /api/miniapp/ghost/{profile_id}
 DELETE /api/miniapp/keyword_watcher/{watcher_id}
 DELETE /api/miniapp/leads/templates/{tpl_id}
@@ -69,6 +71,7 @@ DELETE /api/miniapp/uch/smart-tags/rules/{rule_id}
 DELETE /api/miniapp/va/channel/{cid}/media/{mid}
 DELETE /api/miniapp/va/references/{rid}
 DELETE /api/miniapp/views/{view_id}
+DELETE /api/miniapp/warmup/sessions/{sid}
 DELETE /api/miniapp/warmup/{plan_id}
 DELETE /api/miniapp/webhooks/{wh_id}
 DELETE /api/miniapp/workflow/{wf_id}
@@ -142,6 +145,7 @@ GET /api/miniapp/badges
 GET /api/miniapp/bot/{bot_id}
 GET /api/miniapp/bot/{bot_id}/audience
 GET /api/miniapp/bot/{bot_id}/auto_replies
+GET /api/miniapp/bot/{bot_id}/automation
 GET /api/miniapp/bot/{bot_id}/avatar
 GET /api/miniapp/bot/{bot_id}/commands
 GET /api/miniapp/bot/{bot_id}/deeplinks
@@ -156,6 +160,7 @@ GET /api/miniapp/bot/{bot_id}/settings
 GET /api/miniapp/bot/{bot_id}/stats
 GET /api/miniapp/bot/{bot_id}/subscribers
 GET /api/miniapp/bot/{bot_id}/webhook
+GET /api/miniapp/bot/{bot_id}/words
 GET /api/miniapp/bot_factory
 GET /api/miniapp/bots
 GET /api/miniapp/bots/discovered
@@ -238,6 +243,7 @@ GET /api/miniapp/content_mesh/{mesh_id}/targets
 GET /api/miniapp/content_meshes
 GET /api/miniapp/crm/board
 GET /api/miniapp/crm/contacts
+GET /api/miniapp/crm/deal/{deal_id}/activity
 GET /api/miniapp/crm/deals
 GET /api/miniapp/crm/funnel_analytics
 GET /api/miniapp/crm/inbound_notifications
@@ -561,6 +567,8 @@ GET /api/miniapp/vlayer/overview
 GET /api/miniapp/vlayer/rules
 GET /api/miniapp/vlayer/segment/{value}
 GET /api/miniapp/warmup
+GET /api/miniapp/warmup/sessions
+GET /api/miniapp/warmup/sessions/{sid}
 GET /api/miniapp/warmup/{plan_id}/log
 GET /api/miniapp/webhooks/{wh_id}/deliveries
 GET /api/miniapp/widgets
@@ -652,6 +660,7 @@ HEAD /api/miniapp/badges
 HEAD /api/miniapp/bot/{bot_id}
 HEAD /api/miniapp/bot/{bot_id}/audience
 HEAD /api/miniapp/bot/{bot_id}/auto_replies
+HEAD /api/miniapp/bot/{bot_id}/automation
 HEAD /api/miniapp/bot/{bot_id}/commands
 HEAD /api/miniapp/bot/{bot_id}/deeplinks
 HEAD /api/miniapp/bot/{bot_id}/engagement
@@ -665,6 +674,7 @@ HEAD /api/miniapp/bot/{bot_id}/settings
 HEAD /api/miniapp/bot/{bot_id}/stats
 HEAD /api/miniapp/bot/{bot_id}/subscribers
 HEAD /api/miniapp/bot/{bot_id}/webhook
+HEAD /api/miniapp/bot/{bot_id}/words
 HEAD /api/miniapp/bot_factory
 HEAD /api/miniapp/bots
 HEAD /api/miniapp/bots/discovered
@@ -747,6 +757,7 @@ HEAD /api/miniapp/content_mesh/{mesh_id}/targets
 HEAD /api/miniapp/content_meshes
 HEAD /api/miniapp/crm/board
 HEAD /api/miniapp/crm/contacts
+HEAD /api/miniapp/crm/deal/{deal_id}/activity
 HEAD /api/miniapp/crm/deals
 HEAD /api/miniapp/crm/funnel_analytics
 HEAD /api/miniapp/crm/sales_insights
@@ -1067,6 +1078,8 @@ HEAD /api/miniapp/vlayer/overview
 HEAD /api/miniapp/vlayer/rules
 HEAD /api/miniapp/vlayer/segment/{value}
 HEAD /api/miniapp/warmup
+HEAD /api/miniapp/warmup/sessions
+HEAD /api/miniapp/warmup/sessions/{sid}
 HEAD /api/miniapp/warmup/{plan_id}/log
 HEAD /api/miniapp/webhooks/{wh_id}/deliveries
 HEAD /api/miniapp/widgets
@@ -1124,6 +1137,7 @@ POST /api/miniapp/account/{acc_id}/meta
 POST /api/miniapp/account/{acc_id}/note
 POST /api/miniapp/account/{acc_id}/post_story
 POST /api/miniapp/account/{acc_id}/profile
+POST /api/miniapp/account/{acc_id}/project
 POST /api/miniapp/account/{acc_id}/proxy
 POST /api/miniapp/account/{acc_id}/public_channel_capacity
 POST /api/miniapp/account/{acc_id}/security/{action}
@@ -1170,8 +1184,11 @@ POST /api/miniapp/autoreg
 POST /api/miniapp/boost
 POST /api/miniapp/bot/add
 POST /api/miniapp/bot/{bot_id}/auto_reply
+POST /api/miniapp/bot/{bot_id}/automation
+POST /api/miniapp/bot/{bot_id}/automation/{rule_id}/active
 POST /api/miniapp/bot/{bot_id}/avatar
 POST /api/miniapp/bot/{bot_id}/deeplink
+POST /api/miniapp/bot/{bot_id}/engagement/autotag
 POST /api/miniapp/bot/{bot_id}/funnel
 POST /api/miniapp/bot/{bot_id}/loadtest
 POST /api/miniapp/bot/{bot_id}/multigeo
@@ -1313,6 +1330,7 @@ POST /api/miniapp/content_mesh
 POST /api/miniapp/content_mesh/{mesh_id}/target
 POST /api/miniapp/crm/contact
 POST /api/miniapp/crm/deal
+POST /api/miniapp/crm/deal/{deal_id}/note
 POST /api/miniapp/crm/inbound_notifications
 POST /api/miniapp/crm_connections
 POST /api/miniapp/crm_connections/{wh_id}
@@ -1357,6 +1375,7 @@ POST /api/miniapp/flow_runs/{rid}/cancel
 POST /api/miniapp/flows
 POST /api/miniapp/flows/{fid}/active
 POST /api/miniapp/flows/{fid}/run
+POST /api/miniapp/funnel/step/{step_id}/move
 POST /api/miniapp/funnel/{funnel_id}/copy
 POST /api/miniapp/funnel/{funnel_id}/step
 POST /api/miniapp/ghost
@@ -1702,6 +1721,7 @@ POST /api/miniapp/vlayer/rules
 POST /api/miniapp/vlayer/rules/reset
 POST /api/miniapp/warmup
 POST /api/miniapp/warmup/bulk_start
+POST /api/miniapp/warmup/sessions/{sid}/status
 POST /api/miniapp/warmup/{plan_id}/cancel
 POST /api/miniapp/warmup/{plan_id}/pause
 POST /api/miniapp/warmup/{plan_id}/resume

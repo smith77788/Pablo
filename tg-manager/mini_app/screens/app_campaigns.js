@@ -1679,6 +1679,7 @@ async function wuSessions(kind, id) {
       if (el) el.innerHTML = (d.log || []).map(l => '<div class="li-sub">' + (l.success ? '✅ ' : '❌ ') +
         esc(l.action) + (l.target ? ' → ' + esc(l.target) : '') + (l.account_name ? ' · ' + esc(l.account_name) : '') + '</div>').join('')
         || '<div class="li-sub">Действий ещё не было</div>';
+      if (el && d.truncated) el.insertAdjacentHTML('beforeend', '<div class="li-sub">Показаны последние 20 действий</div>');
       return;
     }
     if (kind === 'delete' && !await askConfirm('Удалить сессию прогрева #' + Number(id) + '? Журнал её действий тоже удалится.')) return;
@@ -1697,7 +1698,7 @@ async function wuSessions(kind, id) {
       '<button type="button" class="btn btn-s" style="min-height:40px" onclick="wuSessions(\'' + (s.status === 'active' ? 'paused' : 'active') + '\',' + s.id + ')">' +
       (s.status === 'active' ? 'Пауза' : 'Вернуть в работу') + '</button>' +
       '<button type="button" class="btn btn-s" style="min-height:40px" onclick="wuSessions(\'delete\',' + s.id + ')">Удалить</button>' +
-      '</div></div></div>').join('');
+      '</div></div></div>').join('') + (d.has_more ? '<div class="li-sub">Показаны 50 последних сессий</div>' : '');
   } catch (e) {
     if (here()) toast('⚠️ ' + errRu(e, 'Не удалось загрузить сессии прогрева'));
   } finally {

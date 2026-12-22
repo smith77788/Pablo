@@ -581,15 +581,16 @@ def setup_routes(app: web.Application, pool) -> None:
                     return _err("Не найдено", 404)
                 rows = await conn.fetch(
                     "SELECT id, note, created_at FROM crm_activity "
-                    "WHERE deal_id=$1 AND owner_id=$2 ORDER BY created_at DESC, id DESC LIMIT 50",
+                    "WHERE deal_id=$1 AND owner_id=$2 ORDER BY created_at DESC, id DESC LIMIT 51",
                     deal_id, uid)
         except Exception:
             log.exception("crm_deal_activity uid=%d deal=%d", uid, deal_id)
             return _err(_INTERNAL_ERROR, 500)
-        return _json_resp({"items": [
+        # Показываем последние 50 записей и говорим, что есть старше.
+        return _json_resp({"has_more": len(rows) > 50, "items": [
             {"id": int(r["id"]), "note": r["note"],
              "created_at": r["created_at"].isoformat() if r["created_at"] else None}
-            for r in rows]})
+            for r in rows[:50]]})
 
     async def crm_deal_add_note(request: web.Request) -> web.Response:
         uid = _get_uid(request)
