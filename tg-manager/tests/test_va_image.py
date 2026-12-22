@@ -10,9 +10,9 @@ from __future__ import annotations
 import inspect
 
 import pytest
-
 from services import va_image
 
+from tests.worker_source import worker_source
 
 # ── decide_illustration ───────────────────────────────────────────────────────
 
@@ -83,8 +83,7 @@ async def test_generate_empty_prompt_is_none():
 # ── Интеграция в op_worker (доставка по media_prompt) ─────────────────────────
 
 def test_op_worker_generates_from_media_prompt():
-    from services import op_worker
-    src = inspect.getsource(op_worker)
+    src = worker_source()  # ядро и драйверы (R7)
     assert "media_prompt" in src and "va_image.generate_image_bytes" in src, (
         "op_worker не генерирует картинку по media_prompt")
 
