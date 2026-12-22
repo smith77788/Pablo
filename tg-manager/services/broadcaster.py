@@ -124,6 +124,29 @@ _CATEGORY_LABELS = {
     "flood": "лимит Telegram",
     "other": "другое",
 }
+# Категория недоставки → код итога строки журнала операции (outcome_codes).
+_CATEGORY_OUTCOMES = {
+    "blocked": "bot_blocked",
+    "deactivated": "user_deactivated",
+    "not_started": "bot_not_started",
+    "flood": "flood_wait",
+}
+
+
+def journal_row(op_id: int, step: int, uid: int, delivered: bool,
+                category: str = "") -> tuple:
+    """Строка журнала операции по одному подписчику. ЧИСТАЯ.
+
+    (op_id, step_num, target, status, message, outcome) для INSERT в
+    operation_log: карточка операции и отчёт о сбоях видят исход каждого
+    подписчика и его причину, а не только сводку рассылки."""
+    if delivered:
+        return (op_id, step, str(uid), "ok", "доставлено", "ok")
+    cat = category or "other"
+    return (op_id, step, str(uid), "error", _CATEGORY_LABELS.get(cat, _CATEGORY_LABELS["other"]),
+            _CATEGORY_OUTCOMES.get(cat, "error"))
+
+
 NOTE_TOKEN_REVOKED = "Токен бота отозван — подключите бота заново"
 NOTE_TELEGRAM_DOWN = ("Telegram не ответил на проверке бота — рассылка продолжится "
                       "автоматически")
@@ -235,6 +258,7 @@ async def run(
     silent: bool = False,
     *,
     schedule_creator_id: int | None = None,
+    op_id: int | None = None,
 ) -> None:
     async def _update_progress(sent: int, failed: int, status: str) -> bool:
         if schedule_creator_id is None:
@@ -656,6 +680,29 @@ async def run(
             _reliability_metric("infragram_journal_write_failures_total",
                                 len(batch), where="broadcast")
 
+    # Журнал операции по подписчикам (op_id — операция run_broadcast, которая
+    # ведёт эту рассылку). Без него карточка операции видела «обработаны без
+    # записи по цели», а причины недоставки жили только в status_note.
+    # Сбой записи не останавливает рассылку: это отчёт, а не дверь от дублей
+    # (дверь — broadcast_delivery_log).
+    _journal_step = 0
+
+    async def _journal(uid: int, delivered: bool, category: str = "") -> None:
+        nonlocal _journal_step
+        if not op_id:
+            return
+        _journal_step += 1
+        try:
+            await pool.execute(
+                "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                "VALUES($1,$2,$3,$4,$5,$6)",
+                *journal_row(int(op_id), _journal_step, uid, delivered, category))
+        except asyncio.CancelledError:
+            raise
+        except Exception as _je:
+            logger.warning("Broadcast %d: строка журнала операции %s не записалась: %s",
+                           broadcast_id, op_id, _je)
+
     # Причины недоставки: по ним видно, что «829 ошибок» — это заблокировавшие
     # бота, а не поломка.
     _err_cats: dict[str, int] = {}
@@ -670,6 +717,7 @@ async def run(
     # выходила из строя разом, молча и без возможности понять почему.
     async def _drop_if_gone(uid: int, category: str) -> None:
         _err_cats[category or "other"] = _err_cats.get(category or "other", 0) + 1
+        await _journal(uid, False, category)
         if bot_api.recipient_is_gone(category):
             # Сбой этой записи не повод бросать рассылку: раньше исключение
             # отсюда выходило из цикла, и ВСЕ оставшиеся получатели не
@@ -791,6 +839,7 @@ async def run(
                 _reached.add(uid)
                 _since_last_flush += 1
                 _delivery_buffer.append(uid)
+                await _journal(uid, True)
                 # Периодический батч-сброс доставок + прогресса в БД
                 if len(_delivery_buffer) >= _DELIVERY_FLUSH_INTERVAL:
                     await _flush_delivery_buffer()
@@ -817,6 +866,7 @@ async def run(
                     # В разбивку причин тоже: иначе «не доставлено 40» без
                     # единой причины в пояснении владельцу.
                     _err_cats["flood"] = _err_cats.get("flood", 0) + 1
+                    await _journal(uid, False, "flood")
                     logger.info(
                         "Broadcast %d: получатель %s пропущен — лимит дольше предела",
                         broadcast_id, uid,
@@ -837,6 +887,7 @@ async def run(
                         failed -= 1
                         _since_last_flush += 1
                         _delivery_buffer.append(uid)
+                        await _journal(uid, True)
                         if len(_delivery_buffer) >= _DELIVERY_FLUSH_INTERVAL:
                             await _flush_delivery_buffer()
                     else:
@@ -950,6 +1001,7 @@ def start(
     silent: bool = False,
     *,
     schedule_creator_id: int | None = None,
+    op_id: int | None = None,
 ) -> None:
     task = asyncio.create_task(
         run(
@@ -965,6 +1017,7 @@ def start(
             start_delay,
             silent,
             schedule_creator_id=schedule_creator_id,
+            op_id=op_id,
         ),
         name=f"broadcast-{broadcast_id}",
     )
