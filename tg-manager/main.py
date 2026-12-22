@@ -27,6 +27,7 @@ from bot.middlewares.flood_guard import FloodGuardMiddleware
 from bot.middlewares.secret_input import SecretInputMiddleware
 from bot.middlewares.ban_guard import BanGuardMiddleware
 from bot.middlewares.stale_update import StaleUpdateMiddleware
+from bot.middlewares.automation_guard import AutomationBotGuard
 from bot.utils.button_styles import install_button_style_patch
 from bot.utils.outgoing_redaction import install_outgoing_secret_redaction
 
@@ -587,6 +588,8 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     dp.message.outer_middleware(gate_middleware)
     dp.callback_query.outer_middleware(gate_middleware)
     dp.message.outer_middleware(activity_log_middleware)
+    # Кнопки «Автоматизация» не трогают чужого бота (bot_id из кнопки).
+    crm_handler.router.callback_query.outer_middleware(AutomationBotGuard())
     # Учёт участников и активности разделов сообществ Community Builder.
     from bot.handlers.community_society import CommunityActivityMiddleware
     dp.message.outer_middleware(CommunityActivityMiddleware())
