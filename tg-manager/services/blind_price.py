@@ -25,9 +25,11 @@
 """
 from __future__ import annotations
 
+import hashlib
 import html
 import logging
 import re
+import secrets
 from typing import Optional
 
 log = logging.getLogger(__name__)
@@ -72,6 +74,50 @@ def parse_bid(text: str) -> Optional[int]:
     if m.group(3):
         cents *= 1000
     return cents if 0 < cents < 10 ** 13 else None
+
+
+# ── Честная цена с печатью (bot_sales_personas.blind_price_sealed) ───────────
+# Цена сделки выбирается случайно между минимумом и прайсом и запечатывается до
+# того, как клиент назовёт сумму. Сделка — по запечатанной цене, если сумма
+# клиента не ниже неё. Сумма клиента на цену не влияет: занижать бессмысленно,
+# честно назвать свой максимум — лучшее, что клиент может сделать.
+
+def seal_hash(price_cents: int, salt: str) -> str:
+    return hashlib.sha256(f"{int(price_cents)}:{salt}".encode()).hexdigest()
+
+
+def draw_sealed(floor: int, price_cents: int) -> tuple[int, str, str]:
+    """(цена, соль, печать). Цена — целые единицы валюты в [минимум, прайс]."""
+    lo = -(-int(floor) // 100) * 100
+    hi = int(price_cents)
+    p = hi if lo >= hi else lo + secrets.randbelow((hi - lo) // 100 + 1) * 100
+    p = min(p, hi)
+    salt = secrets.token_hex(8)
+    return p, salt, seal_hash(p, salt)
+
+
+def evaluate_sealed(bid_cents: int, sealed_cents: int) -> dict:
+    """Сошлись, если сумма клиента не ниже запечатанной цены; цена — запечатанная. ЧИСТАЯ."""
+    return {"matched": int(bid_cents) >= int(sealed_cents), "price_cents": int(sealed_cents)}
+
+
+def sealed_intro_text(name: str, price_cents: int, currency: str, h: str) -> str:
+    return (f"Напишите одним числом максимум, который готовы заплатить за «{html.escape(name)}» "
+            f"(цена в прайсе {_money(price_cents, currency)}).\n\n"
+            f"Цена сделки уже выбрана и запечатана, печать: {h[:16]}. "
+            "Если ваш максимум не ниже неё, покупаете по запечатанной цене, а не по своей "
+            "сумме. Ваша сумма на цену не влияет, поэтому занижать её нет смысла. "
+            "Продавец вашу сумму не увидит. После сделки покажу цену и ключ печати.")
+
+
+def sealed_match_text(name: str, price_cents: int, currency: str, salt: str) -> str:
+    return (f"🤝 Договорились: «{html.escape(name)}» за {_money(price_cents, currency)}.\n"
+            f"Проверка печати: SHA-256 от «{int(price_cents)}:{salt}». "
+            "Передаю менеджеру, он оформит заказ по этой цене.")
+
+
+SEALED_MISS_TEXT = ("Пока не сошлись: запечатанная цена выше вашей суммы. Ваша сумма осталась "
+                    "между нами. Попробовать снова можно через сутки, цена будет выбрана заново.")
 
 
 def evaluate(bid_cents: int, floor: int, price_cents: int) -> dict:
@@ -174,6 +220,15 @@ async def start(pool, bot_id: int, chat_id: int, product_id: int) -> Optional[st
     await pool.execute(
         "DELETE FROM blind_price_bids WHERE bot_id=$1 AND chat_id=$2 AND status='pending'",
         int(bot_id), int(chat_id))
+    if persona.get("blind_price_sealed"):
+        sealed, salt, h = draw_sealed(_floor, int(product["price_cents"]))
+        await pool.execute(
+            "INSERT INTO blind_price_bids(owner_id, bot_id, chat_id, product_id, currency, "
+            "sealed_cents, seal_salt, seal_hash) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
+            int(persona["owner_id"]), int(bot_id), int(chat_id), int(product_id),
+            product.get("currency") or "USD", sealed, salt, h)
+        return sealed_intro_text(product.get("name") or "", int(product["price_cents"]),
+                                 product.get("currency") or "USD", h)
     await pool.execute(
         "INSERT INTO blind_price_bids(owner_id, bot_id, chat_id, product_id, currency) "
         "VALUES($1,$2,$3,$4,$5)",
@@ -204,7 +259,9 @@ async def submit(pool, bid_row: dict, text: str) -> Optional[dict]:
     bid = parse_bid(text)
     if bid is None:
         return {"reply": ASK_NUMBER_TEXT, "matched": False, "open": True}
-    res = evaluate(bid, floor, int(product["price_cents"]))
+    sealed = bid_row.get("sealed_cents")
+    res = (evaluate_sealed(bid, int(sealed)) if sealed is not None
+           else evaluate(bid, floor, int(product["price_cents"])))
     # Решение пишется один раз: повторная доставка того же сообщения не
     # превращает «не сошлись» в новую попытку.
     done = await pool.fetchval(
@@ -217,9 +274,11 @@ async def submit(pool, bid_row: dict, text: str) -> Optional[dict]:
         return None
     cur = product.get("currency") or "USD"
     if not res["matched"]:
-        return {"reply": MISS_TEXT, "matched": False}
+        return {"reply": SEALED_MISS_TEXT if sealed is not None else MISS_TEXT, "matched": False}
     name = product.get("name") or ""
-    return {"reply": match_text(name, res["price_cents"], cur), "matched": True,
+    reply = (sealed_match_text(name, res["price_cents"], cur, bid_row.get("seal_salt") or "")
+             if sealed is not None else match_text(name, res["price_cents"], cur))
+    return {"reply": reply, "matched": True,
             "summary": (f"🤝 Тайная цена: договорились.\nТовар: {name}\n"
                         f"Цена клиента: {_money(res['price_cents'], cur)} "
                         f"(в прайсе {_money(int(product['price_cents']), cur)}). "

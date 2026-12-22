@@ -33,7 +33,8 @@ MAX_IMPORT_PAIRS = 300    # за одну выгрузку
 NOTICE_HOURS = 12
 
 SOURCE_LABEL = {"staff": "ответ сотрудника", "gap": "бот не знал ответа",
-                "import": "из вашей переписки"}
+                "import": "из вашей переписки", "site": "с вашего сайта или канала",
+                "rival": "у конкурента"}
 
 _PII = (
     (re.compile(r"https?://\S+|t\.me/\S+|www\.\S+", re.I), "[ссылка]"),

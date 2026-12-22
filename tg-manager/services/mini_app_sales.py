@@ -64,6 +64,14 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Не удалось разобрать запрос", 400)
         try:
             name = d.pop("name", "")
+            # Мастер запуска (spWiz) создаёт точку черновиком: компания, валюта
+            # и is_active=false, пока владелец не прошёл проверку.
+            if "company_name" in d:
+                d["company_name"] = str(d["company_name"] or "").strip()
+            if "currency" in d:
+                d["currency"] = str(d["currency"] or "").strip().upper()[:3] or "UAH"
+            if "is_active" in d:
+                d["is_active"] = bool(d["is_active"])
             p = await _bsp.create_persona(pool, uid, name, **d)
             return _json_resp({"ok": True, "persona": p})
         except ValueError as e:
@@ -490,11 +498,13 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Не найдено", 404)
         # Новый статус (в пути, выполнен, отменён) клиент узнаёт от бота.
         from services import sales_orders
+        notified = False
         if r.get("status") != before and r.get("status") in sales_orders.STAFF_STATUSES:
             import aiohttp as _aio
             async with _aio.ClientSession() as _http:
-                r["customer_notified"] = await sales_orders.notify_customer(pool, _http, r)
-        return _json_resp({"ok": True, "order": r})
+                notified = bool(await sales_orders.notify_customer(pool, _http, r))
+        # Доска заказов говорит «клиент получил сообщение» только по этому флагу.
+        return _json_resp({"ok": True, "order": r, "customer_notified": notified})
 
     # ── Качество ответов ИИ: журнал, оценка владельца, сводка и расход ──────
     from services import ai_gateway as _gw
@@ -691,3 +701,5 @@ def setup_routes(app: web.Application, pool) -> None:
     # Быстрый запуск точки: прайс списком, копия точки, готовность, «О бизнесе».
     from services import mini_app_sales_setup
     mini_app_sales_setup.setup_routes(app, pool)
+    from services import mini_app_sales_home
+    mini_app_sales_home.setup_routes(app, pool)

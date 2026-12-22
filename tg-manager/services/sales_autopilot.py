@@ -26,6 +26,9 @@ SWITCHES = {
               "После «Верно» у вас обещание с напоминанием."),
     "blind": ("blind_price_enabled", "Клиент называет свою цену",
               "Тайно: не ниже вашего минимума — сделка, ниже — никто ничего не узнает."),
+    "sealed": ("blind_price_sealed", "Цена с печатью, без торга",
+               "Цена сделки выбрана и запечатана заранее, клиент называет максимум и платит "
+               "запечатанную цену. Занижать незачем, после сделки клиент проверяет печать."),
     "profile": ("client_profile_enabled", "Клиент хранит свои данные",
                 "После заказа клиент один раз сохраняет имя, телефон и адрес и сам открывает их вам."),
 }
@@ -34,11 +37,12 @@ SWITCHES = {
 _SET_SQL = {
     "pacts": "UPDATE bot_sales_personas SET pact_autopropose_enabled = $2 WHERE owner_id = $1",
     "blind": "UPDATE bot_sales_personas SET blind_price_enabled = $2 WHERE owner_id = $1",
+    "sealed": "UPDATE bot_sales_personas SET blind_price_sealed = $2 WHERE owner_id = $1",
     "profile": "UPDATE bot_sales_personas SET client_profile_enabled = $2 WHERE owner_id = $1",
 }
 
 _STATE_SQL = ("SELECT id, discount_max_percent, pact_autopropose_enabled, blind_price_enabled, "
-              "client_profile_enabled FROM bot_sales_personas WHERE owner_id = $1")
+              "blind_price_sealed, client_profile_enabled FROM bot_sales_personas WHERE owner_id = $1")
 
 
 def platform_on(key: str) -> bool:
@@ -59,7 +63,9 @@ def switch_view(key: str, personas: list[dict], platform: bool) -> dict:
     note = None
     if not personas:
         note = "Нужен бот-продавец."
-    elif key == "blind" and not any(int(p.get("discount_max_percent") or 0) > 0 for p in personas):
+    elif key == "sealed" and not all(p.get("blind_price_enabled") for p in personas):
+        note = "Работает вместе с «Клиент называет свою цену»."
+    elif key in ("blind", "sealed") and not any(int(p.get("discount_max_percent") or 0) > 0 for p in personas):
         note = "Нужна макс. скидка в «Менеджере продаж»: от неё считается минимум."
     elif on and not platform:
         note = "Включено у вас, ждёт администратора Infragram."

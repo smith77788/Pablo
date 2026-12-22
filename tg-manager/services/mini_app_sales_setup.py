@@ -129,7 +129,58 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err(_INTERNAL_ERROR, 500)
         return _json_resp({"ok": True, "fields": len(fields), "faq": added})
 
+    async def learn(request):
+        """Ссылка на свой ресурс или конкурента → поля менеджера и кандидаты Куратору."""
+        from services import sales_source as _src
+        got = await _owned(request)
+        if isinstance(got, web.Response):
+            return got
+        uid, p, d = got
+        try:
+            url = _src.normalize(str(d.get("url") or ""))
+            text = await _src.fetch(url)
+            out = await _src.learn(pool, uid, p["id"], text, rival=bool(d.get("rival")))
+        except ValueError as e:
+            return _err(str(e), 400)
+        except Exception:
+            log.exception("sales learn uid=%s pid=%s", uid, p["id"])
+            return _err(_INTERNAL_ERROR, 500)
+        return _json_resp({"ok": True, **out})
+
+    async def learn_file(request):
+        """Файл владельца: выгрузка переписки Telegram или текст о бизнесе."""
+        from services import sales_source as _src
+        got = await _owned(request)
+        if isinstance(got, web.Response):
+            return got
+        uid, p, d = got
+        try:
+            out = await _src.learn_file(pool, uid, p["id"], str(d.get("name") or ""),
+                                        str(d.get("content") or ""))
+        except ValueError as e:
+            return _err(str(e), 400)
+        except Exception:
+            log.exception("sales learn file uid=%s pid=%s", uid, p["id"])
+            return _err(_INTERNAL_ERROR, 500)
+        return _json_resp({"ok": True, **out})
+
+    async def crash(request):
+        """Краш-тест: экзамен менеджера на покупателях-тестировщиках."""
+        from services import sales_crash as _crash
+        got = await _owned(request)
+        if isinstance(got, web.Response):
+            return got
+        uid, p, _d = got
+        try:
+            return _json_resp(await _crash.run(pool, p))
+        except Exception:
+            log.exception("sales crash uid=%s pid=%s", uid, p["id"])
+            return _err(_INTERNAL_ERROR, 500)
+
     app.router.add_post("/api/miniapp/sales/persona/{pid}/price/preview", price_preview)
+    app.router.add_post("/api/miniapp/sales/persona/{pid}/crash", crash)
+    app.router.add_post("/api/miniapp/sales/persona/{pid}/learn", learn)
+    app.router.add_post("/api/miniapp/sales/persona/{pid}/learn/file", learn_file)
     app.router.add_post("/api/miniapp/sales/persona/{pid}/price/apply", price_apply)
     app.router.add_post("/api/miniapp/sales/persona/{pid}/clone", clone)
     app.router.add_get("/api/miniapp/sales/persona/{pid}/readiness", readiness)
