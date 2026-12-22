@@ -385,10 +385,19 @@ def setup_routes(app: web.Application, pool) -> None:
         # отдаёт сводку по сессиям (`warmup_sessions` ниже); построчно — по
         # warmup_turns=1 или фильтру по типу chat_warmup.
         _warmup_turns = ((request.query.get("warmup_turns") or "").strip() in ("1", "true", "yes")
-                         or "chat_warmup" in op_type_filter)
+                         or "chat_warmup" in op_type_filter
+                         or bool((request.query.get("session_id") or "").strip()))
         if not _warmup_turns:
             _scope += (" AND NOT (oq.op_type='chat_warmup'"
                        " AND oq.params @> '{\"scheduled\":true}'::jsonb)")
+        # Тап по сводной строке сессии — ходы этой сессии.
+        _sid_raw = (request.query.get("session_id") or "").strip()
+        if _sid_raw:
+            if not _sid_raw.isdigit() or len(_sid_raw) > 18:
+                return _err("Неверный номер сессии прогрева", 400)
+            _args.append(_sid_raw)
+            _scope += (f" AND oq.op_type='chat_warmup'"
+                       f" AND oq.params->>'session_id' = ${len(_args)}")
         _where = _scope + (f" {_status_where}" if _status_where else "")
         if _errors_only:
             _where += (" AND EXISTS (SELECT 1 FROM operation_log ol"

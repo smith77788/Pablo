@@ -72,6 +72,12 @@ async def test_warmup_turns_fold_into_one_row_per_session(migrated_local_dsn, mo
                                             headers=hdr)).json()
             assert {t1, t2, t3, running, other, manual} == {r["id"] for r in typed["operations"]}
 
+            one = await (await client.get("/api/miniapp/operations?session_id=9",
+                                          headers=hdr)).json()
+            assert [r["id"] for r in one["operations"]] == [other]
+            bad = await client.get("/api/miniapp/operations?session_id=x", headers=hdr)
+            assert bad.status == 400
+
         badges = await mini_app_badges.collect(pool, owner)
         # В работе — только ручной ход и инвайт? Оба done; ход «running» не считается.
         assert badges["operations"] == 0
