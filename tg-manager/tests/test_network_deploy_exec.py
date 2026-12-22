@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import ast
 import os
+
 from services import op_worker
-from tests.miniapp_source import api_function, api_source
-from tests.miniapp_source import miniapp_source
-from tests.worker_source import worker_source
+
+from tests.miniapp_source import api_function, api_source, miniapp_source
+from tests.worker_source import worker_file_of, worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -40,7 +41,7 @@ def test_op_dispatch_wired():
 
 
 def test_executor_creates_persists_and_wires():
-    fn = _func_src(os.path.join(ROOT, "services", "op_worker.py"),
+    fn = _func_src(os.path.join(ROOT, worker_file_of("_exec_deploy_network")),
                    "_exec_deploy_network")
     # создаёт объекты через фабрику аккаунта
     assert "account_manager.create_channel" in fn
@@ -62,7 +63,7 @@ def test_executor_creates_persists_and_wires():
 
 
 def test_executor_handles_attach_discussion_group():
-    fn = _func_src(os.path.join(ROOT, "services", "op_worker.py"),
+    fn = _func_src(os.path.join(ROOT, worker_file_of("_exec_deploy_network")),
                    "_exec_deploy_network")
     # attach/link рёбра прикрепляют группу как чат обсуждений
     assert "set_discussion_group" in fn

@@ -26,8 +26,9 @@ import asyncio
 import pathlib
 
 import pytest
-
 from services import op_worker as ow
+
+from tests.worker_source import worker_source
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 OP = 9100
@@ -141,7 +142,7 @@ def test_the_handler_still_reads_the_resume_door():
     """
     import ast
 
-    src = (ROOT / "services" / "op_worker.py").read_text(encoding="utf-8")
+    src = worker_source()
     fn = next((n for n in ast.walk(ast.parse(src))
                if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
                and n.name == "_exec_community_add_channel"), None)

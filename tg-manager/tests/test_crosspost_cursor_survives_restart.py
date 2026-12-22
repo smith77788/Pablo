@@ -21,8 +21,9 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-
 from services import account_manager
+
+from tests.worker_source import worker_file_of
 
 
 class _Msg:
@@ -169,7 +170,7 @@ def test_executor_passes_the_callback():
     import os
 
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    with open(os.path.join(root, "services", "op_worker.py"), encoding="utf-8") as f:
+    with open(os.path.join(root, worker_file_of("_exec_crosspost_run")), encoding="utf-8") as f:
         src = f.read()
     fn = next(n for n in ast.walk(ast.parse(src))
               if isinstance(n, ast.AsyncFunctionDef) and n.name == "_exec_crosspost_run")
