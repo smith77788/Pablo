@@ -24,6 +24,8 @@ from __future__ import annotations
 import ast
 import pathlib
 
+from tests.worker_source import worker_source
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 _SURFACES = sorted((ROOT / "services").glob("mini_app*.py")) + sorted(
@@ -74,7 +76,7 @@ def test_own_channel_entries_post_via_mass_publish():
 
 
 def test_gates_live_in_the_one_executor():
-    src = (ROOT / "services" / "op_worker.py").read_text(encoding="utf-8")
+    src = worker_source()
     start = src.index("async def _exec_mass_publish(")
     body = src[start:src.index("\nasync def ", start + 10)]
     assert "content_safety.scan_text" in body
@@ -99,7 +101,6 @@ def test_context_publish_validates_single_target_before_enqueuing(monkeypatch):
 
     from aiohttp import web
     from aiohttp.test_utils import make_mocked_request
-
     from services import mini_app_api, network_builder, operation_bus
 
     async def exercise():

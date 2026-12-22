@@ -23,6 +23,7 @@ from services import op_status
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 from tests.miniapp_source import js_function
+from tests.worker_source import top_level_end, worker_source
 
 
 def _read(rel: str) -> str:
@@ -129,8 +130,8 @@ def test_partial_has_its_own_icon_and_label():
 # ── Связка с воркером (по исходнику: op_worker тянет telethon) ────────────────
 
 def test_worker_uses_classifier_not_handwritten_branches():
-    ow = _read("services/op_worker.py")
-    body = ow[ow.index("async def _run_op_task("):ow.index("async def _exec_bulk_bot_edit")]
+    ow = worker_source()
+    body = ow[ow.index("async def _run_op_task("):top_level_end(ow, "_run_op_task")]
     assert "op_status.classify_final(" in body, (
         "финальный статус обязан считаться моделью состояний, а не ветвлением на месте"
     )
@@ -140,8 +141,8 @@ def test_worker_uses_classifier_not_handwritten_branches():
 
 def test_worker_terminal_guards_know_about_partial():
     """Запоздавший апдейт не должен переписывать УЖЕ завершённую операцию."""
-    ow = _read("services/op_worker.py")
-    body = ow[ow.index("async def _run_op_task("):ow.index("async def _exec_bulk_bot_edit")]
+    ow = worker_source()
+    body = ow[ow.index("async def _run_op_task("):top_level_end(ow, "_run_op_task")]
     assert "NOT IN ('done','failed','cancelled')" not in body, (
         "рукописный список терминальных статусов забывает partial — "
         "используйте op_status.sql_terminal_list()"
@@ -154,8 +155,8 @@ def test_worker_result_status_matches_queue_status():
 
     Разъехавшись, они показывали разный исход одной и той же операции.
     """
-    ow = _read("services/op_worker.py")
-    body = ow[ow.index("async def _run_op_task("):ow.index("async def _exec_bulk_bot_edit")]
+    ow = worker_source()
+    body = ow[ow.index("async def _run_op_task("):top_level_end(ow, "_run_op_task")]
     assert 'result["status"] = _final_status' in body
 
 
@@ -165,8 +166,8 @@ def test_partial_does_not_open_circuit_breaker():
     Массовым операциям (инвайт, DM) терять часть целей положено по их природе:
     считая партиал сбоем, предохранитель останавливал бы ровно их.
     """
-    ow = _read("services/op_worker.py")
-    body = ow[ow.index("async def _run_op_task("):ow.index("async def _exec_bulk_bot_edit")]
+    ow = worker_source()
+    body = ow[ow.index("async def _run_op_task("):top_level_end(ow, "_run_op_task")]
     assert "_circuit_breaker_record(owner_id, op_status.is_productive(_final_status))" in body
 
 
@@ -177,8 +178,8 @@ def test_partial_keeps_recurring_schedule_alive():
     # Результативность прогона едет в продление параметром, а не гейтит его
     # на месте: неудачный круг расписание тоже переживает, но ограниченное
     # число раз (tests/test_recurring_schedule_survives_a_bad_round.py).
-    ow = _read("services/op_worker.py")
-    body = ow[ow.index("async def _run_op_task("):ow.index("async def _exec_bulk_bot_edit")]
+    ow = worker_source()
+    body = ow[ow.index("async def _run_op_task("):top_level_end(ow, "_run_op_task")]
     assert "_reschedule_recurring(" in body, "продление вообще не вызывается"
     assert "productive=op_status.is_productive(_final_status)" in body
     # Смысл, который эта проверка охраняет: partial — результативный исход.
@@ -187,8 +188,8 @@ def test_partial_keeps_recurring_schedule_alive():
 
 def test_partial_fills_error_msg():
     """«Завершена частично» без причины — тупик: экран показывает статус и молчит."""
-    ow = _read("services/op_worker.py")
-    body = ow[ow.index("async def _run_op_task("):ow.index("async def _exec_bulk_bot_edit")]
+    ow = worker_source()
+    body = ow[ow.index("async def _run_op_task("):top_level_end(ow, "_run_op_task")]
     assert 'if _final_status in ("failed", op_status.PARTIAL):' in body
 
 
