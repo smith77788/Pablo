@@ -110,7 +110,7 @@ def _significant(c: str) -> bool:
         return True
     # GEO_PRESETS.get(), ROLE_LIBRARY.items() — чтение справочника-константы,
     # а не действие.
-    if any(re.fullmatch(r"[A-Z][A-Z0-9_]+", part) for part in c.split(".")):
+    if any(re.fullmatch(r"_?[A-Z][A-Z0-9_]+", part) for part in c.split(".")):
         return False
     if c.startswith("db."):
         return not DB_NOISE.match(c)
@@ -228,6 +228,31 @@ def _op_literal(call: ast.Call) -> str | None:
     return None
 
 
+_BOT_API_METHODS: dict[str, str] | None = None
+
+
+def bot_api_methods() -> dict[str, str]:
+    """Имя метода Bot API («setMyName») → обёртка services.bot_api.set_name.
+    Мини-апп и исполнители операций часто зовут метод строкой через общий
+    помощник, а бот — обёрткой; без этой таблицы карта считает это разными
+    действиями."""
+    global _BOT_API_METHODS
+    if _BOT_API_METHODS is None:
+        _BOT_API_METHODS = {}
+        path = os.path.join(ROOT, "services", "bot_api.py")
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                tree = ast.parse(f.read())
+            for fn in tree.body:
+                if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) or fn.name.startswith("_"):
+                    continue
+                for node in ast.walk(fn):
+                    if (isinstance(node, ast.Call) and _dotted(node.func) == "_call" and len(node.args) >= 3
+                            and isinstance(node.args[2], ast.Constant) and isinstance(node.args[2].value, str)):
+                        _BOT_API_METHODS.setdefault(node.args[2].value, "services.bot_api." + fn.name)
+    return _BOT_API_METHODS
+
+
 class ModuleIndex:
     def __init__(self, path: str):
         self.path = path
@@ -246,6 +271,16 @@ class ModuleIndex:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 self.funcs[node.name] = node
         self._cache: dict[str, tuple[set[str], set[str]]] = {}
+        # SQL, вынесенный в константу модуля (_LIST_SQL = """SELECT …""").
+        self.sql_consts: dict[str, set[str]] = {}
+        for node in self.tree.body:
+            if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                effs = _sql_tables(node.value)
+                if effs:
+                    for t in targets:
+                        if isinstance(t, ast.Name):
+                            self.sql_consts[t.id] = effs
 
     def direct(self, fn: ast.AST) -> tuple[set[str], set[str], set[str]]:
         calls, ops, local = set(), set(), set()
@@ -269,7 +304,16 @@ class ModuleIndex:
             op = _op_literal(node)
             if op:
                 ops.add(op)
+        if self.module != "services.bot_api":
+            methods = bot_api_methods()
+            for node in ast.walk(fn):
+                if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value in methods:
+                    calls.add(methods[node.value])
         calls |= _sql_tables(fn)
+        if self.sql_consts:
+            for node in ast.walk(fn):
+                if isinstance(node, ast.Name) and node.id in self.sql_consts:
+                    calls |= self.sql_consts[node.id]
         return calls, ops, local
 
     def closure(self, name: str, depth: int = 3) -> tuple[set[str], set[str]]:
@@ -388,7 +432,9 @@ def route_used(path: str, js: str) -> bool:
     first = static[0]
     if first.rstrip("/") == "/api/miniapp":
         return False
-    tail = first[len("/api/miniapp"):]
+    # '/api/miniapp/x/' + id: статическая часть до параметра часто
+    # собирается в JS без завершающей косой черты.
+    tail = first[len("/api/miniapp"):].rstrip("/")
     if tail not in js:
         return False
     if len(static) > 1:
@@ -461,6 +507,28 @@ class EffectIndex:
         return out
 
 
+def op_executors(eff: EffectIndex) -> dict[str, tuple[str, str]]:
+    """Тип операции → (модуль, функция исполнителя) по таблице разбора в
+    services/op_worker.py: словари вида {"read_all_dialogs": _exec_read_all_dialogs}."""
+    idx = eff.mods.get("services.op_worker")
+    out: dict[str, tuple[str, str]] = {}
+    if not idx:
+        return out
+    for node in ast.walk(idx.tree):
+        if not isinstance(node, ast.Dict) or len(node.keys) < 20:
+            continue
+        for k, v in zip(node.keys, node.values):
+            if not (isinstance(k, ast.Constant) and isinstance(k.value, str) and isinstance(v, ast.Name)):
+                continue
+            name = v.id
+            if name in idx.funcs:
+                out[k.value] = ("services.op_worker", name)
+            elif name in idx.imp:
+                full = _norm(idx.imp[name])
+                out[k.value] = (full.rpartition(".")[0], full.rpartition(".")[2])
+    return out
+
+
 def _changes(effs: set[str]) -> set[str]:
     return {e for e in effs if not e.startswith("sql.read.")}
 
@@ -522,6 +590,21 @@ def build() -> dict:
     covered_ops = {o for r in used for o in r.ops}
     covered_ops |= set(re.findall(r"""op_type['"]?\s*[:=]\s*['"]([a-z0-9_]+)['"]""", js))
     covered_ops |= set(re.findall(r"""['"]/api/miniapp/(?:ops|operations)/([a-z0-9_]+)['"]""", js))
+
+    # Бот часто делает действие прямо из обработчика (account_manager.post_to_
+    # channel), а мини-апп ставит операцию, исполнитель которой делает то же
+    # самое. Операция, которую мини-апп ставит, засчитывает всё, до чего
+    # доходит её исполнитель (сервисы — на шаг глубже, база — целиком).
+    for op, (mod, fn) in op_executors(eff).items():
+        if op not in covered_ops:
+            continue
+        reach = set(eff.reach(f"{mod}.{fn}", 1))
+        stores = {x for x in reach if x.startswith(("db.", "database."))}
+        for x in reach | {y for st in stores for y in eff.reach(st)}:
+            if x.startswith("sql."):
+                covered_effects.add(x)
+            else:
+                covered_calls[x].append("операция " + op)
 
     rows = []
     for u in bot_units():
