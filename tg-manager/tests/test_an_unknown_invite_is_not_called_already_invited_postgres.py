@@ -21,7 +21,7 @@ import pytest
 
 from services import op_worker, outcome_codes
 
-OWNER, OP = 2050071190, 990071190
+OWNER = 2050071190
 GROUP = "@unknown_after_revive"
 
 
@@ -58,18 +58,23 @@ def test_only_this_operations_unsettled_marks_are_unknown(dsn):
             tx = conn.transaction()
             await tx.start()
             try:
-                for target, op in (("alice", OP), ("Bob", OP), ("carol", OP), ("dave", OP + 1)):
+                # operation_log ссылается на operation_queue: нужна настоящая операция.
+                op_id = await conn.fetchval(
+                    "INSERT INTO operation_queue(owner_id, op_type, status) "
+                    "VALUES($1, 'mass_invite', 'running') RETURNING id", OWNER)
+                for target, op in (("alice", op_id), ("Bob", op_id), ("carol", op_id),
+                                   ("dave", op_id + 1)):
                     await conn.execute(
                         "INSERT INTO invite_target_log(owner_id, group_key, target, op_id) "
                         "VALUES($1,$2,$3,$4)", OWNER, GROUP, target, op)
                 # alice приглашена (исход есть), carol уже отмечена «неизвестно».
                 await conn.execute(
                     "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
-                    "VALUES($1,1,'alice','ok','joined','ok')", OP)
+                    "VALUES($1,1,'alice','ok','joined','ok')", op_id)
                 await conn.execute(
                     "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
-                    "VALUES($1,0,'carol','skip','…','outcome_unknown')", OP)
-                keys, new = await op_worker._load_unsettled_premarks(conn, OWNER, GROUP, OP)
+                    "VALUES($1,0,'carol','skip','…','outcome_unknown')", op_id)
+                keys, new = await op_worker._load_unsettled_premarks(conn, OWNER, GROUP, op_id)
             finally:
                 await tx.rollback()
             return keys, new
