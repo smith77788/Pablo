@@ -411,13 +411,25 @@ def test_the_detector_would_notice_a_door_that_disappeared(execs):
     """Укус: у исполнителя с дверью её убираем — перепись обязана его назвать."""
     # Укусить можно только дверь, написанную в теле самого исполнителя: у
     # обёртки (bulk_join → bulk_join_inner) дверь находится по вызову, и замена
-    # текста в обёртке её не уберёт.
+    # текста в обёртке её не уберёт. И после укуса тело должно оставаться
+    # кодом: дверь, которая стоит в строке импорта, замена превращает в мусор.
+    def _bite(body: str) -> str:
+        for token in DOORS:
+            body = body.replace(token, "СТЁРТО(")
+        return body
+
+    def _parses(text: str) -> bool:
+        try:
+            ast.parse(text)
+        except SyntaxError:
+            return False
+        return True
+
     guarded = next((n for n, b in execs.items()
-                    if _mutates(b) and _door(b) and any(t in b for t in DOORS)), None)
+                    if _mutates(b) and _door(b) and any(t in b for t in DOORS)
+                    and _parses(_bite(b))), None)
     assert guarded, "нет ни одного мутирующего исполнителя с дверью — нечем проверить"
-    bitten = execs[guarded]
-    for token in DOORS:
-        bitten = bitten.replace(token, "СТЁРТО(")
+    bitten = _bite(execs[guarded])
     assert _mutates(bitten) and _door(bitten) is None, (
         f"{guarded}: после удаления двери перепись его всё равно считает "
         "защищённым — значит она не проверяет ничего")
