@@ -124,6 +124,17 @@ def collect_sql(root: str = ROOT) -> list[tuple[str, int, str]]:
     return found
 
 
+def _is_module_error(exc: Exception, rel: str) -> bool:
+    """Ошибка каталога, которая ломает модуль в проде, а не особенность запроса."""
+    if type(exc).__name__ not in _CATALOG_ERRORS:
+        return False  # синтаксис f-строки с вырезанной подстановкой и т.п.
+    msg = str(exc)
+    if any(f'"{t}"' in msg for t in _CREATED_OUTSIDE_MIGRATIONS):
+        return False
+    missing = re.search(r'relation "([^"]+)" does not exist', msg)
+    return not (missing and missing.group(1).lower() in _CTES.get(rel, ()))
+
+
 async def _catalog_errors(statements: list[tuple[str, int, str]]) -> list[str]:
     import asyncpg
 
@@ -136,12 +147,8 @@ async def _catalog_errors(statements: list[tuple[str, int, str]]) -> list[str]:
             try:
                 await conn.prepare(sql)
             except Exception as exc:  # noqa: BLE001 — разбираем тип ниже
-                msg = str(exc)
-                rel_name = re.search(r'relation "([^"]+)" does not exist', msg)
-                if type(exc).__name__ not in _CATALOG_ERRORS or any(f'"{t}"' in msg for t in _CREATED_OUTSIDE_MIGRATIONS) or rel_name and rel_name.group(1).lower() in _CTES.get(rel, ()):
-                    pass
-                else:
-                    errors.append(f"{rel}:{line}: {msg}")
+                if _is_module_error(exc, rel):
+                    errors.append(f"{rel}:{line}: {exc}")
             finally:
                 await tr.rollback()
     finally:
