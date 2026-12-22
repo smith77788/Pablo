@@ -9607,6 +9607,42 @@ async def _record_invited_targets(pool, owner_id: int, group_key: str, op_id: in
     return False
 
 
+async def _load_unsettled_premarks(pool, owner_id: int, group_key: str,
+                                   op_id: int) -> tuple[set, list]:
+    """Цели, помеченные ЭТОЙ операцией перед отправкой, но без исхода в журнале.
+
+    Пачка инвайта метится до сети (`_premark_invite_targets`). Если прогон
+    оборвался внутри пачки (рестарт, умер исполнитель), после возврата в
+    очередь эти цели в дедупе, и звать их снова нельзя — они могли получить
+    приглашение. Но и «пропущено, уже приглашён» про них неправда: исход
+    неизвестен. Возвращает (ключи для сравнения, цели без единой строки журнала).
+
+    Сбой чтения даёт пустые наборы: цели и так в дедупе, их не позовут — меняется
+    только подпись в итоге, а не поведение.
+    """
+    try:
+        rows = await pool.fetch(
+            "SELECT t.target, EXISTS (SELECT 1 FROM operation_log l WHERE l.op_id = $3 "
+            "  AND lower(l.target) = lower(t.target)"
+            + _obus_reg.REAL_TARGET_SQL.replace("target", "l.target") + ") AS journaled "
+            "  FROM invite_target_log t "
+            " WHERE t.owner_id = $1 AND t.group_key = $2 AND t.op_id = $3 "
+            "   AND NOT EXISTS (SELECT 1 FROM operation_log l WHERE l.op_id = $3 "
+            "        AND lower(l.target) = lower(t.target) "
+            "        AND COALESCE(l.outcome, '') <> $4"
+            + _obus_reg.REAL_TARGET_SQL.replace("target", "l.target") + ")",
+            owner_id, group_key, op_id, _outcomes.OUTCOME_UNKNOWN)
+    except Exception:
+        log.warning("mass_invite op=%s: недошедшие цели прошлого прогона не прочитаны",
+                    op_id, exc_info=True)
+        return set(), []
+    from services.contact_opt_out import compare_key as _ck
+    # Только строки ответа на ЭТОТ запрос: признак journaled есть у каждой.
+    rows = [r for r in (rows or []) if "journaled" in r.keys()]
+    return ({_ck(r["target"]) for r in rows},
+            [r["target"] for r in rows if not r["journaled"]])
+
+
 async def _invite_log_insert(pool, owner_id: int, group_key: str, op_id: int,
                              uniq: set) -> None:
     """Сама запись дедупа — отдельно, чтобы попытку можно было повторить."""
@@ -9948,6 +9984,11 @@ async def _exec_mass_invite(
     _group_key = inv.parse_group_ref(group)
     _skip_invited = bool(params.get("skip_invited", True))
     _already = await _load_invited_targets(pool, owner_id, _group_key) if _skip_invited else set()
+    # Помеченные этой операцией в оборвавшемся прогоне, без исхода: в дедупе
+    # остаются (их не зовут), но считаются и пишутся отдельно, честным итогом.
+    _unknown_keys, _unknown_new = ((await _load_unsettled_premarks(
+        pool, owner_id, _group_key, op_id)) if _skip_invited else (set(), []))
+    _outcome_unknown = 0
     from services import contact_opt_out as _coo
     # strict: в инвайте реестр — тоже обещание человеку, и пустой набор на
     # сбое позвал бы тех, кто просил его не звать.
@@ -9968,13 +10009,16 @@ async def _exec_mass_invite(
         аудиторию из двух парсингов с разным регистром, получал два инвайта в
         одну группу (opt-out это уже учитывал, дедуп — нет).
         """
-        nonlocal _deduped, _opted_out, _dup_in_list
+        nonlocal _deduped, _opted_out, _dup_in_list, _outcome_unknown
         key = _coo.compare_key(str(ref))
         if key in _oo_keys:
             _opted_out += 1
             return False
         if _skip_invited and key in _already:
-            _deduped += 1
+            if key in _unknown_keys:
+                _outcome_unknown += 1
+            else:
+                _deduped += 1
             return False
         # Один человек дважды в самом списке: спаршен из двух каналов, вставлен
         # дважды, '@Ivan' и '@ivan'. Раньше такой получал два приглашения за
@@ -10112,16 +10156,29 @@ async def _exec_mass_invite(
         user_refs = [r for r in user_refs if _fresh(r)]
         phones = [p for p in phones if _fresh(p)]
 
+    if _unknown_new:
+        # Строка на каждую такую цель — один раз: повторный возврат в очередь её
+        # уже видит в журнале и новую не пишет.
+        await _journal_writemany(
+            pool,
+            "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+            "VALUES($1,0,$2,'skip',$3,$4)",
+            [(op_id, str(t)[:120], "прогон оборвался после отметки — исход неизвестен, "
+              "повторно не зовём", _outcomes.OUTCOME_UNKNOWN) for t in _unknown_new],
+            log_ctx=f" op={op_id}", where="mass_invite_unknown")
+
     if not user_refs and not phones:
         return {
             "status": "failed",
             "summary": f"⚠️ Аудитория пуста — нечего добавлять (источник: {source or 'не задан'})",
-        } if not (_deduped or _opted_out) else {
+        } if not (_deduped or _opted_out or _outcome_unknown) else {
             "status": "done", "ok": 0, "failed": 0, "left": 0,
             "summary": (
                 (f"🚫 Все цели ({_opted_out}) в реестре «не приглашать» — новых нет."
                  if _opted_out and not _deduped else
                  f"♻️ Новых целей нет: уже приглашались в эту группу — {_deduped}"
+                 + (f", исход неизвестен (прогон оборвался, повторно не зовём) — "
+                    f"{_outcome_unknown}" if _outcome_unknown else "")
                  + (f", в реестре «не приглашать» — {_opted_out}" if _opted_out else "")
                  + ". Соберите свежую аудиторию или отключите дедуп.")),
         }
@@ -12763,6 +12820,8 @@ async def _exec_mass_invite(
         + ("\n⏸ Промоут-трюк пропущен: аккаунт, выдающий права, словил паузу Telegram "
            "в этом прогоне — его берегли от бана." if _trick_skipped_flood else "")
         + (f"\n♻️ Пропущено уже приглашённых: {_deduped}" if _deduped else "")
+        + (f"\n❔ Исход неизвестен — прошлый прогон оборвался после отметки, "
+           f"повторно не зовём: {_outcome_unknown}" if _outcome_unknown else "")
         + (f"\n♻️ Повторы в списке убраны: {_dup_in_list}" if _dup_in_list else "")
         + (f"\n♻️ Пропущено — их по ходу прогона пригласила другая операция: {_dedup_live}"
            if _dedup_live else "")

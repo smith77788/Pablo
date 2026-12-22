@@ -36,6 +36,9 @@ PEER_FLOOD = "peer_flood"
 FLOOD_WAIT = "flood_wait"
 SKIPPED_DEDUP = "skipped_dedup"
 SKIPPED_OPT_OUT = "skipped_opt_out"
+# Инвайт: цель помечена перед отправкой, а прогон оборвался до ответа Telegram.
+# Звать её снова нельзя (могла быть приглашена), и «уже приглашён» — неправда.
+OUTCOME_UNKNOWN = "outcome_unknown"
 # Рассылка ботом: подписчик ушёл. Повтор не поможет — бот ему не напишет.
 BOT_BLOCKED = "bot_blocked"
 USER_DEACTIVATED = "user_deactivated"
@@ -52,6 +55,7 @@ CATALOGUE: tuple[Outcome, ...] = (
     Outcome(FLOOD_WAIT, "Пауза Telegram (FloodWait)", True),
     Outcome(SKIPPED_DEDUP, "Пропущен: уже обрабатывали", False),
     Outcome(SKIPPED_OPT_OUT, "Пропущен: отписался", False),
+    Outcome(OUTCOME_UNKNOWN, "Исход неизвестен: прогон оборвался, повторно не зовём", False),
     Outcome(BOT_BLOCKED, "Заблокировал бота", False),
     Outcome(USER_DEACTIVATED, "Удалил аккаунт", False),
     Outcome(BOT_NOT_STARTED, "Не запускал бота", False),
