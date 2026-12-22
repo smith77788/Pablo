@@ -37,7 +37,6 @@ async def _account(pool, n):
 
 def test_reception_state_reaches_the_manager_screen_and_sales_account_leaves_all():
     import asyncpg
-
     from services import account_sales as acs
     from services import audience_listener as al
     from services import bot_sales_persona as bsp

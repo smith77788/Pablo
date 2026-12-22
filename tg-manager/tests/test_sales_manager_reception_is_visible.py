@@ -15,7 +15,6 @@ import asyncio
 import logging
 
 import pytest
-
 from services import account_sales as acs
 from services import audience_listener as al
 from services import op_worker as opw
