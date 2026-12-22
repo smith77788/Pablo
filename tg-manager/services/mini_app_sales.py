@@ -703,3 +703,6 @@ def setup_routes(app: web.Application, pool) -> None:
     mini_app_sales_setup.setup_routes(app, pool)
     from services import mini_app_sales_home
     mini_app_sales_home.setup_routes(app, pool)
+    # Открытый адрес посредника сделки для ИИ-агентов покупателей.
+    from services import deal_mediator_http
+    deal_mediator_http.setup_routes(app, pool)

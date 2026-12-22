@@ -38,7 +38,7 @@ function _autopilotRender(d) {
   const _AP_ICO = {ours_late: ['🔴', 'var(--bg-red-16)'], ours_today: ['📅', 'var(--bg-blue-16)'],
     pact_fix: ['✋', 'var(--bg-yellow-16)'], pact_wait: ['⏳', 'var(--bg-purple-16)'],
     theirs_late: ['💸', 'var(--bg-red-16)']};
-  const _AP_SW_ICO = {pacts: '🤝', blind: '🤫', profile: '👤'};
+  const _AP_SW_ICO = {pacts: '🤝', blind: '🤫', sealed: '🔏', agents: '🤖', profile: '👤'};
   const hidden = _apHidden();
   const today = (d.today || []).filter(g => !hidden.includes(g.key));
   const row = (ico, bg, name, val, right, onclick) =>
@@ -81,7 +81,7 @@ function _autopilotRender(d) {
   }
   h += '<div class="lst" style="margin:0 12px 6px">' + (d.switches || []).map(s => row(
     _AP_SW_ICO[s.key] || '•', 'var(--bg-blue-16)', esc(s.title),
-    esc(s.hint) + (s.note ? `<div style="color:var(--orange,#c80);margin-top:2px">${esc(s.note)}</div>` : ''),
+    esc(s.hint) + (s.link ? `<div style="margin-top:2px;word-break:break-all">Адрес для помощников: ${esc(s.link)}</div>` : '') + (s.note ? `<div style="color:var(--orange,#c80);margin-top:2px">${esc(s.note)}</div>` : ''),
     `<button type="button" class="toggle ${s.on ? 'on' : 'off'}" role="switch" aria-checked="${!!s.on}" aria-label="${esc(s.title)}"` +
     `${d.has_persona ? '' : ' disabled'} onclick="apSet('${escJs(s.key)}',this)"></button>`)).join('') + '</div>';
   // Администратору платформы — общие рубильники: без них функции выше не пишут
