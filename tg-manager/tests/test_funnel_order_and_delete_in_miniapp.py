@@ -23,7 +23,7 @@ def test_funnel_screen_offers_order_and_delete():
     ui = miniapp_source()
     assert "onclick=\"moveFunnelStep(${s.id},'up')\"" in ui
     assert "onclick=\"moveFunnelStep(${s.id},'down')\"" in ui
-    assert 'onclick="deleteFunnel()"' in ui
+    assert 'onclick="deleteFunnel(this)"' in ui
     assert "'/api/miniapp/funnel/step/'+stepId+'/move'" in ui
     assert "_apiRaw('/api/miniapp/funnel/'+id,{method:'DELETE'" in ui
 

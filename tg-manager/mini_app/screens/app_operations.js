@@ -868,7 +868,7 @@ function buildFunnelDetail(d) {
     <div class="sec" style="margin-top:8px">🔀 Цепочка сообщений</div>
     ${stepsHtml}
     ${addStepForm}
-    <div style="margin:12px 16px 0;display:grid;gap:8px"><button class="btn btn-s" onclick="copyFunnelToBot()">📋 Копировать воронку в бота…</button><button class="btn btn-d" onclick="deleteFunnel()">🗑 Удалить воронку</button></div>
+    <div style="margin:12px 16px 0;display:grid;gap:8px"><button class="btn btn-s" onclick="copyFunnelToBot()">📋 Копировать воронку в бота…</button><button class="btn btn-d" onclick="deleteFunnel(this)">🗑 Удалить воронку</button></div>
     <div style="height:16px"></div>`;
 }
 

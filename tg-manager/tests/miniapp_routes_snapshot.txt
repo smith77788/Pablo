@@ -37,6 +37,7 @@ DELETE /api/miniapp/flows/{fid}
 DELETE /api/miniapp/funnel/step/{step_id}
 DELETE /api/miniapp/funnel/{funnel_id}
 DELETE /api/miniapp/ghost/{profile_id}
+DELETE /api/miniapp/gifts/recipients/{recipient_id}
 DELETE /api/miniapp/keyword_watcher/{watcher_id}
 DELETE /api/miniapp/leads/templates/{tpl_id}
 DELETE /api/miniapp/mailboxes/{mailbox_id}

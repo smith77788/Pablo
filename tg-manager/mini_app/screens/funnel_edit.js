@@ -26,14 +26,14 @@ async function moveFunnelStep(stepId, dir) {
 
 // Удаление воронки целиком (в боте: «🗑 Удалить»). Шаги и прохождения уходят
 // вместе с ней: кто сейчас идёт по цепочке, следующих сообщений не получит.
-async function deleteFunnel() {
+async function deleteFunnel(el) {
   const ctx=funnelDetailAction();
   if(!ctx||ctx.view.busy)return;
   const {view,id,scope,active}=ctx, key='funnel-step:'+id;
   if(scope.pending.has(key))return;
   const unlock=lockFunnelEditor(view);
   try {
-    if(!await confirmDelete('Удалить воронку «'+document.getElementById('fd-name').textContent+'»',null,'Шаги и прохождения удалятся: кто сейчас идёт по ней, следующих сообщений не получит.'))return;
+    if(!await confirmDelete('Удалить воронку',el,'Шаги и прохождения удалятся: кто сейчас идёт по ней, следующих сообщений не получит.'))return;
     if(!active()||scope.pending.has(key))return;
     const request=_apiRaw('/api/miniapp/funnel/'+id,{method:'DELETE',editorScope:scope,editorActive:active});
     scope.pending.set(key,request);

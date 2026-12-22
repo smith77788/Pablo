@@ -1010,7 +1010,8 @@ async function gtLoadSaved() {
       <div class="row tap" onclick="gtPickSaved(${n})" role="button" tabindex="0">
         <div class="row-ico" style="background:var(--bg-blue-16)">${r.is_main_admin?'👑':'👤'}</div>
         <div class="row-body"><div class="row-name">${esc(r.name||('@'+(r.username||'')))}</div>
-          <div class="row-val">@${esc(r.username||'')}</div></div></div>`).join(''));
+          <div class="row-val">@${esc(r.username||'')}</div></div>
+        <span class="icon-tap" onclick="event.stopPropagation();gtDelSaved(${n},this)" role="button" tabindex="0" aria-label="Удалить получателя">🗑</span></div>`).join(''));
   } catch(e) {
     // Пустота вместо списка здесь особенно дорога: передача подарка
     // необратима, а без сохранённых получателей владелец вводит ник руками —
@@ -1021,6 +1022,18 @@ async function gtLoadSaved() {
                          + 'вводите ник вручную внимательно'),
                 retryCall('gtLoadSaved')));
   }
+}
+
+// Удалить сохранённого получателя, как «🗑» в боте. Подарки уже
+// переданные не трогаются: удаляется только запись в списке.
+async function gtDelSaved(n, el) {
+  const r = GIFT_RECIPS[n];
+  if (!r || !await confirmDelete('Удалить получателя', el)) return;
+  try {
+    await api('/api/miniapp/gifts/recipients/' + Number(r.id), {method:'DELETE'});
+    toast('✅ Получатель удалён');
+    gtLoadSaved();
+  } catch(e) { toast('⚠️ ' + errRu(e, 'Не удалось удалить получателя')); }
 }
 
 function gtShowAllSaved() {
