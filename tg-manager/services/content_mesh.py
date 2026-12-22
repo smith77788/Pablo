@@ -297,6 +297,11 @@ async def _process_delivery(pool: asyncpg.Pool, item: asyncpg.Record) -> None:
         await pool.execute(
             "UPDATE mesh_queue SET status='sent', sent_at=NOW() WHERE id=$1", item["id"]
         )
+        # Публикация в суточный бюджет аккаунта (аудит 22.12.2026): сетка
+        # контента шла мимо operation_audit, и filter_within_budget её не видел.
+        from services import account_budget
+        await account_budget.record_actions(
+            pool, int(mesh["owner_id"]), int(account_id), "post")
 
     except FloodWaitError as e:
         # Перенести доставку мало: пауза касается АККАУНТА, а не только этой
