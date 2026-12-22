@@ -43,6 +43,15 @@ OUTCOME_UNKNOWN = "outcome_unknown"
 BOT_BLOCKED = "bot_blocked"
 USER_DEACTIVATED = "user_deactivated"
 BOT_NOT_STARTED = "bot_not_started"
+# Прогрев в чатах (S1): итог одного хода сессии. Ход — не цель из списка, а
+# попытка сказать слово в чате; пропуск называет, почему слова не было.
+# В повтор не ставятся: следующий ход сделает сам диспетчер прогрева.
+NOT_DUE = "not_due"
+NO_SPEAKER = "no_speaker"
+SESSION_STOPPED = "session_stopped"
+CHAT_UNREACHABLE = "chat_unreachable"
+NOTHING_TO_SAY = "nothing_to_say"
+WRITE_FORBIDDEN = "write_forbidden"
 ERROR = "error"
 
 CATALOGUE: tuple[Outcome, ...] = (
@@ -59,6 +68,12 @@ CATALOGUE: tuple[Outcome, ...] = (
     Outcome(BOT_BLOCKED, "Заблокировал бота", False),
     Outcome(USER_DEACTIVATED, "Удалил аккаунт", False),
     Outcome(BOT_NOT_STARTED, "Не запускал бота", False),
+    Outcome(NOT_DUE, "Пропуск: не время (часы работы, суточный лимит, сон персон, темп)", False),
+    Outcome(NO_SPEAKER, "Пропуск: ни один аккаунт не может говорить", False),
+    Outcome(SESSION_STOPPED, "Сессия остановлена автостопом", False),
+    Outcome(CHAT_UNREACHABLE, "Не удалось войти в чат", False),
+    Outcome(NOTHING_TO_SAY, "Пропуск: отвечать не на что или ответ не сложился", False),
+    Outcome(WRITE_FORBIDDEN, "Чат не даёт аккаунту писать", False),
     Outcome(ERROR, "Ошибка", True),
 )
 
