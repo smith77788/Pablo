@@ -732,6 +732,13 @@ OP_REGISTRY: dict[str, dict] = {
         "max_retries": 1,
         "icon": "📲",
     },
+    "business_bot_connect": {
+        # Бот Infragram в «Чат-боты» Telegram Business аккаунта — ставится сам
+        # при подключении аккаунта (services/account_business_bot).
+        "description": "Подключение бота Infragram как бизнес-бота",
+        "max_retries": 1,
+        "icon": "🤖",
+    },
     "contacts_sync": {
         # Синхронизация контактов флота в единый хаб. Фоновая, т.к. 20+ аккаунтов
         # инлайн в HTTP-запросе не укладываются в таймаут и обрываются на середине.
