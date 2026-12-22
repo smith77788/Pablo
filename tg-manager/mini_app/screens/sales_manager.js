@@ -379,15 +379,13 @@ function _spField(f) {
     return '<div class="field"><label>' + (f.k === 'work_start' ? 'Начало работы' : 'Конец работы') +
       '</label><input type="time" id="' + id + '"><div class="field-note">Пусто — круглосуточно</div></div>';
   }
-  if (f.k === 'work_days') {
-    return '<div class="field"><label>Рабочие дни</label><input type="hidden" id="' + id + '">' +
-      '<div style="display:flex;gap:4px">' + ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'].map((d, i) =>
-        '<label class="chk-row" style="flex:1;flex-direction:column;align-items:center;gap:2px;margin:0">' +
-        '<input type="checkbox" class="sp-wd" value="' + (i + 1) + '" onchange="document.getElementById(\'' +
-        id + '\').value=[].slice.call(document.querySelectorAll(\'.sp-wd:checked\')).map(function(e){' +
-        'return e.value}).join(\',\')">' + d + '</label>').join('') +
-      '</div><div class="field-note">Ничего не выбрано — каждый день</div></div>';
-  }
+  if (f.k === 'work_days') return _spChips(id, 'sp-wd', 'Рабочие дни', ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс']
+    .map((d, i) => [i + 1, d]), 'Ничего не выбрано — каждый день');
+  // Темы как в services/sales_topics.TOPICS (тест сверяет списки).
+  if (f.k === 'handoff_topics') return _spChips(id, 'sp-tp', 'Эти темы решаю я сам', [['discount', 'Скидки и торг'],
+    ['returns', 'Возврат и обмен'], ['complaint', 'Жалобы и брак'], ['wholesale', 'Опт и большие заказы'],
+    ['custom', 'Заказ под клиента'], ['payment', 'Проблемы с оплатой']],
+    'По отмеченной теме бот сразу передаёт клиента вам и не тратит ИИ');
   if (f.k === 'tz_offset') {
     const city = { '-8': 'Лос-Анджелес', '-5': 'Нью-Йорк', '0': 'Лондон, Лиссабон', '1': 'Варшава, Берлин, Прага',
       '2': 'Киев, Кишинёв, Рига', '3': 'Москва, Стамбул, Минск', '4': 'Дубай, Баку, Тбилиси',
@@ -428,11 +426,27 @@ function _spField(f) {
   return '<div class="field"><label>' + esc(f.label) + '</label>' + inner + '</div>';
 }
 
+// Кнопки-галочки, которые пишут выбранные значения через запятую в скрытое поле.
+function _spChips(id, cls, label, items, note) {
+  const wrap = cls === 'sp-wd' ? 'display:flex;gap:4px' : 'display:flex;flex-wrap:wrap;gap:4px';
+  return '<div class="field"><label>' + label + '</label><input type="hidden" id="' + id + '">' +
+    '<div style="' + wrap + '">' + items.map(([v, t]) =>
+      '<label class="chk-row" style="' + (cls === 'sp-wd' ? 'flex:1;flex-direction:column;align-items:center;gap:2px;' : '') +
+      'margin:0"><input type="checkbox" class="' + cls + '" value="' + v + '" onchange="document.getElementById(\'' +
+      id + '\').value=[].slice.call(document.querySelectorAll(\'.' + cls + ':checked\')).map(function(e){' +
+      'return e.value}).join(\',\')">' + t + '</label>').join('') +
+    '</div><div class="field-note">' + note + '</div></div>';
+}
+
 function _spRenderForm(persona, products) {
   // «Тайная цена», «Договорённости сам» и профиль клиента — на экране
   // «Сделки на автопилоте» (screens/sales_autopilot.js), а не в этой форме.
   // Печать цен вставляется здесь, а не в SP_FORM: массив уходит в первое
   // открытие мини-аппа, а эта функция — в ленивый кусок.
+  if (!SP_FORM.some(f => f.k === 'handoff_topics')) {
+    SP_FORM.splice(SP_FORM.findIndex(f => f.k === 'handoff_triggers') + 1 || SP_FORM.length, 0,
+      {k: 'handoff_topics', type: 'text', label: 'Эти темы решаю я сам'});
+  }
   if (!SP_FORM.some(f => f.k === 'price_seal')) {
     const at = SP_FORM.findIndex(f => f.k === 'currency') + 1;
     SP_FORM.splice(at || SP_FORM.length, 0, {k: 'price_seal', type: 'bool',
@@ -830,6 +844,11 @@ function _spFillForm(p) {
       for (let d = ab[0]; d && d <= (ab[1] || ab[0]); d++) days.add(d);
     });
     document.querySelectorAll('.sp-wd').forEach(e => { e.checked = days.has(+e.value); });
+  }
+  const tp = document.getElementById('f_handoff_topics');
+  if (tp) {
+    const on = (tp.value || '').split(',');
+    document.querySelectorAll('.sp-tp').forEach(e => { e.checked = on.includes(e.value); });
   }
   ['work_start', 'work_end'].forEach(k => {
     const el = document.getElementById('f_' + k), m = /^(\d{1,2}):(\d{2})/.exec(p[k] || '');

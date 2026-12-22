@@ -56,6 +56,14 @@ AI_DOWN_NOTE = {
 
 # ── Чистые помощники ─────────────────────────────────────────────────────────
 
+def _handoff_note(by: str) -> str:
+    """Почему клиент у людей: ИИ не ответил или тема владельца. ЧИСТАЯ."""
+    if by.startswith("topic:"):
+        from services import sales_topics
+        return sales_topics.note(by[6:])
+    return AI_DOWN_NOTE.get(by, "")
+
+
 def who(from_user: dict | None, chat_id: int) -> str:
     """Подпись клиента для уведомления. ЧИСТАЯ."""
     u = from_user or {}
@@ -214,7 +222,7 @@ async def after_persona_turn(pool, http, res: dict, *, owner_id: int, bot_id: in
             await notify_staff(pool, http, owner_id=owner_id, bot_id=bot_id,
                                chat_id=chat_id, kind="handoff", from_user=from_user,
                                text=text, bot_row=bot_row,
-                               summary=AI_DOWN_NOTE.get(res.get("handoff_by") or "", ""),
+                               summary=_handoff_note(res.get("handoff_by") or ""),
                                passport=await crm_passport.for_handoff(pool, owner_id, chat_id) or "")
         if res.get("order_confirmed") and res.get("order_id"):
             await notify_staff(pool, http, owner_id=owner_id, bot_id=bot_id,
