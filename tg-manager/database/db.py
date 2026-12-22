@@ -1772,62 +1772,10 @@ async def get_audience_full(pool: asyncpg.Pool, bot_id: int) -> list[asyncpg.Rec
 # ── Message templates ─────────────────────────────────────────────────────
 
 
-async def save_template(
-    pool: asyncpg.Pool, owner_id: int, name: str, text: str
-) -> bool:
-    try:
-        await pool.execute(
-            "INSERT INTO message_templates (owner_id, name, text) VALUES ($1,$2,$3)",
-            owner_id,
-            name,
-            text,
-        )
-        return True
-    except asyncpg.UniqueViolationError:
-        return False
-
-
-async def get_templates(pool: asyncpg.Pool, owner_id: int) -> list[asyncpg.Record]:
-    return await pool.fetch(
-        "SELECT * FROM message_templates WHERE owner_id=$1 ORDER BY created_at DESC",
-        owner_id,
-    )
-
-
-async def get_template(
-    pool: asyncpg.Pool, template_id: int, owner_id: int
-) -> asyncpg.Record | None:
-    return await pool.fetchrow(
-        "SELECT * FROM message_templates WHERE id=$1 AND owner_id=$2",
-        template_id,
-        owner_id,
-    )
-
-
-async def delete_template(pool: asyncpg.Pool, template_id: int, owner_id: int) -> bool:
-    result = await pool.execute(
-        "DELETE FROM message_templates WHERE id=$1 AND owner_id=$2",
-        template_id,
-        owner_id,
-    )
-    return result == "DELETE 1"
-
-
-async def update_template(
-    pool: asyncpg.Pool, template_id: int, owner_id: int, name: str, text: str
-) -> bool:
-    """Update existing template name and text. Returns True on success."""
-    try:
-        result = await pool.execute(
-            "UPDATE message_templates SET name=$1, text=$2 WHERE id=$3 AND owner_id=$4",
-            name,
-            text,
-            template_id,
-            owner_id,
-        )
-        return result == "UPDATE 1"
-    except asyncpg.UniqueViolationError:
-        return False
+# Шаблоны — в database/repos/templates.py (одна таблица с мини-аппом).
+from database.repos.templates import (  # noqa: E402,F401  реэкспорт: публичный контракт db.*
+    delete_template, get_template, get_templates, save_template, update_template,
+)
 
 
 # ── Scheduled broadcasts ──────────────────────────────────────────────────
@@ -3740,7 +3688,12 @@ async def clone_bot_settings(pool: asyncpg.Pool, src_id: int, dst_id: int) -> di
 async def get_weighted_routing_target(
     pool: asyncpg.Pool, cluster: str, exclude_bot_id: int
 ) -> dict | None:
-    """Weighted random selection of routing target bot."""
+    """Взвешенный выбор бота, куда перевести пользователя из бота exclude_bot_id.
+
+    Только среди ботов того же владельца: кластер — свободное имя, у всех
+    по умолчанию 'default', и без этого условия вход одного владельца
+    отправлял его пользователей в ботов чужого.
+    """
     import random as _random
 
     raw_candidates = await pool.fetch(
@@ -3752,7 +3705,9 @@ async def get_weighted_routing_target(
            LEFT JOIN bot_routing_weights rw ON rw.bot_id=m.bot_id
            WHERE m.swarm_enabled=TRUE AND m.is_active=TRUE
              AND m.bot_role IN ('conversion','retention','general')
-             AND m.cluster=$1 AND m.bot_id!=$2""",
+             AND m.cluster=$1 AND m.bot_id!=$2
+             AND m.added_by = (SELECT src.added_by FROM managed_bots src
+                                WHERE src.bot_id=$2)""",
         cluster,
         exclude_bot_id,
     )

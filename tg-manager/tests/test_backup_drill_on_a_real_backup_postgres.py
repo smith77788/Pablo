@@ -12,7 +12,8 @@ self_promo_templates.owner_id и другие). Здесь источник по
    никогда не проходит: бэкап по умолчанию не берёт operation_audit и
    dm_campaign_log (_DEFAULT_EXCLUDE), а учение требует их как журналы лимитов
    флота (_FLEET_BUDGET_LEDGERS). Автобэкап раз в неделю шлёт «⚠️ Учение не
-   пройдено» на исправной базе. Тест — xfail(strict) до правки у B.
+   пройдено» на исправной базе. Исправлено 22.12 (B): журналы лимитов флота
+   больше не исключаются по умолчанию.
 2. Если подготовить пустую базу одним create_pool() (RUNBOOK §5 шаг 2 так
    разрешает), восстановление прод-архива отказывает: «состав столбцов
    отличается». С полным стартом приложения (миграции + инлайн) проходит —
@@ -89,10 +90,6 @@ async def _prod_like_backup(dsn: str) -> tuple[bytes, int]:
     return archive, acc_id
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "дефект для потока B (COORDINATION, Q → B 22.12): _DEFAULT_EXCLUDE не берёт "
-    "operation_audit и dm_campaign_log, а restore_drill требует их как журналы "
-    "лимитов флота — учение на любом бэкапе с аккаунтами не проходит"))
 async def test_the_weekly_drill_passes_on_a_regular_backup():
     async with _databases("r11_src", "r11_dst") as (src, dst):
         archive, _ = await _prod_like_backup(_dsn(src))

@@ -1,6 +1,5 @@
 """Funnel (message chain) management handlers."""
 
-import asyncio
 import html as _html
 import logging
 from aiogram import Router, F
@@ -26,6 +25,7 @@ from database import db
 from services import broadcaster
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from bot.utils.op_helpers import safe_answer, terminal_kb
+from bot.utils.funnel_access import _owns_funnel
 
 router = Router()
 
@@ -45,22 +45,6 @@ def _fn_back_cancel_kb(bot_id: int, back_action: str) -> object:
     kb.button(text="❌ Отмена", callback_data=FunnelCb(action="list", bot_id=bot_id))
     kb.adjust(2)
     return kb.as_markup()
-
-
-async def _owns_funnel(pool: asyncpg.Pool, funnel_id: int, user_id: int) -> bool:
-    try:
-        return bool(
-            await pool.fetchval(
-                """SELECT 1 FROM funnels f
-           JOIN managed_bots b ON b.bot_id = f.bot_id
-           WHERE f.id=$1 AND b.added_by=$2""",
-                funnel_id,
-                user_id,
-            )
-        )
-    except Exception:
-        log_exc_swallow(log, "_owns_funnel fetchval failed")
-        return False
 
 
 async def _show_funnel_view(
@@ -538,6 +522,9 @@ async def msg_fn_step_delay(
 async def cb_fn_toggle(
     callback: CallbackQuery, callback_data: FunnelCb, pool: asyncpg.Pool
 ) -> None:
+    if not await _owns_funnel(pool, callback_data.funnel_id, callback.from_user.id):
+        await callback.answer("Воронка не найдена", show_alert=True)
+        return
     await callback.answer("✅ Статус изменён.")
     await db.toggle_funnel(pool, callback_data.funnel_id, callback_data.bot_id)
     await _show_funnel_view(
@@ -552,6 +539,9 @@ async def cb_fn_toggle(
 async def cb_fn_delete(
     callback: CallbackQuery, callback_data: FunnelCb, pool: asyncpg.Pool
 ) -> None:
+    if not await _owns_funnel(pool, callback_data.funnel_id, callback.from_user.id):
+        await callback.answer("Воронка не найдена", show_alert=True)
+        return
     await callback.answer("🗑 Цепочка удалена.")
     await db.delete_funnel(pool, callback_data.funnel_id, callback_data.bot_id)
     row = await db.get_bot(pool, callback_data.bot_id, callback.from_user.id)
