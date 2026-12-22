@@ -16,17 +16,21 @@ try {
   browser = await (await chromiumOf()).launch(LAUNCH);
   for (const width of [320,390]) {
     if (process.env.LAYOUT_WIDTH && Number(process.env.LAYOUT_WIDTH) !== width) continue;
-    for (const mode of ['save','conflict','conflict-focus-moved','refused','wrong-receipt','wrong-reset','audience-wrong-reset','audience-reset','retired','audience','audience-focus-keep','audience-focus-moved','audience-recover-back','audience-recover-proof','focus-save','focus-moved','focus-refused','focus-reset','audience-stale-write','focus-stale-write','body-read-timeout','body-write-timeout','body-write-repeat']) {
+    for (const mode of ['save','conflict','conflict-focus-moved','refused','wrong-receipt','wrong-reset','audience-wrong-reset','audience-reset','retired','audience','audience-focus-keep','audience-focus-moved','audience-focus-block','audience-focus-reorder','audience-focus-hidden','audience-recover-back','audience-recover-proof','focus-save','focus-moved','focus-refused','focus-reset','audience-stale-write','focus-stale-write','body-read-timeout','body-write-timeout','body-write-repeat']) {
       const staleWrite = mode.endsWith('-stale-write');
       if (process.env.LAYOUT_MODE && process.env.LAYOUT_MODE !== mode) continue;
       const wrongReset = mode.endsWith('wrong-reset');
       const recovering = mode.startsWith('audience-recover-');
       const audience = mode.startsWith('audience');
+      const retainedFocus = /^audience-focus-(block|reorder|hidden)$/.test(mode);
       const audFocus = mode.startsWith('audience-focus-') || (audience && staleWrite);
       const focusWrite = mode.startsWith('focus-');
       const activeRoute = audience ? '/api/miniapp/module-layout/audience_segments' : routePath;
       const defaultBlocks = audience ? ['aud_overview','aud_segments','aud_insights'] : defs;
       let saved = {revision:0,blocks:[...defaultBlocks]}, reads = 0, writes = [], otherWrites = [];
+      const focusOrder = mode === 'audience-focus-reorder' ? ['aud_segments','aud_overview','aud_insights'] :
+        mode === 'audience-focus-hidden' ? ['aud_overview','aud_insights'] : defaultBlocks;
+
       let releaseRead;
       const gate = new Promise(resolve => { releaseRead = resolve; });
       const page = await browser.newPage({viewport:{width,height:750},isMobile:true,hasTouch:true,serviceWorkers:'block'});
@@ -76,6 +80,10 @@ try {
         if (p === activeRoute) {
           if (req.method() === 'GET') {
             reads++;
+            if (retainedFocus) {
+              await gate;
+              return r.fulfill({json:{revision:1,blocks:focusOrder}});
+            }
             if (recovering && reads === 1) {
               await gate;
               return r.fulfill({json:{revision:1,blocks:['aud_guide']}});
@@ -112,7 +120,7 @@ try {
         }
         if (p === '/api/miniapp/auth') return r.fulfill({json:{token:'fixture-token',user_id:1}});
         if (p === '/api/miniapp/audience_analytics') return r.fulfill({json:{
-          total_users:18,active_users:7,avg_engagement:3.0,segments:[],insights:[],heatmap:[]}});
+          total_users:18,active_users:7,avg_engagement:3.0,segments:retainedFocus ? [{name:'Тестовый сегмент',count:4,percentage:20}] : [],insights:[],heatmap:[]}});
         if (p === '/api/miniapp/dashboard_realtime') return r.fulfill({json:{total_channels:14,
           top_channels:[{name:'Синтетический канал',subscribers:5}],seo:{tracked_keywords:3},
           geo:{plans:1},account_health:{healthy:1},recent_activity:[{text:'Синтетическое событие'}]}});
@@ -205,6 +213,26 @@ try {
         const visible = () => blockList.locator('[data-layout-block]:not([hidden])')
           .evaluateAll(els => els.map(x => x.dataset.layoutBlock));
         await page.evaluate(() => { void window.openAudienceAnalytics(); });
+        if (retainedFocus) {
+          const status = shell.getByRole('status');
+          await status.getByText('Читаем сохранённую раскладку…',{exact:true}).waitFor();
+          const chip = shell.locator('#audSegmentChips').getByRole('button',{name:'Тестовый сегмент'});
+          await chip.focus();
+          const before = await chip.elementHandle();
+          assert.equal(await before.evaluate(el => document.activeElement === el),true);
+          releaseRead();
+          await editAudience.and(page.locator('button:enabled')).waitFor();
+          assert.deepEqual(await visible(),focusOrder);
+          assert.equal(await before.evaluate(el => el.isConnected),true);
+          assert.equal(await before.evaluate(el => document.activeElement === el),
+            mode !== 'audience-focus-hidden','applying a receipt must keep focus in a visible block');
+          assert.deepEqual(writes,[]);
+          assert.deepEqual(otherWrites,[]);
+          assert.deepEqual(errors,[]);
+          await page.close();
+          console.log('OK',width,mode);
+          continue;
+        }
         if (recovering) {
           const status = shell.getByRole('status');
           await status.getByText('Читаем сохранённую раскладку…',{exact:true}).waitFor();
