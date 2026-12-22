@@ -113,7 +113,16 @@ function mountModuleLayout(key, controls, container, activeView, revisit, label 
   function mlApplyLayout(order) {
     const visible = new Set(order);
     for (const [id, node] of nodes) mlSetVisible(node, visible.has(id));
-    for (const id of order) container.append(nodes.get(id));
+    // Reorder around the focused block without disconnecting it. Hidden
+    // siblings do not affect the visible order or require a DOM move.
+    let next = null;
+    for (const id of [...order].reverse()) {
+      const node = nodes.get(id);
+      let sibling = node.nextElementSibling;
+      while (sibling?.hidden) sibling = sibling.nextElementSibling;
+      if (sibling !== next && !node.contains(document.activeElement)) container.insertBefore(node, next);
+      next = node;
+    }
   }
 
   function mlConfirmLayout(data) {
