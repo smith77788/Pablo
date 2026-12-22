@@ -188,6 +188,43 @@ def setup_routes(app: web.Application, pool) -> None:
 
         return f" AND $2 IN ({project_operation_keys(prefix)})"
 
+    async def _warmup_session_rows(pool, uid: int, days: int) -> list[dict]:
+        """Сводка плановых ходов прогрева по сессиям за период: ходов, удачных,
+        ошибок, последняя причина пропуска или сбоя. Необязательный блок:
+        сбой запроса не ломает список."""
+        try:
+            recs = await pool.fetch(
+                """SELECT (oq.params->>'session_id')::bigint AS session_id,
+                          COUNT(*)::int AS turns,
+                          COUNT(*) FILTER (WHERE l.status = 'ok')::int AS ok,
+                          COUNT(*) FILTER (WHERE l.status = 'error')::int AS errors,
+                          COUNT(*) FILTER (WHERE oq.status IN ('pending','running'))::int AS active,
+                          MAX(oq.created_at) AS last_at,
+                          (array_agg(l.message ORDER BY oq.created_at DESC)
+                             FILTER (WHERE l.status <> 'ok' AND COALESCE(l.message, '') <> ''))[1]
+                             AS last_reason,
+                          (array_agg(oq.label ORDER BY oq.created_at DESC))[1] AS label
+                     FROM operation_queue oq
+                     LEFT JOIN LATERAL (SELECT ol.status, ol.message FROM operation_log ol
+                                         WHERE ol.op_id = oq.id ORDER BY ol.id DESC LIMIT 1) l ON true
+                    WHERE oq.owner_id = $1 AND oq.op_type = 'chat_warmup'
+                      AND oq.params @> '{"scheduled":true}'::jsonb
+                      AND oq.created_at >= now() - make_interval(days => $2::int)
+                    GROUP BY 1
+                    ORDER BY MAX(oq.created_at) DESC
+                    LIMIT 50""", uid, int(days))
+        except Exception as exc:
+            log.debug("operations: сводка прогрева недоступна (%s)", type(exc).__name__)
+            return []
+        out = []
+        for r in recs:
+            d = dict(r)
+            d["label"] = safe_diagnostic_text(d.get("label"))
+            d["last_reason"] = safe_diagnostic_text(d.get("last_reason"))
+            d["days"] = int(days)
+            out.append(d)
+        return out
+
     async def operations(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
@@ -343,6 +380,15 @@ def setup_routes(app: web.Application, pool) -> None:
             _args.append(f"%{_q}%")
             _scope += (f" AND (oq.label ILIKE ${len(_args)} "
                        f"OR oq.op_type ILIKE ${len(_args)})")
+        # Плановые ходы прогрева в чатах (S1): операция на каждый ход, при
+        # активной сессии — сотни в сутки. По умолчанию список их не отдаёт, а
+        # отдаёт сводку по сессиям (`warmup_sessions` ниже); построчно — по
+        # warmup_turns=1 или фильтру по типу chat_warmup.
+        _warmup_turns = ((request.query.get("warmup_turns") or "").strip() in ("1", "true", "yes")
+                         or "chat_warmup" in op_type_filter)
+        if not _warmup_turns:
+            _scope += (" AND NOT (oq.op_type='chat_warmup'"
+                       " AND oq.params @> '{\"scheduled\":true}'::jsonb)")
         _where = _scope + (f" {_status_where}" if _status_where else "")
         if _errors_only:
             _where += (" AND EXISTS (SELECT 1 FROM operation_log ol"
@@ -370,6 +416,10 @@ def setup_routes(app: web.Application, pool) -> None:
                     ORDER BY page.created_at DESC, page.id""",
                 *_args, limit, offset)
 
+        # Сводка прогрева — до страницы: страница и её счётчики остаются
+        # последним запросом одного снимка.
+        warmup_sessions = ([] if _warmup_turns or project_id or offset
+                           else await _warmup_session_rows(pool, uid, days or 1))
         try:
             frame = await snapshot(counts_sql)
         except Exception as exc:
@@ -401,6 +451,7 @@ def setup_routes(app: web.Application, pool) -> None:
             r["retry_targets_ok"] = _obus.supports_retry_failed(str(r["op_type"]))
         return _json_resp({
             "operations": rows,
+            "warmup_sessions": warmup_sessions,
             "total": int(total or 0),
             "counts": grouped_counts,
             "types": types,
