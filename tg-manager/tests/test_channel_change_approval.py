@@ -4,6 +4,8 @@ from pathlib import Path
 import pytest
 from services import channel_change_approval as approval
 
+from tests.worker_source import worker_source
+
 TARGETS = [
     {"channel_id": 2, "acc_id": 8, "title": "Two"},
     {"channel_id": 1, "acc_id": 7, "title": "One"},
@@ -44,7 +46,7 @@ def test_approval_expires_and_missing_secret_fails_closed(monkeypatch):
 def test_signed_token_reaches_worker_instead_of_forgeable_digest():
     root = Path(__file__).resolve().parents[1]
     api = (root / "services" / "mini_app_api.py").read_text(encoding="utf-8")
-    worker = (root / "services" / "op_worker.py").read_text(encoding="utf-8")
+    worker = worker_source()  # ядро и драйверы (R7)
 
     assert '"approval_token": approval_token' in api
     assert 'params.get("approval_token")' in worker
