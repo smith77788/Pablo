@@ -254,6 +254,12 @@ async def run(
     if broadcast_id <= 0:
         logger.error("Broadcast run: invalid broadcast_id=%d", broadcast_id)
         return
+    # Токен в managed_bots хранится зашифрованным (ENC:…). Часть вызывающих
+    # читает его сырым запросом — расшифровываем здесь, на входе, как это делает
+    # bot_api.api_url: иначе проверка формата закрывала рассылку failed, не
+    # отправив ничего. Для уже расшифрованного токена это без изменений.
+    from services.token_vault import decrypt_token
+    token = decrypt_token(token or "")
     if not validate_bot_token(token):
         logger.error("Broadcast %d: invalid token format", broadcast_id)
         try:

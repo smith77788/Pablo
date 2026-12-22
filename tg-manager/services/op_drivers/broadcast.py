@@ -13,6 +13,7 @@ import random
 import time
 
 from services import outcome_codes as _outcomes
+from services.token_vault import decrypt_token
 
 
 async def _exec_dm_campaign(
@@ -2073,6 +2074,10 @@ async def _exec_run_broadcast(
 
     if not bot_row:
         return {"status": "failed", "summary": "⚠️ Бот не найден"}
+    # В managed_bots токен лежит зашифрованным (ENC:…, так пишет db.add_bot).
+    # Сырой запрос его не расшифровывает: broadcaster получал «ENC:…», отклонял
+    # формат и закрывал рассылку failed без единой отправки.
+    bot_token = decrypt_token(bot_row["token"])
 
     # Явный список получателей (напр. повторная отправка недоставленным) —
     # если передан, используем его; иначе тянем аудиторию по сегменту.
@@ -2325,11 +2330,11 @@ async def _exec_run_broadcast(
         _w.log.info("run_broadcast op=%s: рассылка %s уже идёт — подключаюсь к ней",
                  op_id, broadcast_id)
     else:
-        broadcaster.start(pool, None, broadcast_id, bot_row["token"], int(bot_id),
+        broadcaster.start(pool, None, broadcast_id, bot_token, int(bot_id),
                           text, None, user_ids, buttons, silent=silent)
 
     return await _w._await_broadcast(pool, op_id, owner_id, int(bot_id), broadcast_id, total,
-                                  bot_row["token"], text, user_ids, buttons, silent)
+                                  bot_token, text, user_ids, buttons, silent)
 
 
 # Импорт ядра в конце модуля: op_worker сам импортирует этот модуль в конце своего,
