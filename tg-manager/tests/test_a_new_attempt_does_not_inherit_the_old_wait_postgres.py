@@ -26,6 +26,7 @@ import os
 import re
 
 import pytest
+from tests.worker_source import worker_source
 
 DSN = os.getenv("INFRAGRAM_TEST_DSN", "")
 OWNER = 993422
@@ -91,17 +92,20 @@ def test_every_requeue_decides_about_the_wait_marker():
     унаследованный чужой отсчёт, то есть провал операции за ожидание, которого
     не было.
     """
-    with open(SRC, encoding="utf-8") as f:
-        src = f.read()
+    # R7: ядро и драйверы вместе; в драйвере помощник ядра зовётся как _w.<имя>.
+    src = worker_source()
     tree = ast.parse(src)
     writers = ("_safe_execute", "_retrying_execute", "_op_closed_by_us")
     silent = []
     seen = 0
     for node in ast.walk(tree):
-        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                and node.func.id in writers):
+        if not isinstance(node, ast.Call):
             continue
-        idx = 2 if node.func.id == "_op_closed_by_us" else 1
+        name = (node.func.id if isinstance(node.func, ast.Name)
+                else node.func.attr if isinstance(node.func, ast.Attribute) else "")
+        if name not in writers:
+            continue
+        idx = 2 if name == "_op_closed_by_us" else 1
         if len(node.args) <= idx:
             continue
         sql = re.sub(r"\s+", " ", ast.get_source_segment(src, node.args[idx]) or "")

@@ -14,7 +14,7 @@ import shutil
 import subprocess
 
 import pytest
-from tests.miniapp_source import api_source, miniapp_source
+from tests.miniapp_source import api_function, api_source, miniapp_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -33,14 +33,13 @@ def test_display_endpoints_scale_trust_to_percent():
 
 def test_accounts_health_aggregate_uses_correct_scale():
     src = _api()
-    # Здоровье командного центра теперь health-aware (durable-сигналы единого
-    # пульса), а не чистый trust: trust масштабируется *100 ВНУТРИ выражения,
-    # к нему добавлены мёртвый статус/нет сессии/кулдаун/флуд; пороги good/warn/
-    # bad на 0..100.
-    assert "ROUND(AVG(h))::int AS avg" in src
-    assert "LEAST(100, COALESCE(trust_score,1.0) * 100)" in src
-    assert "flood_count_7d" in src and "cooldown_until" in src and "acc_status" in src
-    assert "h >= 70" in src and "h < 40" in src
+    # Здоровье командного центра берётся из единого пульса (средний балл
+    # 0..1), а на экран уходит процентами 0..100. Своего расчёта по trust_score
+    # там больше нет: он не видел банов из restriction_events
+    # (tests/test_health_tiles_match_the_pulse_postgres.py).
+    seg = api_function("dashboard_visual")
+    assert "get_account_health_summary(pool, uid)" in seg
+    assert "float(_avg) * 100" in seg
     # старый баг 0..1 как проценты не вернулся
     assert "AVG(COALESCE(trust_score,50))" not in src
     assert "COALESCE(trust_score,50) >= 70" not in src

@@ -326,8 +326,34 @@ async function loadEngagement() {
       h += `<div style="grid-column:1/-1">${empty('👥','У бота ещё нет подписчиков',
         'Как только люди начнут ему писать, они разойдутся по этим четырём группам, и каждой можно будет написать отдельно.')}</div>`;
     }
+    if (ready && d.total) {
+      h += `<div style="grid-column:1/-1" class="card" id="engTag">
+        <div style="font-size:var(--fs-md);font-weight:600">🏷 Теги по активности</div>
+        <div style="font-size:var(--fs-sm);color:var(--hint);margin:4px 0 8px">Каждый подписчик получит тег activity:hot, warm, cold или lost по последнему визиту. По тегам можно фильтровать CRM и делать рассылки. Старые теги activity: заменятся. Тариф Enterprise.</div>
+        <button class="btn btn-s" onclick="engAutotag(this)">Расставить теги</button>
+      </div>`;
+    }
     txt('engGrid', h);
   } catch(e) { txt('engGrid', `<div style="grid-column:1/-1">${errHtml(errRu(e), 'loadEngagement()')}</div>`); }
+}
+
+// «Авто-теги по активности» из бота: один прогон на бота, ответ — сколько
+// подписчиков попало в каждую группу.
+async function engAutotag(btn) {
+  const bot = ENG_BOT_ID, box = document.getElementById('engTag');
+  if (!box || btn.disabled) return;
+  btn.disabled = true; btn.textContent = 'Расставляю…';
+  try {
+    const d = await api('/api/miniapp/bot/'+bot+'/engagement/autotag', {method:'POST', body:'{}'});
+    if (bot !== ENG_BOT_ID || !box.isConnected) return;
+    if (d.locked) { box.innerHTML = '<div style="font-size:var(--fs-md)">🔒 Теги по активности доступны с тарифа Enterprise.</div>'; return; }
+    box.innerHTML = '<div style="font-size:var(--fs-md);font-weight:600">✅ Теги расставлены</div>'
+      + '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:4px">'
+      + ENG_SEGS.map(s => s.ico+' activity:'+s.key+' — '+num(d[s.key]||0)).join('<br>') + '</div>';
+  } catch(e) {
+    if (box.isConnected) { btn.disabled = false; btn.textContent = 'Расставить теги'; }
+    toast('⚠️ '+errRu(e, 'Не удалось расставить теги'));
+  }
 }
 
 // Тот же мост, что startCampaignFromParse: с экрана аудитории — сразу в

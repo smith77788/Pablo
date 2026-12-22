@@ -21,11 +21,12 @@ import ast
 import pathlib
 
 import pytest
-
 from services import op_worker
 
+from tests.worker_source import worker_source
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-SRC = (ROOT / "services" / "op_worker.py").read_text(encoding="utf-8")
+SRC = worker_source()
 
 
 def _executor_src(name: str) -> str:

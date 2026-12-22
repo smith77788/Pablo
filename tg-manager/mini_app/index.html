@@ -11122,7 +11122,6 @@ async function _apiRaw(path, opts={}) {
       try { showPaywall(msg); } catch(_) {}
       const e = new Error(msg || 'Требуется подписка'); e.paywall = true; throw e;
     }
-    // Фильтруем технические сообщения от Telegram/Railway
     const INFRA_ERRORS = ['Application failed to respond','failed to respond','upstream connect error','Bad Gateway','Service Unavailable'];
     // Английский текст сервера («Forbidden», «Bad request») владелец не
     // читает, а errRu превращал его в «Что-то пошло не так» — то есть отказ
@@ -11138,6 +11137,7 @@ async function _apiRaw(path, opts={}) {
     error.status = r.status;
     throw error;
   }
+  if (r.headers?.get?.('X-Infragram-Degraded')) window.degradedNote?.();
   try { return await r.json(); } catch(_) {
     const error=new Error('Сервер прислал неожиданный ответ — обновите экран');
     error.invalidSuccessBody=true;
@@ -14495,7 +14495,7 @@ function _opDetWatch(o) {
       OPDET_OK_AT = Date.now();
       const live = document.getElementById('opdetLive');
       // В узком живом срезе нет типа операции; он есть в открытой карточке.
-      if (live) live.innerHTML = _opDetLiveHtml({...n,id,op_type:o.op_type});
+      _opLivePaint(live,{...n,id,op_type:o.op_type});
       const badge = document.getElementById('opdetBadge');
       if (badge) {
         const [bc,bl] = _opLifeBadge(n);
@@ -20502,6 +20502,8 @@ function renderAudSegChart(segments) {
 <script src="screens/bots_list.js"></script>
 <script src="screens/bot_detail.js"></script>
 <script src="screens/bot_serverless.js"></script>
+<script src="screens/bot_automation.js"></script>
+<script src="screens/funnel_edit.js"></script>
 <script src="screens/bot_loadtest.js"></script>
 <script src="screens/bot_settings.js"></script>
 <script src="screens/bot_factory.js"></script>

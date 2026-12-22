@@ -31,8 +31,9 @@ import os
 import re
 
 import pytest
-
 from services import op_status, op_worker
+
+from tests.worker_source import worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -92,7 +93,8 @@ def _row(**over):
 def spies(monkeypatch):
     seen: dict = {"metric": [], "compliance": [], "spine": [], "notified": []}
 
-    from services import compliance_engine as _ce, metrics as _m
+    from services import compliance_engine as _ce
+    from services import metrics as _m
     from services.organism import spine as _spine
 
     def _inc(name, labels=None, value=1.0):
@@ -211,7 +213,7 @@ def test_owner_hears_the_plain_truth_when_nothing_ran(spies):
 
 @pytest.mark.parametrize("guard", ["_reset_stale_running", "_watchdog_stale"])
 def test_both_guards_finish_what_they_poison(guard):
-    body = _fn(_read("services/op_worker.py"), guard)
+    body = _fn(worker_source(), guard)
     assert "RETURNING id, owner_id, op_type, params" in body, (
         f"{guard} гасит операции, не зная какие — дозакрыть их нечем"
     )
@@ -224,7 +226,7 @@ def test_both_guards_finish_what_they_poison(guard):
 @pytest.mark.parametrize("guard", ["_reset_stale_running", "_watchdog_stale"])
 def test_both_guards_can_reach_the_owner(guard):
     """Без bot уведомление молча не уходит — путь обязан его получать."""
-    src = _read("services/op_worker.py")
+    src = worker_source()
     assert f"async def {guard}(pool: asyncpg.Pool, bot=None)" in src, (
         f"{guard} не получает bot — слово владельцу некуда отправить"
     )

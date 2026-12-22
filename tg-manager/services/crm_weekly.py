@@ -13,6 +13,7 @@
 * наши обещания: выполнено за неделю и просрочено сейчас;
 * что закупить — товары, которые просили двое и больше (реестр желаний);
 * кто в команде чаще доводит до заказа (services/crm_talent);
+* что скоро закончится и сколько докупить на месяц (services/crm_stock);
 * сарафан: кто пришёл по ссылкам клиентов (services/crm_word_of_mouth);
 * темп месяца против прошлого (services/crm_pace);
 * радар кризиса и сезонная подсказка (services/crm_radar);
@@ -153,6 +154,8 @@ def digest_text(d: dict) -> str | None:
         lines.append(d["load"])
     if d.get("talent"):
         lines.append(d["talent"])
+    if d.get("stock"):
+        lines.append(d["stock"])
     if d.get("promise_rate"):
         lines.append(d["promise_rate"])
     if d.get("price"):
@@ -243,6 +246,11 @@ async def gather(pool, owner_id: int) -> dict:
         out["promo"] = crm_promo.line(await crm_promo.idea(pool, owner_id))
     except Exception:
         log.debug("crm_weekly: акция owner=%s", owner_id, exc_info=True)
+    try:
+        from services import crm_stock
+        out["stock"] = await crm_stock.weekly_line(pool, owner_id)
+    except Exception:
+        log.debug("crm_weekly: остатки owner=%s", owner_id, exc_info=True)
     try:
         from services import crm_talent
         out["talent"] = await crm_talent.weekly_line(pool, owner_id)

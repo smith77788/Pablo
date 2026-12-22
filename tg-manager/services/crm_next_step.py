@@ -413,17 +413,50 @@ def rule_step(ctx: dict, now: datetime) -> dict:
             "why": "У сделки нет напоминания: легко забыть.", "message": "", "remind_days": 2}
 
 
+def _salvage(raw: str) -> Optional[dict]:
+    """Оборванный JSON (модель упёрлась в max_tokens) → поля, что успели
+    прийти целиком. Без «action» — None. ЧИСТАЯ."""
+    start = raw.find("{")
+    if start < 0:
+        return None
+    body = raw[start:]
+    str_field = r'"%s"\s*:\s*"((?:[^"\\]|\\.)*)"'
+    out: dict = {}
+    for key in ("action", "why", "message"):
+        m = re.search(str_field % key, body, re.S)
+        if m:
+            try:
+                out[key] = json.loads('"' + m.group(1) + '"')
+            except ValueError:
+                out[key] = m.group(1)
+    if not out.get("action"):
+        return None
+    m = re.search(r'"remind_days"\s*:\s*(\d+)', body)
+    if m:
+        out["remind_days"] = m.group(1)
+    m = re.search(r'"brief"\s*:\s*\[(.*)', body, re.S)
+    if m:
+        items = re.findall(r'"((?:[^"\\]|\\.)*)"\s*[,\]]', m.group(1))
+        out["brief"] = [json.loads('"' + x + '"') for x in items]
+    return out
+
+
 def parse_step(raw: Optional[str]) -> Optional[dict]:
-    """JSON-ответ модели → шаг, или None, если ответ не по формату. ЧИСТАЯ."""
+    """JSON-ответ модели → шаг, или None, если ответ не по формату. ЧИСТАЯ.
+
+    Оборванный ответ не выбрасывается целиком: поля, пришедшие полностью,
+    берутся (`_salvage`) — оборвался обычно хвост с фактами или черновиком."""
     if not raw:
         return None
     m = re.search(r"\{.*\}", raw, re.S)
-    if not m:
-        return None
-    try:
-        d = json.loads(m.group(0))
-    except (ValueError, TypeError):
-        return None
+    d = None
+    if m:
+        try:
+            d = json.loads(m.group(0))
+        except (ValueError, TypeError):
+            d = None
+    if not isinstance(d, dict):
+        d = _salvage(raw)
     if not isinstance(d, dict):
         return None
     action = str(d.get("action") or "").strip()
@@ -440,6 +473,35 @@ def parse_step(raw: Optional[str]) -> Optional[dict]:
     return {"action": action[:160], "why": str(d.get("why") or "").strip()[:400],
             "message": str(d.get("message") or "").strip().strip('"«»')[:1500],
             "remind_days": rd, "brief": brief}
+
+
+_RULES = " — подсказка по правилам."
+
+
+def ai_note(reply) -> str:
+    """Почему подсказка по правилам, а не от ИИ, — словами владельца. ЧИСТАЯ.
+
+    Раньше на любой сбой стояло «ИИ сейчас не ответил»: исчерпанный лимит,
+    отвергнутый ключ, кончившаяся квота и ответ не по формату выглядели
+    одинаково, и понять, что чинить, было нельзя (21.12.2026)."""
+    if reply is None:
+        return "ИИ сейчас не ответил" + _RULES
+    if getattr(reply, "limited", False):
+        return "Дневной лимит ИИ по тарифу исчерпан" + _RULES
+    if getattr(reply, "text", None):
+        return "ИИ ответил не по формату" + _RULES
+    if not getattr(reply, "providers", None):
+        return "ИИ не подключён: нет ключа ни одной модели" + _RULES
+    errs = " ".join(getattr(reply, "errors", None) or []).lower()
+    if errs and all("на паузе по лимиту" in e for e in reply.errors):
+        return "Модели ИИ на паузе после лимита у провайдера" + _RULES
+    if any(w in errs for w in ("401", "403", "authentication", "permission", "api key", "api_key")):
+        return "Провайдер ИИ не принял ключ: проверьте «Статус ИИ»" + _RULES
+    if any(w in errs for w in ("429", "quota", "insufficient", "credit", "balance", "ratelimit")):
+        return "У провайдера ИИ кончилась квота или баланс" + _RULES
+    if "timeout" in errs:
+        return "ИИ не успел ответить" + _RULES
+    return "ИИ сейчас не ответил" + _RULES
 
 
 def rule_brief(ctx: dict, now: datetime) -> list[str]:
@@ -627,6 +689,15 @@ async def gather(pool, owner_id: int, contact_id: str) -> Optional[dict]:
     except Exception:
         log.debug("crm_next_step: надёжность недоступна", exc_info=True)
     try:
+        row = await pool.fetchrow(
+            "SELECT o.status, o.paid_at IS NOT NULL AS paid FROM bot_sales_orders o "
+            "JOIN unified_contacts uc ON uc.owner_id = o.owner_id AND uc.telegram_user_id = o.customer_chat_id "
+            "WHERE o.owner_id = $1 AND uc.id = $2::uuid AND o.created_at > NOW() - INTERVAL '30 days' "
+            "ORDER BY o.created_at DESC LIMIT 1", int(owner_id), str(contact_id))
+        ctx["last_order"] = dict(row) if row else None
+    except Exception:
+        log.debug("crm_next_step: последний заказ недоступен", exc_info=True)
+    try:
         from services import crm_discount_guard
         ctx["discount_limits"] = await crm_discount_guard.limits(pool, owner_id)
         ctx["discount_rule"] = crm_discount_guard.prompt_line(ctx["discount_limits"][0])
@@ -649,19 +720,44 @@ async def gather(pool, owner_id: int, contact_id: str) -> Optional[dict]:
     return ctx
 
 
+# Подсказка смены этапа (план CRM, В2): по фактам, без ИИ. Только кнопка —
+# этап меняет человек.
+_OPEN_STAGES = ("lead", "contact", "proposal", "negotiation")
+
+
+def stage_hint(ctx: dict) -> Optional[dict]:
+    """{stage, why} или None. ЧИСТАЯ."""
+    stage = str((ctx.get("crm") or {}).get("stage") or "")
+    order = ctx.get("last_order") or {}
+    if stage in _OPEN_STAGES and order.get("status") != "cancelled" and (
+            order.get("paid") or order.get("status") == "done"):
+        return {"stage": "won", "why": "Есть оплаченный или выполненный заказ, а сделка ещё открыта."}
+    if stage in ("lead", "contact") and order.get("status") in ("new", "confirmed"):
+        return {"stage": "negotiation", "why": "Клиент оформил заказ: сделка уже в работе."}
+    return None
+
+
 async def suggest(pool, owner_id: int, contact_id: str, *, now: Optional[datetime] = None,
                   fresh: bool = False) -> Optional[dict]:
     """{action, why, message, remind_days, by: model|rules, note?, read}; None — нет контакта.
 
     read — сколько сообщений прочитано по источникам ({"vault", "bot",
     "relay"}): карточка говорит владельцу, видела ли подсказка переписку
-    основного аккаунта, вместо того чтобы молча судить по журналу."""
+    основного аккаунта, вместо того чтобы молча судить по журналу.
+    stage_hint — подсказка смены этапа по заказам, если она есть."""
     now = now or datetime.now(timezone.utc)
     ctx = await gather(pool, owner_id, contact_id)
     if ctx is None:
         return None
     out = await _suggest(pool, owner_id, contact_id, ctx, now, fresh)
-    return {**out, "read": ctx.get("read") or read_counts([])}
+    out = {**out, "read": ctx.get("read") or read_counts([])}
+    hint = stage_hint(ctx)
+    if not hint:
+        return out
+    from services.contacts_hub.crm_engine import STAGE_LABELS
+    tip = f"Пора сменить этап на «{STAGE_LABELS.get(hint['stage'], hint['stage'])}»: {hint['why']}"
+    # Первой строкой «Перед разговором»: этап меняет человек, кнопкой этапа в карточке.
+    return {**out, "stage_hint": hint, "brief": [tip, *(out.get("brief") or [])][:5]}
 
 
 async def _suggest(pool, owner_id: int, contact_id: str, ctx: dict, now: datetime,
@@ -692,13 +788,21 @@ async def _suggest(pool, owner_id: int, contact_id: str, ctx: dict, now: datetim
     hit = _cache.get(key)
     if hit and hit[0] == fp and not fresh and time.monotonic() - hit[1] < CACHE_TTL_S:
         return hit[2]
-    raw = None
+    reply = None
     try:
-        raw = await ai_gateway.complete(user, system=system, task=ai_gateway.TASK_ASSISTANT,
-                                        owner_id=owner_id, max_tokens=450, temperature=0.4)
+        # 800, а не 450: русский текст дорог в токенах, и ответ с четырьмя
+        # фактами и черновиком обрывался посреди JSON — подсказка падала на
+        # правила с «ИИ не ответил», хотя модель ответила (21.12.2026).
+        reply = await ai_gateway.chat(
+            [{"role": "system", "content": system}, {"role": "user", "content": user}],
+            task=ai_gateway.TASK_ASSISTANT, owner_id=owner_id, max_tokens=800,
+            temperature=0.4, timeout=30.0)
     except Exception:
-        log.warning("crm_next_step: ИИ не ответил owner=%s", owner_id, exc_info=True)
-    step = parse_step(raw)
+        log.warning("crm_next_step: шлюз ИИ упал owner=%s", owner_id, exc_info=True)
+    step = parse_step(getattr(reply, "text", None))
+    if not step:
+        log.warning("crm_next_step: подсказка по правилам owner=%s: %s", owner_id,
+                    "; ".join(getattr(reply, "errors", None) or ["ответ не разобран"])[:500])
     if step and ctx.get("discount_limits"):
         from services.crm_discount_guard import over
         if over(step.get("message") or "", *ctx["discount_limits"]):
@@ -716,5 +820,4 @@ async def _suggest(pool, owner_id: int, contact_id: str, ctx: dict, now: datetim
             _cache.clear()
         _cache[key] = (fp, time.monotonic(), out)
         return out
-    return {**rule, "brief": rule_brief(ctx, now), "by": "rules",
-            "note": "ИИ сейчас не ответил — подсказка по правилам."}
+    return {**rule, "brief": rule_brief(ctx, now), "by": "rules", "note": ai_note(reply)}

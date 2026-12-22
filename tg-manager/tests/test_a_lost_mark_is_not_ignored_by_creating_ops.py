@@ -32,6 +32,8 @@ import os
 
 import pytest
 
+from tests.worker_source import worker_source
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # Исполнители, у которых дверь возобновления — журнал шагов, а действие
@@ -50,8 +52,7 @@ CREATING = (
 @pytest.fixture(scope="module")
 def ow():
     """Дерево и текст op_worker: проверки идут по разбору, а не по подстроке."""
-    with open(os.path.join(ROOT, "services", "op_worker.py"), encoding="utf-8") as f:
-        src = f.read()
+    src = worker_source()  # ядро и драйверы (R7)
     return ast.parse(src), src.splitlines()
 
 

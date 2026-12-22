@@ -12,6 +12,8 @@ import asyncpg
 import json
 import random
 
+from services import outcome_codes as _outcomes
+
 
 async def _exec_content_clone(
     pool: asyncpg.Pool,
@@ -92,9 +94,9 @@ async def _exec_content_clone(
     async def _log_tgt(step: int, key: str, ok: bool, msg: str = "") -> None:
         await _w._journal_write(
             pool,
-            "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-            "VALUES($1,$2,$3,$4,$5)",
-            op_id, step, key, "ok" if ok else "error", (msg or None),
+            "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+            "VALUES($1,$2,$3,$4,$5,$6)",
+            op_id, step, key, "ok" if ok else "error", (_jm := msg or None), _outcomes.infer("ok" if ok else "error", _jm),
             log_ctx=f"[content_clone_log op={op_id}]",
         )
 
@@ -329,8 +331,8 @@ async def _exec_ai_comment(
                 err = (res.get("error") or "")
                 await _w._journal_write(
                     pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) "
-                    "VALUES($1,$2,$3,'error',$4,$5)", op_id, idx, ref, err[:200], int(acc["id"]))
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id, outcome) "
+                    "VALUES($1,$2,$3,'error',$4,$5,$6)", op_id, idx, ref, (_jm := err[:200]), int(acc["id"]), _outcomes.classify_message(_jm))
                 if "FloodWait" in err or "flood" in err.lower():
                     await _w._pause_watching_for_cancel(pool, op_id, 30, "ai_comment_flood")
                 # Спам-блок, которому Telegram закрыл ещё и публичные группы:
@@ -558,8 +560,8 @@ async def _exec_niche_presence(
                         # Забанен или приватный — повтор ничего не изменит.
                         await _w._journal_write(
                             pool,
-                            "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                            "VALUES($1,$2,$3,'skip',$4)", op_id, idx, str(aid), err[:200])
+                            "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                            "VALUES($1,$2,$3,'skip',$4,$5)", op_id, idx, str(aid), err[:200], _outcomes.SKIPPED_DEDUP)
                     failed += 1
                     if "flood" in err.lower():
                         await _w._pause_watching_for_cancel(pool, op_id, 60, "niche_join_flood")
@@ -1016,10 +1018,10 @@ async def _exec_niche_growth_post(
             for i, g in enumerate(groups, 1):
                 await _w._journal_write(
                     pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                    "VALUES($1,$2,$3,'ok',$4)", op_id, i,
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                    "VALUES($1,$2,$3,'ok',$4,$5)", op_id, i,
                     g.get("join_ref") or str(g.get("id") or ""),
-                    (f"найдена: {g.get('title') or ''} · участников: {int(g.get('members') or 0)}")[:200],
+                    (f"найдена: {g.get('title') or ''} · участников: {int(g.get('members') or 0)}")[:200], _outcomes.OK,
                     log_ctx=f" op={op_id}", where="niche_growth_preview")
             lines = [f"• {g.get('title') or g.get('join_ref')} ({g.get('join_ref')}, "
                      f"{int(g.get('members') or 0)} уч.)" for g in groups[:15]]
@@ -1112,9 +1114,9 @@ async def _exec_niche_growth_post(
                     err_count += 1
                     await _w._journal_write(
                         pool,
-                        "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                        "VALUES($1,$2,$3,'error',$4)", op_id, idx + 1, join_ref,
-                        (f"не удалось вступить: {join_result.get('error')}")[:200],
+                        "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                        "VALUES($1,$2,$3,'error',$4,$5)", op_id, idx + 1, join_ref,
+                        (_jm := (f"не удалось вступить: {join_result.get('error')}")[:200]), _outcomes.classify_message(_jm),
                         log_ctx=f" op={op_id}", where="niche_growth_join")
                     await _w._safe_execute(
                         pool,
@@ -1237,10 +1239,10 @@ async def _exec_niche_growth_post(
                     err_count += 1
                     await _w._journal_write(
                         pool,
-                        "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                        "VALUES($1,$2,$3,'error',$4)", op_id, idx + 1, join_ref,
-                        (f"{grp_title}: публикация не прошла — "
-                         f"{post_result.get('error')}")[:200],
+                        "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                        "VALUES($1,$2,$3,'error',$4,$5)", op_id, idx + 1, join_ref,
+                        (_jm := (f"{grp_title}: публикация не прошла — "
+                         f"{post_result.get('error')}")[:200]), _outcomes.classify_message(_jm),
                         log_ctx=f" op={op_id}", where="niche_growth_post")
                 else:
                     ok_count += 1
@@ -1498,9 +1500,9 @@ async def _exec_clone_adapt(
                     "AND status='error'", op_id, label, log_ctx=f" clone_adapt op={op_id}")
                 await _w._journal_write(
                     pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                    "VALUES($1,$2,$3,'error',$4)",
-                    op_id, step_no, label, f"{summary_line}. {reasons}"[:900],
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                    "VALUES($1,$2,$3,'error',$4,$5)",
+                    op_id, step_no, label, (_jm := f"{summary_line}. {reasons}"[:900]), _outcomes.classify_message(_jm),
                     log_ctx=f" clone_adapt op={op_id}")
             await _w._mark_progress(pool, op_id, step_no)
             # Пауза между ботами бережёт лимиты Bot API на setMy*; отмену

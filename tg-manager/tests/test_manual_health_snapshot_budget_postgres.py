@@ -41,7 +41,10 @@ async def test_health_result_settles_during_real_snapshot_lock(monkeypatch, bloc
     monkeypatch.setattr(account_manager, "_make_client", forbidden)
     monkeypatch.setattr(account_manager, "check_account_status_full", probe)
     monkeypatch.setattr(account_health, "_health_cache", {})
-    monkeypatch.setattr(op_worker, "_MANUAL_HEALTH_SNAPSHOT_BUDGET_S", budget, raising=False)
+    # Only timeout cases need a short test budget. The normal readback and
+    # lost-ack control must have time to execute PostgreSQL under CI load.
+    if blocked in {"read", "write", "combined_budget"}:
+        monkeypatch.setattr(op_worker, "_MANUAL_HEALTH_SNAPSHOT_BUDGET_S", budget)
 
     async with asyncpg.create_pool(dsn, min_size=1, max_size=5) as pool:
         # Normally installed by the Mini App startup, not file migrations (see PR #514).

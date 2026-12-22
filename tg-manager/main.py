@@ -2,6 +2,7 @@
 """TG Manager — Telegram bot management platform."""
 
 import asyncio
+import sys
 import logging
 import os
 import aiohttp
@@ -26,6 +27,7 @@ from bot.middlewares.flood_guard import FloodGuardMiddleware
 from bot.middlewares.secret_input import SecretInputMiddleware
 from bot.middlewares.ban_guard import BanGuardMiddleware
 from bot.middlewares.stale_update import StaleUpdateMiddleware
+from bot.middlewares.automation_guard import AutomationBotGuard
 from bot.utils.button_styles import install_button_style_patch
 from bot.utils.outgoing_redaction import install_outgoing_secret_redaction
 
@@ -586,6 +588,8 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     dp.message.outer_middleware(gate_middleware)
     dp.callback_query.outer_middleware(gate_middleware)
     dp.message.outer_middleware(activity_log_middleware)
+    # Кнопки «Автоматизация» не трогают чужого бота (bot_id из кнопки).
+    crm_handler.router.callback_query.outer_middleware(AutomationBotGuard())
     # Учёт участников и активности разделов сообществ Community Builder.
     from bot.handlers.community_society import CommunityActivityMiddleware
     dp.message.outer_middleware(CommunityActivityMiddleware())
@@ -601,6 +605,9 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # Адрес представителя: /agent и решения владельца по заявкам. Рано: держит
     # FSM ввода имени, цен и ответа посетителю.
     dp.include_router(agent_address_handler.router)
+    # Магазин «Услуги и поставщики»: pre_checkout и оплата звёздами заказов (payload mp:…).
+    from bot.handlers import mp_shop_pay as mp_shop_pay_handler
+    dp.include_router(mp_shop_pay_handler.router)
     # CRM через @бот: нажатие «Верно / Не так» и ссылки /start crmhelp, /start crm-<id>.
     # Рано: deep-link /start должен дойти сюда раньше общего /start.
     from bot.handlers import inline_crm as inline_crm_handler
@@ -769,6 +776,32 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     return dp
 
 
+def _shutdown_warning(message, *args) -> None:
+    """A broken diagnostic sink must not interrupt teardown."""
+    try:
+        log.warning(message, *args)
+    except Exception:
+        pass
+
+
+async def _close_runtime_resources(pool, http, bot) -> None:
+    """Attempt all final closes; preserve cancellation or the first failure."""
+    failure = None
+    for name, resource in (("pool", pool), ("http", http), ("bot-session", bot.session)):
+        try:
+            await resource.close()
+        except (Exception, asyncio.CancelledError) as exc:
+            if failure is None:
+                failure = name, exc
+            elif isinstance(exc, asyncio.CancelledError) and not isinstance(failure[1], asyncio.CancelledError):
+                _shutdown_warning("Ошибка закрытия %s (%s)", failure[0], type(failure[1]).__name__)
+                failure = name, exc
+            else:
+                _shutdown_warning("Дополнительная ошибка закрытия %s (%s)", name, type(exc).__name__)
+    if failure is not None:
+        raise failure[1]
+
+
 async def main() -> None:
     install_button_style_patch()
     # Ошибки во внешний сервис (SENTRY_DSN) — первым делом: падение на старте
@@ -872,6 +905,13 @@ async def main() -> None:
                  "ON" if _gate_val == "true" else "OFF", len(_gate_chs))
     except Exception:
         log.warning("failed to load subscription gate settings", exc_info=True)
+
+    # Рубильники функций, которые пишут клиентам (переключаются в мини-аппе).
+    try:
+        from services import platform_switches
+        await platform_switches.load(pool)
+    except Exception:
+        log.warning("failed to load platform switches", exc_info=True)
 
     # AI-ключи из БД (настраиваются из админ-панели) — приоритет над env.
     # Без них narrative/growth/ai-assistant/SEO-AI не работают.
@@ -1810,6 +1850,10 @@ async def main() -> None:
                     )
                     await asyncio.sleep(_delay)
     finally:
+        # Cancellation of one awaited phase must not silently skip the others.
+        # Do not restart the interrupted phase or report it as drained.
+        entering = sys.exception()
+        interrupted = entering if isinstance(entering, asyncio.CancelledError) else None
         # Сначала — корректно свернуть воркер операций, и только потом закрывать
         # пул. Обратный порядок означал бы, что уборка (возврат операций в
         # очередь и снятие аренды аккаунтов) идёт по уже закрытому пулу, то есть
@@ -1818,16 +1862,24 @@ async def main() -> None:
         try:
             # bot — чтобы последние защитные тревоги успели уехать владельцу
             await op_worker.shutdown(pool, bot=bot)
-        except Exception:
-            log.warning("Корректная остановка воркера операций не удалась", exc_info=True)
+        except asyncio.CancelledError as exc:
+            if interrupted is None:
+                interrupted = exc
+            _shutdown_warning("Сворачивание воркера прервано отменой")
+        except Exception as exc:
+            _shutdown_warning("Корректная остановка воркера операций не удалась (%s)", type(exc).__name__)
         # Затем — фоновые циклы: их уборка на отмене (финальная запись памяти
         # аккаунтов, последний обмен темпом) обязана пройти ПО ЖИВОМУ пулу.
         # Без этого шага их гасил только `asyncio.run` в самом конце, когда
         # пул уже закрыт, и записи падали молча. См. _stop_background_loops.
         try:
             await _stop_background_loops()
-        except Exception:
-            log.warning("Остановка фоновых циклов не удалась", exc_info=True)
+        except asyncio.CancelledError as exc:
+            if interrupted is None:
+                interrupted = exc
+            _shutdown_warning("Остановка фоновых циклов прервана отменой")
+        except Exception as exc:
+            _shutdown_warning("Остановка фоновых циклов не удалась (%s)", type(exc).__name__)
         # Затем — фоновые записи, запущенные через spawn (телеметрия физики,
         # журнал соответствия, конверсии). Удержание ссылки спасает их от
         # сборщика мусора, но не от конца процесса: без ожидания они умирали
@@ -1835,11 +1887,23 @@ async def main() -> None:
         # поверх них пул ронял их запросы. Ждём коротко и до pool.close().
         try:
             await bg_tasks.drain(5.0)
-        except Exception:
-            log.warning("Сворачивание фоновых записей не удалось", exc_info=True)
-        await pool.close()
-        await http.close()
-        await bot.session.close()
+        except asyncio.CancelledError as exc:
+            if interrupted is None:
+                interrupted = exc
+            _shutdown_warning("Сворачивание фоновых записей прервано отменой")
+        except Exception as exc:
+            _shutdown_warning("Сворачивание фоновых записей не удалось (%s)", type(exc).__name__)
+        try:
+            await _close_runtime_resources(pool, http, bot)
+        except asyncio.CancelledError:
+            if interrupted is None:
+                raise
+        except Exception as exc:
+            if interrupted is None:
+                raise
+            _shutdown_warning("Ошибка закрытия ресурсов после отмены (%s)", type(exc).__name__)
+        if interrupted is not None:
+            raise interrupted
 
 
 if __name__ == "__main__":

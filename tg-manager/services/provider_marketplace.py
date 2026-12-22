@@ -429,7 +429,7 @@ async def update_service(pool, service_id: int, provider_id: int,
                          actor_id: int | None = None, **fields) -> dict | None:
     import json
     allowed_text = {"title", "description", "category", "resource_kind", "unit",
-                    "currency", "external_id"}
+                    "currency", "external_id", "cover"}
     allowed_int = {"price_cents", "min_qty", "max_qty", "stock", "sla_hours"}
     sets, args = [], []
     for k, v in fields.items():
@@ -438,6 +438,7 @@ async def update_service(pool, service_id: int, provider_id: int,
         if k in allowed_text:
             val = (_norm_category(v) if k == "category"
                    else _norm_kind(v) if k == "resource_kind"
+                   else str(v).strip()[:8] if k == "cover"
                    else str(v).strip())
             args.append(val); sets.append(f"{k}=${len(args)}")
         elif k in allowed_int:
@@ -493,11 +494,22 @@ async def list_services(pool, provider_id: int, *, include_inactive: bool = True
     return [dict(r) for r in rows]
 
 
+# Порядок витрины: ключ с экрана → ORDER BY (только из этого словаря, не из ввода).
+CATALOG_SORTS = {
+    "rating": "p.rating DESC, s.price_cents ASC, s.id",
+    "price": "s.price_cents ASC, p.rating DESC, s.id",
+    "popular": "s.sold_count DESC, p.rating DESC, s.id",
+    "new": "s.created_at DESC, s.id DESC",
+}
+
+
 async def browse_catalog(pool, *, category: str | None = None,
                          resource_kind: str | None = None, q: str | None = None,
-                         limit: int = 50, offset: int = 0) -> list[dict]:
+                         limit: int = 50, offset: int = 0,
+                         sort: str = "rating") -> list[dict]:
     """Публичный каталог: только VERIFIED-провайдеры, активные услуги в наличии.
     Возвращает услугу + имя/рейтинг провайдера (один запрос, без N+1)."""
+    order_by = CATALOG_SORTS.get(sort) or CATALOG_SORTS["rating"]
     conds = ["p.status='verified'", "s.is_active=TRUE", "(s.stock < 0 OR s.stock > 0)"]
     args: list = []
     if category:
@@ -513,7 +525,7 @@ async def browse_catalog(pool, *, category: str | None = None,
                    p.rating AS provider_rating, p.success_rate AS provider_success_rate
             FROM mp_services s JOIN mp_providers p ON p.id=s.provider_id
             WHERE {' AND '.join(conds)}
-            ORDER BY p.rating DESC, s.price_cents ASC, s.id
+            ORDER BY {order_by}
             LIMIT ${len(args)-1} OFFSET ${len(args)}""", *args)
     return [dict(r) for r in rows]
 

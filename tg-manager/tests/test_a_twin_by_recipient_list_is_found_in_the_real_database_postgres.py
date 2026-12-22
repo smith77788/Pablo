@@ -24,6 +24,8 @@ import pathlib
 
 import pytest
 
+from tests.worker_source import worker_source
+
 DSN = os.getenv("INFRAGRAM_TEST_DSN", "")
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 BOT = 7731990001
@@ -42,7 +44,7 @@ def _run(coro):
 
 def _queries() -> dict[str, str]:
     """Две половины запрета, достанутые из исходника обработчика."""
-    src = (ROOT / "services" / "op_worker.py").read_text(encoding="utf-8")
+    src = worker_source()
     tree = ast.parse(src)
     found = {"subset": [], "all": []}
     for n in ast.walk(tree):

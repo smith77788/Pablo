@@ -386,6 +386,6 @@ def test_main_calls_shutdown_before_closing_the_pool():
         src = f.read()
     call = "op_worker.shutdown(pool"
     assert call in src, "main не сворачивает воркер операций"
-    assert src.index(call) < src.index("await pool.close()"), (
+    assert src.index(call) < src.index("await _close_runtime_resources(pool, http, bot)"), (
         "shutdown вызывается после закрытия пула — уборка не выполнится"
     )

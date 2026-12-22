@@ -3,6 +3,7 @@ from __future__ import annotations
 from services.security import safe_csv_writer  # выгрузка без формул
 
 import asyncio
+import contextvars
 import functools
 import hashlib
 import json
@@ -2358,11 +2359,31 @@ async def account_health_summary(pool, uid: int) -> dict:
         return {"healthy": 0, "at_risk": 0, "quarantine": 0, "total": 0}
 
 
+# Сколько чтений в текущем запросе мини-аппа не удалось (аудит 22.12.2026).
+# _safe_* глотают ошибку базы и отдают пустой список или ноль, чтобы один
+# сломанный блок не ронял весь экран. Но тогда экран показывает «пусто» там,
+# где данные просто не загрузились, и владелец считает модуль пустым.
+# degraded_middleware кладёт сюда счётчик на время запроса, _safe_* его
+# увеличивают, а ответ уходит с заголовком X-Infragram-Degraded, по которому
+# мини-апп говорит «часть данных не загрузилась». Список, а не число: дочерние
+# задачи asyncio.gather получают копию контекста, но тот же объект списка.
+_DEGRADED: contextvars.ContextVar[list | None] = contextvars.ContextVar(
+    "miniapp_degraded_reads", default=None)
+DEGRADED_HEADER = "X-Infragram-Degraded"
+
+
+def _mark_degraded() -> None:
+    box = _DEGRADED.get()
+    if box is not None:
+        box[0] += 1
+
+
 async def _safe_count(pool: asyncpg.Pool, query: str, *args) -> int:
     try:
         return int(await pool.fetchval(query, *args) or 0)
     except Exception as e:
         log.warning("_safe_count error: %s | query=%.120s", e, query)
+        _mark_degraded()
         return 0
 
 
@@ -2459,6 +2480,7 @@ async def _safe_fetch(pool: asyncpg.Pool, query: str, *args) -> list:
         return [dict(r) for r in rows]
     except Exception as e:
         log.warning("_safe_fetch error: %s | query=%.120s", e, query)
+        _mark_degraded()
         return []
 
 
@@ -2492,7 +2514,7 @@ async def alive_accounts(pool: asyncpg.Pool, uid: int,
     На уровне модуля, а не замыканием: тот же список нужен ручкам контактов,
     вынесенным в services/mini_app_uch.py.
     """
-    # «Все аккаунты» — без виртуального менеджера: он держит живое
+    # «Все аккаунты» — без виртуального менеджера и менеджера продаж: они держат живое
     # соединение под ответы людей (audience_listener) и не должен светиться
     # в массовых рассылках. Явно выбранный — по выбору владельца.
     rows = await _safe_fetch(
@@ -2501,7 +2523,11 @@ async def alive_accounts(pool: asyncpg.Pool, uid: int,
         "AND session_str IS NOT NULL"
         + (" AND id = ANY($2::bigint[])" if wanted else
            " AND id NOT IN (SELECT account_id FROM virtual_managers "
-           "WHERE owner_id=$1 AND enabled)")
+           "WHERE owner_id=$1 AND enabled)"
+           # И без аккаунта с менеджером продаж: массовая операция брала его
+           # в аренду, и слушатель терял сессию, а клиенты — ответы.
+           " AND NOT EXISTS (SELECT 1 FROM bot_sales_personas p "
+           "WHERE p.account_id = tg_accounts.id AND p.owner_id=$1 AND p.is_active)")
         + " ORDER BY id",
         *([uid, wanted] if wanted else [uid]),
     )
@@ -2514,6 +2540,7 @@ async def _safe_fetchrow(pool: asyncpg.Pool, query: str, *args) -> dict | None:
         return dict(row) if row else None
     except Exception as e:
         log.warning("_safe_fetchrow error: %s | query=%.120s", e, query)
+        _mark_degraded()
         return None
 
 
@@ -2526,6 +2553,7 @@ async def _safe_fetchval(pool: asyncpg.Pool, query: str, *args):
         return await pool.fetchval(query, *args)
     except Exception as e:
         log.warning("_safe_fetchval error: %s | query=%.120s", e, query)
+        _mark_degraded()
         return None
 
 
@@ -3133,6 +3161,23 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         return await handler(request)
 
     app.middlewares.append(write_window_middleware)
+
+    @web.middleware
+    async def degraded_middleware(request, handler):
+        """Ответ, в котором часть чтений не удалась, несёт X-Infragram-Degraded."""
+        if not request.path.startswith("/api/miniapp/"):
+            return await handler(request)
+        box = [0]
+        token = _DEGRADED.set(box)
+        try:
+            response = await handler(request)
+        finally:
+            _DEGRADED.reset(token)
+        if box[0] and isinstance(response, web.StreamResponse) and not response.prepared:
+            response.headers[DEGRADED_HEADER] = str(box[0])
+        return response
+
+    app.middlewares.append(degraded_middleware)
 
     # Журнал админ-действий мини-аппа: каждый изменяющий запрос к
     # /api/miniapp/admin/* — кто, что, по какому пути и с каким итогом. До этого
@@ -4253,7 +4298,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                FROM platform_users
                WHERE user_id > 0
                ORDER BY COALESCE(registered_at, first_seen, last_seen) DESC NULLS LAST
-               LIMIT 200""", uid)
+               LIMIT 200""")
         total = await _safe_count(pool, "SELECT COUNT(*) FROM platform_users WHERE user_id > 0")
         today = await _safe_count(pool,
             "SELECT COUNT(*) FROM platform_users WHERE COALESCE(registered_at, first_seen, last_seen) >= CURRENT_DATE")
@@ -4274,7 +4319,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                FROM platform_users
                WHERE user_id > 0
                ORDER BY COALESCE(registered_at, first_seen, last_seen) DESC NULLS LAST
-               LIMIT 50000""", uid)
+               LIMIT 50000""")
         data = [[r.get("user_id"), r.get("username"), r.get("first_name"),
                  r.get("plan"), r.get("joined_at"), r.get("last_seen")] for r in (rows or [])]
         return _csv_resp("platform_users.csv",
@@ -5641,7 +5686,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             rows = await _safe_fetch(pool,
                 "SELECT channel_id, username, title FROM managed_channels "
                 "WHERE owner_id=$1 AND acc_id=$2 "
-                "ORDER BY member_count DESC NULLS LAST, channel_id DESC LIMIT 8",
+                "ORDER BY members_count DESC NULLS LAST, channel_id DESC LIMIT 8",
                 uid, int(acc_id))
         elif kind == "group_announce":
             # Тот же набор и та же таксономия типов, что в groups_announce.
@@ -5656,7 +5701,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 "SELECT channel_id, username, title FROM managed_channels "
                 "WHERE owner_id=$1 AND acc_id=$2 "
                 "AND type IN ('megagroup','supergroup','group','chat') "
-                "ORDER BY member_count DESC NULLS LAST, channel_id DESC LIMIT 8",
+                "ORDER BY members_count DESC NULLS LAST, channel_id DESC LIMIT 8",
                 uid, int(acc_id))
         elif kind == "join_all":
             # Тот же отбор, что invite_join_all, и тот же его потолок: без него
@@ -11757,6 +11802,18 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     mini_app_ton_wallet.setup_routes(app, pool)
     mini_app_agent_bridge.setup_routes(app, pool)
     mini_app_bots.setup_routes(app, pool)
+    # Правила «триггер → действие» бота: раньше только в боте (CRM → Автоматизация).
+    from services import mini_app_bot_automation
+    mini_app_bot_automation.setup_routes(app, pool)
+    # Сессии прогрева, заведённые в боте: список, журнал, пауза, удаление.
+    from services import mini_app_warmup_sessions
+    mini_app_warmup_sessions.setup_routes(app, pool)
+    # Частые слова подписчиков бота (keyword_stats): раньше только в боте.
+    from services import mini_app_bot_words
+    mini_app_bot_words.setup_routes(app, pool)
+    # Проект аккаунта (tg_accounts.project): раньше менялся только в боте.
+    from services import mini_app_account_project
+    mini_app_account_project.setup_routes(app, pool)
     from services import mini_app_loadtest
     mini_app_loadtest.setup_routes(app, pool)
     from services import mini_app_bot_settings
@@ -11817,6 +11874,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     mini_app_infra.setup_routes(app, pool)
     mini_app_rankings.setup_routes(app, pool)
     mini_app_sales.setup_routes(app, pool)
+    from services import mini_app_ai_admin
+    mini_app_ai_admin.setup_routes(app, pool)
     mini_app_crm.setup_routes(app, pool)
     mini_app_my_data.setup_routes(app, pool)
     mini_app_widgets.setup_routes(app, pool)

@@ -14,7 +14,8 @@ from tests.isolated_migrated_pg import migrated_local_dsn  # noqa: F401 (pytest 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "change", [None, "cancel", "cancel_late", "reschedule", "replace_backup"])
+    "change", [None, "cancel", "cancel_late", "pause_late", "approval_late",
+               "foreign_operation", "reschedule", "replace_backup"])
 async def test_unavailable_backup_settles_only_unchanged_slot(
     migrated_local_dsn, monkeypatch, change,  # noqa: F811 (pytest fixture)
 ):
@@ -34,6 +35,7 @@ async def test_unavailable_backup_settles_only_unchanged_slot(
             "INSERT INTO operation_queue(owner_id,op_type,status,params) "
             "VALUES($1,'farm_tend','running','{}') RETURNING id", owner,
         )
+        before = await pool.fetchrow("SELECT * FROM farm_resources WHERE id=$1", oid)
         calls = []
         stopped = False
         replacement = None
@@ -64,6 +66,13 @@ async def test_unavailable_backup_settles_only_unchanged_slot(
             # Остановка ПОСЛЕ явной проверки и до записи: срок защищает сам UPDATE.
             if change == "cancel_late":
                 await cancel()
+            if change in ("pause_late", "approval_late", "foreign_operation"):
+                updates = {
+                    "pause_late": "pause_requested=TRUE",
+                    "approval_late": "requires_approval=TRUE",
+                    "foreign_operation": "owner_id=owner_id+1",
+                }
+                await pool.execute("UPDATE operation_queue SET " + updates[change] + " WHERE id=$1", op_id)
             return await real_why(*args, **kwargs)
 
         async def is_cancelled(*_args):
@@ -92,9 +101,9 @@ async def test_unavailable_backup_settles_only_unchanged_slot(
             if change == "cancel":
                 assert result["status"] == "cancelled"
                 assert row["next_post_at"] == resource["next_post_at"] and row["last_error"] is None
-            elif change == "cancel_late":
-                # Отменённая операция не переносит срок и не пишет причину.
-                assert row["next_post_at"] == resource["next_post_at"] and row["last_error"] is None
+            elif change in ("cancel_late", "pause_late", "approval_late", "foreign_operation"):
+                # No deferral or receipt from an operation no longer allowed to write.
+                assert await pool.fetchrow("SELECT * FROM farm_resources WHERE id=$1", oid) == before
                 assert result.get("tend_issues", []) == []
             elif change == "reschedule":
                 assert row["next_post_at"] == replacement and row["last_error"] is None

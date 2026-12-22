@@ -37,7 +37,7 @@ def test_every_code_has_a_label_and_the_catalogue_has_no_duplicates():
 
 
 @pytest.mark.parametrize("status,code", [
-    ("ok", oc.OK), ("OK ", oc.OK), ("skip", oc.SKIPPED_DEDUP), ("flood", oc.FLOOD_WAIT),
+    ("ok", oc.OK), ("OK ", oc.OK), ("flagged", oc.OK), ("skip", oc.SKIPPED_DEDUP), ("flood", oc.FLOOD_WAIT),
     ("error", oc.ERROR), ("timeout", oc.ERROR), ("weird", oc.ERROR),
     ("started", None), ("info", None), ("", None), (None, None),
 ])

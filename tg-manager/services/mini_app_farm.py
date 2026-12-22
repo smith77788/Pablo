@@ -40,10 +40,12 @@ def setup_routes(app: web.Application, pool) -> None:
         from services import operation_bus
         try:
             return await operation_bus.submit(pool, uid, op_type, params, label=label)
-        except PermissionError as e:
-            log.info("farm: %s для %s не поставлена: %s", op_type, uid, e)
-        except Exception:
-            log.exception("farm: первый прогон %s uid=%s", op_type, uid)
+        except PermissionError:
+            log.info("farm: first admission refused for %s", op_type)
+        except Exception:  # noqa: BLE001 - preserve the already-saved receipt for unknown admission errors
+            # The job may be saved even when the queue result is unknown.
+            # Provider/SQL error arguments and owner details do not belong in this log.
+            log.error("farm: first admission outcome unknown for %s", op_type)
         return None
 
     async def farm_meta(request: web.Request) -> web.Response:

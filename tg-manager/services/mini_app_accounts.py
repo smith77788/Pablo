@@ -477,7 +477,7 @@ def setup_routes(app: web.Application, pool) -> None:
                           ROUND(COALESCE(trust_score, 1.0) * 100) AS trust_score,
                           COALESCE(acc_status, 'ok') AS acc_status,
                           status_reason, cooldown_until, cluster, stage, proxy_id,
-                          COALESCE(foreign_sessions, 0) AS foreign_sessions, pool
+                          COALESCE(foreign_sessions, 0) AS foreign_sessions, project, pool
                    FROM tg_accounts WHERE id=$1 AND (
                         owner_id=$2 OR $3::boolean OR EXISTS (
                             SELECT 1 FROM platform_admin_sessions
@@ -491,7 +491,7 @@ def setup_routes(app: web.Application, pool) -> None:
                           ROUND(COALESCE(trust_score, 1.0) * 100) AS trust_score,
                           COALESCE(acc_status, 'ok') AS acc_status,
                           status_reason, cooldown_until, cluster, stage, proxy_id,
-                          COALESCE(foreign_sessions, 0) AS foreign_sessions, pool
+                          COALESCE(foreign_sessions, 0) AS foreign_sessions, project, pool
                    FROM tg_accounts WHERE id=$1 AND owner_id=$2""", acc_id, uid)
         if not acc:
             if admin and (denial := await _platform_read_denial(uid)) is not None:

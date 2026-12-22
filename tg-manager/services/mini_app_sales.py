@@ -24,9 +24,16 @@ def setup_routes(app: web.Application, pool) -> None:
     from services import bot_sales_persona as _bsp
     from services import provider_marketplace as _mp
     from services.mini_app_api import (
-        _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit, _list_offset,
+        _INTERNAL_ERROR, _err, _get_uid, _is_admin, _json_resp, _list_limit, _list_offset,
         int_field, log,
     )
+
+    def _with_platform(uid, out):
+        """Администратору платформы — ещё и общие рубильники (больше нигде их нет)."""
+        if out is not None and _is_admin(uid):
+            from services import platform_switches
+            out["platform"] = platform_switches.view()
+        return out
 
     async def _sp_owned(uid, pid):
         p = await _bsp.get_persona(pool, pid)
@@ -36,7 +43,16 @@ def setup_routes(app: web.Application, pool) -> None:
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
-        return _json_resp({"personas": await _bsp.list_personas(pool, uid)})
+        # Аккаунты, которым можно назначить менеджера (services/account_sales):
+        # форма показывает их рядом с ботами.
+        from services import account_sales as _acs
+        try:
+            accounts = await _acs.accounts_for_owner(pool, uid)
+        except Exception:
+            log.warning("sp_list: аккаунты для менеджера не прочитаны uid=%s", uid)
+            accounts = []
+        return _json_resp({"personas": await _bsp.list_personas(pool, uid),
+                           "accounts": accounts})
 
     async def sp_create(request):
         uid = _get_uid(request)
@@ -119,6 +135,8 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             pid = int(request.match_info["pid"])
             d = await request.json()
+            if d.get("account_id") is not None:
+                return await _sp_assign_account(uid, pid, d)
             bot_id = int(d["bot_id"])
         except Exception:
             return _err("Неверный запрос", 400)
@@ -132,6 +150,32 @@ def setup_routes(app: web.Application, pool) -> None:
         r = await _bsp.assign_to_bot(pool, pid, uid, bot_id)
         return _json_resp({"ok": bool(r), "persona": r})
 
+    async def _sp_assign_account(uid, pid, d):
+        """Назначить менеджера подключённому аккаунту: он отвечает в личных
+        сообщениях аккаунта и/или в выбранных чатах (services/account_sales)."""
+        from services import account_sales as _acs
+        try:
+            account_id = int(d["account_id"])
+        except (KeyError, TypeError, ValueError):
+            return _err("Неверный аккаунт", 400)
+        if not await _sp_owned(uid, pid):
+            return _err("Не найдено", 404)
+        scope = {k: d[k] for k in ("account_all_dms", "account_skip_contacts",
+                                   "account_chats") if k in d}
+        try:
+            if "account_chats" in scope:
+                scope["account_chats"] = _acs.parse_chat_refs(scope["account_chats"])
+            r = await _bsp.assign_to_account(pool, pid, uid, account_id, **scope)
+        except ValueError as e:
+            return _err(str(e), 400)
+        except Exception:
+            log.exception("sp_assign_account uid=%s pid=%s", uid, pid)
+            return _err(_INTERNAL_ERROR, 500)
+        if not r:
+            return _err("Аккаунт не найден, выключен или без сессии", 403)
+        _acs.forget_account(account_id)
+        return _json_resp({"ok": True, "persona": r})
+
     async def sp_unassign(request):
         uid = _get_uid(request)
         if not uid:
@@ -140,6 +184,19 @@ def setup_routes(app: web.Application, pool) -> None:
             pid = int(request.match_info["pid"])
         except (KeyError, ValueError):
             return _err("Неверный идентификатор", 400)
+        try:
+            d = await request.json()
+        except Exception:
+            d = {}
+        if isinstance(d, dict) and d.get("target") == "account":
+            from services import account_sales as _acs
+            p = await _sp_owned(uid, pid)
+            if not p:
+                return _err("Не найдено", 404)
+            ok = await _bsp.unassign_from_account(pool, pid, uid)
+            if p.get("account_id"):
+                _acs.forget_account(int(p["account_id"]))
+            return _json_resp({"ok": ok})
         return _json_resp({"ok": await _bsp.unassign_from_bot(pool, pid, uid)})
 
     async def sp_product_add(request):
@@ -522,7 +579,7 @@ def setup_routes(app: web.Application, pool) -> None:
         if not uid:
             return _err("Unauthorized", 401)
         from services import sales_autopilot
-        return _json_resp(await sales_autopilot.state(pool, uid))
+        return _json_resp(_with_platform(uid, await sales_autopilot.state(pool, uid)))
 
     async def autopilot_set(request):
         uid = _get_uid(request)
@@ -534,8 +591,27 @@ def setup_routes(app: web.Application, pool) -> None:
         except Exception:
             return _err("Неверный запрос", 400)
         try:
-            return _json_resp(await sales_autopilot.set_switch(
-                pool, uid, str((d or {}).get("key") or ""), bool((d or {}).get("on"))))
+            return _json_resp(_with_platform(uid, await sales_autopilot.set_switch(
+                pool, uid, str((d or {}).get("key") or ""), bool((d or {}).get("on")))))
+        except ValueError as e:
+            return _err(str(e), 400)
+
+    async def platform_switch(request):
+        """Общий рубильник функции, которая пишет клиентам. Только админ платформы."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services.mini_app_api import deny_admin
+        if not _is_admin(uid):
+            return await deny_admin(pool, request, uid, "platform_switches")
+        from services import platform_switches
+        try:
+            d = await request.json()
+        except Exception:
+            return _err("Неверный запрос", 400)
+        try:
+            return _json_resp({"platform": await platform_switches.set_switch(
+                pool, str((d or {}).get("key") or ""), bool((d or {}).get("on")), uid)})
         except ValueError as e:
             return _err(str(e), 400)
 
@@ -575,10 +651,29 @@ def setup_routes(app: web.Application, pool) -> None:
         except ValueError as e:
             return _err(str(e), 400)
 
+    async def agent_host_add(request):
+        """Администратор: сделать своего бота хозяином адресов (как /agent_hosts)."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import sales_autopilot
+        from services.mini_app_api import int_field
+        try:
+            d = await request.json()
+        except Exception:
+            return _err("Неверный запрос", 400)
+        try:
+            bot_id = int_field((d or {}).get("bot_id"), "Бот", min_val=1)
+            return _json_resp({"agent_hosts": await sales_autopilot.make_host(pool, uid, bot_id)})
+        except ValueError as e:
+            return _err(str(e), 400)
+
+    app.router.add_post("/api/miniapp/sales/agent-hosts", agent_host_add)
     app.router.add_post("/api/miniapp/sales/agent-address", agent_create)
     app.router.add_post("/api/miniapp/sales/agent-address/{aid}/pause", agent_pause)
     app.router.add_get("/api/miniapp/sales/autopilot", autopilot_get)
     app.router.add_post("/api/miniapp/sales/autopilot", autopilot_set)
+    app.router.add_post("/api/miniapp/sales/platform-switch", platform_switch)
     app.router.add_get("/api/miniapp/sales/personas", sp_list)
     app.router.add_post("/api/miniapp/sales/persona", sp_create)
     app.router.add_get("/api/miniapp/sales/persona/{pid}", sp_detail)
