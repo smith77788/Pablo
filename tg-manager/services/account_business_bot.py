@@ -110,6 +110,19 @@ async def set_status(pool, acc_id: int, status: str, reason: str | None = None,
         int(acc_id), status, (reason or None), can_reply, connection_id)
 
 
+async def release_pending(pool, acc_ids: list[int], reason: str) -> None:
+    """Операция остановилась раньше этих аккаунтов: «Подключается» не должно
+    висеть вечно. Статус «ошибка» с причиной — их снова возьмёт кнопка
+    «Подключить ко всем» и «Подключить ещё раз» в карточке."""
+    ids = [int(i) for i in acc_ids]
+    if not ids:
+        return
+    await pool.execute(
+        """UPDATE account_business_bot SET status=$2, reason=$3, updated_at=now()
+            WHERE account_id = ANY($1::int[]) AND status=$4""",
+        ids, ERROR, reason, PENDING)
+
+
 async def is_fleet_connection(pool, connection_id: str | None) -> bool:
     """Подключение уже известно как подключение аккаунта флота."""
     if not connection_id:
@@ -145,6 +158,29 @@ async def schedule(pool, owner_id: int, acc_ids: list[int], *,
 async def schedule_for_new_account(pool, owner_id: int, acc_id: int) -> int | None:
     """Сразу после подключения аккаунта. Подключение аккаунта этого не ждёт."""
     return await schedule(pool, owner_id, [acc_id])
+
+
+# Кого подключает кнопка «Подключить ко всем» на экране «Аккаунты». Не трогаем:
+# подключённых и тех, что уже в очереди; без Premium — Telegram откажет снова
+# (повтор из карточки, когда Premium появится); «Отключён в Telegram» — бота
+# сняли на самом аккаунте руками, массово это решение не перебиваем.
+BULK_STATUSES = (ERROR, FLOOD, DEFERRED, BOT_NOT_BUSINESS)
+
+
+async def bulk_summary(pool, owner_id: int) -> dict:
+    """{active, to_connect, connected, no_premium, pending, ids} по флоту владельца."""
+    rows = await pool.fetch(
+        """SELECT a.id, b.status
+             FROM tg_accounts a
+             LEFT JOIN account_business_bot b ON b.account_id = a.id
+            WHERE a.owner_id=$1 AND a.is_active IS TRUE
+              AND COALESCE(a.session_str, '') <> ''
+            ORDER BY a.id""", int(owner_id))
+    ids = [int(r["id"]) for r in rows
+           if r["status"] is None or r["status"] in BULK_STATUSES]
+    count = lambda st: sum(1 for r in rows if r["status"] == st)  # noqa: E731
+    return {"active": len(rows), "to_connect": len(ids), "connected": count(CONNECTED),
+            "no_premium": count(NO_PREMIUM), "pending": count(PENDING), "ids": ids}
 
 
 async def bot_identity(bot: Any) -> dict:
