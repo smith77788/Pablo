@@ -12,6 +12,8 @@ import asyncpg
 import json
 import random
 
+from services import outcome_codes as _outcomes
+
 
 async def _exec_bulk_bot_edit(
     pool: asyncpg.Pool, bot: _w.Bot, op_id: int, owner_id: int, params: dict
@@ -104,12 +106,12 @@ async def _exec_bulk_bot_edit(
                     # видит, какой бот и как изменён.
                     await _w._journal_write(
                         pool,
-                        "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                        "VALUES($1,$2,$3,'ok',$4)",
+                        "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                        "VALUES($1,$2,$3,'ok',$4,$5)",
                         op_id,
                         ok_count + fail_count,
                         _w._bp_bot_label(b),
-                        _w._bbe_change(field, value, commands_payload),
+                        _w._bbe_change(field, value, commands_payload), _outcomes.OK,
                         log_ctx=f" op={op_id}", where="bulk_bot_edit",
                     )
                 else:
@@ -121,10 +123,10 @@ async def _exec_bulk_bot_edit(
                     )
                     await _w._journal_write(
                         pool,
-                        "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                        "VALUES($1,$2,$3,'error',$4)",
+                        "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                        "VALUES($1,$2,$3,'error',$4,$5)",
                         op_id, ok_count + fail_count, _w._bp_bot_label(b),
-                        f"{_w._bbe_change(field, value, commands_payload)} — не вышло: {_why}"[:500],
+                        (_jm := f"{_w._bbe_change(field, value, commands_payload)} — не вышло: {_why}"[:500]), _outcomes.classify_message(_jm),
                         log_ctx=f" op={op_id}", where="bulk_bot_edit",
                     )
             except Exception as e:
@@ -137,11 +139,11 @@ async def _exec_bulk_bot_edit(
                 )
                 await _w._journal_write(
                     pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                    "VALUES($1,$2,$3,'error',$4)",
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                    "VALUES($1,$2,$3,'error',$4,$5)",
                     op_id, ok_count + fail_count, _w._bp_bot_label(b),
-                    f"{_w._bbe_change(field, value, commands_payload)} — не вышло: "
-                    "нет ответа от Telegram",
+                    (_jm := f"{_w._bbe_change(field, value, commands_payload)} — не вышло: "
+                    "нет ответа от Telegram"), _outcomes.classify_message(_jm),
                     log_ctx=f" op={op_id}", where="bulk_bot_edit",
                 )
             await _w._safe_execute(
@@ -481,9 +483,9 @@ async def _exec_bulk_bot_profile(
                     log_ctx=f" bot_profile op={op_id}")
                 await _w._journal_write(
                     pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                    "VALUES($1,$2,$3,'error',$4)",
-                    op_id, step, target, "\n".join(reasons)[:900],
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                    "VALUES($1,$2,$3,'error',$4,$5)",
+                    op_id, step, target, (_jm := "\n".join(reasons)[:900]), _outcomes.classify_message(_jm),
                     log_ctx=f" bot_profile op={op_id}")
             # Абсолютная позиция, а не +1: после возврата в очередь прогресс
             # не «перескакивает» и не уходит за total.
@@ -634,10 +636,10 @@ async def _exec_bulk_bot_profile_rollback(
                 fail_count += 1
                 await _w._journal_write(
                     pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                    "VALUES($1,$2,$3,'error',$4)",
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                    "VALUES($1,$2,$3,'error',$4,$5)",
                     op_id, ok_count + fail_count, target,
-                    (f"{label_by_bot.get(bid, f'бот {bid}')} · " + "; ".join(reasons))[:300],
+                    (_jm := (f"{label_by_bot.get(bid, f'бот {bid}')} · " + "; ".join(reasons))[:300]), _outcomes.classify_message(_jm),
                     log_ctx=f" profile_rollback op={op_id}")
             await _w._safe_execute(
                 pool, "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
@@ -987,10 +989,10 @@ async def _exec_bot_factory_multi(
                         lost_reason[_cid] = "ошибки диалога с BotFather"
                 await _w._journal_write(
                     pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                    "VALUES($1,$2,$3,'error',$4)",
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                    "VALUES($1,$2,$3,'error',$4,$5)",
                     op_id, _step, display_name,
-                    str(result.get("error") or "не удалось создать бота")[:200],
+                    (_jm := str(result.get("error") or "не удалось создать бота")[:200]), _outcomes.classify_message(_jm),
                 )
 
             await _w._safe_execute(
@@ -1202,9 +1204,9 @@ async def _exec_bot_factory(
                 _stop_note = "\n⛔ " + str(result.get("error") or "")[:200]
                 await _w._journal_write(
                     pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                    "VALUES($1,$2,$3,'error',$4)",
-                    op_id, num, display_name, str(result.get("error") or "")[:200],
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                    "VALUES($1,$2,$3,'error',$4,$5)",
+                    op_id, num, display_name, (_jm := str(result.get("error") or "")[:200]), _outcomes.classify_message(_jm),
                 )
                 await _w._safe_execute(
                     pool,
@@ -1309,9 +1311,9 @@ async def _exec_bot_factory(
                                       f"{_w._bf_human_wait(wait_secs)} — остальные боты не созданы")
                         await _w._journal_write(
                             pool,
-                            "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                            "VALUES($1,$2,$3,'error',$4)",
-                            op_id, num, display_name, err_msg,
+                            "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                            "VALUES($1,$2,$3,'error',$4,$5)",
+                            op_id, num, display_name, err_msg, _outcomes.classify_message(err_msg),
                         )
                         await _w._safe_execute(
                             pool,
@@ -1374,12 +1376,12 @@ async def _exec_bot_factory(
                 failed_count += 1
                 await _w._journal_write(
                         pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                    "VALUES($1,$2,$3,'error',$4)",
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                    "VALUES($1,$2,$3,'error',$4,$5)",
                     op_id,
                     num,
                     display_name,
-                    err_msg,
+                    err_msg, _outcomes.classify_message(err_msg),
                 )
                 _w.log.warning(
                     "_exec_bot_factory op=%d: failed to create '%s': %s",
@@ -1630,12 +1632,12 @@ async def _exec_check_bot_geoban(
                                 "username": b["username"], "verdict": verdict})
             await _w._journal_write(
                 pool,
-                "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                "VALUES($1,$2,$3,$4,$5)",
+                "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                "VALUES($1,$2,$3,$4,$5,$6)",
                 op_id, idx + 1,
                 _erc.resource_label(b["kind"], b.get("title"), b["username"])[:64],
                 "error" if status in (_erc.GEO_BANNED, _erc.GEO_GLOBAL) else "ok",
-                f"{verdict['label']} — {verdict['reason_ru']}"[:200])
+                (_jm := f"{verdict['label']} — {verdict['reason_ru']}"[:200]), _outcomes.infer("error" if status in (_erc.GEO_BANNED, _erc.GEO_GLOBAL) else "ok", _jm))
 
             if status == _erc.GEO_BANNED:
                 findings.append({"kind": b["kind"], "id": b["id"],

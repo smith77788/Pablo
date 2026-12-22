@@ -7,8 +7,11 @@
 from __future__ import annotations
 
 import asyncio
-import asyncpg
 import random
+
+import asyncpg
+
+from services import outcome_codes as _outcomes
 
 
 async def _exec_bulk_create_channels_multi(
@@ -270,10 +273,11 @@ async def _exec_bulk_create_channels_multi(
                 # another account creates the wrong number of resources there.
                 await _w._journal_write(
                     pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message)"
-                    " VALUES($1,$2,$3,'error',$4)",
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome)"
+                    " VALUES($1,$2,$3,'error',$4,$5)",
                     op_id, task_i + 1, title,
                     ("Аккаунт снят владельцем" if aid in stopped else "Выбранный аккаунт потерял доступ"),
+                    _outcomes.ERROR,
                     log_ctx=f" [confirmed private roster op={op_id}]",
                 )
                 failed_count += 1
@@ -313,9 +317,10 @@ async def _exec_bulk_create_channels_multi(
                     retired.add(int(acc["id"]))
                     await _w._journal_write(
                         pool,
-                        "INSERT INTO operation_log(op_id, step_num, target, status, message)"
-                        " VALUES($1,$2,$3,'error',$4)",
+                        "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome)"
+                        " VALUES($1,$2,$3,'error',$4,$5)",
                         op_id, task_i + 1, title, "Выбранный аккаунт потерял доступ",
+                        _outcomes.ERROR,
                         log_ctx=f" [confirmed private roster op={op_id}]",
                     )
                 else:
@@ -502,9 +507,9 @@ async def _exec_bulk_create_channels_multi(
                 err_msg = str(result.get("error", result) if isinstance(result, dict) else result)[:200]
                 await _w._journal_write(
                     pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message)"
-                    " VALUES($1,$2,$3,'error',$4)",
-                    op_id, task_i + 1, title, err_msg,
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome)"
+                    " VALUES($1,$2,$3,'error',$4,$5)",
+                    op_id, task_i + 1, title, err_msg, _outcomes.classify_message(err_msg),
                     log_ctx=f" [bulk_create_channels_multi op={op_id}]",
                 )
                 failed_count += 1
@@ -574,8 +579,9 @@ async def _exec_bulk_create_channels(
     - multi-account: account_ids, title, name_mode, channel_count, bulk_pacing, is_group
     - legacy single-account: acc_id, prefix, count, about, username_pattern
     """
-    from services import account_manager
     from datetime import datetime, timezone
+
+    from services import account_manager
 
     # ── Multi-account mode (new handler path via operation_bus) ───────────────
     if params.get("account_ids"):
@@ -851,11 +857,13 @@ async def _exec_bulk_create_channels(
                 err_msg = result if isinstance(result, str) else str(result)
                 await _w._journal_write(
                         pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message) VALUES($1,$2,$3,'error',$4)",
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                    "VALUES($1,$2,$3,'error',$4,$5)",
                     op_id,
                     num,
                     f"{title}",
                     err_msg[:200],
+                    _outcomes.classify_message(err_msg),
                 )
                 failed_count += 1
 
@@ -983,10 +991,10 @@ _STALE_PUBLICATION_TARGET = "Ресурс отключали или восста
 async def _record_stale_publication_target(pool, op_id: int, step: int, channel_id: int) -> None:
     await _w._journal_write(
         pool,
-        """INSERT INTO operation_log(op_id, step_num, target, status, message)
-           SELECT $1::int,$2::int,$3::text,'skipped',$4::text WHERE NOT EXISTS (
+        """INSERT INTO operation_log(op_id, step_num, target, status, message, outcome)
+           SELECT $1::int,$2::int,$3::text,'skipped',$4::text,$5::text WHERE NOT EXISTS (
                SELECT 1 FROM operation_log WHERE op_id=$1 AND target=$3 AND status='skipped' AND message=$4)""",
-        op_id, step, str(channel_id), _w._STALE_PUBLICATION_TARGET,
+        op_id, step, str(channel_id), _w._STALE_PUBLICATION_TARGET, _outcomes.SKIPPED_DEDUP,
         log_ctx=f"[publish_cleanup op={op_id}]", where="publish_cleanup",
     )
     await _w._safe_execute(pool, "UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
@@ -1061,8 +1069,8 @@ async def _exec_pin_last_post(
             raise asyncio.CancelledError
         saved = await _w._journal_write(
             pool,
-            """INSERT INTO operation_log(op_id, step_num, target, status, message)
-               SELECT $1::int, 1, $2::text, 'started', $3::text WHERE NOT EXISTS (
+            """INSERT INTO operation_log(op_id, step_num, target, status, message, outcome)
+               SELECT $1::int, 1, $2::text, 'started', $3::text, NULL WHERE NOT EXISTS (
                    SELECT 1 FROM operation_log WHERE op_id=$1 AND target=$2
                       AND status='started' AND message=$3
                       AND id > COALESCE((SELECT MAX(id) FROM operation_log WHERE op_id=$1
@@ -1095,9 +1103,9 @@ async def _exec_pin_last_post(
         else:
             reason = _w.redact_secrets(str(result.get("error") or "Не удалось закрепить пост"), limit=150)
             await _w._journal_write(
-                pool, """INSERT INTO operation_log(op_id, step_num, target, status, message)
-                         VALUES($1, 1, $2, 'error', $3)""",
-                op_id, target, reason, where="pin_last_post",
+                pool, """INSERT INTO operation_log(op_id, step_num, target, status, message, outcome)
+                         VALUES($1, 1, $2, 'error', $3, $4)""",
+                op_id, target, reason, _outcomes.classify_message(reason), where="pin_last_post",
             )
         return {"status": "failed", "ok": 0, "failed": 1, "reason": reason}
     finally:
@@ -1109,9 +1117,12 @@ async def _exec_bulk_post_to_channel(
 ) -> dict:
     """Публикация текста в канал от нескольких аккаунтов."""
     import html as _html
-    from services import account_manager, postbot
+
+    from bot.utils.op_helpers import _progress_text, backoff
     from database import db as _db
-    from bot.utils.op_helpers import backoff, _progress_text
+
+    from services import account_manager, postbot
+
     # Anti-detection: разные аккаунты в ОДИН канал одинаковым текстом — самая явная
     # сигнатура координации. Каждый аккаунт постит свой вариант (spintax; no-op без него).
     from services.dm_engine import expand_spintax as _expand_spintax
@@ -1184,9 +1195,10 @@ async def _exec_bulk_post_to_channel(
         async def _log_acc(step: int, key: str, ok: bool, msg: str = "") -> None:
             await _w._journal_write(
                 pool,
-                "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                "VALUES($1,$2,$3,$4,$5)",
+                "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                "VALUES($1,$2,$3,$4,$5,$6)",
                 op_id, step, key, "ok" if ok else "error", (msg or None),
+                _outcomes.OK if ok else _outcomes.classify_message(msg),
                 log_ctx=f"[bulk_post_to_channel_log op={op_id}]",
             )
 
@@ -1429,6 +1441,7 @@ async def _chan_destructive_step(
 ) -> tuple[bool, str]:
     """Один канал для chan_delete / chan_clear / chan_leave → (успех, строка итога)."""
     import html as _html
+
     from services import account_manager
 
     kw = {"_acc": acc, "access_hash": access_hash, "username": username}
@@ -1465,6 +1478,7 @@ async def _exec_bulk_chan_exec(
     """Массовые действия с каналами: название/описание/username, а также
     удаление канала в Telegram, очистка постов и выход (см. _CHAN_EXEC_OPS)."""
     import html as _html
+
     from services import account_manager
 
     channel_acc_pairs: list[dict] = params.get("channel_acc_pairs") or []
@@ -1576,12 +1590,12 @@ async def _exec_bulk_chan_exec(
                 err_list.append(f"❌ {ch_id}: {reason}")
                 await _w._journal_write(
                     pool,
-                    """INSERT INTO operation_log(op_id, step_num, target, status, message)
-                       SELECT $1::int,$2::int,$3::text,'skipped',$4::text WHERE NOT EXISTS (
+                    """INSERT INTO operation_log(op_id, step_num, target, status, message, outcome)
+                       SELECT $1::int,$2::int,$3::text,'skipped',$4::text,$5::text WHERE NOT EXISTS (
                            SELECT 1 FROM operation_log
                             WHERE op_id=$1 AND step_num=$2 AND target=$3
                               AND status='skipped' AND message=$4)""",
-                    op_id, idx + 1, str(ch_id), reason,
+                    op_id, idx + 1, str(ch_id), reason, _outcomes.SKIPPED_DEDUP,
                     log_ctx=f"[bulk_chan_exec op={op_id}]", where="bulk_chan_exec",
                 )
                 await _w._safe_execute(
@@ -1599,9 +1613,9 @@ async def _exec_bulk_chan_exec(
             try:
                 if op == "chan_uname":
                     from services.username_engine import (
-                        unique_channel_username,
-                        generate_username_variants,
                         _short_suffix,
+                        generate_username_variants,
+                        unique_channel_username,
                     )
 
                     initial = unique_channel_username(base_uname, idx)
@@ -1696,6 +1710,7 @@ async def _exec_bulk_chan_exec(
                     _photo_bytes = None
                     try:
                         import aiohttp as _aiohttp
+
                         from services.security import public_http_session, read_capped
                         async with public_http_session() as _http:
                             async with _http.get(
@@ -1799,9 +1814,11 @@ async def _exec_bulk_post_chans(
     if copy_review:
         return {"status": "failed", "summary": copy_review}
 
-    from services import account_manager, postbot
-    from database import db as _db
     from bot.utils.op_helpers import backoff
+    from database import db as _db
+
+    from services import account_manager, postbot
+
     # Anti-detection: свой вариант текста в каждый канал (spintax; no-op без него).
     from services.dm_engine import expand_spintax as _expand_spintax
 
@@ -1888,9 +1905,10 @@ async def _exec_bulk_post_chans(
         async def _log_ch(step: int, key: str, ok: bool, msg: str = "") -> None:
             await _w._journal_write(
                 pool,
-                "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                "VALUES($1,$2,$3,$4,$5)",
+                "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                "VALUES($1,$2,$3,$4,$5,$6)",
                 op_id, step, key, "ok" if ok else "error", (msg or None),
+                _outcomes.OK if ok else _outcomes.classify_message(msg),
                 log_ctx=f"[bulk_post_chans_log op={op_id}]",
             )
 
@@ -2058,8 +2076,9 @@ async def _exec_channel_import_all(
     pool: asyncpg.Pool, bot: _w.Bot, op_id: int, owner_id: int, params: dict
 ) -> dict:
     """Импорт каналов со всех (или указанных) аккаунтов в managed_channels."""
-    from services import account_manager
     from database.db import add_managed_channels
+
+    from services import account_manager
 
     account_ids = [int(x) for x in (params.get("account_ids") or [])]
     _CHANNEL_TYPES = ("channel", "megagroup", "supergroup", "gigagroup")

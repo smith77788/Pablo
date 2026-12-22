@@ -185,4 +185,7 @@ def test_join_and_invite_journal_who_did_the_target():
         fn = next(n for n in ast.walk(tree)
                   if isinstance(n, ast.AsyncFunctionDef) and n.name == name)
         body = ast.get_source_segment(src, fn) or ""
-        assert "message, acc_id)" in body, f"{name}: журнал не знает исполнителя"
+        # R3: за acc_id может идти код итога (outcome) — исполнитель от этого
+        # не пропадает.
+        assert ("message, acc_id)" in body or "message, acc_id, outcome)" in body), (
+            f"{name}: журнал не знает исполнителя")

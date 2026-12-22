@@ -36,7 +36,7 @@ async def pool(monkeypatch):
         max_retries INTEGER,label TEXT,created_at TIMESTAMPTZ DEFAULT now(),
         last_error TEXT,started_at TIMESTAMPTZ,acct_wait_since TIMESTAMPTZ);
         CREATE TABLE operation_log(id BIGSERIAL PRIMARY KEY,op_id BIGINT,step_num INTEGER,
-        target TEXT,status TEXT,message TEXT)''')
+        target TEXT,status TEXT,message TEXT,outcome TEXT)''')
     for name in ('schema_v389_instagram.sql', 'schema_v390_instagram_oauth.sql',
                  'schema_v391_instagram_crm.sql', 'schema_v393_instagram_media.sql',
                  'schema_v395_instagram_sync.sql'):
