@@ -10709,8 +10709,8 @@ async def _exec_mass_invite(
                  _demoted, len(admins))
         if _demoted:
             await _journal_write(
-                pool, "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                "VALUES($1,0,'reconcile','ok',$2)", op_id,
+                pool, "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                "VALUES($1,0,'reconcile','ok',$2,'ok')", op_id,
                 f"сверка админов: снято право и выведено из чата {_demoted} инвайтеров "
                 "флота, оставшихся с прошлых прогонов — освобождены места админа",
                 log_ctx=f"mass_invite op={op_id}", where="reconcile")
@@ -10783,8 +10783,8 @@ async def _exec_mass_invite(
             # Аккаунты подключились и ответили — но ни у кого нет права промоута.
             _promote_skipped_no_admin = bool(_auto_promote)
             await _journal_write(
-                pool, "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                "VALUES($1,0,'promote','skip',$2)", op_id,
+                pool, "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                "VALUES($1,0,'promote','skip',$2,'skipped_dedup')", op_id,
                 "автовыдача админки пропущена: ни один инвайтер не создатель/админ чата "
                 "с правом «Назначать админов». Сделайте один аккаунт админом чата.")
         elif _promoter is None:
@@ -10792,8 +10792,8 @@ async def _exec_mass_invite(
             # НЕ утверждаем «админа нет» (это ввело бы в заблуждение — как в жалобе,
             # где админ был, но флот не подключился). Причину покажет блок сессии/сети.
             await _journal_write(
-                pool, "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                "VALUES($1,0,'promote','skip',$2)", op_id,
+                pool, "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                "VALUES($1,0,'promote','skip',$2,'skipped_dedup')", op_id,
                 "проверка прав админа не выполнена: ни один аккаунт не подключился "
                 "(см. причину «сессия/сеть»). Права admin могли быть — но проверить их "
                 "без подключения нельзя.")
@@ -10931,8 +10931,8 @@ async def _exec_mass_invite(
                                  "остальные аккаунты получат права по очереди, по мере того как "
                                  "отработавшие свой батч их освобождают")
             await _journal_write(
-                pool, "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                "VALUES($1,0,'promote','ok',$2)", op_id, _promote_msg)
+                pool, "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                "VALUES($1,0,'promote','ok',$2,'ok')", op_id, _promote_msg)
 
     # Оформление главного канала тем же набором (описание/пост), что получат
     # каналы резерва, — один раз на цепочку (повтор продолжения не дублирует
@@ -11080,8 +11080,8 @@ async def _exec_mass_invite(
             log.info("mass_invite op=%d: канал исчерпан (%s) — переходим в канал "
                      "резерва %s", op_id, reason[:100], group[:80])
             await _journal_write(
-                pool, "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                "VALUES($1,0,'overflow','ok',$2)", op_id,
+                pool, "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                "VALUES($1,0,'overflow','ok',$2,'ok')", op_id,
                 f"канал исчерпан ({reason[:120]}) → следующий канал резерва: {group[:120]}")
             return True
         return False
@@ -12154,8 +12154,8 @@ async def _exec_mass_invite(
                     # обнуляла и приток.
                     await _journal_writemany(
                         pool,
-                        "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) "
-                        "VALUES($1,$2,$3,'ok',$4,$5)",
+                        "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id, outcome) "
+                        "VALUES($1,$2,$3,'ok',$4,$5,'ok')",
                         [(op_id, step, s[:120], _outcome, int(acc_id)) for s in _succ],
                         log_ctx=f" op={op_id}", where="mass_invite_ok")
                     _ok_logged += len(_succ)
@@ -12445,8 +12445,8 @@ async def _exec_mass_invite(
                 total_fail = max(0, total_fail - _trick_ok)
                 _still_blocked = _tried_blocked + _never_tried
                 await _journal_write(
-                    pool, "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                    "VALUES($1,0,'promote_trick',$2,$3)", op_id,
+                    pool, "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                    "VALUES($1,0,'promote_trick',$2,$3,CASE $2::text WHEN 'ok' THEN 'ok' ELSE 'error' END)", op_id,
                     # Слово статуса — из словаря читателей журнала ('fail' не
                     # знает никто). Счётчики провалов служебные строки не
                     # считают по ИМЕНИ цели (operation_bus.REAL_TARGET_SQL), а
@@ -12485,8 +12485,8 @@ async def _exec_mass_invite(
         log.warning("mass_invite op=%d: права админа не сняты у %d человек",
                     op_id, len(_admins_left))
         await _journal_write(
-            pool, "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-            "VALUES($1,0,'promote_trick',$2,$3)", op_id, "error",
+            pool, "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+            "VALUES($1,0,'promote_trick',$2,$3,CASE $2::text WHEN 'ok' THEN 'ok' ELSE 'error' END)", op_id, "error",
             "права админа не сняты: " + ", ".join(str(x) for x in _admins_left[:50]))
 
     # ── Финальный фолбэк: кого не взял НИ ОДИН способ — ссылка в ЛС ───────────
@@ -12595,8 +12595,8 @@ async def _exec_mass_invite(
         total_fail = max(0, total_fail - _link_fallback_ok)
         if _uniq_fallback:
             await _journal_write(
-                pool, "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                "VALUES($1,0,'link_fallback',$2,$3)", op_id,
+                pool, "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                "VALUES($1,0,'link_fallback',$2,$3,CASE $2::text WHEN 'ok' THEN 'ok' ELSE 'error' END)", op_id,
                 "ok" if _link_fallback_ok else "error",
                 f"ссылка в ЛС недостижимым целям: доставлено {_link_fallback_ok}/"
                 f"{max(_lf_tried, _link_fallback_ok)}"
