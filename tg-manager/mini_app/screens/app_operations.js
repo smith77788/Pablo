@@ -117,6 +117,7 @@ function _resetOpsTiming() {
   elOpsTiming('Read').disabled = false;
   elOpsTiming('Report').replaceChildren();
   elOpsTiming('Message').textContent = '';
+  import('/miniapp/operation_health_view.js').then(m => m.mount(section)).catch(() => {});
 }
 function elOpsTiming(suffix) { return document.getElementById('opsTiming' + suffix); }
 // Обработчики висят на разметке (onchange/onclick), а не вешаются при старте:
