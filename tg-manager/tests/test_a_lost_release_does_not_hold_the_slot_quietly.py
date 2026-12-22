@@ -33,6 +33,8 @@ import re
 
 import pytest
 
+from tests.worker_source import worker_source
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC_PATH = os.path.join(ROOT, "services", "op_worker.py")
 
@@ -52,8 +54,8 @@ RELEASE_PATHS = (
 
 
 def _src() -> str:
-    with open(SRC_PATH, encoding="utf-8") as f:
-        return f.read()
+    # R7: ядро и драйверы вместе — пути возврата переезжают в op_drivers/.
+    return worker_source()
 
 
 def _tree_and_lines():

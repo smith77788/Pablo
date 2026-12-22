@@ -3,7 +3,7 @@
 automation_rules проверяет тип триггера и действия ограничением CHECK. Бот
 предлагал «Неактивность», «Создать сделку» и «AI-ответ», которых CHECK не знал,
 и сохранение падало с CheckViolation уже после трёх шагов мастера.
-schema_v504 расширил CHECK. «Вебхук» бот больше не предлагает: адрес задаёт
+schema_v505 расширил CHECK. «Вебхук» бот больше не предлагает: адрес задаёт
 владелец, а исполнитель шлёт на него POST без проверки, что адрес не внутренний.
 
 Проверка на живой базе — test_bot_automation_rule_types_postgres.py.
@@ -14,7 +14,7 @@ import os
 import re
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-_MIGRATION = "schema_v504_automation_rule_types.sql"
+_MIGRATION = "schema_v505_automation_rule_types.sql"
 
 
 def _read(*parts: str) -> str:

@@ -1086,8 +1086,8 @@ _PERSONA_BOOL = {
     "can_smalltalk", "can_discuss_prefs", "proactive_offers", "is_active",
     "payment_via_operator",
     "scope_guard", "greeting_by_time", "followup_enabled", "require_age_confirm",
-    "require_payment_proof", "repeat_enabled", "blind_price_enabled",
-    "pact_autopropose_enabled", "client_profile_enabled",
+    "require_payment_proof", "repeat_enabled", "blind_price_enabled", "price_seal",
+    "blind_price_sealed", "pact_autopropose_enabled", "client_profile_enabled",
     "account_all_dms", "account_skip_contacts",
 }
 _PERSONA_INT = {"age", "humor_level", "max_tokens", "operator_chat_id",
@@ -1985,6 +1985,18 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
         return {"reply": reply, "handoff": False, "silent": False, "operator": None,
                 "order_id": None, "channels": [], "persona_id": pid}
 
+    # «Сообщите» в ответ на «такого пока нет» — лист ожидания, без модели
+    # (services/sales_demand).
+    from services import sales_demand
+    waitlist = await sales_demand.opt_in(pool, bot_id, chat_id, text)
+    if waitlist:
+        try:
+            await append_turn(pool, dialog["id"], text, waitlist)
+        except Exception:
+            log.warning("bsp handle_incoming: лист ожидания не записан в диалог")
+        return {"reply": waitlist, "handoff": False, "silent": False, "operator": None,
+                "order_id": None, "channels": [], "persona_id": pid}
+
     actions = detect_actions(text, persona)
 
     # Крупный клиент с первых сообщений — владельцу сразу (services/crm_big_lead).
@@ -2214,6 +2226,16 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
         order_note = fin.get("note") or ""
     if order_note and order_note not in reply:
         reply = f"{reply}\n\n{order_note}"
+    # Печать: все суммы ответа сошлись с прайсом — клиент это видит (services/sales_seal).
+    from services import sales_seal
+    seal = sales_seal.seal_line(reply, persona, products, delivery, promos, context=text)
+    if seal:
+        reply = f"{reply}\n\n{seal}"
+    if not order_id:
+        # Просили то, чего нет в прайсе: запомнить спрос и предложить сообщить.
+        wait_line = await sales_demand.note(pool, persona, bot_id, chat_id, text, products)
+        if wait_line:
+            reply = f"{reply}\n\n{wait_line}"
 
     stage = ("order" if order_id else
              dialog.get("stage") if dialog.get("stage") not in (None, "greeting")

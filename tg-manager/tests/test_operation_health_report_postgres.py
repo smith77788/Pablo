@@ -205,3 +205,71 @@ def test_the_route_reports_background_work_of_the_owner_only():
     assert (bg["activity"]["ok"], bg["activity"]["failed"]) == (2, 1)
     assert (bg["content_mesh"]["ok"], bg["content_mesh"]["failed"]) == (1, 0), \
         "ждущий пост сетки посчитан как действие"
+
+
+def test_a_run_whose_executor_died_is_stuck_at_once():
+    rows = [
+        # исполнитель умер — зависла, хотя идёт всего 10 минут
+        {**_row("mass_invite", "running", started=NOW - timedelta(minutes=10)), "executor_dead": True},
+        # живой исполнитель, 10 минут — нормально
+        {**_row("mass_invite", "running", started=NOW - timedelta(minutes=10)), "executor_dead": False},
+    ]
+    assert H.stuck_ids(rows, lambda _t: 6 * 3600, now=NOW) == {"mass_invite": 1}
+
+
+@pytest.mark.skipif(not DSN, reason="нужен INFRAGRAM_TEST_DSN (живой Postgres)")
+def test_reasons_come_from_targets_and_a_dead_executor_shows_as_stuck():
+    """Сквозной сценарий Q 22.12: у частичного инвайта в «частых ошибках» стояла
+    его сводка («Добавлено 1 из 2…»), а причин по целям не было; операцию с
+    умершим исполнителем отчёт называл зависшей только через порог типа
+    (для инвайта 6 ч 30 мин), а сторож возвращал её в очередь через час.
+    """
+    import asyncpg
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+    from services import mini_app_api as M
+
+    async def go():
+        pool = await asyncpg.create_pool(DSN, min_size=1, max_size=4)
+        try:
+            await pool.execute("DELETE FROM operation_log WHERE op_id IN "
+                               "(SELECT id FROM operation_queue WHERE owner_id=$1)", OWNER)
+            await pool.execute("DELETE FROM operation_queue WHERE owner_id=$1", OWNER)
+            await pool.execute("DELETE FROM process_heartbeats WHERE worker_id LIKE 'test-993871-%'")
+            await pool.execute("INSERT INTO process_heartbeats(worker_id, last_seen) "
+                               "VALUES('test-993871-dead', now() - interval '1 hour')")
+            partial = await pool.fetchval(
+                "INSERT INTO operation_queue(owner_id, op_type, status, error_msg) "
+                "VALUES($1, 'mass_invite', 'partial', '✅ Добавлено 1/3') RETURNING id", OWNER)
+            for i, (st, outcome) in enumerate((("ok", "ok"), ("failed", "privacy_restricted"),
+                                               ("failed", "privacy_restricted"))):
+                await pool.execute(
+                    "INSERT INTO operation_log(op_id, step_num, target, status, outcome) "
+                    "VALUES($1, $2, $3, $4, $5)", partial, i, f"@u{i}", st, outcome)
+            await pool.execute(
+                "INSERT INTO operation_queue(owner_id, op_type, status, started_at, claimed_by) "
+                "VALUES($1, 'mass_invite', 'running', now() - interval '10 minutes', "
+                "'test-993871-dead')", OWNER)
+            orig = M._get_uid
+            M._get_uid = lambda r: OWNER
+            try:
+                app = web.Application()
+                M.setup_routes(app, pool)
+                async with TestClient(TestServer(app)) as client:
+                    body = await (await client.get("/api/miniapp/operations/health?days=1")).json()
+            finally:
+                M._get_uid = orig
+            return body
+        finally:
+            await pool.execute("DELETE FROM operation_log WHERE op_id IN "
+                               "(SELECT id FROM operation_queue WHERE owner_id=$1)", OWNER)
+            await pool.execute("DELETE FROM operation_queue WHERE owner_id=$1", OWNER)
+            await pool.execute("DELETE FROM process_heartbeats WHERE worker_id LIKE 'test-993871-%'")
+            await pool.close()
+
+    body = asyncio.run(go())
+    assert body["totals"]["stuck"] == 1, "операция с умершим исполнителем не признана зависшей"
+    assert body["reasons"] and body["reasons"][0]["code"] == "privacy_restricted", body["reasons"]
+    assert body["reasons"][0]["count"] == 2
+    assert all("Добавлено" not in e["error"] for e in body["errors"]), \
+        "сводка частичной операции выдана за ошибку"

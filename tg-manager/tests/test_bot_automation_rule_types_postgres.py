@@ -1,7 +1,7 @@
 """automation_rules на живой базе принимает каждый тип, который предлагает бот.
 
 Список типов берётся из обработчиков бота (test_bot_automation_rule_types._offered).
-«Вебхук» таблица отклоняет (schema_v504).
+«Вебхук» таблица отклоняет (schema_v505).
 """
 from __future__ import annotations
 

@@ -314,6 +314,22 @@ def decrypt_token(enc: str) -> str:
         return enc
 
 
+def try_decrypt(enc: str) -> str | None:
+    """Расшифровать без записи в лог. None — ENC:-значение не открыл ни один ключ.
+
+    Для самопроверок (контрольная запись хранилища на старте), где нечитаемое
+    значение — ожидаемый исход проверки, а не сбой. Пустое и plaintext-значение
+    без метки ENC: возвращаются как есть, как в decrypt_token.
+    """
+    if not enc or not enc.startswith(_MARKER):
+        return enc
+    try:
+        plain, _idx = _open_gcm(base64.b64decode(enc[len(_MARKER):]))
+        return plain.decode()
+    except Exception:
+        return None
+
+
 def encrypt_bytes(data: bytes) -> bytes:
     """AES-256-GCM шифрование произвольных БАЙТ (для кусков файлов облака).
     Возвращает nonce(12) + tag(16) + ciphertext. Ключ — тот же _data_key()."""
