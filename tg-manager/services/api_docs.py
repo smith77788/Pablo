@@ -208,15 +208,15 @@ def paths() -> dict:
 # Пример данных (`data`) каждого события. Ключи — ровно те, что кладут
 # источники (триггеры schema_v262/v270/v275, шина сценариев).
 EVENT_EXAMPLES: dict[str, dict] = {
-    "operation.done": {"operation_id": 1842, "op_type": "broadcast", "status": "done",
+    "operation.done": {"operation_id": 1842, "op_type": "run_broadcast", "status": "done",
                        "total_items": 500, "done_items": 500, "error": None,
                        "created_at": "2026-11-01T10:00:00+00:00",
                        "finished_at": "2026-11-01T10:42:00+00:00"},
-    "operation.partial": {"operation_id": 1843, "op_type": "invite", "status": "partial",
+    "operation.partial": {"operation_id": 1843, "op_type": "mass_invite", "status": "partial",
                           "total_items": 200, "done_items": 141, "error": None},
-    "operation.failed": {"operation_id": 1844, "op_type": "parse", "status": "failed",
+    "operation.failed": {"operation_id": 1844, "op_type": "parse_audience", "status": "failed",
                          "total_items": 0, "done_items": 0, "error": "FloodWait 3600"},
-    "operation.cancelled": {"operation_id": 1845, "op_type": "broadcast",
+    "operation.cancelled": {"operation_id": 1845, "op_type": "run_broadcast",
                             "status": "cancelled", "total_items": 300, "done_items": 12},
     "account.added": {"account_id": 17, "phone": "+79990001122", "username": "anna_sales",
                       "status": "ok"},
