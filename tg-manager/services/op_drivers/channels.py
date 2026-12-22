@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import asyncio
 import asyncpg
-import os
 import random
 
 
@@ -2187,12 +2186,6 @@ async def _exec_channel_add(
         }
     finally:
         await _w.release_accounts([int(acc["id"])])
-
-
-# Потолок прямых GetFullChannel за один прогон обновления. Запрос читающий и
-# сам по себе безобиден, но пятьсот подряд с одной сессии — уже поведение, на
-# которое Telegram отвечает FloodWait. Остальное доберёт фоновый drift_detector.
-_MEMBERS_REFRESH_CAP = max(1, int(os.getenv("CHANNELS_MEMBERS_REFRESH_CAP", "200") or 200))
 
 
 async def _exec_reclassify_channels(

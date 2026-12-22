@@ -16582,6 +16582,12 @@ async def _exec_scan_owned_resources(
         await release_accounts(claimed_ids)
 
 
+# Потолок прямых GetFullChannel за один прогон обновления. Запрос читающий и
+# сам по себе безобиден, но пятьсот подряд с одной сессии — уже поведение, на
+# которое Telegram отвечает FloodWait. Остальное доберёт фоновый drift_detector.
+_MEMBERS_REFRESH_CAP = max(1, int(os.getenv("CHANNELS_MEMBERS_REFRESH_CAP", "200") or 200))
+
+
 async def _persist_network_node(
     conn, *, node_id, ref_id, title, owner_id, acc_id, username, access_hash, asset_type,
     keep_catalog=False,
@@ -22635,7 +22641,6 @@ from services.op_drivers.presence import (  # noqa: E402,F401  (после вс�
 from services.op_drivers.channels import (  # noqa: E402,F401  (после всех определений — циклический импорт)
     _CHAN_DESTRUCTIVE_OPS,
     _CHAN_EXEC_OPS,
-    _MEMBERS_REFRESH_CAP,
     _STALE_PUBLICATION_TARGET,
     _chan_destructive_step,
     _channels_changed_after_queueing,
