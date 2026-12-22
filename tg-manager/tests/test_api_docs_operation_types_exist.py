@@ -17,7 +17,7 @@ from __future__ import annotations
 from services import api_docs, op_worker
 
 # Уже в документации и уже неверные. Только вычёркивать.
-KNOWN_WRONG = {"broadcast", "invite", "parse"}
+KNOWN_WRONG: set[str] = set()  # 22.12.2026: исправлены в #882 (run_broadcast, mass_invite, parse_audience)
 _SCHEMA_PRIMITIVES = {"string", "integer", "number", "boolean", "object", "array", "null"}
 
 

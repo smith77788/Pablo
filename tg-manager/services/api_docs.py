@@ -25,7 +25,7 @@ _OPERATION = {
     "type": "object",
     "properties": {
         "id": {"type": "integer", "example": 1842},
-        "type": {"type": "string", "example": "broadcast"},
+        "type": {"type": "string", "example": "run_broadcast"},
         "type_label": {"type": "string", "example": "Рассылка"},
         "label": {"type": "string", "example": "Акция ноября"},
         "status": {"type": "string", "enum": ["pending", "running", "paused", "scheduled",
