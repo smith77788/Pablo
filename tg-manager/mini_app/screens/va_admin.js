@@ -832,7 +832,7 @@ function _vaRefHtml(r) {
 function _vaRefsHtml(refs) {
   return '<div class="sec">Каналы-образцы</div>' +
     '<div class="field-note" style="margin:0 0 8px">Добавьте публичные каналы, за которыми следить. Администратор изучит их подачу; для новостного канала будет проверять свежие публикации перед подготовкой черновика. Тексты он не копирует.</div>' +
-    refs.map(_vaRefHtml).join('') +
+    refs.map(r => _vaRefHtml(r)).join('') +
     (refs.length < 5 ? '<div class="lst" style="padding:12px 14px">' +
       '<div class="field"><label>Канал</label><input id="vaRefName" maxlength="120" placeholder="@channel, t.me/channel или t.me/+приглашение">' +
         '<div class="field-note">Закрытый канал — по ссылке-приглашению: аккаунт вашего канала вступит в него, чтобы читать посты.</div></div>' +
