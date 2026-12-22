@@ -482,6 +482,8 @@ def build() -> dict:
                 # маршрута не выведено). Функция базы — со всеми её помощниками.
                 direct = eff.reach(c, 0)
                 stores = {x for x in direct if x.startswith(("db.", "database."))}
+                if c.startswith(("db.", "database.")):
+                    stores.add(c)
                 for x in set(direct) | {y for st in stores for y in eff.reach(st)}:
                     if x.startswith("sql."):
                         covered_effects.add(x)

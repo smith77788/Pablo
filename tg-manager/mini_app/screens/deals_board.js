@@ -623,9 +623,42 @@ function dkOpenDeal(id) {
     '<div style="font-size:var(--fs-sm);font-weight:600;color:var(--hint);margin:0 0 6px">Перевести на стадию</div>' +
     stages +
     '<button class="btn btn-s" style="width:100%;margin-top:6px" onclick="dkEditDeal(' + id + ')">✏️ Изменить</button>' +
-    '<button class="btn btn-d" style="width:100%;margin-top:6px" onclick="dkDeleteDeal(' + id + ', this)">🗑 Удалить сделку</button>';
+    '<button class="btn btn-d" style="width:100%;margin-top:6px" onclick="dkDeleteDeal(' + id + ', this)">🗑 Удалить сделку</button>' +
+    '<div id="dkHist" data-deal="' + id + '" style="margin-top:12px"></div>';
   showModal('mo-dk-card');
   document.querySelector('#mo-dk-card .modal-x').focus();
+  dkDealHistory(id);
+}
+
+// История сделки (crm_activity) — та же, что в боте: создание, смена стадии
+// и заметки. note — добавить заметку из поля и перечитать историю. Ответ
+// рисуется, только если окно всё ещё открыто на этой же сделке.
+async function dkDealHistory(id, note) {
+  const box = document.getElementById('dkHist');
+  const here = function () { return box.isConnected && box.dataset.deal === String(id); };
+  if (!here() || box.dataset.busy) return;
+  const field = document.getElementById('dkHistNote');
+  const text = note ? (field?.value || '').trim() : '';
+  if (note && !text) return;
+  box.dataset.busy = '1';
+  try {
+    if (note) await api('/api/miniapp/crm/deal/' + id + '/note', {method: 'POST', body: JSON.stringify({note: text})});
+    const d = await api('/api/miniapp/crm/deal/' + id + '/activity');
+    if (!here()) return;
+    box.innerHTML = '<div style="font-size:var(--fs-sm);font-weight:600;color:var(--hint);margin:0 0 6px">История</div>' +
+      ((d.items || []).map(function (a) {
+        return '<div style="font-size:var(--fs-md);margin:0 0 6px"><span style="color:var(--hint)">' +
+          esc(String(a.created_at || '').slice(0, 16).replace('T', ' ')) + '</span> ' + esc(a.note) + '</div>';
+      }).join('') || '<div class="field-note">Пока пусто</div>') +
+      '<textarea id="dkHistNote" class="inp" rows="2" maxlength="500" placeholder="Заметка к сделке"></textarea>' +
+      '<button class="btn btn-s" style="width:100%;margin-top:6px" onclick="dkDealHistory(' + id + ',1)">Добавить заметку</button>';
+  } catch (e) {
+    if (!here()) return;
+    if (note) toast('⚠️ ' + errRu(e, 'Заметка не сохранилась'));
+    else box.innerHTML = '<div class="field-note">' + esc(errRu(e, 'Историю не удалось загрузить')) + '</div>';
+  } finally {
+    delete box.dataset.busy;
+  }
 }
 
 // «+» в шапке колонки: новая сделка сразу в стадии этой колонки, а не в
