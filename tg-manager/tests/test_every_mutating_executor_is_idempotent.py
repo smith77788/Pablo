@@ -48,6 +48,7 @@ import os
 import re
 
 import pytest
+
 from tests.worker_source import worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -408,7 +409,11 @@ def test_every_listed_door_is_actually_used_by_someone(execs):
 
 def test_the_detector_would_notice_a_door_that_disappeared(execs):
     """Укус: у исполнителя с дверью её убираем — перепись обязана его назвать."""
-    guarded = next((n for n, b in execs.items() if _mutates(b) and _door(b)), None)
+    # Укусить можно только дверь, написанную в теле самого исполнителя: у
+    # обёртки (bulk_join → bulk_join_inner) дверь находится по вызову, и замена
+    # текста в обёртке её не уберёт.
+    guarded = next((n for n, b in execs.items()
+                    if _mutates(b) and _door(b) and any(t in b for t in DOORS)), None)
     assert guarded, "нет ни одного мутирующего исполнителя с дверью — нечем проверить"
     bitten = execs[guarded]
     for token in DOORS:

@@ -10,6 +10,8 @@ from pathlib import Path
 
 from services import self_promo as sp
 
+from tests.worker_source import worker_source
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -43,6 +45,6 @@ def test_plain_text_and_link_are_untouched():
 def test_mass_publish_uses_the_text_as_is():
     # контракт: у публикации в каналы получателя нет, подстановки она не делает,
     # поэтому чистить плейсхолдеры обязан отправитель текста
-    ow = (ROOT / "services/op_worker.py").read_text(encoding="utf-8")
+    ow = worker_source()  # ядро и драйверы (R7)
     assert "async def _exec_mass_publish" in ow
     assert "broadcaster._render" not in ow.split("async def _exec_mass_publish", 1)[1][:4000]
