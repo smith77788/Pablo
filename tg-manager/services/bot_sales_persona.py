@@ -65,7 +65,8 @@ def _clamp(v, lo, hi):
 def detect_actions(text: str, persona: dict) -> dict:
     """Эвристики намерений клиента (safety-net к модели). ЧИСТАЯ.
 
-    Возвращает {handoff: bool, order_intent: bool, phone: str|None}.
+    Возвращает {handoff: bool, order_intent: bool, phone: str|None, topic: str|None}.
+    topic — тема, которую владелец решает сам (services/sales_topics).
     Перевод на оператора обязан срабатывать надёжно — не только по воле модели.
     """
     t = (text or "").lower()
@@ -73,6 +74,9 @@ def detect_actions(text: str, persona: dict) -> dict:
                 (persona.get("handoff_triggers") or "").replace("\n", ",").split(",")
                 if w.strip()]
     handoff = any(w in t for w in triggers) or any(w in t for w in _DEFAULT_HANDOFF)
+    from services import sales_topics
+    topic = sales_topics.match(text, persona.get("handoff_topics"))
+    handoff = handoff or bool(topic)
     order_intent = any(w in t for w in _ORDER_INTENT)
     # Телефон засчитываем только если это правдоподобный полный номер: 10–15 цифр
     # (иначе бот подтверждал заказ по «номеру» вроде «947293»). Иначе — None.
@@ -83,7 +87,7 @@ def detect_actions(text: str, persona: dict) -> dict:
         if 10 <= len(digits) <= 15:
             phone = cand
             break
-    return {"handoff": handoff, "order_intent": order_intent, "phone": phone}
+    return {"handoff": handoff, "order_intent": order_intent, "phone": phone, "topic": topic}
 
 
 _NUMBER_WORDS = {
@@ -1075,6 +1079,7 @@ _PERSONA_TEXT = {
     "formality", "emoji_level", "msg_length", "language", "company_name",
     "company_about", "product_knowledge", "pricing_policy", "currency",
     "smalltalk_topics", "taboo_topics", "operator_username", "handoff_triggers",
+    "handoff_topics",
     "handoff_message", "greeting", "fallback", "guardrails", "ai_provider", "model",
     "order_rules", "payment_details",
     "work_start", "work_end", "work_days", "offhours_message", "sales_intensity",
@@ -2025,6 +2030,7 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
             "operator": {"username": persona.get("operator_username"),
                          "chat_id": persona.get("operator_chat_id")},
             "order_id": None, "persona_id": pid, "channels": [],
+            "handoff_by": f"topic:{actions['topic']}" if actions.get("topic") else "words",
         }
 
     # 1b) Вне рабочих часов: если задано сообщение — вежливо отвечаем им и не
