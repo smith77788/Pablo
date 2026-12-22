@@ -97,7 +97,7 @@ def test_the_shutdown_drains_before_it_closes_the_pool():
     body = ast.get_source_segment(src, main_fn) or ""
     assert "bg_tasks.drain(" in body, (
         "остановка больше не ждёт фоновые записи — они снова умрут на деплое")
-    assert body.index("bg_tasks.drain(") < body.index("await pool.close()"), (
+    assert body.index("bg_tasks.drain(") < body.index("await _close_runtime_resources(pool, http, bot)"), (
         "фоновые записи сворачиваются ПОСЛЕ закрытия пула — класть их уже некуда")
     assert body.index("op_worker.shutdown(") < body.index("bg_tasks.drain("), (
         "воркер обязан свернуться первым: его уборка сама пишет в базу")
