@@ -248,24 +248,6 @@ jobs:
         continue-on-error: true
         run: pip install "telethon==1.45.0" pyaes rsa
 
-      # Известные уязвимости в зависимостях прода. До 2026-11-02 проверки не было,
-      # и прод жил на aiohttp 3.10.10 с 80 опубликованными уязвимостями — это
-      # публичный HTTP-сервер мини-аппа и вебхуков. Проверяется requirements.txt,
-      # то есть ровно то, чем собирается образ, а не набор пакетов этого джоба.
-      # Ложное срабатывание или уязвимость без исправления — `--ignore-vuln <ID>`
-      # здесь же, с комментарием почему, а не отключение шага.
-      - name: Уязвимости зависимостей (pip-audit)
-        run: |
-          pip install pip-audit
-          # GHSA-rr9w-vmjp-9cg9 (CVE-2026-137940), Pillow 13.0.0: переполнение
-          # INT32_MIN / -1 в ImageMath. Исправленной версии на 22.12.2026 нет
-          # (13.0.0 — последняя). ImageMath в коде не используется (PIL берут
-          # только services/avatar_factory.py и services/media_uniquifier.py:
-          # Image, ImageDraw, ImageFont, ImageEnhance), а уязвимость достижима
-          # только через ImageMath. Снять, как только выйдет Pillow с исправлением.
-          pip-audit -r requirements.txt --progress-spinner off \
-            --ignore-vuln GHSA-rr9w-vmjp-9cg9
-
       # SAST: только высокая важность и высокая уверенность (-lll -iii), чтобы
       # шаг падал на настоящем, а не на 1000 низких предупреждений. B413 снят:
       # это «pyCrypto заброшен», а у нас pycryptodome — живая библиотека с тем
@@ -472,3 +454,11 @@ jobs:
           ENCODED=$(printf '%s\n%s' "$FAILS" "$TOTAL" \
             | sed -e 's/%/%25/g' -e 's/\r/%0D/g' | awk '{printf "%s%%0A", $0}')
           echo "::error title=Упавшие тесты (часть ${{ matrix.shard }})::${ENCODED}"
+
+      # Проверяем зависимости продового образа после тестов и отчётов.
+      # Ошибка аудита не мешает прогону тестов, но делает ту же проверку CI красной.
+      - name: Уязвимости зависимостей (pip-audit)
+        if: ${{ !cancelled() }}
+        run: |
+          python -m pip install pip-audit
+          python -m pip_audit --strict -r requirements.txt --progress-spinner off
