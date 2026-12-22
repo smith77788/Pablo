@@ -39,6 +39,8 @@ import re
 
 import pytest
 
+from tests.worker_source import worker_source
+
 DSN = os.getenv("INFRAGRAM_TEST_DSN", "")
 # Гейт базы — на тех проверках, которым база нужна, а не на всём модуле.
 # Модульный pytestmark уносил вместе с ними и проверки по исходникам
@@ -253,7 +255,7 @@ def test_the_sweep_is_wired_into_the_watchdog_cycle():
 
 def test_the_sweep_goes_through_the_single_finish_door():
     """Половина итога теряется ровно тогда, когда закрытие пишут вручную."""
-    src = open("services/op_worker.py", encoding="utf-8").read()
+    src = worker_source()
     body = src[src.index("async def _watchdog_cancelled_orphans("):]
     body = body[:body.index("\nasync def ", 10)]
     assert "_finish_cancelled_op(" in body, (
