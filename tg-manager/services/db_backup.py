@@ -55,13 +55,13 @@ _SEND_TIMEOUT_S = 300
 _SEND_ATTEMPTS = 3
 _SEND_RETRY_MAX_WAIT_S = 120
 
-# Таблицы-логи с высоким оборотом и без ценности для восстановления флота —
-# по умолчанию исключаем, чтобы бэкап был компактным и быстрым. Переопределяется
-# через DB_BACKUP_EXCLUDE (список через запятую).
+# Высокооборотные журналы без данных, необходимых для восстановления.
+# operation_audit и dm_campaign_log нужны для бюджетов и подтверждённых исходов;
+# operation_log сохраняет историю целей вместе с operation_queue.
+# DB_BACKUP_EXCLUDE по-прежнему явно переопределяет этот список.
 _DEFAULT_EXCLUDE = {
-    "activity_log", "operation_audit", "operation_log", "account_flood_log",
-    "dm_campaign_log", "restriction_events", "account_status_events",
-    "schema_migrations",
+    "activity_log", "account_flood_log", "restriction_events",
+    "account_status_events", "schema_migrations",
 }
 
 
