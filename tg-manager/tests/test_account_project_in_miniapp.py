@@ -32,7 +32,7 @@ def test_account_card_shows_and_edits_project():
 def test_account_detail_returns_project():
     with open("services/mini_app_accounts.py", encoding="utf-8") as f:
         src = f.read()
-    assert src.count("AS foreign_sessions, pool, project") == 2
+    assert src.count("AS foreign_sessions, project, pool") == 2
 
 
 @pytest.mark.skipif(not DSN, reason="нужна INFRAGRAM_TEST_DSN")

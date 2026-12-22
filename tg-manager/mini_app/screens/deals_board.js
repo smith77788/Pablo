@@ -650,7 +650,7 @@ async function dkDealHistory(id, note) {
         return '<div style="font-size:var(--fs-md);margin:0 0 6px"><span style="color:var(--hint)">' +
           esc(String(a.created_at || '').slice(0, 16).replace('T', ' ')) + '</span> ' + esc(a.note) + '</div>';
       }).join('') || '<div class="field-note">Пока пусто</div>') +
-      (d.has_more ? '<div class="field-note">Показаны 50 последних записей</div>' : '') +
+      (d.has_more ? '<div class="field-note">Показаны 50 последних из ' + num(d.total) + '</div>' : '') +
       '<textarea id="dkHistNote" class="inp" rows="2" maxlength="500" placeholder="Заметка к сделке"></textarea>' +
       '<button class="btn btn-s" style="width:100%;margin-top:6px" onclick="dkDealHistory(' + id + ',1)">Добавить заметку</button>';
   } catch (e) {

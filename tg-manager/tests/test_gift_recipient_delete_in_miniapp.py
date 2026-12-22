@@ -31,6 +31,9 @@ def test_delete_is_owner_scoped():
         orig = M._get_uid
         M._get_uid = lambda r: OWNER
         try:
+            for u in (OWNER, STRANGER):
+                await pool.execute(
+                    "INSERT INTO platform_users(user_id) VALUES($1) ON CONFLICT DO NOTHING", u)
             mine = await pool.fetchval(
                 "INSERT INTO gift_recipients(owner_id, name, username) VALUES($1,'Аня','anya_fixture') RETURNING id",
                 OWNER)
@@ -53,6 +56,7 @@ def test_delete_is_owner_scoped():
         finally:
             M._get_uid = orig
             await pool.execute("DELETE FROM gift_recipients WHERE owner_id = ANY($1::bigint[])", [OWNER, STRANGER])
+            await pool.execute("DELETE FROM platform_users WHERE user_id = ANY($1::bigint[])", [OWNER, STRANGER])
             await pool.close()
 
     asyncio.run(go())

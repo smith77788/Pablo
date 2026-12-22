@@ -21,14 +21,13 @@ from aiohttp import web
 PLAN_LABELS = {"gentle": "Мягкий", "standard": "Обычный", "aggressive": "Интенсивный"}
 STATUS_LABELS = {"active": "Идёт", "paused": "На паузе", "completed": "Завершена",
                  "cancelled": "Отменена"}
-_LIST_SQL = """SELECT id, name, cardinality(account_ids) AS accounts, cardinality(target_refs) AS targets,
-                      plan_type, status, current_day, target_days, daily_actions,
-                      last_run_at, created_at
-                 FROM warmup_sessions
-                WHERE owner_id=$1 AND status IN ('active','paused')
-                ORDER BY created_at DESC, id DESC LIMIT 51"""
+_COLS = """SELECT id, name, cardinality(account_ids) AS accounts, cardinality(target_refs) AS targets,
+                  plan_type, status, current_day, target_days, daily_actions,
+                  last_run_at, created_at
+             FROM warmup_sessions"""
+_OPEN = "owner_id=$1 AND status IN ('active','paused')"
 LIST_CAP = 50
-LOG_CAP = 20
+LOG_CAP = 15
 
 
 def _iso(v):
@@ -60,12 +59,15 @@ def setup_routes(app: web.Application, pool) -> None:
         if not uid:
             return _err("Войдите в приложение", 401)
         try:
-            rows = await pool.fetch(_LIST_SQL, uid)
+            rows = await pool.fetch(
+                f"{_COLS} WHERE {_OPEN} ORDER BY created_at DESC, id DESC LIMIT $2", uid, LIST_CAP)
+            total = await pool.fetchval(f"SELECT COUNT(*) FROM warmup_sessions WHERE {_OPEN}", uid)
         except Exception:  # noqa: BLE001 — граница маршрута
             log.exception("warmup_sessions list uid=%s", uid)
             return _err("Не удалось загрузить сессии прогрева", 503)
-        return _json_resp({"sessions": [_session(r) for r in rows[:LIST_CAP]],
-                           "has_more": len(rows) > LIST_CAP})
+        total = int(total or 0)
+        return _json_resp({"sessions": [_session(r) for r in rows],
+                           "total": total, "has_more": total > len(rows)})
 
     async def session_detail(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -77,9 +79,7 @@ def setup_routes(app: web.Application, pool) -> None:
         from services import account_warmer
         try:
             async with pool.acquire() as conn:
-                row = await conn.fetchrow(
-                    _LIST_SQL.replace("status IN ('active','paused')", "id=$2")
-                    .replace("LIMIT 51", "LIMIT 1"), uid, sid)
+                row = await conn.fetchrow(f"{_COLS} WHERE owner_id=$1 AND id=$2", uid, sid)
                 if not row:
                     return _err("Сессия не найдена", 404)
                 logs = await conn.fetch(
@@ -88,7 +88,7 @@ def setup_routes(app: web.Application, pool) -> None:
                          FROM warmup_session_log l
                          LEFT JOIN tg_accounts a ON a.id=l.account_id AND a.owner_id=$2
                         WHERE l.session_id=$1
-                        ORDER BY l.performed_at DESC LIMIT 21""", sid, uid)
+                        ORDER BY l.performed_at DESC LIMIT 16""", sid, uid)
         except Exception:  # noqa: BLE001 — граница маршрута
             log.exception("warmup_sessions detail uid=%s sid=%s", uid, sid)
             return _err("Не удалось загрузить сессию", 503)

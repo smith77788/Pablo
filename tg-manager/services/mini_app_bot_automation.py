@@ -125,9 +125,11 @@ def setup_routes(app: web.Application, pool) -> None:
             return None, None
         return bot_id, rule_id
 
-    async def _funnels(conn, bot_id: int) -> list[dict]:
+    async def _funnels(conn, bot_id: int, uid: int) -> list[dict]:
         rows = await conn.fetch(
-            "SELECT id, name, is_active FROM funnels WHERE bot_id=$1 ORDER BY id LIMIT 200", bot_id)
+            "SELECT f.id, f.name, f.is_active FROM funnels f "
+            "JOIN managed_bots mb ON mb.bot_id=f.bot_id AND mb.added_by=$2 AND mb.deleted_at IS NULL "
+            "WHERE f.bot_id=$1 ORDER BY f.id", bot_id, uid)
         return [{"id": int(r["id"]), "name": r["name"] or f"Цепочка #{r['id']}",
                  "is_active": bool(r["is_active"])} for r in rows]
 
@@ -144,7 +146,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 if not bot:
                     return _err("Бот не найден", 404)
                 rules = [_rule(r) for r in await conn.fetch(_RULES_SQL, bot_id)]
-                funnels = await _funnels(conn, bot_id)
+                funnels = await _funnels(conn, bot_id, uid)
             plan_ok = await _plan_ok(uid)
         except Exception:  # noqa: BLE001 — граница маршрута: ответ без подробностей базы
             log.exception("bot_automation list uid=%s bot=%s", uid, bot_id)

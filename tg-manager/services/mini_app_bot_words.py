@@ -11,7 +11,7 @@ auto_responder на каждое входящее сообщение подкл�
 бота получают тег activity:hot/warm/cold/lost по последнему визиту, и по этим
 тегам можно делать рассылку и фильтр в CRM. В боте это тариф Enterprise и
 номер бота из кнопки без проверки владельца; здесь — только свой бот, тот же
-тариф, и один прогон на бота за раз.
+тариф.
 """
 from __future__ import annotations
 
@@ -20,7 +20,6 @@ from aiohttp import web
 MIN_PLAN = "starter"
 TOP = 30
 AUTOTAG_PLAN = "enterprise"
-_autotag_busy: set[int] = set()
 
 
 def setup_routes(app: web.Application, pool) -> None:
@@ -84,17 +83,15 @@ def setup_routes(app: web.Application, pool) -> None:
         except Exception:  # noqa: BLE001 — граница маршрута
             log.exception("bot_autotag check uid=%s bot=%s", uid, bot_id)
             return _err("Не удалось проверить бота. Повторите позже.", 503)
-        if bot_id in _autotag_busy:
-            return _err("Теги для этого бота уже расставляются", 409)
-        _autotag_busy.add(bot_id)
+        # Второй одновременный прогон безопасен: autotag_by_activity снимает
+        # и ставит теги одной транзакцией, и пересечься они могут только
+        # повторной работой, без половинной разметки.
         try:
             from database import db as _db
             segs = await _db.autotag_by_activity(pool, bot_id)
         except Exception:  # noqa: BLE001 — граница маршрута
             log.exception("bot_autotag uid=%s bot=%s", uid, bot_id)
             return _err("Не удалось расставить теги. Повторите позже.", 503)
-        finally:
-            _autotag_busy.discard(bot_id)
         return _json_resp({"ok": True, **{k: int(segs.get(k, 0) or 0) for k in ("hot", "warm", "cold", "lost", "total")}})
 
     app.router.add_get("/api/miniapp/bot/{bot_id}/words", bot_words)
