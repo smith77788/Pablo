@@ -9,7 +9,17 @@
 // ПОСЛЕ основного блока, поэтому объявления глобальных переменных экрана
 // остаются в index.html.
 
-let _botCardSequence = 0;
+let _botCardSequence = 0, _botCardProofWatch;
+function retireBotDetailProof(scope) {
+  if (!CUR_BOT?.scope || CUR_BOT.scope === scope) return;
+  _botCardProofWatch?.abort();
+  _botCardProofWatch = null;
+  ++_botCardSequence;
+  CUR_BOT = null;
+  prepareResourceCardMenu('bd-resource-menu', 'bot', '');
+  txt('bd-name', 'Бот');
+  txt('bd-body', errHtml('Сеанс изменился. Откройте карточку заново из списка.', null));
+}
 const _botScreenReads = new Map();
 function _botStartRead(screen, botId) {
   const read = {botId, token: TK};
@@ -23,13 +33,16 @@ function _botShowsRead(screen, read) {
   return _botOwnsRead(screen, read) && document.getElementById(screen)?.classList.contains('show');
 }
 async function openBot(botId) {
-  const seq = ++_botCardSequence, session = _editorAuth();
+  const session = _editorAuth(), seq = ++_botCardSequence;
+  const verifiedProof = !!session.proof && !!session.token && session.proof === _deviceProof;
+  _botCardProofWatch?.abort();
+  _botCardProofWatch = null;
   const expected = typeof botId === 'string' ? botId : Number.isSafeInteger(botId) ? String(botId) : '';
   const valid = /^[1-9]\d{0,18}$/.test(expected) && (expected.length < 19 || expected <= '9223372036854775807');
-  const resourceMenu = prepareResourceCardMenu('bd-resource-menu', 'bot', expected);
-  const b = valid && BOTS.find(x => catalogResourceId(x, 'bot') === expected);
+  const resourceMenu = prepareResourceCardMenu('bd-resource-menu', 'bot', expected, () => active());
+  const b = valid && verifiedProof && BOTS.find(x => catalogResourceId(x, 'bot') === expected);
   const name = b?(b.username?'@'+b.username:(b.first_name||'Бот #'+expected)):'Бот';
-  CUR_BOT = valid ? {id:botId, name, scope:session} : null;
+  CUR_BOT = valid && verifiedProof ? {id:botId, name, scope:session} : null;
   txt('bd-name', esc(name));
   txt('bd-body', '<div class="spin-wrap"><div class="spin"></div></div>');
   push('s-botdetail');
@@ -37,10 +50,19 @@ async function openBot(botId) {
   const visible = () => seq === _botCardSequence && STACK.length === depth &&
     STACK.at(-1) === 's-botdetail' && document.getElementById('s-botdetail')?.classList.contains('show');
   const active = () => visible() && session === _editorAuth();
+  if (!verifiedProof) {
+    txt('bd-body', errHtml('Сеанс изменился. Откройте карточку заново из списка.', null));
+    return;
+  }
   if (!valid) {
     txt('bd-body', invalidResourceNotice('Не удалось определить точный ID бота. Откройте карточку из списка.'));
     return;
   }
+  const watch = _botCardProofWatch = new AbortController();
+  const checkProof = () => retireBotDetailProof(_editorAuth());
+  const opts = {signal:watch.signal};
+  for (const event of ['focus','pageshow','storage']) window.addEventListener(event, checkProof, opts);
+  document.addEventListener('visibilitychange', checkProof, opts);
   try {
     const d = await api('/api/miniapp/bot/'+expected, {editorScope:session, editorActive:active});
     if (!visible()) return;
@@ -69,10 +91,7 @@ async function openBot(botId) {
   } catch(e) {
     if (!visible()) return;
     if (!active()) {
-      CUR_BOT = null;
-      txt('bd-name', 'Бот');
-      // Do not retry an old resource automatically after authorization changed.
-      txt('bd-body', errHtml('Сеанс изменился. Откройте карточку заново из списка.', null));
+      retireBotDetailProof(_editorAuth());
       return;
     }
     txt('bd-body', errHtml(errRu(e), retryCall('openBot', botId)));
@@ -851,6 +870,7 @@ async function confirmBotCommandRemoval(index) {
 
 let _botStatsView;
 function botStatsScopeChanged(scope) {
+  retireBotDetailProof(scope);
   globalThis.checkBotSubscriberProof?.(scope);
   const view = _botStatsView;
   if (!view || view.scope === scope && scope.proof === _deviceProof) return;
