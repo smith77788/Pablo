@@ -139,9 +139,10 @@ async def on_business_connection(event: BusinessConnection, bot: Bot,
     is_enabled = bool(getattr(event, "is_enabled", True))
     can_reply = _can_reply(event)
     try:
-        await vault.upsert_connection(
-            pool, event.id, owner_id, getattr(event, "user_chat_id", None),
-            can_reply, is_enabled, _rights_dict(event))
+        if not await vault.upsert_connection(
+                pool, event.id, owner_id, getattr(event, "user_chat_id", None),
+                can_reply, is_enabled, _rights_dict(event)):
+            return
     except Exception:
         log.exception("vault: upsert_connection failed conn=%s", event.id)
         return

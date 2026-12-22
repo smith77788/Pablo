@@ -643,10 +643,20 @@ def setup_routes(app: web.Application, pool) -> None:
                                 if srow and srow.get("reset_until") else None),
                 "password_changed": bool(srow and srow.get("password_changed")),
             }
+        # Бот Infragram — бизнес-бот аккаунта (services/account_business_bot):
+        # подключён ли и почему нет (нет Premium, пауза Telegram и т. п.).
+        business_bot = None
+        if not admin:
+            try:
+                from services import account_business_bot as _bb
+                business_bot = _bb.describe(await _bb.get_status(pool, uid, acc_id))
+            except Exception as _e:
+                log.debug("account_detail business_bot acc=%s: %s", acc_id, _e)
         if admin and (denial := await _platform_read_denial(uid)) is not None:
             return denial
         response = _json_resp({
             "account": acc,
+            "business_bot": business_bot,
             "avatar_eligible": not admin and bool(acc.get("tg_user_id")),
             "public_channel_capacity_available": not admin and bool(acc["is_active"]) and project_pilot_enabled(uid),
             "capabilities": caps,
@@ -1346,6 +1356,34 @@ def setup_routes(app: web.Application, pool) -> None:
         except Exception:
             log.exception("account_check_restriction uid=%d acc=%d", uid, acc_id)
             return _err("Ошибка проверки аккаунта", 400)
+
+    async def account_business_bot_connect(request: web.Request) -> web.Response:
+        """«Подключить ещё раз»: бот Infragram бизнес-ботом этого аккаунта.
+
+        Подключение ставится само при добавлении аккаунта; кнопка нужна, когда
+        оно не прошло (купили Premium, включили бизнес-режим бота, кончилась
+        пауза Telegram). Операция в общей очереди, итог — в карточке и журнале."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            acc_id = int(request.match_info["acc_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор аккаунта", 400)
+        if not 0 < acc_id <= 2147483647:
+            return _err("Неверный идентификатор аккаунта", 400)
+        acc = await _safe_fetchrow(pool,
+            "SELECT id FROM tg_accounts WHERE id=$1 AND owner_id=$2 AND is_active=TRUE",
+            acc_id, uid)
+        if not acc:
+            return _err("Аккаунт не найден", 404)
+        from services import account_business_bot as _bb
+        op_id = await _bb.schedule(pool, uid, [acc_id],
+                                   label="Подключение бизнес-бота: повтор")
+        if not op_id:
+            return _err("Не удалось поставить подключение в очередь", 503)
+        return _json_resp({"ok": True, "op_id": op_id,
+                           "business_bot": _bb.describe({"status": _bb.PENDING})})
 
     async def account_twofa_known(request: web.Request) -> web.Response:
         """Записать известный владельцу пароль 2FA, не меняя его в Telegram.
@@ -3091,6 +3129,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/account/{acc_id}/login_code", account_login_code)
     app.router.add_post("/api/miniapp/account/{acc_id}/check_restriction", account_check_restriction)
     app.router.add_post("/api/miniapp/account/{acc_id}/twofa_known", account_twofa_known)
+    app.router.add_post("/api/miniapp/account/{acc_id}/business_bot", account_business_bot_connect)
     app.router.add_get("/api/miniapp/account/{acc_id}/sessions", account_sessions)
     app.router.add_get("/api/miniapp/account/{acc_id}/avatar", account_avatar)
     app.router.add_get("/api/miniapp/account/{acc_id}/ban_risk", account_ban_risk)

@@ -6853,6 +6853,11 @@ async def _dispatch_contacts_push(pool, bot, op_id, owner_id, params) -> dict:
     return await _exec_contacts_push(pool, op_id, owner_id, params)
 
 
+async def _dispatch_business_bot_connect(pool, bot, op_id, owner_id, params) -> dict:
+    """Бот Infragram — бизнес-бот аккаунтов: getMe нужен основной бот."""
+    return await _exec_business_bot_connect(pool, bot, op_id, owner_id, params)
+
+
 async def _dispatch_contacts_import(pool, bot, op_id, owner_id, params) -> dict:
     """Импорт базы контактов из файла в хранилище — bot ему не нужен."""
     return await _exec_contacts_import(pool, op_id, owner_id, params)
@@ -7002,6 +7007,7 @@ def _build_dispatch() -> dict:
         # ── Прочее ────────────────────────────────────────────────────────────
         "contacts_sync": _dispatch_contacts_sync,
         "contacts_push": _dispatch_contacts_push,
+        "business_bot_connect": _dispatch_business_bot_connect,
         "contacts_import": _dispatch_contacts_import,
         "create_channel": _dispatch_create_channel,
         "create_group": _dispatch_create_group,
@@ -13293,6 +13299,12 @@ from services.op_drivers.contacts import (  # noqa: E402,F401  (после вс�
     _exec_contacts_push,
     _exec_contacts_sync,
     _fleet_ids_with_session,
+)
+
+
+# Исполнитель «бот Infragram — бизнес-бот аккаунтов» живёт в services/op_drivers/business_bot.py.
+from services.op_drivers.business_bot import (  # noqa: E402,F401  (после всех определений — циклический импорт)
+    _exec_business_bot_connect,
 )
 
 
