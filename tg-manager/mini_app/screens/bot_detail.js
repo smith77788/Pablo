@@ -9,7 +9,58 @@
 // ПОСЛЕ основного блока, поэтому объявления глобальных переменных экрана
 // остаются в index.html.
 
-let _botCardSequence = 0;
+let _botCardSequence = 0, _botKpiStop, _botExtraVisit=0;
+const _botExtraPending=new Set();
+
+function renderBotDetailKpis(data, bindMenu) {
+  const card = CUR_BOT;
+  const screen = document.getElementById('s-botdetail');
+  if (!card || card.d !== data || card.scope !== _editorAuth() || !TK ||
+      STACK.at(-1) !== 's-botdetail' || !screen?.classList.contains('show')) return;
+  _botKpiStop?.();
+  txt('bd-body', buildBotDetail(data));
+  bindMenu?.(data.bot);
+  modernizeIcons(screen);
+  const controls = screen.querySelector('[data-bot-kpi-editor]');
+  const container = screen.querySelector('[data-bot-kpi-blocks]');
+  if (!controls || !container) return;
+  const layout = card.kpiLayout ||= {defaults: [...container.children].map(node => node.dataset.layoutBlock)};
+  const events = new AbortController();
+  let stack, stopped = false;
+  function syncBotMetricsProof() {
+    if (stopped || card.scope === _editorAuth()) return;
+    retireBotMetricsView();
+    delete card.kpiLayout;
+    controls._moduleLayoutVisit = null;
+    controls.replaceChildren();
+    controls.hidden = container.hidden = true;
+  }
+  function active() {
+    syncBotMetricsProof();
+    return !stopped && !!TK && CUR_BOT === card && card.d === data &&
+      controls.isConnected && container.isConnected && STACK.at(-1) === 's-botdetail' &&
+      screen.classList.contains('show');
+  }
+  function mountBotMetricsView() {
+    if (!active() || stack === STACK_REV) return;
+    stack = STACK_REV;
+    mountModuleLayout('bot_detail_kpis', controls, container, active, mountBotMetricsView, 'Настроить показатели', layout);
+  }
+  const visibility = new MutationObserver(mountBotMetricsView);
+  function retireBotMetricsView() {
+    stopped = true;
+    visibility.disconnect();
+    events.abort();
+    if (_botKpiStop === retireBotMetricsView) _botKpiStop = null;
+  }
+  _botKpiStop = retireBotMetricsView;
+  visibility.observe(screen, {attributes:true, attributeFilter:['class']});
+  const opts = {signal:events.signal};
+  for (const event of ['focus', 'pageshow', 'storage']) window.addEventListener(event, syncBotMetricsProof, opts);
+  document.addEventListener('visibilitychange', syncBotMetricsProof, opts);
+  mountBotMetricsView();
+}
+
 const _botScreenReads = new Map();
 function _botStartRead(screen, botId) {
   const read = {botId, token: TK};
@@ -24,6 +75,7 @@ function _botShowsRead(screen, read) {
 }
 async function openBot(botId) {
   const seq = ++_botCardSequence, session = _editorAuth();
+  _botKpiStop?.();
   const expected = typeof botId === 'string' ? botId : Number.isSafeInteger(botId) ? String(botId) : '';
   const valid = /^[1-9]\d{0,18}$/.test(expected) && (expected.length < 19 || expected <= '9223372036854775807');
   const resourceMenu = prepareResourceCardMenu('bd-resource-menu', 'bot', expected);
@@ -63,9 +115,7 @@ async function openBot(botId) {
     }
     CUR_BOT.name = actual.username ? '@'+actual.username : (actual.first_name || 'Бот #'+expected);
     CUR_BOT.d = d;
-    txt('bd-body', buildBotDetail(d));
-    resourceMenu(actual);
-    modernizeIcons(document.getElementById('s-botdetail'));
+    renderBotDetailKpis(d, resourceMenu);
   } catch(e) {
     if (!visible()) return;
     if (!active()) {
@@ -246,11 +296,17 @@ function buildBotDetail(d) {
       </div>
     </div>
     ${bhBanner}
-    <div class="kpi-bar">
-      <div class="kpi-col"><div class="kpi-val" style="color:var(--green)">${num(d.active_subscribers)}</div><div class="kpi-lbl">Активных</div></div>
-      <div class="kpi-col"><div class="kpi-val">${num(d.total_subscribers)}</div><div class="kpi-lbl">Всего подп.</div></div>
-      <div class="kpi-col"><div class="kpi-val" style="color:var(--orange)">${num(d.active_funnels)}</div><div class="kpi-lbl">Воронок</div></div>
-      <div class="kpi-col"><div class="kpi-val" style="color:var(--blue)">${num(d.auto_replies)}</div><div class="kpi-lbl">Авто-отв.</div></div>
+    <style>
+      [data-bot-kpi-editor]{margin:0 16px}
+      [data-bot-kpi-editor]:empty,[data-bot-kpi-editor][hidden],[data-bot-kpi-blocks][hidden],
+      [data-bot-kpi-blocks]:not(:has(>.kpi-col:not([hidden]))){display:none}
+    </style>
+    <div data-bot-kpi-editor></div>
+    <div class="kpi-bar" data-bot-kpi-blocks>
+      <div class="kpi-col" data-layout-block="bot_active_subscribers"><div class="kpi-val" style="color:var(--green)">${num(d.active_subscribers)}</div><div class="kpi-lbl">Активных</div></div>
+      <div class="kpi-col" data-layout-block="bot_total_subscribers"><div class="kpi-val">${num(d.total_subscribers)}</div><div class="kpi-lbl">Всего подп.</div></div>
+      <div class="kpi-col" data-layout-block="bot_active_funnels"><div class="kpi-val" style="color:var(--orange)">${num(d.active_funnels)}</div><div class="kpi-lbl">Воронок</div></div>
+      <div class="kpi-col" data-layout-block="bot_auto_replies"><div class="kpi-val" style="color:var(--blue)">${num(d.auto_replies)}</div><div class="kpi-lbl">Авто-отв.</div></div>
     </div>
     <div class="ui-resource-actions" role="group" aria-label="Основные действия бота">
       ${b.is_active
@@ -649,7 +705,10 @@ function _beuChips() {
     `<button class="btn" style="padding:5px 10px;font-size:var(--fs-sm)" onclick="document.getElementById('beuInput').value='${escJs(base)}'+'${s}';_beuChips()">…${s}</button>`).join('');
 }
 function openBotExtraUsername(botId) {
+  _botExtraVisit++;
   BEU_BOT_ID = botId;
+  document.getElementById('beuBtn').disabled = false;
+  document.getElementById('beuClear').disabled = false;
   const b = (CUR_BOT && CUR_BOT.d && CUR_BOT.d.bot) || {};
   const inp = document.getElementById('beuInput');
   inp.value = b.extra_username || '';
@@ -671,20 +730,35 @@ async function saveBotExtraUsername(clear) {
     if (low.endsWith('bot')) { err.textContent = 'Это основной формат «…bot». Дополнительный оканчивается на app, ai, agent или game'; return; }
     if (!['app','ai','agent','game','gay'].some(s=>low.endsWith(s))) { err.textContent = 'Должен оканчиваться на app, ai, agent или game'; return; }
   }
+  const card = CUR_BOT, id = BEU_BOT_ID, stack = STACK_REV, visit = _botExtraVisit;
+  const key = String(id);
+  const current = () => _botExtraVisit === visit && CUR_BOT === card && card?.scope === _editorAuth() &&
+    card.id == id && BEU_BOT_ID === id && STACK_REV === stack && STACK.at(-1) === 's-botdetail' &&
+    document.getElementById('mo-bot-extra-un')?.classList.contains('show');
+  if (btn.disabled || !current()) return;
+  if (_botExtraPending.has(key)) {
+    err.textContent = 'Предыдущее сохранение ещё не подтверждено.';
+    return;
+  }
+  _botExtraPending.add(key);
   btn.disabled = true;
   try {
-    const r = await api('/api/miniapp/bot/'+BEU_BOT_ID+'/extra_username', {method:'PUT', body:JSON.stringify({username})});
-    const d = CUR_BOT && CUR_BOT.id==BEU_BOT_ID && CUR_BOT.d;
+    const r = await api('/api/miniapp/bot/'+id+'/extra_username', {method:'PUT', body:JSON.stringify({username}),
+      editorScope:card.scope, editorActive:current, noAuthReplay:true});
+    if (!current()) return;
+    const d = card.d;
     if (d) {
       d.bot.extra_username = r.extra_username; d.bot.extra_username_verified = r.verified;
-      txt('bd-body', buildBotDetail(d));
-      modernizeIcons(document.getElementById('s-botdetail'));
+      renderBotDetailKpis(d);
     }
     closeModal('mo-bot-extra-un');
     toast(!r.extra_username ? '🗑 Дополнительный username отвязан'
       : (r.verified ? '✅ @'+r.extra_username+' привязан и проверен' : '⚠️ @'+r.extra_username+' сохранён, но не проверен: '+(r.hint||'повторим позже')));
-  } catch(e) { err.textContent = errRu(e, 'Не удалось сохранить'); }
-  finally { btn.disabled = false; }
+  } catch(e) { if (current()) err.textContent = errRu(e, 'Не удалось сохранить'); }
+  finally {
+    _botExtraPending.delete(key);
+    if (_botExtraVisit === visit && CUR_BOT === card) btn.disabled = false;
+  }
 }
 
 let _botNote;

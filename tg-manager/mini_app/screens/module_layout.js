@@ -11,6 +11,10 @@ function _moduleLayoutCatalog(key) {
     aud_overview: 'Сводка аудитории', aud_segments: 'Сегменты аудитории',
     aud_insights: 'Инсайты аудитории', aud_guide: 'О сегментах',
   };
+  if (key === 'bot_detail_kpis') return {
+    bot_active_subscribers: 'Активные подписчики', bot_total_subscribers: 'Все подписчики',
+    bot_active_funnels: 'Активные воронки', bot_auto_replies: 'Автоответы',
+  };
   return null;
 }
 
@@ -22,7 +26,7 @@ function _moduleLayoutAnalytics(copyBar, blocks) {
   return copyBar + '<div id="udLayoutEditor"></div><div id="udLayoutBlocks">' + sections.join('') + '</div>';
 }
 
-function mountModuleLayout(key, controls, container, activeView, revisit) {
+function mountModuleLayout(key, controls, container, activeView, revisit, label = 'Настроить страницу', retained) {
   const catalog = _moduleLayoutCatalog(key);
   if (!catalog) return;
   const scope = _editorAuth();
@@ -32,7 +36,7 @@ function mountModuleLayout(key, controls, container, activeView, revisit) {
   const stack = STACK_REV;
   const path = '/api/miniapp/module-layout/' + key;
   const nodes = new Map(Array.from(container.children, node => [node.dataset.layoutBlock, node]));
-  const initialBlocks = Array.from(nodes).filter(([,node]) => !node.hidden).map(([id]) => id);
+  const initialBlocks = retained?.defaults ?? Array.from(nodes).filter(([,node]) => !node.hidden).map(([id]) => id);
   const mounted = () => controls._moduleLayoutVisit === visit && controls.isConnected && container.isConnected;
   const current = () => mounted() && activeView() && STACK_REV === stack && _editorAuth() === scope;
   async function request(opts) {
@@ -64,7 +68,7 @@ function mountModuleLayout(key, controls, container, activeView, revisit) {
   status.tabIndex = -1;
   status.setAttribute('role', 'status');
   const panel = document.createElement('div');
-  const toggle = mlButton('Настроить страницу', () => {
+  const toggle = mlButton(label, () => {
     if (!current()) return revisit();
     if (!saved || busy) return;
     draft = saved.blocks.slice();
@@ -74,7 +78,7 @@ function mountModuleLayout(key, controls, container, activeView, revisit) {
   });
   const readAgain = mlButton('Проверить сохранённое', () => {
     if (current()) return read();
-    if (!saved && !busy && mounted() && activeView()) mountModuleLayout(key, controls, container, activeView, revisit);
+    if (!saved && !busy && mounted() && activeView()) mountModuleLayout(key, controls, container, activeView, revisit, label, retained);
   });
   controls.append(toggle, readAgain, status);
   toggle.disabled = true;
@@ -112,6 +116,12 @@ function mountModuleLayout(key, controls, container, activeView, revisit) {
     for (const id of order) container.append(nodes.get(id));
   }
 
+  function mlConfirmLayout(data) {
+    saved = data;
+    if (retained) retained.confirmed = data.blocks.slice();
+    mlApplyLayout(data.blocks);
+  }
+
   async function read() {
     if (!current() || busy) return;
     busy = true;
@@ -123,7 +133,7 @@ function mountModuleLayout(key, controls, container, activeView, revisit) {
       const data = await request();
       if (!current()) return;
       if (!mlValidLayout(data)) throw Error();
-      saved = data;
+      mlConfirmLayout(data);
       uncertain = false;
       draft = null;
       panel.remove();
@@ -131,7 +141,6 @@ function mountModuleLayout(key, controls, container, activeView, revisit) {
       toggle.setAttribute('aria-expanded', 'false');
       returnFocus = document.activeElement === readAgain;
       mlSetVisible(readAgain, false);
-      mlApplyLayout(saved.blocks);
       info('');
     } catch (_) {
       if (!current()) return;
@@ -252,8 +261,7 @@ function mountModuleLayout(key, controls, container, activeView, revisit) {
       if (!current()) return;
       if (!mlValidLayout(data) || data.revision !== revision + 1 ||
           JSON.stringify(data.blocks) !== JSON.stringify(blocks ?? initialBlocks)) throw Error();
-      saved = data;
-      mlApplyLayout(data.blocks);
+      mlConfirmLayout(data);
       draft = null;
       panel.remove();
       mlSetVisible(toggle, true);
@@ -277,7 +285,7 @@ function mountModuleLayout(key, controls, container, activeView, revisit) {
         saved = draft = null;
         const restoreFocus = activeView() && document.activeElement === status;
         panel.remove();
-        mlApplyLayout(initialBlocks);
+        mlApplyLayout(_editorAuth() === scope ? retained?.confirmed ?? initialBlocks : initialBlocks);
         toggle.setAttribute('aria-expanded', 'false');
         mlSetVisible(readAgain, true);
         info('Проверьте сохранённую раскладку заново.');
@@ -286,6 +294,8 @@ function mountModuleLayout(key, controls, container, activeView, revisit) {
     }
   }
 
+  // Same-card confirmed blocks are presentation only. Editing still waits for a fresh CAS revision.
+  if (retained) mlApplyLayout(retained.confirmed ?? initialBlocks);
   void read();
 }
 

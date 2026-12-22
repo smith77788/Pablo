@@ -10,6 +10,9 @@ PATH = "/api/miniapp/module-layout/{module}"
 DEFAULTS = {
     "dashboard_analytics": ("overview", "pulse", "trends", "top", "seo", "geo", "activity"),
     "audience_segments": ("aud_overview", "aud_segments", "aud_insights"),
+    "bot_detail_kpis": (
+        "bot_active_subscribers", "bot_total_subscribers", "bot_active_funnels", "bot_auto_replies",
+    ),
 }
 OPTIONAL = {"dashboard_analytics": ("coverage",), "audience_segments": ("aud_guide",)}
 MAX_BODY = 1024
@@ -25,7 +28,7 @@ def _error(message, status):
 
 
 def _valid_blocks(module, blocks):
-    allowed = DEFAULTS[module] + OPTIONAL[module]
+    allowed = DEFAULTS[module] + OPTIONAL.get(module, ())
     return (
         isinstance(blocks, list) and len(blocks) <= len(allowed)
         and all(type(block) is str and block in allowed for block in blocks)
