@@ -205,8 +205,11 @@ async def test_collector_preserves_explicit_zero_trust_in_score_and_state(monkey
             """, A)
             assert {r["account_id"]: (float(r["trust_score"]), float(r["health_score"]),
                                      r["warmup_state"]) for r in saved} == expected
+            # Сборщик обходит ВСЕ аккаунты базы: строки, оставленные другими
+            # тестами той же части CI, тоже попадают в кэш. Сверяем только свои.
             assert {ident: (item.health_score, item.warmup_state.value)
-                    for ident, item in account_health._health_cache.items()} == {
+                    for ident, item in account_health._health_cache.items()
+                    if ident in expected} == {
                         ident: (score, state) for ident, (_, score, state) in expected.items()
                     }
     finally:
