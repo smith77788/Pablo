@@ -12,13 +12,7 @@ import random
 
 import asyncpg
 
-# Канарейка массового прогона: столько НЕОЖИДАННЫХ ошибок подряд (не «нет
-# Premium», не пауза Telegram) — и операция останавливается, а не идёт по
-# всему флоту с той же поломкой.
-CANARY_ERRORS = 3
-
-
-async def _pause() -> None:
+async def _business_bot_pause() -> None:
     """Между аккаунтами флота — пауза: подключения подряд без зазора выглядят как скрипт."""
     await asyncio.sleep(random.uniform(1.5, 4.0))
 
@@ -92,7 +86,7 @@ async def _exec_business_bot_connect(
                 pool, "UPDATE operation_queue SET done_items=$1 WHERE id=$2", idx, op_id)
             continue
         if touched:
-            await _pause()
+            await _business_bot_pause()
         touched += 1
         if not await _w.try_claim_account(acc_id):
             return {"status": "requeue",
@@ -124,14 +118,14 @@ async def _exec_business_bot_connect(
                                     f"{bb.TITLES[status]}: {r.get('reason') or ''}".strip(": "))
             lines.append(f"• {label}: {bb.TITLES[status].lower()}")
             errors_in_row = errors_in_row + 1 if status == bb.ERROR else 0
-            if errors_in_row >= CANARY_ERRORS and idx < len(acc_ids):
+            if errors_in_row >= bb.CANARY_ERRORS and idx < len(acc_ids):
                 await bb.release_pending(
                     pool, acc_ids[idx:],
                     "Подключение остановлено после серии ошибок на других аккаунтах.")
                 await _w._safe_execute(
                     pool, "UPDATE operation_queue SET done_items=$1 WHERE id=$2", idx, op_id)
                 return {"status": "partial" if ok else "failed", "ok": ok, "failed": failed,
-                        "summary": (f"🛑 Остановлено после {CANARY_ERRORS} ошибок подряд: "
+                        "summary": (f"🛑 Остановлено после {bb.CANARY_ERRORS} ошибок подряд: "
                                     f"подключено {ok} из {len(acc_ids)}, остальные не "
                                     "тронуты. Проверьте причину в карточке аккаунта.\n"
                                     + "\n".join(lines[:20]))}

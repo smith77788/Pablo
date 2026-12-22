@@ -13363,6 +13363,7 @@ from services.op_drivers.contacts import (  # noqa: E402,F401  (после вс�
 
 # Исполнитель «бот Infragram — бизнес-бот аккаунтов» живёт в services/op_drivers/business_bot.py.
 from services.op_drivers.business_bot import (  # noqa: E402,F401  (после всех определений — циклический импорт)
+    _business_bot_pause,
     _exec_business_bot_connect,
 )
 

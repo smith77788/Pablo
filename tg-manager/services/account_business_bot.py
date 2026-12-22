@@ -160,6 +160,11 @@ async def schedule_for_new_account(pool, owner_id: int, acc_id: int) -> int | No
     return await schedule(pool, owner_id, [acc_id])
 
 
+# Канарейка массового прогона: столько НЕОЖИДАННЫХ ошибок подряд (не «нет
+# Premium», не пауза Telegram) — и операция останавливается, а не идёт по
+# всему флоту с той же поломкой (services/op_drivers/business_bot.py).
+CANARY_ERRORS = 3
+
 # Кого подключает кнопка «Подключить ко всем» на экране «Аккаунты». Не трогаем:
 # подключённых и тех, что уже в очереди; без Premium — Telegram откажет снова
 # (повтор из карточки, когда Premium появится); «Отключён в Telegram» — бота

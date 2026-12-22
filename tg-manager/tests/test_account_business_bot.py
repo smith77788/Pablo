@@ -220,7 +220,7 @@ def _worker(monkeypatch, *, statuses: dict[int, str], business=True, quarantined
 
     async def _no_pause():
         return None
-    monkeypatch.setattr(drv, "_pause", _no_pause)
+    monkeypatch.setattr(drv, "_business_bot_pause", _no_pause)
 
     async def _connect(session, acc, username):
         connected.append(acc["id"])
@@ -268,7 +268,6 @@ def test_every_account_connected_is_done(monkeypatch):
 
 def test_canary_stops_after_a_run_of_unexpected_errors(monkeypatch):
     """Три неожиданные ошибки подряд — дальше по флоту не идём."""
-    from services.op_drivers import business_bot as drv
     statuses = {i: bb.ERROR for i in range(1, 7)}
     statuses[1] = bb.NO_PREMIUM  # «нет Premium» — не поломка, серию не начинает
     ow, bot, journal, rows, connected = _worker(monkeypatch, statuses=statuses)
@@ -276,7 +275,7 @@ def test_canary_stops_after_a_run_of_unexpected_errors(monkeypatch):
         rows[i] = (bb.PENDING, None)
     res = _run(ow._exec_business_bot_connect(None, bot, 42, 777,
                                              {"account_ids": list(range(1, 7))}))
-    assert connected == [1, 2, 3, 4], f"после {drv.CANARY_ERRORS} ошибок подряд пошли дальше: {connected}"
+    assert connected == [1, 2, 3, 4], f"после {bb.CANARY_ERRORS} ошибок подряд пошли дальше: {connected}"
     assert res["status"] == "failed" and "Остановлено" in res["summary"]
     assert rows[5][0] == bb.ERROR and rows[6][0] == bb.ERROR, (
         "нетронутые аккаунты остались «подключается» навсегда")
