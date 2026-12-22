@@ -151,11 +151,18 @@ def _dedup_identity_params(stored: dict[str, Any],
 # Знание об этом уже жило в одном месте (`_dm_invite_followup` в op_worker,
 # и даже там без 'link_fallback'); остальные пять читателей журнала считали
 # служебные строки целями. Правда одна — здесь.
-SERVICE_TARGETS: tuple[str, ...] = ("promote", "promote_trick", "link_fallback")
+#
+# Ещё три строки о работе, а не о людях (22.12): сверка админов флота
+# ('reconcile'), переход в канал резерва ('overflow') и отказ АККАУНТУ — флуд,
+# PeerFlood, нет прав приглашать ('account_error'). Последнюю раньше писали
+# с целью «account error», и карточка считала флуд аккаунта второй упавшей
+# целью, а повтор пробовал пригласить пользователя с таким именем.
+SERVICE_TARGETS: tuple[str, ...] = (
+    "promote", "promote_trick", "link_fallback", "reconcile", "overflow", "account_error")
 # Готовый фрагмент для SQL: без параметров, чтобы вставлять в любой запрос, не
 # перенумеровывая $1..$N у вызывающего.
 REAL_TARGET_SQL = (
-    " AND target NOT IN ('promote', 'promote_trick', 'link_fallback') ")
+    " AND target NOT IN (" + ", ".join(f"'{t}'" for t in SERVICE_TARGETS) + ") ")
 
 
 class PlanRequiredError(PermissionError):
