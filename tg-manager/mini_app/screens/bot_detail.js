@@ -196,6 +196,7 @@ function buildBotDetail(d) {
     { title:'Аналитика', tiles:[
       {ico:'👥',lbl:'Подписчики',     fn:`openBotSubs(${bid},'${bnJs}')`},
       {ico:'🔥',lbl:'Активность',     fn:`openEngagement(${bid})`},
+      {ico:'💬',lbl:'Что пишут',      fn:`openBotWords(${bid})`},
       {ico:'🔍',lbl:'Позиции',        fn:`openRanking()`},
       {ico:'🧬',lbl:'ДНК аудит.',     fn:`openAudienceDna()`},
       {ico:'🧠',lbl:'ИИ Память',      fn:`openAiMemory()`},

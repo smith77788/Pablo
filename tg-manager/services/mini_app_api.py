@@ -11763,6 +11763,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     # Сессии прогрева, заведённые в боте: список, журнал, пауза, удаление.
     from services import mini_app_warmup_sessions
     mini_app_warmup_sessions.setup_routes(app, pool)
+    # Частые слова подписчиков бота (keyword_stats): раньше только в боте.
+    from services import mini_app_bot_words
+    mini_app_bot_words.setup_routes(app, pool)
     from services import mini_app_loadtest
     mini_app_loadtest.setup_routes(app, pool)
     from services import mini_app_bot_settings

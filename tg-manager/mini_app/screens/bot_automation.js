@@ -155,3 +155,47 @@ async function botAutoDo(kind, ruleId, arg) {
   }
   if (state.current()) botAutoRender();
 }
+
+// «Что пишут боту»: самые частые слова в сообщениях подписчиков (keyword_stats
+// копит auto_responder). Раньше — только в боте (SEO → Ключевые слова).
+async function openBotWords(botId) {
+  const id = Number(botId);
+  if (!Number.isSafeInteger(id) || id <= 0) return;
+  let screen = document.getElementById('s-bot-words');
+  if (!screen) {
+    screen = document.createElement('div');
+    screen.id = 's-bot-words';
+    screen.className = 'screen';
+    screen.innerHTML = '<div class="hdr"><button type="button" class="back" onclick="back()" aria-label="Назад">←</button>' +
+      '<div class="hdr-title">Что пишут боту</div></div><div class="sub-sb" id="bot-words-body" aria-live="polite"></div>';
+    document.body.appendChild(screen);
+  }
+  const body = document.getElementById('bot-words-body'), scope = _editorAuth();
+  const token = body.dataset.token = String(Date.now()) + ':' + id;
+  const current = () => body.dataset.token === token && scope === _editorAuth() && screen.classList.contains('show');
+  body.innerHTML = UI.skeleton(2);
+  if (!screen.classList.contains('show')) push('s-bot-words');
+  try {
+    const d = await api('/api/miniapp/bot/' + id + '/words', {editorScope:scope, editorActive:current});
+    if (!current()) return;
+    const title = d.bot?.username ? '@' + d.bot.username : (d.bot?.first_name || 'Бот #' + id);
+    if (d.locked) {
+      body.innerHTML = UI.alert({severity:'medium', title:'Доступно с тарифа ' + String(d.min_plan || '').replace(/^./, c => c.toUpperCase()),
+        detail:'Слова подписчиков копятся и сейчас, откроются после смены тарифа.'});
+      return;
+    }
+    const words = d.words || [], top = words[0]?.count || 1;
+    body.innerHTML = UI.block(title,
+      '<p>Самые частые слова в сообщениях подписчиков. Добавьте популярные в описание бота и ответы: так его легче найти и понять.</p>' +
+      UI.stats([{label:'Разных слов', value:d.total_words}, {label:'Упоминаний', value:d.total_mentions}])) +
+      (words.length ? UI.block('Чаще всего', '<div class="lst">' + words.map(w =>
+        '<div class="li" style="cursor:default"><div class="li-body"><div class="li-name">' + UI.esc(w.word) + '</div>' +
+        '<div style="height:6px;border-radius:3px;background:var(--bg2);margin-top:6px"><div style="height:6px;border-radius:3px;background:var(--accent,#2481cc);width:' +
+        Math.max(4, Math.round(w.count / top * 100)) + '%"></div></div></div><div class="li-sub">' + UI.num(w.count) + '</div></div>').join('') + '</div>')
+        : UI.empty('Пока нет данных: слова копятся по мере сообщений подписчиков.'));
+  } catch (error) {
+    if (!current()) return;
+    body.innerHTML = UI.alert({severity:'high', title:'Не удалось загрузить слова', detail:errRu(error),
+      buttonHtml:UI.button('Повторить', 'openBotWords', id)});
+  }
+}
