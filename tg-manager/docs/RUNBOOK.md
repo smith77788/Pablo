@@ -82,9 +82,11 @@ python main.py
 1. Склеить части архива по порядку и снять шифр:
    `python -m services.db_backup decrypt backup.tar.gz.enc backup.tar.gz`.
    Нужен тот же `DB_BACKUP_KEY` или, без него, тот же `TOKEN_ENCRYPTION_KEY`.
-2. Поднять пустую базу и один раз запустить приложение на ней (или
-   `create_pool()`): миграции создадут схему. Рабочие процессы к ней пока не
-   подключать.
+2. Поднять пустую базу и один раз запустить на ней приложение с веб-ролью:
+   миграции создадут схему, а стартовые хуки веба
+   (`mini_app_api.apply_inline_migrations`) добавят столбцы, которые есть в
+   проде. Одного `create_pool()` мало: восстановление прод-архива откажет
+   с «состав столбцов отличается». Рабочие процессы к базе пока не подключать.
 3. `restore_drill(pool, archive)` на этой базе; прочитать отчёт.
 4. `restore_archive(pool, archive)`; в отчёте `restored`, `skipped`, `rows` и
    `execution_hold` — незавершённые операции и рассылки, переведённые в
@@ -94,7 +96,9 @@ python main.py
 
 Этот путь целиком (бэкап → удаление базы → восстановление на чистую базу →
 повторный старт → сессии читаются тем же ключом) проверяет
-`tests/test_backup_restore_clean_db_postgres.py` в CI.
+`tests/test_backup_restore_clean_db_postgres.py` в CI, а с базой, поднятой как
+прод (миграции и хуки веба), и с еженедельным учением —
+`tests/test_backup_drill_on_a_real_backup_postgres.py`.
 
 ## 6. Типовые сбои
 

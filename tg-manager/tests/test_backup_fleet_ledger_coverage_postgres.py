@@ -10,8 +10,10 @@ from services import account_budget, db_backup
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("default_archive", [True, False])
-async def test_fleet_daily_budget_coverage_is_reported(default_archive):
+# Бэкап по умолчанию (с 22.12 журналы лимитов в нём есть) и бэкап, из
+# которого их исключили явно (DB_BACKUP_EXCLUDE): второй учение не пропускает.
+@pytest.mark.parametrize("ledgers_excluded", [False, True])
+async def test_fleet_daily_budget_coverage_is_reported(ledgers_excluded):
     dsn = os.getenv("INFRAGRAM_TEST_DSN", "")
     source = urlsplit(dsn)
     if source.hostname != "127.0.0.1":
@@ -40,10 +42,11 @@ async def test_fleet_daily_budget_coverage_is_reported(default_archive):
                 """)
                 before = await account_budget.filter_within_budget(pool, [10, 20], limit=2)
                 assert before == ([20], [10])
-                archive = await db_backup.create_archive(pool, exclude=None if default_archive else set())
+                archive = await db_backup.create_archive(
+                    pool, exclude={"operation_audit", "dm_campaign_log"} if ledgers_excluded else None)
                 drill = await db_backup.restore_drill(pool, archive)
-                assert drill["ok"] is (not default_archive)
-                absent = ["dm_campaign_log", "operation_audit"] if default_archive else []
+                assert drill["ok"] is (not ledgers_excluded)
+                absent = ["dm_campaign_log", "operation_audit"] if ledgers_excluded else []
                 assert drill["missing_fleet_budget_ledgers"] == absent
                 assert await account_budget.filter_within_budget(pool, [10, 20], limit=2) == before
         finally:

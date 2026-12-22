@@ -117,6 +117,29 @@ try {
         for(const want of (owner.expect||{})[sc.key]||[]){
           if(!text.includes(want))problems.push(`${where}: нет «${want}» в «${text.slice(0,200)}»`);
         }
+        if(sc.key==='ops'){
+          // Блок «Сбои операций» (S2): раскрыть, сутки и неделя.
+          const box=page.locator('#opsHealth');
+          await box.waitFor({state:'attached'});
+          await box.locator('summary').click();
+          for(const days of ['1','7']){
+            await page.locator('#opsHealthDays').selectOption(days);
+            await page.waitForFunction(()=>{
+              const t=(document.getElementById('opsHealthReport')||{}).textContent||'';
+              return t && t!=='Считаем…';
+            },null,{timeout:12000});
+            const rep=(await page.locator('#opsHealthReport').innerText()).trim();
+            const w=`${where}/сбои за ${days} д`;
+            const b=rep.match(BAD);
+            if(b)problems.push(`${w}: в тексте «${b[0]}»: «${rep.slice(0,200)}»`);
+            if(/Отчёт недоступен|Ошибка|error/i.test(rep))problems.push(`${w}: отчёт не загрузился: «${rep.slice(0,200)}»`);
+            for(const want of (owner.expect||{})['opshealth'+days]||[]){
+              if(!rep.includes(want))problems.push(`${w}: нет «${want}» в «${rep.slice(0,240)}»`);
+            }
+          }
+          if(serverErrors.length)problems.push(`${where}/сбои: сервер ответил ошибкой: ${serverErrors.join(', ')}`);
+          if(errors.length)problems.push(`${where}/сбои: ошибка JS: ${errors.join(' | ')}`);
+        }
       } catch(e) {
         problems.push(`${where}: не открылся: ${e.message.split('\n')[0]}`);
       } finally {
