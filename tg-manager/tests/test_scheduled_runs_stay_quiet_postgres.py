@@ -5,15 +5,13 @@
 прогона свой номер операции, а анти-повтор уведомлений шёл по номеру: одна и та
 же «отложена: Telegram попросил паузу» или «посты не вышли» приходила каждые 15
 минут. Тот же поток заполнял список операций строками «Ферма: отлёжка —
-Завершена», а плашка «идёт операция» над всеми экранами показывала отлёжку,
+Завершена» (это сворачивание — отдельная задача экрана), а плашка «идёт операция» над всеми экранами показывала отлёжку,
 которую владелец не запускал.
 
 Здесь:
 * то же уведомление о плановом прогоне второй раз за окно не уходит, даже от
   другой операции; уведомление об операции владельца уходит как раньше;
 * итог планового прогона с notify_owner повторяется не чаще окна;
-* тихие плановые прогоны фермы не попадают в общий список операций, прогон
-  с проблемой и фильтр по типу — попадают;
 * плашка «идёт операция» не показывает плановый прогон.
 """
 from __future__ import annotations
@@ -92,40 +90,23 @@ def test_the_same_notice_about_scheduled_runs_goes_out_once_per_window(monkeypat
     assert manual is True
 
 
-def test_quiet_scheduled_farm_runs_leave_the_list_and_the_live_bar():
+def test_the_live_bar_shows_only_operations_the_owner_started():
     import asyncpg
-    from aiohttp import web
-    from aiohttp.test_utils import TestClient, TestServer
-    from services import mini_app_api as M
     from services import mini_app_badges
 
     async def go():
         pool = await asyncpg.create_pool(DSN, min_size=1, max_size=4)
         try:
             await _setup(pool)
-            quiet = await _op(pool, "farm_tend", "done", True, {"status": "done", "notify_owner": False})
-            trouble = await _op(pool, "farm_tend", "done", True, {"status": "done", "notify_owner": True})
-            mine = await _op(pool, "mass_invite", "done", False)
             await _op(pool, "farm_tend", "running", True)
-            orig = M._get_uid
-            M._get_uid = lambda r: OWNER
-            try:
-                app = web.Application()
-                M.setup_routes(app, pool)
-                async with TestClient(TestServer(app)) as client:
-                    plain = await (await client.get("/api/miniapp/operations")).json()
-                    typed = await (await client.get("/api/miniapp/operations?op_type=farm_tend")).json()
-            finally:
-                M._get_uid = orig
-            live, _ = await mini_app_badges.running_op(pool, OWNER)
-            return quiet, trouble, mine, plain, typed, live
+            only_scheduled, _ = await mini_app_badges.running_op(pool, OWNER)
+            mine = await _op(pool, "mass_invite", "running", False)
+            with_mine, _ = await mini_app_badges.running_op(pool, OWNER)
+            return only_scheduled, mine, with_mine
         finally:
             await _setup(pool)
             await pool.close()
 
-    quiet, trouble, mine, plain, typed, live = asyncio.run(go())
-    ids = {o["id"] for o in plain["operations"]}
-    assert quiet not in ids, "тихий плановый прогон фермы остался в общем списке"
-    assert {trouble, mine} <= ids, "прогон с проблемой или операция владельца пропали"
-    assert quiet in {o["id"] for o in typed["operations"]}, "фильтр по типу должен показывать все"
-    assert live is None, "плашка показывает плановый прогон, который владелец не запускал"
+    only_scheduled, mine, with_mine = asyncio.run(go())
+    assert only_scheduled is None, "плашка показывает плановый прогон, который владелец не запускал"
+    assert with_mine and with_mine["id"] == mine

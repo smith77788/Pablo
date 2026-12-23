@@ -53,17 +53,6 @@ async def _untouched_count(pool, op_id: int, op_type: str | None) -> int:
         return 0
 
 
-# Тихий плановый прогон: ставил фоновый цикл, закончился успехом и не нашёл,
-# о чём сказать владельцу (исполнитель не вернул notify_owner). Ход прогрева в
-# чатах (chat_warmup) станет таким же плановым прогоном, когда прогрев перейдёт
-# в очередь операций (S1), — его список закрыт заранее.
-QUIET_SCHEDULED_RUNS_HIDDEN_SQL = (
-    " AND NOT (oq.op_type IN ('farm_tend', 'chat_warmup') AND oq.status = 'done'"
-    " AND oq.params @> '{\"scheduled\": true}'::jsonb"
-    " AND COALESCE(oq.result->>'notify_owner', 'false') <> 'true')"
-)
-
-
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты очереди операций на приложении мини-аппа."""
     from services.mini_app_api import (
@@ -354,15 +343,6 @@ def setup_routes(app: web.Application, pool) -> None:
             _args.append(f"%{_q}%")
             _scope += (f" AND (oq.label ILIKE ${len(_args)} "
                        f"OR oq.op_type ILIKE ${len(_args)})")
-        elif not op_type_filter:
-            # Плановая отлёжка фермы идёт каждые 15 минут (ход прогрева —
-            # чаще), и её успешные
-            # прогоны без проблем заполняли весь список («Ферма: отлёжка —
-            # Завершена» экран за экраном, жалоба владельца 23.12.2026). Их
-            # итоги собирает суточная сводка фермы; в общем списке остаются
-            # только прогоны с проблемой. Фильтр по типу «Ферма: отлёжка»
-            # показывает все.
-            _scope += QUIET_SCHEDULED_RUNS_HIDDEN_SQL
         _where = _scope + (f" {_status_where}" if _status_where else "")
         if _errors_only:
             _where += (" AND EXISTS (SELECT 1 FROM operation_log ol"
