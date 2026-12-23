@@ -153,27 +153,32 @@ def test_no_silent_return_is_left_in_a_turn():
     Проверка структурная: `return` внутри `_process_session` допустим только
     если ему предшествует запись в журнал в том же блоке. Иначе возвращается
     ровно та ситуация, с которой всё началось — флот молчит, и нигде ни слова.
+    Проверки без Telegram живут в `preflight` (их же зовёт диспетчер очереди):
+    её выходы проверяются так же, а выход хода после неё допустим — пропуск
+    она пишет сама.
     """
-    node = _fn("_process_session")
     offenders: list[int] = []
 
-    def _walk(body):
+    def _says(stmts) -> set[str]:
+        return {getattr(c.func, "id", getattr(c.func, "attr", ""))
+                for st in stmts for c in ast.walk(st) if isinstance(c, ast.Call)}
+
+    def _walk(body, outer=frozenset()):
         for i, stmt in enumerate(body):
             if isinstance(stmt, ast.Return):
-                before = body[:i]
-                logged = any(
-                    isinstance(c, ast.Call)
-                    and getattr(c.func, "id", getattr(c.func, "attr", "")) in ("_log", "_skip")
-                    for st in before for c in ast.walk(st)
-                )
-                if not logged:
+                said = _says(body[:i])
+                # Выход сразу после проверки `preflight` допустим: пропуск она
+                # уже записала. Другие записи предков не засчитываются.
+                if not (said & {"_log", "_skip", "preflight"} or "preflight" in outer):
                     offenders.append(stmt.lineno)
             for field in ("body", "orelse", "finalbody"):
                 inner = getattr(stmt, field, None)
                 if isinstance(inner, list):
-                    _walk(inner)
+                    # Засчитывается только проверка прямо перед этим блоком.
+                    _walk(inner, frozenset(_says(body[i - 1:i]) & {"preflight"}))
 
-    _walk(node.body)
+    for name in ("_process_session", "preflight"):
+        _walk(_fn(name).body)
     assert not offenders, (
         "в ходе разогрева остались молчаливые выходы (строки "
         + ", ".join(map(str, offenders))
