@@ -539,7 +539,9 @@ def test_network_catalog_distinguishes_database_failure_and_empty_workspace(monk
         path = "/api/miniapp/networks"
         owner = {"Authorization": f"Bearer {make_token(OWNER, secret)}"}
         async with TestClient(TestServer(app)) as client:
-            assert (await client.get(path, headers=owner)).status == 500
+            failed = await client.get(path, headers=owner)
+            # Таймаут базы — 503 «сервис не ответил», а не пустой список.
+            assert failed.status == 503 and (await failed.json())["code"] == "timeout"
             fake.fetch.side_effect = None
             fake.fetch.return_value = []
             response = await client.get(path, headers=owner)
