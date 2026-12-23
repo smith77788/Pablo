@@ -22,8 +22,9 @@ from aiohttp import web
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты контентных экранов на приложении мини-аппа."""
     from services import operation_bus as _obus
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _INTERNAL_ERROR, _dna_to_dict, _err, _get_uid, _json_resp, _list_limit,
+        _dna_to_dict, _err, _get_uid, _json_resp, _list_limit,
         _list_offset, _page_meta, _safe_count, _safe_fetch, _safe_fetchrow,
         _spintax_pack, int_field, log,
     )
@@ -60,9 +61,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "UPDATE content_meshes SET enabled=$1, updated_at=NOW() WHERE id=$2 AND owner_id=$3", new_state, mesh_id, uid
             )
             return _json_resp({"enabled": new_state})
-        except Exception:
+        except Exception as exc:
             log.exception("content_mesh_toggle uid=%d mesh=%d", uid, mesh_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def content_mesh_create(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -97,9 +98,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 delay_minutes, append_text,
             )
             return _json_resp({"id": mid, "ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("content_mesh_create uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def _own_mesh(uid: int, mesh_id: int):
         return await _safe_fetchrow(pool,
@@ -167,9 +168,9 @@ def setup_routes(app: web.Application, pool) -> None:
                     "sent_at": r["sent_at"].isoformat() if r["sent_at"] else None,
                 } for r in (recent or [])],
             })
-        except Exception:
+        except Exception as exc:
             log.exception("content_mesh_detail uid=%d mesh=%d", uid, mesh_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def content_mesh_update(request: web.Request) -> web.Response:
         """Поменять настройки сети. Раньше их нельзя было поправить вообще."""
@@ -200,9 +201,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "updated_at=now() WHERE id=$1 AND owner_id=$2",
                 mesh_id, uid, name, delay, append_text)
             return _json_resp({"ok": True, "name": name, "delay_minutes": delay})
-        except Exception:
+        except Exception as exc:
             log.exception("content_mesh_update uid=%d mesh=%d", uid, mesh_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def content_mesh_delete(request: web.Request) -> web.Response:
         """Удалить сеть. Её можно было только выключить — список копился."""
@@ -220,9 +221,9 @@ def setup_routes(app: web.Application, pool) -> None:
             if not gone:
                 return _err("Сеть не найдена", 404)
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("content_mesh_delete uid=%d mesh=%d", uid, mesh_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def content_mesh_target_toggle(request: web.Request) -> web.Response:
         """Приостановить одну цель, не трогая всю сеть."""
@@ -246,9 +247,9 @@ def setup_routes(app: web.Application, pool) -> None:
             await pool.execute("UPDATE mesh_targets SET enabled=$2 WHERE id=$1",
                                target_id, new_val)
             return _json_resp({"ok": True, "enabled": new_val})
-        except Exception:
+        except Exception as exc:
             log.exception("content_mesh_target_toggle uid=%d target=%d", uid, target_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def content_mesh_targets_list(request: web.Request) -> web.Response:
         """Список целевых каналов меша. Без целей меш ничего не репостит (runner
@@ -300,9 +301,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "INSERT INTO mesh_targets(mesh_id, target_channel) VALUES($1,$2) RETURNING id",
                 mesh_id, target)
             return _json_resp({"ok": True, "id": row["id"]})
-        except Exception:
+        except Exception as exc:
             log.exception("content_mesh_target_add mesh=%d uid=%d", mesh_id, uid)
-            return _err("Не удалось добавить цель", 500)
+            return _owner_reason.response(exc, fallback="Не удалось добавить цель")
 
     async def content_mesh_target_delete(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -322,9 +323,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             await pool.execute("DELETE FROM mesh_targets WHERE id=$1", target_id)
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("content_mesh_target_delete target=%d uid=%d", target_id, uid)
-            return _err("Не удалось удалить цель", 500)
+            return _owner_reason.response(exc, fallback="Не удалось удалить цель")
 
     async def narrative_campaigns_list(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -341,9 +342,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "SELECT COUNT(*) FROM narrative_campaigns WHERE owner_id=$1", uid)
             # Было — голый массив; плитка «N кампаний» считала показанное, а не всё.
             return _json_resp({"items": [dict(r) for r in rows], "total": total})
-        except Exception:
+        except Exception as exc:
             log.exception("narrative_campaigns_list uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def narrative_campaign_detail(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -377,9 +378,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "posts": [dict(p) for p in posts],
                 "page": _page_meta(offset, limit, len(posts), total),
             })
-        except Exception:
+        except Exception as exc:
             log.exception("narrative_campaign_detail uid=%d cid=%d", uid, cid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def narrative_campaign_pause(request: web.Request) -> web.Response:
         """Пауза нарратив-кампании (движок умел, но UI/роут не выводили)."""
@@ -396,9 +397,9 @@ def setup_routes(app: web.Application, pool) -> None:
             if not ok:
                 return _err("Кампанию нельзя приостановить (не найдена/не активна)", 404)
             return _json_resp({"ok": True, "status": "paused"})
-        except Exception:
+        except Exception as exc:
             log.exception("narrative_campaign_pause uid=%d cid=%d", uid, cid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def narrative_campaign_resume(request: web.Request) -> web.Response:
         """Возобновить приостановленную нарратив-кампанию."""
@@ -415,9 +416,9 @@ def setup_routes(app: web.Application, pool) -> None:
             if not ok:
                 return _err("Кампанию нельзя возобновить (не найдена/не на паузе)", 404)
             return _json_resp({"ok": True, "status": "active"})
-        except Exception:
+        except Exception as exc:
             log.exception("narrative_campaign_resume uid=%d cid=%d", uid, cid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def narrative_campaign_create(request: web.Request) -> web.Response:
         """Создаёт и сразу запускает кампанию (как мастер в боте) — а не пустой
@@ -481,9 +482,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 ai_provider=ai_provider,
             )
             return _json_resp({"id": cid, "ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("narrative_campaign_create uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def spintax_generate(request: web.Request) -> web.Response:
         """Обычный текст → spintax-шаблоны (через LLM) + пример раскрытия."""
@@ -510,9 +511,9 @@ def setup_routes(app: web.Application, pool) -> None:
             )
         except spintax_service.SpintaxServiceError as exc:
             return _err(str(exc), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("spintax_generate uid=%d", uid)
-            return _err("Внутренняя ошибка генерации", 500)
+            return _owner_reason.response(exc, fallback="Внутренняя ошибка генерации")
         return _json_resp({"variants": _spintax_pack(templates)})
 
     async def spintax_expand(request: web.Request) -> web.Response:
@@ -552,9 +553,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 uid,
             )
             return _json_resp([dict(r) for r in rows])
-        except Exception:
+        except Exception as exc:
             log.exception("self_promo_list uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def self_promo_create(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -584,9 +585,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 uid, style, title, content, cta_text, cta_url, add_referral,
             )
             return _json_resp({"id": tid, "ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("self_promo_create uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def self_promo_delete(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -603,9 +604,9 @@ def setup_routes(app: web.Application, pool) -> None:
             if result == "DELETE 0":
                 return _err("Шаблон не найден или нельзя удалить системный шаблон", 404)
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("self_promo_delete uid=%d tpl=%d", uid, tpl_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def self_promo_toggle(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -632,9 +633,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 new_state, tpl_id, uid,
             )
             return _json_resp({"active": new_state})
-        except Exception:
+        except Exception as exc:
             log.exception("self_promo_toggle uid=%d tpl=%d", uid, tpl_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def _self_promo_audience(uid: int) -> dict:
         row = await _safe_fetchrow(pool,
@@ -660,9 +661,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Unauthorized", 401)
         try:
             return _json_resp(await _self_promo_audience(uid))
-        except Exception:
+        except Exception as exc:
             log.exception("self_promo_audience uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def self_promo_launch(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -696,9 +697,9 @@ def setup_routes(app: web.Application, pool) -> None:
             # Ban Weather (ImmunityBlockedError) — это НЕ сбой: честный 403 с
             # причиной вместо сырого 500 с внутренним текстом.
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("self_promo_launch uid=%d tpl=%d", uid, tpl_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def semantic_memory_overview(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -758,9 +759,9 @@ def setup_routes(app: web.Application, pool) -> None:
             # экраном (общий контракт меняется в одном коммите с потребителем).
             return _json_resp({"bots": out, "total": total, "q": q,
                                "page": _page_meta(offset, limit, len(out), total)})
-        except Exception:
+        except Exception as exc:
             log.exception("semantic_memory_overview uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def semantic_memory_bot(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -817,9 +818,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 for r in facts
             ], "total": total})
 
-        except Exception:
+        except Exception as exc:
             log.exception("semantic_memory_bot uid=%d bot=%d", uid, bot_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def semantic_memory_forget(request: web.Request) -> web.Response:
         """Забыть всё, что бот запомнил об одном собеседнике.
@@ -844,10 +845,10 @@ def setup_routes(app: web.Application, pool) -> None:
             from services import semantic_memory as _sm
             msgs, facts = await _sm.clear_user_memory(pool, bot_id, user_id)
             return _json_resp({"ok": True, "messages": msgs, "facts": facts})
-        except Exception:
+        except Exception as exc:
             log.exception("semantic_memory_forget uid=%d bot=%d user=%d",
                           uid, bot_id, user_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def _own_memory_bot(request: web.Request, uid: int):
         """bot_id из пути, если бот принадлежит владельцу; иначе — ответ-ошибка."""
@@ -910,9 +911,9 @@ def setup_routes(app: web.Application, pool) -> None:
                     "created_at": h["created_at"].isoformat() if h["created_at"] else None,
                 } for h in history],
             })
-        except Exception:
+        except Exception as exc:
             log.exception("semantic_memory_person uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def semantic_memory_fact_set(request: web.Request) -> web.Response:
         """Владелец пишет или правит факт о человеке (ИИ его потом не затрёт)."""
@@ -942,9 +943,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 return err
             await _sm.set_fact(pool, bot_id, user_id, key, value)
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("semantic_memory_fact_set uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def semantic_memory_fact_delete(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -962,9 +963,9 @@ def setup_routes(app: web.Application, pool) -> None:
             from services import semantic_memory as _sm
             deleted = await _sm.delete_fact(pool, bot_id, user_id, key)
             return _json_resp({"ok": True, "deleted": deleted})
-        except Exception:
+        except Exception as exc:
             log.exception("semantic_memory_fact_delete uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def semantic_memory_settings(request: web.Request) -> web.Response:
         """Настройки памяти бота из приложения: раньше они были только в
@@ -998,9 +999,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 max_history_days=days,
                 auto_extract_facts=bool(extract) if extract is not None else None)
             return _json_resp({"ok": True, **(await _sm.get_settings(pool, bot_id))})
-        except Exception:
+        except Exception as exc:
             log.exception("semantic_memory_settings uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def audience_dna_list(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1021,9 +1022,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 uid,
             )
             return _json_resp([dict(r) for r in rows])
-        except Exception:
+        except Exception as exc:
             log.exception("audience_dna_list uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def audience_dna_profile(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1049,9 +1050,9 @@ def setup_routes(app: web.Application, pool) -> None:
             data["computed"] = True
             data["recommendations"] = dna_svc.generate_recommendations(dna)
             return _json_resp(data)
-        except Exception:
+        except Exception as exc:
             log.exception("audience_dna_profile uid=%d bot=%d", uid, bot_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def audience_dna_compute(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1074,9 +1075,9 @@ def setup_routes(app: web.Application, pool) -> None:
             data["computed"] = True
             data["recommendations"] = dna_svc.generate_recommendations(dna)
             return _json_resp(data)
-        except Exception:
+        except Exception as exc:
             log.exception("audience_dna_compute uid=%d bot=%d", uid, bot_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def audience_dna_history(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1096,9 +1097,9 @@ def setup_routes(app: web.Application, pool) -> None:
 
             history = await dna_svc.get_dna_history(pool, bot_id, limit=10)
             return _json_resp([_dna_to_dict(snap) for snap in history])
-        except Exception:
+        except Exception as exc:
             log.exception("audience_dna_history uid=%d bot=%d", uid, bot_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     app.router.add_post("/api/miniapp/content_mesh", content_mesh_create)
     app.router.add_get("/api/miniapp/content_mesh/{mesh_id}/targets", content_mesh_targets_list)
