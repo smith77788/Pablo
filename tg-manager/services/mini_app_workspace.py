@@ -58,8 +58,9 @@ def _memory_fields(body: dict) -> tuple[dict, str | None]:
 
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты пространств, папок чатов и памяти ассистента."""
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit, _list_offset,
+        _err, _get_uid, _json_resp, _list_limit, _list_offset,
         _safe_count,
         _safe_fetch, log,
     )
@@ -122,9 +123,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 }
                 for r in rows
             ]})
-        except Exception:
+        except Exception as exc:
             log.exception("ai_memory_list uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def ai_memory_create(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -143,9 +144,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 pool, uid, fields["body"], title=fields["title"], kind=fields["kind"],
                 tags=fields["tags"], source="miniapp", pinned=fields["pinned"])
             return _json_resp({"id": item.id})
-        except Exception:
+        except Exception as exc:
             log.exception("ai_memory_create uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def ai_memory_update(request: web.Request) -> web.Response:
         """Правка записи. Раньше запись можно было только удалить и написать
@@ -180,9 +181,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 mem_id, uid, fields["kind"], fields["title"], fields["body"],
                 fields["tags"], fields["pinned"])
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("ai_memory_update uid=%d mem=%d", uid, mem_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def ai_memory_delete(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -197,9 +198,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "DELETE FROM botmother_memory WHERE id=$1 AND owner_id=$2", mem_id, uid
             )
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("ai_memory_delete uid=%d mem=%d", uid, mem_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def chatlist_folders_list(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -324,9 +325,9 @@ def setup_routes(app: web.Application, pool) -> None:
             )
         except _workspace_unavailable_errors:
             return workspace_unavailable()
-        except Exception:
+        except Exception as exc:
             log.exception("workspaces_list uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"workspaces": [
             {
                 "id": r["id"], "name": r["name"] or "",
@@ -367,9 +368,9 @@ def setup_routes(app: web.Application, pool) -> None:
                         "Проверьте список и откройте форму заново.", 409)
         except _workspace_unavailable_errors:
             return workspace_unavailable()
-        except Exception:
+        except Exception as exc:
             log.exception("create_workspace uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, "ws_id": ws_id})
 
     async def leave_workspace(request: web.Request) -> web.Response:
@@ -424,9 +425,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp({"ok": True})
         except _workspace_unavailable_errors:
             return workspace_unavailable()
-        except Exception:
+        except Exception as exc:
             log.exception("leave_workspace uid=%d ws=%d", uid, ws_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def workspace_detail(request: web.Request) -> web.Response:
         """Load active workspace, membership and counters from one DB snapshot."""
@@ -502,9 +503,9 @@ def setup_routes(app: web.Application, pool) -> None:
             })
         except _workspace_unavailable_errors:
             return workspace_unavailable()
-        except Exception:
+        except Exception as exc:
             log.exception("workspace_detail uid=%d ws=%d", uid, ws_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def workspace_invite_create(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -525,9 +526,9 @@ def setup_routes(app: web.Application, pool) -> None:
                             "пространства", 403)
             return _json_resp({"ok": True, "code": code,
                                "ttl_days": WORKSPACE_INVITE_TTL_DAYS, "uses": 5})
-        except Exception:
+        except Exception as exc:
             log.exception("workspace_invite_create uid=%d ws=%d", uid, ws_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def workspace_join(request: web.Request) -> web.Response:
         """Войти по коду приглашения — то же, что «Войти по коду» в боте."""
@@ -550,9 +551,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp({"ok": True, "ws_id": ws_id})
         except _workspace_unavailable_errors:
             return workspace_unavailable()
-        except Exception:
+        except Exception as exc:
             log.exception("workspace_join uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def workspace_member_remove(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -571,10 +572,10 @@ def setup_routes(app: web.Application, pool) -> None:
                 msg, code = _WS_REMOVE_ERR.get(res, ("Не удалось исключить", 400))
                 return _err(msg, code)
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("workspace_member_remove uid=%d ws=%d member=%d",
                           uid, ws_id, member_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     app.router.add_get("/api/miniapp/workspaces", workspaces_list)
     app.router.add_post("/api/miniapp/workspace", create_workspace)

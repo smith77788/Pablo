@@ -47,8 +47,9 @@ async def _duplicate_title_launch_review(conn, owner_id: int, plan_id: int) -> d
 
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты экранов присутствия на приложении мини-аппа."""
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _INTERNAL_ERROR, _err, _get_uid, _json_resp,
+        _err, _get_uid, _json_resp,
         _jlist, _list_limit, _list_offset, _safe_count, _safe_fetch,
         _safe_fetchrow, int_field, log,
     )
@@ -85,9 +86,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 {**dict(r), "created_at": r["created_at"].isoformat() if r["created_at"] else None}
                 for r in rows
             ]})
-        except Exception:
+        except Exception as exc:
             log.exception("ghost_profiles uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def ghost_toggle(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -108,9 +109,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "UPDATE ghost_profiles SET enabled=$1, updated_at=now() WHERE id=$2 AND owner_id=$3", new_val, profile_id, uid
             )
             return _json_resp({"enabled": new_val})
-        except Exception:
+        except Exception as exc:
             log.exception("ghost_toggle uid=%d profile=%d", uid, profile_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def ghost_delete(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -125,9 +126,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "DELETE FROM ghost_profiles WHERE id=$1 AND owner_id=$2", profile_id, uid
             )
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("ghost_delete uid=%d profile=%d", uid, profile_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     def _ghost_fields(data: dict) -> tuple[dict | None, str]:
         """Разобрать настройки призрачного профиля. Возвращает (поля, ошибка).
@@ -207,9 +208,9 @@ def setup_routes(app: web.Application, pool) -> None:
                     "executed_at": r["executed_at"].isoformat() if r["executed_at"] else None,
                 } for r in (logs or [])],
             })
-        except Exception:
+        except Exception as exc:
             log.exception("ghost_detail uid=%d profile=%d", uid, profile_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def ghost_update(request: web.Request) -> web.Response:
         """Поменять настройки профиля. Раньше их можно было только пересоздать."""
@@ -238,9 +239,9 @@ def setup_routes(app: web.Application, pool) -> None:
             if not upd:
                 return _err("Профиль не найден", 404)
             return _json_resp({"ok": True, **fields})
-        except Exception:
+        except Exception as exc:
             log.exception("ghost_update uid=%d profile=%d", uid, profile_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def ghost_create(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -288,9 +289,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 active_hours_start, active_hours_end, daily_cap, cooldown_minutes,
             )
             return _json_resp({"id": pid, "ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("ghost_create uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def ghost_bulk_create(request: web.Request) -> web.Response:
         """Призрак на все рабочие аккаунты без профиля — одним нажатием.
@@ -327,9 +328,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 _f["daily_cap"], _f["cooldown_minutes"],
             )
             return _json_resp({"ok": True, "created": len(rows)})
-        except Exception:
+        except Exception as exc:
             log.exception("ghost_bulk_create uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def ghost_bulk_toggle(request: web.Request) -> web.Response:
         """Включить или выключить ВСЕ профили призрака владельца.
@@ -356,9 +357,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 uid, enabled,
             )
             return _json_resp({"ok": True, "enabled": enabled, "changed": int(n or 0)})
-        except Exception:
+        except Exception as exc:
             log.exception("ghost_bulk_toggle uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def presence_map_overview(request: web.Request) -> web.Response:
         """Карта присутствия: флот по странам + активы (каналы/боты) + пробелы.
@@ -454,9 +455,9 @@ def setup_routes(app: web.Application, pool) -> None:
             if pack_id is None:
                 return _err("Бот не найден или не принадлежит вам", 404)
             return _json_resp({"ok": True, "id": pack_id})
-        except Exception:
+        except Exception as exc:
             log.exception("presence_pack_create uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def presence_pack_delete(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -475,9 +476,9 @@ def setup_routes(app: web.Application, pool) -> None:
             await record_manual_action(
                 pool, uid, "presence_pack_delete", target=str(pack_id))
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("presence_pack_delete uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     def _presence_pack_dict(pack) -> dict:
         d = dict(pack)
@@ -499,9 +500,9 @@ def setup_routes(app: web.Application, pool) -> None:
             if not pack:
                 return _err("Пакет не найден", 404)
             return _json_resp(_presence_pack_dict(pack))
-        except Exception:
+        except Exception as exc:
             log.exception("presence_pack_detail uid=%d pack_id=%d", uid, pack_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def presence_pack_config(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -562,9 +563,9 @@ def setup_routes(app: web.Application, pool) -> None:
 
             updated = await db.get_presence_pack(pool, pack_id, uid)
             return _json_resp(_presence_pack_dict(updated))
-        except Exception:
+        except Exception as exc:
             log.exception("presence_pack_config uid=%d pack_id=%d", uid, pack_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def presence_pack_seed(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -592,9 +593,9 @@ def setup_routes(app: web.Application, pool) -> None:
             # Отказ по тарифу (operation_bus.PlanRequiredError) — это НЕ сбой:
             # честный 403 с причиной вместо сырого 500 с внутренним текстом.
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("presence_pack_seed uid=%d pack_id=%d", uid, pack_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def presence_pack_promote(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -631,9 +632,9 @@ def setup_routes(app: web.Application, pool) -> None:
             # Отказ по тарифу (operation_bus.PlanRequiredError) — это НЕ сбой:
             # честный 403 с причиной вместо сырого 500 с внутренним текстом.
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("presence_pack_promote uid=%d pack_id=%d", uid, pack_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def global_presence_plans(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -713,9 +714,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "page": {"limit": lim, "offset": off,
                          "has_more": off + len(plans) < total},
             })
-        except Exception:
+        except Exception as exc:
             log.exception("global_presence_plans uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def global_presence_plan_detail(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -867,9 +868,9 @@ def setup_routes(app: web.Application, pool) -> None:
                     "ecosystem_membership": membership, "rollout": rollout,
                 }
             )
-        except Exception:
+        except Exception as exc:
             log.exception("global_presence_plan_detail uid=%d plan=%d", uid, plan_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def global_presence_create(request: web.Request) -> web.Response:
         """Create a new Global Presence plan with channels/groups/bots."""
@@ -1134,9 +1135,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err(str(exc), 409)
         except GlobalPresenceEcosystemUnavailable as exc:
             return _err(str(exc), 404)
-        except Exception:
+        except Exception as exc:
             log.exception("global_presence_create uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def global_presence_repair_destination(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1162,9 +1163,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err(str(exc), 404)
         except GeoDestinationBusy as exc:
             return _err(str(exc), 409)
-        except Exception:
+        except Exception as exc:
             log.exception("geo_destination_repair uid=%d plan=%d", uid, plan_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def global_presence_launch(request: web.Request) -> web.Response:
         """Launch a Global Presence plan — creates targets and queues operations."""
@@ -1245,9 +1246,9 @@ def setup_routes(app: web.Application, pool) -> None:
             # Отказ по тарифу (operation_bus.PlanRequiredError) — это НЕ сбой:
             # честный 403 с причиной вместо сырого 500 с внутренним текстом.
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("global_presence_launch uid=%d plan=%d", uid, plan_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def global_presence_series(request: web.Request) -> web.Response:
         from services import geo_channel_series
@@ -1328,9 +1329,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 return _err("В этом плане администратор не настроен", 400)
             result = await retry_missing(pool, uid, plan_id, config)
             return _json_resp({"ok": True, **result})
-        except Exception:
+        except Exception as exc:
             log.exception("global_presence_va_retry uid=%d plan=%d", uid, plan_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     # ── Стиль аватаров и его предпросмотр ─────────────────────────────────
     # `services/avatar_factory` рисует аватары для создаваемых каналов, групп
@@ -1393,9 +1394,9 @@ def setup_routes(app: web.Application, pool) -> None:
             png = await asyncio.to_thread(
                 _af.generate_preview_sheet, seeds, texts,
                 style=style or _af.DEFAULT_STYLE)
-        except Exception:
+        except Exception as exc:
             log.exception("presence_avatar_preview uid=%s style=%s", uid, style)
-            return _err("Не удалось нарисовать примеры", 500)
+            return _owner_reason.response(exc, fallback="Не удалось нарисовать примеры")
         if not png:
             return _err("Примеры не нарисовались", 500)
         import base64
