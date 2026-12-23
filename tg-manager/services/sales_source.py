@@ -116,7 +116,14 @@ async def fetch(url: str) -> str:
 async def learn(pool, owner_id: int, persona_id: int, text: str, *, rival: bool) -> dict:
     """Текст ресурса → предложение полей и кандидаты Куратору. {fields, faq_added}."""
     from services import sales_curator, sales_setup
-    out = await sales_setup.autofill(owner_id, (RIVAL_NOTE if rival else OWN_NOTE) + text)
+    try:
+        out = await sales_setup.autofill(owner_id, (RIVAL_NOTE if rival else OWN_NOTE) + text)
+    except sales_setup.AutofillError as e:
+        # Причина та же, но речь о странице, а не об описании владельца.
+        raise sales_setup.AutofillError(e.kind, {
+            "declined": "ИИ отказался разбирать эту страницу",
+            "broken": "ИИ дважды вернул испорченный ответ по этой странице",
+        }.get(e.kind, str(e).replace("Описание не разобрано", "Страница не разобрана"))) from e
     added = 0
     for item in out.get("faq") or []:
         if await sales_curator.propose(pool, owner_id, persona_id, "faq",
