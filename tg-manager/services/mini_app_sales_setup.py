@@ -38,7 +38,7 @@ def setup_routes(app: web.Application, pool) -> None:
         rows, bad = _ss.parse_price_list(str(d.get("text") or ""))
         diff = _ss.price_diff(rows, await _bsp.list_products(pool, p["id"]))
         return _json_resp({"rows": len(rows), "diff": diff, "skipped": bad[:50],
-                           "currency": p.get("currency") or "USD"})
+                           "currency": _bsp.catalog_currency(p)})
 
     async def price_apply(request):
         got = await _owned(request)

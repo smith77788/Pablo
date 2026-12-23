@@ -859,6 +859,47 @@ async def _defer_no_executor(pool, owner_id: int, op_id: int, resources: list[di
             _issue(issues, r.get("title"), "некем публиковать — " + reason)
 
 
+def _post_outcome(out: str, last_error: str = "") -> tuple[str, str, str] | None:
+    """Итог поста ресурса для журнала операции (S1): (status, код, причина).
+
+    «ahead» (запас отложенных полон) и «dup» (слот уже разыгран) ничего не
+    публикуют — строки у них нет, чтобы тихий такт оставался тихим."""
+    from services import outcome_codes as oc
+    if out == "ok":
+        return "ok", oc.OK, "Пост опубликован"
+    if out.startswith("sched:"):
+        return "ok", oc.OK, f"Поставлено в отложенные Telegram: {out.split(':', 1)[1]}"
+    if out.startswith("flood:"):
+        return "error", oc.FLOOD_WAIT, f"Пауза Telegram {out.split(':', 1)[1]} с"
+    if out == "notext":
+        return "skip", oc.NOTHING_TO_SAY, "Нет текста для поста"
+    if out == "fail":
+        return "error", oc.classify_message(last_error), last_error or "Telegram не принял пост"
+    return None
+
+
+async def _journal_post(pool, op_id: int, step: int, res: dict, acc_id: int, out: str) -> None:
+    """Строка журнала операции на пост ресурса: цель, аккаунт, код итога."""
+    from services.op_worker import _journal_write
+    err = ""
+    if out == "fail":
+        err = str(await pool.fetchval("SELECT last_error FROM farm_resources WHERE id=$1",
+                                      res["id"]) or "")
+    got = _post_outcome(out, err)
+    if got is None:
+        return
+    status, code, reason = got
+    target = (f"@{res['username']}" if res.get("username")
+              else str(res.get("title") or f"ресурс #{res['id']}"))
+    await _journal_write(
+        pool,
+        "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id, outcome) "
+        "VALUES($1, $2, $3, CASE $4::text WHEN 'ok' THEN 'ok' WHEN 'error' THEN 'error' "
+        "ELSE 'skip' END, $5, $6, $7)",
+        int(op_id), int(step), target, status, reason[:300], int(acc_id) or None, code,
+        log_ctx=f"[farm_tend op={op_id}]", where="farm_tend")
+
+
 async def exec_tend(pool, bot, op_id: int, owner_id: int, params: dict) -> dict:
     from services.op_worker import (
         _is_cancelled, _note_flood_penalty, cancellable_pause, release_accounts, try_claim_account)
@@ -872,6 +913,7 @@ async def exec_tend(pool, bot, op_id: int, owner_id: int, params: dict) -> dict:
                 "bot_no_token": 0, "check_unavailable": 0, "check_failed": 0}
     issues: list[dict] = []
     profiles: dict[int, dict] = {}
+    journal_steps = [0]
 
     async def profile_of(pid):
         if not pid:
@@ -962,6 +1004,8 @@ async def exec_tend(pool, bot, op_id: int, owner_id: int, params: dict) -> dict:
                         out = await _schedule_ahead(pool, owner_id, acc, r, prof, rng)
                     else:
                         out = await _post_one(pool, owner_id, acc, r, prof, rng)
+                    journal_steps[0] += 1
+                    await _journal_post(pool, op_id, journal_steps[0], r, acc_id, out)
                     if out.startswith("sched:"):
                         counters["scheduled"] += int(out.split(":")[1])
                         await pool.execute(

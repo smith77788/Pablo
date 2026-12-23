@@ -267,6 +267,21 @@ _OWN_JOURNAL = {
     # op_worker._journal_write; повтора у дня нет (max_retries 0).
     os.path.join("services", "activity_turn.py"):
         "строка на действие, громкий писатель; повтора у дня нет",
+    # Доставки сетки контента (S1): строка на доставку, громко через
+    # op_worker._journal_write; дверь от второй публикации — статус в
+    # mesh_queue, повтора у операции нет.
+    # Автопостинг в отложенные (S1): строка на канал, громко через
+    # op_worker._journal_write; дверь от второго поста — слот в
+    # channel_scheduled_posts, занятый до отправки.
+    os.path.join("services", "scheduled_fill.py"):
+        "строка на канал, громкий писатель; дверь — channel_scheduled_posts",
+    os.path.join("services", "content_mesh_turn.py"):
+        "строка на доставку, громкий писатель; дверь — mesh_queue",
+    # Посты фермы (S1): строка на пост ресурса из такта farm_tend, громко
+    # через op_worker._journal_write; дверь от второго поста — слот в
+    # farm_post_log, занятый до отправки.
+    os.path.join("services", "resource_farm_ops.py"):
+        "строка на пост ресурса, громкий писатель; дверь — farm_post_log",
 }
 
 

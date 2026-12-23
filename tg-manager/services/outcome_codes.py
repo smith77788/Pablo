@@ -52,6 +52,11 @@ SESSION_STOPPED = "session_stopped"
 CHAT_UNREACHABLE = "chat_unreachable"
 NOTHING_TO_SAY = "nothing_to_say"
 WRITE_FORBIDDEN = "write_forbidden"
+# Сетка контента (S1): доставка отложена (аккаунт занят, в карантине) или
+# сетка/цель выключены владельцем. В повтор не ставятся: отложенную доставку
+# цикл возьмёт сам, а выключенную включает владелец.
+DEFERRED = "deferred"
+DISABLED = "disabled"
 ERROR = "error"
 
 CATALOGUE: tuple[Outcome, ...] = (
@@ -74,6 +79,8 @@ CATALOGUE: tuple[Outcome, ...] = (
     Outcome(CHAT_UNREACHABLE, "Не удалось войти в чат", False),
     Outcome(NOTHING_TO_SAY, "Пропуск: отвечать не на что или ответ не сложился", False),
     Outcome(WRITE_FORBIDDEN, "Чат не даёт аккаунту писать", False),
+    Outcome(DEFERRED, "Отложено: аккаунт занят или отдыхает", False),
+    Outcome(DISABLED, "Выключено владельцем", False),
     Outcome(ERROR, "Ошибка", True),
 )
 

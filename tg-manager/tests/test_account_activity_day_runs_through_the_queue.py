@@ -53,7 +53,7 @@ def test_the_day_is_a_registered_operation():
 
 
 def test_each_action_is_journaled_with_its_code(monkeypatch):
-    async def fake_day(pool, session, journal=None):
+    async def fake_day(pool, session, journal=None, **kw):
         await journal(7, "send_reaction", "@own", True, None)
         await journal(7, "send_comment", "@own", False, "A wait of 30 seconds is required")
         return {"actions_ok": 1, "actions_fail": 1, "completed": False}
@@ -101,6 +101,7 @@ def test_failure_report_drops_the_activity_block_once_it_is_in_the_queue(monkeyp
             {"engine": "content_mesh", "ok": 1, "failed": 0, "error": None}]
     monkeypatch.delenv("ACTIVITY_VIA_QUEUE", raising=False)
     monkeypatch.delenv("CHAT_WARMUP_VIA_QUEUE", raising=False)
+    monkeypatch.setenv("MESH_VIA_QUEUE", "0")
     assert {r["engine"] for r in operation_health.background(rows)} == {"activity", "content_mesh"}
     monkeypatch.setenv("ACTIVITY_VIA_QUEUE", "1")
     assert {r["engine"] for r in operation_health.background(rows)} == {"content_mesh"}
