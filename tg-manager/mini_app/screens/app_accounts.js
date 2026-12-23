@@ -755,8 +755,7 @@ function updateAccKpi(list, stats) {
   const spam   = (stats && stats.spamblock!=null)? stats.spamblock: list.filter(a=>a.acc_status==='spamblock').length;
   const banned = (stats && stats.banned!=null)   ? stats.banned   : list.filter(a=>a.acc_status==='banned').length;
   // ВНИМАНИЕ: это НЕ набор мёртвых статусов (ACC_DEAD_STATUSES), а более узкий
-  // набор «невоскрешаемых»: счётчик ведёт на массовое УДАЛЕНИЕ, и спам-блок
-  // сюда не входит — его снимает реабилитация, а не удаление аккаунта.
+  // набор статусов для отдельной проверки; спам-блок сюда не входит.
   const dead   = (stats && stats.dead!=null)     ? stats.dead     : list.filter(a=>['banned','deactivated','session_expired'].includes(a.acc_status)).length;
   // Простаивают из-за прокси. Запасной подсчёт по загруженной странице —
   // строго proxy_alive === false: непроверенный прокси мёртвым не считаем.
@@ -777,8 +776,6 @@ function updateAccKpi(list, stats) {
   // занимает место в и без того плотной строке.
   const pdc = document.querySelector('[data-filter="proxy_down"]');
   if (pdc) pdc.style.display = pdown > 0 ? '' : 'none';
-  const pb = document.getElementById('purgeDeadBtn');
-  if (pb) { pb.style.display = dead>0 ? 'block' : 'none'; el('purgeDeadN', dead); }
   // Кнопка массового сброса кулдауна. Видна только когда остывающие есть:
   // набор на сервере шире счётчика (там же риск-карантин), поэтому число в
   // подписи — нижняя граница, а точное «сброшено N из M» печатает сервер.
@@ -859,6 +856,10 @@ function _massSelCount() {
 }
 
 async function runAccMass(op) {
+  if (op === 'delete' && ACC_SEL_ALL_FILTERED) {
+    toast('Удаление всего среза недоступно. Отметьте конкретные аккаунты.');
+    return;
+  }
   const selection = _massSel();
   const n = _massSelCount();
   if (!n) { toast('❗ Выберите хотя бы один аккаунт'); return; }
