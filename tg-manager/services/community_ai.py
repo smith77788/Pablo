@@ -72,6 +72,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # Разделы, где коллективный разум сохраняет сообщения и извлекает знания.
     # Пусто — не читается ничего: сбор знаний включает владелец явно.
     "brain_sections": [],
+    "knowledge_feeds": [],
     # Живой агент: отвечает в чате на вопросы по базе знаний без команд.
     # live_mode: mentions — только когда обратились к боту; questions — ещё и
     # на свободные вопросы участников.
@@ -123,6 +124,9 @@ def clean_settings(data: dict[str, Any], current: dict[str, Any]) -> dict[str, A
         s["digest_section"] = str(data["digest_section"] or "")[:40]
     if "brain_sections" in data:
         s["brain_sections"] = [str(k)[:40] for k in (data["brain_sections"] or []) if str(k).strip()][:40]
+    if "knowledge_feeds" in data:
+        from services.community_public_knowledge import selected
+        s["knowledge_feeds"] = selected(data["knowledge_feeds"])
     return s
 
 

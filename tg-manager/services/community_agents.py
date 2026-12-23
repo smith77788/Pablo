@@ -297,15 +297,13 @@ async def _industry_analyst(pool, com) -> int:
 async def _knowledge_curator(pool, com) -> int:
     from services import community_ai as cai
     from services import community_brain as brain
-    n = 0
-    for c in await brain.extract(pool, com):
-        src = c.get("sources") or []
-        if await propose(pool, com["id"], "knowledge_curator", "kb_candidate", c["title"], body=c["body"],
-                         payload=c, dedup_key="kb:" + ",".join(str(s["message_id"]) for s in src)[:200]):
-            n += 1
+    # Предложения и отметки разбора уже сохранены одной транзакцией.
+    n = len(await brain.extract(pool, com))
     # Архив чужого чата (импорт): тот же путь «кандидат → решение владельца».
     from services import community_brain_import as bi
     n += len(await bi.extract_imported(pool, com))
+    from services import community_public_knowledge
+    n += await community_public_knowledge.collect(pool, com)
     for a in await cai.stale_kb(pool, com["id"]):
         if await propose(pool, com["id"], "knowledge_curator", "kb_review", f"Обновить «{a['title']}»",
                          body="Материал не пересматривался больше 90 дней. При применении готовится черновик обновления.",
@@ -617,8 +615,10 @@ async def tick(pool: asyncpg.Pool) -> dict[str, int]:
                 if s is not None and (not s["enabled"] or s["autonomy"] == "manual"):
                     continue
                 if s is None:
-                    if not draining:
-                        continue   # пусто и владелец не включал — не жжём токены вхолостую
+                    from services.community_ai import merge_settings
+                    from services.community_public_knowledge import selected
+                    if not draining and not selected(merge_settings(com.get("ai_settings")).get("knowledge_feeds")):
+                        continue   # без источников не запускаем куратора
                     await pool.execute(
                         """INSERT INTO cb_agents(community_id, agent_key, enabled, autonomy, every_hours)
                            VALUES($1,'knowledge_curator',TRUE,'review',$2)

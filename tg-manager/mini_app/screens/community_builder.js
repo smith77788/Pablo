@@ -2066,6 +2066,17 @@ async function cbPaneBrain() {
     {ico: '⏳', label: 'Устарело', value: st.kb_stale},
   ]);
   h += cbBrainImportHtml(d);
+  if (Array.isArray(d.knowledge_catalog)) {
+    const enabled = new Set(d.knowledge_feeds || []);
+    h += '<div class="sec">Проверенные публичные источники</div>' + _cbCard(
+      _cbHint('Официальные ленты релизов, до одной проверки в сутки. Отмеченные источники дают предложения куратору, но не публикуют материалы автоматически.') +
+      d.knowledge_catalog.map(x => {
+        const status = (d.knowledge_status || {})[x.key] || {};
+        return '<label class="chk-row" style="display:block;padding:6px 0"><input type="checkbox" class="cb-brain-feed" value="' +
+          esc(x.key) + '"' + (enabled.has(x.key) ? ' checked' : '') + '> ' + esc(x.title) +
+          '<div class="row-sub">' + esc(status.last_result || 'Ещё не проверялся') + (status.last_fetch_at ? ' · '+esc(_cbDate(status.last_fetch_at)) : '') + '</div></label>';
+      }).join('') + _cbBtn('💾 Сохранить источники', 'cbBrainFeedsSave(this)'));
+  }
   h += _cbCard('<div style="font-weight:600">Где собирать знания</div>' +
     _cbHint(`Коллективный разум сохраняет сообщения ТОЛЬКО из отмеченных разделов и только на ${st.retention_days} дней — чтобы куратор знаний извлёк из них материалы со ссылкой на источник. Остальная переписка не сохраняется. Сообщите участникам об этом в правилах раздела.`) +
     _cbSections().filter(x => x.enabled !== false).map(x => `<label class="chk-row" style="display:block;padding:3px 0"><input type="checkbox" class="cb-brain-sec" value="${esc(x.key)}"${on.has(x.key) ? ' checked' : ''}> ${esc((x.emoji || '') + ' ' + x.title)}</label>`).join('') +
@@ -2086,6 +2097,26 @@ async function cbBrainSave() {
   try { await api(_cbPath('/brain/sections'), {method: 'POST', body: JSON.stringify({brain_sections: keys})}); toast(keys.length ? `Сбор знаний включён в разделах: ${keys.length}` : 'Сбор знаний выключен'); }
   catch (e) { toast('⚠️ ' + errRu(e)); }
 }
+async function cbBrainFeedsSave(button) {
+  const context = cbBrainArchiveContext();
+  if (!context.active() || CB.brainWrite?.scope === context.scope) return;
+  const keys = Array.from(document.querySelectorAll('.cb-brain-feed:checked')).map(x => x.value);
+  const marker = {scope: context.scope};
+  CB.brainWrite = marker;
+  if (button) button.disabled = true;
+  try {
+    const r = await api(context.path + '/brain/sections', {method:'POST',
+      body:JSON.stringify({knowledge_feeds:keys}), editorScope:context.scope,
+      editorActive:context.active, noAuthReplay:true});
+    if (!context.active()) return;
+    if (!r || r.ok !== true || !Array.isArray(r.knowledge_feeds) ||
+        JSON.stringify([...r.knowledge_feeds].sort()) !== JSON.stringify([...keys].sort())) {
+      toast('Итог сохранения неизвестен. Обновите состояние.'); return;
+    }
+    toast('✅ Источники сохранены'); await cbPaneBrain();
+  } catch(e) { if (context.active()) toast('⚠️ ' + errRu(e)); }
+  finally { if (CB.brainWrite === marker) CB.brainWrite = null; if(button?.isConnected) button.disabled = false; }
+}
 async function cbBrainAsk() {
   const q = ((document.getElementById('cb-brain-q') || {}).value || '').trim();
   const el = document.getElementById('cb-brain-out');
@@ -2094,7 +2125,7 @@ async function cbBrainAsk() {
   el.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
     const r = await api(_cbPath('/brain/ask'), {method: 'POST', body: JSON.stringify({q})});
-    if (!r.found) { el.innerHTML = _cbHint('В базе знаний и сохранённых обсуждениях ответа нет.'); return; }
+    if (!r.found) { el.innerHTML = _cbHint('В одобренной базе знаний ответа нет.'); return; }
     el.innerHTML = (r.answer ? `<div style="margin:8px 0;white-space:pre-wrap">${esc(r.answer)}</div>` : _cbHint(r.ai === false ? 'ИИ не ответил — ниже то, что нашлось.' : '')) +
       r.sources.map((x, i) => `<div style="margin:4px 0">[${i + 1}] ${x.link ? `<a href="${esc(x.link)}" target="_blank" rel="noopener">${esc(x.title)}</a>` : esc(x.title)}<div style="color:var(--hint);font-size:var(--fs-sm)">${esc(x.snippet)}</div></div>`).join('');
   } catch (e) { el.innerHTML = errHtml(errRu(e, 'Не удалось найти ответ'), 'cbBrainAsk()'); }
