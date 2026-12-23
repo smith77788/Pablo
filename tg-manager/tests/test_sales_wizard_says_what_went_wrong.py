@@ -24,9 +24,9 @@ from services import owner_reason as R
     (asyncpg.StringDataRightTruncationError("long"), 400, "too_long"),
     (asyncpg.NumericValueOutOfRangeError("big"), 400, "out_of_range"),
     (asyncpg.ForeignKeyViolationError("fk"), 409, "gone"),
-    (asyncio.TimeoutError(), 503, "db_unavailable"),
+    (asyncio.TimeoutError(), 503, "timeout"),
     (asyncpg.TooManyConnectionsError("many"), 503, "db_unavailable"),
-    (ConnectionResetError(), 503, "db_unavailable"),
+    (ConnectionResetError(), 503, "timeout"),
 ])
 def test_each_known_failure_has_its_reason(exc, status, code):
     r = R.classify(exc)

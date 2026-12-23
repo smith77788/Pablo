@@ -75,8 +75,14 @@ def test_a_known_failure_comes_back_with_its_reason(monkeypatch):
 
 
 def test_the_database_not_answering_is_said_plainly(monkeypatch):
-    st, d = _create_auto_reply(monkeypatch, asyncio.TimeoutError())
+    st, d = _create_auto_reply(monkeypatch, asyncpg.TooManyConnectionsError("many"))
     assert st == 503 and d["code"] == "db_unavailable"
+
+
+def test_a_timeout_does_not_blame_the_database(monkeypatch):
+    # Таймаут бывает и у Telegram, и у прокси: «база не ответила» неправда.
+    st, d = _create_auto_reply(monkeypatch, asyncio.TimeoutError())
+    assert st == 503 and d["code"] == "timeout" and "База" not in d["error"]
 
 
 def test_an_unknown_failure_keeps_the_wizard_phrase(monkeypatch):
