@@ -56,6 +56,15 @@ async def _untouched_count(pool, op_id: int, op_type: str | None) -> int:
         return 0
 
 
+# Journal statuses that read as success when a row carries no stored outcome
+# code. Read through to_jsonb so an older journal without the outcome column
+# keeps the list working; anything else keeps a farm run out of the fold.
+_QUIET_JOURNAL_WHENS = " ".join(
+    f"WHEN '{status}' THEN '{code}'"
+    for status, code in sorted(_outcomes._STATUS_CODES.items())
+    if code in ("ok", "already_member", "skipped_dedup") and status.isidentifier())
+
+
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты очереди операций на приложении мини-аппа."""
     from services.mini_app_api import (
@@ -368,8 +377,34 @@ def setup_routes(app: web.Application, pool) -> None:
             THEN (to_jsonb(oq) @> '{"journal_pruned":false,"dead_letter_receipt_due_at":null}'::jsonb
                   AND NOT EXISTS (SELECT 1 FROM operation_log l WHERE l.op_id=oq.id))
             ELSE FALSE END AS farm_no_action_receipt"""
+        # A scheduled tend that did its work and found nothing to report also
+        # folds: every journal row is a success, nothing was lost or left
+        # unpublished, and the run did not ask to tell the owner. A missing
+        # column or a pruned journal is not proof, so the row stays apart.
+        farm_quiet_run = f"""(({farm_no_action_receipt.rsplit(' AS ', 1)[0]})
+            OR CASE WHEN oq.op_type='farm_tend' AND oq.status='done'
+              AND oq.params @> '{{"scheduled":true}}'::jsonb
+              AND NOT (oq.params ?| ARRAY['template_id','scenario_id','workflow_id','run_id',
+                                          'retry_of','retry_of_op','source_op_id'])
+              AND oq.result @> '{{"status":"done","notify_owner":false}}'::jsonb
+              AND COALESCE(oq.result->'post_fail', '0'::jsonb) = '0'::jsonb
+              AND COALESCE(oq.result->'lost', '0'::jsonb) = '0'::jsonb
+              AND COALESCE(oq.result->'tend_issues', '[]'::jsonb) = '[]'::jsonb
+              AND CASE jsonb_typeof(oq.result->'tend_blockers')
+                    WHEN 'object' THEN NOT EXISTS (
+                        SELECT 1 FROM jsonb_each(oq.result->'tend_blockers') b
+                         WHERE b.value <> '0'::jsonb)
+                    ELSE oq.result->'tend_blockers' IS NULL END
+            THEN (to_jsonb(oq) @> '{{"journal_pruned":false,"dead_letter_receipt_due_at":null}}'::jsonb
+                  AND NOT EXISTS (SELECT 1 FROM operation_log l WHERE l.op_id=oq.id
+                       AND COALESCE(to_jsonb(l)->>'outcome',
+                                    CASE lower(btrim(coalesce(l.status, ''))) {_QUIET_JOURNAL_WHENS}
+                                    ELSE 'other' END)
+                           NOT IN ('ok', 'already_member', 'skipped_dedup')))
+            ELSE FALSE END) AS farm_quiet_run"""
         _cols = f"""oq.id, oq.op_type, oq.status, oq.label, oq.total_items, oq.done_items,
                           {farm_no_action_receipt},
+                          {farm_quiet_run},
                           {op_status.sql_lifecycle("oq.")} AS lifecycle,
                           {op_status.sql_error_reason("oq.")} AS error_msg,
                           oq.created_at, oq.started_at, oq.finished_at,

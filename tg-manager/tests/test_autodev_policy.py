@@ -164,3 +164,15 @@ def test_github_client_refuses_to_write_outside_own_branches():
     for bad in ("claude/telegram-bot-services-xfAh6", "main", "autodev/../main", "autodev/"):
         with pytest.raises(GitHubError):
             _own_branch(bad)
+
+
+def test_extract_json_survives_prose_braces_and_code_fences():
+    text = ('Подумал {немного}. Вот задача:\n```json\n{"title": "x", "edits": [{"path": "a.py", '
+            '"content": "def f():\\n    return {1: 2}\\n```\\n"}]}\n```\nГотово {}.')
+    got = policy.extract_json(text)
+    assert got["title"] == "x"
+    assert got["edits"][0]["content"].endswith("```\n")
+
+
+def test_extract_json_of_cut_answer_is_none():
+    assert policy.extract_json('{"title": "Починить паузу", "why": "оборва') is None
