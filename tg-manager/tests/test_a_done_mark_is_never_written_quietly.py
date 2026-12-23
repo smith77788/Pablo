@@ -272,6 +272,11 @@ _OWN_JOURNAL = {
     # mesh_queue, повтора у операции нет.
     os.path.join("services", "content_mesh_turn.py"):
         "строка на доставку, громкий писатель; дверь — mesh_queue",
+    # Посты фермы (S1): строка на пост ресурса из такта farm_tend, громко
+    # через op_worker._journal_write; дверь от второго поста — слот в
+    # farm_post_log, занятый до отправки.
+    os.path.join("services", "resource_farm_ops.py"):
+        "строка на пост ресурса, громкий писатель; дверь — farm_post_log",
 }
 
 
