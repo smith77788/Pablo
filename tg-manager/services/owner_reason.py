@@ -7,7 +7,10 @@
 понятный случай: такая запись уже есть, текст длиннее поля, число не влезает,
 связанная запись уже удалена, база не ответила вовремя. Здесь они переводятся
 в русскую фразу с кодом итога; подробности по-прежнему уходят в журнал.
-Неизвестное остаётся общей фразой: выдумывать причину нельзя.
+Неизвестное остаётся общей фразой: выдумывать причину нельзя. Нарушение
+CHECK или NOT NULL и неверный формат значения тоже остаются общими: их чаще
+даёт служебная запись (журнал, аудит), а не поле владельца, и «проверьте
+поля» отправило бы его искать ошибку там, где её нет.
 """
 from __future__ import annotations
 
@@ -33,14 +36,8 @@ _BY_TYPE: tuple[tuple[tuple[type, ...], Reason], ...] = (
             "too_long")),
     ((asyncpg.NumericValueOutOfRangeError,),
      Reason(400, "Число слишком большое для этого поля", "out_of_range")),
-    ((asyncpg.NotNullViolationError,),
-     Reason(400, "Не заполнено обязательное поле", "required")),
-    ((asyncpg.CheckViolationError,),
-     Reason(400, "Одно из значений не подходит — проверьте поля и сохраните снова", "invalid")),
     ((asyncpg.ForeignKeyViolationError,),
      Reason(409, "Связанная запись уже удалена — обновите экран", "gone")),
-    ((asyncpg.InvalidTextRepresentationError, asyncpg.DatetimeFieldOverflowError),
-     Reason(400, "Значение в неверном формате — проверьте поля и сохраните снова", "invalid")),
     ((asyncio.TimeoutError, asyncpg.QueryCanceledError, asyncpg.TooManyConnectionsError,
       asyncpg.ConnectionDoesNotExistError, asyncpg.InterfaceError, ConnectionError),
      Reason(503, "База данных не ответила вовремя — изменения не сохранены, "

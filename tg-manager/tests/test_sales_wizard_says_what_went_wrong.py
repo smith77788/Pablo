@@ -23,10 +23,7 @@ from services import owner_reason as R
     (asyncpg.UniqueViolationError("dup"), 409, "duplicate"),
     (asyncpg.StringDataRightTruncationError("long"), 400, "too_long"),
     (asyncpg.NumericValueOutOfRangeError("big"), 400, "out_of_range"),
-    (asyncpg.NotNullViolationError("null"), 400, "required"),
-    (asyncpg.CheckViolationError("check"), 400, "invalid"),
     (asyncpg.ForeignKeyViolationError("fk"), 409, "gone"),
-    (asyncpg.InvalidTextRepresentationError("fmt"), 400, "invalid"),
     (asyncio.TimeoutError(), 503, "db_unavailable"),
     (asyncpg.TooManyConnectionsError("many"), 503, "db_unavailable"),
     (ConnectionResetError(), 503, "db_unavailable"),
@@ -37,8 +34,16 @@ def test_each_known_failure_has_its_reason(exc, status, code):
     assert r.message != R.GENERIC and "Повторите позже" not in r.message
 
 
-def test_an_unknown_failure_stays_generic():
-    r = R.classify(KeyError("x"))
+@pytest.mark.parametrize("exc", [
+    KeyError("x"),
+    # Нарушение CHECK/NOT NULL и неверный формат чаще даёт служебная запись
+    # (аудит, журнал), а не поле владельца: «проверьте поля» было бы неправдой.
+    asyncpg.CheckViolationError("check"),
+    asyncpg.NotNullViolationError("null"),
+    asyncpg.InvalidTextRepresentationError("fmt"),
+])
+def test_an_unknown_or_ambiguous_failure_stays_generic(exc):
+    r = R.classify(exc)
     assert (r.status, r.message, r.code) == (500, R.GENERIC, "error")
 
 
