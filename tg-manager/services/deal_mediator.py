@@ -80,9 +80,11 @@ def parse_int(v, lo: int, hi: int) -> Optional[int]:
     return n if lo <= n <= hi else None
 
 
-def offer_item(p: dict) -> dict:
+def offer_item(p: dict, currency: str) -> dict:
+    """Позиция прайса для агента. Валюта — менеджера (catalog_currency), одна на
+    весь прайс, как у клиента в чате, а не своя колонка товара."""
     return {"id": int(p["id"]), "name": p.get("name") or "", "unit": p.get("unit") or "",
-            "price_cents": int(p["price_cents"]), "currency": p.get("currency") or "USD"}
+            "price_cents": int(p["price_cents"]), "currency": currency}
 
 
 def claim_text(name: str, qty: int, unit_cents: int, currency: str, salt: str) -> str:
@@ -116,8 +118,9 @@ async def point(pool, username: str) -> Optional[dict]:
 
 
 async def offer(pool, p: dict) -> dict:
-    from services.bot_sales_persona import list_products
-    items = [offer_item(x) for x in await list_products(pool, int(p["id"]), active_only=True)
+    from services.bot_sales_persona import catalog_currency, list_products
+    cur = catalog_currency(p)
+    items = [offer_item(x, cur) for x in await list_products(pool, int(p["id"]), active_only=True)
              if int(x.get("price_cents") or 0) > 0]
     return {"seller": p.get("company_name") or p.get("name") or "",
             "bot": "@" + str(p.get("bot_username") or ""),
@@ -128,6 +131,7 @@ async def offer(pool, p: dict) -> dict:
 async def seal(pool, p: dict, caller: str, product_id: int, qty: int) -> dict:
     """{seal_id, sha256, expires_min} или {error}."""
     from services.blind_price import draw_sealed, floor_cents
+    from services.bot_sales_persona import catalog_currency
     prod = await pool.fetchrow(
         "SELECT * FROM bot_sales_products WHERE id=$1 AND persona_id=$2 AND is_active=TRUE",
         int(product_id), int(p["id"]))
@@ -147,7 +151,7 @@ async def seal(pool, p: dict, caller: str, product_id: int, qty: int) -> dict:
         "sealed_cents, seal_salt, seal_hash, currency, caller) "
         "VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
         token, int(p["owner_id"]), int(p["bot_id"]), int(product_id), int(qty), price,
-        unit, salt, h, prod.get("currency") or "USD", caller)
+        unit, salt, h, catalog_currency(p), caller)
     return {"seal_id": token, "sha256": h, "expires_min": SEAL_TTL_MIN}
 
 

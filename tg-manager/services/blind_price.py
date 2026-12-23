@@ -210,6 +210,9 @@ async def start(pool, bot_id: int, chat_id: int, product_id: int) -> Optional[st
     if not s:
         return None
     persona, product, _floor = s
+    # Валюта — одна на менеджера (catalog_currency), как у прайса и заказов.
+    from services.bot_sales_persona import catalog_currency
+    cur = catalog_currency(persona)
     recent = await pool.fetchval(
         "SELECT 1 FROM blind_price_bids WHERE bot_id=$1 AND chat_id=$2 AND product_id=$3 "
         "AND status <> 'pending' AND created_at > now() - make_interval(hours => $4) LIMIT 1",
@@ -226,16 +229,15 @@ async def start(pool, bot_id: int, chat_id: int, product_id: int) -> Optional[st
             "INSERT INTO blind_price_bids(owner_id, bot_id, chat_id, product_id, currency, "
             "sealed_cents, seal_salt, seal_hash) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
             int(persona["owner_id"]), int(bot_id), int(chat_id), int(product_id),
-            product.get("currency") or "USD", sealed, salt, h)
+            cur, sealed, salt, h)
         return sealed_intro_text(product.get("name") or "", int(product["price_cents"]),
-                                 product.get("currency") or "USD", h)
+                                 cur, h)
     await pool.execute(
         "INSERT INTO blind_price_bids(owner_id, bot_id, chat_id, product_id, currency) "
         "VALUES($1,$2,$3,$4,$5)",
         int(persona["owner_id"]), int(bot_id), int(chat_id), int(product_id),
-        product.get("currency") or "USD")
-    return intro_text(product.get("name") or "", int(product["price_cents"]),
-                      product.get("currency") or "USD")
+        cur)
+    return intro_text(product.get("name") or "", int(product["price_cents"]), cur)
 
 
 async def pending(pool, bot_id: int, chat_id: int) -> Optional[dict]:
