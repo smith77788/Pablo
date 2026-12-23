@@ -1112,6 +1112,11 @@ def setup_routes(app: web.Application, pool) -> None:
                     uid, ids)
                 return _json_resp({"ok": True, "count": n, "capped": capped})
             if op == "delete":
+                # Тот же код Infragram, что у удаления одного аккаунта: иначе
+                # массовое удаление «всех по фильтру» обходило стену.
+                gate = await require_owner_pin(request, pool, uid)
+                if gate is not None:
+                    return gate
                 # Жёсткое удаление аккаунтов (напр. массово — невоскрешаемые:
                 # фильтр 'dead'). Необратимо. Связанные строки: часть таблиц имеет
                 # FK ON DELETE CASCADE/SET NULL (trust/health history, flood_log,
@@ -1135,6 +1140,7 @@ def setup_routes(app: web.Application, pool) -> None:
                     await record_manual_action(
                         pool, uid, "accounts_bulk_delete",
                         target=",".join(str(i) for i in ids[:50]))
+                    alert_owner_drain(pool, uid, "account_delete", f"аккаунтов: {deleted}")
                 return _json_resp({"ok": True, "count": deleted, "capped": capped})
             if op == "leave_all":
                 # leave_all_chats — по одному аккаунту, ставим N операций
