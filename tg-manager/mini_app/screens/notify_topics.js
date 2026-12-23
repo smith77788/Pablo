@@ -8,6 +8,24 @@
 
 let _ntData = null, _ntSeq = 0, _ntBusy = false, _ntDraft = null;
 
+// Строка входа в «Настройки» ставится отсюда, рядом с «Каналами уведомлений»:
+// index.html — монолит, который только худеет (deploy/miniapp_budget.json).
+function _ntEntryRow() {
+  const anchor = document.querySelector('[onclick="openNotifyRoutes()"]');
+  if (!anchor || document.getElementById('ntEntry')) return;
+  const row = document.createElement('div');
+  row.id = 'ntEntry';
+  row.setAttribute('role', 'button');
+  row.tabIndex = 0;
+  row.style.cssText = anchor.style.cssText;
+  row.innerHTML = '<span style="font-size:var(--fs-base)">🗂 Темы уведомлений<div style="font-size:var(--fs-sm);color:var(--hint);line-height:1.35">Торговля, операции, сбои, статистика — каждое в свою вкладку, у проекта своя ветка</div></span><span class="chev">›</span>';
+  row.addEventListener('click', () => openNotifyTopics());
+  row.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); openNotifyTopics(); } });
+  anchor.after(row);
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', _ntEntryRow);
+else _ntEntryRow();
+
 function _ntModal(inner) {
   let el = document.getElementById('ntMbg');
   if (!el) {
