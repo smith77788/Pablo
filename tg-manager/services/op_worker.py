@@ -351,7 +351,7 @@ async def _retrying_execute(
     return "ERROR"
 
 
-async def _maintenance_step(name: str, step) -> None:
+async def _maintenance_step(name: str, step, *, recurring: bool = False) -> None:
     """Выполнить ОДИН шаг обслуживания, не утащив за собой остальные.
 
     Шесть сторожей воркера стояли в одном try: сброс зависших, уборка залипших
@@ -377,16 +377,26 @@ async def _maintenance_step(name: str, step) -> None:
     «сброс зависших операций, уборка занятых аккаунтов или оповещения могли не
     сработать» — хотя ничего не сломалось (в проде 23.12.2026: таймаут шага
     geo_channel_series, 3 с на чтении из базы, следующий круг прошёл чисто).
-    Тревога, которая врёт раз в день, приучает её не читать. Поэтому таймаут
-    идёт в счётчик тревоги только с `_MAINTENANCE_TIMEOUT_STREAK`-го подряд у
-    того же шага: это уже не блип, а шаг, который не проходит. Любое другое
-    исключение — ошибка кода или данных — считается сразу, как раньше.
+    Тревога, которая врёт раз в день, приучает её не читать. Поэтому у частого
+    шага круга (`recurring=True`: каждый круг, раз в 3, 6 или 30 кругов)
+    таймаут идёт в счётчик тревоги только с
+    `_MAINTENANCE_TIMEOUT_STREAK`-го подряд: это уже не блип, а шаг, который не
+    проходит. Разовый шаг (закрытие конкретной операции, уборка на старте)
+    следующего круга не получит, поэтому его таймаут считается сразу — по
+    умолчанию `recurring=False`, и забытая пометка даёт лишнюю тревогу, а не
+    потерянную. Любое другое исключение — ошибка кода или данных — считается
+    сразу, как раньше. Часовые сторожа пометки не носят: блип на них почти не
+    попадает, а три часа ждать тревоги о них слишком долго.
     """
     try:
         await step()
     except asyncio.CancelledError:
         raise
     except TimeoutError as e:
+        if not recurring:
+            log.exception("op_worker: шаг обслуживания %s упал по таймауту: %s", name, e)
+            _reliability_metric("infragram_maintenance_step_failures_total", where=name)
+            return
         streak = _maintenance_timeouts.get(name, 0) + 1
         _maintenance_timeouts[name] = streak
         if streak < _MAINTENANCE_TIMEOUT_STREAK:
@@ -4872,6 +4882,7 @@ async def _park_stale_health_owner_intent(pool, filter_sql: str, *args) -> None:
     await _maintenance_step(
         "park_stale_health_owner_intent",
         lambda: asyncio.wait_for(pool.execute(sql, *args), timeout=3.0),
+        recurring=True,
     )
 
 
@@ -5724,7 +5735,8 @@ async def run(pool: asyncpg.Pool, bot: Bot) -> None:
                 # разбираем — у каждой есть хозяин (claimed_by), и сторожа
                 # лидера живые операции этого процесса не трогают. Сторожей
                 # очереди и уборку на старте ведёт лидер; здесь только свои.
-                await _maintenance_step("private_factory_lease_handoff", factory_wake.advance_ready_waits)
+                await _maintenance_step("private_factory_lease_handoff",
+                    factory_wake.advance_ready_waits, recurring=True)
                 await _follower_round(pool, bot, _watchdog_tick, _protective_seen)
                 await asyncio.sleep(_POLL_INTERVAL)
                 continue
@@ -5751,7 +5763,8 @@ async def run(pool: asyncpg.Pool, bot: Bot) -> None:
             # заново, и уборка повторится — как было до аренды.
             await _reset_stale_running(pool, bot)
             _did_startup_reset = True
-        await _maintenance_step("private_factory_lease_handoff", factory_wake.advance_ready_waits)
+        await _maintenance_step("private_factory_lease_handoff",
+            factory_wake.advance_ready_waits, recurring=True)
         if health_recovery is not None:
             if await _restore_unconfirmed_health_claim(pool, health_recovery):
                 health_recovery = None
@@ -5785,51 +5798,52 @@ async def run(pool: asyncpg.Pool, bot: Bot) -> None:
                 # Свои операции, которые уже числятся за другим процессом, —
                 # погасить (см. _fence_lost_ops).
                 await _maintenance_step(
-                    "fence_lost_ops", lambda: _fence_lost_ops(pool))
+                    "fence_lost_ops", lambda: _fence_lost_ops(pool), recurring=True)
             # Кнопки владельца, которые обязаны ОСТАНОВИТЬ идущий проход, а не
             # ждать его конца: пауза, снятие аккаунта, отмена, на которую
             # исполнитель не ответил. Каждый круг — это и есть скорость реакции
             # на кнопку (см. _enforce_owner_stops).
             await _maintenance_step(
-                "enforce_owner_stops", lambda: _enforce_owner_stops(pool))
+                "enforce_owner_stops", lambda: _enforce_owner_stops(pool), recurring=True)
             if _watchdog_tick % 3 == 0:
-                await _maintenance_step("renew_leases", renew_leases)
+                await _maintenance_step("renew_leases", renew_leases, recurring=True)
                 # Признак жизни самого поллера: единственный способ узнать
                 # снаружи, что очередь ещё кто-то разбирает
                 # (operation_bus.queue_frozen).
                 await _maintenance_step(
                     "poller_alive",
-                    lambda: _obus_reg.mark_poller_alive(pool, _WORKER_ID))
+                    lambda: _obus_reg.mark_poller_alive(pool, _WORKER_ID), recurring=True)
             # Run stale-running watchdog every 6 poll cycles (~1 minute)
             if _watchdog_tick % 6 == 0:
                 await _maintenance_step(
-                    "watchdog_stale", lambda: _watchdog_stale(pool, bot))
+                    "watchdog_stale", lambda: _watchdog_stale(pool, bot), recurring=True)
                 if sharded_mode():
                     # Операции умерших исполнителей — сразу, а не через час.
                     await _maintenance_step(
                         "sweep_dead_executor_ops",
-                        lambda: _sweep_dead_executor_ops(pool, bot))
+                        lambda: _sweep_dead_executor_ops(pool, bot), recurring=True)
                 # Сразу после сброса зависших op снимаем их залипшие in_operation-флаги
                 # (аккаунты-«зомби» иначе молча выпадают из warmup/ghost/rotation).
                 await _maintenance_step(
-                    "reconcile_in_operation", lambda: _reconcile_in_operation(pool))
+                    "reconcile_in_operation", lambda: _reconcile_in_operation(pool), recurring=True)
                 # Там же — отмены, закрыть которые было некому: сторож выше
                 # лечит только 'running', а отменённая на ходу операция
                 # терминальна и не чинится ни рестартом, ни временем.
                 await _maintenance_step(
                     "watchdog_cancelled_orphans",
-                    lambda: _watchdog_cancelled_orphans(pool, bot, scan=cancel_orphan_scan))
+                    lambda: _watchdog_cancelled_orphans(pool, bot, scan=cancel_orphan_scan),
+                    recurring=True)
             if _watchdog_tick % 3 == 0:
                 async def advance_geo_series():
                     from services.geo_channel_series import advance_due
 
                     await asyncio.wait_for(advance_due(pool), timeout=3)
 
-                await _maintenance_step("geo_channel_series", advance_geo_series)
+                await _maintenance_step("geo_channel_series", advance_geo_series, recurring=True)
             # Alert admins about stuck operations every ~5 minutes (30 cycles)
             if _watchdog_tick % 30 == 0:
                 await _maintenance_step(
-                    "watchdog_alerts", lambda: _watchdog_alerts(pool, bot))
+                    "watchdog_alerts", lambda: _watchdog_alerts(pool, bot), recurring=True)
             # Раз в ~час: предупредить, пока предупреждать ещё есть кому, что
             # получатель защитных тревог скоро истечёт (см. докстринг сторожа).
             if _watchdog_tick % 360 == 0:
@@ -5891,14 +5905,16 @@ async def run(pool: asyncpg.Pool, bot: Bot) -> None:
                                     pool, bot, health_hint_ids=hints)
 
                 await asyncio.gather(
-                    _maintenance_step("factory_dispatch_hint", dispatch_factory_hint),
-                    _maintenance_step("owner_health_dispatch_hint", dispatch_owner_health_hint),
-                    _maintenance_step("submit_wake", dispatch_submit_wake),
+                    _maintenance_step("factory_dispatch_hint",
+                        dispatch_factory_hint, recurring=True),
+                    _maintenance_step("owner_health_dispatch_hint",
+                        dispatch_owner_health_hint, recurring=True),
+                    _maintenance_step("submit_wake", dispatch_submit_wake, recurring=True),
                 )
         else:
             await asyncio.gather(
-                _maintenance_step("factory_dispatch_hint", dispatch_factory_hint),
-                _maintenance_step("submit_wake", dispatch_submit_wake),
+                _maintenance_step("factory_dispatch_hint", dispatch_factory_hint, recurring=True),
+                _maintenance_step("submit_wake", dispatch_submit_wake, recurring=True),
             )
         await _nap_with_pickup(pool, bot, deadline - time.monotonic(), _role, claims)
 
@@ -5916,9 +5932,9 @@ async def _follower_round(
 
     Каждый шаг в своей защите (`_maintenance_step`), как в круге лидера.
     """
-    await _maintenance_step("fence_lost_ops", lambda: _fence_lost_ops(pool))
+    await _maintenance_step("fence_lost_ops", lambda: _fence_lost_ops(pool), recurring=True)
     await _maintenance_step(
-        "enforce_owner_stops", lambda: _enforce_owner_stops(pool))
+        "enforce_owner_stops", lambda: _enforce_owner_stops(pool), recurring=True)
     try:
         # Канарейка по объёму: не-лидер берёт не больше потолка из
         # mass_rollout (по умолчанию 1; 0 — не брать новых, доиграть текущие).
@@ -5930,14 +5946,14 @@ async def _follower_round(
     except Exception as e:
         log.exception("op_worker error: %s", e)
     if tick % 3 == 0:
-        await _maintenance_step("renew_leases", renew_leases)
+        await _maintenance_step("renew_leases", renew_leases, recurring=True)
         await _maintenance_step(
-            "poller_alive", lambda: _obus_reg.mark_poller_alive(pool, _WORKER_ID))
+            "poller_alive", lambda: _obus_reg.mark_poller_alive(pool, _WORKER_ID), recurring=True)
     if tick % 6 == 0:
         await _maintenance_step(
-            "watchdog_stale_mine", lambda: _watchdog_stale_mine(pool, bot))
+            "watchdog_stale_mine", lambda: _watchdog_stale_mine(pool, bot), recurring=True)
         await _maintenance_step(
-            "reconcile_in_operation", lambda: _reconcile_in_operation(pool))
+            "reconcile_in_operation", lambda: _reconcile_in_operation(pool), recurring=True)
     if tick % 360 == 0:
         await _maintenance_step(
             "watchdog_protective_failures",
