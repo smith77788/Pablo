@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import contextvars
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Optional
@@ -95,3 +96,36 @@ def fmt_local(dt: Optional[datetime], zone: ZoneInfo, *, year: bool = True) -> s
 async def show(pool, owner_id: int, dt: Optional[datetime], year: bool = True) -> str:
     """Короткая форма для обработчиков: пояс владельца + формат одним вызовом."""
     return fmt_local(dt, await owner_zone(pool, owner_id), year=year)
+
+
+# ── Пояс владельца на время одного апдейта бота ─────────────────────────────
+# Бот показывал время из базы как есть, то есть в UTC без пометки: «создана
+# 14:05» у владельца в Киеве значило 16:05. Middleware (bot/middlewares/
+# owner_zone.py) кладёт пояс владельца сюда на время обработки апдейта, и
+# обработчики пишут when(dt) вместо dt.strftime(...) — без pool и uid под рукой.
+_ZONE: contextvars.ContextVar[ZoneInfo | None] = contextvars.ContextVar(
+    "owner_zone", default=None)
+
+
+def set_zone(zone: Optional[ZoneInfo]):
+    return _ZONE.set(zone)
+
+
+def reset_zone(token) -> None:
+    _ZONE.reset(token)
+
+
+def when(dt: Optional[datetime], fmt: str = "%d.%m %H:%M") -> str:
+    """Время из базы в поясе владельца текущего апдейта.
+
+    Вне апдейта (фоновые рассылки, тесты без middleware) — UTC, как было: там
+    владелец неизвестен, и придумывать ему пояс нельзя.
+    """
+    if dt is None:
+        return "—"
+    return _aware_utc(dt).astimezone(_ZONE.get() or timezone.utc).strftime(fmt)
+
+
+def when_y(dt: Optional[datetime]) -> str:
+    """when() с годом: «25.12.2026 17:30»."""
+    return when(dt, "%d.%m.%Y %H:%M")

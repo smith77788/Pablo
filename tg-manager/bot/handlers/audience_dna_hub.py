@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import html
 import logging
-from datetime import timezone
 
 import asyncpg
 from aiogram import Router, F
@@ -20,6 +19,7 @@ from bot.utils.op_helpers import safe_answer
 
 log = logging.getLogger(__name__)
 from bot.utils.fmt import num_ru  # noqa: E402
+from services.owner_time import when as _at
 
 router = Router()
 
@@ -61,7 +61,7 @@ def _format_dna_report(dna: AudienceDNA, bot_name: str) -> str:
     er_str = f"{dna.avg_engagement_rate:.1f}%" if dna.avg_engagement_rate > 0 else "нет данных"
 
     computed_str = (
-        dna.computed_at.astimezone(timezone.utc).strftime("%d.%m.%Y %H:%M UTC")
+        _at(dna.computed_at, "%d.%m.%Y %H:%M")
         if dna.computed_at else "—"
     )
 
@@ -298,7 +298,7 @@ async def cb_dna_history(
 
     for i, snap in enumerate(history):
         ts = (
-            snap.computed_at.astimezone(timezone.utc).strftime("%d.%m.%Y %H:%M")
+            _at(snap.computed_at, "%d.%m.%Y %H:%M")
             if snap.computed_at else "—"
         )
         er_str = f"{snap.avg_engagement_rate:.1f}%" if snap.avg_engagement_rate else "—"
