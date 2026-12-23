@@ -1,30 +1,42 @@
-"""Основные ручки мини-аппа говорят причину сбоя, а не «Повторите позже»
-(A6, пачка 8).
+"""Ручки мини-аппа говорят причину сбоя, а не «Повторите позже» (A6, пачка 8).
 
-services/mini_app_api.py — самый большой модуль ручек: каталог, CRM,
-рассылки, аналитика, аккаунты. Его ветки исключений теперь, как и в мастерах
-(пачки 1–7), отвечают через services/owner_reason: понятный сбой — русской
-причиной с кодом, неизвестное — фразой экрана или общей.
+Пачка 8 перевела основной модуль ручек (каталог, CRM, рассылки, аналитика,
+аккаунты) и общую страховку API (plan_gate_middleware) на services/owner_reason:
+понятный сбой — русской причиной с кодом, неизвестное — фразой экрана или
+общей. Число веток «except Exception → голая общая фраза» по всему API-слою
+только убывает: остальные модули переводятся следующими пачками, и потолок
+опускается тем же коммитом.
 """
 from __future__ import annotations
 
-import inspect
+from tests.miniapp_source import api_files, api_function
 
-from services import mini_app_api
+CEILING = 342
 
 
-def test_no_exception_branch_answers_the_bare_generic_error():
-    src = inspect.getsource(mini_app_api)
-    lines = src.splitlines()
-    bare = []
-    for i, ln in enumerate(lines):
-        if "except Exception" not in ln:
-            continue
-        ind = len(ln) - len(ln.lstrip())
-        for j, nxt in enumerate(lines[i + 1:i + 12], i + 2):
-            if nxt.strip() and len(nxt) - len(nxt.lstrip()) <= ind:
-                break
-            if "return _err(_INTERNAL_ERROR, 500)" in nxt:
-                bare.append(j)
-    assert not bare, bare
-    assert src.count("_owner_reason.response(") >= 130
+def _bare_generic_branches() -> list[str]:
+    found = []
+    for path in api_files():
+        lines = path.read_text(encoding="utf-8").splitlines()
+        for i, ln in enumerate(lines):
+            if "except Exception" not in ln:
+                continue
+            ind = len(ln) - len(ln.lstrip())
+            for j, nxt in enumerate(lines[i + 1:i + 12], i + 2):
+                if nxt.strip() and len(nxt) - len(nxt.lstrip()) <= ind:
+                    break
+                if "return _err(_INTERNAL_ERROR, 500)" in nxt:
+                    found.append(f"{path.name}:{j}")
+    return found
+
+
+def test_bare_generic_answers_only_shrink():
+    bare = _bare_generic_branches()
+    assert len(bare) <= CEILING, (
+        f"веток с голой общей фразой стало {len(bare)} при потолке {CEILING}: "
+        "новый код отвечает через owner_reason.response(exc, fallback=…)")
+
+
+def test_the_api_safety_net_answers_with_the_reason():
+    body = api_function("plan_gate_middleware")
+    assert "_owner_reason.response(exc)" in body
