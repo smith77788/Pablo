@@ -350,10 +350,14 @@ async def _act_view_profile(client, ref: str) -> bool:
         return False
 
 
-async def run_resource_activity_session(pool: asyncpg.Pool, session: dict) -> dict:
+async def run_resource_activity_session(pool: asyncpg.Pool, session: dict,
+                                       journal=None) -> dict:
     """
     Выполняет один день активности в ресурсах для всех аккаунтов сессии.
     Возвращает {'actions_done', 'actions_ok', 'actions_fail', 'completed'}.
+
+    `journal(acc_id, action, ref, success, error)` — запись действия в журнал
+    операции, когда день идёт через очередь (S1, services/activity_turn.py).
     """
     from services import account_manager
 
@@ -510,6 +514,8 @@ async def run_resource_activity_session(pool: asyncpg.Pool, session: dict) -> di
                     )
                 except Exception as e:
                     log_exc_swallow(log, "run_resource_activity_session: update operation")
+                if journal is not None:
+                    await journal(int(acc_id), action, ref, success, error_str)
 
                 # Действие в суточный бюджет аккаунта (аудит 22.12.2026): оживление
                 # шло мимо operation_audit, и filter_within_budget его не видел.
@@ -608,6 +614,32 @@ async def run_resource_activity_session(pool: asyncpg.Pool, session: dict) -> di
     }
 
 
+def via_queue() -> bool:
+    """День активности ставится в очередь операций (S1)? Рубильник
+    ACTIVITY_VIA_QUEUE, по умолчанию выключен."""
+    from config import env_text
+    return env_text("ACTIVITY_VIA_QUEUE", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+async def enqueue_day(pool: asyncpg.Pool, session: dict) -> int | None:
+    """Поставить день активности сессии в очередь операций: одна живая на
+    сессию, плановая (без уведомлений владельцу, как такт фермы)."""
+    from services import op_status, operation_bus
+    sid, owner_id = int(session["id"]), int(session["owner_id"])
+    if await pool.fetchval(
+            "SELECT 1 FROM operation_queue WHERE owner_id=$1 AND op_type='resource_activity' "
+            "AND status = ANY($2::text[]) AND params->>'session_id' = $3 LIMIT 1",
+            owner_id, sorted(op_status.IN_FLIGHT), str(sid)):
+        return None
+    try:
+        return await operation_bus.submit(
+            pool, owner_id, "resource_activity", {"session_id": sid, "scheduled": True},
+            label=f"Активность в своих ресурсах: день {int(session.get('current_day') or 0) + 1}")
+    except Exception as e:
+        log.warning("activity: день сессии %s не поставлен в очередь: %s", sid, e)
+        return None
+
+
 async def run_activity_loop(pool: asyncpg.Pool, interval_hours: int = 1) -> None:
     """Фоновый цикл: запускает активные сессии раз в сутки."""
     while True:
@@ -621,6 +653,9 @@ async def run_activity_loop(pool: asyncpg.Pool, interval_hours: int = 1) -> None
             if rows:
                 log.info("activity loop: found %d sessions to run", len(rows))
             for row in rows:
+                if via_queue():
+                    await enqueue_day(pool, dict(row))
+                    continue
                 await run_resource_activity_session(pool, dict(row))
                 await asyncio.sleep(30)
         except asyncio.CancelledError:
