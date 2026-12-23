@@ -7,7 +7,8 @@ import logging
 
 import asyncpg
 from aiogram import F, Router
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.filters import Command
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from bot.callbacks import SalesOrderCb
 from bot.utils.op_helpers import safe_answer
@@ -227,3 +228,42 @@ async def crm_export_all(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
         BufferedInputFile(data, filename="crm-export.zip"),
         caption="Все ваши данные CRM: клиенты, сделки, обещания, желания, заказы, товары. "
                 "Только данные вашего бизнеса.")
+
+
+
+async def _send_offline_qr(message: Message, uid: int, pool: asyncpg.Pool) -> None:
+    from aiogram.types import BufferedInputFile
+
+    from services import crm_offline
+
+    try:
+        bots = await crm_offline.prepare(pool, uid)
+    except Exception:
+        log.exception("crm_offline_qr uid=%s", uid)
+        await message.answer("⚠️ Не получилось подготовить QR, попробуйте ещё раз через минуту.",
+                             reply_markup=_qr_retry_kb())
+        return
+    if not bots:
+        await message.answer(crm_offline.NO_BOT, reply_markup=_qr_retry_kb())
+        return
+    for b in bots:
+        await message.answer_photo(
+            BufferedInputFile(crm_offline.qr_png(b["url"]), filename=f"qr-{b['username']}.png"),
+            caption=crm_offline.caption(b["username"], b["url"]))
+
+
+def _qr_retry_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+        text="Попробовать ещё раз", callback_data="crmqr:again")]])
+
+
+@router.message(Command("qr"), F.chat.type == "private")
+async def crm_offline_qr(message: Message, pool: asyncpg.Pool) -> None:
+    """/qr — QR для кассы: покупатель в магазине пишет боту сам (services/crm_offline)."""
+    await _send_offline_qr(message, message.from_user.id, pool)
+
+
+@router.callback_query(F.data == "crmqr:again")
+async def crm_offline_qr_again(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
+    await safe_answer(callback)
+    await _send_offline_qr(callback.message, callback.from_user.id, pool)
