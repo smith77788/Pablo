@@ -57,8 +57,9 @@ def test_build_system_prompt_reflects_settings_and_real_prices():
     assert "https://t.me/x" in sp                    # каналы
     assert "Телефон" in sp                           # поля заказа
     assert "не обещай сроки" in sp                   # гардрейлы
-    # НЕ раскрывает, что это бот
-    assert "РЕАЛЬН" in sp.upper()
+    # Решение владельца 23.12.2026: себя за человека не выдаёт, на искренний
+    # вопрос «вы бот?» честно отвечает (tests/test_sales_speaks_like_a_person.py).
+    assert "честно скажи, что ты помощник магазина" in sp
 
 
 def test_build_prompt_hides_prices_when_disabled():
