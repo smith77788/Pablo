@@ -161,6 +161,7 @@ def test_failure_report_drops_the_warmup_block_once_it_is_in_the_queue(monkeypat
     rows = [{"engine": "chat_warmup", "ok": 3, "failed": 1, "error": "x"},
             {"engine": "activity", "ok": 1, "failed": 0, "error": None}]
     monkeypatch.delenv("CHAT_WARMUP_VIA_QUEUE", raising=False)
+    monkeypatch.setenv("ACTIVITY_VIA_QUEUE", "0")
     assert {r["engine"] for r in operation_health.background(rows)} == {"chat_warmup", "activity"}
     monkeypatch.setenv("CHAT_WARMUP_VIA_QUEUE", "1")
     assert {r["engine"] for r in operation_health.background(rows)} == {"activity"}

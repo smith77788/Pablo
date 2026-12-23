@@ -7,7 +7,14 @@ account_business_bot; аккаунт без Premium не падает, а пол
 """
 from __future__ import annotations
 
+import asyncio
+import random
+
 import asyncpg
+
+async def _business_bot_pause() -> None:
+    """Между аккаунтами флота — пауза: подключения подряд без зазора выглядят как скрипт."""
+    await asyncio.sleep(random.uniform(1.5, 4.0))
 
 
 async def _exec_business_bot_connect(
@@ -42,9 +49,13 @@ async def _exec_business_bot_connect(
 
     done = await _w.completed_targets(pool, op_id)
     ok = failed = skipped = 0
+    errors_in_row = 0
+    touched = 0
     lines: list[str] = []
     for idx, acc_id in enumerate(acc_ids, 1):
         if await _w._is_cancelled(pool, op_id):
+            await bb.release_pending(pool, acc_ids[idx - 1:],
+                                     "Подключение остановлено до этого аккаунта.")
             return {"status": "cancelled", "ok": ok, "failed": failed,
                     "summary": f"⏹ Остановлено: подключено {ok} из {len(acc_ids)}\n"
                                + "\n".join(lines[:20])}
@@ -74,6 +85,9 @@ async def _exec_business_bot_connect(
             await _w._safe_execute(
                 pool, "UPDATE operation_queue SET done_items=$1 WHERE id=$2", idx, op_id)
             continue
+        if touched:
+            await _business_bot_pause()
+        touched += 1
         if not await _w.try_claim_account(acc_id):
             return {"status": "requeue",
                     "summary": "⏳ Аккаунт занят другой операцией — подключим позже"}
@@ -95,6 +109,7 @@ async def _exec_business_bot_connect(
             await _w._journal_done(pool, op_id, idx, target,
                                    "Бот Infragram подключён как бизнес-бот", acc_id=acc_id)
             ok += 1
+            errors_in_row = 0
             lines.append(f"• {label}: подключён")
         else:
             failed += 1
@@ -102,6 +117,18 @@ async def _exec_business_bot_connect(
             await _w._journal_error(pool, op_id, idx, target,
                                     f"{bb.TITLES[status]}: {r.get('reason') or ''}".strip(": "))
             lines.append(f"• {label}: {bb.TITLES[status].lower()}")
+            errors_in_row = errors_in_row + 1 if status == bb.ERROR else 0
+            if errors_in_row >= bb.CANARY_ERRORS and idx < len(acc_ids):
+                await bb.release_pending(
+                    pool, acc_ids[idx:],
+                    "Подключение остановлено после серии ошибок на других аккаунтах.")
+                await _w._safe_execute(
+                    pool, "UPDATE operation_queue SET done_items=$1 WHERE id=$2", idx, op_id)
+                return {"status": "partial" if ok else "failed", "ok": ok, "failed": failed,
+                        "summary": (f"🛑 Остановлено после {bb.CANARY_ERRORS} ошибок подряд: "
+                                    f"подключено {ok} из {len(acc_ids)}, остальные не "
+                                    "тронуты. Проверьте причину в карточке аккаунта.\n"
+                                    + "\n".join(lines[:20]))}
         await _w._safe_execute(
             pool, "UPDATE operation_queue SET done_items=$1 WHERE id=$2", idx, op_id)
     summary = (f"🤖 Бизнес-бот Infragram: подключён на {ok} из {len(acc_ids)}"

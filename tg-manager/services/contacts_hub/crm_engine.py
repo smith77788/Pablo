@@ -181,7 +181,7 @@ async def upsert_crm(pool, owner_id: int, contact_id: str, data: dict) -> dict:
             owner_id, contact_id,
             data.get('stage', 'lead'),
             data.get('deal_value', 0),
-            data.get('currency', 'USD'),
+            data.get('currency') or await _owner_currency(pool, owner_id),
             data.get('next_reminder_at'),
             data.get('next_reminder_text'),
             json.dumps(data.get('custom_fields', {})))
@@ -191,12 +191,16 @@ async def upsert_crm(pool, owner_id: int, contact_id: str, data: dict) -> dict:
 
 
 async def _owner_currency(pool, owner_id: int) -> str:
+    """Основная валюта владельца; если настройки не прочитались — основная
+    валюта продукта (рубли), а не «USD»: сумма сделки, записанная в сбой,
+    иначе читалась бы в долларах у владельца, который считает в рублях."""
+    from services import owner_currency
     try:
-        from services import owner_currency
-        return (await owner_currency.get_settings(pool, owner_id))['currency'] or 'USD'
+        return (await owner_currency.get_settings(pool, owner_id))['currency'] \
+            or owner_currency.DEFAULT_MAIN
     except Exception:
         log.debug("crm_engine: валюта владельца недоступна", exc_info=True)
-        return 'USD'
+        return owner_currency.DEFAULT_MAIN
 
 
 async def _signal_virtual_layer(pool, owner_id: int, contact_id: str,

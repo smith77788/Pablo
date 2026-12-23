@@ -366,8 +366,9 @@ async def cmd_start(message: Message, pool: asyncpg.Pool) -> None:
         await cmd_subscription(message, pool)
         return
 
-    if start_param == "share_ops":
-        await cmd_app(message)
+    if start_param == "share_ops":  # меню разделов, а не главная (23.12)
+        from services import sections_menu
+        await sections_menu.open_menu(message, _app_entry_url, cmd_app)
         return
     if start_param == "share_guard":
         from aiogram.utils.keyboard import InlineKeyboardBuilder
@@ -388,9 +389,7 @@ async def cmd_start(message: Message, pool: asyncpg.Pool) -> None:
         from aiogram.utils.keyboard import InlineKeyboardBuilder
         from bot.handlers.subscription import valid_period
         plan_key = start_param[4:]  # e.g. "paid_3m"
-        # Срок, выбранный в мини-аппе, ведёт сразу к выбору способа оплаты этого
-        # срока. Раньше диплинк показывал «Тариф: PAID_3M» и отправлял в общее
-        # меню, где срок выбирался заново.
+        # Срок из мини-аппа ведёт сразу к выбору способа оплаты этого срока.
         from services import tiers as _tiers
         months = None
         if plan_key.endswith("m"):

@@ -36,9 +36,10 @@ from services.audience_filters import parsed_audience_filters
 
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты парсинга, сетки, топологии и пульса."""
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
         _cached_user,
-        _INTERNAL_ERROR, _csv_resp, _err, _get_uid, _json_resp, _list_limit,
+        _csv_resp, _err, _get_uid, _json_resp, _list_limit,
         _list_offset, _owner_ru, _page_meta, _safe_count, _safe_fetch,
         _safe_fetchrow, log,
     )
@@ -79,9 +80,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "accounts": accs, "channels": channels, "bots": bots,
                 "channel_links": links, "bot_users_total": bot_users_total,
             })
-        except Exception:
+        except Exception as exc:
             log.exception("topology_overview uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     @_cached_user(ttl=30, stale=300)
     async def topology_links(request: web.Request) -> web.Response:
@@ -165,9 +166,9 @@ def setup_routes(app: web.Application, pool) -> None:
                     for r in bot_rows
                 ],
             })
-        except Exception:
+        except Exception as exc:
             log.exception("topology_links uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     @_cached_user(ttl=15, stale=120)
     async def organism_pulse(request: web.Request) -> web.Response:
@@ -178,9 +179,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             from services.organism import brain
             return _json_resp(await brain.pulse(pool, uid))
-        except Exception:
+        except Exception as exc:
             log.exception("organism_pulse uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     @_cached_user(ttl=30, stale=300)
     async def organism_digest(request: web.Request) -> web.Response:
@@ -192,9 +193,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             from services.organism import digest
             return _json_resp(await digest.build(pool, uid))
-        except Exception:
+        except Exception as exc:
             log.exception("organism_digest uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def organism_dismiss(request: web.Request) -> web.Response:
         """Отклонить подсказку — организм её больше не показывает."""
@@ -247,9 +248,9 @@ def setup_routes(app: web.Application, pool) -> None:
             if got.get("param") not in (None, ""):
                 out["param"] = str(got.get("param"))
             return _json_resp(out)
-        except Exception:
+        except Exception as exc:
             log.exception("organism_pending_open uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def mesh_task_create(request: web.Request) -> web.Response:
         """Запустить цепочку между ботами.
@@ -303,9 +304,9 @@ def setup_routes(app: web.Application, pool) -> None:
             payload={"text": text} if text else {})
         try:
             await bot_mesh.create_task(pool, env)
-        except Exception:
+        except Exception as exc:
             log.exception("mesh_task_create uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
         # Физическая отправка bot→bot требует включённого режима у ОБОИХ ботов
         # (@BotFather). Если Telegram отказал — цепочка не «висит запущенной»,
@@ -525,9 +526,9 @@ def setup_routes(app: web.Application, pool) -> None:
             saved_total = await _safe_count(pool,
                 "SELECT COALESCE(SUM(total_saved),0) FROM parser_runs "
                 "WHERE owner_id=$1 AND status='done'", uid)
-        except Exception:
+        except Exception as exc:
             log.exception("parser_runs uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"total": total, "saved_total": saved_total, "runs": [
             {
                 "id": r["id"],
@@ -576,9 +577,9 @@ def setup_routes(app: web.Application, pool) -> None:
                    FROM parsed_audiences WHERE owner_id=$1""",
                 uid,
             )
-        except Exception:
+        except Exception as exc:
             log.exception("parsed_audience uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({
             "total": int(total or 0),
             "slices": {k: int(slices[k] or 0) for k in ("premium", "with_username", "with_phone", "active")} if slices else {},
@@ -619,9 +620,9 @@ def setup_routes(app: web.Application, pool) -> None:
                     ORDER BY parsed_at DESC LIMIT 50000""",
                 uid, *filt_params,
             )
-        except Exception:
+        except Exception as exc:
             log.exception("parsed_audience_export uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if fmt == "csv":
             header = ["tg_user_id", "username", "first_name", "last_name", "phone",
                       "is_premium", "is_bot", "is_active", "source", "parsed_at"]
@@ -818,9 +819,9 @@ def setup_routes(app: web.Application, pool) -> None:
             # Отказ по тарифу (operation_bus.PlanRequiredError) — это НЕ сбой:
             # честный 403 с причиной вместо сырого 500 с внутренним текстом.
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("submit_parse_job uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def topology_nodes(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -872,9 +873,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "page": _page_meta(0, limit * 2, len(nodes),
                                    int(ch_total or 0) + int(bot_total or 0)),
             })
-        except Exception:
+        except Exception as exc:
             log.exception("topology_nodes")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def organism_week(request: web.Request) -> web.Response:
         """Недельный отчёт: продажи и сценарии за период + состояние утренней сводки.
@@ -950,9 +951,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             from services import weekly_report as _wr
             await _wr.set_daily(pool, uid, on)
-        except Exception:
+        except Exception as exc:
             log.exception("organism_daily_toggle uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, "daily_enabled": on})
 
     app.router.add_get("/api/miniapp/organism/pulse", organism_pulse)

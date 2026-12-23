@@ -72,6 +72,7 @@ function _strikeEnsureControls() {
   if (!list || !list.parentNode) return;
   const box = document.createElement('div');
   box.id = 'strikeCtl';
+  box.className = 'sb-pass';   // поиск с тем же кантом 16 px, что у тела экрана
   box.innerHTML = '<input type="text" id="strikeSearch" class="inp" placeholder="🔍 Найти цель" aria-label="Поиск по истории жалоб" autocomplete="off" oninput="onStrikeSearch(this.value)" style="margin:0 0 8px">'
     + '<div class="lf-chips" id="strikeChips" role="group" aria-label="Срез истории жалоб"></div>';
   list.parentNode.insertBefore(box, list.previousElementSibling || list);

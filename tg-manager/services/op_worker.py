@@ -1583,6 +1583,44 @@ def _scheduled_fail_key(op_type, summary) -> str:
     return f"sched_fail:{op_type}:" + hashlib.sha256(norm.encode()).hexdigest()[:16]
 
 
+# Плановые операции (их ставит фоновый цикл, а не владелец: отлёжка фермы
+# каждые 15 минут, прогрев) пишут владельцу только о проблеме — и одну и ту же
+# проблему не чаще окна. Раньше анти-повтор шёл по номеру операции, а у каждого
+# прогона номер новый: одна и та же «отложена: Telegram попросил паузу» или
+# «посты не вышли» приходила каждые 15 минут, и важные уведомления тонули в
+# потоке уведомлений фермы (жалоба владельца 23.12.2026). Ключ — тип операции и
+# текст без цифр, так что «осталось 41» и «осталось 40» — одно событие.
+_SCHEDULED_NOTICE_WINDOW_S = {"farm_tend": 24 * 3600, "chat_warmup": 24 * 3600}
+_SCHEDULED_NOTICE_DEFAULT_S = 6 * 3600
+
+
+def _scheduled_notice_key(op_type, text) -> str:
+    plain = re.sub(r"<[^>]+>", "", str(text or ""))
+    return "sched_note:" + _scheduled_fail_key(op_type, plain)
+
+
+async def _scheduled_notice_ok(pool, owner_id, op_id, text) -> bool:
+    """Можно ли отправить это уведомление. Неплановая операция — всегда."""
+    if not op_id:
+        return True
+    try:
+        row = await pool.fetchrow(
+            "SELECT op_type, params->>'scheduled' AS scheduled FROM operation_queue WHERE id=$1",
+            int(op_id))
+        row = dict(row) if row else {}
+    except Exception:
+        return True
+    if str(row.get("scheduled")).lower() != "true":
+        return True
+    op_type = row.get("op_type")
+    window = _SCHEDULED_NOTICE_WINDOW_S.get(op_type, _SCHEDULED_NOTICE_DEFAULT_S)
+    try:
+        return await db.notify_dedup_ok(
+            pool, owner_id, _scheduled_notice_key(op_type, text), window)
+    except Exception:
+        return True
+
+
 async def _scheduled_report_wanted(pool, owner_id, op_type, params, result, final_status, summary) -> bool:
     """Нужен ли владельцу итоговый отчёт об операции.
 
@@ -1597,13 +1635,23 @@ async def _scheduled_report_wanted(pool, owner_id, op_type, params, result, fina
     # Ручной запуск или явный notify_owner — отчёт всегда. Плановый без
     # notify_owner дальше решается по исходу (успех/отмена молча, провал —
     # с дедупом).
-    if not (params.get("scheduled") and not result.get("notify_owner")):
+    if not params.get("scheduled"):
         return True
+    if result.get("notify_owner"):
+        # Исполнитель нашёл проблему — но ту же проблему плановый прогон
+        # находит каждые 15 минут: повторяем её не чаще окна типа.
+        window = _SCHEDULED_NOTICE_WINDOW_S.get(op_type, _SCHEDULED_NOTICE_DEFAULT_S)
+        try:
+            return await db.notify_dedup_ok(
+                pool, owner_id, _scheduled_notice_key(op_type, summary), window)
+        except Exception:
+            return True
     if op_status.is_productive(final_status) or op_status.normalize(final_status) == op_status.CANCELLED:
         return False
     try:
-        return await db.notify_dedup_ok(pool, owner_id, _scheduled_fail_key(op_type, summary),
-                                        _SCHEDULED_FAIL_DEDUP_S)
+        return await db.notify_dedup_ok(
+            pool, owner_id, _scheduled_fail_key(op_type, summary),
+            max(_SCHEDULED_FAIL_DEDUP_S, _SCHEDULED_NOTICE_WINDOW_S.get(op_type, 0)))
     except Exception:
         return True
 
@@ -1611,6 +1659,8 @@ async def _scheduled_report_wanted(pool, owner_id, op_type, params, result, fina
 async def _notify_operation_failed_attempt(pool, bot, owner_id, op_id, op_type, final_status, error, retry_info):
     from bot.utils.owner_error import owner_error
 
+    if not await _scheduled_notice_ok(pool, owner_id, op_id, f"{final_status}:{error}"):
+        return False
     return await db.notify_if_enabled(
         pool, bot, owner_id, "op_complete",
         _operation_notice_title(op_id, op_type, op_status.label(final_status), op_status.icon(final_status))
@@ -1640,6 +1690,8 @@ async def _notify_owner_about_op(
     выглядела как «ожидает» без объяснения, почему.
     """
     if not bot or not owner_id:
+        return
+    if not await _scheduled_notice_ok(pool, owner_id, op_id, text):
         return
     # Анти-повтор в notify_if_enabled живёт В ПАМЯТИ ПРОЦЕССА и окно у него
     # минута, поэтому для судьбы операции он не работает дважды: Railway
@@ -6822,6 +6874,20 @@ async def _dispatch_farm_tend(pool, bot, op_id, owner_id, params) -> dict:
     return await exec_tend(pool, bot, op_id, owner_id, params)
 
 
+async def _dispatch_resource_activity(pool, bot, op_id, owner_id, params) -> dict:
+    """День активности в своих ресурсах (S1): одна операция — один день сессии."""
+    from services.activity_turn import exec_resource_activity
+
+    return await exec_resource_activity(pool, bot, op_id, owner_id, params)
+
+
+async def _dispatch_content_mesh(pool, bot, op_id, owner_id, params) -> dict:
+    """Доставки сетки контента (S1): одна операция — созревшие доставки сетки."""
+    from services.content_mesh_turn import exec_content_mesh
+
+    return await exec_content_mesh(pool, bot, op_id, owner_id, params)
+
+
 async def _dispatch_chat_warmup(pool, bot, op_id, owner_id, params) -> dict:
     """Ход прогрева в чатах (S1): одна операция — один ход сессии."""
     from services.chat_warmup_turn import exec_chat_warmup
@@ -7019,6 +7085,8 @@ def _build_dispatch() -> dict:
         "farm_transfer": _dispatch_farm_transfer,
         "scheduled_fill": _dispatch_scheduled_fill,
         "chat_warmup": _dispatch_chat_warmup,
+        "content_mesh": _dispatch_content_mesh,
+        "resource_activity": _dispatch_resource_activity,
         # ── Прочее ────────────────────────────────────────────────────────────
         "contacts_sync": _dispatch_contacts_sync,
         "contacts_push": _dispatch_contacts_push,
@@ -13381,6 +13449,7 @@ from services.op_drivers.contacts import (  # noqa: E402,F401  (после вс�
 
 # Исполнитель «бот Infragram — бизнес-бот аккаунтов» живёт в services/op_drivers/business_bot.py.
 from services.op_drivers.business_bot import (  # noqa: E402,F401  (после всех определений — циклический импорт)
+    _business_bot_pause,
     _exec_business_bot_connect,
 )
 

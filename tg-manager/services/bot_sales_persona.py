@@ -50,6 +50,16 @@ def _affirms_age(text: str) -> bool:
     return any(w in t for w in _AGE_AFFIRM)
 
 
+def catalog_currency(persona: dict | None) -> str:
+    """Валюта прайса менеджера — одна на всего менеджера: та, что владелец
+    выбрал в «Настройке менеджера». У товара своя колонка currency есть, но её
+    никто не выбирает: форма товара её не шлёт, и раньше каждый товар,
+    добавленный вручную, получал «USD» — клиенту цены звучали в долларах при
+    рублях в настройке (23.12). Колонка товара держится равной валюте
+    менеджера (update_persona, schema_v533), а читаем всегда эту."""
+    return (str((persona or {}).get("currency") or "").strip().upper()[:8]) or "USD"
+
+
 def format_price(cents: int, currency: str = "USD") -> str:
     cents = int(cents or 0)
     return f"{cents // 100}.{cents % 100:02d} {currency}"
@@ -507,7 +517,7 @@ def build_system_prompt(persona: dict, products: list[dict],
         has_min = False
         from services.sales_cheap import PROMPT_PRODUCTS
         for pr in active[:PROMPT_PRODUCTS]:
-            price = (format_price(pr["price_cents"], pr.get("currency") or "USD")
+            price = (format_price(pr["price_cents"], catalog_currency(p))
                      if p.get("disclose_prices", True) else "цену уточните у оператора")
             stock = "" if pr.get("in_stock", True) else " (нет в наличии)"
             desc = f" — {pr['description'].strip()}" if pr.get("description") else ""
@@ -540,7 +550,7 @@ def build_system_prompt(persona: dict, products: list[dict],
                     parts = []
                     for v in vs[:8]:
                         vp = (format_price(v.get("price_cents", 0),
-                                           pr.get("currency") or "USD")
+                                           catalog_currency(p))
                               if p.get("disclose_prices", True) else "")
                         parts.append(f"{v.get('name')}"
                                      + (f" — {vp}" if vp else ""))
@@ -640,7 +650,7 @@ def build_system_prompt(persona: dict, products: list[dict],
             mot = 0
         if mot > 0:
             L.append("Минимальная сумма заказа — "
-                     f"{format_price(mot, p.get('currency') or 'USD')}. Не оформляй "
+                     f"{format_price(mot, catalog_currency(p))}. Не оформляй "
                      "заказ на меньшую сумму: вежливо предложи добрать до минимума.")
         # Бесплатная доставка от суммы.
         try:
@@ -649,7 +659,7 @@ def build_system_prompt(persona: dict, products: list[dict],
             fdt = 0
         if fdt > 0:
             L.append("Доставка бесплатна при заказе от "
-                     f"{format_price(fdt, p.get('currency') or 'USD')} — уместно "
+                     f"{format_price(fdt, catalog_currency(p))} — уместно "
                      "подскажи это, чтобы клиент добрал корзину.")
         # Потолок скидки без оператора.
         try:
@@ -666,7 +676,7 @@ def build_system_prompt(persona: dict, products: list[dict],
         active_dlv = [d for d in (delivery or []) if d.get("is_active", True)
                       and (d.get("name"))]
         if active_dlv:
-            cur = p.get("currency") or "USD"
+            cur = catalog_currency(p)
             parts = []
             for d in active_dlv[:10]:
                 price = ("бесплатно" if not int(d.get("price_cents") or 0)
@@ -963,7 +973,7 @@ async def generate_reply(persona: dict, products: list[dict], dialog: dict | Non
     extra = []
     if isinstance(dialog, dict) and dialog.get("order_total_cents"):
         extra.append(int(dialog["order_total_cents"]))
-    currency = persona.get("currency") or "USD"
+    currency = catalog_currency(persona)
     txt = None
     for attempt in range(2):
         txt, info = await _run_completion(persona, messages)
@@ -1107,9 +1117,15 @@ async def create_persona(pool, owner_id: int, name: str, **fields) -> dict:
     name = (name or "").strip()
     if not name:
         raise ValueError("имя персоны обязательно")
+    # Новый менеджер считает в основной валюте владельца (рубли, пока владелец
+    # не выбрал другую), а не в «USD» из умолчания колонки: иначе прайс,
+    # заказы и счета нового менеджера звучали в долларах, пока владелец не
+    # находил валюту в настройке менеджера.
+    from services import owner_currency
+    main = (await owner_currency.get_settings(pool, int(owner_id)))["currency"]
     row = await pool.fetchrow(
-        "INSERT INTO bot_sales_personas(owner_id, name) VALUES($1,$2) RETURNING *",
-        owner_id, name)
+        "INSERT INTO bot_sales_personas(owner_id, name, currency) VALUES($1,$2,$3) RETURNING *",
+        owner_id, name, (str(main or "").strip().upper()[:8] or owner_currency.DEFAULT_MAIN))
     d = dict(row)
     if fields:
         upd = await update_persona(pool, d["id"], owner_id, **fields)
@@ -1187,6 +1203,12 @@ async def update_persona(pool, persona_id: int, owner_id: int, **fields) -> dict
     r = await pool.fetchrow(
         f"UPDATE bot_sales_personas SET {', '.join(sets)}, updated_at=now() "
         f"WHERE id=${len(args)-1} AND owner_id=${len(args)} RETURNING *", *args)
+    if r is not None and fields.get("currency") is not None:
+        # Прайс менеджера — в его валюте: сменили валюту, сменилась и у товаров.
+        await pool.execute(
+            "UPDATE bot_sales_products SET currency=$3 "
+            "WHERE persona_id=$1 AND owner_id=$2 AND currency IS DISTINCT FROM $3",
+            persona_id, owner_id, catalog_currency(dict(r)))
     return _persona_out(r)
 
 
@@ -1684,15 +1706,23 @@ async def record_customer_message(pool, dialog_id: int, user_text: str) -> None:
 async def create_order(pool, owner_id: int, bot_id: int, persona_id: int | None,
                        customer_chat_id: int, *, customer_username: str = "",
                        customer_name: str = "", items: list | None = None,
-                       total_cents: int = 0, currency: str = "USD",
+                       total_cents: int = 0, currency: str | None = None,
                        contact: dict | None = None, note: str = "") -> dict:
+    # Заказ — в валюте менеджера, если валюту не назвали явно. Раньше здесь
+    # стоял «USD», и заказ (а за ним счёт к оплате) выходил в долларах при
+    # рублях в настройке менеджера.
     r = await pool.fetchrow(
         """INSERT INTO bot_sales_orders(owner_id, bot_id, persona_id, customer_chat_id,
                customer_username, customer_name, items, total_cents, currency, contact, note)
-           VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10::jsonb,$11) RETURNING *""",
+           VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8,
+                  COALESCE(NULLIF($9, ''),
+                           (SELECT upper(left(p.currency, 8)) FROM bot_sales_personas p
+                             WHERE p.id = $3 AND p.owner_id = $1),
+                           'USD'),
+                  $10::jsonb,$11) RETURNING *""",
         owner_id, bot_id, persona_id, customer_chat_id, customer_username,
         customer_name, json.dumps(items or []), int(total_cents),
-        (currency or "USD").upper()[:8], json.dumps(contact or {}), note)
+        (currency or "").strip().upper()[:8], json.dumps(contact or {}), note)
     return dict(r)
 
 
@@ -2070,7 +2100,7 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
                     order_id = order["id"]
                     await update_order(pool, order_id, owner_id, items=items, total_cents=total)
                 reply = crm_reorder.reply_text(
-                    items, missing, format_price(total, persona.get("currency") or "USD") if total else "")
+                    items, missing, format_price(total, catalog_currency(persona)) if total else "")
                 await append_turn(pool, dialog["id"], text, reply, stage="order" if items else None)
                 return {"reply": reply, "handoff": False, "silent": False, "operator": None,
                         "order_id": order_id, "channels": [], "persona_id": pid, "reorder": True}
@@ -2317,7 +2347,7 @@ def order_invoice_amount(order: dict, persona: dict) -> tuple[str, int] | None:
         if rate <= 0:
             return None
         return "XTR", max(1, -(-total * rate // 100))
-    currency = (order.get("currency") or persona.get("currency") or "USD").upper()
+    currency = (order.get("currency") or catalog_currency(persona)).upper()
     return currency, total
 
 
