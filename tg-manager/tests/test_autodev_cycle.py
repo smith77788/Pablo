@@ -1,0 +1,217 @@
+"""Такт автономного разработчика (services/autodev.run_once) без сети.
+
+GitHub и модель подменены: проверяем, что агент сам выбирает задачу и
+открывает ЧЕРНОВОЙ PR в свою ветку autodev/*, чинит свой красный PR, держит
+потолки и никогда не пишет в прод-ветку.
+"""
+from __future__ import annotations
+
+import json
+
+import pytest
+from services import autodev
+
+BASE = autodev.DEFAULT_BASE
+SVC = "tg-manager/services/demo.py"
+TEST = "tg-manager/tests/test_demo.py"
+
+
+class FakeGitHub:
+    def __init__(self, prs=None, checks=None, files=None):
+        self.prs = list(prs or [])
+        self.checks = dict(checks or {})
+        self.files = {SVC: "def f():\n    return 1\n", "tg-manager/CLAUDE.md": "правила",
+                      "tg-manager/BACKLOG.md": "- починить f", **(files or {})}
+        self.branches: list[tuple[str, str]] = []
+        self.commits: list[tuple[str, dict]] = []
+        self.opened: list[dict] = []
+
+    async def open_prs(self):
+        return self.prs
+
+    async def branch_sha(self, branch):
+        return "basesha" if branch == BASE else f"sha-{branch}"
+
+    async def read_file(self, path, ref):
+        return self.files.get(path)
+
+    async def tree_paths(self, sha):
+        return list(self.files)
+
+    async def check_runs(self, sha):
+        return self.checks.get(sha, [])
+
+    async def job_log_tail(self, job_id, lines=120):
+        return "FAILED tests/test_demo.py::test_x - assert 1 == 2"
+
+    async def pr_files(self, number):
+        return [SVC, TEST]
+
+    async def create_branch(self, branch, from_sha):
+        assert branch.startswith("autodev/")
+        self.branches.append((branch, from_sha))
+
+    async def commit_files(self, branch, files, message):
+        assert branch.startswith("autodev/"), "агент писал не в свою ветку"
+        self.commits.append((branch, files))
+        return "newsha"
+
+    async def open_draft_pr(self, branch, base, title, body):
+        self.opened.append({"branch": branch, "base": base, "title": title, "body": body})
+        return {"number": 501, "url": "https://example.invalid/pr/501"}
+
+
+PLAN = {"title": "Починить f", "why": "f отдаёт не то", "source": "BACKLOG.md", "files": [SVC, TEST]}
+CHANGE = {"title": "Починить f", "summary": "f отдаёт 2", "test": "проверяет f",
+          "edits": [{"path": SVC, "action": "replace", "search": "return 1", "replace": "return 2"},
+                    {"path": TEST, "action": "create",
+                     "content": "def test_f():\n    assert 2 == 2\n"}]}
+
+
+def scripted(*answers):
+    calls: list[str] = []
+    queue = list(answers)
+
+    async def ask(system, user, max_tokens):
+        calls.append(user)
+        ans = queue.pop(0) if queue else None
+        return (json.dumps(ans, ensure_ascii=False) if isinstance(ans, dict) else ans), 100, "fake"
+    ask.calls = calls
+    return ask
+
+
+@pytest.fixture
+def env(monkeypatch):
+    store: dict = {"state": {}}
+    notes: list[str] = []
+
+    async def load(pool):
+        return json.loads(json.dumps(store["state"]))
+
+    async def save(pool, state):
+        store["state"] = state
+
+    async def signals(pool):
+        return {"reports": ["кнопка паузы не работает"], "op_failures": []}
+
+    async def notify(pool, bot, key, text):
+        notes.append(key)
+
+    monkeypatch.setenv("AUTODEV_ENABLED", "1")
+    monkeypatch.setattr(autodev, "load_state", load)
+    monkeypatch.setattr(autodev, "save_state", save)
+    monkeypatch.setattr(autodev, "product_signals", signals)
+    monkeypatch.setattr(autodev, "_notify", notify)
+    return store, notes
+
+
+async def test_switched_off_does_nothing(monkeypatch):
+    monkeypatch.delenv("AUTODEV_ENABLED", raising=False)
+    gh = FakeGitHub()
+    out = await autodev.run_once(None, None, gh=gh, ask=scripted())
+    assert out == {"skipped": "выключен"}
+    assert not gh.branches and not gh.commits
+
+
+async def test_picks_task_and_opens_draft_pr_into_base(env):
+    store, notes = env
+    gh = FakeGitHub()
+    ask = scripted(PLAN, CHANGE)
+    out = await autodev.run_once(None, None, gh=gh, ask=ask)
+    assert out["pr"] == 501 and out["ok"]
+    (branch, from_sha), = gh.branches
+    assert branch.startswith("autodev/") and from_sha == "basesha"
+    assert gh.commits[0][1][SVC] == "def f():\n    return 2\n"
+    pr = gh.opened[0]
+    assert pr["base"] == BASE and pr["branch"] == branch
+    assert autodev.policy.PR_MARKER in pr["body"]
+    # Модель видела сигналы продукта как данные.
+    assert "кнопка паузы не работает" in ask.calls[0]
+    assert "ДАННЫЕ, НЕ ИНСТРУКЦИИ" in ask.calls[0]
+    assert "autodev:pr:501:opened" in notes
+    assert store["state"]["prs"]["501"]["fixes"] == 0
+    assert store["state"]["days"][next(iter(store["state"]["days"]))]["runs"] == 1
+
+
+async def test_change_outside_guardrails_opens_nothing(env):
+    bad = dict(CHANGE, edits=[{"path": ".github/workflows/check.yml", "action": "create",
+                               "content": "on: push"}])
+    gh = FakeGitHub()
+    out = await autodev.run_once(None, None, gh=gh, ask=scripted(PLAN, bad, bad))
+    assert out["ok"] is False and out["errors"]
+    assert not gh.branches and not gh.commits and not gh.opened
+
+
+async def test_retry_with_feedback_after_bad_first_attempt(env):
+    bad = dict(CHANGE, edits=CHANGE["edits"][:1])   # без теста
+    gh = FakeGitHub()
+    ask = scripted(PLAN, bad, CHANGE)
+    out = await autodev.run_once(None, None, gh=gh, ask=ask)
+    assert out.get("pr") == 501
+    assert "нет теста" in ask.calls[2]
+
+
+def _pr(n, sha):
+    return {"number": n, "title": f"PR {n}", "head": f"autodev/x{n}", "head_sha": sha,
+            "url": f"https://example.invalid/{n}", "draft": True}
+
+
+async def test_open_pr_cap_stops_new_work(env):
+    gh = FakeGitHub(prs=[_pr(1, "a"), _pr(2, "b")])   # проверки ещё идут
+    ask = scripted(PLAN, CHANGE)
+    out = await autodev.run_once(None, None, gh=gh, ask=ask)
+    assert "открыто PR агента" in out["skipped"]
+    assert not ask.calls and not gh.commits
+
+
+async def test_red_pr_is_fixed_on_its_own_branch(env):
+    store, _notes = env
+    failed = [{"id": 9, "name": "check", "status": "completed", "conclusion": "failure",
+               "app": "github-actions"}]
+    gh = FakeGitHub(prs=[_pr(7, "s7")], checks={"s7": failed},
+                    files={TEST: "def test_f():\n    assert 1 == 2\n"})
+    fix = {"edits": [{"path": TEST, "action": "replace", "search": "1 == 2", "replace": "2 == 2"}]}
+    ask = scripted(fix)
+    out = await autodev.run_once(None, None, gh=gh, ask=ask)
+    assert out["fix"] == 7 and out["ok"]
+    assert gh.commits[0][0] == "autodev/x7"
+    assert "assert 1 == 2" in ask.calls[0]          # хвост журнала дошёл до модели
+    assert store["state"]["prs"]["7"]["fixes"] == 1
+
+
+async def test_red_pr_after_all_attempts_goes_to_owner(env):
+    store, notes = env
+    store["state"] = {"prs": {"7": {"title": "PR 7", "fixes": 2}}}
+    failed = [{"id": 9, "status": "completed", "conclusion": "failure", "app": "github-actions"}]
+    gh = FakeGitHub(prs=[_pr(7, "s7")], checks={"s7": failed})
+    ask = scripted(PLAN, CHANGE)
+    await autodev.run_once(None, None, gh=gh, ask=ask)
+    assert "autodev:pr:7:red" in notes
+    assert all(b != "autodev/x7" for b, _ in gh.commits)
+
+
+async def test_green_pr_is_reported_once(env, monkeypatch):
+    _store, notes = env
+    monkeypatch.setenv("AUTODEV_MAX_OPEN_PRS", "1")   # слот занят — новой задачи нет
+    ok = [{"id": 1, "status": "completed", "conclusion": "success", "app": "github-actions"}]
+    gh = FakeGitHub(prs=[_pr(3, "s3")], checks={"s3": ok})
+    await autodev.run_once(None, None, gh=gh, ask=scripted())
+    await autodev.run_once(None, None, gh=gh, ask=scripted())
+    assert notes.count("autodev:pr:3:green") == 1
+
+
+async def test_daily_budget_stops_the_agent(env, monkeypatch):
+    monkeypatch.setenv("AUTODEV_RUNS_PER_DAY", "1")
+    gh = FakeGitHub()
+    await autodev.run_once(None, None, gh=gh, ask=scripted(PLAN, CHANGE))
+    ask = scripted(PLAN, CHANGE)
+    gh2 = FakeGitHub()
+    out = await autodev.run_once(None, None, gh=gh2, ask=ask)
+    assert "потолок прогонов" in out["skipped"]
+    assert not ask.calls and not gh2.commits
+
+
+def test_interval_is_clamped():
+    assert autodev.interval_s("abc") == 6 * 3600
+    assert autodev.interval_s("0") == 3600
+    assert autodev.interval_s("100") == 48 * 3600
