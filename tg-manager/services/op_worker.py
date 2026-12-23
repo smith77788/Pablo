@@ -1449,10 +1449,10 @@ async def _explain_circuit_pause(
         f"⏸ <b>Операции приостановлены на {_mins} мин</b>\n\n"
         f"Сработал предохранитель: подряд несколько операций завершились сбоем, "
         f"и продолжать в том же темпе опасно для аккаунтов. Очередь не потеряна "
-        f"— операции стартуют сами, когда пауза закончится.\n\n"
-        f"Пока идёт пауза, проверьте состояние аккаунтов и прокси: обычно "
-        f"причина там.",
+        f"— операции стартуют сами, когда пауза закончится.",
         dedup_key=f"circuit:{owner_id}",
+        # Пауза снимается сама — только лента.
+        feed_only=True,
     )
 
 
@@ -1545,13 +1545,11 @@ async def _notify_operation_accepted(pool, bot, owner_id, op_id, op_type, *,
         # «принята исполнителем» по ней каждые 15 минут — чистый шум и в
         # Telegram, и в ленте мини-аппа. Об итоге скажет отчёт или сбой.
         return True
-    if miniapp_feed_only:
-        # The quick-check screen already confirms queueing. Keep the linked
-        # acceptance in its history; Telegram is for the actual outcome.
-        delivery["miniapp_feed_only"] = True
-    else:
-        if op_type == "global_presence_channel":
-            delivery["defer_operation_start"] = True
+    # «Принята исполнителем» — всегда только лента мини-аппа. Операцию
+    # владелец запустил сам, и экран запуска уже показал, что она в очереди;
+    # в Telegram идёт итог операции, а не каждый её шаг.
+    delivery["miniapp_feed_only"] = True
+    if not miniapp_feed_only:
         try:
             from services import behavioral_engine as _be
 
@@ -1565,7 +1563,7 @@ async def _notify_operation_accepted(pool, bot, owner_id, op_id, op_type, *,
     return await db.notify_if_enabled(
         pool, bot, owner_id, "op_complete",
         _operation_notice_title(op_id, op_type, "принята исполнителем", "⚙️") + prediction,
-        reply_markup=None if miniapp_feed_only else _operation_notice_markup(op_id),
+        reply_markup=None,
         dedup_key=f"start:{op_id}",
         link=_operation_notice_link(op_id),
         **delivery,
@@ -1627,8 +1625,13 @@ async def _notify_operation_failed_attempt(pool, bot, owner_id, op_id, op_type, 
 async def _notify_owner_about_op(
     pool: "asyncpg.Pool", bot, owner_id: int | None, text: str,
     dedup_key: str | None = None, op_id: int | None = None,
+    *, feed_only: bool = False,
 ) -> None:
     """Сказать владельцу о судьбе его операции. Никогда не бросает.
+
+    feed_only — система уже справилась сама (пауза снимется, операция
+    продолжится или перезапустится без человека): запись только в ленте
+    мини-аппа, без сообщения в Telegram.
 
     Пути отложенного возврата в очередь не проходят через общий блок финальных
     уведомлений в _run_op_task — он ниже по коду, а они делают `return`. Из-за
@@ -1660,7 +1663,7 @@ async def _notify_owner_about_op(
         _delivered = await db.notify_if_enabled(
             pool, bot, owner_id, "op_complete", text,
             reply_markup=_operation_notice_markup(op_id), dedup_key=dedup_key,
-            link=_operation_notice_link(op_id))
+            link=_operation_notice_link(op_id), miniapp_feed_only=feed_only)
     except Exception:
         log_exc_swallow(log, f"op_worker: уведомление владельцу {owner_id} не ушло")
         _delivered = False
@@ -2683,6 +2686,8 @@ async def _resume_op_over_ceiling(
         f"рассылке/набору положено идти часами на безопасном темпе. Отменять и "
         f"запускать заново не нужно — повтор только сбил бы прогресс.",
         dedup_key=f"ceiling-resume:{op_id}", op_id=op_id,
+        # «Это не ошибка, продолжится само» — только лента.
+        feed_only=True,
     )
 
 
@@ -4200,6 +4205,8 @@ async def _maybe_requeue(
             f"повторный запуск только добавит ограничений."
             + (f"\n\n<i>{str(exc)[:200]}</i>" if str(exc) else ""),
             dedup_key=f"retry:{op_id}:{retry_count}", op_id=op_id,
+            # Продолжится сама после паузы Telegram — только лента.
+            feed_only=True,
         )
     return True
 
@@ -7639,7 +7646,10 @@ async def _run_op_task(pool: asyncpg.Pool, bot: Bot, row: dict) -> None:
                             f"операция перезапустится сама и продолжит со "
                             f"следующей цели — сделанное не повторится.",
                             dedup_key=f"stall:{op_id}:{_to.where[:40]}",
-                            op_id=op_id)
+                            op_id=op_id,
+                            # Перезапустится сама — только лента; если
+                            # попытки кончатся, придёт итог операции.
+                            feed_only=True)
                         raise TimeoutError(
                             f"Операция встала и прервана: {_to.where}. "
                             f"Прогон прерван, "
