@@ -728,7 +728,8 @@ async def _dispatch(pool, main_bot, owner_id: int, *, bot_id: int, event: str, k
         extra["live_key"] = f"lead_phone:{lead_id}:{next(_seq)}"
     await db.notify_if_enabled(pool, main_bot, owner_id, "new_user", text,
                                reply_markup=dm_markup, dedup_key=dedup_key(dedup),
-                               link=link, **extra)
+                               link=link, project={"bot_id": int(bot_id)} if bot_id else None,
+                               **extra)
     if pending:
         _spawn(_phone_followup(pool, main_bot, owner_id, lead_id, batch, chat_id=chat_id,
                                rebuild=rebuild, markup=markup, sent=sent,
