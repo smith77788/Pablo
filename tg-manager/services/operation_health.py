@@ -120,6 +120,12 @@ WITH acts AS (
    WHERE w.owner_id = $1 AND w.status IN ('ok', 'error')
      AND w.created_at >= now() - make_interval(days => $2::int)
   UNION ALL
+  SELECT 'account_sales', s.status = 'ok', NULLIF(s.last_reason, '')
+    FROM account_sales_outcomes s
+    CROSS JOIN LATERAL generate_series(1, LEAST(s.n, 100000)) AS one
+   WHERE s.owner_id = $1 AND s.status IN ('ok', 'error')
+     AND s.day >= (now() - make_interval(days => $2::int))::date
+  UNION ALL
   SELECT 'content_mesh', q.status = 'sent', q.error_msg
     FROM mesh_queue q
     JOIN content_meshes m ON m.id = q.mesh_id
@@ -139,6 +145,7 @@ ENGINE_LABELS = {
     "chat_warmup": "Прогрев в чатах",
     "activity": "Активность аккаунтов",
     "content_mesh": "Сетка контента",
+    "account_sales": "Менеджер продаж на аккаунтах",
 }
 
 
