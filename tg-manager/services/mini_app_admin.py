@@ -99,8 +99,9 @@ def _admin_action_ru(action: str | None) -> str:
 
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать админские маршруты мини-аппа."""
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _INTERNAL_ERROR, _admin_broadcast_core, _err, _get_uid, _is_admin,
+        _admin_broadcast_core, _err, _get_uid, _is_admin,
         _json_resp, _list_limit, _list_offset, _page_meta, _safe_count,
         _safe_fetch, bad_body_response, log,
     )
@@ -155,9 +156,9 @@ def setup_routes(app: web.Application, pool) -> None:
                           for r in rows],
                 "total": total, "q": q,
                 "page": _page_meta(offset, limit, len(rows), total)})
-        except Exception:
+        except Exception as exc:
             log.exception("admin_users uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def admin_stats(request: web.Request) -> web.Response:
         """Системная статистика (только для админов)."""
@@ -196,9 +197,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 stats["onboarding"] = None
             _ADMIN_STATS_CACHE["stats"] = (_time.monotonic(), stats)
             return _json_resp(stats)
-        except Exception:
+        except Exception as exc:
             log.exception("admin_stats uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def admin_user_detail(request: web.Request) -> web.Response:
         """Детали пользователя (только для админов)."""
@@ -227,9 +228,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "channels": int(channels),
                 "accounts": int(accounts),
             })
-        except Exception:
+        except Exception as exc:
             log.exception("admin_user_detail uid=%d target=%d", uid, target_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     def _phone_masked(phone: str) -> str:
         """Телефон чужого аккаунта — только хвост.
@@ -323,9 +324,9 @@ def setup_routes(app: web.Application, pool) -> None:
                               "last_used": _iso(a["last_used"]),
                               "added_at": _iso(a["added_at"])} for a in accounts],
             })
-        except Exception:
+        except Exception as exc:
             log.exception("admin_user_assets uid=%d target=%d", uid, target_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def admin_broadcast(request: web.Request) -> web.Response:
         """Рассылка всем пользователям (только для админов)."""
@@ -341,9 +342,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Нужен текст")
         try:
             return _json_resp(await _admin_broadcast_core(pool, uid, text))
-        except Exception:
+        except Exception as exc:
             log.exception("admin_broadcast uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def admin_broadcast_recent(request: web.Request) -> web.Response:
         """Последние рассылки всем пользователям: что, скольким, доехало ли.
@@ -387,9 +388,9 @@ def setup_routes(app: web.Application, pool) -> None:
                     "finished": bool(d.get("finished")),
                 })
             return _json_resp({"broadcasts": out, "total": int(total or 0)})
-        except Exception:
+        except Exception as exc:
             log.exception("admin_broadcast_recent uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def _admin_target(request: web.Request):
         """Общая проверка админ-действия: (uid, target_id) или (None, error-resp)."""
@@ -424,9 +425,9 @@ def setup_routes(app: web.Application, pool) -> None:
             from database import db as _db
             await _db.grant_plan_to_user(pool, target_id, uid, "paid", months)
             return _json_resp({"ok": True, "months": months})
-        except Exception:
+        except Exception as exc:
             log.exception("admin_user_grant uid=%d target=%d", uid, target_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def admin_user_revoke(request: web.Request) -> web.Response:
         """Отозвать подписку пользователя."""
@@ -441,9 +442,9 @@ def setup_routes(app: web.Application, pool) -> None:
             from database import db as _db
             await _db.revoke_plan_from_user(pool, target_id, uid)
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("admin_user_revoke uid=%d target=%d", uid, target_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def admin_user_ban(request: web.Request) -> web.Response:
         """Забанить пользователя (нельзя банить админов и себя)."""
@@ -460,9 +461,9 @@ def setup_routes(app: web.Application, pool) -> None:
             from database import db as _db
             await _db.ban_user(pool, target_id, uid, "Забанен из mini app")
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("admin_user_ban uid=%d target=%d", uid, target_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def admin_user_unban(request: web.Request) -> web.Response:
         """Разбанить пользователя."""
@@ -477,9 +478,9 @@ def setup_routes(app: web.Application, pool) -> None:
             from database import db as _db
             await _db.unban_user(pool, target_id, uid)
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("admin_user_unban uid=%d target=%d", uid, target_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def admin_audit(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -576,9 +577,9 @@ def setup_routes(app: web.Application, pool) -> None:
                                        if r["avg_duration_s"] is not None else None),
                 })
             return _json_resp({"stats": out, "days": days})
-        except Exception:
+        except Exception as exc:
             log.exception("admin_ops_stats uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def admin_actions(request: web.Request) -> web.Response:
         """Журнал действий админов (admin_audit_log): кто, что, над кем, когда.
@@ -620,9 +621,9 @@ def setup_routes(app: web.Application, pool) -> None:
                  "created_at": r["created_at"].isoformat() if r["created_at"] else None}
                 for r in rows], "total": int(total or 0),
                 "has_more": offset + len(rows) < int(total or 0)})
-        except Exception:
+        except Exception as exc:
             log.exception("admin_actions uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     from services import tiers as _tiers
 
@@ -664,9 +665,9 @@ def setup_routes(app: web.Application, pool) -> None:
                           COALESCE(SUM(amount_usd), 0) AS usd_all,
                           COUNT(DISTINCT user_id) AS payers
                    FROM payments WHERE status = 'confirmed'""")
-        except Exception:
+        except Exception as exc:
             log.exception("admin_payments uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         total = int(total or 0)
         return _json_resp({
             "payments": [{
@@ -724,9 +725,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "SELECT COUNT(*) FROM error_reports er WHERE ($1 = '' OR er.status = $1)", status)
             by_status = await pool.fetch(
                 "SELECT status, COUNT(*) AS n FROM error_reports GROUP BY status")
-        except Exception:
+        except Exception as exc:
             log.exception("admin_reports uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         total = int(total or 0)
         return _json_resp({
             "reports": [{
@@ -766,9 +767,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 return _err("Отчёт не найден", 404)
             # Журнал админов пишет общий слой (admin_audit_middleware) — для
             # каждого изменяющего запроса к /admin/*; вторая запись была бы дублем.
-        except Exception:
+        except Exception as exc:
             log.exception("admin_report_status uid=%d report=%d", uid, report_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, "status": new_status,
                            "status_ru": REPORT_STATUS_RU[new_status]})
 
@@ -803,9 +804,9 @@ def setup_routes(app: web.Application, pool) -> None:
             from services import llm_gate as _lg
             usage = await _lg.usage_today()
             pauses = await _lg.active_pauses()
-        except Exception:
+        except Exception as exc:
             log.exception("admin_llm_quota uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         calls = sum(int(r.get("calls") or 0) for r in usage)
         limited = sum(int(r.get("limited") or 0) for r in usage)
         # Доля упоров в лимит — по ВСЕМ провайдерам за сутки, а не по
