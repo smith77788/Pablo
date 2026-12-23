@@ -1438,7 +1438,7 @@ async def cb_view_account(
         )
         if cd_aware > now:
             human_cd = _fmt_cooldown_human(cd_aware, now)
-            cooldown_line = f"⏳ Кулдаун: <b>{cd_aware.strftime('%d.%m %H:%M')} UTC</b> ({human_cd})"
+            cooldown_line = f"⏳ Кулдаун: <b>{human_cd}</b>"
 
     # Flood events 7d
     flood_cnt = int(acc.get("flood_count_7d") or 0)
