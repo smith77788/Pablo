@@ -14155,14 +14155,13 @@ async function loadOps() {
     // за «всего 0» нельзя: на экране в этот момент лежат строки. Плитка тогда
     // обязана называться «Показано», иначе размер страницы выдаётся за очередь.
     const c = (d.counts && Object.keys(d.counts).length) ? d.counts : null;
-    const kpiLabels = c ? {'Всего':'Всего'} : {'Всего':'Показано'};
     OPS_LAST_COUNTS = (c && !OPS_PROJECT_ID) ? c : null;
     const cnt = k => c ? (c[k]||0) : OPS_ROWS.filter(o=>o.status===k).length;
     const running = cnt('running'), pending = cnt('pending'), paused = cnt('paused');
     const failed  = cnt('failed'),  done    = cnt('done');
     const all = c ? Object.values(c).reduce((a,b)=>a+b,0) : OPS_ROWS.length;
-    import('/miniapp/queue_notifications_view.js').then(({renderQueueCounters}) => {
-      if (revision === OPS_LOAD_REVISION) renderQueueCounters({all, done, running, pending, paused, failed, total:!!c, allLabel:kpiLabels['Всего']}, txt, num);
+    import('/miniapp/queue_notifications_view.js').then(m => {
+      if (revision === OPS_LOAD_REVISION) m.renderQueueCounters({all, done, running, pending, paused, failed, total:!!c, allLabel:c?'Всего':'Показано'}, txt, num), m.renderWarmupSummary(revision);
     }).catch(() => { if (revision === OPS_LOAD_REVISION) txt('opsKpi', ''); });
     renderOps();
   } catch(e) {
@@ -19669,7 +19668,7 @@ const OP_RU = {
   enable_bot_settings_b2b:'Включение режима bot-to-bot',
   gift_scan:'Сканирование подарков',
   gift_transfer:'Передача Telegram-подарков',
-  farm_create:'Ферма: создание', farm_tend:'Ферма: отлёжка', farm_transfer:'Ферма: передача', scheduled_fill:'Отложенные публикации', chat_warmup:'Прогрев в чате',
+  farm_create:'Ферма: создание', farm_tend:'Ферма: отлёжка', farm_transfer:'Ферма: передача', scheduled_fill:'Отложенные публикации', chat_warmup:'Прогрев в чате', resource_activity:'Активность', content_mesh:'Сетка контента',
   global_presence_bot:'Глобальное присутствие — бот',
   global_presence_channel:'Глобальное присутствие — каналы',
   global_presence_full_package:'Глобальное присутствие — полный пакет',

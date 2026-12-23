@@ -422,6 +422,25 @@ def _display_name(sender) -> str:
                                 getattr(sender, "last_name", None)) if x) or ""
 
 
+async def note_outcome(pool, owner_id: int, account_id: int, status: str, code: str,
+                       reason: str = "") -> None:
+    """Итог хода менеджера на аккаунте в account_sales_outcomes (S1, A3):
+    счётчик по дню, статусу и коду. Его читает отчёт о сбоях: «клиенту не
+    ответили» больше не остаётся только в логе процесса. Сбой записи ответ
+    не роняет."""
+    from services.logger import log_exc_swallow
+    try:
+        await pool.execute(
+            "INSERT INTO account_sales_outcomes(owner_id, account_id, status, code, last_reason) "
+            "VALUES($1, $2, $3, $4, NULLIF($5, '')) "
+            "ON CONFLICT (owner_id, account_id, day, status, code) DO UPDATE "
+            "SET n = account_sales_outcomes.n + 1, updated_at = now(), "
+            "last_reason = COALESCE(EXCLUDED.last_reason, account_sales_outcomes.last_reason)",
+            int(owner_id), int(account_id), status, code, (reason or "")[:300])
+    except Exception:
+        log_exc_swallow(log, f"account_sales: итог хода acc={account_id}")
+
+
 async def answer(pool, bot, owner_id: int, account_id: int, event, sender, text: str,
                  *, is_private: bool) -> dict | None:
     """Ход менеджера и доставка ответа клиентом слушателя. Возвращает итог хода
@@ -431,6 +450,7 @@ async def answer(pool, bot, owner_id: int, account_id: int, event, sender, text:
     customer = int(getattr(event, "sender_id", None) or getattr(sender, "id", 0) or 0)
     if not chat_id or not customer:
         return None
+    from services import outcome_codes as oc
     lock = _locks.setdefault((int(account_id), chat_id), asyncio.Lock())
     async with lock:
         try:
@@ -441,14 +461,20 @@ async def answer(pool, bot, owner_id: int, account_id: int, event, sender, text:
                 # клиента слушателя не отвечаем вовсе.
                 log.warning("account_sales: acc=%s — нет живого подключения слушателя, "
                             "клиенту %s не ответили", account_id, customer)
+                await note_outcome(pool, owner_id, account_id, "error", oc.ERROR,
+                                   "Аккаунт не подключён к приёму сообщений — клиенту не ответили")
                 return None
             if paused_for(account_id) > 0:
                 log.info("account_sales: acc=%s на паузе Telegram ещё %ss — менеджер молчит",
                          account_id, int(paused_for(account_id)))
+                await note_outcome(pool, owner_id, account_id, "error", oc.FLOOD_WAIT,
+                                   "Пауза Telegram у аккаунта — клиенту не ответили")
                 return None
             from services import infra_memory
             if await infra_memory.is_account_quarantined(pool, int(account_id)):
                 log.info("account_sales: acc=%s в карантине — менеджер молчит", account_id)
+                await note_outcome(pool, owner_id, account_id, "error", oc.DEFERRED,
+                                   "Аккаунт отдыхает после ограничения — клиенту не ответили")
                 return None
             # Назначение могли снять, пока сообщение ждало очереди: перечитать.
             persona = await persona_for_account(pool, account_id, fresh=True)
@@ -457,6 +483,8 @@ async def answer(pool, bot, owner_id: int, account_id: int, event, sender, text:
             if hourly_left(account_id) <= 0:
                 log.warning("account_sales: acc=%s — потолок %s ответов в час, клиент %s "
                             "подождёт", account_id, REPLIES_PER_HOUR, customer)
+                await note_outcome(pool, owner_id, account_id, "error", oc.DEFERRED,
+                                   f"Потолок {REPLIES_PER_HOUR} ответов в час — клиенту не ответили")
                 return None
             from services import bot_sales_persona as bsp
             res = await bsp.handle_incoming(
@@ -467,19 +495,30 @@ async def answer(pool, bot, owner_id: int, account_id: int, event, sender, text:
                 return res
             reply = res.get("reply") or ""
             if reply:
-                await _deliver(pool, client, event, account_id, chat_id, reply,
-                               reply_to=None if is_private else getattr(
-                                   getattr(event, "message", None), "id", None))
+                failed: list[str] = []
+                sent = await _deliver(pool, client, event, account_id, chat_id, reply,
+                                      reply_to=None if is_private else getattr(
+                                          getattr(event, "message", None), "id", None),
+                                      failed=failed)
+                if sent:
+                    await note_outcome(pool, owner_id, account_id, "ok", oc.OK)
+                else:
+                    why = failed[0] if failed else "пауза или потолок ответов"
+                    await note_outcome(pool, owner_id, account_id, "error",
+                                       oc.classify_message(why),
+                                       f"Ответ клиенту не ушёл: {why}")
             await _after_turn(pool, bot, res, owner_id=owner_id, account_id=account_id,
                               customer=customer, sender=sender, text=text)
             return res
-        except Exception:
+        except Exception as exc:
             log_exc_swallow(log, f"account_sales: ответ acc={account_id} chat={chat_id}")
+            await note_outcome(pool, owner_id, account_id, "error", oc.ERROR,
+                               f"Ход менеджера сорвался: {type(exc).__name__}")
             return None
 
 
 async def _deliver(pool, client, event, account_id: int, chat_id: int, reply: str,
-                   *, reply_to=None) -> int:
+                   *, reply_to=None, failed: list | None = None) -> int:
     """«Прочитал» → «печатает…» → короткие реплики. Возвращает, сколько ушло."""
     from services import bot_sales_persona as bsp
     from services import flood_engine
@@ -509,6 +548,8 @@ async def _deliver(pool, client, event, account_id: int, chat_id: int, reply: st
                 timeout=SEND_TIMEOUT_S)
         except Exception as exc:
             name = type(exc).__name__
+            if failed is not None:
+                failed.append(f"{name}: {exc}"[:200])
             if "PeerFlood" in name or "PEER_FLOOD" in str(exc):
                 _pause(account_id, PEER_FLOOD_PAUSE_S)
                 log.warning("account_sales: acc=%s PeerFlood — менеджер молчит час", account_id)
