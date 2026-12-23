@@ -1293,6 +1293,9 @@ async def run_copilot_loop(pool: asyncpg.Pool, bot) -> None:
                             "restriction",
                             report,
                             reply_markup=markup,
+                            # Только лента: это советы ИИ-аналитика, не
+                            # событие, на которое надо реагировать сейчас.
+                            miniapp_feed_only=True,
                         )
                     await asyncio.sleep(1)  # небольшая пауза между пользователями
                 except Exception as e:

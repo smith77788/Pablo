@@ -10832,16 +10832,18 @@ function hidePairingOverlay(owner){
     loadBots();
     loadAdminSection();
     // Keep the app route separate from Telegram's WebApp parameters.
+    // Some Telegram clients strip our hash: the bot repeats the route as ?open=.
+    const _qs = new URLSearchParams(location.search);
     let _raw = (tg.initDataUnsafe?.start_param || '').trim();
     if (!_raw) {
       _raw = ((location.hash || '').replace(/^#/, '').split('&')
-                .find(p => p && !p.startsWith('tgWebApp')) || '').trim();
+                .find(p => p && !p.startsWith('tgWebApp')) || '').trim() || _qs.get('open') || '';
     }
     _raw = (_raw.split(/[?&]/).find(p => p && !p.startsWith('tgWebApp')) || '').trim();
-    // Some Telegram clients strip our hash. This exact CRM link also carries
-    // a query fallback; it never turns the UUID into authorization.
+    // This exact CRM link also carries a query fallback; it never turns the
+    // UUID into authorization.
     if (!_raw || _raw === 'crm_contact' || _raw.startsWith('crm_contact:')) {
-      const crmLinks = new URLSearchParams(location.search).getAll('crm_contact');
+      const crmLinks = _qs.getAll('crm_contact');
       if (crmLinks.length) {
         const exact = crmLinks.length === 1 ? 'crm_contact:' + crmLinks[0].toLowerCase() : '';
         _raw = exact && (!_raw || _raw.toLowerCase() === exact) ? exact : 'crm_contact:';

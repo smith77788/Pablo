@@ -1835,11 +1835,11 @@ async def _process_bj_links(
 async def fsm_bulk_join_links(
     message: Message, state: FSMContext, pool: asyncpg.Pool
 ) -> None:
-    import re as _re
+    from services import tg_ref
 
-    _link_re = _re.compile(r"^(@[\w]{4,}\s*$|https?://t\.me/[\w\-+/]+|[-\d]{8,})")
-    raw = message.text or ""
-    links = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    # t.me/name, просто name и @name — одно и то же; непонятные строки
+    # пропускаются, а не отклоняют весь список (services/tg_ref.py).
+    links, bad = tg_ref.split_refs((message.text or "").splitlines())
     if not links:
         kb = InlineKeyboardBuilder()
         kb.button(text="❌ Отмена", callback_data=MassOpCb(action="menu"))
@@ -1854,18 +1854,8 @@ async def fsm_bulk_join_links(
             "⚠️ Максимум 50 ссылок за одну операцию.", reply_markup=kb.as_markup()
         )
         return
-    bad = [ln for ln in links if not _link_re.match(ln)]
     if bad:
-        sample = "\n".join(f"  • <code>{ln[:50]}</code>" for ln in bad[:3])
-        kb = InlineKeyboardBuilder()
-        kb.button(text="❌ Отмена", callback_data=MassOpCb(action="menu"))
-        await message.answer(
-            f"⚠️ Неверный формат ссылок ({len(bad)} шт.):\n{sample}\n\n"
-            "Ожидается: @username, https://t.me/... или ID (−1001234567890)",
-            parse_mode="HTML",
-            reply_markup=kb.as_markup(),
-        )
-        return
+        await message.answer(f"ℹ️ Пропущено непонятных строк: {len(bad)}.")
     await _process_bj_links(links, message, state, pool)
 
 

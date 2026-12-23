@@ -17,7 +17,7 @@ pytestmark = pytest.mark.skipif(not DSN, reason="requires disposable PostgreSQL"
 
 
 @pytest.mark.parametrize(
-    "full", [False, True], ids=["quick-feed-only", "full-retains-start-dm"]
+    "full", [False, True], ids=["quick-feed-only", "full-feed-only"]
 )
 def test_signed_health_start_notice_does_not_delay_quick_result(monkeypatch, full):
     from aiohttp import web
@@ -198,9 +198,9 @@ def test_signed_health_start_notice_does_not_delay_quick_result(monkeypatch, ful
                     for message, markup in messages
                     if f"#{op}</b>" in message
                 ]
-                assert ["принята исполнителем" in message for message, _ in dms] == (
-                    [True, False] if full else [False]
-                )
+                # «Принята исполнителем» — только лента (решение владельца
+                # 23.12.2026), в личку идёт один итог, для полной проверки тоже.
+                assert ["принята исполнителем" in message for message, _ in dms] == [False]
                 for _, markup in dms:
                     assert any(
                         BmCb.unpack(button.callback_data).action == "op_detail"
@@ -215,10 +215,9 @@ def test_signed_health_start_notice_does_not_delay_quick_result(monkeypatch, ful
                     )
                     == 0
                 ), "no delayed start may arrive after the terminal message"
-                if full:
-                    assert elapsed >= start_notice_delay
-                else:
-                    assert elapsed < start_notice_delay
+                # Стартовое сообщение в личку больше не шлётся ни для какой
+                # проверки, поэтому и полная не ждёт медленную отправку.
+                assert elapsed < start_notice_delay
             finally:
                 loop_task.cancel()
                 with suppress(asyncio.CancelledError):

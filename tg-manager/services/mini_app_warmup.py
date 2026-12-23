@@ -23,6 +23,9 @@ from __future__ import annotations
 
 from aiohttp import web
 
+# Сколько аккаунтов можно передать одним запросом на заведение планов.
+_WARMUP_MANY_MAX = 5000
+
 
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты прогрева на приложении мини-аппа."""
@@ -34,7 +37,7 @@ def setup_routes(app: web.Application, pool) -> None:
     )
     from services import account_status as _acc_status
     from services.security import (
-        check_sql_suspicious, validate_integer, validate_string,
+        validate_integer, validate_string,
     )
 
     # Сколько аккаунтов максимум греют один чат: выше этого числа разогрев
@@ -235,8 +238,11 @@ def setup_routes(app: web.Application, pool) -> None:
             raw_ids = [body.get("account_id")]
         if not isinstance(raw_ids, list) or not raw_ids:
             return _err("Выберите аккаунт", 400)
-        if len(raw_ids) > 200:
-            return _err("За раз — не больше 200 аккаунтов", 400)
+        # Заведение плана — запись в базе, не действие в Telegram: выбранные
+        # аккаунты берутся все (раньше — не больше 200, остальное руками).
+        # Потолок — только от мусорного запроса.
+        if len(raw_ids) > _WARMUP_MANY_MAX:
+            return _err(f"За раз — не больше {_WARMUP_MANY_MAX} аккаунтов", 400)
         account_ids: list[int] = []
         for x in raw_ids:
             # Нечисловой id уезжал параметром в запрос и давал DataError → 500.
@@ -605,8 +611,6 @@ def setup_routes(app: web.Application, pool) -> None:
         chat_ref = validate_string(body.get("chat_ref"), max_len=256)
         if not chat_ref:
             return _err("Укажите чат (@username, ссылка или ID)", 400)
-        if check_sql_suspicious(chat_ref):
-            return _err("Недопустимые символы в ссылке на чат", 400)
         ids = [int(x) for x in (body.get("account_ids") or []) if str(x).isdigit()]
         acc_ids = await _alive_accounts(uid, ids or None)
         if not acc_ids:

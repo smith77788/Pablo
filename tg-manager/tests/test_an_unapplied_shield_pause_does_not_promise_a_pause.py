@@ -155,16 +155,30 @@ def test_an_unapplied_pause_asks_the_owner_to_act(sh):
     )
 
 
-def test_an_applied_pause_keeps_the_old_text(sh):
-    """Обратная сторона: удачная пауза обязана выглядеть как раньше."""
+def test_an_applied_pause_keeps_the_old_text_but_only_in_the_feed(sh, monkeypatch):
+    """Удачная пауза снимется сама: прежний текст, но только в ленте мини-аппа.
+
+    Решение владельца 23.12.2026: о том, что система сделала сама, — без
+    сообщения в Telegram. Неудавшаяся пауза (тест выше) по-прежнему идёт в
+    Telegram с просьбой остановить аккаунт вручную.
+    """
+    from database import db as _db
+    seen = []
+
+    async def _notify(pool, bot, owner, pref, text, reply_markup=None, **kw):
+        seen.append((text, kw))
+        return True
+    monkeypatch.setattr(_db, "notify_if_enabled", _notify)
     tg = _Bot()
     cfg = sh.ShieldConfig()
 
     asyncio.run(sh._notify_pause(tg, _Pool(), 42, _decision(sh), cfg, applied=True))
 
-    assert tg.sent and "поставлен на паузу" in tg.sent[0], (
-        f"удачная пауза перестала сообщаться понятно: {tg.sent!r}"
+    assert seen and "поставлен на паузу" in seen[0][0], (
+        f"удачная пауза перестала сообщаться понятно: {seen!r}"
     )
+    assert seen[0][1].get("miniapp_feed_only") is True
+    assert not tg.sent, "о паузе, которая снимется сама, написали в Telegram"
 
 
 # ── Проводка: счётчик обязан дойти до владельца ──────────────────────────────

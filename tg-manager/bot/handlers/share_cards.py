@@ -1,4 +1,5 @@
 """Public, editorial Telegram inline cards. A user chooses whether to send one."""
+from services.app_links import app_route
 import asyncio
 import logging
 import os
@@ -203,7 +204,7 @@ def _crm_app_button() -> InlineQueryResultsButton | None:
     from bot.handlers.start import _app_entry_url
     from config import MINI_APP_URL
     url = _app_entry_url(MINI_APP_URL)
-    return InlineQueryResultsButton(text="📱 Открыть CRM", web_app=WebAppInfo(url=f"{url}#obj:crm.today")) if url else None
+    return InlineQueryResultsButton(text="📱 Открыть CRM", web_app=WebAppInfo(url=app_route(url, "obj:crm.today"))) if url else None
 
 
 @router.inline_query()
