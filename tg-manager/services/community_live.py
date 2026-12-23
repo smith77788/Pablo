@@ -38,9 +38,30 @@ MIN_SCORE = 2.0          # слабое совпадение по базе — �
 
 _QUESTION_WORDS = (
     "как", "что", "где", "когда", "почему", "зачем", "сколько", "какой", "какая",
-    "какие", "кто", "куда", "можно ли", "подскаж", "посоветуй", "кто-нибудь знает",
-    "есть ли", "реально ли", "стоит ли", "в чём разниц", "чем отлич",
+    "какие", "каким", "каких", "какое", "кто", "куда", "откуда", "чем", "можно ли",
+    "подскаж", "посоветуй", "кто-нибудь знает", "кто нибудь знает", "есть ли",
+    "реально ли", "стоит ли", "нужно ли", "надо ли", "в чем разниц", "чем отлич",
 )
+
+# Слова в начале фразы, после которых вопрос всё ещё «в начале»: «ребята, как…»,
+# «а где…». Без знака вопроса вопросительное слово должно стоять первым — иначе
+# «Задайте какой-то вопрос…» или «Напишите, что думаете» читались как вопросы
+# из-за слова «какой»/«что» в середине.
+_LEAD_FILLERS = {"а", "и", "но", "ну", "так", "вот", "слушайте", "ребят", "ребята", "народ", "коллеги",
+                 "друзья", "всем", "привет", "здравствуйте", "добрый", "день", "вечер", "утро",
+                 "подскажите", "скажите", "пожалуйста"}
+
+# Призывы к участникам: объявления и просьбы к людям, а не вопрос к справочной.
+# Даже со знаком вопроса («Давайте протестируем?») бот на них не отвечает.
+_CALLS_TO_PEOPLE = ("задайте", "задавайте", "давайте", "поделитесь", "делитесь", "представьтесь",
+                    "отметьтесь", "отпишитесь", "голосуйте", "проголосуйте", "присоединяйтесь",
+                    "заходите", "приходите", "напоминаю", "внимание", "объявление", "анонс",
+                    "напишите", "пишите", "расскажите о себе", "знакомьтесь", "приветствуем")
+
+
+def _words(t: str) -> list[str]:
+    return re.findall(r"[a-zа-я0-9-]+", t)
+
 
 # (chat_id -> last_ts), (chat_id|user -> last_ts), (chat_id -> [ts, ts, …] за час)
 _chat_at: dict[int, float] = {}
@@ -49,15 +70,29 @@ _hour_hits: dict[int, list[float]] = {}
 
 
 def is_question(text: str) -> bool:
-    """Грубый, но честный признак вопроса: знак вопроса или вопросительный зачин.
+    """Похоже ли сообщение на вопрос к справочной сообщества.
+
+    Призыв к участникам («Задайте…», «Давайте…», «Напишите…») — не вопрос.
+    Знак вопроса — вопрос. Без знака — только если фраза НАЧИНАЕТСЯ с
+    вопросительного слова (допускаются обращение и вводные слова перед ним).
     Чистая функция — проверяется без базы."""
     t = (text or "").strip().lower().replace("ё", "е")
     if len(t) < MIN_LEN:
         return False
+    words = _words(t)
+    if not words:
+        return False
+    if any(t.startswith(c) for c in _CALLS_TO_PEOPLE):
+        return False
     if "?" in t:
         return True
-    head = t[:40]
-    return any(head.startswith(w) or (" " + w) in (" " + head) for w in _QUESTION_WORDS)
+    i = 0
+    while i < len(words) - 1 and words[i] in _LEAD_FILLERS:
+        i += 1
+    rest = " ".join(words[i:])
+    return any(rest == w or rest.startswith(w + " ") or rest.startswith(w + "-") or
+               (w.endswith(("подскаж", "посоветуй", "разниц", "отлич")) and rest.startswith(w))
+               for w in _QUESTION_WORDS) or words[0] in ("подскажите", "посоветуйте")
 
 
 def _addressed(text: str, bot_username: str, is_reply_to_bot: bool) -> bool:
@@ -116,13 +151,17 @@ def _mark(chat_id: int, user_id: int, now: Optional[float] = None) -> None:
         _hour_hits.clear()
 
 
-def format_answer(res: dict[str, Any], *, emoji: bool = True) -> str:
+def format_answer(res: dict[str, Any], *, emoji: bool = True) -> list[str]:
     """Ответ агента + компактный список источников (нумерация совпадает с [n]).
-    HTML: вызывающий уже экранировал тело ответа отдельно от разметки ссылок."""
+
+    Возвращает список сообщений: длинный ответ не обрезается, а продолжается в
+    следующем сообщении (раньше всё резалось срезом [:4000] — посреди слова, а
+    то и посреди HTML-тега, и Telegram отказывался отправлять). Тело ответа
+    режется до экранирования, источники идут последним блоком."""
     import html as _html
-    body = _html.escape(res["answer"])
+
+    from services.community_brain import TG_LIMIT, pack_messages, split_plain
     used = res.get("used") or list(range(1, len(res.get("sources") or []) + 1))
-    lines = [(("🤖 " if emoji else "") + body)]
     refs = []
     for n in used:
         if 1 <= n <= len(res["sources"]):
@@ -130,21 +169,28 @@ def format_answer(res: dict[str, Any], *, emoji: bool = True) -> str:
             title = _html.escape((s.get("title") or "источник")[:80])
             refs.append(f'{n}. <a href="{_html.escape(s["link"])}">{title}</a>' if s.get("link")
                         else f"{n}. {title}")
+    prefix = "🤖 " if emoji else ""
+    pieces = split_plain(res["answer"], TG_LIMIT - 20)
+    blocks = [(prefix if i == 0 else "") + _html.escape(p) for i, p in enumerate(pieces)]
     if refs:
-        lines.append("\n<i>Источники:</i>\n" + "\n".join(refs))
-    return "\n".join(lines)[:4000]
+        blocks.append("<i>Источники:</i>\n" + "\n".join(refs))
+    return pack_messages(blocks, TG_LIMIT, sep="\n\n")
 
 
 async def respond(pool: asyncpg.Pool, com: dict[str, Any], *, text: str, chat_id: int, user_id: int,
-                  bot_username: str, is_reply_to_bot: bool) -> Optional[dict[str, Any]]:
-    """Полный путь: отбор → темп → поиск → ответ. Возвращает {text, parse_mode}
-    для отправки реплаем, либо None, если отвечать не нужно.
+                  bot_username: str, is_reply_to_bot: bool,
+                  message_id: Optional[int] = None) -> Optional[dict[str, Any]]:
+    """Полный путь: отбор → темп → поиск → ответ. Возвращает {text, parts,
+    parse_mode}: `parts` — сообщения по порядку (длинный ответ не режется), `text`
+    — они же одной строкой. None, если отвечать не нужно.
+
+    `message_id` — само входящее сообщение: оно уже сохранено в обсуждения и не
+    должно найтись как источник ответа на себя.
 
     Темп занимается ДО обращения к модели: даже если ответа не найдётся, частый
     опрос базы на каждое сообщение чата не нужен."""
+    from services import ai_gateway, community_brain
     from services import community_ai as cai
-    from services import community_brain
-    from services import ai_gateway
     settings = cai.merge_settings(com.get("ai_settings"))
     if not should_consider(text, settings=settings, bot_username=bot_username,
                            is_reply_to_bot=is_reply_to_bot):
@@ -155,16 +201,22 @@ async def respond(pool: asyncpg.Pool, com: dict[str, Any], *, text: str, chat_id
     # Обращение к боту отвечаем и на более слабом совпадении: человек ждёт ответа.
     addressed = _addressed(text, bot_username, is_reply_to_bot)
     res = await community_brain.answer(pool, com, question, task=ai_gateway.TASK_CUSTOMER,
-                                       min_score=0.0 if addressed else MIN_SCORE)
-    if not res.get("found") or not res.get("answer") or not res.get("ai"):
+                                       min_score=0.0 if addressed else MIN_SCORE,
+                                       exclude_message_id=message_id)
+    # Модель не сослалась ни на один источник — значит, ответа в них нет
+    # («в источниках ответа нет»). На свободный вопрос в чате тогда молчим.
+    grounded = bool(res.get("used"))
+    if not res.get("found") or not res.get("answer") or not res.get("ai") or (not addressed and not grounded):
         # Обратились напрямую, но в базе пусто — коротко и честно, один раз.
         if addressed:
             _mark(chat_id, user_id)
-            return {"text": "🤖 В базе знаний сообщества по этому вопросу пока ничего нет. "
-                            "Можно спросить участников или уточнить вопрос.", "parse_mode": None}
+            msg = ("🤖 В базе знаний сообщества по этому вопросу пока ничего нет. "
+                   "Можно спросить участников или уточнить вопрос.")
+            return {"text": msg, "parts": [msg], "parse_mode": None}
         return None
     _mark(chat_id, user_id)
-    return {"text": format_answer(res, emoji=bool(settings.get("emoji", True))), "parse_mode": "HTML"}
+    parts = format_answer(res, emoji=bool(settings.get("emoji", True)))
+    return {"text": "\n\n".join(parts), "parts": parts, "parse_mode": "HTML"}
 
 
 def reset_rate_limits() -> None:
