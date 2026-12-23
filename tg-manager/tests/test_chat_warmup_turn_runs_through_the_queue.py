@@ -6,7 +6,7 @@
 он ставит операцию chat_warmup (один ход), исполнитель играет ход и пишет
 строку журнала операции с кодом итога.
 
-Включается рубильником CHAT_WARMUP_VIA_QUEUE (по умолчанию выключен) —
+Включается рубильником CHAT_WARMUP_VIA_QUEUE (по умолчанию включён с 23.12) —
 вместе со сводной строкой прогрева в списке операций, иначе ходы засорят
 список владельца.
 """
@@ -50,11 +50,12 @@ SESSION = {"id": 7, "owner_id": 42, "status": "active", "chat_ref": "@chat",
            "account_ids": [1, 2]}
 
 
-def test_the_switch_is_off_by_default(monkeypatch):
+def test_the_switch_is_on_by_default_and_can_be_turned_off(monkeypatch):
     monkeypatch.delenv("CHAT_WARMUP_VIA_QUEUE", raising=False)
-    assert cw.via_queue() is False
-    monkeypatch.setenv("CHAT_WARMUP_VIA_QUEUE", "1")
     assert cw.via_queue() is True
+    for off in ("0", "false", "off", "no"):
+        monkeypatch.setenv("CHAT_WARMUP_VIA_QUEUE", off)
+        assert cw.via_queue() is False
 
 
 def test_the_turn_is_a_registered_operation():
@@ -160,7 +161,7 @@ def test_a_turn_that_is_not_due_creates_no_operation(monkeypatch):
 def test_failure_report_drops_the_warmup_block_once_it_is_in_the_queue(monkeypatch):
     rows = [{"engine": "chat_warmup", "ok": 3, "failed": 1, "error": "x"},
             {"engine": "activity", "ok": 1, "failed": 0, "error": None}]
-    monkeypatch.delenv("CHAT_WARMUP_VIA_QUEUE", raising=False)
+    monkeypatch.setenv("CHAT_WARMUP_VIA_QUEUE", "0")
     monkeypatch.setenv("ACTIVITY_VIA_QUEUE", "0")
     assert {r["engine"] for r in operation_health.background(rows)} == {"chat_warmup", "activity"}
     monkeypatch.setenv("CHAT_WARMUP_VIA_QUEUE", "1")

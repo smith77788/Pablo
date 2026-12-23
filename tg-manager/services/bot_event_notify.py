@@ -29,6 +29,8 @@
 """
 from __future__ import annotations
 
+from services.app_links import app_route
+
 import asyncio
 import html
 import itertools
@@ -691,7 +693,7 @@ def _private_crm_markup(markup, link: dict | None):
             return InlineKeyboardMarkup(inline_keyboard=[*rows, [
                 InlineKeyboardButton(
                     text="📇 Открыть карточку клиента",
-                    web_app=WebAppInfo(url=f"{url}#obj:contacts.{link['arg']}"),
+                    web_app=WebAppInfo(url=app_route(url, f"obj:contacts.{link['arg']}")),
                 ),
             ]])
     except Exception:
@@ -726,7 +728,8 @@ async def _dispatch(pool, main_bot, owner_id: int, *, bot_id: int, event: str, k
         extra["live_key"] = f"lead_phone:{lead_id}:{next(_seq)}"
     await db.notify_if_enabled(pool, main_bot, owner_id, "new_user", text,
                                reply_markup=dm_markup, dedup_key=dedup_key(dedup),
-                               link=link, **extra)
+                               link=link, project={"bot_id": int(bot_id)} if bot_id else None,
+                               **extra)
     if pending:
         _spawn(_phone_followup(pool, main_bot, owner_id, lead_id, batch, chat_id=chat_id,
                                rebuild=rebuild, markup=markup, sent=sent,

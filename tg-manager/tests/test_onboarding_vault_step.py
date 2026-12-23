@@ -182,4 +182,4 @@ def test_vault_nudge_is_started_and_bounded():
     body = src[src.index("async def check_once("):]
     assert body.index("_claim(") < body.index("notify_if_enabled(")
     assert 'vault_nudge.run, pool, bot' in _read("main.py")
-    assert "#vault_connect" in src
+    assert 'app_route(url, "vault_connect")' in src

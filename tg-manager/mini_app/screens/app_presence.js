@@ -717,7 +717,7 @@ async function submitMassReport() {
       target, reason, report_text: reportText, account_ids: accIds, mode,
       msg_ids: mode === 'msg' ? msgIds : [],
     })});
-    toast(`🚨 Жалобы запущены · ${r.accounts} акк. · операция #${r.op_id}`);
+    toast(`🚨 Жалобы запущены · ${r.accounts} акк. · операция #${r.op_id}`+(r.note?' · '+r.note:''));
     if (r.op_id) pollOpResult(r.op_id, 'Массовая жалоба');
     document.getElementById('mrTarget').value = '';
     openMassOps();
@@ -928,7 +928,7 @@ async function submitMassMembership(kind) {
       method:'POST',
       body: JSON.stringify({ targets, account_ids: accIds, delay_mode: delay }),
     });
-    toast(`${isJoin?'🔗':'🚪'} Операция #${r.op_id} запущена · ${r.targets} чатов × ${r.accounts} акк.`);
+    toast(`${isJoin?'🔗':'🚪'} Операция #${r.op_id} запущена · ${r.targets} чатов × ${r.accounts} акк.`+(r.note?' · '+r.note:''));
     if (r.op_id) pollOpResult(r.op_id, isJoin ? 'Массовое вступление' : 'Массовый выход');
     document.getElementById('mjTargets').value = '';
     openMassOps();

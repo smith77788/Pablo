@@ -32,9 +32,9 @@ def test_every_visible_section_has_its_own_button():
     buttons = [b for row in rows for b in row]
     urls = {b["url"] for b in buttons}
     for s in SECTIONS:
-        hash_ = f"https://app.example#section:{s.key}"
+        hash_ = f"https://app.example?open=section:{s.key}#section:{s.key}"
         assert (hash_ in urls) == (not s.hidden_by_default), s.key
-    assert "https://app.example#operation" in urls
+    assert "https://app.example?open=operation#operation" in urls
     assert all(len(row) <= 2 for row in rows)
 
 
@@ -48,7 +48,7 @@ def test_the_menu_goes_out_with_web_app_buttons():
     asyncio.run(sections_menu.open_menu(Msg(), lambda u: "https://app.example", None))
     (text, markup), = sent
     first = markup.inline_keyboard[0][0]
-    assert first.web_app.url.startswith("https://app.example#section:")
+    assert first.web_app.url.startswith("https://app.example?open=section:")
     assert "Разделы Infragram" in text
 
 

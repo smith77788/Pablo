@@ -1,4 +1,5 @@
 """Private, read-only Telegram workbench. No posting or queue mutations here."""
+from services.app_links import app_route
 import asyncio
 import logging
 from datetime import datetime, timezone
@@ -52,7 +53,7 @@ def app_button(text: str, route: str = "") -> InlineKeyboardButton | None:
     url = _app_entry_url(MINI_APP_URL)
     if not url:
         return None
-    return InlineKeyboardButton(text=text, web_app=WebAppInfo(url=f"{url}#{route}" if route else url),
+    return InlineKeyboardButton(text=text, web_app=WebAppInfo(url=app_route(url, route)),
                                 style="primary")
 
 

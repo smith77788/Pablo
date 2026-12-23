@@ -135,6 +135,7 @@ from bot.handlers import ai_commenting as ai_commenting_handler
 from bot.handlers import compliance_scan as compliance_scan_handler
 from bot.handlers import contacts_hub as contacts_hub_handler
 from bot.handlers import business_vault as business_vault_handler
+from bot.handlers import fleet_business as fleet_business_handler
 from bot.handlers import ghost_hub as ghost_hub_handler
 from bot.handlers import content_mesh_hub as content_mesh_handler
 from bot.handlers import clone_adapt_hub as clone_adapt_handler
@@ -729,6 +730,9 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     dp.include_router(ai_commenting_handler.router)
     dp.include_router(compliance_scan_handler.router)
     dp.include_router(contacts_hub_handler.router)
+    # Личка аккаунтов флота через бизнес-бота — их менеджеру продаж; остальное
+    # уходит дальше, в «Хранилище». Порядок важен: этот роутер — первым.
+    dp.include_router(fleet_business_handler.router)
     dp.include_router(business_vault_handler.router)  # «Хранилище» — business-апдейты
     dp.include_router(ghost_hub_handler.router)
     dp.include_router(content_mesh_handler.router)

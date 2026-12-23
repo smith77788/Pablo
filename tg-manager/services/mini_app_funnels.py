@@ -32,12 +32,13 @@ from aiohttp import web
 
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты воронок и авто-воронок."""
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit, _list_offset,
+        _err, _get_uid, _json_resp, _list_limit, _list_offset,
         _page_meta, _safe_count, _safe_fetch, _safe_fetchrow, log,
     )
     from services.security import (
-        check_sql_suspicious, validate_integer, validate_string,
+        validate_integer, validate_string,
     )
 
 
@@ -58,9 +59,9 @@ def setup_routes(app: web.Application, pool) -> None:
             if not row:
                 return _err("Не найдено", 404)
             return _json_resp({"ok": True, "is_active": row["is_active"]})
-        except Exception:
+        except Exception as exc:
             log.exception("toggle_funnel")
-            return _err("Не удалось переключить", 500)
+            return _owner_reason.response(exc, fallback="Не удалось переключить")
 
     async def funnels_all(request: web.Request) -> web.Response:
         """Все воронки владельца, страницами и с общим числом.
@@ -218,9 +219,9 @@ def setup_routes(app: web.Application, pool) -> None:
                            SELECT count(*) FROM c""",
                         row["id"], funnel_id)
             return _json_resp({"ok": True, "funnel_id": row["id"], "steps": int(n or 0)})
-        except Exception:
+        except Exception as exc:
             log.exception("copy_funnel funnel=%d uid=%d", funnel_id, uid)
-            return _err("Не удалось скопировать воронку", 500)
+            return _owner_reason.response(exc, fallback="Не удалось скопировать воронку")
 
     async def add_funnel_step(request: web.Request) -> web.Response:
         """Добавить шаг в воронку (multi-step drip). funnel_steps умел delay_minutes и
@@ -263,9 +264,9 @@ def setup_routes(app: web.Application, pool) -> None:
             if not row:
                 return _err("Воронка не найдена", 404)
             return _json_resp({"ok": True, "step_id": row["id"], "step_order": row["step_order"]})
-        except Exception:
+        except Exception as exc:
             log.exception("add_funnel_step funnel=%d uid=%d", funnel_id, uid)
-            return _err("Не удалось добавить шаг", 500)
+            return _owner_reason.response(exc, fallback="Не удалось добавить шаг")
 
     async def delete_funnel_step(request: web.Request) -> web.Response:
         """Удалить шаг воронки. Шаг 1 (первое сообщение) удалить нельзя — это триггерный старт."""
@@ -295,9 +296,9 @@ def setup_routes(app: web.Application, pool) -> None:
             if result == "DELETE 0":
                 return _err("Шаг не найден", 404)
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("delete_funnel_step step=%d uid=%d", step_id, uid)
-            return _err("Не удалось удалить шаг", 500)
+            return _owner_reason.response(exc, fallback="Не удалось удалить шаг")
 
     async def update_funnel_step(request: web.Request) -> web.Response:
         """Изменить текст и задержку существующего шага воронки.
@@ -333,8 +334,6 @@ def setup_routes(app: web.Application, pool) -> None:
             text = validate_string(body.get("message_text"), max_len=4096)
             if not text:
                 return _err("Текст шага не может быть пустым", 400)
-            if check_sql_suspicious(text):
-                return _err("Недопустимые символы в тексте", 400)
             args.append(text)
             sets.append(f"message_text=${len(args)}")
         if body.get("delay_minutes") is not None:
@@ -356,9 +355,9 @@ def setup_routes(app: web.Application, pool) -> None:
             if result == "UPDATE 0":
                 return _err("Шаг не найден", 404)
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("update_funnel_step step=%d uid=%d", step_id, uid)
-            return _err("Не удалось изменить шаг", 500)
+            return _owner_reason.response(exc, fallback="Не удалось изменить шаг")
 
     async def auto_funnels_list(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -383,9 +382,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 uid,
             )
             return _json_resp([dict(r) for r in rows])
-        except Exception:
+        except Exception as exc:
             log.exception("auto_funnels_list uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def auto_funnel_toggle(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -399,9 +398,9 @@ def setup_routes(app: web.Application, pool) -> None:
             funnel = await pool.fetchrow(
                 "SELECT enabled FROM auto_funnels WHERE id=$1 AND owner_id=$2", fid, uid
             )
-        except Exception:
+        except Exception as exc:
             log.exception("auto_funnel_toggle fetch uid=%d fid=%d", uid, fid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not funnel:
             return _err("Не найдено", 404)
         new_state = not funnel["enabled"]
@@ -409,9 +408,9 @@ def setup_routes(app: web.Application, pool) -> None:
             await pool.execute(
                 "UPDATE auto_funnels SET enabled=$1, updated_at=NOW() WHERE id=$2 AND owner_id=$3", new_state, fid, uid
             )
-        except Exception:
+        except Exception as exc:
             log.exception("auto_funnel_toggle update uid=%d fid=%d", uid, fid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"enabled": new_state})
 
     async def auto_funnel_detail(request: web.Request) -> web.Response:
@@ -464,9 +463,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "segments": [{"value": k, "label": v}
                              for k, v in _af.LAUNCH_SEGMENTS.items()],
             })
-        except Exception:
+        except Exception as exc:
             log.exception("auto_funnel_detail uid=%d fid=%d", uid, fid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def _own_funnel(uid: int, fid: int):
         return await _safe_fetchrow(pool,
@@ -531,9 +530,9 @@ def setup_routes(app: web.Application, pool) -> None:
                         fid, int(nxt or 1), fields["delay_hours"], fields["message_text"],
                         fields["button_text"], fields["button_url"])
             return _json_resp({"ok": True, "id": sid, "step_num": int(nxt or 1)})
-        except Exception:
+        except Exception as exc:
             log.exception("auto_funnel_step_add uid=%d fid=%d", uid, fid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def auto_funnel_step_update(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -564,9 +563,9 @@ def setup_routes(app: web.Application, pool) -> None:
             if not upd:
                 return _err("Шаг не найден", 404)
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("auto_funnel_step_update uid=%d step=%d", uid, sid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def auto_funnel_step_delete(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -597,9 +596,9 @@ def setup_routes(app: web.Application, pool) -> None:
                         "WHERE funnel_id=$1 AND next_step_num > $2 AND status='active'",
                         fid, int(gone))
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("auto_funnel_step_delete uid=%d step=%d", uid, sid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def auto_funnel_create(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -639,9 +638,9 @@ def setup_routes(app: web.Application, pool) -> None:
                     fid, first_message,
                 )
             return _json_resp({"ok": True, "id": fid})
-        except Exception:
+        except Exception as exc:
             log.exception("auto_funnel_create uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def auto_funnel_delete(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -656,9 +655,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "DELETE FROM auto_funnels WHERE id=$1 AND owner_id=$2", fid, uid
             )
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("auto_funnel_delete uid=%d fid=%d", uid, fid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
 
     # ── Кто именно стоит за числом воронки ──────────────────────────────────
@@ -735,9 +734,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 *params, limit)
             total = await _safe_count(pool,
                 f"SELECT COUNT(*) FROM funnel_subscriptions WHERE {cond}", *params)
-        except Exception:
+        except Exception as exc:
             log.exception("funnel_people uid=%d fid=%d", uid, funnel_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         names = await _funnel_people_names(
             int(funnel["bot_id"]), uid,
             [int(r["user_id"]) for r in (rows or [])])
@@ -802,9 +801,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 *params, limit)
             total = await _safe_count(pool,
                 f"SELECT COUNT(*) FROM auto_funnel_runs WHERE {cond}", *params)
-        except Exception:
+        except Exception as exc:
             log.exception("auto_funnel_people uid=%d fid=%d", uid, fid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         bot_id = int((rows or [{}])[0]["bot_id"]) if rows else 0
         names = await _funnel_people_names(
             bot_id, uid, [int(r["user_id"]) for r in (rows or [])])
@@ -875,9 +874,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 await conn.execute(
                     "UPDATE funnel_steps SET message_text=$1, delay_minutes=$2 WHERE id=$3",
                     step["message_text"], step["delay_minutes"], other["id"])
-        except Exception:  # noqa: BLE001 — граница маршрута
+        except Exception as exc:  # noqa: BLE001 — граница маршрута
             log.exception("move_funnel_step step=%d uid=%d", step_id, uid)
-            return _err("Не удалось сдвинуть шаг", 500)
+            return _owner_reason.response(exc, fallback="Не удалось сдвинуть шаг")
         return _json_resp({"ok": True, "moved_to": other["id"]})
 
     async def delete_funnel(request: web.Request) -> web.Response:
@@ -902,9 +901,9 @@ def setup_routes(app: web.Application, pool) -> None:
                           AND mb.deleted_at IS NULL
                     RETURNING f.id)
                    SELECT (SELECT id FROM gone) AS id""", funnel_id, uid)
-        except Exception:  # noqa: BLE001 — граница маршрута
+        except Exception as exc:  # noqa: BLE001 — граница маршрута
             log.exception("delete_funnel funnel=%d uid=%d", funnel_id, uid)
-            return _err("Не удалось удалить воронку", 500)
+            return _owner_reason.response(exc, fallback="Не удалось удалить воронку")
         if not row or row["id"] is None:
             return _err("Воронка не найдена", 404)
         return _json_resp({"ok": True})
@@ -952,9 +951,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Воронка не найдена", 404)
         try:
             rep = await _af.launch_funnel_report(pool, fid, uid, segment)
-        except Exception:
+        except Exception as exc:
             log.exception("auto_funnel_launch uid=%s fid=%s", uid, fid)
-            return _err("Не удалось запустить воронку", 500)
+            return _owner_reason.response(exc, fallback="Не удалось запустить воронку")
         # Отчёт отдаём как есть: его `message` уже по-русски и уже различает
         # «в срезе никого» от «все уже идут» — именно это число раньше
         # приходило нулём без объяснения.

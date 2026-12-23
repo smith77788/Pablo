@@ -10832,16 +10832,18 @@ function hidePairingOverlay(owner){
     loadBots();
     loadAdminSection();
     // Keep the app route separate from Telegram's WebApp parameters.
+    // Some Telegram clients strip our hash: the bot repeats the route as ?open=.
+    const _qs = new URLSearchParams(location.search);
     let _raw = (tg.initDataUnsafe?.start_param || '').trim();
     if (!_raw) {
       _raw = ((location.hash || '').replace(/^#/, '').split('&')
-                .find(p => p && !p.startsWith('tgWebApp')) || '').trim();
+                .find(p => p && !p.startsWith('tgWebApp')) || '').trim() || _qs.get('open') || '';
     }
     _raw = (_raw.split(/[?&]/).find(p => p && !p.startsWith('tgWebApp')) || '').trim();
-    // Some Telegram clients strip our hash. This exact CRM link also carries
-    // a query fallback; it never turns the UUID into authorization.
+    // This exact CRM link also carries a query fallback; it never turns the
+    // UUID into authorization.
     if (!_raw || _raw === 'crm_contact' || _raw.startsWith('crm_contact:')) {
-      const crmLinks = new URLSearchParams(location.search).getAll('crm_contact');
+      const crmLinks = _qs.getAll('crm_contact');
       if (crmLinks.length) {
         const exact = crmLinks.length === 1 ? 'crm_contact:' + crmLinks[0].toLowerCase() : '';
         _raw = exact && (!_raw || _raw.toLowerCase() === exact) ? exact : 'crm_contact:';
@@ -14198,7 +14200,7 @@ function renderOps() {
   _renderOpsSelBar();
   {
     const grouped = o => !OPS_SEL_MODE && o.op_type === 'farm_tend' &&
-      o.status === 'done' && o.farm_no_action_receipt === true;
+      o.status === 'done' && o.farm_quiet_run === true;
     const n = ops.filter(grouped).length;
     const expanded = !!document.querySelector('#opsList details[data-farm-run-group][open]');
     const renderRow = o => {
@@ -14240,7 +14242,7 @@ function renderOps() {
     if (n < 2) { txt('opsList', ordinary.join('')); return; }
     const inner = ordinary.filter((_, i) => grouped(ops[i])).join('');
     const group = `<details data-farm-run-group${expanded?' open':''} class="lst">
-      <summary style="padding:11px 14px;cursor:pointer">Ферма: без действий по итогу · ${num(n)} загруженных</summary>
+      <summary style="padding:11px 14px;cursor:pointer">Ферма: плановые отлёжки без проблем · ${num(n)}</summary>
       ${inner}</details>`;
     const first = ops.findIndex(grouped);
     txt('opsList', ordinary.map((row, i) => i === first ? group : grouped(ops[i]) ? '' : row).join(''));
@@ -20478,6 +20480,7 @@ function renderAudSegChart(segments) {
 <script src="screens/channel_manage.js"></script>
 <script src="screens/channel_settings.js"></script>
 <script src="screens/notify_routes.js"></script>
+<script src="screens/notify_topics.js"></script>
 <script src="screens/lead_desk.js"></script>
 <script src="screens/shield_check.js"></script>
 <script src="screens/pace_guard.js"></script>
