@@ -5777,13 +5777,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         if not acc_ids:
             return _err("Нет доступных активных аккаунтов", 400)
 
-        try:
-            from services import infra_orchestrator
-            ready, reason_txt = await infra_orchestrator.is_ready_for_op(pool, uid, "mass_report")
-            if not ready:
-                return _err(f"Инфраструктура перегружена: {reason_txt}", 429)
-        except Exception:
-            log.warning("mass_report_submit: pressure check failed", exc_info=True)
+        # Высокое давление — отложенный запуск, а не отказ 429.
+        from services import infra_orchestrator
+        when, why = await infra_orchestrator.start_time_for_op(pool, uid, "mass_report")
 
         try:
             from services import operation_bus
@@ -5792,10 +5788,11 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 {"mode": mode, "target": target, "reason": reason,
                  "report_text": report_text, "msg_ids": msg_ids,
                  "account_ids": acc_ids},
-                total_items=len(acc_ids),
+                total_items=len(acc_ids), scheduled_for=when,
                 label=f"Жалобы: {target} [{reason}] × {len(acc_ids)} акк.",
             )
-            return _json_resp({"ok": True, "op_id": op_id, "accounts": len(acc_ids)})
+            return _json_resp({"ok": True, "op_id": op_id, "accounts": len(acc_ids),
+                               **infra_orchestrator.deferred_fields(when, why)})
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
         except Exception:

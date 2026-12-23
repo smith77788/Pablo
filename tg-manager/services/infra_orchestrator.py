@@ -231,6 +231,47 @@ async def is_ready_for_op(
     return True, ""
 
 
+# Насколько откладывается запуск, когда давление высокое или свободных
+# аккаунтов нет. За это время отрабатывают паузы Telegram и снижается
+# давление; если нет — темп всё равно растянет fleet_governor.
+DEFER_WHEN_BUSY_MIN = 30
+
+
+async def start_time_for_op(
+    pool: asyncpg.Pool, owner_id: int, op_type: str = "default",
+) -> tuple["datetime | None", str]:
+    """Когда запускать операцию: (None, "") — сейчас, иначе (время, причина).
+
+    Вместо отказа «Инфраструктура перегружена — повторите позже» операция
+    ставится в очередь со сдвигом: ограничение остаётся, но ждать и нажимать
+    «запустить» ещё раз человеку не нужно. Fail-open, как и is_ready_for_op.
+    """
+    try:
+        ready, reason = await is_ready_for_op(pool, owner_id, op_type)
+    except Exception as e:
+        log.debug("infra_orchestrator.start_time_for_op: %s", e)
+        return None, ""
+    if ready:
+        return None, ""
+    from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+    return _dt.now(_tz.utc) + _td(minutes=DEFER_WHEN_BUSY_MIN), reason
+
+
+def deferred_note(reason: str) -> str:
+    """Подпись к отложенному запуску — по-русски, для экрана."""
+    why = (reason or "").replace(" — операция заблокирована", "").strip()
+    return (f"Запустится сама через {DEFER_WHEN_BUSY_MIN} мин"
+            + (f": {why}" if why else "") + ". Ничего делать не нужно.")
+
+
+def deferred_fields(when, reason: str) -> dict:
+    """Поля ответа ручки при отложенном запуске (пусто — запуск сейчас)."""
+    if when is None:
+        return {}
+    return {"deferred": True, "scheduled_for": when.isoformat(),
+            "note": deferred_note(reason)}
+
+
 async def get_readiness_warning(pool: asyncpg.Pool, owner_id: int) -> str | None:
     """Мягкое предупреждение: массовая операция пойдёт по НЕПРОГРЕТЫМ аккаунтам.
 
