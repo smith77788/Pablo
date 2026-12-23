@@ -267,6 +267,11 @@ _OWN_JOURNAL = {
     # op_worker._journal_write; повтора у дня нет (max_retries 0).
     os.path.join("services", "activity_turn.py"):
         "строка на действие, громкий писатель; повтора у дня нет",
+    # Посты фермы (S1): строка на пост ресурса из такта farm_tend, громко
+    # через op_worker._journal_write; дверь от второго поста — слот в
+    # farm_post_log, занятый до отправки.
+    os.path.join("services", "resource_farm_ops.py"):
+        "строка на пост ресурса, громкий писатель; дверь — farm_post_log",
 }
 
 
