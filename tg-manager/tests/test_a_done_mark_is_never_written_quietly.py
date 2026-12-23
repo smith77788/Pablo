@@ -258,6 +258,11 @@ _OWN_JOURNAL = {
     # каждой доставки, громко), а у run_broadcast нет повтора по целям журнала.
     os.path.join("services", "broadcaster.py"):
         "журнал — отчёт; дубль держит broadcast_delivery_log, повтора по целям нет",
+    # Ход прогрева в чатах (S1): одна строка на ход, громко через
+    # op_worker._journal_write. Повтора у хода нет (max_retries 0), поэтому
+    # журнал не служит дверью от второй реплики.
+    os.path.join("services", "chat_warmup_turn.py"):
+        "строка на ход, громкий писатель; повтора у хода нет",
 }
 
 
