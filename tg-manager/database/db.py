@@ -4631,6 +4631,7 @@ async def notify_if_enabled(
     live_key: str | None = None,
     defer_operation_start: bool = False,
     miniapp_feed_only: bool = False,
+    project: dict | None = None,
 ) -> bool:
     """Send a notification to user only if the given preference flag is True.
 
@@ -4664,7 +4665,15 @@ async def notify_if_enabled(
     `miniapp_feed_only` сохраняет событие только в ленте по тем же настройкам
     и правилам анти-повтора. Оно не попадает ни в Telegram, ни в сводку
     тихих часов или очередь доставки; запись в ленту остаётся best effort.
+
+    Темы уведомлений (services/notify_topics.py): если владелец их включил,
+    сообщение уходит в тему своего вида, а с `project` (или по `link` на
+    операцию/аккаунт) — в ветку магазина/проекта. `project` — подсказка:
+    {"account_id": N}, {"op_id": N}, {"bot_id": N}, {"network_id": N} или
+    готовый {"key", "title"}. Темы выключены — всё как раньше.
     """
+    from services import notify_topics as _topics
+
     key = (user_id, pref, dedup_key)
     _outbox_delay = 0.0
     now = time.monotonic()
@@ -4730,11 +4739,14 @@ async def notify_if_enabled(
         # Живое уведомление: правим то же сообщение. Не вышло (сообщение
         # удалено владельцем, слишком старое, текст не изменился) — ниже
         # обычная отправка, и новый id запоминается.
+        _target = await _topics.target_for(pool, bot, user_id, pref, project=project, link=link)
         if live_key and _live_row and _live_row.get("tg_message_id"):
             try:
                 await bot.edit_message_text(
-                    chat_id=user_id, message_id=int(_live_row["tg_message_id"]),
-                    text=text, parse_mode="HTML", reply_markup=reply_markup)
+                    chat_id=_target.chat_id, message_id=int(_live_row["tg_message_id"]),
+                    text=_topics.body(_target, text), parse_mode="HTML",
+                    reply_markup=(_topics.group_safe_markup(reply_markup)
+                                  if _target.mode == "group" else reply_markup))
                 return True
             except Exception as exc:
                 if "not modified" in str(exc).lower():
@@ -4742,9 +4754,10 @@ async def notify_if_enabled(
                 log.debug("notify live edit op=%s: %s", live_key, str(exc)[:120])
         for _attempt in range(1 + len(_NOTIFY_RETRY_DELAYS)):
             try:
-                _msg = await bot.send_message(
-                    user_id, text, parse_mode="HTML", reply_markup=reply_markup
-                )
+                _msg = await _topics.send(
+                    pool, bot, user_id, pref, text, parse_mode="HTML",
+                    reply_markup=reply_markup, project=project, link=link,
+                    target=_target)
                 if live_key and _live_row:
                     await _feed_remember_message(
                         pool, _live_row.get("id"), getattr(_msg, "message_id", None))
@@ -4758,8 +4771,10 @@ async def notify_if_enabled(
                         _plain = _html_to_plain(text)
                         if len(_plain) > _TG_MESSAGE_LIMIT:
                             _plain = _plain[:_TG_MESSAGE_LIMIT - 1].rstrip() + "…"
-                        await bot.send_message(
-                            user_id, _plain, parse_mode=None, reply_markup=reply_markup)
+                        await _topics.send(
+                            pool, bot, user_id, pref, _plain, parse_mode=None,
+                            reply_markup=reply_markup, project=project, link=link,
+                            target=_target)
                         return True
                     except Exception as exc2:
                         # Простой текст тоже не ушёл — дальше по общей логике.
@@ -4820,7 +4835,8 @@ async def notify_if_enabled(
 
                 if await _outbox.enqueue(
                         pool, user_id, pref, text, reply_markup,
-                        error=str(exc), delay_s=_outbox_delay):
+                        error=str(exc), delay_s=_outbox_delay,
+                        project=await _topics.outbox_project(pool, user_id, project, link)):
                     log.warning(
                         "notify_if_enabled: доставка отложена в очередь user=%s "
                         "pref=%s: %s", user_id, pref, str(exc)[:200])
