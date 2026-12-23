@@ -54,6 +54,7 @@ DELETE /api/miniapp/persona/{persona_id}/peer/{peer_id}
 DELETE /api/miniapp/presence_pack/{pack_id}
 DELETE /api/miniapp/proxy/{proxy_id}
 DELETE /api/miniapp/relay/session/{session_id}
+DELETE /api/miniapp/resource_activity/{session_id}
 DELETE /api/miniapp/sales/delivery/{did}
 DELETE /api/miniapp/sales/example/{eid}
 DELETE /api/miniapp/sales/faq/{fid}

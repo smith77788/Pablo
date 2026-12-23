@@ -165,3 +165,43 @@ def test_the_account_card_opens_both_windows():
         assert path in mod
     # Удаление необратимо — только после подтверждения.
     assert mod.index("askConfirm(") < mod.index("/stories/delete_all'")
+
+
+# ── Оживление ресурсов: удалить законченную сессию (в боте «🗑») ─────────────
+
+def test_only_a_finished_activity_session_can_be_deleted(monkeypatch):
+    from services import mini_app_resource_activity as RA
+
+    class _P:
+        def __init__(self, row):
+            self.row, self.q = row, None
+
+        async def fetchrow(self, q, *a):
+            self.q = (q, a)
+            return self.row
+
+    def _del(pool):
+        monkeypatch.setattr(M, "_get_uid", lambda r: UID)
+        app = web.Application()
+        RA.setup_routes(app, pool)
+        for r in app.router.routes():
+            info = r.resource.get_info() if r.resource else {}
+            if r.method == "DELETE" and info.get("formatter") == "/api/miniapp/resource_activity/{session_id}":
+                req = _Req()
+                req.match_info = {"session_id": "9"}
+                resp = asyncio.run(r.handler(req))
+                return resp.status, json.loads(resp.body.decode("utf-8"))
+        raise AssertionError("route")
+
+    pool = _P({"id": 9, "status": None})
+    st, d = _del(pool)
+    assert st == 200 and d["deleted"] == 9
+    q, a = pool.q
+    assert "status IN ('cancelled', 'completed')" in q and "owner_id=$2" in q and a == (9, UID)
+    st, d = _del(_P({"id": None, "status": "active"}))
+    assert st == 409 and "отмените" in d["error"]
+    st, _ = _del(_P({"id": None, "status": None}))
+    assert st == 404
+    js = (APP / "screens" / "resource_activity.js").read_text(encoding="utf-8")
+    assert "ractDelete(" in js and js.index("askConfirm(", js.index("async function ractDelete")) \
+        < js.index("method: 'DELETE'")

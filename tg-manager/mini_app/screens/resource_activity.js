@@ -46,8 +46,8 @@ async function loadResourceActivity() {
 function _ractRow(s) {
   const done = Number(s.actions_ok || 0), fail = Number(s.actions_fail || 0);
   // Кнопки по состоянию: «Пауза» у работающей, «Продолжить» у остановленной.
-  // Завершённой и отменённой менять нечего — им кнопок не рисуем вовсе,
-  // иначе нажатие ничего бы не делало и выглядело поломкой.
+  // Завершённой и отменённой состояние не меняют — им остаётся только
+  // «Удалить» (вместе с журналом), как в боте.
   let acts = '';
   if (s.status === 'active') {
     acts = '<button class="btn btn-s" onclick="ractSetStatus(' + Number(s.id) + ",'paused')\">⏸ Пауза</button>"
@@ -55,6 +55,8 @@ function _ractRow(s) {
   } else if (s.status === 'paused') {
     acts = '<button class="btn btn-s" onclick="ractSetStatus(' + Number(s.id) + ",'active')\">▶️ Продолжить</button>"
       + '<button class="btn btn-s" onclick="ractCancel(' + Number(s.id) + ')">🚫 Отменить</button>';
+  } else if (s.status === 'cancelled' || s.status === 'completed') {
+    acts = '<button class="btn btn-s" onclick="ractDelete(' + Number(s.id) + ')">🗑 Удалить</button>';
   }
   return '<div class="card" style="padding:12px;margin:0 0 8px">'
     + '<div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline">'
@@ -89,6 +91,16 @@ async function ractCancel(id) {
   // решает, не зная, что теряет.
   if (!await askConfirm('Остановить это оживление навсегда?\nСессия останется в списке с пометкой «Отменена», журнал действий сохранится.')) return;
   await ractSetStatus(id, 'cancelled');
+}
+
+async function ractDelete(id) {
+  if (!await askConfirm('Удалить сессию вместе с журналом действий? Вернуть её будет нельзя.')) return;
+  try {
+    await api('/api/miniapp/resource_activity/' + Number(id), { method: 'DELETE' });
+  } catch (e) { toast(errRu(e, 'Не удалось удалить')); return; }
+  toast('🗑 Сессия удалена');
+  RACT_ROWS = []; RACT_TOTAL = 0;
+  await loadResourceActivity();
 }
 
 async function ractLog(id) {
