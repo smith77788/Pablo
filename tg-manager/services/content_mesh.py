@@ -364,9 +364,11 @@ async def _process_delivery(pool: asyncpg.Pool, item: asyncpg.Record) -> dict:
 
 def via_queue() -> bool:
     """Доставки сетки идут через очередь операций (S1)? Рубильник
-    MESH_VIA_QUEUE, по умолчанию выключен."""
+    MESH_VIA_QUEUE, по умолчанию включён (23.12: чистые прогоны список
+    операций прячет, #966); «0», «false», «no» или «off» возвращают старый
+    цикл доставок."""
     from config import env_text
-    return env_text("MESH_VIA_QUEUE", "").strip().lower() in ("1", "true", "yes", "on")
+    return env_text("MESH_VIA_QUEUE", "").strip().lower() not in ("0", "false", "no", "off")
 
 
 async def enqueue_deliveries(pool: asyncpg.Pool, mesh_id: int, owner_id: int) -> int | None:

@@ -128,12 +128,15 @@ def test_background_rows_put_the_most_failures_first_and_skip_idle_engines():
 
 
 @pytest.mark.skipif(not DSN, reason="нужен INFRAGRAM_TEST_DSN (живой Postgres)")
-def test_the_route_reports_background_work_of_the_owner_only():
+def test_the_route_reports_background_work_of_the_owner_only(monkeypatch):
     """Прогрев, активность и сетка контента идут мимо очереди операций.
 
     Раньше их действия не попадали ни в список операций, ни в отчёт о сбоях:
     владелец не видел, что прогрев неделю падает на одной и той же ошибке.
     """
+    # Сетка с 23.12 идёт через очередь; блок «Фоновая работа» её показывает
+    # только при старом цикле доставок.
+    monkeypatch.setenv("MESH_VIA_QUEUE", "0")
     import asyncpg
     from aiohttp import web
     from aiohttp.test_utils import TestClient, TestServer
