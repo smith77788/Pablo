@@ -170,7 +170,7 @@ function _vlRulesHtml(d) {
     <div class="row"><div class="row-body"><div class="row-name">Показывать тех, кто остынет в ближайшие</div><div class="row-val">стандарт: ${def.cooling_window_hours} ч</div></div>
     <input class="vl-in" type="number" inputmode="numeric" min="1" max="168" id="vlCoolWin" value="${r.cooling_window_hours}" style="flex:0 0 90px;width:90px"> <span style="font-size:var(--fs-sm);color:var(--hint);margin-left:4px">ч</span></div></div>`;
   h += `<div style="padding:12px 0 4px"><button class="btn btn-p" data-main style="width:100%" onclick="vlRulesSave()">💾 Сохранить правила</button></div>
-    <div style="padding:4px 0"><button class="btn btn-s" style="width:100%" onclick="vlRulesReset()">↺ Вернуть стандартные</button></div>
+    <div style="padding:4px 16px"><button class="btn btn-s" style="width:100%" onclick="vlRulesReset()">↺ Вернуть стандартные</button></div>
     <div style="height:16px"></div>`;
   return h;
 }
