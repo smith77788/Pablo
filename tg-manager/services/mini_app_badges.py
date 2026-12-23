@@ -79,6 +79,10 @@ SELECT id, COALESCE(NULLIF(label,''), op_type) AS label, op_type,
        started_at
   FROM operation_queue
  WHERE owner_id = $1 AND status = 'running'
+   -- Плановые прогоны фонового цикла (отлёжка фермы каждые 15 минут, прогрев)
+   -- владелец не запускал: плашка «идёт операция» над всеми экранами
+   -- показывает только то, что запустил он сам.
+   AND NOT (params @> '{"scheduled": true}'::jsonb)
  ORDER BY COALESCE(started_at, now()) DESC, id DESC
  LIMIT 1
 """
