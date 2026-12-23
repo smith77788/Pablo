@@ -66,3 +66,17 @@ def test_без_бизнес_бота_не_пишем_с_аккаунта():
 def test_подпись_клиента():
     assert sd.target_label({"bot_id": -3, "customer_chat_id": 5, "username": "eva"}) == "@eva · аккаунт"
     assert sd.target_label({"bot_id": 9, "customer_chat_id": 5}) == "ID 5"
+
+
+def test_тема_сделки_знает_клиента():
+    assert sd.parse_deal_key("p:deal:-12:77") == (-12, 77)
+    assert sd.parse_deal_key("p:acc:shop") is None and sd.parse_deal_key("c:sales") is None
+    assert sd.deal_project(-12, 77, "@eva · аккаунт") == {"key": "deal:-12:77", "title": "@eva · аккаунт"}
+    got = run(sd.topic_targets(Pool(key="p:deal:-12:77"), 1, 1, 5))
+    assert [(t["bot_id"], t["customer_chat_id"]) for t in got] == [(-12, 77)]
+
+
+def test_название_темы_сделки():
+    from services import notify_topics as nt
+    name, _ = nt.topic_name("p:deal:-12:77", {"title": "@eva · аккаунт"})
+    assert name == "💬 @eva · аккаунт"

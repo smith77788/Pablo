@@ -173,9 +173,16 @@ async def notify_staff(pool, http, *, owner_id: int, bot_id: int, chat_id: int,
                                          assigned_user_id=assigned_user_id)
     sid = None
     delivered = 0
+    label = f"{who(u, chat_id)} · {bot_label(bot_row, bot_id)}"
     for person in people:
+        where = {"chat_id": int(person)}
+        if int(person) == int(owner_id):
+            deal = await deal_target(pool, http, token, int(owner_id), int(bot_id),
+                                     int(chat_id), label)
+            if deal:
+                where = {"chat_id": deal.chat_id, "message_thread_id": deal.thread_id}
         try:
-            data = await bot_api._call(http, token, "sendMessage", chat_id=int(person),
+            data = await bot_api._call(http, token, "sendMessage", **where,
                                        text=body, parse_mode="HTML",
                                        reply_markup=markup(bot_id, chat_id, kind,
                                                            order_id))
@@ -318,7 +325,57 @@ NO_ROUTE_TEXT = ("Этот аккаунт подключён без бизнес
                  "на нём в разделе «Аккаунты».")
 
 
-TOPIC_WINDOW_HOURS = 2      # чьи передачи свежие для ответа из темы
+TOPIC_WINDOW_HOURS = 2      # чьи передачи свежие для ответа из общей темы
+
+
+# Тема на сделку: у владельца с включёнными темами уведомлений каждый клиент
+# менеджера продаж получает свою тему («💬 @клиент · @бот»). Туда идут передача
+# человеку, сообщения клиента, пока диалог у человека, и заказ; всё, что владелец
+# пишет в этой теме, уходит именно этому клиенту.
+
+def deal_project(bot_id: int, customer: int, label: str) -> dict:
+    """Проект темы сделки для services/notify_topics. ЧИСТАЯ."""
+    return {"key": f"deal:{int(bot_id)}:{int(customer)}", "title": label}
+
+
+def parse_deal_key(key: str) -> tuple[int, int] | None:
+    """(bot_id, клиент) из ключа темы «p:deal:…» или None. ЧИСТАЯ."""
+    parts = (key or "").split(":")
+    if len(parts) != 4 or parts[:2] != ["p", "deal"]:
+        return None
+    try:
+        return int(parts[2]), int(parts[3])
+    except ValueError:
+        return None
+
+
+class _RawBot:
+    """Минимум aiogram-бота для services/notify_topics поверх Bot API по токену."""
+
+    def __init__(self, http, token: str):
+        self.http, self.token = http, token
+
+    async def create_forum_topic(self, chat_id: int, name: str, icon_color: int):
+        from types import SimpleNamespace
+        from services import bot_api
+        data = await bot_api._call(self.http, self.token, "createForumTopic",
+                                   chat_id=int(chat_id), name=name, icon_color=icon_color)
+        if not (data or {}).get("ok"):
+            raise RuntimeError((data or {}).get("description") or "createForumTopic failed")
+        return SimpleNamespace(message_thread_id=(data.get("result") or {}).get("message_thread_id"))
+
+
+async def deal_target(pool, http, token: str, owner_id: int, bot_id: int, customer: int,
+                      label: str):
+    """Тема сделки владельца (notify_topics.Target) или None, если темы выключены."""
+    from services import notify_topics
+    try:
+        t = await notify_topics.target_for(pool, _RawBot(http, token), int(owner_id), "leads",
+                                           project=deal_project(bot_id, customer, label))
+    except Exception:
+        log.warning("sales_desk: тема сделки не получена owner=%s", owner_id, exc_info=True)
+        return None
+    return t if t.thread_id else None
 
 
 async def topic_targets(pool, owner_id: int, chat_id: int, thread_id: int) -> list[dict] | None:
@@ -330,7 +387,16 @@ async def topic_targets(pool, owner_id: int, chat_id: int, thread_id: int) -> li
         "SELECT topic_key FROM notification_topic_threads "
         "WHERE owner_id=$1 AND chat_id=$2 AND thread_id=$3", int(owner_id), int(chat_id),
         int(thread_id))
-    # Только темы торговли и магазинов: в «Операциях» или «Сбоях» владелец
+    deal = parse_deal_key(str(key or ""))
+    if deal:
+        # Тема сделки: адресат известен точно, без окна в два часа.
+        b, u = deal
+        row = await pool.fetchrow(
+            "SELECT username, first_name FROM relay_sessions WHERE bot_id=$1 AND user_id=$2",
+            b, u) if b > 0 else None
+        return [{"bot_id": b, "customer_chat_id": u,
+                 "username": (row or {}).get("username"), "first_name": (row or {}).get("first_name")}]
+    # Общие темы торговли и магазинов: в «Операциях» или «Сбоях» владелец
     # пишет не клиенту.
     if not key or not (key == "c:sales" or str(key).startswith("p:")):
         return None

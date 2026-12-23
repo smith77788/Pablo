@@ -319,6 +319,9 @@ class Target:
 
 def topic_name(key: str, project: dict | None = None) -> tuple[str, int]:
     """Название и цвет темы. ЧИСТАЯ."""
+    if key.startswith("p:deal:") and project:
+        # Сделка с клиентом (services/sales_desk.deal_project): своя тема на клиента.
+        return ("💬 " + project["title"])[:_MAX_TOPIC_NAME], CATEGORIES["sales"][1]
     if key.startswith("p:") and project:
         return ("🗂 " + project["title"])[:_MAX_TOPIC_NAME], PROJECT_COLOR
     cat = key[2:] if key.startswith("c:") else "system"
