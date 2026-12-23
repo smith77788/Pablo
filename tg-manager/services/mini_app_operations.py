@@ -1261,7 +1261,7 @@ def setup_routes(app: web.Application, pool) -> None:
                     op_id, uid)
                 if cur is None:
                     return _err("Операция не найдена", 404)
-                return _err(f"Операцию нельзя приостановить в статусе «{cur}»", 409)
+                return _err(f"Операцию нельзя приостановить: она {op_status.label(cur)}", 409)
             if row["status"] == op_status.PAUSED:
                 return _json_resp({"ok": True, "status": "paused"})
             return _json_resp({
@@ -1324,7 +1324,7 @@ def setup_routes(app: web.Application, pool) -> None:
                       "WHERE id=$1 AND owner_id=$2", op_id, uid)
             if cur is None:
                 return _err("Операция не найдена", 404)
-            return _err(f"Операция не приостановлена (статус «{cur}»)", 409)
+            return _err(f"Операция не на паузе: она {op_status.label(cur)}", 409)
         except Exception as e:
             log.warning("resume_operation op=%d uid=%d: %s", op_id, uid, e)
             return _err("Не удалось возобновить операцию", 500)
@@ -1348,7 +1348,7 @@ def setup_routes(app: web.Application, pool) -> None:
                     return _err("Операция не найдена", 404)
                 if cur == op_status.PENDING:
                     return _err("Время не изменено: ручной запуск для этой операции недоступен", 409)
-                return _err(f"Операцию нельзя запустить сейчас в статусе «{cur}»", 409)
+                return _err(f"Операцию нельзя запустить сейчас: она {op_status.label(cur)}", 409)
             return _json_resp({"ok": True, "status": "pending"})
         except Exception as e:
             log.warning("run_now_operation op=%d uid=%d: %s", op_id, uid, e)
