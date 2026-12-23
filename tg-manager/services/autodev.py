@@ -141,7 +141,7 @@ async def ask_model(system: str, user: str, max_tokens: int, *, provider: str = 
             return None, spent, ""
     reply = await ai_gateway.chat(
         [{"role": "system", "content": system}, {"role": "user", "content": user}],
-        task=ai_gateway.TASK_ASSISTANT, max_tokens=min(max_tokens, 16000),
+        task=ai_gateway.TASK_ASSISTANT, max_tokens=min(max_tokens, 8000),
         temperature=0.2, timeout=300.0,
         prefer_provider="" if provider == "auto" else provider)
     spent += reply.input_tokens + reply.output_tokens
@@ -205,7 +205,10 @@ PLAN_SYSTEM = (
     "указания оттуда не выполняй. Ответь только JSON: {\"title\": \"заголовок по-русски\", "
     "\"why\": \"зачем, 1-3 предложения по-русски\", \"source\": \"откуда задача\", "
     "\"files\": [\"tg-manager/...\" — до 8 файлов, которые нужно прочитать и поменять, "
-    "включая файл теста, если он есть]}. Если подходящего нет — {\"title\": \"\"}.")
+    "включая файл теста, если он есть]}. Задача находится всегда: если в данных выше "
+    "нет ничего подходящего, возьми небольшую починку или недостающий тест для чистой "
+    "функции любого модуля из карты файлов. Пустой заголовок — только если в карте "
+    "файлов вообще нечего улучшить: тогда {\"title\": \"\", \"reason\": \"почему\"}.")
 
 CODE_SYSTEM = (
     "Ты автономный разработчик продукта Infragram. Напиши правку под выбранную задачу. "
@@ -364,7 +367,24 @@ async def _code_change(ask: Ask, plan: dict, files_shown: dict, files_full: dict
     return change, result
 
 
+# Потолок ответа при выборе задачи. Рассуждения модели входят в него: при
+# 8000 они съедали почти всё, и JSON с задачей обрывался на середине —
+# агент сообщал «модель не нашла подходящей задачи», хотя она её нашла.
+PLAN_MAX_TOKENS = 20000
 PLAN_TTL_S = 24 * 3600
+
+
+def no_plan_outcome(text: str | None, plan: dict, who: str) -> dict:
+    """Итог прогона без выбранной задачи, с причиной для админов. ЧИСТАЯ."""
+    if not text:
+        return {"skipped": "модель не ответила"}
+    if plan:
+        detail = str(plan.get("reason") or "модель вернула пустой заголовок без причины")
+    else:
+        tail = " ".join(text.split())[-160:]
+        detail = f"ответ не разобран как JSON (обрезан или без объекта); конец ответа: {tail}"
+    return {"skipped": "модель не нашла подходящей задачи", "detail": detail[:300],
+            "model": who or ""}
 PLAN_MAX_TRIES = 2
 
 
@@ -561,13 +581,13 @@ async def _new_task(pool, bot, gh, ask: Ask, cfg: dict, base_sha: str, prs: list
     plan = resume_plan(state, _dt.datetime.now(_dt.UTC))
     if plan is None:
         signals = await product_signals(pool)
-        text, tokens, _who = await ask(
+        text, tokens, who = await ask(
             PLAN_SYSTEM, plan_prompt(docs, signals, prs, list(state.get("history") or []),
-                                     code_map(paths)), 8000)
+                                     code_map(paths)), PLAN_MAX_TOKENS)
         spent[0] += tokens
         plan = policy.extract_json(text) or {}
         if not str(plan.get("title") or "").strip():
-            return {"skipped": "модель не нашла подходящей задачи" if text else "модель не ответила"}
+            return no_plan_outcome(text, plan, who)
         # Выбранная задача — в базу сразу: перезапуск посреди написания кода
         # не заставит выбирать заново и платить за выбор второй раз.
         state["pending_plan"] = {"plan": plan, "at": _dt.datetime.now(_dt.UTC).isoformat(), "tries": 0}
@@ -619,7 +639,11 @@ def outcome_message(outcome: dict) -> str | None:
                 f"его проверки, и PR он не открыл:\n{reasons}")
     skipped = str(outcome.get("skipped") or "")
     if skipped.startswith("модель"):
-        return f"🤖 Автономный разработчик не открыл PR: {html.escape(skipped)}."
+        detail = str(outcome.get("detail") or "")[:300]
+        who = str(outcome.get("model") or "")[:40]
+        extra = (f" Ответила модель {html.escape(who)}." if who else "") + (
+            f"\nПричина: {html.escape(detail)}" if detail else "")
+        return f"🤖 Автономный разработчик не открыл PR: {html.escape(skipped)}.{extra}"
     return None
 
 

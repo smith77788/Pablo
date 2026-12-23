@@ -1954,10 +1954,11 @@ def _due(session: dict, now) -> bool:
 
 def via_queue() -> bool:
     """Ходы ставятся в очередь операций (S1)? Рубильник CHAT_WARMUP_VIA_QUEUE,
-    по умолчанию выключен: включается вместе со сводной строкой прогрева в
-    списке операций, иначе ходы засорят список владельца."""
+    по умолчанию включён (23.12: список прячет плановые ходы, сводная строка
+    прогрева показывает их по сессиям); «0», «false», «no» или «off»
+    возвращают старый цикл."""
     from config import env_text
-    return env_text("CHAT_WARMUP_VIA_QUEUE", "").strip().lower() in ("1", "true", "yes", "on")
+    return env_text("CHAT_WARMUP_VIA_QUEUE", "").strip().lower() not in ("0", "false", "no", "off")
 
 
 async def _live_turn(pool, owner_id: int, sid: int) -> bool:

@@ -294,3 +294,31 @@ def test_alive_message_says_what_is_missing_without_secrets():
                                  state={"interrupted": 3}, wait_s=0)
     assert "Токен GitHub: нет" in text and "Claude, openrouter" in text
     assert "оборванных перезапуском: 3" in text
+
+
+# ── выбор задачи: почему «не нашла» ──────────────────────────────────────────
+
+def test_cut_plan_answer_is_reported_with_its_tail():
+    out = autodev.no_plan_outcome('{"title": "Починить паузу", "why": "оборва', {}, "anthropic")
+    assert out["skipped"] == "модель не нашла подходящей задачи"
+    assert "не разобран" in out["detail"] and "оборва" in out["detail"]
+    text = autodev.outcome_message(out)
+    assert "Причина:" in text and "anthropic" in text
+
+
+def test_model_reason_for_empty_task_reaches_admins():
+    out = autodev.no_plan_outcome('{"title": "", "reason": "всё уже в PR"}',
+                                  {"title": "", "reason": "всё уже в PR"}, "groq")
+    assert "всё уже в PR" in autodev.outcome_message(out)
+
+
+def test_planning_leaves_room_for_reasoning():
+    assert autodev.PLAN_MAX_TOKENS >= 16000
+    assert "Задача находится всегда" in autodev.PLAN_SYSTEM
+
+
+async def test_plan_with_prose_around_json_opens_pr(env):
+    gh = FakeGitHub()
+    answer = "Посмотрел бэклог {и сбои}.\n```json\n" + json.dumps(PLAN, ensure_ascii=False) + "\n```"
+    out = await autodev.run_once(None, None, gh=gh, ask=scripted(answer, CHANGE))
+    assert out.get("pr") == 501

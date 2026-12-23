@@ -90,22 +90,28 @@ def path_allowed(path: str) -> tuple[bool, str]:
 
 
 def extract_json(text: str | None) -> dict | None:
-    """Первый JSON-объект из ответа модели (в ```json``` или просто текстом)."""
+    """Первый JSON-объект из ответа модели. ЧИСТАЯ.
+
+    Модель пишет объект в ```json```, голым текстом или с пояснением до и
+    после; внутри значений бывают фигурные скобки и даже ``` (код правки).
+    Поэтому не регулярка по скобкам, а разбор с каждой открывающей скобки:
+    берётся первый объект, который целиком разбирается как JSON.
+    """
     if not text:
         return None
-    fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL)
-    candidates = [fence.group(1)] if fence else []
-    start = text.find("{")
-    end = text.rfind("}")
-    if start != -1 and end > start:
-        candidates.append(text[start:end + 1])
-    for raw in candidates:
+    decoder = json.JSONDecoder()
+    pos = text.find("{")
+    tried = 0
+    while pos != -1 and tried < 200:
+        tried += 1
         try:
-            value = json.loads(raw)
-        except (ValueError, TypeError):
+            value, _end = decoder.raw_decode(text, pos)
+        except ValueError:
+            pos = text.find("{", pos + 1)
             continue
         if isinstance(value, dict):
             return value
+        pos = text.find("{", pos + 1)
     return None
 
 
