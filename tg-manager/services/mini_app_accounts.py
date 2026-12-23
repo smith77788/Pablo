@@ -2751,11 +2751,22 @@ def setup_routes(app: web.Application, pool) -> None:
         фронте останавливается молча. Настоящую причину знает только лог,
         куда владелец не заглядывает.
         """
+        # Сбой базы или сети при сохранении входа — не отказ Telegram: его
+        # причину называет owner_reason (A6), иначе вышло бы «Telegram отказал».
+        r = _owner_reason.classify(exc)
+        if r.code != "error":
+            return r.message
         try:
             from services import account_manager as am
             return am.login_error_ru(exc) or fallback
         except Exception:
             return fallback
+
+    def _import_err(exc, fallback: str) -> str:
+        """Сбой импорта файла сессии: известная причина (owner_reason) или
+        прежний текст — отказом Telegram это не называем."""
+        r = _owner_reason.classify(exc)
+        return r.message if r.code != "error" else fallback
 
     async def account_add_phone_start(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -2815,9 +2826,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Telegram не ответил за 40с", 400)
         except ValueError as ve:
             return _err(str(ve), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("account_add_phone_code uid=%s", uid)
-            return _err("Не удалось подтвердить код", 400)
+            return _err(_login_err(exc, "Не удалось подтвердить код"), 400)
 
     async def account_add_phone_2fa(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -2838,9 +2849,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Telegram не ответил за 40с", 400)
         except ValueError as ve:
             return _err(str(ve), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("account_add_phone_2fa uid=%s", uid)
-            return _err("Не удалось подтвердить 2FA", 400)
+            return _err(_login_err(exc, "Не удалось подтвердить 2FA"), 400)
 
     async def account_add_phone_resend(request: web.Request) -> web.Response:
         """Повторный запрос кода авторизации (кнопка «Повторить»).
@@ -2897,9 +2908,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp({"ok": True, "qr_png": f"data:image/png;base64,{b64}"})
         except asyncio.TimeoutError:
             return _err("Не удалось создать QR за 40с", 400)
-        except Exception:
+        except Exception as exc:
             log.exception("account_add_qr_start uid=%s", uid)
-            return _err("Не удалось создать QR", 400)
+            return _err(_login_err(exc, "Не удалось создать QR"), 400)
 
     async def account_add_qr_poll(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -2925,9 +2936,9 @@ def setup_routes(app: web.Application, pool) -> None:
         except ValueError as ve:
             # Лимит тарифа или нет личности аккаунта — причина для человека.
             return _err(str(ve), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("account_add_qr_poll uid=%s", uid)
-            return _err("Ошибка ожидания QR", 400)
+            return _err(_login_err(exc, "Ошибка ожидания QR"), 400)
 
     async def account_add_qr_2fa(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -2946,9 +2957,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Telegram не ответил за 40с", 400)
         except ValueError as ve:
             return _err(str(ve), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("account_add_qr_2fa uid=%s", uid)
-            return _err("Не удалось подтвердить 2FA", 400)
+            return _err(_login_err(exc, "Не удалось подтвердить 2FA"), 400)
 
     async def _multipart_file_and_proxy(request, max_bytes: int,
                                         extra: dict | None = None):
@@ -2995,9 +3006,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err(str(ve), 400)
         except asyncio.TimeoutError:
             return _err("Импорт занял слишком долго — проверьте прокси/сессию", 400)
-        except Exception:
+        except Exception as exc:
             log.exception("account_add_session_file uid=%s", uid)
-            return _err("Не удалось импортировать .session", 400)
+            return _err(_import_err(exc, "Не удалось импортировать .session"), 400)
 
     async def _persist_batch(uid: int, proxy_id, res: dict) -> web.Response:
         """Сохранить партию аккаунтов (tdata или пары .session+.json)."""
@@ -3055,9 +3066,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Конвертер tdata недоступен на сервере — используйте .session или строку", 400)
         except asyncio.TimeoutError:
             return _err("Конвертация tdata заняла слишком долго", 400)
-        except Exception:
+        except Exception as exc:
             log.exception("account_add_tdata uid=%s", uid)
-            return _err("Не удалось импортировать tdata", 400)
+            return _err(_import_err(exc, "Не удалось импортировать tdata"), 400)
 
     app.router.add_post("/api/miniapp/accounts/revive", accounts_revive)
     # Подписи уровня риска — НА СЕРВЕРЕ: тот же балл печатает тревога
