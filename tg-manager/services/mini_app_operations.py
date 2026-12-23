@@ -205,9 +205,10 @@ def setup_routes(app: web.Application, pool) -> None:
         days = int(_days_raw)
         limit = _list_limit(request, 20, 100)
         offset = _list_offset(request)
+        # Служебные строки журнала — не ходы (operation_bus.REAL_TARGET_SQL).
         try:
             recs = await pool.fetch(
-                """SELECT (oq.params->>'session_id')::bigint AS session_id,
+                f"""SELECT (oq.params->>'session_id')::bigint AS session_id,
                           COUNT(*)::int AS turns,
                           COUNT(*) FILTER (WHERE l.status = 'ok')::int AS ok,
                           COUNT(*) FILTER (WHERE l.status = 'error')::int AS errors,
@@ -220,10 +221,10 @@ def setup_routes(app: web.Application, pool) -> None:
                           COUNT(*) OVER ()::int AS _total
                      FROM operation_queue oq
                      LEFT JOIN LATERAL (SELECT ol.status, ol.message FROM operation_log ol
-                                         WHERE ol.op_id = oq.id""" + _obus.REAL_TARGET_SQL.replace("target", "ol.target") + """
+                                         WHERE ol.op_id = oq.id{_obus.REAL_TARGET_SQL.replace('target', 'ol.target')}
                                          ORDER BY ol.id DESC LIMIT 1) l ON true
                     WHERE oq.owner_id = $1 AND oq.op_type = 'chat_warmup'
-                      AND oq.params @> '{"scheduled":true}'::jsonb
+                      AND oq.params @> '{{"scheduled":true}}'::jsonb
                       AND oq.created_at >= now() - make_interval(days => $2::int)
                     GROUP BY 1
                     ORDER BY MAX(oq.created_at) DESC, 1

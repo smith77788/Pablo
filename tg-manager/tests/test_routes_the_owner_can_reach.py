@@ -71,7 +71,11 @@ from miniapp_source import api_files, miniapp_source  # noqa: E402
 # по-прежнему отвечает бот) и теперь без своей двери в мини-аппе. Она уже
 # внесена в _KNOWN_DOORLESS в test_every_route_has_a_door; здесь поднимаем
 # потолок под тот же осознанный случай.
-CEILING = 4
+# 23.12.2026: 4 -> 5. Сводка ходов прогрева /api/miniapp/operations/warmup_sessions
+# (S1, решение оркестратора 22.12 22:55): ручку делает B, дверь — сводную
+# строку в списке операций — M. Рубильник CHAT_WARMUP_VIA_QUEUE включается
+# только вместе с ней; тем же коммитом M опускает потолок обратно до 4.
+CEILING = 5
 
 _ROUTE = re.compile(
     r'app\.router\.add_(get|post|put|patch|delete)\(\s*"(/api/miniapp/[^"]+)"')
