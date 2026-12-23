@@ -106,8 +106,8 @@ def test_the_loop_enqueues_one_operation_per_mesh(monkeypatch):
 def test_failure_report_drops_the_mesh_block_once_it_is_in_the_queue(monkeypatch):
     rows = [{"engine": "content_mesh", "ok": 3, "failed": 1, "error": "x"},
             {"engine": "activity", "ok": 1, "failed": 0, "error": None}]
-    for k in ("ACTIVITY_VIA_QUEUE", "CHAT_WARMUP_VIA_QUEUE"):
-        monkeypatch.delenv(k, raising=False)
+    monkeypatch.delenv("CHAT_WARMUP_VIA_QUEUE", raising=False)
+    monkeypatch.setenv("ACTIVITY_VIA_QUEUE", "0")
     monkeypatch.setenv("MESH_VIA_QUEUE", "0")
     assert {r["engine"] for r in operation_health.background(rows)} == {"content_mesh", "activity"}
     monkeypatch.delenv("MESH_VIA_QUEUE")
