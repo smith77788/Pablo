@@ -4,7 +4,7 @@
 в сутки обходил свои каналы аккаунтами мимо очереди: «Стоп», сторож застоя и
 журнал операции его не видели, а отчёт о сбоях знал о нём только по
 resource_activity_log. Под рубильником ACTIVITY_VIA_QUEUE (по умолчанию
-выключен) цикл ставит операцию resource_activity — один день сессии, — а
+включён с 23.12) цикл ставит операцию resource_activity — один день сессии, — а
 исполнитель пишет строку журнала операции на каждое действие с кодом итога.
 """
 from __future__ import annotations
@@ -39,11 +39,12 @@ class _Pool:
 SESSION = {"id": 3, "owner_id": 42, "status": "active", "account_ids": [7], "current_day": 2}
 
 
-def test_the_switch_is_off_by_default(monkeypatch):
+def test_the_switch_is_on_by_default_and_can_be_turned_off(monkeypatch):
     monkeypatch.delenv("ACTIVITY_VIA_QUEUE", raising=False)
-    assert ae.via_queue() is False
-    monkeypatch.setenv("ACTIVITY_VIA_QUEUE", "1")
     assert ae.via_queue() is True
+    for off in ("0", "false", "off", "no"):
+        monkeypatch.setenv("ACTIVITY_VIA_QUEUE", off)
+        assert ae.via_queue() is False
 
 
 def test_the_day_is_a_registered_operation():
@@ -99,7 +100,7 @@ def test_the_journal_status_words_are_the_readers_words():
 def test_failure_report_drops_the_activity_block_once_it_is_in_the_queue(monkeypatch):
     rows = [{"engine": "activity", "ok": 3, "failed": 1, "error": "x"},
             {"engine": "content_mesh", "ok": 1, "failed": 0, "error": None}]
-    monkeypatch.delenv("ACTIVITY_VIA_QUEUE", raising=False)
+    monkeypatch.setenv("ACTIVITY_VIA_QUEUE", "0")
     monkeypatch.delenv("CHAT_WARMUP_VIA_QUEUE", raising=False)
     monkeypatch.setenv("MESH_VIA_QUEUE", "0")
     assert {r["engine"] for r in operation_health.background(rows)} == {"activity", "content_mesh"}

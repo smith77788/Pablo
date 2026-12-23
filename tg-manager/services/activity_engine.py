@@ -644,9 +644,11 @@ async def run_resource_activity_session(pool: asyncpg.Pool, session: dict,
 
 def via_queue() -> bool:
     """День активности ставится в очередь операций (S1)? Рубильник
-    ACTIVITY_VIA_QUEUE, по умолчанию выключен."""
+    ACTIVITY_VIA_QUEUE, по умолчанию включён (23.12: операция дня кончается за
+    35 минут, чистые дни список операций прячет); «0», «false», «no» или «off»
+    возвращают старый цикл."""
     from config import env_text
-    return env_text("ACTIVITY_VIA_QUEUE", "").strip().lower() in ("1", "true", "yes", "on")
+    return env_text("ACTIVITY_VIA_QUEUE", "").strip().lower() not in ("0", "false", "no", "off")
 
 
 async def enqueue_day(pool: asyncpg.Pool, session: dict) -> int | None:

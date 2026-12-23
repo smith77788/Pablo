@@ -23,8 +23,9 @@ def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты менеджера по продажам на приложении мини-аппа."""
     from services import bot_sales_persona as _bsp
     from services import provider_marketplace as _mp
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _INTERNAL_ERROR, _err, _get_uid, _is_admin, _json_resp, _list_limit, _list_offset,
+        _err, _get_uid, _is_admin, _json_resp, _list_limit, _list_offset,
         int_field, log,
     )
 
@@ -76,9 +77,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp({"ok": True, "persona": p})
         except ValueError as e:
             return _err(str(e), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("sp_create uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def sp_detail(request):
         uid = _get_uid(request)
@@ -114,9 +115,9 @@ def setup_routes(app: web.Application, pool) -> None:
                                "persona": await _bsp.update_persona(pool, pid, uid, **d)})
         except ValueError as e:
             return _err(str(e), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("sp_update uid=%s pid=%s", uid, pid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def sp_delete(request):
         uid = _get_uid(request)
@@ -168,9 +169,9 @@ def setup_routes(app: web.Application, pool) -> None:
             r = await _bsp.assign_to_account(pool, pid, uid, account_id, **scope)
         except ValueError as e:
             return _err(str(e), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("sp_assign_account uid=%s pid=%s", uid, pid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not r:
             return _err("Аккаунт не найден, выключен или без сессии", 403)
         _acs.forget_account(account_id)
@@ -228,9 +229,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp({"ok": True, "product": prod})
         except ValueError as e:
             return _err(str(e), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("sp_product_add uid=%s pid=%s", uid, pid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def sp_product_update(request):
         uid = _get_uid(request)
@@ -250,9 +251,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp({"ok": True, "product": r})
         except ValueError as e:
             return _err(str(e), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("sp_product_update uid=%s prid=%s", uid, prid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def sp_product_delete(request):
         uid = _get_uid(request)
@@ -309,9 +310,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             reply = await _bsp.sandbox_reply(pool, p, text, d.get("history") or [])
             return _json_resp({"ok": True, "reply": reply})
-        except Exception:
+        except Exception as exc:
             log.exception("sp_chat uid=%s pid=%s", uid, pid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def sp_faq_add(request):
         uid = _get_uid(request)
@@ -332,9 +333,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp({"ok": True, "faq": faq})
         except ValueError as e:
             return _err(str(e), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("sp_faq_add uid=%s pid=%s", uid, pid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def sp_faq_update(request):
         uid = _get_uid(request)
@@ -378,9 +379,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp({"ok": True, "example": ex})
         except ValueError as e:
             return _err(str(e), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("sp_example_add uid=%s pid=%s", uid, pid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def sp_example_delete(request):
         uid = _get_uid(request)
@@ -413,9 +414,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp({"ok": True, "delivery": r})
         except ValueError as e:
             return _err(str(e), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("sp_delivery_add uid=%s pid=%s", uid, pid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def sp_delivery_delete(request):
         uid = _get_uid(request)
@@ -449,9 +450,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp({"ok": True, "promo": r})
         except ValueError as e:
             return _err(str(e), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("sp_promo_add uid=%s pid=%s", uid, pid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def sp_promo_delete(request):
         uid = _get_uid(request)
