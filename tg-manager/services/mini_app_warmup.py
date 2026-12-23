@@ -26,8 +26,9 @@ from aiohttp import web
 
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты прогрева на приложении мини-аппа."""
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit, _list_offset,
+        _err, _get_uid, _json_resp, _list_limit, _list_offset,
         _obus, _owner_ru, _page_meta, _safe_count, _safe_fetch, _safe_fetchrow,
         _warmup_bulk_core, alive_accounts, bad_body_response, log,
     )
@@ -115,9 +116,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "plans": out,
                 "page": _page_meta(offset, limit, len(out), total),
             })
-        except Exception:
+        except Exception as exc:
             log.exception("warmup_overview uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def warmup_plan_log(request: web.Request) -> web.Response:
         """Журнал действий прогрева по плану.
@@ -318,9 +319,9 @@ def setup_routes(app: web.Application, pool) -> None:
             # Ban Weather (ImmunityBlockedError) — это НЕ сбой: честный 403 с
             # причиной вместо сырого 500 с внутренним текстом.
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("warmup_create_plan uid=%d acc=%s", uid, account_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     def _warmup_settings(body: dict):
         """Настройки плана из тела запроса: (profile, niche, channels, daily, days)
@@ -422,9 +423,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 profile_type=profile_type, niche=niche, custom_channels=channels)
         except _aw.WarmupNotAllowed as exc:
             return _err(str(exc), exc.status)
-        except Exception:
+        except Exception as exc:
             log.exception("warmup_update_plan uid=%d plan=%d", uid, plan_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, "daily_actions": row["daily_actions"],
                            "target_days": row["target_days"], "status": row["status"],
                            "current_day": row["current_day"]})
@@ -452,9 +453,9 @@ def setup_routes(app: web.Application, pool) -> None:
         except PermissionError as exc:
             # Нет подписки или предохранитель Ban Weather.
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("warmup_bulk_start uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def warmup_delete_plan(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -469,9 +470,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "DELETE FROM account_warmup_plans WHERE id=$1 AND owner_id=$2", plan_id, uid
             )
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("warmup_delete_plan uid=%d plan=%d", uid, plan_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def warmup_pause_plan(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -495,9 +496,9 @@ def setup_routes(app: web.Application, pool) -> None:
             if not row:
                 return _err("Активный план не найден", 404)
             return _json_resp({"ok": True, "status": "paused"})
-        except Exception:
+        except Exception as exc:
             log.exception("warmup_pause_plan uid=%d plan=%d", uid, plan_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def warmup_resume_plan(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -545,9 +546,9 @@ def setup_routes(app: web.Application, pool) -> None:
             except Exception:
                 log.warning("warmup_resume_plan: acc_status update failed plan=%d", plan_id)
             return _json_resp({"ok": True, "status": "active"})
-        except Exception:
+        except Exception as exc:
             log.exception("warmup_resume_plan uid=%d plan=%d", uid, plan_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def warmup_cancel_plan(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -575,9 +576,9 @@ def setup_routes(app: web.Application, pool) -> None:
             except Exception:
                 log.warning("warmup_cancel_plan: acc_status reset failed plan=%d", plan_id)
             return _json_resp({"ok": True, "status": "cancelled"})
-        except Exception:
+        except Exception as exc:
             log.exception("warmup_cancel_plan uid=%d plan=%d", uid, plan_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def chatwarmup_sessions(request: web.Request) -> web.Response:
         """Список сессий разогрева чатов владельца."""
@@ -587,9 +588,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             from services import chat_warmup
             return _json_resp({"ok": True, "sessions": await chat_warmup.list_sessions(pool, uid)})
-        except Exception:
+        except Exception as exc:
             log.exception("chatwarmup_sessions uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def chatwarmup_create(request: web.Request) -> web.Response:
         """Создать сессию разогрева: {chat_ref, account_ids[], mode, topics, intensity}.
@@ -651,9 +652,9 @@ def setup_routes(app: web.Application, pool) -> None:
                                "requested": requested_accs,
                                "omitted": requested_accs - len(acc_ids),
                                "omitted_detail": omitted_detail})
-        except Exception:
+        except Exception as exc:
             log.exception("chatwarmup_create uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def chatwarmup_status(request: web.Request) -> web.Response:
         """Сменить статус сессии: {status: active|paused|stopped}."""
@@ -718,9 +719,9 @@ def setup_routes(app: web.Application, pool) -> None:
                     return _err("Ни один из выбранных аккаунтов не годится для разогрева", 400)
                 settings["account_ids"] = [int(a) for a in acc_ids]
             sess = await chat_warmup.update_settings(pool, uid, sid, settings)
-        except Exception:
+        except Exception as exc:
             log.exception("chatwarmup_settings uid=%s sid=%s", uid, sid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not sess:
             return _err("Сессия не найдена", 404)
         return _json_resp({"ok": True, "accounts": len(sess.get("account_ids") or [])})
