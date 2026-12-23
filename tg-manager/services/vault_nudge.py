@@ -17,6 +17,8 @@
 """
 from __future__ import annotations
 
+from services.app_links import app_route
+
 import asyncio
 import logging
 
@@ -99,7 +101,7 @@ def _markup():
         url = None
     if url:
         kb.button(text="🗄 Подключить Хранилище",
-                  web_app=WebAppInfo(url=f"{url}#vault_connect"))
+                  web_app=WebAppInfo(url=app_route(url, "vault_connect")))
     kb.button(text="📖 Как подключить", callback_data=VaultCb(a="how"))
     kb.adjust(1)
     return kb.as_markup()

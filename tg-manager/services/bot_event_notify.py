@@ -29,6 +29,8 @@
 """
 from __future__ import annotations
 
+from services.app_links import app_route
+
 import asyncio
 import html
 import itertools
@@ -691,7 +693,7 @@ def _private_crm_markup(markup, link: dict | None):
             return InlineKeyboardMarkup(inline_keyboard=[*rows, [
                 InlineKeyboardButton(
                     text="📇 Открыть карточку клиента",
-                    web_app=WebAppInfo(url=f"{url}#obj:contacts.{link['arg']}"),
+                    web_app=WebAppInfo(url=app_route(url, f"obj:contacts.{link['arg']}")),
                 ),
             ]])
     except Exception:

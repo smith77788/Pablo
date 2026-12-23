@@ -185,6 +185,6 @@ def test_direct_report_uses_exact_va_button_only_for_configured_app(monkeypatch)
     owner, _, options = bot.sent[0]
     assert owner == 42
     button = options["reply_markup"].inline_keyboard[0][0]
-    assert button.web_app.url == "https://fixture.example/miniapp/#va"
+    assert button.web_app.url == "https://fixture.example/miniapp/?open=va#va"
     monkeypatch.setattr(config, "MINI_APP_URL", "http://fixture.example/miniapp/")
     assert runner._daily_report_markup() is None

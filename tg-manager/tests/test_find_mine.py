@@ -185,7 +185,7 @@ def test_bot_find_searches_own_objects_and_links_into_the_app():
     assert "_find_objects(pool" in body
     assert "mini_app_find" in src and "_fm.find(pool, uid" in src
     # Кнопка ведёт прямо в объект, и мини-апп эту ссылку понимает.
-    assert "#obj:{g['key']}.{it['id']}" in src
+    assert "app_route(url, f\"obj:{g['key']}.{it['id']}\")" in src
     html = miniapp_html()
     assert "if (k==='obj' && prm) return openFoundObject(String(prm));" in html
     js = open(os.path.join(ROOT, "mini_app", "screens", "find_mine.js"), encoding="utf-8").read()
@@ -199,6 +199,6 @@ def test_found_objects_block_escapes_and_caps_buttons():
     text, buttons = _found_objects_block(groups, "https://x.example/miniapp/")
     assert "&lt;b&gt;Сделка 0&lt;/b&gt;" in text and "(ещё 2)" in text
     assert len(buttons) == 8
-    assert buttons[0][1].url == "https://x.example/miniapp/#obj:deals.0"
+    assert buttons[0][1].url == "https://x.example/miniapp/?open=obj:deals.0#obj:deals.0"
     text, buttons = _found_objects_block(groups, "")
     assert buttons == [] and "Сделка 9" in text
