@@ -10,6 +10,8 @@
 """
 from __future__ import annotations
 
+from services.app_links import app_route
+
 import asyncio
 import logging
 import time
@@ -217,7 +219,7 @@ def _open_button(action: dict | None):
         _param = (action or {}).get("op_id")
         frag = f"{kind}:{_param}" if _param not in (None, "") else kind
         return ("👉 Открыть и ответить" if kind == "vault" else "👉 Открыть",
-                WebAppInfo(url=f"{url}#{frag}"))
+                WebAppInfo(url=app_route(url, frag)))
     except Exception:
         return None
 

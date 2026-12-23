@@ -16,6 +16,8 @@
 """
 from __future__ import annotations
 
+from services.app_links import app_route
+
 import asyncio
 import logging
 from datetime import datetime, timezone
@@ -375,7 +377,7 @@ def _daily_report_markup():
             return InlineKeyboardMarkup(inline_keyboard=[[
                 InlineKeyboardButton(
                     text="🧠 Открыть панель администратора",
-                    web_app=WebAppInfo(url=f"{url}#va"),
+                    web_app=WebAppInfo(url=app_route(url, "va")),
                 ),
             ]])
     except Exception:

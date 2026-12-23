@@ -108,7 +108,7 @@ def test_connect_buttons_use_existing_mini_app_and_bot_help(monkeypatch):
 
     monkeypatch.setattr(config, "MINI_APP_URL", "https://fixture.example/miniapp")
     buttons = [item for row in vault_nudge._markup().inline_keyboard for item in row]
-    assert buttons[0].web_app.url == "https://fixture.example/miniapp/#vault_connect"
+    assert buttons[0].web_app.url == "https://fixture.example/miniapp/?open=vault_connect#vault_connect"
     assert buttons[1].callback_data == VaultCb(a="how").pack()
 
     monkeypatch.setattr(config, "MINI_APP_URL", "")
