@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -280,17 +281,78 @@ def parse_autofill(text: str) -> dict | None:
     return {"fields": fields, "faq": faq[:8]}
 
 
+class AutofillError(ValueError):
+    """Описание не разобрано. `kind` — что случилось на самом деле:
+    unavailable — ИИ не ответил (лимит тарифа, все модели недоступны);
+    declined — модель ответила не данными, а отказом или рассуждением;
+    broken — модель начала JSON, но он оборван или испорчен."""
+
+    def __init__(self, kind: str, message: str):
+        super().__init__(message)
+        self.kind = kind
+
+
+# Ответ с восемью вопросами и полями по-русски не влезал в 900 токенов: JSON
+# обрывался посреди faq и «не разбирался», хотя модель всё сделала.
+_AUTOFILL_MAX_TOKENS = 2400
+_AUTOFILL_TIMEOUT_S = 40.0
+# Весь разбор, с повтором и запасными моделями: экран ждёт его 120 секунд.
+AUTOFILL_TOTAL_S = 100.0
+
+
+def autofill_failure(reply_text: str | None, *, limited: bool, errors: list[str]) -> AutofillError:
+    """Причина неудачи разбора словами владельца. ЧИСТАЯ."""
+    from services import ai_gateway
+    if not reply_text:
+        if limited:
+            return AutofillError("unavailable", "Описание не разобрано: "
+                                 + ai_gateway.LIMIT_MESSAGE)
+        return AutofillError("unavailable", "Описание не разобрано: ИИ сейчас не отвечает "
+                             "(все модели недоступны или не уложились во время)")
+    if "{" not in reply_text:
+        return AutofillError("declined", "ИИ отказался раскладывать это описание по полям")
+    return AutofillError("broken", "ИИ вернул испорченный ответ")
+
+
 async def autofill(owner_id: int, text: str) -> dict:
-    """Предложение полей из описания бизнеса. Ничего не записывает."""
+    """Предложение полей из описания бизнеса. Ничего не записывает.
+
+    Неудача — AutofillError с настоящей причиной (а не одна просьба повторить на
+    всё подряд). Испорченный JSON — сбой модели, а не ответ: одна повторная
+    попытка. Отказ модели не повторяется и не обходится."""
     from services import ai_gateway
     t = (text or "").strip()
     if len(t) < 30:
         raise ValueError("Опишите бизнес подробнее: что продаёте, кому, где и на каких условиях")
-    reply = await ai_gateway.chat(
-        [{"role": "system", "content": AUTOFILL_SYSTEM},
-         {"role": "user", "content": t[:6000]}],
-        task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, max_tokens=900, temperature=0.2)
-    out = parse_autofill(reply.text or "")
-    if out is None:
-        raise ValueError("ИИ сейчас не смог разобрать описание, попробуйте ещё раз")
-    return out
+    err: AutofillError | None = None
+    for _attempt in (1, 2):
+        try:
+            reply = await asyncio.wait_for(ai_gateway.chat(
+                [{"role": "system", "content": AUTOFILL_SYSTEM},
+                 {"role": "user", "content": t[:6000]}],
+                task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id,
+                max_tokens=_AUTOFILL_MAX_TOKENS, temperature=0.2,
+                timeout=_AUTOFILL_TIMEOUT_S), timeout=AUTOFILL_TOTAL_S / 2)
+        except asyncio.TimeoutError:
+            reply = ai_gateway.AiReply(errors=["разбор не уложился во время"])
+        out = parse_autofill(reply.text or "")
+        if out is not None:
+            return out
+        err = autofill_failure(reply.text, limited=reply.limited, errors=reply.errors)
+        log.info("sales autofill owner=%s: %s (%s/%s; %s)", owner_id, err.kind,
+                 reply.provider, reply.model, "; ".join(reply.errors)[:300])
+        if err.kind != "broken":
+            break
+    raise err
+
+
+def keep_own_words(text: str, err: AutofillError) -> dict:
+    """Описание владельца, которое ИИ не разложил: сохранить его как есть в
+    «О компании», а не терять и не просить переписать. ЧИСТАЯ."""
+    note = {"declined": "ИИ не разложил описание по полям — сохранил его как есть "
+                        "в «О компании»",
+            "unavailable": str(err) + ". Сохранил описание как есть в «О компании»",
+            "broken": "ИИ дважды вернул испорченный ответ — сохранил описание как есть "
+                      "в «О компании»"}.get(err.kind, str(err))
+    return {"fields": {"company_about": (text or "").strip()[:2000]}, "faq": [],
+            "note": note, "failure": err.kind}

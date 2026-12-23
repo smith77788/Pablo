@@ -97,8 +97,13 @@ def setup_routes(app: web.Application, pool) -> None:
         if isinstance(got, web.Response):
             return got
         uid, p, d = got
+        text = str(d.get("text") or "")
         try:
-            out = await _ss.autofill(uid, str(d.get("text") or ""))
+            out = await _ss.autofill(uid, text)
+        except _ss.AutofillError as e:
+            # Это слова самого владельца: не разобранные ИИ, они всё равно
+            # описывают бизнес. Сохраняем их как есть и говорим почему.
+            out = _ss.keep_own_words(text, e)
         except ValueError as e:
             return _err(str(e), 400)
         except Exception:
