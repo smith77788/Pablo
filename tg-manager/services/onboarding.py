@@ -39,7 +39,7 @@ log = logging.getLogger(__name__)
 
 # Ставит сама платформа, без участия владельца (выгрузка контактов «как с
 # устройства» сразу после подключения аккаунта и её периодический повтор).
-SYSTEM_OP_TYPES = frozenset({"contacts_push", "contacts_sync"})
+SYSTEM_OP_TYPES = frozenset({"contacts_push", "contacts_sync", "business_bot_connect"})
 
 # Служебные проверки и импорты: полезны, но для владельца ничего не делают —
 # «проверил аккаунты» не то, ради чего он пришёл. Не считаются ни первым

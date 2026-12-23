@@ -1143,6 +1143,7 @@ POST /api/miniapp/account/add/qr/start
 POST /api/miniapp/account/add/session_file
 POST /api/miniapp/account/add/tdata
 POST /api/miniapp/account/{acc_id}/action/{act}
+POST /api/miniapp/account/{acc_id}/business_bot
 POST /api/miniapp/account/{acc_id}/check
 POST /api/miniapp/account/{acc_id}/check_restriction
 POST /api/miniapp/account/{acc_id}/dialog/{peer}/send
