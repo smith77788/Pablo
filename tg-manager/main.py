@@ -1536,6 +1536,11 @@ async def main() -> None:
         # ресурсов (services/resource_farm_runner) — в Telegram не ходит.
         from services import resource_farm_runner
         _spawn(_resilient("resource_farm_runner", resource_farm_runner.run, pool, bot))
+        # Автономный разработчик: сам выбирает, что улучшить, пишет правку и
+        # открывает черновой PR (services/autodev.py). Без AUTODEV_ENABLED=1
+        # и токена GitHub только спит; в прод-ветку не пишет никогда.
+        from services import autodev
+        _spawn(_resilient("autodev", autodev.run, pool, bot))
         _spawn(
             _resilient("payment_checker", payment_checker.run, pool, http, bot)
         )
