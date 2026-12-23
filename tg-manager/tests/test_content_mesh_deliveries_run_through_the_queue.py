@@ -3,7 +3,7 @@
 ЧТО МЕНЯЕТСЯ. Цикл сетки (content_mesh.run) публиковал посты источника в
 каналы-цели мимо очереди: «Стоп», сторож застоя и журнал операции доставок не
 видели, а отчёт о сбоях знал о них только по mesh_queue. Под рубильником
-MESH_VIA_QUEUE (по умолчанию выключен) цикл ставит операцию content_mesh —
+MESH_VIA_QUEUE (по умолчанию включён, 23.12) цикл ставит операцию content_mesh —
 созревшие доставки одной сетки, — а исполнитель пишет строку журнала операции
 на каждую доставку с кодом итога. Опрос источника остаётся в цикле: он ничего
 не публикует.
@@ -40,11 +40,12 @@ class _Pool:
         return [a for sql, a in self.executed if "INTO operation_log" in sql]
 
 
-def test_the_switch_is_off_by_default(monkeypatch):
+def test_the_switch_is_on_by_default_and_can_be_turned_off(monkeypatch):
     monkeypatch.delenv("MESH_VIA_QUEUE", raising=False)
-    assert cm.via_queue() is False
-    monkeypatch.setenv("MESH_VIA_QUEUE", "1")
     assert cm.via_queue() is True
+    for off in ("0", "false", "off", "no"):
+        monkeypatch.setenv("MESH_VIA_QUEUE", off)
+        assert cm.via_queue() is False
 
 
 def test_the_deliveries_are_a_registered_operation():
@@ -105,8 +106,9 @@ def test_the_loop_enqueues_one_operation_per_mesh(monkeypatch):
 def test_failure_report_drops_the_mesh_block_once_it_is_in_the_queue(monkeypatch):
     rows = [{"engine": "content_mesh", "ok": 3, "failed": 1, "error": "x"},
             {"engine": "activity", "ok": 1, "failed": 0, "error": None}]
-    for k in ("MESH_VIA_QUEUE", "ACTIVITY_VIA_QUEUE", "CHAT_WARMUP_VIA_QUEUE"):
+    for k in ("ACTIVITY_VIA_QUEUE", "CHAT_WARMUP_VIA_QUEUE"):
         monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("MESH_VIA_QUEUE", "0")
     assert {r["engine"] for r in operation_health.background(rows)} == {"content_mesh", "activity"}
-    monkeypatch.setenv("MESH_VIA_QUEUE", "1")
+    monkeypatch.delenv("MESH_VIA_QUEUE")
     assert {r["engine"] for r in operation_health.background(rows)} == {"activity"}

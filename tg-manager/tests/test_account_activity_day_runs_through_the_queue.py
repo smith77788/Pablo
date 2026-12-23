@@ -101,6 +101,7 @@ def test_failure_report_drops_the_activity_block_once_it_is_in_the_queue(monkeyp
             {"engine": "content_mesh", "ok": 1, "failed": 0, "error": None}]
     monkeypatch.delenv("ACTIVITY_VIA_QUEUE", raising=False)
     monkeypatch.delenv("CHAT_WARMUP_VIA_QUEUE", raising=False)
+    monkeypatch.setenv("MESH_VIA_QUEUE", "0")
     assert {r["engine"] for r in operation_health.background(rows)} == {"activity", "content_mesh"}
     monkeypatch.setenv("ACTIVITY_VIA_QUEUE", "1")
     assert {r["engine"] for r in operation_health.background(rows)} == {"content_mesh"}
