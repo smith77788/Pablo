@@ -29,6 +29,9 @@ from services.op_publication_receipt import GEO_CHANNEL_OPERATIONS, publication_
 from services.operation_evidence import safe_diagnostic_text
 from services import outcome_codes as _outcomes
 
+# Фоновые движки S1 в очереди, чьи чистые плановые прогоны список прячет.
+QUIET_BACKGROUND_TYPES = ("resource_activity", "content_mesh")
+
 
 async def _untouched_count(pool, op_id: int, op_type: str | None) -> int:
     """Сколько целей операции без единого итога в журнале (R3, «без итога»).
@@ -408,6 +411,18 @@ def setup_routes(app: web.Application, pool) -> None:
         if not _warmup_turns:
             _scope += (" AND NOT (oq.op_type='chat_warmup'"
                        " AND oq.params @> '{\"scheduled\":true}'::jsonb)")
+        # Плановые дни активности и доставки сетки контента (S1): операция в
+        # день на сессию и пачка доставок на сетку. Прошедшие чисто (готово,
+        # в журнале ни одной строки не «ok») список по умолчанию не отдаёт —
+        # они видны по фильтру своего типа; прогон со сбоем остаётся в списке.
+        _quiet_types = [t for t in QUIET_BACKGROUND_TYPES if t not in op_type_filter]
+        if _quiet_types:
+            _args.append(_quiet_types)
+            _scope += (f" AND NOT (oq.op_type = ANY(${len(_args)}::text[])"
+                       " AND oq.status='done'"
+                       " AND oq.params @> '{\"scheduled\":true}'::jsonb"
+                       " AND NOT EXISTS (SELECT 1 FROM operation_log ql"
+                       " WHERE ql.op_id=oq.id AND ql.status <> 'ok'))")
         # Тап по сводной строке сессии — ходы этой сессии.
         _sid_raw = (request.query.get("session_id") or "").strip()
         if _sid_raw:
