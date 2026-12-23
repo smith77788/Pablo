@@ -505,6 +505,35 @@ async def _new_task(pool, bot, gh, ask: Ask, cfg: dict, base_sha: str, prs: list
             "files": sorted(result.files), "lines": result.changed_lines}
 
 
+def outcome_message(outcome: dict) -> str | None:
+    """Что сказать админам о такте без нового PR. ЧИСТАЯ.
+
+    Открытый PR, зелёный и безнадёжно красный сообщаются там, где случились.
+    Здесь — прогон, который тратил модель и ничего не дал: иначе владелец
+    видит только тишину и не знает, работает ли агент вообще. Плановые
+    пропуски (выключен, потолок, слот PR занят) не сообщаются.
+    """
+    if outcome.get("pr") or (outcome.get("fix") and outcome.get("ok")):
+        return None
+    if outcome.get("errors"):
+        what = (f"починить PR #{outcome['fix']}" if outcome.get("fix")
+                else f"сделать «{outcome.get('title') or 'задачу'}»")
+        reasons = "\n".join(f"• {html.escape(str(e))[:200]}" for e in outcome["errors"][:4])
+        return (f"🤖 Автономный разработчик пробовал {html.escape(what)}, но правка не прошла "
+                f"его проверки, и PR он не открыл:\n{reasons}")
+    skipped = str(outcome.get("skipped") or "")
+    if skipped.startswith("модель"):
+        return f"🤖 Автономный разработчик не открыл PR: {html.escape(skipped)}."
+    return None
+
+
+def error_message(exc: BaseException) -> str:
+    """Сбой такта для админов: тип и начало текста, без секретов. ЧИСТАЯ."""
+    text = str(exc)[:300]
+    return (f"🤖 Прогон автономного разработчика упал: {type(exc).__name__}: "
+            f"{html.escape(text)}. Следующая попытка — по расписанию.")
+
+
 async def run(pool, bot) -> None:
     """Фоновый цикл: такт раз в AUTODEV_INTERVAL_HOURS. Выключен — спит и
     перечитывает рубильник раз в 10 минут, без рестарта процесса."""
@@ -514,9 +543,14 @@ async def run(pool, bot) -> None:
         if not enabled():
             await asyncio.sleep(600)
             continue
+        day = _today()
         try:
             result = await run_once(pool, bot)
             log.info("autodev: такт: %s", json.dumps(result, ensure_ascii=False)[:500])
-        except Exception:
+            text = outcome_message(result)
+            if text:
+                await _notify(pool, bot, f"autodev:outcome:{day}:{len(text)}", text)
+        except Exception as exc:
             log.exception("autodev: такт упал, продолжаем")
+            await _notify(pool, bot, f"autodev:error:{day}:{type(exc).__name__}", error_message(exc))
         await asyncio.sleep(interval_s(settings()["interval_h"]))
