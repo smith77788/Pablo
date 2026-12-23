@@ -60,6 +60,14 @@ def setup_routes(app: web.Application, pool) -> None:
         from database import db as _db
         return await _db.get_account_for_telethon(pool, acc_id, uid)
 
+    def _telegram_refused(where: str, uid: int, acc_id: int, res: dict, what: str):
+        """Отказ Telegram: текст исключения — в журнал, человеку — русская фраза."""
+        raw = str(res.get("error") or "")
+        log.warning("%s: отказ uid=%d acc=%d: %s", where, uid, acc_id, raw[:200])
+        if "сессия истекла" in raw or "нет сессии" in raw:
+            return _err(what + ": сессия аккаунта истекла — переавторизуйте его", 400)
+        return _err(what + ": Telegram не ответил — проверьте прокси и повторите", 400)
+
     async def account_stories(request: web.Request) -> web.Response:
         """Активные истории аккаунта (метаданные: номер, тип, подпись, дата)."""
         uid = _get_uid(request)
@@ -76,9 +84,11 @@ def setup_routes(app: web.Application, pool) -> None:
             res = await asyncio.wait_for(
                 story_manager.fetch_stories(acc["session_str"], _acc=dict(acc)), timeout=90)
         except asyncio.TimeoutError:
-            return _err("Аккаунт не ответил за 90 секунд — проверьте прокси и сессию", 504)
+            log.warning("account_stories: таймаут uid=%d acc=%d", uid, acc_id)
+            return _err("Аккаунт не ответил за 90 секунд — проверьте прокси и сессию", 400)
         if not res.get("ok"):
-            return _err("Не удалось прочитать истории: " + str(res.get("error") or "ошибка"), 502)
+            return _telegram_refused("account_stories", uid, acc_id, res,
+                                     "Не удалось прочитать истории")
         return _json_resp({"ok": True, "stories": res.get("stories") or []})
 
     async def account_stories_export(request: web.Request) -> web.Response:
@@ -97,9 +107,11 @@ def setup_routes(app: web.Application, pool) -> None:
             res = await asyncio.wait_for(
                 story_manager.fetch_stories(acc["session_str"], _acc=dict(acc)), timeout=90)
         except asyncio.TimeoutError:
-            return _err("Аккаунт не ответил за 90 секунд — проверьте прокси и сессию", 504)
+            log.warning("account_stories: таймаут uid=%d acc=%d", uid, acc_id)
+            return _err("Аккаунт не ответил за 90 секунд — проверьте прокси и сессию", 400)
         if not res.get("ok"):
-            return _err("Не удалось прочитать истории: " + str(res.get("error") or "ошибка"), 502)
+            return _telegram_refused("account_stories", uid, acc_id, res,
+                                     "Не удалось прочитать истории")
         stories = res.get("stories") or []
         if not stories:
             return _err("Активных историй нет — выгружать нечего", 404)
@@ -126,7 +138,7 @@ def setup_routes(app: web.Application, pool) -> None:
                         exc_info=True)
         if not sent:
             return _err("Не удалось отправить файл в чат с ботом — откройте бота, "
-                        "нажмите «Старт» и повторите", 502)
+                        "нажмите «Старт» и повторите", 400)
         return _json_resp({"ok": True, "sent": True, "count": len(stories),
                            "filename": filename})
 
@@ -148,10 +160,12 @@ def setup_routes(app: web.Application, pool) -> None:
                 story_manager.delete_stories(acc["session_str"], ids=None, _acc=dict(acc)),
                 timeout=120)
         except asyncio.TimeoutError:
+            log.warning("stories_delete_all: таймаут uid=%d acc=%d", uid, acc_id)
             return _err("Аккаунт не ответил за 2 минуты — часть историй могла "
-                        "удалиться, откройте список заново", 504)
+                        "удалиться, откройте список заново", 400)
         if not res.get("ok"):
-            return _err("Не удалось удалить истории: " + str(res.get("error") or "ошибка"), 502)
+            return _telegram_refused("stories_delete_all", uid, acc_id, res,
+                                     "Не удалось удалить истории")
         log.info("stories_delete_all uid=%d acc=%d deleted=%s", uid, acc_id, res.get("deleted"))
         return _json_resp({"ok": True, "deleted": int(res.get("deleted") or 0)})
 

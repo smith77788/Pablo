@@ -124,7 +124,7 @@ def test_a_telegram_failure_is_said_not_swallowed(monkeypatch):
         return {"ok": False, "stories": [], "error": "сессия истекла"}
     monkeypatch.setattr(story_manager, "fetch_stories", _fail)
     st, d = _call(monkeypatch, _Pool(), "GET", "/api/miniapp/account/{acc_id}/stories")
-    assert st == 502 and "сессия истекла" in d["error"]
+    assert st == 400 and "сессия аккаунта истекла" in d["error"]
 
 
 def test_marks_are_cleaned_and_scoped_to_the_owner(monkeypatch):
