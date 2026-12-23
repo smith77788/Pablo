@@ -1,8 +1,9 @@
 """Плановые ходы прогрева в чатах сворачиваются в сводку по сессиям (S1).
 
 Ход прогрева — отдельная операция, и при активной сессии их сотни в сутки.
-Список операций по умолчанию их не отдаёт: вместо них `warmup_sessions` —
-строка на сессию за период (ходов, удачных, ошибок, последняя причина).
+Список операций по умолчанию их не отдаёт; сводку — строку на сессию за
+период (ходов, удачных, ошибок, последняя причина) — отдаёт
+/api/miniapp/operations/warmup_sessions.
 Построчно — по warmup_turns=1 или фильтру по типу chat_warmup. Значок «в
 работе» и плашка текущей операции ходы не считают.
 """
@@ -57,7 +58,10 @@ async def test_warmup_turns_fold_into_one_row_per_session(migrated_local_dsn, mo
             ids = {r["id"] for r in data["operations"]}
             assert ids == {invite, manual}
             assert data["total"] == 2
-            by_sid = {r["session_id"]: r for r in data["warmup_sessions"]}
+            summary = await (await client.get("/api/miniapp/operations/warmup_sessions",
+                                              headers=hdr)).json()
+            assert summary["page"]["total"] == 2 and summary["days"] == 1
+            by_sid = {r["session_id"]: r for r in summary["sessions"]}
             s7 = by_sid[7]
             assert (s7["turns"], s7["ok"], s7["errors"], s7["active"]) == (4, 1, 1, 1)
             assert s7["last_reason"] == "Новых сообщений в чате нет — ждём участников"
@@ -66,7 +70,6 @@ async def test_warmup_turns_fold_into_one_row_per_session(migrated_local_dsn, mo
             rows = await (await client.get("/api/miniapp/operations?warmup_turns=1",
                                            headers=hdr)).json()
             assert {t1, t2, t3, running, other} <= {r["id"] for r in rows["operations"]}
-            assert rows["warmup_sessions"] == []
 
             typed = await (await client.get("/api/miniapp/operations?op_type=chat_warmup",
                                             headers=hdr)).json()
