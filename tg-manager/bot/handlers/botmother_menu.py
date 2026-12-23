@@ -137,6 +137,7 @@ from bot.keyboards import subscription_locked_markup
 from database import db
 from services.logger import log_exc_swallow
 from services import operation_bus
+from services import owner_time
 # Иконки и подписи статусов операции — один источник правды.
 from services import op_status as _ost
 from services.bg_tasks import spawn  # strong-ссылка для fire-and-forget (класс #14)
@@ -2048,6 +2049,7 @@ async def _show_planner_menu(
     """Главный экран планировщика — список запланированных операций."""
     await state.clear()
     uid = callback.from_user.id
+    zone = await owner_time.owner_zone(pool, uid)
     try:
         rows = await pool.fetch(
             """SELECT id, op_type, scheduled_for, status
@@ -2072,7 +2074,7 @@ async def _show_planner_menu(
         for r in rows:
             label = _OP_TYPE_LABELS.get(r["op_type"], r["op_type"])
             ts = r["scheduled_for"]
-            ts_str = ts.strftime("%d.%m %H:%M") if ts else "—"
+            ts_str = owner_time.fmt_local(ts, zone, year=False) if ts else "—"
             lines.append(f"• {label} — <b>{ts_str}</b>  [#{r['id']}]")
             kb.button(
                 text=f"🗑 Отменить #{r['id']}",
@@ -2131,6 +2133,7 @@ async def cb_plan_type(
     callback: CallbackQuery,
     callback_data: BmCb,
     state: FSMContext,
+    pool: asyncpg.Pool,
 ) -> None:
     op_type = callback_data.sub
     if op_type not in _OP_TYPE_LABELS:
@@ -2172,14 +2175,14 @@ async def cb_plan_type(
             "• <code>25.06.2026 14:30</code>\n"
             "• <code>25.06 14:30</code>  (текущий год)\n"
             "• <code>14:30</code>  (сегодня)\n\n"
-            "<i>⏰ Время указывается в UTC (МСК = UTC+3)</i>",
+            f"<i>⏰ Время {owner_time.zone_hint(await owner_time.owner_zone(pool, callback.from_user.id))}</i>",
             parse_mode="HTML",
             reply_markup=kb_cancel.as_markup(),
         )
 
 
 @router.message(OpPlannerFSM.waiting_text)
-async def fsm_plan_waiting_text(message: Message, state: FSMContext) -> None:
+async def fsm_plan_waiting_text(message: Message, state: FSMContext, pool: asyncpg.Pool) -> None:
     text = message.text or message.caption or ""
     if not text.strip():
         await message.answer("⚠️ Текст не может быть пустым. Введите сообщение:", reply_markup=cancel_kb())
@@ -2192,7 +2195,7 @@ async def fsm_plan_waiting_text(message: Message, state: FSMContext) -> None:
         "🕐 <b>Когда выполнить?</b>\n\n"
         "Введите дату и время:\n"
         "<code>ДД.ММ.ГГГГ ЧЧ:ММ</code>  или  <code>ДД.ММ ЧЧ:ММ</code>  или  <code>ЧЧ:ММ</code>\n\n"
-        "<i>⏰ Время указывается в UTC (МСК = UTC+3)</i>",
+        f"<i>⏰ Время {owner_time.zone_hint(await owner_time.owner_zone(pool, message.from_user.id))}</i>",
         parse_mode="HTML",
         reply_markup=kb.as_markup(),
     )
@@ -2219,33 +2222,14 @@ async def fsm_plan_waiting_links(message: Message, state: FSMContext) -> None:
     )
 
 
-def _parse_datetime(text: str) -> datetime | None:
-    """Парсим дату/время из ввода пользователя. Возвращает UTC datetime или None."""
-    text = text.strip()
-    now = datetime.now()
-    formats = [
-        ("%d.%m.%Y %H:%M", text),
-        ("%d.%m %H:%M", text),
-    ]
-    # Только время — сегодня
-    if len(text) <= 5 and ":" in text:
-        formats.append(("%H:%M", text))
+def _parse_datetime(text: str, zone=None) -> datetime | None:
+    """Дата/время из ввода владельца — по его поясу (Настройки мини-аппа).
+    Возвращает UTC-aware datetime или None.
 
-    for fmt, val in formats:
-        try:
-            if fmt == "%H:%M":
-                dt = now.replace(hour=0, minute=0, second=0, microsecond=0)
-                parts = val.split(":")
-                dt = dt.replace(hour=int(parts[0]), minute=int(parts[1]))
-            elif "%Y" not in fmt:
-                dt = datetime.strptime(f"{val}.{now.year}", f"{fmt}.%Y")
-            else:
-                dt = datetime.strptime(val, fmt)
-            # Возвращаем как UTC-aware
-            return dt.replace(tzinfo=timezone.utc)
-        except (ValueError, IndexError):
-            continue
-    return None
+    Раньше ввод считался UTC, а «14:30» без даты — по часам сервера: владелец
+    в Киеве планировал на 14:30 и получал запуск в 16:30 по своему времени.
+    """
+    return owner_time.parse_local(text, zone or owner_time.tz_or_default(None))
 
 
 @router.message(OpPlannerFSM.waiting_datetime)
@@ -2254,7 +2238,8 @@ async def fsm_plan_waiting_datetime(
     state: FSMContext,
     pool: asyncpg.Pool,
 ) -> None:
-    dt = _parse_datetime(message.text or "")
+    zone = await owner_time.owner_zone(pool, message.from_user.id)
+    dt = _parse_datetime(message.text or "", zone)
     if dt is None:
         await message.answer(
             "⚠️ Не удалось распознать дату. Используйте формат:\n"
@@ -2273,7 +2258,7 @@ async def fsm_plan_waiting_datetime(
     op_type = sd.get("op_type", "")
     publish_text = sd.get("publish_text", "")
     label = _OP_TYPE_LABELS.get(op_type, op_type)
-    ts_str = dt.strftime("%d.%m.%Y %H:%M")
+    ts_str = owner_time.fmt_local(dt, zone)
 
     # Сохраняем распарсенное время в state
     await state.update_data(scheduled_for_iso=dt.isoformat())
@@ -2283,7 +2268,7 @@ async def fsm_plan_waiting_datetime(
     preview_lines = [
         "<b>⏱️ Подтверждение</b>\n",
         f"Операция: <b>{label}</b>",
-        f"Время: <b>{ts_str} UTC</b>",
+        f"Время: <b>{ts_str}</b>",
     ]
     if publish_text:
         preview_lines.append(
@@ -2378,7 +2363,8 @@ async def cb_plan_confirm(
 
     await state.clear()
     label = _OP_TYPE_LABELS.get(op_type, op_type)
-    ts_str = scheduled_for.strftime("%d.%m.%Y %H:%M")
+    ts_str = owner_time.fmt_local(
+        scheduled_for, await owner_time.owner_zone(pool, callback.from_user.id))
     kb = InlineKeyboardBuilder()
     kb.button(text="📋 Планировщик", callback_data=BmCb(action="op_planner"))
     kb.button(text="◀️ Операции", callback_data=BmCb(action="operations"))
@@ -2386,7 +2372,7 @@ async def cb_plan_confirm(
     await callback.message.answer(
         f"✅ <b>Операция #{op_id} запланирована!</b>\n\n"
         f"Тип: {label}\n"
-        f"Время: <b>{ts_str} UTC</b>\n\n"
+        f"Время: <b>{ts_str}</b>\n\n"
         f"Система запустит её автоматически.",
         parse_mode="HTML",
         reply_markup=kb.as_markup(),
@@ -2799,10 +2785,9 @@ async def cb_op_detail(
     # делом: им закрывается операция, оборвавшаяся на половине работы (нехватка
     # аккаунтов, исчерпанные перезапуски, сбой до старта, зависший прогон).
     emoji = "☠️" if _is_dead_letter else _ost.icon(op["status"])
-    dt_created = op["created_at"].strftime("%d.%m.%Y %H:%M")
-    dt_finished = (
-        op["finished_at"].strftime("%d.%m.%Y %H:%M") if op["finished_at"] else "—"
-    )
+    _zone = await owner_time.owner_zone(pool, callback.from_user.id)
+    dt_created = owner_time.fmt_local(op["created_at"], _zone)
+    dt_finished = owner_time.fmt_local(op["finished_at"], _zone)
 
     # The first launch and the current claim are different clocks: requeues
     # replace started_at, but never reset created_at.
@@ -2829,8 +2814,8 @@ async def cb_op_detail(
         f"<b>📋 Операция #{op_id}</b>\n",
         f"Тип: <code>{html.escape(op['op_type'])}</code>",
         f"Статус: {emoji} {_status_label}",
-        f"Создана: <code>{dt_created} UTC</code>",
-        f"Завершена: <code>{dt_finished + ' UTC' if op['finished_at'] else dt_finished}</code>",
+        f"Создана: <code>{dt_created}</code>",
+        f"Завершена: <code>{dt_finished}</code>",
         f"С постановки (с ожиданием): <b>{total_elapsed}</b>",
     ]
     if attempt_elapsed:
@@ -2848,7 +2833,7 @@ async def cb_op_detail(
     queued = op["status"] in {_ost.PENDING, _ost.SCHEDULED}
     scheduled = op["scheduled_for"]
     if queued and scheduled and scheduled > _dt_top.datetime.now(_dt_top.timezone.utc):
-        lines.append(f"Следующая проверка: не раньше {scheduled:%d.%m.%Y %H:%M} UTC")
+        lines.append(f"Следующая проверка: не раньше {owner_time.fmt_local(scheduled, _zone)}")
 
     if op["error_msg"]:
         if queued:

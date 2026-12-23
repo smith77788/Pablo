@@ -14200,7 +14200,7 @@ function renderOps() {
   _renderOpsSelBar();
   {
     const grouped = o => !OPS_SEL_MODE && o.op_type === 'farm_tend' &&
-      o.status === 'done' && o.farm_no_action_receipt === true;
+      o.status === 'done' && o.farm_quiet_run === true;
     const n = ops.filter(grouped).length;
     const expanded = !!document.querySelector('#opsList details[data-farm-run-group][open]');
     const renderRow = o => {
@@ -14242,7 +14242,7 @@ function renderOps() {
     if (n < 2) { txt('opsList', ordinary.join('')); return; }
     const inner = ordinary.filter((_, i) => grouped(ops[i])).join('');
     const group = `<details data-farm-run-group${expanded?' open':''} class="lst">
-      <summary style="padding:11px 14px;cursor:pointer">Ферма: без действий по итогу · ${num(n)} загруженных</summary>
+      <summary style="padding:11px 14px;cursor:pointer">Ферма: плановые отлёжки без проблем · ${num(n)}</summary>
       ${inner}</details>`;
     const first = ops.findIndex(grouped);
     txt('opsList', ordinary.map((row, i) => i === first ? group : grouped(ops[i]) ? '' : row).join(''));
