@@ -201,8 +201,9 @@ def test_bulk_summary_counts_only_what_the_button_will_connect():
                                           bb.PENDING, bb.DISABLED, bb.FLOOD]):
                 await bb.set_status(pool, acc, st)
             s = await bb.bulk_summary(pool, OWNER)
-            assert s["ids"] == [ids[0], ids[1], ids[6]]
-            assert s["to_connect"] == 3 and s["active"] == 7 and off not in s["ids"]
+            # «Нет Premium» (3) кнопка берёт снова: бизнес-бот подключается и без него.
+            assert s["ids"] == [ids[0], ids[1], ids[3], ids[6]]
+            assert s["to_connect"] == 4 and s["active"] == 7 and off not in s["ids"]
             assert (s["connected"], s["no_premium"], s["pending"]) == (1, 1, 1)
             # Остановленная операция не оставляет «подключается» навсегда.
             await bb.release_pending(pool, [ids[4], ids[2]], "остановлено")

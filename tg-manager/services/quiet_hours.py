@@ -302,8 +302,10 @@ async def flush_once(pool, bot, now_utc: Optional[dt.datetime] = None) -> int:
         window = window_label(o["quiet_start"] if o["quiet_start"] is not None else 23,
                               o["quiet_end"] if o["quiet_end"] is not None else 8)
         try:
-            await bot.send_message(uid, build_digest(rows, window, daily=daily),
-                                   parse_mode="HTML")
+            from services import notify_topics  # тема «Статистика», если включены темы
+            await notify_topics.send(pool, bot, uid, "digest",
+                                     build_digest(rows, window, daily=daily),
+                                     parse_mode="HTML")
         except Exception as exc:
             from database.db import _notify_failure_is_permanent
             if not _notify_failure_is_permanent(exc):

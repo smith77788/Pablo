@@ -660,12 +660,14 @@ async def _after_turn(pool, bot, res: dict, *, owner_id: int, account_id: int,
                    f"чате, пока вы ведёте разговор, и вернётся через {AUTO_RETURN_HOURS} ч "
                    "тишины.</i>")
             await db.notify_if_enabled(pool, bot, int(owner_id), "leads", msg,
-                                       dedup_key=f"acc_sales_handoff:{account_id}:{customer}")
+                                       dedup_key=f"acc_sales_handoff:{account_id}:{customer}",
+                                       project={"account_id": int(account_id)})
         if res.get("order_confirmed") and res.get("order_id"):
             msg = ("🛒 <b>Новый заказ</b>\n" + head + f"\n<i>ID: {customer}</i>\n\n" +
                    html.escape((res.get("order_summary") or "")[:1500]))
             await db.notify_if_enabled(pool, bot, int(owner_id), "leads", msg,
-                                       dedup_key=f"acc_sales_order:{int(res['order_id'])}")
+                                       dedup_key=f"acc_sales_order:{int(res['order_id'])}",
+                                       project={"account_id": int(account_id)})
             from services import sales_desk
             await sales_desk.order_to_crm(pool, int(owner_id), int(res["order_id"]))
     except Exception:

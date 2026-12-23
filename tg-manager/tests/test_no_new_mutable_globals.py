@@ -148,6 +148,9 @@ def detect() -> set[str]:
 
 # Делить нечего: объекты привязаны к процессу/циклу событий по своей природе.
 PROCESS_LOCAL: dict[str, str] = {
+    "services/notify_topics.py:_topic_locks": (
+        "asyncio-замки создания темы уведомлений внутри процесса; между процессами "
+        "дубль ловит ON CONFLICT в notification_topic_threads (худшее — пустая лишняя тема)"),
     "services/mini_app_api.py:_DEGRADED": (
         "счётчик проглоченных чтений одного HTTP-запроса (contextvar на время "
         "запроса, degraded_middleware); между запросами и процессами не делится"),
@@ -459,6 +462,15 @@ PROCESS_LOCAL: dict[str, str] = {
 # Производное состояние: расхождение стоит лишней работы или устаревшего
 # показания на экране, но не корректности и не доступа.
 CACHE: dict[str, str] = {
+    "services/notify_topics.py:_settings_cache": (
+        "настройки тем уведомлений на 60 с; истина — notification_topic_settings, "
+        "другой процесс увидит смену режима не позже минуты"),
+    "services/notify_topics.py:_create_failed_until": (
+        "пауза 10 мин на повтор создания темы после отказа Telegram; в другом процессе "
+        "одна лишняя попытка, уведомление при отказе всё равно уходит в личку"),
+    "services/mini_app_notify_topics.py:_dm_cache": (
+        "флаг getMe.has_topics_enabled главного бота на 5 мин; расхождение — подпись "
+        "на экране; если флаг устарел, темы не создадутся и уведомления уйдут в личку"),
     "services/account_sales.py:_scope_cache": (
         "персона аккаунта на 20 с; ответ перечитывает её из БД (fresh=True)"),
     "services/crm_next_step.py:_cache": (

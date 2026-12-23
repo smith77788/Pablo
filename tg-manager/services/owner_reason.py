@@ -38,10 +38,14 @@ _BY_TYPE: tuple[tuple[tuple[type, ...], Reason], ...] = (
      Reason(400, "Число слишком большое для этого поля", "out_of_range")),
     ((asyncpg.ForeignKeyViolationError,),
      Reason(409, "Связанная запись уже удалена — обновите экран", "gone")),
-    ((asyncio.TimeoutError, asyncpg.QueryCanceledError, asyncpg.TooManyConnectionsError,
-      asyncpg.ConnectionDoesNotExistError, asyncpg.InterfaceError, ConnectionError),
+    ((asyncpg.QueryCanceledError, asyncpg.TooManyConnectionsError,
+      asyncpg.ConnectionDoesNotExistError, asyncpg.InterfaceError),
      Reason(503, "База данных не ответила вовремя — изменения не сохранены, "
                  "повторите через минуту", "db_unavailable")),
+    # Таймаут и обрыв соединения бывают и у базы, и у Telegram, и у прокси:
+    # «база не ответила» на входе в аккаунт была бы неправдой.
+    ((asyncio.TimeoutError, ConnectionError),
+     Reason(503, "Сервис не ответил вовремя — повторите через минуту", "timeout")),
 )
 
 
@@ -53,8 +57,13 @@ def classify(exc: BaseException) -> Reason:
     return Reason(500, GENERIC, "error")
 
 
-def response(exc: BaseException):
-    """Ответ мини-аппа с причиной и кодом: {"error": ..., "code": ...}."""
+def response(exc: BaseException, fallback: str | None = None):
+    """Ответ мини-аппа с причиной и кодом: {"error": ..., "code": ...}.
+
+    fallback — фраза мастера для неизвестного исключения («Не удалось создать
+    автоответ»): она точнее общей, но причины не выдумывает.
+    """
     from services.mini_app_api import _json_resp
     r = classify(exc)
-    return _json_resp({"error": r.message, "code": r.code}, r.status)
+    msg = fallback if fallback and r.code == "error" else r.message
+    return _json_resp({"error": msg, "code": r.code}, r.status)

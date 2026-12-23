@@ -59,6 +59,7 @@ def setup_routes(app: web.Application, pool) -> None:
     """Регистрирует маршруты сценариев на общем приложении мини-аппа."""
     # Общие помощники живут в mini_app_api, а он импортирует этот модуль —
     # импорт сверху дал бы цикл. К моменту вызова mini_app_api уже загружен.
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
         _INTERNAL_ERROR, _err, _get_uid, _json_resp, _safe_fetch,
         _safe_fetchrow, log,
@@ -146,9 +147,9 @@ def setup_routes(app: web.Application, pool) -> None:
                                "health": {"done_24h": int((health or {}).get("done") or 0),
                                           "failed_24h": int((health or {}).get("failed") or 0),
                                           "overdue": int((health or {}).get("overdue") or 0)}})
-        except Exception:
+        except Exception as exc:
             log.exception("workflow_list uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def workflow_create_plural(request: web.Request) -> web.Response:
         """Создать сценарий (контракт экрана: POST /workflows {name,template?,description?})."""
@@ -436,9 +437,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 pool, uid, wid)
         except LookupError as e:
             return _err(str(e), 404)
-        except Exception:
+        except Exception as exc:
             log.exception("workflow_toggle uid=%s wf=%s active=%s", uid, wid, active)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, **res})
 
     async def workflow_toggle_plural(request: web.Request) -> web.Response:
@@ -881,9 +882,9 @@ def setup_routes(app: web.Application, pool) -> None:
         from services import workflow_engine as _wf
         try:
             ok = await _wf.delete_workflow(pool, uid, wid)
-        except Exception:
+        except Exception as exc:
             log.exception("workflow_delete uid=%s wf=%s", uid, wid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not ok:
             # Разницу «нет такого» и «чужой» не раскрываем: иначе по коду
             # ответа можно перебирать чужие id.
@@ -918,9 +919,9 @@ def setup_routes(app: web.Application, pool) -> None:
         from services import workflow_engine as _wf
         try:
             result = await _wf.execute_workflow(pool, uid, wid, chat_id=chat_id)
-        except Exception:
+        except Exception as exc:
             log.exception("workflow_execute uid=%s wf=%s", uid, wid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not result.get("ok"):
             # Раньше здесь стояло `{"ok": True, **result}`: отказ уходил кодом
             # 200, и экран показывал успех на несуществующем сценарии.
@@ -949,9 +950,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Сценарий не найден", 404)
         try:
             run = await _wf.latest_run(pool, uid, wid)
-        except Exception:
+        except Exception as exc:
             log.exception("workflow_status uid=%s wf=%s", uid, wid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not run:
             # Пустое тело `null` с кодом 200 экран читал как «что-то есть».
             return _json_resp({"ok": True, "run": None,
