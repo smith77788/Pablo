@@ -37,7 +37,7 @@ def setup_routes(app: web.Application, pool) -> None:
         _page_meta, _safe_count, _safe_fetch, _safe_fetchrow, log,
     )
     from services.security import (
-        check_sql_suspicious, validate_integer, validate_string,
+        validate_integer, validate_string,
     )
 
 
@@ -333,8 +333,6 @@ def setup_routes(app: web.Application, pool) -> None:
             text = validate_string(body.get("message_text"), max_len=4096)
             if not text:
                 return _err("Текст шага не может быть пустым", 400)
-            if check_sql_suspicious(text):
-                return _err("Недопустимые символы в тексте", 400)
             args.append(text)
             sets.append(f"message_text=${len(args)}")
         if body.get("delay_minutes") is not None:

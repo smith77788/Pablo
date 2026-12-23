@@ -71,7 +71,7 @@ def test_exact_cta_is_private_only_and_never_added_to_channel_route(monkeypatch,
     private_actions = rows[:-1]
     assert any(button.callback_data for row in private_actions for button in row)
     assert not any(button.web_app for row in private_actions for button in row)
-    assert rows[-1][0].web_app.url.endswith(f"/miniapp/#obj:contacts.{_CONTACT}")
+    assert rows[-1][0].web_app.url.endswith(f"/miniapp/?open=obj:contacts.{_CONTACT}#obj:contacts.{_CONTACT}")
     assert pool.fetchval.await_args.args[1:5] == (42, 6, 701, kind)
 
     notify.reset_mock()

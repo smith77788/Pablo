@@ -744,24 +744,21 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Нет доступных активных аккаунтов", 400)
         # Ban-safety: массовый join — рисковая операция; бот проверяет давление
         # инфраструктуры ПЕРЕД постановкой, мини-апп обязан так же.
-        try:
-            from services import infra_orchestrator
-            ready, reason = await infra_orchestrator.is_ready_for_op(pool, uid, "bulk_join")
-            if not ready:
-                return _err(f"Инфраструктура перегружена: {reason}", 429)
-        except Exception:
-            log.warning("invite_join_all: pressure check failed", exc_info=True)
+        # Высокое давление — не отказ, а отложенный запуск (start_time_for_op).
+        from services import infra_orchestrator
+        when, why = await infra_orchestrator.start_time_for_op(pool, uid, "bulk_join")
         params = {"links": [group], "account_ids": acc_ids, "delay_mode": "smart"}
         try:
             from services import operation_bus
             op_id = await operation_bus.submit(
                 pool, uid, "bulk_join", params,
-                total_items=len(acc_ids),
+                total_items=len(acc_ids), scheduled_for=when,
                 label=f"Вступление в {group} × {len(acc_ids)} акк.",
             )
             return _json_resp({"ok": True, "op_id": op_id,
                                "accounts": len(acc_ids),
-                               "accounts_eligible": int(_eligible or len(acc_ids))})
+                               "accounts_eligible": int(_eligible or len(acc_ids)),
+                               **infra_orchestrator.deferred_fields(when, why)})
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
         except Exception as exc:

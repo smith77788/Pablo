@@ -106,17 +106,18 @@ async def _check_low_trust(pool: asyncpg.Pool, bot: Bot) -> None:
             bot,
             owner_id,
             "restriction",
-            f"🔴 <b>Критически низкий trust_score</b>\n\n"
+            f"🔴 <b>Низкое доверие у аккаунтов</b>\n\n"
             f"Аккаунты: <b>{', '.join(names[:5])}</b>\n"
-            f"Доверие ниже {_LOW_TRUST_THRESHOLD:.1f} — высокий риск бана.\n\n"
-            f"Рекомендации:\n"
-            f"• Не запускайте операции через эти аккаунты 48ч\n"
-            f"• Откройте «❤️ Здоровье акк.» → 💡 Рекомендации\n"
-            f"• Проверьте аккаунты вручную в Telegram",
+            f"Доверие ниже {_LOW_TRUST_THRESHOLD:.1f}. Ротация сама ставит их "
+            f"на отдых и вернёт в работу, когда доверие восстановится.",
             # Свой ключ: тип "restriction" у владельца общий с деактивацией
             # аккаунта и с предупреждениями теневого бана — без ключа доходило
             # бы только одно из них.
             dedup_key="low_trust",
+            # Только лента: отдых ставит trust_engine сам, делать владельцу
+            # нечего. Раньше это была срочная тревога с советом «проверьте
+            # вручную» — работа, которую система уже сделала.
+            miniapp_feed_only=True,
         )
         # Mark as alerted (best-effort)
         try:
@@ -142,6 +143,7 @@ async def _check_low_trust(pool: asyncpg.Pool, bot: Bot) -> None:
 # заново каждые несколько минут (жалоба на назойливые уведомления). 24ч на
 # аккаунт: совет в самом алерте — пауза 24–48ч, поэтому чаще раза в сутки незачем.
 _BAN_RISK_ALERT_COOLDOWN = 86400  # 24h между алертами по одному аккаунту
+_BAN_RISK_REST_HOURS = 24  # отдых аккаунта с критическим риском бана; снимается сам
 
 
 async def _check_ban_risk(pool: asyncpg.Pool, bot: Bot) -> None:
@@ -183,6 +185,18 @@ async def _check_ban_risk(pool: asyncpg.Pool, bot: Bot) -> None:
             continue
         label = acc["username"] or acc["first_name"] or acc["phone"] or str(acc["id"])
         reasons = "; ".join(pred.get("reasons", [])[:3]) or "аномальная активность"
+        # Пауза вместо совета: раньше тревога просила владельца «остановить
+        # операции на 24–48ч и проверить вручную». Ставим отдых сами — аккаунт
+        # не берётся в операции сутки и возвращается без участия человека
+        # (account_monitor._heal_expired_cooldowns).
+        try:
+            await pool.execute(
+                "UPDATE tg_accounts SET cooldown_until = GREATEST("
+                "COALESCE(cooldown_until, now()), now() + $3 * INTERVAL '1 hour') "
+                "WHERE id=$1 AND owner_id=$2",
+                acc["id"], acc["owner_id"], _BAN_RISK_REST_HOURS)
+        except Exception:
+            log_exc_swallow(log, "ban_risk_check: отдых не записан")
         delivered = await db.notify_if_enabled(
             pool,
             bot,
@@ -192,10 +206,10 @@ async def _check_ban_risk(pool: asyncpg.Pool, bot: Bot) -> None:
             f"Аккаунт: <b>{label}</b>\n"
             f"Балл риска: <b>{pred.get('risk_score', 0)}/100</b>\n"
             f"Причины: {reasons}\n\n"
-            f"Остановите операции через этот аккаунт на 24–48ч и проверьте его вручную.\n\n"
-            f"<i>Отключить эти уведомления: Настройки → Уведомления → «⚠️ Критические "
-            f"ошибки (флуд/ограничения)».</i>",
+            f"Аккаунт отдыхает {_BAN_RISK_REST_HOURS} ч и вернётся в работу сам.",
             dedup_key=f"ban_risk:{acc['id']}",
+            # Только лента: отдых уже поставлен, от владельца ничего не нужно.
+            miniapp_feed_only=True,
             # Строка в ленте мини-аппа открывает сам аккаунт: без двери
             # владелец читал ник и шёл искать его в списке руками.
             link={"fn": "openAccount", "arg": int(acc["id"])},

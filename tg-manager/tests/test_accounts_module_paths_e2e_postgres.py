@@ -278,17 +278,22 @@ def test_bulk_keeps_running_plans_and_skips_spamblock(pool):
     assert _run(aw.count_warmup_candidates(pool, OWNER)) == 0
 
 
-def test_bulk_over_the_ceiling_says_how_many_are_left(pool):
-    """Пакет упёрся в потолок — ответ говорит, сколько осталось без плана,
-    а повторное нажатие заводит остаток."""
+def test_bulk_over_the_ceiling_takes_the_rest_itself(pool):
+    """Пакет упёрся в потолок — следующий пакет заводится сам, без повторного
+    нажатия (решение владельца 23.12.2026). Один пакет по-прежнему честно
+    говорит, сколько осталось без плана."""
     from services import account_warmer as aw
 
     for _ in range(3):
         _acc(pool)
-    res = _run(aw.create_warmup_plans_bulk(pool, OWNER, limit=2))
-    assert res["started"] == 2 and res["left"] == 1, res
+    one = _run(aw._create_warmup_plans_batch(pool, OWNER, limit=2))
+    assert one["started"] == 2 and one["left"] == 1, one
     res = _run(aw.create_warmup_plans_bulk(pool, OWNER, limit=2))
     assert res["started"] == 1 and res["left"] == 0, res
+    for _ in range(3):
+        _acc(pool)
+    res = _run(aw.create_warmup_plans_bulk(pool, OWNER, limit=2))
+    assert res["started"] == 3 and res["left"] == 0, res
 
 
 def test_bot_create_all_goes_through_the_shared_bulk():

@@ -235,3 +235,90 @@ def test_routine_skips_and_opened_pr_are_not_reported_twice():
 def test_crash_message_names_the_error_without_markup():
     text = autodev.error_message(RuntimeError("GitHub POST /git/refs: 403 <html>"))
     assert "RuntimeError" in text and "403" in text and "<html>" not in text
+
+
+# ── перезапуски прода посреди прогона ─────────────────────────────────────────
+
+async def test_run_is_marked_before_the_model_is_called(env):
+    store, _notes = env
+
+    async def dies(system, user, max_tokens):
+        raise RuntimeError("процесс остановлен деплоем")
+
+    with pytest.raises(RuntimeError):
+        await autodev.run_once(None, None, gh=FakeGitHub(), ask=dies)
+    assert store["state"].get("running_since"), "оборванный прогон не оставил следа"
+    day = next(iter(store["state"]["days"]))
+    assert store["state"]["days"][day]["runs"] == 1, "оборванный прогон не посчитан в потолке"
+
+
+async def test_next_start_records_the_interrupted_run(env):
+    store, _notes = env
+    store["state"] = {"running_since": "2026-12-23T10:00:00+00:00"}
+    await autodev.run_once(None, None, gh=FakeGitHub(), ask=scripted(PLAN, CHANGE))
+    st = store["state"]
+    assert st.get("interrupted") == 1 and "running_since" not in st
+    assert any(h["result"] == "оборван перезапуском" for h in st["history"])
+
+
+async def test_chosen_task_survives_a_restart(env):
+    store, _notes = env
+    store["state"] = {"pending_plan": {"plan": PLAN, "tries": 1,
+                                       "at": autodev._dt.datetime.now(autodev._dt.UTC).isoformat()}}
+    ask = scripted(CHANGE)            # только написание кода, без выбора задачи
+    out = await autodev.run_once(None, None, gh=FakeGitHub(), ask=ask)
+    assert out.get("pr") == 501
+    assert len(ask.calls) == 1 and "Починить f" in ask.calls[0]
+    assert "pending_plan" not in store["state"]
+
+
+def test_stale_or_retried_plan_is_dropped():
+    now = autodev._dt.datetime(2026, 12, 23, 12, tzinfo=autodev._dt.UTC)
+    fresh = {"plan": PLAN, "at": "2026-12-23T11:00:00+00:00", "tries": 1}
+    assert autodev.resume_plan({"pending_plan": fresh}, now) == PLAN
+    assert autodev.resume_plan({"pending_plan": dict(fresh, tries=2)}, now) is None
+    assert autodev.resume_plan({"pending_plan": dict(fresh, at="2026-12-21T11:00:00+00:00")}, now) is None
+    assert autodev.resume_plan({}, now) is None
+
+
+def test_restart_does_not_start_a_run_before_its_time():
+    now = autodev._dt.datetime(2026, 12, 23, 12, tzinfo=autodev._dt.UTC)
+    six = 6 * 3600.0
+    assert autodev.wait_before_next({"last_run_at": "2026-12-23T11:00:00+00:00"}, now, six) == 5 * 3600
+    assert autodev.wait_before_next({"last_run_at": "2026-12-23T01:00:00+00:00"}, now, six) == 0
+    assert autodev.wait_before_next({}, now, six) == 0
+
+
+def test_alive_message_says_what_is_missing_without_secrets():
+    text = autodev.alive_message(token=False, claude=True, others=["openrouter"],
+                                 state={"interrupted": 3}, wait_s=0)
+    assert "Токен GitHub: нет" in text and "Claude, openrouter" in text
+    assert "оборванных перезапуском: 3" in text
+
+
+# ── выбор задачи: почему «не нашла» ──────────────────────────────────────────
+
+def test_cut_plan_answer_is_reported_with_its_tail():
+    out = autodev.no_plan_outcome('{"title": "Починить паузу", "why": "оборва', {}, "anthropic")
+    assert out["skipped"] == "модель не нашла подходящей задачи"
+    assert "не разобран" in out["detail"] and "оборва" in out["detail"]
+    text = autodev.outcome_message(out)
+    assert "Причина:" in text and "anthropic" in text
+
+
+def test_model_reason_for_empty_task_reaches_admins():
+    out = autodev.no_plan_outcome('{"title": "", "reason": "всё уже в PR"}',
+                                  {"title": "", "reason": "всё уже в PR"}, "groq")
+    assert "всё уже в PR" in autodev.outcome_message(out)
+
+
+def test_planning_leaves_room_for_reasoning():
+    assert autodev.PLAN_MAX_TOKENS >= 16000
+    assert "Задача находится всегда" in autodev.PLAN_SYSTEM
+
+
+async def test_plan_with_prose_around_json_opens_pr(env):
+    gh = FakeGitHub()
+    answer = "Посмотрел бэклог {и сбои}.\n```json\n" + json.dumps(PLAN, ensure_ascii=False) + "\n```"
+    out = await autodev.run_once(None, None, gh=gh, ask=scripted(answer, CHANGE))
+    assert out.get("pr") == 501

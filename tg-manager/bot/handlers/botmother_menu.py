@@ -203,10 +203,11 @@ def _format_progress_bar(done: int, total: int, width: int = 10) -> str:
 
 
 def _app_button(kb, text: str, screen: str = "") -> bool:
-    """Кнопка-дверь в мини-апп (раздел — через #<kind>, см. runPulseAction)."""
+    """Кнопка-дверь в мини-апп на разделе (app_links)."""
     if not _APP_URL:
         return False
-    url = f"{_APP_URL}#{screen}" if screen else _APP_URL
+    from services.app_links import app_route
+    url = app_route(_APP_URL, screen)
     kb.button(text=text, web_app=_WebAppInfo(url=url))
     return True
 
