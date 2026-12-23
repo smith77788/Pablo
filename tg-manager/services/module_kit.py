@@ -59,11 +59,9 @@ async def submit_guarded(pool, owner_id: int, op_type: str, params: dict, *,
     if gate:
         ok, _reason = await ready_for(pool, owner_id, gate_name or op_type)
         if not ok:
-            from datetime import datetime, timedelta, timezone
-
-            from services import infra_orchestrator
-            when = datetime.now(timezone.utc) + timedelta(
-                minutes=infra_orchestrator.DEFER_WHEN_BUSY_MIN)
+            from services import infra_orchestrator, operation_bus
+            when = operation_bus.quantized_schedule_iso(
+                infra_orchestrator.DEFER_WHEN_BUSY_MIN)
     from services import operation_bus
     return await operation_bus.submit(
         pool, owner_id, op_type, params, total_items=total_items, label=label,

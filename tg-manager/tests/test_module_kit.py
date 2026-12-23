@@ -27,7 +27,7 @@ def test_submit_guarded_busy_fleet_defers_instead_of_refusing(monkeypatch):
     import services.operation_bus as ob
     monkeypatch.setattr(ob, "submit", fake_submit)
     assert _run(module_kit.submit_guarded(None, 1, "bulk_dm_adhoc", {}, label="x")) == 5
-    assert submitted["scheduled_for"] > datetime.now(timezone.utc)
+    assert datetime.fromisoformat(submitted["scheduled_for"]) > datetime.now(timezone.utc)
 
 
 def test_submit_guarded_happy_path(monkeypatch):

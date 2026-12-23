@@ -3449,8 +3449,6 @@ async def resume_auto_paused_plans(pool: asyncpg.Pool) -> int:
     окно, что у гейта карантина (infra_memory._QUARANTINE_WHERE). Бан и пауза
     человека не трогаются.
     """
-    from services import infra_memory
-
     try:
         rows = await pool.fetch(
             """UPDATE account_warmup_plans wp

@@ -15,7 +15,6 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 import asyncpg
@@ -240,8 +239,11 @@ DEFER_WHEN_BUSY_MIN = 30
 
 async def start_time_for_op(
     pool: asyncpg.Pool, owner_id: int, op_type: str = "default",
-) -> tuple[datetime | None, str]:
-    """Когда запускать операцию: (None, "") — сейчас, иначе (время, причина).
+) -> tuple[str | None, str]:
+    """Когда запускать операцию: (None, "") — сейчас, иначе (ISO-время, причина).
+
+    Время округлено до минуты (operation_bus.quantized_schedule_iso): у двух
+    тапов подряд оно одинаковое, и окно идемпотентности не пропустит дубль.
 
     Вместо отказа «Инфраструктура перегружена — повторите позже» операция
     ставится в очередь со сдвигом: ограничение остаётся, но ждать и нажимать
@@ -254,7 +256,8 @@ async def start_time_for_op(
         return None, ""
     if ready:
         return None, ""
-    return datetime.now(timezone.utc) + timedelta(minutes=DEFER_WHEN_BUSY_MIN), reason
+    from services import operation_bus
+    return operation_bus.quantized_schedule_iso(DEFER_WHEN_BUSY_MIN), reason
 
 
 def deferred_note(reason: str) -> str:
@@ -268,7 +271,7 @@ def deferred_fields(when, reason: str) -> dict:
     """Поля ответа ручки при отложенном запуске (пусто — запуск сейчас)."""
     if when is None:
         return {}
-    return {"deferred": True, "scheduled_for": when.isoformat(),
+    return {"deferred": True, "scheduled_for": str(when),
             "note": deferred_note(reason)}
 
 
