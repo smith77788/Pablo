@@ -172,6 +172,41 @@ def summary(items: list[dict], total_cents: int, currency: str, contact: dict,
     return out
 
 
+def handoff_summary(items: list[dict], total_cents: int, currency: str, contact: dict,
+                    fmt) -> str:
+    """Что уже в заказе — в карточку «клиент просит человека». ЧИСТАЯ.
+
+    Человек подхватывает разговор и сразу видит, о чём он: товары, сумму и
+    данные, которые клиент успел назвать. Пустой заказ — пустая строка."""
+    lines = [f"{it.get('name')} ×{it.get('qty')}" for it in items or [] if it.get("name")]
+    if not lines and not any(v for k, v in (contact or {}).items() if not k.startswith("_")):
+        return ""
+    out = "🛒 В заказе: " + ("; ".join(lines) if lines else "состав ещё не выбран")
+    if total_cents:
+        out += f" — {fmt(total_cents, currency)}"
+    labels = {"phone": "Телефон", "name": "Имя", "address": "Адрес"}
+    for k, v in (contact or {}).items():
+        if v and not k.startswith("_"):
+            out += f"\n{labels.get(k, k.capitalize())}: {v}"
+    return out
+
+
+async def open_order_summary(pool, persona: dict | None, owner_id: int, bot_id: int,
+                             chat_id: int) -> str:
+    """handoff_summary по открытому заказу этого чата или пустая строка."""
+    row = await _open_new(pool, bot_id, chat_id, owner_id)
+    if not row:
+        return ""
+    from services.bot_sales_persona import catalog_currency, format_price, get_persona_for_bot
+    if persona is None:
+        persona = await get_persona_for_bot(pool, int(bot_id)) or {}
+    items = row["items"]
+    if isinstance(items, str):
+        items = json.loads(items or "[]")
+    return handoff_summary(items or [], int(row["total_cents"] or 0),
+                           catalog_currency(persona or {}), _contact(row), format_price)
+
+
 def status_message(status: str, order_id: int) -> str | None:
     tpl = STATUS_TEXT.get(status)
     return tpl.format(id=int(order_id)) if tpl else None

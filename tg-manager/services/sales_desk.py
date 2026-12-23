@@ -220,11 +220,20 @@ async def after_persona_turn(pool, http, res: dict, *, owner_id: int, bot_id: in
                                    text=text, bot_row=bot_row, assigned_user_id=assigned)
             return
         if res.get("handoff"):
-            from services import crm_passport
+            from services import crm_passport, sales_orders
+            # Что клиент уже выбрал: человек подхватывает разговор с полной картиной.
+            try:
+                order_line = await sales_orders.open_order_summary(
+                    pool, None, owner_id, bot_id, chat_id)
+            except Exception:
+                log.warning("sales_desk: состав заказа к передаче не собран", exc_info=True)
+                order_line = ""
+            note = "\n\n".join(x for x in (_handoff_note(res.get("handoff_by") or ""),
+                                            order_line) if x)
             await notify_staff(pool, http, owner_id=owner_id, bot_id=bot_id,
                                chat_id=chat_id, kind="handoff", from_user=from_user,
                                text=text, bot_row=bot_row,
-                               summary=_handoff_note(res.get("handoff_by") or ""),
+                               summary=note,
                                passport=await crm_passport.for_handoff(pool, owner_id, chat_id) or "")
         if res.get("order_confirmed") and res.get("order_id"):
             await notify_staff(pool, http, owner_id=owner_id, bot_id=bot_id,

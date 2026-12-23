@@ -44,3 +44,13 @@ def test_выдуманный_адрес_не_ложится_в_заказ():
     assert got == {}
     c = {so.AWAIT_KEY: "Адрес доставки"}
     assert so.take_answer(c, "тест") is False and so.take_answer(c, "Киев, Крещатик 22") is True
+
+
+def test_в_карточке_передачи_состав_заказа():
+    from services import sales_orders as so
+    line = so.handoff_summary([{"name": "Латте", "qty": 2}], 12000, "UAH",
+                              {"phone": "+380 67 123 4567", "address": "Киев, Крещатик 22",
+                               so.AWAIT_KEY: "Имя"}, bsp.format_price)
+    assert line.startswith("🛒 В заказе: Латте ×2 — 120.00 UAH")
+    assert "Телефон: +380 67 123 4567" in line and "Адрес: Киев" in line and "_awaiting" not in line
+    assert so.handoff_summary([], 0, "UAH", {so.AWAIT_KEY: "Адрес"}, bsp.format_price) == ""
