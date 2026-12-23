@@ -86,6 +86,7 @@ def _preset_preview(asset_type: str, tpl: dict) -> dict:
 
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты рассылок, CRM и кампаний."""
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
         _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit, _list_offset, _safe_count,
         _safe_fetch, _safe_fetchrow, _text, log,
@@ -369,9 +370,9 @@ def setup_routes(app: web.Application, pool) -> None:
             except Exception:
                 pass
             return _json_resp(rep)
-        except Exception:
+        except Exception as exc:
             log.exception("campaign_plan uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def crm_deals(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -405,9 +406,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 f"ORDER BY updated_at DESC, id DESC LIMIT {limit} OFFSET ${len(args) + 1}",
                 *args, offset,
             )
-        except Exception:
+        except Exception as exc:
             log.exception("crm_deals uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         # Итог считается ПО ТОМУ ЖЕ условию, что и страница: иначе шапка
         # описывала бы один набор, а список — другой.
         total = await _safe_count(
@@ -468,9 +469,9 @@ def setup_routes(app: web.Application, pool) -> None:
                    VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id""",
                 uid, title, contact or None, stage, value, notes or None, currency,
             )
-        except Exception:
+        except Exception as exc:
             log.exception("create_crm_deal uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         from database import db as _db
         await _db.emit_deal_created(pool, uid, deal_id, title, "manual")
         await _deal_note(uid, deal_id, "Сделка создана")
@@ -493,9 +494,9 @@ def setup_routes(app: web.Application, pool) -> None:
             from database import db as _db
             if not await _db.move_crm_deal_stage(pool, deal_id, uid, stage):
                 return _err("Не найдено", 404)
-        except Exception:
+        except Exception as exc:
             log.exception("update_crm_deal_stage uid=%d deal=%d", uid, deal_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         await _deal_note(uid, deal_id, f"Стадия изменена на «{_DEAL_STAGE_LABELS[stage]}»")
         return _json_resp({"ok": True})
 
@@ -540,9 +541,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 deal_id, uid, title, contact or None, value, notes or None, currency,
                 keep_contact, keep_notes,
             )
-        except Exception:
+        except Exception as exc:
             log.exception("update_crm_deal uid=%d deal=%d", uid, deal_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if res == "UPDATE 0":
             return _err("Не найдено", 404)
         return _json_resp({"ok": True})
@@ -585,9 +586,9 @@ def setup_routes(app: web.Application, pool) -> None:
                     deal_id, uid)
                 total = await conn.fetchval(
                     "SELECT COUNT(*) FROM crm_activity WHERE deal_id=$1 AND owner_id=$2", deal_id, uid)
-        except Exception:
+        except Exception as exc:
             log.exception("crm_deal_activity uid=%d deal=%d", uid, deal_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         # Показываем последние 50 записей и говорим, что есть старше.
         total = int(total or 0)
         return _json_resp({"total": total, "has_more": total > len(rows), "items": [
@@ -616,9 +617,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "SELECT $1, id, $3 FROM crm_deals WHERE id=$2 AND owner_id=$1 "
                 "RETURNING id, note, created_at",
                 uid, deal_id, note)
-        except Exception:
+        except Exception as exc:
             log.exception("crm_deal_add_note uid=%d deal=%d", uid, deal_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not row:
             return _err("Не найдено", 404)
         return _json_resp({"ok": True, "item": {
@@ -640,9 +641,9 @@ def setup_routes(app: web.Application, pool) -> None:
             if res == "DELETE 0":
                 return _err("Не найдено", 404)
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("delete_crm_deal uid=%d deal=%d", uid, deal_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def crm_contacts(request: web.Request) -> web.Response:
         """Вкладка «Клиенты» модуля CRM — это «Контакты» (одна база людей).
@@ -689,9 +690,9 @@ def setup_routes(app: web.Application, pool) -> None:
                                       crm_promises=crm_promises, crm_wishes=crm_wishes,
                                       sort_by=sort_by, limit=50, offset=offset,
                                       with_crm=True)
-        except Exception:
+        except Exception as exc:
             log.exception("crm_contacts uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         rows = []
         for c in page["contacts"]:
             phones = c.get("phones") or []
@@ -789,9 +790,9 @@ def setup_routes(app: web.Application, pool) -> None:
             if legacy and str(legacy).isdigit():
                 await forget_legacy_row(pool, uid, int(legacy))
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("crm_contact_delete uid=%d id=%s", uid, raw[:40])
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def delete_template(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -852,9 +853,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err(str(exc), 400)
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("campaign_launch uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not res.get("children"):
             why = "; ".join(res.get("errors") or []) or "нет целей для запуска"
             return _err(f"Кампания не запущена: {why}", 400)
@@ -871,9 +872,9 @@ def setup_routes(app: web.Application, pool) -> None:
         from services import campaign_hub
         try:
             st = await campaign_hub.campaign_status(pool, uid, cid)
-        except Exception:
+        except Exception as exc:
             log.exception("campaign_status uid=%s cid=%s", uid, cid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if st is None:
             return _err("Кампания не найдена", 404)
         return _json_resp(st)
@@ -1096,9 +1097,9 @@ def setup_routes(app: web.Application, pool) -> None:
                    FROM current c LEFT JOIN written w ON true""",
                 tpl_id, uid, name, text, revision,
             )
-        except Exception:
+        except Exception as exc:
             log.exception("update_template uid=%s tpl=%s", uid, tpl_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not row:
             return _err("Шаблон не найден", 404)
         if row["conflict"]:
@@ -1145,9 +1146,9 @@ def setup_routes(app: web.Application, pool) -> None:
             if not tpl:
                 return _err("Не найдено", 404)
             return _json_resp(dict(tpl))
-        except Exception:
+        except Exception as exc:
             log.exception("asset_template_detail uid=%d tpl=%d", uid, tpl_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def asset_template_delete(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1164,9 +1165,9 @@ def setup_routes(app: web.Application, pool) -> None:
             if result == "DELETE 0":
                 return _err("Не найдено", 404)
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("asset_template_delete uid=%d tpl=%d", uid, tpl_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     app.router.add_post("/api/miniapp/campaign/plan", campaign_plan)
     app.router.add_post("/api/miniapp/broadcast", create_broadcast)
@@ -1286,9 +1287,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "INSERT INTO asset_templates(owner_id, asset_type, name, template) "
                 "VALUES($1,$2,$3,$4::jsonb) RETURNING id",
                 uid, atype, name, _json.dumps(tpl, ensure_ascii=False))
-        except Exception:
+        except Exception as exc:
             log.exception("preset_library_clone uid=%s key=%s", uid, key)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not row:
             return _err("Не удалось сохранить шаблон", 500)
         return _json_resp({"ok": True, "id": int(row["id"]),
