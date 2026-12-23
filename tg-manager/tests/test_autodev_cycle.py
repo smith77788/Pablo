@@ -215,3 +215,23 @@ def test_interval_is_clamped():
     assert autodev.interval_s("abc") == 6 * 3600
     assert autodev.interval_s("0") == 3600
     assert autodev.interval_s("100") == 48 * 3600
+
+
+def test_failed_attempt_is_reported_to_admins():
+    text = autodev.outcome_message({"title": "Починить f", "ok": False,
+                                    "errors": ["в правке нет теста", "<b>x</b>"]})
+    assert "Починить f" in text and "нет теста" in text
+    assert "<b>x</b>" not in text            # текст ошибки экранирован
+
+
+def test_routine_skips_and_opened_pr_are_not_reported_twice():
+    for outcome in ({"skipped": "выключен"}, {"skipped": "дневной потолок прогонов: 3 из 3"},
+                    {"skipped": "открыто PR агента: 2 из 2"},
+                    {"title": "x", "ok": True, "pr": 5}, {"fix": 5, "ok": True}):
+        assert autodev.outcome_message(outcome) is None, outcome
+    assert "не ответила" in autodev.outcome_message({"skipped": "модель не ответила"})
+
+
+def test_crash_message_names_the_error_without_markup():
+    text = autodev.error_message(RuntimeError("GitHub POST /git/refs: 403 <html>"))
+    assert "RuntimeError" in text and "403" in text and "<html>" not in text
