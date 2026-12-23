@@ -2835,6 +2835,33 @@ async def import_from_session_file(
     return session_str, info
 
 
+def _pair_folder_twofa(pair, files: dict[str, bytes], texts: dict[str, bytes]) -> str | None:
+    """Пароль 2FA из текста рядом с `.session` этой пары или None.
+
+    `<имя>.txt` с тем же именем — всегда этого аккаунта. Остальные тексты
+    папки — только если в папке одна сессия: иначе не понять, чей пароль.
+    """
+    import os.path as _p
+
+    from services import twofa_hint
+    sess_paths = [p for p in files if p.lower().endswith(".session")
+                  and files[p] is pair.session]
+    if len(sess_paths) != 1:
+        return None
+    stem = _p.splitext(sess_paths[0])[0]
+    folder = _p.dirname(sess_paths[0])
+    own = {n: b for n, b in texts.items() if _p.splitext(n)[0] == stem}
+    got = twofa_hint.find_in_files(own) if own else None
+    if got:
+        return got
+    alone = sum(1 for p in files if p.lower().endswith(".session")
+                and _p.dirname(p) == folder) == 1
+    if not alone:
+        return None
+    near = {n: b for n, b in texts.items() if _p.dirname(n) == folder}
+    return twofa_hint.find_in_files(near) if near else None
+
+
 async def import_session_pairs_from_zip(zip_bytes: bytes) -> dict:
     """ZIP с парами `<имя>.session` + `<имя>.json` → все аккаунты.
 
@@ -2860,10 +2887,16 @@ async def import_session_pairs_from_zip(zip_bytes: bytes) -> dict:
         if sum(m.file_size for m in members) > _MAX_UNCOMPRESSED:
             raise ValueError("Архив слишком большой в распакованном виде (>200 МБ).")
         files: dict[str, bytes] = {}
+        texts: dict[str, bytes] = {}
         for m in members:
             name = m.filename.replace("\\", "/")
             if name.lower().endswith((".session", ".json")):
                 files[name] = zf.read(m)
+            elif (name.lower().endswith(".txt") or "." not in name.rsplit("/", 1)[-1]) \
+                    and m.file_size <= 64 * 1024:
+                # Текст рядом с сессией: владелец кладёт туда пароль 2FA
+                # строкой «2fa: …» (services/twofa_hint.py).
+                texts[name] = zf.read(m)
     pairs, orphans = sf.pair_session_files(files)
     if not pairs:
         raise ValueError("В архиве нет файлов .session.")
@@ -2873,12 +2906,17 @@ async def import_session_pairs_from_zip(zip_bytes: bytes) -> dict:
     async def _one(pair):
         async with sem:
             try:
-                return await import_from_session_file(pair.session, pair.name,
-                                                      pair.companion)
+                session_str, info = await import_from_session_file(
+                    pair.session, pair.name, pair.companion)
             except Exception as exc:
                 why = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
                 errors.append(f"{pair.name}: {why[:180]}")
                 return None
+            if not info.get("twofa_password"):
+                pw = _pair_folder_twofa(pair, files, texts)
+                if pw:
+                    info["twofa_password"] = pw
+            return session_str, info
 
     results = await asyncio.gather(*(_one(p) for p in pairs))
     return {"accounts": [r for r in results if r], "errors": errors,
@@ -3025,7 +3063,18 @@ def _extract_tdata_sessions_opentele(tdata_path: str) -> list[str] | None:
     return sessions or None
 
 
-async def import_from_tdata(tdata_path: str) -> tuple[str, dict]:
+async def import_from_tdata(tdata_path: str, extract_dir: str | None = None,
+                            ) -> tuple[str, dict]:
+    """tdata → (строка сессии, info). С `extract_dir` (корень распакованного
+    архива с одним аккаунтом) ещё и пароль 2FA из файла рядом — строка
+    «2fa: …» (_attach_folder_twofa)."""
+    session_str, info = await _import_from_tdata_core(tdata_path)
+    if extract_dir:
+        _attach_folder_twofa(info, tdata_path, extract_dir, [tdata_path])
+    return session_str, info
+
+
+async def _import_from_tdata_core(tdata_path: str) -> tuple[str, dict]:
     """Convert a TDesktop tdata directory to Telethon StringSession.
 
     Сначала opentele (оффлайн-извлечение authKey), затем нативный конвертер.
@@ -3184,6 +3233,25 @@ async def _verify_tdata_session(session_str: str) -> tuple[tuple[str, dict] | No
             log_exc_swallow(log, "verify tdata session disconnect")
 
 
+def _attach_folder_twofa(info: dict, root: str, extract_dir: str, roots: list[str]) -> None:
+    """Пароль 2FA из файла в папке ЭТОГО аккаунта → info["twofa_password"].
+
+    Владелец кладёт пароль строкой «2fa: …» рядом с tdata; без него автозащита
+    не заведёт запасной ключ (services/twofa_hint.py). Не бросает и пароль
+    никуда, кроме info, не пишет.
+    """
+    if not isinstance(info, dict) or info.get("twofa_password"):
+        return
+    try:
+        from services import twofa_hint
+        pw = twofa_hint.find_for_tdata(root, extract_dir, roots)
+    except Exception:
+        log_exc_swallow(log, "_attach_folder_twofa")
+        return
+    if pw:
+        info["twofa_password"] = pw
+
+
 async def import_tdata_accounts_from_zip_bytes(zip_bytes: bytes) -> dict:
     """ZIP с ОДНОЙ или МНОГИМИ папками tdata → ВСЕ найденные аккаунты.
 
@@ -3255,10 +3323,12 @@ async def import_tdata_accounts_from_zip_bytes(zip_bytes: bytes) -> dict:
             label = _os.path.basename(_os.path.dirname(root)) or _os.path.basename(root)
             async with sem:
                 try:
-                    return await import_from_tdata(root)
+                    session_str, info = await import_from_tdata(root)
                 except Exception as exc:
                     errors.append(f"{label}: {str(exc)[:180]}")
                     return None
+                _attach_folder_twofa(info, root, extract_dir, roots)
+                return session_str, info
 
         results = await asyncio.gather(*(_convert(root) for root in roots))
         accounts = [r for r in results if r]
@@ -4891,6 +4961,16 @@ class ReserveKeyError(RuntimeError):
     """Запасной ключ не завёлся; текст — по-русски, для владельца."""
 
 
+class ReserveKeyNeedsPasswordError(ReserveKeyError):
+    """На аккаунте облачный пароль 2FA, а сохранённого пароля нет.
+
+    Это не сбой: без пароля второй сеанс войти не может, и достать пароль
+    неоткуда — в tdata и в строке сессии лежит только ключ авторизации
+    (auth_key + номер DC), облачного пароля Telegram там нет. Автозащита
+    такой аккаунт молча пропускает.
+    """
+
+
 async def mint_reserve_session(main_client, acc: dict, password: str | None = None,
                                *, new_client=None, timeout: float = 25.0) -> tuple[str, int]:
     """Завести запасной ключ аккаунта — второй НАШ сеанс, без SMS.
@@ -4934,7 +5014,8 @@ async def mint_reserve_session(main_client, acc: dict, password: str | None = No
             await asyncio.wait_for(qr.wait(timeout), timeout=timeout + 5)
         except SessionPasswordNeededError:
             if not password:
-                raise ReserveKeyError("на аккаунте пароль 2FA, а сохранённого пароля нет")
+                raise ReserveKeyNeedsPasswordError(
+                    "на аккаунте пароль 2FA, а сохранённого пароля нет")
             await asyncio.wait_for(client.sign_in(password=password), timeout=_OP_TIMEOUT)
         me = await asyncio.wait_for(client.get_me(), timeout=_OP_TIMEOUT)
         if me is None or getattr(me, "id", None) != getattr(me_main, "id", object()):

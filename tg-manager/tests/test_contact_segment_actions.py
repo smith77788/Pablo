@@ -46,8 +46,9 @@ def test_message_autosplits_into_chunks():
     assert "range(0, len(vrefs), _SEG_DM_CHUNK)" in msg
     assert '"bulk_dm_adhoc"' in msg
     assert '"op_ids"' in msg and '"chunks"' in msg
-    # гейт давления перед постановкой (ban-safety)
-    assert "_segment_pressure_ok" in msg
+    # гейт давления перед постановкой (ban-safety): при перегрузе — сдвиг
+    # запуска, а не отказ
+    assert "start_time_for_op" in msg and "scheduled_for=when" in msg
 
 
 def test_media_writes_own_file_per_chunk():
