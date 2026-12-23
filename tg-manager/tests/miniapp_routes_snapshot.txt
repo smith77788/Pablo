@@ -1538,7 +1538,6 @@ POST /api/miniapp/niche/keywords
 POST /api/miniapp/node
 POST /api/miniapp/notary
 POST /api/miniapp/notary/{watch_id}/check
-POST /api/miniapp/notifications/device_tz
 POST /api/miniapp/notifications/read
 POST /api/miniapp/notify_routes
 POST /api/miniapp/notify_routes/{route_id}/test

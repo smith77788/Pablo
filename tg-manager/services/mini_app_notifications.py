@@ -288,26 +288,5 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Не удалось отметить прочитанным", 500)
         return _json_resp({"ok": True, "unread": int(n or 0)})
 
-    async def device_tz(request: web.Request) -> web.Response:
-        """Пояс устройства: ставится, пока владелец не выбрал пояс в Настройках."""
-        uid = _get_uid(request)
-        if not uid:
-            return _err("Unauthorized", 401)
-        try:
-            body = await request.json()
-        except Exception:
-            return _err("Не удалось разобрать запрос", 400)
-        from services import quiet_hours
-        name = body.get("tz") if isinstance(body, dict) else None
-        if not quiet_hours.valid_tz(name if isinstance(name, str) else None):
-            return _err("Неизвестный часовой пояс", 400)
-        try:
-            applied = await quiet_hours.note_device_zone(pool, uid, name)
-        except Exception as exc:
-            log.warning("notifications: пояс устройства uid=%s: %s", uid, exc)
-            return _err("Не удалось сохранить часовой пояс", 500)
-        return _json_resp({"ok": True, "applied": applied})
-
     app.router.add_get("/api/miniapp/notifications", feed_list)
     app.router.add_post("/api/miniapp/notifications/read", feed_read)
-    app.router.add_post("/api/miniapp/notifications/device_tz", device_tz)
