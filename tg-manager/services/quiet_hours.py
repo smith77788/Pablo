@@ -119,10 +119,33 @@ async def save(pool, uid: int, enabled: bool, start: int, end: int,
         raise ValueError("quiet hours must be 0..23")
     await pool.execute(
         "INSERT INTO notification_settings(user_id, quiet_enabled, quiet_start, "
-        "quiet_end, tz) VALUES($1,$2,$3,$4,COALESCE($5,'Europe/Moscow')) "
+        "quiet_end, tz, tz_auto) VALUES($1,$2,$3,$4,COALESCE($5,'Europe/Moscow'),$5 IS NULL) "
         "ON CONFLICT(user_id) DO UPDATE SET quiet_enabled=$2, quiet_start=$3, "
-        "quiet_end=$4, tz=COALESCE($5, notification_settings.tz), updated_at=now()",
+        "quiet_end=$4, tz=COALESCE($5, notification_settings.tz), "
+        # Пояс из Настроек — выбор человека: пояс устройства его больше не
+        # перезапишет (services/owner_time.note_device_zone).
+        "tz_auto=CASE WHEN $5 IS NULL THEN notification_settings.tz_auto ELSE FALSE END, "
+        "updated_at=now()",
         uid, bool(enabled), int(start), int(end), valid_tz(tz))
+
+
+async def note_device_zone(pool, uid: int, name: Optional[str]) -> bool:
+    """Пояс устройства из мини-аппа — пояс владельца, пока он не выбрал свой.
+
+    Без этого пояс оставался московским у всех, кто не нажимал «Сохранить» в
+    Настройках: тихие часы, сводки и время в боте шли на час-три мимо. Выбор
+    в Настройках (save выше) снимает tz_auto, и устройство его не трогает.
+    → True, если пояс записан.
+    """
+    tz = valid_tz(name)
+    if not tz:
+        return False
+    row = await pool.fetchrow(
+        "INSERT INTO notification_settings(user_id, tz) VALUES($1, $2) "
+        "ON CONFLICT(user_id) DO UPDATE SET tz=EXCLUDED.tz, updated_at=now() "
+        "WHERE notification_settings.tz_auto AND notification_settings.tz <> EXCLUDED.tz "
+        "RETURNING tz", int(uid), tz)
+    return row is not None
 
 
 async def _settings(pool, uid: int):

@@ -60,3 +60,16 @@ function degradedNote() {
   _degradedAt = now;
   toast('Часть данных не загрузилась — обновите экран чуть позже');
 }
+
+// Часовой пояс устройства — серверу, один раз на пояс. Пока владелец не выбрал
+// пояс в Настройках, по нему считаются тихие часы, сводки и время в боте; без
+// этого у всех, кто не нажимал «Сохранить», стояла Москва. Выбор в Настройках
+// сервер не перезаписывает. Тихо: сбой повторится при следующем открытии.
+setTimeout(() => {
+  let z = '';
+  try { z = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (_) { return; }
+  try { if (!z || localStorage.getItem('tz_sent_v1') === z) return; } catch (_) { return; }
+  api('/api/miniapp/notifications/device_tz', {method: 'POST', body: JSON.stringify({tz: z})})
+    .then(() => { try { localStorage.setItem('tz_sent_v1', z); } catch (_) {} })
+    .catch(() => {});
+}, 5000);
