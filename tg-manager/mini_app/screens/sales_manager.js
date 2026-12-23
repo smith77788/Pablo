@@ -448,16 +448,11 @@ function _spChips(id, cls, label, items, note) {
 function _spRenderForm(persona, products) {
   // «Тайная цена», «Договорённости сам» и профиль клиента — на экране
   // «Сделки на автопилоте» (screens/sales_autopilot.js), а не в этой форме.
-  // Печать цен вставляется здесь, а не в SP_FORM: массив уходит в первое
+  // Поля вставляются здесь, а не в SP_FORM: массив уходит в первое
   // открытие мини-аппа, а эта функция — в ленивый кусок.
   if (!SP_FORM.some(f => f.k === 'handoff_topics')) {
     SP_FORM.splice(SP_FORM.findIndex(f => f.k === 'handoff_triggers') + 1 || SP_FORM.length, 0,
       {k: 'handoff_topics', type: 'text', label: 'Эти темы решаю я сам'});
-  }
-  if (!SP_FORM.some(f => f.k === 'price_seal')) {
-    const at = SP_FORM.findIndex(f => f.k === 'currency') + 1;
-    SP_FORM.splice(at || SP_FORM.length, 0, {k: 'price_seal', type: 'bool',
-      label: 'Печать «✓ Цена сверена с прайсом» под ответами с ценой'});
   }
   // Вкладки вместо одной ленты из 70 полей: владелец видит одну тему за раз,
   // техническое (модель ИИ, лимиты, chat ID) — в «Дополнительно».
