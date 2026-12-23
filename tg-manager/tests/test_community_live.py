@@ -12,8 +12,6 @@ from __future__ import annotations
 
 import asyncio
 
-import pytest
-
 from services import community_live as live
 
 
@@ -77,8 +75,9 @@ def _fake_answer(monkeypatch, result):
     from services import community_brain
     seen = {}
 
-    async def fake(pool, com, question, *, task=None, min_score=0.0):
+    async def fake(pool, com, question, *, task=None, min_score=0.0, exclude_message_id=None):
         seen["q"], seen["task"], seen["min_score"] = question, task, min_score
+        seen["exclude"] = exclude_message_id
         return result
     monkeypatch.setattr(community_brain, "answer", fake)
     return seen
@@ -97,6 +96,7 @@ def test_respond_answers_with_sources(monkeypatch):
     res = _run(live.respond(None, COM, text="как прогреть аккаунт?", chat_id=5, user_id=9,
                             bot_username="mybot", is_reply_to_bot=False))
     assert res and res["parse_mode"] == "HTML" and "Грей три дня" in res["text"] and "Прогрев" in res["text"]
+    assert res["parts"] and "\n\n".join(res["parts"]) == res["text"]
     from services import ai_gateway
     assert seen["task"] == ai_gateway.TASK_CUSTOMER and seen["min_score"] == live.MIN_SCORE
     # Второй вопрос того же человека сразу — молчим из-за темпа.
@@ -124,3 +124,96 @@ def test_settings_roundtrip():
     assert s["live_answers"] is True and s["live_mode"] == "questions"
     s2 = cai.clean_settings({"live_mode": "bogus"}, s)
     assert s2["live_mode"] == "questions"            # мусор отброшен, прежнее сохранено
+
+
+# ── Регрессии: эхо на призыв к участникам и обрезанные ответы ────────────────
+
+def test_call_to_people_is_not_a_question():
+    """В группе владелец написал «Задайте какой-то вопрос по своему направлению
+    в чате» — обращение к участникам. Слово «какой» в середине фразы делало его
+    «вопросом», и бот отвечал эхом."""
+    assert not live.is_question("Задайте какой-то вопрос по своему направлению в чате")
+    assert not live.is_question("Сейчас делаю ИИ ответы, агент должен отвечать на любые вопросы в чате. "
+                                "Давайте протестируем")
+    assert not live.is_question("Давайте протестируем?")
+    assert not live.is_question("Напишите, что думаете о новом разделе")
+    assert not live.is_question("Поделитесь, какие сервисы используете")
+    assert not live.is_question("Сегодня разберём, как прогревать аккаунты")
+    # Настоящие вопросы по-прежнему вопросы.
+    assert live.is_question("ребята, где взять прокси")
+    assert live.is_question("Какие лимиты у бота на рассылку")
+    assert live.is_question("кто-нибудь знает хороший сервис аналитики")
+    assert live.is_question("а сколько стоит посев в канале")
+    q = {"live_answers": True, "live_mode": "questions"}
+    assert not live.should_consider("Задайте какой-то вопрос по своему направлению в чате", settings=q,
+                                    bot_username="mybot", is_reply_to_bot=False)
+
+
+def test_respond_excludes_the_incoming_message_from_sources(monkeypatch):
+    """Входящее сообщение уже сохранено в обсуждения учётом активности; ответ
+    не должен находить его как источник («Источники: 1. Обсуждение: МО»)."""
+    seen = _fake_answer(monkeypatch, {"answer": "", "sources": [], "found": False})
+    _run(live.respond(None, COM, text="как прогреть аккаунт?", chat_id=7, user_id=9,
+                      bot_username="mybot", is_reply_to_bot=False, message_id=4242))
+    assert seen["exclude"] == 4242
+
+
+def test_respond_silent_when_model_cites_nothing(monkeypatch):
+    """Модель ответила, но ни на что не сослалась («в источниках ответа нет») —
+    на свободный вопрос в чате молчим, а не публикуем отписку."""
+    _fake_answer(monkeypatch, {"answer": "В источниках ответа нет.", "ai": True, "found": True, "used": [],
+                               "sources": [{"title": "Обсуждение: МО", "link": "https://t.me/c/1/2"}]})
+    assert _run(live.respond(None, COM, text="как прогреть аккаунт?", chat_id=8, user_id=9,
+                             bot_username="mybot", is_reply_to_bot=False)) is None
+
+
+def test_long_answer_is_split_not_cut():
+    """Длинный ответ не режется срезом: весь текст доходит, каждое сообщение
+    влезает в лимит Telegram, HTML не рвётся."""
+    import html
+    import re
+    para = "Первый пункт про лимиты Telegram & ботов <важно>. " * 60
+    answer = (para + "\n\n") * 4 + "Последняя фраза ответа [1]."
+    parts = live.format_answer({"answer": answer, "used": [1],
+                                "sources": [{"title": "Лимиты", "link": "https://t.me/c/1/2"}]})
+    assert len(parts) > 1
+    assert all(len(p) <= 4096 for p in parts)
+    plain = html.unescape(re.sub(r"<[^>]+>", "", "\n".join(parts)))
+    assert "Последняя фраза ответа [1]." in plain and "Источники:" in parts[-1]
+    assert re.sub(r"\s+", "", plain).count(re.sub(r"\s+", "", "Первый пункт про лимиты Telegram & ботов <важно>.")) == 240
+
+
+def test_kb_messages_keep_whole_articles():
+    """/kb лимиты: статьи раньше резались на 350 знаках («Лимиты Tel…»).
+    Теперь текст статьи доходит целиком, длинная продолжается в следующем
+    сообщении."""
+    import html
+    import re
+
+    from services import community_brain as brain
+    checklist = "Чек-лист запуска Telegram-бота\n\n" + "\n".join(
+        f"• Пункт {i}: проверить настройку номер {i} и лимиты Telegram." for i in range(1, 20))
+    huge = "Абзац о выборе поставщика. " * 400
+    arts = [{"title": "Чек-лист запуска бота", "body": checklist},
+            {"title": "Рекомендации по выбору поставщика", "body": huge},
+            {"title": "Третья", "body": "Коротко."},
+            {"title": "Четвёртая", "body": "Не показывается целиком."}]
+    msgs = brain.kb_messages(arts, "лимиты")
+    assert all(len(m) <= 4096 for m in msgs)
+    joined = "\n".join(msgs)
+    plain = html.unescape(re.sub(r"<[^>]+>", "", joined))
+    assert "Пункт 19: проверить настройку номер 19 и лимиты Telegram." in plain
+    assert plain.count("Абзац о выборе поставщика.") == 400
+    assert "(продолжение)" in joined
+    assert "Четвёртая" in plain and "Не показывается целиком." not in plain
+    assert "…" not in plain
+
+
+def test_split_plain_is_lossless_and_respects_escaping():
+    import html
+
+    from services import community_brain as brain
+    text = "a&b <c> " * 2000
+    parts = brain.split_plain(text, 500)
+    assert all(len(html.escape(p)) <= 500 for p in parts)
+    assert "".join(parts).replace(" ", "") == text.replace(" ", "")

@@ -70,3 +70,49 @@ def test_source_failure_is_reported_without_retry_or_raw_error(pool, community, 
     assert _run(public.collect(pool, community)) == 0
     assert calls == ["aiogram"]
     assert _run(public.status(pool, cid))["aiogram"]["last_result"] == "Не удалось прочитать источник"
+
+
+def test_public_opt_in_does_not_start_model_curator(pool, community, monkeypatch):
+    from services import community_agents as agents, community_ai as ai, community_society as soc, ai_gateway
+    cid = community["id"]
+    _run(pool.execute("UPDATE cb_communities SET status='deployed' WHERE id=$1", cid))
+    _run(ai.save_settings(pool, cid, ai.clean_settings({"knowledge_feeds":["aiogram"]}, {})))
+    for title in ("Памятка по редактуре", "Памятка по редактуре 2"):
+        _run(soc.kb_save(pool, cid, {"title":title, "body":"Общая памятка о проверке документации для редактора."}))
+    models, reads = [], []
+    async def fake_model(*a, **k):
+        models.append(1)
+        return "{}"
+    async def fake_source(key):
+        reads.append(key)
+        return [{"title":"Synthetic release", "link":"https://github.com/aiogram/aiogram/releases/tag/v-test"}]
+    monkeypatch.setattr(ai_gateway, "complete", fake_model)
+    monkeypatch.setattr(public, "fetch", fake_source)
+    _run(agents.tick(pool))
+    assert reads == ["aiogram"]
+    assert models == []
+    assert not _run(pool.fetchval("SELECT 1 FROM cb_agents WHERE community_id=$1 AND agent_key='knowledge_curator'", cid))
+    assert _run(pool.fetchval("SELECT count(*) FROM cb_agent_actions WHERE community_id=$1 AND kind='kb_candidate'", cid)) == 1
+
+
+def test_content_plan_cannot_restore_revoked_source(pool, community, monkeypatch):
+    from services import community_ai as ai, community_builder as cb, ai_gateway
+    cid = community["id"]
+    _run(ai.save_settings(pool, cid, ai.clean_settings({"knowledge_feeds":["aiogram"]}, {})))
+    before = _run(cb.get_community(pool, community["owner_id"], cid))
+    async def fake(*a, **k):
+        await ai.patch_settings(pool, cid, community["owner_id"], {"knowledge_feeds":[]})
+        return '["Тема один", "Тема два"]'
+    monkeypatch.setattr(ai_gateway, "complete", fake)
+    plan = _run(ai.content_plan(pool, before, {}, days=2))
+    assert plan
+    fresh = _run(cb.get_community(pool, community["owner_id"], cid))
+    settings = ai.merge_settings(fresh["ai_settings"])
+    assert settings["knowledge_feeds"] == []
+    assert settings["content_plan"] == plan
+
+
+def test_public_reference_must_use_unambiguous_release_tag():
+    assert public.valid_release_link("aiogram", "https://github.com/aiogram/aiogram/releases/tag/v3.1.0")
+    assert not public.valid_release_link("aiogram", "https://github.com/aiogram/aiogram/releases/tag/a/b")
+    assert not public.valid_release_link("aiogram", "https://github.com/aiogram/aiogram/releases/tag/")

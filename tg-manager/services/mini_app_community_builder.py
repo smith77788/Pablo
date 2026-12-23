@@ -1118,13 +1118,9 @@ def setup_routes(app: web.Application, pool) -> None:
             changes["knowledge_feeds"] = data["knowledge_feeds"]
         s = cai.clean_settings(changes, com.get("ai_settings"))
         patch = {k: s[k] for k in changes}
-        row = await pool.fetchrow(
-            """UPDATE cb_communities SET ai_settings=COALESCE(ai_settings,'{}'::jsonb) || $3::jsonb,
-                   updated_at=now() WHERE id=$1 AND owner_id=$2 RETURNING ai_settings""",
-            cid, uid, json.dumps(patch, ensure_ascii=False))
-        if not row:
+        s = await cai.patch_settings(pool, cid, uid, patch)
+        if s is None:
             return _err("Сообщество не найдено", 404)
-        s = cai.merge_settings(row["ai_settings"])
         return _json_resp({"ok": True, "brain_sections": s["brain_sections"],
                            "knowledge_feeds": s["knowledge_feeds"]})
 
@@ -1332,9 +1328,18 @@ def setup_routes(app: web.Application, pool) -> None:
         if bad:
             return bad
         com = await cb.get_community(pool, uid, cid)
-        s = cai.clean_settings(await _body(request), com.get("ai_settings"))
-        await cai.save_settings(pool, cid, s)
-        return _json_resp({"ok": True, "settings": s})
+        data = await _body(request)
+        if not isinstance(data, dict):
+            return _err("Неверные настройки", 400)
+        # Consent controls have their own explicit route; a stale full settings
+        # form must never restore consent revoked in another screen.
+        changes = {k: v for k, v in data.items()
+                   if k in cai.DEFAULT_SETTINGS and k not in ("brain_sections", "knowledge_feeds", "content_plan")}
+        s = cai.clean_settings(changes, com.get("ai_settings"))
+        result = await cai.patch_settings(pool, cid, uid, {k: s[k] for k in changes})
+        if result is None:
+            return _err("Сообщество не найдено", 404)
+        return _json_resp({"ok": True, "settings": result})
 
     async def cb_ai_generate(request: web.Request) -> web.Response:
         uid, cid, bad = await _own_cb_community(request)

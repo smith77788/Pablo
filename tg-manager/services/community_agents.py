@@ -302,8 +302,6 @@ async def _knowledge_curator(pool, com) -> int:
     # Архив чужого чата (импорт): тот же путь «кандидат → решение владельца».
     from services import community_brain_import as bi
     n += len(await bi.extract_imported(pool, com))
-    from services import community_public_knowledge
-    n += await community_public_knowledge.collect(pool, com)
     for a in await cai.stale_kb(pool, com["id"]):
         if await propose(pool, com["id"], "knowledge_curator", "kb_review", f"Обновить «{a['title']}»",
                          body="Материал не пересматривался больше 90 дней. При применении готовится черновик обновления.",
@@ -595,6 +593,15 @@ async def tick(pool: asyncpg.Pool) -> dict[str, int]:
         com = await cb.get_community(pool, c["owner_id"], c["id"])
         if not com:
             continue
+        # Public feed opt-in is independent of AI curator setup. It never
+        # activates or calls the model, including the conflict/review paths.
+        from services import community_public_knowledge as public
+        from services.community_ai import merge_settings
+        if com["status"] != "draft" and public.selected(merge_settings(com.get("ai_settings")).get("knowledge_feeds")):
+            try:
+                await public.collect(pool, com)
+            except Exception:
+                log.warning("public knowledge collection did not confirm completion")
         draining = await pool.fetchval(
             """SELECT EXISTS(SELECT 1 FROM cb_brain_sources s JOIN cb_brain_imported i ON i.source_id=s.id
                               WHERE s.community_id=$1 AND i.processed_at IS NULL)
@@ -615,10 +622,8 @@ async def tick(pool: asyncpg.Pool) -> dict[str, int]:
                 if s is not None and (not s["enabled"] or s["autonomy"] == "manual"):
                     continue
                 if s is None:
-                    from services.community_ai import merge_settings
-                    from services.community_public_knowledge import selected
-                    if not draining and not selected(merge_settings(com.get("ai_settings")).get("knowledge_feeds")):
-                        continue   # без источников не запускаем куратора
+                    if not draining:
+                        continue   # публичные ленты не включают ИИ-куратора
                     await pool.execute(
                         """INSERT INTO cb_agents(community_id, agent_key, enabled, autonomy, every_hours)
                            VALUES($1,'knowledge_curator',TRUE,'review',$2)

@@ -135,6 +135,16 @@ async def save_settings(pool: asyncpg.Pool, community_id: int, settings: dict[st
                        community_id, json.dumps(settings, ensure_ascii=False))
 
 
+async def patch_settings(pool: asyncpg.Pool, community_id: int, owner_id: int,
+                         patch: dict[str, Any]) -> dict[str, Any] | None:
+    """Merge only fields explicitly changed by the owner-bound caller."""
+    row = await pool.fetchrow(
+        """UPDATE cb_communities SET ai_settings=COALESCE(ai_settings,'{}'::jsonb) || $3::jsonb,
+               updated_at=now() WHERE id=$1 AND owner_id=$2 RETURNING ai_settings""",
+        community_id, owner_id, json.dumps(patch, ensure_ascii=False))
+    return merge_settings(row["ai_settings"]) if row else None
+
+
 # ── Источники ────────────────────────────────────────────────────────────────
 
 async def add_source(pool: asyncpg.Pool, community_id: int, url: str, title: str = "") -> dict[str, Any]:
@@ -634,8 +644,8 @@ async def content_plan(pool: asyncpg.Pool, com: dict[str, Any], stats: dict[str,
             topics = []
     for p, t in zip(base, topics):
         p["topic"] = t
-    s["content_plan"] = base
-    await save_settings(pool, com["id"], s)
+    if await patch_settings(pool, com["id"], com["owner_id"], {"content_plan": base}) is None:
+        raise ValueError("Сообщество недоступно")
     return base
 
 

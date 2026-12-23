@@ -89,3 +89,19 @@ def test_answer_does_not_expose_unapproved_discussion(pool, community, monkeypat
         raise AssertionError("Unapproved discussion reached model")
     monkeypatch.setattr(ai_gateway, "complete", unexpected)
     assert not _run(brain.answer(pool, community, "памятки организации документации"))["found"]
+
+
+def test_mixed_result_is_not_a_processing_receipt(pool, community, monkeypatch):
+    from services import community_brain as brain, community_builder as cb, ai_gateway
+    add_message(pool, community, 1)
+    add_message(pool, community, 2)
+    com = _run(cb.get_community(pool, community["owner_id"], community["id"]))
+    async def fake(*a, **k):
+        return json.dumps([
+            {"title":"Валидная памятка","body":"Памятка по редактуре документов. "*5,"sources":[1]},
+            {"title":"Необоснованный вывод","body":"Памятка по редактуре документов. "*5,"sources":[2,999]},
+        ])
+    monkeypatch.setattr(ai_gateway, "complete", fake)
+    with pytest.raises(RuntimeError, match="источник|формат"):
+        _run(brain.extract(pool,com))
+    assert pending(pool,community)==2 and proposals(pool,community)==0

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from urllib.parse import urlsplit
 
 import aiohttp
@@ -34,8 +35,9 @@ def valid_release_link(key, link):
         u = urlsplit(link)
     except ValueError:
         return False
-    return (u.scheme == "https" and u.netloc == "github.com" and u.path.startswith(prefix)
-            and bool(u.path[len(prefix):]) and not u.query and not u.fragment)
+    tag = u.path[len(prefix):] if u.path.startswith(prefix) else ""
+    return (u.scheme == "https" and u.netloc == "github.com" and bool(re.fullmatch(r"[A-Za-z0-9_.+\-]{1,128}", tag))
+            and tag not in (".", "..") and not u.query and not u.fragment)
 
 
 def candidates(key, items):

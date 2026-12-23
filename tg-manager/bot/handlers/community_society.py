@@ -320,13 +320,8 @@ async def cmd_ask(message: Message, command: CommandObject, pool: asyncpg.Pool) 
         await message.reply("В базе знаний и обсуждениях ответа пока нет. Задайте вопрос в профильном разделе — "
                             "удачный ответ куратор сохранит в базу.")
         return
-    lines = []
-    for i, s in enumerate(res["sources"][:6], 1):
-        title = html.escape(s["title"][:80])
-        lines.append(f"[{i}] " + (f'<a href="{html.escape(s["link"])}">{title}</a>' if s.get("link") else title))
-    body = html.escape(res["answer"]) if res.get("answer") else "Нашлось по теме:"
-    await message.reply(f"🧠 {body}\n\n<b>Источники</b>\n" + "\n".join(lines),
-                        link_preview_options=LinkPreviewOptions(is_disabled=True))
+    for part in community_brain.ask_messages(res):
+        await message.reply(part, link_preview_options=LinkPreviewOptions(is_disabled=True))
 
 
 @router.message(Command("match"), F.chat.type.in_(_GROUP))
@@ -391,15 +386,13 @@ async def cmd_kb(message: Message, command: CommandObject, pool: asyncpg.Pool) -
     if not q:
         await message.reply("Напишите, что найти: <code>/kb лимиты</code>")
         return
-    arts = [a for a in await soc.kb_list(pool, com["id"], q=q) if a["status"] == "active"][:4]
+    arts = [a for a in await soc.kb_list(pool, com["id"], q=q) if a["status"] == "active"]
     if not arts:
         await message.reply(f"В базе знаний по «{html.escape(q[:60])}» ничего нет. Предложите материал администрации.")
         return
-    parts = []
-    for a in arts:
-        body = a["body"][:350] + ("…" if len(a["body"]) > 350 else "")
-        parts.append(f"🧠 <b>{html.escape(a['title'])}</b>\n{html.escape(body)}")
-    await message.reply("\n\n".join(parts))
+    from services.community_brain import kb_messages
+    for part in kb_messages(arts, q):
+        await message.reply(part)
 
 
 _LISTING_CMDS = {"offer": "offer", "request": "request", "job": "job", "cv": "job",

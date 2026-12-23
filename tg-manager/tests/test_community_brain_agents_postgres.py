@@ -75,6 +75,12 @@ def test_extraction_requires_sources_and_feeds_experts(pool, community, monkeypa
         {"title": "Выдумка без источника", "body": body, "tags": [], "sources": []},
         {"title": "Источник вне выдачи", "body": body, "tags": [], "sources": [99]},
     ], ensure_ascii=False))
+    with pytest.raises(RuntimeError, match="источник|формат"):
+        _run(brain.extract(pool, com))
+    assert _run(pool.fetchval("SELECT COUNT(*) FROM cb_brain_messages WHERE community_id=$1 AND processed_at IS NULL", cid)) == 2
+    _fake_ai(monkeypatch, json.dumps([
+        {"title": "Прогрев аккаунта перед рекламой", "body": body, "tags": ["реклама"], "sources": [1, 2]},
+    ], ensure_ascii=False))
     cands = _run(brain.extract(pool, com))
     assert [c["title"] for c in cands] == ["Прогрев аккаунта перед рекламой"]
     assert len(cands[0]["sources"]) == 2 and cands[0]["contributors"] == [11]
@@ -100,6 +106,37 @@ def test_answer_keeps_only_real_citations(pool, community, monkeypatch):
     assert r["found"] and "[1]" in r["answer"] and "[7]" not in r["answer"]
     assert r["used"] == [1]
     assert _run(brain.answer(pool, com, "квантовая гравитация"))["found"] is False
+
+
+def test_answer_never_cites_the_question_itself(pool, community, monkeypatch):
+    """Учёт активности сохраняет входящее сообщение в обсуждения раньше, чем до
+    него доходит живой ответ. Без исключения вопрос находил сам себя, и бот
+    отвечал эхом: «Задайте … [1]. Источники: 1. Обсуждение: МО»."""
+    from services import community_brain as brain
+    from services import community_builder as cb
+    cid = community["id"]
+    q = "Задайте какой-то вопрос по своему направлению в чате, обсудим лимиты рекламы"
+    _run(brain.capture(pool, cid, thread_id=None, message_id=777, author_tg=11, author_name="МО", text=q))
+    com = _run(cb.get_community(pool, community["owner_id"], cid))
+    assert any(f["type"] == "message" for f in _run(brain.search(pool, com, q))), "без исключения находит себя"
+    assert _run(brain.search(pool, com, q, exclude_message_id=777)) == []
+    calls = _fake_ai(monkeypatch, "Эхо [1].")
+    r = _run(brain.answer(pool, com, q, exclude_message_id=777))
+    assert r["found"] is False and calls == []
+
+
+def test_answer_sees_whole_article_not_preview(pool, community, monkeypatch):
+    """Модель видела только первые 300 знаков статьи — ответ обрывался там же."""
+    from services import community_brain as brain
+    from services import community_builder as cb
+    from services import community_society as soc
+    cid = community["id"]
+    body = "Лимиты рассылки ботом. " + "Подробность про лимиты. " * 40 + "Финальное правило: 30 в секунду."
+    _run(soc.kb_save(pool, cid, {"title": "Лимиты рассылки ботом", "body": body}))
+    com = _run(cb.get_community(pool, community["owner_id"], cid))
+    calls = _fake_ai(monkeypatch, "30 в секунду [1].")
+    _run(brain.answer(pool, com, "какие лимиты рассылки у бота"))
+    assert "Финальное правило: 30 в секунду." in calls[0]
 
 
 def test_agent_proposals_dedup_and_apply_once(pool, community):

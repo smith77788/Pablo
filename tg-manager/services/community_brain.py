@@ -32,6 +32,13 @@ log = logging.getLogger(__name__)
 
 RETENTION_DAYS = 30
 MIN_TEXT = 40
+# Сколько текста источника видит модель и сколько может написать в ответ.
+# Ответ, упёршийся в потолок токенов, обрывается на полуслове — потолок с запасом.
+SOURCE_MAX = 3000
+SOURCES_BUDGET = 12000
+ANSWER_TOKENS = 1500
+# Потолок одного сообщения Telegram — 4096 знаков; берём с запасом под разметку.
+TG_LIMIT = 4000
 _STOP = {"это", "как", "что", "для", "или", "так", "все", "его", "она", "они", "при", "без", "над", "под",
          "есть", "был", "была", "было", "будет", "уже", "еще", "ещё", "когда", "если", "чтобы", "только",
          "the", "and", "for", "with"}
@@ -179,8 +186,20 @@ async def extract(pool: asyncpg.Pool, com: dict[str, Any], *, max_messages: int 
             raw = None
         if not isinstance(raw, list):
             raise RuntimeError("ИИ вернул неверный формат; разбор не сохранён.")
+        # A partially valid response is not proof of processing the batch.
+        # Preserve the pending records rather than silently dropping entries.
+        if len(raw) > 5:
+            raise RuntimeError("ИИ вернул неверный формат; разбор не сохранён.")
+        for item in raw:
+            if (not isinstance(item, dict) or not isinstance(item.get("title"), str)
+                    or not isinstance(item.get("body"), str)
+                    or not isinstance(item.get("sources"), list) or not item["sources"]
+                    or len(item["sources"]) > 12
+                    or any(type(n) is not int or n not in numbered for n in item["sources"])
+                    or ("tags" in item and not isinstance(item["tags"], list))):
+                raise RuntimeError("ИИ не подтвердил источник или формат; разбор не сохранён.")
         candidates = _parse_candidates(text, set(numbered))
-        if raw and not candidates:
+        if len(candidates) != len(raw):
             raise RuntimeError("ИИ не подтвердил источник; разбор не сохранён.")
         mids = [m["id"] for m in numbered.values()]
         newly_saved = []
@@ -239,8 +258,13 @@ def _score(q: list[str], title: str, body: str, tags: list[str], df: Counter, n_
 
 
 async def search(pool: asyncpg.Pool, com: dict[str, Any], q: str, *, limit: int = 8,
-                 include_messages: bool = True) -> list[dict[str, Any]]:
-    """Найденное по базе знаний и сохранённым обсуждениям, лучшее сверху."""
+                 include_messages: bool = True,
+                 exclude_message_id: Optional[int] = None) -> list[dict[str, Any]]:
+    """Найденное по базе знаний и сохранённым обсуждениям, лучшее сверху.
+
+    `exclude_message_id` — сообщение, на которое сейчас отвечаем: учёт активности
+    сохраняет его в обсуждения раньше, чем до него доходит ответ, и без
+    исключения вопрос находил бы сам себя и цитировался как источник."""
     cid = com["id"]
     qs = stems(q)
     if not qs:
@@ -253,8 +277,10 @@ async def search(pool: asyncpg.Pool, com: dict[str, Any], q: str, *, limit: int 
            LIMIT 300""", cid, like)]
     msgs = [dict(r) for r in await pool.fetch(
         """SELECT id, tg_thread_id, tg_message_id, author_name, text, created_at FROM cb_brain_messages
-           WHERE community_id=$1 AND lower(text) LIKE ANY($2::text[]) ORDER BY created_at DESC LIMIT 300""",
-        cid, like)] if include_messages else []
+           WHERE community_id=$1 AND lower(text) LIKE ANY($2::text[])
+             AND ($3::bigint IS NULL OR tg_message_id <> $3::bigint)
+           ORDER BY created_at DESC LIMIT 300""",
+        cid, like, exclude_message_id)] if include_messages else []
     docs = [(a["title"], a["body"], list(a["tags"] or [])) for a in arts] + [("", m["text"], []) for m in msgs]
     df: Counter = Counter()
     for t, b, tags in docs:
@@ -279,12 +305,13 @@ async def search(pool: asyncpg.Pool, com: dict[str, Any], q: str, *, limit: int 
                         link = candidate
                         break
             out.append({"type": "kb", "id": a["id"], "title": a["title"], "snippet": a["body"][:300],
+                        "body": a["body"][:SOURCE_MAX],
                         "score": round(sc * 1.3, 2), "link": link})
     for m in msgs:
         sc = _score(qs, "", m["text"], [], df, n)
         if sc > 0:
             out.append({"type": "message", "id": m["id"], "title": f"Обсуждение: {m['author_name'] or 'участник'}",
-                        "snippet": m["text"][:300], "score": round(sc, 2),
+                        "snippet": m["text"][:300], "body": m["text"][:SOURCE_MAX], "score": round(sc, 2),
                         "link": message_link(com["tg_chat_id"], m["tg_thread_id"], m["tg_message_id"])})
     out.sort(key=lambda x: -x["score"])
     return out[: max(1, min(int(limit), 30))]
@@ -302,28 +329,134 @@ _ANSWER = """Ответь на вопрос участника ТОЛЬКО по
 >>>"""
 
 
+def _sources_block(found: list[dict[str, Any]], budget: int = SOURCES_BUDGET) -> str:
+    """Источники для модели: каждому — равная доля бюджета и полный текст,
+    сколько в неё влезает. Раньше модель видела только первые 300 знаков
+    статьи, и ответ обрывался там же, где превью."""
+    per = max(400, budget // max(1, len(found)))
+    out = []
+    for i, f in enumerate(found):
+        text = (f.get("body") or f.get("snippet") or "")
+        if len(text) > per:
+            text = text[:per].rsplit(" ", 1)[0] + " …"
+        out.append(f"[{i + 1}] {f['title']}\n{text}")
+    return "\n\n".join(out)
+
+
 async def answer(pool: asyncpg.Pool, com: dict[str, Any], question: str, *,
-                 task: Optional[str] = None, min_score: float = 0.0) -> dict[str, Any]:
+                 task: Optional[str] = None, min_score: float = 0.0,
+                 exclude_message_id: Optional[int] = None) -> dict[str, Any]:
     """Ответ со ссылками на источники. Без источников — честное «нет в базе».
 
     `min_score` отсекает слабые совпадения (для живого агента в чате: лучше
     промолчать, чем ответить по касательному материалу). `task` выбирает
     маршрут модели — у живого ответа клиенту это TASK_CUSTOMER."""
     from services import ai_gateway
-    found = [f for f in await search(pool, com, question, limit=6, include_messages=False) if f["score"] >= min_score]
+    found = [f for f in await search(pool, com, question, limit=6, include_messages=False,
+                                     exclude_message_id=exclude_message_id) if f["score"] >= min_score]
     if not found:
         return {"answer": "", "sources": [], "found": False}
-    src = "\n\n".join(f"[{i + 1}] {f['title']}\n{f['snippet']}" for i, f in enumerate(found))
-    text = await ai_gateway.complete(_ANSWER.format(q=question[:500], src=src[:9000]),
+    text = await ai_gateway.complete(_ANSWER.format(q=question[:500], src=_sources_block(found)),
                                      system="Ты — справочная сообщества. Отвечаешь только по источникам.",
                                      task=task or ai_gateway.TASK_ASSISTANT, owner_id=com["owner_id"],
-                                     max_tokens=700, temperature=0.1, timeout=45)
+                                     max_tokens=ANSWER_TOKENS, temperature=0.1, timeout=60)
     if not text:
         return {"answer": "", "sources": found, "found": True, "ai": False}
     # Номера источников — только из выданных: лишние ссылки вырезаются.
     text = re.sub(r"\[(\d+)\]", lambda m: m.group(0) if 1 <= int(m.group(1)) <= len(found) else "", text)
     used = sorted({int(x) for x in re.findall(r"\[(\d+)\]", text)})
     return {"answer": text.strip(), "sources": found, "used": used, "found": True, "ai": True}
+
+
+# ── Отправка длинного текста ─────────────────────────────────────────────────
+
+def _cut_points(text: str, limit: int) -> int:
+    """Где резать слишком длинный кусок: по абзацу, строке, концу фразы,
+    пробелу — что найдётся ближе к пределу. Слово пополам — только если в нём
+    больше limit знаков."""
+    window = text[:limit]
+    for sep in ("\n\n", "\n", ". ", "! ", "? ", "; ", ", ", " "):
+        i = window.rfind(sep)
+        if i >= limit // 3:
+            return i + len(sep)
+    return limit
+
+
+def split_plain(text: str, limit: int) -> list[str]:
+    """Режет обычный (не HTML) текст на куски, каждый не длиннее limit
+    ПОСЛЕ html-экранирования, ничего не теряя."""
+    import html as _html
+    text = (text or "").strip()
+    out: list[str] = []
+    while text:
+        if len(_html.escape(text)) <= limit:
+            out.append(text)
+            break
+        n = limit
+        # Экранирование удлиняет текст (&amp; и т. п.) — подбираем кусок, который влезет.
+        while n > 1 and len(_html.escape(text[:_cut_points(text, n)])) > limit:
+            n = int(n * 0.8)
+        cut = _cut_points(text, n)
+        out.append(text[:cut].rstrip())
+        text = text[cut:].lstrip()
+    return [p for p in out if p]
+
+
+def pack_messages(blocks: list[str], limit: int = TG_LIMIT, sep: str = "\n\n") -> list[str]:
+    """Складывает готовые HTML-блоки в сообщения не длиннее limit. Блок длиннее
+    лимита идёт отдельным сообщением как есть — резать HTML вслепую нельзя,
+    поэтому длинные блоки режет вызывающий через split_plain до экранирования."""
+    out: list[str] = []
+    cur = ""
+    for b in blocks:
+        if not b:
+            continue
+        if cur and len(cur) + len(sep) + len(b) > limit:
+            out.append(cur)
+            cur = b
+        else:
+            cur = cur + sep + b if cur else b
+    if cur:
+        out.append(cur)
+    return out
+
+
+def kb_messages(articles: list[dict[str, Any]], q: str, *, show: int = 3,
+                limit: int = TG_LIMIT) -> list[str]:
+    """Ответ на /kb: найденные статьи ЦЕЛИКОМ, разложенные по сообщениям.
+    Статья длиннее одного сообщения продолжается в следующем с пометкой
+    «(продолжение)». Остальные найденные — списком заголовков."""
+    import html as _html
+    blocks: list[str] = []
+    for a in articles[:show]:
+        head = f"🧠 <b>{_html.escape(a['title'])}</b>"
+        pieces = split_plain(a.get("body") or "", limit - len(head) - 40)
+        if not pieces:
+            blocks.append(head)
+            continue
+        blocks.append(head + "\n" + _html.escape(pieces[0]))
+        for p in pieces[1:]:
+            blocks.append(f"🧠 <b>{_html.escape(a['title'][:80])}</b> <i>(продолжение)</i>\n" + _html.escape(p))
+    rest = articles[show:]
+    if rest:
+        names = "\n".join("• " + _html.escape(a["title"][:100]) for a in rest[:10])
+        blocks.append(f"<i>Ещё по «{_html.escape(q[:60])}»:</i>\n{names}\n"
+                      "Уточните запрос, чтобы открыть нужную статью.")
+    return pack_messages(blocks, limit)
+
+
+def ask_messages(res: dict[str, Any], limit: int = TG_LIMIT) -> list[str]:
+    """Ответ на /ask: текст модели целиком (длинный — несколькими сообщениями)
+    и пронумерованные источники последним блоком."""
+    import html as _html
+    lines = []
+    for i, s in enumerate(res["sources"][:6], 1):
+        title = _html.escape(s["title"][:80])
+        lines.append(f"[{i}] " + (f'<a href="{_html.escape(s["link"])}">{title}</a>' if s.get("link") else title))
+    pieces = split_plain(res["answer"], limit - 20) if res.get("answer") else ["Нашлось по теме:"]
+    blocks = [("🧠 " if i == 0 else "") + _html.escape(p) for i, p in enumerate(pieces)]
+    blocks.append("<b>Источники</b>\n" + "\n".join(lines))
+    return pack_messages(blocks, limit)
 
 
 # ── Качество базы ────────────────────────────────────────────────────────────
