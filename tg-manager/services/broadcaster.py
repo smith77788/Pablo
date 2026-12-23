@@ -35,7 +35,6 @@ from services import content_safety
 from services.cache import TTLCache
 from services.logger import log_exc_swallow
 from services.security import (
-    check_sql_suspicious,
     escape_html,
     validate_string,
     validate_bot_token,
@@ -303,13 +302,6 @@ async def run(
         logger.warning("Broadcast %d: empty text, aborting", broadcast_id)
         try:
             await _update_progress(0, 0, "failed")
-        except Exception:
-            pass
-        return
-    if check_sql_suspicious(text):
-        logger.warning("Broadcast %d: suspicious text detected, aborting", broadcast_id)
-        try:
-            await _update_progress(0, 0, "blocked")
         except Exception:
             pass
         return
@@ -1163,8 +1155,6 @@ async def mass_broadcast_with_scheduling(
         # (`mini_app_broadcast`: `_err(result.get("error"), 400)`), а
         # владелец читает по-русски.
         return {"ok": False, "error": "Текст сообщения пустой"}
-    if check_sql_suspicious(text):
-        return {"ok": False, "error": "Недопустимые символы в тексте сообщения"}
 
     bot_row = await pool.fetchrow(
         "SELECT bot_id, token, username FROM managed_bots "
@@ -1197,9 +1187,6 @@ async def mass_broadcast_with_scheduling(
         except Exception:
             continue
         if bt and bu.lower().startswith(("http://", "https://")):
-            if check_sql_suspicious(bu):
-                logger.warning("mass_broadcast: suspicious button URL blocked")
-                continue
             buttons.append({"text": escape_html(bt), "url": bu})
 
     schedule_minutes = max(0, min(int(schedule.get("schedule_minutes") or 0), 60 * 24 * 30))
@@ -1467,8 +1454,6 @@ async def ab_test_broadcast(
     for idx, (v, chunk) in enumerate(zip(variants, chunks)):
         text = (v.get("text") or "").strip()
         if not text or not chunk:
-            continue
-        if check_sql_suspicious(text):
             continue
         text = validate_string(text, max_len=4096) or ""
         if not text:

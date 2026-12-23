@@ -33,7 +33,7 @@ def setup_routes(app: web.Application, pool) -> None:
     )
     from services import account_status as _acc_status
     from services.security import (
-        check_sql_suspicious, validate_integer, validate_string,
+        validate_integer, validate_string,
     )
 
     # Сколько аккаунтов максимум греют один чат: выше этого числа разогрев
@@ -604,8 +604,6 @@ def setup_routes(app: web.Application, pool) -> None:
         chat_ref = validate_string(body.get("chat_ref"), max_len=256)
         if not chat_ref:
             return _err("Укажите чат (@username, ссылка или ID)", 400)
-        if check_sql_suspicious(chat_ref):
-            return _err("Недопустимые символы в ссылке на чат", 400)
         ids = [int(x) for x in (body.get("account_ids") or []) if str(x).isdigit()]
         acc_ids = await _alive_accounts(uid, ids or None)
         if not acc_ids:

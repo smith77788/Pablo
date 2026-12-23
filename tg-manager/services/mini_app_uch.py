@@ -51,7 +51,7 @@ def setup_routes(app: web.Application, pool) -> None:
         bad_body_response, int_field,
     )
     from services.security import (
-        check_sql_suspicious, validate_integer, validate_string,
+        validate_integer, validate_string,
     )
 
     # Предел одной медиа-загрузки. Был записан числом в двух ручках, и в них
@@ -313,8 +313,6 @@ def setup_routes(app: web.Application, pool) -> None:
         text = validate_string(body.get("text"), max_len=4096)
         if not text:
             return _err("Введите текст сообщения", 400)
-        if check_sql_suspicious(text):
-            return _err("Недопустимые символы в тексте", 400)
         acc_ids = await _alive_accounts(
             uid, [int(x) for x in (body.get("account_ids") or []) if str(x).isdigit()])
         if not acc_ids:
@@ -675,9 +673,6 @@ def setup_routes(app: web.Application, pool) -> None:
         text = validate_string(body.get("text"), max_len=4096)
         if not variants and not text:
             return _err("Введите текст сообщения", 400)
-        for _t in (variants or [text]):
-            if check_sql_suspicious(_t):
-                return _err("Недопустимые символы в тексте", 400)
         acc_ids = await _alive_accounts(
             uid, [int(x) for x in (body.get("account_ids") or []) if str(x).isdigit()])
         if not acc_ids:

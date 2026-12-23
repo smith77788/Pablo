@@ -107,7 +107,7 @@ def setup_routes(app: web.Application, pool) -> None:
         channel_manage_confirmed, channel_manage_worker_op, managed_channel_role,
     )
     from services.security import (
-        check_sql_suspicious, selection_ids, tg_id, validate_integer, validate_string,
+        selection_ids, tg_id, validate_integer, validate_string,
     )
 
     # Режимы задержки массового вступления. Единственный потребитель —
@@ -283,8 +283,6 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Нужен текст")
         if _postbot.has_explicit_intent(text) and not _postbot.parse_reference(text):
             return _err("Неверный формат: укажите @PostBot и один код публикации", 400)
-        if check_sql_suspicious(text):
-            return _err("Недопустимые символы в тексте поста")
         if len(text) > 4096:
             return _err("Сообщение длиннее 4096 символов")
         ch = await _safe_fetchrow(pool,
@@ -1812,8 +1810,6 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Введите текст поста", 400)
         if _postbot.has_explicit_intent(text) and not _postbot.parse_reference(text):
             return _err("Неверный формат: укажите @PostBot и один код публикации", 400)
-        if check_sql_suspicious(text):
-            return _err("Недопустимые символы в тексте", 400)
 
         # Ключа нет — все каналы аккаунта; пустой или битый список — отказ.
         wanted, _sel_err = selection_ids(data, "channel_ids", what="канал")

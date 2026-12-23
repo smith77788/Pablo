@@ -39,7 +39,7 @@ def setup_routes(app: web.Application, pool) -> None:
         _page_meta, _safe_count, _safe_fetch, _safe_fetchrow, log,
     )
     from services.security import (
-        check_sql_suspicious, validate_integer, validate_string,
+        validate_integer, validate_string,
     )
 
     _EXP_STATUSES = ("draft", "active", "paused", "completed")
@@ -112,8 +112,6 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Укажите нишу", 400)
         if not promo_text and not cfg["dry_run"]:
             return _err("Укажите рекламный текст", 400)
-        if promo_text and check_sql_suspicious(promo_text):
-            return _err("Недопустимые символы в тексте промо")
         from services import content_safety
 
         _v = await content_safety.enforce(

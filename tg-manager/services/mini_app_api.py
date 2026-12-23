@@ -91,7 +91,6 @@ from services.security import (
     selection_ids,
     tg_id,
     sanitize_search_query,
-    check_sql_suspicious,
     escape_html,
     escape_json_value,
     security_middleware,
@@ -5360,8 +5359,6 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         value = validate_string(data.get("value"), max_len=512)
         if not value:
             return _err("Введите новое значение", 400)
-        if check_sql_suspicious(value):
-            return _err("Недопустимые символы в значении", 400)
 
         if kind == "channels":
             if len(value) > 128:
@@ -5617,8 +5614,6 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         text = validate_string(data.get("text"), max_len=4096)
         if not text:
             return _err("Введите текст сообщения", 400)
-        if check_sql_suspicious(text):
-            return _err("Недопустимые символы в тексте", 400)
         # Минимум 1с (не 0): «максимально быстро», но база остаётся ненулевой —
         # губернатор флота стретчит её МУЛЬТИПЛИКАТИВНО (base × mult), и при 0 он
         # уже ничего не затормозит. FloodWait/карантин тормозят независимо.
@@ -5848,8 +5843,6 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         text = validate_string(data.get("text"), max_len=4096)
         if not text:
             return _err("Введите текст объявления", 400)
-        if check_sql_suspicious(text):
-            return _err("Недопустимые символы в тексте", 400)
 
         acc = await _safe_fetchrow(
             pool,
@@ -7511,11 +7504,10 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             _wt = validate_string(body.get("welcome_message"), max_len=2048)
             from services import ab_engine as _ab
             _wvars = _ab.clean_variants(body.get("welcome_variants"))
-            _wvars = [v for v in _wvars if not check_sql_suspicious(v)]
             if _wvars and len(_wvars) >= 2:
                 params["welcome"] = {"variants": _wvars,
                                      "delay": _clamp(body.get("welcome_delay"), 5, 600, 45)}
-            elif _wt and not check_sql_suspicious(_wt):
+            elif _wt:
                 params["welcome"] = {"text": _wt,
                                      "delay": _clamp(body.get("welcome_delay"), 5, 600, 45)}
             # operation_bus.submit() — не сырой INSERT: раньше здесь молча
@@ -9661,8 +9653,6 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         from services import postbot as _postbot
         if _postbot.has_explicit_intent(text) and not _postbot.parse_reference(text):
             return _err("Неверный формат: укажите @PostBot и один код публикации", 400)
-        if check_sql_suspicious(text):
-            return _err("Недопустимые символы в тексте")
         if delay not in (5, 30, 60, -1):
             delay = 30
         # Count target channels
