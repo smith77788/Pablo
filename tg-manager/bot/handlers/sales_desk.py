@@ -102,7 +102,6 @@ async def cb_order_status(call: CallbackQuery, callback_data: SalesOrderCb,
             rows = ([r for i, r in enumerate(kb.inline_keyboard)
                      if i == 0 or any((b.callback_data or "").startswith("sord:inv") for b in r)]
                     if kb else [])
-            from aiogram.types import InlineKeyboardMarkup
             await call.message.edit_reply_markup(
                 reply_markup=InlineKeyboardMarkup(inline_keyboard=rows) if rows else None)
         except Exception:
@@ -151,19 +150,19 @@ async def topic_message_to_customer(message: Message, pool: asyncpg.Pool,
                                              message.message_thread_id)
     if targets is None:
         raise SkipHandler()
+    # Не шаг ввода, а сообщение в теме: каждая ветка отвечает и заканчивает ход.
     if not targets:
         await message.answer(
             f"Сейчас нет клиентов, переданных вам за последние {sales_desk.TOPIC_WINDOW_HOURS} ч, "
             "поэтому сообщение никуда не ушло. Ответьте на карточку нужного клиента.")
-        return
-    if len(targets) == 1:
+    elif len(targets) == 1:
         t = targets[0]
         await _send(message, pool, http, message.from_user.id, int(t["bot_id"]),
                     int(t["customer_chat_id"]), message.text)
-        return
-    await state.set_state(SalesReplyFSM.pick)
-    await state.update_data(sr_text=message.text)
-    await message.answer("Кому отправить это сообщение?", reply_markup=_pick_markup(targets))
+    else:
+        await state.set_state(SalesReplyFSM.pick)
+        await state.update_data(sr_text=message.text)
+        await message.answer("Кому отправить это сообщение?", reply_markup=_pick_markup(targets))
 
 
 @router.callback_query(SalesDeskCb.filter(F.action == "to"))
