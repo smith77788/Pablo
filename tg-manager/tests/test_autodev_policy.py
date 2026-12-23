@@ -1,0 +1,166 @@
+"""Рамки автономного разработчика (services/autodev_policy.py).
+
+Агент сам пишет код, поэтому всё, что его держит, проверяется здесь: куда он
+может писать, какой правке верить и сколько он может тратить.
+"""
+from __future__ import annotations
+
+import pytest
+from services import autodev_policy as policy
+
+SVC = "tg-manager/services/demo.py"
+TEST = "tg-manager/tests/test_demo.py"
+
+
+@pytest.mark.parametrize("path", [
+    SVC, "tg-manager/bot/handlers/x.py", "tg-manager/mini_app/screens/a.js", TEST,
+])
+def test_product_code_is_writable(path):
+    assert policy.path_allowed(path) == (True, "")
+
+
+@pytest.mark.parametrize("path", [
+    ".github/workflows/check.yml",
+    "scripts/check.sh",
+    ".claude/settings.json",
+    "tg-manager/.githooks/pre-push",
+    "tg-manager/deploy/scripts/code_quality_gate.py",
+    "tg-manager/main.py",
+    "tg-manager/config.py",
+    "tg-manager/requirements.txt",
+    "tg-manager/CLAUDE.md",
+    "tg-manager/services/autodev.py",
+    "tg-manager/services/autodev_policy.py",
+    "tg-manager/services/autodev_github.py",
+    "tg-manager/tests/test_autodev_policy.py",
+    "tg-manager/tests/test_no_new_mutable_globals.py",
+    "tg-manager/tests/test_every_screen_x.py",
+    "tg-manager/tests/conftest.py",
+    "tg-manager/services/token_vault.py",
+    "tg-manager/services/ai_keys.py",
+    "tg-manager/database/schema_v300.sql",
+    "tg-manager/services/x.session",
+    "tg-manager/services/../config.py",
+    "/etc/passwd",
+    "",
+])
+def test_guardrails_ci_and_itself_are_not_writable(path):
+    ok, why = policy.path_allowed(path)
+    assert not ok and why
+
+
+def _ok_test_create():
+    return {"path": TEST, "action": "create", "content": "def test_x():\n    assert True\n"}
+
+
+def test_replace_with_test_is_accepted():
+    orig = {SVC: "def f():\n    return 1\n", TEST: None}
+    res = policy.apply_edits([
+        {"path": SVC, "action": "replace", "search": "return 1", "replace": "return 2"},
+        _ok_test_create(),
+    ], orig)
+    assert res.ok, res.errors
+    assert res.files[SVC] == "def f():\n    return 2\n"
+    assert TEST in res.files
+
+
+def test_change_without_test_is_rejected():
+    res = policy.apply_edits(
+        [{"path": SVC, "action": "replace", "search": "return 1", "replace": "return 2"}],
+        {SVC: "def f():\n    return 1\n"})
+    assert not res.ok
+    assert any("нет теста" in e for e in res.errors)
+
+
+@pytest.mark.parametrize("source,search", [("x = 1\n", "y = 1"), ("x = 1\nx = 1\n", "x = 1")])
+def test_search_must_match_exactly_once(source, search):
+    res = policy.apply_edits([
+        {"path": SVC, "action": "replace", "search": search, "replace": "x = 2"},
+        _ok_test_create(),
+    ], {SVC: source, TEST: None})
+    assert not res.ok
+    assert any("ровно 1" in e for e in res.errors)
+
+
+def test_new_text_cannot_read_env_or_spawn_processes():
+    for bad in ("import os\nTOKEN = os.getenv('X')\n", "import subprocess\n"):
+        res = policy.apply_edits([
+            {"path": SVC, "action": "replace", "search": "x = 1\n", "replace": bad},
+            _ok_test_create()], {SVC: "x = 1\n", TEST: None})
+        assert not res.ok, bad
+
+
+def test_old_code_with_getenv_does_not_block_unrelated_edit():
+    orig = {SVC: "import os\nA = os.getenv('A')\nx = 1\n", TEST: None}
+    res = policy.apply_edits([
+        {"path": SVC, "action": "replace", "search": "x = 1", "replace": "x = 2"},
+        _ok_test_create()], orig)
+    assert res.ok, res.errors
+
+
+def test_syntax_error_is_rejected():
+    res = policy.apply_edits([
+        {"path": SVC, "action": "replace", "search": "x = 1", "replace": "x = ("},
+        _ok_test_create()], {SVC: "x = 1\n", TEST: None})
+    assert any("не компилируется" in e for e in res.errors)
+
+
+def test_secret_in_new_text_is_rejected():
+    res = policy.apply_edits([
+        {"path": SVC, "action": "replace", "search": "x = 1",
+         "replace": "x = 'ghp_" + "a" * 30 + "'"},
+        _ok_test_create()], {SVC: "x = 1\n", TEST: None})
+    assert any("секрет" in e for e in res.errors)
+
+
+def test_huge_change_is_rejected():
+    big = "\n".join(f"v{i} = {i}" for i in range(policy.MAX_CHANGED_LINES + 10)) + "\n"
+    res = policy.apply_edits([
+        {"path": SVC, "action": "replace", "search": "x = 1\n", "replace": big},
+        _ok_test_create()], {SVC: "x = 1\n", TEST: None})
+    assert any("слишком большая" in e for e in res.errors)
+
+
+def test_protected_file_in_edits_is_rejected():
+    res = policy.apply_edits([
+        {"path": ".github/workflows/check.yml", "action": "replace", "search": "a", "replace": "b"},
+        _ok_test_create()], {".github/workflows/check.yml": "a", TEST: None})
+    assert not res.ok
+
+
+def test_budget_caps_runs_and_tokens():
+    b = policy.Budget(runs_per_day=2, tokens_per_day=1000)
+    state: dict = {}
+    assert policy.can_run(state, "2026-12-23", b)[0]
+    state = policy.note_spend(state, "2026-12-23", runs=2)
+    assert not policy.can_run(state, "2026-12-23", b)[0]
+    assert policy.can_run(state, "2026-12-24", b)[0]
+    state = policy.note_spend(state, "2026-12-24", tokens=1000)
+    assert not policy.can_run(state, "2026-12-24", b)[0]
+
+
+def test_spend_history_is_bounded():
+    state: dict = {}
+    for d in range(1, 30):
+        state = policy.note_spend(state, f"2026-11-{d:02d}", runs=1)
+    assert len(state["days"]) == 14
+
+
+def test_bad_budget_values_fall_back_to_defaults():
+    b = policy.budget_from({"runs_per_day": "много", "max_open_prs": "99"})
+    assert b.runs_per_day == policy.Budget().runs_per_day
+    assert b.max_open_prs == 10
+
+
+def test_extract_json_and_slug():
+    assert policy.extract_json('текст ```json\n{"a": 1}\n``` хвост') == {"a": 1}
+    assert policy.extract_json("не json") is None
+    assert policy.slugify("Починить паузу операций!") == "pochinit-pauzu-operacii"
+
+
+def test_github_client_refuses_to_write_outside_own_branches():
+    from services.autodev_github import GitHubError, _own_branch
+    assert _own_branch("autodev/x") == "autodev/x"
+    for bad in ("claude/telegram-bot-services-xfAh6", "main", "autodev/../main", "autodev/"):
+        with pytest.raises(GitHubError):
+            _own_branch(bad)
