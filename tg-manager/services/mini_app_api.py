@@ -2675,8 +2675,7 @@ async def _warmup_bulk_core(
     """
     from services.account_warmer import create_warmup_plans_bulk
 
-    # Потолок пакета — 500 планов за нажатие; сколько осталось без плана,
-    # функция отдаёт в `left`, и экран это показывает.
+    # Пакетами по _WARMUP_BULK_LIMIT, пока подходящие не кончатся.
     return await create_warmup_plans_bulk(
         pool, uid, plan_type=plan_type, profile_type=profile_type, niche=niche,
         limit=_WARMUP_BULK_LIMIT)

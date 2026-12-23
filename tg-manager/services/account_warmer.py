@@ -943,6 +943,12 @@ async def count_warmup_candidates(pool: asyncpg.Pool, owner_id: int) -> int:
     return int(n or 0)
 
 
+# Сколько пакетов по `limit` планов заводится за одно нажатие (40 × 500 =
+# 20 000 аккаунтов). Потолок только от бесконечного цикла: каждый пакет — одна
+# транзакция в базе, действий в Telegram здесь нет.
+_BULK_MAX_BATCHES = 40
+
+
 async def create_warmup_plans_bulk(
     pool: asyncpg.Pool,
     owner_id: int,
@@ -951,7 +957,35 @@ async def create_warmup_plans_bulk(
     niche: str = "general",
     limit: int = 500,
 ) -> dict:
-    """Планы для ВСЕХ подходящих аккаунтов владельца разом.
+    """Планы для ВСЕХ подходящих аккаунтов владельца — пакетами по `limit`,
+    пока подходящие не кончатся.
+
+    Раньше за нажатие заводился один пакет, и экран просил «нажмите ещё раз»
+    на каждые следующие 500 аккаунтов. Создание плана — запись в базе, а не
+    действие в Telegram, так что делить работу на нажатия незачем: сам прогрев
+    идёт потом в своём темпе (run_warmup_loop).
+    """
+    total = 0
+    res: dict = {}
+    for _ in range(_BULK_MAX_BATCHES):
+        res = await _create_warmup_plans_batch(
+            pool, owner_id, plan_type=plan_type, profile_type=profile_type,
+            niche=niche, limit=limit)
+        total += int(res.get("started") or 0)
+        if not res.get("left") or not res.get("started"):
+            break
+    return {**res, "started": total}
+
+
+async def _create_warmup_plans_batch(
+    pool: asyncpg.Pool,
+    owner_id: int,
+    plan_type: str = "standard",
+    profile_type: str = "mixed",
+    niche: str = "general",
+    limit: int = 500,
+) -> dict:
+    """Один пакет планов для подходящих аккаунтов владельца.
 
     Подходящий — включён, с сессией, не мёртвый и не в спам-блоке
     (`sql_not_dead`) и ЕЩЁ БЕЗ активного плана. Последнее — главное: кнопка
@@ -964,8 +998,8 @@ async def create_warmup_plans_bulk(
     PermissionError (нет подписки / Ban Weather) до любой записи.
 
     За раз заводится не больше `limit` планов. Если подходящих больше, в ответе
-    `left` — сколько осталось без плана: экран говорит, что нажать ещё раз, а не
-    молча обрезает пакет.
+    `left` — сколько осталось без плана; следующий пакет заводит
+    create_warmup_plans_bulk сам.
     """
     from services import operation_bus
 

@@ -133,3 +133,30 @@ def test_pause_hints_no_longer_ask_for_a_manual_resume():
     for reason in ("flood", "restricted"):
         hint = ws.build_pause_alert("a", reason, 1, 14)
         assert "вручную" not in hint and "продолжится сам" in hint
+
+
+def test_warm_all_takes_every_account_not_one_batch(pool, monkeypatch):
+    """«Прогреть все» заводит планы всем подходящим, пакет за пакетом.
+
+    Раньше за нажатие заводились 500 планов, и экран просил нажать ещё раз.
+    """
+    from services import account_warmer as aw
+    from services import operation_bus
+
+    async def _no_gates(*a, **k):
+        return None
+    monkeypatch.setattr(operation_bus, "enforce_gates", _no_gates)
+
+    async def _go():
+        await _clean(pool)
+        for i in range(5):
+            await pool.execute(
+                "INSERT INTO tg_accounts(owner_id, phone, session_str, is_active, acc_status)"
+                " VALUES($1, $2, 's', TRUE, 'active')", OWNER, f"+7996{i:07d}")
+        res = await aw.create_warmup_plans_bulk(pool, OWNER, limit=2)
+        n = await pool.fetchval(
+            "SELECT count(*) FROM account_warmup_plans WHERE owner_id=$1 AND status='active'",
+            OWNER)
+        return res, n
+    res, n = _run(_go())
+    assert n == 5 and res["started"] == 5 and not res.get("left"), res
