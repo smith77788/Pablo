@@ -61,6 +61,13 @@ async def test_farm_idle_marker_comes_from_exact_owned_receipt(migrated_local_ds
             "INSERT INTO operation_log(op_id,step_num,target,status,message) "
             "VALUES($1,1,'synthetic','error','test')", normal[-2],
         )
+        # A run that did its work cleanly folds too; the receipt above stays
+        # reserved for runs that did nothing at all.
+        busy = await add(result={**zero, "ok": 3, "posts": 2, "views": 1}, count=3)
+        await pool.execute(
+            "INSERT INTO operation_log(op_id,step_num,target,status,message) "
+            "VALUES($1,1,'synthetic','ok','test')", busy,
+        )
         app = web.Application()
         mini_app_operations.setup_routes(app, pool)
         async with TestClient(TestServer(app)) as client:
@@ -70,10 +77,16 @@ async def test_farm_idle_marker_comes_from_exact_owned_receipt(migrated_local_ds
             assert resp.status == 200
             data = await resp.json()
             rows = {row["id"]: row for row in data["operations"]}
-            assert foreign not in rows and data["total"] == len(normal) + 2
+            assert foreign not in rows and data["total"] == len(normal) + 3
             assert rows[quiet]["farm_no_action_receipt"] is True
             assert rows[quiet_zero]["farm_no_action_receipt"] is True
-            assert all(rows[i]["farm_no_action_receipt"] is False for i in normal)
+            assert all(rows[i]["farm_no_action_receipt"] is False for i in normal + [busy])
+            # The owner's screenshot: a screen of «Ферма: отлёжка — Завершена».
+            # Clean scheduled runs fold whether or not they did anything; any
+            # failure, loss, blocker, notice or unprovable journal keeps the row apart.
+            clean = {normal[4], normal[6], normal[14]}
+            assert all(rows[i]["farm_quiet_run"] is True for i in [quiet, quiet_zero, busy, *clean])
+            assert all(rows[i]["farm_quiet_run"] is False for i in normal if i not in clean)
             assert all("result" not in r and "params" not in r for r in rows.values())
 
 
@@ -108,6 +121,7 @@ async def test_farm_idle_marker_fails_closed_on_missing_schema(
             assert data["total"] == 1
             assert data["operations"][0]["id"] == quiet
             assert data["operations"][0]["farm_no_action_receipt"] is False
+            assert data["operations"][0]["farm_quiet_run"] is False
     finally:
         await conn.close()
 
@@ -119,11 +133,11 @@ const assert=require('node:assert/strict');
 let h='', OPS_SEL_MODE=false;
 const OPS_SEARCH_UNVERIFIED=false, OPS_SEL=new Set(), opRu=String;
 const OPS_ROWS=[
- {id:1,op_type:'farm_tend',label:'One',status:'done',farm_no_action_receipt:true},
- {id:2,op_type:'farm_tend',label:'Manual',status:'done',farm_no_action_receipt:false},
- {id:3,op_type:'farm_tend',label:'Two',status:'done',farm_no_action_receipt:true},
+ {id:1,op_type:'farm_tend',label:'One',status:'done',farm_quiet_run:true},
+ {id:2,op_type:'farm_tend',label:'Manual',status:'done',farm_quiet_run:false},
+ {id:3,op_type:'farm_tend',label:'Two',status:'done',farm_quiet_run:true},
  {id:4,op_type:'farm_tend',label:'Unknown',status:'done'},
- {id:5,op_type:'farm_tend',label:'Fault',status:'failed',farm_no_action_receipt:true},
+ {id:5,op_type:'farm_tend',label:'Fault',status:'failed',farm_quiet_run:true},
 ];
 let open=false;
 const document={querySelector:()=>open?{}:null};
