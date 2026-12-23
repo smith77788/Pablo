@@ -449,6 +449,16 @@ OP_REGISTRY: dict[str, dict] = {
         "icon": "🌱",
         "timeout_sec": 6 * 3600,
     },
+    # Сетка контента (S1, services/content_mesh_turn.py): созревшие доставки
+    # одной сетки; ставит цикл сетки, повтора нет — недоставленное уйдёт в
+    # следующей операции.
+    "content_mesh": {
+        "description": "Сетка контента: доставки",
+        "min_plan": "free",
+        "max_retries": 0,
+        "icon": "🕸",
+        "timeout_sec": 2 * 3600,
+    },
     # Прогрев в чатах (S1, services/chat_warmup_turn.py): один ход сессии.
     # Ставит диспетчер прогрева; повтора нет — следующий ход поставит он же.
     "chat_warmup": {

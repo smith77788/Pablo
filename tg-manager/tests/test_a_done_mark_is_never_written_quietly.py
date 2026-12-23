@@ -267,6 +267,11 @@ _OWN_JOURNAL = {
     # op_worker._journal_write; повтора у дня нет (max_retries 0).
     os.path.join("services", "activity_turn.py"):
         "строка на действие, громкий писатель; повтора у дня нет",
+    # Доставки сетки контента (S1): строка на доставку, громко через
+    # op_worker._journal_write; дверь от второй публикации — статус в
+    # mesh_queue, повтора у операции нет.
+    os.path.join("services", "content_mesh_turn.py"):
+        "строка на доставку, громкий писатель; дверь — mesh_queue",
 }
 
 

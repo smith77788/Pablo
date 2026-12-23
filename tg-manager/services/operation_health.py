@@ -147,9 +147,10 @@ def background(rows) -> list[dict]:
 
     Прогрев в чатах, переведённый в очередь (S1), считается как обычные
     операции — здесь его нет, иначе ходы посчитались бы дважды."""
-    from services import activity_engine, chat_warmup
+    from services import activity_engine, chat_warmup, content_mesh
     queued = ({"chat_warmup"} if chat_warmup.via_queue() else set()) | (
-        {"activity"} if activity_engine.via_queue() else set())
+        {"activity"} if activity_engine.via_queue() else set()) | (
+        {"content_mesh"} if content_mesh.via_queue() else set())
     rows = [r for r in rows if r["engine"] not in queued]
     out = [{"engine": r["engine"],
             "label": ENGINE_LABELS.get(r["engine"], r["engine"]),
