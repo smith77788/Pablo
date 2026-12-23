@@ -108,9 +108,14 @@ def render(d: dict) -> str:
     """HTML страницы. ЧИСТАЯ: весь текст экранирован, скриптов нет."""
     e = html.escape
     title = d.get("company_name") or "Магазин"
+    about = (d.get("company_about") or "").strip()
+    summary = about if len(about) <= 160 else about[:159] + "…"
+    og = (f"<meta property=\"og:type\" content=\"website\"><meta property=\"og:title\" content=\"{e(title)}\">"
+          + (f"<meta name=\"description\" content=\"{e(summary)}\">"
+             f"<meta property=\"og:description\" content=\"{e(summary)}\">" if summary else ""))
     parts = [f"<!DOCTYPE html><html lang=\"ru\"><head><meta charset=\"utf-8\">"
              f"<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-             f"<title>{e(title)}</title><style>{_CSS}</style></head><body><main>",
+             f"<title>{e(title)}</title>{og}<style>{_CSS}</style></head><body><main>",
              f"<h1>{e(title)}</h1>"]
     if d.get("city"):
         parts.append(f"<p class=\"city\">{e(d['city'])}</p>")
@@ -131,6 +136,10 @@ def render(d: dict) -> str:
                      + "</div>")
     if cards:
         parts.append("<div class=\"grid\">" + "".join(cards) + "</div>")
+    else:
+        parts.append("<p class=\"about\">Каталог скоро появится."
+                     + (" Напишите нам в Telegram, расскажем, что есть сейчас." if d.get("contact_url") else "")
+                     + "</p>")
     parts.append("<footer>Страница собрана в Infragram</footer></main></body></html>")
     return "".join(parts)
 
@@ -152,11 +161,18 @@ def preview(d: Optional[dict], url: Optional[str], published: bool) -> str:
         return ("Для сайта нужен бот-продавец с каталогом. Подключите его в разделе «Боты», "
                 "и /site соберёт страницу из каталога.")
     n = len(d.get("products") or [])
+    missing = [w for w, k in (("название", "company_name"), ("описание", "company_about"))
+               if not d.get(k)]
     lines = ["<b>Сайт из CRM</b>",
              f"Название: {html.escape(d.get('company_name') or 'не указано')}",
              f"Товаров на странице: {n}",
              "Кнопка «Написать в Telegram»: " + ("ведёт в вашего бота" if d.get("contact_url")
                                                  else "нет, у бота не указано имя")]
+    if not n:
+        lines.append("В каталоге бота-продавца пока нет товаров: страница покажет «Каталог скоро появится».")
+    if missing:
+        lines.append("Не заполнено в профиле бота-продавца: " + ", ".join(missing)
+                     + ". Без этого страница выглядит пустой.")
     if published and url:
         lines.append(f"\nОпубликовано: {html.escape(url)}")
     else:

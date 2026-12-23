@@ -50,3 +50,19 @@ def test_sql_and_wiring():
     src = (root / "bot/handlers/crm_plan.py").read_text()
     assert 'Command("site")' in src and '"crmsite:on"' in src
     assert "crm_sites" in (root / "schema_v536_crm_sites.sql").read_text()
+
+
+def test_empty_catalog_and_link_preview_meta():
+    page = cs.render(_d(products=[]))
+    assert "Каталог скоро появится. Напишите нам в Telegram" in page
+    assert '<meta property="og:title" content="Свечная &lt;лавка&gt;">' in page
+    assert 'og:description' in page
+    assert "og:description" not in cs.render(_d(company_about=""))
+    t = cs.preview(_d(products=[], company_about=""), None, False)
+    assert "пока нет товаров" in t and "Не заполнено в профиле бота-продавца: описание" in t
+
+
+def test_mobile_viewport():
+    page = cs.render(_d())
+    assert 'name="viewport" content="width=device-width,initial-scale=1"' in page
+    assert "minmax(220px,1fr)" in page
