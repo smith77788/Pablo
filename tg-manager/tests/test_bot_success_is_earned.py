@@ -56,10 +56,21 @@ def _strings(node: ast.AST) -> list[str]:
     return out
 
 
+# Обработчик, чья запись вынесена в общую дверь: проверяем запись там.
+_WRITES_VIA = {
+    "cb_del_dead_accounts_do": ("services/owned_account_delete.py", "delete_owned"),
+}
+
+
 def test_cases_still_write_to_the_database():
     """Если обработчик перестал писать в базу, проверка ниже потеряла смысл —
     ловим это прямо, а не тихо зеленеем."""
     for rel, name in CASES:
+        if name in _WRITES_VIA:
+            door_rel, door = _WRITES_VIA[name]
+            assert door in (ROOT / rel).read_text(encoding="utf-8"), (
+                f"{rel}:{name} больше не зовёт {door}")
+            rel, name = door_rel, door
         body = "\n".join(_strings(_func(rel, name)))
         assert _DML.search(body), f"{rel}:{name} больше не пишет в базу — проверьте, актуальна ли проверка"
 
