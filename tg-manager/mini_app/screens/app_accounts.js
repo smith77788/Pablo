@@ -1523,7 +1523,7 @@ function buildAccDetail(d) {
 
 // Бот Infragram — бизнес-бот аккаунта (services/account_business_bot): через
 // него менеджер продаж ведёт переписку с клиентами. Статус и причина отказа
-// (нет Premium, у бота не включён бизнес-режим, пауза Telegram) — с сервера.
+// (отказ Telegram, у бота не включён бизнес-режим, пауза) — с сервера.
 function accBusinessBotHtml(b, id) {
   if (!b) return '';
   const color = b.connected ? 'var(--green)' : 'var(--orange)';

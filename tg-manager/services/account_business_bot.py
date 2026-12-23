@@ -13,8 +13,10 @@ Infragram, сразу ставил бота Infragram своим бизнес-б
   • проверяет, что у бота включён бизнес-режим (getMe.can_connect_to_business) —
     иначе ни одному аккаунту запрос не шлём, причина одна на всех;
   • пропускает карантин, захватывает аккаунт единым арбитром op_worker;
-  • смотрит Premium (чат-боты Telegram Business есть только у Premium) — без
-    него запрос не шлём, а честно пишем «нужен Telegram Premium»;
+  • Premium заранее НЕ проверяет: бизнес-бота можно подключить и аккаунту без
+    Premium (владелец, 23.12.2026). Если Telegram всё же откажет
+    (PREMIUM_ACCOUNT_REQUIRED), статус «Нужен Telegram Premium» ставится по его
+    ответу, а не по догадке;
   • account.updateConnectedBot с правом отвечать и читать, во всех личных чатах.
 Итог по аккаунту — строка `account_business_bot` (статус, причина, когда) и
 строка журнала операции. Telegram в ответ присылает боту business_connection —
@@ -56,9 +58,9 @@ TITLES = {
     ERROR: "Не подключился",
 }
 _DEFAULT_REASON = {
-    NO_PREMIUM: "Чат-боты Telegram Business доступны только аккаунтам с Telegram "
-                "Premium. Аккаунт работает как раньше; после покупки Premium "
-                "нажмите «Подключить ещё раз».",
+    NO_PREMIUM: "Telegram ответил, что этому аккаунту для подключения нужен "
+                "Telegram Premium. Аккаунт работает как раньше; можно нажать "
+                "«Подключить ещё раз».",
     BOT_NOT_BUSINESS: "Бот Infragram пока не принимает подключения от бизнес-"
                       "аккаунтов: в @BotFather для него не включён Business Mode.",
     DISABLED: "Бота отключили в настройках Telegram для бизнеса на самом аккаунте.",
@@ -166,10 +168,11 @@ async def schedule_for_new_account(pool, owner_id: int, acc_id: int) -> int | No
 CANARY_ERRORS = 3
 
 # Кого подключает кнопка «Подключить ко всем» на экране «Аккаунты». Не трогаем:
-# подключённых и тех, что уже в очереди; без Premium — Telegram откажет снова
-# (повтор из карточки, когда Premium появится); «Отключён в Telegram» — бота
-# сняли на самом аккаунте руками, массово это решение не перебиваем.
-BULK_STATUSES = (ERROR, FLOOD, DEFERRED, BOT_NOT_BUSINESS)
+# подключённых и тех, что уже в очереди; «Отключён в Telegram» — бота сняли на
+# самом аккаунте руками, массово это решение не перебиваем. «Нужен Premium»
+# берём: до 23.12.2026 его ставила наша догадка по флагу Premium, а не отказ
+# Telegram, и бизнес-бот подключается и без Premium.
+BULK_STATUSES = (ERROR, FLOOD, DEFERRED, BOT_NOT_BUSINESS, NO_PREMIUM)
 
 
 async def bulk_summary(pool, owner_id: int) -> dict:
@@ -242,17 +245,13 @@ def classify_error(exc: BaseException) -> tuple[str, str, int]:
 async def connect(session_str: str, acc: dict, bot_username: str) -> dict:
     """Поставить бота бизнес-ботом аккаунта. Не бросает.
 
-    {status, reason, flood_wait}: CONNECTED, NO_PREMIUM (запрос не слали),
+    {status, reason, flood_wait}: CONNECTED, NO_PREMIUM (так ответил Telegram),
     BOT_NOT_BUSINESS, FLOOD, ERROR."""
     from services.account_manager import connect_client
 
     client = None
     try:
         client = await connect_client(session_str, acc, "business_bot")
-        me = await asyncio.wait_for(client.get_me(), timeout=30)
-        if me is not None and getattr(me, "premium", None) is False:
-            return {"status": NO_PREMIUM, "reason": _DEFAULT_REASON[NO_PREMIUM],
-                    "flood_wait": 0}
         peer = await asyncio.wait_for(
             client.get_input_entity(bot_username if bot_username.startswith("@")
                                     else f"@{bot_username}"), timeout=30)
