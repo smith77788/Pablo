@@ -54,6 +54,7 @@ _TWOFA_KNOWN_MAX_LEN = 256
 
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты аккаунтов на приложении мини-аппа."""
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
         _FLOODED_SQL, _FOREIGN_SQL, _LOW_TRUST_SQL, _NO2FA_SQL,
         ACCOUNT_FILTERS, ACCOUNT_STAGES, ACTIVE_ACC_SQL, _INTERNAL_ERROR,
@@ -832,9 +833,9 @@ def setup_routes(app: web.Application, pool) -> None:
             # Отказ по тарифу (operation_bus.PlanRequiredError) — это НЕ сбой:
             # честный 403 с причиной вместо сырого 500 с внутренним текстом.
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("accounts_check uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     def _build_profile_params(op: str, body: dict, ids: list) -> tuple:
         """Собрать params для profile_setter. Возвращает (params, label) или (None, error)."""
@@ -918,9 +919,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err(str(e), 422)
         except ApprovalError as e:
             return _err(str(e), 409)
-        except Exception:
+        except Exception as exc:
             log.exception("accounts_pool_plan uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def accounts_mass(request: web.Request) -> web.Response:
         """Массовое действие над выбранными аккаунтами.
@@ -1160,9 +1161,9 @@ def setup_routes(app: web.Application, pool) -> None:
             # Отказ по тарифу (operation_bus.PlanRequiredError) — это НЕ сбой:
             # честный 403 с причиной вместо сырого 500 с внутренним текстом.
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("accounts_mass uid=%d op=%s", uid, op)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def account_profile(request: web.Request) -> web.Response:
         """Сменить профиль аккаунта: имя/bio | аватар | 2FA (op).
@@ -1723,9 +1724,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "WHERE id=$2 AND owner_id=$3",
                 new_state, acc_id, uid)
             return _json_resp({"ok": True, "is_active": new_state})
-        except Exception:
+        except Exception as exc:
             log.exception("account_toggle uid=%d acc=%d", uid, acc_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def account_delete(request: web.Request) -> web.Response:
         """Удалить аккаунт."""
@@ -1753,9 +1754,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 pool, uid, "account_delete", target=str(acc_id))
             alert_owner_drain(pool, uid, "account_delete", phone or f"#{acc_id}")
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("account_delete uid=%d acc=%d", uid, acc_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def _export_tdata(request: web.Request, uid: int,
                             acc_id: int) -> web.Response | dict:
@@ -1919,9 +1920,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 from services.account_reset import reset_account
                 await reset_account(pool, acc_id, uid)
                 return _json_resp({"ok": True, "message": "⚡ Кулдаун и риск-карантин сброшены"})
-            except Exception:
+            except Exception as exc:
                 log.exception("reset_cooldown uid=%d acc=%d", uid, acc_id)
-                return _err(_INTERNAL_ERROR, 500)
+                return _owner_reason.response(exc)
         elif act == "export_session":
             # Готовая строка сессии = полный вход в чужой Telegram-аккаунт.
             # Поэтому дверь одна (в боте экспорта больше нет) и закрыта
@@ -1995,9 +1996,9 @@ def setup_routes(app: web.Application, pool) -> None:
             # Ban Weather (ImmunityBlockedError) — это НЕ сбой: честный 403 с
             # причиной вместо сырого 500 с внутренним текстом.
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("account_action uid=%d acc=%d act=%s", uid, acc_id, act)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def account_post_story(request: web.Request) -> web.Response:
         """Story Manager: опубликовать историю на СВОЙ аккаунт из media_url.
@@ -2428,9 +2429,9 @@ def setup_routes(app: web.Application, pool) -> None:
             if saved is None:
                 return _err("Аккаунт не найден", 404)
             return _json_resp({"ok": True, "proxy_id": saved["proxy_id"]})
-        except Exception:
+        except Exception as exc:
             log.exception("account_set_proxy uid=%d acc=%d", uid, acc_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def _account_command(request: web.Request, name: str) -> web.Response:
         """Ручка-транспорт: разбор запроса → команда шины → прежняя форма ответа.
@@ -2490,9 +2491,9 @@ def setup_routes(app: web.Application, pool) -> None:
             # Отказ по тарифу (operation_bus.PlanRequiredError) — это НЕ сбой:
             # честный 403 с причиной вместо сырого 500 с внутренним текстом.
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("account_check_one uid=%d acc=%d", uid, acc_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def accounts_revive(request: web.Request) -> web.Response:
         """«Поднять флот»: снять операционные блокировки со ВСЕХ аккаунтов
@@ -2606,9 +2607,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 log.debug("accounts_revive: op_worker release skipped", exc_info=True)
             return _json_resp(
                 {"ok": True, "revived": revived, "busy_skipped": len(busy)})
-        except Exception:
+        except Exception as exc:
             log.exception("accounts_revive uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def start_warmup(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -2688,9 +2689,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             from services.infra_memory import get_account_health
             return _json_resp(await get_account_health(pool, uid))
-        except Exception:
+        except Exception as exc:
             log.exception("accounts_health uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def accounts_survival(request: web.Request) -> web.Response:
         """Выживаемость флота: доля потерь за 7 и 30 дней, причины, тренд."""
@@ -2700,9 +2701,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             from services.account_survival import fetch_survival
             return _json_resp(await fetch_survival(pool, uid))
-        except Exception:
+        except Exception as exc:
             log.exception("accounts_survival uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def _resolve_proxy_url(_uid: int, proxy_id) -> tuple[int | None, str | None]:
         """proxy_id → (validated_proxy_id, proxy_url) со скоупом по владельцу."""
@@ -3095,9 +3096,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             from services import behavioral_engine as _be
             pred = await _be.predict_owned_ban_risk(pool, acc_id, uid)
-        except Exception:
+        except Exception as exc:
             log.exception("account_ban_risk uid=%s acc=%s", uid, acc_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if pred is None:
             return _err("Аккаунт не найден", 404)
         level = pred.get("risk_level") or "unknown"
@@ -3142,9 +3143,9 @@ def setup_routes(app: web.Application, pool) -> None:
         from services.account_reset import cooled_account_ids, reset_all_cooled
         try:
             cooled = await cooled_account_ids(pool, uid)
-        except Exception:
+        except Exception as exc:
             log.exception("accounts_reset_cooled list uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not cooled:
             # Честный ответ вместо «сброшено 0»: нечего сбрасывать — это не
             # сбой и не успех, и кнопка обязана сказать именно это.
