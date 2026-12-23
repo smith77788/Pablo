@@ -715,8 +715,20 @@ async function dropParseAudience(runId, saved) {
   } catch(e) { toast('⚠️ ' + errRu(e, 'Не удалось убрать аудиторию')); }
 }
 
+// Пол — фильтр по parsed_audiences.gender ('' | 'm' | 'f'). Разметку делает
+// сервер по имени (audGender), без неё фильтр отдал бы пустой список.
+let AUD_GENDER = '';
+function cycleAudGender() { AUD_GENDER = {'':'m', m:'f', f:''}[AUD_GENDER]; loadParsedAudience(AUD_SOURCE); }
+async function audGender() {
+  try {
+    const d = await api('/api/miniapp/parser/audience/gender', {method:'POST', body:'{}'});
+    toast('🚻 Размечено ' + num(d.total) + ': ♂ ' + num(d.m) + ' · ♀ ' + num(d.f) + ' · не понять ' + num(d.unknown));
+    loadParsedAudience(AUD_SOURCE);
+  } catch(e) { toast('⚠️ ' + errRu(e, 'Не удалось разметить пол')); }
+}
+
 function audFilterQS() {
-  let qs = '';
+  let qs = AUD_GENDER ? '&gender=' + AUD_GENDER : '';
   if (AUD_SOURCE) qs += '&source='+encodeURIComponent(AUD_SOURCE);
   if (AUD_Q) qs += '&q='+encodeURIComponent(AUD_Q);
   for (const k in AUD_FILTERS) if (AUD_FILTERS[k]) qs += '&'+k+'=1';
@@ -772,6 +784,8 @@ async function loadParsedAudience(source, append) {
       ${chip('active','🔥 Активные'+(sl.active!=null?' '+num(sl.active):''))}
       <button class="btn ${AUD_LAST_SEEN>0?'btn-p':'btn-s'}" style="flex:0 0 auto;padding:6px 10px;font-size:var(--fs-sm)" onclick="cycleLastSeen()" title="Был в сети не позже N дней назад">👁 ${AUD_LAST_SEEN>0?'≤'+AUD_LAST_SEEN+'д':'Был в сети'}</button>
       ${chip('not_bot','🚫🤖 Не боты')}
+      <button class="btn ${AUD_GENDER?'btn-p':'btn-s'}" style="flex:0 0 auto;padding:6px 10px;font-size:var(--fs-sm)" onclick="cycleAudGender()" title="Пол по имени — сначала «Разметить пол»">🚻 ${{m:'♂ Мужчины',f:'♀ Женщины'}[AUD_GENDER]||'Пол'}</button>
+      <button class="btn btn-s" style="flex:0 0 auto;padding:6px 10px;font-size:var(--fs-sm)" onclick="audGender()" title="Оценить пол всей аудитории по имени">🏷 Разметить пол</button>
       <button class="btn btn-s" style="flex:0 0 auto;padding:6px 10px;font-size:var(--fs-sm)" onclick="exportAudience('csv')">📥 CSV</button>
       <button class="btn btn-s" style="flex:0 0 auto;padding:6px 10px;font-size:var(--fs-sm)" onclick="exportAudience('txt')" title="@username/id построчно — для инвайтера">📄 TXT</button>
       <button class="btn btn-s" style="flex:0 0 auto;padding:6px 10px;font-size:var(--fs-sm)" onclick="exportAudience('json')">🗂 JSON</button>
