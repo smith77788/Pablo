@@ -6867,6 +6867,13 @@ async def _dispatch_farm_tend(pool, bot, op_id, owner_id, params) -> dict:
     return await exec_tend(pool, bot, op_id, owner_id, params)
 
 
+async def _dispatch_chat_warmup(pool, bot, op_id, owner_id, params) -> dict:
+    """Ход прогрева в чатах (S1): одна операция — один ход сессии."""
+    from services.chat_warmup_turn import exec_chat_warmup
+
+    return await exec_chat_warmup(pool, bot, op_id, owner_id, params)
+
+
 async def _dispatch_scheduled_fill(pool, bot, op_id, owner_id, params) -> dict:
     """Отложенные публикации: слот поста занимается до отправки (channel_scheduled_posts)."""
     from services.scheduled_fill import exec_scheduled_fill
@@ -7056,6 +7063,7 @@ def _build_dispatch() -> dict:
         "farm_tend": _dispatch_farm_tend,
         "farm_transfer": _dispatch_farm_transfer,
         "scheduled_fill": _dispatch_scheduled_fill,
+        "chat_warmup": _dispatch_chat_warmup,
         # ── Прочее ────────────────────────────────────────────────────────────
         "contacts_sync": _dispatch_contacts_sync,
         "contacts_push": _dispatch_contacts_push,

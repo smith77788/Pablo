@@ -143,7 +143,13 @@ ENGINE_LABELS = {
 
 
 def background(rows) -> list[dict]:
-    """Строки фоновой работы по движкам, где больше всего сбоев — сверху."""
+    """Строки фоновой работы по движкам, где больше всего сбоев — сверху.
+
+    Прогрев в чатах, переведённый в очередь (S1), считается как обычные
+    операции — здесь его нет, иначе ходы посчитались бы дважды."""
+    from services import chat_warmup
+    if chat_warmup.via_queue():
+        rows = [r for r in rows if r["engine"] != "chat_warmup"]
     out = [{"engine": r["engine"],
             "label": ENGINE_LABELS.get(r["engine"], r["engine"]),
             "ok": int(r["ok"] or 0), "failed": int(r["failed"] or 0),

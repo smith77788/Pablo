@@ -1616,8 +1616,9 @@ async function spAuto(step) {
     out.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
     try {
       const d = await api('/api/miniapp/sales/persona/' + pid + '/autofill',
-        { method: 'POST', body: JSON.stringify({ text: text }) });
+        { method: 'POST', timeoutMs: 120000, body: JSON.stringify({ text: text }) });
       _spCurrent._autofill = { fields: d.fields || {}, faq: d.faq || [] };
+      if (d.note) toast(d.note);
       const keys = Object.keys(_spCurrent._autofill.fields);
       if (!keys.length && !_spCurrent._autofill.faq.length) {
         out.innerHTML = '<div style="color:var(--hint)">ИИ ничего не нашёл в описании. Добавьте подробностей.</div>';
@@ -1846,15 +1847,19 @@ async function spWiz(step, act) {
         toast('Изучаю, это займёт до минуты…');
         let kb = 0;
         if (val('wzAbout')) {
-          const d = await api(base + '/autofill', { method: 'POST', body: JSON.stringify({ text: val('wzAbout') }) });
+          const d = await api(base + '/autofill', { method: 'POST', timeoutMs: 120000, body: JSON.stringify({ text: val('wzAbout') }) });
           await put(d.fields, d.faq);
+          if (d.note) toast(d.note);
         }
         if (val('wzLink')) {
+          // Неразобранная ссылка не держит шаг: описание и файл уже учтены.
           const rival = document.getElementById('wzRival').checked;
-          const d = await api(base + '/learn', { method: 'POST',
-            body: JSON.stringify({ url: val('wzLink'), rival: rival }) });
-          kb += d.faq_added || 0;
-          if (Object.keys(d.fields || {}).length) await put(d.fields, []);
+          try {
+            const d = await api(base + '/learn', { method: 'POST', timeoutMs: 120000,
+              body: JSON.stringify({ url: val('wzLink'), rival: rival }) });
+            kb += d.faq_added || 0;
+            if (Object.keys(d.fields || {}).length) await put(d.fields, []);
+          } catch (e) { toast('Ссылка: ' + errRu(e, 'не разобрана')); }
         }
         if (file) {
           let content = await file.text();
@@ -1866,7 +1871,7 @@ async function spWiz(step, act) {
                 ({ type: m.type, from_id: m.from_id, text: m.text })) });
             }
           }
-          const d = await api(base + '/learn/file', { method: 'POST',
+          const d = await api(base + '/learn/file', { method: 'POST', timeoutMs: 120000,
             body: JSON.stringify({ name: file.name, content: content.slice(0, 900000) }) });
           kb += d.faq_added || 0;
           if (Object.keys(d.fields || {}).length) await put(d.fields, []);

@@ -1518,16 +1518,21 @@ async def _persona_desc(pool, account_id: int) -> str:
         return _fallback_persona(account_id)
 
 
-async def _process_session(pool, session: dict) -> None:
-    from services import account_manager
+async def preflight(pool, session: dict) -> tuple[bool, set[int]]:
+    """Проверки хода без Telegram: есть ли флот, автостоп, часы работы, суточные
+    лимиты. Ход, которому не время, не открывает сессию Telegram и не берёт
+    аккаунт в аренду; пропуск пишется в журнал сессии и откладывает её.
+
+    Возвращает (можно ли делать ход, аккаунты, исчерпавшие свой суточный
+    лимит). Её же зовёт диспетчер очереди, чтобы не ставить пустых операций.
+    """
     sid = int(session["id"])
     owner_id = int(session["owner_id"])
     account_ids = [int(a) for a in (session.get("account_ids") or [])]
-    mode = valid_mode(session.get("mode"))
     if not account_ids:
         await _skip(pool, session, "В сессии не выбрано ни одного аккаунта флота",
                     code=_oc.NO_SPEAKER)
-        return
+        return False, set()
     # НАСТРОЙКИ ВЛАДЕЛЬЦА — ДО любого обращения к флоту: автостоп, часы работы,
     # лимиты на сутки. Ход, которому не время, не должен открывать сессию
     # Telegram и брать аккаунт в аренду.
@@ -1539,14 +1544,14 @@ async def _process_session(pool, session: dict) -> None:
             "UPDATE chat_warmup_sessions SET status='stopped', updated_at=NOW() "
             "WHERE id=$1 AND status='active'", sid)
         await _skip(pool, session, _stop, code=_oc.SESSION_STOPPED)
-        return
+        return False, set()
     if session.get("active_from") is not None and session.get("active_to") is not None:
         if not in_work_hours(session, _now, await _owner_tz(pool, owner_id)):
             await _skip(pool, session,
                         f"Вне часов работы ({int(session['active_from']):02d}:00–"
                         f"{int(session['active_to']):02d}:00 по вашему поясу) — ждём",
                         code=_oc.NOT_DUE)
-            return
+            return False, set()
     _daily = int(session.get("daily_limit") or 0)
     _per_acc = int(session.get("per_account_daily") or 0)
     _capped: set[int] = set()
@@ -1556,14 +1561,28 @@ async def _process_session(pool, session: dict) -> None:
             await _skip(pool, session,
                         f"Лимит на сутки исчерпан: {_total} из {_daily} реплик — "
                         "продолжим, когда сутки сдвинутся", code=_oc.NOT_DUE)
-            return
+            return False, set()
         if _per_acc:
             _capped = {a for a, n in _by_acc.items() if n >= _per_acc}
             if all(int(a) in _capped for a in account_ids):
                 await _skip(pool, session,
                             f"Каждый аккаунт сессии уже написал {_per_acc} реплик за сутки "
                             "(лимит на аккаунт) — ждём", code=_oc.NOT_DUE)
-                return
+                return False, set()
+    return True, _capped
+
+
+async def _process_session(pool, session: dict) -> None:
+    from services import account_manager
+    sid = int(session["id"])
+    owner_id = int(session["owner_id"])
+    account_ids = [int(a) for a in (session.get("account_ids") or [])]
+    mode = valid_mode(session.get("mode"))
+    _ready, _capped = await preflight(pool, session)
+    if not _ready:
+        return
+    from datetime import datetime as _dt, timezone as _tz
+    _now = _dt.now(_tz.utc)
     # ГОТОВНОСТЬ ФЛОТА — ОДНИМ ЗАПРОСОМ, ДО ВЫБОРА ГОВОРЯЩЕГО. Бюджет попыток
     # короткий (_MAX_SPEAKER_TRIES), а флот у владельца бывает в полсотни
     # аккаунтов, почти все из которых заняты операциями. Случайные шесть
@@ -1933,6 +1952,51 @@ def _due(session: dict, now) -> bool:
     return gap >= random.uniform(lo, hi)
 
 
+def via_queue() -> bool:
+    """Ходы ставятся в очередь операций (S1)? Рубильник CHAT_WARMUP_VIA_QUEUE,
+    по умолчанию выключен: включается вместе со сводной строкой прогрева в
+    списке операций, иначе ходы засорят список владельца."""
+    from config import env_text
+    return env_text("CHAT_WARMUP_VIA_QUEUE", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+async def _live_turn(pool, owner_id: int, sid: int) -> bool:
+    """Есть ли у сессии ход в очереди или в работе — второй не ставим."""
+    from services import op_status
+    return bool(await pool.fetchval(
+        "SELECT 1 FROM operation_queue WHERE owner_id=$1 AND op_type='chat_warmup' "
+        "AND status = ANY($2::text[]) AND params->>'session_id' = $3 LIMIT 1",
+        int(owner_id), sorted(op_status.IN_FLIGHT), str(int(sid))))
+
+
+async def enqueue_turn(pool, session: dict) -> int | None:
+    """Поставить ход созревшей сессии в очередь операций.
+
+    Проверки без Telegram (`preflight`) — здесь, до постановки: ход, которому
+    не время, пишет пропуск в журнал сессии и операции не заводит (жалоба на
+    ферму: «пустые операции, которые ничего не делают»). Ход плановый
+    (`scheduled`): владельцу о нём не пишут, как о такте фермы.
+    """
+    from services import operation_bus
+    sid, owner_id = int(session["id"]), int(session["owner_id"])
+    if await _live_turn(pool, owner_id, sid):
+        return None
+    ready, _capped = await preflight(pool, session)
+    if not ready:
+        return None
+    try:
+        op_id = await operation_bus.submit(
+            pool, owner_id, "chat_warmup", {"session_id": sid, "scheduled": True},
+            label=f"Прогрев в чате: {str(session.get('chat_ref') or sid)[:80]}")
+    except Exception as e:
+        log.warning("chat_warmup: ход сессии %s не поставлен в очередь: %s", sid, e)
+        return None
+    # Следующая постановка — по интенсивности, а не на следующем такте цикла:
+    # ход ещё ждёт исполнителя, а живая операция и так не даст поставить второй.
+    await _defer(pool, sid)
+    return op_id
+
+
 async def run(pool, bot=None) -> None:
     """Фоновый цикл разогрева чатов. Регистрируется в main как ghost_engine.run.
 
@@ -1952,6 +2016,9 @@ async def run(pool, bot=None) -> None:
                 if not _due(s, now):
                     continue
                 try:
+                    if via_queue():
+                        await enqueue_turn(pool, s)
+                        continue
                     await play_turn(pool, s)
                 except Exception as e:
                     log.debug("chat_warmup session %s error: %s", s.get("id"), e)
