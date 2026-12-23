@@ -351,13 +351,20 @@ async def _act_view_profile(client, ref: str) -> bool:
 
 
 async def run_resource_activity_session(pool: asyncpg.Pool, session: dict,
-                                       journal=None) -> dict:
+                                       journal=None, *, deadline: float | None = None,
+                                       start_at: int = 0) -> dict:
     """
     Выполняет один день активности в ресурсах для всех аккаунтов сессии.
     Возвращает {'actions_done', 'actions_ok', 'actions_fail', 'completed'}.
 
     `journal(acc_id, action, ref, success, error)` — запись действия в журнал
     операции, когда день идёт через очередь (S1, services/activity_turn.py).
+
+    `deadline` (time.monotonic) — срок операции дня в очереди: к сроку новый
+    аккаунт не начинается, начатый останавливается после текущего действия, и
+    итог несёт `next_acc` — с какого аккаунта продолжить следующей операцией.
+    День при этом не засчитывается (current_day и last_run_at не меняются).
+    `start_at` — с какого аккаунта начать (продолжение дня).
     """
     from services import account_manager
 
@@ -394,8 +401,17 @@ async def run_resource_activity_session(pool: asyncpg.Pool, session: dict,
     actions_per_acc = max(1, daily // len(acc_ids))
     total_ok = 0
     total_fail = 0
+    next_acc: int | None = None
 
-    for acc_id in acc_ids:
+    def _late() -> bool:
+        return deadline is not None and time.monotonic() >= deadline
+
+    for idx, acc_id in enumerate(acc_ids):
+        if idx < start_at:
+            continue
+        if _late():
+            next_acc = idx
+            break
         # Атомарный захват: одна сессия не должна коннектиться активити-циклом И
         # операцией одновременно = AUTH_KEY_DUPLICATED. Захватываем ДО коннекта,
         # освобождаем в finally; занятый операцией аккаунт пропускаем.
@@ -433,6 +449,9 @@ async def run_resource_activity_session(pool: asyncpg.Pool, session: dict,
             await asyncio.wait_for(client.connect(), timeout=15)
 
             for i in range(actions_per_acc):
+                if i and _late():
+                    next_acc = idx + 1
+                    break
                 action = _pick_action(profile)
                 resource = resources[i % len(resources)]
                 ref = resource["ref"]
@@ -572,7 +591,16 @@ async def run_resource_activity_session(pool: asyncpg.Pool, session: dict,
                 except Exception:
                     log_exc_swallow(log, "run_resource_activity_session: release")
 
-        await asyncio.sleep(random.uniform(20, 60))
+        if next_acc is not None:
+            break
+        if idx < len(acc_ids) - 1 and not _late():
+            await asyncio.sleep(random.uniform(20, 60))
+
+    if next_acc is not None and next_acc < len(acc_ids):
+        log.info("activity_session %d: срок операции дня, продолжение с аккаунта %d/%d",
+                 sess_id, next_acc + 1, len(acc_ids))
+        return {"actions_done": total_ok + total_fail, "actions_ok": total_ok,
+                "actions_fail": total_fail, "completed": False, "next_acc": next_acc}
 
     new_day = current_d + 1
     completed = new_day >= target_d
