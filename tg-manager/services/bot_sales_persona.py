@@ -23,7 +23,6 @@ EMOJI_LEVELS = ("none", "low", "medium", "high")
 MSG_LENGTHS = ("short", "medium", "long")
 FORMALITY = ("ty", "vy", "auto")
 _MAX_HISTORY = 12          # ходов диалога в контексте
-_PHONE_RE = re.compile(r"(?:\+?\d[\d\-\s()]{7,}\d)")
 
 # Дефолтные фразы-триггеры перевода на оператора (в дополнение к настроенным).
 _DEFAULT_HANDOFF = (
@@ -89,16 +88,13 @@ def detect_actions(text: str, persona: dict) -> dict:
     topic = sales_topics.match(text, persona.get("handoff_topics"))
     handoff = handoff or bool(topic)
     order_intent = any(w in t for w in _ORDER_INTENT)
-    # Телефон засчитываем только если это правдоподобный полный номер: 10–15 цифр
-    # (иначе бот подтверждал заказ по «номеру» вроде «947293»). Иначе — None.
-    phone = None
-    for m in _PHONE_RE.finditer(text or ""):
-        cand = m.group(0).strip()
-        digits = re.sub(r"\D", "", cand)
-        if 10 <= len(digits) <= 15:
-            phone = cand
-            break
-    return {"handoff": handoff, "order_intent": order_intent, "phone": phone, "topic": topic}
+    # Телефон — только правдоподобный номер (services/sales_contact): длина под
+    # страну, не «1234567890», скобки парные. Похожий на номер мусор — phone_bad,
+    # продавец попросит прислать номер заново.
+    from services import sales_contact
+    phone, phone_bad = sales_contact.find_phone(text)
+    return {"handoff": handoff, "order_intent": order_intent, "phone": phone, "topic": topic,
+            "phone_bad": phone_bad}
 
 
 _NUMBER_WORDS = {
@@ -482,6 +478,9 @@ def build_system_prompt(persona: dict, products: list[dict],
     L.append("Говори просто и по-человечески, как продавец, которому приятно помочь. "
              "Никаких громких и странных фраз («под нашим полным контролем», «лучшее "
              "предложение на рынке»), рекламных штампов и канцелярита.")
+    L.append("Проверяй данные для заказа: если адрес без улицы и дома, похож на шутку "
+             "или номер телефона с ошибкой (не та длина, лишние цифры), вежливо попроси "
+             "прислать заново и не говори, что всё принято.")
     L.append("Оформляй сообщение для Telegram: абзацы до 2–3 предложений, между ними "
              "пустая строка. Шаги, варианты доставки и несколько товаров — списком, "
              "каждый пункт с новой строки и с «• » в начале. Название товара или цену "
@@ -804,7 +803,8 @@ ACTIONS_INSTRUCTION = (
     "\"Адрес доставки\": \"…\"}, \"оператор\": true}</действие>. «данные» — "
     "то, что клиент сам написал о себе для заказа (кроме телефона). "
     "Указывай только то, что есть; поля без данных не пиши. Клиент этот блок не "
-    "увидит. Без действий блок не пиши.")
+    "увидит. Без действий блок не пиши. Не пиши «передам менеджеру», если не "
+    "передаёшь: передача — это \"оператор\": true.")
 ACTIONS_INSTRUCTION_NO_ORDERS = (
     "Служебный блок. Если клиент просит живого человека — допиши в самом конце "
     "ответа <действие>{\"оператор\": true}</действие>. Клиент его не увидит.")
@@ -2294,6 +2294,14 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
         order_note = fin.get("note") or ""
     if order_note and order_note not in reply:
         reply = f"{reply}\n\n{order_note}"
+    from services import sales_contact
+    if (actions.get("phone_bad") and persona.get("can_take_orders", True)
+            and sales_contact.BAD_PHONE_NOTE not in reply):
+        reply = f"{reply}\n\n{sales_contact.BAD_PHONE_NOTE}"
+    # Продавец пообещал позвать человека («передам менеджеру») — значит, передаём
+    # по-настоящему: раньше фраза ничего не делала, и клиент ждал впустую.
+    promised = (not cheap and not order_confirmed
+                and sales_contact.promises_handoff(reply))
     if not order_id:
         # Просили то, чего нет в прайсе: запомнить спрос и предложить сообщить.
         wait_line = await sales_demand.note(pool, persona, bot_id, chat_id, text, products)
@@ -2304,7 +2312,8 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
              dialog.get("stage") if dialog.get("stage") not in (None, "greeting")
              else "consult")
     try:
-        await append_turn(pool, dialog["id"], text, reply, stage=stage)
+        await append_turn(pool, dialog["id"], text, reply,
+                          stage="handoff" if promised else stage, handed_off=promised)
     except Exception:
         log.warning("bsp handle_incoming: append_turn failed")
     from services import semantic_memory
@@ -2336,7 +2345,8 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
     if order_confirmed and (persona.get("operator_username") or persona.get("operator_chat_id")):
         order_operator = {"username": persona.get("operator_username"),
                           "chat_id": persona.get("operator_chat_id")}
-    return {"reply": reply, "handoff": False, "silent": False, "operator": None,
+    return {"reply": reply, "handoff": promised, "silent": False, "operator": None,
+            "handoff_by": "promise" if promised else None,
             "order_id": order_id, "order_confirmed": order_confirmed,
             "order_summary": order_summary, "order_operator": order_operator,
             "channels": channels or [], "persona_id": pid}

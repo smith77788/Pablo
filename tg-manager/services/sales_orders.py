@@ -115,9 +115,20 @@ def take_answer(contact: dict, text: str) -> bool:
         return False
     if len(t) > ANSWER_MAX or t.endswith("?") or len(t) < 2:
         return False
+    if field_key(label) == "address":
+        from services import sales_contact
+        if not sales_contact.plausible_address(t):
+            return False
     contact[field_key(label)] = t
     contact.pop(AWAIT_KEY, None)
     return True
+
+
+def _named_address(actions: dict) -> bool:
+    """Модель передала адрес, но проверка его не приняла. ЧИСТАЯ."""
+    raw = (actions or {}).get("данные")
+    return isinstance(raw, dict) and any(field_key(str(k)) == "address" and str(v or "").strip()
+                                         for k, v in raw.items())
 
 
 def from_model(actions: dict, fields: list[str]) -> dict:
@@ -133,6 +144,10 @@ def from_model(actions: dict, fields: list[str]) -> dict:
     for label, val in raw.items():
         k = field_key(str(label))
         v = str(val or "").strip()
+        if k == "address":
+            from services import sales_contact
+            if not sales_contact.plausible_address(v):
+                continue
         if k in wanted and v:
             out[k] = v[:200]
     return out
@@ -271,6 +286,9 @@ async def finalize(pool, persona: dict, *, owner_id: int, bot_id: int, chat_id: 
         if miss:
             contact[AWAIT_KEY] = miss[0]
             out["note"] = "" if already_asks(reply, miss) else ask_text(miss)
+            if field_key(miss[0]) == "address" and _named_address(model_actions):
+                from services import sales_contact
+                out["note"] = sales_contact.BAD_ADDRESS_NOTE
         else:
             contact.pop(AWAIT_KEY, None)
             status = "confirmed"

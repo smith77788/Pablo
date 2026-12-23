@@ -58,6 +58,8 @@ AI_DOWN_NOTE = {
 
 def _handoff_note(by: str) -> str:
     """Почему клиент у людей: ИИ не ответил или тема владельца. ЧИСТАЯ."""
+    if by == "promise":
+        return "Бот пообещал клиенту позвать человека: ответьте ему здесь."
     if by.startswith("topic:"):
         from services import sales_topics
         return sales_topics.note(by[6:])
