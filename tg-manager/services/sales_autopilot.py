@@ -192,13 +192,13 @@ def candidate_slugs(name: str, about: str = "") -> list[str]:
 
 async def _prices(pool, owner_id: int) -> list[dict]:
     """Цены для адреса — из прайса бота-продавца, чтобы не вводить второй раз."""
-    from services.bot_sales_persona import list_personas, list_products
+    from services.bot_sales_persona import catalog_currency, list_personas, list_products
     out: list[dict] = []
     for persona in (await list_personas(pool, int(owner_id)))[:1]:
         for p in await list_products(pool, int(persona["id"]), active_only=True):
             if int(p.get("price_cents") or 0) > 0:
                 out.append({"name": p.get("name") or "", "cents": int(p["price_cents"]),
-                            "currency": p.get("currency") or "USD"})
+                            "currency": catalog_currency(persona)})
     return out[:30]
 
 

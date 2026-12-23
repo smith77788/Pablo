@@ -113,7 +113,7 @@ async def apply_price(pool, persona: dict, owner_id: int, text: str, *,
     if not rows:
         raise ValueError("В тексте не нашлось ни одной строки «название — цена»")
     diff = price_diff(rows, await bsp.list_products(pool, persona["id"]))
-    cur = persona.get("currency") or "USD"
+    cur = bsp.catalog_currency(persona)
     for r in diff["new"]:
         await bsp.add_product(pool, persona["id"], owner_id, r["name"],
                               price_cents=r["price_cents"], currency=cur,

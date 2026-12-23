@@ -208,7 +208,8 @@ def setup_routes(app: web.Application, pool) -> None:
             d = await request.json()
         except Exception:
             return _err("Неверный запрос", 400)
-        if not await _sp_owned(uid, pid):
+        persona = await _sp_owned(uid, pid)
+        if not persona:
             return _err("Не найдено", 404)
         try:
             price_cents = (int_field(d["price_cents"], "Цена")
@@ -217,7 +218,8 @@ def setup_routes(app: web.Application, pool) -> None:
             prod = await _bsp.add_product(
                 pool, pid, uid, d.get("name", ""), description=d.get("description", ""),
                 sku=d.get("sku", ""), price_cents=price_cents,
-                currency=d.get("currency", "USD"), in_stock=bool(d.get("in_stock", True)),
+                # Форма товара валюту не шлёт: прайс — в валюте менеджера.
+                currency=_bsp.catalog_currency(persona), in_stock=bool(d.get("in_stock", True)),
                 min_qty=int_field(d.get("min_qty"), "Минимальное количество", default=1),
                 unit=d.get("unit", "шт") or "шт",
                 stock_qty=d.get("stock_qty"), related_skus=d.get("related_skus", "") or "",
