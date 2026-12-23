@@ -518,7 +518,7 @@ def outcome_message(outcome: dict) -> str | None:
     if outcome.get("errors"):
         what = (f"починить PR #{outcome['fix']}" if outcome.get("fix")
                 else f"сделать «{outcome.get('title') or 'задачу'}»")
-        reasons = "\n".join(f"• {html.escape(str(e))[:200]}" for e in outcome["errors"][:4])
+        reasons = "\n".join(f"• {html.escape(str(e)[:200])}" for e in outcome["errors"][:4])
         return (f"🤖 Автономный разработчик пробовал {html.escape(what)}, но правка не прошла "
                 f"его проверки, и PR он не открыл:\n{reasons}")
     skipped = str(outcome.get("skipped") or "")
