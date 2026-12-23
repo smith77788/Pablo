@@ -118,6 +118,7 @@ def test_the_route_counts_only_the_owners_operations():
 def test_background_rows_put_the_most_failures_first_and_skip_idle_engines(monkeypatch):
     # Порядок и пропуск пустых движков — при старом цикле активности.
     monkeypatch.setenv("ACTIVITY_VIA_QUEUE", "0")
+    monkeypatch.setenv("CHAT_WARMUP_VIA_QUEUE", "0")
     rows = [
         {"engine": "activity", "ok": 9, "failed": 0, "error": None},
         {"engine": "chat_warmup", "ok": 2, "failed": 3, "error": "нет прав писать"},
@@ -140,6 +141,7 @@ def test_the_route_reports_background_work_of_the_owner_only(monkeypatch):
     # только при старом цикле доставок.
     monkeypatch.setenv("MESH_VIA_QUEUE", "0")
     monkeypatch.setenv("ACTIVITY_VIA_QUEUE", "0")
+    monkeypatch.setenv("CHAT_WARMUP_VIA_QUEUE", "0")
     import asyncpg
     from aiohttp import web
     from aiohttp.test_utils import TestClient, TestServer
