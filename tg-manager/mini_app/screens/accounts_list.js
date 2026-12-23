@@ -318,7 +318,7 @@ async function loadAccBizBot() {
 }
 
 async function connectAccBizBotAll(n, button) {
-  if (!await askConfirm(`Подключить бота Infragram бизнес-ботом на ${n} ${plural(n, 'аккаунте', 'аккаунтах', 'аккаунтах')}? Аккаунты без Telegram Premium получат пометку в карточке, а не ошибку.`)) return;
+  if (!await askConfirm(`Подключить бота Infragram бизнес-ботом на ${n} ${plural(n, 'аккаунте', 'аккаунтах', 'аккаунтах')}? Если Telegram откажет какому-то аккаунту, причина появится в его карточке.`)) return;
   button.disabled = true;
   try {
     const r = await api('/api/miniapp/accounts/business_bot/connect_all', {method:'POST'});
