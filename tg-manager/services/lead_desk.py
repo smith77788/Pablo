@@ -807,7 +807,8 @@ async def on_manager_inbound(pool, bot, owner_id: int, acc_id: int, peer: dict,
         return True
     await db.notify_if_enabled(pool, bot, int(owner_id), "lead_reply", msg,
                                reply_markup=ben.reply_buttons(lead),
-                               dedup_key=f"lead_reply:{lead['id']}:{lead['replies']}")
+                               dedup_key=f"lead_reply:{lead['id']}:{lead['replies']}",
+                               project={"account_id": int(acc_id)})
     return True
 
 
