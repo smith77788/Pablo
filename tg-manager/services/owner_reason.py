@@ -38,10 +38,14 @@ _BY_TYPE: tuple[tuple[tuple[type, ...], Reason], ...] = (
      Reason(400, "Число слишком большое для этого поля", "out_of_range")),
     ((asyncpg.ForeignKeyViolationError,),
      Reason(409, "Связанная запись уже удалена — обновите экран", "gone")),
-    ((asyncio.TimeoutError, asyncpg.QueryCanceledError, asyncpg.TooManyConnectionsError,
-      asyncpg.ConnectionDoesNotExistError, asyncpg.InterfaceError, ConnectionError),
+    ((asyncpg.QueryCanceledError, asyncpg.TooManyConnectionsError,
+      asyncpg.ConnectionDoesNotExistError, asyncpg.InterfaceError),
      Reason(503, "База данных не ответила вовремя — изменения не сохранены, "
                  "повторите через минуту", "db_unavailable")),
+    # Таймаут и обрыв соединения бывают и у базы, и у Telegram, и у прокси:
+    # «база не ответила» на входе в аккаунт была бы неправдой.
+    ((asyncio.TimeoutError, ConnectionError),
+     Reason(503, "Сервис не ответил вовремя — повторите через минуту", "timeout")),
 )
 
 
