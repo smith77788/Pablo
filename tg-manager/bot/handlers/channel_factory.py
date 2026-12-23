@@ -425,12 +425,12 @@ async def cb_chanf_create_acc_chosen(
 
 @router.message(ChannelFactoryFSM.waiting_title)
 async def fsm_chanf_title(message: Message, state: FSMContext) -> None:
-    title = (message.text or "").strip()
-    if not title or len(title) > 128:
+    title = (message.text or "").strip()[:128]
+    if not title:
         kb = InlineKeyboardBuilder()
         kb.button(text="❌ Отмена", callback_data=ChanFactCb(action="menu"))
         await message.answer(
-            "⚠️ Название от 1 до 128 символов. Попробуйте ещё раз:",
+            "⚠️ Пришлите название текстом:",
             reply_markup=kb.as_markup(),
         )
         return
@@ -497,8 +497,10 @@ async def cb_chanf_skip_username(
 async def fsm_chanf_username(
     message: Message, state: FSMContext, pool: asyncpg.Pool
 ) -> None:
-    uname = (message.text or "").strip().lstrip("@")
-    if uname and (len(uname) < 5 or not all(c.isalnum() or c == "_" for c in uname)):
+    from services.username_engine import normalize_username as _nu
+    raw = (message.text or "").strip()
+    uname = _nu(raw.rsplit("/", 1)[-1])  # «@», регистр, t.me — сами
+    if raw and not uname:
         kb = InlineKeyboardBuilder()
         kb.button(
             text="⏭ Без юзернейма", callback_data=ChanFactCb(action="skip_username")
@@ -506,7 +508,7 @@ async def fsm_chanf_username(
         kb.button(text="❌ Отмена", callback_data=ChanFactCb(action="menu"))
         kb.adjust(1)
         await message.answer(
-            "⚠️ Юзернейм должен быть не менее 5 символов, только a-z, 0-9 и _. Попробуйте ещё раз:",
+            "⚠️ Нужны латинские буквы, от 5 символов:",
             reply_markup=kb.as_markup(),
         )
         return
@@ -883,12 +885,12 @@ async def fsm_bulk_chan_count(message: Message, state: FSMContext) -> None:
 
 @router.message(BulkChannelCreateFSM.waiting_prefix)
 async def fsm_bulk_chan_prefix(message: Message, state: FSMContext) -> None:
-    prefix = (message.text or "").strip()
-    if not prefix or len(prefix) > 100:
+    prefix = (message.text or "").strip()[:100]
+    if not prefix:
         kb = InlineKeyboardBuilder()
         kb.button(text="❌ Отмена", callback_data=ChanFactCb(action="menu"))
         await message.answer(
-            "⚠️ Название от 1 до 100 символов. Попробуйте ещё раз:",
+            "⚠️ Пришлите название текстом:",
             reply_markup=kb.as_markup(),
         )
         return
