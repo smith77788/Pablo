@@ -885,7 +885,8 @@ function _spAccountSection() {
     '<select id="f_account_id" onchange="spAccountToggle()">' + opts + '</select>' +
     '<div class="field-note">Один активный менеджер на аккаунт. Он отвечает тем, кто написал ' +
     'первым, сам первым не пишет. Если вы ответите клиенту с этого аккаунта сами, ' +
-    'менеджер замолчит в этом чате.</div></div>';
+    'менеджер замолчит в этом чате.</div>' +
+    '<div id="spAccState" class="field-note"></div></div>';
   h += '<div id="spAccScope">' +
     _spField({ k: 'account_all_dms', label: 'Отвечать во всех личных сообщениях', type: 'bool' }) +
     _spField({ k: 'account_skip_contacts', label: 'Не отвечать людям из контактов аккаунта', type: 'bool' }) +
@@ -916,6 +917,12 @@ function spAccountToggle() {
   const sel = document.getElementById('f_account_id');
   const box = document.getElementById('spAccScope');
   if (sel && box) box.style.display = sel.value ? '' : 'none';
+  // Как до менеджера доходят сообщения аккаунта — строки пишет сервер
+  // (account_sales.status_lines): бизнес-бот и подключение аккаунта.
+  const st = document.getElementById('spAccState');
+  if (!st || !sel) return;
+  const acc = (_spAccounts || []).find(a => String(a.id) === String(sel.value));
+  st.innerHTML = acc ? (acc.status_lines || []).map(esc).join('<br>') : '';
 }
 
 function _spAccountPayload() {
