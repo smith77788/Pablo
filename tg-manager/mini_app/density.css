@@ -37,6 +37,14 @@
 /* Поля ввода и выбора. */
 .inp,.sel{padding:8px 10px;min-height:36px}
 .field{margin-bottom:10px}
+/* Поля внутри .field — та же высота, что у .inp: раньше 10/12 px паддинга
+   и подпись с отступом 5 px растягивали форму вдвое против остальных экранов. */
+.field input:not([type=checkbox]):not([type=radio]),.field select,.field textarea{padding:8px 10px;min-height:36px}
+.field label{margin-bottom:4px}
+/* Строка-галочка внутри поля. `.field label{display:block}` сильнее
+   `.chk-row{display:flex}`, и галочка прилипала к концу подписи, а строка
+   теряла высоту 40 px («Называть цены клиенту☑», «Печать…☑»). */
+.field label.chk-row{display:flex;align-items:center;gap:8px;margin-bottom:0;color:var(--text);font-weight:500;letter-spacing:0}
 
 /* Чипы фильтров. */
 .chip,.lf-chip{min-height:32px;padding:5px 11px}
@@ -67,3 +75,12 @@
 
 /* Нижние вкладки. */
 .tab-ico{font-size:20px;padding:4px 14px}
+
+/* «Настройка менеджера» (screens/sales_manager.js): вкладки одной строкой с
+   прокруткой вместо двух рядов, короткие поля парой, «Пока пусто» — строкой
+   подсказки, а не крупным блоком по центру. */
+.sp-tab{flex:0 0 auto;white-space:nowrap}
+.sb-pass > .field.sp-half{display:inline-block;width:50%;vertical-align:top;box-sizing:border-box}
+.sb-pass > .field.sp-hl{padding-right:4px}
+.sb-pass > .field.sp-hr{padding-left:4px}
+.sp-pane .empty-inline{padding:2px 16px 6px;text-align:left;font-size:var(--fs-sm)}

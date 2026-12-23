@@ -6867,6 +6867,20 @@ async def _dispatch_farm_tend(pool, bot, op_id, owner_id, params) -> dict:
     return await exec_tend(pool, bot, op_id, owner_id, params)
 
 
+async def _dispatch_resource_activity(pool, bot, op_id, owner_id, params) -> dict:
+    """День активности в своих ресурсах (S1): одна операция — один день сессии."""
+    from services.activity_turn import exec_resource_activity
+
+    return await exec_resource_activity(pool, bot, op_id, owner_id, params)
+
+
+async def _dispatch_content_mesh(pool, bot, op_id, owner_id, params) -> dict:
+    """Доставки сетки контента (S1): одна операция — созревшие доставки сетки."""
+    from services.content_mesh_turn import exec_content_mesh
+
+    return await exec_content_mesh(pool, bot, op_id, owner_id, params)
+
+
 async def _dispatch_chat_warmup(pool, bot, op_id, owner_id, params) -> dict:
     """Ход прогрева в чатах (S1): одна операция — один ход сессии."""
     from services.chat_warmup_turn import exec_chat_warmup
@@ -7064,6 +7078,8 @@ def _build_dispatch() -> dict:
         "farm_transfer": _dispatch_farm_transfer,
         "scheduled_fill": _dispatch_scheduled_fill,
         "chat_warmup": _dispatch_chat_warmup,
+        "content_mesh": _dispatch_content_mesh,
+        "resource_activity": _dispatch_resource_activity,
         # ── Прочее ────────────────────────────────────────────────────────────
         "contacts_sync": _dispatch_contacts_sync,
         "contacts_push": _dispatch_contacts_push,
@@ -13423,6 +13439,7 @@ from services.op_drivers.contacts import (  # noqa: E402,F401  (после вс�
 
 # Исполнитель «бот Infragram — бизнес-бот аккаунтов» живёт в services/op_drivers/business_bot.py.
 from services.op_drivers.business_bot import (  # noqa: E402,F401  (после всех определений — циклический импорт)
+    _business_bot_pause,
     _exec_business_bot_connect,
 )
 

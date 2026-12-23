@@ -120,6 +120,12 @@ WITH acts AS (
    WHERE w.owner_id = $1 AND w.status IN ('ok', 'error')
      AND w.created_at >= now() - make_interval(days => $2::int)
   UNION ALL
+  SELECT 'account_sales', s.status = 'ok', NULLIF(s.last_reason, '')
+    FROM account_sales_outcomes s
+    CROSS JOIN LATERAL generate_series(1, LEAST(s.n, 100000)) AS one
+   WHERE s.owner_id = $1 AND s.status IN ('ok', 'error')
+     AND s.day >= (now() - make_interval(days => $2::int))::date
+  UNION ALL
   SELECT 'content_mesh', q.status = 'sent', q.error_msg
     FROM mesh_queue q
     JOIN content_meshes m ON m.id = q.mesh_id
@@ -139,6 +145,7 @@ ENGINE_LABELS = {
     "chat_warmup": "Прогрев в чатах",
     "activity": "Активность аккаунтов",
     "content_mesh": "Сетка контента",
+    "account_sales": "Менеджер продаж на аккаунтах",
 }
 
 
@@ -147,9 +154,11 @@ def background(rows) -> list[dict]:
 
     Прогрев в чатах, переведённый в очередь (S1), считается как обычные
     операции — здесь его нет, иначе ходы посчитались бы дважды."""
-    from services import chat_warmup
-    if chat_warmup.via_queue():
-        rows = [r for r in rows if r["engine"] != "chat_warmup"]
+    from services import activity_engine, chat_warmup, content_mesh
+    queued = ({"chat_warmup"} if chat_warmup.via_queue() else set()) | (
+        {"activity"} if activity_engine.via_queue() else set()) | (
+        {"content_mesh"} if content_mesh.via_queue() else set())
+    rows = [r for r in rows if r["engine"] not in queued]
     out = [{"engine": r["engine"],
             "label": ENGINE_LABELS.get(r["engine"], r["engine"]),
             "ok": int(r["ok"] or 0), "failed": int(r["failed"] or 0),

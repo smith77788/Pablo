@@ -174,3 +174,44 @@ def test_owner_own_account_stays_a_vault():
             await pool.close()
 
     asyncio.run(go())
+
+
+def test_bulk_summary_counts_only_what_the_button_will_connect():
+    from services import account_business_bot as bb
+
+    async def go():
+        pool = await _pool()
+        try:
+            await _clean(pool)
+            ids = []
+            for n in range(7):
+                ids.append(await pool.fetchval(
+                    "INSERT INTO tg_accounts(owner_id, phone, session_str, tg_user_id) "
+                    "VALUES ($1, $2, 'x', $3) RETURNING id",
+                    OWNER, f"+7999053110{n}", FLEET_UID + 100 + n))
+            off = await pool.fetchval(
+                "INSERT INTO tg_accounts(owner_id, phone, session_str, is_active) "
+                "VALUES ($1, '+79990531199', 'x', FALSE) RETURNING id", OWNER)
+            await pool.execute(
+                "INSERT INTO tg_accounts(owner_id, phone, session_str) "
+                "VALUES ($1, '+79990531198', 'x')", OTHER)
+            # 0 — без статуса, 1 — ошибка, 2 — подключён, 3 — нет Premium,
+            # 4 — в очереди, 5 — отключён руками, 6 — пауза Telegram.
+            for acc, st in zip(ids[1:], [bb.ERROR, bb.CONNECTED, bb.NO_PREMIUM,
+                                          bb.PENDING, bb.DISABLED, bb.FLOOD]):
+                await bb.set_status(pool, acc, st)
+            s = await bb.bulk_summary(pool, OWNER)
+            assert s["ids"] == [ids[0], ids[1], ids[6]]
+            assert s["to_connect"] == 3 and s["active"] == 7 and off not in s["ids"]
+            assert (s["connected"], s["no_premium"], s["pending"]) == (1, 1, 1)
+            # Остановленная операция не оставляет «подключается» навсегда.
+            await bb.release_pending(pool, [ids[4], ids[2]], "остановлено")
+            assert await pool.fetchval(
+                "SELECT status FROM account_business_bot WHERE account_id=$1", ids[4]) == bb.ERROR
+            assert await pool.fetchval(
+                "SELECT status FROM account_business_bot WHERE account_id=$1", ids[2]) == bb.CONNECTED
+        finally:
+            await _clean(pool)
+            await pool.close()
+
+    asyncio.run(go())
