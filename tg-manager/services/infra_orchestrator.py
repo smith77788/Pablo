@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 import asyncpg
@@ -239,7 +240,7 @@ DEFER_WHEN_BUSY_MIN = 30
 
 async def start_time_for_op(
     pool: asyncpg.Pool, owner_id: int, op_type: str = "default",
-) -> tuple["datetime | None", str]:
+) -> tuple[datetime | None, str]:
     """Когда запускать операцию: (None, "") — сейчас, иначе (время, причина).
 
     Вместо отказа «Инфраструктура перегружена — повторите позже» операция
@@ -253,8 +254,7 @@ async def start_time_for_op(
         return None, ""
     if ready:
         return None, ""
-    from datetime import datetime as _dt, timedelta as _td, timezone as _tz
-    return _dt.now(_tz.utc) + _td(minutes=DEFER_WHEN_BUSY_MIN), reason
+    return datetime.now(timezone.utc) + timedelta(minutes=DEFER_WHEN_BUSY_MIN), reason
 
 
 def deferred_note(reason: str) -> str:

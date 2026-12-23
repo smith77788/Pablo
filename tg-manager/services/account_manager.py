@@ -3063,7 +3063,18 @@ def _extract_tdata_sessions_opentele(tdata_path: str) -> list[str] | None:
     return sessions or None
 
 
-async def import_from_tdata(tdata_path: str) -> tuple[str, dict]:
+async def import_from_tdata(tdata_path: str, extract_dir: str | None = None,
+                            ) -> tuple[str, dict]:
+    """tdata → (строка сессии, info). С `extract_dir` (корень распакованного
+    архива с одним аккаунтом) ещё и пароль 2FA из файла рядом — строка
+    «2fa: …» (_attach_folder_twofa)."""
+    session_str, info = await _import_from_tdata_core(tdata_path)
+    if extract_dir:
+        _attach_folder_twofa(info, tdata_path, extract_dir, [tdata_path])
+    return session_str, info
+
+
+async def _import_from_tdata_core(tdata_path: str) -> tuple[str, dict]:
     """Convert a TDesktop tdata directory to Telethon StringSession.
 
     Сначала opentele (оффлайн-извлечение authKey), затем нативный конвертер.

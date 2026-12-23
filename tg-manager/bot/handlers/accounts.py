@@ -3828,7 +3828,6 @@ async def handle_import_tdata(
             )
             return
 
-        # Locate tdata folder inside the extract
         tdata_path = _find_tdata_root(extract_dir)
         if not tdata_path:
             await state.clear()
@@ -3845,10 +3844,7 @@ async def handle_import_tdata(
 
         await msg.edit_text("⏳ Конвертирую tdata в сессию Telethon...")
         try:
-            session_str, info = await import_from_tdata(tdata_path)
-            # Пароль 2FA, который владелец положил рядом строкой «2fa: …».
-            from services.account_manager import _attach_folder_twofa
-            _attach_folder_twofa(info, tdata_path, extract_dir, [tdata_path])
+            session_str, info = await import_from_tdata(tdata_path, extract_dir)
         except ImportError:
             await state.clear()
             kb = InlineKeyboardBuilder()
