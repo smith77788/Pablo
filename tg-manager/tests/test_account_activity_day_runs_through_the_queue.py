@@ -53,7 +53,7 @@ def test_the_day_is_a_registered_operation():
 
 
 def test_each_action_is_journaled_with_its_code(monkeypatch):
-    async def fake_day(pool, session, journal=None):
+    async def fake_day(pool, session, journal=None, **kw):
         await journal(7, "send_reaction", "@own", True, None)
         await journal(7, "send_comment", "@own", False, "A wait of 30 seconds is required")
         return {"actions_ok": 1, "actions_fail": 1, "completed": False}
