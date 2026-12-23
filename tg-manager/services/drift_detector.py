@@ -309,7 +309,9 @@ async def _announce_blocks(pool, bot, newly_blocked: dict, unblocked: dict,
                 await db.notify_if_enabled(
                     pool, bot, owner_id, "restriction",
                     tg_block.build_unblock_alert(_channel_name(ch)),
-                    dedup_key=f"channel_tg_unblocked:{owner_id}:{ch['channel_id']}")
+                    dedup_key=f"channel_tg_unblocked:{owner_id}:{ch['channel_id']}",
+                    # Хорошая новость без действия — только лента.
+                    miniapp_feed_only=True)
             except Exception:
                 log.debug("drift_detector: уведомление о разблокировке %s не ушло",
                           ch["channel_id"])
@@ -633,7 +635,15 @@ async def _check_all(pool: asyncpg.Pool, bot) -> bool:
                         + "\n".join(change_lines)
                         + tpl_note
                     )
-                    await db.notify_if_enabled(pool, bot, owner_id, "restriction", msg)
+                    # В Telegram — только неожиданная смена (не похожа ни на
+                    # один шаблон: возможен чужой доступ к каналу). Смена по
+                    # шаблону или частичная — ожидаемая работа, её место в
+                    # ленте мини-аппа. Свой ключ на канал: иначе изменения
+                    # разных каналов делили бы один слот анти-спама.
+                    await db.notify_if_enabled(
+                        pool, bot, owner_id, "restriction", msg,
+                        dedup_key=f"drift:{ch['id']}",
+                        miniapp_feed_only=(verdict != "unexpected"))
                 elif not old_about and new_about:
                     # First-time about capture — just store it silently
                     await pool.execute(

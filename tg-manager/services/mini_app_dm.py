@@ -30,7 +30,7 @@ def setup_routes(app: web.Application, pool) -> None:
         _safe_fetchrow, log,
     )
     from services.security import (
-        check_sql_suspicious, is_safe_public_url, validate_string,
+        is_safe_public_url, validate_string,
     )
 
     async def dm_campaign_launch(request: web.Request) -> web.Response:
@@ -133,8 +133,6 @@ def setup_routes(app: web.Application, pool) -> None:
             text = validate_string(body.get("text"), max_len=4096)
             if not text:
                 return _err("Текст не может быть пустым", 400)
-            if check_sql_suspicious(text):
-                return _err("Недопустимые символы в тексте", 400)
             args.append(text)
             sets.append(f"text_template=${len(args)}")
 

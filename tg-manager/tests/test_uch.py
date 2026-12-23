@@ -1162,15 +1162,15 @@ class TestBroadcasterOptimizations:
 class TestBroadcasterSecurity:
     """Tests for broadcaster input validation and access checks."""
 
-    def test_broadcaster_input_validation_sql_suspicious(self):
-        from services.security import check_sql_suspicious
+    def test_no_sql_lookalike_text_filter(self):
+        """Обычный текст с кавычками и словами update/create не отклоняется.
 
-        assert check_sql_suspicious("Hello World") is False
-        assert check_sql_suspicious("'; DROP TABLE users; --") is True
-        assert check_sql_suspicious("1' OR '1'='1") is True
-        assert check_sql_suspicious("UNION SELECT * FROM users") is True
-        assert check_sql_suspicious("") is False
-        assert check_sql_suspicious("Привет мир") is False
+        Был фильтр check_sql_suspicious: он резал «We've updated our prices;»
+        и гасил поставленные рассылки, хотя запросы параметризованы.
+        """
+        import services.security as sec
+
+        assert not hasattr(sec, "check_sql_suspicious")
 
     def test_broadcaster_input_validation_string(self):
         from services.security import validate_string

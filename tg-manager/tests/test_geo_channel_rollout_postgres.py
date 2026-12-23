@@ -180,9 +180,12 @@ def test_owned_channel_job_does_not_wait_on_start_notification(monkeypatch):
                     assert attempted == [1] and elapsed >= 1.2
                 else:
                     assert attempted == []
+                    # «Принята исполнителем» — только лента мини-аппа (решение
+                    # владельца 23.12.2026): в очередь доставки в личку не идёт.
                     assert await pool.fetchval(
-                        "SELECT count(*) FROM notification_outbox WHERE user_id=$1 AND pref='op_started'", OWNER
-                    ) == 1
+                        "SELECT count(*) FROM notification_outbox WHERE user_id=$1 "
+                        "AND pref='op_started' AND id>$2", OWNER, previous_notice_id
+                    ) == 0
             finally:
                 # The outbox worker claims globally. Do not leave this fixture's
                 # start notice for an unrelated test after it becomes due.

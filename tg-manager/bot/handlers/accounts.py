@@ -3465,14 +3465,12 @@ async def handle_send_msg_chat_id(
         )
         return
 
-    # Принимаем @username или числовой chat_id
-    if raw.startswith("@"):
-        chat_id_value: str | int = raw
-    elif raw.lstrip("-").isdigit():
-        chat_id_value = int(raw)
-    else:
+    # ID, @name, name или t.me/name (services/tg_ref.py)
+    from services.tg_ref import chat_ref
+    chat_id_value = chat_ref(raw)
+    if chat_id_value is None:
         await message.answer(
-            "❌ Неверный формат. Введите числовой ID или @username:",
+            "❌ Не понял чат. Пришлите ID, @username или ссылку t.me:",
             reply_markup=_cancel_markup(),
         )
         return
@@ -3828,7 +3826,6 @@ async def handle_import_tdata(
             )
             return
 
-        # Locate tdata folder inside the extract
         tdata_path = _find_tdata_root(extract_dir)
         if not tdata_path:
             await state.clear()
@@ -3845,7 +3842,7 @@ async def handle_import_tdata(
 
         await msg.edit_text("⏳ Конвертирую tdata в сессию Telethon...")
         try:
-            session_str, info = await import_from_tdata(tdata_path)
+            session_str, info = await import_from_tdata(tdata_path, extract_dir)
         except ImportError:
             await state.clear()
             kb = InlineKeyboardBuilder()

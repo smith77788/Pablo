@@ -107,7 +107,7 @@ def setup_routes(app: web.Application, pool) -> None:
         channel_manage_confirmed, channel_manage_worker_op, managed_channel_role,
     )
     from services.security import (
-        check_sql_suspicious, selection_ids, tg_id, validate_integer, validate_string,
+        selection_ids, tg_id, validate_integer, validate_string,
     )
 
     # Режимы задержки массового вступления. Единственный потребитель —
@@ -283,8 +283,6 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Нужен текст")
         if _postbot.has_explicit_intent(text) and not _postbot.parse_reference(text):
             return _err("Неверный формат: укажите @PostBot и один код публикации", 400)
-        if check_sql_suspicious(text):
-            return _err("Недопустимые символы в тексте поста")
         if len(text) > 4096:
             return _err("Сообщение длиннее 4096 символов")
         ch = await _safe_fetchrow(pool,
@@ -1762,16 +1760,11 @@ def setup_routes(app: web.Application, pool) -> None:
         # Ban-safety: массовый join/leave — рисковая операция, и бот проверяет
         # давление инфраструктуры ПЕРЕД постановкой. Мини-апп обязан так же,
         # иначе через второй вход тот же аккаунт получит больше нагрузки.
-        try:
-            from services import infra_orchestrator
-            op_name = "bulk_join" if kind == "join" else "bulk_leave"
-            ready, reason = await infra_orchestrator.is_ready_for_op(pool, uid, op_name)
-            if not ready:
-                return _err(f"Инфраструктура перегружена: {reason}", 429)
-        except Exception:
-            # Гейт давления — защита, а не блокер: его собственный сбой не должен
-            # мешать пользователю запустить операцию.
-            log.warning("_mass_membership_op(%s): pressure check failed", kind, exc_info=True)
+        # Высокое давление — не отказ 429, а отложенный запуск: ограничение
+        # остаётся, но повторять запуск руками не нужно (start_time_for_op).
+        from services import infra_orchestrator
+        when, why = await infra_orchestrator.start_time_for_op(
+            pool, uid, "bulk_join" if kind == "join" else "bulk_leave")
 
         op_type = "bulk_join" if kind == "join" else "bulk_leave"
         key = "links" if kind == "join" else "channels"
@@ -1780,13 +1773,14 @@ def setup_routes(app: web.Application, pool) -> None:
             from services import operation_bus
             op_id = await operation_bus.submit(
                 pool, uid, op_type, params,
-                total_items=len(targets) * len(acc_ids),
+                total_items=len(targets) * len(acc_ids), scheduled_for=when,
                 label=(f"{'Вступление в' if kind == 'join' else 'Выход из'} "
                        f"{len(targets)} чатов × {len(acc_ids)} акк."),
             )
             return _json_resp({
                 "ok": True, "op_id": op_id,
                 "targets": len(targets), "accounts": len(acc_ids),
+                **infra_orchestrator.deferred_fields(when, why),
             })
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
@@ -1812,8 +1806,6 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Введите текст поста", 400)
         if _postbot.has_explicit_intent(text) and not _postbot.parse_reference(text):
             return _err("Неверный формат: укажите @PostBot и один код публикации", 400)
-        if check_sql_suspicious(text):
-            return _err("Недопустимые символы в тексте", 400)
 
         # Ключа нет — все каналы аккаунта; пустой или битый список — отказ.
         wanted, _sel_err = selection_ids(data, "channel_ids", what="канал")

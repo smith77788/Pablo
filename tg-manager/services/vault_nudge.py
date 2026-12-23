@@ -134,7 +134,9 @@ async def check_once(pool: asyncpg.Pool, bot: Bot) -> int:
         try:
             await _db.notify_if_enabled(pool, bot, uid, "advice", TEXTS[n],
                                         reply_markup=markup,
-                                        dedup_key=f"vault_nudge_{n + 1}")
+                                        dedup_key=f"vault_nudge_{n + 1}",
+                                        # Только лента: напоминание-реклама.
+                                        miniapp_feed_only=True)
             sent += 1
         except Exception:
             log.debug("vault_nudge: не удалось отправить uid=%s", uid, exc_info=True)
