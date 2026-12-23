@@ -1385,6 +1385,45 @@ def setup_routes(app: web.Application, pool) -> None:
         return _json_resp({"ok": True, "op_id": op_id,
                            "business_bot": _bb.describe({"status": _bb.PENDING})})
 
+    async def accounts_business_bot_summary(request: web.Request) -> web.Response:
+        """Сколько аккаунтов флота ещё без бизнес-бота Infragram (экран «Аккаунты»)."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import account_business_bot as _bb
+        try:
+            summary = await _bb.bulk_summary(pool, uid)
+        except Exception:
+            log.exception("accounts_business_bot_summary uid=%s", uid)
+            return _err("Не удалось посчитать аккаунты", 503)
+        summary.pop("ids", None)
+        return _json_resp(summary)
+
+    async def accounts_business_bot_connect_all(request: web.Request) -> web.Response:
+        """«Подключить ко всем»: бот Infragram бизнес-ботом уже добавленных аккаунтов.
+
+        Список считается здесь же, на сервере, тем же запросом, что и число на
+        кнопке: подключённых, стоящих в очереди, без Premium и отключённых на
+        самом аккаунте не трогаем. Одна операция в общей очереди; исполнитель
+        останавливается после серии неожиданных ошибок (канарейка)."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import account_business_bot as _bb
+        try:
+            summary = await _bb.bulk_summary(pool, uid)
+        except Exception:
+            log.exception("accounts_business_bot_connect_all uid=%s", uid)
+            return _err("Не удалось посчитать аккаунты", 503)
+        ids = summary["ids"]
+        if not ids:
+            return _err("Подключать нечего: на всех аккаунтах бот уже подключён или ждёт своей очереди", 409)
+        op_id = await _bb.schedule(pool, uid, ids,
+                                   label=f"Подключение бизнес-бота на {len(ids)} аккаунтах")
+        if not op_id:
+            return _err("Не удалось поставить подключение в очередь", 503)
+        return _json_resp({"ok": True, "op_id": op_id, "count": len(ids)})
+
     async def account_twofa_known(request: web.Request) -> web.Response:
         """Записать известный владельцу пароль 2FA, не меняя его в Telegram.
 
@@ -3130,6 +3169,8 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/account/{acc_id}/check_restriction", account_check_restriction)
     app.router.add_post("/api/miniapp/account/{acc_id}/twofa_known", account_twofa_known)
     app.router.add_post("/api/miniapp/account/{acc_id}/business_bot", account_business_bot_connect)
+    app.router.add_get("/api/miniapp/accounts/business_bot", accounts_business_bot_summary)
+    app.router.add_post("/api/miniapp/accounts/business_bot/connect_all", accounts_business_bot_connect_all)
     app.router.add_get("/api/miniapp/account/{acc_id}/sessions", account_sessions)
     app.router.add_get("/api/miniapp/account/{acc_id}/avatar", account_avatar)
     app.router.add_get("/api/miniapp/account/{acc_id}/ban_risk", account_ban_risk)

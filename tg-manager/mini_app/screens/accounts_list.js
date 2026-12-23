@@ -292,6 +292,45 @@ async function _accLoadFirst() {
   }
 }
 
+// Бот Infragram — бизнес-бот уже добавленных аккаунтов (services/account_business_bot):
+// строка с числом и кнопкой. Новые аккаунты подключаются сами; строки нет,
+// когда подключать нечего. Число и список считает сервер одним запросом.
+async function loadAccBizBot() {
+  let box = document.getElementById('accBizBot');
+  const anchor = document.getElementById('badgeSrc-accounts');
+  if (!box && anchor) {
+    box = document.createElement('div');
+    box.id = 'accBizBot'; box.className = 'badge-src is-info'; box.hidden = true;
+    anchor.after(box);
+  }
+  if (!box) return;
+  try {
+    const d = await api('/api/miniapp/accounts/business_bot');
+    const n = Number(d.to_connect) || 0;
+    box.hidden = !n;
+    if (!n) return;
+    box.innerHTML = `<span class="badge-src-ico" aria-hidden="true">🤖</span>
+      <span class="badge-src-body"><b>Бизнес-бот Infragram не подключён на ${n} из ${Number(d.active) || n} ${plural(Number(d.active) || n, 'аккаунта', 'аккаунтов', 'аккаунтов')}</b></span>
+      <button type="button" class="btn btn-s badge-src-btn" onclick="connectAccBizBotAll(${n}, this)">Подключить</button>`;
+  } catch (e) {
+    box.hidden = true;
+  }
+}
+
+async function connectAccBizBotAll(n, button) {
+  if (!await askConfirm(`Подключить бота Infragram бизнес-ботом на ${n} ${plural(n, 'аккаунте', 'аккаунтах', 'аккаунтах')}? Аккаунты без Telegram Premium получат пометку в карточке, а не ошибку.`)) return;
+  button.disabled = true;
+  try {
+    const r = await api('/api/miniapp/accounts/business_bot/connect_all', {method:'POST'});
+    toast(`🤖 Подключение поставлено в очередь (#${r.op_id}).`);
+    if (r.op_id) pollOpResult(r.op_id, 'Подключение бизнес-бота');
+    button.closest('#accBizBot').hidden = true;
+  } catch (e) {
+    toast('⚠️ ' + errRu(e, 'Не удалось поставить подключение'));
+    button.disabled = false;
+  }
+}
+
 // Вход владельца в Infragram относится ко всему приложению, не к строке флота.
 // Строка показывается, только когда есть о чём сказать: других входов нет —
 // её нет; владелец нажал «×» — молчит, пока входов не станет больше
@@ -352,6 +391,7 @@ function accOwnerSessionsHide() {
 
 async function loadAccounts() {
   loadAccOwnerSessions();
+  void loadAccBizBot();
   fleetToolsInit('accounts');
   loadAccTags();
   fsLoadCareful();

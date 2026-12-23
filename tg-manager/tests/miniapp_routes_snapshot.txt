@@ -94,6 +94,7 @@ GET /api/miniapp/account/{acc_id}/dialog/{peer}/history
 GET /api/miniapp/account/{acc_id}/dialogs
 GET /api/miniapp/account/{acc_id}/sessions
 GET /api/miniapp/accounts
+GET /api/miniapp/accounts/business_bot
 GET /api/miniapp/accounts/export
 GET /api/miniapp/accounts/export_xlsx
 GET /api/miniapp/accounts/health
@@ -615,6 +616,7 @@ HEAD /api/miniapp/account/{acc_id}/dialog/{peer}/history
 HEAD /api/miniapp/account/{acc_id}/dialogs
 HEAD /api/miniapp/account/{acc_id}/sessions
 HEAD /api/miniapp/accounts
+HEAD /api/miniapp/accounts/business_bot
 HEAD /api/miniapp/accounts/export
 HEAD /api/miniapp/accounts/export_xlsx
 HEAD /api/miniapp/accounts/health
@@ -1165,6 +1167,7 @@ POST /api/miniapp/account/{acc_id}/twofa_known
 POST /api/miniapp/account/{acc_id}/warmup/pause
 POST /api/miniapp/account/{acc_id}/warmup/start
 POST /api/miniapp/accounts/bulk_profile
+POST /api/miniapp/accounts/business_bot/connect_all
 POST /api/miniapp/accounts/check
 POST /api/miniapp/accounts/check_all
 POST /api/miniapp/accounts/mass
