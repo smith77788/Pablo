@@ -91,6 +91,10 @@ def test_reimport_same_account_different_phone_no_duplicate(monkeypatch):
             assert ph == "+79990000001"
         finally:
             await pool.execute("DELETE FROM tg_accounts WHERE owner_id=$1", OWNER)
+            # Импорт ставит в очередь подключение бизнес-бота. Строки «pending»
+            # переживали тест, и следующий сценарий воркера в той же части
+            # набора забирал их вместо своей операции.
+            await pool.execute("DELETE FROM operation_queue WHERE owner_id=$1", OWNER)
             await pool.close()
 
     asyncio.run(go())
@@ -129,6 +133,10 @@ def test_same_phone_reimport_still_updates_in_place(monkeypatch):
             assert id1 == id2 and cnt == 1
         finally:
             await pool.execute("DELETE FROM tg_accounts WHERE owner_id=$1", OWNER)
+            # Импорт ставит в очередь подключение бизнес-бота. Строки «pending»
+            # переживали тест, и следующий сценарий воркера в той же части
+            # набора забирал их вместо своей операции.
+            await pool.execute("DELETE FROM operation_queue WHERE owner_id=$1", OWNER)
             await pool.close()
 
     asyncio.run(go())
