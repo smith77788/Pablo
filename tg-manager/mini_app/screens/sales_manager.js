@@ -375,9 +375,13 @@ function _spField(f) {
   const id = 'f_' + f.k;
   // Человеческий ввод вместо форматов: часы — выбором времени, дни — кнопками,
   // часовой пояс — городом. В базу уходит тот же формат, что и раньше.
-  if (f.k === 'work_start' || f.k === 'work_end') {
-    return '<div class="field"><label>' + (f.k === 'work_start' ? 'Начало работы' : 'Конец работы') +
-      '</label><input type="time" id="' + id + '"><div class="field-note">Пусто — круглосуточно</div></div>';
+  // Начало и конец — одна строка: два поля по полэкрана и одна подпись.
+  if (f.k === 'work_end') return '';
+  if (f.k === 'work_start') {
+    return '<div class="field"><div style="display:flex;gap:8px">' +
+      '<input type="time" id="f_work_start" aria-label="Начало работы" style="flex:1;min-width:0">' +
+      '<input type="time" id="f_work_end" aria-label="Конец работы" style="flex:1;min-width:0"></div>' +
+      '<div class="field-note">С какого по какое время. Пусто — круглосуточно</div></div>';
   }
   if (f.k === 'work_days') return _spChips(id, 'sp-wd', 'Рабочие дни', ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс']
     .map((d, i) => [i + 1, d]), 'Ничего не выбрано — каждый день');
@@ -408,8 +412,8 @@ function _spField(f) {
   } else if (f.type === 'bool') {
     // Подпись не была связана с галочкой (ни обёртки, ни for): тап по тексту
     // не делал ничего, а цель сводилась к самому квадратику 13×13.
-    return '<div class="field" style="display:flex;align-items:center;gap:10px;justify-content:space-between">' +
-      '<label class="chk-row" for="' + id + '" style="margin:0;flex:1;justify-content:space-between;cursor:pointer">' +
+    return '<div class="field">' +
+      '<label class="chk-row" for="' + id + '" style="margin:0;display:flex;justify-content:space-between;cursor:pointer">' +
       esc(f.label) + '<input type="checkbox" id="' + id + '"></label></div>';
   } else if (f.type === 'secret') {
     // Секрет не возвращается с сервера: поле всегда пустое, пустое при
@@ -423,7 +427,10 @@ function _spField(f) {
   } else {
     inner = '<input type="text" id="' + id + '"' + ph + '>';
   }
-  return '<div class="field"><label>' + esc(f.label) + '</label>' + inner + '</div>';
+  // Короткие соседние поля — парой в строку, а не по одному на экран.
+  const half = ' gender tone emoji_level humor_level '.includes(' ' + f.k + ' ') ? ' sp-half sp-hl'
+    : ' age formality msg_length language '.includes(' ' + f.k + ' ') ? ' sp-half sp-hr' : '';
+  return '<div class="field' + half + '"><label>' + esc(f.label) + '</label>' + inner + '</div>';
 }
 
 // Кнопки-галочки, которые пишут выбранные значения через запятую в скрытое поле.
@@ -595,10 +602,10 @@ function _spRenderForm(persona, products) {
     ".forEach(function(e){e.classList.toggle('on',e.dataset.t===t)});" +
     "document.querySelectorAll('#s-salesedit-body .sp-pane').forEach(function(e){" +
     "e.style.display=e.dataset.t===t?'':'none'});window.scrollTo(0,0)";
-  return '<div class="ui-seg" style="display:flex;flex-wrap:wrap;width:100%;box-sizing:border-box;' +
+  return '<div class="ui-seg" style="display:flex;overflow-x:auto;scrollbar-width:none;margin:0 12px 6px;box-sizing:border-box;' +
     'position:sticky;top:0;z-index:5">' + names.map((n, i) => '<button type="button" class="ui-seg-btn sp-tab' +
       (i ? '' : ' on') + '" data-t="' + n[0] + '" onclick="' + pick + '">' + n[1] + '</button>').join('') +
-    '</div>' + names.map((n, i) => '<div class="sp-pane" data-t="' + n[0] + '"' +
+    '</div>' + names.map((n, i) => '<div class="sp-pane sb-pass" data-t="' + n[0] + '"' +
       (i ? ' style="display:none"' : '') + '>' + T[n[0]] + '</div>').join('') +
     '<div style="position:sticky;bottom:0;padding:10px 0;background:var(--bg);z-index:5">' +
     '<button class="btn btn-p" style="width:100%" onclick="spSave()">💾 Сохранить</button></div>';

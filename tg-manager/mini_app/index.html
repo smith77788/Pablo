@@ -5405,8 +5405,8 @@ textarea.ff-control{resize:vertical}
       Хранилище перестаёт быть архивом и становится триггером на граф контактов.
       Работает при подключённом Хранилище.
     </div>
-    <div id="intentSeedBox" style="display:none;margin-bottom:8px">
-      <button class="btn btn-s" style="width:100%;font-size:var(--fs-md)" onclick="seedIntentDefaults()">✨ Включить рекомендованные правила</button>
+    <div id="intentSeedBox" class="sb-pass" style="display:none;margin-bottom:8px">
+      <button class="btn btn-s" style="font-size:var(--fs-md)" onclick="seedIntentDefaults()">✨ Включить рекомендованные правила</button>
     </div>
     <div class="sec" style="margin-top:4px">➕ Новое правило</div>
     <div style="background:var(--bg2);border-radius:var(--radius-lg);padding:12px;margin:0 16px 10px">
@@ -8761,10 +8761,10 @@ textarea.ff-control{resize:vertical}
       <button class="btn btn-p" onclick="showParserTab('runs')" id="parserTabRuns">🕓 История</button>
       <button class="btn btn-s" onclick="showParserTab('audience')" id="parserTabAudience">👥 Аудитория</button>
     </div>
-    <div id="parserRunsPane">
+    <div id="parserRunsPane" class="sb-pass">
       <!-- Операции над базами: объединить / вычесть / снять дубли. Умение было
            только в боте, хотя сами базы видны здесь. -->
-      <button class="btn btn-s" onclick="toggleAudOps()" style="width:100%;margin:0 0 8px;font-size:var(--fs-md);padding:10px 6px">🧮 Собрать новую базу из этих</button>
+      <button class="btn btn-s" onclick="toggleAudOps()" style="margin:0 0 8px;font-size:var(--fs-md);padding:10px 6px">🧮 Собрать новую базу из этих</button>
       <div id="audOpsBox" style="display:none;margin:0 0 10px;padding:10px 12px;border-radius:var(--radius);background:var(--bg2)"></div>
       <div class="lst" id="parserRunList"><div class="spin-wrap"><div class="spin"></div></div></div>
     </div>
