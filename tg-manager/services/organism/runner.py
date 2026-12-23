@@ -289,9 +289,11 @@ async def _tick_owner(pool, bot, owner_id: int, *, notifier=None, now: float | N
             # Общий слой: тумблер «Советы», уровень «инфо» (тихие часы и
             # «только сводкой» уважаются).
             from database import db as _db
+            # Только лента: совет — не повод писать в Telegram.
             if not await _db.notify_if_enabled(
                     pool, bot, owner_id, "advice", msg,
-                    _snooze_kb(top["id"], top.get("action")), dedup_key=top["id"]):
+                    _snooze_kb(top["id"], top.get("action")), dedup_key=top["id"],
+                    miniapp_feed_only=True):
                 return False
     except Exception:
         log.debug("organism.runner: notify failed owner=%s", owner_id)

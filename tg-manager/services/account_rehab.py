@@ -976,7 +976,9 @@ async def notify_terminal(pool, bot) -> int:
                 build_terminal_alert(
                     name, r["phase"], r["attempts"],
                     frozen=str(r.get("acc_status") or "").lower() == "frozen"),
-                dedup_key=f"rehab:{r['acc_id']}:{r['phase']}")
+                dedup_key=f"rehab:{r['acc_id']}:{r['phase']}",
+                # «Освобождён» — аккаунт вернулся сам, только лента.
+                miniapp_feed_only=(r["phase"] == "freed"))
             sent += 1
         except _SkipNotify:
             pass

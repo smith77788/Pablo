@@ -568,20 +568,14 @@ def validate_start_param(param: str) -> bool:
     return bool(re.match(r'^[a-zA-Z0-9_-]{1,64}$', param.strip()))
 
 
-# ── SQL Injection Prevention ───────────────────────────────────────────────────
-
-# Characters that are dangerous in SQL when not parameterized.
-_SQL_INJECTION_CHARS = re.compile(r"['\";\\]|--|/\*|\*/|xp_|sp_|UNION|SELECT|INSERT|UPDATE|DELETE|DROP|ALTER|CREATE", re.IGNORECASE)
-
-
-def check_sql_suspicious(value: str) -> bool:
-    """Return True if value contains suspicious SQL patterns.
-
-    Note: This is adefense-in-depth check. Primary protection is parameterized queries.
-    """
-    if not value:
-        return False
-    return bool(_SQL_INJECTION_CHARS.search(value))
+# ── SQL ───────────────────────────────────────────────────────────────────────
+# Фильтра «подозрительных» символов в пользовательском тексте здесь больше нет
+# (check_sql_suspicious, до 23.12.2026). Он отклонял любой текст с апострофом,
+# кавычкой, точкой с запятой или словами update/create/select, а уже
+# поставленную рассылку молча гасил статусом «blocked». Все запросы
+# параметризованы — текст пользователя в SQL не подставляется, так что фильтр
+# ничего не защищал, а людям мешал. Имена таблиц/колонок — только
+# sanitize_identifier ниже.
 
 
 def sanitize_identifier(value: str, max_len: int = 64) -> Optional[str]:

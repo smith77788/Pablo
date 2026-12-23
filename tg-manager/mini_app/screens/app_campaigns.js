@@ -394,7 +394,7 @@ async function joinAllToGroup() {
     const jaRest = jaAll > jaTaken
       ? ` Взято ${num(jaTaken)} самых доверенных из ${num(jaAll)} — остальные можно добавить вторым запуском.`
       : '';
-    if (el) el.innerHTML = `<div style="padding:8px 10px;background:var(--bg2);border-radius:10px;line-height:1.6">🚪 Вступление запущено фоном (операция #${r.op_id}) — ${jaTaken} акк. вступают в «${esc(group)}».${jaRest} Прогресс — в разделе «Операции».</div>`;
+    if (el) el.innerHTML = `<div style="padding:8px 10px;background:var(--bg2);border-radius:10px;line-height:1.6">🚪 Вступление запущено фоном (операция #${r.op_id}) — ${jaTaken} акк. вступают в «${esc(group)}».${jaRest}${esc(r.note?' '+r.note:'')} Прогресс — в разделе «Операции».</div>`;
     toast('✅ Вступление запущено (операция #'+r.op_id+')');
   } catch(e) { if (el) el.innerHTML = '<span style="color:var(--red)">'+esc(errRu(e,'Ошибка'))+'</span>'; }
 }

@@ -1064,63 +1064,56 @@ def setup_routes(app: web.Application, pool) -> None:
             else:
                 # Гейт давления инфраструктуры — как у mass_report (самая
                 # баноопасная ветка). Fail-open: сбой проверки не блокирует.
-                blocked_reason = None
+                # Высокое давление — отложенный запуск, а не отказ.
+                from services import infra_orchestrator
+                _when, _why = await infra_orchestrator.start_time_for_op(
+                    pool, uid, "mass_report")
                 try:
-                    from services import infra_orchestrator
-                    ready, reason_txt = await infra_orchestrator.is_ready_for_op(
-                        pool, uid, "mass_report")
-                    if not ready:
-                        blocked_reason = reason_txt
-                except Exception:
-                    log.warning("complaint_submit: pressure check failed", exc_info=True)
-                if blocked_reason:
-                    in_app = {"error": f"Инфраструктура перегружена: {blocked_reason}"}
-                else:
+                    op_id = await _obus.submit(
+                        pool, uid, "mass_report",
+                        {"mode": mode, "target": target, "reason": tg_reason,
+                         "report_text": report_text, "msg_ids": msg_ids,
+                         "account_ids": usable_ids, "force": force_all},
+                        total_items=len(usable_ids), scheduled_for=_when,
+                        label=f"Жалоба: {target} [{category}] × {len(usable_ids)} акк.",
+                    )
+                    # Честно: сколько выбрано, сколько реально пойдёт и почему
+                    # остальные выпали — чтобы «1 из 10» не было загадкой.
+                    in_app = {"op_id": op_id, "accounts": len(usable_ids),
+                              "selected": len(account_ids),
+                              "dropped": dropped_counts,
+                              "dropped_note": dropped_note,
+                              "api_status": "queued",
+                              "status_label": _rc.ui_status(_rc.SUBMITTED),
+                              **infra_orchestrator.deferred_fields(_when, _why)}
                     try:
-                        op_id = await _obus.submit(
-                            pool, uid, "mass_report",
-                            {"mode": mode, "target": target, "reason": tg_reason,
-                             "report_text": report_text, "msg_ids": msg_ids,
-                             "account_ids": usable_ids, "force": force_all},
-                            total_items=len(usable_ids),
-                            label=f"Жалоба: {target} [{category}] × {len(usable_ids)} акк.",
-                        )
-                        # Честно: сколько выбрано, сколько реально пойдёт и почему
-                        # остальные выпали — чтобы «1 из 10» не было загадкой.
-                        in_app = {"op_id": op_id, "accounts": len(usable_ids),
-                                  "selected": len(account_ids),
-                                  "dropped": dropped_counts,
-                                  "dropped_note": dropped_note,
-                                  "api_status": "queued",
-                                  "status_label": _rc.ui_status(_rc.SUBMITTED)}
-                        try:
-                            from datetime import datetime as _dt, timezone as _tz
-                            _confirmed_at = (
-                                _dt.now(_tz.utc) if data.get("user_confirmed") else None)
-                            await abuse_report._store(
-                                pool, uid,
-                                {"target": target, "category": category,
-                                 "evidence": list(ev_check.refs),
-                                 "context": report_text},
-                                "AR-" + f"{op_id:08x}".upper()[-8:],
-                                status=_rc.SUBMITTED, recipient="Telegram MTProto",
-                                sent_at=None, channel="mtproto",
-                                api_status="queued", user_confirmed_at=_confirmed_at,
-                                op_id=int(op_id))
-                        except Exception:
-                            log.debug("complaint_submit case store failed", exc_info=True)
-                    except PermissionError as exc:
-                        # Отказ по тарифу (operation_bus.PlanRequiredError) — НЕ
-                        # ошибка сервера. Если in-app — единственный вектор,
-                        # отдаём честный 403 с причиной; если выбрана и почта,
-                        # причину кладём в in_app.error, а письмо всё равно уйдёт.
-                        _reason = str(exc) or "Требуется подписка"
-                        if not mailbox_ids:
-                            return _err(_reason, 403)
-                        in_app = {"error": _reason}
+                        from datetime import datetime as _dt, timezone as _tz
+                        _confirmed_at = (
+                            _dt.now(_tz.utc) if data.get("user_confirmed") else None)
+                        await abuse_report._store(
+                            pool, uid,
+                            {"target": target, "category": category,
+                             "evidence": list(ev_check.refs),
+                             "context": report_text},
+                            "AR-" + f"{op_id:08x}".upper()[-8:],
+                            status=_rc.SUBMITTED, recipient="Telegram MTProto",
+                            sent_at=None, channel="mtproto",
+                            api_status="queued", user_confirmed_at=_confirmed_at,
+                            op_id=int(op_id))
                     except Exception:
-                        log.exception("complaint_submit mass_report uid=%d", uid)
-                        in_app = {"error": "Не удалось поставить in-app жалобу"}
+                        log.debug("complaint_submit case store failed", exc_info=True)
+                except PermissionError as exc:
+                    # Отказ по тарифу (operation_bus.PlanRequiredError) — НЕ
+                    # ошибка сервера. Если in-app — единственный вектор,
+                    # отдаём честный 403 с причиной; если выбрана и почта,
+                    # причину кладём в in_app.error, а письмо всё равно уйдёт.
+                    _reason = str(exc) or "Требуется подписка"
+                    if not mailbox_ids:
+                        return _err(_reason, 403)
+                    in_app = {"error": _reason}
+                except Exception:
+                    log.exception("complaint_submit mass_report uid=%d", uid)
+                    in_app = {"error": "Не удалось поставить in-app жалобу"}
 
         # ── Ветка 2: письмо в компетентные органы с выбранных ящиков ──────────
         if mailbox_ids:
