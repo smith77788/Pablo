@@ -251,6 +251,10 @@ async def run_ecosystem_copilot_loop(pool: asyncpg.Pool, bot) -> None:
                             "restriction",
                             report,
                             reply_markup=markup,
+                            # Только лента: часовой разбор-совет без
+                            # обязательного действия будил владельца каждый
+                            # час одним и тем же текстом.
+                            miniapp_feed_only=True,
                         )
                     await asyncio.sleep(1)
                 except Exception as e:

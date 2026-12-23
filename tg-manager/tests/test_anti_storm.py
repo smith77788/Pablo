@@ -175,13 +175,22 @@ def test_current_calm_when_no_state():
     assert cur["level"] == A.CALM and cur["mult"] == 1.0
 
 
-def test_storm_notifies_owner_only_once():
-    """Владельцу «волна банов» приходит на ЭСКАЛАЦИИ, а не на каждый бан подряд."""
+def test_storm_notifies_owner_only_once(monkeypatch):
+    """Владельцу «волна банов» приходит на ЭСКАЛАЦИИ, а не на каждый бан подряд.
+
+    Включённое замедление — запись в ленте мини-аппа (снимется само).
+    """
+    from database import db as _db
     sent = []
+
+    async def _notify(pool, bot, owner, pref, text, reply_markup=None, **kw):
+        sent.append((text, kw.get("miniapp_feed_only")))
+        return True
+    monkeypatch.setattr(_db, "notify_if_enabled", _notify)
 
     class _Bot:
         async def send_message(self, *a, **k):
-            sent.append(a)
+            raise AssertionError("в Telegram о включённом замедлении не пишем")
 
     bot = _Bot()
     pool = _StormPool(distinct_hit=A.STORM_ABS, fleet=50)

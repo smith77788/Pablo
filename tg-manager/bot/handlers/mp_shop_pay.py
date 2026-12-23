@@ -13,6 +13,8 @@ Payload — `mpc:MP-XXXXXXXX` (одна оплата на всю корзину)
 """
 from __future__ import annotations
 
+from services.app_links import app_route
+
 import html
 import logging
 
@@ -44,7 +46,7 @@ def open_kb(ref: str, text: str = "🛒 Открыть в магазине"):
     if not url:
         return terminal_kb()
     return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
-        text=text, web_app=WebAppInfo(url=f"{url}#obj:mp.{ref}"))]])
+        text=text, web_app=WebAppInfo(url=app_route(url, f"obj:mp.{ref}")))]])
 
 
 @router.pre_checkout_query(F.invoice_payload.regexp(_PAYLOAD))

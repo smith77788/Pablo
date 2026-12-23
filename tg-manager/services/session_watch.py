@@ -304,6 +304,11 @@ async def guard(pool, client, acc: dict, profile: dict, cfg, budget: dict) -> di
         except Exception as exc:
             log.warning("session_watch.guard: запасной ключ acc=%d: %s", acc_id, exc)
             out["reserve"] = "сбой при заведении ключа"
+        if out["reserve"] == "skip":
+            # Нет сохранённого пароля 2FA — молча, это не ошибка (см.
+            # ReserveKeyNeedsPasswordError). Попытка в бюджет прохода не идёт.
+            out["reserve"] = None
+            budget[("reserve", owner)] -= 1
     return out
 
 
@@ -331,8 +336,15 @@ async def _make_reserve(pool, client, acc: dict, profile: dict, owner: int, acc_
             pw = decrypt_token(enc) if enc else None
         except Exception as exc:
             log.warning("session_watch: пароль 2FA acc=%d не прочитан: %s", acc_id, exc)
+    if profile.get("twofa_on") is True and not pw:
+        # Пароль 2FA есть, а сохранённого нет: второй сеанс не войдёт. Не
+        # дёргаем Telegram входом-выходом на каждом обходе и не пишем
+        # владельцу — шаг просто не выполняется.
+        return "skip"
     try:
         sess, h = await am.mint_reserve_session(client, acc, pw)
+    except am.ReserveKeyNeedsPasswordError:
+        return "skip"
     except am.ReserveKeyError as exc:
         return str(exc)
     enc = encrypt_plaintext_token(sess)
@@ -361,7 +373,11 @@ def acc_label(acc: dict) -> str:
 
 
 def build_guard_report(rows: list[tuple[str, dict]]) -> str | None:
-    """Одно сообщение владельцу за проход: что автозащита сделала. None — нечего."""
+    """Отчёт за проход: что автозащита сделала. None — нечего.
+
+    Уходит только в ленту мини-аппа (send_guard_report): всё здесь система
+    уже сделала сама, будить владельца в Telegram незачем.
+    """
     closed = [(lbl, r) for lbl, r in rows if r.get("closed")]
     twofa = [(lbl, r) for lbl, r in rows if r.get("twofa") == "set"]
     failed = [(lbl, r) for lbl, r in rows if r.get("twofa") not in (None, "set")]
@@ -403,12 +419,15 @@ def build_guard_report(rows: list[tuple[str, dict]]) -> str | None:
 
 async def send_guard_report(pool, bot, owner_id: int, rows: list[tuple[str, dict]]) -> None:
     text = build_guard_report(rows)
-    if not text or bot is None:
+    if not text:
         return
     try:
         from database import db
+        # Только лента: сеансы закрыты, пароль и запасной ключ заведены —
+        # система сделала это сама, действий от владельца не нужно.
         await db.notify_if_enabled(pool, bot, int(owner_id), "restriction", text,
-                                   dedup_key=f"guard:{int(time.time())}")
+                                   dedup_key=f"guard:{int(time.time())}",
+                                   miniapp_feed_only=True)
     except Exception as exc:
         log.warning("session_watch: отчёт автозащиты owner=%s не ушёл: %s", owner_id, exc)
 
@@ -633,9 +652,11 @@ async def revive_from_reserve(pool, acc: dict, bot=None) -> str:
     if bot is not None and acc.get("owner_id"):
         try:
             from database import db
+            # Только лента: аккаунт уже вернулся в работу сам.
             await db.notify_if_enabled(pool, bot, int(acc["owner_id"]), "restriction",
                                        build_revived_alert(acc_label(acc)),
-                                       dedup_key=f"revived:{acc_id}:{int(time.time())}")
+                                       dedup_key=f"revived:{acc_id}:{int(time.time())}",
+                                       miniapp_feed_only=True)
         except Exception as exc:
             log.warning("session_watch: сообщение о подъёме acc=%d: %s", acc_id, exc)
     return "revived"

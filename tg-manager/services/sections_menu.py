@@ -13,11 +13,12 @@ TEXT = "<b>🎛 Разделы Infragram</b>\n\nВыберите раздел �
 
 
 def rows(url: str) -> list[list[dict]]:
-    """Кнопки разделов (#section:<key> — тот же диплинк, что у плиток
-    «Разделы»), плюс «Операции». ЧИСТАЯ."""
-    buttons = [{"text": f"{s.emoji} {s.title}", "url": f"{url}#section:{s.key}"}
+    """Кнопки разделов (section:<key> — тот же диплинк, что у плиток
+    «Разделы»), плюс «Операции». Маршрут и в ?open=, и в # (app_links). ЧИСТАЯ."""
+    from services.app_links import app_route
+    buttons = [{"text": f"{s.emoji} {s.title}", "url": app_route(url, f"section:{s.key}")}
                for s in SECTIONS if not s.hidden_by_default]
-    buttons.append({"text": "🎛 Операции", "url": f"{url}#operation"})
+    buttons.append({"text": "🎛 Операции", "url": app_route(url, "operation")})
     return [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
 
 
