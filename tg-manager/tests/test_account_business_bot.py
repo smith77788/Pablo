@@ -157,7 +157,8 @@ def test_describe_offers_retry_only_when_it_can_help():
 
 # ── Исполнитель операции ─────────────────────────────────────────────────────
 
-def _worker(monkeypatch, *, statuses: dict[int, str], business=True, quarantined=()):
+def _worker(monkeypatch, *, statuses: dict[int, str], business=True, quarantined=(),
+            cancel_after: int | None = None):
     from database import db as _dbmod
     from services import op_worker as ow
 
@@ -185,8 +186,11 @@ def _worker(monkeypatch, *, statuses: dict[int, str], business=True, quarantined
         return "UPDATE 1"
     monkeypatch.setattr(ow, "_safe_execute", _noop)
 
+    calls = {"n": 0}
+
     async def _cancelled(pool, op_id):
-        return False
+        calls["n"] += 1
+        return cancel_after is not None and calls["n"] > cancel_after
     monkeypatch.setattr(ow, "_is_cancelled", _cancelled)
 
     async def _done_targets(pool, op_id, **k):
@@ -205,6 +209,18 @@ def _worker(monkeypatch, *, statuses: dict[int, str], business=True, quarantined
     async def _set(pool, acc_id, status, reason=None, **kw):
         status_rows[acc_id] = (status, reason)
     monkeypatch.setattr(bb, "set_status", _set)
+
+    async def _release(pool, ids, reason):
+        for i in ids:
+            if status_rows.get(i, ("pending",))[0] == "pending":
+                status_rows[i] = (bb.ERROR, reason)
+    monkeypatch.setattr(bb, "release_pending", _release)
+
+    from services.op_drivers import business_bot as drv
+
+    async def _no_pause():
+        return None
+    monkeypatch.setattr(drv, "_business_bot_pause", _no_pause)
 
     async def _connect(session, acc, username):
         connected.append(acc["id"])
@@ -248,6 +264,46 @@ def test_every_account_connected_is_done(monkeypatch):
         monkeypatch, statuses={1: bb.CONNECTED, 2: bb.CONNECTED})
     res = _run(ow._exec_business_bot_connect(None, bot, 42, 777, {"account_ids": [1, 2]}))
     assert res["status"] == "done" and res["ok"] == 2
+
+
+def test_canary_stops_after_a_run_of_unexpected_errors(monkeypatch):
+    """Три неожиданные ошибки подряд — дальше по флоту не идём."""
+    statuses = {i: bb.ERROR for i in range(1, 7)}
+    statuses[1] = bb.NO_PREMIUM  # «нет Premium» — не поломка, серию не начинает
+    ow, bot, journal, rows, connected = _worker(monkeypatch, statuses=statuses)
+    for i in range(1, 7):
+        rows[i] = (bb.PENDING, None)
+    res = _run(ow._exec_business_bot_connect(None, bot, 42, 777,
+                                             {"account_ids": list(range(1, 7))}))
+    assert connected == [1, 2, 3, 4], f"после {bb.CANARY_ERRORS} ошибок подряд пошли дальше: {connected}"
+    assert res["status"] == "failed" and "Остановлено" in res["summary"]
+    assert rows[5][0] == bb.ERROR and rows[6][0] == bb.ERROR, (
+        "нетронутые аккаунты остались «подключается» навсегда")
+
+
+def test_stop_releases_the_accounts_not_reached(monkeypatch):
+    ow, bot, journal, rows, connected = _worker(
+        monkeypatch, statuses={1: bb.CONNECTED, 2: bb.CONNECTED, 3: bb.CONNECTED},
+        cancel_after=1)
+    for i in (2, 3):
+        rows[i] = (bb.PENDING, None)
+    res = _run(ow._exec_business_bot_connect(None, bot, 42, 777, {"account_ids": [1, 2, 3]}))
+    assert res["status"] == "cancelled" and connected == [1]
+    assert rows[2][0] == bb.ERROR and rows[3][0] == bb.ERROR
+
+
+def test_bulk_route_and_line_on_the_accounts_screen():
+    from tests.miniapp_source import miniapp_source
+    routes = (ROOT / "tests" / "miniapp_routes_snapshot.txt").read_text(encoding="utf-8")
+    assert "GET /api/miniapp/accounts/business_bot" in routes
+    assert "POST /api/miniapp/accounts/business_bot/connect_all" in routes
+    src = miniapp_source()
+    assert "void loadAccBizBot();" in src, "строка не загружается вместе с экраном «Аккаунты»"
+    assert "askConfirm(`Подключить бота Infragram бизнес-ботом на ${n}" in src, (
+        "массовое подключение без подтверждения с числом аккаунтов")
+    # Массово не перебиваем «нет Premium» и бота, снятого на аккаунте руками.
+    assert bb.NO_PREMIUM not in bb.BULK_STATUSES and bb.DISABLED not in bb.BULK_STATUSES
+    assert bb.CONNECTED not in bb.BULK_STATUSES and bb.PENDING not in bb.BULK_STATUSES
 
 
 def test_operation_is_registered_and_dispatched():
