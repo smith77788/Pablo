@@ -315,7 +315,7 @@ async def account_reply_route(pool, owner_id: int, account_id: int) -> dict | No
         "SELECT ab.connection_id FROM account_business_bot ab "
         "JOIN tg_accounts a ON a.id = ab.account_id "
         "WHERE ab.account_id=$1 AND a.owner_id=$2 AND ab.can_reply "
-        "AND ab.status='active' AND ab.connection_id IS NOT NULL "
+        "AND ab.status='connected' AND ab.connection_id IS NOT NULL "
         "ORDER BY ab.updated_at DESC LIMIT 1", int(account_id), int(owner_id))
     return {"connection_id": str(row["connection_id"])} if row else None
 
