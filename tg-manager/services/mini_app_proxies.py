@@ -37,8 +37,9 @@ def setup_routes(app: web.Application, pool) -> None:
     """Регистрирует маршруты прокси на общем приложении мини-аппа."""
     # Общие помощники живут в mini_app_api, а он импортирует этот модуль —
     # импорт сверху дал бы цикл. К моменту вызова mini_app_api уже загружен.
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        PROXY_IMPORT_BATCH, _INTERNAL_ERROR, _apply_proxy_moves,
+        PROXY_IMPORT_BATCH, _apply_proxy_moves,
         _check_all_proxies_core, _collect_valid_proxies, _csv_resp, _err,
         _get_uid, _json_resp, _owner_ru, _proxy_display_host,
         _explicit_scheme_urls, _reject_proxy_reason,
@@ -66,9 +67,9 @@ def setup_routes(app: web.Application, pool) -> None:
             # Единая реализация ротации (эффект+транзакция) — общая с ботом.
             result = await proxy_rotation.apply_rotation(pool, uid, acc_ids, pool_ids_in)
             return _json_resp(result)
-        except Exception:
+        except Exception as exc:
             log.exception("rotate_proxies uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def proxies(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -339,9 +340,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 code = 409 if res.get("reason") == "assigned" else 404
                 return _err(proxy_hygiene.delete_refusal_text(res), code)
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("delete_proxy uid=%s proxy_id=%s", uid, proxy_id)
-            return _err("Не удалось удалить прокси", 500)
+            return _owner_reason.response(exc, fallback="Не удалось удалить прокси")
 
     async def proxy_cleanup_dead(request: web.Request) -> web.Response:
         """Массово удалить подтверждённо-мёртвые (is_alive IS FALSE) НЕназначенные
@@ -374,9 +375,9 @@ def setup_routes(app: web.Application, pool) -> None:
                     target=",".join(str(r["id"]) for r in removed[:50]))
             return _json_resp({"ok": True, "removed": len(removed),
                                "skipped_assigned": int(skipped)})
-        except Exception:
+        except Exception as exc:
             log.exception("proxy_cleanup_dead uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def proxies_bulk(request: web.Request) -> web.Response:
         """Массовое действие над выбранными прокси.
@@ -428,9 +429,9 @@ def setup_routes(app: web.Application, pool) -> None:
                     label or None, uid, ids)
                 return _json_resp({"ok": True, "count": int(str(res).rsplit(" ", 1)[-1] or 0)})
             return _err("Неизвестное действие", 400)
-        except Exception:
+        except Exception as exc:
             log.exception("proxies_bulk uid=%d op=%s", uid, op)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def proxy_export(request: web.Request) -> web.Response:
         """Выгрузить список прокси (CSV/JSON) для аудита. Креды замаскированы —
@@ -475,9 +476,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 it["last_check"], "да" if it["backup"] else "нет", it["assigned"],
             ] for it in items]
             return _csv_resp("proxies.csv", header, data)
-        except Exception:
+        except Exception as exc:
             log.exception("proxy_export uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def proxy_history(request: web.Request) -> web.Response:
         """История проверок ОДНОГО прокси: когда падал и насколько медленный.
@@ -625,9 +626,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp({"ok": True, **res})
         except asyncio.TimeoutError:
             return _err("Проверка прокси заняла слишком долго — повторите", 400)
-        except Exception:
+        except Exception as exc:
             log.exception("proxy_failover uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def proxy_evacuate(request: web.Request) -> web.Response:
         """Переселить аккаунты с мёртвых прокси на живые.
@@ -672,9 +673,9 @@ def setup_routes(app: web.Application, pool) -> None:
         plan = plan_evacuation(acc_ids, loads)
         try:
             moved = await _apply_proxy_moves(pool, uid, plan["moves"])
-        except Exception:
+        except Exception as exc:
             log.exception("proxy_evacuate: пакетный переезд не удался uid=%s", uid)
-            return _err("Не удалось переселить аккаунты", 500)
+            return _owner_reason.response(exc, fallback="Не удалось переселить аккаунты")
         iso = isolation_summary([p for _a, p in plan["moves"]], prior)
         return _json_resp({
             "ok": True, "moved": moved,
@@ -695,9 +696,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             from services.proxy_selector import audit_proxy_isolation
             return _json_resp(await audit_proxy_isolation(pool, uid))
-        except Exception:
+        except Exception as exc:
             log.exception("proxies_isolation_check uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def check_all_proxies(request: web.Request) -> web.Response:
         """Проверить все прокси владельца (ограниченная конкурентность)."""
@@ -845,9 +846,9 @@ def setup_routes(app: web.Application, pool) -> None:
                     **s,
                 })
             return _json_resp({"proxies": stats})
-        except Exception:
+        except Exception as exc:
             log.exception("proxy_stats uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def budget_radar(request: web.Request) -> web.Response:
         """Куда уходят деньги флота: прокси, которые не окупаются.
@@ -871,9 +872,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             from services import budget_radar as _br
             report = await _br.scan(pool, uid)
-        except Exception:
+        except Exception as exc:
             log.exception("budget_radar uid=%d", uid)
-            return _err("Не удалось посчитать экономику флота", 500)
+            return _owner_reason.response(exc, fallback="Не удалось посчитать экономику флота")
         leaks = list(report.get("leaks") or [])
         total = len(leaks)
         page = leaks[offset:offset + limit]
