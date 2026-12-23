@@ -155,3 +155,46 @@ def test_ход_продавца_под_ключом_аккаунта_и_отв�
             await _clean(pool)
             await pool.close()
     _run(body())
+
+
+def test_бизнес_бот_флота_находит_аккаунт_и_контакты():
+    """Запросы пути через бизнес-бота — на настоящей схеме."""
+    from services import account_sales as acs
+    from services import bot_sales_persona as bsp
+
+    async def body():
+        pool = await _pool()
+        try:
+            acc = await _account(pool, _OWNER)
+            await pool.execute("UPDATE tg_accounts SET tg_user_id=$2 WHERE id=$1", acc, 990_555_777)
+            await pool.execute(
+                "INSERT INTO account_business_bot(account_id, status, can_reply, connection_id) "
+                "VALUES ($1, 'connected', TRUE, 'conn-pg-1')", acc)
+            got = await acs.business_account(pool, "conn-pg-1")
+            assert got["account_id"] == acc and got["owner_id"] == _OWNER
+            assert got["tg_user_id"] == 990_555_777 and got["can_reply"]
+            assert await acs.business_account(pool, "чужое") is None
+
+            p = await bsp.create_persona(pool, _OWNER, "Ника")
+            await bsp.assign_to_account(pool, p["id"], _OWNER, acc)
+            acs._reset_for_tests()
+            persona = await acs.persona_for_account(pool, acc)
+            assert persona["_business"] == {"connection_id": "conn-pg-1"}
+
+            cid = await pool.fetchval(
+                "INSERT INTO unified_contacts(owner_id, telegram_user_id, first_name) "
+                "VALUES ($1, 4242, 'Друг') RETURNING id", _OWNER)
+            await pool.execute("INSERT INTO contact_sources(contact_id, account_id) VALUES ($1, $2)",
+                               cid, acc)
+            assert await acs.is_account_contact(pool, acc, 4242)
+            assert not await acs.is_account_contact(pool, acc, 4343)
+
+            rows = await acs.accounts_for_owner(pool, _OWNER)
+            assert rows[0]["status_lines"][0].startswith("✅ Личные сообщения")
+        finally:
+            await pool.execute("DELETE FROM contact_sources WHERE account_id IN "
+                               "(SELECT id FROM tg_accounts WHERE owner_id=$1)", _OWNER)
+            await pool.execute("DELETE FROM unified_contacts WHERE owner_id=$1", _OWNER)
+            await _clean(pool)
+            await pool.close()
+    _run(body())
