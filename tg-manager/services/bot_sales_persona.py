@@ -1117,9 +1117,15 @@ async def create_persona(pool, owner_id: int, name: str, **fields) -> dict:
     name = (name or "").strip()
     if not name:
         raise ValueError("имя персоны обязательно")
+    # Новый менеджер считает в основной валюте владельца (рубли, пока владелец
+    # не выбрал другую), а не в «USD» из умолчания колонки: иначе прайс,
+    # заказы и счета нового менеджера звучали в долларах, пока владелец не
+    # находил валюту в настройке менеджера.
+    from services import owner_currency
+    main = (await owner_currency.get_settings(pool, int(owner_id)))["currency"]
     row = await pool.fetchrow(
-        "INSERT INTO bot_sales_personas(owner_id, name) VALUES($1,$2) RETURNING *",
-        owner_id, name)
+        "INSERT INTO bot_sales_personas(owner_id, name, currency) VALUES($1,$2,$3) RETURNING *",
+        owner_id, name, (str(main or "").strip().upper()[:8] or owner_currency.DEFAULT_MAIN))
     d = dict(row)
     if fields:
         upd = await update_persona(pool, d["id"], owner_id, **fields)
