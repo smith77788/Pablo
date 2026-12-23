@@ -279,7 +279,7 @@ async def finalize(pool, persona: dict, *, owner_id: int, bot_id: int, chat_id: 
             "UPDATE bot_sales_orders SET contact=$2::jsonb, status=COALESCE($3, status), "
             "updated_at=now() WHERE id=$1", oid, json.dumps(contact), status)
     if status:
-        from services.bot_sales_persona import format_price
+        from services.bot_sales_persona import catalog_currency, format_price
         items = row["items"]
         if isinstance(items, str):
             items = json.loads(items or "[]")
@@ -289,7 +289,7 @@ async def finalize(pool, persona: dict, *, owner_id: int, bot_id: int, chat_id: 
         out.update(confirmed=True,
                    note=persona.get("order_confirm_message") or "Заказ принят ✅",
                    summary=summary(items or [], int(row["total_cents"] or 0),
-                                   persona.get("currency") or "USD", contact,
+                                   catalog_currency(persona), contact,
                                    tg_name, format_price))
     return out
 

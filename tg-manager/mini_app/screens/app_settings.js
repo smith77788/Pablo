@@ -385,6 +385,7 @@ async function openSettings() {
   try { renderFormMemoryStatus(); } catch(_) {}
   try { renderThemeRow(); } catch(_) {}
   try { loadAiAdmin(); } catch(_) {}
+  try { ntEntryRow(); } catch(_) {}
   document.getElementById('m-settings-val').textContent = '⚙️';
   try {
     // Источник правды — бэкенд (notification_settings + get_proxy_policy). Раньше

@@ -136,28 +136,34 @@ def test_nudge_carries_snooze_buttons():
     assert all("vault_off" in d for d in datas), "кнопка не несёт id подсказки"
 
 
-def test_runner_attaches_keyboard_to_real_send(monkeypatch):
-    """Клавиатура должна уходить в реальный send_message, а не только существовать."""
+def test_runner_tip_goes_to_the_feed_not_to_telegram(monkeypatch):
+    """Совет организма — только лента мини-аппа (решение владельца 23.12.2026).
+
+    Раньше он уходил в Telegram с кнопками «отложить»; кнопки по-прежнему
+    собираются и передаются, но в личку совет не пишется.
+    """
     async def fake_pulse(pool, owner_id):
         return {"narrative": "", "snapshot": {}, "suggestions": [
             {"id": "vault_off", "severity": "urgent", "title": "Хранилище не пишет",
              "why": "переподключите", "action": {}}]}
     monkeypatch.setattr(brain, "pulse", fake_pulse)
-
+    from database import db as _db
     captured = {}
+
+    async def _notify(pool, bot, owner, pref, text, reply_markup=None, **kw):
+        captured.update(owner=owner, pref=pref, markup=reply_markup, kw=kw)
+        return True
+    monkeypatch.setattr(_db, "notify_if_enabled", _notify)
 
     class _Bot:
         async def send_message(self, uid, text, **kw):
-            captured["uid"] = uid
-            captured["kw"] = kw
+            raise AssertionError("совет ушёл в Telegram")
 
     ok = _run(runner._tick_owner(_FakePool(), _Bot(), 5, now=1000.0))
     assert ok is True
-    markup = captured["kw"].get("reply_markup")
-    assert markup is not None, "нудж ушёл без кнопок заглушки"
-    datas = [b.callback_data for row in markup.inline_keyboard for b in row]
-    assert datas and all("vault_off" in d for d in datas), \
-        "кнопки не привязаны к той подсказке, о которой уведомили"
+    assert captured["pref"] == "advice" and captured["kw"].get("miniapp_feed_only") is True
+    datas = [b.callback_data for row in captured["markup"].inline_keyboard for b in row]
+    assert datas and all("vault_off" in d for d in datas)
 
 
 # ── человекочитаемый срок ─────────────────────────────────────────────────────

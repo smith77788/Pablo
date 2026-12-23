@@ -28,7 +28,7 @@ async def test_instagram_entry_opens_its_actual_screen_and_keeps_browser_fallbac
     assert 'Личный' in text and 'Профессиональный' in text
     buttons = [button for row in keyboard.inline_keyboard for button in row]
     apps = [button.web_app.url for button in buttons if button.web_app]
-    assert apps == ([app_url + '#instagram'] if app_url else [])
+    assert apps == ([app_url + '?open=instagram#instagram'] if app_url else [])
     assert any(button.callback_data == BmCb(action='browser_login').pack() for button in buttons)
     assert any(button.callback_data == BmCb(action='section', sub='messages').pack() for button in buttons)
     if not app_url:

@@ -190,7 +190,7 @@ def test_bot_deeplinks_are_handled_in_frontend():
     html = _html()
     assert "k==='onboarding'" in html and "k==='accounts_add'" in html
     src = open(os.path.join(ROOT, "bot", "handlers", "start.py"), encoding="utf-8").read()
-    assert "#onboarding" in src
+    assert 'app_route(url, "onboarding")' in src
     assert "_onboarding_message" in src
 
 

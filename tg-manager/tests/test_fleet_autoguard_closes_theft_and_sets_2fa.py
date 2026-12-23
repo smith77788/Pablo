@@ -271,7 +271,11 @@ def test_the_sweep_runs_the_guard_on_the_same_connection(monkeypatch):
 
     sent = []
 
-    async def _notify(pool, bot, owner, pref, text, reply_markup=None, *, dedup_key=None):
+    async def _notify(pool, bot, owner, pref, text, reply_markup=None, *, dedup_key=None,
+                      miniapp_feed_only=False):
+        # Отчёт автозащиты — только в ленту мини-аппа: всё в нём система
+        # сделала сама, будить владельца в Telegram незачем.
+        assert miniapp_feed_only is True
         sent.append((owner, text))
         return True
 

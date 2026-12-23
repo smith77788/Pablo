@@ -29,6 +29,9 @@ from services.op_publication_receipt import GEO_CHANNEL_OPERATIONS, publication_
 from services.operation_evidence import safe_diagnostic_text
 from services import outcome_codes as _outcomes
 
+# Фоновые движки S1 в очереди, чьи чистые плановые прогоны список прячет.
+QUIET_BACKGROUND_TYPES = ("resource_activity", "content_mesh")
+
 
 async def _untouched_count(pool, op_id: int, op_type: str | None) -> int:
     """Сколько целей операции без единого итога в журнале (R3, «без итога»).
@@ -53,12 +56,22 @@ async def _untouched_count(pool, op_id: int, op_type: str | None) -> int:
         return 0
 
 
+# Journal statuses that read as success when a row carries no stored outcome
+# code. Read through to_jsonb so an older journal without the outcome column
+# keeps the list working; anything else keeps a farm run out of the fold.
+_QUIET_JOURNAL_WHENS = " ".join(
+    f"WHEN '{status}' THEN '{code}'"
+    for status, code in sorted(_outcomes._STATUS_CODES.items())
+    if code in ("ok", "already_member", "skipped_dedup") and status.isidentifier())
+
+
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты очереди операций на приложении мини-аппа."""
     from services.mini_app_api import (
         _INTERNAL_ERROR, OPERATION_STATUSES, _csv_resp, _err, _get_uid,
         _json, _json_resp, _obus, _retry_sources, _safe_fetch,
         _safe_fetchval, bad_body_response, log, op_status,
+        _list_limit, _list_offset, _page_meta,
     )
     from services.security import validate_integer
 
@@ -188,6 +201,60 @@ def setup_routes(app: web.Application, pool) -> None:
 
         return f" AND $2 IN ({project_operation_keys(prefix)})"
 
+    async def warmup_sessions(request: web.Request) -> web.Response:
+        """Сводка плановых ходов прогрева в чатах по сессиям за период (S1).
+
+        Список операций их не отдаёт (там строка на ход), а экран показывает
+        строку на сессию: ходов, удачных, ошибок, в работе, последняя причина
+        пропуска или сбоя. Тап по строке — /api/miniapp/operations?session_id=N.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        _days_raw = (request.query.get("days") or "1").strip()
+        if _days_raw not in ("1", "7", "30", "90"):
+            return _err("Период — 1, 7, 30 или 90 дней", 400)
+        days = int(_days_raw)
+        limit = _list_limit(request, 20, 100)
+        offset = _list_offset(request)
+        # Служебные строки журнала — не ходы (operation_bus.REAL_TARGET_SQL).
+        try:
+            recs = await pool.fetch(
+                f"""SELECT (oq.params->>'session_id')::bigint AS session_id,
+                          COUNT(*)::int AS turns,
+                          COUNT(*) FILTER (WHERE l.status = 'ok')::int AS ok,
+                          COUNT(*) FILTER (WHERE l.status = 'error')::int AS errors,
+                          COUNT(*) FILTER (WHERE oq.status IN ('pending','running'))::int AS active,
+                          MAX(oq.created_at) AS last_at,
+                          (array_agg(l.message ORDER BY oq.created_at DESC)
+                             FILTER (WHERE l.status <> 'ok' AND COALESCE(l.message, '') <> ''))[1]
+                             AS last_reason,
+                          (array_agg(oq.label ORDER BY oq.created_at DESC))[1] AS label,
+                          COUNT(*) OVER ()::int AS _total
+                     FROM operation_queue oq
+                     LEFT JOIN LATERAL (SELECT ol.status, ol.message FROM operation_log ol
+                                         WHERE ol.op_id = oq.id{_obus.REAL_TARGET_SQL.replace('target', 'ol.target')}
+                                         ORDER BY ol.id DESC LIMIT 1) l ON true
+                    WHERE oq.owner_id = $1 AND oq.op_type = 'chat_warmup'
+                      AND oq.params @> '{{"scheduled":true}}'::jsonb
+                      AND oq.created_at >= now() - make_interval(days => $2::int)
+                    GROUP BY 1
+                    ORDER BY MAX(oq.created_at) DESC, 1
+                    LIMIT $3 OFFSET $4""", uid, days, limit, offset)
+        except Exception:
+            log.exception("warmup_sessions uid=%s", uid)
+            return _err("Сводка прогрева временно недоступна", 503)
+        total = recs[0]["_total"] if recs else 0
+        out = []
+        for r in recs:
+            d = dict(r)
+            d.pop("_total", None)
+            d["label"] = safe_diagnostic_text(d.get("label"))
+            d["last_reason"] = safe_diagnostic_text(d.get("last_reason"))
+            out.append(d)
+        return _json_resp({"sessions": out, "days": days,
+                           "page": _page_meta(offset, limit, len(out), total)})
+
     async def operations(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
@@ -310,8 +377,34 @@ def setup_routes(app: web.Application, pool) -> None:
             THEN (to_jsonb(oq) @> '{"journal_pruned":false,"dead_letter_receipt_due_at":null}'::jsonb
                   AND NOT EXISTS (SELECT 1 FROM operation_log l WHERE l.op_id=oq.id))
             ELSE FALSE END AS farm_no_action_receipt"""
+        # A scheduled tend that did its work and found nothing to report also
+        # folds: every journal row is a success, nothing was lost or left
+        # unpublished, and the run did not ask to tell the owner. A missing
+        # column or a pruned journal is not proof, so the row stays apart.
+        farm_quiet_run = f"""(({farm_no_action_receipt.rsplit(' AS ', 1)[0]})
+            OR CASE WHEN oq.op_type='farm_tend' AND oq.status='done'
+              AND oq.params @> '{{"scheduled":true}}'::jsonb
+              AND NOT (oq.params ?| ARRAY['template_id','scenario_id','workflow_id','run_id',
+                                          'retry_of','retry_of_op','source_op_id'])
+              AND oq.result @> '{{"status":"done","notify_owner":false}}'::jsonb
+              AND COALESCE(oq.result->'post_fail', '0'::jsonb) = '0'::jsonb
+              AND COALESCE(oq.result->'lost', '0'::jsonb) = '0'::jsonb
+              AND COALESCE(oq.result->'tend_issues', '[]'::jsonb) = '[]'::jsonb
+              AND CASE jsonb_typeof(oq.result->'tend_blockers')
+                    WHEN 'object' THEN NOT EXISTS (
+                        SELECT 1 FROM jsonb_each(oq.result->'tend_blockers') b
+                         WHERE b.value <> '0'::jsonb)
+                    ELSE oq.result->'tend_blockers' IS NULL END
+            THEN (to_jsonb(oq) @> '{{"journal_pruned":false,"dead_letter_receipt_due_at":null}}'::jsonb
+                  AND NOT EXISTS (SELECT 1 FROM operation_log l WHERE l.op_id=oq.id
+                       AND COALESCE(to_jsonb(l)->>'outcome',
+                                    CASE lower(btrim(coalesce(l.status, ''))) {_QUIET_JOURNAL_WHENS}
+                                    ELSE 'other' END)
+                           NOT IN ('ok', 'already_member', 'skipped_dedup')))
+            ELSE FALSE END) AS farm_quiet_run"""
         _cols = f"""oq.id, oq.op_type, oq.status, oq.label, oq.total_items, oq.done_items,
                           {farm_no_action_receipt},
+                          {farm_quiet_run},
                           {op_status.sql_lifecycle("oq.")} AS lifecycle,
                           {op_status.sql_error_reason("oq.")} AS error_msg,
                           oq.created_at, oq.started_at, oq.finished_at,
@@ -343,6 +436,36 @@ def setup_routes(app: web.Application, pool) -> None:
             _args.append(f"%{_q}%")
             _scope += (f" AND (oq.label ILIKE ${len(_args)} "
                        f"OR oq.op_type ILIKE ${len(_args)})")
+        # Плановые ходы прогрева в чатах (S1): операция на каждый ход, при
+        # активной сессии — сотни в сутки. По умолчанию список их не отдаёт, а
+        # сводку по сессиям отдаёт /api/miniapp/operations/warmup_sessions; построчно — по
+        # warmup_turns=1 или фильтру по типу chat_warmup.
+        _warmup_turns = ((request.query.get("warmup_turns") or "").strip() in ("1", "true", "yes")
+                         or "chat_warmup" in op_type_filter
+                         or bool((request.query.get("session_id") or "").strip()))
+        if not _warmup_turns:
+            _scope += (" AND NOT (oq.op_type='chat_warmup'"
+                       " AND oq.params @> '{\"scheduled\":true}'::jsonb)")
+        # Плановые дни активности и доставки сетки контента (S1): операция в
+        # день на сессию и пачка доставок на сетку. Прошедшие чисто (готово,
+        # в журнале ни одной строки не «ok») список по умолчанию не отдаёт —
+        # они видны по фильтру своего типа; прогон со сбоем остаётся в списке.
+        _quiet_types = [t for t in QUIET_BACKGROUND_TYPES if t not in op_type_filter]
+        if _quiet_types:
+            _args.append(_quiet_types)
+            _scope += (f" AND NOT (oq.op_type = ANY(${len(_args)}::text[])"
+                       " AND oq.status='done'"
+                       " AND oq.params @> '{\"scheduled\":true}'::jsonb"
+                       " AND NOT EXISTS (SELECT 1 FROM operation_log ql"
+                       " WHERE ql.op_id=oq.id AND ql.status <> 'ok'))")
+        # Тап по сводной строке сессии — ходы этой сессии.
+        _sid_raw = (request.query.get("session_id") or "").strip()
+        if _sid_raw:
+            if not _sid_raw.isdigit() or len(_sid_raw) > 18:
+                return _err("Неверный номер сессии прогрева", 400)
+            _args.append(_sid_raw)
+            _scope += (f" AND oq.op_type='chat_warmup'"
+                       f" AND oq.params->>'session_id' = ${len(_args)}")
         _where = _scope + (f" {_status_where}" if _status_where else "")
         if _errors_only:
             _where += (" AND EXISTS (SELECT 1 FROM operation_log ol"
@@ -1138,7 +1261,7 @@ def setup_routes(app: web.Application, pool) -> None:
                     op_id, uid)
                 if cur is None:
                     return _err("Операция не найдена", 404)
-                return _err(f"Операцию нельзя приостановить в статусе «{cur}»", 409)
+                return _err(f"Операцию нельзя приостановить: она {op_status.label(cur)}", 409)
             if row["status"] == op_status.PAUSED:
                 return _json_resp({"ok": True, "status": "paused"})
             return _json_resp({
@@ -1201,7 +1324,7 @@ def setup_routes(app: web.Application, pool) -> None:
                       "WHERE id=$1 AND owner_id=$2", op_id, uid)
             if cur is None:
                 return _err("Операция не найдена", 404)
-            return _err(f"Операция не приостановлена (статус «{cur}»)", 409)
+            return _err(f"Операция не на паузе: она {op_status.label(cur)}", 409)
         except Exception as e:
             log.warning("resume_operation op=%d uid=%d: %s", op_id, uid, e)
             return _err("Не удалось возобновить операцию", 500)
@@ -1225,7 +1348,7 @@ def setup_routes(app: web.Application, pool) -> None:
                     return _err("Операция не найдена", 404)
                 if cur == op_status.PENDING:
                     return _err("Время не изменено: ручной запуск для этой операции недоступен", 409)
-                return _err(f"Операцию нельзя запустить сейчас в статусе «{cur}»", 409)
+                return _err(f"Операцию нельзя запустить сейчас: она {op_status.label(cur)}", 409)
             return _json_resp({"ok": True, "status": "pending"})
         except Exception as e:
             log.warning("run_now_operation op=%d uid=%d: %s", op_id, uid, e)
@@ -1955,6 +2078,7 @@ def setup_routes(app: web.Application, pool) -> None:
 
     app.router.add_get("/api/miniapp/operations", operations)
     app.router.add_get("/api/miniapp/operations/health", operations_health)
+    app.router.add_get("/api/miniapp/operations/warmup_sessions", warmup_sessions)
     app.router.add_get("/api/miniapp/prelaunch", prelaunch_intelligence)
     app.router.add_get("/api/miniapp/operation/{op_id}", operation_status)
     app.router.add_get("/api/miniapp/operation/{op_id}/log", operation_log)

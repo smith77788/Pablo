@@ -238,6 +238,36 @@ def test_guard_leaves_the_key_alone_when_it_should(acc, prof, cfg, monkeypatch):
     assert calls == [] and out["reserve"] is None
 
 
+def test_account_with_2fa_and_no_saved_password_is_skipped_quietly(monkeypatch):
+    """Пароль 2FA есть, сохранённого нет: шаг молча не выполняется.
+
+    Ни попытки входа (лишний вход-выход в Telegram на каждом обходе), ни
+    строки «не завёлся» в отчёте, ни траты бюджета прохода.
+    """
+    prof = {"authorizations": [], "own_session_created": OLD, "twofa_on": True}
+    budget: dict = {}
+
+    async def _mint_fake(client, acc, pw=None, **kw):
+        raise AssertionError("вход без пароля не должен пробоваться")
+    monkeypatch.setattr(am, "mint_reserve_session", _mint_fake)
+    out = asyncio.run(sw.guard(_Pool(), _Main(), {"id": 5, "owner_id": 7}, prof,
+                               ash.ShieldConfig(guard_reserve=True), budget))
+    assert out["reserve"] is None
+    assert budget.get(("reserve", 7), 0) == 0
+    assert sw.build_guard_report([("@a", out)]) is None
+
+
+def test_password_needed_answer_is_also_quiet(monkeypatch):
+    """Состояние 2FA неизвестно, а Telegram попросил пароль — тоже молча."""
+    async def _mint_fake(client, acc, pw=None, **kw):
+        raise am.ReserveKeyNeedsPasswordError("нужен пароль")
+    monkeypatch.setattr(am, "mint_reserve_session", _mint_fake)
+    prof = {"authorizations": [], "own_session_created": OLD}
+    out = asyncio.run(sw.guard(_Pool(), _Main(), {"id": 5, "owner_id": 7}, prof,
+                               ash.ShieldConfig(guard_reserve=True), {}))
+    assert out["reserve"] is None
+
+
 def test_unrecorded_key_is_closed_not_left_behind(monkeypatch):
     main = _Main()
 

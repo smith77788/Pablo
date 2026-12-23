@@ -5405,8 +5405,8 @@ textarea.ff-control{resize:vertical}
       Хранилище перестаёт быть архивом и становится триггером на граф контактов.
       Работает при подключённом Хранилище.
     </div>
-    <div id="intentSeedBox" style="display:none;margin-bottom:8px">
-      <button class="btn btn-s" style="width:100%;font-size:var(--fs-md)" onclick="seedIntentDefaults()">✨ Включить рекомендованные правила</button>
+    <div id="intentSeedBox" class="sb-pass" style="display:none;margin-bottom:8px">
+      <button class="btn btn-s" style="font-size:var(--fs-md)" onclick="seedIntentDefaults()">✨ Включить рекомендованные правила</button>
     </div>
     <div class="sec" style="margin-top:4px">➕ Новое правило</div>
     <div style="background:var(--bg2);border-radius:var(--radius-lg);padding:12px;margin:0 16px 10px">
@@ -8761,10 +8761,10 @@ textarea.ff-control{resize:vertical}
       <button class="btn btn-p" onclick="showParserTab('runs')" id="parserTabRuns">🕓 История</button>
       <button class="btn btn-s" onclick="showParserTab('audience')" id="parserTabAudience">👥 Аудитория</button>
     </div>
-    <div id="parserRunsPane">
+    <div id="parserRunsPane" class="sb-pass">
       <!-- Операции над базами: объединить / вычесть / снять дубли. Умение было
            только в боте, хотя сами базы видны здесь. -->
-      <button class="btn btn-s" onclick="toggleAudOps()" style="width:100%;margin:0 0 8px;font-size:var(--fs-md);padding:10px 6px">🧮 Собрать новую базу из этих</button>
+      <button class="btn btn-s" onclick="toggleAudOps()" style="margin:0 0 8px;font-size:var(--fs-md);padding:10px 6px">🧮 Собрать новую базу из этих</button>
       <div id="audOpsBox" style="display:none;margin:0 0 10px;padding:10px 12px;border-radius:var(--radius);background:var(--bg2)"></div>
       <div class="lst" id="parserRunList"><div class="spin-wrap"><div class="spin"></div></div></div>
     </div>
@@ -10832,16 +10832,18 @@ function hidePairingOverlay(owner){
     loadBots();
     loadAdminSection();
     // Keep the app route separate from Telegram's WebApp parameters.
+    // Some Telegram clients strip our hash: the bot repeats the route as ?open=.
+    const _qs = new URLSearchParams(location.search);
     let _raw = (tg.initDataUnsafe?.start_param || '').trim();
     if (!_raw) {
       _raw = ((location.hash || '').replace(/^#/, '').split('&')
-                .find(p => p && !p.startsWith('tgWebApp')) || '').trim();
+                .find(p => p && !p.startsWith('tgWebApp')) || '').trim() || _qs.get('open') || '';
     }
     _raw = (_raw.split(/[?&]/).find(p => p && !p.startsWith('tgWebApp')) || '').trim();
-    // Some Telegram clients strip our hash. This exact CRM link also carries
-    // a query fallback; it never turns the UUID into authorization.
+    // This exact CRM link also carries a query fallback; it never turns the
+    // UUID into authorization.
     if (!_raw || _raw === 'crm_contact' || _raw.startsWith('crm_contact:')) {
-      const crmLinks = new URLSearchParams(location.search).getAll('crm_contact');
+      const crmLinks = _qs.getAll('crm_contact');
       if (crmLinks.length) {
         const exact = crmLinks.length === 1 ? 'crm_contact:' + crmLinks[0].toLowerCase() : '';
         _raw = exact && (!_raw || _raw.toLowerCase() === exact) ? exact : 'crm_contact:';
@@ -14155,14 +14157,13 @@ async function loadOps() {
     // за «всего 0» нельзя: на экране в этот момент лежат строки. Плитка тогда
     // обязана называться «Показано», иначе размер страницы выдаётся за очередь.
     const c = (d.counts && Object.keys(d.counts).length) ? d.counts : null;
-    const kpiLabels = c ? {'Всего':'Всего'} : {'Всего':'Показано'};
     OPS_LAST_COUNTS = (c && !OPS_PROJECT_ID) ? c : null;
     const cnt = k => c ? (c[k]||0) : OPS_ROWS.filter(o=>o.status===k).length;
     const running = cnt('running'), pending = cnt('pending'), paused = cnt('paused');
     const failed  = cnt('failed'),  done    = cnt('done');
     const all = c ? Object.values(c).reduce((a,b)=>a+b,0) : OPS_ROWS.length;
-    import('/miniapp/queue_notifications_view.js').then(({renderQueueCounters}) => {
-      if (revision === OPS_LOAD_REVISION) renderQueueCounters({all, done, running, pending, paused, failed, total:!!c, allLabel:kpiLabels['Всего']}, txt, num);
+    import('/miniapp/queue_notifications_view.js').then(m => {
+      if (revision === OPS_LOAD_REVISION) m.renderQueueCounters({all, done, running, pending, paused, failed, total:!!c, allLabel:c?'Всего':'Показано'}, txt, num), m.renderWarmupSummary(revision);
     }).catch(() => { if (revision === OPS_LOAD_REVISION) txt('opsKpi', ''); });
     renderOps();
   } catch(e) {
@@ -14199,7 +14200,7 @@ function renderOps() {
   _renderOpsSelBar();
   {
     const grouped = o => !OPS_SEL_MODE && o.op_type === 'farm_tend' &&
-      o.status === 'done' && o.farm_no_action_receipt === true;
+      o.status === 'done' && o.farm_quiet_run === true;
     const n = ops.filter(grouped).length;
     const expanded = !!document.querySelector('#opsList details[data-farm-run-group][open]');
     const renderRow = o => {
@@ -14241,7 +14242,7 @@ function renderOps() {
     if (n < 2) { txt('opsList', ordinary.join('')); return; }
     const inner = ordinary.filter((_, i) => grouped(ops[i])).join('');
     const group = `<details data-farm-run-group${expanded?' open':''} class="lst">
-      <summary style="padding:11px 14px;cursor:pointer">Ферма: без действий по итогу · ${num(n)} загруженных</summary>
+      <summary style="padding:11px 14px;cursor:pointer">Ферма: плановые отлёжки без проблем · ${num(n)}</summary>
       ${inner}</details>`;
     const first = ops.findIndex(grouped);
     txt('opsList', ordinary.map((row, i) => i === first ? group : grouped(ops[i]) ? '' : row).join(''));
@@ -19669,7 +19670,7 @@ const OP_RU = {
   enable_bot_settings_b2b:'Включение режима bot-to-bot',
   gift_scan:'Сканирование подарков',
   gift_transfer:'Передача Telegram-подарков',
-  farm_create:'Ферма: создание', farm_tend:'Ферма: отлёжка', farm_transfer:'Ферма: передача', scheduled_fill:'Отложенные публикации', chat_warmup:'Прогрев в чате',
+  farm_create:'Ферма: создание', farm_tend:'Ферма: отлёжка', farm_transfer:'Ферма: передача', scheduled_fill:'Отложенные публикации', chat_warmup:'Прогрев в чате', resource_activity:'Активность', content_mesh:'Сетка контента',
   global_presence_bot:'Глобальное присутствие — бот',
   global_presence_channel:'Глобальное присутствие — каналы',
   global_presence_full_package:'Глобальное присутствие — полный пакет',
@@ -20479,6 +20480,7 @@ function renderAudSegChart(segments) {
 <script src="screens/channel_manage.js"></script>
 <script src="screens/channel_settings.js"></script>
 <script src="screens/notify_routes.js"></script>
+<script src="screens/notify_topics.js"></script>
 <script src="screens/lead_desk.js"></script>
 <script src="screens/shield_check.js"></script>
 <script src="screens/pace_guard.js"></script>

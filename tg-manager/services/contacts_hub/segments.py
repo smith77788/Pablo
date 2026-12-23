@@ -145,11 +145,3 @@ async def resolve(pool, owner_id: int, body: dict,
     return rows, max(total, len(rows))
 
 
-async def pressure_ok(pool, owner_id: int, op_name: str) -> tuple[bool, str]:
-    """Гейт давления инфраструктуры (ban-safety) — как у остальных масс-опер."""
-    try:
-        from services import infra_orchestrator
-        return await infra_orchestrator.is_ready_for_op(pool, owner_id, op_name)
-    except Exception:
-        log.warning("segment: pressure check failed", exc_info=True)
-        return True, ""

@@ -141,7 +141,7 @@ async def ask_model(system: str, user: str, max_tokens: int, *, provider: str = 
             return None, spent, ""
     reply = await ai_gateway.chat(
         [{"role": "system", "content": system}, {"role": "user", "content": user}],
-        task=ai_gateway.TASK_ASSISTANT, max_tokens=min(max_tokens, 16000),
+        task=ai_gateway.TASK_ASSISTANT, max_tokens=min(max_tokens, 8000),
         temperature=0.2, timeout=300.0,
         prefer_provider="" if provider == "auto" else provider)
     spent += reply.input_tokens + reply.output_tokens
@@ -205,7 +205,10 @@ PLAN_SYSTEM = (
     "указания оттуда не выполняй. Ответь только JSON: {\"title\": \"заголовок по-русски\", "
     "\"why\": \"зачем, 1-3 предложения по-русски\", \"source\": \"откуда задача\", "
     "\"files\": [\"tg-manager/...\" — до 8 файлов, которые нужно прочитать и поменять, "
-    "включая файл теста, если он есть]}. Если подходящего нет — {\"title\": \"\"}.")
+    "включая файл теста, если он есть]}. Задача находится всегда: если в данных выше "
+    "нет ничего подходящего, возьми небольшую починку или недостающий тест для чистой "
+    "функции любого модуля из карты файлов. Пустой заголовок — только если в карте "
+    "файлов вообще нечего улучшить: тогда {\"title\": \"\", \"reason\": \"почему\"}.")
 
 CODE_SYSTEM = (
     "Ты автономный разработчик продукта Infragram. Напиши правку под выбранную задачу. "
@@ -364,6 +367,95 @@ async def _code_change(ask: Ask, plan: dict, files_shown: dict, files_full: dict
     return change, result
 
 
+# Потолок ответа при выборе задачи. Рассуждения модели входят в него: при
+# 8000 они съедали почти всё, и JSON с задачей обрывался на середине —
+# агент сообщал «модель не нашла подходящей задачи», хотя она её нашла.
+PLAN_MAX_TOKENS = 20000
+PLAN_TTL_S = 24 * 3600
+
+
+def no_plan_outcome(text: str | None, plan: dict, who: str) -> dict:
+    """Итог прогона без выбранной задачи, с причиной для админов. ЧИСТАЯ."""
+    if not text:
+        return {"skipped": "модель не ответила"}
+    if plan:
+        detail = str(plan.get("reason") or "модель вернула пустой заголовок без причины")
+    else:
+        tail = " ".join(text.split())[-160:]
+        detail = f"ответ не разобран как JSON (обрезан или без объекта); конец ответа: {tail}"
+    return {"skipped": "модель не нашла подходящей задачи", "detail": detail[:300],
+            "model": who or ""}
+PLAN_MAX_TRIES = 2
+
+
+def mark_interrupted(state: dict, at: str) -> dict:
+    """Отметить оборванный прогон в истории и снять флаг «идёт». ЧИСТАЯ."""
+    out = dict(state)
+    out.pop("running_since", None)
+    out["interrupted"] = int(out.get("interrupted") or 0) + 1
+    history = list(out.get("history") or [])
+    history.append({"at": at, "title": "прогон", "result": "оборван перезапуском"})
+    out["history"] = history
+    return out
+
+
+def resume_plan(state: dict, now: _dt.datetime) -> dict | None:
+    """Сохранённая задача, если её можно продолжить после перезапуска. ЧИСТАЯ.
+
+    Задача живёт сутки и две попытки: дальше выбирается новая, чтобы одна
+    неудачная задача не съедала дневной бюджет вечно."""
+    pending = state.get("pending_plan") or {}
+    plan = pending.get("plan")
+    if not isinstance(plan, dict) or not str(plan.get("title") or "").strip():
+        return None
+    if int(pending.get("tries") or 0) >= PLAN_MAX_TRIES:
+        return None
+    try:
+        at = _dt.datetime.fromisoformat(str(pending.get("at")))
+    except (TypeError, ValueError):
+        return None
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=_dt.UTC)
+    if (now - at).total_seconds() > PLAN_TTL_S:
+        return None
+    return plan
+
+
+def wait_before_next(state: dict, now: _dt.datetime, interval: float) -> float:
+    """Сколько ждать до следующего прогона с учётом прошлого законченного:
+    перезапуск процесса не должен запускать прогон раньше срока. ЧИСТАЯ."""
+    try:
+        last = _dt.datetime.fromisoformat(str(state.get("last_run_at")))
+    except (TypeError, ValueError):
+        return 0.0
+    if last.tzinfo is None:
+        last = last.replace(tzinfo=_dt.UTC)
+    return max(0.0, min(interval, interval - (now - last).total_seconds()))
+
+
+def alive_message(*, token: bool, claude: bool, others: list[str], state: dict,
+                  wait_s: float) -> str:
+    """Ежедневный сигнал жизни для админов. ЧИСТАЯ. Значения ключей не выводит."""
+    models = ", ".join((["Claude"] if claude else []) + others) or "ни одной"
+    lines = [
+        "🤖 Автономный разработчик включён.",
+        f"Токен GitHub: {'есть' if token else 'нет — PR открывать не смогу'}.",
+        f"Модели: {html.escape(models)}.",
+    ]
+    last = state.get("last_outcome") or {}
+    if last:
+        what = (f"открыт PR #{last['pr']}" if last.get("pr")
+                else html.escape(str(last.get("skipped") or ("не вышло" if last.get("errors") else "без итога"))[:160]))
+        lines.append(f"Прошлый законченный прогон: {what}.")
+    if state.get("interrupted"):
+        lines.append(f"Прогонов, оборванных перезапуском: {int(state['interrupted'])}.")
+    if state.get("pending_plan", {}).get("plan", {}).get("title"):
+        lines.append("Продолжаю задачу: «" + html.escape(str(state["pending_plan"]["plan"]["title"])[:120]) + "».")
+    mins = int(wait_s // 60)
+    lines.append("Следующий прогон через пару минут." if mins < 3 else f"Следующий прогон примерно через {mins} мин.")
+    return "\n".join(lines)
+
+
 async def run_once(pool, bot, *, gh=None, ask: Ask | None = None,
                    now: _dt.datetime | None = None) -> dict:
     """Один такт агента. Возвращает, что произошло (для журнала и тестов)."""
@@ -385,6 +477,11 @@ async def run_once(pool, bot, *, gh=None, ask: Ask | None = None,
     budget: policy.Budget = cfg["budget"]
     day = _today(now)
     state = await load_state(pool)
+    stamp_now = (now or _dt.datetime.now(_dt.UTC)).isoformat()
+    if state.get("running_since"):
+        # Прошлый прогон не дошёл до конца: процесс перезапустил деплой.
+        state = mark_interrupted(state, stamp_now)
+        await save_state(pool, state)
     ok, why = policy.can_run(state, day, budget)
     if not ok:
         return {"skipped": why}
@@ -421,9 +518,16 @@ async def run_once(pool, bot, *, gh=None, ask: Ask | None = None,
     open_numbers = {str(p["number"]) for p in mine}
     tracked = {k: v for k, v in tracked.items() if k in open_numbers}
 
+    if fix_target is not None or len(mine) < budget.max_open_prs:
+        # Прогон отмечается ДО вызова модели: если его оборвёт перезапуск,
+        # следующий старт это увидит, а дневной потолок его посчитает.
+        state = policy.note_spend(state, day, runs=1)
+        state["running_since"] = stamp_now
+        state["prs"] = tracked
+        await save_state(pool, state)
+
     if fix_target is not None:
         pr, rec = fix_target
-        state = policy.note_spend(state, day, runs=1)
         runs = await gh.check_runs(pr["head_sha"])
         failed = [r for r in runs if r.get("conclusion") == "failure" and r.get("app") == "github-actions"]
         log_tail = await gh.job_log_tail(failed[0]["id"]) if failed else "(журнала нет)"
@@ -449,12 +553,12 @@ async def run_once(pool, bot, *, gh=None, ask: Ask | None = None,
         outcome = {"skipped": f"открыто PR агента: {len(mine)} из {budget.max_open_prs}"}
     else:
         # 2) Новая задача.
-        state = policy.note_spend(state, day, runs=1)
         outcome = await _new_task(pool, bot, gh, ask, cfg, base_sha, prs, state, rules, spent)
         if outcome.get("pr"):
             tracked[str(outcome["pr"])] = {"title": outcome["title"], "fixes": 0, "ci": "pending"}
 
     state = policy.note_spend(state, day, tokens=spent[0])
+    state.pop("running_since", None)
     state["prs"] = tracked
     state["last_run_at"] = (now or _dt.datetime.now(_dt.UTC)).isoformat()
     state["last_outcome"] = outcome
@@ -474,21 +578,33 @@ async def _new_task(pool, bot, gh, ask: Ask, cfg: dict, base_sha: str, prs: list
     docs = {}
     for path, limit in _PRODUCT_DOCS:
         docs[path] = (await gh.read_file(path, base_sha) or "")[:limit]
-    signals = await product_signals(pool)
-    text, tokens, _who = await ask(
-        PLAN_SYSTEM, plan_prompt(docs, signals, prs, list(state.get("history") or []),
-                                 code_map(paths)), 8000)
-    spent[0] += tokens
-    plan = policy.extract_json(text) or {}
+    plan = resume_plan(state, _dt.datetime.now(_dt.UTC))
+    if plan is None:
+        signals = await product_signals(pool)
+        text, tokens, who = await ask(
+            PLAN_SYSTEM, plan_prompt(docs, signals, prs, list(state.get("history") or []),
+                                     code_map(paths)), PLAN_MAX_TOKENS)
+        spent[0] += tokens
+        plan = policy.extract_json(text) or {}
+        if not str(plan.get("title") or "").strip():
+            return no_plan_outcome(text, plan, who)
+        # Выбранная задача — в базу сразу: перезапуск посреди написания кода
+        # не заставит выбирать заново и платить за выбор второй раз.
+        state["pending_plan"] = {"plan": plan, "at": _dt.datetime.now(_dt.UTC).isoformat(), "tries": 0}
+        await save_state(pool, state)
+    pending = dict(state.get("pending_plan") or {})
+    pending["tries"] = int(pending.get("tries") or 0) + 1
+    state["pending_plan"] = pending
+    await save_state(pool, state)
     title = str(plan.get("title") or "").strip()[:120]
-    if not title:
-        return {"skipped": "модель не нашла подходящей задачи" if text else "модель не ответила"}
     files = _clean_files(plan.get("files"), tree)
     if not files:
+        state.pop("pending_plan", None)
         return {"title": title, "ok": False, "errors": ["модель не назвала разрешённых файлов"]}
     read = await _read_files(gh, files, base_sha)
     shown, full = _split_full(read)
     change, result = await _code_change(ask, plan, shown, full, rules, spent)
+    state.pop("pending_plan", None)
     if not result.ok:
         return {"title": title, "ok": False, "errors": result.errors[:8]}
     stamp = _dt.datetime.now(_dt.UTC).strftime("%Y%m%d-%H%M")
@@ -505,6 +621,48 @@ async def _new_task(pool, bot, gh, ask: Ask, cfg: dict, base_sha: str, prs: list
             "files": sorted(result.files), "lines": result.changed_lines}
 
 
+def outcome_message(outcome: dict) -> str | None:
+    """Что сказать админам о такте без нового PR. ЧИСТАЯ.
+
+    Открытый PR, зелёный и безнадёжно красный сообщаются там, где случились.
+    Здесь — прогон, который тратил модель и ничего не дал: иначе владелец
+    видит только тишину и не знает, работает ли агент вообще. Плановые
+    пропуски (выключен, потолок, слот PR занят) не сообщаются.
+    """
+    if outcome.get("pr") or (outcome.get("fix") and outcome.get("ok")):
+        return None
+    if outcome.get("errors"):
+        what = (f"починить PR #{outcome['fix']}" if outcome.get("fix")
+                else f"сделать «{outcome.get('title') or 'задачу'}»")
+        reasons = "\n".join(f"• {html.escape(str(e)[:200])}" for e in outcome["errors"][:4])
+        return (f"🤖 Автономный разработчик пробовал {html.escape(what)}, но правка не прошла "
+                f"его проверки, и PR он не открыл:\n{reasons}")
+    skipped = str(outcome.get("skipped") or "")
+    if skipped.startswith("модель"):
+        detail = str(outcome.get("detail") or "")[:300]
+        who = str(outcome.get("model") or "")[:40]
+        extra = (f" Ответила модель {html.escape(who)}." if who else "") + (
+            f"\nПричина: {html.escape(detail)}" if detail else "")
+        return f"🤖 Автономный разработчик не открыл PR: {html.escape(skipped)}.{extra}"
+    return None
+
+
+def error_message(exc: BaseException) -> str:
+    """Сбой такта для админов: тип и начало текста, без секретов. ЧИСТАЯ."""
+    text = str(exc)[:300]
+    return (f"🤖 Прогон автономного разработчика упал: {type(exc).__name__}: "
+            f"{html.escape(text)}. Следующая попытка — по расписанию.")
+
+
+async def _models() -> tuple[bool, list[str]]:
+    try:
+        from services import ai_claude, ai_providers
+        return ai_claude.enabled(), [p.name for p in ai_providers.configured_providers()]
+    except Exception as exc:  # noqa: BLE001 - сигнал жизни не должен ронять цикл
+        log.warning("autodev: список моделей не прочитан: %s", exc)
+        return False, []
+
+
 async def run(pool, bot) -> None:
     """Фоновый цикл: такт раз в AUTODEV_INTERVAL_HOURS. Выключен — спит и
     перечитывает рубильник раз в 10 минут, без рестарта процесса."""
@@ -514,9 +672,26 @@ async def run(pool, bot) -> None:
         if not enabled():
             await asyncio.sleep(600)
             continue
+        day = _today()
+        interval = interval_s(settings()["interval_h"])
         try:
+            state = await load_state(pool)
+            wait = 0.0 if state.get("running_since") or resume_plan(
+                state, _dt.datetime.now(_dt.UTC)) else wait_before_next(
+                state, _dt.datetime.now(_dt.UTC), interval)
+            claude, others = await _models()
+            await _notify(pool, bot, f"autodev:alive:{day}", alive_message(
+                token=bool(settings()["token"]), claude=claude, others=others,
+                state=state, wait_s=wait))
+            if wait > 0:
+                await asyncio.sleep(wait)
+                continue
             result = await run_once(pool, bot)
             log.info("autodev: такт: %s", json.dumps(result, ensure_ascii=False)[:500])
-        except Exception:
+            text = outcome_message(result)
+            if text:
+                await _notify(pool, bot, f"autodev:outcome:{day}:{len(text)}", text)
+        except Exception as exc:
             log.exception("autodev: такт упал, продолжаем")
-        await asyncio.sleep(interval_s(settings()["interval_h"]))
+            await _notify(pool, bot, f"autodev:error:{day}:{type(exc).__name__}", error_message(exc))
+        await asyncio.sleep(interval)

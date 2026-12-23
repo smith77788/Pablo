@@ -1874,12 +1874,8 @@ async def fsm_seo_edit_value(
         await message.answer("⚠️ Значение не может быть пустым. Попробуйте ещё раз:", reply_markup=cancel_kb())
         return
 
-    if field == "title" and len(value) > 128:
-        await message.answer("⚠️ Название не более 128 символов. Попробуйте ещё раз:", reply_markup=cancel_kb())
-        return
-    if field == "about" and len(value) > 255:
-        await message.answer("⚠️ Описание не более 255 символов. Попробуйте ещё раз:", reply_markup=cancel_kb())
-        return
+    # Длиннее, чем примет Telegram, — обрезаем, а не просим переписать.
+    value = value[:{"title": 128, "about": 255}.get(field, len(value))]
     if field == "username":
         import re as _re
 

@@ -94,6 +94,7 @@ GET /api/miniapp/account/{acc_id}/dialog/{peer}/history
 GET /api/miniapp/account/{acc_id}/dialogs
 GET /api/miniapp/account/{acc_id}/sessions
 GET /api/miniapp/accounts
+GET /api/miniapp/accounts/business_bot
 GET /api/miniapp/accounts/export
 GET /api/miniapp/accounts/export_xlsx
 GET /api/miniapp/accounts/health
@@ -417,6 +418,7 @@ GET /api/miniapp/notary
 GET /api/miniapp/notary/{watch_id}
 GET /api/miniapp/notifications
 GET /api/miniapp/notify_routes
+GET /api/miniapp/notify_topics
 GET /api/miniapp/onboarding
 GET /api/miniapp/operation/{op_id}
 GET /api/miniapp/operation/{op_id}/editable
@@ -427,6 +429,7 @@ GET /api/miniapp/operation_timing
 GET /api/miniapp/operations
 GET /api/miniapp/operations/export
 GET /api/miniapp/operations/health
+GET /api/miniapp/operations/warmup_sessions
 GET /api/miniapp/operations/{op_id}/cleanup
 GET /api/miniapp/organism/digest
 GET /api/miniapp/organism/pulse
@@ -615,6 +618,7 @@ HEAD /api/miniapp/account/{acc_id}/dialog/{peer}/history
 HEAD /api/miniapp/account/{acc_id}/dialogs
 HEAD /api/miniapp/account/{acc_id}/sessions
 HEAD /api/miniapp/accounts
+HEAD /api/miniapp/accounts/business_bot
 HEAD /api/miniapp/accounts/export
 HEAD /api/miniapp/accounts/export_xlsx
 HEAD /api/miniapp/accounts/health
@@ -936,6 +940,7 @@ HEAD /api/miniapp/notary
 HEAD /api/miniapp/notary/{watch_id}
 HEAD /api/miniapp/notifications
 HEAD /api/miniapp/notify_routes
+HEAD /api/miniapp/notify_topics
 HEAD /api/miniapp/onboarding
 HEAD /api/miniapp/operation/{op_id}
 HEAD /api/miniapp/operation/{op_id}/editable
@@ -944,6 +949,7 @@ HEAD /api/miniapp/operation/{op_id}/log.csv
 HEAD /api/miniapp/operations
 HEAD /api/miniapp/operations/export
 HEAD /api/miniapp/operations/health
+HEAD /api/miniapp/operations/warmup_sessions
 HEAD /api/miniapp/operations/{op_id}/cleanup
 HEAD /api/miniapp/organism/digest
 HEAD /api/miniapp/organism/pulse
@@ -1165,6 +1171,7 @@ POST /api/miniapp/account/{acc_id}/twofa_known
 POST /api/miniapp/account/{acc_id}/warmup/pause
 POST /api/miniapp/account/{acc_id}/warmup/start
 POST /api/miniapp/accounts/bulk_profile
+POST /api/miniapp/accounts/business_bot/connect_all
 POST /api/miniapp/accounts/check
 POST /api/miniapp/accounts/check_all
 POST /api/miniapp/accounts/mass
@@ -1536,6 +1543,8 @@ POST /api/miniapp/notary/{watch_id}/check
 POST /api/miniapp/notifications/read
 POST /api/miniapp/notify_routes
 POST /api/miniapp/notify_routes/{route_id}/test
+POST /api/miniapp/notify_topics
+POST /api/miniapp/notify_topics/check
 POST /api/miniapp/onboarding/goal
 POST /api/miniapp/op_chain/launch
 POST /api/miniapp/operation/{op_id}/cancel

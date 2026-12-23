@@ -11,6 +11,8 @@ deleted_business_messages. Мы сохраняем контент (шифров�
 """
 from __future__ import annotations
 
+from services.app_links import app_route
+
 import logging
 
 import asyncpg
@@ -120,8 +122,8 @@ def _rights_dict(bc: BusinessConnection) -> dict:
 
 
 def _can_reply(bc: BusinessConnection) -> bool:
-    # Bot API 9.0 перенёс can_reply в rights.can_reply; старое поле can_reply
-    # оставлено для совместимости. Читаем оба, приоритет — rights.
+    # Bot API 9.0 перенёс can_reply в rights.can_reply; старое поле оставлено
+    # для совместимости. Читаем оба, приоритет — rights.
     rights = getattr(bc, "rights", None)
     if rights is not None and getattr(rights, "can_reply", None) is not None:
         return bool(rights.can_reply)
@@ -292,7 +294,7 @@ def _open_chat_kb(chat_id: int):
             return None
         return InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(text="🔎 Открыть переписку",
-                                 web_app=WebAppInfo(url=f"{url}#vault:{int(chat_id)}"))
+                                 web_app=WebAppInfo(url=app_route(url, f"vault:{int(chat_id)}")))
         ], [
             # Карточка диалога в самом боте: сколько сообщений, с какого дня
             # переписка, что удалено, как быстро вы отвечаете.
