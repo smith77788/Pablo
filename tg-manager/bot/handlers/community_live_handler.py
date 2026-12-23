@@ -53,10 +53,12 @@ async def live_answer(message: Message, bot: Bot, pool: asyncpg.Pool) -> None:
                                     and message.reply_to_message.from_user.username == bu)
                 res = await community_live.respond(
                     pool, com, text=text, chat_id=message.chat.id, user_id=u.id,
-                    bot_username=bu, is_reply_to_bot=reply_to_bot)
+                    bot_username=bu, is_reply_to_bot=reply_to_bot, message_id=message.message_id)
                 if res:
-                    await message.reply(res["text"], parse_mode=res.get("parse_mode"),
-                                        link_preview_options=LinkPreviewOptions(is_disabled=True))
+                    # Длинный ответ приходит несколькими сообщениями по порядку.
+                    for part in res.get("parts") or [res["text"]]:
+                        await message.reply(part, parse_mode=res.get("parse_mode"),
+                                            link_preview_options=LinkPreviewOptions(is_disabled=True))
         except Exception:  # noqa: BLE001 — живой ответ не должен ронять обработку чата
             log.debug("community live answer failed", exc_info=True)
     raise SkipHandler
