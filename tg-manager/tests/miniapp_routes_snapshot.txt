@@ -92,7 +92,9 @@ GET /api/miniapp/account/{acc_id}/channels
 GET /api/miniapp/account/{acc_id}/contacts
 GET /api/miniapp/account/{acc_id}/dialog/{peer}/history
 GET /api/miniapp/account/{acc_id}/dialogs
+GET /api/miniapp/account/{acc_id}/marks
 GET /api/miniapp/account/{acc_id}/sessions
+GET /api/miniapp/account/{acc_id}/stories
 GET /api/miniapp/accounts
 GET /api/miniapp/accounts/business_bot
 GET /api/miniapp/accounts/export
@@ -615,7 +617,9 @@ HEAD /api/miniapp/account/{acc_id}/channels
 HEAD /api/miniapp/account/{acc_id}/contacts
 HEAD /api/miniapp/account/{acc_id}/dialog/{peer}/history
 HEAD /api/miniapp/account/{acc_id}/dialogs
+HEAD /api/miniapp/account/{acc_id}/marks
 HEAD /api/miniapp/account/{acc_id}/sessions
+HEAD /api/miniapp/account/{acc_id}/stories
 HEAD /api/miniapp/accounts
 HEAD /api/miniapp/accounts/business_bot
 HEAD /api/miniapp/accounts/export
@@ -1153,6 +1157,7 @@ POST /api/miniapp/account/{acc_id}/check_restriction
 POST /api/miniapp/account/{acc_id}/dialog/{peer}/send
 POST /api/miniapp/account/{acc_id}/dialog/{peer}/send_file
 POST /api/miniapp/account/{acc_id}/login_code
+POST /api/miniapp/account/{acc_id}/marks
 POST /api/miniapp/account/{acc_id}/meta
 POST /api/miniapp/account/{acc_id}/note
 POST /api/miniapp/account/{acc_id}/post_story
@@ -1164,6 +1169,8 @@ POST /api/miniapp/account/{acc_id}/security/{action}
 POST /api/miniapp/account/{acc_id}/session/close
 POST /api/miniapp/account/{acc_id}/session/trust
 POST /api/miniapp/account/{acc_id}/spamblock_appeal
+POST /api/miniapp/account/{acc_id}/stories/delete_all
+POST /api/miniapp/account/{acc_id}/stories/export
 POST /api/miniapp/account/{acc_id}/toggle
 POST /api/miniapp/account/{acc_id}/twofa_known
 POST /api/miniapp/account/{acc_id}/warmup/pause
