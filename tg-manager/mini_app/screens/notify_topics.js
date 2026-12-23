@@ -8,9 +8,11 @@
 
 let _ntData = null, _ntSeq = 0, _ntBusy = false, _ntDraft = null;
 
-// Строка входа в «Настройки» ставится отсюда, рядом с «Каналами уведомлений»:
-// index.html — монолит, который только худеет (deploy/miniapp_budget.json).
-function _ntEntryRow() {
+// Строка входа в «Настройки» ставится отсюда, рядом с «Каналами уведомлений»,
+// при открытии настроек (app_settings.js): index.html — монолит, который только
+// худеет (deploy/miniapp_budget.json), а правка DOM на старте страницы ломала
+// проверку куратора сообществ (check_curator_single_action_dom.mjs).
+function ntEntryRow() {
   const anchor = document.querySelector('[onclick="openNotifyRoutes()"]');
   if (!anchor || document.getElementById('ntEntry')) return;
   const row = document.createElement('div');
@@ -23,8 +25,6 @@ function _ntEntryRow() {
   row.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); openNotifyTopics(); } });
   anchor.after(row);
 }
-if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', _ntEntryRow);
-else _ntEntryRow();
 
 function _ntModal(inner) {
   let el = document.getElementById('ntMbg');
