@@ -20,7 +20,10 @@ import logging
 import aiohttp
 import asyncpg
 from aiogram import F, Router
-from aiogram.types import CallbackQuery
+from aiogram.filters import StateFilter
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from bot.callbacks import SalesDeskCb, SalesOrderCb
 from bot.utils.op_helpers import safe_answer
@@ -104,3 +107,83 @@ async def cb_order_status(call: CallbackQuery, callback_data: SalesOrderCb,
                 reply_markup=InlineKeyboardMarkup(inline_keyboard=rows) if rows else None)
         except Exception:
             log.debug("sales_desk: кнопки заказа не убраны", exc_info=True)
+
+
+# ── Ответ клиенту прямо из темы уведомлений ─────────────────────────────────
+# Владелец пишет в теме, куда пришла карточка «клиент просит человека», — и
+# сообщение уходит клиенту от имени менеджера продаж: ботом точки или, для
+# менеджера на аккаунте, через бизнес-бота от имени аккаунта
+# (services/sales_desk.deliver_staff_text). Ответ на саму карточку бота точки
+# по-прежнему ведёт релей (bot/handlers/relay.py).
+
+class SalesReplyFSM(StatesGroup):
+    pick = State()        # текст есть, ждём выбора клиента
+    wait_text = State()   # клиент выбран кнопкой, ждём текст
+
+
+def _pick_markup(targets: list[dict]) -> InlineKeyboardMarkup:
+    from services import sales_desk
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+        text="✉️ " + sales_desk.target_label(t),
+        callback_data=SalesDeskCb(action="to", b=int(t["bot_id"]),
+                                  u=int(t["customer_chat_id"])).pack())] for t in targets])
+
+
+async def _send(message_or_call, pool, http, owner_id: int, b: int, u: int, text: str) -> None:
+    from services import sales_desk
+    bot = message_or_call.bot
+    why = await sales_desk.deliver_staff_text(pool, http, bot, owner_id, b, u, text)
+    target = message_or_call.message if isinstance(message_or_call, CallbackQuery) else message_or_call
+    await target.answer("✅ Отправлено клиенту от имени менеджера продаж" if why is None
+                        else "❌ " + why)
+
+
+@router.message(F.text, F.message_thread_id, StateFilter(None), ~F.text.startswith("/"))
+async def topic_message_to_customer(message: Message, pool: asyncpg.Pool,
+                                    http: aiohttp.ClientSession, state: FSMContext) -> None:
+    from aiogram.dispatcher.event.bases import SkipHandler
+    from database import db
+    from services import sales_desk
+    if message.reply_to_message and await db.find_session_by_forwarded_msg(
+            pool, message.reply_to_message.message_id, message.from_user.id):
+        raise SkipHandler()  # ответ на карточку бота точки — это релей
+    targets = await sales_desk.topic_targets(pool, message.from_user.id, message.chat.id,
+                                             message.message_thread_id)
+    if targets is None:
+        raise SkipHandler()
+    if not targets:
+        await message.answer(
+            f"Сейчас нет клиентов, переданных вам за последние {sales_desk.TOPIC_WINDOW_HOURS} ч, "
+            "поэтому сообщение никуда не ушло. Ответьте на карточку нужного клиента.")
+        return
+    if len(targets) == 1:
+        t = targets[0]
+        await _send(message, pool, http, message.from_user.id, int(t["bot_id"]),
+                    int(t["customer_chat_id"]), message.text)
+        return
+    await state.set_state(SalesReplyFSM.pick)
+    await state.update_data(sr_text=message.text)
+    await message.answer("Кому отправить это сообщение?", reply_markup=_pick_markup(targets))
+
+
+@router.callback_query(SalesDeskCb.filter(F.action == "to"))
+async def cb_reply_to(call: CallbackQuery, callback_data: SalesDeskCb, pool: asyncpg.Pool,
+                      http: aiohttp.ClientSession, state: FSMContext) -> None:
+    text = (await state.get_data()).get("sr_text") if await state.get_state() else None
+    if text:
+        await state.clear()
+        await safe_answer(call)
+        await _send(call, pool, http, call.from_user.id, callback_data.b, callback_data.u, text)
+        return
+    await state.set_state(SalesReplyFSM.wait_text)
+    await state.update_data(sr_b=callback_data.b, sr_u=callback_data.u)
+    await safe_answer(call, "Напишите ответ клиенту следующим сообщением", show_alert=True)
+
+
+@router.message(SalesReplyFSM.wait_text, F.text, ~F.text.startswith("/"))
+async def reply_text_to_customer(message: Message, pool: asyncpg.Pool,
+                                 http: aiohttp.ClientSession, state: FSMContext) -> None:
+    data = await state.get_data()
+    await state.clear()
+    await _send(message, pool, http, message.from_user.id, int(data.get("sr_b") or 0),
+                int(data.get("sr_u") or 0), message.text)

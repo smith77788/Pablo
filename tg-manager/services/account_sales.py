@@ -653,13 +653,29 @@ async def _after_turn(pool, bot, res: dict, *, owner_id: int, account_id: int,
         who = ("@" + uname) if uname else (_display_name(sender) or f"ID {customer}")
         head = f"{_account_label_html(acc, account_id)} | 👤 {html.escape(who)}"
         if res.get("handoff"):
-            from services.sales_desk import AUTO_RETURN_HOURS
+            from bot.callbacks import SalesDeskCb
+            from services import sales_desk, sales_orders
+            AUTO_RETURN_HOURS = sales_desk.AUTO_RETURN_HOURS
+            # Что клиент уже выбрал, и ответ прямо из бота, если аккаунт подключён
+            # бизнес-ботом (services/sales_desk.deliver_staff_text).
+            order_line = await sales_orders.open_order_summary(
+                pool, None, int(owner_id), account_key(account_id), int(customer))
+            route = await sales_desk.account_reply_route(pool, int(owner_id), int(account_id))
+            how = ("Напишите ответ здесь, в этой теме, или нажмите кнопку ниже: он уйдёт "
+                   "клиенту от имени аккаунта." if route else
+                   "Ответьте ему сами с этого аккаунта: бизнес-бот на нём не подключён.")
             msg = ("🙋 <b>Клиент просит живого человека</b>\n" + head +
                    f"\n<i>ID: {customer}</i>\n\n" + html.escape(text[:700]) +
-                   "\n\n<i>Ответьте ему сами с этого аккаунта. Менеджер молчит в этом "
-                   f"чате, пока вы ведёте разговор, и вернётся через {AUTO_RETURN_HOURS} ч "
-                   "тишины.</i>")
+                   ("\n\n" + html.escape(order_line) if order_line else "") +
+                   f"\n\n<i>{how} Менеджер молчит в этом чате, пока вы ведёте разговор, "
+                   f"и вернётся через {AUTO_RETURN_HOURS} ч тишины.</i>")
+            from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+            kb = (InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+                text="✍️ Ответить клиенту",
+                callback_data=SalesDeskCb(action="to", b=account_key(account_id),
+                                          u=int(customer)).pack())]]) if route else None)
             await db.notify_if_enabled(pool, bot, int(owner_id), "leads", msg,
+                                       reply_markup=kb,
                                        dedup_key=f"acc_sales_handoff:{account_id}:{customer}",
                                        project={"account_id": int(account_id)})
         if res.get("order_confirmed") and res.get("order_id"):
