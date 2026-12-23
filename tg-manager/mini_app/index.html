@@ -19602,9 +19602,8 @@ function objRu(v) {
 }
 // Название операции для человека. Бэкенд почти всегда кладёт готовую подпись в
 // label — сюда попадают записи, где её нет (журнал соответствия ведёт свой), и
-// раньше владелец видел там «mass_invite» и «bulk_post_chans». Карта неполная
-// намеренно: незнакомый тип показываем как есть, это не хуже прежнего, а
-// выдумывать перевод на лету — врать.
+// раньше владелец видел там «mass_invite» и «bulk_post_chans». Полноту карты
+// держит tests/test_every_operation_type_has_a_russian_name.py.
 const OP_RU = {
   instagram_sync:'Синхронизация истории Instagram',
   instagram_campaign:'Рассылка в диалоги Instagram',
@@ -19670,7 +19669,7 @@ const OP_RU = {
   enable_bot_settings_b2b:'Включение режима bot-to-bot',
   gift_scan:'Сканирование подарков',
   gift_transfer:'Передача Telegram-подарков',
-  farm_create:'Ферма: создание', farm_tend:'Ферма: отлёжка', farm_transfer:'Ферма: передача', scheduled_fill:'Отложенные публикации',
+  farm_create:'Ферма: создание', farm_tend:'Ферма: отлёжка', farm_transfer:'Ферма: передача', scheduled_fill:'Отложенные публикации', chat_warmup:'Прогрев в чате',
   global_presence_bot:'Глобальное присутствие — бот',
   global_presence_channel:'Глобальное присутствие — каналы',
   global_presence_full_package:'Глобальное присутствие — полный пакет',
