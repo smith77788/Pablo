@@ -428,6 +428,7 @@ GET /api/miniapp/operation_timing
 GET /api/miniapp/operations
 GET /api/miniapp/operations/export
 GET /api/miniapp/operations/health
+GET /api/miniapp/operations/warmup_sessions
 GET /api/miniapp/operations/{op_id}/cleanup
 GET /api/miniapp/organism/digest
 GET /api/miniapp/organism/pulse
@@ -946,6 +947,7 @@ HEAD /api/miniapp/operation/{op_id}/log.csv
 HEAD /api/miniapp/operations
 HEAD /api/miniapp/operations/export
 HEAD /api/miniapp/operations/health
+HEAD /api/miniapp/operations/warmup_sessions
 HEAD /api/miniapp/operations/{op_id}/cleanup
 HEAD /api/miniapp/organism/digest
 HEAD /api/miniapp/organism/pulse

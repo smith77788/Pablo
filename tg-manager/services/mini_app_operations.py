@@ -59,6 +59,7 @@ def setup_routes(app: web.Application, pool) -> None:
         _INTERNAL_ERROR, OPERATION_STATUSES, _csv_resp, _err, _get_uid,
         _json, _json_resp, _obus, _retry_sources, _safe_fetch,
         _safe_fetchval, bad_body_response, log, op_status,
+        _list_limit, _list_offset, _page_meta,
     )
     from services.security import validate_integer
 
@@ -187,6 +188,60 @@ def setup_routes(app: web.Application, pool) -> None:
         from services.network_builder import project_operation_keys
 
         return f" AND $2 IN ({project_operation_keys(prefix)})"
+
+    async def warmup_sessions(request: web.Request) -> web.Response:
+        """Сводка плановых ходов прогрева в чатах по сессиям за период (S1).
+
+        Список операций их не отдаёт (там строка на ход), а экран показывает
+        строку на сессию: ходов, удачных, ошибок, в работе, последняя причина
+        пропуска или сбоя. Тап по строке — /api/miniapp/operations?session_id=N.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        _days_raw = (request.query.get("days") or "1").strip()
+        if _days_raw not in ("1", "7", "30", "90"):
+            return _err("Период — 1, 7, 30 или 90 дней", 400)
+        days = int(_days_raw)
+        limit = _list_limit(request, 20, 100)
+        offset = _list_offset(request)
+        # Служебные строки журнала — не ходы (operation_bus.REAL_TARGET_SQL).
+        try:
+            recs = await pool.fetch(
+                f"""SELECT (oq.params->>'session_id')::bigint AS session_id,
+                          COUNT(*)::int AS turns,
+                          COUNT(*) FILTER (WHERE l.status = 'ok')::int AS ok,
+                          COUNT(*) FILTER (WHERE l.status = 'error')::int AS errors,
+                          COUNT(*) FILTER (WHERE oq.status IN ('pending','running'))::int AS active,
+                          MAX(oq.created_at) AS last_at,
+                          (array_agg(l.message ORDER BY oq.created_at DESC)
+                             FILTER (WHERE l.status <> 'ok' AND COALESCE(l.message, '') <> ''))[1]
+                             AS last_reason,
+                          (array_agg(oq.label ORDER BY oq.created_at DESC))[1] AS label,
+                          COUNT(*) OVER ()::int AS _total
+                     FROM operation_queue oq
+                     LEFT JOIN LATERAL (SELECT ol.status, ol.message FROM operation_log ol
+                                         WHERE ol.op_id = oq.id{_obus.REAL_TARGET_SQL.replace('target', 'ol.target')}
+                                         ORDER BY ol.id DESC LIMIT 1) l ON true
+                    WHERE oq.owner_id = $1 AND oq.op_type = 'chat_warmup'
+                      AND oq.params @> '{{"scheduled":true}}'::jsonb
+                      AND oq.created_at >= now() - make_interval(days => $2::int)
+                    GROUP BY 1
+                    ORDER BY MAX(oq.created_at) DESC, 1
+                    LIMIT $3 OFFSET $4""", uid, days, limit, offset)
+        except Exception:
+            log.exception("warmup_sessions uid=%s", uid)
+            return _err("Сводка прогрева временно недоступна", 503)
+        total = recs[0]["_total"] if recs else 0
+        out = []
+        for r in recs:
+            d = dict(r)
+            d.pop("_total", None)
+            d["label"] = safe_diagnostic_text(d.get("label"))
+            d["last_reason"] = safe_diagnostic_text(d.get("last_reason"))
+            out.append(d)
+        return _json_resp({"sessions": out, "days": days,
+                           "page": _page_meta(offset, limit, len(out), total)})
 
     async def operations(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -343,6 +398,24 @@ def setup_routes(app: web.Application, pool) -> None:
             _args.append(f"%{_q}%")
             _scope += (f" AND (oq.label ILIKE ${len(_args)} "
                        f"OR oq.op_type ILIKE ${len(_args)})")
+        # Плановые ходы прогрева в чатах (S1): операция на каждый ход, при
+        # активной сессии — сотни в сутки. По умолчанию список их не отдаёт, а
+        # сводку по сессиям отдаёт /api/miniapp/operations/warmup_sessions; построчно — по
+        # warmup_turns=1 или фильтру по типу chat_warmup.
+        _warmup_turns = ((request.query.get("warmup_turns") or "").strip() in ("1", "true", "yes")
+                         or "chat_warmup" in op_type_filter
+                         or bool((request.query.get("session_id") or "").strip()))
+        if not _warmup_turns:
+            _scope += (" AND NOT (oq.op_type='chat_warmup'"
+                       " AND oq.params @> '{\"scheduled\":true}'::jsonb)")
+        # Тап по сводной строке сессии — ходы этой сессии.
+        _sid_raw = (request.query.get("session_id") or "").strip()
+        if _sid_raw:
+            if not _sid_raw.isdigit() or len(_sid_raw) > 18:
+                return _err("Неверный номер сессии прогрева", 400)
+            _args.append(_sid_raw)
+            _scope += (f" AND oq.op_type='chat_warmup'"
+                       f" AND oq.params->>'session_id' = ${len(_args)}")
         _where = _scope + (f" {_status_where}" if _status_where else "")
         if _errors_only:
             _where += (" AND EXISTS (SELECT 1 FROM operation_log ol"
@@ -1955,6 +2028,7 @@ def setup_routes(app: web.Application, pool) -> None:
 
     app.router.add_get("/api/miniapp/operations", operations)
     app.router.add_get("/api/miniapp/operations/health", operations_health)
+    app.router.add_get("/api/miniapp/operations/warmup_sessions", warmup_sessions)
     app.router.add_get("/api/miniapp/prelaunch", prelaunch_intelligence)
     app.router.add_get("/api/miniapp/operation/{op_id}", operation_status)
     app.router.add_get("/api/miniapp/operation/{op_id}/log", operation_log)
