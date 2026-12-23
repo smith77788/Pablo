@@ -12,13 +12,22 @@ def _run(coro):
     return asyncio.new_event_loop().run_until_complete(coro)
 
 
-def test_submit_guarded_gate_blocks(monkeypatch):
+def test_submit_guarded_busy_fleet_defers_instead_of_refusing(monkeypatch):
+    """Под давлением операция ставится со сдвигом, а не отклоняется."""
+    from datetime import datetime, timezone
+
     async def not_ready(pool, owner, op):
         return False, "Давление 90/100"
+    submitted = {}
+
+    async def fake_submit(pool, owner, op_type, params, **kw):
+        submitted.update(kw)
+        return 5
     monkeypatch.setattr(module_kit, "ready_for", not_ready)
-    with pytest.raises(module_kit.OpGateError) as ei:
-        _run(module_kit.submit_guarded(None, 1, "bulk_dm_adhoc", {}, label="x"))
-    assert "Давление" in str(ei.value)
+    import services.operation_bus as ob
+    monkeypatch.setattr(ob, "submit", fake_submit)
+    assert _run(module_kit.submit_guarded(None, 1, "bulk_dm_adhoc", {}, label="x")) == 5
+    assert submitted["scheduled_for"] > datetime.now(timezone.utc)
 
 
 def test_submit_guarded_happy_path(monkeypatch):
@@ -38,6 +47,7 @@ def test_submit_guarded_happy_path(monkeypatch):
                                            {"links": ["@x"]}, total_items=5, label="L"))
     assert op_id == 777
     assert submitted["op_type"] == "bulk_join" and submitted["kw"]["total_items"] == 5
+    assert submitted["kw"]["scheduled_for"] is None
     # событие op_queued эмитит сам operation_bus (единый choke point), не module_kit
 
 

@@ -12849,8 +12849,6 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         rows, _total = await _segment_resolve(uid, body)
         return rows
 
-    async def _segment_pressure_ok(uid: int, op_name: str) -> tuple[bool, str]:
-        return await _segments.pressure_ok(pool, uid, op_name)
 
 
 
@@ -13003,9 +13001,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 acc_ids = await _alive_accounts(uid, [int(r["id"]) for r in (arows or [])])
             if not acc_ids:
                 return _err("Нет живых аккаунтов для рассылки", 400)
-            ready, reason = await _segment_pressure_ok(uid, "bulk_dm_adhoc")
-            if not ready:
-                return _err(f"Инфраструктура перегружена: {reason}", 429)
+            # Высокое давление — отложенный запуск, а не отказ 429.
+            from services import infra_orchestrator
+            when, why = await infra_orchestrator.start_time_for_op(pool, uid, "bulk_dm_adhoc")
             from services import operation_bus
             op_ids = []
             fu_batch = int(time.time() * 1000)
@@ -13017,7 +13015,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                     pool, uid, "bulk_dm_adhoc",
                     {"account_ids": acc_ids, "usernames": chunk, "text": plan["winner_text"],
                      "delay": 45, "ab_variant": f"followup:{winner_label}", "ab_batch": fu_batch},
-                    total_items=len(chunk),
+                    total_items=len(chunk), scheduled_for=when,
                     label=f"Follow-up победителем ({winner_label}) ч.{i // _SEG_DM_CHUNK + 1}: {len(chunk)}")
                 op_ids.append(oid)
             try:
@@ -13031,7 +13029,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                                "confident": win.get("confident", False),
                                "targets": len(targets), "op_ids": op_ids,
                                "loser_variants": plan["loser_variants"],
-                               "accounts": len(acc_ids)})
+                               "accounts": len(acc_ids),
+                               **infra_orchestrator.deferred_fields(when, why)})
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
         except Exception:

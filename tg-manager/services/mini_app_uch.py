@@ -76,9 +76,6 @@ def setup_routes(app: web.Application, pool) -> None:
     async def _segment_resolve(uid: int, body: dict) -> tuple[list, int]:
         return await _segments.resolve(pool, uid, body, limit=_SEG_MAX)
 
-    async def _segment_pressure_ok(uid: int, op_name: str) -> tuple[bool, str]:
-        return await _segments.pressure_ok(pool, uid, op_name)
-
     async def _alive_accounts(uid: int, wanted: list[int] | None = None) -> list[int]:
         return await alive_accounts(pool, uid, wanted)
 
@@ -687,9 +684,9 @@ def setup_routes(app: web.Application, pool) -> None:
         refs = [r for r in (_uch_msg_ref(c) for c in contacts) if r]
         if not refs:
             return _err("В сегменте нет адресуемых контактов (нужен @username или ID)", 400)
-        ready, reason = await _segment_pressure_ok(uid, "bulk_dm_adhoc")
-        if not ready:
-            return _err(f"Инфраструктура перегружена: {reason}", 429)
+        # Высокое давление — отложенный запуск, а не отказ 429.
+        from services import infra_orchestrator
+        when, why = await infra_orchestrator.start_time_for_op(pool, uid, "bulk_dm_adhoc")
         # Консервативный темп по умолчанию (реже — безопаснее).
         delay = min(max(validate_integer(body.get("delay", 45), min_val=5, max_val=600) or 45, 5), 600)
         # Список (вариант_текст, метка_варианта, его_получатели). Без A/B — один
@@ -716,11 +713,12 @@ def setup_routes(app: web.Application, pool) -> None:
                         {"account_ids": acc_ids, "usernames": chunk, "text": vtext,
                          "delay": delay, "ab_variant": vlabel or None,
                          "ab_batch": ab_batch},
-                        total_items=len(chunk),
+                        total_items=len(chunk), scheduled_for=when,
                         label=f"{tag}Сегмент ЛС ч.{i // _SEG_DM_CHUNK + 1}: {len(chunk)} × {len(acc_ids)} акк.")
                     op_ids.append(oid)
             return _json_resp({"ok": True, "op_ids": op_ids, "chunks": len(op_ids),
                                "recipients": len(refs), "skipped": len(contacts) - len(refs),
+                               **infra_orchestrator.deferred_fields(when, why),
                                "segment_total": seg_total,
                                "omitted": max(0, seg_total - len(contacts)),
                                "accounts": len(acc_ids), "variants": len(variants) or 1,
@@ -777,9 +775,9 @@ def setup_routes(app: web.Application, pool) -> None:
         refs = [r for r in (_uch_msg_ref(c) for c in contacts) if r]
         if not refs:
             return _err("В сегменте нет адресуемых контактов (нужен @username или ID)", 400)
-        ready, reason = await _segment_pressure_ok(uid, "bulk_dm_adhoc")
-        if not ready:
-            return _err(f"Инфраструктура перегружена: {reason}", 429)
+        # Высокое давление — отложенный запуск, а не отказ 429.
+        from services import infra_orchestrator
+        when, why = await infra_orchestrator.start_time_for_op(pool, uid, "bulk_dm_adhoc")
         import os as _os, tempfile as _tf
         ext = _os.path.splitext(filename)[1][:12] or ".bin"
         try:
@@ -794,11 +792,12 @@ def setup_routes(app: web.Application, pool) -> None:
                     pool, uid, "bulk_dm_adhoc",
                     {"account_ids": acc_ids, "usernames": chunk, "text": caption,
                      "media_path": path, "media_filename": filename, "delay": 45},
-                    total_items=len(chunk),
+                    total_items=len(chunk), scheduled_for=when,
                     label=f"Сегмент медиа ч.{i // _SEG_DM_CHUNK + 1}: {len(chunk)} × {len(acc_ids)} акк.")
                 op_ids.append(oid)
             return _json_resp({"ok": True, "op_ids": op_ids, "chunks": len(op_ids),
                                "recipients": len(refs), "accounts": len(acc_ids),
+                               **infra_orchestrator.deferred_fields(when, why),
                                "segment_total": seg_total,
                                "omitted": max(0, seg_total - len(contacts))})
         except PermissionError as exc:
@@ -867,8 +866,6 @@ def setup_routes(app: web.Application, pool) -> None:
                                "targets": n_targets, "accounts": len(acc_ids),
                                "segment_total": seg_total,
                                "omitted": max(0, seg_total - len(contacts))})
-        except module_kit.OpGateError as exc:
-            return _err(f"Инфраструктура перегружена: {exc}", 429)
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
         except Exception:
