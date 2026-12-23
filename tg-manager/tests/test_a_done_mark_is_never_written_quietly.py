@@ -270,6 +270,11 @@ _OWN_JOURNAL = {
     # Доставки сетки контента (S1): строка на доставку, громко через
     # op_worker._journal_write; дверь от второй публикации — статус в
     # mesh_queue, повтора у операции нет.
+    # Автопостинг в отложенные (S1): строка на канал, громко через
+    # op_worker._journal_write; дверь от второго поста — слот в
+    # channel_scheduled_posts, занятый до отправки.
+    os.path.join("services", "scheduled_fill.py"):
+        "строка на канал, громкий писатель; дверь — channel_scheduled_posts",
     os.path.join("services", "content_mesh_turn.py"):
         "строка на доставку, громкий писатель; дверь — mesh_queue",
     # Посты фермы (S1): строка на пост ресурса из такта farm_tend, громко
