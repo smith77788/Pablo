@@ -365,6 +365,7 @@ GET /api/miniapp/invite/segment_options
 GET /api/miniapp/keyword_hits
 GET /api/miniapp/keyword_watchers
 GET /api/miniapp/leads
+GET /api/miniapp/leads/manager_candidates
 GET /api/miniapp/links
 GET /api/miniapp/mailboxes
 GET /api/miniapp/mass_ops
@@ -886,6 +887,7 @@ HEAD /api/miniapp/invite/segment_options
 HEAD /api/miniapp/keyword_hits
 HEAD /api/miniapp/keyword_watchers
 HEAD /api/miniapp/leads
+HEAD /api/miniapp/leads/manager_candidates
 HEAD /api/miniapp/links
 HEAD /api/miniapp/mailboxes
 HEAD /api/miniapp/mass_ops
@@ -1474,6 +1476,12 @@ POST /api/miniapp/invite/parse_file
 POST /api/miniapp/invite/parse_list
 POST /api/miniapp/keyword_watcher
 POST /api/miniapp/keyword_watcher/{watcher_id}/status
+POST /api/miniapp/lead/{lead_id}/crm
+POST /api/miniapp/lead/{lead_id}/favorite
+POST /api/miniapp/lead/{lead_id}/note
+POST /api/miniapp/lead/{lead_id}/remind
+POST /api/miniapp/lead/{lead_id}/stage
+POST /api/miniapp/leads/manager
 POST /api/miniapp/leads/templates
 POST /api/miniapp/links/create
 POST /api/miniapp/links/delete
