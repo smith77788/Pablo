@@ -117,14 +117,27 @@ def _patch_client(monkeypatch, client):
     monkeypatch.setattr(bb, "_connect_request", lambda peer: ("REQ", peer))
 
 
-def test_account_without_premium_is_not_asked_and_does_not_fail(monkeypatch):
+def test_account_without_premium_is_still_asked(monkeypatch):
+    """Владелец (23.12.2026): бизнес-бота можно подключить и без Premium.
+
+    Раньше флаг premium=False отсекал аккаунт до запроса, и он навсегда
+    получал «нужен Telegram Premium» без единого слова от Telegram."""
     client = _Client(premium=False)
     _patch_client(monkeypatch, client)
     r = _run(bb.connect("s", {"id": 1}, "infragram_bot"))
-    assert r["status"] == bb.NO_PREMIUM and "Premium" in r["reason"]
-    assert not [c for c in client.calls if c[0] == "request"], (
-        "без Premium запрос подключения слать незачем — Telegram его отклонит")
+    assert r["status"] == bb.CONNECTED
+    assert ("request", ("REQ", "PEER")) in client.calls, (
+        "аккаунту без Premium запрос подключения не отправлен")
     assert client.disconnected
+
+
+def test_premium_refusal_comes_only_from_telegram(monkeypatch):
+    premium = type("PremiumAccountRequiredError", (Exception,), {})
+    client = _Client(premium=False, fail=premium("PREMIUM_ACCOUNT_REQUIRED"))
+    _patch_client(monkeypatch, client)
+    r = _run(bb.connect("s", {"id": 1}, "infragram_bot"))
+    assert r["status"] == bb.NO_PREMIUM and "Telegram ответил" in r["reason"]
+    assert any(c[0] == "request" for c in client.calls)
 
 
 def test_premium_account_connects_the_bot(monkeypatch):
@@ -301,8 +314,10 @@ def test_bulk_route_and_line_on_the_accounts_screen():
     assert "void loadAccBizBot();" in src, "строка не загружается вместе с экраном «Аккаунты»"
     assert "askConfirm(`Подключить бота Infragram бизнес-ботом на ${n}" in src, (
         "массовое подключение без подтверждения с числом аккаунтов")
-    # Массово не перебиваем «нет Premium» и бота, снятого на аккаунте руками.
-    assert bb.NO_PREMIUM not in bb.BULK_STATUSES and bb.DISABLED not in bb.BULK_STATUSES
+    # Массово не перебиваем бота, снятого на аккаунте руками.
+    assert bb.DISABLED not in bb.BULK_STATUSES, "бота, снятого на аккаунте руками, массово не ставим"
+    assert bb.NO_PREMIUM in bb.BULK_STATUSES, (
+        "аккаунты с прежней пометкой «нужен Premium» кнопка обязана взять снова")
     assert bb.CONNECTED not in bb.BULK_STATUSES and bb.PENDING not in bb.BULK_STATUSES
 
 
