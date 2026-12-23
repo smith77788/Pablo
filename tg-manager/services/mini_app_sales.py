@@ -305,8 +305,10 @@ def setup_routes(app: web.Application, pool) -> None:
         if not text:
             return _err("пустое сообщение", 400)
         try:
-            reply = await _bsp.sandbox_reply(pool, p, text, d.get("history") or [])
-            return _json_resp({"ok": True, "reply": reply})
+            # Тот же ход, что у живого клиента, и объяснение под ответом (services/sales_why).
+            from services import sales_why
+            res = await sales_why.explain(pool, p, text, d.get("history") or [])
+            return _json_resp({"ok": True, "reply": res["reply"], "why": res["why"]})
         except Exception:
             log.exception("sp_chat uid=%s pid=%s", uid, pid)
             return _err(_INTERNAL_ERROR, 500)

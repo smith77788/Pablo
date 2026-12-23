@@ -1260,7 +1260,8 @@ function _spChatRender() {
     return '<div style="display:flex;flex-direction:column;align-items:' + (mine ? 'flex-end' : 'flex-start') + ';margin:4px 0">' +
       '<div style="max-width:80%;padding:7px 10px;border-radius:12px;white-space:pre-wrap;' +
       'background:' + (mine ? 'var(--btn-solid)' : 'var(--bg)') + ';color:' + (mine ? 'var(--btn-text)' : 'var(--fg)') + '">' +
-      esc(m.content) + '</div>' + save + '</div>';
+      esc(m.content) + '</div>' + ((m.why || []).length ? '<div style="max-width:80%;margin:2px 0 0 4px;' +
+      'font-size:var(--fs-xs);color:var(--hint)">' + m.why.map(esc).join('<br>') + '</div>' : '') + save + '</div>';
   }).join('');
   log.scrollTop = log.scrollHeight;
 }
@@ -1280,8 +1281,8 @@ async function spChatSend() {
   if (log) { log.appendChild(typing); log.scrollTop = log.scrollHeight; }
   try {
     const r = await api('/api/miniapp/sales/persona/' + _spChatPid + '/chat',
-      { method: 'POST', body: JSON.stringify({ text: text, history: _spChatHistory.slice(0, -1) }) });
-    _spChatHistory.push({ role: 'assistant', content: r.reply || '—' });
+      { method: 'POST', body: JSON.stringify({ text: text, history: _spChatHistory.slice(0, -1).map(m => ({ role: m.role, content: m.content })) }) });
+    _spChatHistory.push({ role: 'assistant', content: r.reply || '—', why: r.why || [] });
     _spChatRender();
   } catch (e) {
     if (typing) typing.remove();
