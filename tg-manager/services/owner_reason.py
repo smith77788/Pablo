@@ -53,8 +53,13 @@ def classify(exc: BaseException) -> Reason:
     return Reason(500, GENERIC, "error")
 
 
-def response(exc: BaseException):
-    """Ответ мини-аппа с причиной и кодом: {"error": ..., "code": ...}."""
+def response(exc: BaseException, fallback: str | None = None):
+    """Ответ мини-аппа с причиной и кодом: {"error": ..., "code": ...}.
+
+    fallback — фраза мастера для неизвестного исключения («Не удалось создать
+    автоответ»): она точнее общей, но причины не выдумывает.
+    """
     from services.mini_app_api import _json_resp
     r = classify(exc)
-    return _json_resp({"error": r.message, "code": r.code}, r.status)
+    msg = fallback if fallback and r.code == "error" else r.message
+    return _json_resp({"error": msg, "code": r.code}, r.status)
