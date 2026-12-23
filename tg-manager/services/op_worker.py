@@ -368,14 +368,51 @@ async def _maintenance_step(name: str, step) -> None:
     отключёнными».
 
     Отмену пробрасываем: остановка воркера — не ошибка шага.
+
+    ОДИНОЧНЫЙ ТАЙМАУТ — НЕ СБОЙ. Часть шагов ограничена коротким
+    `asyncio.wait_for` (секунды), чтобы медленный запрос не держал круг. Если
+    база на миг притормозила (контрольная точка, сетевой блип), такой шаг
+    упадёт по таймауту и просто повторится на следующем круге. Раньше каждый
+    такой блип считался сбоем сторожа и через час приходил владельцу тревогой
+    «сброс зависших операций, уборка занятых аккаунтов или оповещения могли не
+    сработать» — хотя ничего не сломалось (в проде 23.12.2026: таймаут шага
+    geo_channel_series, 3 с на чтении из базы, следующий круг прошёл чисто).
+    Тревога, которая врёт раз в день, приучает её не читать. Поэтому таймаут
+    идёт в счётчик тревоги только с `_MAINTENANCE_TIMEOUT_STREAK`-го подряд у
+    того же шага: это уже не блип, а шаг, который не проходит. Любое другое
+    исключение — ошибка кода или данных — считается сразу, как раньше.
     """
     try:
         await step()
     except asyncio.CancelledError:
         raise
+    except TimeoutError as e:
+        streak = _maintenance_timeouts.get(name, 0) + 1
+        _maintenance_timeouts[name] = streak
+        if streak < _MAINTENANCE_TIMEOUT_STREAK:
+            log.warning(
+                "op_worker: шаг обслуживания %s не уложился во время "
+                "(%d-й раз подряд), повторится на следующем круге", name, streak)
+            return
+        log.exception(
+            "op_worker: шаг обслуживания %s упал по таймауту %d-й раз подряд: %s",
+            name, streak, e)
+        _reliability_metric("infragram_maintenance_step_failures_total", where=name)
     except Exception as e:
+        _maintenance_timeouts.pop(name, None)
         log.exception("op_worker: шаг обслуживания %s упал: %s", name, e)
         _reliability_metric("infragram_maintenance_step_failures_total", where=name)
+    else:
+        _maintenance_timeouts.pop(name, None)
+
+
+# Сколько таймаутов подряд у одного шага обслуживания уже сбой, а не блип базы
+# (см. _maintenance_step). Шаги с коротким таймаутом ходят раз в 3–6 кругов
+# (30–60 с), так что три подряд — это минута и больше, когда шаг не проходит:
+# такое владелец должен узнать.
+_MAINTENANCE_TIMEOUT_STREAK = 3
+# Таймауты подряд по имени шага; живёт в памяти процесса, как и сами счётчики.
+_maintenance_timeouts: dict[str, int] = {}
 
 
 async def _op_closed_by_us(
