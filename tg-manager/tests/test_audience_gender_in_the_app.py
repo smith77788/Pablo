@@ -70,7 +70,7 @@ def test_the_screen_sends_the_gender_filter_to_list_and_export():
     js = (APP / "screens" / "app_complaints_audience.js").read_text(encoding="utf-8")
     qs = js[js.index("function audFilterQS()"):]
     qs = qs[:qs.index("\n}\n")]
-    assert "'&gender=' + AUD_GENDER" in qs
+    assert "'&gender=' + window.AUD_GENDER" in qs
     # Выгрузка и список берут один и тот же audFilterQS().
     assert "export?format='+f+audFilterQS()" in js
     assert "/api/miniapp/parser/audience/gender'" in js and "cycleAudGender()" in js
