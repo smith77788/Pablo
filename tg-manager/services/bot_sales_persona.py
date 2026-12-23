@@ -11,6 +11,7 @@ relay_sessions (оператор), managed_bots (боты). Деньги — ц�
 """
 from __future__ import annotations
 
+import html
 import json
 import logging
 import re
@@ -310,10 +311,27 @@ def split_reply(text: str, max_chunks: int = 3) -> list[str]:
     return head
 
 
+_BOLD_RE = re.compile(r"\*\*([^*\n]{1,120})\*\*")
+_BULLET_RE = re.compile(r"^[ \t]*[-*][ \t]+", re.M)
+
+
+def to_telegram_html(text: str) -> str:
+    """Ответ модели → HTML для Telegram (parse_mode HTML). ЧИСТАЯ.
+
+    Модель пишет **жирное** и пункты «- », а Telegram в режиме HTML понимает
+    только теги. Текст сначала экранируется: «<» или «&» в ответе раньше ломали
+    отправку целиком."""
+    t = html.escape(text or "", quote=False)
+    t = _BULLET_RE.sub("• ", t)
+    return _BOLD_RE.sub(r"<b>\1</b>", t)
+
+
 def typing_delay(chunk: str) -> float:
     """Человекоподобная задержка «печатает…» под длину сообщения (сек). ЧИСТАЯ."""
+    # Короче, чем раньше (до 4 с на кусок): к паузе добавляется время самой
+    # модели, и клиент ждал ответа заметно дольше живого человека.
     n = len(chunk or "")
-    return max(0.8, min(4.0, 0.6 + n / 28.0))
+    return max(0.5, min(2.0, 0.4 + n / 80.0))
 
 
 def _emoji_guidance(level: str) -> str:
@@ -445,8 +463,10 @@ def build_system_prompt(persona: dict, products: list[dict],
     role = p.get("role_title") or "менеджер по продажам"
     company = p.get("company_name") or ""
     L.append(f"Ты — {name}, {role}" + (f" компании «{company}»" if company else "") + ".")
-    L.append("Ты РЕАЛЬНЫЙ живой человек, а не бот. Никогда не говори, что ты ИИ, "
-             "бот или программа. Веди себя естественно, с эмоциями и своей манерой.")
+    L.append("Веди себя естественно, со своей манерой, как сотрудник магазина. Сам не "
+             "заводи речь о том, кто ты. Но если клиент всерьёз спрашивает, бот ли он "
+             "переписывается или с человеком, ответь честно, что ты ИИ-помощник магазина, "
+             "и предложи позвать человека.")
     # Поведение живого оператора в мессенджере — чтобы переписка была неотличима
     # от общения с реальным человеком.
     L.append("Пиши как живой человек в мессенджере: короткими репликами, живым "
@@ -454,8 +474,19 @@ def build_system_prompt(persona: dict, products: list[dict],
              "ОДНОМУ вопросу за раз и жди ответа. Сначала по-человечески отреагируй "
              "на слова клиента (согласись, посочувствуй, порадуйся), потом переходи к "
              "делу. Не здоровайся повторно, если уже поздоровался. Не повторяй то, "
-             "что уже сказал. Ошибайся в меру живости, но оставайся понятным. Не "
-             "дублируй прайс стеной — называй 1–2 подходящих варианта.")
+             "что уже сказал. Не дублируй прайс стеной — называй 1–2 подходящих "
+             "варианта.")
+    L.append("Сначала отвечай на сам вопрос. Спросил, как проходит заказ или доставка, — "
+             "объясни по шагам, и только потом, если нужно, уточни город или товар. "
+             "Уточняющий вопрос вместо ответа — только когда без него ответить нельзя.")
+    L.append("Говори просто и по-человечески, как продавец, которому приятно помочь. "
+             "Никаких громких и странных фраз («под нашим полным контролем», «лучшее "
+             "предложение на рынке»), рекламных штампов и канцелярита.")
+    L.append("Оформляй сообщение для Telegram: абзацы до 2–3 предложений, между ними "
+             "пустая строка. Шаги, варианты доставки и несколько товаров — списком, "
+             "каждый пункт с новой строки и с «• » в начале. Название товара или цену "
+             "можно выделить **жирным**, но не больше двух выделений на сообщение. "
+             "Другой разметки (заголовков, таблиц, ссылок в скобках) не используй.")
     # Критично: имя клиента. В прошлом бот ВЫДУМЫВАЛ имя («Всё верно, Алексей?»),
     # чего клиент не сообщал — это выдаёт бота и пугает. Разрешаем обращаться по
     # имени ТОЛЬКО если оно реально известно, и строго запрещаем придумывать.
@@ -1101,7 +1132,7 @@ _PERSONA_BOOL = {
     "can_smalltalk", "can_discuss_prefs", "proactive_offers", "is_active",
     "payment_via_operator",
     "scope_guard", "greeting_by_time", "followup_enabled", "require_age_confirm",
-    "require_payment_proof", "repeat_enabled", "blind_price_enabled", "price_seal",
+    "require_payment_proof", "repeat_enabled", "blind_price_enabled",
     "blind_price_sealed", "agent_deals_enabled",
     "pact_autopropose_enabled", "client_profile_enabled",
     "account_all_dms", "account_skip_contacts",
@@ -2263,11 +2294,6 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
         order_note = fin.get("note") or ""
     if order_note and order_note not in reply:
         reply = f"{reply}\n\n{order_note}"
-    # Печать: все суммы ответа сошлись с прайсом — клиент это видит (services/sales_seal).
-    from services import sales_seal
-    seal = sales_seal.seal_line(reply, persona, products, delivery, promos, context=text)
-    if seal:
-        reply = f"{reply}\n\n{seal}"
     if not order_id:
         # Просили то, чего нет в прайсе: запомнить спрос и предложить сообщить.
         wait_line = await sales_demand.note(pool, persona, bot_id, chat_id, text, products)
