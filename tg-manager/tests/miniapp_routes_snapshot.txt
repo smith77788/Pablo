@@ -602,6 +602,7 @@ GET /miniapp/
 GET /miniapp/lazy/{h}.js
 GET /miniapp/{path}
 GET /oauth/instagram/callback
+GET /p/{slug}
 GET /s/{code}
 GET /tonconnect-manifest.json
 GET /webhooks/instagram
@@ -1122,6 +1123,7 @@ HEAD /miniapp/
 HEAD /miniapp/lazy/{h}.js
 HEAD /miniapp/{path}
 HEAD /oauth/instagram/callback
+HEAD /p/{slug}
 HEAD /s/{code}
 HEAD /tonconnect-manifest.json
 HEAD /webhooks/instagram
