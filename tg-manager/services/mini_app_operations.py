@@ -935,7 +935,9 @@ def setup_routes(app: web.Application, pool) -> None:
             from services import op_screen as _osc
             _psc = (_prm_raw if isinstance(_prm_raw, dict)
                     else _json_sc.loads(_prm_raw or "{}"))
-            d["screen"] = _osc.extras(d, _psc if isinstance(_psc, dict) else {}, executor_result=_res)
+            from services.owner_time import owner_zone as _oz
+            d["screen"] = _osc.extras(d, _psc if isinstance(_psc, dict) else {}, executor_result=_res,
+                                      zone=await _oz(pool, uid))
         except Exception as _e:
             log.debug("operation_status screen op=%s: %s", op_id, _e)
             d["screen"] = None
