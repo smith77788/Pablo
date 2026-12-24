@@ -298,7 +298,7 @@ def test_чек_и_голосовое_доходят_до_человека_а_к
         await got(photo=photo)
         assert len(replies) == 1 and len(staff) == 2, "альбом: файлы все, ответ один"
         await got(voice={"file_id": "v"})
-        assert "голосовые не слушаю" in replies[-1]
+        assert "не расслышал" in replies[-1]
         assert await got(contact={"phone_number": "79001112233", "user_id": 7}) == "Мой телефон: +79001112233"
         assert await got(contact={"phone_number": "79001112233", "user_id": 99}) == "", "чужая визитка"
     _shop(monkeypatch, body)

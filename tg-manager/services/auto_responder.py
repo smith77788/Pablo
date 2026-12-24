@@ -1441,7 +1441,7 @@ async def _process_bot(
                                                  chat_id, msg["successful_payment"])
             from services.bot_rich_messages import incoming_message_text
             text = incoming_message_text(msg) or ""
-            if not text and chat_id and (bot_row or {}).get("added_by") \
+            if (not text or msg.get("caption")) and chat_id and (bot_row or {}).get("added_by") \
                     and not bot_row.get("relay_enabled"):
                 # Контакт, чек, голосовое — тоже ответ продавцу (services/sales_media).
                 try:
