@@ -11,7 +11,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from typing import Any
+import logging
+from typing import Any, Callable
 
 from services.doclab import LabError, blocks, compiler, conflict, proof, twin
 from services.doclab import engine as en
@@ -22,9 +23,20 @@ MAX_PROJECTS = 50
 MAX_MATERIALS = 30
 MAX_VERSIONS = 30
 MAX_PROJECT_ROWS = 60_000
+MAX_OWNER_BYTES = 200 * 1024 * 1024
 ORIGIN = {"own": "мой материал", "given": "мне разрешили его использовать", "public": "открытый источник"}
 # Менять при изменении правил извлечения: старые результаты пересчитаются сами.
 ENGINE = "1"
+
+
+log = logging.getLogger(__name__)
+_heavy = asyncio.Semaphore(2)
+
+
+async def _cpu(fn: Callable[..., Any], *a: Any) -> Any:
+    """Счёт — в потоке и не больше двух сразу: общий пул нужен и остальному боту."""
+    async with _heavy:
+        return await asyncio.to_thread(fn, *a)
 
 
 class NotFound(LabError):
@@ -75,7 +87,7 @@ async def _add_schema(conn: Any, pid: int, body: dict[str, Any], chain: list[dic
     return sid
 
 
-async def _add_version(conn: Any, mid: int, name: str, data: bytes, layer: src.Layer) -> int:
+async def _add_version(conn: Any, owner: int, mid: int, name: str, data: bytes, layer: src.Layer) -> int:
     fd = hashlib.sha256(data).hexdigest()
     last = await conn.fetchrow("SELECT n, layer_digest FROM dl_versions WHERE material_id=$1 ORDER BY n DESC LIMIT 1", mid)
     ld = src.digest(layer)
@@ -83,8 +95,19 @@ async def _add_version(conn: Any, mid: int, name: str, data: bytes, layer: src.L
         raise LabError("Содержимое не изменилось — новая версия не нужна")
     if last and last["n"] >= MAX_VERSIONS:
         raise LabError(f"У материала уже {MAX_VERSIONS} версий — добавьте его как новый материал")
-    return await conn.fetchval("INSERT INTO dl_versions(material_id, n, file_name, file_digest, layer_digest, layer) VALUES($1,$2,$3,$4,$5,$6::jsonb) RETURNING id",
-                               mid, (last["n"] if last else 0) + 1, name[:200], fd, ld, _j(layer))
+    body = _j(layer)
+    size = len(body.encode())
+    kept = await conn.fetchval("SELECT COALESCE(SUM(v.bytes), 0) FROM dl_versions v JOIN dl_materials m ON m.id=v.material_id "
+                               "JOIN dl_projects p ON p.id=m.project_id WHERE p.owner_id=$1", owner)
+    if kept + size > MAX_OWNER_BYTES:
+        raise LabError(f"Материалы заняли бы больше {MAX_OWNER_BYTES // 1024 // 1024} МБ — удалите ненужные проекты")
+    return await conn.fetchval("INSERT INTO dl_versions(material_id, n, file_name, file_digest, layer_digest, layer, rows, bytes) "
+                               "VALUES($1,$2,$3,$4,$5,$6::jsonb,$7,$8) RETURNING id",
+                               mid, (last["n"] if last else 0) + 1, name[:200], fd, ld, body, _rows(layer), size)
+
+
+def _rows(layer: src.Layer) -> int:
+    return sum(len(g["rows"]) for g in layer["grids"])
 
 
 def _origin(v: str) -> str:
@@ -98,8 +121,8 @@ def _origin(v: str) -> str:
 async def create(pool: Any, owner: int, goal: str, name: str, data: bytes, origin: str) -> int:
     """Проект из образца: слой → схема. Ничего не извлекается, пока владелец не подтвердит правила."""
     _origin(origin)
-    layer = await asyncio.to_thread(src.read, name, data)
-    got = await asyncio.to_thread(compiler.compile_goal, goal, layer)
+    layer = await _cpu(src.read, name, data)
+    got = await _cpu(compiler.compile_goal, goal, layer)
     body = compiler.check_schema(got["schema"])
     body["unclear"], body["missing"] = got["unclear"], got["missing"]
     chain = _default_chain(body)
@@ -110,7 +133,7 @@ async def create(pool: Any, owner: int, goal: str, name: str, data: bytes, origi
         title = (goal.strip() or name or "Разбор материала")[:80]
         pid = await conn.fetchval("INSERT INTO dl_projects(owner_id, title) VALUES($1,$2) RETURNING id", owner, title)
         mid = await conn.fetchval("INSERT INTO dl_materials(project_id, title, origin) VALUES($1,$2,$3) RETURNING id", pid, (name or "Текст")[:120], origin)
-        await _add_version(conn, mid, name, data, layer)
+        await _add_version(conn, owner, mid, name, data, layer)
         await _add_schema(conn, pid, body, chain, "Собрано по описанию и образцу")
     return pid
 
@@ -128,12 +151,14 @@ def _default_chain(body: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 async def add_material(pool: Any, owner: int, pid: int, name: str, data: bytes, origin: str, mid: int | None = None) -> int:
-    layer = await asyncio.to_thread(src.read, name, data)
+    layer = await _cpu(src.read, name, data)
     async with pool.acquire() as conn, conn.transaction():
         await _project(conn, owner, pid, lock=True)
-        rows = await conn.fetchval("SELECT COUNT(*) FROM dl_rows r JOIN dl_versions v ON v.id=r.version_id JOIN dl_materials m ON m.id=v.material_id "
-                                   "WHERE m.project_id=$1", pid)
-        if rows + sum(len(g["rows"]) for g in layer["grids"]) > MAX_PROJECT_ROWS:
+        # Считаются действующие версии остальных материалов: замена своей версии места не добавляет.
+        rows = await conn.fetchval("SELECT COALESCE(SUM(rows), 0) FROM (SELECT DISTINCT ON (v.material_id) v.rows FROM dl_versions v "
+                                   "JOIN dl_materials m ON m.id=v.material_id WHERE m.project_id=$1 AND m.id IS DISTINCT FROM $2::bigint "
+                                   "ORDER BY v.material_id, v.n DESC) t", pid, mid)
+        if rows + _rows(layer) > MAX_PROJECT_ROWS:
             raise LabError(f"В проекте было бы больше {MAX_PROJECT_ROWS} строк — начните новый проект")
         if mid:
             await _material(conn, pid, mid)
@@ -142,7 +167,7 @@ async def add_material(pool: Any, owner: int, pid: int, name: str, data: bytes, 
             if await conn.fetchval("SELECT COUNT(*) FROM dl_materials WHERE project_id=$1 AND revoked_at IS NULL", pid) >= MAX_MATERIALS:
                 raise LabError(f"Материалов уже {MAX_MATERIALS} — начните новый проект")
             mid = await conn.fetchval("INSERT INTO dl_materials(project_id, title, origin) VALUES($1,$2,$3) RETURNING id", pid, (name or "Текст")[:120], origin)
-        await _add_version(conn, mid, name, data, layer)
+        await _add_version(conn, owner, mid, name, data, layer)
         await conn.execute("UPDATE dl_projects SET updated_at=now() WHERE id=$1", pid)
     return mid
 
@@ -185,7 +210,7 @@ async def revoke(pool: Any, owner: int, pid: int, mid: int) -> None:
         for r in await conn.fetch("SELECT id, body, chain FROM dl_schemas WHERE project_id=$1", pid):
             body = _js(r["body"])
             for f in body["fields"]:
-                f["profile"] = {k: v for k, v in f.get("profile", {}).items() if k != "vocab"}
+                f["profile"] = {k: v for k, v in f.get("profile", {}).items() if k not in ("vocab", "num")}
             await conn.execute("UPDATE dl_schemas SET body=$2::jsonb, digest=$3 WHERE id=$1", r["id"], _j(body), _digest(body, _js(r["chain"])))
 
 
@@ -204,13 +229,16 @@ async def recompile(pool: Any, owner: int, pid: int, goal: str) -> dict[str, Any
                                 "WHERE m.project_id=$1 AND m.revoked_at IS NULL ORDER BY m.id, v.n DESC LIMIT 1", pid)
     if not r:
         raise LabError("В проекте нет материалов — добавьте образец")
-    got = await asyncio.to_thread(compiler.compile_goal, goal, _js(r["layer"]))
+    got = await _cpu(compiler.compile_goal, goal, _js(r["layer"]))
     return {**got, "schema": compiler.check_schema(got["schema"])}
 
 
 async def save_schema(pool: Any, owner: int, pid: int, base: int, body: Any, chain: Any, reason: str = "") -> int:
-    clean = compiler.check_schema(body)
-    ch = blocks.check_chain(chain, clean)
+    try:
+        clean = compiler.check_schema(body)
+        ch = blocks.check_chain(chain, clean)
+    except (TypeError, AttributeError, KeyError, ValueError):
+        raise LabError("Схема не разобрана — обновите экран") from None
     async with pool.acquire() as conn, conn.transaction():
         p = await _project(conn, owner, pid, lock=True)
         if p["schema_id"] != base:
@@ -300,9 +328,12 @@ async def settle(pool: Any, owner: int, pid: int) -> dict[str, int]:
                 continue                      # материал отозвали, пока считали
             err, meta, rows = "", {}, []
             try:
-                meta, rows = await asyncio.to_thread(_work, sc["body"], sc["chain"], layer, v["answers"])
+                meta, rows = await _cpu(_work, sc["body"], sc["chain"], layer, v["answers"])
             except LabError as e:
                 err = str(e)
+            except Exception:                 # один странный материал не закрывает доступ ко всему проекту
+                log.exception("doclab: материал %s не обработан", v["material_id"])
+                err = "Материал не удалось обработать. Остальные материалы это не затронуло"
             async with pool.acquire() as conn, conn.transaction():
                 await _project(conn, owner, pid, lock=True)
                 if not await conn.fetchval("SELECT 1 FROM dl_versions WHERE id=$1", v["id"]):
@@ -319,6 +350,9 @@ async def settle(pool: Any, owner: int, pid: int) -> dict[str, int]:
             fresh = p2["schema_id"] == sc["id"] and {v["id"] for v in live} == set(now) and all(
                 now[v["id"]]["stamp"] == _stamp(sc["id"], sc["digest"], _js(now[v["id"]]["answers"]), v["layer_digest"]) for v in live)
             if fresh:
+                # Для сравнения «было — стало» хватает двух версий; строки более старых можно посчитать заново.
+                await conn.execute(f"DELETE FROM dl_results WHERE version_id IN (SELECT id FROM ({_LIVE}) t WHERE age>2)", pid)
+                await conn.execute(f"DELETE FROM dl_rows WHERE version_id IN (SELECT id FROM ({_LIVE}) t WHERE age>2)", pid)
                 made, gone = await _entities(conn, pid, sc)
                 done["entities"] += made
                 done["dropped"] += gone
@@ -357,7 +391,7 @@ async def _entities(conn: Any, pid: int, sc: dict[str, Any]) -> tuple[int, int]:
                                   "ON r.version_id=n.version_id AND r.i=n.i WHERE n.key=ANY($2::text[]) ORDER BY n.material_id, n.n, n.i", pid, list(fresh)):
             by.setdefault(r["key"], []).append(_entity_row(r))
         old = {r["key"]: _js(r["body"]) for r in await conn.fetch("SELECT key, body FROM dl_entities WHERE project_id=$1 AND key=ANY($2::text[])", pid, list(fresh))}
-        new = await asyncio.to_thread(lambda: {k: _verdict(sc["body"], rows) for k, rows in by.items()})
+        new = await _cpu(lambda: {k: _verdict(sc["body"], rows) for k, rows in by.items()})
         changed = [k for k in old if old[k] != new[k][0]]
         if changed:
             await conn.execute(keep, pid, changed, sc["id"])
@@ -389,7 +423,7 @@ async def _families(conn: Any, pid: int) -> None:
         t = tables.setdefault(r["material_id"], {})
         for f, v in _js(r["v"]).items():
             t[(r["key"], f)] = v
-    fam = await asyncio.to_thread(conflict.families, tables) if len(tables) >= 4 else {}
+    fam = await _cpu(conflict.families, tables) if len(tables) >= 4 else {}
     await conn.execute("UPDATE dl_projects SET families=$2::jsonb WHERE id=$1", pid, _j({str(a): b for a, b in fam.items() if a != b}))
 
 
@@ -468,8 +502,13 @@ def show_row(schema: dict[str, Any], row: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _like(q: str) -> str:
-    return "%" + q.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+def _terms(q: str) -> list[str]:
+    """Что искать: как написал человек и как это хранится (12 500 — 12500, 04.07.2026 — 2026-07-04)."""
+    q = q.strip().lower()
+    if not q:
+        return []
+    alt = [r[0] for t in ("number", "date") for r in en.vl.readings(t, q).values()]
+    return ["%" + x.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%" for x in dict.fromkeys([q, *alt])]
 
 
 async def records(pool: Any, owner: int, pid: int, *, q: str = "", only_open: bool = False, limit: int = 30, offset: int = 0) -> dict[str, Any]:
@@ -479,18 +518,19 @@ async def records(pool: Any, owner: int, pid: int, *, q: str = "", only_open: bo
         p = await _project(conn, owner, pid)
         sc = await _schema(conn, pid, p["schema_id"])
         if any(b["type"] == "compare" for b in sc["chain"]):
-            cond = "project_id=$1 AND ($2='' OR lower(body::text) LIKE $3 OR key LIKE $3) AND (NOT $4 OR open>0)"
-            args = (pid, q.strip(), _like(q.strip()), only_open)
+            cond = ("project_id=$1 AND (cardinality($2::text[])=0 OR lower(key) LIKE ANY($2) OR EXISTS (SELECT 1 FROM jsonb_each(body) x "
+                    "WHERE lower(concat_ws(' ', x.value->>'v', x.value->>'why')) LIKE ANY($2))) AND (NOT $3 OR open>0)")
+            args = (pid, _terms(q), only_open)
             total = await conn.fetchval(f"SELECT COUNT(*) FROM dl_entities WHERE {cond}", *args)
             rows = await conn.fetch(f"SELECT key, body, open, cardinality(materials) AS srcs, changed_at FROM dl_entities WHERE {cond} "
-                                    "ORDER BY open DESC, key LIMIT $5 OFFSET $6", *args, limit, offset)
+                                    "ORDER BY open DESC, key LIMIT $4 OFFSET $5", *args, limit, offset)
             return {"mode": "entities", "total": total, "items": [{"key": r["key"], "open": r["open"], "sources": r["srcs"], "changed_at": r["changed_at"].isoformat(),
                                                                    "fields": _show(sc["body"], _js(r["body"]))} for r in rows]}
-        base = f"FROM ({_LIVE}) l JOIN dl_rows r ON r.version_id=l.id WHERE l.age=1 AND ($2='' OR lower(r.body::text) LIKE $3) " \
-               "AND (NOT $4 OR r.body ? 'bad' OR jsonb_path_exists(r.body, '$.x.* ? (@.s == \"ambiguous\" || @.s == \"unreadable\")'))"
-        args = (pid, q.strip(), _like(q.strip()), only_open)
+        base = f"FROM ({_LIVE}) l JOIN dl_rows r ON r.version_id=l.id WHERE l.age=1 AND (cardinality($2::text[])=0 OR EXISTS " \
+               "(SELECT 1 FROM jsonb_each_text(r.body->'v') x WHERE lower(x.value) LIKE ANY($2))) AND (NOT $3 OR r.body ? 'bad' OR jsonb_path_exists(r.body, '$.x.* ? (@.s == \"ambiguous\" || @.s == \"unreadable\")'))"
+        args = (pid, _terms(q), only_open)
         total = await conn.fetchval("SELECT COUNT(*) " + base, *args)
-        rows = await conn.fetch("SELECT r.version_id, r.i, r.body " + base + " ORDER BY r.version_id, r.i LIMIT $5 OFFSET $6", *args, limit, offset)
+        rows = await conn.fetch("SELECT r.version_id, r.i, r.body " + base + " ORDER BY r.version_id, r.i LIMIT $4 OFFSET $5", *args, limit, offset)
         return {"mode": "rows", "total": total, "items": [{"version": r["version_id"], "i": r["i"], "fields": show_row(sc["body"], _js(r["body"]))} for r in rows]}
 
 
@@ -549,7 +589,7 @@ async def show_proof(pool: Any, owner: int, pid: int, version: int, i: int, fid:
         if not pr["at"]:
             return {"proof": pr, "fragment": None, "checked": "", "cell": show_row(sc["body"], row)[fid]}
         return {"proof": pr, "fragment": src.fragment(ev["layer"], pr["at"]), "checked": proof.check(ev["layer"], pr), "cell": show_row(sc["body"], row)[fid]}
-    out = await asyncio.to_thread(work)
+    out = await _cpu(work)
     pr = out["proof"]
     titles = {f["id"]: f["title"] for f in sc["body"]["fields"]}
     out["material"] = {"title": ev["title"], "n": ev["n"], "origin": ORIGIN[ev["origin"]], "at": ev["created_at"].isoformat(), "file": ev["file_digest"][:16]}
@@ -573,7 +613,7 @@ async def try_twin(pool: Any, owner: int, pid: int, mid: int | None = None) -> d
     def work() -> dict[str, Any]:
         layer, ans = _js(r["layer"]), _js(r["answers"])
         return twin.explore(sc["body"], layer, en.run(sc["body"], layer, ans))
-    return {**await asyncio.to_thread(work), "material": r["title"]}
+    return {**await _cpu(work), "material": r["title"]}
 
 
 async def export(pool: Any, owner: int, pid: int, fmt: str = "") -> tuple[bytes, str, str]:
@@ -620,8 +660,8 @@ async def export(pool: Any, owner: int, pid: int, fmt: str = "") -> tuple[bytes,
                "entities": [{"key": e["key"], "fields": {k: v for k, v in _js(e["body"]).items() if k not in hide}} for e in ents], "rows": full,
                "hidden_personal": sorted(f["title"] for f in sc["body"]["fields"] if f["id"] in hide)}
         return blocks.export(fmt, head, table, doc)
-    digests = {vid: await asyncio.to_thread(src.digest, x) for vid, x in layers.items()}
-    data, ctype = await asyncio.to_thread(work)
+    digests = {vid: await _cpu(src.digest, x) for vid, x in layers.items()}
+    data, ctype = await _cpu(work)
     return data, ctype, f"parser-{pid}.{fmt}"
 
 

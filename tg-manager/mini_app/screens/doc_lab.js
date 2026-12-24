@@ -61,7 +61,7 @@ function openDocLab(what, arg) {
   .dl-v{background:none;border:0;color:inherit;font:inherit;text-align:left;padding:5px 0;min-height:44px;cursor:pointer;overflow-wrap:anywhere;min-width:0}
   .dl-v small{display:block;color:var(--hint);font-size:var(--fs-xs,11px)}.dl-v.o{color:var(--orange)}.dl-v[disabled]{cursor:default}
   .dl-frag{overflow-x:auto;border:1px solid var(--border);border-radius:var(--radius);background:var(--bg2);margin:8px 0;max-height:46vh}
-  .dl-frag table{border-collapse:collapse;font-size:var(--fs-sm)}.dl-frag td{border:1px solid var(--sep);padding:5px 8px;max-width:180px;overflow-wrap:anywhere;vertical-align:top}
+  .dl-frag table{border-collapse:collapse;font-size:var(--fs-sm)}.dl-frag td{border:1px solid var(--sep);padding:5px 8px;max-width:180px;overflow-wrap:break-word;vertical-align:top}
   .dl-frag td:first-child{color:var(--hint)}
   .dl-frag pre{margin:0;padding:10px;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:var(--fs-sm);line-height:1.5}
   .dl-hit{background:var(--accent);color:#fff;border-radius:3px}
@@ -408,7 +408,7 @@ function openDocLab(what, arg) {
     async fileSave(mid) {
       const r = await post(P('/material'), form({material: mid}));
       closeSheet();
-      if (S.d.status !== 'draft') toast(`Пересчитано записей: ${r.done.entities + r.done.dropped}. Остальные не изменились`);
+      if (S.d.status !== 'draft') toast(`Обновлено записей: ${r.done.entities + r.done.dropped}`);
       await load();
     },
     async revoke(mid) {

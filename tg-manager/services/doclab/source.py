@@ -25,14 +25,16 @@ MAX_CELL = 4000
 Grid = dict[str, Any]      # {name, kind: table|text, rows, head?, spans?}
 Layer = dict[str, Any]     # {kind, grids, text}
 
-_PAIR_RE = re.compile(r"^[^\w#№]*(?P<k>[A-Za-zА-Яа-яЁё№#][\w №#%/().\-]{0,40}?)\s*(?::|\s[—–-]\s|=)\s*(?P<v>\S.*?)\s*$")
+# Повторы ограничены сверху: файл приходит извне, а неограниченный `[…]+` перед
+# несостоявшимся окончанием на строке в 60 тысяч знаков считается минутами.
+_PAIR_RE = re.compile(r"^[^\w#№]*(?P<k>[A-Za-zА-Яа-яЁё№#][\w №#%/().\-]{0,40}?)\s*(?::|\s[—–-]\s|=)\s*(?P<v>\S.*)$")
 _CUE_RE = re.compile(r"([A-Za-zА-Яа-яЁё]{4,})[^\w\n]{0,3}$")
 _INLINE = (
     ("date", re.compile(r"\b(?:\d{1,2}[./]\d{1,2}[./]\d{2,4}|\d{4}-\d{2}-\d{2}|\d{1,2} (?:янв|фев|мар|апр|ма[йя]|июн|июл|авг|сен|окт|ноя|дек)[а-я]* \d{4})\b", re.I)),
-    ("money", re.compile(r"(?:[$€£₽]\s?\d[\d.,\u00a0\u202f ]*\d|[$€£₽]\s?\d|\d[\d.,\u00a0\u202f ]*(?:\s?(?:тыс|млн)\.?)?\s?(?:₽|руб(?:лей|ля|ль)?\b|р\.|\$|€|₸|грн|тенге|USD|EUR|USDT|TON\b))", re.I)),
-    ("percent", re.compile(r"\d[\d.,]*\s?%")),
+    ("money", re.compile(r"(?:[$€£₽]\s?\d[\d.,\u00a0\u202f ]{0,24}\d|[$€£₽]\s?\d|(?<!\d)\d[\d.,\u00a0\u202f ]{0,24}(?:\s?(?:тыс|млн)\.?)?\s?(?:₽|руб(?:лей|ля|ль)?\b|р\.|\$|€|₸|грн|тенге|USD|EUR|USDT|TON\b))", re.I)),
+    ("percent", re.compile(r"(?<!\d)\d[\d.,]{0,24}\s?%")),
     ("phone", re.compile(r"(?<![\d+])(?:\+\d|8)[\d\-() ]{8,16}\d\b")),
-    ("email", re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]*\w")),
+    ("email", re.compile(r"(?<![\w.+-])[\w.+-]{1,64}@[\w-]{1,63}\.[\w.-]{0,100}\w")),
     ("url", re.compile(r"(?:https?://|t\.me/)[^\s)»\"]+", re.I)),
 )
 _INLINE_RU = {"date": "Дата", "money": "Сумма", "percent": "Процент", "phone": "Телефон", "email": "Почта", "url": "Ссылка"}
@@ -73,7 +75,7 @@ def _pair(ln: str) -> tuple[str, int, int] | None:
     m = _PAIR_RE.match(ln)
     if not m or m["k"].lower() in ("http", "https") or len(m["k"].split()) > 5 or re.search(r"\d{3,}", m["k"]):
         return None
-    return m["k"].strip(), m.start("v"), m.end("v")
+    return m["k"].strip(), m.start("v"), m.start("v") + len(m["v"].rstrip())
 
 
 def text_grid(text: str, starts: list[int] | None = None, name: str = "Текст") -> Grid | None:
@@ -135,11 +137,11 @@ def text_grid(text: str, starts: list[int] | None = None, name: str = "Текс�
                 continue
             taken: list[tuple[int, int]] = []
             for t, rx in _INLINE:
-                for m in rx.finditer(ln):
+                for m in rx.finditer(ln, 0, MAX_CELL):
                     if any(m.start() < b and a < m.end() for a, b in taken):
                         continue
                     taken.append((m.start(), m.end()))
-                    cue = _CUE_RE.search(ln[:m.start()])
+                    cue = _CUE_RE.search(ln[max(0, m.start() - 40):m.start()])
                     found.append((t, cue[1].lower() if cue else "", pos + m.start(), pos + m.end()))
         for cue in {f[0] + ":" + f[1] for f in found if f[1]}:
             cues[cue] = cues.get(cue, 0) + 1
@@ -219,8 +221,6 @@ def read(filename: str, data: bytes) -> Layer:
     except Exception:
         raise LabError("Файл не читается — возможно, он повреждён. Откройте его и сохраните заново") from None
     text = doc["text"].replace("\r\n", "\n").replace("\r", "\n").replace("\x00", "")
-    if len(text) > MAX_TEXT:
-        raise LabError("Текст слишком большой — разделите файл на части")
     if k == "text" and (data[:2] == b"PK" or sum(ch < " " and ch not in "\n\t" for ch in text[:5000]) > len(text[:5000]) / 50):
         raise LabError("Это не текст и не таблица, либо файл повреждён. Откройте его и сохраните заново")
     tables = doc["tables"]
@@ -230,6 +230,8 @@ def read(filename: str, data: bytes) -> Layer:
         if len(wide) >= 2 and sorted(wide)[len(wide) // 2] >= 2 and _looks_table(rows, text):
             tables, text = [rows], ""
     grids = [g for i, t in enumerate(tables) if (g := _table(f"Таблица {i + 1}", t))]
+    if len(text) > MAX_TEXT:
+        raise LabError("Текст слишком большой — разделите файл на части")
     if text.strip() and (not grids or k in ("docx", "pdf", "odt", "rtf")):
         g = text_grid(text)
         if g:

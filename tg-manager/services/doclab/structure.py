@@ -357,6 +357,7 @@ def match(view: View, fields: list[dict[str, Any]], invs: list[dict[str, Any]] |
     m = view.width
     W: list[list[float]] = []
     why: list[list[list[str]]] = []
+    fits: dict[tuple[str, int], float] = {}
     for f in fields:
         row, ww = [], []
         for c in range(m):
@@ -371,7 +372,9 @@ def match(view: View, fields: list[dict[str, Any]], invs: list[dict[str, Any]] |
                 if best[0] >= .5:
                     y.append(f"название «{view.names[c]}»")
             if "type" in use:
-                fit = type_fit(f["type"], cols[c])
+                fit = fits.get((f["type"], c))
+                if fit is None:
+                    fit = fits[f["type"], c] = type_fit(f["type"], cols[c])
                 if f["type"] in ("text", "code"):
                     # Текстом читается всё; для текста довод — что колонка НЕ число и не дата.
                     fit = 1.0 if profs[c]["type"] == "text" else .55 if f["type"] == "code" else .3
@@ -431,4 +434,4 @@ def _links(view: View, fields: list[dict[str, Any]], invs: list[dict[str, Any]],
             for c in num:
                 W[i][c] += 1.2 if str(c) in where else -.6
             for c in where:
-                why[i][int(c)].append("связь «%s»" % iv.text(inv, {f["id"]: f["title"] for f in fields}))
+                why[i][int(c)].append("связь %s" % iv.text(inv, {f["id"]: f["title"] for f in fields}))

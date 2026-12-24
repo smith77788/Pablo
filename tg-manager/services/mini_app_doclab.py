@@ -146,7 +146,7 @@ def setup_routes(app: web.Application, pool: Any) -> None:
         return await store.record(pool, uid, pid, str(d.get("key") or "")[:900].replace("\x00", ""))
 
     async def lab_proof(uid, pid, d, request):
-        return await store.show_proof(pool, uid, pid, _num(d.get("version"), "Источник не найден"), _num(d.get("i"), "Строка не найдена", True),
+        return await store.show_proof(pool, uid, pid, _num(d.get("version"), "Источник не найден"), min(_num(d.get("i"), "Строка не найдена", True), 2 ** 31 - 1),
                                       str(d.get("field") or ""))
 
     async def lab_twin(uid, pid, d, request):

@@ -306,3 +306,71 @@ def test_bad_input_is_refused_in_words():
         await call("GET", f"/{pid}/records?q=%25_%00", status=200)
         assert (await call("POST", f"/{pid}/twin", {}))["safe"] >= 90
     _run(body)
+
+
+def test_one_strange_material_does_not_lock_the_project(monkeypatch):
+    """Необъяснимый сбой на одном материале виден у него, а остальные результаты открываются."""
+    from services.doclab import engine as en
+
+    async def body(call, pool):
+        pid = (await call("POST", "", {"goal": GOAL, "origin": "own"}, file=("a.csv", _csv().encode())))["id"]
+        await call("POST", f"/{pid}/start", {})
+        real = en.run
+
+        def boom(schema, layer, answers=None, **kw):
+            if any("Бомба" in c for g in layer["grids"] for r in g["rows"] for c in r):
+                raise ZeroDivisionError
+            return real(schema, layer, answers, **kw)
+        monkeypatch.setattr(en, "run", boom)
+        await call("POST", f"/{pid}/material", {"origin": "own"}, file=("b.csv", _csv([("А-9", "Бомба", 5, 1), *ROWS]).encode()))
+        d = await call("GET", f"/{pid}")
+        assert ["не удалось" in m["error"] for m in d["materials"]] == [False, True]
+        assert (await call("GET", f"/{pid}/records"))["total"] == 8
+    _run(body)
+
+
+def test_search_looks_at_values_the_way_people_write_them():
+    async def body(call, pool):
+        pid = (await call("POST", "", {"goal": GOAL, "origin": "own"}, file=("a.csv", _csv().encode())))["id"]
+        await call("POST", f"/{pid}/start", {})
+        for q, n in (("12 500", 2), ("12500", 2), ("3 200", 1), ("ШКАФ", 1), ("kind", 0), ("%", 0), ("_", 0), ("", 8)):
+            r = await call("GET", f"/{pid}/records?q=" + q.replace("%", "%25").replace(" ", "%20"))
+            assert r["total"] == n, q
+    _run(body)
+
+
+def test_limits_count_living_rows_and_owner_bytes(monkeypatch):
+    from services.doclab import store
+
+    async def body(call, pool):
+        monkeypatch.setattr(store, "MAX_PROJECT_ROWS", 20)
+        pid = (await call("POST", "", {"goal": GOAL, "origin": "own"}, file=("a.csv", _csv().encode())))["id"]
+        await call("POST", f"/{pid}/start", {})
+        mid = (await call("GET", f"/{pid}"))["materials"][0]["id"]
+        for p in range(1, 5):                  # новые версии места не добавляют
+            await call("POST", f"/{pid}/material", {"material": mid}, file=("a.csv", _csv([("А-1", "Стол дубовый", 12500 + p, 2), *ROWS[1:]]).encode()))
+        assert await pool.fetchval("SELECT COUNT(DISTINCT r.version_id) FROM dl_rows r JOIN dl_versions v ON v.id=r.version_id WHERE v.material_id=$1", mid) == 2
+        await call("POST", f"/{pid}/material", {"origin": "own"}, file=("b.csv", _csv().encode()))
+        d = await call("POST", f"/{pid}/material", {"origin": "own"}, status=400, file=("c.csv", _csv().encode()))
+        assert "больше 20 строк" in d["error"]
+        monkeypatch.setattr(store, "MAX_OWNER_BYTES", 1000)
+        d = await call("POST", "", {"goal": GOAL, "origin": "own"}, status=400, file=("a.csv", _csv().encode()))
+        assert "МБ" in d["error"]
+        monkeypatch.setattr(store, "MAX_OWNER_BYTES", 5000)      # чужие материалы в счёт не идут
+        await call("POST", "", {"goal": GOAL, "origin": "own"}, uid=B, file=("a.csv", _csv().encode()))
+    _run(body)
+
+
+def test_a_malformed_schema_is_a_refusal_not_a_failure():
+    async def body(call, pool):
+        pid = (await call("POST", "", {"goal": GOAL, "origin": "own"}, file=("a.csv", _csv().encode())))["id"]
+        sc = await call("GET", f"/{pid}/schema")
+        f = sc["schema"]["fields"][0]
+        for schema, chain in ((None, None), ({"fields": [1]}, []), ({"fields": [{**f, "hints": 5}]}, sc["chain"]),
+                              ({**sc["schema"], "links": [{"op": [], "a": {}, "b": 1, "c": 2}]}, sc["chain"]),
+                              (sc["schema"], [{"type": []}, {}]), (sc["schema"], [{"type": "source"}, {"type": "extract"}, {"type": "check", "rules": {"a": 1}}]),
+                              (sc["schema"], [{"type": "source"}, {"type": "extract"}, {"type": "check", "rules": [{"field": [], "rule": "<"}]}])):
+            d = await call("POST", f"/{pid}/schema", {"base": sc["schema_id"], "schema": schema, "chain": chain}, status=400)
+            assert d["error"]
+        await call("POST", f"/{pid}/proof", {"version": 10 ** 11, "i": 10 ** 11, "field": "цена"}, status=404)
+    _run(body)

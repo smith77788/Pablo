@@ -46,6 +46,8 @@ CREATE TABLE IF NOT EXISTS dl_versions (
     file_digest  TEXT NOT NULL,
     layer_digest TEXT NOT NULL,
     layer        JSONB NOT NULL,
+    rows         INTEGER NOT NULL DEFAULT 0,          -- строк в слое: предел проекта
+    bytes        INTEGER NOT NULL DEFAULT 0,          -- размер слоя: предел владельца
     created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (material_id, n)
 );

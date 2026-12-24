@@ -61,6 +61,8 @@ def _dec(d: Decimal) -> str:
 
 def _digits(n: str, dec: str) -> Decimal | None:
     """Число при известном дробном знаке. Группы разрядов обязаны быть по три."""
+    if sum(ch.isdigit() for ch in n) > 25:   # Decimal округлил бы молча: длинный номер — это код, а не число
+        return None
     s = n.replace("−", "-")
     sign = -1 if s.startswith("-") else 1
     s = s.lstrip("+-").strip()
@@ -221,15 +223,16 @@ def guess_type(raws: list[str]) -> tuple[str, float]:
         return "text", 0.0
     share = {}
     for t in ("url", "email", "date", "percent", "money", "number", "phone", "bool"):
-        n = sum(1 for v in vals if readings(t, v))
         if t == "percent":
             n = sum(1 for v in vals if "%" in v and readings(t, v))
         elif t == "money":
             n = sum(1 for v in vals if (r := readings(t, v)) and any(x[1] for x in r.values()))
         elif t == "phone":
-            n = sum(1 for v in vals if readings(t, v) and (v.strip().startswith(("+", "8", "7")) and len(re.sub(r"\D", "", v)) >= 11))
+            n = sum(1 for v in vals if v.strip().startswith(("+", "8", "7")) and len(re.sub(r"\D", "", v)) >= 11 and readings(t, v))
         elif t == "bool":
-            n = sum(1 for v in vals if readings(t, v) and not v.strip().isdigit())
+            n = sum(1 for v in vals if not v.strip().isdigit() and readings(t, v))
+        else:
+            n = sum(1 for v in vals if readings(t, v))
         share[t] = n / len(vals)
     if share["phone"] >= .85:
         return "phone", share["phone"]

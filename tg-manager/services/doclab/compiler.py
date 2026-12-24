@@ -239,6 +239,25 @@ def learn(schema: dict[str, Any], view: st.View, cols: dict[str, int]) -> None:
     schema["links"] = iv.mine(data, pct)
 
 
+def _clean_profile(p: Any) -> dict[str, Any]:
+    """Профиль нужен сопоставлению, поэтому битый профиль — это поле без образца, а не падение при счёте."""
+    if not isinstance(p, dict) or p.get("type") not in vl.TYPES:
+        return {}
+    try:
+        out: dict[str, Any] = {"n": int(p["n"]), "type": p["type"], **{k: float(p[k]) for k in ("share", "fill", "uniq", "len", "digits")}}
+        if p.get("num"):
+            a, b, c = (float(x) for x in p["num"])
+            out.update(num=[a, b, c], whole=float(p["whole"]))
+        nums = [v for v in out.values() if isinstance(v, float)] + out.get("num", [])
+        if not all(0 <= x < 1e40 for x in nums):
+            return {}
+        if isinstance(p.get("vocab"), list):
+            out["vocab"] = [str(v)[:200] for v in p["vocab"][:30]]
+        return out
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return {}
+
+
 def check_schema(s: Any) -> dict[str, Any]:
     """Схема с экрана — недоверенные данные: только известные поля и допустимые значения."""
     if not isinstance(s, dict) or not isinstance(s.get("fields"), list) or not 1 <= len(s["fields"]) <= en.MAX_FIELDS:
@@ -256,10 +275,9 @@ def check_schema(s: Any) -> dict[str, Any]:
         if not re.fullmatch(r"[a-zа-я0-9_]{1,40}", fid) or fid in ids:
             fid = _fid(title, ids)
         ids.add(fid)
-        prof = f.get("profile") if isinstance(f.get("profile"), dict) else {}
         fields.append({"id": fid, "title": title, "type": f["type"], "required": bool(f.get("required")), "key": bool(f.get("key")),
                        "hints": [str(h)[:80] for h in f.get("hints") or [] if str(h).strip()][:8], "why": str(f.get("why") or "")[:300],
-                       "profile": prof if prof.get("type") in vl.TYPES or not prof else {}})
+                       "profile": _clean_profile(f.get("profile"))})
     numeric = {f["id"] for f in fields if f["type"] in vl.NUMERIC}
     links = [{"op": x["op"], "a": x["a"], "b": x["b"], "c": x["c"]} for x in s.get("links") or []
              if isinstance(x, dict) and x.get("op") in iv.OPS and {x.get("a"), x.get("b"), x.get("c")} <= numeric
