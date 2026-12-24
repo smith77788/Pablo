@@ -323,3 +323,66 @@ async def apply_setting(session_string: str, channel_id: int, key: str, value: A
         return await _read(client, peer, channel_id)
     finally:
         await am.safe_disconnect(client)
+
+
+# Поле карточки → что отправить в Telegram. Порядок важен: адрес меняется
+# последним, чтобы отказ по нему не отменял название и описание.
+CARD_FIELDS = ("title", "about", "username")
+
+
+def card_drift(now: dict, have: dict, want: dict) -> list[str]:
+    """Поля, где в Telegram уже не то, что видел владелец, и не то, что он хочет."""
+    def same(key, a, b) -> bool:
+        a, b = a or "", b or ""
+        return a.lower() == b.lower() if key == "username" else a == b
+
+    return [k for k in want if not same(k, now[k], want[k]) and not same(k, now[k], have.get(k))]
+
+
+def _card_request(peer, key: str, value: str):
+    from telethon.tl import functions as F
+
+    if key == "title":
+        return F.channels.EditTitleRequest(channel=peer, title=value)
+    if key == "about":
+        return F.messages.EditChatAboutRequest(peer=peer, about=value)
+    return F.channels.UpdateUsernameRequest(channel=peer, username=value)
+
+
+async def sync_card(session_string: str, channel_id: int, have: dict, want: dict, *,
+                    acc: dict | None = None, access_hash: int = 0, username: str = "") -> dict:
+    """Прочитать карточку и, если она та же, что видел владелец, привести к `want`.
+
+    → {"now": снимок после (None — прочитать не вышло), "drift": [поля],
+       "error": текст отказа или "", "sent": был ли запрос на изменение}.
+    Пустой `want` — просто проверка. Повтор безопасен: меняется только то, что
+    ещё не равно желаемому, поэтому потерянный ответ лечится повторным чтением.
+    """
+    from services import account_manager as am
+
+    client, peer = await _open(session_string, acc, channel_id, access_hash, username)
+    try:
+        now, error, sent = await _read(client, peer, channel_id), "", False
+        drift = card_drift(now, have, want)
+        if drift:
+            return {"now": now, "drift": drift, "error": "", "sent": False}
+        for key in CARD_FIELDS:
+            if key not in want or (now[key] or "") == (want[key] or ""):
+                continue
+            sent = True
+            try:
+                await asyncio.wait_for(client(_card_request(peer, key, want[key])), timeout=am._OP_TIMEOUT)
+            except Exception as exc:
+                error = error_ru(exc)  # «ничего не изменилось» — не отказ, текст пустой
+                if error:
+                    break
+        if sent:
+            try:
+                now = await _read(client, peer, channel_id)
+            except Exception as exc:
+                log.warning("sync_card: карточка после правки не прочитана (%s)", type(exc).__name__)
+                return {"now": None, "drift": [], "sent": True,
+                        "error": error or "Правка отправлена, но Telegram не подтвердил результат"}
+        return {"now": now, "drift": [], "error": error, "sent": sent}
+    finally:
+        await am.safe_disconnect(client)

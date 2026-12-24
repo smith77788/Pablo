@@ -247,6 +247,22 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             if d.get("price") is not None and d.get("price_cents") is None:
                 d["price_cents"] = _mp.to_cents(d.pop("price"))
+            if "photo" in d:
+                # Фото товара — ссылка https в attributes.photo (services/sales_photos).
+                from services import sales_photos
+                raw = str(d.pop("photo") or "").strip()
+                url = sales_photos.clean_url(raw)
+                if raw and not url:
+                    return _err("Ссылка на фото должна начинаться с https://", 400)
+                attrs = await pool.fetchval(
+                    "SELECT attributes FROM bot_sales_products WHERE id=$1 AND owner_id=$2",
+                    prid, uid)
+                if isinstance(attrs, str):
+                    import json as _json
+                    attrs = _json.loads(attrs or "{}")
+                attrs = dict(attrs or {})
+                attrs["photo"] = url
+                d["attributes"] = attrs
             r = await _bsp.update_product(pool, prid, uid, **d)
             if not r:
                 return _err("Не найдено", 404)

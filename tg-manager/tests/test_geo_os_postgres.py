@@ -83,6 +83,42 @@ class Stand:
                                 int(op_id), "failed" if crash else "done")
 
 
+class Card:
+    """Карточка канала в подменённом Telegram: что стоит и как отвечает."""
+
+    def __init__(self, monkeypatch, **cards):
+        from services import channel_settings
+
+        self.cards, self.sent, self.fail, self.blind = cards, [], {}, set()
+        monkeypatch.setattr(channel_settings, "_open", self._open)
+        monkeypatch.setattr(channel_settings, "_read", self._read)
+        monkeypatch.setattr(channel_settings, "_card_request", lambda _peer, field, value: (field, value))
+        monkeypatch.setattr("services.account_manager.safe_disconnect", AsyncMock())
+
+    async def _open(self, _session, _acc, channel_id, _hash, _username):
+        async def client(request):
+            field, value = request
+            self.sent.append((channel_id, field))
+            if (channel_id, field) in self.fail:
+                raise self.fail[channel_id, field]
+            self.cards[channel_id][field] = value
+        return client, None
+
+    async def _read(self, _client, _peer, channel_id):
+        if channel_id in self.blind and self.sent:
+            raise TimeoutError
+        return dict(self.cards[channel_id])
+
+
+async def sync(s, op_id: str, *, status="done") -> dict:
+    from services.geo_os import sync as executor
+
+    params = json.loads(await s.pool.fetchval("UPDATE operation_queue SET status='running' WHERE id=$1 RETURNING params", int(op_id)))
+    result = await executor.execute(s.pool, int(op_id), s.owner, params)
+    await s.pool.execute("UPDATE operation_queue SET status=$2, finished_at=now() WHERE id=$1", int(op_id), status)
+    return result
+
+
 def drive(monkeypatch, owner: int, scenario) -> None:
     from services import account_manager, mini_app_api, op_worker, operation_bus, resource_selector, session_simulator
 
@@ -93,6 +129,7 @@ def drive(monkeypatch, owner: int, scenario) -> None:
     monkeypatch.setattr(op_worker, "_is_cancelled", AsyncMock(return_value=False))
     monkeypatch.setattr(op_worker._infra_mem, "is_account_quarantined", AsyncMock(return_value=False))
     monkeypatch.setattr(op_worker, "release_accounts", AsyncMock())
+    monkeypatch.setattr(op_worker, "cancellable_pause", AsyncMock())
     monkeypatch.setattr(session_simulator, "typing_delay", AsyncMock())
     monkeypatch.setattr(session_simulator, "chaos_factor", lambda *args: 0.0)
 
@@ -204,6 +241,85 @@ def test_a_lost_answer_becomes_unknown_and_is_never_repeated(monkeypatch):
         assert s.calls.count("Новости Москва") == 2 and (await s.states(pid))[MOSCOW][0] == "confirmed"
 
     drive(monkeypatch, 77250011, scenario)
+
+
+def test_a_changed_template_edits_the_created_network(monkeypatch):
+    async def scenario(s):
+        pid = await s.project()
+        approval = await s.approve(pid)
+        await s.work((await s.ok("POST", f"/{pid}/launch", {"approval_id": approval["id"]}))["operations"][0]["op_id"])
+        rows = {r["title"]: r for r in await s.pool.fetch("SELECT * FROM managed_channels WHERE owner_id=$1", s.owner)}
+        ids = {t: r["channel_id"] for t, r in rows.items()}
+        tg = Card(monkeypatch, **{})
+        tg.cards = {r["channel_id"]: {"title": t, "about": r["about"] or "", "username": r["username"] or ""} for t, r in rows.items()}
+
+        design = s.design(defaults={"name": "Город {{CITY_NAME}}", "role": "main"})
+        await s.ok("PUT", f"/{pid}", {"base_no": 1, "design": design})
+        plan = (await s.ok("POST", f"/{pid}/view", {}))["plan"]
+        edits = [c for c in plan["changes"] if c["action"] == "update"]
+        assert plan["edits"] == len(edits) == 3 and all(c["readiness"] == "ready" for c in edits)
+
+        # Берлин владелец успел переименовать сам, в Твери Telegram откажет.
+        tg.cards[ids["Новости Берлин"]]["title"] = "Моё название"
+        tg.fail[ids["Новости Тверь"], "title"] = RuntimeError("CHAT_ADMIN_REQUIRED")
+        approval = await s.approve(pid, [c["address"] for c in edits])
+        op = (await s.ok("POST", f"/{pid}/launch", {"approval_id": approval["id"]}))["operations"]
+        assert (await s.ok("POST", f"/{pid}/launch", {"approval_id": approval["id"]}))["operations"] == op and len(op) == 1
+        going = {c["address"]: c for c in (await s.ok("POST", f"/{pid}/view", {}))["plan"]["changes"]}
+        assert going[MOSCOW]["readiness"] == "waits"
+        assert not tg.sent                                                  # до исполнителя наружу ничего не ушло
+        assert (await sync(s, op[0]["op_id"]))["ok"] == 1
+
+        view = await s.ok("POST", f"/{pid}/view", {})
+        left = {c["address"]: c for c in view["plan"]["changes"] if c["action"] == "update"}
+        assert set(left) == {TVER, "res:de:berlin/news"}
+        assert left["res:de:berlin/news"]["fields"][0]["have"] == "Моё название"     # чужая правка цела и видна
+        assert tg.cards[ids["Новости Берлин"]]["title"] == "Моё название"
+        events = (await s.ok("GET", f"/{pid}/journal"))["events"]
+        assert {e["address"]: e["stage"] for e in events if e["detail"].get("want")} == {
+            MOSCOW: "actual", TVER: "error", "res:de:berlin/news": "partial"}
+
+        # Повтор той же операции ничего не отправляет второй раз по сделанному.
+        tg.fail, before = {}, len(tg.sent)
+        assert (await sync(s, op[0]["op_id"]))["ok"] == 2
+        assert tg.sent[before:] == [(ids["Новости Тверь"], "title")]
+
+    drive(monkeypatch, 77250121, scenario)
+
+
+def test_a_lost_answer_to_an_edit_is_unknown_until_checked(monkeypatch):
+    async def scenario(s):
+        pid = await s.project(places=raw_design()["places"][:1])
+        approval = await s.approve(pid)
+        await s.work((await s.ok("POST", f"/{pid}/launch", {"approval_id": approval["id"]}))["operations"][0]["op_id"])
+        row = await s.pool.fetchrow("SELECT * FROM managed_channels WHERE owner_id=$1", s.owner)
+        tg = Card(monkeypatch)
+        tg.cards = {row["channel_id"]: {"title": row["title"], "about": "", "username": row["username"]}}
+        await s.ok("PUT", f"/{pid}", {"base_no": 1, "design": s.design(
+            places=raw_design()["places"][:1], defaults={"name": "Город {{CITY_NAME}}", "role": "main"})})
+        approval = await s.approve(pid, [MOSCOW])
+        op = (await s.ok("POST", f"/{pid}/launch", {"approval_id": approval["id"]}))["operations"][0]["op_id"]
+        tg.blind = {row["channel_id"]}
+        assert (await sync(s, op))["failed"] == 1
+        last = (await s.ok("GET", f"/{pid}/journal"))["events"][0]
+        assert last["stage"] == "unknown" and last["address"] == MOSCOW
+        assert await s.pool.fetchval("SELECT title FROM managed_channels WHERE owner_id=$1", s.owner) == "Новости Москва"
+
+        # Свежая проверка читает карточку и закрывает вопрос без новой правки.
+        await s.pool.execute("UPDATE managed_channels SET tg_seen_at=now()-interval '60 days', added_at=now()-interval '90 days' WHERE owner_id=$1", s.owner)
+        assert (await s.states(pid))[MOSCOW] == ("exists", "stale")
+        tg.blind, sent = set(), len(tg.sent)
+        check = await s.ok("POST", f"/{pid}/verify", {})
+        status, data = await s.http("POST", f"/{pid}/verify", {})
+        assert (status, data["code"]) == (409, "in_flight")
+        assert (await sync(s, check["op_id"]))["ok"] == 1 and len(tg.sent) == sent
+        view = await s.ok("POST", f"/{pid}/view", {})
+        assert (await s.states(pid))[MOSCOW] == ("confirmed", "actual")
+        assert not [c for c in view["plan"]["changes"] if c["address"] == MOSCOW]
+        assert (await s.http("POST", f"/{pid}/verify", {}))[1]["code"] == "nothing_to_verify"
+        assert (await s.http("POST", f"/{pid}/verify", {}, uid=s.other))[0] == 404
+
+    drive(monkeypatch, 77250131, scenario)
 
 
 def test_changed_facts_void_the_approval_and_nothing_starts(monkeypatch):
@@ -400,7 +516,7 @@ def test_drafts_advice_and_simulation_write_nothing(monkeypatch):
         assert one["result"]["name"] == "Новости Москва" and one["bound"] is False
         advice = await s.ok("POST", f"/{pid}/advice", {"design": draft})
         assert any(f["fixes"] for f in advice["findings"])
-        assert len((await s.ok("POST", f"/{pid}/simulate", {}))["scenarios"]) == 6
+        assert len((await s.ok("POST", f"/{pid}/simulate", {}))["scenarios"]) == 7
         assert await rows() == before and s.calls == []
         for bad in ({"design": {"places": "x"}}, {"design": []}):
             status, data = await s.http("POST", f"/{pid}/view", bad)

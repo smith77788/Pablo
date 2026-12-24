@@ -306,6 +306,12 @@ async def load_facts(conn, owner_id: int, project_id: int, design: dict) -> dict
                   deleted_at, tg_blocked_at, tg_block_reason
              FROM managed_bots WHERE added_by=$1 AND bot_id=ANY($2::bigint[])""", owner_id, ids[True])}
 
+    syncs = [{"id": r["id"], "in_flight": r["status"] in IN_FLIGHT, "edits": r["approval"] is not None,
+              "addresses": [i["address"] for i in _load(r["items"]) or []]} for r in await conn.fetch(
+        """SELECT id, status, params->>'approval_id' AS approval, params->'items' AS items FROM operation_queue
+            WHERE owner_id=$1 AND op_type='geo_sync' AND params->>'project_id'=$2 ORDER BY id DESC LIMIT 20""",
+        owner_id, str(project_id))]
+
     bindings, by_target, by_object = {}, {}, {}
     for r in rows:
         object_id, made = r["result_asset_id"] or r["object_id"], r["source"] == "launch"
@@ -351,6 +357,7 @@ async def load_facts(conn, owner_id: int, project_id: int, design: dict) -> dict
     # В снимок попадают только адреса, которые вообще могут столкнуться с проектом.
     names = {r.username.lower() for r in model.expand(design) if r.username}
     return {"observed_at": _iso(observed), "accounts": await load_accounts(conn, owner_id, wanted),
+            "syncs": syncs, "syncing": {a: s["id"] for s in syncs if s["in_flight"] and s["edits"] for a in s["addresses"]},
             "bindings": bindings, "taken": {u: v for u, v in taken.items() if u in names}}
 
 
@@ -389,8 +396,10 @@ async def approve(pool, owner_id: int, project_id: int, digest: str, addresses: 
         plan = compiler.compile_plan(head["design"], facts)
         if plan["digest"] != digest:
             raise Conflict("plan_changed", "План изменился, пока вы его смотрели. Проверьте новый вариант.")
-        chosen = [c["address"] for c in compiler.ready_changes(plan, addresses)]
-        if not plan["can_approve"] or not chosen or len(chosen) != len(set(addresses)):
+        picked = compiler.ready_changes(plan, addresses)
+        chosen = [c["address"] for c in picked]
+        creates = sum(c["action"] == "create" for c in picked)
+        if not chosen or len(chosen) != len(set(addresses)) or creates and plan["violations"]:
             raise Conflict("not_ready", "Среди выбранного есть изменения, которые пока нельзя выполнить.")
         same = await conn.fetchrow(
             "SELECT g.* FROM geo_project_plans g JOIN geo_projects p ON p.id=g.project_id "
@@ -403,7 +412,7 @@ async def approve(pool, owner_id: int, project_id: int, digest: str, addresses: 
             "VALUES ($1,$2,$3,$4::jsonb,$5::jsonb) RETURNING *",
             project_id, head["version_no"], digest, json.dumps(facts, ensure_ascii=False), json.dumps(chosen))
         await _event(conn, project_id, "approval", f"Подтверждение №{row['id']}",
-                     f"Разрешено создать: {len(chosen)}", digest=digest)
+                     f"Разрешено создать: {creates}, изменить: {len(chosen) - creates}", digest=digest)
     return _approval(row)
 
 
@@ -493,7 +502,9 @@ async def launch(pool, owner_id: int, project_id: int, approval_id: int) -> dict
             raise NotFound("Подтверждение не найдено")
         if approval["status"] == "void":
             raise Conflict("approval_void", approval["void_reason"] or "Подтверждение больше не действует")
-        plan_ids = list(approval["gp_plan_ids"])
+        plan_ids, edits = list(approval["gp_plan_ids"]), _load(approval["edits"])
+        if approval["status"] == "launched" and edits and project["head_no"] != approval["version_no"]:
+            edits = []  # проект с тех пор другой: не вставшие в очередь правки уже не те
         if approval["status"] == "approved":
             head = await _version(conn, owner_id, project_id, project["head_no"])
             # Прежние цели под замком: пока план сверяется, их никто не возьмёт.
@@ -508,15 +519,20 @@ async def launch(pool, owner_id: int, project_id: int, approval_id: int) -> dict
                 refused = "Условия изменились после подтверждения. Проверьте и подтвердите план заново."
                 await _void(conn, owner_id, project_id, refused)
             else:
-                await _retire_targets(conn, owner_id, project_id, wanted)
-                plan_ids = await _materialize(conn, owner_id, project, approval, changes)
+                creates = [c for c in changes if c["action"] == "create"]
+                edits = [_item(c, facts) for c in changes if c["action"] == "update"]
+                await _retire_targets(conn, owner_id, project_id, [c["address"] for c in creates])
+                plan_ids = await _materialize(conn, owner_id, project, approval, creates)
                 await conn.execute(
-                    "UPDATE geo_project_plans SET status='launched', launched_at=now(), gp_plan_ids=$2 "
-                    "WHERE id=$1 AND project_id=$3", approval_id, plan_ids, project_id)
+                    "UPDATE geo_project_plans SET status='launched', launched_at=now(), gp_plan_ids=$2, edits=$4::jsonb "
+                    "WHERE id=$1 AND project_id=$3", approval_id, plan_ids, project_id, json.dumps(edits, ensure_ascii=False))
     if refused:
         # Аннулирование должно сохраниться, поэтому отказ — после транзакции.
         raise Conflict("plan_changed", refused)
-    return await _submit(pool, owner_id, project_id, approval_id, plan_ids)
+    result = await _submit(pool, owner_id, project_id, approval_id, plan_ids)
+    if edits:
+        result["operations"].append(await _submit_sync(pool, owner_id, project_id, approval_id, edits))
+    return result
 
 
 async def _submit(pool, owner_id: int, project_id: int, approval_id: int, plan_ids: list[int]) -> dict:
@@ -548,6 +564,80 @@ async def _submit(pool, owner_id: int, project_id: int, approval_id: int, plan_i
         await _event(pool, project_id, "queued", f"Операция №{op_id}",
                      f"В очередь поставлено: {plan['waiting']}", approval=approval_id)
     return {"operations": operations}
+
+
+def _item(change: dict, facts: dict) -> dict:
+    obj = facts["bindings"][change["address"]]["object"]
+    return {"address": change["address"], "title": obj["title"] or change["title"], "object_id": obj["object_id"],
+            "account_id": obj["acc_id"], **change.get("edit", {"have": {}, "want": {}})}
+
+
+async def _submit_sync(pool, owner_id: int, project_id: int, approval_id: int | None, items: list[dict]) -> dict:
+    """Поставить сверку (и правки, если они подтверждены) в общую очередь."""
+    from services import operation_bus
+
+    if approval_id is not None:
+        known = await pool.fetchval(
+            "SELECT id FROM operation_queue WHERE owner_id=$1 AND op_type='geo_sync' "
+            "AND params->>'approval_id'=$2 ORDER BY id DESC LIMIT 1", owner_id, str(approval_id))
+        if known:
+            return {"op_id": str(known)}
+    try:
+        op_id = await operation_bus.submit(
+            pool, owner_id, "geo_sync", {"project_id": project_id, "approval_id": approval_id, "items": items},
+            total_items=len(items), label="Проект сети: правки" if approval_id else "Проект сети: проверка в Telegram")
+    except Exception as exc:
+        log.warning("geo_os: сверка проекта %s не встала в очередь (%s)", project_id, type(exc).__name__)
+        await _event(pool, project_id, "error", "Очередь операций",
+                     "Не удалось поставить в очередь. В Telegram ничего не менялось; можно повторить")
+        raise
+    await _event(pool, project_id, "queued", f"Операция №{op_id}",
+                 f"В очередь поставлено {'правок' if approval_id else 'проверок'}: {len(items)}", approval=approval_id)
+    return {"op_id": str(op_id)}
+
+
+async def verify(pool, owner_id: int, project_id: int) -> dict:
+    """Спросить Telegram о ресурсах без свежего доказательства. Только чтение."""
+    data = await snapshot(pool, owner_id, project_id)
+    if any(s["in_flight"] for s in data["facts"]["syncs"]):
+        raise Conflict("in_flight", "Проверка или правки этого проекта уже идут. Дождитесь итога")
+    state = twin.build(data["design"], data["facts"])
+    items = []
+    for node in state["nodes"]:
+        obj = (data["facts"]["bindings"].get(node["address"]) or {}).get("object")
+        if (node["level"] == "resource" and node["kind"] != "bot" and node["evidence"]["state"] == "exists"
+                and obj["acc_id"] and data["facts"]["accounts"].get(str(obj["acc_id"]), {}).get("usable")):
+            items.append(_item(node, data["facts"]))
+    if not items:
+        raise Conflict("nothing_to_verify", "Проверять нечего: у каналов и групп без свежей проверки нет готового к работе аккаунта")
+    return await _submit_sync(pool, owner_id, project_id, None, items)
+
+
+async def record_sync(pool, owner_id: int, project_id: int, op_id: int, item: dict, result: dict) -> tuple[str, str]:
+    """Сохранить ответ Telegram в каталог и журнал. → (стадия, текст)."""
+    now, want = result["now"], item["want"]
+    fold = lambda key, value: (value or "").lower() if key == "username" else value or ""  # noqa: E731
+    left = [k for k in want if now is None or fold(k, now[k]) != fold(k, want[k])]
+    if result["drift"]:
+        stage, text = "partial", "В Telegram уже другие данные, чем в подтверждённом плане. Ничего не изменено"
+    elif result["error"]:
+        done = len(want) - len(left)
+        stage = "unknown" if now is None and result["sent"] else "partial" if done else "error"
+        text = result["error"] + (f". Применено полей: {done} из {len(want)}" if done else "")
+    elif left:
+        stage, text = "unknown", "Telegram принял правку, но показывает прежние данные"
+    else:
+        stage, text = "actual", ("Изменено и проверено в Telegram" if want else "Telegram подтвердил объект")
+    async with pool.acquire() as conn, conn.transaction():
+        await _project(conn, owner_id, project_id)
+        if now:
+            await conn.execute(
+                """UPDATE managed_channels SET title=$3, about=$4, username=$5, tg_seen_at=now(), gone_streak=0
+                    WHERE owner_id=$1 AND channel_id=$2""",
+                owner_id, int(item["object_id"]), now["title"], now["about"], now["username"] or None)
+        await _event(conn, project_id, stage, f"Операция №{op_id}", f"{item['title']}: {text}", item["address"],
+                     was=item["have"], want=want)
+    return stage, text
 
 
 # ── Привязки и журнал ───────────────────────────────────────────────────────
