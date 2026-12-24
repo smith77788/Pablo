@@ -46,8 +46,9 @@ def test_the_app_sends_the_device_zone_on_sign_in():
     assert "resolvedOptions().timeZone" in body
     # Оба входа (первый и продление сеанса) берут тело отсюда.
     assert html.count("_authBody(), ") == 2
-    src = (ROOT / "services" / "mini_app_api.py").read_text(encoding="utf-8")
-    auth = src[src.index("async def auth("):]
+    from tests.miniapp_source import api_function
+
+    auth = api_function("auth")
     auth = auth[:auth.index("return _json_resp(")]
     assert 'note_device_zone(pool, user["user_id"], body.get("tz"))' in auth
     # Запись пояса не должна ломать вход.
