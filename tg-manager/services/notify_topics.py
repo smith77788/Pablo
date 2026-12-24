@@ -52,10 +52,10 @@ PROJECT_COLOR = 7322096
 CATEGORY_HINTS: dict[str, str] = {
     "sales": "новые лиды и заказы, ответы клиентов, напоминания CRM, подписчики ботов",
     "ops": "итоги и ход операций",
-    "alerts": "ограничения и защита аккаунтов, паузы Telegram",
-    "stats": "ежедневные и недельные сводки, позиции в поиске",
+    "alerts": "ограничения и защита аккаунтов, паузы Telegram, мёртвые прокси, входы в аккаунт",
+    "stats": "ежедневные и недельные сводки, позиции в поиске, изменения у отслеживаемых",
     "advice": "советы и подсказки",
-    "system": "выпуски сервиса и всё остальное",
+    "system": "выпуски сервиса, подписка и всё остальное",
 }
 
 # Ключ настройки уведомления → тема. Неизвестный ключ — «Сервис», а не потеря.
@@ -66,7 +66,8 @@ PREF_CATEGORY: dict[str, str] = {
     "restriction": "alerts", "flood_warning": "alerts",
     "reports": "stats", "position_change": "stats", "digest": "stats",
     "advice": "advice",
-    "deploy": "system",
+    "deploy": "system", "subscription": "system",
+    "follow_change": "stats",
 }
 
 MODES = ("off", "dm", "group")
@@ -122,7 +123,27 @@ def _parse_settings(row) -> dict | None:
         return None
     return {"mode": mode,
             "group_chat_id": int(group_chat_id) if group_chat_id else None,
-            "per_project": bool(per_project) if per_project is not None else True}
+            "per_project": bool(per_project) if per_project is not None else True,
+            "categories": parse_categories(_row_get(row, "categories"))}
+
+
+def _row_get(row, key):
+    try:
+        return row[key]
+    except Exception:
+        return None
+
+
+def parse_categories(raw) -> frozenset | None:
+    """Какие виды раскладывать по темам. None — все (по умолчанию). ЧИСТАЯ."""
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        raw = [x for x in raw.strip("{}").split(",") if x]
+    try:
+        return frozenset(str(x) for x in raw if str(x) in CATEGORIES)
+    except TypeError:
+        return None
 
 
 async def load_settings(pool, owner_id: int) -> dict | None:
@@ -135,8 +156,7 @@ async def load_settings(pool, owner_id: int) -> dict | None:
     settings = None
     try:
         row = await pool.fetchrow(
-            "SELECT mode, group_chat_id, per_project FROM notification_topic_settings "
-            "WHERE owner_id=$1", uid)
+            "SELECT * FROM notification_topic_settings WHERE owner_id=$1", uid)
         settings = _parse_settings(row)
     except Exception:
         log.debug("notify_topics: настройки не прочитаны owner=%s", uid, exc_info=True)
@@ -151,6 +171,41 @@ async def _get_thread(pool, owner_id: int, chat_id: int, key: str) -> int | None
         "SELECT thread_id FROM notification_topic_threads "
         "WHERE owner_id=$1 AND chat_id=$2 AND topic_key=$3", int(owner_id), int(chat_id), key)
     return int(val) if val else None
+
+
+async def _get_thread_title(pool, owner_id: int, chat_id: int, key: str) -> str:
+    try:
+        return str(await pool.fetchval(
+            "SELECT title FROM notification_topic_threads "
+            "WHERE owner_id=$1 AND chat_id=$2 AND topic_key=$3",
+            int(owner_id), int(chat_id), key) or "")
+    except Exception:
+        return ""
+
+
+async def list_threads(pool, owner_id: int, chat_id: int) -> list[dict]:
+    """Созданные темы в чате тем: ключ, название, номер. Сбой — пусто."""
+    try:
+        rows = await pool.fetch(
+            "SELECT topic_key, title, thread_id FROM notification_topic_threads "
+            "WHERE owner_id=$1 AND chat_id=$2 ORDER BY created_at", int(owner_id), int(chat_id))
+    except Exception:
+        log.debug("notify_topics: список тем не прочитан owner=%s", owner_id, exc_info=True)
+        return []
+    return [{"key": r["topic_key"], "title": r["title"], "thread_id": int(r["thread_id"])}
+            for r in rows]
+
+
+async def forget_threads(pool, owner_id: int, chat_id: int) -> int:
+    """Забыть все темы чата: следующие уведомления создадут их заново."""
+    res = await pool.execute(
+        "DELETE FROM notification_topic_threads WHERE owner_id=$1 AND chat_id=$2",
+        int(owner_id), int(chat_id))
+    invalidate(owner_id)
+    try:
+        return int(str(res).split()[-1])
+    except (ValueError, IndexError):
+        return 0
 
 
 async def _save_thread(pool, owner_id: int, chat_id: int, key: str, thread_id: int,
@@ -328,11 +383,82 @@ def topic_name(key: str, project: dict | None = None) -> tuple[str, int]:
     return CATEGORIES.get(cat, CATEGORIES["system"])
 
 
+def intro_text(key: str, project: dict | None = None) -> str:
+    """Первое (закреплённое) сообщение новой темы: что в ней будет. ЧИСТАЯ."""
+    import html as _html
+    if key.startswith("p:") and project:
+        return (f"📌 <b>Ветка проекта «{_html.escape(project['title'])}»</b>\n"
+                "Сюда приходят уведомления только этого проекта: лиды и заказы, операции, "
+                "сбои и отчёты. У каждого сверху пометка вида.\n\n"
+                "<i>Настроить темы: мини-апп → Настройки → «Темы уведомлений».</i>")
+    cat = key[2:] if key.startswith("c:") else "system"
+    title = CATEGORIES.get(cat, CATEGORIES["system"])[0]
+    return (f"📌 <b>{_html.escape(title)}</b>\nСюда приходят: {CATEGORY_HINTS.get(cat, '')}.\n\n"
+            "<i>Настроить темы: мини-апп → Настройки → «Темы уведомлений».</i>")
+
+
+def topic_link(mode: str, chat_id: int, thread_id: int, bot_username: str = "") -> str:
+    """Ссылка, открывающая тему. В личке — только у её владельца. ЧИСТАЯ."""
+    if not thread_id:
+        return ""
+    if mode == "dm":
+        name = str(bot_username or "").lstrip("@")
+        return f"https://t.me/{name}/{int(thread_id)}" if name else ""
+    raw = str(int(chat_id))
+    if raw.startswith("-100"):
+        return f"https://t.me/c/{raw[4:]}/{int(thread_id)}"
+    return ""
+
+
+async def _intro(bot, chat_id: int, thread_id: int, key: str, project: dict | None) -> None:
+    """Подсказка в новой теме и закрепление. Best effort: без неё тема работает."""
+    send = getattr(bot, "send_message", None)
+    if send is None:
+        return
+    try:
+        msg = await send(int(chat_id), intro_text(key, project), parse_mode="HTML",
+                         message_thread_id=int(thread_id))
+    except Exception:
+        log.debug("notify_topics: подсказка темы не отправлена", exc_info=True)
+        return
+    pin = getattr(bot, "pin_chat_message", None)
+    mid = getattr(msg, "message_id", None)
+    if pin is None or not mid:
+        return
+    try:
+        await pin(chat_id=int(chat_id), message_id=int(mid), disable_notification=True)
+    except Exception:
+        # В группе без права «Закрепление сообщений» подсказка просто остаётся первой.
+        log.debug("notify_topics: подсказка темы не закреплена", exc_info=True)
+
+
+async def _rename_if_needed(pool, bot, owner_id: int, chat_id: int, key: str,
+                            thread_id: int, project: dict | None) -> None:
+    """Проект переименовали — ветка переименовывается вслед. Best effort."""
+    if not (key.startswith("p:") and project):
+        return
+    name, _color = topic_name(key, project)
+    if await _get_thread_title(pool, owner_id, chat_id, key) in ("", name):
+        return
+    edit = getattr(bot, "edit_forum_topic", None)
+    if edit is None:
+        return
+    try:
+        await edit(chat_id=int(chat_id), message_thread_id=int(thread_id), name=name)
+        await pool.execute(
+            "UPDATE notification_topic_threads SET title=$4 "
+            "WHERE owner_id=$1 AND chat_id=$2 AND topic_key=$3",
+            int(owner_id), int(chat_id), key, name)
+    except Exception:
+        log.debug("notify_topics: ветка проекта не переименована", exc_info=True)
+
+
 async def ensure_thread(pool, bot, owner_id: int, chat_id: int, key: str,
                         project: dict | None = None) -> int:
     """id темы: из памяти или новая. Бросает, если Telegram тему не создал."""
     found = await _get_thread(pool, owner_id, chat_id, key)
     if found:
+        await _rename_if_needed(pool, bot, owner_id, chat_id, key, found, project)
         return found
     lock_key = (int(owner_id), int(chat_id), key)
     if len(_topic_locks) > 5000:
@@ -350,25 +476,43 @@ async def ensure_thread(pool, bot, owner_id: int, chat_id: int, key: str,
         saved = await _save_thread(pool, owner_id, chat_id, key, thread_id, name)
         _create_failed_until.pop((int(owner_id), int(chat_id)), None)
         await _mark_error(pool, owner_id, None)
+        if saved == thread_id:
+            await _intro(bot, chat_id, thread_id, key, project)
         return saved
 
 
+def category_of(pref: str, topic: str | None = None) -> str:
+    """Тема уведомления: явная (вызывающий знает лучше ключа настройки) или по ключу. ЧИСТАЯ."""
+    return topic if topic in CATEGORIES else category_for(pref)
+
+
 async def target_for(pool, bot, owner_id: int, pref: str, *, project=None, link=None,
-                     settings: dict | None = None) -> Target:
-    """Куда слать уведомление. Темы выключены или не создались — личка без темы."""
+                     settings: dict | None = None, topic: str | None = None,
+                     private_only: bool = False) -> Target:
+    """Куда слать уведомление. Темы выключены или не создались — личка без темы.
+
+    `topic` — вид явно, когда ключ настройки его не передаёт (мёртвый прокси
+    идёт по тумблеру «Операции», но это сбой). `private_only` — уведомление
+    обещано только в личку владельца: в группу тем оно не уходит."""
     uid = int(owner_id)
     if settings is None:
         settings = await load_settings(pool, uid)
     if not settings or bot is None:
         return Target(chat_id=uid)
+    if private_only and settings["mode"] != "dm":
+        return Target(chat_id=uid)
+    cat = category_of(pref, topic)
+    chosen = settings.get("categories")
+    if chosen is not None and cat not in chosen:
+        return Target(chat_id=uid)  # этот вид владелец оставил в общей ленте
     chat_id = uid if settings["mode"] == "dm" else int(settings["group_chat_id"])
     proj = None
     if settings.get("per_project", True):
         proj = await resolve_project(pool, uid, project, link)
     if proj:
-        key, prefix = "p:" + proj["key"], f"<i>{category_label(pref)}</i>\n"
+        key, prefix = "p:" + proj["key"], f"<i>{CATEGORIES[cat][0]}</i>\n"
     else:
-        key, prefix = "c:" + category_for(pref), ""
+        key, prefix = "c:" + cat, ""
     if _create_failed_until.get((uid, chat_id), 0.0) > time.monotonic():
         try:
             known = await _get_thread(pool, uid, chat_id, key)
@@ -466,7 +610,8 @@ def body(target: Target, text: str) -> str:
 
 async def send(pool, bot, owner_id: int, pref: str, text: str, *, reply_markup=None,
                parse_mode: str | None = "HTML", project=None, link=None,
-               target: Target | None = None, **kwargs):
+               target: Target | None = None, topic: str | None = None,
+               private_only: bool = False, **kwargs):
     """Отправить уведомление владельцу в его тему. Возвращает сообщение Telegram.
 
     Темы выключены — ровно прежний вызов `bot.send_message(owner_id, ...)`.
@@ -475,7 +620,8 @@ async def send(pool, bot, owner_id: int, pref: str, text: str, *, reply_markup=N
     личка."""
     uid = int(owner_id)
     if target is None:
-        target = await target_for(pool, bot, uid, pref, project=project, link=link)
+        target = await target_for(pool, bot, uid, pref, project=project, link=link,
+                                  topic=topic, private_only=private_only)
     if target.thread_id is None:
         return await bot.send_message(uid, text, parse_mode=parse_mode,
                                       reply_markup=reply_markup, **kwargs)
@@ -501,7 +647,8 @@ async def send(pool, bot, owner_id: int, pref: str, text: str, *, reply_markup=N
             if attempt == 1 and is_thread_gone(exc):
                 await _forget_thread(pool, uid, target.chat_id, target.topic_key,
                                      target.thread_id)
-                fresh = await target_for(pool, bot, uid, pref, project=project, link=link)
+                fresh = await target_for(pool, bot, uid, pref, project=project, link=link,
+                                         topic=topic, private_only=private_only)
                 if fresh.thread_id is not None:
                     target = fresh
                     continue
@@ -515,3 +662,93 @@ async def send(pool, bot, owner_id: int, pref: str, text: str, *, reply_markup=N
             break
     return await bot.send_message(uid, text, parse_mode=parse_mode,
                                   reply_markup=reply_markup, **kwargs)
+
+
+# ── Подключение группы тем из самой группы ─────────────────────────────────
+
+async def verify_group(bot, chat_id: int, owner_id: int) -> str | None:
+    """Почему группа не годится для тем, или None. Сбой проверки — отказ, не разрешение."""
+    try:
+        chat = await asyncio.wait_for(bot.get_chat(int(chat_id)), timeout=15)
+        if getattr(chat, "type", "") != "supergroup" or not getattr(chat, "is_forum", False):
+            return ("В этой группе выключены темы. Включите «Темы» в настройках группы "
+                    "и отправьте /topics ещё раз.")
+        me = await asyncio.wait_for(bot.get_me(), timeout=15)
+        member, actor = await asyncio.wait_for(asyncio.gather(
+            bot.get_chat_member(int(chat_id), int(me.id)),
+            bot.get_chat_member(int(chat_id), int(owner_id))), timeout=15)
+    except Exception:
+        log.warning("notify_topics: группа %s не проверена", chat_id, exc_info=True)
+        return "Не удалось проверить группу. Попробуйте ещё раз через минуту."
+    if getattr(actor, "status", "") not in ("creator", "administrator"):
+        return "Подключить темы может только администратор группы."
+    status = getattr(member, "status", "")
+    if status != "creator" and (status != "administrator"
+                                or not getattr(member, "can_manage_topics", False)):
+        return "Дайте боту в группе право администратора «Управление темами» и повторите /topics."
+    return None
+
+
+async def bind_group(pool, bot, owner_id: int, chat_id: int, title: str) -> tuple[bool, str]:
+    """Сделать группу местом тем владельца и сразу создать темы видов.
+
+    Возвращает (успех, текст для группы). Ветки проектов появятся с первыми
+    уведомлениями проектов."""
+    refusal = await verify_group(bot, chat_id, owner_id)
+    if refusal:
+        return False, refusal
+    uid, cid = int(owner_id), int(chat_id)
+    other = await pool.fetchval(
+        "SELECT owner_id FROM notification_topic_settings "
+        "WHERE mode='group' AND group_chat_id=$1 AND owner_id<>$2 LIMIT 1", cid, uid)
+    if other:
+        return False, ("Эта группа уже ведёт темы уведомлений другого владельца. "
+                       "Для своих тем создайте отдельную группу.")
+    await pool.execute(
+        "INSERT INTO notification_topic_settings "
+        "  (owner_id, mode, group_chat_id, group_title, last_error, updated_at) "
+        "VALUES ($1, 'group', $2, $3, NULL, now()) "
+        "ON CONFLICT (owner_id) DO UPDATE SET mode='group', group_chat_id=EXCLUDED.group_chat_id, "
+        "  group_title=EXCLUDED.group_title, last_error=NULL, updated_at=now()",
+        uid, cid, str(title or "")[:200])
+    invalidate(uid)
+    settings = await load_settings(pool, uid)
+    chosen = (settings or {}).get("categories")
+    made, failed = [], None
+    for key, (name, _color) in CATEGORIES.items():
+        if chosen is not None and key not in chosen:
+            continue
+        try:
+            await ensure_thread(pool, bot, uid, cid, "c:" + key)
+            made.append(name)
+        except Exception as exc:
+            failed = topic_error_ru(exc, "group")
+            break
+    if failed:
+        await _mark_error(pool, uid, failed)
+        return False, "Группа подключена, но темы не создались: " + failed
+    return True, ("🗂 <b>Темы уведомлений подключены</b>\n"
+                  "Уведомления теперь раскладываются по темам: " + ", ".join(made) + ".\n"
+                  "Ветки проектов появятся с их первыми уведомлениями.\n\n"
+                  "<i>Группу видят все её участники. Выбрать виды или вернуть всё в личку — "
+                  "мини-апп → Настройки → «Темы уведомлений».</i>")
+
+
+async def status_text(pool, owner_id: int) -> str:
+    """Где сейчас темы владельца — для /topics в личке."""
+    uid = int(owner_id)
+    invalidate(uid)
+    s = await load_settings(pool, uid)
+    if not s:
+        return ("🗂 <b>Темы уведомлений выключены</b>\nВсе уведомления идут сюда одной лентой.\n\n"
+                "Как включить:\n"
+                "• своя группа: создайте группу, включите в ней «Темы», добавьте бота "
+                "администратором с правом «Управление темами» и отправьте в группе /topics;\n"
+                "• или в мини-аппе: Настройки → «Темы уведомлений».")
+    where = "в личке с ботом" if s["mode"] == "dm" else "в группе с темами"
+    chosen = s.get("categories")
+    kinds = ", ".join(CATEGORIES[k][0] for k in CATEGORIES if chosen is None or k in chosen)
+    return (f"🗂 <b>Темы уведомлений включены</b> — {where}.\n"
+            f"Виды по темам: {kinds or 'ни одного'}.\n"
+            f"Ветки проектов: {'включены' if s.get('per_project', True) else 'выключены'}.\n\n"
+            "<i>Изменить: мини-апп → Настройки → «Темы уведомлений».</i>")

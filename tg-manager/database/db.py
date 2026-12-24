@@ -4632,6 +4632,7 @@ async def notify_if_enabled(
     defer_operation_start: bool = False,
     miniapp_feed_only: bool = False,
     project: dict | None = None,
+    topic: str | None = None,
 ) -> bool:
     """Send a notification to user only if the given preference flag is True.
 
@@ -4670,7 +4671,8 @@ async def notify_if_enabled(
     сообщение уходит в тему своего вида, а с `project` (или по `link` на
     операцию/аккаунт) — в ветку магазина/проекта. `project` — подсказка:
     {"account_id": N}, {"op_id": N}, {"bot_id": N}, {"network_id": N} или
-    готовый {"key", "title"}. Темы выключены — всё как раньше.
+    готовый {"key", "title"}. `topic` — вид явно ("alerts", "ops"...), когда
+    ключ настройки его не передаёт. Темы выключены — всё как раньше.
     """
     from services import notify_topics as _topics
 
@@ -4739,7 +4741,8 @@ async def notify_if_enabled(
         # Живое уведомление: правим то же сообщение. Не вышло (сообщение
         # удалено владельцем, слишком старое, текст не изменился) — ниже
         # обычная отправка, и новый id запоминается.
-        _target = await _topics.target_for(pool, bot, user_id, pref, project=project, link=link)
+        _target = await _topics.target_for(pool, bot, user_id, pref, project=project,
+                                           link=link, topic=topic)
         if live_key and _live_row and _live_row.get("tg_message_id"):
             try:
                 await bot.edit_message_text(
@@ -4836,7 +4839,8 @@ async def notify_if_enabled(
                 if await _outbox.enqueue(
                         pool, user_id, pref, text, reply_markup,
                         error=str(exc), delay_s=_outbox_delay,
-                        project=await _topics.outbox_project(pool, user_id, project, link)):
+                        project=await _topics.outbox_project(pool, user_id, project, link),
+                        topic=topic):
                     log.warning(
                         "notify_if_enabled: доставка отложена в очередь user=%s "
                         "pref=%s: %s", user_id, pref, str(exc)[:200])
