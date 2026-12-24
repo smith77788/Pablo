@@ -29,7 +29,7 @@ from bot.states import EcosystemCreateFSM, EcosystemDnaFSM, EcosystemCloneFSM
 from bot.utils.subscription import require_plan, locked_text
 from bot.keyboards import subscription_locked_markup
 from services.logger import log_exc_swallow
-from bot.utils.op_helpers import safe_answer, terminal_kb
+from bot.utils.op_helpers import safe_answer, terminal_kb, when
 
 log = logging.getLogger(__name__)
 from bot.utils.owner_error import owner_error  # noqa: E402
@@ -961,7 +961,7 @@ async def cb_eco_history(
             icon = sev_icons.get(ev["severity"], "ℹ️")
             ts = ev["occurred_at"]
             if hasattr(ts, "strftime"):
-                ts_str = ts.strftime("%d.%m %H:%M")
+                ts_str = when(ts)
             else:
                 ts_str = str(ts)[:16]
             lines.append(f"{icon} <b>{html.escape(ev['title'])}</b>  <i>{ts_str}</i>")
@@ -1494,7 +1494,7 @@ async def cb_eco_sync(
     if last_sync:
         ts = last_sync["occurred_at"]
         last_sync_str = (
-            ts.strftime("%d.%m %H:%M") if hasattr(ts, "strftime") else str(ts)[:16]
+            when(ts) if hasattr(ts, "strftime") else str(ts)[:16]
         )
 
     lines = [

@@ -11,6 +11,7 @@ import re
 from typing import TYPE_CHECKING
 
 import asyncpg
+from services.owner_time import when, when_y  # noqa: F401 — время в поясе владельца для обработчиков бота
 
 if TYPE_CHECKING:
     # Только аннотации: import aiogram здесь тянет весь пакет на каждый
