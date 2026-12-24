@@ -153,6 +153,7 @@ router = Router()
 from bot.utils.op_names import op_name as _op_name  # noqa: E402
 from bot.utils.op_helpers import no_bots_kb
 from bot.utils.op_helpers import cancel_kb
+from services.owner_time import when as _at
 
 def _lock(user_plan: str, required: str) -> str:
     from bot.utils.subscription import PLAN_LEVELS, coerce_plan
@@ -1212,7 +1213,7 @@ async def cb_ops_dashboard(
             otype = html.escape(_op_name(op["op_type"]))
             done = op["done_items"] or 0
             total = op["total_items"] or 0
-            created = op["created_at"].strftime("%d.%m %H:%M") if op["created_at"] else "—"
+            created = _at(op["created_at"]) if op["created_at"] else "—"
             retry_count = op["retry_count"] or 0
             # Ноль — «не повторять»: иначе операция без ретраев никогда не
             # показывалась исчерпавшей попытки (max_retries > 0 ниже).
@@ -1714,7 +1715,7 @@ async def cb_alerts(
     lines = []
     for r in rows:
         emoji = sev_emoji.get(r["severity"], "🔔")
-        dt = r["created_at"].strftime("%d.%m %H:%M")
+        dt = _at(r["created_at"])
         if r.get("account_id"):
             entity = acc_names.get(r["account_id"], f"аккаунт #{r['account_id']}")
         elif r.get("bot_id"):
@@ -2684,7 +2685,7 @@ async def cb_op_reports(
     for op in ops:
         status = op["status"]
         emoji = _ost.icon(status)
-        dt = op["created_at"].strftime("%d.%m %H:%M")
+        dt = _at(op["created_at"])
         otype = html.escape(_op_name(op["op_type"]))
         total_i = op["total_items"] or 0
         done_i = op["done_items"] or 0
@@ -3530,7 +3531,7 @@ async def cb_behavioral(
                 atype = meta.get("type", "unknown")
                 icon = _anom_icon.get(atype, "⚠️")
                 ts = (
-                    r["occurred_at"].strftime("%d.%m %H:%M")
+                    _at(r["occurred_at"])
                     if r["occurred_at"]
                     else "—"
                 )
@@ -3806,7 +3807,7 @@ async def cb_mem_keyword_drilldown(
         first_dt = mem_row["first_searched"]
         last_dt = mem_row["last_searched"]
         first_str = first_dt.strftime("%d.%m.%Y") if first_dt else "—"
-        last_str = last_dt.strftime("%d.%m.%Y %H:%M") if last_dt else "—"
+        last_str = _at(last_dt, "%d.%m.%Y %H:%M") if last_dt else "—"
         lines.append("📊 <b>Статистика поиска:</b>")
         lines.append(f"  Всего поисков: <b>{total_searches}</b>")
         lines.append(f"  Affinity: [{bar}] <b>{affinity}/100</b>")
@@ -3843,7 +3844,7 @@ async def cb_mem_keyword_drilldown(
         lines.append(f"{'Дата':<16} {'#':>5}")
         lines.append("─" * 22)
         for r in rank_rows:
-            dt = r["checked_at"].strftime("%d.%m %H:%M") if r["checked_at"] else "—"
+            dt = _at(r["checked_at"]) if r["checked_at"] else "—"
             pos = str(r["position"]) if r["position"] is not None else "—"
             lines.append(f"{dt:<16} {pos:>5}")
         lines.append("</pre>")
@@ -3854,7 +3855,7 @@ async def cb_mem_keyword_drilldown(
     if behav_rows:
         lines.append(f"\n<b>Поведенческие события ({len(behav_rows)}):</b>")
         for ev in behav_rows[:5]:
-            dt = ev["occurred_at"].strftime("%d.%m %H:%M") if ev["occurred_at"] else "—"
+            dt = _at(ev["occurred_at"]) if ev["occurred_at"] else "—"
             etype = html.escape(ev["event_type"] or "")
             lines.append(f"  • <code>{dt}</code> {etype}")
 

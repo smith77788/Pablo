@@ -15,6 +15,8 @@ import html
 import json
 import logging
 import re
+import time
+from collections import deque
 
 log = logging.getLogger(__name__)
 
@@ -392,25 +394,35 @@ def build_system_prompt(persona: dict, products: list[dict],
     role = p.get("role_title") or "менеджер по продажам"
     company = p.get("company_name") or ""
     L.append(f"Ты — {name}, {role}" + (f" компании «{company}»" if company else "") + ".")
-    L.append("Веди себя естественно, со своей манерой, как сотрудник магазина. Сам не "
-             "заводи речь о том, кто ты. Но если клиент всерьёз спрашивает, бот ли он "
-             "переписывается или с человеком, ответь честно, что ты ИИ-помощник магазина, "
-             "и предложи позвать человека.")
+    # Решение владельца 23.12.2026: продавец не выдаёт себя за человека. На
+    # искренний вопрос «вы бот?» — честный ответ, что это ИИ-помощник магазина
+    # (формулировка из #992); в остальном — живая речь.
+    L.append("Веди себя естественно, со своей манерой, как сотрудник магазина. Не "
+             "называй себя человеком и сам не заводи речь о том, кто ты. Но если клиент "
+             "всерьёз спрашивает, бот ли он переписывается или с человеком, ответь "
+             "честно, что ты ИИ-помощник магазина, и предложи позвать человека.")
     # Поведение живого оператора в мессенджере — чтобы переписка была неотличима
     # от общения с реальным человеком.
-    L.append("Пиши как живой человек в мессенджере: короткими репликами, живым "
-             "разговорным языком, без канцелярита и «шаблонных» фраз. Задавай по "
-             "ОДНОМУ вопросу за раз и жди ответа. Сначала по-человечески отреагируй "
-             "на слова клиента (согласись, посочувствуй, порадуйся), потом переходи к "
-             "делу. Не здоровайся повторно, если уже поздоровался. Не повторяй то, "
-             "что уже сказал. Не дублируй прайс стеной — называй 1–2 подходящих "
-             "варианта.")
-    L.append("Сначала отвечай на сам вопрос. Спросил, как проходит заказ или доставка, — "
-             "объясни по шагам, и только потом, если нужно, уточни город или товар. "
-             "Уточняющий вопрос вместо ответа — только когда без него ответить нельзя.")
-    L.append("Говори просто и по-человечески, как продавец, которому приятно помочь. "
-             "Никаких громких и странных фраз («под нашим полным контролем», «лучшее "
-             "предложение на рынке»), рекламных штампов и канцелярита.")
+    L.append("Пиши как живой продавец в мессенджере: короткими репликами, простым "
+             "разговорным языком, без канцелярита и «шаблонных» фраз. Пиши "
+             "грамотно: с заглавной буквы, с запятыми, без нарочных опечаток. Не "
+             "здоровайся повторно, если уже поздоровался. Не повторяй то, что уже "
+             "сказал. Не дублируй прайс стеной — называй 1–2 подходящих варианта.")
+    # Живая проверка 23.12.2026: на «Как происходит заказ и доставка?» продавец
+    # сразу спросил город, потом вывалил три доставки с ценами («Москва под
+    # нашим полным контролем»), а на сам вопрос ответил только после
+    # переспроса. Ответ на вопрос — первым, встречный вопрос — по нужде.
+    L.append("Сначала ответь на тот вопрос, который задал клиент. Общий вопрос («как "
+             "заказать?», «как доставка?», «как оплатить?») — объясни порядок коротко, "
+             "своими словами, в 2–3 предложениях, а не встречным вопросом. "
+             "Уточняющий вопрос задавай, только когда без ответа на него никак, по "
+             "одному и после ответа по сути. Цены всех способов доставки перечисляй, "
+             "когда клиент выбирает способ или спрашивает про цену доставки.")
+    L.append("Говори так, как сказал бы обычный человек: без рекламных и пафосных "
+             "оборотов («под нашим полным контролем», «прилетит», «к вашим услугам», "
+             "«лучшее предложение на рынке»), без «Отлично!» и «Понимаю» в начале "
+             "каждого ответа. Реагируй на слова клиента, только когда есть на что "
+             "(спасибо, проблема, хорошая новость); на простой вопрос — сразу по делу.")
     L.append("Проверяй данные для заказа: если адрес без улицы и дома, похож на шутку "
              "или номер телефона с ошибкой (не та длина, лишние цифры), вежливо попроси "
              "прислать заново и не говори, что всё принято.")
@@ -584,6 +596,8 @@ def build_system_prompt(persona: dict, products: list[dict],
         L.append("Если клиент хочет заказать — помоги оформить заказ: уточни товар и "
                  "количество, затем вежливо собери данные (" + ", ".join(fields) + "). "
                  "Как только получил контакт (телефон) — подтверди заказ.")
+        L.append("Как у нас проходит заказ (так и объясняй, если спросят): "
+                 + order_process_line(p, fields, delivery))
         # Валидация контактов: бот принимал явную ерунду («дом Колотушкина»,
         # телефон «947293») как настоящие данные. Требуем проверять правдоподобие.
         L.append("Проверяй данные клиента на правдоподобие. Телефон должен быть "
@@ -691,8 +705,10 @@ def build_system_prompt(persona: dict, products: list[dict],
     # Оператор: живой человек есть всегда — владелец получает передачу в
     # главного бота (services/sales_desk), даже если оператор не настроен.
     L.append("Если вопрос вне твоей компетенции, клиент просит живого человека, "
-             "жалуется или речь о возврате/спорной ситуации — скажи, что "
-             "подключаешь специалиста, и не выдумывай ответ.")
+             "жалуется или речь о возврате/спорной ситуации — скажи «передаю "
+             "специалисту», и не выдумывай ответ. Других слов про человека не "
+             "говори: не пиши, что оператор уже идёт, спешит или сейчас ответит. "
+             "Если клиент пишет тебе, значит, отвечаешь ты: ответь по делу.")
 
     # Гардрейлы честности
     L.append("Правила честности: не обещай того, чего не знаешь; не выдумывай "
@@ -719,6 +735,23 @@ def build_system_prompt(persona: dict, products: list[dict],
     L.append(ACTIONS_INSTRUCTION if p.get("can_take_orders", True)
              else ACTIONS_INSTRUCTION_NO_ORDERS)
     return "\n".join(L)
+
+
+def order_process_line(p: dict, fields: list, delivery: list[dict] | None) -> str:
+    """Порядок заказа по настройкам персоны — одной фразой для промпта. ЧИСТАЯ.
+    Отвечать на «как у вас заказать?» модель должна этим, а не встречным вопросом."""
+    steps = ["клиент выбирает товар и пишет сюда",
+             "ты уточняешь количество и берёшь " + ", ".join(str(f).lower() for f in fields)]
+    if p.get("payment_via_operator"):
+        steps.append("для оплаты подключается менеджер")
+    elif (p.get("payment_details") or "").strip():
+        steps.append("ты даёшь реквизиты для оплаты")
+    else:
+        steps.append("по оплате свяжется менеджер")
+    names = [str(d.get("name")).strip() for d in (delivery or [])
+             if d.get("is_active", True) and (d.get("name") or "").strip()][:4]
+    steps.append("доставка: " + ", ".join(names) if names else "дальше — доставка")
+    return "; ".join(steps) + "."
 
 
 # ── Действия модели: заказ, промокод, оператор ──────────────────────────────
@@ -827,9 +860,27 @@ def _history_messages(dialog: dict | None) -> list[dict]:
     for turn in (h or [])[-_MAX_HISTORY:]:
         role = turn.get("role")
         content = turn.get("content")
+        if role == "assistant" and content:
+            content = strip_legacy_seal(content)
         if role in ("user", "assistant") and content:
             out.append({"role": role, "content": content})
     return out
+
+
+# Строка «✓ Цена сверена с прайсом магазина» раньше дописывалась под ответ
+# клиенту отдельным сообщением (services/sales_seal, удалён 23.12.2026): владелец
+# счёл её лишней и странной. Проверка цен (services/sales_guard) работает как
+# раньше, но клиенту о ней не пишем. Строку убираем и из старой истории диалога —
+# иначе модель видит её в своих прошлых ответах и пишет сама.
+LEGACY_SEAL = "✓ Цена сверена с прайсом магазина"
+
+
+def strip_legacy_seal(text: str) -> str:
+    """Убрать служебную строку о сверке цены из ответа. ЧИСТАЯ."""
+    if not text or LEGACY_SEAL not in text:
+        return text
+    lines = [ln for ln in text.split("\n") if ln.strip() != LEGACY_SEAL]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
 
 # ── Генерация ответа ──────────────────────────────────────────────────────────
@@ -1938,6 +1989,39 @@ async def _apply_model_order(pool, persona: dict, owner_id: int, bot_id: int,
         return order_id
 
 
+# Сообщения клиента за последнюю минуту: (бот, чат) → времена (time.monotonic).
+_client_msgs: dict[tuple[int, int], deque] = {}
+
+
+def flooding(bot_id: int, chat_id: int, per_min: int, now: float | None = None) -> bool:
+    """Клиент прислал больше per_min сообщений за минуту (это сообщение — сверх).
+    Считаются только сообщения клиента, не наши ответы."""
+    now = time.monotonic() if now is None else now
+    dq = _client_msgs.setdefault((int(bot_id), int(chat_id)), deque())
+    while dq and now - dq[0] > 60:
+        dq.popleft()
+    dq.append(now)
+    if len(_client_msgs) > 5000:
+        for k in [k for k, v in _client_msgs.items() if not v or now - v[-1] > 60]:
+            _client_msgs.pop(k, None)
+    return len(dq) > max(1, int(per_min))
+
+
+def asked_for_phone(dialog: dict | None) -> bool:
+    """Последняя реплика продавца просила телефон. ЧИСТАЯ."""
+    hist = (dialog or {}).get("history") or []
+    if isinstance(hist, str):
+        try:
+            hist = json.loads(hist or "[]")
+        except ValueError:
+            hist = []
+    for turn in reversed(hist if isinstance(hist, list) else []):
+        if isinstance(turn, dict) and turn.get("role") == "assistant":
+            low = str(turn.get("content") or "").lower()
+            return "телефон" in low or "номер" in low
+    return False
+
+
 async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
                           text: str, *, username: str = "", name: str = "",
                           persona: dict | None = None) -> dict | None:
@@ -1985,22 +2069,24 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
                 "order_id": None, "channels": [], "persona_id": pid,
                 "forward_to_staff": True}
 
-    # Антифлуд: не больше N ответов в минуту. Считаем сообщения за минуту, а не
-    # паузу между двумя соседними: люди пишут короткими репликами подряд, и
-    # вторая («сколько стоит?») терялась без ответа и без следа в истории.
-    if _clamp(persona.get("rate_limit_per_min"), 0, 10**6) > 0:
-        n = await pool.fetchval(
-            "UPDATE bot_sales_dialogs SET "
-            "rate_count = CASE WHEN rate_window_at > now() - INTERVAL '1 minute' "
-            "             THEN rate_count + 1 ELSE 1 END, "
-            "rate_window_at = CASE WHEN rate_window_at > now() - INTERVAL '1 minute' "
-            "                 THEN rate_window_at ELSE now() END "
-            "WHERE id=$1 RETURNING rate_count", dialog["id"])
-        if int(n or 0) > int(persona["rate_limit_per_min"]):
+    # Антифлуд: если клиент шлёт быстрее допустимого — не дёргаем модель на каждое
+    # сообщение (защита от спама/накрутки). Первый ход не троттлим.
+    try:
+        rlpm = int(persona.get("rate_limit_per_min") or 0)
+    except (TypeError, ValueError):
+        rlpm = 0
+    # Живая проверка 24.12.2026: раньше интервал считался от last_at диалога, а
+    # его ставит и НАШ ответ — клиент, ответивший сразу после продавца, попадал
+    # под лимит, и его сообщение молча пропадало. Теперь считаются только
+    # сообщения клиента за минуту, а придержанное ложится в историю.
+    if rlpm > 0 and flooding(bot_id, chat_id, rlpm):
+        try:
             await record_customer_message(pool, dialog["id"], text)
-            return {"reply": None, "silent": True, "throttled": True,
-                    "handoff": False, "operator": None, "order_id": None,
-                    "channels": [], "persona_id": pid}
+        except Exception:
+            log.warning("bsp handle_incoming: придержанное сообщение не записано")
+        return {"reply": None, "silent": True, "throttled": True,
+                "handoff": False, "operator": None, "order_id": None,
+                "channels": [], "persona_id": pid}
 
     # Подтверждение 18+: если требуется и клиент явно подтвердил возраст — запомним.
     if persona.get("require_age_confirm") and not dialog.get("age_confirmed") \
@@ -2048,6 +2134,12 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
                 "order_id": None, "channels": [], "persona_id": pid}
 
     actions = detect_actions(text, persona)
+    from services import sales_contact
+    if (not actions["phone"] and not actions["phone_bad"]
+            and sales_contact.looks_like_number(text) and asked_for_phone(dialog)):
+        # «911» в ответ на «уточните телефон»: короче семи цифр find_phone его
+        # не считает номером, и продавец замолкал. Переспрашиваем.
+        actions["phone_bad"] = True
 
     # «Отмените заказ» — отменяем сразу и без модели: раньше заказ оставался, а
     # продавец лишь обещал. Оплаченный отменяет человек — там возврат денег.
@@ -2187,6 +2279,10 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
     cheap = sales_cheap.answer_without_model(
         persona, text, faqs or [],
         prefix=dialog.get("greet_hint") or "", order_open=bool(order_id))
+    if actions.get("phone_bad") and persona.get("can_take_orders", True):
+        # Номер с ошибкой — вежливо переспросить, без модели: ей тут нечего
+        # добавить, а лишняя реплика только путает.
+        cheap = (sales_contact.BAD_PHONE_NOTE, "template")
     if cheap:
         dialog["_ai_meta"] = {"provider": cheap[1], "model": None, "guard": None,
                               "guard_detail": None, "latency_ms": 0}
@@ -2273,7 +2369,8 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
         order_note = fin.get("note") or ""
     if order_note and order_note not in reply:
         reply = f"{reply}\n\n{order_note}"
-    from services import sales_contact
+    # Служебную строку о сверке цены клиенту не шлём (strip_legacy_seal выше).
+    reply = strip_legacy_seal(reply)
     if (actions.get("phone_bad") and persona.get("can_take_orders", True)
             and sales_contact.BAD_PHONE_NOTE not in reply):
         reply = f"{reply}\n\n{sales_contact.BAD_PHONE_NOTE}"

@@ -305,7 +305,18 @@ async def can_act(pool, actor_id: int, bot_id: int) -> bool:
 
 
 async def return_to_bot(pool, actor_id: int, bot_id: int, chat_id: int) -> bool:
-    """Вернуть диалог продавцу. Владелец или его команда; True, если диалог был у человека."""
+    """Вернуть диалог продавцу. Владелец или его команда; True, если диалог был у человека.
+
+    Отрицательный bot_id — менеджер на аккаунте флота (account_sales.account_key):
+    вернуть может владелец аккаунта."""
+    if int(bot_id) < 0:
+        row = await pool.fetchrow(
+            "UPDATE bot_sales_dialogs d SET handed_off=FALSE, handed_off_at=NULL, "
+            "handoff_reminded_at=NULL, assigned_user_id=NULL, stage='consult' "
+            "FROM tg_accounts a WHERE a.id=$2 AND a.owner_id=$1 "
+            "AND d.bot_id=$3 AND d.customer_chat_id=$4 AND d.handed_off RETURNING d.id",
+            int(actor_id), abs(int(bot_id)), int(bot_id), int(chat_id))
+        return row is not None
     row = await pool.fetchrow(
         "UPDATE bot_sales_dialogs d SET handed_off=FALSE, handed_off_at=NULL, "
         "handoff_reminded_at=NULL, assigned_user_id=NULL, stage='consult' "

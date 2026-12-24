@@ -35,7 +35,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from bot.callbacks import LeadCb
 from bot.states import LeadMessageFSM
 from services import lead_desk as ld
-from bot.utils.op_helpers import cancel_kb
+from bot.utils.op_helpers import cancel_kb, when
 from bot.utils.picker_cap import cap_note_button as _cap_note
 from bot.utils.picker_cap import cap_slice as _cap
 from services.logger import log_exc_swallow
@@ -123,7 +123,7 @@ async def _lead_or_refuse(cb: CallbackQuery, pool, lead_id: int) -> dict | None:
 
 def _ts() -> str:
     from datetime import datetime, timezone
-    return datetime.now(timezone.utc).strftime("%d.%m %H:%M UTC")
+    return when(datetime.now(timezone.utc))
 
 
 # ── 📇 В CRM ───────────────────────────────────────────────────────────────
@@ -734,7 +734,7 @@ def _card_text(lead: dict, phone: str | None, actions: list[dict], stage: str | 
     lines = [f"📋 <b>{ld.recipient_label(lead)}</b>", ld.identity_block(ident, phone, phone_state), "",
              f"Откуда: {src}{(' — ' + where) if where else ''}",
              f"Событий: {int(lead.get('events') or 1)}, первое — "
-             f"{lead['first_seen_at']:%d.%m.%Y %H:%M} UTC",
+             f"{when(lead['first_seen_at'], '%d.%m.%Y %H:%M')}",
              f"Статус: {ld.STATUS_LABELS.get(lead.get('status') or 'new', lead.get('status'))}"]
     if lead.get("replies"):
         lines.append(f"Ответов менеджеру: {int(lead['replies'])}")
@@ -747,7 +747,7 @@ def _card_text(lead: dict, phone: str | None, actions: list[dict], stage: str | 
             via = ld.VIA_LABELS.get(a.get("via") or "", "")
             mark = "" if a.get("ok") else " — не удалось"
             detail = html.escape(a.get("detail") or "")
-            lines.append(f"{a['created_at']:%d.%m %H:%M} {label} {via}{mark}"
+            lines.append(f"{when(a['created_at'])} {label} {via}{mark}"
                          + (f" ({detail})" if detail and not a.get("ok") else ""))
     return "\n".join(lines)
 

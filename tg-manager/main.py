@@ -597,6 +597,9 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     dp.callback_query.outer_middleware(activity_log_middleware)
     dp.message.middleware(latency_middleware)
     dp.callback_query.middleware(latency_middleware)
+    from bot.middlewares.owner_zone import OwnerZoneMiddleware
+    dp.message.middleware(OwnerZoneMiddleware())
+    dp.callback_query.middleware(OwnerZoneMiddleware())
 
     dp.include_router(notify_channel_handler.router)
     # Быстрые действия по новому пользователю из уведомления. Рано: ввод текста

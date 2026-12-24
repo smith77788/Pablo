@@ -217,6 +217,8 @@ def test_минимум_доставка_и_оплаченный_заказ(monk
 
 @pg
 def test_лимит_сообщений_не_теряет_короткие_реплики(monkeypatch):
+    bsp._client_msgs.clear()
+
     async def body(pool, p, say, order):
         assert (await say("Привет"))["reply"]
         assert (await say("сколько стоит кола?"))["reply"], "вторая реплика подряд — не флуд"
