@@ -33,7 +33,7 @@ def setup_routes(app: web.Application, pool) -> None:
     def guarded(handler, *, body: bool = False):
         """Общая обёртка: владелец, тело, отказ с причиной, запрет кэширования."""
         @functools.wraps(handler)
-        async def wrapped(request: web.Request) -> web.Response:
+        async def _wrapped(request: web.Request) -> web.Response:
             uid = _get_uid(request)
             if not uid:
                 return _err("Unauthorized", 401)
@@ -53,7 +53,7 @@ def setup_routes(app: web.Application, pool) -> None:
             response.headers["Cache-Control"] = "private, no-store"
             return response
 
-        return wrapped
+        return _wrapped
 
     def target(request: web.Request) -> tuple[str, int]:
         origin = request.match_info["origin"]
