@@ -1369,15 +1369,9 @@ async def cb_dm_delete(
     pool: asyncpg.Pool,
     state: FSMContext,
 ) -> None:
-    await callback.answer("🗑️ Удалено")
-    try:
-        await pool.execute(
-            "DELETE FROM dm_campaigns WHERE id=$1 AND owner_id=$2",
-            callback_data.campaign_id,
-            callback.from_user.id,
-        )
-    except Exception as e:
-        log.warning("cb_dm_delete campaign: %s", e)
+    from services.dm_campaign_delete import answer_text
+    text = await answer_text(pool, callback.from_user.id, callback_data.campaign_id)
+    await callback.answer(text, show_alert=not text.startswith("🗑"))
     await cb_dm_menu(callback, pool, state)
 
 

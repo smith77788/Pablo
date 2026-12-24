@@ -49,6 +49,9 @@ _ОБЯЗАНЫ = {
     "services/mini_app_channels.py": [
         "channel_remove",             # уехал сюда вместе с блоком каналов
     ],
+    "services/dm_campaign_delete.py": [
+        "delete_campaign",            # удаление DM-кампании с журналом отправок
+    ],
     "services/proxy_hygiene.py": [
         "cleanup_dead_unassigned",    # массовое удаление прокси (бот и мини-апп)
     ],

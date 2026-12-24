@@ -485,9 +485,10 @@ def setup_routes(app: web.Application, pool) -> None:
         except (KeyError, ValueError):
             return _err("Неверный идентификатор кампании", 400)
         try:
-            await pool.execute(
-                "DELETE FROM dm_campaigns WHERE id=$1 AND owner_id=$2", campaign_id, uid
-            )
+            from services.dm_campaign_delete import MISSING_REFUSAL, delete_campaign
+            refusal = await delete_campaign(pool, uid, campaign_id)
+            if refusal:
+                return _err(refusal, 404 if refusal == MISSING_REFUSAL else 409)
             return _json_resp({"ok": True})
         except Exception:
             log.exception("dm_campaign_delete uid=%d cid=%d", uid, campaign_id)
