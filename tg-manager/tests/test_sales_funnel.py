@@ -39,3 +39,13 @@ def test_сбой_чтения_не_ломает_статистику():
             raise RuntimeError("db down")
 
     assert run(sf.funnel(P(), 1, 2)) == {"days": [], "people": [], "paid": 0}
+
+
+def test_карточка_товара_сохраняет_через_patch():
+    import pathlib
+    js = pathlib.Path(__file__).resolve().parent.parent.joinpath(
+        "mini_app", "screens", "sales_manager.js").read_text(encoding="utf-8")
+    assert "function spProduct(" in js and "onclick=\"spProduct(" in js
+    assert "'/api/miniapp/sales/product/' + prid, { method: 'PATCH'" in js
+    for key in ("related_skus", "stock_qty", "variants", "in_stock", "description"):
+        assert key + ":" in js.split("async function spSaveProduct")[1].split("async function spDelProduct")[0]
