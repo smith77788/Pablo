@@ -10,7 +10,7 @@ from typing import Any
 
 from services import community_builder as cb
 from services import community_templates as ct
-from services.op_status import is_in_flight
+from services.op_status import is_in_flight, sql_error_reason
 from services.spacelab import bridge, review
 from services.spacelab import model as md
 from services.spacelab.store import (
@@ -49,14 +49,14 @@ async def adopt(conn: Any, owner: int) -> None:
 async def _creating(conn: Any, owner: int, pid: int) -> dict[str, Any] | None:
     """Ход создания группы из этого проекта: последняя операция и её итог."""
     r = await conn.fetchrow(
-        """SELECT id, status, error_msg, result FROM operation_queue
+        f"""SELECT id, status, {sql_error_reason()} AS reason, result FROM operation_queue
            WHERE owner_id=$1 AND op_type='community_create_group' AND params->>'template_key'=$2
              AND created_at > now() - interval '7 days' ORDER BY id DESC LIMIT 1""", owner, template_key(pid))
     if not r:
         return None
     res = _js(r["result"]) if r["result"] else {}
     return {"op": r["id"], "active": is_in_flight(r["status"]), "status": r["status"],
-            "note": str((res or {}).get("summary") or r["error_msg"] or "")[:300]}
+            "note": str((res or {}).get("summary") or r["reason"] or "")[:300]}
 
 
 async def export(pool: Any, owner: int, pid: int) -> dict[str, Any]:

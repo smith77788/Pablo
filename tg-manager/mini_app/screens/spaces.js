@@ -289,7 +289,7 @@ function openSpaces(what, arg) {
     if (run && run.active) {
       const n = S.seq;
       S.poll = setTimeout(() => { if (n === S.seq && S.tab === 'ship' && $('s-space').classList.contains('show') && !$('spcSheet')) load(); }, 5000);
-      return block('Новая группа', `<div class="spc-card warn"><b>⏳ Группа создаётся</b>${hint('Обычно до пары минут. Экран обновится сам, проект свяжется с группой без ваших действий.')}</div>`);
+      return block('Новая группа', `<div class="spc-card warn"><b>⏳ Группа создаётся</b>${hint('Обычно до пары минут. Экран обновится сам, проект свяжется с группой без ваших действий.')}${run.note ? hint('Ждёт: ' + run.note) : ''}</div>`);
     }
     const last = run ? `<div class="spc-card ${run.status === 'done' ? 'good' : 'bad'}"><b>Прошлая попытка</b>${hint(run.note || 'Завершилась без пояснения')}</div>` : '';
     if (!S.cb) { loadPart('cb', api('/api/miniapp/cb/overview')); return block('Новая группа', last + spin); }
