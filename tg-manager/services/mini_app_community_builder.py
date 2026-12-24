@@ -31,6 +31,7 @@ def setup_routes(app: web.Application, pool) -> None:
     from services import community_ventures as cv
     from services import community_agents as cag
     from services import community_brain as brain
+    from services import community_relay as relay
     from services import community_brain_import as brain_import
     from services import community_graph as cg
     from services import community_opportunities as opp
@@ -188,6 +189,22 @@ def setup_routes(app: web.Application, pool) -> None:
         return _json_resp({"ok": True, "config": cfg,
                            "sections": len(cfg["sections"]),
                            "posts": sum(len(x.get("posts") or []) for x in cfg["sections"])})
+
+    async def cb_from_link(request: web.Request) -> web.Response:
+        """Канал или сайт владельца → шаблон с разделами и базой знаний."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        data = await _body(request)
+        try:
+            res = await cdz.from_link(pool, uid, str(data.get("link") or "")[:500],
+                                      lang=ci.norm_lang(data.get("lang"), ci.DEFAULT_LANG))
+        except ct.ConfigError as e:
+            return _err(str(e), 400)
+        except Exception:
+            log.exception("cb_from_link uid=%s", uid)
+            return _err(_INTERNAL_ERROR, 500)
+        return _json_resp({"ok": True, **res})
 
     async def cb_template_export(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -1060,7 +1077,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 """UPDATE cb_brain_imported SET processed_at=NULL WHERE processed_at='infinity'
                    AND source_id IN (SELECT id FROM cb_brain_sources WHERE community_id=$1)""", cid)
             await cag.configure(conn, cid, "knowledge_curator",
-                                {"enabled": True, "autonomy": "review", "every_hours": 1})
+                                {"enabled": True, "autonomy": "auto", "every_hours": 1})
             await conn.execute(
                 "UPDATE cb_agents SET last_run_at=NULL WHERE community_id=$1 AND agent_key='knowledge_curator'", cid)
         return _json_resp({"ok": True, "scheduled": True, "every_hours": 1, "max_threads": 30})
@@ -1097,6 +1114,28 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp(await brain.answer(pool, com, q[:500]))
         except Exception:
             log.exception("cb_brain_ask uid=%s", uid)
+            return _err(_INTERNAL_ERROR, 500)
+
+    async def cb_questions(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own_cb_community(request)
+        if bad:
+            return bad
+        com = await cb.get_community(pool, uid, cid)
+        return _json_resp(await relay.list_open(pool, cid, int(com["tg_chat_id"] or 0), limit=30))
+
+    async def cb_question_resolve(request: web.Request) -> web.Response:
+        uid, cid, bad = await _own_cb_community(request)
+        if bad:
+            return bad
+        b = await _body(request)
+        try:
+            return _json_resp(await relay.resolve_by_owner(
+                pool, cid, _int(request.match_info["qid"], 0), text=str(b.get("text") or "")[:4000],
+                answer_id=_int(b.get("answer_id"), 0) or None))
+        except ValueError as e:
+            return _err(str(e), 409)
+        except Exception:
+            log.exception("cb_question_resolve uid=%s", uid)
             return _err(_INTERNAL_ERROR, 500)
 
     async def cb_brain_sections(request: web.Request) -> web.Response:
@@ -1446,6 +1485,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_delete("/api/miniapp/cb/template/{key}", cb_template_delete)
     app.router.add_get("/api/miniapp/cb/template/{key}/export", cb_template_export)
     app.router.add_post("/api/miniapp/cb/design", cb_design)
+    app.router.add_post("/api/miniapp/cb/from_link", cb_from_link)
     app.router.add_post("/api/miniapp/cb/inspect", cb_inspect)
     app.router.add_post("/api/miniapp/cb/community", cb_create)
     app.router.add_post("/api/miniapp/cb/create_group", cb_create_group)
@@ -1503,6 +1543,8 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/cb/community/{cid}/brain/import/schedule", cb_brain_import_schedule)
     app.router.add_delete("/api/miniapp/cb/community/{cid}/brain/import/{sid}", cb_brain_import_delete)
     app.router.add_post("/api/miniapp/cb/community/{cid}/brain/ask", cb_brain_ask)
+    app.router.add_get("/api/miniapp/cb/community/{cid}/questions", cb_questions)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/questions/{qid}/resolve", cb_question_resolve)
     app.router.add_post("/api/miniapp/cb/community/{cid}/brain/sections", cb_brain_sections)
     app.router.add_get("/api/miniapp/cb/community/{cid}/agents", cb_agents)
     app.router.add_post("/api/miniapp/cb/community/{cid}/agent/{key}/config", cb_agent_config)
