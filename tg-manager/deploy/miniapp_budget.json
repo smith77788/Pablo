@@ -43,6 +43,8 @@
   "screens/cmdcenter.js": 4989,
   "screens/cohorts.js": 6316,
   "screens/community_builder.js": 40746,
+  "screens/community_from_link.js": 2131,
+  "screens/community_questions.js": 2217,
   "screens/contact_agent.js": 2764,
   "screens/contact_invite_link.js": 2116,
   "screens/crm_clients.js": 14868,
@@ -109,9 +111,10 @@
   "screens/resource_passport.js": 6367,
   "screens/retention.js": 3144,
   "screens/sales_autopilot.js": 5637,
-  "screens/sales_manager.js": 28700,
+  "screens/sales_manager.js": 28900,
   "screens/selfpromo.js": 6919,
   "screens/shield_check.js": 7192,
+  "screens/spaces.js": 15513,
   "screens/spintax.js": 3053,
   "screens/summary.js": 4355,
   "screens/tab_badges.js": 3125,
@@ -126,5 +129,5 @@
   "screens/widgets.js": 7779,
   "screens/workflow_map.js": 4567
  },
- "total": 1166301
+ "total": 1179000
 }

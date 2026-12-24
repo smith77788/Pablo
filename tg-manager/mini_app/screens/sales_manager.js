@@ -1179,10 +1179,23 @@ async function spStats(pid) {
       cell('Выручка', rev) +
       cell('Средний чек', avg) +
       cell('К оператору', s.handoffs || 0) +
-      '</div>';
+      '</div>' + _spFunnel(r.funnel || {});
   } catch (e) {
     if (out) out.innerHTML = '<div style="color:var(--red)">' + esc(errRu(e)) + '</div>';
   }
+}
+
+// Воронка по дням (только дни с движением) и по людям команды (services/sales_funnel).
+function _spFunnel(f) {
+  const days = (f.days || []).filter(d => d.dialogs || d.orders || d.paid);
+  const ppl = f.people || [];
+  if (!days.length && !ppl.length) return '';
+  const row = c => '<tr>' + c.map(x => '<td style="padding:2px 6px">' + esc(String(x)) + '</td>').join('') + '</tr>';
+  let h = '<div class="sec">За 14 дней: диалоги → заказы → оплаты</div><table style="font-size:var(--fs-xs)">' +
+    row(['День', 'Диалоги', 'Заказы', 'Оплаты']) + days.map(d => row([d.day, d.dialogs, d.orders, d.paid])).join('') + '</table>';
+  if (ppl.length) h += '<div class="sec">Кто вёл клиентов</div><table style="font-size:var(--fs-xs)">' +
+    row(['Человек', 'Диалоги', 'Заказы']) + ppl.map(p => row([p.name, p.dialogs, p.orders])).join('') + '</table>';
+  return h;
 }
 
 let _spChatHistory = [];
@@ -1383,6 +1396,8 @@ async function spOrders(pid, keep) {
           : '') + ((acts[o.status] || []).length ? '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
           acts[o.status].map(a => '<button class="ui-btn" onclick="spOrders(\'set:' + o.id + ':' + a[0] +
             '\')">' + a[1] + '</button>').join('') + '</div>' : '') +
+        // Счёт по заказу — как «📄 Счёт» под уведомлением в боте (services/crm_invoice).
+        '<button class="ui-btn" onclick="openTicketLink(\'/api/miniapp/sales/order/' + Number(o.id) + '/invoice.docx\')">📄 Счёт</button>' +
         '</div></div>';
     }).join('') + moreBtn(orders.length, SP_ORD_TOTAL, 'spOrdersMore()');
   } catch (e) {
@@ -1709,6 +1724,8 @@ async function spHome(arg) {
   if (arg && arg.indexOf('go:') === 0) {
     const to = arg.slice(3);
     if (to === 'inbox') return openInbox(true);
+    // Диалоги, переданные человеку: взять, вернуть боту, ответить — ES-модуль sales_desk.js.
+    if (to === 'desk') return import('/miniapp/sales_desk.js').then(m => m.openSalesDesk(), e => toast('⚠️ ' + errRu(e)));
     if (to === 'journal') return spAiJournal();
     if (to === 'knowledge') return spKb();
     if (to === 'team') return spTeam();
@@ -2018,7 +2035,8 @@ async function spTeam(act, arg) {
       manager: 'заказы и диалоги с клиентами', operator: 'только диалоги, которые взял сам' };
     let h = '<div style="color:var(--hint);font-size:var(--fs-sm);margin-bottom:10px">' +
       'Заявки и просьбы позвать человека получают сотрудники на смене. ' +
-      'Если на смене никого нет, заявки приходят вам. Смену сотрудник включает сам командой /team в боте Infragram.</div>';
+      'Если на смене никого нет, заявки приходят вам.</div>' +
+      '<button class="btn btn-s" style="width:100%;margin-bottom:10px" onclick="spHome(\'go:desk\')">🙋 Пульт: смена и диалоги</button>';
     h += (d.members || []).length ? d.members.map(m =>
       '<div class="row"><div class="row-body"><div class="row-name">' + esc(m.name || ('ID ' + m.user_id)) +
       '</div><div class="row-val">' + esc(m.role_label) + ' · ' + (m.on_shift ? '🟢 на смене' : '⚪ не на смене') +
