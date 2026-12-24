@@ -104,8 +104,8 @@ def _clean(pool, monkeypatch):
             row["id"]
             for row in await pool.fetch(
                 "SELECT id FROM operation_queue "
-                "WHERE owner_id=ANY($1::bigint[]) AND op_type='contacts_push'",
-                [OWNER, OTHER],
+                "WHERE owner_id=ANY($1::bigint[]) AND op_type = ANY($2::text[])",
+                [OWNER, OTHER], _FOLLOW_UP_OPS,
             )
         ]
 
@@ -120,9 +120,14 @@ def _clean(pool, monkeypatch):
         if new:
             _run(pool.execute(
                 "DELETE FROM operation_queue WHERE id=ANY($1::bigint[]) "
-                "AND owner_id=ANY($2::bigint[]) AND op_type='contacts_push'",
-                new, [OWNER, OTHER],
+                "AND owner_id=ANY($2::bigint[]) AND op_type = ANY($3::text[])",
+                new, [OWNER, OTHER], _FOLLOW_UP_OPS,
             ))
+
+
+# Что подключение аккаунта ставит в очередь само (services/account_connected):
+# синхронизация контактов и бот Infragram бизнес-ботом.
+_FOLLOW_UP_OPS = ["contacts_push", "business_bot_connect"]
 
 
 def _acc(pool, owner=OWNER, status="active", active=True, session="sess", phone=None):
