@@ -214,7 +214,7 @@ test('потерянный ответ на отправку: экран свер
   await screen(p, 's-directinvite').getByText('reader_one').click();
   const send = button(p, 's-directinvite-one', 'Отправить приглашение');
   await send.waitFor();
-  await p.evaluate(() => { diRun('send'); diRun('send'); });
+  await p.evaluate(() => { diDo('diRun', 'send'); diDo('diRun', 'send'); });
   await screen(p, 's-directinvite-one').getByText('Операция выполняется', {exact: false}).waitFor();
   assert.equal(await send.count(), 0);
   assert.equal(runs, 1);
@@ -237,7 +237,7 @@ test('сбой чтения: ошибка с повтором, прежние д
   await list.getByText('reader_one').click();
   await screen(p, 's-directinvite-one').getByText('Готово к отправке').waitFor();
   down = true;
-  await p.evaluate(() => diOneLoad());
+  await p.evaluate(() => diDo('diOneLoad'));
   await screen(p, 's-directinvite-one').getByText('Показаны прежние данные').waitFor();
   assert.equal(await screen(p, 's-directinvite-one').getByText('Готово к отправке').count(), 1);
 });

@@ -7,9 +7,24 @@
 //   • ответ на прошлый запрос не рисуется поверх нового (номер запроса);
 //   • если ответ на действие потерялся, экран не гадает, а перечитывает журнал;
 //   • пока открыта форма с набранным текстом, автообновление её не трогает.
+//
+// Весь экран — одна функция-модуль. Первое открытие мини-аппа платит за каждое
+// имя верхнего уровня (карта ленивых кусков), поэтому наверху только входы на
+// экран, а кнопки зовут одну дверь: diDo('имя', …).
 'use strict';
 
-let DI = {items: null, next: null, listSeq: 0, more: '', one: null, oneId: 0, oneSeq: 0, stale: '',
+let DI_KIT = null;
+function _diKit() {
+  DI_KIT = DI_KIT || _diModule();
+  return DI_KIT;
+}
+async function openDirectInvites() { return _diKit().diOpenList(); }
+async function openDirectInvite(id) { return _diKit().diOpenOne(id); }
+async function diNextPage() { return _diKit().diMore(); }
+function diDo(name, ...args) { return _diKit()[name](...args); }
+
+function _diModule() {
+const DI = {items: null, next: null, listSeq: 0, more: '', one: null, oneId: 0, oneSeq: 0, stale: '',
           poll: 0, pollStep: 0, busy: {}, repeat: null, channels: null, max: 20, form: null, formSeq: 0};
 
 const DI_TONE = {confirmed: 'good', already: 'good', present: 'good', refused: 'bad', conflict: 'bad',
@@ -21,6 +36,11 @@ const DI_URL = '/api/miniapp/direct_invites';
 function _diScreen(sid, title, tabs) {
   let el = document.getElementById(sid);
   if (el) return el;
+  if (!document.getElementById('diCss')) {
+    const css = document.createElement('link');
+    css.id = 'diCss'; css.rel = 'stylesheet'; css.href = 'direct_invite.css';
+    document.head.appendChild(css);
+  }
   el = document.createElement('div');
   el.className = 'screen';
   el.id = sid;
@@ -44,7 +64,7 @@ function _diWhen(sec) {
 // Сервер хранит @username без «@», а числовой id — как есть.
 function _diWho(person) { return (/^[a-z]/i.test(person) ? '@' : '') + person; }
 function _diBtn(label, fn, args, primary, busy) {
-  return `<button type="button" class="btn ${primary ? 'btn-p' : 'btn-s'} di-btn" onclick="${UI.call(fn, ...args)}"${busy ? ' disabled' : ''}>${esc(label)}</button>`;
+  return `<button type="button" class="btn ${primary ? 'btn-p' : 'btn-s'} di-btn" onclick="${UI.call('diDo', fn, ...args)}"${busy ? ' disabled' : ''}>${esc(label)}</button>`;
 }
 function _diBadge(x) {
   const tone = x.running ? 'run' : (DI_TONE[x.status] || 'none');
@@ -57,7 +77,7 @@ function _diError(text, fn, args) {
 }
 
 // ── Список ────────────────────────────────────────────────────────────────
-async function openDirectInvites() {
+async function diOpenList() {
   _diScreen('s-directinvite', '📨 Приглашения', true);
   push('s-directinvite');
   await diLoad();
@@ -113,11 +133,11 @@ function _diListRender() {
   }
   if (ready.length > 1) h += _diBtn('Отправить готовые: ' + ready.length, 'diSendReady', [], false, DI.busy.ready);
   h += '<ul class="di-list">' + items.map(x =>
-    `<li><button type="button" class="di-card" onclick="${UI.call('openDirectInvite', x.id)}">` +
+    `<li><button type="button" class="di-card" onclick="${UI.call('diDo', 'diOpenOne', x.id)}">` +
     `<span class="di-card-top"><b>${esc(_diWho(x.person))}</b>${_diBadge(x)}</span>` +
     `<span class="di-sub">${esc(x.channel.title)}</span>` +
     `<span class="di-why">${esc(x.why)}</span></button></li>`).join('') + '</ul>';
-  h += UI.more({shown: items.length, total: null, fn: 'diMore', maybeMore: !!DI.next});
+  h += UI.more({shown: items.length, total: null, fn: 'diNextPage', maybeMore: !!DI.next});
   _diPut('s-directinvite', h);
 }
 
@@ -129,7 +149,7 @@ async function diSendReady() {
   _diListRender();
   try {
     if (!await askConfirm('Отправить приглашения?\n' + names)) return;
-    await api(DI_URL + '/run', {method: 'POST', body: JSON.stringify({ids: ready.map(x => x.id), mode: 'send'})});
+    await api('/api/miniapp/direct_invites/run', {method: 'POST', body: JSON.stringify({ids: ready.map(x => x.id), mode: 'send'})});
     toast('🚀 Поставлено в очередь: ' + ready.length);
   } catch (e) {
     toast('⚠️ ' + errRu(e, 'Ответ не пришёл. Сверяю с журналом'));
@@ -140,7 +160,7 @@ async function diSendReady() {
 }
 
 // ── Карточка ──────────────────────────────────────────────────────────────
-async function openDirectInvite(id) {
+async function diOpenOne(id) {
   _diScreen('s-directinvite-one', 'Приглашение');
   if (DI.oneId !== id) { DI.one = null; DI.repeat = null; }
   DI.oneId = id;
@@ -221,7 +241,7 @@ function _diOneRender() {
   if (act('repeat') && DI.repeat !== null) {
     h += '<div class="di-form"><label for="diRepeatNote">Почему можно пригласить ещё раз</label>' +
       '<p class="di-sub" id="diRepeatHint">Прошлое приглашение могло сработать, а человек мог сам уйти. Повторяйте, только если он об этом просит.</p>' +
-      `<textarea id="diRepeatNote" class="inp" rows="3" maxlength="300" aria-describedby="diRepeatHint" oninput="DI.repeat=this.value">${esc(DI.repeat)}</textarea>` +
+      `<textarea id="diRepeatNote" class="inp" rows="3" maxlength="300" aria-describedby="diRepeatHint" oninput="diDo('diRepeatText',this.value)">${esc(DI.repeat)}</textarea>` +
       `<div class="di-actions">${_diBtn('Разрешить повтор', 'diRepeatSave', [], true, busy)}${_diBtn('Отмена', 'diRepeatClose', [], false, busy)}</div></div>`;
   }
   h += _diFacts(x);
@@ -243,7 +263,7 @@ async function _diAct(path, body, done) {
   _diOneRender();
   let ok = false;
   try {
-    const d = await api(DI_URL + path, {method: 'POST', body: JSON.stringify(body)});
+    const d = await api(path, {method: 'POST', body: JSON.stringify(body)});
     ok = true;
     if (d.invite && DI.oneId === id) { DI.oneSeq++; _diApply(d.invite); }
     toast(done);
@@ -266,21 +286,22 @@ async function diRun(mode) {
   if (!x || DI.busy[x.id]) return;
   if (mode === 'send' && !await askConfirm(`Пригласить ${_diWho(x.person)} в «${x.channel.title}» от имени «${x.account}»?`)) return;
   if (DI.oneId !== x.id) return;
-  await _diAct('/run', {ids: [x.id], mode}, mode === 'send' ? '🚀 Приглашение в очереди' : '🔎 Проверка в очереди');
+  await _diAct('/api/miniapp/direct_invites/run', {ids: [x.id], mode}, mode === 'send' ? '🚀 Приглашение в очереди' : '🔎 Проверка в очереди');
 }
 async function diWithdraw() {
   const x = DI.one;
   if (!x || DI.busy[x.id]) return;
   if (!await askConfirm('Отозвать приглашение? Если запрос в Telegram уже ушёл, вернуть его нельзя.')) return;
   if (DI.oneId !== x.id) return;
-  await _diAct('/' + x.id + '/withdraw', {}, '✅ Отзыв записан');
+  await _diAct(DI_URL + '/' + x.id + '/withdraw', {}, '✅ Отзыв записан');
 }
 function diRepeatOpen() { DI.repeat = ''; _diOneRender(); document.getElementById('diRepeatNote')?.focus(); }
+function diRepeatText(v) { DI.repeat = v; }
 function diRepeatClose() { DI.repeat = null; _diOneRender(); }
 async function diRepeatSave() {
   const note = (DI.repeat || '').trim();
   if (!note) { toast('❗ Напишите, почему можно пригласить ещё раз'); document.getElementById('diRepeatNote')?.focus(); return; }
-  await _diAct('/' + DI.oneId + '/repeat', {note}, '✅ Повтор разрешён. Теперь отправьте приглашение');
+  await _diAct(DI_URL + '/' + DI.oneId + '/repeat', {note}, '✅ Повтор разрешён. Теперь отправьте приглашение');
 }
 
 // ── Новое приглашение ─────────────────────────────────────────────────────
@@ -299,7 +320,7 @@ async function diChannels() {
   if (!DI.form) return;
   DI.form.channelsError = '';
   try {
-    const d = await api(DI_URL + '/channels');
+    const d = await api('/api/miniapp/direct_invites/channels');
     if (seq !== DI.formSeq) return;
     DI.channels = d.channels || [];
     DI.max = d.max_people || 20;
@@ -318,7 +339,7 @@ function _diChannelsHtml() {
   if (!DI.channels.length) return UI.empty('Нет чатов, к которым подключён ваш аккаунт. Добавьте канал или группу в разделе «Каналы».');
   const cur = DI.channels.find(c => c.id === f.channel);
   return '<label for="diChannel">Куда пригласить</label>' +
-    '<select id="diChannel" class="inp" onchange="diChannelSet(this.value)"><option value="0">Выберите чат</option>' +
+    `<select id="diChannel" class="inp" onchange="diDo('diChannelSet',this.value)"><option value="0">Выберите чат</option>` +
     DI.channels.map(c => `<option value="${Number(c.id)}"${c.id === f.channel ? ' selected' : ''}>${esc(c.title)}</option>`).join('') + '</select>' +
     `<p class="di-sub" id="diFrom">${cur ? 'Пригласит аккаунт «' + esc(cur.account) + '»' : ''}</p>`;
 }
@@ -357,16 +378,16 @@ function _diPersonHtml(p, i) {
   const bad = (r?.problems || []).some(x => x.level === 'error');
   let h = `<fieldset class="di-form"><legend>${n > 1 ? 'Человек ' + (i + 1) : 'Кого пригласить'}</legend>` +
     `<label for="diPerson${i}">@username или id</label>` +
-    `<input id="diPerson${i}" class="inp" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="64" value="${esc(p.person)}"${bad ? ` aria-invalid="true" aria-describedby="diProblem${i}"` : ''} oninput="diField(${i},'person',this.value)">` +
+    `<input id="diPerson${i}" class="inp" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="64" value="${esc(p.person)}"${bad ? ` aria-invalid="true" aria-describedby="diProblem${i}"` : ''} oninput="diDo('diField',${i},'person',this.value)">` +
     `<label for="diNote${i}">Почему человек ждёт приглашения</label>` +
-    `<textarea id="diNote${i}" class="inp" rows="2" maxlength="300" placeholder="Например: попросил добавить в переписке 20 декабря" oninput="diField(${i},'consent_note',this.value)">${esc(p.consent_note)}</textarea>`;
+    `<textarea id="diNote${i}" class="inp" rows="2" maxlength="300" placeholder="Например: попросил добавить в переписке 20 декабря" oninput="diDo('diField',${i},'consent_note',this.value)">${esc(p.consent_note)}</textarea>`;
   if (r) {
     h += `<div id="diProblem${i}">` + r.problems.map(x => `<p class="di-problem is-${x.level === 'error' ? 'bad' : 'warn'}"><b>${esc(x.text)}.</b> ${esc(x.fix)}</p>`).join('') +
       (r.ready ? `<p class="di-problem is-good">${r.consent?.from === 'base' ? 'Согласие есть в базе: ' + esc(r.consent.source) : 'Можно приглашать'}</p>` : '') +
-      (r.open_id ? _diBtn('Открыть прошлое приглашение', 'openDirectInvite', [Number(r.open_id)]) : '') + '</div>';
+      (r.open_id ? _diBtn('Открыть прошлое приглашение', 'diOpenOne', [Number(r.open_id)]) : '') + '</div>';
   }
   if (p.renewed || (r?.problems || []).some(x => x.code === 'prior_invite'))
-    h += `<label class="di-check"><input type="checkbox" ${p.renewed ? 'checked' : ''} onchange="diField(${i},'renewed',this.checked)"> Человек сам просит пригласить снова</label>`;
+    h += `<label class="chk-row di-check"><input type="checkbox" ${p.renewed ? 'checked' : ''} onchange="diDo('diField',${i},'renewed',this.checked)"> Человек сам просит пригласить снова</label>`;
   if (n > 1) h += _diBtn('Убрать', 'diDropPerson', [i]);
   return h + '</fieldset>';
 }
@@ -400,7 +421,7 @@ async function _diCompile(save) {
   DI.busy.form = true;
   _diFormRender();
   try {
-    const d = await api(DI_URL + '/compile', {method: 'POST', body: sent});
+    const d = await api('/api/miniapp/direct_invites/compile', {method: 'POST', body: sent});
     if (DI.form !== f || snapshot() !== sent) {
       if (!save) toast('❗ Форма изменилась, проверьте ещё раз');
       return save ? d.items : null;
@@ -437,7 +458,7 @@ async function diSave(send) {
   let note = '✅ Сохранено: ' + ids.length;
   if (send) {
     try {
-      await api(DI_URL + '/run', {method: 'POST', body: JSON.stringify({ids, mode: 'send'})});
+      await api('/api/miniapp/direct_invites/run', {method: 'POST', body: JSON.stringify({ids, mode: 'send'})});
       note = '🚀 Поставлено в очередь: ' + ids.length;
     } catch (e) {
       note = '⚠️ Приглашения сохранены, но запуск не подтверждён. ' + errRu(e, 'Проверьте список');
@@ -447,7 +468,10 @@ async function diSave(send) {
   DI.items = null;
   if (DI.form === null && _diShown('s-directinvite-new')) {
     back();
-    if (ids.length === 1) { diLoad(); return openDirectInvite(ids[0]); }
+    if (ids.length === 1) { diLoad(); return diOpenOne(ids[0]); }
   }
   await diLoad();
+}
+
+return {diOpenList, diLoad, diMore, diSendReady, diOpenOne, diOneLoad, diRun, diWithdraw, diRepeatOpen, diRepeatText, diRepeatClose, diRepeatSave, diNew, diChannels, diChannelSet, diTouched, diField, diAddPerson, diDropPerson, diCheck, diSave};
 }

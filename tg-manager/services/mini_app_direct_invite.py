@@ -77,7 +77,7 @@ def setup_routes(app: web.Application, pool) -> None:
     from services.mini_app_api import _err, _get_uid, _json_resp, log
 
     def guard(handler):
-        async def guarded(request: web.Request) -> web.Response:
+        async def _guarded(request: web.Request) -> web.Response:
             uid = _get_uid(request)
             if not uid:
                 return _err("Unauthorized", 401)
@@ -90,21 +90,21 @@ def setup_routes(app: web.Application, pool) -> None:
                         raise BadRequest("Не удалось разобрать запрос") from None
                     if not isinstance(body, dict):
                         raise BadRequest("Не удалось разобрать запрос")
-                return _json_resp(await handler(request, uid, body))
+                result = await handler(request, uid, body)
+                return result if isinstance(result, web.Response) else _json_resp(result)
             except store.NotFound as exc:
                 return _err(str(exc), 404)
             except store.Conflict as exc:
                 return _err(str(exc), 409)
             except LedgerLost:
+                log.warning("direct_invite %s uid=%d: запись в журнал не подтверждена", handler.__name__, uid)
                 return _err("Не удалось записать в журнал. Обновите экран и повторите", 503)
-            except PermissionError as exc:
-                return _err(str(exc) or "Требуется подписка", 403)
             except BadRequest as exc:
                 return _err(str(exc), 400)
             except Exception as exc:
                 log.exception("direct_invite %s uid=%d", handler.__name__, uid)
                 return owner_reason.response(exc)
-        return guarded
+        return _guarded
 
     async def one_view(uid: int, cid: int) -> dict:
         ledger = await store.one(pool, uid, cid)
@@ -152,11 +152,14 @@ def setup_routes(app: web.Application, pool) -> None:
         await store.ensure_shared_tables(pool)
         # Номер последней записи делает повторный запуск новой операцией, а
         # двойное нажатие — той же самой.
-        op_id = await operation_bus.submit(
-            pool, uid, "direct_invite",
-            {"contract_ids": sorted(wanted), "mode": mode, "after": {str(x.id): len(x.events) for x in ledgers}},
-            total_items=len(ledgers),
-            label=("Проверка приглашений: " if mode == "check" else "Прямые приглашения: ") + str(len(ledgers)))
+        try:
+            op_id = await operation_bus.submit(
+                pool, uid, "direct_invite",
+                {"contract_ids": sorted(wanted), "mode": mode, "after": {str(x.id): len(x.events) for x in ledgers}},
+                total_items=len(ledgers),
+                label=("Проверка приглашений: " if mode == "check" else "Прямые приглашения: ") + str(len(ledgers)))
+        except PermissionError as exc:
+            return _err(str(exc) or "Требуется подписка", 403)
         for x in ledgers:
             if not any(e.kind == "queued" and e.body["op_id"] == op_id for e in x.events):
                 await x.append("queued", now, {"op_id": op_id, "mode": mode})
