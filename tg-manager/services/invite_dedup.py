@@ -169,7 +169,9 @@ async def settle(pool, owner_id: int, keys: list[str], account_id, res: dict) ->
     """Учесть итог одного вызова двери: журнал приглашённых и суточная статистика."""
     if pool is None or not isinstance(res, dict):
         return
-    await remember(pool, owner_id, keys, res.get("invited_list"))
+    # Ответ потерян — человек мог быть добавлен и уже выйти: повтор втащил бы его снова.
+    await remember(pool, owner_id, keys,
+                   [*(res.get("invited_list") or []), *(res.get("unconfirmed") or [])])
     if account_id:
         from services.op_worker import bump_daily_stats
 

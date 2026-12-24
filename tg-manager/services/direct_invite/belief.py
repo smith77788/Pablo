@@ -38,6 +38,8 @@ SETTLE_S = 120
 LOG_KEEPS_S = 47 * 3600
 # Проверка «ещё не в чате» перед отправкой годится, пока она свежая.
 PREPROBE_FRESH_S = 120
+# Сколько секунд ответ «в чате / не в чате» избавляет от повторного вопроса.
+MEMBER_FRESH_S = 60
 
 # Ответ Telegram → какие судьбы он оставляет. lost ничего не вычёркивает.
 ANSWER_KEEPS = {
@@ -183,8 +185,10 @@ def fold(events: list[Event]) -> Belief:
 
 # ── что проверить дальше ────────────────────────────────────────────────────
 
-def _worlds(b: Belief) -> list[tuple[str, bool]]:
-    members = (True, False) if b.member is None else (b.member,)
+def _worlds(b: Belief, now: int) -> list[tuple[str, bool]]:
+    # Участие, в отличие от судьбы запроса, меняется: старый ответ его не решает.
+    known = b.member is not None and now - (b.member_at or 0) <= MEMBER_FRESH_S
+    members = (b.member,) if known else (True, False)
     return [(f, m) for f in sorted(b.fates) for m in members]
 
 
@@ -203,7 +207,7 @@ def next_question(b: Belief, now: int) -> str | None:
     """probe | log | None. Выбирается вопрос с наименьшим ожидаемым остатком миров."""
     if not b.sent or b.settled or not b.fates:
         return None
-    worlds = _worlds(b)
+    worlds = _worlds(b, now)
     best, best_left = None, float(len(worlds))
     for q in ("probe", "log"):       # при равной пользе — дешёвый первым
         if q == "log" and (b.server_at is None or now - (b.sent_at or 0) > LOG_KEEPS_S):

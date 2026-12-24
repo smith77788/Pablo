@@ -84,10 +84,9 @@ class PgLedger:
     async def _mark_for_other_doors(self, conn) -> None:
         """Одной транзакцией с «отправляю»: массовый инвайт и бот этого человека
         сюда уже не позовут, даже если процесс умрёт через миллисекунду."""
-        await conn.execute(
-            "INSERT INTO invite_target_log(owner_id, group_key, target, op_id) "
-            "SELECT $1, k, $3, $4 FROM unnest($2::text[]) AS k ON CONFLICT DO NOTHING",
-            self.owner_id, self._keys(), self.contract["person"], self.op_id)
+        from services.op_worker import _invite_log_insert   # у журнала один писатель
+        for key in self._keys():
+            await _invite_log_insert(conn, self.owner_id, key, self.op_id, {self.contract["person"]})
 
     async def release_other_doors(self) -> None:
         """Приглашение человека не коснулось — свою пометку снимаем."""

@@ -7637,8 +7637,9 @@ async def invite_users_to_channel(
     считал бы его спокойным). max_invites — сколько аккаунту ещё можно
     пригласить сегодня по умному суточному лимиту.
 
-    Возвращает {invited, invited_list, failed, untried, batches, error?,
-    limit_reached?}. `untried` — до кого не дошло: флуд, нет прав, исчерпан
+    Возвращает {invited, invited_list, failed, untried, unconfirmed, batches,
+    error?, limit_reached?}. `unconfirmed` — запрос ушёл, ответ потерян: человек
+    мог быть добавлен, поэтому второй раз его не зовут. `untried` — до кого не дошло: флуд, нет прав, исчерпан
     лимит. Их никто не отклонял, в ошибки они не входят — вызывающий отдаёт их
     другому аккаунту или следующему запуску (контракт тот же, что у движков
     services/mass_inviter_engine).
@@ -7662,6 +7663,7 @@ async def invite_users_to_channel(
     invited_list: list[str] = []
     failed: list[str] = []
     untried: list[str] = []
+    unconfirmed: list[str] = []
     batches_done = 0
     acc_id = (_acc or {}).get("id")
     cap = None if max_invites is None else max(0, int(max_invites))
@@ -7671,7 +7673,8 @@ async def invite_users_to_channel(
 
     def _result(**extra) -> dict:
         out = {"invited": invited, "invited_list": invited_list,
-               "failed": failed, "untried": untried, "batches": batches_done}
+               "failed": failed, "untried": untried, "unconfirmed": unconfirmed,
+               "batches": batches_done}
         out.update(extra)
         return out
 
@@ -7706,10 +7709,17 @@ async def invite_users_to_channel(
             flood_retried = False
             while True:
                 try:
+                    sent = False
                     user = await asyncio.wait_for(client.get_entity(uname), timeout=10.0)
-                    await client(InviteToChannelRequest(channel=channel_peer, users=[user]))
-                    invited += 1
-                    invited_list.append(uname)
+                    sent = True
+                    res = await client(InviteToChannelRequest(channel=channel_peer, users=[user]))
+                    if getattr(res, "missing_invitees", None):
+                        # Ответ без исключения ещё не успех: кого Telegram не
+                        # добавил (приватность, Premium), он называет в ответе.
+                        failed.append(f"{uname}: настройки конфиденциальности")
+                    else:
+                        invited += 1
+                        invited_list.append(uname)
                 except ChatAdminRequiredError:
                     _stop(pos)
                     return _result(error="Нет прав администратора. Назначьте аккаунт "
@@ -7751,6 +7761,13 @@ async def invite_users_to_channel(
                     failed.append(f"{uname}: слишком много каналов")
                 except asyncio.CancelledError:
                     raise
+                except OSError as e:
+                    # Связь, а не человек. Запрос ушёл, ответа нет — он мог быть
+                    # выполнен: ни «ошибка», ни «не пробовали» про него неправда.
+                    if sent:
+                        unconfirmed.append(uname)
+                    _stop(pos + 1 if sent else pos)
+                    return _result(error=f"Связь с Telegram оборвалась ({type(e).__name__})")
                 except Exception as e:
                     failed.append(f"{uname}: {str(e)[:60]}")
                     await asyncio.sleep(random.uniform(3, 8))

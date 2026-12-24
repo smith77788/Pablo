@@ -6652,6 +6652,7 @@ async def _cinv_bg_inner(
     )
 
     _untried = [0]
+    _unconfirmed: list[str] = []
 
     async def _invite_one(acc: dict, chunk: list) -> tuple[int, int]:
         if not chunk:
@@ -6680,6 +6681,7 @@ async def _cinv_bg_inner(
             # Недошедшие (пауза Telegram, нет прав) — не ошибки: их никто не
             # отклонял, следующий запуск позовёт их (приглашённых журнал отсеет).
             _untried[0] += len(res.get("untried") or [])
+            _unconfirmed.extend(res.get("unconfirmed") or [])
             if res.get("error"):
                 log.warning("cinv hard error acc=%s: %s", acc["id"], res["error"])
             log.info(
@@ -6712,6 +6714,9 @@ async def _cinv_bg_inner(
         + (f"\n⏸ Не дошла очередь: <b>{skipped_by_cap + _untried[0]}</b> — лимиты аккаунтов "
            "на сегодня или пауза Telegram. Запустите ещё раз позже: уже приглашённым "
            "повторно не придёт." if skipped_by_cap + _untried[0] else "")
+        + (f"\n❔ Ответ Telegram не получен: <b>{len(_unconfirmed)}</b>. Проверьте этих людей в "
+           f"канале, повторно их не зовём: {html.escape(', '.join(_unconfirmed[:10]))}"
+           if _unconfirmed else "")
         + _skip_note
         + (f"\n\n📊 <b>Разбивка:</b>\n{_breakdown}" if _breakdown else "")
     )
