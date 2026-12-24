@@ -48,6 +48,48 @@ def _cleaner_dry_summary(head: str, picked: list, note: str) -> str:
     return out
 
 
+def _dialog_target(d) -> str:
+    """Как чат или собеседник называется в журнале операции. ЧИСТАЯ.
+
+    @username, если он есть, иначе имя с id: одна цель — одна строка журнала,
+    и имя без id у двух одноимённых чатов слилось бы в одну цель.
+    """
+    ent = getattr(d, "entity", d)
+    uname = str(getattr(ent, "username", "") or "").strip().lstrip("@")
+    if uname:
+        return "@" + uname
+    did = getattr(d, "id", None) or getattr(ent, "id", None)
+    name = " ".join(str(
+        getattr(d, "name", "") or getattr(ent, "title", "")
+        or " ".join(x for x in (getattr(ent, "first_name", None),
+                                getattr(ent, "last_name", None)) if x)
+        or "").split())[:60]
+    if name and did is not None:
+        return f"{name} · {did}"
+    return name or (str(did) if did is not None else "без имени")
+
+
+def _cleanup_error_row(op_id: int, step: int, target: str, acc_id: int,
+                       what: str, exc: BaseException) -> tuple:
+    """Строка журнала об упавшей цели чистки: аккаунт и код итога. ЧИСТАЯ."""
+    from services import outcome_codes as _oc
+
+    err = " ".join(str(exc).split())[:150] or type(exc).__name__
+    return (int(op_id), int(step), str(target), f"{what}: {err}",
+            int(acc_id), _oc.classify_exception(exc))
+
+
+async def _journal_cleanup_error(pool, op_id: int, step: int, target: str,
+                                 acc_id: int, what: str, exc: BaseException) -> None:
+    """Упавшую цель — в журнал с аккаунтом; громко, как остальные отметки."""
+    await _w._journal_write(
+        pool,
+        "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id, outcome) "
+        "VALUES($1,$2,$3,'error',$4,$5,$6)",
+        *_cleanup_error_row(op_id, step, target, acc_id, what, exc),
+        log_ctx=f"[cleanup op={op_id}]", where="account_cleanup")
+
+
 async def _own_channel_ids(pool: asyncpg.Pool, owner_id: int, account_id: int) -> list:
     """Каналы и группы, которые этот аккаунт ведёт в системе (каталог)."""
     try:
@@ -97,15 +139,21 @@ async def _exec_leave_all_chats(
                     "summary": _w._cleaner_dry_summary("Вышел бы из чатов", chats, note)}
         total = len(chats)
         await pool.execute("UPDATE operation_queue SET total_items=$1 WHERE id=$2", total, op_id)
-        for d in chats:
+        # Журнал по каждому чату с аккаунтом: без него карточка операции
+        # показывала «по журналу 0» и пустые «Цели» и «Исполнители».
+        for step, d in enumerate(chats, 1):
             if await _w._is_cancelled(pool, op_id):
                 break
+            target = _dialog_target(d)
             try:
                 await asyncio.wait_for(client.delete_dialog(d.entity), timeout=30)
                 left += 1
+                await _w._journal_done(pool, op_id, step, target, "вышел", acc_id=account_id)
             except Exception as exc:
                 _w.log.debug("leave_all_chats: skip %s: %s", getattr(d.entity, "id", "?"), exc)
                 failed += 1
+                await _journal_cleanup_error(pool, op_id, step, target, account_id,
+                                             "не вышел", exc)
             await pool.execute("UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
             await _w.cancellable_pause(pool, op_id, 1.5, "leave_all_chats")
     finally:
@@ -152,15 +200,19 @@ async def _exec_read_all_dialogs(
         unread = [d for d in dialogs if getattr(d, "unread_count", 0)]
         total = len(unread)
         await pool.execute("UPDATE operation_queue SET total_items=$1 WHERE id=$2", total, op_id)
-        for d in unread:
+        for step, d in enumerate(unread, 1):
             if await _w._is_cancelled(pool, op_id):
                 break
+            target = _dialog_target(d)
             try:
                 await asyncio.wait_for(client.send_read_acknowledge(d.entity), timeout=30)
                 read += 1
+                await _w._journal_done(pool, op_id, step, target, "прочитан", acc_id=account_id)
             except Exception as exc:
                 _w.log.debug("read_all_dialogs: skip %s: %s", getattr(d, "id", "?"), exc)
                 failed += 1
+                await _journal_cleanup_error(pool, op_id, step, target, account_id,
+                                             "не прочитан", exc)
             await pool.execute("UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
             await asyncio.sleep(0.8)
     finally:
@@ -216,15 +268,19 @@ async def _exec_delete_private_dialogs(
                     "summary": _w._cleaner_dry_summary("Удалил бы личных диалогов", private, note)}
         total = len(private)
         await pool.execute("UPDATE operation_queue SET total_items=$1 WHERE id=$2", total, op_id)
-        for d in private:
+        for step, d in enumerate(private, 1):
             if await _w._is_cancelled(pool, op_id):
                 break
+            target = _dialog_target(d)
             try:
                 await asyncio.wait_for(client.delete_dialog(d.entity), timeout=30)
                 deleted += 1
+                await _w._journal_done(pool, op_id, step, target, "удалён", acc_id=account_id)
             except Exception as exc:
                 _w.log.debug("delete_private_dialogs: skip %s: %s", getattr(d, "id", "?"), exc)
                 failed += 1
+                await _journal_cleanup_error(pool, op_id, step, target, account_id,
+                                             "не удалён", exc)
             await pool.execute("UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
             await _w.cancellable_pause(pool, op_id, 1.0, "delete_private_dialogs")
     finally:
@@ -283,16 +339,30 @@ async def _exec_delete_contacts(
             try:
                 await asyncio.wait_for(client(DeleteContactsRequest(id=users)), timeout=60)
                 deleted = total
+                # Одна пачка — одна запись журнала на всех удалённых, с аккаунтом.
+                from services import outcome_codes as _oc
+                await _w._journal_writemany(
+                    pool,
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id, outcome) "
+                    "VALUES($1,$2,$3,'ok','удалён из контактов',$4,$5)",
+                    [(int(op_id), i, _dialog_target(u), account_id, _oc.OK)
+                     for i, u in enumerate(users, 1)],
+                    log_ctx=f"[delete_contacts op={op_id}]", where="account_cleanup")
             except Exception as exc:
                 _w.log.warning("delete_contacts bulk failed: %s — trying one by one", exc)
-                for u in users:
+                for step, u in enumerate(users, 1):
                     if await _w._is_cancelled(pool, op_id):
                         break
+                    target = _dialog_target(u)
                     try:
                         await asyncio.wait_for(client(DeleteContactsRequest(id=[u])), timeout=_w._OP_REQUEST_TIMEOUT)
                         deleted += 1
+                        await _w._journal_done(pool, op_id, step, target,
+                                               "удалён из контактов", acc_id=account_id)
                     except Exception as e:
                         _w.log_exc_swallow(_w.log, f"delete_contacts: single contact delete failed for user {getattr(u, 'id', '?')}: {e}")
+                        await _journal_cleanup_error(pool, op_id, step, target, account_id,
+                                                     "не удалён из контактов", e)
                     await pool.execute("UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
                     await _w.cancellable_pause(pool, op_id, 0.5, "delete_contacts")
         await pool.execute("UPDATE operation_queue SET done_items=$1 WHERE id=$2", deleted, op_id)
