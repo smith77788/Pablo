@@ -13,7 +13,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from bot.callbacks import ContentMeshCb, BmCb
 from bot.utils.picker_cap import cap_slice as _cap, cap_note_button as _cap_note
 from bot.states import ContentMeshFSM
-from bot.utils.op_helpers import safe_answer, terminal_kb
+from bot.utils.op_helpers import safe_answer, terminal_kb, when
 from services import account_status as _acc_status
 from bot.utils.op_helpers import cancel_kb
 
@@ -555,7 +555,7 @@ async def cb_mesh_logs(
             ts = r["sent_at"] or r["scheduled_at"]
             if ts and ts.tzinfo is None:
                 ts = ts.replace(tzinfo=timezone.utc)
-            t = ts.strftime("%d.%m %H:%M") if ts else "?"
+            t = when(ts) if ts else "?"
             ico = icons.get(r["status"], "?")
             tgt = html.escape(r["target_channel"])
             err = f" [{html.escape(r['error_msg'][:35])}]" if r["error_msg"] and r["status"] == "error" else ""

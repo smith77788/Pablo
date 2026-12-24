@@ -28,6 +28,7 @@ from bot.utils.op_helpers import safe_answer, terminal_kb
 
 from bot.utils.fmt import num_ru  # noqa: E402
 from bot.utils.op_helpers import cancel_kb
+from services.owner_time import when as _at
 
 router = Router()
 log = logging.getLogger(__name__)
@@ -998,7 +999,7 @@ async def cb_deal_view(
     if activities:
         lines.append("\n<b>Активность:</b>")
         for act in activities:
-            ts = act["created_at"].strftime("%d.%m %H:%M")
+            ts = _at(act["created_at"])
             lines.append(f"  [{ts}] {html.escape((act['note'] or '')[:80])}")
 
     await callback.message.edit_text(
@@ -1048,7 +1049,7 @@ async def cb_deal_move(
     if activities:
         lines.append("\n<b>Активность:</b>")
         for act in activities:
-            ts = act["created_at"].strftime("%d.%m %H:%M")
+            ts = _at(act["created_at"])
             lines.append(f"  [{ts}] {html.escape((act['note'] or '')[:80])}")
 
     await callback.message.edit_text(
