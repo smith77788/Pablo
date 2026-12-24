@@ -205,8 +205,11 @@ def test_each_dead_proxy_gets_its_own_notification_slot(monkeypatch):
 
     keys = []
 
-    async def _spy(pool_, bot_, uid, pref, text, reply_markup=None, *, dedup_key=None):
+    async def _spy(pool_, bot_, uid, pref, text, reply_markup=None, *, dedup_key=None,
+                   topic=None):
         keys.append(dedup_key)
+        # Мёртвый прокси — сбой: тема «Сбои и защита», хотя тумблер — «Операции».
+        assert pref == "op_complete" and topic == "alerts"
 
     monkeypatch.setattr(_db, "notify_if_enabled", _spy)
 

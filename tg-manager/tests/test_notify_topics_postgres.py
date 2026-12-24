@@ -62,6 +62,7 @@ async def test_topics_project_and_outbox_on_a_real_database():
             await T.send(pool, bot, OWNER, "leads", "лид 2")
             await T.send(pool, bot, OWNER, "op_complete", "итог", link={"fn": "openOpDetail", "arg": op_id})
             assert bot.created == ["💰 Торговля и лиды", "🗂 Магазин обуви"]
+            bot.sent = [m for m in bot.sent if not m[1].startswith("📌")]  # подсказки новых тем
             assert bot.sent[0][2] == bot.sent[1][2] != bot.sent[2][2]
             rows = await pool.fetch(
                 "SELECT topic_key FROM notification_topic_threads WHERE owner_id=$1 ORDER BY topic_key", OWNER)
@@ -75,6 +76,21 @@ async def test_topics_project_and_outbox_on_a_real_database():
             assert await notify_outbox.deliver_once(pool, bot) >= 1
             assert bot.sent[-1][2] == bot.sent[2][2]
             assert "Сбои и защита" in bot.sent[-1][1]
+
+            # Виды по выбору владельца: снятый вид идёт в личку без темы.
+            await pool.execute("UPDATE notification_topic_settings SET categories=ARRAY['sales'] "
+                               "WHERE owner_id=$1", OWNER)
+            T.invalidate(OWNER)
+            assert (await T.load_settings(pool, OWNER))["categories"] == frozenset({"sales"})
+            await T.send(pool, bot, OWNER, "reports", "сводка")
+            assert bot.sent[-1][2] is None
+            # Явный вид переживает очередь доставки.
+            assert await notify_outbox.enqueue(pool, OWNER, "op_complete", "прокси умер",
+                                               error="Bad Gateway", topic="sales")
+            row = await pool.fetchrow("SELECT topic FROM notification_outbox WHERE user_id=$1", OWNER)
+            assert row["topic"] == "sales"
+            # Сброс забывает темы чата.
+            assert await T.forget_threads(pool, OWNER, OWNER) == 2
         finally:
             await cleanup()
             T.invalidate()

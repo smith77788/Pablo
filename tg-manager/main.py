@@ -599,6 +599,10 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     dp.callback_query.middleware(latency_middleware)
 
     dp.include_router(notify_channel_handler.router)
+    # Темы уведомлений: /topics и ссылка «добавить бота» в группу. Рано: /start
+    # с параметром topics в группе должен дойти сюда раньше общего /start.
+    from bot.handlers import notify_topics_setup as notify_topics_handler
+    dp.include_router(notify_topics_handler.router)
     # Быстрые действия по новому пользователю из уведомления. Рано: ввод текста
     # сообщения держит состояние FSM, и общий текстовый обработчик ниже не
     # должен перехватить его раньше.
