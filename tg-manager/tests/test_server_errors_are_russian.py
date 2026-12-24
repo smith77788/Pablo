@@ -46,10 +46,19 @@ def _err_calls(tree: ast.AST):
             yield node
 
 
+def _reason_calls(tree: ast.AST):
+    """Отказы через `owner_reason.response(exc, fallback=…)` — туда переехали ветки исключений."""
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "response" and isinstance(node.func.value, ast.Name)
+                and node.func.value.id.endswith("owner_reason")):
+            yield node
+
+
 def test_the_probe_sees_the_refusals():
     """Страховка измерителя: не найдя вызовов, тест молча «проходит» всегда."""
-    total = sum(len(list(_err_calls(ast.parse(p.read_text("utf-8")))))
-                for p in _modules())
+    trees = [ast.parse(p.read_text("utf-8")) for p in _modules()]
+    total = sum(len(list(_err_calls(t))) + len(list(_reason_calls(t))) for t in trees)
     assert total > 300, (
         f"найдено всего {total} отказов 5xx — проверка измеряет не то")
 
@@ -72,6 +81,18 @@ def test_every_server_refusal_speaks_russian():
     assert not bad, (
         "отказ сервера уходит человеку не русской фразой, а вычисленным "
         "текстом (чаще всего — текстом исключения):\n" + "\n".join(bad[:20]))
+
+
+def test_every_fallback_phrase_speaks_russian():
+    bad = []
+    for p in _modules():
+        for node in _reason_calls(ast.parse(p.read_text("utf-8"))):
+            for kw in node.keywords:
+                if (kw.arg == "fallback" and isinstance(kw.value, ast.Constant)
+                        and isinstance(kw.value.value, str) and kw.value.value
+                        and not CYRILLIC.search(kw.value.value)):
+                    bad.append(f"{p.name}:{node.lineno} {kw.value.value}")
+    assert not bad, bad
 
 
 def test_the_shared_phrase_is_russian_and_says_what_to_do():
