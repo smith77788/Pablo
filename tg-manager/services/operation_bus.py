@@ -517,6 +517,15 @@ OP_REGISTRY: dict[str, dict] = {
         "max_retries": 2,
         "icon": "🌍",
     },
+    # Проект Гео-сети (services/geo_os/sync.py): правки созданных каналов и
+    # групп и проверка в Telegram. Повтор безопасен: меняется только то, что
+    # ещё отличается от подтверждённого.
+    "geo_sync": {
+        "description": "Проект сети: правки и проверка",
+        "min_plan": "pro",
+        "max_retries": 2,
+        "icon": "🧭",
+    },
     "gp_bulk_apply": {
         "description": "Проект — пакетное применение оформления",
         "min_plan": "pro",
