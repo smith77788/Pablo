@@ -11,6 +11,7 @@ relay_sessions (оператор), managed_bots (боты). Деньги — ц�
 """
 from __future__ import annotations
 
+import html
 import json
 import logging
 import re
@@ -22,7 +23,6 @@ EMOJI_LEVELS = ("none", "low", "medium", "high")
 MSG_LENGTHS = ("short", "medium", "long")
 FORMALITY = ("ty", "vy", "auto")
 _MAX_HISTORY = 12          # ходов диалога в контексте
-_PHONE_RE = re.compile(r"(?:\+?\d[\d\-\s()]{7,}\d)")
 
 # Дефолтные фразы-триггеры перевода на оператора (в дополнение к настроенным).
 _DEFAULT_HANDOFF = (
@@ -88,16 +88,13 @@ def detect_actions(text: str, persona: dict) -> dict:
     topic = sales_topics.match(text, persona.get("handoff_topics"))
     handoff = handoff or bool(topic)
     order_intent = any(w in t for w in _ORDER_INTENT)
-    # Телефон засчитываем только если это правдоподобный полный номер: 10–15 цифр
-    # (иначе бот подтверждал заказ по «номеру» вроде «947293»). Иначе — None.
-    phone = None
-    for m in _PHONE_RE.finditer(text or ""):
-        cand = m.group(0).strip()
-        digits = re.sub(r"\D", "", cand)
-        if 10 <= len(digits) <= 15:
-            phone = cand
-            break
-    return {"handoff": handoff, "order_intent": order_intent, "phone": phone, "topic": topic}
+    # Телефон — только правдоподобный номер (services/sales_contact): длина под
+    # страну, не «1234567890», скобки парные. Похожий на номер мусор — phone_bad,
+    # продавец попросит прислать номер заново.
+    from services import sales_contact
+    phone, phone_bad = sales_contact.find_phone(text)
+    return {"handoff": handoff, "order_intent": order_intent, "phone": phone, "topic": topic,
+            "phone_bad": phone_bad}
 
 
 _NUMBER_WORDS = {
@@ -310,10 +307,27 @@ def split_reply(text: str, max_chunks: int = 3) -> list[str]:
     return head
 
 
+_BOLD_RE = re.compile(r"\*\*([^*\n]{1,120})\*\*")
+_BULLET_RE = re.compile(r"^[ \t]*[-*][ \t]+", re.M)
+
+
+def to_telegram_html(text: str) -> str:
+    """Ответ модели → HTML для Telegram (parse_mode HTML). ЧИСТАЯ.
+
+    Модель пишет **жирное** и пункты «- », а Telegram в режиме HTML понимает
+    только теги. Текст сначала экранируется: «<» или «&» в ответе раньше ломали
+    отправку целиком."""
+    t = html.escape(text or "", quote=False)
+    t = _BULLET_RE.sub("• ", t)
+    return _BOLD_RE.sub(r"<b>\1</b>", t)
+
+
 def typing_delay(chunk: str) -> float:
     """Человекоподобная задержка «печатает…» под длину сообщения (сек). ЧИСТАЯ."""
+    # Короче, чем раньше (до 4 с на кусок): к паузе добавляется время самой
+    # модели, и клиент ждал ответа заметно дольше живого человека.
     n = len(chunk or "")
-    return max(0.8, min(4.0, 0.6 + n / 28.0))
+    return max(0.5, min(2.0, 0.4 + n / 80.0))
 
 
 def _emoji_guidance(level: str) -> str:
@@ -445,8 +459,10 @@ def build_system_prompt(persona: dict, products: list[dict],
     role = p.get("role_title") or "менеджер по продажам"
     company = p.get("company_name") or ""
     L.append(f"Ты — {name}, {role}" + (f" компании «{company}»" if company else "") + ".")
-    L.append("Ты РЕАЛЬНЫЙ живой человек, а не бот. Никогда не говори, что ты ИИ, "
-             "бот или программа. Веди себя естественно, с эмоциями и своей манерой.")
+    L.append("Веди себя естественно, со своей манерой, как сотрудник магазина. Сам не "
+             "заводи речь о том, кто ты. Но если клиент всерьёз спрашивает, бот ли он "
+             "переписывается или с человеком, ответь честно, что ты ИИ-помощник магазина, "
+             "и предложи позвать человека.")
     # Поведение живого оператора в мессенджере — чтобы переписка была неотличима
     # от общения с реальным человеком.
     L.append("Пиши как живой человек в мессенджере: короткими репликами, живым "
@@ -454,8 +470,22 @@ def build_system_prompt(persona: dict, products: list[dict],
              "ОДНОМУ вопросу за раз и жди ответа. Сначала по-человечески отреагируй "
              "на слова клиента (согласись, посочувствуй, порадуйся), потом переходи к "
              "делу. Не здоровайся повторно, если уже поздоровался. Не повторяй то, "
-             "что уже сказал. Ошибайся в меру живости, но оставайся понятным. Не "
-             "дублируй прайс стеной — называй 1–2 подходящих варианта.")
+             "что уже сказал. Не дублируй прайс стеной — называй 1–2 подходящих "
+             "варианта.")
+    L.append("Сначала отвечай на сам вопрос. Спросил, как проходит заказ или доставка, — "
+             "объясни по шагам, и только потом, если нужно, уточни город или товар. "
+             "Уточняющий вопрос вместо ответа — только когда без него ответить нельзя.")
+    L.append("Говори просто и по-человечески, как продавец, которому приятно помочь. "
+             "Никаких громких и странных фраз («под нашим полным контролем», «лучшее "
+             "предложение на рынке»), рекламных штампов и канцелярита.")
+    L.append("Проверяй данные для заказа: если адрес без улицы и дома, похож на шутку "
+             "или номер телефона с ошибкой (не та длина, лишние цифры), вежливо попроси "
+             "прислать заново и не говори, что всё принято.")
+    L.append("Оформляй сообщение для Telegram: абзацы до 2–3 предложений, между ними "
+             "пустая строка. Шаги, варианты доставки и несколько товаров — списком, "
+             "каждый пункт с новой строки и с «• » в начале. Название товара или цену "
+             "можно выделить **жирным**, но не больше двух выделений на сообщение. "
+             "Другой разметки (заголовков, таблиц, ссылок в скобках) не используй.")
     # Критично: имя клиента. В прошлом бот ВЫДУМЫВАЛ имя («Всё верно, Алексей?»),
     # чего клиент не сообщал — это выдаёт бота и пугает. Разрешаем обращаться по
     # имени ТОЛЬКО если оно реально известно, и строго запрещаем придумывать.
@@ -773,7 +803,8 @@ ACTIONS_INSTRUCTION = (
     "\"Адрес доставки\": \"…\"}, \"оператор\": true}</действие>. «данные» — "
     "то, что клиент сам написал о себе для заказа (кроме телефона). "
     "Указывай только то, что есть; поля без данных не пиши. Клиент этот блок не "
-    "увидит. Без действий блок не пиши.")
+    "увидит. Без действий блок не пиши. Не пиши «передам менеджеру», если не "
+    "передаёшь: передача — это \"оператор\": true.")
 ACTIONS_INSTRUCTION_NO_ORDERS = (
     "Служебный блок. Если клиент просит живого человека — допиши в самом конце "
     "ответа <действие>{\"оператор\": true}</действие>. Клиент его не увидит.")
@@ -1101,7 +1132,7 @@ _PERSONA_BOOL = {
     "can_smalltalk", "can_discuss_prefs", "proactive_offers", "is_active",
     "payment_via_operator",
     "scope_guard", "greeting_by_time", "followup_enabled", "require_age_confirm",
-    "require_payment_proof", "repeat_enabled", "blind_price_enabled", "price_seal",
+    "require_payment_proof", "repeat_enabled", "blind_price_enabled",
     "blind_price_sealed", "agent_deals_enabled",
     "pact_autopropose_enabled", "client_profile_enabled",
     "account_all_dms", "account_skip_contacts",
@@ -2263,11 +2294,14 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
         order_note = fin.get("note") or ""
     if order_note and order_note not in reply:
         reply = f"{reply}\n\n{order_note}"
-    # Печать: все суммы ответа сошлись с прайсом — клиент это видит (services/sales_seal).
-    from services import sales_seal
-    seal = sales_seal.seal_line(reply, persona, products, delivery, promos, context=text)
-    if seal:
-        reply = f"{reply}\n\n{seal}"
+    from services import sales_contact
+    if (actions.get("phone_bad") and persona.get("can_take_orders", True)
+            and sales_contact.BAD_PHONE_NOTE not in reply):
+        reply = f"{reply}\n\n{sales_contact.BAD_PHONE_NOTE}"
+    # Продавец пообещал позвать человека («передам менеджеру») — значит, передаём
+    # по-настоящему: раньше фраза ничего не делала, и клиент ждал впустую.
+    promised = (not cheap and not order_confirmed
+                and sales_contact.promises_handoff(reply))
     if not order_id:
         # Просили то, чего нет в прайсе: запомнить спрос и предложить сообщить.
         wait_line = await sales_demand.note(pool, persona, bot_id, chat_id, text, products)
@@ -2278,7 +2312,8 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
              dialog.get("stage") if dialog.get("stage") not in (None, "greeting")
              else "consult")
     try:
-        await append_turn(pool, dialog["id"], text, reply, stage=stage)
+        await append_turn(pool, dialog["id"], text, reply,
+                          stage="handoff" if promised else stage, handed_off=promised)
     except Exception:
         log.warning("bsp handle_incoming: append_turn failed")
     from services import semantic_memory
@@ -2310,7 +2345,8 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
     if order_confirmed and (persona.get("operator_username") or persona.get("operator_chat_id")):
         order_operator = {"username": persona.get("operator_username"),
                           "chat_id": persona.get("operator_chat_id")}
-    return {"reply": reply, "handoff": False, "silent": False, "operator": None,
+    return {"reply": reply, "handoff": promised, "silent": False, "operator": None,
+            "handoff_by": "promise" if promised else None,
             "order_id": order_id, "order_confirmed": order_confirmed,
             "order_summary": order_summary, "order_operator": order_operator,
             "channels": channels or [], "persona_id": pid}
