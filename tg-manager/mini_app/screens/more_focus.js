@@ -10,9 +10,22 @@ function allSectionsShown() {
   try { return localStorage.getItem('ig_all_sections') === '1'; } catch (_) { return false; }
 }
 
+// Контейнер сценариев и кнопка «Все разделы» ставятся сюда, а не в
+// index.html: монолит только худеет (tests/test_miniapp_layer_budget.py).
+function _mountMoreFocus(more) {
+  if (document.getElementById('moreFocus')) return;
+  const after = document.getElementById('moreNoResult');
+  if (!after) return;
+  after.insertAdjacentHTML('afterend',
+    '<div id="moreFocus" class="ui-scn-list"></div>'
+    + '<div id="moreAllToggle" class="ui-scn-all" role="button" tabindex="0" onclick="toggleAllSections()">'
+    + '<span id="moreAllLbl">Все разделы</span><span id="moreAllCnt" class="ui-scn-cnt"></span></div>');
+}
+
 function applyFocusState() {
   const more = document.getElementById('s-more');
   if (!more) return;
+  _mountMoreFocus(more);
   const on = allSectionsShown();
   more.classList.toggle('focus', !on);
   const lbl = document.getElementById('moreAllLbl');
@@ -55,4 +68,40 @@ function setAllSections(on) {
 
 function toggleAllSections() {
   setAllSections(!allSectionsShown());
+}
+
+// Перенесены из index.html вместе с крючками сценариев (монолит только худеет).
+function buildMoreCategories() {
+  buildMoreFocus();
+  const more = document.getElementById('s-more');
+  const bar = document.getElementById('moreCatBar');
+  if (!more || !bar || bar.dataset.built) return;
+  const secs = Array.from(more.querySelectorAll('.sec'));
+  let html = '<span class="chip on" onclick="moreCategory(\'all\',this)">📂 Все</span>';
+  const labOn = labEnabled();
+  secs.forEach((s,i)=>{
+    s.dataset.catIdx = String(i);
+    // Выключенная Лаборатория не получает и чипа: иначе чип вёл бы в пустоту.
+    if (s.dataset.section === 'lab' && !labOn) return;
+    html += `<span class="chip" data-section="${esc(s.dataset.section||'')}" onclick="moreCategory('${i}',this)">${esc(s.textContent)}</span>`;
+  });
+  bar.innerHTML = html;
+  bar.dataset.built = '1';
+  modernizeIcons(more);
+}
+// Открыть раздел по ключу карты (services/task_sections.py): из плиток главной,
+// из бокового меню и из диплинка бота #section:<key>.
+function openSection(key) {
+  goTab('more');
+  buildMoreCategories();
+  const more = document.getElementById('s-more');
+  const sec = more && more.querySelector('.sec[data-section="' + key + '"]');
+  if (!sec) { toast('⚠️ Нет такого раздела'); return false; }
+  if (key === 'lab' && !labEnabled()) setLab(true);
+  // Раздел открыт по ключу (плитка главной, меню, диплинк) — каталог должен
+  // быть виден, иначе переход привёл бы к пяти сценариям вместо раздела.
+  if (!allSectionsShown()) setAllSections(true);
+  const chip = document.querySelector('#moreCatBar .chip[data-section="' + key + '"]');
+  moreCategory(sec.dataset.catIdx, chip);
+  return true;
 }

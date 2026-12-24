@@ -14,6 +14,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 APP = ROOT / "mini_app"
 HTML = (APP / "index.html").read_text(encoding="utf-8")
 FOCUS = (APP / "screens" / "more_focus.js").read_text(encoding="utf-8")
+KIT = (APP / "ui_kit.css").read_text(encoding="utf-8")
 ALL_JS = HTML + "".join(p.read_text(encoding="utf-8") for p in (APP / "screens").glob("*.js"))
 
 
@@ -41,13 +42,13 @@ def test_screen_module_is_loaded():
 def test_catalog_is_folded_but_not_lost():
     # Свёртка: каталог прячется классом focus, кроме времени поиска.
     assert re.search(r"#s-more\.focus:not\(\.lab-search\) :is\(#moreCatBar,\.sec,\.sec-desc,"
-                     r"\.mgmt-grid,\.lab-toggle\)\{display:none!important\}", HTML)
-    assert 'id="moreFocus"' in HTML and 'onclick="toggleAllSections()"' in HTML
+                     r"\.mgmt-grid,\.lab-toggle\)\{display:none!important\}", KIT)
+    assert 'id="moreFocus"' in FOCUS and 'onclick="toggleAllSections()"' in FOCUS
     # Класс ставится при каждом открытии вкладки (buildMoreCategories).
-    i = HTML.index("function buildMoreCategories()")
-    assert "buildMoreFocus();" in HTML[i:i + 120]
+    i = FOCUS.index("function buildMoreCategories()")
+    assert "buildMoreFocus();" in FOCUS[i:i + 120]
     # Переход в раздел по ключу (плитка главной, меню, диплинк) раскрывает каталог.
-    i = HTML.index("function openSection(key)")
-    assert "setAllSections(true)" in HTML[i:i + 900]
+    i = FOCUS.index("function openSection(key)")
+    assert "setAllSections(true)" in FOCUS[i:i + 900]
     # Пять сценариев — не плитки каталога: у карт разделов и меню своих дублей нет.
     assert "class=\"mgmt-tile" not in FOCUS and "ui-scn" in FOCUS

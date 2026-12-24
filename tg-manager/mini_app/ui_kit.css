@@ -312,6 +312,13 @@
 .tap-label,label.field-note.chk-row{display:flex;align-items:center;gap:8px;cursor:pointer}
 
 /* ── Главные сценарии (экран «Разделы», #moreFocus, screens/more_focus.js) ── */
+/* Пять главных сценариев (экран «Разделы», screens/more_focus.js). Каталог
+   свёрнут, пока его не раскроют кнопкой «Все разделы» или не начнут искать
+   (класс lab-search): функции не удалены, у каждой остаётся дверь, а боковое
+   меню и поиск видят все плитки. Выбор помнит браузер зрителя
+   (localStorage['ig_all_sections']). */
+#s-more.focus:not(.lab-search) :is(#moreCatBar,.sec,.sec-desc,.mgmt-grid,.lab-toggle){display:none!important}
+#s-more.lab-search #moreFocus,#s-more.lab-search #moreAllToggle{display:none}
 .ui-scn-list{display:flex;flex-direction:column;gap:var(--ui-s2);padding:var(--ui-s2) var(--ui-s4) 0}
 .ui-sec-title{font-size:var(--ui-fs-sm);font-weight:var(--ui-fw-b);color:var(--ui-muted);margin:var(--ui-s1) 0 0}
 .ui-scn{display:flex;align-items:center;gap:var(--ui-s3);min-height:60px;padding:var(--ui-s3) var(--ui-s4);border-radius:var(--ui-r);background:var(--ui-surface);border:1px solid var(--ui-line);cursor:pointer;-webkit-tap-highlight-color:transparent}
