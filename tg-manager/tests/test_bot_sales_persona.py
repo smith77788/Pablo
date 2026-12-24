@@ -714,10 +714,14 @@ def test_stats_and_sandbox_postgres():
             assert stats["revenue_cents"] == 2000
             assert stats["conversion_pct"] == 100.0
             assert stats["avg_order_cents"] == 2000
+            # Валюта заказа — валюта персоны, а она заводится в ОСНОВНОЙ валюте
+            # владельца (owner_currency.DEFAULT_MAIN), а не в USD: жёсткое
+            # «USD» в ожидании делало тест верным только на пустой настройке.
+            cur = (await bsp.get_persona(pool, pid))["currency"]
             assert stats["revenue_by_currency"] == [
-                {"currency": "USD", "orders": 1,
+                {"currency": cur, "orders": 1,
                  "revenue_cents": 2000, "avg_order_cents": 2000}]
-            assert stats["revenue_currency"] == "USD"
+            assert stats["revenue_currency"] == cur
 
             # песочница: тот же путь генерации, история с клиента, без записи в БД
             await bsp.add_faq(pool, pid, OWN, "Доставка?", "1-3 дня", keywords="доставка")
