@@ -126,6 +126,9 @@ const SP_FORM = [
   { k: 'group_buy_percent', label: 'Вместе дешевле: скидка, когда собралась вся компания, % (0 = как макс. скидка)', type: 'number', ph: '20' },
   { k: 'group_buy_size', label: 'Вместе дешевле: сколько человек в компании (2–50)', type: 'number', ph: '5' },
   { k: 'group_buy_hours', label: 'Вместе дешевле: сколько часов собирается компания', type: 'number', ph: '24' },
+  // «Клиенты продают друзьям» (services/sales_wallet): включается там же.
+  { k: 'wallet_percent', label: 'Клиенты продают друзьям: доля клиенту с заказа друга, %', type: 'number', ph: '5' },
+  { k: 'wallet_max_percent', label: 'Какую часть заказа можно закрыть балансом, %', type: 'number', ph: '30' },
   { k: 'order_confirm_message', label: 'Сообщение при подтверждении заказа', type: 'textarea' },
   { k: 'payment_details', label: 'Реквизиты / инструкция по оплате', type: 'textarea',
     ph: 'Оплата на карту 0000 0000 0000 0000 (Тинькофф), после перевода пришлите чек.' },

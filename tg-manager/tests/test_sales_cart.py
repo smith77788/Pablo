@@ -91,7 +91,7 @@ def test_сумма_скидка_порог_и_доставка():
     items = [{"name": "Кола", "qty": 10, "price_cents": 10000}]
     promo, ship = {"percent": 10, "min_total_cents": 50000}, {"name": "Курьер", "price_cents": 30000}
     assert sc.totals(items, {}, promo=promo, delivery=ship) == {
-        "goods": 100000, "discount": 10000, "delivery": 30000, "total": 120000}
+        "goods": 100000, "discount": 10000, "wallet": 0, "delivery": 30000, "total": 120000}
     assert sc.totals(items, {"free_delivery_threshold": 90000}, promo=promo, delivery=ship)["delivery"] == 0
     assert sc.totals(items[:0] + [{**items[0], "qty": 4}], {}, promo=promo)["discount"] == 0
 

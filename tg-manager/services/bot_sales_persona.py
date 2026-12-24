@@ -1079,7 +1079,7 @@ _PERSONA_BOOL = {
     "payment_via_operator",
     "scope_guard", "greeting_by_time", "followup_enabled", "require_age_confirm",
     "require_payment_proof", "repeat_enabled", "blind_price_enabled",
-    "blind_price_sealed", "agent_deals_enabled", "group_buy_enabled",
+    "blind_price_sealed", "agent_deals_enabled", "group_buy_enabled", "wallet_enabled",
     "pact_autopropose_enabled", "client_profile_enabled",
     "account_all_dms", "account_skip_contacts",
 }
@@ -1087,7 +1087,8 @@ _PERSONA_INT = {"age", "humor_level", "max_tokens", "operator_chat_id",
                 "tz_offset", "min_order_total", "free_delivery_threshold",
                 "followup_delay_min", "rate_limit_per_min", "discount_max_percent",
                 "notify_channel_chat_id", "stars_per_unit", "repeat_after_days",
-                "group_buy_percent", "group_buy_size", "group_buy_hours"}
+                "group_buy_percent", "group_buy_size", "group_buy_hours",
+                "wallet_percent", "wallet_max_percent"}
 _PERSONA_JSON = {"channels", "order_fields"}
 
 
@@ -1745,7 +1746,7 @@ async def update_order(pool, order_id: int, owner_id: int, **fields) -> dict | N
         # Склад следует за статусом: отменили — товар вернулся (services/sales_cart).
         try:
             from services import sales_cart
-            await sales_cart.sync_stock(pool, order_id)
+            await sales_cart.follow(pool, order_id)
         except Exception:
             log.warning("bot_sales: склад не обновлён order=%s", order_id, exc_info=True)
     # Выполненный заказ — покупка. Без этого сигнала модель поведения не знала,
@@ -2020,6 +2021,15 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
             log.warning("bsp handle_incoming: отписка не записана")
         return {"reply": reply, "handoff": False, "silent": False, "operator": None,
                 "order_id": None, "channels": [], "persona_id": pid}
+
+    # «Мой баланс», «моя ссылка» — из базы, без модели (services/sales_wallet).
+    from services import sales_wallet
+    if sales_wallet.asks(text):
+        reply = await sales_wallet.answer(pool, persona, bot_id, chat_id)
+        if reply:
+            await append_turn(pool, dialog["id"], text, reply)
+            return {"reply": reply, "handoff": False, "silent": False, "operator": None,
+                    "order_id": None, "channels": [], "persona_id": pid}
 
     # «Сообщите» в ответ на «такого пока нет» — лист ожидания, без модели
     # (services/sales_demand).
@@ -2472,7 +2482,7 @@ async def mark_order_paid(pool, http, token, bot_id: int, chat_id: int,
         return False
     try:
         from services import sales_cart
-        await sales_cart.sync_stock(pool, oid)
+        await sales_cart.follow(pool, oid)
     except Exception:
         log.warning("bsp: склад не обновлён после оплаты order=%s", oid, exc_info=True)
     try:

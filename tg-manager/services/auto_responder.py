@@ -652,6 +652,10 @@ async def _crm_start(pool, http, token, bot_id: int, bot_row, chat_id: int, para
             from services import sales_group
             return await sales_group.on_start(pool, http, token, bot_id, int(chat_id), param,
                                               from_user)
+        if param.startswith("p-") and int(chat_id) > 0:
+            # Товар-ссылка: карточка с сегодняшней ценой и «Заказать».
+            from services import sales_showcase
+            return await sales_showcase.on_start(pool, http, token, bot_id, int(chat_id), param)
         if param.startswith("bp-") and param[3:].isdigit():
             from services import blind_price as _bp
             reply = await _bp.start(pool, bot_id, int(chat_id), int(param[3:]))
@@ -1279,14 +1283,15 @@ async def _process_bot(
                     except Exception:
                         log_exc_swallow(log, f"auto_responder: тайная цена bot={bot_id}")
                 # «Вместе дешевле» (services/sales_group): вступает тот, кто нажал.
-                if (cbq.get("data") or "").startswith("gb:") and _cbchat \
+                # и «Заказать» на карточке товара (services/sales_showcase).
+                if (cbq.get("data") or "").startswith(("gb:", "sp:")) and _cbchat \
                         and int(_cbchat) == int((cbq.get("from") or {}).get("id") or 0):
                     try:
-                        from services import sales_group
-                        await sales_group.on_button(pool, http, token, bot_id, cbq["from"],
-                                                    cbq.get("data") or "")
+                        from services import sales_group, sales_showcase
+                        _mod = sales_group if cbq["data"].startswith("gb:") else sales_showcase
+                        await _mod.on_button(pool, http, token, bot_id, cbq["from"], cbq["data"])
                     except Exception:
-                        log_exc_swallow(log, f"auto_responder: компания bot={bot_id}")
+                        log_exc_swallow(log, f"auto_responder: кнопка товара bot={bot_id}")
                 cbq_id = cbq.get("id")
                 if cbq_id:
                     try:
@@ -2459,6 +2464,11 @@ async def run_sales_followup_sweep(pool: asyncpg.Pool, http: aiohttp.ClientSessi
                 await sales_group.run_sweep(pool, http)
             except Exception:
                 log_exc_swallow(log, "auto_responder: компании sweep")
+            try:
+                from services import sales_showcase
+                await sales_showcase.run_sweep(pool, http)
+            except Exception:
+                log_exc_swallow(log, "auto_responder: карточки товаров sweep")
             # Защита от накрутки: закрываем протухшие эпизоды атак (последний
             # всплеск был давно) — чтобы статус на карточке бота был точным и
             # следующая атака открывала новый эпизод. Дёшево, весь флот разом.

@@ -38,7 +38,7 @@ function _autopilotRender(d) {
   const _AP_ICO = {ours_late: ['🔴', 'var(--bg-red-16)'], ours_today: ['📅', 'var(--bg-blue-16)'],
     pact_fix: ['✋', 'var(--bg-yellow-16)'], pact_wait: ['⏳', 'var(--bg-purple-16)'],
     theirs_late: ['💸', 'var(--bg-red-16)']};
-  const _AP_SW_ICO = {pacts: '🤝', blind: '🤫', sealed: '🔏', group: '👥', agents: '🤖', profile: '👤'};
+  const _AP_SW_ICO = {pacts: '🤝', blind: '🤫', sealed: '🔏', group: '👥', wallet: '💰', agents: '🤖', profile: '👤'};
   const hidden = _apHidden();
   const today = (d.today || []).filter(g => !hidden.includes(g.key));
   const row = (ico, bg, name, val, right, onclick) =>

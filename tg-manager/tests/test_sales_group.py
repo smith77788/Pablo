@@ -97,7 +97,8 @@ def _shop(monkeypatch, body, **persona):
             for t in ("sales_groups", "bot_sales_orders", "bot_sales_dialogs", "bot_sales_personas",
                       "contact_opt_out"):
                 await pool.execute(f"DELETE FROM {t} WHERE owner_id=$1", OWN)
-            await pool.execute("DELETE FROM referrals WHERE bot_id=$1", BOT)
+            for t in ("referrals", "bot_users"):
+                await pool.execute(f"DELETE FROM {t} WHERE bot_id=$1", BOT)
             await pool.execute("DELETE FROM managed_bots WHERE bot_id=$1", BOT)
         try:
             from services import contact_opt_out

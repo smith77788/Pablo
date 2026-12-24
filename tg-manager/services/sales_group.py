@@ -331,7 +331,6 @@ async def _take_member(pool, g: dict, persona: dict, delivery: list[dict], price
     """Черновик заказа следующему участнику без заказа. None — такие кончились.
 
     Заказ и отметка о нём — одной транзакцией: повтор после сбоя не создаст второй."""
-    from services import bot_sales_persona as bsp
     from services import sales_orders
     async with pool.acquire() as con:
         async with con.transaction():
@@ -339,25 +338,9 @@ async def _take_member(pool, g: dict, persona: dict, delivery: list[dict], price
                                    "ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED", g["id"])
             if not m:
                 return None
-            line = order_line(g, price)
-            row = await con.fetchrow(
-                "SELECT id, contact FROM bot_sales_orders WHERE bot_id=$1 AND customer_chat_id=$2 "
-                "AND owner_id=$3 AND status='new' AND paid_at IS NULL ORDER BY created_at DESC LIMIT 1 FOR UPDATE",
-                g["bot_id"], m["chat_id"], g["owner_id"])
-            contact = sales_orders._contact(row) if row else {}
-            fields = sales_orders.required_fields(persona, delivery)
-            miss = sales_orders.missing(fields, contact, m["name"])
-            if miss:
-                contact[sales_orders.AWAIT_KEY] = miss[0]
-            if row:
-                oid = int(row["id"])
-                await sales_orders.put(con, oid, g["owner_id"], add=[line])
-                await bsp.update_order(con, oid, g["owner_id"], contact=contact)
-            else:
-                oid = int((await bsp.create_order(
-                    con, g["owner_id"], g["bot_id"], g["persona_id"], m["chat_id"],
-                    customer_username=m["username"], customer_name=m["name"], items=[line],
-                    total_cents=price, contact=contact, note="Вместе дешевле"))["id"])
+            oid, miss = await sales_orders.start_draft(
+                con, persona, delivery, bot_id=g["bot_id"], chat_id=m["chat_id"], line=order_line(g, price),
+                username=m["username"], name=m["name"], note="Вместе дешевле")
             await con.execute("UPDATE sales_group_members SET order_id=$2 WHERE id=$1", m["id"], oid)
     return {**dict(m), "order_id": oid, "missing": miss}
 
@@ -605,6 +588,19 @@ async def on_button(pool, http, token: str, bot_id: int, from_user: dict, data: 
             await settle(pool, http, g["id"])
 
 
+def product_row(persona: Optional[dict], product: Optional[dict]) -> list:
+    """Ряд с кнопкой «С друзьями — до …» для товара или пусто. ЧИСТАЯ."""
+    from services.bot_sales_persona import catalog_currency
+    if not enabled(persona) or not eligible(product):
+        return []
+    t = terms(persona)
+    low = price_at(product["price_cents"], t["percent"], t["size"], t["size"])
+    if low >= int(product["price_cents"]):
+        return []
+    return [[{"text": f"👥 С друзьями — до {_money(low, catalog_currency(persona))}",
+              "callback_data": f"{CALLBACK_PREFIX}new:{product['id']}"}]]
+
+
 async def offer_rows(pool, bot_id: int, text: str) -> list:
     """Кнопка «Дешевле с друзьями» под ответом продавца: клиент назвал товар."""
     from services import blind_price, sales_cart
@@ -618,14 +614,7 @@ async def offer_rows(pool, bot_id: int, text: str) -> list:
         if len(named) == 1 else None
     if product is None and not named and blind_price.wants_offer(text):
         product = blind_price.pick_product([], products)
-    if not eligible(product):
-        return []
-    t = terms(persona)
-    if price_at(product["price_cents"], t["percent"], t["size"], t["size"]) >= int(product["price_cents"]):
-        return []
-    from services.bot_sales_persona import catalog_currency
-    low = _money(price_at(product["price_cents"], t["percent"], t["size"], t["size"]), catalog_currency(persona))
-    return [[{"text": f"👥 С друзьями — до {low}", "callback_data": f"{CALLBACK_PREFIX}new:{product['id']}"}]]
+    return product_row(persona, product)
 
 
 async def run_sweep(pool, http) -> int:

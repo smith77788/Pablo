@@ -226,8 +226,8 @@ async def public_share_cards(query: InlineQuery, bot: Bot, pool=None) -> None:
             text="Откройте предпросмотр заново", start_parameter=preview_start(""),
         ))
         return
-    if query.query.startswith("g-") and pool is not None:
-        # Живая карточка компании (services/sales_group): её отправляет покупатель,
+    if query.query.startswith(("g-", "p-")) and pool is not None:
+        # Живая карточка компании или товара (services/sales_group, sales_showcase): её отправляет покупатель,
         # у которого своей CRM нет, поэтому раньше всех остальных строк.
         from bot.handlers import sales_group_card
         await query.answer(await sales_group_card.results(pool, query.query, me.username or BOT_USERNAME),

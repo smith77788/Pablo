@@ -271,23 +271,30 @@ def goods_total(items: list[dict]) -> int:
 
 
 def totals(items: list[dict], persona: dict, *, promo: dict | None = None,
-           delivery: dict | None = None) -> dict:
-    """{goods, discount, delivery, total} в центах. ЧИСТАЯ.
+           delivery: dict | None = None, wallet: int = 0) -> dict:
+    """{goods, discount, wallet, delivery, total} в центах. ЧИСТАЯ.
+
+    discount — вся скидка вместе с балансом клиента (services/sales_wallet),
+    wallet — сколько из неё закрыто балансом.
 
     Порог промокода сверяется с суммой товаров каждый раз: добавили товар —
     скидка пересчитана, убрали ниже порога — снята. Бесплатная доставка — от
     суммы товаров после скидки."""
     goods = goods_total(items)
     disc = 0
+    # Цена компании — уже цена со скидкой до потолка владельца: ни код, ни
+    # баланс её не трогают.
+    base = goods_total([i for i in items or [] if not i.get("group")])
     if promo and goods >= _int(promo.get("min_total_cents")):
-        # Цена компании — уже цена со скидкой до потолка владельца: код её не трогает.
-        base = goods_total([i for i in items or [] if not i.get("group")])
         disc = base * max(0, min(100, _int(promo.get("percent")))) // 100
+    from services import sales_wallet
+    own = sales_wallet.spendable(wallet, base - disc, persona) if wallet else 0
+    disc += own
     ship = _int((delivery or {}).get("price_cents")) if goods else 0
     free = _int(persona.get("free_delivery_threshold"))
     if free > 0 and goods - disc >= free:
         ship = 0
-    return {"goods": goods, "discount": disc, "delivery": ship, "total": goods - disc + ship}
+    return {"goods": goods, "discount": disc, "wallet": own, "delivery": ship, "total": goods - disc + ship}
 
 
 def below_minimum(items: list[dict], persona: dict) -> int:
@@ -335,8 +342,11 @@ def receipt(order_id: int, items: list[dict], t: dict, delivery: dict | None,
     rows += [f"• {i['name']} ×{_int(i.get('qty'), 1)} — "
              f"{fmt(_int(i.get('qty'), 1) * _int(i.get('price_cents')), currency)}"
              for i in items or [] if i.get("name")]
-    if t["discount"]:
-        rows.append(f"Скидка: −{fmt(t['discount'], currency)}")
+    own = t.get("wallet") or 0
+    if t["discount"] > own:
+        rows.append(f"Скидка: −{fmt(t['discount'] - own, currency)}")
+    if own:
+        rows.append(f"С вашего баланса: −{fmt(own, currency)}")
     if delivery:
         rows.append(f"Доставка ({delivery['name']}): "
                     + (fmt(t["delivery"], currency) if t["delivery"] else "бесплатно"))
@@ -392,6 +402,18 @@ async def sync_stock(pool, order_id: int) -> None:
                                   int(order_id), json.dumps(now, ensure_ascii=False))
 
 
+async def follow(pool, order_id: int) -> None:
+    """Всё, что следует за статусом заказа: склад и кошельки клиентов.
+
+    Порознь: сбой одного не должен оставить без пересчёта другое."""
+    from services import sales_wallet
+    for step in (sync_stock, sales_wallet.sync):
+        try:
+            await step(pool, order_id)
+        except Exception:
+            log.warning("sales_cart: %s не прошёл order=%s", step.__module__, order_id, exc_info=True)
+
+
 async def promo_of(pool, order: dict) -> dict | None:
     """Промокод заказа. Уже применённый действует, даже если его срок вышел потом."""
     code = (order.get("promo_code") or "").strip()
@@ -406,10 +428,12 @@ async def promo_of(pool, order: dict) -> dict | None:
 async def reprice(pool, order: dict, persona: dict, delivery: dict | None) -> dict:
     """Пересчитать сумму заказа по его строкам и записать. Возвращает totals()."""
     items = _json(order.get("items"), [])
-    t = totals(items, persona, promo=await promo_of(pool, order), delivery=delivery)
-    if (t["total"], t["discount"]) != (_int(order.get("total_cents")),
-                                        _int(order.get("discount_cents"))):
-        await pool.execute("UPDATE bot_sales_orders SET total_cents=$2, discount_cents=$3, "
+    from services import sales_wallet
+    t = totals(items, persona, promo=await promo_of(pool, order), delivery=delivery,
+               wallet=await sales_wallet.available(pool, order, persona))
+    if (t["total"], t["discount"], t["wallet"]) != (
+            _int(order.get("total_cents")), _int(order.get("discount_cents")), _int(order.get("wallet_cents"))):
+        await pool.execute("UPDATE bot_sales_orders SET total_cents=$2, discount_cents=$3, wallet_cents=$4, "
                            # Прежний счёт больше не годится: по нему заплатили бы старую сумму.
-                           "invoice_amount=NULL, updated_at=now() WHERE id=$1", order["id"], t["total"], t["discount"])
+                           "invoice_amount=NULL, updated_at=now() WHERE id=$1", order["id"], t["total"], t["discount"], t["wallet"])
     return t

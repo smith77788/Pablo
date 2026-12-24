@@ -217,7 +217,7 @@ async def notify_customer(pool, http, order: dict) -> bool:
     msg = status_message(order.get("status") or "", order["id"])
     if not msg:
         return False
-    extra = {}
+    extra: dict = {}
     if int(order["bot_id"]) < 0:
         # Заказ с подключённого аккаунта: своего бота у него нет, поэтому клиент
         # о «в пути» не узнавал. Пишем через бизнес-бота от имени аккаунта.
@@ -231,6 +231,13 @@ async def notify_customer(pool, http, order: dict) -> bool:
                                     int(order["bot_id"]))
     if not token:
         return False
+    if order.get("status") == "done" and int(order["bot_id"]) > 0:
+        # Лучший момент позвать друзей — сразу после удачной покупки.
+        from services import sales_wallet
+        more, kb = await sales_wallet.after_done(pool, http, token, order)
+        msg += more
+        if kb:
+            extra["reply_markup"] = kb
     try:
         from services import bot_api
         data = await bot_api._call(http, token, "sendMessage",
@@ -353,11 +360,40 @@ async def put(pool, order_id: int, owner_id: int, *, add: list[dict] | None = No
         await bsp.update_order(pool, int(order_id), int(owner_id), **fields)
 
 
+async def start_draft(con, persona: dict, delivery: list[dict], *, bot_id: int, chat_id: int,
+                      line: dict, username: str = "", name: str = "",
+                      note: str = "") -> tuple[int, list[str]]:
+    """Положить строку в черновик клиента (или открыть его) и ждать недостающее.
+
+    Для входов без реплики: кнопка «Заказать», собравшаяся компания. `con` —
+    соединение внутри транзакции. Возвращает (номер заказа, чего не хватает)."""
+    from services import bot_sales_persona as bsp
+    owner_id = int(persona["owner_id"])
+    row = await con.fetchrow(
+        "SELECT id, contact FROM bot_sales_orders WHERE bot_id=$1 AND customer_chat_id=$2 AND owner_id=$3 "
+        "AND status='new' AND paid_at IS NULL ORDER BY created_at DESC LIMIT 1 FOR UPDATE",
+        int(bot_id), int(chat_id), owner_id)
+    contact = _contact(row) if row else {}
+    miss = missing(required_fields(persona, delivery), contact, name)
+    if miss:
+        contact[AWAIT_KEY] = miss[0]
+    if row:
+        await put(con, row["id"], owner_id, add=[line])
+        await bsp.update_order(con, row["id"], owner_id, contact=contact)
+        return int(row["id"]), miss
+    clean = {k: v for k, v in line.items() if not k.startswith("_")}
+    o = await bsp.create_order(con, owner_id, int(bot_id), int(persona["id"]), int(chat_id),
+                               customer_username=username, customer_name=name, items=[clean],
+                               total_cents=int(clean["qty"]) * int(clean["price_cents"]),
+                               contact=contact, note=note)
+    return int(o["id"]), miss
+
+
 async def cart_context(pool, persona: dict, bot_id: int, chat_id: int, owner_id: int) -> dict:
     """Что модель должна знать о заказе: строка промпта и законные суммы.
 
     Раньше модель не видела корзину и пересказывала её по памяти разговора."""
-    from services import sales_cart
+    from services import sales_cart, sales_wallet
     from services.bot_sales_persona import catalog_currency, format_price
     row = await _open_new(pool, bot_id, chat_id, owner_id)
     items = _items(row)
@@ -366,7 +402,8 @@ async def cart_context(pool, persona: dict, bot_id: int, chat_id: int, owner_id:
     contact, cur = _contact(row), catalog_currency(persona)
     ship = contact.get(sales_cart.DELIVERY_KEY)
     t = sales_cart.totals(items, persona, promo=await sales_cart.promo_of(pool, dict(row)),
-                          delivery=ship if isinstance(ship, dict) else None)
+                          delivery=ship if isinstance(ship, dict) else None,
+                          wallet=await sales_wallet.available(pool, dict(row), persona))
     rows = "; ".join(f"{i['name']} ×{i.get('qty') or 1}" for i in items if i.get("name"))
     line = (f"СЕЙЧАС В ЗАКАЗЕ №{row['id']} ({STATUS_LABEL.get(row['status'], row['status'])}): "
             f"{rows}. Это точный состав: не пересчитывай его по памяти.")
@@ -478,7 +515,7 @@ async def finalize(pool, persona: dict, *, owner_id: int, bot_id: int, chat_id: 
         return {"order_id": oid, "cancelled": True, "summary": done["summary"],
                 "note": f"Заказ №{oid} отменён: в нём ничего не осталось."}
     if status or changed:
-        await sales_cart.sync_stock(pool, oid)
+        await sales_cart.follow(pool, oid)
         total = int(row["total_cents"] or 0)
         body = summary(items, total, cur, contact, tg_name, format_price)
         if ship:

@@ -364,7 +364,8 @@ async def chat_results(pool, owner_id: int, query: str, today: date) -> list[dic
         for p in filter_products(q, products):
             buttons = []
             if ctx["seller_bot"]:
-                buttons = [[{"text": "Заказать", "url": f"https://t.me/{ctx['seller_bot']}"}]]
+                from services.sales_showcase import product_link
+                buttons = [[{"text": "Заказать", "url": product_link(ctx["seller_bot"], p["id"])}]]
             out.append(article(f"crm-prod-{p['id']}", f"📦 {p['name']} — {_money(p['price_cents'], p.get('currency'))}",
                                "Карточка товара из прайса", product_text(p), buttons))
 

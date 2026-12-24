@@ -32,6 +32,9 @@ SWITCHES = {
     "group": ("group_buy_enabled", "Вместе дешевле: клиенты зовут друзей",
               "Клиент собирает компанию на товар, и с каждым новым человеком цена снижается для всех, "
               "до вашей макс. скидки. Бот сам считает людей, напоминает и создаёт заказы."),
+    "wallet": ("wallet_enabled", "Клиенты продают друзьям",
+               "После покупки бот даёт клиенту личную ссылку. Друг по ней купил — клиенту доля на баланс, "
+               "он сам уменьшит его следующий заказ. Деньгами баланс не выводится."),
     "agents": ("agent_deals_enabled", "Сделки с ИИ-помощниками клиентов",
                "Помощник клиента берёт прайс и договаривается через посредника по цене с "
                "печатью, без торга. Заказ приходит вам, только когда сам клиент подтвердит "
@@ -46,13 +49,14 @@ _SET_SQL = {
     "blind": "UPDATE bot_sales_personas SET blind_price_enabled = $2 WHERE owner_id = $1",
     "sealed": "UPDATE bot_sales_personas SET blind_price_sealed = $2 WHERE owner_id = $1",
     "group": "UPDATE bot_sales_personas SET group_buy_enabled = $2 WHERE owner_id = $1",
+    "wallet": "UPDATE bot_sales_personas SET wallet_enabled = $2 WHERE owner_id = $1",
     "agents": "UPDATE bot_sales_personas SET agent_deals_enabled = $2 WHERE owner_id = $1",
     "profile": "UPDATE bot_sales_personas SET client_profile_enabled = $2 WHERE owner_id = $1",
 }
 
 _STATE_SQL = ("SELECT id, discount_max_percent, pact_autopropose_enabled, blind_price_enabled, "
               "blind_price_sealed, agent_deals_enabled, client_profile_enabled, bot_id, "
-              "group_buy_enabled, group_buy_percent FROM bot_sales_personas WHERE owner_id = $1")
+              "group_buy_enabled, group_buy_percent, wallet_enabled, wallet_percent FROM bot_sales_personas WHERE owner_id = $1")
 
 
 def platform_on(key: str) -> bool:
@@ -82,6 +86,10 @@ def switch_view(key: str, personas: list[dict], platform: bool) -> dict:
     elif key == "group" and not any(int(p.get("group_buy_percent") or 0) or int(p.get("discount_max_percent") or 0)
                                     for p in personas):
         note = "Задайте скидку для компании в «Менеджере продаж»: ниже неё цена не упадёт."
+    elif key == "wallet" and not any(p.get("bot_id") for p in personas):
+        note = "Подключите бота к менеджеру продаж: ссылки клиентов ведут в него."
+    elif key == "wallet" and not any(int(p.get("wallet_percent") or 0) for p in personas):
+        note = "Задайте долю с заказа друга в «Менеджере продаж»."
     elif key in ("blind", "sealed") and not any(int(p.get("discount_max_percent") or 0) > 0 for p in personas):
         note = "Нужна макс. скидка в «Менеджере продаж»: от неё считается минимум."
     elif on and not platform:
@@ -101,7 +109,7 @@ async def state(pool, owner_id: int) -> dict:
     agents = await _agent_link(pool, personas, out["switches"])
     for sw in out["switches"]:
         sw["link"] = agents if sw["key"] == "agents" else None
-        sw["stat"] = await _group_stat(pool, int(owner_id)) if sw["key"] == "group" else None
+        sw["stat"] = await _growth_stat(pool, int(owner_id), sw["key"])
     try:
         out["agreed"] = int(await pool.fetchval(
             "SELECT COUNT(*) FROM deal_pacts WHERE owner_id = $1 AND status = 'agreed'", int(owner_id)) or 0)
@@ -124,12 +132,17 @@ async def state(pool, owner_id: int) -> dict:
     return out
 
 
-async def _group_stat(pool, owner_id: int) -> Optional[str]:
+async def _growth_stat(pool, owner_id: int, key: str) -> Optional[str]:
+    """Что механика уже принесла — строкой под её переключателем."""
+    if key not in ("group", "wallet"):
+        return None
     try:
-        from services import sales_group
+        from services import sales_group, sales_wallet
+        if key == "wallet":
+            return await sales_wallet.stats_line(pool, owner_id)
         return sales_group.stats_line(await sales_group.stats(pool, owner_id))
     except Exception:
-        log.warning("sales_autopilot: итог компаний не посчитан", exc_info=True)
+        log.warning("sales_autopilot: итог %s не посчитан", key, exc_info=True)
         return None
 
 
