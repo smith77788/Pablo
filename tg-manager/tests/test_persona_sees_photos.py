@@ -103,7 +103,7 @@ def test_the_turn_looks_at_photos_before_planning():
     assert src.index("await see_photo(") < src.index("plan = plan_turn(")
 
 
-def test_claude_gets_the_image_as_an_image_block(monkeypatch):
+def test_claude_does_not_transmit_opaque_image(monkeypatch):
     from services import ai_claude
     sent = {}
 
@@ -120,7 +120,7 @@ def test_claude_gets_the_image_as_an_image_block(monkeypatch):
     monkeypatch.setattr(ai_claude, "enabled", lambda: True)
     monkeypatch.setattr(ai_claude, "_make_client", lambda t: _Cl())
     monkeypatch.setattr(ai_claude, "_extract_text", lambda m: "кот на клавиатуре")
-    text, usage = _run(ai_claude.describe_image("sys", "QUJD", "image/png", "Опиши"))
-    assert text == "кот на клавиатуре"
-    block = sent["messages"][0]["content"][0]
-    assert block["type"] == "image" and block["source"]["media_type"] == "image/png"
+    import pytest
+    with pytest.raises(ai_claude.PrivateInferenceUnavailable):
+        _run(ai_claude.describe_image("sys", "QUJD", "image/png", "Опиши"))
+    assert sent == {}

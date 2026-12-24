@@ -269,8 +269,9 @@ def test_ambient_keyless_flag(monkeypatch):
 
 def test_ai_status_reports_claude_and_warmup_model():
     body = api_function("ai_status")
-    assert '"claude": claude_on' in body                # статус Claude
-    assert "warmup_groq_model" in body                  # какая Groq-модель у разогрева
+    assert '"claude": False' in body
+    assert '"inference_available": False' in body
+    assert '"warmup_groq_model": None' in body
     html = miniapp_source()
     assert 'id="cwAiStatus"' in html
     assert "async function cwAiStatus" in html and "/api/miniapp/ai/status" in html

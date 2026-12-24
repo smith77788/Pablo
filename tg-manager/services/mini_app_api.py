@@ -4897,65 +4897,36 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _owner_reason.response(exc)
 
     async def ai_status(request: web.Request) -> web.Response:
-        """Статус AI для ВЛАДЕЛЬЦА (раньше был только у админа) — чтобы понимать,
-        почему AI-автоответчик молчит. Быстрый: без live-пинга, только какие
-        провайдеры настроены (ключи в env, глобальные)."""
+        """Owner inference availability, distinct from provider connectivity."""
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
-        try:
-            from services.ai_providers import configured_providers
-            provs = configured_providers()
-            claude_on = False
-            claude_models: list[str] = []
-            try:
-                from services import ai_claude
-                claude_on = ai_claude.enabled()
-                # Какие модели Claude в работе: разговор с клиентом и длинные
-                # тексты (одна и та же, если env не разводит их).
-                claude_models = list(dict.fromkeys([ai_claude.CHAT_MODEL, ai_claude.MODEL]))
-            except Exception:
-                claude_on = False
-            # Модель Groq, зафиксированная для разогрева чатов (переопр. env).
-            try:
-                from services.chat_warmup import GROQ_WARMUP_MODEL
-            except Exception:
-                GROQ_WARMUP_MODEL = "llama-3.3-70b-versatile"
-            from services.ai_providers import ai_missing_hint
-            configured = bool(provs) or claude_on
-            return _json_resp({
-                "configured": configured,
-                # Подсказка по роли: владельцу — чья это настройка, админу —
-                # где она лежит. Пустая, когда ИИ подключён.
-                "hint": "" if configured else ai_missing_hint(
-                    "ответы и тексты, которые пишет ИИ, не будут работать",
-                    admin=_is_admin(uid)),
-                "claude": claude_on,
-                "claude_models": claude_models if claude_on else [],
-                "warmup_groq_model": GROQ_WARMUP_MODEL,
-                "providers": [{"name": p.name, "model": (p.models[0] if p.models else None)}
-                              for p in provs],
-            })
-        except Exception as exc:
-            log.exception("ai_status uid=%d", uid)
-            return _owner_reason.response(exc)
+        from services.ai_gateway import PRIVACY_MESSAGE
+        return _json_resp({
+            "configured": False, "inference_available": False, "privacy_blocked": True,
+            "hint": PRIVACY_MESSAGE, "claude": False, "claude_models": [],
+            "warmup_groq_model": None, "providers": [],
+        })
 
     async def ai_test(request: web.Request) -> web.Response:
-        """Live-проверка AI провайдеров для владельца (реюз ping_providers).
-        Показывает, отвечает ли каждый провайдер и за сколько мс."""
+        """The user-facing check cannot test private inference via external models."""
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
-        try:
+        from services.ai_gateway import PRIVACY_MESSAGE
+        # A signed platform admin may test only the existing fixed diagnostic
+        # request. That result grants no permission for user-data inference.
+        results = []
+        if _is_admin(uid):
             from services.ai_providers import ping_providers
-            results = await ping_providers()
-            return _json_resp({
-                "any_ok": any(r.get("ok") for r in results),
-                "providers": results,
-            })
-        except Exception as exc:
-            log.exception("ai_test uid=%d", uid)
-            return _owner_reason.response(exc)
+            try:
+                results = await ping_providers()
+            except Exception:
+                results = []
+        return _json_resp({
+            "any_ok": False, "inference_available": False, "privacy_blocked": True,
+            "transport_only": True, "hint": PRIVACY_MESSAGE, "providers": results,
+        })
 
 
     async def bot_factory_create(request: web.Request) -> web.Response:

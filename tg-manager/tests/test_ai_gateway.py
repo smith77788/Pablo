@@ -67,29 +67,32 @@ def test_выбор_владельца_идёт_первым():
     assert (order[0][0].name, order[0][1]) == ("groq", "llama-big")
 
 
-def test_сбой_модели_переходит_на_следующую_и_считает_токены(monkeypatch):
+def test_непроверенный_диалог_не_переходит_ни_на_одну_модель(monkeypatch):
     monkeypatch.setattr(ai_claude, "enabled", lambda: False)
     monkeypatch.setattr(ai_providers, "configured_providers",
                         lambda: [_prov("openai", ["gpt-x", "gpt-y"])])
     calls = _fake_openai(monkeypatch, {"gpt-x": RuntimeError("500"), "gpt-y": "Привет!"})
     r = _run(ai_gateway.chat([{"role": "system", "content": "s"},
                               {"role": "user", "content": "u"}]))
-    assert r.text == "Привет!" and r.model == "gpt-y" and calls == ["gpt-x", "gpt-y"]
-    assert (r.input_tokens, r.output_tokens) == (11, 7)
-    assert any("gpt-x" in e for e in r.errors)
+    assert r.privacy_blocked and r.text is None and r.model is None and calls == []
+    assert (r.input_tokens, r.output_tokens) == (0, 0)
+    assert r.errors == [ai_gateway.PRIVACY_MESSAGE]
 
 
-def test_claude_первым_для_клиента_и_отказ_модели_уходит_в_запас(monkeypatch):
+def test_клиентский_диалог_не_уходит_на_Claude_или_запас(monkeypatch):
     monkeypatch.setattr(ai_claude, "enabled", lambda: True)
 
+    claude_calls = []
     async def _refuse(system, history, max_tokens=400, **kw):
+        claude_calls.append(1)
         raise RuntimeError("модель отказалась отвечать")
     monkeypatch.setattr(ai_claude, "chat", _refuse)
     monkeypatch.setattr(ai_providers, "configured_providers",
                         lambda: [_prov("openai", ["gpt-x"])])
-    _fake_openai(monkeypatch, {"gpt-x": "запасной ответ"})
+    calls = _fake_openai(monkeypatch, {"gpt-x": "запасной ответ"})
     r = _run(ai_gateway.chat([{"role": "user", "content": "u"}]))
-    assert r.text == "запасной ответ" and r.providers[0] == "anthropic"
+    assert r.privacy_blocked and r.text is None and r.providers == []
+    assert calls == claude_calls == []
 
 
 def test_шлюз_не_кидает_без_провайдеров(monkeypatch):
@@ -116,7 +119,9 @@ def test_учёт_пишется_на_владельца(monkeypatch):
     monkeypatch.setattr(ai_providers, "configured_providers",
                         lambda: [_prov("openai", ["gpt-x"])])
     _fake_openai(monkeypatch, {"gpt-x": "ок"})
-    _run(ai_gateway.chat([{"role": "user", "content": "u"}], owner_id=42))
+    result = _run(ai_gateway.chat([{"role": "user", "content": "u"}], owner_id=42))
+    assert result.privacy_blocked and seen == []
+    _run(ai_gateway.record_usage(42, "customer", ok=True, input_tokens=11, output_tokens=7))
     assert seen and "llm_owner_usage" in seen[0][0]
     assert seen[0][1] == (42, "customer", 1, 11, 7)
 
@@ -218,8 +223,10 @@ def test_лимит_тарифа_останавливает_вызов_до_мо
     calls = _fake_openai(monkeypatch, {"gpt-x": "ок"})
     r = _run(ai_gateway.chat([{"role": "user", "content": "u"}],
                              task=ai_gateway.TASK_BACKGROUND, owner_id=5))
-    assert r.limited and r.text is None and calls == []
-    assert ai_gateway.LIMIT_MESSAGE in r.errors[0]
+    assert r.privacy_blocked and not r.limited and r.text is None and calls == []
+    assert r.errors == [ai_gateway.PRIVACY_MESSAGE]
+    allowed, info = _run(ai_gateway.check_limit(5, ai_gateway.TASK_BACKGROUND))
+    assert not allowed and info["used"] == info["limit"] == 30
     assert pool.writes == [], "отказ по лимиту не считается вызовом"
 
 
@@ -277,12 +284,13 @@ def test_без_владельца_лимита_нет(monkeypatch):
     assert ok
 
 
-def test_complete_отдаёт_текст_одного_промпта(monkeypatch):
+def test_complete_не_передаёт_произвольный_промпт(monkeypatch):
     monkeypatch.setattr(ai_claude, "enabled", lambda: False)
     monkeypatch.setattr(ai_providers, "configured_providers",
                         lambda: [_prov("groq", ["llama"])])
-    _fake_openai(monkeypatch, {"llama": "текст"})
-    assert _run(ai_gateway.complete("p", system="s")) == "текст"
+    calls = _fake_openai(monkeypatch, {"llama": "текст"})
+    assert _run(ai_gateway.complete("p", system="s")) is None
+    assert calls == []
 
 
 def test_генераторы_больше_не_перебирают_провайдеров_сами():
