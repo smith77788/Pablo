@@ -417,14 +417,15 @@ def level(result: Result, row: dict[str, Any], fid: str) -> str:
     return rd.get("level", "sure")
 
 
-def proof_of(schema: Schema, layer: src.Layer, result: Result, row: dict[str, Any], fid: str) -> dict[str, Any]:
+def proof_of(schema: Schema, layer: src.Layer, result: Result, row: dict[str, Any], fid: str,
+             digest: str | None = None) -> dict[str, Any]:
     """Всё, что нужно для проверки значения без этого модуля."""
     at = address(result, row, fid)
     f = next(x for x in schema["fields"] if x["id"] == fid)
     ex = row["x"].get(fid, {})
     col = result["parts"][row["g"]]["cols"][fid]
     p = {"field": fid, "type": f["type"], "status": ex.get("s", "ok"), "v": row["v"].get(fid, ""), "u": ex.get("u", ""), "at": at,
-         "layer": src.digest(layer), "raw": "", "reading": ex.get("rd") or (col.get("reading") or {}).get("use") or "",
+         "layer": digest or src.digest(layer), "raw": "", "reading": ex.get("rd") or (col.get("reading") or {}).get("use") or "",
          "why": [*col["why"], *([col["reading"]["why"]] if (col.get("reading") or {}).get("why") else [])],
          "row": src.row_digest([str(at[1]), *layer["grids"][at[0]]["rows"][at[1]]]) if at else "",
          "level": level(result, row, fid) if ex.get("s", "ok") == "ok" else ""}

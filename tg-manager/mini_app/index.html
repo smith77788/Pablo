@@ -8762,8 +8762,6 @@ textarea.ff-control{resize:vertical}
       <button class="btn btn-s" onclick="showParserTab('audience')" id="parserTabAudience">👥 Аудитория</button>
     </div>
     <div id="parserRunsPane" class="sb-pass">
-      <!-- Операции над базами: объединить / вычесть / снять дубли. Умение было
-           только в боте, хотя сами базы видны здесь. -->
       <button class="btn btn-s" onclick="toggleAudOps()" style="margin:0 0 8px;font-size:var(--fs-md);padding:10px 6px">🧮 Собрать новую базу из этих</button>
       <div id="audOpsBox" style="display:none;margin:0 0 10px;padding:10px 12px;border-radius:var(--radius);background:var(--bg2)"></div>
       <div class="lst" id="parserRunList"><div class="spin-wrap"><div class="spin"></div></div></div>
@@ -14031,6 +14029,7 @@ const OP_CREATE_CATS = [
   ]},
   {title:'👥 Аудитория', items:[
     {ico:'🔍', name:'Парсер аудитории', sub:'Сбор участников', fn:'openParser'},
+    {ico:'📑', name:'Парсер материалов', sub:'Документы и публикации', fn:'openDocLab'},
     {ico:'👥', name:'Масс-инвайт', sub:'Приглашение в группу', fn:'openMassInvite'},
     {ico:'🤝', name:'Прямые приглашения', sub:'Тем, кто ждёт', fn:'openDirectInvites'},
     {ico:'📨', name:'Кампании в ЛС', sub:'Личные сообщения', fn:'openDmCampaigns'},
@@ -20364,6 +20363,7 @@ function renderAudSegChart(segments) {
 <script src="screens/fleet_live.js"></script>
 <script src="screens/invite.js"></script>
 <script src="screens/direct_invite.js"></script>
+<script src="screens/doc_lab.js"></script>
 <script src="screens/contact_invite_link.js"></script>
 <script src="screens/sales_manager.js"></script>
 <script src="screens/sales_autopilot.js"></script>

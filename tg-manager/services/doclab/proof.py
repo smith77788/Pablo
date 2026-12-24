@@ -120,6 +120,20 @@ def reread(typ: str, reading: str, raw: str) -> tuple[str | Fraction, str] | Non
     return None
 
 
+def _steps(p: dict[str, Any]) -> str:
+    """Нормализация: шаги идут подряд от значения из источника и делают то, что заявлено."""
+    cur = p["v"]
+    for s in p.get("steps") or []:
+        a, b, how = s["from"], s["to"], s["how"]
+        want = {"lower": a.lower(), "upper": a.upper(), "digits": "".join(ch for ch in a if ch.isdecimal())}.get(how, b)
+        if a != cur or b != want:
+            return "нормализация не повторяется"
+        if how == "nopunct" and [c for c in a if c.isalnum()] != [c for c in b if c.isalnum()]:
+            return "нормализация потеряла буквы или цифры"
+        cur = b
+    return ""
+
+
 def _head_unit(name: str, typ: str) -> tuple[str, int]:
     """Валюта и порядок («тыс.») из шапки колонки."""
     ws, cur = [], ""
@@ -172,4 +186,6 @@ def check(layer: dict[str, Any], p: dict[str, Any], *, digest: str | None = None
         u, power = _head_unit(seen, p["type"])
         v *= 10 ** power
     same = v == Fraction(p["v"]) if isinstance(v, Fraction) else v == p["v"]
-    return "" if same and u == p["u"] else "из источника получается другое значение"
+    if not same or u != p["u"]:
+        return "из источника получается другое значение"
+    return _steps(p)

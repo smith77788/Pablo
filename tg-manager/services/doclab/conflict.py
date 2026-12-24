@@ -61,6 +61,11 @@ def judge(cells: list[dict[str, Any]]) -> dict[str, Any]:
     now = [c for c in cells if c["ver"] == latest[c["line"]]]
     old = [c for c in cells if c["ver"] != latest[c["line"]]]
     ok = [c for c in now if c["s"] == "ok" and c["v"]]
+    # Единицу указали не все: недосказанность — не другая единица. Приговор об этом скажет.
+    named = {c["u"] for c in ok if c["u"]}
+    bare = len(named) == 1 and any(not c["u"] for c in ok)
+    if bare:
+        ok = [{**c, "u": c["u"] or next(iter(named))} for c in ok]
     vals = {(c["v"], c["u"]) for c in ok}
     by_line: dict[Any, set[tuple[str, str]]] = {}
     for c in ok:
@@ -93,7 +98,7 @@ def judge(cells: list[dict[str, Any]]) -> dict[str, Any]:
             return {"kind": "unknown", **hit, "why": "один источник знает значение, другой прямо пишет, что оно неизвестно"}
         if len(ok) < len(now):
             return {"kind": "gap", **hit, "why": "в части источников значения нет: это пропуск, а не несогласие"}
-        return {"kind": "same" if len(by_line) > 1 else "single", **hit, "why": ""}
+        return {"kind": "same" if len(by_line) > 1 else "single", **hit, "why": "единица указана не во всех источниках" if bare else ""}
     if not vals:
         if amb or sus:
             return {"kind": "reading" if amb else "misread", "why": "нет ни одного однозначного значения"}
@@ -101,9 +106,6 @@ def judge(cells: list[dict[str, Any]]) -> dict[str, Any]:
     t = ok[0]["t"]
     units = {u for _, u in vals}
     if len(units) > 1:
-        if "" in units and len(units) == 2 and len({v for v, _ in vals}) == 1:
-            u = next(x for x in units if x)
-            return {"kind": "unit", "why": f"число одно и то же, но единица «{u}» указана не везде"}
         return {"kind": "unit", "why": "значения в разных единицах: " + ", ".join(sorted(en.human(t, *x) for x in vals))}
     if len(vals) == 2:
         a, b = sorted(v for v, _ in vals)

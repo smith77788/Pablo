@@ -221,6 +221,8 @@ def read(filename: str, data: bytes) -> Layer:
     text = doc["text"].replace("\r\n", "\n").replace("\r", "\n").replace("\x00", "")
     if len(text) > MAX_TEXT:
         raise LabError("Текст слишком большой — разделите файл на части")
+    if k == "text" and (data[:2] == b"PK" or sum(ch < " " and ch not in "\n\t" for ch in text[:5000]) > len(text[:5000]) / 50):
+        raise LabError("Это не текст и не таблица, либо файл повреждён. Откройте его и сохраните заново")
     tables = doc["tables"]
     if k == "text":
         rows = dr.csv_rows(text)
