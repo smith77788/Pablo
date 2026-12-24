@@ -174,3 +174,60 @@ def test_gate_stays_out_when_off(pool, core, gate):  # noqa: F811
     _run(c.disable(pool, cid))
     request(610)
     assert log.skipped == 1 and not log.sent
+
+
+class Small(Links):
+    """Группа на 12 человек, где бот пока знает только администраторов."""
+
+    async def call(self, method, **p):
+        got = await super().call(method, **p)
+        if method == "getChatMember":
+            return {"can_invite_users": True, "can_restrict_members": True, "can_manage_tags": True}
+        if method == "getChat":
+            return {"permissions": {"can_send_messages": True}}
+        if method == "getChatMemberCount":
+            return 12
+        if method == "getChatAdministrators":
+            return [{"user": {"id": 700, "first_name": "Хозяин"}}, {"user": {"id": 701, "is_bot": True}}]
+        return got
+
+
+def test_small_group_gets_value_at_once(pool, community):  # noqa: F811
+    from services import community_core as c
+    from services import community_growth as g
+    from services import community_society as soc
+    cid, api = community["id"], Small()
+    _run(c.enable(pool, api, community, 1, quick=True))
+    s = _s(pool, cid)
+    assert s["founder_limit"] == 30 and _run(c.standing(pool, s, 700))["seat_no"] == 1
+    posts = api.of("sendMessage")
+    assert len(posts) == 1 and posts[0]["chat_id"] == community["tg_chat_id"]
+    assert posts[0]["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == f"cbgr:{cid}"
+    # Старожил написал после запуска — место его; вошедший после — нет.
+    _run(soc.touch_member(pool, cid, 702, message=True))
+    _run(soc.touch_member(pool, cid, 703, joined=True))
+    _run(soc.touch_member(pool, cid, 703, message=True))
+    assert _run(c.seat_oldtimers(pool, cid)) == 1
+    assert _run(c.standing(pool, s, 702))["seat_no"] == 2
+    assert _run(c.standing(pool, s, 703))["seat_no"] is None
+    _run(c.disable(pool, cid))
+    _run(c.enable(pool, api, community, 1, quick=True))
+    assert len(api.of("sendMessage")) == 1, "повторное включение группу не беспокоит"
+    assert "share/url" in _run(c.overview(pool, community["owner_id"], cid))["share"]
+    assert _run(g.milestone(pool, api, community, _s(pool, cid))) == 0
+
+
+def test_launch_limit_leaves_room():
+    from services.community_core import suggest_limit
+    assert [suggest_limit(n) for n in (1, 15, 16, 250, 9000)] == [30, 30, 50, 500, 18000]
+
+
+def test_free_entry_is_automatic_unless_owner_decides(pool, core, gate):  # noqa: F811
+    cid, _ = core
+    request, log = gate
+    _set(pool, cid, join_stars=0, renew_stars=0)
+    request(710)
+    assert log.approved == [710] and "Приведите друзей" in log.sent[0][1]
+    _set(pool, cid, open_entry=False)
+    request(711)
+    assert log.approved == [710] and log.skipped == 1

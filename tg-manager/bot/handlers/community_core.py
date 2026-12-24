@@ -91,6 +91,23 @@ async def on_gate_request(event: ChatJoinRequest, bot: Bot, pool: asyncpg.Pool,
         except Exception:  # noqa: BLE001 — человек уже внутри, сообщение вторично
             log.info("community_core: приветствие не доставлено", exc_info=True)
         return
+    if s["open_entry"] and not s["join_stars"] and not st["until"]:
+        await event.approve()
+        rows = []
+        text = core.welcome_text(com["title"])
+        if s["invite_seat"]:
+            text += (f"\n\nХотите место в первом составе и метку у имени? Приведите друзей: {s['invite_seat']}. "
+                     "Личная ссылка — по кнопке.")
+            rows.append([InlineKeyboardButton(text="Моя ссылка для друзей",
+                                              callback_data=CbGrowthCb(cid=com["id"]).pack())])
+        more = await growth.engine_button(pool, com["owner_id"], s, (await bot.me()).username or "")
+        rows += [[InlineKeyboardButton(**b)] for b in more]
+        try:
+            await bot.send_message(event.user_chat_id, text,
+                                   reply_markup=InlineKeyboardMarkup(inline_keyboard=rows) if rows else None)
+        except Exception:  # noqa: BLE001 — человек уже внутри, сообщение вторично
+            log.info("community_core: приветствие не доставлено", exc_info=True)
+        return
     inv = await core.open_invoice(pool, http, s, u.id, com["title"])
     if not inv:
         raise SkipHandler
@@ -132,9 +149,16 @@ async def cb_growth(callback: CallbackQuery, callback_data: CbGrowthCb, pool: as
     except cb.TgError:
         await callback.answer("Не удалось создать ссылку. Попробуйте через минуту.", show_alert=True)
         return
-    await callback.answer()
-    await callback.message.answer(text, reply_markup=InlineKeyboardMarkup.model_validate(markup),
-                                  disable_web_page_preview=True)
+    # Кнопка бывает и в группе: личная ссылка уходит человеку в личку.
+    try:
+        await callback.bot.send_message(callback.from_user.id, text, disable_web_page_preview=True,
+                                        reply_markup=InlineKeyboardMarkup.model_validate(markup))
+    except Exception:  # noqa: BLE001 — бота человек ещё не открывал
+        log.info("community_core: личная ссылка не доставлена", exc_info=True)
+        await callback.answer("Не могу написать вам первым. Отправьте в группе /invite, ссылка придёт ответом.",
+                              show_alert=True)
+        return
+    await callback.answer("Ссылка у вас в личных сообщениях")
 
 
 @router.message(Command("invite"), F.chat.type.in_(_GROUP))

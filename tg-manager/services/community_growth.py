@@ -164,7 +164,7 @@ async def invite_card(pool: asyncpg.Pool, tg_api, com: dict[str, Any], s: dict[s
     if st["seat_no"]:
         text.append(f"Ваше место в первом составе №{st['seat_no']}.")
     elif s["invite_seat"] and free:
-        text.append(f"Приведите друзей: {s['invite_seat']}, и бессрочное место ваше бесплатно. Уже засчитано: "
+        text.append(f"Приведите друзей: {s['invite_seat']}, и {'бессрочное место ваше бесплатно' if s['join_stars'] else 'место в первом составе ваше'}. Уже засчитано: "
                     f"{got['counted']}.")
     if st["until"] and not st["seat_no"] and s["invite_days"]:
         text.append(f"Каждый друг продлевает ваш доступ на {s['invite_days']} дн.")
@@ -175,6 +175,35 @@ async def invite_card(pool: asyncpg.Pool, tg_api, com: dict[str, Any], s: dict[s
     return "\n\n".join(text), {"inline_keyboard": [[{"text": "Поделиться с друзьями", "url": share}]]}
 
 
+def _taken_pct(seats: int, limit: int) -> int:
+    return max([m for m in MILESTONES if limit and seats * 100 >= m * limit], default=0)
+
+
+async def announce_launch(pool: asyncpg.Pool, tg_api, com: dict[str, Any], s: dict[str, Any]) -> bool:
+    """Одно сообщение в группу при первом запуске: что изменилось для каждого
+    и что сделать прямо сейчас. Взятые на старте рубежи отдельно не объявляются."""
+    seats = int(await pool.fetchval("SELECT COUNT(*) FROM cb_core_seats WHERE community_id=$1 AND revoked_at IS NULL",
+                                    com["id"]) or 0)
+    if not s["milestones"] or not s["founder_limit"]:
+        return False
+    await pool.execute("UPDATE cb_core_settings SET milestone_done=$2 WHERE community_id=$1",
+                       com["id"], _taken_pct(seats, s["founder_limit"]))
+    text = (f"🏅 <b>В «{html.escape(com['title'])}» открыт первый состав</b>\n\n"
+            f"Мест: {s['founder_limit']}. Кто уже здесь, получает место без условий: напишите в группу любое "
+            "сообщение, и в ближайшие минуты рядом с вашим именем появится метка "
+            f"«{html.escape(s['label_founder'])}».\n\n")
+    if s["invite_seat"]:
+        text += f"Новым участникам место дают друзья: приведите {s['invite_seat']}, и оно ваше. "
+    text += "Ваш номер и статусы — /level, личная ссылка для друзей — /invite."
+    try:
+        await tg_api.call("sendMessage", chat_id=com["tg_chat_id"], text=text, parse_mode="HTML", reply_markup={
+            "inline_keyboard": [[{"text": "Моя ссылка для друзей", "callback_data": f"cbgr:{com['id']}"}]]})
+    except cb.TgError as e:
+        log.info("community_growth: запуск не объявлен community=%s: %s", com["id"], e.description)
+        return False
+    return True
+
+
 async def milestone(pool: asyncpg.Pool, tg_api, com: dict[str, Any], s: dict[str, Any]) -> int:
     """Рубеж набора — одно сообщение в группу с кнопкой «Позвать». Отметка до
     отправки; за один проход объявляется только старший из взятых рубежей."""
@@ -182,10 +211,10 @@ async def milestone(pool: asyncpg.Pool, tg_api, com: dict[str, Any], s: dict[str
         return 0
     seats = int(await pool.fetchval("SELECT COUNT(*) FROM cb_core_seats WHERE community_id=$1 AND revoked_at IS NULL",
                                     com["id"]) or 0)
-    done = [m for m in MILESTONES if seats * 100 >= m * s["founder_limit"]]
+    done = _taken_pct(seats, s["founder_limit"])
     if not done or not await pool.fetchval(
             "UPDATE cb_core_settings SET milestone_done=$2 WHERE community_id=$1 AND milestone_done < $2 RETURNING 1",
-            com["id"], done[-1]):
+            com["id"], done):
         return 0
     left = s["founder_limit"] - seats
     text = (f"🏁 Первый состав собран: {seats}. Спасибо всем, кто звал своих." if left <= 0 else
@@ -197,7 +226,7 @@ async def milestone(pool: asyncpg.Pool, tg_api, com: dict[str, Any], s: dict[str
             "inline_keyboard": [[{"text": "Позвать", "url": share}]]})
     except cb.TgError as e:
         log.info("community_growth: рубеж не объявлен community=%s: %s", com["id"], e.description)
-    return done[-1]
+    return done
 
 
 async def engine_button(pool: asyncpg.Pool, owner_id: int, s: dict[str, Any], bot_username: str) -> list[dict[str, str]]:

@@ -25,6 +25,8 @@ CREATE TABLE IF NOT EXISTS cb_core_settings (
     bot_id            BIGINT,
     autonomy          TEXT NOT NULL DEFAULT 'auto' CHECK (autonomy IN ('review', 'auto')),
     status_covers_fee BOOLEAN NOT NULL DEFAULT TRUE,
+    -- Без платы за вход заявки принимает движок (иначе решает владелец).
+    open_entry        BOOLEAN NOT NULL DEFAULT TRUE,
     return_former     BOOLEAN NOT NULL DEFAULT TRUE,
     auto_remove       BOOLEAN NOT NULL DEFAULT TRUE,
     core_min          INTEGER NOT NULL DEFAULT 30 CHECK (core_min BETWEEN 5 AND 1000),
@@ -41,6 +43,14 @@ CREATE TABLE IF NOT EXISTS cb_core_settings (
     scored_at         TIMESTAMPTZ,
     created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at        TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Кто вошёл уже после запуска ядра. Остальных бот видит впервые, когда они
+-- напишут: это старожилы, им место первого состава положено без условий.
+CREATE TABLE IF NOT EXISTS cb_core_newcomers (
+    community_id  BIGINT NOT NULL REFERENCES cb_communities(id) ON DELETE CASCADE,
+    tg_user_id    BIGINT NOT NULL,
+    PRIMARY KEY (community_id, tg_user_id)
 );
 
 -- Место первого состава. Номер выдаётся один раз и не переиспользуется:

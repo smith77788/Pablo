@@ -85,7 +85,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 com = await cb.get_community(pool, uid, cid)
 
                 async def go(api, bot_id):
-                    await core.enable(pool, api, com, bot_id)
+                    await core.enable(pool, api, com, bot_id, quick=data.get("quick") is True)
                 await _with_tg(go)
             elif data.get("enabled") is False:
                 await core.disable(pool, cid)

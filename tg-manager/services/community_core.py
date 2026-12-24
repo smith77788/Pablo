@@ -62,7 +62,7 @@ _EDITABLE = {
     "period_days": (1, 366), "grace_days": (1, 60), "core_min": (5, 1000), "node_min": (5, 1000),
     "invite_seat": (0, 100), "invite_days": (0, 365),
 }
-_FLAGS = ("status_covers_fee", "return_former", "auto_remove", "milestones", "promote_engine")
+_FLAGS = ("open_entry", "status_covers_fee", "return_former", "auto_remove", "milestones", "promote_engine")
 _LABELS = ("label_founder", "label_core", "label_node", "label_mod")
 
 
@@ -137,8 +137,46 @@ async def save_settings(pool, owner_id: int, community_id: int, data: dict[str, 
     return await get_settings(pool, community_id)
 
 
-async def enable(pool, tg, com: dict[str, Any], bot_id: int) -> dict[str, Any]:
-    """Включить: вход только по заявке, свои метки участники не меняют."""
+def suggest_limit(members: int) -> int:
+    """Мест первого состава для группы такого размера: своим хватит всем, а
+    новым остаётся столько, чтобы набор было видно и он был достижим."""
+    for v in (30, 50, 100, 200, 300, 500, 1000, 2000, 5000, 10000):
+        if v >= members * 2:
+            return v
+    return min(members * 2, _EDITABLE["founder_limit"][1])
+
+
+async def _launch(pool, tg, com: dict[str, Any], *, quick: bool) -> None:
+    """Первое включение: места своим и одно объявление в группе, чтобы польза
+    была видна сразу, а не когда наберутся новые люди."""
+    from services import community_growth
+    cid, chat_id = com["id"], com["tg_chat_id"]
+    if quick:
+        try:
+            members = int(await tg.call("getChatMemberCount", chat_id=chat_id))
+        except cb.TgError:
+            members = 0
+        if members:
+            await pool.execute("UPDATE cb_core_settings SET founder_limit=$2 WHERE community_id=$1",
+                               cid, suggest_limit(members))
+    # Молчащих бот не видит, но администраторов Telegram называет: у владельца
+    # место появится сразу, даже если группу подключили минуту назад.
+    try:
+        admins = await tg.call("getChatAdministrators", chat_id=chat_id)
+    except cb.TgError:
+        admins = []
+    for a in admins if isinstance(admins, list) else []:
+        u = a.get("user") or {}
+        if u.get("id") and not u.get("is_bot"):
+            await soc.touch_member(pool, cid, u["id"], username=u.get("username") or "",
+                                   full_name=" ".join(filter(None, (u.get("first_name"), u.get("last_name")))))
+    await seat_everyone(pool, cid)
+    await community_growth.announce_launch(pool, tg, com, await get_settings(pool, cid))
+
+
+async def enable(pool, tg, com: dict[str, Any], bot_id: int, *, quick: bool = False) -> dict[str, Any]:
+    """Включить: вход только по заявке, свои метки участники не меняют.
+    `quick` — число мест движок подбирает сам по размеру группы."""
     s = await get_settings(pool, com["id"])
     chat_id = com["tg_chat_id"]
     me = await tg.call("getChatMember", chat_id=chat_id, user_id=bot_id)
@@ -162,7 +200,7 @@ async def enable(pool, tg, com: dict[str, Any], bot_id: int) -> dict[str, Any]:
         "updated_at=now() WHERE community_id=$1", com["id"], link)
     await soc.mod_log(pool, com["id"], "владелец", "core_on", None, "Ядро сообщества включено")
     if not s["enabled_at"]:
-        await seat_everyone(pool, com["id"])   # первое включение: кто уже здесь — первый состав
+        await _launch(pool, tg, com, quick=quick)
     return await get_settings(pool, com["id"])
 
 
@@ -232,9 +270,24 @@ _LAUNCH_WHERE = """m.community_id=$1 AND m.in_chat AND NOT m.banned AND NOT EXIS
     SELECT 1 FROM cb_core_seats s WHERE s.community_id=$1 AND s.tg_user_id=m.tg_user_id)"""
 
 
-async def seat_everyone(pool, community_id: int) -> dict[str, int]:
+_OLDTIMER = """ AND NOT EXISTS (SELECT 1 FROM cb_core_newcomers n WHERE n.community_id=$1 AND n.tg_user_id=m.tg_user_id)
+    AND NOT EXISTS (SELECT 1 FROM cb_core_access a WHERE a.community_id=$1 AND a.tg_user_id=m.tg_user_id)
+    AND NOT EXISTS (SELECT 1 FROM cb_core_referrals r WHERE r.community_id=$1 AND r.invited_tg=m.tg_user_id)"""
+
+
+async def seat_oldtimers(pool, community_id: int) -> int:
+    """Старожилы, которых бот увидел только после запуска: место им положено
+    так же, как тем, кого он знал при включении."""
+    if not await pool.fetchval(f"SELECT EXISTS (SELECT 1 FROM cb_members m WHERE {_LAUNCH_WHERE}{_OLDTIMER})",
+                               community_id):
+        return 0
+    return (await seat_everyone(pool, community_id, oldtimers=True))["seated"]
+
+
+async def seat_everyone(pool, community_id: int, *, oldtimers: bool = False) -> dict[str, int]:
     """Закрепить места за теми, кто уже в группе: по старшинству вступления.
     У кого место отозвали, тот сам не возвращается."""
+    who = _LAUNCH_WHERE + (_OLDTIMER if oldtimers else "")
     async with pool.acquire() as conn, conn.transaction():
         s = await _lock(conn, community_id)
         free = max(0, s["founder_limit"] - await taken(conn, community_id))
@@ -242,9 +295,9 @@ async def seat_everyone(pool, community_id: int) -> dict[str, int]:
             f"""INSERT INTO cb_core_seats(community_id, seat_no, tg_user_id, source)
                 SELECT $1, (SELECT COALESCE(MAX(seat_no), 0) FROM cb_core_seats WHERE community_id=$1)
                            + ROW_NUMBER() OVER (ORDER BY p.joined_at, p.id), p.tg_user_id, 'launch'
-                FROM (SELECT m.id, m.tg_user_id, m.joined_at FROM cb_members m WHERE {_LAUNCH_WHERE}
+                FROM (SELECT m.id, m.tg_user_id, m.joined_at FROM cb_members m WHERE {who}
                       ORDER BY m.joined_at, m.id LIMIT $2) p""", community_id, free)
-        left = int(await conn.fetchval(f"SELECT COUNT(*) FROM cb_members m WHERE {_LAUNCH_WHERE}", community_id) or 0)
+        left = int(await conn.fetchval(f"SELECT COUNT(*) FROM cb_members m WHERE {who}", community_id) or 0)
     n = int(res.split()[-1])
     if n:
         await soc.mod_log(pool, community_id, "владелец", "core_seat", None, f"закреплено мест: {n}")
@@ -979,6 +1032,7 @@ async def tick(pool, http, tg_api) -> dict[str, int]:
             continue
         n["communities"] += 1
         try:
+            await seat_oldtimers(pool, s["community_id"])
             if not s["scored_at"] or _now() - s["scored_at"] > timedelta(hours=SCORE_EVERY_HOURS):
                 got = await score_community(pool, s)
                 n["proposed"] += got["proposed"]
@@ -1062,11 +1116,15 @@ async def overview(pool, owner_id: int, community_id: int) -> dict[str, Any]:
     leaders = await community_growth.leaders(pool, community_id)
     for k in ("enabled_at", "scored_at", "created_at", "updated_at"):
         s[k] = s[k].isoformat() if s[k] else None
-    return {"settings": s, "seats": seats, "leaders": leaders, "people": people, "bots": bots,
+    free = max(0, s["founder_limit"] - busy)
+    com = await community_of(pool, community_id)
+    share = community_growth.share_url(s["gate_link"], community_growth.invite_text(
+        com["title"], free=free, limit=s["founder_limit"])) if com and s["gate_link"] else ""
+    return {"settings": s, "share": share, "seats": seats, "leaders": leaders, "people": people, "bots": bots,
             "expired": [{"tg_user_id": e["tg_user_id"], "name": e["name"], "until": e["until"].isoformat()}
                         for e in expired[:100]],
             "stats": {**{k: int(v or 0) for k, v in c.items()}, "held": max(0, busy - int(c["seats"])),
-                      "free": max(0, s["founder_limit"] - busy), "expired": len(expired)}}
+                      "free": free, "expired": len(expired)}}
 
 
 async def card(pool, s: dict[str, Any], tg: int, name: str) -> str:

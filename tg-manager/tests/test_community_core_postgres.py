@@ -368,7 +368,7 @@ def test_connect_needs_both_and_credits_after_result(pool, core, community):  # 
     with pytest.raises(ValueError, match="уже знакомили"):
         _run(cn.create(pool, cid, broker=90, first=91, second=92, reason=why))
     assert _run(cn.send_requests(pool, tg, community, c))
-    assert {p["chat_id"] for p in tg.of("sendMessage")} == {91, 92}
+    assert {p["chat_id"] for p in tg.of("sendMessage")} - {CHAT} == {91, 92}
     assert _run(cn.decide(pool, c["id"], 90, True)) is None, "связной за других не решает"
     assert _run(cn.decide(pool, c["id"], 91, True))["status"] == "pending"
     assert _run(cn.decide(pool, c["id"], 91, True)) is None, "второе нажатие той же стороны"

@@ -35,9 +35,15 @@ function _ccRender() {
         (s.gate_link ? '<div style="margin-top:8px">Ссылка для входа</div>' +
           `<input class="inp" readonly aria-label="Ссылка для входа" value="${esc(s.gate_link)}">` +
           _cbBtn('Скопировать ссылку', 'ccCopyLink()') : '')
-      : _cbHint('Движок сам ведёт места первого состава, принимает оплату и заявки, возвращает бывших участников, ' +
-          'считает вклад и ставит метки у имени. Сначала настройте условия ниже, затем включите.')) +
-    (s.enabled ? _cbBtn('Выключить', 'ccToggle(false)', 'sec') : _cbBtn('Включить', 'ccToggle(true)')));
+      : _cbHint('Одна кнопка, и группа начинает расти сама. Подойдёт и для чата на десять человек.') +
+        ['Вы и те, кто уже в группе, получаете номер и метку рядом с именем',
+         'В группе выходит объявление с кнопкой «Моя ссылка для друзей»',
+         'Новые люди входят сами, а за приведённых друзей получают место',
+         'Активным движок сам выдаёт статусы и показывает, кто привёл больше всех'].map((t, i) =>
+          `<div style="margin:6px 0">${i + 1}. ${t}</div>`).join('') +
+        _cbHint('Число мест подберём по размеру группы, ' + (s.join_stars ? `вход ${Number(s.join_stars)} ⭐` : 'вход бесплатный') + '. Условия меняются ниже в любой момент.')) +
+    (s.enabled ? _cbBtn('Позвать людей', 'ccShare()') + _cbBtn('Выключить', 'ccToggle(false)', 'sec')
+      : s.enabled_at ? _cbBtn('Включить снова', 'ccToggle(true)') : _cbBtn('Запустить', 'ccQuick()')));
 
   if (s.enabled) {
     h += _cbCard('<div style="font-weight:600">Сейчас</div>' +
@@ -76,15 +82,17 @@ function _ccRender() {
 
   const bots = '<option value="">Не выбран</option>' + d.bots.map(b =>
     `<option value="${Number(b.bot_id)}"${Number(b.bot_id) === Number(s.bot_id) ? ' selected' : ''}>${esc(b.label)}</option>`).join('');
-  h += '<div class="sec">Условия</div>' + _cbCard('<div style="font-weight:600">Вход и продление</div>' +
+  h += (s.enabled ? '<details class="cb-advanced">' : `<details class="cb-advanced"${s.enabled_at ? ' open' : ''}>`) +
+    '<summary style="padding:12px 16px;min-height:44px;cursor:pointer">Условия и платный вход</summary>' + _cbCard('<div style="font-weight:600">Вход и продление</div>' +
     _ccNum('founder_limit', 'Мест в первом составе', s.founder_limit) +
-    _ccNum('join_stars', 'Вступление, ⭐ (0 — без оплаты, заявки решаете вы)', s.join_stars) +
+    _ccNum('join_stars', 'Вступление, ⭐ (0 — вход бесплатный)', s.join_stars) +
     _ccNum('renew_stars', 'Продление, ⭐ (0 — не продлевается)', s.renew_stars) +
     _ccNum('period_days', 'Срок доступа, дней', s.period_days) +
     _ccNum('grace_days', 'Отсрочка после срока, дней', s.grace_days) +
     `<label style="display:block;margin:6px 0">Бот, на который придут звёзды<select id="cc-bot_id" class="inp">${bots}</select></label>` +
     _cbHint('Первый состав платит один раз. Когда места закончатся, вступление даёт доступ на срок, дальше — продление. ' +
             'При сроке 30 дней Telegram продлевает сам.') +
+    _ccChk('open_entry', 'При бесплатном входе принимать заявки сразу, без меня', s.open_entry) +
     _ccChk('status_covers_fee', 'Кто держит статус за вклад, не платит за продление', s.status_covers_fee) +
     _ccChk('return_former', 'Бывшие участники возвращаются бесплатно', s.return_former) +
     _ccChk('auto_remove', 'Исключать не продливших без моего решения', s.auto_remove) +
@@ -105,7 +113,8 @@ function _ccRender() {
     `<option value="review"${s.autonomy === 'review' ? ' selected' : ''}>Движок предлагает, решаю я</option>` +
     `<option value="auto"${s.autonomy === 'auto' ? ' selected' : ''}>Движок выдаёт и снимает сам</option></select></label>` +
     _ccNum('core_min', 'Порог для «Ядра», очков', s.core_min) + _ccNum('node_min', 'Порог для «Связного», очков', s.node_min) +
-    _cbBtn('Сохранить', 'ccSave()'));
+    _cbBtn('Сохранить', 'ccSave()') + (s.enabled || s.enabled_at ? '' : _cbBtn('Запустить на этих условиях', 'ccToggle(true)', 'sec'))) +
+    '</details>';
   _cbPane(h);
 }
 
@@ -113,7 +122,7 @@ function _ccForm() {
   const out = {};
   ['founder_limit', 'join_stars', 'renew_stars', 'period_days', 'grace_days', 'core_min', 'node_min', 'invite_seat', 'invite_days',
    'bot_id', 'autonomy', 'label_founder', 'label_core', 'label_node', 'label_mod'].forEach(k => { out[k] = _cbVal('cc-' + k); });
-  ['status_covers_fee', 'return_former', 'auto_remove', 'milestones', 'promote_engine'].forEach(k => { out[k] = _cbChk('cc-' + k); });
+  ['open_entry', 'status_covers_fee', 'return_former', 'auto_remove', 'milestones', 'promote_engine'].forEach(k => { out[k] = _cbChk('cc-' + k); });
   return out;
 }
 
@@ -128,6 +137,16 @@ async function _ccPost(path, body, done) {
 async function ccSave() {
   const d = await _ccPost('/settings', _ccForm(), '✅ Сохранено');
   if (d) { _ccData = d; _ccRender(); }
+}
+async function ccQuick() {
+  if (!await askConfirm('Запустить? Бот включит вход по заявке, закрепит места за теми, кто уже в группе, и напишет в неё одно объявление.')) return;
+  const d = await _ccPost('/settings', {enabled: true, quick: true}, '✅ Работает. Теперь позовите людей');
+  if (d) { _ccData = d; _ccRender(); }
+}
+function ccShare() {
+  const wa = window.Telegram && window.Telegram.WebApp;
+  if (wa && typeof wa.openTelegramLink === 'function') wa.openTelegramLink(_ccData.share);
+  else ccCopyLink();
 }
 async function ccToggle(on) {
   if (!await askConfirm(on

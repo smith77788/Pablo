@@ -75,6 +75,12 @@ async def touch_member(pool: asyncpg.Pool, community_id: int, user_id: int, *,
              last_seen_at=now(), updated_at=now()""",
         community_id, user_id, username or "", full_name or "", 1 if message else 0,
         not left, left, joined)
+    if joined:
+        await pool.execute(
+            """INSERT INTO cb_core_newcomers(community_id, tg_user_id)
+               SELECT $1, $2 WHERE EXISTS (SELECT 1 FROM cb_core_settings WHERE community_id=$1
+                                           AND enabled_at IS NOT NULL)
+               ON CONFLICT DO NOTHING""", community_id, user_id)
     if message:
         # Дни участия нужны только ядру (services/community_core): без него не копим.
         await pool.execute(
