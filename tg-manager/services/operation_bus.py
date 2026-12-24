@@ -802,6 +802,16 @@ OP_REGISTRY: dict[str, dict] = {
         "max_retries": 2,
         "icon": "📨",
     },
+    # Контракты и журнал событий (services/direct_invite). Повтор не нужен:
+    # следующий запуск сам решает по журналу, сверять или отправлять.
+    "direct_invite": {
+        "dedup_window_sec": IRREVERSIBLE_DEDUP_WINDOW_SEC,
+        "description": "Прямые приглашения",
+        "min_plan": "pro",
+        "max_retries": 0,
+        "icon": "🤝",
+        "timeout_sec": 2 * 3600,
+    },
     "create_chatlist_folder": {
         "description": "Сборка общей папки и экспорт chatlist-ссылки",
         "min_plan": "starter",

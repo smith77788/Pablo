@@ -16,7 +16,7 @@
 | `services/geo_os/sync.py` | исполнитель операции `geo_sync`: правки созданных ресурсов и проверка в Telegram |
 | `services/mini_app_geo_os.py` | ручки `/api/miniapp/geo_os/*` |
 | `mini_app/screens/geo_os*.js`, `mini_app/geo_os.css` | экран |
-| `schema_v550_geo_os.sql`, `schema_v551_geo_os_edits.sql` | таблицы и подтверждённые правки |
+| `schema_v550_geo_os.sql`, `schema_v552_geo_os_edits.sql` | таблицы и подтверждённые правки |
 
 Всё, кроме `store` и `copilot.ask`, — чистые функции от (проект, снимок фактов).
 

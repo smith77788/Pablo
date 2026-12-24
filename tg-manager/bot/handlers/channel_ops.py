@@ -6651,7 +6651,7 @@ async def _cinv_bg_inner(
         f"📨 <b>Шаг {_invite_step}/{_total_steps}:</b> Рассылаю инвайты ({_n_accs} аккаунтов)..."
     )
 
-    _untried = [0]
+    _door: list[dict] = []   # ответы двери по аккаунтам
 
     async def _invite_one(acc: dict, chunk: list) -> tuple[int, int]:
         if not chunk:
@@ -6679,7 +6679,7 @@ async def _cinv_bg_inner(
             await _idd.settle(pool, user_id, _dedup_keys, acc["id"], res)
             # Недошедшие (пауза Telegram, нет прав) — не ошибки: их никто не
             # отклонял, следующий запуск позовёт их (приглашённых журнал отсеет).
-            _untried[0] += len(res.get("untried") or [])
+            _door.append(res)
             if res.get("error"):
                 log.warning("cinv hard error acc=%s: %s", acc["id"], res["error"])
             log.info(
@@ -6688,7 +6688,7 @@ async def _cinv_bg_inner(
             return invited, failed
         except Exception as e:
             log.warning("cinv invite acc=%s: %s", acc["id"], e)
-            _untried[0] += len(chunk)
+            _door.append({"untried": chunk})
             return 0, 0
 
     invite_results = await asyncio.gather(
@@ -6709,9 +6709,7 @@ async def _cinv_bg_inner(
         f"✅ <b>Инвайт завершён!</b>\n\n"
         f"Канал: <b>{_ch_disp}</b>\n"
         f"Контактов: <b>{num_ru(len(identifiers))}</b> · приглашено: <b>{total_invited}</b> · ошибок: <b>{total_failed}</b>"
-        + (f"\n⏸ Не дошла очередь: <b>{skipped_by_cap + _untried[0]}</b> — лимиты аккаунтов "
-           "на сегодня или пауза Telegram. Запустите ещё раз позже: уже приглашённым "
-           "повторно не придёт." if skipped_by_cap + _untried[0] else "")
+        + _idd.unfinished_note(skipped_by_cap, _door)
         + _skip_note
         + (f"\n\n📊 <b>Разбивка:</b>\n{_breakdown}" if _breakdown else "")
     )
