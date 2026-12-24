@@ -14,7 +14,7 @@ from asyncpg import InterfaceError, PostgresError, UndefinedTableError
 from services import farm_catalogue, farm_job_review
 from services.channel_change_approval import ApprovalError
 from services import resource_farm as rf
-from services.resource_lifecycle import profiles
+from services.resource_lifecycle import genome, profiles
 from services.resource_lifecycle.store import LifecycleError
 
 
@@ -63,6 +63,8 @@ def setup_routes(app: web.Application, pool) -> None:
             "presets": {k: v["label"] for k, v in rf.PRESETS.items()},
             "paces": {k: v["label"] for k, v in rf.PACES.items()},
             "activity": {k: v["label"] for k, v in rf.ACTIVITY_LEVELS.items()},
+            "purposes": genome.PURPOSES,
+            "languages": genome.LANGUAGES,
             "kinds": rf.KIND_LABELS,
             "statuses": rf.STATUS_LABELS,
             "sorts": list(rf.SORTS),

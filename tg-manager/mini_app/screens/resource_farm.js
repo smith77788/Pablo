@@ -16,7 +16,7 @@ let FARM_READ = 0, FARM_SCOPE = null, FARM_MORE = null;
 let FARM_SUM = null, FARM_FIRST = false;
 let FARM_PIN_SCOPE = null, FARM_JOB_REVIEW = null;
 
-const FARM_LABEL = {warming:'Отлёживается',ready:'Готово',reserved:'В заказах',transferring:'Передаётся',
+const FARM_LABEL = {warming:'Отлёживается',ready:'Срок выдержан',reserved:'В заказах',transferring:'Передаётся',
     transferred:'Передано',confirmed:'Подтверждено',failed:'Ошибка'};
 const FARM_STATUS_ICO = { warming: '🌱', ready: '✅', reserved: '📦', transferring: '🔄',
   transferred: '📤', confirmed: '🤝', failed: '⚠️', creating: '⏳' };
@@ -144,13 +144,15 @@ function _farmOverview() {
     ico:FARM_STATUS_ICO[k],label,value:UI.num(FARM_SUM.totals?.[k]||0),fn:'farmSetStatus',args:[k],
   })));
   const ra = FARM_SUM.ready_age || {};
-  const ageLine=Object.entries(FARM_KINDS).map(([k,label])=>label+': готово от месяца '+UI.num(ra[k]?.m1||0)+
+  const ageLine=Object.entries(FARM_KINDS).map(([k,label])=>label+': выдержано от месяца '+UI.num(ra[k]?.m1||0)+
     ', от года '+UI.num(ra[k]?.y1||0)).join(' · ');
   return h + '<div style="font-size:var(--fs-sm);color:var(--hint);margin:6px 2px 10px">' + UI.esc(ageLine) + '</div>';
 }
 
 function _farmResources() {
-  const h = '<div id="farm-summary">' + _farmOverview() + '</div>' + _farmFilters();
+  const h = '<div class="ui-block rl-actions">' + UI.button('Готовность и причины', 'openResourceLifecycle') +
+    UI.button('Черновики и сравнение', 'openResourceLab') + '</div>' +
+    '<div id="farm-summary">' + _farmOverview() + '</div>' + _farmFilters();
   if (!FARM_LIST.length) return h + UI.empty(FARM_FILTER.kind || FARM_FILTER.status || FARM_FILTER.min_age || FARM_FILTER.q
     ? 'Нет подходящих ресурсов' : 'Ферма пуста. Откройте «Создание».');
   return h + '<button class="btn btn-s" type="button" onclick="farmAddPicked()">Сохранить в «Каналы и чаты»</button>' +
@@ -164,7 +166,7 @@ function _farmFilters() {
     (all ? '<option value="">' + UI.esc(all) + '</option>' : '') +
     Object.keys(opts).map(k => '<option value="' + UI.esc(k) + '"' + (k === val ? ' selected' : '') + '>' + UI.esc(opts[k]) + '</option>').join('') +
     '</select>';
-  const sorts = { created_desc: 'Сначала новые', created_asc: 'Сначала старые', readiness_desc: 'По готовности',
+  const sorts = { created_desc: 'Сначала новые', created_asc: 'Сначала старые', readiness_desc: 'По сроку отлёжки',
     last_post_desc: 'По последнему посту', status: 'По статусу' };
   return '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">' +
     sel('farm-f-kind', FARM_KINDS, FARM_FILTER.kind, 'Все типы') +
@@ -197,9 +199,10 @@ function _farmRow(r) {
     '<div class="row-val">' + UI.esc(meta) + '</div>' +
     '<div class="row-val" style="color:var(--hint)">создан ' + UI.esc((r.created_at || '').slice(0, 10)) +
       (r.creator_phone ? ' · аккаунт ' + UI.esc(r.creator_username ? '@' + r.creator_username : r.creator_phone) : '') +
-      ' · готовность ' + UI.num(r.readiness) + '%</div>' + bar +
+      ' · срок отлёжки ' + UI.num(r.readiness) + '%</div>' + bar +
     (r.last_error && r.status !== 'confirmed' ? '<div class="row-val" style="color:var(--yellow)">⚠️ ' + UI.esc(r.last_error) + '</div>' : '') +
-    '</div></summary><div class="field-note">' + publicLink + '</div>' + choice + '</details>';
+    '</div></summary><div class="field-note">' + publicLink + '</div>' + choice +
+    (_farmValidId(id) ? '<div class="ui-block">' + UI.button('Паспорт и настройки', 'openResourcePassport', 'farm', id) + '</div>' : '') + '</details>';
 }
 
 function farmSetStatus(st) { FARM_FILTER.status = st; FARM_TAB = 'res'; farmRender(); }
@@ -561,13 +564,17 @@ async function _farmContent(editorScope,editorActive) {
   const d=await api('/api/miniapp/farm/profiles',{editorScope,editorActive});
   const presets = (FARM_META && FARM_META.presets) || {};
   const act = (FARM_META && FARM_META.activity) || {};
-  const p = FARM_PROFILE_EDIT || { name: '', preset: 'medium', topic: '', ai_prompt: '', ai_share: 50, activity: 'normal', schedule_days: 0, templates: [] };
+  const p = FARM_PROFILE_EDIT || { name: '', preset: 'medium', topic: '', ai_prompt: '', ai_share: 50, activity: 'normal', schedule_days: 0, templates: [],
+    purpose: '', language: 'ru', backup_admin: false };
   const opt = (o, val) => Object.keys(o).map(k => '<option value="' + k + '"' + (k === val ? ' selected' : '') + '>' + UI.esc(o[k]) + '</option>').join('');
   let h = UI.block(p.id ? 'Профиль #' + p.id : 'Новый профиль',
     '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
     '<input id="farm-p-name" placeholder="Название профиля" value="' + UI.esc(p.name) + '" class="inp" style="flex:1 1 100%">' +
     '<select id="farm-p-preset" class="inp" style="flex:1 1 45%">' + opt(Object.fromEntries(Object.entries(presets).map(([k, v]) => [k, 'Пресет: ' + v])), p.preset) + '</select>' +
     '<select id="farm-p-act" class="inp" style="flex:1 1 45%">' + opt(Object.fromEntries(Object.entries(act).map(([k, v]) => [k, 'Живость: ' + v])), p.activity) + '</select>' +
+    '<select id="farm-p-purpose" aria-label="Назначение" class="inp" style="flex:1 1 45%"><option value="">Назначение: по виду ресурса</option>' + opt((FARM_META && FARM_META.purposes) || {}, p.purpose) + '</select>' +
+    '<select id="farm-p-lang" aria-label="Язык публикаций" class="inp" style="flex:1 1 45%">' + opt((FARM_META && FARM_META.languages) || {ru: 'Русский'}, p.language || 'ru') + '</select>' +
+    '<label class="chk-row tap-label" style="flex:1 1 100%"><input type="checkbox" id="farm-p-backup"' + (p.backup_admin ? ' checked' : '') + '> Требовать резервного администратора</label>' +
     '<input id="farm-p-topic" placeholder="Тема ресурсов" value="' + UI.esc(p.topic) + '" class="inp" style="flex:1 1 100%">' +
     '<textarea id="farm-p-prompt" rows="2" placeholder="Тон, формат, рубрики" class="inp" style="flex:1 1 100%">' + UI.esc(p.ai_prompt) + '</textarea>' +
     '<label style="flex:1 1 100%;font-size:var(--fs-sm)">Доля постов от ИИ: <b id="farm-p-share-v">' + (p.ai_share) + '%</b>' +
@@ -577,10 +584,12 @@ async function _farmContent(editorScope,editorActive) {
       '<span class="muted" style="display:block">Посты ставятся в очередь Telegram. Частота по пресету, до 90 отложенных.</span></label>' +
     '<textarea id="farm-p-tpl" rows="6" placeholder="Заготовки через строку ---; варианты {а|б}." class="inp" style="flex:1 1 100%">' +
       UI.esc((p.templates || []).join('\n---\n')) + '</textarea>' +
-    '</div>' + UI.button('💾 Сохранить профиль', 'farmSaveProfile') + (p.id ? UI.button('Новый', 'farmNewProfile') : ''));
+    '</div>' + UI.button('💾 Сохранить профиль', 'farmSaveProfile') + (p.id ? UI.button('Новый', 'farmNewProfile') + UI.button('История', 'openProfileHistory', p.id) : ''));
   h += UI.block('Профили', (d.items || []).length ? d.items.map(x =>
     '<div class="row" id="farm-profile-' + UI.esc(x.id) + '"><div class="row-body" onclick="farmEditProfile(' + x.id + ',this)" style="cursor:pointer"><div class="row-name">' + UI.esc(x.name) + '</div>' +
-    '<div class="row-val">' + UI.esc((presets[x.preset] || x.preset) + ' · ИИ ' + x.ai_share + '%' + (x.schedule_days ? ' · отложенные на ' + x.schedule_days + ' дн.' : '') + ' · заготовок ' + x.templates_n + ' · ресурсов ' + x.resources_n) + '</div></div>' +
+    '<div class="row-val">' + UI.esc((presets[x.preset] || x.preset) + ' · ИИ ' + x.ai_share + '%' + (x.schedule_days ? ' · отложенные на ' + x.schedule_days + ' дн.' : '') + ' · заготовок ' + x.templates_n + ' · ресурсов ' + x.resources_n) + '</div>' +
+    (x.resources_n && d.items.length > 1 ? '<select class="inp" data-heir aria-label="Кому передать ресурсы при удалении" onclick="event.stopPropagation()" hidden><option value="">Кому передать ресурсы?</option>' +
+      d.items.filter(y => y.id !== x.id).map(y => '<option value="' + Number(y.id) + '">' + UI.esc(y.name) + '</option>').join('') + '</select>' : '') + '</div>' +
     '<div class="row-right">' + UI.button('🗑', 'farmDeleteProfile', x.id) + '</div></div>').join('') : UI.empty('Профилей пока нет'));
   return h;
 }
