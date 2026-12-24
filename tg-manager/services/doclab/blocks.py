@@ -6,13 +6,13 @@
 """
 from __future__ import annotations
 
-import csv
 import io
 import json
 import re
 from decimal import Decimal
 from typing import Any
 
+from services import security
 from services.doclab import LabError
 from services.doclab import engine as en
 from services.doclab import invariants as iv
@@ -193,26 +193,21 @@ def personal(schema: en.Schema) -> list[str]:
     return [f["id"] for f in schema["fields"] if f["type"] in PERSONAL]
 
 
-def _safe(v: str) -> str:
-    """Ячейка, которую табличный редактор принял бы за формулу, остаётся текстом."""
-    return "'" + v if v[:1] in ("=", "+", "-", "@", "\t", "\r") and not re.fullmatch(r"[+\-]?\d+(\.\d+)?", v) else v
-
-
 def export(fmt: str, head: list[str], rows: list[list[str]], full: Any) -> tuple[bytes, str]:
     if fmt == "json":
         return json.dumps(full, ensure_ascii=False, indent=1).encode(), "application/json"
     if fmt == "csv":
         buf = io.StringIO()
-        w = csv.writer(buf, delimiter=";")
-        w.writerow([_safe(h) for h in head])
-        w.writerows([[_safe(c) for c in r] for r in rows])
+        w = security.safe_csv_writer(buf, delimiter=";")
+        w.writerow(head)
+        w.writerows(rows)
         return b"\xef\xbb\xbf" + buf.getvalue().encode(), "text/csv"
     from openpyxl import Workbook
     wb = Workbook(write_only=True)
     ws = wb.create_sheet("Результат")
     bad = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
     for r in [head, *rows]:
-        ws.append([bad.sub("", _safe(c)) for c in r])
+        ws.append([bad.sub("", security.csv_safe_cell(c)) for c in r])
     out = io.BytesIO()
     wb.save(out)
     return out.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"

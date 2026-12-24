@@ -66,6 +66,8 @@ def test_resource_without_creator_and_backup_is_deferred_with_named_reason(monke
 
     monkeypatch.setattr(ops, "_accounts", AsyncMock(return_value=[]))
     monkeypatch.setattr(ops, "_maintain", AsyncMock())
+    monkeypatch.setattr(ops.lifecycle, "run_requests", AsyncMock(
+        return_value={"verified": 0, "repaired": 0, "repair_failed": 0}))
     monkeypatch.setattr(ops, "_post_one", lambda *a, **k: pytest.fail("публиковать некем"))
 
     result = asyncio.run(ops.exec_tend(Pool(), None, 88, 5, {}))

@@ -528,7 +528,7 @@ async def records(pool: Any, owner: int, pid: int, *, q: str = "", only_open: bo
             args = (pid, _terms(q), only_open)
             total = await conn.fetchval(f"SELECT COUNT(*) FROM dl_entities WHERE {cond}", *args)
             rows = await conn.fetch(f"SELECT key, body, open, cardinality(materials) AS srcs, changed_at FROM dl_entities WHERE {cond} "
-                                    "ORDER BY open DESC, key LIMIT $4 OFFSET $5", *args, limit, offset)
+                                    "ORDER BY open DESC, project_id, key LIMIT $4 OFFSET $5", *args, limit, offset)
             return {"mode": "entities", "total": total, "items": [{"key": r["key"], "open": r["open"], "sources": r["srcs"], "changed_at": r["changed_at"].isoformat(),
                                                                    "fields": _show(sc["body"], _js(r["body"]))} for r in rows]}
         base = f"FROM ({_LIVE}) l JOIN dl_rows r ON r.version_id=l.id WHERE l.age=1 AND (cardinality($2::text[])=0 OR EXISTS " \
