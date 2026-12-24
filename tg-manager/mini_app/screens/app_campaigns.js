@@ -945,6 +945,11 @@ function openRegCheckMore() {
   return _loadRegCheckHistory(history, true);
 }
 
+async function regFollows() {
+  try { (await import('/miniapp/entity_follows.js')).openFollows(); }
+  catch(e) { toast('⚠️ '+errRu(e, 'Раздел не загрузился')); }
+}
+
 async function openRegCheck() {
   push('s-regcheck');
   const history = REGCHK_HISTORY = {session:_editorAuth(), rows:[], pending:false, hasMore:false};
@@ -988,7 +993,7 @@ async function _loadRegCheckHistory(history, more, emptyHistory, pager) {
       : (emptyHistory ? emptyHistory() : empty('📅','История пуста','Нажмите Проверить', {label:'📅 Проверить', fn:'openRegCheckModal()'}));
     history.rows = checks;
     history.hasMore = page.length > 0 && rcTotal > checks.length;
-    txt('regCheckList', rendered);
+    txt('regCheckList', '<button class="btn btn-s" style="width:100%;margin-bottom:8px" onclick="regFollows()">📌 За кем слежу</button>' + rendered);
     txt('regCheckPager',history.hasMore ? (pager ? pager(checks.length, rcTotal) : moreBtn(checks.length, rcTotal, 'openRegCheckMore()')) : '');
   } catch(e) {
     if (!current()) return;

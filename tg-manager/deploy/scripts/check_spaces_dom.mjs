@@ -56,7 +56,14 @@ try {
       });
       assert.deepEqual(r, {wide: [], small: [], doc: 0}, `${width}px, ${what}`);
     };
-    const saved = async () => { await sh.waitFor({state: 'detached'}); await scr.locator('#spcPane').waitFor(); };
+    // Лист закрывается раньше, чем приходит свежий проект: ждём и ответы, иначе
+    // на медленной машине проверка читает экран до сохранения.
+    let flying = 0;
+    const ours = q => q.url().includes('/api/miniapp/spaces');
+    page.on('request', q => { if (ours(q)) flying++; });
+    for (const ev of ['requestfinished', 'requestfailed']) page.on(ev, q => { if (ours(q)) flying--; });
+    const quiet = async () => { for (let calm = 0, i = 0; calm < 3; i++) { assert.ok(i < 200, 'ответы сервера не пришли'); await page.waitForTimeout(40); calm = flying ? 0 : calm + 1; } };
+    const saved = async () => { await sh.waitFor({state: 'detached'}); await quiet(); await scr.locator('#spcPane').waitFor(); };
     const tab = async (k, wait) => { await act(scr, 'tab').and(page.locator(`[data-v="${k}"]`)).click(); if (wait) await scr.locator(wait).first().waitFor(); await fits('вкладка ' + k); };
     const view = async k => { await act(scr, 'view').and(page.locator(`[data-v="${k}"]`)).click(); await fits('вид ' + k); };
     const node = id => page.locator(`#s-space .spc-main[data-a="edit"][data-v="${id}"]`);
@@ -64,14 +71,12 @@ try {
     // 1. От описания до проекта.
     await page.evaluate(() => openCommunityBuilder());
     taps++;
-    await tap(page.locator('#s-cb button:has-text("Спроектировать словами")'));
-    await act(page.locator('#s-spaces'), 'new', 'Описать').waitFor();
-    await fits('список');
-    await tap(act(page.locator('#s-spaces'), 'new', 'Описать'));
-    await sh.locator('#spcGoal').fill(GOAL);
-    await tap(act(sh, 'compile', 'Собрать проект'));
+    await page.locator('#cbSay').fill(GOAL);
+    await shot('0-vhod');
+    await tap(page.locator('#s-cb button:has-text("Собрать проект")'));
     await act(sh, 'create').waitFor();
     await fits('черновик проекта'); await shot('1-opisanie');
+    assert.equal(await sh.locator('#spcGoal').inputValue(), GOAL, 'описание потерялось по дороге');
     await tap(act(sh, 'create'));
     await scr.locator('#spcPane .spc-row').first().waitFor();
     out[width] = {tapsToProject: taps};
@@ -108,7 +113,7 @@ try {
     await fits('последствия'); await shot('4-posledstviya');
     await act(sh, 'commit').click(); await saved();
     await tab('check'); await shot('5-proverka');
-    assert.match(await scr.locator('#spcPane').textContent(), /0 из \d+ целей/);
+    assert.match(await scr.locator('#spcPane').textContent(), /^0 из \d+ целей/);
     await act(scr, 'fix', 'Дать 3 минуты').click();
     await page.waitForFunction(() => !/^0 из/.test(document.querySelector('#spcPane').textContent.trim()));
     await tab('advice', '.spc-card'); await shot('6-sovety');
@@ -138,6 +143,10 @@ try {
     const n0 = await scr.locator('#spcPane .spc-card').count();
     await scr.locator('.spc-card:has-text("Дать 3 минуты") [data-a="undo"]').click();
     await page.waitForFunction(n => document.querySelectorAll('#spcPane .spc-card').length > n, n0);
+    // Возврат старой версии сначала показывает, чем за него платят.
+    await act(scr, 'restore').last().click();
+    await act(sh, 'restoreOk').waitFor(); await fits('возврат версии'); await shot('7b-vozvrat');
+    await act(sh, 'close').last().click(); await sh.waitFor({state: 'detached'});
     await tab('build'); await view('tree');
     assert.equal(await scr.locator('.row-name:has-text("Визитки")').count(), 1, 'отмена задела чужую правку');
     await tab('check');
@@ -175,6 +184,25 @@ try {
     await act(scr, 'deploy').click();
     await page.locator('#s-cbc.show').waitFor();
     await page.locator('#s-cbc-body button:has-text("Предпросмотр")').first().waitFor();
+
+    // 7б. Через месяц: в одном разделе тишина — проект предлагает правку.
+    await page.evaluate(w => fetch('/__live?w=' + w), width);
+    await page.evaluate(() => openSpaces('project'));
+    await page.evaluate(() => { back(); });
+    await scr.locator('#spcPane').waitFor();
+    await tab('check', '.spc-card:has-text("ни одного сообщения")'); await shot('12-zhizn');
+    await act(scr, 'fix', 'Объединить с общим чатом').first().waitFor();
+
+    // 7в. Новая группа прямо из проекта: одно подтверждение, ход, связь.
+    await page.evaluate(t => openSpaces('new', t), 'Клуб садоводов: советы, обмен семенами, встречи');
+    await act(sh, 'create').waitFor(); await act(sh, 'create').click();
+    await scr.locator('.hdr-title:has-text("садоводов")').waitFor();
+    await tab('ship', '#spcAcc'); await shot('13-novaya-gruppa');
+    await act(scr, 'birth').click();
+    await scr.locator('.spc-card:has-text("Группа создаётся")').waitFor(); await fits('создание группы'); await shot('14-sozdaetsya');
+    assert.match(await page.evaluate(() => window.__asked), /нельзя отменить/);
+    await page.evaluate(() => fetch('/__born'));
+    await scr.locator('[data-a="deploy"]').waitFor({timeout: 15000}); await fits('группа создана'); await shot('15-sozdana');
 
     // 8. Рабочее место: страница из модулей открывает настоящий модуль.
     await page.evaluate(() => openSpaces());
