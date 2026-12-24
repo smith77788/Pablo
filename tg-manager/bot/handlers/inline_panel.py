@@ -31,6 +31,7 @@ from aiogram.types import (
 
 from services import op_owner_controls as controls
 from services import op_status
+from services.owner_time import when as _at
 
 router = Router(name="inline_operational_panel")
 log = logging.getLogger(__name__)
@@ -108,7 +109,7 @@ def _markup(rows) -> InlineKeyboardMarkup:
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).strftime("%H:%M UTC")
+    return _at(datetime.now(timezone.utc), "%H:%M")
 
 
 # ── Данные ──────────────────────────────────────────────────────────────────

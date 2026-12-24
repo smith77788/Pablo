@@ -24,6 +24,7 @@ from bot.utils.op_helpers import safe_answer, terminal_kb
 log = logging.getLogger(__name__)
 from bot.utils.fmt import num_ru  # noqa: E402
 from bot.utils.op_helpers import cancel_kb
+from services.owner_time import when as _at
 
 router = Router()
 
@@ -2714,7 +2715,7 @@ async def cb_seo_bot_history(
 
     lines = ["📜 <b>История SEO-проверок бота</b>\n"]
     for rec in history:
-        ts = rec["checked_at"].strftime("%d.%m.%y %H:%M")
+        ts = _at(rec["checked_at"], "%d.%m.%y %H:%M")
         bar = _score_bar(rec["score"])
         lines.append(f"  [{ts}] {bar}")
 
@@ -2761,7 +2762,7 @@ async def cb_seo_chan_history(
     # Show trend: compare consecutive scores
     scores = [r["score"] for r in history]
     for i, rec in enumerate(history):
-        ts = rec["checked_at"].strftime("%d.%m.%y %H:%M")
+        ts = _at(rec["checked_at"], "%d.%m.%y %H:%M")
         sc = rec["score"]
         if i + 1 < len(scores):
             prev = scores[i + 1]

@@ -6,7 +6,7 @@
  "modules": {
   "screens/account_login.js": 4475,
   "screens/account_picker.js": 2696,
-  "screens/accounts_list.js": 22714,
+  "screens/accounts_list.js": 22800,
   "screens/action_log.js": 4244,
   "screens/ad_intel.js": 8937,
   "screens/agent_bridge.js": 3177,
@@ -109,7 +109,7 @@
   "screens/resource_passport.js": 6367,
   "screens/retention.js": 3144,
   "screens/sales_autopilot.js": 5637,
-  "screens/sales_manager.js": 28600,
+  "screens/sales_manager.js": 28700,
   "screens/selfpromo.js": 6919,
   "screens/shield_check.js": 7192,
   "screens/spintax.js": 3053,

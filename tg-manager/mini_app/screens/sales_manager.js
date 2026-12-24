@@ -448,7 +448,7 @@ function _spChips(id, cls, label, items, note) {
 function _spRenderForm(persona, products) {
   // «Тайная цена», «Договорённости сам» и профиль клиента — на экране
   // «Сделки на автопилоте» (screens/sales_autopilot.js), а не в этой форме.
-  // Печать цен вставляется здесь, а не в SP_FORM: массив уходит в первое
+  // Поля вставляются здесь, а не в SP_FORM: массив уходит в первое
   // открытие мини-аппа, а эта функция — в ленивый кусок.
   if (!SP_FORM.some(f => f.k === 'handoff_topics')) {
     SP_FORM.splice(SP_FORM.findIndex(f => f.k === 'handoff_triggers') + 1 || SP_FORM.length, 0,
@@ -1269,7 +1269,8 @@ function _spChatRender() {
     return '<div style="display:flex;flex-direction:column;align-items:' + (mine ? 'flex-end' : 'flex-start') + ';margin:4px 0">' +
       '<div style="max-width:80%;padding:7px 10px;border-radius:12px;white-space:pre-wrap;' +
       'background:' + (mine ? 'var(--btn-solid)' : 'var(--bg)') + ';color:' + (mine ? 'var(--btn-text)' : 'var(--fg)') + '">' +
-      esc(m.content) + '</div>' + save + '</div>';
+      esc(m.content) + '</div>' + ((m.why || []).length ? '<div style="max-width:80%;margin:2px 0 0 4px;' +
+      'font-size:var(--fs-xs);color:var(--hint)">' + m.why.map(esc).join('<br>') + '</div>' : '') + save + '</div>';
   }).join('');
   log.scrollTop = log.scrollHeight;
 }
@@ -1289,8 +1290,8 @@ async function spChatSend() {
   if (log) { log.appendChild(typing); log.scrollTop = log.scrollHeight; }
   try {
     const r = await api('/api/miniapp/sales/persona/' + _spChatPid + '/chat',
-      { method: 'POST', body: JSON.stringify({ text: text, history: _spChatHistory.slice(0, -1) }) });
-    _spChatHistory.push({ role: 'assistant', content: r.reply || '—' });
+      { method: 'POST', body: JSON.stringify({ text: text, history: _spChatHistory.slice(0, -1).map(m => ({ role: m.role, content: m.content })) }) });
+    _spChatHistory.push({ role: 'assistant', content: r.reply || '—', why: r.why || [] });
     _spChatRender();
   } catch (e) {
     if (typing) typing.remove();
