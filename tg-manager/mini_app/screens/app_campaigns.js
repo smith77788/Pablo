@@ -938,6 +938,11 @@ function openRegCheckMore() {
   return _loadRegCheckHistory(history, true);
 }
 
+async function regFollows() {
+  try { (await import('/miniapp/entity_follows.js')).openFollows(); }
+  catch(e) { toast('⚠️ '+errRu(e, 'Раздел не загрузился')); }
+}
+
 async function openRegCheck() {
   push('s-regcheck');
   const history = REGCHK_HISTORY = {session:_editorAuth(), rows:[], pending:false, hasMore:false};
@@ -981,7 +986,7 @@ async function _loadRegCheckHistory(history, more, emptyHistory, pager) {
       : (emptyHistory ? emptyHistory() : empty('📅','История пуста','Нажмите Проверить', {label:'📅 Проверить', fn:'openRegCheckModal()'}));
     history.rows = checks;
     history.hasMore = page.length > 0 && rcTotal > checks.length;
-    txt('regCheckList', rendered);
+    txt('regCheckList', '<button class="btn btn-s" style="width:100%;margin-bottom:8px" onclick="regFollows()">📌 За кем слежу</button>' + rendered);
     txt('regCheckPager',history.hasMore ? (pager ? pager(checks.length, rcTotal) : moreBtn(checks.length, rcTotal, 'openRegCheckMore()')) : '');
   } catch(e) {
     if (!current()) return;
@@ -1197,6 +1202,11 @@ async function openDmReport(id) {
       <div class="kpi-card"><div class="kpi-val" style="color:${left?'var(--orange)':'var(--hint)'}">${
         tot ? num(left) : '—'}</div><div class="kpi-lbl">Осталось</div></div>
     </div>`;
+    // Кампания, начатая до исправления журнала: часть получателей без id
+    // записана без имени — сервер объясняет это словами.
+    if (d.legacy_note) {
+      h += `<div class="li-sub wrap" style="padding:0 4px 10px">${esc(d.legacy_note)}</div>`;
+    }
     if (!_DMR_STATUSES.length) {
       h += empty('📭','Отправок ещё не было','Отчёт заполнится, как только кампания начнёт отправлять');
     } else {

@@ -870,10 +870,11 @@ function crmAct(op, a, b) {
     const origin = exportOrigin(), active = origin.editorActive;
     const v = await askChoice('Клиенты', [{value: 'export', label: 'Выгрузить CSV'},
       {value: 'effect', label: '📊 Польза подсказок CRM'}, {value: 'settings', label: '⚙️ Настройки CRM'},
-      {value: 'zero', label: '📥 Загрузить старые переписки'}]);
+      {value: 'zero', label: '📥 Загрузить старые переписки'}, {value: 'tools', label: '🧰 Сводка, файлы, QR и сайт'}]);
     if (!active()) return;
+    // Сводка, книга продаж, паспорт, архив, QR и сайт — ES-модуль crm_tools.js.
+    if (v === 'tools' || v === 'zero') { try { const m = await import('/miniapp/crm_tools.js'); v === 'zero' ? m.openZeroImport() : m.openCrmTools(); } catch (e) { toast('⚠️ ' + errRu(e)); } return; }
     if (v === 'export') return exportSlice(origin);
-    if (v === 'zero') return askChoice('Telegram Desktop → Настройки → Продвинутые → Экспорт данных → Личные чаты (JSON). Пришлите боту result.json.', [{value: '1', label: 'Понятно'}]);
     if (v === 'settings') return settings(origin);
     // Контрольная группа (services/crm_holdout): выигрывают ли клиенты чаще,
     // когда подсказка CRM срабатывает, чем те, по кому она молчит.

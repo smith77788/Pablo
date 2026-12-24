@@ -504,6 +504,11 @@ _LOG_TO_TARGET: dict[str, str] = {
 # Пояснения в журнале, а не исход цели: в счётчики целей не идут.
 _LOG_NOT_OUTCOME = frozenset({"info"})
 
+
+def log_statuses_for_target_states(*states: str) -> tuple[str, ...]:
+    """Исходные статусы журнала для выбранных состояний целей."""
+    return tuple(raw for raw, state in _LOG_TO_TARGET.items() if state in states)
+
 def target_breakdown(latest_counts, total_items, status, done_items=0, *, lifecycle=None) -> dict:
     """Непересекающиеся счётчики целей операции.
 

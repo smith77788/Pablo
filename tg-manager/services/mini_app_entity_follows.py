@@ -1,0 +1,148 @@
+"""Слежение за объектами — в мини-аппе (S3, модуль reg_checker).
+
+В боте у полного разбора объекта была кнопка «📌 Следить»: follow_checker
+раз в круг сверяет имя и username каждого объекта из entity_follows и пишет
+владельцу, когда они меняются. Список (/follows) и отписка жили только в боте,
+а полный разбор в мини-аппе давал отчёт без возможности следить за объектом.
+
+Здесь — список слежения, «следить» по @username или числовому номеру и
+«не следить». Объект для слежения берём из entity_last_known: туда пишет
+сам разбор, так что следить можно за тем, что уже разбирали. Неизвестный
+username мы не угадываем — человеку говорим сначала сделать разбор.
+"""
+from __future__ import annotations
+
+from aiohttp import web
+
+TYPES = ("user", "bot", "channel", "group", "supergroup")
+LABEL_LEN = 60
+MAX_FOLLOWS = 200
+
+
+def parse_target(raw) -> tuple[str, int | str] | None:
+    """Цель из тела: ('id', число) или ('username', строка без @). Иначе None."""
+    if isinstance(raw, bool) or raw is None:
+        return None
+    if isinstance(raw, int):
+        return ("id", raw) if 0 < abs(raw) < 2**62 else None
+    if not isinstance(raw, str):
+        return None
+    s = raw.strip()
+    for prefix in ("https://t.me/", "http://t.me/", "t.me/"):
+        if s.lower().startswith(prefix):
+            s = s[len(prefix):]
+    s = s.lstrip("@").split("/")[0].split("?")[0]
+    if s.lstrip("-").isdigit():
+        n = int(s)
+        return ("id", n) if 0 < abs(n) < 2**62 else None
+    if 4 <= len(s) <= 32 and all(c.isalnum() or c == "_" for c in s) and s.isascii():
+        return ("username", s.lower())
+    return None
+
+
+def follow_row(r) -> dict:
+    return {
+        "entity_id": int(r["entity_id"]),
+        "entity_type": r["entity_type"],
+        "label": r["label"] or "",
+        "username": r["username"] or "",
+        "name": r["display_name"] or "",
+        "since": r["created_at"].isoformat() if r["created_at"] else None,
+        "checked_at": r["last_checked_at"].isoformat() if r["last_checked_at"] else None,
+    }
+
+
+def setup_routes(app: web.Application, pool) -> None:
+    from services import owner_reason as _owner_reason
+    from services.mini_app_api import _err, _get_uid, _json_resp, log
+
+    async def _list(uid: int) -> list[dict]:
+        from database import db as _db
+        return [follow_row(r) for r in await _db.get_follows(pool, uid, limit=MAX_FOLLOWS)]
+
+    async def follows_list(request: web.Request) -> web.Response:
+        """За чем следит владелец: имя и username на последней проверке."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            items = await _list(uid)
+        except Exception as exc:  # noqa: BLE001 — граница маршрута
+            log.exception("entity_follows_list uid=%d", uid)
+            return _owner_reason.response(exc, fallback="Не удалось загрузить список слежения")
+        return _json_resp({"items": items})
+
+    async def follow_add(request: web.Request) -> web.Response:
+        """Следить за объектом, который уже разбирали: по @username или номеру."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001 — неразборчивое тело
+            body = None
+        if not isinstance(body, dict):
+            return _err("Укажите @username или номер объекта", 400)
+        target = parse_target(body.get("target"))
+        if target is None:
+            return _err("Укажите @username или номер объекта", 400)
+        label = " ".join(str(body.get("label") or "").split())[:LABEL_LEN] or None
+        kind, value = target
+        try:
+            if kind == "id":
+                known = await pool.fetchrow(
+                    "SELECT entity_id, entity_type, username, display_name "
+                    "FROM entity_last_known WHERE entity_id=$1", value)
+            else:
+                known = await pool.fetchrow(
+                    "SELECT entity_id, entity_type, username, display_name "
+                    "FROM entity_last_known WHERE lower(username)=$1 "
+                    "ORDER BY last_seen_at DESC LIMIT 1", value)
+            if not known:
+                return _err("Объект ещё не разбирали — сделайте «📋 Полный разбор», "
+                            "и после него за ним можно следить", 404)
+            etype = known["entity_type"]
+            if etype not in TYPES:
+                return _err("За этим объектом следить нельзя", 400)
+            count = await pool.fetchval(
+                "SELECT COUNT(*) FROM entity_follows WHERE owner_id=$1", uid)
+            if int(count or 0) >= MAX_FOLLOWS:
+                return _err(f"В списке слежения уже {MAX_FOLLOWS} объектов — "
+                            "уберите лишние", 409)
+            from database import db as _db
+            added = await _db.follow_entity(pool, uid, int(known["entity_id"]), etype, label)
+            items = await _list(uid)
+        except Exception as exc:  # noqa: BLE001 — граница маршрута
+            log.exception("entity_follow_add uid=%d", uid)
+            return _owner_reason.response(exc, fallback="Не удалось добавить в слежение")
+        log.info("entity_follow_add uid=%d entity=%d added=%s via=app",
+                 uid, int(known["entity_id"]), added)
+        return _json_resp({"ok": True, "added": bool(added),
+                           "entity_id": int(known["entity_id"]), "items": items})
+
+    async def follow_remove(request: web.Request) -> web.Response:
+        """Перестать следить за объектом."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            entity_id = int(request.match_info["entity_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный номер объекта", 400)
+        if not 0 < abs(entity_id) < 2**62:
+            return _err("Неверный номер объекта", 400)
+        try:
+            from database import db as _db
+            removed = await _db.unfollow_entity(pool, uid, entity_id)
+            items = await _list(uid)
+        except Exception as exc:  # noqa: BLE001 — граница маршрута
+            log.exception("entity_follow_remove uid=%d entity=%d", uid, entity_id)
+            return _owner_reason.response(exc, fallback="Не удалось убрать из слежения")
+        if not removed:
+            return _err("Этого объекта нет в списке слежения", 404)
+        log.info("entity_follow_remove uid=%d entity=%d via=app", uid, entity_id)
+        return _json_resp({"ok": True, "items": items})
+
+    app.router.add_get("/api/miniapp/follows", follows_list)
+    app.router.add_post("/api/miniapp/follows", follow_add)
+    app.router.add_delete("/api/miniapp/follows/{entity_id}", follow_remove)

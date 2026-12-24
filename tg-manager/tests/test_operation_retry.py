@@ -14,7 +14,7 @@ import pathlib
 from services import operation_retry as R
 
 _ROOT = pathlib.Path(__file__).resolve().parent.parent
-from tests.miniapp_source import api_source
+from tests.miniapp_source import api_source, source_of
 
 _API = api_source()
 _UI = (_ROOT / "mini_app" / "index.html").read_text(encoding="utf-8")
@@ -144,7 +144,7 @@ def test_bulk_retry_reports_skipped_instead_of_failing_silently():
 
 
 def test_ui_shows_retry_for_incomplete_done_and_offers_bulk():
-    assert "function opCanRetry" in _UI
+    assert "function opCanRetry(o)" in source_of("opCanRetry")
     assert "opCanRetry(o)" in _UI
     assert "retryAllFailed" in _UI
     # Старое условие «только failed / mass_publish» в списке операций ушло.
