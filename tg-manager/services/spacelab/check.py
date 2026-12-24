@@ -145,6 +145,10 @@ def run(space: dict[str, Any], facts: dict[str, dict[str, Any]] | None = None,
             add("closed_dialog", "error", f"{name(i)}: раздел для участников закрыт",
                 f"Смысл раздела — «{rg.CAPS[rg.FUNCS[s['func']].gives[0]]}», но писать в него могут только администраторы.",
                 [i], ("Открыть для участников", [_set(i, "closed", False)]))
+        if s["func"] in ("kb", "faq") and s["closed"] and not md.children(space, "post", i):
+            add("no_materials", "warn", f"{name(i)}: пока нечего читать",
+                "Писать сюда может только администратор, а материалов в проекте нет. Добавьте первый материал или откройте раздел.",
+                [i], ("Открыть раздел для участников", [_set(i, "closed", False), _set(i, "func", "topic")]))
         if not (s["description"] or s["purpose"] or s["welcome"]):
             add("no_purpose", "warn", f"{name(i)}: непонятно, зачем раздел", "Первое сообщение раздела будет пустым.", [i],
                 ("Подставить назначение", [_set(i, "purpose", rg.FUNCS[s["func"]].purpose)]))
