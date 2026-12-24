@@ -502,10 +502,23 @@ async def describe_image(data: bytes, *, owner_id: Optional[int] = None,
     return reply
 
 
+def local_model_available() -> bool:
+    """No verified in-process/local model is registered in this gateway.
+
+    External endpoints, including a provider labelled «local», are not proof
+    of local data residency. Do not enable a fallback for private material.
+    """
+    return False
+
+
 async def complete(prompt: str, *, system: str = "", task: str = TASK_BACKGROUND,
                    owner_id: Optional[int] = None, max_tokens: int = 600,
-                   temperature: float = 0.7, timeout: float = 25.0) -> Optional[str]:
+                   temperature: float = 0.7, timeout: float = 25.0,
+                   local_only: bool = False) -> Optional[str]:
     """Один промпт → текст или None. Для генераторов без диалога."""
+    if local_only:
+        # Fail closed before assembling a dialogue or entering any provider.
+        return None
     messages: list[dict] = []
     if system:
         messages.append({"role": "system", "content": system})

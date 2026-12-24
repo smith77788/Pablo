@@ -97,7 +97,7 @@ def _fence(text: str, limit: int) -> str:
 
 async def _ask(com: dict[str, Any], prompt: str, allowed: set[str], *, max_tokens: int) -> list[dict[str, Any]]:
     from services import ai_gateway
-    text = await ai_gateway.complete(prompt, system=_SYSTEM, task=ai_gateway.TASK_BACKGROUND,
+    text = await ai_gateway.complete(prompt, system=_SYSTEM, local_only=True, task=ai_gateway.TASK_BACKGROUND,
                                      owner_id=com["owner_id"], max_tokens=max_tokens, temperature=0.0, timeout=60)
     return parse_verdicts(text, allowed)
 
@@ -198,6 +198,10 @@ async def _conflict(pool: asyncpg.Pool, com: dict[str, Any], a: dict[str, Any]) 
 
 async def decide(pool: asyncpg.Pool, com: dict[str, Any]) -> int:
     """Разобрать все ожидающие предложения куратора. Возвращает число решённых."""
+    from services import ai_gateway
+    if not ai_gateway.local_model_available():
+        # No externally hosted decision or automatic mutation on legacy auto.
+        return 0
     from services.community_agents import action_out
     rows = [action_out(r) for r in await pool.fetch(
         """SELECT * FROM cb_agent_actions WHERE community_id=$1 AND agent_key=$2 AND status='proposed'

@@ -243,3 +243,15 @@ def test_topic_root_is_not_a_reply_to_bot():
     assert not live.replied_to_bot(NS(reply_to_message=other, is_topic_message=False, message_thread_id=None),
                                    "infrabot")
     assert not live.replied_to_bot(NS(reply_to_message=None), "infrabot")
+
+
+def test_local_model_unavailable_is_not_missing_knowledge(monkeypatch):
+    _fake_answer(monkeypatch, {"answer": "", "found": True, "ai": False,
+                               "sources": [{"title": "Внутренний материал", "body": "Только для базы"}]})
+    com = {**COM, "ai_settings": {**COM["ai_settings"], "live_relay": True}}
+    res = _run(live.respond(None, com, text="@mybot где инструкция?", chat_id=51, user_id=92,
+                            bot_username="mybot", is_reply_to_bot=False))
+    assert "материалы" in res["text"] and "недоступна" in res["text"]
+    assert "Внутренний материал" not in res["text"] and "relay" not in res
+    assert _run(live.respond(None, com, text="где инструкция?", chat_id=52, user_id=93,
+                             bot_username="mybot", is_reply_to_bot=False)) is None
