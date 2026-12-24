@@ -681,6 +681,24 @@ async def _deliver_sales_reply(http, token, chat_id, text, reply_markup=None) ->
     return ok_any
 
 
+async def _send_product_photos(pool, http, token, chat_id, photos) -> None:
+    """Фото товаров после ответа менеджера (services/sales_photos). Fail-soft."""
+    import html as _html
+    from services import sales_photos
+    for ph in (photos or [])[:2]:
+        caption = _html.escape((ph.get("caption") or "")[:900])
+        try:
+            if ph.get("product_id"):
+                got = await sales_photos.load_upload(pool, ph["product_id"])
+                if got:
+                    await bot_api.send_photo_file(http, token, chat_id, got[1], got[0], caption)
+                continue
+            await bot_api._call(http, token, "sendPhoto", chat_id=chat_id, photo=ph["url"],
+                                caption=caption, parse_mode="HTML")
+        except Exception:
+            log_exc_swallow(log, f"auto_responder: фото товара не ушло chat={chat_id}")
+
+
 async def _maybe_handle_mesh(pool, http, token, bot_id: int, msg: dict) -> bool:
     """Приём сообщения Bot Mesh от другого бота. Возвращает True, если это была
     задача сети (обработана), иначе False (пусть идёт обычным путём).
@@ -1775,6 +1793,7 @@ async def _process_bot(
                     if _reply:
                         # доставка «по-человечески»: печатает… → пауза → короткие реплики
                         await _deliver_sales_reply(http, token, chat_id, _reply, _rkb)
+                        await _send_product_photos(pool, http, token, chat_id, _res.get("photos"))
                     if _reply and not _res.get("handoff") and not _res.get("order_confirmed"):
                         await _pact_offer(pool, http, token, bot_id, int(_owner), chat_id)
                     if _res.get("handoff") and _res.get("operator"):

@@ -1054,6 +1054,10 @@ function spProduct(prid) {
   if (typeof vs === 'string') { try { vs = JSON.parse(vs); } catch (_) { vs = []; } }
   const vtxt = (Array.isArray(vs) ? vs : []).map(v => v.name + ':' + ((v.price_cents || 0) / 100)).join(', ');
   const rel = (pr.related_skus || '').split(',').map(x => x.trim()).filter(Boolean);
+  let at = pr.attributes;
+  if (typeof at === 'string') { try { at = JSON.parse(at); } catch (_) { at = {}; } }
+  const ph = (at && at.photo) || '';
+  _spPhInit = ph === 'upload' ? '' : ph;
   const f = (id, label, val, type) => '<div class="field"><label>' + label + '</label><input class="inp" id="' + id +
     '" type="' + (type || 'text') + '" value="' + esc(String(val == null ? '' : val)) + '"></div>';
   const chips = _spProds.filter(x => x.id !== prid).map(x => '<label class="chk-row"><input type="checkbox" class="pc_rel" value="' +
@@ -1065,9 +1069,28 @@ function spProduct(prid) {
     '<div class="field"><label>Описание</label><textarea class="inp" id="pc_desc" rows="3">' + esc(pr.description || '') + '</textarea></div>' +
     f('pc_stock', 'Остаток (пусто — без учёта)', pr.stock_qty, 'number') +
     f('pc_var', 'Варианты: название:цена через запятую', vtxt) +
+    '<div class="field"><label>Фото: клиент увидит его, когда спросит о товаре</label>' +
+    '<input type="file" accept="image/jpeg,image/png,image/webp" onchange="spPhotoUp(' + prid + ',this)">' +
+    '<div id="pc_ph_st" style="font-size:var(--fs-xs);color:var(--hint)">' + (ph === 'upload' ? '📷 Фото загружено' : '') + '</div></div>' +
+    f('pc_photo', 'или ссылка https на фото', ph === 'upload' ? '' : ph) +
+    (ph && ph !== 'upload' ? '<img src="' + esc(ph) + '" alt="" style="max-width:100%;max-height:180px;border-radius:8px">' : '') +
     '<div class="field"><label class="chk-row"><input type="checkbox" id="pc_in"' + (pr.in_stock ? ' checked' : '') + '> Есть в наличии</label></div>' +
     (chips ? '<div class="sec">С этим берут</div>' + chips : '') +
     '<button class="btn" style="width:100%;margin-top:10px" onclick="spSaveProduct(' + prid + ')">Сохранить</button>';
+}
+
+let _spPhInit = '';
+async function spPhotoUp(prid, input) {
+  const file = input.files && input.files[0], st = document.getElementById('pc_ph_st');
+  if (!file) return;
+  if (file.size > 5 * 1024 * 1024) { toast('Фото больше 5 МБ'); return; }
+  const fd = new FormData();
+  fd.append('file', file, file.name || 'photo.jpg');
+  st.textContent = 'Загружаю…';
+  try {
+    await api('/api/miniapp/sales/product/' + prid + '/photo', { method: 'POST', body: fd, timeoutMs: 120000 });
+    st.innerHTML = '📷 Фото загружено<br><img src="' + URL.createObjectURL(file) + '" alt="" style="max-width:100%;max-height:180px;border-radius:8px">';
+  } catch (e) { st.textContent = '⚠️ ' + errRu(e, 'Фото не загрузилось'); }
 }
 
 async function spSaveProduct(prid) {
@@ -1080,7 +1103,7 @@ async function spSaveProduct(prid) {
   try {
     await api('/api/miniapp/sales/product/' + prid, { method: 'PATCH', body: JSON.stringify({
       name: v('pc_name'), price: v('pc_price') || '0', description: v('pc_desc'), stock_qty: v('pc_stock'),
-      variants: variants, related_skus: related, in_stock: document.getElementById('pc_in').checked }) });
+      variants: variants, related_skus: related, ...(v('pc_photo') !== _spPhInit ? { photo: v('pc_photo') } : {}), in_stock: document.getElementById('pc_in').checked }) });
     toast('Сохранено');
     back();
     const d = await api('/api/miniapp/sales/persona/' + _spCurrent.id);
