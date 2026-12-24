@@ -107,10 +107,12 @@
   "screens/quick_replies.js": 3541,
   "screens/quiet_notices.js": 1381,
   "screens/ranking_history.js": 3053,
-  "screens/resource_actions.js": 6126,
+  "screens/resource_actions.js": 6400,
   "screens/resource_activity.js": 4172,
-  "screens/resource_farm.js": 10935,
+  "screens/resource_farm.js": 11800,
   "screens/resource_feed.js": 3823,
+  "screens/resource_lab.js": 6100,
+  "screens/resource_passport.js": 6367,
   "screens/retention.js": 3144,
  "screens/sales_autopilot.js": 6675,
  "screens/sales_manager.js": 32942,
@@ -133,5 +135,5 @@
   "screens/follows.js": 3010,
   "screens/leads.js": 4617
  },
- "total": 1223702
+ "total": 1239000
 }
