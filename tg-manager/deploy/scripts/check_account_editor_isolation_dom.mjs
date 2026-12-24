@@ -55,7 +55,9 @@ try {
         return route.fulfill({ json: { device_token: 'fixture-new-device' } });
       }
       if (name === '/api/miniapp/auth' || name === '/api/miniapp/pair/exchange') {
-        const payload = req.postDataJSON();
+        // The sign-in also reports the device time zone (owner zone default).
+        const { tz, ...payload } = req.postDataJSON();
+        if (name === '/api/miniapp/auth') assert.equal(typeof tz, 'string');
         auth.push({ name, payload });
         const renewal = auth.length > 1;
         if (renewal && denied) return route.fulfill({ status: 401, json: { error: 'Synthetic renewal denied' } });
