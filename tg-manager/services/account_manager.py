@@ -10757,7 +10757,7 @@ async def update_account_username(
         if isinstance(e, FloodWaitError):
             return f"FloodWait {e.seconds}с — подождите перед изменением username"
         log.exception("update_account_username error: %s", e)
-        return str(e)[:200]
+        return str(e)[:200] or type(e).__name__
     finally:
         try:
             await safe_disconnect(client)
