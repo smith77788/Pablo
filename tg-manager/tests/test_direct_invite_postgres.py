@@ -277,3 +277,26 @@ async def test_the_owner_can_repeat_only_with_a_reason(stand):
     assert "send" in got["actions"], got
     await stand.run(item["id"])
     assert (await stand.get(item["id"]))["status"] == "confirmed"
+
+
+@pytest.mark.asyncio
+async def test_a_quarantined_account_neither_sends_nor_checks(stand):
+    """Карантин наступил после сборки: ни отправки, ни чтения, причина названа верно."""
+    stand.tg.person("later")
+    stand.tg.person("sent_before")
+    [sent] = await stand.compile("@sent_before")
+    stand.acc.fail(INVITE, "TimeoutError", times=1)
+    await stand.run(sent["id"])
+    [item] = await stand.compile("@later")
+    before = stand.invites()
+    await stand.pool.execute(
+        "INSERT INTO restriction_events(owner_id, account_id, event_type, severity) "
+        "VALUES($1,$2,'account_banned','critical')", stand.owner, stand.acc_id)
+    await stand.run(item["id"])
+    got = await stand.get(item["id"])
+    assert (got["status"], got["component"]) == ("blocked", "infragram"), got
+    assert "под ограничением" in got["why"]
+    await stand.run(sent["id"], mode="check")
+    checked = await stand.get(sent["id"])
+    assert checked["status"] == "unknown" and "под ограничением" in checked["missing"], checked
+    assert stand.invites() == before

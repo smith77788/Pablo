@@ -157,7 +157,7 @@ async def facts(pool, conn, owner_id: int, channel_id: int, person: str | None) 
     out: dict = {"owner_id": owner_id, "channel": channel, "account": account}
     if account and not account["resting"]:
         account["resting"] = (flood_engine.is_account_cooling(account["id"])
-                              or await infra_memory.is_account_quarantined(pool, account["id"]))
+                              or bool(await infra_memory.quarantined_accounts(pool, [account["id"]], strict=True)))
     if not person:
         return out
     out["opted_out"] = await conn.fetchval(

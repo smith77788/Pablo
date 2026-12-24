@@ -36,8 +36,7 @@ def _log_is_mute(events) -> bool:
 async def _accounts(pool, owner_id: int, ids: set[int]) -> dict[int, dict]:
     from services import resource_selector
     rows = await resource_selector.select_all_active(
-        pool, owner_id, include_ids=sorted(ids), respect_cooldown=False, respect_quarantine=False,
-        action_type="invite")
+        pool, owner_id, include_ids=sorted(ids), respect_cooldown=False, action_type="invite")
     return {int(r["id"]): dict(r) for r in rows}
 
 
@@ -109,7 +108,15 @@ async def _with_account(pool, op_id: int, acc: dict | None, ledgers: list, halte
             await x.append("fault", _clock(), {"error": error, "during": "probe" if check else "preprobe"})
 
     if acc is None:
-        return await fault("session")
+        # Выбор не отдал аккаунт. Называем настоящую причину: ограничение — не выход из сессии.
+        for x in ledgers:
+            codes = await store.door(pool, x)
+            if codes and not check and fold(x.events).may_send:
+                await x.append("guard", _clock(), {"codes": codes})
+            else:
+                await x.append("fault", _clock(), {"error": "rest" if "account_rest" in codes else "session",
+                                                   "during": "probe" if check else "preprobe"})
+        return
     if not await w.claim_account_for_op(op_id, acc_id):
         return await fault("busy")
     client = None
