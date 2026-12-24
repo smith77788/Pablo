@@ -48,9 +48,7 @@ async def live_answer(message: Message, bot: Bot, pool: asyncpg.Pool) -> None:
             if com and (com.get("ai_settings") or {}).get("live_answers"):
                 from services import community_live
                 bu = await _bot_username(bot)
-                reply_to_bot = bool(message.reply_to_message and message.reply_to_message.from_user
-                                    and message.reply_to_message.from_user.is_bot and bu
-                                    and message.reply_to_message.from_user.username == bu)
+                reply_to_bot = community_live.replied_to_bot(message, bu)
                 res = await community_live.respond(
                     pool, com, text=text, chat_id=message.chat.id, user_id=u.id,
                     bot_username=bu, is_reply_to_bot=reply_to_bot, message_id=message.message_id)
