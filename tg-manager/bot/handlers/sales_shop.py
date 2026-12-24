@@ -210,7 +210,7 @@ async def on_edit(message: Message, state: FSMContext, pool=None) -> None:
         await message.answer(f"⚠️ {owner_error(e)}", reply_markup=cancel_kb())
         return
     await state.clear()
-    await message.answer(f"✅ Добавлено: {res['added']}, новая цена: {res['updated']}.",
+    await message.answer(f"✅ Добавлено: {int(res['added'])}, новая цена: {int(res['updated'])}.",
                          reply_markup=_kb(shop_svc.owner_buttons(shop)))
 
 
