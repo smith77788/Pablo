@@ -20,4 +20,4 @@ def test_lifecycle_screens_work_on_phones():
         cwd=Path(__file__).resolve().parents[1], env={**os.environ, "PYTHON": sys.executable},
         capture_output=True, text=True, timeout=240, check=False)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "# pass 10" in result.stdout and "# skipped 0" in result.stdout
+    assert "# pass 11" in result.stdout and "# skipped 0" in result.stdout

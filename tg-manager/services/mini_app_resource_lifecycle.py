@@ -4,6 +4,8 @@
 """
 from __future__ import annotations
 
+import functools
+
 from aiohttp import web
 
 from services.resource_lifecycle import drafts, executor, genome, profiles, sources, store, twin
@@ -26,10 +28,11 @@ def _rev(data: dict, key: str) -> int:
 
 
 def setup_routes(app: web.Application, pool) -> None:
-    from services.mini_app_api import _err, _get_uid, _json_resp, bad_body_response
+    from services.mini_app_api import _err, _get_uid, _json_resp, _owner_ru, bad_body_response
 
     def guarded(handler, *, body: bool = False):
         """Общая обёртка: владелец, тело, отказ с причиной, запрет кэширования."""
+        @functools.wraps(handler)
         async def wrapped(request: web.Request) -> web.Response:
             uid = _get_uid(request)
             if not uid:
@@ -45,12 +48,11 @@ def setup_routes(app: web.Application, pool) -> None:
             try:
                 response = _json_resp({"ok": True, **await handler(uid, request, data)})
             except LifecycleError as exc:
-                response = (_json_resp({"error": str(exc), "conflicts": exc.conflicts}, exc.status)
+                response = (_json_resp({"error": _owner_ru(str(exc)), "conflicts": exc.conflicts}, exc.status)
                             if exc.conflicts else _err(str(exc), exc.status))
             response.headers["Cache-Control"] = "private, no-store"
             return response
 
-        wrapped.__name__ = handler.__name__
         return wrapped
 
     def target(request: web.Request) -> tuple[str, int]:

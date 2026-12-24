@@ -150,7 +150,7 @@ function _farmOverview() {
 }
 
 function _farmResources() {
-  const h = '<div class="ui-block rl-actions">' + UI.button('Готовность и причины', 'openResourceLifecycle') +
+  const h = '<div class="ui-block" style="display:flex;gap:6px;flex-wrap:wrap">' + UI.button('Готовность и причины', 'openResourceLifecycle') +
     UI.button('Черновики и сравнение', 'openResourceLab') + '</div>' +
     '<div id="farm-summary">' + _farmOverview() + '</div>' + _farmFilters();
   if (!FARM_LIST.length) return h + UI.empty(FARM_FILTER.kind || FARM_FILTER.status || FARM_FILTER.min_age || FARM_FILTER.q

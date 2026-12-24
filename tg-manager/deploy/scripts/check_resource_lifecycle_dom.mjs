@@ -157,6 +157,19 @@ for (const width of [320,390,430]) {
   });
 }
 
+test('после сбоя загрузки «Повторить» работает на обоих экранах',async t=>{
+  const {p,clean}=await open(t,320);
+  await p.evaluate(()=>{ const real=api; api=(...a)=>window.broken&&String(a[0]).includes('/lifecycle/')?Promise.reject(Error('Сбой связи')):real(...a); });
+  for (const [id,run] of [['s-rl','openResourceLifecycle()'],['s-lab','openResourceLab()']]) {
+    await p.evaluate(code=>{ window.broken=true; return eval(code); },run);
+    await p.locator('#'+id,{hasText:'Сбой связи'}).waitFor();
+    await p.evaluate(()=>{ window.broken=false; });
+    await p.locator('#'+id).getByText(/Повторить/).click();
+    await p.locator('#'+id+' .rl-row').first().waitFor();
+  }
+  await clean();
+});
+
 test('ответ прежнего владельца не попадает на экран',async t=>{
   const {p,clean}=await open(t,390);
   await p.evaluate(()=>{

@@ -310,17 +310,3 @@
 /* Строка-галочка как зона нажатия: подпись поля (`label.field-note`) и <label>
    внутри <li> строчные, и `.chk-row{min-height:40px}` на них не действует. */
 .tap-label,label.field-note.chk-row{display:flex;align-items:center;gap:8px;cursor:pointer}
-
-/* Паспорт, готовность и лаборатория ресурсов (screens/resource_passport.js,
-   resource_lab.js): причины и значения читают целиком, поэтому строки переносятся. */
-.rl-row{align-items:flex-start}
-.rl-wrap{white-space:normal;overflow:visible;overflow-wrap:anywhere}
-.rl-actions{display:flex;flex-wrap:wrap;gap:var(--ui-s2)}
-.rl-row .ui-btn,.rl-actions .ui-btn{min-height:40px}
-.rl-edit{display:block;margin-bottom:var(--ui-s3);font-size:var(--ui-fs-sm);color:var(--ui-muted);overflow-wrap:anywhere}
-.rl-edit .inp{display:block;width:100%;box-sizing:border-box;margin-top:var(--ui-s1)}
-.rl-edit .field-note{display:block}
-.rl-preview{white-space:pre-wrap;overflow-wrap:anywhere;padding:var(--ui-s3);background:var(--ui-surface);border:1px solid var(--ui-line);border-radius:var(--ui-r)}
-.rl-table{width:100%;border-collapse:collapse;font-size:var(--ui-fs-sm)}
-.rl-table th,.rl-table td{padding:var(--ui-s2) var(--ui-s1);border-bottom:1px solid var(--ui-line);text-align:center}
-.rl-table th[scope=row]{text-align:left;font-weight:400}
