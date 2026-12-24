@@ -606,7 +606,9 @@ function _spRenderForm(persona, products) {
     '<button class="btn btn-p" style="width:100%" onclick="spSave()">💾 Сохранить</button></div>';
 }
 
+let _spProds = [];
 function _spRenderProducts(products) {
+  _spProds = products || [];
   if (!products || !products.length) {
     return '<div style="font-size:var(--fs-sm);color:var(--hint);padding:4px 2px">Товаров пока нет</div>';
   }
@@ -622,7 +624,7 @@ function _spRenderProducts(products) {
     let vs = pr.variants;
     if (typeof vs === 'string') { try { vs = JSON.parse(vs); } catch (_) { vs = []; } }
     const vNote = (Array.isArray(vs) && vs.length) ? ' · вариантов: ' + vs.length : '';
-    return '<div class="row"><div class="row-body"><div class="row-name">' + esc(pr.name) +
+    return '<div class="row"><div class="row-body" onclick="spProduct(' + pr.id + ')"><div class="row-name">' + esc(pr.name) +
       '</div><div class="row-val">' + price + (pr.in_stock ? '' : ' · нет в наличии') +
       minNote + stockNote + vNote + '</div></div><button class="btn btn-s" style="color:var(--red);padding:5px 10px" ' +
       'onclick="spDelProduct(' + pr.id + ')">✕</button></div>';
@@ -1044,6 +1046,72 @@ async function spAddProduct() {
   } catch (e) { toast(errRu(e, 'Ошибка')); }
 }
 
+// Карточка товара в одном окне: цена, описание, остаток, варианты и «с этим берут».
+function spProduct(prid) {
+  const pr = _spProds.find(x => x.id === prid);
+  if (!pr) return;
+  let vs = pr.variants;
+  if (typeof vs === 'string') { try { vs = JSON.parse(vs); } catch (_) { vs = []; } }
+  const vtxt = (Array.isArray(vs) ? vs : []).map(v => v.name + ':' + ((v.price_cents || 0) / 100)).join(', ');
+  const rel = (pr.related_skus || '').split(',').map(x => x.trim()).filter(Boolean);
+  let at = pr.attributes;
+  if (typeof at === 'string') { try { at = JSON.parse(at); } catch (_) { at = {}; } }
+  const ph = (at && at.photo) || '';
+  _spPhInit = ph === 'upload' ? '' : ph;
+  const f = (id, label, val, type) => '<div class="field"><label>' + label + '</label><input class="inp" id="' + id +
+    '" type="' + (type || 'text') + '" value="' + esc(String(val == null ? '' : val)) + '"></div>';
+  const chips = _spProds.filter(x => x.id !== prid).map(x => '<label class="chk-row"><input type="checkbox" class="pc_rel" value="' +
+    esc(x.name) + '"' + (rel.includes(x.name) ? ' checked' : '') + '> ' + esc(x.name) + '</label>').join('');
+  _spScreen('s-salesprod', '📦 ' + pr.name, '');
+  push('s-salesprod');
+  document.getElementById('s-salesprod-body').innerHTML =
+    f('pc_name', 'Название', pr.name) + f('pc_price', 'Цена', ((pr.price_cents || 0) / 100).toFixed(2), 'number') +
+    '<div class="field"><label>Описание</label><textarea class="inp" id="pc_desc" rows="3">' + esc(pr.description || '') + '</textarea></div>' +
+    f('pc_stock', 'Остаток (пусто — без учёта)', pr.stock_qty, 'number') +
+    f('pc_var', 'Варианты: название:цена через запятую', vtxt) +
+    '<div class="field"><label>Фото: клиент увидит его, когда спросит о товаре</label>' +
+    '<input type="file" accept="image/jpeg,image/png,image/webp" onchange="spPhotoUp(' + prid + ',this)">' +
+    '<div id="pc_ph_st" style="font-size:var(--fs-xs);color:var(--hint)">' + (ph === 'upload' ? '📷 Фото загружено' : '') + '</div></div>' +
+    f('pc_photo', 'или ссылка https на фото', ph === 'upload' ? '' : ph) +
+    (ph && ph !== 'upload' ? '<img src="' + esc(ph) + '" alt="" style="max-width:100%;max-height:180px;border-radius:8px">' : '') +
+    '<div class="field"><label class="chk-row"><input type="checkbox" id="pc_in"' + (pr.in_stock ? ' checked' : '') + '> Есть в наличии</label></div>' +
+    (chips ? '<div class="sec">С этим берут</div>' + chips : '') +
+    '<button class="btn" style="width:100%;margin-top:10px" onclick="spSaveProduct(' + prid + ')">Сохранить</button>';
+}
+
+let _spPhInit = '';
+async function spPhotoUp(prid, input) {
+  const file = input.files && input.files[0], st = document.getElementById('pc_ph_st');
+  if (!file) return;
+  if (file.size > 5 * 1024 * 1024) { toast('Фото больше 5 МБ'); return; }
+  const fd = new FormData();
+  fd.append('file', file, file.name || 'photo.jpg');
+  st.textContent = 'Загружаю…';
+  try {
+    await api('/api/miniapp/sales/product/' + prid + '/photo', { method: 'POST', body: fd, timeoutMs: 120000 });
+    st.innerHTML = '📷 Фото загружено<br><img src="' + URL.createObjectURL(file) + '" alt="" style="max-width:100%;max-height:180px;border-radius:8px">';
+  } catch (e) { st.textContent = '⚠️ ' + errRu(e, 'Фото не загрузилось'); }
+}
+
+async function spSaveProduct(prid) {
+  const v = id => (document.getElementById(id).value || '').trim();
+  const variants = v('pc_var') ? v('pc_var').split(',').map(x => {
+    const [nm, pc] = x.split(':');
+    return (nm || '').trim() ? { name: nm.trim(), price_cents: Math.round(parseFloat(pc || '0') * 100) || 0 } : null;
+  }).filter(Boolean) : [];
+  const related = [...document.querySelectorAll('.pc_rel:checked')].map(x => x.value).join(', ');
+  try {
+    await api('/api/miniapp/sales/product/' + prid, { method: 'PATCH', body: JSON.stringify({
+      name: v('pc_name'), price: v('pc_price') || '0', description: v('pc_desc'), stock_qty: v('pc_stock'),
+      variants: variants, related_skus: related, ...(v('pc_photo') !== _spPhInit ? { photo: v('pc_photo') } : {}), in_stock: document.getElementById('pc_in').checked }) });
+    toast('Сохранено');
+    back();
+    const d = await api('/api/miniapp/sales/persona/' + _spCurrent.id);
+    const el = document.getElementById('spProducts');
+    if (el) el.innerHTML = _spRenderProducts(d.products || []);
+  } catch (e) { toast(errRu(e, 'Ошибка')); }
+}
+
 async function spDelProduct(prid) {
   const pid = _spCurrent && _spCurrent.id;
   if (!await askConfirm('Удалить товар из каталога менеджера?')) return;
@@ -1179,10 +1247,23 @@ async function spStats(pid) {
       cell('Выручка', rev) +
       cell('Средний чек', avg) +
       cell('К оператору', s.handoffs || 0) +
-      '</div>';
+      '</div>' + _spFunnel(r.funnel || {});
   } catch (e) {
     if (out) out.innerHTML = '<div style="color:var(--red)">' + esc(errRu(e)) + '</div>';
   }
+}
+
+// Воронка по дням (только дни с движением) и по людям команды (services/sales_funnel).
+function _spFunnel(f) {
+  const days = (f.days || []).filter(d => d.dialogs || d.orders || d.paid);
+  const ppl = f.people || [];
+  if (!days.length && !ppl.length) return '';
+  const row = c => '<tr>' + c.map(x => '<td style="padding:2px 6px">' + esc(String(x)) + '</td>').join('') + '</tr>';
+  let h = '<div class="sec">За 14 дней: диалоги → заказы → оплаты</div><table style="font-size:var(--fs-xs)">' +
+    row(['День', 'Диалоги', 'Заказы', 'Оплаты']) + days.map(d => row([d.day, d.dialogs, d.orders, d.paid])).join('') + '</table>';
+  if (ppl.length) h += '<div class="sec">Кто вёл клиентов</div><table style="font-size:var(--fs-xs)">' +
+    row(['Человек', 'Диалоги', 'Заказы']) + ppl.map(p => row([p.name, p.dialogs, p.orders])).join('') + '</table>';
+  return h;
 }
 
 let _spChatHistory = [];

@@ -104,6 +104,11 @@ async function cbLoadOverview() {
   const tile = document.getElementById('m-cb-val');
   if (tile) tile.textContent = o.communities.length ? `${o.communities.length} ${plural(o.communities.length, 'сообщество', 'сообщества', 'сообществ')}` : '';
   let h = cbFromLinkCard() + _cbCard(
+    '<div style="font-weight:600;margin-bottom:6px">🧬 Опишите сообщество — соберу и проверю</div>' +
+    _cbHint('Разделы, правила и защита появятся из ваших слов. До создания группы увидите, дойдёт ли каждый участник до своей цели.') +
+    '<textarea id="cbSay" class="inp" rows="3" maxlength="4000" style="margin-top:8px" aria-label="Описание сообщества" placeholder="Клуб предпринимателей: знакомства, вакансии, разборы. Без рекламы"></textarea>' +
+    _cbBtn('Собрать проект', "openSpaces('new', _cbVal('cbSay'))") +
+    _cbBtn('Мои проекты', 'openSpaces()', 'sec')) + _cbCard(
     '<div style="font-weight:600;margin-bottom:6px">Community Builder</div>' +
     _cbHint('Выберите свою группу, примените шаблон — например, Infragram Society — настройте разделы и запустите развёртывание. ' +
             'Бот создаст темы, иконки, описания, стартовые материалы, правила, навигацию, закрепы, приветствие и модерацию. ' +

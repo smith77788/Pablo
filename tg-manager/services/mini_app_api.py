@@ -4491,22 +4491,32 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 "WHERE a.owner_id=$1 AND a.is_active=TRUE AND a.session_str IS NOT NULL "
                 "ORDER BY a.trust_score DESC NULLS LAST LIMIT 1", uid)
             if not row:
-                report["live_test"] = {"ok": False, "reason": "Нет активного аккаунта с сессией для теста"}
+                report["live_test"] = {
+                    "ok": False, "outcome": "no_account",
+                    "reason": "Нет активного аккаунта с сессией для теста",
+                }
             else:
                 from services.account_manager import check_account_status_full
                 t0 = _t.monotonic()
                 res = await check_account_status_full(
                     row["session_str"], _acc=dict(row), check_spambot=False)
+                deferred = res.get("session_busy") is True
+                status = "unknown" if deferred else res.get("status", "unknown")
+                ok = status == "active"
                 report["live_test"] = {
-                    "ok": res.get("status") == "active",
+                    "ok": ok,
+                    "outcome": "deferred" if deferred else ("confirmed" if ok else "unconfirmed"),
                     "account": str(row["first_name"] or row["phone"] or row["id"]),
-                    "status": res.get("status"),
+                    "status": status,
                     "reason": (res.get("reason") or "")[:200],
-                    "latency_ms": round((_t.monotonic() - t0) * 1000),
-                    "via_proxy": bool(row["proxy_url"]),
+                    "latency_ms": None if deferred else round((_t.monotonic() - t0) * 1000),
+                    "via_proxy": None if deferred else bool(row["proxy_url"]),
                 }
-        except Exception as e:
-            report["live_test"] = {"ok": False, "reason": f"Ошибка теста подключения: {str(e)[:160]}"}
+        except Exception:
+            report["live_test"] = {
+                "ok": False, "outcome": "unconfirmed",
+                "reason": "Не удалось завершить проверку подключения",
+            }
         return _json_resp(report)
 
 
@@ -11575,7 +11585,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                               total_items, done_items, status, error_msg, finished_at,
                               COALESCE(result->>'summary', result->>'reason') AS summary,
                               (result->>'project_publish_scope_refused' IS NOT NULL
-                               OR result->>'recurring_stop_reason' IS NOT NULL) AS project_review_required
+                               OR result->>'recurring_stop_reason' IS NOT NULL) AS project_review_required,
+                              (op_type='community_publish' AND
+                               result->'community_publication_unconfirmed'='true'::jsonb) AS publication_hold
                        FROM operation_queue WHERE owner_id=$1
                          AND (status IN ('done','partial','failed')
                               OR (status = 'cancelled' AND result IS NOT NULL
@@ -11648,9 +11660,10 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                         # Следующий шаг прямо на плашке итога — в т.ч.
                         # связка с другим модулем (services/op_chain).
                         "project_review_required": bool(op.get("project_review_required")),
+                        "publication_hold": bool(op.get("publication_hold")),
                         # Cancellation's finished_at is the request time, not the stop.
                         **({"lifecycle": "stopped"} if op_status.stop_requested(op) else {}),
-                        "quick_actions": ([] if op_status.stop_requested(op)
+                        "quick_actions": ([] if op_status.stop_requested(op) or op.get("publication_hold")
                                           else await actions_for(pool, uid, op, action_context)),
                     })
                 while len(_seen_order) > 500:
@@ -11812,6 +11825,10 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     mini_app_notify_routes.setup_routes(app, pool)
     from services import mini_app_notify_topics
     mini_app_notify_topics.setup_routes(app, pool)
+    from services import mini_app_direct_invite
+    mini_app_direct_invite.setup_routes(app, pool)
+    from services import mini_app_geo_os
+    mini_app_geo_os.setup_routes(app, pool)
     from services import mini_app_leads
     mini_app_leads.setup_routes(app, pool)
     from services import mini_app_lead_actions
@@ -11892,6 +11909,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     from services import ai_predict
     ai_predict.setup_routes(app, pool)
     mini_app_networks.setup_routes(app, pool)
+    from services import mini_app_network_routing
+    mini_app_network_routing.setup_routes(app, pool)
     mini_app_mp.setup_routes(app, pool)
     mini_app_integrations.setup_routes(app, pool)
     mini_app_mimvox.setup_routes(app, pool)
@@ -11903,6 +11922,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     mini_app_media.setup_routes(app, pool)
     mini_app_va.setup_routes(app, pool)
     mini_app_monitor.setup_routes(app, pool)
+    from services import mini_app_entity_follows
+    mini_app_entity_follows.setup_routes(app, pool)
     mini_app_keywords.setup_routes(app, pool)
     mini_app_resource_activity.setup_routes(app, pool)
     mini_app_planner.setup_routes(app, pool)

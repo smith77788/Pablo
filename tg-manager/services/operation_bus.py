@@ -517,6 +517,15 @@ OP_REGISTRY: dict[str, dict] = {
         "max_retries": 2,
         "icon": "🌍",
     },
+    # Проект Гео-сети (services/geo_os/sync.py): правки созданных каналов и
+    # групп и проверка в Telegram. Повтор безопасен: меняется только то, что
+    # ещё отличается от подтверждённого.
+    "geo_sync": {
+        "description": "Проект сети: правки и проверка",
+        "min_plan": "pro",
+        "max_retries": 2,
+        "icon": "🧭",
+    },
     "gp_bulk_apply": {
         "description": "Проект — пакетное применение оформления",
         "min_plan": "pro",
@@ -792,6 +801,16 @@ OP_REGISTRY: dict[str, dict] = {
         "min_plan": "pro",
         "max_retries": 2,
         "icon": "📨",
+    },
+    # Контракты и журнал событий (services/direct_invite). Повтор не нужен:
+    # следующий запуск сам решает по журналу, сверять или отправлять.
+    "direct_invite": {
+        "dedup_window_sec": IRREVERSIBLE_DEDUP_WINDOW_SEC,
+        "description": "Прямые приглашения",
+        "min_plan": "pro",
+        "max_retries": 0,
+        "icon": "🤝",
+        "timeout_sec": 2 * 3600,
     },
     "create_chatlist_folder": {
         "description": "Сборка общей папки и экспорт chatlist-ссылки",
@@ -1282,6 +1301,11 @@ async def _guard_observed_retry_holds(
         raise DeadLetterSourceBusy() from None
 
 
+COMMUNITY_PUBLICATION_REVIEW_MESSAGE = (
+    "Итог публикации не подтверждён. Сверьте публикацию в сообществе перед новым запуском."
+)
+
+
 class ProjectPublishReviewRequired(PermissionError):
     def __init__(self, message: str = PROJECT_PUBLISH_REVIEW_MESSAGE) -> None:
         super().__init__(message)
@@ -1560,6 +1584,24 @@ async def submit(
             if not retry_sources:
                 raise DeadLetterReceiptPending()
             await _guard_observed_retry_holds(pool, owner_id, lineage, retry_sources)
+
+    if lineage and op_type == "community_publish":
+        # Do not let a generic retry or clone treat unconfirmed publication as
+        # missing work. A deliberate new publication still uses its normal path.
+        try:
+            async with asyncio.timeout(_PENDING_RECEIPT_LOOKUP_S):
+                held = await pool.fetchval(
+                    """SELECT EXISTS (
+                         SELECT 1 FROM operation_queue WHERE owner_id=$1 AND id=ANY($2::int[])
+                           AND op_type='community_publish'
+                           AND result->'community_publication_unconfirmed'='true'::jsonb
+                       )""", owner_id, lineage,
+                )
+        except Exception as exc:
+            log.warning("operation bus: community receipt lookup unavailable (%s)", type(exc).__name__)
+            raise DeadLetterSourceBusy() from None
+        if held:
+            raise ProjectPublishReviewRequired(COMMUNITY_PUBLICATION_REVIEW_MESSAGE)
 
     if lineage and await pool.fetchval(
         """SELECT EXISTS (
@@ -3153,6 +3195,8 @@ async def resubmit_unfinished(
     rows = await pool.fetch(
         f"""SELECT id, op_type, params, label, total_items FROM operation_queue
            WHERE owner_id=$1 AND status IN {_ost.sql_unfinished_list()}
+             AND NOT (op_type='community_publish' AND
+               result->'community_publication_unconfirmed' IS NOT DISTINCT FROM 'true'::jsonb)
              AND created_at > NOW() - ($2 * INTERVAL '1 hour')
              AND (dead_letter_receipt_due_at IS NULL OR result IS NOT NULL)
              AND NOT starts_with(COALESCE(error_msg, ''), $3::text)
@@ -3258,6 +3302,8 @@ async def retry_blocker(pool: asyncpg.Pool, op_id: int, operation) -> dict | Non
             "Исходная операция ещё не завершена или её итог не подтверждён. "
             "Дождитесь результата перед повтором."
         )}
+    if evidence.get("op_type") == "community_publish" and evidence.get("publication_hold") is True:
+        return {"reason": COMMUNITY_PUBLICATION_REVIEW_MESSAGE}
     if evidence.get("review_required"):
         return {"reason": PROJECT_PUBLISH_REVIEW_MESSAGE}
     if operation["op_type"] == "deploy_network":
@@ -3373,6 +3419,7 @@ async def resubmit_one(pool: asyncpg.Pool, owner_id: int, op_id: int) -> dict:
         "       (dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending, "
         "       (result->>'project_publish_scope_refused' IS NOT NULL "
         "        OR result->>'recurring_stop_reason' IS NOT NULL) AS review_required, "
+        "       (result->'community_publication_unconfirmed'='true'::jsonb) AS publication_hold, "
         "       (SELECT COUNT(*) FROM operation_log ol "
         "          WHERE ol.op_id = operation_queue.id AND ol.status='error'"
         + REAL_TARGET_SQL + ") AS err_cnt "

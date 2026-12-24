@@ -19,6 +19,24 @@ const OPDET_TABS = [
 ];
 // Состояние (OPDET_TAB, OPDET_TAB_OP, OPDET_SCREEN, OPDET_MENU) объявлено в index.html.
 
+// «Упавшая» для человека — это не статус в базе, а недоведённая работа.
+// Инвайт закрывался `done` на 203 целях из 380, и повторить его было нечем:
+// кнопка показывалась только для failed. Зеркалит services/operation_retry.py.
+function opCanRetry(o) {
+  if (o.project_review_required || o.publication_hold || o.journal_unavailable || o.journal_pruned) return false;
+  const st = String(o.status||'').toLowerCase();
+  if (['pending','running','paused','scheduled'].includes(st)) return false;
+  if (o.lifecycle === 'stopping') return false;
+  if (st === 'cancelled') return o.lifecycle === 'stopped';
+  if (st === 'failed') return true;
+  if (st === 'done') {
+    const done = +(o.done_items||0), total = +(o.total_items||0);
+    if (total > 0 && done < total) return true;      // цель не добрана
+    return (+(o.err_cnt||0)) > 0;                    // завершилась с ошибками
+  }
+  return true;   // неизвестный статус — не запираем работу
+}
+
 function _odkTime(iso, withDate) {
   const d = new Date(iso || '');
   if (isNaN(d)) return '';
