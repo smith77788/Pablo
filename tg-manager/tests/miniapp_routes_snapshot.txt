@@ -255,6 +255,13 @@ GET /api/miniapp/crm/deals
 GET /api/miniapp/crm/funnel_analytics
 GET /api/miniapp/crm/inbound_notifications
 GET /api/miniapp/crm/sales_insights
+GET /api/miniapp/crm/tools
+GET /api/miniapp/crm/tools/book.csv
+GET /api/miniapp/crm/tools/export.zip
+GET /api/miniapp/crm/tools/passport
+GET /api/miniapp/crm/tools/passport.csv
+GET /api/miniapp/crm/tools/qr
+GET /api/miniapp/crm/tools/weekly
 GET /api/miniapp/crm_connections/{wh_id}
 GET /api/miniapp/crosspost/links
 GET /api/miniapp/dashboard
@@ -781,6 +788,13 @@ HEAD /api/miniapp/crm/deal/{deal_id}/activity
 HEAD /api/miniapp/crm/deals
 HEAD /api/miniapp/crm/funnel_analytics
 HEAD /api/miniapp/crm/sales_insights
+HEAD /api/miniapp/crm/tools
+HEAD /api/miniapp/crm/tools/book.csv
+HEAD /api/miniapp/crm/tools/export.zip
+HEAD /api/miniapp/crm/tools/passport
+HEAD /api/miniapp/crm/tools/passport.csv
+HEAD /api/miniapp/crm/tools/qr
+HEAD /api/miniapp/crm/tools/weekly
 HEAD /api/miniapp/crm_connections/{wh_id}
 HEAD /api/miniapp/crosspost/links
 HEAD /api/miniapp/dashboard
@@ -1367,6 +1381,8 @@ POST /api/miniapp/crm/contact
 POST /api/miniapp/crm/deal
 POST /api/miniapp/crm/deal/{deal_id}/note
 POST /api/miniapp/crm/inbound_notifications
+POST /api/miniapp/crm/tools/site
+POST /api/miniapp/crm/tools/toggle
 POST /api/miniapp/crm_connections
 POST /api/miniapp/crm_connections/{wh_id}
 POST /api/miniapp/crm_connections/{wh_id}/backfill
