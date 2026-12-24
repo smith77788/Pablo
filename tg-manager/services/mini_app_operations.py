@@ -412,6 +412,8 @@ def setup_routes(app: web.Application, pool) -> None:
                           oq.scheduled_for,
                           (oq.result->>'project_publish_scope_refused' IS NOT NULL
                            OR oq.result->>'recurring_stop_reason' IS NOT NULL) AS project_review_required,
+                          (oq.op_type = 'community_publish' AND
+                           oq.result->'community_publication_unconfirmed'='true'::jsonb) AS publication_hold,
                           {_err_sub}"""
         _scope = "oq.owner_id=$1" + (project_predicate("oq.") if project_id else "")
         _args = project_args.copy()
@@ -733,6 +735,11 @@ def setup_routes(app: web.Application, pool) -> None:
                 d.get("op_type"), d.get("status"), _res, op_id=op_id, params=_prm)
             if not has_evidence:
                 d["quick_actions"] = [a for a in d["quick_actions"] if a["fn"] != "retryOp"]
+            if (d.get("op_type") == "community_publish" and isinstance(_res, dict)
+                    and _res.get("community_publication_unconfirmed") is True):
+                d["publication_hold"] = True
+                d["project_review_message"] = _obus.COMMUNITY_PUBLICATION_REVIEW_MESSAGE
+                d["quick_actions"] = [a for a in d["quick_actions"] if a["fn"] != "retryOp"]
             if _qa.project_review_required(_res):
                 d["project_review_required"] = True
                 from services.network_builder import project_pilot_enabled
@@ -762,6 +769,8 @@ def setup_routes(app: web.Application, pool) -> None:
                 "export": str(_res.get("export") or "")[:8000],
                 "partial": bool(_res.get("partial")),
             }
+        _dm_campaign = None
+        _ref_row = None
         # С КАКИМИ настройками запускали: текст, цели, аккаунты, пауза.
         # Карточка этого не показывала вовсе — params до экрана не доходили, и
         # на вопрос «что я тогда запустил?» ответа не было.
@@ -769,13 +778,31 @@ def setup_routes(app: web.Application, pool) -> None:
             import json as _json_pv
             from services import op_params_view as _pv
             _p = _prm_raw if isinstance(_prm_raw, dict) else _json_pv.loads(_prm_raw or "{}")
+            # Операция DM-кампании несёт только campaign_id: текст, аудитория,
+            # лимиты и отправители — в строке кампании. Без неё карточка
+            # писала «Параметров для показа нет».
+            if d.get("op_type") == "dm_campaign":
+                _dm_campaign = await _dm_campaign_for_op(uid, _p)
+                _p_names = _dm_campaign_params(_dm_campaign)
+            else:
+                _p_names = _p
+            # Операция, которая хранит только ссылку на свой объект (сессию
+            # прогрева, сетку, кампанию ниши, план подарков): настройки — в
+            # строке объекта. Таблица и колонки — из реестра, не из params.
+            _ref = _pv.ref_lookup(d.get("op_type"), _p)
+            if _ref:
+                _ref_table, _ref_cols, _ref_id = _ref
+                _ref_row = await _safe_fetchrow(
+                    pool,
+                    f"SELECT {', '.join(_ref_cols)} FROM {_ref_table} "
+                    "WHERE id=$1 AND owner_id=$2", _ref_id, uid)
             # Резолвим id аккаунтов → имена: владелец видит «Иван (@ivan)», а не
             # «#123». Карту строит хендлер (у describe нет БД). Скоуп по owner_id.
             _acc_names: dict[int, str] = {}
             try:
-                _ids: set[int] = set()
+                _ids: set[int] = set(_pv.ref_account_ids(d.get("op_type"), _ref_row))
                 for _k in ("account_ids",):
-                    _v = _p.get(_k)
+                    _v = _p_names.get(_k)
                     if isinstance(_v, (list, tuple)):
                         for _x in _v:
                             try:
@@ -784,7 +811,7 @@ def setup_routes(app: web.Application, pool) -> None:
                                 pass
                 for _k in ("acc_id", "account_id"):
                     try:
-                        _ids.add(int(_p.get(_k)))
+                        _ids.add(int(_p_names.get(_k)))
                     except (TypeError, ValueError):
                         pass
                 _ids.discard(0)
@@ -800,7 +827,16 @@ def setup_routes(app: web.Application, pool) -> None:
                         _acc_names[int(_r["id"])] = _nm
             except Exception:
                 _acc_names = {}
-            d["params_view"] = _pv.describe(d.get("op_type"), _p, _acc_names)
+            if d.get("op_type") == "dm_campaign":
+                from services.dm_engine import DM_DAILY_CAP_DEFAULT
+                d["params_view"] = _pv.describe_dm_campaign(
+                    _dm_campaign, _acc_names, DM_DAILY_CAP_DEFAULT)
+            else:
+                d["params_view"] = _pv.describe(d.get("op_type"), _p, _acc_names)
+            if _ref_row:
+                _seen = {r["label"] for r in d["params_view"]}
+                d["params_view"] += [r for r in _pv.describe_ref(
+                    d.get("op_type"), _ref_row, _acc_names) if r["label"] not in _seen]
             if d.get("op_type") == "strike":
                 _count = _res.get("accounts_used") if isinstance(_res, dict) else None
                 if type(_count) is int and _count >= 0:
@@ -874,8 +910,18 @@ def setup_routes(app: web.Application, pool) -> None:
         # (stop_operation_accounts) — до этого ручка была, а двери к ней не
         # было ни на одном экране.
         try:
+            # Отправителей DM-кампании выбирают в самой кампании, а не в
+            # операции: их и показываем как выбранных. Так же — аккаунты,
+            # выбранные в объекте операции (сессии прогрева, сетке).
+            _ex_params = _prm_raw
+            _ref_accs = _pv.ref_account_ids(d.get("op_type"), _ref_row) if _ref_row else set()
+            if d.get("op_type") == "dm_campaign":
+                _ex_params = _dm_campaign_params(_dm_campaign)
+            elif _ref_accs:
+                _ex_params = {**_row_params({"params": _prm_raw}),
+                              "account_ids": sorted(_ref_accs)}
             d["executors"] = await _op_executors(
-                uid, _prm_raw, d.get("stopped_account_ids") or [],
+                uid, _ex_params, d.get("stopped_account_ids") or [],
                 d.get("accounts_impact") or [], op_id if has_evidence else None)
         except Exception as _e:
             log.debug("operation_status executors op=%s: %s", op_id, _e)
@@ -894,6 +940,28 @@ def setup_routes(app: web.Application, pool) -> None:
             log.debug("operation_status screen op=%s: %s", op_id, _e)
             d["screen"] = None
         return _json_resp(d)
+
+    async def _dm_campaign_for_op(uid, params) -> dict | None:
+        """Строка DM-кампании операции (скоуп владельца) или None."""
+        cid = validate_integer(str((params or {}).get("campaign_id")), min_val=1) \
+            if isinstance(params, dict) else None
+        if not cid:
+            return None
+        row = await _safe_fetchrow(
+            pool,
+            "SELECT id, name, text_template, target_type, total_targets, params "
+            "FROM dm_campaigns WHERE id=$1 AND owner_id=$2", cid, uid)
+        return dict(row) if row else None
+
+    def _dm_campaign_params(campaign) -> dict:
+        """params строки кампании словарём (jsonb приходит строкой)."""
+        p = (campaign or {}).get("params") or {}
+        if isinstance(p, str):
+            try:
+                p = _json.loads(p)
+            except (TypeError, ValueError):
+                p = {}
+        return p if isinstance(p, dict) else {}
 
     async def _op_executors(uid, params_raw, stopped_ids, impact,
                             op_id: int | None = None) -> list[dict]:
@@ -1516,6 +1584,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 f"(dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending, "
                 f"(result->>'project_publish_scope_refused' IS NOT NULL "
                 f" OR result->>'recurring_stop_reason' IS NOT NULL) AS review_required, "
+                "(result->'community_publication_unconfirmed'='true'::jsonb) AS publication_hold, "
                 f"{_err_cnt} "
                 f"FROM operation_queue WHERE id=$1 AND owner_id=$2",
                 op_id, uid)
@@ -1691,6 +1760,11 @@ def setup_routes(app: web.Application, pool) -> None:
                   -- operation_retry.pick_retryable). 'partial' — входит:
                   -- это и есть недоведённая работа, а раньше её не брали.
                   AND oq.status IN ('failed','partial','done')
+                  -- Неподтверждённая публикация сообщества повтору не
+                  -- подлежит: прежний исход неизвестен (условие канона,
+                  -- перенесено сюда вместе с выносом отбора в общую дверь).
+                  AND NOT (oq.op_type='community_publish' AND
+                    oq.result->'community_publication_unconfirmed' IS NOT DISTINCT FROM 'true'::jsonb)
                   AND oq.created_at > now() - INTERVAL '7 days'
                   AND (oq.dead_letter_receipt_due_at IS NULL OR oq.result IS NOT NULL)
                   -- Операции, ждущие сверки после восстановления, повторять
@@ -2195,7 +2269,8 @@ def setup_routes(app: web.Application, pool) -> None:
             "(result IS NOT NULL AND result <> 'null'::jsonb) AS stop_confirmed, "
             "(dead_letter_receipt_due_at IS NOT NULL AND result IS NULL) AS receipt_pending, "
             "(result->>'project_publish_scope_refused' IS NOT NULL "
-            " OR result->>'recurring_stop_reason' IS NOT NULL) AS review_required "
+            " OR result->>'recurring_stop_reason' IS NOT NULL) AS review_required, "
+            "(result->'community_publication_unconfirmed'='true'::jsonb) AS publication_hold "
             "FROM operation_queue WHERE id=$1 AND owner_id=$2", op_id, uid)
         if not row:
             return None, _err("Не найдено", 404)
@@ -2204,6 +2279,8 @@ def setup_routes(app: web.Application, pool) -> None:
             return None, _err(stop, 409)
         if row["op_type"] == "deploy_network" and "topology_digest" in _row_params(row):
             return None, _err("Сверьте результат и заново откройте план развёртывания проекта", 409)
+        if row["op_type"] == "community_publish" and dict(row).get("publication_hold") is True:
+            return None, _err(_obus.COMMUNITY_PUBLICATION_REVIEW_MESSAGE, 409)
         if dict(row).get("review_required"):
             return None, _err(_obus.PROJECT_PUBLISH_REVIEW_MESSAGE, 409)
         return (uid, op_id, row), None

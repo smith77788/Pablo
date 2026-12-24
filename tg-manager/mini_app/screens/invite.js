@@ -26,6 +26,14 @@ let INV_PARSE_RUN = null;   // предвыбранный parse_run_id при з
 // Пишется только при пустом поиске: под поисковым срезом это не флот.
 let INV_ACC_TOTAL = 0;
 
+// Пресеты безопасности инвайта — заполняют темп+батч+лимит на аккаунт разом
+// (инвайт — самая баноопасная операция; консервативные значения по умолчанию).
+const INVITE_PRESETS = [
+  {k:'safe',   t:'🛡️ Безопасный', pace:'slow',   batch:3,  perAcc:15},
+  {k:'normal', t:'⚖️ Обычный',    pace:'normal', batch:5,  perAcc:30},
+  {k:'fast',   t:'🚀 Быстрый',    pace:'fast',   batch:10, perAcc:50},
+];
+
 function buildInvitePresets() {
   const row = document.getElementById('invitePresetRow');
   if (!row || row.dataset.built) return;
@@ -1176,4 +1184,92 @@ async function invConsent(act) {
     return;
   }
   invConsent(1);
+}
+
+// Быстрое действие с экрана канала: тот же запуск, что и обычный «Массовый
+// инвайт», только группа уже подставлена — не нужно искать канал заново.
+async function openMassInviteForChannel(chId) {
+  const c = CUR_CHANNELS.find(x=>x.channel_id==chId);
+  await openMassInvite();  // сбрасывает поля — заполняем ПОСЛЕ
+  const g = document.getElementById('massInviteGroup');
+  // Подставляем ПРИГОДНОЕ для инвайта: @username, иначе инвайт-ссылку. Голый
+  // числовой id инвайту бесполезен (его не разрезолвить) — именно из-за него
+  // в поле появлялись «цифры». Ссылку берём с бэка (у приватных/без @).
+  let ref = (c && c.username) ? '@'+c.username : '';
+  if (g) g.value = ref || 'Получаю ссылку…';
+  if (!ref) {
+    try {
+      const r = await api('/api/miniapp/channel/'+chId+'/invite_link');
+      if (r && r.invite_link) ref = r.invite_link;
+    } catch(_) {}
+    // Последний фолбэк — id в формате -100…, который аккаунт-админ разрешает.
+    if (!ref) ref = '-100' + String(chId).replace(/^-?100/, '');
+    if (g) g.value = ref;
+  }
+  checkInviteRights();
+  // Канал из своего списка — сразу показываем готовность флота: кто в канале,
+  // кто админ, кому нужно вступить. Раньше она шла только по кнопке, и экран
+  // выглядел так, будто флот не виден вовсе.
+  loadFleetReadiness();
+  toast(ref.startsWith('@')||ref.startsWith('http')
+    ? '🎯 Канал подставлен — выберите источник аудитории и запустите'
+    : '🎯 Канал подставлен по ID (у него нет @ и ссылки) — проверьте права аккаунта');
+}
+
+// Проверка прав ДО запуска: есть ли аккаунт-админ целевого чата, способный
+// раздать право приглашать. Живой Telegram-вызов → только по blur поля группы.
+let _rightsT = null;
+function checkInviteRights() {
+  const g = document.getElementById('massInviteGroup');
+  const el = document.getElementById('massInviteRights');
+  if (!g || !el) return;
+  const group = g.value.trim();
+  if (!group) { el.innerHTML=''; return; }
+  clearTimeout(_rightsT);
+  el.innerHTML = '<span style="color:var(--hint)">Проверяю права в чате…</span>';
+  _rightsT = setTimeout(async () => {
+    try {
+      // Отмеченные аккаунты уходят в проверку первыми: живьём проверяется
+      // горсть, и без подсказки владельца его аккаунт-админ мог в неё не попасть.
+      const _tk = [...document.querySelectorAll('#massInviteAccsWrap input[type=checkbox]:checked')]
+        .map(c=>parseInt(c.value)).filter(n=>!isNaN(n));
+      const d = await api('/api/miniapp/invite/rights_check?group=' + encodeURIComponent(group)
+        + (_tk.length ? '&account_ids=' + _tk.join(',') : ''));
+      const _sc = d.scanned || d.usable || 0, _fl = d.fleet || _sc;
+      const _ofAll = _fl > _sc ? ` из ${num(_fl)}` : '';
+      const _pickHint = _fl > _sc
+        ? ' Проверены не все: отметьте ниже аккаунт, который админ этого чата, и проверка пойдёт с него.'
+        : '';
+      const box = (bg, col, html) => `<div style="padding:7px 9px;background:${bg};border-left:3px solid ${col};border-radius:8px;line-height:1.4">${html}</div>`;
+      if (d.has_promoter) {
+        el.innerHTML = box('rgba(52,211,153,.10)', 'var(--green)',
+          `<span style="color:var(--green)">✓ Есть аккаунт-админ${d.promoter_label?' ('+esc(d.promoter_label)+')':''}</span> — право приглашать раздастся остальным автоматически.`
+          + `<div style="margin-top:6px"><button class="btn btn-p" style="padding:5px 10px;font-size:var(--fs-sm)" onclick="massInviteGrantAdmin()">🛡 Выдать право приглашать всем сейчас</button></div>`);
+      } else if (d.has_inviter) {
+        el.innerHTML = box('rgba(251,191,36,.10)', 'var(--orange)',
+          `⚠️ Есть аккаунт с правом приглашать, но нет админа с правом «Назначать администраторов» — остальные инвайтеры право <b>не получат</b>. Сделайте один аккаунт админом чата с этим правом, чтобы работал весь флот.`);
+      } else if (!d.usable) {
+        el.innerHTML = box('rgba(248,113,113,.10)', 'var(--red)', '⚠️ Нет доступных аккаунтов для проверки.');
+      } else if (!d.checked) {
+        // Ни один аккаунт не ответил о правах: не в чате или не подключился.
+        // Это НЕ «админа нет» — проверить было некому.
+        el.innerHTML = box('rgba(251,191,36,.10)', 'var(--orange)',
+          `⚠️ Права проверить не удалось: ни один из ${num(_sc)}${_ofAll} проверенных аккаунтов не состоит в чате или не подключился. Нажмите «Вступить всеми», затем проверьте готовность флота.`);
+      } else {
+        el.innerHTML = box('rgba(248,113,113,.10)', 'var(--red)',
+          `⚠️ Среди проверенных аккаунтов (${num(_sc)}${_ofAll}) нет админа этого чата. Инвайтеры <b>вступят, но не смогут приглашать</b>. Сделайте один свой аккаунт админом чата с правом «Назначать администраторов» и включите его в операцию.${_pickHint}`);
+      }
+    } catch (e) {
+      // Пустота здесь обходилась дороже всего: владелец читал её как
+      // «права в порядке» и запускал инвайт флотом без админа — аккаунты
+      // вступают, приглашать не могут, а Telegram видит заход толпы.
+      // Запуску не мешаем (проверка не предохранитель), но молчать нельзя.
+      el.innerHTML = '<div style="padding:7px 9px;background:rgba(251,191,36,.10);'
+        + 'border-left:3px solid var(--orange);border-radius:8px;line-height:1.4">'
+        + '⚠️ Права в чате проверить не удалось: ' + esc(errRu(e, 'ответ не пришёл'))
+        + '. Запуск не заблокирован, но админа среди инвайтеров никто не '
+        + 'подтвердил. <button class="btn btn-s" onclick="checkInviteRights()">'
+        + 'Проверить снова</button></div>';
+    }
+  }, 400);
 }

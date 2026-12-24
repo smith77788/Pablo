@@ -1,4 +1,5 @@
 """Read-only search through an owner's recorded operation outcomes."""
+from services.op_status import log_statuses_for_target_states
 from services.secret_masking import redact_secrets
 
 _MAX_DIAGNOSTIC_TEXT = 8192
@@ -15,9 +16,11 @@ def safe_diagnostic_text(value: str | None, clip: int = _MAX_DIAGNOSTIC_TEXT) ->
 
 
 VERDICTS = {
-    "ok": ["ok", "done", "success"],
-    "failed": ["failed", "error"],
-    "skipped": ["skipped", "deferred"],
+    "ok": log_statuses_for_target_states("done"),
+    "failed": log_statuses_for_target_states("failed"),
+    # Как и раньше, API-фильтр skipped включает также отложенные попытки.
+    # Исходный статус строки сохраняется и не превращается в пропуск.
+    "skipped": log_statuses_for_target_states("skipped", "deferred"),
 }
 
 

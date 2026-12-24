@@ -13,7 +13,7 @@ import re
 from pathlib import Path
 
 from services import mini_app_api
-from tests.miniapp_source import api_source, js_function
+from tests.miniapp_source import api_source, js_function, miniapp_source
 
 
 def _src() -> str:
@@ -21,7 +21,8 @@ def _src() -> str:
 
 
 def _index() -> str:
-    return (Path(__file__).resolve().parent.parent / "mini_app" / "index.html").read_text(encoding="utf-8")
+    """Страница вместе с модулями: проверка прав живёт в screens/invite.js."""
+    return miniapp_source()
 
 
 def test_route_registered():

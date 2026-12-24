@@ -291,7 +291,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Неверный идентификатор", 400)
         if not await _sp_owned(uid, pid):
             return _err("Не найдено", 404)
-        return _json_resp({"stats": await _bsp.persona_stats(pool, pid, uid)})
+        from services import sales_funnel
+        return _json_resp({"stats": await _bsp.persona_stats(pool, pid, uid),
+                           "funnel": await sales_funnel.funnel(pool, pid, uid)})
 
     async def sp_chat(request):
         """Песочница: владелец тестирует бота, история — на клиенте."""

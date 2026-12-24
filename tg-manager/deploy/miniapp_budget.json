@@ -1,6 +1,6 @@
 {
  "comment": "Бюджет размера мини-аппа по слоям, байты gzip (deploy/scripts/miniapp_layer_budget.py). index_html только уменьшается (--shrink-baseline). Рост модуля — правка его строки в том же коммите; новый модуль — --add, не больше new_module_max. total — потолок суммы слоёв: поднятие потолка модуля сверх него требует явно поднять и total. Первое открытие сторожит tests/test_miniapp_lazy.py отдельно.",
- "index_html": 250852,
+ "index_html": 249660,
  "module_headroom": 1024,
  "new_module_max": 49152,
  "modules": {
@@ -43,6 +43,8 @@
   "screens/cmdcenter.js": 4989,
   "screens/cohorts.js": 6316,
   "screens/community_builder.js": 40746,
+  "screens/community_from_link.js": 2131,
+  "screens/community_questions.js": 2217,
   "screens/contact_agent.js": 2764,
   "screens/contact_invite_link.js": 2116,
   "screens/crm_clients.js": 14868,
@@ -51,6 +53,7 @@
   "screens/deals_board.js": 10255,
   "screens/desktop.js": 2042,
   "screens/diagnostics.js": 4917,
+  "screens/direct_invite.js": 9100,
   "screens/eco_overlaps.js": 3564,
   "screens/editorial.js": 5346,
   "screens/farm_job_controls.js": 2389,
@@ -62,6 +65,9 @@
   "screens/flows.js": 10422,
   "screens/follows.js": 3010,
   "screens/funnel_edit.js": 2029,
+  "screens/geo_os.js": 10702,
+  "screens/geo_os_design.js": 8942,
+  "screens/geo_os_plan.js": 7013,
   "screens/geo_picker.js": 7974,
   "screens/growth_plan.js": 6965,
   "screens/home_screen.js": 2968,
@@ -73,7 +79,7 @@
   "screens/instagram_sync.js": 3565,
   "screens/instagram_tools.js": 5571,
   "screens/integrations.js": 10408,
-  "screens/invite.js": 15277,
+  "screens/invite.js": 15454,
   "screens/lead_desk.js": 3776,
   "screens/leads.js": 4617,
   "screens/live_dictation.js": 4239,
@@ -109,9 +115,14 @@
   "screens/resource_feed.js": 3823,
   "screens/retention.js": 3144,
   "screens/sales_autopilot.js": 5637,
+<<<<<<< HEAD
   "screens/sales_manager.js": 31602,
+=======
+  "screens/sales_manager.js": 28900,
+>>>>>>> df889d876e7cd075596e1959233f67e334cc5580
   "screens/selfpromo.js": 6919,
   "screens/shield_check.js": 7192,
+  "screens/spaces.js": 15513,
   "screens/spintax.js": 3053,
   "screens/summary.js": 4355,
   "screens/tab_badges.js": 3125,
@@ -126,5 +137,9 @@
   "screens/widgets.js": 7779,
   "screens/workflow_map.js": 4567
  },
+<<<<<<< HEAD
  "total": 1172944
+=======
+ "total": 1199800
+>>>>>>> df889d876e7cd075596e1959233f67e334cc5580
 }

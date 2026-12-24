@@ -1359,7 +1359,8 @@ async function spStats(pid) {
       cell('Конверсия', (s.conversion_pct || 0) + '%') +
       moneyCells +
       cell('К оператору', s.handoffs || 0) +
-      '</div>'
+      '</div>' + _spFunnel(r.funnel || {})
+      // Суммы сделок складываются ПО ВАЛЮТАМ: одной суммы у разных валют нет.
       + (byCur.length > 1
           ? '<div style="font-size:var(--fs-xs);color:var(--hint);margin-top:6px">'
             + 'Заказы в ' + byCur.length + ' валютах — одной суммы у них нет.</div>'
@@ -1367,6 +1368,19 @@ async function spStats(pid) {
   } catch (e) {
     if (out) out.innerHTML = '<div style="color:var(--red)">' + esc(errRu(e)) + '</div>';
   }
+}
+
+// Воронка по дням (только дни с движением) и по людям команды (services/sales_funnel).
+function _spFunnel(f) {
+  const days = (f.days || []).filter(d => d.dialogs || d.orders || d.paid);
+  const ppl = f.people || [];
+  if (!days.length && !ppl.length) return '';
+  const row = c => '<tr>' + c.map(x => '<td style="padding:2px 6px">' + esc(String(x)) + '</td>').join('') + '</tr>';
+  let h = '<div class="sec">За 14 дней: диалоги → заказы → оплаты</div><table style="font-size:var(--fs-xs)">' +
+    row(['День', 'Диалоги', 'Заказы', 'Оплаты']) + days.map(d => row([d.day, d.dialogs, d.orders, d.paid])).join('') + '</table>';
+  if (ppl.length) h += '<div class="sec">Кто вёл клиентов</div><table style="font-size:var(--fs-xs)">' +
+    row(['Человек', 'Диалоги', 'Заказы']) + ppl.map(p => row([p.name, p.dialogs, p.orders])).join('') + '</table>';
+  return h;
 }
 
 let _spChatHistory = [];
