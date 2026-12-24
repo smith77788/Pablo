@@ -33,6 +33,17 @@ def _module_name(path: str) -> str:
     return rel
 
 
+def _binding_names(target: ast.expr):
+    """Only actual Python assignment bindings, including tuple/list unpacking."""
+    if isinstance(target, ast.Name):
+        yield target.id
+    elif isinstance(target, (ast.Tuple, ast.List)):
+        for item in target.elts:
+            yield from _binding_names(item)
+    elif isinstance(target, ast.Starred):
+        yield from _binding_names(target.value)
+
+
 def _exported_names(tree: ast.Module) -> tuple[set[str], bool]:
     """Имена верхнего уровня модуля и признак `import *` (тогда не судим).
 
@@ -48,7 +59,8 @@ def _exported_names(tree: ast.Module) -> tuple[set[str], bool]:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             names.add(node.name)
         elif isinstance(node, ast.Assign):
-            names.update(t.id for t in node.targets if isinstance(t, ast.Name))
+            for target in node.targets:
+                names.update(_binding_names(target))
         elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
             names.add(node.target.id)
         elif isinstance(node, ast.Import):
@@ -243,3 +255,13 @@ def test_detector_sees_real_modules():
     names, _star = mods["services.workflow_engine"]
     # Ровно те три функции, из-за отсутствия которых раздел «Воркфлоу» отвечал 500.
     assert {"pause_workflow", "resume_workflow", "delete_workflow"} <= names
+
+
+def test_exported_names_handles_unpacking_without_inventing_names():
+    source = ast.parse("HOT, (WARM, *COLD) = ('hot', ('warm', 'cold'))\n"
+                       "[one, two] = values\n"
+                       "obj.attr = 1\narr[0] = 2\n"
+                       "def scope():\n    internal = 3\n")
+    names, star = _exported_names(source)
+    assert names == {"HOT", "WARM", "COLD", "one", "two", "scope"}
+    assert not star
