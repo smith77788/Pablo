@@ -195,7 +195,7 @@ async def compile_and_save(pool, owner_id: int, channel_id: int, drafts: list[di
     два одновременных нажатия дадут один контракт, а не два."""
     await ensure_shared_tables(pool)
     out, seen = [], set()
-    for draft in drafts:
+    for row, draft in enumerate(drafts):
         person = contact_opt_out.normalize_target(str(draft.get("person") or ""))
         if person and person in seen:
             continue
@@ -215,7 +215,7 @@ async def compile_and_save(pool, owner_id: int, channel_id: int, drafts: list[di
                 known["open"] = not fold([_event(r) for r in rows]).settled
             now = int(time.time())
             contract, problems = ct.compile_one(draft, known, now)
-            item = {"person": person or str(draft.get("person") or "")[:64], "ready": contract is not None,
+            item = {"row": row, "person": person or str(draft.get("person") or "")[:64], "ready": contract is not None,
                     "problems": [p._asdict() for p in problems], "id": None,
                     "open_id": previous if known.get("open") else None,
                     "consent": contract["consent"] if contract else None}

@@ -250,3 +250,12 @@ def test_content_mesh_is_a_tab_of_content_cloner():
                    {"once": ("s-contentcloner", "openContentCloner"),
                     "mesh": ("s-contentmesh", "openContentMesh")},
                    gone=("Сеть контента",))
+
+
+def test_invites_are_one_module():
+    """Много людей темпом флота и один человек, который ждёт, — вкладки одного модуля."""
+    _assert_module("invites", "📨 Приглашения", "Приглашения",
+                   {"mass": ("s-massinvite", "openMassInvite")}, gone=("Массовый инвайт",))
+    body = _fn_body("openDirectInvites")
+    assert "push('s-directinvite')" in body
+    assert 'data-module="invites" data-tab="direct"' in SRC
