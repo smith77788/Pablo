@@ -56,8 +56,10 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Аккаунт не найден", 404)
         try:
             saved = await pool.fetchval(
-                "UPDATE account_business_bot SET scope=$2 WHERE account_id=$1 RETURNING 1",
-                acc_id, scope)
+                """UPDATE account_business_bot b SET scope=$2
+                     FROM tg_accounts a
+                    WHERE b.account_id=$1 AND a.id=b.account_id AND a.owner_id=$3
+                RETURNING 1""", acc_id, scope, uid)
             st = await bb.get_status(pool, uid, acc_id)
         except Exception:
             log.exception("business_bot_scope uid=%s acc=%s", uid, acc_id)
