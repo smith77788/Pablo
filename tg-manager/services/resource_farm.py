@@ -866,9 +866,10 @@ def choose_source(ai_share: int, have_templates: bool, rng: random.Random | None
 
 def ai_post_prompt(profile: dict, title: str, recent: list[str]) -> tuple[str, str]:
     from services.resource_lifecycle.genome import LANGUAGES
-    language = LANGUAGES.get(profile.get("language") or "ru", LANGUAGES["ru"]).lower()
+    language = LANGUAGES.get(profile.get("language") or "ru", LANGUAGES["ru"])
+    where = language.lower().removesuffix("ий") + "ом"
     system = (
-        f"Ты ведёшь Telegram-канал. Пиши живой, полезный пост. Язык поста — {language}, "
+        f"Ты ведёшь Telegram-канал. Пиши живой, полезный пост на {where} языке, "
         "без хэштегов-простыней, без ссылок и без упоминаний ИИ. 300–700 символов. "
         "Верни только текст поста.")
     topic = (profile.get("topic") or "").strip() or title
