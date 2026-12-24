@@ -464,12 +464,21 @@ async def check_alive(acc: dict, tg_id: int, access_hash: int) -> dict:
         full = await asyncio.wait_for(client(GetFullChannelRequest(channel=peer)),
                                       timeout=_REQ_TIMEOUT)
         chats = getattr(full, "chats", None) or []
-        ch = chats[0] if chats else None
+        ch = next((c for c in chats if getattr(c, "id", None) == int(tg_id)), chats[0] if chats else None)
+        info = full.full_chat
         restricted = bool(getattr(ch, "restricted", False) or getattr(ch, "scam", False)
                           or getattr(ch, "fake", False))
+        photo = type(getattr(ch, "photo", None)).__name__
+        # Свойства карточки приходят тем же ответом: отдельных запросов паспорту ресурса не нужно.
         return {"outcome": "ok", "creator": bool(getattr(ch, "creator", False)),
+                "admin": getattr(ch, "admin_rights", None) is not None,
                 "restricted": restricted,
-                "members": int(getattr(full.full_chat, "participants_count", 0) or 0)}
+                "title": getattr(ch, "title", None), "about": getattr(info, "about", None),
+                "username": getattr(ch, "username", None) or "",
+                "avatar": photo not in ("ChatPhotoEmpty", "NoneType"),
+                "discussion": None if getattr(ch, "megagroup", False)
+                else bool(getattr(info, "linked_chat_id", None)),
+                "members": int(getattr(info, "participants_count", 0) or 0)}
     except Exception as e:
         return classify_error(e)
     finally:
@@ -530,6 +539,23 @@ async def bot_alive(token: str) -> dict:
     if "unauthorized" in desc or r.get("error_code") == 401:
         return {"outcome": "not_found", "error": "Токен бота отозван"}
     return {"outcome": "error", "error": r.get("description", "")[:120]}
+
+
+async def bot_card(token: str) -> dict:
+    """Карточка бота по его токену. Поле, на которое Telegram не ответил, остаётся None."""
+    me = await bot_call(token, "getMe")
+    if not me.get("ok"):
+        return await bot_alive(token)
+    user = me.get("result") or {}
+    card = {"outcome": "ok", "bot": True, "creator": True, "username": user.get("username"),
+            "title": user.get("first_name")}
+    for key, method, field in (("about", "getMyDescription", "description"),
+                               ("short_info", "getMyShortDescription", "short_description")):
+        got = await bot_call(token, method)
+        card[key] = (got.get("result") or {}).get(field) if got.get("ok") else None
+    photos = await bot_call(token, "getUserProfilePhotos", {"user_id": user.get("id"), "limit": 1})
+    card["avatar"] = bool((photos.get("result") or {}).get("total_count")) if photos.get("ok") else None
+    return card
 
 
 async def bot_post(token: str, chat_id: int, text: str) -> dict:
@@ -607,6 +633,6 @@ def password_of(acc: dict) -> str:
 
 __all__ = [
     "classify_error", "transfer_channel", "owner_of", "transfer_bot", "bot_owned",
-    "view_and_react", "check_alive", "bot_setup", "bot_alive", "bot_post", "bot_chat_id",
+    "view_and_react", "check_alive", "bot_setup", "bot_alive", "bot_card", "bot_post", "bot_chat_id",
     "promote_bot", "promote_backup", "password_of", "is_transient", "short_reason",
 ]

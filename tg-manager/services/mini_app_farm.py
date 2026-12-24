@@ -14,6 +14,8 @@ from asyncpg import InterfaceError, PostgresError, UndefinedTableError
 from services import farm_catalogue, farm_job_review
 from services.channel_change_approval import ApprovalError
 from services import resource_farm as rf
+from services.resource_lifecycle import profiles
+from services.resource_lifecycle.store import LifecycleError
 
 
 def setup_routes(app: web.Application, pool) -> None:
@@ -156,15 +158,19 @@ def setup_routes(app: web.Application, pool) -> None:
         if bad:
             return bad
         res = await rf.save_profile(pool, uid, data)
-        return _json_resp(res) if res.get("ok") else _err(res.get("error") or "Не сохранено")
+        return _json_resp(res) if res.get("ok") else _err(res.get("error") or "Не сохранено", res.get("status") or 400)
 
     async def farm_profile_delete(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
-        if not await rf.delete_profile(pool, uid, _int(request.match_info["pid"])):
-            return _err("Профиль не найден", 404)
-        return _json_resp({"ok": True})
+        heir = request.query.get("move_to")
+        try:
+            res = await profiles.remove(pool, uid, _int(request.match_info["pid"]),
+                                        None if heir is None else _int(heir))
+        except LifecycleError as exc:
+            return _err(str(exc), exc.status)
+        return _json_resp({"ok": True, **res})
 
     async def farm_jobs(request: web.Request) -> web.Response:
         uid = _get_uid(request)

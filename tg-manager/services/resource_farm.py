@@ -41,7 +41,7 @@ STATUSES = ("creating", "warming", "ready", "reserved", "transferring",
 STATUS_LABELS = {
     "creating": "Создаётся",
     "warming": "Отлёживается",
-    "ready": "Готов",
+    "ready": "Срок выдержан",
     "reserved": "В заказе",
     "transferring": "Передаётся",
     "transferred": "Передан",
@@ -495,16 +495,13 @@ async def refresh_readiness(pool, owner_id: Optional[int] = None) -> int:
 # ── Профили и заготовки ──────────────────────────────────────────────────────
 
 async def save_profile(pool, owner_id: int, data: dict) -> dict:
-    name = str(data.get("name") or "").strip()[:80] or "Профиль"
-    preset = data.get("preset") if data.get("preset") in PRESETS else "medium"
-    activity = data.get("activity") if data.get("activity") in ACTIVITY_LEVELS else "normal"
-    try:
-        ai_share = max(0, min(100, int(data.get("ai_share", 50))))
-    except (TypeError, ValueError):
-        ai_share = 50
-    topic = str(data.get("topic") or "").strip()[:300]
-    prompt = str(data.get("ai_prompt") or "").strip()[:2000]
-    schedule_days = clamp_schedule_days(data.get("schedule_days", 0))
+    """Создать профиль или изменить присланные поля; остальные остаются как были.
+
+    Неизвестное значение — отказ с причиной, а не тихая замена. Каждая правка — версия
+    (services/resource_lifecycle/profiles.py); `base_rev` защищает от правки поверх чужой.
+    """
+    from services.resource_lifecycle import profiles
+    from services.resource_lifecycle.store import LifecycleError
     pid = data.get("id")
     if pid not in (None, "", 0):
         # Мусор в теле запроса — это ответ владельцу, а не ошибка сервера.
@@ -512,41 +509,11 @@ async def save_profile(pool, owner_id: int, data: dict) -> dict:
             pid = int(pid)
         except (TypeError, ValueError):
             return {"ok": False, "error": "Неверный номер профиля"}
-    if pid:
-        row = await pool.fetchrow(
-            """UPDATE farm_profiles SET name=$3, preset=$4, topic=$5, ai_prompt=$6,
-                      ai_share=$7, activity=$8, schedule_days=$9, updated_at=now()
-                WHERE id=$1 AND owner_id=$2 RETURNING *""",
-            pid, owner_id, name, preset, topic, prompt, ai_share, activity, schedule_days)
-    else:
-        row = await pool.fetchrow(
-            """INSERT INTO farm_profiles(owner_id, name, preset, topic, ai_prompt, ai_share,
-                                          activity, schedule_days)
-               VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *""",
-            owner_id, name, preset, topic, prompt, ai_share, activity, schedule_days)
-    if not row:
-        return {"ok": False, "error": "Профиль не найден"}
-    if isinstance(data.get("templates"), list):
-        await replace_templates(pool, owner_id, int(row["id"]), data["templates"])
-    return {"ok": True, "profile": _jsonable(dict(row))}
-
-
-async def replace_templates(pool, owner_id: int, profile_id: int, bodies: list) -> int:
-    clean = [str(b).strip()[:3500] for b in bodies if str(b or "").strip()][:300]
-    async with pool.acquire() as conn:
-        async with conn.transaction():
-            own = await conn.fetchval(
-                "SELECT 1 FROM farm_profiles WHERE id=$1 AND owner_id=$2", profile_id, owner_id)
-            if not own:
-                return 0
-            await conn.execute(
-                "DELETE FROM farm_templates WHERE profile_id=$1 AND owner_id=$2",
-                profile_id, owner_id)
-            for b in clean:
-                await conn.execute(
-                    "INSERT INTO farm_templates(owner_id, profile_id, body) VALUES($1,$2,$3)",
-                    owner_id, profile_id, b)
-    return len(clean)
+    try:
+        saved = await profiles.save(pool, owner_id, pid or None, data)
+    except LifecycleError as e:
+        return {"ok": False, "error": str(e), "status": e.status, "conflicts": e.conflicts}
+    return {"ok": True, "profile": _jsonable(saved["row"]), "rev": saved["rev"], "merged": saved["merged"]}
 
 
 async def list_profiles(pool, owner_id: int) -> list[dict]:
@@ -567,13 +534,21 @@ async def get_profile(pool, owner_id: int, profile_id: int) -> Optional[dict]:
     d["templates"] = [r["body"] for r in await pool.fetch(
         "SELECT body FROM farm_templates WHERE profile_id=$1 AND owner_id=$2 ORDER BY id",
         profile_id, owner_id)]
+    d["rev"] = int(await pool.fetchval(
+        "SELECT COALESCE(max(rev),0) FROM rl_revisions WHERE owner_id=$1 AND origin='farm_profile' AND ref=$2",
+        owner_id, profile_id))
     return d
 
 
 async def delete_profile(pool, owner_id: int, profile_id: int) -> bool:
-    res = await pool.execute(
-        "DELETE FROM farm_profiles WHERE id=$1 AND owner_id=$2", profile_id, owner_id)
-    return str(res).endswith(" 1")
+    """Удалить профиль, который ничего не ведёт. Занятый удаляется только с заменой: `profiles.remove`."""
+    from services.resource_lifecycle import profiles
+    from services.resource_lifecycle.store import LifecycleError
+    try:
+        await profiles.remove(pool, owner_id, profile_id)
+    except LifecycleError:
+        return False
+    return True
 
 
 # ── Задания на создание ──────────────────────────────────────────────────────
@@ -890,8 +865,10 @@ def choose_source(ai_share: int, have_templates: bool, rng: random.Random | None
 
 
 def ai_post_prompt(profile: dict, title: str, recent: list[str]) -> tuple[str, str]:
+    from services.resource_lifecycle.genome import LANGUAGES
+    language = LANGUAGES.get(profile.get("language") or "ru", LANGUAGES["ru"]).lower()
     system = (
-        "Ты ведёшь Telegram-канал. Пиши живой, полезный пост на русском языке, "
+        f"Ты ведёшь Telegram-канал. Пиши живой, полезный пост. Язык поста — {language}, "
         "без хэштегов-простыней, без ссылок и без упоминаний ИИ. 300–700 символов. "
         "Верни только текст поста.")
     topic = (profile.get("topic") or "").strip() or title
