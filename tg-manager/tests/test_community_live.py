@@ -217,3 +217,29 @@ def test_split_plain_is_lossless_and_respects_escaping():
     parts = brain.split_plain(text, 500)
     assert all(len(html.escape(p)) <= 500 for p in parts)
     assert "".join(parts).replace(" ", "") == text.replace(" ", "")
+
+
+def test_topic_root_is_not_a_reply_to_bot():
+    """В теме форума reply_to_message — служебное «тема создана» от бота, который
+    создал тему. Это не реплай боту: иначе бот отвечал бы на каждое сообщение
+    во всех темах сообщества."""
+    from types import SimpleNamespace as NS
+    bot = NS(is_bot=True, username="InfraBot")
+    root = NS(message_id=55, from_user=bot, forum_topic_created=NS(name="Реклама"))
+    plain_in_topic = NS(reply_to_message=root, is_topic_message=True, message_thread_id=55)
+    assert not live.replied_to_bot(plain_in_topic, "infrabot")
+    # Даже если служебное поле не пришло — корень темы узнаётся по номеру.
+    root2 = NS(message_id=55, from_user=bot, forum_topic_created=None)
+    assert not live.replied_to_bot(NS(reply_to_message=root2, is_topic_message=True, message_thread_id=55),
+                                   "infrabot")
+    # Настоящий реплай на ответ бота в той же теме — обращение.
+    answer = NS(message_id=77, from_user=bot, forum_topic_created=None)
+    assert live.replied_to_bot(NS(reply_to_message=answer, is_topic_message=True, message_thread_id=55), "infrabot")
+    # Реплай человеку или другому боту — нет.
+    human = NS(message_id=78, from_user=NS(is_bot=False, username="anna"), forum_topic_created=None)
+    assert not live.replied_to_bot(NS(reply_to_message=human, is_topic_message=True, message_thread_id=55),
+                                   "infrabot")
+    other = NS(message_id=79, from_user=NS(is_bot=True, username="otherbot"), forum_topic_created=None)
+    assert not live.replied_to_bot(NS(reply_to_message=other, is_topic_message=False, message_thread_id=None),
+                                   "infrabot")
+    assert not live.replied_to_bot(NS(reply_to_message=None), "infrabot")
