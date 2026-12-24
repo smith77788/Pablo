@@ -1388,12 +1388,11 @@ def log_username(username: str | None) -> str | None:
     return u or None
 
 
-# «Та же цель» в журнале кампании: получатель с id — по id; получатель без id
-# (только @username из своего списка) — по username без учёта регистра.
-# Параметры: $2 — tg_user_id, $3 — username. Получатель без id и без
-# username в журнал не попадает (_get_targets отсекает его раньше).
-_SAME_TARGET_SQL = (
-    "tg_user_id=$2 AND ($2::bigint <> 0 OR lower(username)=lower($3::text))")
+# «Та же цель» в журнале кампании (условие в _unmark/_settle, литералом —
+# без склейки строк SQL): получатель с id — по id; получатель без id (только
+# @username из своего списка) — по username без учёта регистра. Параметры:
+# $2 — tg_user_id, $3 — username. Получатель без id и без username в журнал
+# не попадает (_get_targets отсекает его раньше).
 
 
 async def _insert_dm_outcome(pool, campaign_id: int, acc_id, user_id: int,
@@ -1479,7 +1478,8 @@ async def _unmark_dm_target(pool, campaign_id: int, user_id: int,
     try:
         await pool.execute(
             "DELETE FROM dm_campaign_log "
-            " WHERE campaign_id=$1 AND status='sent' AND " + _SAME_TARGET_SQL,
+            " WHERE campaign_id=$1 AND status='sent' AND tg_user_id=$2 "
+            " AND ($2::bigint <> 0 OR lower(username)=lower($3::text))",
             campaign_id, user_id, log_username(username),
         )
     except asyncio.CancelledError:
@@ -1510,7 +1510,8 @@ async def _settle_dm_target(pool, campaign_id: int, acc_id, user_id: int,
     try:
         _res = await pool.execute(
             "UPDATE dm_campaign_log SET status=$4, error_msg=$5 "
-            " WHERE campaign_id=$1 AND status='sent' AND " + _SAME_TARGET_SQL,
+            " WHERE campaign_id=$1 AND status='sent' AND tg_user_id=$2 "
+            " AND ($2::bigint <> 0 OR lower(username)=lower($3::text))",
             campaign_id, user_id, log_username(username), status,
             (error_msg or "")[:200],
         )
