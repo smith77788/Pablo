@@ -1,9 +1,4 @@
-"""Персона видит картинки в чате.
-
-Фото без подписи для разогрева было пустым сообщением: на «гляньте, что
-пришло» флот отвечал мимо или не отвечал вовсе. Новое фото от человека
-описывается моделью со зрением и входит в разговор репликой «[фото: …]».
-"""
+"""Photo handling keeps private attachments inside the local boundary."""
 from __future__ import annotations
 
 import asyncio
@@ -48,48 +43,46 @@ def test_photo_line_reads_like_a_chat_message():
     assert cw.photo_line("", "просто подпись") == "просто подпись"
 
 
-def test_new_photo_from_a_person_is_described_once_and_becomes_a_target(monkeypatch):
+def test_new_photo_keeps_caption_without_download_or_vision(monkeypatch):
     seen = []
-
-    async def _describe(data, *, owner_id=None, hint="", timeout=30.0):
-        seen.append((owner_id, hint))
-        return ag.AiReply(text="скрин графика, линия вверх")
-    monkeypatch.setattr(ag, "describe_image", _describe)
-    monkeypatch.setattr(cw, "_SEEN_PHOTOS", {})
-    raw = [_Msg(10, "привет"), _Msg(11, "", photo=True)]
-    recent = [{"id": 10, "sender_id": 5, "text": "привет", "is_fleet": False},
-              {"id": 11, "sender_id": 5, "text": "", "is_fleet": False}]
+    async def describe(*a, **kw):
+        seen.append(a)
+        return ag.AiReply(text="synthetic")
+    monkeypatch.setattr(ag, "describe_image", describe)
+    raw = [_Msg(11, "подпись", photo=True)]
+    recent = [{"id": 11, "sender_id": 5, "text": "подпись", "is_fleet": False}]
     client = _Client()
-    assert _run(cw.see_photo(client, raw, recent, last_seen=9, chat_key="@c", owner_id=7))
-    assert recent[1]["text"] == "[фото: скрин графика, линия вверх]"
-    plan = cw.plan_turn(recent, [1, 2], "engage", None, 9)
-    assert plan["reply_to_id"] == 11 and "скрин графика" in plan["reply_to_text"]
-    # второй ход — из кэша, без новой загрузки и без нового вызова модели
-    recent2 = [{"id": 11, "sender_id": 5, "text": "", "is_fleet": False}]
-    assert _run(cw.see_photo(client, raw, recent2, last_seen=9, chat_key="@c", owner_id=7))
-    assert client.downloads == 1 and len(seen) == 1 and seen[0] == (7, "")
+    for _ in range(2):
+        assert not _run(cw.see_photo(client, raw, recent, last_seen=9, chat_key="@c", owner_id=7))
+    assert recent == [{"id": 11, "sender_id": 5, "text": "подпись", "is_fleet": False}]
+    assert client.downloads == 0 and not seen
 
 
 def test_old_or_fleet_photos_are_not_looked_at(monkeypatch):
-    async def _describe(*a, **kw):
-        raise AssertionError("не должно звать модель")
-    monkeypatch.setattr(ag, "describe_image", _describe)
-    monkeypatch.setattr(cw, "_SEEN_PHOTOS", {})
+    seen = []
+    async def describe(*a, **kw):
+        seen.append(a)
+        return ag.AiReply()
+    monkeypatch.setattr(ag, "describe_image", describe)
     raw = [_Msg(5, photo=True), _Msg(6, photo=True)]
     recent = [{"id": 5, "text": "", "is_fleet": False},
               {"id": 6, "text": "", "is_fleet": True}]
-    assert not _run(cw.see_photo(_Client(), raw, recent, last_seen=5, chat_key="@c", owner_id=1))
+    client = _Client()
+    assert not _run(cw.see_photo(client, raw, recent, last_seen=5, chat_key="@c", owner_id=1))
+    assert client.downloads == 0 and not seen
 
 
-def test_vision_failure_does_not_break_the_turn(monkeypatch):
-    async def _describe(*a, **kw):
+def test_vision_unavailable_preserves_empty_caption(monkeypatch):
+    seen = []
+    async def describe(*a, **kw):
+        seen.append(a)
         return ag.AiReply()
-    monkeypatch.setattr(ag, "describe_image", _describe)
-    monkeypatch.setattr(cw, "_SEEN_PHOTOS", {})
+    monkeypatch.setattr(ag, "describe_image", describe)
     recent = [{"id": 3, "text": "", "is_fleet": False}]
-    assert not _run(cw.see_photo(_Client(), [_Msg(3, photo=True)], recent, last_seen=0,
+    client = _Client()
+    assert not _run(cw.see_photo(client, [_Msg(3, photo=True)], recent, last_seen=0,
                                  chat_key="@c", owner_id=1))
-    assert recent[0]["text"] == ""
+    assert recent[0]["text"] == "" and client.downloads == 0 and not seen
 
 
 def test_describe_image_refuses_non_images_without_calling_anyone():
@@ -103,7 +96,7 @@ def test_the_turn_looks_at_photos_before_planning():
     assert src.index("await see_photo(") < src.index("plan = plan_turn(")
 
 
-def test_claude_gets_the_image_as_an_image_block(monkeypatch):
+def test_claude_does_not_transmit_opaque_image(monkeypatch):
     from services import ai_claude
     sent = {}
 
@@ -120,7 +113,7 @@ def test_claude_gets_the_image_as_an_image_block(monkeypatch):
     monkeypatch.setattr(ai_claude, "enabled", lambda: True)
     monkeypatch.setattr(ai_claude, "_make_client", lambda t: _Cl())
     monkeypatch.setattr(ai_claude, "_extract_text", lambda m: "кот на клавиатуре")
-    text, usage = _run(ai_claude.describe_image("sys", "QUJD", "image/png", "Опиши"))
-    assert text == "кот на клавиатуре"
-    block = sent["messages"][0]["content"][0]
-    assert block["type"] == "image" and block["source"]["media_type"] == "image/png"
+    import pytest
+    with pytest.raises(ai_claude.PrivateInferenceUnavailable):
+        _run(ai_claude.describe_image("sys", "QUJD", "image/png", "Опиши"))
+    assert sent == {}

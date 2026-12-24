@@ -17,12 +17,12 @@ from tests.worker_source import worker_source
 # ── decide_illustration ───────────────────────────────────────────────────────
 
 @pytest.mark.asyncio
-async def test_decide_yes_returns_prompt(monkeypatch):
-    async def fake_complete(system, user, *, timeout=120.0):
-        return '{"need": true, "prompt": "a cozy coffee shop, warm light"}'
-    monkeypatch.setattr("services.ai_claude.complete", fake_complete)
-    need, prompt = await va_image.decide_illustration("Большой анонс нового меню кофейни", "анонс")
-    assert need is True and "coffee" in prompt
+async def test_private_post_is_not_sent_even_when_model_would_respond(monkeypatch):
+    from unittest.mock import AsyncMock
+    complete = AsyncMock(return_value='{"need": true, "prompt": "fixture"}')
+    monkeypatch.setattr("services.ai_claude.complete", complete)
+    assert await va_image.decide_illustration("Синтетический закрытый текст", "рубрика") == (False, "")
+    complete.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -49,24 +49,14 @@ async def test_decide_skips_too_short():
 
 # ── generate_image_bytes ──────────────────────────────────────────────────────
 
-class _Prov:
-    def __init__(self, name):
-        self.name = name
-        self.api_key = "k"
-        self.base_url = "https://api.openai.com/v1"
-
-
 @pytest.mark.asyncio
-async def test_generate_uses_openai_first(monkeypatch):
-    monkeypatch.setattr("services.ai_providers.configured_providers",
-                        lambda: [_Prov("openai"), _Prov("gemini")])
-
-    async def fake_openai(provider, prompt):
-        assert provider.name == "openai"
-        return b"IMGDATA"
-    monkeypatch.setattr(va_image, "_openai_image", fake_openai)
-    out = await va_image.generate_image_bytes("a cat")
-    assert out == b"IMGDATA"
+async def test_generate_does_not_discover_configured_models(monkeypatch):
+    from unittest.mock import Mock
+    discovery = Mock(side_effect=AssertionError("External provider discovery forbidden"))
+    monkeypatch.setattr("services.ai_providers.configured_providers", discovery)
+    assert va_image.image_generation_available() is False
+    assert await va_image.generate_image_bytes("synthetic private prompt") is None
+    discovery.assert_not_called()
 
 
 @pytest.mark.asyncio

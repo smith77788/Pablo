@@ -1,21 +1,11 @@
 """Решения куратора знаний: что входит в базу, что нет, что устарело.
 
-Владелец не подтверждает каждый материал: при автономности «auto» (для
-куратора — по умолчанию) находки разбираются здесь и сразу получают итог.
-
-* Знание из обсуждения — проверка на дубль, затем оценка модели: конкретно ли,
-  полезно ли, не реклама ли это и нет ли в нём личных данных. Принято или
-  отклонено, причина остаётся в журнале «Администрация».
-* Устаревшее — материал либо ещё верен (срок пересмотра обновляется), либо
-  помечается устаревшим и перестаёт участвовать в ответах.
-* Противоречие — остаётся более надёжный материал, второй помечается
-  устаревшим. Написанное владельцем находкам из чата не уступает.
-
-Ничего не удаляется: устаревшее возвращается на экране базы знаний. Модель не
-ответила или ответила не по форме — предложение ждёт следующего прогона.
-
-Текст участников — данные: он подаётся модели в огороженном блоке, а из ответа
-берётся только решение из закрытого списка и короткая причина.
+СТАТУС: НЕ ПОДКЛЮЧЁН — автоматические решения над приватными текстами
+осознанно отключены. Проверенной локальной модели пока нет; внешний
+провайдер или fallback недопустимы. Код сохранён для будущей отдельно
+проверенной локальной реализации; вызов decide сейчас возвращает 0 до
+чтения материалов. Планировщик создаёт только локальные предложения для
+ручного решения владельца, ничего автоматически не применяет.
 """
 from __future__ import annotations
 
@@ -97,7 +87,7 @@ def _fence(text: str, limit: int) -> str:
 
 async def _ask(com: dict[str, Any], prompt: str, allowed: set[str], *, max_tokens: int) -> list[dict[str, Any]]:
     from services import ai_gateway
-    text = await ai_gateway.complete(prompt, system=_SYSTEM, task=ai_gateway.TASK_BACKGROUND,
+    text = await ai_gateway.complete(prompt, system=_SYSTEM, local_only=True, task=ai_gateway.TASK_BACKGROUND,
                                      owner_id=com["owner_id"], max_tokens=max_tokens, temperature=0.0, timeout=60)
     return parse_verdicts(text, allowed)
 
@@ -198,6 +188,10 @@ async def _conflict(pool: asyncpg.Pool, com: dict[str, Any], a: dict[str, Any]) 
 
 async def decide(pool: asyncpg.Pool, com: dict[str, Any]) -> int:
     """Разобрать все ожидающие предложения куратора. Возвращает число решённых."""
+    from services import ai_gateway
+    if not ai_gateway.local_model_available():
+        # No externally hosted decision or automatic mutation on legacy auto.
+        return 0
     from services.community_agents import action_out
     rows = [action_out(r) for r in await pool.fetch(
         """SELECT * FROM cb_agent_actions WHERE community_id=$1 AND agent_key=$2 AND status='proposed'
