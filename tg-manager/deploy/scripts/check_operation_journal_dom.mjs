@@ -107,6 +107,11 @@ try {
               message:'Полная запись '+id,created_at:'2026-12-04T00:00:00Z'}],total:1}});
           }
           if(id===22)reads22++;
+          if(packets==='executor-availability'&&id===22){
+            const unavailable=mode==='executor-partial'||mode==='executor-failed';
+            const executors=mode==='executor-partial'||mode==='executor-healthy'?[{id:31,name:'Fixture executor',chosen:true,stopped:false,acc_status:'active'}]:[];
+            return route.fulfill({json:{id,label:'Проверка исполнителей',status:'done',op_type:'check_accounts_health',executors_unavailable:unavailable,executors}});
+          }
           if(packets==='params-availability'&&id===22){
             const unavailable=mode!=='params-empty';
             return route.fulfill({json:{id,label:'Проверка параметров',status:'done',
@@ -154,6 +159,23 @@ try {
     if(packets){
       await page.evaluate(()=>openOpDetail(22));
       const review=page.locator('#opdetBody');
+      if(packets==='executor-availability'){
+        const open=async m=>{mode=m;await page.evaluate(()=>openOpDetail(22));await review.getByRole('tab',{name:/^Исполнители/}).click();};
+        await review.getByRole('tab',{name:/^Исполнители/}).click();
+        await review.getByText('Нет подтверждённых данных об исполнителях.',{exact:true}).waitFor();
+        assert.equal(await review.getByText(/исполнителей подбирал флот/).count(),0);
+        await open('executor-failed');
+        await review.getByText('Данные об исполнителях неполные.',{exact:true}).waitFor();
+        await open('executor-partial');
+        await review.getByText('Fixture executor',{exact:true}).waitFor();
+        await review.getByText('Данные об исполнителях неполные.',{exact:true}).waitFor();
+        await open('executor-healthy');
+        await review.getByText('Fixture executor',{exact:true}).waitFor();
+        assert.equal(await review.getByText('Данные об исполнителях неполные.',{exact:true}).count(),0);
+        assert.equal(writes,0);
+        console.log('verified executor availability at '+width+'px');
+        await page.close();continue;
+      }
       if(packets==='params-availability'){
         await review.getByRole('tab',{name:'Параметры',exact:true}).click();
         await review.getByText('Не удалось подтвердить все параметры.',{exact:true}).waitFor();

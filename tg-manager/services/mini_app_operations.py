@@ -70,7 +70,7 @@ def setup_routes(app: web.Application, pool) -> None:
     from services import owner_reason as _owner_reason
     from services.mini_app_api import (
         OPERATION_STATUSES, _csv_resp, _err, _get_uid,
-        _json, _json_resp, _obus, _retry_sources, _safe_fetch,
+        _json, _json_resp, _mark_degraded, _obus, _retry_sources, _safe_fetch,
         _safe_fetchrow, _safe_fetchval, bad_body_response, log, op_status,
         _list_limit, _list_offset, _page_meta,
     )
@@ -881,7 +881,7 @@ def setup_routes(app: web.Application, pool) -> None:
         # операцию (account_flood_log.operation_id). Замыкает петлю «операция → её
         # след на аккаунтах». Owner-scoped через join. Fail-soft.
         try:
-            imp = await _safe_fetch(pool,
+            imp = await pool.fetch(
                 """SELECT a.id, a.phone, a.first_name, a.acc_status,
                           COUNT(*) AS floods, MAX(f.actual_wait) AS max_wait
                    FROM account_flood_log f
@@ -890,9 +890,12 @@ def setup_routes(app: web.Application, pool) -> None:
                    GROUP BY a.id, a.phone, a.first_name, a.acc_status
                    ORDER BY floods DESC LIMIT 20""", op_id, uid)
             d["accounts_impact"] = [dict(r) for r in (imp or [])]
+            impact_incomplete = len(d["accounts_impact"]) >= 20
         except Exception as _e:
-            log.debug("operation_status impact op=%s: %s", op_id, _e)
+            _mark_degraded()
+            log.debug("operation_status impact op=%s: %s", op_id, type(_e).__name__)
             d["accounts_impact"] = []
+            impact_incomplete = True
         # Тот же флаг, что в списке: поддержан ли точечный повтор по упавшим
         # целям. Реестр типов — в движке, экран его не угадывает.
         d["retry_targets_ok"] = has_evidence and _obus.supports_retry_failed(str(d.get("op_type") or ""))
@@ -934,12 +937,14 @@ def setup_routes(app: web.Application, pool) -> None:
             elif _ref_accs:
                 _ex_params = {**_row_params({"params": _prm_raw}),
                               "account_ids": sorted(_ref_accs)}
-            d["executors"] = await _op_executors(
+            d["executors"], incomplete = await _op_executors(
                 uid, _ex_params, d.get("stopped_account_ids") or [],
                 d.get("accounts_impact") or [], op_id if has_evidence else None)
+            d["executors_unavailable"] = incomplete or impact_incomplete or bool(d.get("params_view_unavailable"))
         except Exception as _e:
-            log.debug("operation_status executors op=%s: %s", op_id, _e)
+            log.debug("operation_status executors op=%s: %s", op_id, type(_e).__name__)
             d["executors"] = []
+            d["executors_unavailable"] = True
         # Экран операции (ТЗ владельца): шапка, допуск исполнителей,
         # подтверждение остановки с целями и последствиями, история событий,
         # «Факты системы» отдельно от рекомендации, итог «Что получилось?».
@@ -978,7 +983,7 @@ def setup_routes(app: web.Application, pool) -> None:
         return p if isinstance(p, dict) else {}
 
     async def _op_executors(uid, params_raw, stopped_ids, impact,
-                            op_id: int | None = None) -> list[dict]:
+                            op_id: int | None = None) -> tuple[list[dict], bool]:
         """Аккаунты операции для экрана: имя, состояние, снят ли, флуды и итог.
 
         Итог по аккаунту (сделано / ошибок / последняя причина) берётся из
@@ -987,28 +992,50 @@ def setup_routes(app: web.Application, pool) -> None:
         операций итога нет, и экран его не рисует, а не показывает нули.
         """
         import json as _json_ex
+        incomplete = op_id is None
+
+        async def read(query, *args):
+            nonlocal incomplete
+            try:
+                return [dict(row) for row in await pool.fetch(query, *args)]
+            except Exception as exc:
+                incomplete = True
+                _mark_degraded()
+                log.warning("operation executors read unavailable: %s", type(exc).__name__)
+                return []
+
         try:
             _p = (params_raw if isinstance(params_raw, dict)
-                  else _json_ex.loads(params_raw or "{}"))
+                  else _json_ex.loads(params_raw))
         except (TypeError, ValueError):
+            incomplete = True
             _p = {}
         if not isinstance(_p, dict):
+            incomplete = True
             _p = {}
         chosen: list[int] = []
 
         def _add(v):
+            nonlocal incomplete
             try:
                 i = int(v)
             except (TypeError, ValueError):
+                incomplete = True
                 return
+            if i <= 0 or type(v) not in (int, str):
+                incomplete = True
             if i > 0 and i not in chosen:
                 chosen.append(i)
 
-        for _x in (_p.get("account_ids") or []) if isinstance(
-                _p.get("account_ids"), (list, tuple)) else []:
-            _add(_x)
+        _account_ids = _p.get("account_ids")
+        if isinstance(_account_ids, (list, tuple)):
+            for _x in _account_ids:
+                _add(_x)
+        elif _account_ids is not None:
+            incomplete = True
         for _k in ("acc_id", "account_id"):
-            _add(_p.get(_k))
+            if _p.get(_k) is not None:
+                _add(_p[_k])
         floods = {int(a["id"]): a for a in impact if a.get("id") is not None}
         outcome: dict[int, dict] = {}
         if op_id:
@@ -1017,7 +1044,7 @@ def setup_routes(app: web.Application, pool) -> None:
             # One conclusive result per (executor, target). Keep the raw
             # history separately; a later retry/started event is not an outcome.
             # Use the journal id to break same-transaction timestamp ties.
-            _rows = await _safe_fetch(pool,
+            _rows = await read(
                 "WITH latest AS ("
                 " SELECT DISTINCT ON (ol.acc_id, ol.target) ol.acc_id, ol.id,"
                 "   lower(ol.status) IN ('ok','success','sent','done') AS succeeded"
@@ -1040,8 +1067,10 @@ def setup_routes(app: web.Application, pool) -> None:
         ids = list(chosen) + [i for i in floods if i not in chosen]
         ids += [i for i in outcome if i not in ids]
         if not ids:
-            return []
-        rows = await _safe_fetch(pool,
+            return [], incomplete
+        if len(ids) > 500:
+            incomplete = True
+        rows = await read(
             "SELECT id, first_name, username, phone, acc_status "
             "FROM tg_accounts WHERE owner_id=$1 AND id = ANY($2::bigint[])",
             uid, ids[:500])
@@ -1051,6 +1080,7 @@ def setup_routes(app: web.Application, pool) -> None:
         for i in ids[:500]:
             r = by_id.get(i)
             if r is None:
+                incomplete = True
                 continue
             name = ((r["first_name"] or "").strip()
                     or (("@" + r["username"]) if r["username"] else "")
@@ -1067,7 +1097,7 @@ def setup_routes(app: web.Application, pool) -> None:
         if outcome:
             out.sort(key=lambda e: (-(e["outcome"] or {}).get("err", 0),
                                     (e["outcome"] or {}).get("ok", 0)))
-        return out
+        return out, incomplete
 
     async def operation_log(request: web.Request) -> web.Response:
         """Read one owned journal page and its counters from the same snapshot."""
