@@ -17,8 +17,10 @@ jobs:
   check:
     name: check (scripts/check.sh)
     runs-on: ubuntu-24.04
-    # The former browser-free pytest run already took nearly 12 minutes.
-    timeout-minutes: 25
+    # A broad Mini App composition change selected 665 test files; the
+    # previous 25-minute deadline cancelled pytest before it reported a result.
+    # Keep every selected test and a bounded deadline, with live pytest progress.
+    timeout-minutes: 45
     env:
       CI: "1"
     steps:

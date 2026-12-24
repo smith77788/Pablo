@@ -29,6 +29,18 @@ step() {  # step "name" cmd args...
   fi
 }
 
+# Long checks need visible progress; pipefail preserves either command or log-write failure.
+step_live() {
+  local name=$1; shift
+  local t=$SECONDS
+  if (set -o pipefail; "$@" 2>&1 | tee "$log"); then
+    echo "PASS  $name ($((SECONDS - t))s)"
+  else
+    echo "FAIL  $name ($((SECONDS - t))s)"
+    failed+=("$name")
+  fi
+}
+
 # Files this branch changed: vs the base branch, plus uncommitted and new files. Empty without git.
 changed_files() {
   command -v git >/dev/null 2>&1 || return 0
@@ -104,6 +116,6 @@ for f in $changed; do
   while IFS= read -r t; do tests+=("$t"); done < <(grep -rlE "$pattern" tests --include='test_*.py' 2>/dev/null)
 done
 mapfile -t all < <(printf '%s\n' "${tests[@]}" | sort -u)
-step "tests: ratchets + changed code (${#all[@]} files)" "$PY" -m pytest -q -p no:cacheprovider "${all[@]}"
+step_live "tests: ratchets + changed code (${#all[@]} files)" "$PY" -m pytest -q --durations=25 -p no:cacheprovider "${all[@]}"
 
 finish
