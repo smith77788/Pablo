@@ -212,13 +212,17 @@ async def _stamp_checked(pool: asyncpg.Pool, ids: list) -> None:
 
 
 async def _reset_gone(pool: asyncpg.Pool, ids: list) -> None:
-    """Канал ответил — счётчик «недоступен подряд» обнуляется."""
+    """Канал ответил — счётчик «недоступен подряд» обнуляется.
+
+    tg_seen_at — время НАСТОЯЩЕГО ответа. last_drift_check для этого не годится:
+    `_stamp_checked` ставит его и тогда, когда проверить было некому.
+    """
     if not ids:
         return
     try:
         await pool.execute(
-            "UPDATE managed_channels SET gone_streak=0 "
-            "WHERE id = ANY($1::int[]) AND gone_streak > 0",
+            "UPDATE managed_channels SET gone_streak=0, tg_seen_at=now() "
+            "WHERE id = ANY($1::int[])",
             list(ids),
         )
     except Exception as e:
