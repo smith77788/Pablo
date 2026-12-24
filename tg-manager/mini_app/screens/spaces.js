@@ -385,7 +385,7 @@ function openSpaces(what, arg) {
 
   function field(f, v) {
     const at = `data-f="${esc(f.key)}"`, lim = `maxlength="${Number(f.limit) || 200}"`;
-    if (f.kind === 'bool') return `<label class="spc-lbl sw"><input type="checkbox" ${at}${v ? ' checked' : ''}><span>${esc(f.label)}</span></label>`;
+    if (f.kind === 'bool') return `<label class="chk-row spc-lbl sw"><input type="checkbox" ${at}${v ? ' checked' : ''}><span>${esc(f.label)}</span></label>`;
     let c;
     if (f.kind === 'enum') c = `<select class="inp" ${at}>${f.options.map(o => `<option value="${esc(o[0])}"${o[0] === v ? ' selected' : ''}>${esc(o[1] || '—')}</option>`).join('')}</select>`;
     else if (f.kind === 'long' || f.kind === 'list') c = `<textarea class="inp" rows="4" ${at}${f.kind === 'long' ? ' ' + lim : ''}>${esc(Array.isArray(v) ? v.join('\n') : v)}</textarea>`;
