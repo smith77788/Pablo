@@ -594,6 +594,9 @@ def setup_routes(app: web.Application, pool) -> None:
         except Exception:
             return _err("Неверный запрос", 400)
         try:
+            if (d or {}).get("field"):
+                return _json_resp(_with_platform(uid, await sales_autopilot.set_field(
+                    pool, uid, str(d["field"]), d.get("value"))))
             return _json_resp(_with_platform(uid, await sales_autopilot.set_switch(
                 pool, uid, str((d or {}).get("key") or ""), bool((d or {}).get("on")))))
         except ValueError as e:

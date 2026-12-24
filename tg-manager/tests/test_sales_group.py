@@ -222,3 +222,15 @@ def test_живая_карточка_только_открытой_компан�
         await bsp.update_persona(pool, p["id"], OWN, group_buy_enabled=False)
         assert await sg.offer_rows(pool, BOT, "кофе") == [] and "error" in await sg.create(pool, BOT, 9, prod["id"])
     _shop(monkeypatch, body)
+
+
+@pg
+def test_числа_механики_меняются_рядом_с_переключателем(monkeypatch):
+    async def body(pool, p, prod, press, sent, edits):
+        d = await sales_autopilot.set_field(pool, OWN, "group_buy_size", "7")
+        row = next(s for s in d["switches"] if s["key"] == "group")
+        assert {f["k"]: f["value"] for f in row["fields"]}["group_buy_size"] == 7
+        for field, value in (("group_buy_size", 1), ("group_buy_percent", "много"), ("is_active", 0)):
+            with pytest.raises(ValueError):
+                await sales_autopilot.set_field(pool, OWN, field, value)
+    _shop(monkeypatch, body)

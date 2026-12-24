@@ -81,7 +81,9 @@ function _autopilotRender(d) {
   }
   h += '<div class="lst" style="margin:0 16px 6px">' + (d.switches || []).map(s => row(
     _AP_SW_ICO[s.key] || '•', 'var(--bg-blue-16)', esc(s.title),
-    esc(s.hint) + (s.link ? `<div style="margin-top:2px;word-break:break-all">Адрес для помощников: ${esc(s.link)}</div>` : '') + (s.stat ? `<div style="margin-top:2px">${esc(s.stat)}</div>` : '') + (s.note ? `<div style="color:var(--orange,#c80);margin-top:2px">${esc(s.note)}</div>` : ''),
+    esc(s.hint) + (s.link ? `<div style="margin-top:2px;word-break:break-all">Адрес для помощников: ${esc(s.link)}</div>` : '') + (s.stat ? `<div style="margin-top:2px">${esc(s.stat)}</div>` : '') + (s.on ? (s.fields || []).map(f => `<label style="display:flex;gap:8px;align-items:center;margin-top:6px"><span style="flex:1">${esc(f.label)}</span>` +
+      `<input class="inp" type="number" style="width:72px" min="${Number(f.min)}" max="${Number(f.max)}" value="${Number(f.value)}" onchange="apField('${escJs(f.k)}',this)"></label>`).join('') : '') +
+      (s.note ? `<div style="color:var(--orange,#c80);margin-top:2px">${esc(s.note)}</div>` : ''),
     `<button type="button" class="toggle ${s.on ? 'on' : 'off'}" role="switch" aria-checked="${!!s.on}" aria-label="${esc(s.title)}"` +
     `${d.has_persona ? '' : ' disabled'} onclick="apSet('${escJs(s.key)}',this)"></button>`)).join('') + '</div>';
   // Администратору платформы — общие рубильники: без них функции выше не пишут
@@ -186,6 +188,16 @@ function apTodayHide(key) {
   saveFormPrefs('crm_today', {hidden: next});
   if (window._apData) _autopilotRender(window._apData);
   apTodayCfg();
+}
+
+async function apField(field, el) {
+  try {
+    _autopilotRender(await api('/api/miniapp/sales/autopilot',
+      { method: 'POST', body: JSON.stringify({ field: field, value: el.value }) }));
+    toast('Сохранено');
+  } catch (e) {
+    toast('⚠️ ' + errRu(e, 'Не сохранилось, попробуйте ещё раз'));
+  }
 }
 
 async function apSet(key, el) {

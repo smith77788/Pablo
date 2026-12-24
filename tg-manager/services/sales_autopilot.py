@@ -43,6 +43,15 @@ SWITCHES = {
                 "После заказа клиент один раз сохраняет имя, телефон и адрес и сам открывает их вам."),
 }
 
+# Числа механики — рядом с её переключателем: (колонка, подпись, от, до).
+FIELDS = {
+    "group": [("group_buy_percent", "Скидка полной компании, % (0 = как макс. скидка)", 0, 90),
+              ("group_buy_size", "Человек в компании", 2, 50),
+              ("group_buy_hours", "Сколько часов собирается", 1, 168)],
+    "wallet": [("wallet_percent", "Клиенту с заказа друга, %", 0, 50),
+               ("wallet_max_percent", "Балансом можно закрыть, % заказа", 0, 100)],
+}
+
 # Статичные запросы на каждую колонку: имя колонки не собирается из ввода.
 _SET_SQL = {
     "pacts": "UPDATE bot_sales_personas SET pact_autopropose_enabled = $2 WHERE owner_id = $1",
@@ -56,7 +65,8 @@ _SET_SQL = {
 
 _STATE_SQL = ("SELECT id, discount_max_percent, pact_autopropose_enabled, blind_price_enabled, "
               "blind_price_sealed, agent_deals_enabled, client_profile_enabled, bot_id, "
-              "group_buy_enabled, group_buy_percent, wallet_enabled, wallet_percent FROM bot_sales_personas WHERE owner_id = $1")
+              "group_buy_enabled, group_buy_percent, group_buy_size, group_buy_hours, "
+              "wallet_enabled, wallet_percent, wallet_max_percent FROM bot_sales_personas WHERE owner_id = $1")
 
 
 def platform_on(key: str) -> bool:
@@ -85,17 +95,19 @@ def switch_view(key: str, personas: list[dict], platform: bool) -> dict:
         note = "Подключите бота к менеджеру продаж: компании собираются в нём."
     elif key == "group" and not any(int(p.get("group_buy_percent") or 0) or int(p.get("discount_max_percent") or 0)
                                     for p in personas):
-        note = "Задайте скидку для компании в «Менеджере продаж»: ниже неё цена не упадёт."
+        note = "Задайте скидку полной компании: ниже неё цена не упадёт."
     elif key == "wallet" and not any(p.get("bot_id") for p in personas):
         note = "Подключите бота к менеджеру продаж: ссылки клиентов ведут в него."
     elif key == "wallet" and not any(int(p.get("wallet_percent") or 0) for p in personas):
-        note = "Задайте долю с заказа друга в «Менеджере продаж»."
+        note = "Задайте, сколько клиент получает с заказа друга."
     elif key in ("blind", "sealed") and not any(int(p.get("discount_max_percent") or 0) > 0 for p in personas):
         note = "Нужна макс. скидка в «Менеджере продаж»: от неё считается минимум."
     elif on and not platform:
         note = "Включено у вас, ждёт администратора Infragram."
     return {"key": key, "title": title, "hint": hint, "on": on, "note": note,
-            "works": on and platform and note is None}
+            "works": on and platform and note is None,
+            "fields": [{"k": k, "label": label, "min": lo, "max": hi, "value": int(personas[0].get(k) or 0)}
+                       for k, label, lo, hi in FIELDS.get(key, [])] if personas else []}
 
 
 async def state(pool, owner_id: int) -> dict:
@@ -271,4 +283,22 @@ async def set_switch(pool, owner_id: int, key: str, on: bool) -> Optional[dict]:
     if sql is None:
         raise ValueError("Неизвестный переключатель")
     await pool.execute(sql, int(owner_id), bool(on))
+    return await state(pool, owner_id)
+
+
+async def set_field(pool, owner_id: int, field: str, value) -> dict:
+    """Число механики — на всех персонах владельца сразу, как и переключатель."""
+    from services import bot_sales_persona as bsp
+    spec = next((f for fs in FIELDS.values() for f in fs if f[0] == field), None)
+    if spec is None:
+        raise ValueError("Неизвестная настройка")
+    _, label, lo, hi = spec
+    try:
+        v = int(str(value).strip())
+    except ValueError:
+        raise ValueError(f"{label}: нужно целое число") from None
+    if not lo <= v <= hi:
+        raise ValueError(f"{label}: от {lo} до {hi}")
+    for p in await bsp.list_personas(pool, int(owner_id)):
+        await bsp.update_persona(pool, p["id"], int(owner_id), **{field: v})
     return await state(pool, owner_id)
