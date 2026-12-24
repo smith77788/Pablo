@@ -1111,7 +1111,6 @@ input,select,textarea{font-family:inherit}
 select:not([multiple]):not([size]){-webkit-appearance:none;appearance:none;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5 6 6.5 11 1.5' fill='none' stroke='%237a8ba1' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 12px center;background-size:12px 8px;padding-right:32px}
 .sel{width:100%;padding:10px;border-radius:var(--radius);border:1px solid var(--border-input);background:var(--bg3);color:var(--text);font-size:var(--fs-base);-webkit-appearance:none;appearance:none}
 .sel:focus{border-color:var(--accent)}
-.btn-mini{padding:5px 10px;font-size:var(--fs-sm);min-width:0}
 /* Один вид поля на всё приложение: var(--radius), рамка 1px --border-input,
    заливка --bg3. Раньше видов было пять (.field input, .inp, .sel, .input-bc,
    .inp-s) — разный радиус, разная толщина рамки и три разные заливки.
@@ -1590,7 +1589,6 @@ details[open] > summary:not([style*="display:flex"])::before{transform:rotate(90
    Переводим в обычный регистр, крупнее и спокойнее (как метки-заголовки в
    Telegram/Raycast). Текст в разметке уже в нормальном регистре. */
 .sec{text-transform:none;letter-spacing:0;font-size:var(--fs-sm);font-weight:700;color:var(--hint-strong)}
-.hdr{background:var(--glass);backdrop-filter:saturate(150%) blur(16px);-webkit-backdrop-filter:saturate(150%) blur(16px);border-bottom:1px solid var(--glass-border)}
 .back{border-color:var(--border)}
 .back:active{background:var(--sep);transform:scale(.88)}
 .prog-fill{background:linear-gradient(90deg,var(--accent-3),var(--accent))}
@@ -11508,7 +11506,7 @@ function showOpComplete(op) {
     <div class="od-title">${head}</div>
     <div class="od-sum">${esc(body)}</div>
     <div class="od-actions" style="display:flex;gap:8px;align-items:center;margin-top:8px">
-      ${stopped ? '' : _qaButtons(op) || (ok ? _opNextBtn(op) : op.project_review_required ? '' : `<button class="btn btn-p" style="flex:0 0 auto;padding:7px 14px;font-size:var(--fs-md)" onclick="event.stopPropagation();hideOpDone();retryOp(${op.id})">↺ Повторить</button>`)}
+      ${stopped ? '' : _qaButtons(op) || (ok ? _opNextBtn(op) : op.project_review_required || op.publication_hold ? '' : `<button class="btn btn-p" style="flex:0 0 auto;padding:7px 14px;font-size:var(--fs-md)" onclick="event.stopPropagation();hideOpDone();retryOp(${op.id})">↺ Повторить</button>`)}
       <span style="font-size:var(--fs-sm);color:var(--accent)">Открыть детали →</span>
     </div>`;
   el.onclick = () => { hideOpDone(); openOpDetail(op.id); };
@@ -14659,8 +14657,8 @@ async function openOpDetail(opId) {
     // «Повторить с правками» — та же операция ЗАНОВО, с поправленным текстом,
     // паузой или количеством. Есть у любой завершённой: успешный пост тоже
     // хотят выпустить ещё раз с другим текстом.
-    if (o.project_review_required) {
-      const project = o.review_project_id;
+    if (o.project_review_required || o.publication_hold) {
+      const project = o.publication_hold ? null : o.review_project_id;
       html += `<div style="padding:8px 16px 0">
         <div class="field-note">${esc(o.project_review_message || 'Нужен новый предпросмотр публикации.')}</div>
         ${Number.isSafeInteger(project) && project > 0
@@ -14945,23 +14943,6 @@ function renderOpLogMore() {
   const t = _opLogShownTotal();
   if (OPLOG_ROWS.length >= t || !t) { box.innerHTML=''; return; }
   box.innerHTML = `<button class="btn btn-s" style="width:100%;font-size:var(--fs-md);padding:10px" onclick="uxMoreGuard(this,()=>(loadMoreOpLog()))">Загрузить ещё · показано ${_opLogNum(OPLOG_ROWS.length)} из ${_opLogNum(t)}</button>`;
-}
-// «Упавшая» для человека — это не статус в базе, а недоведённая работа.
-// Инвайт закрывался `done` на 203 целях из 380, и повторить его было нечем:
-// кнопка показывалась только для failed. Зеркалит services/operation_retry.py.
-function opCanRetry(o) {
-  if (o.project_review_required || o.journal_unavailable || o.journal_pruned) return false;
-  const st = String(o.status||'').toLowerCase();
-  if (['pending','running','paused','scheduled'].includes(st)) return false;
-  if (o.lifecycle === 'stopping') return false;
-  if (st === 'cancelled') return o.lifecycle === 'stopped';
-  if (st === 'failed') return true;
-  if (st === 'done') {
-    const done = +(o.done_items||0), total = +(o.total_items||0);
-    if (total > 0 && done < total) return true;      // цель не добрана
-    return (+(o.err_cnt||0)) > 0;                    // завершилась с ошибками
-  }
-  return true;   // неизвестный статус — не запираем работу
 }
 // Точечный повтор: НОВАЯ операция того же типа, ограниченная целями со
 // status='error'. Отличается от retryOp (он ставит операцию заново целиком) и
@@ -20442,6 +20423,7 @@ function renderAudSegChart(segments) {
 <script src="screens/crm_clients.js"></script>
 <script src="screens/instagram_campaigns.js"></script>
 <script src="screens/instagram_tools.js"></script>
+<script src="screens/spaces.js"></script>
 <script src="screens/instagram_sync.js"></script>
 <script src="screens/contact_agent.js"></script>
 <script src="screens/summary.js"></script>
@@ -20533,9 +20515,7 @@ function renderAudSegChart(segments) {
 <!-- История позиций слова и ручная запись замера:
      screens/ranking_history.js — ranking/history/{id} + ranking/record. -->
 <script src="screens/ranking_history.js"></script>
-<!-- screens/proxy_history.js — proxy/{id}/history: когда прокси падал и
-     насколько медленный. Журнал проверок копился 30 дней, а дверь к нему
-     у владельца отсутствовала. -->
+<!-- proxy_history.js — proxy/{id}/history: журнал проверок прокси за 30 дней. -->
 <script src="screens/proxy_history.js"></script>
 <script src="screens/ux_kit.js"></script>
 <script src="screens/tab_badges.js"></script>
@@ -20545,6 +20525,9 @@ function renderAudSegChart(segments) {
 <script src="screens/catalog_counters.js"></script>
 <script src="screens/community_builder.js"></script>
 <script src="screens/community_core.js"></script>
+<script src="screens/geo_os.js"></script>
+<script src="screens/geo_os_design.js"></script>
+<script src="screens/geo_os_plan.js"></script>
 <script src="screens/community_questions.js"></script>
 <script src="screens/community_from_link.js"></script>
 </body>

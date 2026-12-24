@@ -1023,14 +1023,18 @@ async def _get_targets(pool: asyncpg.Pool, campaign: dict) -> list[dict]:
         "WHERE campaign_id=$%d AND status IN ('sent','blocked','skip','unconfirmed'))"
     )
 
-    # Исключить уже успешно отправленных, заблокированных и пропущенных (не retry)
-    sent_ids = {
-        r["tg_user_id"]
-        for r in await pool.fetch(
-            "SELECT tg_user_id FROM dm_campaign_log WHERE campaign_id=$1 AND status IN ('sent','blocked','skip','unconfirmed')",
-            campaign_id,
-        )
-    }
+    # Исключить уже успешно отправленных, заблокированных и пропущенных (не retry).
+    # Получатель без числового id (только @username из своего списка) узнаётся
+    # по username: раньше исключение шло только по id, и такой получатель
+    # после дневного лимита, паузы или деплоя получал сообщение второй раз.
+    _done_rows = await pool.fetch(
+        "SELECT tg_user_id, lower(username) AS uname FROM dm_campaign_log "
+        "WHERE campaign_id=$1 AND status IN ('sent','blocked','skip','unconfirmed')",
+        campaign_id,
+    )
+    sent_ids = {r["tg_user_id"] for r in _done_rows if r["tg_user_id"]}
+    sent_unames = {r["uname"] for r in _done_rows
+                   if not r["tg_user_id"] and r["uname"]}
 
     if target_type == "bot_users" and target_id:
         # Fetch user_id + username so Telethon can resolve the entity reliably.
@@ -1097,6 +1101,7 @@ async def _get_targets(pool: asyncpg.Pool, campaign: dict) -> list[dict]:
         )
         out: list[dict] = []
         seen_uids: set[int] = set()
+        seen_unames: set[str] = set()
         for r in rows:
             uid = int(r.get("telegram_user_id") or 0)
             uname = (r.get("username") or "").lstrip("@").strip() or None
@@ -1106,6 +1111,10 @@ async def _get_targets(pool: asyncpg.Pool, campaign: dict) -> list[dict]:
                 continue
             if uid and (uid in sent_ids or uid in seen_uids):
                 continue
+            if uid <= 0:
+                if uname.lower() in sent_unames or uname.lower() in seen_unames:
+                    continue
+                seen_unames.add(uname.lower())
             if uid:
                 seen_uids.add(uid)
             out.append({
@@ -1213,14 +1222,146 @@ async def _get_targets(pool: asyncpg.Pool, campaign: dict) -> list[dict]:
         targets = []
         for item in import_items:
             uid = int(item.get("user_id") or 0)
-            uname = item.get("username") or None
+            uname = log_username(item.get("username"))
             if not uid and not uname:
                 continue
             if uid and uid in sent_ids:
                 continue
+            if not uid and uname.lower() in sent_unames:
+                continue
             targets.append({"user_id": uid, "username": uname})
         return targets
     return []
+
+
+def dm_target_label(user_id, username: str | None) -> str:
+    """Как цель рассылки называется в журнале операции: @username или id.
+
+    Получатель из своего списка часто задан только @username — его числовой
+    id равен 0, и «0» в журнале не говорит владельцу ничего.
+    """
+    uname = log_username(username)
+    if uname:
+        return "@" + uname
+    try:
+        uid = int(user_id or 0)
+    except (TypeError, ValueError):
+        uid = 0
+    return str(uid) if uid > 0 else "без адреса"
+
+
+# Исход отправки ЛС → (статус журнала операции, код итога, подпись по-русски).
+# Статусы — из словаря экрана операции (op_status._LOG_TO_TARGET): ok — готово,
+# error/skip — окончательно, flood/retry — цель вернётся в кампанию,
+# reconcile — исход неизвестен (таймаут), повторно не пишем.
+_DM_JOURNAL: dict[str, tuple[str, str, str]] = {
+    "sent": ("ok", "ok", "доставлено"),
+    "blocked": ("error", "privacy_restricted",
+                "получатель запретил писать ему или заблокировал аккаунт"),
+    "skip": ("skip", "user_deactivated",
+             "получатель недоступен: удалён, закрыл личку или не найден"),
+    "unconfirmed": ("reconcile", "outcome_unknown",
+                    "Telegram не подтвердил доставку (таймаут) — повторно не пишем"),
+    "flood": ("flood", "flood_wait",
+              "пауза Telegram — получатель вернётся в очередь кампании"),
+    "peer_flood": ("retry", "peer_flood",
+                   "Telegram ограничил аккаунт — получатель вернётся в очередь кампании"),
+    "auth": ("retry", "error",
+             "сессия аккаунта недействительна — получатель вернётся в очередь кампании"),
+}
+
+
+def dm_journal_row(op_id: int, step: int, user_id, username: str | None,
+                   kind: str, acc_id, error: str = "") -> tuple:
+    """Строка журнала операции по одной цели рассылки. ЧИСТАЯ.
+
+    (op_id, step_num, target, status, message, acc_id, outcome) для INSERT в
+    operation_log: экран операции видит цель, её исход и аккаунт-отправитель.
+    """
+    status, outcome, message = _DM_JOURNAL.get(
+        kind, ("retry", "error", "не отправлено — получатель вернётся в очередь кампании"))
+    err = " ".join(str(error or "").split())[:150]
+    if err and kind != "sent":
+        message = f"{message} ({err})"
+    try:
+        acc = int(acc_id) if acc_id is not None else None
+    except (TypeError, ValueError):
+        acc = None
+    return (op_id, step, dm_target_label(user_id, username), status, message,
+            acc, outcome)
+
+
+LEGACY_USERNAME_KEY = "legacy_username_done"
+
+
+def apply_legacy_username_skip(targets: list[dict], done: int,
+                               skip_all: bool = False) -> tuple[list[dict], int]:
+    """Убрать из очереди получателей без id, которых могла обработать старая запись. ЧИСТАЯ.
+
+    Порядок своего списка не меняется между прогонами, поэтому обработанные
+    получатели без id — это первые из них по списку. `done` — оценка сверху
+    числа попыток отправки до исправления: пропускаем столько первых таких
+    получателей (лишний пропуск — недоставка, недостача — повторная ЛС, и
+    из двух ошибок выбрана первая). Для аудитории, порядок которой между
+    прогонами не гарантирован (сегмент контактов), — `skip_all`.
+    """
+    kept: list[dict] = []
+    skipped = 0
+    budget = max(0, int(done or 0))
+    for t in targets:
+        if int(t.get("user_id") or 0) <= 0 and (skip_all or skipped < budget):
+            skipped += 1
+            continue
+        kept.append(t)
+    return kept, skipped
+
+
+async def legacy_username_done(pool, campaign: dict) -> int | None:
+    """Сколько получателей без id могла обработать запись до schema_v539.
+
+    None — следа старой записи у кампании нет. Иначе — оценка сверху: число
+    попыток ЛС в операциях кампании (по строке на попытку в operation_audit)
+    и не меньше суммы её счётчиков. Считается один раз и сохраняется в
+    params кампании: следующие прогоны добавят свои попытки, и пересчёт
+    выдал бы уже не старое число.
+    """
+    import json as _json
+
+    campaign_id = int(campaign["id"])
+    has_legacy = await pool.fetchval(
+        "SELECT EXISTS(SELECT 1 FROM dm_campaign_log WHERE campaign_id=$1 "
+        "AND tg_user_id=0 AND username IS NULL)", campaign_id)
+    if not has_legacy:
+        return None
+    params = campaign.get("params") or {}
+    if isinstance(params, str):
+        try:
+            params = _json.loads(params)
+        except (TypeError, ValueError):
+            params = {}
+    if isinstance(params, dict) and LEGACY_USERNAME_KEY in params:
+        try:
+            return max(0, int(params[LEGACY_USERNAME_KEY]))
+        except (TypeError, ValueError):
+            pass
+    attempts = int(await pool.fetchval(
+        "SELECT count(*) FROM operation_audit a WHERE a.action='dm' "
+        "AND a.operation_id IN (SELECT q.id FROM operation_queue q "
+        " WHERE q.owner_id=$1 AND q.op_type='dm_campaign' "
+        " AND q.params->>'campaign_id'=$2)",
+        int(campaign["owner_id"]), str(campaign_id)) or 0)
+    # Пропуски ('skip') счётчики кампании не ведут — их добираем из журнала.
+    skips = int(await pool.fetchval(
+        "SELECT count(*) FROM dm_campaign_log WHERE campaign_id=$1 "
+        "AND tg_user_id=0 AND username IS NULL AND status='skip'", campaign_id) or 0)
+    floor = (int(campaign.get("sent_count") or 0)
+             + int(campaign.get("fail_count") or 0) + skips)
+    done = max(attempts, floor)
+    await pool.execute(
+        "UPDATE dm_campaigns SET params = COALESCE(params, '{}'::jsonb) "
+        "|| jsonb_build_object($2::text, $3::int) WHERE id=$1",
+        campaign_id, LEGACY_USERNAME_KEY, done)
+    return done
 
 
 def _reliability_metric(name: str, value: float = 1.0, **labels) -> None:
@@ -1237,7 +1378,41 @@ def _reliability_metric(name: str, value: float = 1.0, **labels) -> None:
         pass
 
 
-async def _premark_dm_target(pool, campaign_id: int, acc_id, user_id: int) -> bool:
+def log_username(username: str | None) -> str | None:
+    """@username получателя в том виде, в каком его хранит журнал кампании.
+
+    Без «@» и пробелов, регистр как в списке (дедуп сравнивает lower()).
+    Пусто — None: получатель с числовым id адресуется по id.
+    """
+    u = (username or "").strip().lstrip("@").strip()
+    return u or None
+
+
+# «Та же цель» в журнале кампании (условие в _unmark/_settle, литералом —
+# без склейки строк SQL): получатель с id — по id; получатель без id (только
+# @username из своего списка) — по username без учёта регистра. Параметры:
+# $2 — tg_user_id, $3 — username. Получатель без id и без username в журнал
+# не попадает (_get_targets отсекает его раньше).
+
+
+async def _insert_dm_outcome(pool, campaign_id: int, acc_id, user_id: int,
+                             username: str | None, status: str,
+                             error_msg: str = "") -> None:
+    """Строка исхода цели, который НЕ ограничивает следующий прогон.
+
+    Одна форма записи для всех путей, чтобы username не терялся ни на одном:
+    именно потерянный username и свёл получателей из списка в «Пользователь 0».
+    """
+    await pool.execute(
+        "INSERT INTO dm_campaign_log(campaign_id, account_id, tg_user_id, username, status, error_msg) "
+        "VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING",
+        campaign_id, acc_id, user_id, log_username(username), status,
+        (error_msg or "")[:200],
+    )
+
+
+async def _premark_dm_target(pool, campaign_id: int, acc_id, user_id: int,
+                             username: str | None = None) -> bool:
     """Пометить цель в журнале ДО отправки ЛС.
 
     Строка «отправлено» писалась ПОСЛЕ ответа Telegram, и между доставленным
@@ -1254,8 +1429,11 @@ async def _premark_dm_target(pool, campaign_id: int, acc_id, user_id: int) -> bo
     не получив сообщения. Для ЛС это дешевле дубля — ровно тот же выбор, что
     и у остальных необратимых действий.
 
-    Частичный уникальный индекс `idx_dm_log_dedup` (только status='sent')
-    делает повторную метку безвредной.
+    Частичные уникальные индексы (только status='sent', schema_v539) делают
+    повторную метку безвредной: по id для получателя с id и по @username для
+    получателя, у которого в списке есть только @username (tg_user_id=0).
+    Раньше ключом был один tg_user_id, и все такие получатели делили одну
+    строку «Пользователь 0» — журнал не знал, кому уже написали.
 
     False — метка не подтверждена, и тогда ЛС не отправляется: дедуп
     необратимого действия пишется ДО действия и является его ценой.
@@ -1263,9 +1441,9 @@ async def _premark_dm_target(pool, campaign_id: int, acc_id, user_id: int) -> bo
     for _attempt in (1, 2):
         try:
             await pool.execute(
-                "INSERT INTO dm_campaign_log(campaign_id, account_id, tg_user_id, status) "
-                "VALUES ($1,$2,$3,'sent') ON CONFLICT DO NOTHING",
-                campaign_id, acc_id, user_id,
+                "INSERT INTO dm_campaign_log(campaign_id, account_id, tg_user_id, username, status) "
+                "VALUES ($1,$2,$3,$4,'sent') ON CONFLICT DO NOTHING",
+                campaign_id, acc_id, user_id, log_username(username),
             )
             return True
         except asyncio.CancelledError:
@@ -1288,7 +1466,8 @@ async def _premark_dm_target(pool, campaign_id: int, acc_id, user_id: int) -> bo
     return False
 
 
-async def _unmark_dm_target(pool, campaign_id: int, user_id: int) -> None:
+async def _unmark_dm_target(pool, campaign_id: int, user_id: int,
+                            username: str | None = None) -> None:
     """Снять метку с цели, которую Telegram не рассматривал.
 
     Флуд-пауза, мёртвая сессия, флаг спама на аккаунте, сетевой сбой — это
@@ -1299,8 +1478,9 @@ async def _unmark_dm_target(pool, campaign_id: int, user_id: int) -> None:
     try:
         await pool.execute(
             "DELETE FROM dm_campaign_log "
-            " WHERE campaign_id=$1 AND tg_user_id=$2 AND status='sent'",
-            campaign_id, user_id,
+            " WHERE campaign_id=$1 AND status='sent' AND tg_user_id=$2 "
+            " AND ($2::bigint <> 0 OR lower(username)=lower($3::text))",
+            campaign_id, user_id, log_username(username),
         )
     except asyncio.CancelledError:
         _note_write_cancelled(
@@ -1318,7 +1498,8 @@ async def _unmark_dm_target(pool, campaign_id: int, user_id: int) -> None:
 
 
 async def _settle_dm_target(pool, campaign_id: int, acc_id, user_id: int,
-                            status: str, error_msg: str = "") -> None:
+                            status: str, error_msg: str = "",
+                            username: str | None = None) -> None:
     """Перевести предзапись в реальный исход (не 'sent') одним запросом.
 
     Цель, которую Telegram рассмотрел и отказал окончательно (закрытая личка,
@@ -1328,18 +1509,17 @@ async def _settle_dm_target(pool, campaign_id: int, acc_id, user_id: int,
     """
     try:
         _res = await pool.execute(
-            "UPDATE dm_campaign_log SET status=$3, error_msg=$4 "
-            " WHERE campaign_id=$1 AND tg_user_id=$2 AND status='sent'",
-            campaign_id, user_id, status, (error_msg or "")[:200],
+            "UPDATE dm_campaign_log SET status=$4, error_msg=$5 "
+            " WHERE campaign_id=$1 AND status='sent' AND tg_user_id=$2 "
+            " AND ($2::bigint <> 0 OR lower(username)=lower($3::text))",
+            campaign_id, user_id, log_username(username), status,
+            (error_msg or "")[:200],
         )
         if isinstance(_res, str) and _res.strip().endswith(" 0"):
             # Предзаписи не было (потеряна, или это строка прошлых прогонов) —
             # пишем исход обычной вставкой, как до появления предзаписи.
-            await pool.execute(
-                "INSERT INTO dm_campaign_log(campaign_id, account_id, tg_user_id, status, error_msg) "
-                "VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",
-                campaign_id, acc_id, user_id, status, (error_msg or "")[:200],
-            )
+            await _insert_dm_outcome(pool, campaign_id, acc_id, user_id,
+                                     username, status, error_msg)
     except asyncio.CancelledError:
         _note_write_cancelled(
             "dm_settle", f"[campaign={campaign_id} target={user_id}]",
@@ -1469,11 +1649,32 @@ async def run_campaign(
     # выглядит как начатая заново — жалоба владельца «упавшая операция не
     # продолжается, а начинается заново». Сами отправки при этом не дублируются
     # (цели из dm_campaign_log исключены), чинится именно прогресс.
+    #
+    # Цель считается по своему ключу: id, а у получателя без id — @username.
+    # Строки старой записи (tg_user_id=0 без username) сюда не входят: кому
+    # они принадлежат, журнал не знает — их учитывает пропуск ниже.
     already_done = int(await pool.fetchval(
-        "SELECT count(DISTINCT tg_user_id) FROM dm_campaign_log "
+        "SELECT count(DISTINCT CASE WHEN tg_user_id<>0 THEN tg_user_id::text "
+        "ELSE '@' || lower(username) END) FROM dm_campaign_log "
         "WHERE campaign_id=$1 AND status IN ('sent','blocked','skip','unconfirmed')",
         campaign_id,
     ) or 0)
+    # Кампания, начатая до исправления журнала (schema_v539): её получатели
+    # без id записаны одной строкой «0», и кому из них уже написали, журнал
+    # не знает. Писать им снова нельзя — повторная ЛС от незнакомого аккаунта
+    # первая причина жалобы на спам. Пропускаем столько первых таких
+    # получателей, сколько попыток отправки было (оценка сверху).
+    legacy_skipped = 0
+    _legacy = await legacy_username_done(pool, campaign)
+    if _legacy is not None:
+        targets, legacy_skipped = apply_legacy_username_skip(
+            targets, _legacy, skip_all=campaign["target_type"] != "import_list")
+        if legacy_skipped:
+            log.warning(
+                "dm_engine campaign=%d: %d получателей без id пропущены — журнал "
+                "до исправления не сохранил, кому из них уже написали",
+                campaign_id, legacy_skipped)
+    already_done += legacy_skipped
     total = already_done + len(targets)
     # total_targets — полная аудитория кампании; на возобновлении НЕ ужимаем её
     # до остатка (GREATEST), иначе «2800» превратилось бы в «остаток».
@@ -1698,6 +1899,32 @@ async def run_campaign(
     _live_pct = -1
     _live_at = 0.0
 
+    # Журнал ОПЕРАЦИИ — по строке на каждую цель, с аккаунтом-отправителем.
+    # Кампания писала только свой журнал (dm_campaign_log), а экран операции
+    # читает operation_log: у операции рассылки было «по журналу завершено 0»,
+    # пустые «Цели» и «Исполнители» при четырёх отправленных сообщениях.
+    # Это отчёт, а не дверь от дублей (дверь — предзапись в журнале
+    # кампании), поэтому сбой записи рассылку не останавливает.
+    _journal_step = already_done
+
+    async def _journal(tgt: dict, acc_id, kind: str, error: str = "") -> None:
+        nonlocal _journal_step
+        if not op_id:
+            return
+        _journal_step += 1
+        # Громкий писатель журнала (повтор, затем log.error и счётчик), как у
+        # остальных исполнителей со своим журналом: пропавшая строка видна на
+        # графике, а не только в логе.
+        from services import op_worker as _ow
+        await _ow._journal_write(
+            pool,
+            "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id, outcome) "
+            "VALUES($1,$2,$3,$4,$5,$6,$7)",
+            *dm_journal_row(int(op_id), _journal_step, tgt.get("user_id"),
+                            tgt.get("username"), kind, acc_id, error),
+            log_ctx=f"[dm_campaign op={op_id} campaign={campaign_id}]",
+            where="dm_campaign")
+
     for target in targets:
         # target is a dict: {user_id: int, username: str | None}
         user_id: int = target["user_id"]
@@ -1804,7 +2031,7 @@ async def run_campaign(
         # Метка ДО отправки: см. _premark_dm_target. Не подтвердилась — ЛС не
         # уходит, и человек остаётся в кампании: он получит сообщение в
         # следующем прогоне, а не два сообщения.
-        if not await _premark_dm_target(pool, campaign_id, acc["id"], user_id):
+        if not await _premark_dm_target(pool, campaign_id, acc["id"], user_id, username):
             deferred += 1
             # Пауза: при недоступной базе цикл иначе прошёл бы всю аудиторию
             # вплотную, добивая её же запросами.
@@ -1836,13 +2063,15 @@ async def run_campaign(
                 "UPDATE dm_campaigns SET sent_count=sent_count+1 WHERE id=$1",
                 campaign_id,
             )
+            await _journal(target, acc["id"], "sent")
             infra_memory.record_account_op(
                 acc["id"], "dm_campaign", True, duration_s=time.monotonic() - t0_dm
             )
         elif status == "flood":
             # Человек сообщения не получил — снимаем предзапись, иначе он
             # выпал бы из кампании навсегда.
-            await _unmark_dm_target(pool, campaign_id, user_id)
+            await _unmark_dm_target(pool, campaign_id, user_id, username)
+            await _journal(target, acc["id"], "flood", result.get("error", ""))
             wait = result.get("wait") or _FLOOD_PAUSE
             log.info(
                 "dm_engine: flood wait %ds acc=%d (campaign %d)",
@@ -1886,25 +2115,19 @@ async def run_campaign(
                 # Telegram цель рассмотрел и отказал окончательно: метка
                 # остаётся, но переводится в свой статус.
                 await _settle_dm_target(pool, campaign_id, acc["id"], user_id,
-                                        status, result.get("error", ""))
+                                        status, result.get("error", ""), username)
             else:
                 # peer_flood/auth — отказ НАШЕЙ стороны: цель обязана вернуться
                 # в кампанию, поэтому метку снимаем, а исход пишем строкой,
                 # которая следующий прогон не ограничивает.
-                await _unmark_dm_target(pool, campaign_id, user_id)
-                await pool.execute(
-                    "INSERT INTO dm_campaign_log(campaign_id, account_id, tg_user_id, status, error_msg) "
-                    "VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",
-                    campaign_id,
-                    acc["id"],
-                    user_id,
-                    status,
-                    result.get("error", "")[:200],
-                )
+                await _unmark_dm_target(pool, campaign_id, user_id, username)
+                await _insert_dm_outcome(pool, campaign_id, acc["id"], user_id,
+                                         username, status, result.get("error", ""))
             await pool.execute(
                 "UPDATE dm_campaigns SET fail_count=fail_count+1 WHERE id=$1",
                 campaign_id,
             )
+            await _journal(target, acc["id"], status, result.get("error", ""))
             infra_memory.record_account_op(
                 acc["id"], "dm_campaign", False, result.get("error", "")
             )
@@ -1937,7 +2160,8 @@ async def run_campaign(
             # Цель рассмотрена и окончательно недоступна: предзапись
             # переводится в 'skip', повторять её не нужно.
             await _settle_dm_target(pool, campaign_id, acc["id"], user_id,
-                                    "skip", result.get("error", ""))
+                                    "skip", result.get("error", ""), username)
+            await _journal(target, acc["id"], "skip", result.get("error", ""))
             # Не считаем как fail — пользователь просто недоступен.
             # Применяем задержку, чтобы не спамить API при большом числе неактивных.
             if op_id:
@@ -1959,7 +2183,8 @@ async def run_campaign(
             await _settle_dm_target(pool, campaign_id, acc["id"], user_id,
                                     "unconfirmed",
                                     "доставка не подтверждена (таймаут): "
-                                    + (result.get("error") or "")[:150])
+                                    + (result.get("error") or "")[:150], username)
+            await _journal(target, acc["id"], "unconfirmed", result.get("error", ""))
             await pool.execute(
                 "UPDATE dm_campaigns SET fail_count=fail_count+1 WHERE id=$1",
                 campaign_id,
@@ -1971,17 +2196,11 @@ async def run_campaign(
             # retry — логируем как ошибку
             # Сообщение не доставлено: предзапись снимаем, иначе цель выпала
             # бы из кампании, так и не получив ЛС.
-            await _unmark_dm_target(pool, campaign_id, user_id)
+            await _unmark_dm_target(pool, campaign_id, user_id, username)
             failed += 1
-            await pool.execute(
-                "INSERT INTO dm_campaign_log(campaign_id, account_id, tg_user_id, status, error_msg) "
-                "VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",
-                campaign_id,
-                acc["id"],
-                user_id,
-                status,
-                result.get("error", "")[:200],
-            )
+            await _insert_dm_outcome(pool, campaign_id, acc["id"], user_id,
+                                     username, status, result.get("error", ""))
+            await _journal(target, acc["id"], status, result.get("error", ""))
             await pool.execute(
                 "UPDATE dm_campaigns SET fail_count=fail_count+1 WHERE id=$1",
                 campaign_id,
