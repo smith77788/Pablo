@@ -57,6 +57,8 @@ def test_cloud_manifest_uses_bounded_owner_reads_and_preserves_unknown_health(mo
             assert [f["min_replicas"] for f in (await r.json())["files"]] == [None, None]
             pool.manifest = False
             r = await client.get(path, headers=headers)
-            assert r.status == 500 and len(pool.calls) == 6
+            # Таймаут базы — причина с кодом (A6, owner_reason), а не общая 500.
+            assert r.status == 503 and len(pool.calls) == 6
+            assert (await r.json()).get("code") == "timeout"
 
     asyncio.run(go())
