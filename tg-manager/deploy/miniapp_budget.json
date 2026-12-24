@@ -6,7 +6,7 @@
  "modules": {
   "screens/account_login.js": 4475,
   "screens/account_picker.js": 2696,
-  "screens/accounts_list.js": 22714,
+  "screens/accounts_list.js": 22800,
   "screens/action_log.js": 4244,
   "screens/ad_intel.js": 8937,
   "screens/agent_bridge.js": 3177,
@@ -43,6 +43,8 @@
   "screens/cmdcenter.js": 4989,
   "screens/cohorts.js": 6316,
   "screens/community_builder.js": 40746,
+  "screens/community_from_link.js": 2131,
+  "screens/community_questions.js": 2217,
   "screens/contact_agent.js": 2764,
   "screens/contact_invite_link.js": 2116,
   "screens/crm_clients.js": 14868,

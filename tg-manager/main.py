@@ -602,6 +602,10 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     dp.callback_query.middleware(OwnerZoneMiddleware())
 
     dp.include_router(notify_channel_handler.router)
+    # Темы уведомлений: /topics и ссылка «добавить бота» в группу. Рано: /start
+    # с параметром topics в группе должен дойти сюда раньше общего /start.
+    from bot.handlers import notify_topics_setup as notify_topics_handler
+    dp.include_router(notify_topics_handler.router)
     # Быстрые действия по новому пользователю из уведомления. Рано: ввод текста
     # сообщения держит состояние FSM, и общий текстовый обработчик ниже не
     # должен перехватить его раньше.
@@ -626,6 +630,9 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     dp.include_router(pay_check_handler.router)
     from bot.handlers import sales_secret as sales_secret_handler
     dp.include_router(sales_secret_handler.router)
+    # Вопрос-приглашение сообщества: ссылка /start cbq_<токен> раньше общего /start.
+    from bot.handlers import community_live_handler
+    dp.include_router(community_live_handler.guest_router)
     # Куратор знаний ботов-продавцов: шаги ввода (ответ, файл переписки) — рано.
     from bot.handlers import sales_knowledge as sales_knowledge_handler
     dp.include_router(sales_knowledge_handler.router)
@@ -704,7 +711,6 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # После охраны: её групповой обработчик отдаёт апдейт дальше (SkipHandler).
     from bot.handlers import community_society as community_society_handler
     dp.include_router(community_society_handler.router)
-    from bot.handlers import community_live_handler
     dp.include_router(community_live_handler.router)
     # Заявки на вступление: уведомление владельцу и кнопки «Одобрить/Отклонить»
     # (в том числе для заявок, пришедших подключённым ботам).
@@ -1527,6 +1533,11 @@ async def main() -> None:
         # и один раз предупреждает владельца в ЛС (иначе узнаёт, только зайдя в архив).
         from services import vault_watchdog
         _spawn(_resilient("vault_watchdog", vault_watchdog.run, pool, bot))
+        # Бизнес-бот аккаунтов флота заживает сам: повтор после паузы Telegram,
+        # карантина и сбоя, и после включения бизнес-режима у бота
+        # (services/account_business_bot.run).
+        from services import account_business_bot
+        _spawn(_resilient("business_bot_sweep", account_business_bot.run, pool, bot))
         # Напоминания новичку «подключите Хранилище диалогов» — ровно два, на
         # второй и седьмой день, пока не подключено (services/vault_nudge.py).
         from services import vault_nudge
