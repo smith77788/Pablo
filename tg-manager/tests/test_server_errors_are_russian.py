@@ -51,7 +51,7 @@ def _reason_calls(tree: ast.AST):
     for node in ast.walk(tree):
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                 and isinstance(node.func.value, ast.Name)
-                and node.func.value.id == "_owner_reason" and node.func.attr == "response"):
+                and node.func.value.id.endswith("owner_reason") and node.func.attr == "response"):
             yield node
 
 
@@ -222,6 +222,7 @@ _err("Ошибка", 500)
 _err("Нет доступа", 403)
 _owner_reason.response(error, fallback="Ошибка")
 reason.response(error)
+owner_reason.response(error, fallback="Ошибка")
 """)
     assert len(list(_err_calls(tree))) == 1
-    assert len(list(_reason_calls(tree))) == 1
+    assert len(list(_reason_calls(tree))) == 2
