@@ -233,7 +233,8 @@ def setup_routes(app: web.Application, pool) -> None:
 
     @guard
     async def versions(request, uid, project, _body):
-        return await store.list_versions(pool, uid, project, _list_limit(request, 30, 100), _list_offset(request))
+        page = await store.list_versions(pool, uid, project, _list_limit(request, 30, 100), _list_offset(request))
+        return {"versions": page["versions"], "total": page["total"]}
 
     @guard
     async def compare(request, uid, project, _body):

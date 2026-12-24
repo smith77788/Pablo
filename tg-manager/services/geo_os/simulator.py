@@ -11,7 +11,7 @@ from __future__ import annotations
 import copy
 from collections import Counter
 
-from services.geo_os import compiler, model, twin
+from services.geo_os import compiler, twin
 
 SCENARIOS = {
     "clean": "Всё идёт по плану",
