@@ -131,7 +131,7 @@ def setup_routes(app: web.Application, pool) -> None:
         at, _, person = request.query.get("after", "").partition(":")
         after = (_number(at, "страница"), person[:64]) if at else None
         return await store.waiting(pool, uid, _number(request.query.get("channel_id"), "чат"),
-                                   request.query.get("q", "").strip()[:64], after, 30)
+                                   (request.query.get("q") or "").strip()[:64], after, 30)
 
     @guard
     async def direct_invite_compile(request, uid, body):
