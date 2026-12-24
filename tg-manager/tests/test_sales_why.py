@@ -1,0 +1,57 @@
+"""Тест-чат объясняет, откуда взялся ответ."""
+import asyncio
+
+from services import bot_sales_persona as bsp
+from services import sales_why as sw
+
+P = {"id": 1, "owner_id": 2, "currency": "UAH", "handoff_topics": "discount",
+     "handoff_message": "Зову человека"}
+
+
+def run(c):
+    return asyncio.new_event_loop().run_until_complete(c)
+
+
+def _stub(monkeypatch, faqs=(), products=(), reply="Есть латте за 60 UAH", meta=None):
+    async def lst(*a, **k):
+        return []
+
+    monkeypatch.setattr(bsp, "list_faq", lambda *a, **k: _ret(list(faqs)))
+    monkeypatch.setattr(bsp, "list_products", lambda *a, **k: _ret(list(products)))
+    for n in ("list_examples", "list_delivery", "list_promos"):
+        monkeypatch.setattr(bsp, n, lst)
+    monkeypatch.setattr(bsp, "load_posts_knowledge", lambda *a, **k: _ret(""))
+
+    async def gen(persona, products, dialog, text, *a):
+        dialog["_ai_meta"] = meta or {"model": "m1"}
+        return reply
+    monkeypatch.setattr(bsp, "generate_reply", gen)
+
+
+async def _ret(v):
+    return v
+
+
+def test_тема_владельца_без_ии(monkeypatch):
+    _stub(monkeypatch)
+    r = run(sw.explain(None, P, "а скидку дадите?", []))
+    assert r["reply"] == "Зову человека" and "Скидки и торг" in r["why"][0]
+
+
+def test_шаблон_без_ии(monkeypatch):
+    _stub(monkeypatch)
+    r = run(sw.explain(None, P, "привет", []))
+    assert any("Без ИИ" in w for w in r["why"])
+
+
+def test_ответ_ии_с_прайсом_и_подсказкой(monkeypatch):
+    _stub(monkeypatch, products=[{"name": "Латте", "price_cents": 6000, "is_active": True}])
+    r = run(sw.explain(None, P, "что есть из кофе с молоком?", []))
+    assert any("Ответил ИИ (m1)" in w for w in r["why"])
+    assert any("Латте" in w for w in r["why"])
+
+
+def test_строки_проверки_цен():
+    assert "исправить" in " ".join(sw.ai_lines({"guard": "price", "guard_detail": "5500"}, P))
+    assert "запасной" in " ".join(sw.ai_lines({"guard": "price", "blocked": True}, P))
+    assert "не ответил" in sw.ai_lines({"ai_down": "error"}, P)[0]

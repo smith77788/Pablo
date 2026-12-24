@@ -44,8 +44,8 @@ async def cb_return_to_bot(call: CallbackQuery, callback_data: SalesDeskCb,
         await safe_answer(call, "❌ Не получилось вернуть диалог, попробуйте ещё раз",
                           show_alert=True)
         return
-    await safe_answer(call, "↩️ Диалог снова ведёт бот" if ok
-                      else "Диалог уже у бота")
+    await safe_answer(call, "↩️ Диалог снова ведёт менеджер продаж" if ok
+                      else "Диалог уже у менеджера продаж")
 
 
 @router.callback_query(SalesDeskCb.filter(F.action == "take"))
@@ -133,8 +133,16 @@ async def _send(message_or_call, pool, http, owner_id: int, b: int, u: int, text
     bot = message_or_call.bot
     why = await sales_desk.deliver_staff_text(pool, http, bot, owner_id, b, u, text)
     target = message_or_call.message if isinstance(message_or_call, CallbackQuery) else message_or_call
-    await target.answer("✅ Отправлено клиенту от имени менеджера продаж" if why is None
-                        else "❌ " + why)
+    if why is not None:
+        await target.answer("❌ " + why)
+        return
+    # Под подтверждением — кнопка вернуть клиента менеджеру, когда разговор закончен.
+    await target.answer(
+        "✅ Отправлено клиенту от имени менеджера продаж. Менеджер молчит, пока вы ведёте "
+        "разговор.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+            text="↩️ Вернуть менеджеру",
+            callback_data=SalesDeskCb(action="ret", b=int(b), u=int(u)).pack())]]))
 
 
 @router.message(F.text, F.message_thread_id, StateFilter(None), ~F.text.startswith("/"))
