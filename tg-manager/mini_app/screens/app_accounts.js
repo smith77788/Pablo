@@ -1470,10 +1470,12 @@ function buildAccDetail(d) {
         <button class="btn btn-s" onclick="appealSpamblock(${a.id})" style="flex:1 1 auto;min-width:88px;font-size:var(--fs-md);padding:10px 6px">🛡 Снять спамблок</button>
         <button class="btn btn-s" onclick="accAction(${a.id},'read_all','Пометить все диалоги прочитанными?')" style="flex:1 1 auto;min-width:88px;font-size:var(--fs-md);padding:10px 6px">📖 Прочитать всё</button>
         <button class="btn btn-s" onclick="postStory(${a.id})" style="flex:1 1 auto;min-width:88px;font-size:var(--fs-md);padding:10px 6px">📸 История</button>
+        <button class="btn btn-s" onclick="accExtras('openAccountStories',${a.id})">📖 Сторис</button>
         <button class="btn btn-s" onclick="openAccProxy(${a.id}, ${a.proxy_id||'null'})" style="flex:1 1 auto;min-width:88px;font-size:var(--fs-md);padding:10px 6px">🌐 Прокси</button>
         <button class="btn btn-s" onclick="unbindAccProxy(${a.id})" style="flex:1 1 auto;min-width:88px;font-size:var(--fs-md);padding:10px 6px">🔌 Снять прокси</button>
         <button class="btn btn-s" onclick="openAccNote(${a.id})" style="flex:1 1 auto;min-width:88px;font-size:var(--fs-md);padding:10px 6px">📝 Заметка</button>
         <button class="btn btn-s" onclick="openAccMeta(${a.id})" style="flex:1 1 auto;min-width:88px;font-size:var(--fs-md);padding:10px 6px">🏷 Кластер/метка</button>
+        <button class="btn btn-s" onclick="accExtras('openAccountMarks',${a.id})">⚠️ Пометки</button>
         <button class="btn btn-s" onclick="setAccProject(${a.id})" style="flex:1 1 auto;min-width:88px;font-size:var(--fs-md);padding:10px 6px">📁 Проект</button>
         <button type="button" class="btn btn-s" onclick="toggleAccount(${a.id})">${a.is_active?'⏸ Выключить':'▶ Включить'}</button>
       </div>`)}

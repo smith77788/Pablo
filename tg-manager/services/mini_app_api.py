@@ -11850,6 +11850,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     from services import mini_app_farm
     mini_app_farm.setup_routes(app, pool)
     mini_app_accounts.setup_routes(app, pool)
+    from services import mini_app_account_extras
+    mini_app_account_extras.setup_routes(app, pool)
     mini_app_links.setup_routes(app, pool)
     mini_app_deals_board.setup_routes(app, pool)
     from services import mini_app_sales_insights
