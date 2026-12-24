@@ -141,6 +141,9 @@ def pact_buttons(token: str) -> list[list[dict]]:
              {"text": "✏️ Не так", "callback": f"{CALLBACK_PREFIX}{token}:n"}]]
 
 
+_GROUP_WORDS = ("вмест", "компан", "друз")
+
+
 def wants(query: str, words: tuple) -> bool:
     q = (query or "").strip().casefold()
     return bool(q) and any(q.startswith(w) or f" {w}" in f" {q}" for w in words)
@@ -338,6 +341,23 @@ async def chat_results(pool, owner_id: int, query: str, today: date) -> list[dic
                             "Клиент получит кнопки «Верно / Не так»")
             out.append(article(f"crm-pact-{token}", "🤝 " + pact_summary(p), hint,
                                pact_text(p, ctx["seller"]), pact_buttons(token)))
+
+    from services import sales_group
+    if ctx["seller_bot"] and sales_group.enabled(persona) and (not q or wants(q, _GROUP_WORDS)
+                                                               or filter_products(q, products)):
+        rest = " ".join(w for w in q.split() if not wants(w, _GROUP_WORDS))
+        target = next((p for p in filter_products(rest, products) if sales_group.eligible(p)), None)
+        if target:
+            t = sales_group.terms(persona)
+            low = _money(sales_group.price_at(target["price_cents"], t["percent"], t["size"], t["size"]),
+                         target.get("currency"))
+            out.append(article(
+                f"crm-group-{target['id']}", f"👥 Вместе дешевле: {target['name']} — до {low}",
+                "Клиент зовёт друзей, цена падает для всех",
+                f"👥 <b>{html.escape(target['name'])}</b> — {html.escape(_money(target['price_cents'], target.get('currency')))}\n"
+                f"Соберите компанию: чем больше людей, тем дешевле каждому. "
+                f"Соберётесь {sales_group.people(t['size'])} — будет <b>{html.escape(low)}</b>.",
+                [[{"text": "👥 Собрать компанию", "url": sales_group.new_link(ctx["seller_bot"], target["id"])}]]))
 
     plain = not q or not (wants(q, _ADDR_WORDS) or wants(q, _BLIND_WORDS) or wants(q, _PROFILE_WORDS))
     if plain:

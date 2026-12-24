@@ -33,6 +33,7 @@ KIND_ROLES = {
     "pact": frozenset({"admin", "manager"}),    # клиент подтвердил договорённость
     "blind": frozenset({"admin", "manager"}),   # тайная цена: сделка по цене клиента
     "agent": frozenset({"admin", "manager"}),   # сделка агента клиента через посредника
+    "group": frozenset({"admin", "manager"}),   # компания собралась (services/sales_group)
     "handoff": ALL,
     "message": ALL,
     "remind": ALL,

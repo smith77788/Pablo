@@ -372,7 +372,8 @@ async def cart_context(pool, persona: dict, bot_id: int, chat_id: int, owner_id:
             f"{rows}. Это точный состав: не пересчитывай его по памяти.")
     if persona.get("disclose_prices", True):
         line += f" Сумма: {format_price(t['total'], cur)}."
-    return {"line": line, "amounts": [t["goods"], t["total"], t["goods"] - t["discount"]]}
+    return {"line": line, "amounts": [t["goods"], t["total"], t["goods"] - t["discount"],
+                                      *(int(i["price_cents"]) for i in items if i.get("group"))]}
 
 
 async def cancel_by_customer(pool, owner_id: int, bot_id: int, chat_id: int) -> dict | None:

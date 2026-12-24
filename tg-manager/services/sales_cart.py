@@ -187,9 +187,17 @@ def additions(parsed: list[dict]) -> list[dict]:
 def merge(existing: list[dict], new: list[dict]) -> tuple[list[dict], int]:
     """Слияние строк: последнее названное количество, «ещё одну» — прибавляет. ЧИСТАЯ."""
     by: dict[str, dict] = {}
+    # Товар по цене компании (services/sales_group) уже в заказе: «беру кофе»
+    # говорит о нём же, а «два кофе» — об одном сверх него.
+    grouped = {i.get("product"): _int(i.get("qty"), 1) for i in existing or [] if i.get("group")}
     for it in (existing or []) + (new or []):
         if not it.get("name"):
             continue
+        if it["name"] in grouped and not it.get("_add") and not it.get("group") and it["name"] not in by:
+            rest = 0 if it.get("_keep") else _int(it.get("qty"), 1) - grouped[it["name"]]
+            if rest <= 0:
+                continue
+            it = {**it, "qty": rest}
         name, old = it["name"], by.get(it["name"])
         qty = _int(it.get("qty"), 1) or 1
         if old and it.get("_add"):
@@ -199,6 +207,8 @@ def merge(existing: list[dict], new: list[dict]) -> tuple[list[dict], int]:
         by[name] = {"name": name, "qty": qty, "price_cents": _int(it.get("price_cents"))}
         if it.get("product"):
             by[name]["product"] = it["product"]
+        if it.get("group"):
+            by[name]["group"] = it["group"]
     items = list(by.values())
     return items, goods_total(items)
 
@@ -270,7 +280,9 @@ def totals(items: list[dict], persona: dict, *, promo: dict | None = None,
     goods = goods_total(items)
     disc = 0
     if promo and goods >= _int(promo.get("min_total_cents")):
-        disc = goods * max(0, min(100, _int(promo.get("percent")))) // 100
+        # Цена компании — уже цена со скидкой до потолка владельца: код её не трогает.
+        base = goods_total([i for i in items or [] if not i.get("group")])
+        disc = base * max(0, min(100, _int(promo.get("percent")))) // 100
     ship = _int((delivery or {}).get("price_cents")) if goods else 0
     free = _int(persona.get("free_delivery_threshold"))
     if free > 0 and goods - disc >= free:
@@ -281,6 +293,8 @@ def totals(items: list[dict], persona: dict, *, promo: dict | None = None,
 def below_minimum(items: list[dict], persona: dict) -> int:
     """Сколько не хватает до минимальной суммы заказа, 0 — хватает. ЧИСТАЯ."""
     goods = goods_total(items)
+    if any(i.get("group") for i in items or []):
+        return 0  # цену и условия человеку уже пообещали, когда он вступал в компанию
     return max(0, _int(persona.get("min_order_total")) - goods) if goods else 0
 
 

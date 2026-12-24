@@ -29,6 +29,9 @@ SWITCHES = {
     "sealed": ("blind_price_sealed", "Цена с печатью, без торга",
                "Цена сделки выбрана и запечатана заранее, клиент называет максимум и платит "
                "запечатанную цену. Занижать незачем, после сделки клиент проверяет печать."),
+    "group": ("group_buy_enabled", "Вместе дешевле: клиенты зовут друзей",
+              "Клиент собирает компанию на товар, и с каждым новым человеком цена снижается для всех, "
+              "до вашей макс. скидки. Бот сам считает людей, напоминает и создаёт заказы."),
     "agents": ("agent_deals_enabled", "Сделки с ИИ-помощниками клиентов",
                "Помощник клиента берёт прайс и договаривается через посредника по цене с "
                "печатью, без торга. Заказ приходит вам, только когда сам клиент подтвердит "
@@ -42,12 +45,14 @@ _SET_SQL = {
     "pacts": "UPDATE bot_sales_personas SET pact_autopropose_enabled = $2 WHERE owner_id = $1",
     "blind": "UPDATE bot_sales_personas SET blind_price_enabled = $2 WHERE owner_id = $1",
     "sealed": "UPDATE bot_sales_personas SET blind_price_sealed = $2 WHERE owner_id = $1",
+    "group": "UPDATE bot_sales_personas SET group_buy_enabled = $2 WHERE owner_id = $1",
     "agents": "UPDATE bot_sales_personas SET agent_deals_enabled = $2 WHERE owner_id = $1",
     "profile": "UPDATE bot_sales_personas SET client_profile_enabled = $2 WHERE owner_id = $1",
 }
 
 _STATE_SQL = ("SELECT id, discount_max_percent, pact_autopropose_enabled, blind_price_enabled, "
-              "blind_price_sealed, agent_deals_enabled, client_profile_enabled, bot_id FROM bot_sales_personas WHERE owner_id = $1")
+              "blind_price_sealed, agent_deals_enabled, client_profile_enabled, bot_id, "
+              "group_buy_enabled, group_buy_percent FROM bot_sales_personas WHERE owner_id = $1")
 
 
 def platform_on(key: str) -> bool:
@@ -72,6 +77,11 @@ def switch_view(key: str, personas: list[dict], platform: bool) -> dict:
         note = "Работает вместе с «Клиент называет свою цену»."
     elif key == "agents" and not any(p.get("bot_id") for p in personas):
         note = "Подключите бота к менеджеру продаж: через него клиент подтвердит сделку."
+    elif key == "group" and not any(p.get("bot_id") for p in personas):
+        note = "Подключите бота к менеджеру продаж: компании собираются в нём."
+    elif key == "group" and not any(int(p.get("group_buy_percent") or 0) or int(p.get("discount_max_percent") or 0)
+                                    for p in personas):
+        note = "Задайте скидку для компании в «Менеджере продаж»: ниже неё цена не упадёт."
     elif key in ("blind", "sealed") and not any(int(p.get("discount_max_percent") or 0) > 0 for p in personas):
         note = "Нужна макс. скидка в «Менеджере продаж»: от неё считается минимум."
     elif on and not platform:
@@ -91,6 +101,7 @@ async def state(pool, owner_id: int) -> dict:
     agents = await _agent_link(pool, personas, out["switches"])
     for sw in out["switches"]:
         sw["link"] = agents if sw["key"] == "agents" else None
+        sw["stat"] = await _group_stat(pool, int(owner_id)) if sw["key"] == "group" else None
     try:
         out["agreed"] = int(await pool.fetchval(
             "SELECT COUNT(*) FROM deal_pacts WHERE owner_id = $1 AND status = 'agreed'", int(owner_id)) or 0)
@@ -111,6 +122,15 @@ async def state(pool, owner_id: int) -> dict:
         pool, int(owner_id), any(a.get("status") == "active" and a.get("link") for a in out["addresses"]),
         out["word_shown"])
     return out
+
+
+async def _group_stat(pool, owner_id: int) -> Optional[str]:
+    try:
+        from services import sales_group
+        return sales_group.stats_line(await sales_group.stats(pool, owner_id))
+    except Exception:
+        log.warning("sales_autopilot: итог компаний не посчитан", exc_info=True)
+        return None
 
 
 async def _agent_link(pool, personas: list[dict], switches: list[dict]) -> Optional[str]:

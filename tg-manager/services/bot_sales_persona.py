@@ -1079,14 +1079,15 @@ _PERSONA_BOOL = {
     "payment_via_operator",
     "scope_guard", "greeting_by_time", "followup_enabled", "require_age_confirm",
     "require_payment_proof", "repeat_enabled", "blind_price_enabled",
-    "blind_price_sealed", "agent_deals_enabled",
+    "blind_price_sealed", "agent_deals_enabled", "group_buy_enabled",
     "pact_autopropose_enabled", "client_profile_enabled",
     "account_all_dms", "account_skip_contacts",
 }
 _PERSONA_INT = {"age", "humor_level", "max_tokens", "operator_chat_id",
                 "tz_offset", "min_order_total", "free_delivery_threshold",
                 "followup_delay_min", "rate_limit_per_min", "discount_max_percent",
-                "notify_channel_chat_id", "stars_per_unit", "repeat_after_days"}
+                "notify_channel_chat_id", "stars_per_unit", "repeat_after_days",
+                "group_buy_percent", "group_buy_size", "group_buy_hours"}
 _PERSONA_JSON = {"channels", "order_fields"}
 
 

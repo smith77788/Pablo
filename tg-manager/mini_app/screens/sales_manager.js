@@ -122,6 +122,10 @@ const SP_FORM = [
   { k: 'min_order_total', label: 'Мин. сумма заказа (0 = без порога)', type: 'money', ph: '10.00' },
   { k: 'free_delivery_threshold', label: 'Бесплатная доставка от суммы (0 = выкл)', type: 'money', ph: '50.00' },
   { k: 'discount_max_percent', label: 'Макс. скидка без оператора, % (0 = не давать)', type: 'number', ph: '10' },
+  // «Вместе дешевле» (services/sales_group): включается на экране автопилота.
+  { k: 'group_buy_percent', label: 'Вместе дешевле: скидка, когда собралась вся компания, % (0 = как макс. скидка)', type: 'number', ph: '20' },
+  { k: 'group_buy_size', label: 'Вместе дешевле: сколько человек в компании (2–50)', type: 'number', ph: '5' },
+  { k: 'group_buy_hours', label: 'Вместе дешевле: сколько часов собирается компания', type: 'number', ph: '24' },
   { k: 'order_confirm_message', label: 'Сообщение при подтверждении заказа', type: 'textarea' },
   { k: 'payment_details', label: 'Реквизиты / инструкция по оплате', type: 'textarea',
     ph: 'Оплата на карту 0000 0000 0000 0000 (Тинькофф), после перевода пришлите чек.' },

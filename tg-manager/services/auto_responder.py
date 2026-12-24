@@ -601,6 +601,17 @@ async def _blind_price_rows(pool, bot_id: int, text: str) -> list:
         return []
 
 
+async def _group_rows(pool, bot_id: int, text: str) -> list:
+    """Клиент назвал товар — кнопка «С друзьями дешевле», если владелец
+    включил её (services/sales_group). Сбой — без кнопки."""
+    try:
+        from services import sales_group
+        return await sales_group.offer_rows(pool, bot_id, text)
+    except Exception:
+        log_exc_swallow(log, f"auto_responder: кнопка компании bot={bot_id}")
+        return []
+
+
 async def _pact_offer(pool, http, token, bot_id: int, owner_id: int, chat_id: int) -> None:
     """Клиент согласился на условия в рамках правил владельца — представитель
     сам присылает договорённость на подтверждение (services/deal_pacts).
@@ -616,7 +627,8 @@ async def _pact_offer(pool, http, token, bot_id: int, owner_id: int, chat_id: in
         log_exc_swallow(log, f"auto_responder: договорённость от представителя bot={bot_id}")
 
 
-async def _crm_start(pool, http, token, bot_id: int, bot_row, chat_id: int, param: str) -> bool:
+async def _crm_start(pool, http, token, bot_id: int, bot_row, chat_id: int, param: str,
+                     from_user: dict | None = None) -> bool:
     """/start profile — карточка профиля клиента; /start bp-<товар> — тайная цена;
     /start q-<токен> — сделка ИИ-помощника клиента (services/deal_mediator).
     True — ответили, дальше /start не обрабатываем."""
@@ -635,6 +647,11 @@ async def _crm_start(pool, http, token, bot_id: int, bot_row, chat_id: int, para
             from services import deal_mediator as _dm
             return await _dm.claim(pool, http, token, bot_id, int(chat_id), param,
                                    bot_row=bot_row)
+        if param.startswith(("g-", "gn-")) and int(chat_id) > 0:
+            # «Вместе дешевле»: приглашение в компанию или новая компания.
+            from services import sales_group
+            return await sales_group.on_start(pool, http, token, bot_id, int(chat_id), param,
+                                              from_user)
         if param.startswith("bp-") and param[3:].isdigit():
             from services import blind_price as _bp
             reply = await _bp.start(pool, bot_id, int(chat_id), int(param[3:]))
@@ -1261,6 +1278,15 @@ async def _process_bot(
                                             cbq.get("data") or "")
                     except Exception:
                         log_exc_swallow(log, f"auto_responder: тайная цена bot={bot_id}")
+                # «Вместе дешевле» (services/sales_group): вступает тот, кто нажал.
+                if (cbq.get("data") or "").startswith("gb:") and _cbchat \
+                        and int(_cbchat) == int((cbq.get("from") or {}).get("id") or 0):
+                    try:
+                        from services import sales_group
+                        await sales_group.on_button(pool, http, token, bot_id, cbq["from"],
+                                                    cbq.get("data") or "")
+                    except Exception:
+                        log_exc_swallow(log, f"auto_responder: компания bot={bot_id}")
                 cbq_id = cbq.get("id")
                 if cbq_id:
                     try:
@@ -1575,7 +1601,8 @@ async def _process_bot(
                     )
                     # Ссылки из меню @бот (services/crm_inline): клиент пришёл
                     # сохранить данные или назвать свою цену. Сбой — обычный /start.
-                    if await _crm_start(pool, http, token, bot_id, bot_row, chat_id, param):
+                    if await _crm_start(pool, http, token, bot_id, bot_row, chat_id, param,
+                                        from_user):
                         continue
                     if param.startswith("ref") and param[3:].isdigit():
                         referrer_id = int(param[3:])
@@ -1746,6 +1773,7 @@ async def _process_bot(
                     log_exc_swallow(log, f"auto_responder: тайная цена bot={bot_id}")
                 # Клиент торгуется — кнопка «Назвать свою цену тайно» под ответом.
                 _bp_rows = await _blind_price_rows(pool, bot_id, text)
+                _bp_rows = _bp_rows + await _group_rows(pool, bot_id, text)
                 _res = None
                 try:
                     from services import bot_sales_persona as _bsp
@@ -2426,6 +2454,11 @@ async def run_sales_followup_sweep(pool: asyncpg.Pool, http: aiohttp.ClientSessi
                 await _sdesk.run_sweep(pool, http)
             except Exception:
                 log_exc_swallow(log, "auto_responder: sales desk sweep")
+            try:
+                from services import sales_group
+                await sales_group.run_sweep(pool, http)
+            except Exception:
+                log_exc_swallow(log, "auto_responder: компании sweep")
             # Защита от накрутки: закрываем протухшие эпизоды атак (последний
             # всплеск был давно) — чтобы статус на карточке бота был точным и
             # следующая атака открывала новый эпизод. Дёшево, весь флот разом.
