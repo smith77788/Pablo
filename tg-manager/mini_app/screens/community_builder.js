@@ -2234,7 +2234,7 @@ function cbBindBrainCatalog(cid, scope, active) {
     if (!raw.trim()) { status.textContent = 'Вставьте ссылки.'; return; }
     busy = true; check.disabled = true; status.textContent = 'Проверка формата…';
     try {
-      const r = await api(path + '/preview', {...opts(), method:'POST', body:JSON.stringify({text:raw})});
+      const r = await api('/api/miniapp/cb/community/' + cid + '/brain/source-catalog/preview', {...opts(), method:'POST', body:JSON.stringify({text:raw})});
       if (!current() || input.value !== raw) return;
       if (r?.ok !== true || !records(r.items, 40) || !r.items.length || !whole(r.duplicates) || r.items.length + r.duplicates > 40 ||
           typeof r.fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(r.fingerprint))
