@@ -22,6 +22,23 @@ from __future__ import annotations
 from aiohttp import web
 
 
+LEGACY_LOG_NOTE = (
+    "Кампания начата до исправления журнала: получатели, заданные только "
+    "@username, записаны без имени. Кому из них уже ушло сообщение, журнал не "
+    "знает, поэтому повторно им не пишем. Счётчики «Дошло» и «Не дошло» верные.")
+UNKNOWN_RECIPIENT = "Получатель не записан (старая запись журнала)"
+
+
+def _label_unknown_recipients(rows) -> None:
+    """Строка без id и без @username — след старой записи журнала.
+
+    Экран называл её «Пользователь 0», и это читалось как реальный человек.
+    """
+    for r in rows or []:
+        if not r.get("tg_user_id") and not r.get("username") and not r.get("name"):
+            r["name"] = UNKNOWN_RECIPIENT
+
+
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты кампаний личных сообщений на приложении мини-аппа."""
     from services.mini_app_api import (
@@ -290,13 +307,13 @@ def setup_routes(app: web.Application, pool) -> None:
             pool,
             """SELECT l.tg_user_id, l.status, l.error_msg, l.sent_at,
                       COALESCE(c.first_name, p.first_name) AS name,
-                      COALESCE(c.username, p.username)     AS username
+                      COALESCE(c.username, p.username, l.username) AS username
                  FROM dm_campaign_log l
             LEFT JOIN LATERAL (SELECT first_name, username FROM unified_contacts
-                                WHERE owner_id=$2 AND telegram_user_id=l.tg_user_id
+                                WHERE owner_id=$2 AND l.tg_user_id<>0 AND telegram_user_id=l.tg_user_id
                                 LIMIT 1) c ON TRUE
             LEFT JOIN LATERAL (SELECT first_name, username FROM parsed_audiences
-                                WHERE owner_id=$2 AND tg_user_id=l.tg_user_id
+                                WHERE owner_id=$2 AND l.tg_user_id<>0 AND tg_user_id=l.tg_user_id
                                 LIMIT 1) p ON TRUE
                 WHERE l.campaign_id=$1
              ORDER BY l.sent_at DESC NULLS LAST, l.id DESC
@@ -307,10 +324,21 @@ def setup_routes(app: web.Application, pool) -> None:
             pool, "SELECT COUNT(*) FROM dm_campaign_log WHERE campaign_id=$1",
             campaign_id,
         )
+        _label_unknown_recipients(recent)
         for r in recent:
             if r.get("sent_at") is not None:
                 r["sent_at"] = r["sent_at"].isoformat()
+        # Кампания, начатая до исправления журнала: часть её получателей без id
+        # записана одной строкой «0». Экран говорит об этом словами, а не
+        # показывает «Пользователь 0».
+        legacy_note = None
+        if await _safe_count(
+                pool,
+                "SELECT COUNT(*) FROM dm_campaign_log WHERE campaign_id=$1 "
+                "AND tg_user_id=0 AND username IS NULL", campaign_id):
+            legacy_note = LEGACY_LOG_NOTE
         return _json_resp({
+            "legacy_note": legacy_note,
             "campaign": dict(row),
             "by_status": by_status,
             "by_account": by_account,
@@ -386,19 +414,20 @@ def setup_routes(app: web.Application, pool) -> None:
             pool,
             f"""SELECT l.tg_user_id, l.status, l.error_msg, l.sent_at,
                        COALESCE(c.first_name, p.first_name) AS name,
-                       COALESCE(c.username, p.username)     AS username
+                       COALESCE(c.username, p.username, l.username) AS username
                   FROM dm_campaign_log l
              LEFT JOIN LATERAL (SELECT first_name, username FROM unified_contacts
-                                 WHERE owner_id=$2 AND telegram_user_id=l.tg_user_id
+                                 WHERE owner_id=$2 AND l.tg_user_id<>0 AND telegram_user_id=l.tg_user_id
                                  LIMIT 1) c ON TRUE
              LEFT JOIN LATERAL (SELECT first_name, username FROM parsed_audiences
-                                 WHERE owner_id=$2 AND tg_user_id=l.tg_user_id
+                                 WHERE owner_id=$2 AND l.tg_user_id<>0 AND tg_user_id=l.tg_user_id
                                  LIMIT 1) p ON TRUE
                  WHERE l.campaign_id=$1 AND {_f % (3, 3, 4, 4, 5)}
               ORDER BY l.sent_at DESC, l.id DESC
                  LIMIT {limit} OFFSET {offset}""",
             campaign_id, uid, status, reason, failed_only,
         )
+        _label_unknown_recipients(rows)
         for r in rows:
             if r.get("sent_at") is not None:
                 r["sent_at"] = r["sent_at"].isoformat()
