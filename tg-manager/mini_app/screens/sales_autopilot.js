@@ -51,7 +51,7 @@ function _autopilotRender(d) {
   // («Настроить экран» внизу, хранится на устройстве).
   const parts = {};
   // Цифры: подтверждённые договорённости и «держит слово».
-  let h = '<div style="padding:0 12px 4px">' + UI.stats([
+  let h = '<div style="padding:0 16px 4px">' + UI.stats([
     {ico: '🤝', label: 'Подтвердили клиенты', value: Number(d.agreed || 0), sub: 'договорённостей'},
     {ico: '⭐', label: 'Держит слово', value: d.word_shown ? `${Number(d.word_kept)} из ${Number(d.word_closed)}` : null,
      sub: d.word_shown ? 'вовремя' : 'после 5 закрытых'},
@@ -65,21 +65,21 @@ function _autopilotRender(d) {
   if (today.length) {
     h += today.map(g => {
       const [ico, bg] = _AP_ICO[g.key] || ['•', 'var(--bg-blue-16)'];
-      return `<div class="sec" style="padding-top:6px">${esc(g.label)} · ${Number(g.n)}</div><div class="lst" style="margin:0 12px 6px">` +
+      return `<div class="sec" style="padding-top:6px">${esc(g.label)} · ${Number(g.n)}</div><div class="lst" style="margin:0 16px 6px">` +
         g.items.map(i => row(ico, bg, esc(i.name), esc(i.what), '›', `openCrmClient('${escJs(i.contact_id)}')`)).join('') +
         (g.n > g.items.length ? `<div class="row"><div class="row-val">и ещё ${Number(g.n) - g.items.length}</div></div>` : '') + '</div>';
     }).join('');
   } else {
-    h += '<div style="padding:0 12px 6px">' + UI.ok('Срочного нет: обещания в срок, договорённости подтверждены') + '</div>';
+    h += '<div style="padding:0 16px 6px">' + UI.ok('Срочного нет: обещания в срок, договорённости подтверждены') + '</div>';
   }
   parts.today = h;
 
   // Автопилот: переключатели.
   h = '<div class="sec">🤖 Бот делает сам</div>';
   if (!d.has_persona) {
-    h += `<div style="padding:0 12px 6px"><button type="button" class="btn btn-p" style="width:100%" onclick="openSalesManager()">Создать бота-продавца</button></div>`;
+    h += `<div style="padding:0 16px 6px"><button type="button" class="btn btn-p" style="width:100%" onclick="openSalesManager()">Создать бота-продавца</button></div>`;
   }
-  h += '<div class="lst" style="margin:0 12px 6px">' + (d.switches || []).map(s => row(
+  h += '<div class="lst" style="margin:0 16px 6px">' + (d.switches || []).map(s => row(
     _AP_SW_ICO[s.key] || '•', 'var(--bg-blue-16)', esc(s.title),
     esc(s.hint) + (s.link ? `<div style="margin-top:2px;word-break:break-all">Адрес для помощников: ${esc(s.link)}</div>` : '') + (s.note ? `<div style="color:var(--orange,#c80);margin-top:2px">${esc(s.note)}</div>` : ''),
     `<button type="button" class="toggle ${s.on ? 'on' : 'off'}" role="switch" aria-checked="${!!s.on}" aria-label="${esc(s.title)}"` +
@@ -87,7 +87,7 @@ function _autopilotRender(d) {
   // Администратору платформы — общие рубильники: без них функции выше не пишут
   // клиентам ни у кого. Раньше включались только на сервере.
   if ((d.platform || []).length) {
-    h += '<div class="sec" style="padding-top:6px">🛡 Для всей платформы</div><div class="lst" style="margin:0 12px 6px">' +
+    h += '<div class="sec" style="padding-top:6px">🛡 Для всей платформы</div><div class="lst" style="margin:0 16px 6px">' +
       d.platform.map(p => row('🛡', 'var(--bg-yellow-16)', esc(p.title), esc(p.hint),
         `<button type="button" class="toggle ${p.on ? 'on' : 'off'}" role="switch" aria-checked="${!!p.on}" aria-label="${esc(p.title)}" ` +
         `onclick="apPlatform('${escJs(p.key)}',this)"></button>`)).join('') + '</div>';
@@ -98,13 +98,13 @@ function _autopilotRender(d) {
   h = '<div class="sec">🔗 Адрес представителя</div>';
   const addrs = d.addresses || [];
   if (addrs.length) {
-    h += '<div class="lst" style="margin:0 12px 6px">' + addrs.map(a => row('🔗', 'var(--bg-green-16)',
+    h += '<div class="lst" style="margin:0 16px 6px">' + addrs.map(a => row('🔗', 'var(--bg-green-16)',
       `${esc(a.name)} <span class="row-val" style="display:inline">· ${esc(a.status_label || '')}</span>`,
       esc(a.link || 'Ссылка появится, когда будет готов бот-хозяин'),
       (a.link ? `<button type="button" class="btn btn-s" onclick="copyToClipboard('${escJs(a.link)}','Ссылка скопирована')">Копировать</button>` : '') +
       (a.status === 'active' || a.status === 'paused'
         ? `<button type="button" class="toggle ${a.status === 'active' ? 'on' : 'off'}" role="switch" aria-checked="${a.status === 'active'}" aria-label="Адрес работает" onclick="apPause(${Number(a.id)},${a.status === 'active'})"></button>` : ''))).join('') + '</div>' +
-      `<div style="padding:0 12px 10px"><span class="ui-link" role="button" tabindex="0" onclick="apAgentForm()">+ Ещё адрес</span></div>` +
+      `<div style="padding:0 16px 10px"><span class="ui-link" role="button" tabindex="0" onclick="apAgentForm()">+ Ещё адрес</span></div>` +
       `<div id="apAgentForm" style="display:none">${_apAgentForm(d)}</div>`;
   } else {
     h += '<div class="hint" style="padding:0 16px 6px">Ссылка, где за вас отвечает ИИ по вашим правилам и зовёт вас на решения.</div>' +
@@ -137,7 +137,7 @@ function apScreenCfg(keepOpen) {
     addr: '🔗 Адрес представителя', chat: '💬 В переписке'};
   const order = _apOrder(Object.keys(titles).filter(k => k !== 'chat' || typeof _apChat === 'function'));
   const off = loadFormPrefs('crm_screen').off || [];
-  box.innerHTML = '<div class="lst" style="margin:0 12px 14px">' + order.map((k, i) =>
+  box.innerHTML = '<div class="lst" style="margin:0 16px 14px">' + order.map((k, i) =>
     `<div class="row"><div class="row-body"><div class="row-name">${esc(titles[k])}</div></div><div class="row-right">` +
     (i ? `<span class="icon-tap" role="button" tabindex="0" aria-label="Выше" onclick="apScreenMove('${escJs(k)}')">↑</span>` : '') +
     `<button type="button" class="toggle ${off.includes(k) ? 'off' : 'on'}" role="switch" aria-checked="${!off.includes(k)}" ` +
@@ -173,7 +173,7 @@ function apTodayCfg() {
   const groups = [['ours_late', '🔴 Мы обещали, срок прошёл'], ['ours_today', '📅 Обещали на сегодня'],
     ['pact_fix', '✋ Зафиксировать договорённость'], ['pact_wait', '⏳ Ждут подтверждения клиента'],
     ['theirs_late', '💸 Клиент обещал и не сделал']];
-  box.innerHTML = '<div class="lst" style="margin:0 12px 8px">' + groups.map(([k, t]) =>
+  box.innerHTML = '<div class="lst" style="margin:0 16px 8px">' + groups.map(([k, t]) =>
     `<div class="row"><div class="row-body"><div class="row-name">${esc(t)}</div></div><div class="row-right">` +
     `<button type="button" class="toggle ${hidden.includes(k) ? 'off' : 'on'}" role="switch" aria-checked="${!hidden.includes(k)}" ` +
     `aria-label="${esc(t)}" onclick="apTodayHide('${escJs(k)}')"></button></div></div>`).join('') + '</div>';
@@ -211,7 +211,7 @@ function _apHosts(d) {
   if (!h.admin) return '<div class="hint" style="padding:0 16px 6px">Адреса сейчас недоступны: администратор ещё не назначил ботов, на которых они работают.</div>';
   const c = h.candidates || [];
   if (!c.length) return '<div class="hint" style="padding:0 16px 6px">Адресам нужен бот-хозяин: добавьте своего бота в разделе «Боты», и он появится здесь.</div>';
-  return `<div style="margin:0 12px 10px"><div class="hint" style="margin-bottom:6px">Адресам нужен бот-хозяин: на нём работают ссылки представителей. Выберите своего бота.</div>
+  return `<div style="margin:0 16px 10px"><div class="hint" style="margin-bottom:6px">Адресам нужен бот-хозяин: на нём работают ссылки представителей. Выберите своего бота.</div>
     <div class="field"><select id="apHostBot">${c.map(b => `<option value="${Number(b.bot_id)}">@${esc(b.username || String(b.bot_id))}</option>`).join('')}</select></div>
     <button type="button" class="btn btn-p" style="width:100%" onclick="apHostAdd(this)">Сделать хозяином адресов</button></div>`;
 }
@@ -235,7 +235,7 @@ function _apAgentForm(d) {
   const opt = (d.agent_purposes || []).map(p => `<label class="chk-row">
     <input type="checkbox" class="ap-purpose" value="${esc(p.key)}">
     <span>${esc(p.text)}${p.required ? ' <b>(обязательно)</b>' : ''}</span></label>`).join('');
-  return `<div style="margin:0 12px 10px">
+  return `<div style="margin:0 16px 10px">
     <div class="field"><label>Как вас представлять</label><input id="apName" maxlength="60" placeholder="Кофейня Анны"></div>
     <div class="field"><label>Чем занимаетесь, одной строкой</label><input id="apAbout" maxlength="120" placeholder="Свежий кофе с доставкой"></div>
     <div class="field"><label>Что ИИ может без вас</label>
@@ -285,7 +285,7 @@ function _apChat(d) {
   const bot = window._botUsername ? '@' + esc(window._botUsername) : '@бот';
   return '<div class="sec">💬 В переписке</div>' +
     '<div class="hint" style="padding:0 16px 6px">Наберите в любом чате @бота и пробел — CRM прямо там.</div>' +
-    '<div class="lst" style="margin:0 12px 6px">' + ex.map((x, i) =>
+    '<div class="lst" style="margin:0 16px 6px">' + ex.map((x, i) =>
       `<div class="row" role="button" tabindex="0" onclick="apInline(${i})">` +
       `<div class="row-ico" style="background:var(--bg-blue-16)">${esc((x.title || '').split(' ')[0])}</div>` +
       `<div class="row-body"><div class="row-name">${esc((x.title || '').split(' ').slice(1).join(' '))}</div>` +

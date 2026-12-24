@@ -454,11 +454,6 @@ function _spRenderForm(persona, products) {
     SP_FORM.splice(SP_FORM.findIndex(f => f.k === 'handoff_triggers') + 1 || SP_FORM.length, 0,
       {k: 'handoff_topics', type: 'text', label: 'Эти темы решаю я сам'});
   }
-  if (!SP_FORM.some(f => f.k === 'price_seal')) {
-    const at = SP_FORM.findIndex(f => f.k === 'currency') + 1;
-    SP_FORM.splice(at || SP_FORM.length, 0, {k: 'price_seal', type: 'bool',
-      label: 'Печать «✓ Цена сверена с прайсом» под ответами с ценой'});
-  }
   // Вкладки вместо одной ленты из 70 полей: владелец видит одну тему за раз,
   // техническое (модель ИИ, лимиты, chat ID) — в «Дополнительно».
   const T = { biz: '', goods: '', know: '', orders: '', style: '', more: '' };

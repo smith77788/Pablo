@@ -58,7 +58,8 @@ def test_build_system_prompt_reflects_settings_and_real_prices():
     assert "Телефон" in sp                           # поля заказа
     assert "не обещай сроки" in sp                   # гардрейлы
     # НЕ раскрывает, что это бот
-    assert "РЕАЛЬН" in sp.upper()
+    # На прямой вопрос «вы бот?» — честный ответ, а не «я живой человек».
+    assert "ответь честно, что ты ИИ-помощник" in sp
 
 
 def test_build_prompt_hides_prices_when_disabled():
@@ -444,8 +445,8 @@ def test_split_reply_and_typing_delay():
             "Второй абзац тоже с содержанием.\n\nТретий абзац.\n\nЧетвёртый абзац.")
     assert len(long) > 160
     assert len(bsp.split_reply(long, 2)) == 2
-    assert 0.8 <= bsp.typing_delay("x") <= 4.0
-    assert bsp.typing_delay("y" * 500) == 4.0
+    assert 0.5 <= bsp.typing_delay("x") <= 2.0
+    assert bsp.typing_delay("y" * 500) == 2.0
 
 
 @pytest.mark.skipif(not DSN, reason="нужен живой Postgres: INFRAGRAM_TEST_DSN")

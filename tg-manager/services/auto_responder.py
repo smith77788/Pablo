@@ -673,7 +673,8 @@ async def _deliver_sales_reply(http, token, chat_id, text, reply_markup=None) ->
             pass
         rkb = reply_markup if i == len(chunks) - 1 else None
         try:
-            ok, _ = await bot_api.send_message(http, token, chat_id, chunk, reply_markup=rkb)
+            ok, _ = await bot_api.send_message(http, token, chat_id, _bsp.to_telegram_html(chunk),
+                                               reply_markup=rkb)
             ok_any = ok_any or ok
         except Exception:
             log_exc_swallow(log, f"auto_responder: sales deliver bot chat={chat_id}")

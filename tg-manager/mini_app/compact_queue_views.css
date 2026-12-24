@@ -20,10 +20,12 @@
 #nfList details[open] summary>span:last-child{transform:rotate(180deg)}
 #nfList summary:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 #s-ops .ops-header{display:flex;align-items:center;gap:6px}
-#s-ops .ops-filters{display:flex;gap:8px;margin:8px 0;flex-wrap:wrap}
+#s-ops .ops-filters{display:flex;gap:8px;margin:8px 16px;flex-wrap:wrap}
 #opsType,#opsDays{min-width:0;flex:1 1 105px}
-#s-ops .ops-actions{display:flex;gap:6px;margin:6px 0}
+#s-ops .ops-actions{display:flex;gap:6px;margin:6px 16px}
 #s-ops .ops-actions button{flex:1 1 auto}
-#s-ops .ops-retry{padding:0 0 6px}
+#s-ops .ops-retry{padding:0 16px 6px}
 #s-ops .ops-retry button{width:100%}
 #s-ops :is(.ops-actions,.ops-retry) button{font-size:12px;padding:8px 4px}
+/* Свёрнутые «Сбои операций» и «Время до результата» — строка, а не плитка в 130 px. */
+#s-ops details.card{min-height:0;padding:4px 12px}

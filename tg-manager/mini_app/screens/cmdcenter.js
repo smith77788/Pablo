@@ -46,7 +46,7 @@ function _ccEnsureScreen() {
       '<div class="hdr-title">📊 Командный центр</div>' +
       '<button class="hdr-burger" type="button" onclick="openCmdCenter()" aria-label="Обновить" title="Обновить">⟳</button>' +
     '</div>' +
-    '<div class="sb"><div id="ccBody" style="padding:4px 0">' +
+    '<div class="sb"><div id="ccBody" style="padding:4px 16px">' +
       '<div class="spin-wrap"><div class="spin"></div></div>' +
     '</div></div>';
   // Тот же родитель, что и у остальных экранов — наследуем раскладку/позицию.
@@ -129,7 +129,7 @@ async function _ccTick() {
 
 function _ccCard(title, inner) {
   return '<div style="background:var(--card,var(--bg-input));border-radius:14px;' +
-    'padding:14px;margin-bottom:12px;box-shadow:0 1px 4px rgba(0,0,0,.06)">' +
+    'padding:12px;margin-bottom:10px;box-shadow:0 1px 4px rgba(0,0,0,.06)">' +
     '<div style="font-weight:700;font-size:var(--fs-md);margin-bottom:10px;color:var(--fg)">' +
     esc(title) + '</div>' + inner + '</div>';
 }
