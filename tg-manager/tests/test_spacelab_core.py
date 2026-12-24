@@ -175,7 +175,6 @@ def test_every_offered_fix_applies_and_advice_never_hurts_people():
 
 def test_advice_takes_nothing_away_on_every_template():
     """В сумме «стало лучше» не оправдывает потерю для одной роли."""
-    from services import community_templates as ct
     offered = 0
     for t in ct.builtin_templates():
         base = bridge.from_config(ct.validate_config(ct.builtin(t["key"])))
