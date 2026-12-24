@@ -56,7 +56,14 @@ try {
       });
       assert.deepEqual(r, {wide: [], small: [], doc: 0}, `${width}px, ${what}`);
     };
-    const saved = async () => { await sh.waitFor({state: 'detached'}); await scr.locator('#spcPane').waitFor(); };
+    // Лист закрывается раньше, чем приходит свежий проект: ждём и ответы, иначе
+    // на медленной машине проверка читает экран до сохранения.
+    let flying = 0;
+    const ours = q => q.url().includes('/api/miniapp/spaces');
+    page.on('request', q => { if (ours(q)) flying++; });
+    for (const ev of ['requestfinished', 'requestfailed']) page.on(ev, q => { if (ours(q)) flying--; });
+    const quiet = async () => { for (let calm = 0, i = 0; calm < 3; i++) { assert.ok(i < 200, 'ответы сервера не пришли'); await page.waitForTimeout(40); calm = flying ? 0 : calm + 1; } };
+    const saved = async () => { await sh.waitFor({state: 'detached'}); await quiet(); await scr.locator('#spcPane').waitFor(); };
     const tab = async (k, wait) => { await act(scr, 'tab').and(page.locator(`[data-v="${k}"]`)).click(); if (wait) await scr.locator(wait).first().waitFor(); await fits('вкладка ' + k); };
     const view = async k => { await act(scr, 'view').and(page.locator(`[data-v="${k}"]`)).click(); await fits('вид ' + k); };
     const node = id => page.locator(`#s-space .spc-main[data-a="edit"][data-v="${id}"]`);
@@ -106,7 +113,7 @@ try {
     await fits('последствия'); await shot('4-posledstviya');
     await act(sh, 'commit').click(); await saved();
     await tab('check'); await shot('5-proverka');
-    assert.match(await scr.locator('#spcPane').textContent(), /0 из \d+ целей/);
+    assert.match(await scr.locator('#spcPane').textContent(), /^0 из \d+ целей/);
     await act(scr, 'fix', 'Дать 3 минуты').click();
     await page.waitForFunction(() => !/^0 из/.test(document.querySelector('#spcPane').textContent.trim()));
     await tab('advice', '.spc-card'); await shot('6-sovety');
