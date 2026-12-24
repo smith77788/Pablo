@@ -186,11 +186,10 @@ def setup_routes(app: web.Application, pool) -> None:
         await ledger.append("owner_repeat", int(time.time()), {"note": note})
         return await one_view(uid, ledger.id)
 
-    base = "/api/miniapp/direct_invites"
-    app.router.add_get(base, direct_invite_list)
-    app.router.add_get(base + "/channels", direct_invite_channels)
-    app.router.add_post(base + "/compile", direct_invite_compile)
-    app.router.add_post(base + "/run", direct_invite_run)
-    app.router.add_get(base + "/{invite_id}", direct_invite_one)
-    app.router.add_post(base + "/{invite_id}/withdraw", direct_invite_withdraw)
-    app.router.add_post(base + "/{invite_id}/repeat", direct_invite_repeat)
+    app.router.add_get("/api/miniapp/direct_invites", direct_invite_list)
+    app.router.add_get("/api/miniapp/direct_invites/channels", direct_invite_channels)
+    app.router.add_post("/api/miniapp/direct_invites/compile", direct_invite_compile)
+    app.router.add_post("/api/miniapp/direct_invites/run", direct_invite_run)
+    app.router.add_get("/api/miniapp/direct_invites/{invite_id}", direct_invite_one)
+    app.router.add_post("/api/miniapp/direct_invites/{invite_id}/withdraw", direct_invite_withdraw)
+    app.router.add_post("/api/miniapp/direct_invites/{invite_id}/repeat", direct_invite_repeat)
