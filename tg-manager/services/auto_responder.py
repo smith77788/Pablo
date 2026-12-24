@@ -2470,6 +2470,11 @@ async def run_sales_followup_sweep(pool: asyncpg.Pool, http: aiohttp.ClientSessi
             except Exception:
                 log_exc_swallow(log, "auto_responder: карточки товаров sweep")
             try:
+                from services import sales_shop
+                await sales_shop.run_sweep(pool, http)
+            except Exception:
+                log_exc_swallow(log, "auto_responder: магазины из каналов sweep")
+            try:
                 from services import sales_secret
                 await sales_secret.run_sweep(pool, http)
             except Exception:

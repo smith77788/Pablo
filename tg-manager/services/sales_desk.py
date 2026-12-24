@@ -27,6 +27,8 @@ import html
 import json
 import logging
 
+from services import sales_points
+
 log = logging.getLogger(__name__)
 
 # Значения по умолчанию, согласованные с владельцем 19.12.2026.
@@ -210,6 +212,11 @@ async def notify_staff(pool, http, *, owner_id: int, bot_id: int, chat_id: int,
             continue
         delivered += 1
         msg_id = ((data.get("result") or {}).get("message_id"))
+        if sales_points.is_shop(bot_id):
+            await pool.execute("INSERT INTO sales_shop_notes(person_id, message_id, bot_id, customer_chat_id) "
+                               "VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING", int(person), int(msg_id or 0),
+                               int(bot_id), int(chat_id))
+            continue
         try:
             if sid is None:
                 sid = await db.get_or_create_relay_session(
@@ -293,7 +300,7 @@ _CAN_ACT = ("(mb.added_by=$1 OR EXISTS (SELECT 1 FROM sales_team t "
 async def can_act(pool, actor_id: int, bot_id: int) -> bool:
     """Владелец бота или человек из его команды продаж."""
     return bool(await pool.fetchval(
-        "SELECT 1 FROM managed_bots mb WHERE mb.bot_id=$2 AND " + _CAN_ACT,
+        f"SELECT 1 FROM {sales_points.SQL} mb WHERE mb.bot_id=$2 AND " + _CAN_ACT,
         int(actor_id), int(bot_id)))
 
 
@@ -302,7 +309,7 @@ async def return_to_bot(pool, actor_id: int, bot_id: int, chat_id: int) -> bool:
     row = await pool.fetchrow(
         "UPDATE bot_sales_dialogs d SET handed_off=FALSE, handed_off_at=NULL, "
         "handoff_reminded_at=NULL, assigned_user_id=NULL, stage='consult' "
-        "FROM managed_bots mb WHERE mb.bot_id=d.bot_id AND " + _CAN_ACT + " "
+        f"FROM {sales_points.SQL} mb WHERE mb.bot_id=d.bot_id AND " + _CAN_ACT + " "
         "AND d.bot_id=$2 AND d.customer_chat_id=$3 AND d.handed_off RETURNING d.id",
         int(actor_id), int(bot_id), int(chat_id))
     return row is not None
@@ -315,7 +322,7 @@ async def take_dialog(pool, actor_id: int, bot_id: int, chat_id: int) -> bool:
         "handed_off_at=COALESCE(d.handed_off_at, now()), "
         "handoff_reminded_at=COALESCE(d.handoff_reminded_at, now()), last_at=now(), "
         "assigned_user_id=$1, stage='handoff' "
-        "FROM managed_bots mb WHERE mb.bot_id=d.bot_id AND " + _CAN_ACT + " "
+        f"FROM {sales_points.SQL} mb WHERE mb.bot_id=d.bot_id AND " + _CAN_ACT + " "
         "AND d.bot_id=$2 AND d.customer_chat_id=$3 RETURNING d.id",
         int(actor_id), int(bot_id), int(chat_id))
     return row is not None
@@ -447,9 +454,9 @@ async def deliver_staff_text(pool, http, bot, owner_id: int, bot_id: int, custom
     if int(bot_id) > 0:
         from database import db
         row = await pool.fetchrow(
-            "SELECT bot_id, token FROM managed_bots WHERE bot_id=$1 AND added_by=$2",
+            f"SELECT mb.bot_id, mb.token FROM {sales_points.SQL} mb WHERE mb.bot_id=$1 AND mb.added_by=$2",
             int(bot_id), int(owner_id))
-        token = db._dec_bot_rows([row])[0].get("token") if row else None
+        token = sales_points.token_of(bot_id, db._dec_bot_rows([row])[0].get("token")) if row else None
         if not token:
             return "Бот этого диалога не найден среди ваших ботов."
         from services import bot_api
@@ -509,11 +516,11 @@ async def on_staff_reply(pool, bot_id: int, chat_id: int, text: str,
 async def due_reminders(pool, *, minutes: int = REMIND_MINUTES, limit: int = 100) -> list[dict]:
     """Переданные диалоги, где за `minutes` никто не ответил и напоминания не было."""
     rows = await pool.fetch(
-        """SELECT d.id, d.bot_id, d.customer_chat_id, d.owner_id, d.history,
+        f"""SELECT d.id, d.bot_id, d.customer_chat_id, d.owner_id, d.history,
                   d.assigned_user_id,
                   mb.username, mb.first_name
              FROM bot_sales_dialogs d
-             JOIN managed_bots mb ON mb.bot_id = d.bot_id
+             JOIN {sales_points.SQL} mb ON mb.bot_id = d.bot_id
             WHERE d.handed_off AND d.handed_off_at IS NOT NULL
               AND d.handoff_reminded_at IS NULL
               AND d.handed_off_at < now() - ($1 * INTERVAL '1 minute')

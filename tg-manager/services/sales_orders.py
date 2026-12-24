@@ -227,8 +227,9 @@ async def notify_customer(pool, http, order: dict) -> bool:
         token = sales_desk._main_token() if route else None
         extra = {"business_connection_id": route["connection_id"]} if route else {}
     else:
-        token = await pool.fetchval("SELECT token FROM managed_bots WHERE bot_id=$1",
-                                    int(order["bot_id"]))
+        from services import sales_points
+        token = sales_points.token_of(order["bot_id"], await pool.fetchval(
+            "SELECT token FROM managed_bots WHERE bot_id=$1", int(order["bot_id"])))
     if not token:
         return False
     if order.get("status") == "done" and int(order["bot_id"]) > 0:
@@ -540,11 +541,11 @@ STUCK_HOURS = 24
 async def remind_stuck(pool, http, *, hours: int = STUCK_HOURS, limit: int = 50) -> int:
     """Подтверждённый заказ сутки без движения → людям напоминание с кнопками
     статуса. Один раз на заказ: помечаем и при неудаче отправки, иначе шум."""
-    from services import sales_desk
+    from services import sales_desk, sales_points
     from services.bot_sales_persona import format_price
     rows = await pool.fetch(
         "SELECT o.*, mb.username AS bot_username, mb.first_name AS bot_first_name "
-        "FROM bot_sales_orders o JOIN managed_bots mb ON mb.bot_id = o.bot_id "
+        f"FROM bot_sales_orders o JOIN {sales_points.SQL} mb ON mb.bot_id = o.bot_id "
         "WHERE o.status='confirmed' AND o.stuck_reminded_at IS NULL "
         "AND o.updated_at < now() - make_interval(hours => $1) "
         "ORDER BY o.updated_at LIMIT $2", int(hours), int(limit))

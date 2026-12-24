@@ -233,6 +233,13 @@ async def public_share_cards(query: InlineQuery, bot: Bot, pool=None) -> None:
         await query.answer(await sales_group_card.results(pool, query.query, me.username or BOT_USERNAME),
                            cache_time=0, is_personal=True)
         return
+    if pool is not None and query.query.startswith("shop-"):
+        # Пост с кнопкой магазина (services/sales_shop): уходит и в канал.
+        from bot.handlers.inline_crm import to_result
+        from services import sales_shop
+        art = await sales_shop.inline_article(pool, query.query)
+        await query.answer([to_result(art, "")] if art else [], cache_time=0, is_personal=True)
+        return
     if pool is not None:
         # «тихо …», «если …», «тайно» (services/sales_secret): круг запускает любой человек.
         from bot.handlers import sales_secret

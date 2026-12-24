@@ -78,8 +78,8 @@ def chat_export(data) -> bool:
                                        or isinstance(data.get("chats"), dict))
 
 
-async def fetch(url: str) -> str:
-    """Текст публичной страницы. SourceError — понятная причина для владельца."""
+async def get(url: str) -> tuple[str, str]:
+    """(HTML, конечный адрес) публичной страницы. SourceError — причина для владельца."""
     import aiohttp
 
     from services import security
@@ -105,12 +105,17 @@ async def fetch(url: str) -> str:
                 raise
             except Exception:
                 raise SourceError("Сайт не открылся: проверьте ссылку или попробуйте позже")
-            text = page_text(body, cur)
-            if len(text) < 80:
-                raise SourceError("На странице почти нет текста. Дайте ссылку на страницу "
-                                  "с товарами или условиями")
-            return text
+            return body, cur
     raise SourceError("Слишком много переадресаций: дайте прямую ссылку на страницу")
+
+
+async def fetch(url: str) -> str:
+    """Текст публичной страницы. SourceError — понятная причина для владельца."""
+    text = page_text(*await get(url))
+    if len(text) < 80:
+        raise SourceError("На странице почти нет текста. Дайте ссылку на страницу "
+                          "с товарами или условиями")
+    return text
 
 
 async def learn(pool, owner_id: int, persona_id: int, text: str, *, rival: bool) -> dict:

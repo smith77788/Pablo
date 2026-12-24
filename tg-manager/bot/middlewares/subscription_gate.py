@@ -156,6 +156,13 @@ class SubscriptionGateMiddleware(BaseMiddleware):
                 ["/my_data"], ["/delete_my_data"]):
             return await handler(event, data)
 
+        # Покупатель магазина (services/sales_shop) пришёл к продавцу, а не к
+        # нам: подписка на наши каналы не может стоять между ним и заказом.
+        if (isinstance(event, Message) and ((event.text or "").startswith("/start s-")
+                                            or data.get("raw_state") == "ShopFSM:talk")) or (
+                isinstance(event, CallbackQuery) and (event.data or "").startswith("sh:")):
+            return await handler(event, data)
+
         user = event.from_user
         if not user:
             return await handler(event, data)

@@ -1130,6 +1130,10 @@ async def get_persona(pool, persona_id: int) -> dict | None:
 
 
 async def get_persona_for_bot(pool, bot_id: int) -> dict | None:
+    from services import sales_points
+    if sales_points.is_shop(bot_id):        # магазин без своего бота
+        p = await get_persona(pool, sales_points.persona_of(bot_id))
+        return p if p and p["is_active"] else None
     r = await pool.fetchrow(
         "SELECT * FROM bot_sales_personas WHERE bot_id=$1 AND is_active=TRUE LIMIT 1",
         bot_id)
