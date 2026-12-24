@@ -13318,6 +13318,9 @@ from services.op_drivers.boost import (  # noqa: E402,F401  (после всех
 from services.op_drivers.account_cleanup import (  # noqa: E402,F401  (после всех определений — циклический импорт)
     _cleaner_dry_summary,
     _cleaner_opts,
+    _cleanup_error_kw,
+    _cleanup_error_row,
+    _dialog_target,
     _exec_delete_contacts,
     _exec_delete_private_dialogs,
     _exec_leave_all_chats,
@@ -13349,10 +13352,13 @@ from services.op_drivers.profile import (  # noqa: E402,F401  (после все
     _exec_account_warmup,
     _exec_bulk_set_profile,
     _exec_bulk_update_profile,
+    _journal_account_outcome,
     _remember_twofa,
     _restore_twofa_enc,
     _stored_twofa,
     _warmup_day_now,
+    account_outcome_row,
+    account_target,
 )
 
 
