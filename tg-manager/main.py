@@ -619,6 +619,8 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     dp.include_router(sales_shop_handler.router)
     from bot.handlers import sales_forgotten as sales_forgotten_handler
     dp.include_router(sales_forgotten_handler.router)
+    from bot.handlers import pay_check as pay_check_handler
+    dp.include_router(pay_check_handler.router)
     from bot.handlers import sales_secret as sales_secret_handler
     dp.include_router(sales_secret_handler.router)
     # Куратор знаний ботов-продавцов: шаги ввода (ответ, файл переписки) — рано.
@@ -1327,6 +1329,8 @@ async def main() -> None:
             BotCommand(command="post", description="✍️ Быстрый пост в каналы"),
             BotCommand(command="ops", description="⚡ Операции: что идёт и чем кончилось"),
             BotCommand(command="scenarios", description="🤖 Сценарии: сводка, повтор упавших"),
+            BotCommand(command="shop", description="🛍 Мой магазин: открыть и вести"),
+            BotCommand(command="check", description="🛡 Проверить продавца перед оплатой"),
             BotCommand(command="find", description="🔍 Найти функцию"),
             BotCommand(command="app", description="📱 Открыть приложение"),
             BotCommand(command="subscription", description="💳 Подписка и тариф"),

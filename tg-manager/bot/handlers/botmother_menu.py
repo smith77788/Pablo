@@ -311,12 +311,8 @@ def _section_buttons(key: str, plan: str = "free") -> list[tuple[str, object]]:
             (f"{_lock(plan, 'enterprise')}⚔️ Массовые жалобы", StrikeCb(action="menu")),
         ]
     if key == "sales":
-        return [
-            ("💬 Ответы оператора", BmCb(action="pick_bot_for", sub="relay")),
-            ("📇 Контакты и сделки", ContactsHubCb(action="menu")),
-            ("⭐ Звёзды", StarsCb(action="menu")),
-            ("👥 Рефералы", RefCb(action="menu")),
-        ]
+        from bot.utils.sales_section import buttons
+        return buttons()
     if key == "accounts":
         return [
             ("📱 TG-аккаунты", AccCb(action="menu")),

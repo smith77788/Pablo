@@ -101,7 +101,11 @@ async def ask_source(message: Message, state: FSMContext) -> None:
 @router.message(Command("shop"), F.chat.type == "private")
 @router.message(CommandStart(deep_link=True, magic=F.args == shop_svc.MAKE_START), F.chat.type == "private")
 async def cmd_shop(message: Message, state: FSMContext, pool=None) -> None:
-    mine = await shop_svc.of_owner(pool, message.from_user.id) if pool is not None else []
+    await open_mine(message, message.from_user.id, state, pool)
+
+
+async def open_mine(message: Message, uid: int, state: FSMContext, pool) -> None:
+    mine = await shop_svc.of_owner(pool, uid) if pool is not None else []
     if not mine:
         await ask_source(message, state)
         return
@@ -162,6 +166,13 @@ async def cb_new(callback: CallbackQuery, state: FSMContext) -> None:
     await callback.answer()
     if callback.message:
         await ask_source(callback.message, state)
+
+
+@router.callback_query(F.data == "sh:my")
+async def cb_mine(callback: CallbackQuery, state: FSMContext, pool=None) -> None:
+    await callback.answer()
+    if callback.message:
+        await open_mine(callback.message, callback.from_user.id, state, pool)
 
 
 @router.callback_query(F.data.startswith("sh:m:"))
