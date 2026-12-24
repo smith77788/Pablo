@@ -372,8 +372,10 @@ try {
   assert.equal(settingsWrites.length, 1, 'effect read triggered a settings write');
   await page.locator('#crmTools').getByRole('button', {name:'Ещё: выгрузка и настройки CRM'}).click();
   await page.getByRole('button', {name:/Загрузить старые переписки$/}).click();
+  // Загрузка теперь в окне модуля crm_tools.js: инструкция и выбор файла, закрывается ✕.
   await page.getByText(/Telegram Desktop.+Личные чаты.+result\.json/).waitFor({state:'visible'});
-  await page.getByRole('button', {name:'Понятно'}).click();
+  assert.equal(await page.locator('input[type=file]._ctzf').count(), 1, 'import sheet has no file picker');
+  await page.locator('[aria-labelledby="_ctt"] .modal-x').click();
   await page.evaluate(() => window.fixtureSettingsDone);
   assert.equal(settingsWrites.length, 1, 'opening import instructions wrote a CRM setting');
   await page.evaluate(() => {
