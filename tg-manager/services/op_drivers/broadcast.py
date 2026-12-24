@@ -367,6 +367,15 @@ async def _exec_mass_publish(
     if not mp_text:
         return {"status": "failed", "summary": "⚠️ Текст сообщения не указан"}
 
+    # Канал без аккаунта ведёт сам бот; все проверки содержания выше уже пройдены.
+    if params.get("via_bot"):
+        from services.op_drivers import bot_channel
+        if len(explicit_channel_ids) != 1:
+            return {"status": "failed", "summary": "⚠️ Бот публикует только в один канал за раз"}
+        return await bot_channel._deliver_by_bot(
+            pool, bot, op_id, owner_id, explicit_channel_ids[0], mp_text,
+            photo=media_bytes if media_type == "photo" else None, pillar=params.get("pillar"))
+
     # Анти-детект ссылок. Если в тексте есть ссылка/упоминание канала, публикация
     # его «бустит»: та же ссылка в десятки каналов залпом = сигнатура накрутки,
     # за которую Telegram сносит ЦЕЛЕВОЙ канал. Поднимаем межканальный разнос до

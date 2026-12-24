@@ -428,7 +428,7 @@ async def posts(pool, checkup: dict, *, complete=None) -> tuple[str, list[str]]:
 
 async def _install_if_ready(pool, checkup: dict) -> Optional[int]:
     """Поставить администратора, если канал уже есть у владельца. → channel_id."""
-    from services import channel_admin as ca
+    from services import va_bot_door
 
     channel_id = await pool.fetchval(
         "SELECT channel_id FROM managed_channels WHERE owner_id=$1 AND lower(username)=$2 LIMIT 1",
@@ -440,12 +440,15 @@ async def _install_if_ready(pool, checkup: dict) -> Optional[int]:
             "UPDATE channel_checkups SET installed_at=now() WHERE id=$1 AND installed_at IS NULL "
             "RETURNING id", checkup["id"]):
         return int(channel_id)
-    current = await ca.get_admin(pool, checkup["user_id"], channel_id)
-    if not current:
-        await ca.install(pool, checkup["user_id"], int(channel_id))
-    elif not current["enabled"]:
-        await ca.save_settings(pool, checkup["user_id"], int(channel_id), {"enabled": True})
+    await va_bot_door.lead(pool, checkup["user_id"], int(channel_id))
     return int(channel_id)
+
+
+async def waiting(pool, user_id: int, username: str) -> Optional[dict]:
+    """Разбор этого канала, на котором человек уже попросил «веди канал сам»."""
+    return _row(await pool.fetchrow(
+        "SELECT * FROM channel_checkups WHERE user_id=$1 AND username=$2 AND wants_admin_at IS NOT NULL "
+        "AND installed_at IS NULL ORDER BY id DESC LIMIT 1", int(user_id), str(username or "").lower()))
 
 
 async def want_admin(pool, checkup: dict) -> tuple[str, Optional[int]]:

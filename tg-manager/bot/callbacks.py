@@ -499,8 +499,9 @@ class VaCb(CallbackData, prefix="va"):
 
 class CheckupCb(CallbackData, prefix="ckp"):
     """Разбор канала по @имени (services/channel_checkup.py)."""
-    action: str  # ask — спросить имя канала; admin — «веди канал сам»
-    id: int = 0  # channel_checkups.id
+    action: str  # ask — спросить имя канала; admin — «веди канал сам» по разбору;
+    # lead — вести канал, куда добавили бота
+    id: int = 0  # channel_checkups.id; у lead — id канала
 
 
 class QuickPostCb(CallbackData, prefix="qp"):

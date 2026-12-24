@@ -9,16 +9,18 @@ from __future__ import annotations
 import logging
 import re
 
-from aiogram import F, Router
+from aiogram import Bot, F, Router
+from aiogram.dispatcher.event.bases import SkipHandler
 from aiogram.filters import Command, CommandObject, CommandStart, StateFilter
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, ChatMemberUpdated, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from bot.callbacks import AccCb, CheckupCb
 from bot.utils.op_helpers import terminal_kb
 from bot.utils.owner_error import owner_error
 from services import channel_checkup as cc
+from services import va_bot_door
 
 log = logging.getLogger(__name__)
 router = Router()
@@ -149,8 +151,69 @@ async def cb_admin(callback: CallbackQuery, callback_data: CheckupCb, pool) -> N
             "вести и напишу сюда. Больше ничего нажимать не нужно.", parse_mode=None)
     else:
         kb = InlineKeyboardBuilder()
-        kb.button(text="📱 Подключить аккаунт", callback_data=AccCb(action="add"))
+        me = await callback.bot.me()
+        kb.button(text="➕ Добавить бота в канал", url=va_bot_door.add_url(me.username))
+        kb.button(text="📱 Или подключить аккаунт", callback_data=AccCb(action="add"))
+        kb.adjust(1)
         await callback.message.answer(
-            f"Чтобы публиковать в @{checkup['username']}, нужен аккаунт Telegram, который управляет "
-            "этим каналом. Подключите его один раз: канал я найду сам и сразу начну вести.",
+            f"Остался один шаг: добавьте меня администратором в @{checkup['username']}. Telegram сам "
+            "предложит выбрать канал, номер телефона не нужен. Как добавите, сразу начну вести.",
             parse_mode=None, reply_markup=kb.as_markup())
+
+
+@router.callback_query(CheckupCb.filter(F.action == "lead"))
+async def cb_lead(callback: CallbackQuery, callback_data: CheckupCb, pool) -> None:
+    """«Веди канал сам» у канала, куда только что добавили бота."""
+    from services import channel_admin as ca
+
+    uid = callback.from_user.id
+    ch = await ca.channel_row(pool, uid, callback_data.id)
+    if not ch:
+        await callback.answer("Канал не найден. Добавьте бота в него ещё раз", show_alert=True)
+        return
+    await callback.answer()
+    try:
+        await va_bot_door.lead(pool, uid, callback_data.id)
+    except ca.ChannelAdminError as exc:
+        await callback.message.answer(owner_error(exc, html_escape=False), parse_mode=None,
+                                      reply_markup=terminal_kb())
+        return
+    await callback.message.answer(cc.working_text({"report": {"title": ch["title"] or "канал"}}),
+                                  parse_mode="HTML")
+
+
+@router.my_chat_member(F.chat.type == "channel")
+async def bot_in_channel(event: ChatMemberUpdated, bot: Bot, pool) -> None:
+    """Бота добавили в канал или сняли. Без права публиковать — общий обработчик охраны."""
+    from config import BOT_TOKEN
+    from services import chat_guard
+
+    # Публикует основной бот: права зеркала ему не помогут.
+    if bot.id != int(BOT_TOKEN.split(":")[0]):
+        raise SkipHandler
+    new, chat, user = event.new_chat_member, event.chat, event.from_user
+    status = getattr(new.status, "value", new.status)
+    if status != "administrator" or not getattr(new, "can_post_messages", False) or user is None:
+        await va_bot_door.disconnect(pool, chat.id)
+        raise SkipHandler
+    await chat_guard.register_chat(pool, user.id, chat.id, title=chat.title or "",
+                                   username=chat.username or "")
+    known = await va_bot_door.ready(pool, user.id, va_bot_door.channel_id_of(chat.id))
+    channel_id = await va_bot_door.connect(pool, user.id, chat.id, chat.title or "", chat.username or "")
+    if known:
+        return      # поменяли другие права, рассказывать нечего
+    checkup = await cc.waiting(pool, user.id, chat.username or "")
+    kb = InlineKeyboardBuilder()
+    kb.button(text="🧠 Веди канал сам", callback_data=CheckupCb(action="lead", id=channel_id))
+    try:
+        if checkup and (await cc.want_admin(pool, checkup))[0] == "working":
+            await bot.send_message(user.id, cc.working_text(checkup), parse_mode="HTML")
+            return
+        await bot.send_message(
+            user.id, f"✅ Я добавлен в канал «{chat.title or ''}». Могу вести его сам: придумывать темы, "
+                     "писать и публиковать в лучшие часы. Без вашей команды ничего не публикую.\n\n"
+                     "Ещё сюда можно направить уведомления: приложение, «Настройки», «Каналы уведомлений».",
+            parse_mode=None, reply_markup=kb.as_markup())
+    except Exception:
+        # Человек мог не запускать бота: тогда писать ему нельзя, доступ всё равно сохранён.
+        log.info("channel_checkup: сообщение о канале %s не доставлено", channel_id, exc_info=True)
