@@ -523,7 +523,11 @@ def test_api_bot_turns_aiogram_markup_into_plain_json():
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Да", callback_data="y")]])
     _run(T.send(pool, T.ApiBot(api), OWNER, "advice", "совет", reply_markup=kb))
     (msg,) = api.sent()
-    assert msg["reply_markup"] == {"inline_keyboard": [[{"text": "Да", "callback_data": "y"}]]}
+    (row,) = msg["reply_markup"]["inline_keyboard"]
+    (button,) = row
+    # Набор может добавить кнопке оформление (style), поэтому сверяем суть.
+    assert isinstance(button, dict)
+    assert button["text"] == "Да" and button["callback_data"] == "y"
 
 
 def test_group_drops_web_app_buttons_in_plain_json_markup():
