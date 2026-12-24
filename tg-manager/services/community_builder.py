@@ -234,9 +234,11 @@ async def create_community(pool: asyncpg.Pool, owner_id: int, tg_chat_id: int,
         if overrides.get("description") is not None:
             g["description"] = str(overrides["description"]).strip()[:ct.MAX_CHAT_DESCRIPTION]
     title = cfg["group"]["title"] or info.get("title") or "Сообщество"
+    # Живой агент в новом чате включён сразу, в режиме «только когда обратились»:
+    # база знаний уже наполнена материалами шаблона, а в разговоры он не лезет.
     r = await pool.fetchrow(
-        """INSERT INTO cb_communities(owner_id, tg_chat_id, title, template_key, config, chat_info, status)
-           VALUES($1,$2,$3,$4,$5::jsonb,$6::jsonb,'draft')
+        """INSERT INTO cb_communities(owner_id, tg_chat_id, title, template_key, config, chat_info, status, ai_settings)
+           VALUES($1,$2,$3,$4,$5::jsonb,$6::jsonb,'draft','{"live_answers": true}'::jsonb)
            ON CONFLICT (owner_id, tg_chat_id) DO UPDATE SET
              status=CASE WHEN cb_communities.status='archived' THEN 'draft' ELSE cb_communities.status END,
              chat_info=EXCLUDED.chat_info, updated_at=now()

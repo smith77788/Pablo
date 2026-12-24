@@ -42,6 +42,9 @@ class _Pool:
         self.op = op
         self.op_accounts = op_accounts or []
         self.network = network
+        self.titles: dict = {}
+        self.group_owner = None
+        self.saved_settings: list = []
 
     async def fetchrow(self, q, *a):
         if "FROM notification_topic_settings" in q:
@@ -55,11 +58,16 @@ class _Pool:
     async def fetchval(self, q, *a):
         if q.startswith("SELECT thread_id FROM notification_topic_threads"):
             return self.threads.get((a[0], a[1], a[2]))
+        if q.startswith("SELECT title FROM notification_topic_threads"):
+            return self.titles.get((a[0], a[1], a[2]))
+        if "FROM notification_topic_settings" in q and "group_chat_id=$1" in q:
+            return self.group_owner
         if q.startswith("INSERT INTO notification_topic_threads"):
             key = (a[0], a[1], a[2])
             if key in self.threads:
                 return None
             self.threads[key] = a[3]
+            self.titles[key] = a[4]
             return a[3]
         if "FROM tg_accounts" in q:
             return self.account_project
@@ -80,6 +88,13 @@ class _Pool:
         if q.startswith("UPDATE notification_topic_settings"):
             self.errors.append(a[1])
             return "UPDATE 1"
+        if q.startswith("UPDATE notification_topic_threads SET title"):
+            self.titles[(a[0], a[1], a[2])] = a[3]
+            return "UPDATE 1"
+        if q.startswith("INSERT INTO notification_topic_settings"):
+            self.saved_settings.append(a)
+            self.settings = {"mode": "group", "group_chat_id": a[1], "per_project": True}
+            return "INSERT 0 1"
         raise AssertionError(q)
 
 
@@ -90,6 +105,15 @@ class _Bot:
         self.fail_send = list(fail_send or [])
         self.fail_create = fail_create
         self._next = 100
+        self.intros: list[tuple] = []
+        self.pinned: list[tuple] = []
+        self.renamed: list[tuple] = []
+
+    async def pin_chat_message(self, chat_id, message_id, disable_notification=None):
+        self.pinned.append((chat_id, message_id))
+
+    async def edit_forum_topic(self, chat_id, message_thread_id, name=None):
+        self.renamed.append((chat_id, message_thread_id, name))
 
     async def create_forum_topic(self, chat_id, name, icon_color=None):
         if self.fail_create:
@@ -99,6 +123,10 @@ class _Bot:
         return SimpleNamespace(message_thread_id=self._next)
 
     async def send_message(self, chat_id, text, **kw):
+        if text.startswith("📌"):
+            # Подсказка новой темы — отдельно от уведомлений.
+            self.intros.append((chat_id, text, kw.get("message_thread_id")))
+            return SimpleNamespace(message_id=900 + len(self.intros))
         if self.fail_send:
             exc = self.fail_send.pop(0)
             if exc is not None:
@@ -301,8 +329,152 @@ def test_outbox_redelivery_keeps_the_project_branch():
 def test_settings_request_is_validated():
     from services.mini_app_notify_topics import normalize
 
-    assert normalize({"mode": "dm"}) == ({"mode": "dm", "group_chat_id": None, "per_project": True}, None)
+    assert normalize({"mode": "dm"}) == ({"mode": "dm", "group_chat_id": None, "per_project": True,
+                                          "categories": None}, None)
+    # Все виды — то же, что «по умолчанию»; часть — в порядке тем; пусто при темах — отказ.
+    assert normalize({"mode": "dm", "categories": list(T.CATEGORIES)})[0]["categories"] is None
+    assert normalize({"mode": "dm", "categories": ["stats", "sales"]})[0]["categories"] == ["sales", "stats"]
+    assert normalize({"mode": "dm", "categories": []})[1]
+    assert normalize({"mode": "dm", "categories": ["чужое"]})[1]
     assert normalize({"mode": "group"})[1] == "Выберите группу для тем"
     assert normalize({"mode": "group", "group_chat_id": "-100"})[0]["group_chat_id"] == -100
     assert normalize({"mode": "x"})[1]
     assert normalize({"mode": "dm", "per_project": "yes"})[1]
+
+
+# ── Вторая версия: виды, подсказка, переименование, ссылки, группа, сводка ──
+
+
+def test_kinds_left_out_stay_in_the_plain_feed():
+    pool, bot = _Pool(mode="dm"), _Bot()
+    pool.settings["categories"] = ["sales", "alerts"]
+    _run(T.send(pool, bot, OWNER, "leads", "лид"))
+    _run(T.send(pool, bot, OWNER, "reports", "сводка"))
+    assert [c[1] for c in bot.created] == ["💰 Торговля и лиды"]
+    assert "message_thread_id" in bot.sent[0][2]
+    assert bot.sent[1] == (OWNER, "сводка", {"parse_mode": "HTML", "reply_markup": None})
+
+
+def test_explicit_kind_beats_the_setting_key():
+    pool, bot = _Pool(mode="dm"), _Bot()
+    _run(T.send(pool, bot, OWNER, "op_complete", "прокси умер", topic="alerts"))
+    assert bot.created[0][1] == "🚨 Сбои и защита"
+
+
+def test_new_topic_gets_a_pinned_hint_once():
+    pool, bot = _Pool(mode="dm"), _Bot()
+    _run(T.send(pool, bot, OWNER, "leads", "1"))
+    _run(T.send(pool, bot, OWNER, "leads", "2"))
+    assert len(bot.intros) == 1 and "Торговля и лиды" in bot.intros[0][1]
+    assert bot.intros[0][2] == bot.sent[0][2]["message_thread_id"]
+    assert bot.pinned == [(OWNER, 901)]
+
+
+def test_project_branch_follows_a_renamed_project():
+    pool, bot = _Pool(mode="dm", network={"id": 12, "name": "Сеть новостей"}), _Bot()
+    _run(T.send(pool, bot, OWNER, "op_complete", "1", project={"network_id": 12}))
+    pool.network = {"id": 12, "name": "Новости и обзоры"}
+    _run(T.send(pool, bot, OWNER, "op_complete", "2", project={"network_id": 12}))
+    assert len(bot.created) == 1, "ветка та же, проект только переименован"
+    assert bot.renamed == [(OWNER, 101, "🗂 Новости и обзоры")]
+    assert bot.sent[0][2]["message_thread_id"] == bot.sent[1][2]["message_thread_id"]
+
+
+def test_private_only_notice_never_goes_to_the_group():
+    pool, bot = _Pool(mode="group", group=GROUP), _Bot()
+    _run(T.send(pool, bot, OWNER, "subscription", "продлите", private_only=True))
+    assert bot.sent[0][0] == OWNER and bot.created == []
+    T.invalidate()
+    dm_pool, dm_bot = _Pool(mode="dm"), _Bot()
+    _run(T.send(dm_pool, dm_bot, OWNER, "subscription", "продлите", private_only=True))
+    assert dm_bot.created[0][1] == "🛠 Сервис"
+
+
+def test_topic_links():
+    assert T.topic_link("dm", OWNER, 55, "@infra_bot") == "https://t.me/infra_bot/55"
+    assert T.topic_link("group", -1001234567890, 7) == "https://t.me/c/1234567890/7"
+    assert T.topic_link("group", -5, 7) == ""
+    assert T.topic_link("dm", OWNER, 0, "infra_bot") == ""
+
+
+class _GroupBot(_Bot):
+    def __init__(self, *, forum=True, bot_rights=True, actor="administrator"):
+        super().__init__()
+        self.forum, self.bot_rights, self.actor = forum, bot_rights, actor
+
+    async def get_chat(self, chat_id):
+        return SimpleNamespace(id=chat_id, type="supergroup", is_forum=self.forum)
+
+    async def get_me(self):
+        return SimpleNamespace(id=1)
+
+    async def get_chat_member(self, chat_id, user_id):
+        if user_id == 1:
+            return SimpleNamespace(status="administrator", can_manage_topics=self.bot_rights)
+        return SimpleNamespace(status=self.actor)
+
+
+def test_group_binds_itself_and_creates_every_topic():
+    pool, bot = _Pool(mode=None), _GroupBot()
+    ok, text = _run(T.bind_group(pool, bot, OWNER, GROUP, "Уведомления"))
+    assert ok and "подключены" in text
+    assert pool.saved_settings[0][:2] == (OWNER, GROUP)
+    assert [c[1] for c in bot.created] == [v[0] for v in T.CATEGORIES.values()]
+    assert all(c[0] == GROUP for c in bot.created)
+
+
+@pytest.mark.parametrize("kw,needle", [
+    ({"forum": False}, "Темы"), ({"bot_rights": False}, "Управление темами"),
+    ({"actor": "member"}, "администратор")])
+def test_group_binding_refuses_what_cannot_work(kw, needle):
+    pool, bot = _Pool(mode=None), _GroupBot(**kw)
+    ok, text = _run(T.bind_group(pool, bot, OWNER, GROUP, "x"))
+    assert not ok and needle in text and pool.saved_settings == [] and bot.created == []
+
+
+def test_someone_elses_topics_group_is_not_taken_over():
+    pool, bot = _Pool(mode=None), _GroupBot()
+    pool.group_owner = 999
+    ok, text = _run(T.bind_group(pool, bot, OWNER, GROUP, "x"))
+    assert not ok and "другого владельца" in text and pool.saved_settings == []
+
+
+def test_night_digest_is_split_by_topic():
+    from services import quiet_hours as qh
+
+    rows = [{"pref": "leads", "text": "лид", "created_at": None},
+            {"pref": "restriction", "text": "бан", "created_at": None},
+            {"pref": "reports", "text": "отчёт", "created_at": None}]
+    parts = qh.split_by_topic(rows)
+    assert [k for k, _ in parts] == ["sales", "alerts", "stats"]
+    left = qh.split_by_topic(rows, frozenset({"sales"}))
+    assert [(k, len(v)) for k, v in left] == [("", 2), ("sales", 1)]
+    pool, bot = _Pool(mode="dm"), _Bot()
+    _run(qh._send_digest(pool, bot, OWNER, rows, "23:00–08:00", daily=False))
+    assert [c[1] for c in bot.created] == ["💰 Торговля и лиды", "🚨 Сбои и защита",
+                                           "📊 Статистика и отчёты"]
+    assert len(bot.sent) == 3 and all("message_thread_id" in s[2] for s in bot.sent)
+
+
+def test_topics_command_in_a_group_binds_it_and_answers_there():
+    from bot.handlers import notify_topics_setup as H
+
+    answers = []
+    msg = SimpleNamespace(
+        from_user=SimpleNamespace(id=OWNER, is_bot=False),
+        chat=SimpleNamespace(id=GROUP, title="Уведомления", type="supergroup"),
+        answer=lambda text, **kw: _record(answers, text))
+    pool, bot = _Pool(mode=None), _GroupBot()
+    _run(H.cmd_topics_in_group(msg, bot, pool))
+    assert answers and "подключены" in answers[0]
+    assert pool.saved_settings and pool.saved_settings[0][1] == GROUP
+
+
+async def _record(box, text):
+    box.append(text)
+
+
+def test_topics_router_is_in_the_dispatcher_before_the_general_start():
+    import pathlib
+    main = (pathlib.Path(__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8")
+    assert main.index("notify_topics_handler.router") < main.index("bm_handler.router")

@@ -121,6 +121,17 @@ def replied_to_bot(message: Any, bot_username: str) -> bool:
     return bool(u and u.is_bot and (u.username or "").lower() == bot_username.lower())
 
 
+def replied_to_person(message: Any) -> bool:
+    """Реплай другому участнику (служебное «тема создана» — не реплай)."""
+    r = getattr(message, "reply_to_message", None)
+    if not r or getattr(r, "forum_topic_created", None) is not None:
+        return False
+    if getattr(message, "is_topic_message", False) and r.message_id == getattr(message, "message_thread_id", None):
+        return False
+    u = getattr(r, "from_user", None)
+    return bool(u and not u.is_bot)
+
+
 def strip_mention(text: str, bot_username: str) -> str:
     if bot_username:
         text = re.sub(r"@" + re.escape(bot_username) + r"\b", " ", text or "", flags=re.IGNORECASE)
@@ -197,13 +208,18 @@ def format_answer(res: dict[str, Any], *, emoji: bool = True) -> list[str]:
 
 async def respond(pool: asyncpg.Pool, com: dict[str, Any], *, text: str, chat_id: int, user_id: int,
                   bot_username: str, is_reply_to_bot: bool,
-                  message_id: Optional[int] = None) -> Optional[dict[str, Any]]:
+                  message_id: Optional[int] = None,
+                  in_dialog: bool = False) -> Optional[dict[str, Any]]:
     """Полный путь: отбор → темп → поиск → ответ. Возвращает {text, parts,
     parse_mode}: `parts` — сообщения по порядку (длинный ответ не режется), `text`
     — они же одной строкой. None, если отвечать не нужно.
 
     `message_id` — само входящее сообщение: оно уже сохранено в обсуждения и не
     должно найтись как источник ответа на себя.
+
+    При включённой эстафете (`live_relay`) вопрос без ответа в базе возвращается
+    как {relay: вопрос, addressed}: звать участников — дело `community_relay`.
+    `in_dialog` — реплай другому человеку: в чужой разговор эстафета не лезет.
 
     Темп занимается ДО обращения к модели: даже если ответа не найдётся, частый
     опрос базы на каждое сообщение чата не нужен."""
@@ -225,6 +241,11 @@ async def respond(pool: asyncpg.Pool, com: dict[str, Any], *, text: str, chat_id
     # («в источниках ответа нет»). На свободный вопрос в чате тогда молчим.
     grounded = bool(res.get("used"))
     if not res.get("found") or not res.get("answer") or not res.get("ai") or (not addressed and not grounded):
+        # Сбой модели — не «ответа нет»: людей из-за него не зовём.
+        no_answer = not res.get("found") or (res.get("ai") and not grounded)
+        if settings.get("live_relay") and no_answer and (addressed or not in_dialog):
+            _mark(chat_id, user_id)
+            return {"relay": question, "addressed": addressed}
         # Обратились напрямую, но в базе пусто — коротко и честно, один раз.
         if addressed:
             _mark(chat_id, user_id)

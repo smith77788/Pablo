@@ -58,7 +58,7 @@ def normalize(link: str) -> str:
     return raw
 
 
-def page_text(body: str, url: str) -> str:
+def page_text(body: str, url: str, max_chars: int = MAX_TEXT) -> str:
     """HTML → текст для модели. У канала — только тексты постов. ЧИСТАЯ."""
     if "t.me/s/" in url:
         posts = [_TAG.sub(" ", p) for p in _TG_POST.findall(body or "")]
@@ -69,7 +69,7 @@ def page_text(body: str, url: str) -> str:
         text = _html.unescape(_TAG.sub(" ", t))
     lines = [re.sub(r"[ \t\u00a0]+", " ", ln).strip() for ln in text.splitlines()]
     out = "\n".join(ln for ln in lines if len(ln) > 2)
-    return re.sub(r"\n{3,}", "\n\n", out)[:MAX_TEXT]
+    return re.sub(r"\n{3,}", "\n\n", out)[:max_chars]
 
 
 def chat_export(data) -> bool:
@@ -78,7 +78,7 @@ def chat_export(data) -> bool:
                                        or isinstance(data.get("chats"), dict))
 
 
-async def fetch(url: str) -> str:
+async def fetch(url: str, max_chars: int = MAX_TEXT) -> str:
     """Текст публичной страницы. SourceError — понятная причина для владельца."""
     import aiohttp
 
@@ -105,7 +105,7 @@ async def fetch(url: str) -> str:
                 raise
             except Exception:
                 raise SourceError("Сайт не открылся: проверьте ссылку или попробуйте позже")
-            text = page_text(body, cur)
+            text = page_text(body, cur, max_chars)
             if len(text) < 80:
                 raise SourceError("На странице почти нет текста. Дайте ссылку на страницу "
                                   "с товарами или условиями")

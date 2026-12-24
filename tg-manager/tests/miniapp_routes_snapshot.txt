@@ -201,6 +201,7 @@ GET /api/miniapp/cb/community/{cid}/moderation
 GET /api/miniapp/cb/community/{cid}/opportunities
 GET /api/miniapp/cb/community/{cid}/ops
 GET /api/miniapp/cb/community/{cid}/order/{oid}
+GET /api/miniapp/cb/community/{cid}/questions
 GET /api/miniapp/cb/community/{cid}/trust/{tg}
 GET /api/miniapp/cb/community/{cid}/venture/{vid}
 GET /api/miniapp/cb/community/{cid}/ventures
@@ -737,6 +738,7 @@ HEAD /api/miniapp/cb/community/{cid}/moderation
 HEAD /api/miniapp/cb/community/{cid}/opportunities
 HEAD /api/miniapp/cb/community/{cid}/ops
 HEAD /api/miniapp/cb/community/{cid}/order/{oid}
+HEAD /api/miniapp/cb/community/{cid}/questions
 HEAD /api/miniapp/cb/community/{cid}/trust/{tg}
 HEAD /api/miniapp/cb/community/{cid}/venture/{vid}
 HEAD /api/miniapp/cb/community/{cid}/ventures
@@ -1309,6 +1311,7 @@ POST /api/miniapp/cb/community/{cid}/milestone/{mid}/done
 POST /api/miniapp/cb/community/{cid}/moderation
 POST /api/miniapp/cb/community/{cid}/order/{oid}/resolve
 POST /api/miniapp/cb/community/{cid}/preview
+POST /api/miniapp/cb/community/{cid}/questions/{qid}/resolve
 POST /api/miniapp/cb/community/{cid}/recheck
 POST /api/miniapp/cb/community/{cid}/review/{rid}/hide
 POST /api/miniapp/cb/community/{cid}/save_as_template
@@ -1321,6 +1324,7 @@ POST /api/miniapp/cb/community/{cid}/venture_app/{aid}
 POST /api/miniapp/cb/community/{cid}/verification/{vid}/revoke
 POST /api/miniapp/cb/create_group
 POST /api/miniapp/cb/design
+POST /api/miniapp/cb/from_link
 POST /api/miniapp/cb/inspect
 POST /api/miniapp/cb/template
 POST /api/miniapp/cf/credentials
@@ -1585,6 +1589,7 @@ POST /api/miniapp/notify_routes
 POST /api/miniapp/notify_routes/{route_id}/test
 POST /api/miniapp/notify_topics
 POST /api/miniapp/notify_topics/check
+POST /api/miniapp/notify_topics/reset
 POST /api/miniapp/onboarding/goal
 POST /api/miniapp/op_chain/launch
 POST /api/miniapp/operation/{op_id}/cancel
