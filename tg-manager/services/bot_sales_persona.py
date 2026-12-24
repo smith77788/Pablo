@@ -2444,7 +2444,21 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
             "handoff_by": "promise" if promised else None,
             "order_id": order_id, "order_confirmed": order_confirmed,
             "order_summary": order_summary, "order_operator": order_operator,
-            "channels": channels or [], "persona_id": pid}
+            "channels": channels or [], "persona_id": pid,
+            "photos": _turn_photos(persona, products, text, reply)}
+
+
+def _turn_photos(persona: dict, products: list[dict], text: str, reply: str) -> list[dict]:
+    """Фото товаров, о которых спросил клиент (services/sales_photos). Fail-soft."""
+    from services import sales_photos
+    try:
+        cur = catalog_currency(persona)
+        fmt = ((lambda pr: format_price(int(pr.get("price_cents") or 0), cur))
+               if persona.get("disclose_prices", True) else None)
+        return sales_photos.pick(products, text, reply or "", fmt)
+    except Exception:
+        log.debug("bsp: фото товара не выбрано", exc_info=True)
+        return []
 
 
 # ── Оплата заказа в чате (Telegram Payments / Звёзды) ─────────────────────────

@@ -29,7 +29,14 @@ def _fixture() -> dict:
         return {"project": {"id": 7, "name": "Сеть <b>1</b>", "head_no": no}, "approval": None,
                 **_view(design, known, head)}
 
+    built = facts(bindings={MOSCOW: binding(title="Старое <i>имя</i>", username="old_moscow"), TVER: binding(seen=None, title="Новости Тверь", username="geo_news_tver")})
+    empty = model.normalize(raw_design(components=[], defaults={}))
+
+    def other(design: dict, known: dict) -> dict:
+        return {"project": {"id": 7, "name": "Сеть", "head_no": 3}, "approval": None, **_view(design, known, design)}
+
     return {
+        "built": other(head, built), "empty": other(empty, facts()),
         "saved": answer(head, 1), "draft": answer(draft, 1), "newer": answer(draft, 2),
         "resource": {**_resource(head, known, MOSCOW), "events": []},
         "advice": copilot.advise(head, known), "simulate": {"scenarios": simulator.run_all(head, known)},

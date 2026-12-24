@@ -6934,6 +6934,13 @@ async def _dispatch_resource_activity(pool, bot, op_id, owner_id, params) -> dic
     return await exec_resource_activity(pool, bot, op_id, owner_id, params)
 
 
+async def _dispatch_geo_sync(pool, bot, op_id, owner_id, params) -> dict:
+    """Проект сети: подтверждённые правки созданных ресурсов и проверка в Telegram."""
+    from services.geo_os.sync import execute
+
+    return await execute(pool, op_id, owner_id, params)
+
+
 async def _dispatch_direct_invite(pool, bot, op_id, owner_id, params) -> dict:
     """Прямые приглашения: контракт и журнал событий на каждого человека."""
     from services.direct_invite.operation import execute
@@ -7147,6 +7154,7 @@ def _build_dispatch() -> dict:
         "scheduled_fill": _dispatch_scheduled_fill,
         "chat_warmup": _dispatch_chat_warmup,
         "content_mesh": _dispatch_content_mesh,
+        "geo_sync": _dispatch_geo_sync,
         "resource_activity": _dispatch_resource_activity,
         # ── Прочее ────────────────────────────────────────────────────────────
         "contacts_sync": _dispatch_contacts_sync,

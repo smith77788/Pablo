@@ -1500,6 +1500,7 @@ POST /api/miniapp/geo_os/{project_id}/resource
 POST /api/miniapp/geo_os/{project_id}/restore/{version_no}
 POST /api/miniapp/geo_os/{project_id}/simulate
 POST /api/miniapp/geo_os/{project_id}/unbind
+POST /api/miniapp/geo_os/{project_id}/verify
 POST /api/miniapp/geo_os/{project_id}/view
 POST /api/miniapp/ghost
 POST /api/miniapp/ghost/bulk
@@ -1763,6 +1764,7 @@ POST /api/miniapp/sales/persona/{pid}/promo
 POST /api/miniapp/sales/persona/{pid}/test
 POST /api/miniapp/sales/persona/{pid}/unassign
 POST /api/miniapp/sales/platform-switch
+POST /api/miniapp/sales/product/{prid}/photo
 POST /api/miniapp/sales/team/invite
 POST /api/miniapp/schedule/{sch_id}/cancel
 POST /api/miniapp/self_promo/template
