@@ -65,6 +65,7 @@ DELETE /api/miniapp/sales/team/{member}
 DELETE /api/miniapp/self_promo/{tpl_id}
 DELETE /api/miniapp/semantic_memory/{bot_id}/user/{user_id}
 DELETE /api/miniapp/semantic_memory/{bot_id}/user/{user_id}/fact/{key}
+DELETE /api/miniapp/spaces/{pid}
 DELETE /api/miniapp/stars/experiment/{exp_id}
 DELETE /api/miniapp/template/{tpl_id}
 DELETE /api/miniapp/uch/contacts/{contact_id}
@@ -201,6 +202,7 @@ GET /api/miniapp/cb/community/{cid}/moderation
 GET /api/miniapp/cb/community/{cid}/opportunities
 GET /api/miniapp/cb/community/{cid}/ops
 GET /api/miniapp/cb/community/{cid}/order/{oid}
+GET /api/miniapp/cb/community/{cid}/questions
 GET /api/miniapp/cb/community/{cid}/trust/{tg}
 GET /api/miniapp/cb/community/{cid}/venture/{vid}
 GET /api/miniapp/cb/community/{cid}/ventures
@@ -522,6 +524,12 @@ GET /api/miniapp/semantic_memory/{bot_id}/user/{user_id}
 GET /api/miniapp/seo
 GET /api/miniapp/settings
 GET /api/miniapp/shield
+GET /api/miniapp/spaces
+GET /api/miniapp/spaces/{pid}
+GET /api/miniapp/spaces/{pid}/advice
+GET /api/miniapp/spaces/{pid}/fact/history
+GET /api/miniapp/spaces/{pid}/history
+GET /api/miniapp/spaces/{pid}/script
 GET /api/miniapp/stars
 GET /api/miniapp/stars/experiment/{exp_id}
 GET /api/miniapp/strike/history
@@ -737,6 +745,7 @@ HEAD /api/miniapp/cb/community/{cid}/moderation
 HEAD /api/miniapp/cb/community/{cid}/opportunities
 HEAD /api/miniapp/cb/community/{cid}/ops
 HEAD /api/miniapp/cb/community/{cid}/order/{oid}
+HEAD /api/miniapp/cb/community/{cid}/questions
 HEAD /api/miniapp/cb/community/{cid}/trust/{tg}
 HEAD /api/miniapp/cb/community/{cid}/venture/{vid}
 HEAD /api/miniapp/cb/community/{cid}/ventures
@@ -1055,6 +1064,12 @@ HEAD /api/miniapp/semantic_memory/{bot_id}/user/{user_id}
 HEAD /api/miniapp/seo
 HEAD /api/miniapp/settings
 HEAD /api/miniapp/shield
+HEAD /api/miniapp/spaces
+HEAD /api/miniapp/spaces/{pid}
+HEAD /api/miniapp/spaces/{pid}/advice
+HEAD /api/miniapp/spaces/{pid}/fact/history
+HEAD /api/miniapp/spaces/{pid}/history
+HEAD /api/miniapp/spaces/{pid}/script
 HEAD /api/miniapp/stars
 HEAD /api/miniapp/stars/experiment/{exp_id}
 HEAD /api/miniapp/strike/history
@@ -1309,6 +1324,7 @@ POST /api/miniapp/cb/community/{cid}/milestone/{mid}/done
 POST /api/miniapp/cb/community/{cid}/moderation
 POST /api/miniapp/cb/community/{cid}/order/{oid}/resolve
 POST /api/miniapp/cb/community/{cid}/preview
+POST /api/miniapp/cb/community/{cid}/questions/{qid}/resolve
 POST /api/miniapp/cb/community/{cid}/recheck
 POST /api/miniapp/cb/community/{cid}/review/{rid}/hide
 POST /api/miniapp/cb/community/{cid}/save_as_template
@@ -1321,6 +1337,7 @@ POST /api/miniapp/cb/community/{cid}/venture_app/{aid}
 POST /api/miniapp/cb/community/{cid}/verification/{vid}/revoke
 POST /api/miniapp/cb/create_group
 POST /api/miniapp/cb/design
+POST /api/miniapp/cb/from_link
 POST /api/miniapp/cb/inspect
 POST /api/miniapp/cb/template
 POST /api/miniapp/cf/credentials
@@ -1718,6 +1735,21 @@ POST /api/miniapp/sheets/export
 POST /api/miniapp/shield/config
 POST /api/miniapp/shield/resume
 POST /api/miniapp/shield/run
+POST /api/miniapp/spaces
+POST /api/miniapp/spaces/compile
+POST /api/miniapp/spaces/{pid}/apply
+POST /api/miniapp/spaces/{pid}/branch
+POST /api/miniapp/spaces/{pid}/branch/delete
+POST /api/miniapp/spaces/{pid}/edit
+POST /api/miniapp/spaces/{pid}/fact
+POST /api/miniapp/spaces/{pid}/fact/delete
+POST /api/miniapp/spaces/{pid}/merge
+POST /api/miniapp/spaces/{pid}/preview
+POST /api/miniapp/spaces/{pid}/pull
+POST /api/miniapp/spaces/{pid}/reject
+POST /api/miniapp/spaces/{pid}/restore
+POST /api/miniapp/spaces/{pid}/template
+POST /api/miniapp/spaces/{pid}/undo
 POST /api/miniapp/spintax/expand
 POST /api/miniapp/spintax/generate
 POST /api/miniapp/stars/experiment
