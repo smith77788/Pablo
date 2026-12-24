@@ -9,7 +9,8 @@ def test_archive_http_workflow_and_foreign_access(pool, community, monkeypatch):
     from services import mini_app_api, mini_app_community_builder as routes
     from tests.test_community_brain_import_postgres import _export
     monkeypatch.setattr(mini_app_api, "_get_uid", lambda req: int(req.headers.get("X-Test-Owner", 0)))
-    monkeypatch.setenv("CB_ARCHIVE_UPLOAD_ENABLED", "1")
+    # Импорт больше не за флагом: защищает связка «hold + согласие», а не env.
+    monkeypatch.delenv("CB_ARCHIVE_UPLOAD_ENABLED", raising=False)
     cid = community["id"]
     root = f"/api/miniapp/cb/community/{cid}/brain/import"
 
@@ -30,10 +31,8 @@ def test_archive_http_workflow_and_foreign_access(pool, community, monkeypatch):
             assert (await client.post(root, data=form(False), headers=owner)).status == 400
             assert (await client.post(root, data=form(data={}), headers=owner)).status == 400
             assert await pool.fetchval("SELECT count(*) FROM cb_brain_sources WHERE community_id=$1", cid) == 0
-            monkeypatch.delenv("CB_ARCHIVE_UPLOAD_ENABLED", raising=False)
-            assert (await client.post(root, data=form(), headers=owner)).status == 503
-            assert await pool.fetchval("SELECT count(*) FROM cb_brain_sources WHERE community_id=$1", cid) == 0
-            monkeypatch.setenv("CB_ARCHIVE_UPLOAD_ENABLED", "1")
+            # Без env-флага загрузка работает (раньше отдавала 503): регресс на
+            # снятие старого гейта. Контент всё равно под hold до согласия.
             r = await client.post(root, data=form(), headers=owner)
             assert r.status == 200, await r.text()
             payload = await r.json()

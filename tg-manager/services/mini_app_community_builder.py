@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import json
 import asyncio
-import os
 from datetime import datetime, timezone
 from typing import Any
 
@@ -960,15 +959,17 @@ def setup_routes(app: web.Application, pool) -> None:
                            "experts": b_experts,
                            "imports": b_imports,
                            "import_max_bytes": brain_import.MAX_UPLOAD_BYTES,
-                           "import_enabled": os.getenv("CB_ARCHIVE_UPLOAD_ENABLED", "0") == "1"})
+                           "import_enabled": True})
 
     async def cb_brain_upload(request: web.Request) -> web.Response:
         uid, cid, bad = await _own_cb_community(request)
         if bad:
             return bad
-        # Enable only after all pre-import-consent workers have stopped.
-        if os.getenv("CB_ARCHIVE_UPLOAD_ENABLED", "0") != "1":
-            return _err("Импорт временно недоступен: обновление обработчиков ещё не завершено.", 503)
+        # Загруженный архив ХРАНИТСЯ с удержанием (hold): до явного согласия
+        # владельца на разбор (ручка /schedule) ни одна нить не уходит в ИИ —
+        # extract_imported пропускает источники под import-hold. Поэтому старый
+        # флаг CB_ARCHIVE_UPLOAD_ENABLED больше не нужен: защищает не он, а
+        # связка «hold + согласие». См. services/community_brain_import.py.
         if request.content_type != "multipart/form-data":
             return _err("Выберите JSON-файл экспорта Telegram Desktop.", 415)
         lock_key = f"cb-brain-import:{uid}"
