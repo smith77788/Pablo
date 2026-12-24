@@ -487,9 +487,12 @@ async def attention_items(pool, uid: int) -> dict:
     async def _blk6(add):
         # ── Молчащие боты (schema_v198) ────────────────────────────────────
         try:
-            n = int(await _safe_fetchval(pool,
+            n = await _safe_fetchval(pool,
                 "SELECT COUNT(*) FROM managed_bots WHERE added_by=$1 "
-                "AND COALESCE(fail_streak,0) > 0", uid) or 0)
+                "AND COALESCE(fail_streak,0) > 0", uid)
+            if n is None:
+                raise RuntimeError("Bot check unavailable")
+            n = int(n)
             if n:
                 add("bots_silent", "high",
                     f"Ботов не отвечают: {n}",
@@ -498,7 +501,8 @@ async def attention_items(pool, uid: int) -> dict:
                     n,
                     {"label": "🤖 Открыть ботов", "screen": "bots"})
         except Exception:
-            log.warning("attention: bots_silent", exc_info=True)
+            add("bots_unavailable", "info", "Проверка ботов недоступна",
+                "Не удалось подтвердить состояние ботов. Обновите сводку.", 0)
 
     async def _blk7(add):
         # ── Аккаунты на восстановлении ─────────────────────────────────────
@@ -551,7 +555,7 @@ async def attention_items(pool, uid: int) -> dict:
         items.extend(got)
 
     _order = {"high": 0, "medium": 1, "info": 2}
-    items.sort(key=lambda i: (_order.get(i["severity"], 3), -i["count"]))
+    items.sort(key=lambda i: (i["kind"] != "bots_unavailable", _order.get(i["severity"], 3), -i["count"]))
     return {
         "items": items,
         "high": sum(1 for i in items if i["severity"] == "high"),

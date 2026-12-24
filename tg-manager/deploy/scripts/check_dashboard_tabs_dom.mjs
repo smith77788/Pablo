@@ -19,7 +19,7 @@ try {
     page.on('pageerror', error => errors.push(error.message));
 
     let liveGate, analyticsGate, liveCalls=0, analyticsCalls=0;
-    let deny = false, failAttention = false, attentionCalls=0, visualCalls=0;
+    let deny = false, failAttention = false, attentionCalls=0, visualCalls=0, attentionPayload;
     const posts=[];
     await page.route('**/*',async route=>{
       const url=new URL(route.request().url());
@@ -50,7 +50,7 @@ try {
           attentionCalls++;
           return failAttention
             ? route.fulfill({status:500,json:{error:'fixture'}})
-            : route.fulfill({json:{total:1,high:1,items:[
+            : route.fulfill({json:attentionPayload??{total:1,high:1,items:[
                 {title:'Нужна проверка подключения',detail:'Синтетическое исключение',severity:'high'}
               ]}});
         }
@@ -136,6 +136,27 @@ try {
     await page.keyboard.press('Enter');
     await body.getByText('Нужна проверка подключения').waitFor();
     assert.equal(await attention.getAttribute('aria-pressed'),'true');
+    attentionPayload={total:0,high:0,items:[]};
+    await navigate(attention);
+    await body.getByText('Подтверждённых предупреждений нет',{exact:true}).waitFor();
+    attentionPayload={total:1,high:0,items:[{kind:'bots_unavailable',title:'Проверка ботов недоступна',severity:'info'}]};
+    await navigate(attention);
+    await body.getByText('Проверка неполная',{exact:true}).waitFor();
+    assert.equal(await body.getByText('Подтверждённых предупреждений нет',{exact:true}).count(),0);
+    assert.equal(await body.locator('button[id^=udBtn]').count(),0);
+    for(const malformed of [{total:0,high:0,items:[null]},
+        {total:1,high:0,items:[{kind:'bots_unavailable',title:'Недоступно',severity:'info',action:{label:'fixture',screen:'bots'}}]}]){
+      attentionPayload=malformed;
+      await navigate(attention);
+      await retry.waitFor();
+      assert.equal(await page.evaluate(()=>_UD_ITEMS.length),0);
+      await page.evaluate(()=>_udAct(0));
+      assert.deepEqual(posts,[]);
+    }
+    attentionPayload=undefined;
+    await retry.click();
+    await body.getByText('Нужна проверка подключения').waitFor();
+
 
     await navigate(fleet);
     await body.getByText('Здоровье флота').waitFor();
