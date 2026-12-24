@@ -11575,7 +11575,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                               total_items, done_items, status, error_msg, finished_at,
                               COALESCE(result->>'summary', result->>'reason') AS summary,
                               (result->>'project_publish_scope_refused' IS NOT NULL
-                               OR result->>'recurring_stop_reason' IS NOT NULL) AS project_review_required
+                               OR result->>'recurring_stop_reason' IS NOT NULL) AS project_review_required,
+                              (op_type='community_publish' AND
+                               result->'community_publication_unconfirmed'='true'::jsonb) AS publication_hold
                        FROM operation_queue WHERE owner_id=$1
                          AND (status IN ('done','partial','failed')
                               OR (status = 'cancelled' AND result IS NOT NULL
@@ -11648,9 +11650,10 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                         # Следующий шаг прямо на плашке итога — в т.ч.
                         # связка с другим модулем (services/op_chain).
                         "project_review_required": bool(op.get("project_review_required")),
+                        "publication_hold": bool(op.get("publication_hold")),
                         # Cancellation's finished_at is the request time, not the stop.
                         **({"lifecycle": "stopped"} if op_status.stop_requested(op) else {}),
-                        "quick_actions": ([] if op_status.stop_requested(op)
+                        "quick_actions": ([] if op_status.stop_requested(op) or op.get("publication_hold")
                                           else await actions_for(pool, uid, op, action_context)),
                     })
                 while len(_seen_order) > 500:

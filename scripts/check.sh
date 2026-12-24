@@ -87,6 +87,11 @@ else
   echo "SKIP  Mini App JavaScript syntax: node not installed"
 fi
 
+# Verify the selector against real Pytest projects when its entry point changes.
+if printf '%s\n' "$changed" | grep -Eq '^scripts/(check\.sh|(test_)?check_pytest_selection\.py)$'; then
+  step "exact pytest selection contract" "$PY" "$root/scripts/test_check_pytest_selection.py"
+fi
+
 # ---- ratchets + tests for what changed
 tests=(tests/test_no_*.py tests/test_every_*.py tests/test_stop_reaches_every_executor_loop.py)
 for f in $changed; do
@@ -104,6 +109,6 @@ for f in $changed; do
   while IFS= read -r t; do tests+=("$t"); done < <(grep -rlE "$pattern" tests --include='test_*.py' 2>/dev/null)
 done
 mapfile -t all < <(printf '%s\n' "${tests[@]}" | sort -u)
-step "tests: ratchets + changed code (${#all[@]} files)" "$PY" -m pytest -q -p no:cacheprovider "${all[@]}"
+step "tests: ratchets + changed code (${#all[@]} files)" "$PY" "$root/scripts/check_pytest_selection.py" "${all[@]}"
 
 finish
