@@ -578,6 +578,11 @@ async def answer(pool, bot, owner_id: int, account_id: int, event, sender, text:
             log_exc_swallow(log, f"account_sales: ответ acc={account_id} chat={chat_id}")
             await note_outcome(pool, owner_id, account_id, "error", oc.ERROR,
                                f"Ход менеджера сорвался: {type(exc).__name__}")
+
+            async def _send(line: str) -> int:
+                return await _deliver(pool, client, event, account_id, chat_id, line)
+            await _rescue(pool, bot, owner_id=owner_id, account_id=account_id,
+                          customer=customer, sender=sender, text=text, send=_send)
             return None
 
 
@@ -636,6 +641,30 @@ def _account_label_html(acc: dict | None, account_id: int) -> str:
     return html.escape(account_label(dict(acc or {"id": account_id})))
 
 
+RESCUE_LINE = "Секунду, передаю специалисту, он ответит здесь же."
+
+
+async def _rescue(pool, bot, *, owner_id: int, account_id: int, customer: int, sender,
+                  text: str, send) -> None:
+    """Ход менеджера сорвался: клиент не должен остаться без ответа. Диалог —
+    человеку (менеджер в нём замолкает), клиенту — одна строка, владельцу —
+    карточка с сообщением клиента. Живая проверка 24.12.2026: после сбоя
+    клиент писал в пустоту, а владелец ничего не знал."""
+    from services.logger import log_exc_swallow
+    try:
+        await _mark_human_took_over(pool, owner_id, account_id, int(customer))
+    except Exception:
+        log_exc_swallow(log, f"account_sales: передача после сбоя acc={account_id}")
+        return
+    try:
+        _mark_sending(account_id, int(customer))
+        await send(RESCUE_LINE)
+    except Exception:
+        log_exc_swallow(log, f"account_sales: строка клиенту после сбоя acc={account_id}")
+    await _after_turn(pool, bot, {"handoff": True, "rescued": True}, owner_id=owner_id,
+                      account_id=account_id, customer=customer, sender=sender, text=text)
+
+
 async def _after_turn(pool, bot, res: dict, *, owner_id: int, account_id: int,
                       customer: int, sender, text: str) -> None:
     """Владельцу — о передаче человеку и о подтверждённом заказе; заказ — в CRM.
@@ -664,7 +693,9 @@ async def _after_turn(pool, bot, res: dict, *, owner_id: int, account_id: int,
             how = ("Напишите ответ здесь, в этой теме, или нажмите кнопку ниже: он уйдёт "
                    "клиенту от имени аккаунта." if route else
                    "Ответьте ему сами с этого аккаунта: бизнес-бот на нём не подключён.")
-            msg = ("🙋 <b>Клиент просит живого человека</b>\n" + head +
+            title = ("⚠️ <b>Менеджер не смог ответить, клиент ждёт вас</b>"
+                     if res.get("rescued") else "🙋 <b>Клиент просит живого человека</b>")
+            msg = (title + "\n" + head +
                    f"\n<i>ID: {customer}</i>\n\n" + html.escape(text[:700]) +
                    ("\n\n" + html.escape(order_line) if order_line else "") +
                    f"\n\n<i>{how} Менеджер молчит в этом чате, пока вы ведёте разговор, "
@@ -880,6 +911,11 @@ async def answer_business(pool, bot, owner_id: int, account_id: int, conn_id: st
             log_exc_swallow(log, f"account_sales: бизнес-ответ acc={account_id} chat={chat_id}")
             await note_outcome(pool, owner_id, account_id, "error", oc.ERROR,
                                f"Ход менеджера сорвался: {type(exc).__name__}")
+
+            async def _send(line: str) -> int:
+                return await _deliver_business(bot, account_id, conn_id, chat_id, line)
+            await _rescue(pool, bot, owner_id=owner_id, account_id=account_id,
+                          customer=customer, sender=sender, text=text, send=_send)
             return None
 
 

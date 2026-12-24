@@ -106,6 +106,11 @@ async def _exec_business_bot_connect(
             # Право отвечать подтвердит апдейт business_connection — тогда же
             # статус станет окончательным (note_connection).
             await bb.set_status(pool, acc_id, bb.CONNECTED, "")
+            try:
+                await bb.remember_identity(pool, await pool.fetchval(
+                    "SELECT tg_user_id FROM tg_accounts WHERE id=$1", acc_id))
+            except Exception:
+                _w.log_exc_swallow(_w.log, f"business_bot: личность не записана acc={acc_id}")
             await _w._journal_done(pool, op_id, idx, target,
                                    "Бот Infragram подключён как бизнес-бот", acc_id=acc_id)
             ok += 1
@@ -113,7 +118,8 @@ async def _exec_business_bot_connect(
             lines.append(f"• {label}: подключён")
         else:
             failed += 1
-            await bb.set_status(pool, acc_id, status, r.get("reason"))
+            await bb.set_status(pool, acc_id, status, r.get("reason"),
+                                flood_wait=int(r.get("flood_wait") or 0))
             await _w._journal_error(pool, op_id, idx, target,
                                     f"{bb.TITLES[status]}: {r.get('reason') or ''}".strip(": "))
             lines.append(f"• {label}: {bb.TITLES[status].lower()}")
