@@ -922,7 +922,7 @@ async def _notify_proposals(pool, tg_api, com: dict[str, Any], s: dict[str, Any]
         try:
             await tg_api.call(
                 "sendMessage", chat_id=com["owner_id"], parse_mode="HTML",
-                text=f"🏅 «{html.escape(com['title'])}»: {html.escape(r['name'])}{nick} заслужил(а) статус "
+                text=f"🏅 «{html.escape(com['title'])}»: {html.escape(r['name'])}{nick}, заработан статус "
                      f"«{html.escape(s[STATUS_FIELD[r['status']]])}», {r['score']} очков.\n\n{why}",
                 reply_markup={"inline_keyboard": [[
                     {"text": "✅ Выдать", "callback_data": status_callback("ok", r["status"], com["id"], r["tg_user_id"])},
