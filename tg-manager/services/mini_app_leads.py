@@ -5,8 +5,9 @@ POST   /api/miniapp/leads/templates            — свой шаблон {title?
 DELETE /api/miniapp/leads/templates/{tpl_id}   — удалить свой шаблон
 
 Всё в рамках владельца из initData: лиды, журнал и шаблоны читаются с
-WHERE owner_id. Действия над человеком (написать, CRM, стадия) остаются в
-уведомлении о нём — здесь обзор и настройка.
+WHERE owner_id. Действия над человеком (CRM, стадия, заметка, напоминание, ⭐)
+и выбор менеджера — services/mini_app_lead_actions.py; написать человеку — из
+уведомления о нём.
 """
 from __future__ import annotations
 
