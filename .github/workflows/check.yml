@@ -17,8 +17,9 @@ jobs:
   check:
     name: check (scripts/check.sh)
     runs-on: ubuntu-24.04
-    # The former browser-free pytest run already took nearly 12 minutes.
-    timeout-minutes: 25
+    # A PR that touches hub files (index.html, mini_app_api, op_worker) selects 1000+ test files:
+    # 1409 s of pytest on 24.12.2026 plus setup, right at the former 25-minute limit.
+    timeout-minutes: 40
     env:
       CI: "1"
     steps:
