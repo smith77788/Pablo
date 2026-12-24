@@ -1368,6 +1368,7 @@ POST /api/miniapp/dm_campaigns
 POST /api/miniapp/ecosystem
 POST /api/miniapp/ecosystem/alerts_snooze
 POST /api/miniapp/ecosystem/{eco_id}/auto_discover
+POST /api/miniapp/ecosystem/{eco_id}/auto_manage
 POST /api/miniapp/ecosystem/{eco_id}/clone
 POST /api/miniapp/ecosystem/{eco_id}/dna/apply
 POST /api/miniapp/ecosystem/{eco_id}/dna/capture
