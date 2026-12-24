@@ -11814,6 +11814,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     mini_app_notify_topics.setup_routes(app, pool)
     from services import mini_app_leads
     mini_app_leads.setup_routes(app, pool)
+    from services import mini_app_lead_actions
+    mini_app_lead_actions.setup_routes(app, pool)
     from services import mini_app_crm_inbound
     crm_alert_get, crm_alert_post = mini_app_crm_inbound.make_handlers(pool)
     # Путь ЛИТЕРАЛОМ в одной строке (как и у mini_app_operation_timing):
