@@ -153,3 +153,45 @@ def test_bulk_profile_update_writes_one_row_per_account():
         ("Xfbcpax · #31", "ok", 31, "ok"),
         ("79001112233 · #32", "error", 32, "flood_wait")], rows
     assert profile.account_target({"id": 5}) == "Аккаунт #5"
+
+
+def test_contacts_push_writes_one_row_per_account(monkeypatch):
+    """Выгрузка в книги флота: строка на аккаунт, карантин — пропуск, не ошибка."""
+    from database import db
+    from services.contacts_hub import device_sync, sync_service
+
+    accs = {7: {"id": 7, "phone": "+7999", "first_name": "Аня", "session_str": "s"},
+            8: {"id": 8, "phone": "+7888", "first_name": None, "session_str": "s"},
+            9: {"id": 9, "phone": "+7777", "first_name": None, "session_str": None}}
+
+    async def _acc(pool, acc_id, owner):
+        return accs[acc_id]
+
+    async def _hub(pool, owner):
+        return [{"phone": "+71"}]
+
+    async def _push(sess, acc, contacts):
+        return {"sent": 1, "imported": 1, "already": 0, "left": 0}
+
+    async def _quarantined(pool, acc_id):
+        return acc_id == 8
+
+    async def _yes(*a, **k):
+        return True
+
+    async def _none(*a, **k):
+        return None
+
+    monkeypatch.setattr(db, "get_account_for_telethon", _acc)
+    monkeypatch.setattr(device_sync, "hub_contacts", _hub)
+    monkeypatch.setattr(device_sync, "push_contacts", _push)
+    monkeypatch.setattr(sync_service, "sync_account", _none)
+    monkeypatch.setattr(op_worker, "_is_cancelled", AsyncMock(return_value=False))
+    monkeypatch.setattr(op_worker, "try_claim_account", _yes)
+    monkeypatch.setattr(op_worker, "release_accounts", _none)
+    monkeypatch.setattr(op_worker._infra_mem, "is_account_quarantined", _quarantined)
+    pool = _Pool(None)
+    asyncio.run(op_worker._exec_contacts_push(pool, 1, 5, {"account_ids": [7, 8, 9]}))
+    rows = [(r[2], r[3], r[5]) for r in pool.journal()]
+    assert rows == [("Аня · #7", "ok", 7), ("+7888 · #8", "skip", 8),
+                    ("+7777 · #9", "error", 9)], rows

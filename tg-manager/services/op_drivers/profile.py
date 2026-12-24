@@ -22,7 +22,7 @@ def account_target(acc: dict) -> str:
 
 
 def account_outcome_row(op_id: int, step: int, acc: dict, ok: bool,
-                        message: str) -> tuple:
+                        message: str, skipped: bool = False) -> tuple:
     """(op_id, step, target, status, message, acc_id, outcome) по аккаунту. ЧИСТАЯ.
 
     Текст берётся из строки итога исполнителя: без эмодзи и разметки, код
@@ -36,6 +36,10 @@ def account_outcome_row(op_id: int, step: int, acc: dict, ok: bool,
     if ok:
         return (int(op_id), int(step), account_target(acc), "ok", text,
                 int(acc["id"]), _outcomes.OK)
+    if skipped:
+        # Аккаунт сознательно не тронут (карантин и т. п.) — не ошибка.
+        return (int(op_id), int(step), account_target(acc), "skip", text,
+                int(acc["id"]), _outcomes.NOT_DUE)
     low = text.lower()
     code = (_outcomes.FLOOD_WAIT if "flood" in low
             else _outcomes.classify_message(text))
@@ -44,13 +48,13 @@ def account_outcome_row(op_id: int, step: int, acc: dict, ok: bool,
 
 
 async def _journal_account_outcome(pool, op_id: int, step: int, acc: dict, *,
-                                   ok: bool, message: str) -> None:
+                                   ok: bool, message: str, skipped: bool = False) -> None:
     """Итог по аккаунту — строкой журнала операции, громко (повтор и счётчик)."""
     await _w._journal_write(
         pool,
         "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id, outcome) "
         "VALUES($1,$2,$3,$4,$5,$6,$7)",
-        *account_outcome_row(op_id, step, acc, ok, message),
+        *account_outcome_row(op_id, step, acc, ok, message, skipped),
         log_ctx=f"[op={op_id} acc={acc.get('id')}]", where="account_outcome")
 
 
