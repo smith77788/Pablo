@@ -1,0 +1,82 @@
+"""Сообщение владельца в теме уведомлений уходит клиенту от имени менеджера продаж."""
+import asyncio
+
+from services import sales_desk as sd
+
+
+def run(c):
+    return asyncio.new_event_loop().run_until_complete(c)
+
+
+class Pool:
+    def __init__(self, key=None, rows=(), conn=None):
+        self.key, self.rows, self.conn, self.sent = key, list(rows), conn, []
+
+    async def fetchval(self, q, *a):
+        return self.key
+
+    async def fetch(self, q, *a):
+        return self.rows
+
+    async def fetchrow(self, q, *a):
+        if "account_business_bot" in q:
+            return {"connection_id": self.conn} if self.conn else None
+        return None
+
+    async def execute(self, q, *a):
+        return "OK"
+
+
+class Bot:
+    def __init__(self):
+        self.calls = []
+
+    async def send_message(self, **kw):
+        self.calls.append(kw)
+
+
+def test_только_темы_торговли_и_магазинов():
+    assert run(sd.topic_targets(Pool(key=None), 1, 1, 5)) is None
+    assert run(sd.topic_targets(Pool(key="c:ops"), 1, 1, 5)) is None
+    rows = [{"bot_id": -12, "customer_chat_id": 77, "username": "eva", "first_name": None}]
+    assert run(sd.topic_targets(Pool(key="c:sales", rows=rows), 1, 1, 5)) == rows
+    assert run(sd.topic_targets(Pool(key="p:acc:shop", rows=[]), 1, 1, 5)) == []
+
+
+def test_ответ_клиенту_аккаунта_через_бизнес_бота(monkeypatch):
+    seen = []
+
+    async def staff(pool, b, u, text, who=None):
+        seen.append((b, u, text))
+
+    monkeypatch.setattr(sd, "on_staff_reply", staff)
+    bot = Bot()
+    assert run(sd.deliver_staff_text(Pool(conn="BC1"), None, bot, 1, -12, 77, "Адрес неверный")) is None
+    assert bot.calls == [{"chat_id": 77, "text": "Адрес неверный", "parse_mode": None,
+                          "business_connection_id": "BC1"}]
+    assert seen == [(-12, 77, "Адрес неверный")]
+
+
+def test_без_бизнес_бота_не_пишем_с_аккаунта():
+    bot = Bot()
+    assert run(sd.deliver_staff_text(Pool(conn=None), None, bot, 1, -12, 77, "x")) == sd.NO_ROUTE_TEXT
+    assert bot.calls == []
+
+
+def test_подпись_клиента():
+    assert sd.target_label({"bot_id": -3, "customer_chat_id": 5, "username": "eva"}) == "@eva · аккаунт"
+    assert sd.target_label({"bot_id": 9, "customer_chat_id": 5}) == "ID 5"
+
+
+def test_тема_сделки_знает_клиента():
+    assert sd.parse_deal_key("p:deal:-12:77") == (-12, 77)
+    assert sd.parse_deal_key("p:acc:shop") is None and sd.parse_deal_key("c:sales") is None
+    assert sd.deal_project(-12, 77, "@eva · аккаунт") == {"key": "deal:-12:77", "title": "@eva · аккаунт"}
+    got = run(sd.topic_targets(Pool(key="p:deal:-12:77"), 1, 1, 5))
+    assert [(t["bot_id"], t["customer_chat_id"]) for t in got] == [(-12, 77)]
+
+
+def test_название_темы_сделки():
+    from services import notify_topics as nt
+    name, _ = nt.topic_name("p:deal:-12:77", {"title": "@eva · аккаунт"})
+    assert name == "💬 @eva · аккаунт"

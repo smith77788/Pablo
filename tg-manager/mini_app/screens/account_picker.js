@@ -114,3 +114,9 @@ async function pickAccounts(opts) {
     _apLoad();
   });
 }
+
+// Сторис, метки и предупреждения — ES-модуль account_extras.js (S3).
+async function accExtras(fn, id) {
+  try { (await import('/miniapp/account_extras.js'))[fn](id); }
+  catch(e) { toast('⚠️ '+errRu(e, 'Раздел не загрузился')); }
+}

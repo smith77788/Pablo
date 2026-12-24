@@ -653,21 +653,41 @@ async def _after_turn(pool, bot, res: dict, *, owner_id: int, account_id: int,
         who = ("@" + uname) if uname else (_display_name(sender) or f"ID {customer}")
         head = f"{_account_label_html(acc, account_id)} | 👤 {html.escape(who)}"
         if res.get("handoff"):
-            from services.sales_desk import AUTO_RETURN_HOURS
+            from bot.callbacks import SalesDeskCb
+            from services import sales_desk, sales_orders
+            AUTO_RETURN_HOURS = sales_desk.AUTO_RETURN_HOURS
+            # Что клиент уже выбрал, и ответ прямо из бота, если аккаунт подключён
+            # бизнес-ботом (services/sales_desk.deliver_staff_text).
+            order_line = await sales_orders.open_order_summary(
+                pool, None, int(owner_id), account_key(account_id), int(customer))
+            route = await sales_desk.account_reply_route(pool, int(owner_id), int(account_id))
+            how = ("Напишите ответ здесь, в этой теме, или нажмите кнопку ниже: он уйдёт "
+                   "клиенту от имени аккаунта." if route else
+                   "Ответьте ему сами с этого аккаунта: бизнес-бот на нём не подключён.")
             msg = ("🙋 <b>Клиент просит живого человека</b>\n" + head +
                    f"\n<i>ID: {customer}</i>\n\n" + html.escape(text[:700]) +
-                   "\n\n<i>Ответьте ему сами с этого аккаунта. Менеджер молчит в этом "
-                   f"чате, пока вы ведёте разговор, и вернётся через {AUTO_RETURN_HOURS} ч "
-                   "тишины.</i>")
+                   ("\n\n" + html.escape(order_line) if order_line else "") +
+                   f"\n\n<i>{how} Менеджер молчит в этом чате, пока вы ведёте разговор, "
+                   f"и вернётся через {AUTO_RETURN_HOURS} ч тишины.</i>")
+            from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+            kb = (InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+                text="✍️ Ответить клиенту",
+                callback_data=SalesDeskCb(action="to", b=account_key(account_id),
+                                          u=int(customer)).pack())]]) if route else None)
             await db.notify_if_enabled(pool, bot, int(owner_id), "leads", msg,
+                                       reply_markup=kb,
                                        dedup_key=f"acc_sales_handoff:{account_id}:{customer}",
-                                       project={"account_id": int(account_id)})
+                                       project=sales_desk.deal_project(
+                                           account_key(account_id), int(customer),
+                                           f"{who} · аккаунт"))
         if res.get("order_confirmed") and res.get("order_id"):
             msg = ("🛒 <b>Новый заказ</b>\n" + head + f"\n<i>ID: {customer}</i>\n\n" +
                    html.escape((res.get("order_summary") or "")[:1500]))
             await db.notify_if_enabled(pool, bot, int(owner_id), "leads", msg,
                                        dedup_key=f"acc_sales_order:{int(res['order_id'])}",
-                                       project={"account_id": int(account_id)})
+                                       project=sales_desk.deal_project(
+                                           account_key(account_id), int(customer),
+                                           f"{who} · аккаунт"))
             from services import sales_desk
             await sales_desk.order_to_crm(pool, int(owner_id), int(res["order_id"]))
     except Exception:
@@ -773,6 +793,28 @@ async def on_business_message(pool, bot, message) -> bool:
         return True
 
 
+async def _forward_to_deal_topic(pool, bot, owner_id: int, account_id: int, customer: int,
+                                 sender, text: str) -> None:
+    """Сообщение клиента, пока диалог у человека, — в тему его сделки. Fail-soft."""
+    from database import db
+    from services import sales_desk
+    try:
+        uname = getattr(sender, "username", None)
+        who = ("@" + uname) if uname else (_display_name(sender) or f"ID {customer}")
+        msg = (f"💬 <b>Клиент пишет</b>\n👤 {html.escape(who)}\n\n" + html.escape(text[:700]) +
+               "\n\n<i>Напишите ответ в этой теме: он уйдёт клиенту от имени аккаунта.</i>")
+        # Ключ на каждое сообщение: без него второе сообщение клиента за минуту
+        # съела бы защита уведомлений от повторов.
+        await db.notify_if_enabled(pool, bot, int(owner_id), "leads", msg,
+                                   dedup_key=f"acc_sales_msg:{account_id}:{customer}:{time.time_ns()}",
+                                   project=sales_desk.deal_project(
+                                       account_key(account_id), int(customer),
+                                       f"{who} · аккаунт"))
+    except Exception:
+        log.warning("account_sales: сообщение клиента в тему не ушло acc=%s", account_id,
+                    exc_info=True)
+
+
 async def answer_business(pool, bot, owner_id: int, account_id: int, conn_id: str,
                           chat_id: int, sender, text: str) -> dict | None:
     """Ход менеджера и ответ через бизнес-бота от имени аккаунта."""
@@ -806,6 +848,11 @@ async def answer_business(pool, bot, owner_id: int, account_id: int, conn_id: st
                 pool, account_key(account_id), int(owner_id), customer, text,
                 username=(getattr(sender, "username", None) or ""),
                 name=_display_name(sender), persona=persona)
+            if res and res.get("silent") and res.get("forward_to_staff"):
+                # Диалог у человека: сообщение клиента — в тему его сделки, ответ
+                # оттуда уйдёт клиенту от имени аккаунта (services/sales_desk).
+                await _forward_to_deal_topic(pool, bot, owner_id, account_id, customer,
+                                             sender, text)
             if not res or res.get("silent"):
                 return res
             reply = res.get("reply") or ""
