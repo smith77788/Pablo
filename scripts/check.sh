@@ -120,6 +120,11 @@ else
   echo "SKIP  Mini App JavaScript syntax: node not installed"
 fi
 
+# Verify the selector against real Pytest projects when its entry point changes.
+if printf '%s\n' "$changed" | grep -Eq '^scripts/(check\.sh|(test_)?check_pytest_selection\.py)$'; then
+  step "exact pytest selection contract" "$PY" "$root/scripts/test_check_pytest_selection.py"
+fi
+
 # ---- ratchets + tests for what changed
 mapfile -t all < <(selected_tests)
 label="ratchets + changed code"
@@ -129,6 +134,6 @@ if [ -n "${CHECK_PART:-}" ]; then
   mapfile -t all < <(printf '%s' "$picked")
   label="$label, part $CHECK_PART of $total files"
 fi
-step "tests: $label (${#all[@]} files)" "$PY" -m pytest -q -p no:cacheprovider "${all[@]}"
+step "tests: $label (${#all[@]} files)" "$PY" "$root/scripts/check_pytest_selection.py" "${all[@]}"
 
 finish

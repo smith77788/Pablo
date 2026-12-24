@@ -5274,6 +5274,15 @@ async def check_account_status_full(
             "profile": profile,
         }
 
+    except OSError as exc:
+        # Local transport diagnostics can quote an RPC error without receiving one.
+        log.warning("check_account_status_full: transport unavailable (%s)", type(exc).__name__)
+        return {
+            "status": "unknown",
+            "restriction_checked": False,
+            "reason": "Связь с Telegram не подтверждена, состояние ограничений неизвестно.",
+            "display_name": "",
+        }
     except Exception as e:
         from telethon.errors import (
             AuthKeyUnregisteredError,
