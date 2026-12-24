@@ -367,3 +367,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/flow_runs/{rid}", run_detail)
     app.router.add_post("/api/miniapp/flow_runs/{rid}/cancel", run_cancel)
     app.router.add_post("/webhook/flow/{token}", inbound)
+
+    # Проекты пространств — вторая половина «Конструктора» (screens/spaces.js).
+    from services import mini_app_spaces
+    mini_app_spaces.setup_routes(app, pool)
