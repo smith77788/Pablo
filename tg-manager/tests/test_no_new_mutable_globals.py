@@ -356,7 +356,6 @@ PROCESS_LOCAL: dict[str, str] = {
     "services/broadcaster.py:_running": "asyncio.Task запущенных рассылок",
     "services/deploy_notifier.py:_REPO_ROOT": "путь на диске этого контейнера",
     "services/error_monitor.py:_default_monitor": "синглтон процесса",
-    "services/error_recovery.py:_default_manager": "синглтон процесса",
     "services/error_reporting.py:_default_reporter": "синглтон процесса",
     "services/managed_bot_webhooks.py:_locks": (
         "asyncio.Lock на бота: обновления одного бота разбираются по одному в "

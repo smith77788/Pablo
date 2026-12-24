@@ -228,16 +228,17 @@ def setup_routes(app: web.Application, pool) -> None:
                 )
             except Exception:
                 events = []
-            _meta = eco["meta"] if "meta" in eco.keys() else None
-            if isinstance(_meta, str):
-                try:
-                    _meta = _json.loads(_meta)
-                except ValueError:
-                    _meta = None
+            # Авто-управление — opt-in флаг в meta.auto_manage, который читает
+            # фоновый цикл `ecosystem_brain.run_auto_management` (раз в 6 часов
+            # добавляет новые каналы владельца и убирает мёртвые). Отдельным
+            # полем, а не внутри `meta`: asyncpg отдаёт jsonb СТРОКОЙ, и экран
+            # читал бы его как текст.
+            from services import ecosystem_brain as _eb
+
+            auto_manage = await _eb.is_auto_manage_enabled(pool, eco_id, uid)
             return _json_resp({
                 "eco": dict(eco),
-                # Авто-управление (в боте «🤖 Автоуправление»): флаг в meta.
-                "auto_manage": isinstance(_meta, dict) and _meta.get("auto_manage") is True,
+                "auto_manage": bool(auto_manage),
                 "members": members,
                 "members_total": int(members_total or len(members)),
                 "events": [dict(ev) for ev in events],
@@ -246,6 +247,44 @@ def setup_routes(app: web.Application, pool) -> None:
         except Exception as exc:
             log.exception("ecosystem_detail uid=%d eco=%d", uid, eco_id)
             return _owner_reason.response(exc)
+
+    async def ecosystem_auto_manage(request: web.Request) -> web.Response:
+        """Включить/выключить авто-управление экосистемой — только из бота было.
+
+        Флаг читает фоновый цикл `ecosystem_brain.run_auto_management`: раз в
+        шесть часов он добавляет в экосистему недавно заведённые каналы
+        владельца и убирает те, что перестали публиковать. Переключатель жил
+        ТОЛЬКО кнопкой в боте, то есть владелец, ведущий экосистемы из
+        приложения, не мог ни включить это, ни узнать, включено ли.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        eco_id = validate_integer(request.match_info.get("eco_id"), min_val=1)
+        if eco_id is None:
+            return _err("Неверный идентификатор экосистемы", 400)
+        try:
+            data = await request.json()
+        except Exception:
+            return _err("Неверный запрос", 400)
+        # Булево читается СТРОГО: отсутствующее поле — это не «выключить».
+        # `bool(data.get("enabled"))` молча гасил авто-управление на запросе,
+        # в котором поля не было вовсе.
+        enabled = data.get("enabled") if isinstance(data, dict) else None
+        if not isinstance(enabled, bool):
+            return _err("Укажите, включить или выключить", 400)
+        from services import ecosystem_brain as _eb
+
+        # Скоуп держит сам UPDATE движка (WHERE id=$1 AND owner_id=$2);
+        # «не нашлось» = чужая или удалённая экосистема.
+        try:
+            ok = await _eb.set_auto_manage(pool, eco_id, uid, enabled)
+        except Exception:
+            log.exception("ecosystem_auto_manage uid=%d eco=%s", uid, eco_id)
+            return _err("Не удалось переключить авто-управление", 500)
+        if not ok:
+            return _err("Экосистема не найдена", 404)
+        return _json_resp({"ok": True, "auto_manage": enabled})
 
     # Подписи видов дрейфа — НА СЕРВЕРЕ: в боте такой же список лежит в
     # обработчике, и экран мини-аппа, собери он подписи у себя, разошёлся бы с
@@ -377,35 +416,6 @@ def setup_routes(app: web.Application, pool) -> None:
 
     _MEMBER_TYPE_RU = {"account": "аккаунт", "proxy": "прокси", "channel": "канал",
                        "group": "группа", "bot": "бот"}
-
-    async def ecosystem_auto_manage(request: web.Request) -> web.Response:
-        """Включить или выключить авто-управление экосистемой (как в боте).
-
-        Раз в 6 часов фоновый цикл добавляет в экосистему новые каналы
-        владельца и убирает каналы, которые давно не постят. body: {enabled}.
-        """
-        uid = _get_uid(request)
-        if not uid:
-            return _err("Unauthorized", 401)
-        eco_id = validate_integer(request.match_info.get("eco_id"))
-        if not eco_id:
-            return _err("Экосистема не найдена", 404)
-        try:
-            body = await request.json()
-        except Exception:
-            return _err("Неверный запрос", 400)
-        enabled = body.get("enabled") if isinstance(body, dict) else None
-        if not isinstance(enabled, bool):
-            return _err("Укажите, включить или выключить", 400)
-        from services import ecosystem_brain as _eb
-        try:
-            ok = await _eb.set_auto_manage(pool, int(eco_id), uid, enabled)
-        except Exception:
-            log.exception("ecosystem_auto_manage uid=%d eco=%s", uid, eco_id)
-            return _err("Не удалось переключить авто-управление", 500)
-        if not ok:
-            return _err("Экосистема не найдена", 404)
-        return _json_resp({"ok": True, "auto_manage": enabled})
 
     async def ecosystem_resync(request: web.Request) -> web.Response:
         """Пересчитать метрики экосистемы и сверить её состав с реальностью.

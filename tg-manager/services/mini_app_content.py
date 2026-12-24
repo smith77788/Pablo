@@ -24,11 +24,12 @@ def setup_routes(app: web.Application, pool) -> None:
     from services import operation_bus as _obus
     from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _dna_to_dict, _err, _get_uid, _json_resp, _list_limit,
+        _INTERNAL_ERROR, _dna_to_dict, _err, _get_uid, _json_resp, _list_limit,
         _list_offset, _page_meta, _safe_count, _safe_fetch, _safe_fetchrow,
         _spintax_pack, int_field, log,
     )
     from services.security import validate_integer, validate_string
+    from services.mini_app_find import like_or_all
 
     # Отбор получателей самопиара. Условие слово в слово повторяет
     # op_worker._exec_self_promo_blast: число в подтверждении обязано совпадать
@@ -401,6 +402,36 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("narrative_campaign_pause uid=%d cid=%d", uid, cid)
             return _owner_reason.response(exc)
 
+    async def narrative_campaign_cancel(request: web.Request) -> web.Response:
+        """Отменить кампанию и снять с очереди все неотправленные посты.
+
+        Отмена была ТОЛЬКО в боте (`bot/handlers/narrative_hub.py`). В
+        приложении кампанию можно было создать, приостановить и возобновить —
+        но не завершить: единственным способом остановить её навсегда
+        оставалась вечная пауза. Владелец работает в мини-аппе, значит
+        умение, доступное лишь в боте, для него почти не существует.
+
+        Действие НЕОБРАТИМО (статус 'cancelled' обратно не поднимается), и
+        подтверждение берёт экран: ручка — последняя дверь, а не первая.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            cid = int(request.match_info["campaign_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор кампании", 400)
+        try:
+            from services import narrative_engine
+            ok = await narrative_engine.cancel_campaign(pool, cid, uid)
+            if not ok:
+                return _err("Кампанию нельзя отменить (не найдена или уже "
+                            "завершена)", 404)
+            return _json_resp({"ok": True, "status": "cancelled"})
+        except Exception:
+            log.exception("narrative_campaign_cancel uid=%d cid=%d", uid, cid)
+            return _err(_INTERNAL_ERROR, 500)
+
     async def narrative_campaign_resume(request: web.Request) -> web.Response:
         """Возобновить приостановленную нарратив-кампанию."""
         uid = _get_uid(request)
@@ -570,7 +601,10 @@ def setup_routes(app: web.Application, pool) -> None:
         content = str(data.get("content", "")).strip()
         cta_text = str(data.get("cta_text", "")).strip() or None
         cta_url = str(data.get("cta_url", "")).strip() or None
-        add_referral = bool(data.get("add_referral", False))
+        # Умолчание TRUE — как в схеме (`DEFAULT TRUE`) и как пишет бот.
+        # Прежний `False` означал, что шаблон из мини-аппа записывался с
+        # выключенным флагом, которого экран даже не спрашивал.
+        add_referral = bool(data.get("add_referral", True))
         if not title or not content:
             return _err("Укажите заголовок и текст", 400)
         if style not in ("direct", "native"):
@@ -731,12 +765,12 @@ def setup_routes(app: web.Application, pool) -> None:
                 FROM managed_bots mb
                 LEFT JOIN memory_settings ms ON ms.bot_id = mb.bot_id
                 WHERE mb.added_by = $1 AND mb.deleted_at IS NULL
-                  AND ($4 = '' OR mb.first_name ILIKE '%' || $4 || '%'
-                               OR mb.username ILIKE '%' || $4 || '%')
+                  AND ($4 = '' OR mb.first_name ILIKE $4 ESCAPE '\\'
+                               OR mb.username ILIKE $4 ESCAPE '\\')
                 ORDER BY fact_count DESC, conv_users DESC, mb.bot_id
                 LIMIT $2 OFFSET $3
                 """,
-                uid, limit, offset, q,
+                uid, limit, offset, like_or_all(q),
             )
             out = []
             for r in rows:
@@ -749,8 +783,8 @@ def setup_routes(app: web.Application, pool) -> None:
                 pool,
                 "SELECT COUNT(*) FROM managed_bots "
                 "WHERE added_by=$1 AND deleted_at IS NULL "
-                "AND ($2 = '' OR first_name ILIKE '%' || $2 || '%' "
-                "             OR username ILIKE '%' || $2 || '%')", uid, q)
+                "AND ($2 = '' OR first_name ILIKE $2 ESCAPE '\\' "
+                "             OR username ILIKE $2 ESCAPE '\\')", uid, like_or_all(q))
             total = max(int(total or 0), offset + len(out))
             # Раньше ручка отдавала голый МАССИВ и обрезала его на 300 без
             # слова об остальных: у владельца с большим парком ботов память
@@ -1115,6 +1149,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/narrative/{campaign_id}", narrative_campaign_detail)
     app.router.add_post("/api/miniapp/narrative/{campaign_id}/pause", narrative_campaign_pause)
     app.router.add_post("/api/miniapp/narrative/{campaign_id}/resume", narrative_campaign_resume)
+    app.router.add_post("/api/miniapp/narrative/{campaign_id}/cancel", narrative_campaign_cancel)
     app.router.add_post("/api/miniapp/spintax/generate", spintax_generate)
     app.router.add_post("/api/miniapp/spintax/expand", spintax_expand)
     app.router.add_get("/api/miniapp/self_promo", self_promo_list)

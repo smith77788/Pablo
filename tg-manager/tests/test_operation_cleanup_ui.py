@@ -106,6 +106,28 @@ const esc = String, escJs = String;
 const listOf = (payload, key) => payload[key];
 const totalOf = (payload, rows) => payload.total ?? rows.length;
 const moreBtn = () => '';
+// Название канала собирает общая дверь `chanName` (одно правило на весь
+// мини-апп вместо семи копий «заголовок, иначе @ник, иначе «Канал #id»»).
+// Без неё стенд падал в `catch` функции и проверял текст ошибки вместо
+// разметки — молчаливо, потому что в стенде не было и errHtml (14.12.2026).
+const oneOf = (...vals) => {
+  for (const v of vals) {
+    if (v === null || v === undefined) continue;
+    if (typeof v === 'number' && !Number.isFinite(v)) continue;
+    const t = String(v).trim();
+    if (!t || t === 'undefined' || t === 'null' || t === 'NaN') continue;
+    return t;
+  }
+  return '';
+};
+const atName = u => { const v = oneOf(u); return v ? '@' + v : ''; };
+const chanName = (c, id) => oneOf(c && c.title, atName(c && c.username),
+  'Канал #' + (id != null ? id : (c && c.channel_id) || ''));
+// Ошибка в стенде обязана быть СЛЫШНОЙ: иначе проверка свелась бы к тому,
+// что функция что-то написала в ящик.
+const errHtml = () => { throw new Error('стенд ушёл в ветку ошибки'); };
+const errRu = e => String((e && e.message) || e);
+const retryCall = () => '';
 const api = path => new Promise(resolve => pending.push({path, resolve}));
 (async () => {
   const first = openRemovedChannels();

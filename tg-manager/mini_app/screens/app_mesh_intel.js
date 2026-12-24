@@ -668,8 +668,13 @@ async function openRehab(keep) {
     txt('rehabBanner', paused ? `<div style="margin:0 16px 10px;background:var(--bg2);border-left:3px solid var(--orange,#f59e0b);border-radius:8px;padding:10px 12px;font-size:var(--fs-md);line-height:1.4">
         ⏸ <b>Восстановление на паузе.</b> Автоматика ничего не делает с аккаунтами, пока вы не продолжите.
         <button class="btn btn-g" style="width:100%;margin-top:8px" onclick="rehabBulk('resume')">▶ Продолжить восстановление</button></div>` : '');
-    const stuckBtn = (d.stuck||0) > (d.frozen||0)
-      ? `<button class="btn btn-o" style="flex:1" onclick="rehabBulk('restart_stuck')">🔁 Ещё попытка всем застрявшим</button>` : '';
+    // Кнопка живёт по ЧЕСТНОМУ числу с сервера, а не по разнице двух плиток:
+    // заморозку отсекают два признака, и «застрявшие минус замороженные»
+    // показывало кнопку там, где перезапускать было некого.
+    RHB_RESTARTABLE = d.restartable != null ? Number(d.restartable)
+      : Math.max(0, (d.stuck||0) - (d.frozen||0));
+    const stuckBtn = RHB_RESTARTABLE > 0
+      ? `<button class="btn btn-o" style="flex:1" onclick="rehabBulk('restart_stuck')">🔁 Ещё попытка застрявшим (${num(RHB_RESTARTABLE)})</button>` : '';
     const pauseBtn = (!paused && (d.in_progress||0)) ? `<button class="btn btn-o" style="flex:1" onclick="rehabBulk('pause')">⏸ Пауза</button>` : '';
     txt('rehabBulk', (stuckBtn||pauseBtn) ? `<div style="display:flex;gap:8px;padding:0 16px 10px">${stuckBtn}${pauseBtn}</div>` : '');
     txt('m-rehab-val', (d.in_progress||0) ? `${d.in_progress} в работе${(d.stuck||0)?' · '+d.stuck+' ⚠️':''}` : ((d.stuck||0)?`${d.stuck} ждут разбора`:'нет ограниченных'));
@@ -771,7 +776,11 @@ async function rehabAct(accId, action) {
 }
 
 async function rehabBulk(action) {
-  if (action==='restart_stuck' && !await askConfirm('Дать ещё одну попытку всем, кого автоматика отдала на разбор?\nЗамороженные аккаунты не затрагиваются — их обжалуете вы. Аккаунты стартуют вразнобой в течение часа.')) return;
+  if (action==='restart_stuck' && !await askConfirm(
+      (RHB_RESTARTABLE
+        ? `Дать ещё одну попытку ${num(RHB_RESTARTABLE)} ${plural(RHB_RESTARTABLE,'аккаунту','аккаунтам','аккаунтам')}, которых автоматика отдала на разбор?`
+        : 'Дать ещё одну попытку всем, кого автоматика отдала на разбор?')
+      + '\nЗамороженные аккаунты не затрагиваются — их обжалуете вы. Аккаунты стартуют вразнобой в течение часа.')) return;
   if (action==='pause' && !await askConfirm('Поставить всё восстановление на паузу?\nАккаунты останутся в списке, но автоматика ничего с ними не будет делать.')) return;
   try {
     const r = await api(`/api/miniapp/rehab_bulk/${action}`, {method:'POST'});
@@ -1297,6 +1306,9 @@ function openAdIntelModal(prefill) {
   document.getElementById('adIntelErr').textContent='';
   document.getElementById('adIntelBtn').disabled=false;
   document.getElementById('adIntelBtn').textContent='🚀 Запустить сканирование';
+  // «Разведать все (N)» подставляет найденное пачкой, и она бывает больше
+  // предела: пересчитываем сразу, не дожидаясь правки поля руками.
+  adIntelCountCh();
   document.getElementById('adIntelMbg').classList.add('show');
 }
 
@@ -1308,6 +1320,12 @@ async function submitAdIntelChannel() {
   const raw = document.getElementById('adIntelCh').value.trim();
   const errEl = document.getElementById('adIntelErr');
   if (!raw) { errEl.textContent='Укажите хотя бы один канал'; return; }
+  const list = _adIntelList(raw);
+  if (list.length > AD_INTEL_BATCH) {
+    errEl.textContent = 'За раз — не больше ' + num(AD_INTEL_BATCH)
+      + ' каналов. Сейчас их ' + num(list.length) + '.';
+    return;
+  }
   const btn = document.getElementById('adIntelBtn');
   btn.disabled=true; btn.textContent='Отправляю…';
   try {
@@ -1546,5 +1564,32 @@ async function submitApiKeyCreate() {
 function copyApiKey() {
   if (_lastApiKey) {
     copyToClipboard(_lastApiKey);
+  }
+}
+
+// Разбор — тот же, что на сервере (`_ad_intel_inputs`): по пробелам, запятым
+// и точкам с запятой, без повторов без учёта регистра. Считать иначе значит
+// обещать не то число, которое проверит сервер.
+function _adIntelList(raw) {
+  const seen = new Set(), out = [];
+  String(raw || '').split(/[\s,;]+/).forEach(x => {
+    const v = x.trim();
+    if (v && !seen.has(v.toLowerCase())) { seen.add(v.toLowerCase()); out.push(v); }
+  });
+  return out;
+}
+
+function adIntelCountCh() {
+  const list = _adIntelList((document.getElementById('adIntelCh')||{}).value);
+  const over = Math.max(0, list.length - AD_INTEL_BATCH);
+  const btn = document.getElementById('adIntelBtn');
+  txt('adIntelCount', !list.length ? ''
+    : over ? 'Каналов в списке: ' + num(list.length) + ' · за раз принимается '
+             + num(AD_INTEL_BATCH) + ', уберите ' + num(over)
+    : 'Каналов в списке: ' + num(list.length));
+  if (btn) {
+    btn.disabled = !!over;
+    btn.textContent = over ? 'Уберите ' + num(over) + ' ' + plural(over, 'канал', 'канала', 'каналов')
+                           : '🚀 Запустить сканирование';
   }
 }

@@ -608,6 +608,16 @@ def test_the_screen_and_the_tab_pass_measure_the_same_things():
     tabs = _pass_body("for (const t of ['home', 'accounts', 'bots', 'broadcasts', 'more']) {")
     # Знаменатель: если в проходе по экранам мерок не видно, значит сломан
     # разбор, а не код, — и «у вкладок всё есть» ничего не означает.
+    # 14.12.2026: COVERED и SCROLL_END больше не зовутся из проходов напрямую —
+    # оба живут в общей двери `measureCovered`, которая крутит до оседания
+    # макета и требует, чтобы находка пережила второй замер. Дверь — это та же
+    # мерка, и равенство наборов она не ослабляет, а усиливает: разъехаться
+    # двум проходам теперь нечем.
+    def _calls(body: str, name: str) -> bool:
+        if f"{name}.toString()" in body:
+            return True
+        return name in ("COVERED", "SCROLL_END") and "measureCovered(page)" in body
+
     have = [n for n in _MEASURES if _calls(opener, n)]
     assert len(have) == len(_MEASURES), (
         f"в проходе по экранам видно только {have} из {list(_MEASURES)} — "
@@ -1674,16 +1684,23 @@ def test_the_sweep_scrolls_to_the_end_twice():
     в приложении завели: мерка мерила промежуточное состояние.
     """
     src = _src()
-    assert "async function scrollToEnd()" in src, (
+    # Двух проходов с паузой тоже мало: макет оседает не за один такт. Поэтому
+    # дверь теперь ОДНА — `scrollSettled` крутит, пока высота содержимого
+    # растёт, и останавливается на осевшем макете (14.12.2026: дверей было две,
+    # и правка одной не трогала вторую).
+    assert "async function scrollSettled(page)" in src, (
         "прокрутка в упор снова одним проходом — находки будут про "
         "промежуточное состояние страницы")
-    i = src.index("async function scrollToEnd()")
+    i = src.index("async function scrollSettled(page)")
     body = src[i:src.index("\n}", i)]
-    assert body.count("SCROLL_END.toString()") == 2 and "waitForTimeout" in body, (
-        "в упор надо въехать дважды с паузой: между проходами страница "
-        "успевает дорисовать то, что появляется на конце")
-    assert src.count("SCROLL_END.toString()") == 2, (
+    assert "waitForTimeout" in body and "if (h === prev) break;" in body, (
+        "в упор надо въезжать, пока страница дорисовывает то, что появляется "
+        "на конце, а не фиксированное число раз")
+    assert src.count("SCROLL_END.toString()") == 1, (
         "кто-то снова зовёт SCROLL_END напрямую в обход помощника")
+    assert "return scrollSettled(page);" in src, (
+        "второй въезд в упор зажил своей жизнью — правка одного не тронет "
+        "второго")
 
 
 def test_the_app_is_opened_over_http_so_its_modules_load():

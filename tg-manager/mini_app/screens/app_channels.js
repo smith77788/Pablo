@@ -667,6 +667,7 @@ function openBcastPick() {
   { const _tb=document.getElementById('bcastTextB'); if(_tb) _tb.value=''; }
   if (typeof updateBcastAb === 'function') updateBcastAb();
   { const _sg=document.getElementById('bcastSegment'); if(_sg) _sg.value='all'; }
+  loadBcastTagOptions();   // теги выбранного бота — как аудитории рассылки
   { const _sc=document.getElementById('bcastSchedule'); if(_sc) _sc.value='0'; }
   document.getElementById('bcastLen').textContent='0';
   document.getElementById('bcastErr').style.display='none';
@@ -820,7 +821,12 @@ async function sendBcast() {
   const silent = !!document.getElementById('bcastSilent')?.checked;
   const textB = (document.getElementById('bcastTextB')?.value || '').trim();
   const segment = document.getElementById('bcastSegment')?.value || 'all';
-  const segLabel = {all:'Всем', active_7d:'Активным 7д', active_30d:'Активным 30д'}[segment] || 'Всем';
+  // Подпись берётся из выбранного пункта, а не из своего словаря: словарь не
+  // знал ни «Спящих», ни тегов, и предпросмотр массовой отправки писал «Всем»
+  // над срезом — согласие давалось не на то.
+  const segEl = document.getElementById('bcastSegment');
+  const segLabel = (segEl && segEl.selectedOptions[0]
+    ? segEl.selectedOptions[0].textContent : 'Всем подписчикам').trim();
   const schedMin = parseInt(document.getElementById('bcastSchedule')?.value||'0')||0;
   const schedLabel = document.getElementById('bcastSchedule')?.selectedOptions[0]?.textContent || 'Сейчас';
   // Предпросмотр перед отправкой — защита от случайной рассылки

@@ -3914,8 +3914,21 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             "twofa_saved": bool(r["twofa_saved"]),
             "persona": r["persona_name"] or "",
         } for r in rows]
+        # «Доступно» считалось как len(accounts), а список обрезан пятью
+        # сотнями: у владельца с большим флотом число было МЕНЬШЕ правды и
+        # подавалось как факт. Считаем теми же условиями, что и страницу.
+        total = await _safe_count(
+            pool,
+            "SELECT COUNT(*) FROM tg_accounts a "
+            "WHERE a.owner_id=$1 AND a.is_active=TRUE AND a.session_str IS NOT NULL "
+            "AND (a.cooldown_until IS NULL OR a.cooldown_until < NOW())",
+            uid,
+        )
+        total = max(int(total or 0), len(accounts))
         return _json_resp({
-            "available_accounts": len(accounts),
+            "available_accounts": total,
+            "shown_accounts": len(accounts),
+            "has_more": total > len(accounts),
             "accounts": accounts,
             "twofa_saved": sum(1 for a in accounts if a["twofa_saved"]),
         })
@@ -4370,7 +4383,11 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _err("Аккаунт не ответил за 40с — проверьте прокси/сессию", 400)
         except Exception as exc:
             log.exception("global_search uid=%d q=%r", uid, query)
-            return _err(f"Ошибка: {str(exc)[:140]}", 400)
+            # Поиск исполняет живой аккаунт, поэтому сюда прилетает сырой текст
+            # telethon («The key is not registered in the system»). Владелец
+            # английского не читает, а разбор этих форм в продукте уже есть.
+            from services.mini_app_accounts import _console_error_ru
+            return _err(_console_error_ru(exc), 400)
 
     async def find_contact(request: web.Request) -> web.Response:
         """Поиск потерянного контакта по имени профиля + началу @username.
@@ -7579,17 +7596,22 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _err("Unauthorized", 401)
         try:
             rows = await pool.fetch(
-                """SELECT entity_id, entity_type, entity_name, username,
-                          reg_date, method, checked_at, participants_count,
-                          verified, scam, fake, premium,
-                          confidence_lo, confidence_hi, confidence_score, dc_id
-                   FROM reg_check_cache WHERE checked_by=$1
-                   ORDER BY checked_at DESC, entity_id DESC, entity_type
+                """SELECT v.entity_id, v.entity_type, c.entity_name, c.username,
+                          c.reg_date, c.method, v.checked_at, c.participants_count,
+                          c.verified, c.scam, c.fake, c.premium,
+                          c.confidence_lo, c.confidence_hi, c.confidence_score,
+                          c.dc_id
+                   FROM reg_check_views v
+                   JOIN reg_check_cache c
+                     ON c.entity_id = v.entity_id
+                    AND c.entity_type = v.entity_type
+                   WHERE v.owner_id=$1
+                   ORDER BY v.checked_at DESC, v.entity_id DESC, v.entity_type
                    LIMIT $2 OFFSET $3""",
                 uid, _list_limit(request, 30, 1000), _list_offset(request),
             )
             total = await _safe_count(pool,
-                "SELECT COUNT(*) FROM reg_check_cache WHERE checked_by=$1", uid)
+                "SELECT COUNT(*) FROM reg_check_views WHERE owner_id=$1", uid)
             checks = []
             for r in rows:
                 d = dict(r)
@@ -7617,6 +7639,158 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         except Exception as exc:
             log.exception("reg_check_history uid=%d", uid)
             return _owner_reason.response(exc)
+
+    # ── Наблюдение за объектами ───────────────────────────────────────────
+    #
+    # Слежение за объектом (смена юзернейма или имени у конкурента, канала,
+    # бота) было построено целиком: таблицы `entity_follows` и
+    # `entity_follow_events`, фоновый сторож `services/follow_checker.py`,
+    # кнопка и список в боте. В мини-аппе этого не было вовсе — ни списка, ни
+    # способа поставить объект под наблюдение, ни истории замеченных
+    # изменений. Больше того, само изменение существовало ровно один раз:
+    # сторож отправлял уведомление в бот, помечал событие `notified=TRUE`, и
+    # дальше увидеть его было нельзя нигде.
+    _FOLLOW_TYPES = ("user", "bot", "channel", "group", "supergroup")
+
+    _FOLLOW_CHANGE_RU = {
+        "username_changed": "Сменил юзернейм",
+        "name_changed": "Сменил имя",
+        "both_changed": "Сменил имя и юзернейм",
+    }
+
+    async def follows_list(request: web.Request) -> web.Response:
+        """Объекты под наблюдением — страницами и с честным итогом."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from database import db as _db
+
+        lim = _list_limit(request, 50, 200)
+        off = _list_offset(request)
+        rows = await _db.get_follows(pool, uid, lim, off)
+        total = await _db.count_follows(pool, uid)
+        items = []
+        for r in rows:
+            items.append({
+                "id": int(r["id"]),
+                "entity_id": int(r["entity_id"]),
+                "entity_type": r["entity_type"],
+                "type_label": _REG_TYPE_RU.get(r["entity_type"], "Объект"),
+                "label": r["label"],
+                "username": r["username"],
+                "display_name": r["display_name"],
+                "created_at": (r["created_at"].isoformat()
+                               if r["created_at"] else None),
+                "last_checked_at": (r["last_checked_at"].isoformat()
+                                    if r["last_checked_at"] else None),
+            })
+        return _json_resp({
+            "follows": items,
+            "total": int(total),
+            **_page_meta(off, lim, len(items), int(total)),
+        })
+
+    async def follows_changes(request: web.Request) -> web.Response:
+        """Что изменилось у объектов под наблюдением — весь журнал, не только
+        непрочитанное: уведомление приходит один раз, а решение по нему
+        владелец принимает позже."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from database import db as _db
+
+        lim = _list_limit(request, 50, 200)
+        off = _list_offset(request)
+        rows = await _db.get_follow_changes(pool, uid, lim, off)
+        total = await _db.count_follow_changes(pool, uid)
+        items = []
+        for r in rows:
+            items.append({
+                "id": int(r["id"]),
+                "entity_id": int(r["entity_id"]),
+                "entity_type": r["entity_type"],
+                "type_label": _REG_TYPE_RU.get(r["entity_type"], "Объект"),
+                "label": r["label"],
+                "change": r["change_type"],
+                # Подпись изменения — по-русски и НА СЕРВЕРЕ: те же события
+                # печатает бот, и собери их экран сам, на новом типе два
+                # интерфейса продукта сказали бы разное.
+                "change_label": _FOLLOW_CHANGE_RU.get(
+                    r["change_type"], "Изменился"),
+                "old_username": r["old_username"],
+                "new_username": r["new_username"],
+                "old_name": r["old_name"],
+                "new_name": r["new_name"],
+                "detected_at": (r["detected_at"].isoformat()
+                                if r["detected_at"] else None),
+            })
+        return _json_resp({
+            "changes": items,
+            "total": int(total),
+            **_page_meta(off, lim, len(items), int(total)),
+        })
+
+    async def follows_add(request: web.Request) -> web.Response:
+        """Поставить объект под наблюдение.
+
+        Объект берётся из того, что владелец уже проверял: его собственный
+        журнал проверок (`reg_check_views`; раньше читалась перезаписываемая
+        колонка общего кэша). Принимать произвольный id нельзя — он ничего не
+        значит без разбора ссылки, который живёт в движке проверки, и кнопка
+        обещала бы наблюдение за объектом, которого продукт не видел.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            body = await request.json()
+        except Exception:
+            return _err("Не удалось разобрать запрос", 400)
+        try:
+            entity_id = int(body.get("entity_id"))
+        except (TypeError, ValueError):
+            return _err("Неверный идентификатор объекта", 400)
+        # Свой журнал проверок, а НЕ `checked_by` общего кэша: ту колонку
+        # перезаписывает последний проверявший, и кнопка отвечала «Сначала
+        # проверьте этот объект» ровно тому, кто его проверял.
+        known = await _safe_fetchrow(pool,
+            "SELECT entity_type FROM reg_check_views"
+            " WHERE owner_id=$1 AND entity_id=$2"
+            " ORDER BY checked_at DESC LIMIT 1", uid, entity_id)
+        if not known:
+            return _err("Сначала проверьте этот объект — наблюдать можно за "
+                        "тем, что продукт уже видел", 404)
+        entity_type = str(known["entity_type"] or "user")
+        if entity_type not in _FOLLOW_TYPES:
+            return _err("За объектом такого типа наблюдение не ведётся", 400)
+        label = validate_string(body.get("label"), max_len=64, required=False)
+        from database import db as _db
+
+        added = await _db.follow_entity(pool, uid, entity_id, entity_type,
+                                        label)
+        total = await _db.count_follows(pool, uid)
+        # `added=False` значит «уже под наблюдением», а не отказ: кнопка
+        # идемпотентна, и повторное нажатие не должно выглядеть ошибкой.
+        return _json_resp({"ok": True, "added": bool(added),
+                           "following": True, "total": int(total)})
+
+    async def follows_remove(request: web.Request) -> web.Response:
+        """Снять объект с наблюдения."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            entity_id = int(request.match_info["entity_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор объекта", 400)
+        from database import db as _db
+
+        removed = await _db.unfollow_entity(pool, uid, entity_id)
+        if not removed:
+            return _err("Этот объект под наблюдением не стоял", 404)
+        total = await _db.count_follows(pool, uid)
+        return _json_resp({"ok": True, "following": False,
+                           "total": int(total)})
 
     async def reg_check_submit(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -10764,13 +10938,91 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         # починок за сутки» выглядели одинаково.
         rec_total = await _safe_count(
             pool, "SELECT COUNT(*) FROM recovery_events WHERE owner_id=$1", uid)
+        # Оценка здоровья 0–100 и её тренд. Это число считает
+        # `recovery_engine.take_health_snapshot`, бот печатает его первой
+        # строкой «Здоровья инфраструктуры» — а на экране его не было вовсе:
+        # владелец видел список находок, но не видел, стало лучше или хуже.
+        # Считаем только на первой странице: «показать ещё» листает журнал
+        # починок, и пересчитывать из-за него снимок незачем.
+        health: dict = {}
+        if not rec_offset:
+            try:
+                from services import recovery_engine as _rec
+
+                cur = await _rec.get_current_health(pool, uid)
+                score = cur.get("health_score")
+                trend = await _safe_fetch(
+                    pool,
+                    "SELECT health_score, snapshot_at FROM system_health_snapshots "
+                    "WHERE owner_id=$1 ORDER BY snapshot_at DESC LIMIT 24", uid)
+                points = [
+                    {"score": int(r["health_score"] or 0), "at": r["snapshot_at"]}
+                    for r in reversed(trend or []) if r["health_score"] is not None
+                ]
+                scores = [p["score"] for p in points]
+                health = {
+                    "score": int(score) if score is not None else None,
+                    "trend": points,
+                    "min": min(scores) if scores else None,
+                    "max": max(scores) if scores else None,
+                    "avg": round(sum(scores) / len(scores)) if scores else None,
+                }
+            except Exception:
+                log.exception("infra_health_overview health uid=%d", uid)
+                health = {}
         return _json_resp({
             "alerts": alerts,
+            "health": health,
             "recovery": [dict(r) for r in recovery],
             "recovery_total": rec_total,
             "recovery_page": _page_meta(rec_offset, rec_limit,
                                         len(recovery), rec_total),
         })
+
+    async def infra_health_recover(request: web.Request) -> web.Response:
+        """Запустить самопочинку сейчас — то, что в боте делает «🔄 Запустить».
+
+        Движок самовосстановления (`recovery_engine`) чинит аккаунты, прокси,
+        очередь и зависшие операции сам раз в пятнадцать минут, и ПРОСИТЬ его
+        пройтись сейчас можно было только из бота. Владельцу, который смотрит
+        на оповещение в мини-аппе, оставалось ждать следующего цикла.
+
+        Два тапа подряд не дают двух прогонов: прогон идёт под
+        `pg_try_advisory_xact_lock` по владельцу, и второй получает честный
+        отказ, а не вторую попытку чинить то же самое (переназначение прокси и
+        охлаждение аккаунта идемпотентны не везде).
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import recovery_engine as _rec
+        try:
+            async with pool.acquire() as conn:
+                async with conn.transaction():
+                    got = await conn.fetchval(
+                        "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))",
+                        f"infra-recover:{uid}")
+                    if not got:
+                        return _err("Самопочинка уже идёт — подождите, она вот-вот "
+                                    "закончится", 409)
+                    actions = await _rec.recover_now(pool, uid)
+        except Exception:
+            log.exception("infra_health_recover uid=%d", uid)
+            return _err("Не удалось запустить самопочинку", 500)
+        rows = [{
+            "recovery_type": a.recovery_type,
+            "target_type": a.target_type,
+            "target_id": a.target_id,
+            "action": a.action,
+            "status": a.status,
+            "severity": a.severity,
+            "label": str((a.details or {}).get("label") or "")[:120],
+        } for a in actions]
+        counts: dict[str, int] = {}
+        for a in actions:
+            counts[a.status] = counts.get(a.status, 0) + 1
+        return _json_resp({"ok": True, "total": len(rows),
+                           "counts": counts, "actions": rows[:20]})
 
     # ── Swarm ─────────────────────────────────────────────────────────────────
 
@@ -12129,6 +12381,11 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     # Bot Webhook
     # Reg Checker
     app.router.add_get("/api/miniapp/reg_check/history", reg_check_history)
+    # Наблюдение за объектами: литеральные маршруты — ДО шаблонных.
+    app.router.add_get("/api/miniapp/follows", follows_list)
+    app.router.add_get("/api/miniapp/follows/changes", follows_changes)
+    app.router.add_post("/api/miniapp/follows", follows_add)
+    app.router.add_delete("/api/miniapp/follows/{entity_id}", follows_remove)
     app.router.add_post("/api/miniapp/reg_check", reg_check_submit)
     app.router.add_post("/api/miniapp/entity_analysis", entity_analysis_submit)
     # Asset Templates
@@ -12137,6 +12394,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     app.router.add_get("/api/miniapp/infra_health", infra_health_overview)
     app.router.add_post("/api/miniapp/infra_health/anomaly/{anomaly_id}/resolve", infra_health_resolve)
     app.router.add_post("/api/miniapp/infra_health/resolve_all", infra_health_resolve_all)
+    app.router.add_post("/api/miniapp/infra_health/recover", infra_health_recover)
     app.router.add_post("/api/miniapp/infra_health/mute/{anomaly_type}", infra_health_mute)
     # Swarm
     app.router.add_get("/api/miniapp/swarm", swarm_metrics)
@@ -12256,10 +12514,16 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 log.debug("next_actions feedback applied", exc_info=True)
             return _json_resp(result)
         except _obus.DeadLetterSourceBusy:
-            log.warning("next_actions: источник повтора занят")
-            return _err("Не удалось подтвердить источник повтора. Повтор не запущен; попробуйте позже.", 503)
-        except _obus.DeadLetterReceiptPending as exc:
-            return _err(str(exc), 409)
+            # Текст отказа — КОНСТАНТА движка, а не текст исключения: сторож
+            # русских отказов не может знать, что внутри всегда русская фраза,
+            # и однажды вычисленным текстом окажется англоязычное сообщение
+            # библиотеки. Плюс строка в журнал: отказ 5xx без следа — это
+            # поломка, о которой не узнает никто.
+            log.warning("повтор не подтверждён: источник занят uid=%s", uid)
+            return _err(_obus.DEAD_LETTER_SOURCE_BUSY_MESSAGE, 503)
+        except _obus.DeadLetterReceiptPending:
+            log.warning("повтор не подтверждён: квитанция в пути uid=%s", uid)
+            return _err(_obus.DEAD_LETTER_RECEIPT_PENDING_MESSAGE, 409)
         except PermissionError as exc:
             # Нет подписки или предохранитель Ban Weather — честный отказ с
             # причиной, а не «не удалось».
@@ -12618,11 +12882,24 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         if key not in _aa.SEGMENT_PREDICATES:
             return _err("Неизвестный сегмент", 400)
         limit = _list_limit(request, 100, 500)
-        rows = await _aa.segment_members(pool, uid, key, limit)
+        # Сужение по боту: экран аудитории одного бота показывал сегменты и
+        # заканчивался на числе, а эта ручка умела считать по боту с самого
+        # начала — просто бот до неё не доезжал. Чужой бот = 404, а не тихий
+        # платформенный срез под видом бота.
+        bot_id = None
+        _raw_bot = request.query.get("bot_id")
+        if _raw_bot:
+            try:
+                bot_id = int(_raw_bot)
+            except (TypeError, ValueError):
+                return _err("Неверный идентификатор бота", 400)
+            if not await _owns_bot(uid, bot_id):
+                return _err("Бот не найден", 404)
+        rows = await _aa.segment_members(pool, uid, key, limit, bot_id)
         # Экран существует, чтобы забрать номера сегмента для рассылки. Без
         # полного числа и список, и кнопка «Скопировать номера» молчали о
         # потолке: в буфер уезжала первая сотня из тысячи с лишним.
-        total = await _aa.segment_member_count(pool, uid, key)
+        total = await _aa.segment_member_count(pool, uid, key, bot_id)
         ids = [int(r["user_id"]) for r in rows if r.get("user_id") is not None]
         names: dict[int, dict] = {}
         if ids:
@@ -13301,6 +13578,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _json_resp({"segments": [
                 {
                     "name": s.name,
+                    "key": s.key,
                     "user_count": s.user_count,
                     "percentage": s.percentage,
                     "avg_engagement": s.avg_engagement,

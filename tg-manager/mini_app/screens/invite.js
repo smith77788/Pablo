@@ -681,8 +681,27 @@ async function loadInvitePreflight(audience) {
     const warns = (d.warnings||[]).map(w =>
       `<div style="margin-top:4px;padding:6px 8px;background:var(--card-2,rgba(255,180,0,.08));border-radius:8px;line-height:1.4">${esc(w)}</div>`
     ).join('');
+    // ВЕРДИКТ, а не ещё одно число. Сервер считает `can_launch`, и при нуле
+    // пригодных аккаунтов экран показывал только «Пригодно аккаунтов: 0» среди
+    // пяти других чисел: владелец нажимал «Запустить» и узнавал об этом из
+    // отказа. Причину называем по тем же счётчикам, а запуску не мешаем —
+    // предстартовая проверка не предохранитель (отказ придёт с сервера).
+    let verdict = '';
+    if (d.can_launch === false) {
+      const why = !a.total
+        ? 'Аккаунтов нет вовсе — добавьте хотя бы один.'
+        : (a.quarantined && a.quarantined >= (a.total - (a.proxy_broken || 0)))
+          ? 'Все аккаунты под риск-пульсом — дайте им отдохнуть и вернитесь.'
+          : (a.proxy_broken
+            ? 'У пригодных аккаунтов битые прокси — почините прокси или снимите привязку.'
+            : 'Ни один аккаунт не годится для инвайта прямо сейчас.');
+      verdict = '<div style="margin-top:6px;padding:7px 9px;border-radius:8px;line-height:1.4;'
+        + 'background:rgba(255,80,80,.10);color:var(--red)">🚫 <b>Запускать нечем.</b> '
+        + esc(why) + '</div>';
+    }
     el.innerHTML =
-      `<div style="line-height:1.5">${parts.join(' · ')}` + (passLine?` · ${passLine}`:'') + `</div>` + warns;
+      `<div style="line-height:1.5">${parts.join(' · ')}` + (passLine?` · ${passLine}`:'') + `</div>`
+      + verdict + warns;
   } catch (e) {
     // Запуску не мешаем (проверка не предохранитель), но пустота читалась
     // как «проверка прошла»: предстартовые предупреждения — единственное
@@ -1048,6 +1067,10 @@ async function removeInviteOptout(target, el) {
 // 0 — открыть, 1 — сводка и отчёт, 2 — загрузить базу, 3 — разослать ботом,
 // 4 — остаток в инвайт флотом, 5 — согласия из подписчиков бота,
 // 6 — ЛС от выбранных аккаунтов флота, 7 — выбрать все аккаунты.
+// Сколько человек достанет бот — из сводки, чтобы подтверждение рассылки
+// называло масштаб. null = сводки ещё не было.
+var _INV_CONSENT_VIA_BOT = null;
+
 async function invConsent(act) {
   const $ = id => document.getElementById(id);
   if (act === 0) {
@@ -1066,6 +1089,7 @@ async function invConsent(act) {
       box.innerHTML = errHtml(errRu(e, 'Сводка не посчиталась'), 'invConsent(1)');
       return;
     }
+    _INV_CONSENT_VIA_BOT = Number(d.via_bot) || 0;
     const f = d.fleet || {};
     box.innerHTML = '<div style="font-size:var(--fs-sm);line-height:1.6">' + esc(
       'В базе ' + num(d.total) + ': ботом ' + num(d.via_bot) + ', флотом ' + num(d.via_fleet)
@@ -1107,7 +1131,15 @@ async function invConsent(act) {
   } else if (act === 3) {
     const chat = ($('massInviteGroup').value || '').trim();
     if (!chat) { toast('❗ Укажите группу или канал в поле выше'); return; }
-    if (!await askConfirm('Разослать приглашение всем подписчикам ботов из базы согласий?')) return;
+    // Масштаб, а не только намерение: это ЛС живым людям, и «всем» без числа
+    // не даёт отличить двадцать человек от двадцати тысяч. Число берём из
+    // сводки (`via_bot` — ровно те, кого достанет бот), её ручка уже
+    // посчитала; нет сводки — честно говорим, что число неизвестно.
+    const _n = _INV_CONSENT_VIA_BOT;
+    const _scale = _n == null ? 'из базы согласий (число уточняется)'
+      : num(_n) + ' ' + plural(_n, 'человеку', 'людям', 'людям') + ' из базы согласий';
+    if (_n === 0) { toast('Ботом достать некого: в базе нет его подписчиков'); return; }
+    if (!await askConfirm('Разослать приглашение ' + _scale + '?\n\nСообщение уйдёт в личку от вашего бота.')) return;
     try {
       d = await api('/api/miniapp/invite/consent/campaign', {method: 'POST', body: JSON.stringify({
         chat, bot_id: $('invConsentBot').value, text: $('invConsentText').value})});

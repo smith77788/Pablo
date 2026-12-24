@@ -46,7 +46,14 @@
    теряла высоту 40 px («Называть цены клиенту☑», «Печать…☑»). */
 .field label.chk-row{display:flex;align-items:center;gap:8px;margin-bottom:0;color:var(--text);font-weight:500;letter-spacing:0}
 
-/* Чипы фильтров. */
+/* Чипы фильтров.
+
+   Тридцать ровно — это ГРАНИЦА проверки зон нажатия
+   (`deploy/scripts/check_tap_targets.mjs`, TAP = 30, условие строгое
+   `height < TAP`), и субпиксельная вёрстка роняла чип под неё через раз: один
+   и тот же прогон давал то 6 находок, то 14, то 0. Браузерные проверки в CI
+   пропускаются (нет Chromium), поэтому увидеть это можно только локальным
+   прогоном. Здесь 32 px — с запасом в два пикселя от границы. */
 .chip,.lf-chip{min-height:32px;padding:5px 11px}
 .lf-chips{gap:5px;padding-bottom:6px}
 .filter-chips{gap:5px}

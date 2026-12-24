@@ -1136,6 +1136,20 @@ async function openEcoDetail(ecoId, ecoName, more) {
         <button class="btn btn-p" style="flex:2" onclick="ecoAutoDiscover()">🔎 Авто-наполнить участников</button>
         <button class="btn btn-s" style="flex:1" onclick="ecoEdit()">✏️ Изменить</button>
       </div>
+      <!-- Авто-управление: opt-in флаг, который читает фоновый цикл
+           ecosystem_brain.run_auto_management. Переключатель был ТОЛЬКО в боте,
+           то есть из приложения нельзя было ни включить его, ни узнать, включён
+           ли он. Подпись честно называет, что именно цикл делает. -->
+      <div class="lst" style="margin:8px 16px 0"><div class="row"><div class="row-body">
+        <label class="chk-row" style="display:flex;align-items:center;gap:8px;font-size:var(--fs-base)">
+          <input type="checkbox" id="ecoAutoManage" ${d.auto_manage ? 'checked' : ''}
+                 onchange="ecoSetAutoManage(this)"> Вести экосистему самостоятельно
+        </label>
+        <div class="row-val" style="white-space:normal;line-height:1.4;color:var(--hint)">
+          Раз в шесть часов система сама добавит сюда ваши новые каналы и уберёт те,
+          что перестали публиковать. Ничего не публикует и операций не создаёт.
+        </div>
+      </div></div></div>
       <div class="lst" style="margin:12px 16px 0"><div class="row"><div class="row-body">
         <div class="row-name">🤖 Авто-управление: ${d.auto_manage?'включено':'выключено'}</div>
         <div class="row-val">Раз в 6 часов добавляет ваши новые каналы и убирает из экосистемы те, что не постят больше 30 дней (сами каналы не удаляются)</div></div>
@@ -1529,4 +1543,22 @@ async function checkChannelRanks() {
     toast('🔄 Замер запущен · операция #'+(r.op_id||''));
     if (r.op_id) pollOpResult(r.op_id, 'Замер позиций');
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка')); }
+}
+
+// Включить/выключить авто-ведение экосистемы. Флажок возвращаем на место при
+// отказе: иначе экран показывал бы включённым то, что сервер не принял.
+async function ecoSetAutoManage(box) {
+  if (!box || CUR_ECO_ID == null) return;
+  const want = !!box.checked;
+  box.disabled = true;
+  try {
+    const r = await api(`/api/miniapp/ecosystem/${Number(CUR_ECO_ID)}/auto_manage`,
+      {method:'POST', body:JSON.stringify({enabled: want})});
+    box.checked = !!(r && r.auto_manage);
+    toast(box.checked ? '✅ Система будет вести экосистему сама'
+                      : '⏹ Сама вести не буду');
+  } catch(e) {
+    box.checked = !want;
+    toast('⚠️ ' + errRu(e, 'Ошибка'));
+  } finally { box.disabled = false; }
 }

@@ -333,8 +333,9 @@ function _flQuick(ico, label, fn) {
 async function flQueue(kind) {
   const ep = { pause: 'pause', resume: 'resume', retry: 'retry_failed' }[kind];
   if (!ep) return;
-  if (kind === 'retry' && typeof askConfirm === 'function' &&
-      !await askConfirm('Перезапустить все недоведённые операции за последнюю неделю?\nПовтор уважает дедуп: уже обработанные цели заново не берутся.')) return;
+  // Та же дверь, что у экрана «Операции»: предпросмотр числа и текст — общие.
+  if (kind === 'retry' && typeof confirmRetryAllFailed === 'function' &&
+      !await confirmRetryAllFailed()) return;
   try {
     const d = await api('/api/miniapp/operations/' + ep, { method: 'POST' });
     let t;
@@ -362,3 +363,23 @@ try {
     if (_flVisible() && _flAutoOn()) _flLoad(true);
   });
 } catch (_) {}
+
+// Подтверждение массового повтора — ОДНА дверь на экран «Операции» и на
+// вкладку «Флот»: формулировка и предпросмотр числа обязаны совпадать, а
+// раньше это были две копии одного текста, расходившиеся при правке.
+async function confirmRetryAllFailed() {
+  // Кнопка говорит «все», а за нажатие ставится не больше потолка сервера:
+  // владелец соглашался на «все», получал двадцать пять и узнавал об остатке
+  // из ответа. Предпросмотр считает ТЕМ ЖЕ отбором, что и сам повтор.
+  let _rf = null;
+  try { _rf = await api('/api/miniapp/operations/retry_failed/preview'); } catch(e) { _rf = null; }
+  if (_rf && !_rf.candidates) { toast('↺ Недоведённых операций за неделю нет'); return false; }
+  const _rc = _rf ? Number(_rf.candidates||0) : null, _rcap = _rf ? Number(_rf.cap||0) : 0;
+  if (!await askConfirm((_rc!=null
+      ? `Перезапустить недоведённые операции за неделю: ${num(_rc)} ${plural(_rc,'операция','операции','операций')}?`
+      : 'Перезапустить все недоведённые операции за последнюю неделю?')
+    + (_rc!=null && _rcap && _rc > _rcap
+        ? `\nЗа одно нажатие поставим ${num(_rcap)}, остальные ${num(_rc-_rcap)} — следующим нажатием.` : '')
+    + '\nПовтор уважает дедуп: уже обработанные цели заново не берутся.')) return false;
+  return true;
+}

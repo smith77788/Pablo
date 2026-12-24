@@ -198,7 +198,15 @@ function _accListCacheKey() {
 async function _accLoadFirst() {
   const last = _accListState;
   const query = _accQuery(0), session = TK, editorScope = _editorAuth();
-  const same = last?.session === session && last.editorScope === editorScope && last.query === query;
+  // `last?.session === session && last.query === query` падало на ПЕРВОЙ
+  // загрузке, когда сессии ещё нет: при `last === null` и пустом `session`
+  // первое сравнение давало `undefined === undefined`, то есть правду, и
+  // второе читало `.query` у null. Экран аккаунтов оставался спиннером
+  // навсегда — вся вкладка «Аккаунты» не открывалась (поймано живым
+  // прогоном в Chromium 13.12.2026). Опциональная цепочка защищает только
+  // своё звено: проверка самого `last` обязана стоять первой.
+  const same = !!last && last.session === session
+    && last.editorScope === editorScope && last.query === query;
   const keep = same && last.ready;
   const state = {query,session,editorScope,ready:keep,pending:true,firstFailed:false};
   _accListState = state;
@@ -792,6 +800,16 @@ async function exportAccountsXlsx(_retry) {
   } catch(e) { toast('⚠️ '+errRu(e,'Ошибка выгрузки')); }
 }
 
+// Выгрузка флота таблицей (CSV). Это НЕ дубль выгрузки JSON: там учётная
+// карточка (кластер, прогрев, есть ли прокси), а здесь рабочие факты —
+// доверие, состояние, кулдаун и когда аккаунт использовали в последний раз.
+// Ручка жила в продукте без единой двери: её путь оказался НАЧАЛОМ пути
+// соседней выгрузки, и сторож достижимости считал её вызванной (мерка
+// исправлена в tests/test_every_route_has_a_door.py).
+async function exportAccountsCsv() {
+  await openTicketLink('/api/miniapp/accounts/export', '⬇️ Таблица флота готова');
+}
+
 // ── Account Detail ─────────────────────────────────────
 let _accCardSequence = 0;
 async function openAccount(accId) {
@@ -1030,9 +1048,15 @@ function buildAccSessions(d) {
       </div>
     </div>`;
   }).join('');
-  const closeAll = canClose ? `
+  // Кнопка «все чужие» называет, сколько сеансов закроет, и исчезает, когда
+  // чужих нет: при полностью доверенном списке она запускала действие, которое
+  // закрывать нечего (сервер отвечал «Закрыто 0 из 0»), и выглядела как угроза
+  // для помеченных «это я».
+  const foreign = list.filter(s => !s.trusted).length;
+  ACC_SESS_FOREIGN = foreign;
+  const closeAll = (canClose && foreign) ? `
     <div class="actions" style="padding:10px 14px 4px">
-      <button class="btn btn-o" onclick="accSessCloseAll(this)" style="width:100%">🛡 Завершить все чужие сеансы</button>
+      <button class="btn btn-o" onclick="accSessCloseAll(this)" style="width:100%">🛡 Завершить все чужие сеансы (${num(foreign)})</button>
     </div>` : '';
   return head + freshNote + `<div class="lst" style="margin:6px 14px 0">${rows}</div>` + closeAll;
 }
@@ -1413,7 +1437,15 @@ async function fsSetCamo(cb) {
 // кнопку в бота, где массовый сброс был. Счёт берём с сервера — ровно тот
 // набор, который он и сбросит (`services/account_reset.cooled_account_ids`).
 async function resetAllCooled() {
-  if (!await askConfirm('⚡ Снять кулдаун и риск-карантин со всех остывающих аккаунтов?\n\nПосле этого они снова попадут в выбор аккаунтов для операций. Остывание назначено защитой от флуда — снимайте, когда знаете, что причина ушла.')) return;
+  // Число остывающих — с сервера и тем же списком, который кнопка сбросит.
+  let _cd = null;
+  try { _cd = await api('/api/miniapp/accounts/cooled'); } catch (e) { _cd = null; }
+  if (_cd && !_cd.cooled) { toast('⚡ Остывающих аккаунтов нет — сбрасывать нечего'); return; }
+  const _cn = _cd ? Number(_cd.cooled || 0) : null;
+  if (!await askConfirm((_cn != null
+      ? '⚡ Снять кулдаун и риск-карантин с ' + num(_cn) + ' ' + plural(_cn,'остывающего аккаунта','остывающих аккаунтов','остывающих аккаунтов') + '?'
+      : '⚡ Снять кулдаун и риск-карантин со всех остывающих аккаунтов?')
+    + '\n\nПосле этого они снова попадут в выбор аккаунтов для операций. Остывание назначено защитой от флуда — снимайте, когда знаете, что причина ушла.')) return;
   try {
     const r = await api('/api/miniapp/accounts/reset_cooled', {method:'POST'});
     // Текст — серверный: он один знает, сколько строк реально обновилось и
@@ -1910,8 +1942,17 @@ async function _accSessAct(kind, hash, trust, btn) {
   };
   let sent=false;
   try {
+    // Масштаб называется ДО запуска: «все чужие» без числа читается как «весь
+    // список», а их может быть один из двенадцати. Число берём из того же
+    // снимка `view`, по которому действие и пойдёт, а не из глобала: иначе
+    // подтверждение назовёт одно, а сервер сделает другое.
+    const foreignN = all
+      ? [...view.hashes.values()].filter(t => !t).length
+      : 0;
+    if (all && !foreignN) { toast('✅ Чужих сеансов нет'); return; }
     if (close && !await askConfirm(all
-      ? 'Завершить все чужие сеансы этого аккаунта? «Это я» и запасной ключ останутся.'
+      ? `Завершить ${num(foreignN)} ${plural(foreignN, 'чужой сеанс', 'чужих сеанса', 'чужих сеансов')} этого аккаунта?`
+        + '\n\nСеансы, помеченные «это я», и наш запасной ключ останутся.'
       : 'Завершить этот сеанс? Устройство выйдет из аккаунта.')) return;
     if (!live()) return;
     const path=all?'/security/close_foreign':close?'/session/close':'/session/trust';

@@ -603,6 +603,9 @@ async function openSavedSegments() {
         <button class="btn btn-p" style="flex:1 1 auto;font-size:var(--fs-sm)" onclick="segmentActFromSaved(${s.id},'write')">✍️ Написать</button>
         <button class="btn btn-s" style="flex:1 1 auto;font-size:var(--fs-sm)" onclick="segmentActFromSaved(${s.id},'invite')">➕ Пригласить</button>
       </div>
+      <div style="display:flex;gap:6px">
+        <button class="btn btn-s" style="flex:1 1 auto;font-size:var(--fs-sm)" onclick="viewSavedSegment(${s.id}, '${escJs(s.name||'')}')">👁 Кто внутри</button>
+      </div>
     </div>`).join('');
   } catch(e){ box.innerHTML = errHtml(errRu(e),'openSavedSegments()'); }
 }
@@ -1765,4 +1768,27 @@ async function loadContacts(append=false, opts=null) {
     if (seq !== CONTACT_LOAD_SEQ) return;
     if(!append) txt('contactsList', errHtml(errRu(e),'loadContacts()')); else toast('⚠️ '+errRu(e,'Ошибка'));
   }
+}
+
+// Открыть состав сохранённого сегмента в обычном списке контактов. Имя и число
+// не говорят, КТО внутри, а «Написать» по сегменту — массовая отправка: увидеть
+// людей до отправки важнее, чем доверять подписи.
+function viewSavedSegment(id, name) {
+  CONTACT_SEGMENT = {id, name: name || 'Сегмент'};
+  CONTACT_FILTER = null; CONTACT_GENDER = null; CONTACT_STAGE = null;
+  CONTACT_GROUP = null; CONTACT_ACCOUNT = null;
+  CONTACT_SELECTED.clear();
+  const q = document.getElementById('contactSearch'); if (q) q.value = '';
+  document.querySelectorAll('#contactFilterSeg [data-f]').forEach(b => b.classList.remove('on'));
+  push('s-contacts');
+  txt('contactsList','<div class="spin-wrap"><div class="spin"></div></div>');
+  loadContacts();
+}
+
+// Выйти из просмотра состава сегмента обратно в обычный список.
+function contactClearSegment() {
+  CONTACT_SEGMENT = null;
+  cgRenderBanner();
+  loadContacts();
+  loadContactStats();
 }

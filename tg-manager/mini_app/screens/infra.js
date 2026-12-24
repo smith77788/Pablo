@@ -776,3 +776,208 @@ function _topoRender() {
       </div>`;
   }).join(''));
 }
+
+// Оценка здоровья 0–100: цвет и полоска — те же пороги, что печатает бот
+// (recovery_engine.take_health_snapshot — один источник числа на обе
+// поверхности, второго счётчика здоровья не заводить).
+function ihScoreColor(v) {
+  if (v >= 80) return 'var(--green)';
+  if (v >= 50) return 'var(--orange)';
+  return 'var(--red)';
+}
+
+function ihScoreWord(v) {
+  if (v >= 80) return 'в норме';
+  if (v >= 60) return 'есть к чему присмотреться';
+  if (v >= 40) return 'заметно просела';
+  return 'плохо';
+}
+
+// Попросить движок самовосстановления пройтись сейчас. В боте это кнопка
+// «🔄 Запустить», и из мини-аппа её не было: владелец, увидевший оповещение,
+// мог только ждать следующего цикла (пятнадцать минут).
+async function ihRecoverNow(btn) {
+  if (!await askConfirm('Запустить самопочинку сейчас?\n\nДвижок проверит аккаунты, прокси, очередь и зависшие операции и починит то, что чинится само. Операции он не отменяет.')) return;
+  if (btn) { btn.disabled = true; btn.textContent = '🔄 Чиню…'; }
+  try {
+    const r = await api('/api/miniapp/infra_health/recover', {method:'POST'});
+    const n = Number(r.total || 0), c = r.counts || {};
+    if (!n) toast('✅ Чинить нечего — движок не нашёл, что поправить');
+    else {
+      const ok = Number(c.success || 0), obs = Number(c.observed || 0);
+      let t = '🔄 Действий: ' + num(n);
+      if (ok) t += '; починено: ' + num(ok);
+      if (obs) t += '; требуют проверки: ' + num(obs);
+      toast(t);
+    }
+    openInfraHealth();
+  } catch(e) {
+    if (btn) { btn.disabled = false; btn.textContent = '🔄 Починить сейчас'; }
+    toast('⚠️ ' + errRu(e, 'Ошибка'));
+  }
+}
+
+function ihAnomalyName(t) { return (IH_ANOMALY[t] || [])[0] || (t || 'находка'); }
+
+function ihAnomalyGo(t) { return (IH_ANOMALY[t] || [])[1] || ''; }
+
+function ihAnomalyAct(t) { return (IH_ANOMALY[t] || [])[2] || 'Открыть'; }
+
+function ihRecoveryRu(t) { return IH_RECOVERY[t] || (t || '—'); }
+
+function ihActionRu(a) { return IH_ACTION[a] || (a || '—'); }
+
+async function openInfraHealth(keep) {
+  if (!keep) {
+    IH_REC = [];
+    push('s-infrahealth');
+    txt('ihAlerts','<div class="spin-wrap"><div class="spin"></div></div>');
+    txt('ihRecovery','<div class="spin-wrap"><div class="spin"></div></div>');
+    loadImmunity();
+  }
+  try {
+    const d = await api('/api/miniapp/infra_health?limit=20&offset=' + IH_REC.length);
+    const alerts = d.alerts||[];
+    const sevCls = {info:'b-bl',warning:'b-or',error:'b-rd',critical:'b-rd'};
+    if (!alerts.length) {
+      txt('ihAlerts', empty('✅','Оповещений нет','Детектор проверяет ошибки, очередь, флуд и доверие аккаунтов каждые пять минут',
+        {label:'⚙️ Посмотреть операции', fn:'openOps()'}));
+    } else {
+      // Одна карточка на эпизод (см. anomaly_detector.get_active_anomalies).
+      txt('ihAlerts', alerts.map(a=>{
+        const go = ihAnomalyGo(a.alert_type);
+        const t = esc(String(a.alert_type||'').replace(/[^a-z_]/g,''));
+        const occ = Number(a.occurrences||1);
+        const since = a.first_seen_at ? 'длится с '+ago(a.first_seen_at) : '';
+        const last = (occ > 1 && a.last_seen_at) ? ` · подтверждено ${num(occ)} ${plural(occ,'раз','раза','раз')}, последний — ${ago(a.last_seen_at)}` : '';
+        const muted = !!a.muted_until;
+        return `
+        <div class="row"${go?` onclick="${go}" role="button" tabindex="0" style="cursor:pointer"`:''}>
+          <div class="row-ico" style="background:var(--bg-red-16)">⚠️</div>
+          <div class="row-body">
+            <div class="row-name"><span class="badge ${sevCls[a.severity]||'b-gy'}">${esc(sevRu(a.severity))}</span> ${esc(a.title)}</div>
+            ${a.description?`<div class="row-val" style="white-space:normal;line-height:1.35">${esc(a.description)}</div>`:''}
+            <div class="row-val">${esc(ihAnomalyName(a.alert_type))}${a.affected_count?' · затронуто: '+num(a.affected_count):''}</div>
+            <div class="row-val" style="color:var(--hint);white-space:normal">${since}${last}${muted?' · 🔕 в Telegram не присылаю':''}</div>
+            <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px">
+              ${go?`<button class="btn btn-p" style="padding:5px 10px;font-size:var(--fs-sm);min-width:0" onclick="event.stopPropagation();${go}">${esc(ihAnomalyAct(a.alert_type))}</button>`:''}
+              <button class="btn btn-s" style="padding:5px 10px;font-size:var(--fs-sm);min-width:0" onclick="event.stopPropagation();ihMute('${t}',${muted})">${muted?'🔔 Присылать снова':'🔕 Не присылать'}</button>
+              ${a.id?`<button class="btn btn-g" style="padding:5px 10px;font-size:var(--fs-sm);min-width:0" onclick="event.stopPropagation();ihResolve(${Number(a.id)},this)">Снять</button>`:''}
+            </div>
+          </div>
+        </div>`;
+      }).join(''));
+      // Раньше каждое оповещение снималось своим подтверждением.
+      const box = document.getElementById('ihAlerts');
+      if (box && alerts.length > 1) box.insertAdjacentHTML('afterbegin',
+        `<div style="display:flex;justify-content:flex-end;padding:8px 14px"><button class="btn btn-g" style="padding:5px 12px;font-size:var(--fs-sm);min-width:0" onclick="ihResolveAll(${alerts.length})">Снять все</button></div>`);
+    }
+    // Своей плитки у инфраструктуры больше нет (вкладка модуля «Здоровье»), а
+    // голый getElementById на снятой плитке ронял экран.
+    txt('m-ih-val', alerts.length?`${alerts.length} ${plural(alerts.length,'оповещение','оповещения','оповещений')}`:'Всё в норме');
+    // Оценка приходит только с первой страницей: «показать ещё» листает
+    // журнал починок и снимок здоровья не трогает — поэтому не затираем.
+    if (!keep) {
+      const h = (d && d.health) || {};
+      const sc = (h.score === null || h.score === undefined) ? null : Number(h.score);
+      const btn = '<button class="btn btn-p" style="padding:7px 14px;font-size:var(--fs-md);min-width:0" onclick="ihRecoverNow(this)">🔄 Починить сейчас</button>';
+      if (sc === null || !isFinite(sc)) {
+        txt('ihScore', `<div class="lst"><div class="row"><div class="row-body">
+          <div class="row-name">Оценки пока нет</div>
+          <div class="row-val" style="white-space:normal">Движок самовосстановления считает её сам раз в пятнадцать минут. Можно не ждать и попросить его пройтись сейчас.</div>
+          <div style="margin-top:8px">${btn}</div>
+        </div></div></div>`);
+      } else {
+        const pts = (h.trend || []).map(x => Number(x.score)).filter(x => isFinite(x));
+        const spark = pts.length > 1
+          ? pts.slice(-16).map(x => '▁▂▃▄▅▆▇█'[Math.min(7, Math.floor(x / 12.5))]).join('')
+          : '';
+        const width = Math.max(0, Math.min(100, sc));
+        txt('ihScore', `<div class="lst"><div class="row"><div class="row-body">
+          <div class="row-name" style="color:${ihScoreColor(sc)}">${num(sc)}/100 · ${esc(ihScoreWord(sc))}</div>
+          <div style="height:8px;border-radius:4px;background:var(--bg-input);overflow:hidden;margin:6px 0">
+            <div style="height:100%;width:${width}%;background:${ihScoreColor(sc)}"></div>
+          </div>
+          ${spark ? `<div class="row-val" style="color:var(--hint)">За сутки: <span style="letter-spacing:1px">${esc(spark)}</span>${h.min != null ? ` · минимум ${num(h.min)}, максимум ${num(h.max)}, в среднем ${num(h.avg)}` : ''}</div>` : '<div class="row-val" style="color:var(--hint);white-space:normal">Тренд появится после нескольких циклов — снимок пока один.</div>'}
+          <div style="margin-top:8px">${btn}</div>
+        </div></div></div>`);
+      }
+    }
+    IH_REC = IH_REC.concat(listOf(d,'recovery'));
+    const recovery = IH_REC;
+    // Итог называет сервер по всей таблице.
+    const recTotal = (d && d.recovery_total != null) ? Number(d.recovery_total) : recovery.length;
+    if (!recovery.length) {
+      txt('ihRecovery', empty('🔄','История пока пуста','Здесь будут действия восстановления и операции, требующие проверки'));
+    } else {
+      txt('ihRecovery', recovery.map(r=>`
+        <div class="row">
+          <div class="row-body">
+            <div class="row-name">${esc(ihRecoveryRu(r.recovery_type))} · ${esc(ihActionRu(r.action))}</div>
+            <div class="row-val"><span class="badge ${sevCls[r.severity]||'b-gy'}">${esc(sevRu(r.severity))}</span> · ${r.status==='observed'?'Не восстановлена':stb(r.status)[1]}</div>
+            <div class="row-val" style="color:var(--hint)">${ago(r.created_at)}</div>
+          </div>
+        </div>
+      `).join('') + moreBtn(recovery.length, recTotal, 'openInfraHealthMore()'));
+    }
+  } catch(e) {
+    txt('ihAlerts', errHtml(errRu(e), 'openInfraHealth()'));
+    txt('ihScore','');
+    txt('ihRecovery','');
+  }
+}
+
+async function loadImmunity(more) {
+  try {
+    const off = more ? IMM_PAUSED.length : 0;
+    const d = await api('/api/miniapp/immunity?limit=50&offset=' + off);
+    const page = (d && d.paused) || [], sigs = (d && d.signatures) || [];
+    IMM_PAUSED = more ? IMM_PAUSED.concat(page) : page;
+    IMM_PAUSED_TOTAL = (d && d.paused_total != null) ? d.paused_total : IMM_PAUSED.length;
+    const paused = IMM_PAUSED;
+    let out = '';
+    if (d && d.enabled === false) {
+      out += `<div class="lst"><div class="row"><div class="row-body">
+        <div class="row-name">⚪ Предохранитель выключен</div>
+        <div class="row-val" style="white-space:normal">Серии банов не останавливают операции автоматически — следите за оповещениями выше сами.</div>
+      </div></div></div>`;
+    } else if (!paused.length) {
+      out += `<div class="lst"><div class="row"><div class="row-body">
+        <div class="row-name">✅ Ничего не приостановлено</div>
+        <div class="row-val" style="white-space:normal">Операции ставятся как обычно. Предохранитель остановит их сам, если аккаунты начнут умирать серией.</div>
+      </div></div></div>`;
+    } else {
+      out += '<div class="lst">' + paused.map(r => `
+        <div class="row">
+          <div class="row-ico" style="background:var(--bg-orange-16,var(--bg-red-16))">⏸</div>
+          <div class="row-body">
+            <div class="row-name">${esc(r.action_label||'⚠️ Ограничение')}</div>
+            <div class="row-val" style="white-space:normal">${esc(r.op_type_label||opRu(r.op_type)||'Все типы операций')}</div>
+            <div class="row-val" style="white-space:normal;color:var(--hint)">${esc(r.reason||'')}</div>
+            <div class="row-val">снимется ${ago(r.until)}${r.auto===false?' · поставлено вручную':''}</div>
+          </div>
+        </div>`).join('') + '</div>'
+        + moreBtn(paused.length, IMM_PAUSED_TOTAL, 'loadImmunity(true)');
+    }
+    if (sigs.length) {
+      const hot = sigs.filter(x => (x.threat_level||'calm') !== 'calm');
+      const show = hot.length ? hot : sigs.slice(0, 3);
+      out += `<div class="sec" style="margin-top:8px">Что убивает аккаунты</div><div class="lst">`
+        + show.map(x => `
+        <div class="row"><div class="row-body">
+          <div class="row-name">${esc(x.threat_label||'')} ${esc(String(x.signature||'').substring(0,48))}</div>
+          <div class="row-val">за сутки потеряно ${num(x.deaths_24h||0)} из ${num(x.exposures_24h||0)} · за час ${num(x.deaths_1h||0)}</div>
+          <div class="row-val" style="color:var(--hint)">обновлено ${ago(x.updated_at)}</div>
+        </div></div>`).join('') + '</div>'
+        + (Number(d && d.signatures_total) > show.length
+            ? `<p class="hint">Показаны ${num(show.length)} из ${num(d.signatures_total)} связок — остальные спокойны.</p>`
+            : '');
+    }
+    txt('ihImmunity', out);
+  } catch (e) {
+    // Пустой блок читается как «ничего не приостановлено» — а приостановка
+    // держит ТИП ОПЕРАЦИЙ, то есть ровно обратное тому, что человек увидит.
+    txt('ihImmunity', errHtml(errRu(e, 'Не удалось узнать, что приостановлено'),
+                              retryCall('loadImmunity')));
+  }
+}

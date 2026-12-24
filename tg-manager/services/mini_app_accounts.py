@@ -52,6 +52,29 @@ _TWOFA_KNOWN_ACTION = "twofa_known"
 _TWOFA_KNOWN_MAX_LEN = 256
 
 
+def _console_error_ru(exc: BaseException) -> str:
+    """Отказ консоли аккаунта — по-русски, словами уже существующего разбора.
+
+    Семь обработчиков консоли отвечали владельцу `f"Ошибка: {str(exc)[:140]}"`,
+    то есть сырым текстом telethon: «The key is not registered in the system»,
+    «A wait of 45 seconds is required», «Could not find the input entity».
+    Владелец английского не читает, а главное — каждая из этих фраз означает
+    РАЗНОЕ действие: переавторизовать аккаунт, подождать, начать диалог из
+    общего чата. Разбор этих форм в продукте уже есть
+    (`account_console.classify_error`) и ровно эти случаи и называет; здесь он
+    просто не звался, хотя ошибки прилетают из той же консоли.
+
+    Фраза о неизвестной ошибке у разбора своя, и в ней остаётся хвост
+    исходного текста — он нужен в поддержке; владельцу он не мешает, потому
+    что остальное предложение русское.
+    """
+    try:
+        from services.account_console import classify_error
+        return classify_error(str(exc))[1]
+    except Exception:  # разбор — удобство, а не обязанность
+        return "⚠️ Ошибка аккаунта — проверьте сессию и прокси"
+
+
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты аккаунтов на приложении мини-аппа."""
     from services import owner_reason as _owner_reason
@@ -1273,7 +1296,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Аккаунт не ответил за 45с — проверьте прокси/сессию", 400)
         except Exception as exc:
             log.exception("account_profile inline uid=%d acc=%d op=%s", uid, acc_id, op)
-            return _err(f"Ошибка: {str(exc)[:140]}", 400)
+            return _err(_console_error_ru(exc), 400)
 
     async def account_login_code(request: web.Request) -> web.Response:
         """Получить последний код входа Telegram для аккаунта (инлайн, из чата 777000).
@@ -2039,7 +2062,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Публикация не завершилась за 180с — проверьте прокси/сессию", 400)
         except Exception as exc:
             log.exception("account_post_story uid=%d acc=%d", uid, acc_id)
-            return _err(f"Ошибка: {str(exc)[:140]}", 400)
+            return _err(_console_error_ru(exc), 400)
         if res.get("ok"):
             return _json_resp({"ok": True, "status": res.get("status"),
                                "label": f"✅ История опубликована ({res.get('period_hours', 24)}ч)"})
@@ -2104,7 +2127,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Аккаунт не ответил за 60с — проверьте прокси/сессию", 400)
         except Exception as exc:
             log.exception("account_dialogs uid=%d acc=%d", uid, acc_id)
-            return _err(f"Ошибка: {str(exc)[:140]}", 400)
+            return _err(_console_error_ru(exc), 400)
         if not res.get("ok"):
             return _err(res.get("error") or "Не удалось получить диалоги", 400)
         return _json_resp({"ok": True, "dialogs": res.get("dialogs", [])})
@@ -2136,7 +2159,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Аккаунт не ответил за 60с — проверьте прокси/сессию", 400)
         except Exception as exc:
             log.exception("account_dialog_history uid=%d acc=%d", uid, acc_id)
-            return _err(f"Ошибка: {str(exc)[:140]}", 400)
+            return _err(_console_error_ru(exc), 400)
         if not res.get("ok"):
             return _err(res.get("error") or "Не удалось получить историю", 400)
         return _json_resp({"ok": True, "peer_name": res.get("peer_name"),
@@ -2172,7 +2195,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Аккаунт не ответил за 60с — проверьте прокси/сессию", 400)
         except Exception as exc:
             log.exception("account_dialog_send uid=%d acc=%d", uid, acc_id)
-            return _err(f"Ошибка: {str(exc)[:140]}", 400)
+            return _err(_console_error_ru(exc), 400)
         if not res.get("ok"):
             return _err(res.get("error") or "Не удалось отправить", 400)
         return _json_resp({"ok": True, "message_id": res.get("message_id")})
@@ -2234,7 +2257,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Отправка файла не завершилась за 180с — проверьте прокси/сессию", 400)
         except Exception as exc:
             log.exception("account_dialog_send_file uid=%d acc=%d", uid, acc_id)
-            return _err(f"Ошибка: {str(exc)[:140]}", 400)
+            return _err(_console_error_ru(exc), 400)
         if not res.get("ok"):
             return _err(res.get("error") or "Не удалось отправить файл", 400)
         return _json_resp({"ok": True, "message_id": res.get("message_id")})
@@ -2260,7 +2283,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Аккаунт не ответил за 60с — проверьте прокси/сессию", 400)
         except Exception as exc:
             log.exception("account_contacts uid=%d acc=%d", uid, acc_id)
-            return _err(f"Ошибка: {str(exc)[:140]}", 400)
+            return _err(_console_error_ru(exc), 400)
         if not res.get("ok"):
             return _err(res.get("error") or "Не удалось получить контакты", 400)
         return _json_resp({"ok": True, "contacts": res.get("contacts", [])})
@@ -2501,6 +2524,65 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("account_check_one uid=%d acc=%d", uid, acc_id)
             return _owner_reason.response(exc)
 
+    # Условие «залип» — ОДНО на подъём флота и на его предпросмотр. Пять
+    # признаков залипания легко разойтись двум копиям, а тогда кнопка обещает
+    # одно число, а поднимает другое.
+    _REVIVE_STUCK_SQL = (
+        " AND ("
+        "      COALESCE(is_active, FALSE) = FALSE"
+        "   OR COALESCE(in_operation, FALSE) = TRUE"
+        "   OR cooldown_until IS NOT NULL"
+        "   OR COALESCE(acc_status, 'active') <> 'active'"
+        "   OR COALESCE(trust_score, 1.0) < 1.0"
+        ")")
+
+    async def _revive_busy(uid: int) -> tuple[list[int], set[int]]:
+        """Аккаунты владельца с сессией и те из них, что заняты прямо сейчас.
+
+        Оба источника правды: аренда в БД (её держит любой процесс) и память
+        этого процесса. Бросает исключение при сбое — вызывающий обязан
+        фейлиться ЗАКРЫТО: цена ошибки здесь — сожжённая сессия.
+        """
+        _own = await pool.fetch(
+            "SELECT id, (op_lease_until IS NOT NULL "
+            "            AND op_lease_until > now()) AS leased "
+            "  FROM tg_accounts "
+            " WHERE owner_id=$1 AND session_str IS NOT NULL "
+            "   AND session_str != ''",
+            uid,
+        )
+        own_ids = [int(r["id"]) for r in (_own or [])]
+        busy = {int(r["id"]) for r in (_own or []) if r["leased"]}
+        from services import op_worker as _opw
+        busy |= await _opw.accounts_busy_now(own_ids)
+        return own_ids, busy
+
+    async def accounts_revive_preview(request: web.Request) -> web.Response:
+        """Скольких поднимет «Поднять флот» — ТЕМ ЖЕ условием.
+
+        Подтверждение перечисляло, что именно снимется, но не говорило, со
+        скольких аккаунтов: на флоте, где залип один, и на флоте, где залипли
+        все двести, текст был один и тот же.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            own_ids, busy = await _revive_busy(uid)
+            stuck = await pool.fetchval(
+                "SELECT COUNT(*) FROM tg_accounts"
+                " WHERE owner_id=$1 AND session_str IS NOT NULL AND session_str != ''"
+                " AND NOT (id = ANY($2::int[]))"
+                " AND (op_lease_until IS NULL OR op_lease_until < now())"
+                + _REVIVE_STUCK_SQL,
+                uid, sorted(busy))
+        except Exception:
+            log.exception("accounts_revive_preview uid=%s", uid)
+            return _err("Не удалось проверить состояние флота", 500)
+        return _json_resp({"ok": True, "stuck": int(stuck or 0),
+                           "busy_skipped": len(busy),
+                           "with_session": len(own_ids)})
+
     async def accounts_revive(request: web.Request) -> web.Response:
         """«Поднять флот»: снять операционные блокировки со ВСЕХ аккаунтов
         владельца, у которых есть сессия, чтобы недавно переподключённый флот
@@ -2532,18 +2614,7 @@ def setup_routes(app: web.Application, pool) -> None:
         _own_ids: list[int] = []
         busy: set[int] = set()
         try:
-            _own = await pool.fetch(
-                "SELECT id, (op_lease_until IS NOT NULL "
-                "            AND op_lease_until > now()) AS leased "
-                "  FROM tg_accounts "
-                " WHERE owner_id=$1 AND session_str IS NOT NULL "
-                "   AND session_str != ''",
-                uid,
-            )
-            _own_ids = [int(r["id"]) for r in (_own or [])]
-            busy = {int(r["id"]) for r in (_own or []) if r["leased"]}
-            from services import op_worker as _opw
-            busy |= await _opw.accounts_busy_now(_own_ids)
+            _own_ids, busy = await _revive_busy(uid)
         except Exception:
             log.exception("accounts_revive uid=%s: проверка занятости", uid)
             return _err(
@@ -2572,14 +2643,8 @@ def setup_routes(app: web.Application, pool) -> None:
                    WHERE owner_id=$1
                      AND session_str IS NOT NULL AND session_str != ''
                      AND NOT (id = ANY($2::int[]))
-                     AND (op_lease_until IS NULL OR op_lease_until < now())
-                     AND (
-                           COALESCE(is_active, FALSE) = FALSE
-                        OR COALESCE(in_operation, FALSE) = TRUE
-                        OR cooldown_until IS NOT NULL
-                        OR COALESCE(acc_status, 'active') <> 'active'
-                        OR COALESCE(trust_score, 1.0) < 1.0
-                     )""",
+                     AND (op_lease_until IS NULL OR op_lease_until < now())"""
+                + _REVIVE_STUCK_SQL,
                 uid, sorted(busy),
             )
             try:
@@ -3077,6 +3142,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err(_import_err(exc, "Не удалось импортировать tdata"), 400)
 
     app.router.add_post("/api/miniapp/accounts/revive", accounts_revive)
+    app.router.add_get("/api/miniapp/accounts/revive/preview", accounts_revive_preview)
     # Подписи уровня риска — НА СЕРВЕРЕ: тот же балл печатает тревога
     # `account_monitor.ban_risk_check`, и собери подписи экран у себя, на
     # новом уровне два интерфейса продукта сказали бы разное.
@@ -3141,6 +3207,24 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/accounts/check", accounts_check)
     app.router.add_post("/api/miniapp/accounts/check_all", accounts_check)
 
+    async def accounts_cooled_preview(request: web.Request) -> web.Response:
+        """Сколько аккаунтов остывает — тем же списком, что и сбросит кнопка.
+
+        Подтверждение говорило «со всех остывающих» без числа, а остывание
+        назначено защитой от флуда: снимать его вслепую — это и есть способ
+        получить бан там, где причина ещё не ушла.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services.account_reset import cooled_account_ids
+        try:
+            cooled = await cooled_account_ids(pool, uid)
+        except Exception:
+            log.exception("accounts_cooled_preview uid=%d", uid)
+            return _err(_INTERNAL_ERROR, 500)
+        return _json_resp({"ok": True, "cooled": len(cooled)})
+
     async def accounts_reset_cooled(request: web.Request) -> web.Response:
         """Снять кулдаун и риск-карантин со ВСЕХ остывающих аккаунтов.
 
@@ -3182,6 +3266,7 @@ def setup_routes(app: web.Application, pool) -> None:
 
     app.router.add_post("/api/miniapp/accounts/mass", accounts_mass)
     app.router.add_post("/api/miniapp/accounts/reset_cooled", accounts_reset_cooled)
+    app.router.add_get("/api/miniapp/accounts/cooled", accounts_cooled_preview)
     app.router.add_post("/api/miniapp/account/{acc_id}/profile", account_profile)
     app.router.add_post("/api/miniapp/account/{acc_id}/login_code", account_login_code)
     app.router.add_post("/api/miniapp/account/{acc_id}/check_restriction", account_check_restriction)

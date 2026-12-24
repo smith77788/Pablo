@@ -1472,7 +1472,11 @@ async function submitGrowth(dryRun) {
   btn.disabled=true; btn.textContent=dryRun?'Ищу группы…':'Запускаю…';
   try {
     const r=await api('/api/miniapp/growth',{method:'POST',body:JSON.stringify(body)});
-    toast(dryRun ? `🔍 Ищу группы (#${r.op_id}) — список будет в истории` : `🌿 Продвижение запущено (#${r.op_id})`);
+    // Оценку после запуска берём С СЕРВЕРА (eta_min/eta_max): она посчитана по
+    // тем же паузам, которыми операция реально живёт, и это последнее число,
+    // которое владелец видит перед тем, как закрыть экран.
+    const eta = (r.eta_max ? ' · займёт ~' + num(r.eta_min||0) + '–' + num(r.eta_max) + ' мин' : '');
+    toast(dryRun ? `🔍 Ищу группы (#${r.op_id}) — список будет в истории` : `🌿 Продвижение запущено (#${r.op_id})${eta}`);
     growthTab('history');
   } catch(e) { errEl.textContent=errRu(e,'Ошибка'); }
   finally { btn.disabled=false; btn.textContent=label; }
@@ -1733,4 +1737,82 @@ async function botCatalogGo(b) {
     if(ok()){if(_toastLast.msg===e)hideToast();c.openBotCatalog(BOT_SEARCH);}}
   catch{if(ok()){b.dataset.retry='?retry='+Date.now();toast(e);}}
   finally{b.disabled=false;}
+}
+
+// Теги подписчиков как АУДИТОРИЯ рассылки. Теги у бота были давно (их пишет
+// автоматизация, по ним работает срез списка и выгрузка), а рассылке они были
+// недоступны: «только тем, у кого стоит #опт» продукт не умел нигде. Условие
+// собирает общая дверь сервера (broadcaster.segment_clause), поэтому счётчик
+// получателей, предпросмотр и отправка берут ОДНУ аудиторию.
+async function loadBcastTagOptions() {
+  const sel = document.getElementById('bcastSegment');
+  const bot = document.getElementById('bcastBot');
+  if (!sel || !bot || !bot.value) return;
+  // Прошлые теги убираем: они от прошлого бота, а тег чужого бота — пустая
+  // аудитория, и рассылка «никому» выглядела бы как поломка.
+  sel.querySelectorAll('option[data-tagopt]').forEach(o => o.remove());
+  try {
+    const d = await api('/api/miniapp/bot/'+encodeURIComponent(bot.value)+'/tags');
+    for (const t of (d.tags || [])) {
+      // Пустой тег — пустая аудитория, а подпись «С тегом #undefined» ещё и
+      // предлагает её выбрать. Строка без имени тега пропускается целиком:
+      // выбирать в ней нечего (14.12.2026, найдено обходом экранов).
+      const _tag = oneOf(t.tag);
+      if (!_tag) continue;
+      const o = document.createElement('option');
+      o.value = 'tag:' + _tag;
+      o.textContent = 'С тегом #' + _tag + ' (' + num(t.count) + ')';
+      o.setAttribute('data-tagopt', '1');
+      sel.appendChild(o);
+    }
+  } catch(_) { /* теги — уточнение выбора, а не условие его работы */ }
+}
+
+// Управление тегом целиком: переименовать у всех или снять у всех.
+// Переименования не было нигде — ни в мини-аппе, ни в боте (там только
+// удаление), поэтому опечатка в теге, который уже раздала автоматизация,
+// лечилась снятием у всех и расстановкой заново, то есть никак.
+async function botTagMenu(botId, tag, cnt) {
+  const act = await askChoice('Тег #' + tag + ' · ' + num(cnt) + ' '
+    + plural(cnt, 'человек', 'человека', 'человек'), [
+      {value:'rename', label:'✏️ Переименовать у всех'},
+      {value:'delete', label:'🗑 Снять у всех'}]);
+  if (!act) return;
+  try {
+    if (act === 'rename') {
+      const raw = await askPrompt('Новое имя тега', {value: tag, placeholder:'например: опт'});
+      if (raw === null) return;
+      const next = String(raw).trim().replace(/^#/, '').slice(0, 64);
+      if (!next || next === tag) { toast('Имя не изменилось'); return; }
+      const r = await api('/api/miniapp/bot/'+botId+'/tag',
+        {method:'PATCH', body: JSON.stringify({tag: tag, new_tag: next})});
+      // Говорим и «было», и «перенесено»: у кого новый тег уже стоял, второй
+      // строки не появилось, и числа законно расходятся.
+      toast('✅ #' + tag + ' → #' + next + ': ' + num(Number(r.moved||0)) + ' из '
+        + num(Number(r.had||0)));
+    } else {
+      if (!await askConfirm('Снять тег #' + tag + ' у ' + num(cnt) + ' '
+          + plural(cnt, 'подписчика', 'подписчиков', 'подписчиков')
+          + '? Срезы и рассылки по этому тегу перестанут кого-либо находить.')) return;
+      const r = await api('/api/miniapp/bot/'+botId+'/tag?tag='+encodeURIComponent(tag),
+        {method:'DELETE'});
+      toast('✅ Тег снят у ' + num(Number(r.removed||0)));
+    }
+    // Перерисовываем ТОТ экран, на котором стоит список тегов (аудитория
+    // бота), а не статистику: перерисовка чужого экрана оставила бы старые
+    // числа под новым тостом.
+    if (typeof loadAudience === 'function') {
+      loadAudience(botId, typeof AUD_NAME !== 'undefined' ? AUD_NAME : '');
+    }
+  } catch(e) { toast('⚠️ '+errRu(e, 'Не удалось изменить тег')); }
+}
+
+// Подпись одна на оба места: и у списка, и у переключателя галочки. Когда
+// страница короче флота, она прямо называет оба числа — иначе «из 500»
+// читалось как «это все аккаунты».
+function _setterPickedLine() {
+  const shown = SETTER_ACCS.length;
+  const total = Math.max(Number(SETTER_TOTAL || 0), shown);
+  return 'Выбрано: ' + num(SETTER_PICKED.size) + ' из ' + num(shown)
+    + (total > shown ? ' · показаны первые ' + num(shown) + ' из ' + num(total) : '');
 }
