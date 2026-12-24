@@ -19,7 +19,7 @@ try {
     page.on('pageerror', error => errors.push(error.message));
 
     let liveGate, analyticsGate, liveCalls=0, analyticsCalls=0;
-    let deny = false, failAttention = false, attentionCalls=0, visualCalls=0;
+    let deny = false, failAttention = false, attentionCalls=0, visualCalls=0, attentionPayload;
     const posts=[];
     await page.route('**/*',async route=>{
       const url=new URL(route.request().url());
@@ -40,7 +40,12 @@ try {
         if (url.pathname === '/api/miniapp/dashboard_realtime') {
           const n = ++analyticsCalls;
           if (n === 2) await new Promise(resolve=>{analyticsGate=resolve;});
-          return route.fulfill({json:{top_channels:[{name:n===2 ? 'Устаревшая аналитика' : 'Тестовый канал',subscribers:11}]}});
+          const range = url.searchParams.get('range') || '7d';
+          const days = { '7d': 7, '30d': 30, '90d': 90 }[range];
+          const history = Array.from({length:days}, (_,i)=>({day:String(i+1),value:0}));
+          return route.fulfill({json:{range,total_subscribers:11,total_channels:1,total_posts:0,total_accounts:0,growth_7d:0,
+            subs_history:history,views_history:history,engagement_history:history,
+            top_channels:[{name:n===2 ? 'Устаревшая аналитика' : 'Тестовый канал',subscribers:11}],recent_activity:[]}});
         }
         if (url.pathname === '/api/miniapp/dashboard/visual') {
           if (++visualCalls === 1) return route.fulfill({status:500,json:{error:'fixture'}});
@@ -50,7 +55,7 @@ try {
           attentionCalls++;
           return failAttention
             ? route.fulfill({status:500,json:{error:'fixture'}})
-            : route.fulfill({json:{total:1,high:1,items:[
+            : route.fulfill({json:attentionPayload??{total:1,high:1,items:[
                 {title:'Нужна проверка подключения',detail:'Синтетическое исключение',severity:'high'}
               ]}});
         }
@@ -136,6 +141,27 @@ try {
     await page.keyboard.press('Enter');
     await body.getByText('Нужна проверка подключения').waitFor();
     assert.equal(await attention.getAttribute('aria-pressed'),'true');
+    attentionPayload={total:0,high:0,items:[]};
+    await navigate(attention);
+    await body.getByText('Подтверждённых предупреждений нет',{exact:true}).waitFor();
+    attentionPayload={total:1,high:0,items:[{kind:'bots_unavailable',title:'Проверка ботов недоступна',severity:'info'}]};
+    await navigate(attention);
+    await body.getByText('Проверка неполная',{exact:true}).waitFor();
+    assert.equal(await body.getByText('Подтверждённых предупреждений нет',{exact:true}).count(),0);
+    assert.equal(await body.locator('button[id^=udBtn]').count(),0);
+    for(const malformed of [{total:0,high:0,items:[null]},
+        {total:1,high:0,items:[{kind:'bots_unavailable',title:'Недоступно',severity:'info',action:{label:'fixture',screen:'bots'}}]}]){
+      attentionPayload=malformed;
+      await navigate(attention);
+      await retry.waitFor();
+      assert.equal(await page.evaluate(()=>_UD_ITEMS.length),0);
+      await page.evaluate(()=>_udAct(0));
+      assert.deepEqual(posts,[]);
+    }
+    attentionPayload=undefined;
+    await retry.click();
+    await body.getByText('Нужна проверка подключения').waitFor();
+
 
     await navigate(fleet);
     await body.getByText('Здоровье флота').waitFor();

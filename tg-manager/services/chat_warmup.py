@@ -2,14 +2,12 @@
 
 Пользователь указывает чат, выбирает аккаунты флота и режим — флот вступает и
 ведёт естественную беседу: между собой по темам и/или реагируя на реальных
-участников, понимая контекст. Осмысленность — за счёт LLM (`ai_claude`): каждая
-реплика генерируется по СВЕЖЕМУ контексту чата в роли живого человека, а не по
-шаблону. Это принципиально отличает модуль от `activity_engine`/`ghost` (там
-случайные шаблоны реакций).
+участников. История чата может содержать конфиденциальные данные, поэтому
+генерация реплик и описаний фото не выполняется внешними моделями.
 
 Композиция существующих модулей:
-  • spintax_ai.complete — генерация реплики по контексту с каскадом провайдеров:
-    Claude Opus (ключ/ambient) → бесплатный fallback Groq/OpenRouter/Gemini;
+  • генерация по контексту отключена до появления проверенной локальной модели;
+    внешние модели не получают переписки и фото;
   • account_manager (_make_client / send / join) — чтение и отправка флотом;
   • op_worker.try_claim_account — атомарный захват сессии (без AUTH_KEY_DUPLICATED);
   • fleet_governor / geo_tempo — человеческий темп, тишина под давлением;
@@ -358,14 +356,7 @@ def sanitize_reply(text: str, max_len: int = MAX_REPLY_LEN) -> str:
 
 async def generate_reply(persona_desc: str, recent: list[dict], target: dict | None,
                          topics: str, mode: str) -> str | None:
-    """Сгенерировать осмысленную реплику по контексту. None — если LLM недоступен
-    или ответ пустой/не прошёл очистку (лучше пропустить ход, чем слать мусор:
-    осмысленность важнее активности).
-
-    Каскад: сначала Claude (ключ/ambient), затем ФИКСИРОВАННАЯ Groq-модель
-    действующую текстовую модель Groq, затем прочие
-    OpenAI-совместимые провайдеры (OpenRouter/Gemini) через spintax_ai. Так
-    разогрев работает даже без ключа Anthropic — достаточно бесплатного Groq."""
+    """None, пока обработка переписки локальной моделью недоступна."""
     text, _ = await generate_reply_detailed(persona_desc, recent, target, topics, mode)
     return text
 
@@ -375,158 +366,29 @@ async def generate_reply_detailed(persona_desc: str, recent: list[dict],
                                   mode: str, *, lang: str | None = None,
                                   reply_len: str | None = None,
                                   engine: dict | None = None) -> tuple[str | None, str]:
-    """То же самое, но вместе с ПРИЧИНОЙ, если реплики нет.
+    """Не собираем и не передаём контекст в модель без локального обработчика."""
+    return None, privacy_reason()
 
-    `engine` — «мотор» персоны: {provider, model, temperature, owner_id}. Если
-    владелец выбрал персоне модель, она идёт ПЕРВОЙ через единый шлюз (учёт
-    расхода на владельца, паузы лимитов), а общий каскад — в запас.
 
-    Зачем отдельная функция. Каскад провайдеров глотал ошибки каждого: ключ
-    неверный, квота кончилась, провайдер не отвечает — снаружи всё это
-    выглядело одинаково («реплики нет»), и разогрев молчал без объяснений. А
-    действия у владельца разные: неверный ключ надо менять, перегрузку —
-    переждать. Возвращаем (текст|None, причина по-русски); причина пустая,
-    когда текст есть.
-
-    Контракт `generate_reply` не меняется: она тонкая обёртка над этой.
-    """
-    errors: list[str] = []
-    try:
-        from services import ai_claude, spintax_ai
-        from services.ai_providers import configured_providers
-        # Нет ни Claude, ни настроенных провайдеров → писать нечем.
-        if not (ai_claude.enabled() or configured_providers()):
-            return None, _no_text_reason()
-        system, user = build_dialogue_prompt(persona_desc, recent, target, topics, mode,
-                                             lang=lang, reply_len=reply_len)
-        raw = None
-        eng = engine or {}
-        # 0) Модель, выбранная персоне владельцем.
-        if eng.get("provider"):
-            from services import ai_gateway
-            r = await ai_gateway.chat(
-                [{"role": "system", "content": system}, {"role": "user", "content": user}],
-                task=ai_gateway.TASK_CUSTOMER, owner_id=eng.get("owner_id"),
-                max_tokens=300, temperature=float(eng.get("temperature") or 0.9),
-                prefer_provider=str(eng["provider"]), prefer_model=str(eng.get("model") or ""))
-            raw = r.text
-            if not raw and r.errors:
-                errors.append("Модель персоны: " + "; ".join(r.errors)[:160])
-        # 1) Claude Opus — предпочтительный путь.
-        if not (raw and raw.strip()) and ai_claude.enabled():
-            try:
-                raw = await ai_claude.complete(system, user, timeout=60.0)
-            except Exception as e:
-                raw = None
-                errors.append(f"Claude: {e}")
-        # 2) Groq на зафиксированной llama-3.3-70b.
-        if not (raw and raw.strip()):
-            raw, _err = await _groq_complete_detailed(system, user)
-            if _err:
-                errors.append(f"Groq: {_err}")
-        # 3) Остальные провайдеры (OpenRouter/Gemini) — общий каскад spintax_ai.
-        if not (raw and raw.strip()):
-            try:
-                raw = await spintax_ai.complete(system, user)
-            except Exception as e:
-                raw = None
-                errors.append(f"Остальные провайдеры: {e}")
-        clean = sanitize_reply(raw or "", REPLY_LEN_MAX.get(
-            (reply_len or "short").lower(), MAX_REPLY_LEN)) or None
-        if clean:
-            return clean, ""
-        if errors:
-            return None, "Провайдеры ответили ошибкой — " + "; ".join(errors)[:200]
-        if raw and raw.strip():
-            # Текст был, но очистка его забраковала: самораскрытие ИИ или мусор.
-            return None, "Ответ модели не прошёл очистку — ход пропущен"
-        return None, _no_text_reason()
-    except Exception as e:
-        log.debug("chat_warmup.generate_reply failed: %s", e)
-        return None, f"Генерация сорвалась: {e}"
+def privacy_reason() -> str:
+    return ("Защита конфиденциальности: локальная модель недоступна; "
+            "переписка и фото не передаются внешним моделям")
 
 
 def _no_text_reason() -> str:
-    """Почему реплики нет: совсем нечем писать или модель не ответила сейчас."""
-    try:
-        from services import ai_claude
-        from services.ai_providers import configured_providers
-
-        if ai_claude.enabled() or configured_providers():
-            return ("Модель не вернула текст — ход пропущен "
-                    "(обычно временно: перегрузка или таймаут провайдера)")
-    except Exception:
-        return "Текст не сгенерирован: генератор ответов недоступен"
-    # Запись журнала читают и владелец, и администратор платформы, а роль в
-    # момент записи неизвестна. Поэтому текст честен для обоих: ЧЬЯ это
-    # настройка и где она лежит. «Задайте ключ в админ-меню» было тупиком для
-    # владельца — такого меню у него нет.
-    return ("Не задан ни один ключ ИИ — флот вступил в чат, но писать ему нечем. "
-            "Ключи ИИ задаёт администратор платформы: в боте /admin → «🤖 AI-ключи»")
+    return privacy_reason()
 
 
 async def _groq_complete(system: str, user: str, timeout: float = 45.0) -> str | None:
-    """Прямой вызов Groq на ФИКСИРОВАННОЙ модели GROQ_WARMUP_MODEL. None — если
-    Groq не настроен или запрос не удался (тогда вызывающий идёт дальше по каскаду)."""
+    """Совместимый отказ: прямой внешний вызов для переписки запрещён."""
     text, _ = await _groq_complete_detailed(system, user, timeout)
     return text
 
 
 async def _groq_complete_detailed(system: str, user: str,
                                   timeout: float = 45.0) -> tuple[str | None, str]:
-    """То же, но вместе с текстом ошибки — её имя владелец и увидит в журнале."""
-    try:
-        from services.ai_providers import configured_providers
-        prov = next((p for p in configured_providers() if getattr(p, "name", "") == "groq"), None)
-        if not prov:
-            return None, ""
-        from services import llm_share
-        # Разогрев — фон: свою дневную долю бесплатного Groq он исчерпал —
-        # останавливается, а остаток лимита идёт клиентам и CRM.
-        if not await llm_share.room("groq"):
-            return None, llm_share.REFUSED
-        from openai import AsyncOpenAI
-        client = AsyncOpenAI(api_key=prov.api_key, base_url=prov.base_url, timeout=timeout)
-        msgs = [{"role": "system", "content": system},
-                {"role": "user", "content": user}]
-        from services import llm_gate
-        from services.spintax_ai import explain_error
-
-        candidates = normalize_models("groq", [GROQ_WARMUP_MODEL]
-                                      + list(getattr(prov, "models", []) or []))
-        scope = llm_gate.retirement_scope(prov)
-        tried: list[str] = []
-        while candidates and len(tried) < 5:
-            model = candidates.pop(0)
-            if model in tried:
-                continue
-            tried.append(model)
-            if not await llm_gate.model_retired("groq", model, scope=scope):
-                if await llm_gate.blocked_until("groq", model):
-                    return None, "превышен лимит запросов — ИИ на паузе"
-                await llm_share.note("groq")
-                try:
-                    resp = await client.chat.completions.create(
-                        model=model, messages=msgs, max_tokens=300, temperature=0.9)
-                    txt = (resp.choices[0].message.content or "").strip()
-                    return (txt or None), ("" if txt else "пустой ответ модели")
-                except Exception as exc:
-                    if await llm_gate.note_limit("groq", model, exc):
-                        return None, "превышен лимит запросов — ИИ на паузе"
-                    if not _is_model_error(exc):
-                        return None, explain_error(exc)
-                    await llm_gate.note_retired("groq", model, scope=scope)
-                    log.warning("chat_warmup: модель %s недоступна у Groq", model)
-            if not candidates:
-                alt = await _groq_alive_model(client, tried, scope=scope)
-                if alt:
-                    candidates.append(alt)
-        return None, (f"модель {GROQ_WARMUP_MODEL} недоступна у провайдера; "
-                      "действующая замена не найдена — сообщите администратору платформы")
-    except Exception as e:
-        from services.spintax_ai import explain_error
-        log.debug("chat_warmup._groq_complete failed: %s", type(e).__name__)
-        return None, explain_error(e)
+    """Даже прямой вызов не обнаруживает провайдер и не отправляет промпт."""
+    return None, privacy_reason()
 
 
 #: Признаки того, что провайдер отверг именно МОДЕЛЬ, а не запрос целиком.
@@ -542,40 +404,6 @@ def _is_model_error(exc: Exception) -> bool:
     """Отказ по модели (её сняли с обслуживания), а не по ключу или сети."""
     low = str(exc).lower()
     return "model" in low and any(m in low for m in _MODEL_ERROR_MARKS)
-
-
-async def _groq_alive_model(client, excluded=(), *, scope: str = "") -> str:
-    """Живая модель провайдера взамен снятой. Пустая строка — если не нашлась.
-
-    Сначала актуальные production-модели, затем крупная llama и другие
-    текстовые модели. Уже отвергнутые идентификаторы не пробуем повторно. Список
-    спрашивается у самого провайдера, поэтому следующее снятие модели переживём
-    без правки кода.
-    """
-    try:
-        listing = await client.models.list()
-        ids = [str(getattr(m, "id", "") or "") for m in (listing.data or [])]
-        from services import llm_gate
-        ids = [i for i in ids if i and i not in excluded
-               and not any(part in i.lower() for part in
-                           ("whisper", "tts", "guard", "orpheus", "compound"))
-               and normalize_models("groq", [i]) == [i]]
-        ids = [i for i in ids if not await llm_gate.model_retired("groq", i, scope=scope)]
-        if not ids:
-            return ""
-        for preferred in ("openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"):
-            if preferred in ids:
-                return preferred
-        for want in (lambda i: "llama" in i and "70b" in i,
-                     lambda i: "llama" in i,
-                     lambda i: True):
-            hit = sorted(i for i in ids if want(i))
-            if hit:
-                return hit[0]
-        return ""
-    except Exception as exc:
-        log.debug("chat_warmup: список моделей провайдера недоступен: %s", exc)
-        return ""
 
 
 # ── CRUD сессий ──────────────────────────────────────────────────────────────
@@ -1125,13 +953,13 @@ async def diagnose(pool, owner_id: int, session: dict) -> dict:
     Владельцу, у которого разогрев «активен, а флот молчит», ответ нужен в ту
     секунду, когда он открыл экран, — и все данные для него уже лежат в базе:
     статус аккаунта, пауза Telegram, карантин по здоровью, захват под операцию,
-    наличие ключа ИИ. Проверяем ровно те условия, по которым ход отказывается
+    доступность локальной обработки ИИ. Проверяем условия, по которым ход отказывается
     говорить, и в том же порядке.
 
     Возвращает {"ready": N, "accounts": [{label, ok, reason}], "global": [причины]}.
     Никогда не бросает: диагностика не имеет права сломать экран.
     """
-    out: dict = {"ready": 0, "accounts": [], "global": []}
+    out: dict = {"ready": 0, "accounts": [], "global": [privacy_reason()]}
     try:
         ids = [int(a) for a in (session.get("account_ids") or [])]
         if not ids:
@@ -1167,16 +995,6 @@ async def diagnose(pool, owner_id: int, session: dict) -> dict:
             if not out["ready"]:
                 out["global"].append(
                     "Ни один аккаунт сессии сейчас не может сделать ход")
-        try:
-            from services import ai_claude
-            from services.ai_providers import configured_providers
-
-            if not (ai_claude.enabled() or configured_providers()):
-                out["global"].append(
-                    "Не задан ни один ключ ИИ: разогрев пишет только тексты, "
-                    "которые сочиняет модель")
-        except Exception:
-            log.debug("chat_warmup.diagnose: статус ИИ недоступен", exc_info=True)
     except Exception as exc:
         log.debug("chat_warmup.diagnose: %s", exc)
     return out
@@ -1292,13 +1110,7 @@ def _sender_name(msg) -> str:
 
 
 # ── Зрение ──────────────────────────────────────────────────────────────────
-# Фото без подписи для разогрева было пустым сообщением: на «гляньте, что
-# пришло» флот отвечал мимо или не отвечал вовсе, хотя половина живого чата —
-# скрины, мемы и фото. Новое фото описывается моделью со зрением и входит в
-# разговор репликой «[фото: …]». Описание кэшируется: картинку смотрят один раз.
-SEEN_PHOTOS_MAX = 500
-_SEEN_PHOTOS: dict[str, str] = {}
-
+# Фото не загружаются для внешнего описания.
 
 def is_photo(msg) -> bool:
     """Сообщение — фото (Telethon MessageMediaPhoto). ЧИСТАЯ."""
@@ -1316,35 +1128,7 @@ def photo_line(desc: str, caption: str = "") -> str:
 
 async def see_photo(client, raw, recent: list[dict], *, last_seen: int,
                     chat_key: str, owner_id) -> bool:
-    """Описать самое свежее НОВОЕ фото от живого человека и вписать описание в
-    его реплику. True — описание есть. Никогда не кидает."""
-    by_id = {int(getattr(m, "id", 0) or 0): m for m in raw or []}
-    for item in reversed(recent or []):
-        if item.get("is_fleet") or item.get("is_self") or int(item.get("id") or 0) <= int(last_seen or 0):
-            continue
-        msg = by_id.get(int(item["id"]))
-        if msg is None or not is_photo(msg):
-            continue
-        key = f"{chat_key}:{item['id']}"
-        desc = _SEEN_PHOTOS.get(key)
-        if desc is None:
-            desc = ""
-            try:
-                from services import ai_gateway
-                data = await asyncio.wait_for(client.download_media(msg, file=bytes),
-                                              timeout=_TG_TIMEOUT)
-                r = await ai_gateway.describe_image(data or b"", owner_id=owner_id,
-                                                    hint=item.get("text") or "")
-                desc = r.text or ""
-            except Exception as exc:  # noqa: BLE001 - без зрения ход идёт, как раньше
-                log.debug("chat_warmup: фото %s не описано: %s", key, exc)
-            if len(_SEEN_PHOTOS) >= SEEN_PHOTOS_MAX:
-                _SEEN_PHOTOS.pop(next(iter(_SEEN_PHOTOS)))
-            _SEEN_PHOTOS[key] = desc
-        if desc:
-            item["text"] = photo_line(desc, item.get("text") or "")
-            item["photo"] = True
-        return bool(desc)
+    """Нет локального зрения: не скачиваем, не описываем, не меняем реплику."""
     return False
 
 
@@ -1893,9 +1677,8 @@ async def _process_session(pool, session: dict) -> None:
             else:
                 # reply пусто — мусора в чат не шлём, но молчать об этом нельзя:
                 # снаружи это выглядит как мёртвый разогрев, и ровно так оно и
-                # выглядело. Две причины разные, и действия у владельца разные:
-                # ключа ИИ нет вовсе (писать нечем — задать ключ) против того,
-                # что модель не ответила на этот запрос (само пройдёт).
+                # выглядело. При запрете передачи причина приватности сохраняется
+                # в журнале, а не выдаётся за ошибку внешнего провайдера.
                 await _log(pool, session, "skipped", _why or _no_text_reason(),
                            account_id=speaker, kind=plan["kind"])
     except Exception as e:

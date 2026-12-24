@@ -1799,14 +1799,15 @@ async function spHome(arg) {
     ]);
     _spBots = bots.bots || [];
     _spCurrent = { _home: d.personas || [] };
+    const ready = d.inference_available === true;
+    const status = '<div class="ui-alert">' + (ready ? 'Локальная модель доступна' :
+      d.inference_available === false ? 'ИИ недоступен' : 'Доступность ИИ не подтверждена') + '</div>';
     if (!(d.personas || []).length) {
-      body.innerHTML = '<div class="ui-empty" style="padding:24px 8px;text-align:center">' +
+      body.innerHTML = status + '<div class="ui-empty" style="padding:24px 8px;text-align:center">' +
         '<div style="font-size:40px">🧑‍💼</div>' +
         '<div style="font-size:var(--fs-lg);font-weight:600;margin:8px 0">ИИ-менеджер продаж</div>' +
-        '<div style="color:var(--hint);margin-bottom:16px">Отвечает клиентам в вашем боте, называет ' +
-        'цены из прайса, принимает заказы и передаёт сложные вопросы людям. Запуск займёт ' +
-        'пять коротких шагов.</div>' +
-        '<button class="btn btn-p" style="width:100%" onclick="spWiz(0)">Запустить менеджера</button></div>';
+        '<div style="color:var(--hint);margin-bottom:16px">Настройте менеджера, прайс и обработку заказов.</div>' +
+        '<button class="btn btn-p" style="width:100%" onclick="spWiz(0)">Настроить менеджера</button></div>';
       return;
     }
     const money = (c, cur) => num(Math.round((c || 0) / 100)) + (cur ? ' ' + esc(cur) : '');
@@ -1815,7 +1816,7 @@ async function spHome(arg) {
       '<div class="ui-stat-lbl">' + lbl + '</div><div class="ui-stat-val">' + val + '</div>' +
       '<div class="ui-stat-sub">' + (sub || '') + '</div></div>';
     const n = d.now || {}, w = d.week || {}, r = d.revenue || {};
-    let h = '';
+    let h = status;
     for (const a of d.alerts || []) {
       h += '<div class="ui-alert ' + (a.key === 'ai' || a.key === 'handoffs' ? 'is-high' : 'is-medium') +
         '" onclick="spHome(\'go:' + esc(a.go) + '\')" style="cursor:pointer"><div class="ui-alert-body">' +
@@ -1823,10 +1824,10 @@ async function spHome(arg) {
     }
     if (!(d.alerts || []).length) {
       h += '<div class="ui-alert"><div class="ui-alert-body"><div class="ui-alert-title">' +
-        '✅ Всё под контролем: срочного ничего нет</div></div></div>';
+        'Подтверждённых предупреждений нет</div></div></div>';
     }
     h += '<div class="sec">Заказы сейчас</div><div class="ui-stats">' +
-      tile('🆕 Новые', num(n.new || 0), 'бот собирает данные', 'orders:new') +
+      tile('🆕 Новые', num(n.new || 0), 'ожидают обработки', 'orders:new') +
       tile('✅ Подтверждены', num(n.confirmed || 0), n.stuck ? n.stuck + ' без движения' : 'ждут отправки', 'orders:confirmed') +
       tile('🚚 В пути', num(n.shipping || 0), '', 'orders:shipping') +
       tile('💵 Выручка, 7 дней', money(r.cents, r.currency), num(r.orders || 0) + ' заказов', 'orders') +
@@ -1843,11 +1844,9 @@ async function spHome(arg) {
         '<div class="row-val">' + num(x.people) + ' чел. за 30 дней' +
         (x.waiting ? ' · ждут: ' + num(x.waiting) : '') +
         (x.price_cents ? ' · готовы платить до ' + money(x.price_cents, '') : '') +
-        '</div></div></div>').join('') +
-      '<div style="color:var(--hint);font-size:var(--fs-sm);margin:4px 2px 8px">Добавьте товар в прайс, ' +
-        'и тем, кто ждёт, менеджер напишет сам один раз.</div>';
+        '</div></div></div>').join('');
     }
-    if ((d.steps || []).length) {
+    if (ready && (d.steps || []).length) {
       h += '<div class="sec">Что улучшить</div>' + d.steps.map((s, i) =>
         '<div class="row"><div class="row-ico">' + (i + 1) + '</div><div class="row-body">' +
         '<div class="row-val" style="white-space:normal">' + esc(s) + '</div></div></div>').join('');
@@ -1865,7 +1864,7 @@ async function spHome(arg) {
       '</div><div class="row-val">' + (p.bot_id ? '@' + esc(p.bot_username || String(p.bot_id)) :
         '<span style="color:var(--red)">не назначен боту</span>') +
       ' · товаров: ' + num(p.products || 0) +
-      (p.is_active ? '' : ' · <span style="color:var(--red)">выключен</span>') +
+      (p.is_active ? ' · включён в настройках' : ' · выключен в настройках') +
       '</div></div><span class="chev">›</span></div>').join('') +
       '<button class="btn btn-s" style="width:100%;margin:6px 0 4px" onclick="spWiz(0)">➕ Новый менеджер</button>';
     const tool = (ico, lbl, go) => '<button class="btn btn-s" style="flex:1 1 45%" onclick="spHome(\'go:' +
@@ -1971,7 +1970,7 @@ async function spWiz(step, act) {
       } else if (step === 5) {
         await api('/api/miniapp/sales/persona/' + w.pid,
           { method: 'PATCH', body: JSON.stringify({ is_active: true }) });
-        toast('Менеджер работает ✅');
+        toast('Настройки менеджера сохранены');
         _spCurrent = null;
         return spHome();
       }

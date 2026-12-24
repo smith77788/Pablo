@@ -948,7 +948,7 @@ async def _run_completion(persona: dict, messages: list[dict]) -> tuple[str | No
     """
     from services import ai_gateway
     reply = await ai_gateway.chat(
-        messages, task=ai_gateway.TASK_CUSTOMER,
+        messages, task=ai_gateway.TASK_CUSTOMER, local_only=True,
         owner_id=persona.get("owner_id"),
         max_tokens=_clamp(persona.get("max_tokens", 400), 64, 1200),
         temperature=float(persona.get("temperature") or 0.7),
@@ -956,7 +956,8 @@ async def _run_completion(persona: dict, messages: list[dict]) -> tuple[str | No
         prefer_model=persona.get("model") or "")
     info = {"providers": reply.providers, "provider": reply.provider,
             "model": reply.model, "errors": reply.errors,
-            "latency_ms": reply.latency_ms, "limited": reply.limited}
+            "latency_ms": reply.latency_ms, "limited": reply.limited,
+            "privacy_blocked": reply.privacy_blocked}
     return reply.text, info
 
 
@@ -1052,6 +1053,8 @@ async def generate_reply(persona: dict, products: list[dict], dialog: dict | Non
             "latency_ms": 0}
     if isinstance(dialog, dict):
         dialog["_ai_meta"] = meta
+        # A blocked/failed generation must not reuse actions from an earlier turn.
+        dialog.pop("_ai_actions", None)
     extra = []
     if isinstance(dialog, dict) and dialog.get("order_total_cents"):
         extra.append(int(dialog["order_total_cents"]))
@@ -1065,7 +1068,8 @@ async def generate_reply(persona: dict, products: list[dict], dialog: dict | Non
             log.warning("bot_sales_persona: generation failed (%s) — fallback",
                         "; ".join(info["errors"])[:300] or "нет провайдеров")
             # Модель не ответила вовсе: клиента ведут люди (handle_incoming).
-            meta["ai_down"] = "limit" if info.get("limited") else "error"
+            meta["ai_down"] = ("privacy" if info.get("privacy_blocked") else
+                               "limit" if info.get("limited") else "error")
             return _fallback
         txt, model_actions = parse_actions(txt)
         if isinstance(dialog, dict):
@@ -1093,15 +1097,17 @@ async def generate_reply(persona: dict, products: list[dict], dialog: dict | Non
 
 
 async def diagnose_generation(persona: dict, products: list[dict] | None = None) -> dict:
-    """Диагностика: прогоняет ТОТ ЖЕ failover, что и боевой ответ, и честно
-    сообщает — какой провайдер сработал (ok) или почему НЕ сработал ни один."""
+    """Диагностика проходит ту же local-only границу, что и ответ клиенту.
+    Не отправляет настройки владельца для проверки внешнего провайдера."""
     messages = [{"role": "system", "content": build_system_prompt(persona, products or [])},
                 {"role": "user", "content": "Привет! Что у вас есть?"}]
     txt, info = await _run_completion(persona, messages)
     out = {"ok": bool(txt), "providers": info["providers"], "provider": info["provider"],
            "model": info["model"], "reply": txt, "error": None}
     if not txt:
-        if not info["providers"]:
+        if info.get("privacy_blocked"):
+            out["error"] = "Локальная модель недоступна; передача внешним моделям запрещена."
+        elif not info["providers"]:
             out["error"] = ("Не настроен ни один AI-провайдер. Задайте ключ в "
                             "админ-настройках AI (OpenAI/OpenRouter/Groq/Gemini).")
         elif info["errors"]:
@@ -1129,7 +1135,7 @@ async def extract_prefs_summary(persona: dict, dialog: dict) -> dict | None:
     reply = await ai_gateway.chat(
         [{"role": "system", "content": sys},
          {"role": "user", "content": convo[:4000]}],
-        task=ai_gateway.TASK_BACKGROUND, owner_id=persona.get("owner_id"),
+        task=ai_gateway.TASK_BACKGROUND, owner_id=persona.get("owner_id"), local_only=True,
         max_tokens=250, temperature=0.2, timeout=20.0)
     if not reply.text:
         return None

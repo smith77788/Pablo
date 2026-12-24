@@ -50,5 +50,71 @@ def test_wiring():
     weekly = (root / "services/crm_weekly.py").read_text()
     assert "crm_mentor.advice" in weekly and "crmplan:mentoroff" in weekly
     assert '"crmplan:mentoron"' in (root / "bot/handlers/crm_plan.py").read_text()
-    assert "TASK_BACKGROUND" in (root / "services/crm_mentor.py").read_text()
+    assert "ai_gateway" not in (root / "services/crm_mentor.py").read_text()
     assert "mentor BOOLEAN" in (root / "schema_v537_crm_mentor.sql").read_text()
+
+
+def test_weekly_private_digest_never_reaches_model_and_owner_keeps_it(monkeypatch):
+    from services import ai_gateway, crm_weekly, notify_outbox
+    sentinel = 'PRIVATE-SYNTHETIC-CRM-NOTE-751'
+    facts = {'moves': {'won': 2, 'won_prev': 3, 'lost': 1},
+             'lost_why': [(sentinel, 1)], 'cold': {'UAH': 100},
+             'promises': {'kept': 2, 'broken': 1}}
+    calls, deliveries = [], []
+
+    class Pool:
+        async def fetch(self, *args):
+            assert args[0] == crm_weekly._CLAIM_SQL
+            return [{'owner_id': 17}]
+
+        async def fetchval(self, *args):
+            assert args[1] == 17
+            return True
+
+    async def gather(pool, owner):
+        assert owner == 17
+        return facts
+
+    async def enqueue(pool, owner, pref, body, markup):
+        deliveries.append((owner, pref, body))
+        return True
+
+    async def forbidden(*args, **kwargs):
+        calls.append((args, kwargs))
+        return False
+
+    monkeypatch.setattr(crm_weekly, 'gather', gather)
+    monkeypatch.setattr(notify_outbox, 'enqueue', enqueue)
+    from services import ai_claude, ai_providers
+    def no_discovery(*args, **kwargs):
+        calls.append((args, kwargs))
+        return []
+    def no_client(*args, **kwargs):
+        calls.append((args, kwargs))
+        raise AssertionError("SDK construction not permitted")
+    monkeypatch.setattr(ai_providers, 'configured_providers', no_discovery)
+    monkeypatch.setattr(ai_providers, 'refresh_openrouter_models', forbidden)
+    monkeypatch.setattr(ai_claude, 'enabled', no_discovery)
+    monkeypatch.setattr(ai_claude, '_make_client', no_client)
+    monkeypatch.setattr(ai_gateway, '_record', lambda *a, **k: _noop())
+    async def allowed(*args, **kwargs):
+        return True, {}
+    monkeypatch.setattr(ai_gateway, 'check_limit', allowed)
+    assert asyncio.run(crm_weekly.send_due(Pool())) == 1
+    assert len(deliveries) == 1 and deliveries[0][0] == 17 and deliveries[0][1] == crm_weekly.PREF
+    assert sentinel in deliveries[0][2]
+    assert not calls
+    assert 'Просроченные обещания' in deliveries[0][2]
+
+
+async def _noop():
+    return None
+
+
+def test_local_tips_do_not_copy_free_text_or_invent_numbers():
+    sentinel = 'PRIVATE-NOTE-123'
+    assert cm.local_tips({'lost_why': [(sentinel, 1)], 'promises': {'broken': sentinel}}) == []
+    advice = cm.local_tips({'moves': {'won': 0, 'won_prev': 1, 'lost': 2}, 'lost_why': [(sentinel, 1)],
+                           'promises': {'broken': 1}, 'cold': {'SECRET-CURRENCY': 100}})
+    assert len(advice) == 3 and all(sentinel not in x and 'SECRET-CURRENCY' not in x for x in advice)
+    assert all(not cm._NUM.search(x) for x in advice)
