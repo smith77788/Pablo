@@ -9684,7 +9684,9 @@ async def _journal_done(pool, op_id: int, step_num: int, target,
 
 
 async def _journal_error(pool, op_id: int, step_num: int, target,
-                         message: str, log_ctx: str = "", where: str = "") -> None:
+                         message: str, log_ctx: str = "", where: str = "",
+                         acc_id: "int | None" = None,
+                         outcome: "str | None" = None) -> None:
     """Записать УПАВШУЮ цель в журнал операции.
 
     Зачем отдельная дверь рядом с `_journal_done`: до неё в журнал попадали
@@ -9698,17 +9700,21 @@ async def _journal_error(pool, op_id: int, step_num: int, target,
     пропустил бы объект, который как раз и НЕ исправлен. Поэтому здесь
     `_journal_write` (громкая потеря, но без закрытия цели) и замок
     `WHERE NOT EXISTS`: докатка оборвавшейся операции иначе удвоила бы строки.
+
+    acc_id — кто обрабатывал цель (вкладка «Исполнители»); outcome — код
+    итога, если исполнитель знает его точнее текста (класс исключения).
     """
     await _journal_write(
         pool,
-        """INSERT INTO operation_log(op_id, step_num, target, status, message, outcome)
-           SELECT $1::int,$2::int,$3::text,'error',$4::text,$5::text WHERE NOT EXISTS (
+        """INSERT INTO operation_log(op_id, step_num, target, status, message, outcome, acc_id)
+           SELECT $1::int,$2::int,$3::text,'error',$4::text,$5::text,$6::int WHERE NOT EXISTS (
                SELECT 1 FROM operation_log
                 WHERE op_id=$1 AND step_num=$2 AND target=$3
                   AND status='error' AND message=$4)""",
         int(op_id), int(step_num), (None if target is None else str(target)),
         (_jm := str(message).lstrip("❌ ").strip()[:500] or "ошибка без описания"),
-        _outcomes.classify_message(_jm),
+        outcome or _outcomes.classify_message(_jm),
+        (int(acc_id) if acc_id else None),
         log_ctx=log_ctx or f"[op={op_id}]", where=where or "journal_error",
     )
 

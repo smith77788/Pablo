@@ -79,15 +79,14 @@ def _cleanup_error_row(op_id: int, step: int, target: str, acc_id: int,
             int(acc_id), _oc.classify_exception(exc))
 
 
-async def _journal_cleanup_error(pool, op_id: int, step: int, target: str,
-                                 acc_id: int, what: str, exc: BaseException) -> None:
-    """Упавшую цель — в журнал с аккаунтом; громко, как остальные отметки."""
-    await _w._journal_write(
-        pool,
-        "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id, outcome) "
-        "VALUES($1,$2,$3,'error',$4,$5,$6)",
-        *_cleanup_error_row(op_id, step, target, acc_id, what, exc),
-        log_ctx=f"[cleanup op={op_id}]", where="account_cleanup")
+def _cleanup_error_kw(op_id: int, step: int, target: str, acc_id: int,
+                      what: str, exc: BaseException) -> dict:
+    """Аргументы `_journal_error` для упавшей цели чистки. ЧИСТАЯ."""
+    _op, _step, _target, message, _acc, outcome = _cleanup_error_row(
+        op_id, step, target, acc_id, what, exc)
+    return {"op_id": _op, "step_num": _step, "target": _target, "message": message,
+            "log_ctx": f"[cleanup op={op_id}]", "where": "account_cleanup",
+            "acc_id": _acc, "outcome": outcome}
 
 
 async def _own_channel_ids(pool: asyncpg.Pool, owner_id: int, account_id: int) -> list:
@@ -152,8 +151,8 @@ async def _exec_leave_all_chats(
             except Exception as exc:
                 _w.log.debug("leave_all_chats: skip %s: %s", getattr(d.entity, "id", "?"), exc)
                 failed += 1
-                await _journal_cleanup_error(pool, op_id, step, target, account_id,
-                                             "не вышел", exc)
+                await _w._journal_error(pool, **_cleanup_error_kw(
+                    op_id, step, target, account_id, "не вышел", exc))
             await pool.execute("UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
             await _w.cancellable_pause(pool, op_id, 1.5, "leave_all_chats")
     finally:
@@ -211,8 +210,8 @@ async def _exec_read_all_dialogs(
             except Exception as exc:
                 _w.log.debug("read_all_dialogs: skip %s: %s", getattr(d, "id", "?"), exc)
                 failed += 1
-                await _journal_cleanup_error(pool, op_id, step, target, account_id,
-                                             "не прочитан", exc)
+                await _w._journal_error(pool, **_cleanup_error_kw(
+                    op_id, step, target, account_id, "не прочитан", exc))
             await pool.execute("UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
             await asyncio.sleep(0.8)
     finally:
@@ -279,8 +278,8 @@ async def _exec_delete_private_dialogs(
             except Exception as exc:
                 _w.log.debug("delete_private_dialogs: skip %s: %s", getattr(d, "id", "?"), exc)
                 failed += 1
-                await _journal_cleanup_error(pool, op_id, step, target, account_id,
-                                             "не удалён", exc)
+                await _w._journal_error(pool, **_cleanup_error_kw(
+                    op_id, step, target, account_id, "не удалён", exc))
             await pool.execute("UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
             await _w.cancellable_pause(pool, op_id, 1.0, "delete_private_dialogs")
     finally:
@@ -361,8 +360,8 @@ async def _exec_delete_contacts(
                                                "удалён из контактов", acc_id=account_id)
                     except Exception as e:
                         _w.log_exc_swallow(_w.log, f"delete_contacts: single contact delete failed for user {getattr(u, 'id', '?')}: {e}")
-                        await _journal_cleanup_error(pool, op_id, step, target, account_id,
-                                                     "не удалён из контактов", e)
+                        await _w._journal_error(pool, **_cleanup_error_kw(
+                    op_id, step, target, account_id, "не удалён из контактов", e))
                     await pool.execute("UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
                     await _w.cancellable_pause(pool, op_id, 0.5, "delete_contacts")
         await pool.execute("UPDATE operation_queue SET done_items=$1 WHERE id=$2", deleted, op_id)

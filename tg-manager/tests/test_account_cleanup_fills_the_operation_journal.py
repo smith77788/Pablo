@@ -86,7 +86,8 @@ def test_every_left_chat_and_every_failure_lands_in_the_journal():
     ok = [r for r in rows if r[2] == "@club"]
     err = [r for r in rows if r[2] == "Барахолка · 2"]
     assert ok and ok[0][4] == 31, "успех записан без аккаунта — «Исполнители» пусты"
-    assert err and err[0][4] == 31 and err[0][5] == "flood_wait", err
+    # Отказ пишет общая дверь `_journal_error`: (op, шаг, цель, текст, код, аккаунт).
+    assert err and err[0][5] == 31 and err[0][4] == "flood_wait", err
     assert err[0][3].startswith("не вышел")
 
 
