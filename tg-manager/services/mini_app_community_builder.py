@@ -202,9 +202,9 @@ def setup_routes(app: web.Application, pool) -> None:
                                       lang=ci.norm_lang(data.get("lang"), ci.DEFAULT_LANG))
         except ct.ConfigError as e:
             return _err(str(e), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("cb_from_link uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, **res})
 
     async def cb_template_export(request: web.Request) -> web.Response:
@@ -1135,9 +1135,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 answer_id=_int(b.get("answer_id"), 0) or None))
         except ValueError as e:
             return _err(str(e), 409)
-        except Exception:
+        except Exception as exc:
             log.exception("cb_question_resolve uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def cb_brain_sections(request: web.Request) -> web.Response:
         uid, cid, bad = await _own_cb_community(request)
