@@ -106,24 +106,24 @@ def gateway(monkeypatch, pool):
     return calls
 
 
-def test_background_stops_on_a_used_share_and_goes_to_paid(gateway, pool, monkeypatch):
+def test_background_does_not_fall_back_to_paid(gateway, pool, monkeypatch):
     monkeypatch.setenv("LLM_BG_DAILY_OPENROUTER", "0")
     r = _run(ai_gateway.chat([{"role": "user", "content": "u"}], task=ai_gateway.TASK_BACKGROUND))
-    assert gateway == ["o1"] and r.model == "o1"
-    assert any(llm_share.REFUSED in e for e in r.errors)
+    assert gateway == [] and r.privacy_blocked and r.model is None
+    assert pool.used == {}
 
 
-def test_background_with_room_is_counted(gateway, pool):
+def test_background_privacy_refusal_is_not_counted(gateway, pool):
     r = _run(ai_gateway.chat([{"role": "user", "content": "u"}], task=ai_gateway.TASK_BACKGROUND))
-    assert r.model == "f1:free" and pool.used.get("openrouter:bg") == 1
+    assert gateway == [] and r.privacy_blocked and pool.used == {}
 
 
-def test_the_assistant_is_not_held_by_the_background_share(gateway, pool, monkeypatch):
+def test_assistant_privacy_refusal_has_no_provider_or_budget_use(gateway, pool, monkeypatch):
     monkeypatch.setenv("LLM_BG_DAILY_GROQ", "0")
     monkeypatch.setattr(ai_providers, "configured_providers", lambda: [
         ai_providers.AiProvider("groq", "k", "http://x", ["g1"])])
     r = _run(ai_gateway.chat([{"role": "user", "content": "u"}], task=ai_gateway.TASK_ASSISTANT))
-    assert r.model == "g1" and "groq:bg" not in pool.used
+    assert gateway == [] and r.privacy_blocked and "groq:bg" not in pool.used
 
 
 def test_chat_warmup_does_not_call_groq_without_a_share(pool, monkeypatch):

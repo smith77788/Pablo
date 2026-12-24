@@ -31,7 +31,9 @@ def test_admin_is_told_where_the_setting_lives():
 
 
 def test_every_screen_takes_the_hint_by_role():
-    assert "admin=_is_admin(uid)" in api_function("ai_status")
+    # Privacy refusal is role-neutral and never suggests adding a key.
+    assert "PRIVACY_MESSAGE" in api_function("ai_status")
+    assert "ai_missing_hint" not in api_function("ai_status")
     warm = (ROOT / "services" / "mini_app_warmup.py").read_text(encoding="utf-8")
     assert "ai_missing_hint(" in warm and "admin=_is_admin(uid)" in warm
     va = (ROOT / "services" / "mini_app_va.py").read_text(encoding="utf-8")
