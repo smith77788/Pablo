@@ -424,6 +424,15 @@ async def reproduce(pool, owner_id: int, project_id: int, approval_id: int) -> d
 async def _materialize(conn, owner_id: int, project, approval, changes: list[dict]) -> list[int]:
     from database.db import create_global_presence_plan, create_global_presence_targets
 
+    # Одно подтверждение — один набор планов. Строку подтверждения уже держит
+    # launch(); здесь второй рубеж на случай другого вызывающего.
+    await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", f"geo_os:{owner_id}:{approval['id']}")
+    prior = await conn.fetch(
+        "SELECT id FROM global_presence_plans WHERE owner_id=$1 AND geo_selection->>'geo_approval_id'=$2 ORDER BY id",
+        owner_id, str(approval["id"]))
+    if prior:
+        return [r["id"] for r in prior]
+
     groups: dict[tuple[str, str], list[dict]] = {}
     for change in changes:
         groups.setdefault((change["kind"], change["payload"]["first_post"]), []).append(change)

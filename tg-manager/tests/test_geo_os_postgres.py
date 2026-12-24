@@ -146,6 +146,10 @@ def test_from_design_to_a_proven_network(monkeypatch):
         launched = await s.ok("POST", f"/{pid}/launch", {"approval_id": approval["id"]})
         again = await s.ok("POST", f"/{pid}/launch", {"approval_id": approval["id"]})
         assert launched == again and len(launched["operations"]) == 1       # повтор нажатия — та же операция
+        # Второй рубеж: даже мимо launch() одно подтверждение не создаёт планы дважды.
+        async with s.pool.acquire() as conn, conn.transaction():
+            assert await store._materialize(conn, s.owner, {"id": pid, "name": "x"}, approval, []) == [
+                o["plan_id"] for o in launched["operations"]]
         assert set((await s.states(pid)).values()) == {("planned", "queued"), ("planned", "intent")}
 
         await s.work(launched["operations"][0]["op_id"])
