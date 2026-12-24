@@ -335,7 +335,7 @@ def test_operation_is_registered_and_dispatched():
 
 # ── Постановка при подключении аккаунта ─────────────────────────────────────
 
-def test_new_account_schedules_the_bot_reimport_does_not(monkeypatch):
+def test_new_account_schedules_the_bot_reimport_only_if_missing(monkeypatch):
     from services import account_connected
     from services.contacts_hub import device_sync
 
@@ -346,11 +346,17 @@ def test_new_account_schedules_the_bot_reimport_does_not(monkeypatch):
 
     async def _bot(pool, owner, acc):
         seen.append(("business_bot", acc))
+
+    async def _bot_if_missing(pool, owner, acc):
+        seen.append(("business_bot_if_missing", acc))
     monkeypatch.setattr(device_sync, "schedule_for_new_account", _contacts)
     monkeypatch.setattr(bb, "schedule_for_new_account", _bot)
+    monkeypatch.setattr(bb, "schedule_if_not_connected", _bot_if_missing)
     _run(account_connected.schedule_for_new_account(None, 5, 7, True))
     _run(account_connected.schedule_for_new_account(None, 5, 8, False))
-    assert seen == [("contacts", 7), ("business_bot", 7), ("contacts", 8)]
+    assert seen == [("contacts", 7), ("business_bot", 7),
+                    ("contacts", 8), ("business_bot_if_missing", 8)], (
+        "переимпорт аккаунта без бизнес-бота его так и не подключал")
 
 
 def test_the_single_account_write_goes_through_the_hook():
@@ -386,3 +392,28 @@ def test_schedule_failure_never_breaks_connect(monkeypatch):
         raise RuntimeError("очередь недоступна")
     monkeypatch.setattr(operation_bus, "submit", _boom)
     assert _run(bb.schedule(None, 5, [7])) is None
+
+
+def test_retry_schedule_is_bounded_and_respects_telegram():
+    """Самовосстановление: пауза Telegram — не раньше, чем он просил; сбой —
+    с растущим интервалом; после MAX_AUTO_ATTEMPTS — ждём человека."""
+    assert bb.retry_delay_s(bb.FLOOD, 1, flood_wait=7200) >= 7200
+    assert bb.retry_delay_s(bb.DEFERRED, 1) == 3600
+    e1, e2, e3 = (bb.retry_delay_s(bb.ERROR, n) for n in (1, 2, 3))
+    assert e1 < e2 < e3 <= 3 * 86400
+    assert bb.retry_delay_s(bb.ERROR, bb.MAX_AUTO_ATTEMPTS + 1) is None
+    assert bb.retry_delay_s(bb.NO_PREMIUM, 1) == 86400
+    for st in (bb.CONNECTED, bb.DISABLED, bb.PENDING, bb.BOT_NOT_BUSINESS):
+        assert bb.retry_delay_s(st, 1) is None, st
+
+
+def test_sweep_runs_in_the_background():
+    src = (ROOT / "main.py").read_text(encoding="utf-8")
+    assert '_resilient("business_bot_sweep", account_business_bot.run, pool, bot)' in src
+
+
+def test_botfather_steps_are_told_where_the_owner_looks():
+    assert "Business Mode" in bb._DEFAULT_REASON[bb.BOT_NOT_BUSINESS]
+    from tests.miniapp_source import miniapp_source
+    src = miniapp_source()
+    assert "@BotFather → /mybots" in src, "экран «Аккаунты» не говорит, как включить бизнес-режим"
