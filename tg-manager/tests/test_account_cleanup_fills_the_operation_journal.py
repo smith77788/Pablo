@@ -125,3 +125,31 @@ def test_target_names_are_unique_and_readable():
     assert ac._dialog_target(_dialog(1, "Клуб", "@club")) == "@club"
     assert ac._dialog_target(_dialog(2, "  Барахолка  ")) == "Барахолка · 2"
     assert ac._dialog_target(SimpleNamespace(id=3)) == "3"
+
+
+def test_bulk_profile_update_writes_one_row_per_account():
+    """Массовая правка профилей: аккаунт — и цель, и исполнитель."""
+    from services.op_drivers import profile
+
+    accs = [{"id": 31, "first_name": "Xfbcpax", "phone": "+7", "session_str": "s"},
+            {"id": 32, "first_name": None, "phone": 79001112233, "session_str": "s"}]
+    pool = _Pool(None)
+
+    async def _update(session, _acc=None, **kw):
+        return True if _acc["id"] == 31 else {"flood_wait": 3600}
+
+    with patch.object(op_worker.resource_selector, "select_all_active",
+                      AsyncMock(return_value=accs)), \
+         patch.object(op_worker, "try_claim_accounts", AsyncMock(return_value=[31, 32])), \
+         patch.object(op_worker, "_is_cancelled", AsyncMock(return_value=False)), \
+         patch.object(op_worker, "_note_flood_penalty", AsyncMock()), \
+         patch("services.account_manager.update_profile", side_effect=_update), \
+         patch("asyncio.sleep", new=AsyncMock()):
+        res = asyncio.run(op_worker._exec_bulk_update_profile(
+            pool, None, 7, 99, {"account_ids": [31, 32], "field": "about", "value": "Привет"}))
+    assert res["ok"] == 1 and res["failed"] == 1
+    rows = pool.journal()
+    assert [(r[2], r[3], r[5], r[6]) for r in rows] == [
+        ("Xfbcpax · #31", "ok", 31, "ok"),
+        ("79001112233 · #32", "error", 32, "flood_wait")], rows
+    assert profile.account_target({"id": 5}) == "Аккаунт #5"
