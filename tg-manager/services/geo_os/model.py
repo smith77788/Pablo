@@ -120,12 +120,17 @@ def _settings(raw: Any, what: str) -> dict:
     return out
 
 
+def country_of(place: dict) -> str:
+    """Код страны, а у города из списка, где кода нет, — её название."""
+    return (place["country_code"] or place["country"] or "-").replace("#", " ")
+
+
 def country_address(place: dict) -> str:
-    return "country:" + (place["country_code"] or "-")
+    return "country:" + country_of(place)
 
 
 def region_address(place: dict) -> str:
-    return f"region:{place['country_code'] or '-'}/{place['region'] or '-'}"
+    return f"region:{country_of(place)}/{(place['region'] or '-').replace('#', ' ')}"
 
 
 def city_address(place: dict) -> str:

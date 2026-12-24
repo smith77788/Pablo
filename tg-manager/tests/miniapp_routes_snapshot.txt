@@ -307,7 +307,6 @@ GET /api/miniapp/flows/{fid}/runs
 GET /api/miniapp/funnel/{funnel_id}/people
 GET /api/miniapp/funnel/{funnel_id}/steps
 GET /api/miniapp/funnels
-GET /api/miniapp/geo_os/accounts
 GET /api/miniapp/geo_os/objects
 GET /api/miniapp/geo_os/projects
 GET /api/miniapp/geo_os/{project_id}/approvals/{approval_id}
@@ -841,7 +840,6 @@ HEAD /api/miniapp/flows/{fid}/runs
 HEAD /api/miniapp/funnel/{funnel_id}/people
 HEAD /api/miniapp/funnel/{funnel_id}/steps
 HEAD /api/miniapp/funnels
-HEAD /api/miniapp/geo_os/accounts
 HEAD /api/miniapp/geo_os/objects
 HEAD /api/miniapp/geo_os/projects
 HEAD /api/miniapp/geo_os/{project_id}/approvals/{approval_id}
@@ -1440,6 +1438,7 @@ POST /api/miniapp/geo_os/{project_id}/ask
 POST /api/miniapp/geo_os/{project_id}/bind
 POST /api/miniapp/geo_os/{project_id}/launch
 POST /api/miniapp/geo_os/{project_id}/observe
+POST /api/miniapp/geo_os/{project_id}/resource
 POST /api/miniapp/geo_os/{project_id}/restore/{version_no}
 POST /api/miniapp/geo_os/{project_id}/simulate
 POST /api/miniapp/geo_os/{project_id}/unbind

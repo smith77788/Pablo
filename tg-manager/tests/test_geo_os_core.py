@@ -258,3 +258,15 @@ def test_versions_are_compared_by_resources():
     got = model.diff(old, new)
     assert [r["address"] for r in got["removed"]] == ["res:ru:tver/news", "res:ru:tver/chat"]
     assert got["changed"][0]["fields"] == [{"field": "Название", "was": "Новости Москва", "now": "Столица"}]
+
+
+def test_one_shared_username_is_untangled_in_two_taps():
+    """Один адрес на все компоненты: каждый совет обязан продвигать к решению, а не к тупику."""
+    raw = raw_design()
+    for component in raw["components"]:
+        component["settings"]["username"] = "geo_one_name"
+    d, f = model.normalize(raw), facts()
+    for _ in range(2):
+        d = min((x for finding in copilot.advise(d, f)["findings"] for x in finding["fixes"]),
+                key=lambda x: x["after"])["design"]
+    assert compiler.compile_plan(d, f)["problems"] == 0

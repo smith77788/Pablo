@@ -75,7 +75,8 @@ def _candidates(design: dict, facts: dict, plan: dict, conflict: dict, r: model.
         if "{{CITY_SLUG}}" not in base:
             yield "Добавить город в шаблон адреса", _set(design, source, username=f"{base}_{{{{CITY_SLUG}}}}".strip("_"))
         yield (f"Дать компоненту «{r.title}» свой адрес",
-               _set(design, component, username=f"{base}_{r.component.replace('-', '_')}".strip("_")))
+               _set(design, component, username="_".join(filter(None, (
+                   base.replace("_{{CITY_SLUG}}", ""), r.component.replace("-", "_"), "{{CITY_SLUG}}")))))
         yield "Добавить код страны в шаблон адреса", _set(design, source, username=f"{base}_{{{{COUNTRY_CODE}}}}".strip("_"))
         if r.kind != "bot":
             yield "Сделать только этот ресурс закрытым, без адреса", _set(design, r.address, username="")

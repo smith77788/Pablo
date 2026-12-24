@@ -28,7 +28,7 @@ def holders(design: dict, facts: dict, plan: dict) -> dict[str, tuple[int, bool]
 def blast(design: dict, facts: dict, plan: dict) -> dict:
     held = holders(design, facts, plan)
     total = len(held)
-    country = {r.address: r.place["country_code"] for r in model.expand(design)}
+    country = {r.address: model.country_of(r.place) for r in model.expand(design)}
     in_country = Counter(country[a] for a in held)
     domains: dict[tuple[str, int], list[str]] = {}
     for address, (account, _) in held.items():

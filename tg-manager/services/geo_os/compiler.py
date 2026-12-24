@@ -162,7 +162,7 @@ def compile_plan(design: dict, facts: dict) -> dict:
     for r in resources:
         ev, binding = evidence[r.address], bindings.get(r.address)
         base = {"address": r.address, "title": r.name or r.title, "kind": r.kind, "component": r.component,
-                "city": r.place["city_native"] or r.place["city"], "country": r.place["country_code"],
+                "city": r.place["city_native"] or r.place["city"], "country": model.country_of(r.place),
                 "language": r.settings.get("language") or "", "depends_on": list(r.needs), "conflicts": [],
                 "account": None, "evidence_state": ev["state"]}
         if ev["state"] in _PRESENT:

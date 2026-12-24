@@ -42,21 +42,38 @@ def _key(body: dict) -> str:
     return key
 
 
-def _view(design: dict, facts: dict) -> dict:
+def _view(design: dict, facts: dict, head: dict) -> dict:
     """Всё, что экрану нужно от проекта: модель, план и партия-разведчик."""
-    resources = model.expand(design)
     plan = compiler.compile_plan(design, facts)
+    pick = scout.pick(compiler.ready_changes(plan))
+    # Тексты постов и описаний экран берёт по одному ресурсу: на пятистах они
+    # весили бы больше всей остальной модели.
+    plan["changes"] = [{k: v for k, v in c.items() if k != "payload"} for c in plan["changes"]]
+    operations = {b["op"]["id"]: {"id": str(b["op"]["id"]), "in_flight": b["op"]["in_flight"]}
+                  for b in facts["bindings"].values() if b["op"]}
     return {
-        "design": design, "twin": twin.build(design, facts, resources), "plan": plan,
-        "scout": scout.pick(compiler.ready_changes(plan)),
-        "accounts": facts["accounts"],
-        "settings": {r.address: {k: {"value": v, "from": r.origin[k]} for k, v in r.settings.items()}
-                     for r in resources},
+        "design": design, "twin": twin.build(design, facts), "plan": plan, "scout": pick,
+        "accounts": facts["accounts"], "operations": [operations[i] for i in sorted(operations, reverse=True)[:5]],
+        "draft": None if design == head else model.diff(head, design),
+    }
+
+
+def _resource(design: dict, facts: dict, address: str) -> dict:
+    """Один ресурс подробно: значение каждой настройки и слой, который его дал."""
+    found = next((r for r in model.expand(design) if r.address == address), None)
+    if found is None:
+        raise store.NotFound("Такого ресурса нет в проекте")
+    return {
+        "settings": [{"key": k, "label": model.SETTING_RU[k], "value": v, "from": found.origin[k]}
+                     for k, v in found.settings.items()],
+        "result": {"name": found.name, "username": found.username, "about": found.about,
+                   "first_post": found.first_post},
+        "bound": address in facts["bindings"],
     }
 
 
 def _places(preset: str, ids, text: str) -> list[dict]:
-    from services.geo_data import GEO_PRESETS, parse_custom_geo_list
+    from services.geo_data import GEO_PRESETS, country_display_name, parse_custom_geo_list
     from services.geo_selection import resolve_selection
 
     if preset:
@@ -71,6 +88,8 @@ def _places(preset: str, ids, text: str) -> list[dict]:
     out: dict[str, dict] = {}
     for row in rows:
         place = {k: str(row.get(k) or "") for k in fields}
+        place["country"] = country_display_name(row)
+        place["region"] = str(row.get("region_native") or place["region"])
         slug = re.sub(r"[^\w.-]+", "_", place["city_slug"] or place["city"])[:60]
         place["id"] = str(row.get("city_id") or f"{place['country_code'] or 'xx'}:{slug}")
         out.setdefault(place["id"], place)
@@ -81,7 +100,7 @@ def _places(preset: str, ids, text: str) -> list[dict]:
 
 def setup_routes(app: web.Application, pool) -> None:
     from services import owner_reason
-    from services.mini_app_api import _err, _get_uid, _json_resp, _list_limit, _list_offset, log
+    from services.mini_app_api import _err, _get_uid, _json_resp, _list_limit, _list_offset, _owner_ru, log
 
     workers = asyncio.Semaphore(2)
 
@@ -91,7 +110,7 @@ def setup_routes(app: web.Application, pool) -> None:
 
     def guard(handler):
         """Вход, разбор тела и отказы — одинаково у всех ручек экрана."""
-        async def guarded(request: web.Request) -> web.Response:
+        async def _guarded(request: web.Request) -> web.Response:
             uid = _get_uid(request)
             if not uid:
                 return _err("Unauthorized", 401)
@@ -110,7 +129,7 @@ def setup_routes(app: web.Application, pool) -> None:
             except store.NotFound as exc:
                 return _err(str(exc), 404)
             except store.Conflict as exc:
-                return _json_resp({"error": str(exc), "code": exc.code, **exc.extra}, 409)
+                return _json_resp({"error": _owner_ru(str(exc)), "code": exc.code, **exc.extra}, 409)
             except PermissionError as exc:
                 return _err(str(exc) or "Требуется подписка", 403)
             except (BadRequest, model.DesignError) as exc:
@@ -118,7 +137,7 @@ def setup_routes(app: web.Application, pool) -> None:
             except Exception as exc:
                 log.exception("geo_os %s uid=%d", handler.__name__, uid)
                 return owner_reason.response(exc)
-        return guarded
+        return _guarded
 
     async def snapshot(uid: int, project: int, body: dict) -> dict:
         draft = await compute(model.normalize, body["design"]) if body.get("design") is not None else None
@@ -143,38 +162,37 @@ def setup_routes(app: web.Application, pool) -> None:
         except ValueError as exc:
             raise BadRequest(str(exc)) from None
 
-    async def accounts(request, uid, _project, _body):
-        limit, offset = _list_limit(request, 100, 500), _list_offset(request)
-        total = await pool.fetchval("SELECT count(*) FROM tg_accounts WHERE owner_id=$1", uid)
-        ids = await pool.fetch("SELECT id FROM tg_accounts WHERE owner_id=$1 ORDER BY id LIMIT $2 OFFSET $3",
-                               uid, limit, offset)
-        async with pool.acquire() as conn:
-            known = await store.load_accounts(conn, uid, {r["id"] for r in ids}) if ids else {}
-        return {"total": total, "accounts": [{"id": r["id"], **known[str(r["id"])]} for r in ids if str(r["id"]) in known]}
-
     async def objects(request, uid, _project, _body):
         kind, query = request.query.get("kind", ""), request.query.get("q", "").strip().removeprefix("@")[:100]
         if kind not in model.KINDS:
             raise BadRequest("Неизвестный тип ресурса")
+        limit, offset = _list_limit(request, 50, 200), _list_offset(request)
         if kind == "bot":
             rows = await pool.fetch(
-                """SELECT id, first_name AS title, username FROM managed_bots
+                """SELECT id, first_name AS title, username, count(*) OVER () AS total FROM managed_bots
                     WHERE added_by=$1 AND deleted_at IS NULL
                       AND ($2='' OR strpos(lower(COALESCE(first_name,'')||' '||COALESCE(username,'')), lower($2))>0)
-                    ORDER BY first_name, id LIMIT 50""", uid, query)
+                    ORDER BY first_name, id LIMIT $3 OFFSET $4""", uid, query, limit, offset)
         else:
             rows = await pool.fetch(
-                """SELECT id, title, username FROM managed_channels
+                """SELECT id, title, username, count(*) OVER () AS total FROM managed_channels
                     WHERE owner_id=$1 AND (type='channel')=$3
                       AND ($2='' OR strpos(lower(COALESCE(title,'')||' '||COALESCE(username,'')), lower($2))>0)
-                    ORDER BY title, id LIMIT 50""", uid, query, kind == "channel")
-        return {"objects": [dict(r) for r in rows], "limit": 50}
+                    ORDER BY title, id LIMIT $4 OFFSET $5""", uid, query, kind == "channel", limit, offset)
+        return {"total": rows[0]["total"] if rows else offset,
+                "objects": [{k: r[k] for k in ("id", "title", "username")} for r in rows]}
 
     async def view(request, uid, project, body):
         # Черновик с экрана считается тем же кодом, что сохранённая версия, и не сохраняется.
         data = await snapshot(uid, project, body)
         return {"project": data["project"], "approval": data["approval"],
-                **await compute(_view, data["design"], data["facts"])}
+                **await compute(_view, data["design"], data["facts"], data["head"])}
+
+    async def resource(request, uid, project, body):
+        address = _line(body.get("address"), "Ресурс", 200)
+        data = await snapshot(uid, project, body)
+        return {**await compute(_resource, data["design"], data["facts"], address),
+                "events": await store.journal(pool, uid, project, 10, address=address)}
 
     async def save(request, uid, project, body):
         design = await compute(model.normalize, body.get("design"))
@@ -252,9 +270,9 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/geo_os/projects", guard(create))
     app.router.add_post("/api/miniapp/geo_os/import", guard(import_plan))
     app.router.add_post("/api/miniapp/geo_os/places", guard(places))
-    app.router.add_get("/api/miniapp/geo_os/accounts", guard(accounts))
     app.router.add_get("/api/miniapp/geo_os/objects", guard(objects))
     app.router.add_post(r"/api/miniapp/geo_os/{project_id:\d+}/view", guard(view))
+    app.router.add_post(r"/api/miniapp/geo_os/{project_id:\d+}/resource", guard(resource))
     app.router.add_put(r"/api/miniapp/geo_os/{project_id:\d+}", guard(save))
     app.router.add_delete(r"/api/miniapp/geo_os/{project_id:\d+}", guard(archive))
     app.router.add_post(r"/api/miniapp/geo_os/{project_id:\d+}/advice", guard(advice))

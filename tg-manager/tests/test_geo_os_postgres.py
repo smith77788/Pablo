@@ -323,7 +323,7 @@ def test_existing_objects_join_the_model_without_proof(monkeypatch):
         await drift_detector._reset_gone(s.pool, [mine])
         assert (await s.states(pid))[MOSCOW] == ("confirmed", "actual")
         found = await s.ok("GET", "/objects?kind=channel&q=старый")
-        assert [o["id"] for o in found["objects"]] == [mine]
+        assert [o["id"] for o in found["objects"]] == [mine] and found["total"] == 1
 
     drive(monkeypatch, 77250061, scenario)
 
@@ -356,7 +356,7 @@ def test_a_neighbour_sees_nothing(monkeypatch):
         approval = await s.approve(pid)
         version = await s.ok("GET", f"/{pid}/versions")
         for method, path, body in (
-                ("POST", "view", {}), ("POST", "advice", {}), ("POST", "simulate", {}),
+                ("POST", "view", {}), ("POST", "resource", {"address": MOSCOW}), ("POST", "advice", {}), ("POST", "simulate", {}),
                 ("POST", "ask", {"question": "что тут?"}), ("GET", "versions", None),
                 ("GET", "compare?from=1&to=1", None), ("GET", "restore/1", None),
                 ("POST", "restore/1", {"base_no": 1}), ("PUT", "", {"base_no": 1, "design": s.design()}),
@@ -390,6 +390,10 @@ def test_drafts_advice_and_simulation_write_nothing(monkeypatch):
         draft = s.design(laws={"max_per_account": 1})
         view = await s.ok("POST", f"/{pid}/view", {"design": draft})
         assert view["plan"]["violations"] and not view["plan"]["can_approve"]
+        assert view["draft"]["rules_changed"] and (await s.ok("POST", f"/{pid}/view", {}))["draft"] is None
+        one = await s.ok("POST", f"/{pid}/resource", {"address": MOSCOW, "design": draft})
+        assert {x["key"]: x["from"] for x in one["settings"]}["username"] == "component:news"
+        assert one["result"]["name"] == "Новости Москва" and one["bound"] is False
         advice = await s.ok("POST", f"/{pid}/advice", {"design": draft})
         assert any(f["fixes"] for f in advice["findings"])
         assert len((await s.ok("POST", f"/{pid}/simulate", {}))["scenarios"]) == 6
@@ -406,9 +410,8 @@ def test_places_come_from_the_catalogue_or_a_list(monkeypatch):
         got = (await s.ok("POST", "/places", {"text": "Прага\nБрно"}))["places"]
         assert [p["city"] for p in got] == ["Прага", "Брно"] and len({p["id"] for p in got}) == 2
         assert (await s.http("POST", "/places", {"preset": "нет такого"}))[0] == 400
-        accounts = await s.ok("GET", "/accounts")
-        assert accounts["total"] == 2 and {a["label"] for a in accounts["accounts"]}
-        assert "synthetic" not in json.dumps(accounts)                       # сессия наружу не уходит
+        view = await s.ok("POST", f"/{await s.project()}/view", {})
+        assert len(view["accounts"]) == 2 and "synthetic" not in json.dumps(view)     # сессия наружу не уходит
 
     drive(monkeypatch, 77250101, scenario)
 

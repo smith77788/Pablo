@@ -366,7 +366,7 @@ async def snapshot(pool, owner_id: int, project_id: int, design: dict | None = N
                  FROM geo_project_plans g JOIN geo_projects p ON p.id=g.project_id
                 WHERE g.project_id=$1 AND p.owner_id=$2 ORDER BY g.id DESC LIMIT 1""", project_id, owner_id)
     return {"project": {"id": project["id"], "name": project["name"], "head_no": project["head_no"]},
-            "design": design or head["design"], "facts": facts, "approval": _approval(approval)}
+            "design": design or head["design"], "head": head["design"], "facts": facts, "approval": _approval(approval)}
 
 
 def _approval(row) -> dict | None:

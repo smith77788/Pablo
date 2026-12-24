@@ -1589,7 +1589,6 @@ details[open] > summary:not([style*="display:flex"])::before{transform:rotate(90
    Переводим в обычный регистр, крупнее и спокойнее (как метки-заголовки в
    Telegram/Raycast). Текст в разметке уже в нормальном регистре. */
 .sec{text-transform:none;letter-spacing:0;font-size:var(--fs-sm);font-weight:700;color:var(--hint-strong)}
-.hdr{background:var(--glass);backdrop-filter:saturate(150%) blur(16px);-webkit-backdrop-filter:saturate(150%) blur(16px);border-bottom:1px solid var(--glass-border)}
 .back{border-color:var(--border)}
 .back:active{background:var(--sep);transform:scale(.88)}
 .prog-fill{background:linear-gradient(90deg,var(--accent-3),var(--accent))}
@@ -20549,9 +20548,7 @@ function renderAudSegChart(segments) {
 <!-- История позиций слова и ручная запись замера:
      screens/ranking_history.js — ranking/history/{id} + ranking/record. -->
 <script src="screens/ranking_history.js"></script>
-<!-- screens/proxy_history.js — proxy/{id}/history: когда прокси падал и
-     насколько медленный. Журнал проверок копился 30 дней, а дверь к нему
-     у владельца отсутствовала. -->
+<!-- proxy_history.js — proxy/{id}/history: журнал проверок прокси за 30 дней. -->
 <script src="screens/proxy_history.js"></script>
 <script src="screens/ux_kit.js"></script>
 <script src="screens/tab_badges.js"></script>
@@ -20560,5 +20557,8 @@ function renderAudSegChart(segments) {
 <script src="screens/planner.js"></script>
 <script src="screens/catalog_counters.js"></script>
 <script src="screens/community_builder.js"></script>
+<script src="screens/geo_os.js"></script>
+<script src="screens/geo_os_design.js"></script>
+<script src="screens/geo_os_plan.js"></script>
 </body>
 </html>
