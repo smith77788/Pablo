@@ -30,6 +30,7 @@ async def _exec_business_bot_connect(
     from services import account_business_bot as bb
 
     acc_ids = [int(i) for i in (params.get("account_ids") or [])]
+    off = params.get("action") == bb.ACTION_OFF  # кнопка «Отключить» в карточке
     if not acc_ids:
         return {"status": "done", "ok": 0, "failed": 0,
                 "summary": "🤖 Аккаунтов для подключения нет."}
@@ -38,7 +39,7 @@ async def _exec_business_bot_connect(
     except Exception as exc:
         why = f"Бот Infragram не ответил Telegram на запрос о себе ({type(exc).__name__})"
         return {"status": "requeue", "reason": why, "summary": f"⏳ {why} — повторим"}
-    if not ident["username"] or not ident["business"]:
+    if not off and (not ident["username"] or not ident["business"]):
         reason = bb._DEFAULT_REASON[bb.BOT_NOT_BUSINESS]
         for acc_id in acc_ids:
             await bb.set_status(pool, acc_id, bb.BOT_NOT_BUSINESS, reason)
@@ -71,14 +72,16 @@ async def _exec_business_bot_connect(
             failed += 1
             await _w._safe_execute(
                 pool, "UPDATE operation_queue SET done_items=$1 WHERE id=$2", idx, op_id)
-            await bb.set_status(pool, acc_id, bb.ERROR, "Сессия аккаунта недоступна.")
+            if not off:
+                await bb.set_status(pool, acc_id, bb.ERROR, "Сессия аккаунта недоступна.")
             await _w._journal_error(pool, op_id, idx, target, "Сессия аккаунта недоступна")
             lines.append(f"• {label}: сессия недоступна")
             continue
         if await _w._infra_mem.is_account_quarantined(pool, acc_id):
             skipped += 1
-            await bb.set_status(pool, acc_id, bb.DEFERRED,
-                                "Аккаунт в карантине — подключим, когда он оправится.")
+            if not off:
+                await bb.set_status(pool, acc_id, bb.DEFERRED,
+                                    "Аккаунт в карантине — подключим, когда он оправится.")
             await _w._journal_error(pool, op_id, idx, target,
                                     "Аккаунт в карантине — подключение отложено")
             lines.append(f"• {label}: в карантине, отложено")
@@ -92,7 +95,17 @@ async def _exec_business_bot_connect(
             return {"status": "requeue",
                     "summary": "⏳ Аккаунт занят другой операцией — подключим позже"}
         try:
-            r = await bb.connect(acc["session_str"], dict(acc), ident["username"])
+            scope = await pool.fetchval(
+                "SELECT scope FROM account_business_bot WHERE account_id=$1", acc_id)
+        except Exception:  # без выбора — все чаты, как было до выбора
+            scope = None
+        if off:
+            # До запроса: Telegram пришлёт «отключено» раньше, чем мы запишем
+            # итог, и это не должно стать тревогой «бота сняли на аккаунте».
+            await bb.set_status(pool, acc_id, bb.OFF, None, can_reply=False)
+        try:
+            r = await bb.connect(acc["session_str"], dict(acc), ident["username"],
+                                 scope=scope, deleted=off)
         finally:
             await _w.release_accounts([acc_id])
         status = r["status"]
@@ -102,7 +115,20 @@ async def _exec_business_bot_connect(
                 await record_flood(pool, acc_id, int(r["flood_wait"]), "business_bot", op_id)
             except Exception:
                 _w.log_exc_swallow(_w.log, f"business_bot: пауза не записана acc={acc_id}")
-        if status == bb.CONNECTED:
+        if off:
+            if status == bb.OFF:
+                await _w._journal_done(pool, op_id, idx, target,
+                                       "Бот Infragram снят с аккаунта", acc_id=acc_id)
+                ok += 1
+                lines.append(f"• {label}: отключён")
+            else:
+                failed += 1
+                await bb.set_status(pool, acc_id, bb.CONNECTED,
+                                    f"Отключить не вышло: {r.get('reason') or bb.TITLES[status]}")
+                await _w._journal_error(pool, op_id, idx, target,
+                                        f"Отключить не вышло: {r.get('reason') or ''}".strip(": "))
+                lines.append(f"• {label}: отключить не вышло")
+        elif status == bb.CONNECTED:
             # Право отвечать подтвердит апдейт business_connection — тогда же
             # статус станет окончательным (note_connection).
             await bb.set_status(pool, acc_id, bb.CONNECTED, "")
@@ -137,7 +163,8 @@ async def _exec_business_bot_connect(
                                     + "\n".join(lines[:20]))}
         await _w._safe_execute(
             pool, "UPDATE operation_queue SET done_items=$1 WHERE id=$2", idx, op_id)
-    summary = (f"🤖 Бизнес-бот Infragram: подключён на {ok} из {len(acc_ids)}"
+    verb = "отключён" if off else "подключён"
+    summary = (f"🤖 Бизнес-бот Infragram: {verb} на {ok} из {len(acc_ids)}"
                + (f", отложено {skipped}" if skipped else "") + "\n" + "\n".join(lines[:20]))
     if ok == len(acc_ids):
         state = "done"
