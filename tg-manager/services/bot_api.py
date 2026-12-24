@@ -409,6 +409,30 @@ async def set_photo(
     return False
 
 
+async def send_photo_file(session: aiohttp.ClientSession, token: str, chat_id: int,
+                          data: bytes, mime: str = "image/jpeg", caption: str = "") -> bool:
+    """Отправить фото файлом (multipart): для снимка, которого нет в интернете.
+
+    Одна попытка без повторов: это дополнение к ответу (фото товара), и
+    повторная отправка того же снимка клиенту хуже, чем его отсутствие."""
+    form = aiohttp.FormData()
+    form.add_field("chat_id", str(int(chat_id)))
+    if caption:
+        form.add_field("caption", caption)
+        form.add_field("parse_mode", "HTML")
+    ext = {"image/png": "png", "image/webp": "webp"}.get(mime, "jpg")
+    form.add_field("photo", data, filename=f"photo.{ext}", content_type=mime)
+    try:
+        async with _sem():
+            async with session.post(api_url(token, "sendPhoto"), data=form,
+                                    timeout=aiohttp.ClientTimeout(total=60)) as resp:
+                out = await resp.json()
+        return bool(isinstance(out, dict) and out.get("ok"))
+    except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError) as e:
+        log.warning("bot_api sendPhoto файлом не ушло: %s", type(e).__name__)
+        return False
+
+
 async def delete_my_photo(session: aiohttp.ClientSession, token: str) -> bool:
     data = await _call(session, token, "deleteMyPhoto")
     return data.get("ok", False)
