@@ -20,7 +20,7 @@ import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 DSN = os.getenv("INFRAGRAM_TEST_DSN", "")
-MIG = "schema_v580_bot_users_page_index.sql"
+MIG = "schema_v581_bot_users_page_index.sql"
 BOT = 990778
 
 
