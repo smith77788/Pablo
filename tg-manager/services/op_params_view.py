@@ -408,3 +408,108 @@ def describe_dm_campaign(campaign: Any, account_names: dict | None = None,
     acc = _fmt("account_list", params.get("account_ids"), account_names)
     add("Отправители", acc or "весь живой флот")
     return out
+
+
+# ── Операции, которые хранят только ссылку на свой объект ──────────────────
+#
+# Прогрев в чате, активность в своих ресурсах, сетка контента, скан ниши и
+# передача подарков ставятся с params вида {"session_id": 7}: всё, что
+# владелец настроил, живёт в строке сессии, сетки, кампании или плана.
+# Карточка такой операции писала «Параметров для показа нет». Хендлер читает
+# строку объекта (только перечисленные колонки, со скоупом владельца) и
+# отдаёт её сюда. Платёжные поля плана подарков сюда не входят никогда.
+
+# op_type → (ключ params со ссылкой, таблица, ((колонка, подпись, вид), ...))
+REF_VIEWS: dict[str, tuple[str, str, tuple[tuple[str, str, str], ...]]] = {
+    "chat_warmup": ("session_id", "chat_warmup_sessions", (
+        ("chat_ref", "Чат", "text"),
+        ("mode", "Режим", "text"),
+        ("intensity", "Интенсивность", "text"),
+        ("account_ids", "Аккаунты", "account_list"),
+        ("messages_sent", "Сообщений за всё время", "count"),
+    )),
+    "resource_activity": ("session_id", "resource_activity_sessions", (
+        ("name", "Название", "text"),
+        ("resource_refs", "Ресурсы", "list"),
+        ("account_ids", "Аккаунты", "account_list"),
+        ("current_day", "Пройдено дней", "count"),
+        ("target_days", "Всего дней", "count"),
+        ("daily_actions", "Действий в день", "count"),
+    )),
+    "content_mesh": ("mesh_id", "content_meshes", (
+        ("name", "Название", "text"),
+        ("source_channel", "Канал-источник", "text"),
+        ("source_account_id", "Аккаунт", "account"),
+        ("delay_minutes", "Задержка, мин", "count"),
+        ("append_text", "Добавляемый текст", "text"),
+    )),
+    "niche_scan": ("campaign_id", "niche_campaigns", (
+        ("title", "Название", "text"),
+        ("niche", "Ниша", "text"),
+        ("geo", "Гео", "text"),
+        ("keywords", "Ключевые слова", "list"),
+        ("min_members", "Минимум участников", "count"),
+    )),
+    "gift_transfer": ("plan_id", "gift_transfer_plans", (
+        ("name", "План", "text"),
+        ("recipient_username", "Получатель", "username"),
+        ("recipient_name", "Имя получателя", "text"),
+        ("total_gifts", "Подарков", "count"),
+    )),
+}
+
+
+def ref_lookup(op_type: str | None, params: Any) -> tuple[str, str, tuple[str, ...], int] | None:
+    """(таблица, колонки, ...) для чтения объекта операции, или None.
+
+    Возвращает (table, columns, id): хендлер читает
+    `SELECT <columns> FROM <table> WHERE id=$1 AND owner_id=$2`. Таблицы и
+    колонки — только из REF_VIEWS, не из params.
+    """
+    spec = REF_VIEWS.get(str(op_type or ""))
+    if not spec or not isinstance(params, dict):
+        return None
+    key, table, fields = spec
+    ref = _as_int(params.get(key))
+    if not ref or ref <= 0:
+        return None
+    return table, tuple(f[0] for f in fields), ref
+
+
+def ref_account_ids(op_type: str | None, row: Any) -> set[int]:
+    """id аккаунтов из строки объекта — чтобы показать имена, а не номера."""
+    spec = REF_VIEWS.get(str(op_type or ""))
+    out: set[int] = set()
+    if not spec or not isinstance(row, dict):
+        return out
+    for col, _label, kind in spec[2]:
+        v = row.get(col)
+        vals = v if isinstance(v, (list, tuple)) else [v]
+        if kind in ("account", "account_list"):
+            for x in vals:
+                i = _as_int(x)
+                if i and i > 0:
+                    out.add(i)
+    return out
+
+
+def describe_ref(op_type: str | None, row: Any,
+                 account_names: dict | None = None) -> list[dict]:
+    """[{label, value}] из строки объекта операции. Пусто — показывать нечего."""
+    spec = REF_VIEWS.get(str(op_type or ""))
+    if not spec or not isinstance(row, dict):
+        return []
+    out: list[dict] = []
+    for col, label, kind in spec[2]:
+        v = row.get(col)
+        if kind == "count":
+            n = _as_int(v)
+            val = str(n) if n is not None and n >= 0 else None
+        elif kind == "username":
+            u = str(v or "").strip().lstrip("@")
+            val = ("@" + u) if u else None
+        else:
+            val = _fmt(kind, v, account_names)
+        if val:
+            out.append({"label": label, "value": val})
+    return out
