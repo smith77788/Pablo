@@ -1517,6 +1517,11 @@ async def main() -> None:
         # и один раз предупреждает владельца в ЛС (иначе узнаёт, только зайдя в архив).
         from services import vault_watchdog
         _spawn(_resilient("vault_watchdog", vault_watchdog.run, pool, bot))
+        # Бизнес-бот аккаунтов флота заживает сам: повтор после паузы Telegram,
+        # карантина и сбоя, и после включения бизнес-режима у бота
+        # (services/account_business_bot.run).
+        from services import account_business_bot
+        _spawn(_resilient("business_bot_sweep", account_business_bot.run, pool, bot))
         # Напоминания новичку «подключите Хранилище диалогов» — ровно два, на
         # второй и седьмой день, пока не подключено (services/vault_nudge.py).
         from services import vault_nudge
