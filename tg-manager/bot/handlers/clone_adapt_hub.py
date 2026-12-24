@@ -19,7 +19,7 @@ from bot.utils.picker_cap import cap_slice as _cap, cap_note_button as _cap_note
 from bot.states import CloneAdaptFSM
 from database import db
 from services import bot_api
-from bot.utils.op_helpers import safe_answer
+from bot.utils.op_helpers import safe_answer, when
 
 log = logging.getLogger(__name__)
 from bot.utils.owner_error import owner_error  # noqa: E402
@@ -146,7 +146,7 @@ async def cb_ca_menu(callback: CallbackQuery, state: FSMContext, pool: asyncpg.P
             ico = icons.get(r["status"], "?")
             src = f"@{r['src_uname']}" if r["src_uname"] else f"id{r['source_bot_id']}"
             tgt = f"@{r['tgt_uname']}" if r["tgt_uname"] else f"id{r['target_bot_id']}"
-            ts = r["created_at"].strftime("%d.%m %H:%M") if r["created_at"] else "?"
+            ts = when(r["created_at"]) if r["created_at"] else "?"
             lines.append(f"{ico} <code>{ts}</code> {html.escape(src)} → {html.escape(tgt)}")
         history = "\n".join(lines)
     else:

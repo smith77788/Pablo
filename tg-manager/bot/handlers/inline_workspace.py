@@ -2,7 +2,7 @@
 from services.app_links import app_route
 import asyncio
 import logging
-from datetime import datetime, timezone
+from datetime import datetime
 from html import escape
 
 import asyncpg
@@ -14,6 +14,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 
 from bot.callbacks import AccCb, ChanCb, GuardCb, SubCb
 from services import op_status
+from services.owner_time import when as _at
 from services.inline_catalog import (
     BY_CARD_KEY, CARDS, CATEGORIES, PREVIEW_CARD_PREFIX, PREVIEW_CATEGORY_PREFIX,
     PREVIEW_SEARCH_PREFIX, WORKSPACE_PREFIX, preview_page, search_cards_from_key, search_selection,
@@ -240,7 +241,7 @@ def _status_hint(row) -> str:
                 if status == op_status.RUNNING else "Операция приостановлена.")
     if status in {op_status.PENDING, op_status.SCHEDULED} and isinstance(scheduled, datetime):
         if scheduled.tzinfo:
-            when = scheduled.astimezone(timezone.utc).strftime("%d.%m %H:%M UTC")
+            when = _at(scheduled)
             return f"Запуск не раньше {when}."
     if status == op_status.PARTIAL:
         return "Обработана только часть целей. Проверьте результат перед повторным запуском."

@@ -1,0 +1,168 @@
+// CRM: сводка недели, книга продаж, паспорт бизнеса, архив, QR для кассы и
+// сайт из CRM — то, что раньше было только в боте (bot/handlers/crm_plan.py).
+// ES-модуль: грузится по первому нажатию «⋯ → 🧰» в Клиентах и не утяжеляет
+// первое открытие. Ручки — services/mini_app_crm_tools.py. Тексты сервера —
+// данные, в разметку только через esc().
+
+const TOGGLES = [['weekly', 'Недельная сводка в понедельник'], ['book', 'Книга продаж в начале месяца'],
+  ['unhappy', 'Сигнал о недовольном клиенте']];
+const MONTHS = ['январь', 'февраль', 'март', 'апрель', 'май', 'июнь', 'июль', 'август',
+  'сентябрь', 'октябрь', 'ноябрь', 'декабрь'];
+
+function sheet(title) {
+  const bg = document.createElement('div');
+  bg.className = 'mbg show';
+  bg.style.zIndex = '9999';
+  bg.innerHTML = '<div class="modal" role="dialog" aria-modal="true" aria-labelledby="_ctt">'
+    + '<div class="modal-x" role="button" tabindex="0" aria-label="Закрыть">✕</div>'
+    + '<div class="modal-title" id="_ctt"></div><div class="_ctb"></div></div>';
+  bg.querySelector('#_ctt').textContent = title;
+  const close = () => bg.remove();
+  bg.querySelector('.modal-x').onclick = close;
+  bg.onclick = e => { if (e.target === bg) close(); };
+  document.body.appendChild(bg);
+  return {body: bg.querySelector('._ctb'), close, open: () => bg.isConnected};
+}
+
+const text = t => '<div class="li-sub" style="white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0">'
+  + esc(t || '') + '</div>';
+const button = (cls, label, primary) => '<button type="button" class="btn ' + (primary ? 'btn-p' : 'btn-s')
+  + ' ' + cls + '" style="width:100%;margin-top:6px">' + label + '</button>';
+
+export function monthLabel(ym) {
+  const [y, m] = String(ym).split('-').map(Number);
+  return (MONTHS[m - 1] || ym) + ' ' + y;
+}
+
+async function load(path) {
+  try { return await api(path); } catch (e) { toast('⚠️ ' + errRu(e, 'Не получилось')); return null; }
+}
+
+function download(path, ok) {
+  return openTicketLink(path, ok || '✅ Файл открывается для скачивания…');
+}
+
+async function showText(title, path, then) {
+  const d = await load(path);
+  if (!d) return;
+  const s = sheet(title);
+  s.body.innerHTML = text(d.text) + (then ? then(d) : '');
+  return s;
+}
+
+async function weekly() {
+  await showText('📈 Сводка недели', '/api/miniapp/crm/tools/weekly');
+}
+
+async function passport() {
+  const s = await showText('📊 Паспорт бизнеса', '/api/miniapp/crm/tools/passport',
+    d => d.has_file ? button('_ctpf', '⬇️ Помесячная выручка (CSV)', true) : '');
+  const b = s && s.body.querySelector('._ctpf');
+  if (b) b.onclick = () => download('/api/miniapp/crm/tools/passport.csv');
+}
+
+function book(months) {
+  const s = sheet('📒 Книга продаж');
+  s.body.innerHTML = text('Заказы месяца одним файлом — черновик для бухгалтера. Проверьте перед подачей.')
+    + (months || []).map(m => '<button type="button" class="btn btn-s _ctbm" data-m="' + esc(m)
+      + '" style="width:100%;margin-top:6px">⬇️ ' + esc(monthLabel(m)) + '</button>').join('');
+  s.body.querySelectorAll('._ctbm').forEach(b => {
+    b.onclick = () => download('/api/miniapp/crm/tools/book.csv?month=' + encodeURIComponent(b.dataset.m));
+  });
+}
+
+async function qr() {
+  const d = await load('/api/miniapp/crm/tools/qr');
+  if (!d) return;
+  const s = sheet('🧾 QR для кассы');
+  if (!d.bots || !d.bots.length) { s.body.innerHTML = text(d.empty); return; }
+  s.body.innerHTML = d.bots.map(b => '<div style="text-align:center;margin:8px 0">'
+    + '<img alt="QR для кассы" style="width:220px;max-width:100%;background:#fff;padding:8px;border-radius:8px" src="'
+    + esc(b.png) + '">' + text(b.caption)
+    + '<a class="btn btn-s" style="display:block;margin-top:6px" download="qr-' + esc(b.username)
+    + '.png" href="' + esc(b.png) + '">⬇️ Сохранить картинку</a></div>').join('');
+}
+
+function siteView(s, site) {
+  s.body.innerHTML = text(site.preview)
+    + (site.has_data ? button('_ctsp', site.published ? 'Снять с публикации' : 'Опубликовать', !site.published) : '')
+    + (site.published && site.url ? button('_ctso', '🌐 Открыть страницу') : '');
+  const pub = s.body.querySelector('._ctsp');
+  if (pub) pub.onclick = async () => {
+    const on = !site.published;
+    if (on && !await askConfirm('Опубликовать страницу? Её сможет открыть любой, у кого есть ссылка.')) return;
+    try {
+      const r = await api('/api/miniapp/crm/tools/site', {method: 'POST', body: JSON.stringify({published: on})});
+      toast(on ? 'Страница опубликована' : 'Страница снята');
+      if (s.open()) siteView(s, r.site);
+    } catch (e) { toast('⚠️ ' + errRu(e, 'Не получилось')); }
+  };
+  const open = s.body.querySelector('._ctso');
+  if (open) open.onclick = () => { try { tg.openLink(site.url); } catch (_) { window.open(site.url, '_blank'); } };
+}
+
+function toggles(s, state) {
+  s.body.innerHTML = text('Что CRM присылает в бот. То же, что кнопки «Не присылать» под сообщениями.')
+    + TOGGLES.map(([k, l]) => '<label class="row" style="display:flex;align-items:center;gap:8px;padding:8px 0;cursor:pointer">'
+      + '<input type="checkbox" class="_ctt" data-k="' + k + '"' + (state[k] ? ' checked' : '') + '> '
+      + esc(l) + '</label>').join('');
+  s.body.querySelectorAll('._ctt').forEach(c => {
+    c.onchange = async () => {
+      c.disabled = true;
+      try {
+        const r = await api('/api/miniapp/crm/tools/toggle', {method: 'POST', body: JSON.stringify({key: c.dataset.k, on: c.checked})});
+        toast(c.checked ? 'Будет приходить' : 'Больше не придёт');
+        if (s.open()) toggles(s, r.toggles);
+      } catch (e) { c.checked = !c.checked; c.disabled = false; toast('⚠️ ' + errRu(e, 'Не получилось')); }
+    };
+  });
+}
+
+// Старые переписки: result.json из Telegram Desktop — то же, что файл боту.
+export function openZeroImport() {
+  const s = sheet('📥 Загрузить старые переписки');
+  s.body.innerHTML = text('Telegram Desktop → Настройки → Продвинутые → Экспорт данных → Личные чаты, '
+    + 'формат JSON. Выберите получившийся result.json (до 20 МБ). Клиенты лягут в CRM и во «Входящие».')
+    + '<input type="file" accept=".json,application/json" class="_ctzf" style="width:100%;margin-top:8px">'
+    + '<div class="_ctzo"></div>';
+  const input = s.body.querySelector('._ctzf'), out = s.body.querySelector('._ctzo');
+  input.onchange = async () => {
+    const file = input.files && input.files[0];
+    if (!file) return;
+    if (file.size > 20 * 1024 * 1024) { toast('⚠️ Файл больше 20 МБ'); return; }
+    input.disabled = true;
+    out.innerHTML = text('Разбираю переписки, это займёт до минуты…');
+    const fd = new FormData();
+    fd.append('file', file, 'result.json');
+    try {
+      const r = await api('/api/miniapp/crm/tools/zero', {method: 'POST', body: fd, timeoutMs: 180000});
+      if (s.open()) out.innerHTML = text(r.text);
+    } catch (e) {
+      if (s.open()) out.innerHTML = text('⚠️ ' + errRu(e, 'Не получилось загрузить файл'));
+    } finally { input.disabled = false; }
+  };
+}
+
+export async function openCrmTools() {
+  const d = await load('/api/miniapp/crm/tools');
+  if (!d) return;
+  const s = sheet('🧰 Сводка, файлы, QR и сайт');
+  const items = [['weekly', '📈 Сводка недели сейчас'], ['book', '📒 Книга продаж за месяц'],
+    ['passport', '📊 Паспорт бизнеса за год'], ['export', '🗂 Все данные CRM (архив)'],
+    ['qr', '🧾 QR для кассы'], ['site', '🌐 Сайт из CRM'], ['toggles', '🔔 Что присылать в бот']];
+  s.body.innerHTML = items.map(([k, l]) => '<button type="button" class="btn btn-s _cti" data-k="' + k
+    + '" style="width:100%;margin-top:6px;text-align:left">' + l + '</button>').join('');
+  s.body.querySelectorAll('._cti').forEach(b => {
+    b.onclick = () => {
+      const k = b.dataset.k;
+      if (k === 'weekly') return weekly();
+      if (k === 'book') return book(d.months);
+      if (k === 'passport') return passport();
+      if (k === 'export') return download('/api/miniapp/crm/tools/export.zip', '✅ Архив открывается для скачивания…');
+      if (k === 'qr') return qr();
+      // Свежее состояние: сайт или переключатель могли поменять в этом же окне.
+      if (k === 'site') return load('/api/miniapp/crm/tools').then(x => x && siteView(sheet('🌐 Сайт из CRM'), x.site));
+      if (k === 'toggles') return load('/api/miniapp/crm/tools').then(x => x && toggles(sheet('🔔 Что присылать в бот'), x.toggles));
+    };
+  });
+}

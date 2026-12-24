@@ -23,7 +23,7 @@ from bot.states import NarrativeFSM
 from services import narrative_engine
 from services.ai_providers import configured_providers
 from services.logger import log_exc_swallow
-from bot.utils.op_helpers import safe_answer
+from bot.utils.op_helpers import safe_answer, when
 
 log = logging.getLogger(__name__)
 from bot.utils.fmt import plural  # noqa: E402
@@ -110,7 +110,7 @@ def _format_dt(dt: datetime | None) -> str:
         return "—"
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
-    return dt.strftime("%d.%m %H:%M")
+    return when(dt)
 
 
 async def _get_user_channels(pool: asyncpg.Pool, owner_id: int) -> list[dict]:

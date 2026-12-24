@@ -68,7 +68,7 @@ def alerts(now: dict, *, ai_down: bool, personas: list[dict]) -> list[dict]:
     if now.get("handoffs"):
         out.append({"key": "handoffs",
                     "text": f"Ждут живого человека: {now['handoffs']}",
-                    "go": "inbox"})
+                    "go": "desk"})
     if now.get("new"):
         out.append({"key": "new", "text": f"Новых заказов: {now['new']}", "go": "orders:new"})
     if now.get("stuck"):

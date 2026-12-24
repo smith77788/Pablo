@@ -335,3 +335,28 @@ async def crm_site_toggle(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
         await callback.message.edit_text(text, parse_mode="HTML", reply_markup=kb, disable_web_page_preview=True)
     except Exception:
         pass
+
+
+@router.callback_query(F.data.in_({"crmplan:mentoroff", "crmplan:mentoron"}))
+async def crm_mentor_toggle(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
+    """«Без советов ИИ» под недельной сводкой (services/crm_mentor)."""
+    from services import crm_mentor
+    from services.crm_weekly import _markup
+
+    on = callback.data == "crmplan:mentoron"
+    try:
+        await crm_mentor.set_enabled(pool, callback.from_user.id, on)
+    except Exception:
+        log.exception("crm_mentor_toggle uid=%s", callback.from_user.id)
+        await safe_answer(callback, "⚠️ Не получилось, попробуйте ещё раз", show_alert=True)
+        return
+    await safe_answer(callback, "Советы ИИ снова будут в сводке" if on else "Советов ИИ больше не будет")
+    rows = _markup(True).inline_keyboard
+    if not on:
+        rows = [[InlineKeyboardButton(text="Советы ИИ снова", callback_data="crmplan:mentoron")]
+                if row and row[0].callback_data == "crmplan:mentoroff" else row for row in rows]
+    kb = InlineKeyboardMarkup(inline_keyboard=rows)
+    try:
+        await callback.message.edit_reply_markup(reply_markup=kb)
+    except Exception:
+        pass

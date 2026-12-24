@@ -45,6 +45,7 @@ log = logging.getLogger(__name__)
 from bot.utils.owner_error import owner_error  # noqa: E402
 from bot.utils.op_helpers import no_accounts_kb
 from bot.utils.op_helpers import cancel_kb
+from services.owner_time import when as _at
 
 router = Router()
 
@@ -870,7 +871,7 @@ async def cb_mpub_history(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
         icon = _status_icon.get(r["status"], "❓")
         done = r["done_items"] or 0
         total = r["total_items"] or 0
-        created = r["created_at"].strftime("%d.%m %H:%M") if r["created_at"] else "—"
+        created = _at(r["created_at"]) if r["created_at"] else "—"
         err_hint = (
             f" — {html.escape(r['error_msg'][:40])}" if r.get("error_msg") else ""
         )
