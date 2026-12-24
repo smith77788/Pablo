@@ -160,7 +160,7 @@ function openSpaces(what, arg) {
     catch (e) { if (n === S.seq) box.innerHTML = errHtml(errRu(e), "openSpaces('project')"); return; }
     if (n !== S.seq) return;              // пока ждали, открыли другой проект
     S.d = d; S.adv = S.hist = null; S.txt = null;
-    render();
+    draw();
   }
 
   const nodes = (type, parent) => Object.entries(S.d.space.nodes)
@@ -181,7 +181,7 @@ function openSpaces(what, arg) {
   const text = v => String(v || '').replace(/\{\{\s*([\p{L}\p{N}_-]{1,40})\s*\}\}/gu, (m, k) => {
     const f = S.d.facts.find(x => x.key === k.toLowerCase()); return f && f.value ? f.value : m; });
 
-  function render() {
+  function draw() {
     const d = S.d, com = d.kind === 'community', nf = d.findings.length;
     $('s-space-t').textContent = (com ? '🧬 ' : '🗂 ') + (d.space.meta.title || 'Проект');
     const tabs = com ? [['build', '🧱 Устройство'], ['check', nf ? `🩺 Проверка · ${nf}` : '🩺 Проверка'], ['advice', '💡 Советы'],
@@ -245,7 +245,7 @@ function openSpaces(what, arg) {
           list(v.changes.slice(0, 4), ICON) + (v.changes.length > 4 ? hint(`и ещё ${v.changes.length - 4}`) : '') +
           `<div class="spc-acts">${v.parent_id ? btn('Отменить это решение', 'undo', v.id) : ''}${i ? btn('Вернуть эту версию', 'restore', v.id) : ''}` +
           v.changes.filter(c => c.kind === 'del' && !S.d.space.nodes[c.id]).slice(0, 3).map(c => btn('Вернуть ' + c.text, 'revive', v.parent_id + '|' + c.id)).join('') +
-          '</div></div>').join(''));
+          '</div></div>').join('') + (S.hist.versions.length >= 200 ? hint('Показаны последние 200 решений, более ранние хранятся в проекте.') : ''));
     },
     facts() {
       const cl = {known: 'good', assumed: 'warn', stale: 'bad', missing: 'bad'};
@@ -277,7 +277,8 @@ function openSpaces(what, arg) {
           `<div class="spc-acts">${t.changed && !t.drift ? btn('Записать в сообщество', 'apply', t.community.id, 'btn-p') : ''}` +
           `${btn('Открыть развёртывание', 'deploy', t.community.id, t.changed ? '' : 'btn-p')}</div>${hint('Запись меняет только настройки сообщества. В группу изменения попадут из «Развёртывания» по вашему подтверждению.')}</div>`)
         + (t.left_behind && t.left_behind.length ? block('', `<div class="spc-card warn">Темы удалённых разделов останутся в группе: ${esc(t.left_behind.join(', '))}. Развёртывание тем не удаляет.</div>`) : '')
-        + (t.items.length ? block('Что ещё не в группе', t.items.map(i => `<div class="spc-li">${esc(i.label)}<span class="spc-hint">${st[i.state]}${i.note ? ' · ' + esc(i.note) : ''}</span></div>`).join('')) : '');
+        + (t.items.length ? block('Что ещё не в группе', t.items.map(i => `<div class="spc-li">${esc(i.label)}<span class="spc-hint">${st[i.state]}${i.note ? ' · ' + esc(i.note) : ''}</span></div>`).join('') +
+          (t.items.length >= 120 ? hint('Показаны первые 120, полный список — в «Развёртывании».') : '')) : '');
     },
   };
 
@@ -363,7 +364,7 @@ function openSpaces(what, arg) {
     set() {
       return block('Проект', `<div class="spc-card">${hint(S.d.space.meta.goal || 'Назначение не описано')}<div class="spc-acts">${btn('Название, цель, предел разделов', 'edit', 'meta')}</div></div>`)
         + Object.keys(S.d.catalog.types).filter(t => spec(t).single).map(t => { const n = S.d.space.nodes[t];
-          return block('', `<div class="spc-card"><b>${esc(name(t))}</b>${spec(t).fields.map(f => `<div class="spc-li">${esc(f.label)}: <b>${esc(show(f, n[f.key]))}</b></div>`).join('')}` +
+          return block('', `<div class="spc-card"><b>${esc(name(t))}</b>${spec(t).fields.map(f => `<div class="spc-li">${esc(f.label)}: <b>${esc(showVal(f, n[f.key]))}</b></div>`).join('')}` +
             `<div class="spc-acts">${btn('Изменить', 'edit', t)}</div></div>`); }).join('');
     },
     open() {
@@ -371,7 +372,7 @@ function openSpaces(what, arg) {
         || block('', UI.empty('Страниц пока нет'));
     },
   };
-  function show(f, v) {
+  function showVal(f, v) {
     if (typeof v === 'boolean') return v ? 'да' : 'нет';
     if (Array.isArray(v)) return v.join('; ') || '—';
     const o = (f.options || []).find(x => x[0] === v), s = String(o ? o[1] : v ?? '');
@@ -441,9 +442,9 @@ function openSpaces(what, arg) {
     const m = S.mrg, p = await post(P('/merge'), {from: m.from, to: 'main', choose: m.choose});
     m.heads = p.heads;
     if (!m.all) m.all = p.conflicts;
-    const pick = (c, side, label, v) => `<button type="button" class="btn ${m.choose[c.ref] === side ? 'btn-p' : 'btn-s'}" aria-pressed="${m.choose[c.ref] === side}" data-a="pick" data-v="${esc(side + '|' + c.ref)}">${label}: ${esc(show({}, v))}</button>`;
+    const pick = (c, side, label, v) => `<button type="button" class="btn ${m.choose[c.ref] === side ? 'btn-p' : 'btn-s'}" aria-pressed="${m.choose[c.ref] === side}" data-a="pick" data-v="${esc(side + '|' + c.ref)}">${label}: ${esc(showVal({}, v))}</button>`;
     sheet(`Принять «${m.from}»`, (m.all.length ? '<div class="spc-lbl"><b>Одно и то же изменено по-разному — выберите</b></div>' + m.all.map(c =>
-      `<div class="spc-card ${m.choose[c.ref] ? 'good' : 'warn'}"><b>${esc(c.label)}</b>${hint('Было: ' + show({}, c.base))}<div class="spc-acts">${pick(c, 'ours', 'Основная', c.ours)}${pick(c, 'theirs', 'Черновик', c.theirs)}</div></div>`).join('') : '') +
+      `<div class="spc-card ${m.choose[c.ref] ? 'good' : 'warn'}"><b>${esc(c.label)}</b>${hint('Было: ' + showVal({}, c.base))}<div class="spc-acts">${pick(c, 'ours', 'Основная', c.ours)}${pick(c, 'theirs', 'Черновик', c.theirs)}</div></div>`).join('') : '') +
       (p.semantic.length ? '<div class="spc-lbl"><b>По отдельности верно, вместе — ошибка</b></div>' + p.semantic.map(f => finding(f, -1)).join('') : '') + effects(p) +
       `<div class="spc-acts">${p.conflicts.length ? hint(`Осталось решить: ${p.conflicts.length}`) : btn('Принять в основную', 'mergeSave', '', 'btn-p')}</div>`);
   }
@@ -475,7 +476,7 @@ function openSpaces(what, arg) {
   // ── Действия ──────────────────────────────────────────────────────────────
   const act = {
     async close() { if (S.dirty && !await askConfirm('Закрыть без сохранения?')) return; closeSheet(); },
-    tab(v) { S.tab = v; render(); },
+    tab(v) { S.tab = v; draw(); },
     view(v) { S.view = v; pane(); },
     branch(v) { S.branch = v; return load(); },
     sel(v) { S.sel = S.sel === v ? '' : v; pane(); },
@@ -618,7 +619,7 @@ function openSpaces(what, arg) {
     },
     async factLog(k) {
       const d = await get(P('/fact/history') + '?key=' + encodeURIComponent(k)), a = {set: '✏️', confirm: '✅ подтверждён', delete: '➖ удалён'};
-      sheet('История: ' + k, d.log.map(x => `<div class="spc-li">${a[x.action] || ''} ${esc(x.value || '')}<span class="spc-hint">${esc(String(x.created_at).slice(0, 10))}${x.ref ? ' · ' + esc(x.ref) : ''}</span></div>`).join(''));
+      sheet('История: ' + k, d.fact_log.map(x => `<div class="spc-li">${a[x.action] || ''} ${esc(x.value || '')}<span class="spc-hint">${esc(String(x.created_at).slice(0, 10))}${x.ref ? ' · ' + esc(x.ref) : ''}</span></div>`).join(''));
     },
     async apply(v) {
       const c = S.list.communities.find(x => x.id === Number(v)), first = !S.d.truth.community;

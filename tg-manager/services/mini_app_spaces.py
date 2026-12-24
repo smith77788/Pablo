@@ -200,7 +200,7 @@ def setup_routes(app: web.Application, pool: Any) -> None:
         return {}
 
     async def space_fact_history(uid, pid, d, request):
-        return {"log": await memory.fact_history(pool, uid, pid, str(request.query.get("key") or ""))}
+        return {"fact_log": await memory.fact_history(pool, uid, pid, str(request.query.get("key") or ""))}
 
     async def space_apply(uid, pid, d, request):
         cid = _num(d["community_id"], "Сообщество не найдено") if d.get("community_id") else None

@@ -241,7 +241,7 @@ def test_facts_block_and_feed_the_community():
         assert st["truth"]["changed"] and st["facts"][0]["revision"] == 2 and st["head"] == h
         await pool.execute("UPDATE sp_facts SET checked_on=CURRENT_DATE-31 WHERE project_id=$1", pid)
         assert (await call("GET", f"/{pid}"))["facts"][0]["status"] == "stale"
-        log = (await call("GET", f"/{pid}/fact/history?key=взнос"))["log"]
+        log = (await call("GET", f"/{pid}/fact/history?key=взнос"))["fact_log"]
         assert [x["value"] for x in log] == ["700", "500"]
         await call("POST", f"/{pid}/fact/delete", {"key": "взнос"})
         assert (await call("GET", f"/{pid}"))["facts"][0]["status"] == "missing"

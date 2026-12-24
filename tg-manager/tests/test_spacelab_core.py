@@ -168,9 +168,22 @@ def test_every_offered_fix_applies_and_advice_never_hurts_people():
     assert a["options"]
     for o in a["options"]:
         assert md.digest(md.apply(s, o["ops"])) != md.digest(s)
-        assert (o["score"]["errors"], o["score"]["lost"]) <= (a["now"]["errors"], a["now"]["lost"])
+        assert not [p for p in o["people"] if p["kind"] == "lost" and not p.get("spam")], "совет отнял у роли возможность"
     gone = advisor.advise(s, rejected={o["id"] for o in a["options"]})
     assert not gone["options"], "отклонённый совет вернулся"
+
+
+def test_advice_takes_nothing_away_on_every_template():
+    """В сумме «стало лучше» не оправдывает потерю для одной роли."""
+    from services import community_templates as ct
+    offered = 0
+    for t in ct.builtin_templates():
+        base = bridge.from_config(ct.validate_config(ct.builtin(t["key"])))
+        for ops in ([], [_set("guard", "antispam_links", True)], [_set("commands", "enabled", False)]):
+            for o in advisor.advise(md.apply(base, ops))["options"]:
+                offered += 1
+                assert not [p for p in o["people"] if p["kind"] == "lost" and not p.get("spam")], (t["key"], o["title"])
+    assert offered
 
 
 def test_joining_sections_keeps_every_material():

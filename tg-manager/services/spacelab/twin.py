@@ -217,6 +217,6 @@ def compare(before: dict[str, Any], after: dict[str, Any]) -> list[dict[str, Any
             out.append({"kind": "steps", "text": f"{head} — действий {len(x['trace'])} → {len(y['trace'])}"})
     for x, y in zip(before["attacks"], after["attacks"]):
         if bool(x["ok"]) != bool(y["ok"]):
-            out.append({"kind": "won" if y["ok"] else "lost",
+            out.append({"kind": "won" if y["ok"] else "lost", "spam": True,
                         "text": f"{x['title']} — " + ("теперь остановит " + y["by"] if y["ok"] else "больше не остановит защита")})
     return sorted(out, key=lambda x: ("lost", "won", "steps").index(x["kind"]))

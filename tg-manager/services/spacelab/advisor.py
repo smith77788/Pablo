@@ -97,12 +97,17 @@ def advise(space: dict[str, Any], facts: Any = None, today: date | None = None,
     for key, title, idea, model, notes in drafts:
         d = md.digest(model)
         s = score(model, facts, today)
-        worse = (s["errors"], s["lost"]) > (now["errors"], now["lost"])
+        people = twin.compare(before, twin.simulate(model))
+        # Совет не имеет права ничего отнять у роли, даже если в сумме «стало лучше».
+        # Ослабление защиты ради людей возможно, но владелец видит его в списке последствий.
+        worse = s["errors"] > now["errors"] or any(p["kind"] == "lost" and not p.get("spam") for p in people)
+        better = (any(s[k] < now[k] for k in ("errors", "warns", "sections")) or s["reached"] > now["reached"]
+                  or s["stopped"] > now["stopped"] or (s["steps"] or 0) < (now["steps"] or 0))
         ident = f"option:{d}"      # по содержанию: тот же совет под другим именем — тот же
-        if d in seen or worse or ident in rejected:
+        if d in seen or worse or not better or ident in rejected:
             continue
         seen.add(d)
         out.append({"key": key, "id": ident, "title": title, "idea": idea, "notes": notes, "score": s,
                     "ops": md.diff(space, model), "changes": md.describe(space, model),
-                    "people": twin.compare(before, twin.simulate(model))})
+                    "people": people})
     return {"now": now, "options": out}
