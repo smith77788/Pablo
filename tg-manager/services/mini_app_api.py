@@ -11833,6 +11833,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     mini_app_notify_routes.setup_routes(app, pool)
     from services import mini_app_notify_topics
     mini_app_notify_topics.setup_routes(app, pool)
+    from services import mini_app_direct_invite
+    mini_app_direct_invite.setup_routes(app, pool)
     from services import mini_app_geo_os
     mini_app_geo_os.setup_routes(app, pool)
     from services import mini_app_leads
@@ -11915,6 +11917,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     from services import ai_predict
     ai_predict.setup_routes(app, pool)
     mini_app_networks.setup_routes(app, pool)
+    from services import mini_app_network_routing
+    mini_app_network_routing.setup_routes(app, pool)
     mini_app_mp.setup_routes(app, pool)
     mini_app_integrations.setup_routes(app, pool)
     mini_app_mimvox.setup_routes(app, pool)
@@ -11926,6 +11930,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     mini_app_media.setup_routes(app, pool)
     mini_app_va.setup_routes(app, pool)
     mini_app_monitor.setup_routes(app, pool)
+    from services import mini_app_entity_follows
+    mini_app_entity_follows.setup_routes(app, pool)
     mini_app_keywords.setup_routes(app, pool)
     mini_app_resource_activity.setup_routes(app, pool)
     mini_app_planner.setup_routes(app, pool)
