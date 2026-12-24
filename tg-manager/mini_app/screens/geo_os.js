@@ -81,7 +81,7 @@ async function openGeoOs() {
   document.querySelector('#s-geoos .chip.on')?.scrollIntoView({block: 'nearest', inline: 'nearest'});
   txt('s-geoos-body', goWait());
   try {
-    const rows = (await api('/api/miniapp/geo_os/projects')).projects;
+    const rows = (await api('/api/miniapp/geo_os/projects')).projects || [];
     const list = rows.map(r => `<button type="button" class="go-row" onclick="${UI.call('openGeoProject', r.id)}">
       <span class="go-row-main"><b>${UI.esc(r.name)}</b><span class="go-dim">${goCount(r.places, 'город', 'города', 'городов')} ·
         ${goCount(r.components, 'компонент', 'компонента', 'компонентов')} · версия ${r.head_no}</span></span>
