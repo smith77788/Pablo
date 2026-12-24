@@ -71,7 +71,7 @@ def setup_routes(app: web.Application, pool) -> None:
     from services.mini_app_api import (
         OPERATION_STATUSES, _csv_resp, _err, _get_uid,
         _json, _json_resp, _obus, _retry_sources, _safe_fetch,
-        _safe_fetchval, bad_body_response, log, op_status,
+        _safe_fetchrow, _safe_fetchval, bad_body_response, log, op_status,
         _list_limit, _list_offset, _page_meta,
     )
     from services.security import validate_integer
@@ -762,6 +762,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 "export": str(_res.get("export") or "")[:8000],
                 "partial": bool(_res.get("partial")),
             }
+        _dm_campaign = None
         # С КАКИМИ настройками запускали: текст, цели, аккаунты, пауза.
         # Карточка этого не показывала вовсе — params до экрана не доходили, и
         # на вопрос «что я тогда запустил?» ответа не было.
@@ -769,13 +770,21 @@ def setup_routes(app: web.Application, pool) -> None:
             import json as _json_pv
             from services import op_params_view as _pv
             _p = _prm_raw if isinstance(_prm_raw, dict) else _json_pv.loads(_prm_raw or "{}")
+            # Операция DM-кампании несёт только campaign_id: текст, аудитория,
+            # лимиты и отправители — в строке кампании. Без неё карточка
+            # писала «Параметров для показа нет».
+            if d.get("op_type") == "dm_campaign":
+                _dm_campaign = await _dm_campaign_for_op(uid, _p)
+                _p_names = _dm_campaign_params(_dm_campaign)
+            else:
+                _p_names = _p
             # Резолвим id аккаунтов → имена: владелец видит «Иван (@ivan)», а не
             # «#123». Карту строит хендлер (у describe нет БД). Скоуп по owner_id.
             _acc_names: dict[int, str] = {}
             try:
                 _ids: set[int] = set()
                 for _k in ("account_ids",):
-                    _v = _p.get(_k)
+                    _v = _p_names.get(_k)
                     if isinstance(_v, (list, tuple)):
                         for _x in _v:
                             try:
@@ -784,7 +793,7 @@ def setup_routes(app: web.Application, pool) -> None:
                                 pass
                 for _k in ("acc_id", "account_id"):
                     try:
-                        _ids.add(int(_p.get(_k)))
+                        _ids.add(int(_p_names.get(_k)))
                     except (TypeError, ValueError):
                         pass
                 _ids.discard(0)
@@ -800,7 +809,12 @@ def setup_routes(app: web.Application, pool) -> None:
                         _acc_names[int(_r["id"])] = _nm
             except Exception:
                 _acc_names = {}
-            d["params_view"] = _pv.describe(d.get("op_type"), _p, _acc_names)
+            if d.get("op_type") == "dm_campaign":
+                from services.dm_engine import DM_DAILY_CAP_DEFAULT
+                d["params_view"] = _pv.describe_dm_campaign(
+                    _dm_campaign, _acc_names, DM_DAILY_CAP_DEFAULT)
+            else:
+                d["params_view"] = _pv.describe(d.get("op_type"), _p, _acc_names)
             if d.get("op_type") == "strike":
                 _count = _res.get("accounts_used") if isinstance(_res, dict) else None
                 if type(_count) is int and _count >= 0:
@@ -874,8 +888,14 @@ def setup_routes(app: web.Application, pool) -> None:
         # (stop_operation_accounts) — до этого ручка была, а двери к ней не
         # было ни на одном экране.
         try:
+            # Отправителей DM-кампании выбирают в самой кампании, а не в
+            # операции: их и показываем как выбранных.
+            if d.get("op_type") == "dm_campaign":
+                _ex_params = _dm_campaign_params(_dm_campaign)
+            else:
+                _ex_params = _prm_raw
             d["executors"] = await _op_executors(
-                uid, _prm_raw, d.get("stopped_account_ids") or [],
+                uid, _ex_params, d.get("stopped_account_ids") or [],
                 d.get("accounts_impact") or [], op_id if has_evidence else None)
         except Exception as _e:
             log.debug("operation_status executors op=%s: %s", op_id, _e)
@@ -894,6 +914,28 @@ def setup_routes(app: web.Application, pool) -> None:
             log.debug("operation_status screen op=%s: %s", op_id, _e)
             d["screen"] = None
         return _json_resp(d)
+
+    async def _dm_campaign_for_op(uid, params) -> dict | None:
+        """Строка DM-кампании операции (скоуп владельца) или None."""
+        cid = validate_integer(str((params or {}).get("campaign_id")), min_val=1) \
+            if isinstance(params, dict) else None
+        if not cid:
+            return None
+        row = await _safe_fetchrow(
+            pool,
+            "SELECT id, name, text_template, target_type, total_targets, params "
+            "FROM dm_campaigns WHERE id=$1 AND owner_id=$2", cid, uid)
+        return dict(row) if row else None
+
+    def _dm_campaign_params(campaign) -> dict:
+        """params строки кампании словарём (jsonb приходит строкой)."""
+        p = (campaign or {}).get("params") or {}
+        if isinstance(p, str):
+            try:
+                p = _json.loads(p)
+            except (TypeError, ValueError):
+                p = {}
+        return p if isinstance(p, dict) else {}
 
     async def _op_executors(uid, params_raw, stopped_ids, impact,
                             op_id: int | None = None) -> list[dict]:
