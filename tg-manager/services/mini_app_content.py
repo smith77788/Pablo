@@ -421,70 +421,12 @@ def setup_routes(app: web.Application, pool) -> None:
             return _owner_reason.response(exc)
 
     async def narrative_campaign_create(request: web.Request) -> web.Response:
-        """Создаёт и сразу запускает кампанию (как мастер в боте) — а не пустой
-        черновик: без выбранных каналов посты некому публиковать, и раньше
-        кампания, созданная тут, навсегда оставалась 'draft' с 0 постов."""
+        """Refusal before inspecting private draft, credentials or scheduler."""
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
-        try:
-            data = await request.json()
-        except Exception:
-            return _err("Не удалось разобрать запрос", 400)
-        topic = str(data.get("topic", "")).strip()
-        core_message = str(data.get("core_message", "")).strip()
-        campaign_type = data.get("campaign_type", "trend")
-        try:
-            spread_hours = int_field(data.get("spread_hours"),
-                                     "Разброс по часам", default=4)
-        except ValueError as exc:
-            return _err(str(exc), 400)
-        if not topic or not core_message:
-            return _err("Укажите тему и главное сообщение", 400)
-        from services.security import selection_ids
-        channel_ids, _sel_err = selection_ids(data, "channel_ids", what="канал")
-        if channel_ids is None:
-            return _err(_sel_err if _sel_err and "Неверный" in _sel_err
-                        else "Выберите хотя бы один канал", 400)
-        if campaign_type not in ("trend", "launch", "awareness", "counter"):
-            campaign_type = "trend"
-        if spread_hours < 1:
-            spread_hours = 1
-        try:
-            req_ids = [int(x) for x in channel_ids if str(x).lstrip("-").isdigit()]
-        except (TypeError, ValueError):
-            req_ids = []
-        rows = await _safe_fetch(pool,
-            "SELECT channel_id, acc_id, username, title FROM managed_channels "
-            "WHERE owner_id=$1 AND channel_id = ANY($2::bigint[])", uid, req_ids)
-        if not rows:
-            return _err("Каналы не найдены", 404)
-
-        from services.ai_providers import configured_providers
-        from services import narrative_engine
-        providers = configured_providers()
-        ai_provider = providers[0] if providers else None
-        if ai_provider is None:
-            return _err("AI-провайдер не настроен — добавьте API-ключ в Настройках", 400)
-
-        channel_usernames = [r["username"] or str(r["channel_id"]) for r in rows]
-        channel_meta = [{"channel_id": r["channel_id"], "acc_id": r["acc_id"]} for r in rows]
-        try:
-            cid = await narrative_engine.create_campaign(
-                pool=pool,
-                owner_id=uid,
-                topic=topic,
-                core_message=core_message,
-                channel_usernames=channel_usernames,
-                channel_meta=channel_meta,
-                spread_hours=spread_hours,
-                campaign_type=campaign_type,
-                ai_provider=ai_provider,
-            )
-            return _json_resp({"id": cid, "ok": True})
-        except Exception as exc:
-            log.exception("narrative_campaign_create uid=%d", uid)
-            return _owner_reason.response(exc)
+        from services.narrative_engine import privacy_reason
+        return _err(privacy_reason(), 409)
 
     async def spintax_generate(request: web.Request) -> web.Response:
         """Обычный текст → spintax-шаблоны (через LLM) + пример раскрытия."""

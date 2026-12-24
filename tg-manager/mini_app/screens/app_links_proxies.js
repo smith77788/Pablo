@@ -249,6 +249,7 @@ function openMassPub(projectId, channelId) {
   { const _s=document.getElementById('mpSchedule'); if(_s) _s.value=''; }
   { const _md=document.getElementById('mpMedia'); if(_md) _md.value=''; }
   { const _ip=document.getElementById('mpImagePrompt'); if(_ip) _ip.value=''; }
+  { const _w=document.getElementById('mpImageWrap'); if(_w){ _w.dataset.aiAvailable='no'; _w.style.display='none'; } }
   { const _ir=document.getElementById('mpImageRequired'); if(_ir) _ir.checked=false; }
   if (typeof renderMpImageNote === 'function') renderMpImageNote();
   { const _n=document.getElementById('mpCanaryNote'); if(_n) _n.style.display='none'; }
@@ -315,6 +316,7 @@ function _mpChList(list, cap) {
 
 async function loadMpTargets() {
   MP_TOTAL = null; MP_SAMPLE = [];
+  { const _w = document.getElementById('mpImageWrap'); if (_w) _w.dataset.aiAvailable='no'; }
   txt('mpTargets', '<span style="opacity:.7">Считаю, сколько каналов получат пост…</span>');
   renderMpBtn();
   const projectId = MP_PROJECT_ID;
@@ -326,7 +328,12 @@ async function loadMpTargets() {
     if (projectId !== MP_PROJECT_ID || channelId !== MP_PROJECT_CHANNEL_ID) return;
     MP_TOTAL = Number(d.total || 0);
     MP_SAMPLE = d.sample || [];
-    { const _w = document.getElementById('mpImageWrap'); if (_w) _w.style.display = d.ai_image ? '' : 'none'; }
+    { const _w = document.getElementById('mpImageWrap');
+      if (_w) {
+        _w.dataset.aiAvailable = d.ai_image === true ? 'yes' : 'no';
+        _w.style.display = d.ai_image === true || (document.getElementById('mpImagePrompt')?.value || '').trim() ? '' : 'none';
+      }
+    }
     if (!MP_TOTAL) {
       txt('mpTargets', projectId ? (channelId === null ? 'В проекте нет доступных каналов' : 'Канал больше не доступен в проекте') : empty('📡','Публиковать некуда','Ни одного канала, принадлежащего вам, не найдено',
           {label:'📡 Фабрика каналов', fn:'openChannelFactory()'}));
@@ -605,8 +612,13 @@ async function sendMassPublish() {
       ? (e.options[e.selectedIndex].textContent || '').trim().toLowerCase() : '';
   })();
   const _repCount = _repMin > 0 ? (parseInt(document.getElementById('mpRepeatCount')?.value || '0') || 0) : 0;
-  const _imgPrompt = ((document.getElementById('mpImageWrap')?.style.display !== 'none')
-    && (document.getElementById('mpImagePrompt')?.value || '').trim()) || '';
+  const _imgPrompt = (document.getElementById('mpImagePrompt')?.value || '').trim();
+  const _imgWrap = document.getElementById('mpImageWrap');
+  if (_imgPrompt && _imgWrap?.dataset.aiAvailable !== 'yes') {
+    if (_imgWrap) _imgWrap.style.display = '';
+    errEl.textContent = 'Защита конфиденциальности: генерация картинок недоступна. Очистите описание, если хотите продолжить без ИИ-картинки.';
+    errEl.style.display = 'block'; return;
+  }
   // Своё медиа (фото/видео/файл) — по одной ссылке на строку; несколько = альбом.
   // Сервер проверяет ссылки SSRF-гардом, здесь — только явные ошибки ввода, чтобы
   // не ставить операцию, которая всё равно отобьётся.

@@ -1,42 +1,19 @@
-"""ИИ-наставник владельца (план CRM, Э10): совет на неделю по фактам сводки.
+"""Локальный наставник владельца: советы по структурированным фактам CRM.
 
-ЗАЧЕМ. Недельная сводка «Неделя в CRM» называет факты: что выиграно и
-проиграно, где сомневаются клиенты, что заканчивается, как идёт месяц. Но
-из десятка строк не всегда видно, с чего начать неделю. Наставник читает
-эти же строки и даёт 2–3 конкретных совета, что сделать на этой неделе.
-
-ЭКОНОМИЯ. Один вызов ИИ на владельца в неделю, только вместе со сводкой и
-только если в ней хотя бы MIN_LINES строк фактов. Задача «фон» шлюза
-(services/ai_gateway, TASK_BACKGROUND) — сперва бесплатные модели, короткий
-ответ. Сбой ИИ — сводка уходит без совета.
-
-ПРАВИЛА.
-* Модель видит только текст сводки владельца, без имён и переписки клиентов
-  сверх того, что уже в сводке.
-* Совет со ссылкой или с числом, которого нет в сводке, отбрасывается: числа
-  выдумывать нельзя.
-* Выключить — кнопкой «Без советов ИИ» под сводкой (crm_weekly_digests.mentor).
-* Клиентам ничего не уходит: советы видит только владелец.
+Сводка может содержать заметки клиентов, суммы и внутренние сведения. Не
+передаём её текст ни одной модели. Советы выводятся локально из агрегатов;
+сбой/отсутствие совета не мешает доставке исходной сводки владельцу.
 """
 from __future__ import annotations
 
 import html
-import logging
+import math
 import re
 from typing import Optional
-
-log = logging.getLogger(__name__)
 
 MIN_LINES = 3
 MAX_TIPS = 3
 MAX_TIP_CHARS = 220
-
-SYSTEM = (
-    "Ты опытный наставник по продажам для владельца небольшого бизнеса. Тебе дают его недельную "
-    "сводку CRM. Дай 2 или 3 конкретных совета, что сделать на этой неделе, только по фактам из "
-    "сводки. Не придумывай фактов и чисел. Каждый совет — одна строка, начинается с глагола, без "
-    "вступления, без нумерации, без ссылок. Пиши по-русски, на «вы»."
-)
 
 _TAG = re.compile(r"<[^>]+>")
 _NUM = re.compile(r"\d+(?:[.,]\d+)?")
@@ -96,18 +73,34 @@ async def set_enabled(pool, owner_id: int, on: bool) -> None:
         int(owner_id), bool(on))
 
 
-async def advice(pool, owner_id: int, digest: str) -> Optional[str]:
-    """Совет к сводке или None. Fail-soft: сбой ИИ не мешает сводке."""
-    if not digest or not enough(digest) or not await enabled(pool, owner_id):
+def local_tips(facts: dict) -> list[str]:
+    """Only fixed, fact-triggered advice; never copy free-text CRM fields."""
+    if not isinstance(facts, dict):
+        return []
+    def sub(key):
+        value = facts.get(key)
+        return value if isinstance(value, dict) else {}
+    def positive(value):
+        return type(value) in (int, float) and value > 0 and math.isfinite(value)
+    moves, promises, cold = sub("moves"), sub("promises"), sub("cold")
+    out = []
+    if positive(promises.get("broken")):
+        out.append("Просроченные обещания: начните с проверки сроков и выполните обязательства.")
+    if any(positive(v) for v in cold.values()):
+        out.append("Проверьте остывающие сделки и уточните, какие действия ещё нужны.")
+    if positive(moves.get("lost")):
+        out.append("Разберите причины проигрышей в CRM и выберите одно улучшение процесса.")
+    if (type(moves.get("won")) is int and type(moves.get("won_prev")) is int
+            and 0 <= moves["won"] < moves["won_prev"]):
+        out.append("Сравните выигрыши с прошлой неделей и проверьте этапы воронки.")
+    if positive(promises.get("kept")):
+        out.append("Проверьте выполненные обязательства и сохраните подтверждения результата.")
+    return out[:MAX_TIPS]
+
+
+async def advice(pool, owner_id: int, facts: dict) -> Optional[str]:
+    """Local-only advice; old free-text callers fail closed without inference."""
+    items = local_tips(facts)
+    if not items or not await enabled(pool, owner_id):
         return None
-    source = plain(digest)
-    try:
-        from services import ai_gateway
-        reply = await ai_gateway.chat(
-            [{"role": "system", "content": SYSTEM}, {"role": "user", "content": source}],
-            task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, max_tokens=300,
-            temperature=0.3, timeout=25.0)
-    except Exception:
-        log.warning("crm_mentor: шлюз ИИ упал owner=%s", owner_id, exc_info=True)
-        return None
-    return block(tips(getattr(reply, "text", None), source))
+    return block(items)
