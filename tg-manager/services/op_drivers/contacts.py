@@ -189,7 +189,9 @@ async def _exec_contacts_push(
     lines: list[str] = []
     total_sent = total_imp = total_left = 0
     failed = 0
-    for acc_id in acc_ids:
+    from services.op_drivers.profile import _journal_account_outcome as _jacc
+
+    for step, acc_id in enumerate(acc_ids, 1):
         # «Остановить» здесь не слышали вовсе: выгрузка идёт по аккаунтам, у
         # каждого push_contacts плюс обратное чтение книги (до 600с), и на
         # флоте это часы. Владелец останавливал операцию, а она продолжала
@@ -202,12 +204,18 @@ async def _exec_contacts_push(
                     "summary": summary}
         acc = await _db.get_account_for_telethon(pool, acc_id, owner_id)
         label = (acc or {}).get("phone") or f"#{acc_id}"
+        # Журнал по аккаунту: аккаунт — цель и исполнитель выгрузки.
+        _jrow = {"id": acc_id, "first_name": (acc or {}).get("first_name"),
+                 "phone": (acc or {}).get("phone")}
         if not acc or not acc.get("session_str"):
             failed += 1
             lines.append(f"• {label}: сессия недоступна")
+            await _jacc(pool, op_id, step, _jrow, ok=False, message="сессия недоступна")
             continue
         if await _w._infra_mem.is_account_quarantined(pool, acc_id):
             lines.append(f"• {label}: аккаунт в карантине — синхронизация отложена")
+            await _jacc(pool, op_id, step, _jrow, ok=False, skipped=True,
+                        message="аккаунт в карантине — синхронизация отложена")
             continue
         if not await _w.try_claim_account(acc_id):
             return {"status": "requeue",
@@ -225,6 +233,8 @@ async def _exec_contacts_push(
         if r.get("error"):
             failed += 1
             lines.append(f"• {label}: не удалось — {r['error'][:80]}")
+            await _jacc(pool, op_id, step, _jrow, ok=False,
+                        message=f"не удалось — {r['error'][:200]}")
             continue
         total_sent += r["sent"]
         total_imp += r["imported"]
@@ -234,6 +244,7 @@ async def _exec_contacts_push(
             f"уже было {r['already']})"
             + (f", не дошла очередь {r['left']}" if r["left"] else "")
             + (" — Telegram попросил паузу" if r.get("flood_wait") else ""))
+        await _jacc(pool, op_id, step, _jrow, ok=True, message=lines[-1].lstrip("• "))
         try:
             await asyncio.wait_for(sync_account(pool, owner_id, acc_id), timeout=600)
         except Exception:

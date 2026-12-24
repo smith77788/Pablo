@@ -7,7 +7,7 @@ from datetime import date
 import pytest
 
 from services import community_templates as ct
-from services.spacelab import advisor, bridge, check, facts, intent, review, script, twin, workbench
+from services.spacelab import advisor, bridge, check, facts, intent, life, review, script, twin, workbench
 from services.spacelab import model as md
 from services.spacelab import registry as rg
 
@@ -71,12 +71,14 @@ def test_text_adds_section_and_names_the_bad_line():
 
 
 def test_every_component_has_a_reason_and_bans_hold():
-    r = intent.compile_text("Маркетплейс дизайнеров: услуги, заявки. Отзывы и вакансии не нужны. Единороги по пятницам")
+    r = intent.compile_text("Маркетплейс дизайнеров: услуги, заявки. Отзывы и вакансии не нужны. Единороги по пятницам. Соседи помогают друг другу")
     nodes = r["space"]["nodes"].values()
     funcs = {n["func"] for n in nodes if n["type"] == "section"}
     assert {"offers", "requests", "chat"} <= funcs and not funcs & {"reviews", "jobs"}
     assert all(n["why"]["text"] for n in nodes)
-    assert r["unclear"] == ["Единороги по пятницам"], "непонятое обязано вернуться владельцу"
+    own = next(n for n in nodes if n.get("title") == "Единороги по пятницам")
+    assert own["func"] == "topic" and "ваша тема" in own["why"]["text"], "незнакомая тема владельца — раздел, а не отказ"
+    assert r["unclear"] == ["Соседи помогают друг другу"], "непонятое обязано вернуться владельцу"
     # Предложениям нужны отзывы, но владелец их запретил: показываем спор, а не добавляем молча.
     assert any("проверить отзывы" in c["title"] for c in r["conflicts"])
 
@@ -203,3 +205,39 @@ def test_workbench_takes_only_registered_modules():
     assert [f["code"] for f in review.errors(bad, known_refs=workbench.refs())] == ["unknown_module"]
     with pytest.raises(md.SpaceError):
         bridge.to_config(r["space"])
+
+
+@pytest.mark.parametrize("text, want", [
+    ("Чат жильцов: объявления, жалобы в управляющую компанию", ["Жалобы в управляющую компанию"]),
+    ("Поддержка магазина кофе: заказы, возвраты, новинки, акции", ["Заказы", "Возвраты", "Новинки", "Акции"]),
+    ("Сообщество трейдеров: сигналы, обсуждение рынка, обучение новичков", ["Сигналы", "Обсуждение рынка", "Обучение новичков"]),
+    ("Команда продукта: баги, идеи, релизы, дежурства", ["Баги", "Релизы", "Дежурства"]),
+    ("Игровой клан: рейды, набор, гайды, трансляции", ["Рейды", "Набор", "Гайды", "Трансляции"]),
+    ("Клуб мам: барахолка, встречи с детьми, врачи и садики", ["Барахолка", "Встречи с детьми", "Врачи", "Садики"]),
+])
+def test_owner_topics_keep_owner_words(text, want):
+    r = intent.compile_text(text)
+    titles = [n["title"] for _, n in md.children(r["space"], "section")]
+    assert set(want) <= set(titles), titles
+    assert len(titles) == len(set(titles)) and not [f for f in check.run(r["space"], {}, TODAY) if f["level"] == "error"]
+
+
+@pytest.mark.parametrize("text", ["Биржа: вакансии. Спам и реклама запрещены", "Клуб: идеи, без баги и рейды, модерация строгая",
+                                  "Чат: новости, флуд запрещён, фото"])
+def test_wishes_and_bans_do_not_become_sections(text):
+    titles = " ".join(n["title"].lower() for _, n in md.children(intent.compile_text(text)["space"], "section"))
+    assert not any(w in titles for w in ("спам", "реклам", "баги", "модерац", "флуд", "запре")), titles
+
+
+def test_life_needs_data_before_it_judges():
+    s = _space("marketplace")
+    threads = {n["key"]: k for k, (_, n) in enumerate(check.live_sections(s))}
+    talk = next(n["key"] for _, n in check.live_sections(s) if not n["closed"] and not n["general"])
+    assert not life.judge(s, threads, {0: 900}, 3)["findings"], "группе три дня — рано"
+    assert not life.judge(s, threads, {0: 9}, 60)["findings"], "девять сообщений — не статистика"
+    got = life.judge(s, threads, {threads["general"]: 900}, 60)
+    assert [f["nodes"] for f in got["findings"] if f["code"] == "silent"] == [[f"s:{talk}"]]
+    for f in got["findings"]:
+        for x in f["fixes"]:
+            assert not [e for e in check.run(md.apply(s, x["ops"]), {}, TODAY) if e["level"] == "error"]
+    assert not [f for f in life.judge(s, threads, {threads["general"]: 90, threads[talk]: 60}, 60)["findings"]]

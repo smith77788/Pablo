@@ -17,7 +17,7 @@ def setup_routes(app: web.Application, pool: Any) -> None:
     from services import community_designer as cdz
     from services import community_templates as ct
     from services.mini_app_api import _err, _get_uid, _json_resp, log
-    from services.spacelab import advisor, bridge, check, intent, memory, review, script, store, sync, twin, workbench
+    from services.spacelab import advisor, bridge, check, intent, life, memory, review, script, store, sync, twin, workbench
     from services.spacelab import model as md
     from services.spacelab import registry as rg
 
@@ -139,7 +139,9 @@ def setup_routes(app: web.Application, pool: Any) -> None:
 
     async def space_preview(uid, pid, d, request):
         ops = d.get("ops")
-        if isinstance(d.get("text"), str):
+        if d.get("version"):              # что изменит возврат к старой версии
+            ops = await store.back_ops(pool, uid, pid, _branch(d), _num(d["version"], "Версия не найдена"))
+        elif isinstance(d.get("text"), str):
             cur = (await store.state(pool, uid, pid, _branch(d)))["space"]
             ops = md.diff(cur, script.put(cur, d["text"]))
         return await store.preview(pool, uid, pid, _branch(d), ops)
@@ -211,14 +213,11 @@ def setup_routes(app: web.Application, pool: Any) -> None:
         return await sync.pull(pool, uid, pid)
 
     async def space_template(uid, pid, d, request):
-        """Проект без группы → шаблон для мастера создания сообщества."""
-        st = await store.state(pool, uid, pid)
-        facts, today = await memory.current(pool, uid, pid)
-        bad = review.errors(st["space"], facts, today)
-        if bad:
-            raise md.SpaceError("Сначала исправьте: " + "; ".join(f["title"] for f in bad[:3]))
-        return await cb.save_template(pool, uid, bridge.to_config(st["space"], facts), key=f"space_{pid}",
-                                      title=st["space"]["meta"]["title"])
+        """Проект без группы → шаблон, из которого создаётся новая группа."""
+        return await sync.export(pool, uid, pid)
+
+    async def space_life(uid, pid, d, request):
+        return await life.report(pool, uid, pid)
 
     app.router.add_get("/api/miniapp/spaces", door(spaces_list))
     app.router.add_post("/api/miniapp/spaces", door(spaces_create))
@@ -242,3 +241,4 @@ def setup_routes(app: web.Application, pool: Any) -> None:
     app.router.add_post("/api/miniapp/spaces/{pid}/apply", door(space_apply))
     app.router.add_post("/api/miniapp/spaces/{pid}/pull", door(space_pull))
     app.router.add_post("/api/miniapp/spaces/{pid}/template", door(space_template))
+    app.router.add_get("/api/miniapp/spaces/{pid}/life", door(space_life))

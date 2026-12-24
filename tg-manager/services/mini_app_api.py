@@ -11922,6 +11922,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     mini_app_media.setup_routes(app, pool)
     mini_app_va.setup_routes(app, pool)
     mini_app_monitor.setup_routes(app, pool)
+    from services import mini_app_entity_follows
+    mini_app_entity_follows.setup_routes(app, pool)
     mini_app_keywords.setup_routes(app, pool)
     mini_app_resource_activity.setup_routes(app, pool)
     mini_app_planner.setup_routes(app, pool)

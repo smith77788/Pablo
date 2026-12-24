@@ -113,10 +113,10 @@
   "screens/resource_feed.js": 3823,
   "screens/retention.js": 3144,
   "screens/sales_autopilot.js": 5637,
-  "screens/sales_manager.js": 28900,
+  "screens/sales_manager.js": 29600,
   "screens/selfpromo.js": 6919,
   "screens/shield_check.js": 7192,
-  "screens/spaces.js": 15513,
+  "screens/spaces.js": 16680,
   "screens/spintax.js": 3053,
   "screens/summary.js": 4355,
   "screens/tab_badges.js": 3125,
@@ -131,5 +131,5 @@
   "screens/widgets.js": 7779,
   "screens/workflow_map.js": 4567
  },
- "total": 1199800
+ "total": 1200600
 }

@@ -36,6 +36,7 @@ def _run(body):
         async def clean():
             await pool.execute("DELETE FROM sp_projects WHERE owner_id = ANY($1::bigint[])", [A, B])
             await pool.execute("DELETE FROM cb_communities WHERE owner_id = ANY($1::bigint[])", [A, B])
+            await pool.execute("DELETE FROM operation_queue WHERE owner_id = ANY($1::bigint[])", [A, B])
             await pool.execute("DELETE FROM cb_templates WHERE owner_id = ANY($1::bigint[])", [A, B])
 
         async def call(method, path="", data=None, status=200, uid=A):
@@ -106,7 +107,7 @@ def test_foreign_owner_gets_404_from_every_door():
                  ("POST", p + "/restore", {"head": head, "version": head}), ("POST", p + "/branch", {}),
                  ("POST", p + "/branch/delete", {"name": "x"}), ("POST", p + "/merge", {"from": "x"}),
                  ("POST", p + "/fact", {"key": "a", "value": "b"}), ("POST", p + "/fact/delete", {"key": "цена"}),
-                 ("POST", p + "/apply", {"head": head}), ("POST", p + "/pull", {}), ("POST", p + "/template", {})]
+                 ("POST", p + "/apply", {"head": head}), ("POST", p + "/pull", {}), ("POST", p + "/template", {}), ("GET", p + "/life", None)]
         from services import mini_app_flows  # noqa: F401 — маршруты подключаются через него
         from tests.miniapp_routes import registered_routes
         real = {r for r in registered_routes() if "/spaces/{pid}" in r and not r.startswith("HEAD")}
@@ -265,4 +266,87 @@ def test_advice_reject_template_and_archive():
         await call("GET", f"/{pid}", None, 404)
         await call("GET", "/abc", None, 404)
         await call("GET", "/99999999999999999999", None, 404)
+    _run(body)
+
+
+def test_group_born_from_project_links_itself_and_only_to_its_owner():
+    from services import community_builder as cb
+
+    async def body(call, pool):
+        pid = (await call("POST", "", {"text": TEXT}))["id"]
+        t = await call("POST", f"/{pid}/template", {})
+        st = await call("GET", f"/{pid}")
+        assert t["title"] and st["truth"]["community"] is None and st["truth"]["creating"] is None
+        op = await pool.fetchval(
+            "INSERT INTO operation_queue(owner_id, op_type, status, params) VALUES($1,'community_create_group','running',$2::jsonb) RETURNING id",
+            A, json.dumps({"template_key": t["key"]}))
+        assert (await call("GET", f"/{pid}"))["truth"]["creating"]["active"]
+        await call("POST", f"/{pid}/template", {}, 400)     # вторая группа, пока создаётся первая
+        await pool.execute("UPDATE operation_queue SET status='failed', result=$2::jsonb WHERE id=$1", op,
+                           json.dumps({"summary": "Группа не создана: лимит"}))
+        run = (await call("GET", f"/{pid}"))["truth"]["creating"]
+        assert not run["active"] and "лимит" in run["note"]
+        # Чужое сообщество с тем же ключом шаблона проект не присваивает.
+        await cb.create_community(pool, B, CHAT, t["key"], config=await cb.get_template(pool, A, t["key"]))
+        assert (await call("GET", f"/{pid}"))["truth"]["community"] is None
+        com = await cb.create_community(pool, A, CHAT - 1, t["key"], overrides={"title": t["title"]})
+        truth = (await call("GET", f"/{pid}"))["truth"]
+        assert truth["community"]["id"] == com["id"] and not truth["drift"] and not truth["changed"], "только что созданная группа равна проекту"
+        await pool.execute("UPDATE sp_projects SET community_id=NULL WHERE id=$1", pid)
+        await pool.execute("DELETE FROM cb_communities WHERE id=$1", com["id"])
+        # Пока группа создавалась, владелец продолжил править проект.
+        head = (await call("GET", f"/{pid}"))["head"]
+        await call("POST", f"/{pid}/edit", {"head": head, "ops": [_set("s:offers", "title", "Витрина")]})
+        com = await cb.create_community(pool, A, CHAT, t["key"], overrides={"title": t["title"]})
+        st = await call("GET", f"/{pid}")
+        assert st["truth"]["community"]["id"] == com["id"] and not st["truth"]["drift"] and st["truth"]["changed"]
+        assert (await call("GET", ""))["projects"][0]["community_id"] == com["id"]
+        await call("POST", f"/{pid}/apply", {"head": st["head"]})
+        assert not (await call("GET", f"/{pid}"))["truth"]["changed"]
+        await call("POST", f"/{pid}/template", {}, 400)
+    _run(body)
+
+
+def test_old_community_is_not_adopted():
+    from services import community_builder as cb
+
+    async def body(call, pool):
+        pid = (await call("POST", "", {"text": TEXT}))["id"]
+        t = await call("POST", f"/{pid}/template", {})
+        com = await cb.create_community(pool, A, CHAT, t["key"])
+        await pool.execute("UPDATE cb_communities SET created_at=now()-interval '1 day' WHERE id=$1", com["id"])
+        assert (await call("GET", f"/{pid}"))["truth"]["community"] is None
+    _run(body)
+
+
+def test_life_reads_real_counters_and_offers_a_fix():
+    from services import community_builder as cb
+    from services import community_society as soc
+
+    async def body(call, pool):
+        cid = await _community(pool)
+        pid = (await call("POST", "", {"community_id": cid}))["id"]
+        items = {i.key: i for i in cb.build_items((await cb.get_community(pool, A, cid))["config"])}
+        for n, key in enumerate(("topic:offers", "topic:deals_feedback")):
+            await cb._record(pool, cid, key, "topic", h=items[key].hash, thread_id=5 + n)
+        await soc.record_activity(pool, cid, 5, messages=80)
+        r = await call("GET", f"/{pid}/life")
+        assert not r["enough"] and not r["findings"], "по одному дню выводов нет"
+        await pool.execute("INSERT INTO cb_activity_daily(community_id, day, thread_id, messages) VALUES($1, CURRENT_DATE-20, 5, 9)", cid)
+        r = await call("GET", f"/{pid}/life")
+        quiet = [f for f in r["findings"] if f["code"] == "silent"]
+        assert r["total"] == 89 and [f["nodes"] for f in quiet] == [["s:deals_feedback"]]
+        seen = await call("POST", f"/{pid}/preview", {"ops": quiet[0]["fixes"][0]["ops"]})
+        assert seen["changes"]
+    _run(body)
+
+
+def test_restore_shows_consequences_first():
+    async def body(call, pool):
+        pid = (await call("POST", "", {"text": TEXT}))["id"]
+        first = (await call("GET", f"/{pid}"))["head"]
+        h = (await call("POST", f"/{pid}/edit", {"head": first, "ops": [_set("s:offers", "title", "Витрина")]}))["head"]
+        seen = await call("POST", f"/{pid}/preview", {"version": first})
+        assert len(seen["changes"]) == 1 and (await call("GET", f"/{pid}"))["head"] == h
+        await call("POST", f"/{pid}/preview", {"version": 1 << 40}, 404)
     _run(body)
