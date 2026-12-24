@@ -2857,7 +2857,7 @@ textarea.ff-control{resize:vertical}
       </div>
       <div class="mgmt-tile" onclick="openMassInvite()">
         <div class="mgmt-tile-ico">📨</div>
-        <div class="mgmt-tile-lbl">Массовый инвайт</div>
+        <div class="mgmt-tile-lbl">Приглашения</div>
         <div class="mgmt-tile-val"></div>
       </div>
       <div class="mgmt-tile" onclick="openFolders()">
@@ -7634,8 +7634,9 @@ textarea.ff-control{resize:vertical}
 <div class="screen" id="s-massinvite">
   <div class="hdr">
     <div class="back" onclick="back()" role="button" tabindex="0" aria-label="Назад">←</div>
-    <div class="hdr-title">📨 Массовый инвайт</div>
+    <div class="hdr-title">📨 Приглашения</div>
   </div>
+  <div class="filter-chips mod-tabs" data-module="invites" data-tab="mass" role="tablist" aria-label="Вкладки модуля «Приглашения»"></div>
   <div class="sub-sb">
     <button class="btn btn-s" style="width:100%;margin:6px 0 4px;font-size:var(--fs-md)" onclick="openCampaignPlanner()">🎯 Планировщик: цель → план по ёмкости флота</button>
     <div id="governorBar" style="display:none;margin:6px 16px 8px;padding:9px 12px;border-radius:10px;font-size:var(--fs-md);line-height:1.4"></div>
@@ -12005,7 +12006,7 @@ const MODULE_KEYWORDS = {
   'Инфра':'топология карта связей ноды узлы форум-группы пулы аудит инфраструктура',
   'Гео-сеть':'мультигео гео города страны языки локализация присутствие создать',
   'Массовые жалобы':'strike страйк жалоба репорт снос бан заблокировать report abuse удалить конкурента',
-  'Массовый инвайт':'пригласить добавить участников инвайтинг invite',
+  'Приглашения':'массовый инвайт прямые пригласить добавить участников инвайтинг invite',
   'Парсер':'собрать спарсить аудиторию участников подписчиков выгрузить парсинг',
   'Поиск по нику':'osint осинт найти человека аккаунты соцсети ник username почта email профили пробить blackbird',
   'Перехват ключей':'лиды лидогенерация ключевые слова перехват мониторинг чатов ищу нужен заказ keyword watcher',
@@ -12119,7 +12120,7 @@ const MODULE_DESCS = {
   'Фабрика':'Массовое создание ботов, каналов и групп','Создать ботов':'Массовое создание ботов',
   'Создать каналы':'Массовое создание каналов',
   'Массовая публикация':'Пост во все каналы/аккаунты разом','Массопубликация':'Пост во все каналы/аккаунты разом',
-  'Массовый инвайт':'Приглашение пользователей в каналы/группы','Парсер':'Сбор аудитории из чатов и каналов',
+  'Приглашения':'Много людей темпом флота или один человек с доказанным итогом','Парсер':'Сбор аудитории из чатов и каналов',
   'Поиск по нику':'Аккаунты человека по нику или почте на 600 сайтах',
   'Перехват ключей':'Лиды из чужих чатов: аккаунт ловит ваши ключевые слова',
   'Поиск Telegram':'Позиции ботов и каналов, живая выдача, SEO и вывод в топ — в одном месте',
@@ -12488,6 +12489,15 @@ const SCREEN_MODULES = {
     tabs: [
       {key:'cities', label:'🏙 По городам',  sid:'s-globalpresence', open: () => openGlobalPresence()},
       {key:'langs',  label:'🗣 Языки бота',  sid:'s-multigeo',       open: () => openMultigeo()},
+    ],
+  },
+  // Разные задачи одного дела: много людей темпом флота или один человек,
+  // который ждёт приглашения, с доказанным итогом (screens/direct_invite.js).
+  invites: {
+    title: '📨 Приглашения',
+    tabs: [
+      {key:'mass',   label:'👥 Массовый инвайт', sid:'s-massinvite',   open: () => openMassInvite()},
+      {key:'direct', label:'🎯 Прямые',          sid:'s-directinvite', open: () => openDirectInvites()},
     ],
   },
   // Перенос постов из канала-источника в свои каналы: разово или постоянно.
@@ -13930,14 +13940,6 @@ function buildCmpPresets() {
   row.dataset.built = '1';
 }
 
-// Пресеты безопасности инвайта — заполняют темп+батч+лимит на аккаунт разом
-// (инвайт — самая баноопасная операция; консервативные значения по умолчанию).
-const INVITE_PRESETS = [
-  {k:'safe',   t:'🛡️ Безопасный', pace:'slow',   batch:3,  perAcc:15},
-  {k:'normal', t:'⚖️ Обычный',    pace:'normal', batch:5,  perAcc:30},
-  {k:'fast',   t:'🚀 Быстрый',    pace:'fast',   batch:10, perAcc:50},
-];
-
 document.getElementById('bcastBot').addEventListener('change', updateBcastRecip);
 
 // ── Operations ─────────────────────────────────────────
@@ -14001,6 +14003,7 @@ const OP_CREATE_CATS = [
   {title:'👥 Аудитория', items:[
     {ico:'🔍', name:'Парсер аудитории', sub:'Сбор участников', fn:'openParser'},
     {ico:'👥', name:'Масс-инвайт', sub:'Приглашение в группу', fn:'openMassInvite'},
+    {ico:'🤝', name:'Прямые приглашения', sub:'Тем, кто ждёт', fn:'openDirectInvites'},
     {ico:'📨', name:'Кампании в ЛС', sub:'Личные сообщения', fn:'openDmCampaigns'},
   ]},
   {title:'🏭 Создание инфраструктуры', items:[
@@ -16791,38 +16794,6 @@ const ADV_STYLE = {
 // Карточка аккаунта: почему движок даёт ему именно такой лимит и такую паузу.
 // Без неё «аккаунт пропущен» и «лимит 12» выглядели произволом системы.
 
-// Быстрое действие с экрана канала. Сам экран инвайтинга вынесен в
-// screens/invite.js; вызов идёт в момент клика, когда файл уже загружен.
-// Быстрое действие с экрана канала: тот же запуск, что и обычный «Массовый
-// инвайт», только группа уже подставлена — не нужно искать канал заново.
-async function openMassInviteForChannel(chId) {
-  const c = CUR_CHANNELS.find(x=>x.channel_id==chId);
-  await openMassInvite();  // сбрасывает поля — заполняем ПОСЛЕ
-  const g = document.getElementById('massInviteGroup');
-  // Подставляем ПРИГОДНОЕ для инвайта: @username, иначе инвайт-ссылку. Голый
-  // числовой id инвайту бесполезен (его не разрезолвить) — именно из-за него
-  // в поле появлялись «цифры». Ссылку берём с бэка (у приватных/без @).
-  let ref = (c && c.username) ? '@'+c.username : '';
-  if (g) g.value = ref || 'Получаю ссылку…';
-  if (!ref) {
-    try {
-      const r = await api('/api/miniapp/channel/'+chId+'/invite_link');
-      if (r && r.invite_link) ref = r.invite_link;
-    } catch(_) {}
-    // Последний фолбэк — id в формате -100…, который аккаунт-админ разрешает.
-    if (!ref) ref = '-100' + String(chId).replace(/^-?100/, '');
-    if (g) g.value = ref;
-  }
-  checkInviteRights();
-  // Канал из своего списка — сразу показываем готовность флота: кто в канале,
-  // кто админ, кому нужно вступить. Раньше она шла только по кнопке, и экран
-  // выглядел так, будто флот не виден вовсе.
-  loadFleetReadiness();
-  toast(ref.startsWith('@')||ref.startsWith('http')
-    ? '🎯 Канал подставлен — выберите источник аудитории и запустите'
-    : '🎯 Канал подставлен по ID (у него нет @ и ссылки) — проверьте права аккаунта');
-}
-
 // Прошлые запуски парсера (конкуренты/поиск) как выбор источника инвайта.
 
 // Подтянуть срезы хранилища контактов в источник инвайта: весь список,
@@ -16876,64 +16847,6 @@ function openCampaignPlanner() { push('s-campaign'); }
 // это и выглядит как «инвайтинг не работает совсем».
 
 // Предполётная проверка: флот, прокси, оценка проходов — ДО запуска инвайта.
-// Проверка прав ДО запуска: есть ли аккаунт-админ целевого чата, способный
-// раздать право приглашать. Живой Telegram-вызов → только по blur поля группы.
-let _rightsT = null;
-function checkInviteRights() {
-  const g = document.getElementById('massInviteGroup');
-  const el = document.getElementById('massInviteRights');
-  if (!g || !el) return;
-  const group = g.value.trim();
-  if (!group) { el.innerHTML=''; return; }
-  clearTimeout(_rightsT);
-  el.innerHTML = '<span style="color:var(--hint)">Проверяю права в чате…</span>';
-  _rightsT = setTimeout(async () => {
-    try {
-      // Отмеченные аккаунты уходят в проверку первыми: живьём проверяется
-      // горсть, и без подсказки владельца его аккаунт-админ мог в неё не попасть.
-      const _tk = [...document.querySelectorAll('#massInviteAccsWrap input[type=checkbox]:checked')]
-        .map(c=>parseInt(c.value)).filter(n=>!isNaN(n));
-      const d = await api('/api/miniapp/invite/rights_check?group=' + encodeURIComponent(group)
-        + (_tk.length ? '&account_ids=' + _tk.join(',') : ''));
-      const _sc = d.scanned || d.usable || 0, _fl = d.fleet || _sc;
-      const _ofAll = _fl > _sc ? ` из ${num(_fl)}` : '';
-      const _pickHint = _fl > _sc
-        ? ' Проверены не все: отметьте ниже аккаунт, который админ этого чата, и проверка пойдёт с него.'
-        : '';
-      const box = (bg, col, html) => `<div style="padding:7px 9px;background:${bg};border-left:3px solid ${col};border-radius:8px;line-height:1.4">${html}</div>`;
-      if (d.has_promoter) {
-        el.innerHTML = box('rgba(52,211,153,.10)', 'var(--green)',
-          `<span style="color:var(--green)">✓ Есть аккаунт-админ${d.promoter_label?' ('+esc(d.promoter_label)+')':''}</span> — право приглашать раздастся остальным автоматически.`
-          + `<div style="margin-top:6px"><button class="btn btn-p" style="padding:5px 10px;font-size:var(--fs-sm)" onclick="massInviteGrantAdmin()">🛡 Выдать право приглашать всем сейчас</button></div>`);
-      } else if (d.has_inviter) {
-        el.innerHTML = box('rgba(251,191,36,.10)', 'var(--orange)',
-          `⚠️ Есть аккаунт с правом приглашать, но нет админа с правом «Назначать администраторов» — остальные инвайтеры право <b>не получат</b>. Сделайте один аккаунт админом чата с этим правом, чтобы работал весь флот.`);
-      } else if (!d.usable) {
-        el.innerHTML = box('rgba(248,113,113,.10)', 'var(--red)', '⚠️ Нет доступных аккаунтов для проверки.');
-      } else if (!d.checked) {
-        // Ни один аккаунт не ответил о правах: не в чате или не подключился.
-        // Это НЕ «админа нет» — проверить было некому.
-        el.innerHTML = box('rgba(251,191,36,.10)', 'var(--orange)',
-          `⚠️ Права проверить не удалось: ни один из ${num(_sc)}${_ofAll} проверенных аккаунтов не состоит в чате или не подключился. Нажмите «Вступить всеми», затем проверьте готовность флота.`);
-      } else {
-        el.innerHTML = box('rgba(248,113,113,.10)', 'var(--red)',
-          `⚠️ Среди проверенных аккаунтов (${num(_sc)}${_ofAll}) нет админа этого чата. Инвайтеры <b>вступят, но не смогут приглашать</b>. Сделайте один свой аккаунт админом чата с правом «Назначать администраторов» и включите его в операцию.${_pickHint}`);
-      }
-    } catch (e) {
-      // Пустота здесь обходилась дороже всего: владелец читал её как
-      // «права в порядке» и запускал инвайт флотом без админа — аккаунты
-      // вступают, приглашать не могут, а Telegram видит заход толпы.
-      // Запуску не мешаем (проверка не предохранитель), но молчать нельзя.
-      el.innerHTML = '<div style="padding:7px 9px;background:rgba(251,191,36,.10);'
-        + 'border-left:3px solid var(--orange);border-radius:8px;line-height:1.4">'
-        + '⚠️ Права в чате проверить не удалось: ' + esc(errRu(e, 'ответ не пришёл'))
-        + '. Запуск не заблокирован, но админа среди инвайтеров никто не '
-        + 'подтвердил. <button class="btn btn-s" onclick="checkInviteRights()">'
-        + 'Проверить снова</button></div>';
-    }
-  }, 400);
-}
-
 // Пре-флайт готовности флота к группе (паритет с ботом): кто подключится, кто в
 // группе, кто админ. Живой вызов — только по кнопке.
 async function loadFleetReadiness() {
@@ -19562,7 +19475,7 @@ function objRu(v) {
 const OP_RU = {
   instagram_sync:'Синхронизация истории Instagram',
   instagram_campaign:'Рассылка в диалоги Instagram',
-  mass_invite:'Массовый инвайт', mass_publish:'Публикация / рассылка',
+  direct_invite:'Прямые приглашения', mass_invite:'Массовый инвайт', mass_publish:'Публикация / рассылка',
   mass_report:'Массовые жалобы', report_peer:'Жалоба',
   run_broadcast:'Рассылка', network_broadcast:'Рассылка по сети',
   dm_campaign:'Кампания в личные', bulk_dm_adhoc:'Разовая рассылка в личные',
@@ -20421,6 +20334,7 @@ function renderAudSegChart(segments) {
 <script src="screens/dashboard.js"></script>
 <script src="screens/fleet_live.js"></script>
 <script src="screens/invite.js"></script>
+<script src="screens/direct_invite.js"></script>
 <script src="screens/contact_invite_link.js"></script>
 <script src="screens/sales_manager.js"></script>
 <script src="screens/sales_autopilot.js"></script>
