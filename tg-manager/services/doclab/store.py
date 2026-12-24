@@ -308,6 +308,12 @@ _LIVE = """SELECT v.id, v.material_id, v.n, v.layer_digest, m.answers, s.stamp,
            WHERE m.project_id=$1 AND m.revoked_at IS NULL"""
 
 
+_FORGET = """WITH old AS (SELECT v.id FROM dl_versions v JOIN dl_materials m ON m.id=v.material_id
+        WHERE m.project_id=$1 AND v.n < (SELECT MAX(x.n) FROM dl_versions x WHERE x.material_id=v.material_id) - 1),
+    res AS (DELETE FROM dl_results WHERE version_id IN (SELECT id FROM old))
+    DELETE FROM dl_rows WHERE version_id IN (SELECT id FROM old)"""
+
+
 async def settle(pool: Any, owner: int, pid: int) -> dict[str, int]:
     """Довести проект до согласованного состояния. Повтор безвреден; обрыв продолжается отсюда же."""
     done = {"materials": 0, "entities": 0, "dropped": 0}
@@ -351,8 +357,7 @@ async def settle(pool: Any, owner: int, pid: int) -> dict[str, int]:
                 now[v["id"]]["stamp"] == _stamp(sc["id"], sc["digest"], _js(now[v["id"]]["answers"]), v["layer_digest"]) for v in live)
             if fresh:
                 # Для сравнения «было — стало» хватает двух версий; строки более старых можно посчитать заново.
-                await conn.execute(f"DELETE FROM dl_results WHERE version_id IN (SELECT id FROM ({_LIVE}) t WHERE age>2)", pid)
-                await conn.execute(f"DELETE FROM dl_rows WHERE version_id IN (SELECT id FROM ({_LIVE}) t WHERE age>2)", pid)
+                await conn.execute(_FORGET, pid)
                 made, gone = await _entities(conn, pid, sc)
                 done["entities"] += made
                 done["dropped"] += gone

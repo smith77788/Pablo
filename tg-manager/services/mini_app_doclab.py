@@ -19,7 +19,7 @@ def setup_routes(app: web.Application, pool: Any) -> None:
 
     Handler = Callable[[int, int, dict[str, Any], web.Request], Awaitable[Any]]
 
-    async def body_of(request: web.Request) -> dict[str, Any]:
+    async def _body_of(request: web.Request) -> dict[str, Any]:
         if (request.content_type or "").startswith("multipart/"):
             d: dict[str, Any] = {}
             async for part in await request.multipart():
@@ -46,7 +46,7 @@ def setup_routes(app: web.Application, pool: Any) -> None:
             data: dict[str, Any] = {}
             if request.method == "POST" and request.can_read_body:
                 try:
-                    data = await body_of(request)
+                    data = await _body_of(request)
                 except UploadTooLarge:
                     return _err(f"Файл больше {src.MAX_BYTES // 1024 // 1024} МБ", 413)
                 except Exception:
