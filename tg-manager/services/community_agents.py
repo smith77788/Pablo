@@ -34,6 +34,8 @@ log = logging.getLogger(__name__)
 
 AUTONOMY = {"manual": "Только по кнопке", "review": "По расписанию, применяю я",
             "auto": "По расписанию, безопасное — само"}
+# Куратор знаний решает сам, если владелец не выбрал иное (community_curator).
+DEFAULT_AUTONOMY = {"knowledge_curator": "auto"}
 
 AGENTS: dict[str, dict[str, Any]] = {
     "architect": {
@@ -62,7 +64,7 @@ AGENTS: dict[str, dict[str, Any]] = {
         "every_hours": 24},
     "knowledge_curator": {
         "title": "Куратор знаний", "emoji": "🧠",
-        "role": "Извлекает знания из разрешённых обсуждений, обновляет устаревшее, ищет противоречия.",
+        "role": "Извлекает знания из разрешённых обсуждений и сам решает, что войдёт в базу, что устарело и какому материалу верить.",
         "tools": ["коллективный разум", "база знаний"],
         "quality": "Знание без ссылки на исходное сообщение не принимается.",
         "every_hours": 12},
@@ -125,8 +127,8 @@ async def agents_state(pool: asyncpg.Pool, community_id: int) -> list[dict[str, 
                 settings = {}
         last = r.get("last_run_at")
         out.append({"key": key, **{k: a[k] for k in ("title", "emoji", "role", "tools", "quality")},
-                    "enabled": r.get("enabled", True), "autonomy": r.get("autonomy", "review"),
-                    "autonomy_label": AUTONOMY.get(r.get("autonomy", "review")),
+                    "enabled": r.get("enabled", True), "autonomy": r.get("autonomy") or DEFAULT_AUTONOMY.get(key, "review"),
+                    "autonomy_label": AUTONOMY.get(r.get("autonomy") or DEFAULT_AUTONOMY.get(key, "review")),
                     "every_hours": r.get("every_hours", a["every_hours"]), "settings": settings,
                     "last_run_at": last.isoformat() if isinstance(last, datetime) else None,
                     "last_result": r.get("last_result", ""),
@@ -145,10 +147,11 @@ async def configure(pool: asyncpg.Pool, community_id: int, key: str, data: dict[
         every = AGENTS[key]["every_hours"]
     await pool.execute(
         """INSERT INTO cb_agents(community_id, agent_key, enabled, autonomy, every_hours)
-           VALUES($1,$2,$3,COALESCE($4,'review'),$5)
+           VALUES($1,$2,$3,COALESCE($4,$6),$5)
            ON CONFLICT (community_id, agent_key) DO UPDATE SET
              enabled=EXCLUDED.enabled, autonomy=COALESCE($4, cb_agents.autonomy), every_hours=EXCLUDED.every_hours""",
-        community_id, key, bool(data.get("enabled", True)), autonomy, every)
+        community_id, key, bool(data.get("enabled", True)), autonomy, every,
+        DEFAULT_AUTONOMY.get(key, "review"))
 
 
 async def propose(pool: asyncpg.Pool, community_id: int, agent: str, kind: str, title: str, *,
@@ -451,12 +454,19 @@ async def run_agent(pool: asyncpg.Pool, com: dict[str, Any], key: str) -> dict[s
         log.exception("community agent %s com=%s", key, com["id"])
         n, result = 0, "ошибка: " + str(exc)[:160]
     await pool.execute(
-        """INSERT INTO cb_agents(community_id, agent_key, last_run_at, last_result) VALUES($1,$2,now(),$3)
+        """INSERT INTO cb_agents(community_id, agent_key, last_run_at, last_result, autonomy)
+           VALUES($1,$2,now(),$3,$4)
            ON CONFLICT (community_id, agent_key) DO UPDATE SET last_run_at=now(), last_result=EXCLUDED.last_result""",
-        com["id"], key, result)
+        com["id"], key, result, DEFAULT_AUTONOMY.get(key, "review"))
     auto = 0
     st = await pool.fetchrow("SELECT autonomy FROM cb_agents WHERE community_id=$1 AND agent_key=$2", com["id"], key)
-    if st and st["autonomy"] == "auto":
+    if st and st["autonomy"] == "auto" and key == "knowledge_curator":
+        from services import community_curator
+        try:
+            auto = await community_curator.decide(pool, com)
+        except Exception:  # noqa: BLE001 — нерешённое останется предложенным до следующего прогона
+            log.exception("community curator decide com=%s", com["id"])
+    elif st and st["autonomy"] == "auto":
         for r in await pool.fetch(
                 "SELECT id, kind FROM cb_agent_actions WHERE community_id=$1 AND agent_key=$2 AND status='proposed'",
                 com["id"], key):
@@ -588,6 +598,8 @@ async def tick(pool: asyncpg.Pool) -> dict[str, int]:
     from services import community_builder as cb
     from services import community_brain as brain
     await brain.purge(pool)
+    from services import community_relay
+    await community_relay.purge(pool)
     ran = 0
     for c in await pool.fetch(
             """SELECT id, owner_id FROM cb_communities c WHERE status IN ('deployed','partial')
@@ -600,7 +612,11 @@ async def tick(pool: asyncpg.Pool) -> dict[str, int]:
         draining = await pool.fetchval(
             """SELECT EXISTS(SELECT 1 FROM cb_brain_sources s JOIN cb_brain_imported i ON i.source_id=s.id
                               WHERE s.community_id=$1 AND i.processed_at IS NULL)
-                   OR EXISTS(SELECT 1 FROM cb_brain_messages WHERE community_id=$1 AND processed_at IS NULL)""",
+                   OR EXISTS(SELECT 1 FROM cb_brain_messages WHERE community_id=$1 AND processed_at IS NULL)
+                   OR (EXISTS(SELECT 1 FROM cb_agent_actions WHERE community_id=$1 AND status='proposed'
+                               AND agent_key='knowledge_curator' AND kind='kb_candidate')
+                       AND NOT EXISTS(SELECT 1 FROM cb_agents WHERE community_id=$1
+                               AND agent_key='knowledge_curator' AND autonomy<>'auto'))""",
             c["id"])
         states = {r["agent_key"]: r for r in await pool.fetch("SELECT * FROM cb_agents WHERE community_id=$1", c["id"])}
         for key, a in AGENTS.items():
@@ -609,8 +625,7 @@ async def tick(pool: asyncpg.Pool) -> dict[str, int]:
             s = states.get(key)
 
             if key == "knowledge_curator":
-                # Куратору явная строка настроек не нужна: он только ПРЕДЛАГАЕТ
-                # (владелец решает, что войдёт в базу), поэтому работает всегда,
+                # Куратору явная строка настроек не нужна: он работает всегда,
                 # когда есть что разбирать, — а не ждёт, пока его включат руками.
                 # Явный выбор владельца «выключен» или «только по кнопке»
                 # уважается.
@@ -621,7 +636,7 @@ async def tick(pool: asyncpg.Pool) -> dict[str, int]:
                         continue   # пусто и владелец не включал — не жжём токены вхолостую
                     await pool.execute(
                         """INSERT INTO cb_agents(community_id, agent_key, enabled, autonomy, every_hours)
-                           VALUES($1,'knowledge_curator',TRUE,'review',$2)
+                           VALUES($1,'knowledge_curator',TRUE,'auto',$2)
                            ON CONFLICT (community_id, agent_key) DO NOTHING""",
                         c["id"], a["every_hours"])
                     s = await pool.fetchrow(

@@ -26,7 +26,7 @@ log = logging.getLogger(__name__)
 
 async def _notify_owner(bot, owner_id: int, entity_id: int, change_type: str,
                          old_username: str | None, new_username: str | None,
-                         old_name: str | None, new_name: str | None) -> None:
+                         old_name: str | None, new_name: str | None, *, pool=None) -> None:
     entity_ref = f"@{new_username}" if new_username else f"<code>{entity_id}</code>"
     lines = [f"🔔 <b>Изменение у отслеживаемого объекта {entity_ref}</b>\n"]
     if "username" in change_type:
@@ -39,7 +39,9 @@ async def _notify_owner(bot, owner_id: int, entity_id: int, change_type: str,
         )
     lines.append(f"\n<i>⏱ Обнаружено: {datetime.now(tz=timezone.utc).strftime('%d.%m.%Y %H:%M')} UTC</i>")
     try:
-        await bot.send_message(owner_id, "\n".join(lines), parse_mode="HTML")
+        from services import notify_topics  # тема «Статистика», если владелец включил темы
+        await notify_topics.send(pool, bot, owner_id, "follow_change", "\n".join(lines),
+                                 parse_mode="HTML")
     except Exception as e:
         log.debug("follow_checker: notify owner %d failed: %s", owner_id, e)
 
@@ -101,7 +103,7 @@ async def _check_round(pool: asyncpg.Pool, bot) -> None:
             if event_id:
                 await _notify_owner(
                     bot, row["owner_id"], row["entity_id"], change_type,
-                    base_u, cur_u, base_n, cur_n,
+                    base_u, cur_u, base_n, cur_n, pool=pool,
                 )
                 event_batch.append(event_id)
 

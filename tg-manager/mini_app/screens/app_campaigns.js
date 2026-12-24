@@ -1197,6 +1197,11 @@ async function openDmReport(id) {
       <div class="kpi-card"><div class="kpi-val" style="color:${left?'var(--orange)':'var(--hint)'}">${
         tot ? num(left) : '—'}</div><div class="kpi-lbl">Осталось</div></div>
     </div>`;
+    // Кампания, начатая до исправления журнала: часть получателей без id
+    // записана без имени — сервер объясняет это словами.
+    if (d.legacy_note) {
+      h += `<div class="li-sub wrap" style="padding:0 4px 10px">${esc(d.legacy_note)}</div>`;
+    }
     if (!_DMR_STATUSES.length) {
       h += empty('📭','Отправок ещё не было','Отчёт заполнится, как только кампания начнёт отправлять');
     } else {

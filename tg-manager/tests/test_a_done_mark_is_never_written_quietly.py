@@ -287,6 +287,11 @@ _OWN_JOURNAL = {
     # farm_post_log, занятый до отправки.
     os.path.join("services", "resource_farm_ops.py"):
         "строка на пост ресурса, громкий писатель; дверь — farm_post_log",
+    # Рассылка в ЛС: строка на получателя для карточки операции, громко через
+    # op_worker._journal_write. Дверь от второй ЛС — предзапись в
+    # dm_campaign_log до отправки, журнал операции её не заменяет.
+    os.path.join("services", "dm_engine.py"):
+        "строка на получателя, громкий писатель; дверь — dm_campaign_log",
 }
 
 
