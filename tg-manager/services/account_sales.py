@@ -670,6 +670,7 @@ async def _after_turn(pool, bot, res: dict, *, owner_id: int, account_id: int,
                    f"\n\n<i>{how} Менеджер молчит в этом чате, пока вы ведёте разговор, "
                    f"и вернётся через {AUTO_RETURN_HOURS} ч тишины.</i>")
             from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+<<<<<<< HEAD
             row = [InlineKeyboardButton(
                 text="↩️ Вернуть менеджеру",
                 callback_data=SalesDeskCb(action="ret", b=account_key(account_id),
@@ -680,6 +681,12 @@ async def _after_turn(pool, bot, res: dict, *, owner_id: int, account_id: int,
                     callback_data=SalesDeskCb(action="to", b=account_key(account_id),
                                               u=int(customer)).pack()))
             kb = InlineKeyboardMarkup(inline_keyboard=[row])
+=======
+            kb = (InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+                text="✍️ Ответить клиенту",
+                callback_data=SalesDeskCb(action="to", b=account_key(account_id),
+                                          u=int(customer)).pack())]]) if route else None)
+>>>>>>> origin/claude/telegram-bot-services-xfAh6
             await db.notify_if_enabled(pool, bot, int(owner_id), "leads", msg,
                                        reply_markup=kb,
                                        dedup_key=f"acc_sales_handoff:{account_id}:{customer}",

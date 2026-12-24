@@ -103,8 +103,9 @@ def strike_why(m: dict) -> str:
 
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты жалоб, фиксации нарушений и флуд-меток."""
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _BAD_BODY, _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit,
+        _BAD_BODY, _err, _get_uid, _json_resp, _list_limit,
         _list_offset, _page_meta, _safe_count,
         _safe_fetch, _safe_fetchrow, log,
         alive_accounts,
@@ -292,9 +293,9 @@ def setup_routes(app: web.Application, pool) -> None:
                    VALUES ($1,$2,$3,$4, now(), now() + ($5 || ' hours')::interval, now())
                    RETURNING id""",
                 uid, channel.lstrip("@"), msg_id, advertiser, str(hours))
-        except Exception:
+        except Exception as exc:
             log.exception("notary_create uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, "id": wid})
 
     async def notary_detail(request: web.Request) -> web.Response:
@@ -385,9 +386,9 @@ def setup_routes(app: web.Application, pool) -> None:
             state = await _no.observe(pool, dict(row))
         except PermissionError as exc:
             return _err(str(exc) or "Недоступно на вашем тарифе", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("notary_check_now uid=%s watch=%s", uid, wid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, "state": state})
 
     async def notary_cancel(request: web.Request) -> web.Response:
@@ -512,9 +513,9 @@ def setup_routes(app: web.Application, pool) -> None:
                             GROUP BY target
                          ) AS per_target""",
                     uid, like)
-        except Exception:
+        except Exception as exc:
             log.exception("strike_history uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
         import datetime as _dt
         _now = _dt.datetime.now(_dt.timezone.utc)
@@ -664,9 +665,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "fleet_count": len(fleet),
                 "mailboxes": mailboxes,
             })
-        except Exception:
+        except Exception as exc:
             log.exception("strike_status uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def strike_takedown_kit(request: web.Request) -> web.Response:
         """Готовый «пакет жалобы» по цели: App Store/Google Play/DMCA/NCMEC + текст.
@@ -686,9 +687,9 @@ def setup_routes(app: web.Application, pool) -> None:
             from services.strike_engine import build_takedown_kit
             kit = build_takedown_kit(target, reason)
             return _json_resp(kit)
-        except Exception:
+        except Exception as exc:
             log.exception("strike_takedown_kit uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def strike_launch(request: web.Request) -> web.Response:
         """Создаёт Strike операцию и ставит её в очередь."""
@@ -851,7 +852,7 @@ def setup_routes(app: web.Application, pool) -> None:
             if _bad is not None:
                 return _bad
             log.exception("strike_launch uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def _fg_owns(uid, bot_id):
         return bool(await _safe_count(
@@ -897,9 +898,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 rbu_enabled=(None if _rbu_en is None else bool(_rbu_en)),
                 rbu_blank_description=(None if _rbu_blank is None else bool(_rbu_blank)))
             return _json_resp({"ok": True, "config": cfg})
-        except Exception:
+        except Exception as exc:
             log.exception("fg_set uid=%s bot=%s", uid, bot_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def fg_flag_recent(request):
         uid = _get_uid(request)
