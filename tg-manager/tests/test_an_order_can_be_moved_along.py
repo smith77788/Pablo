@@ -33,8 +33,14 @@ def _screen() -> str:
 
 
 def test_the_statuses_are_one_closed_list_with_russian_labels():
+    # «shipping» ставит человек из команды продавца
+    # (sales_orders.STAFF_STATUSES), и без него закрытый список запирал
+    # обычную отправку заказа: update_order отвечал «unknown order status».
     assert set(bsp.ORDER_STATUSES) == {"new", "confirmed", "handoff",
-                                       "cancelled", "done"}
+                                       "shipping", "cancelled", "done"}
+    from services import sales_orders as so
+    assert set(so.STAFF_STATUSES) <= set(bsp.ORDER_STATUSES), (
+        "состояние, которое ставит команда, обязано быть в закрытом списке")
     for key, label in bsp.ORDER_STATUSES.items():
         assert re.search(r"[А-Яа-я]", label), key
     # Незнакомое состояние не придумывается, но и не печатается голым.

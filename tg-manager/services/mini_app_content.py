@@ -428,9 +428,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 return _err("Кампанию нельзя отменить (не найдена или уже "
                             "завершена)", 404)
             return _json_resp({"ok": True, "status": "cancelled"})
-        except Exception:
+        except Exception as exc:
             log.exception("narrative_campaign_cancel uid=%d cid=%d", uid, cid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc, fallback="Не удалось остановить кампанию")
 
     async def narrative_campaign_resume(request: web.Request) -> web.Response:
         """Возобновить приостановленную нарратив-кампанию."""

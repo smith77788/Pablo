@@ -1828,6 +1828,10 @@ ORDER_STATUSES: dict[str, str] = {
     "new": "🆕 новый",
     "confirmed": "✅ подтверждён",
     "handoff": "🆘 передан оператору",
+    # «в пути» ставит человек из команды продавца (sales_orders.STAFF_STATUSES),
+    # и деньги по нему уже считаются оплаченными (money_funnel.PAID_ORDER_STATUSES).
+    # Без него закрытый список запирал обычную отправку заказа.
+    "shipping": "🚚 в пути",
     "cancelled": "❌ отменён",
     "done": "📦 выполнен",
 }

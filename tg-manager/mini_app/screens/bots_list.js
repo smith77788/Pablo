@@ -220,6 +220,15 @@ function handleBotSearch(v) {
     const needle = BOT_SEARCH;
     // Одна буква на большом парке — это почти весь парк: ждём двух.
     if (needle.length < 2 || BOT_SEARCH_SERVER === needle) return;
+    // Спрашиваем сервер, только если среди загруженных НЕ НАШЛОСЬ: иначе
+    // владелец уже видит ответ, а запрос только тратит его трафик.
+    if (_botsFiltered().length) return;
+    // И только когда страница не в пути: второй запрос списка поверх идущей
+    // догрузки затирает её страницу (deploy/scripts/check_bot_catalogue_session_dom.mjs
+    // «search keeps the in-flight bot page visible»). Молчать об этом нельзя,
+    // поэтому оговорка «среди загруженных» в renderBotLoadMore остаётся: она
+    // честна ровно тогда, когда на сервер мы не ходили.
+    if (_botListBusy || BOT_LOADING) return;
     try {
       const d = await api('/api/miniapp/bots?limit=200&q=' + encodeURIComponent(needle),
                           {editorScope:scope});
@@ -326,7 +335,7 @@ async function botsMassScale() {
 // задача скана быстро показать, ЧТО есть и на каком аккаунте.
 async function scanFleetBots() {
   const sc = await botsMassScale();
-  if (sc && !sc.scan_accounts) {
+  if (sc && typeof sc.scan_accounts === 'number' && !sc.scan_accounts) {
     toast('❗ Сканировать нечем: нет активных аккаунтов с сессией');
     return;
   }
@@ -350,7 +359,7 @@ async function scanFleetBots() {
 // Без этого список найденных был бы тупиком: видно, но сделать нельзя.
 async function connectDiscoveredBots() {
   const sc = await botsMassScale();
-  if (sc && !sc.connect_pending) {
+  if (sc && typeof sc.connect_pending === 'number' && !sc.connect_pending) {
     toast('❗ Подключать нечего: все найденные боты уже подключены');
     return;
   }
@@ -645,7 +654,10 @@ async function cleanupDeadBots() {
   // Масштаб называется ДО запуска, и «проверять нечего» — это отказ, а не
   // операция, которая ничего не сделает.
   const sc = await botsMassScale();
-  if (sc && !sc.cleanup_checked) {
+  // Отказ по снимку — только когда сервер ВПРАВДУ назвал ноль. Ответ без
+  // поля (старый сервер, урезанный ответ) значит «не знаю», и молча
+  // запирать действие по незнанию нельзя.
+  if (sc && typeof sc.cleanup_checked === 'number' && !sc.cleanup_checked) {
     toast(sc.cleanup_paused
       ? `❗ Проверять нечего: все ${num(sc.cleanup_paused)} ${plural(sc.cleanup_paused, 'бот', 'бота', 'ботов')} на паузе проверки`
       : '❗ Проверять нечего: подключённых ботов нет');

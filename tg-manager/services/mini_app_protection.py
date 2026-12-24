@@ -941,9 +941,9 @@ def setup_routes(app: web.Application, pool) -> None:
             minutes = 10
         try:
             n = await _fg.count_recent(pool, bot_id, minutes)
-        except Exception:
+        except Exception as exc:
             log.exception("fg_recent_preview uid=%s bot=%s", uid, bot_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc, fallback="Не удалось посчитать волну новых подписчиков")
         return _json_resp({"ok": True, "minutes": minutes, "would_flag": n})
 
     async def fg_purge(request):
