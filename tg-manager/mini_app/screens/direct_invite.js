@@ -62,6 +62,11 @@ function _diModule() {
   }
   // Сервер хранит @username без «@», а числовой id — как есть.
   function _diWho(person) { return (/^[a-z]/i.test(person) ? '@' : '') + person; }
+  // Неполная запись не роняет экран: недостающее показывается пустым, а не ошибкой.
+  function _diSafe(x) {
+    return {...x, person: x.person || 'Без имени', channel: x.channel || {title: 'Чат не указан'},
+      actions: x.actions || [], pivots: x.pivots || [], history: x.history || []};
+  }
   function _diBtn(label, fn, args, primary, busy) {
     return `<button type="button" class="btn ${primary ? 'btn-p' : 'btn-s'} di-btn" onclick="${UI.call('diDo', fn, ...args)}"${busy ? ' disabled' : ''}>${esc(label)}</button>`;
   }
@@ -88,7 +93,7 @@ function _diModule() {
     try {
       const d = await api(DI_URL);
       if (seq !== DI.listSeq) return;
-      DI.items = d.items || [];
+      DI.items = (d.items || []).map(x => _diSafe(x));
       DI.next = d.next || null;
       DI.more = '';
       _diListRender();
@@ -107,7 +112,7 @@ function _diModule() {
       const d = await api(DI_URL + '?before=' + DI.next);
       if (seq !== DI.listSeq) return;
       const have = new Set(DI.items.map(x => x.id));
-      DI.items = DI.items.concat((d.items || []).filter(x => !have.has(x.id)));
+      DI.items = DI.items.concat((d.items || []).filter(x => !have.has(x.id)).map(x => _diSafe(x)));
       DI.next = d.next || null;
       DI.more = '';
     } catch (e) {
@@ -170,7 +175,8 @@ function _diModule() {
     await diOneLoad();
   }
 
-  function _diApply(invite) {
+  function _diApply(raw) {
+    const invite = _diSafe(raw);
     DI.one = invite;
     DI.stale = '';
     const i = (DI.items || []).findIndex(x => x.id === invite.id);
