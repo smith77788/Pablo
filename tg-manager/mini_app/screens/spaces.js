@@ -7,7 +7,8 @@
 //
 // Сервер: services/mini_app_spaces.py, смысл — services/spacelab. Экран
 // ничего не решает сам: подписи, проверки и советы приходят готовыми.
-// В Telegram отсюда ничего не уходит — группу меняет «Развёртывание».
+// В Telegram без вопроса ничего не уходит: группу создаёт и меняет прежняя
+// операция «Конструктора сообществ» после подтверждения.
 'use strict';
 
 // Весь экран — внутри одной функции: в странице остаются два имени (бюджет
@@ -264,7 +265,7 @@ function openSpaces(what, arg) {
       if (!t.community) {
         const used = new Set((S.list || {projects: []}).projects.map(p => p.community_id));
         const free = ((S.list || {}).communities || []).filter(x => !used.has(x.id));
-        return newGroup(t.creating) + (free.length ? block('Или записать в сообщество', free.map(x => row('🏛 ' + x.title, 'его разделы и тексты заменит проект', 'apply', x.id)).join('')) : '');
+        return newGroup(t.creating) + (free.length && !(t.creating && t.creating.active) ? block('Или записать в сообщество', free.map(x => row('🏛 ' + x.title, 'его разделы и тексты заменит проект', 'apply', x.id)).join('')) : '');
       }
       const st = {idea: '💡 только в проекте', saved: '📝 записано, в группе ещё нет', stuck: '⛔ прервано'};
       return (t.drift ? block('', `<div class="spc-card bad"><b>Сообщество меняли мимо проекта</b>${hint('Заберите эти правки, иначе запись проекта их бы затёрла.')}` +
