@@ -13,10 +13,10 @@
 // Весь экран — внутри одной функции: в странице остаются два имени (бюджет
 // первого открытия, tests/test_miniapp_lazy.py). Нажатия ловит один
 // обработчик по data-a, поэтому данные не попадают в код разметки.
-let SPC = null;
+let SPROJ = null;
 
 function openSpaces(what, arg) {
-  if (SPC) return SPC(what, arg);
+  if (SPROJ) return SPROJ(what, arg);
   const S = {tab: 'build', view: 'tree', branch: 'main', seq: 0};
   const $ = id => document.getElementById(id);
   const B = '/api/miniapp/spaces';
@@ -32,6 +32,9 @@ function openSpaces(what, arg) {
   const row = (title, sub, a, v, extra) => `<div class="spc-row"><button type="button" class="spc-main" data-a="${a}" data-v="${esc(v)}">` +
     `<span class="row-name">${esc(title)}</span>${sub ? `<span class="spc-hint">${esc(sub)}</span>` : ''}</button>${extra || ''}</div>`;
   const list = (items, icons) => items.map(x => `<div class="spc-li">${(icons || {})[x.kind] || '•'} ${esc(x.text)}</div>`).join('');
+  // Длинный перечень сворачиваем: одна причина часто бьёт сразу по всем ролям.
+  const fold = (items, n) => list(items.slice(0, n), ICON) + (items.length > n
+    ? `<details><summary class="spc-li">и ещё ${items.length - n}</summary>${list(items.slice(n), ICON)}</details>` : '');
   const ICON = {add: '➕', del: '➖', set: '✏️', move: '↕️', won: '🟢', lost: '🔴', steps: '🟡'};
 
   function css() {
@@ -53,6 +56,7 @@ function openSpaces(what, arg) {
   .spc-main .row-name{display:block;white-space:normal;overflow-wrap:anywhere}
   .spc-ib{flex:0 0 36px;height:44px;border:0;background:none;color:var(--hint);font-size:16px;cursor:pointer}
   .spc-ib[disabled]{opacity:.25}
+  .spc-acts+.spc-hint{margin-top:8px}
   .spc-sub{padding-left:22px}
   .spc-li{font-size:var(--fs-sm);line-height:1.45;padding:3px 0;overflow-wrap:anywhere}
   .spc-lbl{display:block;font-size:var(--fs-sm);margin:12px 0 4px;color:var(--text)}
@@ -193,7 +197,13 @@ function openSpaces(what, arg) {
 
   function pane() {
     const box = $('spcPane');
-    if (box) box.innerHTML = (panes[S.tab] || panes.build)();
+    if (!box) return;
+    box.innerHTML = (panes[S.tab] || panes.build)();
+    // Выбранная вкладка не должна оставаться за краем полосы.
+    document.querySelectorAll('#s-space .spc-chips').forEach(c => {
+      const on = c.querySelector('.on');
+      if (on) c.scrollLeft = on.offsetLeft - c.offsetLeft - (c.clientWidth - on.offsetWidth) / 2;
+    });
   }
 
   const panes = {
@@ -398,8 +408,8 @@ function openSpaces(what, arg) {
 
   function effects(p) {
     return (p.problems.length ? '<div class="spc-lbl"><b>Появятся проблемы</b></div>' + p.problems.map(f => finding(f, -1)).join('') : '') +
-      (p.people.length ? '<div class="spc-lbl"><b>Для людей</b></div>' + list(p.people, ICON) : '') +
-      '<div class="spc-lbl"><b>Изменится</b></div>' + (list(p.changes, ICON) || hint('Ничего')) + (p.solved ? hint(`Исчезнет проблем: ${p.solved}`) : '');
+      (p.people.length ? '<div class="spc-lbl"><b>Для людей</b></div>' + fold(p.people, 3) : '') +
+      '<div class="spc-lbl"><b>Изменится</b></div>' + (fold(p.changes, 8) || hint('Ничего')) + (p.solved ? hint(`Исчезнет проблем: ${p.solved}`) : '');
   }
 
   // Правка без потерь сохраняется сразу; с потерями — после явного «всё равно».
@@ -572,6 +582,8 @@ function openSpaces(what, arg) {
     async mergeSave() {
       const m = S.mrg;
       await post(P('/merge'), {from: m.from, to: 'main', choose: m.choose, save: true, heads: m.heads});
+      // Принятый черновик больше не нужен: его правки и версии остаются в журнале.
+      await post(P('/branch/delete'), {name: m.from});
       S.branch = 'main';
       return done({}, '✅ Черновик принят');
     },
@@ -631,7 +643,7 @@ function openSpaces(what, arg) {
     },
   };
 
-  SPC = (w, a) => {
+  SPROJ = (w, a) => {
     if (w === 'reload') return loadList();
     if (w === 'project') return a ? act.open(a) : load();
     css();
@@ -639,5 +651,5 @@ function openSpaces(what, arg) {
     push('s-spaces');
     return loadList();
   };
-  return SPC(what, arg);
+  return SPROJ(what, arg);
 }

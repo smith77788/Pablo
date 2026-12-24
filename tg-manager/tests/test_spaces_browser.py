@@ -1,0 +1,86 @@
+"""Экран «Проекты сообществ» в Chromium поверх настоящих маршрутов и живой базы.
+
+Проверка проходит весь путь владельца на 320, 390 и 430 px: описание → проект →
+шесть представлений → правка с последствиями → черновик и слияние → отмена →
+факты → запись в сообщество → возврат правок, сделанных мимо проекта.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import shutil
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+DSN = os.getenv("INFRAGRAM_TEST_DSN", "")
+OWNER = 993563
+pytestmark = pytest.mark.skipif(not (DSN and shutil.which("node") and os.getenv("CHROME_BIN")),
+                                reason="нужны INFRAGRAM_TEST_DSN, node и CHROME_BIN")
+
+
+def test_owner_path_in_chromium(tmp_path):
+    asyncio.run(_go(tmp_path))
+
+
+async def _go(tmp_path):
+    import asyncpg
+    from aiohttp import web
+
+    from services import community_templates as ct
+    from services import mini_app_api, mini_app_community_builder, mini_app_spaces, miniapp_lazy
+    miniapp_lazy.build_dir(str(ROOT / "mini_app"), str(tmp_path / "app"))
+    pool = await asyncpg.create_pool(DSN, min_size=1, max_size=6)
+    old, mini_app_api._get_uid = mini_app_api._get_uid, lambda request: OWNER
+
+    async def clean():
+        for t in ("sp_projects", "cb_communities", "cb_templates"):
+            await pool.execute(f"DELETE FROM {t} WHERE owner_id=$1", OWNER)
+
+    async def drift(request):
+        """Правка сообщества мимо проекта — как если бы её сделали в Конструкторе."""
+        w = int(request.query["w"])
+        r = await pool.fetchrow("SELECT id, config FROM cb_communities WHERE owner_id=$1 AND tg_chat_id=$2", OWNER, -1009935630000 - w)
+        cfg = json.loads(r["config"])
+        next(s for s in cfg["sections"] if s["key"] == "intro")["title"] = "Правка мимо"
+        await pool.execute("UPDATE cb_communities SET config=$2::jsonb WHERE id=$1", r["id"], json.dumps(cfg))
+        return web.json_response({"ok": True})
+
+    async def other(request):
+        return web.json_response({"ok": True, "items": [], "total": 0, "token": "stub", "user_id": 1})
+
+    async def page(request):
+        f = (tmp_path / "app" / (request.match_info["p"] or "index.html")).resolve()
+        return web.FileResponse(f) if f.is_relative_to(tmp_path) and f.is_file() else web.Response(status=404)
+
+    app = web.Application()
+    mini_app_spaces.setup_routes(app, pool)
+    mini_app_community_builder.setup_routes(app, pool)
+    app.router.add_get("/__drift", drift)
+    app.router.add_get("/miniapp/{p:.*}", page)
+    app.router.add_route("*", "/api/{p:.*}", other)
+    runner = web.AppRunner(app)
+    try:
+        await clean()
+        cfg = json.dumps(ct.validate_config(ct.builtin("infragram_society")), ensure_ascii=False)
+        for w in (320, 390, 430):
+            await pool.execute("INSERT INTO cb_communities(owner_id, tg_chat_id, title, config) VALUES($1,$2,$3,$4::jsonb)",
+                               OWNER, -1009935630000 - w, f"Опытное {w}", cfg)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+        p = await asyncio.create_subprocess_exec(
+            "node", "deploy/scripts/check_spaces_dom.mjs", cwd=ROOT, env={**os.environ, "BASE": f"http://127.0.0.1:{port}"},
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+        text = (await asyncio.wait_for(p.communicate(), 170))[0].decode()
+        assert p.returncode == 0, text[-4000:]
+        steps = json.loads(text.strip().splitlines()[-1])
+        assert all(v["tapsToProject"] <= 5 for v in steps.values()), steps
+    finally:
+        mini_app_api._get_uid = old
+        await clean()
+        await runner.cleanup()
+        await pool.close()
