@@ -103,6 +103,24 @@ def _addressed(text: str, bot_username: str, is_reply_to_bot: bool) -> bool:
     return False
 
 
+def replied_to_bot(message: Any, bot_username: str) -> bool:
+    """Ответил ли человек на сообщение бота.
+
+    В теме форума Telegram ставит в `reply_to_message` служебное «тема создана»,
+    даже когда человек ни на что не отвечал. Темы сообщества создаёт сам бот, и
+    без этой проверки КАЖДОЕ сообщение в любой теме считалось обращением к боту:
+    он отвечал на всё подряд, а при пустой базе — отпиской «в базе ничего нет»."""
+    r = getattr(message, "reply_to_message", None)
+    if not r or not bot_username:
+        return False
+    if getattr(r, "forum_topic_created", None) is not None:
+        return False
+    if getattr(message, "is_topic_message", False) and r.message_id == getattr(message, "message_thread_id", None):
+        return False
+    u = getattr(r, "from_user", None)
+    return bool(u and u.is_bot and (u.username or "").lower() == bot_username.lower())
+
+
 def strip_mention(text: str, bot_username: str) -> str:
     if bot_username:
         text = re.sub(r"@" + re.escape(bot_username) + r"\b", " ", text or "", flags=re.IGNORECASE)
