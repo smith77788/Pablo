@@ -79,8 +79,13 @@ def test_partial_has_a_russian_label_and_a_button():
 
 def test_verdict_is_stated_before_the_numbers():
     f = _fn("runDiag")
-    assert "Операции пойдут" in f and "Операции не пойдут" in f, (
-        "экран не говорит главного: заработают операции или нет")
+    scope = "Ответил один аккаунт. Ограничения Telegram и готовность операций не проверялись."
+    for verdict in ("Подключение проверено", "Проверка подключения отложена",
+                    "Подключение не подтверждено", scope):
+        assert f.index(verdict) < f.index("Доступы и связь"), (
+            "пользователь должен увидеть итог и границы проверки до сводки чисел")
+    assert "Операции пойдут" not in f and "Операции не пойдут" not in f, (
+        "одна проверка связи не доказывает результат операций")
 
 
 def test_no_english_left_on_the_screen():
@@ -99,10 +104,9 @@ def test_account_statuses_from_the_live_check_are_translated():
 
 def test_failed_live_check_offers_a_way_out():
     f = _fn("runDiag")
-    i = f.index("Подключение не работает")
-    tail = f[i:]
-    assert "К аккаунтам" in tail and "К прокси" in tail, (
-        "живая проверка упала, а кнопок для починки нет")
+    btns = f[f.index("if (!checked && !deferred)"):f.index("txt('diagResult', html)")]
+    assert "К аккаунтам" in btns and "goTab('accounts')" in btns
+    assert "К прокси" in btns and "openProxies()" in btns
 
 
 def test_error_state_has_retry():
