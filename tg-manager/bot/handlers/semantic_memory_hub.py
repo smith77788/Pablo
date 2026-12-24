@@ -16,6 +16,7 @@ from bot.callbacks import BmCb, MemCb
 from database import db
 from services import semantic_memory
 from bot.utils.op_helpers import safe_answer, terminal_kb
+from services.owner_time import when as _at
 
 router = Router()
 log = logging.getLogger(__name__)
@@ -248,7 +249,7 @@ async def _show_user_profile(
         lines.append(f"\n💬 <b>Последние {len(history)} сообщений:</b>")
         for h in history[-10:]:
             role_icon = "👤" if h["role"] == "user" else "🤖"
-            ts = h["created_at"].strftime("%d.%m %H:%M") if h.get("created_at") else ""
+            ts = _at(h["created_at"]) if h.get("created_at") else ""
             text_snippet = he(str(h["text"])[:200])
             lines.append(f"  {role_icon} <i>{ts}</i>\n    {text_snippet}")
 
@@ -300,7 +301,7 @@ async def cb_mem_view_user(
         lines.append(f"\n💬 <b>Последние {len(history)} сообщений:</b>")
         for h in history[-10:]:
             role_icon = "👤" if h["role"] == "user" else "🤖"
-            ts = h["created_at"].strftime("%d.%m %H:%M") if h.get("created_at") else ""
+            ts = _at(h["created_at"]) if h.get("created_at") else ""
             text_snippet = he(str(h["text"])[:200])
             lines.append(f"  {role_icon} <i>{ts}</i>\n    {text_snippet}")
 

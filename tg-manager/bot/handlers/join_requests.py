@@ -15,7 +15,7 @@ import asyncpg
 from aiogram import Bot, F, Router
 from aiogram.types import CallbackQuery, ChatJoinRequest
 
-from bot.callbacks import JoinReqCb
+from bot.callbacks import JoinCheckCb, JoinReqCb
 from services import bot_event_notify as ben
 from services.logger import log_exc_swallow
 
@@ -40,11 +40,43 @@ async def on_join_request(event: ChatJoinRequest, bot: Bot, pool: asyncpg.Pool) 
                   event.chat.id)
         return
     cjr = _cjr_dict(event)
+    # Свои аккаунты флота владельца («Вступить флотом» в свой закрытый чат)
+    # одобряются сразу, без кнопок владельцу.
+    try:
+        from services import join_own_fleet
+        if await join_own_fleet.approve_if_own(pool, bot, owners, cjr):
+            return
+    except Exception:
+        log_exc_swallow(log, "join_requests: свои аккаунты")
+    # Охрана с капчей: бот сам пишет заявителю, проверяет и одобряет.
+    try:
+        from services import chat_guard as cg
+        from services import join_check
+        guard = await cg.is_guarded(pool, event.chat.id)
+        if guard and await join_check.start(pool, bot, guard.get("settings"), cjr):
+            return
+    except Exception:
+        log_exc_swallow(log, "join_requests: проверка заявителя")
     for owner_id in owners:
         try:
             await ben.notify_join_request(pool, bot, owner_id, bot_id=0, cjr=cjr)
         except Exception:
             log_exc_swallow(log, "join_requests: уведомление")
+
+
+@router.callback_query(JoinCheckCb.filter())
+async def cb_join_check(callback: CallbackQuery, callback_data: JoinCheckCb,
+                        bot: Bot, pool: asyncpg.Pool) -> None:
+    from services import join_check
+
+    text = await join_check.passed(pool, bot, int(callback_data.chat_id), callback.from_user.id)
+    await callback.answer(text, show_alert=True)
+    ok = "одобрена" in text
+    markup = await join_check.open_chat_markup(bot, int(callback_data.chat_id)) if ok else None
+    try:
+        await callback.message.edit_text(("✅ " if ok else "") + text, reply_markup=markup)
+    except Exception:
+        log_exc_swallow(log, "join_requests: отметка проверки")
 
 
 async def _may_manage_main_chat(bot: Bot, pool: asyncpg.Pool, chat_id: int,

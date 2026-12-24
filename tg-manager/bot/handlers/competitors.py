@@ -17,6 +17,7 @@ from bot.utils.owner_error import owner_error
 
 log = logging.getLogger(__name__)
 from bot.utils.fmt import num_ru  # noqa: E402
+from services.owner_time import when as _at
 
 router = Router()
 
@@ -75,7 +76,7 @@ async def comp_menu(cb: CallbackQuery, pool: asyncpg.Pool, state: FSMContext) ->
     lines = ["🏆 <b>Конкуренты</b>\n"]
     for r in rows:
         checked = (
-            r["last_checked"].strftime("%d.%m %H:%M") if r["last_checked"] else "—"
+            _at(r["last_checked"]) if r["last_checked"] else "—"
         )
         members_str = _members_trend(r["last_members"], r["prev_members"])
         label = _html.escape(r["label"] or r["username"])

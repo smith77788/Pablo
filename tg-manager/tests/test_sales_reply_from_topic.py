@@ -80,3 +80,24 @@ def test_название_темы_сделки():
     from services import notify_topics as nt
     name, _ = nt.topic_name("p:deal:-12:77", {"title": "@eva · аккаунт"})
     assert name == "💬 @eva · аккаунт"
+
+
+def test_вернуть_менеджеру_на_аккаунте_проверяет_владельца_аккаунта():
+    seen = []
+
+    class P:
+        async def fetchrow(self, q, *a):
+            seen.append((q, a))
+            return {"id": 1}
+
+    assert run(sd.return_to_bot(P(), 7, -42, 555)) is True
+    q, a = seen[0]
+    assert "tg_accounts" in q and "managed_bots" not in q
+    assert a == (7, 42, -42, 555)
+
+
+def test_карточка_аккаунта_всегда_даёт_вернуть_менеджеру():
+    import pathlib
+    src = pathlib.Path(__file__).resolve().parent.parent.joinpath(
+        "services", "account_sales.py").read_text(encoding="utf-8")
+    assert 'text="↩️ Вернуть менеджеру"' in src and 'action="ret", b=account_key' in src
