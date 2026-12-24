@@ -301,14 +301,13 @@ def test_генераторы_больше_не_перебирают_прова�
     assert "chat.completions.create" not in src and "ai_gateway.chat" in src
 
 
-def test_помощник_владельца_под_лимитом_паузами_и_учётом():
-    import inspect
+def test_owner_assistant_privacy_refuses_before_limit_or_usage(monkeypatch):
     from bot.handlers import ai_assistant
-    src = inspect.getsource(ai_assistant._call_ai_providers)
-    for needle in ("ai_gateway.check_limit", "ai_gateway.order_candidates",
-                   "llm_gate.blocked_until", "llm_gate.note_limit",
-                   "ai_gateway.record_usage"):
-        assert needle in src, needle
+    async def forbidden(*a, **k):
+        raise AssertionError("protected request must not be charged or select a provider")
+    monkeypatch.setattr(ai_gateway, "check_limit", forbidden)
+    monkeypatch.setattr(ai_gateway, "record_usage", forbidden)
+    assert _run(ai_assistant._call_ai_providers([], None, 42)) == {"__privacy_blocked__": True}
 
 
 # ── Действия модели: заказ, промокод, оператор ───────────────────────────────
