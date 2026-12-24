@@ -30,7 +30,7 @@ from services.activity_engine import (
     PROFILE_LABELS as _RACT_PROFILE_LABELS,
 )
 from services.logger import log_exc_swallow
-from bot.utils.op_helpers import safe_answer, terminal_kb
+from bot.utils.op_helpers import safe_answer, terminal_kb, when as _at
 
 from bot.utils.op_names import acc_status_short as _acc_short, run_status as _run_status  # noqa: E402
 
@@ -588,7 +588,7 @@ async def cb_warmup_active_plans(callback: CallbackQuery, pool: asyncpg.Pool) ->
                 next_str = f"⏰ Следующий сеанс: через {diff_h}ч {diff_m}м"
             else:
                 next_str = "⏰ Следующий сеанс: скоро"
-            last_str = f"\n  Последний сеанс: {last_run_aware.strftime('%d.%m %H:%M')}"
+            last_str = f"\n  Последний сеанс: {_at(last_run_aware)}"
         else:
             next_str = "⏰ Следующий сеанс: ещё не запускался"
             last_str = ""

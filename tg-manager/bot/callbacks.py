@@ -819,6 +819,12 @@ class GuardCb(CallbackData, prefix="guard"):
     key: str = ""        # ключ настройки (для toggle)
 
 
+class JoinCheckCb(CallbackData, prefix="jchk"):
+    """Заявитель жмёт «Я не бот» в личке — заявка в chat_id одобряется."""
+
+    chat_id: int = 0
+
+
 class JoinReqCb(CallbackData, prefix="jreq"):
     """Одобрить/отклонить заявку на вступление из уведомления владельцу."""
 

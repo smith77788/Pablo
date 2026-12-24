@@ -28,7 +28,7 @@ from bot.callbacks import InfraCb, AccCb, WarmupCb, CleanerCb, ProxyCb, TaskCb, 
 from bot.utils.picker_cap import cap_text as _cap_text, cap_text_append as _cap_text_note
 from services import infra_pressure
 from services.logger import log_exc_swallow
-from bot.utils.op_helpers import safe_answer
+from bot.utils.op_helpers import safe_answer, when
 from services import account_status as _acc_status
 
 _ADVISOR_ACTION_BUTTONS: dict[str, tuple[str, object]] = {
@@ -406,7 +406,7 @@ async def cb_infra_audit(
         )
         acc_label = html.escape(r.get("first_name") or r.get("phone") or "?")
         target = html.escape(_target_ru(r.get("target"))[:20])
-        t = r["occurred_at"].strftime("%m-%d %H:%M") if r["occurred_at"] else "?"
+        t = when(r["occurred_at"]) if r["occurred_at"] else "?"
         dur = f" {r['duration_ms']}ms" if r.get("duration_ms") else ""
         lines.append(
             f"{icon} [{t}] {html.escape(_action_ru(r['action']))} {target} [{acc_label}]{dur}"

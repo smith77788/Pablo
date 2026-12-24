@@ -80,6 +80,7 @@ from services import owner_counts as _owner_counts
 from bot.utils.fmt import num_ru, plural  # noqa: E402
 from bot.utils.op_helpers import cancel_kb
 from bot.utils.op_helpers import show_no_accounts
+from services.owner_time import when as _at
 
 router = Router()
 
@@ -1465,7 +1466,7 @@ async def cb_view_account(
         if op_row:
             op_type = op_row.get("op_type") or "операция"
             op_dt = (
-                op_row["created_at"].strftime("%d.%m %H:%M")
+                _at(op_row["created_at"])
                 if op_row.get("created_at")
                 else "—"
             )
@@ -1859,7 +1860,7 @@ async def cb_acc_op_history(
                 icon = _op_icons.get(st, "•")
                 op_type = escape(row.get("op_type") or "операция")
                 dt_str = (
-                    row["created_at"].strftime("%d.%m %H:%M")
+                    _at(row["created_at"])
                     if row.get("created_at")
                     else "—"
                 )
