@@ -2469,6 +2469,11 @@ async def run_sales_followup_sweep(pool: asyncpg.Pool, http: aiohttp.ClientSessi
                 await sales_showcase.run_sweep(pool, http)
             except Exception:
                 log_exc_swallow(log, "auto_responder: карточки товаров sweep")
+            try:
+                from services import sales_secret
+                await sales_secret.run_sweep(pool, http)
+            except Exception:
+                log_exc_swallow(log, "auto_responder: тайные намерения sweep")
             # Защита от накрутки: закрываем протухшие эпизоды атак (последний
             # всплеск был давно) — чтобы статус на карточке бота был точным и
             # следующая атака открывала новый эпизод. Дёшево, весь флот разом.

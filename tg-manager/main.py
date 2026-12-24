@@ -615,6 +615,8 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     dp.include_router(inline_crm_handler.router)
     from bot.handlers import sales_group_card as sales_group_card_handler
     dp.include_router(sales_group_card_handler.router)
+    from bot.handlers import sales_secret as sales_secret_handler
+    dp.include_router(sales_secret_handler.router)
     # Куратор знаний ботов-продавцов: шаги ввода (ответ, файл переписки) — рано.
     from bot.handlers import sales_knowledge as sales_knowledge_handler
     dp.include_router(sales_knowledge_handler.router)

@@ -233,6 +233,14 @@ async def public_share_cards(query: InlineQuery, bot: Bot, pool=None) -> None:
         await query.answer(await sales_group_card.results(pool, query.query, me.username or BOT_USERNAME),
                            cache_time=0, is_personal=True)
         return
+    if pool is not None:
+        # «тихо …», «если …», «тайно» (services/sales_secret): круг запускает любой человек.
+        from bot.handlers import sales_secret
+        secret = await sales_secret.results(pool, query.from_user.id, query.query)
+        if secret is not None:
+            await query.answer(secret, cache_time=0, is_personal=True, button=None if secret else
+                               InlineQueryResultsButton(text=sales_secret.hint(query.query)[:64], start_parameter="secret"))
+            return
     explicitly_sharing = query.query.casefold().startswith("id:")
     crm_results = []
     if not explicitly_sharing and pool is not None:
