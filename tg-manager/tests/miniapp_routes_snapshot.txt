@@ -185,6 +185,7 @@ GET /api/miniapp/cb/community/{cid}/ai
 GET /api/miniapp/cb/community/{cid}/ai/insights
 GET /api/miniapp/cb/community/{cid}/analytics
 GET /api/miniapp/cb/community/{cid}/brain
+GET /api/miniapp/cb/community/{cid}/brain/source-catalog
 GET /api/miniapp/cb/community/{cid}/club/{club}/members
 GET /api/miniapp/cb/community/{cid}/clubs
 GET /api/miniapp/cb/community/{cid}/companies
@@ -721,6 +722,7 @@ HEAD /api/miniapp/cb/community/{cid}/ai
 HEAD /api/miniapp/cb/community/{cid}/ai/insights
 HEAD /api/miniapp/cb/community/{cid}/analytics
 HEAD /api/miniapp/cb/community/{cid}/brain
+HEAD /api/miniapp/cb/community/{cid}/brain/source-catalog
 HEAD /api/miniapp/cb/community/{cid}/club/{club}/members
 HEAD /api/miniapp/cb/community/{cid}/clubs
 HEAD /api/miniapp/cb/community/{cid}/companies
@@ -1288,6 +1290,8 @@ POST /api/miniapp/cb/community/{cid}/brain/ask
 POST /api/miniapp/cb/community/{cid}/brain/import
 POST /api/miniapp/cb/community/{cid}/brain/import/schedule
 POST /api/miniapp/cb/community/{cid}/brain/sections
+POST /api/miniapp/cb/community/{cid}/brain/source-catalog
+POST /api/miniapp/cb/community/{cid}/brain/source-catalog/preview
 POST /api/miniapp/cb/community/{cid}/club
 POST /api/miniapp/cb/community/{cid}/club/{club}/invite
 POST /api/miniapp/cb/community/{cid}/company

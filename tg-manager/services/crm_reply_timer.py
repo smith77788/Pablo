@@ -26,7 +26,7 @@ from __future__ import annotations
 import asyncio
 import html
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 log = logging.getLogger(__name__)
 
@@ -88,7 +88,7 @@ SELECT $1, x.source, x.conv_id, x.at
 ON CONFLICT (owner_id, source, conv_id) DO UPDATE
    SET last_in_at = EXCLUDED.last_in_at, sent_at = NOW()
  WHERE crm_reply_nudges.last_in_at < EXCLUDED.last_in_at
-RETURNING source, conv_id
+RETURNING source, conv_id, last_in_at, sent_at
 """
 
 
@@ -123,7 +123,19 @@ def nudge_text(items: list[dict], target_min: int, now: datetime) -> str | None:
     return "\n".join(lines)
 
 
-def _markup():
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+def receipt_stamp(at) -> int:
+    delta = _aware(at) - _EPOCH
+    return delta.days * 86400_000000 + delta.seconds * 1_000000 + delta.microseconds
+
+
+def parse_receipt_stamp(value: str) -> datetime:
+    return _EPOCH + timedelta(microseconds=int(value))
+
+
+def _markup(items=(), *, batch_at=None):
     from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
     rows = []
     try:
@@ -135,30 +147,61 @@ def _markup():
                                               web_app=WebAppInfo(url=url + "#inbox"))])
     except Exception:
         log.debug("crm_reply_timer: кнопка входящих недоступна", exc_info=True)
-    rows.append([InlineKeyboardButton(text="Не напоминать", callback_data="crmplan:nudgeoff")])
+    # A timestamp watermark is not a unique Telegram message identity.
+    # Keep individual resolution in the existing inbox; never expose a stale
+    # one-click mutation, especially when routed to a group notification topic.
+    stop_data = ("crmplan:nudgeoff" if batch_at is None
+                 else f"crmplan:nudgeoff:{receipt_stamp(batch_at)}")
+    rows.append([InlineKeyboardButton(text="Не напоминать", callback_data=stop_data)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-async def waiting(pool, owner_id: int, after_min: int) -> list[dict]:
+async def waiting(pool, owner_id: int, after_min: int, *, bot_id: int | None = None, strict_vault: bool = False) -> list[dict]:
     """Кто ждёт ответа дольше after_min минут, не дольше окна."""
+    non_clients = {int(owner_id)}
+    if type(bot_id) is int and bot_id > 0:
+        non_clients.add(bot_id)
+    owned_bots = await pool.fetch("SELECT bot_id FROM managed_bots WHERE added_by=$1", int(owner_id))
+    non_clients.update(int(r["bot_id"]) for r in owned_bots if r["bot_id"] is not None)
     out = [{"source": "relay", "conv_id": int(r["conv_id"]), "user_id": int(r["user_id"]), "name": r["name"],
             "at": _aware(r["at"]), "where": r["bot"]}
-           for r in await pool.fetch(_RELAY_SQL, int(owner_id), int(after_min))]
+           for r in await pool.fetch(_RELAY_SQL, int(owner_id), int(after_min))
+           if int(r["user_id"]) > 0 and int(r["user_id"]) not in non_clients]
     try:
         from services import vault_dialogs
         now = datetime.now(timezone.utc)
         for w in await vault_dialogs.waiting_chats(pool, owner_id, days=1):
             at = _aware(w["since"])
             age = (now - at).total_seconds() / 60
-            if after_min <= age <= WINDOW_H * 60:
+            if (after_min <= age <= WINDOW_H * 60 and int(w["chat_id"]) > 0
+                    and int(w["chat_id"]) not in non_clients):
                 out.append({"source": "vault", "conv_id": int(w["chat_id"]), "user_id": int(w["chat_id"]),
                             "name": w["peer_name"], "at": at, "where": "Telegram"})
     except Exception:
+        if strict_vault:
+            raise
         log.debug("crm_reply_timer: Хранилище недоступно owner=%s", owner_id, exc_info=True)
     return out
 
 
-async def nudge_owner(pool, owner_id: int) -> bool:
+def _receipt_key(item):
+    return item["source"], int(item["conv_id"]), _aware(item["at"])
+
+
+async def _release_receipts(pool, owner_id: int, batch_at, keys) -> None:
+    """Release omitted exact receipts, never another owner or newer batch."""
+    if not keys:
+        return
+    keys = list(keys)
+    await pool.execute(
+        """DELETE FROM crm_reply_nudges n USING
+           unnest($2::text[], $3::bigint[], $4::timestamptz[]) AS x(source,conv_id,at)
+           WHERE n.owner_id=$1 AND n.source=x.source AND n.conv_id=x.conv_id
+             AND n.last_in_at=x.at AND n.sent_at=$5""",
+        int(owner_id), [v[0] for v in keys], [v[1] for v in keys], [v[2] for v in keys], _aware(batch_at))
+
+
+async def nudge_owner(pool, owner_id: int, *, bot_id: int | None = None) -> bool:
     """Одно напоминание владельцу, если есть новые ждущие. True — отправлено."""
     from services import crm_settings, notify_outbox, quiet_hours
 
@@ -166,7 +209,7 @@ async def nudge_owner(pool, owner_id: int) -> bool:
     if not st.get("reply_nudge", True):
         return False
     target = int(st["reply_target_min"])
-    items = await waiting(pool, owner_id, warn_after(target))
+    items = await waiting(pool, owner_id, warn_after(target), bot_id=bot_id)
     if not items:
         return False
     if await quiet_hours.should_hold(pool, int(owner_id), PREF):
@@ -179,32 +222,81 @@ async def nudge_owner(pool, owner_id: int) -> bool:
     items = [x for x in items if x["user_id"] in on]
     if not items:
         return False
+    # An answer may have arrived during the preferences/holdout queries.
+    # Do not claim a stale version or replace it by a new, unreviewed one.
+    current = {_receipt_key(x) for x in await waiting(pool, owner_id, warn_after(target), bot_id=bot_id)}
+    items = [x for x in items if _receipt_key(x) in current]
+    if not items:
+        return False
     claimed = await pool.fetch(
         _CLAIM_SQL, int(owner_id), [x["source"] for x in items],
         [x["conv_id"] for x in items], [x["at"] for x in items])
-    fresh = {(r["source"], int(r["conv_id"])) for r in claimed}
+    fresh = {(r["source"], int(r["conv_id"]), _aware(r["last_in_at"])) for r in claimed}
     if not fresh:
         return False
-    # В сообщении — все, кто ждёт сейчас: новый ждущий напоминает и про старых.
-    text = nudge_text(items, target, datetime.now(timezone.utc))
-    if text and await notify_outbox.enqueue(pool, int(owner_id), PREF, text, _markup()):
-        return True
-    # Очередь не взяла — снять отметки, следующий обход повторит.
+    # Only freshly claimed versions can be mentioned; an older reminder must
+    # never ride along with another client's new incoming message.
+    batch_at = _aware(claimed[0]["sent_at"])
+    enqueued = False
     try:
-        await pool.execute(
-            "DELETE FROM crm_reply_nudges WHERE owner_id = $1 "
-            "AND (source, conv_id) IN (SELECT * FROM unnest($2::text[], $3::bigint[]))",
-            int(owner_id), [s for s, _ in fresh], [c for _, c in fresh])
-    except Exception:
-        log.warning("crm_reply_timer: отметки owner=%s не снять", owner_id, exc_info=True)
-    return False
+        current = {_receipt_key(x) for x in await waiting(pool, owner_id, warn_after(target),
+                                                 bot_id=bot_id, strict_vault=True)}
+        items = [x for x in items if _receipt_key(x) in fresh and _receipt_key(x) in current]
+        # Do not consume an unsent receipt when a temporarily hidden
+        # conversation is omitted from the final batch.
+        await _release_receipts(pool, owner_id, batch_at, fresh - {_receipt_key(x) for x in items})
+        text = nudge_text(items, target, datetime.now(timezone.utc))
+        if text:
+            enqueued = await notify_outbox.enqueue(pool, int(owner_id), PREF, text,
+                                                   _markup(items, batch_at=batch_at))
+        return enqueued
+    finally:
+        if not enqueued:
+            # Roll back only these exact receipts, never a newer concurrent claim.
+            try:
+                await _release_receipts(pool, owner_id, batch_at, fresh)
+            except Exception:
+                log.warning("crm_reply_timer: отметки owner=%s не снять", owner_id, exc_info=True)
 
 
-async def sweep(pool) -> int:
+def queued_batch(markup):
+    """Read the timer's own durable batch marker, not other lead reminders."""
+    for row in getattr(markup, "inline_keyboard", []) or []:
+        for button in row:
+            data = getattr(button, "callback_data", None) or ""
+            if data.startswith("crmplan:nudgeoff:"):
+                return parse_receipt_stamp(data.split(":", 2)[2])
+    return None
+
+
+async def refresh_queued_batch(pool, owner_id: int, at: datetime, *, bot_id: int | None = None):
+    """Re-read only the exact pending versions before a deferred delivery."""
+    from services import crm_settings
+    st = await crm_settings.get(pool, owner_id)
+    receipts = await pool.fetch(
+        "SELECT source, conv_id, last_in_at FROM crm_reply_nudges WHERE owner_id=$1 AND sent_at=$2",
+        int(owner_id), _aware(at))
+    expected = {(r["source"], int(r["conv_id"]), _aware(r["last_in_at"])) for r in receipts}
+    if not expected:
+        return None
+    if not st.get("reply_nudge", True):
+        await _release_receipts(pool, owner_id, at, expected)
+        return None
+    target = int(st["reply_target_min"])
+    current = await waiting(pool, owner_id, warn_after(target), bot_id=bot_id, strict_vault=True)
+    items = [x for x in current if _receipt_key(x) in expected]
+    # This can be retried after a transient database error; do not send a
+    # partial batch while the outcome of a required release is unknown.
+    await _release_receipts(pool, owner_id, at, expected - {_receipt_key(x) for x in items})
+    text = nudge_text(items, target, datetime.now(timezone.utc))
+    return (text, _markup(items, batch_at=at)) if text else None
+
+
+async def sweep(pool, *, bot_id: int | None = None) -> int:
     sent = 0
     for r in await pool.fetch(_OWNERS_SQL):
         try:
-            sent += bool(await nudge_owner(pool, int(r["owner_id"])))
+            sent += bool(await nudge_owner(pool, int(r["owner_id"]), bot_id=bot_id))
         except Exception:
             log.warning("crm_reply_timer: owner=%s не обработан", r["owner_id"], exc_info=True)
     try:
@@ -227,7 +319,7 @@ async def run(pool, bot=None) -> None:
     log.info("crm_reply_timer: starting")
     while True:
         try:
-            await sweep(pool)
+            await sweep(pool, bot_id=getattr(bot, "id", None))
         except Exception:
             log.exception("crm_reply_timer: обход не удался")
         await asyncio.sleep(SWEEP_EVERY_S)

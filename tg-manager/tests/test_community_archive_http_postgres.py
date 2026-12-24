@@ -57,3 +57,47 @@ def test_archive_http_workflow_and_foreign_access(pool, community, monkeypatch):
             assert not await pool.fetchval("SELECT id FROM cb_brain_sources WHERE id=$1", sid)
             assert (await client.delete(root + "/" + str(sid), headers=owner)).status == 404
     _run(scenario())
+
+
+def test_generic_settings_update_cannot_restore_revoked_source(pool, community, monkeypatch):
+    import asyncio
+    from services import mini_app_api, mini_app_community_builder as routes, community_ai as ai, community_builder as cb
+    monkeypatch.setattr(mini_app_api, "_get_uid", lambda req: int(req.headers.get("X-Test-Owner", 0)))
+    cid = community["id"]
+    root = f"/api/miniapp/cb/community/{cid}"
+    _run(ai.save_settings(pool, cid, ai.clean_settings({"knowledge_feeds":["aiogram"]}, {})))
+    original = cb.get_community
+
+    async def scenario():
+        entered, release = asyncio.Event(), asyncio.Event()
+        blocked = False
+        async def read(*args, **kwargs):
+            nonlocal blocked
+            value = await original(*args, **kwargs)
+            if not blocked:
+                blocked = True
+                entered.set()
+                await release.wait()
+            return value
+        monkeypatch.setattr(cb, "get_community", read)
+        app = web.Application()
+        routes.setup_routes(app, pool)
+        async with TestClient(TestServer(app)) as client:
+            owner = {"X-Test-Owner": str(OWNER)}
+            updating = asyncio.create_task(client.put(root+"/ai/settings", json={"tone":"Новый тон"}, headers=owner))
+            try:
+                await asyncio.wait_for(entered.wait(), 3)
+                r = await client.post(root+"/brain/sections", json={"knowledge_feeds":[]}, headers=owner)
+                assert r.status == 200
+            finally:
+                release.set()
+            assert (await updating).status == 200
+            fresh = await original(pool, OWNER, cid)
+            s = ai.merge_settings(fresh["ai_settings"])
+            assert s["knowledge_feeds"] == []
+            assert s["tone"] == "Новый тон"
+            # Generic route must not grant consent even if caller includes it.
+            r = await client.put(root+"/ai/settings", json={"knowledge_feeds":["aiogram"]}, headers=owner)
+            assert r.status == 200
+            assert ai.merge_settings((await original(pool, OWNER,cid))["ai_settings"])["knowledge_feeds"] == []
+    _run(scenario())

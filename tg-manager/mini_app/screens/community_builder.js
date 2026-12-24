@@ -574,6 +574,81 @@ function _cbLangBlock() {
     secs + _cbBtn('➕ Добавить языковые версии', 'cbAddLangVersions()'));
 }
 
+function cbTitleTranslateHtml() {
+  const entries = [{key:'*',title:CB.cfg?.group?.title||''}, ..._cbSections().map(s=>({key:s.key,title:s.title||''}))];
+  return '<div class="sec">Названия на русском</div>' + _cbCard(
+    '<div id="cb-title-translation">' + _cbHint('Перевести только выбранные названия сообщества и тем. Описания, тексты, правила и языковые настройки не меняются.') +
+    '<details><summary style="min-height:46px;padding:8px 0;cursor:pointer">Выбрать названия (' + entries.length + ')</summary>' +
+    entries.map(x=>'<label class="chk-row" style="display:flex;min-height:44px;overflow-wrap:anywhere"><input type="checkbox" data-title-select value="'+esc(x.key)+'"'+(x.title.trim()?' checked':' disabled')+'> '+esc((x.key==='*'?'Сообщество: ':'') + (x.title||'Без названия'))+'</label>').join('') + '</details>' +
+    '<button class="btn btn-sec" type="button" data-title-preview style="min-height:46px">Перевести названия на русский</button>' +
+    '<div data-title-status role="status" aria-live="polite"></div><div data-title-result style="overflow-wrap:anywhere"></div>' +
+    '<button class="btn" type="button" data-title-apply disabled style="min-height:46px">Применить выбранные к черновику</button></div>');
+}
+
+function cbBindTitleTranslate() {
+  const root=document.getElementById('cb-title-translation');
+  if(!root) return;
+  const cid=Number(CB.com?.id), scope=_editorAuth(), cfg=CB.cfg;
+  const preview=root.querySelector('[data-title-preview]'), apply=root.querySelector('[data-title-apply]'),
+    status=root.querySelector('[data-title-status]'), results=root.querySelector('[data-title-result]');
+  let staged=null, busy=false;
+  const mounted=()=>root.isConnected && document.getElementById('cb-title-translation')===root &&
+    Number(CB.com?.id)===cid && CB.tab==='structure' && scope===_editorAuth() && CB.cfg===cfg;
+  const selection=()=>Array.from(root.querySelectorAll('[data-title-select]:checked')).map(el=>{
+    const s=el.value==='*'?cfg.group:cfg.sections.find(s=>s.key===el.value);
+    return {key:el.value,title:String(s?.title||'').trim()};
+  });
+  const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+  const validTitle=(t,key)=>typeof t==='string' && t.trim()===t && t.length>0 &&
+    Array.from(t).length<=(key==='*'?128:124) && !/[\x00-\x1f\x7f]/.test(t);
+  const clear=()=>{staged=null;results.replaceChildren();apply.disabled=true;};
+  for(const check of root.querySelectorAll('[data-title-select]'))check.addEventListener('change',()=>{
+    clear();status.textContent='Выбор изменён. Переведите выбранные названия заново.';
+  });
+  preview.addEventListener('click',async()=>{
+    if(!mounted()||busy)return;
+    if(CB.translating||CB.configSaveBusy||CB.reviewBusy){status.textContent='Дождитесь завершения перевода, сохранения или проверки.';return;}
+    const items=selection(), rev=CB.configRevision||0;clear();
+    const current=()=>mounted()&&(CB.configRevision||0)===rev&&same(items,selection());
+    if(!items.length||!items.every(x=>validTitle(x.title,x.key))){status.textContent='Выберите непустые названия допустимой длины.';return;}
+    busy=true;preview.disabled=true;
+    const task={};CB.titleTranslationTask=task;CB.translating=true;
+    try{
+      const consent=await askConfirm('Передать только '+items.length+' выбранных названий настроенным ИИ-провайдерам для перевода? Описания, правила и сообщения не передаются. Изменений в Telegram не будет.');
+      if(!consent){if(current())status.textContent='Перевод отменён.';return;}
+      if(!current()||CB.configSaveBusy||CB.reviewBusy){if(mounted())status.textContent='Черновик занят или изменён. Повторите перевод.';return;}
+      status.textContent='ИИ переводит названия…';
+      const r=await api('/api/miniapp/cb/community/'+cid+'/translate',{method:'POST',
+        body:JSON.stringify({mode:'titles_ru',consent_ai:true,items}),editorScope:scope,editorActive:current});
+      if(!current()||CB.configSaveBusy||CB.reviewBusy){if(mounted())status.textContent='Черновик занят или изменён. Повторите перевод.';return;}
+      if(r?.ok!==true||!Array.isArray(r.items)||r.items.length!==items.length||
+          !r.items.every((x,i)=>x && x.key===items[i].key && x.before===items[i].title && validTitle(x.after,x.key)))
+        throw Error('Перевод не подтверждён.');
+      staged={items,rows:r.items,rev};
+      for(const [i,row] of r.items.entries()){
+        const label=document.createElement('label');label.className='chk-row';label.style.display='block';label.style.padding='6px 0';
+        const box=document.createElement('input');box.type='checkbox';box.checked=true;box.dataset.titleResult=String(i);
+        label.append(box,document.createTextNode(' '+row.before+' → '+row.after));results.append(label);
+      }
+      status.textContent='Проверьте русский вариант. Ничего не сохранено.';
+      apply.disabled=false;
+    }catch(e){if(current())status.textContent=errRu(e,'Не удалось перевести названия');}
+    finally{busy=false;if(CB.titleTranslationTask===task){CB.titleTranslationTask=null;CB.translating=false;}if(mounted()){preview.disabled=false;if(!current()){clear();status.textContent='Черновик изменился. Переведите названия заново.';}}}
+  });
+  apply.addEventListener('click',()=>{
+    if(!mounted()||busy||!staged)return;
+    if(CB.translating||CB.configSaveBusy||CB.reviewBusy){status.textContent='Дождитесь завершения текущего действия.';return;}
+    if((CB.configRevision||0)!==staged.rev||!same(staged.items,selection())){
+      clear();status.textContent='Черновик изменился. Переведите названия заново.';return;
+    }
+    const chosen=Array.from(results.querySelectorAll('[data-title-result]:checked')).map(el=>staged.rows[Number(el.dataset.titleResult)]);
+    if(!chosen.length){status.textContent='Выберите хотя бы одно название.';return;}
+    if(!chosen.every(row=>row&&validTitle(row.after,row.key)&&(row.key==='*'||cfg.sections.some(s=>s.key===row.key))))return;
+    for(const row of chosen){const dest=row.key==='*'?cfg.group:cfg.sections.find(s=>s.key===row.key);dest.title=row.after;}
+    _cbMark();cbPaneStructure();toast('Названия обновлены в черновике. Проверьте и сохраните изменения.');
+  });
+}
+
 function cbVerAll(on) { _cbSections().forEach((s, i) => { const el = document.getElementById('cbv-' + i); if (el) el.checked = on; }); }
 
 async function _cbTranslate(body, busyText) {
@@ -658,7 +733,7 @@ function cbPaneStructure() {
   const c = CB.cfg, g = c.group || {}, w = c.welcome || {};
   let h = `<div id="cb-save-bar" style="position:sticky;top:0;z-index:5;padding:8px 16px;background:var(--bg)">` +
     _cbBtn('💾 Сохранить', 'cbSaveConfig()') + _cbBtn('👁 Проверить изменения', 'cbReviewChanges()', 'sec') + _cbBtn('Отменить', 'cbDiscard()', 'sec') + '</div>';
-  h += _cbLangBlock();
+  h += cbTitleTranslateHtml() + _cbLangBlock();
   h += '<div class="sec">Группа</div>' + _cbCard(
     'Название<input class="inp" maxlength="128" value="' + esc(g.title || '') + '" oninput="cbSetGroup(\'title\', this.value)">' +
     '<div style="margin-top:8px">Описание (до 255 символов)</div><textarea class="inp" rows="3" maxlength="255" oninput="cbSetGroup(\'description\', this.value)">' + esc(g.description || '') + '</textarea>' +
@@ -696,6 +771,7 @@ function cbPaneStructure() {
   h += '</details><details class="cb-advanced"><summary style="padding:12px 16px;min-height:44px;cursor:pointer">Права участников</summary>' + _cbCard(Object.entries(CB.permLabels || {}).map(([k, l]) =>
     `<label class="chk-row" style="display:block;padding:3px 0"><input type="checkbox" ${(c.permissions || {})[k] ? 'checked' : ''} onchange="${UI.call('cbSetPerm', k)}"> ${esc(l)}</label>`).join(''));
   _cbPane(h + '</details>');
+  cbBindTitleTranslate();
 }
 
 function _cbSecEditor(s, i) {
@@ -2065,7 +2141,18 @@ async function cbPaneBrain() {
     {ico: '💬', label: 'Сообщений на разборе', value: st.messages_pending, sub: `хранится ${st.messages_kept}, срок ${st.retention_days} дн.`},
     {ico: '⏳', label: 'Устарело', value: st.kb_stale},
   ]);
-  h += cbBrainImportHtml(d);
+  h += cbBrainImportHtml(d) + cbBrainCatalogHtml();
+  if (Array.isArray(d.knowledge_catalog)) {
+    const enabled = new Set(d.knowledge_feeds || []);
+    h += '<div class="sec">Проверенные публичные источники</div>' + _cbCard(
+      _cbHint('Официальные ленты релизов, до одной проверки в сутки. Отмеченные источники дают предложения куратору, но не публикуют материалы автоматически.') +
+      d.knowledge_catalog.map(x => {
+        const status = (d.knowledge_status || {})[x.key] || {};
+        return '<label class="chk-row" style="display:block;padding:6px 0"><input type="checkbox" class="cb-brain-feed" value="' +
+          esc(x.key) + '"' + (enabled.has(x.key) ? ' checked' : '') + '> ' + esc(x.title) +
+          '<div class="row-sub">' + esc(status.last_result || 'Ещё не проверялся') + (status.last_fetch_at ? ' · '+esc(_cbDate(status.last_fetch_at)) : '') + '</div></label>';
+      }).join('') + _cbBtn('💾 Сохранить источники', 'cbBrainFeedsSave(this)'));
+  }
   h += _cbCard('<div style="font-weight:600">Где собирать знания</div>' +
     _cbHint(`Коллективный разум сохраняет сообщения ТОЛЬКО из отмеченных разделов и только на ${st.retention_days} дней — чтобы куратор знаний извлёк из них материалы со ссылкой на источник. Остальная переписка не сохраняется. Сообщите участникам об этом в правилах раздела.`) +
     _cbSections().filter(x => x.enabled !== false).map(x => `<label class="chk-row" style="display:block;padding:3px 0"><input type="checkbox" class="cb-brain-sec" value="${esc(x.key)}"${on.has(x.key) ? ' checked' : ''}> ${esc((x.emoji || '') + ' ' + x.title)}</label>`).join('') +
@@ -2080,11 +2167,131 @@ async function cbPaneBrain() {
   }
   h += _cbCard(_cbHint('Извлечение знаний, обновление устаревшего и поиск противоречий делает агент «Куратор знаний» — во вкладке «Администрация».') + _cbBtn('🧑‍💼 Открыть администрацию', "cbTab('agents')", 'sec'));
   _cbPane(h);
+  cbBindBrainCatalog(cid, scope, active);
+}
+function cbBrainCatalogHtml() {
+  return '<div class="sec">Источники Куратора знаний</div>' + _cbCard(
+    '<div id="cb-source-catalog">' +
+    _cbHint('Вставьте ссылки на сайты и открытые имена Telegram, по одной в строке. Можно добавить название после тире. Проверка формата не означает, что содержимое уже изучено.') +
+    '<label for="cb-catalog-text">Ссылки источников</label><textarea class="inp" id="cb-catalog-text" rows="4" maxlength="16000" style="width:100%;box-sizing:border-box" placeholder="https://example.org/ — Название"></textarea>' +
+    '<button class="btn btn-sec" type="button" data-catalog-preview style="min-height:46px">Проверить список</button>' +
+    '<div data-catalog-review style="overflow-wrap:anywhere"></div>' +
+    '<button class="btn" type="button" data-catalog-confirm disabled style="min-height:46px">Передать Куратору</button>' +
+    '<div data-catalog-status role="status" aria-live="polite"></div>' +
+    '<div style="font-weight:600;margin-top:10px">Предложенные источники</div>' +
+    '<div data-catalog-list style="overflow-wrap:anywhere"></div>' +
+    '<button class="btn btn-sec" type="button" data-catalog-refresh style="min-height:46px">Обновить список</button>' +
+    '</div>');
+}
+
+function cbBindBrainCatalog(cid, scope, active) {
+  const root = document.getElementById('cb-source-catalog');
+  if (!root) return;
+  const input = root.querySelector('textarea'), check = root.querySelector('[data-catalog-preview]'),
+    submit = root.querySelector('[data-catalog-confirm]'), review = root.querySelector('[data-catalog-review]'),
+    status = root.querySelector('[data-catalog-status]'), listing = root.querySelector('[data-catalog-list]'),
+    refresh = root.querySelector('[data-catalog-refresh]');
+  const current = () => root.isConnected && document.getElementById('cb-source-catalog') === root && active();
+  const path = '/api/miniapp/cb/community/' + cid + '/brain/source-catalog';
+  let staged = null, busy = false, read = 0;
+  const opts = () => ({editorScope:scope, editorActive:current});
+  const clearPreview = () => { staged = null; review.textContent = ''; submit.disabled = true; };
+  const whole = x => Number.isSafeInteger(x) && x >= 0;
+  const record = x => x && typeof x.title === 'string' && x.title.length > 0 && Array.from(x.title).length <= 140 &&
+    typeof x.url === 'string' && x.url.startsWith('https://') && ['telegram_handle','website'].includes(x.kind);
+  const records = (x, max) => Array.isArray(x) && x.length <= max && x.every(record);
+  const showItems = (target, items, saved) => {
+    target.replaceChildren();
+    for (const item of items) {
+      const row = document.createElement('div'); row.style.margin = '6px 0';
+      const title = document.createElement('strong'); title.textContent = item.title;
+      row.append(title, document.createElement('br'), document.createTextNode(item.url));
+      const detail = document.createElement('div'); detail.className = 'hint';
+      detail.textContent = (item.kind === 'telegram_handle' ? 'Telegram · ' : 'Сайт · ') +
+        (saved ? ({dismissed:'Отклонён',acknowledged:'Принят к сведению'}[item.status] || 'Предложен') + ', не изучен' : 'не проверен');
+      row.append(detail); target.append(row);
+    }
+  };
+  const load = async () => {
+    if (!current()) return;
+    const seq = ++read; listing.textContent = 'Загрузка…';
+    try {
+      const r = await api(path, opts());
+      if (!current() || seq !== read) return;
+      if (r?.ok !== true || !records(r.items, 200) || !r.items.every(x => x.studied === false && ['nominated','dismissed','acknowledged'].includes(x.status)))
+        throw Error('Некорректный ответ каталога.');
+      showItems(listing, r.items, true);
+      if (!r.items.length) listing.textContent = 'Источников пока нет.';
+    } catch (e) {
+      if (current() && seq === read) listing.textContent = 'Не удалось получить список. Нажмите «Обновить список».';
+    }
+  };
+  input.addEventListener('input', () => { clearPreview(); status.textContent = 'Список изменён. Проверьте его перед передачей.'; });
+  refresh.addEventListener('click', load);
+  check.addEventListener('click', async () => {
+    if (!current() || busy) return;
+    const raw = input.value; clearPreview();
+    if (!raw.trim()) { status.textContent = 'Вставьте ссылки.'; return; }
+    busy = true; check.disabled = true; status.textContent = 'Проверка формата…';
+    try {
+      const r = await api('/api/miniapp/cb/community/' + cid + '/brain/source-catalog/preview', {...opts(), method:'POST', body:JSON.stringify({text:raw})});
+      if (!current() || input.value !== raw) return;
+      if (r?.ok !== true || !records(r.items, 40) || !r.items.length || !whole(r.duplicates) || r.items.length + r.duplicates > 40 ||
+          typeof r.fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(r.fingerprint))
+        throw Error('Некорректный предпросмотр.');
+      staged = {raw, fingerprint:r.fingerprint, count:r.items.length, duplicates:r.duplicates};
+      showItems(review, r.items, false);
+      status.textContent = 'Готово к передаче: ' + r.items.length + '. Повторы: ' + r.duplicates + '.';
+      submit.disabled = false;
+    } catch (e) { if (current() && input.value === raw) status.textContent = errRu(e, 'Не удалось проверить список'); }
+    finally { busy = false; if (current()) check.disabled = false; }
+  });
+  submit.addEventListener('click', async () => {
+    if (!current() || busy || !staged || input.value !== staged.raw) return;
+    const snapshot = staged;
+    busy = true; submit.disabled = true; check.disabled = true; input.disabled = true;
+    status.textContent = 'Передаём список…';
+    try {
+      const r = await api(path, {...opts(), method:'POST', body:JSON.stringify({text:snapshot.raw, fingerprint:snapshot.fingerprint, confirmed:true})});
+      if (!current()) return;
+      if (r?.ok !== true || !whole(r.added) || !whole(r.existing) ||
+          r.added + r.existing !== snapshot.count || r.duplicates !== snapshot.duplicates)
+        throw Error('Сохранение не подтверждено.');
+      input.value = ''; clearPreview();
+      status.textContent = 'Добавлено источников: ' + r.added + '. Уже в списке: ' + r.existing + '. Содержимое ещё не изучено.';
+      await load();
+    } catch (e) {
+      if (!current()) return;
+      clearPreview(); status.textContent = 'Результат сохранения не подтверждён. Обновите список перед повтором.';
+      await load();
+    } finally { busy = false; if (current()) { check.disabled = false; input.disabled = false; } }
+  });
+  load();
 }
 async function cbBrainSave() {
   const keys = Array.from(document.querySelectorAll('.cb-brain-sec')).filter(x => x.checked).map(x => x.value);
   try { await api(_cbPath('/brain/sections'), {method: 'POST', body: JSON.stringify({brain_sections: keys})}); toast(keys.length ? `Сбор знаний включён в разделах: ${keys.length}` : 'Сбор знаний выключен'); }
   catch (e) { toast('⚠️ ' + errRu(e)); }
+}
+async function cbBrainFeedsSave(button) {
+  const context = cbBrainArchiveContext();
+  if (!context.active() || CB.brainWrite?.scope === context.scope) return;
+  const keys = Array.from(document.querySelectorAll('.cb-brain-feed:checked')).map(x => x.value);
+  const marker = {scope: context.scope};
+  CB.brainWrite = marker;
+  if (button) button.disabled = true;
+  try {
+    const r = await api(context.path + '/brain/sections', {method:'POST',
+      body:JSON.stringify({knowledge_feeds:keys}), editorScope:context.scope,
+      editorActive:context.active, noAuthReplay:true});
+    if (!context.active()) return;
+    if (!r || r.ok !== true || !Array.isArray(r.knowledge_feeds) ||
+        JSON.stringify([...r.knowledge_feeds].sort()) !== JSON.stringify([...keys].sort())) {
+      toast('Итог сохранения неизвестен. Обновите состояние.'); return;
+    }
+    toast('✅ Источники сохранены'); await cbPaneBrain();
+  } catch(e) { if (context.active()) toast('⚠️ ' + errRu(e)); }
+  finally { if (CB.brainWrite === marker) CB.brainWrite = null; if(button?.isConnected) button.disabled = false; }
 }
 async function cbBrainAsk() {
   const q = ((document.getElementById('cb-brain-q') || {}).value || '').trim();
@@ -2094,7 +2301,7 @@ async function cbBrainAsk() {
   el.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
     const r = await api(_cbPath('/brain/ask'), {method: 'POST', body: JSON.stringify({q})});
-    if (!r.found) { el.innerHTML = _cbHint('В базе знаний и сохранённых обсуждениях ответа нет.'); return; }
+    if (!r.found) { el.innerHTML = _cbHint('В одобренной базе знаний ответа нет.'); return; }
     el.innerHTML = (r.answer ? `<div style="margin:8px 0;white-space:pre-wrap">${esc(r.answer)}</div>` : _cbHint(r.ai === false ? 'ИИ не ответил — ниже то, что нашлось.' : '')) +
       r.sources.map((x, i) => `<div style="margin:4px 0">[${i + 1}] ${x.link ? `<a href="${esc(x.link)}" target="_blank" rel="noopener">${esc(x.title)}</a>` : esc(x.title)}<div style="color:var(--hint);font-size:var(--fs-sm)">${esc(x.snippet)}</div></div>`).join('');
   } catch (e) { el.innerHTML = errHtml(errRu(e, 'Не удалось найти ответ'), 'cbBrainAsk()'); }

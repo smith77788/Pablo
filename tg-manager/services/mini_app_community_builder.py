@@ -314,6 +314,19 @@ def setup_routes(app: web.Application, pool) -> None:
         if bad:
             return bad
         data = await _body(request)
+        if data.get("mode") == "titles_ru":
+            if data.get("consent_ai") is not True:
+                return _err("Подтвердите передачу выбранных названий ИИ для перевода.", 400)
+            if set(data) != {"mode", "consent_ai", "items"}:
+                return _err("Для перевода нужны только выбранные названия.", 400)
+            try:
+                items = await ctr.translate_titles_ru(uid, data.get("items"))
+                return _json_resp({"ok": True, "items": items})
+            except ct.ConfigError as exc:
+                return _err(str(exc), 400)
+            except Exception:
+                log.warning("cb_translate titles preview failed")
+                return _err(_INTERNAL_ERROR, 500)
         lang = ci.norm_lang(data.get("lang"))
         if not lang:
             return _err("Выберите язык", 400)
@@ -956,11 +969,56 @@ def setup_routes(app: web.Application, pool) -> None:
         b_stats, b_experts, b_imports = await asyncio.gather(
             brain.stats(pool, com), brain.experts(pool, cid, limit=20),
             brain_import.list_sources(pool, cid))
+        from services import community_public_knowledge as public
         return _json_resp({"stats": b_stats, "brain_sections": s.get("brain_sections") or [],
+                           "knowledge_feeds": public.selected(s.get("knowledge_feeds")),
+                           "knowledge_catalog": public.catalog(),
+                           "knowledge_status": await public.status(pool, cid),
                            "experts": b_experts,
                            "imports": b_imports,
                            "import_max_bytes": brain_import.MAX_UPLOAD_BYTES,
                            "import_enabled": os.getenv("CB_ARCHIVE_UPLOAD_ENABLED", "0") == "1"})
+
+    async def cb_brain_source_catalog(request: web.Request) -> web.Response:
+        from services import community_source_catalog as catalog
+        uid, cid, bad = await _own_cb_community(request)
+        if bad:
+            return bad
+        try:
+            return _json_resp({"ok": True, "items": await catalog.list_catalog(pool, uid, cid)})
+        except Exception:
+            log.warning("cb_brain_source_catalog failed")
+            return _err(_INTERNAL_ERROR, 500)
+
+    async def cb_brain_source_preview(request: web.Request) -> web.Response:
+        from services import community_source_catalog as catalog
+        uid, cid, bad = await _own_cb_community(request)
+        if bad:
+            return bad
+        data = await _body(request)
+        try:
+            return _json_resp({"ok": True, **catalog.review(data.get("text"))})
+        except ValueError as exc:
+            return _err(str(exc), 400)
+
+    async def cb_brain_source_nominate(request: web.Request) -> web.Response:
+        from services import community_source_catalog as catalog
+        uid, cid, bad = await _own_cb_community(request)
+        if bad:
+            return bad
+        data = await _body(request)
+        if data.get("confirmed") is not True:
+            return _err("Подтвердите список источников для Куратора знаний.", 400)
+        try:
+            result = await catalog.nominate(pool, uid, cid, data.get("text"), data.get("fingerprint"))
+            return _json_resp({"ok": True, **result})
+        except PermissionError:
+            return _err("Сообщество не найдено.", 404)
+        except ValueError as exc:
+            return _err(str(exc), 400)
+        except Exception:
+            log.warning("cb_brain_source_nominate failed")
+            return _err(_INTERNAL_ERROR, 500)
 
     async def cb_brain_upload(request: web.Request) -> web.Response:
         uid, cid, bad = await _own_cb_community(request)
@@ -1105,10 +1163,20 @@ def setup_routes(app: web.Application, pool) -> None:
             return bad
         com = await cb.get_community(pool, uid, cid)
         keys = {x["key"] for x in (com["config"].get("sections") or [])}
-        want = [k for k in ((await _body(request)).get("brain_sections") or []) if k in keys]
-        s = cai.clean_settings({"brain_sections": want}, com.get("ai_settings"))
-        await cai.save_settings(pool, cid, s)
-        return _json_resp({"ok": True, "brain_sections": s["brain_sections"]})
+        data = await _body(request)
+        changes = {}
+        if "brain_sections" in data:
+            want = [k for k in (data.get("brain_sections") or []) if k in keys]
+            changes["brain_sections"] = want
+        if "knowledge_feeds" in data:
+            changes["knowledge_feeds"] = data["knowledge_feeds"]
+        s = cai.clean_settings(changes, com.get("ai_settings"))
+        patch = {k: s[k] for k in changes}
+        s = await cai.patch_settings(pool, cid, uid, patch)
+        if s is None:
+            return _err("Сообщество не найдено", 404)
+        return _json_resp({"ok": True, "brain_sections": s["brain_sections"],
+                           "knowledge_feeds": s["knowledge_feeds"]})
 
     # ── администрация: агенты ───────────────────────────────────────────
     async def cb_agents(request: web.Request) -> web.Response:
@@ -1314,9 +1382,18 @@ def setup_routes(app: web.Application, pool) -> None:
         if bad:
             return bad
         com = await cb.get_community(pool, uid, cid)
-        s = cai.clean_settings(await _body(request), com.get("ai_settings"))
-        await cai.save_settings(pool, cid, s)
-        return _json_resp({"ok": True, "settings": s})
+        data = await _body(request)
+        if not isinstance(data, dict):
+            return _err("Неверные настройки", 400)
+        # Consent controls have their own explicit route; a stale full settings
+        # form must never restore consent revoked in another screen.
+        changes = {k: v for k, v in data.items()
+                   if k in cai.DEFAULT_SETTINGS and k not in ("brain_sections", "knowledge_feeds", "content_plan")}
+        s = cai.clean_settings(changes, com.get("ai_settings"))
+        result = await cai.patch_settings(pool, cid, uid, {k: s[k] for k in changes})
+        if result is None:
+            return _err("Сообщество не найдено", 404)
+        return _json_resp({"ok": True, "settings": result})
 
     async def cb_ai_generate(request: web.Request) -> web.Response:
         uid, cid, bad = await _own_cb_community(request)
@@ -1499,6 +1576,9 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/cb/community/{cid}/intro", cb_intro_create)
     app.router.add_post("/api/miniapp/cb/community/{cid}/intro/{iid}/outcome", cb_intro_outcome)
     app.router.add_get("/api/miniapp/cb/community/{cid}/brain", cb_brain)
+    app.router.add_get("/api/miniapp/cb/community/{cid}/brain/source-catalog", cb_brain_source_catalog)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/brain/source-catalog/preview", cb_brain_source_preview)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/brain/source-catalog", cb_brain_source_nominate)
     app.router.add_post("/api/miniapp/cb/community/{cid}/brain/import", cb_brain_upload)
     app.router.add_post("/api/miniapp/cb/community/{cid}/brain/import/schedule", cb_brain_import_schedule)
     app.router.add_delete("/api/miniapp/cb/community/{cid}/brain/import/{sid}", cb_brain_import_delete)
