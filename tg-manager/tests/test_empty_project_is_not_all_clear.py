@@ -39,9 +39,9 @@ def test_bot_summary_for_empty_project_points_to_first_step():
     base = {"days": 7, "money": None, "leads": {}, "replies": {}, "reach": {}, "attention": []}
     empty = results_summary.bot_text({**base, "has_resources": False})
     assert "Ничего не требует внимания" not in empty and "Подключите бота" in empty
-    assert "Ничего не требует внимания" in results_summary.bot_text({**base, "has_resources": True})
+    assert "Подтверждённых предупреждений нет" in results_summary.bot_text({**base, "has_resources": True})
     # Не смогли спросить базу — поведение прежнее.
-    assert "Ничего не требует внимания" in results_summary.bot_text({**base, "has_resources": None})
+    assert "Подтверждённых предупреждений нет" in results_summary.bot_text({**base, "has_resources": None})
 
 
 def test_mini_app_summary_handles_empty_project():
