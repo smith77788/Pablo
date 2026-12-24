@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import re
 
 from aiohttp import web
@@ -110,6 +111,7 @@ def setup_routes(app: web.Application, pool) -> None:
 
     def guard(handler):
         """Вход, разбор тела и отказы — одинаково у всех ручек экрана."""
+        @functools.wraps(handler)
         async def _guarded(request: web.Request) -> web.Response:
             uid = _get_uid(request)
             if not uid:

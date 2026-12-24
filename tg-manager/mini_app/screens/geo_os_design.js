@@ -6,29 +6,33 @@
 // редактор для всех уровней один — goSetting.
 'use strict';
 
-const GO_FIELDS = {
-  name: {title: 'Название', tokens: true}, username: {title: 'Адрес @', tokens: true, hint: 'Пусто — ресурс без публичного адреса.'},
-  about: {title: 'Описание', tokens: true, long: true},
-  first_post: {title: 'Первый пост', tokens: true, long: true, hint: 'Пусто — выйдет короткий пост с названием.'},
-  language: {title: 'Язык', hint: 'Код языка, например ru или de.'},
-  timezone: {title: 'Часовой пояс', hint: 'Например, Europe/Berlin.'},
-  role: {title: 'Кто создаёт'}, account: {title: 'Аккаунт', hint: 'Закрепить один аккаунт вместо выбора по роли.'},
-  right: {title: 'Нужные права', hint: 'По этому значению сверяются права на существующих ресурсах.'},
-};
-const GO_TOKENS = {'{{CITY_NAME}}': 'город', '{{CITY_LOC}}': 'в городе', '{{CITY_SLUG}}': 'город латиницей', '{{REGION}}': 'регион',
-                   '{{COUNTRY}}': 'страна', '{{COUNTRY_CODE}}': 'код страны'};
-const GO_PALETTE = [
-  {key: 'news', kind: 'channel', title: 'Новости', settings: {name: 'Новости {{CITY_NAME}}', username: 'news_{{CITY_SLUG}}'}},
-  {key: 'chat', kind: 'group', title: 'Чат', settings: {name: 'Чат {{CITY_NAME}}', username: 'chat_{{CITY_SLUG}}'}},
-  {key: 'events', kind: 'channel', title: 'Афиша', settings: {name: 'Афиша {{CITY_NAME}}', username: 'events_{{CITY_SLUG}}'}},
-  {key: 'help', kind: 'bot', title: 'Справка', settings: {name: 'Справка {{CITY_NAME}}', username: 'help_{{CITY_SLUG}}_bot'}},
-  {key: 'channel', kind: 'channel', title: 'Канал', settings: {name: '{{CITY_NAME}}'}},
-  {key: 'group', kind: 'group', title: 'Группа', settings: {name: '{{CITY_NAME}}'}},
-];
-const GO_LAWS = {
-  max_per_account: ['Не больше ресурсов на один аккаунт', 'шт.'], max_share: ['Не больше доли сети на одном аккаунте', '%'],
-  min_accounts: ['Сеть держат не меньше аккаунтов', 'шт.'], fresh_days: ['Проверка Telegram считается свежей', 'дн.'],
-};
+function goKit() {
+  return {
+    fields: {
+      name: {title: 'Название', tokens: true}, username: {title: 'Адрес @', tokens: true, hint: 'Пусто — ресурс без публичного адреса.'},
+      about: {title: 'Описание', tokens: true, long: true},
+      first_post: {title: 'Первый пост', tokens: true, long: true, hint: 'Пусто — выйдет короткий пост с названием.'},
+      language: {title: 'Язык', hint: 'Код языка, например ru или de.'},
+      timezone: {title: 'Часовой пояс', hint: 'Например, Europe/Berlin.'},
+      role: {title: 'Кто создаёт'}, account: {title: 'Аккаунт', hint: 'Закрепить один аккаунт вместо выбора по роли.'},
+      right: {title: 'Нужные права', hint: 'По этому значению сверяются права на существующих ресурсах.'},
+    },
+    tokens: {'{{CITY_NAME}}': 'город', '{{CITY_LOC}}': 'в городе', '{{CITY_SLUG}}': 'город латиницей', '{{REGION}}': 'регион',
+            '{{COUNTRY}}': 'страна', '{{COUNTRY_CODE}}': 'код страны'},
+    palette: [
+      {key: 'news', kind: 'channel', title: 'Новости', settings: {name: 'Новости {{CITY_NAME}}', username: 'news_{{CITY_SLUG}}'}},
+      {key: 'chat', kind: 'group', title: 'Чат', settings: {name: 'Чат {{CITY_NAME}}', username: 'chat_{{CITY_SLUG}}'}},
+      {key: 'events', kind: 'channel', title: 'Афиша', settings: {name: 'Афиша {{CITY_NAME}}', username: 'events_{{CITY_SLUG}}'}},
+      {key: 'help', kind: 'bot', title: 'Справка', settings: {name: 'Справка {{CITY_NAME}}', username: 'help_{{CITY_SLUG}}_bot'}},
+      {key: 'channel', kind: 'channel', title: 'Канал', settings: {name: '{{CITY_NAME}}'}},
+      {key: 'group', kind: 'group', title: 'Группа', settings: {name: '{{CITY_NAME}}'}},
+    ],
+    laws: {
+      max_per_account: ['Не больше ресурсов на один аккаунт', 'шт.'], max_share: ['Не больше доли сети на одном аккаунте', '%'],
+      min_accounts: ['Сеть держат не меньше аккаунтов', 'шт.'], fresh_days: ['Проверка Telegram считается свежей', 'дн.'],
+    },
+  };
+}
 
 function goStep(step) { _go.step = _go.step === step ? '' : step; goRender(); }
 
@@ -60,7 +64,7 @@ function goBuilder() {
 
 function _goCities(net, countries) {
   return `${[...countries].map(([name, n]) => `<div class="go-row"><span class="go-row-main"><b>${UI.esc(name)}</b><span class="go-dim">${goCount(n, 'город', 'города', 'городов')}</span></span>
-      ${goBtn('Убрать', 'btn btn-s', 'goDropCountry', goId(name))}</div>`).join('')}
+      ${goBtn('Убрать', 'btn btn-s', 'goDropCountry', goAddr(name))}</div>`).join('')}
     <div class="go-actions">${goBtn('+ Из каталога', 'btn btn-p', 'goCatalog')}${goBtn('+ Списком', 'btn btn-s', 'goCityText')}</div>
     ${net.places.length ? '<p class="go-dim">Один город убирается из его карточки на карте.</p>' : ''}`;
 }
@@ -149,18 +153,18 @@ function goCatalogAdd() {
 function _goParts(net) {
   const sample = c => (_go.kids.size && [..._go.nodes.values()].find(n => n.component === c.key)) || null;
   return `<p class="go-dim">Нажмите на заготовку или перетащите её в сеть. Если бросить на готовый компонент, новый создастся после него.</p>
-    <div class="go-palette">${GO_PALETTE.map((x, i) => `<button type="button" class="go-tile" data-go-drag="${i}" onpointerdown="goDragStart(event,${i})" onclick="${UI.call('goPart', i)}">
-      <span aria-hidden="true">${GO_KINDS[x.kind]}</span>${x.title}</button>`).join('')}</div>
+    <div class="go-palette">${goKit().palette.map((x, i) => `<button type="button" class="go-tile" data-go-drag="${i}" onpointerdown="goDragStart(event,${i})" onclick="${UI.call('goPart', i)}">
+      <span aria-hidden="true">${goWords().kinds[x.kind]}</span>${x.title}</button>`).join('')}</div>
     <div class="go-drop" id="goDrop"><div class="go-dim">В каждом городе</div>
       ${net.components.map((c, i) => `<button type="button" class="go-part" data-go-part="${i}" onclick="${UI.call('goPartSheet', i)}">
-        <span class="go-row-ico" aria-hidden="true">${GO_KINDS[c.kind]}</span><span class="go-row-main"><b>${UI.esc(c.title)}</b>
+        <span class="go-row-ico" aria-hidden="true">${goWords().kinds[c.kind]}</span><span class="go-row-main"><b>${UI.esc(c.title)}</b>
         <span class="go-dim">${sample(c) ? 'Например: ' + UI.esc(sample(c).title) + (sample(c).username ? ' · @' + UI.esc(sample(c).username) : '') : 'Появится после выбора городов'}</span>
         ${c.needs.length ? `<span class="go-dim">↳ после: ${UI.esc(c.needs.map(n => net.components.find(x => x.key === n)?.title || n).join(', '))}</span>` : ''}</span><span class="chev">›</span></button>`).join('')
       || '<div class="go-empty-drop">Перетащите сюда первую заготовку</div>'}</div>`;
 }
 
 function goPart(index, after) {
-  const net = goDesign(), from = GO_PALETTE[index], used = new Set(net.components.map(c => c.key));
+  const net = goDesign(), from = goKit().palette[index], used = new Set(net.components.map(c => c.key));
   let n = 1;
   while (used.has(from.key + (n > 1 ? n : ''))) n++;
   const tail = n > 1 ? n : '', settings = {...from.settings};
@@ -215,7 +219,7 @@ function goDragStart(ev, index) {
 }
 
 function goPartSheet(index) {
-  const net = _go.view.design, c = net.components[index], ref = goId('component:' + c.key);
+  const net = _go.view.design, c = net.components[index], ref = goAddr('component:' + c.key);
   goSheet(c.title, `${_goSettingRows(ref, c.settings, ['name', 'username', 'about', 'first_post', 'role', 'right'])}
     ${net.components.length > 1 ? `<div class="sec">Создавать после</div>${net.components.filter(x => x !== c).map(x => `<label class="chk-row go-row"><input type="checkbox" ${c.needs.includes(x.key) ? 'checked' : ''}
       onchange="goNeeds(${index},${net.components.indexOf(x)},this)"><span class="go-row-main"><b>${UI.esc(x.title)}</b></span></label>`).join('')}` : ''}
@@ -283,7 +287,7 @@ async function goRoleDrop(index) {
 }
 
 function _goLaws(net) {
-  return Object.entries(GO_LAWS).map(([key, [title, unit]]) => `<label class="go-row"><span class="go-row-main"><b>${title}</b>
+  return Object.entries(goKit().laws).map(([key, [title, unit]]) => `<label class="go-row"><span class="go-row-main"><b>${title}</b>
       <span class="go-dim">${key === 'fresh_days' && !net.laws[key] ? 'Сейчас 14 дн.' : net.laws[key] ? '' : 'Не ограничено'}</span></span>
       <input class="inp go-short" type="number" inputmode="numeric" min="1" value="${net.laws[key] || ''}" aria-label="${title}, ${unit}" onchange="goLaw('${key}',this)"> ${unit}</label>`).join('') +
     '<p class="go-dim">План с нарушенным правилом нельзя подтвердить.</p>';
@@ -300,8 +304,8 @@ function _goOverrides(net) {
   const rows = Object.entries(net.overrides);
   return (rows.slice(0, 60).map(([a, o]) => `<div class="go-row"><span class="go-row-main"><b>${UI.esc(goWhere(a))}</b>
       <span class="go-dim">${o.skip === true ? 'исключено из сети' : o.skip === false ? 'возвращено в сеть' : ''}
-      ${Object.entries(o.settings || {}).map(([k, v]) => `${GO_FIELDS[k].title}: ${UI.esc(goValue(k, v))}`).join('; ')}</span></span>
-      ${goBtn('✕', 'go-x', 'goOverrideDrop', goId(a))}</div>`).join('') || '<p class="go-dim">Откройте страну, город или ресурс на карте и нажмите «Настроить».</p>') +
+      ${Object.entries(o.settings || {}).map(([k, v]) => `${goKit().fields[k].title}: ${UI.esc(goValue(k, v))}`).join('; ')}</span></span>
+      ${goBtn('✕', 'go-x', 'goOverrideDrop', goAddr(a))}</div>`).join('') || '<p class="go-dim">Откройте страну, город или ресурс на карте и нажмите «Настроить».</p>') +
     (rows.length > 60 ? UI.more({shown: 60, total: rows.length}) : '');
 }
 function goOverrideDrop(ref) {
@@ -319,18 +323,18 @@ function _goLayer(net, address, create) {
 }
 
 function _goSettingRows(ref, own, keys) {
-  return keys.map(k => `<button type="button" class="go-row" onclick="${UI.call('goSetting', ref, k)}"><span class="go-row-main"><span class="go-dim">${GO_FIELDS[k].title}</span>
+  return keys.map(k => `<button type="button" class="go-row" onclick="${UI.call('goSetting', ref, k)}"><span class="go-row-main"><span class="go-dim">${goKit().fields[k].title}</span>
     <b>${k in own ? UI.esc(goValue(k, own[k])) : 'как у общего'}</b></span><span class="chev">›</span></button>`).join('');
 }
 
 function goLayerSheet(ref) {
   const p = _go, address = _goRefs[ref], net = p.view.design, [place, only] = address.split('#');
   const level = place.split(':')[0], geo = ['country', 'region', 'city'].includes(level), o = net.overrides[address] || {};
-  const scopes = geo && net.components.length > 1 ? `<div class="go-states">${goBtn('Все компоненты', 'chip' + (only ? '' : ' on'), 'goLayerSheet', goId(place))}${net.components.map(c =>
-    goBtn(UI.esc(c.title), 'chip' + (only === c.key ? ' on' : ''), 'goLayerSheet', goId(place + '#' + c.key))).join('')}</div>` : '';
+  const scopes = geo && net.components.length > 1 ? `<div class="go-states">${goBtn('Все компоненты', 'chip' + (only ? '' : ' on'), 'goLayerSheet', goAddr(place))}${net.components.map(c =>
+    goBtn(UI.esc(c.title), 'chip' + (only === c.key ? ' on' : ''), 'goLayerSheet', goAddr(place + '#' + c.key))).join('')}</div>` : '';
   goSheet(place === 'project' ? 'Настройки всей сети' : p.nodes.get(place)?.title || goWhere(place), `
     <p class="go-dim">${place === 'project' ? 'Действуют везде, где не задано своё.' : 'Действуют только здесь и сильнее общих.'}</p>${scopes}
-    ${_goSettingRows(ref, _goLayer(net, address), Object.keys(GO_FIELDS))}
+    ${_goSettingRows(ref, _goLayer(net, address), Object.keys(goKit().fields))}
     ${place === 'project' ? '' : `<div class="go-actions">${goBtn(o.skip ? 'Вернуть в сеть' : 'Исключить из сети', 'btn btn-s', 'goSkip', ref)}
       ${level === 'city' && !only ? goBtn('Убрать город', 'btn btn-s', 'goCityDrop', ref) : ''}</div>`}`);
 }
@@ -352,7 +356,7 @@ async function goCityDrop(ref) {
 }
 
 function goSetting(ref, key) {
-  const p = _go, address = _goRefs[ref], own = _goLayer(p.view.design, address), f = GO_FIELDS[key], value = own[key] ?? '';
+  const p = _go, address = _goRefs[ref], own = _goLayer(p.view.design, address), f = goKit().fields[key], value = own[key] ?? '';
   const node = p.nodes.get(address), choices = key === 'role' ? p.view.design.roles.map(r => [r.key, r.title])
     : key === 'right' ? [['creator', 'создатель'], ['admin', 'администратор']]
     : key === 'account' ? Object.entries(p.view.accounts).map(([id, a]) => [id, a.label + (a.usable ? '' : ` (${a.reason})`)]) : null;
@@ -360,7 +364,7 @@ function goSetting(ref, key) {
     : f.long ? `<textarea class="inp" id="goValue" rows="5" aria-label="${f.title}">${UI.esc(value)}</textarea>`
       : `<input class="inp" id="goValue" value="${UI.esc(value)}" aria-label="${f.title}" autocapitalize="off" autocomplete="off">`;
   goSheet(f.title, `<p class="go-dim">Где действует: ${UI.esc(goWhere(address))}</p>${field}
-    ${f.tokens ? `<div class="go-states">${Object.entries(GO_TOKENS).map(([t, label]) => goBtn('+ ' + label, 'chip', 'goToken', goId(t))).join('')}</div>` : ''}
+    ${f.tokens ? `<div class="go-states">${Object.entries(goKit().tokens).map(([t, label]) => goBtn('+ ' + label, 'chip', 'goToken', goAddr(t))).join('')}</div>` : ''}
     ${f.hint ? `<p class="go-dim">${f.hint}</p>` : ''}
     <div class="go-actions">${goBtn('Применить', 'btn btn-p', 'goSettingSave', ref, key)}
       ${key in own ? goBtn('Как у общего', 'btn btn-s', 'goSettingSave', ref, key, 1) : ''}${node?.level === 'resource' ? goBtn('Назад', 'btn btn-s', 'goNode', ref) : ''}</div>`);

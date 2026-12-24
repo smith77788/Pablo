@@ -9,14 +9,18 @@
 // Сервер: /api/miniapp/geo_os/* (services/mini_app_geo_os.py).
 'use strict';
 
-const GO_STATES = {
-  confirmed: {title: 'Подтверждено', mark: '✓'}, exists: {title: 'Есть, не проверено', mark: '◐'},
-  planned: {title: 'Предусмотрено', mark: '○'}, unknown: {title: 'Неизвестно', mark: '?'},
-  missing: {title: 'Отсутствует', mark: '✕'},
-};
-const GO_KINDS = {channel: '📢', group: '👥', bot: '🤖'};
-const GO_KIND_RU = {channel: 'Канал', group: 'Группа', bot: 'Бот'};
-const GO_TABS = {map: 'Карта', design: 'Сборка', plan: 'План', check: 'Проверка', history: 'История'};
+function goWords() {
+  return {
+    states: {
+      confirmed: {title: 'Подтверждено', mark: '✓'}, exists: {title: 'Есть, не проверено', mark: '◐'},
+      planned: {title: 'Предусмотрено', mark: '○'}, unknown: {title: 'Неизвестно', mark: '?'},
+      missing: {title: 'Отсутствует', mark: '✕'},
+    },
+    kinds: {channel: '📢', group: '👥', bot: '🤖'},
+    kindRu: {channel: 'Канал', group: 'Группа', bot: 'Бот'},
+    tabs: {map: 'Карта', design: 'Сборка', plan: 'План', check: 'Проверка', history: 'История'},
+  };
+}
 const GO_PAGE = 8;
 
 let _go = null, _goRefs = [], _goTimer = 0;
@@ -25,7 +29,7 @@ let _go = null, _goRefs = [], _goTimer = 0;
 SCREEN_MODULES.geo.tabs.push({key: 'project', label: '🧭 Проект сети', sid: 's-geoos', open: () => openGeoOs()});
 
 // Адреса ресурсов приходят из данных и в обработчик попадают только номером.
-function goId(value) {
+function goAddr(value) {
   const at = _goRefs.indexOf(value);
   return at >= 0 ? at : _goRefs.push(value) - 1;
 }
@@ -218,7 +222,7 @@ function goPane(tab) {
 function goRender() {
   const p = _go, d = p.view, bad = d.plan.problems;
   txt('s-geoproject-title', UI.esc(d.project.name));
-  txt('goTabs', Object.entries(GO_TABS).map(([key, label]) =>
+  txt('goTabs', Object.entries(goWords().tabs).map(([key, label]) =>
     `<button type="button" class="chip${p.tab === key ? ' on' : ''}" role="tab" aria-selected="${p.tab === key}" onclick="${UI.call('goPane', key)}">${label}${key === 'check' && bad ? ` <span class="go-dot">${UI.num(bad)}</span>` : ''}</button>`).join(''));
   if (p.tab === 'map') txt('s-geoproject-body', _goMap());
   else if (p.tab === 'design') txt('s-geoproject-body', goBuilder());
@@ -329,29 +333,29 @@ function _goMap() {
   if (!d.twin.total) return `<div class="go-pad">${UI.empty('Сеть пустая. Добавьте города и компоненты — карта построится сама.')}
     <div class="go-actions">${goBtn('Собрать сеть', 'btn btn-p', 'goPane', 'design')}</div></div>`;
   const counts = node.counts, total = goTotal(node);
-  const legend = Object.entries(GO_STATES).filter(([k]) => counts[k]).map(([k, s]) =>
+  const legend = Object.entries(goWords().states).filter(([k]) => counts[k]).map(([k, s]) =>
     `<button type="button" class="go-state is-${k}${p.filter === k ? ' on' : ''}" aria-pressed="${p.filter === k}" onclick="${UI.call('goFilter', k)}">
       <i aria-hidden="true">${s.mark}</i>${s.title} <b>${UI.num(counts[k])}</b></button>`).join('') +
     (p.trouble.get(p.focus) ? `<button type="button" class="go-state is-missing${p.filter === 'trouble' ? ' on' : ''}" aria-pressed="${p.filter === 'trouble'}" onclick="${UI.call('goFilter', 'trouble')}">
       <i aria-hidden="true">!</i>Нужно решить <b>${UI.num(p.trouble.get(p.focus))}</b></button>` : '');
   const crumbs = _goPath(p.focus).map((n, i, all) => i === all.length - 1 ? `<b aria-current="page">${UI.esc(n.title)}</b>`
-    : goBtn(UI.esc(n.title), 'go-crumb', 'goFocus', goId(n.address))).join('<span aria-hidden="true">›</span>');
+    : goBtn(UI.esc(n.title), 'go-crumb', 'goFocus', goAddr(n.address))).join('<span aria-hidden="true">›</span>');
   const shown = kids.slice(p.page * GO_PAGE, (p.page + 1) * GO_PAGE), pages = Math.ceil(kids.length / GO_PAGE);
   let list;
   if (p.filter) {
     const all = _goInside(p.focus).filter(n => p.filter === 'trouble' ? p.trouble.has(n.address) : n.evidence.state === p.filter);
-    list = `<div class="sec">${p.filter === 'trouble' ? 'Нужно решить' : GO_STATES[p.filter].title}: ${UI.num(all.length)}</div>
-      <div class="go-list">${all.slice(0, p.rows).map(_goRow).join('') || UI.empty('Здесь таких ресурсов нет.')}</div>
+    list = `<div class="sec">${p.filter === 'trouble' ? 'Нужно решить' : goWords().states[p.filter].title}: ${UI.num(all.length)}</div>
+      <div class="go-list">${all.slice(0, p.rows).map(x => _goRow(x)).join('') || UI.empty('Здесь таких ресурсов нет.')}</div>
       ${all.length ? UI.more({shown: Math.min(p.rows, all.length), total: all.length, fn: 'goMoreRows'}) : ''}`;
   } else list = `<div class="sec">${node.level === 'city' ? 'Ресурсы города' : 'Внутри'}: ${UI.num(kids.length)}</div>
-      <div class="go-list">${shown.map(_goRow).join('')}</div>`;
+      <div class="go-list">${shown.map(x => _goRow(x)).join('')}</div>`;
   return `<div class="go-crumbs">${crumbs}</div>
     <div class="go-states">${legend}</div>
     ${_goGraph(node, shown)}
-    ${pages > 1 ? `<div class="go-pager">${p.page ? goBtn('←', 'btn btn-s', 'goFocus', goId(p.focus), p.page - 1) : '<span></span>'}
+    ${pages > 1 ? `<div class="go-pager">${p.page ? goBtn('←', 'btn btn-s', 'goFocus', goAddr(p.focus), p.page - 1) : '<span></span>'}
       <span class="go-dim">${p.page * GO_PAGE + 1}–${p.page * GO_PAGE + shown.length} из ${UI.num(kids.length)}</span>
-      ${p.page + 1 < pages ? goBtn('→', 'btn btn-s', 'goFocus', goId(p.focus), p.page + 1) : '<span></span>'}</div>` : ''}
-    <div class="go-actions">${goBtn(`Настроить «${UI.esc(node.title)}»`, 'btn btn-s', 'goLayerSheet', goId(p.focus))}</div>
+      ${p.page + 1 < pages ? goBtn('→', 'btn btn-s', 'goFocus', goAddr(p.focus), p.page + 1) : '<span></span>'}</div>` : ''}
+    <div class="go-actions">${goBtn(`Настроить «${UI.esc(node.title)}»`, 'btn btn-s', 'goLayerSheet', goAddr(p.focus))}</div>
     ${list}
     ${d.twin.orphans.length ? `<div class="sec">Созданы раньше, в проекте их больше нет: ${UI.num(d.twin.orphans.length)}</div>
       <div class="go-list">${d.twin.orphans.map(o => `<div class="go-row"><span class="go-row-main"><b>${UI.esc(o.title)}</b>
@@ -366,16 +370,16 @@ function _goInside(address) {
 }
 
 function _goChip(state) {
-  return `<span class="go-chip is-${state}"><i aria-hidden="true">${GO_STATES[state].mark}</i>${GO_STATES[state].title}</span>`;
+  return `<span class="go-chip is-${state}"><i aria-hidden="true">${goWords().states[state].mark}</i>${goWords().states[state].title}</span>`;
 }
 
 function _goRow(n) {
   const bad = _go.trouble.get(n.address), c = _go.changes.get(n.address);
-  if (n.level === 'resource') return `<button type="button" class="go-row" onclick="${UI.call('goNode', goId(n.address))}">
-    <span class="go-row-ico" aria-hidden="true">${GO_KINDS[n.kind]}</span><span class="go-row-main"><b>${UI.esc(n.title)}</b>
+  if (n.level === 'resource') return `<button type="button" class="go-row" onclick="${UI.call('goNode', goAddr(n.address))}">
+    <span class="go-row-ico" aria-hidden="true">${goWords().kinds[n.kind]}</span><span class="go-row-main"><b>${UI.esc(n.title)}</b>
     <span class="go-dim">${UI.esc(c?.conflicts[0]?.text || n.evidence.reason)}</span></span>${_goChip(n.evidence.state)}</button>`;
   const total = goTotal(n);
-  return `<button type="button" class="go-row" onclick="${UI.call('goFocus', goId(n.address))}">
+  return `<button type="button" class="go-row" onclick="${UI.call('goFocus', goAddr(n.address))}">
     <span class="go-row-main"><b>${UI.esc(n.title)}</b>${_goMix(n.counts, total)}
     <span class="go-dim">Подтверждено ${UI.num(n.counts.confirmed)} из ${UI.num(total)}</span></span>
     ${bad ? `<span class="go-tag is-bad">${UI.num(bad)}</span>` : ''}<span class="chev">›</span></button>`;
@@ -383,7 +387,7 @@ function _goRow(n) {
 
 function _goMix(counts, total) {
   let x = 0;
-  return `<svg class="go-mix" viewBox="0 0 100 4" preserveAspectRatio="none" aria-hidden="true">${Object.keys(GO_STATES).map(k => {
+  return `<svg class="go-mix" viewBox="0 0 100 4" preserveAspectRatio="none" aria-hidden="true">${Object.keys(goWords().states).map(k => {
     const w = 100 * (counts[k] || 0) / total, out = w ? `<rect class="go-fill-${k}" x="${x}" width="${w}" height="4"/>` : '';
     x += w;
     return out;
@@ -392,7 +396,7 @@ function _goMix(counts, total) {
 
 function _goRing(r, counts, total) {
   let at = 0;
-  return Object.keys(GO_STATES).map(k => {
+  return Object.keys(goWords().states).map(k => {
     const share = 100 * (counts[k] || 0) / total;
     const out = share ? `<circle class="go-ring go-ring-${k}" r="${r}" pathLength="100" stroke-dasharray="${share} ${100 - share}" stroke-dashoffset="${-at}"/>` : '';
     at += share;
@@ -406,7 +410,7 @@ function _goCut(text, n) { const s = [...String(text)]; return UI.esc(s.length >
 // Размер рисуется под настоящую ширину, поэтому подписи не мельчают на 320.
 function _goGraph(node, kids) {
   const w = Math.max(260, Math.min(560, document.getElementById('s-geoproject').clientWidth - 24)), h = kids.length < 3 ? 160 : w < 340 ? 300 : 330;
-  const cx = w / 2, cy = h / 2 - 6, rx = cx - 44, ry = cy - 34, top = Math.max(...kids.map(goTotal));
+  const cx = w / 2, cy = h / 2 - 6, rx = cx - 44, ry = cy - 34, top = Math.max(...kids.map(x => goTotal(x)));
   const at = kids.map((n, i) => {
     // Один и два узла ставим по бокам, остальные — по кругу.
     const a = kids.length < 3 ? Math.PI * (i + 1) : -Math.PI / 2 + 2 * Math.PI * i / kids.length + (kids.length % 2 ? 0 : Math.PI / kids.length);
@@ -424,15 +428,15 @@ function _goGraph(node, kids) {
   })).join('');
   const dots = at.map(({n, x, y, r}) => {
     const resource = n.level === 'resource', bad = _go.trouble.get(n.address), total = goTotal(n);
-    const say = `${n.title}: ` + (resource ? GO_STATES[n.evidence.state].title : `подтверждено ${n.counts.confirmed} из ${total}`) + (bad ? `, нужно решить ${bad}` : '');
-    const go = UI.call(resource ? 'goNode' : 'goFocus', goId(n.address));
+    const say = `${n.title}: ` + (resource ? goWords().states[n.evidence.state].title : `подтверждено ${n.counts.confirmed} из ${total}`) + (bad ? `, нужно решить ${bad}` : '');
+    const go = UI.call(resource ? 'goNode' : 'goFocus', goAddr(n.address));
     return `<g transform="translate(${x} ${y})"><g class="go-node" role="button" tabindex="0" aria-label="${UI.esc(say)}" onclick="${go}" onkeydown="if(event.key==='Enter')${go}">
       <circle class="go-hit" r="30"/><circle class="go-disc" r="${r}"/>${_goRing(r, goCounts(n), total)}
-      <text class="go-num" dy="5">${resource ? GO_KINDS[n.kind] : UI.num(total)}</text>
+      <text class="go-num" dy="5">${resource ? goWords().kinds[n.kind] : UI.num(total)}</text>
       ${bad ? `<circle class="go-badge" cx="${r - 2}" cy="${2 - r}" r="8"/><text class="go-badge-t" x="${r - 2}" y="${5.5 - r}">!</text>` : ''}
       <text class="go-label" y="${r + 15}">${_goCut(resource ? n.component_title : n.title, w < 340 ? 11 : 13)}</text></g></g>`;
   }).join('');
-  const total = goTotal(node), me = UI.call('goLayerSheet', goId(node.address));
+  const total = goTotal(node), me = UI.call('goLayerSheet', goAddr(node.address));
   return `<svg class="go-graph${_go.anim ? ' is-enter' : ''}" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="group" aria-label="Карта: ${UI.esc(node.title)}">
     <defs><marker id="goArrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="go-arrow" d="M0 0L8 4L0 8z"/></marker></defs>
     ${edges}${needs}${dots}
@@ -460,7 +464,7 @@ function goWhere(address) {
 async function goNode(ref) {
   const p = _go, address = _goRefs[ref], n = p.nodes.get(address), c = p.changes.get(address), e = n.evidence;
   const problems = (c?.conflicts || []).map(x => UI.alert({severity: 'high', title: x.text})).join('');
-  goSheet(n.title, `<div class="go-head">${GO_KINDS[n.kind]} ${GO_KIND_RU[n.kind]} · ${UI.esc(n.component_title)}${n.username ? ' · @' + UI.esc(n.username) : ''}</div>
+  goSheet(n.title, `<div class="go-head">${goWords().kinds[n.kind]} ${goWords().kindRu[n.kind]} · ${UI.esc(n.component_title)}${n.username ? ' · @' + UI.esc(n.username) : ''}</div>
     <div class="go-proof is-${e.state}">${_goChip(e.state)}<div>${UI.esc(e.reason)}</div>
       <div class="go-dim">Источник: ${UI.esc(e.source)}${e.at ? ` · ${ago(e.at)}` : ''}</div></div>
     ${problems}
@@ -476,7 +480,7 @@ async function goNode(ref) {
         `<button type="button" class="go-row" onclick="${UI.call('goSetting', ref, s.key)}"><span class="go-row-main"><span class="go-dim">${s.label}</span>
           <b>${UI.esc(goValue(s.key, s.value))}</b></span><span class="go-tag">${UI.esc(s.from === address ? 'задано здесь' : goWhere(s.from))}</span></button>`).join('')}
         ${goBtn('+ Другая настройка', 'btn btn-s', 'goLayerSheet', ref)}</details>
-      ${d.events.length ? `<details class="go-fold"><summary>Журнал ресурса</summary>${d.events.map(goEvent).join('')}</details>` : ''}
+      ${d.events.length ? `<details class="go-fold"><summary>Журнал ресурса</summary>${d.events.map(x => goEvent(x)).join('')}</details>` : ''}
       <div class="go-actions">
         ${d.bound ? goBtn('Снять привязку', 'btn btn-s', 'goUnbind', ref) : goBtn('Привязать готовый', 'btn btn-s', 'goBindSheet', ref)}
         ${goBtn('Исключить', 'btn btn-s', 'goSkip', ref)}</div>`);

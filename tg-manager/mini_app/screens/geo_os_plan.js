@@ -5,10 +5,14 @@
 // или изменившийся факт аннулирует подтверждение на сервере.
 'use strict';
 
-const GO_READY = {ready: 'Готово к созданию', blocked: 'Есть конфликт', waits: 'Ждёт другого ресурса', manual: 'Решить вручную'};
-const GO_STAGES = {intent: '📝', approval: '🤝', queued: '⏳', partial: '◐', error: '✕', unknown: '?', actual: '✓', void: '⊘'};
-const GO_STAGE_RU = {intent: 'намерение', approval: 'подтверждение', queued: 'в очереди', partial: 'частично', error: 'ошибка',
-                     unknown: 'неизвестно', actual: 'факт', void: 'аннулировано'};
+function goSteps() {
+  return {
+    ready: {ready: 'Готово к созданию', blocked: 'Есть конфликт', waits: 'Ждёт другого ресурса', manual: 'Решить вручную'},
+    stages: {intent: '📝', approval: '🤝', queued: '⏳', partial: '◐', error: '✕', unknown: '?', actual: '✓', void: '⊘'},
+    stageRu: {intent: 'намерение', approval: 'подтверждение', queued: 'в очереди', partial: 'частично', error: 'ошибка',
+            unknown: 'неизвестно', actual: 'факт', void: 'аннулировано'},
+  };
+}
 
 // ── План ────────────────────────────────────────────────────────────────────
 
@@ -43,9 +47,9 @@ function goPlan() {
     ${approval?.status === 'launched' ? _goLaunched(approval) : ''}${step}</div>
     ${['blocked', 'manual', 'ready', 'waits'].map(k => {
       const rows = plan.changes.filter(c => c.readiness === k), max = p.rows;
-      return rows.length ? `<details class="go-fold go-pad"${k === 'ready' || rows.length < 6 ? ' open' : ''}><summary>${GO_READY[k]}: ${UI.num(rows.length)}</summary>
-        <div class="go-list">${rows.slice(0, max).map(c => `<button type="button" class="go-row" onclick="${UI.call('goNode', goId(c.address))}">
-          <span class="go-row-ico" aria-hidden="true">${GO_KINDS[c.kind]}</span><span class="go-row-main"><b>${UI.esc(c.title)}</b>
+      return rows.length ? `<details class="go-fold go-pad"${k === 'ready' || rows.length < 6 ? ' open' : ''}><summary>${goSteps().ready[k]}: ${UI.num(rows.length)}</summary>
+        <div class="go-list">${rows.slice(0, max).map(c => `<button type="button" class="go-row" onclick="${UI.call('goNode', goAddr(c.address))}">
+          <span class="go-row-ico" aria-hidden="true">${goWords().kinds[c.kind]}</span><span class="go-row-main"><b>${UI.esc(c.title)}</b>
           <span class="go-dim">${UI.esc(c.conflicts[0]?.text || (k === 'ready' ? p.view.accounts[c.account]?.label || c.status : c.status))}</span></span>
           ${picked.has(c.address) ? '<span class="go-tag is-good">в партии</span>' : ''}<span class="chev">›</span></button>`).join('')}</div>
         ${UI.more({shown: Math.min(max, rows.length), total: rows.length, fn: 'goMoreRows'})}</details>` : '';
@@ -85,7 +89,7 @@ async function goReproduce(id) {
     const d = await api(`/api/miniapp/geo_os/${p.id}/approvals/${id}`);
     txt('goSheetBody', `${d.same ? UI.ok('План пересобран из сохранённых проекта и фактов и совпал полностью.')
       : UI.alert({severity: 'high', title: 'Пересобранный план не совпал', detail: 'Правила сборки с тех пор изменились. Запуск такого плана закрыт.'})}
-      <div class="go-list">${d.changes.map(c => `<div class="go-row"><span class="go-row-ico">${GO_KINDS[c.kind]}</span><span class="go-row-main"><b>${UI.esc(c.title)}</b>
+      <div class="go-list">${d.changes.map(c => `<div class="go-row"><span class="go-row-ico">${goWords().kinds[c.kind]}</span><span class="go-row-main"><b>${UI.esc(c.title)}</b>
         <span class="go-dim">${c.payload.planned_username ? '@' + UI.esc(c.payload.planned_username) + ' · ' : ''}${UI.esc(p.view.accounts[c.account]?.label || '')}</span></span></div>`).join('')}</div>`);
   } catch (e) { txt('goSheetBody', errHtml(errRu(e, 'План не проверен'), retryCall('goReproduce', id))); }
 }
@@ -115,7 +119,7 @@ async function goAdvice() {
         ${f.fixes.map((x, n) => `<button type="button" class="go-fix" onclick="${UI.call('goFix', i, n)}"><span class="go-row-main"><b>${UI.esc(x.title)}</b>
           <span class="go-dim">конфликтов ${UI.num(x.before)} → ${UI.num(x.after)}, готово ${UI.num(x.ready_before)} → ${UI.num(x.ready_after)}${x.weakens ? ' · ослабляет ваше правило' : ''}</span></span><span class="chev">›</span></button>`).join('')
           || '<span class="go-dim">Готового решения нет: измените настройку сами.</span>'}
-        ${f.addresses.length ? goBtn('Открыть место', 'btn btn-s', 'goNode', goId(f.addresses[0])) : ''}</div>`).join('') || UI.ok('Противоречий в проекте нет.')}
+        ${f.addresses.length ? goBtn('Открыть место', 'btn btn-s', 'goNode', goAddr(f.addresses[0])) : ''}</div>`).join('') || UI.ok('Противоречий в проекте нет.')}
       ${a.findings.length ? `<p class="go-dim">Каждый вариант пересчитан на вашем проекте: показаны только те, что убирают конфликты и не создают новых. Проверено: ${a.checked}.</p>` : ''}
       ${a.gaps.length ? `<div class="sec">Чего не хватает в данных</div>${a.gaps.map(g => `<div class="go-line">${UI.esc(g)}</div>`).join('')}` : ''}
       ${worst ? `<div class="sec">Если что-то откажет</div>${a.blast.domains.slice(0, 5).map(x => `<div class="go-line"><b>${UI.esc(x.label)}</b>
@@ -157,7 +161,7 @@ async function goAskSend() {
     if (_go !== p || !document.getElementById('goAnswer')) return;
     txt('goAnswer', !d.ok ? UI.alert({title: 'Модель сейчас не отвечает', detail: 'Проверки выше считаются без неё и остаются в силе.'})
       : `<div class="go-proof"><div class="go-answer">${UI.esc(d.answer)}</div>
-        ${d.refs.filter(a => p.nodes.has(a)).map(a => goBtn(UI.esc(p.nodes.get(a).title), 'chip', 'goNode', goId(a))).join('')}
+        ${d.refs.filter(a => p.nodes.has(a)).map(a => goBtn(UI.esc(p.nodes.get(a).title), 'chip', 'goNode', goAddr(a))).join('')}
         <div class="go-dim">Ответ модели по сохранённой версии. Решение остаётся за вами.${d.dropped_refs ? ` Убрано ссылок на несуществующее: ${d.dropped_refs}.` : ''}</div></div>`);
   } catch (e) { if (_go === p) txt('goAnswer', errHtml(errRu(e, 'Ответа нет'), retryCall('goAskSend'))); }
 }
@@ -195,14 +199,14 @@ async function goJournalLoad() {
     const d = await api(`/api/miniapp/geo_os/${p.id}/journal?limit=30${last ? '&before=' + last.id : ''}`);
     if (_go !== p || p.tab !== 'history') return;
     p.events.push(...d.events);
-    txt('goJournal', p.events.map(goEvent).join('') + UI.more({shown: p.events.length, total: null, maybeMore: d.has_more, fn: 'goJournalLoad'}));
+    txt('goJournal', p.events.map(x => goEvent(x)).join('') + UI.more({shown: p.events.length, total: null, maybeMore: d.has_more, fn: 'goJournalLoad'}));
   } catch (e) { if (_go === p) txt('goJournal', errHtml(errRu(e, 'Журнал не загрузился'), retryCall('goJournalLoad'))); }
 }
 
 function goEvent(e) {
-  const link = e.address && _go.nodes.has(e.address) && !goSheetOpen() ? goBtn('Открыть', 'go-crumb', 'goNode', goId(e.address)) : '';
-  return `<div class="go-event is-${e.stage}"><i aria-hidden="true">${GO_STAGES[e.stage]}</i><div><div>${UI.esc(e.text)}</div>
-    <div class="go-dim">${GO_STAGE_RU[e.stage]} · ${UI.esc(e.source)} · ${ago(e.at)} ${link}</div></div></div>`;
+  const link = e.address && _go.nodes.has(e.address) && !goSheetOpen() ? goBtn('Открыть', 'go-crumb', 'goNode', goAddr(e.address)) : '';
+  return `<div class="go-event is-${e.stage}"><i aria-hidden="true">${goSteps().stages[e.stage]}</i><div><div>${UI.esc(e.text)}</div>
+    <div class="go-dim">${goSteps().stageRu[e.stage]} · ${UI.esc(e.source)} · ${ago(e.at)} ${link}</div></div></div>`;
 }
 
 async function goVersion(number) {

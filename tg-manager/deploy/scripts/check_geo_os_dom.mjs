@@ -64,7 +64,7 @@ try {
   await page.evaluate(() => closeModal('goMbg'));
 
   // Правка живёт в черновике и переживает закрытие экрана.
-  await page.evaluate(ref => goSetting(goRef(ref), 'name'), 'res:ru:moscow/news');
+  await page.evaluate(ref => goSetting(goAddr(ref), 'name'), 'res:ru:moscow/news');
   await page.fill('#goValue', 'Столица');
   await tap('Применить');
   await ready();
