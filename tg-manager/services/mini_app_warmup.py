@@ -789,22 +789,8 @@ def setup_routes(app: web.Application, pool) -> None:
             except Exception:
                 return None
 
-        # Подсказка на случай пустого журнала: сразу после обновления записей
-        # ещё нет, а вопрос «почему флот молчит» уже есть. Самая частая причина
-        # отвечается без единого хода — писать нечем, ключа ИИ нет.
-        hint = ""
-        if not any(r["status"] == "ok" for r in rows):
-            try:
-                from services import ai_claude
-                from services.ai_providers import configured_providers
-
-                if not (ai_claude.enabled() or configured_providers()):
-                    from services.ai_providers import ai_missing_hint
-                    from services.mini_app_api import _is_admin
-                    hint = ai_missing_hint("флот вступает в чат, но писать ему нечем",
-                                           admin=_is_admin(uid))
-            except Exception:
-                log.debug("chatwarmup_detail: статус ИИ недоступен", exc_info=True)
+        # Старые успешные ходы не доказывают, что сейчас локальная модель доступна.
+        hint = chat_warmup.privacy_reason()
 
         # Живая проверка тех же гейтов, что отказывают ходу: ответ нужен в ту
         # секунду, когда владелец открыл экран, а не после следующего хода.

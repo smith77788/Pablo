@@ -34,8 +34,8 @@ log = logging.getLogger(__name__)
 
 AUTONOMY = {"manual": "Только по кнопке", "review": "По расписанию, применяю я",
             "auto": "По расписанию, безопасное — само"}
-# Куратор знаний решает сам, если владелец не выбрал иное (community_curator).
-DEFAULT_AUTONOMY = {"knowledge_curator": "auto"}
+# Согласие на сбор/разбор архива не разрешает передачу всей базы внешней модели.
+DEFAULT_AUTONOMY = {"knowledge_curator": "review"}
 
 AGENTS: dict[str, dict[str, Any]] = {
     "architect": {
@@ -64,7 +64,7 @@ AGENTS: dict[str, dict[str, Any]] = {
         "every_hours": 24},
     "knowledge_curator": {
         "title": "Куратор знаний", "emoji": "🧠",
-        "role": "Извлекает знания из разрешённых обсуждений и сам решает, что войдёт в базу, что устарело и какому материалу верить.",
+        "role": "Готовит локальные предложения; тексты ждут локальной модели, материалы утверждает владелец.",
         "tools": ["коллективный разум", "база знаний"],
         "quality": "Знание без ссылки на исходное сообщение не принимается.",
         "every_hours": 12},
@@ -126,9 +126,11 @@ async def agents_state(pool: asyncpg.Pool, community_id: int) -> list[dict[str, 
             except ValueError:
                 settings = {}
         last = r.get("last_run_at")
+        autonomy = r.get("autonomy") or DEFAULT_AUTONOMY.get(key, "review")
+        if key == "knowledge_curator" and autonomy == "auto":
+            autonomy = "review"  # legacy auto was never consent to external processing
         out.append({"key": key, **{k: a[k] for k in ("title", "emoji", "role", "tools", "quality")},
-                    "enabled": r.get("enabled", True), "autonomy": r.get("autonomy") or DEFAULT_AUTONOMY.get(key, "review"),
-                    "autonomy_label": AUTONOMY.get(r.get("autonomy") or DEFAULT_AUTONOMY.get(key, "review")),
+                    "enabled": r.get("enabled", True), "autonomy": autonomy, "autonomy_label": AUTONOMY.get(autonomy),
                     "every_hours": r.get("every_hours", a["every_hours"]), "settings": settings,
                     "last_run_at": last.isoformat() if isinstance(last, datetime) else None,
                     "last_result": r.get("last_result", ""),
@@ -141,6 +143,8 @@ async def configure(pool: asyncpg.Pool, community_id: int, key: str, data: dict[
     if key not in AGENTS:
         raise ValueError("Неизвестный агент")
     autonomy = data.get("autonomy") if data.get("autonomy") in AUTONOMY else None
+    if key == "knowledge_curator" and autonomy == "auto":
+        raise ValueError("Авторешения куратора недоступны без локальной модели и разрешённого источника. Выберите проверку владельцем.")
     try:
         every = max(1, min(int(data.get("every_hours") or AGENTS[key]["every_hours"]), 720))
     except (TypeError, ValueError):
@@ -301,22 +305,30 @@ async def _knowledge_curator(pool, com) -> int:
     from services import community_ai as cai
     from services import community_brain as brain
     n = 0
-    for c in await brain.extract(pool, com):
-        src = c.get("sources") or []
-        if await propose(pool, com["id"], "knowledge_curator", "kb_candidate", c["title"], body=c["body"],
-                         payload=c, dedup_key="kb:" + ",".join(str(s["message_id"]) for s in src)[:200]):
-            n += 1
-    # Архив чужого чата (импорт): тот же путь «кандидат → решение владельца».
+    # Raw discussion/archive bodies stay in their existing storage; there is
+    # no verified local model yet, and an external fallback is prohibited.
+    from services import ai_gateway
     from services import community_brain_import as bi
-    n += len(await bi.extract_imported(pool, com))
+    if ai_gateway.local_model_available():
+        # Both extractors independently use the local-only gateway boundary.
+        for c in await brain.extract(pool, com):
+            src = c.get("sources") or []
+            if await propose(pool, com["id"], "knowledge_curator", "kb_candidate", c["title"], body=c["body"],
+                             payload=c, dedup_key="kb:" + ",".join(str(v["message_id"]) for v in src)[:200]):
+                n += 1
+        n += len(await bi.extract_imported(pool, com))
     for a in await cai.stale_kb(pool, com["id"]):
         if await propose(pool, com["id"], "knowledge_curator", "kb_review", f"Обновить «{a['title']}»",
                          body="Материал не пересматривался больше 90 дней. При применении готовится черновик обновления.",
                          payload={"kb_article_id": a["id"]}, dedup_key=f"stale:{a['id']}:{_week()}"):
             n += 1
-    for c in await brain.check_conflicts(pool, com, limit=3):
-        if await propose(pool, com["id"], "knowledge_curator", "kb_conflict", f"«{c['a']}» ↔ «{c['b']}»",
-                         body=c["note"], payload=c, dedup_key=f"conflict:{c['a_id']}:{c['b_id']}"):
+    # Local lexical overlap is a hint for human review, not a model verdict.
+    for pair in await brain.conflict_pairs(pool, com["id"], limit=3):
+        a, b = pair["a"], pair["b"]
+        payload = {"a_id": a["id"], "b_id": b["id"]}
+        if await propose(pool, com["id"], "knowledge_curator", "kb_conflict", f"«{a['title']}» ↔ «{b['title']}»",
+                         body="Возможное пересечение тем; проверьте материалы вручную.",
+                         payload=payload, dedup_key=f"conflict:{a['id']}:{b['id']}"):
             n += 1
     return n
 
@@ -450,6 +462,8 @@ async def run_agent(pool: asyncpg.Pool, com: dict[str, Any], key: str) -> dict[s
     try:
         n = await RUNNERS[key](pool, com)
         result = f"новых предложений: {n}"
+        if key == "knowledge_curator":
+            result += "; тексты ожидают локальной модели, внешняя передача запрещена"
     except Exception as exc:  # noqa: BLE001 — агент не должен ронять соседей
         log.exception("community agent %s com=%s", key, com["id"])
         n, result = 0, "ошибка: " + str(exc)[:160]
@@ -460,13 +474,7 @@ async def run_agent(pool: asyncpg.Pool, com: dict[str, Any], key: str) -> dict[s
         com["id"], key, result, DEFAULT_AUTONOMY.get(key, "review"))
     auto = 0
     st = await pool.fetchrow("SELECT autonomy FROM cb_agents WHERE community_id=$1 AND agent_key=$2", com["id"], key)
-    if st and st["autonomy"] == "auto" and key == "knowledge_curator":
-        from services import community_curator
-        try:
-            auto = await community_curator.decide(pool, com)
-        except Exception:  # noqa: BLE001 — нерешённое останется предложенным до следующего прогона
-            log.exception("community curator decide com=%s", com["id"])
-    elif st and st["autonomy"] == "auto":
+    if key != "knowledge_curator" and st and st["autonomy"] == "auto":
         for r in await pool.fetch(
                 "SELECT id, kind FROM cb_agent_actions WHERE community_id=$1 AND agent_key=$2 AND status='proposed'",
                 com["id"], key):
@@ -584,17 +592,15 @@ async def reject_action(pool: asyncpg.Pool, community_id: int, action_id: int, *
 # Пока есть неразобранное знание, куратор работает на каждом тике (цикл идёт
 # раз в ~10 минут), а не раз в every_hours: большой архив должен вычёрпываться
 # непрерывно, а не по одной пачке в полсуток.
-_DRAIN_MINUTES = 2
 
 
 async def tick(pool: asyncpg.Pool) -> dict[str, int]:
     """Запустить агентов, у кого подошёл срок. Агенты с автономностью
     «только по кнопке» по расписанию не ходят. По одному, последовательно.
 
-    Куратор знаний — особый: пока в архиве импорта или в живом разуме есть
-    неразобранные сообщения, он «в режиме вычёрпывания» и запускается каждый
-    тик, а не раз в every_hours. Разобрав всё, возвращается к штатному сроку
-    (пересмотр устаревшего и поиск противоречий — обычное самоулучшение базы)."""
+    Куратор обнаруживает ожидающие источники и создаёт локальные предложения.
+    Без проверенной локальной модели тексты не передаются и не отмечаются
+    обработанными; неразобранный архив не создаёт частых повторов."""
     from services import community_builder as cb
     from services import community_brain as brain
     await brain.purge(pool)
@@ -613,10 +619,7 @@ async def tick(pool: asyncpg.Pool) -> dict[str, int]:
             """SELECT EXISTS(SELECT 1 FROM cb_brain_sources s JOIN cb_brain_imported i ON i.source_id=s.id
                               WHERE s.community_id=$1 AND i.processed_at IS NULL)
                    OR EXISTS(SELECT 1 FROM cb_brain_messages WHERE community_id=$1 AND processed_at IS NULL)
-                   OR (EXISTS(SELECT 1 FROM cb_agent_actions WHERE community_id=$1 AND status='proposed'
-                               AND agent_key='knowledge_curator' AND kind='kb_candidate')
-                       AND NOT EXISTS(SELECT 1 FROM cb_agents WHERE community_id=$1
-                               AND agent_key='knowledge_curator' AND autonomy<>'auto'))""",
+""",
             c["id"])
         states = {r["agent_key"]: r for r in await pool.fetch("SELECT * FROM cb_agents WHERE community_id=$1", c["id"])}
         for key, a in AGENTS.items():
@@ -636,16 +639,15 @@ async def tick(pool: asyncpg.Pool) -> dict[str, int]:
                         continue   # пусто и владелец не включал — не жжём токены вхолостую
                     await pool.execute(
                         """INSERT INTO cb_agents(community_id, agent_key, enabled, autonomy, every_hours)
-                           VALUES($1,'knowledge_curator',TRUE,'auto',$2)
+                           VALUES($1,'knowledge_curator',TRUE,'review',$2)
                            ON CONFLICT (community_id, agent_key) DO NOTHING""",
                         c["id"], a["every_hours"])
                     s = await pool.fetchrow(
                         "SELECT * FROM cb_agents WHERE community_id=$1 AND agent_key=$2", c["id"], key)
                     if not s:
                         continue
-                # В режиме вычёрпывания срок короткий (каждый тик), иначе —
-                # штатный every_hours для пересмотра устаревшего и противоречий.
-                claim_minutes = _DRAIN_MINUTES if draining else s["every_hours"] * 60
+                # Без локального процессора придерживаемся обычного расписания.
+                claim_minutes = s["every_hours"] * 60  # no hot retries without a local processor
                 if s["last_run_at"] is not None and \
                         s["last_run_at"] >= datetime.now(timezone.utc) - timedelta(minutes=claim_minutes):
                     continue

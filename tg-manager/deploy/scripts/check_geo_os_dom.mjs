@@ -8,7 +8,7 @@ import { serveSyntheticMiniApp } from './_synthetic_miniapp.mjs';
 const data = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 const browser = await (await chromiumOf()).launch(LAUNCH);
 try {
-  const page = await browser.newPage({viewport: {width: 320, height: 640}, hasTouch: true});
+  const page = await browser.newPage({viewport: {width: Number(process.argv[3] || 320), height: 640}, hasTouch: true});
   const errors = [], calls = [];
   page.setDefaultTimeout(8000);
   page.on('pageerror', e => errors.push(e.message));
@@ -23,6 +23,12 @@ try {
     if (step === '7/resource') return data.resource;
     if (step === '7/advice') return data.advice;
     if (step === '7/simulate') return data.simulate;
+    if (step === '7/ask') {
+      const n = calls.filter(c => c.step === '7/ask').length;
+      return n === 1 ? {ok: false, privacy_blocked: true, answer: '', refs: [], dropped_refs: 0}
+        : n === 2 ? {ok: true, privacy_blocked: true, answer: 'НЕ ПОКАЗЫВАТЬ', refs: []}
+        : {ok: false, answer: '', refs: [], dropped_refs: 0};
+    }
     if (step === '7/approve') return {approval: approval = {id: 5, version_no: 1, status: 'approved', addresses: body.addresses, approved_at: new Date().toISOString(), plans: []}};
     if (step === '7/launch') return {operations: []};
     return {};
@@ -106,6 +112,17 @@ try {
   await page.waitForSelector('#goScenarios .go-fold');
   assert.equal(await page.locator('#goScenarios .go-fold').count(), 6);
   await fits('проверка');
+  await page.fill('#goAsk', 'Синтетический вопрос');
+  await tap('Спросить');
+  await page.waitForFunction(() => /Локальная модель недоступна/.test(document.querySelector('#goAnswer')?.textContent || ''));
+  assert.match(await page.locator('#goAnswer').innerText(), /внешн/i);
+  await fits('приватный отказ');
+  await tap('Спросить');
+  await page.waitForFunction(() => /Локальная модель недоступна/.test(document.querySelector('#goAnswer')?.textContent || ''));
+  assert.doesNotMatch(await page.locator('#goAnswer').innerText(), /НЕ ПОКАЗЫВАТЬ/);
+  await tap('Спросить');
+  await page.waitForFunction(() => /Модель сейчас не отвечает/.test(document.querySelector('#goAnswer')?.textContent || ''));
+  assert.doesNotMatch(await page.locator('#goAnswer').innerText(), /внешн/i);
   await tap('Сборка');
   await tap('Компоненты');
   assert.equal(await page.locator('.go-part').count(), 2);

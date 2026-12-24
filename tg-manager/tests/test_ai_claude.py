@@ -72,25 +72,14 @@ def test_extract_text_skips_thinking():
     assert ai_claude._extract_text(_Msg([])) == ""
 
 
-# ── complete() шлёт ровно спецификацию и склеивает текст ─────────────────────
-async def test_complete_sends_exact_spec(monkeypatch):
+# ── Arbitrary input is not authorized even with configured credentials ──
+async def test_complete_refuses_before_sdk(monkeypatch):
     sink = {}
     monkeypatch.setattr(ai_claude, "_key", lambda name: "sk-ant-test")
-    monkeypatch.setattr(ai_claude, "MODEL", "claude-opus-4-8")
-    monkeypatch.setattr(ai_claude, "EFFORT", "xhigh")
     monkeypatch.setattr(anthropic, "AsyncAnthropic", _fake_client_factory(sink))
-
-    text = await ai_claude.complete("СИСТЕМА", "ЮЗЕР")
-
-    assert text == "Привет мир"  # thinking-блок пропущен, текст склеен
-    kw = sink["stream_kwargs"]
-    assert kw["model"] == "claude-opus-4-8"
-    assert kw["max_tokens"] == 64000
-    assert kw["thinking"] == {"type": "adaptive"}
-    assert kw["output_config"] == {"effort": "xhigh"}
-    assert kw["system"] == "СИСТЕМА"
-    assert kw["messages"] == [{"role": "user", "content": "ЮЗЕР"}]
-    assert sink["init_kwargs"]["api_key"] == "sk-ant-test"
+    with pytest.raises(ai_claude.PrivateInferenceUnavailable):
+        await ai_claude.complete("СИСТЕМА", "ЮЗЕР")
+    assert sink == {}
 
 
 async def test_complete_raises_without_key(monkeypatch):
@@ -106,46 +95,11 @@ def test_max_tokens_env_override(monkeypatch):
     assert ai_claude._max_tokens() == 64000  # битое значение → дефолт
 
 
-# ── spintax_ai предпочитает Claude, но делает failover ───────────────────────
-async def test_spintax_prefers_claude(monkeypatch):
-    import services.spintax_ai as spin
-
-    async def fake_claude(system, user):
-        return "ОТ CLAUDE"
-
-    monkeypatch.setattr(ai_claude, "enabled", lambda: True)
-    monkeypatch.setattr(ai_claude, "complete", fake_claude)
-    # если Claude ответил — openai-провайдеры не трогаем
-    monkeypatch.setattr(spin, "configured_providers", lambda: (_ for _ in ()).throw(
-        AssertionError("не должно вызываться, Claude ответил")))
-
-    assert await spin.complete("s", "u") == "ОТ CLAUDE"
+# Проверка запрета отправки произвольного текста: test_private_spintax_egress.py
 
 
-async def test_spintax_failover_when_claude_empty(monkeypatch):
-    import services.spintax_ai as spin
-    from services.spintax_service import SpintaxServiceError
-
-    async def empty_claude(system, user):
-        return "   "  # пусто → failover
-
-    monkeypatch.setattr(ai_claude, "enabled", lambda: True)
-    monkeypatch.setattr(ai_claude, "complete", empty_claude)
-    monkeypatch.setattr(spin, "configured_providers", lambda: [])  # нет openai-провайдеров
-
-    with pytest.raises(SpintaxServiceError):
-        await spin.complete("s", "u")
 
 
-async def test_spintax_no_ai_configured(monkeypatch):
-    import services.spintax_ai as spin
-    from services.spintax_service import SpintaxServiceError
-
-    monkeypatch.setattr(ai_claude, "enabled", lambda: False)
-    monkeypatch.setattr(spin, "configured_providers", lambda: [])
-
-    with pytest.raises(SpintaxServiceError, match="ANTHROPIC_API_KEY"):
-        await spin.complete("s", "u")
 
 
 # ── Подключение без API-ключа: auth_token и ambient ──────────────────────────

@@ -44,7 +44,9 @@ def setup_routes(app: web.Application, pool) -> None:
 
     async def _state_resp(uid, **extra):
         try:
-            return _json_resp({**await ai_keys.state(pool), **extra})
+            from services.ai_gateway import PRIVACY_MESSAGE
+            return _json_resp({**await ai_keys.state(pool), **extra,
+                               "inference_available": False, "hint": PRIVACY_MESSAGE})
         except Exception:
             log.exception("ai_admin state uid=%s", uid)
             return _err(_INTERNAL_ERROR, 500)

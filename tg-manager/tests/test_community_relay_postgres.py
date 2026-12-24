@@ -246,8 +246,9 @@ def _curate(pool, com, monkeypatch, answer):  # noqa: F811
     return _run(cag.run_agent(pool, com, "knowledge_curator")), calls
 
 
-def test_curator_decides_without_the_owner(pool, community, monkeypatch):  # noqa: F811
+def test_curator_keeps_unreviewed_candidates_local(pool, community, monkeypatch):  # noqa: F811
     from services import community_society as soc
+    from services import community_agents as cag
     cid = community["id"]
     mine = _run(soc.kb_save(pool, cid, {"title": "Прогрев", "body": "Текст владельца"}))
     good, ad, dup = (_candidate(pool, cid, t, n) for n, t in
@@ -262,11 +263,10 @@ def test_curator_decides_without_the_owner(pool, community, monkeypatch):  # noq
     r, calls = _curate(pool, community, monkeypatch, json.dumps(
         [{"n": 1, "verdict": "accept"}, {"n": 2, "verdict": "reject", "reason": "реклама"},
          {"n": 9, "verdict": "accept"}]))
-    assert r["auto_applied"] == 2
-    assert calls[0].count(">>>") == 1, "данные не закрывают свой блок"
-    assert state(good)["status"] == "applied" and state(good)["decided_by"] == "куратор знаний"
-    assert state(ad)["status"] == "rejected" and "реклама" in state(ad)["result"]
-    assert state(dup)["status"] == "rejected"
+    assert r["auto_applied"] == 0 and not calls
+    assert state(good)["status"] == state(ad)["status"] == state(dup)["status"] == "proposed"
+    assert _run(cag.apply_action(pool, community, good, knowledge_only=True))["status"] == "applied"
+    assert state(ad)["status"] == state(dup)["status"] == "proposed"
     assert _run(pool.fetchval("SELECT body FROM cb_kb_articles WHERE id=$1", mine["id"])) == "Текст владельца"
 
 
@@ -279,7 +279,7 @@ def test_curator_respects_owner_choice_to_review(pool, community, monkeypatch): 
     assert _run(pool.fetchval("SELECT status FROM cb_agent_actions WHERE id=$1", a)) == "proposed"
 
 
-def test_curator_settles_stale_and_conflicting_articles(pool, community, monkeypatch):  # noqa: F811
+def test_curator_preserves_articles_pending_local_review(pool, community, monkeypatch):  # noqa: F811
     from services import community_agents as cag
     from services import community_society as soc
     cid = community["id"]
@@ -289,10 +289,10 @@ def test_curator_settles_stale_and_conflicting_articles(pool, community, monkeyp
     _run(cag.propose(pool, cid, "knowledge_curator", "kb_conflict", "спор", payload={"a_id": owner, "b_id": chat_a}))
     _run(cag.propose(pool, cid, "knowledge_curator", "kb_review", "старое", payload={"kb_article_id": old}))
     r, calls = _curate(pool, community, monkeypatch, '{"verdict": "outdated", "reason": "цена могла измениться"}')
-    assert r["auto_applied"] == 2 and len(calls) == 1, "материал владельца важнее без вопроса к модели"
+    assert r["auto_applied"] == 0 and not calls
     st = {x["id"]: x["status"] for x in _run(pool.fetch(
         "SELECT id, status FROM cb_kb_articles WHERE community_id=$1", cid))}
-    assert (st[owner], st[chat_a], st[old]) == ("active", "outdated", "outdated")
+    assert (st[owner], st[chat_a], st[old]) == ("active", "active", "active")
 
 
 def test_migration_switches_only_the_default(pool, community):  # noqa: F811
