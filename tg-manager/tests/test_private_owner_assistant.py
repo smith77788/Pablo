@@ -45,7 +45,8 @@ class FakeMessage:
     def __init__(self):
         self.from_user = NS(id=12)
         self.chat = NS(id=4)
-        async def typing(*a, **k): pass
+        self.chat_actions = []
+        async def typing(*a, **k): self.chat_actions.append((a, k))
         self.bot = NS(send_chat_action=typing)
         self.sent = []
     async def answer(self, text, **kw):
@@ -68,6 +69,7 @@ def test_refusal_does_not_pollute_history_or_memory(monkeypatch):
     assert state.data['messages'] == [{'role':'user','content':'previous'}] and not state.writes
     assert 'Локальная модель недоступна' in msg.sent[-1]
     assert PRIVATE not in msg.sent[-1]
+    assert msg.chat_actions == [((4, 'typing'), {})]
 
 
 def test_private_document_does_not_download_or_enter_prompt(monkeypatch):
@@ -84,7 +86,8 @@ def test_private_document_does_not_download_or_enter_prompt(monkeypatch):
 
 def test_retry_refuses_without_replaying_old_answer_or_mutating_state(monkeypatch):
     calls = []
-    async def acknowledge(*a, **k): pass
+    acknowledged = []
+    async def acknowledge(*a, **k): acknowledged.append((a, k))
     async def blocked(*a, **k): return {'__privacy_blocked__':True}
     async def display(_thinking, msg, text, **kw):
         calls.append(text)
@@ -95,4 +98,5 @@ def test_retry_refuses_without_replaying_old_answer_or_mutating_state(monkeypatc
     callback = NS(message=msg, from_user=NS(id=12))
     asyncio.run(aa.cb_ai_retry(callback,state,None,None))
     assert not state.writes and state.data['messages'] == [{'role':'user','content':'previous'}]
+    assert acknowledged == [((callback,), {})]
     assert calls and 'Локальная модель недоступна' in calls[-1] and '__privacy_blocked__' not in calls[-1]
