@@ -107,7 +107,10 @@ try {
     assert.match(await sh.textContent(), /не успеет нажать/);
     await fits('последствия'); await shot('4-posledstviya');
     await act(sh, 'commit').click(); await saved();
-    await tab('check'); await shot('5-proverka');
+    await tab('check');
+    // Окно закрывается раньше, чем приходит сохранённая версия: до неё на вкладке прежний расчёт.
+    await page.waitForFunction(() => /^0 из/.test(document.querySelector('#spcPane').textContent.trim()));
+    await shot('5-proverka');
     assert.match(await scr.locator('#spcPane').textContent(), /0 из \d+ целей/);
     await act(scr, 'fix', 'Дать 3 минуты').click();
     await page.waitForFunction(() => !/^0 из/.test(document.querySelector('#spcPane').textContent.trim()));
