@@ -10,7 +10,8 @@
   • список бесплатных моделей берётся из каталога OpenRouter, сильные первыми,
     «думающие» последними, картинки и платные — мимо;
   • модели из OPENROUTER_MODELS идут перед каталогом, без каталога — запасная;
-  • модели на паузе и снятые не занимают попытку, 404 запоминается;
+  • непрозрачный диалог отклоняется до обнаружения/вызова внешних моделей;
+    пауза, снятие и ошибки моделей не меняют эту границу;
   • проверка ИИ не ломает адрес Gemini двойной косой чертой.
 """
 from __future__ import annotations
@@ -150,33 +151,50 @@ def _fake_openai(monkeypatch, answers):
     return calls
 
 
-def test_paused_and_retired_models_do_not_use_up_the_tries(gate, monkeypatch):
+def _assert_private_chat_refused(gate, monkeypatch, models, answers):
+    discovered = []
+
+    def configured():
+        discovered.append("configured")
+        return [_prov("openrouter", models)]
+
+    async def refresh(**kwargs):
+        discovered.append("refresh")
+        return []
+
+    monkeypatch.setattr(ai_providers, "configured_providers", configured)
+    monkeypatch.setattr(ai_providers, "refresh_openrouter_models", refresh)
+    calls = _fake_openai(monkeypatch, answers)
+    before = {**gate, "paused": set(gate["paused"]), "retired": set(gate["retired"]),
+              "noted": list(gate["noted"])}
+    for task in ai_gateway.TASKS:
+        for local_only in (True, False):
+            reply = _run(ai_gateway.chat([{"role": "user", "content": "synthetic dialogue"}],
+                                        task=task, local_only=local_only))
+            assert reply.privacy_blocked and not reply.ok and reply.text is None
+            assert reply.errors == [ai_gateway.PRIVACY_MESSAGE]
+    assert discovered == []
+    assert calls == []
+    assert gate == before
+
+
+def test_paused_and_retired_models_cannot_open_private_chat(gate, monkeypatch):
     models = [f"m{i}:free" for i in range(8)]
     gate["paused"].update(models[:3])
     gate["retired"].add(models[3])
-    monkeypatch.setattr(ai_providers, "configured_providers", lambda: [_prov("openrouter", models)])
-    calls = _fake_openai(monkeypatch, {"m6:free": "Ответ"})
-    r = _run(ai_gateway.chat([{"role": "user", "content": "u"}], task=ai_gateway.TASK_ASSISTANT))
-    assert r.text == "Ответ" and calls == ["m4:free", "m5:free", "m6:free"]
-    assert sum("на паузе" in e for e in r.errors) == 1, "пауза каждой модели — одна строка"
+    _assert_private_chat_refused(gate, monkeypatch, models, {"m6:free": "Ответ"})
 
 
-def test_a_removed_model_is_remembered_and_does_not_count(gate, monkeypatch):
+def test_removed_models_cannot_open_private_chat_or_mutate_retirement(gate, monkeypatch):
     models = [f"m{i}:free" for i in range(6)]
-    monkeypatch.setattr(ai_providers, "configured_providers", lambda: [_prov("openrouter", models)])
     gone = RuntimeError("404 No endpoints found")
-    calls = _fake_openai(monkeypatch, {"m0:free": gone, "m1:free": gone, "m5:free": "Ок"})
-    r = _run(ai_gateway.chat([{"role": "user", "content": "u"}], task=ai_gateway.TASK_ASSISTANT))
-    assert gate["noted"] == ["m0:free", "m1:free"]
-    assert r.text == "Ок" and calls == models
+    _assert_private_chat_refused(gate, monkeypatch, models,
+                                 {"m0:free": gone, "m1:free": gone, "m5:free": "Ок"})
 
 
-def test_ordinary_failures_still_stop_after_four_tries(gate, monkeypatch):
+def test_provider_failures_cannot_open_private_chat(gate, monkeypatch):
     models = [f"m{i}:free" for i in range(8)]
-    monkeypatch.setattr(ai_providers, "configured_providers", lambda: [_prov("openrouter", models)])
-    calls = _fake_openai(monkeypatch, {})
-    r = _run(ai_gateway.chat([{"role": "user", "content": "u"}], task=ai_gateway.TASK_ASSISTANT))
-    assert r.text is None and calls == models[:4]
+    _assert_private_chat_refused(gate, monkeypatch, models, {})
 
 
 def test_the_check_does_not_double_the_slash_in_the_address():

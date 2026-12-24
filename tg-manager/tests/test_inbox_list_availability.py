@@ -39,7 +39,7 @@ async def test_malformed_read_is_not_empty():
 
 
 @pytest.mark.asyncio
-async def test_signed_route_reports_unavailable_then_confirmed_empty(monkeypatch):
+async def test_signed_route_reports_unavailable_then_confirmed_empty(monkeypatch, caplog):
     from aiohttp import web
     from aiohttp.test_utils import TestClient, TestServer
     from services import mini_app_api, mini_app_crm
@@ -59,6 +59,8 @@ async def test_signed_route_reports_unavailable_then_confirmed_empty(monkeypatch
         body = await response.json()
         assert "threads" not in body and "total" not in body
         assert "synthetic unavailable" not in str(body)
+        assert "inbox_list: unavailable" in caplog.text
+        assert "synthetic unavailable source" not in caplog.text
         pool.fail = None
         response = await client.get(path, headers=headers)
         assert response.status == 200

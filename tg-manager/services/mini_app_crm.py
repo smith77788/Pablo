@@ -54,6 +54,7 @@ def setup_routes(app: web.Application, pool) -> None:
             label_threads(out.get("threads") or [])
             return _json_resp(out)
         except _ui.InboxUnavailable:
+            log.warning("inbox_list: unavailable")
             return _err("Входящие временно недоступны. Обновите список.", 503)
         except Exception:
             log.exception("inbox_list uid=%s", uid)
