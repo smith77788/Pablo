@@ -74,10 +74,12 @@ def test_queued_reminder_revalidates_at_delivery(pool, monkeypatch):
     async def enqueue(*a):
         queued.append({"id":1,"user_id":OWNER,"pref":a[2],"text":a[3],
                        "reply_markup":notify_outbox._markup_to_text(a[4]),"attempts":1,
-                       "age_s":40,"project_key":None,"project_title":None})
+                       "age_s":40,"project_key":None,"project_title":None,"topic":"sales"})
         return True
     async def claim(*a): return list(queued)
-    async def send(*a, **k): sent.append(a[2])
+    async def send(*a, **k):
+        assert k["topic"] == "sales"
+        sent.append(a[2])
     async def drop(*a): dropped.append(a[1]); return True
     monkeypatch.setattr(crm_settings,"get",settings)
     monkeypatch.setattr(crm_holdout,"split",split)

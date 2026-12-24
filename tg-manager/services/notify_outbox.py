@@ -111,8 +111,16 @@ def _row_project(row) -> dict | None:
     return {"key": key, "title": title} if key and title else None
 
 
+def _row_topic(row) -> str | None:
+    try:
+        return row.get("topic") or None
+    except Exception:
+        return None
+
+
 async def enqueue(pool, user_id: int, pref: str, text: str, reply_markup=None,
-                  *, error: str = "", delay_s: float = 0.0, project: dict | None = None) -> bool:
+                  *, error: str = "", delay_s: float = 0.0, project: dict | None = None,
+                  topic: str | None = None) -> bool:
     """Положить недоставленное уведомление в очередь. True — легло.
 
     Никогда не бросает: зовётся на пути обработки сбоя доставки. False значит,
@@ -134,10 +142,10 @@ async def enqueue(pool, user_id: int, pref: str, text: str, reply_markup=None,
             row_id = await conn.fetchval(
                 """INSERT INTO notification_outbox
                        (user_id, pref, text, reply_markup, last_error, next_attempt_at,
-                        due_at, project_key, project_title)
+                        due_at, project_key, project_title, topic)
                    SELECT $1, $2, $3, $4, $5, now() + make_interval(secs => $6),
                           CASE WHEN $8 THEN now() + make_interval(secs => $6) END,
-                          $9, $10
+                          $9, $10, $11
                     WHERE (SELECT COUNT(*) FROM notification_outbox
                             WHERE user_id = $1) < $7
                    RETURNING id""",
@@ -148,7 +156,7 @@ async def enqueue(pool, user_id: int, pref: str, text: str, reply_markup=None,
                 # постановки: иначе «через 3 дня» после одного сбоя удалялось.
                 bool(delay_s and float(delay_s) > 0),
                 # Ветка проекта (services/notify_topics): повтор придёт туда же.
-                *_project_cols(project))
+                *_project_cols(project), (str(topic)[:20] if topic else None))
     except Exception:
         log_exc_swallow(log, f"notify_outbox.enqueue user={user_id}")
         return False
@@ -171,13 +179,14 @@ async def _claim(pool) -> list:
                    LIMIT $1
                    FOR UPDATE SKIP LOCKED)
            RETURNING o.id, o.user_id, o.pref, o.text, o.reply_markup,
-                     o.attempts, o.project_key, o.project_title,
+                     o.attempts, o.project_key, o.project_title, o.topic,
                      EXTRACT(EPOCH FROM (now() - COALESCE(o.due_at, o.created_at))) AS age_s""",
         _BATCH, float(_CLAIM_S))
 
 
 async def _send(bot, user_id: int, text: str, markup, *, late: bool = True,
-                pool=None, pref: str = "", project: dict | None = None) -> None:
+                pool=None, pref: str = "", project: dict | None = None,
+                topic: str | None = None) -> None:
     """Отправить; ошибка разметки/длины — простым текстом, как notify_if_enabled.
 
     С `pool` — в тему уведомлений владельца (services/notify_topics), если он
@@ -186,7 +195,8 @@ async def _send(bot, user_id: int, text: str, markup, *, late: bool = True,
     from services import notify_topics
 
     body = (_DELAYED_NOTE + text) if late else text
-    target = (await notify_topics.target_for(pool, bot, user_id, pref, project=project)
+    target = (await notify_topics.target_for(pool, bot, user_id, pref, project=project,
+                                             topic=topic)
               if pool is not None else notify_topics.Target(chat_id=int(user_id)))
     try:
         await notify_topics.send(pool, bot, user_id, pref, body, parse_mode="HTML",
@@ -260,7 +270,7 @@ async def deliver_once(pool, bot) -> int:
                         text, markup = fresh
                 await _send(bot, uid, text, markup,
                             late=pref not in SCHEDULED_PREFS, pool=pool, pref=pref,
-                            project=_row_project(r))
+                            project=_row_project(r), topic=_row_topic(r))
         except Exception as exc:
             permanent = (db._notify_failure_is_permanent(exc)
                          or db._notify_failure_is_content_error(exc))
