@@ -285,3 +285,35 @@ def test_curator_action_and_material_commit_together(pool, community, monkeypatc
         assert await pool.fetchval("SELECT result FROM cb_agent_actions WHERE id=$1", aid) == applied["result"]
 
     _run(scenario())
+
+
+def test_candidate_replaces_provenance_with_reviewed_revision(pool, community):
+    from services import community_brain as brain, community_society as soc
+    cid = community["id"]
+    title = "Правила работы"
+    old = _run(soc.kb_save(pool, cid, {"title": title, "body": "Старая версия", "section_key": "old"}))
+    sources = [{"title": "Official documentation", "link": "https://core.telegram.org/bots/api-changelog#november-22-2026"}]
+    result = _run(brain.save_candidate(pool, cid, {"title": title, "body": "Подтверждённое изменение",
+                  "origin": "public_feed", "section_key": "new", "sources": sources, "contributors": []}))
+    assert result["id"] == old["id"]
+    assert result["source"] == "public_feed" and result["section_key"] == "new"
+    assert result["body"] == "Подтверждённое изменение"
+    actual = _run(pool.fetchrow("SELECT source, section_key, sources, contributors FROM cb_kb_articles WHERE id=$1", old["id"]))
+    assert actual["source"] == "public_feed" and actual["section_key"] == "new"
+    assert json.loads(actual["sources"]) == sources and actual["contributors"] == []
+    assert result["sources"] == soc._row(actual)["sources"]
+
+
+def test_direct_candidate_pool_call_rolls_back_provenance_failure(pool, community, monkeypatch):
+    from services import community_brain as brain, community_society as soc
+    cid = community["id"]
+    old = _run(soc.kb_save(pool, cid, {"title": "Правило", "body": "Старая версия"}))
+    save = soc.kb_save
+    async def fail(*args):
+        await save(*args)
+        raise RuntimeError("synthetic write fault")
+    monkeypatch.setattr(soc, "kb_save", fail)
+    with pytest.raises(RuntimeError, match="synthetic write fault"):
+        _run(brain.save_candidate(pool, cid, {"title": "Правило", "body": "Недописанное изменение",
+            "origin": "public_feed", "sources": [], "contributors": []}))
+    assert _run(pool.fetchval("SELECT body FROM cb_kb_articles WHERE id=$1", old["id"])) == "Старая версия"

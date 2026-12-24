@@ -314,6 +314,19 @@ def setup_routes(app: web.Application, pool) -> None:
         if bad:
             return bad
         data = await _body(request)
+        if data.get("mode") == "titles_ru":
+            if data.get("consent_ai") is not True:
+                return _err("Подтвердите передачу выбранных названий ИИ для перевода.", 400)
+            if set(data) != {"mode", "consent_ai", "items"}:
+                return _err("Для перевода нужны только выбранные названия.", 400)
+            try:
+                items = await ctr.translate_titles_ru(uid, data.get("items"))
+                return _json_resp({"ok": True, "items": items})
+            except ct.ConfigError as exc:
+                return _err(str(exc), 400)
+            except Exception:
+                log.warning("cb_translate titles preview failed")
+                return _err(_INTERNAL_ERROR, 500)
         lang = ci.norm_lang(data.get("lang"))
         if not lang:
             return _err("Выберите язык", 400)
@@ -966,6 +979,47 @@ def setup_routes(app: web.Application, pool) -> None:
                            "import_max_bytes": brain_import.MAX_UPLOAD_BYTES,
                            "import_enabled": os.getenv("CB_ARCHIVE_UPLOAD_ENABLED", "0") == "1"})
 
+    async def cb_brain_source_catalog(request: web.Request) -> web.Response:
+        from services import community_source_catalog as catalog
+        uid, cid, bad = await _own_cb_community(request)
+        if bad:
+            return bad
+        try:
+            return _json_resp({"ok": True, "items": await catalog.list_catalog(pool, uid, cid)})
+        except Exception:
+            log.warning("cb_brain_source_catalog failed")
+            return _err(_INTERNAL_ERROR, 500)
+
+    async def cb_brain_source_preview(request: web.Request) -> web.Response:
+        from services import community_source_catalog as catalog
+        uid, cid, bad = await _own_cb_community(request)
+        if bad:
+            return bad
+        data = await _body(request)
+        try:
+            return _json_resp({"ok": True, **catalog.review(data.get("text"))})
+        except ValueError as exc:
+            return _err(str(exc), 400)
+
+    async def cb_brain_source_nominate(request: web.Request) -> web.Response:
+        from services import community_source_catalog as catalog
+        uid, cid, bad = await _own_cb_community(request)
+        if bad:
+            return bad
+        data = await _body(request)
+        if data.get("confirmed") is not True:
+            return _err("Подтвердите список источников для Куратора знаний.", 400)
+        try:
+            result = await catalog.nominate(pool, uid, cid, data.get("text"), data.get("fingerprint"))
+            return _json_resp({"ok": True, **result})
+        except PermissionError:
+            return _err("Сообщество не найдено.", 404)
+        except ValueError as exc:
+            return _err(str(exc), 400)
+        except Exception:
+            log.warning("cb_brain_source_nominate failed")
+            return _err(_INTERNAL_ERROR, 500)
+
     async def cb_brain_upload(request: web.Request) -> web.Response:
         uid, cid, bad = await _own_cb_community(request)
         if bad:
@@ -1522,6 +1576,9 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/cb/community/{cid}/intro", cb_intro_create)
     app.router.add_post("/api/miniapp/cb/community/{cid}/intro/{iid}/outcome", cb_intro_outcome)
     app.router.add_get("/api/miniapp/cb/community/{cid}/brain", cb_brain)
+    app.router.add_get("/api/miniapp/cb/community/{cid}/brain/source-catalog", cb_brain_source_catalog)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/brain/source-catalog/preview", cb_brain_source_preview)
+    app.router.add_post("/api/miniapp/cb/community/{cid}/brain/source-catalog", cb_brain_source_nominate)
     app.router.add_post("/api/miniapp/cb/community/{cid}/brain/import", cb_brain_upload)
     app.router.add_post("/api/miniapp/cb/community/{cid}/brain/import/schedule", cb_brain_import_schedule)
     app.router.add_delete("/api/miniapp/cb/community/{cid}/brain/import/{sid}", cb_brain_import_delete)

@@ -46,10 +46,26 @@ def _err_calls(tree: ast.AST):
             yield node
 
 
+def _reason_calls(tree: ast.AST):
+    """Typed response helper can return a 5xx status, even without a literal 500."""
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "_owner_reason" and node.func.attr == "response"):
+            yield node
+
+
 def test_the_probe_sees_the_refusals():
     """Страховка измерителя: не найдя вызовов, тест молча «проходит» всегда."""
-    total = sum(len(list(_err_calls(ast.parse(p.read_text("utf-8")))))
-                for p in _modules())
+    trees = [ast.parse(p.read_text("utf-8")) for p in _modules()]
+    legacy = sum(len(list(_err_calls(t))) for t in trees)
+    typed = sum(len(list(_reason_calls(t))) for t in trees)
+    # Canonical 5b12929 contains 290 direct and 619 typed calls. A typed
+    # detector must not mask the disappearance of the direct one. Rebaseline
+    # only with an explicit, verified migration of the remaining direct calls.
+    assert legacy >= 290, f"legacy response path: only {legacy} direct 5xx calls"
+    assert typed > 300, "typed response path is not being measured"
+    total = legacy + typed
     assert total > 300, (
         f"найдено всего {total} отказов 5xx — проверка измеряет не то")
 
@@ -69,6 +85,18 @@ def test_every_server_refusal_speaks_russian():
                 continue
             shown = ast.dump(msg)[:80]
             bad.append(f"{p.name}:{node.lineno} {shown}")
+    for p in _modules():
+        tree = ast.parse(p.read_text("utf-8"))
+        for node in _reason_calls(tree):
+            if any(isinstance(a, ast.Starred) for a in node.args) or any(k.arg is None for k in node.keywords):
+                bad.append(f"{p.name}:{node.lineno} invalid typed fallback (dynamic arguments)")
+                continue
+            fallbacks = [k.value for k in node.keywords if k.arg == "fallback"] + node.args[1:]
+            if not fallbacks:
+                continue
+            if (len(fallbacks) != 1 or not isinstance(fallbacks[0], ast.Constant)
+                    or not isinstance(fallbacks[0].value, str) or not CYRILLIC.search(fallbacks[0].value)):
+                bad.append(f"{p.name}:{node.lineno} invalid typed fallback")
     assert not bad, (
         "отказ сервера уходит человеку не русской фразой, а вычисленным "
         "текстом (чаще всего — текстом исключения):\n" + "\n".join(bad[:20]))
@@ -96,7 +124,7 @@ def test_a_server_refusal_leaves_a_trace_in_the_log():
         for node in ast.walk(tree):
             if not isinstance(node, ast.ExceptHandler):
                 continue
-            if not any(_err_calls(node)):
+            if not (any(_err_calls(node)) or any(_reason_calls(node))):
                 continue
             has_log = any(
                 isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)
@@ -145,3 +173,55 @@ def test_literal_refusals_speak_russian_at_any_status():
             bad.append(f"{p.name}:{node.lineno} {v!r}")
     assert not bad, (
         "человеку показывают английский отказ:\n" + "\n".join(bad[:20]))
+
+
+def test_typed_response_messages_are_russian_and_do_not_expose_exception():
+    from services import owner_reason
+    assert CYRILLIC.search(owner_reason.GENERIC)
+    for types, reason in owner_reason._BY_TYPE:
+        assert CYRILLIC.search(reason.message)
+    assert owner_reason.classify(RuntimeError("private marker")).message == owner_reason.GENERIC
+
+
+def test_legacy_detector_cannot_disappear_in_typed_count(tmp_path, monkeypatch):
+    import pytest
+    import sys
+    path = tmp_path / "mini_app_probe.py"
+    path.write_text("_owner_reason.response(exc)\n" * 301, encoding="utf-8")
+    monkeypatch.setattr(sys.modules[__name__], "_modules", lambda: [path])
+    with pytest.raises(AssertionError, match="legacy"):
+        test_the_probe_sees_the_refusals()
+
+
+def test_typed_fallback_rejects_dynamic_argument_spread(tmp_path, monkeypatch):
+    import pytest
+    import sys
+    path = tmp_path / "mini_app_probe.py"
+    monkeypatch.setattr(sys.modules[__name__], "_modules", lambda: [path])
+    for source in (
+        "_owner_reason.response(*args)",
+        "_owner_reason.response(exc, **kwargs)",
+        "_owner_reason.response(exc, fallback='Ошибка', **kwargs)",
+        "_owner_reason.response(exc, fallback=str(exc))",
+    ):
+        path.write_text(source, encoding="utf-8")
+        with pytest.raises(AssertionError, match="invalid typed fallback"):
+            test_every_server_refusal_speaks_russian()
+    for source in (
+        "_owner_reason.response(exc)",
+        "_owner_reason.response(exc, 'Ошибка')",
+        "_owner_reason.response(exc, fallback='Ошибка')",
+    ):
+        path.write_text(source, encoding="utf-8")
+        test_every_server_refusal_speaks_russian()
+
+
+def test_refusal_detection_examples():
+    tree = ast.parse("""
+_err("Ошибка", 500)
+_err("Нет доступа", 403)
+_owner_reason.response(error, fallback="Ошибка")
+reason.response(error)
+""")
+    assert len(list(_err_calls(tree))) == 1
+    assert len(list(_reason_calls(tree))) == 1

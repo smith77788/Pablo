@@ -247,7 +247,18 @@ async def deliver_once(pool, bot) -> int:
         _last_to_user[uid] = asyncio.get_running_loop().time()
         try:
             async with asyncio.timeout(_SEND_TIMEOUT_S):
-                await _send(bot, uid, r["text"], _markup_from_text(r["reply_markup"]),
+                text, markup = r["text"], _markup_from_text(r["reply_markup"])
+                if pref == "lead_reminder":
+                    from services import crm_reply_timer
+                    batch = crm_reply_timer.queued_batch(markup)
+                    if batch is not None:
+                        fresh = await crm_reply_timer.refresh_queued_batch(
+                            pool, uid, batch, bot_id=getattr(bot, "id", None))
+                        if fresh is None:
+                            await _drop(pool, rid, attempt)
+                            continue
+                        text, markup = fresh
+                await _send(bot, uid, text, markup,
                             late=pref not in SCHEDULED_PREFS, pool=pool, pref=pref,
                             project=_row_project(r))
         except Exception as exc:

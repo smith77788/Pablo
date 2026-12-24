@@ -230,17 +230,26 @@ async def extract(pool: asyncpg.Pool, com: dict[str, Any], *, max_messages: int 
 
 
 async def save_candidate(pool: asyncpg.Pool | asyncpg.Connection, community_id: int, cand: dict[str, Any]) -> dict[str, Any]:
-    """Кандидат → материал базы знаний с источниками и авторами."""
+    """Материал и атрибуция одной одобренной редакции сохраняются вместе."""
     from services import community_society as soc
+    if isinstance(pool, asyncpg.Pool):
+        async with pool.acquire() as conn, conn.transaction():
+            return await save_candidate(conn, community_id, cand)
+    origin = cand["origin"] if cand.get("origin") in ("import", "public_feed") else "brain"
+    section = str(cand.get("section_key") or "")[:40]
     art = await soc.kb_save(pool, community_id, {"title": cand["title"], "body": cand["body"],
-                                                 "tags": cand.get("tags") or [], "section_key": cand.get("section_key") or "",
-                                                 "source": cand["origin"] if cand.get("origin") in ("import", "public_feed") else "brain",
-                                                 "status": "active"})
-    await pool.execute("UPDATE cb_kb_articles SET sources=$3::jsonb, contributors=$4::bigint[] "
-                       "WHERE id=$1 AND community_id=$2", art["id"], community_id,
-                       json.dumps(cand.get("sources") or [], ensure_ascii=False),
-                       [int(x) for x in cand.get("contributors") or []])
-    return art
+                                                 "tags": cand.get("tags") or [], "section_key": section,
+                                                 "source": origin, "status": "active"})
+    # A title upsert retains the old source/section unless explicitly replaced.
+    # Return the final persisted revision rather than the intermediate row.
+    row = await pool.fetchrow(
+        "UPDATE cb_kb_articles SET sources=$3::jsonb, contributors=$4::bigint[], source=$5, section_key=$6 "
+        "WHERE id=$1 AND community_id=$2 RETURNING *", art["id"], community_id,
+        json.dumps(cand.get("sources") or [], ensure_ascii=False),
+        [int(x) for x in cand.get("contributors") or []], origin, section)
+    if row is None:
+        raise RuntimeError("Материал не сохранён")
+    return soc._row(row)
 
 
 # ── Поиск и ответы ───────────────────────────────────────────────────────────
