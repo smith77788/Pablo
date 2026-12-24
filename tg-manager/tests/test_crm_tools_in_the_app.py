@@ -220,9 +220,9 @@ def test_the_crm_menu_opens_the_tools_module():
 def test_the_module_reaches_every_route():
     js = (APP / "crm_tools.js").read_text(encoding="utf-8")
     assert "export async function openCrmTools()" in js
-    for part in ("P + '/weekly'", "P + '/passport'", "P + '/passport.csv'", "P + '/qr'", "P + '/site'",
-                 "P + '/toggle'", "P + '/export.zip'", "P + '/book.csv?month='"):
-        assert part in js, part
+    for tail in ("", "/weekly", "/passport", "/passport.csv", "/qr", "/site", "/toggle", "/export.zip",
+                 "/book.csv?month="):
+        assert "'/api/miniapp/crm/tools" + tail + "'" in js, tail
     # Публикация сайта — только после явного «да».
     assert "askConfirm('Опубликовать страницу?" in js
     # Тексты сервера — данные: в разметку только через esc().

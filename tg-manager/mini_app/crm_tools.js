@@ -4,7 +4,6 @@
 // первое открытие. Ручки — services/mini_app_crm_tools.py. Тексты сервера —
 // данные, в разметку только через esc().
 
-const P = '/api/miniapp/crm/tools';
 const TOGGLES = [['weekly', 'Недельная сводка в понедельник'], ['book', 'Книга продаж в начале месяца'],
   ['unhappy', 'Сигнал о недовольном клиенте']];
 const MONTHS = ['январь', 'февраль', 'март', 'апрель', 'май', 'июнь', 'июль', 'август',
@@ -52,14 +51,14 @@ async function showText(title, path, then) {
 }
 
 async function weekly() {
-  await showText('📈 Сводка недели', P + '/weekly');
+  await showText('📈 Сводка недели', '/api/miniapp/crm/tools/weekly');
 }
 
 async function passport() {
-  const s = await showText('📊 Паспорт бизнеса', P + '/passport',
+  const s = await showText('📊 Паспорт бизнеса', '/api/miniapp/crm/tools/passport',
     d => d.has_file ? button('_ctpf', '⬇️ Помесячная выручка (CSV)', true) : '');
   const b = s && s.body.querySelector('._ctpf');
-  if (b) b.onclick = () => download(P + '/passport.csv');
+  if (b) b.onclick = () => download('/api/miniapp/crm/tools/passport.csv');
 }
 
 function book(months) {
@@ -68,12 +67,12 @@ function book(months) {
     + (months || []).map(m => '<button type="button" class="btn btn-s _ctbm" data-m="' + esc(m)
       + '" style="width:100%;margin-top:6px">⬇️ ' + esc(monthLabel(m)) + '</button>').join('');
   s.body.querySelectorAll('._ctbm').forEach(b => {
-    b.onclick = () => download(P + '/book.csv?month=' + encodeURIComponent(b.dataset.m));
+    b.onclick = () => download('/api/miniapp/crm/tools/book.csv?month=' + encodeURIComponent(b.dataset.m));
   });
 }
 
 async function qr() {
-  const d = await load(P + '/qr');
+  const d = await load('/api/miniapp/crm/tools/qr');
   if (!d) return;
   const s = sheet('🧾 QR для кассы');
   if (!d.bots || !d.bots.length) { s.body.innerHTML = text(d.empty); return; }
@@ -93,7 +92,7 @@ function siteView(s, site) {
     const on = !site.published;
     if (on && !await askConfirm('Опубликовать страницу? Её сможет открыть любой, у кого есть ссылка.')) return;
     try {
-      const r = await api(P + '/site', {method: 'POST', body: JSON.stringify({published: on})});
+      const r = await api('/api/miniapp/crm/tools/site', {method: 'POST', body: JSON.stringify({published: on})});
       toast(on ? 'Страница опубликована' : 'Страница снята');
       if (s.open()) siteView(s, r.site);
     } catch (e) { toast('⚠️ ' + errRu(e, 'Не получилось')); }
@@ -111,7 +110,7 @@ function toggles(s, state) {
     c.onchange = async () => {
       c.disabled = true;
       try {
-        const r = await api(P + '/toggle', {method: 'POST', body: JSON.stringify({key: c.dataset.k, on: c.checked})});
+        const r = await api('/api/miniapp/crm/tools/toggle', {method: 'POST', body: JSON.stringify({key: c.dataset.k, on: c.checked})});
         toast(c.checked ? 'Будет приходить' : 'Больше не придёт');
         if (s.open()) toggles(s, r.toggles);
       } catch (e) { c.checked = !c.checked; c.disabled = false; toast('⚠️ ' + errRu(e, 'Не получилось')); }
@@ -120,7 +119,7 @@ function toggles(s, state) {
 }
 
 export async function openCrmTools() {
-  const d = await load(P);
+  const d = await load('/api/miniapp/crm/tools');
   if (!d) return;
   const s = sheet('🧰 Сводка, файлы, QR и сайт');
   const items = [['weekly', '📈 Сводка недели сейчас'], ['book', '📒 Книга продаж за месяц'],
@@ -134,11 +133,11 @@ export async function openCrmTools() {
       if (k === 'weekly') return weekly();
       if (k === 'book') return book(d.months);
       if (k === 'passport') return passport();
-      if (k === 'export') return download(P + '/export.zip', '✅ Архив открывается для скачивания…');
+      if (k === 'export') return download('/api/miniapp/crm/tools/export.zip', '✅ Архив открывается для скачивания…');
       if (k === 'qr') return qr();
       // Свежее состояние: сайт или переключатель могли поменять в этом же окне.
-      if (k === 'site') return load(P).then(x => x && siteView(sheet('🌐 Сайт из CRM'), x.site));
-      if (k === 'toggles') return load(P).then(x => x && toggles(sheet('🔔 Что присылать в бот'), x.toggles));
+      if (k === 'site') return load('/api/miniapp/crm/tools').then(x => x && siteView(sheet('🌐 Сайт из CRM'), x.site));
+      if (k === 'toggles') return load('/api/miniapp/crm/tools').then(x => x && toggles(sheet('🔔 Что присылать в бот'), x.toggles));
     };
   });
 }

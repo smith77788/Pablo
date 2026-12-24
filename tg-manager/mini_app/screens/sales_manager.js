@@ -1708,6 +1708,8 @@ async function spHome(arg) {
   if (arg && arg.indexOf('go:') === 0) {
     const to = arg.slice(3);
     if (to === 'inbox') return openInbox(true);
+    // Диалоги, переданные человеку: взять, вернуть боту, ответить — ES-модуль sales_desk.js.
+    if (to === 'desk') return import('/miniapp/sales_desk.js').then(m => m.openSalesDesk(), e => toast('⚠️ ' + errRu(e)));
     if (to === 'journal') return spAiJournal();
     if (to === 'knowledge') return spKb();
     if (to === 'team') return spTeam();

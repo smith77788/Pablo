@@ -500,6 +500,7 @@ GET /api/miniapp/sales/ai-journal
 GET /api/miniapp/sales/ai-quality
 GET /api/miniapp/sales/ai-usage
 GET /api/miniapp/sales/autopilot
+GET /api/miniapp/sales/desk
 GET /api/miniapp/sales/home
 GET /api/miniapp/sales/knowledge
 GET /api/miniapp/sales/market
@@ -1031,6 +1032,7 @@ HEAD /api/miniapp/sales/ai-journal
 HEAD /api/miniapp/sales/ai-quality
 HEAD /api/miniapp/sales/ai-usage
 HEAD /api/miniapp/sales/autopilot
+HEAD /api/miniapp/sales/desk
 HEAD /api/miniapp/sales/home
 HEAD /api/miniapp/sales/knowledge
 HEAD /api/miniapp/sales/market
@@ -1664,6 +1666,9 @@ POST /api/miniapp/sales/agent-address/{aid}/pause
 POST /api/miniapp/sales/agent-hosts
 POST /api/miniapp/sales/ai-journal/{rid}/rate
 POST /api/miniapp/sales/autopilot
+POST /api/miniapp/sales/desk/{bot_id}/{chat_id}/reply
+POST /api/miniapp/sales/desk/{bot_id}/{chat_id}/return
+POST /api/miniapp/sales/desk/{bot_id}/{chat_id}/take
 POST /api/miniapp/sales/knowledge/{cid}
 POST /api/miniapp/sales/market
 POST /api/miniapp/sales/persona
