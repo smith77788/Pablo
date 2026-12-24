@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import logging
 
 log = logging.getLogger(__name__)
@@ -179,3 +180,13 @@ async def settle(pool, owner_id: int, keys: list[str], account_id, res: dict) ->
         await bump_daily_stats(
             pool, int(account_id), ok=ok, fail=len(res.get("failed") or []),
             invites=ok, floods=1 if (res.get("flood_wait") or res.get("peer_flood")) else 0)
+
+
+def unfinished_note(waiting: int, unconfirmed: list[str]) -> str:
+    """Строки отчёта бота о тех, про кого нельзя сказать ни «приглашён», ни «отказ»."""
+    note = (f"\n⏸ Не дошла очередь: <b>{waiting}</b> — лимиты аккаунтов на сегодня или пауза Telegram. "
+            "Запустите ещё раз позже: уже приглашённым повторно не придёт.") if waiting else ""
+    if unconfirmed:
+        note += (f"\n❔ Ответ Telegram не получен: <b>{len(unconfirmed)}</b>. Проверьте этих людей в канале, "
+                 f"повторно их не зовём: {html.escape(', '.join(unconfirmed[:10]))}")
+    return note

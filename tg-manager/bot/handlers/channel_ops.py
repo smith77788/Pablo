@@ -6711,12 +6711,7 @@ async def _cinv_bg_inner(
         f"✅ <b>Инвайт завершён!</b>\n\n"
         f"Канал: <b>{_ch_disp}</b>\n"
         f"Контактов: <b>{num_ru(len(identifiers))}</b> · приглашено: <b>{total_invited}</b> · ошибок: <b>{total_failed}</b>"
-        + (f"\n⏸ Не дошла очередь: <b>{skipped_by_cap + _untried[0]}</b> — лимиты аккаунтов "
-           "на сегодня или пауза Telegram. Запустите ещё раз позже: уже приглашённым "
-           "повторно не придёт." if skipped_by_cap + _untried[0] else "")
-        + (f"\n❔ Ответ Telegram не получен: <b>{len(_unconfirmed)}</b>. Проверьте этих людей в "
-           f"канале, повторно их не зовём: {html.escape(', '.join(_unconfirmed[:10]))}"
-           if _unconfirmed else "")
+        + _idd.unfinished_note(skipped_by_cap + _untried[0], _unconfirmed)
         + _skip_note
         + (f"\n\n📊 <b>Разбивка:</b>\n{_breakdown}" if _breakdown else "")
     )

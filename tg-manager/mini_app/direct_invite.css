@@ -1,7 +1,7 @@
 /* Прямые приглашения (screens/direct_invite.js). Отдельный файл: грузится при первом входе
    на экран и не входит в первое открытие мини-аппа. */
 .di-body{padding:var(--ui-s2) var(--ui-s4) var(--ui-s6)}
-.di-body .di-btn{width:100%;min-height:44px;white-space:normal;margin:var(--ui-s2) 0 0 !important}
+.di-body .di-btn{width:100% !important;min-height:44px;white-space:normal;margin:var(--ui-s2) 0 0 !important}
 .di-actions{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:0 var(--ui-s2)}
 .di-list,.di-history{list-style:none;margin:var(--ui-s3) 0 0;padding:0}
 .di-card{display:block;width:100%;min-height:44px;margin-bottom:var(--ui-s2);padding:var(--ui-s3);text-align:left;font:inherit;color:var(--ui-text);background:var(--ui-surface);border:1px solid var(--ui-line);border-radius:var(--ui-r);cursor:pointer}

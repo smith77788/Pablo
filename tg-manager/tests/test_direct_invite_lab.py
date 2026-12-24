@@ -231,3 +231,12 @@ async def test_the_bot_door_does_not_call_it_a_success(person, wire, field):
     finally:
         case.tg.uninstall()
     assert (r["invited"], r["invited_list"], len(r[field]), r["untried"]) == (0, [], 1, []), r
+
+
+def test_the_bot_report_names_people_without_an_answer():
+    """Потерянный ответ — отдельная строка отчёта, а не «приглашён» и не «ошибка»."""
+    from services.invite_dedup import unfinished_note
+    assert unfinished_note(0, []) == ""
+    note = unfinished_note(2, ["@a<b"])
+    assert "Не дошла очередь: <b>2</b>" in note
+    assert "Ответ Telegram не получен: <b>1</b>" in note and "@a&lt;b" in note
