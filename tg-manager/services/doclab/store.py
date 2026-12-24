@@ -12,6 +12,7 @@ import asyncio
 import hashlib
 import json
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
 from services.doclab import LabError, blocks, compiler, conflict, proof, twin
@@ -30,13 +31,12 @@ ENGINE = "1"
 
 
 log = logging.getLogger(__name__)
-_heavy = asyncio.Semaphore(2)
+_heavy = ThreadPoolExecutor(2, "doclab")
 
 
 async def _cpu(fn: Callable[..., Any], *a: Any) -> Any:
-    """Счёт — в потоке и не больше двух сразу: общий пул нужен и остальному боту."""
-    async with _heavy:
-        return await asyncio.to_thread(fn, *a)
+    """Счёт — в своих двух потоках: общий пул нужен и остальному боту."""
+    return await asyncio.get_running_loop().run_in_executor(_heavy, fn, *a)
 
 
 class NotFound(LabError):
