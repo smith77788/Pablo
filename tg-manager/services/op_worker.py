@@ -6881,6 +6881,13 @@ async def _dispatch_resource_activity(pool, bot, op_id, owner_id, params) -> dic
     return await exec_resource_activity(pool, bot, op_id, owner_id, params)
 
 
+async def _dispatch_direct_invite(pool, bot, op_id, owner_id, params) -> dict:
+    """Прямые приглашения: контракт и журнал событий на каждого человека."""
+    from services.direct_invite.operation import execute
+
+    return await execute(pool, bot, op_id, owner_id, params)
+
+
 async def _dispatch_content_mesh(pool, bot, op_id, owner_id, params) -> dict:
     """Доставки сетки контента (S1): одна операция — созревшие доставки сетки."""
     from services.content_mesh_turn import exec_content_mesh
@@ -7052,6 +7059,7 @@ def _build_dispatch() -> dict:
         "bulk_dm_adhoc": _exec_bulk_dm_adhoc,
         "run_broadcast": _exec_run_broadcast,
         "mass_invite": _exec_mass_invite,
+        "direct_invite": _dispatch_direct_invite,
         "create_chatlist_folder": _exec_create_chatlist_folder,
         "self_promo_blast": _exec_self_promo_blast,
         # ── Накрутка ──────────────────────────────────────────────────────────
