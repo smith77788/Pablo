@@ -255,7 +255,7 @@ def describe(a: dict[str, Any], b: dict[str, Any]) -> list[dict[str, str]]:
         elif op["op"] == "add":
             out.append({"kind": "add", "text": f"{rg.TYPES[op['node']['type']]['title']}: {node_title(b, op['id'])}"})
         elif op["op"] == "del":
-            out.append({"kind": "del", "text": f"{rg.TYPES[a['nodes'][op['id']]['type']]['title']}: {node_title(a, op['id'])}"})
+            out.append({"kind": "del", "id": op["id"], "text": f"{rg.TYPES[a['nodes'][op['id']]['type']]['title']}: {node_title(a, op['id'])}"})
         elif op["field"] == "pos":
             out.append({"kind": "move", "text": f"{node_title(b, op['id'])}: другое место в списке"})
         elif op["field"] == "parent":

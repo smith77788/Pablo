@@ -19,6 +19,8 @@ from services.spacelab import facts as fc
 from services.spacelab import model as md
 
 MAIN = "main"
+SOURCES = {"owner": "ваша правка", "intent": "по описанию", "ai": "предложил ИИ", "advisor": "принят совет",
+           "merge": "слияние", "pull": "из сообщества", "undo": "отмена", "restore": "восстановление", "import": "импорт"}
 MAX_PROJECTS = 100
 MAX_VERSIONS = 2000
 MAX_BRANCHES = 20
@@ -305,7 +307,8 @@ async def history(pool: Any, owner: int, pid: int, branch: str) -> list[dict[str
                  UNION ALL
                  SELECT v.*, l.n + 1 FROM sp_versions v JOIN line l ON v.id=l.parent_id WHERE v.project_id=$1 AND l.n<200)
                SELECT id, parent_id, merged_id, source, reason, changes, created_at FROM line ORDER BY id DESC""", pid, head)
-    return [{**dict(r), "changes": _js(r["changes"]), "created_at": r["created_at"].isoformat()} for r in rows]
+    return [{**dict(r), "source_label": SOURCES.get(r["source"], ""), "changes": _js(r["changes"]),
+             "created_at": r["created_at"].isoformat()} for r in rows]
 
 
 async def undo(pool: Any, owner: int, pid: int, branch: str, head_id: int, vid: int) -> dict[str, Any]:
