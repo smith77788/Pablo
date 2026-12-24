@@ -1211,11 +1211,11 @@ select:not([multiple]):not([size]){-webkit-appearance:none;appearance:none;backg
 #s-more.lab-off:not(.lab-search) [data-section="lab"]{display:none!important}
 .lab-toggle{margin:14px 16px 4px;padding:12px 14px;border-radius:14px;border:1px dashed var(--sep);display:flex;align-items:center;gap:10px;font-size:var(--fs-md);color:var(--hint);cursor:pointer}
 .lab-toggle b{color:var(--text)}
-.mgmt-tile{background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius-lg);padding:11px 7px 9px;display:flex;flex-direction:column;align-items:center;gap:6px;cursor:pointer;transition:transform .18s var(--spring),box-shadow .2s var(--ease),border-color .2s,background .2s;text-align:center;min-height:68px;justify-content:flex-start;box-shadow:var(--shadow)}
-.mgmt-tile:active{transform:translateY(1px) scale(.95);box-shadow:var(--shadow-lg);border-color:var(--border-strong);background:var(--bg3)}
+.mgmt-tile{background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius-lg);padding:11px 7px 9px;display:flex;flex-direction:column;align-items:center;gap:6px;cursor:pointer;text-align:center;min-height:68px;justify-content:flex-start;box-shadow:var(--shadow)}
+.mgmt-tile:active{border-color:var(--border-strong)}
 /* Иконочный чип: своя приглушённая заливка по currentColor (hue-класс задаёт цвет).
    Работает и для SVG (перекрашивается), и для эмодзи (цветной чип позади глифа). */
-.mgmt-tile-ico{position:relative;font-size:21px;line-height:1;width:46px;height:46px;display:flex;align-items:center;justify-content:center;border-radius:14px;color:var(--c-teal);box-shadow:inset 0 0 0 1px rgba(var(--fg-rgb),.05)}
+.mgmt-tile-ico{position:relative;font-size:21px;line-height:1;width:46px;height:46px;display:flex;align-items:center;justify-content:center;border-radius:14px;color:var(--c-teal)}
 .mgmt-tile-ico::after{content:"";position:absolute;inset:0;border-radius:inherit;background:currentColor;opacity:.15;z-index:0}
 .mgmt-tile-ico svg{width:23px;height:23px;display:block;position:relative;z-index:1;stroke-width:2}
 .mgmt-tile-ico>*:not(svg){position:relative;z-index:1}
@@ -1460,7 +1460,7 @@ details[open] > summary:not([style*="display:flex"])::before{transform:rotate(90
 /* ─── Quick action tiles ─────────────────────────────────── */
 .qa-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;padding:0 16px 4px}
 .qa-tile{background:var(--bg2);border-radius:var(--radius-lg);padding:12px 8px;display:flex;flex-direction:column;align-items:center;gap:5px;cursor:pointer;transition:transform .12s,opacity .12s;text-align:center}
-.qa-tile:active{transform:scale(.93);opacity:.7}
+.qa-tile:active{opacity:.7}
 .qa-tile-ico{position:relative;font-size:21px;line-height:1;width:44px;height:44px;display:flex;align-items:center;justify-content:center;border-radius:13px;margin:0 auto;color:var(--c-teal)}
 .qa-tile-ico::after{content:"";position:absolute;inset:0;border-radius:inherit;background:currentColor;opacity:.15;z-index:0}
 .qa-tile-ico svg{width:23px;height:23px;display:block;position:relative;z-index:1;stroke-width:2}
@@ -1573,7 +1573,6 @@ details[open] > summary:not([style*="display:flex"])::before{transform:rotate(90
 .mgmt-tile{transition:background .16s var(--ease),border-color .16s var(--ease)}
 .mgmt-tile:active,.qa-tile:active{transform:none;box-shadow:none;background:var(--bg3)}
 .mgmt-tile-ico,.qa-tile-ico{background:transparent;box-shadow:inset 0 0 0 1px rgba(var(--fg-rgb),.05)}
-.mgmt-tile-val{color:var(--accent)}
 .ava-teal{background:rgba(var(--accent-rgb),.14);color:var(--teal)}
 .ava-green{background:var(--bg-green-16);color:var(--green)}
 /* Инициалы на цветном аватаре — всегда белые: на светлой теме var(--text)
@@ -20376,6 +20375,8 @@ function renderAudSegChart(segments) {
 <script src="screens/flood_guard.js"></script>
 <script src="screens/resource_farm.js"></script>
 <script src="screens/farm_job_controls.js"></script>
+<script src="screens/resource_passport.js"></script>
+<script src="screens/resource_lab.js"></script>
 <script src="screens/eco_overlaps.js"></script>
 <script src="screens/retention.js"></script>
 <script src="screens/editorial.js"></script>
