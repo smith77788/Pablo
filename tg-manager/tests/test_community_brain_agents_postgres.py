@@ -75,6 +75,12 @@ def test_extraction_requires_sources_and_feeds_experts(pool, community, monkeypa
         {"title": "Выдумка без источника", "body": body, "tags": [], "sources": []},
         {"title": "Источник вне выдачи", "body": body, "tags": [], "sources": [99]},
     ], ensure_ascii=False))
+    with pytest.raises(RuntimeError, match="источник|формат"):
+        _run(brain.extract(pool, com))
+    assert _run(pool.fetchval("SELECT COUNT(*) FROM cb_brain_messages WHERE community_id=$1 AND processed_at IS NULL", cid)) == 2
+    _fake_ai(monkeypatch, json.dumps([
+        {"title": "Прогрев аккаунта перед рекламой", "body": body, "tags": ["реклама"], "sources": [1, 2]},
+    ], ensure_ascii=False))
     cands = _run(brain.extract(pool, com))
     assert [c["title"] for c in cands] == ["Прогрев аккаунта перед рекламой"]
     assert len(cands[0]["sources"]) == 2 and cands[0]["contributors"] == [11]

@@ -72,6 +72,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # Разделы, где коллективный разум сохраняет сообщения и извлекает знания.
     # Пусто — не читается ничего: сбор знаний включает владелец явно.
     "brain_sections": [],
+    "knowledge_feeds": [],
     # Живой агент: отвечает в чате на вопросы по базе знаний без команд.
     # live_mode: mentions — только когда обратились к боту; questions — ещё и
     # на свободные вопросы участников.
@@ -123,12 +124,25 @@ def clean_settings(data: dict[str, Any], current: dict[str, Any]) -> dict[str, A
         s["digest_section"] = str(data["digest_section"] or "")[:40]
     if "brain_sections" in data:
         s["brain_sections"] = [str(k)[:40] for k in (data["brain_sections"] or []) if str(k).strip()][:40]
+    if "knowledge_feeds" in data:
+        from services.community_public_knowledge import selected
+        s["knowledge_feeds"] = selected(data["knowledge_feeds"])
     return s
 
 
 async def save_settings(pool: asyncpg.Pool, community_id: int, settings: dict[str, Any]) -> None:
     await pool.execute("UPDATE cb_communities SET ai_settings=$2::jsonb, updated_at=now() WHERE id=$1",
                        community_id, json.dumps(settings, ensure_ascii=False))
+
+
+async def patch_settings(pool: asyncpg.Pool, community_id: int, owner_id: int,
+                         patch: dict[str, Any]) -> dict[str, Any] | None:
+    """Merge only fields explicitly changed by the owner-bound caller."""
+    row = await pool.fetchrow(
+        """UPDATE cb_communities SET ai_settings=COALESCE(ai_settings,'{}'::jsonb) || $3::jsonb,
+               updated_at=now() WHERE id=$1 AND owner_id=$2 RETURNING ai_settings""",
+        community_id, owner_id, json.dumps(patch, ensure_ascii=False))
+    return merge_settings(row["ai_settings"]) if row else None
 
 
 # ── Источники ────────────────────────────────────────────────────────────────
@@ -630,8 +644,8 @@ async def content_plan(pool: asyncpg.Pool, com: dict[str, Any], stats: dict[str,
             topics = []
     for p, t in zip(base, topics):
         p["topic"] = t
-    s["content_plan"] = base
-    await save_settings(pool, com["id"], s)
+    if await patch_settings(pool, com["id"], com["owner_id"], {"content_plan": base}) is None:
+        raise ValueError("Сообщество недоступно")
     return base
 
 
