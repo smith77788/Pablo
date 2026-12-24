@@ -12459,6 +12459,10 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 "timestamp": r["occurred_at"].isoformat() if r["occurred_at"] else None,
             } for r in (act_rows or [])]
 
+            # An incomplete primary read is not an empty workspace. The optional
+            # health/SEO/geo sections below retain their separate fail-soft policy.
+            if (_DEGRADED.get() or [0])[0]:
+                return _err("Часть данных аналитики не загрузилась. Повторите запрос.", 503)
             return _json_resp({
                 # KPI (реальные) — фронт-плитки перелейблены под них
                 "total_subscribers": aud_total,      # 👥 Аудитория
