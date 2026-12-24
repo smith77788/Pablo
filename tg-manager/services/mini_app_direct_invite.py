@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import functools
 import time
 
 from aiohttp import web
@@ -77,6 +78,7 @@ def setup_routes(app: web.Application, pool) -> None:
     from services.mini_app_api import _err, _get_uid, _json_resp, log
 
     def guard(handler):
+        @functools.wraps(handler)
         async def _guarded(request: web.Request) -> web.Response:
             uid = _get_uid(request)
             if not uid:
