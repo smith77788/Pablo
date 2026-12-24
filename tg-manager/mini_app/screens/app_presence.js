@@ -1136,6 +1136,10 @@ async function openEcoDetail(ecoId, ecoName, more) {
         <button class="btn btn-p" style="flex:2" onclick="ecoAutoDiscover()">🔎 Авто-наполнить участников</button>
         <button class="btn btn-s" style="flex:1" onclick="ecoEdit()">✏️ Изменить</button>
       </div>
+      <div class="lst" style="margin:12px 16px 0"><div class="row"><div class="row-body">
+        <div class="row-name">🤖 Авто-управление: ${d.auto_manage?'включено':'выключено'}</div>
+        <div class="row-val">Раз в 6 часов добавляет ваши новые каналы и убирает из экосистемы те, что не постят больше 30 дней (сами каналы не удаляются)</div></div>
+        <button class="btn btn-s" onclick="ecoAutoManage(${!d.auto_manage})">${d.auto_manage?'Выключить':'Включить'}</button></div></div>
       <div class="sec" style="margin-top:8px">Участники${total?' ('+num(total)+')':''}</div>
       <div class="lst" style="margin:0 16px">`;
     if (!members.length) {
@@ -1215,6 +1219,15 @@ async function openEcoDetail(ecoId, ecoName, more) {
 // мини-аппе показывала именно те числа, которые они обновляют: здоровье
 // старело до того дня, когда владелец зайдёт в бота, и карточка уверенно
 // показывала здоровье экосистемы, половина аккаунтов которой уже забанена.
+async function ecoAutoManage(on) {
+  if (!CUR_ECO_ID) return;
+  try {
+    await api('/api/miniapp/ecosystem/' + CUR_ECO_ID + '/auto_manage', {method: 'POST', body: JSON.stringify({enabled: on})});
+    toast(on ? '🤖 Авто-управление включено' : 'Авто-управление выключено');
+    await openEcoDetail(CUR_ECO_ID);
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось переключить')); }
+}
+
 async function ecoResync(mode) {
   if (!CUR_ECO_ID) return;
   if (mode === 'members' && !await askConfirm('Сверить состав экосистемы?\n\nОбъекты, которых в базе больше нет, выпадут из экосистемы. Сами аккаунты, каналы и прокси не удаляются — только их связь с этой экосистемой.')) return;

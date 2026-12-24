@@ -600,6 +600,37 @@ def setup_routes(app: web.Application, pool) -> None:
             ],
         })
 
+    async def parsed_audience_gender(request: web.Request) -> web.Response:
+        """Разметить пол аудитории по имени (как «🚻 Определение пола» в боте).
+
+        Без Telegram: services/gender_classifier читает имена и пишет
+        parsed_audiences.gender, после чего работает фильтр «Пол» и выгрузка
+        только нужного пола. body: {run_id?} — одна база или вся аудитория.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        raw_run = body.get("run_id") if isinstance(body, dict) else None
+        run_id = None
+        if raw_run not in (None, "", 0):
+            try:
+                run_id = int(raw_run)
+            except (TypeError, ValueError):
+                return _err("Неверная база", 400)
+        from services import gender_classifier as _gc
+        try:
+            res = await _gc.classify_audience(pool, uid, run_id)
+        except Exception as exc:
+            log.exception("parsed_audience_gender uid=%d run=%s", uid, run_id)
+            return _owner_reason.response(exc)
+        return _json_resp({"ok": True, "m": int(res.get("m", 0)), "f": int(res.get("f", 0)),
+                           "unknown": int(res.get("unknown", 0)),
+                           "total": int(res.get("total", 0))})
+
     async def parsed_audience_export(request: web.Request) -> web.Response:
         """Экспорт аудитории с теми же фильтрами, что и просмотр.
         ?format=csv|txt|json (по умолчанию csv). TXT — @username/id построчно
@@ -965,6 +996,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/parser/runs", parser_runs)
     app.router.add_get("/api/miniapp/parser/audience", parsed_audience)
     app.router.add_get("/api/miniapp/parser/audience/export", parsed_audience_export)
+    app.router.add_post("/api/miniapp/parser/audience/gender", parsed_audience_gender)
     app.router.add_post("/api/miniapp/parser/submit", submit_parse_job)
     app.router.add_post("/api/miniapp/parser/runs/combine", parser_runs_combine)
     app.router.add_post("/api/miniapp/parser/audience/delete", parsed_audience_delete)

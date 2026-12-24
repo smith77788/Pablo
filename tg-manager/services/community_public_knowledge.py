@@ -1,8 +1,10 @@
-"""Owner-selected official release feeds. Read-only metadata, no model or posts."""
+"""Owner-selected official release feeds and dated documentation. Metadata only."""
 from __future__ import annotations
 
 import hashlib
 import re
+from datetime import date
+from html.parser import HTMLParser
 from urllib.parse import urlsplit
 
 import aiohttp
@@ -12,8 +14,74 @@ CATALOG = {
     "aiogram": ("aiogram", "https://github.com/aiogram/aiogram/releases.atom"),
     "ptb": ("python-telegram-bot", "https://github.com/python-telegram-bot/python-telegram-bot/releases.atom"),
     "bot_api": ("Telegram Bot API", "https://github.com/tdlib/telegram-bot-api/releases.atom"),
+    "telegram_changelog": ("Telegram Bot API · журнал изменений", "https://core.telegram.org/bots/api-changelog"),
+    "miniapp_changelog": ("Telegram Mini Apps · журнал изменений", "https://core.telegram.org/bots/webapps"),
 }
 MAX_BYTES = 750_000
+DOCUMENTATION = frozenset(("telegram_changelog", "miniapp_changelog"))
+MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august",
+          "september", "october", "november", "december")
+
+
+def _anchor_date(anchor):
+    match = re.fullmatch(r"([a-z]+)-([1-9]|[12][0-9]|3[01])-([0-9]{4})", anchor)
+    if not match or match[1] not in MONTHS:
+        return None
+    try:
+        return date(int(match[3]), MONTHS.index(match[1]) + 1, int(match[2]))
+    except ValueError:
+        return None
+
+
+class _DatedHeadings(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.recent = False
+        self.heading = None
+        self.anchors = []
+        self.words = []
+        self.dates = {}
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("h2", "h3", "h4"):
+            self.heading, self.anchors, self.words = tag, [], []
+        elif tag == "a" and self.heading:
+            a = dict(attrs)
+            name = a.get("name") or ""
+            if a.get("href") == "#" + name:
+                self.anchors.append(name)
+
+    def handle_data(self, data):
+        if self.heading:
+            self.words.append(data)
+
+    def handle_endtag(self, tag):
+        if tag != self.heading:
+            return
+        label = " ".join("".join(self.words).split())
+        anchor = self.anchors[0] if len(self.anchors) == 1 else ""
+        if tag in ("h2", "h3"):
+            if anchor == "recent-changes" and label == "Recent changes":
+                self.recent = True
+            elif not (tag == "h3" and self.recent and re.fullmatch(r"[0-9]{4}", anchor) and label == anchor):
+                self.recent = False
+        elif self.recent:
+            d = _anchor_date(anchor)
+            if d and label == f"{MONTHS[d.month - 1].title()} {d.day}, {d.year}":
+                self.dates[anchor] = d
+        self.heading = None
+
+
+def parse_documentation(key, html):
+    if key not in DOCUMENTATION:
+        return []
+    parser = _DatedHeadings()
+    parser.feed(html)
+    parser.close()
+    _, url = CATALOG[key]
+    return [{"title": f"{MONTHS[d.month - 1].title()} {d.day}, {d.year}",
+             "link": f"{url}#{anchor}", "published": d.isoformat()}
+            for anchor, d in sorted(parser.dates.items(), key=lambda pair: pair[1], reverse=True)[:6]]
 
 
 def selected(value):
@@ -30,11 +98,13 @@ def valid_release_link(key, link):
     if key not in CATALOG:
         return False
     _, feed = CATALOG[key]
-    prefix = urlsplit(feed).path.removesuffix(".atom") + "/tag/"
     try:
         u = urlsplit(link)
     except ValueError:
         return False
+    if key in DOCUMENTATION:
+        return bool(_anchor_date(u.fragment) and link == feed + "#" + u.fragment)
+    prefix = urlsplit(feed).path.removesuffix(".atom") + "/tag/"
     tag = u.path[len(prefix):] if u.path.startswith(prefix) else ""
     return (u.scheme == "https" and u.netloc == "github.com" and bool(re.fullmatch(r"[A-Za-z0-9_.+\-]{1,128}", tag))
             and tag not in (".", "..") and not u.query and not u.fragment)
@@ -58,8 +128,13 @@ def candidates(key, items):
         date = str(item.get("published") or "").strip()[:40]
         # Metadata preview only, with no inferred version-specific advice.
         digest = hashlib.sha256(link.encode()).hexdigest()
+        if key in DOCUMENTATION:
+            d = _anchor_date(urlsplit(link).fragment)
+            date, release = d.isoformat(), d.isoformat()
+            body = f"Официальный журнал изменений: {title}.\nДата источника: {date}.\nПодробности и совместимость: {link}"
+        else:
+            body = f"Официальный релиз {title}: {release}.\nДата источника: {date or 'не указана'}.\nОписание изменений и совместимость следует проверять в официальных заметках: {link}"
         heading = f"{title}: {release} [{digest[:8]}]"
-        body = f"Официальный релиз {title}: {release}.\nДата источника: {date or 'не указана'}.\nОписание изменений и совместимость следует проверять в официальных заметках: {link}"
         result.append((f"public-release:{digest}", {"title": heading, "body": body,
             "origin": "public_feed", "tags": ["telegram", "релизы", key],
             "contributors": [], "sources": [{"title": title, "link": link, "published": date}]}))
@@ -81,7 +156,8 @@ async def fetch(key):
                 data.extend(chunk)
                 if len(data) > MAX_BYTES:
                     raise RuntimeError("Лента превышает лимит")
-    entries = parse_feed(data.decode("utf-8", "replace"), 6)
+    decoded = data.decode("utf-8", "replace")
+    entries = parse_documentation(key, decoded) if key in DOCUMENTATION else parse_feed(decoded, 6)
     if not entries:
         raise RuntimeError("Лента пуста или не распознана")
     return entries

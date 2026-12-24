@@ -116,3 +116,51 @@ def test_public_reference_must_use_unambiguous_release_tag():
     assert public.valid_release_link("aiogram", "https://github.com/aiogram/aiogram/releases/tag/v3.1.0")
     assert not public.valid_release_link("aiogram", "https://github.com/aiogram/aiogram/releases/tag/a/b")
     assert not public.valid_release_link("aiogram", "https://github.com/aiogram/aiogram/releases/tag/")
+
+
+def test_telegram_documentation_catalog_and_dated_metadata():
+    from services.community_public_knowledge import parse_documentation
+    html = """<h4><a name="october-1-2026" href="#october-1-2026">x</a>October 1, 2026</h4>
+    <h3><a class="anchor" name="recent-changes" href="#recent-changes"><i></i></a>Recent changes</h3>
+    <h3><a name="2026" href="#2026"></a>2026</h3>
+    <h4><a class="anchor" name="november-22-2026" href="#november-22-2026"><i></i></a>November 22, 2026</h4>
+    <h4><a name="november-22-2026" href="#november-22-2026"></a>November 22, 2026</h4>
+    <h4><a name="february-31-2026" href="#february-31-2026"></a>February 31, 2026</h4>
+    <h4><a name="october-2-2026" href="https://example.invalid"></a>October 2, 2026</h4>
+    <h4><a name="october-3-2026" href="#october-3-2026"></a>Wrong date</h4>
+    <h3><a name="other" href="#other"></a>Other</h3>
+    <h4><a name="october-4-2026" href="#october-4-2026"></a>October 4, 2026</h4>"""
+    keys = public.selected(["telegram_changelog", "miniapp_changelog", "https://example.invalid"])
+    assert keys == ["telegram_changelog", "miniapp_changelog"]
+    for key, url in [("telegram_changelog", "https://core.telegram.org/bots/api-changelog"),
+                    ("miniapp_changelog", "https://core.telegram.org/bots/webapps")]:
+        items = parse_documentation(key, html)
+        assert len(items) == 1
+        assert items[0]["published"] == "2026-11-22"
+        assert items[0]["link"] == url + "#november-22-2026"
+        got = public.candidates(key, items + [{"title": "False", "link":"https://example.invalid/#november-22-2026"}])
+        assert len(got) == 1
+        assert got[0][1]["sources"][0]["link"] == items[0]["link"]
+        assert got[0][1]["contributors"] == []
+        assert not public.valid_release_link(key, url + "?extra=1#november-22-2026")
+        assert not public.valid_release_link(key, url + "#february-31-2026")
+        assert not public.valid_release_link(key, url + "/#november-22-2026")
+
+
+def test_documentation_collection_dedup_and_no_model(pool, community, monkeypatch):
+    from services import community_ai as ai, community_agents as agents
+    cid = community["id"]
+    _run(ai.save_settings(pool, cid, ai.clean_settings({"knowledge_feeds":["telegram_changelog"]}, {})))
+    calls = []
+    async def fake(key):
+        calls.append(key)
+        return [{"title":"November 22, 2026", "link":"https://core.telegram.org/bots/api-changelog#november-22-2026", "published":"2026-11-22"}]
+    monkeypatch.setattr(public, "fetch", fake)
+    assert _run(public.collect(pool, community)) == 1
+    assert _run(public.collect(pool, community)) == 0
+    _run(pool.execute("UPDATE cb_agents SET last_run_at=now()-interval '25 hours' WHERE community_id=$1", cid))
+    assert _run(public.collect(pool, community)) == 0
+    assert calls == ["telegram_changelog", "telegram_changelog"]
+    actions = _run(agents.list_actions(pool, cid, agent="knowledge_curator"))["items"]
+    assert len(actions) == 1 and actions[0]["status"] == "proposed"
+    assert _run(pool.fetchval("SELECT count(*) FROM cb_kb_articles WHERE community_id=$1", cid)) == 0
