@@ -90,11 +90,14 @@ def test_без_тревоги_отбой_не_шлётся(monkeypatch):
     assert sent == []
 
 
-def test_шлюз_сообщает_сторожу_только_о_клиентских_ответах():
-    import inspect
+def test_отказ_по_приватности_не_имитирует_сбой_провайдера(monkeypatch):
     from services import ai_gateway
-    src = inspect.getsource(ai_gateway.chat)
-    assert "ai_watch.note(" in src and "TASK_CUSTOMER" in src.split("ai_watch.note(")[0]
+    notes = []
+    monkeypatch.setattr(ai_watch, "note", lambda *args, **kwargs: notes.append(args))
+    for task in ai_gateway.TASKS:
+        result = _run(ai_gateway.chat([{"role": "user", "content": "test"}], task=task))
+        assert result.privacy_blocked and not result.ok
+    assert notes == []
 
 
 def test_сбой_модели_помечается_в_meta(monkeypatch):

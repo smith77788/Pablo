@@ -470,6 +470,31 @@ def test_an_old_plan_becomes_a_model_with_its_results(monkeypatch):
     drive(monkeypatch, 77250071, scenario)
 
 
+def test_own_question_returns_privacy_refusal_without_model_or_write(monkeypatch):
+    from services import ai_gateway
+    invoked = []
+
+    async def forbidden(*args, **kwargs):
+        invoked.append(args)
+        return ai_gateway.AiReply(text="synthetic external result")
+
+    monkeypatch.setattr(ai_gateway, "chat", forbidden)
+
+    async def scenario(s):
+        pid = await s.project()
+        versions = await s.ok("GET", f"/{pid}/versions")
+        journal = await s.ok("GET", f"/{pid}/journal")
+        result = await s.ok("POST", f"/{pid}/ask", {"question": "SYNTHETIC_PRIVATE_QUESTION"})
+        assert result == {"ok": False, "privacy_blocked": True, "answer": "", "refs": [], "dropped_refs": 0}
+        assert (await s.http("POST", f"/{pid}/ask", {"question": "SYNTHETIC_PRIVATE_QUESTION"}, uid=s.other))[0] == 404
+        assert (await s.http("POST", f"/{pid}/ask", {"question": ""}))[0] == 400
+        assert await s.ok("GET", f"/{pid}/versions") == versions
+        assert await s.ok("GET", f"/{pid}/journal") == journal
+        assert not invoked and not s.calls
+
+    drive(monkeypatch, 77250115, scenario)
+
+
 def test_a_neighbour_sees_nothing(monkeypatch):
     async def scenario(s):
         pid = await s.project()

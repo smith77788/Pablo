@@ -108,27 +108,20 @@ def test_judge_picks_and_falls_back(monkeypatch):
     assert best == "один" and info["candidates"] == 1
 
 
-def test_persona_model_goes_first_through_the_gateway(monkeypatch):
+def test_persona_model_selection_does_not_bypass_private_refusal(monkeypatch):
     from services import ai_claude, ai_gateway, ai_providers
-    seen = {}
-
-    async def _chat(messages, **kw):
-        seen.update(kw)
-        return ai_gateway.AiReply(text="ну норм")
-    monkeypatch.setattr(ai_gateway, "chat", _chat)
+    seen = []
+    async def record(*args, **kwargs):
+        seen.append((args, kwargs))
+        return ai_gateway.AiReply(text="synthetic")
+    monkeypatch.setattr(ai_gateway, "chat", record)
     monkeypatch.setattr(ai_claude, "enabled", lambda: True)
-    monkeypatch.setattr(ai_providers, "configured_providers", lambda: [])
-
-    async def _never(*a, **k):
-        raise AssertionError("общий каскад позван, хотя модель персоны ответила")
-    monkeypatch.setattr(ai_claude, "complete", _never)
+    monkeypatch.setattr(ai_providers, "configured_providers", lambda: [object()])
+    monkeypatch.setattr(ai_claude, "complete", record)
     text, why = _run(cw.generate_reply_detailed(
         "п", [], None, "т", "seed",
-        engine={"provider": "groq", "model": "llama-x", "temperature": 1.1, "owner_id": 5}))
-    assert text == "ну норм" and why == ""
-    assert seen["prefer_provider"] == "groq" and seen["prefer_model"] == "llama-x"
-    assert seen["temperature"] == 1.1 and seen["owner_id"] == 5
-    assert seen["task"] == ai_gateway.TASK_CUSTOMER
+        engine={"provider": "groq", "model": "local", "temperature": 1.1, "owner_id": 5}))
+    assert text is None and why == cw.privacy_reason() and not seen
 
 
 # ── Ход целиком ─────────────────────────────────────────────────────────────
