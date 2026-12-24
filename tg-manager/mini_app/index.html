@@ -1213,6 +1213,13 @@ select:not([multiple]):not([size]){-webkit-appearance:none;appearance:none;backg
 #s-more.lab-off:not(.lab-search) [data-section="lab"]{display:none!important}
 .lab-toggle{margin:14px 16px 4px;padding:12px 14px;border-radius:14px;border:1px dashed var(--sep);display:flex;align-items:center;gap:10px;font-size:var(--fs-md);color:var(--hint);cursor:pointer}
 .lab-toggle b{color:var(--text)}
+/* Пять главных сценариев (экран «Разделы», screens/more_focus.js). Каталог
+   свёрнут, пока его не раскроют кнопкой «Все разделы» или не начнут искать
+   (класс lab-search): функции не удалены, у каждой остаётся дверь, а боковое
+   меню и поиск видят все плитки. Выбор помнит браузер зрителя
+   (localStorage['ig_all_sections']). */
+#s-more.focus:not(.lab-search) :is(#moreCatBar,.sec,.sec-desc,.mgmt-grid,.lab-toggle){display:none!important}
+#s-more.lab-search #moreFocus,#s-more.lab-search #moreAllToggle{display:none}
 .mgmt-tile{background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius-lg);padding:11px 7px 9px;display:flex;flex-direction:column;align-items:center;gap:6px;cursor:pointer;transition:transform .18s var(--spring),box-shadow .2s var(--ease),border-color .2s,background .2s;text-align:center;min-height:68px;justify-content:flex-start;box-shadow:var(--shadow)}
 .mgmt-tile:active{transform:translateY(1px) scale(.95);box-shadow:var(--shadow-lg);border-color:var(--border-strong);background:var(--bg3)}
 /* Иконочный чип: своя приглушённая заливка по currentColor (hue-класс задаёт цвет).
@@ -2782,6 +2789,13 @@ textarea.ff-control{resize:vertical}
          было нельзя. -->
     <div id="moreCatBar" style="display:flex;gap:8px;overflow-x:auto;padding:8px 16px 4px;-ms-overflow-style:none;scrollbar-width:none;-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 28px),transparent);mask-image:linear-gradient(to right,#000 calc(100% - 28px),transparent)"></div>
     <div id="moreNoResult"  class="empty-inline" style="display:none">Ничего не найдено</div>
+
+    <!-- Пять главных сценариев: рост и заработок на своих ботах и каналах
+         (screens/more_focus.js). Остальной каталог — за «Все разделы». -->
+    <div id="moreFocus" class="ui-scn-list"></div>
+    <div id="moreAllToggle" class="ui-scn-all" role="button" tabindex="0" onclick="toggleAllSections()">
+      <span id="moreAllLbl">Все разделы</span><span id="moreAllCnt" class="ui-scn-cnt"></span>
+    </div>
 
     <!-- 📊 Итоги — состав раздела: services/task_sections.py -->
     <div class="sec" data-section="overview">📊 Итоги</div>
@@ -11937,6 +11951,7 @@ document.addEventListener('lz:fill', e => { try { igModernize(e.target); } catch
 
 // ── Категории действий на экране «Ещё» ──────────────────
 function buildMoreCategories() {
+  buildMoreFocus();
   const more = document.getElementById('s-more');
   const bar = document.getElementById('moreCatBar');
   if (!more || !bar || bar.dataset.built) return;
@@ -11985,6 +12000,9 @@ function openSection(key) {
   const sec = more && more.querySelector('.sec[data-section="' + key + '"]');
   if (!sec) { toast('⚠️ Нет такого раздела'); return false; }
   if (key === 'lab' && !labEnabled()) setLab(true);
+  // Раздел открыт по ключу (плитка главной, меню, диплинк) — каталог должен
+  // быть виден, иначе переход привёл бы к пяти сценариям вместо раздела.
+  if (!allSectionsShown()) setAllSections(true);
   const chip = document.querySelector('#moreCatBar .chip[data-section="' + key + '"]');
   moreCategory(sec.dataset.catIdx, chip);
   return true;
@@ -20433,6 +20451,7 @@ function renderAudSegChart(segments) {
 
 </script>
 <script src="screens/app_shell.js"></script>
+<script src="screens/more_focus.js"></script>
 <script src="screens/app_accounts.js"></script>
 <script src="screens/app_channels.js"></script>
 <script src="screens/app_operations.js"></script>

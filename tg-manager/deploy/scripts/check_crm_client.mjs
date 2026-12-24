@@ -139,6 +139,8 @@ try {
   await page.goto(`http://127.0.0.1:${server.address().port}/miniapp/`);
   await page.addStyleTag({content:'*,*::before,*::after{animation:none!important;transition:none!important}'});
   await page.locator('#t-more').click();
+  // «Разделы» открываются пятью сценариями; плитка каталога — за «Все разделы».
+  if (await page.locator('#s-more.focus').count()) await page.locator('#moreAllToggle').click();
   const sales = page.locator('#s-more #moreCatBar').getByText('Продажи', {exact:true});
   if (await sales.count()) await sales.click();
   await page.locator('#s-more .mgmt-tile[onclick="openCrmHub()"]').click();
