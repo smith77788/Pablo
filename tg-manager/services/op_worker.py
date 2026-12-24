@@ -6934,6 +6934,13 @@ async def _dispatch_resource_activity(pool, bot, op_id, owner_id, params) -> dic
     return await exec_resource_activity(pool, bot, op_id, owner_id, params)
 
 
+async def _dispatch_geo_sync(pool, bot, op_id, owner_id, params) -> dict:
+    """Проект сети: подтверждённые правки созданных ресурсов и проверка в Telegram."""
+    from services.geo_os.sync import execute
+
+    return await execute(pool, op_id, owner_id, params)
+
+
 async def _dispatch_direct_invite(pool, bot, op_id, owner_id, params) -> dict:
     """Прямые приглашения: контракт и журнал событий на каждого человека."""
     from services.direct_invite.operation import execute
@@ -7148,6 +7155,7 @@ def _build_dispatch() -> dict:
         "scheduled_fill": _dispatch_scheduled_fill,
         "chat_warmup": _dispatch_chat_warmup,
         "content_mesh": _dispatch_content_mesh,
+        "geo_sync": _dispatch_geo_sync,
         "resource_activity": _dispatch_resource_activity,
         # ── Прочее ────────────────────────────────────────────────────────────
         "contacts_sync": _dispatch_contacts_sync,
@@ -9693,7 +9701,9 @@ async def _journal_done(pool, op_id: int, step_num: int, target,
 
 
 async def _journal_error(pool, op_id: int, step_num: int, target,
-                         message: str, log_ctx: str = "", where: str = "") -> None:
+                         message: str, log_ctx: str = "", where: str = "",
+                         acc_id: "int | None" = None,
+                         outcome: "str | None" = None) -> None:
     """Записать УПАВШУЮ цель в журнал операции.
 
     Зачем отдельная дверь рядом с `_journal_done`: до неё в журнал попадали
@@ -9707,17 +9717,21 @@ async def _journal_error(pool, op_id: int, step_num: int, target,
     пропустил бы объект, который как раз и НЕ исправлен. Поэтому здесь
     `_journal_write` (громкая потеря, но без закрытия цели) и замок
     `WHERE NOT EXISTS`: докатка оборвавшейся операции иначе удвоила бы строки.
+
+    acc_id — кто обрабатывал цель (вкладка «Исполнители»); outcome — код
+    итога, если исполнитель знает его точнее текста (класс исключения).
     """
     await _journal_write(
         pool,
-        """INSERT INTO operation_log(op_id, step_num, target, status, message, outcome)
-           SELECT $1::int,$2::int,$3::text,'error',$4::text,$5::text WHERE NOT EXISTS (
+        """INSERT INTO operation_log(op_id, step_num, target, status, message, outcome, acc_id)
+           SELECT $1::int,$2::int,$3::text,'error',$4::text,$5::text,$6::int WHERE NOT EXISTS (
                SELECT 1 FROM operation_log
                 WHERE op_id=$1 AND step_num=$2 AND target=$3
                   AND status='error' AND message=$4)""",
         int(op_id), int(step_num), (None if target is None else str(target)),
         (_jm := str(message).lstrip("❌ ").strip()[:500] or "ошибка без описания"),
-        _outcomes.classify_message(_jm),
+        outcome or _outcomes.classify_message(_jm),
+        (int(acc_id) if acc_id else None),
         log_ctx=log_ctx or f"[op={op_id}]", where=where or "journal_error",
     )
 
@@ -13325,6 +13339,9 @@ from services.op_drivers.boost import (  # noqa: E402,F401  (после всех
 from services.op_drivers.account_cleanup import (  # noqa: E402,F401  (после всех определений — циклический импорт)
     _cleaner_dry_summary,
     _cleaner_opts,
+    _cleanup_error_kw,
+    _cleanup_error_row,
+    _dialog_target,
     _exec_delete_contacts,
     _exec_delete_private_dialogs,
     _exec_leave_all_chats,
@@ -13356,10 +13373,13 @@ from services.op_drivers.profile import (  # noqa: E402,F401  (после все
     _exec_account_warmup,
     _exec_bulk_set_profile,
     _exec_bulk_update_profile,
+    _journal_account_outcome,
     _remember_twofa,
     _restore_twofa_enc,
     _stored_twofa,
     _warmup_day_now,
+    account_outcome_row,
+    account_target,
 )
 
 

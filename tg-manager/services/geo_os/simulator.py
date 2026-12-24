@@ -20,6 +20,7 @@ SCENARIOS = {
     "incomplete": "Часть данных о сети потеряна",
     "concurrent": "Проект изменили после подтверждения",
     "conflict": "Две настройки спорят за один адрес",
+    "edit": "Сеть уже создана, и шаблон изменили",
 }
 LIMITS = ("Проверяются правила плана и восстановления. Лимиты и решения самого "
           "Telegram симулятор не предсказывает.")
@@ -32,6 +33,7 @@ class World:
     def __init__(self, design: dict, facts: dict) -> None:
         self.design, self.facts = copy.deepcopy(design), copy.deepcopy(facts)
         self.created: Counter = Counter()    # сколько раз объект реально появился
+        self.edited = 0
         self.steps: list[dict] = []
         self._next = 0
 
@@ -62,6 +64,10 @@ class World:
     def execute(self, changes: list[dict], *, fail_at: int | None = None) -> str:
         """Выполнить изменения. На шаге fail_at Telegram объект создаёт, но ответ теряется."""
         for i, change in enumerate(changes):
+            if change["action"] == "update":
+                self.facts["bindings"][change["address"]]["object"].update(change["edit"]["want"])
+                self.edited += 1
+                continue
             if fail_at is not None and i == fail_at:
                 self.created[change["address"]] += 1
                 self._bind(change, "running")
@@ -105,7 +111,7 @@ def _clean(world: World, plan: dict) -> list[dict]:
 
 
 def _failure(world: World, plan: dict) -> list[dict]:
-    todo = compiler.ready_changes(plan)
+    todo = compiler.ready_changes(plan, action="create")
     middle = len(todo) // 2
     lost = todo[middle]["address"]
     world.execute(todo, fail_at=middle)
@@ -155,7 +161,7 @@ def _incomplete(world: World, plan: dict) -> list[dict]:
         bindings[address]["object"] = None
     world.note(f"Из каталога пропали сведения о {len(hidden)} ресурсах", False)
     counts = twin.build(world.design, world.facts)["counts"]
-    again = {c["address"] for c in compiler.ready_changes(world.plan())} & set(hidden)
+    again = {c["address"] for c in compiler.ready_changes(world.plan(), action="create")} & set(hidden)
     world.note(f"Модель показывает неизвестных: {counts['unknown']}")
     return [_check("Пропавшие данные показаны как неизвестные", counts["unknown"] >= len(hidden),
                    f"{counts['unknown']} из {len(hidden)}"),
@@ -163,7 +169,7 @@ def _incomplete(world: World, plan: dict) -> list[dict]:
 
 
 def _concurrent(world: World, plan: dict) -> list[dict]:
-    todo = compiler.ready_changes(plan)
+    todo = compiler.ready_changes(plan, action="create")
     address = todo[-1]["address"]
     row = world.design["overrides"].get(address, {})
     world.design["overrides"][address] = {
@@ -177,7 +183,7 @@ def _concurrent(world: World, plan: dict) -> list[dict]:
 
 
 def _conflict(world: World, plan: dict) -> list[dict]:
-    todo = compiler.ready_changes(plan)
+    todo = compiler.ready_changes(plan, action="create")
     if len(todo) < 2:
         return [_check("Есть что столкнуть", False, "Нужно хотя бы два готовых изменения")]
     pair = [todo[0]["address"], todo[1]["address"]]
@@ -195,14 +201,35 @@ def _conflict(world: World, plan: dict) -> list[dict]:
             _check("Остальные ресурсы не пострадали", others, f"Готовы: {after['counts']['ready']}")]
 
 
+def _edit(world: World, plan: dict) -> list[dict]:
+    world.converge()
+    made = sum(world.created.values())
+    part = next((c for c in world.design["components"] if c["kind"] != "bot"), None)
+    built = {a for a, b in world.facts["bindings"].items() if b.get("object")}
+    if part is None or not any(a.endswith("/" + part["key"]) for a in built):
+        return [_check("Есть что менять", False, "В сети нет созданных каналов или групп")]
+    part["settings"]["about"] = "Проверка правки: {{CITY_NAME}}"
+    # В копии описание известно: у настоящих объектов его приносит проверка.
+    for a in built:
+        world.facts["bindings"][a]["object"]["about"] = world.facts["bindings"][a]["object"]["about"] or ""
+    todo = compiler.ready_changes(world.plan(), action="update")
+    world.note(f"В шаблоне «{part['title']}» сменили описание: к правке готово {len(todo)}", bool(todo))
+    world.execute(todo)
+    left = [c for c in world.plan()["changes"] if c["action"] == "update" and c["readiness"] == "ready"]
+    world.note(f"После правки осталось расхождений: {len(left)}", not left)
+    return [_check("Правка меняет готовое, а не создаёт новое", sum(world.created.values()) == made and bool(todo),
+                   f"Изменено: {world.edited}, новых объектов: {sum(world.created.values()) - made}"),
+            _check("Факт снова совпал с проектом", not left, f"Расхождений: {len(left)}")]
+
+
 _RUN = {"clean": _clean, "failure": _failure, "account_loss": _account_loss,
-        "incomplete": _incomplete, "concurrent": _concurrent, "conflict": _conflict}
+        "incomplete": _incomplete, "concurrent": _concurrent, "conflict": _conflict, "edit": _edit}
 
 
 def run(design: dict, facts: dict, scenario: str) -> dict:
     world = World(design, facts)
     plan = world.plan()
-    if not compiler.ready_changes(plan) and scenario in ("failure", "concurrent", "conflict"):
+    if not compiler.ready_changes(plan, action="create") and scenario in ("failure", "concurrent", "conflict"):
         checks = [_check("Есть что проверять", False, "В плане нет готовых изменений")]
     else:
         checks = _RUN[scenario](world, plan)

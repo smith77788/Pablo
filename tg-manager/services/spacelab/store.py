@@ -88,6 +88,8 @@ async def _move(conn: Any, pid: int, branch: str, vid: int, space: dict[str, Any
 
 
 async def list_projects(pool: Any, owner: int) -> list[dict[str, Any]]:
+    from services.spacelab import sync
+    await sync.adopt(pool, owner)
     rows = await pool.fetch(
         """SELECT p.id, p.kind, p.title, p.community_id, p.updated_at, c.title AS community, c.status AS community_status,
                   (SELECT COUNT(*) FROM sp_versions v WHERE v.project_id=p.id) AS versions,
@@ -147,6 +149,7 @@ def _refs(space: dict[str, Any]) -> set[str] | None:
 async def state(pool: Any, owner: int, pid: int, branch: str = MAIN) -> dict[str, Any]:
     from services.spacelab import sync       # sync пишет версии через этот модуль
     async with pool.acquire() as conn:
+        await sync.adopt(conn, owner)
         p = await _project(conn, owner, pid)
         head = await _head(conn, pid, branch)
         facts, today = await _facts(conn, pid), await _today(conn)
@@ -329,6 +332,12 @@ async def undo(pool: Any, owner: int, pid: int, branch: str, head_id: int, vid: 
         return out
 
     return await commit(pool, owner, pid, branch, head_id, change, source="undo", reason=f"Отменено: {v['reason'] or 'правка'}")
+
+
+async def back_ops(pool: Any, owner: int, pid: int, branch: str, vid: int) -> list[dict[str, Any]]:
+    async with pool.acquire() as conn:
+        await _project(conn, owner, pid)
+        return md.diff((await _head(conn, pid, branch))["model"], (await _version(conn, pid, vid))["model"])
 
 
 async def restore(pool: Any, owner: int, pid: int, branch: str, head_id: int, vid: int, node: str = "") -> dict[str, Any]:

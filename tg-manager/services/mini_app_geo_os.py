@@ -46,12 +46,13 @@ def _key(body: dict) -> str:
 def _view(design: dict, facts: dict, head: dict) -> dict:
     """Всё, что экрану нужно от проекта: модель, план и партия-разведчик."""
     plan = compiler.compile_plan(design, facts)
-    pick = scout.pick(compiler.ready_changes(plan))
+    pick = scout.pick(compiler.ready_changes(plan, action="create"))
     # Тексты постов и описаний экран берёт по одному ресурсу: на пятистах они
     # весили бы больше всей остальной модели.
-    plan["changes"] = [{k: v for k, v in c.items() if k != "payload"} for c in plan["changes"]]
+    plan["changes"] = [{k: v for k, v in c.items() if k not in ("payload", "edit")} for c in plan["changes"]]
     operations = {b["op"]["id"]: {"id": str(b["op"]["id"]), "in_flight": b["op"]["in_flight"]}
                   for b in facts["bindings"].values() if b["op"]}
+    operations |= {o["id"]: {"id": str(o["id"]), "in_flight": o["in_flight"]} for o in facts.get("syncs", [])}
     return {
         "design": design, "twin": twin.build(design, facts), "plan": plan, "scout": pick,
         "accounts": facts["accounts"], "operations": [operations[i] for i in sorted(operations, reverse=True)[:5]],
@@ -274,6 +275,10 @@ def setup_routes(app: web.Application, pool) -> None:
         return {"changed": await store.observe(pool, uid, project)}
 
     @guard
+    async def verify(request, uid, project, _body):
+        return await store.verify(pool, uid, project)
+
+    @guard
     async def journal(request, uid, project, _body):
         before = request.query.get("before")
         limit = _list_limit(request, 50, 200)
@@ -312,6 +317,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/geo_os/{project_id}/approvals/{approval_id}", approval)
     app.router.add_post("/api/miniapp/geo_os/{project_id}/launch", launch)
     app.router.add_post("/api/miniapp/geo_os/{project_id}/observe", observe)
+    app.router.add_post("/api/miniapp/geo_os/{project_id}/verify", verify)
     app.router.add_get("/api/miniapp/geo_os/{project_id}/journal", journal)
     app.router.add_post("/api/miniapp/geo_os/{project_id}/bind", bind)
     app.router.add_post("/api/miniapp/geo_os/{project_id}/unbind", unbind)
