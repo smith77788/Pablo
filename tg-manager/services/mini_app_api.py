@@ -3349,6 +3349,14 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         from services import owner_sessions as _os
         sid = await _os.open_session(pool, user["user_id"], login_kind,
                                      _os.request_meta(request))
+        # Пояс устройства — пояс владельца, пока он не выбрал свой в Настройках:
+        # иначе тихие часы и время в боте у него шли по Москве. Вход от этого
+        # не зависит.
+        try:
+            from services import quiet_hours as _qh
+            await _qh.note_device_zone(pool, user["user_id"], body.get("tz"))
+        except Exception as exc:
+            log.warning("auth: device zone not saved (%s)", type(exc).__name__)
         # Сессия ВСЕГДА на основном токене: её проверяет _get_uid по основному.
         # Окно записи — час от подписи Telegram (mini_app_auth.WRITE_WINDOW):
         # перехваченная initData сутки годится для входа, но не для изменений.

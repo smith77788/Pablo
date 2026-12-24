@@ -10651,10 +10651,17 @@ function _mirrorId() {
   } catch(_) { return null; }
 }
 
+// Тело входа: подпись Telegram, бот-зеркало и пояс устройства (пояс владельца,
+// пока он не выбрал свой в Настройках; services/quiet_hours.note_device_zone).
+function _authBody() {
+  const b = {initData: tg.initData, mirror: _mirrorId() || undefined};
+  try { b.tz = Intl.DateTimeFormat().resolvedOptions().timeZone; } catch(_) {}
+  return b;
+}
+
 async function acquireSessionToken(accept=(token,proof)=>(_deviceProof=proof,token), allows) {
   if (tg.initData) {                       // обычный путь внутри Telegram
-    const _body = {initData: tg.initData};
-    const _m = _mirrorId(); if (_m) _body.mirror = _m;
+    const _body = _authBody(), _m = _body.mirror;
     const r = await fetchT('/api/miniapp/auth', {
       method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify(_body),
@@ -10980,8 +10987,7 @@ function _reAuth() {
         await acquireSessionToken(renew, proof => TK===before && proof===_editorProof());
         return;
       }
-      const _rb = {initData: tg.initData};
-      const _rm = _mirrorId(); if (_rm) _rb.mirror = _rm;
+      const _rb = _authBody(), _rm = _rb.mirror;
       const r = await fetchT('/api/miniapp/auth', {
         method:'POST', headers:{'Content-Type':'application/json', 'Authorization':'Bearer '+TK},
         body: JSON.stringify(_rb),
