@@ -613,6 +613,9 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # Рано: deep-link /start должен дойти сюда раньше общего /start.
     from bot.handlers import inline_crm as inline_crm_handler
     dp.include_router(inline_crm_handler.router)
+    # Вопрос-приглашение сообщества: ссылка /start cbq_<токен> раньше общего /start.
+    from bot.handlers import community_live_handler
+    dp.include_router(community_live_handler.guest_router)
     # Куратор знаний ботов-продавцов: шаги ввода (ответ, файл переписки) — рано.
     from bot.handlers import sales_knowledge as sales_knowledge_handler
     dp.include_router(sales_knowledge_handler.router)
@@ -691,7 +694,6 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # После охраны: её групповой обработчик отдаёт апдейт дальше (SkipHandler).
     from bot.handlers import community_society as community_society_handler
     dp.include_router(community_society_handler.router)
-    from bot.handlers import community_live_handler
     dp.include_router(community_live_handler.router)
     # Заявки на вступление: уведомление владельцу и кнопки «Одобрить/Отклонить»
     # (в том числе для заявок, пришедших подключённым ботам).
