@@ -11846,6 +11846,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     # Ферма отлёжки ресурсов (services/mini_app_farm.py).
     from services import mini_app_farm
     mini_app_farm.setup_routes(app, pool)
+    # Паспорта, версии, черновики и модель отказов (services/resource_lifecycle).
+    from services import mini_app_resource_lifecycle
+    mini_app_resource_lifecycle.setup_routes(app, pool)
     mini_app_accounts.setup_routes(app, pool)
     from services import mini_app_account_extras
     mini_app_account_extras.setup_routes(app, pool)

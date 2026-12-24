@@ -7060,7 +7060,7 @@ async def set_channel_photo(
         return ""
     except Exception as e:
         log.warning("set_channel_photo error: %s", e)
-        return str(e)[:200]
+        return str(e)[:200] or type(e).__name__  # у таймаута пустой текст: «» значило бы успех
     finally:
         try:
             await safe_disconnect(client)
@@ -7088,7 +7088,7 @@ async def set_channel_username(
         return ""
     except Exception as e:
         log.exception("set_channel_username error: %s", e)
-        return str(e)[:200]
+        return str(e)[:200] or type(e).__name__  # у таймаута пустой текст: «» значило бы успех
     finally:
         try:
             await safe_disconnect(client)
@@ -10802,7 +10802,7 @@ async def update_account_username(
         if isinstance(e, FloodWaitError):
             return f"FloodWait {e.seconds}с — подождите перед изменением username"
         log.exception("update_account_username error: %s", e)
-        return str(e)[:200]
+        return str(e)[:200] or type(e).__name__
     finally:
         try:
             await safe_disconnect(client)
