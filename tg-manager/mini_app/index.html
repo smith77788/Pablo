@@ -14406,12 +14406,13 @@ function _opDetControlsHtml(o) {
 const OPDET_NO_ACCOUNTS = ['run_broadcast', 'network_broadcast'];
 function _opDetExecutorsHtml(o) {
   const ex = Array.isArray(o.executors) ? o.executors : [];
-  if (!ex.length) return '';
+  const note = '<div class="field-note" style="padding:12px 16px">' + (o.executors_unavailable ? 'Данные об исполнителях неполные.' : 'Нет подтверждённых данных об исполнителях.') + '</div>';
+  if (!ex.length) return note;
   const live = _opIsLive(o) && ['stopping','stopped'].indexOf(String(o.lifecycle||'')) < 0;
   const canStop = live && OPDET_NO_ACCOUNTS.indexOf(String(o.op_type||'')) < 0;
   const active = ex.filter(e => !e.stopped).length;
   const _bad = ex.filter(e => e.outcome && e.outcome.err && !e.outcome.ok).length;
-  let h = `<div class="sec" style="margin-top:12px">📱 Исполнители · выбрано ${num(ex.filter(e=>e.chosen).length)}, не снято ${num(active)}${ex.some(e=>e.stopped)?', снято '+num(ex.length-active):''}</div>`
+  let h = (o.executors_unavailable ? note : '') + `<div class="sec" style="margin-top:12px">📱 Исполнители · выбрано ${num(ex.filter(e=>e.chosen).length)}, не снято ${num(active)}${ex.some(e=>e.stopped)?', снято '+num(ex.length-active):''}</div>`
     + (_bad ? `<div style="margin:0 16px 6px;font-size:var(--fs-md);color:var(--red)">${num(_bad)} ${plural(_bad,'аккаунт','аккаунта','аккаунтов')} не сделали ни одной цели, только ошибки — они вверху списка</div>` : '')
     + `
     <div class="lst" style="margin:0 16px" id="opdetExec">` + ex.map(e => {
@@ -14714,7 +14715,6 @@ async function openOpDetail(opId) {
         </div>`;
     }
     if (typeof opDetTabsHtml === 'function') {
-      if (!ex) ex = '<div class="field-note" style="padding:12px 16px">Аккаунты этой операции не назначались по одному — исполнителей подбирал флот.</div>';
       pr = (pr || '<div class="field-note" style="padding:12px 16px">Параметров для показа нет.</div>') + opDetParamsPolicyHtml(o)
         + (o.journal_unavailable || !['waiting','paused'].includes(String(o.lifecycle||'')) ? '' : `<div style="padding:8px 16px 0"><button class="btn btn-s" onclick="openOpClone(${Number(o.id)})" style="width:100%">✏️ Повторить с правками</button></div>`);
       // Телефон: одна колонка, управление закреплено снизу. Широкий экран:
