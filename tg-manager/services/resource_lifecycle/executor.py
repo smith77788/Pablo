@@ -10,7 +10,7 @@ import json
 import logging
 from datetime import timedelta
 
-from services.resource_lifecycle import genome, passport, store
+from services.resource_lifecycle import genome, passport, sources, store
 from services.resource_lifecycle.store import LifecycleError, note
 
 log = logging.getLogger(__name__)
@@ -72,7 +72,7 @@ def card_facts(card: dict) -> list[dict]:
         manages = bool(card["creator"] or card.get("admin"))
         out.append(seen("control", "confirmed", manages, source=src,
                         reason="" if manages else "Аккаунт больше не управляет ресурсом"))
-    for key in ("title", "about", "short_info", "avatar", "discussion"):
+    for key in ("title", "about", "short_info", "avatar", "discussion", "content"):
         if card.get(key) is not None:
             out.append(seen(key, "confirmed", card[key], source=src))
     if card.get("username") is not None and not card.get("bot"):
@@ -83,10 +83,12 @@ def card_facts(card: dict) -> list[dict]:
 
 # ── Запросы владельца ────────────────────────────────────────────────────────
 
-async def request(pool, owner_id: int, ref: int, kind: str, fields: list[str] | None = None) -> dict:
+async def request(pool, owner_id: int, origin: str, ref: int, kind: str, fields: list[str] | None = None) -> dict:
     """Поставить сверку или исправление. Исправление фиксирует ТОЧНЫЕ значения, которые видел владелец."""
-    item = await store.one(pool, owner_id, "farm", ref)
-    if not item["tended"]:
+    item = await store.one(pool, owner_id, origin, ref)
+    if kind == "repair" and origin != "farm":
+        raise LifecycleError("Исправление работает для ресурсов фермы. Этот ресурс меняется в его карточке", 409)
+    if origin == "farm" and not item["tended"]:
         raise LifecycleError("Ферма этим ресурсом больше не управляет", 409)
     want: dict = {}
     if kind == "repair":
@@ -97,10 +99,27 @@ async def request(pool, owner_id: int, ref: int, kind: str, fields: list[str] | 
         if not want or set(fields or []) - broken:
             raise LifecycleError("Исправлять нечего: расхождение с Telegram не подтверждено. Обновите паспорт", 409)
     row = await pool.fetchrow(
-        "INSERT INTO rl_requests(owner_id,ref,kind,want) VALUES($1,$2,$3,$4::jsonb) "
-        "ON CONFLICT (owner_id,ref,kind) WHERE status IN ('pending','running') DO NOTHING RETURNING id",
-        owner_id, ref, kind, json.dumps(want, ensure_ascii=False))
+        "INSERT INTO rl_requests(owner_id,origin,ref,kind,want) VALUES($1,$2,$3,$4,$5::jsonb) "
+        "ON CONFLICT (owner_id,origin,ref,kind) WHERE status IN ('pending','running') DO NOTHING RETURNING id",
+        owner_id, origin, ref, kind, json.dumps(want, ensure_ascii=False))
     return {"queued": row is not None, "already": row is None}
+
+
+async def verify_many(pool, owner_id: int, origin: str, refs: list[int], *, quiet: timedelta = timedelta(),
+                      limit: int = sources.LIMIT) -> int:
+    """Поставить сверку списку ресурсов; чужие и снятые с фермы не попадают. Возвращает число новых запросов.
+
+    quiet — сколько не повторять сверку того же ресурса: автоматический заказчик не должен спрашивать по кругу.
+    """
+    mine = {i["ref"] for i in await sources.load(pool, owner_id, origin, refs) if i["tended"] or origin != "farm"}
+    rows = await pool.fetch(
+        "INSERT INTO rl_requests(owner_id,origin,ref,kind) SELECT $1,$2,x,'verify' FROM unnest($3::bigint[]) WITH ORDINALITY t(x,n) "
+        "WHERE NOT EXISTS (SELECT 1 FROM rl_requests q WHERE q.owner_id=$1 AND q.origin=$2 AND q.ref=x "
+        "AND q.kind='verify' AND q.created_at > now()-$4::interval) "
+        "ORDER BY n LIMIT $5 "
+        "ON CONFLICT (owner_id,origin,ref,kind) WHERE status IN ('pending','running') DO NOTHING RETURNING id",
+        owner_id, origin, [r for r in refs if r in mine], quiet, limit)
+    return len(rows)
 
 
 async def cancel(pool, owner_id: int, request_id: int) -> bool:
@@ -148,13 +167,16 @@ async def run_requests(pool, owner_id: int, op_id: int, accounts, limit: int = 2
             "ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *", owner_id)
         if req is None:
             break
-        found = await store.assemble(pool, owner_id, "farm", req["ref"])
-        if not found or not found[0]["tended"]:
-            await _finish(pool, req["id"], "failed", "Ферма этим ресурсом больше не управляет")
+        origin = req["origin"]
+        found = await store.assemble(pool, owner_id, origin, [req["ref"]])
+        row = await sources.peer(pool, owner_id, origin, req["ref"])
+        if not found or row is None or (origin == "farm" and not found[0]["tended"]):
+            await _finish(pool, req["id"], "failed", "Ферма этим ресурсом больше не управляет" if origin == "farm"
+                          else "Ресурса больше нет в каталоге")
             continue
         item = found[0]
         if item["kind"] == "bot":
-            await _verify_bot(pool, owner_id, req, done)
+            await _verify_bot(pool, owner_id, req, row["token"], done)
             continue
         acc = await _worker(pool, owner_id, item, accounts)
         if acc is None:
@@ -164,8 +186,6 @@ async def run_requests(pool, owner_id: int, op_id: int, accounts, limit: int = 2
             await _postpone(pool, req["id"], "Аккаунт занят другой операцией", 10 * 60)
             continue
         try:
-            row = await pool.fetchrow("SELECT tg_id, access_hash, username FROM farm_resources "
-                                      "WHERE id=$1 AND owner_id=$2", req["ref"], owner_id)
             if req["kind"] == "verify":
                 await _verify(pool, owner_id, req, acc, item, row, done)
             else:
@@ -188,22 +208,20 @@ async def _settle_card(pool, owner_id: int, req, card: dict, done: dict) -> None
         await _postpone(pool, req["id"], "Telegram не ответил на проверку: " + tg.short_reason(card),
                         max(_RETRY_S, int(card.get("seconds") or 0) + 60))
         return
-    await store.observe(pool, owner_id, "farm", req["ref"], facts)
+    await store.observe(pool, owner_id, req["origin"], req["ref"], facts)
     done["verified"] += 1
     await _finish(pool, req["id"], "done", f"Сверено свойств: {len(facts)}")
 
 
 async def _verify(pool, owner_id: int, req, acc: dict, item: dict, row, done: dict) -> None:
     from services import resource_farm_tg as tg
-    card = await tg.check_alive(acc, int(row["tg_id"]), _hash_for(acc, item, row))
+    card = await tg.check_alive(acc, int(row["tg_id"]), _hash_for(acc, item, row), content=True)
     await _settle_card(pool, owner_id, req, card, done)
 
 
-async def _verify_bot(pool, owner_id: int, req, done: dict) -> None:
+async def _verify_bot(pool, owner_id: int, req, enc: str | None, done: dict) -> None:
     from services import resource_farm_tg as tg
     from services.token_vault import decrypt_token
-    enc = await pool.fetchval("SELECT bot_token_enc FROM farm_resources WHERE id=$1 AND owner_id=$2",
-                              req["ref"], owner_id)
     token = decrypt_token(enc) if enc else ""
     if not token:
         await _finish(pool, req["id"], "failed", "У бота нет сохранённого токена")
@@ -264,4 +282,4 @@ async def _repair(pool, owner_id: int, req, acc: dict, item: dict, row, done: di
     await _finish(pool, req["id"], status, ". ".join(text))
 
 
-__all__ = ["card_facts", "created", "note", "outcome_of", "request", "cancel", "run_requests", "seen", "step"]
+__all__ = ["card_facts", "created", "note", "outcome_of", "request", "cancel", "run_requests", "seen", "step", "verify_many"]

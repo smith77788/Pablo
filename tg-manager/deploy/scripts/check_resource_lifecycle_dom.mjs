@@ -40,6 +40,12 @@ function backend() {
   s.api=(url,req)=>{
     const at=url.pathname.replace('/api/miniapp/',''), body=req.method()==='POST'?req.postDataJSON():null;
     if (at==='auth') return {token:'offline-owner'};
+    if (at.startsWith('farm/')) {
+      if (body) { s.writes.push([at,body]); return {ok:true,profile:{id:9}}; }
+      if (at==='farm/profiles') return {ok:true,items:[{id:3,name:LONG},{id:9,name:'С резервом'}]};
+      if (at==='farm/orders/4') return {ok:true,order:{id:4,status:'running',status_label:'Идёт',quantity:3,shortfall:2,auto_fill:true,counts:{},item_labels:{},recipients:[],
+        held:{unknown:1,not_ready:1,causes:[{title:'Права владельца подтверждены',why:EVIL,count:1}]}}};
+    }
     if (!at.startsWith('lifecycle/')) return {ok:true,rows:[],items:[],stats:{},accounts:[],bots:[],channels:[],sessions:[]};
     (body?s.writes:s.reads).push([at.slice(10),body]);
     switch(at.slice(10)) {
@@ -47,13 +53,18 @@ function backend() {
         causes:[{title:'Название не совпадает',why:EVIL,severity:'not_ready',resources:['farm:1']}],single_points:[{account:7,resources:['farm:1']}],
         items:[item('1',EVIL,'not_ready','Название: не то'),item('2',LONG,'unknown','Нет сверки')]};
       case 'resources/farm/1': return {ok:true,fields:FIELDS,passport:{key:'farm:1',origin:'farm',origin_label:'Ферма',ref:'1',kind:'channel',
-        title:EVIL,address:'@space',status_label:'Отлёживается',created_at:AT,can_act:true,rev:s.rev,conflicts:[],events:[],
+        title:EVIL,address:'@space',status_label:'Отлёживается',created_at:AT,can_verify:true,can_repair:true,rev:s.rev,conflicts:[],events:[],
         assessment:{verdict:'not_ready',label:VERDICTS.not_ready,met:4,total:5,probes:[],requirements:[{key:'title',title:'Название',ok:false,why:'Задано другое',fix:'repair'}]},
         facts:[{field:'title',label:'Название',state:'confirmed',state_label:'Подтверждено',reason:'',want:EVIL,have:LONG,matches:false,source:'Telegram',at:AT}],
         config:[setting('topic','Тема',s.topic,s.topic),setting('public','Публичный адрес','да',true)],
         requests:s.request?[s.request]:[],revisions:[{rev:s.rev,note:'Правка',at:AT,changes:[]}]}};
       case 'resources/farm/1/settings': s.topic=body.changes.topic; s.rev++; return {ok:true,rev:s.rev};
       case 'resources/farm/1/repair': s.request={id:'9',kind:'repair',status:'pending',note:'',at:AT}; return {ok:true,queued:true,started:true};
+      case 'verify': return {ok:true,queued:1,asked:1,started:false};
+      case 'drafts/plan': return {ok:true,created:body.bodies.length};
+      case 'lab/outage': return {ok:true,shown:2,total:9,accounts:[{id:7,name:'space_admin_with_long_name',resources:2,alone:1},{id:8,name:'',resources:1,alone:0}],
+        result:body.accounts.length?{labels:VERDICTS,before:{ready:2,not_ready:0,unknown:0},after:{ready:1,not_ready:1,unknown:0},
+          stopped:[{origin:'farm',ref:'1',title:EVIL,by:null}],kept:[{origin:'farm',ref:'2',title:LONG,by:8}]}:null};
       case 'drafts': return {ok:true,total:1,items:[{...draft(),head:s.draft.body,note:'',stale:null}]};
       case 'drafts/5': if (body) Object.assign(s.draft,{body:body.body,proofs:body.proofs,version:body.version+1}); return {ok:true,draft:draft()};
       case 'drafts/5/approve': Object.assign(s.draft,{status:'approved',status_label:'Одобрен'}); return {ok:true,draft:draft()};
@@ -153,6 +164,57 @@ for (const width of [320,390,430]) {
     await fits();
     assert.deepEqual(s.writes[0][1],{kind:'channel',variants:[
       {name:'А',values:{topic:'небо',public:true,backup_admin:false}},{name:'Б',values:{public:true,backup_admin:true}}]});
+    await clean();
+  });
+}
+
+for (const width of [320,390,430]) {
+  test(width+'px: потеря аккаунта, план и сверка списком',async t=>{
+    const {p,s,press,fits,clean}=await open(t,width);
+    await p.evaluate(()=>openResourceLab('outage'));
+    await p.getByLabel(/#7 @space_admin/).check();
+    await fits();
+    await press('#s-lab','Показать последствия');
+    await p.locator('#s-lab',{hasText:'Остановятся: 1'}).waitFor();
+    await p.locator('#s-lab',{hasText:'Подхватит резерв: 1'}).waitFor();
+    assert.ok(await p.getByLabel(/#7 @space_admin/).isChecked());
+    assert.deepEqual(s.writes.at(-1),['lab/outage',{accounts:[7]}]);
+    await fits();
+    await p.evaluate(()=>openResourceDraft('new'));
+    await p.fill('#lab-text','Первый текст\n---\nВторой текст');
+    await press('#s-lab-draft','Сохранить черновик');
+    assert.equal(s.writes.at(-1)[0],'lab/outage','без даты план не отправляется');
+    await p.fill('#lab-after','2027-01-10T10:00');
+    await p.fill('#lab-step','2');
+    await fits();
+    await press('#s-lab-draft','Сохранить черновик');
+    await p.waitForFunction(()=>STACK.at(-1)==='s-lab');
+    const plan=s.writes.filter(w=>w[0]==='drafts/plan');
+    assert.deepEqual(plan.map(w=>[w[1].ref,w[1].bodies,w[1].every_days]),[['1',['Первый текст','Второй текст'],2]]);
+    await p.evaluate(()=>openResourceLifecycle());
+    await press('#s-rl','Сверить неизвестные: 1');
+    await p.waitForTimeout(100);
+    assert.deepEqual(s.writes.at(-1),['verify',{origin:'farm',refs:['2']}]);
+    await clean();
+  });
+
+  test(width+'px: вариант становится заданием, заказ объясняет недобор',async t=>{
+    const {p,s,press,fits,clean}=await open(t,width);
+    await p.evaluate(()=>openResourceLab('compare'));
+    await press('#s-lab','Сравнить');
+    await p.locator('#lab-result summary').nth(1).click();
+    await fits();
+    await press('#lab-result','Создать ресурсы по варианту Б');
+    await p.waitForFunction(()=>document.getElementById('farm-c-prof')?.value==='9');
+    assert.deepEqual(s.writes.filter(w=>w[0]==='farm/profiles').map(w=>w[1]),[{name:'Вариант Б · с резервом',backup_admin:true}]);
+    assert.ok(await p.isChecked('#farm-c-pub'));
+    assert.ok(!await p.isChecked('#farm-c-ava'));
+    await fits();
+    await p.evaluate(()=>{ FARM_ORDER_OPEN=4; return farmTab('orders'); });
+    await p.locator('#farm-body',{hasText:'Срок выдержан, но выдавать рано'}).waitFor();
+    await fits();
+    await press('#farm-body','Открыть готовность');
+    await p.waitForFunction(()=>STACK.at(-1)==='s-rl');
     await clean();
   });
 }

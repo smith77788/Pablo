@@ -454,8 +454,18 @@ async def view_and_react(acc: dict, tg_id: int, access_hash: int, msg_ids: list[
         await _disconnect(client)
 
 
-async def check_alive(acc: dict, tg_id: int, access_hash: int) -> dict:
-    """Жив ли ресурс и владеет ли им ещё этот аккаунт."""
+async def _has_posts(client, peer) -> bool | None:
+    """Есть ли в ресурсе хоть одна публикация. None — Telegram не ответил: это не «пусто»."""
+    try:
+        last = await asyncio.wait_for(client.get_messages(peer, limit=10), timeout=_REQ_TIMEOUT)
+    except Exception as e:  # noqa: BLE001 - карточка уже получена; без этого ответа поле остаётся неизвестным
+        log.info("resource_farm_tg: публикации не прочитаны: %s", type(e).__name__)
+        return None
+    return any(getattr(m, "action", None) is None for m in last)
+
+
+async def check_alive(acc: dict, tg_id: int, access_hash: int, *, content: bool = False) -> dict:
+    """Жив ли ресурс и владеет ли им ещё этот аккаунт. content — посмотреть и на публикации."""
     from telethon.tl.functions.channels import GetFullChannelRequest
     client = None
     try:
@@ -469,10 +479,11 @@ async def check_alive(acc: dict, tg_id: int, access_hash: int) -> dict:
         restricted = bool(getattr(ch, "restricted", False) or getattr(ch, "scam", False)
                           or getattr(ch, "fake", False))
         photo = type(getattr(ch, "photo", None)).__name__
+        posts = await _has_posts(client, peer) if content and not restricted else None
         # Свойства карточки приходят тем же ответом: отдельных запросов паспорту ресурса не нужно.
         return {"outcome": "ok", "creator": bool(getattr(ch, "creator", False)),
                 "admin": getattr(ch, "admin_rights", None) is not None,
-                "restricted": restricted,
+                "restricted": restricted, "content": posts,
                 "title": getattr(ch, "title", None), "about": getattr(info, "about", None),
                 "username": getattr(ch, "username", None) or "",
                 "avatar": photo not in ("ChatPhotoEmpty", "NoneType"),

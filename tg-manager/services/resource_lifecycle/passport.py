@@ -24,7 +24,7 @@ FRESH = timedelta(days=3)
 ATTEMPT_LIMIT = timedelta(minutes=15)
 # Свойства, которые не задаются человеком, но наблюдаются.
 OBSERVED_RU = {"alive": "Доступен в Telegram", "control": "Права владельца",
-               "backup": "Резервный администратор", "content": "Публикации"}
+               "backup": "Резервный администратор", "content": "Есть публикации"}
 
 
 def label(key: str) -> str:
@@ -76,7 +76,7 @@ def card(kind: str, resolved: dict[str, dict], facts: dict[str, dict], now: date
     """Строки паспорта: замысел, факт, состояние и доказательство каждого наблюдаемого свойства."""
     rows = []
     keys = [k for k, f in genome.FIELDS.items() if f.observed and kind in f.kinds]
-    for key in ["alive", "control", *keys]:
+    for key in ["alive", "control", *keys, "content"]:
         item, fact = resolved.get(key), facts.get(key)
         if item is None and fact is None and key not in ("alive", "control"):
             continue

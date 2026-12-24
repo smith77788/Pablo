@@ -12,6 +12,7 @@ from services.resource_lifecycle import drafts, executor, genome, profiles, sour
 from services.resource_lifecycle.store import LifecycleError
 
 _MAX_VARIANTS = 4
+_MAX_VERIFY = 100
 
 
 def _number(raw: str) -> int:
@@ -61,12 +62,6 @@ def setup_routes(app: web.Application, pool) -> None:
             raise LifecycleError("Не найдено", 404)
         return origin, _number(request.match_info["ref"])
 
-    def farm_ref(request: web.Request) -> int:
-        origin, ref = target(request)
-        if origin != "farm":
-            raise LifecycleError("Сверка и исправление работают для ресурсов фермы", 409)
-        return ref
-
     async def lifecycle_overview(uid, request, data):
         origin = request.query.get("origin", "farm")
         if origin not in sources.ORIGINS:
@@ -100,14 +95,24 @@ def setup_routes(app: web.Application, pool) -> None:
             raise LifecycleError(str(exc), 403) from exc
 
     async def lifecycle_verify(uid, request, data):
-        res = await executor.request(pool, uid, farm_ref(request), "verify")
+        res = await executor.request(pool, uid, *target(request), "verify")
         return {**res, "started": await _start(uid)}
+
+    async def lifecycle_verify_many(uid, request, data):
+        origin, refs = data.get("origin"), data.get("refs")
+        if origin not in list(sources.ORIGINS):
+            raise LifecycleError("Такого раздела нет")
+        if not isinstance(refs, list) or not 1 <= len(refs) <= _MAX_VERIFY or any(
+                not isinstance(r, str) for r in refs):
+            raise LifecycleError(f"За раз можно сверить от 1 до {_MAX_VERIFY} ресурсов")
+        queued = await executor.verify_many(pool, uid, origin, [_number(r) for r in dict.fromkeys(refs)])
+        return {"queued": queued, "asked": len(set(refs)), "started": bool(queued) and await _start(uid)}
 
     async def lifecycle_repair(uid, request, data):
         fields = data.get("fields")
         if not isinstance(fields, list) or not fields or any(f not in executor.REPAIRABLE for f in fields):
             raise LifecycleError("Выберите, что исправить")
-        res = await executor.request(pool, uid, farm_ref(request), "repair", fields)
+        res = await executor.request(pool, uid, *target(request), "repair", fields)
         return {**res, "started": await _start(uid)}
 
     async def lifecycle_request_cancel(uid, request, data):
@@ -150,6 +155,22 @@ def setup_routes(app: web.Application, pool) -> None:
             checked.append({"name": str(v.get("name") or f"Вариант {i}")[:40], "values": clean})
         return twin.compare(kind, checked, list(dict.fromkeys(faults)))
 
+    async def lifecycle_outage(uid, request, data):
+        lost = data.get("accounts", [])
+        if not isinstance(lost, list) or any(type(a) is not int for a in lost):
+            raise LifecycleError("Выберите аккаунты")
+        items = [*await store.assemble(pool, uid, "farm"), *await store.assemble(pool, uid, "channel")]
+        accounts = twin.load_by_account(items)
+        names = {r["id"]: r["username"] for r in await pool.fetch(
+            "SELECT id, username FROM tg_accounts WHERE owner_id=$1 AND id=ANY($2::bigint[])",
+            uid, [a["id"] for a in accounts])}
+        return {"accounts": [{**a, "name": names.get(a["id"]) or ""} for a in accounts], "shown": len(items),
+                "total": await sources.count(pool, uid, "farm") + await sources.count(pool, uid, "channel"),
+                "result": twin.without_accounts(items, set(lost), store.now()) if lost else None}
+
+    async def lifecycle_draft_plan(uid, request, data):
+        return await drafts.plan(pool, uid, data)
+
     async def lifecycle_drafts(uid, request, data):
         return await drafts.listing(pool, uid)
 
@@ -174,11 +195,14 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/lifecycle/resources/{origin}/{ref}/restore", guarded(lifecycle_restore, body=True))
     app.router.add_post("/api/miniapp/lifecycle/resources/{origin}/{ref}/verify", guarded(lifecycle_verify, body=True))
     app.router.add_post("/api/miniapp/lifecycle/resources/{origin}/{ref}/repair", guarded(lifecycle_repair, body=True))
+    app.router.add_post("/api/miniapp/lifecycle/verify", guarded(lifecycle_verify_many, body=True))
     app.router.add_post("/api/miniapp/lifecycle/requests/{rid}/cancel", guarded(lifecycle_request_cancel, body=True))
     app.router.add_get("/api/miniapp/lifecycle/profiles/{pid}/history", guarded(lifecycle_profile_history))
     app.router.add_post("/api/miniapp/lifecycle/profiles/{pid}/restore", guarded(lifecycle_profile_restore, body=True))
     app.router.add_get("/api/miniapp/lifecycle/lab", guarded(lifecycle_lab))
     app.router.add_post("/api/miniapp/lifecycle/lab/simulate", guarded(lifecycle_simulate, body=True))
+    app.router.add_post("/api/miniapp/lifecycle/lab/outage", guarded(lifecycle_outage, body=True))
+    app.router.add_post("/api/miniapp/lifecycle/drafts/plan", guarded(lifecycle_draft_plan, body=True))
     app.router.add_get("/api/miniapp/lifecycle/drafts", guarded(lifecycle_drafts))
     app.router.add_post("/api/miniapp/lifecycle/drafts", guarded(lifecycle_draft_create, body=True))
     app.router.add_get("/api/miniapp/lifecycle/drafts/{did}", guarded(lifecycle_draft))

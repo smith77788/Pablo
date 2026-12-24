@@ -50,7 +50,8 @@ async def owner(pool):
     for sql in ("DELETE FROM farm_resources WHERE owner_id=$1", "DELETE FROM farm_create_jobs WHERE owner_id=$1",
                 "DELETE FROM farm_profiles WHERE owner_id=$1", "DELETE FROM rl_facts WHERE owner_id=$1",
                 "DELETE FROM rl_fact_events WHERE owner_id=$1", "DELETE FROM rl_revisions WHERE owner_id=$1",
-                "DELETE FROM operation_queue WHERE owner_id=$1", "DELETE FROM managed_channels WHERE owner_id=$1",
+                "DELETE FROM operation_queue WHERE owner_id=$1", "DELETE FROM rl_requests WHERE owner_id=$1",
+                "DELETE FROM farm_orders WHERE owner_id=$1", "DELETE FROM managed_channels WHERE owner_id=$1",
                 "DELETE FROM managed_bots WHERE added_by=$1", "DELETE FROM tg_accounts WHERE owner_id=$1"):
         await pool.execute(sql, uid)
 
@@ -219,16 +220,16 @@ async def test_an_old_answer_does_not_replace_a_newer_one(pool, owner):
 async def test_a_mismatch_is_found_repaired_and_confirmed(pool, owner, monkeypatch):
     fakes = _telegram(monkeypatch, card={"title": "Чужое название"})
     rid = await _resource(pool, owner)
-    await executor.request(pool, owner, rid, "verify")
+    await executor.request(pool, owner, "farm", rid, "verify")
     assert await runner._has_tend_work(pool, owner)
     assert (await _tend(pool, owner))["checked"] == 1
     item = await store.one(pool, owner, "farm", rid)
     broken = [r["key"] for r in item["assessment"]["requirements"] if r["fix"] == "repair"]
     assert broken == ["title"]
     with pytest.raises(LifecycleError):  # исправлять можно только доказанное расхождение
-        await executor.request(pool, owner, rid, "repair", ["title", "about"])
-    assert (await executor.request(pool, owner, rid, "repair", ["title"]))["queued"]
-    assert (await executor.request(pool, owner, rid, "repair", ["title"]))["already"]
+        await executor.request(pool, owner, "farm", rid, "repair", ["title", "about"])
+    assert (await executor.request(pool, owner, "farm", rid, "repair", ["title"]))["queued"]
+    assert (await executor.request(pool, owner, "farm", rid, "repair", ["title"]))["already"]
     result = await _tend(pool, owner)
     assert result["repaired"] == 1 and result["notify_owner"]
     assert fakes["edit_channel_title"].await_args.args[2] == "Космос"
@@ -242,9 +243,9 @@ async def test_every_repairable_text_is_saved_after_the_answer(pool, owner, monk
     rid = await _resource(pool, owner)
     want = {"title": "Космос рядом", "about": "О звёздах", "public": True, "username": "space_near"}
     await store.save_overrides(pool, owner, "farm", rid, want, base_rev=0)
-    await executor.request(pool, owner, rid, "verify")
+    await executor.request(pool, owner, "farm", rid, "verify")
     await _tend(pool, owner)
-    await executor.request(pool, owner, rid, "repair", ["title", "about", "username"])
+    await executor.request(pool, owner, "farm", rid, "repair", ["title", "about", "username"])
     assert (await _tend(pool, owner))["repaired"] == 3
     row = await pool.fetchrow("SELECT title, about, username FROM farm_resources WHERE id=$1", rid)
     assert dict(row) == {k: want[k] for k in ("title", "about", "username")}
@@ -254,9 +255,9 @@ async def test_every_repairable_text_is_saved_after_the_answer(pool, owner, monk
 async def test_a_repair_with_a_lost_answer_stays_unknown_and_is_not_repeated(pool, owner, monkeypatch):
     fakes = _telegram(monkeypatch, card={"title": "Чужое"}, edit_channel_title=False)
     rid = await _resource(pool, owner)
-    await executor.request(pool, owner, rid, "verify")
+    await executor.request(pool, owner, "farm", rid, "verify")
     await _tend(pool, owner)
-    await executor.request(pool, owner, rid, "repair", ["title"])
+    await executor.request(pool, owner, "farm", rid, "repair", ["title"])
     await _tend(pool, owner)
     await _tend(pool, owner)
     assert fakes["edit_channel_title"].await_count == 1
@@ -270,9 +271,9 @@ async def test_a_repair_with_a_lost_answer_stays_unknown_and_is_not_repeated(poo
 async def test_a_changed_mind_stops_the_old_repair(pool, owner, monkeypatch):
     fakes = _telegram(monkeypatch, card={"title": "Чужое"})
     rid = await _resource(pool, owner)
-    await executor.request(pool, owner, rid, "verify")
+    await executor.request(pool, owner, "farm", rid, "verify")
     await _tend(pool, owner)
-    await executor.request(pool, owner, rid, "repair", ["title"])
+    await executor.request(pool, owner, "farm", rid, "repair", ["title"])
     await store.save_overrides(pool, owner, "farm", rid, {"title": "Другое"}, base_rev=0)
     await _tend(pool, owner)
     fakes["edit_channel_title"].assert_not_awaited()
@@ -283,9 +284,9 @@ async def test_a_restart_repeats_a_check_but_never_a_repair(pool, owner, monkeyp
     fakes = _telegram(monkeypatch)
     rid = await _resource(pool, owner)
     await pool.execute(
-        "INSERT INTO rl_requests(owner_id,ref,kind,want,status,started_at) VALUES"
-        "($1,$2,'verify','{}','running',now()-interval '1 hour'),"
-        "($1,$2,'repair','{\"title\":\"Космос\"}','running',now()-interval '1 hour')", owner, rid)
+        "INSERT INTO rl_requests(owner_id,origin,ref,kind,want,status,started_at) VALUES"
+        "($1,'farm',$2,'verify','{}','running',now()-interval '1 hour'),"
+        "($1,'farm',$2,'repair','{\"title\":\"Космос\"}','running',now()-interval '1 hour')", owner, rid)
     assert await runner._has_tend_work(pool, owner)
     await _tend(pool, owner)
     states = {r["kind"]: r["status"] for r in await pool.fetch("SELECT kind,status FROM rl_requests WHERE ref=$1", rid)}
@@ -297,7 +298,7 @@ async def test_a_restart_repeats_a_check_but_never_a_repair(pool, owner, monkeyp
 async def test_a_silent_telegram_postpones_the_check(pool, owner, monkeypatch):
     _telegram(monkeypatch, card={"outcome": "error", "error": "Timeout"})
     rid = await _resource(pool, owner)
-    await executor.request(pool, owner, rid, "verify")
+    await executor.request(pool, owner, "farm", rid, "verify")
     await _tend(pool, owner)
     row = await pool.fetchrow("SELECT status, note, not_before > now() AS later FROM rl_requests WHERE ref=$1", rid)
     assert row["status"] == "pending" and row["later"] and "не ответил" in row["note"]
@@ -310,7 +311,7 @@ async def test_the_backup_checks_when_the_creator_is_gone(pool, owner, monkeypat
     fakes = _telegram(monkeypatch, card={"creator": False, "admin": True})
     dead, backup = await _account(pool, owner, active=False), await _account(pool, owner)
     rid = await _resource(pool, owner, creator_acc_id=dead, backup_acc_id=backup)
-    await executor.request(pool, owner, rid, "verify")
+    await executor.request(pool, owner, "farm", rid, "verify")
     await _tend(pool, owner)
     acc, _, access = fakes["card"].await_args.args
     assert acc["id"] == backup and access == 0, "access_hash создателя чужой сессии не подходит"
@@ -432,6 +433,8 @@ async def test_another_owner_sees_and_changes_nothing(pool, owner, http):
              ("GET", f"/lifecycle/drafts/{did}", None), ("POST", f"/lifecycle/drafts/{did}", {"body": "x", "version": 1}),
              ("POST", f"/lifecycle/drafts/{did}/approve", {"version": 1}),
              ("POST", f"/lifecycle/drafts/{did}/withdraw", {}),
+             ("POST", "/lifecycle/drafts/plan", {"ref": str(rid), "bodies": ["a", "b"], "every_days": 1,
+                                                 "start": "2027-01-01T09:00:00+00:00"}),
              ("POST", "/lifecycle/drafts", {"ref": str(rid), "body": TEXT})]
     for method, path, data in calls:
         status, body = await http(method, path, alien, data)
@@ -477,7 +480,148 @@ async def test_catalogues_of_channels_and_bots_have_passports_too(pool, owner):
         "INSERT INTO managed_bots(token,bot_id,username,first_name,added_by,last_ok_at) "
         "VALUES($1,$2,'help_bot','Помощник',$3,now()) RETURNING id", uuid.uuid4().hex, uuid.uuid4().int % 10**12, owner)
     channel = await store.passport_view(pool, owner, "channel", cid)
-    assert channel["assessment"]["verdict"] == "not_ready" and not channel["can_act"]
+    assert channel["assessment"]["verdict"] == "not_ready"
+    assert channel["can_verify"] and not channel["can_repair"]
     bot = await store.passport_view(pool, owner, "bot", bid)
     assert next(f for f in bot["facts"] if f["field"] == "alive")["state"] == "confirmed"
     assert "token" not in str(bot).lower().replace("токен", "")
+
+
+# ── Сверка вне фермы ─────────────────────────────────────────────────────────
+
+async def _catalogue(pool, owner, **cols):
+    base = {"owner_id": owner, "acc_id": await _account(pool, owner), "channel_id": uuid.uuid4().int % 10**12,
+            "title": "Каталог", "username": "space_cat", "is_creator": True, "access_hash": 5, **cols}
+    names, marks = ", ".join(base), ", ".join(f"${i + 1}" for i in range(len(base)))
+    return await pool.fetchval(f"INSERT INTO managed_channels({names}) VALUES({marks}) RETURNING id", *base.values())
+
+
+@pytest.mark.asyncio
+async def test_a_catalogue_channel_is_verified_to_a_conclusion(pool, owner, http, monkeypatch):
+    """Канал вне фермы не должен навсегда оставаться «Неизвестно»: сверка доводит его до вывода."""
+    fakes = _telegram(monkeypatch, card={"title": "Каталог", "username": "space_cat", "content": True})
+    cid = await _catalogue(pool, owner)
+    path = f"/lifecycle/resources/channel/{cid}"
+    assert (await http("GET", path, owner))[1]["passport"]["assessment"]["verdict"] == "unknown"
+    assert (await http("POST", path + "/repair", owner, {"fields": ["title"]}))[0] == 409
+    assert (await http("POST", path + "/verify", owner, {}))[1]["queued"]
+    assert await runner._has_tend_work(pool, owner), "сверку должен взять плановый проход и без фермы"
+    await _tend(pool, owner)
+    got = (await http("GET", path, owner))[1]["passport"]
+    assert got["requests"][0]["status"] == "done", got["requests"]
+    assert got["assessment"]["verdict"] == "ready", got["assessment"]
+    assert fakes["card"].await_args.args[2] == 5, "адрес канала берётся из каталога"
+
+
+@pytest.mark.asyncio
+async def test_an_empty_catalogue_channel_is_not_ready(pool, owner, monkeypatch):
+    _telegram(monkeypatch, card={"title": "Каталог", "username": "space_cat", "content": False})
+    cid = await _catalogue(pool, owner)
+    await executor.request(pool, owner, "channel", cid, "verify")
+    await _tend(pool, owner)
+    got = (await store.one(pool, owner, "channel", cid))["assessment"]
+    assert [r["key"] for r in got["requirements"] if r["ok"] is False] == ["content"], got
+
+
+@pytest.mark.asyncio
+async def test_a_catalogue_bot_is_verified_by_its_token(pool, owner, monkeypatch):
+    seen = AsyncMock(return_value={"outcome": "ok", "bot": True, "creator": True, "title": "Помощник", "about": "Отвечает",
+                                   "short_info": "", "avatar": True, "username": "help_bot"})
+    monkeypatch.setattr(ops.tg, "bot_card", seen)
+    _telegram(monkeypatch)
+    bid = await pool.fetchval(
+        "INSERT INTO managed_bots(token,bot_id,username,first_name,added_by) VALUES($1,$2,'help_bot','Помощник',$3) "
+        "RETURNING id", "synthetic-" + uuid.uuid4().hex, uuid.uuid4().int % 10**12, owner)
+    await executor.request(pool, owner, "bot", bid, "verify")
+    await _tend(pool, owner)
+    assert seen.await_args.args[0].startswith("synthetic-")
+    assert (await store.one(pool, owner, "bot", bid))["assessment"]["verdict"] == "ready"
+
+
+@pytest.mark.asyncio
+async def test_a_list_is_verified_at_once_and_only_ones_own(pool, owner, http):
+    mine = [await _resource(pool, owner) for _ in range(3)]
+    gone = await _resource(pool, owner, status="transferred")
+    refs = [str(r) for r in [*mine, gone]]
+    status, alien = await http("POST", "/lifecycle/verify", owner + 1, {"origin": "farm", "refs": refs})
+    assert status == 200 and alien["queued"] == 0
+    assert (await http("POST", "/lifecycle/verify", owner, {"origin": "farm", "refs": refs}))[1]["queued"] == 3
+    assert (await http("POST", "/lifecycle/verify", owner, {"origin": "farm", "refs": refs}))[1]["queued"] == 0
+    assert (await http("POST", "/lifecycle/verify", owner, {"origin": "farm", "refs": ["1x"]}))[0] == 404
+
+
+# ── Выдача по готовности ─────────────────────────────────────────────────────
+
+async def _aged(pool, owner, **cols):
+    rid = await _resource(pool, owner, status="ready", created_at=store.now() - timedelta(days=40), **cols)
+    await pool.execute("INSERT INTO farm_post_log(resource_id,owner_id,ok,source,posted_at,slot_at) "
+                       "VALUES($1,$2,TRUE,'template',now(),now())", rid, owner)
+    return rid
+
+
+@pytest.mark.asyncio
+async def test_an_order_takes_only_what_is_proven_ready(pool, owner, http, monkeypatch):
+    """Срок выдержали все трое. Один доступен, у второго потеряны права, третий давно не сверялся."""
+    _telegram(monkeypatch, card={"about": None})
+    good, lost, unseen = [await _aged(pool, owner) for _ in range(3)]
+    ok = [executor.seen(f, "confirmed", v, source="Тест") for f, v in
+          (("alive", True), ("control", True), ("title", "Космос"))]
+    await store.observe(pool, owner, "farm", good, ok)
+    await store.observe(pool, owner, "farm", lost, [*ok[:1], executor.seen("control", "confirmed", False, source="Тест"), ok[2]])
+    body = {"kind": "channel", "quantity": 3, "recipients": "@recipient_a"}
+    status, made = await http("POST", "/farm/orders", owner, body)
+    assert status == 200 and made["reserved"] == 1, made
+    oid = int(made["order"]["id"])
+    taken = await pool.fetch("SELECT resource_id FROM farm_order_items WHERE order_id=$1", oid)
+    assert [r["resource_id"] for r in taken] == [good]
+    held = (await http("GET", f"/farm/orders/{oid}", owner))[1]["order"]["held"]
+    assert (held["unknown"], held["not_ready"]) == (1, 1) and held["causes"][0]["title"] == "Права владельца подтверждены"
+    # Неизвестный сам ушёл на сверку и после ответа Telegram попадает в заказ.
+    assert await pool.fetchval("SELECT ref FROM rl_requests WHERE owner_id=$1 AND status='pending'", owner) == unseen
+    await _tend(pool, owner)
+    assert await rf.fill_order(pool, owner, oid) == 1
+    assert await pool.fetchval("SELECT status FROM farm_resources WHERE id=$1", lost) == "ready"
+    # Повторный подбор не заказывает ту же сверку по кругу.
+    await rf.fill_order(pool, owner, oid)
+    assert await pool.fetchval("SELECT count(*) FROM rl_requests WHERE owner_id=$1", owner) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_old_rule_stays_available_by_choice(pool, owner, http):
+    await _aged(pool, owner)
+    body = {"kind": "channel", "quantity": 1, "recipients": "@recipient_a", "only_ready": False}
+    assert (await http("POST", "/farm/orders", owner, body))[1]["reserved"] == 1
+
+
+# ── Потеря аккаунта и план ───────────────────────────────────────────────────
+
+@pytest.mark.asyncio
+async def test_losing_an_account_shows_what_stops_and_changes_nothing(pool, owner, http):
+    a, b = await _account(pool, owner), await _account(pool, owner)
+    alone = await _resource(pool, owner, creator_acc_id=a)
+    backed = await _resource(pool, owner, creator_acc_id=a, backup_acc_id=b)
+    await _resource(pool, owner, creator_acc_id=b)
+    before = await pool.fetch("SELECT * FROM farm_resources WHERE owner_id=$1 ORDER BY id", owner)
+    first = (await http("POST", "/lifecycle/lab/outage", owner, {"accounts": []}))[1]
+    assert first["result"] is None
+    assert {x["id"]: (x["resources"], x["alone"]) for x in first["accounts"]} == {a: (2, 1), b: (2, 1)}
+    got = (await http("POST", "/lifecycle/lab/outage", owner, {"accounts": [a]}))[1]["result"]
+    assert [x["ref"] for x in got["stopped"]] == [str(alone)]
+    assert [(x["ref"], x["by"]) for x in got["kept"]] == [(str(backed), b)]
+    both = (await http("POST", "/lifecycle/lab/outage", owner, {"accounts": [a, b]}))[1]["result"]
+    assert len(both["stopped"]) == 3 and both["after"]["not_ready"] == 3
+    assert before == await pool.fetch("SELECT * FROM farm_resources WHERE owner_id=$1 ORDER BY id", owner)
+    assert (await http("POST", "/lifecycle/lab/outage", owner + 1, {"accounts": [a]}))[1]["result"]["stopped"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_plan_is_created_whole_or_not_at_all(pool, owner, http):
+    rid = await _resource(pool, owner)
+    plan = {"ref": str(rid), "bodies": [TEXT, TEXT + " Второй."], "every_days": 2, "start": "2027-01-01T09:00:00+03:00"}
+    for wrong in ({"bodies": [TEXT, ""]}, {"bodies": [TEXT, TEXT]}, {"every_days": 0}, {"start": None}, {"bodies": [TEXT]}):
+        assert (await http("POST", "/lifecycle/drafts/plan", owner, {**plan, **wrong}))[0] == 400, wrong
+    assert (await http("GET", "/lifecycle/drafts", owner))[1]["total"] == 0
+    assert (await http("POST", "/lifecycle/drafts/plan", owner, plan))[1]["created"] == 2
+    items = (await http("GET", "/lifecycle/drafts", owner))[1]["items"]
+    days = sorted(datetime.fromisoformat(i["publish_after"]) for i in items)
+    assert days[1] - days[0] == timedelta(days=2) and {i["status"] for i in items} == {"draft"}

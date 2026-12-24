@@ -654,9 +654,10 @@ async def create_order(pool, owner_id: int, data: dict) -> dict:
         async with conn.transaction():
             order = await conn.fetchrow(
                 """INSERT INTO farm_orders(owner_id, kind, quantity, min_age_days, pace,
-                          per_recipient_cap, auto_fill)
-                   VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING *""",
-                owner_id, kind, quantity, min_age, pace, cap, data.get("auto_fill", True) is not False)
+                          per_recipient_cap, auto_fill, only_ready)
+                   VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *""",
+                owner_id, kind, quantity, min_age, pace, cap, data.get("auto_fill", True) is not False,
+                data.get("only_ready") is True)
             for uname, q in zip(recipients, quotas):
                 await conn.execute(
                     "INSERT INTO farm_order_recipients(order_id, owner_id, username, quota) "
@@ -689,11 +690,15 @@ async def fill_order(pool, owner_id: int, order_id: int) -> int:
     if total_need <= 0:
         return 0
     cutoff = now_utc() - timedelta(days=int(order["min_age_days"]))
-    cands = await pool.fetch(
-        """SELECT id FROM farm_resources
-            WHERE owner_id=$1 AND kind=$2 AND status='ready' AND created_at <= $3
-            ORDER BY created_at DESC, id LIMIT $4""",
-        owner_id, order["kind"], cutoff, total_need)
+    if order["only_ready"]:
+        from services.resource_lifecycle import handover
+        cands = await handover.pick(pool, owner_id, order["kind"], cutoff, total_need)
+    else:
+        cands = [r["id"] for r in await pool.fetch(
+            """SELECT id FROM farm_resources
+                WHERE owner_id=$1 AND kind=$2 AND status='ready' AND created_at <= $3
+                ORDER BY created_at DESC, id LIMIT $4""",
+            owner_id, order["kind"], cutoff, total_need)]
     reserved = 0
     for c in cands:
         rid = max(need, key=lambda k: (need[k], -k)) if need else None
@@ -703,12 +708,12 @@ async def fill_order(pool, owner_id: int, order_id: int) -> int:
             async with conn.transaction():
                 ok = await conn.fetchval(
                     "UPDATE farm_resources SET status='reserved', order_id=$2, updated_at=now() "
-                    "WHERE id=$1 AND status='ready' RETURNING id", c["id"], order_id)
+                    "WHERE id=$1 AND status='ready' RETURNING id", c, order_id)
                 if not ok:
                     continue
                 await conn.execute(
                     "INSERT INTO farm_order_items(order_id, owner_id, resource_id, recipient_id) "
-                    "VALUES($1,$2,$3,$4)", order_id, owner_id, c["id"], rid)
+                    "VALUES($1,$2,$3,$4)", order_id, owner_id, c, rid)
         reserved += 1
         need[rid] -= 1
         if need[rid] <= 0:
@@ -747,6 +752,10 @@ async def order_progress(pool, owner_id: int, order_id: int) -> Optional[dict]:
     d["awaiting_join"] = [dict(r) for r in waiting]
     assigned = sum(v for k, v in counts.items() if k != "released" and k != "failed")
     d["shortfall"] = max(0, int(order["quantity"]) - assigned)
+    if d["shortfall"] and order["only_ready"] and order["status"] in ("running", "paused"):
+        from services.resource_lifecycle import handover
+        d["held"] = await handover.held(pool, owner_id, order["kind"],
+                                        now_utc() - timedelta(days=int(order["min_age_days"])))
     return d
 
 

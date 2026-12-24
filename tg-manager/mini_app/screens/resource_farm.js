@@ -151,7 +151,7 @@ function _farmOverview() {
 
 function _farmResources() {
   const h = '<div class="ui-block" style="display:flex;gap:6px;flex-wrap:wrap">' + UI.button('Готовность и причины', 'openResourceLifecycle') +
-    UI.button('Черновики и сравнение', 'openResourceLab') + '</div>' +
+    UI.button('Лаборатория: черновики и варианты', 'openResourceLab') + '</div>' +
     '<div id="farm-summary">' + _farmOverview() + '</div>' + _farmFilters();
   if (!FARM_LIST.length) return h + UI.empty(FARM_FILTER.kind || FARM_FILTER.status || FARM_FILTER.min_age || FARM_FILTER.q
     ? 'Нет подходящих ресурсов' : 'Ферма пуста. Откройте «Создание».');
@@ -380,6 +380,18 @@ async function _farmCreate(editorScope,editorActive) {
   return h;
 }
 
+// Форма создания, заполненная выбранным в лаборатории вариантом. Запуск — только через обычную проверку плана.
+async function openFarmCreateFrom(v) {
+  await openResourceFarm('create');
+  const kind=document.getElementById('farm-c-kind'), prof=document.getElementById('farm-c-prof');
+  if (!kind || !prof) return;
+  kind.value=v.kind; kind.dispatchEvent(new Event('change'));
+  prof.value=v.profile;
+  for (const [id,on] of [['ava',v.avatar],['pub',v.public],['disc',v.discussion]]) document.getElementById('farm-c-'+id).checked=!!on;
+  document.getElementById('farm-c-count').focus();
+  toast(prof.value===v.profile?'Настройки варианта подставлены. Укажите количество.':'Профиль варианта не найден. Выберите его в списке.');
+}
+
 function _farmJobForm() {
   const v = id => (document.getElementById(id) || {}).value;
   const ch = id => !!(document.getElementById(id) || {}).checked;
@@ -464,6 +476,7 @@ async function _farmOrders() {
     '<textarea id="farm-o-rcp" rows="4" placeholder="@ники или t.me, по одному в строке" class="inp" style="flex:1 1 100%"></textarea>' +
     '<input id="farm-o-cap" type="number" min="1" value="450" title="Лимит на получателя" class="inp" style="flex:1 1 45%">' +
     '<label class="chk-row tap-label" style="flex:1 1 45%;font-size:var(--fs-sm);padding:8px 0"><input type="checkbox" id="farm-o-fill" checked> Дособирать по готовности</label>' +
+    '<label class="chk-row tap-label" style="flex:1 1 100%;font-size:var(--fs-sm);padding:8px 0"><input type="checkbox" id="farm-o-ready" checked> Только готовые: доступны, права есть, всё как задано</label>' +
     '</div>' + UI.button('📦 Создать заказ', 'farmCreateOrder'));
   const items = d.items || [];
   h += UI.block('Заказы', items.length ? items.map(o =>
@@ -483,6 +496,7 @@ async function farmCreateOrder() {
     min_age_days: parseInt(v('farm-o-age') || '21', 10), pace: v('farm-o-pace'),
     recipients: v('farm-o-rcp') || '', per_recipient_cap: parseInt(v('farm-o-cap') || '450', 10),
     auto_fill: !!(document.getElementById('farm-o-fill') || {}).checked,
+    only_ready: !!(document.getElementById('farm-o-ready') || {}).checked,
   };
   if (!body.quantity) { toast('Укажите количество'); return; }
   try {
@@ -510,6 +524,10 @@ async function _farmOrderDetail(id) {
     { ico: '📤', label: 'Переданы', value: UI.num(c.transferred || 0) },
     { ico: '🤝', label: 'Подтверждены', value: UI.num(c.confirmed || 0) },
   ]);
+  if (d.held && (d.held.unknown || d.held.not_ready)) h += UI.block('Срок выдержан, но выдавать рано',
+    '<div class="field-note">Не готовы: ' + UI.num(d.held.not_ready) + ' · ждут сверки с Telegram: ' + UI.num(d.held.unknown) +
+    '. Сверка идёт сама, готовые попадут в заказ.</div>' + d.held.causes.map(x => UI.alert({ severity: 'medium',
+      title: x.title + ' · ' + UI.num(x.count), detail: x.why })).join('') + UI.button('Открыть готовность', 'openResourceLifecycle', 'farm'));
   if (d.shortfall) h += '<div style="font-size:var(--fs-sm);color:var(--hint);margin:6px 2px">Не хватает готовых ресурсов: ' + UI.num(d.shortfall) +
     (d.auto_fill ? ' — дособерутся по мере созревания' : '') + '</div>';
   h += '<div style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 0">' +

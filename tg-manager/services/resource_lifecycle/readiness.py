@@ -61,18 +61,22 @@ def requirements(kind: str, values: dict, facts: dict[str, dict], runtime: dict,
                         why if ok is not False else "Описание пустое: человеку не понять, куда он попал",
                         probe="card", cause="field:about", fix="override"))
     if purpose == "publish" and kind != "bot":
-        content = runtime["content"]
+        content, seen = runtime["content"], facts.get("content")
+        looked = passport.state_of(seen, now)[0] == "confirmed"
         source = bool(values.get("templates") or values.get("ai_share") or content["approved"])
         out.append(_req("source", "Есть что публиковать", source,
                         f"Одобренных черновиков: {content['approved']}" if content["approved"] else
                         "Источник текстов задан" if source else
                         "ИИ выключен, заготовок и одобренных черновиков нет",
                         cause="content:none", fix="draft"))
-        first = True if content["published"] else (None if content["unconfirmed"] else False)
+        # Журнал фермы сильнее взгляда со стороны, но пустой журнал не спорит с тем, что видно в Telegram.
+        first = True if content["published"] else bool(seen["value"]) if looked else (
+            None if content["unconfirmed"] else False)
         out.append(_req("content", "Читателю есть что прочитать", first,
-                        f"Подтверждённых публикаций: {content['published']}" if first else
-                        "Публикации стоят в расписании, выход не подтверждён" if first is None else
-                        "Публикаций ещё не было", cause="content:empty", fix="draft"))
+                        f"Подтверждённых публикаций: {content['published']}" if content["published"] else
+                        "Публикации видны в Telegram" if first else
+                        "Выход публикаций не подтверждён" if first is None else
+                        "Публикаций ещё не было", probe="card", cause="content:empty", fix="draft"))
     for c in genome.conflicts(kind, values):
         if c["code"] != "no_content":  # то же говорит требование «Есть что публиковать»
             out.append(_req("conflict:" + c["code"], "Настройки совместимы", False, c["text"], fix="override",

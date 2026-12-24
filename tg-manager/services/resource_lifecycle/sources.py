@@ -67,8 +67,8 @@ SELECT r.id, r.kind, r.status, r.title, r.about, r.username, r.bot_username, r.d
   LEFT JOIN tg_accounts b ON b.id=r.backup_acc_id AND b.owner_id=r.owner_id
   LEFT JOIN farm_profiles p ON p.id=r.profile_id AND p.owner_id=r.owner_id
   LEFT JOIN farm_create_jobs j ON j.id=r.job_id AND j.owner_id=r.owner_id
- WHERE r.owner_id=$1 AND ($2::bigint IS NULL OR r.id=$2)
-   AND ($2::bigint IS NOT NULL OR r.status IN ('warming','ready','reserved'))
+ WHERE r.owner_id=$1 AND ($2::bigint[] IS NULL OR r.id=ANY($2))
+   AND ($2::bigint[] IS NOT NULL OR r.status IN ('warming','ready','reserved'))
  ORDER BY r.id DESC LIMIT $3"""
 
 _STATUS_RU = {"creating": "Создаётся", "warming": "Ведётся", "ready": "Срок выдержан", "reserved": "В заказе",
@@ -117,8 +117,8 @@ SELECT c.id, c.title, c.username, c.about, c.type, c.is_creator, c.is_admin, c.a
        c.tg_block_reason, (to_jsonb(c)->>'tg_seen_at')::timestamptz AS seen_at, c.acc_id AS creator_id,
        {_account_cols('a', 'creator')}
   FROM managed_channels c LEFT JOIN tg_accounts a ON a.id=c.acc_id AND a.owner_id=c.owner_id
- WHERE c.owner_id=$1 AND ($2::bigint IS NULL OR c.id=$2)
-   AND (c.is_creator IS TRUE OR c.is_admin IS TRUE OR $2::bigint IS NOT NULL)
+ WHERE c.owner_id=$1 AND ($2::bigint[] IS NULL OR c.id=ANY($2))
+   AND (c.is_creator IS TRUE OR c.is_admin IS TRUE OR $2::bigint[] IS NOT NULL)
  ORDER BY c.id DESC LIMIT $3"""
 
 
@@ -145,13 +145,14 @@ def _channel_item(r) -> dict:
             "address": r["username"], "status_label": "В каталоге", "tended": False, "profile_id": None,
             "layers": [], "facts": facts, "created_at": r["added_at"],
             "runtime": {"creator": _executor(r, "creator"), "backup": None,
+                        # Журнала публикаций у каталога нет: есть ли что читать, ответит сверка.
                         "content": {"published": 0, "unconfirmed": 1, "approved": 0}}}
 
 
 _BOT_SQL = """
 SELECT id, username, first_name, is_active, added_at, last_ok_at, last_error, last_error_at, tg_blocked_at,
        tg_block_reason FROM managed_bots
- WHERE added_by=$1 AND deleted_at IS NULL AND ($2::bigint IS NULL OR id=$2) ORDER BY id DESC LIMIT $3"""
+ WHERE added_by=$1 AND deleted_at IS NULL AND ($2::bigint[] IS NULL OR id=ANY($2)) ORDER BY id DESC LIMIT $3"""
 
 
 def _bot_item(r) -> dict:
@@ -175,9 +176,24 @@ def _bot_item(r) -> dict:
 _LOADERS = {"farm": (_FARM_SQL, _farm_item), "channel": (_CHANNEL_SQL, _channel_item), "bot": (_BOT_SQL, _bot_item)}
 
 
-async def load(pool, owner_id: int, origin: str, ref: int | None = None) -> list[dict]:
+async def load(pool, owner_id: int, origin: str, refs: list[int] | None = None) -> list[dict]:
+    """Ресурсы источника: названные или последние LIMIT."""
     sql, item = _LOADERS[origin]
-    return [item(r) for r in await pool.fetch(sql, owner_id, ref, 1 if ref is not None else LIMIT)]
+    return [item(r) for r in await pool.fetch(sql, owner_id, refs, LIMIT if refs is None else len(refs))]
+
+
+# Адрес ресурса в Telegram для сверки. Токен и адрес нужны только исполнителю и в паспорт не попадают.
+_PEER_SQL = {
+    "farm": "SELECT tg_id, access_hash, username, bot_token_enc AS token FROM farm_resources "
+            "WHERE owner_id=$1 AND id=$2",
+    "channel": "SELECT channel_id AS tg_id, access_hash, username, NULL::text AS token FROM managed_channels "
+               "WHERE owner_id=$1 AND id=$2",
+    "bot": "SELECT bot_id AS tg_id, 0::bigint AS access_hash, username, token FROM managed_bots "
+           "WHERE added_by=$1 AND id=$2 AND deleted_at IS NULL"}
+
+
+async def peer(pool, owner_id: int, origin: str, ref: int):
+    return await pool.fetchrow(_PEER_SQL[origin], owner_id, ref)
 
 
 async def count(pool, owner_id: int, origin: str) -> int:

@@ -55,11 +55,12 @@ CREATE TABLE IF NOT EXISTS rl_fact_events (
 CREATE INDEX IF NOT EXISTS idx_rl_fact_events_resource
     ON rl_fact_events (owner_id, origin, ref, id DESC);
 
--- Запрос владельца к исполнителю фермы. want — точные значения, которые он подтвердил.
+-- Запрос к исполнителю фермы. want — точные значения, которые он подтвердил.
 CREATE TABLE IF NOT EXISTS rl_requests (
     id          BIGSERIAL PRIMARY KEY,
     owner_id    BIGINT NOT NULL,
-    ref         BIGINT NOT NULL REFERENCES farm_resources(id) ON DELETE CASCADE,
+    origin      TEXT NOT NULL CHECK (origin IN ('farm', 'channel', 'bot')),
+    ref         BIGINT NOT NULL,
     kind        TEXT NOT NULL CHECK (kind IN ('verify', 'repair')),
     want        JSONB NOT NULL DEFAULT '{}'::jsonb,
     status      TEXT NOT NULL DEFAULT 'pending'
@@ -71,9 +72,12 @@ CREATE TABLE IF NOT EXISTS rl_requests (
     finished_at TIMESTAMPTZ
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_rl_requests_live
-    ON rl_requests (owner_id, ref, kind) WHERE status IN ('pending', 'running');
+    ON rl_requests (owner_id, origin, ref, kind) WHERE status IN ('pending', 'running');
 CREATE INDEX IF NOT EXISTS idx_rl_requests_due
     ON rl_requests (owner_id, not_before) WHERE status IN ('pending', 'running');
+
+-- Уже созданные заказы дособираются по прежнему правилу (срок); новые — только из готовых ресурсов.
+ALTER TABLE farm_orders ADD COLUMN IF NOT EXISTS only_ready BOOLEAN NOT NULL DEFAULT FALSE;
 
 CREATE TABLE IF NOT EXISTS rl_drafts (
     id            BIGSERIAL PRIMARY KEY,

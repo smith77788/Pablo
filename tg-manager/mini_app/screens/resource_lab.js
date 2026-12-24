@@ -11,28 +11,37 @@ function openResourceDraft(id) { return labDo('labShowDraft',id); }
 
 function _labBuild() {
   const {screen,load,send,when,row,mark}=_rlKit();
-  let LAB_TAB = 'drafts', LAB_META = null, LAB_KIND = 'channel', LAB_VARIANTS = [], LAB_RESULT = null, LAB_DRAFT = null;
+  let LAB_TAB = 'drafts', LAB_META = null, LAB_KIND = 'channel', LAB_VARIANTS = [], LAB_RESULT = null, LAB_DRAFT = null, LAB_LOST = new Set();
   const LAB_FLAGS = ['public','backup_admin','avatar','discussion'];
   const LAB_NEW = () => [{name:'А',profile:'',flags:['public']},{name:'Б',profile:'',flags:['public','backup_admin']}];
 
   function labShow(tab) {
-    LAB_TAB=tab==='compare'?'compare':'drafts';
-    LAB_RESULT=null; LAB_VARIANTS=LAB_NEW();
-    return screen('s-lab','Черновики и сравнение',()=>labRender());
+    LAB_TAB=['compare','outage'].includes(tab)?tab:'drafts';
+    LAB_RESULT=null; LAB_VARIANTS=LAB_NEW(); LAB_LOST=new Set();
+    return screen('s-lab','Лаборатория ресурсов',()=>labRender());
   }
   function labPickTab(tab) { LAB_TAB=tab; delete document.getElementById('s-lab-body').dataset.ready; return labRender(); }
-  const _labTabs=()=>'<div class="ui-block">'+UI.segmented([{value:'drafts',label:'Черновики'},{value:'compare',label:'Сравнить настройки'}],LAB_TAB,'labTab')+'</div>';
+  const _labTabs=()=>'<div class="ui-block">'+UI.segmented([{value:'drafts',label:'Черновики'},{value:'compare',label:'Варианты'},{value:'outage',label:'Потеря аккаунта'}],LAB_TAB,'labTab')+'</div>';
   function labRender() {
     if (LAB_TAB==='compare') return load('s-lab','/api/miniapp/lifecycle/lab',"labDo('labRender')",d=>{ LAB_META=d; return _labCompareHtml(); });
-    return load('s-lab','/api/miniapp/lifecycle/drafts',"labDo('labRender')",d=>_labTabs()+UI.block('Черновики',(d.items.length?d.items.map(x=>
+    if (LAB_TAB==='outage') return load('s-lab',{path:'/api/miniapp/lifecycle/lab/outage',body:{accounts:[...LAB_LOST]}},"labDo('labRender')",_labOutageHtml);
+    return load('s-lab','/api/miniapp/lifecycle/drafts',"labDo('labRender')",d=>{
+      const soon=x=>['draft','approved'].includes(x.status)&&x.publish_after;
+      const plan=d.items.filter(soon).sort((a,b)=>new Date(a.publish_after)-new Date(b.publish_after));
+      const ok=plan.filter(x=>x.status==='approved').length;
+      return _labTabs()+(plan.length?UI.block('План выхода','<div class="field-note">Одобрено '+UI.num(ok)+' из '+UI.num(plan.length)+
+        (ok<plan.length?'. Неодобренные не выйдут.':'')+'</div>'+_labList(plan)):'')+
+        UI.block(plan.length?'Без даты и вышедшие':'Черновики',_labList(d.items.filter(x=>!soon(x)))+
+        (d.items.length<d.total?'<div class="field-note">Показаны последние '+UI.num(d.items.length)+' из '+UI.num(d.total)+'</div>':'')+
+        UI.button('Новый черновик или план','openResourceDraft','new'));
+    });
+  }
+  const _labList=items=>items.length?items.map(x=>
       '<div class="row rl-row" role="button" tabindex="0" onclick="'+UI.call('openResourceDraft',x.id)+'"><div class="row-body">'+
       '<div class="row-name rl-wrap">'+UI.esc(x.head||'Пустой текст')+'</div><div class="row-val rl-wrap">'+
-      UI.esc([x.resource,x.status_label,x.publish_after&&'не раньше '+when(x.publish_after)].filter(Boolean).join(' · '))+'</div>'+
+      UI.esc([x.publish_after&&'не раньше '+when(x.publish_after),x.resource,x.status_label].filter(Boolean).join(' · '))+'</div>'+
       (x.stale||x.note?'<div class="row-val rl-wrap">⚠️ '+UI.esc(x.stale||x.note)+'</div>':'')+
-      '</div><div class="row-right">›</div></div>').join(''):UI.empty('Черновиков пока нет'))+
-      (d.items.length<d.total?'<div class="field-note">Показаны последние '+UI.num(d.items.length)+' из '+UI.num(d.total)+'</div>':'')+
-      UI.button('Новый черновик','openResourceDraft','new')));
-  }
+      '</div><div class="row-right">›</div></div>').join(''):UI.empty('Черновиков пока нет');
 
   // ── Черновик ─────────────────────────────────────────────────────────────────
 
@@ -58,7 +67,9 @@ function _labBuild() {
         el('Назначение',[d.purpose,d.topic,d.language].filter(Boolean).join(' · ')):
       '<label class="rl-edit">Куда<select id="lab-ref" class="inp">'+d.targets.map(t=>'<option value="'+UI.esc(t.ref)+'">'+UI.esc(t.title)+'</option>').join('')+'</select></label>')+
       '<label class="rl-edit">Текст<textarea id="lab-text" class="inp" rows="9" maxlength="10000"'+lock+'>'+UI.esc(d.body)+'</textarea></label>'+
-      '<label class="rl-edit">Выпустить не раньше<input id="lab-after" class="inp" type="datetime-local" value="'+_labLocal(d.publish_after)+'"'+lock+'></label></div>';
+      '<label class="rl-edit">Выпустить не раньше<input id="lab-after" class="inp" type="datetime-local" value="'+_labLocal(d.publish_after)+'"'+lock+'></label>'+
+      (d.id?'':'<label class="rl-edit">Шаг плана, дней<input id="lab-step" class="inp" type="number" min="1" max="30" value="1">'+
+        '<span class="field-note">Несколько текстов через строку --- станут планом: каждый следующий выйдет через этот шаг. Одобряется каждый отдельно.</span></label>')+'</div>';
     if (r?.claims.length) h+=UI.block('Проверка фактов',r.claims.map(c=>'<label class="rl-edit">«'+UI.esc(c.text)+'»<span class="field-note">'+
       UI.esc(c.kinds.join(', '))+'</span><input class="inp" data-claim="'+UI.esc(c.id)+'" maxlength="500" placeholder="Откуда это известно: ссылка или источник" value="'+
       UI.esc(c.proof)+'"'+lock+'></label>').join(''));
@@ -96,6 +107,13 @@ function _labBuild() {
     const f=_labForm();
     if (!f) return;
     if (!f.body) { toast('Напишите текст'); return; }
+    const parts=LAB_DRAFT.id?[]:f.body.split(/\n-{3,}\n/).map(s=>s.trim()).filter(Boolean);
+    if (parts.length>1) {
+      if (!f.publish_after) { toast('Для плана укажите дату первого выхода'); return; }
+      return send('s-lab-draft','/api/miniapp/lifecycle/drafts/plan',{ref:document.getElementById('lab-ref').value,bodies:parts,
+        start:f.publish_after,every_days:Number(document.getElementById('lab-step').value)},
+        d=>'План создан, черновиков: '+d.created+'. Каждый нужно одобрить.',()=>{ LAB_DRAFT=null; txt('s-lab-draft-body',''); back(); });
+    }
     if (!LAB_DRAFT.id) f.ref=document.getElementById('lab-ref').value; else f.version=LAB_DRAFT.version;
     return send('s-lab-draft','/api/miniapp/lifecycle/drafts'+(LAB_DRAFT.id?'/'+LAB_DRAFT.id:''),f,'Сохранено. Публикация — только после одобрения.',_labShow);
   }
@@ -132,7 +150,41 @@ function _labBuild() {
       '<div class="field-note">✅ готов · ⛔ не готов · ❔ нужна сверка</div>')+
       '<div class="ui-block">'+d.variants.map(v=>UI.resourceFold('Вариант '+v.name,'Почему',
         v.conflicts.map(c=>row('⚠️ '+UI.esc(c.text),[])).join('')+
+        UI.button('Создать ресурсы по варианту '+v.name,'labDo','labUse',LAB_VARIANTS.findIndex(x=>x.name===v.name))+
         v.cells.map((c,i)=>c.breaks.length?row(UI.esc(d.faults[i].label),c.breaks.map(b=>UI.esc(b.title+': '+b.why))):'').join(''))).join('')+'</div>';
+  }
+  // ── Что остановится без аккаунта ─────────────────────────────────────────────
+
+  function _labOutageHtml(d) {
+    const name=a=>'#'+a.id+(a.name?' @'+a.name:''), r=d.result, list=(rows,tail)=>rows.slice(0,50).map(x=>
+      '<div class="row rl-row" role="button" tabindex="0" onclick="'+UI.call('openResourcePassport',x.origin,x.ref)+'"><div class="row-body"><div class="row-name rl-wrap">'+
+      UI.esc(x.title)+'</div>'+(tail?'<div class="row-val">'+tail(x)+'</div>':'')+'</div><div class="row-right">›</div></div>').join('')+
+      (rows.length>50?'<div class="field-note">И ещё '+UI.num(rows.length-50)+'</div>':'');
+    let h=_labTabs()+UI.block('Какие аккаунты пропадут','<div class="field-note">Расчёт по вашим ресурсам: вид на копии, ничего не меняется.'+
+      (d.shown<d.total?' Учтены '+UI.num(d.shown)+' из '+UI.num(d.total)+'.':'')+'</div>'+
+      (d.accounts.length?d.accounts.slice(0,100).map(a=>'<label class="chk-row tap-label"><input type="checkbox"'+(LAB_LOST.has(a.id)?' checked':'')+
+        ' onchange="labDo(\'labLose\','+Number(a.id)+',this.checked)"> '+UI.esc(name(a))+' · ведёт '+UI.num(a.resources)+', из них один '+UI.num(a.alone)+'</label>').join('')+
+        UI.button('Показать последствия','labDo','labRender'):UI.empty('Ни один рабочий аккаунт не ведёт ресурсы')));
+    if (!r) return h;
+    h+=UI.block('Остановятся: '+UI.num(r.stopped.length),r.stopped.length?list(r.stopped):UI.ok('Все ресурсы продолжат работать'));
+    if (r.kept.length) h+=UI.block('Подхватит резерв: '+UI.num(r.kept.length),list(r.kept,x=>'Аккаунт #'+Number(x.by)));
+    return h+'<div class="ui-block field-note">'+Object.entries(r.labels).map(([k,l])=>UI.esc(l)+': '+UI.num(r.before[k])+' → '+UI.num(r.after[k])).join(' · ')+'</div>';
+  }
+  function labLose(id,on) { if (on) LAB_LOST.add(id); else LAB_LOST.delete(id); }
+
+  // ── От варианта к ресурсам ───────────────────────────────────────────────────
+
+  // Профиль хранит темы, тексты и резерв; адрес, аватар и обсуждение задаются в форме создания.
+  async function labUse(i) {
+    const v=LAB_VARIANTS[i];
+    if (!v) return;
+    const base=LAB_META.profiles.find(p=>String(p.id)===v.profile), backup=v.flags.includes('backup_admin');
+    const go=profile=>openFarmCreateFrom({kind:LAB_KIND,profile:String(profile),avatar:v.flags.includes('avatar'),
+      public:v.flags.includes('public'),discussion:v.flags.includes('discussion')});
+    if (base&&(base.values.backup_admin===true)===backup||!base&&!backup) return go(v.profile);
+    const name=((base?base.name:'Вариант '+v.name)+(backup?' · с резервом':' · без резерва')).slice(0,80);
+    if (!await askConfirm('Сохранить настройки варианта как профиль «'+name+'»? Он понадобится для создания.')) return;
+    return send('s-lab','/api/miniapp/farm/profiles',{...base?.values,name,backup_admin:backup},'Профиль сохранён',d=>go(d.profile.id));
   }
   function _labRedraw() { LAB_RESULT=null; txt('s-lab-body',_labCompareHtml()); }
   function labPickKind(kind) { LAB_KIND=kind; _labRedraw(); }
@@ -162,5 +214,5 @@ function _labBuild() {
     });
   }
 
-  return {labShow, labShowDraft, labPickTab, labRender, labDraft, labDirty, labTake, labSave, labApprove, labWithdraw, labPickKind, labProfile, labFlag, labAdd, labDrop, labRun};
+  return {labShow, labShowDraft, labPickTab, labRender, labDraft, labDirty, labTake, labSave, labApprove, labWithdraw, labPickKind, labProfile, labFlag, labAdd, labDrop, labRun, labLose, labUse};
 }

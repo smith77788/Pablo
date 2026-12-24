@@ -131,7 +131,7 @@ async def save_overrides(pool, owner_id: int, origin: str, ref: int, changes: di
         raise LifecycleError("Нет изменений")
     async with pool.acquire() as conn, conn.transaction():
         await lock(conn, owner_id, origin, ref)
-        found = await sources.load(conn, owner_id, origin, ref)
+        found = await sources.load(conn, owner_id, origin, [ref])
         if not found:
             raise LifecycleError("Ресурс не найден", 404)
         kind = found[0]["kind"]
@@ -154,7 +154,7 @@ async def restore_overrides(pool, owner_id: int, origin: str, ref: int, rev: int
     """Вернуть настройки версии rev новой версией. Действующую версию человек должен был видеть."""
     async with pool.acquire() as conn, conn.transaction():
         await lock(conn, owner_id, origin, ref)
-        if not await sources.load(conn, owner_id, origin, ref):
+        if not await sources.load(conn, owner_id, origin, [ref]):
             raise LifecycleError("Ресурс не найден", 404)
         past = await revisions(conn, owner_id, origin, ref, 1)
         if not past or past[0]["rev"] != base_rev:
@@ -174,9 +174,9 @@ async def overrides(pool, owner_id: int, origin: str, refs: list[int]) -> dict[i
 
 # ── Сборка ───────────────────────────────────────────────────────────────────
 
-async def assemble(pool, owner_id: int, origin: str, ref: int | None = None) -> list[dict]:
+async def assemble(pool, owner_id: int, origin: str, wanted: list[int] | None = None) -> list[dict]:
     """Ресурсы источника с итоговой конфигурацией, фактами и выводом о готовности."""
-    items = await sources.load(pool, owner_id, origin, ref)
+    items = await sources.load(pool, owner_id, origin, wanted)
     refs = [i["ref"] for i in items]
     own = await overrides(pool, owner_id, origin, refs)
     stored: dict[int, dict] = {}
@@ -199,7 +199,7 @@ async def assemble(pool, owner_id: int, origin: str, ref: int | None = None) -> 
 
 
 async def one(pool, owner_id: int, origin: str, ref: int) -> dict:
-    found = await assemble(pool, owner_id, origin, ref)
+    found = await assemble(pool, owner_id, origin, [ref])
     if not found:
         raise LifecycleError("Ресурс не найден", 404)
     return found[0]
@@ -240,14 +240,14 @@ async def passport_view(pool, owner_id: int, origin: str, ref: int) -> dict:
     events = await pool.fetch(
         "SELECT field, value, outcome, source, reason, at FROM rl_fact_events "
         "WHERE owner_id=$1 AND origin=$2 AND ref=$3 ORDER BY id DESC LIMIT 50", owner_id, origin, ref)
-    requests = [] if origin != "farm" else await pool.fetch(
+    requests = await pool.fetch(
         "SELECT id, kind, status, note, created_at, finished_at FROM rl_requests "
-        "WHERE owner_id=$1 AND ref=$2 ORDER BY id DESC LIMIT 5", owner_id, ref)
+        "WHERE owner_id=$1 AND origin=$2 AND ref=$3 ORDER BY id DESC LIMIT 5", owner_id, origin, ref)
     return {
         "key": item["key"], "origin": origin, "origin_label": sources.ORIGINS[origin], "ref": str(ref),
         "kind": item["kind"], "title": item["title"], "address": item["address"],
         "status_label": item["status_label"], "created_at": item["created_at"].isoformat(),
-        "can_act": origin == "farm" and item["tended"], "rev": item["rev"], "assessment": item["assessment"],
+        "can_verify": item["tended"] or origin != "farm", "can_repair": item["tended"], "rev": item["rev"], "assessment": item["assessment"],
         "facts": passport.card(item["kind"], item["config"], item["facts"], now()), "config": config,
         "conflicts": genome.conflicts(item["kind"], genome.values_of(item["config"])),
         "revisions": [{"rev": r["rev"], "note": r["note"], "at": r["at"],

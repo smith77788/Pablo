@@ -65,7 +65,7 @@ function _rlBuild() {
     if (!box) return;
     if (!box.dataset.ready) box.innerHTML=UI.skeleton(4);
     try {
-      const d=await api(path, live);
+      const d=await (path.body?api(path.path,{...live,method:'POST',body:JSON.stringify(path.body)}):api(path, live));
       if (!live.editorActive()) return;
       box.innerHTML=paint(d);
       box.dataset.ready='1';
@@ -119,6 +119,11 @@ function _rlBuild() {
     txt('s-rl-body',_rlOverviewHtml());
     document.getElementById('rl-list')?.scrollIntoView({block:'start'});
   }
+  function rlVerifyAll() {
+    const refs=RL_SEEN.items.filter(i=>i.verdict==='unknown').slice(0,100).map(i=>i.ref);
+    return _rlSend('s-rl','/api/miniapp/lifecycle/verify',{origin:RL_ORIGIN,refs},
+      d=>d.queued?'На сверку поставлено: '+d.queued+'. До 20 за проход, проход раз в 15 минут.':'Эти ресурсы уже в очереди на сверку',rlOverview);
+  }
   function rlAll() { RL_FILTER=null; txt('s-rl-body',_rlOverviewHtml()); }
   function _rlOverviewHtml() {
     const d=RL_SEEN, f=RL_FILTER;
@@ -126,7 +131,8 @@ function _rlBuild() {
     const items=d.items.filter(i=>!f||(f.verdict?i.verdict===f.verdict:f.keys.has(i.key)));
     let h='<div class="ui-block">'+UI.segmented(Object.entries(d.origins).map(([value,label])=>({value,label})),d.origin,'rlOrigin')+
       UI.stats(Object.entries(d.labels).map(([k,label])=>({ico:RL_MARK[k],label,value:UI.num(d.counts[k]),fn:'rlDo',args:['rlVerdict',k]})))+
-      '<div class="field-note">Готовность — это выполненные требования с доказательством. Возраст и активность не считаются.</div></div>';
+      '<div class="field-note">Готовность — это выполненные требования с доказательством. Возраст и активность не считаются.</div>'+
+      (d.counts.unknown?UI.button('Сверить неизвестные: '+UI.num(Math.min(d.counts.unknown,100)),'rlDo','rlVerifyAll'):'')+'</div>';
     if (d.causes.length) h+=UI.block('Что мешает',d.causes.slice(0,8).map((c,i)=>UI.alert({
       severity:c.severity==='not_ready'?'high':'medium',title:c.title+' · '+ru(c.resources.length),
       detail:c.why,buttonHtml:UI.button('Показать','rlDo','rlCause',i)})).join(''));
@@ -161,8 +167,8 @@ function _rlBuild() {
       UI.esc([p.address,p.status_label,p.origin_label].filter(Boolean).join(' · '))+'</div>'+
       UI.alert({severity:a.verdict==='ready'?'':a.verdict==='unknown'?'medium':'high',
         title:RL_MARK[a.verdict]+' '+a.label,detail:'Требований выполнено: '+a.met+' из '+a.total,
-        buttonHtml:p.can_act&&!waiting?UI.button('Сверить с Telegram','rlDo','rlVerify')+
-          (fix.length?' '+UI.button('Исправить: '+fix.map(r=>r.title.toLowerCase()).join(', '),'rlDo','rlRepair'):''):''})+
+        buttonHtml:p.can_verify&&!waiting?UI.button('Сверить с Telegram','rlDo','rlVerify')+
+          (fix.length&&p.can_repair?' '+UI.button('Исправить: '+fix.map(r=>r.title.toLowerCase()).join(', '),'rlDo','rlRepair'):''):''})+
       (request?'<div class="field-note" role="status">'+(request.kind==='repair'?'Исправление':'Сверка')+': '+
         UI.esc((RL_REQUEST[request.status]||request.status)+(request.note?'. '+request.note:''))+' · '+_rlWhen(request.at)+
         (request.status==='pending'?' '+UI.button('Отменить','rlDo','rlCancel',request.id):'')+'</div>':'')+'</div>';
@@ -232,7 +238,7 @@ function _rlBuild() {
     if (!await askConfirm('Вернуть настройки версии '+rev+'? Текущие останутся в истории.')) return;
     return _rlSend('s-rl-card',_rlPath('/restore'),{rev,base_rev:base},'Настройки восстановлены',rlCard);
   }
-  const _rlQueued=d=>d.already?'Такой запрос уже в очереди':d.started?'Запущено. Обновите паспорт через минуту.':'В очереди. Выполнится в ближайший проход фермы.';
+  const _rlQueued=d=>d.already?'Такой запрос уже в очереди':d.started?'Запущено. Обновите паспорт через минуту.':'В очереди. Выполнится в ближайший проход, обычно до 15 минут.';
   function rlVerify() { return _rlSend('s-rl-card',_rlPath('/verify'),{},_rlQueued,rlCard); }
   async function rlRepair() {
     const fix=RL_CARD.assessment.requirements.filter(r=>r.fix==='repair');
@@ -263,6 +269,6 @@ function _rlBuild() {
     return _rlSend('s-rl-profile','/api/miniapp/lifecycle/profiles/'+id+'/restore',{rev,base_rev:base},'Профиль восстановлен',rlProfile);
   }
 
-  return {rlShowOverview, rlShowPassport, rlShowHistory, rlPickOrigin, rlOverview, rlVerdict, rlCause, rlAll, rlCard, rlEdit, rlEditClose, rlSave, rlInherit, rlRestore, rlVerify, rlRepair, rlCancel, rlProfile, rlProfileRestore,
+  return {rlShowOverview, rlShowPassport, rlShowHistory, rlPickOrigin, rlOverview, rlVerdict, rlCause, rlAll, rlVerifyAll, rlCard, rlEdit, rlEditClose, rlSave, rlInherit, rlRestore, rlVerify, rlRepair, rlCancel, rlProfile, rlProfileRestore,
     screen:_rlScreen, load:_rlLoad, send:_rlSend, when:_rlWhen, row:_rlRow, mark:RL_MARK};
 }

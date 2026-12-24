@@ -257,7 +257,7 @@ def setup_routes(app: web.Application, pool) -> None:
         data, bad = await _body(request)
         if bad:
             return bad
-        res = await rf.create_order(pool, uid, data)
+        res = await rf.create_order(pool, uid, {"only_ready": True, **data})
         if not res.get("ok"):
             return _err(res.get("error") or "Заказ не создан")
         oid = int(res["order"]["id"])

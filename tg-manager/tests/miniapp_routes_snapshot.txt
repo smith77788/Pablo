@@ -1547,9 +1547,11 @@ POST /api/miniapp/lead/{lead_id}/stage
 POST /api/miniapp/leads/manager
 POST /api/miniapp/leads/templates
 POST /api/miniapp/lifecycle/drafts
+POST /api/miniapp/lifecycle/drafts/plan
 POST /api/miniapp/lifecycle/drafts/{did}
 POST /api/miniapp/lifecycle/drafts/{did}/approve
 POST /api/miniapp/lifecycle/drafts/{did}/withdraw
+POST /api/miniapp/lifecycle/lab/outage
 POST /api/miniapp/lifecycle/lab/simulate
 POST /api/miniapp/lifecycle/profiles/{pid}/restore
 POST /api/miniapp/lifecycle/requests/{rid}/cancel
@@ -1557,6 +1559,7 @@ POST /api/miniapp/lifecycle/resources/{origin}/{ref}/repair
 POST /api/miniapp/lifecycle/resources/{origin}/{ref}/restore
 POST /api/miniapp/lifecycle/resources/{origin}/{ref}/settings
 POST /api/miniapp/lifecycle/resources/{origin}/{ref}/verify
+POST /api/miniapp/lifecycle/verify
 POST /api/miniapp/links/create
 POST /api/miniapp/links/delete
 POST /api/miniapp/links/qr

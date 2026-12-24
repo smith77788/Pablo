@@ -85,3 +85,37 @@ def compare(kind: str, variants: list[dict], faults: list[str]) -> dict:
                      "survives": sum(c["verdict"] == "ready" for c in cells if c["fault"] != "none"),
                      "of": sum(f != "none" for f in faults)})
     return {"faults": [{"key": f, "label": FAULTS[f]} for f in faults], "variants": rows}
+
+
+def without_accounts(items: list[dict], lost: set[int], now: datetime) -> dict:
+    """Что станет с настоящим парком, если пропадут эти аккаунты. Меняется копия: база и Telegram не трогаются."""
+    counts = {"before": dict.fromkeys(readiness.VERDICTS, 0), "after": dict.fromkeys(readiness.VERDICTS, 0)}
+    stopped, kept = [], []
+    for item in items:
+        run = item["runtime"]
+        after = {**run, **{role: {**run[role], "ok": False, "why": f"аккаунт #{run[role]['id']} потерян (модель)"}
+                           for role in ("creator", "backup") if run[role] and run[role]["id"] in lost}}
+        got = readiness.assess(item["kind"], genome.values_of(item["config"]), item["facts"], after, now)
+        counts["before"][item["assessment"]["verdict"]] += 1
+        counts["after"][got["verdict"]] += 1
+        if after == run or not _able(run):
+            continue
+        row = {"key": item["key"], "origin": item["origin"], "ref": str(item["ref"]), "title": item["title"]}
+        (kept if _able(after) else stopped).append({**row, "by": next(iter(_able(after)), None)})
+    return {**counts, "labels": readiness.VERDICTS, "stopped": stopped, "kept": kept}
+
+
+def _able(runtime: dict) -> list[int]:
+    return [a["id"] for a in (runtime["creator"], runtime["backup"]) if a and a["ok"]]
+
+
+def load_by_account(items: list[dict]) -> list[dict]:
+    """Сколько ресурсов ведёт аккаунт и сколько из них без него остановятся."""
+    out: dict[int, dict] = {}
+    for item in items:
+        able = _able(item["runtime"])
+        for acc in set(able):
+            row = out.setdefault(acc, {"id": acc, "resources": 0, "alone": 0})
+            row["resources"] += 1
+            row["alone"] += len(set(able)) == 1
+    return sorted(out.values(), key=lambda a: (-a["alone"], -a["resources"], a["id"]))

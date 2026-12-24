@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from services.resource_lifecycle import diagnosis, genome, staging, store
 from services.resource_lifecycle.store import LifecycleError
@@ -16,6 +16,7 @@ STATUS_RU = {"draft": "Черновик", "approved": "Одобрен, ждёт 
              "refused": "Telegram не принял", "withdrawn": "Снят"}
 _EDITABLE = ("draft", "approved", "refused", "withdrawn")
 _BODY_MAX = 10_000
+_PLAN_MAX = 30
 
 
 async def _values(pool, owner_id: int, ref: int) -> dict:
@@ -64,10 +65,7 @@ async def save(pool, owner_id: int, data: dict, draft_id: int | None = None) -> 
             if not isinstance(ref, str) or not ref.isdecimal() or len(ref) > 18:
                 raise LifecycleError("Выберите ресурс")
             await _values(conn, owner_id, int(ref))
-            draft_id = await conn.fetchval(
-                "INSERT INTO rl_drafts(owner_id,ref,publish_after) VALUES($1,$2,$3) RETURNING id",
-                owner_id, int(ref), after)
-            version = 1
+            draft_id, version = await _insert(conn, owner_id, int(ref), after), 1
         else:
             row = await _row(conn, owner_id, draft_id)
             if row["status"] not in _EDITABLE:
@@ -81,6 +79,36 @@ async def save(pool, owner_id: int, data: dict, draft_id: int | None = None) -> 
         await conn.execute("INSERT INTO rl_draft_versions(draft_id,version,body,proofs) VALUES($1,$2,$3,$4::jsonb)",
                            draft_id, version, body, json.dumps(proofs, ensure_ascii=False))
     return await view(pool, owner_id, draft_id)
+
+
+async def _insert(conn, owner_id: int, ref: int, after: datetime | None) -> int:
+    return await conn.fetchval("INSERT INTO rl_drafts(owner_id,ref,publish_after) VALUES($1,$2,$3) RETURNING id",
+                               owner_id, ref, after)
+
+
+async def plan(pool, owner_id: int, data: dict) -> dict:
+    """Редакционный план: серия черновиков одного ресурса с датами. Либо создаются все, либо ни одного."""
+    ref, bodies, step = data.get("ref"), data.get("bodies"), data.get("every_days")
+    if not isinstance(ref, str) or not ref.isdecimal() or len(ref) > 18:
+        raise LifecycleError("Выберите ресурс")
+    if not isinstance(bodies, list) or not 2 <= len(bodies) <= _PLAN_MAX:
+        raise LifecycleError(f"В плане от 2 до {_PLAN_MAX} текстов")
+    if type(step) is not int or not 1 <= step <= 30:
+        raise LifecycleError("Шаг плана: от 1 до 30 дней")
+    rows = [_input({"body": b, "publish_after": data.get("start")}) for b in bodies]
+    if any(not body for body, _, _ in rows):
+        raise LifecycleError("В плане есть пустой текст")
+    if len({body for body, _, _ in rows}) < len(rows):
+        raise LifecycleError("В плане есть одинаковые тексты")
+    start = rows[0][2]
+    if start is None:
+        raise LifecycleError("Укажите дату первого выхода")
+    async with pool.acquire() as conn, conn.transaction():
+        await _values(conn, owner_id, int(ref))
+        for i, (body, _, _) in enumerate(rows):
+            draft_id = await _insert(conn, owner_id, int(ref), start + timedelta(days=i * step))
+            await conn.execute("INSERT INTO rl_draft_versions(draft_id,version,body) VALUES($1,1,$2)", draft_id, body)
+    return {"created": len(rows)}
 
 
 async def view(pool, owner_id: int, draft_id: int) -> dict:
