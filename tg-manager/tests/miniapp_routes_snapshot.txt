@@ -1576,6 +1576,7 @@ POST /api/miniapp/pace_guard
 POST /api/miniapp/pair
 POST /api/miniapp/pair/exchange
 POST /api/miniapp/parser/audience/delete
+POST /api/miniapp/parser/audience/gender
 POST /api/miniapp/parser/runs/combine
 POST /api/miniapp/parser/submit
 POST /api/miniapp/persona
