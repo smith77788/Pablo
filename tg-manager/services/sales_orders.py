@@ -217,14 +217,24 @@ async def notify_customer(pool, http, order: dict) -> bool:
     msg = status_message(order.get("status") or "", order["id"])
     if not msg:
         return False
-    token = await pool.fetchval("SELECT token FROM managed_bots WHERE bot_id=$1",
-                                int(order["bot_id"]))
+    extra = {}
+    if int(order["bot_id"]) < 0:
+        # Заказ с подключённого аккаунта: своего бота у него нет, поэтому клиент
+        # о «в пути» не узнавал. Пишем через бизнес-бота от имени аккаунта.
+        from services import sales_desk
+        route = await sales_desk.account_reply_route(
+            pool, int(order["owner_id"]), -int(order["bot_id"]))
+        token = sales_desk._main_token() if route else None
+        extra = {"business_connection_id": route["connection_id"]} if route else {}
+    else:
+        token = await pool.fetchval("SELECT token FROM managed_bots WHERE bot_id=$1",
+                                    int(order["bot_id"]))
     if not token:
         return False
     try:
         from services import bot_api
         data = await bot_api._call(http, token, "sendMessage",
-                                   chat_id=int(order["customer_chat_id"]), text=msg)
+                                   chat_id=int(order["customer_chat_id"]), text=msg, **extra)
     except Exception:
         log.warning("sales_orders: клиенту не ушёл статус заказа %s", order.get("id"))
         return False
@@ -273,7 +283,7 @@ async def set_status(pool, http, actor_id: int, order_id: int, status: str) -> d
 async def _open_new(pool, bot_id: int, chat_id: int, owner_id: int):
     return await pool.fetchrow(
         "SELECT * FROM bot_sales_orders WHERE bot_id=$1 AND customer_chat_id=$2 "
-        "AND owner_id=$3 AND status IN ('new','confirmed') "
+        "AND owner_id=$3 AND status IN ('new','confirmed') AND paid_at IS NULL "
         "ORDER BY created_at DESC LIMIT 1", int(bot_id), int(chat_id), int(owner_id))
 
 
@@ -301,49 +311,187 @@ async def capture_answer(pool, bot_id: int, chat_id: int, owner_id: int,
     return int(row["id"])
 
 
+def _items(row) -> list[dict]:
+    items = row["items"] if row else None
+    if isinstance(items, str):
+        items = json.loads(items or "[]")
+    return [i for i in items or [] if isinstance(i, dict)]
+
+
+async def snapshot(pool, bot_id: int, chat_id: int, owner_id: int) -> dict | None:
+    """Открытый заказ до хода клиента: с чем сравнить, что изменилось."""
+    row = await _open_new(pool, bot_id, chat_id, owner_id)
+    if not row:
+        return None
+    return {"id": int(row["id"]), "status": row["status"], "items": _items(row),
+            "total": int(row["total_cents"] or 0)}
+
+
+async def put(pool, order_id: int, owner_id: int, *, add: list[dict] | None = None,
+              drop: list[dict] | None = None, phone: str | None = None,
+              promo: dict | None = None) -> None:
+    """Правка заказа по словам клиента: строки, телефон, промокод. Сумму считает
+    finalize — после всех правок хода, одним местом (services/sales_cart)."""
+    from services import bot_sales_persona as bsp
+    from services import sales_cart
+    row = await pool.fetchrow("SELECT * FROM bot_sales_orders WHERE id=$1 AND owner_id=$2",
+                              int(order_id), int(owner_id))
+    if not row:
+        return
+    fields: dict = {}
+    if add or drop:
+        items, total = sales_cart.merge(sales_cart.remove(_items(row), drop or []), add or [])
+        if items != _items(row):
+            fields.update(items=items, total_cents=total)
+    if phone:
+        fields["contact"] = {**_contact(row), "phone": phone}
+    if promo and not (row["promo_code"] or ""):
+        goods = sales_cart.goods_total(fields.get("items", _items(row)))
+        if bsp.find_promo_in_text(promo["code"], [promo], goods) and goods:
+            fields["promo_code"] = promo["code"]
+    if fields:
+        await bsp.update_order(pool, int(order_id), int(owner_id), **fields)
+
+
+async def cart_context(pool, persona: dict, bot_id: int, chat_id: int, owner_id: int) -> dict:
+    """Что модель должна знать о заказе: строка промпта и законные суммы.
+
+    Раньше модель не видела корзину и пересказывала её по памяти разговора."""
+    from services import sales_cart
+    from services.bot_sales_persona import catalog_currency, format_price
+    row = await _open_new(pool, bot_id, chat_id, owner_id)
+    items = _items(row)
+    if not items:
+        return {"line": "", "amounts": []}
+    contact, cur = _contact(row), catalog_currency(persona)
+    ship = contact.get(sales_cart.DELIVERY_KEY)
+    t = sales_cart.totals(items, persona, promo=await sales_cart.promo_of(pool, dict(row)),
+                          delivery=ship if isinstance(ship, dict) else None)
+    rows = "; ".join(f"{i['name']} ×{i.get('qty') or 1}" for i in items if i.get("name"))
+    line = (f"СЕЙЧАС В ЗАКАЗЕ №{row['id']} ({STATUS_LABEL.get(row['status'], row['status'])}): "
+            f"{rows}. Это точный состав: не пересчитывай его по памяти.")
+    if persona.get("disclose_prices", True):
+        line += f" Сумма: {format_price(t['total'], cur)}."
+    return {"line": line, "amounts": [t["goods"], t["total"], t["goods"] - t["discount"]]}
+
+
+async def cancel_by_customer(pool, owner_id: int, bot_id: int, chat_id: int) -> dict | None:
+    """Клиент отменил заказ. {order_id, paid, was_confirmed, reply, summary} или None."""
+    from services import bot_sales_persona as bsp
+    row = await _open_new(pool, bot_id, chat_id, owner_id)
+    if not row:
+        paid = await pool.fetchval(
+            "SELECT id FROM bot_sales_orders WHERE bot_id=$1 AND customer_chat_id=$2 "
+            "AND owner_id=$3 AND status IN ('confirmed','shipping') ORDER BY created_at DESC LIMIT 1",
+            int(bot_id), int(chat_id), int(owner_id))
+        return {"order_id": int(paid), "paid": True} if paid else None
+    await bsp.update_order(pool, int(row["id"]), int(owner_id), status="cancelled")
+    lines = ", ".join(f"{i.get('name')} ×{i.get('qty')}" for i in _items(row) if i.get("name"))
+    return {"order_id": int(row["id"]), "paid": False, "was_confirmed": row["status"] == "confirmed",
+            "reply": f"Хорошо, заказ №{row['id']} отменён. Если передумаете — просто напишите.",
+            "summary": f"Клиент отменил заказ №{row['id']}" + (f": {lines}" if lines else "") + "."}
+
+
 async def finalize(pool, persona: dict, *, owner_id: int, bot_id: int, chat_id: int,
                    delivery: list[dict] | None, tg_name: str, model_actions: dict,
-                   reply: str) -> dict:
-    """После хода продавца: подтвердить заказ, если всё собрано, или спросить
-    недостающее. {order_id, confirmed, note, summary}; {} — открытого заказа нет."""
+                   reply: str, text: str = "", products: list[dict] | None = None,
+                   before: dict | None = None) -> dict:
+    """После хода продавца: посчитать сумму, подтвердить заказ, если всё собрано,
+    или спросить недостающее.
+
+    {order_id, confirmed, changed, cancelled, note, summary}; {} — открытого
+    заказа нет. changed — клиент поправил уже подтверждённый заказ: людям нужно
+    об этом сказать, иначе соберут старый состав."""
+    from services import sales_cart
+    from services.bot_sales_persona import catalog_currency, format_price
+    if (model_actions or {}).get("отмена") is True and before:
+        done = await cancel_by_customer(pool, owner_id, bot_id, chat_id)
+        if done and not done["paid"]:
+            return {"order_id": done["order_id"], "cancelled": done["was_confirmed"],
+                    "note": f"Заказ №{done['order_id']} отменён.", "summary": done["summary"]}
     row = await _open_new(pool, bot_id, chat_id, owner_id)
     if not row:
         return {}
-    oid = int(row["id"])
+    row, oid = dict(row), int(row["id"])
+    cur = catalog_currency(persona)
     contact = _contact(row)
-    before = json.dumps(contact, sort_keys=True)
-    fields = required_fields(persona, delivery)
+    contact_was = json.dumps(contact, sort_keys=True)
+    was = before if before and before["id"] == oid else None
+    notes: list[str] = []
+
+    items, short = sales_cart.fit_stock(_items(row), products or [],
+                                        sales_cart._json(row.get("stock_taken"), {}))
+    if short:
+        notes += [x for x in short if x not in reply]
+        await pool.execute("UPDATE bot_sales_orders SET items=$2::jsonb WHERE id=$1",
+                           oid, json.dumps(items))
+    row["items"] = items
+
+    said = f"{text}\n{(model_actions or {}).get('доставка') or ''}"
+    ship = sales_cart.choose_delivery(delivery, said, contact)
+    if ship:
+        contact[sales_cart.DELIVERY_KEY] = {"name": ship["name"],
+                                            "price_cents": int(ship.get("price_cents") or 0)}
+    fields = required_fields(persona, [ship] if ship else delivery)
     contact.update(from_model(model_actions, fields))
+
+    # Подтверждённый заказ без правок не трогаем: сумму мог назначить человек.
+    touched = not was or was["status"] == "new" or was["items"] != items
+    if touched and items:
+        t = await sales_cart.reprice(pool, row, persona, ship)
+        row["total_cents"] = t["total"]
+    else:
+        t = sales_cart.totals(items, persona, delivery=ship)
+
     out: dict = {"order_id": oid}
     miss = missing(fields, contact, tg_name)
+    lack = sales_cart.below_minimum(items, persona)
     status = None
     if row["status"] == "new" and contact.get("phone"):
         if miss:
             contact[AWAIT_KEY] = miss[0]
-            out["note"] = "" if already_asks(reply, miss) else ask_text(miss)
+            ask = "" if already_asks(reply, miss) else ask_text(miss)
             if field_key(miss[0]) == "address" and _named_address(model_actions):
                 from services import sales_contact
-                out["note"] = sales_contact.BAD_ADDRESS_NOTE
+                ask = sales_contact.BAD_ADDRESS_NOTE
+            notes.append(ask)
+        elif lack:
+            notes.append("Минимальная сумма заказа — "
+                         f"{format_price(int(persona['min_order_total']), cur)}, не хватает "
+                         f"{format_price(lack, cur)}. Что добавить?")
+        elif delivery and not ship and not contact.get(sales_cart.ASK_DELIVERY_KEY):
+            # Спрашиваем один раз: не выбрал — заказ всё равно уходит людям.
+            contact[sales_cart.ASK_DELIVERY_KEY] = True
+            contact.pop(AWAIT_KEY, None)
+            notes.append(sales_cart.ask_delivery(delivery, cur, format_price))
         else:
             contact.pop(AWAIT_KEY, None)
             status = "confirmed"
-    if status or json.dumps(contact, sort_keys=True) != before:
+    if status or json.dumps(contact, sort_keys=True) != contact_was:
         await pool.execute(
             "UPDATE bot_sales_orders SET contact=$2::jsonb, status=COALESCE($3, status), "
             "updated_at=now() WHERE id=$1", oid, json.dumps(contact), status)
-    if status:
-        from services.bot_sales_persona import catalog_currency, format_price
-        items = row["items"]
-        if isinstance(items, str):
-            items = json.loads(items or "[]")
-        out.update(phone=contact.get("phone"),
-                   items_total=sum(int(it.get("qty") or 0) * int(it.get("price_cents") or 0)
-                                   for it in items or []))
-        out.update(confirmed=True,
-                   note=persona.get("order_confirm_message") or "Заказ принят ✅",
-                   summary=summary(items or [], int(row["total_cents"] or 0),
-                                   catalog_currency(persona), contact,
-                                   tg_name, format_price))
+    changed = bool(was and was["status"] == "confirmed" and was["items"] != items)
+    if changed and not items:
+        done = await cancel_by_customer(pool, owner_id, bot_id, chat_id)
+        return {"order_id": oid, "cancelled": True, "summary": done["summary"],
+                "note": f"Заказ №{oid} отменён: в нём ничего не осталось."}
+    if status or changed:
+        await sales_cart.sync_stock(pool, oid)
+        total = int(row["total_cents"] or 0)
+        body = summary(items, total, cur, contact, tg_name, format_price)
+        if ship:
+            body += f"\nДоставка: {ship['name']}"
+        elif delivery:
+            body += "\nДоставка: клиент не выбрал способ"
+        head = ((persona.get("order_confirm_message") or "Заказ принят ✅") if status
+                else "Заказ обновлён ✅")
+        if items and persona.get("disclose_prices", True):
+            head += "\n\n" + sales_cart.receipt(oid, items, t, ship, cur, format_price)
+        notes.append(head)
+        out.update(phone=contact.get("phone"), items_total=sales_cart.goods_total(items),
+                   confirmed=bool(status), changed=changed, summary=body)
+    out["note"] = "\n\n".join(n for n in notes if n)
     return out
 
 

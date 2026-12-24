@@ -510,10 +510,10 @@ def test_wave_a_settings_and_followup_postgres():
             await _cl()
             # новые поля персоны/товара реально биндятся к живому драйверу
             p = await bsp.create_persona(
-                pool, OWN, "Ника", rate_limit_per_min=30, followup_enabled=True,
+                pool, OWN, "Ника", rate_limit_per_min=1, followup_enabled=True,
                 followup_delay_min=1, followup_message="ещё актуально?")
             pid = p["id"]
-            assert p["rate_limit_per_min"] == 30 and p["followup_enabled"] is True
+            assert p["rate_limit_per_min"] == 1 and p["followup_enabled"] is True
             prod = await bsp.add_product(
                 pool, pid, OWN, "Куртка", price_cents=5000, stock_qty=3,
                 related_skus="Шапка",
@@ -650,9 +650,9 @@ def test_delivery_promo_postgres():
                     pool, BOT, OWN, CHAT, "ул. Ленина, 5, кв. 3", name="П")
                 assert r.get("order_confirmed") and "Адрес: ул. Ленина, 5" in r["order_summary"]
             o = (await bsp.list_orders(pool, OWN, bot_id=BOT))[0]
-            # 2×1000 = 2000, скидка 10% = 200, итог 1800
+            # 2×1000 = 2000, скидка 10% = 200, доставка курьером 500 — итог 2300
             assert o["discount_cents"] == 200, o["discount_cents"]
-            assert o["total_cents"] == 1800 and o["promo_code"] == "SALE10"
+            assert o["total_cents"] == 2300 and o["promo_code"] == "SALE10"
             assert o["status"] == "confirmed"
             assert await bsp.delete_delivery(pool, dlv["id"], OWN) is True
             assert await bsp.delete_promo(pool, promo["id"], OWN) is True

@@ -17,7 +17,7 @@ from typing import Optional
 
 _ORDER_SQL = """
 SELECT o.id, o.owner_id, o.bot_id, o.created_at, o.customer_name, o.customer_username,
-       o.items, o.total_cents, COALESCE(o.discount_cents, 0) AS discount_cents, o.currency,
+       o.items, o.contact, o.total_cents, COALESCE(o.discount_cents, 0) AS discount_cents, o.currency,
        COALESCE(p.company_name, '') AS company_name, COALESCE(p.payment_details, '') AS payment_details
   FROM bot_sales_orders o
   LEFT JOIN bot_sales_personas p ON p.id = o.persona_id
@@ -73,6 +73,9 @@ def build_docx(order: dict) -> bytes:
     disc = int(order.get("discount_cents") or 0)
     if disc:
         doc.add_paragraph(f"Скидка: {_money(disc)} {cur}")
+    ship = int(order.get("total_cents") or 0) + disc - sum(r[3] for r in rows)
+    if ship > 0 and "_delivery" in str(order.get("contact") or ""):
+        doc.add_paragraph(f"Доставка: {_money(ship)} {cur}")
     doc.add_paragraph(f"Итого к оплате: {_money(int(order.get('total_cents') or 0))} {cur}").runs[0].bold = True
     if (order.get("payment_details") or "").strip():
         doc.add_paragraph("Как оплатить:")

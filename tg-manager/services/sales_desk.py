@@ -43,6 +43,9 @@ KIND_HEAD = {
     "blind": "🤝 Тайная цена: клиент согласен",
     "agent": "🤖 ИИ-помощник клиента договорился, клиент подтвердил",
     "stuck": "⏳ Заказ ждёт отправки",
+    "changed": "✏️ Клиент изменил заказ",
+    "cancelled": "✖️ Клиент отменил заказ",
+    "media": "📎 Клиент прислал файл",
 }
 
 
@@ -64,6 +67,17 @@ def _handoff_note(by: str) -> str:
         from services import sales_topics
         return sales_topics.note(by[6:])
     return AI_DOWN_NOTE.get(by, "")
+
+
+def order_event(res: dict) -> str | None:
+    """Что случилось с заказом за ход: order | changed | cancelled | None. ЧИСТАЯ."""
+    if not res.get("order_id"):
+        return None
+    for key, kind in (("order_cancelled", "cancelled"), ("order_confirmed", "order"),
+                      ("order_changed", "changed")):
+        if res.get(key):
+            return kind
+    return None
 
 
 def who(from_user: dict | None, chat_id: int) -> str:
@@ -132,7 +146,7 @@ def markup(bot_id: int, chat_id: int, kind: str, order_id: int | None = None) ->
                     "callback_data": SalesDeskCb(action="take", b=int(bot_id),
                                                  u=int(chat_id)).pack()})
     rows = [row]
-    if kind in ("order", "stuck") and order_id:
+    if kind in ("order", "stuck", "changed", "media") and order_id:
         rows.append(order_buttons(order_id))
         # Счёт файлом (services/crm_invoice): готовит CRM, отправляет человек.
         rows.append([{"text": "📄 Счёт", "callback_data": SalesOrderCb(action="inv", o=int(order_id)).pack()}])
@@ -242,9 +256,14 @@ async def after_persona_turn(pool, http, res: dict, *, owner_id: int, bot_id: in
                                text=text, bot_row=bot_row,
                                summary=note,
                                passport=await crm_passport.for_handoff(pool, owner_id, chat_id) or "")
-        if res.get("order_confirmed") and res.get("order_id"):
+        kind = order_event(res)
+        if kind == "cancelled":
+            await notify_staff(pool, http, owner_id=owner_id, bot_id=bot_id, chat_id=chat_id,
+                               kind=kind, from_user=from_user, bot_row=bot_row,
+                               summary=res.get("order_summary") or "")
+        elif kind:
             await notify_staff(pool, http, owner_id=owner_id, bot_id=bot_id,
-                               chat_id=chat_id, kind="order", from_user=from_user,
+                               chat_id=chat_id, kind=kind, from_user=from_user,
                                summary=res.get("order_summary") or "", bot_row=bot_row,
                                order_id=int(res["order_id"]))
             await order_to_crm(pool, owner_id, int(res["order_id"]))

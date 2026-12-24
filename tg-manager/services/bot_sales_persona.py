@@ -34,6 +34,9 @@ _ORDER_INTENT = (
     "заказать", "оформить заказ", "оформите", "хочу заказать", "беру", "куплю",
     "хочу купить", "закажу", "оформи", "добавь в заказ", "order", "buy", "checkout",
 )
+# С начала слова и без отрицания: «заберу», «уберу» и «не беру» — не заказ.
+_ORDER_INTENT_RE = re.compile(
+    r"(?<!не )(?<![a-zа-яё])(?:" + "|".join(re.escape(w) for w in _ORDER_INTENT) + ")")
 
 
 # ── Чистые помощники ──────────────────────────────────────────────────────────
@@ -87,7 +90,7 @@ def detect_actions(text: str, persona: dict) -> dict:
     from services import sales_topics
     topic = sales_topics.match(text, persona.get("handoff_topics"))
     handoff = handoff or bool(topic)
-    order_intent = any(w in t for w in _ORDER_INTENT)
+    order_intent = bool(_ORDER_INTENT_RE.search(t))
     # Телефон — только правдоподобный номер (services/sales_contact): длина под
     # страну, не «1234567890», скобки парные. Похожий на номер мусор — phone_bad,
     # продавец попросит прислать номер заново.
@@ -95,19 +98,6 @@ def detect_actions(text: str, persona: dict) -> dict:
     phone, phone_bad = sales_contact.find_phone(text)
     return {"handoff": handoff, "order_intent": order_intent, "phone": phone, "topic": topic,
             "phone_bad": phone_bad}
-
-
-_NUMBER_WORDS = {
-    "один": 1, "одна": 1, "одну": 1, "одно": 1, "два": 2, "две": 2, "пару": 2,
-    "пара": 2, "три": 3, "четыре": 4, "пять": 5, "шесть": 6, "семь": 7,
-    "восемь": 8, "девять": 9, "десять": 10,
-}
-
-
-def _number_word(before: str) -> int | None:
-    """Количество словом прямо перед товаром: «две маргариты», «три колы»."""
-    words = re.findall(r"[а-яё]+", (before or "").lower())
-    return _NUMBER_WORDS.get(words[-1]) if words else None
 
 
 def _word_in_text(pr: dict, products: list[dict], tl: str) -> str | None:
@@ -128,62 +118,13 @@ def _word_in_text(pr: dict, products: list[dict], tl: str) -> str | None:
 def match_order_items(text: str, products: list[dict]) -> tuple[list[dict], int]:
     """Сопоставляет упоминания товаров из прайса в тексте → позиции заказа. ЧИСТАЯ.
 
-    Возвращает (items, total_cents). items: [{name, qty, price_cents}]. Количество —
-    число рядом с названием («2 эспрессо», «эспрессо x3», «эспрессо 2 шт»), иначе 1.
-    Берём только товары, реально существующие в прайсе (без выдумывания).
+    Возвращает (items, total_cents). items: [{name, qty, price_cents}]. Разбор
+    количества, вариантов и «без колы» — services/sales_cart. Берём только
+    товары, реально существующие в прайсе (без выдумывания).
     """
-    from services import sales_guard
-    tl = (text or "").lower()
-    items: list[dict] = []
-    total = 0
-    # Товар назван не полным именем, а своим словом в другом падеже: «две
-    # маргариты» — это «Пицца Маргарита». Общее слово («пицца») не считается.
-    by_word = {id(p) for p in sales_guard._mentioned(products or [], text or "")}
-    for pr in products or []:
-        nm = (pr.get("name") or "").strip()
-        nml = nm.lower()
-        if not nml:
-            continue
-        # Стем-матч для русских склонений: «кофемолка» → «кофемолку/кофемолки».
-        # Пробуем полное имя, затем усечённые основы (только для длинных слов,
-        # чтобы не ловить ложные совпадения по коротким).
-        cands = [nml]
-        if len(nml) > 5:
-            cands.append(nml[:-1])
-        if len(nml) > 6:
-            cands.append(nml[:-2])
-        matched = next((c for c in cands if c in tl), None)
-        if not matched and id(pr) in by_word:
-            matched = _word_in_text(pr, products, tl)
-        if not matched:
-            continue
-        qty = 1
-        pos = tl.find(matched)
-        nml = matched  # для окна количества используем реально найденную основу
-        window = tl[max(0, pos - 12):pos] + " " + tl[pos + len(nml):pos + len(nml) + 12]
-        m = re.search(r"(\d{1,4})\s*(?:шт|штук|x|х|\*)?", window)
-        word_qty = _number_word(tl[max(0, pos - 14):pos])
-        if not m and word_qty:
-            qty = word_qty
-        if m:
-            try:
-                q = int(m.group(1))
-                if 1 <= q <= 9999:
-                    qty = q
-            except ValueError:
-                pass
-        # Минимальный заказ/порог доставки: количество не может быть ниже min_qty
-        # (например, «доставка от 2 г» → 1 подтягиваем до 2, не оформляем меньше).
-        try:
-            mq = int(pr.get("min_qty") or 1)
-        except (TypeError, ValueError):
-            mq = 1
-        if mq > 1 and qty < mq:
-            qty = mq
-        pc = int(pr.get("price_cents") or 0)
-        items.append({"name": nm, "qty": qty, "price_cents": pc})
-        total += pc * qty
-    return items, total
+    from services import sales_cart
+    items = sales_cart.additions(sales_cart.parse(text, products))
+    return items, sales_cart.goods_total(items)
 
 
 def match_faq(text: str, faqs: list[dict]) -> dict | None:
@@ -277,17 +218,9 @@ def apply_promo(total_cents: int, promo: dict | None) -> tuple[int, int]:
 
 
 def _merge_items(existing: list[dict], new: list[dict]) -> tuple[list[dict], int]:
-    """Слияние позиций заказа по имени (берём последнее упомянутое количество). ЧИСТАЯ."""
-    by_name: dict[str, dict] = {}
-    for it in (existing or []) + (new or []):
-        nm = it.get("name")
-        if not nm:
-            continue
-        by_name[nm] = {"name": nm, "qty": int(it.get("qty") or 1),
-                       "price_cents": int(it.get("price_cents") or 0)}
-    merged = list(by_name.values())
-    total = sum(i["qty"] * i["price_cents"] for i in merged)
-    return merged, total
+    """Слияние позиций заказа по имени (services/sales_cart.merge). ЧИСТАЯ."""
+    from services import sales_cart
+    return sales_cart.merge(existing, new)
 
 
 def split_reply(text: str, max_chunks: int = 3) -> list[str]:
@@ -799,9 +732,12 @@ ACTIONS_INSTRUCTION = (
     "Служебный блок. Если в этой реплике клиент выбрал товары, назвал промокод, "
     "сообщил данные для заказа или просит живого человека — допиши В САМОМ КОНЦЕ ответа одну строку "
     "<действие>{\"заказ\": [{\"товар\": \"точное название из прайса\", "
-    "\"кол\": 2}], \"промокод\": \"КОД\", \"данные\": {\"Имя\": \"…\", "
-    "\"Адрес доставки\": \"…\"}, \"оператор\": true}</действие>. «данные» — "
-    "то, что клиент сам написал о себе для заказа (кроме телефона). "
+    "\"вариант\": \"40 см\", \"кол\": 2}], \"убрать\": [\"название\"], "
+    "\"доставка\": \"способ из списка\", \"промокод\": \"КОД\", \"данные\": {\"Имя\": \"…\", "
+    "\"Адрес доставки\": \"…\"}, \"отмена\": true, \"оператор\": true}</действие>. «данные» — "
+    "то, что клиент сам написал о себе для заказа (кроме телефона). «кол» — сколько "
+    "этого товара должно быть в заказе всего. «убрать» — что клиент просит убрать, "
+    "«отмена» — клиент твёрдо просит отменить весь заказ. "
     "Указывай только то, что есть; поля без данных не пиши. Клиент этот блок не "
     "увидит. Без действий блок не пиши. Не пиши «передам менеджеру», если не "
     "передаёшь: передача — это \"оператор\": true.")
@@ -837,8 +773,12 @@ def validate_actions(actions: dict, products: list[dict],
     {items: [{name, qty, price_cents}], promo: dict|None, handoff: bool}.
     Товар принимается, только если он есть в прайсе (по названию, с учётом
     падежа); количество — целое 1…99 и не меньше минимального заказа."""
-    from services import sales_guard
-    out: dict = {"items": [], "promo": None, "handoff": bool(actions.get("оператор") is True)}
+    from services import sales_cart, sales_guard
+    out: dict = {"items": [], "promo": None, "handoff": bool(actions.get("оператор") is True),
+                 "remove": [], "cancel": actions.get("отмена") is True}
+    gone = actions.get("убрать")
+    for name in gone if isinstance(gone, list) else []:
+        out["remove"] += [{**x, "qty": None} for x in sales_cart.parse(str(name), products)]
     by_name = {(p.get("name") or "").strip().lower(): p for p in products or []
                if (p.get("name") or "").strip()}
     for it in actions.get("заказ") or []:
@@ -849,8 +789,9 @@ def validate_actions(actions: dict, products: list[dict],
         if pr is None and name:
             found = sales_guard._mentioned(products or [], name)
             pr = found[0] if len(found) == 1 else None
-        if pr is None:
+        if pr is None or not sales_cart.available(pr):
             continue
+        var = sales_cart.pick_variant(pr, f"{it.get('вариант') or ''} {name}")
         try:
             qty = int(it.get("кол") or 1)
         except (TypeError, ValueError):
@@ -861,8 +802,11 @@ def validate_actions(actions: dict, products: list[dict],
         except (TypeError, ValueError):
             mq = 1
         qty = max(qty, mq)
-        out["items"].append({"name": pr.get("name"), "qty": qty,
-                             "price_cents": int(pr.get("price_cents") or 0)})
+        base = (pr.get("name") or "").strip()
+        out["items"].append(sales_cart.line({
+            "product": base, "variant": (var or {}).get("name"),
+            "name": f"{base} ({var['name']})" if var else base,
+            "price_cents": int((var or pr).get("price_cents") or pr.get("price_cents") or 0)}, qty))
     code = str(actions.get("промокод") or "").strip()
     if code:
         # Тот же разбор, что и для слов клиента: активен, не истёк.
@@ -986,6 +930,8 @@ async def generate_reply(persona: dict, products: list[dict], dialog: dict | Non
     kb_posts = (dialog or {}).get("kb_posts") if isinstance(dialog, dict) else ""
     if kb_posts:
         system += "\n" + kb_posts
+    if isinstance(dialog, dict) and dialog.get("cart_line"):
+        system += "\n" + dialog["cart_line"]
     system += "\n" + sales_guard.DATA_NOT_INSTRUCTIONS
     injection = sales_guard.detect_injection(user_text or "")
     messages = [{"role": "system", "content": system}]
@@ -1002,8 +948,8 @@ async def generate_reply(persona: dict, products: list[dict], dialog: dict | Non
     if isinstance(dialog, dict):
         dialog["_ai_meta"] = meta
     extra = []
-    if isinstance(dialog, dict) and dialog.get("order_total_cents"):
-        extra.append(int(dialog["order_total_cents"]))
+    if isinstance(dialog, dict):
+        extra += [int(c) for c in dialog.get("order_amounts") or [] if c]
     currency = catalog_currency(persona)
     txt = None
     for attempt in range(2):
@@ -1701,8 +1647,10 @@ async def append_turn(pool, dialog_id: int, user_text: str, assistant_text: str,
         cur_prefs = row["prefs"] if isinstance(row["prefs"], dict) else json.loads(row["prefs"])
     if prefs:
         cur_prefs.update(prefs)
+    # Клиент вернулся спустя неделю — это новый разговор, и дожим снова уместен.
     sets = ["history=$2::jsonb", "prefs=$3::jsonb", "msg_count=msg_count+1",
-            "last_at=now()"]
+            "last_at=now()", "followup_sent_at=CASE WHEN followup_sent_at < "
+            "now() - INTERVAL '7 days' THEN NULL ELSE followup_sent_at END"]
     args = [dialog_id, json.dumps(hist), json.dumps(cur_prefs)]
     if stage:
         args.append(stage); sets.append(f"stage=${len(args)}")
@@ -1760,10 +1708,14 @@ async def create_order(pool, owner_id: int, bot_id: int, persona_id: int | None,
 async def open_order_for_dialog(pool, owner_id: int, bot_id: int,
                                 persona_id: int | None, customer_chat_id: int,
                                 **kw) -> dict:
-    """Возвращает открытый (new/confirmed) заказ клиента или создаёт черновик."""
+    """Возвращает открытый (new/confirmed) заказ клиента или создаёт черновик.
+
+    Оплаченный заказ закрыт для правок: за деньги уже рассчитались, и новый
+    товар — это новый заказ."""
     r = await pool.fetchrow(
         """SELECT * FROM bot_sales_orders
            WHERE bot_id=$1 AND customer_chat_id=$2 AND status IN ('new','confirmed')
+             AND paid_at IS NULL
            ORDER BY created_at DESC LIMIT 1""", bot_id, customer_chat_id)
     if r:
         return dict(r)
@@ -1788,6 +1740,13 @@ async def update_order(pool, order_id: int, owner_id: int, **fields) -> dict | N
     r = await pool.fetchrow(
         f"UPDATE bot_sales_orders SET {', '.join(sets)}, updated_at=now() "
         f"WHERE id=${len(args)-1} AND owner_id=${len(args)} RETURNING *", *args)
+    if r and "status" in fields:
+        # Склад следует за статусом: отменили — товар вернулся (services/sales_cart).
+        try:
+            from services import sales_cart
+            await sales_cart.sync_stock(pool, order_id)
+        except Exception:
+            log.warning("bot_sales: склад не обновлён order=%s", order_id, exc_info=True)
     # Выполненный заказ — покупка. Без этого сигнала модель поведения не знала,
     # что клиент бота купил, и продолжала числить его «ходит по кругу».
     # Fail-open: заказ уже сохранён, сбой модели его не откатывает.
@@ -1850,7 +1809,8 @@ async def list_followup_due(pool, *, limit: int = 200) -> list[dict]:
     followup_delay_min. Возвращает dialog_id/bot_id/customer_chat_id/token/message."""
     rows = await pool.fetch(
         """SELECT d.id AS dialog_id, d.bot_id, d.customer_chat_id,
-                  p.followup_message, mb.token
+                  p.followup_message, mb.token,
+                  p.work_start, p.work_end, p.work_days, p.tz_offset
            FROM bot_sales_dialogs d
            JOIN bot_sales_personas p ON p.id = d.persona_id AND p.is_active = TRUE
            JOIN managed_bots mb ON mb.bot_id = d.bot_id AND mb.is_active = TRUE
@@ -1859,15 +1819,35 @@ async def list_followup_due(pool, *, limit: int = 200) -> list[dict]:
              AND d.handed_off = FALSE
              AND d.msg_count > 0
              AND d.followup_sent_at IS NULL
+             AND NOT d.reminders_off
+             AND NOT EXISTS (SELECT 1 FROM bot_sales_orders o
+                              WHERE o.bot_id = d.bot_id
+                                AND o.customer_chat_id = d.customer_chat_id
+                                AND o.status IN ('confirmed', 'shipping', 'done')
+                                AND o.updated_at > d.last_at - INTERVAL '7 days')
              AND d.last_at < now() - (GREATEST(p.followup_delay_min,1) * INTERVAL '1 minute')
            ORDER BY d.last_at
            LIMIT $1""", limit)
-    return [dict(r) for r in rows]
+    # Ночью и в выходной точки не пишем: диалог подождёт до рабочих часов.
+    return [dict(r) for r in rows if is_within_hours(dict(r))]
 
 
-async def mark_followup_sent(pool, dialog_id: int) -> None:
-    await pool.execute(
-        "UPDATE bot_sales_dialogs SET followup_sent_at=now() WHERE id=$1", dialog_id)
+async def mark_followup_sent(pool, dialog_id: int) -> bool:
+    """Занять дожим этого диалога. False — его уже кто-то отправил."""
+    return bool(await pool.fetchval(
+        "UPDATE bot_sales_dialogs SET followup_sent_at=now() "
+        "WHERE id=$1 AND followup_sent_at IS NULL RETURNING id", dialog_id))
+
+
+async def append_assistant(pool, dialog_id: int, text: str) -> None:
+    """Сообщение от бота не в ответ на реплику (дожим, «файл получил») — в
+    историю: на «да, давайте» продавец должен знать, что он предложил."""
+    hist = await pool.fetchval("SELECT history FROM bot_sales_dialogs WHERE id=$1", dialog_id)
+    if isinstance(hist, str):
+        hist = json.loads(hist or "[]")
+    hist = ((hist or []) + [{"role": "assistant", "content": text}])[-2 * _MAX_HISTORY:]
+    await pool.execute("UPDATE bot_sales_dialogs SET history=$2::jsonb WHERE id=$1",
+                       dialog_id, json.dumps(hist))
 
 
 # ── Аналитика ─────────────────────────────────────────────────────────────────
@@ -1932,33 +1912,23 @@ async def sandbox_reply(pool, persona: dict, text: str,
 # ── Высокоуровневый вход: обработка сообщения клиента ─────────────────────────
 async def _apply_model_order(pool, persona: dict, owner_id: int, bot_id: int,
                              chat_id: int, username: str, name: str,
-                             order_id: int | None, acts: dict, *,
-                             use_items: bool) -> int | None:
+                             order_id: int | None, acts: dict, *, use_items: bool,
+                             removed: list[dict]) -> int | None:
     """Положить в заказ то, что модель поняла из разговора. Позиции — только
     если слова клиента сами ничего не нашли в этой реплике (иначе одно и то же
     посчиталось бы дважды); промокод — только существующий и только один раз."""
+    from services import sales_cart, sales_orders
     try:
         order = await open_order_for_dialog(
             pool, owner_id, bot_id, persona["id"], chat_id,
             customer_username=username, customer_name=name)
-        oid = order["id"]
-        cur = order.get("items") or []
-        if isinstance(cur, str):
-            cur = json.loads(cur or "[]")
-        if use_items and acts["items"]:
-            cur, total = _merge_items(cur, acts["items"])
-            await update_order(pool, oid, owner_id, items=cur, total_cents=total)
-        promo = acts["promo"]
-        if promo and not (order.get("promo_code") or ""):
-            base = sum(int(it.get("qty") or 0) * int(it.get("price_cents") or 0) for it in cur)
-            if base and find_promo_in_text(promo["code"], [promo], base):
-                disc, new_total = apply_promo(base, promo)
-                if disc > 0:
-                    await update_order(pool, oid, owner_id, total_cents=new_total,
-                                       discount_cents=disc, promo_code=promo["code"])
-        return oid
+        # Что клиент сам попросил убрать, модель назад не вернёт.
+        add = sales_cart.remove(acts["items"], [{**r, "qty": None} for r in removed]) if use_items else []
+        await sales_orders.put(pool, order["id"], owner_id, add=add, drop=acts["remove"],
+                               promo=acts["promo"])
+        return order["id"]
     except Exception:
-        log.warning("bsp handle_incoming: заказ по действию модели не записан", exc_info=False)
+        log.warning("bsp handle_incoming: заказ по действию модели не записан", exc_info=True)
         return order_id
 
 
@@ -2009,21 +1979,19 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
                 "order_id": None, "channels": [], "persona_id": pid,
                 "forward_to_staff": True}
 
-    # Антифлуд: если клиент шлёт быстрее допустимого — не дёргаем модель на каждое
-    # сообщение (защита от спама/накрутки). Первый ход не троттлим.
-    try:
-        rlpm = int(persona.get("rate_limit_per_min") or 0)
-    except (TypeError, ValueError):
-        rlpm = 0
-    if rlpm > 0 and int(dialog.get("msg_count") or 0) > 0 and dialog.get("last_at"):
-        import datetime as _dt
-        now = _dt.datetime.now(_dt.timezone.utc)
-        last = dialog["last_at"]
-        try:
-            elapsed = (now - last).total_seconds()
-        except (TypeError, ValueError):
-            elapsed = 999
-        if elapsed < (60.0 / rlpm):
+    # Антифлуд: не больше N ответов в минуту. Считаем сообщения за минуту, а не
+    # паузу между двумя соседними: люди пишут короткими репликами подряд, и
+    # вторая («сколько стоит?») терялась без ответа и без следа в истории.
+    if _clamp(persona.get("rate_limit_per_min"), 0, 10**6) > 0:
+        n = await pool.fetchval(
+            "UPDATE bot_sales_dialogs SET "
+            "rate_count = CASE WHEN rate_window_at > now() - INTERVAL '1 minute' "
+            "             THEN rate_count + 1 ELSE 1 END, "
+            "rate_window_at = CASE WHEN rate_window_at > now() - INTERVAL '1 minute' "
+            "                 THEN rate_window_at ELSE now() END "
+            "WHERE id=$1 RETURNING rate_count", dialog["id"])
+        if int(n or 0) > int(persona["rate_limit_per_min"]):
+            await record_customer_message(pool, dialog["id"], text)
             return {"reply": None, "silent": True, "throttled": True,
                     "handoff": False, "operator": None, "order_id": None,
                     "channels": [], "persona_id": pid}
@@ -2065,6 +2033,19 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
                 "order_id": None, "channels": [], "persona_id": pid}
 
     actions = detect_actions(text, persona)
+
+    # «Отмените заказ» — отменяем сразу и без модели: раньше заказ оставался, а
+    # продавец лишь обещал. Оплаченный отменяет человек — там возврат денег.
+    from services import sales_cart, sales_orders
+    if persona.get("can_take_orders", True) and sales_cart.wants_cancel(text):
+        done = await sales_orders.cancel_by_customer(pool, owner_id, bot_id, chat_id)
+        if done and done["paid"]:
+            actions["handoff"] = True
+        elif done:
+            await append_turn(pool, dialog["id"], text, done["reply"], stage="consult")
+            return {"reply": done["reply"], "handoff": False, "silent": False, "operator": None,
+                    "order_id": done["order_id"], "order_cancelled": done["was_confirmed"],
+                    "order_summary": done["summary"], "channels": [], "persona_id": pid}
 
     # Крупный клиент с первых сообщений — владельцу сразу (services/crm_big_lead).
     try:
@@ -2142,58 +2123,38 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
     #    телефон и остальные поля → подтверждение (services/sales_orders.finalize
     #    после ответа модели). Состав заказа виден владельцу.
     order_id = None
+    order_changed = False
     order_note = ""
     order_confirmed = False
     order_summary = ""
     kw_items: list[dict] = []
-    if persona.get("can_take_orders", True) and (actions["order_intent"] or actions["phone"]):
+    before = None
+    removals: list[dict] = []
+    if persona.get("can_take_orders", True):
         try:
-            order = await open_order_for_dialog(
-                pool, owner_id, bot_id, pid, chat_id,
-                customer_username=username, customer_name=name)
-            order_id = order["id"]
-            # позиции: сопоставляем прайс ТОЛЬКО с текущей репликой (прошлые позиции
-            # уже сохранены в заказе и подхватятся merge — иначе телефон/числа из
-            # прошлых сообщений попадают в количество).
-            new_items, _ = match_order_items(text, products)
-            kw_items = new_items
-            cur_items = order.get("items") or []
-            if isinstance(cur_items, str):
-                cur_items = json.loads(cur_items or "[]")
-            if new_items:
-                merged, total = _merge_items(cur_items, new_items)
-                await update_order(pool, order_id, owner_id,
-                                   items=merged, total_cents=total)
-                cur_items = merged
-            # Промокод: детерминированно применяем валидный код к сумме заказа.
-            base_total = sum(int(it.get("qty") or 0) * int(it.get("price_cents") or 0)
-                             for it in (cur_items or []))
-            # Сумма заказа — законная цифра для ответа: проверка цен её пропустит.
-            dialog["order_total_cents"] = base_total
-            promo = find_promo_in_text(text, promos, base_total)
-            if promo and not (order.get("promo_code") or ""):
-                disc, new_total = apply_promo(base_total, promo)
-                if disc > 0:
-                    await update_order(pool, order_id, owner_id,
-                                       total_cents=new_total, discount_cents=disc,
-                                       promo_code=promo["code"])
-            if actions["phone"]:
-                # Телефон — в заказ; подтверждает заказ sales_orders.finalize,
-                # когда собраны и остальные поля (имя, адрес).
-                contact = order.get("contact") or {}
-                if isinstance(contact, str):
-                    contact = json.loads(contact or "{}")
-                contact["phone"] = actions["phone"]
-                await update_order(pool, order_id, owner_id, contact=contact)
+            before = await sales_orders.snapshot(pool, bot_id, chat_id, owner_id)
+            parsed = sales_cart.parse(text, [p for p in products if sales_cart.available(p)])
+            # Открытый заказ правят и без слова «заказать»: «ещё две колы», «без колы».
+            edits = bool(before and before["items"] and "?" not in text
+                         and any(x["more"] or x["remove"] for x in parsed))
+            if before and "?" not in text:
+                removals = [x for x in parsed if x["remove"]]
+            if actions["order_intent"] or actions["phone"] or edits:
+                order = await open_order_for_dialog(
+                    pool, owner_id, bot_id, pid, chat_id,
+                    customer_username=username, customer_name=name)
+                order_id = order["id"]
+                kw_items = sales_cart.additions(parsed)
+                await sales_orders.put(pool, order_id, owner_id, add=kw_items, drop=removals,
+                                       phone=actions["phone"],
+                                       promo=find_promo_in_text(text, promos))
+            else:
+                # Ответ на вопрос продавца о заказе («ул. Ленина, 5») — в заказ.
+                order_id = await sales_orders.capture_answer(pool, bot_id, chat_id, owner_id, text)
+            cart = await sales_orders.cart_context(pool, persona, bot_id, chat_id, owner_id)
+            dialog["cart_line"], dialog["order_amounts"] = cart["line"], cart["amounts"]
         except Exception:
-            log.warning("bsp handle_incoming: order flow failed", exc_info=False)
-    elif persona.get("can_take_orders", True):
-        # Ответ на вопрос продавца о заказе («ул. Ленина, 5») — в заказ.
-        from services import sales_orders
-        try:
-            order_id = await sales_orders.capture_answer(pool, bot_id, chat_id, owner_id, text)
-        except Exception:
-            log.warning("bsp handle_incoming: ответ о заказе не записан", exc_info=False)
+            log.warning("bsp handle_incoming: order flow failed", exc_info=True)
 
     # 3) Живой ответ модели — с базой знаний (FAQ) и эталонными примерами.
     faqs = examples = None
@@ -2267,21 +2228,24 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
             "order_id": order_id, "persona_id": pid, "channels": [],
             "handoff_by": f"ai_{ai_down}" if ai_down else "model",
         }
-    if persona.get("can_take_orders", True) and (model_acts["items"] or model_acts["promo"]):
+    if persona.get("can_take_orders", True) and (
+            model_acts["items"] or model_acts["promo"] or (before and model_acts["remove"])):
         order_id = await _apply_model_order(pool, persona, owner_id, bot_id, chat_id,
                                             username, name, order_id, model_acts,
-                                            use_items=not kw_items) or order_id
+                                            use_items=not kw_items, removed=removals) or order_id
+    fin: dict = {}
     if persona.get("can_take_orders", True):
-        from services import sales_orders
         try:
             fin = await sales_orders.finalize(
                 pool, persona, owner_id=owner_id, bot_id=bot_id, chat_id=chat_id,
                 delivery=delivery, tg_name=name or "",
-                model_actions=(dialog.get("_ai_actions") or {}), reply=reply)
+                model_actions=(dialog.get("_ai_actions") or {}), reply=reply,
+                text=text, products=products, before=before)
         except Exception:
             fin = {}
             log.warning("bsp handle_incoming: заказ не доведён", exc_info=True)
         order_id = order_id or fin.get("order_id")
+        order_changed = bool(fin.get("changed"))
         order_confirmed = bool(fin.get("confirmed"))
         order_summary = fin.get("summary") or ""
         if order_confirmed:
@@ -2348,6 +2312,7 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
     return {"reply": reply, "handoff": promised, "silent": False, "operator": None,
             "handoff_by": "promise" if promised else None,
             "order_id": order_id, "order_confirmed": order_confirmed,
+            "order_changed": order_changed, "order_cancelled": bool(fin.get("cancelled")),
             "order_summary": order_summary, "order_operator": order_operator,
             "channels": channels or [], "persona_id": pid}
 
@@ -2504,6 +2469,11 @@ async def mark_order_paid(pool, http, token, bot_id: int, chat_id: int,
         payment.get("currency") or "", charge)
     if not row:
         return False
+    try:
+        from services import sales_cart
+        await sales_cart.sync_stock(pool, oid)
+    except Exception:
+        log.warning("bsp: склад не обновлён после оплаты order=%s", oid, exc_info=True)
     try:
         await bot_api.send_message(
             http, token, chat_id,

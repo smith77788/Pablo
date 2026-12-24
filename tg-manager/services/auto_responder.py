@@ -1410,6 +1410,15 @@ async def _process_bot(
                                                  chat_id, msg["successful_payment"])
             from services.bot_rich_messages import incoming_message_text
             text = incoming_message_text(msg) or ""
+            if not text and chat_id and (bot_row or {}).get("added_by") \
+                    and not bot_row.get("relay_enabled"):
+                # Контакт, чек, голосовое — тоже ответ продавцу (services/sales_media).
+                try:
+                    from services import sales_media as _smedia
+                    text = await _smedia.intake(pool, http, token, bot_id,
+                                                int(bot_row["added_by"]), chat_id, msg, bot_row)
+                except Exception:
+                    log_exc_swallow(log, f"auto_responder: вложение клиента bot={bot_id}")
             if not chat_id or not text:
                 continue
 
@@ -1779,19 +1788,21 @@ async def _process_bot(
                     await _sdesk.after_persona_turn(
                         pool, http, _res, owner_id=int(_owner), bot_id=bot_id,
                         chat_id=chat_id, from_user=from_user, text=text, bot_row=bot_row)
+                    if (_res.get("order_confirmed") or _res.get("order_changed")) and _res.get("order_id"):
+                        # Оплата в чате (если включена в персоне): счёт сразу
+                        # после подтверждения, пока человек в переписке. Состав
+                        # поменяли — новый счёт на новую сумму.
+                        try:
+                            await _bsp.send_order_invoice(
+                                pool, http, token, bot_id, chat_id, int(_res["order_id"]))
+                        except Exception:
+                            log_exc_swallow(log, f"auto_responder: счёт за заказ bot={bot_id}")
                     if _res.get("order_confirmed") and _res.get("order_id"):
                         await automation_events.emit(
                             pool, (bot_row or {}).get("added_by"), "order.created",
                             {"order_id": _res["order_id"],
                              "summary": _res.get("order_summary") or ""},
                             bot_id=bot_id, chat_id=chat_id)
-                        # Оплата в чате (если включена в персоне): счёт сразу
-                        # после подтверждения, пока человек в переписке.
-                        try:
-                            await _bsp.send_order_invoice(
-                                pool, http, token, bot_id, chat_id, int(_res["order_id"]))
-                        except Exception:
-                            log_exc_swallow(log, f"auto_responder: счёт за заказ bot={bot_id}")
                         # Один раз: «Сохранить мои данные» (services/client_profile).
                         try:
                             from services import client_profile as _cprof
@@ -2401,8 +2412,11 @@ async def run_sales_followup_sweep(pool: asyncpg.Pool, http: aiohttp.ClientSessi
                     await _bsp.mark_followup_sent(pool, d["dialog_id"])
                     continue
                 try:
-                    await _deliver_sales_reply(http, token, chat_id, msg)
-                    await _bsp.mark_followup_sent(pool, d["dialog_id"])
+                    # Сначала отметка, потом отправка: сбой записи не должен
+                    # превращаться в повтор каждые пять минут.
+                    if await _bsp.mark_followup_sent(pool, d["dialog_id"]) \
+                            and await _deliver_sales_reply(http, token, chat_id, msg):
+                        await _bsp.append_assistant(pool, d["dialog_id"], msg)
                 except Exception:
                     log_exc_swallow(log, "auto_responder: followup send failed")
             # Пульт продаж: напоминание владельцу, если на передачу никто не

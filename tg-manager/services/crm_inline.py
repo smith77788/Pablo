@@ -79,7 +79,8 @@ def pact_terms(query: str, products: list[dict], today: date) -> Optional[dict]:
                  "total_cents": t.get("total_cents"), "currency": t.get("currency"),
                  "due": t.get("due")}
     if item:
-        product = next((p for p in products if (p.get("name") or "").strip() == item["name"]), {})
+        product = next((p for p in products if (p.get("name") or "").strip()
+                        == (item.get("product") or item["name"])), {})
         out["item"] = item["name"]
         out["qty"] = out["qty"] or item["qty"]
         if not out["unit_cents"] and not out["total_cents"]:
